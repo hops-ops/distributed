@@ -593,7 +593,7 @@ fn an_arch_of_wedges_carries_itself() {
 #[test]
 fn every_building_fits_and_stands() {
     for what in Building::ALL {
-        fits_and_stands(what, 5);
+        building_fits_and_stands(what, 5);
     }
 }
 
@@ -601,16 +601,67 @@ fn every_building_fits_and_stands() {
 fn every_village_building_fits_and_stands() {
     for what in Village::all().map(Building::Village) {
         for key in 5..8 {
-            fits_and_stands(what, key);
+            building_fits_and_stands(what, key);
         }
     }
 }
 
-fn fits_and_stands(what: Building, key: u32) {
+#[test]
+fn every_wall_between_fields_fits_and_stands() {
+    let region = crate::settlement::Region::Meadow;
+    for (cut, gate) in [(false, false), (false, true), (true, false), (true, true)] {
+        let what = Building::Fence(Fence { region, cut, gate });
+        (5..12).for_each(|key| building_fits_and_stands(what, key));
+    }
+}
+
+/// From the smallest to the largest that a room may have.
+#[test]
+fn all_steps_and_podiums_fit_and_stand() {
+    use StepsKind::*;
+    let sizes = [
+        (Flight, [3200, 9000, 1590]),
+        (Flight, [2500, 800, 800]),
+        (Flight, [4000, 2200, 2200]),
+        (Tiers, [2500, 460, 800]),
+        (Tiers, [4000, 1270, 2200]),
+        (Tiers, [3100, 2050, 2190]),
+        (Podium, [1600, 1600, 600]),
+        (Podium, [3200, 2300, 1300]),
+    ];
+    for (kind, size) in sizes {
+        let region = crate::settlement::Region::Meadow;
+        let what = Building::Steps(Steps { region, size, kind });
+        for key in 5..8 {
+            building_fits_and_stands(what, key);
+            // Each step is as high as the last one, and one walks up no more than 0.36 m.
+            let plan = what.plan(key, Frame::level([0.; 3]));
+            let tops = plan.seats.iter().map(|s| s.at[2] + s.size[2]);
+            let tops: std::collections::BTreeSet<_> = tops.collect();
+            let tops: Vec<_> = tops.into_iter().collect();
+            assert_eq!(*tops.last().unwrap(), size[2] + 250);
+            let rises = tops.windows(2).map(|t| t[1] - t[0]);
+            match kind {
+                Flight => rises.for_each(|rise| assert!((120..260).contains(&rise), "{rise}")),
+                Tiers => rises.for_each(|rise| assert!(rise > 420, "{rise}")),
+                Podium => {}
+            }
+        }
+    }
+}
+
+fn building_fits_and_stands(what: Building, key: u32) {
     let begin = Instant::now();
     let plan = what.plan(key, Frame::level([0.; 3]));
+    let lot = (what.size(), what.eaves() + 0.12, -0.01);
+    fits_and_stands(&format!("{what:?}"), begin, plan, lot);
+}
+
+/// The lot is how long and deep it is, how far something may stick out there, and
+/// how far down.
+fn fits_and_stands(what: &str, begin: Instant, plan: Plan, lot: ([f32; 2], f32, f32)) {
     let seats: Vec<_> = (0..plan.seats.len() as u16).collect();
-    assert!(seats.len() < 1 << 15, "{what:?}");
+    assert!(seats.len() < 1 << 15, "{what}");
     plan.meet(&seats, |a, b| {
         let [a, b] = [a, b].map(|i| &plan.seats[usize::from(i)]);
         if a.frame != b.frame || a.form != Form::Block || b.form != Form::Block {
@@ -620,30 +671,27 @@ fn fits_and_stands(what: Building, key: u32) {
         let deep = (0..3).map(|k| q[k].min(s[k]) - p[k].max(r[k])).min();
         // A stone that is cut to fit shares its box with others.
         let whole = [a, b].iter().all(|s| s.cells.count() == s.volume());
-        assert!(!whole || deep <= Some(1), "{what:?}: {a:?} {b:?}");
+        assert!(!whole || deep <= Some(1), "{what}: {a:?} {b:?}");
     });
-    let ([long, deep], out) = (what.size(), what.eaves() + 0.12);
+    let ([long, deep], out, low) = lot;
     for seat in &plan.seats {
         let [lo, hi] = plan.box_of(seat);
         assert!(
-            lo[0] > -out && lo[1] > -out && lo[2] > -0.01,
-            "{what:?}: {seat:?}"
+            lo[0] > -out && lo[1] > -out && lo[2] > low,
+            "{what}: {seat:?}"
         );
-        assert!(
-            hi[0] < long + out && hi[1] < deep + out,
-            "{what:?}: {seat:?}"
-        );
+        assert!(hi[0] < long + out && hi[1] < deep + out, "{what}: {seat:?}");
     }
     // What one mesh of flames can draw.
     let fires = plan.fires(&plan.seats).len();
-    assert!(fires <= 16, "{what:?}: {fires} fires");
+    assert!(fires <= 16, "{what}: {fires} fires");
     let mut all = plan.built();
     let (pieces, joints) = (all.pieces.len(), all.joints.len());
     let built = begin.elapsed();
     let floats: Vec<_> = all.shed(true).into_iter().flat_map(|c| c.pieces).collect();
     let seats = floats.iter().map(|p| p.seat(&plan));
     let seats: Vec<_> = seats.map(|s| (s.frame, s.material, s.at, s.size)).collect();
-    assert!(seats.is_empty(), "{what:?}, {}: {seats:?}", seats.len());
+    assert!(seats.is_empty(), "{what}, {}: {seats:?}", seats.len());
     let strains = strains(&plan, &all);
     let most = (0..strains.len()).max_by(|&a, &b| strains[a].total_cmp(&strains[b]));
     let most = most.expect("a joint");
@@ -655,10 +703,10 @@ fn fits_and_stands(what: Building, key: u32) {
     });
     let mass = plan.built().mass(&plan) * 1e-3;
     println!(
-        "{what:?}: {pieces} pieces, {joints} joints, {mass:.0} t, worst {worst:.2}, {built:?} {:?}",
+        "{what}: {pieces} pieces, {joints} joints, {mass:.0} t, worst {worst:.2}, {built:?} {:?}",
         begin.elapsed()
     );
-    assert!(worst < 0.95, "{what:?}: {worst} between {seats:?}");
+    assert!(worst < 0.95, "{what}: {worst} between {seats:?}");
 }
 
 /// The drums of a column in the middle of the left flank of a temple, the lowest
@@ -800,7 +848,7 @@ fn a_charge_breaks_panes_where_stones_stand() {
             at: [1., -far, 0.2],
             work: 90.,
         };
-        all.blast(&plan, blow, 7);
+        all.blast(&plan, blow, |_| 0., 7);
         let whole = |s: u16| all.pieces.contains(&plan.whole(s));
         (all.joints.len(), [0, 1, 2, 3].map(whole))
     };
@@ -812,6 +860,39 @@ fn a_charge_breaks_panes_where_stones_stand() {
     assert!(left < joints);
     // Nothing holds on to anything.
     assert_eq!(after(0.3).0, 0);
+}
+
+/// A real stone breaks in faces. Nothing as thin as a voxel juts out of them.
+#[test]
+fn a_broken_stone_has_no_spurs() {
+    let mut broken = 0;
+    for key in 0..12 {
+        let plan = plan(key);
+        let mut all = plan.built();
+        let at = [1.7, -0.4, 0.7];
+        all.blast(&plan, Blow { at, work: 900. }, |_| 0., key);
+        for piece in &all.pieces {
+            let seat = piece.seat(&plan);
+            if *piece == plan.whole(piece.seat) {
+                continue;
+            }
+            broken += 1;
+            let around = |cells: &Cells, i: usize| {
+                let to = cell(seat, i);
+                let off = |n| {
+                    (0..3)
+                        .map(|k| (cell(seat, n)[k] - to[k]).abs())
+                        .sum::<i16>()
+                };
+                cells.iter().filter(|&n| off(n) == 1).count()
+            };
+            for i in piece.cells.iter() {
+                let (now, once) = (around(&piece.cells, i), around(&seat.cells, i));
+                assert!(now == 0 || 2 * now >= once, "{now} of {once} hold on");
+            }
+        }
+    }
+    assert!(broken > 100, "{broken}");
 }
 
 /// Grass grows up to its walls, but not through its yard.
@@ -834,4 +915,25 @@ fn the_castle_stands_where_nothing_grows() {
             "{x} {y}"
         );
     }
+}
+
+#[test]
+fn joints_are_the_same_however_many_goes_it_takes_to_find_them() {
+    let plan = Building::Cottage.plan(5, Frame::level([0.; 3]));
+    let whole = plan.built();
+    let parted: BTreeSet<_> = whole.joints.iter().step_by(9).map(|j| j.of).collect();
+    let worn: BTreeMap<_, _> = whole.joints.iter().step_by(7).map(|j| (j.of, 99)).collect();
+    let mut once = Cluster::of(&plan, whole.pieces.clone(), parted.clone());
+    once.wear(&worn);
+    let mut slow = Cluster::begun(&plan, whole.pieces, parted.clone());
+    slow.wear(&worn);
+    let mut goes = 0;
+    while !slow.join(&plan, 7000) {
+        // What is saved meanwhile is what it began with.
+        assert!(slow.waits() && slow.gaps() == parted);
+        assert_eq!(slow.worn().collect::<BTreeMap<_, _>>(), worn);
+        goes += 1;
+    }
+    assert!(goes > 5 && !slow.waits() && !slow.join(&plan, 1));
+    assert_eq!(format!("{:?}", slow.joints), format!("{:?}", once.joints));
 }

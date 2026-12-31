@@ -82,7 +82,7 @@ pub(crate) fn feet(
     out
 }
 
-/// Those of a mesh, but not where a fire melts the snow.
+/// Those of a mesh.
 pub(crate) fn of_mesh(mesh: &Mesh, ground: impl Fn(f32, f32) -> f32) -> Vec<u32> {
     let points = mesh.positions.as_chunks::<3>().0;
     let faces = mesh.indices.as_chunks::<3>().0.iter().filter(|corners| {
@@ -90,15 +90,7 @@ pub(crate) fn of_mesh(mesh: &Mesh, ground: impl Fn(f32, f32) -> f32) -> Vec<u32>
         !matches!(of, Surface::Foliage | Surface::Fabric | Surface::Cut)
     });
     let faces = faces.map(|corners| corners.map(|i| points[i as usize]));
-    let mut out = feet(faces, &ground);
-    out.retain(|&cell| {
-        let [x, y] = middle(cell as usize);
-        mesh.hearths.iter().all(|fire| {
-            let [u, high, v] = fire.origin;
-            high > ground(u, v) + 0.8 || (x - u).hypot(y - v) > 2.5 * fire.radius
-        })
-    });
-    out
+    feet(faces, ground)
 }
 
 /// Those of a stem.

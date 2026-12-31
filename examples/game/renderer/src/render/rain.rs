@@ -142,21 +142,22 @@ pub(super) struct Shelter {
 }
 impl Shelter {
     pub const SIDE: usize = 64;
+    /// How high a roof is that somebody stands below, and not steps or a table (m).
+    const STANDS: f32 = 1.8;
 
-    /// Cells twice as wide as those of a grid, around the middle of what is in it.
-    /// A wall on its own shelters nothing, so a cell needs a roof all over.
+    /// Cells twice as wide as those of a grid, around the middle of the roofs in it.
     fn of(grid: &RoofGrid) -> Self {
-        let high = |x: usize, y: usize| grid.cells[y * ROOF_WIDTH + x].height;
         let half = ROOF_WIDTH / 2;
-        let filled = |i: &usize| {
-            let (a, b) = (2 * i, 2 * i + 1);
-            let any = |of: &dyn Fn(usize, usize) -> f32| {
-                (0..ROOF_WIDTH).any(|j| of(a, j).max(of(b, j)).is_finite())
-            };
-            [any(&high), any(&|i, j| high(j, i))]
+        // A wall on its own shelters nothing, so a cell needs a roof all over.
+        let roof = |x: usize, y: usize| {
+            let all = (0..4).map(|k| (2 * y + k / 2) * ROOF_WIDTH + 2 * x + k % 2);
+            all.map(|i| grid.cells[i].height).fold(f32::MAX, f32::min)
         };
         let from = [0, 1].map(|k| {
-            let mut all = (0..half).filter(|i| filled(i)[k]);
+            let covered = |&i: &usize| {
+                (0..half).any(|j| if k == 0 { roof(i, j) } else { roof(j, i) } > Self::STANDS)
+            };
+            let mut all = (0..half).filter(covered);
             let first = all.next().unwrap_or(0);
             let last = all.next_back().unwrap_or(first);
             (first + last).div_ceil(2).saturating_sub(Self::SIDE / 2)
@@ -166,9 +167,7 @@ impl Shelter {
             if x.max(y) >= half {
                 return 0;
             }
-            let all = (0..4).map(|k| high(2 * x + k % 2, 2 * y + k / 2));
-            let least = all.fold(f32::MAX, f32::min);
-            ((least + 2.) * 12.).round().clamp(0., 255.) as u8
+            ((roof(x, y) + 2.) * 12.).round().clamp(0., 255.) as u8
         });
         Self {
             from: from.map(|v| (ROOF_MIN + 2. * ROOF_CELL * v as f64) as f32),
@@ -177,16 +176,18 @@ impl Shelter {
     }
 }
 
+/// What crosses a trench.
 #[derive(Default)]
 struct GroundShapes {
     platforms: Vec<Platform>,
-    ramps: Vec<Ramp>,
 }
 impl GroundShapes {
     fn from_layout(layout: &PitRoomLayout) -> Self {
         Self {
-            platforms: layout.platforms.clone(),
-            ramps: layout.ramps.clone(),
+            platforms: (layout.platforms.iter())
+                .filter(|p| p.height <= 0.)
+                .copied()
+                .collect(),
         }
     }
     fn ground(&self, p: Vector2, base: f64) -> f64 {
@@ -199,26 +200,6 @@ impl GroundShapes {
             {
                 height = height.max(f64::from(platform.height));
             }
-        }
-        for ramp in &self.ramps {
-            let (x0, x1, z0, z1) = (
-                f64::from(ramp.x0),
-                f64::from(ramp.x1),
-                f64::from(ramp.y0),
-                f64::from(ramp.y1),
-            );
-            if p.x < x0 || p.x > x1 || p.y < z0 || p.y > z1 {
-                continue;
-            }
-            let u = (p.x - x0) / (x1 - x0);
-            let v = (p.y - z0) / (z1 - z0);
-            let fraction = match ramp.uphill {
-                0 => u,
-                1 => 1. - u,
-                2 => v,
-                _ => 1. - v,
-            };
-            height = height.max(f64::from(ramp.height) * fraction);
         }
         height
     }

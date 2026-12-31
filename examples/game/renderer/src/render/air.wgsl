@@ -1,5 +1,6 @@
 // A thing in the haze of the weather. That of the temple is thicker.
-fn hazed(c:vec3<f32>,s:VertexOut)->vec3<f32> {
+fn hazed(base:vec3<f32>,s:VertexOut)->vec3<f32> {
+    let c=impact_light(base,s.position,s.normal,u.view);
     let thick=smoothstep(climate.fog.x,climate.fog.y,-s.view_position.z);
     if thick<=0. {return c;}
     if climate.caves[0].z>1.5 {return mix(c,climate.land.rgb,thick);}

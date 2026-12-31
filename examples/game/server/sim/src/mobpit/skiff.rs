@@ -2,8 +2,8 @@
 //! boarding prompt. Only the active room owns movement. Additional sites
 //! over an open edge are generated from the seed without waking a zone.
 use super::{
-    arena, living, pit_room, terrain, PitRoomContext, PitRoomLayout, RoomTerrain, DOORWAYS,
-    DOOR_HALF, PASSAGE, ROOM_SIZE, WALL_THICKNESS,
+    arena, living, pit_room, stepping_stones, terrain, PitRoomContext, PitRoomLayout, Platform,
+    RoomTerrain, DOORWAYS, DOOR_HALF, PASSAGE, ROOM_SIZE, WALL_THICKNESS,
 };
 use distributed_game::collide::Collider;
 use std::sync::OnceLock;
@@ -41,18 +41,15 @@ impl SkiffClearance {
             open: layout.open,
             local: layout.movement_circles(sites).collect(),
             overlap: OnceLock::new(),
-            supports: layout
-                .ramps
-                .iter()
-                .map(|r| r.collider())
-                .chain(layout.platforms.iter().map(|p| p.collider()))
+            supports: stepping_stones(&layout.platforms)
+                .map(Platform::collider)
                 .collect(),
         }
     }
 
-    /// Highest actual ground support under a rendered point, including
-    /// platforms and sloped ramps above the surveyed terrain. Missing bed
-    /// stays missing unless a physical support spans it.
+    /// Highest actual ground support under a rendered point, including the
+    /// stones across a trench. Missing bed stays missing unless such a stone
+    /// spans it.
     pub fn support(&self, terrain: &RoomTerrain, x: f32, y: f32) -> Option<f32> {
         if !x.is_finite() || !y.is_finite() {
             return None;
@@ -80,8 +77,7 @@ impl SkiffClearance {
         level: f32,
         support: impl Fn(f32, f32) -> Option<f32>,
     ) -> Option<[f32; 2]> {
-        let wet =
-            |h: f32| h >= super::drainage::REEF_FLOOR - 0.01 && level - h >= living::EMBARK_DEPTH;
+        let wet = |h: f32| h >= super::earth::BEDROCK - 0.01 && level - h >= living::EMBARK_DEPTH;
         if !support(from[0], from[1]).is_some_and(wet) || !self.fits(from) {
             return None;
         }
@@ -346,8 +342,6 @@ mod tests {
 
     #[test]
     fn rendered_support_matches_authority_on_raised_and_missing_ground() {
-        let mut ramps = 0;
-        let mut platforms = 0;
         let mut bare = 0;
         let mut missing = 0;
         let mut bridged = 0;
@@ -357,7 +351,6 @@ mod tests {
                 x,
                 y,
             };
-            let layout = pit_room(&ctx);
             let movement = RoomMovement::new(ctx);
             let terrain = terrain(&ctx);
             for y in -44..=44 {
@@ -374,31 +367,17 @@ mod tests {
                         "{ctx:?} at {p:?}"
                     );
                     let bed = terrain.surface(p[0], p[1]).map(|(h, _)| h);
-                    if let Some(h) = found {
-                        bridged += usize::from(bed.is_none());
-                        if bed == Some(h) {
-                            bare += 1;
-                        } else {
-                            ramps +=
-                                usize::from(layout.ramps.iter().any(|r| {
-                                    r.collider().top_at(p).is_some_and(|(top, _)| top == h)
-                                }));
-                            platforms +=
-                                usize::from(layout.platforms.iter().any(|r| {
-                                    r.collider().top_at(p).is_some_and(|(top, _)| top == h)
-                                }));
-                        }
-                    } else {
-                        missing += 1;
-                    }
+                    bare += usize::from(found.is_some() && bed == found);
+                    bridged += usize::from(found.is_some() && bed.is_none());
+                    missing += usize::from(found.is_none());
                 }
             }
             assert_eq!(movement.solids.support(&terrain, 100., 100.), None);
             assert_eq!(movement.solids.support(&terrain, f32::NAN, 0.), None);
         }
         assert!(
-            ramps > 0 && platforms > 0 && bare > 0 && missing > 0 && bridged > 0,
-            "ramps={ramps}, platforms={platforms}, bare={bare}, missing={missing}, bridged={bridged}"
+            bare > 0 && missing > 0 && bridged > 0,
+            "bare={bare}, missing={missing}, bridged={bridged}"
         );
     }
 

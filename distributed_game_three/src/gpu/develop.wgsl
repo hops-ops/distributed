@@ -1,9 +1,3 @@
-// The frame as it is shown.
-@group(1) @binding(0) var glowing:texture_2d<f32>;
-@group(1) @binding(1) var between:sampler;
-@group(1) @binding(2) var regions:texture_2d<f32>;
-@group(1) @binding(3) var smoothly:sampler;
-
 // Brighter light than this rolls off towards white, each colour by itself, as on
 // film: what glows orange gets yellow and then white.
 const SHOULDER=.75;
@@ -14,14 +8,6 @@ fn rolled_off(color:vec3<f32>)->vec3<f32> {
     let rest=1.-SHOULDER;
     let over=max(color-SHOULDER,vec3(0.));
     return min(color,vec3(SHOULDER))+rest*over/(over+rest);
-}
-// An eye sees into the shade beside a sunlit place: a dark region gets lighter as a whole
-// and keeps its contrast. A night stays dark.
-fn into_shade(color:vec3<f32>,uv:vec2<f32>)->f32 {
-    let stops=log2(max(dot(color,vec3(.2126,.7152,.0722)),.002));
-    let region=textureSampleLevel(regions,smoothly,uv,0.).xy;
-    let base=region.x*stops+region.y;
-    return exp2(LIFT*smoothstep(-5.6,-3.6,base)*(1.-smoothstep(-3.2,-1.2,base)));
 }
 // How much farther away a surface is by the pixel, on the side where it changes
 // less.
@@ -72,6 +58,6 @@ fn effect(uv:vec2<f32>)->vec4<f32> {
     let lit=max(vec3(open),((open*(2.0404*bright-.3324)-4.7951*bright+.6417)*open+2.7552*bright+.6903)*open);
     // The sun reaches into a corner. Only the light from all around does not.
     let sunny=smoothstep(.9,2.,max(color.r,max(color.g,color.b)));
-    let glow=textureSampleLevel(glowing,between,uv,0.).rgb;
-    return vec4(rolled_off(color.rgb*mix(lit,vec3(1.),.6*sunny)*into_shade(color.rgb,uv)+glow),min(1.,color.a));
+    let light=exposure(color.rgb,uv);
+    return vec4(rolled_off(color.rgb*mix(lit,vec3(1.),.6*sunny)*light.w+light.rgb),min(1.,color.a));
 }

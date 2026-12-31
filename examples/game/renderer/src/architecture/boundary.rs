@@ -2,170 +2,24 @@
 //! Survey the adjoining land and water, independent of the resident room,
 //! selected material, building reference, season or camera position.
 use super::*;
-use game_sim::mobpit::{boss_room, drainage::survey, hood_of, open_sides, MAX_ROOM, ROOM_SIZE};
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Treatment {
-    Civic,
-    Rural,
-    Rock,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct Span {
-    pub seed: u32,
-    pub biome: u8,
-    pub sea: f32,
-    pub wet: f32,
-    pub treatment: Treatment,
-}
-
-fn climate(ctx: &PitRoomContext, owner: (i32, i32), point: [f32; 2]) -> (f32, f32, u8) {
-    let local = point.map(|p| (p + HALF) * grid::CELL / ROOM_SIZE);
-    let elevation = grid::height(ctx.seed, owner, (local[0], local[1]));
-    let moisture = grid::moisture(ctx.seed, owner, (local[0], local[1]));
-    (elevation, moisture, grid::biome_of(elevation, moisture))
-}
-
-fn treatment(seed: u32, biome: u8, height: f32, moisture: f32, sea: f32, wet: f32) -> Treatment {
-    let roll = grid::unit(grid::hash32(seed ^ 8921));
-    // High exposed ridges, wetlands and deep woodland carry fractured
-    // stone. Dry village and pastoral land retains a human-scale wall.
-    let wild = match biome {
-        0 => 0.72,
-        1 => 0.16,
-        2 => 0.55,
-        _ => 0.12,
-    } + 0.23 * wet
-        + 0.15 * ((height - 0.62) / 0.26).clamp(0., 1.)
-        + 0.10 * ((moisture - 0.60) / 0.30).clamp(0., 1.);
-    if sea > 0.28 {
-        if sea < 0.9 && roll > 0.93 {
-            Treatment::Rural
-        } else {
-            Treatment::Rock
-        }
-    } else if roll < wild.min(0.96) {
-        Treatment::Rock
-    } else if matches!(biome, 1 | 3) && wet < 0.55 && roll > 0.83 {
-        Treatment::Civic
-    } else {
-        Treatment::Rural
-    }
-}
-
-pub(super) fn span(ctx: &PitRoomContext, piece: &WallPiece) -> Option<Span> {
-    let frame = WallFrame::new(piece);
-    if frame.length <= 1. {
-        return None;
-    }
-    let along = if frame.along_x { piece.x } else { piece.y } as f32;
-    let edge = if frame.along_x { piece.y } else { piece.x };
-    let owner = if frame.along_x {
-        (ctx.x, ctx.y.wrapping_sub(i32::from(edge < 0.)))
-    } else {
-        (ctx.x.wrapping_sub(i32::from(edge < 0.)), ctx.y)
-    };
-    let salt = 7231 + u32::from(frame.along_x) * 2 + u32::from(along > 0.);
-    let seed = grid::mix(ctx.seed, salt, owner.0, owner.1);
-    let on_edge = |u, v| if frame.along_x { [u, v] } else { [v, u] };
-    let (height, moisture, biome) = climate(ctx, owner, on_edge(along, HALF));
-    let next = if frame.along_x {
-        (owner.0, owner.1.wrapping_add(1))
-    } else {
-        (owner.0.wrapping_add(1), owner.1)
-    };
-    let mut sea = 0.;
-    let mut wet = 0.;
-    // Survey the banks on both sides of the artificial wall foundation.
-    // Coordinates and arithmetic are identical for the opposite owner.
-    for dt in [-0.42, -0.21, 0., 0.21, 0.42] {
-        let u = along + frame.length * dt;
-        for (cell, across) in [(owner, HALF - 1.8), (next, -HALF + 1.8)] {
-            let [x, y] = on_edge(u, across);
-            let water = survey(ctx.seed, cell, x, y);
-            sea += water.sea * 0.1;
-            wet += ((water.depth + 0.05) * 4.).clamp(0., 1.) * 0.1;
-        }
-    }
-    Some(Span {
-        seed,
-        biome,
-        sea,
-        wet,
-        treatment: treatment(seed, biome, height, moisture, sea, wet),
-    })
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum GateKind {
-    Arch,
-    Lintel,
-}
+pub(super) use game_sim::mobpit::boundary::{span, GateKind, Span, Treatment};
+use game_sim::mobpit::{
+    boss_room,
+    boundary::{climate, treatment},
+    drainage::survey,
+    hood_of, open_sides, MAX_ROOM,
+};
 
 pub(super) fn gate(ctx: &PitRoomContext, edge: u8) -> Option<(Point, f32, u8, GateKind)> {
+    let (kind, biome) = game_sim::mobpit::boundary::gate(ctx, edge)?;
     let out = HALF + WALL_THICKNESS * 0.5;
-    let (owner, center, horizontal, salt) = match edge {
-        1 => ((ctx.x, ctx.y), [out, 0., 0.], false, 7220),
-        2 => ((ctx.x.wrapping_sub(1), ctx.y), [-out, 0., 0.], false, 7220),
-        4 => ((ctx.x, ctx.y), [0., 0., out], true, 7221),
-        8 => ((ctx.x, ctx.y.wrapping_sub(1)), [0., 0., -out], true, 7221),
-        _ => return None,
+    let (center, angle) = match edge {
+        1 => ([out, 0., 0.], FRAC_PI_2),
+        2 => ([-out, 0., 0.], FRAC_PI_2),
+        4 => ([0., 0., out], 0.),
+        _ => ([0., 0., -out], 0.),
     };
-    let key = grid::mix(ctx.seed, salt, owner.0, owner.1);
-    let on_edge = |along| {
-        if horizontal {
-            [along, HALF]
-        } else {
-            [HALF, along]
-        }
-    };
-    let (_, _, biome) = climate(ctx, owner, on_edge(0.));
-    let mut river: f32 = 0.;
-    let mut sea: f32 = 0.;
-    let mut dry = 0;
-    let neighbor = if horizontal {
-        (owner.0, owner.1.wrapping_add(1))
-    } else {
-        (owner.0.wrapping_add(1), owner.1)
-    };
-    for along in [-2.2, 0., 2.2] {
-        for (cell, across) in [(owner, HALF - 2.), (owner, HALF), (neighbor, -HALF + 2.)] {
-            let [x, y] = if horizontal {
-                [along, across]
-            } else {
-                [across, along]
-            };
-            let water = survey(ctx.seed, cell, x, y);
-            river = river.max(water.flow);
-            sea = sea.max(water.sea);
-            dry += usize::from(water.depth < 0.);
-        }
-    }
-    // A framed river prospect is a regional landmark in its own right.
-    // Deep marine openings and wild ridges otherwise stay mostly bare.
-    let roll = grid::unit(grid::hash32(key ^ 151));
-    let drawn = |room| game_sim::mobpit::wonders::look(ctx.seed, room).is_some();
-    let kind = if drawn(owner) || drawn(neighbor) || (river > 0.38 && sea < 0.38) {
-        GateKind::Arch
-    } else if sea > 0.38 {
-        (roll < 0.10).then_some(GateKind::Arch)?
-    } else if dry >= 6 && matches!(biome, 1 | 3) {
-        if roll < 0.24 {
-            GateKind::Arch
-        } else if roll < 0.52 {
-            GateKind::Lintel
-        } else {
-            return None;
-        }
-    } else if roll < 0.09 {
-        GateKind::Arch
-    } else if roll < 0.22 {
-        GateKind::Lintel
-    } else {
-        return None;
-    };
-    Some((center, if horizontal { 0. } else { FRAC_PI_2 }, biome, kind))
+    Some((center, angle, biome, kind))
 }
 
 /// Low, massive rural gate with a weathered stone lintel. Its decorative

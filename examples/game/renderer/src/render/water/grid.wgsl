@@ -1,10 +1,11 @@
 // Match fallback-water.ts on the unlit combat grid. UVs encode the site
 // in room units. The projection hook forwards the original Y (column
-// depth) to shade() in red. The sheet itself is always at basin level.
+// depth) to shade() in red. Moving local pools use the same half-metre samples as prediction.
 @group(1) @binding(0) var<storage,read> grid_conditions: array<vec4<f32>>;
 
 fn deform(position:vec3<f32>, normal:vec3<f32>, uv:vec2<f32>) -> vec3<f32> {
-    return vec3(position.x,u.custom[0].x,position.z);
+    let h=pool_height(uv,grid_conditions[25].x,u.custom[0].x);
+    return vec3(position.x,h.x,position.z);
 }
 
 fn shade(surface: VertexOut, base: vec4<f32>) -> vec4<f32> {
@@ -21,6 +22,9 @@ fn shade(surface: VertexOut, base: vec4<f32>) -> vec4<f32> {
     var slope = ripple * vec2(cos(a) + .5*cos(b) + .18*cos(c)*detail,
                               .7*sin(b) - .42*cos(a) + .16*sin(c)*detail);
     let wet = smoothstep(0., .06, column_depth) * detail;
+    let rush = wet*surface.color.g;
+    let eddy = inlet(surface.uv,t,rush);
+    slope += .095*eddy.xy;
     var foam_wake = 0.;
     var height_wake = 0.;
     // The same bounded wake packets as fallback-water.ts. The phase
@@ -68,7 +72,8 @@ fn shade(surface: VertexOut, base: vec4<f32>) -> vec4<f32> {
 
     let lace = .45 + .55*smoothstep(-.2, .7, sin(a*1.5 + sin(b)) + .32*cos(c));
     let signed_bank = (column_depth - .025 - .008*sin(a + t)) / .014;
-    let foam = exp(-signed_bank*signed_bank)*lace*smoothstep(0., .008, column_depth);
+    let foam = exp(-signed_bank*signed_bank)*lace*smoothstep(0., .008, column_depth)
+        +.73*lace*eddy.z;
     color = mix(color, vec3(.73, .89, .84), foam*.64);
     color *= 1. + clamp(height_wake * .17 * wet, -.22, .28);
     color = mix(color, vec3(.76, .93, .89), clamp(foam_wake * wet * .30, 0., .62));

@@ -929,7 +929,7 @@ mod tests {
             assert_eq!(transfers, 1);
         }
         assert!(!admissible(&PitState {
-            z: REEF_FLOOR - 0.1,
+            z: earth::BEDROCK - 0.1,
             ..Default::default()
         }));
     }

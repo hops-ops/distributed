@@ -1,5 +1,30 @@
 fn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32>{return p;}
 
+// Hash the individual stars on a stereographic grid. No seams or
+// drifting screen space speckles as a pilot banks or looks around.
+fn starlight(d:vec3<f32>)->vec3<f32>{
+    let grid=d.xz*(134./(1.+d.y));
+    let cell=floor(grid);
+    let b=spark(cell);
+    let point=.18+.64*vec2(spark(cell+7.),spark(cell-113.));
+    let q=fract(grid)-point;
+    let star=exp(-dot(q,q)*106.)*smoothstep(.936,1.,b);
+    let hue=mix(vec3(.466,.651,.85),vec3(.923,.733,.593),spark(cell+29.));
+    return hue*star*smoothstep(.093,.54,d.y);
+}
+
+fn moonlight(ray:vec3<f32>,angle:f32)->vec3<f32>{
+    // Reconstruct a sphere inside the lit disc and shade the terminator.
+    let r=angle/.017;
+    let halo=vec3(.178,.26,.41)*(.0008/(.0011+angle*angle));
+    if r>1.13 {return halo;}
+    let n=(ray-SUN)/.017-SUN*sqrt(max(0.,1.-r*r));
+    let sun=max(0.,dot(n,vec3(-.884,-.023,-.467)));
+    let maria=billow(n.xy*3.32+vec2(n.z*.74));
+    let body=vec3(.851,.909,1.)*(.192+1.07*sqrt(sun))*(.697+.52*maria);
+    return halo+body*(1.-smoothstep(.938,1.083,r));
+}
+
 // Integrate optical thickness from the viewer up through the cumulus.
 // Ray offsets, the sun path and the shadow on the ground are all in metres.
 fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
@@ -10,7 +35,10 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let high=(d.xz*vec2(1.64,6.81))/(h+.135)+wind;
     let hair=billow(high+billow(high*.59));
     let cirrus=smoothstep(.456,.79,hair)*.26*smoothstep(.037,.28,h);
-    let atm=mix(twilight(d),vec3(1.,.956,.854),cirrus);
+    let dusk=flight.light.x;
+    let highLight=mix(vec3(1.,.956,.854),vec3(.473,.416,.572),dusk);
+    var atm=mix(twilight(d),highLight,cirrus);
+    if dusk>0. && d.y>.093 {atm+=starlight(d)*dusk*(1.-cirrus);}
     let grain=spark(s.clip.xy)-.5;
     var see=1.;
     var clouds=vec3(0.);
@@ -44,12 +72,34 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         }
     }
     let fade=smoothstep(.063,.286,h);
+    if dusk>0. {
+        let rim=clamp(-d.x*.84+.16,0.,1.)*exp(-.79*h);
+        let silver=vec3(.172,.243,.417)+vec3(.465,.061,.009)*rim;
+        let under=vec3(.065,.078,.115)*(1.-see);
+        clouds=mix(clouds,clouds*silver+under,dusk);
+    }
     var rgb=mix(atm,clouds+see*atm,fade);
     let crest=max(0.,max(rgb.r,rgb.g)-.862);
     rgb=rgb/(1.+.41*crest);
     let angle=length(d-SUN);
     let disc=stripe(angle,.011,.0015);
     let corona=.0036/(.0052+angle*angle)+.234*exp(-angle*6.);
-    rgb+=GOLD*(corona+disc)*(.222+.778*see);
+    rgb+=GOLD*(corona+disc)*(.222+.778*see)*(1.-dusk);
+    if dusk>0. {rgb+=moonlight(d,angle)*dusk*see;}
+    // A ragged underside and wind-sheared virga mark the two showers
+    // from outside, including from the ground at Kestrel.
+    let basePoint=u.camera.xz+d.xz*((779.-u.camera.y)/max(h,.104));
+    let cover=rainAt(basePoint*vec2(1.,-1.))*smoothstep(.123,.28,d.y);
+    let column=rainDepth(d,7600.);
+    if cover>0. || column>0. {
+        let shaft=vec2(dot(d.xz,vec2(.74,-.61)),d.y-.19*d.x)*vec2(102.,7.);
+        let veilNoise=billow(shaft+vec2(.17,.91)*clockTime());
+        let grey=rainLight(mu);
+        let deck=grey*(.464+.41*hair+.226*see);
+        rgb=mix(rgb,deck,1.-pow(1.-cover,3.));
+        let scattering=1.-exp(-column*(.00109+.00134*veilNoise));
+        let shafts=grey*(.89+.155*veilNoise+.06*hair);
+        rgb=mix(rgb,shafts,scattering);
+    }
     return vec4(rgb+grain*.01,1.);
 }

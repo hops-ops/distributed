@@ -323,7 +323,7 @@ pub(super) fn shoal(
         let u = (x + a * radius).clamp(-HALF, HALF);
         let v = (y + b * radius).clamp(-HALF, HALF);
         (!support(u, v)
-            .is_some_and(|bed| bed >= super::drainage::REEF_FLOOR - 0.01 && level - bed >= draft))
+            .is_some_and(|bed| bed >= super::earth::BEDROCK - 0.01 && level - bed >= draft))
         .then_some([u, v])
     };
     for (i, [a, b]) in QUADRANT.into_iter().enumerate() {
@@ -553,18 +553,37 @@ impl WaterContact {
         position: [f32; 2],
         fractured: bool,
     ) -> Self {
+        Self::at_level(ctx, field, seconds, position, fractured, None)
+    }
+
+    /// A draining pool can lose the regional current while its ice
+    /// still supports a traveller. Evaluate cover at the actual surface.
+    pub fn at_level(
+        ctx: &PitRoomContext,
+        field: WaterField,
+        seconds: f64,
+        position: [f32; 2],
+        fractured: bool,
+        local: Option<f32>,
+    ) -> Self {
         let (owner, p) = water_owner(ctx, position);
         let center = if owner.x == ctx.x && owner.y == ctx.y {
             field
         } else {
             water_field(&owner, seconds)
         };
-        let (level, slope) = stage_and_slope(owner, center, seconds, p);
-        let solid = !fractured
+        let (regional, slope) = stage_and_slope(owner, center, seconds, p);
+        let level = local.unwrap_or(regional);
+        let solid = level >= super::earth::BEDROCK
+            && !fractured
             && IceSite::new(&owner, p).fraction(ice_line(owner.seed, seconds), level)
                 >= SOLID_COVER;
-        let wind = Front::at(owner.seed, world(&owner, p), seconds).wind;
-        let velocity = CurrentSite::new(&owner, p).flow_at(slope, wind);
+        let velocity = if level < regional - 0.05 {
+            [0.; 2]
+        } else {
+            let wind = Front::at(owner.seed, world(&owner, p), seconds).wind;
+            CurrentSite::new(&owner, p).flow_at(slope, wind)
+        };
         Self {
             level,
             solid,
@@ -576,7 +595,16 @@ impl WaterContact {
     /// sampled water until the authority publishes the next observation.
     pub fn encode(self) -> u32 {
         let q = |speed: f32| ((speed * 32.).round().clamp(-96., 96.) as i8) as u8;
-        ((self.level + 1.) * 1000.).round().clamp(1., 1023.) as u32
+        // Keep the legacy ten-bit range for natural water. The unused
+        // upper bits extend it in millimetres below -0.999 m.
+        let height = ((self.level + 1.) * 1000.).round() as i32;
+        let code = if height <= 0 {
+            (1024 - height).min(32767)
+        } else {
+            height.min(1023)
+        } as u32;
+        (code & 1023)
+            | ((code >> 10) << 27)
             | if self.solid { FROZEN } else { 0 }
             | (u32::from(q(self.velocity[0])) << 11)
             | (u32::from(q(self.velocity[1])) << 19)
@@ -587,6 +615,9 @@ impl WaterContact {
         Self {
             level: if packed == 0 {
                 BASIN.level()
+            } else if packed >> 27 != 0 {
+                let code = ((packed >> 27) << 10) | (packed & 1023);
+                -1. - (code - 1024) as f32 * 0.001
             } else {
                 (packed & 1023) as f32 * 0.001 - 1.
             },
@@ -596,7 +627,7 @@ impl WaterContact {
     }
 
     fn draft(self, bed: f32) -> f32 {
-        if bed < super::drainage::REEF_FLOOR - 0.01 {
+        if bed < super::earth::BEDROCK - 0.01 {
             0.
         } else {
             self.level - bed

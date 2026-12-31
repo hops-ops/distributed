@@ -437,3 +437,74 @@ test('resident snapshots update water readings without terrain and reset across 
 		assert.equal(map.waterAt(seed+1,-size,-size).live,false);
 	} finally { map.dispose(); }
 });
+
+
+test('pool-only resident surveys preserve exact readings without repainting sub-centimetre changes', async () => {
+	const { parseRoomSurveys, rasterKey } = await import('../src/mobpit/map-survey.ts');
+	const raw = { x: 0, y: 0, levels: Array(4).fill(-0.48), ice: '0'.repeat(64) };
+	const read = (pools, earth) => parseRoomSurveys(JSON.stringify([{ ...raw, pools, earth }]))[0];
+	const a = read([[4, -2.001]], []), b = read([[4, -2.004]]), c = read([[4, -2.006]]);
+	assert.equal(a.earth.cuts.size, 0);
+	assert.equal(a.earth.pools.get(4), -2.001);
+	assert.equal(b.earth.pools.get(4), -2.004);
+	assert.equal(rasterKey(a), rasterKey(b));
+	assert.notEqual(rasterKey(b), rasterKey(c));
+	assert.equal(read([[4, -15]]).earth, undefined);
+	assert.equal(read([[4, null]]).earth.pools.get(4), null);
+	const map = new TerrainMap({ loaded: () => false });
+	const seed = PIT_WORLD.defaultSeed;
+	try {
+		map.prepare(seed, 0, 0, PIT_WORLD.roomSize);
+		map.tiles.set(`${seed}:0:0`, { bed: { minX: -20, minY: -20, cell: 20, nx: 3, ny: 3, heights: Array(9).fill(-3) } });
+		map.setSurvey([a]);
+		const revision = map.surveyVersion, raster = map.rasterVersion;
+		map.setSurvey([b]);
+		assert.equal(map.waterAt(seed, 0, 0).level, -2.004);
+		assert.equal(map.surveyVersion, revision + 1);
+		assert.equal(map.rasterVersion, raster);
+		map.setSurvey([b]);
+		assert.equal(map.surveyVersion, revision + 1);
+		map.setSurvey([c]);
+		assert.equal(map.waterAt(seed, 0, 0).level, -2.006);
+		assert.equal(map.rasterVersion, raster + 1);
+		map.setSurvey([{ ...c, ice: '1'.repeat(64) }]);
+		assert.equal(map.waterAt(seed, 0, 0).ice, true, 'a drained pool can refreeze below the regional level');
+		map.setSurvey([{ ...read([[4, null]]), ice: '1'.repeat(64) }]);
+		assert.equal(map.waterAt(seed, 0, 0).ice, false, 'dry ground cannot support ice');
+	} finally { map.dispose(); }
+});
+
+test('pond water on an intact slab leaves the lower passage dry on the map', async () => {
+	const { parseRoomSurveys } = await import('../src/mobpit/map-survey.ts');
+	const nx = 81, bed = { minX: -20, minY: -20, cell: 0.5, nx, ny: nx, heights: Array(nx * nx).fill(0) };
+	const k = 40 * nx + 40, posts = [k, k + 1, k + nx, k + nx + 1];
+	const read = (level, roofs = [[k, -2.5, -1]]) => parseRoomSurveys(JSON.stringify([{
+		x: 0, y: 0, levels: Array(4).fill(-0.48), ice: '0'.repeat(64),
+		earth: posts.map(i => [i, 5]), pools: posts.map(i => [i, level]), roofs
+	}]))[0];
+	const pond = read(-0.48), stream = read(-3), breach = read(-0.48, []);
+	const sample = surveyPoint(bed, 0.25, 0.25, pond.earth);
+	assert.equal(sample.dry, true);
+	assert.equal(sample.water, -5);
+	assert.deepEqual(sample.above, { level: -0.48, bed: -1 });
+	assert.equal(surveyPoint(bed, 0.25, 0.25, stream.earth).water, -3);
+	assert.equal(surveyPoint(bed, 0.25, 0.25, breach.earth).water, -0.48);
+	assert.notDeepEqual(rasterTopography(bed, 1, MAP_TILE_SIZE, pond),
+		rasterTopography(bed, 1, MAP_TILE_SIZE, read(null)));
+	const map = new TerrainMap({ loaded: () => false });
+	const seed = PIT_WORLD.defaultSeed;
+	try {
+		map.prepare(seed, 0, 0, PIT_WORLD.roomSize);
+		map.tiles.set(`${seed}:0:0`, { bed });
+		map.setSurvey([pond]);
+		assert.equal(map.waterAt(seed, 0.25, 0.25).level, -5);
+		assert.deepEqual(map.waterAt(seed, 0.25, 0.25).above, sample.above);
+		const gate = cutProfileAt(0.25, 0.25);
+		const profile = passageProfile(gate, (x, y) => map.heightAt(seed, x, y),
+			(x, y) => map.waterAt(seed, x, y), (x, y) => map.sampleAt(seed, x, y)?.roof);
+		const panel = {};
+		drawPassage(panel, gate, profile, sample.cut);
+		assert.match(panel.innerHTML, /Tunnel.*2\.50 m clear.*1\.50 m roof · Water above/);
+		assert.doesNotMatch(panel.innerHTML, /452 cm water/);
+	} finally { map.dispose(); }
+});

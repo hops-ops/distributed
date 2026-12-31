@@ -31,6 +31,10 @@ const SHOVE: f32 = 0.06;
 /// A stone rings, and does not crack, below so many times the work that opens a
 /// crack through all of it.
 const RINGS: f32 = 2.;
+/// The same for a joint and all of a blow that goes into the joints there, as a part of
+/// the work that would part it now. Pellets do not shift a drum of half a ton, however
+/// many hit it.
+const STIRS: f32 = 0.25;
 /// About how wide a plate of old plaster is (m), and the work that takes it off
 /// its laths (J/m²).
 const PLATE: f32 = 0.24;
@@ -38,6 +42,8 @@ const LOOSE: f32 = 100.;
 /// Work that surely cracks a sheet (J), and voxels that are too few for that.
 const CRACKS: f32 = 150.;
 const SHEET: usize = 24;
+/// How deep something that does 1 J/m² to a stone goes into it (m).
+const CRATER: f32 = 0.01;
 /// Nothing is closer than this to what goes off (m).
 const CLOSEST: f32 = 0.3;
 
@@ -81,6 +87,16 @@ fn apart(a: V3, b: V3) -> f32 {
 }
 
 impl Joint {
+    /// The place in it that is the closest to another one.
+    fn nearest(&self, to: V3) -> V3 {
+        let off: V3 = std::array::from_fn(|k| to[k] - self.center[k]);
+        (1..3).fold(self.center, |at, k| {
+            let (axis, reach) = (self.axes[k], self.reach[k]);
+            let on = super::dot(off, axis).clamp(-reach, reach);
+            std::array::from_fn(|i| at[i] + on * axis[i])
+        })
+    }
+
     /// How much of its area (m²) feels a blow.
     fn feels(&self, at: V3) -> f32 {
         let off: V3 = std::array::from_fn(|k| at[k] - self.center[k]);
@@ -98,14 +114,23 @@ impl Joint {
         close * (-(apart(left, [0.; 3]) / FELT).powi(2)).exp()
     }
 
-    /// Take a blow, and tell whether it parts. What weighs on it holds it as well:
-    /// blow by blow that has to be shoved aside against its friction.
-    fn gives(&mut self, work: f32) -> bool {
+    /// The work that would part it now. What weighs on it holds it as well: blow by blow
+    /// that has to be shoved aside against its friction.
+    fn holds(&self) -> f32 {
         let [x, y, z, ..] = self.force.map(|v| v as f32);
         let weight = (-super::dot([x, y, z], self.axes[0])).max(0.);
         let way = SHOVE * self.reach[1].min(self.reach[2]);
+        self.left + way * self.bond.friction * weight
+    }
+
+    /// Take its share of a blow, and tell whether it parts.
+    fn gives(&mut self, work: f32, blow: f32) -> bool {
+        let holds = self.holds();
+        if blow < STIRS * holds {
+            return false;
+        }
         self.left -= work;
-        self.left <= -way * self.bond.friction * weight
+        work >= holds
     }
 }
 
@@ -158,9 +183,10 @@ impl Cluster {
         let feels: Vec<f32> = self.joints.iter().map(|j| j.feels(blow.at)).collect();
         let all = feels.iter().sum::<f32>() + FIRM;
         let takes = 1. - (1. - takes) * (1. - FIRM / all);
+        let blow = blow.work * (1. - takes);
         for i in (0..self.joints.len()).rev() {
-            let work = blow.work * (1. - takes) * feels[i] / (all - FIRM).max(1e-9);
-            if self.joints[i].gives(work) {
+            let work = blow * feels[i] / (all - FIRM).max(1e-9);
+            if self.joints[i].gives(work, blow) {
                 self.part(i);
             }
         }
@@ -169,12 +195,19 @@ impl Cluster {
 
     /// Something goes off at a place. Its pressure goes into all joints and pieces
     /// around, less of it further away: `work` is what it does on a square metre
-    /// one metre away. Ask [`Cluster::shed`] afterwards.
-    pub fn blast(&mut self, plan: &Plan, blow: Blow, key: u32) {
+    /// one metre away. A place in the `shade` of others is so much further away. Ask
+    /// [`Cluster::shed`] afterwards.
+    pub fn blast(&mut self, plan: &Plan, blow: Blow, shade: impl Fn(V3) -> f32, key: u32) {
         let does = |far: f32| blow.work / far.max(CLOSEST).powi(2);
         for i in (0..self.joints.len()).rev() {
             let joint = &mut self.joints[i];
-            if joint.gives(does(apart(joint.center, blow.at)) * joint.area) {
+            let far = apart(joint.center, blow.at);
+            // Most would not feel it in the open either.
+            if does(far) * joint.area < STIRS * joint.holds() {
+                continue;
+            }
+            let work = does(far + shade(joint.nearest(blow.at))) * joint.area;
+            if joint.gives(work, work) {
                 self.part(i);
             }
         }
@@ -184,8 +217,12 @@ impl Cluster {
             let on = frame.find(blow.at);
             let [lo, hi] = seat.ends().map(|p| p.map(|v| 1e-3 * f32::from(v)));
             let near: V3 = std::array::from_fn(|k| on[k].clamp(lo[k], hi[k]));
-            let does = does(apart(near, on));
-            if does < seat.material.traits().toughness {
+            let (far, tough) = (apart(near, on), seat.material.traits().toughness);
+            if does(far) < tough {
+                continue;
+            }
+            let does = does(far + shade(frame.place(near)));
+            if does < tough {
                 continue;
             }
             // Its widest side faces the blow.
@@ -198,9 +235,9 @@ impl Cluster {
                 at: frame.place(near),
                 work: does * a * b,
             };
-            // A crater in a stone is as deep as the work goes.
+            // Its crater in a stone grows like the cube root of what does it.
             let deep = match seat.breaks() {
-                Breaks::Chunks => f32::MAX,
+                Breaks::Chunks => CRATER * does.cbrt(),
                 breaks => breaks.bite(),
             };
             let parts = crack(plan, piece, own, deep, key ^ place as u32);
@@ -293,7 +330,7 @@ fn off(point: V3, middle: V3, half: V3) -> f32 {
 }
 
 /// How far a point on its lattice is from a seat.
-fn away(seat: &Seat, point: V3) -> f32 {
+pub(super) fn away(seat: &Seat, point: V3) -> f32 {
     let half = seat.size.map(|v| 0.5e-3 * f32::from(v));
     let middle = std::array::from_fn(|k| 1e-3 * f32::from(seat.at[k]) + half[k]);
     off(point, middle, half)
@@ -431,6 +468,10 @@ fn crack(plan: &Plan, piece: Piece, blow: Blow, deep: f32, key: u32) -> Vec<Piec
             }
         }
     };
+    // A push breaks nothing.
+    if sets == [piece.cells] {
+        return vec![piece];
+    }
     parts(seat, piece.seat, &sets)
 }
 
@@ -575,11 +616,28 @@ fn shards(seat: &Seat, cells: Cells, hit: V3, key: u32) -> Vec<Cells> {
     fall
 }
 
+/// Knock the spurs off a broken stone: all that lost more than half of what
+/// held it.
+fn dress(seat: &Seat, cells: &mut Cells) {
+    let around = |cells: &Cells, i: usize| beside(seat, i).filter(|&(_, n)| cells.has(n)).count();
+    let mut open: Vec<usize> = cells.iter().collect();
+    while let Some(i) = open.pop() {
+        let holds = around(cells, i);
+        if cells.has(i) && holds > 0 && 2 * holds < around(&seat.cells, i) {
+            cells.take(i);
+            open.extend(beside(seat, i).map(|(_, next)| next));
+        }
+    }
+}
+
 /// Everything in these sets that hangs together, but for gravel.
 pub(super) fn parts(seat: &Seat, of: u16, sets: &[Cells]) -> Vec<Piece> {
     let mut out = Vec::new();
     for set in sets {
         let mut left = *set;
+        if seat.breaks() == Breaks::Chunks {
+            dress(seat, &mut left);
+        }
         while let Some(first) = left.iter().next() {
             left.take(first);
             let (mut cells, mut open) = (Cells::default(), vec![first]);

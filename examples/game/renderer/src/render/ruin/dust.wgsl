@@ -14,7 +14,10 @@ const TUFTS:f32=4.;
 const EARTH:f32=5.;
 const SPRAY:f32=6.;
 // How long it hangs in the air (s): `Blow::lasts`.
-fn puff_lasts()->f32{return min(1.9+2.4*u.custom[0].y,6.);}
+fn puff_lasts()->f32{
+    let limit=select(6.,select(3.65,2.35,u.custom[3].w>5.5),u.custom[3].w>4.5);
+    return min(1.9+2.4*u.custom[0].y,limit);
+}
 fn puff_age()->f32{return climate.field.x-u.custom[0].x;}
 fn puff_flies(kind:f32)->bool{return abs(u.custom[3].w-kind)<.5;}
 fn impact_charge()->bool{return u.custom[3].w>4.5;}
@@ -66,9 +69,24 @@ fn deform(r:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32>{
         at+=.16*size*age*out;
         spin+=(k.y-.5)*age;
         if impact_charge() {
-            // A fast pressure front with slower, rising columns of dirt.
-            let loft=(1.-exp(-5.*age))*(.27+1.51*k.z);
-            at+=vec3(0.,loft,.0)+u.custom[1].xyz*spread*.64;
+            // The fine fraction skims radially along the lip, ahead of
+            // slower, tumbling jets. These have different fall times even
+            // when several charges go off together.
+            let fan=smoothstep(.24,.42,k.y);
+            let spray=puff_flies(SPRAY);
+            let lift=select(1.,1.57,spray);
+            // Each jet launches along its own axis. Slow its leading
+            // edge first so the fine debris curls back over the plume.
+            let lobe=(1.-exp(-5.3*age))*(.48+1.78*k.z);
+            let roll=sin(min(age*3.6,3.14));
+            at+=vec3(0.,lobe*lift,.0)+u.custom[1].xyz*lobe*(.65+.33*roll);
+            at.x+=.26*age*climate.field.y;
+            let front=1.-exp(-7.2*age);
+            let lip=out*front*(1.84+.43*k.x)*size+vec3(0.,.13+.22*spread,0.);
+            at=mix(lip,at,fan);
+            let settles=1.-smoothstep(.39,1.46,age);
+            wide*=mix(.69*settles,.82+.34*spread,fan);
+            spin+=(k.z-.5)*front*1.86;
             if clearance>0. {
                 // The front spreads along the ceiling, then settles.
                 at+=out*.38*max(0.,at.y-.6*clearance);
@@ -77,22 +95,36 @@ fn deform(r:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32>{
             }
         }
     } else if impact_charge() {
-        let t=min(age,1.8);
+        let spray=puff_flies(SPRAY);
         let launch=out*(1.13+2.36*k.z)+u.custom[1].xyz*1.75;
-        at=launch*t+vec3(0.,t*(2.25+4.9*k.y-4.905*t),0.);
-        let radius=select(.024+.09*k.x*k.x,.014+.038*k.x,puff_flies(SPRAY));
-        var above=at.y;
+        let radius=select(.038+.108*k.x*k.x,.015+.046*k.x,spray);
+        let floor_y=select(min(0.,radius-u.custom[0].z),-.03,spray);
+        var up=launch.y+2.25+4.9*k.y+select(0.,1.1,spray);
+        var start_y=0.;
+        var elapsed=age;
         if clearance>0. {
-            // Solve the first intersection with the ceiling. After impact
-            // the same parabola continues with a damped downward velocity.
-            let v=launch.y+2.25+4.9*k.y;
-            let hit=sqrt(max(0.,v*v-19.62*max(0.,clearance-radius)));
-            let since=max(0.,t-(v-hit)/9.81);
-            at.y-=1.28*hit*since;
-            above=at.y+u.custom[0].z;
+            // Solve the ascending intersection first. The clod comes
+            // back down from that same point with a damped velocity.
+            let h=max(0.,clearance-radius);
+            let speed=sqrt(max(0.,up*up-19.62*h));
+            let hit=(up-speed)/9.81;
+            if speed>0. && hit<age {
+                start_y=h;
+                elapsed-=hit;
+                up=-.28*speed;
+            }
         }
-        wide=radius*smoothstep(-.28,.03,above)*(1.-smoothstep(1.38,1.8,age));
-        spin+=t*(6.+9.*k.x);
+        let speed=sqrt(up*up+19.62*(start_y-floor_y));
+        let landed=(up+speed)/9.81;
+        let rebound=select(.17+.13*k.z,0.,spray)*speed;
+        let hop=2.*rebound/9.81;
+        let since=max(0.,elapsed-landed);
+        let t=age-since+.36*min(hop,since);
+        at=launch*t;
+        at.y=select(start_y+elapsed*(up-4.905*elapsed),floor_y+max(0.,since*(rebound-4.905*since)),since>0.);
+        wide=radius*(1.-smoothstep(hop,hop+.23,since));
+        // The stone shader rotates solid fragments in three dimensions.
+        spin=select(0.,turn+t*(6.+9.*k.x),spray);
     } else if puff_flies(SPARKS) || puff_flies(SPLINTERS) {
         let s=streak(k,turn,age);
         let c=vec2(uv.x,2.*uv.y-1.);
@@ -115,7 +147,8 @@ fn deform(r:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32>{
         let t=min(age,lands);
         at=out*((.5+1.7*k.z)*t+.4*size*k.y)+vec3(0.,up*t-4.905*t*t,0.);
         wide=(.010+select(.020,.034,puff_flies(SHARDS))*k.y*k.z)*smoothstep(puff_lasts(),puff_lasts()-.5,age);
-        spin+=14.*(k.y-.3)*t;
+        // Glass is flat. The rest is solid, and `bit` turns it.
+        spin=select(0.,spin+14.*(k.y-.3)*t,puff_flies(SHARDS));
     }
     let c=vec2(uv.x,2.*uv.y-1.);
     let q=vec2(c.x*cos(spin)-c.y*sin(spin),c.x*sin(spin)+c.y*cos(spin));
@@ -126,6 +159,31 @@ fn puff_hash(p:vec2<f32>)->f32{return fract(sin(dot(p,vec2(127.1,311.7)))*43758.
 fn puff_noise(p:vec2<f32>)->f32{
     let i=floor(p); let f=fract(p); let h=f*f*(3.-2.*f);
     return mix(mix(puff_hash(i),puff_hash(i+vec2(1.,0.)),h.x),mix(puff_hash(i+vec2(0.,1.)),puff_hash(i+1.),h.x),h.y);
+}
+// Something small and solid, cut from a few planes, that tumbles until it lies. What
+// of it the eye sees at a place of its card: its normal, and how light that face is, 0
+// beside it.
+fn bit(c:vec2<f32>,own:vec2<f32>,age:f32)->vec4<f32>{
+    let axis=normalize(vec3(own-.5,.3));
+    let turn=6.28*own.x+(9.+12.*own.y)*(1.-exp(-1.7*age))/1.7;
+    var front=1e3;
+    var back=-1e3;
+    var seen=vec4(0.);
+    for(var i=0;i<9;i++) {
+        let k=f32(i);
+        let roll=vec2(puff_hash(own*61.+k),puff_hash(own.yx*37.-k));
+        let up=1.-2.*(k+.2+.6*roll.x)/9.;
+        let way=vec3(sqrt(1.-up*up)*vec2(cos(2.4*k+roll.y),sin(2.4*k+roll.y)),up);
+        let n=way*cos(turn)+cross(axis,way)*sin(turn)+axis*dot(axis,way)*(1.-cos(turn));
+        let depth=(.36+.30*roll.y-dot(n.xy,c))/n.z;
+        if n.z<0. {
+            back=max(back,depth);
+        } else if depth<front {
+            front=depth;
+            seen=vec4(n,.8+.35*roll.x);
+        }
+    }
+    return seen*step(back,front);
 }
 fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let age=puff_age();
@@ -161,19 +219,22 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         return vec4(bits*light*a+sun*flash*1.6+sky*flash*.5,a);
     }
     if s.color.r<0. {
-        // Chips are broken shapes, not squares. Some are of the mortar.
-        let edge=abs(c.x)*.9+abs(c.y+.35*c.x)*.75;
-        if edge>.8 {discard;}
         if puff_flies(SPRAY) {
-            let glint=smoothstep(.2,.9,c.y);
+            if dot(c,c)>.7 {discard;}
+            let glint=smoothstep(.1,.7,c.y);
             return vec4((vec3(.45,.74,.78)+glint)*(sky+.64*sun)*.73,.76);
         }
-        if puff_flies(EARTH) {
-            let clod=bits*mix(.22,1.,s.color.g);
-            let face=select(.66,1.27,c.y>.12-.38*c.x);
-            return vec4(clod*(sky+.85*sun)*face*(.84+.34*c.y),1.);
-        }
-        return vec4(mix(bits,u.custom[2].rgb,step(.6,s.color.g))*light,1.);
+        // Clods crumble: their outline is not as straight as that of stone.
+        let soft=select(.08,.24,puff_flies(EARTH));
+        let grain=puff_noise(c*5.+s.color.gb*29.);
+        let face=bit(c*(1.+soft*(grain-.5)),s.color.gb,age);
+        if face.w<=0. {discard;}
+        let n=camera_right()*face.x+camera_up()*face.y-camera_forward()*face.z;
+        // Some are of the mortar.
+        let stuff=select(mix(bits,u.custom[2].rgb,step(.6,s.color.g)),bits*mix(.22,1.,s.color.g),puff_flies(EARTH));
+        let lit=sky*(.9+.3*n.y)+sun*(1.1*max(dot(n,climate.sun.xyz),0.)+.4);
+        let ember=vec3f(1.3,.42,.05)*exp(-7.5*age)*smoothstep(.13,.81,-c.y);
+        return vec4(stuff*face.w*(.8+.4*grain)*lit+select(vec3f(0.),ember,puff_flies(EARTH)),1.);
     }
     let thick=u.custom[2].w;
     if thick<=0. {discard;}
@@ -191,11 +252,11 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         return vec4(spray*(sky+.51*sun)*mist,mist);
     }
     if puff_flies(EARTH) {
-        let heat=exp(-7.3*age);
-        let flash=heat*near*body*body*wisp*clamp(u.custom[0].y-.68,0.,1.);
-        let dust=u.custom[2].rgb*mix(.22,1.,wisp);
+        let heat=exp(-6.4*age);
+        let flash=heat*near*body*body*wisp*clamp(u.custom[0].y-.68,0.,1.)*smoothstep(.025,.17,s.color.g);
+        let dust=u.custom[2].rgb*mix(.19,1.11,wisp);
         let light=mix(vec3(1.45,.34,.046),vec3(2.7,1.32,.48),heat*wisp);
-        let opacity=alpha*1.26;
+        let opacity=min(.92,alpha*(1.08+.64*smoothstep(.12,.45,age)));
         return vec4(dust*(sky+.44*sun)*opacity+light*flash,opacity);
     }
     let color=u.custom[2].rgb*(sky+.40*sun);

@@ -23,14 +23,14 @@ use distributed_game_three::three_rs_wasm::math::{
 use distributed_game_three::three_rs_wasm::scene::{Fog, Light, Mesh, NodeKind, Object3D};
 use distributed_game_three::three_rs_wasm::shader::ShaderProgram;
 use distributed_game_three::{RendererConfig, THREE_RS_REV};
-use distributed_game_world::architecture::FireBowl;
 use distributed_game_world::botany::{self, Detail, Root, Season};
 use distributed_game_world::masonry::Material as Substance;
 use distributed_game_world::water::coast::Coast;
 use game_sim::arena::{HALF, PLAYER_RADIUS};
 use game_sim::mobpit::arms::{range, yard};
+use game_sim::mobpit::boundary;
 use game_sim::mobpit::{
-    city, pit_room, terrain, FloorPatch, PitRoomContext, PitRoomLayout, Ramp, RoomTerrain,
+    city, pit_room, terrain, FloorPatch, PitRoomContext, PitRoomLayout, RoomTerrain, DOORWAYS,
     DOOR_HALF, ROOM_SIZE, WALL_HEIGHT,
 };
 use game_sim::vesper::{Kit, SWORD};
@@ -51,6 +51,7 @@ mod dive_camera;
 mod drifts;
 mod environment;
 mod excavation;
+mod fauna;
 mod finishes;
 mod fire;
 mod firearms;
@@ -178,6 +179,12 @@ pub fn pit_step_earth(seed: u32, x: i32, y: i32, bytes: &[u8]) -> bool {
     true
 }
 
+/// Water-only deltas update prediction without rebuilding the floor.
+#[wasm_bindgen(js_name = pitStepPools)]
+pub fn pit_step_pools(seed: u32, x: i32, y: i32, bytes: &[u8]) -> bool {
+    game_sim::mobpit::earth::observe_pools(PitRoomContext { seed, x, y }, bytes)
+}
+
 /// Predict a fixed command against the last known physical airframes.
 ///
 /// # Errors
@@ -190,6 +197,20 @@ pub fn flight_step_fields(
     seed: u32,
 ) -> Result<Vec<f64>, JsValue> {
     crate::step::airfield::predict(state, input, reports, seed).map_err(JsValue::from_str)
+}
+
+/// Request control deflections for an airborne channel crossing.
+///
+/// # Errors
+/// Rejects a malformed state or waypoint.
+#[wasm_bindgen(js_name = flightCruise)]
+pub fn flight_cruise(
+    state: &[f64],
+    seed: u32,
+    destination: &[f64],
+    engage: bool,
+) -> Result<Vec<f64>, JsValue> {
+    crate::step::airfield::cruise(state, seed, destination, engage).map_err(JsValue::from_str)
 }
 
 /// Read the door, height and return-to-field indicators from the simulation.
@@ -411,7 +432,10 @@ impl PitRenderer {
         // The first sample has no previous camera target. Easing from the
         // room origin would send the eye through the bed and props during
         // a cold join or device recovery. Adjacent handoffs keep momentum.
-        if inner.first_person || inner.snap_follow {
+        // Rescue changes locations in one tick, sometimes by 16 km.
+        // Forget the chase target before returning control on the apron.
+        let rescue = inner.airfield.as_ref().is_some_and(|f| f.rescue.snap());
+        if inner.first_person || inner.snap_follow || rescue {
             inner.follow = at;
             inner.snap_follow = false;
         } else {
@@ -471,6 +495,16 @@ impl PitRenderer {
             env.weather = phase;
         } else if let Some(grid) = &mut inner.grid {
             grid.weather = phase;
+        }
+    }
+
+    /// These presentation choices never enter the flight commands.
+    #[wasm_bindgen(js_name = setFlightView)]
+    pub fn set_flight_view(&self, dusk: bool, rear: bool, blur: bool) {
+        if let Some(field) = &mut self.inner.borrow_mut().airfield {
+            field.dusk = dusk;
+            field.rear = rear;
+            field.blur = blur;
         }
     }
 
@@ -895,7 +929,7 @@ impl PitRenderer {
         };
         let right = camera.quaternion * Vector3::new(1., 0., 0.);
         if let Some(field) = &inner.airfield {
-            return field.sound(camera.position, right, inner.first_person);
+            return field.sound(camera.position, right, inner.first_person && !field.rear);
         }
         let Some(env) = &inner.environment else {
             return vec![0.; crate::audio_layout::FRAME_LEN];
@@ -1319,6 +1353,116 @@ impl PitRenderer {
         stats
     }
 
+    /// Register or replace the shape of a species, near (level 0) or far (1).
+    /// In metres, +X forward, +Y up and +Z to the right of the animal, with
+    /// linear RGB, four joints and weights for each vertex, and
+    /// `surface = [roughness, metalness]`. It stays until the renderer goes.
+    /// A textured model has two `uvs` for each vertex and its `coat`, an sRGB
+    /// picture the vertex colours shade. The renderer closes the picture.
+    ///
+    /// # Errors
+    ///
+    /// A string that says which array does not fit.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "typed arrays cross to wasm one by one"
+    )]
+    #[wasm_bindgen(js_name = faunaModel)]
+    pub fn fauna_model(
+        &self,
+        key: &str,
+        level: u8,
+        bones: u32,
+        positions: &[f32],
+        normals: &[f32],
+        colors: &[f32],
+        indices: &[u32],
+        joints: &[u16],
+        weights: &[f32],
+        surface: &[f32],
+        uvs: &[f32],
+        coat: Option<web_sys::ImageBitmap>,
+    ) -> Result<(), JsValue> {
+        let arrays = fauna::model::Mesh {
+            bones,
+            positions,
+            normals,
+            colors,
+            indices,
+            joints,
+            weights,
+            surface,
+            uvs,
+        };
+        self.with(|inner| {
+            coat.map(Texture::from_bitmap)
+                .transpose()
+                .map_err(|e| e.to_string())
+                .and_then(|coat| fauna::Model::new(&arrays, &inner.avatar_program, coat))
+                .and_then(|model| inner.fauna.models.set(key, level, model))
+                .map_err(|e| format!("fauna model {key:?}: {e}"))
+        })
+    }
+
+    /// One animal of a species, whose model can still follow. It is hidden
+    /// until its first pose.
+    ///
+    /// # Errors
+    ///
+    /// A string when the scene refuses it.
+    #[wasm_bindgen(js_name = faunaSpawn)]
+    pub fn fauna_spawn(&self, key: &str) -> Result<u32, JsValue> {
+        let inner = &mut *self.inner.borrow_mut();
+        (inner.fauna)
+            .spawn(inner.gpu.scene_mut(), key)
+            .map_err(|e| JsValue::from_str(&e))
+    }
+
+    /// Pose an animal with a column-major world matrix for each bone, where
+    /// the focused room is around the origin: x, height and -y of the room.
+    /// Returns whether it is drawn. An empty palette hides it.
+    ///
+    /// # Errors
+    ///
+    /// A string when the palette does not fit the bones of the model.
+    #[wasm_bindgen(js_name = faunaPose)]
+    pub fn fauna_pose(&self, id: u32, level: u8, palette: &[f32]) -> Result<bool, JsValue> {
+        let inner = &mut *self.inner.borrow_mut();
+        (inner.fauna)
+            .pose(inner.gpu.scene_mut(), id, level, palette)
+            .map_err(|e| JsValue::from_str(&format!("fauna pose {id}: {e}")))
+    }
+
+    #[wasm_bindgen(js_name = faunaRemove)]
+    pub fn fauna_remove(&self, id: u32) {
+        let inner = &mut *self.inner.borrow_mut();
+        inner.fauna.remove(inner.gpu.scene_mut(), id);
+    }
+
+    /// Remove all animals. The models stay.
+    #[wasm_bindgen(js_name = faunaClear)]
+    pub fn fauna_clear(&self) {
+        let inner = &mut *self.inner.borrow_mut();
+        inner.fauna.clear(inner.gpu.scene_mut());
+    }
+
+    /// `[floor, water]` heights at a point of the focused room now. NaN where
+    /// there is no ground, or no open water.
+    #[wasm_bindgen(js_name = faunaGround)]
+    pub fn fauna_ground(&self, x: f64, y: f64) -> Vec<f32> {
+        self.inner
+            .borrow()
+            .fauna_ground(x as f32, y as f32)
+            .to_vec()
+    }
+
+    /// Models, animals, drawn animals and their triangles.
+    #[wasm_bindgen(js_name = faunaStats)]
+    pub fn fauna_stats(&self) -> Vec<u32> {
+        let inner = self.inner.borrow();
+        inner.fauna.stats(inner.gpu.scene()).to_vec()
+    }
+
     /// Offscreen RGBA8 of the current camera. Width and height are the first
     /// eight bytes, little-endian, then tightly packed pixels.
     ///
@@ -1387,13 +1531,14 @@ impl Vegetation {
         // Keep plant silhouettes, swaying and the uprooted-plant mask
         // identical. Software adapters can skip per-leaf transmission.
         let shader = format!(
-            "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
+            "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
             include_str!("render/climate.wgsl"),
             water::SHORE_SHADER.replace("@binding(1)", "@binding(2)"),
             include_str!("render/stone.wgsl"),
             include_str!("render/leaf.wgsl"),
             include_str!("render/pond_plants.wgsl"),
             include_str!("render/seaweed.wgsl"),
+            include_str!("render/shell.wgsl"),
             if software {
                 ""
             } else {
@@ -1537,7 +1682,6 @@ struct RoomChunk {
     present: f32,
     surface: Option<crate::hydrology::Water>,
     static_surfaces: Vec<clip::Surface>,
-    hearths: fire::Hearths,
     vents: Vec<magma::Cut>,
     /// Light from a black hole, a crystal hollow or the lamps of the temple.
     beacons: Vec<fire::Beacon>,
@@ -1647,6 +1791,12 @@ impl RoomChunk {
                 &self.living.sites,
                 authored,
             );
+            if let Some(ruin) = &mut self.ruin {
+                ruin.give_way(plan.preview.map(|i| {
+                    let o = &self.layout.obstacles[i];
+                    [-o.r, o.r].map(|r| [o.x + r, o.y + r])
+                }));
+            }
             self.settlement = Some(plan);
         }
         if let Some(plan) = &mut self.settlement {
@@ -1667,11 +1817,10 @@ impl RoomChunk {
     ) -> Result<(), String> {
         self.ensure_settlement();
         let plan = self.settlement.as_ref().expect("surveyed settlement");
-        let (hearths, mut masonry, tree_cover) = env.room(gpu, group, self, plan)?;
+        let (mut masonry, tree_cover) = env.room(gpu, group, self, plan)?;
         if let Some(old) = self.structure.take() {
-            // Only city blocks take this path. They have no hearth draw.
+            // Only city blocks take this path.
             debug_assert!(!self.layout.city.is_empty());
-            debug_assert!(self.hearths.flames.is_none());
             if let Some(trees) = self.tree_cover.take() {
                 gpu.dispose(trees.surface.node).map_err(|e| e.to_string())?;
             }
@@ -1683,8 +1832,16 @@ impl RoomChunk {
         }
         self.structure = Some(masonry);
         self.tree_cover = tree_cover;
-        self.hearths = hearths;
         Ok(())
+    }
+
+    /// On what somebody stands there whose feet are so high: a stone that is no more than
+    /// a step above them, or the ground.
+    fn footing(&self, x: f32, y: f32, feet: f32) -> Option<f32> {
+        let step = feet + game_sim::mobpit::STONE_STEP;
+        let stone = self.ruin.as_ref().and_then(|r| r.tread([x, y], step));
+        let bed = self.living.support(&self.terrain, x, y);
+        stone.into_iter().chain(bed).reduce(f32::max)
     }
 
     /// How high what lies there lies, by x and y.
@@ -1700,18 +1857,9 @@ impl RoomChunk {
         use game_sim::mobpit::living;
         move |x, y| {
             let bed = self.ground()(x, y);
-            let ice = !self.living.broken([x, y])
-                && living::ice_thickness(&self.context, [x, y], seconds) > 0.;
+            let ice = life::ice_solid(self, [x, y], seconds);
             living::ice_support(bed, self.stage([x, y]), ice).unwrap_or(bed)
         }
-    }
-
-    /// What burns in its bowls and in what is built of pieces.
-    fn fires(&self) -> impl Iterator<Item = (Option<&ruin::Ruin>, &fire::Hearths)> {
-        let ruin = self.ruin.as_ref();
-        [(None, &self.hearths)]
-            .into_iter()
-            .chain(ruin.map(|r| (ruin, &r.hearths)))
     }
 
     // A second ring keeps the high-detail environment resident a little
@@ -1754,7 +1902,6 @@ impl RoomChunk {
             if let Some(group) = self.landscape.take() {
                 budget.busy = true;
                 gpu.dispose(group).map_err(|e| e.to_string())?;
-                self.hearths = fire::Hearths::default();
                 self.vents.clear();
                 self.beacons.clear();
                 self.structure = None;
@@ -1775,7 +1922,11 @@ impl RoomChunk {
         {
             let bed = self.dry.water_bed(&self.terrain);
             env.water.register(&self.context, &bed);
-            self.surface = Some(crate::hydrology::build_with_shore(&self.context, &bed));
+            self.surface = Some(crate::hydrology::build_with_shore(
+                &self.context,
+                &bed,
+                !self.dry.pools().is_empty(),
+            ));
         }
         if self.landscape.is_none()
             && distance <= reach + 5.
@@ -2310,6 +2461,7 @@ struct Inner {
     pet_signals: companion_cues::Ribbons,
     pet_models: companion_models::Models,
     herd: quadruped::Herd,
+    fauna: fauna::Fauna,
     pet_camera: Option<Portrait>,
     pair: Option<portrait::Pair>,
     pet_warmup: Option<Object3D>,
@@ -2405,15 +2557,24 @@ impl Inner {
             orbit_distance: 20.0,
             ..RendererConfig::default()
         };
-        let mut gpu = GpuApp::mount_with_pixel_limit(canvas, config, habitats.then_some(2_304_000))
-            .await
-            .map_err(|err| err.to_string())?;
-        // The canvas first knows its device after configuration. Use the
-        // shared SDK detector before creating any habitat materials.
-        let software = software
-            .and_then(|f| f.call0(&JsValue::UNDEFINED).ok())
-            .and_then(|value| value.as_bool())
-            .unwrap_or(false);
+        let detector = software;
+        let mut software = false;
+        // Run the SDK detector after configuration but before the first
+        // offscreen pass. This also handles a change of device on recovery.
+        let mut gpu = GpuApp::mount_adaptive(
+            canvas,
+            config,
+            (habitats || airfield).then_some(2_304_000),
+            || {
+                software = detector
+                    .and_then(|f| f.call0(&JsValue::UNDEFINED).ok())
+                    .and_then(|value| value.as_bool())
+                    .unwrap_or(false);
+                software
+            },
+        )
+        .await
+        .map_err(|err| err.to_string())?;
         let (particles, fog_program) =
             futures_util::try_join!(particles::Particles::new(&gpu), async {
                 gpu.compile_output_shader(RADIAL_FOG)
@@ -2508,6 +2669,7 @@ impl Inner {
             avatar_program,
             flock,
             herd,
+            fauna: Default::default(),
             pet_signals,
             pet_models: Default::default(),
             pet_camera: None,
@@ -2606,6 +2768,7 @@ impl Inner {
         if self.focus == Some((seed, x, y)) {
             return Ok(());
         }
+        self.fauna.hide(self.gpu.scene_mut())?;
         if let Some(field) = &mut self.airfield {
             field.build(&mut self.gpu, seed)?;
             self.focus = Some((seed, x, y));
@@ -2836,6 +2999,16 @@ impl Inner {
                     }
                 }
             }
+            // The next rooms may not be watched, but this one knows of the walls to them.
+            let wall = self.rooms.get(&at).and_then(|room| room.ruin.as_ref());
+            let beyond = wall.map(|wall| wall.beyond.clone()).unwrap_or_default();
+            for ((side, left), (_, (dx, dy))) in beyond.iter().enumerate().zip(DOORWAYS) {
+                let next = (at.0.wrapping_add(dx), at.1.wrapping_add(dy));
+                let next = self.rooms.get_mut(&next);
+                if let Some(next) = next.and_then(|room| room.ruin.as_mut()) {
+                    next.hear(side ^ 1, left);
+                }
+            }
             self.news.insert(at, news);
         }
         Ok(changed)
@@ -2978,7 +3151,7 @@ impl Inner {
             .as_ref()
             .filter(|_| !training && self.environment.is_none())
         {
-            let sheet = crate::hydrology::build_surface(&ctx, &ground);
+            let sheet = crate::hydrology::build_surface(&ctx, &ground, false);
             if !sheet.indices.is_empty() {
                 let geometry = Arc::new(clipped_mesh(sheet.positions, sheet.uvs, sheet.indices)?);
                 let material = Arc::clone(&grid.surface);
@@ -2999,17 +3172,38 @@ impl Inner {
             }
         }
 
+        let fenced = boundary::fenced(&ctx, layout.open);
         let open = layout.open;
-        let wall_color = scale_hex(biome, 0.55);
+        // As what is built of pieces: `Inner::stones`.
+        let wall_color = 0x9c8a70;
         if !training && self.environment.is_none() {
-            let walls = match self.grid_walls.entry(open) {
+            // Walls of stones are drawn with what else is built of pieces.
+            let bare = open | fenced;
+            let walls = match self.grid_walls.entry(bare) {
                 std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
                 std::collections::hash_map::Entry::Vacant(e) => {
-                    e.insert(Arc::new(grid_walls(&self.box_geom, open)?))
+                    e.insert(Arc::new(grid_walls(&self.box_geom, bare)?))
                 }
             };
             let geometry = Arc::clone(walls);
             self.spawn(root, geometry, wall_color, Pose::default())?;
+            for ends in boundary::jambs(&ctx, fenced) {
+                let [lo, hi] = ends.map(|p| p.map(|v| f64::from(v.clamp(-HALF, HALF))));
+                let height = f64::from(WALL_HEIGHT);
+                self.block(
+                    root,
+                    wall_color,
+                    Pose {
+                        position: Vector3::new(
+                            (lo[0] + hi[0]) / 2.,
+                            height / 2.,
+                            (lo[1] + hi[1]) / 2.,
+                        ),
+                        scale: Vector3::new(hi[0] - lo[0], height, hi[1] - lo[1]),
+                        ..Pose::default()
+                    },
+                )?;
+            }
         }
         let sealed = yard::sealed((x, y));
         if !training && sealed != 0 {
@@ -3075,9 +3269,13 @@ impl Inner {
             }
         }
 
+        let recipes = game_sim::mobpit::roads::settlement_recipes(&ctx, &layout, &ground);
+        let village = game_sim::mobpit::village::sites(&layout, &recipes, &ground);
         let mut lods = Vec::new();
         if self.environment.is_none() {
-            for obstacle in &layout.obstacles {
+            // What is built of pieces is drawn as such in the grid as well.
+            let whole = layout.obstacles.iter().zip(&village);
+            for (obstacle, _) in whole.filter(|(_, site)| site.is_none()) {
                 let base = sample_height(&ground, obstacle.x, obstacle.y) as f64;
                 let r = obstacle.r as f64;
                 let (shape, height, scale) = match obstacle.look {
@@ -3159,65 +3357,72 @@ impl Inner {
         if self.environment.is_none() {
             city_grid =
                 grid_buildings(&mut self.gpu, root, &ctx, &layout, &city.damage, &self.rock)?;
-            for platform in &layout.platforms {
-                let width = (platform.x1 - platform.x0) as f64;
-                let depth = (platform.y1 - platform.y0) as f64;
-                let (bottom, top) = if platform.height > 0.0 {
-                    (0.0, (platform.height as f64))
-                } else {
-                    (-4.0, 0.0)
-                };
+            // Podiums and steps are built of pieces.
+            for stone in layout.platforms.iter().filter(|p| p.height <= 0.) {
+                let [width, depth] = [stone.x1 - stone.x0, stone.y1 - stone.y0].map(f64::from);
+                let [x, y] = [stone.x0 + stone.x1, stone.y0 + stone.y1].map(|v| f64::from(v) * 0.5);
                 self.block(
                     root,
                     0x8c7f6a,
                     Pose {
-                        position: Vector3::new(
-                            (platform.x0 + platform.x1) as f64 * 0.5,
-                            (bottom + top) / 2.0,
-                            (platform.y0 + platform.y1) as f64 * 0.5,
-                        ),
-                        scale: Vector3::new(width, (top - bottom).max(0.05), depth),
+                        position: Vector3::new(x, -2., y),
+                        scale: Vector3::new(width, 4., depth),
                         ..Pose::default()
                     },
                 )?;
             }
-            for ramp in &layout.ramps {
-                let geometry = Arc::new(wedge(ramp)?);
-                let color = if ramp.degrees > 45 {
-                    0xb5653b
-                } else {
-                    0x9a9384
-                };
-                self.spawn(root, geometry, color, Pose::default())?;
-            }
         }
         let living = life::RoomLife::new(&ctx, &layout, &ground);
-        let recipes = game_sim::mobpit::roads::settlement_recipes(&ctx, &layout, &ground);
-        let village = game_sim::mobpit::village::sites(&layout, &recipes, &ground);
-        let built = |village: &[_]| {
-            game_sim::mobpit::ruin::plan(&ctx, &living.sites, village, |x, y| {
-                Some(ground.surface(x, y)?.0)
-            })
-        };
-        let plan = built(&village);
+        let level = |x, y| Some(ground.surface(x, y)?.0);
+        let (plan, walls) =
+            game_sim::mobpit::ruin::all(&ctx, &layout, &living.sites, &village, fenced, level);
         let mut ruin = None;
         if let Some(plan) = plan {
-            let what = living.sites.ruin.map(|site| site.what);
-            // Its seats come first, and nothing overgrows the village beside it.
-            let both = what.is_some() && village.iter().any(Option::is_some);
-            let alone = both.then(|| built(&[])).flatten();
-            let overgrowth = what.map(|what| {
-                let ground = |x, y| ground.surface(x, y).map_or(0., |s| s.0);
-                let key = game_sim::grid::mix(ctx.seed, 77, x, y);
-                overgrowth::Overgrowth::new(what, alone.as_ref().unwrap_or(&plan), key, ground)
-            });
-            let mut wall = ruin::Ruin::new(plan, overgrowth);
+            let mut overgrowth = overgrowth::Overgrowth::default();
+            let ground = |x, y| level(x, y).unwrap_or(0.);
+            let key = game_sim::grid::mix(ctx.seed, 77, x, y);
+            // The seats of the building come first.
+            let site = living.sites.ruin;
+            let alone = site.and_then(|s| s.plan(game_sim::mobpit::ruin::key(&ctx), level));
+            let habit = site.and_then(|s| overgrowth::habit(s.what));
+            if let (Some(habit), Some(alone)) = (habit, alone) {
+                overgrowth.grow(habit, &alone, 0, key, ground);
+            }
+            for (side, seats) in walls.iter().enumerate() {
+                let key = game_sim::grid::hash32(key ^ (side as u32 + 1));
+                if let (false, Some(habit)) =
+                    (seats.is_empty(), overgrowth::on_wall(layout.biome, key))
+                {
+                    let wall = plan.only(seats.clone());
+                    overgrowth.grow(habit, &wall, seats.start, key, ground);
+                }
+            }
+            // Steps and podiums come after the walls.
+            let mut first = walls[3].end;
+            let steps = &plan.seats[usize::from(first)..];
+            for steps in steps.chunk_by(|a, b| a.frame == b.frame) {
+                let seats = first..first + steps.len() as u16;
+                let key = game_sim::grid::hash32(key ^ u32::from(first) << 3);
+                let alone = plan.only(seats.clone());
+                overgrowth.grow(overgrowth::STEPS, &alone, first, key, ground);
+                first = seats.end;
+            }
+            let mut both = Some(plan.clone());
+            let others = boundary::join(&ctx, fenced, boundary::other_half, &mut both);
+            let both = (both.expect("there is one"), others);
+            let mut wall = ruin::Ruin::new((plan, walls), both, overgrowth);
             let stones = self.stones();
             if let Some(news) = self.news.get(&(x, y)) {
                 wall.show(&mut self.gpu, root, &stones, news)?;
                 if let (Some(env), Some(site)) = (&mut self.environment, living.sites.ruin) {
                     let left = wall.left(site.area());
                     env.landmarks.heed(&mut self.gpu, &ctx, left)?;
+                }
+            }
+            for (side, (_, (dx, dy))) in DOORWAYS.into_iter().enumerate() {
+                let next = self.rooms.get(&(x.wrapping_add(dx), y.wrapping_add(dy)));
+                if let Some(next) = next.and_then(|room| room.ruin.as_ref()) {
+                    wall.hear(side, &next.beyond[side ^ 1]);
                 }
             }
             ruin = Some(wall);
@@ -3245,7 +3450,6 @@ impl Inner {
             present: 0.,
             surface: None,
             static_surfaces,
-            hearths: fire::Hearths::default(),
             vents: Vec::new(),
             beacons: Vec::new(),
             structure: None,
@@ -3772,7 +3976,7 @@ impl Inner {
                     water: self
                         .rooms
                         .get(&(entity.rx, entity.ry))
-                        .map_or(-0.48, |r| r.stage([entity.x, entity.y])),
+                        .map_or(-0.48, |r| r.stage_at_feet([entity.x, entity.y], entity.z)),
                     room: [entity.rx, entity.ry],
                     local: [entity.x, entity.y],
                     feet: base as f32,
@@ -4041,10 +4245,10 @@ impl Inner {
                     let [x, y] = [entity.x + dx as f32, entity.y + dy as f32];
                     let [rx, ry] = [x, y].map(|v| (v / ROOM_SIZE).round() as i32);
                     let room = rooms.get(&(entity.rx + rx, entity.ry + ry))?;
-                    let height = room.living.support(
-                        &room.terrain,
+                    let height = room.footing(
                         x - rx as f32 * ROOM_SIZE,
                         y - ry as f32 * ROOM_SIZE,
+                        base as f32,
                     )?;
                     let offset = f64::from(height) - base;
                     // Unsupported ledges and overhead platforms are not steps.
@@ -4201,7 +4405,9 @@ impl Inner {
                     |owner, p| {
                         self.rooms
                             .get(&(owner.x, owner.y))
-                            .map_or(game_sim::mobpit::drainage::BASIN.level(), |r| r.stage(p))
+                            .map_or(game_sim::mobpit::drainage::BASIN.level(), |r| {
+                                r.stage_at_feet(p, entity.z)
+                            })
                     },
                 ) {
                     if let NodeKind::Mesh(mesh) = &mut node.kind {
@@ -4257,7 +4463,7 @@ impl Inner {
                             self.rooms
                                 .get(&(owner.x, owner.y))
                                 .map_or((game_sim::mobpit::drainage::BASIN.level(), false), |r| {
-                                    (r.stage(p), r.living.broken(p))
+                                    (r.stage_at_feet(p, entity.z), r.living.broken(p))
                                 })
                         },
                     );
@@ -4400,6 +4606,10 @@ impl Inner {
                 self.release_effect(effect.slot)?;
             }
         }
+        // Share the strongest nearby flash across the scene. Avoid one
+        // light pass per fragment or changing the pipeline on ignition.
+        let mut best = 0.;
+        let mut impact = [[0.; 4]; 2];
         for row in rows {
             let Some(first) = row.points.first() else {
                 continue;
@@ -4445,7 +4655,7 @@ impl Inner {
                     {
                         let x = (first[0] - f64::from(rx) * f64::from(ROOM_SIZE)) as f32;
                         let y = (first[1] - f64::from(ry) * f64::from(ROOM_SIZE)) as f32;
-                        let level = room.stage([x, y]);
+                        let level = room.stage_at_feet([x, y], first[2] as f32);
                         if let Some(bed) = room
                             .living
                             .support(&room.terrain, x, y)
@@ -4474,6 +4684,14 @@ impl Inner {
                 effect.opacity = opacity;
             }
             if let Some(look) = &row.look {
+                if let Some(light) = look.light(origin, row.radius) {
+                    let score = f64::from(light[0][3]) * row.radius.powi(2)
+                        / (4. + (origin - self.follow).length_squared());
+                    if score > best {
+                        best = score;
+                        impact = light;
+                    }
+                }
                 for &mesh in &effect.slot.meshes {
                     let node = self
                         .gpu
@@ -4491,6 +4709,9 @@ impl Inner {
                 .map_err(|err| err.to_string())?
                 .position = origin;
             self.effects.insert(row.id, effect);
+        }
+        if let Some(env) = self.environment.as_mut() {
+            env.impact = impact;
         }
         Ok(())
     }
@@ -4776,7 +4997,7 @@ impl Inner {
         }
         self.update_lods((dt_ms * 0.001).clamp(0., 0.1) as f32, &camera)?;
         if let Some(grid) = &mut self.grid {
-            grid.advance(&self.gpu, dt_ms, self.sky)?;
+            grid.advance(&self.gpu, dt_ms, self.sky, &self.rooms)?;
         }
         // Occluders compare their depth with the subject. Pet orbits
         // scale with the animal, so the player orbit can be metres
@@ -5243,6 +5464,7 @@ impl Inner {
                         room.living.field,
                         room.living.cracks,
                         self.clock.seconds,
+                        &room.dry,
                     );
                 }
                 if let Some(reef) = &mut room.reef {
@@ -6774,46 +6996,6 @@ fn mesh_from_terrain(
         );
     }
     Ok(geometry)
-}
-
-fn wedge(ramp: &Ramp) -> Result<BufferGeometry, String> {
-    let corners = [
-        (ramp.x0, ramp.y0),
-        (ramp.x1, ramp.y0),
-        (ramp.x1, ramp.y1),
-        (ramp.x0, ramp.y1),
-    ];
-    let high = |index: usize| match ramp.uphill {
-        0 => index == 1 || index == 2,
-        1 => index == 0 || index == 3,
-        2 => index == 2 || index == 3,
-        _ => index == 0 || index == 1,
-    };
-    let mut positions = Vec::new();
-    let mut indices = Vec::new();
-    let mut push_quad = |quad: [[f32; 3]; 4]| {
-        let base = (positions.len() / 3) as u32;
-        for point in quad {
-            positions.extend(point);
-        }
-        indices.extend([base, base + 2, base + 1, base, base + 3, base + 2]);
-    };
-    let top: [[f32; 3]; 4] = std::array::from_fn(|index| {
-        let (x, y) = corners[index];
-        let up = if high(index) { ramp.height } else { 0.0 };
-        [x, up, y]
-    });
-    let bottom: [[f32; 3]; 4] = std::array::from_fn(|index| {
-        let (x, y) = corners[index];
-        [x, 0.0, y]
-    });
-    push_quad(top);
-    for index in 0..4 {
-        let next = (index + 1) % 4;
-        push_quad([bottom[index], bottom[next], top[next], top[index]]);
-    }
-    let uvs = vec![0.0; (positions.len() / 3) * 2];
-    mesh_from(positions, uvs, indices)
 }
 
 /// Bake the solid, untextured wall pieces into one draw per room. Keep the

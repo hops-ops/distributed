@@ -247,12 +247,15 @@ test('a utility pole falls on contact, the collision sounds once and the dents s
 		await page.keyboard.down('KeyA');
 		await page.waitForFunction(() => window.mobpit.renderer.streetPose()[3] > 2.7);
 		await page.keyboard.up('KeyA');
-		await page.waitForFunction(() => window.mobpit.renderer.streetPose()[11] > 0);
-		await page.keyboard.up('KeyW');
-		const hit = await page.evaluate(() => {
-			const f = window.mobpit.renderer.soundFrame();
-			return [99, 104, 109].map(i => Array.from(f.slice(i, i + 5))).find(row => row[1] === 4);
+		// The sound is soon over. Read it when the pole gives way.
+		const struck = await page.waitForFunction(() => {
+			const { renderer } = window.mobpit;
+			const f = renderer.soundFrame();
+			return renderer.streetPose()[11] > 0
+				&& [99, 104, 109].map(i => Array.from(f.slice(i, i + 5))).find(row => row[1] === 4);
 		});
+		await page.keyboard.up('KeyW');
+		const hit = await struck.jsonValue();
 		assert.ok(hit?.[0] > 0 && hit[2] > 1.5 && hit[3] < 5, 'fresh spatial wood contact');
 		await page.keyboard.down('Space');
 		await page.waitForFunction(() => {

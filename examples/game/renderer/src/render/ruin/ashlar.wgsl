@@ -71,7 +71,8 @@ fn ashlar(c:Cut,kind:i32)->Finish{
     relief+=coarse*(.0075*broad.z+.0050*lump.y+.0022*dent.z*fine(c,.015)+.0020*grit.x+.0006*sand.x*sharp);
 
     // What tool the mason had, and how much of that the weather left.
-    let left=smoothstep(.36,.66,broad.x*.6+lump.z*.4)*old*coarse*(1.-.6*trodden);
+    // Least of it on what looks up: rain stands there, and feet wear it off.
+    let left=smoothstep(.36,.66,broad.x*.6+lump.z*.4)*old*coarse*(1.-.6*trodden)*(1.-.85*smoothstep(.6,.9,c.up));
     if r.z<.40 {
         // The point: a pit for each blow.
         let blow=strewn(q,.017);
@@ -104,7 +105,12 @@ fn ashlar(c:Cut,kind:i32)->Finish{
     let hangs=curtain(c)*old;
     color=mix(color,crust*(.42+.50*dent.y),.80*hangs*(.60+.40*lump.x));
     let much=.12+.70*smoothstep(.36,.72,.6*broad.y+.4*r.y+.30*c.up);
-    let grown=lichen(c,q,much);
+    // Nothing holds on for long where an edge is free: feet, frost and rain take
+    // it, and some of the stone.
+    let nose=old*select(1.,.3,sawn||ochre)*(1.-smoothstep(.2,1.,free(c)/(.012+.055*lump.y*(.5+r.z))));
+    color=mix(color,core*(.72+.36*dent.x)*(.85+.30*grit.x),.65*nose);
+    relief-=.004*nose*lump.x;
+    let grown=lichen(c,q,much)*vec4(1.,1.,1.,1.-.8*nose);
     color=mix(color,grown.rgb,grown.a);
     // Old crusts of it are as large as a hand.
     let crusts=lichen(c,.45*q.zxy,.55*much+.22*hangs);

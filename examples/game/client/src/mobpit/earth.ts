@@ -1,15 +1,17 @@
-import { isPit, pitFields, type EarthReport } from '#mobpit';
+import { isPit, pitFields, type EarthReport, type PoolReport } from '#mobpit';
 import type { EntityReplica, GameZoneView, RenderedEntity } from '@hops-ops/distributed/game';
 import { parseRoom } from './room-layout.ts';
 
 export interface EarthView {
-	observeEarth(seed: number, x: number, y: number, cuts: Uint8Array): boolean;
+	observeEarth(seed: number, x: number, y: number, cuts: Uint8Array, pools: Uint8Array): boolean;
+	observePools(seed: number, x: number, y: number, pools: Uint8Array): boolean;
 	/** `size` is a multiple of that of an impact charge. */
-	blast(rx: number, ry: number, x: number, y: number, z: number, size: number): void;
+	blast(rx: number, ry: number, x: number, y: number, z: number, size: number): number | void;
 }
 
-type Reading = { id: number; tick: number; key: string; report: EarthReport };
-type Destination = { module: object; send(report: EarthReport): boolean };
+type Reading = { id: number; tick: number; key: string; report: EarthReport; pools: Uint8Array };
+type Destination = { module: object; send(report: EarthReport): boolean; water(report: PoolReport): boolean };
+const empty = new Uint8Array();
 
 function same(a: Uint8Array | undefined, b: Uint8Array) {
 	return a === b || (a && a.length === b.length && a.every((v, i) => v === b[i]));
@@ -17,20 +19,28 @@ function same(a: Uint8Array | undefined, b: Uint8Array) {
 
 // The generated step and the pures share one Wasm instance per URL, even
 // across clients. A reading belongs to a replica, installation to a module.
-const installed = new WeakMap<object, Map<string, EarthReport>>();
+const installed = new WeakMap<object, Map<string, Reading>>();
 
-function writer({ module, send }: Destination) {
-	const rooms = installed.get(module) ?? new Map<string, EarthReport>();
+function writer({ module, send, water }: Destination) {
+	const rooms = installed.get(module) ?? new Map<string, Reading>();
 	installed.set(module, rooms);
-	return ({ key, report }: Reading) => {
+	return (reading: Reading) => {
+		const { key, report, pools } = reading;
 		const prev = rooms.get(key);
-		if (prev === report || same(prev?.cuts, report.cuts)) return true;
-		if (!send(report)) return false;
-		// Mirror earth::observe's five-by-five window. Reads never
-		// refresh a slot. An evicted room must be published again.
-		rooms.delete(key);
-		if (rooms.size >= 25) rooms.delete(rooms.keys().next().value!);
-		rooms.set(key, report);
+		if (prev === reading) return true;
+		const recut = !same(prev?.report.cuts, report.cuts);
+		if (recut && !send(report)) return false;
+		if ((pools.length || prev?.pools.length) && (recut || !same(prev?.pools, pools))) {
+			const { seed, x, y } = report;
+			if (!water({ seed, x, y, pools })) return false;
+		}
+		// Only soil publications refresh a slot in earth::observe's
+		// five-by-five window. A moving pool must not change eviction order.
+		if (recut) {
+			rooms.delete(key);
+			if (rooms.size >= 25) rooms.delete(rooms.keys().next().value!);
+		}
+		rooms.set(key, reading);
 		return true;
 	};
 }
@@ -42,7 +52,7 @@ export function earthUpdates(movement: Destination, targeting?: Destination) {
 	const move = writer(movement);
 	const aim = targeting && writer(targeting);
 	const readings = new WeakMap<EntityReplica, Reading>();
-	const sent = new Map<string, Uint8Array>();
+	const sent = new Map<string, Reading>();
 	const blasts: { view: EarthView; hit: Parameters<EarthView['blast']> }[] = [];
 	let previous: EarthView | undefined;
 	let world: number | undefined;
@@ -69,13 +79,13 @@ export function earthUpdates(movement: Destination, targeting?: Destination) {
 			return last;
 		const row = replica.get(id);
 		if (!row || !isPit(row)) return;
-		const cuts = pitFields(row).earth;
+		const { earth: cuts, pools = empty } = pitFields(row);
 		let reading = last;
-		if (!reading || reading.report.seed !== seed || reading.id !== id || !same(reading.report.cuts, cuts)) {
+		if (!reading || reading.report.seed !== seed || reading.id !== id || !same(reading.report.cuts, cuts) || !same(reading.pools, pools)) {
 			const room = parseRoom(zoneId);
 			if (!room) return;
 			const [x, y] = room;
-			reading = { id, tick: replica.serverTick, key: `${seed}/${zoneId}`, report: { seed, x, y, cuts } };
+			reading = { id, tick: replica.serverTick, key: `${seed}/${zoneId}`, report: { seed, x, y, cuts }, pools };
 			readings.set(replica, reading);
 		}
 		reading.tick = replica.serverTick;
@@ -87,11 +97,12 @@ export function earthUpdates(movement: Destination, targeting?: Destination) {
 		const reading = read(zone, seed, created);
 		if (!reading || !move(reading)) return;
 		aim?.(reading);
-		return reading.report;
+		return reading;
 	}
 
 	function draw(view: EarthView, seed: number, here: string | undefined, entities: readonly RenderedEntity[],
-		zoneFor: (zoneId: string) => GameZoneView | undefined) {
+		zoneFor: (zoneId: string) => GameZoneView | undefined,
+		burst?: (hit: Parameters<EarthView['blast']>, level: number | void) => void) {
 		if (view !== previous || world !== seed || focus !== here) {
 			focus = here;
 			sent.clear();
@@ -106,12 +117,21 @@ export function earthUpdates(movement: Destination, targeting?: Destination) {
 			visible.add(row.zoneId);
 			// A late Hello can follow the first Create. Bootstrap from the
 			// replica here too. Never put older interpolated bytes back.
-			const report = sync(zone, seed, readings.has(zone.replica) ? undefined : row.id);
-			if (!report || same(sent.get(row.zoneId), report.cuts)) continue;
-			if (view.observeEarth(seed, report.x, report.y, report.cuts)) sent.set(row.zoneId, report.cuts);
+			const now = sync(zone, seed, readings.has(zone.replica) ? undefined : row.id);
+			const prior = sent.get(row.zoneId);
+			if (!now || now === prior) continue;
+			const { report: { x, y, cuts }, pools } = now;
+			if (!same(prior?.report.cuts, cuts)) {
+				if (!view.observeEarth(seed, x, y, cuts, pools)) continue;
+			} else if (!same(prior?.pools, pools) && !view.observePools(seed, x, y, pools)) continue;
+			sent.set(row.zoneId, now);
 		}
 		for (const id of sent.keys()) if (!visible.has(id)) sent.delete(id);
-		for (const effect of blasts) if (view === effect.view) view.blast(...effect.hit);
+		for (const effect of blasts) {
+			if (view !== effect.view) continue;
+			const level = view.blast(...effect.hit);
+			burst?.(effect.hit, level);
+		}
 		blasts.length = 0;
 	}
 

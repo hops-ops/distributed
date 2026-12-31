@@ -8,22 +8,41 @@ import type { TransformNode } from '@babylonjs/core/Meshes/transformNode.js';
 import type { Material } from '@babylonjs/core/Materials/material.js';
 import type { FallbackWater } from './fallback-water.ts';
 import { visibleTerrain } from './presentation.ts';
+import { poolLevels, poolLevel, type PoolLevels } from './pools.ts';
 import { surveyPoint } from './map-topography.ts';
 
 type Surface = ReturnType<typeof visibleTerrain>;
 
+function samePosts(before: PoolLevels, after: PoolLevels) {
+	for (const post of before.keys()) if (!after.has(post)) return false;
+	return true;
+}
+
 /** Apply absolute samples once to the original grid. A dry hollow clips
  * water at the bank, matching DryCuts::water_bed in the simulation. */
-export function excavation(original: RoomTerrain, survey: EarthSurvey) {
-	const { layers, layer, roofs } = survey;
-	const tiles = new Map(roofs.map(tile => [tile.post, tile]));
+export function excavation(original: RoomTerrain, survey: EarthSurvey, pools: PoolLevels = new Map()) {
+	const { layers, layer, roofs, shelves } = survey;
+	const tiles = new Map<number, Array<typeof roofs[number]>>();
+	for (const tile of roofs) {
+		const stack = tiles.get(tile.post);
+		if (stack) stack.push(tile);
+		else tiles.set(tile.post, [tile]);
+	}
 	if (!layers.length) return { bed: original, shore: original, tiles, layer };
 	const heights = original.heights.map((h, i) =>
 		h < -100 ? h : Math.fround(h - Math.fround(layer * Math.abs(layers[i]!))));
 	const bed = { ...original, heights };
-	const shore = layers.some(d => d < 0)
-		? { ...bed, heights: heights.map((h, i) => layers[i]! < 0 ? 0 : h) }
-		: bed;
+	const shore = !shelves.length && !layers.some(d => d < 0) ? bed : {
+		...bed,
+		heights: heights.map((h, i) => {
+			if (layers[i]! < 0 && !pools.has(i)) return 0;
+			// A pond can sit on the roof of a dry gallery. Keep the
+			// clipping surface on that roof while the floor stays below.
+			const top = shelves[2 * i + 1];
+			if (top) return Math.fround(h + Math.fround(layer * top));
+			return h;
+		})
+	};
 	return { bed, shore, tiles, layer };
 }
 
@@ -39,8 +58,11 @@ export function roofGeometry({ bed, tiles, layer }: ReturnType<typeof excavation
 		indices.push(first, first + 1, first + 2, first, first + 2, first + 3);
 		for (let i = 0; i < 4; i++) colors.push(depth, shelter, 0, 1);
 	};
-	for (const [k, tile] of tiles) {
+	for (const [k, stack] of tiles) for (const tile of stack) {
 		const x = bed.minX + k % nx * cell, y = bed.minY + Math.floor(k / nx) * cell;
+		// Apron tiles occlude boundary walls but the neighbouring chunk
+		// owns their geometry and vertex indices.
+		if (x < -PIT_WORLD.half || y < -PIT_WORLD.half || x >= PIT_WORLD.half || y >= PIT_WORLD.half) continue;
 		const lo = tile.base, hi = tile.top;
 		const depth = tile.quarters * layer / 4;
 		if (depth === 0) {
@@ -64,12 +86,13 @@ export function roofGeometry({ bed, tiles, layer }: ReturnType<typeof excavation
 			const edge = (bottom: number, top: number) => {
 				if (top > bottom) face(depth + hi - bottom, top < hi ? 1 : 0.25, a, bottom, b, a, top, b, c, top, d, c, bottom, d);
 			};
-			const other = tiles.get(k + dx + dy * nx);
-			if (!other) edge(lo, hi);
-			else {
-				edge(lo, Math.min(hi, other.base));
-				edge(Math.max(lo, other.top), hi);
+			let ceiling = hi;
+			for (const other of tiles.get(k + dx + dy * nx) ?? []) {
+				if (other.base >= ceiling || other.top <= lo) continue;
+				edge(Math.max(lo, other.top), ceiling);
+				ceiling = Math.min(ceiling, other.base);
 			}
+			edge(lo, ceiling);
 		}
 	}
 	return { positions, colors, indices, turf };
@@ -105,8 +128,13 @@ export function splitBanks(surface: Surface, slab: ReturnType<typeof excavation>
 	return { grid, bank };
 }
 
+function sameShelves(a: Uint8Array, b: Uint8Array): boolean {
+	return a === b || (a.length === b.length && a.every((s, i) => s === b[i]));
+}
+
 function sameSurface(a: EarthSurvey, b: EarthSurvey): boolean {
 	return a.layer === b.layer && a.layers.length === b.layers.length && a.roofs.length === b.roofs.length &&
+		sameShelves(a.shelves, b.shelves) &&
 		a.layers.every((d, i) => d === b.layers[i]) && a.roofs.every((r, i) => {
 			const t = b.roofs[i]!;
 			return r.post === t.post && r.base === t.base && r.top === t.top && r.quarters === t.quarters;
@@ -131,7 +159,7 @@ export function changesWater(before: RoomTerrain, after: RoomTerrain): boolean {
 	return false;
 }
 
-const empty: EarthSurvey = { layer: 0, layers: [], roofs: [] };
+const empty: EarthSurvey = { layer: 0, layers: [], shelves: new Uint8Array(), roofs: [], next: 0 };
 
 /** The chunk's transform owns all the meshes. A new excavation replaces
  * the bed, the clipped water and the shell as a unit before the next draw. */
@@ -143,6 +171,7 @@ export class FallbackGround {
 	readonly #rock: Material;
 	readonly #key: string;
 	#waterMesh?: Mesh;
+	#pools: PoolLevels = new Map();
 	#bank?: Mesh;
 	#roof?: Mesh;
 	#turf: number[] = [];
@@ -188,15 +217,59 @@ export class FallbackGround {
 		this.#mesh.setVerticesData('color', colors);
 	}
 
-	recut(cuts: Uint8Array, survey: EarthSurvey) {
+	recut(cuts: Uint8Array, survey: EarthSurvey, pools: Uint8Array) {
 		// A vehicle can change just the track prefix in the same packet.
-		if (sameSurface(this.#survey, survey)) return false;
+		if (sameSurface(this.#survey, survey)) {
+			this.wet(pools);
+			return false;
+		}
 		this.cuts = survey.layers.length ? cuts : undefined;
 		this.#survey = survey;
 		const previous = this.#slab.shore;
-		this.#slab = excavation(this.original, survey);
-		this.#build(changesWater(previous, this.#slab.shore));
+		const active = this.#pools.size > 0;
+		this.#pools = poolLevels(pools, this.original.heights.length);
+		this.#slab = excavation(this.original, survey, this.#pools);
+		this.#build(active || this.#pools.size > 0 || changesWater(previous, this.#slab.shore));
 		return true;
+	}
+
+	wet(bytes: Uint8Array, readShelves?: (cuts: Uint8Array) => Uint8Array) {
+		const before = this.#pools;
+		const levels = poolLevels(bytes, this.original.heights.length);
+		this.#pools = levels;
+		// A pool can change floors under an intact deck without an edit.
+		// Only a room with low slabs needs the predictor's support sample.
+		const shelves = this.cuts && this.#survey.shelves.length && readShelves
+			? readShelves(this.cuts) : this.#survey.shelves;
+		const moved = !sameShelves(this.#survey.shelves, shelves);
+		if (moved) this.#survey = { ...this.#survey, shelves };
+		if (moved || before.size !== levels.size || !samePosts(before, levels)) {
+			this.#slab = excavation(this.original, this.#survey, levels);
+			this.#buildWater(visibleTerrain(this.#slab.shore));
+		} else if (this.#waterMesh) this.#water.fill(this.#waterMesh, levels);
+	}
+
+	get altered() { return this.cuts !== undefined || this.#pools.size > 0; }
+
+	waterLevel(x: number, y: number, z: number) {
+		const { minX, minY, nx, cell } = this.original;
+		const u = (x - minX) / cell, v = (y - minY) / cell;
+		const post = Math.round(u) + Math.round(v) * nx;
+		const base = this.#survey.shelves[2 * post];
+		if (base && z < this.bed.heights[post]! + this.#survey.layer * base) return -Infinity;
+		const i = Math.floor(u), j = Math.floor(v);
+		const k = i + j * nx;
+		const bed = this.#slab.shore.heights;
+		const local = poolLevel(this.#pools, k, nx, u - i, v - j, [bed[k]!, bed[k+1]!, bed[k+nx]!, bed[k+nx+1]!]);
+		if (local !== undefined) return local ?? -Infinity;
+		const shore = surveyPoint(this.#slab.shore, x, y);
+		return shore && shore.height < PIT_WORLD.waterLevel ? PIT_WORLD.waterLevel : -Infinity;
+	}
+
+	#buildWater(surface: Surface) {
+		this.#waterMesh?.dispose();
+		this.#waterMesh = this.#water.mesh(`${this.#key}-water`, surface, this.#room, this.#pools);
+		if (this.#waterMesh) this.#waterMesh.parent = this.#mesh.parent;
 	}
 
 	#build(updateWater = true) {
@@ -214,11 +287,7 @@ export class FallbackGround {
 			data.normals = normals;
 			data.applyToMesh(target);
 		};
-		if (updateWater) {
-			this.#waterMesh?.dispose();
-			this.#waterMesh = this.#water.mesh(`${this.#key}-water`, shore === bed ? surface : visibleTerrain(shore), this.#room);
-			if (this.#waterMesh) this.#waterMesh.parent = this.#mesh.parent;
-		}
+		if (updateWater) this.#buildWater(shore === bed ? surface : visibleTerrain(shore));
 		const rock = (name: string, geometry: Rock) => {
 			const mesh = new Mesh(`${this.#key}-${name}`, this.#mesh.getScene());
 			fill(mesh, geometry);
@@ -248,8 +317,8 @@ export class FallbackGround {
 
 	/** Suppress splash effects on a sealed bed or on the road above it. */
 	waterBed(x: number, y: number, feet: number) {
-		const tile = this.#tile(x, y);
-		if (tile && feet > tile.base) return tile.top;
+		const tile = this.#tile(x, y)?.find(t => feet > t.base);
+		if (tile) return tile.top;
 		return surveyPoint(this.#slab.shore, x, y)?.height ?? NaN;
 	}
 
@@ -261,8 +330,7 @@ export class FallbackGround {
 	}
 
 	blocked(x: number, y: number, z: number, radius: number) {
-		const tile = this.#tile(x, y);
-		return (tile && z + radius > tile.base && z - radius < tile.top) ||
+		return this.#tile(x, y)?.some(tile => z + radius > tile.base && z - radius < tile.top) ||
 			z - radius < (surveyPoint(this.bed, x, y)?.height ?? -Infinity);
 	}
 
@@ -275,6 +343,7 @@ export class FallbackGround {
 		return {
 			x: this.#room[0], y: this.#room[1], earth,
 			roofs: roofs.map(tile => [tile.post, tile.base, tile.top]),
+			pools: Array.from(this.#pools),
 			levels: Array(4).fill(PIT_WORLD.waterLevel), ice: '0'.repeat(64)
 		};
 	}

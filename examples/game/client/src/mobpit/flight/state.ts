@@ -2,6 +2,7 @@ import type { EntityFields, FieldValue, RenderedEntity } from '@hops-ops/distrib
 import { aircraftFields, isAircraft, isPlayer, playerFields } from '#mobpit';
 
 export interface FlightGlue {
+	flightCruise(state: Float64Array, seed: number, destination: Float64Array, engage: boolean): Float64Array;
 	flightStepFields(state: Float64Array, input: Float64Array, reports: Float64Array, seed: number): Float64Array;
 	flightInstruments(state: Float64Array, reports: Float64Array, seed: number): Float64Array;
 }
@@ -60,20 +61,28 @@ export function stands(rendered: readonly RenderedEntity[], local: string | unde
 function signed(word: number): number { return (word << 16) >> 16; }
 
 export function instrumentState(f: EntityFields, info: Float64Array) {
-	const [motor, attitude, course] = words(f);
+	const [motor, attitude, course, entry] = words(f);
+	const phase = (motor >>> 4) & 15;
+	const ticks = (motor >>> 8) & 255;
+	// During the climb the last word is a pair of signed foot offsets.
+	const systems = phase === 3 || phase === 4 || phase === 6 ? entry : 0;
 	const z = Number(f.z ?? 0);
 	const vx = Number(f.vx ?? 0), vy = Number(f.vy ?? 0);
 	const yaw = signed(course) / 10000;
 	return {
-		slot: motor & 15, phase: (motor >>> 4) & 15, ticks: (motor >>> 8) & 255,
+		rotating: phase === 3 && !!f.air && ticks >= 16 && ticks <= 240,
+		slot: motor & 15, phase, ticks: phase === 3 && f.air ? 0 : ticks,
 		rpm: ((motor >>> 16) & 255) / 240, power: (motor >>> 24) / 240,
-		pitch: signed(attitude) / 16384, bank: (attitude >> 16) / 16384,
+		pitch: signed(attitude) / 16384, bank: (attitude >> 16) / 10000,
 		x: Number(f.x ?? 0), y: Number(f.y ?? 0), z, yaw,
 		heading: ((Math.round(90 - yaw * 180 / Math.PI) % 360) + 360) % 360,
 		vx, vy, speed: Math.hypot(vx, vy),
 		climb: Number(f.vz ?? 0), height: Math.max(0, z - info[1]), air: !!f.air,
 		door: info[0], boundary: !!info[2], closest: info[3], distance: info[4], bearing: info[5],
-		anchors: info.subarray(6)
+		windEast: info[6], windNorth: info[7], airspeed: info[8],
+		drive: (systems & 255) / 240, damage: ((systems >>> 8) & 255) / 240,
+		impact: ((systems >>> 16) & 255) / 240, stall: ((systems >>> 24) & 127) / 127,
+		cut: !!(systems >>> 31), anchors: info.subarray(9)
 	};
 }
 export type Instruments = ReturnType<typeof instrumentState>;

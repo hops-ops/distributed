@@ -1,7 +1,7 @@
 //! Durable seam disturbances. Each destination survey has a finite number
 //! of overlapping plates and ingress lanes, independent of world size.
 use distributed_game::{FactCommand, GameRecord};
-use game_sim::mobpit::{earth, living, parse_room, PitRoomContext, MAX_ROOM};
+use game_sim::mobpit::{earth, living, parse_room, PitRoomContext, DOORWAYS, MAX_ROOM};
 use serde::{Deserialize, Serialize};
 
 pub const KIND: &str = "room-ecology";
@@ -136,12 +136,34 @@ impl PassageSoil {
     }
 }
 
+/// The damage to the walls of stones that a room has on one of its sides, for the room
+/// there. Coordinates name the sending authority.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, GameRecord)]
+pub struct WallNews {
+    pub x: i32,
+    pub y: i32,
+    pub seed: u32,
+    /// How many voxels are gone. That only grows, so it tells which news are newer.
+    pub gone: u32,
+    /// The stones that are not whole.
+    pub damage: Vec<u8>,
+}
+
+impl WallNews {
+    /// On which side of a room the sender is, as an index of [`DOORWAYS`].
+    pub fn side(&self, room: (i32, i32)) -> Option<usize> {
+        let step = (self.x.checked_sub(room.0)?, self.y.checked_sub(room.1)?);
+        DOORWAYS.iter().position(|&(_, to)| to == step)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Disturbance {
     Ice { fracture: Fracture },
     Fire { ember: Ember },
     Earth { soil: PassageSoil },
+    Wall { wall: WallNews },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -166,7 +188,8 @@ impl SeamInput {
                     (a.x, a.y, a.lane) == (b.x, b.y, b.lane)
                 }
                 // Every later send contains the full current strip.
-                (Disturbance::Earth { .. }, Disturbance::Earth { .. }) => true,
+                (Disturbance::Earth { .. }, Disturbance::Earth { .. })
+                | (Disturbance::Wall { .. }, Disturbance::Wall { .. }) => true,
                 _ => false,
             }
     }
@@ -186,6 +209,9 @@ impl SeamInput {
         match self.disturbance {
             Disturbance::Earth { ref soil } => {
                 (soil.x, soil.y) == source && soil.step(dest).is_some()
+            }
+            Disturbance::Wall { ref wall } => {
+                (wall.x, wall.y) == source && wall.side(dest).is_some()
             }
             Disturbance::Ice { fracture: f } => {
                 f.plate.slot(source).is_some()
@@ -215,6 +241,9 @@ pub struct SeamView {
     /// One permanent strip per adjacent room. Older cells have none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub soil: Vec<PassageSoil>,
+    /// The same for walls of stones.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub walls: Vec<WallNews>,
 }
 
 impl SeamView {
@@ -245,6 +274,20 @@ impl SeamView {
                 } else {
                     self.soil.push(soil);
                     true
+                }
+            }
+            Disturbance::Wall { wall } => {
+                let mut known = self.walls.iter_mut();
+                match known.find(|w| (w.x, w.y) == (wall.x, wall.y)) {
+                    Some(old) if old.seed == wall.seed && old.gone >= wall.gone => false,
+                    Some(old) => {
+                        *old = wall;
+                        true
+                    }
+                    None => {
+                        self.walls.push(wall);
+                        true
+                    }
                 }
             }
             Disturbance::Ice { fracture } if fracture.until > now => {

@@ -953,7 +953,7 @@ impl Landscape {
         self.wet_history
             .retain(|wet| wet.until.saturating_add(EMBER_MEMORY) > self.second);
         self.pending_seams.retain(|input| match input.disturbance {
-            Disturbance::Earth { .. } => true,
+            Disturbance::Earth { .. } | Disturbance::Wall { .. } => true,
             Disturbance::Ice { fracture } => fracture.until > self.second,
             Disturbance::Fire { ember } => ember.sent.saturating_add(EMBER_MEMORY) > self.second,
         });
@@ -1020,6 +1020,7 @@ impl Landscape {
         {
             let disturbance = match msg {
                 PitMessage::Passage(soil) => Disturbance::Earth { soil },
+                PitMessage::Wall(wall) => Disturbance::Wall { wall },
                 PitMessage::IceFracture { x, y, cell, until } => Disturbance::Ice {
                     fracture: Fracture {
                         plate: Plate { x, y, cell },
@@ -1096,17 +1097,26 @@ impl Landscape {
         }
     }
 
-    fn support_water(&self, point: [f32; 2]) -> (PitRoomContext, [f32; 2], f32) {
+    pub(super) fn survey_time(&self) -> u64 {
+        self.last_ms
+    }
+
+    pub(super) fn regional_level(&self, point: [f32; 2]) -> f32 {
         let (owner, local) = living::water_owner(&self.context, point);
-        let field = if (owner.x, owner.y) == (self.context.x, self.context.y) {
-            self.field
+        if (owner.x, owner.y) == (self.context.x, self.context.y) {
+            self.field.at(living::uv(local))
         } else {
-            living::water_field(&owner, self.last_ms as f64 * 0.001)
-        };
+            living::water_field(&owner, self.last_ms as f64 * 0.001).at(living::uv(local))
+        }
+    }
+
+    fn support_water(&self, point: [f32; 2], feet: f32) -> (PitRoomContext, [f32; 2], f32) {
+        let (owner, local) = living::water_owner(&self.context, point);
         (
             owner,
             local,
-            self.dry.level(point, field.at(living::uv(local))),
+            self.dry
+                .level_at_feet(point, feet, self.regional_level(point)),
         )
     }
 
@@ -1118,26 +1128,26 @@ impl Landscape {
         height: f32,
         contact: &mut Option<MobContact>,
     ) -> living::MobSupport {
-        self.mob_support_from(ground, point, f32::INFINITY, height, contact)
+        let bed = || floor_from(ground, point, f32::INFINITY);
+        self.mob_support_from(point, bed, height, contact)
     }
 
     pub(super) fn mob_support_from(
         &self,
-        ground: &Colliders,
         point: [f32; 2],
-        feet: f32,
+        bed: impl FnOnce() -> f32,
         height: f32,
         contact: &mut Option<MobContact>,
     ) -> living::MobSupport {
         if contact.as_ref().is_none_or(|c| c.point != point) {
             *contact = Some(MobContact {
                 point,
-                bed: floor_from(ground, point, feet),
+                bed: bed(),
                 ice: None,
             });
         }
         let contact = contact.as_mut().expect("surveyed point");
-        let (owner, local, level) = self.support_water(point);
+        let (owner, local, level) = self.support_water(point, contact.bed);
         let solid = level - contact.bed > 0.035 && !self.fractured(point) && {
             let ice = contact
                 .ice
@@ -1156,13 +1166,12 @@ impl Landscape {
             return true;
         }
         let point = [state.x, state.y];
-        let (owner, local, level) = self.support_water(point);
+        let (owner, local, level) = self.support_water(point, bed);
         let depth = level - bed;
-        if depth <= 0.035 || bed < game_sim::mobpit::drainage::REEF_FLOOR - 0.01 {
+        if depth <= 0.035 || bed < game_sim::mobpit::earth::BEDROCK - 0.01 {
             return false;
         }
-        let solid = !self.fractured(point)
-            && living::ice_thickness(&owner, local, self.last_ms as f64 * 0.001) > 0.;
+        let solid = !self.fractured(point) && self.ice_thickness_at(&owner, local, point) > 0.;
         let support = if solid {
             living::ice_support(bed, level, true)
         } else {
@@ -1179,19 +1188,36 @@ impl Landscape {
     /// Start publishing support in the bank shallows, well before the
     /// player can start swimming, mount a skiff or step onto ice.
     pub(super) fn ambient(&self, state: MoveState) -> u32 {
+        if self.dry.below_pool([state.x, state.y], state.z) {
+            return 0;
+        }
         if (state.z >= -0.08 || self.dry.contains([state.x, state.y]))
             && state.travel & living::MODE == living::FOOT
         {
             return 0;
         }
-        WaterContact::at(
+        let point = [state.x, state.y];
+        WaterContact::at_level(
             &self.context,
             self.field,
             self.last_ms as f64 * 0.001,
-            [state.x, state.y],
-            self.fractured([state.x, state.y]),
+            point,
+            self.fractured(point),
+            self.dry.local_level(point),
         )
         .encode()
+    }
+
+    fn ice_thickness_at(&self, owner: &PitRoomContext, local: [f32; 2], point: [f32; 2]) -> f32 {
+        let seconds = self.last_ms as f64 * 0.001;
+        let Some(level) = self.dry.local_level(point) else {
+            return living::ice_thickness(owner, local, seconds);
+        };
+        if level < rooms::earth::BEDROCK {
+            return 0.;
+        }
+        let site = living::IceSite::new(owner, local);
+        living::thickness_for_cover(site.fraction(living::ice_line(owner.seed, seconds), level))
     }
 
     /// Quiet travellers have shelter at working sites and on the water.
@@ -1220,7 +1246,7 @@ impl Landscape {
             return false;
         };
         let mut column = IceColumn::new(1., 0.);
-        column.thickness = living::ice_thickness(&owner, local, self.last_ms as f64 * 0.001);
+        column.thickness = self.ice_thickness_at(&owner, local, pos);
         if column.thickness <= 0. || self.thaw[i] > self.second {
             return false;
         }

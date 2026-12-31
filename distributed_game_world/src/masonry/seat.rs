@@ -2,7 +2,7 @@
 //! that it is made of.
 use super::{
     goods,
-    material::{LATHED, LIT, SHADE},
+    material::{COALS, LATHED, LIT, SHADE},
     Breaks, Material, Relief, BARK, BURNING, CELL, MOST, V3, VESSEL,
 };
 
@@ -327,6 +327,17 @@ impl Seat {
         Self { form, ..self }
     }
 
+    /// Its voxels this close to a place on its lattice went long ago (mm).
+    pub fn chip(&mut self, at: [i16; 3], wide: f32) {
+        for i in 0..self.volume() {
+            let p = self.middle(i);
+            let off: V3 = std::array::from_fn(|k| p[k] * 1e3 - f32::from(at[k]));
+            if off.iter().map(|v| v * v).sum::<f32>() < wide * wide {
+                self.cells.take(i);
+            }
+        }
+    }
+
     pub fn paint(self, paint: u8) -> Self {
         Self { paint, ..self }
     }
@@ -464,6 +475,11 @@ impl Seat {
     /// Whether it is a log in a fire.
     pub fn burns(&self) -> bool {
         (self.material, self.paint) == (Material::Pine, BURNING)
+    }
+
+    /// Whether snow melts on it.
+    pub fn is_warm(&self) -> bool {
+        self.burns() || (self.material, self.paint) == (Material::Iron, VESSEL | COALS)
     }
 
     /// Whether somebody put it down there, and nothing but its weight holds it.

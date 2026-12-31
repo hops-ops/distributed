@@ -142,7 +142,7 @@ mod tests {
     }
 
     #[test]
-    fn raised_dry_support_blocks_splashes_and_wet_support_preserves_them() {
+    fn dry_support_blocks_splashes_and_wet_support_preserves_them() {
         let ctx = PitRoomContext {
             seed: DEFAULT_SEED,
             x: 6,
@@ -154,7 +154,7 @@ mod tests {
             y0: -2.,
             x1: 0.,
             y1: 2.,
-            height: 0.1,
+            height: 0.,
         }];
         layout.ramps.clear();
         let support = SkiffClearance::new(ctx, &layout, &Sites::default());
@@ -174,18 +174,18 @@ mod tests {
         let mut walker = Walker::default();
         let mut events = 0;
         let mut t = 0;
-        // Every point over the dry raised platform has a submerged terrain
+        // Every point over the dry stepping stone has a submerged terrain
         // triangle. The higher solid surface must nevertheless remain dry.
         for step in 0..8 {
             let at = [-1.8 + step as f32 * 0.12, 0.];
             let water = contact(at[0], at[1], &bed);
-            assert_eq!(water.bed, Some(0.1));
+            assert_eq!(water.bed, Some(0.));
             assert!(water.depth() < 0.);
-            assert_eq!(water.lift(0.1), 0.);
+            assert_eq!(water.lift(0.), 0.);
             let sample = WalkerSample {
                 position: at,
                 depth: water.depth(),
-                lift: water.lift(0.1),
+                lift: water.lift(0.),
                 radius: 0.34,
                 time: t as f32 * 0.06,
                 priority: Priority::Local,
@@ -213,7 +213,7 @@ mod tests {
         assert_eq!(events, 2);
         bed.heights.fill(TERRAIN_HOLE);
         assert!(contact(1., 0., &bed).depth() < 0.);
-        assert_eq!(contact(-1., 0., &bed).bed, Some(0.1));
+        assert_eq!(contact(-1., 0., &bed).bed, Some(0.));
     }
 
     #[test]

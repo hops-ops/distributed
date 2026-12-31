@@ -95,24 +95,26 @@ fn sea_phase(position: vec3<f32>) -> vec2<f32> {
 fn deform(position: vec3<f32>, normal: vec3<f32>, weather: vec2<f32>) -> vec3<f32> {
     let uv=sea_phase(position);
     let stage=water_stage(uv);
-    let depth=position.y+stage.x;
+    let pool=pool_height(uv,contact_grid[0].x,climate.ground.w+stage.x);
+    let depth=position.y+pool.x-climate.ground.w;
     let p=uv*40.0;
     let a=sea_band(p,0u).displacement;
     let b=sea_band(p,1u).displacement;
     let c=sea_band(p,2u).displacement;
     let history=shore_sample(uv);
-    let ice=history.w;
+    let local=saturate(pool.y);
+    let ice=history.w*mix(1.,smoothstep(.015,.035,depth),local);
     let shoal=smoothstep(0.0,0.24,depth)*(1.0-ice*0.95);
-    let horizontal=shoal*0.58*(a.yz+b.yz+c.yz*0.4);
+    let horizontal=shoal*0.58*(1.-.8*local)*(a.yz+b.yz+c.yz*0.4);
     let world=(u.model*vec4(position.x+horizontal.x,0.,position.z+horizontal.y,1.)).xz;
     let hull=sea_hulls(world);
     let crest=(a.x+b.x+0.4*c.x+hull.height)*shoal+sea_contacts(p).x*(1.0-ice);
     let swash=sea_runup(p,weather.y,shore_rain(uv))*(1.0-smoothstep(0.04,0.23,depth))*(1.0-ice);
-    let wave=(crest+swash)*(1.0-ice*0.8);
-    let raised_depth=select(depth+wave,history.z,history.z>0.001 && depth+wave<history.z);
+    let wave=(crest+swash*(1.-local))*(1.0-ice*0.8)*(1.-.76*local);
+    let raised_depth=select(depth+wave,history.z,pool.y==0. && history.z>0.001 && depth+wave<history.z);
     // The mesh is always at the free surface. Only advancing swash
     // or retained water may climb onto a bank above that elevation.
     let displacement=raised_depth-depth;
 
-    return vec3(position.x+horizontal.x,climate.ground.w+stage.x+displacement,position.z+horizontal.y);
+    return vec3(position.x+horizontal.x,pool.x+displacement,position.z+horizontal.y);
 }

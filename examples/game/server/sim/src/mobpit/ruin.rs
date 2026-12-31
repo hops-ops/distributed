@@ -2,8 +2,8 @@
 //! The rules here are where they stand and what their pieces block. What
 //! happens to them is up to the authority of the room.
 use super::{
-    drainage::BASIN, living::Sites, PitRoomContext, PitRoomLayout, LAYER_PIECE, LAYER_SOFT,
-    LAYER_SOLID, SLIM, STONE_STEP, STREET_SOLIDS, TALL, TOUCH,
+    boundary, drainage::BASIN, living::Sites, PitRoomContext, PitRoomLayout, LAYER_PIECE,
+    LAYER_SOFT, LAYER_SOLID, SLIM, STONE_STEP, STREET_SOLIDS, TALL, TOUCH,
 };
 use crate::grid;
 use distributed_game::collide::{Collider, Colliders, Ray, RayHit};
@@ -62,10 +62,12 @@ impl Site {
         relief(self.area(), ground)
     }
 
-    /// Its pieces, as they were laid. The same key gives the same ones.
-    fn plan(&self, key: u32, ground: impl Fn(f32, f32) -> Option<f32>) -> Option<Plan> {
-        let [_, high] = self.relief(ground)?;
-        Some(self.what.plan(key, self.frame(high - self.what.depth())))
+    /// Its pieces, as they were laid. The same key gives the same ones. On a steep bank
+    /// it stands in the ground on one side rather than above it on the other.
+    pub fn plan(&self, key: u32, ground: impl Fn(f32, f32) -> Option<f32>) -> Option<Plan> {
+        let [low, high] = self.relief(ground)?;
+        let level = low.min(high - self.what.depth());
+        Some(self.what.plan(key, self.frame(level)))
     }
 
     /// The lattice of its pieces, with level 0 at a height.
@@ -295,18 +297,43 @@ fn relief([from, to]: [[f32; 2]; 2], ground: impl Fn(f32, f32) -> Option<f32>) -
     Some(found)
 }
 
-/// The pieces of all that stands in a room, as they were laid: of what it has a
-/// lot for, and then of its [`village`](super::village::sites).
+/// What the pieces of a room come from.
+pub fn key(ctx: &PitRoomContext) -> u32 {
+    grid::mix(ctx.seed, RUIN + 1, ctx.x, ctx.y)
+}
+
+/// The pieces of all that stands in a room, as they were laid, and the seats of the walls
+/// around it. Damage is saved by the number of a seat: what is built of pieces from now on
+/// comes after the steps.
+pub fn all(
+    ctx: &PitRoomContext,
+    layout: &PitRoomLayout,
+    sites: &Sites,
+    village: &[Option<Site>],
+    fenced: u8,
+    ground: impl Fn(f32, f32) -> Option<f32>,
+) -> (Option<Plan>, boundary::Sides) {
+    let mut all = plan(ctx, sites, village, ground);
+    let walls = boundary::join(ctx, fenced, boundary::half, &mut all);
+    super::village::raise(ctx, layout, &mut all);
+    (all, walls)
+}
+
+/// The pieces of what a room has a lot for, and then of its
+/// [`village`](super::village::sites), by the rank of each.
 pub fn plan(
     ctx: &PitRoomContext,
     sites: &Sites,
     village: &[Option<Site>],
     ground: impl Fn(f32, f32) -> Option<f32>,
 ) -> Option<Plan> {
-    let key = grid::mix(ctx.seed, RUIN + 1, ctx.x, ctx.y);
-    let small = (1..)
-        .zip(village)
-        .map(|(i, site)| (grid::hash32(key ^ i), site));
+    let key = key(ctx);
+    let mut small: Vec<_> = (1..).zip(village).collect();
+    small.sort_by_key(|(_, site)| match site.map(|site| site.what) {
+        Some(Building::Village(village)) => village.rank(),
+        _ => 0,
+    });
+    let small = (small.into_iter()).map(|(i, site)| (grid::hash32(key ^ i), site));
     let mut plans = [(key, &sites.ruin)]
         .into_iter()
         .chain(small)
