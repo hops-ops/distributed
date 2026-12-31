@@ -301,7 +301,7 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
             // Light that comes out a quarter of a millimetre on has seen less than a third
             // of the slope of a pore.
             let soft=normalize(m.normal-.7*fine);
-            m.emissive+=color*(vesper_glow+vesper_soft*vesper_nearby(s,soft));
+            m.emissive+=color*((1.-combed)*vesper_glow+vesper_soft*vesper_nearby(s,soft));
         }
         else {m.light_map+=vec3(.114,.046,.029);}
     } else if kind==2. {

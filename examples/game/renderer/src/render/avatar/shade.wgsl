@@ -230,9 +230,13 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         if AO_MAP && style!=3. {
             let group=i32(style)>>2u;
             let tile=vec2(f32(group&1),f32(group>>1u));
-            let vis=textureSample(ao_map,ao_sampler,(s.uv+tile)*.5);
-            // Baked under whole locks. Their edge is not that of hair.
-            color*=mix(vis[i32(style)&3],1.,select(0.,1.-smoothstep(2.,30.,line),STAGE));
+            var vis=textureSample(ao_map,ao_sampler,(s.uv+tile)*.5);
+            // Baked under whole locks. Hair has no such edges, neither where it begins nor
+            // where a lock ends on the skin.
+            if STAGE {vis=textureSampleLevel(ao_map,ao_sampler,(s.uv+tile)*.5,4.);}
+            let open=vis[i32(style)&3];
+            color*=mix(open,1.,select(0.,1.-smoothstep(2.,30.,line),STAGE));
+            if STAGE {combed=.6*vesper_scalp*(1.-smoothstep(.6,.95,open));}
         }
     } else if kind==3. {
         color*=pow(pigment.rgb,vec3(2.1));
