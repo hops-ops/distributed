@@ -188,16 +188,16 @@ function brows(ctx, skin) {
 			const round = middle.p.clone().addScaledVector(low.p, -0.5).addScaledVector(high.p, -0.5).dot(middle.n);
 			for (const { p } of [low, high]) strip.setXYZ(corner++, ...p.addScaledVector(middle.n, max(0, round) + 0.4 * mm));
 		}
-		for (let i = 0; i < (refined ? 460 : 680); ) {
+		for (let i = 0; i < (refined ? 640 : 680); ) {
 			// Its head begins with a few hairs before the line, and its tail ends in a few.
 			const f = mix(-0.1, 1.05, rand());
 			const [x, y, wide] = ridge(f);
 			// The line holds what is thick with hair. Around that some stand on bare skin.
-			const half = (refined ? 1.25 : 1.6) * max(wide, 0.5 * widest);
-			if (rand() > (half / widest) * mix(0.15, 1, smooth(-0.1, 0.14, f)) * mix(1, 0.4, smooth(0.7, 1.05, f))) continue;
+			const half = 1.6 * max(wide, (refined ? 0.7 : 0.5) * widest);
+			if (rand() > (half / widest) * mix(0.1, 1, smooth(-0.1, 0.2, f)) * mix(1, 0.3, smooth(0.65, 1.05, f))) continue;
 			i++;
 			const across = rand() + rand() - 1;
-			const length = (refined ? 6.2 : 8) * (0.55 + 0.65 * rand()) * mix(1, 0.8, smooth(0.6, 1, f));
+			const length = (refined ? 6.8 : 8) * (0.55 + 0.65 * rand()) * mix(1, 0.8, smooth(0.6, 1, f));
 			const [before, after] = [ridge(max(0, f - 0.1)), ridge(min(1, f + 0.1))];
 			// Degrees above the horizontal, towards the temple.
 			const turn =
@@ -219,7 +219,7 @@ function brows(ctx, skin) {
 			}
 			if (points.length < 4) continue;
 			const width = (0.14 + 0.1 * rand()) * mm;
-			const light = (refined ? 0.34 : 0.3) + 0.6 * rand() ** 1.5;
+			const light = (refined ? 0.42 : 0.3) + 0.7 * rand() ** 1.5;
 			out.hair(points, root.n, width, light, { id: root.id });
 		}
 	}

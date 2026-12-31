@@ -10,12 +10,12 @@ Each file embeds `Idle`, `Walk`, `Combo`, `Flight` and `Slash`.
 
 | Model | Everyday triangles | Rider triangles | Sentinel triangles | All triangles in file | Bytes |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| `kael.glb` | 96,363 | 77,579 | 96,367 | 536,695 | 42,176,252 |
-| `lyra.glb` | 93,313 | 65,980 | 84,605 | 537,401 | 41,299,388 |
+| `kael.glb` | 96,363 | 77,579 | 96,367 | 536,695 | 42,176,256 |
+| `lyra.glb` | 95,473 | 68,140 | 86,765 | 539,561 | 41,853,816 |
 
 The last two columns include alternate outfits, hairstyles and hidden
 body regions. `Everyday in the pit` wears the coarser of the two drapes of its
-T-shirt: 77,147 triangles for Kael and 65,309 for Lyra. Mob Pit draws the
+T-shirt: 77,147 triangles for Kael and 67,469 for Lyra. Mob Pit draws the
 selected layers and adapts close details to camera distance.
 
 ## Loading in WebGPU
@@ -496,7 +496,7 @@ occlusion strength because they cannot select a channel by style.
 The short beard, brows and lashes follow the facial expressions. Close
 detail enters below 8 m and leaves above 10 m with game LOD enabled: all single
 hairs and masked ribbons are part of it, 23,300 triangles for Kael in everyday
-clothes and 13,900 for Lyra. From further away brows and beard are painted, and
+clothes and 16,100 for Lyra. From further away brows and beard are painted, and
 hair is its locks.
 
 With the first figure in the pit the renderer asks for the programs of all that both
