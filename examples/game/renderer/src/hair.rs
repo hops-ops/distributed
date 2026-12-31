@@ -766,12 +766,13 @@ impl Hair {
             let first = deep.next();
             let last = deep.last();
             lock.deep = [first, last.map(|arc| arc + tenth)].map(Option::unwrap_or_default);
-            let bare = |at| closest(roots, at).is_some_and(|root| root.inside < 8.);
+            let edge = |at| closest(roots, at).is_some_and(|root| root.inside < 8.);
             let mut cores = match last {
                 // A few ringlets on a forehead are a scribble.
                 None if lock.curl.x > 0. => continue,
-                Some(last) if lock.curl.x > 0. && bare(lock.at(last).at) => continue,
                 None => 0,
+                // On a forehead what is wide is a black comb.
+                Some(last) if lock.curl.x > 0. && edge(lock.at(last).at) => 0,
                 // A loc is solid (`Avatar::dress`).
                 _ if lock.curl.x > 0. && lock.layered() => 0,
                 // A short piece would be a square.
@@ -898,7 +899,7 @@ impl Hair {
             // What is wide cuts through the round side of a bun, a piece here and there.
             Part::Core if lock.loose => mix(0., 0.35, dice.roll()),
             // The puffs of an afro only touch.
-            Part::Core if lock.curl.x > 0. => mix(0.1, 0.6, dice.roll()),
+            Part::Core if lock.curl.x > 0. => mix(0.2, 0.9, dice.roll()),
             // Up to just under its surface, or the head is seen through it.
             Part::Core => mix(0.1, 0.5, dice.roll()),
         };

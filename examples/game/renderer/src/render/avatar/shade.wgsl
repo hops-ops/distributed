@@ -181,7 +181,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
             color=mix(color,2.6*fair*grown.b*dye,vesper_growth);
             if STAGE {
                 // Little light gets down to the skin between the hairs.
-                let under=beard*smoothstep(-4.,14.,s.uv2.x);
+                let under=beard*smoothstep(-6.,16.,s.uv2.x);
                 color*=1.-under*vec3(.43,.47,.49);
                 vesper_growth=max(vesper_growth,.7*under);
             }

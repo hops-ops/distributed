@@ -71,7 +71,7 @@ impl Hair {
         let edge = if lip || wide < 20. && y > -90. {
             smooth(-1.5, 1.5, line)
         } else {
-            smooth(-6., 10., line + 1.5 * swirl)
+            smooth(-8., 15., line + 2.5 * swirl)
         };
         if dice.roll() > edge {
             return false;
@@ -100,7 +100,7 @@ impl Hair {
             length = length.min(1. + 1.1 * (y + 58. + 0.012 * x * x).max(0.));
         }
         let step = 0.001 * length / PARTS as f32;
-        let tuft = edge > 0.8 && line > 1. && dice.roll() < TUFTS;
+        let tuft = line > 1. && dice.roll() < TUFTS * smooth(0.3, 1., edge);
         let light = 0.2 * mix(0.6, 1.2, dice.roll());
         // It leaves the skin at an angle, and bends down.
         let rise = mix(0.5, 1., dice.roll());
