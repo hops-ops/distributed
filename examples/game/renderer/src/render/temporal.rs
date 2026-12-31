@@ -17,9 +17,15 @@ pub(super) async fn motion_shaders(
     herd: &quadruped::Herd,
     environment: Option<&Environment>,
 ) -> Result<(), String> {
-    gpu.register_motion_shader(&[&avatar.color], include_str!("avatar/deform.wgsl"))
-        .await
-        .map_err(|e| e.to_string())?;
+    gpu.register_motion_shader(
+        &[&avatar.color],
+        concat!(
+            include_str!("avatar/deform.wgsl"),
+            include_str!("avatar/gameplay.wgsl")
+        ),
+    )
+    .await
+    .map_err(|e| e.to_string())?;
     gpu.register_motion_shader(
         &[program(&flock.material)?],
         concat!(include_str!("charm.wgsl"), include_str!("raptor.wgsl")),

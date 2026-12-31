@@ -453,6 +453,7 @@ mod tests {
                 "const FATHOM = false;\n",
                 include_str!("render/avatar/deform.wgsl"),
                 "\n",
+                include_str!("render/avatar/gameplay.wgsl"),
                 include_str!("render/avatar/compact.wgsl"),
             ),
         ] {

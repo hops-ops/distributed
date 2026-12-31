@@ -71,6 +71,7 @@ impl Programs {
                 "const FATHOM = false;"
             },
             include_str!("avatar/deform.wgsl"),
+            include_str!("avatar/gameplay.wgsl"),
             include_str!("avatar/compact.wgsl"),
         ]
         .join("\n");
