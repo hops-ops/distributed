@@ -112,9 +112,7 @@ where
         .await?;
     }
 
-    let mut changed_tables = std::collections::BTreeSet::new();
-    let mut changed_rows = WrittenRows::new();
-
+    let mut change = crate::read_model::ReadModelChange::default();
     if let Some(direct_projection) = &direct_projection {
         let (evidence, rows) = apply_same_transaction_projection_in_tx(
             &mut tx,
@@ -128,9 +126,7 @@ where
             .as_mut()
             .expect("direct projection completion was validated before opening its transaction");
         completion.attach_direct_projection(&evidence)?;
-        changed_tables.extend(rows.keys().cloned());
-        changed_rows = rows;
-        changed_tables.insert(PROJECTION_CHANGE_NOTIFY_TABLE.to_string());
+        change = rows.into();
     }
 
     for write in batch.snapshots {
@@ -144,11 +140,9 @@ where
         insert_inbox_receipt_in_tx(&mut tx, receipt).await?;
     }
 
-    if repository.notify_enabled && !changed_tables.is_empty() {
-        DB::push_change_notify(&mut *tx, &changed_tables)
-            .await
-            .map_err(RepositoryError::from)?;
-    }
+    let recorded = SqlxRepository::record_change(&mut tx, change)
+        .await
+        .map_err(|err| repository_storage_error::<DB>("record read-model change", err))?;
 
     // This fenced terminal update is intentionally the final SQL statement
     // before COMMIT. A stale/expired generation affects zero rows and rolls
@@ -157,12 +151,8 @@ where
         complete_command_in_tx(&mut tx, completion).await?;
     }
 
-    let change = crate::read_model::ReadModelChange {
-        tables: changed_tables,
-        rows: changed_rows,
-    };
     repository
-        .commit_and_publish(tx, change)
+        .commit_and_publish(tx, recorded)
         .await
         .map_err(|err| repository_storage_error::<DB>("commit transaction", err))?;
 

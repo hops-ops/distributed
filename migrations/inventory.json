@@ -264,6 +264,18 @@
         "path": "migrations/postgres/0022_outbox_stream_order.sql",
         "sha256": "98f00b71284e89b5148200315ae8feeeccb162772ed59ff78d21195f9cdd0b88"
       }
+    },
+    {
+      "version": 23,
+      "description": "read model changes",
+      "sqlite": {
+        "path": "migrations/sqlite/0023_read_model_changes.sql",
+        "sha256": "512bd83a77168728f950994eeff651d591c24046d7bb32a365db26941d4cfe09"
+      },
+      "postgres": {
+        "path": "migrations/postgres/0023_read_model_changes.sql",
+        "sha256": "31e3ef9704c024c292f58392ba24334f459fe9c8c45c0cc79aefd7fbcd8b9dbc"
+      }
     }
   ]
 }

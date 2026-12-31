@@ -44,11 +44,11 @@ use crate::repository::{
 use crate::snapshot::SnapshotRecord;
 use crate::sqlx_repo::projection_protocol::{
     apply_same_transaction_projection_in_tx, reject_causal_table_writes_in_tx,
-    VerifiedRegistrations, PROJECTION_CHANGE_NOTIFY_TABLE,
+    VerifiedRegistrations,
 };
 use crate::sqlx_repo::read_model::{
     apply_read_model_write_plan_in_tx, load_read_model_graph, remember_read_model_schemas,
-    SqlxReadModelBackend, WrittenRows,
+    SqlxReadModelBackend,
 };
 use crate::sqlx_repo::{audited_table_schema_sql, repository_u64_from_i64};
 use crate::table::{
@@ -58,6 +58,7 @@ use crate::table::{
 };
 
 mod backend;
+mod changes;
 mod commit;
 mod dead_letters;
 mod errors;
@@ -72,6 +73,8 @@ mod streams;
 mod types;
 
 use backend::*;
+use changes::ChangeFeed;
+pub(crate) use changes::Entries;
 use events::*;
 use outbox::*;
 use snapshots::*;

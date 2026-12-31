@@ -38,13 +38,6 @@ lifecycle-project = { max-threads = 1 }
 # replaces the in-process `SERIAL` mutex in
 # `distributed_game/tests/celld_zone/main.rs`.
 celld-dev = { max-threads = 1 }
-# Postgres NOTIFY channels are database-wide, not per schema. The runtime
-# conformance test waits for change notifications naming
-# `postgres_projection_views` (and asserts that a rolled-back one never
-# arrives); the redelivery test registers a model of that table in its own
-# schema of the same database. This replaces, across processes, the
-# in-process `POSTGRES_PROJECTION_TEST_LOCK` both hold.
-postgres-projection-views = { max-threads = 1 }
 
 [[profile.default.overrides]]
 filter = '''
@@ -74,14 +67,6 @@ slow-timeout = { period = "120s", terminate-after = 10 }
 [[profile.default.overrides]]
 filter = "binary_id(distributed_game::celld_zone)"
 test-group = "celld-dev"
-
-[[profile.default.overrides]]
-filter = '''
-binary_id(distributed)
-& (test(=sqlx_repo::projection_protocol::postgres_tests::postgres_projection_protocol_runtime_conforms)
-  | test(=sqlx_repo::projection_protocol::postgres_tests::postgres_redelivery_identity_is_atomic_across_partition_and_cursor_races))
-'''
-test-group = "postgres-projection-views"
 
 # `make test-footprints` (scripts/test-footprints): one instrumented process
 # per test. It inherits the default profile's overrides, so the test groups

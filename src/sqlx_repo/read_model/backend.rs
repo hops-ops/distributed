@@ -1,4 +1,4 @@
-use sqlx::{Database, Executor, QueryBuilder};
+use sqlx::{Database, QueryBuilder};
 
 use crate::table::{RowValue, TableColumn, TableStoreError};
 
@@ -67,16 +67,4 @@ pub trait SqlxReadModelBackend: Database {
     /// specific read: Postgres has a native `BOOLEAN`, SQLite stores booleans as
     /// `INTEGER` and decodes `value != 0`.
     fn row_value(row: &Self::Row, column: &TableColumn) -> Result<RowValue, TableStoreError>;
-
-    /// Emit a dialect-specific change notification inside an open transaction
-    /// (Postgres: `pg_notify`; default: no-op). Delivery happens on commit.
-    fn push_change_notify<'e, E>(
-        _executor: E,
-        _tables: &std::collections::BTreeSet<String>,
-    ) -> impl std::future::Future<Output = Result<(), TableStoreError>> + Send
-    where
-        E: Executor<'e, Database = Self> + Send,
-    {
-        async { Ok(()) }
-    }
 }

@@ -172,18 +172,13 @@ where
             self.projection_change_retention(),
         )
         .await?;
-        let mut tables = context
-            .compiled
-            .ownership()
-            .iter()
-            .map(|o| o.table.clone())
-            .collect::<BTreeSet<_>>();
-        tables.insert(PROJECTION_CHANGE_NOTIFY_TABLE.to_string());
-        if self.projection_notify_enabled() {
-            DB::push_change_notify(&mut *tx, &tables).await?;
-        }
         // A rebuild may write every row, so it names tables only.
-        self.commit_and_publish(tx, crate::read_model::ReadModelChange::new(tables))
+        let tables = context.compiled.ownership().iter().map(|o| &o.table);
+        let change = crate::read_model::ReadModelChange::new(tables);
+        let recorded = Self::record_change(&mut tx, change)
+            .await
+            .map_err(|e| protocol_storage_error::<DB>("record read-model change", e))?;
+        self.commit_and_publish(tx, recorded)
             .await
             .map_err(|e| protocol_storage_error::<DB>("commit snapshot rebuild", e))?;
         Ok(plan.rows.len())

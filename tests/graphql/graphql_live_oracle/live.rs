@@ -141,7 +141,6 @@ impl View<'_> {
 type Frames = UnboundedReceiverStream<Option<Response>>;
 
 pub struct Live<'a> {
-    pub db: &'a Db,
     pub projector: Option<Projector>,
     pub engine: GraphqlEngine,
     /// The rows at the start, then after each commit.
@@ -188,9 +187,9 @@ impl Live<'_> {
         self.frames.insert(index, received.into());
     }
 
-    pub async fn commit(&mut self, mutations: Vec<TableMutation>) {
+    pub async fn commit(&mut self, db: &Db, mutations: Vec<TableMutation>) {
         let before = self.states.last().expect("a state");
-        let after = write(self.db, &mut self.projector, before, &mutations).await;
+        let after = write(db, &mut self.projector, before, &mutations).await;
         for view in &self.views {
             let (viewer, table) = (&view.viewer, view.read.table);
             let (was, is) = (before.visible(viewer, table), after.visible(viewer, table));

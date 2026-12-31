@@ -252,8 +252,8 @@ async fn project<St: SqlStores>(
     let ((), committed_at) = tokio::join!(
         async { service.run(RunOptions::until_idle()).await.unwrap() },
         async {
-            let change = changes.recv().await.unwrap();
-            assert!(change.rows.contains_key(TABLE), "{change:?}");
+            // The first change may be the feed's, which names no rows.
+            while !changes.recv().await.unwrap().rows.contains_key(TABLE) {}
             now_ms()
         }
     );

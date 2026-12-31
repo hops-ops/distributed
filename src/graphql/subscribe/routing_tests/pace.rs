@@ -226,10 +226,13 @@ async fn a_receiver_that_keeps_lagging_leaves_no_read_stale() {
     let round = EXECUTION * (READS / CONCURRENCY) as u32;
     let pages = Pages::new(Some(col("org").eq(claim("x-org"))), CONCURRENCY, EXECUTION);
     let mut streams = pages.open(0..READS).await;
+    // As a follower of the change feed says it, too, when it starts over.
+    let (feed, changes) = broadcast::channel(16);
+    pages.hub.spawn_forward_from(changes);
 
     let lags = tokio::spawn(async move {
         loop {
-            pages.hub.publish(ReadModelChange::default());
+            feed.send(ReadModelChange::default()).unwrap();
             tokio::time::sleep(round / 3).await;
         }
     });

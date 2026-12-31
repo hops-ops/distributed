@@ -20,7 +20,7 @@ use crate::outbox_worker::ClaimOutboxMessages;
 use crate::repository::RepositoryError;
 use crate::sqlx_repo::read_model::quote_identifier;
 use crate::sqlx_repo::repo::{
-    embedded_migrator, SqlxOutboxStore, SqlxRepository, SQLITE_MIGRATIONS,
+    embedded_migrator, Entries, SqlxOutboxStore, SqlxRepository, SQLITE_MIGRATIONS,
 };
 use crate::sqlx_repo::{
     self, is_sqlite_unique_constraint, read_model_i64_from_u64 as sqlx_read_model_i64_from_u64,
@@ -82,6 +82,59 @@ impl crate::sqlx_repo::repo::SqlxRepoBackend for Sqlite {
 
     fn is_unique_violation(err: &sqlx::Error) -> bool {
         is_sqlite_unique_constraint(err)
+    }
+
+    /// The application's pool. A connection beside it would be one more to
+    /// wait for the file's locks, and would shut out a pool that locks the
+    /// file for itself. While the pool is too busy for a look, it is too busy
+    /// for the live reads that the look would wake.
+    type Follower = SqlitePool;
+
+    /// Nobody else can open `:memory:`, which sqlx gives a name of its own.
+    fn has_other_writers(pool: &SqlitePool) -> bool {
+        let options = pool.connect_options();
+        let name = options.get_filename().to_string_lossy();
+        name != ":memory:" && !name.starts_with("file:sqlx-in-memory-")
+    }
+
+    async fn follower(pool: &SqlitePool) -> Result<SqlitePool, sqlx::Error> {
+        Ok(pool.clone())
+    }
+
+    /// The cursor is the last position read: with one writer at a time,
+    /// positions are in commit order. Entries are deleted in that order too,
+    /// so while the one at the cursor is there, all that came after it are.
+    async fn look(pool: &mut SqlitePool, cursor: Option<&str>) -> Result<Entries, sqlx::Error> {
+        let mut connection = loop {
+            match pool.acquire().await {
+                Err(sqlx::Error::PoolTimedOut) => {}
+                connection => break connection?,
+            }
+        };
+        let rows = sqlx::query(
+            "SELECT feed.complete, feed.cursor, entry.position, entry.change \
+             FROM (SELECT (SELECT CAST(MAX(position) AS TEXT) \
+                           FROM distributed_read_model_changes) AS cursor, \
+                     EXISTS (SELECT 1 FROM distributed_read_model_changes \
+                             WHERE position = CAST($1 AS INTEGER)) AS complete \
+                  ) AS feed \
+             LEFT JOIN distributed_read_model_changes AS entry \
+               ON feed.complete AND entry.position > CAST($1 AS INTEGER) \
+             ORDER BY entry.position",
+        );
+        Entries::read::<Vec<u8>, _>(rows.bind(cursor).fetch_all(&mut *connection).await?)
+    }
+
+    async fn prune(pool: &SqlitePool, retained: i64, at_once: i64) -> Result<u64, sqlx::Error> {
+        let prune = sqlx::query(
+            "DELETE FROM distributed_read_model_changes WHERE position IN ( \
+               SELECT position FROM distributed_read_model_changes \
+               WHERE position <= ( \
+                 SELECT MAX(position) - $1 FROM distributed_read_model_changes) \
+               ORDER BY position LIMIT $2)",
+        );
+        let pruned = prune.bind(retained).bind(at_once).execute(pool).await?;
+        Ok(pruned.rows_affected())
     }
 
     fn push_command_ledger_json(builder: &mut QueryBuilder<Sqlite>, json: &str) {
@@ -319,15 +372,18 @@ mod tests {
     async fn closing_the_pool_waits_for_a_commit_whose_caller_went_away() {
         let file = std::env::temp_dir().join(format!("commit-{}.db", uuid::Uuid::now_v7()));
         let url = format!("sqlite://{}?mode=rwc", file.display());
-        let repository = SqliteRepository::connect(&url).await.unwrap();
+        let repository = SqliteRepository::connect_and_migrate(&url).await.unwrap();
         let mut changes = repository.read_model_changes();
+        assert!(changes.recv().await.unwrap().is_empty());
         let mut tx = repository.pool().begin().await.unwrap();
         sqlx::query("CREATE TABLE notes (id TEXT)")
             .execute(&mut *tx)
             .await
             .unwrap();
 
-        let commit = repository.commit_and_publish(tx, ReadModelChange::new(["notes"]));
+        let change = ReadModelChange::new(["notes"]);
+        let recorded = SqliteRepository::record_change(&mut tx, change).await;
+        let commit = repository.commit_and_publish(tx, recorded.unwrap());
         assert!(!dropped_after(1, commit).await);
         repository.pool().close().await;
 

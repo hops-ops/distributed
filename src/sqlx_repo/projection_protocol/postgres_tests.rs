@@ -22,9 +22,7 @@ mod postgres_tests {
 
     use crate::sqlx_repo::postgres_test_schema::postgres_test_schema;
 
-    /// Within one process; across processes the nextest
-    /// `postgres-projection-views` test group (`.config/nextest.toml`) holds
-    /// the tests that write `postgres_projection_views` apart.
+    /// Holds these tests apart within one process. The scenarios share a schema.
     static POSTGRES_PROJECTION_TEST_LOCK: tokio::sync::Mutex<()> =
         tokio::sync::Mutex::const_new(());
 
@@ -135,28 +133,6 @@ mod postgres_tests {
                 .map(|head| head.sequence()),
             Some(3)
         );
-    }
-
-    /// The next notification naming this module's table, or `None` if none
-    /// arrives `within`. NOTIFY channels are database-wide, not per schema,
-    /// so a listener also hears tests writing other tables of the shared test
-    /// database concurrently; those are skipped. Tests writing this table hold
-    /// `POSTGRES_PROJECTION_TEST_LOCK`.
-    async fn recv_view_change(
-        listener: &mut sqlx::postgres::PgListener,
-        within: Duration,
-    ) -> Option<sqlx::postgres::PgNotification> {
-        let deadline = tokio::time::Instant::now() + within;
-        loop {
-            let notification = tokio::time::timeout_at(deadline, listener.recv())
-                .await
-                .ok()?
-                .unwrap();
-            let tables: Vec<String> = serde_json::from_str(notification.payload()).unwrap();
-            if tables.contains(&schema().table_name) {
-                return Some(notification);
-            }
-        }
     }
 
     fn topology() -> ProjectorTopologyId {
@@ -593,14 +569,14 @@ mod postgres_tests {
                 if table == "postgres_projection_views"
         ));
 
+        let elsewhere = SqlxRepository::<sqlx::Postgres>::connect(&database_url)
+            .await
+            .unwrap();
         let mut local_changes = repository.read_model_changes();
-        let mut pg_changes = sqlx::postgres::PgListener::connect(&database_url)
-            .await
-            .unwrap();
-        pg_changes
-            .listen("distributed_read_model_changes")
-            .await
-            .unwrap();
+        let mut remote_changes = elsewhere.read_model_changes();
+        for changes in [&mut local_changes, &mut remote_changes] {
+            assert!(changes.recv().await.unwrap().is_empty());
+        }
         let initial_input = input(
             5,
             b"postgres-checkpoint-5",
@@ -642,10 +618,12 @@ mod postgres_tests {
             .await
             .unwrap()
             .unwrap();
-        assert!(local_change.tables.contains(PROJECTION_CHANGE_NOTIFY_TABLE));
-        recv_view_change(&mut pg_changes, Duration::from_secs(2))
+        assert!(local_change.rows.contains_key(&schema().table_name));
+        let remote_change = tokio::time::timeout(Duration::from_secs(10), remote_changes.recv())
             .await
-            .expect("PostgreSQL notifies only after the projection transaction commits");
+            .expect("another process hears of the projection commit")
+            .unwrap();
+        assert_eq!(remote_change, local_change);
         assert_live_snapshot(
             &repository
                 .projection_query_snapshot(&snapshot_request())
@@ -923,13 +901,6 @@ mod postgres_tests {
         .await
         .unwrap();
         let mut rollback_local_changes = repository.read_model_changes();
-        let mut rollback_pg_changes = sqlx::postgres::PgListener::connect(&database_url)
-            .await
-            .unwrap();
-        rollback_pg_changes
-            .listen("distributed_read_model_changes")
-            .await
-            .unwrap();
         assert!(repository
             .commit_projection(batch(
                 input(
@@ -952,12 +923,6 @@ mod postgres_tests {
         assert_eq!(
             rollback_local_changes.try_recv(),
             Err(tokio::sync::broadcast::error::TryRecvError::Empty)
-        );
-        assert!(
-            recv_view_change(&mut rollback_pg_changes, Duration::from_millis(150))
-                .await
-                .is_none(),
-            "a rolled-back pg_notify must never be delivered"
         );
         assert_eq!(
             repository
@@ -1011,9 +976,6 @@ mod postgres_tests {
             .await
             .expect("local change is published after commit")
             .unwrap();
-        recv_view_change(&mut rollback_pg_changes, Duration::from_secs(2))
-            .await
-            .expect("PostgreSQL notification is delivered after commit");
         let committed_11 = repository
             .projection_query_snapshot(&snapshot_request())
             .await

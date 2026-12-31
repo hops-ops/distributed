@@ -68,10 +68,10 @@ plans are together expensive, which costs more than many cheap plans take.
 
 A change that singles no read out wakes a crowd: every read of a table or of
 a row policy, or all there are when anything may have changed (a receiver
-that lagged). A crowd takes turns: 4,096 of its reads are awake at a time, and
-the one that has waited longest wakes when one of these executes, ends or has
-no use for the change. A change that singles out a read whose turn has not
-come wakes it like any other.
+that lagged, or a follower of the change feed that started over). A crowd takes
+turns: 4,096 of its reads are awake at a time, and the one that has waited
+longest wakes when one of these executes, ends or has no use for the change. A
+change that singles out a read whose turn has not come wakes it like any other.
 
 When the last subscriber of a read leaves, its producer stops.
 `GraphqlEngine::live_producer_count()` counts producers (distinct reads);
@@ -147,9 +147,8 @@ These reads execute for each change to a table, not to a row:
 - A table whose primary key is neither text nor an integer.
 - A read whose live mode is `resumable`: its frames carry the positions of its
   projections, which each commit to them moves.
-- Any read, when the change does not say which rows it wrote: a Postgres
-  notification from another process, a projection rebuild, or changes missed by
-  a receiver that lagged.
+- Any read, when the change does not say which rows it wrote: a projection
+  rebuild, or changes missed by a receiver that lagged.
 
 A read woken for its own rows executes at once, then at most every 25ms while
 changes keep coming. A change that no claim value singles reads out for wakes
@@ -159,11 +158,76 @@ than with `=`, or the change does not say which rows it wrote. Of the reads
 woken under a policy such as `level <= claim`, only those whose claims admit
 the row execute.
 
-A repository publishes a commit in the same task that makes it, so a caller
-that goes away meanwhile hides nothing from live reads. Two kinds of write do
-stay hidden until a later change wakes the read: one by another process or by
-plain SQL that nothing forwards to the engine's change stream, and a commit
-whose acknowledgement was lost with its connection.
+### How a commit reaches the engine
+
+Every transaction of a repository that changes read models writes one entry to
+the table `distributed_read_model_changes`: the rows it wrote, as JSON. The
+entry commits with them, so the database says what changed, and nothing that
+happens to the process afterwards can lose it.
+
+The process that commits publishes the change to its own live reads at once.
+Every process that listens (`read_model_changes()`) also follows the table and
+publishes what it has not published itself: commits of other processes, and
+its own whose acknowledgement was lost with the connection. A change is
+published once, by whichever comes first; what one look at the table finds is
+published as one change.
+
+A follower looks every 25ms, so a commit made elsewhere, by a repository or in
+plain SQL, is heard of about 13ms later on average. That costs Postgres about
+a hundredth of a core per following process, whatever the rate of commits.
+Nothing is sent through `NOTIFY`: Postgres runs the transactions that use it
+one after the other.
+
+- **Postgres.** A look finds every entry that has become visible since the
+  last one, whatever its position, so a transaction that commits late is
+  neither waited for nor passed over. Following takes one connection per
+  process, beside the pool, and it needs a primary: a standby does not say
+  which transactions still run.
+- **SQLite.** A look is one read through the application's pool, so following
+  works with a pool of one connection and with an exclusively locked file. An
+  in-memory database belongs to one repository and is not followed.
+
+Whenever a follower cannot prove that it has seen every entry since its last
+look, it publishes an empty change: anything may have changed, so every live
+read executes. That is so when it has just started, when entries were deleted
+before it read them, and when it lost its connection, because a server that
+crashed with `synchronous_commit = off`, or a standby that took over, may have
+lost commits that live reads already show. It is also so for as long as it
+cannot read the table, for want of a grant or because the server is a standby.
+Empty changes in a row come 50ms apart, then 100ms, and so on up to one every
+30 seconds: live reads are then at most that old. While the database cannot be
+reached at all, nothing is published. Behind a pooler that moves a connection
+to another server without closing it, a lost history is noticed only if the
+new server has not caught up with the old one's transaction ids by the next
+look; follow the server itself there.
+
+#### What the table holds, and for how long
+
+An entry repeats what the commit wrote: for each row its table, its key and
+its columns, except values longer than 1,024 bytes. (A policy that compares
+such a column is left to the database.) A rebuild, and whoever announces a
+change by hand, names tables only. On these grounds:
+
+- `SELECT` on `distributed_read_model_changes` shows the values of every read
+  model, past the column grants and row-level security on the read models
+  themselves. Grant it to the role that serves live reads, which needs it to
+  follow, and to no role that people query with.
+- The last 65,536 entries are kept, and on Postgres also those since the
+  oldest transaction still writing began. So a value that was changed or
+  deleted in a read model stays readable here until 65,536 later entries have
+  come, however long that takes.
+- A process that commits to read models deletes the oldest entries after every
+  256th, not in the commit but after it, and a process that follows the table
+  does every 10 seconds; 1,024 at a time. A role without `DELETE` on the table
+  logs a warning and leaves it to the others. A table that only plain SQL
+  writes and nobody follows is not pruned.
+
+Plain SQL and migrations that change a read model write no entry by
+themselves. Announce them in the same transaction, by table:
+
+```sql
+INSERT INTO distributed_read_model_changes (change) VALUES ('{"tables":["todos"]}');
+```
 
 ## Differences
 
