@@ -987,10 +987,10 @@ minute, and when the network returns. A transport of your own has to tell of ans
   nothing else: the user's own copy is on the screen, marked `unconfirmed`, until the
   next answer, which is about as long as one request takes.
 - WebKit rejects every request while the page is being left, so for 30 seconds from
-  `beforeunload` on a missing network is not believed, in any browser. The copy comes
-  that much later if the network goes just then; and if the next page takes longer
-  than that in WebKit, the user's own copy is on the screen, marked `unconfirmed`,
-  until it is there.
+  `beforeunload` on a missing network is not believed, in any browser. If the network
+  goes just then and the page stays, as after a download, the copy comes up to about
+  a minute late; and if the next page takes longer than 30 seconds in WebKit, the
+  user's own copy is on the screen, marked `unconfirmed`, until it is there.
 - A WebSocket that is refused with a 401 as it opens looks like a lost one, and is no
   answer until the next HTTP request; and what a service worker, a proxy or the
   sign-in page of a wireless network answers counts as the word of the server.
