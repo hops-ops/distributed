@@ -449,8 +449,9 @@ a frame with 24 players. Contrast between hairs fades where they are thinner tha
   [`fibre.mjs`](fibre.mjs)). It is hairs of 3 to 12 mm, longest at the chin, three to a ribbon
   and single ones among them. They lie the way of the jaw, and end before the lip. Along the
   cheek and the neck they get fewer and shorter. They have the morph targets and joints of
-  the face, so they move with it. The skin below is only in their shade. The pit draws the
-  painted layer, and close up the hairs of the model on it.
+  the face, so they move with it. The skin below is in their shade, which is most of what is
+  seen of a beard on a whole figure. The pit draws the painted layer, and close up the hairs
+  of the model on it.
 
 **No room shows through the hair.** A hair is thinner than a pixel, and alpha-to-coverage
 gives a third of a pixel the same sample every time: ten ribbons of a third hide no more than
