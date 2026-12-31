@@ -157,6 +157,13 @@ export type GraphqlWsConnection = Readonly<{
 		handlers: GqlWsHandlers<TData>,
 		options?: SubscribeOptions<TVariables>
 	): () => void;
+	/**
+	 * Close every socket now: the session it was opened in may be over, which
+	 * a key made of the credential does not show when that is a cookie.
+	 * Subscriptions still open end with a retryable error, and whoever
+	 * subscribes next gets a new socket.
+	 */
+	disconnect(): void;
 }>;
 
 /** Redial delay after a lost socket: 1 s doubling to 30 s, less up to half. */
@@ -268,11 +275,16 @@ export function createGraphqlWsConnection(
 		release(link);
 	};
 
-	/** Take every subscription off a socket that is gone or unusable. */
+	/** Close a socket and take every subscription off it. */
 	const end = (link: Link): Subscription[] => {
 		const ended = [...link.subscriptions.values()];
 		link.subscriptions.clear();
 		detach(link);
+		return ended;
+	};
+
+	/** The same for one that is gone or unusable: the next dial waits. */
+	const endFailed = (link: Link): Subscription[] => {
 		failures += 1;
 		redialAt =
 			scheduler.now() +
@@ -280,12 +292,12 @@ export function createGraphqlWsConnection(
 				...REDIAL,
 				...(options.random === undefined ? {} : { random: options.random })
 			});
-		return ended;
+		return end(link);
 	};
 
 	/** The socket is gone or unusable: end every subscription on it. */
 	const lose = (link: Link, error: GraphqlWsError): void => {
-		fail(end(link), error);
+		fail(endFailed(link), error);
 	};
 
 	/**
@@ -296,18 +308,16 @@ export function createGraphqlWsConnection(
 	 * that unsubscribe meanwhile hear nothing.
 	 */
 	const refuse = (link: Link, event: { code?: number; reason?: string }): void => {
-		const ended = end(link);
+		const ended = endFailed(link);
 		void renewAuth(link.auth)
 			.catch(() => false)
-			.then((renewed) => fail(
-				ended.filter((subscription) => !subscription.closed),
-				closeError(event, renewed)
-			));
+			.then((renewed) => fail(ended, closeError(event, renewed)));
 	};
 
 	const fail = (ended: readonly Subscription[], error: GraphqlWsError): void => {
 		const thrown: unknown[] = [];
 		for (const subscription of ended) {
+			if (subscription.closed) continue;
 			subscription.closed = true;
 			try {
 				subscription.handlers.onError?.(error);
@@ -513,6 +523,14 @@ export function createGraphqlWsConnection(
 					handlers.onError?.(error);
 				});
 			return () => drop(subscription);
+		},
+
+		disconnect(): void {
+			const ended = [...links.values()].flatMap(end);
+			// Later: the caller is in the middle of ending the session.
+			queueMicrotask(() =>
+				fail(ended, new GraphqlWsError('GraphQL WebSocket closed: the session ended', true))
+			);
 		}
 	});
 }
