@@ -82,6 +82,39 @@ answers.
 
 Query cost limits are described in [GraphQL query cost](../graphql-query-cost.md).
 
+### What one changed row does to a list
+
+[`tests/fixtures/client-list-corpus.json`](../../tests/fixtures/client-list-corpus.json)
+says the same for whole lists. Each case is a query (`where`, a row policy,
+`order_by`, `limit`, `offset` or a keyset cursor), the list it returned, one
+row inserted, updated or deleted, and the list it returns after that. Both
+lists come from SQL. Where PostgreSQL returned something other than SQLite, the
+case has its lists under `postgres`: a nullable column ordered without
+`_nulls_first` or `_nulls_last`, and timestamps written with different offsets
+or precision.
+
+A case with `ask` means **ask the server**: the first list and the change do
+not decide the second. A row that leaves a full page lets in the next one,
+which was never sent. `ask` holds the proof, another table that gives the same
+first list and a different second one. There, list rules must say that only the
+server knows. In every other case they must give exactly the list SQL gave,
+though they may always ask instead; there the generator found no such table.
+They may use the query, the listed rows and how many there are, and the changed
+row as it was and as it is.
+
+[`list_corpus.rs`](../../tests/graphql/graphql_compile/list_corpus.rs) generates
+the file from a seed and fails when SQL or the generator no longer gives it.
+[`replica-list-corpus.test.mjs`](../../js/tests/replica-list-corpus.test.mjs)
+holds the browser replica to it. To write it again, with a PostgreSQL in
+`DATABASE_URL`, run this and review the diff:
+
+```bash
+DISTRIBUTED_BLESS_CORPUS=1 cargo test --all-features --test graphql -- list_corpus::sqlite
+```
+
+The corpus changes one row of one table at a time. It has no relationship
+lists, aggregates, or several changes at once.
+
 ## Scope
 
 | In | Out |
