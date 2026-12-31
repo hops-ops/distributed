@@ -848,7 +848,7 @@ fn a_charge_breaks_panes_where_stones_stand() {
             at: [1., -far, 0.2],
             work: 90.,
         };
-        all.blast(&plan, blow, 7);
+        all.blast(&plan, blow, |_| 0., 7);
         let whole = |s: u16| all.pieces.contains(&plan.whole(s));
         (all.joints.len(), [0, 1, 2, 3].map(whole))
     };
@@ -860,6 +860,39 @@ fn a_charge_breaks_panes_where_stones_stand() {
     assert!(left < joints);
     // Nothing holds on to anything.
     assert_eq!(after(0.3).0, 0);
+}
+
+/// A real stone breaks in faces. Nothing as thin as a voxel juts out of them.
+#[test]
+fn a_broken_stone_has_no_spurs() {
+    let mut broken = 0;
+    for key in 0..12 {
+        let plan = plan(key);
+        let mut all = plan.built();
+        let at = [1.7, -0.4, 0.7];
+        all.blast(&plan, Blow { at, work: 900. }, |_| 0., key);
+        for piece in &all.pieces {
+            let seat = piece.seat(&plan);
+            if *piece == plan.whole(piece.seat) {
+                continue;
+            }
+            broken += 1;
+            let around = |cells: &Cells, i: usize| {
+                let to = cell(seat, i);
+                let off = |n| {
+                    (0..3)
+                        .map(|k| (cell(seat, n)[k] - to[k]).abs())
+                        .sum::<i16>()
+                };
+                cells.iter().filter(|&n| off(n) == 1).count()
+            };
+            for i in piece.cells.iter() {
+                let (now, once) = (around(&piece.cells, i), around(&seat.cells, i));
+                assert!(now == 0 || 2 * now >= once, "{now} of {once} hold on");
+            }
+        }
+    }
+    assert!(broken > 100, "{broken}");
 }
 
 /// Grass grows up to its walls, but not through its yard.

@@ -14,6 +14,7 @@ use distributed_game_world::masonry::{
     daylight::{Dawn, Daylight, ALL},
     moved, wire, Breaks, Building, Cells, Frame, Hall, Loose, Piece, Plan, Seat, V3,
 };
+use game_sim::mobpit::boundary::{less, part, Sides};
 use std::{cell::OnceCell, collections::BTreeSet};
 
 mod quarter;
@@ -428,6 +429,13 @@ struct Lies {
 
 pub(super) struct Ruin {
     pub plan: Plan,
+    /// The seats of its halves of the walls around it, by side.
+    walls: Sides,
+    /// The same pieces, and after them the next rooms' halves, with the seats of those.
+    both: (Plan, Sides),
+    /// What it knows to be left of those. They stand in the plans of the next rooms, which
+    /// tell of themselves only to who is close to them.
+    pub beyond: [Vec<Piece>; 4],
     /// For each seat those that touch it.
     beside: Vec<Vec<u16>>,
     /// For each hall how much is left of what keeps it dry.
@@ -566,8 +574,14 @@ impl Ruin {
             .any(|piece| usize::from(piece.seat) == seat)
     }
 
-    pub fn new(plan: Plan, overgrowth: overgrowth::Overgrowth) -> Self {
+    pub fn new(
+        (plan, walls): (Plan, Sides),
+        both: (Plan, Sides),
+        overgrowth: overgrowth::Overgrowth,
+    ) -> Self {
         let standing = wire::unpack_damage(&plan, &[]);
+        let whole = wire::unpack_damage(&both.0, &[]);
+        let beyond = both.1.each_ref().map(|seats| part(&whole, seats));
         let still = Frame::level([0.; 3]);
         let mut ground = Vec::new();
         for &on in &plan.ground {
@@ -593,6 +607,9 @@ impl Ruin {
             treads: OnceCell::new(),
             lot: None,
             beside: plan.neighbours(),
+            walls,
+            both,
+            beyond,
             dry: vec![1.; plan.halls.len()],
             light: plan
                 .halls
@@ -899,6 +916,75 @@ impl Ruin {
         free.unwrap_or(self.batches.len() * BATCH)
     }
 
+    /// Take in what is left of all that stands. Returns where something broke.
+    fn stand(&mut self, standing: Vec<Piece>) -> Vec<Blow> {
+        let plan = &self.plan;
+        let mut blows = Vec::new();
+        let now: BTreeSet<Piece> = standing.iter().copied().collect();
+        let before: BTreeSet<Piece> = self.standing.iter().copied().collect();
+        self.standing = standing;
+        self.treads.take();
+        // Chipped where it stands, or out of its seat.
+        let mut lost: BTreeMap<u16, Cells> = BTreeMap::new();
+        for piece in before.difference(&now) {
+            let lost = lost.entry(piece.seat).or_default();
+            piece.cells.iter().for_each(|i| lost.put(i));
+        }
+        for piece in now.difference(&before) {
+            let lost = lost.entry(piece.seat).or_default();
+            piece.cells.iter().for_each(|i| lost.take(i));
+        }
+        for (&seat, &cells) in lost.iter().filter(|(_, c)| c.count() > 0) {
+            let of = plan.seats[usize::from(seat)].material;
+            // A pane goes to bits everywhere at once.
+            let spots = if of.traits().breaks == Breaks::Shatters {
+                4
+            } else {
+                1
+            };
+            let all: Vec<_> = cells.iter().collect();
+            for some in all.chunks(all.len().div_ceil(spots)) {
+                let mut cells = Cells::default();
+                some.iter().for_each(|&i| cells.put(i));
+                let size = 0.22 + 0.05 * (some.len() as f32).sqrt();
+                blows.push(Blow::new(Piece { seat, cells }.center(plan), size, of));
+            }
+        }
+        let mut changed: BTreeSet<usize> = lost.keys().map(|&s| usize::from(s)).collect();
+        // What was behind them shows now.
+        let behind = lost.keys().flat_map(|&s| &self.beside[usize::from(s)]);
+        changed.extend(behind.map(|&s| usize::from(s)));
+        self.overgrowth.shake(&changed);
+        self.dry = dry(plan, &self.standing);
+        self.litter.stale = true;
+        self.light.iter_mut().for_each(|l| l.stale = true);
+        self.lit = false;
+        for quarter in &mut self.quarters {
+            quarter.spoil(|place| {
+                let shows = |&seat: &usize| stones::shows_in(plan, &plan.seats[seat], place);
+                changed.iter().any(shows)
+            });
+        }
+        blows
+    }
+
+    /// Take in the damage that the room tells of.
+    fn learn(&mut self, damage: &[u8]) -> Vec<Blow> {
+        self.damage = damage.to_vec();
+        let (both, others) = &self.both;
+        let mut standing = wire::unpack_damage(both, damage);
+        self.beyond = others.each_ref().map(|seats| part(&standing, seats));
+        standing.retain(|p| usize::from(p.seat) < self.plan.seats.len());
+        self.stand(standing)
+    }
+
+    /// The next room on a side tells what is left of the wall here.
+    pub fn hear(&mut self, side: usize, left: &[Piece]) {
+        if let Some(standing) = less(&self.standing, &self.walls[side], left) {
+            self.stand(standing);
+        }
+    }
+
     pub fn show(
         &mut self,
         gpu: &mut GpuApp,
@@ -906,59 +992,13 @@ impl Ruin {
         looks: &Looks,
         news: &News,
     ) -> Result<Vec<Blow>, String> {
-        let plan = &self.plan;
-        let mut blows = Vec::new();
         let moved = self.loose.values().any(|s| !s.still);
-        if self.damage != news.damage {
-            self.damage.clone_from(&news.damage);
-            let standing = wire::unpack_damage(plan, &news.damage);
-            let now: BTreeSet<Piece> = standing.iter().copied().collect();
-            let before: BTreeSet<Piece> = self.standing.iter().copied().collect();
-            self.standing = standing;
-            self.treads.take();
-            // Chipped where it stands, or out of its seat.
-            let mut lost: BTreeMap<u16, Cells> = BTreeMap::new();
-            for piece in before.difference(&now) {
-                let lost = lost.entry(piece.seat).or_default();
-                piece.cells.iter().for_each(|i| lost.put(i));
-            }
-            for piece in now.difference(&before) {
-                let lost = lost.entry(piece.seat).or_default();
-                piece.cells.iter().for_each(|i| lost.take(i));
-            }
-            for (&seat, &cells) in lost.iter().filter(|(_, c)| c.count() > 0) {
-                let of = plan.seats[usize::from(seat)].material;
-                // A pane goes to bits everywhere at once.
-                let spots = if of.traits().breaks == Breaks::Shatters {
-                    4
-                } else {
-                    1
-                };
-                let all: Vec<_> = cells.iter().collect();
-                for some in all.chunks(all.len().div_ceil(spots)) {
-                    let mut cells = Cells::default();
-                    some.iter().for_each(|&i| cells.put(i));
-                    let size = 0.22 + 0.05 * (some.len() as f32).sqrt();
-                    blows.push(Blow::new(Piece { seat, cells }.center(plan), size, of));
-                }
-            }
-            let mut changed: BTreeSet<usize> = lost.keys().map(|&s| usize::from(s)).collect();
-            // What was behind them shows now.
-            let behind = lost.keys().flat_map(|&s| &self.beside[usize::from(s)]);
-            changed.extend(behind.map(|&s| usize::from(s)));
-            self.overgrowth.shake(&changed);
-            self.dry = dry(plan, &self.standing);
-            self.litter.stale = true;
-            self.light.iter_mut().for_each(|l| l.stale = true);
-            self.lit = false;
-            for quarter in &mut self.quarters {
-                quarter.spoil(|place| {
-                    let shows = |&seat: &usize| stones::shows_in(plan, &plan.seats[seat], place);
-                    changed.iter().any(shows)
-                });
-            }
-        }
-
+        let mut blows = if self.damage == news.damage {
+            Vec::new()
+        } else {
+            self.learn(&news.damage)
+        };
+        let plan = &self.plan;
         let gone: Vec<u32> = self
             .loose
             .keys()

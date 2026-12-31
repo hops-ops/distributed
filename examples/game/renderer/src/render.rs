@@ -30,8 +30,8 @@ use game_sim::arena::{HALF, PLAYER_RADIUS};
 use game_sim::mobpit::arms::{range, yard};
 use game_sim::mobpit::boundary;
 use game_sim::mobpit::{
-    city, pit_room, terrain, FloorPatch, PitRoomContext, PitRoomLayout, RoomTerrain, DOOR_HALF,
-    ROOM_SIZE, WALL_HEIGHT,
+    city, pit_room, terrain, FloorPatch, PitRoomContext, PitRoomLayout, RoomTerrain, DOORWAYS,
+    DOOR_HALF, ROOM_SIZE, WALL_HEIGHT,
 };
 use game_sim::vesper::{Kit, SWORD};
 use serde::Deserialize;
@@ -2873,6 +2873,16 @@ impl Inner {
                     }
                 }
             }
+            // The next rooms may not be watched, but this one knows of the walls to them.
+            let wall = self.rooms.get(&at).and_then(|room| room.ruin.as_ref());
+            let beyond = wall.map(|wall| wall.beyond.clone()).unwrap_or_default();
+            for ((side, left), (_, (dx, dy))) in beyond.iter().enumerate().zip(DOORWAYS) {
+                let next = (at.0.wrapping_add(dx), at.1.wrapping_add(dy));
+                let next = self.rooms.get_mut(&next);
+                if let Some(next) = next.and_then(|room| room.ruin.as_mut()) {
+                    next.hear(side ^ 1, left);
+                }
+            }
             self.news.insert(at, news);
         }
         Ok(changed)
@@ -3271,13 +3281,22 @@ impl Inner {
                 overgrowth.grow(overgrowth::STEPS, &alone, first, key, ground);
                 first = seats.end;
             }
-            let mut wall = ruin::Ruin::new(plan, overgrowth);
+            let mut both = Some(plan.clone());
+            let others = boundary::join(&ctx, fenced, boundary::other_half, &mut both);
+            let both = (both.expect("there is one"), others);
+            let mut wall = ruin::Ruin::new((plan, walls), both, overgrowth);
             let stones = self.stones();
             if let Some(news) = self.news.get(&(x, y)) {
                 wall.show(&mut self.gpu, root, &stones, news)?;
                 if let (Some(env), Some(site)) = (&mut self.environment, living.sites.ruin) {
                     let left = wall.left(site.area());
                     env.landmarks.heed(&mut self.gpu, &ctx, left)?;
+                }
+            }
+            for (side, (_, (dx, dy))) in DOORWAYS.into_iter().enumerate() {
+                let next = self.rooms.get(&(x.wrapping_add(dx), y.wrapping_add(dy)));
+                if let Some(next) = next.and_then(|room| room.ruin.as_ref()) {
+                    wall.hear(side, &next.beyond[side ^ 1]);
                 }
             }
             ruin = Some(wall);
