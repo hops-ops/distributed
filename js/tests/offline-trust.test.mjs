@@ -503,6 +503,31 @@ test('signing out reports a copy it could not delete', async () => {
 	assertUnavailable(page, 'all');
 });
 
+test('signing out deletes the copy of a later version, which this one cannot open', async () => {
+	const { world } = await visited();
+	const later = world.profile.tab();
+	const upgrade = later.indexedDB.open(DATABASE, 99);
+	await world.settle();
+	upgrade.result.onversionchange = () => upgrade.result.close();
+	const page = await reopened(world);
+	assert.equal(page.state.reason, 'storage-failed');
+	assert.equal(page.state.error.name, 'VersionError');
+	assert.match(world.profile.rawText(), /ada/);
+	await page.offline.signOut();
+	assert.doesNotMatch(world.profile.rawText(), /ada/);
+	assert.equal(later.connections.size, 0, 'whoever has it open lets go of it');
+	// A refusal is only of this user, and nobody can say whose that copy is.
+	const again = await visited();
+	again.world.profile.tab().indexedDB.open(DATABASE, 99);
+	await again.world.settle();
+	const refused = again.world.open({ user: 'ada' });
+	again.world.online = true;
+	again.world.session = null;
+	refused.render('all');
+	await again.world.settle();
+	assert.match(again.world.profile.rawText(), /ada/);
+});
+
 test('a refused copy that could not be deleted is reported', async () => {
 	const { world } = await visited();
 	world.session = null;
@@ -1394,6 +1419,24 @@ test('one that was under way for a whole lifetime replaces no later one', async 
 	await world.settle();
 	world.hold()(); // Only this one is held up.
 	await world.advance(LIFETIME);
+	page.render('all');
+	await world.advance(SAVED);
+	const { stored } = world;
+	assert.equal(stored.length, 1);
+	arrive();
+	await world.advance(SAVED);
+	assert.equal(slow.shown('all').status, 'ready');
+	assert.deepEqual(world.stored, stored);
+});
+
+test('nor does one that was asked for before the clock was set back by a lifetime', async () => {
+	const { world } = await visited(['count']);
+	const [slow, page] = [world.open(), world.open()];
+	const arrive = world.hold();
+	slow.render('all');
+	await world.settle();
+	world.hold()(); // Only this one is held up.
+	world.profile.shifted -= LIFETIME + HOUR;
 	page.render('all');
 	await world.advance(SAVED);
 	const { stored } = world;

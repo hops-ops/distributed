@@ -136,6 +136,11 @@ export class OfflineDatabase {
 		});
 	}
 
+	/** Delete a database of any version, once every page has let go of it. */
+	static async delete(browser: OfflineBrowser, name: string): Promise<void> {
+		await settled(browser.indexedDB.deleteDatabase(name));
+	}
+
 	close(): void {
 		this.#database.close();
 	}

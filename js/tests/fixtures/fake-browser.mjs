@@ -147,7 +147,10 @@ export class FakeTab {
 			upperBound: (upper) => ({ holds: (key) => key <= upper }),
 			lowerBound: (lower) => ({ holds: (key) => key >= lower })
 		};
-		this.indexedDB = { open: (name, version) => openDatabase(profile, tab, name, version) };
+		this.indexedDB = {
+			open: (name, version) => openDatabase(profile, tab, name, version),
+			deleteDatabase: (name) => openDatabase(profile, tab, name)
+		};
 		this.BroadcastChannel = class {
 			onmessage = null;
 			line = { last: Promise.resolve() };
@@ -230,6 +233,7 @@ export class FakeTab {
 
 /* IndexedDB. */
 
+/** Without a `version` it is deleted instead. */
 function openDatabase(profile, tab, name, version) {
 	const request = newRequest();
 	if (!profile.databases.has(name)) {
@@ -248,7 +252,7 @@ function openDatabase(profile, tab, name, version) {
 		await macrotask();
 		if (profile.fail.open !== undefined) return failRequest(request, profile.fail.open);
 		if (version < database.version) return failRequest(request, failure('VersionError'));
-		if (version > database.version) {
+		if (version === undefined || version > database.version) {
 			for (const connection of [...database.connections]) connection.onversionchange?.({});
 			await macrotask();
 			if (database.connections.size > 0) {
@@ -259,6 +263,10 @@ function openDatabase(profile, tab, name, version) {
 				profile.busy += 1;
 			}
 			if (!tab.alive) return;
+			if (version === undefined) {
+				Object.assign(database, { version: 0, stores: new Map() });
+				return profile.tell(tab.line, tab, () => request.onsuccess?.({}));
+			}
 			const upgrade = new FakeConnection(profile, tab, database);
 			request.result = upgrade;
 			const versions = { version: database.version, stores: new Map(database.stores) };

@@ -673,7 +673,9 @@ export class OfflineStore implements OfflineCopy {
 
 	/**
 	 * Delete the copy (`OfflineDatabase.erase`) and tell the other tabs. What
-	 * this store still has under way finds another epoch.
+	 * this store still has under way finds another epoch. If the database does not
+	 * open, for a later version of the application has it, all of it is deleted,
+	 * but not for a `user`: nobody can say whose the copy is.
 	 */
 	async #erase(user?: string): Promise<void> {
 		try {
@@ -682,11 +684,14 @@ export class OfflineStore implements OfflineCopy {
 				this.#name,
 				this.#options.lifetimeMs,
 				() => undefined
-			);
+			).catch((error: unknown) => {
+				if (user !== undefined) throw error;
+				return OfflineDatabase.delete(this.#browser, this.#name);
+			});
 			try {
-				await database.erase(user);
+				await database?.erase(user);
 			} finally {
-				database.close();
+				database?.close();
 			}
 			const channel = new this.#browser.BroadcastChannel(this.#name);
 			channel.postMessage('look');
