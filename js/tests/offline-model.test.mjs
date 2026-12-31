@@ -82,6 +82,14 @@ const life = ({ title }) => title.replace(/\.\d+$/, '');
 
 const same = (one, other) => canonicalJson(one ?? null) === canonicalJson(other ?? null);
 
+/** An envelope or a scope without the user. */
+const rightsOf = ({ protocolVersion, schemaHash, authorizationGeneration, cacheScope }) => ({
+	protocolVersion,
+	schemaHash,
+	authorizationGeneration,
+	cacheScope
+});
+
 const queryOf = ({ key }) => /query:(\w+)/.exec(key)[1];
 
 /** What a stored query says, read without the store. */
@@ -176,7 +184,7 @@ class Judge {
 	/** The credential changed: the page holds nothing any more. */
 	renew(known) {
 		known.nobody = true;
-		known.scope = undefined;
+		known.scope = known.emptiedBy = undefined;
 		known.page.generation += 1;
 		/** The lists, and the columns of rows with their revision, the server gave this page. */
 		known.given = new Set();
@@ -202,15 +210,20 @@ class Judge {
 			if (sent.generation !== page.generation) continue;
 			if (outcome === 'unreached') known.unreached.add(query);
 			else known.unreached.delete(query);
+			// The replica drops the answer to what it asked while the one before emptied it.
+			const dropped = known.emptiedBy === query;
+			if (dropped) known.emptiedBy = undefined;
 			const { user: named, causes } = known.stores.at(-1);
 			if (outcome === 'refused') causes.add('refused');
 			if (outcome !== 'answered') continue;
-			const { user, protocolVersion, schemaHash, authorizationGeneration, cacheScope } = scope;
-			const rights = { protocolVersion, schemaHash, authorizationGeneration, cacheScope };
+			const { user } = scope;
+			const rights = rightsOf(scope);
 			if (known.scope !== undefined && !same(known.scope, rights)) {
+				if (dropped && same(known.scope, rightsOf(page.replica.scope ?? {}))) continue;
 				const { nobody } = known;
 				this.renew(known);
 				known.nobody = nobody;
+				known.emptiedBy = query;
 			}
 			known.scope = rights;
 			known.answers.push({ query, user, scope: rights, sent });
@@ -265,6 +278,7 @@ class Judge {
 
 	/** A transaction of `tab` changed the disk. */
 	#committed(tab) {
+		this.#hear();
 		const { profile, head, stored } = this.#world;
 		const known = this.#pages.get(tab);
 		for (const query of known.page.queries) this.#screen(known, query);
