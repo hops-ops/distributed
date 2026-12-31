@@ -233,9 +233,7 @@ export class OfflineDatabase {
 
 	/** Note that somebody looked at the copy now, so that the clock cannot go back. */
 	look(): Promise<void> {
-		return this.#transact('readwrite', async (transaction) => {
-			if ((await readOwner(transaction)) !== undefined) await this.#look(transaction);
-		});
+		return this.#transact('readwrite', (transaction) => this.#look(transaction));
 	}
 
 	async #look(transaction: IDBTransaction): Promise<void> {

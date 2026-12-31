@@ -491,7 +491,6 @@ export class PurposeBuiltCacheEngine implements CacheEngine {
 		const restored = parseSnapshot(snapshot);
 		this.#transaction(() => {
 			this.#replaceBase(restored);
-			this.#shown = this.#base;
 			this.#layers = [];
 			this.#derivedIndexOperations = [];
 			this.#confirmedFloors = new Map();

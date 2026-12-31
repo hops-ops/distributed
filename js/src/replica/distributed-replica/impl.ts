@@ -785,6 +785,7 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 	 * retained operations outlive it; their index plans are registered again.
 	 */
 	#purge(): void {
+		this.#offline?.purged();
 		this.#closeAuthorizationGeneration();
 		this.#live.clearStates();
 		this.#operations.clear();
@@ -795,7 +796,6 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 		this.#indexPlanRegistrations.clear();
 		this.#authority.reset();
 		this.#engine.restore(EMPTY_CACHE_SNAPSHOT);
-		this.#offline?.purged();
 		this.#diagnostics.sync();
 		this.#restoreIndexPlans();
 		this.#live.refreshWatches();

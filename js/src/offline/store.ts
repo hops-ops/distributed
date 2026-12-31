@@ -158,7 +158,7 @@ export class OfflineStore implements OfflineCopy {
 		if (this.#closed) return;
 		this.#channel = new this.#browser.BroadcastChannel(this.#name);
 		this.#channel.onmessage = () => this.#run((database) => this.#look(database));
-		await this.#claim(this.#database, { create: true });
+		await this.#claim(this.#database, this.#replica.scope, { create: true });
 		if (this.#closed) return;
 		this.#update({ status: 'on' });
 		this.#noteTime();
@@ -219,7 +219,7 @@ export class OfflineStore implements OfflineCopy {
 		this.#nobody = false;
 		this.#update({ unconfirmed: false });
 		if (this.#owner.scope === undefined || !sameScope(this.#owner.scope, scope)) {
-			this.#run((database) => this.#claim(database, { create: false }));
+			this.#run((database) => this.#claim(database, scope, { create: false }));
 		}
 		this.#dropIfAnswered();
 		if (wasNobody) this.#fill();
@@ -241,14 +241,13 @@ export class OfflineStore implements OfflineCopy {
 
 	/* Whose copy is on disk. */
 
-	/** Make the copy on disk this page's, under the scope the server gave it. */
+	/** Make the copy on disk this page's, under the scope the server gave this user. */
 	async #claim(
 		database: OfflineDatabase,
+		scope: ReplicaAuthoritativeScope | undefined,
 		options: Readonly<{ create: boolean; schemaHash?: string }>
 	): Promise<void> {
-		if (this.#closed) return;
-		const { user, models } = this.#owner;
-		const claim = await database.claim({ user, models, scope: this.#replica.scope }, options);
+		const claim = await database.claim({ ...this.#owner, scope }, options);
 		if (this.#closed) return;
 		if (claim === undefined) return this.#close('replaced');
 		this.#owner = claim.owner;
@@ -264,17 +263,13 @@ export class OfflineStore implements OfflineCopy {
 		const held = await database.owner();
 		if (this.#closed || sameOwner(held, this.#owner)) return;
 		if (!sameHolder(held, this.#owner)) return this.#close('replaced');
-		// Another page of this user was given other rights, or answered first.
+		// Another page of this user got the first answer, or one under other rights.
 		const { scope } = this.#replica;
-		const { scope: opened, ...owner } = this.#owner;
-		if (scope === undefined) {
-			// What this page shows is outdated, and its own answer decides next.
-			this.#owner = owner;
-			this.#drop();
-		} else if (opened !== undefined && sameScope(opened, scope)) {
-			this.#close('replaced');
-		}
-		// Else its own answer has just come, and is to be compared (`#claim`).
+		const { scope: opened } = this.#owner;
+		// What this page shows is outdated, and its own answer decides next.
+		if (scope === undefined) return this.#drop();
+		// Else, if it has just had its answer, that is still to be compared (`#claim`).
+		if (opened !== undefined && sameScope(opened, scope)) this.#close('replaced');
 	}
 
 	/* From disk to the screen. */
@@ -295,7 +290,7 @@ export class OfflineStore implements OfflineCopy {
 				// A deployment changed the schema, and with it what every stored row
 				// and list means: nothing is shown under a contract it was not
 				// stored for.
-				return this.#claim(database, { create: false, schemaHash });
+				return this.#claim(database, undefined, { create: false, schemaHash });
 			}
 			const stored = await database.read(this.#owner, missing.map(([key]) => key));
 			if (!this.#mayShow()) return;
@@ -316,7 +311,7 @@ export class OfflineStore implements OfflineCopy {
 	 */
 	#mayShow(): boolean {
 		const { scope } = this.#replica;
-		if (this.#closed || this.#nobody) return false;
+		if (this.#nobody) return false;
 		return scope === undefined || (this.#owner.scope !== undefined && sameScope(scope, this.#owner.scope));
 	}
 
@@ -416,7 +411,6 @@ export class OfflineStore implements OfflineCopy {
 	#save(): void {
 		this.#browser.clearTimeout(this.#saveTimer);
 		this.#saveTimer = undefined;
-		if (this.#closed || this.#replica.scope === undefined) return;
 		const unsaved = [...this.#watched].filter(([key, watched]) => this.#unsaved(key, watched));
 		if (unsaved.length === 0) return;
 		const now = this.#browser.Date.now();
@@ -424,10 +418,10 @@ export class OfflineStore implements OfflineCopy {
 		const cache = this.#host.engine.extract();
 		const entries: StoredQuery[] = [];
 		for (const [key, watched] of unsaved) {
-			watched.changed = false;
-			if (!this.#confirmed(watched).complete) continue;
 			const answeredAt = this.#host.answeredAt(key)!;
+			watched.changed = false;
 			watched.savedAnswer = answeredAt;
+			if (!this.#confirmed(watched).complete) continue;
 			entries.push({
 				key,
 				// The server's clock, if it rendered the page, may be ahead.

@@ -253,7 +253,7 @@ export interface CacheEngine {
 	 * filled in from somewhere else. The base itself does not change, so
 	 * everything that reads or writes confirmed state (comparisons, index
 	 * maintenance, `readConfirmed`, `extract`) never meets what was filled in.
-	 * `restore` and `undefined` end it.
+	 * `undefined` ends it.
 	 */
 	setUnderlay(under: ((base: CacheGraph) => CacheGraph) | undefined): void;
 	watch<T>(

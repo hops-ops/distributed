@@ -26,7 +26,7 @@ export type ReplicaOfflineObserver = Readonly<{
 	admitted(): void;
 	/** The server refused a request, or it did not get there. */
 	failed(error: unknown): void;
-	/** The credential or its rights changed: the cache was emptied. */
+	/** The credential or its rights changed: the cache is about to be emptied. */
 	purged(): void;
 	/** Another store took this one's place. */
 	replaced(): void;
