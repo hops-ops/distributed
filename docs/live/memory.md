@@ -46,8 +46,8 @@ A subscriber that asks for [differences](../live-query-delivery.md#differences)
 holds 19,576 bytes in the test, one that does not 19,429. The 147 bytes are the
 outline of its five rows, which grows with the result: 16 bytes for a row that
 has no evidence; 24 for one that has, and 8 for each of its columns; 16 for each
-list. A read of 50 rows with ten columns and evidence keeps 5.2 KB. There is one
-outline for each distinct read, however many follow it.
+list. A read of 50 rows with ten columns and evidence keeps 5.2 KB. Each subscriber
+that asks has its own, of what it was sent last, also when several share a read.
 
 Resident memory is a little more than the heap: the allocator adds 3 to 4 %,
 thread stacks are 1 MB for the whole process, and what SQLite and the pools
@@ -60,7 +60,7 @@ in neither.
   128 KiB for each connection unless told otherwise. A longer message still
   arrives: its buffer grows to its length.
 - **No frame is kept once every subscriber took it.** The producer keeps which
-  rows it showed, not the rows, and to find differences a hash of each value.
+  rows it showed, not the rows, and what finds differences a hash of each value.
 - **A future holds nothing twice.** An `async fn` keeps the arguments it was
   given beside the locals it moves them to, for as long as it runs.
 - **What an operation rarely has is boxed, and its session is shared** by the
