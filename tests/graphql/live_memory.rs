@@ -80,7 +80,7 @@ const MOST_BYTES_PER_SUBSCRIBER: isize = 21_000;
 const MOST_BYTES_FOR_DIFFERENCES: isize = 1_000;
 /// People who follow one feed, each under a session of their own.
 const FOLLOWERS: usize = 5_000;
-/// Measured: 9.0 KB. 12.7 KB if each had a read of their own.
+/// Measured: 9.2 KB. 12.7 KB if each had a read of their own.
 const MOST_BYTES_PER_FOLLOWER: isize = 10_000;
 
 #[derive(Clone, Serialize, Deserialize, ReadModel)]
