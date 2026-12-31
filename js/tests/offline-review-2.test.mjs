@@ -202,6 +202,12 @@ test('a refused credential that cannot be renewed because `getAuth` rejects dele
 	assert.equal(page.state.reason, 'refused');
 });
 
+/** Send a command, whatever becomes of it. */
+const send = (client) =>
+	client.transport
+		.dispatch({ operation: 'mutation', document: 'mutation M { m }', variables: {}, contractId: 'c' })
+		.catch(() => undefined);
+
 /** A server that opens sockets, but refuses the credential of each. */
 class RefusingSocket {
 	constructor() {
@@ -215,13 +221,7 @@ class RefusingSocket {
 
 for (const [name, use] of [
 	['a live query', (page) => page.render('all', { live: true })],
-	[
-		'a command',
-		(page, client) =>
-			client.transport
-				.dispatch({ operation: 'mutation', document: 'mutation M { m }', variables: {}, contractId: 'c' })
-				.catch(() => undefined)
-	]
+	['a command', (_, client) => send(client)]
 ]) {
 	test(`so does that of ${name}, on a page that asks for nothing else`, async () => {
 		const world = await visited();
@@ -239,6 +239,25 @@ for (const [name, use] of [
 		assert.deepEqual([world.copy, world.stored], [undefined, []]);
 	});
 }
+
+test('a command that the user may not run says nothing about the copy', async () => {
+	const world = await visited();
+	const statuses = [];
+	const { page, client } = clientPage(world, {
+		session: { getAuth: () => ({ accessToken: 'ada-1' }) },
+		fetch: async () => {
+			statuses.push(403);
+			return Response.json({ errors: [{ message: 'no' }] }, { status: 403 });
+		}
+	});
+	page.openOffline('ada');
+	await world.settle();
+	await send(client);
+	await world.advance(SAVED);
+	assert.deepEqual(statuses, [403]);
+	assert.equal(page.state.status, 'on');
+	assert.deepEqual([world.copy.user, world.stored.length], ['ada', 1]);
+});
 
 test('an identity provider that cannot be reached says nothing about the copy', async () => {
 	const world = await visited();
