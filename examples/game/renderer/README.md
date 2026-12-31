@@ -150,8 +150,10 @@ client chooses a few for each room from its biome, hour, season and
 weather, and runs animaJS's own simulation and motion. The renderer draws
 each animal as one skinned mesh with the scene's lighting, fog and
 shadows. Twelve species, among them the horse, the cow and the brown bear,
-are textured, and a room shows those first. `?wildlife=0` turns the animals
-off, and `?wildlife=horse,cow` shows the species named.
+are textured, and a room shows those first. The other mammals and the birds
+grow fur or feather strands when a player comes close, and the mammals a
+coat of fur, hide or fleece that repeats over them. `?wildlife=0` turns the
+animals off, and `?wildlife=horse,cow` shows the species named.
 
 ### Vesper players
 

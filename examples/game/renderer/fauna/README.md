@@ -57,6 +57,30 @@ generated material. `ANIMAJS-THIRD_PARTY.md` in the folder says so in
 full. Everything else animaJS ships is its own work or MIT-licensed
 geometry.
 
+## Fur and feathers
+
+The other mammals and the birds get animaJS's close detail when their near
+model arrives, made in the page by its `detail.js`. Nothing more is
+shipped for it.
+
+- **Strands.** 11,540 small triangles on the coat of most mammals, 7,400
+  to 8,600 on the body, head, mantle and neck of a bird. They share the
+  coat's vertices and joints, so an animal is still one draw. 202 species
+  grow them.
+- **Tiles.** The 119 mammals with a skin also get a coat that repeats over
+  them: a 256 x 256 picture of strands in grey and one of their normals,
+  for fur, short hair, hide or fleece. The client hands each kind to the
+  renderer once (`faunaCoat`) and each model names its kind. A bird's
+  tiles cover only some of its parts, and one material draws the whole
+  bird, so birds have strands alone.
+
+Making them takes 20 to 60 ms for a species, in the frame its near model
+arrives. animaJS also keeps a roughness for each vertex of a tiled coat
+(glossy eyes, dull fleece). The renderer's material has one roughness for
+the animal, so that part is left out. Reptiles, amphibians and
+invertebrates have no close detail in animaJS. The twelve textured species
+are left as they are.
+
 ## How the game uses it
 
 [wildlife.ts](../../client/src/mobpit/wildlife.ts) imports the modules at
