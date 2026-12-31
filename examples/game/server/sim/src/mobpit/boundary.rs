@@ -9,14 +9,11 @@ use super::{
     meadow::{wall_pieces, WallPiece},
     roads,
     ruin::{self, Site},
-    upland, PitRoomContext, DOORWAYS, DOOR_HALF, ROOM_SIZE, WALL_THICKNESS,
+    upland, PitRoomContext, DOORWAYS, ROOM_SIZE, WALL_THICKNESS,
 };
 use crate::{arena::HALF, grid};
-use distributed_game_world::masonry::{Building, Fence, Piece, Plan};
+use distributed_game_world::masonry::{Building, Fence, Gate, Piece, Plan};
 use std::ops::Range;
-
-/// How long the foot of a gate is on each side of it (m).
-pub const JAMB: f32 = 0.92;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Treatment {
@@ -235,80 +232,122 @@ fn walls(side: u8) -> impl Iterator<Item = WallPiece> {
     all.filter(|wall| wall.width.max(wall.depth) > 1.)
 }
 
-/// The half of the walls on a [`fenced`] side that stands on the ground of this room.
-/// That is level there.
-pub fn half(ctx: &PitRoomContext, edge: usize) -> Plan {
-    let (bit, (dx, dy)) = DOORWAYS[edge];
+/// Half of something that stands on a [`fenced`] side, on the ground of this room: that
+/// is level there. `along` the edge is how far its middle is from that of the edge.
+fn build(ctx: &PitRoomContext, edge: usize, what: Building, along: f32, key: u32) -> Option<Plan> {
+    let (_, (dx, dy)) = DOORWAYS[edge];
     let k = usize::from(dx == 0);
     let out = (dx + dy) as f32;
+    let mut at = [along; 2];
+    at[k] = out * (HALF - 0.5 * what.size()[1]);
+    let site = Site {
+        what,
+        at,
+        // Its front looks into the room.
+        turn: (0..4).find(|&turn| Site::facing(turn)[k] == -out)?,
+    };
+    let key = grid::hash32(ruin::key(ctx) ^ (1 << 16 | key));
+    site.plan(key, |_, _| Some(0.))
+}
+
+/// Its half of the walls on a side.
+fn half(ctx: &PitRoomContext, edge: usize) -> Option<Plan> {
+    let (bit, (dx, _)) = DOORWAYS[edge];
     let gate = gate(ctx, bit).is_some();
-    let build = |(i, wall): (u32, WallPiece)| {
+    let wall = |(i, wall): (u32, WallPiece)| {
         let span = span(ctx, &wall)?;
         let what = Building::Fence(Fence {
             region: roads::region(span.biome),
             cut: span.treatment != Treatment::Rock,
             gate,
         });
-        let [long, deep] = what.size();
-        let mut at = [wall.x as f32, wall.y as f32];
+        let along = if dx == 0 { wall.x } else { wall.y } as f32;
         // Up to the post at the corner, and a hair less.
-        at[1 - k] = (HALF - WALL_THICKNESS - 0.01 - 0.5 * long).copysign(at[1 - k]);
-        at[k] = out * (HALF - 0.5 * deep);
-        let site = Site {
-            what,
-            at,
-            // Its front looks into the room.
-            turn: (0..4).find(|&turn| Site::facing(turn)[k] == -out)?,
-        };
-        let key = grid::hash32(ruin::key(ctx) ^ (1 << 16 | (2 * edge as u32 + i)));
-        site.plan(key, |_, _| Some(0.))
+        let end = HALF - WALL_THICKNESS - 0.01;
+        let along = (end - 0.5 * what.size()[0]).copysign(along);
+        build(ctx, edge, what, along, 2 * edge as u32 + i)
     };
-    let mut both = (0..).zip(walls(bit)).filter_map(build);
-    let mut plan = both.next().expect("a wall has a span");
+    let mut both = (0..).zip(walls(bit)).filter_map(wall);
+    let mut plan = both.next()?;
     both.for_each(|wall| plan.join(wall));
-    plan
+    Some(plan)
+}
+
+/// Its half of the gate between those, if there is one.
+fn half_gate(ctx: &PitRoomContext, edge: usize) -> Option<Plan> {
+    let (kind, biome) = gate(ctx, DOORWAYS[edge].0)?;
+    let what = Building::Gate(Gate {
+        region: roads::region(biome),
+        arch: kind == GateKind::Arch,
+    });
+    build(ctx, edge, what, 0., 8 + edge as u32)
 }
 
 /// The other half, on the ground of the next room, in the coordinates of this one.
-pub fn other_half(ctx: &PitRoomContext, edge: usize) -> Plan {
+fn beyond(
+    ctx: &PitRoomContext,
+    edge: usize,
+    half: fn(&PitRoomContext, usize) -> Option<Plan>,
+) -> Option<Plan> {
     let (_, (dx, dy)) = DOORWAYS[edge];
     let next = PitRoomContext {
         x: ctx.x.wrapping_add(dx),
         y: ctx.y.wrapping_add(dy),
         ..*ctx
     };
-    let mut plan = half(&next, edge ^ 1);
+    let mut plan = half(&next, edge ^ 1)?;
     for frame in &mut plan.frames {
         frame.at[0] += dx as f32 * ROOM_SIZE;
         frame.at[1] += dy as f32 * ROOM_SIZE;
     }
-    plan
+    Some(plan)
 }
 
-/// The seats of the walls on each side in the plan of a room.
-pub type Sides = [Range<u16>; 4];
+/// The seats of a half of what stands on a side, in the plan of a room.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Side {
+    pub walls: Range<u16>,
+    pub gate: Range<u16>,
+}
 
-/// What stands in some of the seats of a plan. In what one room tells another they count
-/// from the first of them.
-pub fn part(standing: &[Piece], seats: &Range<u16>) -> Vec<Piece> {
-    let there = standing.iter().filter(|p| seats.contains(&p.seat));
+pub type Sides = [Side; 4];
+
+impl Side {
+    pub fn seats(&self) -> impl Iterator<Item = u16> {
+        self.walls.clone().chain(self.gate.clone())
+    }
+
+    pub fn contains(&self, seat: u16) -> bool {
+        self.walls.contains(&seat) || self.gate.contains(&seat)
+    }
+}
+
+/// What stands in the seats of a side. In what one room tells another they count from the
+/// first of them.
+pub fn part(standing: &[Piece], side: &Side) -> Vec<Piece> {
+    let there = standing.iter().filter(|p| side.contains(p.seat));
+    let gate = side.gate.start.wrapping_sub(side.walls.len() as u16);
     let from = |p: &Piece| Piece {
-        seat: p.seat - seats.start,
+        seat: match side.walls.contains(&p.seat) {
+            true => p.seat - side.walls.start,
+            false => p.seat - gate,
+        },
         ..*p
     };
     there.map(from).collect()
 }
 
-/// All that stands once another room tells what is `left` in some of the seats. Nothing
-/// grows again, so it is old news unless that is less.
-pub fn less(standing: &[Piece], seats: &Range<u16>, left: &[Piece]) -> Option<Vec<Piece>> {
+/// All that stands once another room tells what is `left` on a side. Nothing grows
+/// again, so it is old news unless that is less.
+pub fn less(standing: &[Piece], side: &Side, left: &[Piece]) -> Option<Vec<Piece>> {
     let voxels = |pieces: &[Piece]| pieces.iter().map(|p| p.cells.count()).sum::<usize>();
-    if voxels(left) >= voxels(&part(standing, seats)) {
+    if voxels(left) >= voxels(&part(standing, side)) {
         return None;
     }
-    let others = standing.iter().filter(|p| !seats.contains(&p.seat));
+    let seats: Vec<_> = side.seats().collect();
+    let others = standing.iter().filter(|p| !side.contains(p.seat));
     let left = left.iter().map(|p| Piece {
-        seat: p.seat + seats.start,
+        seat: seats[usize::from(p.seat)],
         ..*p
     });
     let mut all: Vec<_> = others.copied().chain(left).collect();
@@ -316,48 +355,61 @@ pub fn less(standing: &[Piece], seats: &Range<u16>, left: &[Piece]) -> Option<Ve
     Some(all)
 }
 
-/// Put a half of the walls on each of the `fenced` sides into the plan of a room.
-pub fn join(
-    ctx: &PitRoomContext,
+/// Put something on each of the `fenced` sides into the plan of a room, and tell where in
+/// that it is.
+fn join(
     fenced: u8,
-    half: fn(&PitRoomContext, usize) -> Plan,
+    build: impl Fn(usize) -> Option<Plan>,
     plan: &mut Option<Plan>,
-) -> Sides {
+) -> [Range<u16>; 4] {
+    let seats = |plan: &Option<Plan>| plan.as_ref().map_or(0, |p| p.seats.len() as u16);
     std::array::from_fn(|edge| {
-        let seats = |plan: &Option<Plan>| plan.as_ref().map_or(0, |p| p.seats.len() as u16);
         let first = seats(plan);
         if fenced & DOORWAYS[edge].0 != 0 {
-            let half = half(ctx, edge);
-            match plan {
-                Some(plan) => plan.join(half),
-                None => *plan = Some(half),
+            match (plan.as_mut(), build(edge)) {
+                (Some(plan), Some(more)) => plan.join(more),
+                (None, more) => *plan = more,
+                _ => {}
             }
         }
         first..seats(plan)
     })
 }
 
-/// Where a gate in a wall of stones stands on the ground, on both sides of the way
-/// through it.
-pub fn jambs(ctx: &PitRoomContext, fenced: u8) -> Vec<[[f32; 2]; 2]> {
-    let sides = DOORWAYS.iter().filter(|(bit, _)| fenced & bit != 0);
-    let gates = sides.filter(|(bit, _)| gate(ctx, *bit).is_some());
-    let jamb = |&(_, (dx, dy)): &(u8, (i32, i32)), end: f32| {
-        let (out, along) = ([dx as f32, dy as f32], [dy as f32, dx as f32]);
-        let middle: [f32; 2] =
-            std::array::from_fn(|k| out[k] * HALF + end * along[k] * (DOOR_HALF + 0.5 * JAMB));
-        let half: [f32; 2] =
-            std::array::from_fn(|k| out[k].abs() * WALL_THICKNESS + along[k].abs() * 0.5 * JAMB);
-        [-1., 1.].map(|s| std::array::from_fn(|k| middle[k] + s * half[k]))
-    };
-    gates
-        .flat_map(|side| [-1., 1.].map(|end| jamb(side, end)))
-        .collect()
+fn sides(walls: [Range<u16>; 4], gates: [Range<u16>; 4]) -> Sides {
+    std::array::from_fn(|i| Side {
+        walls: walls[i].clone(),
+        gate: gates[i].clone(),
+    })
+}
+
+/// Add the halves of the walls and gates that are the room's own. Damage is saved by the
+/// number of a seat, and what is built of pieces came in this order: the walls, what is
+/// put `between`, and the gates.
+pub fn own(
+    ctx: &PitRoomContext,
+    fenced: u8,
+    plan: &mut Option<Plan>,
+    between: impl FnOnce(&mut Option<Plan>),
+) -> Sides {
+    let walls = join(fenced, |edge| half(ctx, edge), plan);
+    between(plan);
+    let gates = join(fenced, |edge| half_gate(ctx, edge), plan);
+    sides(walls, gates)
+}
+
+/// Add the next rooms' halves, after all that is its own.
+pub fn others(ctx: &PitRoomContext, fenced: u8, plan: &mut Option<Plan>) -> Sides {
+    let walls = join(fenced, |edge| beyond(ctx, edge, half), plan);
+    let gates = join(fenced, |edge| beyond(ctx, edge, half_gate), plan);
+    sides(walls, gates)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::super::{open_sides, room_colliders, RoomMovement, DEFAULT_SEED, LASER_MASK};
+    use super::super::{
+        open_sides, room_colliders, RoomMovement, DEFAULT_SEED, DOOR_HALF, LASER_MASK,
+    };
     use super::*;
     use distributed_game::collide::Ray;
     use distributed_game_world::masonry::{wire, Frame};
@@ -388,26 +440,38 @@ mod tests {
                     continue;
                 }
                 sides += 1;
-                gates += usize::from(gate(&ctx, bit).is_some());
-                let own = half(&ctx, edge);
-                assert_eq!(other_half(&ctx, edge).seats, half(&next, edge ^ 1).seats);
-                let jambs = jambs(&ctx, bit);
-                assert_eq!(jambs.len(), 2 * usize::from(gate(&ctx, bit).is_some()));
-                for seat in 0..own.seats.len() as u16 {
-                    for [lo, hi] in own.whole(seat).boxes(&own, &Frame::level([0.; 3])) {
+                let gate = gate(&ctx, bit);
+                gates += usize::from(gate.is_some());
+                let own = [half, half_gate].map(|half| {
+                    let seats = |plan: Option<Plan>| plan.map(|plan| plan.seats);
+                    let there = seats(beyond(&ctx, edge, half));
+                    assert_eq!(there, seats(half(&next, edge ^ 1)));
+                    half(&ctx, edge)
+                });
+                assert_eq!(own[1].is_some(), gate.is_some());
+                let [_, deep] = Building::Gate(Gate {
+                    region: roads::region(0),
+                    arch: true,
+                })
+                .size();
+                let pier = if gate.is_some() { 0.91 } else { 0. };
+                for (own, [from, to], deep) in [
+                    (&own[0], [DOOR_HALF + pier, HALF - WALL_THICKNESS], 0.36),
+                    (&own[1], [0., DOOR_HALF + 0.92], deep + 0.06),
+                ] {
+                    let Some(own) = own else {
+                        continue;
+                    };
+                    for seat in 0..own.seats.len() as u16 {
                         // On its own ground, beside the doorway, and up to the posts.
-                        let out = dx as f32 * lo[0] + dy as f32 * lo[1];
-                        let also = dx as f32 * hi[0] + dy as f32 * hi[1];
-                        let along = if dx == 0 {
-                            [lo[0], hi[0]]
-                        } else {
-                            [lo[1], hi[1]]
-                        };
-                        let near = along.map(f32::abs);
-                        let door = DOOR_HALF + if jambs.is_empty() { 0. } else { JAMB };
-                        assert!(out.min(also) > HALF - 0.36 && out.max(also) < HALF + 1e-3);
-                        assert!(near[0].min(near[1]) > door - 1e-3, "{along:?} {door}");
-                        assert!(near[0].max(near[1]) < HALF - WALL_THICKNESS);
+                        for [lo, hi] in own.whole(seat).boxes(own, &Frame::level([0.; 3])) {
+                            let out = [lo, hi].map(|p| dx as f32 * p[0] + dy as f32 * p[1]);
+                            assert!(out.iter().all(|v| (HALF - deep..HALF + 1e-3).contains(v)));
+                            let along = [lo, hi].map(|p| p[usize::from(dx != 0)].abs());
+                            let ends = from - 1e-3..to + 1e-3;
+                            let there = along.iter().all(|v| ends.contains(v));
+                            assert!(there, "{along:?} {ends:?}");
+                        }
                     }
                 }
             }
@@ -426,13 +490,35 @@ mod tests {
         let at = shot(0.8).expect("a stone");
         assert!((at - HALF).abs() < 0.4, "{at}");
         assert_eq!(shot(2.5), None);
-        // The seats of the own half come first, so that what is saved of what stood in a
-        // room before there were such walls still fits.
-        let room = RoomMovement::new(ctx);
-        let [own, others] = room.walls();
-        assert!(own.iter().all(|seats| seats.end <= others[0].start));
-        let all = room.ruin().expect("walls").seats.len();
-        assert_eq!(usize::from(others[3].end), all);
+    }
+
+    /// What is saved of a room from before there were such walls, or gates in them, still
+    /// fits.
+    #[test]
+    fn what_came_later_is_behind_what_was_there() {
+        let (mut steps, mut gates) = (0, 0);
+        for (ctx, _) in rooms().filter(|(ctx, bits)| *bits != 0 && ctx.x % 2 == 0) {
+            let room = RoomMovement::new(ctx);
+            let all = room.ruin().expect("walls").seats.len();
+            let [own, others] = room.walls();
+            let mut last = own[0].walls.start;
+            for side in own {
+                assert_eq!(side.walls.start, last);
+                last = side.walls.end;
+            }
+            steps += usize::from(own[0].gate.start - last);
+            last = own[0].gate.start;
+            let own = own.iter().map(|side| &side.gate);
+            let walls = others.iter().map(|side| &side.walls);
+            let others = others.iter().map(|side| &side.gate);
+            for seats in own.chain(walls).chain(others) {
+                assert_eq!(seats.start, last);
+                last = seats.end;
+            }
+            gates += usize::from(all as u16 - room.walls()[1][3].walls.end);
+            assert_eq!(usize::from(last), all);
+        }
+        assert!(steps > 100 && gates > 100, "{steps} {gates}");
     }
 
     #[test]
@@ -468,14 +554,13 @@ mod tests {
     #[test]
     fn a_room_knows_of_the_far_half_of_a_wall_by_the_seats_of_that_room() {
         let (north, south) = (2, 3);
-        let room = |y| {
-            RoomMovement::new(PitRoomContext {
-                seed: DEFAULT_SEED,
-                x: 1,
-                y,
-            })
+        let gated = |(ctx, bits): &(_, u8)| bits & 4 != 0 && gate(ctx, 4).is_some();
+        let (ctx, _) = rooms().find(gated).expect("a gate");
+        let next = PitRoomContext {
+            y: ctx.y + 1,
+            ..ctx
         };
-        let [here, there] = [room(0), room(1)];
+        let [here, there] = [ctx, next].map(RoomMovement::new);
         let all = |room: &RoomMovement| -> Vec<Piece> {
             let plan = room.ruin().expect("there are walls around it");
             (0..plan.seats.len() as u16)
@@ -484,14 +569,19 @@ mod tests {
         };
         let far = &here.walls()[1][north];
         let own = &there.walls()[0][south];
-        let hole = far.start + 3..far.start + 9;
+        // A few stones of the wall, and one of the gate.
+        let hole = |side: &Side| {
+            let few = side.walls.start + 3..side.walls.start + 9;
+            let one = side.gate.start + 5;
+            move |p: &Piece| few.contains(&p.seat) || p.seat == one
+        };
         let mut left = all(&here);
-        left.retain(|p| !hole.contains(&p.seat));
+        left.retain(|p| !hole(far)(p));
         left = part(&left, far);
 
         let told = less(&all(&there), own, &left).expect("that is news");
         let mut stands = all(&there);
-        stands.retain(|p| !(own.start + 3..own.start + 9).contains(&p.seat));
+        stands.retain(|p| !hole(own)(p));
         assert_eq!(told, stands);
         // Who heard nothing of the hole yet does not close it.
         assert_eq!(less(&told, own, &part(&all(&here), far)), None);

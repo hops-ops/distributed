@@ -10,14 +10,73 @@ const bell = (t) => exp(-t * t);
 const V = (x, y, z) => new T.Vector3(x, y, z);
 const cache = new Map();
 
-function weave(type) {
-	if (cache.has(type)) return cache.get(type);
-	const twill = type === 'Twill',
-		wool = type === 'Wool';
-	const n = type === 'Jersey' ? 512 : 256,
+// A closed curve of random bumps, so many to a tile.
+const wander = (rand, bumps) => {
+	const at = Float32Array.from({ length: bumps }, () => rand() - 0.5);
+	return (t) => {
+		const s = (((t % 1) + 1) % 1) * bumps,
+			i = Math.floor(s),
+			w = smooth(s - i);
+		return at[i] * (1 - w) + at[(i + 1) % bumps] * w;
+	};
+};
+
+// Every warp thread of denim runs over three of the weft and under the fourth,
+// one thread later than the warp beside it. That draws the diagonal, which
+// rises to the right. The warp is dyed; the weft is white and shows where it
+// comes up. A tile is 26 mm of cloth, with 62 by 44 threads to an inch as in
+// a heavy jacket, and 1.3 mm from rib to rib.
+const WARP = 64,
+	WEFT = 44;
+function denim() {
+	const n = 256,
 		h = new Float32Array(n * n),
 		color = new Uint8ClampedArray(4 * n * n);
-	const rand = random(twill ? 411 : wool ? 717 : 1504);
+	const rand = random(411);
+	const drift = [wander(rand, 16), wander(rand, 16)],
+		dye = wander(rand, WARP),
+		slub = wander(rand, 128);
+	for (let j = 0; j < n; ++j)
+		for (let i = 0; i < n; ++i) {
+			const u = (i + 0.5) / n,
+				v = (j + 0.5) / n;
+			// No thread is quite straight.
+			const x = u * WARP + 0.18 * sin(2 * tau * v) + 0.3 * drift[0](v),
+				y = v * WEFT + 0.14 * sin(3 * tau * u) + 0.3 * drift[1](u);
+			const warp = Math.floor(x),
+				weft = Math.floor(y);
+			const round = (t) => Math.sqrt(1 - 0.85 * (2 * t - 1) ** 2);
+			const under = (((warp - weft) % 4) + 4) % 4 === 0;
+			// A warp thread bulges between the two places where it dives.
+			const run = (((y - warp) % 4) + 4) % 4;
+			const crest = round(x - warp) * (0.45 + 0.55 * (1 - ((run - 2.5) / 1.5) ** 2));
+			h[i + j * n] = under ? 0.25 + 0.25 * round(y - weft) : 0.35 + 0.65 * crest;
+			// Light, linear. Indigo stays at the surface of a thread, so its
+			// crest is the first to go pale.
+			const light = under
+				? 0.62 + 0.38 * round(y - weft)
+				: 0.36 + 0.2 * crest + 0.12 * dye(warp / WARP) + 0.1 * slub(v + 0.37 * warp) + 0.05 * (rand() - 0.5);
+			color.fill(255 * light ** (1 / 2.2), 4 * (i + j * n), 4 * (i + j * n) + 3);
+			color[4 * (i + j * n) + 3] = 255;
+		}
+	const repeat = 1.04;
+	return {
+		map: texture('Twill threads', n, n, color, { srgb: true, jpeg: true, repeat }),
+		normalMap: relief('Twill relief', n, h, 0.48, repeat)
+	};
+}
+
+function weave(type) {
+	if (!cache.has(type)) cache.set(type, type === 'Twill' ? denim() : knit(type));
+	return cache.get(type);
+}
+
+function knit(type) {
+	const wool = type === 'Wool';
+	const n = wool ? 256 : 512,
+		h = new Float32Array(n * n),
+		color = new Uint8ClampedArray(4 * n * n);
+	const rand = random(wool ? 717 : 1504);
 	const fleck = Float32Array.from({ length: 256 }, () => rand() - 0.5);
 	const stain = (t, scale) => {
 		const s = t * scale,
@@ -30,39 +89,32 @@ function weave(type) {
 			const u = i / n,
 				v = j / n,
 				k = i + j * n;
-			const x = u * (twill ? 64 : wool ? 44 : 96) + 0.16 * sin(v * 4 * PI) + 0.11 * stain(v, 16);
-			const y = v * (twill ? 56 : wool ? 48 : 84) + 0.14 * sin(u * 6 * PI) + 0.19 * stain(u, 8);
-			// Denim is a three-over, one-under diagonal twill. Jersey loops
-			// create the shallow interlocking V's of a knitted T-shirt.
+			const x = u * (wool ? 44 : 96) + 0.16 * sin(v * 4 * PI) + 0.11 * stain(v, 16);
+			const y = v * (wool ? 48 : 84) + 0.14 * sin(u * 6 * PI) + 0.19 * stain(u, 8);
+			// Jersey loops create the shallow interlocking V's of a knitted
+			// T-shirt.
 			const warp = cos(tau * x),
 				weft = cos(tau * y);
-			const diagonal = cos(tau * (x - y) * 0.25);
 			const loop = cos(tau * (0.46 * y + 0.16 * warp)) * 0.5 + 0.5;
-			const thread = twill
-				? 0.53 * diagonal + 0.28 * warp + 0.19 * weft
-				: wool
-					? 0.41 * (warp + weft) + 0.18 * cos(PI * (x - y))
-					: 0.49 * cos(tau * (x + 0.18 * cos(PI * y))) + 0.32 * weft + 0.19 * loop;
+			const thread = wool
+				? 0.41 * (warp + weft) + 0.18 * cos(PI * (x - y))
+				: 0.49 * cos(tau * (x + 0.18 * cos(PI * y))) + 0.32 * weft + 0.19 * loop;
 			const lint = rand() - 0.5;
 			const slub = stain(u, 128) * 0.52 + stain(v, 64) * 0.21 + stain(u, 16) * 0.37 + stain(v, 16) * 0.34;
 			const cloud =
 				0.44 * sin(tau * (2 * u + v) + sin(tau * 3 * v)) + 0.32 * cos(tau * (u - 5 * v) + sin(tau * 3 * u));
 			const yarn = thread + (wool ? 0.45 : 0.25) * lint + 0.18 * slub;
 			h[k] = yarn;
-			const light =
-				(twill ? 227 : 239) + yarn * (twill ? 29 : 12) + slub * (twill ? 22 : 8) + cloud * (wool ? 6 : 2.4);
-			color[4 * k] = light + (twill ? 10 * diagonal : 0);
-			color[4 * k + 1] = light;
-			color[4 * k + 2] = light - (twill ? 14 * diagonal : 0);
+			color.fill(239 + yarn * 12 + slub * 8 + cloud * (wool ? 6 : 2.4), 4 * k, 4 * k + 3);
 			color[4 * k + 3] = 255;
 		}
-	const repeat = twill ? 1.04 : wool ? 5.4 : 8.7;
-	const maps = {
+	// Threads a metre: a tile of wool holds 44, so 13 tiles lay them 1.7 mm
+	// apart. Any coarser and a shirt across a room reads as sacking.
+	const repeat = wool ? 13 : 8.7;
+	return {
 		map: texture(type + ' threads', n, n, color, { srgb: true, jpeg: true, repeat }),
-		normalMap: relief(type + ' relief', n, h, twill ? 0.48 : wool ? 0.49 : 0.39, repeat)
+		normalMap: relief(type + ' relief', n, h, wool ? 0.49 : 0.39, repeat)
 	};
-	cache.set(type, maps);
-	return maps;
 }
 
 function shapeShirt(g, width, height) {
@@ -157,9 +209,9 @@ export function textiles(ctx, name) {
 		if (!mesh.isSkinnedMesh) continue;
 		const name = mesh.name;
 		const athletic = /^(Training_shorts|Boxers|Sports_top)$/.test(name);
-		const tee = name === 'Crew neck T-shirt' || name.endsWith('_Knit');
-		const denim = /^(Jeans|Tucked_jeans|Ankle_jeans)/.test(name);
-		const woven = /_Textile$/.test(name);
+		const tee = name.startsWith('Crew neck T-shirt') || name.endsWith('_Knit');
+		const denim = /^(Jeans|Tucked_jeans|Ankle_jeans|coat_4_Shell)/.test(name);
+		const woven = !denim && /_Textile$/.test(name);
 		const added =
 			/^(?:shirt|legs|feet|coat|neck|waist|arms|shoulders|shield|sword|glasses)_/.test(name) ||
 			name.startsWith('Trousers') ||
@@ -180,8 +232,10 @@ export function textiles(ctx, name) {
 		)
 			continue;
 		const g = mesh.geometry,
-			{ position, normal } = g.attributes;
-		const edge = tee ? shapeShirt(g, width, height) : [];
+			{ position, normal, seam } = g.attributes;
+		// A draped shirt has its folds, and its own pattern in uv (tee.mjs).
+		const draped = tee && seam;
+		const edge = tee && !draped ? shapeShirt(g, width, height) : [];
 		const uv = [],
 			chart = [],
 			depth = [];
@@ -193,7 +247,8 @@ export function textiles(ctx, name) {
 			// A canonical rest chart travels through all skinning and
 			// wardrobe changes. It also keeps wear off the opposite side.
 			chart.push(x, y);
-			let border = 0.06;
+			// A cut garment knows how far each point is from a seam.
+			let border = seam ? seam.getX(i) : 0.06;
 			for (const q of edge) border = Math.min(border, p.distanceTo(q));
 			depth.push(z, border);
 			uv.push(x + 0.35 * z, y);
@@ -201,17 +256,27 @@ export function textiles(ctx, name) {
 		}
 		g.setAttribute('uv1', new T.Float32BufferAttribute(chart, 2));
 		g.setAttribute('uv2', new T.Float32BufferAttribute(depth, 2));
-		if (!g.attributes.uv || tee || woven) {
+		g.deleteAttribute('seam');
+		if (!g.attributes.uv || (tee && !draped) || woven) {
 			g.setAttribute('uv', new T.Float32BufferAttribute(uv, 2));
 			g.deleteAttribute('tangent');
 		}
+		// The studio lays 11 tiles on a metre of jeans, a cut jacket 37.
+		if (denim && !seam) g.attributes.uv.applyMatrix3(new T.Matrix3().makeScale(3.3, 3.3));
 		if (athletic || tee || woven || denim || panel) {
 			const type = denim ? 'Twill' : woven || panel ? 'Wool' : 'Jersey';
 			const material = (mesh.material = mesh.material.clone());
 			Object.assign(material, weave(type));
+			// A tile of denim is darker than one of the plain cloths the dyes were
+			// chosen for, by the gaps between its white threads.
+			if (denim) g.attributes.color.applyMatrix3(new T.Matrix3().multiplyScalar(1.26));
 			material.normalScale.setScalar(denim ? 0.53 : tee ? 0.45 : 0.59);
 			material.roughness = denim ? 0.77 : tee ? 0.805 : 0.855;
-			if (tee) material.side = T.FrontSide;
+			// A shell shows its outside only. Cloth that hangs also turns its back in a fold.
+			if (tee) material.side = draped ? T.DoubleSide : T.FrontSide;
+			// Any tile shows as one across a whole shirt. This one has its knit from the
+			// shader (vesper_jersey), where the eye is close enough to see it.
+			if (draped) material.map = material.normalMap = null;
 			// The original tangent frame describes the old sewing pattern.
 			// Rebuild after reparameterizing, including collapsed seam UVs.
 			if (!g.attributes.tangent) {

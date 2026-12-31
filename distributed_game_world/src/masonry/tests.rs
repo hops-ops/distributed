@@ -18,10 +18,7 @@ fn cut(plan: &Plan, all: &mut Cluster, out: impl Fn(V3) -> bool) {
         .filter(|p| !out(p.center(plan)))
         .copied()
         .collect();
-    *all = Cluster::default();
-    for piece in kept {
-        all.lay(plan, piece);
-    }
+    *all = Cluster::of(plan, kept, BTreeSet::new());
 }
 
 /// Go along a way through a building, from this height on (m): how high it ends.
@@ -297,13 +294,7 @@ fn a_wall_built_again_from_what_was_saved_is_as_weak() {
         all.strike(&plan, hit, Blow { at, work: 20. }, i);
         all.shed(true);
     }
-    let mut again = Cluster {
-        parted: all.parted.clone(),
-        ..Cluster::default()
-    };
-    for piece in &all.pieces {
-        again.lay(&plan, *piece);
-    }
+    let again = Cluster::of(&plan, all.pieces.clone(), all.parted.clone());
     assert!(!all.parted.is_empty());
     // Parts of one stone share their gaps, so a few joints more may be gone.
     let (before, after) = (all.joints.len(), again.joints.len());
@@ -368,10 +359,8 @@ fn a_cottage_carries_itself() {
         // Without the ties its feet push the walls apart.
         let tie = Seat::rough([0; 3], [2, cottage::DEEP - 2, 2], Material::Oak).size;
         let stays = |p: &&Piece| plan.seats[usize::from(p.seat)].size != tie;
-        let mut loose = Cluster::default();
-        for piece in all.pieces.iter().filter(stays) {
-            loose.lay(&plan, *piece);
-        }
+        let stay = all.pieces.iter().filter(stays).copied().collect();
+        let mut loose = Cluster::of(&plan, stay, BTreeSet::new());
         // What hung from them.
         loose.shed(true);
         let without = worst(&plan, &loose);
@@ -412,8 +401,7 @@ fn a_beam_takes_a_few_blows() {
         if seat.material != Material::Oak || seat.size[seat.long()] < 2100 {
             continue;
         }
-        let mut all = Cluster::default();
-        all.lay(&plan, plan.whole(i as u16));
+        let mut all = Cluster::of(&plan, vec![plan.whole(i as u16)], BTreeSet::new());
         // Against its side, near the middle.
         let mut at = seat.at.map(|v| f32::from(v) * 1e-3);
         for (k, at) in at.iter_mut().enumerate() {
@@ -615,6 +603,36 @@ fn every_wall_between_fields_fits_and_stands() {
     }
 }
 
+#[test]
+fn every_gate_fits_and_stands_until_its_keystone_is_gone() {
+    use crate::settlement::Region::*;
+    for region in [Highlands, Steppe, Forest, Meadow] {
+        for arch in [true, false] {
+            let what = Building::Gate(Gate { region, arch });
+            building_fits_and_stands(what, 5);
+            let plan = what.plan(5, Frame::level([0.; 3]));
+            // The way through it is as wide and high as the view through a gate.
+            for seat in &plan.seats {
+                let [lo, hi] = plan.box_of(seat);
+                let (x, z) = (0.5 * (lo[0] + hi[0]) - 3.41, 0.5 * (lo[2] + hi[2]) - 0.21);
+                let far = if z > 3.9 { x.hypot(z - 3.9) } else { x.abs() };
+                // Only the braces of a beam are in it.
+                let beam = !arch && (z > 3.9 || seat.material == Material::Oak);
+                assert!(far > 2.5 || beam, "{seat:?}");
+            }
+            if !arch {
+                continue;
+            }
+            let mut pieces = plan.built().pieces;
+            let turned = |p: &Piece| p.seat(&plan).form != Form::Block;
+            let ring: Vec<_> = (0..pieces.len()).filter(|&i| turned(&pieces[i])).collect();
+            pieces.remove(ring[ring.len() / 2]);
+            let mut left = Cluster::of(&plan, pieces, BTreeSet::new());
+            assert!(fall(&plan, &mut left) > ring.len() / 2, "{region:?}");
+        }
+    }
+}
+
 /// From the smallest to the largest that a room may have.
 #[test]
 fn all_steps_and_podiums_fit_and_stand() {
@@ -781,9 +799,74 @@ fn what_is_left_of_a_piece_carries_on() {
     for seat in 0..plan.seats.len() as u16 {
         if let Some(place) = all.pieces.iter().position(|p| p.seat == seat) {
             let piece = all.pieces[place];
-            all.leave(&plan, place, vec![piece]);
+            all.leave(&plan, vec![(place, vec![piece])]);
             // Not only in the end: struck from both sides, a wrong sign is gone.
             assert!(felt(&all) == was, "{seat}");
+        }
+    }
+}
+
+#[test]
+fn what_breaks_at_once_is_joined_as_if_it_broke_piece_by_piece() {
+    for kind in [Building::House, Building::Shop, Building::Castle] {
+        let plan = kind.plan(5, Frame::level([0.; 3]));
+        let mut whole = plan.built();
+        let mut load = Load::default();
+        assert!(
+            (0..400).any(|_| load.settle(&plan, &mut whole)),
+            "a balance"
+        );
+        // Every third piece breaks in two, and half of these lose one of them.
+        let crack = |(place, piece): (usize, &Piece)| {
+            let (first, half) = (piece.cells.iter(), piece.cells.count() / 2);
+            let mut parts = [Cells::default(); 2];
+            for (n, i) in first.enumerate() {
+                parts[usize::from(n >= half)].put(i);
+            }
+            let parts = parts.map(|cells| Piece { cells, ..*piece });
+            (place, parts[place % 2..].to_vec())
+        };
+        let pieces = whole.pieces.iter().enumerate();
+        let broken: Vec<_> = pieces.step_by(3).map(crack).collect();
+        let copy = || Cluster {
+            pieces: whole.pieces.clone(),
+            joints: whole.joints.clone(),
+            ..Cluster::default()
+        };
+        let (mut once, mut each) = (copy(), copy());
+        once.leave(&plan, broken.clone());
+        for (place, parts) in broken {
+            let piece = whole.pieces[place];
+            let place = each.pieces.iter().position(|p| *p == piece);
+            each.leave(&plan, vec![(place.expect("it is whole"), parts)]);
+        }
+        let known = |all: &Cluster| {
+            let mm = |v: f32| (v * 1e3).round() as i64;
+            let one = |j: &Joint| (all.seats(j), j.center.map(mm), mm(j.area), mm(j.left));
+            let mut known: Vec<_> = all.joints.iter().map(one).collect();
+            known.sort_unstable();
+            known
+        };
+        assert!(once.joints.len() > whole.joints.len());
+        assert_eq!(known(&once), known(&each));
+        // What two stones pass on goes through what is left between them.
+        let weight = |all: &Cluster| {
+            let mut sum = BTreeMap::<_, f64>::new();
+            for j in &all.joints {
+                let down = if j.of[1] == GROUND
+                    || all.seats(j)[0] == all.pieces[usize::from(j.of[0])].seat
+                {
+                    1.
+                } else {
+                    -1.
+                };
+                *sum.entry(all.seats(j)).or_default() += down * j.force[2];
+            }
+            sum
+        };
+        let (was, is) = (weight(&whole), weight(&once));
+        for (of, down) in is.iter().filter(|(of, _)| of[0] != of[1]) {
+            assert!((down - was[of]).abs() < 1., "{of:?} {down} {}", was[of]);
         }
     }
 }

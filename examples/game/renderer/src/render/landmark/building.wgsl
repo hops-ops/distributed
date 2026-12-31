@@ -27,7 +27,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     if seen.a<.25 {discard;}
 
     let load=clamp(climate.ground.x*1.4,0.,1.)*smoothstep(.25,.6,own.y);
-    let color=mix(seen.rgb*seen.rgb,vec3(.80,.86,.93),load);
+    let color=mix(seen.rgb*seen.rgb,SNOW,load);
     var lit=daylit(color,turned()*own,ray);
     // Somebody is at home.
     let night=1.-smoothstep(.07,.67,climate.sun.w);

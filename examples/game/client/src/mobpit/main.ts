@@ -81,7 +81,7 @@ import { host, pitSession } from './host.ts';
 import { exploreIdle, waitsForRoom } from './idle-input.ts';
 import { Hud } from '../shared/hud.ts';
 import { activeGamepad, cameraRelative, InputSampler, PAD, rightStick, toAxis } from '../shared/input.ts';
-import { chargeButtons, chargeFireTime, keyboardCharge, type Charge } from './charges.ts';
+import { chargeButtons, chargeFireTime, keyboardCharge, padCharge, type Charge } from './charges.ts';
 import { pitButtons, SwingCue } from './combat.ts';
 import { FieldPad } from './field-pad.ts';
 import { easeOutCubic, Pool, Trauma, tween } from '../shared/feel.ts';
@@ -1265,8 +1265,7 @@ function sendCommandFrame(): void {
 	const now = performance.now();
 	const blocked = !!host?.paused() || !!document.querySelector('.pit-rooms.chart-open');
 	const pad = activeGamepad();
-	if (fieldPad.read(pad, blocked || document.hidden || !document.hasFocus()) === 'blast')
-		chargeQueued = (pad?.buttons[6]?.value ?? 0) >= 0.5 ? 'bore' : 'blast';
+	chargeQueued = padCharge(fieldPad.read(pad, blocked || document.hidden || !document.hasFocus()), pad) || chargeQueued;
 	if (blocked || body.drive) chargeQueued = fireQueued = false;
 	const ready = now - lastFireAt >= (PIT_RULES.fireCooldown * 1000) / 30;
 	if (chargeQueued && ready) {

@@ -6,7 +6,7 @@
 //! opening and level is a number of quarters and courses, so that a mason cuts
 //! hardly any.
 use super::{
-    material::{LATHED, VESSEL},
+    material::{LATHED, PAINTED, VESSEL},
     Form, Frame, Hall, Material, Plan, Seat,
 };
 
@@ -229,7 +229,7 @@ impl Works {
             [0.98, 1.],
             [1., 1.],
         ];
-        self.round([x, y], half, up, Iron, &COLUMN);
+        self.round([x, y], half, up, Iron, &COLUMN).paint = PAINTED;
     }
 
     /// Something round about an upright line.

@@ -233,6 +233,7 @@ impl PitRenderer {
     fn install_avatars(&self, models: Rc<avatar::Models>) {
         let mut inner = self.inner.borrow_mut();
         inner.avatars = Some(models);
+        inner.avatars_due = true;
         for body in inner.bodies.values_mut() {
             if body.avatar.is_some() {
                 body.appearance = None;
@@ -2506,6 +2507,7 @@ struct Inner {
     pet_camera: Option<Portrait>,
     pair: Option<portrait::Pair>,
     pet_warmup: Option<Object3D>,
+    avatar_warmup: Option<Object3D>,
     tint: u32,
     interest_geom: Arc<BufferGeometry>,
     mob_round: [[Arc<BufferGeometry>; 3]; 2],
@@ -2537,6 +2539,8 @@ struct Inner {
     room_meshes: MeshCache,
     bodies: HashMap<String, Body>,
     avatars: Option<Rc<avatar::Models>>,
+    /// Whether nobody was seen yet with these models.
+    avatars_due: bool,
     focus: Option<(u32, i32, i32)>,
     follow: Vector3,
     snap_follow: bool,
@@ -2674,7 +2678,13 @@ impl Inner {
         };
         let climate = environment.as_ref().map(|e| &e.field);
         let (avatar_program, flock, herd, pet_signals) = futures_util::try_join!(
-            avatar::Programs::new(&gpu, habitats || airfield, climate),
+            avatar::Programs::new(
+                &gpu,
+                habitats || airfield,
+                around(climate),
+                climate.as_slice(),
+                None
+            ),
             raptor::Flock::new(&gpu, climate),
             quadruped::Herd::new(&gpu, climate),
             companion_cues::Ribbons::new(&gpu),
@@ -2708,6 +2718,7 @@ impl Inner {
             pet_camera: None,
             pair: None,
             pet_warmup: None,
+            avatar_warmup: None,
             tint: 0,
             interest_geom,
             mob_round,
@@ -2742,6 +2753,7 @@ impl Inner {
             room_meshes: MeshCache::new(48 * 1024 * 1024),
             bodies: HashMap::new(),
             avatars: None,
+            avatars_due: false,
             focus: None,
             follow: Vector3::ZERO,
             snap_follow: habitats || airfield,
@@ -3219,23 +3231,6 @@ impl Inner {
             };
             let geometry = Arc::clone(walls);
             self.spawn(root, geometry, wall_color, Pose::default())?;
-            for ends in boundary::jambs(&ctx, fenced) {
-                let [lo, hi] = ends.map(|p| p.map(|v| f64::from(v.clamp(-HALF, HALF))));
-                let height = f64::from(WALL_HEIGHT);
-                self.block(
-                    root,
-                    wall_color,
-                    Pose {
-                        position: Vector3::new(
-                            (lo[0] + hi[0]) / 2.,
-                            height / 2.,
-                            (lo[1] + hi[1]) / 2.,
-                        ),
-                        scale: Vector3::new(hi[0] - lo[0], height, hi[1] - lo[1]),
-                        ..Pose::default()
-                    },
-                )?;
-            }
         }
         let sealed = yard::sealed((x, y));
         if !training && sealed != 0 {
@@ -3420,7 +3415,7 @@ impl Inner {
             if let (Some(habit), Some(alone)) = (habit, alone) {
                 overgrowth.grow(habit, &alone, 0, key, ground);
             }
-            for (side, seats) in walls.iter().enumerate() {
+            for (side, seats) in walls.iter().map(|side| &side.walls).enumerate() {
                 let key = game_sim::grid::hash32(key ^ (side as u32 + 1));
                 if let (false, Some(habit)) =
                     (seats.is_empty(), overgrowth::on_wall(layout.biome, key))
@@ -3429,9 +3424,10 @@ impl Inner {
                     overgrowth.grow(habit, &wall, seats.start, key, ground);
                 }
             }
-            // Steps and podiums come after the walls.
-            let mut first = walls[3].end;
-            let steps = &plan.seats[usize::from(first)..];
+            // Steps and podiums are between the walls and their gates.
+            let mut first = walls[3].walls.end;
+            let steps = usize::from(first)..usize::from(walls[0].gate.start);
+            let steps = &plan.seats[steps];
             for steps in steps.chunk_by(|a, b| a.frame == b.frame) {
                 let seats = first..first + steps.len() as u16;
                 let key = game_sim::grid::hash32(key ^ u32::from(first) << 3);
@@ -3440,7 +3436,7 @@ impl Inner {
                 first = seats.end;
             }
             let mut both = Some(plan.clone());
-            let others = boundary::join(&ctx, fenced, boundary::other_half, &mut both);
+            let others = boundary::others(&ctx, fenced, &mut both);
             let both = (both.expect("there is one"), others);
             let mut wall = ruin::Ruin::new((plan, walls), both, overgrowth);
             let stones = self.stones();
@@ -3660,13 +3656,17 @@ impl Inner {
                 let id = self.spawn_material(root, shell, material, Pose::default())?;
                 (id, None)
             } else if let Some(models) = models {
-                let avatar = models.spawn(
-                    self.gpu.scene_mut(),
-                    root,
-                    model,
-                    detailed || self.airfield.is_some(),
-                    &self.avatar_program,
-                )?;
+                let shadows = detailed || self.airfield.is_some();
+                let scene = self.gpu.scene_mut();
+                if std::mem::take(&mut self.avatars_due) {
+                    // Whoever comes into view later is to be whole at once. So with the first
+                    // of them, behind the page that covers the arrival, ask for the programs
+                    // of all that the two characters can wear.
+                    let group = scene.insert(NodeKind::Group);
+                    models.swatches(scene, group, shadows, &self.avatar_program)?;
+                    self.avatar_warmup = Some(group);
+                }
+                let avatar = models.spawn(scene, root, model, shadows, &self.avatar_program)?;
                 (avatar.mount, Some(avatar))
             } else {
                 let (geometry, material, scale) = if ghost {
@@ -5437,7 +5437,8 @@ impl Inner {
                 .present_resized(output)
                 .map_err(|err| err.to_string())
         };
-        for group in warmup.into_iter().chain(self.pet_warmup.take()) {
+        let probes = [warmup, self.pet_warmup.take(), self.avatar_warmup.take()];
+        for group in probes.into_iter().flatten() {
             self.gpu.dispose(group).map_err(|err| err.to_string())?;
         }
         result?;

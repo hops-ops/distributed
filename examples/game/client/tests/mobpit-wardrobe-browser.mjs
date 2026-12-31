@@ -30,15 +30,15 @@ async function expectIndependentProfiles(page, { starters, everyday, physique })
 					draw(shape);
 					ctx.drawImage(canvas, 0, 0, size, size);
 					const pixels = ctx.getImageData(0, 0, size, size).data;
-					// The white shirt and blue denim stand out from the teal
-					// backdrop. Take a median over ten rows to ignore seams.
+					// The white shirt and blue denim stand out from the dark grey
+					// paper. Take a median over ten rows to ignore seams.
 					const edge = (y, side) => {
 						const values = [];
 						for (let row = y; row < y + 10; row++) {
 							let x = 200 + side * 65;
 							while (x !== 200) {
 								const p = (row * size + x) * 4;
-								if (pixels[p] > 76 || pixels[p + 2] - pixels[p + 1] > 12) break;
+								if (pixels[p] > 120 || pixels[p + 2] - pixels[p + 1] > 12) break;
 								x -= side;
 							}
 							values.push(x);
@@ -91,7 +91,7 @@ function observeFitting() {
 	};
 	// SwiftShader translates a material synchronously per pipeline. Count
 	// translations per canvas so a warm shader cache can't hide a new one.
-	const shaders = new WeakMap(), counts = new WeakMap();
+	const shaders = new WeakMap(), counts = new WeakMap(), worlds = new Map();
 	const gpu = GPUDevice.prototype;
 	const compile = gpu.createShaderModule, build = gpu.createRenderPipeline;
 	gpu.createShaderModule = function (descriptor) {
@@ -107,8 +107,14 @@ function observeFitting() {
 			programs[shader]++;
 			counts.set(this, programs);
 		}
+		if (shader === 'albedo') {
+			const { module } = descriptor.fragment, layouts = worlds.get(module) ?? new Set();
+			worlds.set(module, layouts.add(JSON.stringify(descriptor.vertex.buffers)));
+		}
 		return build.call(this, descriptor);
 	};
+	// Of each compact module, the vertex layouts it was translated for.
+	window.compactLayouts = () => [...worlds.values()].map(layouts => [...layouts]);
 	window.wardrobePipelines = canvas => counts.get(canvas.getContext('webgpu').getConfiguration().device);
 }
 
@@ -182,13 +188,30 @@ test('the fitting room draws and saves while the world is waiting for its GPU qu
 	}
 });
 
+test('on a software adapter animals wear the players\' shader without translating it again', { timeout: 120_000 }, async () => {
+	const h = await startBrowserPit();
+	try {
+		const { page, errors } = await openPit(h, 'webgpu', 'Herder', 'pit.0.0', { world: 'habitats', wildlife: 'horse' }, software);
+		await page.waitForFunction(() => {
+			const [models, , drawn] = window.mobpit?.renderer?.faunaStats() ?? [];
+			return models > 0 && drawn > 0 && window.mobpit.pit.arrival.snapshot()?.status === 'playable';
+		});
+		const layouts = await page.evaluate(() => window.compactLayouts());
+		assert.deepEqual(layouts.map(l => l.length), [1], JSON.stringify(layouts, null, 1));
+		assert.deepEqual(errors, []);
+	} finally {
+		await h.stop();
+	}
+});
+
 test('a software adapter draws the creator first and starts terrain after saving', { timeout: 120_000 }, async () => {
 	const h = await startBrowserPit();
 	try {
 		// Exercise software scheduling on real WebGPU canvases even in
 		// hardware browser runs. Delay only the portrait completion signal.
+		// Animals with a picture on their coat have a material of their own.
 		const { page, errors } = await openPit(h, 'webgpu', 'Creator', 'pit.0.0',
-			{ creator: 1, world: 'habitats' }, software);
+			{ creator: 1, world: 'habitats', wildlife: 0 }, software);
 		const panel = page.locator('dialog.vr');
 		await panel.locator('canvas[data-rendered]').waitFor();
 		assert.deepEqual(await panel.locator('canvas').evaluate(canvas => window.wardrobePipelines(canvas)),
@@ -224,6 +247,46 @@ test('a software adapter draws the creator first and starts terrain after saving
 		assert.deepEqual(await page.locator('#stage').evaluate(canvas => window.wardrobePipelines(canvas)),
 			{ fibers: 0, albedo: 1 });
 		assert.deepEqual(errors, []);
+	} finally {
+		await h.stop();
+	}
+});
+
+// Pixels as red over green over blue as skin is.
+async function skin(page, canvas) {
+	const png = (await canvas.screenshot()).toString('base64');
+	return page.evaluate(async png => {
+		const bytes = Uint8Array.from(atob(png), c => c.charCodeAt(0));
+		const image = await createImageBitmap(new Blob([bytes], { type: 'image/png' }));
+		const ctx = new OffscreenCanvas(image.width, image.height).getContext('2d');
+		ctx.drawImage(image, 0, 0);
+		const { data } = ctx.getImageData(0, 0, image.width, image.height);
+		let count = 0;
+		for (let i = 0; i < data.length; i += 4) {
+			const [r, g, b] = data.subarray(i, i + 3);
+			if (r > 70 && r > 1.2 * g && g > 1.1 * b) count++;
+		}
+		return count;
+	}, png);
+}
+
+test('a software adapter draws the skin of both figures with one program', { timeout: 120_000 }, async t => {
+	const h = await startBrowserPit();
+	try {
+		// A new player's name chooses the figure: here Kael, then Lyra.
+		for (const name of ['Kael', 'Creator']) {
+			const { page, errors } = await openPit(h, 'webgpu', name, 'pit.0.0',
+				{ creator: 1, world: 'habitats' }, software);
+			const canvas = page.locator('dialog.vr canvas[data-rendered]');
+			await canvas.waitFor();
+			assert.deepEqual(await canvas.evaluate(canvas => window.wardrobePipelines(canvas)),
+				{ fibers: 1, albedo: 0 }, name);
+			const pixels = await skin(page, canvas);
+			t.diagnostic(`${pixels} pixels of skin on ${name}`);
+			assert.ok(pixels > 3000, `${name} shows ${pixels} pixels of skin`);
+			assert.deepEqual(errors, []);
+			await page.context().close();
+		}
 	} finally {
 		await h.stop();
 	}
@@ -268,6 +331,7 @@ test('WebGPU fitting stays private, rejects locked equipment and replicates the 
 		await op('zoom').click();
 		await sample.selectOption('2');
 		await light.selectOption('1');
+		await light.selectOption('3');
 		await expectSelection(peer.page, initial);
 		const worn = await peer.page.evaluate(() =>
 			window.mobpit.client.render().find(e => e.kind === 1 && e.fields.name === 'Kael').fields);

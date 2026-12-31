@@ -3,7 +3,7 @@ use super::{goods::KILIM, *};
 use crate::masonry::{
     furniture::GLOBE,
     material::{BRASS, CHROME, LIT, STEEL},
-    Form,
+    pillow, Form,
 };
 use Material::{Glass, Glasswool, Iron, Worktop};
 
@@ -22,23 +22,6 @@ const FRIDGE: [i16; 2] = [500, 1250];
 /// other side of the corner only the lower sheet hangs, as far as a stud.
 const OPEN: i16 = FACE + SHEET[0];
 const HALF: i16 = 18 * SHEET[1] / 3;
-
-static STUFFED: [[f32; 2]; 9] = [
-    [0., 0.84],
-    [0.02, 0.91],
-    [0.06, 0.95],
-    [0.14, 0.98],
-    [0.5, 1.],
-    [0.86, 0.98],
-    [0.94, 0.95],
-    [0.98, 0.91],
-    [1., 0.84],
-];
-/// A cushion that stands on its edge.
-const SOFT: Form = Form::Round {
-    profile: &STUFFED,
-    flutes: 0,
-};
 
 /// The room at the left of the inner wall, and the one at its right, along the
 /// front, from one face to the other.
@@ -587,10 +570,20 @@ pub fn sofa(wall: &Wall, middle: i16) -> Vec<Seat> {
         let foot = UP[1] + base[2];
         let seat = [half - 5, DEEP - BACK, UP[2] - foot];
         cover([x + 2, BACK, foot], seat, 1, Form::Block);
-        cover([x + 10, BACK, UP[2]], [half - 20, 190, 400], 1, SOFT);
+        cover(
+            [x + 10, BACK, UP[2]],
+            [half - 20, 190, 400],
+            1,
+            pillow::firm(),
+        );
     }
     for (x, paint) in [(ARM + 15, 2), (WIDE - ARM - 435, 0)] {
-        cover([x, BACK + 192, UP[2]], [420, 150, 360], paint, SOFT);
+        cover(
+            [x, BACK + 192, UP[2]],
+            [420, 150, 360],
+            paint,
+            pillow::loose(),
+        );
     }
     out
 }

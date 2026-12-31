@@ -207,6 +207,7 @@ mod tests {
                         physique: 0,
                         stowed: false,
                         close: true,
+                        fine: false,
                     };
                     let width = outfit.scale()[0];
                     let shoulder = DVec3::new(0.23, 1.46, -0.17);

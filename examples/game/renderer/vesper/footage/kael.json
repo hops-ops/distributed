@@ -1,0 +1,92 @@
+{
+	"generator": "mflux-community/z-image-turbo-controlnet-union-2-1-mflux-q8",
+	"revision": "22d15619d158aaf35725dabb8c1998852d444a75",
+	"base": "z-image-turbo-controlnet-union-2.1",
+	"license": "Apache-2.0 (Tongyi-MAI/Z-Image-Turbo, alibaba-pai/Z-Image-Turbo-Fun-Controlnet-Union-2.1)",
+	"tool": "mflux 0.25.0",
+	"seed": 11,
+	"steps": 8,
+	"strength": 0.8,
+	"until": 5,
+	"lead": 4,
+	"views": [
+		{
+			"view": "actor-head/Rest_0_000",
+			"prompt": "A raw, unretouched catalogue photograph, front view, close on the head and shoulders of a 35 year old man with thick dark brown hair combed straight back from the forehead in a swept-back style, short at the sides, and a short, dense, neatly trimmed full dark brown beard and moustache. Olive tanned skin with visible pores and fine lines, dark brown eyebrows, green eyes, calm neutral expression with closed lips. He wears a well-worn mid-blue denim trucker jacket with its collar, open at the front over a plain white vest top. Every strand of the hair and beard is sharply resolved. Completely even, flat, shadowless light from all sides, no shine. Empty, plain, uniform mid-grey background with nothing else in the picture. Extremely sharp and high resolution.",
+			"kept": 0.0,
+			"seconds": 105
+		},
+		{
+			"view": "actor-head/Rest_0_002",
+			"prompt": "A raw, unretouched catalogue photograph, three-quarter view from the subject's left, close on the head and shoulders of a 35 year old man with thick dark brown hair combed straight back from the forehead in a swept-back style, short at the sides, and a short, dense, neatly trimmed full dark brown beard and moustache. Olive tanned skin with visible pores and fine lines, dark brown eyebrows, green eyes, calm neutral expression with closed lips. He wears a well-worn mid-blue denim trucker jacket with its collar, open at the front over a plain white vest top. Every strand of the hair and beard is sharply resolved. Completely even, flat, shadowless light from all sides, no shine. Empty, plain, uniform mid-grey background with nothing else in the picture. Extremely sharp and high resolution.",
+			"kept": 0.3719,
+			"seconds": 115
+		},
+		{
+			"view": "actor-head/Rest_0_014",
+			"prompt": "A raw, unretouched catalogue photograph, three-quarter view from the subject's right, close on the head and shoulders of a 35 year old man with thick dark brown hair combed straight back from the forehead in a swept-back style, short at the sides, and a short, dense, neatly trimmed full dark brown beard and moustache. Olive tanned skin with visible pores and fine lines, dark brown eyebrows, green eyes, calm neutral expression with closed lips. He wears a well-worn mid-blue denim trucker jacket with its collar, open at the front over a plain white vest top. Every strand of the hair and beard is sharply resolved. Completely even, flat, shadowless light from all sides, no shine. Empty, plain, uniform mid-grey background with nothing else in the picture. Extremely sharp and high resolution.",
+			"kept": 0.351,
+			"seconds": 127
+		},
+		{
+			"view": "actor-head/Rest_0_004",
+			"prompt": "A raw, unretouched catalogue photograph, side view from the subject's left, close on the head and shoulders of a 35 year old man with thick dark brown hair combed straight back from the forehead in a swept-back style, short at the sides, and a short, dense, neatly trimmed full dark brown beard and moustache. Olive tanned skin with visible pores and fine lines, dark brown eyebrows, green eyes, calm neutral expression with closed lips. He wears a well-worn mid-blue denim trucker jacket with its collar, open at the front over a plain white vest top. Every strand of the hair and beard is sharply resolved. Completely even, flat, shadowless light from all sides, no shine. Empty, plain, uniform mid-grey background with nothing else in the picture. Extremely sharp and high resolution.",
+			"kept": 0.5514,
+			"seconds": 120
+		},
+		{
+			"view": "actor-head/Rest_0_012",
+			"prompt": "A raw, unretouched catalogue photograph, side view from the subject's right, close on the head and shoulders of a 35 year old man with thick dark brown hair combed straight back from the forehead in a swept-back style, short at the sides, and a short, dense, neatly trimmed full dark brown beard and moustache. Olive tanned skin with visible pores and fine lines, dark brown eyebrows, green eyes, calm neutral expression with closed lips. He wears a well-worn mid-blue denim trucker jacket with its collar, open at the front over a plain white vest top. Every strand of the hair and beard is sharply resolved. Completely even, flat, shadowless light from all sides, no shine. Empty, plain, uniform mid-grey background with nothing else in the picture. Extremely sharp and high resolution.",
+			"kept": 0.572,
+			"seconds": 117
+		},
+		{
+			"view": "actor-head/Rest_0_006",
+			"prompt": "A raw, unretouched catalogue photograph, rear view from the subject's left, close on the head and shoulders of a 35 year old man with thick dark brown hair combed straight back from the forehead in a swept-back style, short at the sides, and a short, dense, neatly trimmed full dark brown beard and moustache. Olive tanned skin with visible pores and fine lines, dark brown eyebrows, green eyes, calm neutral expression with closed lips. He wears a well-worn mid-blue denim trucker jacket with its collar, open at the front over a plain white vest top. Every strand of the hair and beard is sharply resolved. Completely even, flat, shadowless light from all sides, no shine. Empty, plain, uniform mid-grey background with nothing else in the picture. Extremely sharp and high resolution.",
+			"kept": 0.4958,
+			"seconds": 101
+		},
+		{
+			"view": "actor-head/Rest_0_010",
+			"prompt": "A raw, unretouched catalogue photograph, rear view from the subject's right, close on the head and shoulders of a 35 year old man with thick dark brown hair combed straight back from the forehead in a swept-back style, short at the sides, and a short, dense, neatly trimmed full dark brown beard and moustache. Olive tanned skin with visible pores and fine lines, dark brown eyebrows, green eyes, calm neutral expression with closed lips. He wears a well-worn mid-blue denim trucker jacket with its collar, open at the front over a plain white vest top. Every strand of the hair and beard is sharply resolved. Completely even, flat, shadowless light from all sides, no shine. Empty, plain, uniform mid-grey background with nothing else in the picture. Extremely sharp and high resolution.",
+			"kept": 0.667,
+			"seconds": 108
+		},
+		{
+			"view": "actor-head/Rest_0_008",
+			"prompt": "A raw, unretouched catalogue photograph, back view, seen from directly behind, close on the head and shoulders of a 35 year old man with thick dark brown hair combed straight back from the forehead in a swept-back style, short at the sides, and a short, dense, neatly trimmed full dark brown beard and moustache. Olive tanned skin with visible pores and fine lines, dark brown eyebrows, green eyes, calm neutral expression with closed lips. He wears a well-worn mid-blue denim trucker jacket with its collar, open at the front over a plain white vest top. Every strand of the hair and beard is sharply resolved. Completely even, flat, shadowless light from all sides, no shine. Empty, plain, uniform mid-grey background with nothing else in the picture. Extremely sharp and high resolution.",
+			"kept": 0.8542,
+			"seconds": 108
+		},
+		{
+			"view": "actor-head/Rest_35_000",
+			"prompt": "A raw, unretouched catalogue photograph, front view, camera looking down from above, close on the head and shoulders of a 35 year old man with thick dark brown hair combed straight back from the forehead in a swept-back style, short at the sides, and a short, dense, neatly trimmed full dark brown beard and moustache. Olive tanned skin with visible pores and fine lines, dark brown eyebrows, green eyes, calm neutral expression with closed lips. He wears a well-worn mid-blue denim trucker jacket with its collar, open at the front over a plain white vest top. Every strand of the hair and beard is sharply resolved. Completely even, flat, shadowless light from all sides, no shine. Empty, plain, uniform mid-grey background with nothing else in the picture. Extremely sharp and high resolution.",
+			"kept": 0.4496,
+			"seconds": 118
+		},
+		{
+			"view": "actor-head/Rest_35_004",
+			"prompt": "A raw, unretouched catalogue photograph, side view from the subject's left, camera looking down from above, close on the head and shoulders of a 35 year old man with thick dark brown hair combed straight back from the forehead in a swept-back style, short at the sides, and a short, dense, neatly trimmed full dark brown beard and moustache. Olive tanned skin with visible pores and fine lines, dark brown eyebrows, green eyes, calm neutral expression with closed lips. He wears a well-worn mid-blue denim trucker jacket with its collar, open at the front over a plain white vest top. Every strand of the hair and beard is sharply resolved. Completely even, flat, shadowless light from all sides, no shine. Empty, plain, uniform mid-grey background with nothing else in the picture. Extremely sharp and high resolution.",
+			"kept": 0.7943,
+			"seconds": 123
+		},
+		{
+			"view": "actor-head/Rest_35_012",
+			"prompt": "A raw, unretouched catalogue photograph, side view from the subject's right, camera looking down from above, close on the head and shoulders of a 35 year old man with thick dark brown hair combed straight back from the forehead in a swept-back style, short at the sides, and a short, dense, neatly trimmed full dark brown beard and moustache. Olive tanned skin with visible pores and fine lines, dark brown eyebrows, green eyes, calm neutral expression with closed lips. He wears a well-worn mid-blue denim trucker jacket with its collar, open at the front over a plain white vest top. Every strand of the hair and beard is sharply resolved. Completely even, flat, shadowless light from all sides, no shine. Empty, plain, uniform mid-grey background with nothing else in the picture. Extremely sharp and high resolution.",
+			"kept": 0.8043,
+			"seconds": 107
+		},
+		{
+			"view": "actor-head/Rest_0_001",
+			"prompt": "A raw, unretouched catalogue photograph, three-quarter view from the subject's left, close on the head and shoulders of a 35 year old man with thick dark brown hair combed straight back from the forehead in a swept-back style, short at the sides, and a short, dense, neatly trimmed full dark brown beard and moustache. Olive tanned skin with visible pores and fine lines, dark brown eyebrows, green eyes, calm neutral expression with closed lips. He wears a well-worn mid-blue denim trucker jacket with its collar, open at the front over a plain white vest top. Every strand of the hair and beard is sharply resolved. Completely even, flat, shadowless light from all sides, no shine. Empty, plain, uniform mid-grey background with nothing else in the picture. Extremely sharp and high resolution.",
+			"kept": 0.9612,
+			"seconds": 109
+		},
+		{
+			"view": "actor-head/Rest_0_011",
+			"prompt": "A raw, unretouched catalogue photograph, rear view from the subject's right, close on the head and shoulders of a 35 year old man with thick dark brown hair combed straight back from the forehead in a swept-back style, short at the sides, and a short, dense, neatly trimmed full dark brown beard and moustache. Olive tanned skin with visible pores and fine lines, dark brown eyebrows, green eyes, calm neutral expression with closed lips. He wears a well-worn mid-blue denim trucker jacket with its collar, open at the front over a plain white vest top. Every strand of the hair and beard is sharply resolved. Completely even, flat, shadowless light from all sides, no shine. Empty, plain, uniform mid-grey background with nothing else in the picture. Extremely sharp and high resolution.",
+			"kept": 0.978,
+			"seconds": 114
+		}
+	]
+}

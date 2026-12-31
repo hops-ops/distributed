@@ -1,5 +1,11 @@
 // Regenerate the bundled models using the external Vesper studio's dependencies.
+//
+//     node vesper/generate.mjs <gnm-studio> [--rest <out>]
+//
+// A character with a shape/<name>.bin gets the face that shape/fit.py gave it. --rest writes
+// <out>/<name>.f32 instead, where every vertex of GNM is at rest without that: a fit starts there.
 import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
 import { readFile, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
@@ -8,6 +14,7 @@ import { pathToFileURL } from 'node:url';
 
 if (!process.argv[2]) throw Error('Pass the path to a prepared gnm-studio checkout');
 const root = resolve(process.argv[2]);
+const rest = process.argv[3] === '--rest' && resolve(process.argv[4]);
 const require = createRequire(resolve(root, 'package.json'));
 const { chromium } = require('playwright');
 const validator = require('gltf-validator');
@@ -17,13 +24,18 @@ const bakers = new Map(
 	[
 		'wardrobe',
 		'complexion',
+		'eyes',
 		'fibre',
+		'strands',
 		'textiles',
 		'occlusion',
 		'haircuts',
 		'patterns',
 		'proportions',
 		'streetwear',
+		'drape',
+		'tee',
+		'trucker',
 		'footwear',
 		'equipment'
 	].map((name) => [resolve(root, name + '.mjs'), new URL(name + '.mjs', import.meta.url)])
@@ -36,10 +48,16 @@ const server = await createServer({
 			// Expose the studio's rest-pose measuring and construction helpers
 			// to the offline fitters without editing the studio checkout.
 			transform(code, id) {
+				if (id === resolve(root, 'src/model.js')) {
+					const last = '  sculpt(data, p, j, opts)\n';
+					assert.equal(code.split(last).length, 2);
+					return code.replace(last, last + '  data.fitted?.(p, j)\n');
+				}
 				if (id === resolve(root, 'src/wardrobe.js')) return code + '\nexport { draft, tailor };';
 				if (id === resolve(root, 'src/tee.js')) return code + '\nexport { drape, waistline, bindings };';
 				if (id === resolve(root, 'src/denim.js')) return code + '\nexport { sections, last };';
 				if (id === resolve(root, 'src/arms.js')) return code + '\nexport { forge };';
+				if (id === resolve(root, 'src/groom.js')) return code + '\nexport { hairline, lids };';
 			},
 			resolveId(id) {
 				const path = resolve(root, id.replace(/^\//, ''));
@@ -102,7 +120,7 @@ function packImages(doc, chunk) {
 }
 // The portable scenes mirror Outfit::visible. All variants share the rig,
 // clips and buffers. No game code is required to select a look in a GLB viewer.
-function matches(s, name, label, hair, gear) {
+function matches(s, name, label, hair, gear, fine) {
 	const { shirt = 0, legs = 0, feet = 0, coat = 0 } = gear;
 	const ranger = coat === 1,
 		sleeve = coat >= 2 && coat <= 5,
@@ -111,7 +129,13 @@ function matches(s, name, label, hair, gear) {
 	const top = ranger ? -1 : coat === 5 ? 1 : tank ? 2 : shirt;
 	const tee = top > 0,
 		mid = [3, 5, 7].includes(feet);
-	const coverage = Number(tee) | ([1, 6].includes(legs) ? 2 : legs ? 4 : 0) | (tall ? 16 : feet ? 8 : 0);
+	const short = tee && ![2, 3].includes(top),
+		cap = short && coat === 6;
+	const coverage =
+		Number(tee) |
+		([1, 6].includes(legs) ? 2 : legs ? 4 : 0) |
+		(tall ? 16 : feet ? 8 : 0) |
+		(sleeve ? 32 | 128 : cap ? 64 : short && !coat ? 128 : 0);
 	const [slot, id] = s.split('_');
 	if (['Face', 'Mouth', 'Eyes', 'Brows', 'Brow_strands', 'Lash'].includes(s)) return true;
 	if (s === 'Beard') return name === 'Kael' || label === 'Trail';
@@ -121,17 +145,18 @@ function matches(s, name, label, hair, gear) {
 		return hair === Number(id) || (hair === 4 && id === '1');
 	if (s === 'Roots') return hair >= 6;
 	if (s === 'Windswept') return hair === 0;
-	if (s === 'Plait_cuff' || s === 'Braided_knot') return hair === 1 || hair === 4;
+	if (s === 'Braided_knot') return hair === 1 || hair === 4;
 	if (s === 'Side_part') return hair === 2;
 	if (s === 'Ponytail') return hair === 4;
 	if (s === 'Mohawk') return hair === 5;
 	if (s === 'Toes') return !ranger && !feet;
 	if (s === 'Sports_top') return top === 0;
-	if (s === 'Crew neck T-shirt') return tee && !coat && ![2, 3].includes(top);
+	if (/^Crew neck|_Front_/.test(s) && s.includes('fine') !== fine) return false;
+	if (s.startsWith('Crew neck T-shirt')) return short && !coat;
 	if (s === 'Thermal_Knit') return top === 3 && coat === 6;
 	if (s.endsWith('_Knit')) return !coat && Number(id) === top;
 	if (slot === 'Liner') return tee && coat >= 2 && coat !== 5;
-	if (slot === 'VestSleeve') return tee && ![2, 3].includes(top) && coat === 6;
+	if (slot === 'VestSleeve') return cap;
 	if (s === 'Boxers') return !ranger && !legs;
 	if (s === 'Training_shorts') return legs === 1 || legs === 6;
 	if (s === 'Tucked_jeans') return legs === 2 && tall;
@@ -167,12 +192,12 @@ function outfitScenes(bytes, name) {
 	const end = 20 + bytes.readUInt32LE(12);
 	const doc = JSON.parse(bytes.subarray(20, end));
 	const original = doc.scenes[0];
-	const scene = (label, hair, gear) => ({
+	const scene = (label, hair, gear, fine = true) => ({
 		name: label,
-		extras: { fitting: { gear, hair, beard: name === 'Kael' || label === 'Trail' } },
+		extras: { fitting: { gear, hair, beard: name === 'Kael' || label === 'Trail', fine } },
 		nodes: original.nodes.filter((index) => {
 			const n = doc.nodes[index];
-			return n.mesh === undefined || matches(n.name, name, label, hair, gear);
+			return n.mesh === undefined || matches(n.name, name, label, hair, gear, fine);
 		})
 	});
 	const sets = collection.sets;
@@ -185,7 +210,11 @@ function outfitScenes(bytes, name) {
 		scene('Trail', 0, { coat: 1, neck: 1, waist: 1 }),
 		scene('Sentinel', 1, { ...sets.find(([label]) => label === 'Ranger')[2], legs: 2 }),
 
-		...sets.slice(3).map((args) => scene(...args))
+		...sets.slice(3).map((args) => scene(...args)),
+		// The pit draws the coarser drape of each T-shirt.
+		...sets
+			.filter(([label]) => ['Everyday', 'Skater', 'Courtside'].includes(label))
+			.map(([label, ...args]) => scene(label + ' in the pit', ...args, false))
 	];
 	Object.assign(doc.scenes[0].extras, original.extras);
 	const used = new Set(doc.scenes.flatMap((s) => s.nodes));
@@ -208,16 +237,38 @@ try {
 	);
 	await page.goto(server.resolvedUrls.local[0] + 'export.html');
 	for (const name of ['Kael', 'Lyra']) {
-		const encoded = await page.evaluate(async (name) => {
+		const path = new URL(`shape/${name.toLowerCase()}.bin`, import.meta.url);
+		const fit = !rest && existsSync(path) ? await readFile(path, 'base64') : null;
+		const { brow } = JSON.parse(await readFile(new URL(`skin/${name.toLowerCase()}/bake.json`, import.meta.url)));
+		const encoded = await page.evaluate(async ({ name, fit, brow, rest }) => {
 			const { loadData } = await import('/src/character.js');
 			const { assemble, Attribute } = await import('/wardrobe.mjs');
 			const { exportGLB } = await import('/src/export.js');
 			const data = await loadData('/');
+			data.photographedBrow = brow;
+			if (fit) {
+				// Rows of a vertex, or a joint after the last vertex, and how far it moves in micrometres.
+				const rows = new Uint16Array(Uint8Array.fromBase64(fit).buffer);
+				const moves = new Int16Array(rows.buffer);
+				data.fitted = (p, j) => {
+					for (let i = 0; i < rows.length; i += 4) {
+						const joint = 3 * rows[i] - p.length;
+						for (let a = 0; a < 3; a++) {
+							if (joint < 0) p[3 * rows[i] + a] += 1e-6 * moves[i + 1 + a];
+							else j[joint + a] += 1e-6 * moves[i + 1 + a];
+						}
+					}
+				};
+			}
 			const ctx = assemble(data, name);
+			if (rest) return new Uint8Array(ctx.positions.slice().buffer).toBase64();
 			// Vesper's runtime replaces the source revision with a per-vertex lookup.
 			// Keep the original model revision in the exported provenance.
 			ctx.data.source = (await (await fetch('/model.json')).json()).source;
 			ctx.clips = ctx.clips.filter((clip) => clip.name !== 'Wave').map((clip) => clip.optimize());
+			const snap = (a, n) => {
+				for (let i = 0; i < a.length; i++) a[i] = Math.round(a[i] * n) / n;
+			};
 			for (const mesh of ctx.group.children) {
 				if (!mesh.visible || !mesh.isSkinnedMesh) continue;
 				const geometry = mesh.geometry;
@@ -237,16 +288,21 @@ try {
 				for (const key of ['position', 'normal', 'tangent', 'uv', 'uv1', 'uv2']) {
 					const src = geometry.attributes[key];
 					if (!src) continue;
-					const n = key === 'normal' || key === 'tangent' ? 4096 : 65536;
-					const a = src.array;
-					for (let i = 0; i < a.length; i++) a[i] = Math.round(a[i] * n) / n;
+					snap(src.array, key === 'normal' || key === 'tangent' ? 4096 : 65536);
 				}
+				// The arms move the folds of the T-shirt by shape keys, and its prints too.
+				if (geometry.morphAttributes.normal)
+					for (const [key, n] of [
+						['position', 65536],
+						['normal', 1024]
+					])
+						for (const target of geometry.morphAttributes[key]) snap(target.array, n);
 				// Core glTF supports byte joint IDs, UNORM8 colors and UNORM16 weights.
 				geometry.setAttribute(
 					'color',
 					new Attribute(
 						Uint8Array.from(color.array, (x) => Math.max(0, Math.min(255, Math.round(x * 255)))),
-						3,
+						color.itemSize,
 						true
 					)
 				);
@@ -266,7 +322,11 @@ try {
 			const bytes = await exportGLB(ctx);
 			ctx.dispose();
 			return new Uint8Array(bytes).toBase64();
-		}, name);
+		}, { name, fit, brow, rest: !!rest });
+		if (rest) {
+			await writeFile(resolve(rest, name.toLowerCase() + '.f32'), Buffer.from(encoded, 'base64'));
+			continue;
+		}
 		const bytes = outfitScenes(Buffer.from(encoded, 'base64'), name);
 		const doc = JSON.parse(bytes.subarray(20, 20 + bytes.readUInt32LE(12)));
 		assert.deepEqual(
@@ -287,7 +347,12 @@ try {
 		const face = part('Face');
 		assert.ok('TEXCOORD_2' in face.attributes);
 		assert.equal(doc.materials[face.material].occlusionTexture.strength, 0);
+		for (const key of ['TANGENT', 'TEXCOORD_1']) assert.ok(key in part('Eyes').attributes);
 		assert.equal(part('Beard').targets.length, face.targets.length);
+		// Left arm, right arm (src/render/avatar/patterns.rs).
+		for (const grain of ['', '_fine'])
+			for (const shirt of ['Crew neck T-shirt' + grain.replace('_', ' '), ...['4_Front$_Textile', '4_Front$_Steel', '5_Front$_Textile'].map((s) => 'shirt_' + s.replace('$', grain))])
+				assert.equal(part(shirt).targets.length, 2);
 		for (const style of collection.hair.keys()) {
 			if (style === 3) continue;
 			const fringe = part(`Flyaways_${style}`);
@@ -306,7 +371,7 @@ try {
 		await writeFile(new URL(name.toLowerCase() + '.glb', import.meta.url), bytes);
 		console.log(name, info.totalTriangleCount, 'triangles,', bytes.length, 'bytes');
 	}
-	for (const file of ['GNM-LICENSE.txt', 'MESHOPT-LICENSE.txt']) {
+	for (const file of rest ? [] : ['GNM-LICENSE.txt', 'MESHOPT-LICENSE.txt']) {
 		const notice = await readFile(resolve(root, 'public', file), 'utf8');
 		await writeFile(new URL(file, import.meta.url), notice.trimEnd() + '\n');
 	}

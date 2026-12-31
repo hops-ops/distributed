@@ -60,6 +60,7 @@ pub(super) fn habit(what: Building) -> Option<Habit> {
         | Building::Temple
         | Building::Village(_)
         | Building::Fence(_)
+        | Building::Gate(_)
         | Building::Steps(_) => None,
     }
 }

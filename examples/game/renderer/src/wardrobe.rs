@@ -2,14 +2,20 @@
 //! Kit. This module only chooses geometry, pigment and proportions.
 use game_sim::vesper::*;
 
+/// As red as the two skins of a ColorChecker are for their lightness: 1.5 to 2.1 times as
+/// much as green, in linear light. Green is 1.4 to 1.7 times blue, between those and the
+/// Monk scale.
 const SKINS: [u32; 8] = [
-    0xf4d3b9, 0xe7b28e, 0xce956d, 0xb87c5a, 0x985e42, 0x774631, 0x593222, 0x40241d,
+    0xf8d2b6, 0xe0b496, 0xc4987a, 0xab8167, 0x8a644e, 0x6b4b3b, 0x4f362a, 0x392720,
 ];
+/// The complexions that the vertex colors of Kael and Lyra hold.
+const BAKED: [u32; 2] = [0xb87c5a, 0xce956d];
 const HAIR_COLORS: [u32; 8] = [
     0x161519, 0x35241d, 0x633e29, 0x8d432c, 0xae7750, 0xd7b584, 0xbab6b0, 0x592e42,
 ];
+/// As the light on the white of an eye would show them. No iris is as colourful as its name.
 const IRIS: [u32; 8] = [
-    0x503426, 0x935c32, 0xbf9146, 0x69875a, 0x538b85, 0x527c9b, 0x8e97a2, 0x6a577e,
+    0x4e3628, 0x704e36, 0x8c7048, 0x88835f, 0x70837a, 0x74838f, 0x8e9292, 0x77717f,
 ];
 const COTTON: [u32; 8] = [
     0xe1dfd3, 0x233447, 0x923f41, 0x306657, 0xb27a41, 0x6481aa, 0x313033, 0x664770,
@@ -22,6 +28,13 @@ const SHELL_COLORS: [u32; 8] = [
     0x292930, 0x44618a, 0x9b3332, 0x2c5952, 0xb7814e, 0x594271, 0xded8c7, 0x693827,
 ];
 
+/// The dye each coat comes in, worn until the player picks another. Denim is
+/// indigo.
+const SHELL_BASE: [u32; 8] = {
+    let mut dyes = [SHELL_COLORS[0]; 8];
+    dyes[4] = 0x354f6b;
+    dyes
+};
 const LEG_BASE: [u32; 7] = [
     ACCENT[0], ACCENT[0], ACCENT[0], 0x29282e, 0x68644b, 0x545762, ACCENT[0],
 ];
@@ -40,7 +53,7 @@ pub fn catalog() -> String {
     let collection: serde_json::Value =
         serde_json::from_str(include_str!("../vesper/collection.json")).expect("Vesper catalog");
     serde_json::json!({
-        "version":2, "heightCm":heights,"legBases":LEG_BASE, "features": FEATURES, "slots": SLOTS, "everyday": EVERYDAY,
+        "version":2, "heightCm":heights,"legBases":LEG_BASE, "shellBases":SHELL_BASE, "features": FEATURES, "slots": SLOTS, "everyday": EVERYDAY,
         "hairBank": HAIR_BANK, "physique":PHYSIQUE, "collection": collection,
         "starters":[starter("Kael"), starter("Lyra")],
         "colors": { "skin": SKINS, "hairColor": HAIR_COLORS, "eyes": IRIS, "dye": COTTON, "trim": ACCENT, "shell": SHELL_COLORS }
@@ -54,7 +67,12 @@ pub struct Outfit {
     pub kit: Kit,
     pub stowed: bool,
     pub close: bool,
+    /// Wear the finer of the two drapes of a T-shirt (vesper/tee.mjs), as in the creator.
+    pub fine: bool,
 }
+
+/// What hangs on its own, and was draped twice.
+const TEE: &str = "Crew neck T-shirt";
 
 /// Named after the independently fitted parts in the portable GLBs.
 /// The numeric material selectors are shared with avatar/surface.wgsl.
@@ -68,12 +86,13 @@ pub fn surface(name: &str) -> f32 {
         _ if name.starts_with("Groom_") || name == "Roots" => 4.,
         "Windswept" | "Side_part" | "Braided_knot" | "Mohawk" | "Ponytail" => 4.,
         _ if name.starts_with("Flyaways_") => 5.,
-        "Beard" | "Brow_strands" | "Brows" | "Beard_strands" => 6.,
+        "Beard" | "Brow_strands" | "Brows" | "Lash" => 6.,
         _ if name.starts_with("Hairline_") => 7.,
-        "Crew neck T-shirt" => 8.,
+        _ if name.starts_with(TEE) => 8.,
         _ if name.ends_with("_Knit") => 8.,
         "Tucked_jeans" | "Ankle_jeans" => 9.,
         _ if name.starts_with("Jeans") => 9.,
+        "coat_4_Shell_Textile" => 9.,
         "Scarf_Textile" => 10.,
         "Scarf_Drape" => 14.,
         "Tunic_Textile" | "Sports_top" | "Boxers" | "Training_shorts" => 11.,
@@ -128,7 +147,14 @@ impl Outfit {
         };
         let tee = !ranger && top != 0;
         let mid = matches!(feet, 3 | 5 | 7);
+        let short = tee && !matches!(top, 2 | 3);
+        let cap = short && coat == 6;
         let cut = kit.haircut(self.look);
+        // Its print lies on the folds of one of the drapes.
+        if (name.starts_with(TEE) || name.contains("_Front_")) && name.contains("fine") != self.fine
+        {
+            return false;
+        }
         let mut parts = name.split('_');
         let key = parts.next().unwrap_or_default();
         let id = parts.next().and_then(|s| s.parse::<u32>().ok());
@@ -144,6 +170,15 @@ impl Outfit {
                         0 => 0,
                         2 | 6 => 16,
                         _ => 8,
+                    }
+                    // A long sleeve covers the arm down to its cuff. A cap
+                    // sleeve covers the shoulder. A T-shirt hangs loose, and
+                    // the arm must not come through when it is raised.
+                    | match coat {
+                        2..=5 => 32 | 128,
+                        6 if cap => 64,
+                        0 if short => 128,
+                        _ => 0,
                     };
                 (key == "Underlayer") == ranger && id.is_some_and(|mask| mask & hidden == 0)
             }
@@ -157,17 +192,17 @@ impl Outfit {
             "Toes" => !ranger && feet == 0,
             "Beard" => self.close && BEARD.read(self.look) == 1,
             "Windswept" => cut == 0,
-            "Braided" | "Plait" => matches!(cut, 1 | 4),
+            "Braided" => matches!(cut, 1 | 4),
             "Side" => cut == 2,
             "Ponytail" => cut == 4,
             "Mohawk" => cut == 5,
             "Boxers" => !ranger && legs == 0,
             "Sports" => !ranger && top == 0,
-            "Crew neck T-shirt" => tee && !matches!(top, 2 | 3) && coat == 0,
+            _ if name.starts_with(TEE) => tee && !matches!(top, 2 | 3) && coat == 0,
             "Thermal" => top == 3 && coat == 6,
             "shirt" if name.ends_with("_Knit") => coat == 0 && id == Some(top),
             "Liner" => tee && coat >= 2 && coat != 5,
-            "VestSleeve" => tee && !matches!(top, 2 | 3) && coat == 6,
+            "VestSleeve" => cap,
             "Training" => matches!(legs, 1 | 6),
             "Tucked" => legs == 2 && tall,
             "Trousers" => {
@@ -223,7 +258,7 @@ impl Outfit {
     pub fn skin(self) -> (u32, u32) {
         (
             SKINS[SKIN.read(self.look) as usize],
-            SKINS[3 - FRAME.read(self.look) as usize],
+            BAKED[FRAME.read(self.look) as usize],
         )
     }
 
@@ -237,6 +272,10 @@ impl Outfit {
             "Brows" | "Brow_strands" => (color(HAIR_COLOR, HAIR_COLORS), 0xffffff, 5.),
             _ if (4.0..=7.0).contains(&surface(name)) => {
                 (color(HAIR_COLOR, HAIR_COLORS), 0xffffff, 2.)
+            }
+            // In its own dye a photographed shell also keeps its own hues.
+            _ if name.contains("_Shell_") && self.kit.get(SHELL) == 0 => {
+                (SHELL_BASE[self.kit.get(COAT) as usize], 0x888888, 8.)
             }
             _ if name.contains("_Shell_") => {
                 (SHELL_COLORS[self.kit.get(SHELL) as usize], 0x888888, 0.)
@@ -256,13 +295,13 @@ impl Outfit {
                     0.,
                 )
             }
-            "Crew neck T-shirt" => (color(DYE, COTTON), COTTON[0], 0.),
+            _ if name.starts_with(TEE) => (color(DYE, COTTON), COTTON[0], 0.),
             "Tunic_Textile" | "Sports_top" => (color(DYE, COTTON), COTTON[0], 3.),
             "Boxers" if self.kit.flight() => (0x498aaf, 0x293a54, 4.),
-            "Training_shorts" | "Tucked_jeans" | "Ankle_jeans" | "Boxers" => {
-                (color(TRIM, ACCENT), ACCENT[0], 0.)
-            }
-            _ if name.starts_with("Jeans") => (color(TRIM, ACCENT), ACCENT[0], 0.),
+            // Photographed jeans keep their own hues too, in their own dye.
+            _ if surface(name) == 9. && TRIM.read(self.look) == 0 => (ACCENT[0], ACCENT[0], 8.),
+            _ if surface(name) == 9. => (color(TRIM, ACCENT), ACCENT[0], 0.),
+            "Training_shorts" | "Boxers" => (color(TRIM, ACCENT), ACCENT[0], 0.),
             _ => return [1., 1., 1., 0.],
         };
         let ratio =
@@ -315,6 +354,7 @@ mod tests {
                         physique: 0,
                         stowed: false,
                         close: true,
+                        fine: false,
                     },
                 )
             })
@@ -371,6 +411,7 @@ mod tests {
                 let selected = Outfit {
                     look,
                     kit: Kit(gear),
+                    fine: fitting["fine"] == true,
                     ..outfit
                 };
                 let inside = scene["nodes"].as_array().unwrap();
@@ -398,6 +439,26 @@ mod tests {
     }
 
     #[test]
+    fn denim_comes_in_indigo_and_takes_any_other_dye() {
+        let wearing = |coat, shell| {
+            let outfit = Outfit {
+                look: starter("Kael"),
+                kit: Kit(SHELL.set(COAT.set(EVERYDAY, coat), shell)),
+                physique: 0,
+                stowed: false,
+                close: true,
+                fine: true,
+            };
+            outfit.pigment(&format!("coat_{coat}_Shell_Textile"))
+        };
+        let [r, _, b, own] = wearing(4, 0);
+        assert!(b > r && own == 8.);
+        assert_eq!(wearing(4, 1), wearing(5, 1));
+        assert_eq!(wearing(4, 1)[3], 0.);
+        assert_ne!(wearing(5, 0), wearing(4, 0));
+    }
+
+    #[test]
     fn every_layer_and_boot_combination_keeps_coverage() {
         let mut gears = vec![0];
         for slot in [SHIRT, COAT, LEGS, FEET] {
@@ -422,6 +483,15 @@ mod tests {
                     )
                 };
                 exactly_one(&["Body_0", "Underlayer_0"]);
+                let portrait = Outfit {
+                    fine: true,
+                    ..fitted
+                };
+                assert_eq!(
+                    portrait.visible("Crew neck T-shirt fine"),
+                    fitted.visible(TEE)
+                );
+                assert!(!portrait.visible(TEE) && !fitted.visible("Crew neck T-shirt fine"));
                 if (2..=6).contains(&kit.get(COAT)) && kit.get(COAT) != 5 && !kit.has(SHIRT) {
                     assert_eq!(has("Sports_top"), name == "lyra");
                     assert_eq!(has("Liner_Top_Textile"), name == "kael");
@@ -438,6 +508,11 @@ mod tests {
                         "shirt_3_Knit",
                         "Liner_Top_Textile",
                     ]);
+                }
+                // The arm is missing under a sleeve, and only there.
+                let sleeve = has("Crew neck T-shirt") || (1..=5).contains(&kit.get(COAT));
+                for part in ["Body_128", "Body_160"] {
+                    assert_eq!(fitted.visible(part), !sleeve, "{name} {gear:x} {part}");
                 }
                 if kit.get(COAT) != 1 || kit.get(LEGS) != 0 {
                     exactly_one(&[
@@ -522,8 +597,7 @@ mod tests {
                     }
                 }
             }
-            let (target, baked) = outfit.skin();
-            assert_eq!(target, baked, "{name} has a neutral default complexion");
+            let baked = BAKED[FRAME.read(look) as usize];
             for (index, &swatch) in SKINS.iter().enumerate() {
                 let toned = Outfit {
                     look: SKIN.set(look, index as u32),

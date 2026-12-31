@@ -17,6 +17,10 @@ const STEP: f32 = 0.09;
 const STEEP: f32 = 0.64;
 /// How far it hangs over (m).
 const OVER: f32 = 0.012;
+/// Cells from one line on which all quads end to the next. There is less snow below a
+/// roof, and a long quad only has as much as at its ends: beside one that ends elsewhere
+/// it would leave a slit.
+const LONGEST: usize = 16;
 /// How high the rim is, where 1 is as high as the snow.
 const RIM: f32 = 0.55;
 
@@ -133,7 +137,10 @@ impl Blanket {
                     return;
                 };
                 if let Some((last, below)) = open.get_mut(&(side, from, to)) {
-                    if *last + 1 == y && runs_on([below[0], below[1]], [quad[0], quad[1]]) {
+                    if *last + 1 == y
+                        && !y.is_multiple_of(LONGEST)
+                        && runs_on([below[0], below[1]], [quad[0], quad[1]])
+                    {
                         below[1] = quad[1];
                         *last = y;
                         return;
@@ -149,6 +156,7 @@ impl Blanket {
                     if let (Some((_, to, last)), Some(next)) = (&mut row[side], &quad) {
                         let across = |q: &Quad, k: usize| [q[0][k], q[1][k]];
                         if *to + 1 == x
+                            && !x.is_multiple_of(LONGEST)
                             && runs_on(
                                 [across(last, 0), across(last, 1)],
                                 [across(next, 0), across(next, 1)],
@@ -515,8 +523,8 @@ mod tests {
 
     #[test]
     fn it_covers_a_slab_to_its_edge_and_hangs_over() {
-        let blanket = Blanket::over(&Field::new(&top([0.02, -1.03], [1.98, 0.51], 2.)));
-        let wide = (1.96 + 2. * OVER) * (1.54 + 2. * OVER);
+        let blanket = Blanket::over(&Field::new(&top([-0.18, -0.13], [1.38, 0.51], 2.)));
+        let wide = (1.56 + 2. * OVER) * (0.64 + 2. * OVER);
         assert!((area(&blanket) - wide).abs() < 1e-3);
         // The middle, a rim with corners and what hangs down.
         let most = 2 * (9 + 4 * 3);
@@ -527,6 +535,24 @@ mod tests {
             .0
             .iter()
             .all(|p| p[1] == 2.));
+    }
+
+    #[test]
+    fn it_gets_as_thick_as_the_snow_beside_it() {
+        // There may be less at any corner, so all quads have to end on the same lines.
+        let blanket = Blanket::over(&Field::new(&top([-3., 0.], [3., 5.], 1.)));
+        let points = blanket.positions.as_chunks::<3>().0;
+        let long = LONGEST as f32 * CELL + OVER + 1e-3;
+        for corners in blanket.indices.as_chunks::<3>().0 {
+            let [a, b, c] = corners.map(|i| points[i as usize]);
+            for k in [0, 2] {
+                let ends = [a[k].min(b[k]).min(c[k]), a[k].max(b[k]).max(c[k])];
+                assert!(ends[1] - ends[0] < long, "{ends:?}");
+                let first = ((ends[0] + REACH + 1e-3) / CELL) as usize / LONGEST;
+                let last = ((ends[1] + REACH - 2. * OVER) / CELL) as usize / LONGEST;
+                assert!(last <= first, "{ends:?}");
+            }
+        }
     }
 
     #[test]
@@ -542,7 +568,7 @@ mod tests {
 
     #[test]
     fn it_lies_on_a_gentle_slope_as_one() {
-        let blanket = Blanket::over(&Field::new(&slope([0., 0.], [2., 1.], [1., 1.6])));
+        let blanket = Blanket::over(&Field::new(&slope([0., 0.], [1.2, 1.], [1., 1.36])));
         assert_eq!(blanket.indices.len() / 3, 2 * (9 + 4 * 3));
         for [x, high, _] in blanket.positions.as_chunks::<3>().0 {
             assert!((high - 1. - 0.3 * x).abs() < 1e-3);

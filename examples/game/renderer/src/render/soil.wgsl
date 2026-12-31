@@ -52,8 +52,8 @@ fn sand_grains(p:vec2<f32>,pixel:f32,mottling:f32,crest:f32,near:f32)->vec3<f32>
     let drift=stone_noise(q,56.);
     let clump=mix(.5,stone_noise(q.zyx,1000.),1.-smoothstep(.010,.035,pixel));
     let grain=mix(.5,stone_noise(q,8000.),1.-smoothstep(.0015,.005,pixel));
-    let light=.34+.22*crest+.30*(drift-.5)+.10*mottling+.34*(clump-.5)+.60*(grain-.5);
-    let tone=mix(vec3(.235,.145,.080),vec3(.560,.405,.255),clamp(light+.12,0.,1.));
+    let light=.38+.22*crest+.18*(drift-.5)+.06*mottling+.34*(clump-.5)+.60*(grain-.5);
+    let tone=mix(vec3(.232,.155,.097),vec3(.548,.420,.288),clamp(light+.12,0.,1.));
     let black=smoothstep(.80,.90,stone_noise(vec3(p.y,31.,p.x),6000.)+.08*(1.-crest))*(1.-smoothstep(.0015,.004,pixel));
     return tone*(1.-(.6-.47*near)*black);
 }
@@ -197,6 +197,37 @@ fn drop_twig(on:Litter,p:vec2<f32>,few:f32)->Litter{
         litter.tilt=vec2(-way.y,way.x)*1.3*round;
         litter.lies+=1.;
     }
+    return litter;
+}
+// Dry stalks as thick as a match. Seen from further off than that, one still tints the
+// pixel that it is in.
+fn drop_straw(on:Litter,p:vec2<f32>,k:i32,few:f32,pixel:f32)->Litter{
+    let turned=array<vec2<f32>,5>(vec2(1.,0.),vec2(.6,.8),vec2(-.8,.6),vec2(.28,-.96),vec2(-.96,-.28))[k];
+    let scale=6.+.5*f32(k);
+    let q=vec2(dot(p,turned),dot(p,vec2(-turned.y,turned.x)))*scale+f32(k)*3.7;
+    let r=stone_cell(vec3(floor(q.x),71.+f32(k),floor(q.y)),4096.);
+    let there=smoothstep(0.,.10,r.z-few);
+    if there<=0. {return on;}
+    var litter=on;
+    let a=r.x*6.2832;
+    let way=vec2(cos(a),sin(a));
+    let o=fract(q)-.5-.24*(r.xy-.5);
+    let along=dot(o,way);
+    let across=dot(o,vec2(-way.y,way.x))+(r.y-.5)*along*along;
+    let long=(.22+.26*fract(r.y*5.3))*there;
+    if abs(along)>long {return on;}
+    let wide=pixel*scale;
+    let thick=(.010+.012*r.y)*(1.2-.6*along/long);
+    let far=abs(across)-thick;
+    let cover=clamp(.5-far/wide,0.,1.)*min(1.,2.*thick/wide);
+    litter.color*=1.-.42*(1.-smoothstep(0.,.030,far))*(1.-cover);
+    if cover<=0. {return litter;}
+    let round=clamp(across/thick,-1.,1.);
+    let dry=mix(vec3(.330,.268,.180),vec3(.640,.555,.400),fract(r.y*7.7))*(1.-.30*round*round);
+    litter.color=mix(litter.color,dry,cover);
+    let lean=vec2(-way.y,way.x)*1.2*round;
+    litter.tilt=mix(litter.tilt,lean.x*turned+lean.y*vec2(-turned.y,turned.x),cover);
+    litter.lies=max(litter.lies,cover);
     return litter;
 }
 // What lies on `earth`, of which the wood has covered so much as `shed`.
@@ -353,13 +384,25 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
         pressed=tread(s.position.xz,s.position-u.camera.xyz,s.local_normal,sinks,crumbs,1.-smoothstep(.004,.014,pixel));
         loose_slope=vec3(pressed.slope,give);
     }
+    var crust=0.;
     if dune>.01 {
         let close=1.-smoothstep(7.,24.,length(s.view_position));
+        // On the level the wind took what was loose, and rain left a crust of crumbs.
+        crust=smoothstep(.40,.56,stone_noise(vec3(p.x,53.,p.y),14.)+.8*(warp-.86))
+            *smoothstep(.985,.997,s.local_normal.y);
         let wave=ripples(p);
-        let calm=(1.-pressed.turned)*close*dune;
+        let calm=(1.-pressed.turned)*close*dune*(1.-crust);
         loose_slope=vec3(loose_slope.xy+vec2(.928,.371)*wave.y*.17*calm,loose_slope.z);
         let near=1.-smoothstep(.00072,.0024,pixel);
-        let tone=sand_grains(p,pixel,mottling,wave.x*calm,near);
+        var tone=sand_grains(p,pixel,mottling,wave.x*calm,near);
+        if crust>0. && pixel<.09 {
+            let lump=stone_waves(vec3(p.x,59.,p.y),260.);
+            let crumb=stone_waves(vec3(p.x,61.,p.y),1100.);
+            let large=crust*(1.-smoothstep(.03,.09,pixel));
+            let small=crust*(1.-smoothstep(.007,.022,pixel));
+            loose_slope=vec3(loose_slope.xy+(.016*large*lump.yw+.0075*small*crumb.yw)*(1.-pressed.turned),loose_slope.z);
+            tone*=(1.+.36*large*(lump.x-.5))*(1.+.62*small*(crumb.x-.5));
+        }
         let spark=fract(sin(dot(floor(p*46.),vec2(12.9898,78.233)))*43758.5453);
         let angle=dot(normalize(s.view_position),vec3(3.,5.,2.))*.7;
         var flash=step(.998,fract(spark+angle));
@@ -376,7 +419,7 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
             flash=mix(flash,spread*facet,near);
             grains*=1.+near*(.16*(chip.z-.5)+spread*(.93*(chip.x-.5)-.604*fleck));
         }
-        let desert=grains+vec3(1.,.86,.62)*flash*close*climate.solar.w*.4;
+        let desert=grains+vec3(1.,.86,.62)*flash*close*climate.solar.w*.4*min(1.,.0015/pixel);
         inland=mix(inland,desert*(1.-.42*damp_variation),dune);
     }
     // Compacted earth follows actual pavers, with a ragged loose-gravel
@@ -415,6 +458,8 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
         let moss=mix(vec3(.089,.094,.035),vec3(.173,.174,.065),mineral);
         shoulder_color=mix(shoulder_color,moss*earth_contact,clumps*(.73+.23*damp_variation));
         shoulder_color=regional_color(shoulder_color,climate.region_earth.rgb,.27);
+        // Where all is sand, that was trodden down.
+        shoulder_color=mix(shoulder_color,inland*mix(.92,.74,packed),.8*dune);
         let settled_dust=mix(shoulder_color,inland,.15+.21*shore);
         inland=mix(inland,settled_dust*(1.-.33*damp_variation)*(1.-.30*packed),shoulder);
         road_surface=vec2(shoulder,pebbles+(.18+.17*detail)*(1.-packed));
@@ -500,6 +545,21 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
         litter=fallen(ground,shed,p,moss,green*(1.-.35*wet),-.022*tuft.yw,near,pixel);
         ground=litter.color*(1.-.35*wet*litter.lies);
     }
+    let parched=dune*(1.-road_surface.x)*(1.-min(shed*4.,1.));
+    if parched>.01 {
+        // Straw and twigs lie where the wind left them.
+        let swept=stone_noise(vec3(p.x,67.,p.y),26.)+.30*(stone_noise(vec3(p.x,73.,p.y),160.)-.5);
+        let heap=parched*smoothstep(.44,.70,swept);
+        litter.color=ground;
+        let seen=1.-smoothstep(.008,.020,pixel);
+        if seen>0. {
+            for(var k=0;k<5;k++){litter=drop_straw(litter,p,k,mix(1.,.10,min(heap+.06*parched,1.)),pixel);}
+            litter=drop_twig(litter,p,mix(1.04,.62,heap));
+        }
+        ground=mix(mix(ground,vec3(.400,.335,.230),.34*heap),litter.color,seen);
+        litter.tilt*=seen;
+        litter.lies=min(litter.lies,1.)*seen;
+    }
     if burnable {
         // Fresh soot is black, the cooler leeward pockets retain pale ash.
         // Keep the mineral and relief detail underneath. Wet banks extinguish
@@ -559,7 +619,7 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
         outcrop_tilt=mix(rock.tilt-rock.grit,outcrop_tilt,bare);
     }
     // Bare soil crumbles into clods and grit, and small stones stick out of it.
-    let naked=(1.-strewn)*(1.-turf)*(1.-dune)*(1.-pale)*(1.-bare)*(1.-shed)*(1.-road_surface.x);
+    let naked=(1.-strewn)*(1.-turf)*(1.-dune*(1.-crust))*(1.-pale)*(1.-bare)*(1.-shed)*(1.-road_surface.x);
     if naked>.01 {
         let shown=naked*(1.-min(cobble.z,1.)*step(.5,bed));
         let q=vec3(p.x,13.,p.y);
@@ -567,7 +627,7 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
         let crumb=mix(.5,stone_noise(q.zyx,2200.),1.-smoothstep(.006,.018,pixel));
         let grit=mix(.5,stone_noise(q,7000.),1.-smoothstep(.002,.006,pixel));
         let light=dot(ground,vec3(.2126,.7152,.0722));
-        var crumbly=mix(ground,light*vec3(1.27,.97,.68),.70)*(.52+.42*clod+.34*crumb+.28*grit);
+        var crumbly=mix(ground,light*mix(vec3(1.27,.97,.68),vec3(1.17,.98,.76),dune),.70)*(.52+.42*clod+.34*crumb+.28*grit);
         if pixel<.02 {
             // They lie in patches, where rain washed the soil away.
             let bits=cobbles(p+vec2(1.7,4.1),720.,mix(.97,.62,smoothstep(.40,.75,stone_noise(q,50.))),vec4(0.));
@@ -617,8 +677,8 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
         let chips=clamp((grit-.81)*5.+.36*clouds,0.,1.);
         let section=cut+.075*clouds+.12*(grains-.84)+.055*sin(CUT_TURN*dot(tile,vec2(4.,6.)));
         let margin=smoothstep(.0,.082,cut+.036*(chips-.48));
-        let dark=vec3(.094,.045,.021)*(.72+.43*grains);
-        let clay=mix(vec3(.163,.072,.038),vec3(.37,.203,.106),.48+.42*clouds);
+        let dark=vec3(.080,.054,.034)*(.72+.43*grains);
+        let clay=mix(vec3(.150,.098,.055),vec3(.315,.228,.143),.48+.42*clouds);
         let flint=mix(vec3(.073,.056,.043),vec3(.46,.41,.32),smoothstep(.77,.92,grit));
         let gravel=mix(vec3(.197,.159,.123),flint,.12+.15*chips);
         // Vertical steps inside the roof expose the same rock as the
@@ -649,10 +709,24 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
         let fragments=cobbles(tile*40.+vec2(.033,-.06)*clouds,221.,.77,vec4(0.));
         let rock=smoothstep(.075,.305,fragments.z+.12*clouds)*(1.-.77*mass);
         face=mix(face,flint,.16*chips*detail);
+        // Earth that was thrown up lies there in clods of all sizes, and crumbs between.
+        var clods=vec4(0.);
+        if detail>0. {
+            let heap=detail*(1.-.6*mass)*mix(1.,.35,f32(wall));
+            let at=vec3(tile.x*40.,7.,tile.y*40.);
+            // None is round.
+            let ragged=.075*(vec2(stone_noise(at,1300.),stone_noise(at.zyx,1300.))-.5);
+            clods=cobbles(tile*40.+ragged,300.,mix(1.,.45,heap),vec4(0.));
+            if clods.z<=0. {clods=cobbles(tile.yx*40.+.6*ragged+vec2(3.3,1.7),760.,mix(1.,.30,heap),vec4(0.))*vec4(1.,1.,.6,1.);}
+            let clod=smoothstep(.0,.16,clods.z);
+            let crumb=stone_noise(at,2200.)*.5+.5*mix(.5,stone_noise(at.zyx,7000.),1.-smoothstep(.002,.006,metre));
+            face*=mix(1.,mix(.62,.86+.26*clods.w,clod)*(.52+.96*crumb),heap);
+            clods*=clod*heap;
+        }
         face=mix(face,mix(vec3(.084,.055,.039),vec3(.41,.34,.22),fragments.w),rock*.88);
         cobble=mix(cobble,vec4(0.,0.,rock,fragments.w),margin);
         let relief_map=textureSampleLevel(normal_map,normal_sampler,tile*28.,mip).xy*2.-1.;
-        let chips_n=relief_map*.27+fragments.xy*rock*.39+(block.zw-.5)*.34*intact;
+        let chips_n=relief_map*.27+clods.xy*.42*(1.-rock)+fragments.xy*rock*.39+(block.zw-.5)*.34*intact;
         let side_n=select(vec3(chips_n,0.),vec3(0.,chips_n.y, -chips_n.x),along_z);
         cut_relief=vec4(select(vec3(chips_n.x,0.,-chips_n.y),side_n,wall),margin);
         face=mix(face,face*vec3(.65,.83,.97),overhang);

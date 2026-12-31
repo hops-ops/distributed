@@ -806,9 +806,11 @@ impl Cluster {
             self.part(joint);
             broken += 1;
         }
-        for &(place, _, at) in strains.pieces.iter().rev().filter(|p| gives(p.1)) {
-            self.snap(plan, place, at);
-            broken += 1;
+        let snaps = strains.pieces.iter().filter(|p| gives(p.1));
+        let snaps: Vec<_> = snaps.map(|&(place, _, at)| (place, at)).collect();
+        if !snaps.is_empty() {
+            broken += snaps.len();
+            self.snap(plan, &snaps);
         }
         broken
     }

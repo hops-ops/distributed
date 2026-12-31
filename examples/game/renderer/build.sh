@@ -33,7 +33,23 @@ mkdir -p "$dest"
 cp ../client/public/mobpit-renderer/mobpit_renderer{.js,_bg.wasm} "$dest/"
 
 # Node ships the encoder. Neither the studio nor a texture baker is needed.
-node vesper/bundle.mjs target/vesper-v3.zst ../client/public/mobpit-renderer
+# A model wears its photographed skin and fabric sets in the bundle. The
+# GLBs published beside it stay classic, for `?skin=classic` and asset tools.
+models=()
+for name in kael lyra; do
+	model=vesper/$name.glb
+	sets=()
+	[[ -f vesper/skin/$name/albedo.jpg ]] && sets+=("skin=vesper/skin/$name")
+	for set in vesper/fabric/"$name"/*/; do
+		[[ -f ${set}albedo.jpg ]] && sets+=("$(basename "$set")=$set")
+	done
+	if ((${#sets[@]})); then
+		node vesper/attach.mjs "$model" "target/$name.glb" "${sets[@]}"
+		model=target/$name.glb
+	fi
+	models+=("$model")
+done
+node vesper/bundle.mjs target/vesper-v3.zst "${models[@]}" ../client/public/mobpit-renderer
 
 # The world generator includes MIT-licensed algorithms ported to Rust/WGSL.
 for dir in ../client/public/mobpit-renderer "$dest"; do

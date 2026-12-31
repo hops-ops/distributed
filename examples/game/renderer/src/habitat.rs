@@ -96,7 +96,7 @@ pub(crate) fn trodden(ctx: &PitRoomContext) -> impl Fn([f32; 2]) -> bool + '_ {
 }
 
 /// Dry linear pigment of dune sand.
-const DUNE: [f32; 3] = [0.80, 0.55, 0.31];
+const DUNE: [f32; 3] = [0.73, 0.56, 0.38];
 /// And that of a lawn, which hides the soil.
 const LAWN: [f32; 3] = [0.21, 0.32, 0.085];
 
@@ -299,7 +299,8 @@ pub(crate) fn plants_with_garden(
                 ground,
                 // Alpine turf takes over from woodland on the way up.
                 elevation: environment.elevation.max(ground / 9.),
-                moisture: environment.moisture,
+                moisture: environment.moisture
+                    - 0.3 * game_sim::mobpit::wonders::sand(ctx, [x, y], -depth),
                 disturbance: environment.wear,
                 patch: environment.patch,
                 density: 1.,
@@ -430,6 +431,7 @@ pub(crate) fn plants_with_garden(
             }
             let environment = site(ctx, x, z);
             let bank = ((depth + 0.3) / 0.3).clamp(0., 1.);
+            let sand = game_sim::mobpit::wonders::sand(ctx, [x, z], -depth);
             let density = if fine_members.is_some() {
                 0.28 + 0.38 * environment.patch + 0.29 * bank
             } else {
@@ -481,7 +483,10 @@ pub(crate) fn plants_with_garden(
                         .0
                 } else {
                     use Species::*;
-                    let guild: &[Species] = if bank > 0.3 && environment.moisture > 0.5 {
+                    let guild: &[Species] = if sand > 0.2 {
+                        // What stands on sand has dried where it grew.
+                        &[Hay, Stonecrop, Hay, WildCarrot, Hay, Mullein]
+                    } else if bank > 0.3 && environment.moisture > 0.5 {
                         &[
                             HartsTongue,
                             WallFern,
@@ -520,11 +525,18 @@ pub(crate) fn plants_with_garden(
                 root
             };
             root.undergrowth = true;
-            root.vigor =
-                (0.32 + 0.52 * environment.moisture + 0.27 * environment.patch).clamp(0., 1.);
+            root.vigor = (0.32 + 0.52 * environment.moisture + 0.27 * environment.patch
+                - 0.4 * sand)
+                .clamp(0., 1.);
             root.water_depth = depth;
             stand.push(root);
         }
+    }
+    // Sand keeps no water: what grows there has dried, some of it more.
+    for root in &mut stand {
+        let [x, _, z] = root.position;
+        let sand = game_sim::mobpit::wonders::sand(ctx, [x, z], -root.water_depth);
+        root.state.drought = sand * (0.55 + 0.45 * grid::unit(root.seed ^ 0x5d));
     }
     if matches!(biome, Biome::Auto) {
         fringe::append(&mut stand, ctx, layout, terrain, occupied);
@@ -1267,21 +1279,60 @@ mod tests {
     }
 
     #[test]
-    fn automatic_fine_guilds_follow_the_regional_climate() {
+    fn what_stands_on_sand_is_of_dry_country_and_has_dried() {
         let ctx = PitRoomContext {
             seed: DEFAULT_SEED,
             x: 3,
             y: 4,
         };
-        let mut layout = pit_room(&ctx);
-        let ground = RoomTerrain {
+        let stand = plants_with_garden(&ctx, &pit_room(&ctx), &level(), None, None);
+        let sand = |r: &&Root| {
+            let [x, y, z] = r.position;
+            game_sim::mobpit::wonders::sand(&ctx, [x, z], -water_depth(y)) > 0.9
+        };
+        let on_sand: Vec<_> = stand
+            .iter()
+            .filter(|r| r.undergrowth && r.pebble.is_none() && r.surface.is_none())
+            .filter(sand)
+            .collect();
+        assert!(on_sand.len() > 100, "{}", on_sand.len());
+        for root in on_sand {
+            assert!(
+                matches!(
+                    root.species,
+                    Species::Hay | Species::Stonecrop | Species::WildCarrot | Species::Mullein
+                ),
+                "{:?}",
+                root.species
+            );
+            assert!(root.state.drought > 0.45);
+        }
+    }
+
+    fn level() -> RoomTerrain {
+        RoomTerrain {
             min_x: -20.,
             min_y: -20.,
             cell: 0.5,
             nx: 81,
             ny: 81,
             heights: vec![0.4; 81 * 81],
+        }
+    }
+
+    #[test]
+    fn automatic_fine_guilds_follow_the_regional_climate() {
+        // A room without sand, on which other plants stand.
+        let ctx = PitRoomContext {
+            seed: DEFAULT_SEED,
+            x: 0,
+            y: 0,
         };
+        let mut layout = pit_room(&ctx);
+        let ground = level();
+        for [x, y] in [[0., 0.], [-19., -19.], [19., -19.], [-19., 19.], [19., 19.]] {
+            assert_eq!(game_sim::mobpit::wonders::sand(&ctx, [x, y], 2.), 0.);
+        }
         let guilds = [
             Species::Stonecrop,
             Species::Hay,

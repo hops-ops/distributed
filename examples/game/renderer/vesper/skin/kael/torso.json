@@ -1,0 +1,53 @@
+{
+	"model": "kael",
+	"shoot": "torso",
+	"generator": "mflux-community/z-image-turbo-controlnet-union-2-1-mflux-q8",
+	"revision": "22d15619d158aaf35725dabb8c1998852d444a75",
+	"base": "z-image-turbo-controlnet-union-2.1",
+	"license": "Apache-2.0 (Tongyi-MAI/Z-Image-Turbo, alibaba-pai/Z-Image-Turbo-Fun-Controlnet-Union-2.1)",
+	"tool": "mflux 0.25.0",
+	"seed": 11,
+	"steps": 8,
+	"strength": 0.8,
+	"until": 5,
+	"lead": 4,
+	"template": "A raw, unretouched medical photograph, {view}, of the upper body of a lean, athletic 35 year old man, from the hips up to the head, standing upright, his straight arms held out away from his sides, wearing only plain light grey boxer briefs. His head is shaved, with short dark stubble on the scalp and jaw. Natural male body hair: dark hair across the chest and down the middle of the belly, dark hair on the forearms. Light olive skin with clearly visible pores, veins on the forearms, a few small moles, uneven skin tone, slightly redder elbows. No tattoos, no jewellery. Completely even, flat, shadowless light from all sides, no shine on the skin. Empty, plain, uniform mid-grey background with nothing else in the picture. Extremely sharp and high resolution, every hair and pore in focus.",
+	"views": [
+		{
+			"name": "Rest_0_000",
+			"prompt": "A raw, unretouched medical photograph, front view, of the upper body of a lean, athletic 35 year old man, from the hips up to the head, standing upright, his straight arms held out away from his sides, wearing only plain light grey boxer briefs. His head is shaved, with short dark stubble on the scalp and jaw. Natural male body hair: dark hair across the chest and down the middle of the belly, dark hair on the forearms. Light olive skin with clearly visible pores, veins on the forearms, a few small moles, uneven skin tone, slightly redder elbows. No tattoos, no jewellery. Completely even, flat, shadowless light from all sides, no shine on the skin. Empty, plain, uniform mid-grey background with nothing else in the picture. Extremely sharp and high resolution, every hair and pore in focus.",
+			"scale": 0.75,
+			"kept": 0.288
+		},
+		{
+			"name": "Rest_0_002",
+			"prompt": "A raw, unretouched medical photograph, three-quarter view from the subject's left, of the upper body of a lean, athletic 35 year old man, from the hips up to the head, standing upright, his straight arms held out away from his sides, wearing only plain light grey boxer briefs. His head is shaved, with short dark stubble on the scalp and jaw. Natural male body hair: dark hair across the chest and down the middle of the belly, dark hair on the forearms. Light olive skin with clearly visible pores, veins on the forearms, a few small moles, uneven skin tone, slightly redder elbows. No tattoos, no jewellery. Completely even, flat, shadowless light from all sides, no shine on the skin. Empty, plain, uniform mid-grey background with nothing else in the picture. Extremely sharp and high resolution, every hair and pore in focus.",
+			"scale": 0.75,
+			"kept": 0.6362
+		},
+		{
+			"name": "Rest_0_014",
+			"prompt": "A raw, unretouched medical photograph, three-quarter view from the subject's right, of the upper body of a lean, athletic 35 year old man, from the hips up to the head, standing upright, his straight arms held out away from his sides, wearing only plain light grey boxer briefs. His head is shaved, with short dark stubble on the scalp and jaw. Natural male body hair: dark hair across the chest and down the middle of the belly, dark hair on the forearms. Light olive skin with clearly visible pores, veins on the forearms, a few small moles, uneven skin tone, slightly redder elbows. No tattoos, no jewellery. Completely even, flat, shadowless light from all sides, no shine on the skin. Empty, plain, uniform mid-grey background with nothing else in the picture. Extremely sharp and high resolution, every hair and pore in focus.",
+			"scale": 0.75,
+			"kept": 0.6353
+		},
+		{
+			"name": "Rest_0_006",
+			"prompt": "A raw, unretouched medical photograph, rear view from the subject's left, of the upper body of a lean, athletic 35 year old man, from the hips up to the head, standing upright, his straight arms held out away from his sides, wearing only plain light grey boxer briefs. His head is shaved, with short dark stubble on the scalp and jaw. Natural male body hair: dark hair across the chest and down the middle of the belly, dark hair on the forearms. Light olive skin with clearly visible pores, veins on the forearms, a few small moles, uneven skin tone, slightly redder elbows. No tattoos, no jewellery. Completely even, flat, shadowless light from all sides, no shine on the skin. Empty, plain, uniform mid-grey background with nothing else in the picture. Extremely sharp and high resolution, every hair and pore in focus.",
+			"scale": 0.75,
+			"kept": 0.4321
+		},
+		{
+			"name": "Rest_0_010",
+			"prompt": "A raw, unretouched medical photograph, rear view from the subject's right, of the upper body of a lean, athletic 35 year old man, from the hips up to the head, standing upright, his straight arms held out away from his sides, wearing only plain light grey boxer briefs. His head is shaved, with short dark stubble on the scalp and jaw. Natural male body hair: dark hair across the chest and down the middle of the belly, dark hair on the forearms. Light olive skin with clearly visible pores, veins on the forearms, a few small moles, uneven skin tone, slightly redder elbows. No tattoos, no jewellery. Completely even, flat, shadowless light from all sides, no shine on the skin. Empty, plain, uniform mid-grey background with nothing else in the picture. Extremely sharp and high resolution, every hair and pore in focus.",
+			"scale": 0.75,
+			"kept": 0.4452
+		},
+		{
+			"name": "Rest_0_008",
+			"prompt": "A raw, unretouched medical photograph, back view, seen from directly behind, of the upper body of a lean, athletic 35 year old man, from the hips up to the head, standing upright, his straight arms held out away from his sides, wearing only plain light grey boxer briefs. His head is shaved, with short dark stubble on the scalp and jaw. Natural male body hair: dark hair across the chest and down the middle of the belly, dark hair on the forearms. Light olive skin with clearly visible pores, veins on the forearms, a few small moles, uneven skin tone, slightly redder elbows. No tattoos, no jewellery. Completely even, flat, shadowless light from all sides, no shine on the skin. Empty, plain, uniform mid-grey background with nothing else in the picture. Extremely sharp and high resolution, every hair and pore in focus.",
+			"scale": 0.75,
+			"kept": 0.5989
+		}
+	]
+}

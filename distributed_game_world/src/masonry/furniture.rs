@@ -8,7 +8,7 @@ use super::{
         chimney::{BOWL, PIPE, SHADE},
     },
     material::{AGED, LIT, VESSEL},
-    Form, Frame, Material, Plan, Seat,
+    pillow, Form, Frame, Material, Plan, Seat,
 };
 use std::f32::consts::{FRAC_1_SQRT_2, FRAC_PI_2, PI};
 use Material::{Ceramic, Glass, Glasswool, Iron, Oak, Pine};
@@ -455,8 +455,8 @@ impl Plan {
                 [wide - 40, within[1] - within[0], BOARD],
             );
         }
-        let mut wool = |at: V3I, size: V3I, paint| {
-            self.put(on, Seat::new(at, size, Glasswool).paint(paint));
+        let mut wool = |at: V3I, size: V3I, paint, form| {
+            self.put(on, Seat::new(at, size, Glasswool).paint(paint).form(form));
         };
         let (foot, top) = (ledge + 50 + BOARD, 530);
         let inside = [within[0] + 2, within[1] - within[0] - 4];
@@ -464,16 +464,22 @@ impl Plan {
             [4 - a, inside[0], foot],
             [2 * a - 8, inside[1], top - foot],
             LINEN,
+            Form::Block,
         );
         wool(
             [30 - a, inside[0] + 120, top],
             [340, inside[1] - 200, 110],
             LINEN,
+            pillow::lying(),
         );
         // The blanket hangs over the board in front, as far as the door.
         let (cover, end) = (420 - a, a - 545);
-        wool([cover, inside[0], top], [a - 8 - cover, inside[1], 16], RED);
-        wool([cover, front - 14, top], [end - cover, 16 + BOARD, 16], RED);
-        wool([cover, front - 14, top - 260], [end - cover, 13, 260], RED);
+        for (at, size) in [
+            ([cover, inside[0], top], [a - 8 - cover, inside[1], 16]),
+            ([cover, front - 14, top], [end - cover, 16 + BOARD, 16]),
+            ([cover, front - 14, top - 260], [end - cover, 13, 260]),
+        ] {
+            wool(at, size, RED, Form::Block);
+        }
     }
 }

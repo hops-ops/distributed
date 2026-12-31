@@ -11,6 +11,8 @@ pub(super) struct Patterns(Rc<RefCell<HashMap<String, Pattern>>>);
 
 struct Pattern {
     geometry: Arc<BufferGeometry>,
+    /// Shape keys that the part came with. They go first.
+    own: usize,
     fields: Vec<usize>,
 }
 
@@ -67,6 +69,7 @@ impl Patterns {
         let pattern = &cache[name];
         *geometry = pattern.geometry.clone();
         weights.clear();
+        weights.resize(pattern.own, 0.);
         weights.extend(pattern.fields.iter().map(|&i| physique::amount(word, i)));
         Ok(())
     }
@@ -74,8 +77,9 @@ impl Patterns {
 
 impl Pattern {
     fn new(source: &Arc<BufferGeometry>, frame: usize) -> Result<Self, String> {
-        if !source.morph_attributes.is_empty() {
-            return Err("a garment already has animation targets".into());
+        let own = source.morph_attributes.get("position").map_or(0, Vec::len);
+        if own > 0 && !source.morph_targets_relative {
+            return Err("a garment has shape keys that are not relative".into());
         }
         let points = source.positions().map_err(error)?;
         let normal = source
@@ -103,11 +107,15 @@ impl Pattern {
         if fields.is_empty() {
             return Ok(Self {
                 geometry: source.clone(),
+                own,
                 fields,
             });
         }
         let mut geometry = (**source).clone();
         geometry.morph_targets_relative = true;
+        // The importer adds empty keys for tangents, which these fields have none of.
+        // Every kind of key must be there once for each weight.
+        geometry.morph_attributes.remove("tangent");
         for (key, mut targets) in [("position", positions), ("normal", normals)] {
             let attributes = geometry.morph_attributes.entry(key.into()).or_default();
             for &i in &fields {
@@ -121,6 +129,7 @@ impl Pattern {
         geometry.bounding_sphere = None;
         Ok(Self {
             geometry: Arc::new(geometry),
+            own,
             fields,
         })
     }

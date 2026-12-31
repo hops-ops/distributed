@@ -113,12 +113,22 @@ fn blue_hour(sun: f64) -> f64 {
 const NIGHT: Vector3 = Vector3::new(0.0040, 0.0075, 0.018);
 const MOONLIT: Vector3 = Vector3::new(0.0050, 0.0110, 0.028);
 
-fn smooth(from: f64, to: f64, x: f64) -> f64 {
+pub(super) fn smooth(from: f64, to: f64, x: f64) -> f64 {
     let t = ((x - from) / (to - from)).clamp(0., 1.);
     t * t * (3. - 2. * t)
 }
 
 const LUMA: Vector3 = Vector3::new(0.25, 0.6, 0.15);
+
+/// The colour of light that has come through clouds.
+const CLOUD: Vector3 = Vector3::new(0.93, 1., 1.06);
+/// The part of the light that snow throws back, as in `climate.wgsl`.
+const SNOW: f64 = 0.6;
+
+/// How closed a deck of clouds is.
+pub(super) fn overcast(clouds: f64) -> f64 {
+    smooth(0.52, 0.98, clouds)
+}
 
 /// How the frame keeps light (panorama.wgsl).
 fn shown(light: Vector3) -> Vector3 {
@@ -220,6 +230,11 @@ impl SkyCycle {
         self.sun = self.weather.clock.light(self.weather.conditions);
         self.rainbow += (f32::from(mode == 2) - self.rainbow) * (1. - (-dt * 1.5).exp());
     }
+    /// How much of the sky is behind clouds, rain, snow or fog.
+    fn closed(&self) -> f64 {
+        let c = self.weather.conditions;
+        1. - (1. - overcast(c.clouds)) * (1. - c.rain) * (1. - c.snow) * (1. - c.fog)
+    }
     pub fn flash(&self) -> f64 {
         self.weather.stroke.charge
     }
@@ -248,11 +263,11 @@ impl SkyCycle {
         let glow = toward - away;
         let clear = away + 0.3 * glow;
         let bright = linear(clear).dot(LUMA);
-        let overcast = smooth(0.52, 0.98, c.clouds);
+        let overcast = overcast(c.clouds);
         let veil = 1.
             - (1. - 0.63 * overcast) * (1. - c.fog) * (1. - 0.59 * c.rain) * (1. - 0.42 * c.snow);
         let dim = 0.9 - 0.42 * c.rain - 0.3 * c.storm + 0.25 * c.snow;
-        let grey = shown(Vector3::new(0.93, 1., 1.06) * bright * dim);
+        let grey = shown(CLOUD * bright * dim);
         let above = (daylight(0.6, up, 0.) * gain).element_sum() / 3.;
         let ambient = (0.6 * above + 0.4 * bright) * (1. - 0.3 * c.rain - 0.2 * c.storm) + 0.012;
         let haze = clear.lerp(grey, veil) + Vector3::splat(self.flash() * 0.18);
@@ -363,16 +378,17 @@ impl SkyCycle {
             .map_err(|e| e.to_string())?
             .kind
         {
-            *color = Color(
-                palette(0xb1d5ff)
-                    .0
-                    .lerp(palette(0xf3b79f).0, 0.43 * sunset)
-                    .lerp(palette(0x678ccd).0, s.night),
-            );
-            // The ground throws back more of the light, the more the sun lies on it.
-            *ground = Color(
-                palette(0x8c7164).0.lerp(palette(0x3b496e).0, s.night) * (1. + 0.9 * s.sunlight),
-            );
+            let blue = palette(0xb1d5ff).0.lerp(palette(0xf3b79f).0, 0.43 * sunset);
+            // Clouds let through as much of it, but all colours alike.
+            let grey = CLOUD * (blue.dot(LUMA) / CLOUD.dot(LUMA));
+            let above = blue
+                .lerp(grey, self.closed())
+                .lerp(palette(0x678ccd).0, s.night);
+            *color = Color(above);
+            // The ground throws back more of the light, the more the sun lies on it. Snow
+            // throws back three times as much as soil, in the colour that falls on it.
+            let soil = palette(0x7f7a62).0.lerp(palette(0x3b496e).0, s.night);
+            *ground = Color(soil.lerp(SNOW * above, self.frost.into()) * (1. + 0.9 * s.sunlight));
             // Shade is about half as bright as the sun on a wall, as in a photo.
             *intensity = std::f64::consts::PI
                 * (0.24

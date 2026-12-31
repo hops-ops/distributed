@@ -1,6 +1,9 @@
 //! What a sculptor cut: how far out its side is, all around it and all the way
 //! up.
-use std::{array::from_fn, f32::consts::TAU};
+use std::{
+    array::from_fn,
+    f32::consts::{SQRT_2, TAU},
+};
 
 /// So many places around it, as many on each quarter, and so many up it.
 pub const AROUND: usize = 192;
@@ -25,7 +28,7 @@ impl Relief {
     pub fn of(side: impl Fn(f32, f32) -> f32) -> Self {
         let up = |z: usize| z as f32 / (UP - 1) as f32;
         let turn = |i: usize| i as f32 * TAU / AROUND as f32;
-        let far = from_fn(|z| from_fn(|i| side(turn(i), up(z)).clamp(0.05, 1.)));
+        let far = from_fn(|z| from_fn(|i| side(turn(i), up(z)).clamp(0.05, SQRT_2)));
         let rows = far.iter().flatten();
         let square = rows.map(|r| r * r).sum::<f32>() / (AROUND * UP) as f32;
         Self { far, square }

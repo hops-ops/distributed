@@ -2,8 +2,7 @@
 // concrete. Half of each joint belongs to the brick on either side. An odd paint
 // is one that lay close to the fire. Half of it, up to 3, is how much black rain
 // ran over it. From 8 on they are of the red clay that villages burnt.
-fn brick(c:Cut,kind:i32)->Finish{
-    if kind==6 {return concrete(c);}
+fn brick(c:Cut)->Finish{
     let q=c.own;
     let old=1.-c.fresh;
     let r=fract(c.tone*vec4(5.3,9.7,13.1,29.3));
@@ -64,11 +63,91 @@ fn brick(c:Cut,kind:i32)->Finish{
     color=mix(color,grown.rgb,grown.a);
 
     // Inside it is raw and red, and full of grit.
-    let crumb=mix(vec3(.430,.190,.115),vec3(.520,.265,.165),dent.x)*(.62+.45*sand.x+.35*grit.x);
+    let crumb=mix(vec3(.440,.245,.170),vec3(.530,.335,.235),dent.x)*(.62+.45*sand.x+.35*grit.x);
     let core=mix(crumb,vec3(.590,.500,.400),.55*smoothstep(.66,.80,grit.y));
-    color=mix(color,core,.92*c.fresh);
-    relief+=c.fresh*(.007*lump.x+.004*dent.x+.0015*grit.x);
-    return Finish(color,relief,(r.xyz-.5)*.07*old,rough,0.);
+    var tilt=(r.xyz-.5)*.07*old;
+    if c.fresh>0. {
+        let scar=scars(c,q+.012*(lump-.5),.034);
+        color=mix(color,core*(.76+.24*scar.ridge+.24*scar.tone),.92*c.fresh);
+        relief=mix(relief,scar.relief+.0014*dent.x+.0008*grit.x+.0003*sand.x,c.fresh);
+        tilt=mix(tilt,.55*scar.tilt,c.fresh);
+    }
+    return Finish(color,relief,tilt,rough,0.);
+}
+// One of many pieces on a face: a place from its middle, half of its size, and
+// what only it is called.
+fn single(c:Cut,at:vec2<f32>,half:vec2<f32>,name:vec3<f32>)->Cut{
+    var o=c;
+    let r=roll(name+vec3(0.,0.,16.*floor(c.tone*61.)));
+    o.q=vec3(at,0.);
+    o.own=vec3(at,0.)+r*vec3(17.3,13.1,11.7);
+    o.on=at;
+    o.half=half;
+    o.edge=min(half.x-abs(at.x),half.y-abs(at.y));
+    o.low=half.y+at.y;
+    o.tone=r.y;
+    return o;
+}
+// The same place on a face whose longer side runs that way.
+fn turned(c:Cut,way:vec2<f32>)->Cut{
+    var o=c;
+    let x=frame[0]; let y=frame[1];
+    frame=mat3x3(way.x*x+way.y*y,way.x*y-way.y*x,frame[2]);
+    o.eye=vec3(dot(c.eye.xy,way),way.x*c.eye.y-way.y*c.eye.x,c.eye.z);
+    o.on=vec2(dot(c.on,way),way.x*c.on.y-way.y*c.on.x);
+    o.half=select(c.half.yx,c.half,abs(way.x)>.5);
+    return o;
+}
+// A row that begins at 0 and ends at `end`, cut about every `long`, not everywhere
+// alike, and in every other row between those: the middle and half of the part
+// around `x`, and its number.
+fn part(x:f32,end:f32,long:f32,row:f32,loose:f32)->vec3<f32>{
+    let count=max(round(end/long),1.);
+    if count<2. {return vec3(.5*end,.5*end,0.);}
+    let step_=end/count;
+    let shift=select(0.,.5,fract(.5*row)>.25);
+    let t=x/step_+shift;
+    let i=floor(t);
+    var lo=cutting(i,row,loose); var hi=cutting(i+1.,row,loose);
+    var n=i;
+    if t<lo {hi=lo; n=i-1.; lo=cutting(n,row,loose);}
+    else if t>=hi {lo=hi; n=i+1.; hi=cutting(n+1.,row,loose);}
+    lo=select(max((lo-shift)*step_,0.),0.,n<=0.);
+    hi=select((hi-shift)*step_,end,n+1.>=count+shift);
+    return vec3(.5*(lo+hi),.5*(hi-lo),n);
+}
+fn cutting(i:f32,row:f32,loose:f32)->f32{
+    return i+loose*(roll(vec3(i,row,5.)).x-.5);
+}
+// The side of a wall that was laid to be plastered: a row of long sides, one of
+// ends, and on them the lime that stayed when the plaster came off.
+fn backing(surface:Cut)->Finish{
+    const ROW_:f32=.082;
+    var c=surface;
+    if select(c.rise.x,c.rise.y,c.face==0)>.5 {c=turned(c,vec2(0.,-1.));}
+    let slow=grains(c.place,.42);
+    let film=smoothstep(.50,.74,.52*slow.x+.30*detail(c,c.place.yzx,.045).x+.24*detail(c,c.place,.011).y);
+    let lime=vec3(.560,.525,.455)*(.82+.30*slow.y);
+    let share=1.-smoothstep(.40,.95,c.pixel/ROW_);
+    var look=Finish(vec3(.330,.240,.190)*(.80+.40*slow.z),0.,vec3(0.),.93,0.);
+    if share>0. {
+        let place=c.on+c.half;
+        let size=2.*c.half;
+        let high=size.y/max(round(size.y/ROW_),1.);
+        let row=floor(place.y/high);
+        let up=place.y-(row+.5)*high;
+        // Beside each other they agree on which rows are which.
+        let ends=fract(.5*floor((c.level-up)/ROW_))>.25;
+        let x=part(place.x,size.x,select(.244,.122,ends),row,.08);
+        var one=single(c,vec2(place.x-x.x,up),vec2(x.y,.5*high),vec3(x.z,row,1.));
+        one.bare=vec2(0.);
+        one.paint=0;
+        let far=look.color;
+        look=brick(one);
+        look.color=mix(far,look.color,share);
+    }
+    look.color=mix(look.color,lime,.62*film*(1.-c.fresh));
+    return look;
 }
 // What old walls have inside: broken bricks, more or less in courses, in more
 // lime than the front would show.
@@ -101,7 +180,10 @@ fn rubble_core(c:Cut)->Finish{
     return Finish(color,relief,(own-.5)*.22*bare,.95,0.);
 }
 fn concrete(c:Cut)->Finish{
-    if c.paint==1 {return rubble_core(c);}
+    if c.paint==1 {
+        if c.face<3 && c.low<49. {return backing(c);}
+        return rubble_core(c);
+    }
     if c.paint==2 {return cinder(c);}
     let q=c.own;
     let old=1.-c.fresh;

@@ -1,6 +1,6 @@
 import { playerFields, type WardrobeEvent } from '#mobpit';
 import type { MobPitClient } from './client.ts';
-import { softwareAdapter } from '@hops-ops/distributed/game';
+import { FramePacing } from '@hops-ops/distributed/game';
 import { complete } from './pipelines.ts';
 import {
 	choose, cutHair, features, figures, finds, fittingFrames, haircut, itemIndex, itemName, measure, presets, read,
@@ -13,7 +13,8 @@ export type FittingRoom = {
 	draw(
 		look: number, gear: number, angle: number, zoom: number, action: number, elapsed: number,
 		light: number, sample: number, condition: number, wear: number, equipped: number, physique: number
-	): void;
+	): boolean;
+	setMovingPixels(pixels: number): void;
 	free(): void;
 };
 
@@ -122,6 +123,7 @@ export function wardrobe({ pit, catalog, preview, signal, blocked, start }: Opti
 					<option value="0">Studio</option>
 					<option value="1">Sunset</option>
 					<option value="2">Moonlight</option>
+					<option value="3">Portrait</option>
 				</select>
 				<select aria-label="Preview condition" name="sample" title="Preview only. Your actual condition is saved during play.">
 					<option value="0">As worn</option>
@@ -215,7 +217,9 @@ export function wardrobe({ pit, catalog, preview, signal, blocked, start }: Opti
 	let current: WardrobeEvent | undefined;
 	let fitting: FittingRoom | undefined, mounting = false;
 	let previewDevice: GPUDevice | undefined;
-	let pendingPreview: Promise<void> | undefined;
+	// The private stage owns a separate device. It has a queue of its own, and
+	// what that keeps up with is how much there is to a figure that moves.
+	const pacing = new FramePacing();
 	let lastDraw = 0;
 	let target = 0, zoom = 0, angle = -0.18, action = 0, hit = 0, hitAt = 0;
 	let pointer: { x: number; initial: number } | undefined;
@@ -284,10 +288,14 @@ export function wardrobe({ pit, catalog, preview, signal, blocked, start }: Opti
 			}
 			for (const b of node.querySelectorAll('button')) {
 				const choice = Number(b.dataset.value);
-				if (field === feature.trim && choice === 0 && catalog.legBases) {
-					const swatch = '#' + catalog.legBases[worn('legs')].toString(16).padStart(6, '0');
+				// The first choice of a dye is what the garment came in.
+				const original = choice !== 0 ? undefined
+					: field === feature.trim ? ['Legwear dye', catalog.legBases?.[worn('legs')]] as const
+					: field === slot.shell ? ['Coat color', catalog.shellBases?.[worn('coat')]] as const : undefined;
+				if (original?.[1] !== undefined) {
+					const swatch = '#' + original[1].toString(16).padStart(6, '0');
 					b.style.setProperty('--swatch', swatch);
-					b.setAttribute('aria-label', `Legwear dye · Original ${swatch}`);
+					b.setAttribute('aria-label', `${original[0]} · Original ${swatch}`);
 				}
 				b.setAttribute('aria-pressed', String(value === choice));
 				const needed = ranks[choice] ?? 0;
@@ -614,7 +622,7 @@ export function wardrobe({ pit, catalog, preview, signal, blocked, start }: Opti
 	}, { once: true });
 	return {
 		open: () => panel.open,
-		usingAdapter: () => panel.open || pendingPreview !== undefined,
+		usingAdapter: () => panel.open || pacing.softwareBusy,
 		// The first profile decides whether to show the creator.
 		awaitingProfile: () => auto && (!current || !pit.me()),
 		/** What the character wears and owns, once its profile has loaded. */
@@ -648,30 +656,28 @@ export function wardrobe({ pit, catalog, preview, signal, blocked, start }: Opti
 				const me = pit.me();
 				if (me) name.title = name.textContent = playerFields(me).name;
 			}
-			// The first draw asks for the shaders. The next can wait until they are there.
-			if (!fitting || pendingPreview || (lastDraw && !complete(previewDevice))) return;
+			// The first draw asks for the shaders. The next can wait until they are there, and
+			// on a software renderer for what a stage that was closed has left behind.
+			if (!fitting || pacing.softwareBusy || (lastDraw && !complete(previewDevice)) ||
+				!pacing.canRender(previewDevice)) return;
 			const elapsed = lastDraw ? now - lastDraw : 0;
 			lastDraw = now;
-			zoom = motion.matches ? target : zoom + (target - zoom) * (1 - Math.exp(-0.016 * elapsed));
+			// Arrive: the room refines a picture only once nothing in it changes.
+			zoom = motion.matches || Math.abs(target - zoom) < 0.001
+				? target : zoom + (target - zoom) * (1 - Math.exp(-0.016 * elapsed));
 			try {
 				const me = pit.me();
 				const live = me && playerFields(me);
-				fitting.draw(
+				fitting.setMovingPixels(pacing.pixels);
+				const moving = fitting.draw(
 					selected.look, selected.gear, angle, zoom, action, elapsed,
 					Number(light.value), Number(sample.value),
 					live?.condition ?? 0, live?.wear ?? 0, live?.gear ?? 0, selected.physique
 				);
 				if (action >= 1 && action <= 3) action = 0;
 				if (!complete(previewDevice)) return;
-				// The private stage owns a separate device. Bound its software
-				// queue independently, including across closing and reopening.
-				if (previewDevice && softwareAdapter(previewDevice)) {
-					const draw = pendingPreview = previewDevice.queue.onSubmittedWorkDone();
-					const done = () => {
-						if (pendingPreview === draw) pendingPreview = undefined;
-					};
-					void draw.then(done, done);
-				}
+				// A picture of a figure at rest is worth more time, and says nothing here.
+				void pacing.submitted(undefined, undefined, moving);
 				loading.hidden = true;
 				if (!canvas.dataset.rendered) canvas.dataset.rendered = 'true';
 			} catch (error) {

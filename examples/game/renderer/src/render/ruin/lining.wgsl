@@ -8,7 +8,8 @@ fn lining(c:Cut,kind:i32)->Finish{
     if kind==11 {return wool(c);}
     if c.paint==4 {return daub(c);}
     let q=c.own;
-    let slow=grains(q,.45);
+    // Old plaster is one coat.
+    let slow=grains(select(q,c.place,c.paint==3),.45);
     var fuzz=vec3(.5);
     var look:Finish;
     if c.paint>0 && c.inside>.5 {

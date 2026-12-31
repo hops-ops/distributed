@@ -4,10 +4,11 @@ import { setTimeout as sleep } from 'node:timers/promises';
 
 import { BUTTON } from '#mobpit';
 import { createMobPitClient, MobPitApi } from '../src/mobpit/client.ts';
+import { exploreIdle } from '../src/mobpit/idle-input.ts';
 import { fittingFrames, wardrobeFrame } from '../src/mobpit/outfit.ts';
 import { DevApi } from '../src/shared/dev-api.ts';
 import { memoryStorage, until } from './helpers/demo-server.mjs';
-import { hunt, startPit } from './helpers/mobpit.mjs';
+import { hunt, startPit, walkTo } from './helpers/mobpit.mjs';
 
 // Pin v1 wire examples independently of the renderer. High nose, trim,
 // shield and sword bits must all round-trip through the input codec.
@@ -72,12 +73,16 @@ test('settled kills unlock equipment, covered boxers grant flight, and saves sur
 
 		await hunt(a.pit, () => a.pit.profile().kills >= 5, 80_000);
 		await until(() => a.pit.unsaved.size === 0, 10_000, 'all kills committed');
-		const profile = a.pit.profile();
 		assert.deepEqual(a.events.filter(e => e.status === 'earned').map(e => e.rank), [1, 2, 3, 4, 5]);
 		assert.equal((await a.change(ranger)).revision, 2);
 		const tailored = await a.change(expanded, 'saved', physique);
 		assert.deepEqual([tailored.revision, tailored.physique], [3, physique]);
 		assert.equal((await a.change(expanded, 'saved', physique)).revision, 3);
+		// The room has answered these, so it has taken every blow of the hunt too: one can still
+		// kill after the fifth. A save is told a message before the profile that counts it.
+		await until(() => a.pit.unsaved.size === 0, 10_000, 'the last blows committed');
+		await a.command();
+		const profile = a.pit.profile();
 		const board = await new MobPitApi(server.httpUrl, server.roomsUrl).rebuild();
 		assert.equal(board.events, profile.kills, 'fittings must not count as kills');
 		assert.equal(board.matchesCells, true);
@@ -92,6 +97,9 @@ test('settled kills unlock equipment, covered boxers grant flight, and saves sur
 
 		const me = () => b.pit.me().fields;
 		await until(() => me().gear === expanded && me().physique === physique && (me().travel & lift), 10_000, 'confirmed equipment applied');
+		// Where the hunt ended a stone can be overhead. A room keeps its spawn points clear.
+		const { seed } = await b.pit.ready;
+		await walkTo(b.pit, b.pit.pures.pitRoom({ seed, x: 0, y: 0 }).obstacles, [4.5, 4.5]);
 		for (let n = 0; n < 34; n++) await b.command(BUTTON.jump);
 		assert.ok((me().travel & flying) && me().z > 3, 'enchanted base works under the outer layers');
 		assert.equal((await b.change(expanded - 1)).revision, 4, 'changing just the boxers removes lift');
@@ -119,6 +127,9 @@ test('a dodge marks the worn pieces for peers and for the same account after a r
 			let equipped;
 			pit.on('wardrobe', e => { equipped = e; });
 			await pit.client.connect('pit.0.0');
+			// As the page does while it loads. A mob strikes who stands here for two
+			// seconds, and that marks the clothes too.
+			pit.client.sendInput(exploreIdle);
 			await until(() => equipped && pit.profile() && pit.me()?.predicted, 12_000, 'loaded character');
 			return pit;
 		}

@@ -1,0 +1,577 @@
+{
+	"pictures": [
+		{
+			"size": 1536,
+			"points": {
+				"left eye outer": [
+					959,
+					700
+				],
+				"right eye outer": [
+					665,
+					704
+				],
+				"left eye inner": [
+					865,
+					707
+				],
+				"right eye inner": [
+					768,
+					705
+				],
+				"left lid upper": [
+					911,
+					678
+				],
+				"right lid upper": [
+					722,
+					680
+				],
+				"left lid lower": [
+					918,
+					713
+				],
+				"right lid lower": [
+					713,
+					715
+				],
+				"nose tip": [
+					815,
+					805,
+					2
+				],
+				"subnasale": [
+					820,
+					848
+				],
+				"lip top": [
+					823,
+					900
+				],
+				"left lip peak": [
+					841,
+					890
+				],
+				"right lip peak": [
+					803,
+					891
+				],
+				"lips meet": [
+					823,
+					914
+				],
+				"lip bottom": [
+					825,
+					948
+				],
+				"right mouth corner": [
+					738,
+					918
+				],
+				"left mouth corner": [
+					898,
+					916
+				],
+				"chin": [
+					816,
+					1052,
+					1.5
+				],
+				"right ear top": [
+					561,
+					676
+				],
+				"left ear top": [
+					1074,
+					678
+				],
+				"right lobe": [
+					612,
+					845
+				],
+				"left lobe": [
+					1024,
+					848
+				],
+				"right brow inner": [
+					782,
+					650,
+					1.5
+				],
+				"right brow middle": [
+					691,
+					636,
+					1.5
+				],
+				"right brow outer": [
+					636,
+					665,
+					1.5
+				],
+				"left brow inner": [
+					851,
+					643,
+					1.5
+				],
+				"left brow middle": [
+					945,
+					629,
+					1.5
+				],
+				"left brow outer": [
+					1002,
+					665,
+					1.5
+				],
+				"right ear outer": [
+					546,
+					696
+				],
+				"left ear outer": [
+					1088,
+					700
+				],
+				"right nostril inner": [
+					802,
+					832,
+					1
+				],
+				"right nostril top": [
+					793,
+					823,
+					1
+				],
+				"left nostril inner": [
+					841,
+					834,
+					1
+				],
+				"left nostril top": [
+					849,
+					823,
+					1
+				],
+				"left wing": [
+					874,
+					820
+				],
+				"right wing": [
+					771,
+					818
+				]
+			},
+			"outline": [
+				[
+					621,
+					870
+				],
+				[
+					628,
+					900
+				],
+				[
+					640,
+					930
+				],
+				[
+					658,
+					958
+				],
+				[
+					680,
+					980
+				],
+				[
+					700,
+					999
+				],
+				[
+					1015,
+					860
+				],
+				[
+					1011,
+					890
+				],
+				[
+					1005,
+					910
+				],
+				[
+					996,
+					930
+				],
+				[
+					980,
+					950
+				],
+				[
+					950,
+					992
+				],
+				[
+					930,
+					1008
+				]
+			]
+		},
+		{
+			"size": 1536,
+			"points": {
+				"left eye inner": [
+					608,
+					699
+				],
+				"left eye outer": [
+					695,
+					688
+				],
+				"left lid upper": [
+					655,
+					668
+				],
+				"left lid lower": [
+					657,
+					700
+				],
+				"nose tip": [
+					493,
+					796,
+					1.5
+				],
+				"left ala": [
+					582,
+					812,
+					1.5
+				],
+				"subnasale": [
+					541,
+					844,
+					1
+				],
+				"lip top": [
+					541,
+					884
+				],
+				"left lip peak": [
+					560,
+					880
+				],
+				"right lip peak": [
+					520,
+					883
+				],
+				"lips meet": [
+					546,
+					899
+				],
+				"lip bottom": [
+					546,
+					930
+				],
+				"left mouth corner": [
+					643,
+					899
+				],
+				"right mouth corner": [
+					509,
+					907,
+					1
+				],
+				"chin": [
+					567,
+					1030,
+					1.5
+				],
+				"left ear top": [
+					953,
+					659
+				],
+				"left lobe": [
+					893,
+					833
+				],
+				"left brow inner": [
+					592,
+					640,
+					8
+				],
+				"left brow middle": [
+					680,
+					624,
+					8
+				],
+				"left brow outer": [
+					744,
+					653,
+					8
+				],
+				"left ear outer": [
+					985,
+					690,
+					1.5
+				]
+			},
+			"outline": [
+				[
+					448,
+					760
+				],
+				[
+					447,
+					787
+				],
+				[
+					453,
+					827
+				],
+				[
+					463,
+					862
+				],
+				[
+					482,
+					900
+				]
+			]
+		},
+		{
+			"size": 1536,
+			"turned": -90,
+			"points": {
+				"left eye outer": [
+					497,
+					707,
+					1
+				],
+				"left lid upper": [
+					466,
+					688,
+					1.5
+				],
+				"left lid lower": [
+					470,
+					718,
+					1.5
+				],
+				"nose tip": [
+					363,
+					810,
+					1
+				],
+				"left ala": [
+					430,
+					830,
+					1.5
+				],
+				"subnasale": [
+					407,
+					847,
+					1
+				],
+				"lip top": [
+					400,
+					886,
+					1
+				],
+				"lips meet": [
+					415,
+					909,
+					1
+				],
+				"lip bottom": [
+					411,
+					938,
+					1
+				],
+				"left mouth corner": [
+					466,
+					914,
+					1
+				],
+				"chin": [
+					462,
+					1040,
+					2
+				],
+				"left ear top": [
+					781,
+					673,
+					1
+				],
+				"left lobe": [
+					731,
+					847,
+					1
+				],
+				"left brow inner": [
+					417,
+					655,
+					1.5
+				],
+				"left brow middle": [
+					459,
+					645,
+					1.5
+				],
+				"left brow outer": [
+					520,
+					671,
+					1.5
+				]
+			},
+			"profile": [
+				[
+					421,
+					560
+				],
+				[
+					417,
+					580
+				],
+				[
+					414,
+					600
+				],
+				[
+					410,
+					620
+				],
+				[
+					406,
+					640
+				],
+				[
+					414,
+					670
+				],
+				[
+					421,
+					690
+				],
+				[
+					421,
+					710
+				],
+				[
+					412,
+					730
+				],
+				[
+					401,
+					750
+				],
+				[
+					388,
+					770
+				],
+				[
+					371,
+					790
+				],
+				[
+					405,
+					870
+				],
+				[
+					432,
+					980
+				],
+				[
+					433,
+					1010
+				]
+			],
+			"under": [
+				[
+					475,
+					1037
+				],
+				[
+					500,
+					1038
+				],
+				[
+					530,
+					1037
+				],
+				[
+					555,
+					1036
+				]
+			]
+		}
+	],
+	"fit": {
+		"before": [
+			{
+				"median mm": 2.26,
+				"largest mm": 7.09
+			},
+			{
+				"median mm": 1.58,
+				"largest mm": 7.29
+			},
+			{
+				"median mm": 2.02,
+				"largest mm": 8.11
+			}
+		],
+		"mixed": [
+			{
+				"median mm": 0.83,
+				"largest mm": 3.26
+			},
+			{
+				"median mm": 1.51,
+				"largest mm": 6.11
+			},
+			{
+				"median mm": 0.53,
+				"largest mm": 3.98
+			}
+		],
+		"largest share": 1.49,
+		"fitted": [
+			{
+				"median mm": 0.67,
+				"largest mm": 2.58
+			},
+			{
+				"median mm": 1.4,
+				"largest mm": 5.79
+			},
+			{
+				"median mm": 0.45,
+				"largest mm": 3.89
+			}
+		],
+		"largest move mm": 9.3,
+		"views": [
+			[
+				0.08165,
+				-0.00707,
+				0.00587,
+				0.01488,
+				0.03389,
+				1.69026
+			],
+			[
+				0.05201,
+				-0.56864,
+				0.0638,
+				-0.02463,
+				0.03551,
+				1.7062
+			],
+			[
+				0.09216,
+				-1.39997,
+				0.06972,
+				-0.0338,
+				0.03433,
+				1.75941
+			]
+		]
+	}
+}

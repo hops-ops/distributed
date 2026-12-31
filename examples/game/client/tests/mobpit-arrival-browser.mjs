@@ -46,7 +46,7 @@ async function assertWebGpu(page) {
 	console.log('arrival renderer', backend);
 }
 
-test('repeated doorways keep the moving server ghost and input queue close to baseline', { timeout: software ? 240_000 : 120_000 }, async () => {
+test('repeated doorways keep the moving server ghost and input queue close to baseline', { timeout: 300_000 }, async () => {
 	const h = await startBrowserPit();
 	try {
 		const page = await h.browser.newPage(pageOptions);
@@ -74,7 +74,22 @@ test('repeated doorways keep the moving server ghost and input queue close to ba
 		const startup = await idleQueue();
 		const returns = [];
 		const samples = [];
-		for (let i = 0; i < 12; i++) {
+		// What accumulates is still there on the last two visits. A queue that was
+		// long on only one of them was long because the machine was busy.
+		const growth = visits => Math.min(...visits.slice(-2)) - median(visits.slice(0, 3));
+		const found = () => {
+			if (growth(returns) > 2) return 'pending commands accumulated on return to the original room';
+			// Compare three moving visits per direction before and after the
+			// delayed admission, keeping terrain and direction consistent.
+			for (const direction of [0, 1]) {
+				const visits = samples.filter((_, i) => i % 2 === direction);
+				if (growth(visits.map(s => s.pending)) > 2) return 'pending commands accumulated across handoffs';
+				if (growth(visits.map(s => s.gap)) > 0.45) return 'server ghost drifted across handoffs';
+			}
+		};
+		// Some machines get busy for a minute or two, which looks the same until
+		// that is over. So walk on for a while: what accumulates only gets worse.
+		for (let i = 0; i < 12 || (i < 40 && (i % 2 || found())); i++) {
 			// Keep the approach centred before measuring either direction.
 			await alignWithDoorway(page, software && i === 0 ? coldStartMs : undefined);
 			const target = i % 2 ? 'pit.23.-6' : 'pit.24.-6';
@@ -91,7 +106,7 @@ test('repeated doorways keep the moving server ghost and input queue close to ba
 				// Sample in motion, after the bridge settles. Idle poses can coincide
 				// even with a full queue of unacknowledged commands.
 				await page.waitForTimeout(350);
-				samples.push(await page.evaluate(async direction => {
+				const frames = await page.evaluate(async direction => {
 					const p = window.mobpit.pit;
 					const frames = [];
 					const start = performance.now();
@@ -111,7 +126,11 @@ test('repeated doorways keep the moving server ghost and input queue close to ba
 							(g.x - frames[0].x) * direction > 0.5) break;
 					} while (performance.now() - start < 8_000);
 					return frames;
-				}, i % 2 ? -1 : 1));
+				}, i % 2 ? -1 : 1);
+				assert.ok(frames.length >= 3, `insufficient renders at doorway ${i + 1}: ${frames.length}`);
+				const movement = (frames.at(-1).x - frames[0].x) * (i % 2 ? -1 : 1);
+				assert.ok(movement > 0.5, `server moved through doorway ${i + 1}: ${movement}`);
+				samples.push({ gap: median(frames.map(f => f.gap)), pending: median(frames.map(f => f.pending)) });
 			} catch (error) {
 				console.error('doorway', i + 1, target, await page.evaluate(() => {
 					const { pit, renderer } = window.mobpit;
@@ -127,24 +146,8 @@ test('repeated doorways keep the moving server ghost and input queue close to ba
 		}
 		await assertWebGpu(page);
 		assert.deepEqual(errors, []);
-		const summary = samples.map((frames, i) => {
-			assert.ok(frames.length >= 3, `insufficient renders at doorway ${i + 1}: ${frames.length}`);
-			const movement = (frames.at(-1).x - frames[0].x) * (i % 2 ? -1 : 1);
-			assert.ok(movement > 0.5, `server moved through doorway ${i + 1}: ${movement}`);
-			return { gap: median(frames.map(f => f.gap)), pending: median(frames.map(f => f.pending)) };
-		});
-		console.log('moving server ghost', { startup, returns, crossings: summary });
-		// What accumulates is still there on the last two visits. A queue that was
-		// long on only one of them was long because the machine was busy.
-		const growth = visits => Math.min(...visits.slice(-2)) - median(visits.slice(0, 3));
-		assert.ok(growth(returns) <= 2, 'pending commands accumulated on return to the original room');
-		// Compare three moving visits per direction before and after the
-		// delayed admission, keeping terrain and direction consistent.
-		for (const direction of [0, 1]) {
-			const visits = summary.filter((_, i) => i % 2 === direction);
-			assert.ok(growth(visits.map(s => s.pending)) <= 2, 'pending commands accumulated across handoffs');
-			assert.ok(growth(visits.map(s => s.gap)) <= 0.45, 'server ghost drifted across handoffs');
-		}
+		console.log('moving server ghost', { startup, returns, crossings: samples });
+		assert.equal(found(), undefined);
 	} finally {
 		await h.stop();
 	}

@@ -4,7 +4,7 @@
 use super::{
     about,
     material::{BRASS, CHROME, CLEAN, DIAL, ENAMEL, LACQUER, LIT, STEEL, VESSEL},
-    Form, Frame, Material, Plan, Seat,
+    pillow, Form, Frame, Material, Plan, Seat,
 };
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 use Material::{Ceramic, Food, Glass, Glasswool, Iron, Leaf, Paper, Pine, Tin};
@@ -782,7 +782,8 @@ pub fn bed(plan: &mut Plan, spot: Spot, cover: u8) {
         Glasswool,
         LINEN,
     );
-    on.block([-320, 95, 530], [640, 400, 120], Glasswool, LINEN);
+    on.block([-320, 95, 530], [640, 400, 120], Glasswool, LINEN)
+        .form = pillow::lying();
 }
 
 /// A small round table on one foot.

@@ -240,9 +240,9 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         snow*=smoothstep(.28,.42,s.local_normal.y+.35*(stone_noise(q,260.)-.5));
     } else if bare(kind) {
         // On a twig it lies on the upper side, unless that stands upright. From afar both
-        // sides are in one pixel: there it is whole pieces that are white, or all would be grey.
+        // sides are in one pixel: there some twigs are whiter than others, or all would be grey.
         let lies=smoothstep(.2,.5,abs(rise))*(1.-step(0.,rise)*step(inside,.013));
-        let lumps=smoothstep(.40,.48,stone_noise(q,95.));
+        let lumps=mix(.32,1.,smoothstep(.36,.54,.5*stone_noise(q,210.)+.5*stone_noise(q,560.)));
         snow=smoothstep(0.,.3,snow)*mix(lies,lumps,smoothstep(.008,.03,fine));
     } else {
         snow=pad;

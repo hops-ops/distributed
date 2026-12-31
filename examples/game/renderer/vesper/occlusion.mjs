@@ -3,7 +3,7 @@
 // layers of overlapping locks. Vertex normals supply the cosine weights.
 import { texture } from '/complexion.mjs';
 
-function raster(indices, xy, size, visit) {
+export function raster(indices, xy, size, visit) {
 	for (let i = 0; i < indices.length; i += 3) {
 		const a = indices[i],
 			b = indices[i + 1],
