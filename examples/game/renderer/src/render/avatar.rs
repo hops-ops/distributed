@@ -984,7 +984,12 @@ impl Avatar {
                     }
                 }
             }
-            if mesh.name.starts_with(TEE) || mesh.name.contains("_Front_") {
+            if mesh.name.starts_with(TEE)
+                || mesh.name.contains("_Front_")
+                || mesh.name.starts_with("coat_")
+                || mesh.name.starts_with("VestSleeve_")
+                || mesh.name.starts_with("Tunic_")
+            {
                 // Two shape keys lift its arms, and what is sewn on goes with it.
                 // Far away it only follows the joints.
                 for (weight, arm) in mesh.morph_weights.iter_mut().zip(&sleeves) {

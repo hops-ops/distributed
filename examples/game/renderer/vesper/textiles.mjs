@@ -257,7 +257,8 @@ export function textiles(ctx, name) {
 		g.setAttribute('uv1', new T.Float32BufferAttribute(chart, 2));
 		g.setAttribute('uv2', new T.Float32BufferAttribute(depth, 2));
 		g.deleteAttribute('seam');
-		if (!g.attributes.uv || (tee && !draped) || woven) {
+		// A jacket that hangs has its pattern in uv too (sewing.mjs).
+		if (!g.attributes.uv || (tee && !draped) || (woven && !seam)) {
 			g.setAttribute('uv', new T.Float32BufferAttribute(uv, 2));
 			g.deleteAttribute('tangent');
 		}
@@ -277,19 +278,19 @@ export function textiles(ctx, name) {
 			// Any tile shows as one across a whole shirt. This one has its knit from the
 			// shader (vesper_jersey), where the eye is close enough to see it.
 			if (draped) material.map = material.normalMap = null;
-			// The original tangent frame describes the old sewing pattern.
-			// Rebuild after reparameterizing, including collapsed seam UVs.
-			if (!g.attributes.tangent) {
-				g.computeTangents();
-				const t = g.attributes.tangent;
-				for (let i = 0; i < t.count; i++) {
-					const direction = V().fromBufferAttribute(t, i);
-					if (direction.lengthSq() > 0.99) continue;
-					const n = V().fromBufferAttribute(normal, i);
-					const axis = abs(n.y) > 0.9 ? V(1, 0, 0) : V(0, 1, 0);
-					direction.crossVectors(axis, n).normalize();
-					t.setXYZW(i, direction.x, direction.y, direction.z, 1);
-				}
+		}
+		// The original tangent frame describes the old sewing pattern.
+		// Rebuild after reparameterizing, including collapsed seam UVs.
+		if (!g.attributes.tangent && (mesh.material.normalMap || tee)) {
+			g.computeTangents();
+			const t = g.attributes.tangent;
+			for (let i = 0; i < t.count; i++) {
+				const direction = V().fromBufferAttribute(t, i);
+				if (direction.lengthSq() > 0.99) continue;
+				const n = V().fromBufferAttribute(normal, i);
+				const axis = abs(n.y) > 0.9 ? V(1, 0, 0) : V(0, 1, 0);
+				direction.crossVectors(axis, n).normalize();
+				t.setXYZW(i, direction.x, direction.y, direction.z, 1);
 			}
 		}
 	}
