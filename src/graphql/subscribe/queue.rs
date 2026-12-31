@@ -13,9 +13,13 @@
 //!
 //! What a read costs and how it fails is its own. An execution ends when
 //! nobody waits for it any more. One that several reads share takes no longer
-//! than one of them may, and if it fails they go back to where they stood and
-//! each executes alone. If it was slow and others are not, one of its reads is:
-//! the next time half of them execute together, until that one is alone.
+//! than one of them may. If it was slow and others are not, one of its reads
+//! is: the next time half of them execute together, until that one is alone.
+//!
+//! An execution that fails is made once more: its reads, one or many, go back to
+//! where they stood and each executes alone. The first failure may be that of
+//! another read or of a busy moment; the second is the read's own, and its
+//! answer.
 
 use std::collections::BTreeMap;
 use std::future::poll_fn;
@@ -72,6 +76,8 @@ struct Job<R: LiveRead> {
     /// A producer's place among the changes: its execution sees every change
     /// published until it starts.
     changes: Option<Arc<Changes>>,
+    /// It failed: it executes once more, with no other.
+    again: bool,
     /// Dropped without an answer, it sends the read back to its place.
     done: oneshot::Sender<Execution<R>>,
 }
@@ -126,6 +132,7 @@ impl<R: LiveRead> Queue<R> {
             resume,
             changes: changes.cloned(),
             place: (reason, self.queued.fetch_add(1, Ordering::Relaxed)),
+            again: false,
             execution: oneshot::channel().1,
         };
         queued.enter();
@@ -168,7 +175,7 @@ impl<R: LiveRead> Worker<R> {
                 }
                 taken
             };
-            let (_, most) = jobs[0].statement();
+            let (again, (_, most)) = (jobs[0].again, jobs[0].statement());
             let mut reads = Vec::with_capacity(jobs.len());
             let mut done = Vec::with_capacity(jobs.len());
             for job in jobs {
@@ -217,8 +224,9 @@ impl<R: LiveRead> Worker<R> {
             }
             let results: Vec<_> = match executed {
                 Ok((answers, _)) => answers.into_iter().map(Ok).collect(),
-                Err(error) if done.len() == 1 => vec![Err(error)],
-                // Which of them it is shows when each executes alone.
+                Err(error) if again || done.len() == 1 && refused(&error) => vec![Err(error)],
+                // Whether it is one of them, and which, shows when each
+                // executes alone.
                 Err(_) => continue,
             };
             for (done, result) in done.into_iter().zip(results) {
@@ -246,6 +254,14 @@ impl<R: LiveRead> Drop for Worker<R> {
             drop(jobs);
         }
     }
+}
+
+/// Whether the read may not have what it asks for, as an external one is told
+/// by its executor. It asks the same each time, so it is told the same.
+fn refused(error: &async_graphql::Error) -> bool {
+    let code = error.extensions.as_ref();
+    let code = code.and_then(|extensions| extensions.get("code"));
+    matches!(code, Some(Value::String(code)) if code == "BAD_REQUEST" || code == "FORBIDDEN")
 }
 
 /// Until nobody waits for any of `done`.
@@ -312,7 +328,10 @@ impl<R: LiveRead> Job<R> {
     /// [`LiveRead::statement`], with no more company than the read may have.
     fn statement(&self) -> (&str, usize) {
         let (statement, most) = self.shared.read.statement(&self.resume);
-        let company = self.shared.company.load(Ordering::Relaxed);
+        let company = match self.again {
+            true => 1,
+            false => self.shared.company.load(Ordering::Relaxed),
+        };
         (statement, most.min(company))
     }
 }
@@ -322,6 +341,7 @@ pub(super) struct Queued<R: LiveRead> {
     shared: Arc<Shared<R>>,
     resume: RequestedLiveResume,
     changes: Option<Arc<Changes>>,
+    again: bool,
     place: Place,
     execution: oneshot::Receiver<Execution<R>>,
 }
@@ -334,6 +354,7 @@ impl<R: LiveRead> Queued<R> {
             shared: Arc::clone(&self.shared),
             resume: self.resume.clone(),
             changes: self.changes.clone(),
+            again: self.again,
             done,
         };
         let queue = &self.shared.queue;
@@ -366,7 +387,11 @@ impl<R: LiveRead> Queued<R> {
             };
             match execution {
                 Ok(execution) => return execution,
-                Err(_) => self.enter(),
+                // It failed, or its worker went away with a runtime.
+                Err(_) => {
+                    self.again = true;
+                    self.enter();
+                }
             }
         }
     }

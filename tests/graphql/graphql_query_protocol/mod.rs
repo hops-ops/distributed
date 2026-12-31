@@ -3584,7 +3584,6 @@ on_each_dialect! {
     shared_reads_review::{
         #[ignore = "PR 647 review: a resume that fails ends the live reads of others"]
         the_history_one_person_resumes_from_ends_nobody_else,
-        #[ignore = "PR 647 review: one timeout ends everyone who shares the read"]
         one_timeout_does_not_end_everyone_who_watches,
         cursors_of_somebody_else_are_refused_however_one_comes,
         tokens_are_equal_for_the_same_person_only,

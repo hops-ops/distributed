@@ -65,9 +65,8 @@ stays its own all the same:
 
 - an execution ends when every subscriber that waits for it has left;
 - a shared statement gets one `statement_timeout`, not one for each read;
-- when it fails, for whatever reason, its reads go back to where they stood
-  in the queue and each executes alone, so a failure ends only the read that
-  caused it;
+- when it fails, each of its reads executes once more, alone (see [Failed live
+  executions](#failed-live-executions));
 - when the database takes more than 500ms for a statement (the wait for a
   connection does not count), one of its reads may be the reason. Half as many
   of them execute together the next time, and half of those after that, so a
@@ -327,11 +326,20 @@ frames, because each client joins at another one.
 ## Failed live executions
 
 A live execution that fails (for example a storage error or statement timeout)
-has no result. The server sends exactly one **failure frame** and then completes
-the operation. The failure ends that subscription: the server sends no more
-frames for it and never attaches a later execution's metadata to the failure
-frame. A failed shared execution ends every subscription that shares it. A
-failure frame has:
+is made once more: its reads, one or many, go back to where they stood in the
+queue and each executes alone. So no read ends for what another one did, nor for
+one timeout. The second failure is the read's, and it ends every subscription
+that waited for that execution: one, if the execution was its own (the read it
+opens with, or a catch-up), and all that share the read, if it was the
+producer's. An external read that its executor refuses (`BAD_REQUEST`,
+`FORBIDDEN`) is not tried again, since it asks the same each time. Everything
+else is: an error that a moment cures, such as no free connection, looks like
+one that stays.
+
+A read that has failed has no result. The server sends exactly one **failure
+frame** and then completes the operation. The failure ends that subscription:
+the server sends no more frames for it and never attaches a later execution's
+metadata to the failure frame. A failure frame has:
 
 - `data` that is `null` or absent;
 - a nonempty `errors` array, where each entry is an object with a string
@@ -355,6 +363,12 @@ admitted cursors, if there are any. The backoff resets when an admitted frame
 arrives, and that frame also replaces the errors. This is how a live query
 recovers after its storage comes back, without a page reload. Disposing the
 last watch or ending the authorization generation cancels a pending reopen.
+
+The subscribers of a shared read get its failure at the same moment, however
+many they are, and nothing at the server spreads their return. The client's
+random share does: they come back over the half second from 0.5s to 1s after it,
+each with one HTTP query and one subscription. If the read fails again the next
+return is spread over one second, then two, up to 15.
 
 A lost connection takes the same path. The client keeps one WebSocket per
 endpoint and credential and runs every live query over it as a separate
