@@ -249,7 +249,7 @@ impl<R: LiveRead> Waiting<R> {
         let Some((first, job)) = others.or_else(|| self.jobs.first_key_value()) else {
             return (self.begun, Vec::new());
         };
-        let (statement, most) = job.shared.statement();
+        let (statement, most) = job.statement();
         let mut places = vec![*first];
         if most > 1 {
             places.extend(
@@ -258,9 +258,7 @@ impl<R: LiveRead> Waiting<R> {
                     .skip(1)
                     .take(LOOKAHEAD)
                     // A refresh does not wait for the rows of others.
-                    .filter(|(place, job)| {
-                        place.0 == first.0 && job.shared.statement().0 == statement
-                    })
+                    .filter(|(place, job)| place.0 == first.0 && job.statement().0 == statement)
                     .map(|(place, _)| *place)
                     .take(most - 1),
             );
@@ -272,12 +270,12 @@ impl<R: LiveRead> Waiting<R> {
     }
 }
 
-impl<R: LiveRead> Shared<R> {
+impl<R: LiveRead> Job<R> {
     /// [`LiveRead::statement`], unless the read executes alone.
     fn statement(&self) -> (&str, usize) {
-        match self.alone.load(Ordering::Relaxed) {
+        match self.shared.alone.load(Ordering::Relaxed) {
             true => ("", 1),
-            false => self.read.statement(),
+            false => self.shared.read.statement(&self.resume),
         }
     }
 }
@@ -345,7 +343,7 @@ impl<R: LiveRead> Queued<R> {
         // it would be lost.
         let mut waiting = lock(&self.shared.queue.waiting);
         while self.place.0 == Reason::Other && waiting.jobs.contains_key(&self.place) {
-            let offer = match changes.poll(interest, LiveEngine::watch)? {
+            let offer = match changes.poll(interest, LiveEngine::stand_by)? {
                 Ok(offer) => offer,
                 Err(news) => return Some(news),
             };

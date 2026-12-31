@@ -11,8 +11,7 @@
 //!   (same-named columns, or `foreign_key` / `target_foreign_key` listing
 //!   through columns in PK order). Join helpers AND those equalities.
 //!
-//! Join equality is centralized in [`join_predicate_direct`] /
-//! [`join_predicate_m2m_pairs`].
+//! Join equality is centralized in [`scan::Hop`].
 //! Dialect SQL fragments live on [`DialectOps`].
 #![allow(clippy::only_used_in_recursion, clippy::too_many_arguments)]
 
@@ -22,6 +21,7 @@ mod error;
 mod evidence;
 mod filter;
 mod projection;
+mod reads;
 mod relationship;
 mod scan;
 
@@ -34,6 +34,6 @@ pub use projection::{
 
 pub(crate) use binds::parse_claim;
 #[cfg(test)]
-pub(crate) use evidence::QueryRecordEvidence;
-pub(crate) use evidence::{ExtractedQueryEvidence, QueryResponsePathSegment};
+pub(crate) use evidence::ScannedRow;
+pub(crate) use evidence::{ExtractedQueryEvidence, QueryResponsePathSegment, Scanned};
 pub(crate) use projection::cell_row_matches;

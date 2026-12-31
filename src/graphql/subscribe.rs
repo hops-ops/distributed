@@ -47,14 +47,12 @@ use tokio::sync::{broadcast, oneshot, Semaphore};
 use tokio::time::Instant;
 
 use crate::read_model::ReadModelChange;
-use crate::table::TableSchema;
 
 use super::compile::{BindValue, QueryPlan, SqlPlan};
 use super::engine::EngineInner;
-use super::execute::{execute_plans, Executed, ProtocolEvidence, ProtocolRead};
+use super::execute::{execute_plans, ExecuteError, Executed, ProtocolEvidence, ProtocolRead};
 use super::external_roots::{ExternalKey, ExternalRead};
-use super::filter::FilterExpr;
-use super::live_engine::{HeldRows, Interest, LiveEngine, Offer, ReadId, Shape};
+use super::live_engine::{HeldRows, Interest, LiveEngine, Offer, ReadId, RowRead, Scan};
 use super::protocol::{ProtocolResponseAccumulator, RequestedLiveResume, TokenScope};
 use super::schema::client_error;
 use super::surface::Surface;
@@ -127,8 +125,11 @@ impl ChangeHub {
         });
     }
 
-    pub(crate) fn shape(&self, schema: &TableSchema, policy: Option<&FilterExpr>) -> Arc<Shape> {
-        lock(&self.engine).shape(schema, policy)
+    /// Look rows up for the scans of `read` until it is dropped.
+    pub(crate) fn watch(&self, read: &mut RowRead) {
+        // A client's filter is taken apart before anyone waits for the lock.
+        let ways = read.scans.iter().map(Scan::ways).collect();
+        lock(&self.engine).watch(read, ways);
     }
 
     fn changes(&self) -> Changes {
@@ -248,16 +249,17 @@ pub(crate) trait LiveRead: Send + Sync + 'static {
     /// it while it waits.
     type Held: Send + Sync + 'static;
 
-    /// Execute `reads`, which have one [`statement`](Self::statement), at
-    /// once, each replaying from the resume with it: an answer for each, in
-    /// order, or one failure for all.
+    /// Execute `reads`, which have one [`statement`](Self::statement) for the
+    /// resume with each, at once, each replaying from there: an answer for
+    /// each, in order, or one failure for all.
     fn execute(
         reads: &[(&Self, RequestedLiveResume)],
     ) -> impl Future<Output = LiveResult<Vec<Answer<Self>>>> + Send;
 
-    /// What the read has in common with those it can execute together with,
-    /// and how many they may be. Without such a thing it executes alone.
-    fn statement(&self) -> (&str, usize) {
+    /// What the read, replaying from `resume`, has in common with those it can
+    /// execute together with, and how many they may be. Without such a thing
+    /// it executes alone.
+    fn statement(&self, _resume: &RequestedLiveResume) -> (&str, usize) {
         ("", 1)
     }
 
@@ -646,41 +648,44 @@ pub(crate) struct PlanRead {
 
 impl LiveRead for PlanRead {
     type Meta = Option<ProtocolEvidence>;
-    /// The rows in the frame, when they and the row policy decide which
-    /// commits alter it.
+    /// The rows the frame was made from, when they decide which commits alter
+    /// it.
     type Held = Option<HeldRows>;
 
     async fn execute(reads: &[(&Self, RequestedLiveResume)]) -> LiveResult<Vec<Answer<Self>>> {
-        // Every read of a registry is its engine's.
-        let Some((PlanRead { inner, .. }, _)) = reads.first() else {
-            return Ok(Vec::new());
-        };
-        let plans: Vec<&SqlPlan> = reads.iter().map(|(read, _)| &*read.plan).collect();
-        let protocol = reads
-            .iter()
-            .map(|(read, resume)| read.protocol_read(resume.clone()))
-            .collect();
-        execute_plans(inner, &inner.pool, true, &plans, protocol)
-            .await
+        let plans = reads.iter().map(|(read, resume)| read.form(resume));
+        let mut executed = Self::execute_as(reads, plans.collect()).await;
+        if let (Err(error), [(read, resume)]) = (&executed, reads) {
+            let query = read.plan.query();
+            if !std::ptr::eq(read.form(resume), query) {
+                // The rows are asked for on top of the query. If the database
+                // answers the query without them, so does the read, and any
+                // change to its tables wakes it. It then asks for them again:
+                // it may only have been out of time, or of connections.
+                tracing::debug!(%error, "live read failed with the rows it is routed by; executing its query alone");
+                executed = Self::execute_as(reads, vec![query]).await;
+            }
+        }
+        executed
             .map(|executed| executed.into_iter().map(frame).collect())
             .map_err(|error| error.client_error())
     }
 
-    fn statement(&self) -> (&str, usize) {
-        let SqlPlan { sql, binds, .. } = &*self.plan;
+    fn statement(&self, resume: &RequestedLiveResume) -> (&str, usize) {
+        let SqlPlan { sql, binds, .. } = self.form(resume);
         (sql, most_together(sql.len(), binds.len()))
     }
 
     fn interest(&self, held: &Self::Held) -> Interest {
-        match (&self.plan.rows, held) {
-            (Some(rows), Some(held)) => rows.interest(held),
+        match (&self.plan.routed, held) {
+            (Some(routed), Some(held)) => routed.rows.interest(held),
             _ => Interest::tables(&self.plan.tables_touched),
         }
     }
 
     fn touched_by(&self, held: &Self::Held, change: &ReadModelChange) -> bool {
-        match (&self.plan.rows, held) {
-            (Some(rows), Some(held)) => rows.touched_by(held, change),
+        match (&self.plan.routed, held) {
+            (Some(routed), Some(held)) => routed.rows.touched_by(held, change),
             _ => names_a_table(change, &self.plan.tables_touched),
         }
     }
@@ -694,6 +699,33 @@ fn most_together(sql: usize, binds: usize) -> usize {
 }
 
 impl PlanRead {
+    /// The statement that replays from `resume`. A resumable frame carries the
+    /// positions of its projections, which every commit to them moves. So its
+    /// rows do not decide which commits alter it, and the next execution does
+    /// not ask for them.
+    fn form(&self, resume: &RequestedLiveResume) -> &SqlPlan {
+        match resume {
+            RequestedLiveResume::Cursors(_) => self.plan.query(),
+            RequestedLiveResume::Absent | RequestedLiveResume::Invalid => &self.plan,
+        }
+    }
+
+    /// Execute `reads`, each by its one of `plans`, which have the same SQL.
+    async fn execute_as(
+        reads: &[(&Self, RequestedLiveResume)],
+        plans: Vec<&SqlPlan>,
+    ) -> Result<Vec<Executed>, ExecuteError> {
+        // Every read of a registry is its engine's.
+        let Some((Self { inner, .. }, _)) = reads.first() else {
+            return Ok(Vec::new());
+        };
+        let protocol = reads
+            .iter()
+            .map(|(read, resume)| read.protocol_read(resume.clone()))
+            .collect();
+        execute_plans(inner, &inner.pool, true, &plans, protocol).await
+    }
+
     fn protocol_read(&self, resume: RequestedLiveResume) -> Option<ProtocolRead> {
         let ((role_surface, scope), runtime) =
             self.protocol.as_ref().zip(self.inner.protocol.as_ref())?;
@@ -735,8 +767,7 @@ fn frame(executed: Executed) -> (LiveFrame<Option<ProtocolEvidence>>, Option<Hel
         .filter(|live| live.mode == super::protocol::DistributedLiveMode::Resumable)
         .map(|live| RequestedLiveResume::Cursors(live.cursors.clone()))
         .unwrap_or(RequestedLiveResume::Absent);
-    // A resumable frame also carries its projections' positions, which
-    // every commit to them moves.
+    // See [`PlanRead::form`].
     let held = executed
         .held
         .filter(|_| matches!(next, RequestedLiveResume::Absent));

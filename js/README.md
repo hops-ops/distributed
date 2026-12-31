@@ -444,12 +444,17 @@ one shared command runtime and its definitions on the first command. Queries,
 SSR, hydration, and route prefetch keep their existing behavior. The default
 `provideDistributed` and framework-neutral `createCommands` remain eager.
 
-To load command code before an interaction, call `await client.preloadCommands()`
-when opening an editor or focusing an editing control. This imports code without
-sending a command. The first cold command waits for this import before optimistic
-feedback can appear; failed imports reject and can be retried. Imports never
-replay commands. Pending receipts and status recovery remain owned by the shared
-client across route changes. On controlled reload, an existing
+The rules that filter, order and place predicted rows in lists arrive with that
+command code; until then every list is shown as the server confirmed it.
+
+To load command code before an interaction, call
+`await client.preloadCommands()` when opening an editor or focusing an editing
+control. This imports code without sending a command. The first cold command
+waits for this import before optimistic feedback can appear. A failed import
+rejects the command, with nothing shown or sent, and the next call imports
+again; Chromium answers that with the same failure until the page reloads.
+Imports never replay commands. Pending receipts and status recovery remain owned
+by the shared client across route changes. On controlled reload, an existing
 `reload.recoverPendingCommands` callback runs after lazy command code is ready;
 applications still own that callback's recovery policy.
 

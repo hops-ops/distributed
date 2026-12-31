@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value as JsonValue;
 
@@ -10,10 +10,51 @@ const MAX_QUERY_EVIDENCE_NODES: usize = 1_024;
 const MAX_QUERY_EVIDENCE_KEY_FIELDS: usize = 64;
 const MAX_QUERY_EVIDENCE_RECORDS: usize = 4_096;
 
+/// The member of a statement's result that holds the query's own result, when
+/// the statement also returns sets of its own.
+pub(super) const QUERY_RESULT_KEY: &str = "result";
+/// Rows a live read holds, of all scans together.
+pub(super) const MAX_SCANNED_ROWS: usize = 4_096;
+
 #[derive(Clone, Debug)]
 pub(crate) struct QueryEvidencePlan {
     root_response_key: String,
     root: QueryEvidenceNode,
+    /// Sets beside the result. If there are any, the result itself is under
+    /// [`QUERY_RESULT_KEY`].
+    sets: Vec<ScannedSetPlan>,
+}
+
+/// The place of a scan's rows in the result, for the live engine.
+#[derive(Clone, Debug)]
+pub(super) struct ScannedRowPlan {
+    pub(super) scan: usize,
+    /// The keys of the row's object that hold [`ScannedRow::values`].
+    pub(super) hidden_keys: Vec<String>,
+}
+
+/// Rows a scan holds that the result does not show, as a list of
+/// [`ScannedRow::values`]: `null` when there are more than were asked for.
+#[derive(Clone, Debug)]
+pub(super) struct ScannedSetPlan {
+    pub(super) scan: usize,
+    pub(super) hidden_key: String,
+}
+
+/// One row that one scan of a live statement holds.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ScannedRow {
+    pub(crate) scan: usize,
+    /// Its primary key, then the columns other scans link to.
+    pub(crate) values: Vec<JsonValue>,
+}
+
+/// What a live statement tells of the rows it scanned.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Scanned {
+    pub(crate) rows: Vec<ScannedRow>,
+    /// The scans that hold more rows than are told.
+    pub(crate) untold: BTreeSet<usize>,
 }
 
 #[derive(Clone, Debug)]
@@ -25,6 +66,8 @@ pub(super) enum QueryEvidenceNode {
 #[derive(Clone, Debug)]
 pub(super) struct QueryEvidenceObjectPlan {
     pub(super) record: Option<QueryEvidenceRecordPlan>,
+    /// Whose row the object is, in a statement that is routed by row.
+    pub(super) scanned: Option<ScannedRowPlan>,
     pub(super) fields: Vec<QueryEvidenceFieldPlan>,
 }
 
@@ -72,6 +115,7 @@ pub(crate) struct ExtractedQueryEvidence {
     /// retain. Hidden fields were still removed, but callers must use their
     /// conservative causal fallback instead of partial evidence.
     pub(crate) complete: bool,
+    pub(crate) scanned: Scanned,
 }
 
 #[derive(Default)]
@@ -85,17 +129,28 @@ struct QueryEvidenceExtraction {
     records: Vec<QueryRecordEvidence>,
     records_seen: usize,
     overflowed: bool,
+    scanned: Scanned,
     first_error: Option<String>,
 }
 
 impl QueryEvidencePlan {
-    pub(super) fn new(root_response_key: String, root: QueryEvidenceNode) -> Result<Self, String> {
+    /// Whether the statement returns rows beside its result.
+    pub(super) fn has_sets(&self) -> bool {
+        !self.sets.is_empty()
+    }
+
+    pub(super) fn new(
+        root_response_key: String,
+        root: QueryEvidenceNode,
+        sets: Vec<ScannedSetPlan>,
+    ) -> Result<Self, String> {
         validate_response_key(&root_response_key).map_err(|e| e.to_string())?;
         let mut size = QueryEvidencePlanSize::default();
         root.validate(&mut size)?;
         Ok(Self {
             root_response_key,
             root,
+            sets,
         })
     }
 
@@ -107,7 +162,19 @@ impl QueryEvidencePlan {
         let mut path = vec![QueryResponsePathSegment::Field(
             self.root_response_key.clone(),
         )];
+        let mut beside = serde_json::Map::new();
+        if self.has_sets() {
+            if let JsonValue::Object(map) = value {
+                beside = std::mem::take(map);
+            }
+            let result = beside.remove(QUERY_RESULT_KEY);
+            *value = result.ok_or("query result is missing beside its sets")?;
+        }
+        // What the read shows comes first: it is what must be known best.
         self.root.visit_and_strip(value, &mut path, &mut extraction);
+        for set in &self.sets {
+            extraction.take_set(set, beside.remove(&set.hidden_key));
+        }
 
         if let Some(error) = extraction.first_error {
             return Err(error);
@@ -118,6 +185,7 @@ impl QueryEvidencePlan {
         Ok(ExtractedQueryEvidence {
             records: extraction.records,
             complete: !extraction.overflowed,
+            scanned: extraction.scanned,
         })
     }
 }
@@ -154,8 +222,8 @@ impl QueryEvidenceNode {
                             "query causal-evidence plan exceeds {MAX_QUERY_EVIDENCE_KEY_FIELDS} key fields"
                         ));
                     }
-                    let mut hidden_keys = std::collections::BTreeSet::new();
-                    let mut columns = std::collections::BTreeSet::new();
+                    let mut hidden_keys = BTreeSet::new();
+                    let mut columns = BTreeSet::new();
                     for key in &record.key_fields {
                         if !key.hidden_key.starts_with(QUERY_EVIDENCE_HIDDEN_PREFIX)
                             || is_valid_graphql_name(&key.hidden_key)
@@ -171,7 +239,7 @@ impl QueryEvidenceNode {
                     }
                 }
 
-                let mut response_keys = std::collections::BTreeSet::new();
+                let mut response_keys = BTreeSet::new();
                 for field in &object.fields {
                     validate_response_key(&field.storage_key).map_err(|e| e.to_string())?;
                     validate_response_key(&field.response_key).map_err(|e| e.to_string())?;
@@ -246,6 +314,16 @@ impl QueryEvidenceObjectPlan {
         path: &mut Vec<QueryResponsePathSegment>,
         extraction: &mut QueryEvidenceExtraction,
     ) {
+        if let Some(plan) = &self.scanned {
+            let values = plan.hidden_keys.iter().map(|key| map.get(key).cloned());
+            match values.collect::<Option<Vec<_>>>() {
+                Some(values) => extraction.scan(plan.scan, values),
+                None => extraction.record_error(format!(
+                    "query result is missing a scanned column at {}",
+                    format_response_path(path)
+                )),
+            }
+        }
         if let Some(record) = &self.record {
             let mut key_columns = BTreeMap::new();
             let mut complete_key = true;
@@ -277,6 +355,10 @@ impl QueryEvidenceObjectPlan {
                     extraction.overflowed = true;
                 }
             }
+        }
+
+        for key in self.scanned.iter().flat_map(|plan| &plan.hidden_keys) {
+            map.remove(key);
         }
 
         // A newer compiler or malformed row must not leak an unrecognized
@@ -312,6 +394,31 @@ impl QueryEvidenceObjectPlan {
 }
 
 impl QueryEvidenceExtraction {
+    fn scan(&mut self, scan: usize, values: Vec<JsonValue>) {
+        if self.scanned.rows.len() == MAX_SCANNED_ROWS {
+            self.scanned.untold.insert(scan);
+        } else {
+            self.scanned.rows.push(ScannedRow { scan, values });
+        }
+    }
+
+    fn take_set(&mut self, set: &ScannedSetPlan, rows: Option<JsonValue>) {
+        match rows {
+            Some(JsonValue::Null) => {
+                self.scanned.untold.insert(set.scan);
+            }
+            Some(JsonValue::Array(rows)) => {
+                for row in rows {
+                    match row {
+                        JsonValue::Array(values) => self.scan(set.scan, values),
+                        _ => self.record_error("a set holds something else than rows".into()),
+                    }
+                }
+            }
+            _ => self.record_error("query result is missing a set beside it".into()),
+        }
+    }
+
     fn record_error(&mut self, error: String) {
         if self.first_error.is_none() {
             self.first_error = Some(error);
@@ -340,7 +447,7 @@ fn format_response_path(path: &[QueryResponsePathSegment]) -> String {
 #[cfg(test)]
 mod query_evidence_tests {
     use super::super::dialect::SqlDialect;
-    use super::super::projection::{chunked_json_object, record_identity_projection};
+    use super::super::projection::{chunked_json_object, hidden_columns};
     use super::*;
     use crate::table::{ColumnType, PrimaryKey, TableColumn, TableKind, TableSchema};
 
@@ -373,6 +480,7 @@ mod query_evidence_tests {
                     })
                     .collect(),
             }),
+            scanned: None,
             fields,
         })
     }
@@ -414,6 +522,7 @@ mod query_evidence_tests {
                     ),
                 ],
             )),
+            Vec::new(),
         )
         .unwrap();
 
@@ -531,6 +640,7 @@ mod query_evidence_tests {
         let plan = QueryEvidencePlan::new(
             "itemAlias".into(),
             object_node(Some("Item"), &["item_id"], Vec::new()),
+            Vec::new(),
         )
         .unwrap();
         let mut value = object([
@@ -557,6 +667,7 @@ mod query_evidence_tests {
         let plan = QueryEvidencePlan::new(
             "items".into(),
             list_node(object_node(Some("Item"), &["id"], Vec::new())),
+            Vec::new(),
         )
         .unwrap();
         let unexpected = hidden(99);
@@ -585,6 +696,7 @@ mod query_evidence_tests {
         let plan = QueryEvidencePlan::new(
             "items".into(),
             list_node(object_node(Some("Item"), &["id"], Vec::new())),
+            Vec::new(),
         )
         .unwrap();
         let mut value = JsonValue::Array(
@@ -603,6 +715,90 @@ mod query_evidence_tests {
             .all(|value| value.as_object().unwrap().is_empty()));
     }
 
+    /// A page of one scan whose rows carry a link, beside the sets of two
+    /// others.
+    fn scanned_plan() -> QueryEvidencePlan {
+        let row = QueryEvidenceObjectPlan {
+            record: None,
+            scanned: Some(ScannedRowPlan {
+                scan: 0,
+                hidden_keys: vec![hidden(0), hidden(1)],
+            }),
+            fields: Vec::new(),
+        };
+        let set = |scan| ScannedSetPlan {
+            scan,
+            hidden_key: set_key(scan),
+        };
+        QueryEvidencePlan::new(
+            "items".into(),
+            list_node(QueryEvidenceNode::Object(row)),
+            vec![set(1), set(2)],
+        )
+        .unwrap()
+    }
+
+    fn set_key(scan: usize) -> String {
+        format!("{QUERY_EVIDENCE_HIDDEN_PREFIX}set_{scan}")
+    }
+
+    /// A result of as many rows, with sets of as many. `None` is a set of more
+    /// than were asked for.
+    fn scanned_result(shown: usize, sets: [Option<usize>; 2]) -> JsonValue {
+        let rows = (0..shown).map(|_| {
+            object([
+                (hidden(0), serde_json::json!("a")),
+                (hidden(1), JsonValue::Null),
+                ("label".into(), serde_json::json!("one")),
+            ])
+        });
+        let set = |rows: usize| (0..rows).map(|row| serde_json::json!([row])).collect();
+        object([
+            (set_key(1), sets[0].map_or(JsonValue::Null, set)),
+            (set_key(2), sets[1].map_or(JsonValue::Null, set)),
+            (QUERY_RESULT_KEY.to_string(), rows.collect()),
+        ])
+    }
+
+    #[test]
+    fn scanned_rows_are_told_apart_by_scan_and_removed() {
+        let mut value = scanned_result(1, [Some(1), Some(2)]);
+        let extracted = scanned_plan().extract_and_strip(&mut value).unwrap();
+        assert_eq!(value, serde_json::json!([{ "label": "one" }]));
+        let row = |scan, values: JsonValue| ScannedRow {
+            scan,
+            values: values.as_array().unwrap().clone(),
+        };
+        let rows = vec![
+            row(0, serde_json::json!(["a", null])),
+            row(1, serde_json::json!([0])),
+            row(2, serde_json::json!([0])),
+            row(2, serde_json::json!([1])),
+        ];
+        let untold = BTreeSet::new();
+        assert_eq!(extracted.scanned, Scanned { rows, untold });
+    }
+
+    #[test]
+    fn a_scan_of_more_rows_than_are_held_is_untold_and_no_other_is() {
+        const MOST: usize = MAX_SCANNED_ROWS;
+        for (shown, sets, untold) in [
+            (1, [Some(MOST - 1), Some(0)], &[][..]),
+            (1, [Some(MOST), Some(0)], &[1]),
+            (1, [Some(MOST - 1), Some(1)], &[2]),
+            (1, [None, Some(MOST - 1)], &[1]),
+            (MOST, [Some(0), Some(0)], &[]),
+            (MOST + 1, [Some(0), Some(1)], &[0, 2]),
+        ] {
+            let mut value = scanned_result(shown, sets);
+            let extracted = scanned_plan().extract_and_strip(&mut value).unwrap();
+            let scanned = extracted.scanned;
+            assert!(scanned.rows.len() <= MOST);
+            assert!(scanned.untold.iter().eq(untold), "{shown} {sets:?}");
+            assert_eq!(value[0], serde_json::json!({ "label": "one" }));
+        }
+    }
+
     #[test]
     fn evidence_plan_rejects_key_field_and_node_bounds() {
         let too_many_keys = (0..=MAX_QUERY_EVIDENCE_KEY_FIELDS)
@@ -612,6 +808,7 @@ mod query_evidence_tests {
         let error = QueryEvidencePlan::new(
             "items".into(),
             object_node(Some("Wide"), &key_refs, Vec::new()),
+            Vec::new(),
         )
         .unwrap_err();
         assert!(error.contains("key fields"), "{error}");
@@ -620,7 +817,7 @@ mod query_evidence_tests {
         for _ in 0..MAX_QUERY_EVIDENCE_NODES {
             deep = list_node(deep);
         }
-        let error = QueryEvidencePlan::new("items".into(), deep).unwrap_err();
+        let error = QueryEvidencePlan::new("items".into(), deep, Vec::new()).unwrap_err();
         assert!(error.contains("nodes"), "{error}");
     }
 
@@ -647,9 +844,11 @@ mod query_evidence_tests {
             kind: TableKind::ReadModel,
         };
         let mut bytes_paths = Vec::new();
-        let (pairs, record) = record_identity_projection(
+        let key = ["sequence_id", "digest_bytes"];
+        let (pairs, keys) = hidden_columns(
             SqlDialect::Sqlite,
             &schema,
+            &key,
             "t7",
             &mut bytes_paths,
             "childrenAlias",
@@ -657,9 +856,7 @@ mod query_evidence_tests {
         .unwrap();
 
         assert_eq!(pairs.len(), 2);
-        let record = record.expect("client-normalized identity evidence");
-        assert_eq!(record.model, "Composite");
-        assert_eq!(record.key_fields[0].column, "sequence_id");
+        assert_eq!(keys[0].column, "sequence_id");
         assert_eq!(pairs[0].0, hidden(0));
         assert_eq!(pairs[0].1, "t7.\"sequence_id\"");
         assert_eq!(pairs[1].0, hidden(1));
@@ -669,9 +866,15 @@ mod query_evidence_tests {
         assert!(sql.contains(QUERY_EVIDENCE_HIDDEN_PREFIX), "{sql}");
         assert!(!sql.contains("'visible'"), "{sql}");
 
-        let (postgres_pairs, _) =
-            record_identity_projection(SqlDialect::Postgres, &schema, "t7", &mut Vec::new(), "")
-                .unwrap();
+        let (postgres_pairs, _) = hidden_columns(
+            SqlDialect::Postgres,
+            &schema,
+            &key,
+            "t7",
+            &mut Vec::new(),
+            "",
+        )
+        .unwrap();
         assert_eq!(postgres_pairs[0].1, "t7.\"sequence_id\"");
         assert!(
             postgres_pairs[1].1.contains("replace(encode(")

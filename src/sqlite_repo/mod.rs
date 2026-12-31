@@ -134,7 +134,7 @@ impl crate::sqlx_repo::read_model::SqlxReadModelBackend for Sqlite {
     const BACKEND: &'static str = SQLITE_BACKEND;
     const INTEGER_STORAGE: &'static str = SIGNED_INTEGER_STORAGE;
 
-    fn push_row_value_bind(
+    fn push_stored_value_bind(
         builder: &mut QueryBuilder<Sqlite>,
         value: RowValue,
         column: &TableColumn,

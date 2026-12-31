@@ -7,6 +7,7 @@ import { sameScope } from '../distributed-replica/hydration.js';
 import { compareCodeUnits } from '../../lib/compare-code-units.js';
 import { matchReplicaTrustedPresetInventory } from '../commands/presets.js';
 import { prepareReplicaCommandWithTrustedPresets } from '../commands/prepare.js';
+import { createReplicaIndexMaintenanceRegistry } from '../index-maintenance/registry.js';
 import { verifyReplicaCommandReceipt } from '../commands/receipt.js';
 import { validateUuidV7 } from '../commands/util.js';
 import type {
@@ -58,6 +59,7 @@ import { ReplicaCommandRuntimeError } from './errors.js';
 import {
 	replicaCommandAuthority,
 	replicaCommandFreshness,
+	replicaCommandIndexMaintenance,
 	replicaCommandProjectionDelta,
 	replicaCommandReadRecord,
 	replicaResultObservation,
@@ -483,6 +485,7 @@ export function createReplicaCommandRuntime<
 		);
 	}
 	const registration = replica[replicaCommandAuthority]?.(contract);
+	replica[replicaCommandIndexMaintenance]?.(createReplicaIndexMaintenanceRegistry);
 	/*
 	 * Per-command state. Every entry ends with its command's optimistic layer:
 	 *

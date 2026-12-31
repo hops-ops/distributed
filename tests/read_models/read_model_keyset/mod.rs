@@ -104,15 +104,17 @@ async fn exercise<S: ReadModelWritePlanStore + RelationalReadModelQueryStore>(st
     assert_eq!(rows[0].data.id, "candidate-099-new");
     assert_eq!(rows[1].data.id, "candidate-100");
     assert_eq!(rows[1].version, 2);
-    let mut null = filter("repo");
-    null.insert("source", RowValue::Null);
-    null.insert("generation", RowValue::U64(2));
-    let page = store
-        .scan_read_model(ReadModelScanRequest::new::<ScanCandidate>(null, 100, None).unwrap())
-        .await
-        .unwrap();
-    assert_eq!(page.rows.len(), 2);
-    assert!(page.next.is_none());
+    for generation in [RowValue::U64(2), RowValue::I64(2)] {
+        let mut null = filter("repo");
+        null.insert("source", RowValue::Null);
+        null.insert("generation", generation);
+        let page = store
+            .scan_read_model(ReadModelScanRequest::new::<ScanCandidate>(null, 100, None).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(page.rows.len(), 2);
+        assert!(page.next.is_none());
+    }
     let empty = store
         .scan_read_model(
             ReadModelScanRequest::new::<ScanCandidate>(filter("absent"), 100, None).unwrap(),

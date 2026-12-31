@@ -11,7 +11,7 @@ where
 {
     fn commit_write_plan(
         &self,
-        plan: TableWritePlan,
+        mut plan: TableWritePlan,
     ) -> impl Future<Output = Result<(), TableStoreError>> + Send + '_ {
         async move {
             let tables: std::collections::BTreeSet<String> = plan
@@ -19,7 +19,7 @@ where
                 .iter()
                 .map(|m| m.table_name().to_string())
                 .collect();
-            plan.validate()?;
+            plan.conform()?;
             // The ownership fences are read before the rows are written.
             let mut tx = self
                 .pool

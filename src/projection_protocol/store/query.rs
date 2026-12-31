@@ -28,13 +28,14 @@ impl ProjectionQuerySnapshotRequest {
         codec: &ProjectionScopeCodec,
         partition: Option<&serde_json::Value>,
         model: &str,
-        key: RowKey,
+        mut key: RowKey,
     ) -> Result<Self, ProjectionProtocolError> {
         let schema = codec.registered_schema_owned(model).map_err(|error| {
             ProjectionProtocolError::InvalidBatch(format!(
                 "invalid projection query snapshot model: {error}"
             ))
         })?;
+        crate::table::conform_key(&schema, &mut key)?;
         let partition = codec.encode_partition(partition).map_err(|error| {
             ProjectionProtocolError::InvalidBatch(format!(
                 "invalid projection query snapshot partition: {error}"
@@ -58,7 +59,7 @@ impl ProjectionQuerySnapshotRequest {
                 field: "projection query model",
             });
         }
-        crate::table::validate_key(&self.schema, &self.key)?;
+        crate::table::conform_key(&self.schema, &mut self.key.clone())?;
 
         Ok(())
     }
@@ -280,14 +281,14 @@ impl ProjectionLiveRecordRequest {
     pub(crate) fn new(
         codec: &ProjectionScopeCodec,
         model: &str,
-        key: RowKey,
+        mut key: RowKey,
     ) -> Result<Self, ProjectionProtocolError> {
         let schema = codec.registered_schema_owned(model).map_err(|error| {
             ProjectionProtocolError::InvalidBatch(format!(
                 "invalid projection live-record model: {error}"
             ))
         })?;
-        crate::table::validate_key(&schema, &key)?;
+        crate::table::conform_key(&schema, &mut key)?;
         let canonical_key_bytes =
             codec
                 .encode_unpartitioned_row_key(model, &key)
@@ -311,7 +312,7 @@ impl ProjectionLiveRecordRequest {
     }
 
     pub(crate) fn validate(&self) -> Result<(), ProjectionProtocolError> {
-        crate::table::validate_key(&self.schema, &self.key)?;
+        crate::table::conform_key(&self.schema, &mut self.key.clone())?;
         if self.canonical_key_bytes.is_empty()
             || self.canonical_key_bytes.len() > super::MAX_PROJECTION_RECORD_KEY_BYTES
         {

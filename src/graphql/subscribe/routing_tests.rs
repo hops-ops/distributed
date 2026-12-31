@@ -37,9 +37,14 @@ struct LiveNotes {
 }
 
 const TABLE: &str = "live_notes";
+/// For a statement or a connection: what is measured is never whether a loaded
+/// machine keeps up.
+const PATIENCE: Duration = Duration::from_secs(120);
 
+mod forms;
 mod pace;
 mod race;
+mod review;
 mod wide;
 
 fn registry() -> TableSchemaRegistry {
@@ -123,6 +128,7 @@ fn builder(
         .identity(IdentityConfig::dev_headers())
         .roles(&["owner", "member", "junior", "admin"])
         .model::<LiveNotes>(permissions)
+        .statement_timeout(PATIENCE)
         .change_stream(changes)
 }
 

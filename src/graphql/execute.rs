@@ -118,8 +118,7 @@ pub(crate) struct Executed {
     pub(crate) value: Value,
     /// Present exactly when a [`ProtocolRead`] was given.
     pub(crate) protocol: Option<ProtocolEvidence>,
-    /// The rows the result holds, when the plan routes commits by row and
-    /// they are all known.
+    /// The rows the result holds, when the plan routes commits by row.
     pub(crate) held: Option<HeldRows>,
 }
 
@@ -266,7 +265,10 @@ where
         executed.push(Executed {
             value,
             protocol: None,
-            held: plan.rows.as_ref().and_then(|rows| rows.hold(&evidence)),
+            held: plan
+                .routed
+                .as_ref()
+                .map(|routed| routed.rows.hold(&evidence.scanned)),
         });
         extracted.push(evidence);
     }

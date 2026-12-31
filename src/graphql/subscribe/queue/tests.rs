@@ -55,7 +55,7 @@ impl LiveRead for Numbered {
         Ok(reads.iter().map(answer).collect())
     }
 
-    fn statement(&self) -> (&str, usize) {
+    fn statement(&self, _: &RequestedLiveResume) -> (&str, usize) {
         (self.statement, 8)
     }
 

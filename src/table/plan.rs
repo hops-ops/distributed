@@ -17,7 +17,11 @@ impl TableWritePlan {
         self.mutations.is_empty()
     }
 
-    pub fn validate(&self) -> Result<(), TableStoreError> {
-        self.mutations.iter().try_for_each(TableMutation::validate)
+    /// Validate every mutation against its schema, and make every value the
+    /// variant its column stores.
+    pub fn conform(&mut self) -> Result<(), TableStoreError> {
+        self.mutations
+            .iter_mut()
+            .try_for_each(TableMutation::conform)
     }
 }
