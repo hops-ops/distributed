@@ -48,6 +48,7 @@ mod forms;
 mod pace;
 mod race;
 mod review;
+mod shared;
 mod wide;
 
 fn registry() -> TableSchemaRegistry {

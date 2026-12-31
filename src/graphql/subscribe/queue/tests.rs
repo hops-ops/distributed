@@ -57,7 +57,7 @@ impl LiveRead for Numbered {
 
     fn statement(&self, resume: &RequestedLiveResume) -> (&str, usize) {
         match resume {
-            RequestedLiveResume::Cursors(_) => (self.statement, 8),
+            RequestedLiveResume::Positions(_) => (self.statement, 8),
             _ => ("from the start", 8),
         }
     }

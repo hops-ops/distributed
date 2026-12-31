@@ -1,9 +1,12 @@
+use std::sync::Arc;
+
 use serde::{Deserialize, Serialize};
 
 use crate::graphql::client_manifest::DISTRIBUTED_CLIENT_PROTOCOL_VERSION;
 
-use super::OpaqueProtocolToken;
+use super::{OpaqueProtocolToken, TokenScope};
 use crate::graphql::difference::Change;
+use crate::projection_protocol::ProjectionEpoch;
 
 /// Stable command lifecycle vocabulary exposed to generated clients.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -140,8 +143,17 @@ pub(crate) enum RequestedLiveResume {
     #[default]
     Absent,
     Invalid,
-    Cursors(Vec<DistributedLiveCursor>),
+    /// What a client presents, and the scope of who presents it: nobody else's
+    /// cursors are theirs to resume from.
+    Cursors(Vec<DistributedLiveCursor>, Arc<TokenScope>),
+    /// Where the last frame of the server's own read left off. It says nothing
+    /// of who got that frame.
+    Positions(LivePositions),
 }
+
+/// The epoch and the position of each projection that a read follows. A
+/// projection has no epoch until its first write.
+pub(crate) type LivePositions = Arc<[(Option<ProjectionEpoch>, u64)]>;
 
 /// Comparable position for one projector/partition member of an exact query
 /// index snapshot. Positions from different `scopeToken`s are incomparable.

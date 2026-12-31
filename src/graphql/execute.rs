@@ -28,12 +28,10 @@ use super::compile::{BindValue, ExtractedQueryEvidence};
 use super::delivery::{GatewayVersionStore, VersionError, VersionVector};
 use super::engine::{EngineInner, GraphqlPool};
 use super::live_engine::HeldRows;
-use super::protocol::{
-    DistributedLiveMetadata, DistributedQuerySnapshot, ProtocolResponseAccumulator,
-    RequestedLiveResume,
-};
+use super::protocol::{ProtocolResponseAccumulator, RequestedLiveResume};
 #[cfg(any(feature = "sqlite", feature = "postgres"))]
 use super::query_protocol::finish_protocol_queries;
+use super::query_protocol::ProtocolEvidence;
 use super::surface::Surface;
 use crate::projection_protocol::ProjectionProtocolError;
 
@@ -109,7 +107,9 @@ fn is_statement_timeout(error: &sqlx::Error) -> bool {
 /// The causal protocol's evidence consumer for one execution.
 pub(crate) struct ProtocolRead {
     pub(crate) role_surface: Arc<Surface>,
-    pub(crate) accumulator: ProtocolResponseAccumulator,
+    /// Whom the read is for, when it is for one alone: the cursors a client
+    /// presents must be theirs. The evidence does not depend on it.
+    pub(crate) accumulator: Option<ProtocolResponseAccumulator>,
     /// `Some` for a live query: also read the resume metadata.
     pub(crate) live_resume: Option<RequestedLiveResume>,
 }
@@ -120,11 +120,6 @@ pub(crate) struct Executed {
     pub(crate) protocol: Option<ProtocolEvidence>,
     /// The rows the result holds, when the plan routes commits by row.
     pub(crate) held: Option<HeldRows>,
-}
-
-pub(crate) struct ProtocolEvidence {
-    pub(crate) snapshot: DistributedQuerySnapshot,
-    pub(crate) live: Option<DistributedLiveMetadata>,
 }
 
 /// Run `plan` on `pool`: [`execute_plans`] for one.
@@ -238,10 +233,13 @@ where
     for<'r> &'r str: sqlx::ColumnIndex<DB::Row>,
 {
     for (plan, read) in plans.iter().zip(protocol.iter().flatten()) {
+        let Some(accumulator) = &read.accumulator else {
+            continue;
+        };
         // Matching compiler plans share one comparable snapshot scope, so a
         // lagging refresh is never authoritative over a newer live frame
         // merely because the transport operation differs.
-        read.accumulator
+        accumulator
             .bind_query_snapshot_scope(&plan.snapshot_scope())
             .map_err(|error| {
                 ExecuteError::failed(format!("query snapshot scope failed: {error}"))
@@ -372,15 +370,16 @@ where
         finish_protocol_queries::<DB>(connection, &inner.query_protocol, queries.collect()).await?;
     #[cfg(feature = "gateway")]
     for (plan, read) in plans.iter().zip(&reads) {
-        if !read.accumulator.gateway_enabled() {
+        let accumulator = read.accumulator.as_ref();
+        let Some(accumulator) = accumulator.filter(|one| one.gateway_enabled()) else {
             continue;
-        }
+        };
         if let Some(store) = &inner.gateway_versions {
             if store.covers(&plan.tables_touched) {
                 let versions = DB::gateway_versions(store, connection, &plan.tables_touched)
                     .await
                     .map_err(|error| ExecuteError::Failed(error.to_string()))?;
-                read.accumulator
+                accumulator
                     .record_gateway_versions(&versions)
                     .map_err(|error| ExecuteError::Failed(error.to_string()))?;
             }

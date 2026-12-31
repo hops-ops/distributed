@@ -382,7 +382,7 @@ async fn a_read_that_resumes_executes_its_query_alone() {
     let read = PlanRead {
         inner: Arc::clone(&engine.inner),
         plan,
-        protocol: None,
+        role_surface: None,
     };
     let (routed, query) = (&*read.plan.sql, &*read.plan.query().sql);
     assert_ne!(routed, query);

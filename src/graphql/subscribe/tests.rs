@@ -6,7 +6,6 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use futures_util::{FutureExt, StreamExt};
 
 use super::*;
-use crate::graphql::protocol::{DistributedLiveCursor, ProtocolTokenCodec, ProtocolTokenPurpose};
 
 /// Carried by every frame, so its count is the number of frames in memory.
 type Payload = Arc<()>;
@@ -45,14 +44,7 @@ struct Counted {
 }
 
 pub(super) fn cursor(data: u64) -> RequestedLiveResume {
-    let token = ProtocolTokenCodec::new([7; 32])
-        .issue(ProtocolTokenPurpose::LiveResume, &data)
-        .unwrap();
-    RequestedLiveResume::Cursors(vec![DistributedLiveCursor {
-        projection: "p".into(),
-        position: data.to_string(),
-        token,
-    }])
+    RequestedLiveResume::Positions([(None, data)].into())
 }
 
 impl LiveRead for Counted {

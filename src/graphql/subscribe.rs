@@ -11,10 +11,12 @@
 //!    change that can alter its last result (`super::live_engine`). It then
 //!    executes once and publishes the frame to every subscriber.
 //! 3. Each subscriber keeps its own hash gate and protocol envelope. A frame
-//!    whose replay starts where the subscriber's last frame ended, and whose
-//!    execution began after the subscriber's own last one, is taken as is;
-//!    otherwise (the subscriber joined between frames, or skipped one while it
-//!    was slow) the subscriber executes once from its own cursors.
+//!    says nothing of who asked, and each subscriber records its evidence in
+//!    tokens of its own ([`ProtocolEvidence::record`]). A frame whose replay
+//!    starts where the subscriber's last frame ended, and whose execution began
+//!    after the subscriber's own last one, is taken as is; otherwise (the
+//!    subscriber joined between frames, or skipped one while it was slow) the
+//!    subscriber executes once from where its last frame ended.
 //!
 //! Neither executing nor publishing waits on a subscriber: the entry holds
 //! only the latest frame, so a slow subscriber skips frames instead of
@@ -51,10 +53,11 @@ use crate::read_model::ReadModelChange;
 
 use super::compile::{BindValue, QueryPlan, SelectionNode, SqlPlan};
 use super::engine::EngineInner;
-use super::execute::{execute_plans, ExecuteError, Executed, ProtocolEvidence, ProtocolRead};
+use super::execute::{execute_plans, ExecuteError, Executed, ProtocolRead};
 use super::external_roots::{ExternalKey, ExternalRead};
 use super::live_engine::{HeldRows, Interest, LiveEngine, Offer, ReadId, RowRead, Scan};
-use super::protocol::{ProtocolResponseAccumulator, RequestedLiveResume, TokenScope};
+use super::protocol::{DistributedLiveMode, ProtocolResponseAccumulator, RequestedLiveResume};
+use super::query_protocol::ProtocolEvidence;
 use super::schema::client_error;
 use super::surface::Surface;
 
@@ -637,13 +640,16 @@ impl<R: LiveRead> Subscriber<R> {
     }
 }
 
-/// What makes two catalog live subscriptions one read.
+/// What makes two catalog live subscriptions one read, whoever asks.
 ///
 /// The plan's SQL and binds carry every row policy and claim value; the
-/// role selects the surface its evidence is read under; protocol tokens are
-/// MACs over the cache scope (privilege, asserted roles, principal partition
-/// and every claim a policy reads) and schema hash. Live subscriptions never
-/// carry a gateway capture (`enable_delivery_capture` admits queries only).
+/// role selects the surface its evidence is read under. Nothing else of a
+/// session reaches an execution, and nothing an execution gives is bound to
+/// one: protocol tokens, which are MACs over the cache scope (privilege,
+/// asserted roles, principal partition and every claim a policy reads) and
+/// schema hash, are issued as each subscriber records a frame. Live
+/// subscriptions never carry a gateway capture (`enable_delivery_capture`
+/// admits queries only).
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub(crate) struct PlanKey {
     role: String,
@@ -654,16 +660,14 @@ pub(crate) struct PlanKey {
     binds: Vec<BindValue>,
     tables: Vec<String>,
     bytes_hex_paths: Vec<String>,
-    protocol: Option<Arc<TokenScope>>,
 }
 
 /// A compiled catalog plan, re-executed live.
 pub(crate) struct PlanRead {
     inner: Arc<EngineInner>,
     plan: Arc<SqlPlan>,
-    /// The role surface and what its tokens are bound to, under the causal
-    /// protocol.
-    protocol: Option<(Arc<Surface>, Arc<TokenScope>)>,
+    /// Under the causal protocol, what the role may see.
+    role_surface: Option<Arc<Surface>>,
 }
 
 impl LiveRead for PlanRead {
@@ -728,7 +732,9 @@ impl PlanRead {
     /// not ask for them.
     fn form(&self, resume: &RequestedLiveResume) -> &SqlPlan {
         match resume {
-            RequestedLiveResume::Cursors(_) => self.plan.query(),
+            RequestedLiveResume::Cursors(..) | RequestedLiveResume::Positions(_) => {
+                self.plan.query()
+            }
             RequestedLiveResume::Absent | RequestedLiveResume::Invalid => &self.plan,
         }
     }
@@ -750,11 +756,17 @@ impl PlanRead {
     }
 
     fn protocol_read(&self, resume: RequestedLiveResume) -> Option<ProtocolRead> {
-        let ((role_surface, scope), runtime) =
-            self.protocol.as_ref().zip(self.inner.protocol.as_ref())?;
+        let runtime = self.inner.protocol.as_ref()?;
+        let accumulator = match &resume {
+            RequestedLiveResume::Cursors(_, scope) => Some(ProtocolResponseAccumulator::issuer(
+                scope,
+                runtime.codec.clone(),
+            )),
+            _ => None,
+        };
         Some(ProtocolRead {
-            role_surface: Arc::clone(role_surface),
-            accumulator: ProtocolResponseAccumulator::issuer(scope, runtime.codec.clone()),
+            role_surface: Arc::clone(self.role_surface.as_ref()?),
+            accumulator,
             live_resume: Some(resume),
         })
     }
@@ -776,20 +788,24 @@ fn frame(executed: Executed) -> (LiveFrame<Option<ProtocolEvidence>>, Option<Hel
     // could, says how the subscriber got there from its last frame. The next
     // read at those positions replays nothing, and the subscriber has been told
     // everything it says.
-    let snapshot = &evidence.snapshot;
-    let rows = snapshot.records.iter().filter(|row| row.path.is_some());
+    let shown = evidence.records.iter().filter(|row| !row.paths.is_empty());
+    let shown = shown.map(|row| {
+        let (scope, tombstone) = (row.revision.scope(), row.tombstone);
+        let clock = (row.revision.incarnation(), row.revision.revision());
+        (&row.paths, scope, clock, tombstone)
+    });
     let hash = hash_json(&(
         &executed.value,
-        snapshot.records_complete,
-        rows.collect::<Vec<_>>(),
-        evidence.live.as_ref().map(|live| &live.cursors),
+        evidence.records_complete,
+        shown.collect::<Vec<_>>(),
+        &*evidence.positions,
     ));
-    let next = evidence
-        .live
-        .as_ref()
-        .filter(|live| live.mode == super::protocol::DistributedLiveMode::Resumable)
-        .map(|live| RequestedLiveResume::Cursors(live.cursors.clone()))
-        .unwrap_or(RequestedLiveResume::Absent);
+    let next = match evidence.live {
+        Some((DistributedLiveMode::Resumable, _)) => {
+            RequestedLiveResume::Positions(Arc::clone(&evidence.positions))
+        }
+        _ => RequestedLiveResume::Absent,
+    };
     // See [`PlanRead::form`].
     let held = executed
         .held
@@ -823,7 +839,7 @@ pub(crate) fn live_query_stream(
         .transpose()
         .map_err(|_| client_error("BAD_REQUEST", "invalid live resume"))?
         .unwrap_or(RequestedLiveResume::Absent);
-    let shared_protocol = match &protocol {
+    let role_surface = match &protocol {
         None => None,
         Some(accumulator) => {
             // Matching compiler plans share one comparable snapshot scope, so
@@ -831,12 +847,11 @@ pub(crate) fn live_query_stream(
             accumulator
                 .bind_query_snapshot_scope(&plan.snapshot_scope())
                 .map_err(|_| evidence_failed())?;
+            accumulator.show(selection).map_err(|_| evidence_failed())?;
             let role_surface = inner.role_surfaces.get(&role).cloned().ok_or_else(|| {
                 client_error("INTERNAL", "authorized GraphQL role surface is unavailable")
             })?;
-            let scope = accumulator.token_scope().map_err(|_| evidence_failed())?;
-            accumulator.show(selection).map_err(|_| evidence_failed())?;
-            Some((role_surface, Arc::new(scope)))
+            Some(role_surface)
         }
     };
     let key = PlanKey {
@@ -846,21 +861,18 @@ pub(crate) fn live_query_stream(
         binds: plan.binds.clone(),
         tables: plan.tables_touched.clone(),
         bytes_hex_paths: plan.bytes_hex_paths.clone(),
-        protocol: shared_protocol.as_ref().map(|(_, scope)| Arc::clone(scope)),
     };
     let record: Record<Option<ProtocolEvidence>> = Box::new(move |evidence| {
         let Some(protocol) = &protocol else {
             return Ok(());
         };
         let evidence = evidence.as_ref().ok_or_else(evidence_failed)?;
-        protocol
-            .record_query_metadata(evidence.snapshot.clone(), evidence.live.clone())
-            .map_err(|_| evidence_failed())
+        evidence.record(protocol).map_err(|_| evidence_failed())
     });
     let read = || PlanRead {
         inner: Arc::clone(inner),
         plan: Arc::clone(&plan),
-        protocol: shared_protocol,
+        role_surface,
     };
     Ok(inner
         .live
