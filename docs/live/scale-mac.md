@@ -113,18 +113,27 @@ that this work did not have. The machine's load may be part of it.
 100,000 subscribers in-process, before (`91320f3fa`) and after, one run after
 the other. The server commits 5 rows more while every live read runs again.
 
-| Database | | All subscribed, s | CPU for it, s | Everything ran again after, s | Slowest changed row meanwhile, s |
+| Database, after at | | All subscribed, s | CPU for it, s | Everything ran again after, s | Slowest changed row meanwhile, s |
 |---|---|---:|---:|---:|---:|
-| SQLite | before | 186, 211, 406 | 167, 176, 161 | 203, 135, 343 | 97, 98, 236 |
-| SQLite | after | 107, 98, 62 | 95, 88, 83 | 100, 89, 56 | 0.5, 0.002, 0.002 |
-| Postgres | before | 218, 286 | 76, 76 | 410, 389 | 225, 287 |
-| Postgres | after | 82, 102 | 34, 33 | 135, 79 | 0.6, 0.4 |
+| SQLite, `5eefb6b41` | before | 59, 54, 67 | 194, 211, 255 | 74, 65, 81 | 54, 34, 43 |
+| SQLite, `5eefb6b41` | after | 35, 47, 50 | 104, 165, 140 | 46, 53, 53 | 0.001, 0.001, 0.003 |
+| SQLite, `1f51c5603` | before | 186, 211, 406 | 167, 176, 161 | 203, 135, 343 | 97, 98, 236 |
+| SQLite, `1f51c5603` | after | 107, 98, 62 | 95, 88, 83 | 100, 89, 56 | 0.5, 0.002, 0.002 |
+| Postgres, `1f51c5603` | before | 218, 286 | 76, 76 | 410, 389 | 225, 287 |
+| Postgres, `1f51c5603` | after | 82, 102 | 34, 33 | 135, 79 | 0.6, 0.4 |
+
+The first pairs ran with a load average of 43 to 50, the others with 55 to
+140. **How much sooner everyone is subscribed depends on that load**: on SQLite
+it was 1.1 to 1.7 times with the lower load, and 1.7 to 6.6 times with the
+higher. What holds in every pair is that a changed row no longer waits for the
+others. In eight more runs of `5eefb6b41` the slowest took 0.2 s.
 
 Both versions run one result statement for each one-row commit.
 
 **Reads that wait run together.** Each first read and each re-run was a
 statement in a transaction of its own, 3 statements in all, and at most 8 ran
-at once. Now up to 32 waiting reads with the same SQL run as one statement.
+at once. Now up to 32 waiting reads with the same SQL run as one statement. A
+read that failed or took more than half a second runs alone the next time.
 
 **A changed row does not wait behind re-runs.** When a receiver lagged, the
 engine knows only that anything may have changed, and every live read runs
@@ -134,7 +143,9 @@ that a change singled out now go first.
 **Re-runs take turns.** At 1,000,000 the signal woke 1,000,000 tasks at once.
 Statements that had finished waited behind them for longer than their timeout
 of 5 seconds, and 9 subscribers were ended with it (SQLite, in-process, at
-`e13babaae`). Now 4,096 are on their way at a time, and the same run is clean.
+`e13babaae`). Now 4,096 are on their way at a time, the longest waiting first,
+and the same run is clean. A change that no claim singles out, such as one to a
+table without a row policy, wakes its reads in turns too.
 
 ## What 1,000,000 real connections need
 
@@ -166,8 +177,10 @@ Calculated from the measurements, not measured:
   triggers. That was 40 % of the CPU while 1,000,000 subscribed. In a small
   test, `SQLITE_DBCONFIG_ENABLE_QPSG` halved the CPU of a read, from 18 to 21 µs
   to 7.5 to 9.6 µs. It is set for each connection where the pool is made.
-- **A change that no claim singles out**, such as one to a table without a row
-  policy, still wakes every read of that table at once.
+- **Slow reads that join hold SQLite longer.** 32 reads of about 0.2 s each ran
+  one after another on one core; alone they ran on eight. Without WAL, the
+  slowest commit then waited 3.8 to 4.2 s, and 0.7 to 1.6 s before. A read that
+  was that slow runs alone the next time.
 
 ## Read the times with care
 
