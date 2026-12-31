@@ -155,6 +155,8 @@ pub struct FittingRoom {
     rim: Object3D,
     sky: Vec<Object3D>,
     stage: GpuBuffer,
+    /// How far the skin under each hair of a beard has moved.
+    whiskers: GpuBuffer,
     /// Not on software WebGPU.
     scatter: Option<Scatter>,
     still: still::Still,
@@ -244,6 +246,9 @@ impl PitRenderer {
             node.shadow.far = 14.;
         }
         let stage = GpuBuffer::zeroed(gpu.renderer(), 160, BufferAccess::Uniform).map_err(js)?;
+        let whiskers = 16 * crate::hair::beard::MOST as u64;
+        let whiskers =
+            GpuBuffer::zeroed(gpu.renderer(), whiskers, BufferAccess::Read).map_err(js)?;
         let around = include_str!("stage.wgsl");
         // Skin: after the lights, before the programs that read it.
         let scatter = if software {
@@ -255,9 +260,10 @@ impl PitRenderer {
                     .map_err(js)?,
             )
         };
-        let mut programs = avatar::Programs::new(&gpu, true, around, &[&stage], scatter.as_ref())
-            .await
-            .map_err(js)?;
+        let mut programs =
+            avatar::Programs::new(&gpu, true, around, &[&stage, &whiskers], scatter.as_ref())
+                .await
+                .map_err(js)?;
         if software {
             programs.standard();
         }
@@ -297,6 +303,7 @@ impl PitRenderer {
             rim,
             sky,
             stage,
+            whiskers,
             scatter,
             still,
             software,
@@ -568,6 +575,13 @@ impl FittingRoom {
                 |_, _| Some(0.),
             )
             .map_err(js)?;
+        let whiskers = self.actors[index].whiskers(scene).map_err(js)?;
+        if !whiskers.is_empty() {
+            self.whiskers
+                .write(self.gpu.renderer(), 0, bytemuck::cast_slice(&whiskers))
+                .map_err(js)?;
+        }
+        let scene = self.gpu.scene_mut();
         let footwear = (-zoom).clamp(0., 1.);
         let zoom = zoom.clamp(0., 1.);
         let height = crate::wardrobe::STATURE[index] * stage.scale()[1];
@@ -616,8 +630,9 @@ impl FittingRoom {
             let budget = if moving { self.budget } else { u32::MAX };
             let pixel = 2. * half / f64::from(lens::corner(pixels, budget)[1]);
             let some = if self.plain { 0.5 * HAIR } else { HAIR } / pixel;
-            // The rest of them grow while the figure comes to rest.
-            let hairs = some.clamp(0.2, 1.).powf(pace);
+            // More of them grow while the figure comes to rest: all in a face, and half of
+            // them on a whole figure, where a pixel has ten hairs.
+            let hairs = some.clamp(0.2, 1.).powf(pace) * (0.5 + 0.5 * zoom).powf(1. - pace);
             self.actors[index].thin(scene, hairs).map_err(js)?;
         }
         let from = target

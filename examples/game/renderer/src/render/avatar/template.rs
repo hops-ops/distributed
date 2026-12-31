@@ -3,7 +3,10 @@
 use super::super::{Attribute, BufferAttribute, BufferGeometry, Matrix4, Mesh, Vector3};
 use super::ears::{thickness, THICK};
 use super::{error, patterns, playback, Arc, NodeKind, Object3D, Outfit, Programs, Scene};
-use crate::hair::{Hair, Ribbons, Scalp, Style};
+use crate::hair::{
+    beard::{Follicle, Skin, CORNERS},
+    Hair, Ribbons, Scalp, Style,
+};
 use distributed_game_three::three_rs_wasm::{
     gltf::GltfInstance,
     material::{Material, MeshBasicMaterial},
@@ -22,9 +25,11 @@ pub(super) struct Template {
     animated: Vec<Object3D>,
     pub playback: playback::Bank,
     pub patterns: patterns::Patterns,
-    /// The hair of the last portraits. It is some ten megabytes for a haircut, and
-    /// only the ponytail takes two of these.
-    hair: RefCell<[(String, [Arc<BufferGeometry>; 2]); 2]>,
+    /// The hair of the last portraits. It is some ten megabytes for a haircut. The ponytail
+    /// takes two of these, and a beard one.
+    hair: RefCell<[(String, [Arc<BufferGeometry>; 2]); 3]>,
+    /// The skin under each hair of the beard among them.
+    follicles: RefCell<Vec<Follicle>>,
     /// The face for the lamps of the creator.
     pub lit_face: Arc<BufferGeometry>,
     compact: super::compact::Layout,
@@ -77,6 +82,7 @@ impl Template {
             playback,
             patterns: Default::default(),
             hair: Default::default(),
+            follicles: Default::default(),
             lit_face,
             compact: Default::default(),
         }))
@@ -230,7 +236,35 @@ fn grown(
     ))
 }
 
-fn combed(hair: Hair) -> Result<Arc<BufferGeometry>, String> {
+/// The beard on a face, and the skin under each hair of it.
+fn bearded(face: &BufferGeometry) -> Result<(BufferGeometry, Vec<Follicle>), String> {
+    let inside: Vec<_> = floats::<2>(face, "uv2")?.iter().map(|uv| uv[0]).collect();
+    let (hair, follicles) = Hair::beard(&Skin {
+        position: &floats(face, "position")?,
+        normal: &floats(face, "normal")?,
+        chart: &floats(face, "uv1")?,
+        inside: &inside,
+        index: face.get_index().ok_or("the face has no index")?,
+    });
+    let corners = || follicles.iter().flat_map(|f| [f; CORNERS]);
+    let mut geometry = combed(hair)?;
+    // A corner of the skin has its own four joints. The closest one speaks for a hair.
+    let closest = |(of, shares): &Follicle| {
+        let most = (0..3).max_by(|&a, &b| shares[a].total_cmp(&shares[b]));
+        of[most.unwrap_or(0)] as usize
+    };
+    let joints = floats::<4>(face, "skinIndex")?;
+    let weights = floats::<4>(face, "skinWeight")?;
+    let joints = corners().flat_map(|f| joints[closest(f)].map(|joint| joint as u16));
+    let weights = corners().flat_map(|f| weights[closest(f)]);
+    let joints = BufferAttribute::new(joints.collect(), 4, false).map_err(error)?;
+    let weights = BufferAttribute::new(weights.collect(), 4, false).map_err(error)?;
+    geometry.set_attribute("skinIndex", Attribute::U16(joints));
+    geometry.set_attribute("skinWeight", Attribute::F32(weights));
+    Ok((geometry, follicles))
+}
+
+fn combed(hair: Hair) -> Result<BufferGeometry, String> {
     // All of it moves with the head, the only joint that is left.
     let count = hair.position.len() / 3;
     let mut geometry = BufferGeometry::default();
@@ -250,7 +284,7 @@ fn combed(hair: Hair) -> Result<Arc<BufferGeometry>, String> {
         geometry.set_attribute(name, Attribute::F32(values));
     }
     geometry.set_index(Some(hair.index));
-    Ok(Arc::new(geometry))
+    Ok(geometry)
 }
 
 /// What surface.wgsl needs to know of a face goes where its color has no alpha. The
@@ -417,20 +451,60 @@ impl Wardrobe {
     /// Or only what `casts` their shadow.
     pub fn comb(&self, name: &str, casts: bool, mesh: &mut Mesh) -> Result<(), String> {
         let mut last = self.template.hair.borrow_mut();
-        if last[0].0 != name {
-            last.swap(0, 1);
-        }
-        if last[0].0 != name {
-            let ribbons = &self.template.mesh(name)?.geometry;
+        let known = last.iter().position(|(comb, _)| comb == name);
+        last[..=known.unwrap_or(2)].rotate_right(1);
+        if known.is_none() {
             let face = &self.template.mesh("Face")?.geometry;
-            let hair = grown(ribbons, face, style(name))?;
-            last[0] = (name.into(), [combed(hair.coarse())?, combed(hair)?]);
+            let both = if name == "Beard" {
+                let (beard, follicles) = bearded(face)?;
+                self.template.follicles.replace(follicles);
+                [BufferGeometry::default(), beard]
+            } else {
+                let ribbons = &self.template.mesh(name)?.geometry;
+                let hair = grown(ribbons, face, style(name))?;
+                [combed(hair.coarse())?, combed(hair)?]
+            };
+            last[0] = (name.into(), both.map(Arc::new));
         }
         mesh.geometry = last[0].1[usize::from(!casts)].clone();
         let mut properties = mesh.materials[0].properties().clone();
         properties.map = Some(self.program.white.clone());
+        properties.alpha_test = 0.11;
         mesh.materials[0] = Arc::new(Material::Basic(MeshBasicMaterial { properties }));
         Ok(())
+    }
+
+    /// How far the expression of the face has moved the skin under each hair of a grown
+    /// beard, before the joints move it. Nothing without a beard. Keys for every corner of
+    /// every hair would take twice the memory of the hairs.
+    pub fn whiskers(&self, scene: &Scene) -> Result<Vec<[f32; 4]>, String> {
+        let part = |name| {
+            let mut shown = self.shown.iter().filter_map(|&id| scene.get(id).ok());
+            shown.find(|part| part.name == name)
+        };
+        let (true, Some(_), Some(face)) = (self.portrait, part("Beard"), part("Face")) else {
+            return Ok(Vec::new());
+        };
+        let skin = &self.template.mesh("Face")?.geometry;
+        let mut moved = vec![Vector3::ZERO; skin.vertex_count()];
+        let keys = skin.morph_attributes.get("position").into_iter().flatten();
+        for (key, &weight) in keys.zip(&face.morph_weights) {
+            if weight == 0. {
+                continue;
+            }
+            for (i, sum) in moved.iter_mut().enumerate() {
+                *sum += key.vector3(i).map_err(error)? * weight;
+            }
+        }
+        let follicles = self.template.follicles.borrow();
+        let under = follicles.iter().map(|(of, shares)| {
+            let parts = of.iter().zip(shares);
+            let sum: Vector3 = parts
+                .map(|(&i, &share)| moved[i as usize] * f64::from(share))
+                .sum();
+            sum.as_vec3().extend(0.).to_array()
+        });
+        Ok(under.collect())
     }
 
     pub fn mixer(&self) -> playback::Mixer {
