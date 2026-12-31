@@ -135,7 +135,8 @@ fn follow_from(
     resume: RequestedLiveResume,
 ) -> LiveQueryStream {
     let record = Box::new(|_: &Payload, _| Ok(()));
-    registry.subscribe(hub, key, None, resume, || read, record)
+    let everyone = Some(scope("everyone"));
+    registry.subscribe(hub, key, everyone, resume, || read, record)
 }
 
 fn touch(hub: &ChangeHub) {
@@ -574,7 +575,8 @@ async fn a_resume_that_fails_ends_nobody_else() {
 }
 
 /// The producer's first execution overlaps that of whoever joins. If both saw
-/// the same there is nothing to catch up on.
+/// the same there is nothing to catch up on, and who passes the frame over does
+/// not have it kept for them.
 #[tokio::test(start_paused = true)]
 async fn a_frame_that_shows_what_a_subscriber_shows_costs_nothing() {
     let (hub, registry, store) = (ChangeHub::new(), registry(8), Store::default());
@@ -599,6 +601,8 @@ async fn a_frame_that_shows_what_a_subscriber_shows_costs_nothing() {
         assert!(more.is_err(), "{more:?}");
     }
     assert_eq!(store.executions(), 3);
+    let shared = lock(&registry.entries)[&"q"].shared.upgrade().unwrap();
+    assert_eq!(lock(&shared.scopes).kept(), 0);
     store.set(1);
     touch(&hub);
     for stream in &mut streams {
