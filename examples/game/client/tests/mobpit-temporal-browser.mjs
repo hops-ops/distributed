@@ -12,7 +12,7 @@ test('temporal resolution follows presented poses through corrections, cuts and 
 		await init();
 		const canvas = document.querySelector('canvas');
 		const body = async name => new Uint8Array(await (await fetch('/vesper/' + name + '.glb')).arrayBuffer());
-		const r = await PitRenderer.mount(canvas, false, 0, false, undefined, 'upscale');
+		const r = await PitRenderer.mount(canvas, false, 0, false, undefined, undefined, 'upscale');
 		r.setAvatars(await body('kael'), await body('lyra'));
 		const hero = { k: 'hero', kind: 'player', mine: true, rx: 2, ry: -2, x: 3, y: 0, z: 0,
 			hp: 100, avatar: 1, look: 818113699, gear: 26 };
@@ -62,7 +62,7 @@ test('temporal resolution follows presented poses through corrections, cuts and 
 		// Dig one central post and restore it. A repeat is a no-op.
 		const post = Math.floor(terrainSamples(seed, hero.rx, hero.ry).length / 2);
 		const cut = new Uint8Array([post & 255, post >> 8, 1, 5]);
-		const observe = cuts => { r.observeEarth(seed, hero.rx, hero.ry, cuts); return present(); };
+		const observe = cuts => { r.observeEarth(seed, hero.rx, hero.ry, cuts, new Uint8Array()); return present(); };
 		// The gallery loses its roof without changing its 24-layer floor.
 		const tunnel = new Uint8Array([post & 255, post >> 8, 1, 0xd8, 5]);
 		const open = new Uint8Array([post & 255, post >> 8, 1, 0x98]);
@@ -97,7 +97,7 @@ test('temporal resolution follows presented poses through corrections, cuts and 
 		const warp = present();
 		r.dispose(); r.free();
 
-		const native = await PitRenderer.mount(canvas, false, 0, false, undefined, 'native');
+		const native = await PitRenderer.mount(canvas, false, 0, false, undefined, undefined, 'native');
 		native.setFocus(seed, 2, -2);
 		native.setFollow(2 * roomSize, 1, -2 * roomSize, 2000);
 		native.setCamera(-Math.PI / 2, 0.65, 6);

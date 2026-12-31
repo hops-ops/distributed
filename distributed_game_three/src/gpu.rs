@@ -255,7 +255,7 @@ impl GpuApp {
         .map_err(|err| GpuError(err.to_string()))?;
         target.set_canvas(true);
         let photo = if config.photographic {
-            Some(photo::Photo::new(&renderer, &target, shown_format, temporal).await?)
+            Some(photo::Photo::new(&renderer, &target, shown_format, temporal, compact).await?)
         } else {
             None
         };
@@ -594,6 +594,13 @@ impl GpuApp {
         self.drawn().texture.format()
     }
 
+    /// Sample count of the original scene depth. Temporal modes use one
+    /// sample per input pixel, even when the display is larger.
+    #[must_use]
+    pub fn depth_samples(&self) -> u32 {
+        self.target.options.samples
+    }
+
     /// Compile a custom output shader against this device.
     ///
     /// # Errors
@@ -897,7 +904,7 @@ impl GpuApp {
     ///
     /// [`GpuError`] when acquiring the canvas or drawing the scene fails.
     pub fn present_resized(&mut self, output: CanvasOutput) -> Result<(), GpuError> {
-        self.draw_and_blit(output, |_, _| {})
+        self.draw_and_blit(output, |_| {})
     }
 
     /// Composite a foreground pass into a retained frame after resizing.
@@ -909,13 +916,45 @@ impl GpuApp {
         &mut self,
         pass: impl FnOnce(&Renderer, &RenderTarget),
     ) -> Result<(), GpuError> {
-        self.draw_and_blit(CanvasOutput::Retained, pass)
+        self.draw_and_blit(CanvasOutput::Retained, |gpu| {
+            pass(&gpu.renderer, gpu.drawn());
+        })
+    }
+
+    /// Composite a motion effect after the temporal resolve. The callback
+    /// receives the display target, the original scene target with depth,
+    /// and the UV offset to add before indexing that depth at its own size.
+    /// Skip diagnostic images and the first frame of a new temporal history.
+    /// With MSAA the caller determines whether the previous view is usable.
+    ///
+    /// # Errors
+    ///
+    /// Returns a GPU error if the canvas or scene cannot be rendered.
+    pub fn present_resized_with_motion(
+        &mut self,
+        pass: impl FnOnce(&Renderer, &RenderTarget, &RenderTarget, [f32; 2]),
+    ) -> Result<(), GpuError> {
+        self.draw_and_blit(CanvasOutput::Retained, |gpu| {
+            if gpu.shot.film.inspect != crate::film::Inspection::Final {
+                return;
+            }
+            let offset = match &gpu.temporal {
+                Some(temporal) => {
+                    let Some(offset) = temporal.motion_depth_offset() else {
+                        return;
+                    };
+                    offset
+                }
+                None => [0.; 2],
+            };
+            pass(&gpu.renderer, gpu.drawn(), &gpu.target, offset);
+        })
     }
 
     fn draw_and_blit(
         &mut self,
         output: CanvasOutput,
-        pass: impl FnOnce(&Renderer, &RenderTarget),
+        pass: impl FnOnce(&Self),
     ) -> Result<(), GpuError> {
         let frame = self
             .surface
@@ -945,7 +984,7 @@ impl GpuApp {
         result?;
         if !direct {
             self.labels.mark("Foreground");
-            pass(&self.renderer, self.drawn());
+            pass(self);
             // Both targets use the same format (or its sRGB view). The scene
             // already produced display values, so no output shader is needed.
             let mut encoder = self

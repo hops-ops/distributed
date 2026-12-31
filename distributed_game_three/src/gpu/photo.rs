@@ -108,14 +108,18 @@ pub(super) struct Stages {
     occlusion: Effect,
     shade: Option<Effect>,
     depth: wgpu::Texture,
+    pyramid: Option<Box<Pyramid>>,
+    develop: Effect,
+    pub done: RenderTarget,
+}
+
+struct Pyramid {
     meter: Effect,
     region: Effect,
     bloom: glow::Glow,
     glow: Option<wgpu::Texture>,
     between: wgpu::Sampler,
     revision: u64,
-    develop: Effect,
-    pub done: RenderTarget,
 }
 
 pub(super) struct Exposure<'a> {
@@ -135,6 +139,7 @@ impl Photo {
         scene: &RenderTarget,
         shown: wgpu::TextureFormat,
         temporal: bool,
+        compact: bool,
     ) -> Result<Self, GpuError> {
         let format = wgpu::TextureFormat::Rg16Float;
         let depth = scene
@@ -148,19 +153,35 @@ impl Photo {
             let source = source.replace("depth_multisampled_2d", "depth_2d");
             Effect::with_depth(renderer, format, &source, depth).await
         };
-        let bloom = glow::Glow::new(renderer).await?;
-        let between = renderer.device.create_sampler(&wgpu::SamplerDescriptor {
-            mag_filter: wgpu::FilterMode::Linear,
-            ..Default::default()
-        });
         let pool = Pool::new(renderer)?;
-        let develop = Effect::with_textures(
-            renderer,
-            shown,
-            shaders::DEVELOP,
-            &[(&pool.empty.view, &between); 2],
-        )
-        .await;
+        let (pyramid, develop) = if compact {
+            (None, Effect::new(renderer, shown, shaders::LOCAL).await)
+        } else {
+            let between = renderer.device.create_sampler(&wgpu::SamplerDescriptor {
+                mag_filter: wgpu::FilterMode::Linear,
+                ..Default::default()
+            });
+            let develop = Effect::with_textures(
+                renderer,
+                shown,
+                shaders::DEVELOP,
+                &[(&pool.empty.view, &between); 2],
+            )
+            .await;
+            let pyramid = Pyramid {
+                meter: Effect::new(renderer, format, include_str!("meter.wgsl"))
+                    .await
+                    .map_err(gpu_error)?,
+                region: Effect::new(renderer, format, include_str!("region.wgsl"))
+                    .await
+                    .map_err(gpu_error)?,
+                bloom: glow::Glow::new(renderer).await?,
+                glow: None,
+                between,
+                revision: 0,
+            };
+            (Some(Box::new(pyramid)), develop)
+        };
         Ok(Self {
             pool,
             stages: Stages {
@@ -178,16 +199,7 @@ impl Photo {
                     .depth_texture()
                     .ok_or_else(|| GpuError("a frame without depth".into()))?
                     .clone(),
-                meter: Effect::new(renderer, format, include_str!("meter.wgsl"))
-                    .await
-                    .map_err(gpu_error)?,
-                region: Effect::new(renderer, format, include_str!("region.wgsl"))
-                    .await
-                    .map_err(gpu_error)?,
-                bloom,
-                glow: None,
-                between,
-                revision: 0,
+                pyramid,
                 develop: develop.map_err(gpu_error)?,
                 done: flat(renderer, [scene.width, scene.height], shown)?,
             },
@@ -196,6 +208,10 @@ impl Photo {
 }
 
 impl Stages {
+    pub fn compact(&self) -> bool {
+        self.pyramid.is_none()
+    }
+
     pub fn prepare(
         &mut self,
         pool: &mut Pool,
@@ -261,14 +277,17 @@ impl Stages {
         }
         let image = |name| pool.get(shot, name);
         if !shot.has(Pass::Bloom) {
-            self.bloom.release();
+            if let Some(pyramid) = &mut self.pyramid {
+                pyramid.bloom.release();
+            }
         }
         let mut glow = None;
         for step in shot.plan.steps() {
             match step.pass {
                 Pass::Bloom => {
                     labels.mark("Bloom");
-                    glow = Some(self.bloom.render(renderer, frame, shot.film.tier)?);
+                    let pyramid = self.pyramid.as_mut().expect("bloom requires a pyramid");
+                    glow = Some(pyramid.bloom.render(renderer, frame, shot.film.tier)?);
                 }
                 Pass::Obscurance if !view.early_contacts => {
                     obscure(&mut self.occlusion, view, image(Image::Open))?;
@@ -276,15 +295,25 @@ impl Stages {
                 Pass::Meter => {
                     labels.mark("Exposure");
                     let bright = image(Image::Brightness);
-                    self.meter.parameters[0] =
+                    let meter = &mut self
+                        .pyramid
+                        .as_mut()
+                        .expect("meter requires a pyramid")
+                        .meter;
+                    meter.parameters[0] =
                         [1. / bright.width as f32, 1. / bright.height as f32, 0., 0.];
-                    self.meter
+                    meter
                         .apply(renderer, frame, None, bright)
                         .map_err(gpu_error)?;
                 }
                 Pass::Guide | Pass::Region => {
-                    self.region.parameters[0][0] = f32::from(step.pass == Pass::Region);
-                    self.region
+                    let region = &mut self
+                        .pyramid
+                        .as_mut()
+                        .expect("regions require a pyramid")
+                        .region;
+                    region.parameters[0][0] = f32::from(step.pass == Pass::Region);
+                    region
                         .apply(
                             renderer,
                             image(step.reads[0]),
@@ -295,20 +324,24 @@ impl Stages {
                 }
                 Pass::Develop => {
                     labels.mark("Develop");
-                    if self.revision != pool.revision() || self.glow != glow {
+                    if let Some(pyramid) = self
+                        .pyramid
+                        .as_mut()
+                        .filter(|p| p.revision != pool.revision() || p.glow != glow)
+                    {
                         let highlight = glow.as_ref().map(|t| t.create_view(&Default::default()));
                         let textures = [
                             (
                                 highlight.as_ref().unwrap_or(&pool.empty.view),
-                                &self.between,
+                                &pyramid.between,
                             ),
-                            (&image(Image::Region).view, &self.between),
+                            (&image(Image::Region).view, &pyramid.between),
                         ];
                         self.develop
                             .set_textures(renderer, &textures)
                             .map_err(gpu_error)?;
-                        self.revision = pool.revision();
-                        self.glow = glow.take();
+                        pyramid.revision = pool.revision();
+                        pyramid.glow = glow.take();
                     }
                     self.develop.parameters[0] = [
                         shot.film.inspect as u8 as f32,

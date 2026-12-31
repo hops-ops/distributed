@@ -401,6 +401,8 @@ impl Flames {
                             -f64::from(z),
                         );
                     let distance = at.distance(listener);
+                    // Use the same slot as the visible flame geometry. All
+                    // bowls now belong to the room's destructible pieces.
                     let id = key(&room.context, slot);
                     let phase = game_sim::grid::unit(variation(id)) as f64 * 7.1;
                     let flicker = 1.

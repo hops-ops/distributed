@@ -85,7 +85,7 @@ test('the rainy HDR pipeline changes live inputs, retires scratch textures and r
 		const { default: init, PitRenderer } = await import('/mobpit_renderer.js');
 		await init();
 		const canvas = document.querySelector('canvas');
-		const r = await PitRenderer.mount(canvas, true, 0, false, undefined, 'upscale', 2);
+		const r = await PitRenderer.mount(canvas, true, 0, false, undefined, undefined, 'upscale', 'high');
 		const { device } = canvas.getContext('webgpu').getConfiguration();
 		const errors = [];
 		device.addEventListener('uncapturederror', event => errors.push(event.error.message));
@@ -456,21 +456,23 @@ test('dry streets and delayed wall replacements agree with probe and temporal hi
 	assert.equal(settled.resets, before.resets, 'local changes retain the rest of the view');
 });
 
-test('automatic compact views skip optional transport shader compilation', options, async () => {
+test('automatic compact views keep exposure and glow in the development pass and skip transport', options, async () => {
 	const result = await evaluateRenderer(256, 144, async () => {
 		const { default: init, PitRenderer } = await import('/mobpit_renderer.js');
 		await init();
 		const canvas = document.querySelector('canvas');
 		const create = GPUDevice.prototype.createShaderModule;
-		let optional = 0;
+		let optional = 0, local = false;
 		GPUDevice.prototype.createShaderModule = function (descriptor) {
 			if (descriptor.code.includes('fn leave_tile(') || descriptor.code.includes('fn sample_field(')) optional++;
+			if (descriptor.code.includes('fn exposure(') && !descriptor.code.includes('var regions:')) local = true;
 			return create.call(this, descriptor);
 		};
 		let view;
 		try {
 			view = await PitRenderer.mount(canvas, true, 0, false, undefined, () => true, 'off', 'auto', false);
-			return { optional, stages: [...view.filmStats()] };
+			view.render(16);
+			return { optional, local, stages: [...view.filmStats()] };
 		} finally {
 			GPUDevice.prototype.createShaderModule = create;
 			view?.free();
@@ -478,7 +480,9 @@ test('automatic compact views skip optional transport shader compilation', optio
 	});
 	assert.equal(result.optional, 0);
 	assert.deepEqual(result.stages.slice(0, 4), [0, 0, 0, 0]);
-	assert.equal(result.stages[7], 5);
+	assert.equal(result.local, true);
+	assert.equal(result.stages[7], 2, 'world and local development only');
+	assert.equal(result.stages[6], 0, 'no intermediate exposure or glow textures');
 	assert.equal(result.stages[14], 0);
 });
 
@@ -499,7 +503,7 @@ test('an unsupported optional shader leaves a usable photographic WebGPU scene',
 		};
 		let view;
 		try {
-			view = await PitRenderer.mount(canvas, true, 0, false, undefined, 'off', 2);
+			view = await PitRenderer.mount(canvas, true, 0, false, undefined, undefined, 'off', 'high');
 			view.setFocus(seed, 2, -7);
 			view.setFollow(65.5, 2.56, -270.4, 2000);
 			view.render(16);

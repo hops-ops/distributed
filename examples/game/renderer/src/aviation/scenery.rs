@@ -84,19 +84,20 @@ impl Survey {
     pub fn patch_bounds(&self) -> impl ExactSizeIterator<Item = Bounds> + '_ {
         self.patches.iter().map(|&id| {
             let [x, y] = [(id & 65535) as usize, (id >> 16) as usize];
-            let metres = |i: usize| f64::from(axis(i as i32 - COAST));
+            let east = |i: usize| f64::from(easting(i as i32 - WEST));
+            let north = |j: usize| f64::from(axis(j as i32 - COAST));
             let mut low = f32::INFINITY;
             let mut high = f32::NEG_INFINITY;
             for row in y..=y + TILE {
-                let i = row * SIDE + x;
+                let i = row * WIDTH + x;
                 for &height in &self.posts[i..=i + TILE] {
                     low = low.min(height);
                     high = high.max(height);
                 }
             }
             Bounds {
-                min: [metres(x), f64::from(low), -metres(y + TILE)].map(|v| v - 0.01),
-                max: [metres(x + TILE), f64::from(high), -metres(y)].map(|v| v + 0.01),
+                min: [east(x), f64::from(low), -north(y + TILE)].map(|v| v - 0.01),
+                max: [east(x + TILE), f64::from(high), -north(y)].map(|v| v + 0.01),
             }
         })
     }

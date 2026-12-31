@@ -527,17 +527,22 @@ impl RoomMovement {
     /// Update a client's watched street from the last received survey.
     /// A destination mesh can be available before its first packet. Once
     /// observed, even an empty survey supersedes that mesh until it catches up.
-    pub fn sync_observed_cuts(&mut self, displayed: &Excavation) {
-        let next = KNOWN.with_borrow(|rooms| {
-            let latest = rooms
+    pub fn sync_observed_ground(&mut self, displayed: &Excavation, levels: &Pools) {
+        let (next, pools) = KNOWN.with_borrow(|rooms| {
+            let (cuts, pools) = rooms
                 .iter()
                 .rev()
                 .find(|r| r.ctx == self.context)
-                .map_or(displayed, |r| &r.cuts);
-            (self.cuts() != latest).then(|| latest.clone())
+                .map_or((displayed, levels), |r| (&r.cuts, &r.pools));
+            ((self.cuts() != cuts).then(|| cuts.clone()), pools.clone())
         });
         if let Some(next) = next {
             self.set_cuts(next);
+        }
+        // A recut creates a new bed. Apply the matching water after it,
+        // including a water-only change since the last prediction.
+        if !self.dry.pools().same_observation(&pools) {
+            self.dry.set_pools(pools);
         }
     }
 
@@ -787,6 +792,28 @@ mod tests {
         y: 0,
         seed: DEFAULT_SEED,
     };
+
+    #[test]
+    fn a_watched_street_uses_the_last_water_level_before_the_mesh_catches_up() {
+        let mut road = RoomMovement::new(ORIGIN);
+        let ground = Excavation::default();
+        let level = |mm: i16| {
+            let [low, high] = mm.to_le_bytes();
+            [1, 1, 1, low, high]
+        };
+        let displayed = Pools::unpack(&level(-25)).unwrap();
+        road.sync_observed_ground(&ground, &displayed);
+        assert!(road.dry.pools().same_observation(&displayed));
+
+        observe(ORIGIN, ground.clone());
+        let wet = level(-70);
+        assert!(observe_pools(ORIGIN, &wet));
+        road.sync_observed_ground(&ground, &displayed);
+        assert_eq!(road.dry.pools(), &Pools::unpack(&wet).unwrap());
+        assert!(observe_pools(ORIGIN, &[]));
+        road.sync_observed_ground(&ground, &displayed);
+        assert!(road.dry.pools().is_empty());
+    }
 
     #[test]
     fn overlapping_blasts_only_remove_voxels_and_preserve_passages_and_footings() {

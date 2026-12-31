@@ -9,6 +9,7 @@ struct Frame {
     pixels: vec2<f32>,
     minimum: f32,
     margin: f32,
+    start: u32,
 }
 struct Box { lo: vec4<f32>, hi: vec4<f32> }
 struct Command {
@@ -51,8 +52,8 @@ fn hidden(lo: vec2<f32>, hi: vec2<f32>, nearest: f32) -> bool {
 
 @compute @workgroup_size(64)
 fn main(@builtin(global_invocation_id) id: vec3<u32>) {
-    let i = id.x;
-    if i >= frame.count { return; }
+    if id.x >= frame.count { return; }
+    let i = frame.start + id.x;
     let bounds = boxes[i];
     let centre = frame.clip * vec4((bounds.lo.xyz + bounds.hi.xyz) * .5, 1.);
     let half_size = (bounds.hi.xyz - bounds.lo.xyz) * .5;

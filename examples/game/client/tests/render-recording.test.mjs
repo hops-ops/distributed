@@ -35,7 +35,10 @@ test('presentation capture freezes typed inputs and preserves event order across
 		restoreCamera: x => observed.push(['camera', ...x]),
 		render: dt => observed.push(['draw', dt]),
 		setFocus: (...args) => observed.push(['room', ...args]),
-		observeEarth: (seed, x, y, cuts) => { observed.push(['cuts', seed, x, y, ...cuts]); return true; },
+		observeEarth: (seed, x, y, cuts, pools) => {
+			observed.push(['cuts', seed, x, y, ...cuts, pools?.length]);
+			return true;
+		},
 		setCloudProfile: array => observed.push(['clouds', ...array]),
 		sync: (json, ms) => observed.push(['snapshot', json, ms]),
 		effects: json => observed.push(['fx', json]),
@@ -77,7 +80,7 @@ test('presentation capture freezes typed inputs and preserves event order across
 	observed.length = 0;
 	for (const frame of recording.frames) playFrame(view, frame);
 	assert.deepEqual(observed, [
-		'software', ['room', 123, -3, 1], ['cuts', 123, -3, 1, 0, 1, 255], ['clouds', 30, 260, 0.5, 1, 0],
+		'software', ['room', 123, -3, 1], ['cuts', 123, -3, 1, 0, 1, 255, 0], ['clouds', 30, 260, 0.5, 1, 0],
 		['camera', 0, 0.2, 14, 0, 0, 0, 0, 0], ['snapshot', '[]', 14], ['camera', 0, 0.2, 3, 0, 0, 0, 0, 0], ['draw', 14],
 		['room', 123, -2, 1], ['fx', '[]'], ['camera', 0, 0.2, 3, 0, 0, 0, 0, 0], ['draw', 17]
 	]);
@@ -213,6 +216,47 @@ test('ground samples reach combat before room meshes and are cleared on replay r
 	events.length = 0;
 	playFrame(view, take.frames[1], false, viewSoil(module, take));
 	assert.deepEqual(events, [[55, 1, -1, ...bytes], 'terrain']);
+});
+
+test('pool changes survive remount, playback and reset without reordering the soil survey', t => {
+	Object.defineProperty(globalThis, 'window', { value: { devicePixelRatio: 1 }, configurable: true });
+	t.after(() => Reflect.deleteProperty(globalThis, 'window'));
+	const log = [];
+	const view = {
+		captureCamera: () => new Float64Array(8), restoreCamera() {}, render() {},
+		observeEarth(_s, x, _y, cuts, water) { log.push(['mesh', x, cuts.length, ...water]); return true; },
+		observePools(_s, x, _y, water) { log.push(['surface', x, ...water]); return true; }
+	};
+	const live = viewSoil({ pitStepEarth: () => true, pitStepPools: () => true });
+	const dry = new Uint8Array();
+	const wet = Uint8Array.of(6, 4);
+	const moved = Uint8Array.of(3, 1);
+	live.send(7, -1, 0, dry);
+	live.send(7, 0, 0, dry);
+	assert.ok(live.water(7, -1, 0, wet));
+	const trace = captureView(view, { habitats: true, practice: 0, airfield: false },
+		{ clientWidth: 640, clientHeight: 360 });
+	live.seed(trace.earth, trace.water);
+	view.observeEarth(7, -1, 0, dry, wet);
+	trace.submit(16);
+	trace.water(7, -1, 0, moved);
+	view.observePools(7, -1, 0, moved);
+	trace.submit(16);
+	trace.stop();
+	wet.fill(0);
+	moved.fill(0);
+	const recording = recordingFromJson(JSON.stringify(trace.snapshot()));
+	const soil = viewSoil({
+		pitStepEarth(_s, x) { log.push(['soil', x]); return true; },
+		pitStepPools(_s, x, _y, water) { log.push(['water', x, ...water]); return true; }
+	}, recording);
+	log.length = 0;
+	for (const frame of recording.frames) playFrame(view, frame, false, soil);
+	soil.clear();
+	assert.deepEqual(log, [
+		['soil', -1], ['water', -1, 6, 4], ['soil', 0], ['mesh', -1, 0, 6, 4],
+		['water', -1, 3, 1], ['surface', -1, 3, 1], ['water', -1]
+	]);
 });
 
 test('reference views use fixed clocks and can be round-tripped as recordings', () => {

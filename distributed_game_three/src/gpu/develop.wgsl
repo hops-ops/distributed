@@ -9,14 +9,6 @@ fn rolled_off(color:vec3<f32>)->vec3<f32> {
     let over=max(color-SHOULDER,vec3(0.));
     return min(color,vec3(SHOULDER))+rest*over/(over+rest);
 }
-// An eye sees into the shade beside a sunlit place: a dark region gets lighter as a whole
-// and keeps its contrast. A night stays dark.
-fn into_shade(color:vec3<f32>,uv:vec2<f32>)->f32 {
-    let stops=log2(max(dot(color,vec3(.2126,.7152,.0722)),.002));
-    let region=textureSampleLevel(regions,smoothly,uv,0.).xy;
-    let base=region.x*stops+region.y;
-    return exp2(LIFT*smoothstep(-5.6,-3.6,base)*(1.-smoothstep(-3.2,-1.2,base)));
-}
 fn detail_tap(at:vec2<i32>,last:vec2<i32>)->vec3<f32> {
     return textureLoad(input_texture,clamp(at,vec2(0),last),0).rgb;
 }
@@ -49,16 +41,15 @@ fn effect(uv:vec2<f32>)->vec4<f32> {
     let size=vec2<i32>(textureDimensions(history_texture));
     let p=clamp(vec2<i32>(uv*vec2<f32>(size)),vec2(0),size-1);
     if inspect==7 {return vec4(vec3(abs(textureLoad(history_texture,p,0).r)),1.);}
-    if inspect==8 {return vec4(rolled_off(textureSampleLevel(glowing,between,uv,0.).rgb),1.);}
-    if inspect==9 {return vec4(vec3((into_shade(color.rgb,uv)-1.)*1.35),1.);}
-    if inspect>0 {return vec4(color.rgb,1.);}
+    if inspect>0 && inspect!=8 && inspect!=9 {return vec4(color.rgb,1.);}
+    let light=exposure(color.rgb,uv);
+    if inspect==8 {return vec4(rolled_off(light.rgb),1.);}
+    if inspect==9 {return vec4(vec3((light.w-1.)*1.35),1.);}
     var lit=color.rgb;
     if params[0].w>0. {
         let pixel=clamp(vec2<i32>((uv+params[1].xy)*vec2<f32>(size)),vec2(0),size-1);
         lit=detail(lit,at,params[0].w,textureLoad(history_texture,pixel,0).x);
     }
     if params[0].y>0. {lit*=contact_light(history_texture,p,color);}
-    var glow=vec3(0.);
-    if params[0].z>0. {glow=textureSampleLevel(glowing,between,uv,0.).rgb;}
-    return vec4(rolled_off(lit*into_shade(color.rgb,uv)+glow),min(1.,color.a));
+    return vec4(rolled_off(lit*light.w+light.rgb),min(1.,color.a));
 }

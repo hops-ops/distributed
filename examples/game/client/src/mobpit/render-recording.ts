@@ -14,11 +14,12 @@ import { validStyle, type RenderStyle } from './render-quality.ts';
 // f and u encode the cloud profile and byte arrays respectively.
 const calls = {
 	stageTerrain: 'Iiiu', setFocus: 'Iii', setFollow: 'nnnn', setView: 's', setWeather: 'B', setSky: 'IInnnnn',
-	setTint: 'I', setLod: 'b', setReducedMotion: 'b', setFramePixels: 'I',
+	setFlightView: 'bbb', setTint: 'I', setLod: 'b', setReducedMotion: 'b', setFramePixels: 'I',
 	setGrass: 'BnnbB', worldMode: 'Bbb', setDaylight: 'nnnb', setOcean: 'onnnn',
 	setClouds: 'B', setCloudProfile: 'f', setFire: 'ssb', setPlanting: 's',
 	setFinish: 'sIu', setConcept: 'sIu', setRegion: 'un', setRegionStrength: 'n',
-	pitStepEarth: 'Iiiu', observeEarth: 'Iiiu', observeLife: 's', observePieces: 's',
+	pitStepEarth: 'Iiiu', pitStepPools: 'Iiiu', observeEarth: 'Iiiuu', observePools: 'Iiiu',
+	observeLife: 's', observePieces: 's',
 	burn: 'iinnnnnn', blast: 'iinnnn', shake: 'nnn',
 	setRange: 'nB', setFirearm: 's', sync: 'sn', effects: 's',
 	spareShaders: '', prepareMore: '', setCompanionReady: 'B',
@@ -147,7 +148,8 @@ function schema(command: Call): string {
 	if (!Array.isArray(command) || typeof command[0] !== 'string' || !Object.hasOwn(calls, command[0])) {
 		throw new Error('Unknown presentation command');
 	}
-	const signature = calls[command[0]];
+	// Original mobpit-view-1 files predate the separate pool payload.
+	const signature = command[0] === 'observeEarth' && command.length === 5 ? 'Iiiu' : calls[command[0]];
 	if (command.length !== signature.length + 1 || command.slice(1).some((arg, i) => !valid(signature[i], arg))) {
 		throw new Error('Invalid arguments for ' + command[0]);
 	}
@@ -233,8 +235,11 @@ export function recordingFromJson(text: string): RenderRecording {
 	return input;
 }
 
-type SoilReport = [seed: number, x: number, y: number, cuts: Uint8Array];
-export type SoilBinding = { pitStepEarth?(...args: SoilReport): boolean };
+type SoilReport = [seed: number, x: number, y: number, bytes: Uint8Array];
+export type SoilBinding = {
+	pitStepEarth?(...args: SoilReport): boolean;
+	pitStepPools?(...args: SoilReport): boolean;
+};
 
 // Earlier files only recorded the corresponding mesh notification. Send
 // this one decision to the worker instead of cloning the entire recording.
@@ -247,7 +252,7 @@ export function mirrorsSoil(recording: RenderRecording) {
  * draw of the room. Mirror earth::observe's last 25 reports in insertion
  * order, including explicit restores that also occupy a room slot. */
 export function viewSoil(module: SoilBinding, recording?: RenderRecording) {
-	const previous = new Map<string, SoilReport>();
+	const previous = new Map<string, { earth: SoilReport; pools?: Uint8Array }>();
 	return {
 		mirrorMesh: recording && mirrorsSoil(recording),
 		send(seed: number, x: number, y: number, cuts: Uint8Array) {
@@ -255,18 +260,29 @@ export function viewSoil(module: SoilBinding, recording?: RenderRecording) {
 			const id = seed + '/' + x + '/' + y;
 			previous.delete(id);
 			if (previous.size >= 25) previous.delete(previous.keys().next().value!);
-			previous.set(id, [seed, x, y, cuts.slice()]);
+			previous.set(id, { earth: [seed, x, y, cuts.slice()] });
+			return true;
+		},
+		// A water update changes a survey in place, without refreshing its slot.
+		water(seed: number, x: number, y: number, pools: Uint8Array) {
+			const room = previous.get(seed + '/' + x + '/' + y);
+			if (!room || !module.pitStepPools?.(seed, x, y, pools)) return false;
+			room.pools = pools.length ? pools.slice() : undefined;
 			return true;
 		},
 		// A remounted canvas starts a new take but keeps the same module.
-		seed(write: (...args: SoilReport) => void) {
-			for (const report of previous.values()) write(...report);
+		seed(write: (...args: SoilReport) => void, water?: (...args: SoilReport) => void) {
+			for (const { earth, pools } of previous.values()) {
+				write(...earth);
+				if (pools) water?.(earth[0], earth[1], earth[2], pools);
+			}
 		},
 		// A replay owns its Wasm module. Clear only the rooms this take
 		// installed so an edit cannot leak into a restart or another clip.
 		clear() {
 			const empty = new Uint8Array();
-			for (const [seed, x, y, cuts] of previous.values()) {
+			for (const { earth: [seed, x, y, cuts], pools } of previous.values()) {
+				if (pools) module.pitStepPools?.(seed, x, y, empty);
 				if (cuts.length) module.pitStepEarth?.(seed, x, y, empty);
 			}
 			previous.clear();
@@ -335,12 +351,14 @@ export function captureView(view: CameraSource, options: CaptureOptions, canvas:
 			else Reflect.deleteProperty(view, name);
 		});
 	}
+	function survey(command: 'pitStepEarth' | 'pitStepPools', [seed, x, y, bytes]: SoilReport) {
+		if (reason) return;
+		if (pending.length >= maxCommands) stop('Command limit reached');
+		else pending.push([command, seed, x, y, encode(bytes)]);
+	}
 	return {
-		earth(seed: number, x: number, y: number, cuts: Uint8Array) {
-			if (reason) return;
-			if (pending.length >= maxCommands) stop('Command limit reached');
-			else pending.push(['pitStepEarth', seed, x, y, encode(cuts)]);
-		},
+		earth: (...args: SoilReport) => survey('pitStepEarth', args),
+		water: (...args: SoilReport) => survey('pitStepPools', args),
 		wardrobe() { if (!reason) recording.avatars = recording.frames.length; },
 		content(value: string) { version = value; },
 		budgets(levels: Uint32Array) {
@@ -398,6 +416,11 @@ export function playFrame(view: { restoreCamera(values: Float64Array): void; ren
 			if (!soil?.send(...args as SoilReport)) throw new Error('Cannot restore ground samples');
 			if (command[0] === 'pitStepEarth') continue;
 		}
+		if (command[0] === 'pitStepPools') {
+			if (!soil?.water(...args as SoilReport)) throw new Error('Cannot restore water levels');
+			continue;
+		}
+		if (command[0] === 'observeEarth' && args.length === 4) args.push(new Uint8Array());
 		const method = Reflect.get(view, command[0]);
 		if (typeof method !== 'function') throw new Error('Renderer build lacks ' + command[0]);
 		if (command[0] === 'sync') {

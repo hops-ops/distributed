@@ -287,6 +287,50 @@ mod tests {
     use game_sim::mobpit::{pit_room, terrain, PitRoomContext, DEFAULT_SEED};
 
     #[test]
+    fn spatial_order_preserves_each_tree_through_damage_and_regrowth() {
+        use crate::habitat::focus::spatial_faces;
+        let ctx = PitRoomContext {
+            seed: 0x0b1d5eed,
+            x: 4,
+            y: 0,
+        };
+        let (_, _, trees) = build_living(&ctx, &pit_room(&ctx), &terrain(&ctx), None);
+        let roots = trees.placements.len();
+        assert!(roots > 8);
+        let model = TreeCoverModel::new(trees);
+        for (season, grade) in [
+            (Season::Summer, 0),
+            (Season::Autumn, 4),
+            (Season::Winter, 2),
+            (Season::Summer, u8::MAX),
+        ] {
+            let mut mesh = model.mesh(&vec![grade; roots], season);
+            for compact in [false, true] {
+                if compact {
+                    simplify_crowns(&mut mesh);
+                }
+                let sites = mesh.placements.iter().map(|t| (t.vertices.end, t.center));
+                let ordered = spatial_faces(mesh.indices.clone(), sites);
+                let per_tree = |faces: &[u32]| {
+                    let mut buckets = vec![Vec::new(); roots];
+                    for face in faces.as_chunks::<3>().0 {
+                        let owner = mesh
+                            .placements
+                            .partition_point(|t| t.vertices.end <= face[0] as usize);
+                        assert!(face
+                            .iter()
+                            .all(|&i| mesh.placements[owner].vertices.contains(&(i as usize))));
+                        buckets[owner].push(*face);
+                    }
+                    buckets
+                };
+                assert_eq!(ordered.len(), mesh.indices.len());
+                assert_eq!(per_tree(&ordered), per_tree(&mesh.indices));
+            }
+        }
+    }
+
+    #[test]
     fn compact_crowns_keep_each_spray_and_every_timber_fern_and_ivy_face() {
         let mut trees = (0..60)
             .find_map(|seed| {

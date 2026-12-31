@@ -396,7 +396,7 @@ test('an excavation and a refill reach a watched road before its mesh can change
 				rows.push(start & 255, start >> 8, 16, ...Array(16).fill(18));
 			}
 			const cuts = new Uint8Array(rows), fill = new Uint8Array();
-			const upload = bytes => view.observeEarth(seed, x, y, bytes);
+			const upload = bytes => view.observeEarth(seed, x, y, bytes, new Uint8Array());
 			const survey = bytes => glue.pitStepEarth(seed, x, y, bytes);
 			const gas = new Float64Array([0, 127, 0, 0, 0, 0, 0]);
 			const predict = () => {
@@ -492,11 +492,11 @@ test('replacing a terrain surface drops its strip bounds, and restoring the soil
 		}
 		const edit = new Uint8Array(cuts);
 		const capture = async report => {
-			if (!view.observeEarth(seed, x, y, report)) throw new Error('lost the local room');
+			if (!view.observeEarth(seed, x, y, report, new Uint8Array())) throw new Error('lost the local room');
 			view.render(0);
 			return view.readback();
 		};
-		const wrongSeed = view.observeEarth(seed + 1, x, y, edit);
+		const wrongSeed = view.observeEarth(seed + 1, x, y, edit, new Uint8Array());
 		for (let i = 0; i < 3; i++) view.render(0);
 		const initial = await capture(new Uint8Array());
 		const cut = await capture(edit);

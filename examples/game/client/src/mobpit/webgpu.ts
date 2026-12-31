@@ -436,7 +436,7 @@ async function loadRenderer() {
 			const view = await (profileGpu ? mountWithGpuTiming(open) : open());
 			if (profileGpu || capture) inspector = inspectRenderer(view, canvas,
 				{ habitats, practice: practiceIndex, airfield, style, compact: compact() }, profileGpu, capture);
-			if (inspector?.recording) soil?.seed(inspector.recording.earth);
+			if (inspector?.recording) soil?.seed(inspector.recording.earth, inspector.recording.water);
 			applyStyle(view, style);
 			if (bindings && typeof Worker !== 'undefined') {
 				view.setCompanionBuilder?.(companionBuilder(bindings, inputEvents.signal));
@@ -728,13 +728,21 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount, soil }:
 	let reports: Float64Array = new Float64Array();
 	let predictionClient: MobPitClient | undefined;
 	const ground = earthUpdates(
-		{ module: glue, send: ({ seed, x, y, cuts }) => {
-			if (!soil) return glue.pitStepEarth?.(seed, x, y, cuts) ?? true;
-			if (!soil.send(seed, x, y, cuts)) return false;
-			inspector?.recording?.earth(seed, x, y, cuts);
-			return true;
+		{
+			module: glue,
+			send({ seed, x, y, cuts }) {
+				if (!soil) return glue.pitStepEarth?.(seed, x, y, cuts) ?? true;
+				if (!soil.send(seed, x, y, cuts)) return false;
+				inspector?.recording?.earth(seed, x, y, cuts);
+				return true;
+			},
+			water({ seed, x, y, pools }) {
+				if (!soil) return glue.pitStepPools?.(seed, x, y, pools) ?? true;
+				if (!soil.water(seed, x, y, pools)) return false;
+				inspector?.recording?.water(seed, x, y, pools);
+				return true;
+			}
 		},
-			water: ({ seed, x, y, pools }) => glue.pitStepPools?.(seed, x, y, pools) ?? true },
 		{ module: PURES_WASM_URL, send: report => !!predictionClient?.pures.loaded() && predictionClient.pures.tellEarth(report),
 			water: report => !!predictionClient?.pures.loaded() && predictionClient.pures.tellPools(report) }
 	);

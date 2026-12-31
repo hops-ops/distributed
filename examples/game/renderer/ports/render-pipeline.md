@@ -134,9 +134,11 @@ inspection shows the wet contribution at four times brightness. It stays
 black on dry or fully sheltered ground. The submerged and
 temple views keep their original lighting. Roof access limits wetness in
 interiors. Wet reflections fade at the edge of the local probe grid.
-A compact view at Low skips compiling the extra lighting shaders unless
-an inspection needs them. An adapter that rejects those shaders keeps
-the Low photographic pipeline and reports the fallback. The viewer
+On software adapters, the final pass gathers exposure and glow directly
+from the resolved image. It skips the intermediate brightness and bloom
+textures. A compact view at Low also skips compiling the extra lighting
+shaders unless an inspection needs them. An adapter that rejects those
+shaders keeps the Low photographic pipeline and reports the fallback. The viewer
 exposes motion and stage settings independently of gameplay controls.
 
 ## Record a view
@@ -158,10 +160,12 @@ It tracks when the wardrobe and close companion meshes became available.
 - The viewer decodes accepted terrain grids before playback, then supplies
   each one at the same point as the original worker delivery. This keeps
   preparation off a crossing frame if the worker finished in time.
-- Authoritative soil updates are separate from mesh changes. A slam can
-  use the new ground height before the mesh arrives. A restart clears
-  those samples. Older captures regenerate missing grids locally and use
-  the mesh update for both geometry and soil.
+- Authoritative soil and pool updates are separate from mesh changes.
+  A slam can use the new ground height before the mesh arrives. A moving
+  pool updates its existing room without changing which survey expires
+  next. Restarting clears the recorded samples. Older files without pool
+  data use the original water level. Files without separate soil reports
+  use the mesh update for both geometry and soil.
 
 The viewer accepts only known method signatures. A device remount starts a new take.
 The limits are 3,600 frames and 64 MiB. Export does not contact a server.

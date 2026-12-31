@@ -109,10 +109,10 @@ test('a street opens over an excavation and the sun still sees every facade grou
 			const intact = await frame(5);
 			const pavement = await center();
 			const post = Math.floor(terrainSamples(seed, 20, -60).length / 2);
-			r.observeEarth(seed, 20, -60, new Uint8Array([post & 255, post >> 8, 1, 5]));
+			r.observeEarth(seed, 20, -60, new Uint8Array([post & 255, post >> 8, 1, 5]), new Uint8Array());
 			const dug = await frame(3);
 			const hole = await center();
-			r.observeEarth(seed, 20, -60, new Uint8Array());
+			r.observeEarth(seed, 20, -60, new Uint8Array(), new Uint8Array());
 			const filled = await frame(3);
 			const restored = await center();
 			const exposed = hole.filter((v, i) => Math.abs(pavement[i] - v) > 8

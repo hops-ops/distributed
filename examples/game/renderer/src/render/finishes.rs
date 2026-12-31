@@ -103,6 +103,14 @@ impl Finishes {
             detail,
         ]
         .join("\n");
+        let surface = local_lights::surface(
+            3,
+            concat!(
+                include_str!("windows.wgsl"),
+                "\n",
+                include_str!("glaze.wgsl")
+            ),
+        );
         let program = ShaderProgram::with_surface_texture_types(
             gpu.renderer(),
             &shader,

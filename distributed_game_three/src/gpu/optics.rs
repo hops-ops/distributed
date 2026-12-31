@@ -42,11 +42,14 @@ impl GpuApp {
     /// scratch pool. An unchanged setting performs no allocation. Before
     /// transport is enabled, only shots without a surface pass can run.
     pub fn set_film(&mut self, film: Film) {
-        if self.photo.is_some() && self.shot.film != film {
+        let Some(photo) = &self.photo else {
+            return;
+        };
+        if self.shot.film != film {
             // Different illumination can land in the same pooled image
             // (e.g. exchanging air for indirect). Do not accumulate its
             // old contents. Flags pruned by the tier need no reset.
-            let next = film.compile(self.temporal.is_some());
+            let next = film.compile_for_adapter(self.temporal.is_some(), photo.stages.compact());
             if self.transport.is_none() && next.has(Pass::Surface) {
                 return;
             }

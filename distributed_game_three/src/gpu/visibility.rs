@@ -252,7 +252,7 @@ impl InstanceSelector {
             GpuBuffer::zeroed(renderer, size, access).map_err(|e| GpuError(e.to_string()))
         };
         let bounds = buffer(capacity * 32, BufferAccess::Read)?;
-        let frame = buffer(96, BufferAccess::Uniform)?;
+        let frame = buffer(112, BufferAccess::Uniform)?;
         let visible = buffer(bytes, BufferAccess::Read)?;
         let command = buffer(32, BufferAccess::ReadWrite)?;
         let blank = depth.is_none().then(|| {
@@ -387,6 +387,25 @@ impl InstanceSelector {
         encoder: &mut CommandEncoder,
         view: Option<CullView>,
     ) {
+        self.encode_range(renderer, encoder, 0..self.count, view);
+    }
+
+    /// Select from one contiguous interval of the resident table. Both the
+    /// compute pass and the direct copy start their output at record zero.
+    /// An invalid interval conservatively selects the entire live prefix.
+    /// The indirect command reports the size of the interval as candidates.
+    pub fn encode_range(
+        &self,
+        renderer: &Renderer,
+        encoder: &mut CommandEncoder,
+        range: std::ops::Range<u32>,
+        view: Option<CullView>,
+    ) {
+        let (start, count) = if range.start <= range.end && range.end <= self.count {
+            (range.start, range.end - range.start)
+        } else {
+            (0, self.count)
+        };
         let view = view.filter(|v| {
             !v.size.contains(&0)
                 && v.clip.iter().all(|n| n.is_finite())
@@ -394,28 +413,35 @@ impl InstanceSelector {
                     .iter()
                     .all(|&n| n >= 0. && n.is_finite())
         });
-        let instances = if view.is_none() { self.count } else { 0 };
-        let command = [self.indices, instances, 0, 0, 0, 0, self.count, 0].map(u32::to_le_bytes);
+        let instances = if view.is_none() { count } else { 0 };
+        let command = [self.indices, instances, 0, 0, 0, 0, count, 0].map(u32::to_le_bytes);
         renderer
             .queue
             .write_buffer(&self.command.buffer, 0, command.as_flattened());
-        if self.count == 0 {
+        if count == 0 {
             return;
         }
         let Some(view) = view else {
-            let size = u64::from(self.count) * u64::from(self.stride) * 4;
-            encoder.copy_buffer_to_buffer(&self.source, 0, &self.visible.buffer, 0, size);
+            let stride = u64::from(self.stride) * 4;
+            encoder.copy_buffer_to_buffer(
+                &self.source,
+                u64::from(start) * stride,
+                &self.visible.buffer,
+                0,
+                u64::from(count) * stride,
+            );
             return;
         };
-        let mut frame = [0; 24];
+        let mut frame = [0; 28];
+        frame[24] = start;
         frame[..16].copy_from_slice(&view.clip.map(f32::to_bits));
         frame[16..20].copy_from_slice(&[
-            self.count,
+            count,
             self.stride,
             u32::from(self.depth && view.depth_bias.is_some()),
             view.depth_bias.unwrap_or_default().to_bits(),
         ]);
-        frame[20..].copy_from_slice(
+        frame[20..24].copy_from_slice(
             &[
                 view.size[0] as f32,
                 view.size[1] as f32,
@@ -435,6 +461,6 @@ impl InstanceSelector {
         });
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &self.bindings, &[]);
-        pass.dispatch_workgroups(self.count.div_ceil(64), 1, 1);
+        pass.dispatch_workgroups(count.div_ceil(64), 1, 1);
     }
 }

@@ -228,9 +228,19 @@ impl World {
         let bytes = bytemuck::cast_slice(&travel);
         let blades = GpuBuffer::zeroed(gpu.renderer(), bytes.len() as u64, BufferAccess::Read)
             .map_err(error)?;
+        // Keep the direct path available even if an adapter cannot create
+        // the optional occlusion pipeline. The renderer reports the reason.
+        let patch = scenery::patch();
+        let fir = scenery::fir();
+        let visibility =
+            visibility::Visibility::new(gpu, &chart, &forest, &patch.indices, &fir.indices).await;
         blades.write(gpu.renderer(), 0, bytes).map_err(error)?;
         let coating = [&frame, &chart.posts, &skin, &blades];
-        let grove = [&frame, &chart.posts, &forest];
+        let grove = [
+            &frame,
+            &chart.posts,
+            visibility.as_ref().map_or(&forest, |v| v.forest.visible()),
+        ];
         let (shade, sky_program, trees_program, grass_program, mut paint, optics, mut terminal) = futures_util::try_join!(
             sea::TreeShade::new(gpu, &chart.posts, &forest),
             clouds.material(gpu, include_str!("flight/sky.wgsl"), &frame_only),
@@ -339,7 +349,7 @@ impl World {
         if let Ok(v) = &visibility {
             cluster.gpu_indirect = Some(v.forest.command().clone());
         } else {
-            cluster.instance_count = Some(TREES as u32);
+            cluster.instance_count = Some(scenery::TREE_LIMIT as u32);
         }
         let trees = spawn(
             gpu,
@@ -465,20 +475,16 @@ impl World {
         }
         self.sea.seed(gpu, seed)?;
         let survey = scenery::survey(seed);
-        self.chart.bake(gpu, &survey)?;
+        let structures = scenery::structures(seed);
+        if survey.trees.len() + 2 * structures.len() > scenery::TREE_LIMIT {
+            return Err("airfield scenery exceeds instance capacity".into());
+        }
         let port = gpu.scene_mut().get_mut(self.port).map_err(error)?;
         if let NodeKind::Mesh(mesh) = &mut port.kind {
             mesh.geometry = Arc::new(geometry(scenery::coppercross(seed))?);
         }
-        let land = gpu.scene_mut().get_mut(self.land).map_err(error)?;
-        land.instance_count = Some(survey.patches.len() as u32);
-        land.visible = !survey.patches.is_empty();
-        let trees = survey.trees;
-        let structures = scenery::structures(seed);
-        if trees.len() + 2 * structures.len() > scenery::TREE_LIMIT {
-            return Err("airfield scenery exceeds instance capacity".into());
-        }
         self.chart.bake(gpu, &survey)?;
+        gpu.scene_mut().get_mut(self.land).map_err(error)?.visible = !survey.patches.is_empty();
         if let Ok(visibility) = &mut self.visibility {
             visibility.bake(gpu, &survey)?;
         } else {
@@ -698,6 +704,9 @@ impl World {
         // Keep the lunar key aligned with the sun. The ridgeline and
         // paged canopy projections then remain valid at both times of day.
         let target = f64::from(self.dusk);
+        if view.reduced && self.evening != target {
+            gpu.reset_temporal();
+        }
         self.evening = if view.reduced {
             target
         } else {
@@ -737,8 +746,12 @@ impl World {
         let range = self.groves.visible(eye.x as f32);
         let canopy = gpu.scene_mut().get_mut(self.trees).map_err(error)?;
         canopy.visible = !range.is_empty();
-        canopy.instance_count = Some(range.len() as u32);
-        words[10] = range.start as f32;
+        // The GPU compacts the selected longitude interval down to element
+        // zero. Only the direct path indexes the original tree table.
+        if self.visibility.is_err() {
+            canopy.instance_count = Some(range.len() as u32);
+            words[10] = range.start as f32;
+        }
         let rain = airfield::Wind::rain(eye.x as f32, -eye.z as f32);
         words[11] = rain;
         // Light multipliers live in display space like the aviation
@@ -824,6 +837,15 @@ impl Inner {
         };
         field.draw(&mut self.gpu, view, ms)?;
         let camera = clip::View::new(&self.gpu)?;
+        if let Ok(visibility) = &mut field.visibility {
+            visibility.draw(
+                &self.gpu,
+                &camera,
+                self.geometry_tier,
+                self.lod,
+                field.groves.visible(camera.eye.x as f32),
+            )?;
+        }
         let seat = field.own.map(|id| field.fleet[id].pose);
         field
             .shutter

@@ -1,12 +1,12 @@
 // One draw covers the entire room. The four regional stones and seven
 // surface types use independent mip chains, even where different inlays meet.
 @group(1) @binding(2) var<storage,read> growth_cells:array<vec2<f32>>;
-@group(1) @binding(3) var pigment_layers:texture_2d_array<f32>;
-@group(1) @binding(4) var pigment_sampler:sampler;
-@group(1) @binding(5) var relief_layers:texture_2d_array<f32>;
-@group(1) @binding(6) var relief_sampler:sampler;
-@group(1) @binding(7) var mineral_face:texture_2d<f32>;
-@group(1) @binding(8) var mineral_sampler:sampler;
+@group(1) @binding(4) var pigment_layers:texture_2d_array<f32>;
+@group(1) @binding(5) var pigment_sampler:sampler;
+@group(1) @binding(6) var relief_layers:texture_2d_array<f32>;
+@group(1) @binding(7) var relief_sampler:sampler;
+@group(1) @binding(8) var mineral_face:texture_2d<f32>;
+@group(1) @binding(9) var mineral_sampler:sampler;
 var<private> craft_detail:vec4<f32>;
 var<private> craft_normal:vec3<f32>;
 var<private> window_pixel:f32;

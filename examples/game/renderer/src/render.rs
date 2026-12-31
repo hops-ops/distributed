@@ -283,6 +283,8 @@ impl PitRenderer {
     /// # Errors
     ///
     /// A string naming the adapter, surface or shader failure.
+    // The first six positional arguments are the existing Wasm ABI.
+    #[allow(clippy::too_many_arguments)]
     pub async fn mount(
         #[wasm_bindgen(unchecked_param_type = "HTMLCanvasElement | OffscreenCanvas")]
         canvas: HtmlCanvasElement,
@@ -305,7 +307,7 @@ impl PitRenderer {
             None | Some("legacy" | "auto") => None,
             Some(tier) => Some(tier.parse::<Tier>().map_err(JsValue::from_str)?),
         };
-        let mut inner = Inner::mount(
+        let (mut inner, software) = Inner::mount(
             canvas.clone(),
             habitats,
             training.unwrap_or(0),
@@ -322,12 +324,10 @@ impl PitRenderer {
             fixed
         };
         if let Some(tier) = quality {
-            inner.graphics = graphics::Graphics::new(quality, habitats);
+            inner.graphics = graphics::Graphics::new(Some(tier as u8), habitats);
             if habitats {
                 let film = distributed_game_three::film::Film {
-                    tier: Some(distributed_game_three::render::quality::Tier::from_index(
-                        tier,
-                    )),
+                    tier: Some(tier),
                     ..Default::default()
                 };
                 // A compact view at Low never schedules the six optional
@@ -1784,6 +1784,7 @@ impl Vegetation {
             },
             include_str!("cover.wgsl")
         );
+        let surface = local_lights::profile(4, include_str!("render/tissue.wgsl"));
         let program = ShaderProgram::with_surface_texture_types(
             gpu.renderer(),
             &shader,
@@ -2784,7 +2785,7 @@ impl Inner {
         guardians: Option<js_sys::Promise>,
         software: Option<js_sys::Function>,
         temporal: TemporalMode,
-    ) -> Result<Self, String> {
+    ) -> Result<(Self, bool), String> {
         let mut lighting = distributed_game_three::LightingConfig::outdoor();
         lighting.sky = 0xffffff;
         lighting.ground = 0x000000;
@@ -2812,18 +2813,13 @@ impl Inner {
         // Bound initial targets on high-density displays, including Grid.
         // Run the SDK detector after configuration but before the first
         // offscreen pass. This also handles a change of device on recovery.
-        let mut gpu = GpuApp::mount_adaptive(
-            canvas,
-            config,
-            Some(2_304_000),
-            || {
-                software = detector
-                    .and_then(|f| f.call0(&JsValue::UNDEFINED).ok())
-                    .and_then(|value| value.as_bool())
-                    .unwrap_or(false);
-                software
-            },
-        )
+        let mut gpu = GpuApp::mount_adaptive(canvas, config, Some(2_304_000), || {
+            software = detector
+                .and_then(|f| f.call0(&JsValue::UNDEFINED).ok())
+                .and_then(|value| value.as_bool())
+                .unwrap_or(false);
+            software
+        })
         .await
         .map_err(|err| err.to_string())?;
         if !habitats && !airfield && !software {
@@ -3013,7 +3009,7 @@ impl Inner {
         if !habitats {
             inner.grid_props = Some(props::Batches::new(&mut inner)?);
         }
-        Ok(inner)
+        Ok((inner, software))
     }
 
     fn world(&self, x: f64, up: f64, y: f64) -> Vector3 {
@@ -3197,8 +3193,8 @@ impl Inner {
         }
         let (_, road) = self.ahead.as_mut()?;
         // Movement can be replayed between the survey and the GPU upload.
-        // Never replace a newer observed floor with a stale mesh.
-        road.sync_observed_cuts(&room.cuts);
+        // Never replace newer terrain or water levels with a stale mesh.
+        road.sync_observed_ground(&room.cuts, room.dry.pools());
         // Install parking on the correct bed. Later reports update
         // this same road in observe_pieces.
         if let Some(news) = self.news.get(&key).filter(|_| fresh) {

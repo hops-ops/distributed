@@ -14,6 +14,7 @@ use std::cell::Cell;
 struct Selection {
     clip: [f32; 16],
     size: [u32; 2],
+    grove: [u32; 2],
     minimum: f32,
     enabled: bool,
     occlude: bool,
@@ -189,12 +190,14 @@ impl Visibility {
         camera: &clip::View,
         tier: u8,
         lod: bool,
+        grove: std::ops::Range<u32>,
     ) -> Result<(), String> {
         let renderer = gpu.renderer();
         let size = gpu.size();
         let selection = Selection {
             clip: camera.projection.to_cols_array().map(|v| v as f32),
             size: [size.0, size.1],
+            grove: [grove.start, grove.end],
             minimum: [0.8, 0.4, 0., 0.][tier as usize],
             enabled: lod,
             occlude: lod && self.land.as_ref().is_some_and(|land| land.clear(camera)),
@@ -271,7 +274,9 @@ impl Visibility {
             depth_bias: selection.occlude.then_some(0.0000003),
             ..view
         };
-        self.forest.encode(renderer, encoder, lod.then_some(trees));
+        let [start, end] = selection.grove;
+        self.forest
+            .encode_range(renderer, encoder, start..end, lod.then_some(trees));
         Ok(())
     }
 }

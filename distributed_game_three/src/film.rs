@@ -106,6 +106,12 @@ impl Film {
     /// Compile just the passes that reach this shot. The three-rs renderer
     /// records shadows, opaque and transparent materials together in World.
     pub fn compile(self, temporal: bool) -> Shot {
+        self.compile_for_adapter(temporal, false)
+    }
+
+    // Compact development gathers both exposure and glow from the resolved
+    // image. Neither the final view nor inspection needs a separate pyramid.
+    pub(crate) fn compile_for_adapter(self, temporal: bool, compact: bool) -> Shot {
         use Image::*;
         let final_view = self.inspect == Inspection::Final;
         let high = self.tier >= Some(Tier::High);
@@ -199,13 +205,13 @@ impl Film {
         if source == Resolved {
             develop.push(Coverage);
         }
-        if (final_view && full) || self.inspect == Inspection::Bloom {
+        if !compact && ((final_view && full) || self.inspect == Inspection::Bloom) {
             develop.push(Glow);
         }
         if (final_view && full && !early_contacts) || self.inspect == Inspection::Obscurance {
             develop.push(Open);
         }
-        if final_view || self.inspect == Inspection::Exposure {
+        if !compact && (final_view || self.inspect == Inspection::Exposure) {
             develop.push(Region);
         }
         graph.add(Pass::Develop, &develop, &[(Display, Owned)]);
@@ -353,6 +359,27 @@ impl Shot {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compact_development_keeps_contacts_and_resolve_without_a_pyramid() {
+        for temporal in [false, true] {
+            for inspect in [Inspection::Final, Inspection::Exposure, Inspection::Bloom] {
+                let shot = Film {
+                    inspect,
+                    ..Film::default()
+                }
+                .compile_for_adapter(temporal, true);
+                for pass in [Pass::Bloom, Pass::Meter, Pass::Guide, Pass::Region] {
+                    assert!(!shot.has(pass));
+                }
+                assert!(shot.has(Pass::Develop));
+                let final_view = inspect == Inspection::Final;
+                assert_eq!(shot.has(Pass::Obscurance), final_view);
+                assert_eq!(shot.has(Pass::Temporal), temporal && final_view);
+                assert_eq!(shot.early_contacts(), temporal && final_view);
+            }
+        }
+    }
 
     #[test]
     fn stages_feed_history_before_develop_and_reuse_meter() {
@@ -530,8 +557,14 @@ pub(crate) mod shaders {
         include_str!("gpu/contacts.wgsl"),
         include_str!("gpu/shade.wgsl")
     );
+    pub const LOCAL: &str = concat!(
+        include_str!("gpu/contacts.wgsl"),
+        include_str!("gpu/local.wgsl"),
+        include_str!("gpu/develop.wgsl")
+    );
     pub const DEVELOP: &str = concat!(
         include_str!("gpu/contacts.wgsl"),
+        include_str!("gpu/exposure.wgsl"),
         include_str!("gpu/develop.wgsl")
     );
 
@@ -549,6 +582,7 @@ pub(crate) mod shaders {
             COMBINE,
             SHADE,
             DEVELOP,
+            LOCAL,
             include_str!("gpu/occlusion.wgsl"),
             &include_str!("gpu/occlusion.wgsl").replace("depth_multisampled_2d", "depth_2d"),
         ] {

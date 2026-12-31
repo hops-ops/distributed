@@ -167,7 +167,7 @@ impl Excavation {
             cuts.empty
                 .get(i)
                 .filter(|&&d| d != 0)
-                .map(|_| (cuts.encoded(i), cuts.gallery.0.get(&(i as u16)).copied()))
+                .map(|_| cuts.column(i))
         };
         (0..self.empty.len().max(old.empty.len()))
             .filter(move |&i| column(self, i) != column(old, i))
@@ -596,13 +596,15 @@ mod tests {
         for i in [edge, center, center + 1] {
             before.empty[i] = 24;
         }
-        before
-            .gallery
-            .0
-            .insert(center as u16, Cap { top: 0, bottom: 5 });
+        // Leave the same upper roof and floor, and remove only the
+        // lower slab in the middle of a stacked excavation.
+        before.empty[center] = 76;
+        let mut stack = Column::bore(5, 76).rock;
+        stack.slabs |= 0b11111 << 32;
+        before.gallery.set(center, stack);
         let mut after = before.clone();
         after.inlets.push(edge as u16);
-        after.gallery.0.insert(center as u16, Cap::default());
+        after.gallery.set(center, Column::bore(5, 76).rock);
         let found = |a: &Excavation, b: &Excavation| a.changed_posts(b).collect::<Vec<_>>();
         assert_eq!(found(&after, &before), [point(edge), point(center)]);
         assert_eq!(found(&before, &after), found(&after, &before));

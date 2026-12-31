@@ -575,6 +575,14 @@ impl Temporal {
         Ok((resolved, &self.coverage[1].mask))
     }
 
+    /// Only a completed resolve with a continuous camera can feed a
+    /// motion effect. Keep the debug image in the original vector colours.
+    pub(super) fn motion_depth_offset(&self) -> Option<[f32; 2]> {
+        let frame = self.pending.as_ref()?;
+        (!self.debug && !self.history.restart(frame.view, frame.stats.output))
+            .then_some(frame.offset)
+    }
+
     pub fn presented(&mut self) {
         if let Some(frame) = self.pending.take() {
             self.history.presented(frame.view, frame.stats);

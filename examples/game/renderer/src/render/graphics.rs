@@ -346,8 +346,13 @@ impl Inner {
     }
 
     pub(super) fn apply_shadows(&mut self, detail: bool) -> Result<(), String> {
-        if let Some(env) = &self.environment {
-            env.shade.set_enabled(&mut self.gpu, detail)?;
+        if let Some(env) = &mut self.environment {
+            if let Some(shade) = &env.shade {
+                shade.set_enabled(&mut self.gpu, detail)?;
+            } else if detail {
+                // Compact habitats allocate the close map only on explicit demand.
+                env.shade = Some(shade::Shade::new(&mut self.gpu)?);
+            }
             // The sun and the close pass address whole atlas layers. A
             // forced detail pass at Low must also grow the wide viewport.
             let small = !detail && self.graphics.control.quality().shadows == Tier::Low;
@@ -358,6 +363,7 @@ impl Inner {
                 .get_mut(sun)
                 .map_err(|e| e.to_string())?;
             light.shadow.map_size = Some(if small { 1024 } else { shade::TEXELS });
+            light.shadow.radius = if small { 0.8 } else { 1.6 };
         }
         Ok(())
     }
