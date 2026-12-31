@@ -410,7 +410,8 @@ impl Lock {
     fn share(&self) -> f32 {
         let wide = if self.few { 0.004 } else { self.wide };
         // Nothing else covers the inside of a bun, and it is next to the light.
-        self.length() * wide * if self.loose { 2.5 } else { 1. }
+        let bun = self.loose && !self.hangs();
+        self.length() * wide * if bun { 2.5 } else { 1. }
     }
 
     /// Where a hair of it begins.
@@ -500,9 +501,12 @@ impl Lock {
         let wide = mix(0.45, 1.7, dice.roll().powi(2)) * edge;
         match part {
             Part::Wisp if self.curl.x > 0. => (0.45 * self.curl.x, HAIRS as u32),
-            // Where hair is pulled away from the skin, two to a ribbon run side by side.
-            Part::Wisp if self.few || self.is_tied() && inside < 4. => (0.00015, 1),
-            Part::Wisp if self.is_tied() && HAIRS * wide < 3. => (HALF * 3. / HAIRS, 3),
+            // Where hair is pulled away from the skin, two to a ribbon run side by side, and
+            // three look like one that is thick.
+            Part::Wisp if self.few || self.is_tied() && inside < 4. + 12. * dice.roll() => {
+                (0.00015, 1)
+            }
+            Part::Wisp if self.is_tied() && HAIRS * wide < 3. => (HALF * 2. / HAIRS, 3),
             Part::Wisp => (HALF * wide, (HAIRS * wide).ceil() as u32),
             Part::Stray => (0.00013, 1),
             // They turn to the eye, and must not come out at the side of a flat lock.
@@ -1046,7 +1050,8 @@ impl Hair {
             * mix(0.6, 1.3, dice.roll())
             * 0.022;
         // The rest is stubble, and in the paint of the skin.
-        let fine = style == Style::Tied || root.inside < 11. * dice.roll() + 3.;
+        let edge = if style == Style::Tied { 20. } else { 3. };
+        let fine = root.inside < 11. * dice.roll() + edge;
         if length < if fine { 0.0025 } else { 0.0045 } {
             return;
         }
