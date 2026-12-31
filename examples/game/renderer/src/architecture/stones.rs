@@ -1393,13 +1393,14 @@ mod tests {
     #[test]
     fn a_board_on_a_wall_looks_into_the_room_with_one_side() {
         // The shop has no walls between its rooms, but sheets that meet in corners.
-        boards_look_into_the_room(Building::House, 5);
+        boards_look_into_the_room(Building::House, 18);
         boards_look_into_the_room(Building::Shop, 0);
     }
 
+    /// `inner` of them are between two rooms, and may look into either.
     fn boards_look_into_the_room(building: Building, inner: i32) {
         let plan = building.plan(3, Frame::level([0.; 3]));
-        let hall = &plan.halls[0];
+        let hall = plan.ends(&plan.halls[0]);
         let thin = |s: &Seat| {
             let [lo, hi] = plan.box_of(s);
             let wide = |k: &usize| hi[*k] - lo[*k];
@@ -1416,7 +1417,7 @@ mod tests {
         let mut seen = 0;
         for (board, axis) in boards {
             let [lo, hi] = plan.box_of(&plan.seats[usize::from(board)]);
-            let [from, to] = [hall.from[axis], hall.to[axis]].map(|v| f32::from(v) * 1e-3);
+            let [from, to] = hall.map(|p| p[axis]);
             let between = lo[axis] - from > 0.5 && to - hi[axis] > 0.5;
             within += i32::from(between);
             let skin = Skin::cluster(&plan, &[plan.whole(board)]);
@@ -1442,10 +1443,8 @@ mod tests {
             );
             seen += 1;
         }
-        assert!(
-            seen > 12 && within >= inner,
-            "{seen} boards, {within} within"
-        );
+        assert!(seen > 12, "{seen} boards");
+        assert_eq!(within, inner, "{building:?}");
     }
 
     /// Or a stone of a tower would lie in the yard as dark as its room was.
