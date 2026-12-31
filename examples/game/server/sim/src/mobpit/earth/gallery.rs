@@ -443,7 +443,8 @@ impl RoomMovement {
             }
         };
         let mut borders = Borders::default();
-        let mut supported = border::pins(self.context, &self.layout, &self.sites, &mut borders);
+        let layout = self.standing();
+        let mut supported = border::pins(self.context, &layout, &self.sites, &mut borders);
         let mut pinned = |i: usize| base[i] == HOLE || supported(i);
         // Don't punch through a foundation to excavate the far side.
         let mut reach = REACH;

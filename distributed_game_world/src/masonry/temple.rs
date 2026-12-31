@@ -210,14 +210,7 @@ impl Site {
     /// lattice (mm).
     fn worn(&self, mut seat: Seat, at: [i16; 3], often: f32) -> Seat {
         if self.roll(21) < often {
-            let wide = 90. + 90. * self.roll(22);
-            for i in 0..seat.volume() {
-                let p = seat.middle(i);
-                let off: V3 = std::array::from_fn(|k| p[k] * 1e3 - f32::from(at[k]));
-                if off.iter().map(|v| v * v).sum::<f32>() < wide * wide {
-                    seat.cells.take(i);
-                }
-            }
+            seat.chip(at, 90. + 90. * self.roll(22));
         }
         seat
     }

@@ -12,7 +12,7 @@ use super::{
     upland, PitRoomContext, DOORWAYS, DOOR_HALF, ROOM_SIZE, WALL_THICKNESS,
 };
 use crate::{arena::HALF, grid};
-use distributed_game_world::masonry::{Building, Fence, Plan};
+use distributed_game_world::masonry::{Building, Fence, Piece, Plan};
 use std::ops::Range;
 
 /// How long the foot of a gate is on each side of it (m).
@@ -288,6 +288,34 @@ pub fn other_half(ctx: &PitRoomContext, edge: usize) -> Plan {
 /// The seats of the walls on each side in the plan of a room.
 pub type Sides = [Range<u16>; 4];
 
+/// What stands in some of the seats of a plan. In what one room tells another they count
+/// from the first of them.
+pub fn part(standing: &[Piece], seats: &Range<u16>) -> Vec<Piece> {
+    let there = standing.iter().filter(|p| seats.contains(&p.seat));
+    let from = |p: &Piece| Piece {
+        seat: p.seat - seats.start,
+        ..*p
+    };
+    there.map(from).collect()
+}
+
+/// All that stands once another room tells what is `left` in some of the seats. Nothing
+/// grows again, so it is old news unless that is less.
+pub fn less(standing: &[Piece], seats: &Range<u16>, left: &[Piece]) -> Option<Vec<Piece>> {
+    let voxels = |pieces: &[Piece]| pieces.iter().map(|p| p.cells.count()).sum::<usize>();
+    if voxels(left) >= voxels(&part(standing, seats)) {
+        return None;
+    }
+    let others = standing.iter().filter(|p| !seats.contains(&p.seat));
+    let left = left.iter().map(|p| Piece {
+        seat: p.seat + seats.start,
+        ..*p
+    });
+    let mut all: Vec<_> = others.copied().chain(left).collect();
+    all.sort_by_key(|p| p.seat);
+    Some(all)
+}
+
 /// Put a half of the walls on each of the `fenced` sides into the plan of a room.
 pub fn join(
     ctx: &PitRoomContext,
@@ -405,5 +433,37 @@ mod tests {
         assert!(own.iter().all(|seats| seats.end <= others[0].start));
         let all = room.ruin().expect("walls").seats.len();
         assert_eq!(usize::from(others[3].end), all);
+    }
+    #[test]
+    fn a_room_knows_of_the_far_half_of_a_wall_by_the_seats_of_that_room() {
+        let (north, south) = (2, 3);
+        let room = |y| {
+            RoomMovement::new(PitRoomContext {
+                seed: DEFAULT_SEED,
+                x: 1,
+                y,
+            })
+        };
+        let [here, there] = [room(0), room(1)];
+        let all = |room: &RoomMovement| -> Vec<Piece> {
+            let plan = room.ruin().expect("there are walls around it");
+            (0..plan.seats.len() as u16)
+                .map(|s| plan.whole(s))
+                .collect()
+        };
+        let far = &here.walls()[1][north];
+        let own = &there.walls()[0][south];
+        let hole = far.start + 3..far.start + 9;
+        let mut left = all(&here);
+        left.retain(|p| !hole.contains(&p.seat));
+        left = part(&left, far);
+
+        let told = less(&all(&there), own, &left).expect("that is news");
+        let mut stands = all(&there);
+        stands.retain(|p| !(own.start + 3..own.start + 9).contains(&p.seat));
+        assert_eq!(told, stands);
+        // Who heard nothing of the hole yet does not close it.
+        assert_eq!(less(&told, own, &part(&all(&here), far)), None);
+        assert_eq!(less(&told, own, &left), None);
     }
 }

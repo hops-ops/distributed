@@ -313,6 +313,26 @@ mod tests {
         assert!(through, "nobody gets through the hole");
     }
 
+    /// Every stroke that reaches the other half is passed on to its room.
+    #[test]
+    fn a_blade_gets_through_both_halves() {
+        let mut pair = Pair::new(field());
+        let id = pair.player.0;
+        pair.rooms[0].zone_mut().place_player(id, 18., 10.);
+        let hew = PitInput {
+            mx: 127,
+            buttons: PitInput::ATTACK,
+            ..Default::default()
+        };
+        let through = (1..=9000).find(|_| {
+            pair.tick(hew);
+            let player = pair.rooms[0].zone().players.get(&id);
+            player.is_none_or(|p| p.leaving || p.state.x > HALF + 0.2)
+        });
+        println!("through after {through:?} ticks");
+        assert!(through.is_some(), "never through");
+    }
+
     #[test]
     fn a_sleeping_room_remembers_both_halves_and_old_news_mend_nothing() {
         let at = field();

@@ -15,6 +15,10 @@ const PLINTH: i16 = 190;
 const COPING: i16 = 130;
 const OUT: i16 = 45;
 const COURSE: i16 = 260;
+/// How often feet and frost took something of an upper edge that is in the open, and how
+/// far that goes (mm).
+const CHIPPED: f32 = 0.5;
+const CHIP: Span = [70, 130];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Steps {
@@ -65,6 +69,7 @@ impl Steps {
         }
         let what = dressed(self.region);
         let (mut z, mut rows, mut ends) = (0, Vec::new(), Vec::new());
+        let mut edges = Vec::new();
         for ([back, out], top) in courses {
             rows = yard.lengths([back + out, deep - out], DEEP, &rows, 90);
             for y in rows.windows(2) {
@@ -72,9 +77,18 @@ impl Steps {
                 for x in ends.windows(2) {
                     let lo = [x[0], y[0], z];
                     yard.put(0, [lo, [x[1], y[1], top]], what);
+                    if y[0] == rows[0] && top > GROUND {
+                        edges.push((yard.plan.seats.len() - 1, [x[0], x[1]], y[0], top));
+                    }
                 }
             }
             z = top;
+        }
+        for (seat, along, y, top) in edges {
+            let (often, x, wide) = (yard.chance(), yard.roll(along), yard.roll(CHIP));
+            if often < CHIPPED {
+                yard.plan.seats[seat].chip([x, y, top], wide.into());
+            }
         }
         yard.weather(self.region);
         yard.plan

@@ -9,6 +9,7 @@ use crate::variation;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 mod building;
+mod burst;
 mod castle;
 mod contact;
 pub mod cottage;
@@ -30,6 +31,7 @@ pub mod wall;
 pub mod wire;
 mod workshop;
 pub use building::Building;
+pub use burst::Burst;
 pub use contact::Joint;
 pub use load::Load;
 pub use material::{Bond, Breaks, Material, Traits, BARK, BURNING, MORTAR, VESSEL};

@@ -625,13 +625,18 @@ impl Skin {
         } else {
             (fresh, 0.)
         };
-        let edge = if torn > 0 { cut.torn } else { cut.edge };
+        // A corner of a break that goes further than its cell folds the surface.
+        let (edge, split) = if torn > 0 {
+            (cut.torn, 0.25 * cut.split)
+        } else {
+            (cut.edge, cut.split)
+        };
         let mut at = laid(corner, cut.loose);
         for k in 0..3 {
             let stray = 2. * unit(cell_key(corner, 11 + k as u32)) - 1.;
             // Two stones at one joint were split by different blows.
             let blow = 2. * unit(cell_key(corner, 17 + k as u32) ^ look.tone.to_bits()) - 1.;
-            let back = cut.face + edge * bend * (1. + cut.split * blow) + dent;
+            let back = cut.face + edge * bend * (1. + split * blow) + dent;
             // Wood leaves splinters.
             let long = if look.grain == Some(k) { 5. } else { 1. };
             at[k] += look.shift[k] - f32::from(out[k].signum() as i8) * back

@@ -167,12 +167,17 @@ test('summer grass retains dry high ground and a green hollow beyond blade range
 		await page.evaluate(roomSize => {
 			const view = window.mobpit.renderer;
 			const follow = view.setFollow.bind(view);
+			const sync = view.sync.bind(view);
+			let drawn = 0;
+			view.sync = (...args) => { drawn++; return sync(...args); };
 			window.lookAtPlot = async ([x, up, y, radius, density]) => {
 				view.setGrass(density, 1, 0, false, 0);
 				view.setFollow = () => follow(2 * roomSize + x, up, -7 * roomSize + y, 2000);
 				view.setFollow();
 				view.setCamera(0.5, 0.15, radius);
-				for (let i = 0; i < 6; i++) await new Promise(requestAnimationFrame);
+				// The page skips callbacks while the GPU is busy, now and then many in a row.
+				const until = drawn + 4;
+				while (drawn < until) await new Promise(requestAnimationFrame);
 				return view.grassStats()[4];
 			};
 		}, PIT_WORLD.roomSize);

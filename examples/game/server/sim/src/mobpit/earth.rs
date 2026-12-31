@@ -461,6 +461,25 @@ impl RoomMovement {
         self.excavate_radius(at, RADIUS)
     }
 
+    /// Its layout but for the steps and podiums of which nothing stands any more: those
+    /// that do keep the ground below them.
+    fn standing(&self) -> PitRoomLayout {
+        let stones: Vec<_> = (self.ruin.iter())
+            .flat_map(|plan| {
+                let stands = self.stands.iter().flat_map(|(pieces, _)| pieces);
+                stands.map(|piece| piece.center(plan))
+            })
+            .collect();
+        let stands = |x0: f32, y0: f32, x1: f32, y1: f32| {
+            let on = |[x, y, _]: &[f32; 3]| (x0..x1).contains(x) && (y0..y1).contains(y);
+            stones.iter().any(on)
+        };
+        let mut layout = self.layout.clone();
+        (layout.platforms).retain(|p| p.height == 0. || stands(p.x0, p.y0, p.x1, p.y1));
+        (layout.ramps).retain(|r| r.height == 0. || stands(r.x0, r.y0, r.x1, r.y1));
+        layout
+    }
+
     /// Settle a wider demolition crater in one pass before recomputing
     /// water and support. Radius is in metres, resolved by the room.
     pub fn excavate_radius(&mut self, at: [f32; 3], radius: f32) -> bool {
@@ -474,13 +493,14 @@ impl RoomMovement {
             return false;
         };
         let ctx = self.context;
+        let layout = self.standing();
         // A blast can erase the very tracks supporting a parked vehicle.
         let prior_ruts = self.excavation.ruts.clone();
         let had_roofs = self.excavation.gallery.has_roofs();
         let changed = self.excavation.carve(
             field,
             ctx,
-            border::pins(ctx, &self.layout, &self.sites, &mut self.borders),
+            border::pins(ctx, &layout, &self.sites, &mut self.borders),
             at,
             radius,
         );
@@ -797,6 +817,47 @@ mod tests {
                 prior = now;
             }
         }
+    }
+
+    #[test]
+    fn the_ground_below_a_podium_gives_way_once_its_stones_are_gone() {
+        use crate::mobpit::ruin::PiecesReport;
+        use distributed_game_world::masonry::{wire, Piece};
+        let rooms = (0..40).map(|i| RoomMovement::new(PitRoomContext { x: i, ..ORIGIN }));
+        let mut dug = 0;
+        for mut room in rooms {
+            let Some(podium) = room.layout.platforms.iter().find(|p| p.height > 0.5) else {
+                continue;
+            };
+            let podium = [podium.x0, podium.y0, podium.x1, podium.y1];
+            let [x0, y0, x1, y1] = podium;
+            let at = [0.5 * (x0 + x1), 0.5 * (y0 + y1)];
+            let plan = room.ruin.clone().expect("a podium has stones");
+            let on = |p: &Piece| {
+                let [x, y, _] = p.center(&plan);
+                (x0..x1).contains(&x) && (y0..y1).contains(&y)
+            };
+            let stands: Vec<_> = room.stands.iter().flat_map(|s| s.0.clone()).collect();
+            let few = stands.iter().copied().filter(|p| !on(p));
+            // One of its stones is enough to keep the ground.
+            let last = stands.iter().copied().find(on);
+            let height = |room: &RoomMovement| room.ground.terrain().unwrap().height_at(at);
+            let before = height(&room);
+            for (stands, keeps) in [
+                (few.clone().chain(last).collect(), true),
+                (few.collect(), false),
+            ] {
+                let stands: Vec<Piece> = stands;
+                room.tell(&PiecesReport {
+                    damage: wire::pack_damage(&plan, &stands).concat(),
+                    ..PiecesReport::default()
+                });
+                room.excavate_radius([at[0], at[1], before.unwrap().0], 2. * RADIUS);
+                assert_eq!(height(&room) == before, keeps, "{:?}", room.context);
+            }
+            dug += 1;
+        }
+        assert!(dug > 5, "{dug}");
     }
 
     #[test]
