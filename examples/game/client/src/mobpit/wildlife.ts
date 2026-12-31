@@ -170,7 +170,9 @@ const stance: Stance = { position: { x: 0, y: 0, z: 0 }, sole: { x: 0, y: 0, z: 
  * leans like a post. A real one keeps its back level from side to side.
  * This turns `axes` upright about the middle of the soles. The animal
  * still tips with the ground along its length. `foot` is the model's. A
- * banking bird, a climber and a bat on a ceiling keep the pose they have. */
+ * climber and a bat on a ceiling keep the pose they have. `axes` come
+ * without the bank of a bird in a turn, which is put on last: over a slope
+ * a bird rolls by its bank alone, in the air and as it lands. */
 export function upright(axes: Axes, pose: Pose & { bank?: number }, foot: number): Stance {
 	const { forward, up, across } = axes;
 	const { position, sole } = stance;
@@ -179,14 +181,22 @@ export function upright(axes: Axes, pose: Pose & { bank?: number }, foot: number
 	stance.rise = 0;
 	[sole.x, sole.y, sole.z] = [pose.position.x + up.x * under, pose.position.y + up.y * under, pose.position.z + up.z * under];
 	[position.x, position.y, position.z] = [pose.position.x, pose.position.y, pose.position.z];
-	if (pose.bank || !(up.y > 0.6)) return stance;
-	const level = Math.hypot(forward.x * forward.y, 1 - forward.y * forward.y, forward.z * forward.y);
-	[up.x, up.y, up.z] = [-forward.x * forward.y / level, (1 - forward.y * forward.y) / level, -forward.z * forward.y / level];
-	// The old across lies in the ground. The new one is level.
-	const along = [across.x, across.y, across.z] as const;
-	[across.x, across.y, across.z] = [forward.y * up.z - forward.z * up.y, forward.z * up.x - forward.x * up.z, forward.x * up.y - forward.y * up.x];
-	stance.rise = (along[0] * up.x + along[1] * up.y + along[2] * up.z) / (along[0] * across.x + along[1] * across.y + along[2] * across.z);
-	[position.x, position.y, position.z] = [sole.x - up.x * under, sole.y - up.y * under, sole.z - up.z * under];
+	if (up.y > 0.6) {
+		const level = Math.hypot(forward.x * forward.y, 1 - forward.y * forward.y, forward.z * forward.y);
+		[up.x, up.y, up.z] = [-forward.x * forward.y / level, (1 - forward.y * forward.y) / level, -forward.z * forward.y / level];
+		// The old across lies in the ground. The new one is level.
+		const along = [across.x, across.y, across.z] as const;
+		[across.x, across.y, across.z] = [forward.y * up.z - forward.z * up.y, forward.z * up.x - forward.x * up.z, forward.x * up.y - forward.y * up.x];
+		stance.rise = (along[0] * up.x + along[1] * up.y + along[2] * up.z) / (along[0] * across.x + along[1] * across.y + along[2] * across.z);
+		[position.x, position.y, position.z] = [sole.x - up.x * under, sole.y - up.y * under, sole.z - up.z * under];
+	}
+	if (pose.bank) {
+		// As animaJS's `orient` banks: about `forward`, the body where it is.
+		const [c, s] = [Math.cos(pose.bank), Math.sin(pose.bank)];
+		const [x, y, z] = [up.x, up.y, up.z];
+		[up.x, up.y, up.z] = [x * c + across.x * s, y * c + across.y * s, z * c + across.z * s];
+		[across.x, across.y, across.z] = [across.x * c - x * s, across.y * c - y * s, across.z * c - z * s];
+	}
 	return stance;
 }
 
@@ -739,7 +749,7 @@ export function wildlife(root: string, { read = download, picture = decode, only
 				const level = fine ? animal.level : animal.level.distant ?? animal.level;
 				register(view, level, fine ? NEAR : FAR);
 				const out = buffer(bones(level));
-				const stood = upright(run.orient(axes, pose.up, pose.forward, pose.bank, pose.pitch), pose, level.foot);
+				const stood = upright(run.orient(axes, pose.up, pose.forward, 0, pose.pitch), pose, level.foot);
 				palette(out, level, pose, axes, stood.position);
 				settle(out, lie(level), axes, stood);
 				animal.up = pose.position.y;

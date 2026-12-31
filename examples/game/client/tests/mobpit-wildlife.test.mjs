@@ -123,14 +123,18 @@ test('an animal stands upright across a slope and still tips along it', () => {
 	near(upright(climbing, pose, -0.5), { rise: 0 });
 	near(climbing.up, { x: -0.6, y: 0.8, z: 0 });
 	near(climbing.across, { x: 0, y: 0, z: 1 });
-	// A banking bird and a squirrel on a trunk keep their pose.
-	for (const [kept, how] of [[laid(), { ...pose, bank: 0.2 }], [{ forward: { x: 0, y: 1, z: 0 }, up: { x: -1, y: 0, z: 0 }, across: { x: 0, y: 0, z: 1 } }, pose]]) {
-		const before = structuredClone(kept);
-		const same = upright(kept, how, -0.5);
-		assert.deepEqual(kept, before);
-		near(same.position, pose.position);
-		assert.equal(same.rise, 0);
-	}
+	// A bird in a turn over that slope rolls by its bank alone, about its own middle.
+	const banked = laid();
+	near(upright(banked, { ...pose, bank: 0.2 }, -0.5), { rise: 0.3 });
+	near(banked.up, { x: 0, y: Math.cos(0.2), z: Math.sin(0.2) });
+	near(banked.across, { x: 0, y: -Math.sin(0.2), z: Math.cos(0.2) });
+	// A squirrel on a trunk keeps its pose.
+	const trunk = { forward: { x: 0, y: 1, z: 0 }, up: { x: -1, y: 0, z: 0 }, across: { x: 0, y: 0, z: 1 } };
+	const before = structuredClone(trunk);
+	const same = upright(trunk, pose, -0.5);
+	assert.deepEqual(trunk, before);
+	near(same.position, pose.position);
+	assert.equal(same.rise, 0);
 });
 
 test('the legs take up the slope and the body does not', () => {
@@ -587,6 +591,7 @@ test('horses across a hillside stand upright with their hooves on it', { skip: !
 		// They start asleep on their feet.
 		for (let n = 0; n < 45; n++) life.frame(view, room, noon, 1 / 30, undefined, []);
 		assert.deepEqual(life.animals().map((animal) => animal.key), ['horse', 'horse']);
+		assert.equal(drawn.size, 2, 'both horses are drawn');
 		return [...drawn.values()].map(({ level, bones: m }, i) => {
 			const { positions, joints, weights } = meshes.get(`horse/${level}`);
 			// Every vertex where the renderer draws it.
@@ -635,10 +640,12 @@ test('a standing animal takes the slope between its feet, not of the furrow unde
 	const noon = { hour: 13, year: 0.3, weather: 'fair' };
 	// Furrows a metre apart and 15 cm deep: every half metre slopes 17 degrees, north or south.
 	// One of these horses stands with its middle on such a slope, and by it alone would pitch 13 degrees.
-	const view = { ...plain(), faunaGround: (x, y) => new Float32Array([0.15 * (Math.round(y * 2) & 1), NaN]) };
+	const drawn = new Set();
+	const view = { ...plain(), faunaGround: (x, y) => new Float32Array([0.15 * (Math.round(y * 2) & 1), NaN]), faunaPose: (id, level, bones) => (bones.length && drawn.add(id), bones.length > 0) };
 	const life = wildlife(fauna.href, { read: file, only: ['horse'] });
 	await arrive(life, view, room, noon, []);
 	for (let n = 0; n < 45; n++) life.frame(view, room, noon, 1 / 30, undefined, []);
+	assert.deepEqual([life.animals().length, drawn.size], [2, 2], 'both horses are there and drawn');
 	for (const horse of life.animals()) assert.ok(Math.abs(horse.lean) < 1e-6 && Math.abs(horse.pitch) < 0.1, `a horse leans ${horse.lean} and pitches ${horse.pitch}`);
 });
 
