@@ -137,7 +137,11 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         let start=.13*vesper_noise(vec2(s.uv.x*61.,3.));
         let mask=smoothstep(.12,.75,base.a)*smoothstep(start,start+.05,s.uv.y);
         vesper_coverage=select(mask,hair,single);
-        if kind==6. && u.custom[8].w==1. {vesper_coverage=mix(.25,1.,smoothstep(.0003,.0015,pixel));}
+        if kind==6. && u.custom[8].w==1. {
+            // A strip in the tone of the hairs over it. In a portrait it is a black bar.
+            if STAGE {discard;}
+            vesper_coverage=mix(.25,1.,smoothstep(.0003,.0015,pixel));
+        }
     }
     var hairs=vec2(0.);
     if grown {
