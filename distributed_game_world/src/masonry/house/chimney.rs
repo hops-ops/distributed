@@ -8,30 +8,44 @@ use Material::{Brick, Glass, Iron, Slate, Tile};
 
 /// A brick with half of the mortar around it (mm).
 const BRICK: [i16; 3] = [203, 102, 68];
+/// Its lowest course lies on concrete, as high as the joists.
+const FOOT: i16 = BASE + 3 * BRICK[2];
+
 /// Where it stands along the front and along a gable. It is one brick and a half
 /// wide, so it passes between two rafters and the joists next to them, and just
 /// behind the ridge.
-const STACK: Sheet = [[4537, 3110], [4537 + 305, 3110 + 508]];
-/// Its lowest course lies on concrete, as high as the joists.
-const FOOT: i16 = BASE + 3 * BRICK[2];
-const COURSES: i16 = 84;
+fn stack(house: &House) -> Sheet {
+    let [a, d] = [house.inner - 422, house.deep / 2 + 60];
+    [[a, d], [a + 305, d + 508]]
+}
 
 /// From where to where the slabs under the stove lie along a gable.
-pub const HEARTH: [i16; 2] = [3364 - 410, 3364 + 410];
+pub fn hearth(house: &House) -> [i16; 2] {
+    let [_, d] = middle(house);
+    [d - 410, d + 410]
+}
+
+/// What it stands on.
+pub fn footing(house: &House) -> Sheet {
+    let stack = stack(house);
+    let mut footing = grown(stack, 100);
+    footing[0][1] = stack[0][1];
+    footing
+}
 
 /// What it needs of a floor or a ceiling.
-pub fn shaft() -> Sheet {
-    grown(STACK, 3)
+pub fn shaft(house: &House) -> Sheet {
+    grown(stack(house), 3)
 }
 
 /// The same of the back half of the roof, on the lattice of its rafters.
-pub fn vent() -> Sheet {
-    let [[a, d], [b, e]] = STACK;
+pub fn vent(house: &House) -> Sheet {
+    let [[a, d], [b, e]] = stack(house);
     // It is upright, so it leaves the shingles higher up than it meets the deck.
-    let up = |d: i16, w: i16| (DEEP - d) * 5 / 4 + w * 3 / 4;
+    let up = |d: i16, w: i16| (house.deep - d) * 5 / 4 + w * 3 / 4;
     [
-        [LONG - b - 12, up(e, SIX) - 12],
-        [LONG - a + 12, up(d, SIX + 3 * THIN) + 12],
+        [house.long - b - 12, up(e, SIX) - 12],
+        [house.long - a + 12, up(d, SIX + 3 * THIN) + 12],
     ]
 }
 
@@ -62,32 +76,33 @@ fn ring(front: &Wall, [[a, d], [b, e]]: Sheet, z: i16, odd: bool) -> Vec<Seat> {
     out
 }
 
-pub fn chimney(front: &Wall) -> Vec<Seat> {
+pub fn chimney(house: &House, front: &Wall) -> Vec<Seat> {
+    let stack = stack(house);
     let block = |[lo, hi]: Sheet, [z, top]: [i16; 2]| {
         let size = [hi[0] - lo[0], hi[1] - lo[1], top - z];
         front.seat([lo[0], lo[1], z], size, Concrete)
     };
-    let mut footing = grown(STACK, 100);
-    footing[0][1] = STACK[0][1];
-    let mut out = vec![block(footing, [0, BASE]), block(STACK, [BASE, FOOT])];
+    let mut out = vec![block(footing(house), [0, BASE]), block(stack, [BASE, FOOT])];
     let mut z = FOOT;
     // Below the roof nobody sees it, so blocks do, each as high as three courses.
-    let (tall, attic) = (3 * BRICK[2], TOP..under(DEEP - STACK[1][1]) as i16);
-    let end = FOOT + COURSES * BRICK[2];
+    let (tall, attic) = (3 * BRICK[2], TOP..house.under(stack[1][1]) as i16);
+    // It ends about a metre over the ridge.
+    let high = house.under(house.deep / 2) as i16 + 950 - FOOT;
+    let end = FOOT + (high / BRICK[2] + 1) * BRICK[2];
     while z < end {
         if attic.contains(&z) && attic.contains(&(z + tall)) {
-            out.push(block(STACK, [z, z + tall]));
+            out.push(block(stack, [z, z + tall]));
             z += tall;
             continue;
         }
         // Its last courses reach out over the others.
         let left = (end - z) / BRICK[2];
         let out_by = [0, 15, 40, 25].get(left as usize).copied().unwrap_or(0);
-        out.extend(ring(front, grown(STACK, out_by), z, left % 2 == 1));
+        out.extend(ring(front, grown(stack, out_by), z, left % 2 == 1));
         z += BRICK[2];
     }
-    out.push(block(grown(STACK, 25), [z, z + 60]));
-    let ([a, d], wide) = (middle(), 200);
+    out.push(block(grown(stack, 25), [z, z + 60]));
+    let ([a, d], wide) = (middle(house), 200);
     let pot = front.seat(
         [a - wide / 2, d - wide / 2, z + 60],
         [wide, wide, 330],
@@ -129,14 +144,15 @@ pub const SHADE: Form = Form::Round {
     flutes: 0,
 };
 
-fn middle() -> [i16; 2] {
-    [0, 1].map(|k| (STACK[0][k] + STACK[1][k]) / 2)
+fn middle(house: &House) -> [i16; 2] {
+    let [from, to] = stack(house);
+    [0, 1].map(|k| from[k] + (to[k] - from[k]) / 2)
 }
 
 /// A stove of iron plates in front of the chimney, on slabs of slate.
-pub fn stove(front: &Wall) -> Vec<Seat> {
+pub fn stove(house: &House, front: &Wall) -> Vec<Seat> {
     let mut out = Vec::new();
-    let d = middle()[1];
+    let d = middle(house)[1];
     let mut add = |at: [i16; 3], size, material| {
         let paint = match material {
             Iron => CLEAN,
@@ -145,7 +161,7 @@ pub fn stove(front: &Wall) -> Vec<Seat> {
         };
         out.push(front.seat(at, size, material).paint(paint));
     };
-    let hearth = [STACK[0][0] - 2 - 840, HEARTH[0]];
+    let hearth = [stack(house)[0][0] - 2 - 840, hearth(house)[0]];
     for i in 0..4 {
         let at = [hearth[0] + i % 2 * 420, hearth[1] + i / 2 * 410, LEVEL];
         add(at, [420, 410, 20], Slate);
@@ -186,9 +202,10 @@ pub fn stove(front: &Wall) -> Vec<Seat> {
 
 /// Its pipe: one up from the stove, and one on a lattice of its own, that lies
 /// and goes into the chimney.
-pub fn pipes(front: &Wall) -> (Seat, Frame, Seat) {
+pub fn pipes(house: &House, front: &Wall) -> (Seat, Frame, Seat) {
     const WIDE: i16 = 130;
-    let [a, d] = [STACK[0][0] - 380, middle()[1]];
+    let stack = stack(house)[0][0];
+    let [a, d] = [stack - 380, middle(house)[1]];
     let (from, bend) = (LEVEL + 710, LEVEL + 1500);
     let up = front
         .seat(
@@ -202,7 +219,7 @@ pub fn pipes(front: &Wall) -> (Seat, Frame, Seat) {
         at: [a + WIDE / 2 - 25, d, bend - WIDE / 2 - 20].map(|v| f32::from(v) * 1e-3),
         turn: about(1, std::f32::consts::FRAC_PI_2),
     };
-    let long = STACK[0][0] - (a + WIDE / 2 - 25);
+    let long = stack - (a + WIDE / 2 - 25);
     let lies = Seat::new([-WIDE / 2, -WIDE / 2, 0], [WIDE, WIDE, long], Iron);
     (up, on.on(&front.frame()), lies.form(PIPE).paint(CLEAN))
 }

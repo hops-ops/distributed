@@ -56,7 +56,7 @@ pub(super) fn walk(plan: &Plan, way: &[[f32; 2]], ground: f32) -> f32 {
 
 #[test]
 fn one_walks_through_the_house() {
-    let plan = Building::House.plan(5, Frame::level([0.; 3]));
+    let plan = Building::House(House::PLAIN).plan(5, Frame::level([0.; 3]));
     // In at the door, into the kitchen and once around the island.
     let kitchen = [
         [3.5, 4.6],
@@ -73,6 +73,88 @@ fn one_walks_through_the_house() {
     for way in [&kitchen[..], &living[..]] {
         let feet = walk(&plan, way, level);
         assert!((feet - level).abs() < 0.03, "{feet}");
+    }
+}
+
+/// Where the middle of somebody can be who comes in here and goes no way that is
+/// narrower than they are, in steps of 2 cm.
+fn reached(plan: &Plan, from: [f32; 2], [long, deep]: [f32; 2]) -> impl Fn([f32; 2]) -> bool {
+    const STEP: f32 = 0.02;
+    let level = 1e-3 * f32::from(plan.halls[0].from[2]);
+    let cell = |at: [f32; 2]| at.map(|v| (v / STEP).round() as usize);
+    let [wide, tall] = cell([long, deep]).map(|n| n + 1);
+    let mut free = vec![true; wide * tall];
+    for piece in plan.built().pieces {
+        if piece.seat(plan).gives_way() {
+            continue;
+        }
+        for [lo, hi] in piece.boxes(plan, &Frame::level([0.; 3])) {
+            if hi[2] < level + 0.38 || lo[2] > level + 1.7 {
+                continue;
+            }
+            let [x, y] = [0, 1].map(|k| {
+                let end = |v: f32| (v / STEP).max(0.) as usize;
+                end(lo[k] - 0.34)..end(hi[k] + 0.34) + 2
+            });
+            for j in y.start..y.end.min(tall) {
+                for i in x.start..x.end.min(wide) {
+                    let at = [i, j].map(|n| n as f32 * STEP);
+                    let away = |k: usize| (lo[k] - at[k]).max(at[k] - hi[k]).max(0.);
+                    free[j * wide + i] &= away(0).hypot(away(1)) >= 0.34;
+                }
+            }
+        }
+    }
+    let mut been = vec![false; wide * tall];
+    let [i, j] = cell(from);
+    let mut next = vec![j * wide + i];
+    while let Some(n) = next.pop() {
+        if !free[n] || std::mem::replace(&mut been[n], true) {
+            continue;
+        }
+        let (i, j) = (n % wide, n / wide);
+        let ways = [(i > 0, n.wrapping_sub(1)), (i + 1 < wide, n + 1)];
+        let ways = ways
+            .into_iter()
+            .chain([(j > 0, n.wrapping_sub(wide)), (j + 1 < tall, n + wide)]);
+        next.extend(ways.filter(|w| w.0).map(|w| w.1));
+    }
+    move |at| {
+        let [i, j] = cell(at);
+        been[j * wide + i]
+    }
+}
+
+#[test]
+fn one_gets_to_everything_in_a_house_of_every_shape() {
+    for house in House::shapes() {
+        let plan = Building::House(house).plan(5, Frame::level([0.; 3]));
+        let size = house.size();
+        let place = |[a, d]: [i16; 2]| {
+            let x = 0.05 + 1e-3 * f32::from(a);
+            let x = if house.mirrored { size[0] - x } else { x };
+            [x, 3.58 + 1e-3 * f32::from(d)]
+        };
+        let door = house.door().along;
+        let there = reached(&plan, place([(door[0] + door[1]) / 2, 650]), size);
+        let (inner, deep) = (house.inner, house.deep);
+        let mut ways = vec![
+            ("the sink", [house.long - 1300, house.sink()]),
+            ("the range", [house.long - 1216, house.range()[0] + 380]),
+            ("the books", [inner - 860, house.shelves()]),
+            ("the sofa", [inner - 2569, deep - 1420]),
+            ("the corner", [house.wing + 1650, deep - 2080]),
+        ];
+        if house.wing > 0 {
+            ways.extend([
+                ("the bed", [840, deep - 1300]),
+                ("its other side", [3000, deep - 1300]),
+                ("the clothes", [3110, 1200]),
+            ]);
+        }
+        for (what, at) in ways {
+            assert!(there(place(at)), "{what} at {at:?} in {house:?}");
+        }
     }
 }
 
@@ -586,6 +668,14 @@ fn every_building_fits_and_stands() {
 }
 
 #[test]
+fn a_house_of_every_shape_fits_and_stands() {
+    // And some that a world has.
+    for house in House::shapes().into_iter().chain((0..12).map(House::new)) {
+        building_fits_and_stands(Building::House(house), 5);
+    }
+}
+
+#[test]
 fn every_village_building_fits_and_stands() {
     for what in Village::all().map(Building::Village) {
         for key in 5..8 {
@@ -808,7 +898,11 @@ fn what_is_left_of_a_piece_carries_on() {
 
 #[test]
 fn what_breaks_at_once_is_joined_as_if_it_broke_piece_by_piece() {
-    for kind in [Building::House, Building::Shop, Building::Castle] {
+    for kind in [
+        Building::House(House::PLAIN),
+        Building::Shop,
+        Building::Castle,
+    ] {
         let plan = kind.plan(5, Frame::level([0.; 3]));
         let mut whole = plan.built();
         let mut load = Load::default();

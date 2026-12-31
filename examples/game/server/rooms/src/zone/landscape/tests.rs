@@ -419,8 +419,10 @@ fn winter_harvest_and_the_published_scar_gate_match_player_prompts() {
 #[test]
 fn steel_cannot_skip_phase_boundaries_and_only_launches_once() {
     let mut land = patch(4, -17, START);
-    let at = standing([4.5, 4.5]);
-    assert!(land.sites.workshop([4.5, 4.5]));
+    // Beside the furnace.
+    let [x, y] = land.sites.smithy.expect("a workshop");
+    let at = standing([x + 1.5, y]);
+    assert!(land.sites.workshop([at.x, at.y]));
     assert!(!land.exposed(at, false));
     assert!(land.exposed(at, true));
     let mut hp = 75;

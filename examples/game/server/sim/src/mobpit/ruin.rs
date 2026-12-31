@@ -9,7 +9,7 @@ use crate::grid;
 use distributed_game::collide::{Collider, Colliders, Ray, RayHit};
 use distributed_game_world::masonry::{
     wire::{self, PART},
-    Building, Firm, Frame, Loose, Piece, Plan, CELL, V3,
+    Building, Firm, Frame, House, Loose, Piece, Plan, CELL, V3,
 };
 use std::f32::consts::FRAC_1_SQRT_2;
 
@@ -86,15 +86,19 @@ impl Site {
 /// What a room might have. Near the entrance there is one of each.
 fn kind(seed: u32, room: (i32, i32)) -> Option<Building> {
     let roll = grid::mix(seed, RUIN, room.0, room.1);
+    // With this number those next to the entrance have little in common.
+    let house = || Building::House(House::new(grid::mix(seed, RUIN + 2353, room.0, room.1)));
     Some(match (room, roll % 6, roll >> 29) {
-        ((1, 2), ..) => Building::House,
+        ((1, 2), ..) => house(),
         ((1, 1), ..) => Building::Shop,
         ((-3, 2), ..) => Building::Temple,
         ((-2, 2), ..) => Building::Castle,
         ((2, 2), ..) => Building::Workshop,
+        // The atlas sends people there for something else.
+        ((4, -17) | (-22, 15) | (0, -10), ..) => return None,
         (_, 0, _) => Building::Wall,
         (_, 1, _) => Building::Cottage,
-        (_, 2, 0..=2) => Building::House,
+        (_, 2, 0..=2) | (_, 3, _) => house(),
         (_, 2, 3 | 4) => Building::Shop,
         (_, 2, 5) => Building::Temple,
         (_, 2, _) => Building::Castle,
@@ -535,7 +539,10 @@ mod tests {
     }
 
     fn is(room: &RoomMovement, what: Building) -> bool {
-        room.sites().ruin.is_some_and(|site| site.what == what)
+        // No two houses are the same.
+        let kind = std::mem::discriminant::<Building>;
+        let ruin = room.sites().ruin;
+        ruin.is_some_and(|site| kind(&site.what) == kind(&what))
     }
 
     fn is_wall((_, room): &(PitRoomContext, RoomMovement)) -> bool {
@@ -1076,17 +1083,34 @@ mod tests {
 
     #[test]
     fn a_house_is_entered_through_its_gate_and_its_door() {
-        let (room, on) = home(Building::House, |_| false);
-        // Over the steps into the living room, and on into the kitchen.
-        let inside = stroll(&room, &on, [3.5, -1.2, 1.1], [3.5, 5.]);
-        assert!(inside[1] > 4.8, "{inside:?}");
-        assert!((inside[2] - 1.06).abs() < 0.03, "{inside:?}");
-        let kitchen = stroll(&room, &on, [3.5, 5., 1.1], [6.2, 5.]);
-        assert!(kitchen[0] > 6., "{kitchen:?}");
-        // Not through the fence beside the gate.
-        for x in [1.4, 6.] {
-            assert!(stroll(&room, &on, [x, -1.2, 1.1], [x, 3.])[1] < 0.1, "{x}");
+        let mut seen = Vec::new();
+        for (_, room) in rooms() {
+            let Some(Building::House(house)) = room.sites().ruin.map(|site| site.what) else {
+                continue;
+            };
+            let on = room.ruin().unwrap().frames[0];
+            // Along the slabs and over the steps into the living room.
+            let [from, to] = Building::House(house).covers()[2];
+            let x = 0.5 * (from[0] + to[0]);
+            let inside = stroll(&room, &on, [x, -1.2, 1.1], [x, 5.]);
+            assert!(inside[1] > 4.8, "{inside:?} {house:?}");
+            assert!((inside[2] - 1.06).abs() < 0.03, "{inside:?} {house:?}");
+            // On into the kitchen, if that is at the front.
+            if !house.behind {
+                let way = if house.mirrored { -2.7 } else { 2.7 };
+                let kitchen = stroll(&room, &on, [x, 5., 1.1], [x + way, 5.]);
+                assert!((kitchen[0] - x).abs() > 2.5, "{kitchen:?} {house:?}");
+            }
+            // Not through a fence beside the gate.
+            for x in [x - 2.1, x + 2.5] {
+                let inside = stroll(&room, &on, [x, -1.2, 1.1], [x, 3.])[1] > 0.1;
+                assert_eq!(inside, !house.fenced, "{x} {house:?}");
+            }
+            seen.push(house);
         }
+        // And hardly any two are the same.
+        seen.dedup();
+        assert!(seen.len() > 5, "{seen:?}");
     }
 
     #[test]

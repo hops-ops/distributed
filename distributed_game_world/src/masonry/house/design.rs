@@ -1,0 +1,378 @@
+//! What sets one house apart from the next.
+use super::*;
+use crate::masonry::material::{CLAD, COAT};
+
+/// Outer faces of the studs, on the lot.
+pub const FROM: [i16; 2] = [50, 3580];
+
+/// How large a house is, how its rooms lie, what is in them, and how it is painted. All of
+/// that comes from one number.
+///
+/// From the left to the right it has a bedroom or none, a living room and a kitchen, each
+/// as deep as the house. Lengths are from the outer faces of its studs (mm).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct House {
+    pub long: i16,
+    pub deep: i16,
+    /// How much further on everything is because of a bedroom.
+    pub wing: i16,
+    /// The wall before the kitchen, from that one's side.
+    pub inner: i16,
+    /// Whether it is built the other way round, with its kitchen at the left.
+    pub mirrored: bool,
+    /// Whether one gets into the kitchen at its back.
+    pub behind: bool,
+    /// Whether the large table is in the kitchen.
+    pub dines: bool,
+    pub corner: Corner,
+    /// Whether there is a roof over the steps, a fence, hedges, and shutters.
+    pub porch: bool,
+    pub fenced: bool,
+    pub hedged: bool,
+    pub shutters: bool,
+    /// How many panes a sash of a common window has.
+    pub panes: [i16; 2],
+    /// Paints of its boards, and of its front door and shutters.
+    pub siding: u8,
+    pub accent: u8,
+    pub roof: u8,
+    /// Paints of the walls: in the living room, in the kitchen and in the bedroom.
+    pub walls: [u8; 3],
+    /// Paints of the cabinets, and of those in the middle.
+    pub units: [u8; 2],
+    /// Wool of the curtains, of the sofa, and of some cushions.
+    pub cloth: [u8; 3],
+}
+
+/// What is in the far corner of the living room.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Corner {
+    /// Bare studs, for it is not done yet.
+    Work,
+    Bed,
+    Desk,
+}
+
+impl House {
+    /// How wide the front door and the ways within are.
+    pub const DOOR: i16 = 1060;
+    /// The one that pictures and tests show.
+    pub const PLAIN: Self = Self {
+        long: 7 * SHEET[1],
+        deep: 5 * SHEET[1],
+        wing: 0,
+        inner: 4959,
+        mirrored: false,
+        behind: false,
+        dines: false,
+        corner: Corner::Work,
+        porch: true,
+        fenced: true,
+        hedged: true,
+        shutters: true,
+        panes: [3, 2],
+        siding: RED,
+        accent: BLUE,
+        roof: 0,
+        walls: [WHITE, 2, WHITE],
+        units: [WHITE, BLUE],
+        cloth: [1, 2, 3],
+    };
+
+    /// The same number gives the same house.
+    pub fn new(key: u32) -> Self {
+        let mut rolls = 0;
+        let mut roll = |count: usize| {
+            rolls += 1;
+            (crate::masonry::roll(key, rolls) * count as f32) as usize
+        };
+        // Whole sheets, so that studs still stand below rafters.
+        let [wing, more] = [[0, 0], [0, 1], [3, 0]][roll(3)].map(|n| n * SHEET[1]);
+        let corners = [Corner::Work, Corner::Bed, Corner::Desk];
+        let (paints, rooms, cloth) = (roll(OUTSIDE.len()), roll(WITHIN.len()), roll(CLOTH.len()));
+        let ([siding, accent, roof], (walls, units)) = (OUTSIDE[paints], WITHIN[rooms]);
+        Self {
+            long: Self::PLAIN.long + wing + more,
+            deep: Self::PLAIN.deep + roll(2) as i16 * SHEET[1],
+            wing,
+            inner: Self::PLAIN.inner + wing + more,
+            mirrored: roll(2) == 0,
+            behind: roll(2) == 0,
+            dines: roll(2) == 0,
+            // Whoever has a bedroom is done.
+            corner: if wing > 0 {
+                Corner::Desk
+            } else {
+                corners[roll(3)]
+            },
+            porch: roll(3) > 0,
+            fenced: roll(3) > 0,
+            hedged: roll(3) > 0,
+            shutters: roll(3) > 0,
+            panes: [[3, 2], [2, 2], [2, 1], [1, 1]][roll(4)],
+            siding,
+            accent,
+            roof,
+            walls,
+            units,
+            cloth: CLOTH[cloth],
+        }
+    }
+
+    /// Length and depth, with the yard in front (m).
+    pub fn size(&self) -> [f32; 2] {
+        [2 * FROM[0] + self.long, FROM[1] + self.deep + 50].map(|v| 1e-3 * f32::from(v))
+    }
+
+    /// How high its ridge is over the grass (m).
+    pub fn tall(&self) -> f32 {
+        1e-3 * self.under(self.deep / 2) - DEPTH
+    }
+
+    /// Half of it along a slope of its roof, from the outer face of the studs.
+    pub fn slope(&self) -> i16 {
+        (self.deep / 2) * 5 / 4
+    }
+
+    /// How high the underside of the rafters is over a place along a gable.
+    pub fn under(&self, a: i16) -> f32 {
+        FEET + RISE * f32::from(a.min(self.deep - a))
+    }
+
+    /// How many rows of siding a gable has.
+    pub fn rows(&self) -> i16 {
+        (self.under(self.deep / 2) as i16 - FIRST) / SIDING.shows
+    }
+
+    /// The four outer walls, from the front one on.
+    pub fn walls(&self) -> [Wall; 4] {
+        let ([x, y], long, deep) = (FROM, self.long, self.deep);
+        [
+            Wall::new([x, y], 0, long, SIX),
+            Wall::new([x + long, y], 1, deep, SIX),
+            Wall::new([x + long, y + deep], 2, long, SIX),
+            Wall::new([x, y + deep], 3, deep, SIX),
+        ]
+    }
+
+    /// Where the walls between the rooms are along the front, from their right sides, that
+    /// of the kitchen first.
+    pub fn partitions(&self) -> impl Iterator<Item = i16> {
+        [Some(self.inner), (self.wing > 0).then_some(self.wing + SIX)]
+            .into_iter()
+            .flatten()
+    }
+
+    /// Those walls, and the way through each.
+    pub fn within(&self) -> Vec<(Wall, Opening)> {
+        let kitchen = if self.behind { self.deep - 1940 } else { 900 };
+        let ways = [kitchen, 2400].map(|a| Opening {
+            along: [a, a + 1040],
+            up: [DECK, HEAD],
+            lights: None,
+        });
+        let wall = |at| Wall::new([FROM[0] + at, FROM[1]], 1, self.deep, FOUR);
+        self.partitions().map(wall).zip(ways).collect()
+    }
+
+    /// The wall before the kitchen.
+    pub fn before_kitchen(&self) -> Wall {
+        self.within()[0].0
+    }
+
+    /// From one face of the plasterboard to the other along the front, for each room, and
+    /// the paint of its walls: the living room, the kitchen, and a bedroom.
+    pub fn rooms(&self) -> Vec<([i16; 2], u8)> {
+        let face = rooms::FACE;
+        let mut all = vec![
+            [self.wing + face, self.inner - FOUR - THIN],
+            [self.inner + THIN, self.long - face],
+        ];
+        if self.wing > 0 {
+            all.push([face, self.wing + SIX - FOUR - THIN]);
+        }
+        all.into_iter().zip(self.walls).collect()
+    }
+
+    /// The front door.
+    pub fn door(&self) -> Opening {
+        let from = self.inner - 2039;
+        Opening {
+            along: [from, from + Self::DOOR],
+            up: [DECK, HEAD],
+            lights: None,
+        }
+    }
+
+    /// All that is open in the outer walls. The first one in each is below its ceiling.
+    pub fn openings(&self) -> [Vec<Opening>; 4] {
+        let window = |middle: i16, wide: i16, low: i16, lights| Opening {
+            along: [middle - wide / 2, middle + wide / 2],
+            up: [row(low), HEAD],
+            lights: Some(lights),
+        };
+        let common = |middle: i16| window(middle, 1000, 9, self.panes);
+        // Below the gables.
+        let small = || Opening {
+            up: [row(28), row(36) - 95],
+            ..window(self.deep / 2, 600, 28, [2, 2])
+        };
+        let more = self.inner - self.wing - Self::PLAIN.inner;
+        // A longer living room has a wide one.
+        let wide = Opening {
+            along: [900, 2500],
+            ..window(0, 0, 9, [self.panes[0] + 2, self.panes[1]])
+        };
+        let mut front = vec![if more > 0 {
+            wide
+        } else {
+            common(self.wing + 1200)
+        }];
+        front.extend([self.door(), common(self.inner + 2031)]);
+        let from_right = |a: i16| self.long - a;
+        let mut back = vec![common(2290), common(from_right(self.inner - 2509))];
+        if more > 0 {
+            back.push(common(from_right(2170)));
+        }
+        if self.wing > 0 {
+            // Beside a cupboard.
+            front.push(common(BEDROOM - 425));
+        }
+        let sink = window(self.sink(), 1200, 12, [self.panes[0] + 1, self.panes[1]]);
+        [
+            front,
+            vec![sink, small()],
+            back,
+            vec![common(self.deep - 1900), small()],
+        ]
+    }
+
+    /// The middle of the sink along the kitchen's wall.
+    pub fn sink(&self) -> i16 {
+        self.deep - 1802
+    }
+
+    /// From where to where the range is.
+    pub fn range(&self) -> [i16; 2] {
+        [self.deep - 3612, self.deep - 2852]
+    }
+
+    /// Where a table begins in the living room, below its front window.
+    pub fn table(&self) -> [i16; 2] {
+        let more = self.inner - self.wing - Self::PLAIN.inner;
+        [self.wing + 700 + more / 3, 1050]
+    }
+
+    /// The middle of the kitchen, where a lamp hangs over an island or a table.
+    pub fn middle(&self) -> [i16; 2] {
+        // Two can pass each other at an island, but benches need room at the range.
+        let away = if self.dines { 1366 } else { 1456 };
+        [self.inner + away, self.deep / 2 - 50]
+    }
+
+    /// The side of a table there.
+    pub fn nook(&self) -> Wall {
+        let [x, y] = self.middle();
+        Wall::new([FROM[0] + x + 425, FROM[1] + y - 850], 1, 1700, FOUR)
+    }
+
+    /// The middle of the shelves for books along the wall before the kitchen.
+    pub fn shelves(&self) -> i16 {
+        // Where the way into the kitchen is not.
+        if self.behind {
+            1150
+        } else {
+            self.deep - 950
+        }
+    }
+}
+
+/// The middle of the bedroom along the front.
+pub const BEDROOM: i16 = 1925;
+
+/// Colours on wood: two that were there first, and those that are counted from [`CLAD`] on
+/// for boards that lap and from [`COAT`] on for others.
+const RED: u8 = 2;
+const BLUE: u8 = 3;
+const CREAM: u8 = 0;
+const YELLOW: u8 = 1;
+const SAGE: u8 = 2;
+const SLATE: u8 = 3;
+const GREY: u8 = 4;
+const CHARCOAL: u8 = 5;
+const GREEN: u8 = 6;
+const OXBLOOD: u8 = 7;
+
+/// What goes together: paints of the boards, of the door with the shutters, and shingles of
+/// brown, black or red grains.
+const OUTSIDE: [[u8; 3]; 9] = [
+    [RED, BLUE, 0],
+    [CLAD + CREAM, COAT + GREEN, 2],
+    [CLAD + YELLOW, COAT + CHARCOAL, 1],
+    [CLAD + SAGE, COAT + OXBLOOD, 0],
+    [CLAD + SLATE, COAT + YELLOW, 1],
+    [CLAD + GREY, COAT + OXBLOOD, 1],
+    [CLAD + CHARCOAL, COAT + YELLOW, 1],
+    [CLAD + GREEN, COAT + CREAM, 0],
+    [CLAD + CREAM, COAT + SLATE, 1],
+];
+
+/// Paints of plasterboard are white, sage, and from 5 on cream, pale blue, clay and grey: of
+/// the living room, the kitchen and the bedroom. With them go those of the cabinets.
+type Within = ([u8; 3], [u8; 2]);
+const WITHIN: [Within; 6] = [
+    ([WHITE, 2, 6], [WHITE, BLUE]),
+    ([5, WHITE, 2], [COAT + SAGE, STAIN]),
+    ([WHITE, 6, 5], [WHITE, COAT + SLATE]),
+    ([8, 5, WHITE], [COAT + SLATE, WHITE]),
+    ([7, WHITE, 6], [COAT + CREAM, COAT + GREEN]),
+    ([2, 5, 7], [STAIN, COAT + CREAM]),
+];
+
+/// Wool is red, cream or blue, and from 16 on moss, ochre or grey.
+const CLOTH: [[u8; 3]; 6] = [
+    [1, 2, 3],
+    [3, 16, 2],
+    [17, 18, 1],
+    [2, 3, 17],
+    [16, 2, 17],
+    [2, 1, 2],
+];
+
+#[cfg(test)]
+impl House {
+    /// One of each shape that there is. What else one may have or not comes in turns.
+    pub fn shapes() -> Vec<Self> {
+        let mut all = Vec::new();
+        for (wing, more, corner) in [
+            (0, 0, Corner::Work),
+            (0, 0, Corner::Bed),
+            (0, 0, Corner::Desk),
+            (0, 1, Corner::Work),
+            (0, 1, Corner::Bed),
+            (0, 1, Corner::Desk),
+            (3, 0, Corner::Desk),
+        ] {
+            for i in 0..8 {
+                let [wing, more] = [wing, more].map(|n| n * SHEET[1]);
+                let bit = |k: usize| i & k > 0;
+                let turn = all.len() / 8 + i;
+                all.push(Self {
+                    long: Self::PLAIN.long + wing + more,
+                    deep: Self::PLAIN.deep + i16::from(bit(1)) * SHEET[1],
+                    wing,
+                    inner: Self::PLAIN.inner + wing + more,
+                    mirrored: turn % 2 == 0,
+                    behind: bit(2),
+                    dines: bit(4),
+                    corner,
+                    porch: turn % 3 > 0,
+                    fenced: turn % 4 > 0,
+                    shutters: turn % 5 > 1,
+                    ..Self::PLAIN
+                });
+            }
+        }
+        all
+    }
+}

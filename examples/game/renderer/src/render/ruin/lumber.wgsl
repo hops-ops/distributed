@@ -206,12 +206,17 @@ fn nails(c:Cut,gap:f32,high:f32,size:f32)->vec2<f32>{
 }
 // What shop fronts are painted with: green, ochre, black and olive.
 const STREET=array<vec3<f32>,4>(vec3(.035,.085,.060),vec3(.480,.270,.075),vec3(.035,.036,.040),vec3(.130,.140,.070));
+// The boards that lap on a house, from 32 on, and its doors, shutters and cabinets, from 40
+// on: cream, butter, sage, slate blue, dove grey, charcoal, green and oxblood.
+const COATS=array<vec3<f32>,8>(vec3(.640,.560,.400),vec3(.620,.430,.150),vec3(.300,.355,.245),vec3(.125,.185,.245),vec3(.420,.420,.405),vec3(.060,.063,.068),vec3(.045,.100,.062),vec3(.230,.040,.030));
 // A coat of paint on a board. Rain and hands wear it off where it stands out.
 fn painted(c:Cut,wood:vec4<f32>,g:Grain)->Finish{
     var coat=vec3(.755,.745,.700);
     if c.paint==2 {coat=mix(vec3(.262,.066,.040),vec3(.338,.094,.058),fract(c.tone*5.3));}
     if c.paint==3 {coat=vec3(.082,.128,.168);}
     if c.paint>10 {coat=STREET[min(c.paint,14)-11];}
+    if c.paint/16==2 {coat=COATS[c.paint%8]*(.95+.10*fract(c.tone*5.3));}
+    let laps=c.paint==2 || c.paint/8==4;
     let out=1.-c.inside;
     let brush=detail(c,vec3(c.own.x*.02,c.own.yz),.0026);
     let blot=grains(vec3(c.own.x*.35,c.own.yz),.090);
@@ -220,7 +225,7 @@ fn painted(c:Cut,wood:vec4<f32>,g:Grain)->Finish{
     // Old paint turns to chalk in the sun. Rain washes it off, but not right
     // below a lap or the eaves.
     var dry=smoothstep(1.4,2.7,c.high);
-    if c.paint==2 {dry=max(dry,smoothstep(.055,.095,c.low));}
+    if laps {dry=max(dry,smoothstep(.055,.095,c.low));}
     color=mix(color,color*.80+vec3(.045,.043,.041),out*(.12+.26*dry+.45*smoothstep(.45,.80,blot.y)));
     color*=1.-mix(.03,.10,out)*g.late*fine(c,.005);
     let rim=1.-smoothstep(.001,.007,c.edge);
@@ -241,7 +246,7 @@ fn painted(c:Cut,wood:vec4<f32>,g:Grain)->Finish{
         color*=1.-.22*foot;
         // Rain throws earth up at the foot of a wall.
         color=mix(color,vec3(.105,.090,.062),.55*exp(-c.high/.16)*(.4+.8*blot.x));
-        if c.paint==2 && c.face==2 && c.half.y<.08 {
+        if laps && c.face==2 && c.half.y<.08 {
             // A board of a wall: the lap above keeps the light off, and dirt gathers below it.
             color*=1.-.20*smoothstep(.070,.110,c.low)-.55*smoothstep(.094,.112,c.low);
             let nail=nails(c,.4064,.028,.0036);
@@ -269,7 +274,8 @@ fn lumber(c:Cut,kind:i32)->Finish{
     var wood=pine(c,g);
     if kind==9 {wood=veneer(c,g);}
     var look=Finish(wood.rgb,wood.a,vec3(0.),.72,0.);
-    switch c.paint {
+    // All that are counted from 32 on are coats of paint.
+    switch select(c.paint,1,c.paint/16==2) {
         case 0: {
             look.color*=1.-.85*marks(c,kind==9);
             if kind==9 && c.face==2 {

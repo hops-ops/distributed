@@ -10,6 +10,7 @@ use super::{about, goods, goods::Spot, Frame, Hall, Material, Plan, Seat, V3};
 pub(super) mod carpentry;
 pub(super) mod chimney;
 mod cladding;
+mod design;
 mod joinery;
 mod porch;
 mod rooms;
@@ -18,25 +19,19 @@ mod yard;
 use super::material::{CLEAN, ENAMEL};
 use carpentry::{Opening, Wall};
 use cladding::{around, sheets, Lap, Sheet};
-pub use yard::{COVERS, HEDGES};
+pub use design::House;
+use design::{Corner, FROM};
 use Material::{Concrete, Pine, Plasterboard, Plywood, Shingle};
 
-/// Length and depth, with the yard in front (m).
-pub const SIZE: [f32; 2] = [8.64, 9.73];
 pub const EAVES: f32 = 0.4;
 pub const DEPTH: f32 = 1e-3 * GROUND as f32;
 /// How high the ground is where it is level, as it is in the rooms.
 const GROUND: i16 = 450;
 
-/// What is painted how, on wood, on plasterboard, on iron and on wool.
+/// What is painted how, on wood.
 const WHITE: u8 = 1;
-const RED: u8 = 2;
-const BLUE: u8 = 3;
 const FLOOR: u8 = 4;
 const STAIN: u8 = 5;
-const SAGE: u8 = 2;
-/// On wool that is woven: red, cream and blue.
-const WOVEN: [u8; 3] = [1, 2, 3];
 
 /// Dressed lumber: a two by four, six or eight is as thick as this and as wide
 /// as those (mm).
@@ -54,10 +49,6 @@ const THIN: i16 = 12;
 const TRIM: i16 = 38;
 const CASING: i16 = 14;
 
-/// Outer faces of the studs: from, and how far to, in whole sheets.
-const FROM: [i16; 2] = [50, 3580];
-const LONG: i16 = 7 * SHEET[1];
-const DEEP: i16 = 5 * SHEET[1];
 /// Tops of the concrete, of the joists and the plywood on them, of the floor,
 /// and of the plates on the walls.
 const BASE: i16 = 800;
@@ -68,8 +59,6 @@ const TOP: i16 = DECK + 3 * TWO + 2353;
 const CEILING: i16 = TOP - THIN;
 /// Every opening ends at the same height.
 const HEAD: i16 = row(22) - joinery::ABOVE;
-/// The inner wall, from the kitchen's side.
-const INNER: i16 = 4959;
 
 /// Lapped boards begin below the sill, and an opening's trim ends with a row.
 const SIDING: Lap = Lap {
@@ -93,124 +82,93 @@ const RISE: f32 = 0.75;
 const PITCH: f32 = 0.643_501_1;
 /// How deep the rafters are notched over the plates, straight across them.
 const NOTCH: i16 = 25;
+/// How high their undersides are over the outer face of the studs.
+const FEET: f32 = TOP as f32 - NOTCH as f32 * 1.25;
 /// How far the rafters reach beyond the walls, and the roof beyond its gables.
 const TAIL: i16 = 250;
 const RAKE: i16 = 200;
 
-/// Half of the house along a slope, from the outer face of the studs.
-const SLOPE: i16 = (DEEP / 2) * 5 / 4;
-
-/// How high the underside of the rafters is over a place along a gable.
-fn under(a: i16) -> f32 {
-    let a = f32::from(a.min(DEEP - a));
-    f32::from(TOP) - f32::from(NOTCH) * 1.25 + RISE * a
-}
-
-/// The four outer walls, from the front one on.
-fn walls() -> [Wall; 4] {
-    let [x, y] = FROM;
-    [
-        Wall::new([x, y], 0, LONG, SIX),
-        Wall::new([x + LONG, y], 1, DEEP, SIX),
-        Wall::new([x + LONG, y + DEEP], 2, LONG, SIX),
-        Wall::new([x, y + DEEP], 3, DEEP, SIX),
-    ]
-}
-
-fn openings() -> [Vec<Opening>; 4] {
-    let window = |middle: i16, wide: i16, low: i16, lights| Opening {
-        along: [middle - wide / 2, middle + wide / 2],
-        up: [row(low), HEAD],
-        lights: Some(lights),
-    };
-    // Below the gables.
-    let small = || Opening {
-        up: [row(28), row(36) - 95],
-        ..window(DEEP / 2, 600, 28, [2, 2])
-    };
-    let door = Opening {
-        along: [2920, 3980],
-        up: [DECK, HEAD],
-        lights: None,
-    };
-    [
-        vec![
-            window(1200, 1000, 9, [3, 2]),
-            door,
-            window(6990, 1000, 9, [3, 2]),
-        ],
-        vec![window(rooms::SINK, 1200, 12, [4, 2]), small()],
-        vec![window(2290, 1000, 9, [3, 2]), window(6090, 1000, 9, [3, 2])],
-        vec![window(4200, 1000, 9, [3, 2]), small()],
-    ]
-}
-
-/// Build one on a lattice. The same key gives the same house.
-pub fn house(key: u32, on: Frame) -> Plan {
-    let (walls, openings) = (walls(), openings());
+/// Build one on a lattice. The key only decides what does not matter to anybody else.
+pub fn build(house: &House, key: u32, on: Frame) -> Plan {
+    let (walls, openings) = (house.walls(), house.openings());
     let [front, right, back, left] = &walls;
-    let inner = &Wall::new([FROM[0] + INNER, FROM[1]], 1, DEEP, FOUR);
-    let doorway = &Opening {
-        along: [900, 1940],
-        up: [DECK, HEAD],
-        lights: None,
-    };
-    let mut plan = Plan::new(on);
+    let within = house.within();
+    let door = &house.door();
+    // All of it is laid with the kitchen at the right.
+    let mut plan = Plan::new(Frame::level([0.; 3]));
     // The rooms and what is above them, up to the rafters. Between the studs one
     // is still within, and in front of the siding no longer.
-    let ([x, y], within) = (FROM, 60);
+    let ([x, y], far) = (FROM, 60);
     plan.halls.push(Hall {
         frame: 0,
-        from: [x + within, y + within, LEVEL],
-        to: [x + LONG - within, y + DEEP - within, TOP],
+        from: [x + far, y + far, LEVEL],
+        to: [x + house.long - far, y + house.deep - far, TOP],
         pitch: RISE,
     });
     let seats = &mut plan.seats;
-    seats.extend(carpentry::platform(&walls));
-    seats.extend(porch::steps(front));
-    seats.extend(porch::frame(front));
-    seats.extend(yard::path(front));
-    let (posts, panels) = yard::fence(front);
+    seats.extend(carpentry::platform(house, &walls));
+    seats.extend(porch::steps(front, door));
+    seats.extend(porch::frame(front, door, house.porch));
+    seats.extend(yard::path(house, front));
+    let (posts, panels) = if house.fenced {
+        yard::fence(house, front)
+    } else {
+        Default::default()
+    };
     seats.extend(posts);
     for (wall, openings) in walls.iter().zip(&openings) {
-        seats.extend(carpentry::outer(wall, openings));
-        seats.extend(cladding::sheathing(wall, openings));
-        seats.extend(cladding::corners(wall));
-        if wall.corner == front.corner {
+        seats.extend(carpentry::outer(house, wall, openings));
+        seats.extend(cladding::sheathing(house, wall, openings));
+        seats.extend(cladding::corners(house, wall));
+        if house.shutters && wall.corner == front.corner {
             let windows = openings.iter().filter(|o| o.lights.is_some());
-            seats.extend(windows.flat_map(|o| joinery::shutters(wall, o)));
+            seats.extend(windows.flat_map(|o| joinery::shutters(wall, o, house.accent)));
         }
         if wall.gabled() {
-            seats.extend(joinery::vent(wall));
+            seats.extend(joinery::vent(house, wall));
         } else {
-            seats.extend(cladding::eaves(wall));
+            seats.extend(cladding::eaves(house, wall));
         }
         for o in openings {
             seats.extend(match o.lights {
                 Some(lights) => joinery::window(wall, o, lights),
-                None => joinery::door(wall, o),
+                None => joinery::door(wall, o, house.accent),
             });
         }
     }
+    // Curtains but in the kitchen, and a blind behind a sofa or an armchair.
     seats.extend(joinery::blind(back, &openings[2][1]));
-    seats.extend(joinery::curtains(front, &openings[0][0]));
-    seats.extend(joinery::curtains(left, &openings[3][0]));
-    rooms::bare(left, seats);
-    seats.extend(rooms::pipes(left));
-    seats.extend(carpentry::inner(inner, doorway));
-    seats.extend(carpentry::ceiling(front));
-    seats.extend(carpentry::ridge(front));
-    seats.extend(joinery::doorway(inner, doorway));
-    seats.extend(rooms::lining(&walls, &openings, inner, doorway));
-    seats.extend(rooms::floor(&walls, &openings, inner, doorway));
-    seats.extend(rooms::lamps(front));
-    seats.extend(rooms::furniture(front, inner));
-    seats.extend(rooms::sofa(back, LONG - 3300));
-    seats.extend(rooms::sockets(front, right, back, inner));
-    seats.extend(rooms::supplies(front));
-    seats.extend(chimney::chimney(front));
-    seats.extend(chimney::stove(front));
-    let (pipe, lying, other) = chimney::pipes(front);
+    let reads = house.dines && house.wing == 0;
+    let below = |wall: usize| openings[wall].iter().filter(|o| o.up[1] == HEAD);
+    let curtains = |wall: usize, o| joinery::curtains(&walls[wall], o, house.cloth[0]);
+    let front_ones = below(0).filter(|o| o.lights.is_some() && o.along[1] < house.inner);
+    seats.extend(front_ones.flat_map(|o| curtains(0, o)));
+    seats.extend(below(3).flat_map(|o| match reads {
+        true => joinery::blind(left, o),
+        false => curtains(3, o),
+    }));
+    if house.corner == Corner::Work {
+        rooms::bare(left, seats);
+        seats.extend(rooms::pipes(left));
+        seats.extend(rooms::supplies(house, front));
+    }
+    for (wall, doorway) in &within {
+        seats.extend(carpentry::inner(wall, doorway));
+        seats.extend(joinery::doorway(wall, doorway));
+    }
+    seats.extend(carpentry::ceiling(house, front));
+    seats.extend(carpentry::ridge(house, front));
+    seats.extend(rooms::lining(house, &walls, &openings, &within));
+    seats.extend(rooms::floor(house, &walls, &openings, &within));
+    seats.extend(rooms::lamps(house, front));
+    seats.extend(rooms::furniture(house, front));
+    seats.extend(rooms::shelves(house));
+    let sofa = house.long - house.inner + 1659;
+    seats.extend(rooms::sofa(back, sofa, 2, house.cloth));
+    seats.extend(rooms::sockets(house, &walls));
+    seats.extend(chimney::chimney(house, front));
+    seats.extend(chimney::stove(house, front));
+    let (pipe, lying, other) = chimney::pipes(house, front);
     seats.push(pipe);
 
     // What leans has lattices of its own.
@@ -224,43 +182,59 @@ pub fn house(key: u32, on: Frame) -> Plan {
             turn: about(0, std::f32::consts::FRAC_PI_2),
         }
         .on(&wall.frame());
-        let boards = cladding::siding(wall, openings);
-        let boards = boards.into_iter().map(|s| s.paint(RED)).collect();
+        let boards = cladding::siding(house, wall, openings).into_iter();
+        let boards = boards.map(|s| s.paint(house.siding)).collect();
         lay(SIDING.frame(&face, 0, 0), boards);
     }
     lay(lying, vec![other]);
     for (frame, seats) in panels {
         lay(frame, seats);
     }
-    let (frame, sheets) = rooms::leaning(left);
-    lay(frame, sheets);
-    for (frame, seats) in [true, false]
-        .into_iter()
-        .flat_map(|on| porch::roof(front, on))
-    {
-        lay(frame, seats);
+    if house.corner == Corner::Work {
+        let (frame, sheets) = rooms::leaning(left);
+        lay(frame, sheets);
     }
-    let vent = chimney::vent();
+    let shingled = |all: Vec<Seat>| -> Vec<Seat> {
+        let paint = |s: Seat| match s.material {
+            Shingle => s.paint(house.roof),
+            _ => s,
+        };
+        all.into_iter().map(paint).collect()
+    };
+    if house.porch {
+        for (frame, seats) in [true, false]
+            .into_iter()
+            .flat_map(|on| porch::roof(front, door, on))
+        {
+            lay(frame, shingled(seats));
+        }
+    }
+    let vent = chimney::vent(house);
     for (wall, holes) in [(front, &[][..]), (back, &[vent][..])] {
         let slope = Frame {
-            at: [0., 0., 1e-3 * under(0)],
+            at: [0., 0., 1e-3 * FEET],
             turn: about(0, PITCH),
         }
         .on(&wall.frame());
-        let mut timbers = carpentry::rafters();
-        timbers.extend(cladding::deck(holes));
+        let mut timbers = carpentry::rafters(house);
+        timbers.extend(cladding::deck(house, holes));
         lay(slope, timbers);
         let over = SHINGLES.frame(&slope, cladding::DRIP, SIX + THIN);
-        let ends = [-RAKE - 15, LONG + RAKE + 15];
-        let up = [cladding::DRIP, SLOPE + (SIX + THIN + 8) * 3 / 4];
-        lay(over, cladding::shingles(ends, up, holes));
+        let ends = [-RAKE - 15, house.long + RAKE + 15];
+        let up = [cladding::DRIP, house.slope() + (SIX + THIN + 8) * 3 / 4];
+        lay(over, shingled(cladding::shingles(ends, up, holes)));
     }
-    rooms::kitchen(&mut plan, right);
-    rooms::island(&mut plan, right);
-    things::kitchen(&mut plan, &walls, inner, &openings[1][0]);
-    things::living(&mut plan, &walls, inner);
-    things::work(&mut plan, front);
-    things::books(&mut plan, key, inner);
-    things::entrance(&mut plan, front, &openings[0][1]);
-    plan
+    rooms::kitchen(&mut plan, house, right);
+    things::kitchen(&mut plan, house, &walls, &openings[1][0]);
+    things::living(&mut plan, house, &walls);
+    things::corner(&mut plan, house, &walls);
+    if house.wing > 0 {
+        things::bedroom(&mut plan, house, &walls);
+    }
+    things::books(&mut plan, key, house);
+    things::entrance(&mut plan, house, front, door);
+    if house.mirrored {
+        plan.mirror(FROM[0] * 2 + house.long);
+    }
+    plan.moved(&on)
 }

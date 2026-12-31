@@ -1,3 +1,5 @@
+// What a room may be painted with besides white and sage: cream, pale blue, clay and grey.
+const ROLLED=array<vec3<f32>,4>(vec3(.770,.680,.500),vec3(.500,.555,.575),vec3(.560,.405,.310),vec3(.520,.520,.500));
 // What is on and in the walls of a house, plasterboard and glass wool, and the
 // sheep's wool on its floor.
 fn lining(c:Cut,kind:i32)->Finish{
@@ -16,6 +18,7 @@ fn lining(c:Cut,kind:i32)->Finish{
         // Paint from a roller: it stands in small round lumps.
         let nap=detail(c,q,.0046);
         look.color=select(vec3(.375,.440,.325),vec3(.770,.735,.650),c.paint!=2);
+        if c.paint>4 {look.color=ROLLED[min(c.paint,8)-5];}
         look.color*=.975+.05*slow.x+.035*(nap.x-.5);
         // Shoes, chairs and hands.
         if c.high<1.4 {
@@ -217,6 +220,10 @@ fn woven(c:Cut)->Finish{
         color=mix(color,vec3(.450,.120,.060),.75*max(line.x,line.y));
     }
     if c.paint==6 {color=vec3(.112,.108,.062)*(.8+.4*slow.y);}
+    // Moss, ochre and grey.
+    if c.paint==16 {color=vec3(.130,.165,.075);}
+    if c.paint==17 {color=vec3(.420,.245,.060);}
+    if c.paint==18 {color=vec3(.235,.235,.240);}
     if c.paint==9 {
         // A kilim: a border with teeth, and in it diamonds in steps.
         let edge=c.half-abs(c.q.xy);

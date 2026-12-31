@@ -7,6 +7,9 @@ import test from 'node:test';
 import { PIT_WORLD } from '../src/generated/mobpit/constants.ts';
 import { openPit, picture, startBrowserPit } from './helpers/webgpu-browser.mjs';
 
+// Each wait has a limit of its own. All of them together take five times as long on a busy machine.
+const timeout = 180_000;
+
 const panel = page => page.locator('#habitat-controls');
 const finish = page => panel(page).locator('[name=finish]');
 
@@ -36,6 +39,8 @@ async function choose(page, id) {
 // The camera follows the static workshop for this measurement. The actual
 // resident meshes, animation, menu requests and material uploads run normally.
 async function frameWorkshop(page) {
+	// The arrival is over when the camera has shown the player.
+	await page.waitForFunction(() => window.mobpit.pit.arrival.snapshot()?.status === 'playable');
 	await page.evaluate(() => {
 		const game = window.mobpit;
 		const view = game.renderer;
@@ -113,7 +118,7 @@ async function referenceImage(page) {
 	return { name: 'facade.png', mimeType: 'image/png', buffer: Buffer.from(png, 'base64') };
 }
 
-test('a streamed smithy updates its tagged masonry when finishes change and a concept is restored', { timeout: 120_000 }, async () => {
+test('a streamed smithy updates its tagged masonry when finishes change and a concept is restored', { timeout }, async () => {
 	const catalog = JSON.parse(await readFile(new URL('../public/mobpit-renderer/materials/manifest.json', import.meta.url)));
 	const harness = await startBrowserPit();
 	try {
@@ -204,7 +209,7 @@ async function groundShot(page) {
 	return picture(page, { clip: { x: Math.floor(width / 2) - 117, y: Math.floor(height / 2) - 76, width: 234, height: 152 } });
 }
 
-test('one local image changes a region, recovers on remount and restores the previous materials', { timeout: 90_000 }, async () => {
+test('one local image changes a region, recovers on remount and restores the previous materials', { timeout }, async () => {
 	const harness = await startBrowserPit();
 	try {
 		const { page, errors } = await openPit(harness, 'webgpu', 'RegionalArtist', 'pit.-18.10', {

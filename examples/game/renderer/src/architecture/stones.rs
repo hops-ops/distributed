@@ -910,8 +910,8 @@ pub fn pose(center: V3, lies: &Loose) -> (V3, [f32; 4]) {
 mod tests {
     use super::*;
     use distributed_game_world::masonry::{
-        center, cottage::cottage, wall::wall, Building, Cells, Form, Seat, CELL, DRUM, FLUTE,
-        LATHED,
+        center, cottage::cottage, wall::wall, Building, Cells, Form, House, Seat, CELL, DRUM,
+        FLUTE, LATHED,
     };
     use std::collections::HashMap;
 
@@ -957,6 +957,23 @@ mod tests {
         assert_eq!(grid.cells, expected.cells);
     }
 
+    /// Which edges of the first seat's side that looks this way are bare.
+    fn marks(plan: &Plan) -> impl Fn(V3) -> Vec<[f32; 2]> {
+        let mut skin = Skin::default();
+        let first = plan.whole(0);
+        skin.dress(plan, &first, true, &plan.neighbours()[0], |_, _| false);
+        move |out| {
+            let normals = skin.normals.as_chunks::<3>().0.iter();
+            let faces = normals.zip(skin.uv2.as_chunks::<2>().0);
+            let mut on: Vec<_> = faces
+                .filter(|(n, _)| (0..3).all(|k| (n[k] - out[k]).abs() < 0.01))
+                .map(|(_, uv2)| uv2.map(|v| (v / 128.).floor()))
+                .collect();
+            on.dedup();
+            on
+        }
+    }
+
     #[test]
     fn a_face_is_bare_where_no_stone_was_laid_beside_it() {
         // Two steps: the upper one stands on the back of the lower ones.
@@ -971,19 +988,7 @@ mod tests {
             ],
             halls: Vec::new(),
         };
-        let mut skin = Skin::default();
-        let first = plan.whole(0);
-        skin.dress(&plan, &first, true, &plan.neighbours()[0], |_, _| false);
-        let marks = |out: V3| {
-            let normals = skin.normals.as_chunks::<3>().0.iter();
-            let faces = normals.zip(skin.uv2.as_chunks::<2>().0);
-            let mut on: Vec<_> = faces
-                .filter(|(n, _)| (0..3).all(|k| (n[k] - out[k]).abs() < 0.01))
-                .map(|(_, uv2)| uv2.map(|v| (v / 128.).floor()))
-                .collect();
-            on.dedup();
-            on
-        };
+        let marks = marks(&plan);
         // Mesh axes are x, up and y. Along x the next one is at the upper end only.
         let (left, front) = (1., 1.);
         assert_eq!(marks([0., 1., 0.]), [[left, front + 2.]], "its tread");
@@ -992,6 +997,20 @@ mod tests {
         assert_eq!(marks([0., 0., -1.]), [[left, below + above]], "its front");
         assert_eq!(marks([0., 0., 1.]), [[left, below]], "its back");
         assert_eq!(marks([-1., 0., 0.]), [[3., below]], "its end");
+    }
+
+    #[test]
+    fn thin_sheets_have_a_seam_between_them() {
+        let sheet = |x| Seat::new([x, 0, 0], [800, 600, 9], Material::Plywood);
+        let plan = Plan {
+            frames: vec![Frame::level([0.; 3])],
+            ground: vec![0],
+            seats: vec![sheet(0), sheet(800)],
+            halls: Vec::new(),
+        };
+        let marks = marks(&plan);
+        assert_eq!(marks([0., 1., 0.]), [[1., 3.]], "its top");
+        assert_eq!(marks([0., -1., 0.]), [[1., 3.]], "its underside");
     }
 
     #[test]
@@ -1393,7 +1412,7 @@ mod tests {
     #[test]
     fn a_board_on_a_wall_looks_into_the_room_with_one_side() {
         // The shop has no walls between its rooms, but sheets that meet in corners.
-        boards_look_into_the_room(Building::House, 18);
+        boards_look_into_the_room(Building::House(House::PLAIN), 18);
         boards_look_into_the_room(Building::Shop, 0);
     }
 
@@ -1450,7 +1469,7 @@ mod tests {
     /// Or a stone of a tower would lie in the yard as dark as its room was.
     #[test]
     fn what_left_its_hall_looks_the_same_under_the_sky() {
-        let plan = Building::House.plan(5, Frame::level([0.; 3]));
+        let plan = Building::House(House::PLAIN).plan(5, Frame::level([0.; 3]));
         let faces = |skin: &Skin| -> Vec<f32> {
             let colors = skin.colors.as_chunks::<4>().0;
             colors.iter().map(|c| c[2]).collect()

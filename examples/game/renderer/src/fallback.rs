@@ -208,7 +208,8 @@ pub fn fallback_room(
             continue;
         };
         for piece in (0..plan.seats.len() as u16).map(|seat| plan.whole(seat)) {
-            let color = landmark::look(piece.seat(&plan)).0;
+            let seat = piece.seat(&plan);
+            let color = landmark::look(seat.material, seat.paint);
             for side in piece.sides(&plan) {
                 let [a, b, c, d] = side.map(|[x, y, up]| [x, up, y]);
                 built.face(&[a, b, d, c], color);

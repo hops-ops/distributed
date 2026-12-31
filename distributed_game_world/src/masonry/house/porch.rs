@@ -1,15 +1,16 @@
-//! What is in front of the door: steps, a landing, and a small roof over it
-//! that a carpenter lays over that of the house.
+//! What is in front of the door: steps, a landing, and for some a small roof over
+//! it that a carpenter lays over that of the house.
 use super::*;
 
-/// Outer faces of its beams along the front, and how far its roof comes out.
-const SIDES: [i16; 2] = [2260, 4640];
-const HALF: i16 = (SIDES[1] - SIDES[0]) / 2;
+/// How far the outer faces of its beams are beside the door, and how far its roof
+/// comes out.
+const ASIDE: i16 = 660;
+const HALF: i16 = ASIDE + House::DOOR / 2;
 const OUT: i16 = 1290;
 /// How far its ridge goes in over the other roof.
 const IN: i16 = 800;
-/// The landing, along the front and away from it.
-const LANDING: [i16; 2] = [2200, 4700];
+/// The landing, beside the door and away from the front.
+pub const LANDING: i16 = 720;
 const DEPTH: i16 = 1100;
 const STEP: i16 = 240;
 /// How far all of it comes out from the studs.
@@ -25,7 +26,8 @@ const BOARD: [i16; 2] = [140, 19];
 const OVER: i16 = (SIX + THIN + 16) * 5 / 4;
 
 /// A landing and three steps, of which the ground may hide some.
-pub fn steps(front: &Wall) -> Vec<Seat> {
+pub fn steps(front: &Wall, door: &Opening) -> Vec<Seat> {
+    let beside = |far: i16| [door.along[0] - far, door.along[1] + far];
     let mut d = -THIN - TRIM;
     let mut out = Vec::new();
     let mut step = |deep: i16, along: [i16; 2], tall: i16| {
@@ -35,29 +37,34 @@ pub fn steps(front: &Wall) -> Vec<Seat> {
                 .map(|[a, long]| front.seat([a, d, 0], [long, deep, tall], Concrete)),
         );
     };
-    step(DEPTH, LANDING, DECK);
+    step(DEPTH, beside(LANDING), DECK);
     for i in 1..4 {
-        step(STEP, [2700, 4200], DECK - 170 * i);
+        step(STEP, beside(220), DECK - 170 * i);
     }
     out
 }
 
-/// Posts, beams, a rail to each side, and the ridge.
-pub fn frame(front: &Wall) -> Vec<Seat> {
+/// Posts, a rail to each side, and if there is a roof its beams and its ridge.
+pub fn frame(front: &Wall, door: &Opening, roof: bool) -> Vec<Seat> {
+    let sides = [door.along[0] - ASIDE, door.along[1] + ASIDE];
     let mut out = Vec::new();
     let mut add = |at: [i16; 3], size| out.push(front.seat(at, size, Pine).paint(WHITE));
     let (wall, foot) = (-THIN - TRIM, DECK);
     let under = BEAMS - SIX;
     let post = wall - DEPTH + 20;
-    for a in [SIDES[0], SIDES[1] - FOUR] {
+    for a in [sides[0], sides[1] - FOUR] {
         let [middle, d] = [a + FOUR / 2, post + SIX / 2];
         let mut block = |wide: i16, [z, top]: [i16; 2]| {
             add([middle - wide / 2, d - wide / 2, z], [wide, wide, top - z]);
         };
+        // It ends under a beam, or a little over the rails.
+        let top = if roof { under } else { foot + 980 };
         block(180, [foot, foot + 150]);
-        block(120, [foot + 150, under - 40]);
-        block(170, [under - 40, under]);
-        add([a, post, under], [FOUR, wall - post, SIX]);
+        block(120, [foot + 150, top - 40]);
+        block(170, [top - 40, top]);
+        if roof {
+            add([a, post, under], [FOUR, wall - post, SIX]);
+        }
         // Its rail ends at the wall.
         let rail = [d + 60, wall];
         let rails = [foot + 150, foot + 860];
@@ -69,9 +76,12 @@ pub fn frame(front: &Wall) -> Vec<Seat> {
             add(at, [TWO, TWO, rails[1] - rails[0] - TWO]);
         }
     }
-    let (a, long) = (SIDES[0] + FOUR, 2 * (HALF - FOUR));
+    if !roof {
+        return out;
+    }
+    let (a, long) = (sides[0] + FOUR, 2 * (HALF - FOUR));
     add([a, post + 25, under], [long, FOUR, SIX]);
-    let middle = SIDES[0] + HALF;
+    let middle = sides[0] + HALF;
     let top = FOOT + HALF * 3 / 4 + FOUR * 5 / 4 - TWO * 3 / 8;
     add(
         [middle - FOUR / 2, post + 25, BEAMS],
@@ -85,18 +95,19 @@ pub fn frame(front: &Wall) -> Vec<Seat> {
 /// How far in from the front of the studs the roof of the house is as high as
 /// this. What is lower ends at its eaves.
 fn inside(z: i16) -> i16 {
-    let over = f32::from(z - OVER) - under(0);
+    let over = f32::from(z - OVER) - FEET;
     ((over / RISE) as i16).max(-super::TAIL - SIX * 3 / 5 - 22)
 }
 
 /// One half of its roof: two lattices with what is on each.
-pub fn roof(front: &Wall, left: bool) -> [(Frame, Vec<Seat>); 2] {
+pub fn roof(front: &Wall, door: &Opening, left: bool) -> [(Frame, Vec<Seat>); 2] {
     let [x, y] = front.corner;
+    let sides = [door.along[0] - ASIDE, door.along[1] + ASIDE];
     let long = OUT + IN;
     let side = if left {
-        Wall::new([x + SIDES[0], y + IN], 3, long, FOUR)
+        Wall::new([x + sides[0], y + IN], 3, long, FOUR)
     } else {
-        Wall::new([x + SIDES[1], y - OUT], 1, long, FOUR)
+        Wall::new([x + sides[1], y - OUT], 1, long, FOUR)
     };
     // From the front on, the one half goes the other way than the other.
     let along = |[from, to]: [i16; 2]| {
@@ -136,7 +147,7 @@ pub fn roof(front: &Wall, left: bool) -> [(Frame, Vec<Seat>); 2] {
     }
     // Two more stand on the other roof.
     for d in [0, 400] {
-        let foot = under(d + TWO) + f32::from(OVER - FOOT);
+        let foot = FEET + RISE * f32::from(d + TWO) + f32::from(OVER - FOOT);
         rafter(OUT + d, [(foot / 0.6) as i16, end(0)], 0, FOUR, 0);
     }
     let [a, b] = along([0, OUT + inside(0)]);

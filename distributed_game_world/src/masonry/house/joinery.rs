@@ -101,7 +101,7 @@ pub fn window(wall: &Wall, o: &Opening, lights: [i16; 2]) -> Vec<Seat> {
 }
 
 /// A pair of shutters that nobody closes any more, nailed to the siding.
-pub fn shutters(wall: &Wall, o: &Opening) -> Vec<Seat> {
+pub fn shutters(wall: &Wall, o: &Opening, paint: u8) -> Vec<Seat> {
     const LEAF: [i16; 2] = [380, 28];
     const RAIL: i16 = 60;
     let ([a, b], [low, high]) = (o.along, [o.up[0], o.up[1] - JAMB - 4]);
@@ -110,7 +110,7 @@ pub fn shutters(wall: &Wall, o: &Opening) -> Vec<Seat> {
     for a in [a - BESIDE - 25 - LEAF[0], b + BESIDE + 25] {
         let mut board = |[p, q]: [i16; 2], [low, high]: [i16; 2], thick: i16| {
             let at = [a + p, out_at - thick, low];
-            out.push(wall.seat(at, [q - p, thick, high - low], Pine).paint(BLUE));
+            out.push(wall.seat(at, [q - p, thick, high - low], Pine).paint(paint));
         };
         for p in [0, LEAF[0] - RAIL] {
             board([p, p + RAIL], [low, high], LEAF[1]);
@@ -148,7 +148,7 @@ pub fn blind(wall: &Wall, o: &Opening) -> Vec<Seat> {
 }
 
 /// Curtains of wool down to the floor, on a pole in front of the trim.
-pub fn curtains(wall: &Wall, o: &Opening) -> Vec<Seat> {
+pub fn curtains(wall: &Wall, o: &Opening, paint: u8) -> Vec<Seat> {
     const FOLD: [i16; 2] = [74, 30];
     const FOLDS: i16 = 4;
     const POLE: i16 = 26;
@@ -165,17 +165,17 @@ pub fn curtains(wall: &Wall, o: &Opening) -> Vec<Seat> {
         out.extend((0..FOLDS).map(|i| {
             let at = [a + i * FOLD[0], d + i % 2 * 14, LEVEL];
             let size = [FOLD[0], FOLD[1], top - LEVEL];
-            wall.seat(at, size, Material::Glasswool).paint(WOVEN[0])
+            wall.seat(at, size, Material::Glasswool).paint(paint)
         }));
     }
     out
 }
 
 /// Slats high up in a gable, that let the air of the attic out.
-pub fn vent(wall: &Wall) -> Vec<Seat> {
+pub fn vent(house: &House, wall: &Wall) -> Vec<Seat> {
     const SIZE: [i16; 2] = [360, 360];
     const SLAT: i16 = 40;
-    let (middle, low, d) = (wall.long / 2, row(37), -THIN - 36);
+    let (middle, low, d) = (wall.long / 2, row(house.rows() - 6), -THIN - 36);
     let [a, b] = [middle - SIZE[0] / 2, middle + SIZE[0] / 2];
     let board = |[a, b]: [i16; 2], [z, top]: [i16; 2], thick: i16| {
         wall.seat([a, d - thick, z], [b - a, thick, top - z], Pine)
@@ -244,7 +244,7 @@ fn panes([from, to]: [i16; 2], count: i16) -> Vec<[i16; 2]> {
 }
 
 /// The front door. It stands open.
-pub fn door(wall: &Wall, o: &Opening) -> Vec<Seat> {
+pub fn door(wall: &Wall, o: &Opening, paint: u8) -> Vec<Seat> {
     let ([a, b], deep) = (o.along, SIX + THIN);
     let board = |at, size| wall.seat(at, size, Pine).paint(WHITE);
     let mut out = cased(
@@ -277,7 +277,7 @@ pub fn door(wall: &Wall, o: &Opening) -> Vec<Seat> {
     let leaf = |[p, q]: [i16; 2], [low, high]: [i16; 2], thick: i16, material| {
         let at = [a + JAMB - 22 - thick / 2, hinge + p, LEVEL + 6 + low];
         let seat = wall.seat(at, [thick, q - p, high - low], material);
-        seat.paint(if material == Pine { BLUE } else { 0 })
+        seat.paint(if material == Pine { paint } else { 0 })
     };
     let (wide, tall, thick, stile) = (b - a - 2 * JAMB - 6, HEAD - JAMB - LEVEL - 10, 44, 115);
     let within = [stile, wide - stile];

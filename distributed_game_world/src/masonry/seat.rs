@@ -342,6 +342,26 @@ impl Seat {
         Self { paint, ..self }
     }
 
+    /// As it is on the other side of a lattice that is `wide` along x (mm). Whatever is
+    /// carved or rolled is taken to have two like sides.
+    pub(super) fn mirrored(&self, wide: i16) -> Self {
+        let mut cells = Cells::default();
+        for i in self.cells.iter() {
+            let [x, y, z] = self.voxel(i);
+            cells.put(self.index([self.grid[0] - 1 - x, y, z]));
+        }
+        let [x, y, z] = self.at;
+        Self {
+            at: [wide - x - self.size[0], y, z],
+            form: match self.form {
+                Form::Slope([from, to]) => Form::Slope([to, from]),
+                form => form,
+            },
+            cells,
+            ..*self
+        }
+    }
+
     /// How it comes apart.
     pub fn breaks(&self) -> Breaks {
         match (self.material, self.paint) {

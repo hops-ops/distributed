@@ -1763,7 +1763,7 @@ mod tests {
     use distributed_game_world::masonry::{
         cottage::{cottage, LATTICES},
         wall::wall,
-        Building, Cells, Seat, Village,
+        Building, Cells, House, Seat, Village,
     };
     use game_sim::mobpit::boundary::Side;
     use std::{
@@ -1961,7 +1961,7 @@ mod tests {
     /// And finds there what it would find in all of it.
     #[test]
     fn a_blow_finds_all_that_is_near() {
-        for what in [Building::House, Building::Cottage] {
+        for what in [Building::House(House::PLAIN), Building::Cottage] {
             let [w, d] = what.size();
             let plan = what.plan(5, Frame::level([0.; 3]));
             let all = plan.built();

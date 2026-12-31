@@ -153,11 +153,11 @@ export async function delayRoomAdmission(page, zone, ms, { nextOnly = false, onD
 
 /** What the page shows, once all of it has its shaders and the arrival screen has faded. */
 export async function picture(page, options) {
-	await page.evaluate(async () => {
-		const frames = async () => { for (let i = 0; i < 2; i++) await new Promise(requestAnimationFrame); };
-		do await frames(); while (window.mobpit?.feel?.().complete === false || document.querySelector('.pit-arrival'));
-		await frames();
-	});
+	const frames = () => page.evaluate(async () => { for (let i = 0; i < 2; i++) await new Promise(requestAnimationFrame); });
+	await frames();
+	await page.waitForFunction(() => window.mobpit?.feel?.().complete !== false && !document.querySelector('.pit-arrival'),
+		null, { timeout: 60_000 });
+	await frames();
 	return page.screenshot(options);
 }
 

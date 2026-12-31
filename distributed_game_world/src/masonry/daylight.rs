@@ -704,7 +704,7 @@ mod tests {
 
     #[test]
     fn a_wall_within_keeps_the_light_of_two_rooms_apart() {
-        let mut plan = Building::House.plan(5, Frame::level([0.; 3]));
+        let mut plan = Building::House(super::super::House::PLAIN).plan(5, Frame::level([0.; 3]));
         let of = |plan: &Plan| {
             let all: Vec<_> = (0..plan.seats.len())
                 .map(|s| plan.whole(s as u16))
@@ -765,7 +765,7 @@ mod tests {
 
     #[test]
     fn it_does_not_matter_in_how_many_steps_it_is_worked_out() {
-        let plan = Building::House.plan(5, Frame::level([0.; 3]));
+        let plan = Building::House(super::super::House::PLAIN).plan(5, Frame::level([0.; 3]));
         let mut all: Vec<_> = (0..plan.seats.len())
             .map(|s| plan.whole(s as u16))
             .collect();

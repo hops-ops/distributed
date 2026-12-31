@@ -167,6 +167,10 @@ mod tests {
         assert!(crystal_hollow(&room(4, -4), &pit_room(&room(4, -4))).is_some());
         assert_eq!(look(DEFAULT_SEED, (-3, -1)), Some(Look::Ink));
         assert_eq!(look(DEFAULT_SEED, (-4, -3)), Some(Look::Neon));
+        // Whoever comes to the foundry stands at its furnace.
+        let guide = crate::mobpit::field_guide::field_guide(&room(4, -17));
+        let furnace = guide.places.iter().find(|place| place.kind == 2).unwrap();
+        assert!((furnace.x - 4.5).hypot(furnace.y - 4.5) < 3., "{furnace:?}");
     }
 
     /// Places tuned by hand before these effects existed keep their look.
@@ -190,6 +194,9 @@ mod tests {
         ];
         for (x, y) in trails.into_iter().chain(old) {
             assert!(!wooded(DEFAULT_SEED, (x, y)), "{x}, {y}");
+        }
+        for room in [(4, -17), (-22, 15), (0, -10)] {
+            assert_eq!(crate::mobpit::ruin::building(DEFAULT_SEED, room), None);
         }
         for (x, y) in [(22, -16), (2, -7), (6, -8), (-9, -16), (6, 8), (4, -17)] {
             let ctx = room(x, y);

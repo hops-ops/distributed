@@ -35,9 +35,12 @@ test('ranged prediction samples the ground under steps and handles absent ground
 		assert.ok(height > 0);
 		close(mobFloor(pures, room, (x0 + x1) / 2, (y0 + y1) / 2), 0);
 	}
-	const trench = { ...room, x: 0, y: 4 };
-	assert.equal(pures.floorPatch({ seed: trench.seed, roomX: trench.x, roomY: trench.y, x: 0, y: -13.25, radius: 0, rings: 1, segments: 4 })[0], -1000);
-	assert.equal(mobFloor(pures, trench, 0, -13.25), 0);
+	const rooms = Array.from({ length: 81 }, (_, i) => ({ ...room, x: (i % 9) - 4, y: Math.floor(i / 9) - 4 }));
+	const trench = rooms.find((room) => pures.pitRoom(room).holes.length > 0);
+	const [hole] = pures.pitRoom(trench).holes;
+	const [x, y] = [hole.x0 + 0.5, hole.y0 + 0.5];
+	assert.equal(pures.floorPatch({ seed: trench.seed, roomX: trench.x, roomY: trench.y, x, y, radius: 0, rings: 1, segments: 4 })[0], -1000);
+	assert.equal(mobFloor(pures, trench, x, y), 0);
 	assert.equal(mobFloor(pures, undefined, 19, 0), 0);
 	assert.equal(mobFloor({ loaded: () => false, floorPatch: () => assert.fail('pure unavailable') }, room, 19, 0), 0);
 });
