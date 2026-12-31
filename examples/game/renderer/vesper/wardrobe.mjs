@@ -438,7 +438,7 @@ export function assemble(data, name) {
 	features(ctx);
 	sculpt(ctx);
 	complexion(ctx, name);
-	eyes(ctx);
+	eyes(ctx, name);
 	styles(ctx, name);
 	haircuts(ctx, name);
 	hairOcclusion(ctx, name);

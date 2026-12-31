@@ -156,7 +156,6 @@ function portrait(kael) {
 			const duct = ellipse(18, 1601, 2.7, 1.65);
 			const blush = ellipticFlush(x, y, cheeks, nose, duct);
 			const dx = (x - 31) / 16;
-			const crease = ellipse(31, 1610.7 - 4.6 * dx * dx + 0.26 * blood, 14, 1.03);
 			const bag = ellipse(32, 1594 + 5.6 * dx * dx + 0.43 * undertone, 14, 1.33);
 			const lid = ellipse(31, 1597.55 + 4.9 * dx * dx, 13, 0.87);
 			const fold = ellipse(18 + (1556 - y) * 0.41 + patch, 1545, 1.28, 12);
@@ -168,7 +167,7 @@ function portrait(kael) {
 				ellipse(0, 1639 + 1.8 * patch - 0.003 * x * x, 32, 0.54) +
 				ellipse(0, 1646 + 1.3 * patch - 0.004 * x * x, 27, 0.45);
 			const lines =
-				foldScale * (0.42 * forehead + 0.78 * fold + 0.54 * brow + 0.49 * crow) + crease + 0.65 * bag;
+				foldScale * (0.42 * forehead + 0.78 * fold + 0.54 * brow + 0.12 * crow) + 0.65 * bag;
 			const grooves =
 				lips * (Math.sin(5.7 * a + 0.23 * y + undertone) + 0.4 * Math.cos(10.4 * a - 0.59 * y));
 			const pigment =

@@ -184,7 +184,10 @@ if __name__ == "__main__":
         middle, wide = (np.interp(x, line[:, 0], line[:, k]).astype(np.float32) for k in (1, 2))
         beside = np.maximum(line[0, 0] - x, x - line[-1, 0])
         away = np.abs(down - middle)
-        brows += (1 - smoothstep(0, 0.007, away - wide - 0.003)) * (1 - smoothstep(0, 0.012, beside)) * (x > 0)
+        # A brow is thinner than the photograph has it, most at the temple: the strands grow
+        # in it as well.
+        thin = 0.85 - 0.45 * smoothstep(0.3, 0.9, (x - line[0, 0]) / (line[-1, 0] - line[0, 0]))
+        brows += thin * (1 - smoothstep(0, 0.007, away - wide - 0.003)) * (1 - smoothstep(0, 0.012, beside)) * (x > 0)
         # Few hairs and the shade of the socket lie around a brow, and end nowhere sharply.
         around += (1 - smoothstep(0.012, 0.032, away)) * (1 - smoothstep(0.01, 0.04, beside)) * (x > 0)
 
@@ -206,10 +209,12 @@ if __name__ == "__main__":
     skin, stubble = grown(head, np.clip(scalp + around + jaw, 0, 1).astype(np.float32))
     # What covers little there is shade.
     stubble = stubble * scalp / np.maximum(scalp + around + jaw, 1e-6) + np.clip(1.25 * stubble - 0.25, 0, 1) * brows
-    # The light of the game shades a socket and the side of a nose again.
-    folds = 0.65 * np.maximum(ellipse(at, (0.075, 0.635), (0.07, 0.03), 0.6), ellipse(at, (0, 0.555), (0.05, 0.04), 0.6)) * (1 - lips)
-    shade = np.log(blur(skin, q / 340).mean(2) / tone(skin, apart, q / 40).mean(2))
-    skin *= np.exp(-folds * np.minimum(shade, 0))[..., None]
+    # The light of the game shades a socket and the side of a nose again. The shade of a
+    # socket is brown as well.
+    fold = blur(skin, q / 340), tone(skin, apart, q / 40)
+    deep = 0.85 * ellipse(at, (0.075, 0.625), (0.075, 0.042), 0.5)[..., None] * np.minimum(np.log(fold[0] / fold[1]), 0)
+    beside = 0.65 * ellipse(at, (0, 0.555), (0.05, 0.04), 0.6)[..., None] * np.minimum(np.log(fold[0].mean(2) / fold[1].mean(2)), 0)[..., None]
+    skin /= np.exp((1 - lips)[..., None] * np.minimum(deep, beside))
     # The skin between nose and lip has patches of light as well, in a colour of their own.
     under = 0.8 * ellipse(at, (0, 0.508), (0.045, 0.02), 0.5) * (1 - lips)
     skin *= (tone(skin, apart, q / 40) / blur(skin, q / 200)) ** under[..., None]
@@ -223,6 +228,19 @@ if __name__ == "__main__":
     skin += lips[..., None] * hidden * (np.exp(own) * pores - skin)
     lower = lips * smoothstep(0.478, 0.472, down)
     skin /= np.exp(0.8 * lower[..., None] * (1 - hidden) * np.maximum(wet - own, 0))
+    # The painted eye is not quite where the model's is, and lies on the edge of the lids
+    # with its lashes. They are flesh, darker and less yellow than a cheek, and wet and red
+    # at the nose. The roots of the upper lashes are a line that ends beyond the corner.
+    slit = np.hypot((at[0] - 0.0735) / 0.0235, (down - 0.6275) / 0.0185)
+    edge = np.maximum(1 - smoothstep(1.35, 2, slit), ellipse(at, (0.11, 0.642), (0.024, 0.016), 0.4))
+    flesh = np.array([0.94, 0.86, 0.91], np.float32) ** (1 - smoothstep(1.2, 2, slit))[..., None]
+    flesh *= np.array([0.66, 0.62, 0.9], np.float32) ** ((1 - smoothstep(0.9, 1.15, slit)) * smoothstep(0.058, 0.053, at[0]))[..., None]
+    root = np.exp(-(((slit - 1) / 0.1) ** 2)) * smoothstep(0.625, 0.633, down) * smoothstep(0.05, 0.062, at[0]) * smoothstep(0.097, 0.084, at[0])
+    skin += edge[..., None] * (tone(skin, np.maximum(apart, edge), q / 60) * pores * flesh - skin)
+    # The creases below it were painted for another light, and stand as a line in profile.
+    trough = 0.55 * ellipse(at, (0.065, 0.591), (0.036, 0.016), 0.7)[..., None]
+    skin += trough * (tone(skin, np.maximum(apart, trough[..., 0]), q / 60) * pores - skin)
+    skin *= np.array([0.3, 0.32, 0.4], np.float32) ** root[..., None]
     bearded = np.exp(cv2.resize(np.load(args.beard / "beard.npz")["color"].astype(np.float32), (size, size), interpolation=cv2.INTER_LINEAR)[half:, :half])
     # The forehead and the cheeks say how the two skins and exposures differ.
     bearded *= np.median(head[face], axis=0) / np.median(bearded[face], axis=0)

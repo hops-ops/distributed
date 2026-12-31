@@ -223,7 +223,10 @@ it, so generate the models again after every bake or the brows are double.
 - [`grow.py`](footage/grow.py) parts a head into skin and hair. A pixel's colour lies
   between the two, and how far along is how much hair there is. It also takes out most
   of the shade that the photograph has in the sockets and beside the nose, and the shine
-  on the lower lip, where the game's own light puts them again.
+  on the lower lip, where the game's own light puts them again. The painted eye, with its
+  lashes and the creases below it, is not quite where the eye of the mesh is: the lids
+  become plain flesh, with a dark line where the upper lashes stand and wet red at the
+  nose. A brow is thinned, most at the temple, because the hairs of `strands.mjs` grow in it.
 
 The `views` in each `bake.json` are those it was baked from, and
 [`kael.json`](footage/kael.json) records how the dressed ones were painted.
@@ -286,6 +289,14 @@ Its lengths are those of `eyes.mjs`: change both together. `LIDS` in
 lids, so their shade follows a blink, and stays with them when the eyes look
 around: measure it again if the face changes. Beyond ten metres only the map and
 the shade of the lids remain.
+
+What makes eyes stare is not how wide they are open. Ours were as open as in the
+portraits, but looked 2.5° lower, so white showed over the iris. `UP` lifts the gaze in
+every clip. `TONES` has the colour of each person's iris, ring by ring, and `IRIS` in
+[wardrobe.rs](../src/wardrobe.rs) the eight of the menu, the fourth of which leaves it as
+it is. All are duller than their names: an iris returns a third of the light that the
+white beside it does. The lids get no painted shade. The studio darkens them by how little
+sky they see, down to a tenth, and `lighten` takes that away: the brow shades them enough.
 
 An eye shows every lamp once. In the fitting room the film of tears mirrors the
 [lamps](#the-fitting-rooms-light-and-camera) themselves, so a glint moves with the
@@ -426,7 +437,7 @@ below. The places are from the face, so that everyone has the same light, tall o
 small. **Studio** is a softbox of 90 × 120 cm at 2.1 m, 25° above the eyes and 42°
 aside, a strip of 30 × 120 cm behind the shoulder and grey paper; **Sunset** the
 low sun through a square metre of silk; **Moonlight** a cold lamp behind 160 cm of
-cloth and a warm bulb. **Portrait** is a softbox of 80 × 120 cm at 1.6 m, 25° above
+cloth and a warm bulb. **Portrait** is a round softbox of one metre at 1.6 m, 25° above
 the eyes and 40° aside, in a dark room: one cheek gets four to five times the light
 of the other, and the same paper is nearly black. A key much higher than that is
 behind the upper lid for an eye, which then has no glint, and leaves the sockets
@@ -521,10 +532,15 @@ uv run vesper/swap/judge.py score <out> --set into-held             # reads <out
   untouched one, they see the seam and the others say nothing. A part keeps the size and
   turn of the whole face and is only moved. Ears differ too much for that: mark their
   top and lobe by eye, in `<shots>/held/ears.json`.
+- **A change** of one part is judged against the part as it was. Mix the new pictures with
+  `--base <shots>/mixed/into-held` of the earlier round, or the photographs get the tones of
+  the new skin, and put `<n>-untouched.png` and each version of the part, by any name, in
+  one folder. The photographs were painted over the mesh of their day: after a new fit of the
+  head a part no longer lies exactly where they have it, and that counts against the new one.
 - **A judge** gets a folder of eight pictures, no two of the same person from the same
-  side or in the same condition, and the text in `<out>/questions`. Give it nothing
-  else: `key.json` and this page say what is compared. All pictures have the same size,
-  grain and compression.
+  side, nor in the same condition if there are eight, and the text in `<out>/questions`.
+  Give it nothing else: `key.json` and this page say what is compared. All pictures have
+  the same size, grain and compression.
 - **The score** is the probability in percent that a picture is drawn. `change` is what
   a part adds to that of the untouched picture of the same side, `±` half of its 95%
   interval, and `p` how often chance alone does as much. Below it is how often the
@@ -576,8 +592,8 @@ person do not agree with each other either: the largest errors are at the brows,
 the nose and the chin.
 
 After a new fit, bake the [skin](#photographed-skin) and the beard again, and rebuild models
-and thumbnails. `LIDS` are moves and not places: on
-these heads they are within 0.3 mm of what they were.
+and thumbnails. `LIDS` are moves and not places: on these heads they are within 0.3 mm of
+what they were.
 
 ## Data and layering
 
