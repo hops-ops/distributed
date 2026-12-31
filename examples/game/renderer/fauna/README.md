@@ -105,6 +105,12 @@ two steps, one step behind, in every frame. animaJS steps animals far
 from every player less often, and one that is woken between two such
 steps jumps. A room is in sight from end to end, so all its animals step
 at the full rate.
+
+A bird that fled watches whoever scared it from the perch it fled to. A
+room gives animaJS no perches, and animaJS lands only its small birds
+without one. A grouse, a partridge or a pigeon stopped where its flight
+ended and watched from the air. `wildlife.ts` sets it down. Birds that
+live on the wing, such as a hawk, stay up.
 Only its drawing layer is replaced: every animal becomes one skinned mesh,
 with one bone for each rigid part of a bird, and the renderer draws it
 with the lighting, fog and shadows of everything else

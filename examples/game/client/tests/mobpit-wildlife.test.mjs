@@ -508,6 +508,37 @@ test('animals keep off a cliff, however a player drives them', { skip: !built &&
 	assert.ok(farthest > 5, `the farthest went ${farthest} m`);
 });
 
+test('a bird that fled lands, and does not watch from the air', { skip: !built && 'run `npm run build:renderer`', timeout: 120_000 }, async () => {
+	const room = { seed: 3, x: 0, y: 0, size: 40, biome: 2, city: false, obstacles: [] };
+	const noon = { hour: 13, year: 0.3, weather: 'fair' };
+	const life = wildlife(fauna.href, { read: file, only: ['black-grouse', 'wood-pigeon', 'grey-partridge'] });
+	const view = plain();
+	await arrive(life, view, room, noon, []);
+	const player = { id: 'me', x: 0, y: 0 };
+	// How high each is when it stands, and where it was a second ago.
+	const stands = life.animals().map((a) => a.up);
+	const before = [];
+	let [flown, hung] = [0, 0];
+	for (let n = 0; n < 3600; n++) {
+		// Somebody follows the first bird to 3 m from it, as one does to look at it.
+		const [first] = life.animals();
+		const far = Math.hypot(first.x - player.x, first.y - player.y);
+		if (far > 3) [player.x, player.y] = [player.x + (first.x - player.x) / far / 10, player.y + (first.y - player.y) / far / 10];
+		life.frame(view, room, noon, 1 / 30, player, [player]);
+		if (n % 30) continue;
+		for (const [i, a] of life.animals().entries()) {
+			stands[i] = Math.min(stands[i], a.up);
+			const was = before[i];
+			before[i] = { ...a };
+			if (!was || a.up - stands[i] < 0.3) continue;
+			flown++;
+			if (Math.hypot(a.x - was.x, a.y - was.y, a.up - was.up) < 0.01) hung++;
+		}
+	}
+	assert.ok(flown > 10, `birds were in the air ${flown} times`);
+	assert.equal(hung, 0, `a bird kept still in the air ${hung} times of ${flown}`);
+});
+
 test('animals move a little every frame, also far from the player', { skip: !built && 'run `npm run build:renderer`', timeout: 120_000 }, async () => {
 	const room = { seed: 11, x: 4, y: -9, size: 40, biome: 2, city: false, obstacles: [] };
 	const noon = { hour: 13, year: 0.3, weather: 'fair' };

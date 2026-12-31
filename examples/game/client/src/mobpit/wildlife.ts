@@ -419,7 +419,7 @@ export type Room = {
 	obstacles: readonly { x: number; y: number; r: number }[];
 };
 export type Observer = { id: string; x: number; y: number };
-type Actor = { id: string; key: string; x: number; z: number; removed?: boolean };
+type Actor = { id: string; key: string; x: number; z: number; removed?: boolean; state?: string; gy?: number; patch?: unknown; aloft?: unknown };
 type World = {
 	actors: Actor[];
 	/** Seconds stepped, and those waiting for the next whole tick. */
@@ -433,7 +433,7 @@ type Runtime = {
 	species: Record<string, Species | undefined>;
 	/** `coat` is the size of a textured species' picture. */
 	shipped: Record<string, { coat?: number } | undefined>;
-	profiles: Record<string, { water?: boolean; juvenile?: boolean; mother?: string } | undefined>;
+	profiles: Record<string, { water?: boolean; juvenile?: boolean; mother?: string; aloft?: boolean } | undefined>;
 	library(near: unknown, far?: unknown): Map<string, Model>;
 	surface(options: { height(x: number, z: number): number; epsilon?: number }): unknown;
 	orient(out: Axes, up: Vec, forward: Vec, bank?: number, pitch?: number): Axes;
@@ -707,6 +707,12 @@ export function wildlife(root: string, { read = download, picture = decode, only
 				eye: eye && { x: eye.x, y: 1.6, z: -eye.y },
 				players: observers.map((o) => ({ id: o.id, x: o.x, z: -o.y, radius: 0.4, noise: 0.8 }))
 			});
+			// A bird that fled watches from the perch it fled to. A room names no
+			// perches, and animaJS brings only its small birds down without one: a
+			// grouse or a pigeon would watch from where it stopped in the air. It
+			// lands. A bird that lives on the wing stays up.
+			for (const { actor } of stage.animals)
+				if (actor.state === 'watch' && actor.patch == null && !actor.aloft && actor.gy! > 0 && !run.profiles[actor.key]?.aloft) actor.gy = 0;
 			tick++;
 			stage.land.row(tick % stage.land.rows);
 			axes ??= run.frame();
