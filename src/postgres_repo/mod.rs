@@ -202,9 +202,16 @@ impl crate::sqlx_repo::repo::SqlxRepoBackend for Postgres {
         cursor: Option<&str>,
     ) -> Result<Entries, sqlx::Error> {
         const TIMEOUT: Duration = Duration::from_secs(10);
-        // A message of two statements takes no parameters. The cursor is this
-        // server's own text.
-        let last = cursor.map_or("NULL".into(), |cursor| format!("'{cursor}'"));
+        // A message of two statements takes no parameters, so the cursor becomes
+        // part of its text. Whoever it is from, it can be nothing but a snapshot.
+        let last = match cursor {
+            Some(cursor) if cursor.contains(|c| !matches!(c, '0'..='9' | ':' | ',')) => {
+                let refused = format!("the cursor {cursor:?} is no snapshot");
+                return Err(sqlx::Error::Protocol(refused));
+            }
+            Some(cursor) => format!("'{cursor}'"),
+            None => "NULL".into(),
+        };
         let look = by_index(format_args!(
             "WITH look AS MATERIALIZED ( \
                SELECT {last}::pg_snapshot AS last, pg_current_snapshot() AS this), \
@@ -241,6 +248,8 @@ impl crate::sqlx_repo::repo::SqlxRepoBackend for Postgres {
     /// transaction up to the second has ended: none can still commit an entry
     /// older than one deleted here, and every later look finds the proof it
     /// needs. One process prunes at a time.
+    ///
+    /// Both numbers become part of the text, and an `i64` can be nothing else.
     async fn prune(pool: &PgPool, retained: i64, at_once: i64) -> Result<u64, sqlx::Error> {
         let prune = by_index(format_args!(
             "DELETE FROM distributed_read_model_changes WHERE position = ANY (ARRAY( \

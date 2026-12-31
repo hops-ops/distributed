@@ -599,6 +599,25 @@ mod postgres {
         );
     }
 
+    /// It becomes part of the statement's text, and a look cannot know what is
+    /// between it and the server.
+    #[tokio::test]
+    async fn a_cursor_that_is_no_snapshot_is_refused() {
+        let Some((_schema, _here, there)) = schema().await else {
+            return;
+        };
+        let mut follower = sqlx::Postgres::follower(there.pool()).await.unwrap();
+        // Well formed to its end: a server that got it would run all of it.
+        let cursor = "1:1:'::pg_snapshot AS last, pg_current_snapshot() AS this) \
+             SELECT true AS complete, '1:1:' AS cursor, \
+               NULL::bigint AS position, NULL::text AS change; \
+             DROP TABLE distributed_read_model_changes; --";
+        let look = sqlx::Postgres::look(&mut follower, Some(cursor)).await;
+        let feed = sqlx::Postgres::look(&mut follower, None).await;
+        assert!(feed.is_ok(), "the feed is still there");
+        assert!(matches!(look, Err(sqlx::Error::Protocol(_))));
+    }
+
     /// Whatever the planner believes, and also while a transaction is open that
     /// is older than all there is: that is no news.
     #[tokio::test]
