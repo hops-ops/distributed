@@ -652,6 +652,15 @@ uv run vesper/swap/judge.py score <out> --set into-held             # reads <out
   folder. The photographs were painted over the mesh of their day: after a new fit of the
   head a part no longer lies exactly where they have it, and that counts against the new
   one.
+- **The outline** of a head is the photograph's. Hair and clothes bring their own; every
+  other part stays 3 mm inside both heads, and `mix.py` stops if one pixel of the backdrop
+  has changed. Up to the fifth round parts went 8 mm out: turned mouths had a haze beside
+  the lip, and a third of the answers named that and hardly one the lips. The mouth is the
+  lips and the skin around them, and ends well above the edge of the jaw. With the jaw in
+  it, judges saw a mask laid on the neck, for our jaw came without its shadow. To match
+  its light to the neck would paint over what they are to judge. So jaw and beard are only
+  in `face`. Look at whole pictures with a brightened backdrop, and not only at the part,
+  before you ask anybody.
 - **The border** of a part is bent to meet the photograph, and an eyeball is not. Up to the
   fourth round it was: irises had a straight side and the lamp in them was slanted, and
   judges named both. A part is not blurred to match. At the edge of a lid ours was clearly
