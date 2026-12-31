@@ -294,7 +294,6 @@ of their own run in a nextest test group with `max-threads = 1`:
 | `compile-fail` | the trybuild and `rustc_fail` binaries of `distributed_macros` and `distributed_game_macros` | they build scratch crates in shared directories under `target/tests` |
 | `lifecycle-project` | the five ignored `distributed_cli::cli_lifecycle` tests that compile the lifecycle fixture project | one shared Cargo target directory |
 | `celld-dev` | `distributed_game::celld_zone` (live, so only under `--run-ignored`; CI runs it with `cargo test`, where its in-process lock serializes) | `celld dev` instances race for the Worker bundler |
-| `postgres-projection-views` | `postgres_projection_protocol_runtime_conforms`, `postgres_redelivery_identity_is_atomic_across_partition_and_cursor_races` | NOTIFY channels are database-wide; both use the table name `postgres_projection_views` |
 
 ### Transport Integration Tests
 

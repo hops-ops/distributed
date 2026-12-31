@@ -133,7 +133,8 @@ impl PrimaryKey {
 }
 
 /// Runtime primary-key values for one table row.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
 pub struct RowKey {
     pub values: BTreeMap<String, RowValue>,
 }
@@ -458,16 +459,33 @@ fn validate_foreign_key(model_name: &str, foreign_key: &ForeignKey) -> Result<()
 }
 
 /// A typed value in a relational table row.
-#[derive(Clone, Debug, PartialEq)]
+///
+/// It serializes with its type, so every value reads back as it was; use
+/// [`into_json`](Self::into_json) for the plain value.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum RowValue {
     Null,
     Bool(bool),
     I64(i64),
     U64(u64),
-    F64(f64),
+    F64(#[serde(with = "float_text")] f64),
     String(String),
     Bytes(Vec<u8>),
     Json(serde_json::Value),
+}
+
+/// A float as text: JSON has no infinity and no NaN.
+mod float_text {
+    use serde::{de::Error, Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(value: &f64, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(&format_args!("{value:e}"))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<f64, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        text.parse().map_err(D::Error::custom)
+    }
 }
 
 impl RowValue {
@@ -588,7 +606,8 @@ impl RowValue {
 }
 
 /// Column-value map for one relational table row.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
 pub struct RowValues {
     values: BTreeMap<String, RowValue>,
 }

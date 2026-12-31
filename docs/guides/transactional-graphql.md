@@ -165,7 +165,7 @@ the example disables subscriptions, the compiler rejects `@live` with
 | Ordinary query | [Execute a generated role query](query-client.md) with the HTTP adapter or a custom transport. The decoder removes wire-only fields. |
 | Caching and deduplication | Use a scoped query client for complete results. The normalized replica requires `extensions.distributed`. |
 | SvelteKit islands and `@load` | [Load ordinary islands](query-client.md#sveltekit-islands) and hydrate a matching query client. Replica hydration requires protocol responses and server-issued authority. |
-| `@live` | Managed subscriptions re-execute on change notifications. An external writer must publish relevant changes after commit, for example via `change_hub().publish(...)` or a change stream, covering every serving instance. SQL writes alone emit no notification. |
+| `@live` | Managed subscriptions re-execute when a read model changes. An external writer [inserts an entry into the change feed](../live-query-delivery.md#how-a-commit-reaches-the-engine) in the transaction that writes, and every serving instance that follows the feed hears of it. SQL writes alone announce nothing. |
 | Causal state | Visible keys can identify normalized objects. Comparable revisions, tombstones, resumable cursors and command confirmation need the corresponding projection ownership, durable evidence and protocol participation. Invalidation alone cannot supply those guarantees. |
 
 The [JS client guide](../../js/README.md) describes the full runtime.

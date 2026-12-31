@@ -1376,9 +1376,10 @@ async fn sqlite_rebuild_statements_are_pinned() {
     // records, then per record its row version and row upsert, one change
     // insert, one record upsert and the partition head update. The first
     // apply adds the first generation, the registered model and its
-    // ownership. Only the two statements per record grow.
-    rebuild_statements(&pool, &store, 1, 5, 13).await;
-    rebuild_statements(&pool, &store, 10, 3, 28).await;
+    // ownership. The change feed entry comes last. Only the two statements
+    // per record grow.
+    rebuild_statements(&pool, &store, 1, 5, 14).await;
+    rebuild_statements(&pool, &store, 10, 3, 29).await;
 }
 
 #[cfg(feature = "postgres")]
@@ -1407,7 +1408,7 @@ async fn postgres_rebuild_statements_are_pinned() {
         .await
         .unwrap();
     register_rebuild_topology(&store).await;
-    // As SQLite's first run, plus `pg_notify`; a database that already holds
-    // the partition runs one and two fewer.
+    // As SQLite's first run; a database that already holds the partition runs
+    // one and two fewer.
     rebuild_statements(&pool, &store, 10, 5, 32).await;
 }

@@ -58,14 +58,19 @@ fn random_write(random: &mut Random) -> TableMutation {
 
 /// Three writers commit at once while readers come and go; when it is quiet,
 /// every reader still there shows what its query returns.
-async fn readers_come_and_go_while_writers_commit<S>(store: S, engine: GraphqlEngine, seed: u64)
-where
+async fn readers_come_and_go_while_writers_commit<S>(
+    store: S,
+    pool: impl Into<GraphqlPool>,
+    changes: broadcast::Receiver<ReadModelChange>,
+    seed: u64,
+) where
     S: ReadModelWritePlanStore + Clone + Send + Sync + 'static,
 {
     const WRITERS: u64 = 3;
     const COMMITS: u64 = 80;
     const READERS: u64 = 24;
-    let engine = Arc::new(engine);
+    let published = changes.resubscribe();
+    let engine = Arc::new(wide_engine(pool, changes, policies()));
     let writers: Vec<_> = (0..WRITERS)
         .map(|writer| {
             let store = store.clone();
@@ -134,8 +139,11 @@ where
     for reader in readers {
         open.push(reader.await.unwrap());
     }
+    // Every commit is published before it returns, but not each as a change of
+    // its own: those that the follower finds together are one.
+    let changes = published.len() as u64;
     let quiet = async {
-        while settled(&engine) != Some(WRITERS * COMMITS) {
+        while settled(&engine) != Some(changes) {
             tokio::time::sleep(Duration::from_millis(2)).await;
         }
     };
@@ -210,42 +218,25 @@ fn seeds() -> u64 {
 mod sqlite {
     use super::*;
 
-    /// A database file of its own, removed when dropped.
-    struct File(std::path::PathBuf);
-
-    impl File {
-        fn new() -> Self {
-            Self(std::env::temp_dir().join(format!("live-race-{}.db", uuid::Uuid::now_v7())))
-        }
-
-        async fn store(&self) -> crate::SqliteRepository {
-            let url = format!("sqlite://{}?mode=rwc", self.0.display());
-            let store = crate::SqliteRepository::connect_and_migrate(&url)
-                .await
-                .unwrap();
-            store
-                .bootstrap_table_schema_for_dev(&wide_registry())
-                .await
-                .unwrap();
-            store
-        }
-    }
-
-    impl Drop for File {
-        fn drop(&mut self) {
-            for suffix in ["", "-wal", "-shm"] {
-                let _ = std::fs::remove_file(format!("{}{suffix}", self.0.display()));
-            }
-        }
+    async fn store(file: &File) -> crate::SqliteRepository {
+        let store = crate::SqliteRepository::connect_and_migrate(&file.url())
+            .await
+            .unwrap();
+        store
+            .bootstrap_table_schema_for_dev(&wide_registry())
+            .await
+            .unwrap();
+        store
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn readers_come_and_go() {
         for seed in 1..=seeds() {
             let file = File::new();
-            let store = file.store().await;
-            let engine = wide_engine(store.pool().clone(), store.read_model_changes(), policies());
-            readers_come_and_go_while_writers_commit(store.clone(), engine, seed).await;
+            let store = store(&file).await;
+            let changes = from_here(store.read_model_changes()).await;
+            let pool = store.pool().clone();
+            readers_come_and_go_while_writers_commit(store.clone(), pool, changes, seed).await;
             store.pool().close().await;
         }
     }
@@ -253,8 +244,9 @@ mod sqlite {
     #[tokio::test]
     async fn a_commit_whose_caller_goes_away_still_reaches_live_reads() {
         let file = File::new();
-        let store = file.store().await;
-        let engine = wide_engine(store.pool().clone(), store.read_model_changes(), policies());
+        let store = store(&file).await;
+        let changes = from_here(store.read_model_changes()).await;
+        let engine = wide_engine(store.pool().clone(), changes, policies());
         for polls in 1.. {
             if a_dropped_commit_reaches_live_reads(&store, &engine, polls).await {
                 return;
@@ -293,7 +285,8 @@ mod postgres {
             let Some((_schema, store)) = store().await else {
                 return;
             };
-            let engine = wide_engine(store.pool().clone(), store.read_model_changes(), policies());
+            let changes = from_here(store.read_model_changes()).await;
+            let engine = wide_engine(store.pool().clone(), changes, policies());
             if a_dropped_commit_reaches_live_reads(&store, &engine, polls).await {
                 return;
             }
@@ -306,8 +299,9 @@ mod postgres {
             let Some((_schema, store)) = store().await else {
                 return;
             };
-            let engine = wide_engine(store.pool().clone(), store.read_model_changes(), policies());
-            readers_come_and_go_while_writers_commit(store.clone(), engine, seed).await;
+            let changes = from_here(store.read_model_changes()).await;
+            let pool = store.pool().clone();
+            readers_come_and_go_while_writers_commit(store.clone(), pool, changes, seed).await;
             store.pool().close().await;
         }
     }
