@@ -21,15 +21,20 @@
  *   the next one is on its way, and until the server answers anything at all to
  *   this page. It has answered when its status, message or close code arrives,
  *   before anything is done about that, such as renewing a credential. Then
- *   nothing of the copy stays, and what it was shown for is asked for at once; a
- *   query that is lost then too, while others are answered, shows its error.
+ *   nothing of the copy stays. Whether there is a network each query finds out for
+ *   itself: one that the copy was taken from shows it again only once it was lost
+ *   twice in a row, with nothing answered in between.
  *   (Queries share rows: what one of them has of the copy, another that reads the
  *   same rows shows too, as stale.)
+ * - Nothing but time, and the browser that says there is a network again, has a
+ *   query without an answer asked for once more, whether the copy has it or not:
+ *   after 2, 6, 14, 30 and 62 seconds, and then once a minute, until the server
+ *   answers that very query. So a page never asks without a pause, whatever is on
+ *   its screen and whatever becomes of its other queries.
  * - A request that ends without an answer in any other way, as by a timeout of the
  *   application's own `fetch`, neither shows the copy nor takes it away. Nor does
  *   one that is lost within 30 seconds after the page began to be left: WebKit
  *   then rejects every request as if there were no network.
- *   Whatever got no answer is asked for again, whether the copy has it or not.
  * - While the store is open a redirect of the GraphQL URL is not followed, and
  *   refuses the session: one that leads to the sign-in page of another origin
  *   looks like a missing network once it is followed. So the URL has to answer

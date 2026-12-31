@@ -2149,6 +2149,45 @@ test('such an answer takes the copy off the screen as any other', async () => {
 	assert.equal(page.requests.length, length, 'the server has said what it has to say');
 });
 
+test('a query that was lost once is asked for until it is answered whole', async () => {
+	const world = new World();
+	const page = world.open();
+	page.render('all');
+	await world.advance(SAVED);
+	const { answer } = world.service;
+	world.online = false;
+	await page.refresh('all');
+	world.online = true;
+	failInPart(world);
+	await world.advance(2 * MINUTE);
+	page.requests.length = 0;
+	await world.advance(5 * MINUTE);
+	assert.equal(page.requests.length, 5);
+	assert.equal(page.shown('all').complete, true, 'and the page hears nothing of it');
+	world.service.answer = answer;
+	await world.advance(MINUTE);
+	page.requests.length = 0;
+	await world.advance(5 * MINUTE);
+	assert.equal(page.requests.length, 0);
+});
+
+test('what only the store asks for is asked for again also after a failure of the server', async () => {
+	const world = new World();
+	const page = world.open({ offline: false });
+	page.render('all');
+	await world.settle();
+	page.requests.length = 0;
+	world.failing = true;
+	page.openOffline('ada');
+	await world.advance(MINUTE);
+	assert.equal(page.requests.length, 4, 'after 2, 6, 14 and 30 seconds');
+	assert.equal(page.shown('all').status, 'ready');
+	world.failing = false;
+	await world.advance(MINUTE);
+	assert.equal(world.stored.length, 1);
+	assert.equal(page.requests.length, 5);
+});
+
 test('no answer from a server that is behind extends one either', async () => {
 	const world = new World();
 	world.service.write('ada', 'todos', '1');

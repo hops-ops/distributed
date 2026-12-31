@@ -960,9 +960,11 @@ any `fetch`.
 lost for want of a network (a `GraphqlNetworkError`), and until the server answers
 anything at all to this page: a query, a frame of a live query, a command, also
 with an error such as a 503, or with a 401 after which a token is renewed. As soon
-as the status arrives nothing of the copy stays on the screen, and what it was shown
-for is asked for at once. A query that is lost even then, while others
-are answered, shows its error. As long as the first request for a query is on its
+as the status arrives nothing of the copy stays on the screen. A query that it was
+shown for shows its error until its own answer is there. It shows the copy again
+once it was lost twice in a row with nothing answered in between, so the copy does
+not come and go where some requests are lost and others answered. As long as the
+first request for a query is on its
 way, however slow the network is, nothing of the copy is shown for it. Queries
 share rows, so a row of the copy that is there for one query shows in every other
 that reads it, as `stale`. "To this page" means to this client object: an answer to
@@ -971,10 +973,16 @@ another client on the same page does not take this client's copy off the screen.
 A missing network is a `TypeError` with which `fetch` rejects, or with which the
 body of an answer breaks off. A request that ends in any other way without an
 answer, as by a timeout of your own `fetch`, says nothing about the network: the
-copy is neither shown for it nor taken off the screen. Whatever got no answer is
-asked for again, after some two seconds, then ever more rarely, down to once a
-minute, and when the network returns. A transport of your own has to tell of answers
-(`onAnswer`), or `openOffline` throws.
+copy is neither shown for it nor taken off the screen. A transport of your own has
+to tell of answers (`onAnswer`), or `openOffline` throws.
+
+**When the page asks again.** Each query that got no answer has a schedule of its
+own: it is asked for 2, 6, 14, 30 and 62 seconds after it was lost, then once a
+minute, and when the browser says that the network is back (`online`). That ends
+with the answer to this very query. Nothing else has it asked for sooner: not that
+the copy came or went, that its rows changed, or that another query was lost or
+answered. Only `refresh()` asks at once, as ever, and a live query is also read over
+HTTP each time its stream opens again.
 
 **What the store cannot tell.** These are limits, not settings:
 
@@ -991,6 +999,22 @@ minute, and when the network returns. A transport of your own has to tell of ans
   goes just then and the page stays, as after a download, the copy comes up to about
   a minute late; and if the next page takes longer than 30 seconds in WebKit, the
   user's own copy is on the screen, marked `unconfirmed`, until it is there.
+  A store that is opened after `beforeunload` does not know that the page is being
+  left, so in WebKit it may show that copy at once.
+- A body that the server ends early on purpose, or whose compression is corrupt,
+  counts as a missing network.
+- If HTTP requests are lost while a live query goes on being answered, the copy is
+  shown from the first loss to the next message, and later only while the stream is
+  silent for more than a minute or so. Each query is asked for once a minute
+  all the while.
+- When a server that was down is back, the browser does not say so. A query is then
+  asked for up to a minute later, and shows its error from the first answer to
+  another query until its own.
+- A query that was lost once, and then gets a 503 or an answer of no use, is still
+  asked for once a minute. One that was never lost is not asked for again.
+- The store asks as often on a hidden page as on a visible one, and each `online`
+  event has every query without an answer asked for once more. With 50 of them that
+  is 250 requests in the first minute, and 50 a minute after that.
 - A WebSocket that is refused with a 401 as it opens looks like a lost one, and is no
   answer until the next HTTP request; and what a service worker, a proxy or the
   sign-in page of a wireless network answers counts as the word of the server.
@@ -1049,8 +1073,8 @@ not show its list as empty. Commands are refused, as they are before any first
 answer. Also when they are allowed again, a command's prediction is computed
 from what the server has answered to this page, never from the copy.
 
-The first answer under the same scope confirms the copy; what else is shown of it
-stays `stale`, and is asked for, until its own answer is there. When the server
+The first answer under the same scope confirms the copy, and takes it off the
+screen as any answer does. When the server
 refuses the credential (401, 403) or the user its role (the code `FORBIDDEN`), at
 any time, the copy is deleted and `offline` is off. An expired token that is
 renewed is no refusal; one that cannot be renewed is, also if the identity
@@ -1076,7 +1100,7 @@ server rendered it, its rows came with other queries, the disk was slow, or
 (and at once if its request had been lost before):
 nobody could say how old it is, for the page may itself come from a cache. The
 page hears nothing of that request, not even if it fails; it is then sent again,
-at most once a minute, and when the network returns. Where the browser cannot
+on the schedule above. Where the browser cannot
 store (no IndexedDB or BroadcastChannel, a private window, a full disk),
 `offline.status` is `off`, `reason` and `error` say why, and the application goes
 on without. What was stored before stays there until its lifetime ends.

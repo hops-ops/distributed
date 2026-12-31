@@ -7,7 +7,7 @@ import { materializeReplicaOperation } from '../replica/materialize.js';
 import { replicaOffline, type ReplicaOfflineHost } from '../replica/offline-hook.js';
 import { runtimeRoot, type RuntimeObjectSelection } from '../replica/selection.js';
 import type { DistributedReplica, ReplicaAuthoritativeScope } from '../replica/types.js';
-import { GraphqlHttpError, GraphqlNetworkError } from '../request.js';
+import { GraphqlNetworkError } from '../request.js';
 import {
 	OfflineDatabase,
 	randomName,
@@ -364,7 +364,7 @@ export class OfflineStore implements OfflineCopy {
 	 * takes it back, says nothing of the server or the network: what is on the
 	 * screen stays as it is.
 	 */
-	#failed(error: unknown, key?: string, answered = error instanceof GraphqlHttpError): void {
+	#failed(error: unknown, key?: string, answered?: boolean): void {
 		if (this.#closed) return;
 		if (key !== undefined) this.#askLater(key, !answered);
 		const watched = key === undefined ? undefined : this.#watched.get(key);

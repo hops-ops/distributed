@@ -36,11 +36,12 @@ export type ReplicaOfflineObserver = Readonly<{
 	/** It was admitted under the replica's scope; `key`: as an answer to this. */
 	admitted(key?: string): void;
 	/**
-	 * A request (for `key`) failed: refused, no answer, not all of it, or (`answered`)
-	 * one of no use. A `GraphqlNetworkError` is only told of one that this store saw
-	 * leave. If the server said anything, `onAnswer` was told as it arrived.
+	 * A request (for `key`) failed: refused or `answered` with something of no use,
+	 * or without an answer, or not all of it. A `GraphqlNetworkError` is only told of
+	 * one that this store saw leave. If the server said anything, `onAnswer` was told
+	 * as it arrived.
 	 */
-	failed(error: unknown, key?: string, answered?: true): void;
+	failed(error: unknown, key?: string, answered?: boolean): void;
 	/** The store asks for this in its time, so a change on the page does not. */
 	waits(key: string): boolean;
 	/** The credential or its rights changed: the cache is about to be emptied. */

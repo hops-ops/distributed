@@ -344,6 +344,14 @@ test('once it was answered, one that is lost shows the copy at once again', asyn
 	assert.match(json(page.shown('all').data), /ada\//);
 });
 
+test('under another credential a lost query is asked for at once, whatever its turn was', async () => {
+	const { page, answers } = await halfOffline();
+	delete answers.all;
+	page.replica.invalidateAuthorization();
+	await arrive();
+	assert.equal(page.shown('all').status, 'ready');
+});
+
 test('a redirect to a sign-in page refuses the session: it shows no copy, and deletes it', async () => {
 	const { world, page, answers } = await halfOffline();
 	answers.all = () => redirect('https://sign.in');

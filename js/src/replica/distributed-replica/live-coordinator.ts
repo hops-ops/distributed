@@ -1,7 +1,7 @@
 import type { GqlError, GraphqlVariables } from '../../types.js';
 import type { DistributedProtocolEnvelope } from '../../protocol.js';
 import { backoffDelay, type Scheduler } from '../../lib/backoff.js';
-import { GraphqlNetworkError } from '../../request.js';
+import { GraphqlHttpError, GraphqlNetworkError } from '../../request.js';
 import type {
 	ReplicaOperationArtifact,
 	ReplicaResultEnvelope,
@@ -456,7 +456,7 @@ export class LiveCoordinator {
 					this.#inFlight.delete(watch.key);
 					return this.fetch(watch, true, flight.quiet);
 				}
-				offline?.failed(why, watch.key, answered || undefined);
+				offline?.failed(why, watch.key, answered || why instanceof GraphqlHttpError);
 				if (flight.quiet) return;
 				// The reopen owns recovery: it refreshes again once it is back.
 				if (state.live === 'reconnecting') return;

@@ -56,7 +56,7 @@ export function clientPage(
 					this.reply({ type: 'next', id, payload: { data: { board: (last.number += 1) } } });
 					continue;
 				}
-				const next = frame(world.service.answer(this.user, last.query), (last.number += 1));
+				const next = liveFrame(world.service.answer(this.user, last.query), (last.number += 1));
 				const changed = differences && last.asked && last.number > 1;
 				this.reply({ type: 'next', id, payload: changed ? difference(last.frame, next) : next });
 				last.frame = next;
@@ -101,7 +101,7 @@ export function clientPage(
 }
 
 /** The answer to a query as frame `number` of its live operation. */
-function frame(answer, number) {
+export function liveFrame(answer, number) {
 	const { distributed } = answer.extensions;
 	distributed.operation = distributed.operation.replace('query:', 'live:');
 	distributed.live = { mode: 'snapshot', reset: true, cursors: [], frame: number };
