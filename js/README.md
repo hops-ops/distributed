@@ -966,10 +966,41 @@ are answered, shows its error. As long as the first request for a query is on it
 way, however slow the network is, nothing of the copy is shown for it. Queries
 share rows, so a row of the copy that is there for one query shows in every other
 that reads it, as `stale`. "To this page" means to this client object: an answer to
-another client on the same page does not take this client's copy off the screen. A
-missing network is a `TypeError` with which `fetch` rejects, so a `fetch` of your
-own that throws a `TypeError` for a status it dislikes looks like one; anything else
-that it throws does not.
+another client on the same page does not take this client's copy off the screen.
+
+A missing network is a `TypeError` with which `fetch` rejects, or with which the
+body of an answer breaks off. A request that ends in any other way without an
+answer, as by a timeout of your own `fetch`, says nothing about the network: the
+copy is neither shown for it nor taken off the screen. Whatever got no answer is
+asked for again, after some two seconds, then ever more rarely, down to once a
+minute, and when the network returns. A transport of your own has to tell of answers
+(`onAnswer`), or `openOffline` throws.
+
+**What the store cannot tell.** These are limits, not settings:
+
+- A server that sends a status and then never ends the body has answered, so the page
+  shows nothing, not the copy either, for as long as your `fetch` lets the request run.
+- A `TypeError` of `fetch` that has nothing to do with the network, as for a header
+  value that cannot be sent, shows the copy.
+- When somebody stops the loading of the page (the stop button, `window.stop()`), the
+  browser rejects what is under way as if there were no network, and tells the page
+  nothing else: the user's own copy is on the screen, marked `unconfirmed`, until the
+  next answer, which is about as long as one request takes.
+- WebKit rejects every request while the page is being left, so for 30 seconds from
+  `beforeunload` on a missing network is not believed, in any browser. The copy comes
+  that much later if the network goes just then; and if the next page takes longer
+  than that in WebKit, the user's own copy is on the screen, marked `unconfirmed`,
+  until it is there.
+- A WebSocket that is refused with a 401 as it opens looks like a lost one, and is no
+  answer until the next HTTP request; and what a service worker, a proxy or the
+  sign-in page of a wireless network answers counts as the word of the server.
+- As the store opens, queries that ended in a server error (a 503), or that read
+  tables which are not listed, are asked for again too; and whoever listens on
+  `transport.onAnswer`, an offline store or not, has redirects refused.
+- Queries share lists too: a stored query is not `complete` beside a newer one whose
+  list has a row that the older one knows nothing of.
+- After a token has changed on a page, nothing of the copy is shown there until the
+  server has answered to the new one, for only the server knows whose that is.
 
 **What you have to be trusted with.** Without a network your word is all there
 is. Nobody checks that `user` is the person who sits there: if you name ada, the

@@ -17,13 +17,19 @@
  *   An answer that names nobody is shown, never stored, and changes nothing.
  * - The copy is on the screen only while there is no network. A query shows it
  *   once a request for it found none (`GraphqlNetworkError`: `fetch` rejected
- *   with a `TypeError`), also while the next one is on its way, and until the
- *   server answers anything at all to this page. It has answered when its status,
- *   message or close code arrives, before anything is done about that, such as
- *   renewing a credential. Then nothing of the copy stays, and what it was shown
- *   for is asked for at once; a query that is lost then too, while
- *   others are answered, shows its error. (Queries share rows: what one of them
- *   has of the copy, another that reads the same rows shows too, as stale.)
+ *   with a `TypeError`, or the body of an answer broke off with one), also while
+ *   the next one is on its way, and until the server answers anything at all to
+ *   this page. It has answered when its status, message or close code arrives,
+ *   before anything is done about that, such as renewing a credential. Then
+ *   nothing of the copy stays, and what it was shown for is asked for at once; a
+ *   query that is lost then too, while others are answered, shows its error.
+ *   (Queries share rows: what one of them has of the copy, another that reads the
+ *   same rows shows too, as stale.)
+ * - A request that ends without an answer in any other way, as by a timeout of the
+ *   application's own `fetch`, neither shows the copy nor takes it away. Nor does
+ *   one that is lost within 30 seconds after the page began to be left: WebKit
+ *   then rejects every request as if there were no network.
+ *   Whatever got no answer is asked for again, whether the copy has it or not.
  * - While the store is open a redirect of the GraphQL URL is not followed, and
  *   refuses the session: one that leads to the sign-in page of another origin
  *   looks like a missing network once it is followed. So the URL has to answer

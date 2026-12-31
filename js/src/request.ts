@@ -257,7 +257,8 @@ export function graphqlHttpErrorCode(status: number): GraphqlHttpErrorCode {
 
 /**
  * A GraphQL request to which no answer came: `fetch` rejected with `cause`, a
- * `TypeError`, which is what the Fetch standard has for a network error. It does
+ * `TypeError`, which is what the Fetch standard has for a network error. (An
+ * offline store is told so also of an answer whose body broke off with one.) It does
  * not say why: there is no network, the server is down, or the browser kept the
  * request or its answer back (CORS, a blocker, a redirect to an origin that does
  * not expect it).
