@@ -165,13 +165,14 @@ function brows(ctx, skin) {
 	const refined = ctx.options.frame === 'female';
 	const out = new Hairs(),
 		rand = random(96);
-	// The studio's strip under the hairs, all that is left of a brow at a distance.
+	// The studio's strip under the hairs, all that is left of a brow at a distance. A tail as
+	// thin as the photographed one is a row of dots 3 m away.
 	const strip = ctx.group.getObjectByName('Brows').geometry.attributes.position;
 	let corner = 0;
 	for (const side of [1, -1]) {
 		const line = ctx.data.photographedBrow[side > 0 ? 'left' : 'right'].slice();
 		// The front of a head loses sight of its tail, which runs down to the temple.
-		for (let [x, y, half] = line.at(-1); x < (refined ? 0.124 : 0.13); ) line.push([(x += 0.005), (y -= 0.0016), half]);
+		for (let [x, y, half] = line.at(-1); x < 0.13; ) line.push([(x += 0.005), (y -= 0.0016), half]);
 		const last = line.length - 1;
 		const ridge = (f) => {
 			const i = max(0, min(last - 1, Math.floor(f * last)));
@@ -183,7 +184,7 @@ function brows(ctx, skin) {
 		const widest = max(...line.map(([, , half]) => half));
 		for (let i = 0; i <= 24; i++) {
 			const [x, y, half] = ridge(i / 24);
-			const [low, middle, high] = [-1, 0, 1].map((k) => skin.atlas(0.5 + side * x, y + 0.85 * k * half * smooth(0, 3, min(i, 24 - i))));
+			const [low, middle, high] = [-1, 0, 1].map((k) => skin.atlas(0.5 + side * x, y + 0.85 * k * max(half, 0.55 * widest) * smooth(0, 3, min(i, 24 - i))));
 			// The ridge is round, and the strip is flat from edge to edge.
 			const round = middle.p.clone().addScaledVector(low.p, -0.5).addScaledVector(high.p, -0.5).dot(middle.n);
 			for (const { p } of [low, high]) strip.setXYZ(corner++, ...p.addScaledVector(middle.n, max(0, round) + 0.4 * mm));
@@ -197,14 +198,14 @@ function brows(ctx, skin) {
 			if (rand() > (half / widest) * mix(0.1, 1, smooth(-0.1, 0.2, f)) * mix(1, 0.3, smooth(0.65, 1.05, f))) continue;
 			i++;
 			const across = rand() + rand() - 1;
-			const length = (refined ? 6.8 : 8) * (0.55 + 0.65 * rand()) * mix(1, 0.8, smooth(0.6, 1, f));
+			const length = (refined ? 6.8 : 8) * (0.55 + 0.65 * rand()) * mix(1, 0.8, smooth(0.6, 1, f)) * mix(1, 0.6, abs(across));
 			const [before, after] = [ridge(max(0, f - 0.1)), ridge(min(1, f + 0.1))];
 			// Degrees above the horizontal, towards the temple.
 			const turn =
 				(Math.atan2(after[1] - before[1], after[0] - before[0]) * 180) / PI +
 				mix(62, 8, smooth(0, 0.3, f)) -
 				across * mix(8, 24, smooth(0.1, 0.35, f)) +
-				(rand() - 0.5) * mix(36, 30, smooth(0, 0.35, f));
+				(rand() - 0.5) * 24;
 			const curl = -(8 + 16 * rand());
 			const points = [];
 			let at = [x, y + across * half],
