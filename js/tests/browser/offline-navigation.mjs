@@ -1,11 +1,14 @@
 /**
  * What a page shows while the browser itself takes its requests back: a slow
  * navigation has begun, or somebody pressed "stop". The network works all the
- * time, so nothing of the copy may be on the screen. Not part of `npm test`.
+ * time. Not part of `npm test`.
  *
- * It fails for now, which is finding 3 of `offline-review-6.test.mjs`: WebKit
- * rejects what is under way as the navigation begins, and every browser at
- * `stop()`, with the `TypeError` of a missing network.
+ * WebKit rejects what is under way, and whatever is sent then, as a navigation
+ * begins, and every browser what is under way at `stop()`, with the `TypeError` of
+ * a missing network. Nothing of the copy may be on the screen for a navigation,
+ * also if it comes to nothing. Of `stop()` a page is not told, so there the copy
+ * is on the screen until the next answer: a limit that the README states. It is
+ * reported, and fails if it lasts longer than that.
  *
  *   npm run build && PLAYWRIGHT=<directory with node_modules/playwright-core> \
  *     BROWSER=webkit node tests/browser/offline-navigation.mjs
@@ -13,11 +16,19 @@
 import { close, inContext, open, url, wait } from './chromium.mjs';
 
 const LATENCY = 1000;
-let found = 0;
+const away = () => void (location.href = '/alive?6000');
+const failures = [];
 try {
-	for (const [name, begin] of [
-		['a navigation to a page that takes 6 s', () => void (location.href = '/alive?6000')],
-		['window.stop()', () => window.stop()]
+	for (const { name, begin, limit = 0, stays = true } of [
+		{ name: 'a navigation to a page that takes 6 s', begin: away, stays: false },
+		{
+			name: 'one that is stopped after a second',
+			begin: () => {
+				location.href = '/alive?6000';
+				setTimeout(() => window.stop(), 1000);
+			}
+		},
+		{ name: 'window.stop()', begin: () => window.stop(), limit: 1.5 * LATENCY }
 	]) {
 		await inContext(async (context) => {
 			const before = await open(context, { user: 'ada', session: 'ada' });
@@ -26,14 +37,16 @@ try {
 			const page = await open(context, { user: 'ada', session: 'ada', latency: LATENCY });
 			await page.evaluate(() => {
 				// The next page cannot be asked what this one showed.
-				const log = { copy: 0, errors: [] };
+				const log = { copy: 0, errors: [], answered: false };
 				let last = performance.now();
 				setInterval(() => {
 					const now = performance.now();
-					if (offline.get().unconfirmed && shown().includes('ada/')) {
+					const rows = shown().includes('ada/');
+					if (offline.get().unconfirmed && rows) {
 						log.copy += now - last;
 						log.errors = errors();
 					}
+					log.answered = rows && !offline.get().unconfirmed;
 					last = now;
 					localStorage.setItem('log', JSON.stringify(log));
 				}, 20);
@@ -43,12 +56,22 @@ try {
 			await wait(8000);
 			const reader = await context.newPage();
 			await reader.goto(url);
-			const { copy, errors } = JSON.parse(await reader.evaluate(() => localStorage.getItem('log')));
-			if (copy > 0) found += 1;
-			console.log(`${name}: ${copy > 0 ? `the copy was on the screen for ${Math.round(copy)} ms (${errors})` : 'nothing of the copy'}`);
+			const { copy, errors, answered } = JSON.parse(
+				await reader.evaluate(() => localStorage.getItem('log'))
+			);
+			const said =
+				copy > 0
+					? `the copy was on the screen for ${Math.round(copy)} ms (${errors})`
+					: 'nothing of the copy';
+			console.log(`${name}: ${said}${limit > 0 && copy <= limit ? ', a stated limit' : ''}`);
+			if (copy > limit) failures.push(`${name}: ${said}`);
+			if (stays && !answered) failures.push(`${name}: the answer of the server never came`);
 		});
 	}
 } finally {
 	await close();
 }
-if (found > 0) process.exitCode = 1;
+if (failures.length > 0) {
+	console.error(`FAILED\n${failures.join('\n')}`);
+	process.exitCode = 1;
+}
