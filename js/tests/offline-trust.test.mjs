@@ -24,6 +24,7 @@ import {
 	World,
 	artifact
 } from './fixtures/offline-world.mjs';
+import { replicaCommandDirectProjection } from '../dist/replica/command-runtime/symbols.js';
 import { COMMAND_SCHEMA_HASH, commandArtifact, commandRuntime } from './fixtures/replica-commands.mjs';
 
 const json = JSON.stringify;
@@ -666,6 +667,34 @@ test('nor does an answer that was asked for before the page had looked at the di
 	await page.refresh('notes');
 	await world.settle();
 	assert.equal(page.shown('notes').complete, true);
+});
+
+test('a row that a command confirmed is stored, whatever was answered last', async () => {
+	const world = new World();
+	const page = world.open();
+	page.render('all');
+	await world.advance(SAVED);
+	const named = naming(world, undefined);
+	page.render('count');
+	await world.settle();
+	named();
+	page.predict('1', 'more');
+	page.replica[replicaCommandDirectProjection]('command:1:more', {
+		model: { id: 'Todo', identityFields: ['id'] },
+		identity: '1',
+		evidence: {
+			path: [],
+			model: 'Todo',
+			scopeToken: 'record:ada:todos:1',
+			incarnation: '1',
+			revision: '2',
+			tombstone: false
+		},
+		fields: { id: '1', title: 'ada/todos/1@1.2' }
+	});
+	await world.advance(SAVED);
+	assert.match(json(page.shown('all').data), /todos\/1@1\.2/);
+	assert.match(world.profile.rawText(), /todos\/1@1\.2/);
 });
 
 test('a row that came without a name is stored with no other query either', async () => {
@@ -1984,18 +2013,18 @@ test('a live query counts from when its stream was opened, and is asked for agai
 
 test('so is one whose stream overtakes what the store asks for', async () => {
 	const world = new World();
-	const page = world.open({ offline: false });
+	const page = world.open();
 	page.render('all', { live: true });
-	await world.settle();
+	await world.advance(SAVED);
+	await world.advance(HOUR / 2);
+	const half = world.profile.now();
 	page.live.next(liveFrame(world, 'all'));
-	page.openOffline('ada');
-	await world.settle();
 	const arrive = world.hold();
 	await world.advance(ASKED);
 	page.live.next(liveFrame(world, 'all'));
 	arrive();
 	await world.advance(SAVED);
-	assert.equal(world.stored.length, 1);
+	assert.ok(world.stored[0].confirmedAt >= half);
 });
 
 test('an answer in which something failed does not extend a lifetime', async () => {
