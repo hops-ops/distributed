@@ -22,7 +22,7 @@ freshness requirements. Different resume cursors start independent replay. Hando
 requires the same operation plus an exact resumable, comparable cursor vector and
 matching data; the consumer's replay frames remain queued before future shared
 frames. Unknown cursors keep independent streams. Equal data alone never proves
-cursor equality. Duplicate suppression hashes the whole data and protocol envelope,
+cursor equality. Duplicate suppression compares the whole data and protocol envelope,
 so new confirmation evidence is delivered even when values are unchanged.
 
 Cursorless `live.mode = "snapshot"` frames carry no cursor vector, so they never
@@ -43,6 +43,51 @@ upstream loss and incomplete/invalid origin envelopes also require recovery.
 An origin failure frame (an error-only live execution result) carries no evidence
 and is not fanned out; the group's consumers receive `LIVE_RESET_REQUIRED`.
 
+An answer above `LiveLimits::frame_bytes` is not shared. If the first answer of a
+group is, the native gateway gives each of its clients an upstream of its own, as it
+does when it has no room for another group. If the answer grows above the limit
+later, the clients receive `LIVE_RESET_REQUIRED` once, and have their own upstreams
+when they subscribe again. The Worker gateway resets them each time.
+
+## Differences
+
+A client that asked for [differences](../live-query-delivery.md#differences) shares
+one upstream with those that did not: what it asked for is not part of what it
+reads. The native gateway asks the origin for differences whoever joins, and holds
+the complete answer that they make. Per frame it sends a client
+
+- all of the answer, if the client did not ask for differences;
+- the origin's difference, if the last frame that the client was sent is the one
+  before it in this shared read;
+- all of the answer otherwise: its first frame, the first one after it moved here
+  from a replay of its own, and one that the origin itself sent complete.
+
+The gateway finds no differences itself, and skips no frame: a client whose queue
+is full is reset, as above, and starts with a complete frame when it subscribes
+again.
+
+A frame is written as JSON once, complete and as a difference, for all clients.
+Two things in it are a client's own: the `id` of its operation, and, if it asked
+for differences, the frame's number, which counts what this client was sent.
+Everything else, the cursors and the cache scope among it, is the same for all who
+may share the read. One changed row of 50 is 187 to 614 bytes instead of 9 to
+18 KB.
+
+If a difference does not fit the answer that the gateway holds, or says anything
+besides what changed, no client sees it: the gateway opens the upstream again, which
+then starts with a complete frame. When that happens twice without one that fits in
+between, it asks this upstream for complete frames from then on. If its frames do not
+follow each other then either, or it does not even start with a complete one, its
+clients receive `LIVE_RESET_REQUIRED`.
+
+What an upstream that was opened again says first is no news to a client that holds
+it already, and is not sent.
+
+The Worker gateway asks the origin for complete frames and sends those to everyone,
+without a number.
+
+## Quiet and lost connections
+
 A quiet group stays open however long it is quiet. The gateway pings each client
 and the origin of each shared upstream three times in `ProxyLimits::idle_timeout`
 (60s), as the origin pings the gateway in its `WebsocketLimits::idle_timeout`, and
@@ -59,6 +104,12 @@ What a consumer is told when its shared read ends:
 | completes | `complete` | stop: the read is over |
 | cannot be reached when the consumer subscribes | `error` `LIVE_RESET_REQUIRED` | subscribe again |
 | refuses the operation | the origin's answer, then `complete` | show the refusal |
+
+The gateway opens an upstream again by itself only after a difference that does not
+fit, as above, and when the credential that it was opened with expires. An upstream
+that fails, or cannot be opened, ends its clients, and it is they who pause: the
+replica waits 1s, doubling to at most 30s, until a frame arrives. Clients that
+subscribe again together open one upstream, not one each.
 
 Dropping a consumer releases only its lease. Last leave aborts the actual upstream
 stream, socket and origin change-feed receiver, including a pending origin SQL

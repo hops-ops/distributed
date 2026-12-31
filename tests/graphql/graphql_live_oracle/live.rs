@@ -7,15 +7,13 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use async_graphql::{Request, Response, Value};
 use common::graphql::Db;
 use common::with_repository;
-use distributed::command_dispatch::VerifiedPrincipal;
-use distributed::graphql::{follow, GraphqlEngine};
+use distributed::graphql::follow;
 use distributed::microsvc::Session;
 use distributed::table::{RowValues, TableMutation, TableWritePlan};
 use distributed::ReadModelWritePlanStore;
-use futures_util::StreamExt;
+use futures_util::stream::{BoxStream, StreamExt};
 use serde_json::{json, Value as Json};
 use tokio::sync::mpsc;
 use tokio::time::{timeout_at, Instant};
@@ -97,7 +95,8 @@ pub struct View<'a> {
     pub session: Session,
     /// The person, who may be the one of an earlier subscriber, or nobody in
     /// particular: whoever is another has tokens apart, also where session and
-    /// document are the same.
+    /// document are the same. Behind a gateway the origin knows people by what
+    /// the proxy says of them, so there each role and user id is a person.
     pub person: Option<usize>,
     pub document: String,
     /// Asks for differences, as the replica does.
@@ -152,18 +151,6 @@ fn position(indexes: &Json) -> Option<u64> {
 }
 
 impl View<'_> {
-    /// `operation` with its document, as who it is.
-    fn request(&self, operation: &str) -> Request {
-        let request = Request::new(format!("{operation} {}", self.document));
-        match self.person {
-            Some(person) => {
-                let person = VerifiedPrincipal::internal(&format!("person-{person}"));
-                request.data(person.expect("a name"))
-            }
-            None => request,
-        }
-    }
-
     /// Whether it has the scopes of `other`, so that both have the same tokens.
     pub fn alike(&self, other: &Self) -> bool {
         let scopes = |view: &Self| view.places.first().map(|place| place.scopes.clone());
@@ -192,11 +179,16 @@ impl View<'_> {
 }
 
 /// What one live query sent. `None` is its end, which must never come.
-type Frames = UnboundedReceiverStream<Option<Response>>;
+type Frames = UnboundedReceiverStream<Option<Json>>;
+
+/// Runs an operation for a session of a [`View::person`], and gives what a client
+/// is sent for it.
+pub type Operate =
+    Box<dyn Fn(&Session, Option<usize>, Json) -> BoxStream<'static, Json> + Send + Sync>;
 
 pub struct Live<'a> {
     pub projector: Option<Projector>,
-    pub engine: GraphqlEngine,
+    pub operate: Operate,
     /// The rows at the start, then after each commit.
     pub states: Vec<State>,
     /// `commits[n]` led from `states[n]` to `states[n + 1]`.
@@ -219,19 +211,14 @@ impl Live<'_> {
         view.frames = 0;
         view.shown = None;
         view.resumed.clone_from(&place);
-        let mut request = view.request("subscription");
-        let mut ask = json!({});
+        let mut request = json!({ "query": format!("subscription {}", view.document) });
         if view.differences {
-            ask["differences"] = json!(true);
+            request["extensions"]["distributed"]["differences"] = json!(true);
         }
         if let Some(place) = place {
-            ask["resume"] = json!({ "cursors": place.cursors });
+            request["extensions"]["distributed"]["resume"] = json!({ "cursors": place.cursors });
         }
-        if ask != json!({}) {
-            let ask = Value::from_json(ask).expect("an extension is JSON");
-            request.extensions.insert("distributed".into(), ask);
-        }
-        let mut stream = self.engine.execute_stream(&view.session, request);
+        let mut stream = (self.operate)(&view.session, view.person, request);
         let pace = view.pace;
         let (frames, received) = mpsc::unbounded_channel();
         // Its own task, as a transport has: a live query runs its reads inside
@@ -300,9 +287,10 @@ impl Live<'_> {
     pub async fn ask(&mut self) {
         let state = self.states.last().expect("a state");
         for view in &mut self.views {
-            let request = view.request("query");
-            let response = self.engine.execute(&view.session, request).await;
-            let (answer, _) = Answer::of(json!(response)).unwrap_or_else(|errors| {
+            let request = json!({ "query": format!("query {}", view.document) });
+            let mut response = (self.operate)(&view.session, view.person, request);
+            let response = response.next().await.expect("a query is answered");
+            let (answer, _) = Answer::of(response).unwrap_or_else(|errors| {
                 panic!(
                     "the one-shot query failed: {errors}\n{}",
                     describe(view, &self.commits)
@@ -368,7 +356,7 @@ impl Live<'_> {
 
     /// Check one frame: the answer at a later commit than the last frame's,
     /// permitted there, and news.
-    fn accept(&mut self, index: usize, frame: Option<Response>) {
+    fn accept(&mut self, index: usize, frame: Option<Json>) {
         let view = &self.views[index];
         let fail = |why: &str| -> ! {
             panic!(
@@ -379,7 +367,6 @@ impl Live<'_> {
         let Some(frame) = frame else {
             fail("was dropped: its live query ended");
         };
-        let frame = json!(frame);
         let shown = match follow(view.shown.as_ref(), frame.clone()) {
             Some(shown) => shown,
             None => fail(&format!(

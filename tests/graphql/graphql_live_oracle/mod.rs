@@ -39,11 +39,17 @@
 //! With `--features graphql,sqlite,postgres` and `DATABASE_URL` the same seeds
 //! also run on Postgres.
 //!
+//! With `--features gateway-graphql-native` the same seeds also run behind the
+//! native gateway ([`gateway`]), with three clients of each subscriber: two that
+//! ask for differences, one of them slow, and one that does not.
+//!
 //! `LIVE_ORACLE_CROWD=1` has 24 subscribers of few documents and one execution
 //! at a time, so that most reads execute as one statement with others.
 
 mod causal;
 mod differences;
+#[cfg(feature = "gateway-graphql-native")]
+mod gateway;
 mod generate;
 mod live;
 mod model;
@@ -52,10 +58,12 @@ use std::collections::HashMap;
 use std::ops::AddAssign;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 use async_graphql::Request;
 use common::graphql::{session, Db};
+use distributed::command_dispatch::VerifiedPrincipal;
 use distributed::graphql::{read, GraphqlEngine, GraphqlEngineBuilder, IdentityConfig};
 use distributed::microsvc::USER_ID_KEY;
 use distributed::read_model::ReadModelChange;
@@ -68,10 +76,13 @@ use tokio_stream::StreamMap;
 use causal::{Projector, Row};
 pub use generate::Rng;
 use generate::Subscriber;
-use live::{Answer, Live, View};
+use live::{Answer, Live, Operate, View};
 use model::{Grant, State, Viewer, RENAMED};
 
 const SERVICE: &str = "live-oracle";
+
+/// The header by which the origin knows the proxy that says who a subscriber is.
+const PROXY: (&str, &str) = ("x-proxy-secret", "secret");
 
 /// The seeds every run checks.
 const SEEDS: std::ops::RangeInclusive<u64> = 1..=24;
@@ -79,6 +90,13 @@ const SEEDS: std::ops::RangeInclusive<u64> = 1..=24;
 /// Seeds in flight. A seed mostly waits for the engine's debounce; on
 /// Postgres each one has two pools of up to `common::POOL_CONNECTIONS`.
 const PARALLEL: usize = 6;
+
+/// The same for a crowd behind a gateway. Its seed opens about 230 connections
+/// in 5 s or more, and a few for each subscriber that comes back to a place of
+/// a frame. The system keeps the port of each for 30 s after its end. Six at
+/// once on both databases could need more ports than macOS gives out (16,384);
+/// two need about a third of them, however many seeds follow.
+const PARALLEL_CROWDS: usize = 2;
 
 /// Steps per seed: each is a burst of commits, then a settled comparison.
 const STEPS: usize = 8;
@@ -153,13 +171,21 @@ enum Writes {
     Projector,
 }
 
+/// What the subscribers of a seed are connected to.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Front {
+    Engine,
+    #[cfg(feature = "gateway-graphql-native")]
+    Gateway,
+}
+
 fn engine(
     db: &Db,
     changes: broadcast::Receiver<ReadModelChange>,
     writes: Writes,
     state: &State,
     roles: &[Vec<Option<Grant>>],
-) -> GraphqlEngine {
+) -> GraphqlEngineBuilder {
     let mut catalog = ReadModelCatalog::new(SERVICE);
     for table in &state.tables {
         catalog = catalog.table_schema(table.schema.clone());
@@ -168,7 +194,7 @@ fn engine(
     let names: Vec<&str> = names.iter().map(String::as_str).collect();
     let mut engine = GraphqlEngine::from_schema_catalog(&catalog, db.pool())
         .expect("the generated catalog is valid")
-        .identity(IdentityConfig::dev_headers())
+        .identity(IdentityConfig::gateway(PROXY.0, PROXY.1).expect("a proxy"))
         .roles(&names)
         // The budget counts page limits, not rows, and three nested lists
         // with the default page exceed the default one.
@@ -193,7 +219,7 @@ fn engine(
             }
         }
     }
-    engine.build().expect("the generated engine is valid")
+    engine
 }
 
 /// Whether most reads wait for others of the same statement to execute.
@@ -228,7 +254,7 @@ fn permit(
     }
 }
 
-async fn check_seed(seed: u64, db: Db) -> Coverage {
+async fn check_seed(seed: u64, db: Db, front: Front) -> Coverage {
     let mut rng = Rng::new(seed);
     let writes = *rng.pick(&[Writes::Plan, Writes::PlanWithProtocol, Writes::Projector]);
     let state = State::empty(&match writes {
@@ -256,6 +282,9 @@ async fn check_seed(seed: u64, db: Db) -> Coverage {
 
     db.create_tables(state.tables.iter().map(|table| table.schema))
         .await;
+    let connection = connect(front, engine, &db, &state).await;
+    // Behind a gateway, whose clients share what they read.
+    let clients = if front == Front::Engine { 1 } else { 3 };
     let first = generate::first_commit(&mut rng, &state);
     let mut projector = (writes == Writes::Projector).then(Projector::default);
     let state = live::write(&db, &mut projector, &state, &first).await;
@@ -281,15 +310,29 @@ async fn check_seed(seed: u64, db: Db) -> Coverage {
             _ => Some(index),
         });
     }
+    if front != Front::Engine {
+        let who =
+            |subscriber: &Subscriber| (subscriber.role, subscriber.claims[USER_ID_KEY].clone());
+        let same = |one| subscribers.iter().position(|other| who(other) == who(one));
+        people = subscribers.iter().map(same).collect();
+    }
 
     let views: Vec<View> = subscribers
         .iter()
+        .flat_map(|subscriber| std::iter::repeat_n(subscriber, clients))
         .enumerate()
         .map(|(index, subscriber)| {
             let mut session = session(&role_name(subscriber.role), &subscriber.claims[USER_ID_KEY]);
             for (claim, value) in &subscriber.claims {
                 session.set(*claim, value.clone());
             }
+            // Behind a gateway, each read has a client of every kind.
+            let (differences, pace) = match (clients, index % clients) {
+                (1, _) => (index % 4 != 3, subscriber.pace),
+                (_, 0) => (true, subscriber.pace),
+                (_, 1) => (false, subscriber.pace),
+                _ => (true, Duration::from_millis(120)),
+            };
             View {
                 viewer: Viewer {
                     grants: &roles[subscriber.role],
@@ -297,7 +340,7 @@ async fn check_seed(seed: u64, db: Db) -> Coverage {
                 },
                 read: &subscriber.read,
                 session,
-                person: people[index],
+                person: people[index / clients],
                 document: match subscriber.renamed {
                     true => format!(
                         "{{ {RENAMED}{}: {} }}",
@@ -306,9 +349,9 @@ async fn check_seed(seed: u64, db: Db) -> Coverage {
                     ),
                     false => format!("{{ {} }}", subscriber.read.render()),
                 },
-                differences: index % 4 != 3,
+                differences,
                 shown: None,
-                pace: subscriber.pace,
+                pace,
                 answers: Vec::new(),
                 last: None,
                 next: 0,
@@ -320,7 +363,7 @@ async fn check_seed(seed: u64, db: Db) -> Coverage {
         .collect();
     let mut live = Live {
         projector,
-        engine,
+        operate: connection.operate,
         states: vec![state],
         commits: Vec::new(),
         coverage: Coverage {
@@ -343,12 +386,19 @@ async fn check_seed(seed: u64, db: Db) -> Coverage {
     }
     live.settle().await;
     if writes != Writes::Plan {
-        live.coverage.sharing += live.views.len() - live.engine.live_producer_count();
+        live.coverage.sharing += live.views.len() - connection.engine.live_producer_count();
         let earlier = |(index, view): &(usize, &View)| {
             let mut earlier = live.views[..*index].iter();
             earlier.any(|earlier| view.alike(earlier))
         };
         live.coverage.alike += live.views.iter().enumerate().filter(earlier).count();
+    }
+    #[cfg(feature = "gateway-graphql-native")]
+    if let Some(gateway) = &connection.gateway {
+        gateway.assert_same_on_a_socket(&live.views[0]).await;
+        if writes != Writes::Plan {
+            gateway::assert_shared(gateway, &live.views);
+        }
     }
 
     for _ in 0..STEPS {
@@ -389,6 +439,53 @@ async fn check_seed(seed: u64, db: Db) -> Coverage {
     live.coverage
 }
 
+/// How subscribers reach the origin.
+struct Connection {
+    operate: Operate,
+    engine: Arc<GraphqlEngine>,
+    #[cfg(feature = "gateway-graphql-native")]
+    gateway: Option<gateway::Gateway>,
+}
+
+/// Build `engine`, whose tables exist, and what is in front of it.
+async fn connect(front: Front, engine: GraphqlEngineBuilder, db: &Db, state: &State) -> Connection {
+    #[cfg(feature = "gateway-graphql-native")]
+    if front == Front::Gateway {
+        let engine = engine.gateway_versions(gateway::versions(db, state).await);
+        let gateway = gateway::Gateway::before(engine.build().expect("engine")).await;
+        return Connection {
+            operate: gateway.operate(),
+            engine: gateway.engine.clone(),
+            gateway: Some(gateway),
+        };
+    }
+    let _ = (front, db, state);
+    let engine = Arc::new(engine.build().expect("the generated engine is valid"));
+    Connection {
+        operate: operate(engine.clone()),
+        engine,
+        #[cfg(feature = "gateway-graphql-native")]
+        gateway: None,
+    }
+}
+
+/// Run operations at `engine` itself.
+fn operate(engine: Arc<GraphqlEngine>) -> Operate {
+    Box::new(move |session, person, request| {
+        let mut request: Request = serde_json::from_value(request).expect("a request");
+        if let Some(person) = person {
+            let person = VerifiedPrincipal::internal(&format!("person-{person}"));
+            request = request.data(person.expect("a name"));
+        }
+        if request.query.starts_with("subscription") {
+            let frames = engine.execute_stream(session, request);
+            return frames.map(|frame| json!(frame)).boxed();
+        }
+        let (engine, session) = (engine.clone(), session.clone());
+        stream::once(async move { json!(engine.execute(&session, request).await) }).boxed()
+    })
+}
+
 /// Which seeds to run, and whether they are the default list.
 fn seeds() -> (Vec<u64>, bool) {
     let number = |name: &str| {
@@ -410,19 +507,24 @@ fn seeds() -> (Vec<u64>, bool) {
 }
 
 /// Run every seed on its own database from `open`; `None` skips the service.
-async fn check<F>(dialect: &str, setup: &str, features: &str, open: impl Fn() -> F)
+async fn check<F>(front: Front, dialect: &str, setup: &str, features: &str, open: impl Fn() -> F)
 where
     F: std::future::Future<Output = Option<Db>> + Send + 'static,
 {
     let (seeds, default) = seeds();
+    let parallel = if crowd() && front != Front::Engine {
+        PARALLEL_CROWDS
+    } else {
+        PARALLEL
+    };
     let mut results = stream::iter(seeds)
         .map(|seed| {
             let open = open();
             // Its own task, so one seed's panic does not stop the others.
-            let run = tokio::spawn(async move { Some(check_seed(seed, open.await?).await) });
+            let run = tokio::spawn(async move { Some(check_seed(seed, open.await?, front).await) });
             async move { (seed, run.await) }
         })
-        .buffer_unordered(PARALLEL);
+        .buffer_unordered(parallel);
 
     let mut coverage = Coverage::default();
     let (mut passed, mut failed) = (0, Vec::new());
@@ -535,10 +637,10 @@ impl Coverage {
     }
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn sqlite() {
+async fn check_sqlite(front: Front, name: &str) {
     // A file, which a second repository can open.
-    let files = Path::new(env!("CARGO_TARGET_TMPDIR")).join("graphql_live_oracle");
+    let files = format!("graphql_live_oracle_{front:?}");
+    let files = Path::new(env!("CARGO_TARGET_TMPDIR")).join(files);
     let _ = std::fs::remove_dir_all(&files);
     std::fs::create_dir_all(&files).unwrap();
     let count = AtomicUsize::new(0);
@@ -546,17 +648,27 @@ async fn sqlite() {
         let file = files.join(format!("{}.db", count.fetch_add(1, Ordering::Relaxed)));
         async move { Some(Db::sqlite_at(&format!("sqlite:{}?mode=rwc", file.display())).await) }
     };
-    check("sqlite", "", "graphql,sqlite", open).await;
+    check(front, name, "", "gateway-graphql-native,sqlite", open).await;
     let _ = std::fs::remove_dir_all(&files);
+}
+
+#[cfg(feature = "postgres")]
+async fn check_postgres(front: Front, name: &str) {
+    let setup = "DATABASE_URL=$DATABASE_URL ";
+    let features = "gateway-graphql-native,sqlite,postgres";
+    let open = || Db::postgres("live queries against the one-shot oracle");
+    check(front, name, setup, features, open).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sqlite() {
+    check_sqlite(Front::Engine, "sqlite").await;
 }
 
 #[cfg(feature = "postgres")]
 #[tokio::test(flavor = "multi_thread")]
 async fn postgres() {
-    let setup = "DATABASE_URL=$DATABASE_URL ";
-    let features = "graphql,sqlite,postgres";
-    let open = || Db::postgres("live queries against the one-shot oracle");
-    check("postgres", setup, features, open).await;
+    check_postgres(Front::Engine, "postgres").await;
 }
 
 // Defects of one-shot and live reads alike that the seeds found, each as its
@@ -637,6 +749,7 @@ async fn a_repeated_signal_is_silent() {
     let role = vec![Some(open); state.tables.len()];
     let changes = db.read_model_changes();
     let engine = engine(&db, changes, Writes::Projector, &state, &[role]);
+    let engine = engine.build().expect("engine");
     db.create_tables(state.tables.iter().map(|table| table.schema))
         .await;
     let mut projector = Some(Projector::default());

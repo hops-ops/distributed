@@ -317,7 +317,12 @@ was taken already, a member the object does not have, a change of another kind o
 value. It ends the subscription and opens it again as after a lost connection
 (below), which starts with a complete frame. If a difference does not fit then
 either, the replica asks for complete frames for as long as the query is live,
-and reports it once as the diagnostic event `differences-refused`.
+and reports it once as the diagnostic event `differences-refused`. One that fits
+in between forgets the one that did not.
+
+Give each subscription an `id` of its own, as the replica does. A frame of one
+that was ended may still be on its way, and a client that uses the `id` again at
+once could take it for one of the new subscription.
 
 To find differences the server keeps an outline of the last answer for each
 subscriber that asked ([memory](live/memory.md)): a 64-bit hash of each value
@@ -327,8 +332,15 @@ each process, so nobody can look for such values, and by chance it happens, in a
 result of a thousand values, to one change in 10^16. The next change of that
 value repairs it, and so does any complete frame, as after a reconnect.
 
-A gateway that shares a live read among its clients asks its origin for complete
-frames, because each client joins at another one.
+The native gateway, which [shares a live read](gateway/live-sharing.md) among its
+clients, asks its origin for differences and passes them on to the clients that
+asked. It finds none itself. To the origin it is a reader like any other: it opens
+its upstream again after a difference that does not fit, and asks for complete
+frames after the second one. Because others read what it passes on, a difference
+does not fit either if it says anything besides what changed: `errors`, `data`, or
+in `extensions.distributed` a member that is not in the table above or another
+`protocolVersion`. The Worker gateway asks its origin for complete frames, and gives
+every client those.
 
 ## Failed live executions
 

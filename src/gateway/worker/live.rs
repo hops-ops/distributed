@@ -226,11 +226,12 @@ impl WorkerLive {
         self.state
             .try_borrow_mut()
             .ok()?
-            .upstream(generation, super::now())
+            // It cannot follow differences.
+            .upstream(generation, false, super::now())
     }
     /// Charge a frame against the retained payload budget; None when over it.
     fn charge(&self, frame: LiveFrame) -> Option<Rc<WorkerFrame>> {
-        let bytes = serde_json::to_vec(frame.payload()).map_or(usize::MAX, |bytes| bytes.len());
+        let bytes = frame.bytes();
         let used = self.payload_used.get().saturating_add(bytes);
         if used > self.payload_limit {
             return None;

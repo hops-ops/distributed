@@ -9,7 +9,7 @@ use common::{on_each_dialect, with_repository};
 use distributed::bus::{Bus, InMemoryBus, Message, RunOptions};
 use distributed::domain_event::{DomainEvent, DomainEventOccurrence, ExternalEventSource};
 use distributed::graphql::{
-    col, read, GraphqlEngine, GraphqlPoolSource, ModelNormalization, ModelPermissions,
+    col, follow, read, GraphqlEngine, GraphqlPoolSource, ModelNormalization, ModelPermissions,
     SurfaceProjector,
 };
 use distributed::microsvc::{
@@ -2907,8 +2907,8 @@ pub async fn hundred_origin_subscribers_share_one_execution_per_change(db: Db) {
 }
 
 /// A task serving one address until it is dropped.
-struct Server {
-    origin: String,
+pub(crate) struct Server {
+    pub origin: String,
     task: tokio::task::JoinHandle<()>,
 }
 impl Drop for Server {
@@ -2917,7 +2917,7 @@ impl Drop for Server {
     }
 }
 
-async fn serve(router: axum::Router) -> Server {
+pub(crate) async fn serve(router: axum::Router) -> Server {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
     Server {
@@ -2995,7 +2995,10 @@ kHmPRiazukxPLb6ilpRAewjW8nihRANCAATDskChT+Altkm9X7MI69T3IUmrQU0L
         );
         socket
     }
-    async fn next(socket: &mut Socket, id: &str, title: &str) -> Value {
+    // `shown` is what a client was sent before, which only one that asked for
+    // differences counts. After that it is sent those, and nobody else is.
+    async fn next(socket: &mut Socket, id: &str, title: &str, shown: Option<&Value>) -> Value {
+        let mut shown = shown.cloned();
         tokio::time::timeout(HUNG, async {
             loop {
                 let message = socket.next().await.unwrap().unwrap();
@@ -3004,9 +3007,22 @@ kHmPRiazukxPLb6ilpRAewjW8nihRANCAATDskChT+Altkm9X7MI69T3IUmrQU0L
                     if matches!(value["type"].as_str(), Some("next" | "data")) {
                         assert_eq!(value["id"], id);
                         assert!(value["payload"].get("errors").is_none(), "{value}");
-                        if value["payload"]["data"]["causal_query_views"][0]["title"] == title {
-                            return value["payload"].clone();
+                        let protocol = &value["payload"]["extensions"]["distributed"];
+                        let counts = "/extensions/distributed/live/frame";
+                        assert_eq!(
+                            protocol.get("difference").is_some(),
+                            shown
+                                .as_ref()
+                                .and_then(|shown| shown.pointer(counts))
+                                .is_some(),
+                            "{value}"
+                        );
+                        let frame = follow(shown.as_ref(), value["payload"].clone());
+                        let frame = frame.expect("a frame that follows the last one");
+                        if frame["data"]["causal_query_views"][0]["title"] == title {
+                            return frame;
                         }
+                        shown = Some(frame);
                     }
                 }
             }
@@ -3113,21 +3129,32 @@ kHmPRiazukxPLb6ilpRAewjW8nihRANCAATDskChT+Altkm9X7MI69T3IUmrQU0L
         )
         .await;
         for (n, socket) in sockets.iter_mut().enumerate() {
-            socket.send(WsMessage::Text(json!({"id":format!("consumer-{n}"),"type":"subscribe","payload":{"query":LIVE_SUBSCRIPTION,"extensions":{"distributed":{"differences":true}}}}).to_string().into())).await.unwrap();
+            let mut payload = json!({ "query": LIVE_SUBSCRIPTION });
+            // Every other one asks for differences.
+            if n % 2 == 0 {
+                payload["extensions"] = json!({"distributed":{"differences":true}});
+            }
+            let subscribe =
+                json!({"id":format!("consumer-{n}"),"type":"subscribe","payload":payload});
+            socket
+                .send(WsMessage::Text(subscribe.to_string().into()))
+                .await
+                .unwrap();
             // Ten at a time, as in `hundred_reads_one_execution_with_cache_disabled`.
             if n % 10 == 9 {
                 reaches("consumers admitted", || delivery.live_counts().1, n + 1).await;
             }
         }
-        let mut first = None;
+        let mut shown = Vec::new();
         for (n, socket) in sockets.iter_mut().enumerate() {
-            let payload = next(socket, &format!("consumer-{n}"), "causal row").await;
-            if let Some(first) = &first {
-                assert_eq!(&payload, first);
-            } else {
-                first = Some(payload);
-            }
+            shown.push(next(socket, &format!("consumer-{n}"), "causal row", None).await);
+            assert_eq!(shown[n], shown[n % 2]);
         }
+        // Only the count of its frames is for who asked alone.
+        let mut first = shown[0].clone();
+        let live = first["extensions"]["distributed"]["live"].as_object_mut();
+        assert_eq!(live.unwrap().remove("frame"), Some(json!(1)));
+        assert_eq!(first, shown[1]);
         assert_eq!(
             (delivery.live_counts().0, delivery.live_counts().1),
             (1, 100)
@@ -3139,7 +3166,6 @@ kHmPRiazukxPLb6ilpRAewjW8nihRANCAATDskChT+Altkm9X7MI69T3IUmrQU0L
             1,
             "100 authenticated clients should own one origin live query"
         );
-        let first = first.unwrap();
         let mut bob_socket = connect(&gateway.origin, &bob, false).await;
         bob_socket
             .send(WsMessage::Text(
@@ -3149,7 +3175,7 @@ kHmPRiazukxPLb6ilpRAewjW8nihRANCAATDskChT+Altkm9X7MI69T3IUmrQU0L
             ))
             .await
             .unwrap();
-        let bob_frame = next(&mut bob_socket, "consumer-0", "causal row").await;
+        let bob_frame = next(&mut bob_socket, "consumer-0", "causal row", None).await;
         assert_ne!(
             first["extensions"]["distributed"]["cacheScope"],
             bob_frame["extensions"]["distributed"]["cacheScope"]
@@ -3170,7 +3196,8 @@ kHmPRiazukxPLb6ilpRAewjW8nihRANCAATDskChT+Altkm9X7MI69T3IUmrQU0L
         let _ = bob_socket.close(None).await;
         project_item(&fixture.repository, &fixture.bus, 2, "committed-live").await;
         for (n, socket) in sockets.iter_mut().enumerate() {
-            let frame = next(socket, &format!("consumer-{n}"), "committed-live").await;
+            let id = format!("consumer-{n}");
+            let frame = next(socket, &id, "committed-live", Some(&shown[n])).await;
             assert_eq!(
                 frame["extensions"]["distributed"]["snapshot"]["indexes"][0]["position"],
                 "2"
@@ -3178,16 +3205,17 @@ kHmPRiazukxPLb6ilpRAewjW8nihRANCAATDskChT+Altkm9X7MI69T3IUmrQU0L
         }
         let mut resumed = connect(&gateway.origin, &alice, true).await;
         resumed.send(WsMessage::Text(json!({"id":"legacy-resume","type":"start","payload":{"query":LIVE_SUBSCRIPTION,"extensions":{"distributed":{"resume":{"cursors":first["extensions"]["distributed"]["live"]["cursors"]}}}}}).to_string().into())).await.unwrap();
-        let replay = next(&mut resumed, "legacy-resume", "committed-live").await;
+        let replay = next(&mut resumed, "legacy-resume", "committed-live", None).await;
         assert_eq!(replay["extensions"]["distributed"]["live"]["reset"], false);
         // Consumers cut off (`.3`) stay 0: losing an upstream empties the
-        // registry as well, and must not pass for the last leave.
+        // registry as well, and must not pass for the last leave. The replay
+        // shares its producer at the origin, but not its upstream.
         let live = || {
             let counts = delivery.live_counts();
-            (counts.0, engine.live_producer_count(), counts.3)
+            (counts.0, engine.live_subscriber_count(), counts.3)
         };
         reaches(
-            "independent replay handed off and released its origin producer",
+            "independent replay handed off and released its upstream",
             live,
             (1, 1, 0),
         )
@@ -3211,7 +3239,7 @@ kHmPRiazukxPLb6ilpRAewjW8nihRANCAATDskChT+Altkm9X7MI69T3IUmrQU0L
         )
         .await;
         assert_eq!(
-            engine.live_producer_count(),
+            engine.live_subscriber_count(),
             1,
             "remaining resumed client retains upstream ownership"
         );
@@ -3225,7 +3253,7 @@ kHmPRiazukxPLb6ilpRAewjW8nihRANCAATDskChT+Altkm9X7MI69T3IUmrQU0L
             .unwrap();
         let _ = resumed.close(None).await;
         reaches(
-            "last leave tears down gateway and origin live producers",
+            "last leave tears down gateway and origin live reads",
             live,
             (0, 0, 0),
         )
@@ -3602,6 +3630,7 @@ on_each_dialect! {
         an_answer_kept_for_one_tenant_is_not_given_to_another,
         two_tenants_who_ask_at_once_do_not_share_the_answer,
         two_tenants_do_not_share_a_live_read_of_the_gateway,
+        no_frame_or_difference_of_one_tenant_reaches_another,
         a_commit_of_one_tenant_reaches_no_live_read_of_another,
     }
     upstream::{
@@ -3617,6 +3646,20 @@ on_each_dialect! {
         a_failed_origin_execution_resets_every_subscriber,
         an_origin_that_is_gone_resets_every_subscriber,
         a_vanished_client_releases_its_shared_read,
+        clients_with_and_without_differences_share_one_upstream_embedded,
+        clients_with_and_without_differences_share_one_upstream_remote,
+        a_client_too_slow_for_its_shared_read_recovers_with_a_complete_frame,
+    }
+    gateway_review::{
+        every_client_holds_what_a_query_says,
+        what_does_not_fit_is_seen_by_nobody,
+        a_slow_client_reads_what_it_was_sent_and_then_starts_again,
+        a_client_that_does_not_ask_is_sent_what_the_origin_sends,
+        an_id_used_again_at_once_starts_complete,
+        an_upstream_that_never_fits_is_not_opened_for_ever,
+        what_a_difference_says_of_itself_is_checked_as_in_a_complete_frame,
+        an_upstream_opened_again_says_nothing_to_a_client_that_knows,
+        a_read_above_the_limit_is_still_answered,
     }
     difference_review::{
         a_root_alias_keeps_its_own_record_paths,
@@ -3678,9 +3721,10 @@ on_each_dialect! {
 }
 
 mod difference_review;
+pub(crate) mod gateway_review;
 mod load;
 mod shared_reads;
 mod shared_reads_review;
 mod shared_reads_review_2;
-mod tenants;
+pub(crate) mod tenants;
 mod upstream;

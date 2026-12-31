@@ -160,6 +160,14 @@ impl WsProtocol {
     pub fn next(self, id: &str, payload: Value) -> Value {
         json!({"id":id,"type":self.next_type(),"payload":payload})
     }
+    /// The message of [`Self::next`] for a payload that is JSON text already.
+    pub fn next_text(self, id: &str, payload: &str) -> String {
+        let kind = self.next_type();
+        format!(
+            r#"{{"id":{},"type":"{kind}","payload":{payload}}}"#,
+            json!(id)
+        )
+    }
 }
 
 /// Decode one origin frame; both protocols share these shapes.
@@ -339,6 +347,13 @@ mod tests {
             legacy.next("1", json!({"data":1})),
             json!({"id":"1","type":"data","payload":{"data":1}})
         );
+        for (protocol, id) in [(legacy, "1"), (WsProtocol::TransportWs, "a \"quoted\" id")] {
+            let text = protocol.next_text(id, r#"{"data":1}"#);
+            assert_eq!(
+                serde_json::from_str::<Value>(&text).unwrap(),
+                protocol.next(id, json!({"data":1}))
+            );
+        }
         assert_eq!(
             decode_server(legacy.next("1", json!(2))),
             ServerFrame::Next {
