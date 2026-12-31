@@ -484,7 +484,8 @@
               ],
               "recordsComplete": true,
               "scopeToken": "v1.query-snapshot.7q-sYBSAUBxVfgqSUaBsTdJ7k5G4zya4KY2xE6xP7QQ"
-            }
+            },
+            "user": "user-42"
           }
         }
       },
