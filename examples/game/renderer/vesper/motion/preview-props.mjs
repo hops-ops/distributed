@@ -11,7 +11,7 @@ assign(
 assign('Greatsword', 'two-handed-horizontal-swing two-handed-overhead-slam')
 assign('Twin swords', 'dual-wield-combo dual-wield-cross-slash')
 assign('Dagger', 'dagger-stab knife-throw')
-assign('Shield', 'idle-shield-break idle-shield shield-oneshot shield-dash-rm')
+assign('Shield', 'defend idle-shield-break idle-shield shield-oneshot shield-dash-rm')
 assign('Spear', 'polearm-idle polearm-run spear-thrust spear-throw')
 assign('Staff', 'staff-combo staff-spin weapon-block')
 assign('Bow', 'bow-pull bow-pull-hold bow-release')
@@ -50,7 +50,7 @@ function key(row) {
 }
 
 export function propFor(row) {
-  if (!row || row.rightsHold || !row.samples || row.check === 'range') return null
+  if (!row || row.unarmed || row.rightsHold || !row.samples || row.check === 'range') return null
   if (row.pack === 'booca') return row.family === 'Fencing' ? 'Foil' : null
   const id = key(row)
   if (row.pack === 'accad') return /pickupbox|putdownbox|withbox|liftbox|boxlift/.test(id) ? 'Crate' : null

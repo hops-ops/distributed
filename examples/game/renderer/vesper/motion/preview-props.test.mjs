@@ -6,6 +6,7 @@ test('match equipment across clip libraries and leave unarmed poses alone', () =
   for (const [id, expected] of [
     ['mesh2:sword-attack-rm', 'Sword'],
     ['mesh_old:Sword_Idle', 'Sword'],
+    ['mesh2:defend', 'Shield'],
     ['mesh_old:Idle_Shield_Loop', 'Shield'],
     ['mesh2:dual-wield-cross-slash', 'Twin swords'],
     ['mesh2:rifle-fire', 'Rifle'],
@@ -27,4 +28,10 @@ test('use the original source for bank clips and skip unavailable studies', () =
   for (const skip of [{ samples: 0 }, { rightsHold: true }, { check: 'range' }]) {
     assert.equal(propFor({ ...row, ...skip }), null)
   }
+})
+
+test('an unarmed use of defend leaves the shield off', () => {
+  const defend = { id: 'mesh2:defend', pack: 'mesh2', samples: 42 }
+  assert.equal(propFor({ ...defend, unarmed: true }), null)
+  assert.equal(propFor(defend), 'Shield')
 })
