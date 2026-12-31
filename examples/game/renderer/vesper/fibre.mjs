@@ -12,11 +12,11 @@ export const far = 30;
 // past the temple, around the sideburn and the ear, to the middle of the nape. x, y and z in
 // millimetres, with y from 1.6 m.
 const line = [
-	[0, 51, 132],
-	[8, 52, 131],
-	[16, 53, 129],
-	[24, 56, 126],
-	[31, 59, 121],
+	[0, 55, 130],
+	[8, 55, 130],
+	[16, 56, 128],
+	[24, 58, 125],
+	[31, 60, 121],
 	[37, 60, 116],
 	[42, 58, 113],
 	[47, 54, 110],

@@ -334,13 +334,16 @@ a frame with 24 players. Contrast between hairs fades where they are thinner tha
   millimetres, with a peak and bays at the temples. A model holds how far each point of the
   skin is behind it. The hair gets denser over two centimetres from there, the line itself
   swings by a few millimetres, and what grows at it is finer, and some of it short.
-- **It is held.** `Style` says how: hair that is tied runs flat over the head and all of it
-  goes as far as the tie, spikes close to a point, and the rest ends where it likes. A few
-  strands beside a face are neither, and are drawn hair by hair.
+- **It is held.** `Style` says how: hair that is tied runs over the head by the shortest way
+  to its tie and all of it goes that far, spikes close to a point, and the rest ends where it
+  likes. A few strands beside a face are neither, and are drawn hair by hair. They are too
+  thin to carry the metal clips of the pit, so the creator does not draw those.
 - **Hairs keep together** in wisps, which wave, close towards the tip and differ in color.
   One in seven belongs to none and stands off the head, a single hair against the backdrop.
-- **Inside of each lock** are a few dark ribbons as wide as it is. Without them one sees the
-  head through the hair. They begin two centimetres behind the hairline.
+- **Inside of each lock** are darker ribbons, up to a third as wide as it is. Without them one
+  sees the head through the hair. They begin two centimetres behind the hairline, and are
+  densest in a bun, a plait and long hair. An afro has its dark locks for that, and they fade
+  out where they would show at its edge.
 
 While the figure moves, only a part of the ribbons is drawn, and each is wider. They are
 in such an order that the first of them, however many, are spread evenly over the head.
@@ -353,9 +356,11 @@ and as much fainter, until the rest are back.
 All lamps of the fitting room shine on this hair, and one behind the head lights up
 its edge. It casts its own shadow in the maps of the lamps, each ribbon as wide as its
 hairs are together ([`shadow.wgsl`](../src/render/avatar/shadow.wgsl)): the shadow of whole
-locks is a hard edge on the forehead. A hair takes few samples of each map, for its own
-grain hides theirs, and [`surface.wgsl`](../src/render/avatar/surface.wgsl) alone lights it:
-without the engine's light for any material, a frame of a face costs about half.
+locks is a hard edge on the forehead. A single hair casts none. A hair takes few samples of
+each map, for its own grain hides theirs. Hair has the shine of strands and not also that of
+a surface, which lay on the crown as a gray haze.
+[`surface.wgsl`](../src/render/avatar/surface.wgsl) alone lights it: without the engine's
+light for any material, a frame of a face costs about half.
 
 Both WebGPU views use alpha-to-coverage on all hair with 4× multisampling, and
 write depth, so nothing has to be sorted. Light
@@ -451,10 +456,10 @@ after you move one.
   fight. The figure comes to rest, and 64
   frames, each through another point of the pixel, the lens and the lamps, are
   added up ([`still.rs`](../src/render/fitting/still.rs)). That gives a depth of
-  field at f/2, focused on the closer eye, shadows of the real lamps and edges
-  without steps. The light inside skin is drawn again for each of them. After that
-  the room only shows the picture until something changes. With reduced motion it
-  begins after 0.3 s.
+  field at f/5.6, focused on the closer eye, shadows of the real lamps and edges
+  without steps. A wider lens leaves no hairs at the back of a head. The light
+  inside skin is drawn again for each of them. After that the room only shows the
+  picture until something changes. With reduced motion it begins after 0.3 s.
 - **While it moves** the figure gets what the device keeps up with. The creator has
   the pit's own [frame pacing](../../../../js/src/game/frame-pacing.ts): when
   frames take longer than 36 ms, or the queue is full, a moving frame has fewer

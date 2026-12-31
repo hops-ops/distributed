@@ -564,7 +564,8 @@ impl Avatar {
                 )?;
                 let kind = outfit.fabric(&node.name);
                 if self.wardrobe.portrait && node.name == "Plait_cuff" {
-                    self.wardrobe.tighten(&node.name, mesh)?;
+                    // It sits on locks of the pit, and would float beside a few hairs.
+                    node.visible = false;
                 }
                 if self.wardrobe.portrait && (4. ..=5.).contains(&kind) {
                     // Its hairs are all of the hair, and cast its shadow. The locks that the

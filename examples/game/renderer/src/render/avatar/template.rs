@@ -246,36 +246,6 @@ fn grown(
     Ok(geometry)
 }
 
-/// The clips on the loose strands are as wide as the locks of the pit. The hair of a
-/// portrait is thinner there, and they have to hold it. It hides the ring under a bun.
-fn tighten(cuffs: &mut BufferGeometry) -> Result<(), String> {
-    let mut points = floats::<3>(cuffs, "position")?;
-    let part = |p: &[f32; 3]| {
-        if p[2] < 0.05 {
-            0
-        } else {
-            1 + usize::from(p[0] > 0.)
-        }
-    };
-    let mut middle = [[0.; 4]; 3];
-    for p in &points {
-        let sum = &mut middle[part(p)];
-        for (sum, v) in sum.iter_mut().zip([p[0], p[1], p[2], 1.]) {
-            *sum += v;
-        }
-    }
-    for p in &mut points {
-        let [x, y, z, count] = middle[part(p)];
-        let size = if part(p) == 0 { 0. } else { 0.75 };
-        for (v, sum) in p.iter_mut().zip([x, y, z]) {
-            *v = sum / count + (*v - sum / count) * size;
-        }
-    }
-    let points = BufferAttribute::new(points.concat(), 3, false).map_err(error)?;
-    cuffs.set_attribute("position", Attribute::F32(points));
-    Ok(())
-}
-
 /// What surface.wgsl needs to know of a face goes where its color has no alpha. The
 /// chart has two of the three rest coordinates of a pore: here is the third, metres in
 /// front of the spine, and one more, so that no alpha test throws it away. The thin parts
@@ -426,12 +396,6 @@ impl Wardrobe {
         properties.map = Some(self.program.white.clone());
         mesh.materials[0] = Arc::new(Material::Basic(MeshBasicMaterial { properties }));
         Ok(())
-    }
-
-    /// The metal on it.
-    pub fn tighten(&self, name: &str, mesh: &mut Mesh) -> Result<(), String> {
-        mesh.geometry = self.template.mesh(name)?.geometry.clone();
-        tighten(Arc::make_mut(&mut mesh.geometry))
     }
 
     pub fn mixer(&self) -> playback::Mixer {

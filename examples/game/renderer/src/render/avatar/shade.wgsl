@@ -241,6 +241,11 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
                 // Not at the ends, where the hair spreads.
                 vesper_coverage*=smoothstep(.06,.16,s.uv.y+.06*vesper_strands);
                 if cut!=12. {vesper_coverage*=1.-smoothstep(.75,.92,s.uv.y+.1*vesper_strands);}
+                // An afro is deep, and at its edge light comes through. No shell shows there.
+                if cut==7. {
+                    let front=dot(normalize(s.normal),normalize(-s.view_position));
+                    vesper_coverage=vesper_quarters(vesper_coverage*smoothstep(.1,.75,front));
+                }
             }
             if single {color=tint*shade*mix(.62,1.,smoothstep(0.,.3,s.uv.y));}
         } else if u.custom[8].w==2. {

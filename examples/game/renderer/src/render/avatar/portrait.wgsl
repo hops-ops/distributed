@@ -17,5 +17,5 @@ fn deform(position:vec3<f32>,normal:vec3<f32>,uv:vec2<f32>)->vec3<f32> {
     // The fewer are drawn, the wider they are (`thin` in avatar.rs).
     if kind==5. {return vesper_ribbon(moved,normal,(uv.x+.01)*(u.custom[7].y-1.));}
     // The locks that are left are inside of the curls, but a loc is seen as it is.
-    return moved-normal*select(.012,0.,u.custom[8].w==12.);
+    return moved-normal*select(select(.012,.02,u.custom[8].w==7.),0.,u.custom[8].w==12.);
 }

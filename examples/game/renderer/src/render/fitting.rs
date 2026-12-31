@@ -615,8 +615,8 @@ impl FittingRoom {
         } else {
             depth(head) - 0.1
         };
-        // From f/5.6 for a figure to f/2 for a face. What moves is sharp all over.
-        let opening = focal / 1000. / (5.6 - 3.6 * zoom) / 2. * f64::from(u8::from(frame > 0));
+        // At f/5.6 the hair behind a face is still hair. What moves is sharp all over.
+        let opening = focal / 1000. / 5.6 / 2. * f64::from(u8::from(frame > 0));
         // Other orders of the same points, or a side of the lens would go with a side of
         // the pixel and of the lamp.
         let [x, y] = lens::spread(frame * 27 % 64);

@@ -19,7 +19,7 @@ const ROOTS: f32 = 0.03;
 const HALF: f32 = 0.0013;
 const HAIRS: f32 = 7.;
 /// The width of a lock for each ribbon inside it, on the head and in a bun or a tail.
-const CORES: [f32; 2] = [0.0018, 0.0007];
+const CORES: [f32; 2] = [0.001, 0.0005];
 /// How far behind the hairline long hair grows from everywhere, in millimetres.
 const EDGE: f32 = 18.;
 /// A lock that begins this close to where others end begins at a tie.
@@ -28,7 +28,7 @@ const TIE: f32 = 0.05;
 const TRIES: usize = 24;
 /// Joints for a metre of straight hair, and the angle that takes one more.
 const JOINTS: f32 = 90.;
-const BEND: f32 = 0.22;
+const BEND: f32 = 0.16;
 /// Joints for a turn of a curl.
 const TURN: f32 = 10.;
 
@@ -108,6 +108,10 @@ struct Lock {
     loose: bool,
     /// Not tied with the others, but one of a few strands beside the face.
     few: bool,
+    /// It is tied, but ends under other hair before the tie.
+    tucked: bool,
+    /// It ends at the nape, and lies on it.
+    nape: bool,
 }
 
 /// Any good spread will do, as long as a character always gets the same hair.
@@ -172,6 +176,8 @@ impl Lock {
                         style: Style::Cut,
                         loose: false,
                         few: false,
+                        tucked: false,
+                        nape: false,
                     });
                 }
             }
@@ -204,10 +210,9 @@ impl Lock {
         let skin = closest(roots, first).map_or(f32::MAX, |root| root.at.distance(first));
         self.loose = style == Style::Tail
             || self.is_tied() && (ending(first) > 4 || skin > ROOTS + self.wide);
-        self.few = self.is_tied()
-            && !self.loose
-            && last.y < first.y - 0.03
-            && ending(last) < ends.len() / 8;
+        let apart = self.is_tied() && !self.loose && ending(last) < ends.len() / 8;
+        self.few = apart && last.y < first.y - 0.03;
+        self.tucked = apart && !self.few;
     }
 
     /// Lay it on the skin where it begins, if it is tied, and where it ends, if it hangs
@@ -215,28 +220,75 @@ impl Lock {
     fn settle(&mut self, roots: &[Root]) {
         let total = self.length();
         let [end, before] = [0., 0.02].map(|back| self.at(total - back).at);
-        let falls = end.y < before.y;
-        let nape = closest(roots, end).is_some_and(|root| root.at.distance(end) < 0.016);
-        if self.loose || self.few || self.curl.x > 0. || !(self.is_tied() || falls && nape) {
+        if self.few {
+            // It falls from the hair above the temple, not in an arc before the forehead.
+            let begins = self.knots.iter().rposition(|knot| {
+                let near = |root: &Root| root.inside > 2. && root.at.distance(knot.at) < ROOTS;
+                roots.iter().any(near)
+            });
+            let most = self.knots.len().saturating_sub(4);
+            self.knots.drain(..begins.unwrap_or(0).min(most));
+            (self.knots[0].arc, self.knots[0].joints) = (0., 0.);
+            self.measure();
             return;
         }
+        if self.loose && self.style == Style::Tied {
+            // The hair under it lies closer than in the pit, and it has to sit on that.
+            if let Some(root) = closest(roots, self.knots[0].at) {
+                let down = root.out * 0.011;
+                self.knots.iter_mut().for_each(|knot| knot.at -= down);
+            }
+        }
         let tied = self.is_tied();
+        self.nape = !tied
+            && self.curl.x == 0.
+            && end.y < before.y
+            && closest(roots, end).is_some_and(|root| root.at.distance(end) < 0.035);
+        if self.loose || !(tied || self.nape) {
+            return;
+        }
+        let was: Vec<Vec3> = self.knots.iter().map(|knot| knot.at).collect();
+        self.lay(&was, roots);
+        // The locks of the pit turn to the tie at the last moment. What is pulled goes there
+        // by the shortest way that the head allows.
+        for _ in 0..if tied { 12 } else { 0 } {
+            for i in 1..self.knots.len() - 1 {
+                let middle = (self.knots[i - 1].at + self.knots[i + 1].at) * 0.5;
+                let near = smooth(0.1, 0.5, self.knots[i].arc / self.length());
+                self.knots[i].at = self.knots[i].at.lerp(middle, 0.7 * near);
+            }
+            self.lay(&was, roots);
+        }
+        let total = self.length();
         for knot in &mut self.knots {
+            let far = if tied { knot.arc } else { total - knot.arc };
+            knot.up *= mix(0.3, 1., smooth(0., 0.05, far));
+        }
+    }
+
+    /// Down to the skin, and out of it again where it was not under it before.
+    fn lay(&mut self, was: &[Vec3], roots: &[Root]) {
+        let (tied, total) = (self.is_tied(), self.length());
+        for (knot, was) in self.knots.iter_mut().zip(was) {
             // A few of them show where the skin is.
-            let Some(root) = closest(roots.iter().step_by(16), knot.at) else {
+            let Some(root) = closest(roots.iter().step_by(24), knot.at) else {
                 return;
             };
             let far = if tied { knot.arc } else { total - knot.arc };
             let off = knot.at - root.at;
-            if off.length() < ROOTS {
-                let most = if tied {
-                    0.002 + 0.13 * far
-                } else {
-                    0.004 + 0.5 * far
-                };
-                knot.at -= root.out * (off.dot(root.out) - most).max(0.);
-                knot.up *= mix(0.3, 1., smooth(0., 0.05, far));
-            }
+            let (least, most, lets_go) = if tied {
+                // What ends under other hair goes into the skin there, or its ends come out.
+                let t = if self.tucked { knot.arc / total } else { 0. };
+                let most = mix(0.002 + 0.13 * far, -0.006, smooth(0.6, 1., t));
+                let least = (*was - root.at).dot(root.out).min(0.002).min(most);
+                (least, most, ROOTS)
+            } else {
+                (f32::MIN, 0.002 + 0.2 * far, 0.045)
+            };
+            // Not at once, or the lock has a corner there.
+            let high = off.dot(root.out);
+            let hold = 1. - smooth(0.4 * lets_go, lets_go, high);
+            knot.at -= root.out * (high - high.clamp(least, most)) * hold;
         }
         self.measure();
     }
@@ -250,9 +302,19 @@ impl Lock {
         self.hair < 0.9 * self.length()
     }
 
+    /// It hangs, and is straight.
+    fn long(&self) -> bool {
+        !self.is_tied() && self.hair.min(self.length()) > 0.15
+    }
+
     /// Combed to a tie, or away from it.
     fn is_tied(&self) -> bool {
         matches!(self.style, Style::Tied | Style::Tail)
+    }
+
+    /// A tail or a plait, and not a bun.
+    fn hangs(&self) -> bool {
+        self.loose && self.at(self.length()).at.y < self.at(0.).at.y - 0.1
     }
 
     /// 1 for hair that is cut, and 0 for hair that is tied and lies closer.
@@ -262,7 +324,7 @@ impl Lock {
 
     /// Its part of all the hair.
     fn share(&self) -> f32 {
-        self.length() * if self.few { 0.015 } else { self.wide }
+        self.length() * if self.few { 0.004 } else { self.wide }
     }
 
     /// Where a hair of it begins.
@@ -279,6 +341,7 @@ impl Lock {
                 mix(-0.008, most.max(0.013).min(0.3 * total), dice.roll())
             }
             Part::Stray => 0.8 * total * dice.roll(),
+            Part::Core if self.loose => 0.,
             Part::Core => 0.05 * total,
         }
     }
@@ -303,6 +366,8 @@ impl Lock {
             Part::Core => {
                 let most = match self.style {
                     _ if self.loose => 0.95,
+                    // Not all at one height, or it is a curtain.
+                    _ if self.long() => mix(0.7, 1., dice.roll()),
                     Style::Spikes => 0.6,
                     _ => 0.85,
                 };
@@ -315,16 +380,20 @@ impl Lock {
     /// or before it, and all their hairs would come out of its very edge. So look from
     /// somewhat farther along the lock, and only at some of the places.
     fn root<'a>(&self, start: f32, roots: &[&'a Root], dice: &mut Dice) -> Option<&'a Root> {
-        let (back, tries) = if self.few {
-            (0.01, 10 * TRIES)
+        let from = if self.few {
+            self.above()
         } else {
-            (0.035, TRIES)
+            self.at(start.max(0.) + 0.035 * dice.roll()).at
         };
-        let from = self.at(start.max(0.) + back * dice.roll()).at;
-        let some: Vec<&Root> = (0..tries.min(roots.len()))
+        let some: Vec<&Root> = (0..TRIES.min(roots.len()))
             .map(|_| roots[(dice.roll() * 0.9999 * roots.len() as f32) as usize])
             .collect();
         closest(some, from)
+    }
+
+    /// Where a strand beside the face has its roots.
+    fn above(&self) -> Vec3 {
+        self.at(0.).at + Vec3::Y * 0.055
     }
 
     /// Half the width of a ribbon in it, and its hairs. A few wide ribbons give it body, and
@@ -334,13 +403,24 @@ impl Lock {
         if self.curl.x > 0. {
             return (0.45 * self.curl.x, HAIRS as u32);
         }
-        let wide = mix(0.45, 1.7, dice.roll().powi(2)) * mix(0.15, 1., smooth(4., 28., inside));
+        let edge = if self.few {
+            0.35
+        } else {
+            // A thin lock is a few hairs, not a few ribbons.
+            mix(0.15, 1., smooth(4., 28., inside)) * (self.wide / 0.006).min(1.)
+        };
+        let wide = mix(0.45, 1.7, dice.roll().powi(2)) * edge;
         match part {
-            Part::Wisp if self.few => (0.25 * HALF * wide, 2),
             Part::Wisp => (HALF * wide, (HAIRS * wide).ceil() as u32),
             Part::Stray => (0.00013, 1),
-            Part::Core if self.few => (0.0004, 16),
-            Part::Core => (0.7 * self.wide, 16),
+            // They turn to the eye, and must not come out at the side of a flat lock.
+            // From 16 on the hairs are thicker (shade.wgsl), or one sees through a
+            // bun, and through long hair to the ear.
+            Part::Core => {
+                let covers = self.loose || !self.is_tied() && self.hair > 0.1;
+                let part = if self.long() { 0.2 } else { 0.35 };
+                (part * self.wide, if covers { 16 } else { 8 })
+            }
         }
     }
 
@@ -439,13 +519,15 @@ impl Hair {
             let run = (joints[(i + 1).min(last)].at - joints[i.max(1) - 1].at).normalize_or_zero();
             let t = i as f32 / last as f32;
             let first = self.position.len() as u32 / 3;
+            let place = mix(part[0], part[1], t);
+            // The fewer of its hairs are left, the narrower, and so is its shadow.
+            let half = half * mix(1., 0.3, smooth(0.35, 1., place));
             for side in [-1., 1.] {
                 self.position.extend(joint.at.to_array());
                 self.along.extend(run.to_array());
                 self.out.extend(joint.out.extend(1.).to_array());
-                self.uv
-                    .extend([side * half * mix(1., 0.55, t * t) - 0.01, joint.sway]);
-                self.place.extend([side, mix(part[0], part[1], t)]);
+                self.uv.extend([side * half - 0.01, joint.sway]);
+                self.place.extend([side, place]);
                 self.tone.extend([joint.light, seed, hairs as f32 / 8.]);
             }
             if i > 0 {
@@ -472,9 +554,16 @@ impl Hair {
             lock.tell(style, &ends, &roots);
             lock.settle(&roots);
         }
+        locks.retain(|lock| {
+            let [first, last] = [0., lock.length()].map(|arc| lock.at(arc).at);
+            // The braid around a bun is a ring as thin as a finger. Seen from its end it
+            // is a stub. And what is left of the strands before the ear is none.
+            let ring = lock.loose && first.distance(last) < 0.01;
+            !ring && (!lock.few || lock.length() > 0.06)
+        });
         if style != Style::Tail {
             for root in &roots {
-                hair.short(root, &mut dice);
+                hair.short(root, style, &mut dice);
             }
         }
         hair.volume(&locks, &roots, budget, &mut dice);
@@ -506,11 +595,13 @@ impl Hair {
             let room = budget.saturating_sub(self.triangles()) as f32;
             let end = self.triangles() + (room * (lock.share() / left).min(1.)) as usize;
             left -= lock.share();
-            // A strand beside the face comes out of the other hair.
-            let least = if lock.few { 18. } else { REACH };
-            let near = roots
-                .iter()
-                .filter(|root| root.inside > least && lock.reaches(root.at));
+            let near = roots.iter().filter(|root| {
+                if lock.few {
+                    root.inside > 12. && root.at.distance(lock.above()) < 0.04
+                } else {
+                    root.inside > REACH && lock.reaches(root.at)
+                }
+            });
             let near: Vec<_> = near.filter(|_| !lock.loose).collect();
             let wisps = Wisps::of(lock, dice);
             // A core must not be seen, and at the hairline there is nothing to hide it.
@@ -520,10 +611,10 @@ impl Hair {
             });
             let mut cores = match deep {
                 _ if lock.curl.x > 0. => 0,
-                _ if lock.few => (lock.wide / 0.001) as usize,
                 None => 0,
                 // The thin ones hide nothing.
-                _ if !lock.is_tied() && lock.wide < 0.0035 => 0,
+                _ if lock.few || !lock.is_tied() && lock.wide < 0.0035 => 0,
+                _ if lock.long() => (lock.wide / 0.0009) as usize,
                 _ => (lock.wide / CORES[usize::from(lock.loose)]) as usize,
             };
             while self.triangles() < end {
@@ -537,7 +628,7 @@ impl Hair {
                 };
                 let before = (self.position.len() / 3, self.index.len());
                 let mut start = lock.start(part, dice);
-                if part == Part::Core && !lock.few {
+                if part == Part::Core {
                     start = start.max(deep.unwrap_or(0.));
                 }
                 self.strand(lock, &wisps.one(lock, dice), part, start, &near, dice);
@@ -597,8 +688,7 @@ impl Hair {
         let total = lock.length();
         let curly = lock.curl.x > 0.;
         let stray = part == Part::Stray;
-        let rooted = !curly && (part == Part::Wisp || part == Part::Core && lock.few);
-        let root = if rooted {
+        let root = if part == Part::Wisp && !curly {
             lock.root(start, roots, dice)
         } else {
             None
@@ -614,8 +704,10 @@ impl Hair {
         let own = Vec2::new(dice.around() + dice.around(), dice.around() + dice.around())
             * match lock.style {
                 _ if curly => 0.,
-                _ if lock.few => 0.006 * dice.roll().powi(2),
+                _ if lock.few => 0.005 * dice.roll().powi(2),
                 Style::Tied if !lock.loose => 0.0075,
+                // A bun is smooth.
+                Style::Tied => 0.0008,
                 _ => 0.0035,
             };
         let close = match lock.style {
@@ -634,16 +726,17 @@ impl Hair {
         let layer = match part {
             Part::Wisp => wisp.layer,
             Part::Stray => 1.05,
+            // Straight hair lies flat, and what is wide would come out between it.
+            Part::Core if lock.long() => mix(0., 0.4, dice.roll()),
             // Up to just under its surface, or the head is seen through it.
             Part::Core => mix(0.3, 0.65, dice.roll()),
         };
         let [from, to] = [start, start + length].map(|arc| lock.at(arc).joints);
         let n = match part {
-            Part::Wisp => to - from,
             Part::Stray => (to - from).max(5.),
-            // Nobody sees the corners of that.
-            Part::Core if !lock.few => 0.5 * (to - from),
-            Part::Core => to - from,
+            // There are many, and nobody sees the corners where hair is straight.
+            Part::Core if lock.long() => 0.5 * (to - from),
+            _ => to - from,
         };
         let inside = root.map_or(f32::MAX, |root| root.inside);
         // Those are seen one by one, and their corners too, most of all where they rise.
@@ -709,7 +802,8 @@ impl Hair {
                 light: knot.light
                     * wisp.light
                     * match part {
-                        Part::Core if lock.few => 0.35,
+                        // Between the hairs that hang over it there is no shine.
+                        Part::Core if lock.long() => 0.35,
                         Part::Core => 0.6,
                         _ => 1.,
                     }
@@ -721,16 +815,19 @@ impl Hair {
             });
         }
         if let Some(root) = root {
-            plant(&mut joints, root, length, lock.is_tied());
+            plant(&mut joints, root, length, lock);
         }
         let (half, hairs) = lock.ribbon(part, inside, dice);
-        // What is tied is all as long as the way to the tie.
-        let ends = if lock.is_tied() && !lock.few {
-            0.35
-        } else {
-            1.
+        let ends = match part {
+            // What is tied is all as long as the way to the tie.
+            _ if lock.hangs() => 0.6,
+            _ if lock.is_tied() && !lock.few => 0.35,
+            // A fringe or a bob is cut straight.
+            Part::Core if lock.long() => 0.75,
+            Part::Wisp if lock.long() => 0.88,
+            _ => 1.,
         };
-        let begins = if root.is_some() || lock.loose && part == Part::Wisp {
+        let begins = if root.is_some() || lock.loose && part != Part::Stray {
             0.2
         } else {
             0.
@@ -740,7 +837,7 @@ impl Hair {
 
     /// Hair that is short, where nothing longer covers the skin: thin and fine at the
     /// hairline, and lying the way of the locks nearby.
-    fn short(&mut self, root: &Root, dice: &mut Dice) {
+    fn short(&mut self, root: &Root, style: Style, dice: &mut Dice) {
         // Nobody would see most of what is under a lock.
         let under = root.inside > 16. && root.near.min(root.aside) < 0.004;
         if under && dice.roll() < if root.above > 0.006 { 0.95 } else { 0.6 } {
@@ -748,11 +845,17 @@ impl Hair {
         }
         let side = root.out.cross(root.way);
         let way = (root.way + side * 0.9 * dice.around()).normalize_or_zero();
-        // Far from the locks it is cut shorter and shorter.
+        // Far from the locks it is cut shorter and shorter, but not at once where they
+        // fall, or they would end in a tuft above a bare nape.
+        let fades = if style == Style::Cut { 0.09 } else { 0.032 };
         let length = mix(0.3, 1., smooth(-2., 14., root.inside))
-            * mix(1., 0.12, smooth(0.008, 0.032, root.aside))
+            * mix(1., 0.12, smooth(0.008, fades, root.aside))
             * mix(0.6, 1.3, dice.roll())
             * 0.022;
+        // The rest is stubble, and in the paint of the skin.
+        if length < 0.0045 {
+            return;
+        }
         let lift = 0.0025 * mix(0.4, 1.3, dice.roll());
         let curve = 0.06 * dice.around();
         let light = 0.2 * mix(0.6, 1.2, dice.roll());
@@ -783,13 +886,15 @@ fn closest<'a>(roots: impl IntoIterator<Item = &'a Root>, to: Vec3) -> Option<&'
 }
 
 /// Let a hair begin at a root, and from there join the others.
-fn plant(joints: &mut [Joint], root: &Root, length: f32, tied: bool) {
+fn plant(joints: &mut [Joint], root: &Root, length: f32, lock: &Lock) {
+    let tied = lock.is_tied();
     let first = joints[0].at;
     let from = root.at - root.out * 0.0006;
     let off = from - first;
     // What is tied is pulled straight from its root to where the others are.
     let reach = if tied { 0.045 } else { 0.012 };
-    let reach = (3. * off.length()).max(reach).min(0.8 * length);
+    let most = if lock.few { 0.04 } else { 0.8 * length };
+    let reach = (3. * off.length()).max(reach).min(most);
     let mut s = 0.;
     let mut last = first;
     let arcs: Vec<f32> = joints
@@ -803,7 +908,9 @@ fn plant(joints: &mut [Joint], root: &Root, length: f32, tied: bool) {
     let i = arcs.partition_point(|s| *s < reach).min(joints.len() - 1);
     let (to, run) = (joints[i].at, joints[i].at - joints[i - 1].at);
     let far = from.distance(to);
-    let start = ((to - from).normalize_or_zero() + root.out * 0.25) * far;
+    // A strand that falls over the temple has to get around it.
+    let lift = if lock.few { 0.6 } else { 0.25 };
+    let start = ((to - from).normalize_or_zero() + root.out * lift) * far;
     let end = run.normalize_or_zero() * far;
     for (joint, s) in joints.iter_mut().zip(&arcs) {
         let near = (1. - s / arcs[i]).max(0.);
@@ -885,18 +992,24 @@ impl Wisps {
 impl Wisp {
     fn new(lock: &Lock, dice: &mut Dice) -> Self {
         let curly = lock.curl.x > 0.;
-        let free = if lock.few {
-            0.4
-        } else {
-            mix(0.3, 1., lock.free())
+        let free = match lock.style {
+            _ if lock.few => 0.4,
+            // The strands of a braid are only a centimetre wide.
+            Style::Tied if lock.loose => 0.04,
+            _ if lock.nape => 0.12,
+            _ => mix(0.3, 1., lock.free()),
         };
         // Short hair has no room for a wave, and long hair hangs straight. A few strands
         // beside a face are curved already.
         let long = lock.hair.min(lock.length());
         let wave = if lock.few {
             0.002
-        } else if lock.style == Style::Tied && !lock.loose {
-            0.004
+        } else if lock.style == Style::Tied {
+            if lock.loose {
+                0.0004
+            } else {
+                0.004
+            }
         } else if lock.style != Style::Cut {
             0.0015
         } else {
@@ -1202,6 +1315,50 @@ mod tests {
             before < edge && 2 * edge < behind,
             "{before} {edge} {behind}"
         );
+    }
+
+    #[test]
+    fn tied_hair_goes_around_the_head() {
+        // A lock over half a ball, that is higher in the middle than pulled hair is.
+        let on = |turn: f32, far: f32| far * Vec3::new(0., turn.sin(), turn.cos());
+        let turns = |n: usize| (0..=n).map(move |i| std::f32::consts::PI * i as f32 / n as f32);
+        let roots: Vec<_> = turns(960)
+            .map(|turn| Root {
+                at: on(turn, 0.09),
+                out: on(turn, 1.),
+                way: Vec3::ZERO,
+                inside: 30.,
+                near: 0.,
+                above: 0.,
+                aside: 0.,
+            })
+            .collect();
+        let (mut position, mut normal, mut uv) = (vec![], vec![], vec![]);
+        for turn in turns(12) {
+            for side in [-1., 1.] {
+                let at = on(turn, 0.092 + 0.025 * turn.sin()) + Vec3::X * 0.005 * side;
+                position.push(at.to_array());
+                normal.push(on(turn, 1.).to_array());
+                uv.push([side, turn]);
+            }
+        }
+        let count = position.len();
+        for tucked in [false, true] {
+            let mut lock = Lock::all(&Ribbons {
+                position: &position,
+                normal: &normal,
+                uv: &uv,
+                size: &vec![[0., 1.]; count],
+                curl: &vec![[0.; 2]; count],
+                light: &vec![0.2; count],
+            })
+            .remove(0);
+            (lock.style, lock.tucked) = (Style::Tied, tucked);
+            lock.settle(&roots);
+            let high: Vec<_> = lock.knots.iter().map(|k| k.at.length() - 0.09).collect();
+            assert!((0. ..0.015).contains(&high[6]), "{high:?}");
+            assert_eq!(high[12] < 0., tucked, "{high:?}");
+        }
     }
 
     #[test]

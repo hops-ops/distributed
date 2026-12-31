@@ -436,6 +436,7 @@ function tied(b, cap, id) {
 			}
 		} else {
 			const length = plait ? 0.285 : 0.3;
+			// A plait lies on the chest, in front of the shoulder. A tail hangs behind it.
 			const base = (t) =>
 				tie
 					.clone()
@@ -443,7 +444,7 @@ function tied(b, cap, id) {
 						V(
 							sign * ((plait ? 0.033 : 0.083) * (1 - exp(-6 * t)) + 0.019 * sin(7 * t) * t),
 							-length * t + (plait ? 0 : 0.049) * sin(3.9 * t),
-							plait ? -0.012 * sin(3 * t) + 0.155 * t * t : -0.07 * sin(t * 2.63) - 0.13 * t * t
+							plait ? 0.185 * t ** 1.25 : -0.07 * sin(t * 2.63) - 0.13 * t * t
 						)
 					);
 			const count = plait ? 6 : 14;
