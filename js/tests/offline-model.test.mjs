@@ -192,7 +192,7 @@ class Judge {
 	/** The credential changed: the page holds nothing any more. */
 	renew(known) {
 		known.nobody = true;
-		known.scope = known.emptiedBy = undefined;
+		known.scope = known.emptiedBy = known.before = undefined;
 		known.page.generation += 1;
 		/** The lists, and the columns of rows with their revision, the server gave this page. */
 		known.given = new Set();
@@ -232,9 +232,10 @@ class Judge {
 			const rights = rightsOf(scope);
 			if (known.scope !== undefined && !same(known.scope, rights)) {
 				if (dropped && same(known.scope, rightsOf(page.replica.scope ?? {}))) continue;
-				const { nobody } = known;
+				const { nobody, scope: under, given, texts: said } = known;
 				this.renew(known);
 				known.nobody = nobody;
+				known.before = { scope: under, given, texts: said };
 				known.emptiedBy = query;
 			}
 			known.scope = rights;
@@ -268,13 +269,20 @@ class Judge {
 		);
 	}
 
+	/** An answer under another scope is heard here a moment before the replica takes it in. */
+	#held(known) {
+		const { page, before } = known;
+		return before !== undefined && same(before.scope, rightsOf(page.replica.scope ?? {})) ? before : known;
+	}
+
 	#screen(known, query) {
 		this.#hear();
 		const { page } = known;
+		const held = this.#held(known);
 		const { complete, stale, data } = page.shown(query) ?? {};
 		if (data === undefined) return;
 		const { user, causes } = known.stores.at(-1);
-		const copied = texts(data).filter((text) => !known.texts.has(text));
+		const copied = texts(data).filter((text) => !held.texts.has(text));
 		if (copied.length > 0) {
 			const what = `${query} shows ${copied[0]} to ${user}`;
 			assert.ok(stale, `${what} as fresh`);
@@ -287,9 +295,9 @@ class Judge {
 		}
 		if (!complete || stale || known.predicting) return;
 		const given =
-			reads(query).every((name) => known.given.has(name)) &&
+			reads(query).every((name) => held.given.has(name)) &&
 			(data.todos ?? []).every((todo) =>
-				FIELDS[query].every((name) => known.given.has(`${life(todo)}.${name}`))
+				FIELDS[query].every((name) => held.given.has(`${life(todo)}.${name}`))
 			);
 		assert.ok(given, `${query} shows the copy as the server's word`);
 		if (!known.fresh.has(query)) known.fresh.set(query, new Set());
