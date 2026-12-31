@@ -117,6 +117,16 @@ the baked pictures are. They are part of our Vesper work under the
 The photographs of the part swap ([`swap`](swap)) are painted with the same components.
 They stay on the machine that makes them.
 
+## Shapes of heads
+
+[`shape/fit.py`](shape/fit.py) mixes the 170 head shapes of
+[Google GNM v4](https://huggingface.co/google/gnm-v4/tree/8d61589a34a9d2edbaf29a36bf280421f3aab632/v4_0),
+Apache License 2.0, of which [`GNM-LICENSE.txt`](GNM-LICENSE.txt) holds a copy. We
+remove what moves, turns or scales a whole head, continue them into our neck and add moves
+of our own. The code is ours, and the shapes are not in this repository: a
+`shape/<name>.bin` holds how far each vertex of one head moves. The portraits show no real
+person: they are painted as those of the part swap.
+
 ## The question for judges
 
 What a judge is asked in [`swap/question.txt`](swap/question.txt), and that the reasons

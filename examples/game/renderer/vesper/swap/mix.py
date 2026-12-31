@@ -291,7 +291,7 @@ if __name__ == "__main__":
     out.mkdir(parents=True, exist_ok=True)
     marks = json.loads((args.shots / args.set / "ears.json").read_text()) if turned else {}
     rows = []
-    for n in range(8):
+    for n in sorted(int(path.stem) for path in (args.shots / args.set).glob("[0-9].png")):
         read = lambda folder: cv2.imread(str(args.shots / folder / f"{n}.png"))
         ours, photograph = read("ours"), read(args.set)
         shot = Shot(args.shots, n)

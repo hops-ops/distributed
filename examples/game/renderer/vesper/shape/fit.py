@@ -1,0 +1,344 @@
+# /// script
+# requires-python = ">=3.11"
+# dependencies = ["numpy==2.2.6", "scipy==1.15.3"]
+# ///
+"""Give a character the face of some portraits.
+
+    node vesper/generate.mjs <gnm-studio> --rest <rest>
+    uv run vesper/shape/fit.py <gnm> <rest> kael
+
+Reads shape/<name>.json. For each picture of the same face it has "size", "points", where the
+points of points.json are, in pixels from the corner and, for one that is hidden or has no
+corner to aim at, how unsure that is in millimetres, "outline", places on the edge of the
+cheeks and the jaw, "profile", places on the middle of the face seen from the side, and
+"turned", about how many degrees the head is turned to its left, if that is much. Writes
+shape/<name>.bin, which generate.mjs adds to the model, and puts into the json how it went.
+
+ 1. The head is placed before each lens, and the 170 head shapes of GNM are mixed until the
+    points meet. Each is a normal variable among people: the further from 0 it is, what our
+    head has of it included, the more it costs, so the face is one that there could be. A
+    picture does not say how large a head is or where: ours keeps its size and its neck.
+ 2. What is still missing moves the skin around each point, smoothly and to 0 where the head
+    ends. One picture says nothing about how far a point is from the lens; the one from
+    another side does.
+
+<gnm> holds gnm_body.npz and gnm_head.npz of GNM v4: huggingface.co/google/gnm-v4, Apache
+License 2.0. The studio's body has the vertices of the first, in its order.
+"""
+
+import argparse
+import json
+from pathlib import Path
+
+import numpy as np
+from scipy.optimize import least_squares
+from scipy.sparse import coo_matrix, diags, identity, kron
+from scipy.sparse.linalg import splu
+from scipy.spatial import cKDTree
+from scipy.spatial.transform import Rotation
+
+HERE = Path(__file__).parent
+# The creator's portrait lens: 85 mm on film 24 mm high.
+LENS = 85 / 24
+# How sure a mark is, in millimetres on the face. An outline has no corner to aim at.
+MARK, EDGE = 0.7, 1.5
+# Our head is a mix of the shapes up to this, in square metres over all its vertices.
+DOUBT = 1e-5
+# About what a head turns.
+PIVOT = np.array([0, 1.6, 0.05])
+
+
+def group(gnm, name):
+    return gnm["vertex_groups"][list(gnm["vertex_group_names"]).index(name)] > 0.5
+
+
+class Head:
+    def __init__(self, body, head, rest):
+        self.rest = rest.astype(float)
+        template = body["template_vertex_positions"].astype(float)
+        self.eyes = {side: group(body, f"{side}_eye") for side in ("left", "right")}
+        self.sockets = group(body, "eye_sockets")
+        self.side = np.sign(template[:, 0])
+        self.joints = [str(name) for name in body["joint_names"]]
+        self.triangles = body["triangles"]
+        skin = group(body, "skin")
+        x, y, z = template.T
+        face = group(body, "hockey_mask")
+        links = np.sort(np.concatenate([self.triangles[:, [0, 1]], self.triangles[:, [1, 2]], self.triangles[:, [2, 0]]]), 1)
+        links = np.unique(links, axis=0)
+        # What can be the edge of a face: a cheek or the jaw, or from the side its middle.
+        cheek = face & (abs(x) > 0.025)
+        middle = skin & (abs(x) < 0.025) & (y > 1.48) & (z > 0.09)
+        self.edge = {"outline": links[cheek[links].all(1)], "profile": links[middle[links].all(1)]}
+
+        # Both models have the same head at rest, in another place and order. Only at the neck
+        # the one with a body goes on differently.
+        other = head["template_vertex_positions"].astype(float)
+        shift = template[group(body, "eyes")].mean(0) - other[group(head, "eyes")].mean(0)
+        apart, same = cKDTree(template).query(other + shift)
+        known = (apart < 1e-5) & (other[:, 1] + shift[1] > 1.47)
+        assert len(set(same[known])) == known.sum() > 0.75 * len(known), "not the two models of one release"
+        # The throat goes along with the jaw: a neck of its own is not to be seen in a face.
+        known &= ~(skin & ~face & (y < 1.53))[same]
+        same = same[known]
+
+        # The studio makes a body as tall as it has to be, and GNM's shapes with it.
+        scale = np.ptp(self.rest[:, 1]) / np.ptp(template[:, 1])
+        count = sum(str(name).startswith("head") for name in head["identity_names"])
+        shapes = head["vertex_identity_basis"][:count, known].astype(float) * scale
+        # Take out what moves, turns or scales the whole head.
+        place = self.rest[same] - PIVOT
+        turns = [np.cross(axis, place) for axis in np.eye(3)]
+        ways = np.stack([*(np.tile(axis, (len(place), 1)) for axis in np.eye(3)), *turns, place]).reshape(7, -1)
+        shapes -= (np.linalg.lstsq(ways.T, shapes.reshape(count, -1).T, rcond=None)[0].T @ ways).reshape(shapes.shape)
+        # What our head has of the shapes already.
+        apart = (self.rest[same] - scale * template[same]).ravel()
+        apart -= np.linalg.lstsq(ways.T, apart, rcond=None)[0] @ ways
+        flat = shapes.reshape(count, -1)
+        self.now = np.linalg.solve(flat @ flat.T + DOUBT * np.eye(count), flat @ apart)
+        # Below, down to where clothes have been cut to the body, the skin goes from one to
+        # the other.
+        self.shapes = np.zeros((count, *self.rest.shape))
+        self.shapes[:, same] = shapes
+        self.skin = np.flatnonzero(skin & (y > 1.40))
+        self.held = np.zeros(len(template), bool)
+        self.held[same] = True
+        self.still = y < 1.42
+        self.bend = self.bending()
+        fixed = (self.held | self.still)[self.skin]
+        loose = ~fixed
+        flat = self.shapes[:, self.skin].transpose(1, 0, 2).reshape(len(self.skin), -1)
+        solve = splu(self.bend[loose][:, loose].tocsc())
+        flat[loose] = solve.solve(-(self.bend[loose][:, fixed] @ flat[fixed]))
+        self.shapes[:, self.skin] = flat.reshape(len(self.skin), count, 3).transpose(1, 0, 2)
+        # numpy warns of overflow in products on some Macs where there is none.
+        assert np.isfinite(self.shapes).all()
+        # The lips lie on each other and the lids on the eyes.
+        lips = [np.flatnonzero(group(body, f"{which}_lip")) for which in ("upper", "lower")]
+        away, near = cKDTree(self.rest[lips[1]]).query(self.rest[lips[0]])
+        self.lips = np.stack([lips[0], lips[1][near]], 1)[(away > 0) & (away < 5e-4)]
+        self.lids = {}
+        for side, eye in self.eyes.items():
+            around = np.flatnonzero(group(body, f"{side}_orbital_region"))
+            away, _ = cKDTree(self.rest[eye]).query(self.rest[around])
+            self.lids[side] = around[away < 1.2e-3]
+
+    def bending(self):
+        """The cost of a move of the skin that is not that of the skin around, as a matrix."""
+        place = np.full(len(self.rest), -1)
+        place[self.skin] = np.arange(len(self.skin))
+        faces = place[self.triangles]
+        faces = faces[(faces >= 0).all(1)]
+        a, b = np.concatenate([faces[:, [0, 1]], faces[:, [1, 2]], faces[:, [2, 0]]]).T
+        near = 1 / np.maximum(np.linalg.norm(self.rest[self.skin[a]] - self.rest[self.skin[b]], axis=1), 1e-4)
+        links = coo_matrix((np.r_[near, near], (np.r_[a, b], np.r_[b, a])), (len(self.skin),) * 2).tocsr()
+        away = diags(1 / np.asarray(links.sum(1)).ravel()) @ links - diags(np.ones(len(self.skin)))
+        return (away.T @ away + 1e-7 * diags(np.ones(len(self.skin)))).tocsr()
+
+    def closed(self, moves):
+        """What is missing after such moves for the lips to meet and the lids to lie on the
+        eyes as before, in the form of Picture.sight."""
+        rows, vertices, ways, wanted = [], [], [], []
+
+        def row(ids, way, missing):
+            """The sum of the moves of some vertices, each along its own way."""
+            rows.extend([len(wanted)] * len(ids))
+            vertices.extend(ids)
+            ways.extend(way)
+            wanted.append(missing)
+
+        for pair in self.lips:
+            for axis in np.eye(3):
+                row(pair, [axis, -axis], -axis @ (moves[pair[0]] - moves[pair[1]]))
+        for side, eye in self.eyes.items():
+            around = np.flatnonzero(self.sockets & (self.side == self.side[eye][0]))
+            before, after = self.rest[eye], (self.rest + moves)[eye]
+            for lid in self.lids[side]:
+                out = (self.rest + moves)[lid] - after.mean(0)
+                gap = np.linalg.norm(self.rest[lid] - before.mean(0)) - np.ptp(before[:, 0]) / 2
+                out, reach = out / np.linalg.norm(out), np.linalg.norm(out) - np.ptp(after[:, 0]) / 2
+                row([lid, *around], [out, *np.tile(-out / len(around), (len(around), 1))], gap - reach)
+        columns = 3 * np.array(vertices)[:, None] + np.arange(3)
+        ways = coo_matrix(
+            (np.array(ways).ravel(), (np.repeat(rows, 3), columns.ravel())), (len(wanted), moves.size)
+        )
+        return ways.tocsc(), np.array(wanted), np.full(len(wanted), 0.05)
+
+    def eased(self, sights, free):
+        """Move the skin so that the marks are met and no fold appears."""
+        inside = np.repeat(np.isin(np.arange(len(self.rest)), self.skin), 3)
+        system = kron(self.bend + diags(1e-7 + 10.0 * self.still[self.skin]), identity(3)).tocsc()
+        right = np.zeros(3 * len(self.skin))
+        for ways, wanted, unsure in sights:
+            ways = ways[:, inside]
+            system += free * ways.T @ diags((MARK / unsure) ** 2) @ ways
+            right += free * ways.T @ (wanted * (MARK / unsure) ** 2)
+        moves = np.zeros_like(self.rest)
+        moves[self.skin] = splu(system.tocsc()).solve(right).reshape(-1, 3)
+        # What lies in the skin goes along: an eye as one piece, the rest with what is beside it.
+        inner = np.setdiff1d(np.flatnonzero(self.held), self.skin)
+        away, near = cKDTree(self.rest[self.skin]).query(self.rest[inner], k=12)
+        share = 1 / np.maximum(away, 1e-4)
+        moves[inner] = (moves[self.skin[near]] * share[..., None]).sum(1) / share.sum(1)[:, None]
+        for eye in self.eyes.values():
+            moves[eye] = moves[self.sockets & (self.side == self.side[eye][0])].mean(0)
+        return moves
+
+    def joined(self, moves):
+        """How far each joint moves: an eye turns about its own middle."""
+        joints = np.zeros((len(self.joints), 3))
+        for side, eye in self.eyes.items():
+            joints[self.joints.index(f"{side}_eye")] = moves[eye].mean(0)
+        return joints
+
+
+class Picture:
+    def __init__(self, head, marks, points):
+        self.size = marks["size"]
+        names = list(marks["points"])
+        self.ids = np.array([points[name] for name in names])
+        self.at = np.array([marks["points"][name][:2] for name in names], float)
+        self.unsure = np.array([(*marks["points"][name], MARK)[2] for name in names])
+        self.names = names
+        self.outline = np.array([*marks.get("outline", []), *marks.get("profile", [])], float).reshape(-1, 2)
+        self.kinds = [kind for kind in ("outline", "profile") for _ in marks.get(kind, [])]
+        self.turned = np.radians(marks.get("turned", 0))
+        self.head = head
+
+    def see(self, view, positions):
+        """Pixels, and metres from the lens."""
+        seen = Rotation.from_rotvec(view[:3]).apply(positions - PIVOT) + [view[3], view[4], -view[5]]
+        away = -seen[:, 2]
+        focal = LENS * self.size
+        return self.size / 2 + focal * np.stack([seen[:, 0], -seen[:, 1]], 1) / away[:, None], away
+
+    def edges(self, view, positions):
+        """Where the face ends at the height of each place on the outline: on the line between
+        which two vertices, and how far along it."""
+        seen, _ = self.see(view, positions)
+        found = []
+        for kind, (x, y) in zip(self.kinds, self.outline):
+            a, b = self.head.edge[kind].T
+            along = (y - seen[a, 1]) / np.where(seen[a, 1] == seen[b, 1], np.inf, seen[b, 1] - seen[a, 1])
+            across = np.sign(x - self.size / 2) * (seen[a, 0] + along * (seen[b, 0] - seen[a, 0]))
+            here = (along >= 0) & (along <= 1)
+            assert here.any(), f"the outline has a place beside no face: {x:.0f}, {y:.0f}"
+            most = np.where(here, across, -np.inf).argmax()
+            found.append((a[most], b[most], along[most]))
+        return np.array(found).reshape(-1, 3)
+
+    def misses(self, view, positions, edges):
+        """How far each mark is from its place on the face, across the picture, in millimetres."""
+        seen, away = self.see(view, positions[self.ids])
+        points = (self.at - seen) * (1000 * away / (LENS * self.size))[:, None]
+        a, b, along = edges[:, 0].astype(int), edges[:, 1].astype(int), edges[:, 2:]
+        seen, away = self.see(view, positions[a] * (1 - along) + positions[b] * along)
+        # Along an edge a place can be anywhere.
+        return points, (self.outline[: len(edges)] - seen)[:, 0] * 1000 * away / (LENS * self.size)
+
+    def sight(self, view, positions, edges):
+        """For each direction in which a mark was seen, what of a move of every vertex counts
+        along it, how much is missing, and how unsure that is; in metres."""
+        right, up, _ = Rotation.from_rotvec(view[:3]).as_matrix()
+        points, sides = self.misses(view, positions, edges)
+        a, b, along = edges.T
+        vertices = np.r_[self.ids, self.ids, a, b].astype(int)
+        shares = np.r_[np.ones(2 * len(self.ids)), 1 - along, along]
+        count = len(self.ids)
+        rows = np.r_[np.arange(2 * count), np.tile(2 * count + np.arange(len(edges)), 2)]
+        ways = shares[:, None] * np.where((rows >= count)[:, None] & (rows < 2 * count)[:, None], -up, right)
+        ways = coo_matrix(
+            (ways.ravel(), (np.repeat(rows, 3), (3 * vertices[:, None] + np.arange(3)).ravel())),
+            (2 * count + len(edges), positions.size),
+        )
+        unsure = np.r_[self.unsure, self.unsure, np.full(len(edges), EDGE)]
+        return ways.tocsc(), np.r_[points.T.ravel(), sides] / 1000, unsure
+
+
+def mix(head, pictures, cost=None):
+    """The place of the head in each picture and the shares of the shapes, by turns with where
+    the edges are. Without a cost the head stays as it is."""
+    count, views = len(head.shapes), 6 * len(pictures)
+    found = np.zeros(views + count)
+    found[1:views:6] = [picture.turned for picture in pictures]
+    found[5:views:6] = 1.85
+    scale = np.r_[np.tile([0.01] * 5 + [0.1], len(pictures)), np.ones(count)]
+    edges = [np.zeros((0, 3)) for _ in pictures]
+    for turn in range(30):
+        used = np.unique(np.concatenate([np.r_[p.ids, e[:, :2].astype(int).ravel()] for p, e in zip(pictures, edges)]))
+        rest, shapes = head.rest[used], head.shapes[:, used]
+        here = np.zeros_like(head.rest)
+
+        def misses(x):
+            here[used] = rest + np.tensordot(x[views:], shapes, 1)
+            missed = [(cost or 0) * (head.now + x[views:])]
+            for picture, view, edge in zip(pictures, x[:views].reshape(-1, 6), edges):
+                points, sides = picture.misses(view, here, edge)
+                missed += [(points / picture.unsure[:, None]).ravel(), sides / EDGE]
+            return np.concatenate(missed)
+
+        # First where the head is, and only then what it looks like.
+        start, free = found.copy(), views if turn == 0 or cost is None else len(found)
+        part = lambda x: misses(np.r_[x, start[free:]])
+        found[:free] = least_squares(part, start[:free], x_scale=scale[:free], loss="soft_l1", f_scale=2).x
+        if turn > 1 and np.abs((found - start) / scale).max() < 0.1:
+            break
+        positions = head.rest + np.tensordot(found[views:], head.shapes, 1)
+        edges = [p.edges(view, positions) for p, view in zip(pictures, found[:views].reshape(-1, 6))]
+    return found[:views].reshape(-1, 6), found[views:]
+
+
+def summary(misses):
+    return {"median mm": round(float(np.median(misses)), 2), "largest mm": round(float(misses.max()), 2)}
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("gnm", type=Path)
+    parser.add_argument("rest", type=Path)
+    parser.add_argument("name")
+    parser.add_argument("--cost", type=float, default=1, help="of a shape one deviation from the mean")
+    parser.add_argument("--free", type=float, default=0.01, help="how much of the rest the skin makes good")
+    args = parser.parse_args()
+    path = HERE / f"{args.name}.json"
+    marks = json.loads(path.read_text())
+    points = json.loads((HERE / "points.json").read_text())
+    gnm = [np.load(args.gnm / f"gnm_{part}.npz", allow_pickle=False) for part in ("body", "head")]
+    head = Head(*gnm, np.fromfile(args.rest / f"{args.name}.f32", "<f4").reshape(-1, 3))
+    pictures = [Picture(head, picture, points) for picture in marks["pictures"]]
+
+    def errors(views, positions):
+        """For each picture, how far each mark and each place on the outline is off."""
+        found = []
+        for picture, view in zip(pictures, views):
+            across, sides = picture.misses(view, positions, picture.edges(view, positions))
+            found.append((np.linalg.norm(across, axis=1), abs(sides)))
+        return found
+
+    def summaries(views, positions):
+        return [summary(np.concatenate(missed)) for missed in errors(views, positions)]
+
+    # As it was, in the best place it can have.
+    before = mix(head, pictures)[0]
+    record = {"before": summaries(before, head.rest)}
+    views, shares = mix(head, pictures, args.cost)
+    moves = np.tensordot(shares, head.shapes, 1)
+    mixed = head.rest + moves
+    record["mixed"] = summaries(views, mixed)
+    for when, now in (("before", head.now), ("mixed", head.now + shares)):
+        record[f"shares {when}"] = {"largest": round(float(abs(now).max()), 2), "length": round(float(np.linalg.norm(now)), 2)}
+    sights = [p.sight(v, mixed, p.edges(v, mixed)) for p, v in zip(pictures, views)]
+    moves += head.eased([*sights, head.closed(moves)], args.free)
+    record["fitted"] = summaries(views, head.rest + moves)
+    record["largest move mm"] = round(float(1000 * np.linalg.norm(moves, axis=1).max()), 1)
+    record["views"] = np.round(views, 5).tolist()
+    marks["fit"] = record
+    path.write_text(json.dumps(marks, indent="\t") + "\n")
+    rows = np.round(1e6 * np.r_[moves, head.joined(moves)]).astype(int)
+    moved = np.flatnonzero(rows.any(1))
+    assert abs(rows).max() < 2**15, "a vertex moves more than 32 mm"
+    np.c_[moved.astype("<u2"), rows[moved].astype("<i2").view("<u2")].astype("<u2").tofile(HERE / f"{args.name}.bin")
+    print(json.dumps(record, indent="\t"))
+    for number, (picture, (missed, _)) in enumerate(zip(pictures, errors(views, head.rest + moves))):
+        for name, error in sorted(zip(picture.names, missed), key=lambda p: -p[1])[:5]:
+            print(f"picture {number}, {name}: {error:.2f} mm")

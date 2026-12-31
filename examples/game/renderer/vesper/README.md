@@ -507,6 +507,8 @@ uv run vesper/swap/judge.py score <out> --set into-held             # reads <out
   over the depth and the broad light of our own picture, so that person, pose and
   light are the same. `held` follows the shape of the mesh to the end and shows what
   is wrong with its surface. `free` follows it for one step and has a shape of its own.
+  Such a head is turned and placed as the painter likes (30 to 40° where ours has 60°), so
+  of `free` only the front can be swapped.
   Long hair and earrings hide what is to be judged and throw shadows on it: the short
   cut leaves face, ears and neck free. Run one painter at a time.
 - **The conditions** are in [`mix.py`](swap/mix.py). `seam` has a part of the same
@@ -522,6 +524,51 @@ uv run vesper/swap/judge.py score <out> --set into-held             # reads <out
   a part adds to that of the untouched picture of the same side, `±` half of its 95%
   interval, and `p` how often chance alone does as much. Below it is how often the
   reasons name a part.
+
+### A face from portraits
+
+The studio's sliders make a face that nobody has. [`shape/fit.py`](shape/fit.py) gives a
+character that of some portraits: here two `free` ones, from the front and turned, and the
+`held` one from the side.
+
+```sh
+node vesper/generate.mjs /path/to/gnm-studio --rest <rest>          # the head without any fit
+uv run vesper/shape/fit.py <gnm> <rest> kael                        # shape/kael.json -> shape/kael.bin
+node vesper/generate.mjs /path/to/gnm-studio                        # the models, with it
+```
+
+`<gnm>` holds `gnm_body.npz` and `gnm_head.npz` of the [GNM revision](#source-and-notices)
+that the studio uses. Without a `.bin` a model is, byte for byte, what it was. The fit only
+moves vertices, so it costs nothing in a frame.
+
+- **The marks** in `shape/<name>.json` are set by eye: up to 32 [points](shape/points.json)
+  in a picture, the edge of the cheeks and the jaw, and from the side the line from the
+  forehead to the chin. A third number says how unsure a mark is, such as a chin in a beard.
+- **A front and a turned picture are not enough.** Both say little about how far a nose
+  comes forward. With those two alone the marks met, and the noses came 4 and 8 mm too far
+  and the foreheads fell back. Look at the clay from the side before anything else.
+- **The cost of a shape** counts from the average person, not from the head we had: that
+  one has a shape 4.9 deviations out for Lyra, and the fit would keep it there. Now it is 1.7.
+- **Lips and lids** are held: lips stay closed, and lids lie about 1 mm from the eye as
+  before, though 2.5 mm at the worst place of Kael's.
+- **What it does not do.** A cheek has no marks: the hollow in Lyra's comes from the
+  sliders and stays.
+
+How it went is in the same file. Median and largest error at the marks, in mm, from the
+front, turned and from the side:
+
+| | before | with the fit |
+|---|---|---|
+| Kael | 1.8 / 8.7, 2.8 / 9.6, 2.4 / 6.8 | 0.7 / 4.6, 0.9 / 5.4, 0.7 / 2.6 |
+| Lyra | 2.2 / 6.9, 1.6 / 7.6, 1.8 / 8.0 | 0.6 / 4.6, 1.3 / 5.9, 0.6 / 4.3 |
+
+At 60°, in pictures that the fit has not seen, the median only goes from 2.1 to 1.8 and
+from 1.7 to 1.5, the largest from 6.5 to 2.8 and from 6.1 to 4.7. The portraits of one
+person do not agree with each other either: the largest errors are at the brows, the tip of
+the nose and the chin.
+
+After a new fit, bake the [skin](#photographed-skin) again, measure `LIDS` for the eyes and
+`--lift` for the [beard](footage), and rebuild models and thumbnails.
 
 ## Data and layering
 
@@ -685,6 +732,7 @@ node generate.mjs /path/to/gnm-studio
 
 The script uses the studio's dependencies, checks the rig and clips, runs
 the Khronos glTF validator and rewrites the models and notices in this directory.
+A character with a `shape/<name>.bin` gets [that face](#a-face-from-portraits).
 
 Picker thumbnails are checked-in WebP sheets. After changing models or
 the catalog, rebuild the renderer and run the following from this directory
