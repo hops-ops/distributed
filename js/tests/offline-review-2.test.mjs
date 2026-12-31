@@ -280,3 +280,43 @@ test(
 		assert.doesNotMatch(world.profile.rawText(), /ada\//, 'README: "deletes the copy"');
 	}
 );
+
+/* 6. Signing out while another page opens. */
+
+test(
+	'a page that was still opening the database when ada signed out does not bring the copy back',
+	{ skip: 'review finding 8: the page hears no message before its database is open, and then creates the copy' },
+	async () => {
+		const world = await visited();
+		const first = world.open();
+		await world.settle();
+		const second = world.open({ offline: false });
+		const opened = Promise.withResolvers();
+		const { indexedDB } = second.tab;
+		second.tab.indexedDB = {
+			// Chromium does it by itself when pages race: `browser/offline-race.mjs`.
+			open(...args) {
+				const request = indexedDB.open(...args);
+				return new Proxy(request, {
+					get: (target, name) => target[name],
+					set(target, name, handler) {
+						target[name] =
+							name === 'onsuccess'
+								? (event) => void opened.promise.then(() => handler(event))
+								: handler;
+						return true;
+					}
+				});
+			}
+		};
+		second.openOffline('ada');
+		second.render('all');
+		await arrive();
+		assert.match(json(second.shown('all').data), /ada\//, 'it had its answer before');
+		await first.offline.signOut();
+		assert.deepEqual([world.copy, world.stored], [undefined, []]);
+		opened.resolve();
+		await world.advance(SAVED);
+		assert.deepEqual([world.copy, world.stored], [undefined, []], 'ada signed out');
+	}
+);
