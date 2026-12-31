@@ -31,7 +31,7 @@ use distributed::graphql::live_list::{Edit, LiveList};
 use distributed::graphql::{
     read, CmpOp, FilterExpr, GraphqlEngine, IdentityConfig, LitValue, Operand, Truth,
 };
-use distributed::read_model::{ReadModel, RowChange};
+use distributed::read_model::{ReadModel, ReadModelChange, RowChange};
 use distributed::table::{
     ColumnType, ReadModelCatalog, RowKey, RowValue, RowValues, TableMutation, TableSchema,
     TableSqlDialect, TableWritePlan,
@@ -54,6 +54,20 @@ const LISTS: usize = 8;
 const COMMITS: usize = 40;
 
 const TABLE: &str = "listed";
+
+/// What the next commit published. A receiver that begins to follow the feed
+/// of a database is first told that anything may have changed, which is what
+/// no commit says.
+async fn published(
+    changes: &mut tokio::sync::broadcast::Receiver<ReadModelChange>,
+) -> ReadModelChange {
+    loop {
+        let change = changes.recv().await.expect("the commit is published");
+        if change != ReadModelChange::default() {
+            return change;
+        }
+    }
+}
 /// Whose claim the row policies compare.
 const USER: &str = "a";
 /// A page without a `limit`, and without one in the role's grant.
@@ -130,7 +144,7 @@ impl<'a> Table<'a> {
         let plan = TableWritePlan::new(mutations);
         with_repository!(self.db, repository => repository.commit_write_plan(plan).await)
             .expect("a commit");
-        let mut change = changes.recv().await.expect("the commit is published");
+        let mut change = published(&mut changes).await;
         change.rows.remove(TABLE).expect("with its rows")
     }
 
