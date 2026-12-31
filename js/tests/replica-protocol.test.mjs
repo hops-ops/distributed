@@ -25,6 +25,7 @@ import {
 	eventualResponse,
 	projectionObservation
 } from './fixtures/replica-commands.mjs';
+import { World } from './fixtures/offline-world.mjs';
 import { NoVariables, Todo, Todos, wireFrame } from './fixtures/replica-todos.mjs';
 
 const TodosOtherOperation = Object.freeze({
@@ -433,6 +434,19 @@ test('servers that do and do not name the user of one scope serve one page', () 
 		assert.equal(replica.authorizationGeneration, 0, 'the replica was emptied');
 		assert.deepEqual(names, [order[0], 'ada', 'ada', 'ada'], 'a name that was given stays');
 	}
+});
+
+test('a list is brought up to date after an answer under other rights', async () => {
+	const world = new World();
+	const page = world.open({ offline: false });
+	page.render('all');
+	for (let times = 0; times < 5; times += 1) await page.refresh('all');
+	world.service.role = 'guest';
+	await page.refresh('all');
+	await world.settle();
+	world.service.write('ada', 'todos', '3');
+	await page.refresh('all');
+	assert.deepEqual(page.shown('all').data.todos.map(({ id }) => id), ['1', '2', '3']);
 });
 
 test('a name is a string or absent', () => {
