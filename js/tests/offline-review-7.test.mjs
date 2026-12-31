@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import { macrotask } from './fixtures/fake-browser.mjs';
 import { clientPage } from './fixtures/offline-client.mjs';
 import { walk } from './fixtures/offline-walk-5.mjs';
-import { SAVED, World } from './fixtures/offline-world.mjs';
+import { LIFETIME, SAVED, World } from './fixtures/offline-world.mjs';
 
 const SECOND = 1_000;
 const MINUTE = 60 * SECOND;
@@ -147,6 +147,35 @@ for (const [what, { answer, live = false }] of Object.entries(NETWORKS)) {
 		});
 	}
 }
+
+test('nor does an answer that may not be stored begin the schedule again', async () => {
+	const world = new World();
+	let answer = () => undefined;
+	const { page, sockets } = clientPage(world, { answer: (query) => answer(query) });
+	page.openOffline('ada');
+	page.render('all', { live: true });
+	await world.advance(SAVED);
+	// The page is open for so long that the store asks for the query anew. Requests are
+	// lost, and what the socket brings has failed in part.
+	await world.advance(LIFETIME / 2);
+	answer = lost;
+	const whole = world.service.answer.bind(world.service);
+	world.service.answer = (user, query) => {
+		const { extensions } = whole(user, query);
+		extensions.distributed.snapshot.records = [];
+		return { data: {}, errors: [{ message: 'the list failed', path: ['todos'] }], extensions };
+	};
+	page.requests.length = 0;
+	for (let at = 0; at < 10 * 60; at += 1) {
+		for (const socket of sockets) if (!socket.closed) socket.push();
+		await arrive(5);
+		await world.advance(SECOND);
+	}
+	assert.match(page.shown('all').errors[0].message, /the list failed/, 'the control: it is answered');
+	assert.equal(page.shown('all').complete, true, 'the control: it keeps what it had');
+	const { length } = page.requests;
+	assert.ok(length >= 5 && length <= 14, `${length} requests in ten minutes`);
+});
 
 /* Finding 2, which is a stated limit. */
 

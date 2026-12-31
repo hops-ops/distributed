@@ -75,8 +75,8 @@ type Watched = {
 /** When the store looks at a query next, to ask for it if it has to. */
 type Turn = {
 	/** A request for it ended without an answer, and none was admitted since. */
-	readonly missed: boolean;
-	/** How many turns it had in a row: they become rarer. */
+	missed: boolean;
+	/** How often the store has asked in vain: the turns become rarer. */
 	count: number;
 	timer: ReturnType<typeof setTimeout> | undefined;
 };
@@ -176,7 +176,7 @@ export class OfflineStore implements OfflineCopy {
 			answered: (key) => this.#answered(key),
 			admitted: (key) => this.#admitted(key),
 			failed: (error, key, answered) => this.#failed(error, key, answered),
-			waits: (key) => this.#waits(key),
+			waits: (key) => this.#turns.get(key)?.missed === true,
 			purged: () => this.#purged(),
 			replaced: () => this.#close('replaced')
 		});
@@ -279,7 +279,9 @@ export class OfflineStore implements OfflineCopy {
 	}
 
 	#released(key: string): void {
-		this.#endTurns(key);
+		const turn = this.#turns.get(key);
+		if (turn !== undefined) this.#endTurn(turn);
+		this.#turns.delete(key);
 		const watched = this.#watched.get(key);
 		if (watched === undefined) return;
 		if (this.#unsaved(key, watched)) this.#save();
@@ -332,11 +334,16 @@ export class OfflineStore implements OfflineCopy {
 		const { scope } = this.#replica;
 		if (this.#closed || source === undefined || scope === undefined) return;
 		const watched = key === undefined ? undefined : this.#watched.get(key);
-		if (key !== undefined && this.#waits(key)) this.#endTurns(key);
 		if (watched !== undefined) {
 			watched.withdrawn = false;
 			// A server that names nobody would not do so if it were asked once more.
 			watched.asked = source.kind === 'nameless';
+		}
+		const turn = key === undefined ? undefined : this.#turns.get(key);
+		if (turn?.missed) {
+			this.#endTurn(turn);
+			turn.missed = false;
+			if (!this.#owed(key!)) turn.count = 0;
 		}
 		if (source.kind === 'answer') {
 			this.#nobody = false;
@@ -385,7 +392,7 @@ export class OfflineStore implements OfflineCopy {
 	#purged(): void {
 		this.#nobody = true;
 		// To another session these are other questions.
-		for (const key of this.#turns.keys()) this.#endTurns(key);
+		this.#endTurns();
 		this.#forget();
 	}
 
@@ -635,32 +642,43 @@ export class OfflineStore implements OfflineCopy {
 	};
 
 	/**
-	 * Ask for a query, if it got no answer, whether the copy has it or not: only
-	 * live queries ask again by themselves.
-	 *
-	 * And ask for one that is on the screen without an answer that may be stored:
-	 * the server rendered it, its rows came with other queries, or the store was
-	 * opened later. So too if that answer was asked for half a lifetime ago, as
-	 * on a page with a live query that is open for days. The page itself needs
-	 * none of these, so it does not hear of them.
+	 * Ask for a query, if it got no answer, whether the copy has it or not, or if
+	 * one is `#owed`: only live queries ask again by themselves.
 	 */
 	#ask(key: string): void {
 		const turn = this.#turns.get(key)!;
-		this.#browser.clearTimeout(turn.timer);
-		turn.timer = undefined;
-		const whole = this.#whole(this.#host.rendered.get(key)!);
-		if (turn.missed) this.#askLater(key);
-		else {
-			const watched = this.#watched.get(key);
-			if (watched === undefined || watched.asked) return;
-			const recent = this.#browser.Date.now() - this.#options.lifetimeMs / 2;
-			if (!whole || this.#seen === undefined || (this.#answers.get(key)?.at ?? -Infinity) > recent) {
+		this.#endTurn(turn);
+		const watched = this.#watched.get(key);
+		if (!turn.missed) {
+			if (watched?.asked) return;
+			if (!this.#owed(key)) {
 				turn.count = 0;
 				return;
 			}
-			watched.asked = true;
+			watched!.asked = true;
 		}
-		this.#host.ask(key, whole);
+		turn.count += 1;
+		if (turn.missed) this.#askLater(key);
+		this.#host.ask(key, this.#whole(this.#host.rendered.get(key)!));
+	}
+
+	/**
+	 * Whether a query is on the screen without an answer that may be stored: the
+	 * server rendered it, its rows came with other queries, or the store was opened
+	 * later. So too if that answer was asked for half a lifetime ago, as on a page
+	 * with a live query that is open for days. The page itself needs none of these,
+	 * so it does not hear of them.
+	 */
+	#owed(key: string): boolean {
+		const watched = this.#watched.get(key);
+		const recent = this.#browser.Date.now() - this.#options.lifetimeMs / 2;
+		return (
+			watched !== undefined &&
+			!watched.asked &&
+			this.#seen !== undefined &&
+			(this.#answers.get(key)?.at ?? -Infinity) <= recent &&
+			this.#whole(watched.operation)
+		);
 	}
 
 	readonly #askNow = (): void => {
@@ -675,12 +693,15 @@ export class OfflineStore implements OfflineCopy {
 	 */
 	#askLater(key: string, missed = false): void {
 		if (!this.#host.rendered.has(key)) return;
-		if (missed && !this.#waits(key)) this.#endTurns(key);
-		const turn = this.#turns.get(key) ?? { missed, count: 0, timer: undefined };
+		const turn = this.#turns.get(key) ?? { missed: false, count: 0, timer: undefined };
 		this.#turns.set(key, turn);
+		if (missed && !turn.missed) {
+			this.#endTurn(turn);
+			turn.missed = true;
+		}
 		turn.timer ??= this.#browser.setTimeout(
 			() => this.#ask(key),
-			backoffDelay((turn.count += 1), ASK_AGAIN)
+			backoffDelay(turn.count + 1, ASK_AGAIN)
 		);
 	}
 
@@ -688,13 +709,14 @@ export class OfflineStore implements OfflineCopy {
 		for (const key of this.#watched.keys()) this.#askLater(key);
 	}
 
-	#waits(key: string): boolean {
-		return this.#turns.get(key)?.missed === true;
+	#endTurn(turn: Turn): void {
+		this.#browser.clearTimeout(turn.timer);
+		turn.timer = undefined;
 	}
 
-	#endTurns(key: string): void {
-		this.#browser.clearTimeout(this.#turns.get(key)?.timer);
-		this.#turns.delete(key);
+	#endTurns(): void {
+		for (const turn of this.#turns.values()) this.#endTurn(turn);
+		this.#turns.clear();
 	}
 
 	/** Queue database work; nothing runs if the database could not be opened. */
@@ -717,7 +739,7 @@ export class OfflineStore implements OfflineCopy {
 		this.#opened();
 		this.#browser.clearTimeout(this.#saveTimer);
 		this.#browser.clearTimeout(this.#leaving);
-		for (const key of this.#turns.keys()) this.#endTurns(key);
+		this.#endTurns();
 		this.#browser.removeEventListener?.('visibilitychange', this.#visibilityChanged);
 		this.#browser.removeEventListener?.('online', this.#askNow);
 		this.#browser.removeEventListener?.('beforeunload', this.#leave);

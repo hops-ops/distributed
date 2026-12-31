@@ -82,5 +82,5 @@ test('only an application that opts in pays for offline use', async () => {
 	);
 	// Minified, beside the SvelteKit entry it shares the cache with. 14,000 until each
 	// query had a schedule of its own, which bounds what a page asks for.
-	assert.ok(opted - without < 14_300, `offline use adds ${opted - without} bytes`);
+	assert.ok(opted - without < 14_400, `offline use adds ${opted - without} bytes`);
 });
