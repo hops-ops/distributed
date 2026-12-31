@@ -895,40 +895,60 @@ There is no default for any of the three. What they mean:
   with OIDC the access token's `sub` or configured claim. (`replica.scope?.user`
   shows it; the id an authentication library hands out may be another one.)
   Every answer of the server names the user of its session. An answer for
-  another user than `user`, or for nobody, stores nothing, deletes the copy and
-  turns the store off (`user-mismatch`). Without a network nobody checks: a
-  copy opens for the user the application names, and for no other. `null` means
-  signed out, not "not known yet": call `openOffline` once you know.
-  `copy.signOut()` deletes the copy at once, in every tab, and rejects if it
-  could not.
+  another user than `user`, or for nobody, stores nothing, deletes the copy of
+  `user` and turns the store off (`user-mismatch`). A copy of the user the
+  server names stays: it is theirs. Without a network nobody checks: a copy
+  opens for the user the application names, and for no other. So the id must be
+  one person's among all who can sign in at this origin. If it is unique only
+  within a tenant, put the tenant into `name`: each name has a copy of its own.
+  `null` means signed out, not "not known yet": call `openOffline` once you
+  know.
 - **Lifetime.** Each query is shown until `lifetimeMs` after the server last
   answered that very query, and then deleted; for a live query its last frame
   counts. Neither reading it offline nor an answer to another query extends
   this. A clock that is set back by more than a minute ends the copy.
 
-If the user can change without a page load, call `openOffline` again when
-requests carry the new credential. With a session cookie the client cannot see
-that change: call `client.invalidateAuthorization()` first, or the replica still
-holds the rows of the user before, and the store refuses them.
+**Signing out.** `copy.signOut()` deletes the copy at once, whoever's it is, in
+every tab, also in one that is just opening, and rejects if it could not. End
+the session at the server first: a page that is opened after `signOut()`, and is
+still told that the user is signed in, begins a new copy.
+
+**Another user.** If the user can change without a page load, call `openOffline`
+again when requests carry the new credential. With a session cookie the client
+cannot see that change. `client.invalidateAuthorization()` empties the replica,
+but does not close a live WebSocket that is open: until that closes, it is the
+session of the user before, and the live queries of the next user are answered
+over it, with the rows of the user before, whether or not there is an offline
+copy. So load the page anew when the user of a cookie session changes. The store
+saves nothing of such rows: the server names whose they are, and the store turns
+off (`user-mismatch`).
+
+**Several applications on one origin** need a `name` each. Under one name the
+one that opened last has the copy, and the other's store is off (`replaced`).
 
 While `unconfirmed` is true no server has confirmed the copy. A query that shows
 anything of the copy, be it one column, is `complete` and `stale`, and its
 `status` is `error` once the request failed, so show data by `complete`, not by
 `status`. A query that was never loaded, or is not stored, is not `complete`; do
 not show its list as empty. Commands are refused, as they are before any first
-answer.
+answer. Also when they are allowed again, a command's prediction is computed
+from what the server has answered to this page, never from the copy.
 
 The first answer under the same scope confirms the copy; a query stays `stale`,
 and is asked for, until its own answer is there. When the server refuses the
 credential (401, 403) or the user its role (the code `FORBIDDEN`), at any time,
 the copy is deleted and `offline` is off. An expired token that is renewed is no
-refusal. A 403 of a proxy or a sign-in page on the way looks like one. Other
-rights of the same user (`scope-changed`) or a changed schema
+refusal; one that cannot be renewed is, whatever was sent with it: a query, a
+live query or a command. A 403 for a single command is none. A 403 of a proxy or
+a sign-in page on the way looks like a refusal. Other rights of the same user (`scope-changed`) or a changed schema
 (`schema-changed`) delete the copy too, and a new one begins.
 
 Only confirmed rows are stored, never a command's prediction. Every tab saves
-what it sees; at most the 100 queries answered last are kept. A query whose rows
-the page has only from other queries is not stored. Where the browser cannot
+what it sees; at most the 100 queries answered last are kept. A query is stored
+once this page got an answer to it. One that is on the screen without, because
+the server rendered it, its rows came with other queries, or `openOffline` was
+called later, is asked for once more after some two seconds: nobody could say
+how old it is, for the page may itself come from a cache. Where the browser cannot
 store (no IndexedDB or BroadcastChannel, a private window, a full disk),
 `offline.status` is `off`, `reason` and `error` say why, and the application
 goes on without a copy.
