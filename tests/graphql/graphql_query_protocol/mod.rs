@@ -3362,6 +3362,12 @@ async fn worker_live_coordinator_uses_actual_oidc_origin() {
 
 #[cfg(feature = "gateway-graphql-native")]
 on_each_dialect! {
+    tenants::{
+        an_answer_kept_for_one_tenant_is_not_given_to_another,
+        two_tenants_who_ask_at_once_do_not_share_the_answer,
+        two_tenants_do_not_share_a_live_read_of_the_gateway,
+        a_commit_of_one_tenant_reaches_no_live_read_of_another,
+    }
     upstream::{
         a_quiet_subscriber_gets_the_next_change_embedded,
         a_quiet_subscriber_gets_the_next_change_remote,
@@ -3421,4 +3427,5 @@ on_each_dialect! {
 }
 
 mod load;
+mod tenants;
 mod upstream;

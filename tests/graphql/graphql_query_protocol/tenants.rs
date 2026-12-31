@@ -1,0 +1,357 @@
+//! Two tenants at one origin, told apart by nothing but the claim that a row
+//! policy reads: they share a user id, no verified principal separates them,
+//! the role may not read the policy's column, and the policy spells the claim
+//! with capitals, which no HTTP header keeps.
+use super::*;
+use axum::body::{to_bytes, Body};
+use axum::extract::{Request as HttpRequest, State};
+use axum::middleware::{from_fn_with_state, Next};
+use axum::response::{IntoResponse, Response};
+use distributed::gateway::{
+    delivery::{FlightLimits, LiveLimits, SnapshotLimits},
+    native::*,
+    AuthError, BackendCredential, Binding, BindingKind, DeliveryCapabilities, GatewayConfig,
+    GraphqlCapabilities, GraphqlExecutor, Identity, RequestContext, Route, RoutePath,
+};
+use distributed::graphql::{claim, delivery::GatewayVersionStore};
+use tokio::sync::Semaphore;
+
+const QUERY: &str = "query Mine { causal_query_views { id } }";
+const LIVE: &str = "subscription Mine { causal_query_views { id } }";
+const SHARED: &str = r#"query Shared { documents(where: {shares: {id: {_neq: ""}}}) { id } }"#;
+
+/// Every user may read every document. No projector writes the shares, so an
+/// answer that depends on them alone still counts as complete, and is kept.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ReadModel)]
+#[readmodel(table = "documents", primary_key = ["id"])]
+struct Document {
+    id: String,
+    #[readmodel(has_many = "Share", foreign_key = "document_id")]
+    shares: Vec<Share>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ReadModel)]
+#[readmodel(table = "document_shares", primary_key = ["id"])]
+struct Share {
+    id: String,
+    document_id: String,
+    tenant: String,
+}
+
+struct Tenants {
+    fixture: ProtocolFixture,
+    engine: Arc<GraphqlEngine>,
+    origin: Server,
+    /// One permit for each shared result the origin may execute.
+    executions: Arc<Semaphore>,
+}
+
+/// The proxy in front of the origin: it turns a tenant's token into claims.
+async fn authenticate(
+    State(executions): State<Arc<Semaphore>>,
+    request: HttpRequest,
+    next: Next,
+) -> Response {
+    let (mut head, body) = request.into_parts();
+    let token = head.headers.remove("authorization").unwrap();
+    let tenant = token.to_str().unwrap().trim_start_matches("Bearer ");
+    for (name, value) in [
+        ("x-proxy-secret", "secret"),
+        ("x-user-id", "shared"),
+        ("x-roles", "user"),
+        ("x-tenant", tenant),
+    ] {
+        head.headers.insert(name, value.parse().unwrap());
+    }
+    if head.headers.contains_key("upgrade") {
+        return next.run(HttpRequest::from_parts(head, body)).await;
+    }
+    let body = to_bytes(body, usize::MAX).await.unwrap();
+    let request: Value = serde_json::from_slice(&body).unwrap();
+    if request["extensions"]["gatewayDelivery"]["action"] == "snapshot" {
+        executions.acquire().await.unwrap().forget();
+    }
+    let answer = next
+        .run(HttpRequest::from_parts(head, Body::from(body)))
+        .await;
+    let answer = to_bytes(answer.into_body(), usize::MAX).await.unwrap();
+    let mut answer: Value = serde_json::from_slice(&answer).unwrap();
+    // A starved machine may hold a result for longer than a session is admitted.
+    if let Some(expiry) = answer.pointer_mut("/extensions/gatewayDelivery/admission/expiresAt") {
+        *expiry = json!(u64::MAX);
+    }
+    axum::Json(answer).into_response()
+}
+
+impl Tenants {
+    async fn new(db: Db) -> Self {
+        let fixture = protocol_fixture_before_the_first_write(db, 10).await;
+        let document = Document {
+            id: "for-b".into(),
+            shares: vec![],
+        };
+        let share = Share {
+            id: "share".into(),
+            document_id: "for-b".into(),
+            tenant: "tenant-b".into(),
+        };
+        fixture.repository.seed([document]).await;
+        fixture.repository.seed([share]).await;
+        let tables = ["causal_query_views", "documents", "document_shares"];
+        let versions = GatewayVersionStore::install(
+            &fixture.repository.graphql_pool(),
+            "tenants",
+            tables.map(String::from),
+        )
+        .await
+        .unwrap();
+        let engine = Arc::new(
+            GraphqlEngine::builder(fixture.repository.pool())
+                .identity(IdentityConfig::gateway("x-proxy-secret", "secret").unwrap())
+                .service_id(SERVICE_ID)
+                .protocol_token_key(TEST_PROTOCOL_TOKEN_KEY)
+                .roles(&["user"])
+                .model::<CausalQueryView>(
+                    ModelPermissions::new().grant(
+                        "user",
+                        read()
+                            .columns(["id"])
+                            .rows(col("title").eq(claim("X-Tenant"))),
+                    ),
+                )
+                .model::<Document>(ModelPermissions::new().grant("user", read().all_columns()))
+                .model::<Share>(
+                    ModelPermissions::new().grant(
+                        "user",
+                        read()
+                            .columns(["id", "document_id"])
+                            .rows(col("tenant").eq(claim("X-Tenant"))),
+                    ),
+                )
+                .client_projectors([
+                    projector(),
+                    SurfaceProjector::new("project_documents")
+                        .facts(["document.changed"])
+                        .models(["Document"]),
+                ])
+                .change_stream(fixture.repository.read_model_changes())
+                .gateway_versions(versions)
+                .statement_timeout(HUNG)
+                .build()
+                .unwrap(),
+        );
+        let executions = Arc::new(Semaphore::new(0));
+        let origin = serve(
+            distributed::graphql::http::graphql_router_composed(engine.clone(), None, None)
+                .layer(from_fn_with_state(executions.clone(), authenticate)),
+        )
+        .await;
+        let tenants = Self {
+            fixture,
+            engine,
+            origin,
+            executions,
+        };
+        tenants.commit(1, "of-a", "tenant-a").await;
+        tenants.commit(2, "of-b", "tenant-b").await;
+        tenants
+    }
+
+    async fn commit(&self, sequence: u64, id: &str, tenant: &str) {
+        let ProtocolFixture {
+            repository, bus, ..
+        } = &self.fixture;
+        project_item_with_id(repository, bus, sequence, id, tenant).await;
+    }
+
+    /// A gateway that passes each tenant's token on, with `delivery`.
+    async fn gateway(&self, delivery: NativeDeliveryOptions) -> (Server, Arc<NativeDelivery>) {
+        let capabilities = GraphqlCapabilities {
+            queries: true,
+            live: true,
+            ..Default::default()
+        };
+        let config = GatewayConfig {
+            bindings: vec![Binding::new(
+                "api",
+                BindingKind::Graphql {
+                    executor: GraphqlExecutor::Remote {
+                        origin: self.origin.origin.clone(),
+                    },
+                    capabilities,
+                    delivery: DeliveryCapabilities {
+                        snapshots: delivery.snapshots.is_some(),
+                        coalescing: delivery.coalescing.is_some(),
+                        live_sharing: delivery.live.is_some(),
+                    },
+                    schema_extensions: vec![],
+                },
+            )],
+            routes: vec![Route::new("api", RoutePath::prefix("/graphql"), "api")],
+        }
+        .build()
+        .unwrap();
+        let delivery = Arc::new(NativeDelivery::new(delivery).unwrap());
+        let auth = NativeAuth::new(|credentials| async move {
+            let token = credentials.authorization.ok_or(AuthError::Unauthorized)?;
+            let token = token.trim_start_matches("Bearer ").to_owned();
+            let shared = Identity::verified("proxy", "shared", vec!["user".into()], u64::MAX);
+            RequestContext::from_provider(
+                Some(shared.unwrap()),
+                "v1",
+                BackendCredential::Bearer(token),
+            )
+            .map_err(|_| AuthError::Unavailable)
+        });
+        let binding = GraphqlBinding::Remote(RemoteGraphql::default());
+        let binding = NativeBinding::GraphqlWithDelivery(binding, delivery.clone());
+        let gateway =
+            NativeGateway::new(config, patient_gateway(), [("api".into(), binding)], auth).unwrap();
+        (serve(gateway.router()).await, delivery)
+    }
+
+    fn live(&self, tenant: &str) -> BoxStream<'static, async_graphql::Response> {
+        let mut session = user_session();
+        session.set("x-user-id", "shared");
+        session.set("x-tenant", tenant);
+        self.engine.execute_stream(&session, Request::new(LIVE))
+    }
+}
+
+/// The ids of the rows in one answer or frame.
+fn ids(answer: &Value) -> Vec<&str> {
+    assert!(answer.get("errors").is_none(), "{answer}");
+    let mut roots = answer["data"].as_object().unwrap().values();
+    let rows = roots.next().unwrap().as_array().unwrap();
+    let mut ids: Vec<_> = rows.iter().map(|row| row["id"].as_str().unwrap()).collect();
+    ids.sort_unstable();
+    ids
+}
+
+async fn ask(gateway: &Server, tenant: &str, query: &str) -> Value {
+    let response = reqwest::Client::new()
+        .post(format!("{}/graphql", gateway.origin))
+        .bearer_auth(tenant)
+        .json(&json!({"query": query}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status().as_u16(), 200);
+    response.json().await.unwrap()
+}
+
+pub async fn an_answer_kept_for_one_tenant_is_not_given_to_another(db: Db) {
+    let tenants = Tenants::new(db).await;
+    tenants.executions.add_permits(100);
+    let (gateway, delivery) = tenants
+        .gateway(NativeDeliveryOptions {
+            snapshots: Some(SnapshotLimits::default()),
+            ..Default::default()
+        })
+        .await;
+    // Nothing is shared with the first tenant. That answer is kept.
+    let nothing: [&str; 0] = [];
+    assert_eq!(ids(&ask(&gateway, "tenant-a", SHARED).await), nothing);
+    let executed = tenants.executions.available_permits();
+    assert_eq!(ids(&ask(&gateway, "tenant-a", SHARED).await), nothing);
+    assert_eq!(tenants.executions.available_permits(), executed);
+    assert_eq!(delivery.metrics().1, 0, "nothing bypassed the cache");
+
+    assert_eq!(ids(&ask(&gateway, "tenant-b", SHARED).await), ["for-b"]);
+}
+
+pub async fn two_tenants_who_ask_at_once_do_not_share_the_answer(db: Db) {
+    let tenants = Tenants::new(db).await;
+    let (gateway, delivery) = tenants
+        .gateway(NativeDeliveryOptions {
+            coalescing: Some(FlightLimits {
+                deadline_ms: HUNG.as_millis() as u64,
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+        .await;
+    let (a, b, ()) = tokio::join!(
+        ask(&gateway, "tenant-a", QUERY),
+        ask(&gateway, "tenant-b", QUERY),
+        async {
+            let waiting = || delivery.flight_counts().1;
+            reaches("both tenants wait for a result", waiting, 2).await;
+            tenants.executions.add_permits(2);
+        }
+    );
+    assert_eq!((ids(&a), ids(&b)), (vec!["of-a"], vec!["of-b"]));
+}
+
+pub async fn two_tenants_do_not_share_a_live_read_of_the_gateway(db: Db) {
+    let tenants = Tenants::new(db).await;
+    let (gateway, _) = tenants
+        .gateway(NativeDeliveryOptions {
+            live: Some(LiveLimits::default()),
+            ..Default::default()
+        })
+        .await;
+    let mut a = subscribe(&gateway, "tenant-a").await;
+    assert_eq!(ids(&frame(&mut a).await), ["of-a"]);
+    let mut b = subscribe(&gateway, "tenant-b").await;
+    assert_eq!(ids(&frame(&mut b).await), ["of-b"]);
+    tenants.commit(3, "new-of-a", "tenant-a").await;
+    assert_eq!(ids(&frame(&mut a).await), ["new-of-a", "of-a"]);
+    // The first frame that reaches the other tenant is of its own commit.
+    tenants.commit(4, "new-of-b", "tenant-b").await;
+    assert_eq!(ids(&frame(&mut b).await), ["new-of-b", "of-b"]);
+}
+
+async fn subscribe(gateway: &Server, tenant: &str) -> Socket {
+    let mut request = format!("{}/graphql/ws", gateway.origin.replace("http:", "ws:"))
+        .into_client_request()
+        .unwrap();
+    for (name, value) in [
+        ("sec-websocket-protocol", "graphql-transport-ws"),
+        ("authorization", &format!("Bearer {tenant}")),
+    ] {
+        request.headers_mut().insert(name, value.parse().unwrap());
+    }
+    let (mut socket, _) = tokio_tungstenite::connect_async(request).await.unwrap();
+    for message in [
+        json!({"type": "connection_init"}),
+        json!({"id": "1", "type": "subscribe", "payload": {"query": LIVE}}),
+    ] {
+        let message = WsMessage::Text(message.to_string().into());
+        socket.send(message).await.unwrap();
+    }
+    socket
+}
+
+/// The next result on a socket.
+async fn frame(socket: &mut Socket) -> Value {
+    tokio::time::timeout(HUNG, async {
+        loop {
+            let message = socket.next().await.unwrap().unwrap();
+            let WsMessage::Text(text) = message else {
+                assert!(!message.is_close(), "{message:?}");
+                continue;
+            };
+            let mut message: Value = serde_json::from_str(&text).unwrap();
+            match message["type"].as_str().unwrap() {
+                "connection_ack" | "ping" => {}
+                "next" => return message["payload"].take(),
+                _ => panic!("{message}"),
+            }
+        }
+    })
+    .await
+    .expect("a frame")
+}
+
+pub async fn a_commit_of_one_tenant_reaches_no_live_read_of_another(db: Db) {
+    let tenants = Tenants::new(db).await;
+    let (mut a, mut b) = (tenants.live("tenant-a"), tenants.live("tenant-b"));
+    assert_eq!(ids(&next_wire_frame(&mut a).await), ["of-a"]);
+    assert_eq!(ids(&next_wire_frame(&mut b).await), ["of-b"]);
+    tenants.commit(3, "new-of-a", "tenant-a").await;
+    assert_eq!(ids(&next_wire_frame(&mut a).await), ["new-of-a", "of-a"]);
+    // The first frame that reaches the other tenant is of its own commit.
+    tenants.commit(4, "new-of-b", "tenant-b").await;
+    assert_eq!(ids(&next_wire_frame(&mut b).await), ["new-of-b", "of-b"]);
+}
