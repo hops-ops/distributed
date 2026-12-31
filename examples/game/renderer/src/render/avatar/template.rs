@@ -24,7 +24,7 @@ pub(super) struct Template {
     pub patterns: patterns::Patterns,
     /// The hair of the last portraits. It is some ten megabytes for a haircut, and
     /// only the ponytail takes two of these.
-    hair: RefCell<[(String, Arc<BufferGeometry>); 2]>,
+    hair: RefCell<[(String, [Arc<BufferGeometry>; 2]); 2]>,
     compact: super::compact::Layout,
 }
 
@@ -203,10 +203,10 @@ fn grown(
     ribbons: &BufferGeometry,
     face: &BufferGeometry,
     (style, budget): (Style, usize),
-) -> Result<BufferGeometry, String> {
+) -> Result<Hair, String> {
     let light: Vec<_> = floats::<1>(ribbons, "color")?.concat();
     let inside: Vec<_> = floats::<2>(face, "uv2")?.iter().map(|uv| uv[1]).collect();
-    let hair = Hair::grow(
+    Ok(Hair::grow(
         &Ribbons {
             position: &floats(ribbons, "position")?,
             normal: &floats(ribbons, "normal")?,
@@ -223,7 +223,10 @@ fn grown(
         },
         style,
         budget,
-    );
+    ))
+}
+
+fn combed(hair: Hair) -> Result<Arc<BufferGeometry>, String> {
     // All of it moves with the head, the only joint that is left.
     let count = hair.position.len() / 3;
     let mut geometry = BufferGeometry::default();
@@ -243,7 +246,7 @@ fn grown(
         geometry.set_attribute(name, Attribute::F32(values));
     }
     geometry.set_index(Some(hair.index));
-    Ok(geometry)
+    Ok(Arc::new(geometry))
 }
 
 /// What surface.wgsl needs to know of a face goes where its color has no alpha. The
@@ -380,7 +383,8 @@ impl Wardrobe {
     /// Every hair (src/hair.rs) for the ribbons on the locks. The shader draws these hairs,
     /// and needs no picture of a lock. They are most of the pixels of a portrait, each many
     /// times over: surface.wgsl has a short way to light them, and the engine adds nothing.
-    pub fn comb(&self, name: &str, mesh: &mut Mesh) -> Result<(), String> {
+    /// Or only what `casts` their shadow.
+    pub fn comb(&self, name: &str, casts: bool, mesh: &mut Mesh) -> Result<(), String> {
         let mut last = self.template.hair.borrow_mut();
         if last[0].0 != name {
             last.swap(0, 1);
@@ -389,9 +393,9 @@ impl Wardrobe {
             let ribbons = &self.template.mesh(name)?.geometry;
             let face = &self.template.mesh("Face")?.geometry;
             let hair = grown(ribbons, face, style(name))?;
-            last[0] = (name.into(), Arc::new(hair));
+            last[0] = (name.into(), [combed(hair.coarse())?, combed(hair)?]);
         }
-        mesh.geometry = last[0].1.clone();
+        mesh.geometry = last[0].1[usize::from(!casts)].clone();
         let mut properties = mesh.materials[0].properties().clone();
         properties.map = Some(self.program.white.clone());
         mesh.materials[0] = Arc::new(Material::Basic(MeshBasicMaterial { properties }));

@@ -280,6 +280,7 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
             // Hair stands on the skin, and there are no pores in it. Too fine for the pit.
             if STAGE && photo && near>0. {m.normal=vesper_relief(s,m.normal,.0005*vesper_growth*near);}
             pores*=1.-vesper_growth;
+            if STAGE {m.roughness=mix(m.roughness,1.,vesper_scalp);}
         } else if !photo {
             m.roughness=.55;
         }

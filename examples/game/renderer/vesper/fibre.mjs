@@ -255,7 +255,13 @@ export class Strips {
 // One ribbon lies on every lock. A few metres away it is a card of hair. In the
 // creator the hair itself grows along it (src/hair.rs): `hair` is how long that
 // gets, in metres, and `curl` the radius and the length of a turn.
-export function guides(ctx, name, { position, uv, color }, like, { hair = 1, curl = [0, 1], center } = {}) {
+export function guides(
+	ctx,
+	name,
+	{ position, uv, color },
+	like,
+	{ hair = 1, curl = [0, 1], center, strands } = {}
+) {
 	const out = new Strips(),
 		sizes = [],
 		curls = [];
@@ -294,7 +300,8 @@ export function guides(ctx, name, { position, uv, color }, like, { hair = 1, cur
 			);
 			sizes.push(depth, hair);
 			curls.push(...curl);
-			if (k && !root && i) out.join(id - 1, id, 2);
+			// Along `strands` are only the points, for the creator. Their ribbons would be dots.
+			if (k && !root && i && !strands?.has(i)) out.join(id - 1, id, 2);
 		}
 	}
 	const mesh = out.emit(ctx, name, like);

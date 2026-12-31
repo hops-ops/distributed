@@ -122,9 +122,9 @@ function groom(ctx, style, index) {
 		ctx.group.getObjectByName('Crew neck T-shirt').geometry = subset(tee, indices);
 	}
 	const { normal, position, uv } = g.attributes;
-	// Short tufts at the temples, which stand there like the teeth of a comb.
 	const p = new T.Vector3(),
-		from = new T.Vector3();
+		from = new T.Vector3(),
+		strands = new Set();
 	for (let i = 0, end; i < position.count; i = end) {
 		for (end = i + 1; end < position.count && uv.getY(end) >= uv.getY(end - 1); ) end++;
 		let length = 0;
@@ -134,28 +134,39 @@ function groom(ctx, style, index) {
 			length += p.fromBufferAttribute(position, k).distanceTo(from);
 			from.copy(p);
 		}
+		// Short tufts at the temples, which stand there like the teeth of a comb.
 		if (length < 0.11) for (let k = i; k < end; k++) uv.setX(k, uv.getX(k) + far);
+		// What falls before the face from hair that is combed back is a few hairs (src/hair.rs).
+		// As a lock it is a strap.
+		if (index < 2 && position.getZ(end - 1) > 0.05 && position.getY(end - 1) < position.getY(i))
+			for (let k = i; k < end; k++) strands.add(k);
 	}
+	// No triangle is a part of two locks.
+	const solid = g.index.array.filter((_, k, all) => !strands.has(all[k - (k % 3)]));
 	const attrs = new Float32Array(5 * position.count);
 	for (let i = 0; i < position.count; i++) {
 		attrs.set(normal.array.subarray(i * 3, i * 3 + 3), i * 5);
 		attrs.set(uv.array.subarray(i * 2, i * 2 + 2), i * 5 + 3);
 	}
 	const [triangles] = MeshoptSimplifier.simplifyWithAttributes(
-		g.index.array,
+		solid,
 		position.array,
 		3,
 		attrs,
 		5,
 		[0.012, 0.012, 0.012, 0.005, 0.005],
 		null,
-		3 * Math.round((g.index.count * (index === 2 ? 0.6 : 0.48)) / 3),
+		3 * Math.round((solid.length * (index === 2 ? 0.6 : 0.48)) / 3),
 		0.028,
 		['RegularizeLight']
 	);
 	locks.geometry = subset(g, triangles);
 	const name = 'Flyaways_' + index;
-	guides(ctx, name, g.attributes, fringe, { hair: [0.075, 1, 0.17][index], center: middle(ctx) });
+	guides(ctx, name, g.attributes, fringe, {
+		hair: [0.075, 1, 0.17][index],
+		center: middle(ctx),
+		strands
+	});
 	fringe.removeFromParent();
 	fringe.geometry.dispose();
 	hairMaterials(ctx, locks, ctx.group.getObjectByName(name));
@@ -427,7 +438,7 @@ export function assemble(data, name) {
 	};
 	borrow(
 		groom(make(everyday, 'braid', true), 'Braided_knot', 1),
-		/^(Jeans|Sneakers|Crew neck|Plait_cuff|Hairline|Braided_knot|Flyaways|Beard$)/
+		/^(Jeans|Sneakers|Crew neck|Hairline|Braided_knot|Flyaways|Beard$)/
 	);
 	const coat = groom(make({ ...ranger, drawn: true, shield: true }, 'bob'), 'Side_part', 2);
 	ctx.clips.push(coat.clips.find((clip) => clip.name === 'Slash'));

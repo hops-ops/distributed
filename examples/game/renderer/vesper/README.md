@@ -10,8 +10,8 @@ Each file embeds `Idle`, `Walk`, `Combo`, `Flight` and `Slash`.
 
 | Model | Everyday triangles | Rider triangles | Sentinel triangles | All triangles in file | Bytes |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| `kael.glb` | 75,299 | 73,518 | 95,188 | 503,512 | 38,533,352 |
-| `lyra.glb` | 78,571 | 65,218 | 86,753 | 507,994 | 38,270,624 |
+| `kael.glb` | 74,903 | 73,518 | 92,204 | 500,132 | 38,422,240 |
+| `lyra.glb` | 75,574 | 65,218 | 83,756 | 504,482 | 38,156,036 |
 
 The last two columns include alternate outfits, hairstyles and hidden
 body regions. Mob Pit draws the selected layers and adapts close details
@@ -402,12 +402,11 @@ than 2 mm. Locks fray by their height above the skin.
 
 In the creator the ribbons on the locks are only guides. The renderer [grows a
 full head of hair](../src/hair.rs) along them the first time it shows a haircut, and
-draws no locks but those of locs and the dark inside of curls. It is made of 5,000 to
-20,000 ribbons, most of them one to four millimetres wide with three to twelve hairs each,
-which turn to face the camera. This takes at most 180,000 triangles a haircut and 17 MB of
-memory, and nothing of the download: a guide says how long the hair
-on it gets, and how tightly it curls. The pit and the software renderer never grow it.
-Their programs do not hold the code for it either (`STAGE` in
+draws no locks but those of locs. It is made of 5,000 to 20,000 ribbons, most of them one to
+four millimetres wide with three to twelve hairs each, which turn to face the camera. This
+takes at most 180,000 triangles a haircut and 17 MB of memory, and nothing of the download:
+a guide says how long the hair on it gets, and how tightly it curls. The pit and the
+software renderer never grow it. Their programs do not hold the code for it either (`STAGE` in
 [`surface.wgsl`](../src/render/avatar/surface.wgsl)): its mere size took a millisecond of
 a frame with 24 players. Contrast between hairs fades where they are thinner than a pixel.
 
@@ -419,13 +418,22 @@ a frame with 24 players. Contrast between hairs fades where they are thinner tha
 - **It is held.** `Style` says how: hair that is tied runs over the head by the shortest way
   to its tie and all of it goes that far, spikes close to a point, and the rest ends where it
   likes. A few strands beside a face are neither, and are drawn hair by hair. They are too
-  thin to carry the metal clips of the pit, so the creator does not draw those.
+  thin to carry a metal clip, and the pit has neither them nor clips: as locks they were
+  straps. The locks of the pit turn under at their ends, which would be loops of hair, so
+  those are straightened.
 - **Hairs keep together** in wisps, which wave, close towards the tip and differ in color.
   One in seven belongs to none and stands off the head, a single hair against the backdrop.
-- **Inside of each lock** are darker ribbons, up to a third as wide as it is. Without them one
-  sees the head through the hair. They begin two centimetres behind the hairline, and are
-  densest in a bun, a plait and long hair. An afro has its dark locks for that, and they fade
-  out where they would show at its edge.
+- **Inside of each lock** are darker ribbons with nothing between their hairs, up to half as
+  wide as the lock. Without them one sees the head and the room through the hair. They are
+  only where the lock is two centimetres behind the hairline, and end before its tips.
+
+**No room shows through the hair.** A hair is thinner than a pixel, and alpha-to-coverage
+gives a third of a pixel the same sample every time: ten ribbons of a third hide no more than
+one. So some hairs of a ribbon are drawn as wide as a pixel and the others not at all, as many
+as together cover the same (`vesper_ribbon_hairs` in
+[`shade.wgsl`](../src/render/avatar/shade.wgsl)). A hash of the ribbon and the hair says
+which. While the figure moves they stay the same ones, so nothing swims on the screen. A still
+adds up many frames, each with other hairs, and there they are thin again.
 
 While the figure moves, only a part of the ribbons is drawn, and each is wider. They are
 in such an order that the first of them, however many, are spread evenly over the head.
@@ -436,9 +444,10 @@ straight hair. So a hair spreads over two pixels, and the highlight is half as w
 and as much fainter, until the rest are back.
 
 All lamps of the fitting room shine on this hair, and one behind the head lights up
-its edge. It casts its own shadow in the maps of the lamps, each ribbon as wide as its
-hairs are together ([`shadow.wgsl`](../src/render/avatar/shadow.wgsl)): the shadow of whole
-locks is a hard edge on the forehead. A single hair casts none. A hair takes few samples of
+its edge. It casts its own shadow in the maps of the lamps, for the shadow of the locks of the
+pit is a hard edge on the forehead. The inside of the locks does that, with one in eight of
+the other ribbons and half of the joints (`Hair::coarse`): 8,000 to 38,000 triangles in each
+of six maps, where all ribbons were 150,000 to 195,000. A hair takes few samples of
 each map, for its own grain hides theirs. Hair has the shine of strands and not also that of
 a surface, which lay on the crown as a gray haze.
 [`surface.wgsl`](../src/render/avatar/surface.wgsl) alone lights it: without the engine's

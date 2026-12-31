@@ -60,23 +60,39 @@ fn vesper_fine()->f32 {return clamp(2.*u.custom[7].y-4.,0.,1.);}
 // The hairs of one ribbon (src/hair.rs): how much of the pixel they cover, and
 // how bright they are. No two lie the same way or end at the same place. Hairs
 // thinner than a pixel share it, and would flicker with all their contrast.
+//
+// Alpha-to-coverage gives a third of a pixel the same sample each time. So ten ribbons that
+// cover a third each would hide no more than one, and the room shows through the hair. Of
+// the hairs thinner than a pixel some are drawn as wide as one, and the others not at all:
+// as many as together cover the same. Those are the same hairs in all frames that move, so
+// nothing swims, and others in each frame of a still picture. (Stochastic pruning, as for
+// whole ribbons in `Avatar::thin`: Cook and others, Stochastic Simplification of Aggregate
+// Detail, 2007.) A few fine ones are seen one by one, and stay faint.
 fn vesper_ribbon_hairs(s:VertexOut)->vec2<f32> {
     let x=s.uv1.x;
     let t=s.uv1.y;
     let count=round(s.color.b*8.);
     let seed=round(s.color.g*4096.);
     let reach=max(.5*(1.+vesper_fine())*fwidth(x),1.e-4);
+    // Where nothing is between them four go together, or it is a flat band.
+    let solid=count>15.;
+    let tones=select(count,count/4.,solid);
     var sum=vec2(0.);
     for(var i=0.;i<count;i+=1.) {
         let a=vesper_hash(vec2(seed,i));
+        let tone=vesper_hash(vec2(seed,floor(i*tones/count)));
         let b=vesper_hash(vec2(i+9.,seed));
         let middle=(2.*i+1.+2.2*sin(6.3*(a+t*(.4+b))))/count-1.;
-        let half=mix(.22,.5,b)*select(1.,2.2,count>15.)/count*(1.-smoothstep(.36+.38*a,.62+.38*a,t))*smoothstep(.12*b,.12*b+.08,t);
+        var half=mix(.22,.5,b)*select(1.,3.,solid)/count*(1.-smoothstep(.36+.38*a,.62+.38*a,t))*smoothstep(.12*b,.12*b+.08,t);
+        if count>3. && half>0. && half<reach {
+            let turn=fract(vesper_hash(vec2(seed+.37,i+17.))+grain_turn()*(1.+2.*floor(8.*b)));
+            half=reach*clamp(.5+4.*(half/reach-turn),0.,1.);
+        }
         let part=max(0.,min(x+reach,middle+half)-max(x-reach,middle-half))/(2.*reach);
-        sum+=part*vec2(1.,a);
+        sum+=part*vec2(1.,tone);
     }
     let tone=sum.y/max(sum.x,1.e-4)-.5;
-    return vec2(min(sum.x,1.),tone/(1.+3.*count*count*reach*reach));
+    return vec2(min(sum.x,1.),tone/(1.+3.*tones*tones*reach*reach));
 }
 
 // Four samples know only quarters. Spread some of what is between them, in every
@@ -90,6 +106,9 @@ fn vesper_quarters(part:f32)->f32 {
 // layer (vesper/footage): red are brows and stubble, green is the beard, blue how light a
 // hair is. The head has the first half of the atlas across and the second half down.
 var<private> vesper_growth:f32;
+// How much of the skin is under the hair of a portrait. Lamps shine on it from the side, past
+// all that casts a shadow, and it must not gleam between the locks.
+var<private> vesper_scalp:f32;
 
 // A photograph of a part is in its emissive slot. A single pixel there stands for none,
 // so that parts with and without one share a program (`Programs::dress`).
@@ -168,7 +187,10 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         let line=s.uv2.y+breakup*1.18;
         var scalp=smoothstep(-6.,8.,line)*.86;
         // Hair grows on it in the creator, and at the hairline the skin is seen between them.
-        if STAGE && u.custom[7].y>0. && style!=3. && style!=5. {scalp=smoothstep(4.,30.,line)*.8;}
+        if STAGE && u.custom[7].y>0. && style!=3. && style!=5. {
+            vesper_scalp=smoothstep(4.,30.,line);
+            scalp=vesper_scalp*.8;
+        }
         if style==3. {
             scalp=select(.18,0.,photo)*smoothstep(-5.,27.,line);
         } else if style==5. {
@@ -234,20 +256,9 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
             color*=mix(.4,1.,vesper_facing);
             // No two hairs beside each other have the same color.
             if grown {color*=.72*mix(vec3(1.2,.98,.78),vec3(.92,.96,1.),vesper_hash(s.color.gb));}
+            // A loc in a portrait: not at its root, where the hair spreads.
             if STAGE && kind==4. && u.custom[7].y==2. {
-                if cut!=12. {
-                    vesper_facing=.15;
-                    // One that faces the lamp is a stripe between darker hairs.
-                    color=min(color,tint*.75);
-                }
-                // Not at the ends, where the hair spreads.
                 vesper_coverage*=smoothstep(.06,.16,s.uv.y+.06*vesper_strands);
-                if cut!=12. {vesper_coverage*=1.-smoothstep(.75,.92,s.uv.y+.1*vesper_strands);}
-                // An afro is deep, and at its edge light comes through. No shell shows there.
-                if cut==7. {
-                    let front=dot(normalize(s.normal),normalize(-s.view_position));
-                    vesper_coverage=vesper_quarters(vesper_coverage*smoothstep(.1,.75,front));
-                }
             }
             if single {color=tint*shade*mix(.62,1.,smoothstep(0.,.3,s.uv.y));}
         } else if u.custom[8].w==2. {
