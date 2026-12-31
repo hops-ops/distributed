@@ -362,3 +362,125 @@ finding(5, 'a tab saves although the browser froze the tab that holds the lock',
 	await world.advance(LIFETIME / 2);
 	assert.equal(world.stored.length, 1);
 });
+
+/*
+ * Rules that hold, which no other test of the offline copy notices when they
+ * are broken: each of these fails when the check it names is taken out.
+ */
+
+/** ada's page shows her copy without a network when the browser freezes it; bob signs in elsewhere. */
+async function leftBehind() {
+	const world = await visited();
+	const page = await reopened(world);
+	page.tab.hears = () => false;
+	world.online = true;
+	world.session = 'bob';
+	const next = world.open();
+	next.render('all');
+	await world.advance(SAVED);
+	assert.equal(page.shown('all').complete, true, 'a frozen page shows what it showed');
+	return { world, page };
+}
+
+test('a page that wakes after another user signed in takes the copy off the screen', async () => {
+	const { world, page } = await leftBehind();
+	world.online = false;
+	page.tab.dispatch('visibilitychange');
+	await world.settle();
+	assert.equal(page.state.reason, 'replaced');
+	assert.equal(page.shown('all').complete, false);
+});
+
+test('a page that slept past the lifetime takes the copy off the screen when it wakes', async () => {
+	const world = await visited();
+	const page = await reopened(world);
+	// A clock that ran on while the timers of the page stood still.
+	world.profile.clock.time += LIFETIME;
+	page.tab.dispatch('visibilitychange');
+	assert.equal(page.shown('all').complete, false);
+});
+
+test("a page left behind does not make another user's copy its own (`create: false`)", async () => {
+	const { world, page } = await leftBehind();
+	// Its own credential is still good, and it reaches the server again.
+	world.session = 'ada';
+	await page.refresh('all');
+	await world.advance(SAVED);
+	assert.equal(page.state.reason, 'replaced');
+	assert.equal(world.copy.user, 'bob');
+	assert.doesNotMatch(world.profile.rawText(), /ada\//);
+});
+
+test("a page that is refused does not delete another user's copy (`erase(owner)`)", async () => {
+	const { world, page } = await leftBehind();
+	world.session = null;
+	await page.refresh('all');
+	await world.settle();
+	assert.equal(page.state.reason, 'refused');
+	assert.equal(world.copy.user, 'bob');
+	assert.equal(world.stored.length, 1);
+});
+
+test('the first answer after the credential changed is nobody\'s, also when no scope was known', async () => {
+	const world = new World();
+	const page = await reopened(world);
+	page.replica.invalidateAuthorization();
+	world.session = 'bob';
+	world.online = true;
+	await page.refresh('all');
+	await world.advance(SAVED);
+	assert.equal(page.state.reason, 'scope-changed');
+	assert.doesNotMatch(world.profile.rawText(), /bob\//);
+});
+
+test('nor when the schema changed as well', async () => {
+	const world = await visited();
+	world.service.schema = 'schema-2';
+	const page = await reopened(world, []);
+	page.replica.invalidateAuthorization();
+	world.session = 'bob';
+	world.online = true;
+	page.render('all');
+	await world.advance(SAVED);
+	assert.equal(page.state.reason, 'scope-changed');
+	assert.doesNotMatch(world.profile.rawText(), /bob\//);
+});
+
+test('rows seen under the rights before are not saved under the new ones (`sameOwner` in `save`)', async () => {
+	const world = await visited(['open']);
+	const page = await reopened(world, []);
+	world.online = true;
+	page.render('all');
+	await world.settle();
+	page.tab.hears = () => false;
+	// Its rows are not saved yet when the rights change and another page starts again.
+	world.service.role = 'guest';
+	const next = world.open();
+	next.render('open');
+	await world.settle();
+	assert.equal(next.state.reason, 'scope-changed');
+	next.offline.destroy();
+	next.openOffline('ada');
+	await world.advance(SAVED);
+	assert.equal(page.state.reason, 'replaced');
+	assert.equal(world.copy.scope.authorizationGeneration, 'rights:guest');
+	assert.equal(saved(world, 'all'), undefined);
+});
+
+test('a query is stored only if every root of it is opted in', async () => {
+	const world = new World();
+	const page = world.open();
+	const { live, protocol, ...all } = artifact('all', page.schema);
+	const both = {
+		...all,
+		id: 'query:both',
+		protocol: { ...protocol, operation: 'query:both' },
+		roots: [...artifact('all', page.schema).roots, ...artifact('secrets', page.schema).roots]
+	};
+	page.replica.retainOperation(both, {});
+	page.render('all');
+	page.render('secrets');
+	await world.advance(SAVED);
+	assert.equal(world.stored.length, 1);
+	assert.doesNotMatch(world.profile.rawText(), /secrets/);
+});
