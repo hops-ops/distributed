@@ -1,0 +1,52 @@
+name: Denoiser demo
+
+# Reusable workflow: referenced via `uses: ./.github/workflows/integration-denoiser.yaml`.
+# `examples/denoiser` is outside the root workspace, so the workspace checks do
+# not build it. This job builds the wasm demo and runs the headless Chrome
+# checks: denoised PSNR against the many-ray reference, frame-to-frame flicker,
+# and parity with the vendored TypeScript shaders.
+#
+# Local parity: examples/denoiser/run.sh test
+on:
+  workflow_call:
+
+env:
+  # Git waits forever for a download that stalls or crawls. Below this many
+  # bytes a second it gives up; the checkout tries again, and so does cargo
+  # if it uses git's own client.
+  GIT_HTTP_LOW_SPEED_LIMIT: "500000"
+  GIT_HTTP_LOW_SPEED_TIME: "30"
+  CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+  CARGO_TERM_COLOR: always
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  denoiser:
+    name: Denoiser demo build and browser checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8
+        with:
+          toolchain: stable
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: denoiser
+          workspaces: examples/denoiser
+          save-if: ${{ github.event_name != 'pull_request' }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Install wasm-pack
+        run: cargo install wasm-pack --locked
+      - name: Check all demo targets on wasm
+        run: cargo check --manifest-path examples/denoiser/Cargo.toml --locked --all-targets --target wasm32-unknown-unknown
+      - name: Build the demo and run the browser checks
+        env:
+          CHROME: /usr/bin/google-chrome
+        run: examples/denoiser/run.sh test

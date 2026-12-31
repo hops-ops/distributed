@@ -136,12 +136,14 @@
       document.getElementById("status").textContent = json;
     } else {
       let paused = false;
+      let resetQueued = false;
       document.getElementById("pause").onclick = () => {
         paused = !paused;
-        app.set_paused(paused);
         document.getElementById("pause").textContent = paused ? "Resume" : "Pause";
       };
-      document.getElementById("reset").onclick = () => app.reset();
+      document.getElementById("reset").onclick = () => {
+        resetQueued = true;
+      };
       document.getElementById("signal").onchange = (e) => {
         const next = new URL(location.href);
         next.searchParams.set("signal", e.target.value);
@@ -149,6 +151,12 @@
       };
       const tick = async () => {
         try {
+          // frame() borrows the wasm object until it resolves. Apply clicks first.
+          app.set_paused(paused);
+          if (resetQueued) {
+            app.reset();
+            resetQueued = false;
+          }
           document.getElementById("status").textContent = await app.frame();
         } catch (e) {
           document.getElementById("status").textContent = "Frame failed: " + e;

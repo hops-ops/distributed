@@ -14,7 +14,7 @@ This project tracks its work in GitKB; see `.kb/AGENTS.md` for that workflow.
 | `distributed_macros/` | Proc macros, re-exported by `distributed`. Generated code names `distributed::…` paths, so it only works from another crate. |
 | `distributed_cli/` | The `distributed` CLI (`build`, `dev`, `add`, `package`, `describe`, `schema`, …) and its library. |
 | `distributed_game/`, `distributed_game_macros/` | The multiplayer zone runtime. |
-| `distributed_game_denoiser/` | Real-time wgpu shadow and reflection denoisers. The demo is `examples/denoiser/`. |
+| `distributed_game_denoiser/` | Real-time wgpu shadow and reflection denoisers. The demo is `examples/denoiser/`. CI builds that demo and runs `examples/denoiser/run.sh test`. |
 | `distributed_leaderboard/` | Leaderboards as a projection target. |
 | `tests/common/` | Shared test support: fixtures (the Todo aggregate, ids, service guard) and the conformance suites every backend instantiates (repository, bus, lock, lease, schedule, GraphQL dialects). |
 | `tests/{core,gateway,graphql,observability,read_models,repositories,services,transports}/` | The eight integration test binaries of the `distributed` crate (`cargo test --test <name>`). |
@@ -148,7 +148,10 @@ doctests; mark a fragment that cannot compile on its own `rust,ignore`.
 ## CI
 
 The `ok-to-test` label starts fast checks for any PR, including drafts and
-bot updates. Removing it cancels PR runs. Add `test:coverage`, `test:gateway`,
+bot updates. Removing it cancels PR runs. Changes under
+`distributed_game_denoiser/` or `examples/denoiser/` also build the demo and
+run `examples/denoiser/run.sh test`. Changes to the shared denoiser also select
+Mob Pit game-demo integration checks for the merge queue. Add `test:coverage`, `test:gateway`,
 `test:game`, `test:celld`, `test:oidc` or `test:e2e` for early integrations.
 `test:all` requests all groups matching the PR's paths. Regenerate the six
 optional workflows with `python3 scripts/ci_pr_workflows.py` after changing

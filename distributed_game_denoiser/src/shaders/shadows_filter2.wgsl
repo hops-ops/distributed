@@ -62,6 +62,7 @@ struct Params {
   invertedDepth: u32,
   visThreshold: f32,
   _pad: f32,
+  prevProjInv: mat4x4f,
 };
 @group(0) @binding(0) var<uniform> P: Params;
 
@@ -84,6 +85,13 @@ fn linearDepth(did: vec2f, depth: f32) -> f32 {
   let uv = (did + 0.5) * P.invDims;
   let ndc = 2.0 * vec2f(uv.x, 1.0 - uv.y) - 1.0;
   let projected = P.projInv * vec4f(ndc, depth, 1.0);
+  return abs(projected.z / projected.w);
+}
+
+fn linearDepthPrev(did: vec2f, depth: f32) -> f32 {
+  let uv = (did + 0.5) * P.invDims;
+  let ndc = 2.0 * vec2f(uv.x, 1.0 - uv.y) - 1.0;
+  let projected = P.prevProjInv * vec4f(ndc, depth, 1.0);
   return abs(projected.z / projected.w);
 }
 
@@ -187,7 +195,12 @@ fn main(@builtin(local_invocation_id) lid: vec3u, @builtin(workgroup_id) gid3: v
   var results = vec2f(0.0);
   if (is_cleared) {
     if (PASS_INDEX != 1u) {
-      results.x = select(0.0, 1.0, all_in_light);
+      // All-sky tiles are cleared without the light bit. Those pixels are
+      // non-receivers and must stay lit. Receivers keep the cleared value.
+      let pd = clamp(did, vec2i(0), P.dims - 1);
+      let depth = textureLoad(t_depth, pd, 0).r;
+      let is_receiver = depth > 0.0 && depth < 1.0;
+      results.x = select(1.0, select(0.0, 1.0, all_in_light), is_receiver);
       do_write = true;
     }
   } else {
@@ -203,15 +216,19 @@ fn main(@builtin(local_invocation_id) lid: vec3u, @builtin(workgroup_id) gid3: v
       let r = denoiseFromGroupSharedMemory(did, gtid + 4, depth);
       weight_sum = r.x;
       shadow_sum = r.yz;
+      results = vec2f(shadow_sum.x / weight_sum, shadow_sum.y / (weight_sum * weight_sum));
+      do_write = true;
+    } else if (inb) {
+      // Sky and other non-receivers stay lit. The host clears the target to 1.
+      results = vec2f(1.0, 0.0);
+      do_write = true;
     }
-    results = vec2f(shadow_sum.x / weight_sum, shadow_sum.y / (weight_sum * weight_sum));
-    do_write = true;
   }
 
   if (do_write && inb) {
     // Recover some of the contrast lost during denoising
     let shadow_remap = max(1.2 - results.y, 1.0);
-    let mean = pow(abs(results.x), shadow_remap);
+    let mean = select(results.x, pow(abs(results.x), shadow_remap), results.x < 0.999);
     textureStore(o_output, did, rn16_4(vec4f(mean, 0.0, 0.0, 1.0)));
   }
 }

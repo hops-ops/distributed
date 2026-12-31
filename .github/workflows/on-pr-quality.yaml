@@ -118,6 +118,11 @@ jobs:
     if: contains(fromJSON(needs.plan.outputs.suites), 'wasm32-domains')
     uses: ./.github/workflows/integration-wasm32-domains.yaml
 
+  denoiser:
+    needs: plan
+    if: contains(fromJSON(needs.plan.outputs.suites), 'denoiser')
+    uses: ./.github/workflows/integration-denoiser.yaml
+
   lint:
     needs: plan
     if: contains(fromJSON(needs.plan.outputs.suites), 'lint')
@@ -133,7 +138,7 @@ jobs:
         contains(github.event.pull_request.labels.*.name, 'ok-to-test') &&
         (github.event.action == 'labeled' || github.event.action == 'unlabeled') &&
         github.event.label.name != 'ok-to-test'))
-    needs: [plan, lint, quality, all-features, services, gateway, distributed-cli, observability, graphql, e2e-ui, js-client, game-demos, celld, wasm32-domains]
+    needs: [plan, lint, quality, all-features, services, gateway, distributed-cli, observability, graphql, e2e-ui, js-client, game-demos, celld, wasm32-domains, denoiser]
     permissions:
       contents: read
       actions: read

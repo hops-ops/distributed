@@ -47,6 +47,7 @@ async function chromeEval(url) {
     ],
     { stdio: "ignore" },
   );
+  let ws;
   try {
     let version;
     for (let i = 0; i < 40; i++) {
@@ -58,7 +59,7 @@ async function chromeEval(url) {
       }
     }
     if (!version) throw new Error("Chrome DevTools did not start");
-    const ws = new WebSocket(version.webSocketDebuggerUrl);
+    ws = new WebSocket(version.webSocketDebuggerUrl);
     await new Promise((res, rej) => {
       ws.addEventListener("open", res);
       ws.addEventListener("error", rej);
@@ -72,10 +73,33 @@ async function chromeEval(url) {
       pending.delete(msg.id);
       msg.error ? p.reject(new Error(msg.error.message)) : p.resolve(msg.result);
     });
+    const failPending = (why) => {
+      for (const p of pending.values()) p.reject(new Error(why));
+      pending.clear();
+    };
+    ws.addEventListener("close", () => failPending("Chrome DevTools closed"));
+    ws.addEventListener("error", () => failPending("Chrome DevTools error"));
     const send = (method, params = {}, sessionId) =>
       new Promise((resolve, reject) => {
         const n = ++id;
-        pending.set(n, { resolve, reject });
+        const timer = setTimeout(() => {
+          pending.delete(n);
+          reject(new Error(`Chrome DevTools timed out: ${method}`));
+        }, 30000);
+        pending.set(n, {
+          resolve: (value) => {
+            clearTimeout(timer);
+            resolve(value);
+          },
+          reject: (err) => {
+            clearTimeout(timer);
+            reject(err);
+          },
+        });
+        if (ws.readyState !== WebSocket.OPEN) {
+          failPending("Chrome DevTools is not open");
+          return;
+        }
         ws.send(JSON.stringify({ id: n, method, params, sessionId }));
       });
     const { targetId } = await send("Target.createTarget", { url: "about:blank" });
@@ -114,6 +138,7 @@ async function chromeEval(url) {
     );
     throw new Error("timed out waiting for eval results: " + (status.result?.value ?? ""));
   } finally {
+    ws?.close();
     child.kill("SIGKILL");
   }
 }
@@ -151,8 +176,12 @@ try {
   if (parity.error) fails.push("parity: " + parity.error);
   else {
     console.log(`parity: shadow max abs ${parity.shadowMaxAbs}, reflection max abs ${parity.reflectionMaxAbs}`);
-    if (!(parity.shadowMaxAbs <= 0.002)) fails.push(`shadow parity ${parity.shadowMaxAbs} exceeds 0.002`);
-    if (!(parity.reflectionMaxAbs <= 0.01)) fails.push(`reflection parity ${parity.reflectionMaxAbs} exceeds 0.01`);
+    if (!Number.isFinite(parity.shadowMaxAbs) || !(parity.shadowMaxAbs <= 0.002)) {
+      fails.push(`shadow parity ${parity.shadowMaxAbs} exceeds 0.002`);
+    }
+    if (!Number.isFinite(parity.reflectionMaxAbs) || !(parity.reflectionMaxAbs <= 0.01)) {
+      fails.push(`reflection parity ${parity.reflectionMaxAbs} exceeds 0.01`);
+    }
   }
 } finally {
   server.close();

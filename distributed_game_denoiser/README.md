@@ -7,7 +7,9 @@ roughness.
 
 The WGSL is the [`@pmndrs/denoiser-ffx`](https://github.com/pmndrs/denoiser)
 port of AMD FidelityFX Denoiser SDK v1.1.4 (commit
-`be1b32941e768510d1c9e3d45c4eaa7b86d91728`). This crate is the Rust host.
+`be1b32941e768510d1c9e3d45c4eaa7b86d91728`), with local fixes for tile
+rounding, previous-projection history, sky visibility, and non-glossy
+history. This crate is the Rust host.
 It pins wgpu 26.0.1, the same version as `distributed_game_three`. It does
 not depend on three-rs-wasm, so any wgpu renderer can call it.
 
@@ -50,6 +52,9 @@ let mask = shadows.dispatch(
 - Reflection radiance must be finite. The resolve treats near-black as no
   reflection unless that behaviour is changed in a later revision.
 - History is screen-sized. A resize drops it.
+- Each `encode` uploads its own camera uniforms, so several frames can be
+  recorded before one submit. History still advances in encode order.
+- Shadow output writes visibility 1 for sky and other non-receivers.
 - The demo scene needs eight storage textures per stage. The denoisers
   themselves stay within the default of four.
 - GPU times from SwiftShader, llvmpipe or another CPU adapter are not
