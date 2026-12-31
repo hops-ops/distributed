@@ -185,7 +185,7 @@ async fn joined_as_alone(
                 let plans: Vec<&SqlPlan> = plans[..count].iter().map(|plan| &**plan).collect();
                 let joined = execute_plans(inner, &inner.pool, true, &plans, None).await;
                 let joined = match joined {
-                    Ok(joined) => joined,
+                    Ok((joined, _)) => joined,
                     // Then each is refused alone, whatever its values.
                     Err(error) => {
                         let fails = alone[..count].iter().any(Result::is_err);

@@ -20,6 +20,10 @@ use std::time::Duration;
 use async_graphql::Value;
 #[cfg(any(feature = "sqlite", feature = "postgres"))]
 use serde_json::Value as JsonValue;
+#[cfg(any(feature = "sqlite", feature = "postgres"))]
+use sqlx::Connection as _;
+#[cfg(any(feature = "sqlite", feature = "postgres"))]
+use tokio::time::Instant;
 
 use super::compile::SqlPlan;
 #[cfg(any(feature = "sqlite", feature = "postgres"))]
@@ -131,13 +135,14 @@ pub(crate) async fn execute_plan(
     protocol: Option<ProtocolRead>,
 ) -> Result<Executed, ExecuteError> {
     let protocol = protocol.map(|read| vec![read]);
-    let mut executed = execute_plans(inner, pool, primary, &[plan], protocol).await?;
+    let (mut executed, _) = execute_plans(inner, pool, primary, &[plan], protocol).await?;
     Ok(executed.remove(0))
 }
 
 /// Run `plans`, which have the same SQL and each its own binds, in one read
 /// snapshot on `pool`, within one `statement_timeout`. One result for each, in
-/// order, or one failure for all.
+/// order, and how long that took once there was a connection, or one failure
+/// for all.
 ///
 /// `primary` asks PostgreSQL to prove the connection is not a standby
 /// (`gateway` builds only). `protocol`, one for each plan, adds the evidence
@@ -148,7 +153,7 @@ pub(crate) async fn execute_plans(
     primary: bool,
     plans: &[&SqlPlan],
     protocol: Option<Vec<ProtocolRead>>,
-) -> Result<Vec<Executed>, ExecuteError> {
+) -> Result<(Vec<Executed>, Duration), ExecuteError> {
     let timeout = inner.statement_timeout;
     let run = async move {
         match pool {
@@ -220,7 +225,7 @@ async fn run_plans<DB>(
     primary: bool,
     plans: &[&SqlPlan],
     protocol: Option<Vec<ProtocolRead>>,
-) -> Result<Vec<Executed>, ExecuteError>
+) -> Result<(Vec<Executed>, Duration), ExecuteError>
 where
     DB: GraphqlBackend,
     for<'c> &'c mut DB::Connection: sqlx::Executor<'c, Database = DB>,
@@ -245,7 +250,9 @@ where
                 ExecuteError::failed(format!("query snapshot scope failed: {error}"))
             })?;
     }
-    let mut tx = pool
+    let mut connection = pool.acquire().await?;
+    let started = Instant::now();
+    let mut tx = connection
         .begin_with(sqlx::AssertSqlSafe(DB::begin_read(timeout, plans.len())))
         .await?;
     #[cfg(feature = "gateway")]
@@ -277,7 +284,7 @@ where
         }
     }
     tx.commit().await?;
-    Ok(executed)
+    Ok((executed, started.elapsed()))
 }
 
 /// The result-producing statement of `plans`, which have the same SQL,

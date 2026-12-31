@@ -879,7 +879,8 @@ async fn joined_as_alone(inner: &EngineInner, plans: &[&SqlPlan], about: &str) -
     let most = most_together(sql.len(), plans[0].binds.len(), from).max(1);
     let together: Vec<_> = plans.iter().copied().cycle().take(most).collect();
     let joined = execute_plans(inner, &inner.pool, true, &together, None).await;
-    let joined = joined.unwrap_or_else(|error| panic!("{most} of {from}: {error}\n{about}\n{sql}"));
+    let (joined, _) =
+        joined.unwrap_or_else(|error| panic!("{most} of {from}: {error}\n{about}\n{sql}"));
     let mut alone = Vec::new();
     for plan in plans {
         let (shows, held) = run(inner, plan, about).await;

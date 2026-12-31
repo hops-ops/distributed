@@ -11,7 +11,7 @@ use distributed::graphql::{
     claim, col, read, ClaimRef, CmpOp, FilterExpr, GraphqlEngine, IdentityConfig, LitValue,
     Operand, Truth,
 };
-use distributed::read_model::RowChange;
+use distributed::read_model::{ReadModelChange, RowChange};
 use distributed::table::{
     ColumnType, ExpectedVersion, PatchMode, PatchTableRowMutation, ReadModelCatalog, RowKey,
     RowPatch, RowValue, RowValues, RowWriteMode, TableColumn, TableMutation, TableRowMutation,
@@ -19,9 +19,10 @@ use distributed::table::{
 };
 use distributed::ReadModelWritePlanStore;
 use futures_util::StreamExt;
+use tokio::sync::broadcast::Receiver;
 
 use super::super::generate::{self, COLUMNS};
-use super::super::{published, Listed, TABLE};
+use super::super::{following, Listed, TABLE};
 use crate::graphql_live_oracle::Rng;
 
 const FILTERS: usize = 60;
@@ -220,11 +221,19 @@ fn filter(rng: &mut Rng, schema: &TableSchema, postgres: bool, depth: usize) -> 
     }
 }
 
-async fn commit(db: &Db, mutations: Vec<TableMutation>) -> Vec<RowChange> {
-    let mut changes = db.read_model_changes();
+async fn write(db: &Db, mutations: Vec<TableMutation>) {
     let plan = TableWritePlan::new(mutations);
     with_repository!(db, repository => repository.commit_write_plan(plan).await).expect("a commit");
-    let mut change = published(&mut changes).await;
+}
+
+/// Commit, and return what the commit published to `changes`.
+async fn commit(
+    db: &Db,
+    changes: &mut Receiver<ReadModelChange>,
+    mutations: Vec<TableMutation>,
+) -> Vec<RowChange> {
+    write(db, mutations).await;
+    let mut change = changes.recv().await.expect("the commit is published");
     change.rows.remove(TABLE).expect("with its rows")
 }
 
@@ -245,6 +254,7 @@ pub fn upsert(schema: &'static TableSchema, key: &str, values: RowValues) -> Tab
 async fn check_seed(seed: u64, db: Db) -> [usize; 3] {
     let mut rng = Rng::new(seed);
     let schema = schema();
+    let mut changes = following(&db).await;
     db.create_tables([schema]).await;
     let claims = Claims::new(&mut rng);
     let depth = rng.below(4);
@@ -272,7 +282,7 @@ async fn check_seed(seed: u64, db: Db) -> [usize; 3] {
         }
         rows.push(upsert(schema, &format!("{n:02}"), row));
     }
-    let mut published = commit(&db, rows).await;
+    let mut published = commit(&db, &mut changes, rows).await;
     // Half of the rows again by a patch, whose other columns come back as the
     // database spells them.
     let patches = (0..ROWS / 2).map(|n| {
@@ -287,7 +297,7 @@ async fn check_seed(seed: u64, db: Db) -> [usize; 3] {
         })
     });
     let patches = patches.collect();
-    let patched = commit(&db, patches).await;
+    let patched = commit(&db, &mut changes, patches).await;
     published.retain(|row| !patched.iter().any(|patched| patched.key == row.key));
     published.extend(patched);
     assert_eq!(published.len(), ROWS);
@@ -517,7 +527,7 @@ async fn fresh_and_live(db: &Db, arguments: &str, written: RowValues) -> (String
     );
     let first = frames.next().await.expect("the first frame");
     let mut shown = first.data.to_string();
-    commit(db, vec![upsert(schema, "row", written)]).await;
+    write(db, vec![upsert(schema, "row", written)]).await;
     while let Ok(Some(frame)) = tokio::time::timeout(Duration::from_secs(3), frames.next()).await {
         shown = frame.data.to_string();
     }
