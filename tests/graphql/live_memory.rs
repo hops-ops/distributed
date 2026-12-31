@@ -113,8 +113,12 @@ async fn subscribe(address: SocketAddr, user: usize, differences: bool) -> TcpSt
             .send(Message::text(message.to_string()))
             .await
             .unwrap();
-        let Some(Ok(Message::Text(answer))) = socket.next().await else {
-            panic!("subscriber {user}: the connection ended");
+        let answer = loop {
+            match socket.next().await {
+                Some(Ok(Message::Text(answer))) => break answer,
+                Some(Ok(Message::Ping(_))) => {}
+                other => panic!("subscriber {user}: the connection ended: {other:?}"),
+            }
         };
         let answer: Value = serde_json::from_str(&answer).unwrap();
         if message["type"] == "subscribe" {
