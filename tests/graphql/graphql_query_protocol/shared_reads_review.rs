@@ -264,14 +264,15 @@ pub async fn cursors_of_somebody_else_are_refused_however_one_comes(db: Db) {
 
 /// Of one read: one person in two tabs, another person, and nobody in
 /// particular, twice. Those who are the same get the same tokens, as before the
-/// read was shared, and no two others have one in common.
+/// read was shared, and no two others have one in common. They come for a frame
+/// in turn, so that what one of them was issued is still there for the next.
 pub async fn tokens_are_equal_for_the_same_person_only(db: Db) {
     let ProtocolFixture {
         repository,
         bus,
         engine,
     } = protocol_fixture_with_retention(db, 10).await;
-    let who = [Some("alice"), Some("alice"), Some("bob"), None, None];
+    let who = [Some("alice"), None, Some("bob"), Some("alice"), None];
     let open = |who: Option<&str>| match who {
         Some(who) => live(
             &engine,
