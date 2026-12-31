@@ -192,7 +192,7 @@ impl Outfit {
             "Toes" => !ranger && feet == 0,
             "Beard" => self.close && BEARD.read(self.look) == 1,
             "Windswept" => cut == 0,
-            "Braided" | "Plait" => matches!(cut, 1 | 4),
+            "Braided" => matches!(cut, 1 | 4),
             "Side" => cut == 2,
             "Ponytail" => cut == 4,
             "Mohawk" => cut == 5,

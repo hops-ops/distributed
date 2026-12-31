@@ -587,10 +587,6 @@ impl Avatar {
                     "Lash" => 2.,
                     _ => 0.,
                 };
-                if self.wardrobe.portrait && node.name == "Plait_cuff" {
-                    // It sits on locks of the pit, and would float beside a few hairs.
-                    node.visible = false;
-                }
                 // Its hairs are all of the hair of a portrait. But a loc is a lock.
                 if self.wardrobe.portrait && kind == 5. {
                     self.wardrobe.comb(&node.name, false, mesh)?;
