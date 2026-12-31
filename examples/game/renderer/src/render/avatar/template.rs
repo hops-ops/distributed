@@ -25,6 +25,8 @@ pub(super) struct Template {
     /// The hair of the last portraits. It is some ten megabytes for a haircut, and
     /// only the ponytail takes two of these.
     hair: RefCell<[(String, [Arc<BufferGeometry>; 2]); 2]>,
+    /// The face for the lamps of the creator.
+    pub lit_face: Arc<BufferGeometry>,
     compact: super::compact::Layout,
 }
 
@@ -35,11 +37,12 @@ impl Template {
             .iter()
             .flat_map(|clip| clip.tracks.iter().map(|track| track.target))
             .collect();
+        let mut lit_face = Arc::default();
         for &id in &instance.meshes {
             let part = scene.get_mut(id).map_err(error)?;
             compact_skin(part)?;
             if part.name == "Face" {
-                carry_shape(part)?;
+                lit_face = carry_shape(part)?;
             }
             if let Some(skin) = &part.skin {
                 required.extend(&skin.joints);
@@ -74,6 +77,7 @@ impl Template {
             playback,
             patterns: Default::default(),
             hair: Default::default(),
+            lit_face,
             compact: Default::default(),
         }))
     }
@@ -253,7 +257,10 @@ fn combed(hair: Hair) -> Result<Arc<BufferGeometry>, String> {
 /// chart has two of the three rest coordinates of a pore: here is the third, metres in
 /// front of the spine, and one more, so that no alpha test throws it away. The thin parts
 /// of an ear are from 2, where they are `THICK`, to 3, where nothing would be left.
-fn carry_shape(face: &mut Node) -> Result<(), String> {
+///
+/// The alpha that was there is what red is in the creator, whose lamps do not reach what the
+/// sun does (vesper/eyes.mjs). It returns the same face with that shade.
+fn carry_shape(face: &mut Node) -> Result<Arc<BufferGeometry>, String> {
     let NodeKind::Mesh(mesh) = &mut face.kind else {
         return Err("invalid Vesper face".into());
     };
@@ -275,9 +282,16 @@ fn carry_shape(face: &mut Node) -> Result<(), String> {
         .map(|t| t.map(|i| points[i as usize]))
         .filter(|t| t.iter().any(|p| p.x.abs() > 0.06))
         .collect();
+    let paint: Vec<_> = (0..points.len())
+        .map(|i| color.vector3(i))
+        .collect::<Result<_, _>>()
+        .map_err(error)?;
+    // All of a photographed face has one tone, and a dark place has it with too few digits.
+    let tone = paint.iter().sum::<Vector3>();
+    let tone = tone / tone.x;
     let mut values = Vec::with_capacity(points.len() * 4);
+    let mut lit = values.clone();
     for (i, &p) in points.iter().enumerate() {
-        let paint = color.vector3(i).map_err(error)?.as_vec3();
         let mut shape = 1. + p.z;
         if p.x.abs() > 0.06 {
             let inward = -normal.vector3(i).map_err(error)?;
@@ -286,11 +300,28 @@ fn carry_shape(face: &mut Node) -> Result<(), String> {
                 shape = 3. - thick / THICK;
             }
         }
-        values.extend(paint.extend(shape as f32).to_array());
+        let put = |to: &mut Vec<f32>, c: Vector3| {
+            to.extend([c.x, c.y, c.z, shape].map(|v| v as f32));
+        };
+        put(&mut values, paint[i]);
+        // Models from before had no alpha.
+        let red = match color.item_size() {
+            4 => color.get_component(i, 3).map_err(error)?,
+            _ => paint[i].x,
+        };
+        let shade = if red == paint[i].x {
+            paint[i]
+        } else {
+            tone * red
+        };
+        put(&mut lit, shade);
     }
-    let color = BufferAttribute::new(values, 4, false).map_err(error)?;
-    geometry.set_attribute("color", Attribute::F32(color));
-    Ok(())
+    let mut copy = geometry.clone();
+    for (geometry, values) in [(geometry, values), (&mut copy, lit)] {
+        let color = BufferAttribute::new(values, 4, false).map_err(error)?;
+        geometry.set_attribute("color", Attribute::F32(color));
+    }
+    Ok(Arc::new(copy))
 }
 
 /// A shoe or earring uses a fraction of the full rig. Keep the four joint

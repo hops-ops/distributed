@@ -224,7 +224,7 @@ def again(picture):
     return cv2.warpAffine(picture, way, size, flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
 
 
-def swapped(picture, other, where, kind, whole=None, marks=None):
+def swapped(picture, other, where, kind, whole=None, marks=None, eyes=None):
     """The picture with the other's part in it. An ear has too little in common with another for
     way(): marks are its top and its lobe in our render, and then in the photograph with our ear."""
     if marks:
@@ -262,6 +262,9 @@ def swapped(picture, other, where, kind, whole=None, marks=None):
     flow = cv2.DISOpticalFlow_create(cv2.DISOPTICAL_FLOW_PRESET_MEDIUM).calc(grey(blur(a, 2)), grey(blur(b, 2)), None)
     flow *= np.minimum(1, 3 * MM / np.maximum(np.linalg.norm(flow, axis=2), 1e-3))[..., None]
     flow = blur(flow, 4 * MM) * np.exp(-((border / 6) ** 2))[..., None]
+    if eyes is not None:
+        # An iris and the lamp in it are round, and stay so.
+        flow *= np.clip((away(warped(eyes.astype(np.uint8), found, cv2.INTER_NEAREST) > 0) - 1) / 4, 0, 1)[..., None]
     rows, cols = np.mgrid[: a.shape[0], : a.shape[1]].astype(np.float32)
     b = cv2.remap(b, cols + flow[..., 0], rows + flow[..., 1], cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
     # Broad things mix over a wide band, fine ones over a narrow one.
@@ -325,7 +328,7 @@ if __name__ == "__main__":
         pictures = {
             "untouched": picture,
             "seam": swapped(picture, second, grown[parts[n % len(parts)]], shot.kind),
-            **{name: swapped(picture, other, grown[name], shot.kind, whole.get(name)) for name in parts},
+            **{name: swapped(picture, other, grown[name], shot.kind, whole.get(name), eyes=shot.eye) for name in parts},
         }
         for name in ("eyes", "nose", "mouth", "face"):
             leak = leaks(pictures[name], picture, masks[name])

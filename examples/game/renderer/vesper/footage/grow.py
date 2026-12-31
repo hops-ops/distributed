@@ -302,9 +302,13 @@ if __name__ == "__main__":
     # Below, the lashes and folds of the picture have their light and shade in them.
     bag = smoothstep(1.1, 1.3, lids) * (1 - smoothstep(2.2, 3, lids)) * smoothstep(0.1, -0.3, above_eye)
     skin *= (blur(skin, q / 200) / skin) ** (0.45 * bag[..., None])
-    # The rim that the lower lid stands on is wet flesh.
+    # The rim that the lower lid stands on is wet flesh. That of the upper lid lies in the
+    # shade of its lashes, and the picture has a black line there, which is the lashes.
     rim = smoothstep(0.92, 1, lids) * (1 - smoothstep(1.08, 1.18, lids)) * smoothstep(0, -0.4, above_eye)
     skin += 0.6 * rim[..., None] * (np.float32([0.34, 0.35, 0.44]) * pores - skin)
+    rim = smoothstep(0.86, 0.94, lids) * (1 - smoothstep(1.08, 1.2, lids)) * smoothstep(-0.45, -0.1, above_eye)
+    rim *= smoothstep(0.053, 0.062, at[0])
+    skin += 0.9 * rim[..., None] * (np.float32([0.2, 0.22, 0.31]) * pores - skin)
     # What covers little there is shade.
     stubble = stubble * scalp / np.maximum(scalp + around + jaw, 1e-6) + np.clip(1.25 * stubble - 0.25, 0, 1) * brows
     # The light of the game shades a socket and the side of a nose again. The shade of a

@@ -605,6 +605,9 @@ impl Avatar {
                             .comb(&format!("Flyaways_{style}"), true, mesh)?;
                     }
                 }
+                if kind == 1. && self.wardrobe.portrait {
+                    mesh.geometry = self.wardrobe.template.lit_face.clone();
+                }
                 self.wardrobe.compact_mesh(&mut mesh.geometry)?;
                 let properties = Arc::make_mut(&mut mesh.materials[0]).properties_mut();
                 if matches!(node.name.as_str(), "Face" | "Toes") || node.name.starts_with("Body_") {
