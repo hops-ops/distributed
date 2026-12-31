@@ -132,15 +132,33 @@ test('Sword and shield resolves each drill and returns to unarmed play', { timeo
 	const { page, stage, time, errors } = await openMat(t, 'kit=sword&move=sword-parry&tick=16');
 	assert.equal(await stage.getAttribute('data-kit'), 'sword');
 	assert.equal(await page.locator('#beat:visible').textContent(), 'Parried');
+	// The command clock advances through the pause. Seeking inside it
+	// keeps the contact pose and separation until stagger begins.
+	const gap = await stage.getAttribute('data-gap');
+	for (const tick of [16, 20, 21]) {
+		await time.fill(String(tick));
+		assert.equal(await stage.getAttribute('data-gap'), gap);
+		assert.equal(await stage.getAttribute('data-hit-stop'), String(21 - tick));
+		assert.equal(await stage.getAttribute('data-partner'), tick === 21 ? 'Stagger' : 'Cleave');
+	}
 	const contacts = {
 		slash: [[10, 'Slash']], cleave: [[16, 'Cleave']], 'shield-bash': [[19, 'Shield bash']],
-		'shield-block': [[34, 'Blocked']], 'sword-parry': [[16, 'Parried'], [28, 'Slash']]
+		'shield-block': [[34, 'Blocked']], 'sword-parry': [[16, 'Parried'], [33, 'Slash']],
+		'cancel-dodge': [[16, 'Evaded']]
 	};
 	assert.deepEqual(weaponMoves.map(m => m.id), Object.keys(contacts));
 	for (const move of weaponMoves) {
 		await page.locator('#moves').getByText(move.name, { exact: true }).click();
+		if (move.id === 'cancel-dodge') {
+			await time.fill('13');
+			assert.equal(await stage.getAttribute('data-action'), 'Cleave');
+			assert.equal(await stage.getAttribute('data-can-cancel'), 'true');
+			await time.fill('14');
+			assert.equal(await stage.getAttribute('data-action'), 'Slip');
+		}
 		for (const [tick, outcome] of contacts[move.id]) {
 			await time.fill(String(tick));
+			assert.equal(Number(await stage.getAttribute('data-hit-stop')) > 0, outcome !== 'Evaded', move.id);
 			assert.equal(await page.locator('#beat:visible').textContent(), outcome, move.id);
 			await page.locator('#swap').click();
 			assert.equal(await time.inputValue(), String(tick));
@@ -160,8 +178,11 @@ test('Sword and shield resolves each drill and returns to unarmed play', { timeo
 	await page.waitForFunction(() => document.querySelector('#beat').textContent === 'Blocked');
 	assert.equal(await page.locator('#p2 output').textContent(), '100');
 	await page.waitForFunction(() => document.querySelector('#stage').dataset.action === 'Ready');
+	await page.keyboard.down('d');
+	await page.waitForFunction(() => Number(document.querySelector('#stage').dataset.gap) <= 1200);
 	await page.keyboard.press('l');
 	await page.waitForFunction(() => document.querySelector('#p2 output').textContent === '92');
+	await page.keyboard.up('d');
 	await page.keyboard.up('ShiftRight');
 	await page.locator('[data-mode="0"]').click();
 	await page.setViewportSize({ width: 393, height: 852 });

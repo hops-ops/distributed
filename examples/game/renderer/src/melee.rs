@@ -466,7 +466,7 @@ impl Rig {
             ..*self
         };
         let ready = Key {
-            cover: 0.68,
+            cover: 0.21,
             turn: [-15., -24., 8., 2.],
             edge: [-0.16, 1., 0.56],
             ..READY
@@ -476,21 +476,47 @@ impl Rig {
         match animation {
             SwordSlash | SwordCleave => {
                 let (wind, hit, follow) = if animation == SwordSlash {
-                    (WIDE, CROSS, HIGH_LEFT)
+                    (
+                        Key {
+                            turn: [-18., -33., 8., 0.],
+                            ..WIDE
+                        },
+                        Key {
+                            turn: [-4., 10., 10., 0.],
+                            ..CROSS
+                        },
+                        Key {
+                            turn: [8., 21., 8., 0.],
+                            ..HIGH_LEFT
+                        },
+                    )
                 } else {
-                    (CROWN, CHOP, FINISH)
+                    (
+                        Key {
+                            turn: [-9., -19., -5., 0.],
+                            ..CROWN
+                        },
+                        Key {
+                            turn: [0., 9., 14., 0.],
+                            ..CHOP
+                        },
+                        Key {
+                            turn: [8., 15., 16., 0.],
+                            ..FINISH
+                        },
+                    )
                 };
                 let attack = age <= cue;
                 let mut stroke = if attack {
                     let mut windup = armed.pose(wind);
-                    windup.blend(armed.pose(hit), smooth((age - cue * 0.5) / (cue * 0.5)));
+                    windup.blend(armed.pose(hit), smooth((age - cue * 0.37) / (cue * 0.63)));
                     windup
                 } else {
                     let mut release = armed.pose(hit);
-                    release.blend(armed.pose(follow), smooth((age - cue) / 3.5));
+                    release.blend(armed.pose(follow), smooth((age - cue) / 5.5));
                     release
                 };
-                let weight = smooth(age / (cue * 0.46))
+                let weight = smooth(age / (cue * 0.37))
                     * smooth((duration - age) / (duration - cue - 3.).max(1.));
                 // Keep the shield between the body and the other fighter
                 // while the weapon arm cuts.

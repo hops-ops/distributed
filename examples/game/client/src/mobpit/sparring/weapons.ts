@@ -1,4 +1,4 @@
-import { LIGHT, HEAVY, GRAB, GUARD, PARRY_TICKS, labels, type Status, type Technique } from './moves.ts';
+import { RIGHT, EVADE, LIGHT, HEAVY, GRAB, GUARD, PARRY_TICKS, labels, type Status, type Technique } from './moves.ts';
 
 // Demonstrations feed the same input masks as live sword-and-shield play.
 // Each one starts from neutral and leaves enough time for both fighters to recover.
@@ -7,18 +7,23 @@ export const weaponMoves: Technique[] = [
 		tip: 'A quick cut across the opening in the guard.' },
 	{ id: 'cleave', name: 'Heavy cleave', group: 'Sword', keys: ['K'], steps: [[0, HEAVY]], duration: 66,
 		tip: 'A committed overhead attack with a longer wind-up.' },
-	{ id: 'shield-bash', name: 'Shield bash', group: 'Shield', keys: ['L'], steps: [[0, 0, GUARD, 10], [10, GRAB, GUARD], [11, 0, GUARD, 24]], duration: 65,
+	{ id: 'shield-bash', name: 'Shield bash', group: 'Shield', keys: ['L'], steps: [[0, RIGHT, GUARD, 4], [4, 0, GUARD, 6], [10, GRAB, GUARD], [11, 0, GUARD, 24]], duration: 65,
 		tip: 'Move close and bash to break an opponent’s held guard.' },
 	{ id: 'shield-block', name: 'Shield block', group: 'Shield', keys: ['Hold Shift'], steps: [[0, GUARD, 0, 18], [18, GUARD, HEAVY], [19, GUARD, 0, 24]], duration: 72,
 		tip: 'Hold the shield up through the blow to block the cut.' },
-	{ id: 'sword-parry', name: 'Parry & riposte', group: 'Shield', keys: ['Shift', 'J'], steps: [[0, 0, HEAVY], [13, GUARD], [18, LIGHT]], duration: 66,
-		tip: 'Tap cover just before contact. Riposte with a slash.' }
+	{ id: 'sword-parry', name: 'Parry & riposte', group: 'Shield', keys: ['Shift', 'J'], steps: [[0, 0, HEAVY], [13, GUARD], [23, LIGHT]], duration: 66,
+		tip: 'Tap cover just before contact. Riposte with a slash.' },
+	{ id: 'cancel-dodge', name: 'Cleave feint', group: 'Defense', keys: ['K', 'E'], steps: [[0, 0, HEAVY], [8, HEAVY], [13, EVADE]], duration: 58,
+		tip: 'Start a cleave, then dodge during the wind-up to avoid the return cut.' }
 ];
 
 export function weaponCue(s: Status, mode: number): [string, string, number?] {
 	// During wind-up, show the first live contact tick from the simulation.
 	// A newly pressed shield guards the next five ticks, so the countdown
 	// uses the same five-tick timing as unarmed practice.
+	if (!s.hitStop && s.canCancel[0]) {
+		return [labels[s.action[0]], s.slip[0] ? 'Shift to cancel into guard' : 'Cancel with Shift or E'];
+	}
 	const incoming = s.active[1]?.[0] ?? s.cue[1];
 	const till = incoming === null ? null : incoming - s.age[1];
 	const partnerInRange = s.reach[1] >= s.gap;

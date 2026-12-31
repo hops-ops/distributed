@@ -10,6 +10,7 @@ mod tests;
 pub const HZ: u16 = 30;
 const EDGE: i32 = 2750;
 const SPACE: i32 = 885;
+const ARMED_SPACE: i32 = 1100;
 pub const GRIP_OPEN: u16 = 12;
 pub const GRIP_END: u16 = 78;
 pub const BRIDGE_OPEN: u16 = 8;
@@ -149,11 +150,31 @@ pub struct Fighter {
     queue: u16,
     buffer: u8,
     resolved: bool,
+    stopped_edges: u16,
+    suppress_light: bool,
 }
 
 impl Fighter {
     pub fn guarding(&self) -> bool {
         self.previous & GUARD != 0
+    }
+
+    pub fn resolved(&self) -> bool {
+        self.resolved
+    }
+
+    pub fn can_cancel(&self) -> bool {
+        self.age < self.action.spec(true).cancel_before
+    }
+
+    // Keep edge-triggered controls pressed during a pause, even if they
+    // were released before playback resumes.
+    fn observe_stopped(&mut self, input: u16) {
+        self.stopped_edges |= input & !self.previous;
+        self.previous = input;
+        if input & LIGHT == 0 {
+            self.suppress_light = false;
+        }
     }
 
     fn start(&mut self, action: Action) {
@@ -170,8 +191,11 @@ impl Fighter {
     }
 
     fn advance(&mut self, input: u16) -> u16 {
-        let edge = input & !self.previous;
+        let edge = (input & !self.previous) | std::mem::take(&mut self.stopped_edges);
         self.previous = input;
+        if input & LIGHT == 0 {
+            self.suppress_light = false;
+        }
         self.age = self.age.saturating_add(1);
         self.parry = self.parry.saturating_sub(1);
         self.cooldown = self.cooldown.saturating_sub(1);
@@ -185,7 +209,7 @@ impl Fighter {
     }
 
     fn command(&mut self, edge: u16, sign: i32, armed: bool) -> i32 {
-        let keys = self.previous;
+        let keys = self.previous | edge;
         let end = self.action.duration();
         if end != 0 && self.age >= end {
             self.start(Action::Ready);
@@ -195,13 +219,25 @@ impl Fighter {
             self.buffer = 8;
         }
         let mobile = matches!(self.action, Action::Ready | Action::Cover);
-        if mobile && edge & EVADE != 0 && self.slip_delay == 0 {
+        // command runs after advance, so compare the age at which the
+        // input was received (the preceding tick).
+        let cancel_before = self.action.spec(armed).cancel_before;
+        let can_cancel = armed && cancel_before > 0 && self.age <= cancel_before;
+        if (mobile || can_cancel) && edge & EVADE != 0 && self.slip_delay == 0 {
+            if can_cancel {
+                self.suppress_light = keys & LIGHT != 0;
+            }
             self.start(Action::Slip);
             self.slip_delay = 32;
-        } else if mobile && (keys & GUARD != 0 || self.parry > 0) {
+        } else if (mobile && (keys & GUARD != 0 || self.parry > 0))
+            || (can_cancel && edge & GUARD != 0)
+        {
             // Preserve a short tap for the whole parry window even when
             // the key (or a touch on the pad) is already up next tick.
             if self.action != Action::Cover {
+                if can_cancel {
+                    self.suppress_light = keys & LIGHT != 0;
+                }
                 self.start(Action::Cover);
                 if edge & GUARD != 0 && self.cooldown == 0 {
                     self.parry = 5;
@@ -212,10 +248,12 @@ impl Fighter {
             if self.action == Action::Cover {
                 self.start(Action::Ready);
             }
-            // Holding light completes the chain. A grab, heavy, escape or
-            // reversal is always a fresh press, even after recovery.
+            // Holding light can repeat attacks. After a feint, require a
+            // new press so the canceled attack does not restart on release of guard.
             let request = if self.buffer > 0 {
                 self.queue
+            } else if armed && self.suppress_light {
+                0
             } else {
                 keys & (LIGHT | DOWN)
             };
@@ -322,6 +360,9 @@ pub struct Bout {
     pub exchange: Option<Exchange>,
     pub feedback: Feedback,
     pub winner: Option<usize>,
+    /// Whole simulation ticks remaining in the contact pause.
+    pub hit_stop: u8,
+    after_stop: Option<(usize, Action)>,
     opponent: opponent::Opponent,
 }
 
@@ -339,15 +380,18 @@ impl Bout {
             exchange: None,
             feedback: Feedback::default(),
             winner: None,
+            hit_stop: 0,
+            after_stop: None,
             opponent: opponent::Opponent::default(),
         }
     }
 
     pub fn armed(mode: Mode) -> Self {
-        Self {
-            armed: true,
-            ..Self::new(mode)
-        }
+        let mut bout = Self::new(mode);
+        bout.armed = true;
+        bout.players[0].x = -750;
+        bout.players[1].x = 750;
+        bout
     }
 
     pub fn gap(&self) -> i32 {
@@ -390,6 +434,17 @@ impl Bout {
             action,
             amount,
         );
+    }
+
+    fn stop_at_contact(&mut self, ticks: u8, reaction: Option<(usize, Action)>) {
+        if ticks == 0 {
+            if let Some((who, action)) = reaction {
+                self.players[who].start(action);
+            }
+        } else {
+            self.hit_stop = ticks;
+            self.after_stop = reaction;
+        }
     }
 
     fn enter(&mut self, lead: usize, action: Action, center: i32, sign: i32, counter: bool) {
@@ -438,8 +493,8 @@ impl Bout {
             self.report(other, ResultKind::Reversed, attack, 0);
         } else if target.parry > 0 {
             self.players[other].parry = 0;
-            self.players[who].start(Action::Stagger);
             self.report(other, ResultKind::Parried, attack, 0);
+            self.stop_at_contact(spec.parry_stop, Some((who, Action::Stagger)));
         } else {
             let guarding = target.action == Action::Cover;
             let (strike, reaction, guard_effect) = match spec.effect {
@@ -460,8 +515,10 @@ impl Bout {
             };
             let blocked = guarding && guard_effect == GuardEffect::Block;
             self.hit(who, strike, blocked);
-            if !blocked {
-                self.players[other].start(reaction);
+            if blocked {
+                self.stop_at_contact(spec.block_stop, None);
+            } else {
+                self.stop_at_contact(spec.hit_stop, Some((other, reaction)));
             }
         }
     }
@@ -575,11 +632,12 @@ impl Bout {
             let delta = self.players[i].command(key, if i == 0 { sign } else { -sign }, self.armed);
             self.players[i].x = (self.players[i].x + delta).clamp(-EDGE, EDGE);
         }
-        if self.gap() < SPACE {
-            let limit = EDGE - (SPACE + 1) / 2;
+        let space = if self.armed { ARMED_SPACE } else { SPACE };
+        if self.gap() < space {
+            let limit = EDGE - (space + 1) / 2;
             let mid = ((self.players[0].x + self.players[1].x) / 2).clamp(-limit, limit);
-            self.players[0].x = mid - sign * (SPACE / 2);
-            self.players[1].x = self.players[0].x + sign * SPACE;
+            self.players[0].x = mid - sign * (space / 2);
+            self.players[1].x = self.players[0].x + sign * space;
         }
         for (p, from) in self.players.iter_mut().zip(old) {
             if matches!(p.action, Action::Cover | Action::Ready) {
@@ -590,7 +648,7 @@ impl Bout {
         // and re-read the interrupted action before settling the second hit.
         let first = (self.tick % 2) as usize;
         self.resolve(first);
-        if self.exchange.is_none() {
+        if self.exchange.is_none() && self.hit_stop == 0 {
             self.resolve(1 - first);
         }
     }
@@ -600,6 +658,20 @@ impl Bout {
             return;
         }
         self.tick = self.tick.wrapping_add(1);
+        if self.hit_stop > 0 {
+            self.players[0].observe_stopped(inputs[0]);
+            if self.mode == Mode::Versus {
+                self.players[1].observe_stopped(inputs[1]);
+            }
+            self.hit_stop -= 1;
+            if self.hit_stop == 0 {
+                if let Some((who, action)) = self.after_stop.take() {
+                    self.players[who].start(action);
+                }
+                self.check_winner();
+            }
+            return;
+        }
         if self.mode != Mode::Versus {
             inputs[1] = self
                 .opponent
@@ -618,7 +690,11 @@ impl Bout {
             // their feet cannot be trapped by repeated ground hits.
             self.move_free(edge);
         }
-        if self.exchange.is_none() {
+        self.check_winner();
+    }
+
+    fn check_winner(&mut self) {
+        if self.exchange.is_none() && self.hit_stop == 0 {
             self.winner = self
                 .players
                 .iter()

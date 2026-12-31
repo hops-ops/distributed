@@ -321,6 +321,11 @@ fn equipped_actions_use_shared_specs_and_score_at_most_once() {
             (GRAB, Action::Bash, Animation::ShieldBash, 8),
         ] {
             let mut b = Bout::armed(Mode::Versus);
+            if action == Action::Bash {
+                for _ in 0..3 {
+                    b.step(if lead == 0 { [RIGHT, 0] } else { [0, LEFT] });
+                }
+            }
             let spec = action.spec(true);
             assert_eq!(spec.animation, animation);
             assert_eq!(spec.equipment, Equipment::SwordShield);
@@ -357,12 +362,19 @@ fn held_shields_protect_and_timed_parries_open_a_counter() {
     ] {
         let cue = action.contact().unwrap();
         let mut held = Bout::armed(Mode::Versus);
+        if action == Action::Bash {
+            for _ in 0..3 {
+                held.step([RIGHT, GUARD]);
+            }
+        }
         for tick in 0..=cue {
             held.step([if tick == 0 { key } else { 0 }, GUARD]);
         }
         if action == Action::Bash {
             assert_eq!(held.feedback.kind, ResultKind::Landed);
             assert_eq!(held.players[1].health, 100 - action.spec(true).damage);
+            assert_eq!(held.players[1].action, Action::Cover);
+            wait(&mut held, u16::from(action.spec(true).hit_stop));
             assert_eq!(held.players[1].action, Action::Stagger);
         } else {
             assert_eq!(held.feedback.kind, ResultKind::Blocked);
@@ -371,6 +383,11 @@ fn held_shields_protect_and_timed_parries_open_a_counter() {
         }
 
         let mut timed = Bout::armed(Mode::Versus);
+        if action == Action::Bash {
+            for _ in 0..3 {
+                timed.step([RIGHT, 0]);
+            }
+        }
         for tick in 0..=cue {
             timed.step([
                 if tick == 0 { key } else { 0 },
@@ -379,8 +396,10 @@ fn held_shields_protect_and_timed_parries_open_a_counter() {
         }
         assert_eq!(timed.players[1].health, 100);
         assert_eq!(timed.feedback.kind, ResultKind::Parried);
+        assert_eq!(timed.players[0].action, action);
+        wait(&mut timed, u16::from(action.spec(true).parry_stop));
         assert_eq!(timed.players[0].action, Action::Stagger);
-        // Let the parry window expire before throwing the riposte.
+        // Throw the riposte during the opponent's recoil.
         wait(&mut timed, 4);
         timed.step([0, LIGHT]);
         wait(&mut timed, Action::Slash.contact().unwrap());
@@ -450,4 +469,108 @@ fn a_single_weapon_cue_can_win_or_evade_a_trade() {
     assert_eq!(slip.feedback.kind, ResultKind::Evaded);
     assert_eq!(slip.players[1].health, 100);
     assert_eq!(slip.feedback.serial, 1);
+}
+
+#[test]
+fn armed_feints_cancel_only_before_commitment_and_require_a_new_light_press() {
+    for (attack, input) in [
+        (Action::Slash, LIGHT),
+        (Action::Cleave, HEAVY),
+        (Action::Bash, GRAB),
+    ] {
+        for defensive_key in [GUARD, EVADE] {
+            let mut b = Bout::armed(Mode::Versus);
+            b.step([input, 0]);
+            assert!(b.players[0].can_cancel());
+            let window_end = attack.spec(true).cancel_before;
+            wait(&mut b, window_end - 1);
+            assert!(b.players[0].can_cancel());
+            let mut committed = b.clone();
+            committed.step([0; 2]);
+            assert!(!committed.players[0].can_cancel());
+            committed.step([defensive_key, 0]);
+            assert_eq!(committed.players[0].action, attack);
+            b.step([defensive_key, 0]);
+            assert_eq!(
+                b.players[0].action,
+                if defensive_key == GUARD {
+                    Action::Cover
+                } else {
+                    Action::Slip
+                }
+            );
+            wait(&mut b, attack.duration() + 32);
+            assert_eq!(b.feedback.serial, 0);
+        }
+    }
+
+    let mut b = Bout::armed(Mode::Versus);
+    b.step([LIGHT, 0]);
+    b.step([LIGHT | EVADE, 0]);
+    for _ in 0..40 {
+        b.step([LIGHT, 0]);
+    }
+    assert_eq!(b.feedback.serial, 0);
+    assert_eq!(b.players[0].action, Action::Ready);
+    b.step([0, 0]);
+    b.step([LIGHT, 0]);
+    assert_eq!(b.players[0].action, Action::Slash);
+}
+
+#[test]
+fn hit_stop_freezes_impact_and_preserves_a_tapped_counter() {
+    let mut bout = Bout::armed(Mode::Versus);
+    let attack = Action::Cleave;
+    for tick in 0..=attack.contact().unwrap() {
+        bout.step([
+            if tick == 0 { HEAVY } else { 0 },
+            if tick == 13 { GUARD } else { 0 },
+        ]);
+    }
+    assert_eq!(bout.feedback.kind, ResultKind::Parried);
+    assert!(bout.players[0].resolved());
+    let stop = attack.spec(true).parry_stop;
+    assert_eq!(bout.hit_stop, stop);
+    let contact = bout.clone();
+    for i in 0..stop {
+        bout.step([RIGHT, if i == 0 { LIGHT } else { 0 }]);
+        assert_eq!(bout.tick, contact.tick + u32::from(i) + 1);
+        assert_eq!(bout.hit_stop, stop - i - 1);
+        assert_eq!(bout.feedback, contact.feedback);
+        assert_eq!(bout.players.map(|p| p.x), contact.players.map(|p| p.x));
+        if bout.hit_stop > 0 {
+            assert_eq!(bout.players[0].action, attack);
+            assert_eq!(bout.players.map(|p| p.age), contact.players.map(|p| p.age));
+        }
+    }
+    assert_eq!(bout.players[0].action, Action::Stagger);
+    bout.step([0; 2]);
+    assert_eq!(bout.players[1].action, Action::Slash);
+    wait(&mut bout, Action::Slash.contact().unwrap());
+    assert_eq!(bout.feedback.kind, ResultKind::Landed);
+    assert_eq!(bout.feedback.who, 1);
+    assert_eq!(bout.players[0].health, 88);
+}
+
+#[test]
+fn armed_spacing_and_expired_guard_contacts() {
+    let mut bout = Bout::armed(Mode::Versus);
+    assert_eq!(bout.gap(), 1500);
+    for _ in 0..100 {
+        bout.step([RIGHT, LEFT]);
+        assert!(bout.gap() >= ARMED_SPACE);
+    }
+    assert_eq!(bout.gap(), ARMED_SPACE);
+    bout.step([LIGHT, 0]);
+    wait(&mut bout, Action::Slash.contact().unwrap());
+    assert_eq!(bout.hit_stop, Action::Slash.spec(true).hit_stop);
+    let health = bout.players[1].health;
+    assert_eq!(health, 88);
+    // Guard sampled during the pause should survive release, but the
+    // interrupted fighter cannot cancel the already scored strike.
+    bout.step([0, GUARD]);
+    let remaining = bout.hit_stop;
+    wait(&mut bout, u16::from(remaining) + 2);
+    assert_eq!(bout.players[1].health, health);
+    assert_eq!(bout.players[1].action, Action::Hit);
 }

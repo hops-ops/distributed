@@ -365,6 +365,7 @@ fn striking_hands_use_the_unarmed_fist_and_release_into_grappling() {
 #[test]
 fn armed_actions_equip_both_casts_and_fit_contact_surfaces() {
     use game_sim::mobpit::sparring::Equipment;
+    let mut maxima = [0_f64; 3];
     let bank =
         Bank::parse(include_bytes!("../../vesper/motion/sparring/poses.bin").to_vec()).unwrap();
     let k = player("kael");
@@ -375,16 +376,26 @@ fn armed_actions_equip_both_casts_and_fit_contact_surfaces() {
             rigs.swap(0, 1);
         }
         for leader in [0, 1] {
-            for (action, key) in [
+            for (m, (action, key)) in [
                 (Action::Slash, LIGHT),
                 (Action::Cleave, HEAVY),
                 (Action::Bash, GRAB),
-            ] {
+            ]
+            .into_iter()
+            .enumerate()
+            {
                 for block in [false, true] {
                     let mut director = Director::default();
                     let mut bout = Bout::armed(Mode::Versus);
+                    if action == Action::Bash {
+                        // Start within the new deliberate close-range shield bash distance.
+                        bout.players[0].x = -550;
+                        bout.players[1].x = 550;
+                    }
                     let cue = action.spec(true).contact.unwrap();
                     let mut contacts = 0;
+                    let mut prior_tip: Option<[V; 2]> = None;
+                    let mut prior_stop = false;
                     for tick in 0..40 {
                         let mut inputs = [0; 2];
                         if tick == 0 {
@@ -395,22 +406,60 @@ fn armed_actions_equip_both_casts_and_fit_contact_surfaces() {
                         }
                         director.step(&bank, &mut bout, &rigs, inputs);
                         let poses = director.sample(&bank, &bout, &rigs, 0.);
-                        for pose in poses {
+                        let mut tips = [V::ZERO; 2];
+                        for (i, pose) in poses.iter().enumerate() {
                             assert_eq!(pose.equipment, Equipment::SwordShield);
                             assert!(pose.frame.q.iter().all(|q| q.is_normalized()));
                             assert!(pose.soles.iter().all(|v| v.y >= -0.002));
+                            let arm = rigs[i].arm(pose, 0);
+                            let (_, edge, hilt) = armed::blade(&rigs[i]);
+                            let hilt = arm.hand + arm.wrist * hilt;
+                            let direction = arm.wrist * edge;
+                            tips[i] = hilt + direction * 0.913;
+                            let opponent = 1 - i;
+                            let sign = f64::from(bout.facing(i));
+                            let limit =
+                                armed::front_limit(&rigs[opponent], &poses[opponent], false, sign);
+                            assert!(tips[i].z * sign <= limit + 0.06,
+                                "{action:?} blade through opponent at tick {tick}, gap {} penetration {}", bout.gap(), tips[i].z * sign - limit);
+                            for (center, radius) in armed::cores(&rigs[i], pose) {
+                                let d = center - hilt;
+                                let along = d.dot(direction).clamp(0.1, 0.913);
+                                assert!(
+                                    (d - direction * along).length() >= radius - 0.035,
+                                    "{action:?} blade through self at tick {tick}, depth {}",
+                                    radius - (d - direction * along).length()
+                                );
+                            }
                         }
-                        if bout.players[leader].action == action && bout.players[leader].age == cue
+                        if let Some(previous) = prior_tip {
+                            for (a, b) in tips.into_iter().zip(previous) {
+                                let delta = a.distance(b);
+                                maxima[m] = maxima[m].max(delta);
+                                if prior_stop && bout.hit_stop > 0 {
+                                    assert!(
+                                        delta < 1e-8,
+                                        "{action:?} blade moved {delta} during hit stop"
+                                    );
+                                }
+                            }
+                        }
+                        prior_tip = Some(tips);
+                        prior_stop = bout.hit_stop > 0;
+                        if bout.players[leader].action == action
+                            && bout.players[leader].age == cue
+                            && contacts == 0
                         {
                             contacts += 1;
                             let (attack, victim) = (&rigs[leader], &rigs[1 - leader]);
                             let sign = f64::from(bout.facing(leader));
-                            let target = if bout.players[1 - leader].action == Action::Cover {
-                                armed::shield(victim, &poses[1 - leader])
-                            } else {
-                                victim.torso(&poses[1 - leader]).0
-                                    + V::new(0., -0.13, -0.098 * sign)
-                            } - V::Z * 0.018 * sign;
+                            let target = armed::target_point(
+                                victim,
+                                &poses[1 - leader],
+                                bout.players[1 - leader].action == Action::Cover,
+                                action == Action::Cleave,
+                                sign,
+                            );
                             let error = if action == Action::Bash {
                                 armed::shield(attack, &poses[leader]).distance(target)
                             } else {
@@ -428,5 +477,11 @@ fn armed_actions_equip_both_casts_and_fit_contact_surfaces() {
                 }
             }
         }
+    }
+    for (action, (measured, bound)) in ["slash", "cleave", "bash"]
+        .into_iter()
+        .zip(maxima.into_iter().zip([0.60, 0.51, 0.18]))
+    {
+        assert!(measured < bound, "{action} point moved {measured} per tick");
     }
 }

@@ -160,6 +160,7 @@ impl OpenMat {
             _ => None,
         });
         serde_json::json!({
+            "hitStop": b.hit_stop, "canCancel": b.players.map(|p| p.can_cancel()),
             "tick": b.tick, "winner": b.winner,
             "health":b.players.map(|p|p.health), "gap":b.gap(), "face":b.facing(0),
             "action":b.players.map(|p|format!("{:?}",p.action)),
@@ -188,12 +189,18 @@ impl OpenMat {
         if ![fraction, elapsed_ms, view].iter().all(|n| n.is_finite()) {
             return Err(js("Invalid camera time"));
         }
-        let alpha = if self.bout.winner.is_some() {
+        let stopped = self.bout.hit_stop > 0;
+        let alpha = if stopped || self.bout.winner.is_some() {
             0.
         } else {
             fraction.clamp(0., 1.)
         };
-        let clock = (f64::from(self.bout.tick) + alpha) / f64::from(rules::HZ);
+        let tick = if stopped {
+            self.bout.feedback.tick
+        } else {
+            self.bout.tick
+        };
+        let clock = (f64::from(tick) + alpha) / f64::from(rules::HZ);
         self.gpu.resize_to_canvas().map_err(js)?;
         let (w, h) = self.gpu.size();
         let aspect = f64::from(w) / f64::from(h.max(1));

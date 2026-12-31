@@ -118,6 +118,9 @@ function sync() {
 	label('[data-key="64"] span', armed ? 'Bash' : grip || top ? 'Release' : held ? 'Escape' : 'Grab');
 	find('[data-key="256"]').classList.toggle('waiting', state.slip[0] > 0);
 	find('#stage').dataset.kit = armed ? 'sword' : 'unarmed';
+	find('#stage').dataset.hitStop = String(state.hitStop);
+	find('#stage').dataset.gap = String(state.gap);
+	find('#stage').dataset.canCancel = String(state.canCancel[0]);
 	find('#stage').dataset.action = state.action[0];
 	find('#stage').dataset.partner = state.action[1];
 	if (state.winner !== null) {

@@ -342,9 +342,15 @@ for **J** slash, **K** overhead cleave and **L** close-range shield bash.
 Hold **Shift** to block cuts, or tap just before impact and press **J** to
 counter. A bash breaks a held guard. **E** evades. Pause the
 [parry drill at contact](http://localhost:5173/mobpit/sparring/?kit=sword&move=sword-parry&tick=16)
-and advance to tick 28 to see the return cut.
+and advance to tick 33 to see the return cut. Both fighters hold their
+poses briefly on impact. You can still tap a command during the pause.
 
-Select one of sixteen unarmed or five equipped drills, swap roles,
+During early wind-up, press **Shift** to cancel into guard or **E** to
+dodge. After commitment you must finish the swing. In the
+[cleave feint](http://localhost:5173/mobpit/sparring/?kit=sword&move=cancel-dodge&tick=13),
+advance one tick to see the dodge interrupt the cleave.
+
+Select one of sixteen unarmed or six equipped drills, swap roles,
 drag to orbit or scrub through contact. **T** toggles half speed, **Esc**
 pauses, **,** and **.** step through a demo, and **R** restarts it. Try
 [a shoulder throw](http://localhost:5173/mobpit/sparring/?move=shoulder)

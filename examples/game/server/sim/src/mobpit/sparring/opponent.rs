@@ -60,7 +60,7 @@ impl Opponent {
         }
         let gap = (them.x - me.x).abs();
         let approach = if them.x > me.x { RIGHT } else { LEFT };
-        if gap > if armed { 990 } else { 1060 } {
+        if gap > if armed { 1180 } else { 1060 } {
             return approach;
         }
         if self.delay > 0 {

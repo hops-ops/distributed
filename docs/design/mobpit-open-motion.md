@@ -104,22 +104,33 @@ viewing angle.
 [Action specifications](../../examples/game/server/sim/src/mobpit/sparring/specs.rs)
 give each action its timing, movement, reach and effect. Equipped actions also
 select the animation, equipment, hand poses and IK targets. Existing unarmed
-poses still use their own selection logic. Both kits use the same 60 Hz bout.
-The [five armed drills](../../examples/game/client/src/mobpit/sparring/weapons.ts)
+poses still use their own selection logic. Both kits use the same 30 Hz bout.
+The [six armed drills](../../examples/game/client/src/mobpit/sparring/weapons.ts)
 drive it with player inputs, including a parry followed by a return slash.
 
-| Attack | Reach | Damage | Against held guard |
-| --- | ---: | ---: | --- |
-| Slash | 1.65 m | 12 | Blocked |
-| Cleave | 1.75 m | 20 | Blocked |
-| Shield bash | 1.08 m | 8 | Breaks guard |
+| Attack | Reach | Damage | Against held guard | Cancel window | Hit-stop on a clean hit |
+| --- | ---: | ---: | --- | ---: | ---: |
+| Slash | 1.65 m | 12 | Blocked | 4 ticks | 4 ticks |
+| Cleave | 1.75 m | 20 | Blocked | 7 ticks | 6 ticks |
+| Shield bash | 1.20 m | 8 | Breaks guard | 3 ticks | 4 ticks |
+
+Fighters start 1.50 m apart and keep at least 1.10 m between their roots.
+Step in for a shield bash. A fresh guard or available dodge can interrupt
+the early wind-up. The cleave feint shows the last part of that window.
 
 Each attack has three active ticks. The first eligible contact resolves once.
-The first five ticks of guard can parry. Holding through a later cut prevents
-damage. The simulation measures fighter separation, not blade or mesh collisions.
-The [pose solver](../../examples/game/renderer/src/sparring/armed.rs) fits the
-weapon to the partner or shield and plays the reaction. Equipment comes from
-Vesper. This is local practice and does not change room combat.
+On a hit, block or parry the bout clock keeps counting while the two
+fighters pause together. Blocks pause for three ticks and parries for five.
+The next live tick processes taps received during the pause. Replay inputs use
+the same clock. Misses and dodges continue without a pause. The first five ticks
+of guard can parry. Holding through a later cut prevents damage.
+
+The simulation measures fighter separation. The
+[pose solver](../../examples/game/renderer/src/sparring/armed.rs) moves the
+hilt and blade together, fits the wrist and elbow, and limits the blade's
+travel against the raised shield and approximate body surfaces. These checks
+do not cover every triangle of clothing and gear. Equipment comes from Vesper.
+This is local practice and does not change room combat.
 
 ## Preview equipment
 

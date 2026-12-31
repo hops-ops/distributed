@@ -91,6 +91,11 @@ pub struct ActionSpec {
     pub reach: i32,
     pub damage: u8,
     pub blocked_damage: u8,
+    /// A defensive edge may cancel before this age. Zero means committed.
+    pub cancel_before: u16,
+    pub hit_stop: u8,
+    pub block_stop: u8,
+    pub parry_stop: u8,
     pub movement: Movement,
     pub effect: Effect,
 }
@@ -109,6 +114,10 @@ impl ActionSpec {
             reach: 0,
             damage: 0,
             blocked_damage: 0,
+            cancel_before: 0,
+            hit_stop: 0,
+            block_stop: 0,
+            parry_stop: 0,
             movement: Movement::Stationary,
             effect: Effect::None,
         }
@@ -173,6 +182,8 @@ impl ActionSpec {
         let first = self.contact.expect("weapon attack has a cue");
         self.active = Some([first, first + 2]);
         self.blocked_damage = 0;
+        self.block_stop = 3;
+        self.parry_stop = 5;
         if let Effect::Strike { reaction, .. } = self.effect {
             self.effect = Effect::Strike { reaction, guard };
         }
@@ -243,21 +254,28 @@ pub(super) fn for_action(action: Action, armed: bool) -> ActionSpec {
         Kick => ActionSpec::exchange(24, 5, 10),
         Break => ActionSpec::new(15),
         Rise => ActionSpec::new(35),
-        Slash => ActionSpec::attack(22, 9, 1650, 12, Hit).weapon(
-            Animation::SwordSlash,
-            Ik::Weapon,
-            GuardEffect::Block,
-        ),
-        Cleave => ActionSpec::attack(32, 15, 1750, 20, Stagger).weapon(
-            Animation::SwordCleave,
-            Ik::Weapon,
-            GuardEffect::Block,
-        ),
-        Bash => ActionSpec::attack(22, 8, 1080, 8, Stagger).weapon(
-            Animation::ShieldBash,
-            Ik::Shield,
-            GuardEffect::Break,
-        ),
+        Slash => ActionSpec {
+            cancel_before: 4,
+            hit_stop: 4,
+            ..ActionSpec::attack(22, 9, 1650, 12, Hit)
+        }
+        .weapon(Animation::SwordSlash, Ik::Weapon, GuardEffect::Block),
+        Cleave => ActionSpec {
+            cancel_before: 7,
+            hit_stop: 6,
+            ..ActionSpec::attack(32, 15, 1750, 20, Stagger)
+        }
+        .weapon(Animation::SwordCleave, Ik::Weapon, GuardEffect::Block),
+        Bash => ActionSpec {
+            cancel_before: 3,
+            hit_stop: 4,
+            movement: Movement::Lunge {
+                speed: 45,
+                ticks: 5,
+            },
+            ..ActionSpec::attack(22, 8, 1200, 8, Stagger)
+        }
+        .weapon(Animation::ShieldBash, Ik::Shield, GuardEffect::Break),
     };
     if armed {
         match action {

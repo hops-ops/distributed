@@ -70,6 +70,8 @@ export const labels: Record<string, string> = {
 export const PARRY_TICKS = 5;
 
 export interface Status {
+	hitStop: number;
+	canCancel: boolean[];
 	tick: number;
 	winner: number | null;
 	health: number[];

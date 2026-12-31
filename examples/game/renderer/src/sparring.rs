@@ -200,6 +200,9 @@ impl Director {
                 rig.brace(pose);
             }
         }
+        if bout.armed {
+            armed::weapons(&mut cast, rigs, bout, &self.entry, alpha);
+        }
         cast
     }
 
@@ -208,11 +211,20 @@ impl Director {
     pub fn step(&mut self, bank: &Bank, bout: &mut Bout, rigs: &[Body<'_>; 2], inputs: [u16; 2]) {
         let before = bout.clone();
         bout.step(inputs);
+        if before.armed && before.hit_stop > 0 && bout.hit_stop > 0 {
+            return;
+        }
+        let outgoing_alpha = if before.armed && before.hit_stop > 0 {
+            0.
+        } else {
+            1.
+        };
         let mut outgoing = None;
         for i in 0..2 {
             let p = bout.players[i];
             if p.action != before.players[i].action || p.age < before.players[i].age {
-                let poses = outgoing.get_or_insert_with(|| self.sample(bank, &before, rigs, 1.));
+                let poses = outgoing
+                    .get_or_insert_with(|| self.sample(bank, &before, rigs, outgoing_alpha));
                 self.entry[i] = Some(poses[i]);
             }
         }
