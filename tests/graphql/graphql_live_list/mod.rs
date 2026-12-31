@@ -41,6 +41,8 @@ use futures_util::future::join_all;
 use futures_util::stream::{self, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
+use tokio::sync::broadcast::Receiver;
+use tokio::sync::Mutex;
 
 use crate::graphql_live_oracle::Rng;
 use generate::Shape;
@@ -55,18 +57,20 @@ const COMMITS: usize = 40;
 
 const TABLE: &str = "listed";
 
-/// What the next commit published. A receiver that begins to follow the feed
-/// of a database is first told that anything may have changed, which is what
-/// no commit says.
-async fn published(
-    changes: &mut tokio::sync::broadcast::Receiver<ReadModelChange>,
-) -> ReadModelChange {
-    loop {
-        let change = changes.recv().await.expect("the commit is published");
-        if change != ReadModelChange::default() {
-            return change;
-        }
+/// Every commit to `db` from here on, each with its rows. It must be the
+/// first to listen, and listen for as long as commits are read from it.
+///
+/// A database that others can write is first read up to now, which its feed
+/// says with an empty change. A commit made before that is heard of in no
+/// other way, so the first commit waits for it.
+async fn following(db: &Db) -> Receiver<ReadModelChange> {
+    let mut changes = db.read_model_changes();
+    // The SQLite of these tests is in memory, which nobody follows.
+    if db.is_postgres() {
+        let start = changes.recv().await.expect("the feed is followed");
+        assert_eq!(start, ReadModelChange::default());
     }
+    changes
 }
 /// Whose claim the row policies compare.
 const USER: &str = "a";
@@ -89,10 +93,12 @@ struct Table<'a> {
     schema: &'static TableSchema,
     shapes: Vec<Shape>,
     engine: GraphqlEngine,
+    changes: Mutex<Receiver<ReadModelChange>>,
 }
 
 impl<'a> Table<'a> {
     async fn new(db: &'a Db, schema: &'static TableSchema, shapes: Vec<Shape>) -> Self {
+        let changes = Mutex::new(following(db).await);
         db.create_tables([schema]).await;
         let catalog = ReadModelCatalog::new("list-rules").table_schema(schema.clone());
         let roles: Vec<String> = (0..shapes.len()).map(|n| format!("list{n}")).collect();
@@ -113,6 +119,7 @@ impl<'a> Table<'a> {
             schema,
             shapes,
             engine: engine.build().expect("the generated engine is valid"),
+            changes,
         }
     }
 
@@ -140,11 +147,11 @@ impl<'a> Table<'a> {
 
     /// Commit, and return what the commit published.
     async fn commit(&self, mutations: Vec<TableMutation>) -> Vec<RowChange> {
-        let mut changes = self.db.read_model_changes();
+        let mut changes = self.changes.lock().await;
         let plan = TableWritePlan::new(mutations);
         with_repository!(self.db, repository => repository.commit_write_plan(plan).await)
             .expect("a commit");
-        let mut change = published(&mut changes).await;
+        let mut change = changes.recv().await.expect("the commit is published");
         change.rows.remove(TABLE).expect("with its rows")
     }
 
