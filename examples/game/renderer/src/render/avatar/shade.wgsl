@@ -193,10 +193,10 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
             var stubble=grown.r;
             // In the creator the hair along the hairline grows (src/hair), but not on a shaved
             // head. The photographed skin is lighter there, so what is left of the paint is its
-            // tone, without clouds.
+            // tone, without clouds. All that is painted from 18 mm below the line on is a brow.
             if STAGE && u.custom[8].w!=3. && u.custom[8].w!=5. {
                 let even=textureSampleLevel(emissive_map,emissive_sampler,vec2(2.*s.uv.x,2.*s.uv.y-1.),5.).r;
-                stubble=mix(stubble,even,smoothstep(-30.,-20.,s.uv2.y)*(1.-smoothstep(14.,36.,s.uv2.y)));
+                stubble=mix(stubble,even,smoothstep(-18.,-10.,s.uv2.y)*(1.-smoothstep(14.,36.,s.uv2.y)));
             }
             vesper_growth=fair*pow(max(stubble,grown.g*f32(pigment.w==6.)),1.+2.*pale);
             // Between the single hairs of a brow the skin is darker than a photograph resolves.
