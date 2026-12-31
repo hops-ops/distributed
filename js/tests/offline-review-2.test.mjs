@@ -1,7 +1,5 @@
 /**
- * What the second review of the offline copy (PR #623) found. Two defects are
- * older than the copy and still there: without its `skip` such a test fails for
- * the reason in its message.
+ * What the second review of the offline copy (PR #623) found.
  */
 import assert from 'node:assert/strict';
 import { test } from 'node:test';

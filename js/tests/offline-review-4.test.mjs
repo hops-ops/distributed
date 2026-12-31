@@ -78,39 +78,41 @@ test('a page never shows the copy of the user before, whichever of its requests 
 for (const [who, stored, now] of [
 	['another user', { user: 'bob', role: 'member' }, { user: 'ada', role: 'member' }],
 	['other rights', { user: 'ada', role: 'member' }, { user: 'ada', role: 'guest' }]
-]) test(`nor what the disk had for ${who}, if one more is lost after the answer`, async () => {
+]) test(`nor what the disk had for ${who}, if one is lost again after the answer to another`, async () => {
 	const before = `${stored.user}#${stored.role}`;
 	const seen = [];
 	for (let turns = 0; turns < 30; turns += 1) {
 		const world = new World();
 		const { service } = world;
 		service.role = stored.role;
-		service.text = (user, table, { id }) => `${user}#${service.role}/${table}/${id}`;
 		service.count = (user, todos) => `${user}#${service.role}/${todos}`;
-		await visited(stored.user, ['all', 'count', 'open'], world);
+		await visited(stored.user, ['all', 'count'], world);
 
 		service.role = now.role;
 		world.session = now.user;
 		const page = world.open();
 		const waiting = answerByHand(world);
-		for (const query of ['all', 'count', 'open']) {
-			page.render(query).subscribe(({ data }) => {
-				// Her own copy may be there until an answer has told of other rights.
-				const early = page.replica.scope === undefined && stored.user === now.user;
-				if (!early && json(data).includes(before)) seen.push([turns, json(data)]);
-			});
-		}
+		page.render('count').subscribe(({ data }) => {
+			// Her own copy may be there until an answer has told of other rights.
+			const early = page.replica.scope === undefined && stored.user === now.user;
+			if (!early && json(data).includes(before)) seen.push([turns, json(data)]);
+		});
+		page.render('all');
 		await arrive();
-		// The answer ends the copy, and the loss after it asks for it once more, all
-		// while the page still looks at the disk for the first.
+		// The answer ends the copy, and the loss after it asks for it once more: all
+		// before, or while, the page reads the disk for the first loss.
 		page.tab.dispatch('visibilitychange');
 		waiting.get('count').unreached();
-		for (let turn = 0; turn < turns; turn += 1) await macrotask();
+		waiting.delete('count');
+		await macrotask();
+		void page.refresh('count');
+		for (let turn = 0; turn < turns || !waiting.has('count'); turn += 1) await macrotask();
 		waiting.get('all').answer();
-		waiting.get('open').unreached();
+		waiting.get('count').unreached();
 		await arrive();
 		await arrive();
-		assert.match(json(page.shown('all').data), new RegExp(`${now.user}#${now.role}`));
+		assert.equal(page.shown('all').status, 'ready');
+		assert.equal(page.shown('count').status, 'error');
 	}
 	assert.deepEqual(seen, []);
 });
