@@ -416,6 +416,20 @@ function commandMetadata(options = {}) {
 	}).command;
 }
 
+test('a scope that names another user is another scope', () => {
+	const replica = createDistributedReplica();
+	const frame = (user, id) => {
+		const envelope = wireFrame({ rows: [{ id, title: user }] });
+		envelope.extensions.distributed.user = user;
+		return envelope;
+	};
+	replica.writeResult(Todos, {}, frame('ada', 'todo-1'), 'network');
+	assert.equal(replica.scope.user, 'ada');
+	replica.writeResult(Todos, {}, frame('bob', 'todo-2'), 'network');
+	assert.equal(replica.scope.user, 'bob');
+	assert.doesNotMatch(JSON.stringify(replica.dehydrate()), /ada/);
+});
+
 test('authorized replacement snapshots render without a causal index vector', () => {
 	const replica = createDistributedReplica();
 	write(replica, {

@@ -101,12 +101,23 @@ const ROOTS = {
 				relation('secrets', 'many', false, 'secrets', 'Secret', ['id', 'text'])
 			])
 		),
-	secrets: () => list('secrets', 'secrets', normalized('Secret', [scalar('id'), scalar('text')]))
+	secrets: () => list('secrets', 'secrets', normalized('Secret', [scalar('id'), scalar('text')])),
+	/** An opted-in list beside another one. */
+	both: () => [ROOTS.all(), ROOTS.secrets()],
+	/** What an external service answers: it is of no table (`external_roots.rs`). */
+	external: () => ({
+		responseKey: 'weather',
+		field: 'weather',
+		cardinality: 'one',
+		nullable: false,
+		dependencies: [],
+		selection: { typename: 'Weather', storage: { kind: 'embedded' }, members: [scalar('text')] }
+	})
 };
 
 /** Queries that read only {@link OPTED_IN} tables, and those that do not. */
 export const STORED = Object.freeze(['all', 'states', 'open', 'notes', 'count']);
-export const NOT_STORED = Object.freeze(['private', 'secrets']);
+export const NOT_STORED = Object.freeze(['private', 'secrets', 'both', 'external']);
 
 const artifacts = new Map();
 export function artifact(query, schema) {
@@ -124,7 +135,7 @@ export function artifact(query, schema) {
 			},
 			variableCodec: NoVariables,
 			live: { id: `live:${query}`, document: `subscription ${query} { … }` },
-			roots: [ROOTS[query]()]
+			roots: [ROOTS[query]()].flat()
 		});
 	}
 	return artifacts.get(key);
@@ -243,15 +254,17 @@ export class Service {
 				secrets: live('secrets').map((row, at) =>
 					expose('secrets', 'Secret', row, ['secrets', String(at)], ['id', 'text'])
 				)
-			})
-		}[query]();
-		return { data, records };
+			}),
+			both: () => ({ ...data.all(), ...data.secrets() }),
+			external: () => ({ weather: { text: `${user}/secrets/weather` } })
+		};
+		return { data: data[query](), records };
 	}
 
 	answer(user, query) {
 		const { data, records } = this.resolve(user, query);
 		const position = String(this.rows(user).version);
-		const projection = `projector:${query === 'open' || query === 'count' ? query : 'lists'}`;
+		const projection = `projector:${['open', 'count', 'external'].includes(query) ? query : 'lists'}`;
 		return {
 			data,
 			extensions: {
@@ -260,7 +273,7 @@ export class Service {
 					operation: `query:${query}`,
 					snapshot: {
 						scopeToken: `snapshot:${user}:${query}`,
-						recordsComplete: query !== 'count',
+						recordsComplete: query !== 'count' && query !== 'external',
 						indexesComparable: true,
 						records,
 						indexes: [
@@ -310,6 +323,12 @@ export class World {
 
 	get copy() {
 		return this.profile.databases.get(DATABASE)?.stores.get('copy')?.rows.get('owner');
+	}
+
+	/** The keys of the queries that were read from (`gets`) and written to the disk (`puts`). */
+	get traffic() {
+		const { gets, puts } = this.profile.databases.get(DATABASE).stores.get('queries');
+		return { gets, puts };
 	}
 
 	get stored() {

@@ -172,6 +172,10 @@ export class FakeTab {
 		return [...this.#listeners.values()].reduce((count, set) => count + set.size, 0);
 	}
 
+	timerCount() {
+		return this.#timers.size;
+	}
+
 	/** The tab is gone at once: nothing of it runs any more. */
 	kill() {
 		this.alive = false;
@@ -261,7 +265,7 @@ class FakeConnection {
 
 	createObjectStore(name, { keyPath } = {}) {
 		if (this.#database.stores.has(name)) throw failure('ConstraintError');
-		const store = { keyPath, indexes: new Map(), rows: new Map() };
+		const store = { keyPath, indexes: new Map(), rows: new Map(), gets: [], puts: [] };
 		this.#database.stores.set(name, store);
 		return { createIndex: (index, path) => store.indexes.set(index, path) };
 	}
@@ -382,13 +386,18 @@ class FakeTransaction {
 			return request;
 		};
 		return {
-			get: (key) => ask(() => structuredClone(store.rows.get(key))),
+			get: (key) =>
+				ask(() => {
+					store.gets.push(key);
+					return structuredClone(store.rows.get(key));
+				}),
 			put: (value, key) => {
 				const copy = structuredClone(value);
 				this.#added = true;
 				return ask(() => {
 					const at = store.keyPath === undefined ? key : copy[store.keyPath];
 					if (at === undefined) throw failure('DataError');
+					store.puts.push(at);
 					store.rows.set(at, copy);
 					return at;
 				}, true);

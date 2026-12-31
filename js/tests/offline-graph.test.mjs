@@ -67,7 +67,29 @@ test('of the stored queries the latest is shown, column by column', () => {
 		assert.deepEqual(field('b', 'title'), ['b2.1', true]);
 		assert.equal(field('b', 'done'), undefined, 'of another life of the row');
 		assert.deepEqual(list(), ['a,b', 'offline-copy']);
+		// A command finds the lists its prediction changes by these.
+		assert.deepEqual(engine.read((reader) => [...reader.indexKeys()]), [LIST]);
 	}
+});
+
+test('a query that was answered earlier may hold the later state of a row', () => {
+	// Another answer changed the row; the query itself was not answered again.
+	const queries = [
+		stored(1, (writer) => {
+			writer.writeRecord(row('a', '1', '5', { title: 'a5', done: 'a5' }));
+			writer.writeRecord(row('b', '2', '1', { title: 'b2.1' }));
+		}),
+		stored(2, (writer) => {
+			writer.writeRecord(row('a', '1', '4', { title: 'a4' }));
+			writer.writeRecord(row('b', '1', '9', { title: 'b1.9', done: 'b1.9' }));
+		})
+	];
+	const engine = createCacheEngine();
+	engine.setUnderlay(copyUnder(queries));
+	const { field } = shown(engine);
+	assert.deepEqual(field('a', 'title'), ['a5', true]);
+	assert.deepEqual(field('b', 'title'), ['b2.1', true]);
+	assert.equal(field('b', 'done'), undefined);
 });
 
 test('the word of the server wins, and the copy fills in the rest', () => {
@@ -86,11 +108,19 @@ test('the word of the server wins, and the copy fills in the rest', () => {
 	engine.batch((writer) => writer.tombstoneRecord('b', '2', '2'));
 	assert.equal(shown(engine).field('b', 'title'), undefined);
 	assert.deepEqual(shown(engine).list(), ['a', 'offline-copy'], 'a deleted row stays in the list');
+	engine.createOptimisticLayer('create', (writer) =>
+		writer.writeRecord({ key: 'b', fields: { done: 'predicted' } })
+	);
+	assert.equal(shown(engine).field('b', 'title'), undefined, 'of the life that was deleted');
+	engine.rejectOptimisticLayer('create');
 
 	engine.batch((writer) => writer.markIndexStale(LIST, 'graphql-partial-error', '1'));
 	assert.deepEqual(shown(engine).list(), ['a', 'offline-copy'], 'a list that failed to load is no word');
+	const keys = () => engine.read((reader) => [...reader.indexKeys()]);
+	assert.deepEqual(keys(), [LIST]);
 	engine.batch((writer) => writer.writeIndex(list([], '2')));
 	assert.deepEqual(shown(engine).list(), ['', undefined]);
+	assert.deepEqual(keys(), [LIST]);
 });
 
 test('the confirmed state never learns of the copy', () => {
@@ -106,12 +136,21 @@ test('the confirmed state never learns of the copy', () => {
 	assert.equal(engine.readConfirmed((reader) => reader.index(LIST)), undefined);
 	const { records, indexes } = engine.extract();
 	assert.deepEqual([records, indexes], [[], []]);
+	engine.replaceOptimisticLayer('edit', (reader, writer) =>
+		writer.writeRecord({ key: 'a', fields: { done: `${reader.field('a', 'title').value}, edited` } })
+	);
+	assert.equal(shown(engine).field('a', 'done')[0], 'a3, edited', 'a prediction reads what is shown');
+
+	engine.setUnderlay(undefined);
+	assert.equal(shown(engine).field('a', 'title'), undefined, 'also under a prediction');
+	engine.setUnderlay(copyUnder(copy));
+	assert.deepEqual(shown(engine).field('a', 'title'), ['a3', true]);
 	engine.rejectOptimisticLayer('edit');
 
 	engine.setUnderlay(undefined);
 	assert.equal(shown(engine).list(), undefined);
 	engine.setUnderlay(copyUnder(copy));
 	engine.restore(createCacheEngine().extract());
-	assert.equal(shown(engine).list(), undefined);
-	assert.deepEqual(seen, ['a3', undefined, 'a3', undefined]);
+	assert.deepEqual(shown(engine).list(), ['a,b', 'offline-copy'], 'another base, the same copy');
+	assert.deepEqual(seen, ['a3', undefined, 'a3', undefined, 'a3']);
 });

@@ -25,13 +25,16 @@ const STEPS = 60;
 const MAX_PAGES = 3;
 const QUERIES = [...STORED, ...NOT_STORED];
 /** The queries that read a list of todos, and which of the two lists. */
-const LIST = { all: 'all', states: 'all', notes: 'all', private: 'all', open: 'open' };
+const LIST = { all: 'all', states: 'all', notes: 'all', private: 'all', both: 'all', open: 'open' };
+/** What a query reads: a list of todos or a result of its own, and one both. */
+const reads = (query) => [LIST[query] ?? query, ...(query === 'both' ? ['secrets'] : [])];
 const FIELDS = {
 	all: ['id', 'title'],
 	states: ['id', 'title', 'done'],
 	open: ['id', 'title', 'done'],
 	notes: ['id', 'title', 'notes', 'pinned'],
-	private: ['id', 'title', 'secrets']
+	private: ['id', 'title', 'secrets'],
+	both: ['id', 'title']
 };
 const TABLES = {
 	all: ['todos'],
@@ -159,7 +162,7 @@ class Model {
 		if (!same(state.scope, scope)) this.forget(state, scope);
 		state.nobody = false;
 		state.own.set(query, at);
-		state.given.set(LIST[query] ?? query, 0);
+		for (const name of reads(query)) state.given.set(name, 0);
 		for (const todo of data.todos ?? []) {
 			const revision = Number(todo.title.split('.').at(-1));
 			for (const name of Object.keys(todo)) state.given.set(`${life(todo)}.${name}`, revision);
@@ -187,7 +190,7 @@ class Model {
 	/** Whether all that a page shows is the server's, and nothing the copy's. */
 	given(state, query, { todos = [] }) {
 		return (
-			state.given.has(LIST[query] ?? query) &&
+			reads(query).every((name) => state.given.has(name)) &&
 			todos.every((todo) => FIELDS[query].every((name) => state.given.has(`${life(todo)}.${name}`)))
 		);
 	}
@@ -241,7 +244,8 @@ class Model {
 				const todos = list?.ids.map((id) =>
 					Object.fromEntries(FIELDS[query].map((name) => [name, rows.get(id).fields[name]?.value]))
 				);
-				const complete = todos?.every((todo) => !Object.values(todo).includes(undefined));
+				const complete =
+					query !== 'both' && todos?.every((todo) => !Object.values(todo).includes(undefined));
 				return [query, complete ? canonicalJson({ todos }) : undefined];
 			})
 		);
