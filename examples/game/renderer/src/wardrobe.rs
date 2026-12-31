@@ -67,7 +67,8 @@ pub struct Outfit {
     pub kit: Kit,
     pub stowed: bool,
     pub close: bool,
-    /// Wear the finer of the two drapes of a T-shirt (vesper/tee.mjs), as in the creator.
+    /// As in the creator: in the finer of the two drapes of a T-shirt (vesper/tee.mjs), and
+    /// without the strips that are brows from afar.
     pub fine: bool,
 }
 
@@ -182,7 +183,9 @@ impl Outfit {
                     };
                 (key == "Underlayer") == ranger && id.is_some_and(|mask| mask & hidden == 0)
             }
-            "Face" | "Eyes" | "Mouth" | "Brows" => true,
+            "Face" | "Eyes" | "Mouth" => true,
+            // A strip in the tone of the hairs over it. In a portrait it is a black bar.
+            "Brows" => !self.fine,
             "Lash" | "Brow" => self.close,
             "Flyaways" | "Hairline" | "Groom" => {
                 (key != "Flyaways" || self.close)

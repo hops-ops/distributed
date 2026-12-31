@@ -169,7 +169,9 @@ function brows(ctx, skin) {
 	const strip = ctx.group.getObjectByName('Brows').geometry.attributes.position;
 	let corner = 0;
 	for (const side of [1, -1]) {
-		const line = ctx.data.photographedBrow[side > 0 ? 'left' : 'right'];
+		const line = ctx.data.photographedBrow[side > 0 ? 'left' : 'right'].slice();
+		// The front of a head loses sight of its tail, which runs down to the temple.
+		for (let [x, y, half] = line.at(-1); x < (refined ? 0.124 : 0.13); ) line.push([(x += 0.005), (y -= 0.0016), half]);
 		const last = line.length - 1;
 		const ridge = (f) => {
 			const i = max(0, min(last - 1, Math.floor(f * last)));
@@ -186,22 +188,23 @@ function brows(ctx, skin) {
 			const round = middle.p.clone().addScaledVector(low.p, -0.5).addScaledVector(high.p, -0.5).dot(middle.n);
 			for (const { p } of [low, high]) strip.setXYZ(corner++, ...p.addScaledVector(middle.n, max(0, round) + 0.4 * mm));
 		}
-		for (let i = 0; i < (refined ? 310 : 360); ) {
+		for (let i = 0; i < (refined ? 460 : 680); ) {
 			// Its head begins with a few hairs before the line, and its tail ends in a few.
 			const f = mix(-0.1, 1.05, rand());
 			const [x, y, wide] = ridge(f);
-			const half = max(wide, 0.3 * widest);
-			if (rand() > (half / widest) * mix(0.15, 1, smooth(-0.1, 0.18, f)) * mix(1, 0.35, smooth(0.7, 1.05, f))) continue;
+			// The line holds what is thick with hair. Around that some stand on bare skin.
+			const half = (refined ? 1.25 : 1.6) * max(wide, 0.5 * widest);
+			if (rand() > (half / widest) * mix(0.15, 1, smooth(-0.1, 0.14, f)) * mix(1, 0.4, smooth(0.7, 1.05, f))) continue;
 			i++;
 			const across = rand() + rand() - 1;
-			const length = (refined ? 5.2 : 6.4) * (0.62 + 0.6 * rand()) * mix(1, 0.72, smooth(0.6, 1, f));
+			const length = (refined ? 6.2 : 8) * (0.55 + 0.65 * rand()) * mix(1, 0.8, smooth(0.6, 1, f));
 			const [before, after] = [ridge(max(0, f - 0.1)), ridge(min(1, f + 0.1))];
 			// Degrees above the horizontal, towards the temple.
 			const turn =
 				(Math.atan2(after[1] - before[1], after[0] - before[0]) * 180) / PI +
-				mix(62, 8, smooth(0, 0.36, f)) -
-				across * mix(8, 24, smooth(0.1, 0.4, f)) +
-				(rand() - 0.5) * mix(44, 26, smooth(0, 0.4, f));
+				mix(62, 8, smooth(0, 0.3, f)) -
+				across * mix(8, 24, smooth(0.1, 0.35, f)) +
+				(rand() - 0.5) * mix(36, 30, smooth(0, 0.35, f));
 			const curl = -(8 + 16 * rand());
 			const points = [];
 			let at = [x, y + across * half],
@@ -215,8 +218,8 @@ function brows(ctx, skin) {
 				at = [at[0] + (cos(a) * length * unit) / 3, at[1] + (sin(a) * length * unit) / 3];
 			}
 			if (points.length < 4) continue;
-			const width = (0.16 + 0.1 * rand()) * mm;
-			const light = (refined ? 0.32 : 0.28) + 0.5 * rand() ** 1.5;
+			const width = (0.14 + 0.1 * rand()) * mm;
+			const light = (refined ? 0.34 : 0.3) + 0.6 * rand() ** 1.5;
 			out.hair(points, root.n, width, light, { id: root.id });
 		}
 	}

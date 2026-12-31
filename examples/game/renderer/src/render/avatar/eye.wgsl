@@ -153,8 +153,8 @@ fn vesper_reflected(s:VertexOut,view:vec3<f32>)->vec3<f32> {
         var lamp=0u;
         for(var i=0u;i<light_count();i++) {
             if !vesper_key(i) {continue;}
-            // A little lower than it hangs, or the lid covers it.
-            light+=transform_light_color(s,i,u.light_color[i].rgb)*softbox(lamp,s.position,way+vec3(0.,.15,0.),vesper_eye.rough);
+            // Lower than it hangs, or a lid and its lashes cover it.
+            light+=transform_light_color(s,i,u.light_color[i].rgb)*softbox(lamp,s.position,way+vec3(0.,.28,0.),vesper_eye.rough);
             lamp+=1u;
         }
     }

@@ -10,12 +10,12 @@ Each file embeds `Idle`, `Walk`, `Combo`, `Flight` and `Slash`.
 
 | Model | Everyday triangles | Rider triangles | Sentinel triangles | All triangles in file | Bytes |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| `kael.glb` | 91,891 | 73,107 | 91,895 | 532,223 | 41,036,376 |
-| `lyra.glb` | 90,881 | 63,548 | 82,173 | 534,969 | 40,682,716 |
+| `kael.glb` | 96,363 | 77,579 | 96,367 | 536,695 | 42,176,252 |
+| `lyra.glb` | 93,313 | 65,980 | 84,605 | 537,401 | 41,299,388 |
 
 The last two columns include alternate outfits, hairstyles and hidden
 body regions. `Everyday in the pit` wears the coarser of the two drapes of its
-T-shirt: 72,675 triangles for Kael and 62,877 for Lyra. Mob Pit draws the
+T-shirt: 77,147 triangles for Kael and 65,309 for Lyra. Mob Pit draws the
 selected layers and adapts close details to camera distance.
 
 ## Loading in WebGPU
@@ -387,11 +387,11 @@ from 3 m and in daylight.
 An eye shows every lamp once. In the fitting room the film of tears mirrors the
 [lamps](#the-fitting-rooms-light-and-camera) themselves, so a glint moves with the
 lamp, the head and the gaze, and a lamp that hangs high goes behind the upper lid.
-It has to be small. As large as our lamps are, it is a pale disc over half of the pupil, and
-people see a grey pupil. In the [test with photographs](swap) they named that of photographs
-with such a disc as well. So the film sees each lamp from 1.8 times as far away, brighter, and a little lower
-than it hangs. What lies behind the film has no highlight of its own. In the pit the sun's is
-that of the renderer.
+Its size matters. As large as our lamps are, it is a pale disc over half of the pupil, and
+people see a grey pupil. Much smaller and white, it is a pinpoint, and they see glass. That
+of the photographs is two thirds of a pupil wide and no brighter than paper. So the film
+sees each lamp from 1.25 times as far away and lower than it hangs. What lies
+behind the film has no highlight of its own. In the pit the sun's is that of the renderer.
 
 In the fitting room someone who comes to rest looks at the camera, if it is before their face,
 and both eyes turn to that one point (`regard` in [travel.rs](../src/render/avatar/travel.rs)).
@@ -492,8 +492,8 @@ and the shaved style bypasses the map. Ordinary glTF viewers see zero
 occlusion strength because they cannot select a channel by style.
 The short beard, brows and lashes follow the facial expressions. Close
 detail enters below 8 m and leaves above 10 m with game LOD enabled: all single
-hairs and masked ribbons are part of it, 18,900 triangles for Kael in everyday
-clothes and 11,600 for Lyra. From further away brows and beard are painted, and
+hairs and masked ribbons are part of it, 23,300 triangles for Kael in everyday
+clothes and 13,900 for Lyra. From further away brows and beard are painted, and
 hair is its locks.
 
 With the first figure in the pit the renderer asks for the programs of all that both
@@ -589,7 +589,7 @@ dark: look at Kael's eyes after you move one.
   them.
 
 A shader that mirrors the lamps can ask `softbox(lamp, place, ray, rough)`: 0 is the
-key and 1 the rim, both from 1.8 times as far away as they hang. Place and ray are in world
+key and 1 the rim, both from 1.25 times as far away as they hang. Place and ray are in world
 space. Times the colour of the lamp it is what a mirror shows that way: a rectangle
 with a hot middle, and the wider and fainter the rougher the mirror. It is 0 in the
 pit, and `STAGE` is false there, so that the pit compiles none of this. A software
