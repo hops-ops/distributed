@@ -53,22 +53,22 @@ export function createAuthRenewal(
 ): (refused: GqlAuth) => Promise<boolean> {
 	let renewal: Promise<void> | undefined;
 	return async (refused) => {
-		if (renewal === undefined) {
-			if (!sameAuthCredential(refused, await read())) return true;
-			if (renew === undefined) return false;
-			renewal ??= Promise.resolve()
-				.then(renew)
-				.finally(() => {
-					renewal = undefined;
-				});
-		}
 		try {
+			if (renewal === undefined) {
+				if (!sameAuthCredential(refused, await read())) return true;
+				if (renew === undefined) return false;
+				renewal ??= Promise.resolve()
+					.then(renew)
+					.finally(() => {
+						renewal = undefined;
+					});
+			}
 			await renewal;
+			return !sameAuthCredential(refused, await read());
 		} catch (error) {
 			onError?.(error);
 			return false;
 		}
-		return !sameAuthCredential(refused, await read());
 	};
 }
 

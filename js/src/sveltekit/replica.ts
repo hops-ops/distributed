@@ -649,34 +649,34 @@ class SveltekitQueryStoreImpl<TData> implements SveltekitQueryStore<TData> {
 	}
 
 	get data(): ReplicaSnapshot<TData>['data'] {
-		return this.#snapshot.data;
+		return this.get().data;
 	}
 	get status(): ReplicaSnapshot<TData>['status'] {
-		return this.#snapshot.status;
+		return this.get().status;
 	}
 	get complete(): boolean {
-		return this.#snapshot.complete;
+		return this.get().complete;
 	}
 	get loading(): boolean {
-		return this.#snapshot.loading;
+		return this.get().loading;
 	}
 	get fetching(): boolean {
-		return this.#snapshot.fetching;
+		return this.get().fetching;
 	}
 	get stale(): boolean {
-		return this.#snapshot.stale;
+		return this.get().stale;
 	}
 	get live(): ReplicaSnapshot<TData>['live'] {
-		return this.#snapshot.live;
+		return this.get().live;
 	}
 	get errors(): readonly GqlError[] {
-		return this.#snapshot.errors;
+		return this.get().errors;
 	}
 	get error(): GqlError | undefined {
-		return this.#snapshot.error;
+		return this.get().error;
 	}
 	get pending(): ReplicaPendingRows {
-		return this.#snapshot.pending;
+		return this.get().pending;
 	}
 
 	#activate(): void {

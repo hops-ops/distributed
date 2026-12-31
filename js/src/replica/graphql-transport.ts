@@ -53,6 +53,12 @@ export type ReplicaGraphqlTransportOptions = Readonly<{
  * replica artifact.
  */
 export type ReplicaDocumentTransport = {
+	/**
+	 * The session every answer belongs to. It aborts when the authorization
+	 * generation ends, and the next one takes its place: what was answered
+	 * before may be another user's.
+	 */
+	readonly session: AbortSignal;
 	/** Run one query document. */
 	query<
 		TData = Record<string, unknown>,
@@ -109,6 +115,8 @@ export function createReplicaGraphqlTransport(
 		...(options.random === undefined ? {} : { random: options.random })
 	});
 
+	let session = new AbortController();
+
 	/**
 	 * POST one document with the current credential. A 401 refused it before
 	 * anything ran, so it is sent once more if the credential was renewed.
@@ -142,17 +150,22 @@ export function createReplicaGraphqlTransport(
 
 	/**
 	 * POST one read. A non-2xx answer is not a result (it carries no protocol
-	 * envelope): it rejects with a {@link GraphqlHttpError}.
+	 * envelope): it rejects with a {@link GraphqlHttpError}. An answer to what
+	 * was asked in a session that has ended since is none either.
 	 */
 	const read = async <TData, TVariables extends GraphqlVariables>(
 		document: string,
 		variables: TVariables,
 		requestOptions: RequestGraphqlOptions
 	): Promise<ReplicaResultEnvelope<TData>> => {
-		const result = await post<TData, TVariables>(document, variables, requestOptions);
+		let asked = session.signal;
+		const result = await post<TData, TVariables>(document, variables, requestOptions, () => {
+			asked = session.signal;
+		});
 		if (result.status < 200 || result.status >= 300) {
 			throw new GraphqlHttpError(result.status, result.errors);
 		}
+		asked.throwIfAborted();
 		return Object.freeze({
 			...(result.data === undefined ? {} : { data: result.data }),
 			...(result.errors === undefined ? {} : { errors: result.errors }),
@@ -181,6 +194,17 @@ export function createReplicaGraphqlTransport(
 	};
 
 	return Object.freeze({
+		get session(): AbortSignal {
+			return session.signal;
+		},
+
+		disconnect(): void {
+			const ended = session;
+			session = new AbortController();
+			connection.disconnect();
+			ended.abort();
+		},
+
 		async fetch<
 			TData = Record<string, unknown>,
 			TVariables extends GraphqlVariables = GraphqlVariables

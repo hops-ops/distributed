@@ -249,7 +249,8 @@ pub fn read_models() -> ReadModels {
 ```
 
 Row predicates can bind session claims (`claim("x-user-id")`, …) so multi-tenant
-RLS lives in the engine, not ad-hoc handler SQL. `GraphqlEngineBuilder::model`
+RLS lives in the engine, not ad-hoc handler SQL. A claim is looked up as it is
+spelled, then in lower case, as HTTP headers arrive. `GraphqlEngineBuilder::model`
 and `::permission::<M>(role, read)` register permissions on the builder
 instead, for models assembled without `AuthorizedReadModel`.
 
