@@ -73,10 +73,12 @@ fn vesper_deform(position:vec3<f32>,normal:vec3<f32>,uv:vec2<f32>)->vec3<f32>{
     }
     if kind==8. || kind==10. || (kind==11. && u.custom[8].w==1.) {
         let wind=u.custom[5];
-        let wave=sin(35.*uv.x+wind.w*5.3+uv.y*16.);
-        let waist=1.-smoothstep(.991,1.18,uv.y);
-        let cuff=smoothstep(.22,.34,abs(uv.x))*(1.-smoothstep(1.31,1.45,uv.y));
-        let leg=1.-smoothstep(.621,.89,uv.y);
+        // The uv of the T-shirt is its pattern, and jumps at the seams. Where it is does not.
+        let at=select(uv,position.xy,u.custom[8].w==33.);
+        let wave=sin(35.*at.x+wind.w*5.3+at.y*16.);
+        let waist=1.-smoothstep(.991,1.18,at.y);
+        let cuff=smoothstep(.22,.34,abs(at.x))*(1.-smoothstep(1.31,1.45,at.y));
+        let leg=1.-smoothstep(.621,.89,at.y);
         let tension=select(select(max(waist*.28,cuff*.21),leg*.16,kind==11.),.124,kind==10.);
         let lift=tension*(.72+.35*wave)*length(wind.xyz);
         return position+wind.xyz*tension+vec3(0.,lift,.23*lift*wave);

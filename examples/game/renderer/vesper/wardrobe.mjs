@@ -16,6 +16,7 @@ import { patternBook, subset } from '/patterns.mjs';
 import { equipment } from '/equipment.mjs';
 import { footwear } from '/footwear.mjs';
 import { streetwear } from '/streetwear.mjs';
+import { follow, tee } from '/tee.mjs';
 import { trucker } from '/trucker.mjs';
 import { haircuts } from '/haircuts.mjs';
 import { textiles } from '/textiles.mjs';
@@ -28,7 +29,8 @@ const TEE = 1,
 	SHOES = 8,
 	BOOTS = 16,
 	SLEEVES = 32,
-	CAPS = 64;
+	CAPS = 64,
+	LOOSE = 128;
 
 // Preserve eyelid contours and asymmetric mouth shapes. Lock the original
 // boundary so the face and the modular body still share all neck vertices.
@@ -302,19 +304,21 @@ function regions(ctx, mesh) {
 		// A sleeve fitted to the arm cannot also clear every elbow in
 		// motion, nor can its cap clear a deltoid that rises with the
 		// collarbone. A long sleeve ends in a cuff above the wrist. A cap
-		// sleeve ends above the biceps.
+		// sleeve ends above the biceps. The loose sleeve of a T-shirt is
+		// open, so the arm starts 6 cm up inside it, cut square.
 		// The rest pose holds the arms out and down, clear of the hips.
 		limb[i] = (x > 0.18 && y > 1.33 - x) || (x > 0.158 && y > 1.26);
-		if (limb[i]) return (x < 0.465 ? SLEEVES : 0) | (x < 0.22 ? CAPS : 0);
+		if (limb[i]) return (x < 0.465 ? SLEEVES : 0) | (x < 0.22 ? CAPS | LOOSE : x - y < -1.055 ? LOOSE : 0);
 		let mask = 0;
 		if (y < 0.953 && y > 0.124) mask |= JEANS;
 		if (y < 0.95 && y > 0.606) mask |= SHORTS;
 		if (y < 0.103) mask |= SHOES;
 		if (y < 0.358) mask |= BOOTS;
-		if (x < 0.158 && y > 1.024 && y < 1.292) mask |= TEE;
+		// With a bit in common, no strip of skin is left between this and the sides.
+		if (x < 0.158 && y > 1.024 && y < 1.292) mask |= TEE | LOOSE;
 		// A coat's yoke lies on the shoulder from the collar outward, and
-		// its side seam closes the armpit.
-		if ((x > 0.158 && y > 1.024) || (x > 0.11 && y > 1.3)) mask |= SLEEVES;
+		// its side seam closes the armpit. So does a T-shirt.
+		if ((x > 0.158 && y > 1.024) || (x > 0.11 && y > 1.3)) mask |= SLEEVES | LOOSE;
 		return mask;
 	});
 	// The seam between the trunk and an arm goes with the arm.
@@ -323,7 +327,7 @@ function regions(ctx, mesh) {
 		const arm = corners.filter((id) => limb[id]).reduce((mask, id) => mask & masks[id], -1);
 		if (arm !== -1) for (const id of corners) if (!limb[id]) masks[id] |= arm;
 	}
-	if (masks.some((mask) => mask & (SLEEVES | CAPS) && mask & (SHORTS | JEANS | SHOES | BOOTS)))
+	if (masks.some((mask) => mask & (SLEEVES | CAPS | LOOSE) && mask & (SHORTS | JEANS | SHOES | BOOTS)))
 		throw Error(mesh.name + ' has a leg under a sleeve');
 	const groups = new Map();
 	for (let i = 0; i < g.index.count; i += 3) {
@@ -442,11 +446,14 @@ export function assemble(data, name) {
 	styles(ctx, name);
 	haircuts(ctx, name);
 	hairOcclusion(ctx, name);
+	// Prints are laid on the shirt, so it hangs before they are cut.
+	tee(ctx, name);
 	const book = patternBook(ctx);
 	streetwear(book);
 	footwear(book);
 	equipment(book);
 	book.finish();
+	follow(ctx, /^shirt_[45]_Front/);
 	trucker(book);
 	jerseys(ctx);
 	bootCut(ctx, 'Jeans · indigo', 'Ankle_jeans');

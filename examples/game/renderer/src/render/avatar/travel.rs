@@ -30,6 +30,13 @@ struct Side {
     edge: Vector3,
 }
 
+/// How far an arm is on its way from hanging to straight ahead, 0 to 1, by how far it
+/// points down (`Travel::sleeves`). Those are the two poses in which vesper/tee.mjs hangs
+/// the T-shirt, the arm turning at an even pace between them.
+pub(super) fn lifted(down: f32) -> f64 {
+    ((f64::from(down).clamp(-1., 1.).acos() - 0.36) / 1.01).clamp(0., 1.)
+}
+
 pub(super) struct Travel {
     rest: Vector3,
     controls: [Object3D; NAMES.len()],

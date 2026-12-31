@@ -141,7 +141,8 @@ impl Outfit {
         };
         let tee = !ranger && top != 0;
         let mid = matches!(feet, 3 | 5 | 7);
-        let cap = tee && !matches!(top, 2 | 3) && coat == 6;
+        let short = tee && !matches!(top, 2 | 3);
+        let cap = short && coat == 6;
         let cut = kit.haircut(self.look);
         let mut parts = name.split('_');
         let key = parts.next().unwrap_or_default();
@@ -160,10 +161,12 @@ impl Outfit {
                         _ => 8,
                     }
                     // A long sleeve covers the arm down to its cuff. A cap
-                    // sleeve covers the shoulder.
+                    // sleeve covers the shoulder. A T-shirt hangs loose, and
+                    // the arm must not come through when it is raised.
                     | match coat {
-                        2..=5 => 32,
+                        2..=5 => 32 | 128,
                         6 if cap => 64,
+                        0 if short => 128,
                         _ => 0,
                     };
                 (key == "Underlayer") == ranger && id.is_some_and(|mask| mask & hidden == 0)
@@ -482,6 +485,11 @@ mod tests {
                         "shirt_3_Knit",
                         "Liner_Top_Textile",
                     ]);
+                }
+                // The arm is missing under a sleeve, and only there.
+                let sleeve = has("Crew neck T-shirt") || (1..=5).contains(&kit.get(COAT));
+                for part in ["Body_128", "Body_160"] {
+                    assert_eq!(fitted.visible(part), !sleeve, "{name} {gear:x} {part}");
                 }
                 if kit.get(COAT) != 1 || kit.get(LEGS) != 0 {
                     exactly_one(&[

@@ -33,6 +33,8 @@ const bakers = new Map(
 		'patterns',
 		'proportions',
 		'streetwear',
+		'drape',
+		'tee',
 		'trucker',
 		'footwear',
 		'equipment'
@@ -127,12 +129,13 @@ function matches(s, name, label, hair, gear) {
 	const top = ranger ? -1 : coat === 5 ? 1 : tank ? 2 : shirt;
 	const tee = top > 0,
 		mid = [3, 5, 7].includes(feet);
-	const cap = tee && ![2, 3].includes(top) && coat === 6;
+	const short = tee && ![2, 3].includes(top),
+		cap = short && coat === 6;
 	const coverage =
 		Number(tee) |
 		([1, 6].includes(legs) ? 2 : legs ? 4 : 0) |
 		(tall ? 16 : feet ? 8 : 0) |
-		(sleeve ? 32 : cap ? 64 : 0);
+		(sleeve ? 32 | 128 : cap ? 64 : short && !coat ? 128 : 0);
 	const [slot, id] = s.split('_');
 	if (['Face', 'Mouth', 'Eyes', 'Brows', 'Brow_strands', 'Lash'].includes(s)) return true;
 	if (s === 'Beard') return name === 'Kael' || label === 'Trail';
@@ -148,7 +151,7 @@ function matches(s, name, label, hair, gear) {
 	if (s === 'Mohawk') return hair === 5;
 	if (s === 'Toes') return !ranger && !feet;
 	if (s === 'Sports_top') return top === 0;
-	if (s === 'Crew neck T-shirt') return tee && !coat && ![2, 3].includes(top);
+	if (s === 'Crew neck T-shirt') return short && !coat;
 	if (s === 'Thermal_Knit') return top === 3 && coat === 6;
 	if (s.endsWith('_Knit')) return !coat && Number(id) === top;
 	if (slot === 'Liner') return tee && coat >= 2 && coat !== 5;
@@ -258,6 +261,9 @@ try {
 			// Keep the original model revision in the exported provenance.
 			ctx.data.source = (await (await fetch('/model.json')).json()).source;
 			ctx.clips = ctx.clips.filter((clip) => clip.name !== 'Wave').map((clip) => clip.optimize());
+			const snap = (a, n) => {
+				for (let i = 0; i < a.length; i++) a[i] = Math.round(a[i] * n) / n;
+			};
 			for (const mesh of ctx.group.children) {
 				if (!mesh.visible || !mesh.isSkinnedMesh) continue;
 				const geometry = mesh.geometry;
@@ -277,10 +283,15 @@ try {
 				for (const key of ['position', 'normal', 'tangent', 'uv', 'uv1', 'uv2']) {
 					const src = geometry.attributes[key];
 					if (!src) continue;
-					const n = key === 'normal' || key === 'tangent' ? 4096 : 65536;
-					const a = src.array;
-					for (let i = 0; i < a.length; i++) a[i] = Math.round(a[i] * n) / n;
+					snap(src.array, key === 'normal' || key === 'tangent' ? 4096 : 65536);
 				}
+				// The arms move the folds of the T-shirt by shape keys, and its prints too.
+				if (geometry.morphAttributes.normal)
+					for (const [key, n] of [
+						['position', 65536],
+						['normal', 1024]
+					])
+						for (const target of geometry.morphAttributes[key]) snap(target.array, n);
 				// Core glTF supports byte joint IDs, UNORM8 colors and UNORM16 weights.
 				geometry.setAttribute(
 					'color',
@@ -333,6 +344,9 @@ try {
 		assert.equal(doc.materials[face.material].occlusionTexture.strength, 0);
 		for (const key of ['TANGENT', 'TEXCOORD_1']) assert.ok(key in part('Eyes').attributes);
 		assert.equal(part('Beard').targets.length, face.targets.length);
+		// Left arm, right arm (src/render/avatar/patterns.rs).
+		for (const shirt of ['Crew neck T-shirt', 'shirt_4_Front_Textile', 'shirt_4_Front_Steel', 'shirt_5_Front_Textile'])
+			assert.equal(part(shirt).targets.length, 2);
 		for (const style of collection.hair.keys()) {
 			if (style === 3) continue;
 			const fringe = part(`Flyaways_${style}`);

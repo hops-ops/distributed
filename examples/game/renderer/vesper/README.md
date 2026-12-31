@@ -25,7 +25,7 @@ groups the byte lanes of successive vertices and stores their differences.
 Images, JSON and padding stay verbatim. The build runs the actual Wasm
 decoder and compares both GLBs byte for byte before publishing. Serve
 the file as binary data without a Zstandard HTTP content encoding.
-The browser downloads about 24.5 MB once per page, 3.3 MB of it the photographed skin
+The browser downloads about 25.5 MB once per page, 3.3 MB of it the photographed skin
 and hair of both faces and 70 kB the wear of photographed denim. The ordinary GLBs
 remain available individually for asset tools and as a recovery path.
 
@@ -261,6 +261,49 @@ One mesh in one cloth holds all of it, thinned to 21,000 triangles. Both
 models get theirs from the same code: seams are placed by the wearer's own
 shoulders, neck and hips.
 
+## A garment that hangs
+
+[The T-shirt](tee.mjs) is sewn and hung on the body, because nobody can draw where a
+jersey folds. `cuts` holds its pattern in metres: front, back, two sleeves and a neck
+band. [The drape](drape.mjs) fills them with threads 7.5 mm apart, draws the seams
+together around the resting figure and lets the cloth fall. Then the arms go up and come
+down again, and what friction holds back are the folds of a worn shirt. All of it runs in
+the baker, in about a minute, and comes out the same every time.
+
+- The shoulder seam ends on the body's own shoulder point. Cut wider, the sleeve starts
+  down the arm: the shoulders look square, and a raised arm folds the shirt through itself.
+- `worn` widens the cloth where wear does, across the lines from the shoulders to the
+  breastbone. The slack hangs in the soft V that a photographed shirt has there.
+- A seam, a hem and the band bend in long waves. They are several layers of cloth, and
+  the points of the drape would leave teeth in them.
+- Two relative shape keys, `Left arm` and `Right arm`, are the same shirt hung again on
+  arms held in a guard. They are held forward with the collarbones, as the game moves
+  them. A shirt hung on arms that go straight up lets skin through in every punch.
+  [`lifted`](../src/render/avatar/travel.rs) weighs them by how far an arm is off the
+  body. They fade from 7 to 9 m, and past that the shirt follows its joints alone.
+- Under the shirt the body and the arm down to 6 cm above the cuff are not drawn
+  (`LOOSE` in [the baker](wardrobe.mjs)). Below that the skin is drawn inside the sleeve,
+  and `cleared` holds the cloth off it at seven steps of the lift: a sleeve off the arm,
+  the rest off the trunk. Beside and under an arm it leaves 7 mm, because the game takes
+  the arm up other ways than the drape did. On top of the shoulder it leaves 2.5 mm: more
+  would lift the seam and square the shoulders.
+- The shirt is drawn from both sides. In a fold under a raised arm it turns its back.
+- A placket and a chest print take the joints and the shape keys of the cloth right
+  behind them (`follow`), or they would sink into it when an arm goes up.
+
+The mesh carries its pattern in place of a chart: TEXCOORD_0 is metres across the piece,
+plus 0 on the front, 1 on the back, 2 and 3 on the sleeves and 4 on the band, and metres
+up from its hem. The second half of TEXCOORD_2 is the distance to the band, or one less
+the distance to another seam. `vesper_jersey` in the [cloth
+shader](../src/render/avatar/cloth.wgsl) knits it from there, loop by loop, so nothing
+repeats: wales 0.9 mm apart that fade before they get finer than the pixels, uneven yarn
+where they are gone, the lapped seams, the ribs of the band and the two rows of stitches
+of a hem. All of that is relief and is drawn in the creator only. In the pit a shirt keeps
+its shape and the shade in its seams, up to 10 m away.
+
+A shirt has 22,800 triangles on Kael and 22,400 on Lyra. After a change, look at it with
+the arms down, up and in a guard, from the back as well.
+
 ## Materials and secondary motion
 
 The baker authors all added surface detail deterministically. [Complexion](complexion.mjs)
@@ -268,7 +311,7 @@ generates a 2048² face color map, 1024² tissue, oil and fold data and a tiled
 pore normal. The [WebGPU material](../src/render/avatar/surface.wgsl)
 approximates light through thin skin. Skin tone affects diffuse color
 separately from surface reflections.
-[Textiles](textiles.mjs) give jersey, twill and wool distinct weaves, with
+[Textiles](textiles.mjs) give rib knit, twill and wool distinct weaves, with
 threads 1.2 to 1.7 mm apart: seen in a portrait, gone from across a room. Denim
 is woven thread by thread, dyed warp over white weft, 62 by 44 to an inch. Its
 ribs rise to the right, 1.3 mm apart, on mirrored panels too. Extra UVs track
@@ -623,7 +666,8 @@ these heads they are within 0.3 mm of what they were.
   show the top color. Remove it to see the full garment and print.
   A sleeve takes its section from the arm inside it: the convex outline
   of each slice of the arm, plus the garment's own clearance. Under a
-  long sleeve the arm and shoulder are hidden like the trunk under a top.
+  long sleeve the arm and shoulder are hidden like the trunk under a top,
+  and the upper arm under the [T-shirt](#a-garment-that-hangs).
   Jeans and trousers have low, ankle and tucked cuts matched to each
   [shoe or boot](footwear.mjs). [Accessories and equipment](equipment.mjs)
   use the same measured waist, neck, hand and forearm frames.

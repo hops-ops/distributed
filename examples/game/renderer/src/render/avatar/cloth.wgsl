@@ -162,6 +162,81 @@ fn vesper_sewn(s:VertexOut,cloth_in:VesperWeave)->VesperWeave {
     return cloth;
 }
 
+// The T-shirt sewn and hung by vesper/tee.mjs. Its folds are in the mesh; here are the knit
+// and the thread. uv is the pattern in metres, x across and y up from the hem or the cuff:
+// the front around 0, the back around 1, the sleeves around 2 and 3, the band around 4.
+// uv2.y is the distance to the band up to .06, and from .94 up one minus the distance to
+// another seam. All of it fades out before it is finer than the pixels.
+fn vesper_jersey(s:VertexOut,cloth_in:VesperWeave)->VesperWeave {
+    var cloth=cloth_in;
+    let at=s.uv;
+    let right=dpdx(at);
+    let down=dpdy(at);
+    // How much cloth a pixel spans across the pattern and along it.
+    let across=length(vec2(right.x,down.x));
+    let along=length(vec2(right.y,down.y));
+    let pixel=max(across,along);
+    let band=smoothstep(3.4,3.5,at.x);
+    let seam=1.-s.uv2.y;
+    let collar=mix(s.uv2.y,1.,band);
+    let clear=1.-smoothstep(.0012,.004,pixel);
+    // Where two pieces meet the cloth dips to the thread.
+    let width=max(.0014,.7*pixel);
+    var groove=.0014/width*(vesper_ridge(seam,width)+.8*vesper_ridge(collar,width));
+    groove*=.4+1.2*vesper_noise(at*47.);
+    cloth.albedo*=1.-.09*groove;
+    if !STAGE {return cloth;}
+
+    // The ends of both pieces lie under the back, 7 mm wide, and lift it. A sleeve
+    // starts under the edge of the body, which stands a millimetre above it.
+    let sleeve=step(1.5,at.x);
+    let lap=step(.5,at.x)*(1.-sleeve)*(1.-smoothstep(.0055,.0085,seam));
+    let under=sleeve*(1.-smoothstep(0.,.007,seam));
+    // The thread is shorter than the cloth, which puckers beside it and evens out.
+    let drawn=vec2(exp(-vesper_sq(seam/.014)),exp(-vesper_sq(collar/.016)));
+    let gathers=1.6*vesper_noise(at*vec2(70.,64.)+7.)+.6*vesper_noise(at*vec2(170.,182.))-1.1;
+    // The hem is folded up inside and held by two rows of thread.
+    let height=mix(at.y,1.,band);
+    let fold=1.-smoothstep(.0235,.0262,height);
+    let roped=fold*(vesper_noise(vec2(at.x*88.+at.y*150.,at.y*60.))-.5);
+    let edge=vec2(dpdx(s.uv2.y),dpdy(s.uv2.y));
+    let turned=abs(edge.x*down.y-edge.y*right.y)>abs(edge.y*right.x-edge.x*down.x);
+    let run=select(select(at.y,at.x,turned),at.x,height<.06);
+    let line=max(.00034,.7*pixel);
+    let row=(vesper_ridge(height-.0185,line)+vesper_ridge(height-.0243,line)
+        +vesper_ridge(collar-.0052,line))*.00034/line;
+    let dash=mix(.72,smoothstep(-.7,-.3,cos(run*2244.)),1.-smoothstep(.0005,.0012,pixel));
+    let sunk=vesper_ridge(height-.0185,.0013)+vesper_ridge(height-.0243,.0013)+vesper_ridge(collar-.0052,.0013);
+    cloth.height+=clear*(.0004*lap-.0011*under-.0004*groove+.0009*dot(drawn,vec2(1.,1.1))*gathers
+        +.0004*fold+.0007*roped-.00028*sunk+.0003*row*dash);
+    cloth.albedo*=1.+clear*(.1*row*dash-.07*sunk-.1*under*under);
+
+    // Cotton yarn is thick and thin along a row, and no two rows are alike.
+    let slub=vesper_noise(vec2(at.x*41.,at.y*1650.))-.5;
+    let lint=vesper_noise(at*vec2(930.,1120.))-.5;
+    let cloud=vesper_noise(at*vec2(210.,390.))-.5;
+    let soft=vec3(1.-smoothstep(.0003,.0007,along),1.-smoothstep(.0004,.001,pixel),1.-smoothstep(.0012,.003,pixel));
+    let yarn=dot(soft,vec3(slub,lint,cloud)*vec3(.08,.13,.08));
+    // Columns of loops, .9 mm apart, each a chain of V's. The band is knitted in ribs.
+    let sway=.12*(vesper_noise(vec2(at.x*300.,at.y*90.))-.5);
+    let column=at.x*mix(1110.,620.,band)+sway;
+    let middle=abs(fract(column)-.5);
+    let loops=1.-smoothstep(.2,.4,max(across*1110.,along*1450.));
+    let ribs=1.-smoothstep(.2,.36,across*mix(1110.,620.,band));
+    let uneven=.6+.8*vesper_hash(vec2(floor(column),3.));
+    // A yarn is darker for some centimetres, so the columns show where the loops do not.
+    let streak=ribs*(vesper_noise(vec2(at.x*1110.,at.y*70.))-.5)
+        +(1.-smoothstep(.0006,.0012,across))*(vesper_noise(vec2(at.x*520.,at.y*120.))-.5);
+    // The loops of two columns never quite line up, or they would make a mesh.
+    let slip=vesper_hash(vec2(floor(column),8.))+1.5*vesper_noise(vec2(floor(column)*.7,at.y*140.));
+    let chain=.5+.5*cos(6.2831853*(at.y*1450.+1.1*middle+slip));
+    let wale=uneven*(smoothstep(0.,.32,middle)-.62);
+    cloth.height+=ribs*mix(.00005,.00016,band)*wale+loops*(1.-.6*band)*.00004*chain+.00025*yarn;
+    cloth.albedo*=1.+yarn+ribs*mix(.07,.09,band)*wale+.06*streak+loops*.04*(chain-.5);
+    cloth.rough+=.5*yarn;
+    return cloth;
+}
+
 fn vesper_cloth(s:VertexOut,kind:f32)->VesperWeave {
     var cloth=VesperWeave(vec3(1.),0.,0.,vec4(0.),0.,0.);
     let x=s.uv1.x;
@@ -181,7 +256,12 @@ fn vesper_cloth(s:VertexOut,kind:f32)->VesperWeave {
     cloth.rough=.05*slub+.077*fleck;
     cloth.albedo=vec3(1.+grain);
 
-    if kind==8. {
+    if kind==8. && u.custom[8].w==33. {
+        // The noises above are for a chart in space. This shirt has its own.
+        cloth.albedo=vec3(1.);
+        cloth.rough=0.;
+        if close>0. {cloth=vesper_jersey(s,cloth);}
+    } else if kind==8. {
         let side=smoothstep(.056,.189,lateral);
         let rib=vesper_ridge(y-1.31-.113*x,.098)*vesper_ridge(lateral-.173,.055);
         let waist=vesper_ridge(y-1.117,.122);
