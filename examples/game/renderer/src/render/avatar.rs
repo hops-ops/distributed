@@ -627,7 +627,12 @@ impl Avatar {
                 if matches!(node.name.as_str(), "Face" | "Toes") || node.name.starts_with("Body_") {
                     properties.color = skin;
                 }
-                properties.vertex_uniforms[6] = outfit.pigment(&node.name);
+                let mut pigment = outfit.pigment(&node.name);
+                if self.wardrobe.portrait && pigment[3] == 6. {
+                    // No paint under a beard that is grown (shade.wgsl).
+                    pigment[3] = 9.;
+                }
+                properties.vertex_uniforms[6] = pigment;
                 properties.vertex_uniforms[7][0] = kind;
                 let portrait = self.wardrobe.portrait
                     && ((4. ..=5.).contains(&kind) || node.name.starts_with("Hairline"));

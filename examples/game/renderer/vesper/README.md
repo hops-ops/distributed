@@ -177,8 +177,9 @@ brows and scalp stubble hide, green the same for the beard, and blue how light e
 is. The [shader](../src/render/avatar/shade.wgsl) dyes it, and the strands of the mesh
 stand in it. The jaw's own stubble is in neither, so a face without a beard is shaved clean.
 Close up a painted beard is clouds, so the creator
-[grows one](#materials-and-secondary-motion) and does not show this layer. Of the scalp along
-the hairline it only shows the tone, without the clouds.
+[grows one](#materials-and-secondary-motion) and does not show this layer, except on a
+software adapter, which does not grow hair. Of the scalp along the hairline it only shows the
+tone, without the clouds.
 
 **Jeans** are made like the denim jacket and hold their wear alone. Each leg unrolls
 about the line from hip to knee to ankle and opens at the inseam. Folds painted into the
