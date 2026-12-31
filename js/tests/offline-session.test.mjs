@@ -591,6 +591,25 @@ test('an answer that breaks off is a missing network at once, not when it is ask
 	assert.equal(page.state.unconfirmed, true);
 });
 
+test('a query that never showed its copy does so when it is lost, whatever took that of another away', async () => {
+	const world = await visited(['all', 'open']);
+	const under = Promise.withResolvers();
+	const { page } = clientPage(world, {
+		answer: (query) => (query === 'all' ? lost() : query === 'open' ? under.promise : undefined)
+	});
+	page.openOffline('ada');
+	page.render('all');
+	page.render('open');
+	await arrive();
+	assert.equal(page.shown('all').complete, true);
+	page.render('secrets');
+	await arrive();
+	assert.equal(page.shown('all').complete, false);
+	under.reject(new TypeError('Failed to fetch'));
+	await arrive();
+	assert.equal(page.shown('open').complete, true);
+});
+
 test('one that breaks off and was asked for before there was a store is sent once more', async () => {
 	// It may have been the sign-in page of a redirect that was followed.
 	const world = await visited();
