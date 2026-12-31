@@ -31,6 +31,8 @@ const SAVE_EVERY_MS = 500;
 const CHECK_EVERY_MS = 60_000;
 /** How often the store asks for what this page has no answer to that counts. */
 const ASK_AGAIN = { baseMs: 2_000, maxMs: 60_000 };
+/** How long a navigation may take. A browser does not say that one came to nothing. */
+const LEAVING_MS = 30_000;
 
 /**
  * What the disk said to this page last, and it writes as long as that is so.
@@ -130,6 +132,8 @@ export class OfflineStore implements OfflineCopy {
 	#checkTimer: ReturnType<typeof setTimeout> | undefined;
 	#askTimer: ReturnType<typeof setTimeout> | undefined;
 	#asks = 0;
+	/** Runs while the page is about to be left. */
+	#leaving: ReturnType<typeof setTimeout> | undefined;
 
 	constructor(
 		replica: DistributedReplica,
@@ -189,6 +193,7 @@ export class OfflineStore implements OfflineCopy {
 		}
 		this.#browser.addEventListener('visibilitychange', this.#visibilityChanged);
 		this.#browser.addEventListener('online', this.#ask);
+		this.#browser.addEventListener('beforeunload', this.#leave);
 		this.#work = this.#open().catch((error: unknown) => this.#storageFailed(error));
 		for (const [key, operation] of this.#host.rendered) this.#rendered(key, operation);
 		// What was lost before there was a store is sent once more too.
@@ -359,8 +364,9 @@ export class OfflineStore implements OfflineCopy {
 
 	/**
 	 * Not reaching the server says nothing about the copy; being refused does. And
-	 * what is neither, as when the application gives up on a request, says nothing of
-	 * the server or the network: what is on the screen stays as it is.
+	 * what is neither, as when the application gives up on a request, or the browser
+	 * takes it back, says nothing of the server or the network: what is on the
+	 * screen stays as it is.
 	 */
 	#failed(error: unknown, key: string | undefined): void {
 		if (this.#closed) return;
@@ -369,7 +375,7 @@ export class OfflineStore implements OfflineCopy {
 			watched.asked = false;
 			watched.missed ||= !(error instanceof GraphqlHttpError);
 		}
-		if (error instanceof GraphqlNetworkError) {
+		if (error instanceof GraphqlNetworkError && this.#leaving === undefined) {
 			// One that is lost while others are answered does not come and go with them.
 			if (watched !== undefined) watched.unreached = !(watched.withdrawn && this.#online);
 			this.#online = false;
@@ -625,6 +631,15 @@ export class OfflineStore implements OfflineCopy {
 	};
 
 	/**
+	 * A navigation begins. WebKit rejects every request from now on as if there were
+	 * no network, new ones too, until the next page is there or none comes.
+	 */
+	readonly #leave = (): void => {
+		this.#browser.clearTimeout(this.#leaving);
+		this.#leaving = this.#browser.setTimeout(() => (this.#leaving = undefined), LEAVING_MS);
+	};
+
+	/**
 	 * Ask for what got no answer, whether the copy has it or not, until the server
 	 * answers: only live queries ask again by themselves.
 	 *
@@ -679,8 +694,10 @@ export class OfflineStore implements OfflineCopy {
 		this.#opened();
 		this.#browser.clearTimeout(this.#saveTimer);
 		this.#browser.clearTimeout(this.#askTimer);
+		this.#browser.clearTimeout(this.#leaving);
 		this.#browser.removeEventListener?.('visibilitychange', this.#visibilityChanged);
 		this.#browser.removeEventListener?.('online', this.#ask);
+		this.#browser.removeEventListener?.('beforeunload', this.#leave);
 		for (const { stop } of this.#watched.values()) stop();
 		this.#watched.clear();
 		this.#drop();

@@ -600,6 +600,37 @@ test('a refusal is one also if its body breaks off', async () => {
 	assert.equal(world.copy, undefined);
 });
 
+test('while the page is being left, a request that is lost says nothing of the network', async () => {
+	const world = await visited(['all', 'open']);
+	const { page } = clientPage(world, { answer: lost });
+	page.openOffline('ada');
+	page.render('open');
+	await arrive();
+	assert.match(json(page.shown('open').data), /ada\//);
+	page.tab.dispatch('beforeunload');
+	page.render('all');
+	await world.advance(29_000);
+	assert.equal(page.shown('all').complete, false);
+	assert.match(json(page.shown('open').data), /ada\//, 'what was there stays');
+	// It was a download, for example: the page is still there.
+	await world.advance(MINUTE);
+	assert.match(json(page.shown('all').data), /ada\/todos/);
+});
+
+test('each navigation counts from its own beginning', async () => {
+	const world = await visited();
+	const { page } = clientPage(world, { answer: lost });
+	page.openOffline('ada');
+	page.tab.dispatch('beforeunload');
+	await world.advance(20_000);
+	page.tab.dispatch('beforeunload');
+	page.render('all');
+	await world.advance(25_000);
+	assert.equal(json(page.shown('all').data), '{}');
+	page.offline.destroy();
+	assert.deepEqual([page.tab.listenerCount(), page.tab.timerCount()], [0, 0]);
+});
+
 test('a store that could not be opened does not go on refusing redirects', async () => {
 	const world = new World();
 	const { page } = clientPage(world, { answer: () => redirect('/v2/graphql', 307) });
