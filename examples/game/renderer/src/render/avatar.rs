@@ -289,6 +289,8 @@ const LIDS: [(usize, f32, f32); 6] = [
     (13, 0.2, 1.),  // Nose length
 ];
 
+const TEE: &str = "Crew neck T-shirt";
+
 const CLIPS: [&str; 5] = ["Idle", "Walk", "Slash", "Combo", "Flight"];
 
 fn error(e: impl std::fmt::Display) -> String {
@@ -340,7 +342,7 @@ fn validate(data: AnimatedGltf) -> Result<Rc<Template>, String> {
     for part in [
         "Sports_top",
         "Boxers",
-        "Crew neck T-shirt",
+        TEE,
         "Training_shorts",
         "Body_0",
         "Underlayer_0",
@@ -588,6 +590,8 @@ impl Avatar {
                     }
                     // Sewn denim: uv2.y is the distance to a seam.
                     "coat_4_Shell_Textile" => 32.,
+                    // Draped jersey: uv is its pattern.
+                    TEE => 33.,
                     n if n.starts_with("coat_") => outfit.kit.get(vesper::COAT) as f32,
                     n if n.contains("_Glow_") => 30.,
                     n if n.contains("_Lens_") => 31.,
@@ -831,6 +835,7 @@ impl Avatar {
             self.travel.pull(scene, reach)?;
         }
         let sleeves = self.travel.sleeves(scene)?;
+        let reach = 1. - super::flight::ramp(7., 9., camera_distance);
         self.twist.apply(scene)?;
         self.trail
             .lift(scene, if reduced { 0. } else { flying }, self.lean, clock)?;
@@ -919,6 +924,13 @@ impl Avatar {
                         lids[0] += mesh.morph_weights[index] as f32 * upper;
                         lids[1] += mesh.morph_weights[index] as f32 * lower;
                     }
+                }
+            }
+            if mesh.name == TEE || mesh.name.contains("_Front_") {
+                // Two shape keys lift its arms, and what is sewn on goes with it.
+                // Far away it only follows the joints.
+                for (weight, arm) in mesh.morph_weights.iter_mut().zip(&sleeves) {
+                    *weight = reach * travel::lifted(arm[3]);
                 }
             }
             if let NodeKind::Mesh(m) = &mut mesh.kind {
