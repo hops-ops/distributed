@@ -272,6 +272,10 @@ test('a request that is lost afterwards brings back its own query, and no other'
 
 test('what the copy stood for is asked for again soon, if it is lost once more', async () => {
 	const { world, page, answers } = await halfOffline();
+	// The store has just asked, and would do so again in a minute.
+	world.online = false;
+	await world.advance(5_000);
+	world.online = true;
 	let lost = 0;
 	answers.all = () => {
 		if ((lost += 1) === 1) throw new TypeError('Failed to fetch');
