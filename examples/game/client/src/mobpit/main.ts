@@ -436,8 +436,7 @@ const templates = (() => {
 	crystal.material = crystalMat;
 	crystal.isPickable = false;
 	crystal.setEnabled(false);
-	// Ramps: stone you can walk up; rust-red where it is too steep (over
-	// about 45°, `walkable` in the room) and you slide off.
+	// Ramps stand for steps; rust-red where these are too high to walk up (`walkable` in the room).
 	const rampMats = {
 		walk: material(scene, 'ramp-walk', '#9a9384'),
 		steep: material(scene, 'ramp-steep', '#b5653b')
@@ -521,7 +520,7 @@ function rampMesh(name: string, r: Ramp): Mesh {
 	data.normals = normals;
 	const mesh = new Mesh(name, scene);
 	data.applyToMesh(mesh);
-	mesh.material = r.degrees <= 45 ? templates.rampMats.walk : templates.rampMats.steep;
+	mesh.material = r.degrees <= 37 ? templates.rampMats.walk : templates.rampMats.steep;
 	mesh.isPickable = false;
 	return mesh;
 }
@@ -734,7 +733,7 @@ function createChunk(room: Room): Chunk {
 			instance.scaling.set(r * 2, 1, r * 2);
 		}
 	});
-	// Its sloped ramps (what the step walks on and the laser bounces off).
+	// Its flights of steps, which are drawn as slopes here.
 	const ramps = layout?.ramps ?? [];
 	ramps.forEach((r, i) => {
 		rampMesh(`${key}-ramp-${i}`, r).parent = grid;
@@ -1205,7 +1204,7 @@ const commandFrames = new InputPacer({
 
 // Ranged: R, a click or RT fires along the view (first person: where you
 // look; third person: the camera's heading). The laser bounces off walls,
-// obstacles, ramps and the floor; the room resolves it lag-compensated
+// obstacles and the floor; the room resolves it lag-compensated
 // (C toggles it per shot).
 let fireQueued = false;
 let chargeQueued: Charge | false = false;

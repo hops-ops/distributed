@@ -19,8 +19,8 @@ use game_sim::{
         roads::{preview_site, region, settlement_recipes},
         temple::UNLISTED_LOOK,
         upland::upland,
-        Obstacle, PitRoomContext, PitRoomLayout, Platform, Ramp, RoomTerrain, DOOR_HALF,
-        WALL_HEIGHT, WALL_THICKNESS,
+        Obstacle, PitRoomContext, PitRoomLayout, Platform, RoomTerrain, DOOR_HALF, WALL_HEIGHT,
+        WALL_THICKNESS,
     },
 };
 use std::f32::consts::FRAC_PI_2;
@@ -36,13 +36,13 @@ mod grotto;
 pub(crate) mod halls;
 #[cfg(any(target_arch = "wasm32", test))]
 mod homes;
-mod ramp;
+mod pier;
 mod roads;
 mod scree;
 pub(crate) mod spring;
 pub(crate) mod stones;
 pub(crate) mod strata;
-use ramp::Deck;
+use pier::Pier;
 use roads::Dressing;
 pub(crate) use roads::Footings;
 #[cfg(target_arch = "wasm32")]
@@ -748,18 +748,11 @@ fn assemble(
         }
         record_finish(first..mesh.materials.len(), biome);
     }
-    let platforms = layout.platforms.iter().map(|p| (Deck::from(p), true));
-    let ramps = layout.ramps.iter().map(|r| (Deck::from(r), r.walkable()));
-    for (i, (deck, walkable)) in platforms.chain(ramps).enumerate() {
-        // Nobody can walk up on red stone.
-        let red = |stone| blend(stone, [0.83, 0.40, 0.20], if walkable { 0. } else { 0.5 });
-        let palette = Palette {
-            stone: red(palette.stone),
-            rock: red(palette.rock),
-            ..palette
-        };
-        let seed = grid::mix(ctx.seed, 7240 + i as u32, ctx.x, ctx.y);
-        deck.lay(&mut mesh, &palette, seed, &mut dressing);
+    // The others are podiums built of pieces, and so are all ramps.
+    let stones = layout.platforms.iter().filter(|p| p.height <= 0.);
+    for (i, stone) in (0..).zip(stones) {
+        let seed = grid::mix(ctx.seed, 7240 + i, ctx.x, ctx.y);
+        Pier::from(stone).lay(&mut mesh, &palette, seed, &mut dressing);
     }
     (mesh, dressing, city::Works::default())
 }

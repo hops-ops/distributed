@@ -855,6 +855,8 @@ impl Environment {
         let (rows, rest) = weather.split_at_mut(end);
         let rims = self.vista.rims(eye);
         self.lamps[0][2] = self.cycle.weather.clock.hour as f32;
+        // The listener's ears are followed 1.2 m above their feet.
+        self.wood.near[2] = listener.y as f32 - 1.2;
         let land = self.country.around(self.verge_seed, (focus.x, focus.y));
         let mut offset = 0;
         for part in [

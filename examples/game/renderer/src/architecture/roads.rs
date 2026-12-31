@@ -24,7 +24,7 @@ fn distance(a: [f32; 2], b: [f32; 2]) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use game_sim::mobpit::{pit_room, Obstacle, DEFAULT_SEED};
+    use game_sim::mobpit::{pit_room, Obstacle, Ramp, DEFAULT_SEED};
 
     fn layout() -> PitRoomLayout {
         let mut layout = pit_room(&PitRoomContext {

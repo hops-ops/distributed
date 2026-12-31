@@ -1128,21 +1128,21 @@ impl Landscape {
         height: f32,
         contact: &mut Option<MobContact>,
     ) -> living::MobSupport {
-        self.mob_support_from(ground, point, f32::INFINITY, height, contact)
+        let bed = || floor_from(ground, point, f32::INFINITY);
+        self.mob_support_from(point, bed, height, contact)
     }
 
     pub(super) fn mob_support_from(
         &self,
-        ground: &Colliders,
         point: [f32; 2],
-        feet: f32,
+        bed: impl FnOnce() -> f32,
         height: f32,
         contact: &mut Option<MobContact>,
     ) -> living::MobSupport {
         if contact.as_ref().is_none_or(|c| c.point != point) {
             *contact = Some(MobContact {
                 point,
-                bed: floor_from(ground, point, feet),
+                bed: bed(),
                 ice: None,
             });
         }

@@ -231,7 +231,6 @@ fn surface(world: &Colliders, hit: RayHit) -> Stuff {
         Target::Static(i) => match world.get(i).map_or(0, |c| c.layers) {
             m if m & (rooms::LAYER_PARKED | rooms::LAYER_FIXTURE) != 0 => Stuff::Metal,
             m if m & LAYER_FLOOR != 0 => Stuff::Earth,
-            m if m & rooms::LAYER_RAMP != 0 => Stuff::Wood,
             _ => Stuff::Stone,
         },
     }

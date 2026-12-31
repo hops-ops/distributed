@@ -72,20 +72,31 @@ fn stations(s: MoveState, face: f32, heel: f32) -> [Point; 3] {
     ]
 }
 
+/// What paws stand on. Unlike a mob an animal gets up on stones, as its owner does.
+fn paw_floor(ground: &Colliders, at: Point, feet: f32) -> Option<f32> {
+    let stone = ground.ground_below(at, feet + rooms::STONE_STEP, rooms::STREET_SOLIDS);
+    let floor = rooms::floor_from(ground, at, feet)?;
+    Some(stone.map_or(floor, |stone| floor.max(stone.height)))
+}
+
+fn footing(ground: &Colliders, at: Point, feet: f32) -> f32 {
+    paw_floor(ground, at, feet).unwrap_or(0.)
+}
+
 // Only a roof can be passed underneath. Limiting the height of the
-// entire query would let a paw enter the high end of a solid ramp.
+// entire query would let a paw enter the high end of a solid slope.
 fn paw_step(ground: &Colliders, next: Point, z: f32) -> Option<f32> {
-    rooms::floor_from(ground, next, z).filter(|&floor| floor <= z + 0.34 && z - floor <= 0.78)
+    paw_floor(ground, next, z).filter(|&floor| floor <= z + 0.34 && z - floor <= 0.78)
 }
 
 impl Field<'_> {
     /// Sweep in increments smaller than the smallest paw capsule. The room
-    /// bed includes stairs and ramps, whereas the ray world adds walls,
-    /// parked cars, loose stones, pillars and the sides of doorways.
+    /// bed includes stairs, whereas the ray world adds walls, parked cars,
+    /// loose stones, pillars and the sides of doorways.
     fn walk(&self, from: Point, to: Point, size: Size, feet: f32) -> (Point, f32) {
         let ground = self.movement.ground();
         let mut prev = from;
-        let mut z = floor_from(ground, from, feet);
+        let mut z = footing(ground, from, feet);
         let pieces = (distance(from, to) / 0.15).ceil() as u32;
         for i in 1..=pieces {
             let next = toward(from, to, i as f32 / pieces as f32);
@@ -96,7 +107,8 @@ impl Field<'_> {
                 prev,
                 next,
                 size.radius,
-                [z + size.height * 0.24, z + size.height],
+                // What is lower it steps on.
+                [z + rooms::STONE_STEP, z + size.height],
                 rooms::LAYER_SOLID | rooms::STREET_SOLIDS,
             ) || self
                 .movement
@@ -113,9 +125,9 @@ impl Field<'_> {
 
     /// The walk sweep fits the shoulders. At heel, keep enough space
     /// beyond them for the muzzle. A short ray at chin height sees the
-    /// end of a ramp without treating its climbable slope as a wall.
+    /// end of a slope without treating what it can climb as a wall.
     fn at_heel(&self, spot: Point, face: f32, size: Size, reach: f32, feet: f32) -> Point {
-        let z = floor_from(self.movement.ground(), spot, feet);
+        let z = footing(self.movement.ground(), spot, feet);
         let (sin, cos) = face.sin_cos();
         let room = reach + 0.055;
         let ray = Ray::new(
@@ -123,7 +135,7 @@ impl Field<'_> {
             [cos, sin, 0.],
             room,
         )
-        .mask(rooms::LAYER_SOLID | rooms::LAYER_RAMP | rooms::STREET_SOLIDS);
+        .mask(rooms::LAYER_SOLID | rooms::STREET_SOLIDS);
         let Some(hit) = self.solids.raycast(&ray) else {
             return spot;
         };
@@ -216,9 +228,8 @@ impl Trail {
 
     fn settle(&mut self, field: &Field<'_>) {
         self.support = field.landscape.mob_support_from(
-            field.movement.ground(),
             self.at,
-            self.support.z,
+            || footing(field.movement.ground(), self.at, self.support.z),
             self.size.height,
             &mut self.contact,
         );
@@ -310,7 +321,7 @@ impl Trail {
         let d = distance(self.at, spot);
         if d > 0.82
             || (self.support.z - s.z).abs() > 0.13
-            || (floor_from(field.movement.ground(), spot, s.z) - s.z).abs() > 0.1
+            || (footing(field.movement.ground(), spot, s.z) - s.z).abs() > 0.1
             || field.at_heel(spot, yaw, self.size, self.reach, s.z) != spot
             || !field.open(home, spot, self.size, s.z)
             || !field.open(self.at, spot, self.size, self.support.z)
@@ -470,7 +481,7 @@ fn paws_can_pass_under_a_roof_but_not_under_a_ramp() {
 
     let mut ground = Colliders::new()
         .with(Collider::aabb([-5., -2.], [5., 2.], 0.).on_layers(rooms::LAYER_FLOOR))
-        .with(Collider::ramp([-4., -1.], [0., 1.], 2., Uphill::PosX).on_layers(rooms::LAYER_RAMP));
+        .with(Collider::ramp([-4., -1.], [0., 1.], 2., Uphill::PosX).on_layers(rooms::LAYER_SOLID));
     ground.push_with_base(
         Collider::aabb([1., -1.], [4., 1.], 2.8).on_layers(rooms::LAYER_SOIL),
         2.3,
@@ -537,4 +548,64 @@ fn a_long_stride_up_a_tunnel_roof_keeps_the_floor_it_reached() {
         assert_eq!(trail.at, to);
         assert_eq!(trail.support.z, roof);
     }
+}
+
+/// Whoever goes up some steps has their animal beside or behind them at the top.
+#[test]
+fn animals_follow_up_a_flight_of_steps() {
+    use distributed_game_world::masonry::{Building, StepsKind};
+    let mut flights = 0;
+    for x in -6..6 {
+        let ctx = PitRoomContext {
+            seed: rooms::DEFAULT_SEED,
+            x,
+            y: 1,
+        };
+        let movement = RoomMovement::new(ctx);
+        let layout = rooms::pit_room(&ctx);
+        let field = Field {
+            movement: &movement,
+            landscape: &landscape::Landscape::new(ctx, &layout, &movement, 0),
+            solids: &movement.colliders(),
+        };
+        for site in rooms::village::steps(&layout) {
+            let Building::Steps(steps) = site.what else {
+                panic!("{site:?}");
+            };
+            let [wide, deep, high] = steps.size.map(|v| f32::from(v) * 1e-3);
+            if steps.kind != StepsKind::Flight || wide.min(deep) < 2.6 {
+                continue;
+            }
+            flights += 1;
+            let [dx, dy] = rooms::ruin::Site::facing(site.turn);
+            let owner = |t: f32| {
+                let at = [site.at[0] + t * dx, site.at[1] + t * dy];
+                let z = footing(movement.ground(), at, high);
+                MoveState {
+                    x: at[0],
+                    y: at[1],
+                    z,
+                    vx: -5. * dx,
+                    vy: -5. * dy,
+                    ..Default::default()
+                }
+            };
+            let (from, to) = (0.5 * deep + 1.5, 0.3 - 0.5 * deep);
+            let face = (-dy).atan2(-dx);
+            for kind in [CAT, DOG, GOAT] {
+                let mut trail = Trail::start(&field, owner(from), face, kind);
+                for i in 0..200 {
+                    let t = (from - i as f32 * 0.15).max(to);
+                    trail.remember(&field, owner(t), face, kind);
+                    trail.follow(&field, owner(t), face, 1);
+                }
+                let [x, y] = trail.at;
+                let far = (x - site.at[0]) * dx + (y - site.at[1]) * dy - to;
+                assert!(far < 1.9, "{ctx:?} {steps:?} {kind}: {far}");
+                assert_eq!(trail.support.z, footing(movement.ground(), trail.at, high));
+                assert!(trail.support.z > 0.3 * high, "{:?}", trail.support);
+            }
+        }
+    }
+    assert!(flights > 2, "{flights}");
 }

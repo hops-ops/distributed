@@ -92,8 +92,7 @@ impl Frame<'_> {
         let delta = axis.rotate(glam::Vec2::new(at.x, -at.y)) * scale;
         let (key, [x, y, z]) = locate(entity, offset, delta);
         let room = self.rooms.get(&key)?;
-        let floor = room.living.support(&room.terrain, x, y)?;
-        Some((floor - z) / scale)
+        Some((room.footing(x, y, z)? - z) / scale)
     }
 }
 
