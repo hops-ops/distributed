@@ -560,7 +560,7 @@ export function hang(ctx, name, garments) {
 	};
 	const [low, high] = [{ ...at(0), share: 1 }, at(1)];
 	const home = (x, { bones }) => carried(x, grip, bones, true);
-	const still = home(even(1), low);
+	const still = home(even(3), low);
 	const rest = cleared(still, still, faces, grip, near, [low]);
 	// Lifted, it keeps some distance: the way there must stay clear of the arm.
 	const cling = { steps: 12, friction: 0.4, margin: 0.005 };

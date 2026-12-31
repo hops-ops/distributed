@@ -187,8 +187,11 @@ fn vesper_jersey(s:VertexOut,cloth_in:VesperWeave)->VesperWeave {
     cloth.albedo*=1.-.09*groove;
     if !STAGE {return cloth;}
 
-    // The ends of both pieces lie under the sleeve and under the back, 7 mm wide.
-    let lap=step(.5,at.x)*(1.-smoothstep(.0055,.0085,seam));
+    // The ends of both pieces lie under the back, 7 mm wide, and lift it. A sleeve
+    // starts under the edge of the body, which stands a millimetre above it.
+    let sleeve=step(1.5,at.x);
+    let lap=step(.5,at.x)*(1.-sleeve)*(1.-smoothstep(.0055,.0085,seam));
+    let under=sleeve*(1.-smoothstep(0.,.007,seam));
     // The thread is shorter than the cloth, which puckers beside it and evens out.
     let drawn=vec2(exp(-vesper_sq(seam/.014)),exp(-vesper_sq(collar/.016)));
     let gathers=1.6*vesper_noise(at*vec2(70.,64.)+7.)+.6*vesper_noise(at*vec2(170.,182.))-1.1;
@@ -204,9 +207,9 @@ fn vesper_jersey(s:VertexOut,cloth_in:VesperWeave)->VesperWeave {
         +vesper_ridge(collar-.0052,line))*.00034/line;
     let dash=mix(.72,smoothstep(-.7,-.3,cos(run*2244.)),1.-smoothstep(.0005,.0012,pixel));
     let sunk=vesper_ridge(height-.0185,.0013)+vesper_ridge(height-.0243,.0013)+vesper_ridge(collar-.0052,.0013);
-    cloth.height+=clear*(.0004*lap-.0004*groove+.0009*dot(drawn,vec2(1.,1.1))*gathers
+    cloth.height+=clear*(.0004*lap-.0011*under-.0004*groove+.0009*dot(drawn,vec2(1.,1.1))*gathers
         +.0004*fold+.0007*roped-.00028*sunk+.0003*row*dash);
-    cloth.albedo*=1.+clear*(.1*row*dash-.07*sunk);
+    cloth.albedo*=1.+clear*(.1*row*dash-.07*sunk-.1*under*under);
 
     // Cotton yarn is thick and thin along a row, and no two rows are alike.
     let slub=vesper_noise(vec2(at.x*41.,at.y*1650.))-.5;
