@@ -69,9 +69,9 @@ const ROWS_PER_USER: usize = 5;
 /// with use have grown by then.
 const WARM_UP: usize = 50;
 const MEASURED: usize = 100;
-/// About 18,600 are held (`docs/live/memory.md` says by what); the rest is room
+/// About 19,400 are held (`docs/live/memory.md` says by what); the rest is room
 /// for a new compiler or dependency, not for a buffer nobody uses.
-const MOST_BYTES_PER_SUBSCRIBER: isize = 22_000;
+const MOST_BYTES_PER_SUBSCRIBER: isize = 21_000;
 
 #[derive(Clone, Serialize, Deserialize, ReadModel)]
 #[readmodel(table = "memory_rows", primary_key = ["id"])]

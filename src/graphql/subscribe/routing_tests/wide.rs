@@ -134,6 +134,7 @@ pub(super) fn wide_engine(
         .identity(IdentityConfig::dev_headers())
         .roles(&roles)
         .model::<Wide>(permissions)
+        .statement_timeout(PATIENCE)
         .change_stream(changes)
         .build()
         .unwrap()
