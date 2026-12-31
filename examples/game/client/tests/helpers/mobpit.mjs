@@ -4,7 +4,7 @@
  * scripted hunter that walks to the nearest mob, faces it and swings until
  * `done()` is true.
  */
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -39,7 +39,8 @@ const FAST_ROOMS = { ZONE_DORMANT_AFTER_MS: '1000', ZONE_HIBERNATE_AFTER_MS: '15
  * `roomsUrl` is where rooms are reached: the services' gateway, which
  * routes `/zones/{room}` to celld. `restart()` restarts only the
  * services (same port, data dir and cells); `restartCelld()` kills celld
- * and starts it again on its state (rooms, cells); `stop()` stops both.
+ * and starts it again on its state (rooms, cells); `stop()` stops both
+ * and removes the data dir.
  */
 export async function startPit(demo = 'mobpit', vars = {}) {
 	// `freePort` releases the port before the services bind it, so a test
@@ -57,12 +58,14 @@ export async function startPit(demo = 'mobpit', vars = {}) {
 async function startPitOnce(demo, vars) {
 	const port = await freePort();
 	const celld = await startCelld({ relayPort: port, vars: { ...FAST_ROOMS, ...vars } });
-	const env = { ...celld.env, MOBPIT_DATA_DIR: tempDataDir(), DG_DEMO_ADMIN_SECRET: ADMIN_SECRET };
+	const dataDir = tempDataDir();
+	const env = { ...celld.env, MOBPIT_DATA_DIR: dataDir, DG_DEMO_ADMIN_SECRET: ADMIN_SECRET };
 	let server;
 	try {
 		server = await startDemo(demo, { env, port });
 	} catch (error) {
 		await celld.stop();
+		rmSync(dataDir, { recursive: true, force: true });
 		throw error;
 	}
 	return {
@@ -81,6 +84,7 @@ async function startPitOnce(demo, vars) {
 		async stop() {
 			await server.stop();
 			await celld.stop();
+			rmSync(dataDir, { recursive: true, force: true });
 		}
 	};
 }
@@ -96,12 +100,14 @@ export async function startPitFleet(demo = 'mobpit', vars = {}, nodes = 3) {
 	const port = await freePort();
 	const fleet = await startFleet({ relayPort: port, nodes, vars: { ...FAST_ROOMS, ...vars } });
 	if (fleet === null) return null;
-	const env = { ...fleet.env, MOBPIT_DATA_DIR: tempDataDir(), DG_DEMO_ADMIN_SECRET: ADMIN_SECRET };
+	const dataDir = tempDataDir();
+	const env = { ...fleet.env, MOBPIT_DATA_DIR: dataDir, DG_DEMO_ADMIN_SECRET: ADMIN_SECRET };
 	let server;
 	try {
 		server = await startDemo(demo, { env, port });
 	} catch (error) {
 		await fleet.stop();
+		rmSync(dataDir, { recursive: true, force: true });
 		throw error;
 	}
 	return {
@@ -116,6 +122,7 @@ export async function startPitFleet(demo = 'mobpit', vars = {}, nodes = 3) {
 		async stop() {
 			await server.stop();
 			await fleet.stop();
+			rmSync(dataDir, { recursive: true, force: true });
 		}
 	};
 }

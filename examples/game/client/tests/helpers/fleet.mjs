@@ -65,6 +65,7 @@ export async function startFleet({ relayPort, nodes = 3, vars = {} } = {}) {
 	const down = () => {
 		for (const child of children) if (child.exitCode === null) child.kill('SIGKILL');
 		spawnSync('docker', ['compose', '-p', project, '-f', compose, 'down', '-v'], { stdio: 'ignore' });
+		rmSync(dir, { recursive: true, force: true });
 	};
 	try {
 		const up = spawnSync('docker', ['compose', '-p', project, '-f', compose, 'up', '-d'], { encoding: 'utf8' });
@@ -135,7 +136,6 @@ export async function startFleet({ relayPort, nodes = 3, vars = {} } = {}) {
 			redeploy: deploy,
 			async stop() {
 				down();
-				rmSync(dir, { recursive: true, force: true });
 			}
 		};
 	} catch (error) {
