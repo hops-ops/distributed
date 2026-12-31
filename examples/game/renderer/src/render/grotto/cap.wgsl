@@ -14,5 +14,5 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let pulse=.80+.20*sin(climate.field.x*.9+s.uv.y*TAU);
     let light=skin+hue*(rim*1.5+edge*.9+.16)*(.75+.35*noise3(p*19.))*pulse
         +vec3(.8,.95,1.)*pow(max(dot(reflect(d,n),normalize(vec3(.2,1.,.3))),0.),40.)*.3;
-    return vec4(cave_haze(light,away),1.);
+    return palette_output(vec4(cave_haze(light,away),1.));
 }

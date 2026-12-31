@@ -35,5 +35,5 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let night=1.-smoothstep(.07,.67,climate.sun.w);
     lit+=vec3(1.,.52,.20)*.8*night*max(0.,2.*seen.a-1.);
     let end=land_end(ray);
-    return vec4(mix(lit,end,lost(length(ray),p.y)),there);
+    return vec4(mix(palette_radiance(lit),palette_radiance(end),lost(length(ray),p.y)),there);
 }

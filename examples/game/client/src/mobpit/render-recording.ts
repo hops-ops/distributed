@@ -123,8 +123,11 @@ function finite(arg: unknown): arg is number {
 }
 
 function validCamera(sample: number[]) {
-	return Array.isArray(sample) && sample.length === 8 && sample.every(finite) &&
-		sample[2] >= 0 && sample[2] <= 60;
+	if (!Array.isArray(sample) || ![8, 15].includes(sample.length) || !sample.every(finite) || sample[2] < 0 || sample[2] > 60) return false;
+	if (sample.length === 8) return true;
+	const [, , , , , , , , preset, moving, height, shoulder, x, z, clearance] = sample;
+	return [1, 2, 3].includes(preset) && [0, 1].includes(moving) && height >= 0.75 && height <= 1.32 &&
+		shoulder >= 0 && shoulder <= 0.48 && Math.hypot(x, z) <= 0.281 && clearance >= 0 && clearance <= 1;
 }
 
 function validSize(sample: number[]) {
@@ -389,7 +392,7 @@ export function captureView(view: CameraSource, options: CaptureOptions, canvas:
 				size = next;
 			}
 			// Most frames use the same controls for pose sync and draw.
-			if (syncCameras.some(pose => pose.some((v, i) => v !== frame.camera[i]))) frame.syncCameras = syncCameras;
+			if (syncCameras.some(pose => pose.length !== frame.camera.length || pose.some((v, i) => v !== frame.camera[i]))) frame.syncCameras = syncCameras;
 			pending = [];
 			syncCameras = [];
 			const cost = encoder.encode(JSON.stringify(frame)).length + 1;

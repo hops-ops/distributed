@@ -47,5 +47,5 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     // Light gathers along the edges, where two faces meet.
     let pixel=max(length(fwidth(q))/g.wide,.012);
     light+=mix(hue,vec3(1.),.6)*smoothstep(pixel*2.2,0.,on.w/g.wide)*.55;
-    return vec4(cave_haze(light*(.93+.07*sin(climate.field.x*.8+site.x)),away),1.);
+    return palette_output(vec4(cave_haze(light*(.93+.07*sin(climate.field.x*.8+site.x)),away),1.));
 }

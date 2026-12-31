@@ -26,5 +26,5 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     // Level country is left to the horizon.
     if s.uv2.x==0. || ahead(s.position)<REACH-7.9 {discard;}
     let n=normalize(s.local_normal)*vec3(1.,1.,-1.);
-    return vec4(vista(s.uv1*40.,s.uv,s.position.y,n,s.position-u.camera.xyz),1.);
+    return vec4(palette_radiance(vista(s.uv1*40.,s.uv,s.position.y,n,s.position-u.camera.xyz)),1.);
 }

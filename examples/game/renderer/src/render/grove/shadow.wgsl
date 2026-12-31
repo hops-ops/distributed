@@ -16,5 +16,5 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let ragged=.35*sky_noise(s.uv*3.+40.*fract(s.local_normal.z));
     let there=1.-smoothstep(.45,1.,length(s.uv)+ragged);
     let dark=.62*climate.solar.w*far_below_clouds(ray)*smoothstep(.06,.2,climate.sun.y)*(1.-lost(length(ray),0.));
-    return vec4(vec3(.004,.008,.016),there*dark*arriving(s.local_normal));
+    return palette_output(vec4(vec3(.004,.008,.016),there*dark*arriving(s.local_normal)));
 }

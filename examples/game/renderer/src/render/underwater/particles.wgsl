@@ -45,5 +45,5 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     // Turbidity increases the amount of visible suspended material.
     let amount=select(.46+.54*(1.-column.surface.z),.58+.42*column.surface.z,bubble);
     let alpha=shape*amount*near*far*surface*optical*water_immersion()*sunlight;
-    return vec4(color,clamp(alpha,0.,.9));
+    return palette_output(vec4(color,clamp(alpha,0.,.9)));
 }

@@ -21,7 +21,10 @@ fn daylight(ray:vec3<f32>)->vec3<f32> {
     return mix(air_row(i,f.xy),air_row(i+1800u,f.xy),f.z);
 }
 // What the haze looks like in a direction, just over the horizon.
-fn horizon(ray:vec3<f32>)->vec3<f32> {return linear(hazy(ray));}
+fn horizon(ray:vec3<f32>)->vec3<f32> {
+    let color=hazy(ray);
+    return select(linear(color),palette_radiance(color),cinematic());
+}
 // What the ozone leaves of the light after sunset, too faint for the table.
 fn blue_hour(sun:f32)->vec3<f32> {
     return vec3(.011,.030,.085)*smoothstep(-.30,-.10,sun)*(1.-smoothstep(-.07,.06,sun));

@@ -48,6 +48,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         clear_*=1.-veil;
     }
     let cover=1.-clear_;
+    if cinematic() {return vec4(light+.62*shafts,cover);}
     let c=light/max(cover,.0001);
     let veil=select(12.92*c,1.055*pow(c,vec3(1./2.4))-.055,c>vec3(.0031308));
     // The veil covers and the shafts add, on what is already encoded.

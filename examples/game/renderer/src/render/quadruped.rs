@@ -102,6 +102,20 @@ impl Herd {
         climate: Option<&super::local_lights::Bindings<'_>>,
     ) -> Result<Self, String> {
         let skin = crate::quadruped::skin();
+        let surface = [
+            &super::around(climate),
+            include_str!("quadruped-surface.wgsl"),
+        ]
+        .join("\n");
+        let output = include_str!("raptor-output.wgsl");
+        let (surface, output) = if climate.is_some() {
+            (
+                super::graphics::guide_surface(&surface),
+                super::graphics::guide_output(output),
+            )
+        } else {
+            (surface, output.to_string())
+        };
         let program = ShaderProgram::with_surface(
             gpu.renderer(),
             &[
@@ -116,12 +130,8 @@ impl Herd {
                 include_str!("quadruped-tack.wgsl"),
             ]
             .join("\n"),
-            &[
-                &super::around(climate),
-                include_str!("quadruped-surface.wgsl"),
-            ]
-            .join("\n"),
-            include_str!("raptor-output.wgsl"),
+            &surface,
+            &output,
             climate.map_or(&[], |inputs| inputs.as_slice()),
             &[],
         )

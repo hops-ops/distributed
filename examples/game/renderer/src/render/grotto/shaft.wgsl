@@ -24,5 +24,5 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let t=climate.field.x;
     let dust=.45+1.5*noise3(at*vec3(1.7,.8,1.7)-vec3(0.,t*.10,0.))*noise3(at*4.+vec3(t*.07,0.,0.));
     let light=exp(-gap*gap*2.4/(wide*wide))*wide*1.14/sine*ends*dust*seen;
-    return vec4(vec3(.55,.78,1.)*light*.24*u.custom[0].z,1.);
+    return palette_output(vec4(vec3(.55,.78,1.)*light*.24*u.custom[0].z,1.));
 }

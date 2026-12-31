@@ -27,7 +27,7 @@ fn contact_quad(open:vec4<f32>,depth:vec4<f32>,away:f32,lean:vec2<f32>,base:vec2
 // All three consumers use the same edge weights and scatter response.
 // Sample the field on its original depth grid before resolving jitter.
 fn contact_light(field:texture_2d<f32>,p:vec2<i32>,color:vec4<f32>)->vec3<f32> {
-    let scatter=clamp(color.a-1.,0.,1.);
+    let scatter=dg_scatter(color.a);
     if scatter>=1. {return vec3(1.);}
     let size=vec2<i32>(textureDimensions(field));
     let lo=vec2<f32>(p-1)/vec2<f32>(size);

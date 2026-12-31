@@ -24,7 +24,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         let flicker=1.+.06*sin(t*7.+s.color.x*20.)+.04*sin(t*13.+s.color.y*20.);
         let fade=smoothstep(u.custom[0].y,u.custom[0].y*.4,r);
         let haze=exp(-distance(s.position,u.camera.xyz)*.017);
-        return vec4(vec3(1.,.68,.36)*(smoothstep(.30,.20,r)*7.+.16/(r*r+.10)*fade)*flicker*haze,1.);
+        return palette_output(vec4(vec3(1.,.68,.36)*(smoothstep(.30,.20,r)*7.+.16/(r*r+.10)*fade)*flicker*haze,1.));
     }
     // One sign a stone: a few strokes on a three by three grid.
     let cell=s.uv.x;
@@ -39,5 +39,5 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     }
     let blur=max(fwidth(g.x),.01);
     let pulse=.55+.45*sin(t*1.6-stone*.9);
-    return vec4(u.custom[3].rgb*(smoothstep(.09+blur,.09-blur,sign_)*1.6+.22*exp(-sign_*6.))*pulse*.8,1.);
+    return palette_output(vec4(u.custom[3].rgb*(smoothstep(.09+blur,.09-blur,sign_)*1.6+.22*exp(-sign_*6.))*pulse*.8,1.));
 }

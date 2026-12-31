@@ -43,8 +43,11 @@ pub(super) async fn material(
     let program = ShaderProgram::with_surface(
         gpu.renderer(),
         shader,
-        &local_lights::surface(1, include_str!("traffic-surface.wgsl")),
-        AIR,
+        &graphics::guide_surface(&local_lights::surface(
+            1,
+            include_str!("traffic-surface.wgsl"),
+        )),
+        &graphics::guide_output(AIR),
         &field,
         &[],
     )

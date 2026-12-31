@@ -236,5 +236,5 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     var seen=mix(c*light,water*1.5+c*.25*light,clamp(silver*(1.-abs(n.y))+.30*graze*(1.-through),0.,.8));
     let shine=pow(max(0.,dot(n,normalize(eye+normalize(sun+vec3(0.,.6,0.))))),70.);
     seen+=vec3(.80,.90,.88)*shine*wet*day*depth*(.4+clear)*(.35+silver);
-    return vec4(max(vec3(.004),seen),1.);
+    return palette_output(vec4(max(vec3(.004),seen),1.));
 }

@@ -166,8 +166,13 @@ impl Temple {
     /// from overhead that gives them a shadow to stand on.
     pub fn light(gpu: &mut GpuApp) -> Result<(), String> {
         let (sun, fill) = (gpu.sun_node(), gpu.hemi_node());
+        let values = HAZE.map(f64::from);
+        let color = Color(Vector3::from(if gpu.cinematic() {
+            values.map(display_radiance)
+        } else {
+            values
+        }));
         let scene = gpu.scene_mut();
-        let color = Color(Vector3::from(HAZE.map(f64::from)));
         scene.background = color;
         scene.fog = Some(Fog::Linear {
             color,

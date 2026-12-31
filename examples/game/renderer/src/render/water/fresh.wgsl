@@ -97,7 +97,8 @@ fn pond_mirror(v:vec3<f32>,ray:vec3<f32>,sky:vec3<f32>)->vec3<f32> {
             }
             let at=foot+way*b;
             let edge=min(at,1.-at);
-            return mix(sky,linear(viewport_read_color(at)),smoothstep(0.,.07,min(edge.x,edge.y)));
+            let observed=viewport_read_color(at);
+            return mix(sky,select(linear(observed),observed,cinematic()),smoothstep(0.,.07,min(edge.x,edge.y)));
         }
         before=now;
     }

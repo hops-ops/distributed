@@ -6,6 +6,7 @@ use super::{photo, GpuError, RenderTarget, Renderer, TemporalMode};
 struct Color {
     target: RenderTarget,
     read: wgpu::BindGroup,
+    lens: wgpu::BindGroup,
 }
 
 struct Images {
@@ -24,6 +25,7 @@ impl Images {
 
 pub(super) struct Resolver {
     pipeline: wgpu::RenderPipeline,
+    lens: wgpu::RenderPipeline,
     linear: wgpu::Sampler,
     images: Option<Images>,
 }
@@ -40,27 +42,31 @@ impl Resolver {
             label: Some("Temporal color reconstruction"),
             source: wgpu::ShaderSource::Wgsl(source.into()),
         });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("TRAA resolve"),
-            layout: None,
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("fullscreen"),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("resolve"),
-                compilation_options: Default::default(),
-                targets: &[Some(photo::FORMAT.into())],
-            }),
-            primitive: Default::default(),
-            depth_stencil: None,
-            multisample: Default::default(),
-            multiview: None,
-            cache: None,
-        });
+        let pipeline = |label, entry| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: None,
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("fullscreen"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some(entry),
+                    compilation_options: Default::default(),
+                    targets: &[Some(photo::FORMAT.into())],
+                }),
+                primitive: Default::default(),
+                depth_stencil: None,
+                multisample: Default::default(),
+                multiview: None,
+                cache: None,
+            })
+        };
+        let lens = pipeline("Temporal lens", "photograph");
+        let pipeline = pipeline("TRAA resolve", "resolve");
         if let Some(e) = device.pop_error_scope().await {
             return Err(GpuError(e.to_string()));
         }
@@ -71,6 +77,7 @@ impl Resolver {
         });
         Ok(Self {
             pipeline,
+            lens,
             linear,
             images: None,
         })
@@ -100,6 +107,7 @@ impl Resolver {
             .ok_or_else(|| GpuError("Missing temporal depth".into()))?;
         let device = &renderer.device;
         let layout = self.pipeline.get_bind_group_layout(0);
+        let lens_layout = self.lens.get_bind_group_layout(0);
         let bind = |target: &RenderTarget, old_depth: &wgpu::TextureView| {
             use wgpu::BindingResource::{Sampler, TextureView};
             let resources = [
@@ -111,21 +119,28 @@ impl Resolver {
                 TextureView(old_depth),
                 Sampler(&self.linear),
             ];
-            device.create_bind_group(&wgpu::BindGroupDescriptor {
+            let entry = |i: usize| wgpu::BindGroupEntry {
+                binding: i as u32,
+                resource: resources[i].clone(),
+            };
+            let read = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("Temporal color history"),
                 layout: &layout,
-                entries: &std::array::from_fn::<_, 7, _>(|i| wgpu::BindGroupEntry {
-                    binding: i as u32,
-                    resource: resources[i].clone(),
-                }),
-            })
+                entries: &std::array::from_fn::<_, 7, _>(entry),
+            });
+            let lens = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("Resolved color, depth and velocity"),
+                layout: &lens_layout,
+                entries: &[0, 2, 3, 4, 6].map(entry),
+            });
+            (read, lens)
         };
         // A lighting change invalidates the samples but leaves their storage
         // usable. Both ping-pong groups reference the old scene input.
         if let Some(images) = reusable {
             let old_depth = images.previous_depth.create_view(&Default::default());
             for color in &mut images.colors {
-                color.read = bind(&color.target, &old_depth);
+                (color.read, color.lens) = bind(&color.target, &old_depth);
             }
             return Ok(());
         }
@@ -146,8 +161,8 @@ impl Resolver {
         let old_depth = previous_depth.create_view(&Default::default());
         let make = || {
             let target = photo::flat(renderer, output, photo::FORMAT)?;
-            let read = bind(&target, &old_depth);
-            Ok::<_, GpuError>(Color { target, read })
+            let (read, lens) = bind(&target, &old_depth);
+            Ok::<_, GpuError>(Color { target, read, lens })
         };
         let images = Images {
             colors: [make()?, make()?],
@@ -163,14 +178,18 @@ impl Resolver {
         &self,
         encoder: &mut wgpu::CommandEncoder,
         input: &RenderTarget,
+        apply_lens: bool,
     ) -> Result<&RenderTarget, GpuError> {
         let images = self.images.as_ref().expect("prepared temporal targets");
         let [old, next] = &images.colors;
-        {
+        let mut draw = |label,
+                        pipeline: &wgpu::RenderPipeline,
+                        group: &wgpu::BindGroup,
+                        target: &RenderTarget| {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("TRAA resolve"),
+                label: Some(label),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &next.target.view,
+                    view: &target.view,
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
@@ -182,10 +201,20 @@ impl Resolver {
                 timestamp_writes: None,
                 occlusion_query_set: None,
             });
-            pass.set_pipeline(&self.pipeline);
-            pass.set_bind_group(0, &old.read, &[]);
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, group, &[]);
             pass.draw(0..3, 0..1);
-        }
+        };
+        draw("TRAA resolve", &self.pipeline, &old.read, &next.target);
+        // After reconstruction the previous color is dead. Reuse it only
+        // for presentation. The clean next target becomes history on swap,
+        // and a failed presentation always invalidates both histories.
+        let output = if apply_lens {
+            draw("Temporal lens", &self.lens, &next.lens, &old.target);
+            &old.target
+        } else {
+            &next.target
+        };
         let depth = input
             .depth_texture()
             .ok_or_else(|| GpuError("Missing temporal depth".into()))?;
@@ -194,7 +223,7 @@ impl Resolver {
             images.previous_depth.as_image_copy(),
             images.previous_depth.size(),
         );
-        Ok(&next.target)
+        Ok(output)
     }
 
     pub fn presented(&mut self) {

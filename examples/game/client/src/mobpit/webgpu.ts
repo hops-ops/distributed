@@ -15,7 +15,7 @@
 import { GameplayTelemetry, performanceText } from './telemetry.ts';
 import { DrivePacing, RideTimings } from './frame-pacing.ts';
 import { mountWithGpuTiming } from '@hops-ops/distributed/game';
-import { applyStyle, denoiseOverride, initialTier, liveDenoising, liveRenderStyle, qualityLevels, QualitySamples } from './render-quality.ts';
+import { applyStyle, denoiseOverride, initialTier, liveDenoising, liveRenderStyle, liveSampling, qualityLevels, QualitySamples } from './render-quality.ts';
 import { inspectRenderer, type InstrumentedView } from './render-inspector.ts';
 import { viewSoil } from './render-recording.ts';
 import './render-inspector.css';
@@ -159,6 +159,11 @@ type PitView = HabitatRenderer & PiecesView & EarthView & FaunaView & Instrument
 	render(dtMs: number): void;
 	effectStats(): Uint32Array;
 	cameraState(): Float64Array;
+	captureCamera(): Float64Array;
+	restoreCamera(values: Float64Array): void;
+	setCameraPreset(preset: string): void;
+	cameraPreset(): string;
+	setCameraBearing(alpha: number): void;
 	setCamera(alpha: number, beta: number, radius: number): void;
 	forwardX(): number;
 	forwardY(): number;
@@ -205,6 +210,8 @@ const training = practiceIndex !== 0;
 const deferAvatars = training && params.get('creator') !== '1';
 const habitats = !airfield && !training && (host?.habitats ?? (params.get('world') === 'habitats'));
 const closeOrbit = habitats && params.get('camera') === 'close';
+const requestedPreset = params.get('camera');
+const initialPreset = requestedPreset === 'combat' || requestedPreset === 'overview' ? requestedPreset : 'exploration';
 let initialYaw = host || airfield || training ? undefined : arrivalBearing(params.get('toward') ?? (closeOrbit ? 'east' : null));
 const storedName = (() => {
 	try {
@@ -428,14 +435,21 @@ async function loadRenderer() {
 			// Read the device the renderer actually acquired. This also runs
 			// on remount, which may pick a different adapter after device loss.
 			const compact = () => softwareAdapter(canvas.getContext('webgpu')?.getConfiguration?.()?.device);
+			const sampling = liveSampling(params, style, habitats);
 			const open = () => glue.PitRenderer.mount(canvas as HTMLCanvasElement, habitats, practiceIndex, airfield,
 				habitats && bindings && glue.carveGuardians ? prepareGuardians(bindings) : undefined,
-				compact, style.temporal, style.quality, style.inspect !== 0);
+				compact, sampling, style.quality, style.inspect !== 0);
 			const view = await (profileGpu ? mountWithGpuTiming(open) : open());
-			if (profileGpu || capture) inspector = inspectRenderer(view, canvas,
-				{ habitats, practice: practiceIndex, airfield, style, compact: compact() }, profileGpu, capture);
+			if (profileGpu || capture) {
+				const software = compact();
+				const temporal = sampling === 'auto' ? software ? 'off' : 'native' : sampling;
+				inspector = inspectRenderer(view, canvas, {
+					habitats, practice: practiceIndex, airfield, style: { ...style, temporal }, compact: software
+				}, profileGpu, capture);
+			}
 			if (inspector?.recording) soil?.seed(inspector.recording.earth, inspector.recording.water);
 			applyStyle(view, style);
+			if (habitats && !closeOrbit) view.setCameraPreset(initialPreset);
 			if (bindings && typeof Worker !== 'undefined') {
 				view.setCompanionBuilder?.(companionBuilder(bindings, inputEvents.signal));
 			}
@@ -509,6 +523,7 @@ function unpackStep(next: Float64Array): Record<string, FieldValue> {
 
 type Drawn = {
 	k: string;
+	speaking?: boolean;
 	tie?: 'mate' | 'foe' | 'apart';
 	kind: 'player' | 'mob' | 'ghost' | 'resident' | 'aircraft';
 	slot?: number;
@@ -860,7 +875,19 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount, soil }:
 		strip.textContent = 'Fly at Kestrel Sound ↗';
 		hud.root.prepend(strip);
 	}
-	const field = habitats ? habitatHud(params, inputEvents.signal, () => living?.markHome(), () => living?.browseSeeds(), !!host) : undefined;
+	const chooseCamera = (preset: string) => rendererAction(() => {
+		if (remounting) return;
+		// Keep a portrait's temporary orbit until its owner dismisses it.
+		const portrait = priorOrbit && view.captureCamera();
+		if (portrait && priorOrbit) view.restoreCamera(priorOrbit);
+		if (preset === 'close') view.setCamera(view.cameraState()[0], 1.32, 3.25);
+		else view.setCameraPreset(preset);
+		if (portrait) {
+			priorOrbit = view.captureCamera();
+			view.restoreCamera(portrait);
+		}
+	});
+	const field = habitats ? habitatHud(params, inputEvents.signal, () => living?.markHome(), () => living?.browseSeeds(), !!host, chooseCamera) : undefined;
 	const spare = (target: PitView) => {
 		if (softwareAdapter(activeDevice)) target.spareShaders();
 	};
@@ -1477,6 +1504,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount, soil }:
 	let prepared: PitView | undefined;
 	let lastStats = -Infinity;
 	const drawn: Drawn[] = [];
+	let speaker: string | undefined;
 	const audible: Drawn[] = [];
 	// `?wildlife=0` leaves the animals out. `?wildlife=horse,cow` shows those species everywhere.
 	const animals = params.get('wildlife') ?? '';
@@ -1816,20 +1844,29 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount, soil }:
 				});
 		}
 		if (me !== undefined && initialYaw) {
-			view.setCamera(initialYaw(me.x, me.y), closeOrbit ? 1.32 : 1.13, closeOrbit ? 3.25 : 10.8);
+			const yaw = initialYaw(me.x, me.y);
+			if (closeOrbit || !habitats) view.setCamera(yaw, closeOrbit ? 1.32 : 1.13, closeOrbit ? 3.25 : 10.8);
+			else view.setCameraBearing(yaw);
 			initialYaw = undefined;
 		}
 		if (me && companions.focused() && !first) {
 			me.pet_focus = true;
 			if (!priorOrbit) {
-				priorOrbit = view.cameraState();
+				priorOrbit = view.captureCamera();
 				// Look along the shoulder so that both wings clear the owner's head.
 				const bird = me.pet === 1 || me.pet === 2;
 				view.setCamera(me.face - (bird ? 0.33 : 0.9), me.pet === 4 ? 1.24 : 1.385, habitats ? 3.05 : 6.5);
 			}
 		} else {
 			if (me) me.pet_focus = undefined;
-			if (priorOrbit && !first) view.setCamera(priorOrbit[0], priorOrbit[1], priorOrbit[2]);
+			if (priorOrbit) {
+				if (first) {
+					const look = view.captureCamera();
+					priorOrbit[6] = look[6];
+					priorOrbit[7] = look[7];
+				}
+				view.restoreCamera(priorOrbit);
+			}
 			priorOrbit = undefined;
 		}
 		// The player can take the camera back at any time. Once they
@@ -1861,6 +1898,13 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount, soil }:
 			drawn.push(warden);
 		}
 		if (flight && me) me.destination = flight.destination();
+		// Recording the cue alongside the pose also tracks moving speakers
+		// through a floating-origin rebase and device recovery.
+		if (speaker) {
+			// Keep the transient cue out of hit-stop and room-crossing snapshots.
+			const index = drawn.findIndex(row => row.k === speaker);
+			if (index >= 0) drawn[index] = { ...drawn[index], speaking: true };
+		}
 		view.sync(JSON.stringify(drawn), elapsedMs);
 		if (fauna) {
 			// Animals notice the players and mobs of their own room, also behind the camera.
@@ -2183,12 +2227,19 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount, soil }:
 		wildlife: fauna,
 		cameraState: () => remounting ? [...remounting.camera] : Array.from(view.cameraState()),
 		setCamera: (alpha: number, beta: number, radius: number) => activeView?.setCamera(alpha, beta, radius),
+		setConversationFocus: (key?: string) => { speaker = key; },
+		setCameraPreset: (preset: string) => {
+			if (!habitats || !['exploration', 'combat', 'overview'].includes(preset)) return;
+			chooseCamera(preset);
+			field?.cameraPreset(preset);
+		},
 		async remountRenderer() {
 			if (remounting || waitingForAvatars || stopped) return;
 			// Telemetry and player input can arrive while the old Wasm object
 			// has been released but the new adapter is still mounting.
 			const camera = Array.from(view.cameraState());
-			const mode = view.view(), yaw = view.aimYaw(), pitch = view.aimPitch();
+			const controls = view.captureCamera();
+			const mode = view.view();
 			remounting = { camera, effects: Array.from(view.effectStats()) };
 			field?.detach();
 			await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
@@ -2200,9 +2251,8 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount, soil }:
 				view = await mount();
 				activeView = view;
 				if (stopped) { releaseRenderer(); return; }
-				view.setCamera(camera[0], camera[1], camera[2]);
 				view.setView(mode);
-				if (mode === 'first') view.look((view.aimYaw() - yaw) / LOOK_PX.first, -pitch / LOOK_PX.first);
+				view.restoreCamera(controls);
 				view.setLod(lodOn);
 				if (!field) view.setReducedMotion(reduceMotion.matches);
 				observeRenderer();

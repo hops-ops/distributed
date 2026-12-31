@@ -324,6 +324,23 @@ test('replay retains ray mode changes unless the benchmark pins denoising', () =
 	assert.deepEqual(modes, [1, 0]);
 });
 
+test('walk framing survives recording, including a portrait that temporarily restores an eight-control orbit', () => {
+	const take = referenceRecording('sea', () => new Float32Array([0]));
+	const legacy = take.frames[1].camera;
+	const preset = [...legacy, 1, 0, 1.32, 0.48, 0.14, -0.05, 0.9];
+	take.frames[1].camera = preset;
+	take.frames[1].syncCameras = [legacy];
+	const loaded = recordingFromJson(JSON.stringify(take));
+	assert.deepEqual(loaded.frames[1].camera, preset);
+	assert.deepEqual(loaded.frames[1].syncCameras, [legacy]);
+	for (const [index, value] of [[8, 5], [9, 0.5], [10, 4], [11, 1], [12, 1], [14, -1]]) {
+		const invalid = [...preset];
+		invalid[index] = value;
+		take.frames[1].camera = invalid;
+		assert.throws(() => recordingFromJson(JSON.stringify(take)), /Invalid frame/);
+	}
+});
+
 test('reject malformed inputs, unbounded frames and commands outside the presentation API', () => {
 	for (const command of [
 		['__proto__'], ['constructor'], ['free'], ['setSky', 'wrong'], ['observeEarth', 0, 1, 2, '!'],

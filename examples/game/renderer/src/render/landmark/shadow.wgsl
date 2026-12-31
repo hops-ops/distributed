@@ -12,5 +12,5 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let ray=s.position-u.camera.xyz;
     let away=length(ray);
     let dark=.62*climate.solar.w*far_below_clouds(ray)*smoothstep(.06,.2,climate.sun.y)*(1.-lost(away,0.));
-    return vec4(country(ray,away)*(1.-dark),there);
+    return vec4(palette_radiance(country(ray,away))*(1.-dark),there);
 }

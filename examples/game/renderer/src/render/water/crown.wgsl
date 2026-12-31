@@ -62,5 +62,5 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let glint=sun*(1.6*pow(max(dot(ray,climate.sun.xyz),0.),90.)+.10*pow(abs(dot(n,climate.sun.xyz)),2.));
     let color=mix(vec3(.24,.30,.28)*day,sky,clamp(mirrored+.45+.4*bead,0.,1.))+glint+.25*bead*day;
     let near=smoothstep(.12,.5,length(s.view_position))*(1.-smoothstep(20.,30.,length(s.view_position)));
-    return vec4(color,clamp(.10+mirrored+.65*bead+max(glint.g,0.),0.,.95)*smoothstep(0.,.5*wide,edge)*near);
+    return palette_output(vec4(color,clamp(.10+mirrored+.65*bead+max(glint.g,0.),0.,.95)*smoothstep(0.,.5*wide,edge)*near));
 }

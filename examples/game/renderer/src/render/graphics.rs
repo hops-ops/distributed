@@ -3,12 +3,51 @@
 use super::*;
 use distributed_game_three::{
     cluster::{LocalLight, Shape, MAX_LIGHTS},
-    film::{Atmosphere, Film, Inspection, Pass},
+    film::{Atmosphere, EyeExposure, Film, Inspection, Pass},
     render::{
         probes::{Access, Emitter, Field},
         quality::{Controller, FrameCost, PassCost, Quality, Tier},
     },
 };
+
+/// Capture the material's final, per-fragment roughness and metalness from
+/// the three-rs surface hook. Its standard lighting still uses the same BRDF.
+pub(super) fn guide_surface(source: &str) -> String {
+    debug_assert!(source.contains("fn transform_surface("));
+    format!(
+        "{}\n{}\n{}",
+        source.replace("fn transform_surface(", "fn optical_surface("),
+        distributed_game_three::material::MATERIAL_GUIDE_WGSL,
+        r#"
+var<private> material_guide:f32;
+var<private> material_reflection_owned:bool;
+fn transform_surface(s:VertexOut,input:LitSurface)->LitSurface {
+    let surface=optical_surface(s,input);
+    material_guide=dg_pack_material(surface.roughness,surface.metalness)+f32(material_reflection_owned);
+    return surface;
+}
+"#,
+    )
+}
+
+/// Use the HDR alpha guide only on opaque fragments. Transparent glass,
+/// particles and dust retain their blending alpha.
+pub(super) fn guide_output(source: &str) -> String {
+    debug_assert!(source.contains("fn transform_output("));
+    format!(
+        "{}\n{}",
+        source.replace("fn transform_output(", "fn optical_output("),
+        r#"
+fn transform_output(c:vec4<f32>)->vec4<f32> {
+    let value=optical_output(c);
+    if u.maps.y<.5 && value.a==1. && material_guide>=2.25 {
+        return vec4(value.rgb,material_guide);
+    }
+    return value;
+}
+"#,
+    )
+}
 
 const ALL: u8 = 7;
 const BOUNCE: u8 = 1;
@@ -44,6 +83,8 @@ pub(super) struct Graphics {
     probe_beams: Vec<Lamp>,
     origin: Vector3,
     eye: Option<Vector3>,
+    adaptation_eye: Option<Vector3>,
+    exposure: EyeExposure,
     effects: u8,
     inspect: Inspection,
     uploads: u32,
@@ -74,6 +115,8 @@ impl Graphics {
             probe_beams: Vec::new(),
             origin: Vector3::ZERO,
             eye: None,
+            adaptation_eye: None,
+            exposure: EyeExposure::default(),
             effects: ALL,
             inspect: Inspection::Final,
             uploads: 0,
@@ -107,6 +150,12 @@ impl Graphics {
             field.clear();
         }
         self.eye = None;
+        self.reset_eye();
+    }
+
+    pub(super) fn reset_eye(&mut self) {
+        self.adaptation_eye = None;
+        self.exposure.reset();
     }
 
     /// Explicit lighting edits can arrive while simulation time is paused.
@@ -209,6 +258,31 @@ impl Graphics {
     }
 
     pub fn update(&mut self, gpu: &mut GpuApp, scene: ProbeScene<'_>) {
+        if gpu.cinematic() {
+            let at = scene.origin + scene.eye;
+            if self
+                .adaptation_eye
+                .is_some_and(|previous| previous.distance_squared(at) > 64.)
+            {
+                self.reset_eye();
+            }
+            self.adaptation_eye = Some(at);
+            let access = if scene.env.below {
+                0.
+            } else {
+                match Self::access(scene.rooms, &scene.env.rain, at.to_array()) {
+                    Access::Solid => 0.,
+                    Access::Sky(access) => access,
+                }
+            };
+            let gain = self.exposure.advance(
+                access,
+                scene.env.cycle.sun.daylight as f32,
+                scene.dt,
+                scene.reduced,
+            );
+            gpu.set_cinematic_exposure(Some(gain));
+        }
         if gpu.temporal_stats().mode != TemporalMode::Off {
             let env = scene.env;
             let direct = DirectLighting {
@@ -242,6 +316,7 @@ impl Graphics {
             origin,
             beams,
             paused,
+            ..
         } = scene;
         let above = !env.below && env.camera_water_depth(eye) <= 0.;
         let rain = env.air.rain;
@@ -255,15 +330,22 @@ impl Graphics {
             inspect: self.inspect,
             indirect: self.effects & BOUNCE != 0 && above,
             shafts: self.effects & SHAFTS != 0 && above,
-            reflections: self.effects & GLOSS != 0 && above && wet > 0.025,
+            reflections: self.effects & GLOSS != 0 && above,
         };
         gpu.set_film(film);
         if gpu.shot().is_none_or(|shot| !shot.has(Pass::Surface)) {
             return;
         }
+        let radiance = |color: Vector3| {
+            if gpu.cinematic() {
+                color.map(display_radiance)
+            } else {
+                color
+            }
+        };
         gpu.set_atmosphere(Atmosphere {
-            sky: zenith.as_vec3().to_array(),
-            horizon: haze.as_vec3().to_array(),
+            sky: radiance(zenith).as_vec3().to_array(),
+            horizon: radiance(haze).as_vec3().to_array(),
             density: 0.0008 + 0.0027 * rain + 0.0012 * snow,
             wetness: wet,
             reach: 52.,
@@ -347,6 +429,8 @@ pub(super) struct ProbeScene<'a> {
     pub origin: Vector3,
     pub beams: &'a [Lamp],
     pub paused: bool,
+    pub dt: f32,
+    pub reduced: bool,
 }
 
 impl Inner {

@@ -21,5 +21,5 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let density=(.075+steam_rate)*shape*smoothstep(.24,.88,n)*visibility*present(s.position);
     if density<.002 {discard;}
     let steam=mix(vec3(.14,.13,.13),vec3(.55,.58,.61),climate.sun.w);
-    return vec4(mix(steam,vec3(.85,.24,.033),(1.-smoothstep(.08,.35,v))*u.custom[1].y*.2),density);
+    return palette_output(vec4(mix(steam,vec3(.85,.24,.033),(1.-smoothstep(.08,.35,v))*u.custom[1].y*.2),density));
 }

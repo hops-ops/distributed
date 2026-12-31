@@ -9,6 +9,26 @@ fn rolled_off(color:vec3<f32>)->vec3<f32> {
     let over=max(color-SHOULDER,vec3(0.));
     return min(color,vec3(SHOULDER))+rest*over/(over+rest);
 }
+// Scene-linear HDR is developed once. Preserve hue through the lower and
+// middle range, then roll intense colours towards white at the shoulder.
+fn filmic_curve(x:vec3<f32>)->vec3<f32> {
+    let c=max(x,vec3(0.))*.68;
+    return clamp(c*(2.51*c+.10)/(c*(2.51*c+.59)+.14),vec3(0.),vec3(1.));
+}
+fn develop_linear(radiance:vec3<f32>)->vec3<f32> {
+    let y=max(dot(radiance,vec3(.2126,.7152,.0722)),.0001);
+    let perceptual=filmic_curve(vec3(y));
+    let channels=filmic_curve(radiance);
+    let mapped=mix(radiance*perceptual/y,channels,.34+.66*smoothstep(.6,2.8,y));
+    // The gentle print colour balance is applied at the display boundary.
+    let c=clamp(mapped,vec3(0.),vec3(1.));
+    let encoded=select(12.92*c,1.055*pow(c,vec3(1./2.4))-.055,c>vec3(.0031308));
+    let l=dot(encoded,vec3(.2126,.7152,.0722));
+    let weight=l*(1.-l);
+    let contrast=l+.65*weight*(l-.465);
+    let balance=mix(vec3(-.007,.001,.010),vec3(.019,.005,-.016),smoothstep(.24,.76,l));
+    return clamp(vec3(contrast)+.90*(encoded-vec3(l))+4.*weight*balance,vec3(0.),vec3(1.));
+}
 fn detail_tap(at:vec2<i32>,last:vec2<i32>)->vec3<f32> {
     return textureLoad(input_texture,clamp(at,vec2(0),last),0).rgb;
 }
@@ -51,5 +71,7 @@ fn effect(uv:vec2<f32>)->vec4<f32> {
         lit=detail(lit,at,params[0].w,textureLoad(history_texture,pixel,0).x);
     }
     if params[0].y>0. {lit*=contact_light(history_texture,p,color);}
-    return vec4(rolled_off(lit*light.w+light.rgb),min(1.,color.a));
+    let exposed=lit*light.w+light.rgb;
+    if params[1].z>0. {return vec4(develop_linear(exposed*params[1].w),min(1.,color.a));}
+    return vec4(rolled_off(exposed),min(1.,color.a));
 }

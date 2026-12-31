@@ -163,6 +163,8 @@ mod carve;
 #[path = "render/cascade/model.rs"]
 mod cascade_model;
 #[cfg(any(target_arch = "wasm32", test))]
+mod cinematic_camera;
+#[cfg(any(target_arch = "wasm32", test))]
 mod climbers;
 #[cfg(any(target_arch = "wasm32", test))]
 mod concept;

@@ -51,7 +51,7 @@ impl Portrait {
 #[derive(Clone, Copy)]
 pub(crate) struct Pair {
     target: Vector3,
-    amount: f64,
+    pub(super) amount: f64,
     turn: f64,
     pitch: f64,
     height: f64,

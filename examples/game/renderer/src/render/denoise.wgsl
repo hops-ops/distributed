@@ -64,11 +64,6 @@ fn march(start:vec3f, dir:vec3f, reach:f32, jitter:f32) -> vec3f {
     }
     return vec3f(0);
 }
-fn gloss(n:vec3f) -> f32 {
-    // The forward frame has no material buffer. Approximate a wet film
-    // only on upward-facing surfaces, strongest after rain.
-    return smoothstep(.68,.96,n.y)*mix(.12,1.,u.sun.w);
-}
 @compute @workgroup_size(8,8)
 fn trace(@builtin(global_invocation_id) id:vec3u) {
     let size=textureDimensions(surface);
@@ -80,6 +75,9 @@ fn trace(@builtin(global_invocation_id) id:vec3u) {
     var light=1.;
     var rgb=vec3f(0);
     var hit=0.;
+    var confidence=0.;
+    let alpha=textureLoad(color,p,0).a;
+    let material=dg_material(alpha);
     if d>0. && d<1. && z<48. {
         let pos=unproject(p,d);
         let incident=normalize(pos-u.eye.xyz);
@@ -95,20 +93,28 @@ fn trace(@builtin(global_invocation_id) id:vec3u) {
             let blocker=march(start,normalize(u.sun.xyz+.085*spread),1.8,jitter);
             light=select(1.,0.,blocker.z>0.);
         }
-        if open && gloss(n)>.0 {
-            let dir=normalize(reflect(incident,n)+spread*mix(.22,.055,u.sun.w));
+        if u.lens.z>.5 && dg_gloss(material)>.002 && dg_trace_definition(material.x)>.002 {
+            let mirror=reflect(incident,n);
+            let axis=select(vec3f(0,1,0),vec3f(1,0,0),abs(mirror.y)>.8);
+            let tangent=normalize(cross(mirror,axis));
+            let bitangent=cross(mirror,tangent);
+            let lobe=cos(angle)*tangent+sin(angle)*bitangent;
+            let dir=normalize(mirror+lobe*material.x*material.x*.65*sqrt(jitter));
             let bounce=march(start,dir,9.,jitter);
             if bounce.z>0. {
                 let edge=min(bounce.xy,1.-bounce.xy);
                 let sample=textureLoad(color,vec2i(bounce.xy*vec2f(textureDimensions(color))),0);
-                rgb=clamp(sample.rgb,vec3f(0),vec3f(5))*smoothstep(0.,.08,min(edge.x,edge.y));
+                rgb=clamp(sample.rgb,vec3f(0),vec3f(5));
+                confidence=smoothstep(0.,.08,min(edge.x,edge.y));
                 hit=bounce.z;
             }
         }
     }
     textureStore(surface,id.xy,vec4f(n,min(z,65000.)));
-    textureStore(visibility,id.xy,vec4f(light));
-    textureStore(radiance,id.xy,vec4f(rgb,1.));
+    // The shadow filter reads only red. Carry the same material in green and
+    // blue to the roughness guide and the legacy lighting composite.
+    textureStore(visibility,id.xy,vec4f(light,material,dg_transport_weight(alpha)));
+    textureStore(radiance,id.xy,vec4f(rgb,confidence));
     textureStore(distance_out,id.xy,vec4f(hit));
 }
 
@@ -116,6 +122,8 @@ fn trace(@builtin(global_invocation_id) id:vec3u) {
 @group(0) @binding(8) var resolved:texture_storage_2d<r32float,write>;
 @group(0) @binding(9) var motion:texture_storage_2d<rg32float,write>;
 @group(0) @binding(10) var rough:texture_storage_2d<r32float,write>;
+@group(0) @binding(13) var material_map:texture_2d<f32>;
+@group(0) @binding(14) var raw_reflection:texture_2d<f32>;
 @compute @workgroup_size(8,8)
 fn guides(@builtin(global_invocation_id) id:vec3u) {
     let size=textureDimensions(normals);
@@ -125,10 +133,9 @@ fn guides(@builtin(global_invocation_id) id:vec3u) {
     let old=u.previous*vec4f(unproject(p,d),1.);
     let here=ndc((vec2f(p)+.5)/vec2f(textureDimensions(scene)));
     let delta=here-old.xy/max(old.w,.001);
-    let n=textureLoad(normals,id.xy,0).xyz;
     textureStore(resolved,id.xy,vec4f(d));
     textureStore(motion,id.xy,vec4f(delta,0,0));
-    textureStore(rough,id.xy,vec4f(mix(.64,.22,gloss(n))));
+    textureStore(rough,id.xy,vec4f(textureLoad(material_map,id.xy,0).g));
 }
 
 @group(0) @binding(11) var shadows:texture_2d<f32>;
@@ -161,8 +168,20 @@ fn guides(@builtin(global_invocation_id) id:vec3u) {
         let weight=axes.x*axes.y*(1.-smoothstep(.008,.04,abs(guide.w-z)/max(z,.1)));
         if weight==0. {continue;}
         let shade=(1.-clamp(textureLoad(shadows,q,0).r,0.,1.))*sunlight;
-        let reflected=textureLoad(reflections,q,0).rgb*(.32*gloss(guide.xyz));
-        sum+=vec4f(reflected,shade)*weight;
+        var reflect_weight=0.;
+        var reflected=vec3f(0.);
+        // When transport owns the final reflection, it will combine this
+        // filtered signal with probes at an actual surface. Apply shadows here.
+        if u.lens.z==1. {
+            let finish=textureLoad(material_map,q,0);
+            let material=finish.gb;
+            let cosine=clamp(dot(toward,guide.xyz),0.,1.);
+            let f0=mix(.04,.72,material.y);
+            let fresnel=f0+(1.-f0)*pow(1.-cosine,5.);
+            reflect_weight=dg_gloss(material)*finish.a*dg_trace_definition(material.x)*min(.66,.025+fresnel*.84)*textureLoad(raw_reflection,q,0).a;
+            reflected=textureLoad(reflections,q,0).rgb*reflect_weight;
+        }
+        sum+=vec4f(reflected,shade+reflect_weight*(1.-shade))*weight;
         weights+=weight;
     }
     return sum*(open*(1.-smoothstep(25.,48.,z))/max(weights,.35));

@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use crate::architecture::city::{lights as city_lights, Lamp};
 use crate::architecture::strata;
+use crate::cinematic_camera::{Framing, Preset};
 use distributed_game_three::gpu::{listen_canvas, CanvasListeners, CanvasOutput, GpuApp};
 use distributed_game_three::three_rs_wasm::attribute::BufferAttribute;
 use distributed_game_three::three_rs_wasm::camera::Camera;
@@ -297,11 +298,14 @@ impl PitRenderer {
         quality: Option<String>,
         inspect: Option<bool>,
     ) -> Result<PitRenderer, JsValue> {
-        let temporal = temporal
-            .as_deref()
-            .unwrap_or("off")
-            .parse::<TemporalMode>()
-            .map_err(JsValue::from_str)?;
+        let temporal = match temporal.as_deref() {
+            Some("auto") if habitats => None,
+            mode => Some(
+                mode.unwrap_or("off")
+                    .parse::<TemporalMode>()
+                    .map_err(JsValue::from_str)?,
+            ),
+        };
         use distributed_game_three::render::quality::Tier;
         let fixed = match quality.as_deref() {
             None | Some("legacy" | "auto") => None,
@@ -313,8 +317,11 @@ impl PitRenderer {
             training.unwrap_or(0),
             airfield.unwrap_or(false),
             guardians,
-            software,
-            temporal,
+            Presentation {
+                software,
+                temporal,
+                tiered: quality.as_deref() == Some("auto") || fixed.is_some(),
+            },
         )
         .await
         .map_err(|err| JsValue::from_str(&err))?;
@@ -473,6 +480,36 @@ impl PitRenderer {
         );
         inner.distance = radius.clamp(inner.min_orbit(), 60.0);
         inner.orbit_pending = Vector3::ZERO;
+        inner.framing = Framing::new(Preset::Custom);
+    }
+
+    /// Select a walk camera while keeping the current heading.
+    #[wasm_bindgen(js_name = setCameraPreset)]
+    pub fn set_camera_preset(&self, name: &str) {
+        let mut inner = self.inner.borrow_mut();
+        if let Some(preset) =
+            Preset::parse(name).filter(|_| inner.environment.is_some() && inner.airfield.is_none())
+        {
+            let inner = &mut *inner;
+            let snap = (inner.frames == 0 || inner.clock.reduced) && inner.street.current.id() == 0;
+            inner
+                .framing
+                .select(preset, snap, &mut inner.orbit_pitch, &mut inner.distance);
+            inner.orbit_pending = Vector3::ZERO;
+        }
+    }
+
+    #[wasm_bindgen(js_name = cameraPreset)]
+    pub fn camera_preset(&self) -> String {
+        self.inner.borrow().framing.preset.name().to_owned()
+    }
+
+    /// Set the arrival heading without replacing the selected walk framing.
+    #[wasm_bindgen(js_name = setCameraBearing)]
+    pub fn set_camera_bearing(&self, alpha: f64) {
+        let mut inner = self.inner.borrow_mut();
+        inner.orbit_yaw = alpha + std::f64::consts::FRAC_PI_2;
+        inner.orbit_pending.x = 0.;
     }
 
     /// Stage a completed worker job without waiting for any other room.
@@ -536,6 +573,7 @@ impl PitRenderer {
         if inner.first_person || inner.snap_follow || rescue {
             inner.follow = at;
             inner.snap_follow = false;
+            inner.framing.reset_motion();
         } else {
             let k = 1.0 - (-dt_ms / 120.0).exp();
             inner.follow = inner.follow.lerp(at, k);
@@ -1428,7 +1466,7 @@ impl PitRenderer {
     pub fn capture_camera(&self) -> Vec<f64> {
         let inner = self.inner.borrow();
         let pending = inner.orbit_pending;
-        vec![
+        let mut values = vec![
             inner.orbit_yaw,
             inner.orbit_pitch,
             inner.distance,
@@ -1437,7 +1475,11 @@ impl PitRenderer {
             pending.z,
             inner.look_yaw,
             inner.look_pitch,
-        ]
+        ];
+        if inner.framing.preset != Preset::Custom {
+            values.extend(inner.framing.capture());
+        }
+        values
     }
 
     /// Restore one recorded camera sample on the offline renderer.
@@ -1447,13 +1489,20 @@ impl PitRenderer {
     /// Reject malformed control packets before changing any state.
     #[wasm_bindgen(js_name = restoreCamera)]
     pub fn restore_camera(&self, values: &[f64]) -> Result<(), JsValue> {
-        let &[yaw, pitch, distance, x, y, z, look_yaw, look_pitch] = values else {
-            return Err("Expected eight camera controls".into());
+        let &[yaw, pitch, distance, x, y, z, look_yaw, look_pitch, ref framing @ ..] = values
+        else {
+            return Err("Expected camera controls".into());
         };
         if !values.iter().all(|v| v.is_finite()) || !(0.0..=60.0).contains(&distance) {
             return Err("Invalid camera controls".into());
         }
+        let framing = if framing.is_empty() {
+            Framing::new(Preset::Custom)
+        } else {
+            Framing::restore(framing).ok_or_else(|| JsValue::from_str("Invalid camera framing"))?
+        };
         let mut inner = self.inner.borrow_mut();
+        inner.framing = framing;
         inner.orbit_yaw = yaw;
         inner.orbit_pitch = pitch;
         inner.distance = distance;
@@ -2707,6 +2756,7 @@ struct Inner {
     herd: quadruped::Herd,
     fauna: fauna::Fauna,
     pet_camera: Option<Portrait>,
+    speaker: Option<Vector3>,
     pair: Option<portrait::Pair>,
     pet_warmup: Option<Object3D>,
     avatar_warmup: Option<Object3D>,
@@ -2751,6 +2801,7 @@ struct Inner {
     follow: Vector3,
     snap_follow: bool,
     local_dead: bool,
+    framing: Framing,
     orbit_yaw: f64,
     orbit_pitch: f64,
     distance: f64,
@@ -2776,6 +2827,14 @@ fn around(climate: Option<&local_lights::Bindings<'_>>) -> String {
     }
 }
 
+/// The adapter is known only once WebGPU has configured the canvas.
+struct Presentation {
+    software: Option<js_sys::Function>,
+    /// None selects native temporal sampling on hardware and MSAA on software.
+    temporal: Option<TemporalMode>,
+    tiered: bool,
+}
+
 impl Inner {
     async fn mount(
         canvas: HtmlCanvasElement,
@@ -2783,8 +2842,7 @@ impl Inner {
         practice: u8,
         airfield: bool,
         guardians: Option<js_sys::Promise>,
-        software: Option<js_sys::Function>,
-        temporal: TemporalMode,
+        presentation: Presentation,
     ) -> Result<(Self, bool), String> {
         let mut lighting = distributed_game_three::LightingConfig::outdoor();
         lighting.sky = 0xffffff;
@@ -2801,36 +2859,52 @@ impl Inner {
         let config = RendererConfig {
             fov: 0.8_f64.to_degrees(),
             samples: 4,
-            temporal,
             photographic: habitats,
             srgb: false,
             lighting,
             orbit_distance: 20.0,
             ..RendererConfig::default()
         };
-        let detector = software;
+        let Presentation {
+            software: detector,
+            temporal: sampling,
+            tiered,
+        } = presentation;
         let mut software = false;
+        let mut temporal = TemporalMode::Off;
         // Bound initial targets on high-density displays, including Grid.
         // Run the SDK detector after configuration but before the first
         // offscreen pass. This also handles a change of device on recovery.
-        let mut gpu = GpuApp::mount_adaptive(canvas, config, Some(2_304_000), || {
+        let mut gpu = GpuApp::mount_with_sampling(canvas, config, Some(2_304_000), || {
             software = detector
                 .and_then(|f| f.call0(&JsValue::UNDEFINED).ok())
                 .and_then(|value| value.as_bool())
                 .unwrap_or(false);
-            software
+            temporal = sampling.unwrap_or(if software {
+                TemporalMode::Off
+            } else {
+                TemporalMode::Native
+            });
+            (software, temporal)
         })
         .await
         .map_err(|err| err.to_string())?;
+        if tiered && habitats && !software && !airfield {
+            gpu.set_cinematic_exposure(Some(1.));
+        }
         if !habitats && !airfield && !software {
             gpu.set_pixel_limit(None);
         }
         let (particles, fog_program) =
             futures_util::try_join!(particles::Particles::new(&gpu), async {
-                gpu.compile_output_shader(RADIAL_FOG)
-                    .await
-                    .map(Arc::new)
-                    .map_err(|e| e.to_string())
+                gpu.compile_output_shader(if gpu.cinematic() {
+                    PALETTE_OUTPUT
+                } else {
+                    RADIAL_FOG
+                })
+                .await
+                .map(Arc::new)
+                .map_err(|e| e.to_string())
             })?;
         let mut rock = MeshPhongMaterial::default();
         rock.properties.vertex_colors = true;
@@ -2891,6 +2965,7 @@ impl Inner {
             avatar::Programs::new(
                 &gpu,
                 habitats || airfield,
+                habitats,
                 &surroundings,
                 climate.map_or(&[], |inputs| inputs.as_slice()),
                 None
@@ -2936,6 +3011,7 @@ impl Inner {
             pet_signals,
             pet_models: Default::default(),
             pet_camera: None,
+            speaker: None,
             pair: None,
             pet_warmup: None,
             avatar_warmup: None,
@@ -2982,19 +3058,24 @@ impl Inner {
             follow: Vector3::ZERO,
             snap_follow: habitats || airfield,
             local_dead: false,
+            framing: Framing::new(if habitats {
+                Preset::Exploration
+            } else {
+                Preset::Custom
+            }),
             // Camera sits south of the player, looking toward +game y.
             orbit_yaw: 0.0,
             orbit_pitch: if airfield {
                 0.151
             } else if habitats {
-                0.285
+                Preset::Exploration.orbit()[0]
             } else {
                 std::f64::consts::FRAC_PI_2 - 0.95
             },
             distance: if airfield {
                 6.96
             } else if habitats {
-                12.8
+                Preset::Exploration.orbit()[1]
             } else {
                 20.0
             },
@@ -3790,6 +3871,7 @@ impl Inner {
         self.street_frame(&mut drawn, elapsed_ms)?;
         self.pet_camera = None;
         self.pair = None;
+        self.speaker = None;
         if let Some(field) = &mut self.airfield {
             if let Some(yaw) = field.sync(&mut drawn, elapsed_ms) {
                 self.face_pilot_door(yaw);
@@ -3816,6 +3898,7 @@ impl Inner {
             if entity.mine && entity.kind == ActorKind::Player {
                 if self.local_dead && !entity.dead {
                     self.gpu.reset_temporal();
+                    self.graphics.reset_eye();
                 }
                 self.local_dead = entity.dead;
                 self.flight_camera.track(
@@ -4247,6 +4330,9 @@ impl Inner {
             .map_err(|err| err.to_string())?;
         root.position = position;
         root.quaternion = entity.tilt.unwrap_or(Quaternion::IDENTITY);
+        if entity.speaking && person && !entity.dead && !hide {
+            self.speaker = Some(position + Vector3::Y * EYE);
+        }
         root.visible = true;
         let mesh = self
             .gpu
@@ -5244,6 +5330,7 @@ impl Inner {
         let stones = self.stones();
         let camera = clip::View::new(&self.gpu)?;
         let eye = camera.eye;
+        self.frame_lens(dt_ms, &camera, target);
         for room in self.rooms.values_mut() {
             let root = self
                 .gpu
@@ -5523,6 +5610,8 @@ impl Inner {
                     origin: world_origin,
                     beams,
                     paused: dt_ms <= 0.,
+                    dt: (dt_ms * 0.001) as f32,
+                    reduced: self.clock.reduced,
                 },
             );
             env.magma.advance(
@@ -5592,12 +5681,17 @@ impl Inner {
             }
         }
         let sky = self.sky;
-        self.gpu.scene_mut().background = sky.color;
+        let fog_color = if self.gpu.cinematic() {
+            Color(sky.color.0.map(display_radiance))
+        } else {
+            sky.color
+        };
+        self.gpu.scene_mut().background = fog_color;
         let offset = if self.first_person { 0. } else { self.distance };
         let near = sky.clear_m + offset;
         let far = near + sky.fade_m;
         self.gpu.scene_mut().fog = Some(Fog::Linear {
-            color: sky.color,
+            color: fog_color,
             near,
             far,
         });
@@ -5735,8 +5829,20 @@ impl Inner {
             self.training.as_mut().and_then(|site| site.warmup.take())
         };
         if let Some(env) = &self.environment {
-            let (sun, wet) = (env.cycle.sun.sun, env.air.wetness);
-            self.rays.update(sun, wet, env.house(), self.first_person);
+            use denoise::ReflectionRoute;
+            let route = self.gpu.shot().map_or(ReflectionRoute::Disabled, |shot| {
+                if shot.has(distributed_game_three::film::Pass::Reflection) {
+                    ReflectionRoute::Transport
+                } else if shot.film.tier.is_none()
+                    && shot.film.inspect == distributed_game_three::film::Inspection::Final
+                {
+                    ReflectionRoute::Standalone
+                } else {
+                    ReflectionRoute::Disabled
+                }
+            });
+            self.rays
+                .update(env.cycle.sun.sun, env.house(), self.first_person, route);
         }
         let output = if self.environment.is_some() {
             CanvasOutput::Retained
@@ -5978,11 +6084,74 @@ impl Inner {
         self.gpu.resize_to_canvas().map_err(|err| err.to_string())
     }
 
+    fn on_foot_framing(&self) -> bool {
+        self.framing.preset != Preset::Custom
+            && self.environment.is_some()
+            && !self.first_person
+            && self.street.current.id() == 0
+            && matches!(
+                self.clock.travel,
+                game_sim::mobpit::living::FOOT | game_sim::mobpit::living::ICE
+            )
+            && self.diving < 0.1
+            && !self.flight_camera.active()
+            && self.pair.is_none()
+            && self.pet_camera.is_none()
+    }
+
+    /// Collision against the surviving masonry of the current and streamed
+    /// neighboring rooms. World coordinates are rebased with the follow rig.
+    fn shoulder_walls(&self, from: Vector3, delta: Vector3) -> f64 {
+        let Some((_, rx, ry)) = self.focus else {
+            return 1.;
+        };
+        let size = f64::from(ROOM_SIZE);
+        let mut limit: f64 = 1.;
+        for (&(x, y), room) in &self.rooms {
+            let center = Vector3::new(f64::from(x - rx) * size, 0., f64::from(ry - y) * size);
+            let local = from - center;
+            if local.x.abs() > size * 0.5 + delta.x.abs() + 1.
+                || local.z.abs() > size * 0.5 + delta.z.abs() + 1.
+            {
+                continue;
+            }
+            for wall in &room.layout.city {
+                if !room.city.damage.stands(wall.member) {
+                    continue;
+                }
+                let min = Vector3::new(wall.x0.into(), wall.base.into(), -f64::from(wall.y1));
+                let max = Vector3::new(wall.x1.into(), wall.top.into(), -f64::from(wall.y0));
+                limit = limit.min(crate::cinematic_camera::box_clearance(
+                    local, delta, min, max,
+                ));
+            }
+        }
+        limit
+    }
+
+    fn shoulder_limit(&self, target: Vector3, shift: Vector3, offset: Vector3) -> f64 {
+        let centered = self.shoulder_walls(target, offset);
+        let direct = self.shoulder_walls(target, shift);
+        // A shifted boom can intersect a jamb even when the shoulder itself
+        // clears it. Try progressively smaller shifts before moving the eye in.
+        [1., 0.75, 0.5, 0.25, 0.]
+            .into_iter()
+            .map(|fraction| fraction * direct)
+            .find(|&scale| {
+                let shifted = target + shift * scale;
+                self.shoulder_walls(shifted, offset) + 0.01 >= centered
+                    && !matches!(self.ground(shifted.x, shifted.z), Some((ground, Some(roof)))
+                        if shifted.y < ground + 0.3 || shifted.y > roof - 0.3)
+            })
+            .unwrap_or(0.)
+    }
+
     fn place_camera(&mut self, dt_ms: f64) -> Result<Vector3, String> {
         let frame = self.arms.frame;
         let armed = self.first_person && self.street.current.id() == 0 && frame.kit().is_some();
         let (width, height) = self.gpu.size();
         let aspect = f64::from(width) / f64::from(height).max(1.);
+        let walking = self.on_foot_framing();
         if let NodeKind::Camera(Camera::Perspective(camera)) = &mut self
             .gpu
             .scene_mut()
@@ -5996,7 +6165,7 @@ impl Inner {
             } else if self.first_person {
                 1.2_f64
             } else if self.environment.is_some() {
-                0.93 + if self.clock.reduced {
+                0.93 + if self.clock.reduced || walking {
                     0.
                 } else {
                     self.street.widen
@@ -6006,17 +6175,27 @@ impl Inner {
             }
             .to_degrees();
         }
+        // Keep the tunnel fitter's waist-height reference on excavated ground.
+        let gallery = self
+            .focus
+            .and_then(|(_, x, y)| self.rooms.get(&(x, y)))
+            .is_some_and(|room| room.cuts.has_gallery());
         // Under a roof the camera sinks and looks along the hall, not down on it.
         let under = matches!(self.ground(self.follow.x, self.follow.z), Some((_, Some(roof))) if roof > self.follow.y);
         let step = 1. - (-dt_ms / 700.).exp();
         self.roofed += (f64::from(under) - self.roofed) * step;
+        let framed = walking && !gallery;
+        let walk_weight = if framed { 1. - self.roofed } else { 0. };
         let target = if let Some(pet) = self.pet_camera {
             pet.target(self.distance / self.full_orbit())
         } else if self.first_person {
             self.follow
         } else {
             let height = if self.environment.is_some() {
-                self.follow.y - 0.45 - self.diving * 0.36 + self.roofed * 1.25 + self.street.lift()
+                self.follow.y - 0.45 - self.diving * 0.36
+                    + self.roofed * 1.25
+                    + self.street.lift()
+                    + (self.framing.height - 0.75) * walk_weight
             } else {
                 0.0
             };
@@ -6110,7 +6289,17 @@ impl Inner {
                 }
             } else {
                 self.dive_boom = None;
-                offset = self.clear_boom(target, offset, dt_ms);
+                let shoulder = framed && self.framing.shoulder * walk_weight > 1e-4;
+                if shoulder {
+                    self.framing
+                        .anticipate(self.player_velocity, dt_ms, self.clock.reduced);
+                    let shift = self.framing.shift(yaw) * walk_weight;
+                    let limit = self.shoulder_limit(target, shift, offset);
+                    aim += shift * self.framing.clear(limit, dt_ms, self.clock.reduced);
+                } else {
+                    self.framing.reset_motion();
+                }
+                offset = self.clear_boom(aim, offset, dt_ms, shoulder);
                 if let Some(room) = self.focus.and_then(|(_, x, y)| self.rooms.get(&(x, y))) {
                     if let Some(view) = game_sim::mobpit::earth::camera::fit(
                         &room.terrain,
@@ -6170,7 +6359,13 @@ impl Inner {
 
     /// Raise the camera over ground that would come between it and the hero.
     /// In a cave, draw it in between the floor and the roof instead.
-    fn clear_boom(&mut self, target: Vector3, offset: Vector3, dt_ms: f64) -> Vector3 {
+    fn clear_boom(
+        &mut self,
+        target: Vector3,
+        offset: Vector3,
+        dt_ms: f64,
+        shoulder: bool,
+    ) -> Vector3 {
         const SAMPLES: u32 = 20;
         let settled = |now: f64, to: f64, out_of_the_way: bool| {
             let time = if out_of_the_way { 90. } else { 600. };
@@ -6256,7 +6451,13 @@ impl Inner {
         }
         // An orbit beside a vehicle can cross the opposite facade.
         // Pull the lens inside immediately, then release it gradually.
-        let street = self.street_clearance(target, offset).max(1.21 / length);
+        let street = self.street_clearance(target, offset);
+        let street = if shoulder {
+            street.min(self.shoulder_walls(target, offset))
+        } else {
+            street
+        };
+        let street = street.max(1.21 / length);
         scale = scale.min(street);
         self.boom_raise = raise;
         self.boom_scale = settled(
@@ -6322,6 +6523,7 @@ impl Inner {
         }
         if first != self.first_person {
             self.gpu.reset_temporal();
+            self.graphics.reset_eye();
             self.orbit_pending = Vector3::ZERO;
         }
         self.first_person = first;
@@ -6337,6 +6539,9 @@ impl Inner {
             self.look_yaw = within_a_turn(self.look_yaw - dx * 0.0025);
             self.look_pitch = (self.look_pitch - dy * 0.0025).clamp(-1.3, 1.3);
         } else {
+            if dy != 0. {
+                self.framing.moving_orbit = false;
+            }
             self.orbit_yaw -= dx * 0.005;
             self.orbit_pitch =
                 (self.orbit_pitch + dy * 0.005).clamp(std::f64::consts::FRAC_PI_2 - 1.45, 1.55);
@@ -6349,6 +6554,9 @@ impl Inner {
     fn drag(&mut self, dx: f64, dy: f64) {
         if self.street.current.id() != 0 {
             self.street.manual = 1.7;
+        }
+        if dy != 0. {
+            self.framing.moving_orbit = false;
         }
         self.orbit_pending.x -= dx * 0.01;
         self.orbit_pending.y += dy * 0.01;
@@ -6376,6 +6584,7 @@ impl Inner {
         if self.first_person || delta == 0.0 {
             return;
         }
+        self.framing.moving_orbit = false;
         // Babylon wheelDeltaPercentage=0.02, with its inward radius
         // estimate to avoid accumulating too much zoom across rapid events.
         let amount = -delta * 0.0002;
@@ -6395,6 +6604,14 @@ impl Inner {
     fn advance_orbit(&mut self, dt_ms: f64) {
         if self.first_person {
             return;
+        }
+        if self.on_foot_framing() {
+            self.framing.advance(
+                &mut self.orbit_pitch,
+                &mut self.distance,
+                dt_ms,
+                self.clock.reduced,
+            );
         }
         let step = self.orbit_pending * (1.0 - 0.9_f64.powf(dt_ms * 60.0 / 1000.0));
         self.orbit_pending -= step;
@@ -6616,6 +6833,8 @@ impl Drawn {
 
 #[derive(Default, Deserialize)]
 struct Drawn {
+    #[serde(default)]
+    speaking: bool,
     /// Gait phase and stride in metres, set only by the local yard drill.
     #[serde(default)]
     warden: Option<[f32; 2]>,
@@ -6760,6 +6979,19 @@ fn mob_color(tier: u8) -> u32 {
     }
 }
 
+/// Decode authored display-palette values. Extend the transfer linearly
+/// above reference white so bright emitters retain their available range.
+fn display_radiance(value: f64) -> f64 {
+    let c = value.max(0.);
+    if c > 1. {
+        1. + (c - 1.) * (2.4 / 1.055)
+    } else if c <= 0.04045 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
+}
+
 /// Raw palette components used by Babylon's StandardMaterial/WebGL output.
 fn palette(hex: u32) -> Color {
     Color::linear(
@@ -6805,6 +7037,41 @@ fn room_air(software: bool) -> &'static str {
         include_str!("render/compact/air.wgsl")
     } else {
         AIR
+    }
+}
+
+// The simple GPU materials without Climate (effects, replicas and cues)
+// use the same display-palette transition as climate.wgsl. The renderer's
+// fog is already linear, so recover the material colour before decoding.
+const PALETTE_OUTPUT: &str = r#"
+fn transform_output(value:vec4<f32>)->vec4<f32> {
+    let fog=select(0.,smoothstep(u.fog_params.y,u.fog_params.z,-fragment_surface.view_position.z),u.fog_params.x==1.);
+    if fog>=.99999 {return vec4(u.fog_color.rgb,value.a);}
+    let c=max((value.rgb-u.fog_color.rgb*fog)/(1.-fog),vec3(0.));
+    let unit=min(c,vec3(1.));
+    let linear=select(unit/12.92,pow((unit+.055)/1.055,vec3(2.4)),unit>vec3(.04045))
+        +max(c-1.,vec3(0.))*(2.4/1.055);
+    return vec4(mix(linear,u.fog_color.rgb,fog),value.a);
+}
+"#;
+
+async fn palette_shader(
+    gpu: &GpuApp,
+    source: &str,
+    buffers: &[&GpuBuffer],
+) -> Result<ShaderProgram, distributed_game_three::three_rs_wasm::Error> {
+    if gpu.cinematic() {
+        ShaderProgram::with_surface(
+            gpu.renderer(),
+            source,
+            distributed_game_three::three_rs_wasm::shader::DEFAULT_SURFACE,
+            PALETTE_OUTPUT,
+            buffers,
+            &[],
+        )
+        .await
+    } else {
+        ShaderProgram::new(gpu.renderer(), source, buffers).await
     }
 }
 

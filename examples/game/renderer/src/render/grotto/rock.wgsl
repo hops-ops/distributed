@@ -84,5 +84,5 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         let facing=normalize(vec3(hash3(grain+1.),hash3(grain+2.),hash3(grain+3.))-.5);
         out_+=hue*pow(max(dot(facing,-d),0.),6.)*1.3*(1.-smoothstep(12.,26.,away));
     }
-    return vec4(cave_haze(out_,away),1.);
+    return palette_output(vec4(cave_haze(out_,away),1.));
 }

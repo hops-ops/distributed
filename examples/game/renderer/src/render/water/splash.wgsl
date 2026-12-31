@@ -39,7 +39,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         let ring=1.-smoothstep(.018,.12,abs(r-.70));
         let inner=1.-smoothstep(.035,.14,abs(r-.52));
         let alpha=(ring*.55+inner*.15)*drop.anchor.w*visibility;
-        return vec4(sky,alpha);
+        return palette_output(vec4(sky,alpha));
     }
     let profile=1.-smoothstep(.72,1.,r);
     let core=1.-smoothstep(.20,.94,r);
@@ -47,5 +47,5 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let transparent_tint=vec3(.19,.48,.55)*(0.32+.68*daylight);
     let color=mix(transparent_tint,sky,.55+.28*core)+vec3(.75,.84,.91)*glint*daylight;
     let alpha=drop.anchor.w*profile*(.52+.31*core+.17*glint)*visibility;
-    return vec4(color,alpha);
+    return palette_output(vec4(color,alpha));
 }

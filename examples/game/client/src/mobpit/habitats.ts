@@ -53,7 +53,7 @@ function options(select: HTMLSelectElement, choices: string[], wanted: string | 
 	select.value = wanted && choices.includes(wanted) ? wanted : fallback;
 }
 
-export function habitatHud(params: URLSearchParams, signal: AbortSignal, markHome: () => void, browseSeeds: () => void, signedIn = false) {
+export function habitatHud(params: URLSearchParams, signal: AbortSignal, markHome: () => void, browseSeeds: () => void, signedIn = false, chooseCamera?: (preset: string) => void) {
 	const heading = habitatHeading(signal);
 	const { compass, button, clock } = heading;
 	const panel = document.createElement('section');
@@ -151,6 +151,7 @@ export function habitatHud(params: URLSearchParams, signal: AbortSignal, markHom
 			<span class="habitat-note">These settings change your view. Fire spread and harvests stay shared.</span>
 		</section>
 		<section role="tabpanel" id="play-options" aria-labelledby="play-tab">
+			<label>Camera<select name="camera"><option value="exploration">Exploration</option><option value="combat">Combat</option><option value="overview">Overview</option></select></label>
 			<label class="habitat-flash"><input type="checkbox" name="explore"> Explore quietly until I attack</label>
 			<span class="habitat-note">Attacks draw monsters for five seconds. Fire and other hazards still hurt.</span>
 			<label class="habitat-flash"><input type="checkbox" name="flashes"> Lightning flashes</label>
@@ -209,6 +210,11 @@ export function habitatHud(params: URLSearchParams, signal: AbortSignal, markHom
 	const start = tabs.findIndex(t => t.id === (requested ?? defaultPanel) + '-tab');
 	selectSection(Math.max(0, start));
 	const select = (name: string) => panel.querySelector<HTMLSelectElement>(`[name="${name}"]`)!;
+	const camera = select('camera');
+	if (params.get('camera') === 'close') camera.add(new Option('Close demo', 'close'));
+	camera.value = params.get('camera') ?? 'exploration';
+	if (!camera.value) camera.value = 'exploration';
+	camera.addEventListener('change', () => chooseCamera?.(camera.value), { signal });
 	const rate = select('rate');
 	const season = select('season');
 	const station = panel.querySelector<HTMLElement>('.habitat-forecast')!;
@@ -384,7 +390,7 @@ export function habitatHud(params: URLSearchParams, signal: AbortSignal, markHom
 		const url = new URL(location.href);
 		const values = { explore: explore.checked ? '1' : '0', roots: roots.checked ? '1' : '0', hour: String(+sun.valueAsNumber.toFixed(4)), flashes: flashes.checked ? '1' : '0' };
 		for (const [key, value] of Object.entries(values)) url.searchParams.set(key, value);
-		for (const control of [rate, season, weather, formation, sea, plants, finish, fuel, palette, ...shore]) url.searchParams.set(control.name, control.value);
+		for (const control of [rate, season, weather, formation, sea, plants, finish, fuel, palette, camera, ...shore]) url.searchParams.set(control.name, control.value);
 		cloudShape.write(url.searchParams);
 		if (!grass.hidden) {
 			for (const control of [grassQuality, grassForm, grassHeight, grassWind]) url.searchParams.set(control.name, control.value);
@@ -424,6 +430,8 @@ export function habitatHud(params: URLSearchParams, signal: AbortSignal, markHom
 	panel.querySelector('button')!.onclick = () => show(false);
 	panel.querySelector<HTMLButtonElement>('footer button')!.onclick = () => {
 		chart.reset();
+		camera.value = 'exploration';
+		chooseCamera?.(camera.value);
 		sun.valueAsNumber = 17.95;
 		rate.value = '0';
 		followWeather();
@@ -451,6 +459,7 @@ export function habitatHud(params: URLSearchParams, signal: AbortSignal, markHom
 		remember();
 	};
 	panel.addEventListener('input', (event) => {
+		if (event.target === camera) return;
 		if (event.target instanceof Element && event.target.closest('.habitat-grass')) {
 			applyGrass();
 			return;
@@ -509,6 +518,10 @@ export function habitatHud(params: URLSearchParams, signal: AbortSignal, markHom
 		companion: (kind: number, flight: number) => sound.companion(kind, flight),
 		exploring: () => explore.checked,
 		controlsOpen: () => !panel.hidden,
+		cameraPreset(value: string) {
+			camera.value = value;
+			remember();
+		},
 		addSetting(control: HTMLElement) {
 			panel.querySelector('.habitat-headline')!.after(control);
 		},

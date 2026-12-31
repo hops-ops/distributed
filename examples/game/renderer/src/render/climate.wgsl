@@ -74,12 +74,39 @@ struct Climate {
     shelter: vec4<f32>, // where the map of that house's roofs begins, whether there is one
     roofs: array<vec4<u32>,256>, // 64×64 heights, half a metre apart (rain::Shelter)
     overcast: vec4<f32>, // where the next two maps begin XZ
-    beholder: vec4<f32>, // the eye XZ
+    beholder: vec4<f32>, // eye XZ, scene-linear photographic mode, spare
     // How much of the sun the clouds take at 64×64 places 5 m apart, and at as many
     // 40 m apart (overcast.wgsl).
     shades: array<vec4<u32>,512>,
 };
 @group(1) @binding(0) var<uniform> climate: Climate;
+
+// Most landscape pigments were authored using display RGB. Decode at the
+// material boundary in Play before fog, blending, transport and development.
+// Above reference white preserve the slope of the sRGB transfer, so old HDR
+// emitters remain luminous without a new arbitrary clamp.
+fn cinematic()->bool {return climate.beholder.z>.5;}
+fn palette_radiance(color:vec3<f32>)->vec3<f32> {
+    if !cinematic() {return color;}
+    let c=max(color,vec3(0.));
+    let unit=min(c,vec3(1.));
+    return select(unit/12.92,pow((unit+.055)/1.055,vec3(2.4)),unit>vec3(.04045))
+        +max(c-1.,vec3(0.))*(2.4/1.055);
+}
+fn palette_output(c:vec4<f32>)->vec4<f32> {return vec4(palette_radiance(c.rgb),c.a);}
+// Blended volumes authored premultiplied RGB must recover straight colour
+// before decoding. Additive-only bursts keep their emission when alpha is zero.
+fn palette_premultiplied(c:vec4<f32>)->vec4<f32> {
+    if !cinematic() {return c;}
+    if c.a<=.001 {return palette_output(c);}
+    return vec4(palette_radiance(c.rgb/c.a)*c.a,c.a);
+}
+// The sky model already computes linear light. Keep the old authored sky
+// finish for compatibility while the cinematic camera receives its radiance.
+fn sky_output(light:vec3<f32>)->vec3<f32> {
+    if cinematic() {return light;}
+    return shown(light);
+}
 
 // The pressure front lifts dust along the ground. The brighter, shorter
 // pulse lights the faces looking into the fireball. Stop at the soffit.
@@ -260,7 +287,8 @@ fn through_air(lit:vec3<f32>,r:f32,high:f32,ray:vec3<f32>)->vec3<f32> {
     // After sunset the air down here lies in the shadow of the earth, and only
     // the blue above still lights it.
     let day=smoothstep(-.06,.22,climate.sun.y);
-    let haze=linear(climate.haze.rgb+sunward(ray)*day);
+    let tint=climate.haze.rgb+sunward(ray)*day;
+    let haze=select(linear(tint),palette_radiance(tint),cinematic());
     let veil=haze*mix(vec3(.74,.86,1.)*mix(.35,1.,day),vec3(1.),1.-through);
     return lit*through+veil*(1.-through);
 }

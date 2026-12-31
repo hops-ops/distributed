@@ -221,5 +221,5 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     if flame.a<.002 {discard;}
     // Fire adds its light to what is behind it, of which the soot in it hides little.
     let much=flame.a*(1.-mask);
-    return vec4(flame.rgb*much,much*hides);
+    return vec4(palette_radiance(flame.rgb)*much,much*hides);
 }

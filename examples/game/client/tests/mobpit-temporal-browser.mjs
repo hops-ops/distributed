@@ -157,6 +157,67 @@ test('temporal resolution follows presented poses through corrections, cuts and 
 	assert.deepEqual(result.pixels.size, [240, 160]);
 });
 
+test('the presentation lens respects focus, motion confidence and subpixel velocities', async () => {
+	const shader = await readFile(new URL('../../../../distributed_game_three/src/gpu/temporal/resolve.wgsl', import.meta.url), 'utf8');
+	const result = await evaluateRenderer(15, 9, async source => {
+		const device = await (await navigator.gpu.requestAdapter()).requestDevice();
+		device.pushErrorScope('validation');
+		const module = device.createShaderModule({ code: 'const UPSCALE = false;\n' + source });
+		const pipeline = device.createRenderPipeline({
+			layout: 'auto', vertex: { module, entryPoint: 'fullscreen' },
+			fragment: { module, entryPoint: 'photograph', targets: [{ format: 'rgba8unorm' }] }
+		});
+		const size = [15, 9];
+		const texture = (format, usage) => device.createTexture({ size, format, usage });
+		const sampled = GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST;
+		const scene = texture('rgba8unorm', sampled);
+		// A point source on the focal plane, against a dark background.
+		device.queue.writeTexture({ texture: scene, origin: [7, 4] }, new Uint8Array([255,255,255,255]), {}, [1, 1]);
+		const depth = texture('depth32float', GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT);
+		const velocity = texture('rgba16float', GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT);
+		const output = texture('rgba8unorm', GPUTextureUsage.COPY_SRC | GPUTextureUsage.RENDER_ATTACHMENT);
+		const lens = device.createBuffer({ size: 112, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+		const group = device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries: [
+			{ binding: 0, resource: { buffer: lens } }, { binding: 2, resource: depth.createView() },
+			{ binding: 3, resource: velocity.createView() }, { binding: 4, resource: scene.createView() },
+			{ binding: 6, resource: device.createSampler({ magFilter: 'linear', minFilter: 'linear' }) }
+		] });
+		const bytes = device.createBuffer({ size: 256, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+		async function photograph(distance, motion, confidence) {
+			// ResolveView after the matrix and jitter. The focus is 2m, near .1m, infinite far.
+			device.queue.writeBuffer(lens, 80, new Float32Array([.35, 2, 5, 1, 10, 0, 0, 0]));
+			const encoder = device.createCommandEncoder();
+			const attachment = (image, clearValue) => ({ view: image.createView(), loadOp: 'clear', storeOp: 'store', clearValue });
+			encoder.beginRenderPass({
+				colorAttachments: [attachment(velocity, [motion, 0, confidence, 0])],
+				depthStencilAttachment: { view: depth.createView(), depthLoadOp: 'clear',
+					depthStoreOp: 'store', depthClearValue: 1 - .1 / distance }
+			}).end();
+			const pass = encoder.beginRenderPass({ colorAttachments: [attachment(output, [0, 0, 0, 0])] });
+			pass.setPipeline(pipeline);
+			pass.setBindGroup(0, group);
+			pass.draw(3);
+			pass.end();
+			encoder.copyTextureToBuffer({ texture: output, origin: [7, 4] }, { buffer: bytes }, [1, 1]);
+			device.queue.submit([encoder.finish()]);
+			await bytes.mapAsync(GPUMapMode.READ);
+			const point = new Uint8Array(bytes.getMappedRange())[0];
+			bytes.unmap();
+			return point;
+		}
+		const values = [];
+		for (const sample of [[2, 0, 1], [2, .01, 1], [2, 4, 0], [2, 1.6, 1], [20, 0, 1]]) {
+			values.push(await photograph(...sample));
+		}
+		const error = await device.popErrorScope();
+		device.destroy();
+		if (error) throw new Error(error.message);
+		return values;
+	}, shader);
+	assert.deepEqual(result.slice(0, 3), [255, 255, 255]);
+	for (const blurred of result.slice(3)) assert.ok(blurred > 0 && blurred < 180);
+});
+
 test('removing a wall rejects only the exposed opening, including a newly visible avatar', async () => {
 	const shader = name => readFile(new URL('../../../../distributed_game_three/src/gpu/' + name, import.meta.url), 'utf8');
 	const result = await evaluateRenderer(9, 3, async shaders => {
@@ -183,8 +244,8 @@ test('removing a wall rejects only the exposed opening, including a newly visibl
 		const identity = [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1];
 		// Perspective with a 5 cm near plane. At 20 m, pixel centres lie
 		// 2 m apart. Three rays on the middle row cross the removed wall.
-		const params = new Float32Array(56 + 8 * 8);
-		params.set([...identity, 0,0,0,0, ...identity,
+		const params = new Float32Array(64 + 8 * 8);
+		params.set([...identity, 0,0,0,0, 0,0,0,0, 20,0,0,0, ...identity,
 			.45,0,0,0, 0,.15,0,0, 0,0,0,-20, 0,0,-1,20, 0,0,1,5,
 			-2.25,-.9,-20.2,0, 2.25,.9,-19.8,0, // removed wall
 			-10,-1,-30.2,0, -8,1,-29.8,0, // occluded by the visible surface

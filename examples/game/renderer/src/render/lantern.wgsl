@@ -66,5 +66,5 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let drops=.0012+.010*climate.field.z+.020*climate.air.y;
     let light=evening()*drops*sum;
     // It adds, on what is already encoded.
-    return vec4(light/(1.+light),0.);
+    return vec4(select(light/(1.+light),light,cinematic()),0.);
 }

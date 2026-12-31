@@ -35,8 +35,8 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let hue=tint(p+there*9.);
     let away_=vec3(.012,.016,.028)+hue*(.03+.10*pow(noise3(there*4.+p*.2),3.))
         +vec3(.55,.78,1.)*u.custom[0].z*.25*pow(max(dot(there,normalize(vec3(shaft_axis(u.custom[1].y),u.custom[1].y).xzy-p)),0.),24.);
-    let seen=water_reflection(s.view_position,normalize(r),away_,1.);
-    let bed=viewport_read_color(at+ripple*.02*water_edge(at))*exp(-depth*vec3(5.,2.4,1.9))+vec3(0.,.008,.012);
+    let seen=water_reflection(s.view_position,normalize(r),palette_radiance(away_),1.);
+    let bed=viewport_read_color(at+ripple*.02*water_edge(at))*exp(-depth*vec3(5.,2.4,1.9))+palette_radiance(vec3(0.,.008,.012));
     let fresnel=.10+.90*pow(1.-clamp(dot(-d,n),0.,1.),3.);
     return vec4(mix(bed,seen,fresnel),smoothstep(0.,.03,depth));
 }

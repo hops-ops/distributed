@@ -29,6 +29,11 @@ impl Follow {
         }
     }
 
+    #[cfg(target_arch = "wasm32")]
+    pub fn active(&self) -> bool {
+        self.active || self.weight > 0.01
+    }
+
     pub fn height(&self, ordinary: f64) -> f64 {
         ordinary + (self.target - ordinary) * self.weight
     }

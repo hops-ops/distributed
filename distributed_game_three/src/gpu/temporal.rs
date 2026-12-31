@@ -13,7 +13,10 @@ use super::{
     photo, to_three, Camera, GpuApp, GpuError, GpuNode, NodeKind, RenderTarget,
     RenderTargetOptions, Renderer, Scene, Vector3,
 };
-use crate::temporal::history::{History, View};
+use crate::temporal::{
+    history::{History, View},
+    Lens,
+};
 use crate::{TemporalMode, TemporalStats, Vec3};
 use three_rs_wasm::camera::PerspectiveCamera;
 use three_rs_wasm::math::Matrix4;
@@ -28,6 +31,14 @@ fn error(e: three_rs_wasm::Error) -> GpuError {
 }
 
 impl GpuApp {
+    /// Apply a presentation-only shutter and selective focus after temporal
+    /// reconstruction. MSAA and motion-vector inspection bypass this pass.
+    pub fn set_temporal_lens(&mut self, lens: Lens) {
+        if let Some(pass) = &mut self.temporal {
+            pass.lens = lens;
+        }
+    }
+
     /// Counters for the most recent presentation. Auxiliary cameras and
     /// retained-frame reads never advance the temporal sequence.
     #[must_use]
@@ -90,6 +101,8 @@ struct CameraMotion {
     // Prefix shared with ResolveView in temporal/resolve.wgsl.
     current_from_previous: [f32; 16],
     depth_offset: [f32; 4],
+    lens: [f32; 4],
+    inverse_clip: [f32; 4],
     previous_from_clip: [f32; 16],
     local_from_clip: [f32; 16],
     sample_info: [f32; 4],
@@ -156,6 +169,7 @@ pub(super) struct Temporal {
     previous_offset: [f32; 2],
     pending: Option<Pending>,
     phase: u32,
+    lens: Lens,
     resolver: resolve::Resolver,
     input: RenderTarget,
     motion: wgpu::RenderPipeline,
@@ -359,6 +373,7 @@ impl Temporal {
             edits: Vec::new(),
             pending: None,
             phase: 0,
+            lens: Lens::default(),
             resolver,
             input,
             motion,
@@ -501,9 +516,17 @@ impl Temporal {
             .prepare(renderer, &self.camera, &self.input, output, replaced)?;
         let [u, v] = sample.depth_uv_offset();
         let previous_from_clip = self.previous_clip * world * sample.projection.inverse();
+        let lens = self.lens.parameters(restart, output[1]);
         let mut params = CameraMotion {
             current_from_previous: previous_from_clip.inverse().as_mat4().to_cols_array(),
             depth_offset: [u, v, self.previous_offset[0], self.previous_offset[1]],
+            lens,
+            inverse_clip: [
+                camera.near.recip() as f32,
+                camera.far.recip() as f32,
+                0.,
+                0.,
+            ],
             previous_from_clip: previous_from_clip.as_mat4().to_cols_array(),
             local_from_clip: (local_world * sample.projection.inverse())
                 .as_mat4()
@@ -564,7 +587,10 @@ impl Temporal {
             pass.draw(0..3, 0..1);
             self.objects.draw(&mut pass);
         }
-        let resolved = self.resolver.record(&mut encoder, &self.input)?;
+        let apply_lens = !self.debug && (lens[0] > 0. || lens[2] > 0.);
+        let resolved = self
+            .resolver
+            .record(&mut encoder, &self.input, apply_lens)?;
         renderer.queue.submit([encoder.finish()]);
         self.pending = Some(Pending {
             view,

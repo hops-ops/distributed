@@ -52,5 +52,5 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let fade=(1.-smoothstep(24.,48.,b.air.w))*(1.-smoothstep(.01,.36,climate.edge.w));
     let alpha=clamp(core*2.6+halo*.54,0.,1.)*heat*fade;
     if alpha<.01 {discard;}
-    return vec4(spark,alpha);
+    return palette_output(vec4(spark,alpha));
 }

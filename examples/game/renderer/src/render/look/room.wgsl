@@ -36,8 +36,8 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let ray=normalize(place);
     if look.room.z<.5 {
         let wet=smoothstep(1.6,.2,within)*.75;
-        return vec4(painting(at,q,ray,pixel)*(1.-wet),smoothstep(0.,.35,within));
+        return palette_output(vec4(painting(at,q,ray,pixel)*(1.-wet),smoothstep(0.,.35,within)));
     }
     let crest=exp(-within*1.6);
-    return vec4(neon(at,place*front,ray,pixel,climate.wonder.zw)+mix(NEON_COOL,NEON_WARM,crest)*crest*1.6,1.);
+    return palette_output(vec4(neon(at,place*front,ray,pixel,climate.wonder.zw)+mix(NEON_COOL,NEON_WARM,crest)*crest*1.6,1.));
 }

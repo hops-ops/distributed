@@ -101,5 +101,5 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let reaction=select(smoothstep(.17,.68,heat),emission,rich);
     let alpha=fade*clear*rim*envelope*reaction*min(.94,strength+fleck);
     if alpha<.004 { discard; }
-    return vec4(flame+vec3(3.3,1.64,.32)*fleck,alpha);
+    return palette_output(vec4(flame+vec3(3.3,1.64,.32)*fleck,alpha));
 }

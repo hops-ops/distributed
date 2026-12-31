@@ -158,10 +158,30 @@ impl Programs {
     pub async fn new(
         gpu: &super::GpuApp,
         shadows: bool,
+        material_guides: bool,
         around: &str,
         buffers: &[&super::GpuBuffer],
         scatter: Option<&scatter::Scatter>,
     ) -> Result<Self, String> {
+        let surface = [
+            around,
+            match scatter {
+                Some(_) => include_str!("avatar/scattered.wgsl"),
+                None => "fn vesper_scatter(uv:vec2<f32>) {}",
+            },
+            include_str!("avatar/surface.wgsl"),
+        ]
+        .join("\n");
+        let output = include_str!("avatar/output.wgsl");
+        let (surface, output) = if material_guides {
+            (
+                super::graphics::guide_surface(&surface),
+                super::graphics::guide_output(output),
+            )
+        } else {
+            (surface, output.to_string())
+        };
+
         let color = ShaderProgram::with_surface(
             gpu.renderer(),
             concat!(
@@ -179,16 +199,8 @@ impl Programs {
                 "\n",
                 include_str!("avatar/condition.wgsl")
             ),
-            &[
-                around,
-                match scatter {
-                    Some(_) => include_str!("avatar/scattered.wgsl"),
-                    None => "fn vesper_scatter(uv:vec2<f32>) {}",
-                },
-                include_str!("avatar/surface.wgsl"),
-            ]
-            .join("\n"),
-            include_str!("avatar/output.wgsl"),
+            &surface,
+            &output,
             buffers,
             scatter.map(|s| (&s.light, &s.sampler)).as_slice(),
         )

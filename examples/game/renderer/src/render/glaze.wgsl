@@ -2,7 +2,7 @@ fn transform_surface(vertex:VertexOut,input:LitSurface)->LitSurface{
     let s=stone_surface(vertex);
     var result=input;
     let id=craft(s);
-    let moisture=climate.haze.w*(.46+.54*max(0.,s.local_normal.y));
+    let moisture=deposition(s.position).y*(.46+.54*max(0.,s.local_normal.y));
     let paved=pavement(s);
     if use_finish(s,id) && !paved {
         result.metalness=input.metalness*.84;
@@ -28,6 +28,10 @@ fn transform_surface(vertex:VertexOut,input:LitSurface)->LitSurface{
         let wet=deposition(s.position).y;
         result.roughness=.20-.08*wet;
         result.emissive=window_light(s,view,axis*facing,wet);
+        // This pane integrates its transmitted room and reflected sky.
+        // Let the postprocess correct the reflection without obscuring
+        // the interior, retaining the glass's actual roughness guide.
+        material_reflection_owned=true;
         return result;
     }
     let R=reflect(-view,world_n);

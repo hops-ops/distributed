@@ -46,8 +46,8 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
     // The horizon completely covers the sky below it.
     let grain=(sky_rand(s.clip.xy)+sky_rand(s.clip.yx+17.)-1.)/255.;
     var land=vec3(0.);
-    if r.y<.010 {land=linear(meadows(r)*country(r,land_ahead(r)));}
-    if r.y<=0. {return vec4(shown(land)+grain,1.);}
+    if r.y<.010 {let ground=meadows(r)*country(r,land_ahead(r)); land=select(linear(ground),palette_radiance(ground),cinematic());}
+    if r.y<=0. {return vec4(sky_output(land)+grain*select(1.,.10,cinematic()),1.);}
     let sun=climate.sun.xyz;
     let day=climate.sun.w;
     var light=air(r);
@@ -71,5 +71,5 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
     light+=climate.optics.y*day*exp(-bands*bands)*.28;
     light=ranges(r,light);
     if r.y<.010 {light=mix(land,light,smoothstep(0.,.010,r.y));}
-    return vec4(shown(max(light,vec3(0.)))+grain,1.);
+    return vec4(sky_output(max(light,vec3(0.)))+grain*select(1.,.10,cinematic()),1.);
 }

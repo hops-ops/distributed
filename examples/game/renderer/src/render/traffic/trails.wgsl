@@ -98,5 +98,5 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let visibility=smoothstep(.26,.95,length(s.view_position))*(1.-smoothstep(23.,32.,length(s.view_position)));
     let a=alpha*visibility*(1.-smoothstep(.09,1.,edge))*(1.-smoothstep(duration*.23,duration,t));
     if a<.001 {discard;}
-    return vec4(c*(dusk+light*.19),a);
+    return palette_output(vec4(c*(dusk+light*.19),a));
 }

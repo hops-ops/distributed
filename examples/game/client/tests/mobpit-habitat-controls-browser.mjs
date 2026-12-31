@@ -85,6 +85,15 @@ test('graphics quality applies in place, survives a new visit and yields to a sh
 		const ready = () => page.waitForFunction(() => window.mobpit?.pit?.arrival.snapshot()?.status === 'playable');
 		await ready();
 		assert.equal(await picker.inputValue(), 'auto');
+		await page.locator('#play-tab').click();
+		const camera = control(page, 'camera');
+		assert.equal(await camera.inputValue(), 'exploration');
+		for (const [preset, radius] of [['combat', 5.6], ['overview', 12.8], ['exploration', 3.7]]) {
+			await camera.selectOption(preset);
+			await page.waitForFunction(r => Math.abs(window.mobpit.renderer.cameraState()[2] - r) < .01, radius);
+			assert.equal(await page.evaluate(() => window.mobpit.renderer.cameraPreset()), preset);
+			assert.equal(params(page).get('camera'), preset);
+		}
 		const original = new URL(page.url());
 		const renderer = await page.evaluateHandle(() => window.mobpit.renderer);
 		for (const [choice, tier] of [['low', 0], ['medium', 1], ['high', 2], ['ultra', 3], ['auto', null], ['low', 0]]) {

@@ -47,12 +47,12 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     // angles the full length of water still veils distant silhouettes.
     let sky_fill=.83+.40*smoothstep(-.34,.42,ray.y);
     let scatter=water_scatter()*ambient*sky_fill;
-    // This viewport is the game's display-referred unorm target. Decode
-    // before mixing radiance so a red fin remains visible at arm's length.
-    // Shorten the effective exposure near the bright air/water boundary.
+    // Play's retained viewport contains linear radiance. The original
+    // palette path uses its existing approximate transfer here. Shorten
+    // the effective exposure near the bright air/water boundary.
     let adaptation=1.+(.27+.33*clarity)*smoothstep(.03,.9,eye_depth);
-    let incident=raw*raw*adaptation;
-    var color=incident*transmission+scatter*scatter*(1.-transmission);
+    let incident=select(raw*raw,raw,cinematic())*adaptation;
+    var color=incident*transmission+select(scatter*scatter,palette_radiance(scatter),cinematic())*(1.-transmission);
     let sunray=water_refracted_sun();
     let hit=u.camera.xyz+ray*distance_to_hit;
     let reached=distance_to_hit<exit && distance_to_hit<40. && hit.y<column.surface.x-.02;
@@ -89,8 +89,8 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         }
         let gain=shafts*.53*(1.-exp(-path*.72))*phase_gain*daylight*(.11+.89*beam);
         let tint=mix(mix(vec3(.13,.39,.54),vec3(.19,.53,.58),column.surface.w),vec3(.42,.42,.20),water_fresh());
-        color+=tint*tint*gain*(.55+.45*clarity);
+        color+=select(tint*tint,palette_radiance(tint),cinematic())*gain*(.55+.45*clarity);
     }
     // Tiny wave lensing and absorption rise smoothly through the meniscus.
-    return vec4(sqrt(max(color,vec3(0.))),immersion);
+    return vec4(select(sqrt(max(color,vec3(0.))),color,cinematic()),immersion);
 }

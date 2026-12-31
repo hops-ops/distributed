@@ -48,7 +48,7 @@ impl Ribbons {
         props.transparent = true;
         props.force_single_pass = true;
         props.vertex_program = Some(Arc::new(
-            ShaderProgram::new(gpu.renderer(), include_str!("companion-cues.wgsl"), &[])
+            palette_shader(gpu, include_str!("companion-cues.wgsl"), &[])
                 .await
                 .map_err(|e| e.to_string())?,
         ));

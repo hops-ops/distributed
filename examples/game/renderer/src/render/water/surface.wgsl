@@ -139,9 +139,9 @@ fn sea_under_reflection(v:vec3<f32>,ray:vec3<f32>,fallback:vec3<f32>,detail:f32)
 fn shade(surface: VertexOut, base: vec4<f32>) -> vec4<f32> {
     let c=sea_surface(surface, base);
     let there=ground_present(surface.position);
-    if there>=1. || underground(surface.position)>.5 {return aired(c,surface);}
+    if there>=1. || underground(surface.position)>.5 {return aired_linear(c,surface);}
     let ray=surface.position-u.camera.xyz;
-    return vec4(mix(country(ray,length(ray)),hazed(c.rgb,surface),there),c.a);
+    return vec4(mix(palette_radiance(country(ray,length(ray))),hazed_linear(c.rgb,surface),there),c.a);
 }
 fn sea_surface(surface: VertexOut, base: vec4<f32>) -> vec4<f32> {
     let p=surface.uv*40.;let t=contact_grid[0].x;
@@ -233,15 +233,15 @@ fn sea_surface(surface: VertexOut, base: vec4<f32>) -> vec4<f32> {
         let shimmer=sea_noise(p*1.76+vec2(t*.12,-t*.09))*.19+.91;
         let green=from_rock(p);
         let haze=mix(mix(vec3(.028,.17,.24),vec3(.10,.38,.42),.24+.71*daylight),mix(vec3(.13,.14,.06),vec3(.07,.27,.24),green)*(.2+.8*daylight),fresh);
-        let underside=haze*shimmer;
+        let underside=palette_radiance(haze*shimmer);
         let mirror_ray=reflect(-eye,-n);
         let mirrored=sea_under_reflection(surface.view_position,mirror_ray,underside,detail);
         let glint=pow(max(0.,dot(sky_ray,sun)),42.)*climate.solar.w;
         let caustic=sea_noise(p*4.3+vec2(t*.13,-t*.09));
         let glow=mix(vec3(.015,.095,.13),mix(vec3(.07,.07,.03),vec3(.03,.10,.09),green),fresh)*(.30+.70*caustic)*daylight;
-        var underwater=mix(mirrored+glow,looking_out+climate.solar.rgb*glint*.14,transmitted);
-        underwater+=sea_plankton(p,sea_stirred+hull.foam,t)*(1.-ice);
-        let lit_ice=mix(underwater,vec3(.23,.42,.47)*(.32+.68*daylight),ice);
+        var underwater=mix(mirrored+palette_radiance(glow),looking_out+climate.solar.rgb*glint*.14,transmitted);
+        underwater+=palette_radiance(sea_plankton(p,sea_stirred+hull.foam,t))*(1.-ice);
+        let lit_ice=mix(underwater,palette_radiance(vec3(.23,.42,.47)*(.32+.68*daylight)),ice);
         return vec4(max(lit_ice,vec3(0.)),smoothstep(0.,.035,wade)*clipped_edge*base.a*(1.-hull.exclusion));
     }
     let f=sea_fresnel(dot(eye,n));
@@ -263,10 +263,10 @@ fn sea_surface(surface: VertexOut, base: vec4<f32>) -> vec4<f32> {
     var color=vec3(0.); var sky=backdrop;
     if fresh<1. {
         let transmission=exp(-bed.w*vec3(3.48,1.49,1.08));
-        let scatter=mix(vec3(0.021,0.46,0.50),vec3(0.01,0.21,0.36),sea*0.77);
+        let scatter=palette_radiance(mix(vec3(0.021,0.46,0.50),vec3(0.01,0.21,0.36),sea*0.77));
         var body=bed.rgb*transmission*rings+scatter*(1.-transmission)*lit;
-        body+=vec3(.021,.065,.078)*smoothstep(.002,.27,bed.w)*daylight;
-        body=mix(body,vec3(0.37,0.53,0.34)*lit,plume);
+        body+=palette_radiance(vec3(.021,.065,.078))*smoothstep(.002,.27,bed.w)*daylight;
+        body=mix(body,palette_radiance(vec3(0.37,0.53,0.34))*lit,plume);
         let concentration=clamp(1.0/max(0.22,jacobian),0.0,3.6);
         let caustic=(focus*0.44+0.14*(concentration-1.0))*exp(-wade*2.4)*smoothstep(0.,0.023,wade)*detail*liquid;
         // Tight caustic folds require directional sunlight. The diffuse sky
@@ -287,9 +287,9 @@ fn sea_surface(surface: VertexOut, base: vec4<f32>) -> vec4<f32> {
         // Only moving water stirs up additional suspended particles.
         let still=(1.-smoothstep(.12,.42,flow))*(1.-smoothstep(.38,1.2,speed));
         let scatter=(.72*still+.28*rush)*smoothstep(.025,.55,wade)*vec3f(.016,.060,.068)*lit;
-        let body=linear(bed.rgb)*through*glint*rings+silt*(1.-through*(1.-plume))+scatter;
-        let mirrored=pond_mirror(surface.view_position,reflected,linear(backdrop));
-        color=mix(color,shown(mix(body,mirrored,f)),fresh);
+        let body=select(linear(bed.rgb),bed.rgb,cinematic())*through*glint*rings+silt*(1.-through*(1.-plume))+scatter;
+        let mirrored=pond_mirror(surface.view_position,reflected,select(linear(backdrop),backdrop,cinematic()));
+        color=mix(color,sky_output(mix(body,mirrored,f)),fresh);
     }
     // Physically motivated rough specular surface: spectral slopes carry
     // roughness into the far field as unresolved capillary waves fade out.
@@ -338,19 +338,19 @@ fn sea_surface(surface: VertexOut, base: vec4<f32>) -> vec4<f32> {
         let web=sea_cells(p*6.4+whorl*0.65,4096).x;
         let lace=1.0-smoothstep(0.035,0.22,web);
         foam=foam_mass*mix(0.08+0.92*lace,0.63,foam_mass)*(0.7+0.3*pore)*liquid;
-        color=mix(color,mix(vec3(0.45,0.58,0.57),vec3(0.90,0.97,0.94),pore)*mix(0.33,1.,daylight),foam);
+        color=mix(color,palette_radiance(mix(vec3(0.45,0.58,0.57),vec3(0.90,0.97,0.94),pore)*mix(0.33,1.,daylight)),foam);
     }
     color+=vec3(.52,.95,1.03)*ripples.z*lit;
     // Wakes and footfalls, the lace of a breaking edge and tumbling crests.
     let stir=sea_stirred+hull.foam*1.3+foam*.85+.55*crest+.35*spectral_foam;
-    color+=sea_plankton(p,stir*smoothstep(0.,.05,wade),t)*liquid;
+    color+=palette_radiance(sea_plankton(p,stir*smoothstep(0.,.05,wade),t))*liquid;
     if ice>0.025 {
         let cracks=sea_cells(p*3.2+sea_noise(p*3.2)*0.4,4096).x;
         let hairline=1.0-smoothstep(0.014,0.055,cracks);
         let snow=deposition(surface.position).x*sea_noise(p*3.2);
         // It is thin and clear: a grey film on the dark water, white where it is cracked.
-        let film_=mix(color,vec3(.36,.45,.48),.30+.25*sea_noise(p*1.6));
-        let frozen=mix(film_,vec3(.86,.92,.94),max(hairline*.45,min(snow*1.6,1.)));
+        let film_=mix(color,palette_radiance(vec3(.36,.45,.48)),.30+.25*sea_noise(p*1.6));
+        let frozen=mix(film_,palette_radiance(vec3(.86,.92,.94)),max(hairline*.45,min(snow*1.6,1.)));
         color=mix(color,frozen*mix(0.34,1.0,daylight),ice);
     }
     let film=smoothstep(0.,0.035,wade)*receiver_fade*clipped_edge;

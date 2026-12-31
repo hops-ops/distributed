@@ -57,15 +57,16 @@ pub(super) async fn looks(
         .join("\n")
     };
     let surface = local_lights::surface(1, "");
-    let program = |source| {
+    let program = async |source: &str| {
         ShaderProgram::with_surface(
             gpu.renderer(),
-            source,
+            &graphics::guide_surface(source),
             if software { "" } else { &surface },
-            room_air(software),
+            &graphics::guide_output(room_air(software)),
             &climate,
             &[],
         )
+        .await
     };
     let whole = source.replace("if in_the_way(s) {discard;}", "");
     let (whole, open) =
