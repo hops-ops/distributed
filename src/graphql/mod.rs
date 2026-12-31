@@ -17,6 +17,7 @@ pub(crate) mod surface;
 mod commands;
 mod cost;
 mod filter;
+pub mod live_list;
 mod permissions;
 
 pub use client_manifest::*;
