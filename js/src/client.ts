@@ -395,6 +395,14 @@ function createAuthorizationFence(
 	// Snapshot the bind-time credential so a later first request can fence a
 	// token refresh that retained the same unverified JWT subject.
 	void read().catch((error: unknown) => onError?.(error));
+	/** Whether it is still the session's credential, as far as that can be told. */
+	const inUse = async (credential: GqlAuth): Promise<boolean> => {
+		try {
+			return sameAuthCredential(await source.getAuth(), credential);
+		} catch {
+			return true;
+		}
+	};
 	return Object.freeze({
 		read,
 		async renew(credential) {
@@ -404,8 +412,9 @@ function createAuthorizationFence(
 				return renewed;
 			} finally {
 				// Said here, for nobody else may hear it: a source that rejects closes
-				// the generation, and with it the request that was refused.
-				if (!renewed && !disposed) refused();
+				// the generation, and with it the request that was refused. It says
+				// nothing about a credential that took the place of this one meanwhile.
+				if (!renewed && !disposed && (await inUse(credential))) refused();
 			}
 		},
 		dispose(): void {
