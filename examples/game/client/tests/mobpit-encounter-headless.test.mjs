@@ -102,10 +102,12 @@ test('an arena run on celld: ready, three waves, a drop owned once and worn, kep
 		assert.equal(owned() & mask, mask);
 		assert.ok(a.seen.wardrobe.some((e) => e.status === 'looted'));
 
-		// Quick Equip is the ordinary save. The first drops are the sword or
-		// the shield; either is one more bit of gear over what is worn.
-		const item = got[0];
-		assert.ok(item === 0 || item === 1, `a common first drop, got ${item}`);
+		// Quick Equip is the ordinary save. The seed, the room and the run
+		// number decide the drops, so this first run always leaves a sword or a
+		// shield, but it may be picked up after the others. Either is one more
+		// bit of gear over what is worn.
+		const item = got.find((i) => i === 0 || i === 1);
+		assert.ok(item !== undefined, `a sword or a shield among the loot, got ${got}`);
 		const slot = ARENA.items[item].slot;
 		const gear = everyday | (slot === 'sword' ? 1 << 11 : 1 << 12);
 		const before = a.seen.wardrobe.length;
