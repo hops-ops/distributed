@@ -187,3 +187,84 @@ pub async fn a_policy_column_of_an_embedded_model_stays_hidden(db: Db) {
     let second = follow(Some(&first), second).expect("the next frame");
     assert_eq!(second["data"], asked(&engine, selection).await["data"]);
 }
+
+/// Deleted and written again between two results: the same row and values, at
+/// the revision it had, but another incarnation of it.
+pub async fn a_recreated_row_brings_its_new_incarnation(db: Db) {
+    let fixture = protocol_fixture_with_retention(db, 10).await;
+    let (tell, changes) = tokio::sync::broadcast::channel(4);
+    let engine = protocol_engine(fixture.repository.graphql_pool().into(), changes);
+    let mut stream =
+        engine.execute_stream(&user_session(), asking_for_differences(LIVE_SUBSCRIPTION));
+    let first = next_wire_frame(&mut stream).await;
+    delete_item(&fixture.repository, &fixture.bus, 2).await;
+    recreate_item(&fixture.repository, &fixture.bus, 3, "causal row").await;
+    // More than the engine's channel holds, so it has to wake every read.
+    for _ in 0..300 {
+        tell.send(ReadModelChange::new(["causal_query_views"]))
+            .expect("the engine listens");
+    }
+    let second = next_wire_frame(&mut stream).await;
+    let change = &distributed_envelope(&second)["difference"]["change"];
+    assert_eq!(
+        change,
+        &json!({ "items": [[0, { "fields": {}, "revision": ["2", "1"] }]] }),
+        "{second}"
+    );
+    let second = follow(Some(&first), second).expect("the next frame");
+    let row = &distributed_envelope(&second)["snapshot"]["records"][0];
+    assert_eq!(row["incarnation"], "2");
+}
+
+/// A query with two root fields is refused. A subscription is not when both
+/// ask the same: each counts its own frames, so the second is another first.
+pub async fn frames_of_two_root_fields_follow_each_other(db: Db) {
+    let fixture = protocol_fixture_with_rows(db).await;
+    let document =
+        "subscription { a: causal_query_views { title } b: causal_query_views { title } }";
+    let request = asking_for_differences(document);
+    let mut stream = fixture.engine.execute_stream(&user_session(), request);
+    let first = json!(stream.next().await.expect("a frame"));
+    if first["errors"].is_array() {
+        return; // Refused, as a query is.
+    }
+    let second = next_wire_frame(&mut stream).await;
+    assert!(
+        follow(Some(&first), second.clone()).is_some(),
+        "{second} does not follow {first}"
+    );
+}
+
+/// What a commit did to rows the read does not show comes with a difference
+/// as it does with a complete frame.
+pub async fn a_difference_brings_the_records_that_are_nowhere_shown(db: Db) {
+    let fixture = protocol_fixture_with_retention(db, 10).await;
+    let (repository, bus) = (&fixture.repository, &fixture.bus);
+    project_item_with_id(repository, bus, 2, "another", "another row").await;
+    let mut asking = fixture
+        .engine
+        .execute_stream(&user_session(), asking_for_differences(LIVE_SUBSCRIPTION));
+    let mut plain = fixture
+        .engine
+        .execute_stream(&user_session(), Request::new(LIVE_SUBSCRIPTION));
+    let first = next_wire_frame(&mut asking).await;
+    next_wire_frame(&mut plain).await;
+    delete_item_with_id(repository, bus, 3, "another").await;
+    let difference = next_wire_frame(&mut asking).await;
+    assert_eq!(
+        distributed_envelope(&difference)["difference"]["frame"],
+        2,
+        "{difference}"
+    );
+    let whole = next_wire_frame(&mut plain).await;
+    let pathless = |frame: &Value| -> Vec<Value> {
+        let records = &distributed_envelope(frame)["snapshot"]["records"];
+        let records = records.as_array().expect("records").iter();
+        let nowhere = records.filter(|record| record.get("path").is_none());
+        nowhere.cloned().collect()
+    };
+    let shown = follow(Some(&first), difference).expect("the next frame");
+    assert_eq!(pathless(&whole).len(), 1, "{whole}");
+    assert_eq!(pathless(&whole)[0]["tombstone"], true);
+    assert_eq!(pathless(&shown), pathless(&whole));
+}

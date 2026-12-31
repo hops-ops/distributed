@@ -3491,6 +3491,10 @@ on_each_dialect! {
         #[ignore = "review finding 2: a difference carries the database's value, not the answer"]
         a_json_null_is_the_error_it_is_in_a_query,
         a_policy_column_of_an_embedded_model_stays_hidden,
+        a_recreated_row_brings_its_new_incarnation,
+        #[ignore = "review finding 4: a subscription with two root fields is not refused"]
+        frames_of_two_root_fields_follow_each_other,
+        a_difference_brings_the_records_that_are_nowhere_shown,
     };
     projected_query_emits_exact_record_and_index_revisions_without_key_leaks,
     count_only_aggregate_emits_no_unselected_node_record_evidence,
