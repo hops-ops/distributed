@@ -43,11 +43,8 @@ export class FakeProfile {
 	fail = {};
 	/** How many turns of the event loop a tab waits for the next thing it hears. */
 	latency = () => 1;
-	/**
-	 * What `navigator.onLine` says. A browser that is connected to anything at
-	 * all says `true`, so only a request tells that there is no network.
-	 */
-	reportsOnline = true;
+	#online = true;
+	#tabs = new Set();
 	databases = new Map();
 	channels = new Set();
 	/** What each transaction asked for, in order. */
@@ -60,13 +57,30 @@ export class FakeProfile {
 		this.clock.time = start;
 	}
 
+	/**
+	 * What `navigator.onLine` says. A browser that is connected to anything at
+	 * all says `true`, so only a request tells that there is no network.
+	 */
+	get reportsOnline() {
+		return this.#online;
+	}
+
+	set reportsOnline(online) {
+		if (online === this.#online) return;
+		this.#online = online;
+		const type = online ? 'online' : 'offline';
+		for (const tab of this.#tabs) if (tab.alive && tab.hears(type)) tab.dispatch(type);
+	}
+
 	/** The wall clock. */
 	now() {
 		return this.clock.now() + this.shifted;
 	}
 
 	tab(missing = []) {
-		return new FakeTab(this, missing);
+		const tab = new FakeTab(this, missing);
+		this.#tabs.add(tab);
+		return tab;
 	}
 
 	/** Let every pending request, message and promise finish; no time passes. */
@@ -138,7 +152,7 @@ export class FakeTab {
 	/** What the disk tells this tab. */
 	line = { last: Promise.resolve() };
 	alive = true;
-	/** Which messages arrive in time; a page the browser froze hears none. */
+	/** Which messages and events of the network arrive; a page the browser froze hears none. */
 	hears = () => true;
 	/** How far the clock is ahead of the profile's, as this tab reads it. */
 	shifted = 0;

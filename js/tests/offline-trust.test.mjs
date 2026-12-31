@@ -588,7 +588,7 @@ test('opening again on the same page ends the store before', async () => {
 	await world.settle();
 	assert.equal(page.shown('all').complete, true);
 	assert.equal(page.state.unconfirmed, true);
-	assert.equal(page.tab.listenerCount(), 2, 'the store before still listens');
+	assert.equal(page.tab.listenerCount(), 3, 'the store before still listens');
 	page.openOffline(null);
 	await world.settle();
 	assertUnavailable(page, 'all');
@@ -1357,9 +1357,18 @@ test('a browser that says it is offline does not have to try', async () => {
 	await world.advance(OPENING);
 	assert.equal(json(page.shown('all').data), seen.all);
 	world.profile.reportsOnline = true;
-	page.tab.dispatch('online');
 	await world.settle();
 	assert.equal(page.shown('all').complete, false, 'now the answer can come');
+	// It loses the network again; and once more while it is frozen.
+	world.profile.reportsOnline = false;
+	await world.settle();
+	assert.equal(json(page.shown('all').data), seen.all);
+	page.tab.hears = () => false;
+	world.profile.reportsOnline = true;
+	page.tab.hears = () => true;
+	page.tab.dispatch('visibilitychange');
+	await world.settle();
+	assert.equal(page.shown('all').complete, false);
 });
 
 test('an unconfirmed copy asks until the server answers, and no longer', async () => {

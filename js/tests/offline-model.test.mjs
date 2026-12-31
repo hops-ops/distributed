@@ -247,7 +247,7 @@ class Judge {
 			assert.ok(!known.nobody, `${what}, before a server has named them`);
 			const shares = (other) => other === query || (LIST[other] && LIST[query]);
 			assert.ok(
-				!this.#world.profile.reportsOnline || [...known.unreached].some(shares),
+				!this.#world.profile.reportsOnline || known.frozen || [...known.unreached].some(shares),
 				`${what} though there is a network`
 			);
 			assert.equal(page.state.unconfirmed, page.replica.scope === undefined, what);

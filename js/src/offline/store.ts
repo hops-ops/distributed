@@ -165,6 +165,7 @@ export class OfflineStore implements OfflineCopy {
 		}
 		browser.addEventListener('visibilitychange', this.#visibilityChanged);
 		browser.addEventListener('online', this.#ask);
+		browser.addEventListener('offline', this.#fill);
 		this.#work = this.#open().catch((error: unknown) => this.#storageFailed(error));
 		for (const [key, operation] of this.#host.rendered) this.#rendered(key, operation);
 	}
@@ -396,7 +397,7 @@ export class OfflineStore implements OfflineCopy {
 	/* From disk to the screen. */
 
 	/** Show what is stored of the rendered queries that may be shown. */
-	#fill(): void {
+	readonly #fill = (): void => {
 		if (this.#filling) return;
 		this.#filling = true;
 		this.#run(async (database) => {
@@ -425,7 +426,7 @@ export class OfflineStore implements OfflineCopy {
 			}
 			this.#expire(this.#copy.size > shown);
 		});
-	}
+	};
 
 	/**
 	 * The copy is shown if there is no network, and only to the user whose it is.
@@ -566,6 +567,7 @@ export class OfflineStore implements OfflineCopy {
 		// A page may end without another event than this one.
 		this.#save();
 		// One that was frozen heard nothing, and its timers stood still.
+		this.#prune();
 		this.#expire();
 		this.#look();
 	};
@@ -629,6 +631,7 @@ export class OfflineStore implements OfflineCopy {
 		this.#browser.clearTimeout(this.#askTimer);
 		this.#browser.removeEventListener?.('visibilitychange', this.#visibilityChanged);
 		this.#browser.removeEventListener?.('online', this.#ask);
+		this.#browser.removeEventListener?.('offline', this.#fill);
 		for (const { stop } of this.#watched.values()) stop();
 		this.#watched.clear();
 		this.#drop();
