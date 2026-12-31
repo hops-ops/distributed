@@ -918,7 +918,7 @@ where
         known.register_schema((*table).clone()).unwrap();
     }
     registry(&store, &known).await;
-    let mut published = store.changes();
+    let mut published = store.changes().await;
     let engine = build(rng, &tables, pool, &mut log);
     let inner = &engine.inner;
 
@@ -1055,7 +1055,7 @@ where
 }
 
 trait ChangeSource {
-    fn changes(&self) -> broadcast::Receiver<ReadModelChange>;
+    async fn changes(&self) -> broadcast::Receiver<ReadModelChange>;
 }
 
 /// The seeds to run: the first few, unless the environment names others.
@@ -1090,7 +1090,7 @@ mod sqlite {
     use super::*;
 
     impl ChangeSource for crate::SqliteRepository {
-        fn changes(&self) -> broadcast::Receiver<ReadModelChange> {
+        async fn changes(&self) -> broadcast::Receiver<ReadModelChange> {
             self.read_model_changes()
         }
     }
@@ -1130,8 +1130,8 @@ mod postgres {
     use crate::sqlx_repo::postgres_test_schema::postgres_test_schema;
 
     impl ChangeSource for crate::PostgresRepository {
-        fn changes(&self) -> broadcast::Receiver<ReadModelChange> {
-            self.read_model_changes()
+        async fn changes(&self) -> broadcast::Receiver<ReadModelChange> {
+            from_here(self.read_model_changes()).await
         }
     }
 

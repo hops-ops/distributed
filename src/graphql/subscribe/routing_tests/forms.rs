@@ -833,6 +833,7 @@ async fn postgres() {
         .bootstrap_table_schema_for_dev(&registry())
         .await
         .unwrap();
-    let engine = || engine(pool.clone(), store.read_model_changes());
+    let changes = from_here(store.read_model_changes()).await;
+    let engine = || engine(pool.clone(), changes.resubscribe());
     each_form_executes_only_the_reads_a_commit_alters(&pool, &store, engine).await;
 }
