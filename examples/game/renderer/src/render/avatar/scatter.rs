@@ -18,8 +18,8 @@ use distributed_game_three::wgpu::{self, util::DeviceExt};
 /// Texels along a side of the atlas. On a face one of them is about a millimetre.
 const SIZE: u32 = 1024;
 /// The standard deviation of each blur, mm. Every one is a mip of the last: the wider
-/// it is, the fewer texels it needs.
-const WIDTHS: [f32; 3] = [0.5, 1.4, 4.];
+/// it is, the fewer texels it needs. scattered.wgsl has the share of each.
+const WIDTHS: [f32; 3] = [0.6, 1.2, 2.5];
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// What shines on the flat skin, and the skin itself. All else is on layer 0 alone.
 const LAYER: u32 = 1;

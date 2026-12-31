@@ -50,9 +50,21 @@ class Skin {
 			this.faces.push([i, j, h]);
 		}
 		for (const n of this.n) n?.normalize();
-		this.brow = this.faces.filter((face) =>
-			face.every((i) => this.q[i].z > 80 && this.q[i].y > 0 && this.q[i].y < 48)
-		);
+		// Where the brows are, in the head's quarter of the atlas. The face mesh has no
+		// record of its vertices in the template, but they lie at the same places.
+		const { index, attributes } = ctx.group.getObjectByName('Face').geometry;
+		const key = (p) => p.toArray().map(Math.fround).join();
+		const ids = new Map();
+		this.p.forEach((p, i) => ids.set(key(p), i));
+		const id = (i) => ids.get(key(V().fromBufferAttribute(attributes.position, i)));
+		const at = (i) => [2 * attributes.uv.getX(i), 2 * attributes.uv.getY(i) - 1];
+		this.brow = [];
+		for (let k = 0; k < index.count; k += 3) {
+			const corners = [0, 1, 2].map((c) => index.getX(k + c));
+			const places = corners.map(at);
+			if (places.every(([x, y]) => abs(x - 0.5) < 0.2 && y > 0.6 && y < 0.74))
+				this.brow.push([places, corners.map(id)]);
+		}
 	}
 
 	place(face, w) {
@@ -69,20 +81,13 @@ class Skin {
 		};
 	}
 
-	// The brow seen from the front, in millimetres of the template.
-	front(x, y) {
-		let best;
-		for (const face of this.brow) {
-			const [a, b, c] = face.map((i) => this.q[i]);
-			const det = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
-			if (abs(det) < 1e-6) continue;
-			const u = ((x - a.x) * (c.y - a.y) - (y - a.y) * (c.x - a.x)) / det;
-			const v = ((y - a.y) * (b.x - a.x) - (x - a.x) * (b.y - a.y)) / det;
-			if (u < 0 || v < 0 || u + v > 1) continue;
-			const at = this.place(face, [1 - u - v, u, v]);
-			if (!best || at.q.z > best.q.z) best = at;
+	atlas(x, y) {
+		for (const [[a, b, c], face] of this.brow) {
+			const det = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+			const u = ((x - a[0]) * (c[1] - a[1]) - (y - a[1]) * (c[0] - a[0])) / det;
+			const v = ((y - a[1]) * (b[0] - a[0]) - (x - a[0]) * (b[1] - a[1])) / det;
+			if (u >= 0 && v >= 0 && u + v <= 1) return this.place(face, [1 - u - v, u, v]);
 		}
-		return best;
 	}
 
 	// `density` is the number of hairs to a square millimetre of this face.
@@ -153,48 +158,65 @@ class Hairs extends Strips {
 	}
 }
 
-// Each brow hair turns from nearly upright at the nose to lying along the ridge
+// The brows grow where the photographed ones lie (footage/grow.py), which are the hair
+// between these. Each hair turns from nearly upright at the nose to lying along the ridge
 // at the temple. Those above the ridge point down to it, those below up.
 function brows(ctx, skin) {
 	const refined = ctx.options.frame === 'female';
 	const out = new Hairs(),
 		rand = random(96);
-	const ridge = (f) =>
-		refined
-			? 18.3 + 4.1 * sin(f * 2.37) - 4.9 * smooth(0.63, 1, f)
-			: 16.4 + 5.2 * sin(f * 2.45) - 5 * smooth(0.6, 1, f);
-	for (const side of [1, -1])
-		for (let i = 0; i < (refined ? 400 : 320); i++) {
-			// Thin out at both ends instead of stopping at a line.
-			const f = clamp(mix(rand(), 0.5 + (rand() - 0.5) * 0.8, 0.3) + (rand() - 0.5) * 0.06);
-			const half = (refined ? 2.4 : 3.3) * mix(0.72, 1, smooth(0, 0.2, f)) * mix(1, 0.32, smooth(0.45, 1, f));
+	// The studio's strip under the hairs, all that is left of a brow at a distance.
+	const strip = ctx.group.getObjectByName('Brows').geometry.attributes.position;
+	let corner = 0;
+	for (const side of [1, -1]) {
+		const line = ctx.data.photographedBrow[side > 0 ? 'left' : 'right'];
+		const last = line.length - 1;
+		const ridge = (f) => {
+			const i = min(last - 1, Math.floor(f * last));
+			return line[i].map((v, k) => mix(v, line[i + 1][k], f * last - i));
+		};
+		const [start, end] = [0.2, 0.8].map((f) => skin.atlas(0.5 + side * ridge(f)[0], ridge(f)[1]).p);
+		// Of the atlas to a millimetre of this face.
+		const unit = hypot(ridge(0.8)[0] - ridge(0.2)[0], ridge(0.8)[1] - ridge(0.2)[1]) / (end.distanceTo(start) / mm);
+		const widest = max(...line.map(([, , half]) => half));
+		for (let i = 0; i <= 24; i++)
+			for (const k of [-1, 1]) {
+				const [x, y, half] = ridge(i / 24);
+				const { p, n } = skin.atlas(0.5 + side * x, y + 0.7 * k * half * smooth(0, 3, min(i, 24 - i)));
+				strip.setXYZ(corner++, ...p.addScaledVector(n, 0.4 * mm));
+			}
+		for (let i = 0; i < (refined ? 330 : 380); ) {
+			const f = rand();
+			const [x, y, half] = ridge(f);
+			if (rand() > half / widest) continue;
+			i++;
 			const across = rand() + rand() - 1;
-			const x = 10.5 + 45 * f,
-				y = ridge(f) + across * half;
-			const length = (refined ? 5.2 : 6) * (0.62 + 0.6 * rand()) * mix(1, 0.72, smooth(0.6, 1, f));
+			const length = (refined ? 5.2 : 6.4) * (0.62 + 0.6 * rand()) * mix(1, 0.72, smooth(0.6, 1, f));
+			const [before, after] = [ridge(max(0, f - 0.1)), ridge(min(1, f + 0.1))];
 			// Degrees above the horizontal, towards the temple.
 			const turn =
-				mix(82, 24, smooth(0, 0.34, f)) -
-				42 * smooth(0.45, 1, f) -
+				(Math.atan2(after[1] - before[1], after[0] - before[0]) * 180) / PI +
+				mix(62, 8, smooth(0, 0.36, f)) -
 				across * mix(8, 24, smooth(0.1, 0.4, f)) +
 				(rand() - 0.5) * 22;
 			const curl = -(8 + 16 * rand());
 			const points = [];
-			let at = [x, y],
+			let at = [x, y + across * half],
 				root;
 			for (let j = 0; j <= 3; j++) {
-				const here = skin.front(at[0] * side, at[1]);
+				const here = skin.atlas(0.5 + side * at[0], at[1]);
 				if (!here) break;
 				root ??= here;
 				points.push(here.p.addScaledVector(root.n, [0.1, 0.75, 1, 0.8][j] * mm));
 				const a = ((turn + curl * j) * PI) / 180;
-				at = [at[0] + (cos(a) * length) / 3, at[1] + (sin(a) * length) / 3];
+				at = [at[0] + (cos(a) * length * unit) / 3, at[1] + (sin(a) * length * unit) / 3];
 			}
 			if (points.length < 4) continue;
-			const width = ((refined ? 0.26 : 0.23) + 0.1 * rand()) * mm;
+			const width = (0.2 + 0.1 * rand()) * mm;
 			const light = (refined ? 0.13 : 0.2) + 0.4 * rand() ** 1.5;
 			out.hair(points, root.n, width, light, { id: root.id });
 		}
+	}
 	out.replace(ctx, 'Brow_strands');
 }
 

@@ -14,10 +14,14 @@ over the surface, and pores and threads are not, so the two are treated apart:
 2. Tone. What is left of the difference is blended over centimetres.
 3. Detail. The view that sees a patch best gives it all that is finer, since an
    average of views a pixel apart has no pores. Views hand over within millimetres.
+   Beside a nose one stops where the next begins, and they do not agree there. So a
+   view gives how a texel differs from its neighbours and not its colour, and the map
+   is the one that has these differences and the tone: no edge is left between views.
 """
 
 import cv2
 import numpy as np
+from scipy.fft import dctn, idctn
 
 np.seterr(divide="ignore", over="ignore", invalid="ignore")
 COARSE = 256  # texels along the map the light is solved on
@@ -107,6 +111,24 @@ def blur(a, sigma):
     return cv2.GaussianBlur(cv2.copyMakeBorder(a, 0, 0, pad, pad, cv2.BORDER_WRAP), (0, 0), sigma)[:, pad:-pad]
 
 
+def join(steps, tones):
+    """The map whose neighbours differ by `steps`, across and down, and which is `tones`
+    where it is blurred: least squares, which cosines solve at once."""
+    size = len(tones)
+    out = np.empty_like(tones)
+    turn = 2 - 2 * np.cos(np.pi * np.arange(size, dtype=np.float32) / size)
+    keep = (TONE / size) ** 2
+    for k in range(3):
+        across, down = (step[..., k] for step in steps)
+        gather = keep * tones[..., k]
+        gather[:, :-1] -= across
+        gather[:, 1:] += across
+        gather[:-1] -= down
+        gather[1:] += down
+        out[..., k] = idctn(dctn(gather, norm="ortho", workers=4) / (turn[:, None] + turn + keep), norm="ortho", workers=4)
+    return out
+
+
 def fuse(samples, size, light=True, tone=True):
     """samples: a function that yields, per view, dictionaries with u, v, color (BGR 0 to
     255), normal in the room, turn (room to camera), sight (0 to 1, how squarely it was
@@ -150,7 +172,8 @@ def fuse(samples, size, light=True, tone=True):
         shared = common(color, normal, total[seen])
         moved = basis(normal) @ shared
         before, after = (float(np.std(v.mean(1))) for v in (color, color - moved))
-    detail, tones = np.zeros((size, size, 4), np.float32), None
+    detail = np.zeros((size, size, 4), np.float32)
+    steps = [np.zeros((size, size - 1, 4), np.float32), np.zeros((size - 1, size, 4), np.float32)]
     sigma = small / TONE
     kept = []
     first = np.argmax(best, 0)
@@ -167,28 +190,36 @@ def fuse(samples, size, light=True, tone=True):
         if tone:
             weight = (fade * low[..., 4] / np.maximum(there[..., 0], 1e-6) + 1e-5 * (inside > 0))[..., None]
             kept.append((own, weight))
-        x, y = (s["u"] * small - 0.5).astype(np.float32), (s["v"] * small - 0.5).astype(np.float32)
-        side = int(np.ceil(np.sqrt(len(x))))
-        grid = lambda a: np.pad(a, (0, side * side - len(a))).reshape(side, side)
-        base = cv2.remap(own.astype(np.float32), grid(x), grid(y), cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE).reshape(-1, 3)[: len(x)]
         if tone:
+            x, y = (s["u"] * small - 0.5).astype(np.float32), (s["v"] * small - 0.5).astype(np.float32)
+            side = int(np.ceil(np.sqrt(len(x))))
+            grid = lambda a: np.pad(a, (0, side * side - len(a))).reshape(side, side)
             mine = near[i] * blur(((first == i) & (best[i] > 0)).astype(np.float32), 2)
             share = cv2.remap(mine, grid(x), grid(y), cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE).reshape(-1, 1)[: len(x)] + 1e-4
         else:
             share = s["best"][:, None] ** 4
-        detail += splat((s["u"], s["v"]), size, np.hstack([((color - base) if tone else color) * share, share]))
+        own = splat((s["u"], s["v"]), size, np.hstack([color * share, share]))
+        detail += own
+        if tone:
+            own[..., :3] /= np.maximum(own[..., 3:], 1e-12)
+            for step, (a, b) in zip(steps, ((own[:, :-1], own[:, 1:]), (own[:-1], own[1:]))):
+                weight = np.minimum(a[..., 3:], b[..., 3:])
+                step[..., :3] += (b[..., :3] - a[..., :3]) * weight
+                step[..., 3:] += weight
     seen = detail[..., 3] > 0
-    out = detail[..., :3] / np.where(seen, detail[..., 3], 1)[..., None]
     if tone:
         total = sum(w for _, w in kept)
         tones = sum(o * w for o, w in kept) / np.maximum(total, 1e-12)
         tones = blur(np.where(total > 0, tones, 0) * (total > 0), sigma / 2) / np.maximum(blur((total[..., 0] > 0).astype(np.float32), sigma / 2), 1e-3)[..., None]
-        out += cv2.resize(tones.astype(np.float32), (size, size), interpolation=cv2.INTER_LINEAR)
+        tones = cv2.resize(tones.astype(np.float32), (size, size), interpolation=cv2.INTER_LINEAR)
+        out = join([step[..., :3] / np.maximum(step[..., 3:], 1e-12) for step in steps], tones)
         # The last a view shows of a surface that turns away is backdrop and glare. A gap
         # takes its colour from further in.
         rim = int(size * RIM)
         whole = cv2.morphologyEx(seen.astype(np.uint8), cv2.MORPH_CLOSE, np.ones((7, 7), np.uint8))
         seen &= cv2.erode(whole, np.ones((2 * rim + 1, 2 * rim + 1), np.uint8)) > 0
+    else:
+        out = detail[..., :3] / np.where(seen, detail[..., 3], 1)[..., None]
     # Accelerate raises floating-point flags in matmul for nothing, so look at the numbers.
     assert np.isfinite(each).all() and np.isfinite(shared).all() and np.isfinite(out).all()
     record = {

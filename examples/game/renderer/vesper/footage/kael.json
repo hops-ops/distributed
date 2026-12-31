@@ -12,220 +12,81 @@
 	"views": [
 		{
 			"view": "actor-head/Rest_0_000",
-			"held_out": false,
 			"prompt": "A raw, unretouched catalogue photograph, front view, close on the head and shoulders of a 35 year old man with thick dark brown hair combed straight back from the forehead in a swept-back style, short at the sides, and a short, dense, neatly trimmed full dark brown beard and moustache. Olive tanned skin with visible pores and fine lines, dark brown eyebrows, green eyes, calm neutral expression with closed lips. He wears a well-worn mid-blue denim trucker jacket with its collar, open at the front over a plain white vest top. Every strand of the hair and beard is sharply resolved. Completely even, flat, shadowless light from all sides, no shine. Empty, plain, uniform mid-grey background with nothing else in the picture. Extremely sharp and high resolution.",
 			"kept": 0.0,
-			"seconds": 163
+			"seconds": 105
 		},
 		{
 			"view": "actor-head/Rest_0_002",
-			"held_out": false,
 			"prompt": "A raw, unretouched catalogue photograph, three-quarter view from the subject's left, close on the head and shoulders of a 35 year old man with thick dark brown hair combed straight back from the forehead in a swept-back style, short at the sides, and a short, dense, neatly trimmed full dark brown beard and moustache. Olive tanned skin with visible pores and fine lines, dark brown eyebrows, green eyes, calm neutral expression with closed lips. He wears a well-worn mid-blue denim trucker jacket with its collar, open at the front over a plain white vest top. Every strand of the hair and beard is sharply resolved. Completely even, flat, shadowless light from all sides, no shine. Empty, plain, uniform mid-grey background with nothing else in the picture. Extremely sharp and high resolution.",
-			"kept": 0.3586,
-			"seconds": 263
+			"kept": 0.3719,
+			"seconds": 115
 		},
 		{
 			"view": "actor-head/Rest_0_014",
-			"held_out": false,
 			"prompt": "A raw, unretouched catalogue photograph, three-quarter view from the subject's right, close on the head and shoulders of a 35 year old man with thick dark brown hair combed straight back from the forehead in a swept-back style, short at the sides, and a short, dense, neatly trimmed full dark brown beard and moustache. Olive tanned skin with visible pores and fine lines, dark brown eyebrows, green eyes, calm neutral expression with closed lips. He wears a well-worn mid-blue denim trucker jacket with its collar, open at the front over a plain white vest top. Every strand of the hair and beard is sharply resolved. Completely even, flat, shadowless light from all sides, no shine. Empty, plain, uniform mid-grey background with nothing else in the picture. Extremely sharp and high resolution.",
-			"kept": 0.3637,
-			"seconds": 172
+			"kept": 0.351,
+			"seconds": 127
 		},
 		{
 			"view": "actor-head/Rest_0_004",
-			"held_out": false,
 			"prompt": "A raw, unretouched catalogue photograph, side view from the subject's left, close on the head and shoulders of a 35 year old man with thick dark brown hair combed straight back from the forehead in a swept-back style, short at the sides, and a short, dense, neatly trimmed full dark brown beard and moustache. Olive tanned skin with visible pores and fine lines, dark brown eyebrows, green eyes, calm neutral expression with closed lips. He wears a well-worn mid-blue denim trucker jacket with its collar, open at the front over a plain white vest top. Every strand of the hair and beard is sharply resolved. Completely even, flat, shadowless light from all sides, no shine. Empty, plain, uniform mid-grey background with nothing else in the picture. Extremely sharp and high resolution.",
-			"kept": 0.5174,
-			"seconds": 167
+			"kept": 0.5514,
+			"seconds": 120
 		},
 		{
 			"view": "actor-head/Rest_0_012",
-			"held_out": false,
 			"prompt": "A raw, unretouched catalogue photograph, side view from the subject's right, close on the head and shoulders of a 35 year old man with thick dark brown hair combed straight back from the forehead in a swept-back style, short at the sides, and a short, dense, neatly trimmed full dark brown beard and moustache. Olive tanned skin with visible pores and fine lines, dark brown eyebrows, green eyes, calm neutral expression with closed lips. He wears a well-worn mid-blue denim trucker jacket with its collar, open at the front over a plain white vest top. Every strand of the hair and beard is sharply resolved. Completely even, flat, shadowless light from all sides, no shine. Empty, plain, uniform mid-grey background with nothing else in the picture. Extremely sharp and high resolution.",
-			"kept": 0.5452,
-			"seconds": 178
+			"kept": 0.572,
+			"seconds": 117
 		},
 		{
 			"view": "actor-head/Rest_0_006",
-			"held_out": false,
 			"prompt": "A raw, unretouched catalogue photograph, rear view from the subject's left, close on the head and shoulders of a 35 year old man with thick dark brown hair combed straight back from the forehead in a swept-back style, short at the sides, and a short, dense, neatly trimmed full dark brown beard and moustache. Olive tanned skin with visible pores and fine lines, dark brown eyebrows, green eyes, calm neutral expression with closed lips. He wears a well-worn mid-blue denim trucker jacket with its collar, open at the front over a plain white vest top. Every strand of the hair and beard is sharply resolved. Completely even, flat, shadowless light from all sides, no shine. Empty, plain, uniform mid-grey background with nothing else in the picture. Extremely sharp and high resolution.",
-			"kept": 0.5288,
-			"seconds": 195
+			"kept": 0.4958,
+			"seconds": 101
 		},
 		{
 			"view": "actor-head/Rest_0_010",
-			"held_out": false,
 			"prompt": "A raw, unretouched catalogue photograph, rear view from the subject's right, close on the head and shoulders of a 35 year old man with thick dark brown hair combed straight back from the forehead in a swept-back style, short at the sides, and a short, dense, neatly trimmed full dark brown beard and moustache. Olive tanned skin with visible pores and fine lines, dark brown eyebrows, green eyes, calm neutral expression with closed lips. He wears a well-worn mid-blue denim trucker jacket with its collar, open at the front over a plain white vest top. Every strand of the hair and beard is sharply resolved. Completely even, flat, shadowless light from all sides, no shine. Empty, plain, uniform mid-grey background with nothing else in the picture. Extremely sharp and high resolution.",
-			"kept": 0.6697,
-			"seconds": 185
+			"kept": 0.667,
+			"seconds": 108
 		},
 		{
 			"view": "actor-head/Rest_0_008",
-			"held_out": false,
 			"prompt": "A raw, unretouched catalogue photograph, back view, seen from directly behind, close on the head and shoulders of a 35 year old man with thick dark brown hair combed straight back from the forehead in a swept-back style, short at the sides, and a short, dense, neatly trimmed full dark brown beard and moustache. Olive tanned skin with visible pores and fine lines, dark brown eyebrows, green eyes, calm neutral expression with closed lips. He wears a well-worn mid-blue denim trucker jacket with its collar, open at the front over a plain white vest top. Every strand of the hair and beard is sharply resolved. Completely even, flat, shadowless light from all sides, no shine. Empty, plain, uniform mid-grey background with nothing else in the picture. Extremely sharp and high resolution.",
-			"kept": 0.8602,
-			"seconds": 176
-		},
-		{
-			"view": "actor/Rest_0_000",
-			"held_out": false,
-			"prompt": "A raw, unretouched catalogue photograph, front view, of the upper body of a lean, athletic 35 year old man with thick dark brown hair combed straight back, short at the sides, and a short, dense, trimmed full dark brown beard, olive tanned skin, from the hips up to the head, standing upright, his straight arms held out away from his sides with open hands. He wears a well-worn mid-blue denim trucker jacket, open at the front over a plain white vest top, and dark indigo jeans. The jacket is heavy cotton twill with a clearly visible diagonal weave, faded paler along the seams, the cuffs, the collar edge and the elbows, with rows of copper-coloured topstitching, a yoke seam across the chest and the back, two buttoned chest pocket flaps, a waistband, and soft creases at the inside of the elbows and under the arms. No logos, no patches, no print. Completely even, flat, shadowless light from all sides, no shine. Empty, plain, uniform mid-grey background with nothing else in the picture. Extremely sharp and high resolution, every thread in focus.",
-			"kept": 0.0715,
-			"seconds": 170
-		},
-		{
-			"view": "actor/Rest_0_002",
-			"held_out": false,
-			"prompt": "A raw, unretouched catalogue photograph, three-quarter view from the subject's left, of the upper body of a lean, athletic 35 year old man with thick dark brown hair combed straight back, short at the sides, and a short, dense, trimmed full dark brown beard, olive tanned skin, from the hips up to the head, standing upright, his straight arms held out away from his sides with open hands. He wears a well-worn mid-blue denim trucker jacket, open at the front over a plain white vest top, and dark indigo jeans. The jacket is heavy cotton twill with a clearly visible diagonal weave, faded paler along the seams, the cuffs, the collar edge and the elbows, with rows of copper-coloured topstitching, a yoke seam across the chest and the back, two buttoned chest pocket flaps, a waistband, and soft creases at the inside of the elbows and under the arms. No logos, no patches, no print. Completely even, flat, shadowless light from all sides, no shine. Empty, plain, uniform mid-grey background with nothing else in the picture. Extremely sharp and high resolution, every thread in focus.",
-			"kept": 0.6159,
-			"seconds": 242
-		},
-		{
-			"view": "actor/Rest_0_014",
-			"held_out": false,
-			"prompt": "A raw, unretouched catalogue photograph, three-quarter view from the subject's right, of the upper body of a lean, athletic 35 year old man with thick dark brown hair combed straight back, short at the sides, and a short, dense, trimmed full dark brown beard, olive tanned skin, from the hips up to the head, standing upright, his straight arms held out away from his sides with open hands. He wears a well-worn mid-blue denim trucker jacket, open at the front over a plain white vest top, and dark indigo jeans. The jacket is heavy cotton twill with a clearly visible diagonal weave, faded paler along the seams, the cuffs, the collar edge and the elbows, with rows of copper-coloured topstitching, a yoke seam across the chest and the back, two buttoned chest pocket flaps, a waistband, and soft creases at the inside of the elbows and under the arms. No logos, no patches, no print. Completely even, flat, shadowless light from all sides, no shine. Empty, plain, uniform mid-grey background with nothing else in the picture. Extremely sharp and high resolution, every thread in focus.",
-			"kept": 0.617,
-			"seconds": 195
-		},
-		{
-			"view": "actor/Rest_0_004",
-			"held_out": false,
-			"prompt": "A raw, unretouched catalogue photograph, side view from the subject's left, of the upper body of a lean, athletic 35 year old man with thick dark brown hair combed straight back, short at the sides, and a short, dense, trimmed full dark brown beard, olive tanned skin, from the hips up to the head, standing upright, his near arm stretched out straight towards the camera with its open hand in front of his hip, his far arm out of sight behind him. He wears a well-worn mid-blue denim trucker jacket, open at the front over a plain white vest top that is tucked into dark indigo jeans. Below the hem of the jacket there is only dark denim. The jacket is heavy cotton twill with a clearly visible diagonal weave, faded paler along the seams, the cuffs, the collar edge and the elbows, with rows of copper-coloured topstitching, a yoke seam across the chest and the back, two buttoned chest pocket flaps, a waistband, and soft creases at the inside of the elbows and under the arms. No logos, no patches, no print. Completely even, flat, shadowless light from all sides, no shine. Empty, plain, uniform mid-grey background with nothing else in the picture. Extremely sharp and high resolution, every thread in focus.",
-			"kept": 0.5802,
-			"seconds": 543
-		},
-		{
-			"view": "actor/Rest_0_012",
-			"held_out": false,
-			"prompt": "A raw, unretouched catalogue photograph, side view from the subject's right, of the upper body of a lean, athletic 35 year old man with thick dark brown hair combed straight back, short at the sides, and a short, dense, trimmed full dark brown beard, olive tanned skin, from the hips up to the head, standing upright, his near arm stretched out straight towards the camera with its open hand in front of his hip, his far arm out of sight behind him. He wears a well-worn mid-blue denim trucker jacket, open at the front over a plain white vest top that is tucked into dark indigo jeans. Below the hem of the jacket there is only dark denim. The jacket is heavy cotton twill with a clearly visible diagonal weave, faded paler along the seams, the cuffs, the collar edge and the elbows, with rows of copper-coloured topstitching, a yoke seam across the chest and the back, two buttoned chest pocket flaps, a waistband, and soft creases at the inside of the elbows and under the arms. No logos, no patches, no print. Completely even, flat, shadowless light from all sides, no shine. Empty, plain, uniform mid-grey background with nothing else in the picture. Extremely sharp and high resolution, every thread in focus.",
-			"kept": 0.5789,
-			"seconds": 554
-		},
-		{
-			"view": "actor/Rest_0_006",
-			"held_out": false,
-			"prompt": "A raw, unretouched catalogue photograph, rear view from the subject's left, of the upper body of a lean, athletic 35 year old man with thick dark brown hair combed straight back, short at the sides, and a short, dense, trimmed full dark brown beard, olive tanned skin, from the hips up to the head, standing upright, his straight arms held out away from his sides with open hands. He wears a well-worn mid-blue denim trucker jacket, open at the front over a plain white vest top that is tucked into dark indigo jeans. Below the hem of the jacket there is only dark denim. The jacket is heavy cotton twill with a clearly visible diagonal weave, faded paler along the seams, the cuffs, the collar edge and the elbows, with rows of copper-coloured topstitching, a yoke seam across the chest and the back, two buttoned chest pocket flaps, a waistband, and soft creases at the inside of the elbows and under the arms. No logos, no patches, no print. Completely even, flat, shadowless light from all sides, no shine. Empty, plain, uniform mid-grey background with nothing else in the picture. Extremely sharp and high resolution, every thread in focus.",
-			"kept": 0.214,
-			"seconds": 276
-		},
-		{
-			"view": "actor/Rest_0_010",
-			"held_out": false,
-			"prompt": "A raw, unretouched catalogue photograph, rear view from the subject's right, of the upper body of a lean, athletic 35 year old man with thick dark brown hair combed straight back, short at the sides, and a short, dense, trimmed full dark brown beard, olive tanned skin, from the hips up to the head, standing upright, his straight arms held out away from his sides with open hands. He wears a well-worn mid-blue denim trucker jacket, open at the front over a plain white vest top that is tucked into dark indigo jeans. Below the hem of the jacket there is only dark denim. The jacket is heavy cotton twill with a clearly visible diagonal weave, faded paler along the seams, the cuffs, the collar edge and the elbows, with rows of copper-coloured topstitching, a yoke seam across the chest and the back, two buttoned chest pocket flaps, a waistband, and soft creases at the inside of the elbows and under the arms. No logos, no patches, no print. Completely even, flat, shadowless light from all sides, no shine. Empty, plain, uniform mid-grey background with nothing else in the picture. Extremely sharp and high resolution, every thread in focus.",
-			"kept": 0.4675,
-			"seconds": 416
-		},
-		{
-			"view": "actor/Rest_0_008",
-			"held_out": false,
-			"prompt": "A raw, unretouched catalogue photograph, back view, seen from directly behind, of the upper body of a lean, athletic 35 year old man with thick dark brown hair combed straight back, short at the sides, and a short, dense, trimmed full dark brown beard, olive tanned skin, from the hips up to the head, standing upright, his straight arms held out away from his sides with open hands. He wears a well-worn mid-blue denim trucker jacket, open at the front over a plain white vest top that is tucked into dark indigo jeans. Below the hem of the jacket there is only dark denim. The jacket is heavy cotton twill with a clearly visible diagonal weave, faded paler along the seams, the cuffs, the collar edge and the elbows, with rows of copper-coloured topstitching, a yoke seam across the chest and the back, two buttoned chest pocket flaps, a waistband, and soft creases at the inside of the elbows and under the arms. No logos, no patches, no print. Completely even, flat, shadowless light from all sides, no shine. Empty, plain, uniform mid-grey background with nothing else in the picture. Extremely sharp and high resolution, every thread in focus.",
-			"kept": 0.9093,
-			"seconds": 398
+			"kept": 0.8542,
+			"seconds": 108
 		},
 		{
 			"view": "actor-head/Rest_35_000",
-			"held_out": false,
 			"prompt": "A raw, unretouched catalogue photograph, front view, camera looking down from above, close on the head and shoulders of a 35 year old man with thick dark brown hair combed straight back from the forehead in a swept-back style, short at the sides, and a short, dense, neatly trimmed full dark brown beard and moustache. Olive tanned skin with visible pores and fine lines, dark brown eyebrows, green eyes, calm neutral expression with closed lips. He wears a well-worn mid-blue denim trucker jacket with its collar, open at the front over a plain white vest top. Every strand of the hair and beard is sharply resolved. Completely even, flat, shadowless light from all sides, no shine. Empty, plain, uniform mid-grey background with nothing else in the picture. Extremely sharp and high resolution.",
-			"kept": 0.6395,
-			"seconds": 188
+			"kept": 0.4496,
+			"seconds": 118
 		},
 		{
 			"view": "actor-head/Rest_35_004",
-			"held_out": false,
 			"prompt": "A raw, unretouched catalogue photograph, side view from the subject's left, camera looking down from above, close on the head and shoulders of a 35 year old man with thick dark brown hair combed straight back from the forehead in a swept-back style, short at the sides, and a short, dense, neatly trimmed full dark brown beard and moustache. Olive tanned skin with visible pores and fine lines, dark brown eyebrows, green eyes, calm neutral expression with closed lips. He wears a well-worn mid-blue denim trucker jacket with its collar, open at the front over a plain white vest top. Every strand of the hair and beard is sharply resolved. Completely even, flat, shadowless light from all sides, no shine. Empty, plain, uniform mid-grey background with nothing else in the picture. Extremely sharp and high resolution.",
-			"kept": 0.8122,
-			"seconds": 167
+			"kept": 0.7943,
+			"seconds": 123
 		},
 		{
 			"view": "actor-head/Rest_35_012",
-			"held_out": false,
 			"prompt": "A raw, unretouched catalogue photograph, side view from the subject's right, camera looking down from above, close on the head and shoulders of a 35 year old man with thick dark brown hair combed straight back from the forehead in a swept-back style, short at the sides, and a short, dense, neatly trimmed full dark brown beard and moustache. Olive tanned skin with visible pores and fine lines, dark brown eyebrows, green eyes, calm neutral expression with closed lips. He wears a well-worn mid-blue denim trucker jacket with its collar, open at the front over a plain white vest top. Every strand of the hair and beard is sharply resolved. Completely even, flat, shadowless light from all sides, no shine. Empty, plain, uniform mid-grey background with nothing else in the picture. Extremely sharp and high resolution.",
-			"kept": 0.8321,
-			"seconds": 190
-		},
-		{
-			"view": "actor-high/Rest_35_000",
-			"held_out": false,
-			"prompt": "A raw, unretouched catalogue photograph, front view, camera looking down from above, of the upper body of a lean, athletic 35 year old man with thick dark brown hair combed straight back, short at the sides, and a short, dense, trimmed full dark brown beard, olive tanned skin, from the hips up to the head, standing upright, his straight arms held out away from his sides with open hands. He wears a well-worn mid-blue denim trucker jacket, open at the front over a plain white vest top that is tucked into dark indigo jeans. Below the hem of the jacket there is only dark denim. The jacket is heavy cotton twill with a clearly visible diagonal weave, faded paler along the seams, the cuffs, the collar edge and the elbows, with rows of copper-coloured topstitching, a yoke seam across the chest and the back, two buttoned chest pocket flaps, a waistband, and soft creases at the inside of the elbows and under the arms. No logos, no patches, no print. Completely even, flat, shadowless light from all sides, no shine. Empty, plain, uniform mid-grey background with nothing else in the picture. Extremely sharp and high resolution, every thread in focus.",
-			"kept": 0.8374,
-			"seconds": 150
-		},
-		{
-			"view": "actor-high/Rest_35_001",
-			"held_out": false,
-			"prompt": "A raw, unretouched catalogue photograph, three-quarter view from the subject's left, camera looking down from above, of the upper body of a lean, athletic 35 year old man with thick dark brown hair combed straight back, short at the sides, and a short, dense, trimmed full dark brown beard, olive tanned skin, from the hips up to the head, standing upright, his straight arms held out away from his sides with open hands. He wears a well-worn mid-blue denim trucker jacket, open at the front over a plain white vest top that is tucked into dark indigo jeans. Below the hem of the jacket there is only dark denim. The jacket is heavy cotton twill with a clearly visible diagonal weave, faded paler along the seams, the cuffs, the collar edge and the elbows, with rows of copper-coloured topstitching, a yoke seam across the chest and the back, two buttoned chest pocket flaps, a waistband, and soft creases at the inside of the elbows and under the arms. No logos, no patches, no print. Completely even, flat, shadowless light from all sides, no shine. Empty, plain, uniform mid-grey background with nothing else in the picture. Extremely sharp and high resolution, every thread in focus.",
-			"kept": 0.8204,
-			"seconds": 139
-		},
-		{
-			"view": "actor-high/Rest_35_007",
-			"held_out": false,
-			"prompt": "A raw, unretouched catalogue photograph, three-quarter view from the subject's right, camera looking down from above, of the upper body of a lean, athletic 35 year old man with thick dark brown hair combed straight back, short at the sides, and a short, dense, trimmed full dark brown beard, olive tanned skin, from the hips up to the head, standing upright, his straight arms held out away from his sides with open hands. He wears a well-worn mid-blue denim trucker jacket, open at the front over a plain white vest top that is tucked into dark indigo jeans. Below the hem of the jacket there is only dark denim. The jacket is heavy cotton twill with a clearly visible diagonal weave, faded paler along the seams, the cuffs, the collar edge and the elbows, with rows of copper-coloured topstitching, a yoke seam across the chest and the back, two buttoned chest pocket flaps, a waistband, and soft creases at the inside of the elbows and under the arms. No logos, no patches, no print. Completely even, flat, shadowless light from all sides, no shine. Empty, plain, uniform mid-grey background with nothing else in the picture. Extremely sharp and high resolution, every thread in focus.",
-			"kept": 0.8273,
-			"seconds": 143
-		},
-		{
-			"view": "actor-high/Rest_35_002",
-			"held_out": false,
-			"prompt": "A raw, unretouched catalogue photograph, side view from the subject's left, camera looking down from above, of the upper body of a lean, athletic 35 year old man with thick dark brown hair combed straight back, short at the sides, and a short, dense, trimmed full dark brown beard, olive tanned skin, from the hips up to the head, standing upright, his near arm stretched out straight towards the camera with its open hand in front of his hip, his far arm out of sight behind him. He wears a well-worn mid-blue denim trucker jacket, open at the front over a plain white vest top that is tucked into dark indigo jeans. Below the hem of the jacket there is only dark denim. The jacket is heavy cotton twill with a clearly visible diagonal weave, faded paler along the seams, the cuffs, the collar edge and the elbows, with rows of copper-coloured topstitching, a yoke seam across the chest and the back, two buttoned chest pocket flaps, a waistband, and soft creases at the inside of the elbows and under the arms. No logos, no patches, no print. Completely even, flat, shadowless light from all sides, no shine. Empty, plain, uniform mid-grey background with nothing else in the picture. Extremely sharp and high resolution, every thread in focus.",
-			"kept": 0.8587,
-			"seconds": 352
-		},
-		{
-			"view": "actor-high/Rest_35_006",
-			"held_out": false,
-			"prompt": "A raw, unretouched catalogue photograph, side view from the subject's right, camera looking down from above, of the upper body of a lean, athletic 35 year old man with thick dark brown hair combed straight back, short at the sides, and a short, dense, trimmed full dark brown beard, olive tanned skin, from the hips up to the head, standing upright, his near arm stretched out straight towards the camera with its open hand in front of his hip, his far arm out of sight behind him. He wears a well-worn mid-blue denim trucker jacket, open at the front over a plain white vest top that is tucked into dark indigo jeans. Below the hem of the jacket there is only dark denim. The jacket is heavy cotton twill with a clearly visible diagonal weave, faded paler along the seams, the cuffs, the collar edge and the elbows, with rows of copper-coloured topstitching, a yoke seam across the chest and the back, two buttoned chest pocket flaps, a waistband, and soft creases at the inside of the elbows and under the arms. No logos, no patches, no print. Completely even, flat, shadowless light from all sides, no shine. Empty, plain, uniform mid-grey background with nothing else in the picture. Extremely sharp and high resolution, every thread in focus.",
-			"kept": 0.8497,
-			"seconds": 155
-		},
-		{
-			"view": "actor-high/Rest_35_003",
-			"held_out": false,
-			"prompt": "A raw, unretouched catalogue photograph, rear view from the subject's left, camera looking down from above, of the upper body of a lean, athletic 35 year old man with thick dark brown hair combed straight back, short at the sides, and a short, dense, trimmed full dark brown beard, olive tanned skin, from the hips up to the head, standing upright, his straight arms held out away from his sides with open hands. He wears a well-worn mid-blue denim trucker jacket, open at the front over a plain white vest top that is tucked into dark indigo jeans. Below the hem of the jacket there is only dark denim. The jacket is heavy cotton twill with a clearly visible diagonal weave, faded paler along the seams, the cuffs, the collar edge and the elbows, with rows of copper-coloured topstitching, a yoke seam across the chest and the back, two buttoned chest pocket flaps, a waistband, and soft creases at the inside of the elbows and under the arms. No logos, no patches, no print. Completely even, flat, shadowless light from all sides, no shine. Empty, plain, uniform mid-grey background with nothing else in the picture. Extremely sharp and high resolution, every thread in focus.",
-			"kept": 0.8501,
-			"seconds": 159
-		},
-		{
-			"view": "actor-high/Rest_35_005",
-			"held_out": false,
-			"prompt": "A raw, unretouched catalogue photograph, rear view from the subject's right, camera looking down from above, of the upper body of a lean, athletic 35 year old man with thick dark brown hair combed straight back, short at the sides, and a short, dense, trimmed full dark brown beard, olive tanned skin, from the hips up to the head, standing upright, his straight arms held out away from his sides with open hands. He wears a well-worn mid-blue denim trucker jacket, open at the front over a plain white vest top that is tucked into dark indigo jeans. Below the hem of the jacket there is only dark denim. The jacket is heavy cotton twill with a clearly visible diagonal weave, faded paler along the seams, the cuffs, the collar edge and the elbows, with rows of copper-coloured topstitching, a yoke seam across the chest and the back, two buttoned chest pocket flaps, a waistband, and soft creases at the inside of the elbows and under the arms. No logos, no patches, no print. Completely even, flat, shadowless light from all sides, no shine. Empty, plain, uniform mid-grey background with nothing else in the picture. Extremely sharp and high resolution, every thread in focus.",
-			"kept": 0.8929,
-			"seconds": 132
-		},
-		{
-			"view": "actor-high/Rest_35_004",
-			"held_out": false,
-			"prompt": "A raw, unretouched catalogue photograph, back view, seen from directly behind, camera looking down from above, of the upper body of a lean, athletic 35 year old man with thick dark brown hair combed straight back, short at the sides, and a short, dense, trimmed full dark brown beard, olive tanned skin, from the hips up to the head, standing upright, his straight arms held out away from his sides with open hands. He wears a well-worn mid-blue denim trucker jacket, open at the front over a plain white vest top that is tucked into dark indigo jeans. Below the hem of the jacket there is only dark denim. The jacket is heavy cotton twill with a clearly visible diagonal weave, faded paler along the seams, the cuffs, the collar edge and the elbows, with rows of copper-coloured topstitching, a yoke seam across the chest and the back, two buttoned chest pocket flaps, a waistband, and soft creases at the inside of the elbows and under the arms. No logos, no patches, no print. Completely even, flat, shadowless light from all sides, no shine. Empty, plain, uniform mid-grey background with nothing else in the picture. Extremely sharp and high resolution, every thread in focus.",
-			"kept": 0.915,
-			"seconds": 180
+			"kept": 0.8043,
+			"seconds": 107
 		},
 		{
 			"view": "actor-head/Rest_0_001",
-			"held_out": true,
 			"prompt": "A raw, unretouched catalogue photograph, three-quarter view from the subject's left, close on the head and shoulders of a 35 year old man with thick dark brown hair combed straight back from the forehead in a swept-back style, short at the sides, and a short, dense, neatly trimmed full dark brown beard and moustache. Olive tanned skin with visible pores and fine lines, dark brown eyebrows, green eyes, calm neutral expression with closed lips. He wears a well-worn mid-blue denim trucker jacket with its collar, open at the front over a plain white vest top. Every strand of the hair and beard is sharply resolved. Completely even, flat, shadowless light from all sides, no shine. Empty, plain, uniform mid-grey background with nothing else in the picture. Extremely sharp and high resolution.",
-			"kept": 0.0,
-			"seconds": 215
+			"kept": 0.9612,
+			"seconds": 109
 		},
 		{
 			"view": "actor-head/Rest_0_011",
-			"held_out": true,
 			"prompt": "A raw, unretouched catalogue photograph, rear view from the subject's right, close on the head and shoulders of a 35 year old man with thick dark brown hair combed straight back from the forehead in a swept-back style, short at the sides, and a short, dense, neatly trimmed full dark brown beard and moustache. Olive tanned skin with visible pores and fine lines, dark brown eyebrows, green eyes, calm neutral expression with closed lips. He wears a well-worn mid-blue denim trucker jacket with its collar, open at the front over a plain white vest top. Every strand of the hair and beard is sharply resolved. Completely even, flat, shadowless light from all sides, no shine. Empty, plain, uniform mid-grey background with nothing else in the picture. Extremely sharp and high resolution.",
-			"kept": 0.0,
-			"seconds": 153
-		},
-		{
-			"view": "actor/Rest_0_003",
-			"held_out": true,
-			"prompt": "A raw, unretouched catalogue photograph, three-quarter view from the subject's left, of the upper body of a lean, athletic 35 year old man with thick dark brown hair combed straight back, short at the sides, and a short, dense, trimmed full dark brown beard, olive tanned skin, from the hips up to the head, standing upright, his straight arms held out away from his sides with open hands. He wears a well-worn mid-blue denim trucker jacket, open at the front over a plain white vest top that is tucked into dark indigo jeans. Below the hem of the jacket there is only dark denim. The jacket is heavy cotton twill with a clearly visible diagonal weave, faded paler along the seams, the cuffs, the collar edge and the elbows, with rows of copper-coloured topstitching, a yoke seam across the chest and the back, two buttoned chest pocket flaps, a waistband, and soft creases at the inside of the elbows and under the arms. No logos, no patches, no print. Completely even, flat, shadowless light from all sides, no shine. Empty, plain, uniform mid-grey background with nothing else in the picture. Extremely sharp and high resolution, every thread in focus.",
-			"kept": 0.0,
-			"seconds": 152
-		},
-		{
-			"view": "actor/Rest_0_009",
-			"held_out": true,
-			"prompt": "A raw, unretouched catalogue photograph, rear view from the subject's right, of the upper body of a lean, athletic 35 year old man with thick dark brown hair combed straight back, short at the sides, and a short, dense, trimmed full dark brown beard, olive tanned skin, from the hips up to the head, standing upright, his straight arms held out away from his sides with open hands. He wears a well-worn mid-blue denim trucker jacket, open at the front over a plain white vest top that is tucked into dark indigo jeans. Below the hem of the jacket there is only dark denim. The jacket is heavy cotton twill with a clearly visible diagonal weave, faded paler along the seams, the cuffs, the collar edge and the elbows, with rows of copper-coloured topstitching, a yoke seam across the chest and the back, two buttoned chest pocket flaps, a waistband, and soft creases at the inside of the elbows and under the arms. No logos, no patches, no print. Completely even, flat, shadowless light from all sides, no shine. Empty, plain, uniform mid-grey background with nothing else in the picture. Extremely sharp and high resolution, every thread in focus.",
-			"kept": 0.0,
-			"seconds": 160
+			"kept": 0.978,
+			"seconds": 114
 		}
 	]
 }

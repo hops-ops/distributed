@@ -51,7 +51,7 @@ struct Setup {
 
 /// A key hangs no more than 25 degrees above the eyes. Those mirror it in the upper half of
 /// the iris. At 33 the lid of Kael hides that, and his eyes look dead.
-const SETUPS: [Setup; 3] = [
+const SETUPS: [Setup; 4] = [
     // A softbox of 90 x 120 cm beside the camera, a strip of 30 x 120 cm behind, white walls.
     Setup {
         key: Softbox {
@@ -99,6 +99,23 @@ const SETUPS: [Setup; 3] = [
             size: [0.3, 0.3],
         },
         fill: (0x8fb0f5, 0x706a86, 1.),
+    },
+    // The softbox closer by, in a dark room. One side of a face is lit and the other in the
+    // shade, and little gets to the paper: it is more than twice as far from the lamp.
+    Setup {
+        key: Softbox {
+            color: 0xfff1e4,
+            power: 4.4,
+            at: Vector3::new(-0.93, 0.68, 1.11),
+            size: [0.8, 1.2],
+        },
+        rim: Softbox {
+            color: 0xe4efff,
+            power: 2.3,
+            at: Vector3::new(1.42, 0.97, -1.31),
+            size: [0.3, 1.4],
+        },
+        fill: (0xe6edf5, 0xc4b4a6, 0.44),
     },
 ];
 
@@ -351,7 +368,10 @@ impl FittingRoom {
         // but what mirrors the room sees the reflector, as bright as if it gave all of it.
         let board = Vector3::new(-0.83 * setup.key.at.x.signum(), -1., 0.8);
         let panels = [&setup.key, &setup.rim].map(|lamp| (lamp.at, lamp.size));
-        let mut rows = [[point[0] as f32, 0., 0., 0.]; 10];
+        // The taps of a shadow (sunlight.wgsl) turn in another order than the lamp moves in, or
+        // the frames keep the stripes of one.
+        let taps = lens::spread(5 * frame)[0];
+        let mut rows = [[taps as f32, 0., 0., 0.]; 10];
         for (rows, (at, size)) in rows
             .chunks_exact_mut(3)
             .zip(panels.into_iter().chain([(board, [1.1, 0.7])]))

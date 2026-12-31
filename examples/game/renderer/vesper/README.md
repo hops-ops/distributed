@@ -201,24 +201,29 @@ bash vesper/footage/make.sh jeans kael <work> deps
 [`make.sh`](footage/make.sh) paints the views that the records list, with their settings
 and in their order, so run it again whenever the shape of a face or a leg has changed, with
 an empty `<work>`. A stopped run goes on where it was. On an M5 Max skin takes about an
-hour and a half a figure, the beard up to two hours and the jeans a quarter of one. Run
-one at a time.
+hour and a half a figure, half of one for a head alone, the beard as long as a head and
+the jeans a quarter of an hour. Run one at a time. The beard is baked by `kael.glb`, so
+generate the models before it.
+
+When only the face has changed, the body need not be painted again: keep `<work>` and
+take both folders `head` out of it, the passes and what was painted on them.
 
 Both models have one atlas, so Lyra gets Kael's beard, for whoever wants one, and her brows
-are her own. `lift` in `bake.json` moves the photographed brows up to the strands of the
-mesh, in heights of the head's quarter of the atlas. Measure it again on a new face: with
-the wrong one the brows are double.
+are her own. `brow` in `bake.json` is the ridge of each brow as photographed: across, up and
+half its width, in the head's quarter of the atlas. [The strands](strands.mjs) grow along
+it, so generate the models again after every bake or the brows are double.
 
 - [`shoot.py`](footage/shoot.py) is `paint.py` for what has no atlas. A view starts
   from what earlier views saw of the same places, found by depth.
 - [`fuse.py`](footage/fuse.py) takes the light out first. The views disagree about
   places they share, and the light of each, nine numbers a colour, is what
-  explains most of it. Then it blends tone widely over all views and
-  takes detail from the best one alone, so a seam shows in neither.
+  explains most of it. Then every view says how neighbouring texels differ, the best
+  one loudest, and the skin is what fits these differences and a wide blend of all
+  tones. So no seam shows where one view ends just as the next begins, as beside the nose.
 - [`grow.py`](footage/grow.py) parts a head into skin and hair. A pixel's colour lies
   between the two, and how far along is how much hair there is. It also takes out most
-  of the shade that the photograph has in the sockets and beside the nose, where the
-  game's own light puts it again.
+  of the shade that the photograph has in the sockets and beside the nose, and the shine
+  on the lower lip, where the game's own light puts them again.
 
 The `views` in each `bake.json` are those it was baked from, and
 [`kael.json`](footage/kael.json) records how the dressed ones were painted.
@@ -296,13 +301,14 @@ own. Cloth and hair stay grey under the edge of a shadow, and skin turns warm.
 Light that enters skin comes out a little way off, the red farthest. In the
 fitting room [a pass of its own](../src/render/avatar/scatter.rs) draws the
 light of the lamps on the face and body into their atlas, 1024² texels, with
-the same shadows as everything else, and blurs it there by 0.5, 1.4 and 4 mm.
-The skin reads each color from its own mix of the three instead of the light
-that falls on it. So shadows get a soft red edge, and relief shows in the
-highlights more than in the light. The fill light is as good as the same 4 mm
-further on, and falls on skin as it does on cloth. A lamp that joins the fitting
-room after `Scatter::new` has to be on layer 1 as well, or it does not reach the
-skin. The pass takes 29 MB of textures. The pit and software WebGPU have none:
+the same shadows as everything else, and blurs it there by 0.6, 1.2 and 2.5 mm.
+The skin reads each color from its own mix of the three and of two that are finer
+than a texel: the light that falls on the place itself, and the light around it,
+which sees less than a third of the pores (`vesper_nearby`). So shadows get a
+soft red edge, and relief shows in the highlights more than in the light. The
+fill light is as good as the same 2 mm further on, and falls on skin as it does
+on cloth. A lamp that joins the fitting room after `Scatter::new` has to be on
+layer 1 as well, or it does not reach the skin. The pass takes 29 MB of textures. The pit and software WebGPU have none:
 there the shader only warms the edge of a shadow on skin.
 
 Close skin has two highlights, one off the pores and a broad one off the skin
@@ -420,7 +426,7 @@ animation and equipment rules. Other players see changes only after a
 confirmed save. The world keeps running during a fitting.
 
 Use the two menus above the character to inspect a fit in **Studio**,
-**Sunset** or **Moonlight**. **As worn** shows the live body and the
+**Sunset**, **Moonlight** or **Portrait**. **As worn** shows the live body and the
 condition of pieces still equipped. A replacement appears clean until the
 room confirms it. **Clean**, **Rain**, **Battle wear** and **Ash** show
 temporary samples. Closing the dialog resets the menus. These samples
@@ -429,15 +435,17 @@ cannot change saved wear, health, rewards or the room's weather.
 ### The fitting room's light and camera
 
 The creator is a photo studio, and the numbers are those of one. Each of its
-three lights ([`SETUPS`](../src/render/fitting.rs)) is a key lamp and a rim lamp
+four lights ([`SETUPS`](../src/render/fitting.rs)) is a key lamp and a rim lamp
 with a place and a size in metres, and what the room gives back from above and
 below. The places are from the face, so that everyone has the same light, tall or
 small. **Studio** is a softbox of 90 × 120 cm at 2.1 m, 25° above the eyes and 42°
 aside, a strip of 30 × 120 cm behind the shoulder and grey paper; **Sunset** the
 low sun through a square metre of silk; **Moonlight** a cold lamp behind 160 cm of
-cloth and a warm bulb. A key much higher than that is behind the upper lid for an
-eye, which then has no glint, and leaves the sockets dark: look at Kael's eyes
-after you move one.
+cloth and a warm bulb. **Portrait** is a softbox of 80 × 120 cm at 1.6 m, 25° above
+the eyes and 40° aside, in a dark room: one cheek gets four to five times the light
+of the other, and the same paper is nearly black. A key much higher than that is
+behind the upper lid for an eye, which then has no glint, and leaves the sockets
+dark: look at Kael's eyes after you move one.
 
 - **Shadows** are as soft as the lamp is wide: sharp where a collar meets the
   neck, wide where an arm hangs away from the body. `seen` in
@@ -495,6 +503,96 @@ Skyweave without disabling it. Equipping regular boxers removes lift.
 Flight shares the normal horizontal collision sweep and room handoff.
 Its 3.35 m ceiling uses the room height datum to fit the replicated Z range.
 Swimming, diving and rowing retain their own movement rules.
+
+### Which part gives it away
+
+A look at a render says that it is one, not why. [`swap`](swap) asks people who know
+nothing, one part at a time, and in both directions: our render with the hair, the
+eyes or another part of a photograph in it, and the photograph with a part of ours.
+
+```sh
+bash vesper/swap/shoot.sh <shots> "Everyday+cut=6"                  # Kael and Lyra, four sides each, in Portrait
+uv run vesper/swap/photograph.py <shots> held --hair short          # a photograph over each: two to three minutes, 31 GB
+uv run vesper/swap/mix.py <shots> held --into photograph            # eight conditions of each
+uv run vesper/swap/judge.py lay <shots>/mixed <out> --each 6        # 48 sheets of eight pictures
+uv run vesper/swap/judge.py score <out> --set into-held             # reads <out>/answers/<sheet>.json
+```
+
+- **The direction.** While anything in a picture gives it away by itself, no other part
+  can change the score. Our own render stayed at 94 to 98 of 100 with photographed
+  eyes, nose, mouth, ears or neck, because its hair was still ours: only the hair (−14)
+  and the clothes (−5) moved it clearly. So parts of a face are ranked in the
+  photograph, where hair and shirt are photographed too.
+- **The photographs** are painted by the model of the [skin](#photographed-skin),
+  over the depth and the broad light of our own picture, so that person, pose and
+  light are the same. `held` follows the shape of the mesh to the end and shows what
+  is wrong with its surface. `free` follows it for one step and has a shape of its own.
+  Such a head is turned and placed as the painter likes (30 to 40° where ours has 60°), so
+  of `free` only the front can be swapped.
+  Long hair and earrings hide what is to be judged and throw shadows on it: the short
+  cut leaves face, ears and neck free. Run one painter at a time.
+- **The conditions** are in [`mix.py`](swap/mix.py). `seam` has a part of the same
+  picture in it, taken again or turned by 1.5°: if judges find that one worse than the
+  untouched one, they see the seam and the others say nothing. A part keeps the size and
+  turn of the whole face and is only moved. Ears differ too much for that: mark their
+  top and lobe by eye, in `<shots>/held/ears.json`.
+- **A judge** gets a folder of eight pictures, no two of the same person from the same
+  side or in the same condition, and the text in `<out>/questions`. Give it nothing
+  else: `key.json` and this page say what is compared. All pictures have the same size,
+  grain and compression.
+- **The score** is the probability in percent that a picture is drawn. `change` is what
+  a part adds to that of the untouched picture of the same side, `±` half of its 95%
+  interval, and `p` how often chance alone does as much. Below it is how often the
+  reasons name a part.
+
+### A face from portraits
+
+The studio's sliders make a face that nobody has. [`shape/fit.py`](shape/fit.py) gives a
+character that of some portraits: here two `free` ones, from the front and turned, and the
+`held` one from the side.
+
+```sh
+node vesper/generate.mjs /path/to/gnm-studio --rest <rest>          # the head without any fit
+uv run vesper/shape/fit.py <gnm> <rest> kael                        # shape/kael.json -> shape/kael.bin
+node vesper/generate.mjs /path/to/gnm-studio                        # the models, with it
+```
+
+`<gnm>` holds `gnm_body.npz` and `gnm_head.npz` of the [GNM revision](#source-and-notices)
+that the studio uses. Both `.bin`, 142 KB each, are in the repository, so the models build
+without GNM or the pictures. The fit only moves vertices and costs nothing in a frame.
+
+- **The marks** in `shape/<name>.json` are set by eye: up to 32 [points](shape/points.json)
+  in a picture, the edge of the cheeks and the jaw, and from the side the line from the
+  forehead to the chin and the one below the jaw. A third number says how unsure a mark is,
+  such as a chin in a beard, or the brows of the turned portraits, which frown.
+- **A front and a turned picture are not enough.** Both say little about how far a nose
+  comes forward. With those two alone the marks met, and the noses came 4 and 8 mm too far
+  and the foreheads fell back. Look at the clay from the side before anything else.
+- **What has no mark is the average person's.** The fit starts from GNM's mean and not from
+  the head we had. That one had forms that no person's shape has: the hollow in Lyra's cheek
+  and the hard corner of the lower lip came from the studio's sliders, and stayed as long as
+  the fit started there. A beard hides a jaw, and Kael had a double chin without the line
+  below it.
+- **Lips, lids and folds.** Lips stay closed. Lids lie on the eye as before: 0.4 mm away at
+  the median and 1.3 at most, where it was 1.15. No triangle of the skin is turned over;
+  the heads we had have one and three.
+
+How it went is in the same file. Median and largest error at the marks, in mm, from the
+front, turned and from the side:
+
+| | before | with the fit |
+|---|---|---|
+| Kael | 1.8 / 8.8, 2.5 / 10.7, 2.5 / 9.6 | 0.6 / 5.7, 0.9 / 8.6, 0.6 / 3.4 |
+| Lyra | 2.3 / 7.1, 1.6 / 7.3, 2.0 / 8.1 | 0.7 / 2.6, 1.4 / 5.8, 0.5 / 3.9 |
+
+At 60°, in pictures that the fit has not seen, the median only goes from 2.1 to 1.8 and
+from 1.7 to 1.5, the largest from 6.5 to 2.8 and from 6.1 to 4.7. The portraits of one
+person do not agree with each other either: the largest errors are at the brows, the tip of
+the nose and the chin.
+
+After a new fit, bake the [skin](#photographed-skin) and the beard again, and rebuild models
+and thumbnails. `LIDS` are moves and not places: on
+these heads they are within 0.3 mm of what they were.
 
 ## Data and layering
 
@@ -658,6 +756,7 @@ node generate.mjs /path/to/gnm-studio
 
 The script uses the studio's dependencies, checks the rig and clips, runs
 the Khronos glTF validator and rewrites the models and notices in this directory.
+A character with a `shape/<name>.bin` gets [that face](#a-face-from-portraits).
 
 Picker thumbnails are checked-in WebP sheets. After changing models or
 the catalog, rebuild the renderer and run the following from this directory

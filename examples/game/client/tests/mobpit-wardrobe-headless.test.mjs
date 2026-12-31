@@ -72,12 +72,16 @@ test('settled kills unlock equipment, covered boxers grant flight, and saves sur
 
 		await hunt(a.pit, () => a.pit.profile().kills >= 5, 80_000);
 		await until(() => a.pit.unsaved.size === 0, 10_000, 'all kills committed');
-		const profile = a.pit.profile();
 		assert.deepEqual(a.events.filter(e => e.status === 'earned').map(e => e.rank), [1, 2, 3, 4, 5]);
 		assert.equal((await a.change(ranger)).revision, 2);
 		const tailored = await a.change(expanded, 'saved', physique);
 		assert.deepEqual([tailored.revision, tailored.physique], [3, physique]);
 		assert.equal((await a.change(expanded, 'saved', physique)).revision, 3);
+		// The room has answered these, so it has taken every blow of the hunt too: one can still
+		// kill after the fifth. A save is told a message before the profile that counts it.
+		await until(() => a.pit.unsaved.size === 0, 10_000, 'the last blows committed');
+		await a.command();
+		const profile = a.pit.profile();
 		const board = await new MobPitApi(server.httpUrl, server.roomsUrl).rebuild();
 		assert.equal(board.events, profile.kills, 'fittings must not count as kills');
 		assert.equal(board.matchesCells, true);

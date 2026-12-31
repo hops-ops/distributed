@@ -49,9 +49,9 @@ shaders beside it) follows the method of
 [SkinPlugin of threepipe](https://github.com/repalash/threepipe/pull/468),
 copyright 2026 repalash,
 [Apache License 2.0](https://github.com/repalash/threepipe/blob/eae9c8c425a2626529f2b5829dbdf78af584cfdf/plugins/human/LICENSE):
-light drawn into the atlas, three blurs of the same widths, the shares they
-are given, and two highlights. We wrote it anew for WebGPU. Threepipe
-measures its blurs on a map of rest positions, ours on the skin as it is posed.
+light drawn into the atlas, three blurs, and two highlights. We wrote it anew
+for WebGPU, with other widths and shares. Threepipe measures its blurs on a map
+of rest positions, ours on the skin as it is posed.
 
 The pores in [`surface.wgsl`](../src/render/avatar/surface.wgsl) are adapted
 from its `faceSkin.frag.glsl`, which has them from two others. We changed both
@@ -62,7 +62,9 @@ to give the slope of the relief instead of its height:
 - `vesper_cells` and `vesper_pits` are from
   [nobody](https://github.com/EddizEge/nobody), copyright (c) 2026 Ediz Ege
   Mercan, MIT License, and so is the share of each color that an ear lets
-  through, by its thickness
+  through, by its thickness, how far each color gets in skin (`sacilmaD` of its
+  `temel.wgsl`) and the idea to blur the shortest way in the pixel, with a
+  smoother normal
 
 Both are under these terms:
 
@@ -111,6 +113,27 @@ The licenses were read from each model's Hugging Face record and from PyPI
 on 2026-12-29. None of these components is distributed with the game: only
 the baked pictures are. They are part of our Vesper work under the
 [MIT license](VESPER-LICENSE.txt).
+
+The photographs of the part swap ([`swap`](swap)) are painted with the same components.
+They stay on the machine that makes them.
+
+## Shapes of heads
+
+[`shape/fit.py`](shape/fit.py) mixes the 170 head shapes of
+[Google GNM v4](https://huggingface.co/google/gnm-v4/tree/8d61589a34a9d2edbaf29a36bf280421f3aab632/v4_0),
+Apache License 2.0, of which [`GNM-LICENSE.txt`](GNM-LICENSE.txt) holds a copy. We
+remove what moves, turns or scales a whole head, start from the mean head, continue both
+into our neck and add moves of our own. The code is ours, and the shapes are not in this
+repository: a `shape/<name>.bin` holds how far each vertex of one head moves. The portraits
+show no real person: they are painted as those of the part swap.
+
+## The question for judges
+
+What a judge is asked in [`swap/question.txt`](swap/question.txt), and that the reasons
+matter more than the score, follow `scripts/blind.py` of
+[PhotoSkin](https://github.com/EddizEge/photoskin), copyright (c) 2026 Ediz Ege Mercan,
+MIT License: the terms are those under "Skin shading". The parts, the compositor, the
+layout and the statistics are ours.
 
 ## Eyes
 

@@ -98,7 +98,7 @@ def broad(latents, sigma):
     return mx.array(blurred.reshape(array.shape)).astype(latents.dtype)
 
 
-def generate(model, prompt, depth, known, keep, follow, seed, steps, strength, until, lead):
+def generate(model, prompt, depth, known, keep, follow, seed, steps, strength, until, lead, tone=None):
     """depth, known: RGB uint8. keep, follow: float 0 to 1.
 
     known survives where keep is set. Where follow is set it is a poorer
@@ -107,7 +107,8 @@ def generate(model, prompt, depth, known, keep, follow, seed, steps, strength, u
     Starting from known instead would carry its blur into the result. So
     would leading to the last step: blurred latents hold how fine the
     texture is, not only its colour. The tone that drifts in the free steps
-    is put back on the finished picture, where a blur is only colour.
+    is put back on the finished picture, where a blur is only colour: where
+    follow is set, or tone if that is given.
     """
     height, width = depth.shape[:2]
     config = Config(
@@ -166,7 +167,7 @@ def generate(model, prompt, depth, known, keep, follow, seed, steps, strength, u
     image = ImageUtil._to_numpy(ImageUtil._denormalize(decoded))[0].astype(np.float32) * 255
     wide = lambda a: cv2.GaussianBlur(a.astype(np.float32), (0, 0), blur * 8)
     # Only what known does say counts: the black it holds elsewhere is not a tone.
-    share = follow[..., None]
+    share = (follow if tone is None else tone)[..., None]
     shift = wide(share * (known - image)) / np.maximum(wide(share), 1e-3).reshape(share.shape)
     image = np.clip(image + share * shift, 0, 255).astype(np.uint8)
     # Kept pixels return untouched, with a soft edge into the new skin.

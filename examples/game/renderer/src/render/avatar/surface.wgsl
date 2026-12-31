@@ -35,7 +35,7 @@ fn vesper_skin(uv:vec2<f32>)->vec3<f32> {
     let above=vesper_height(uv-y,level);
     let below=vesper_height(uv+y,level);
     // Any stronger and stubble reads as sandpaper.
-    let slope=vec2(right.w-left.w,below.w-above.w)*7./reach;
+    let slope=vec2(right.w-left.w,below.w-above.w)*3.5/reach;
     return vec3(slope,vesper_oil(.25*(left+right+above+below).rgb,uv));
 }
 
@@ -198,6 +198,18 @@ fn vesper_lamps(s:VertexOut,m:LitSurface,normal:vec3<f32>,view:vec3<f32>,through
     return close*shine;
 }
 
+// What the lamps give a place that looks along `n`. scatter.rs has the same for a texel.
+fn vesper_nearby(s:VertexOut,n:vec3<f32>)->vec3<f32> {
+    var light=vec3(0.);
+    for(var i=0u;i<light_count();i++) {
+        if vesper_key(i) {
+            let along=dot(n,(u.view*vec4(u.light_position[i].xyz,0.)).xyz);
+            light+=max(along,0.)*transform_light_color(s,i,u.light_color[i].rgb);
+        }
+    }
+    return .31831*light;
+}
+
 fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
     var m=base;
     m.shadow_position=vec3(1.e6);
@@ -229,13 +241,15 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
         }
         m.roughness=mix(skin.z,.62,vesper_growth);
     }
+    // The relief that is finer than a millimetre.
+    var fine=m.normal-normal;
     let fres=1.-clamp(dot(m.normal,view),0.,1.);
     let color=vesper_film.color;
     var through=vec3(0.);
     var sky=vec3(0.);
     var lit=vec3(0.);
     if kind==1. || kind==3. {
-        let scattered=vesper_own.r<1.;
+        let scattered=STAGE && vesper_own.r<1.;
         flesh=!scattered;
         var thin=.115;
         var lips=0.;
@@ -269,7 +283,11 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
         } else if !photo {
             m.roughness=.55;
         }
-        if near>0. {m.normal=vesper_pores(s,m.normal,place,pores*near);}
+        if near>0. {
+            let smoother=m.normal;
+            m.normal=vesper_pores(s,m.normal,place,pores*near);
+            fine+=m.normal-smoother;
+        }
         // Thin tissue transmits warmer wavelengths. Use the light loop's
         // depth-tested backlighting for this single-scattering approximation.
         m.thickness_color=vec3(.23,.048,.023)*sqrt(color)*thin;
@@ -278,7 +296,12 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
         let fuzz=fres*fres*fres*(1.-lips);
         let down=vec3(.29,.215,.175)*fuzz;
         m.light_map=down;
-        if scattered {m.emissive+=color*vesper_glow;}
+        if scattered {
+            // Light that comes out a quarter of a millimetre on has seen less than a third
+            // of the slope of a pore.
+            let soft=normalize(m.normal-.7*fine);
+            m.emissive+=color*(vesper_glow+vesper_soft*vesper_nearby(s,soft));
+        }
         else {m.light_map+=vec3(.114,.046,.029);}
     } else if kind==2. {
         m.normal=vesper_eye.wet;
@@ -388,7 +411,7 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
         let right=dpdx(m.normal);
         let down=dpdy(m.normal);
         let ways=min(.12*(dot(right,right)+dot(down,down)),.115);
-        if vesper_own.r<1. {m.roughness=pow(pow(m.roughness,4.)+ways,.25);}
+        if STAGE && vesper_own.r<1. {m.roughness=pow(pow(m.roughness,4.)+ways,.25);}
     }
     if kind>=1. && kind<=14. {
         m.roughness=clamp(m.roughness+vesper_film.rough,.136,.98);

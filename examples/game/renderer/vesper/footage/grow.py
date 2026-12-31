@@ -4,7 +4,7 @@
 # ///
 """Part a photographed head into its skin and the hair that grows on it.
 
-    uv run vesper/footage/grow.py <out> <skin> <beard> --lift 0.006
+    uv run vesper/footage/grow.py <out> <skin> <beard>
 
 <skin> and <beard> hold what layers.py made of a shaved head and of a bearded one. The
 second may be another person's, as both have one atlas. A pixel of a face is skin, hair or
@@ -18,9 +18,8 @@ beard, and blue how light each hair is, which a light dye would otherwise turn t
 The stubble of the jaw is in neither: without a beard a chin is shaved clean. A chest
 keeps its hair: nobody dyes it.
 
-A painter who sees no brows on a mesh puts them where it likes. --lift is how far below
-the strands of the model's own brows they lie, as a share of the head's quarter, and
-moves them there.
+A painter who sees no brows on a mesh puts them where it likes. `brow` in bake.json says
+where, and ../strands.mjs grows the model's own brows there.
 """
 
 import argparse
@@ -85,6 +84,33 @@ def strands(color, sigma):
     return 0.5 * np.exp(np.clip(1.5 * (light - blur(light, sigma)), -1.5, 0.69))
 
 
+def ridge(color, bare, side):
+    """Where a brow lies: distance from the middle, height and half its width at every
+    0.005 of the head's quarter, from the nose out."""
+    q = len(color)
+    # Shade is not as dark as this.
+    hair = smoothstep(0.5, 0.7, 1 - blur(color.mean(2), 2) / bare)
+    found = {}
+    for way in (1, -1):
+        x, middle, reach = 0.07, 0.673, 0.024
+        while 0.01 < x < 0.17:
+            column = int((0.5 + side * x) * q)
+            low = int((middle - reach) * q)
+            line = hair[low : int((middle + reach) * q), column - 5 : column + 6].mean(1)
+            if line.max() < 0.5:
+                break
+            y = (low + np.arange(len(line)) + 0.5) / q
+            middle = float((line * y).sum() / line.sum())
+            half = 1.7 * float(np.sqrt((line * (y - middle) ** 2).sum() / line.sum()))
+            found[round(x, 3)] = [round(x, 3), round(middle, 4), round(half, 4)]
+            x, reach = x + 0.005 * way, 0.016
+    line = np.array([found[x] for x in sorted(found)])
+    assert len(line) > 12, "no brow found"
+    # A few hairs more or less make no bend.
+    line[1:-1, 1:] = (line[:-2, 1:] + 2 * line[1:-1, 1:] + line[2:, 1:]) / 4
+    return line.round(4)
+
+
 def tone(color, off, sigma):
     """The colour of the skin around, from where there is nothing on it."""
     weight = 1 - off
@@ -98,7 +124,6 @@ if __name__ == "__main__":
     parser.add_argument("out", type=Path)
     parser.add_argument("skin", type=Path)
     parser.add_argument("beard", type=Path)
-    parser.add_argument("--lift", type=float, required=True)
     args = parser.parse_args()
     shaved = np.load(args.skin / "skin.npz")
     logs = shaved["color"].astype(np.float32)
@@ -107,15 +132,17 @@ if __name__ == "__main__":
     q = half
     down, across = (np.mgrid[:q, :q].astype(np.float32) + 0.5) / q
     at = np.abs(across - 0.5), down
-    lips = ellipse(at, (0, 0.475), (0.046, 0.017), 0.15)
+    forehead = ellipse(at, (0, 0.74), (0.1, 0.03), 0.1) > 0.5
+    face = forehead | (ellipse(at, (0.14, 0.58), (0.04, 0.03), 0.1) > 0.5)
+    # Lips are redder than the face, and some reach further down than others. Shade is as
+    # red, but much darker.
+    soft = blur(logs[half:, :half], q / 500)
+    soft -= np.median(soft[face], axis=0)
+    lips = smoothstep(0.15, 0.3, soft[..., 2] - soft[..., 1]) * smoothstep(-0.9, -0.5, soft.mean(2))
+    lips *= ellipse(at, (0, 0.468), (0.047, 0.021), 0.15)
+    lips = np.maximum(lips, ellipse(at, (0, 0.475), (0.046, 0.017), 0.15))
     # Where hair can grow on either head. The colour says whether it does.
     scalp = above(at, [(0, 0.775), (0.08, 0.775), (0.12, 0.745), (0.17, 0.68), (0.2, 0.65), (0.3, 0.64), (0.36, 0.52), (0.5, 0.47)])
-    # The strands of both models follow this arch.
-    arch = np.interp(at[0], [0.03, 0.05, 0.07, 0.09, 0.11, 0.13], [0.665, 0.672, 0.678, 0.679, 0.674, 0.668]) - args.lift
-    brows = (1 - smoothstep(0.011, 0.017, np.abs(down - arch))) * smoothstep(0.022, 0.045, at[0]) * (1 - smoothstep(0.12, 0.145, at[0]))
-    # Few hairs and the shade of the socket lie around a brow, and end nowhere sharply.
-    around = (1 - smoothstep(0.012, 0.032, np.abs(down - arch))) * (1 - smoothstep(0.13, 0.17, at[0]))
-    raised = lambda a: np.roll(a, round(args.lift * q), 0)
     jaw = above(at, [(0, 0.3), (0.1, 0.32), (0.2, 0.4), (0.28, 0.45)])
     jaw *= 1 - above(at, [(0, 0.52), (0.06, 0.52), (0.12, 0.505), (0.2, 0.54), (0.24, 0.6)])
     jaw *= (1 - lips) * (1 - smoothstep(0.27, 0.29, at[0]))
@@ -129,8 +156,6 @@ if __name__ == "__main__":
         1,
     )
 
-    forehead = ellipse(at, (0, 0.74), (0.1, 0.03), 0.1) > 0.5
-    face = forehead | (ellipse(at, (0.14, 0.58), (0.04, 0.03), 0.1) > 0.5)
     # The bare skin of the face says what the actor's complexion is.
     logs += np.log(BARE) - np.median(logs[half:, :half][face], axis=0)
     # A painter makes legs darker than arms and a neck warmer than a face, and one
@@ -150,6 +175,19 @@ if __name__ == "__main__":
     atlas = np.exp(logs)
     head = atlas[half:, :half]
 
+    brow = {}
+    brows, around = np.zeros((2, q, q), np.float32)
+    for name, side in (("right", -1), ("left", 1)):
+        line = ridge(head, np.median(head[forehead].mean(1)), side)
+        brow[name] = line.tolist()
+        x = side * (across - 0.5)
+        middle, wide = (np.interp(x, line[:, 0], line[:, k]).astype(np.float32) for k in (1, 2))
+        beside = np.maximum(line[0, 0] - x, x - line[-1, 0])
+        away = np.abs(down - middle)
+        brows += (1 - smoothstep(0, 0.007, away - wide - 0.003)) * (1 - smoothstep(0, 0.012, beside)) * (x > 0)
+        # Few hairs and the shade of the socket lie around a brow, and end nowhere sharply.
+        around += (1 - smoothstep(0.012, 0.032, away)) * (1 - smoothstep(0.01, 0.04, beside)) * (x > 0)
+
     chin = above(at, [(0, 0.34), (0.1, 0.36), (0.2, 0.42), (0.28, 0.47)], 0.06) * (1 - above(at, [(0, 0.48), (0.5, 0.52)], 0.04))
 
     # Skin that was never seen gets the pores of the forehead, mirrored on and on.
@@ -167,12 +205,24 @@ if __name__ == "__main__":
 
     skin, stubble = grown(head, np.clip(scalp + around + jaw, 0, 1).astype(np.float32))
     # What covers little there is shade.
-    brow = raised(np.clip(1.25 * stubble - 0.25, 0, 1) * brows)
-    stubble = stubble * scalp / np.maximum(scalp + around + jaw, 1e-6) + brow
+    stubble = stubble * scalp / np.maximum(scalp + around + jaw, 1e-6) + np.clip(1.25 * stubble - 0.25, 0, 1) * brows
     # The light of the game shades a socket and the side of a nose again.
     folds = 0.65 * np.maximum(ellipse(at, (0.075, 0.635), (0.07, 0.03), 0.6), ellipse(at, (0, 0.555), (0.05, 0.04), 0.6)) * (1 - lips)
     shade = np.log(blur(skin, q / 340).mean(2) / tone(skin, apart, q / 40).mean(2))
     skin *= np.exp(-folds * np.minimum(shade, 0))[..., None]
+    # The skin between nose and lip has patches of light as well, in a colour of their own.
+    under = 0.8 * ellipse(at, (0, 0.508), (0.045, 0.02), 0.5) * (1 - lips)
+    skin *= (tone(skin, apart, q / 40) / blur(skin, q / 200)) ** under[..., None]
+    # The lower lip shines in the photograph, and is as pale as the lamp there. Where the
+    # lips touch nobody has seen them. The reddest third says what colour they are.
+    wet = np.log(blur(skin, q / 200))
+    red = wet[..., 2] - wet[..., 1]
+    mouth = lips > 0.9
+    own = wet[mouth & (red > np.quantile(red[mouth], 0.67))].mean(0)
+    hidden = blur((shaved["seen"][half:, :half] == 0).astype(np.float32), q / 200)[..., None]
+    skin += lips[..., None] * hidden * (np.exp(own) * pores - skin)
+    lower = lips * smoothstep(0.478, 0.472, down)
+    skin /= np.exp(0.8 * lower[..., None] * (1 - hidden) * np.maximum(wet - own, 0))
     bearded = np.exp(cv2.resize(np.load(args.beard / "beard.npz")["color"].astype(np.float32), (size, size), interpolation=cv2.INTER_LINEAR)[half:, :half])
     # The forehead and the cheeks say how the two skins and exposures differ.
     bearded *= np.median(head[face], axis=0) / np.median(bearded[face], axis=0)
@@ -180,11 +230,11 @@ if __name__ == "__main__":
     atlas[half:, :half] = skin
     args.out.mkdir(parents=True, exist_ok=True)
     cv2.imwrite(str(args.out / "albedo.jpg"), srgb(np.log(np.maximum(atlas, 1e-3))).astype(np.uint8), [cv2.IMWRITE_JPEG_QUALITY, 92])
-    records = {"lift": args.lift} | {layer: json.loads((getattr(args, layer) / f"{layer}.json").read_text()) for layer in ("skin", "beard")}
+    records = {"brow": brow} | {layer: json.loads((getattr(args, layer) / f"{layer}.json").read_text()) for layer in ("skin", "beard")}
     (args.out / "bake.json").write_text(json.dumps(records, indent="\t") + "\n")
     shrunk = lambda a: cv2.resize(a.astype(np.float32), (GROWTH, GROWTH), interpolation=cv2.INTER_AREA)
     hairs = strands(head, q / 136)
-    hairs += raised(brows) * (raised(hairs) - hairs) + jaw * (strands(bearded, q / 136) - hairs)
+    hairs += jaw * (strands(bearded, q / 136) - hairs)
     cover = np.dstack([shrunk(hairs), shrunk(beard), shrunk(stubble)])
     # Neither channel may bleed into the other, so no halving of the colours.
     growth = (255 * np.clip(cover, 0, 1) ** (1 / 2.2)).astype(np.uint8)

@@ -308,6 +308,7 @@ test('WebGPU fitting stays private, rejects locked equipment and replicates the 
 		await op('zoom').click();
 		await sample.selectOption('2');
 		await light.selectOption('1');
+		await light.selectOption('3');
 		await expectSelection(peer.page, initial);
 		const worn = await peer.page.evaluate(() =>
 			window.mobpit.client.render().find(e => e.kind === 1 && e.fields.name === 'Kael').fields);

@@ -1,5 +1,11 @@
 // Regenerate the bundled models using the external Vesper studio's dependencies.
+//
+//     node vesper/generate.mjs <gnm-studio> [--rest <out>]
+//
+// A character with a shape/<name>.bin gets the face that shape/fit.py gave it. --rest writes
+// <out>/<name>.f32 instead, where every vertex of GNM is at rest without that: a fit starts there.
 import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
 import { readFile, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
@@ -8,6 +14,7 @@ import { pathToFileURL } from 'node:url';
 
 if (!process.argv[2]) throw Error('Pass the path to a prepared gnm-studio checkout');
 const root = resolve(process.argv[2]);
+const rest = process.argv[3] === '--rest' && resolve(process.argv[4]);
 const require = createRequire(resolve(root, 'package.json'));
 const { chromium } = require('playwright');
 const validator = require('gltf-validator');
@@ -39,6 +46,11 @@ const server = await createServer({
 			// Expose the studio's rest-pose measuring and construction helpers
 			// to the offline fitters without editing the studio checkout.
 			transform(code, id) {
+				if (id === resolve(root, 'src/model.js')) {
+					const last = '  sculpt(data, p, j, opts)\n';
+					assert.equal(code.split(last).length, 2);
+					return code.replace(last, last + '  data.fitted?.(p, j)\n');
+				}
 				if (id === resolve(root, 'src/wardrobe.js')) return code + '\nexport { draft, tailor };';
 				if (id === resolve(root, 'src/tee.js')) return code + '\nexport { drape, waistline, bindings };';
 				if (id === resolve(root, 'src/denim.js')) return code + '\nexport { sections, last };';
@@ -217,12 +229,31 @@ try {
 	);
 	await page.goto(server.resolvedUrls.local[0] + 'export.html');
 	for (const name of ['Kael', 'Lyra']) {
-		const encoded = await page.evaluate(async (name) => {
+		const path = new URL(`shape/${name.toLowerCase()}.bin`, import.meta.url);
+		const fit = !rest && existsSync(path) ? await readFile(path, 'base64') : null;
+		const { brow } = JSON.parse(await readFile(new URL(`skin/${name.toLowerCase()}/bake.json`, import.meta.url)));
+		const encoded = await page.evaluate(async ({ name, fit, brow, rest }) => {
 			const { loadData } = await import('/src/character.js');
 			const { assemble, Attribute } = await import('/wardrobe.mjs');
 			const { exportGLB } = await import('/src/export.js');
 			const data = await loadData('/');
+			data.photographedBrow = brow;
+			if (fit) {
+				// Rows of a vertex, or a joint after the last vertex, and how far it moves in micrometres.
+				const rows = new Uint16Array(Uint8Array.fromBase64(fit).buffer);
+				const moves = new Int16Array(rows.buffer);
+				data.fitted = (p, j) => {
+					for (let i = 0; i < rows.length; i += 4) {
+						const joint = 3 * rows[i] - p.length;
+						for (let a = 0; a < 3; a++) {
+							if (joint < 0) p[3 * rows[i] + a] += 1e-6 * moves[i + 1 + a];
+							else j[joint + a] += 1e-6 * moves[i + 1 + a];
+						}
+					}
+				};
+			}
 			const ctx = assemble(data, name);
+			if (rest) return new Uint8Array(ctx.positions.slice().buffer).toBase64();
 			// Vesper's runtime replaces the source revision with a per-vertex lookup.
 			// Keep the original model revision in the exported provenance.
 			ctx.data.source = (await (await fetch('/model.json')).json()).source;
@@ -275,7 +306,11 @@ try {
 			const bytes = await exportGLB(ctx);
 			ctx.dispose();
 			return new Uint8Array(bytes).toBase64();
-		}, name);
+		}, { name, fit, brow, rest: !!rest });
+		if (rest) {
+			await writeFile(resolve(rest, name.toLowerCase() + '.f32'), Buffer.from(encoded, 'base64'));
+			continue;
+		}
 		const bytes = outfitScenes(Buffer.from(encoded, 'base64'), name);
 		const doc = JSON.parse(bytes.subarray(20, 20 + bytes.readUInt32LE(12)));
 		assert.deepEqual(
@@ -316,7 +351,7 @@ try {
 		await writeFile(new URL(name.toLowerCase() + '.glb', import.meta.url), bytes);
 		console.log(name, info.totalTriangleCount, 'triangles,', bytes.length, 'bytes');
 	}
-	for (const file of ['GNM-LICENSE.txt', 'MESHOPT-LICENSE.txt']) {
+	for (const file of rest ? [] : ['GNM-LICENSE.txt', 'MESHOPT-LICENSE.txt']) {
 		const notice = await readFile(resolve(root, 'public', file), 'utf8');
 		await writeFile(new URL(file, import.meta.url), notice.trimEnd() + '\n');
 	}
