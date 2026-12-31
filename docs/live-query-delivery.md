@@ -156,7 +156,8 @@ is the `resume` of each index and `live.reset` is `false` in `resumable` mode.
 A change is one of three:
 
 - `{ "value": .., "records": [..] }`: another value in this place, with the
-  evidence of each row in it. A record's `path` starts at the value.
+  evidence of each row in it. A record's `path` starts at the value. The order
+  of records says nothing, in a complete frame neither.
 - `{ "fields": { "title": <change> }, "revision": ["1", "8"] }`: the same row.
   Its selected columns and relationships that changed, and its new incarnation
   and revision if they did.

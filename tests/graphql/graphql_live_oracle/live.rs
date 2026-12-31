@@ -55,10 +55,14 @@ impl Answer {
             _ => Vec::new(),
         };
         let mut replay = take("observations");
-        let (shown, elsewhere): (Vec<_>, Vec<_>) = take("records")
+        let (mut shown, elsewhere): (Vec<_>, Vec<_>) = take("records")
             .into_iter()
             .partition(|record| record.get("path").is_some());
         replay.extend(elsewhere);
+        // Clients find a row's evidence by its path. The order says nothing:
+        // the engine lists a row that is shown twice at once, and a client
+        // that follows differences lists it where it is.
+        shown.sort_by_cached_key(|record| record["path"].to_string());
         let mut position = take("indexes");
         for index in &mut position {
             // A cursor names its operation, and the query is another one.
