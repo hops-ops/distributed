@@ -140,6 +140,12 @@ test('opting in one more table keeps the copy', async () => {
 	const page = await reopened(world, ['all'], { models: ['todos', 'notes'] });
 	assert.equal(json(page.shown('all').data), seen.all);
 	assert.equal(page.state.reason, undefined);
+	await page.close();
+	// Nor does the first answer to a page that lists more delete them.
+	world.online = true;
+	world.open({ models: ['todos', 'notes'] }).render('open');
+	await world.advance(SAVED);
+	assert.equal(world.stored.length, 2);
 });
 
 test('the user and the lifetime must be named', () => {
@@ -506,7 +512,9 @@ test('a refused copy that could not be deleted is reported', async () => {
 test('after the credential changed in the page, the old copy is not shown again', async () => {
 	const { world } = await visited(['all', 'open']);
 	const page = await reopened(world);
+	assert.equal(page.shown('all').complete, true);
 	page.replica.invalidateAuthorization();
+	assert.deepEqual(page.shown('all').data, {}, 'it is gone at once');
 	await world.settle();
 	assertUnavailable(page, 'all');
 	assert.equal(page.state.unconfirmed, false);
