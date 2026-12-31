@@ -1,12 +1,19 @@
 //! Native 1080p benchmark. On a MacBook this uses Metal. Software adapters
 //! are reported as software and must not be quoted as GPU performance.
 
+#[cfg(not(target_arch = "wasm32"))]
 use denoiser_demo::gpu::{request_adapter, DemoGpu, Signal};
 
+#[cfg(not(target_arch = "wasm32"))]
 fn main() {
     pollster::block_on(run());
 }
 
+// Cargo checks all demo targets on wasm. The browser entry point is the library.
+#[cfg(target_arch = "wasm32")]
+fn main() {}
+
+#[cfg(not(target_arch = "wasm32"))]
 async fn run() {
     let args: Vec<String> = std::env::args().collect();
     let signal = if args.iter().any(|a| a == "--reflections") {

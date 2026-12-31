@@ -150,7 +150,8 @@ doctests; mark a fragment that cannot compile on its own `rust,ignore`.
 The `ok-to-test` label starts fast checks for any PR, including drafts and
 bot updates. Removing it cancels PR runs. Changes under
 `distributed_game_denoiser/` or `examples/denoiser/` also build the demo and
-run `examples/denoiser/run.sh test`. Add `test:coverage`, `test:gateway`,
+run `examples/denoiser/run.sh test`. Changes to the shared denoiser also select
+Mob Pit game-demo integration checks for the merge queue. Add `test:coverage`, `test:gateway`,
 `test:game`, `test:celld`, `test:oidc` or `test:e2e` for early integrations.
 `test:all` requests all groups matching the PR's paths. Regenerate the six
 optional workflows with `python3 scripts/ci_pr_workflows.py` after changing

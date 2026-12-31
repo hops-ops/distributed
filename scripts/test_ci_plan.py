@@ -22,7 +22,7 @@ class Selection(unittest.TestCase):
             (["distributed_game_babylon/src/stage.ts"], ci_plan.GAME),
             (["distributed_game_world/src/lib.rs"], ci_plan.CORE | ci_plan.GAME | {"celld"}),
             (["distributed_game_three/src/lib.rs"], ci_plan.CORE | ci_plan.GAME | {"celld"}),
-            (["distributed_game_denoiser/src/lib.rs"], ci_plan.CORE | {"denoiser"}),
+            (["distributed_game_denoiser/src/lib.rs"], ci_plan.CORE | ci_plan.GAME | {"denoiser"}),
             (["examples/denoiser/src/lib.rs"], ci_plan.CORE | {"denoiser"}),
             (["domains/sdk/build.mjs"], {"js-client"}),
             (["domains/support/rust/src/time.rs"], ci_plan.CORE),

@@ -44,6 +44,8 @@ jobs:
           node-version: "24"
       - name: Install wasm-pack
         run: cargo install wasm-pack --locked
+      - name: Check all demo targets on wasm
+        run: cargo check --manifest-path examples/denoiser/Cargo.toml --locked --all-targets --target wasm32-unknown-unknown
       - name: Build the demo and run the browser checks
         env:
           CHROME: /usr/bin/google-chrome
