@@ -3607,6 +3607,21 @@ on_each_dialect! {
         clients_with_and_without_differences_share_one_upstream_remote,
         a_client_too_slow_for_its_shared_read_recovers_with_a_complete_frame,
     }
+    gateway_review::{
+        every_client_holds_what_a_query_says,
+        what_does_not_fit_is_seen_by_nobody,
+        a_slow_client_reads_what_it_was_sent_and_then_starts_again,
+        a_client_that_does_not_ask_is_sent_what_the_origin_sends,
+        an_id_used_again_at_once_starts_complete,
+        #[ignore = "PR 646 review: an upstream whose differences never fit is opened again without pause or end"]
+        an_upstream_that_never_fits_is_not_opened_for_ever,
+        #[ignore = "PR 646 review: a difference that names another scope, a receipt or errors is relayed"]
+        what_a_difference_says_of_itself_is_checked_as_in_a_complete_frame,
+        #[ignore = "PR 646 review: a reopened upstream repeats a frame to clients that hold it"]
+        an_upstream_opened_again_says_nothing_to_a_client_that_knows,
+        #[ignore = "PR 646 review: older than it, a read above frame_bytes resets its clients each time"]
+        a_read_above_the_limit_is_still_answered,
+    }
     difference_review::{
         a_root_alias_keeps_its_own_record_paths,
         a_row_without_selected_fields_stays_empty,
@@ -3667,6 +3682,7 @@ on_each_dialect! {
 }
 
 mod difference_review;
+pub(crate) mod gateway_review;
 mod load;
 pub(crate) mod tenants;
 mod upstream;
