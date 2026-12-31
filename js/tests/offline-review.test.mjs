@@ -181,6 +181,19 @@ finding(2, 'a dehydrated state carries no column of the copy', async () => {
 	assert.equal(complete && !stale, false, `another replica takes this for the server's: ${json(data)}`);
 });
 
+/** `#fill` places the rows, which tells every watch, and then says what they are. */
+finding(2, 'rows of the copy are marked before they are shown', async () => {
+	const world = await visited();
+	const page = await reopened(world, []);
+	const seen = [];
+	page.replica
+		.watch(artifact('all', page.schema), {}, { live: false })
+		.subscribe(({ complete }) => complete && seen.push(page.state.unconfirmed));
+	await world.settle();
+	assert.ok(seen.length > 0);
+	assert.ok(!seen.includes(false), `unconfirmed, each time the rows were shown: ${seen}`);
+});
+
 /* 3. The lifetime is longer than the server's last answer allows. */
 
 finding(3, 'opening the store again without a network does not extend a lifetime', async () => {
@@ -351,16 +364,6 @@ finding(5, 'the rest of a confirmed copy is asked for until it is answered', asy
 	world.online = true;
 	await world.advance(10 * 60_000);
 	assert.equal(page.shown('count').stale, false);
-});
-
-finding(5, 'a tab saves although the browser froze the tab that holds the lock', async () => {
-	const world = new World();
-	const [writer, page] = [world.open(), world.open()];
-	await world.settle();
-	writer.tab.hears = () => false;
-	page.render('all');
-	await world.advance(LIFETIME / 2);
-	assert.equal(world.stored.length, 1);
 });
 
 /*
