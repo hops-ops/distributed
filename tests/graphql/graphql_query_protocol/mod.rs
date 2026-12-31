@@ -3581,6 +3581,21 @@ on_each_dialect! {
         a_failed_origin_execution_resets_every_subscriber,
         an_origin_that_is_gone_resets_every_subscriber,
         a_vanished_client_releases_its_shared_read,
+    }
+    difference_review::{
+        #[ignore = "review finding 1: a shared read keeps the first subscriber's root name"]
+        a_root_alias_keeps_its_own_record_paths,
+        #[ignore = "review finding 2: a difference carries the database's value, not the answer"]
+        a_row_without_selected_fields_stays_empty,
+        #[ignore = "review finding 2: a difference carries the database's value, not the answer"]
+        a_changed_row_without_selected_fields_is_followed,
+        #[ignore = "review finding 2: a difference carries the database's value, not the answer"]
+        a_json_null_is_the_error_it_is_in_a_query,
+        a_policy_column_of_an_embedded_model_stays_hidden,
+        a_recreated_row_brings_its_new_incarnation,
+        #[ignore = "review finding 4: a subscription with two root fields is not refused"]
+        frames_of_two_root_fields_follow_each_other,
+        a_difference_brings_the_records_that_are_nowhere_shown,
     };
     projected_query_emits_exact_record_and_index_revisions_without_key_leaks,
     count_only_aggregate_emits_no_unselected_node_record_evidence,
@@ -3631,5 +3646,6 @@ on_each_dialect! {
     hundred_subscribers_one_upstream_over_remote_websockets,
 }
 
+mod difference_review;
 mod load;
 mod upstream;

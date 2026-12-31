@@ -272,6 +272,19 @@ fn a_row_that_stays_brings_only_what_changed() {
     );
 }
 
+/// A reader refuses a change of a member that the object does not have.
+#[test]
+fn a_document_with_other_members_is_another_one() {
+    let mut last = plain(1, "a");
+    last.document = json!({ "a": 1 });
+    let mut next = last.clone();
+    next.document = json!({ "b": 1 });
+    assert_eq!(
+        sent(&[last], &[next]),
+        json!({ "items": [[0, { "fields": { "document": { "value": { "b": 1 } } } }]] })
+    );
+}
+
 #[test]
 fn a_row_that_moves_or_leaves_brings_nothing() {
     let [a, b, c, d] = [plain(1, "a"), plain(2, "b"), plain(3, "c"), plain(4, "d")];
