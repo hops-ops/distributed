@@ -33,6 +33,7 @@ SUITES = {
     "all-features": 1,
     "services": 1,
     "wasm32-domains": 1,
+    "denoiser": 1,
     "distributed-cli": 1,
     "observability": 1,
     "graphql": 4,
@@ -94,7 +95,7 @@ RULES = [
     (("scripts/check-framework-release.sh",), {"all-features"}),
     (("js/",), {"js-client", "gateway-freshness", "e2e-ui", "game-demos"}),
     (("examples/game/sveltekit/", "examples/game/renderer/"), {"game-demos"}),
-    (("examples/denoiser/", "distributed_game_denoiser/"), CORE),
+    (("examples/denoiser/", "distributed_game_denoiser/"), CORE | {"denoiser"}),
     (("examples/game/", "game_services/", "distributed_game_babylon/"), GAME),
     (
         (
@@ -159,7 +160,7 @@ RULES = [
 for workflow, (suite, callee) in NATIVE.items():
     checks = set(GATEWAY) if suite == "gateway" else {suite}
     RULES.append(((f".github/workflows/{workflow}", f".github/workflows/{callee}.yaml"), checks))
-for suite in ("distributed-cli", "observability", "wasm32-domains"):
+for suite in ("distributed-cli", "observability", "wasm32-domains", "denoiser"):
     RULES.append(((f".github/workflows/integration-{suite}.yaml",), {suite}))
 
 
