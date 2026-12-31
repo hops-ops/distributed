@@ -30,15 +30,15 @@ async function expectIndependentProfiles(page, { starters, everyday, physique })
 					draw(shape);
 					ctx.drawImage(canvas, 0, 0, size, size);
 					const pixels = ctx.getImageData(0, 0, size, size).data;
-					// The white shirt and blue denim stand out from the teal
-					// backdrop. Take a median over ten rows to ignore seams.
+					// The white shirt and blue denim stand out from the dark grey
+					// paper. Take a median over ten rows to ignore seams.
 					const edge = (y, side) => {
 						const values = [];
 						for (let row = y; row < y + 10; row++) {
 							let x = 200 + side * 65;
 							while (x !== 200) {
 								const p = (row * size + x) * 4;
-								if (pixels[p] > 76 || pixels[p + 2] - pixels[p + 1] > 12) break;
+								if (pixels[p] > 120 || pixels[p + 2] - pixels[p + 1] > 12) break;
 								x -= side;
 							}
 							values.push(x);
@@ -230,6 +230,46 @@ test('a software adapter draws the creator first and starts terrain after saving
 	}
 });
 
+// Pixels as red over green over blue as skin is.
+async function skin(page, canvas) {
+	const png = (await canvas.screenshot()).toString('base64');
+	return page.evaluate(async png => {
+		const bytes = Uint8Array.from(atob(png), c => c.charCodeAt(0));
+		const image = await createImageBitmap(new Blob([bytes], { type: 'image/png' }));
+		const ctx = new OffscreenCanvas(image.width, image.height).getContext('2d');
+		ctx.drawImage(image, 0, 0);
+		const { data } = ctx.getImageData(0, 0, image.width, image.height);
+		let count = 0;
+		for (let i = 0; i < data.length; i += 4) {
+			const [r, g, b] = data.subarray(i, i + 3);
+			if (r > 70 && r > 1.2 * g && g > 1.1 * b) count++;
+		}
+		return count;
+	}, png);
+}
+
+test('a software adapter draws the skin of both figures with one program', { timeout: 120_000 }, async t => {
+	const h = await startBrowserPit();
+	try {
+		// A new player's name chooses the figure: here Kael, then Lyra.
+		for (const name of ['Kael', 'Creator']) {
+			const { page, errors } = await openPit(h, 'webgpu', name, 'pit.0.0',
+				{ creator: 1, world: 'habitats' }, software);
+			const canvas = page.locator('dialog.vr canvas[data-rendered]');
+			await canvas.waitFor();
+			assert.deepEqual(await canvas.evaluate(canvas => window.wardrobePipelines(canvas)),
+				{ fibers: 1, albedo: 0 }, name);
+			const pixels = await skin(page, canvas);
+			t.diagnostic(`${pixels} pixels of skin on ${name}`);
+			assert.ok(pixels > 3000, `${name} shows ${pixels} pixels of skin`);
+			assert.deepEqual(errors, []);
+			await page.context().close();
+		}
+	} finally {
+		await h.stop();
+	}
+});
+
 test('WebGPU fitting stays private, rejects locked equipment and replicates the saved character', { timeout: 180_000 }, async () => {
 	const h = await startBrowserPit();
 	try {
@@ -269,6 +309,7 @@ test('WebGPU fitting stays private, rejects locked equipment and replicates the 
 		await op('zoom').click();
 		await sample.selectOption('2');
 		await light.selectOption('1');
+		await light.selectOption('3');
 		await expectSelection(peer.page, initial);
 		const worn = await peer.page.evaluate(() =>
 			window.mobpit.client.render().find(e => e.kind === 1 && e.fields.name === 'Kael').fields);

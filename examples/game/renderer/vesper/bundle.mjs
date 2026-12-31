@@ -1,13 +1,15 @@
 // The portable models remain complete and independent. One frame lets
 // the web download reuse common maps, rig data and animation samples.
+//
+//     node vesper/bundle.mjs <out.zst> <kael.glb> <lyra.glb> [renderer build]
 import assert from 'node:assert/strict';
 import { readFile, writeFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import { constants, zstdCompressSync, zstdDecompressSync } from 'node:zlib';
 
-const parts = await Promise.all(
-	['kael', 'lyra'].map((name) => readFile(new URL(name + '.glb', import.meta.url)))
-);
+const [out, kael, lyra, build] = process.argv.slice(2);
+assert.ok(lyra, 'pass both models');
+const parts = await Promise.all([kael, lyra].map((path) => readFile(path)));
 
 // Store the change in each byte of a vertex relative to the same byte
 // in the preceding vertex. Keeping each lane together lets Zstandard
@@ -59,7 +61,7 @@ for (const part of parts) {
 	block(part.subarray(offset));
 }
 const packed = Buffer.concat(blocks);
-assert.ok(packed.length <= 64 * 1024 * 1024, 'increase the client limit before publishing larger models');
+assert.ok(packed.length <= 128 * 1024 * 1024, 'increase the client limit before publishing larger models');
 const bundle = zstdCompressSync(packed, {
 	params: {
 		// The shared images are more than 32 MiB apart in the expanded pair.
@@ -71,8 +73,8 @@ const bundle = zstdCompressSync(packed, {
 
 // The renderer build passes its output directory. Verify the shipping
 // decoder, including its in-place expansion, against the portable GLBs.
-if (process.argv[3]) {
-	const root = pathToFileURL(process.argv[3] + '/');
+if (build) {
+	const root = pathToFileURL(build + '/');
 	const glue = await import(new URL('mobpit_renderer.js', root));
 	await glue.default({ module_or_path: await readFile(new URL('mobpit_renderer_bg.wasm', root)) });
 	const decoded = await glue.expandAvatarBundle(bundle);
@@ -80,5 +82,5 @@ if (process.argv[3]) {
 } else {
 	assert.ok(zstdDecompressSync(bundle).equals(packed));
 }
-await writeFile(process.argv[2], bundle);
+await writeFile(out, bundle);
 console.log(`Vesper download is ${bundle.length} bytes for ${parts[0].length + parts[1].length} bytes of GLB`);

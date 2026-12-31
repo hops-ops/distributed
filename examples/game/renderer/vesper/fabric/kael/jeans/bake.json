@@ -1,0 +1,63 @@
+{
+	"size": 1024,
+	"frames": [
+		{
+			"shoot": "jeans",
+			"name": "Rest_0_000",
+			"pixels": 347256,
+			"bare": 0.027,
+			"spill": 0.0249
+		},
+		{
+			"shoot": "jeans",
+			"name": "Rest_0_001",
+			"pixels": 214262,
+			"bare": 0.0622,
+			"spill": 0.0536
+		},
+		{
+			"shoot": "jeans",
+			"name": "Rest_0_002",
+			"pixels": 73273,
+			"bare": 0.0072,
+			"spill": 0.0608
+		},
+		{
+			"shoot": "jeans",
+			"name": "Rest_0_003",
+			"pixels": 184306,
+			"bare": 0.0467,
+			"spill": 0.0535
+		},
+		{
+			"shoot": "jeans",
+			"name": "Rest_0_004",
+			"pixels": 377374,
+			"bare": 0.0274,
+			"spill": 0.0212
+		},
+		{
+			"shoot": "jeans",
+			"name": "Rest_0_005",
+			"pixels": 184400,
+			"bare": 0.0472,
+			"spill": 0.0299
+		},
+		{
+			"shoot": "jeans",
+			"name": "Rest_0_006",
+			"pixels": 74281,
+			"bare": 0.011,
+			"spill": 0.0654
+		},
+		{
+			"shoot": "jeans",
+			"name": "Rest_0_007",
+			"pixels": 213519,
+			"bare": 0.0612,
+			"spill": 0.0445
+		}
+	],
+	"texels_seen": 831966,
+	"atlas_share_seen": 0.7934
+}

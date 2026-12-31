@@ -156,7 +156,6 @@ function portrait(kael) {
 			const duct = ellipse(18, 1601, 2.7, 1.65);
 			const blush = ellipticFlush(x, y, cheeks, nose, duct);
 			const dx = (x - 31) / 16;
-			const crease = ellipse(31, 1610.7 - 4.6 * dx * dx + 0.26 * blood, 14, 1.03);
 			const bag = ellipse(32, 1594 + 5.6 * dx * dx + 0.43 * undertone, 14, 1.33);
 			const lid = ellipse(31, 1597.55 + 4.9 * dx * dx, 13, 0.87);
 			const fold = ellipse(18 + (1556 - y) * 0.41 + patch, 1545, 1.28, 12);
@@ -168,7 +167,7 @@ function portrait(kael) {
 				ellipse(0, 1639 + 1.8 * patch - 0.003 * x * x, 32, 0.54) +
 				ellipse(0, 1646 + 1.3 * patch - 0.004 * x * x, 27, 0.45);
 			const lines =
-				foldScale * (0.42 * forehead + 0.78 * fold + 0.54 * brow + 0.49 * crow) + crease + 0.65 * bag;
+				foldScale * (0.42 * forehead + 0.78 * fold + 0.54 * brow + 0.12 * crow) + 0.65 * bag;
 			const grooves =
 				lips * (Math.sin(5.7 * a + 0.23 * y + undertone) + 0.4 * Math.cos(10.4 * a - 0.59 * y));
 			const pigment =
@@ -218,53 +217,11 @@ function ellipticFlush(x, y, cheeks, nose, duct) {
 	return 9 * cheeks + 9 * nose + 36 * duct + 3 * bell((x - 60) / 19) * bell((y - 1600) / 28);
 }
 
-// The corneal reflections are evaluated at render time. Only the iris,
-// pupil and sclera are baked here.
-function eyeMap() {
-	const n = 512,
-		data = new Uint8ClampedArray(n * n * 4);
-	const rand = random(7098),
-		noise = lattice(rand);
-	for (let j = 0, index = 0; j < n; j++)
-		for (let i = 0; i < n; i++) {
-			const x = (i + 0.5 - n / 2) / (n * 0.203),
-				y = (j + 0.5 - n / 2) / (n * 0.203);
-			const r = Math.hypot(x, y),
-				a = Math.atan2(y, x);
-			const spokes = 3 * noise(a * 52, 1.2 * r) + noise(a * 112, r * 6) + 0.75 * noise(a * 201, 2 * r);
-			const web = noise(a * 15, 12 * r + spokes * 0.18);
-			const crypt = bell((r - 0.61 - 0.04 * spokes - 0.05 * web) / 0.105);
-			const ring = bell((r - 0.94 - 0.009 * spokes) / 0.074);
-			const value = 0.92 + 0.133 * spokes + 0.18 * web + 0.12 * (rand() - 0.5) - 0.57 * ring - 0.25 * y;
-			const pupil = smooth((r - 0.315 - 0.005 * spokes) / 0.043),
-				margin = smooth((r - 0.967) / 0.064);
-			const vein =
-				bell(Math.sin(y * 12 + noise(y * 8, x * 6) * 1.5 + a * 0.61) * 7) *
-				smooth((Math.abs(x) - 1.14) / 0.82);
-			const edge = smooth((Math.abs(x) - 1.15) / 1.12);
-			const shade =
-				1 -
-				0.26 * edge -
-				0.57 * smooth((y + 0.18 * x * x) / 0.89) -
-				0.27 * smooth((-y + 0.15 * x * x - 0.35) / 0.62);
-			for (let k = 0; k < 3; k++) {
-				const iris = ([105, 135, 90][k] + crypt * [32, 12, -15][k]) * value;
-				const sclera = [222, 214, 202][k] - [4, 24, 22][k] * edge - [0, 28, 26][k] * vein;
-				data[index++] = shade * ((1 - margin) * (9 + pupil * (iris - 9)) + margin * sclera);
-			}
-			data[index++] = 255;
-		}
-	return texture('Iris fibers and limbus', n, n, data, { srgb: true, jpeg: true });
-}
-
 export function complexion(ctx, name) {
 	const face = ctx.group.getObjectByName('Face').material;
-	const eye = ctx.group.getObjectByName('Eyes').material;
 	const maps = portrait(name === 'Kael');
 	Object.assign(face, maps, { metalnessMap: maps.roughnessMap, roughness: 0.695 });
 	face.normalScale.setScalar(0.43);
-	eye.map = eyeMap();
-	eye.roughness = 0.18;
 	for (const obj of ctx.group.children) {
 		if (!obj.name.startsWith('Body_') || !obj.geometry.attributes.uv) continue;
 		obj.material.normalMap = maps.normalMap;

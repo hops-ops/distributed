@@ -1,0 +1,30 @@
+{
+	"model": "lyra",
+	"shoot": "right-arm",
+	"generator": "mflux-community/z-image-turbo-controlnet-union-2-1-mflux-q8",
+	"revision": "22d15619d158aaf35725dabb8c1998852d444a75",
+	"base": "z-image-turbo-controlnet-union-2.1",
+	"license": "Apache-2.0 (Tongyi-MAI/Z-Image-Turbo, alibaba-pai/Z-Image-Turbo-Fun-Controlnet-Union-2.1)",
+	"tool": "mflux 0.25.0",
+	"seed": 11,
+	"steps": 8,
+	"strength": 0.8,
+	"relief": 0,
+	"until": 5,
+	"lead": 4,
+	"template": "A raw, unretouched medical photograph, {view}, of the shoulder, outstretched arm and open hand of a lean, athletic 30 year old woman standing upright, wearing a plain light grey sports tank top with wide straps and plain light grey sports shorts. Fine, barely visible hair on the forearm. Light olive skin with clearly visible pores, faint veins on the forearm and the back of the hand, creased knuckles, short unpainted nails, a few small moles, uneven skin tone, a slightly redder elbow. No tattoos, no jewellery. Completely even, flat, shadowless light from all sides, no shine on the skin. Empty, plain, uniform mid-grey background with nothing else in the picture. Extremely sharp and high resolution, every hair and pore in focus.",
+	"views": [
+		{
+			"name": "Rest_0_000",
+			"prompt": "A raw, unretouched medical photograph, front view, of the shoulder, outstretched arm and open hand of a lean, athletic 30 year old woman standing upright, wearing a plain light grey sports tank top with wide straps and plain light grey sports shorts. Fine, barely visible hair on the forearm. Light olive skin with clearly visible pores, faint veins on the forearm and the back of the hand, creased knuckles, short unpainted nails, a few small moles, uneven skin tone, a slightly redder elbow. No tattoos, no jewellery. Completely even, flat, shadowless light from all sides, no shine on the skin. Empty, plain, uniform mid-grey background with nothing else in the picture. Extremely sharp and high resolution, every hair and pore in focus.",
+			"scale": 1,
+			"kept": 0.9288
+		},
+		{
+			"name": "Rest_0_001",
+			"prompt": "A raw, unretouched medical photograph, back view, seen from directly behind, of the shoulder, outstretched arm and open hand of a lean, athletic 30 year old woman standing upright, wearing a plain light grey sports tank top with wide straps and plain light grey sports shorts. Fine, barely visible hair on the forearm. Light olive skin with clearly visible pores, faint veins on the forearm and the back of the hand, creased knuckles, short unpainted nails, a few small moles, uneven skin tone, a slightly redder elbow. No tattoos, no jewellery. Completely even, flat, shadowless light from all sides, no shine on the skin. Empty, plain, uniform mid-grey background with nothing else in the picture. Extremely sharp and high resolution, every hair and pore in focus.",
+			"scale": 1,
+			"kept": 0.9301
+		}
+	]
+}

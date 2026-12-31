@@ -1,4 +1,4 @@
-// Both the shadow and color pipelines call this after skinning. Work in
+// Both the shadow and color pipelines call vesper_deform after skinning. Work in
 // model metres, using UVs and the animated position available to both passes.
 fn vesper_knot(p:vec3<f32>,i:i32)->vec3<f32> {
     if i<=0 {return vec3(0.);}
@@ -24,7 +24,31 @@ fn vesper_scarf(row:i32,edge:f32)->vec3<f32> {
     let slot=8+2*min(3,row);
     return mix(u.custom[slot].xyz,u.custom[slot+1].xyz,edge);
 }
-fn deform(position:vec3<f32>,normal:vec3<f32>,uv:vec2<f32>)->vec3<f32>{
+fn vesper_sway(position:vec3<f32>,uv:vec2<f32>)->vec3<f32> {
+    let kind=u.custom[7].x;
+    let t=clamp(uv.y,0.,1.);
+    let state=u.custom[4];
+    let style=u.custom[8].w;
+    let wet=u.custom[7].z;
+    let loose=select(1.,1.43,kind==5.);
+    let breeze=sin(state.w*6.41+position.z*28.+position.x*21.-8.*t);
+    let motion=state.xyz*loose*(1.+(.21-.13*wet)*breeze);
+    if style==4. {
+        return vesper_tail(position,t)+motion*t*t*.41;
+    }
+    // Natural bob, short swept hair, ties and stiff upright crest have
+    // different free lengths. All roots are exactly pinned at t=0.
+    let length=select(select(.21,.09,style==1.),.63,style==2.);
+    var free=select(length,1.27,style==5.);
+    if style==6. {free=.11;}
+    if style==7. || style==9. {free=.31;}
+    if style==8. {free=.76;}
+    if style==15. {free=.5;}
+    if style==10. || style==12. || style==13. {free=.87;}
+    if style==11. {free=1.19;}
+    return motion*free*t*t;
+}
+fn vesper_deform(position:vec3<f32>,normal:vec3<f32>,uv:vec2<f32>)->vec3<f32>{
     let kind=u.custom[7].x;
     // In the eye camera keep the shoulder harness and collar aft of
     // the eyepoint, without moving the animated wrists or lower body.
@@ -45,33 +69,16 @@ fn deform(position:vec3<f32>,normal:vec3<f32>,uv:vec2<f32>)->vec3<f32>{
         return position+travel+u.custom[5].xyz*flutter*.66;
     }
     if kind==4. || kind==5. || (kind==13. && u.custom[8].w==12.) {
-        let t=clamp(uv.y,0.,1.);
-        let state=u.custom[4];
-        let style=u.custom[8].w;
-        let wet=u.custom[7].z;
-        let loose=select(1.,1.43,kind==5.);
-        let breeze=sin(state.w*6.41+position.z*28.+position.x*21.-8.*t);
-        let motion=state.xyz*loose*(1.+(.21-.13*wet)*breeze);
-        if style==4. {
-            return position+vesper_tail(position,t)+motion*t*t*.41;
-        }
-        // Natural bob, short swept hair, ties and stiff upright crest have
-        // different free lengths. All roots are exactly pinned at t=0.
-        let length=select(select(.21,.09,style==1.),.63,style==2.);
-        var free=select(length,1.27,style==5.);
-        if style==6. {free=.11;}
-        if style==7. || style==9. {free=.31;}
-        if style==8. || style==15. {free=.76;}
-        if style==10. || style==12. || style==13. {free=.87;}
-        if style==11. {free=1.19;}
-        return position+motion*free*t*t;
+        return position+vesper_sway(position,uv);
     }
     if kind==8. || kind==10. || (kind==11. && u.custom[8].w==1.) {
         let wind=u.custom[5];
-        let wave=sin(35.*uv.x+wind.w*5.3+uv.y*16.);
-        let waist=1.-smoothstep(.991,1.18,uv.y);
-        let cuff=smoothstep(.22,.34,abs(uv.x))*(1.-smoothstep(1.31,1.45,uv.y));
-        let leg=1.-smoothstep(.621,.89,uv.y);
+        // The uv of the T-shirt is its pattern, and jumps at the seams. Where it is does not.
+        let at=select(uv,position.xy,u.custom[8].w==33.);
+        let wave=sin(35.*at.x+wind.w*5.3+at.y*16.);
+        let waist=1.-smoothstep(.991,1.18,at.y);
+        let cuff=smoothstep(.22,.34,abs(at.x))*(1.-smoothstep(1.31,1.45,at.y));
+        let leg=1.-smoothstep(.621,.89,at.y);
         let tension=select(select(max(waist*.28,cuff*.21),leg*.16,kind==11.),.124,kind==10.);
         let lift=tension*(.72+.35*wave)*length(wind.xyz);
         return position+wind.xyz*tension+vec3(0.,lift,.23*lift*wave);

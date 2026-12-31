@@ -7,13 +7,17 @@ import { clamp } from '/complexion.mjs';
 import { createAvatar, baseLayer, everyday, ranger, starters } from '/src/character.js';
 import { shape, nearestIndex } from '/src/model.js';
 import { complexion } from '/complexion.mjs';
+import { eyes } from '/eyes.mjs';
 import { hairOcclusion } from '/occlusion.mjs';
-import { hairMaterials, hairDensity, loosen, trimBeard, styles } from '/fibre.mjs';
+import { hairMaterials, hairDensity, guides, middle, far, styles } from '/fibre.mjs';
+import { features } from '/strands.mjs';
 import { fitRest } from '/proportions.mjs';
-import { patternBook } from '/patterns.mjs';
+import { patternBook, subset } from '/patterns.mjs';
 import { equipment } from '/equipment.mjs';
 import { footwear } from '/footwear.mjs';
 import { streetwear } from '/streetwear.mjs';
+import { follow, tee } from '/tee.mjs';
+import { trucker } from '/trucker.mjs';
 import { haircuts } from '/haircuts.mjs';
 import { textiles } from '/textiles.mjs';
 import { MeshoptSimplifier } from 'three/addons/libs/meshopt_simplifier.module.js';
@@ -23,27 +27,10 @@ const TEE = 1,
 	SHORTS = 2,
 	JEANS = 4,
 	SHOES = 8,
-	BOOTS = 16;
-
-function subset(g, indices) {
-	const used = [...new Set(indices)];
-	const remap = new Map(used.map((id, j) => [id, j]));
-	const out = new g.constructor();
-	out.setIndex(Array.from(indices, (id) => remap.get(id)));
-	const gather = (src) => {
-		const n = src.itemSize;
-		const values = new src.array.constructor(used.length * n);
-		used.forEach((id, j) => values.set(src.array.subarray(id * n, id * n + n), j * n));
-		const attr = new src.constructor(values, n, src.normalized);
-		attr.name = src.name;
-		return attr;
-	};
-	for (const [key, src] of Object.entries(g.attributes)) out.setAttribute(key, gather(src));
-	out.morphTargetsRelative = g.morphTargetsRelative;
-	for (const [key, attrs] of Object.entries(g.morphAttributes))
-		out.morphAttributes[key] = attrs.map(gather);
-	return out;
-}
+	BOOTS = 16,
+	SLEEVES = 32,
+	CAPS = 64,
+	LOOSE = 128;
 
 // Preserve eyelid contours and asymmetric mouth shapes. Lock the original
 // boundary so the face and the modular body still share all neck vertices.
@@ -105,11 +92,9 @@ function groom(ctx, style, index) {
 	const locks = ctx.group.getObjectByName(style);
 	const g = locks.geometry;
 	const fringe = ctx.group.getObjectByName('Flyaways');
-	const cards = fringe.geometry;
 	const face = ctx.group.getObjectByName('Face').geometry;
 	const eyes = ctx.group.getObjectByName('Eyes').geometry;
 	const tee = ctx.group.getObjectByName('Crew neck T-shirt')?.geometry;
-	const beard = ctx.group.getObjectByName('Beard_strands');
 	knit(ctx);
 	if (index === 0) {
 		portrait(ctx, face);
@@ -136,47 +121,55 @@ function groom(ctx, style, index) {
 		);
 		ctx.group.getObjectByName('Crew neck T-shirt').geometry = subset(tee, indices);
 	}
-	if (beard) {
-		// Use real tapered hairs over the follicle mask, including moustache
-		// and chin motion. Keep the mask only when playing at a distance.
-		const source = beard.geometry;
-		const mesh = ctx.group.getObjectByName('Beard');
-		mesh.geometry = subset(source, trimBeard(source));
-		mesh.material = beard.material;
-	}
 	const { normal, position, uv } = g.attributes;
+	const p = new T.Vector3(),
+		from = new T.Vector3(),
+		strands = new Set();
+	for (let i = 0, end; i < position.count; i = end) {
+		for (end = i + 1; end < position.count && uv.getY(end) >= uv.getY(end - 1); ) end++;
+		let length = 0;
+		from.fromBufferAttribute(position, i);
+		for (let k = i + 1; k < end; k++) {
+			if (uv.getY(k) === uv.getY(k - 1)) continue;
+			length += p.fromBufferAttribute(position, k).distanceTo(from);
+			from.copy(p);
+		}
+		// Short tufts at the temples, which stand there like the teeth of a comb.
+		if (length < 0.11) for (let k = i; k < end; k++) uv.setX(k, uv.getX(k) + far);
+		// What falls before the face from hair that is combed back is a few hairs (src/hair.rs).
+		// As a lock it is a strap.
+		if (index < 2 && position.getZ(end - 1) > 0.05 && position.getY(end - 1) < position.getY(i))
+			for (let k = i; k < end; k++) strands.add(k);
+	}
+	// No triangle is a part of two locks.
+	const solid = g.index.array.filter((_, k, all) => !strands.has(all[k - (k % 3)]));
 	const attrs = new Float32Array(5 * position.count);
 	for (let i = 0; i < position.count; i++) {
 		attrs.set(normal.array.subarray(i * 3, i * 3 + 3), i * 5);
 		attrs.set(uv.array.subarray(i * 2, i * 2 + 2), i * 5 + 3);
 	}
 	const [triangles] = MeshoptSimplifier.simplifyWithAttributes(
-		g.index.array,
+		solid,
 		position.array,
 		3,
 		attrs,
 		5,
 		[0.012, 0.012, 0.012, 0.005, 0.005],
 		null,
-		3 * Math.round((g.index.count * (index === 2 ? 0.6 : 0.48)) / 3),
+		3 * Math.round((solid.length * (index === 2 ? 0.6 : 0.48)) / 3),
 		0.028,
 		['RegularizeLight']
 	);
 	locks.geometry = subset(g, triangles);
-	loosen(cards, eyes);
-	const strands = [];
-	let last = -1,
-		strip = -1;
-	for (let i = 0; i < cards.index.count; i += 3) {
-		const [a, b, c] = cards.index.array.subarray(i, i + 3);
-		if (Math.min(a, b, c) > last) strip++;
-		last = Math.max(last, a, b, c);
-		if (strip % 3 !== 1) strands.push(a, b, c);
-	}
-	fringe.geometry = subset(cards, strands);
-	fringe.visible = true;
-	fringe.name = 'Flyaways_' + index;
-	hairMaterials(ctx, locks, fringe);
+	const name = 'Flyaways_' + index;
+	guides(ctx, name, g.attributes, fringe, {
+		hair: [0.075, 1, 0.17][index],
+		center: middle(ctx),
+		strands
+	});
+	fringe.removeFromParent();
+	fringe.geometry.dispose();
+	hairMaterials(ctx, locks, ctx.group.getObjectByName(name));
 	ctx.group.getObjectByName('Hairline').name = 'Hairline_' + index;
 	return ctx;
 }
@@ -313,20 +306,40 @@ function regions(ctx, mesh) {
 	const source = new Map();
 	for (let i = 0; i < ctx.positions.length / 3; i++) source.set(key(ctx.positions, i), i);
 	const g = mesh.geometry;
+	const limb = [];
 	const masks = Array.from({ length: g.attributes.position.count }, (_, i) => {
 		const base = source.get(key(g.attributes.position.array, i));
 		if (base === undefined) throw Error('Missing ' + mesh.name + ' template vertex ' + i);
 		const x = Math.abs(ctx.template[base * 3]);
 		const y = ctx.template[base * 3 + 1];
-		if (x > 0.28) return 0;
+		// A sleeve fitted to the arm cannot also clear every elbow in
+		// motion, nor can its cap clear a deltoid that rises with the
+		// collarbone. A long sleeve ends in a cuff above the wrist. A cap
+		// sleeve ends above the biceps. The loose sleeve of a T-shirt is
+		// open, so the arm starts 6 cm up inside it, cut square.
+		// The rest pose holds the arms out and down, clear of the hips.
+		limb[i] = (x > 0.18 && y > 1.33 - x) || (x > 0.158 && y > 1.26);
+		if (limb[i]) return (x < 0.465 ? SLEEVES : 0) | (x < 0.22 ? CAPS | LOOSE : x - y < -1.055 ? LOOSE : 0);
 		let mask = 0;
 		if (y < 0.953 && y > 0.124) mask |= JEANS;
 		if (y < 0.95 && y > 0.606) mask |= SHORTS;
 		if (y < 0.103) mask |= SHOES;
 		if (y < 0.358) mask |= BOOTS;
-		if (x < 0.158 && y > 1.024 && y < 1.292) mask |= TEE;
+		// With a bit in common, no strip of skin is left between this and the sides.
+		if (x < 0.158 && y > 1.024 && y < 1.292) mask |= TEE | LOOSE;
+		// A coat's yoke lies on the shoulder from the collar outward, and
+		// its side seam closes the armpit. So does a T-shirt.
+		if ((x > 0.158 && y > 1.024) || (x > 0.11 && y > 1.3)) mask |= SLEEVES | LOOSE;
 		return mask;
 	});
+	// The seam between the trunk and an arm goes with the arm.
+	for (let i = 0; i < g.index.count; i += 3) {
+		const corners = [...g.index.array.subarray(i, i + 3)];
+		const arm = corners.filter((id) => limb[id]).reduce((mask, id) => mask & masks[id], -1);
+		if (arm !== -1) for (const id of corners) if (!limb[id]) masks[id] |= arm;
+	}
+	if (masks.some((mask) => mask & (SLEEVES | CAPS | LOOSE) && mask & (SHORTS | JEANS | SHOES | BOOTS)))
+		throw Error(mesh.name + ' has a leg under a sleeve');
 	const groups = new Map();
 	for (let i = 0; i < g.index.count; i += 3) {
 		const [a, b, c] = g.index.array.subarray(i, i + 3);
@@ -414,7 +427,6 @@ export function assemble(data, name) {
 	// A clean-shaven face can take a separate beard mesh. Baking the studio's
 	// distant beard pigment into the face would leave stubble when removed.
 	const ctx = groom(make(baseLayer, 'swept'), 'Windswept', 0);
-	for (const name of ['Lash', 'Brow_strands']) ctx.group.getObjectByName(name).visible = true;
 	const borrow = (donor, include, rename = (s) => s) => {
 		for (const mesh of [...donor.group.children]) {
 			if (!mesh.isSkinnedMesh || !mesh.visible || !include.test(mesh.name)) continue;
@@ -426,7 +438,7 @@ export function assemble(data, name) {
 	};
 	borrow(
 		groom(make(everyday, 'braid', true), 'Braided_knot', 1),
-		/^(Jeans|Sneakers|Crew neck|Plait_cuff|Hairline|Braided_knot|Flyaways|Beard$)/
+		/^(Jeans|Sneakers|Crew neck|Hairline|Braided_knot|Flyaways|Beard$)/
 	);
 	const coat = groom(make({ ...ranger, drawn: true, shield: true }, 'bob'), 'Side_part', 2);
 	ctx.clips.push(coat.clips.find((clip) => clip.name === 'Slash'));
@@ -438,16 +450,22 @@ export function assemble(data, name) {
 	borrow(knit(make({ ...baseLayer, shorts: true }, 'swept')), /^Training_shorts/);
 	borrow(make({ ...baseLayer, jeans: true, boots: true }, 'swept'), /^Jeans/, () => 'Tucked_jeans');
 	regions(ctx, ctx.group.getObjectByName('Body'));
+	features(ctx);
 	sculpt(ctx);
 	complexion(ctx, name);
+	eyes(ctx, name);
 	styles(ctx, name);
 	haircuts(ctx, name);
 	hairOcclusion(ctx, name);
+	// Prints are laid on the shirt, so it hangs before they are cut.
+	tee(ctx, name);
 	const book = patternBook(ctx);
 	streetwear(book);
 	footwear(book);
 	equipment(book);
 	book.finish();
+	follow(ctx, /^shirt_[45]_Front/);
+	trucker(book);
 	jerseys(ctx);
 	bootCut(ctx, 'Jeans · indigo', 'Ankle_jeans');
 	bootCut(ctx, 'Trousers_Leather', 'Trousers_ankle_Leather');

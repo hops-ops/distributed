@@ -1,0 +1,69 @@
+{
+	"model": "kael",
+	"shoot": "jacket",
+	"generator": "mflux-community/z-image-turbo-controlnet-union-2-1-mflux-q8",
+	"revision": "22d15619d158aaf35725dabb8c1998852d444a75",
+	"base": "z-image-turbo-controlnet-union-2.1",
+	"license": "Apache-2.0 (Tongyi-MAI/Z-Image-Turbo, alibaba-pai/Z-Image-Turbo-Fun-Controlnet-Union-2.1)",
+	"tool": "mflux 0.25.0",
+	"seed": 11,
+	"steps": 8,
+	"strength": 0.8,
+	"relief": 12.0,
+	"until": 7,
+	"lead": 4,
+	"template": "A raw, unretouched catalogue photograph, {view}, of the upper body of a lean, athletic 35 year old man with a shaved head, from the hips up to the head, standing upright, his straight arms held out away from his sides with open hands. He wears a well-worn mid-blue denim trucker jacket, open at the front over a plain white vest top, and dark indigo jeans. The jacket is heavy cotton twill with a clearly visible diagonal weave, faded paler along the seams, the cuffs, the collar edge and the elbows, with rows of copper-coloured topstitching, a yoke seam across the chest and the back, two buttoned chest pocket flaps, a waistband, and soft creases at the inside of the elbows and under the arms. No logos, no patches, no print. Completely even, flat, shadowless light from all sides, no shine. Empty, plain, uniform mid-grey background with nothing else in the picture. Extremely sharp and high resolution, every thread in focus.",
+	"views": [
+		{
+			"name": "Rest_0_000",
+			"prompt": "A raw, unretouched catalogue photograph, front view, of the upper body of a lean, athletic 35 year old man with a shaved head, from the hips up to the head, standing upright, his straight arms held out away from his sides with open hands. He wears a well-worn mid-blue denim trucker jacket, open at the front over a plain white vest top, and dark indigo jeans. The jacket is heavy cotton twill with a clearly visible diagonal weave, faded paler along the seams, the cuffs, the collar edge and the elbows, with rows of copper-coloured topstitching, a yoke seam across the chest and the back, two buttoned chest pocket flaps, a waistband, and soft creases at the inside of the elbows and under the arms. No logos, no patches, no print. Completely even, flat, shadowless light from all sides, no shine. Empty, plain, uniform mid-grey background with nothing else in the picture. Extremely sharp and high resolution, every thread in focus.",
+			"scale": 1,
+			"kept": 0.0
+		},
+		{
+			"name": "Rest_0_001",
+			"prompt": "A raw, unretouched catalogue photograph, three-quarter view from the subject's left, of the upper body of a lean, athletic 35 year old man with a shaved head, from the hips up to the head, standing upright, his straight arms held out away from his sides with open hands. He wears a well-worn mid-blue denim trucker jacket, open at the front over a plain white vest top, and dark indigo jeans. The jacket is heavy cotton twill with a clearly visible diagonal weave, faded paler along the seams, the cuffs, the collar edge and the elbows, with rows of copper-coloured topstitching, a yoke seam across the chest and the back, two buttoned chest pocket flaps, a waistband, and soft creases at the inside of the elbows and under the arms. No logos, no patches, no print. Completely even, flat, shadowless light from all sides, no shine. Empty, plain, uniform mid-grey background with nothing else in the picture. Extremely sharp and high resolution, every thread in focus.",
+			"scale": 1,
+			"kept": 0.422
+		},
+		{
+			"name": "Rest_0_007",
+			"prompt": "A raw, unretouched catalogue photograph, three-quarter view from the subject's right, of the upper body of a lean, athletic 35 year old man with a shaved head, from the hips up to the head, standing upright, his straight arms held out away from his sides with open hands. He wears a well-worn mid-blue denim trucker jacket, open at the front over a plain white vest top, and dark indigo jeans. The jacket is heavy cotton twill with a clearly visible diagonal weave, faded paler along the seams, the cuffs, the collar edge and the elbows, with rows of copper-coloured topstitching, a yoke seam across the chest and the back, two buttoned chest pocket flaps, a waistband, and soft creases at the inside of the elbows and under the arms. No logos, no patches, no print. Completely even, flat, shadowless light from all sides, no shine. Empty, plain, uniform mid-grey background with nothing else in the picture. Extremely sharp and high resolution, every thread in focus.",
+			"scale": 1,
+			"kept": 0.4339
+		},
+		{
+			"name": "Rest_0_002",
+			"prompt": "A raw, unretouched catalogue photograph, side view from the subject's left, of the upper body of a lean, athletic 35 year old man with a shaved head, from the hips up to the head, standing upright, his straight arms held out away from his sides with open hands. He wears a well-worn mid-blue denim trucker jacket, open at the front over a plain white vest top, and dark indigo jeans. The jacket is heavy cotton twill with a clearly visible diagonal weave, faded paler along the seams, the cuffs, the collar edge and the elbows, with rows of copper-coloured topstitching, a yoke seam across the chest and the back, two buttoned chest pocket flaps, a waistband, and soft creases at the inside of the elbows and under the arms. No logos, no patches, no print. Completely even, flat, shadowless light from all sides, no shine. Empty, plain, uniform mid-grey background with nothing else in the picture. Extremely sharp and high resolution, every thread in focus.",
+			"scale": 1,
+			"kept": 0.4401
+		},
+		{
+			"name": "Rest_0_006",
+			"prompt": "A raw, unretouched catalogue photograph, side view from the subject's right, of the upper body of a lean, athletic 35 year old man with a shaved head, from the hips up to the head, standing upright, his straight arms held out away from his sides with open hands. He wears a well-worn mid-blue denim trucker jacket, open at the front over a plain white vest top, and dark indigo jeans. The jacket is heavy cotton twill with a clearly visible diagonal weave, faded paler along the seams, the cuffs, the collar edge and the elbows, with rows of copper-coloured topstitching, a yoke seam across the chest and the back, two buttoned chest pocket flaps, a waistband, and soft creases at the inside of the elbows and under the arms. No logos, no patches, no print. Completely even, flat, shadowless light from all sides, no shine. Empty, plain, uniform mid-grey background with nothing else in the picture. Extremely sharp and high resolution, every thread in focus.",
+			"scale": 1,
+			"kept": 0.441
+		},
+		{
+			"name": "Rest_0_003",
+			"prompt": "A raw, unretouched catalogue photograph, rear view from the subject's left, of the upper body of a lean, athletic 35 year old man with a shaved head, from the hips up to the head, standing upright, his straight arms held out away from his sides with open hands. He wears a well-worn mid-blue denim trucker jacket, open at the front over a plain white vest top, and dark indigo jeans. The jacket is heavy cotton twill with a clearly visible diagonal weave, faded paler along the seams, the cuffs, the collar edge and the elbows, with rows of copper-coloured topstitching, a yoke seam across the chest and the back, two buttoned chest pocket flaps, a waistband, and soft creases at the inside of the elbows and under the arms. No logos, no patches, no print. Completely even, flat, shadowless light from all sides, no shine. Empty, plain, uniform mid-grey background with nothing else in the picture. Extremely sharp and high resolution, every thread in focus.",
+			"scale": 1,
+			"kept": 0.126
+		},
+		{
+			"name": "Rest_0_005",
+			"prompt": "A raw, unretouched catalogue photograph, rear view from the subject's right, of the upper body of a lean, athletic 35 year old man with a shaved head, from the hips up to the head, standing upright, his straight arms held out away from his sides with open hands. He wears a well-worn mid-blue denim trucker jacket, open at the front over a plain white vest top, and dark indigo jeans. The jacket is heavy cotton twill with a clearly visible diagonal weave, faded paler along the seams, the cuffs, the collar edge and the elbows, with rows of copper-coloured topstitching, a yoke seam across the chest and the back, two buttoned chest pocket flaps, a waistband, and soft creases at the inside of the elbows and under the arms. No logos, no patches, no print. Completely even, flat, shadowless light from all sides, no shine. Empty, plain, uniform mid-grey background with nothing else in the picture. Extremely sharp and high resolution, every thread in focus.",
+			"scale": 1,
+			"kept": 0.4184
+		},
+		{
+			"name": "Rest_0_004",
+			"prompt": "A raw, unretouched catalogue photograph, back view, seen from directly behind, of the upper body of a lean, athletic 35 year old man with a shaved head, from the hips up to the head, standing upright, his straight arms held out away from his sides with open hands. He wears a well-worn mid-blue denim trucker jacket, open at the front over a plain white vest top, and dark indigo jeans. The jacket is heavy cotton twill with a clearly visible diagonal weave, faded paler along the seams, the cuffs, the collar edge and the elbows, with rows of copper-coloured topstitching, a yoke seam across the chest and the back, two buttoned chest pocket flaps, a waistband, and soft creases at the inside of the elbows and under the arms. No logos, no patches, no print. Completely even, flat, shadowless light from all sides, no shine. Empty, plain, uniform mid-grey background with nothing else in the picture. Extremely sharp and high resolution, every thread in focus.",
+			"scale": 1,
+			"kept": 0.4323,
+			"relief": 24,
+			"until": 8,
+			"used": "rows 782 to 1080: the painter sews the back yoke 3 cm too high from here"
+		}
+	]
+}

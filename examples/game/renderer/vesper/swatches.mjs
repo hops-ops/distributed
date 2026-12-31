@@ -1,4 +1,5 @@
-// Render the picker directly through the WebGPU fitting room. The sprite
+// Render the picker directly through the WebGPU fitting room, with the models
+// that build.sh dressed in their photographed skin and fabrics. The sprite
 // sheets are checked in so ordinary builds never need a browser or GPU.
 import assert from 'node:assert/strict';
 import { writeFile } from 'node:fs/promises';
@@ -32,7 +33,7 @@ try {
 			});
 		if (['kael.glb', 'lyra.glb'].includes(key))
 			return route.fulfill({
-				path: fileURLToPath(new URL(key, import.meta.url)),
+				path: fileURLToPath(new URL('../target/' + key, import.meta.url)),
 				contentType: 'model/gltf-binary'
 			});
 		if (['mobpit_renderer.js', 'mobpit_renderer_bg.wasm'].includes(key))
