@@ -4,9 +4,8 @@
 use super::*;
 
 /// Everybody has two tabs, and closes one of them after a commit without having
-/// taken its frame. One more person's connection has stalled. [`ProtocolEvidence`]
-/// says that "a frame that one of many has not taken must not hold what each of
-/// them was issued".
+/// taken its frame. One more person's connection has stalled. What a slow
+/// subscriber has yet to take keeps nothing for others ([`super::super::super::scopes`]).
 async fn a_frame_nobody_comes_for_keeps_no_tokens(
     store: &impl ProjectionProtocolInspect,
     builder: GraphqlEngineBuilder,
@@ -35,11 +34,9 @@ async fn a_frame_nobody_comes_for_keeps_no_tokens(
         each = snapshot.to_string().len();
     }
     drop(second_tabs);
-    let held = published.upgrade().expect("one has not taken it");
-    let evidence = held.result.as_ref().ok().unwrap().meta.as_ref();
-    let kept = evidence.unwrap().scopes_kept();
+    assert!(published.upgrade().is_some(), "one has not taken it");
+    let kept = scopes_kept(&engine);
     println!("the tokens of {kept} people are kept, of one row each: {each} bytes as text");
-    drop(held);
     drop(stalled);
     while engine.live_producer_count() > 1 {
         tokio::time::sleep(Duration::from_millis(1)).await;
@@ -55,7 +52,6 @@ mod sqlite {
     use crate::sqlx_repo::statement_count_tests::counted_sqlite_pool;
 
     #[tokio::test]
-    #[ignore = "PR 647 review 2: a frame that one has not taken keeps the tokens of those who left"]
     async fn a_frame_nobody_comes_for_keeps_no_tokens() {
         let counting = COUNTING.lock().await;
         let pool = counted_sqlite_pool(&counting).await;

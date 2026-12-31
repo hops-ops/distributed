@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use futures_util::{FutureExt, StreamExt};
 
 use super::*;
+use crate::graphql::protocol::{ProtocolTokenCodec, ProtocolTokenPurpose};
 
 /// Carried by every frame, so its count is the number of frames in memory.
 type Payload = Arc<()>;
@@ -51,6 +52,7 @@ pub(super) fn cursor(data: u64) -> RequestedLiveResume {
 
 impl LiveRead for Counted {
     type Meta = Payload;
+    type Issued = ();
     type Held = ();
 
     async fn execute(
@@ -605,49 +607,54 @@ async fn a_frame_that_shows_what_a_subscriber_shows_costs_nothing() {
     assert_eq!(store.executions(), 4, "and the next frame is everybody's");
 }
 
-/// Each records a frame that others take too knowing how many have its scope;
-/// a frame of its own is for it alone.
+pub(super) fn scope(of: impl serde::Serialize) -> Arc<OpaqueProtocolToken> {
+    let codec = ProtocolTokenCodec::new([7; 32]);
+    let token = codec.issue(ProtocolTokenPurpose::QuerySnapshot, &of);
+    Arc::new(token.unwrap())
+}
+
+/// A frame that all take is issued once to each scope, and a frame of its own to
+/// each. People come and go between the frames.
 #[tokio::test(start_paused = true)]
-async fn subscribers_know_how_many_have_their_scope() {
+async fn a_frame_is_issued_once_to_each_scope() {
     let (hub, registry, store) = (ChangeHub::new(), registry(8), Store::default());
-    let recorded = Arc::new(Mutex::new(Vec::new()));
-    let open = |scope: Option<u64>| {
+    let issued = Arc::new(Mutex::new(Vec::new()));
+    let open = |of: Option<u64>| {
         let read = Counted {
             store: store.clone(),
             gate: None,
             resumable: false,
         };
-        let recorded = Arc::clone(&recorded);
-        let record = move |_: &Payload, sharers| {
-            lock(&recorded).push((scope, sharers));
+        let issues = Arc::clone(&issued);
+        let record = move |_: &Payload, issued: Arc<OnceLock<()>>| {
+            issued.get_or_init(|| lock(&issues).push(of));
             Ok(())
         };
         let from = RequestedLiveResume::Absent;
-        registry.subscribe(&hub, "q", scope, from, || read, Box::new(record))
+        registry.subscribe(&hub, "q", of.map(scope), from, || read, Box::new(record))
     };
-    let mut streams = [Some(1), Some(1), Some(2), None, None, Some(1)].map(open);
+    let (one, two) = (Some(1), Some(2));
+    let mut streams: Vec<_> = [one, one, two, None, None, one].map(open).into();
     for stream in &mut streams {
         next_value(stream).await;
     }
-    lock(&recorded).clear();
-    let mut streams: Vec<_> = streams.into();
+    let of = std::mem::take(&mut *lock(&issued));
+    assert_eq!(of, [one, one, two, None, None, one]);
     let mut round = async |streams: &mut Vec<LiveQueryStream>, data| {
         store.set(data);
         touch(&hub);
         for stream in streams {
             assert_eq!(next_value(stream).await, data);
         }
-        std::mem::take(&mut *lock(&recorded))
+        std::mem::take(&mut *lock(&issued))
     };
-    let (one, two) = (Some(1), Some(2));
-    let all = [(one, 3), (one, 3), (two, 1), (None, 1), (None, 1), (one, 3)];
-    assert_eq!(round(&mut streams, 1).await, all);
+    assert_eq!(round(&mut streams, 1).await, [one, two, None, None]);
     drop(streams.remove(0));
     drop(streams.remove(1));
-    let left = [(one, 2), (None, 1), (None, 1), (one, 2)];
-    assert_eq!(round(&mut streams, 2).await, left);
+    assert_eq!(round(&mut streams, 2).await, [one, None, None]);
     let shared = lock(&registry.entries)[&"q"].shared.upgrade().unwrap();
-    assert_eq!(*lock(&shared.scopes), HashMap::from([(1, 2)]));
+    let scopes = lock(&shared.scopes);
+    assert_eq!((scopes.subscribers(), scopes.kept()), (2, 0));
 }
 
 #[tokio::test(start_paused = true)]

@@ -40,6 +40,7 @@ const HANGS: u32 = 1_016;
 
 impl LiveRead for Numbered {
     type Meta = ();
+    type Issued = ();
     type Held = ();
 
     /// Each answers its number and, as where to go on from, where it began.

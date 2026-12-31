@@ -16,6 +16,7 @@ struct Page {
 
 impl LiveRead for Page {
     type Meta = ();
+    type Issued = ();
     type Held = HeldRows;
 
     async fn execute(

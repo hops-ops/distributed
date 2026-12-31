@@ -125,7 +125,7 @@ async fn an_idle_read_keeps_no_frame_whoever_was_counted() {
         };
         let record = Box::new(|_: &Payload, _| Ok(()));
         let from = RequestedLiveResume::Absent;
-        registry.subscribe(&hub, "q", Some(1), from, || read, record)
+        registry.subscribe(&hub, "q", Some(scope(1)), from, || read, record)
     };
     let mut streams: Vec<_> = (0..6).map(|_| open()).collect();
     for stream in &mut streams {
@@ -147,6 +147,7 @@ async fn an_idle_read_keeps_no_frame_whoever_was_counted() {
         }
         assert_eq!(store.frames_held(), 0);
         let shared = lock(&registry.entries)[&"q"].shared.upgrade().unwrap();
-        assert_eq!(*lock(&shared.scopes), HashMap::from([(1, 6)]));
+        let scopes = lock(&shared.scopes);
+        assert_eq!((scopes.subscribers(), scopes.kept()), (6, 0));
     }
 }

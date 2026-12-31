@@ -219,6 +219,16 @@ async fn a_change_costs_one_execution_whoever_watches<DB>(
     }
 }
 
+/// For how many scopes the one read of `engine` keeps a frame in their tokens.
+fn scopes_kept(engine: &GraphqlEngine) -> usize {
+    let entries = lock(&engine.inner.live.plans.entries);
+    assert_eq!(entries.len(), 1, "one read");
+    let shared = entries.values().next().unwrap().shared.upgrade();
+    let shared = shared.expect("somebody follows it");
+    let kept = lock(&shared.scopes).kept();
+    kept
+}
+
 /// One person in two tabs, nobody in particular twice, and somebody alone. What
 /// a frame says is issued once to the two who have one scope and is gone when
 /// both have it; what is issued to the last is not kept for anybody.
@@ -247,20 +257,11 @@ async fn a_frame_is_issued_once_to_those_of_one_scope(
         wire(stream.next().await.unwrap());
         streams.push(stream);
     }
-    let mut frames = {
-        let entries = lock(&engine.inner.live.plans.entries);
-        assert_eq!(entries.len(), 1, "one read");
-        let frames = entries.values().next().unwrap().frames.upgrade();
-        frames.unwrap().subscribe()
-    };
     project(store, &engine, note("second")).await;
-    let published = tokio::time::timeout(PATIENCE, frames.recv()).await;
-    let published = published.unwrap().unwrap();
-    let evidence = published.result.as_ref().ok().unwrap().meta.as_ref();
     let mut got = Vec::new();
     for (stream, kept) in streams.iter_mut().zip([1, 0, 1, 0, 0]) {
         got.push(wire(stream.next().await.unwrap()));
-        assert_eq!(evidence.unwrap().scopes_kept(), kept);
+        assert_eq!(scopes_kept(&engine), kept);
     }
     assert_eq!((&got[0], &got[2]), (&got[1], &got[3]));
     let scope = |frame: &Json| {
