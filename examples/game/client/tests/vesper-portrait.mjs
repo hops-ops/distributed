@@ -79,9 +79,10 @@ try {
 		const base = await PitRenderer.mount(canvas(64), false);
 		window.stages = {};
 		for (const name of columns) {
-			base.setAvatars(await glb(name + '-kael'), await glb(name + '-lyra'));
+			const models = [await glb(name + '-kael'), await glb(name + '-lyra')];
 			window.stages[name] = {
 				async open() {
+					base.setAvatars(...models);
 					this.room?.free();
 					this.view?.remove();
 					const view = canvas(wide);
