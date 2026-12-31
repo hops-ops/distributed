@@ -21,7 +21,7 @@ use distributed::table::{
 use distributed::ReadModelWritePlanStore;
 
 use super::super::generate::{self, Shape, COLUMNS};
-use super::super::{apply, follow, Listed, Table, TABLE};
+use super::super::{apply, follow, published, Listed, Table, TABLE};
 
 const LIMIT: usize = 3;
 
@@ -248,7 +248,7 @@ async fn a_related_row_changes_the_list() {
         })]);
         with_repository!(&db, repository => repository.commit_write_plan(plan).await)
             .expect("a commit");
-        changes.recv().await.expect("published").rows
+        published(&mut changes).await.rows
     };
     write(groups, [("id", "g"), ("state", "open")]).await;
     write(listed, [("key0", "a"), ("group_id", "g")]).await;

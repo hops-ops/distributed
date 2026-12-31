@@ -21,7 +21,7 @@ use distributed::ReadModelWritePlanStore;
 use futures_util::StreamExt;
 
 use super::super::generate::{self, COLUMNS};
-use super::super::{Listed, TABLE};
+use super::super::{published, Listed, TABLE};
 use crate::graphql_live_oracle::Rng;
 
 const FILTERS: usize = 60;
@@ -224,7 +224,7 @@ async fn commit(db: &Db, mutations: Vec<TableMutation>) -> Vec<RowChange> {
     let mut changes = db.read_model_changes();
     let plan = TableWritePlan::new(mutations);
     with_repository!(db, repository => repository.commit_write_plan(plan).await).expect("a commit");
-    let mut change = changes.recv().await.expect("the commit is published");
+    let mut change = published(&mut changes).await;
     change.rows.remove(TABLE).expect("with its rows")
 }
 
