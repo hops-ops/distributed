@@ -5499,7 +5499,7 @@ impl Inner {
             } else {
                 &[]
             };
-            let lamps = local_lights::lamps(&self.rooms, self.focus).chain(beams.iter().copied());
+            let lamps = local_lights::lamps(&self.rooms, self.focus, beams);
             // Bolts remain visible for aiming with reduced motion. Avoid
             // flashing the whole street when they appear.
             let combat = self.effects.values().filter_map(|effect| effect.lamp);

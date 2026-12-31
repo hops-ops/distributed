@@ -276,10 +276,9 @@ impl Graphics {
         }
         let dusk = env.local.evening;
         let town = (dusk > 0.)
-            .then(|| local_lights::lamps(rooms, focus).chain(beams.iter().copied()))
+            .then(|| local_lights::lamps(rooms, focus, beams))
             .into_iter()
             .flatten()
-            .map(local_lights::street)
             .map(|mut lamp| {
                 // Match the smooth dusk ramp in climate.wgsl. Headlights
                 // stop at the first obstacle and use a much wider core

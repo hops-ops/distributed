@@ -1136,7 +1136,8 @@ impl Environment {
         node.cast_shadow = true;
         node.receive_shadow = true;
         shards::put(gpu, root, &self.shards, &structures.shards)?;
-        let (lamps, rooms, paving) = (works.lamps, works.rooms, works.paving);
+        let lamps = works.lamps.into_iter().map(local_lights::fixture).collect();
+        let (rooms, paving) = (works.rooms, works.paving);
         let [works, panes] = [(ruin::SOLID, works.solid), (ruin::PANES, works.panes)]
             .map(|(look, skin)| ruin::put_front(gpu, root, &self.fronts, look, skin));
         let works = works?

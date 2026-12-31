@@ -26,7 +26,7 @@ pub(super) fn profile(binding: u32, material: &str) -> String {
 
 /// The town keeps the same shade of each lantern after changing the origin
 /// by a multiple of 40 metres. The lenses of a vehicle have a fixed colour.
-pub(super) fn street(lamp: Lamp) -> LocalLight {
+fn street(lamp: Lamp) -> LocalLight {
     if lamp.half[1].is_sign_negative() {
         return crate::traffic::headlights::spot(lamp, TOWN);
     }
@@ -138,14 +138,10 @@ impl Lights {
         &mut self,
         gpu: &GpuApp,
         camera: &clip::View,
-        lamps: impl Iterator<Item = Lamp>,
+        lamps: impl Iterator<Item = LocalLight>,
         dynamic: impl Iterator<Item = LocalLight>,
     ) -> Result<bool, String> {
-        let town = (self.evening > 0.)
-            .then_some(lamps)
-            .into_iter()
-            .flatten()
-            .map(street);
+        let town = (self.evening > 0.).then_some(lamps).into_iter().flatten();
         self.frame.prepare(
             camera.projection.as_mat4().to_cols_array(),
             camera.eye.as_vec3().to_array(),
@@ -183,23 +179,32 @@ impl Lights {
     }
 }
 
-pub(super) fn lamps(
-    rooms: &HashMap<(i32, i32), RoomChunk>,
+/// Shape, colour and cutoff only change when the building is replaced.
+/// Work in render axes before computing tint. A whole room is a multiple
+/// of the tint period, so a focus change only translates the position.
+pub(super) fn fixture(mut lamp: Lamp) -> LocalLight {
+    lamp.at[2] = -lamp.at[2];
+    lamp.out[1] = -lamp.out[1];
+    street(lamp)
+}
+
+pub(super) fn lamps<'a>(
+    rooms: &'a HashMap<(i32, i32), RoomChunk>,
     origin: Option<(u32, i32, i32)>,
-) -> impl Iterator<Item = Lamp> + '_ {
+    beams: &'a [Lamp],
+) -> impl Iterator<Item = LocalLight> + 'a {
     let (_, rx, ry) = origin.unwrap_or_default();
-    rooms.iter().flat_map(move |(&(x, y), room)| {
+    let fixed = rooms.iter().flat_map(move |(&(x, y), room)| {
         let away = [x - rx, ry - y].map(|v| v as f32 * ROOM_SIZE);
         let lamps = room.structure.iter().flat_map(|m| &m.lamps);
-        lamps.map(move |lamp| {
-            let ([x, h, z], [u, v]) = (lamp.at, lamp.out);
-            Lamp {
-                at: [x + away[0], h, away[1] - z],
-                out: [u, -v],
-                ..*lamp
-            }
+        lamps.copied().map(move |mut lamp| {
+            lamp.position[0] += away[0];
+            lamp.position[2] += away[1];
+            lamp
         })
-    })
+    });
+    // Headlights already use render axes and can change with each pose.
+    fixed.chain(beams.iter().copied().map(street))
 }
 
 impl Inner {

@@ -132,12 +132,15 @@ fn filmed(s:VertexOut,input:LitSurface,film:vec2<f32>,tilt:vec2<f32>)->LitSurfac
     result.roughness=wet.roughness;
     let view=normalize(u.camera.xyz-s.position);
     let R=reflect(-view,n);
-    let much=.02+.98*pow(1.-clamp(dot(view,n),0.,1.),5.);
-    result.emissive=mix(input.emissive,much*overhead(R),.35*film.x);
+    let rim=1.-clamp(dot(view,n),0.,1.);
+    let rim2=rim*rim;
+    let much=.02+.98*rim2*rim2*rim;
+    let sky=overhead(R);
+    result.emissive=mix(input.emissive,much*sky,.35*film.x);
     if film.y>0. {
         // An eye on dark ground sees more of a mirror than the share of light it throws back.
-        let clear=mix(.13,1.,pow(1.-clamp(dot(view,n),0.,1.),2.3));
-        let shown=mix(overhead(R),vec3(.045,.040,.034)*(.06+.94*climate.sun.w),behind_house(s.position,R));
+        let clear=mix(.13,1.,pow(rim,2.3));
+        let shown=mix(sky,vec3(.045,.040,.034)*(.06+.94*climate.sun.w),behind_house(s.position,R));
         result.emissive=mix(result.emissive,clear*shown,film.y);
     }
     result.emissive+=much*mix(film.x,1.,film.y)*gleam(s.position,R,mix(.24,.05,film.y));
