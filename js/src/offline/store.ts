@@ -263,11 +263,10 @@ export class OfflineStore implements OfflineCopy {
 	#scoped(scope: ReplicaAuthoritativeScope, asked: Asked | undefined): void {
 		if (this.#closed) return;
 		const { user } = scope;
+		const counts = asked?.seen !== undefined && asked.seen === this.#seen;
 		if (asked === undefined) this.#source = { kind: 'rendered' };
 		else if (user === undefined) this.#source = { kind: 'nameless' };
-		else if (asked.seen !== undefined && asked.seen === this.#seen) {
-			this.#source = { kind: 'answer', at: asked.at };
-		}
+		else if (counts) this.#source = { kind: 'answer', at: asked.at };
 		else this.#source = { kind: 'early' };
 		if (user !== undefined && user !== this.#options.user) {
 			if (this.#source.kind === 'answer') this.#write(this.#owner(user, scope), []);

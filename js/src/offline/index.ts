@@ -2,52 +2,63 @@
  * Offline use: a page that was open before can be opened again without a
  * network and shows what its user last saw.
  *
- * The rules (each has a test in `tests/offline-trust.test.mjs`):
+ * The rules (each has a test in `tests/offline-trust.test.mjs`, and
+ * `tests/offline-model.test.mjs` checks them in any order of events):
  *
  * - Nothing is stored unless the application calls {@link openOffline}, and
  *   then only queries that read nothing but the tables it lists. A query that
  *   reads any other table, at any depth, is not stored at all.
- * - Rows are stored only for the user the *server* says the session is: every
- *   answer names them (`replica.scope.user`), and an answer that names another
- *   user than the application did stores nothing, takes the copy off the
- *   screen, deletes a copy of the user the application named, and turns the
- *   store off (`user-mismatch`). A copy of the user the server names stays, for
- *   a page that names them. An answer that names nobody (from a server of an
- *   older version) is this user's if it has a scope under which a server has
- *   named them to this page; otherwise it counts as another user's.
- * - Without a network nothing but the application's word says who sits there:
- *   a copy opens for the user the application names. It opens for no other,
- *   and it shows a query only while the server's last answer to that very
- *   query is younger than `lifetimeMs`. Neither being offline, nor an answer
- *   to another query, nor a page the server rendered, nor a clock that is set
- *   back extends that.
- * - The last word about who is signed in counts, whichever page says it: one
- *   that named its user before another page signed out, or was refused, does
- *   not begin the copy again, however slow it is to open the database.
+ * - Only the server's word decides whose the copy is: every answer names the
+ *   user of the session (`replica.scope.user`), and the copy belongs to whom
+ *   it named. The user that the application names decides one thing: this page
+ *   may show the copy only if it is that user's. An answer that names another
+ *   user than the application did turns the store of the page off
+ *   (`user-mismatch`), and what is stored from then on is that other user's.
+ *   An answer that names nobody is shown, never stored, and changes nothing.
+ * - The copy is on the screen only while there is no network: the browser says
+ *   that it is offline, or the last request for the query did not reach the
+ *   server (`fetch` rejected with a `TypeError`). While an answer can still
+ *   come, however slowly, nothing of the copy is shown, nor after the server
+ *   has failed to give one.
+ * - The copy is deleted, or becomes another's, only by an answer of the server
+ *   (it names another user, or came under other rights or another schema, or
+ *   the application lists fewer tables), by `signOut()`, by a refusal of the
+ *   credential in use, and by its age. Never because a page named somebody.
+ * - No clock says which page is behind, but the *epoch* on the disk does: a
+ *   number that every deletion and every change of the owner raises, and that is
+ *   never deleted. A page stores only answers to requests it sent after it had
+ *   read the epoch, and only while that is still the one on the disk. So what a
+ *   page was told before somebody signed out is worth nothing afterwards, however
+ *   slow the page is; it needs a new answer, which an ended session does not give.
+ *   What a page had before (the server rendered it, or the store was opened
+ *   later) is asked for once more, quietly. The first requests of a page wait
+ *   for the epoch, at most a tenth of a second.
+ * - A query is shown only while the last request that the server answered it to
+ *   is younger than `lifetimeMs`. Neither being offline, nor an answer to another
+ *   query, nor a page the server rendered extends that. The time is that of the
+ *   device's clock: setting it back keeps the copy that much longer.
  * - A copy is no authority. What it fills in is marked stale, field by field,
  *   and `unconfirmed` until the server has answered; commands are refused till
  *   then, as without a copy, and never compute from it. A refusal (401, 403, or
- *   an answer with the code `FORBIDDEN`) deletes the copy, at any time.
+ *   an answer with the code `FORBIDDEN`) deletes the copy of the user the
+ *   application named, at any time.
  * - Only what the server confirmed is stored, never a prediction, and never
  *   anything that itself came from the copy.
- * - A changed schema, and changed rights of the same user, delete the copy, and
- *   the state says so. The copy then begins again.
- * - Every tab saves for itself; the later answer to a query stays.
+ * - Every tab saves for itself; of two that save one query, the last one stays.
  * - Where the browser cannot store (no IndexedDB or BroadcastChannel, a private
  *   window, a full disk, an upgrade another tab blocks), offline use is off,
  *   the state says why, and nothing else changes.
  *
- * **What this does not protect against.** The copy is not encrypted. Everyone
- * who can use this browser profile, or read its files, can read it. So can
- * every script of the same origin, which can also change it: a changed copy is
- * shown as unconfirmed until the server answers, and no longer. An application
- * that names the wrong user while there is no network shows that user's copy to
- * whoever sits there, and so does one whose ids are unique only within a tenant
- * (put the tenant into `name`). Deletion needs a page of this application to run: a copy
- * of a user who never comes back stays on the disk, past its lifetime too. It
- * is not erasure either: a browser may keep deleted rows in its files until it
- * compacts them. The lifetime is measured with the device's clock, which may
- * be set back to the last time a page looked at the copy, but not before it.
+ * **What this asks you to trust.** Without a network the application's word is
+ * all there is: it shows the copy of the user it names to whoever sits there.
+ * The copy is not encrypted. Everyone who can use this browser profile, or read
+ * its files, can read it. So can every script of the same origin, which can also
+ * change it: a changed copy is shown as unconfirmed until the server answers,
+ * and no longer. An application whose ids are unique only within a tenant shows
+ * one tenant's rows to another's user (put the tenant into `name`). Deletion needs
+ * a page of this application to run: a copy of a user who never comes back stays
+ * on the disk, past its lifetime too. It is not erasure either: a browser may
+ * keep deleted rows in its files until it compacts them.
  */
 import type { DistributedReplica } from '../replica/types.js';
 import type { OfflineDropReason } from './database.js';
@@ -70,8 +81,9 @@ export type OfflineOptions = Readonly<{
 	 */
 	models: readonly string[];
 	/**
-	 * How long after the server's last answer a query may still be shown. There
-	 * is no default: it is how long private rows may stay on this computer.
+	 * How long after the last request that the server answered a query may still be
+	 * shown. There is no default: it is how long private rows may stay on this
+	 * computer.
 	 */
 	lifetimeMs: number;
 	/**
@@ -86,23 +98,21 @@ export type OfflineOptions = Readonly<{
 export type OfflineOffReason =
 	/** The browser lacks IndexedDB or BroadcastChannel. */
 	| 'unsupported'
-	/** Storing failed (`error` says how). The copy is deleted if that still works. */
+	/** Storing failed (`error` says how). The copy stays, until its lifetime ends. */
 	| 'storage-failed'
 	/** `user` was `null`, or `signOut()` was called. */
 	| 'signed-out'
 	/** The server refused the credential, or the user its role: the copy is deleted. */
 	| 'refused'
 	/**
-	 * The server says the session is another user's than `user`, or does not say
-	 * whose it is. Nothing of it was stored, and a copy of `user` is deleted; one
-	 * of the session's user stays. Call `openOffline` again with that user.
+	 * The server says the session is another user's than `user`. The copy is that
+	 * user's now. Call `openOffline` again with them.
 	 */
 	| 'user-mismatch'
 	/**
-	 * The copy is not this page's any more: another tab deleted it (maybe while
-	 * this one was opening) or opened it for another user, other rights or
-	 * another version, the browser removed it, or this page called `openOffline`
-	 * again.
+	 * The copy is not this page's any more: another tab deleted it, or saved into
+	 * it for another user, other rights, another version or other tables; the
+	 * browser removed it; or this page called `openOffline` again.
 	 */
 	| 'replaced'
 	/** `destroy()` was called. */
@@ -112,7 +122,7 @@ export type OfflineState = Readonly<{
 	status: 'opening' | 'on' | 'off';
 	/** What is on the screen is a stored copy no server has confirmed yet. */
 	unconfirmed: boolean;
-	/** Why it is off or, while on, why (part of) an earlier copy was deleted. */
+	/** Why it is off or, while on, why (part of) an earlier copy is not used. */
 	reason?: OfflineOffReason | OfflineDropReason;
 	/** What failed: storing, or deleting a copy, which then may still be there. */
 	error?: unknown;
@@ -124,10 +134,11 @@ export type OfflineCopy = Readonly<{
 	/** Calls `run` now and after every change; returns how to stop. */
 	subscribe(run: (state: OfflineState) => void): () => void;
 	/**
-	 * Delete the copy (of this `name`), whoever's it is, and stop. No page that
-	 * is open or opening brings it back; one that is opened later, and is told
-	 * that the user is signed in, begins a new one. So end the session at the
-	 * server first. Rejects if the copy could not be deleted.
+	 * Delete the copy (of this `name`), whoever's it is, and stop. Nothing that a
+	 * page was told before brings it back, but an answer to a later request does.
+	 * So end the session at the server first. Rejects if the copy could not be
+	 * deleted, on a full disk for example: it is all there then, so try again, and
+	 * until it is done do not tell the person that it is.
 	 */
 	signOut(): Promise<void>;
 	/** Stop storing. The copy stays for the next visit. */

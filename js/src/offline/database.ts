@@ -223,8 +223,8 @@ export class OfflineDatabase {
 	}
 
 	/**
-	 * Delete the copy, whoever's it is or unless it is another user's than
-	 * `user`, and end the epoch: all of it or, rejecting, nothing.
+	 * Delete the copy and end the epoch: all of it or, rejecting, nothing. With a
+	 * `user` nothing is done to a copy that is another user's.
 	 */
 	erase(user?: string): Promise<void> {
 		return this.#transact(
