@@ -8,6 +8,10 @@ var<private> road_surface:vec2<f32>;
 var<private> regional_soil:vec4<f32>;
 var<private> cinders:vec2<f32>;
 var<private> soil_weather:vec2<f32>;
+// Shade and surface lighting run in the same fragment. Carry the gravel
+// samples and water-relative height result into the lighting stage.
+var<private> soil_stones:vec4<f32>;
+var<private> soil_shore:f32;
 // Slope of ripples and footprints in loose ground, and how loose it is.
 var<private> loose_slope:vec3<f32>;
 var<private> tyre_slope:vec3<f32>;
@@ -31,8 +35,11 @@ fn riparian_at(s:VertexOut,h:f32)->f32{
     let steep=1.-smoothstep(.64,.98,s.local_normal.y);
     return 1.-smoothstep(.024,.213+.152*steep,h);
 }
-fn riparian(s:VertexOut)->f32{
-    return riparian_at(s,s.position.y-climate.ground.w-water_stage(s.uv1).x);
+// The existing subpixel fade reaches its mean before distant grains are
+// visible. Do not generate the noise at all when its contribution is zero.
+fn soil_grain(q:vec3<f32>,size:f32,share:f32)->f32{
+    if share<=0. {return .5;}
+    return mix(.5,stone_noise(q,size),share);
 }
 // Wind ripples: a long climb and a short drop. Wave numbers divide the 1280 m
 // phase lattice, so the pattern is continuous across it.
@@ -50,11 +57,14 @@ fn ripples(p:vec2<f32>)->vec2<f32>{
 fn sand_grains(p:vec2<f32>,pixel:f32,mottling:f32,crest:f32,near:f32)->vec3<f32>{
     let q=vec3(p.x,17.,p.y);
     let drift=stone_noise(q,56.);
-    let clump=mix(.5,stone_noise(q.zyx,1000.),1.-smoothstep(.010,.035,pixel));
-    let grain=mix(.5,stone_noise(q,8000.),1.-smoothstep(.0015,.005,pixel));
+    let clump=soil_grain(q.zyx,1000.,1.-smoothstep(.010,.035,pixel));
+    let grain=soil_grain(q,8000.,1.-smoothstep(.0015,.005,pixel));
     let light=.38+.22*crest+.18*(drift-.5)+.06*mottling+.34*(clump-.5)+.60*(grain-.5);
     let tone=mix(vec3(.232,.155,.097),vec3(.548,.420,.288),clamp(light+.12,0.,1.));
-    let black=smoothstep(.80,.90,stone_noise(vec3(p.y,31.,p.x),6000.)+.08*(1.-crest))*(1.-smoothstep(.0015,.004,pixel));
+    var black=0.;
+    if pixel<.004 {
+        black=smoothstep(.80,.90,stone_noise(vec3(p.y,31.,p.x),6000.)+.08*(1.-crest))*(1.-smoothstep(.0015,.004,pixel));
+    }
     return tone*(1.-(.6-.47*near)*black);
 }
 // Round stones packed in a stream bed, `n` to 40 m: slope, height above the
@@ -293,6 +303,7 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
     let bank=shore_sample(s.uv1);
     let height=s.position.y-climate.ground.w-water_stage(s.uv1).x;
     let shore=riparian_at(s,height);
+    soil_shore=shore;
     let settled=deposition(s.position);
     let rain_soaked=max(shore_atmospheric_wetness(s.uv1),settled.y*.84);
     let wet=max(rain_soaked,max(bank.x*.94,shore*.52));
@@ -303,6 +314,7 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
     let line=smoothstep(.006,.165,height+drift*.08);
     var frost=smoothstep(.19,.89,settled.x+drift)*line*(.41+.59*lee);
     let stones=river_mix(s);
+    soil_stones=stones;
     let flecks=smoothstep(.012,.39,stones.z)*(.26+.65*shore)*smoothstep(-1.,.03,mottling+shore)*detail;
     let quartz=mix(vec3(.067,.049,.036),vec3(.55,.48,.34),stones.w);
     let detritus=vec3(.36,.254,.153)*(.55+soil*.48+.29*mottling);
@@ -624,8 +636,8 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
         let shown=naked*(1.-min(cobble.z,1.)*step(.5,bed));
         let q=vec3(p.x,13.,p.y);
         let clod=stone_noise(q,640.);
-        let crumb=mix(.5,stone_noise(q.zyx,2200.),1.-smoothstep(.006,.018,pixel));
-        let grit=mix(.5,stone_noise(q,7000.),1.-smoothstep(.002,.006,pixel));
+        let crumb=soil_grain(q.zyx,2200.,1.-smoothstep(.006,.018,pixel));
+        let grit=soil_grain(q,7000.,1.-smoothstep(.002,.006,pixel));
         let light=dot(ground,vec3(.2126,.7152,.0722));
         var crumbly=mix(ground,light*mix(vec3(1.27,.97,.68),vec3(1.17,.98,.76),dune),.70)*(.52+.42*clod+.34*crumb+.28*grit);
         if pixel<.02 {
