@@ -209,7 +209,7 @@ export function textiles(ctx, name) {
 		if (!mesh.isSkinnedMesh) continue;
 		const name = mesh.name;
 		const athletic = /^(Training_shorts|Boxers|Sports_top)$/.test(name);
-		const tee = name === 'Crew neck T-shirt' || name.endsWith('_Knit');
+		const tee = name.startsWith('Crew neck T-shirt') || name.endsWith('_Knit');
 		const denim = /^(Jeans|Tucked_jeans|Ankle_jeans|coat_4_Shell)/.test(name);
 		const woven = !denim && /_Textile$/.test(name);
 		const added =

@@ -177,15 +177,27 @@ fn vesper_jersey(s:VertexOut,cloth_in:VesperWeave)->VesperWeave {
     let along=length(vec2(right.y,down.y));
     let pixel=max(across,along);
     let band=smoothstep(3.4,3.5,at.x);
-    let seam=1.-s.uv2.y;
-    let collar=mix(s.uv2.y,1.,band);
+    // No distance grows faster than the cloth. Where this does it jumps from one range to
+    // the other, and a sample beside that triangle would find a thread there.
+    let edge=vec2(dpdx(s.uv2.y),dpdy(s.uv2.y));
+    let jump=step(3.*pixel,length(edge));
+    let seam=max(1.-s.uv2.y,jump);
+    let collar=max(mix(s.uv2.y,1.,band),jump);
     let clear=1.-smoothstep(.0012,.004,pixel);
     // Where two pieces meet the cloth dips to the thread.
     let width=max(.0014,.7*pixel);
     var groove=.0014/width*(vesper_ridge(seam,width)+.8*vesper_ridge(collar,width));
     groove*=.4+1.2*vesper_noise(at*47.);
+    let height=mix(at.y,1.,band);
+    if !STAGE {
+        // Across the pit the two rows of thread in a hem are one line, and only
+        // the lines show that the shirt is sewn.
+        let rows=max(.003,.7*pixel);
+        groove+=.003/rows*vesper_ridge(height-.0214,rows);
+        cloth.albedo*=1.-.3*groove;
+        return cloth;
+    }
     cloth.albedo*=1.-.09*groove;
-    if !STAGE {return cloth;}
 
     // The ends of both pieces lie under the back, 7 mm wide, and lift it. A sleeve
     // starts under the edge of the body, which stands a millimetre above it.
@@ -196,10 +208,8 @@ fn vesper_jersey(s:VertexOut,cloth_in:VesperWeave)->VesperWeave {
     let drawn=vec2(exp(-vesper_sq(seam/.014)),exp(-vesper_sq(collar/.016)));
     let gathers=1.6*vesper_noise(at*vec2(70.,64.)+7.)+.6*vesper_noise(at*vec2(170.,182.))-1.1;
     // The hem is folded up inside and held by two rows of thread.
-    let height=mix(at.y,1.,band);
     let fold=1.-smoothstep(.0235,.0262,height);
     let roped=fold*(vesper_noise(vec2(at.x*88.+at.y*150.,at.y*60.))-.5);
-    let edge=vec2(dpdx(s.uv2.y),dpdy(s.uv2.y));
     let turned=abs(edge.x*down.y-edge.y*right.y)>abs(edge.y*right.x-edge.x*down.x);
     let run=select(select(at.y,at.x,turned),at.x,height<.06);
     let line=max(.00034,.7*pixel);

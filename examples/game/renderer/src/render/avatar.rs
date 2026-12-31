@@ -343,6 +343,7 @@ fn validate(data: AnimatedGltf) -> Result<Rc<Template>, String> {
         "Sports_top",
         "Boxers",
         TEE,
+        "Crew neck T-shirt fine",
         "Training_shorts",
         "Body_0",
         "Underlayer_0",
@@ -591,7 +592,7 @@ impl Avatar {
                     // Sewn denim: uv2.y is the distance to a seam.
                     "coat_4_Shell_Textile" => 32.,
                     // Draped jersey: uv is its pattern.
-                    TEE => 33.,
+                    n if n.starts_with(TEE) => 33.,
                     n if n.starts_with("coat_") => outfit.kit.get(vesper::COAT) as f32,
                     n if n.contains("_Glow_") => 30.,
                     n if n.contains("_Lens_") => 31.,
@@ -713,6 +714,7 @@ impl Avatar {
                 || entity.drive != 0
                 || entity.reach.is_some()
                 || (pose[1][2] < 0. && pose[4][0] + pose[4][1] + pose[4][2] >= 0.5),
+            fine: self.wardrobe.portrait,
         };
         self.dress(scene, outfit)?;
         let armed = outfit.kit.has(SWORD);
@@ -926,7 +928,7 @@ impl Avatar {
                     }
                 }
             }
-            if mesh.name == TEE || mesh.name.contains("_Front_") {
+            if mesh.name.starts_with(TEE) || mesh.name.contains("_Front_") {
                 // Two shape keys lift its arms, and what is sewn on goes with it.
                 // Far away it only follows the joints.
                 for (weight, arm) in mesh.morph_weights.iter_mut().zip(&sleeves) {
