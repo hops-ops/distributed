@@ -513,6 +513,10 @@ mod postgres {
         assert!(next(&mut changes).await.is_empty());
         let unsafe_url = url.replace("options=", "options=-c%20synchronous_commit%3Doff%20");
         let careless = Repository::connect(&unsafe_url).await.unwrap();
+        // Or the server comes back only after it has replayed what all the
+        // tests before this one wrote.
+        let checkpoint = sqlx::query("CHECKPOINT");
+        checkpoint.execute(there.pool()).await.unwrap();
         for n in 0..200 {
             commit!(&careless, plain(&format!("lost {n}")))
                 .await
@@ -552,12 +556,13 @@ mod postgres {
         .fetch_one(there.pool())
         .await
         .unwrap();
+        println!("{lost} of 200 commits were lost in the crash");
         let missing = unheard_of(&commits, &heard).await;
         for setting in ["wal_writer_delay", "wal_writer_flush_after"] {
             let setting = sqlx::AssertSqlSafe(format!("ALTER SYSTEM RESET {setting}"));
             sqlx::query(setting).execute(there.pool()).await.unwrap();
         }
-        assert_eq!(missing, [""; 0], "{lost} commits were lost in the crash");
+        assert_eq!(missing, [""; 0]);
     }
 
     /// A process whose database role may read the read models and not the feed.
