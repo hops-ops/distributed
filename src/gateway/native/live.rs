@@ -37,7 +37,6 @@ impl LiveRuntime for Native {
     type Outlet = Outlet;
     type Source = LiveSourceFactory;
     type Driver = Driver;
-    const DIFFERENCES: bool = true;
     fn frame(frame: &Arc<LiveFrame>) -> &LiveFrame {
         frame
     }
@@ -208,8 +207,14 @@ impl NativeLive {
             sent: differences.then(Sent::default),
         })
     }
-    fn upstream(&self, generation: u64) -> Option<LiveInput<LiveSourceFactory>> {
-        self.state.lock().ok()?.upstream(generation, super::now())
+    fn upstream(&self, generation: u64, differences: bool) -> Option<LiveInput<LiveSourceFactory>> {
+        let mut state = self.state.lock().ok()?;
+        state.upstream(generation, differences, super::now())
+    }
+    /// Whether none of the group's consumers was sent anything.
+    fn is_unread(&self, generation: u64) -> bool {
+        let state = self.state.lock();
+        state.is_ok_and(|state| state.last(generation).is_none())
     }
     /// Hand on the next frame of the upstream, which is `payload`, with what it
     /// says changed. `None` when nobody is left to read it, and an error when
@@ -220,10 +225,9 @@ impl NativeLive {
         input: &LiveInput<LiveSourceFactory>,
         payload: serde_json::Value,
         changes: Option<String>,
-    ) -> Result<Option<Arc<LiveFrame>>, String> {
+    ) -> Result<Option<Arc<LiveFrame>>, DeliveryError> {
         let limit = self.limits.frame_bytes;
-        let frame = LiveFrame::from_origin(&input.admission, payload, None, limit)
-            .map_err(|error| format!("a frame cannot be shared: {error}"))?;
+        let frame = LiveFrame::from_origin(&input.admission, payload, None, limit)?;
         let Ok(mut state) = self.state.lock() else {
             return Ok(None);
         };
@@ -238,8 +242,15 @@ impl NativeLive {
     }
 }
 async fn drive(owner: Weak<NativeLive>, generation: u64) -> LiveEnd {
+    // How many differences did not fit since the last one that did.
+    let mut misfits = 0;
     loop {
-        let Some(input) = owner.upgrade().and_then(|owner| owner.upstream(generation)) else {
+        // An upstream that was opened again starts with a complete frame, so a
+        // second misfit is no accident and would come again. As any reader of
+        // differences, this one then asks for complete frames.
+        let differences = misfits < 2;
+        let input = owner.upgrade();
+        let Some(input) = input.and_then(|owner| owner.upstream(generation, differences)) else {
             return LiveEnd::AuthExpired;
         };
         let expiry = Duration::from_secs(input.admission.expires_at.saturating_sub(super::now()));
@@ -250,24 +261,35 @@ async fn drive(owner: Weak<NativeLive>, generation: u64) -> LiveEnd {
                 let frame = frame?;
                 let changes = LiveFrame::changes(&frame);
                 let Some(payload) = follow(last.as_ref().map(|last| last.payload()), frame) else {
-                    // The first frame of a subscription is complete, so opening
-                    // it again repairs this. Only a first one that does not fit
-                    // would not fit then either.
-                    if last.is_none() {
-                        return Err("upstream does not start with a complete frame".to_owned());
+                    // Opening it again repairs this, unless there was nothing
+                    // that the frame could have followed.
+                    if last.is_none() || !differences {
+                        return Err("the frames of the upstream do not follow".to_owned());
                     }
-                    tracing::warn!("a difference of a shared live upstream does not fit");
+                    misfits += 1;
+                    tracing::warn!(
+                        misfits,
+                        "a difference of a shared live upstream does not fit"
+                    );
                     return Ok(None);
                 };
-                last = match owner.upgrade() {
-                    Some(owner) => owner.emit(generation, &input, payload, changes)?,
-                    None => None,
-                };
-                if last.is_none() {
-                    // Its last consumer left, or moved to an older upstream of
-                    // the same read.
-                    return Ok(Some(LiveEnd::ConsumerLeft));
+                if changes.is_some() {
+                    misfits = 0;
                 }
+                // Without an owner, or a consumer: the last one left, or moved
+                // to an older upstream of the same read.
+                let Some(owner) = owner.upgrade() else {
+                    return Ok(Some(LiveEnd::ConsumerLeft));
+                };
+                last = match owner.emit(generation, &input, payload, changes) {
+                    Ok(None) => return Ok(Some(LiveEnd::ConsumerLeft)),
+                    Ok(frame) => frame,
+                    Err(DeliveryError::Unavailable) if owner.is_unread(generation) => {
+                        tracing::warn!("a live read above `frame_bytes` is not shared");
+                        return Ok(Some(LiveEnd::Alone));
+                    }
+                    Err(error) => return Err(format!("a frame cannot be shared: {error}")),
+                };
             }
             Ok(Some(LiveEnd::Complete))
         };
@@ -621,6 +643,105 @@ mod tests {
             assert_eq!(plain.next().await, titled(position));
         }
         assert_eq!((live.counts().groups, live.counts().resets), (1, 0));
+    }
+
+    /// The first difference that does not fit is an accident; one that does fit
+    /// says that it was. After two, the origin is asked for complete frames.
+    #[tokio::test]
+    async fn after_two_misfits_the_upstream_is_asked_for_complete_frames() {
+        let live = NativeLive::new(LiveLimits::default()).unwrap();
+        let mut origin = Origin::new();
+        let mut consumer = origin.join(&live, true);
+        let mut upstream = origin.open().await;
+        upstream.send(numbered(1, 1)).unwrap();
+        assert_eq!(consumer.next().await, numbered(1, 1));
+        // Each time a difference fits, and the one after that does not.
+        for round in 1..4 {
+            upstream.send(difference(2 * round, 2)).unwrap();
+            let sent = consumer.next().await;
+            assert_eq!(sent, difference(2 * round, 2 * round));
+            upstream.send(difference(9, 9)).unwrap();
+            upstream = origin.open().await;
+            upstream.send(numbered(2 * round + 1, 1)).unwrap();
+            let sent = consumer.next().await;
+            assert_eq!(sent, numbered(2 * round + 1, 2 * round + 1));
+        }
+        // The second one in a row.
+        upstream.send(difference(9, 9)).unwrap();
+        let upstream = origin.open().await;
+        let asked = origin.asked.lock().unwrap().clone();
+        assert_eq!(asked.len(), 5);
+        for (n, asked) in asked.iter().enumerate() {
+            let differences = &asked["extensions"]["distributed"]["differences"];
+            assert_eq!(*differences == true, n < 4, "{n}: {asked}");
+        }
+        for position in [8, 9] {
+            upstream.send(titled(position)).unwrap();
+            assert_eq!(consumer.next().await, numbered(position, position));
+        }
+        // What was not asked for and does not fit either: there is nothing
+        // left to try.
+        upstream.send(difference(10, 9)).unwrap();
+        let end = consumer.lease.next().await.unwrap_err();
+        assert_eq!(end, LiveEnd::ResetRequired);
+        assert_eq!(live.counts().upstreams, 5);
+    }
+
+    /// Whoever was sent nothing goes on alone. Whoever was has to start again,
+    /// as its frames would, and then goes on alone.
+    #[tokio::test]
+    async fn an_answer_too_large_to_share_is_no_reset_for_who_was_sent_nothing() {
+        let live = NativeLive::new(LiveLimits {
+            frame_bytes: numbered(1, 1).to_string().len(),
+            ..Default::default()
+        })
+        .unwrap();
+        let mut large = numbered(2, 2);
+        large["data"]["rows"][0]["title"] = "one that is longer".into();
+        let mut origin = Origin::new();
+        for (sent, end, resets) in [(0, LiveEnd::Alone, 0), (1, LiveEnd::ResetRequired, 2)] {
+            let mut consumers = [origin.join(&live, true), origin.join(&live, false)];
+            let upstream = origin.open().await;
+            for number in 1..=sent {
+                upstream.send(numbered(1, number)).unwrap();
+                for consumer in &mut consumers {
+                    consumer.next().await;
+                }
+            }
+            large["extensions"]["distributed"]["live"]["frame"] = (sent + 1).into();
+            upstream.send(large.clone()).unwrap();
+            for consumer in &mut consumers {
+                assert_eq!(soon(consumer.lease.next()).await.unwrap_err(), end);
+            }
+            assert_eq!((live.counts().groups, live.counts().resets), (0, resets));
+        }
+    }
+
+    /// The gateway does not try again by itself: whoever still wants to read
+    /// does, at its own pace, and all who do so together open one upstream.
+    #[tokio::test]
+    async fn an_upstream_that_cannot_be_opened_is_not_tried_again() {
+        let live = NativeLive::new(LiveLimits::default()).unwrap();
+        let opened = Arc::new(AtomicUsize::new(0));
+        let opens = opened.clone();
+        let factory: LiveSourceFactory = Arc::new(move |_| {
+            opens.fetch_add(1, Ordering::SeqCst);
+            async { Err("refused".to_owned()) }.boxed()
+        });
+        let mut leases: Vec<_> = (0..10)
+            .map(|_| {
+                let (admission, factory) = (admission(&request()), factory.clone());
+                live.join(admission, request(), true, None, factory)
+                    .unwrap()
+            })
+            .collect();
+        for lease in &mut leases {
+            let end = soon(lease.next()).await.unwrap_err();
+            assert_eq!(end, LiveEnd::ResetRequired);
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(opened.load(Ordering::SeqCst), 1);
+        assert_eq!(live.counts().groups, 0);
     }
 
     /// Opening it again would not help, so it is not tried for ever.

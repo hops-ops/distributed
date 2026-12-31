@@ -652,6 +652,7 @@ async fn operation(
                         output.complete(&id).await;
                         break;
                     }
+                    Err(LiveEnd::Alone) => return independent(&id, payload, source, &output).await,
                     Err(end) => {
                         if output
                             .out

@@ -10,6 +10,9 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 pub enum LiveEnd {
     /// The upstream completed; frames already queued are still delivered.
     Complete,
+    /// The answer is too large to share, and the consumer was sent nothing yet:
+    /// it goes on with an upstream of its own.
+    Alone,
     /// The consumer released its own lease.
     ConsumerLeft,
     /// The consumer's origin identity expired.
@@ -27,7 +30,7 @@ impl LiveEnd {
             Self::ConsumerLeft => "consumer_left",
             Self::AuthExpired => "AUTH_EXPIRED",
             Self::FreshnessPending => "FRESHNESS_PENDING",
-            Self::ResetRequired => "LIVE_RESET_REQUIRED",
+            Self::Alone | Self::ResetRequired => "LIVE_RESET_REQUIRED",
         }
     }
 }
@@ -42,10 +45,6 @@ pub trait LiveRuntime {
     type Source: Clone;
     /// Running upstream driver. Dropping it must cancel the upstream.
     type Driver;
-    /// Whether the driver can follow differences, and so asks the origin for
-    /// them. It hands complete frames on either way: a consumer joins at any
-    /// one of them, and each has to prove its own freshness.
-    const DIFFERENCES: bool = false;
     /// The validated frame behind a handle.
     fn frame(frame: &Self::Frame) -> &LiveFrame;
 }
@@ -240,10 +239,17 @@ impl<R: LiveRuntime> LiveCoordinator<R> {
     }
     /// Input for (re)opening the group's upstream: the remaining unexpired
     /// consumer with the latest expiry, resuming at the last retained cursor.
-    /// Whether it asks for differences is [`LiveRuntime::DIFFERENCES`], whoever
-    /// of its consumers did.
+    /// Whether it asks for `differences` is for the driver to say, which has to
+    /// follow them, whoever of its consumers did: it hands complete frames on
+    /// either way, as a consumer joins at any one of them, and each has to prove
+    /// its own freshness.
     /// None means no consumer can authorize the upstream any more.
-    pub fn upstream(&mut self, generation: u64, now: u64) -> Option<LiveInput<R::Source>> {
+    pub fn upstream(
+        &mut self,
+        generation: u64,
+        differences: bool,
+        now: u64,
+    ) -> Option<LiveInput<R::Source>> {
         let group = self.groups.get(&generation)?;
         let mut input = group
             .consumers
@@ -258,7 +264,7 @@ impl<R: LiveRuntime> LiveCoordinator<R> {
         {
             distributed.remove("differences");
         }
-        if R::DIFFERENCES {
+        if differences {
             ask(&mut input.request, "differences", true.into());
         }
         if let Some(frame) = group.history.back() {
@@ -410,7 +416,10 @@ impl<R: LiveRuntime> LiveCoordinator<R> {
             return;
         };
         let generation = consumer.ticket.generation();
-        if !matches!(end, LiveEnd::ConsumerLeft | LiveEnd::Complete) {
+        if !matches!(
+            end,
+            LiveEnd::ConsumerLeft | LiveEnd::Complete | LiveEnd::Alone
+        ) {
             self.counts.resets = self.counts.resets.saturating_add(1);
         }
         consumer.outlet.close(end);
@@ -744,6 +753,33 @@ mod tests {
         assert_eq!(h.cancelled(), 1);
     }
 
+    /// The join key has the scope, and the driver checks each frame against the
+    /// one its upstream was opened for. Were both wrong, nobody would be sent
+    /// a frame of another scope either: not when it comes, nor by joining later.
+    #[test]
+    fn nobody_is_sent_a_frame_of_another_scope() {
+        let request = request();
+        let mut bob = admission(&request, NOW + 30);
+        bob.identity.cache_scope = "bob".into();
+        let mut payload = payload(2, "bob's");
+        payload["extensions"]["distributed"]["cacheScope"] = "bob".into();
+        let foreign = LiveFrame::from_origin(&bob, payload, None, 1 << 20);
+        let foreign = Rc::new(foreign.unwrap());
+
+        let mut h = Harness::new(LiveLimits::default());
+        let alice = h.join("alice");
+        assert!(!h.emit(alice.generation, Some(foreign.clone())));
+        assert!(h.queued("alice").is_empty());
+        assert_eq!(h.ended("alice"), Some(LiveEnd::FreshnessPending));
+
+        let first = h.join("first");
+        let group = h.live.groups.get_mut(&first.generation).unwrap();
+        group.history.push_back(foreign);
+        let late = h.join_as("late", request, NOW + 30, 16);
+        assert_eq!(late, Err(DeliveryError::Pending));
+        assert!(h.queued("late").is_empty());
+    }
+
     #[test]
     fn a_shared_upstream_never_sends_differences() {
         let mut h = Harness::new(LiveLimits::default());
@@ -752,7 +788,7 @@ mod tests {
         let mut asked = resume(0);
         asked["extensions"]["distributed"]["differences"] = true.into();
         let lease = h.join_as("asked", asked, NOW + 30, 16).unwrap();
-        let upstream = h.live.upstream(lease.generation, NOW).unwrap();
+        let upstream = h.live.upstream(lease.generation, false, NOW).unwrap();
         assert_eq!(upstream.request, resume(0));
         // Whether a consumer asked is not part of what it reads: it meets the
         // others at their next equal cursor.
@@ -765,24 +801,30 @@ mod tests {
         let early = h.join_as("early", request(), NOW + 1, 16).unwrap();
         let later = h.join_as("later", request(), NOW + 30, 16).unwrap();
         assert_eq!(
-            h.live.upstream(early.generation, NOW).unwrap().source,
+            h.live
+                .upstream(early.generation, false, NOW)
+                .unwrap()
+                .source,
             "later"
         );
         // At expiry the upstream reconnects under the remaining consumer.
         assert_eq!(
-            h.live.upstream(early.generation, NOW + 1).unwrap().source,
+            h.live
+                .upstream(early.generation, false, NOW + 1)
+                .unwrap()
+                .source,
             "later"
         );
         assert!(h.live.emit(early.generation, frame(2, "after"), 0, NOW + 1));
         assert_eq!(h.ended("early"), Some(LiveEnd::AuthExpired));
         assert_eq!(h.queued("later"), vec![payload(2, "after")]);
-        let resumed = h.live.upstream(later.generation, NOW + 1).unwrap();
+        let resumed = h.live.upstream(later.generation, false, NOW + 1).unwrap();
         assert_eq!(
             resumed.request["extensions"]["distributed"]["resume"]["cursors"],
             payload(2, "after")["extensions"]["distributed"]["live"]["cursors"],
             "a reconnect resumes at the last retained cursor"
         );
-        assert!(h.live.upstream(later.generation, NOW + 30).is_none());
+        assert!(h.live.upstream(later.generation, false, NOW + 30).is_none());
         assert_eq!(h.live.counts().upstreams, 3);
     }
 

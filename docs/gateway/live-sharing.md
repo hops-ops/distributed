@@ -43,6 +43,13 @@ upstream loss and incomplete/invalid origin envelopes also require recovery.
 An origin failure frame (an error-only live execution result) carries no evidence
 and is not fanned out; the group's consumers receive `LIVE_RESET_REQUIRED`.
 
+An answer above `LiveLimits::frame_bytes` is not shared. When it is the first of
+its read, the native gateway gives each client an upstream of its own, as it does
+when it has no room for another group. When a shared answer grows above the limit,
+its clients receive `LIVE_RESET_REQUIRED` once, and have their own upstreams when
+they subscribe again. The Worker gateway, whose memory the limit protects, resets
+them each time.
+
 ## Differences
 
 A client that asked for [differences](../live-query-delivery.md#differences) shares
@@ -67,9 +74,15 @@ Everything else, the cursors and the cache scope among it, is the same for all w
 may share the read. One changed row of 50 is 187 to 614 bytes instead of 9 to
 18 KB.
 
-If a difference does not fit the answer that the gateway holds, no client sees it:
-the gateway opens the upstream again, which then starts with a complete frame. An
-upstream that does not even start with one resets its clients.
+If a difference does not fit the answer that the gateway holds, or says anything
+besides what changed, no client sees it: the gateway opens the upstream again, which
+then starts with a complete frame. When that happens twice without one that fits in
+between, it asks this upstream for complete frames from then on. If its frames do not
+follow each other then either, or it does not even start with a complete one, its
+clients receive `LIVE_RESET_REQUIRED`.
+
+What an upstream that was opened again says first is no news to a client that holds
+it already, and is not sent.
 
 The Worker gateway asks the origin for complete frames and sends those to everyone,
 without a number.
@@ -92,6 +105,12 @@ What a consumer is told when its shared read ends:
 | completes | `complete` | stop: the read is over |
 | cannot be reached when the consumer subscribes | `error` `LIVE_RESET_REQUIRED` | subscribe again |
 | refuses the operation | the origin's answer, then `complete` | show the refusal |
+
+The gateway opens an upstream again by itself only after a difference that does not
+fit, as above, and when the credential that it was opened with expires. An upstream
+that fails, or cannot be opened, ends its clients, and it is they who pause: the
+replica waits 1s, doubling to at most 30s, until a frame arrives. Clients that
+subscribe again together open one upstream, not one each.
 
 Dropping a consumer releases only its lease. Last leave aborts the actual upstream
 stream, socket and origin change-feed receiver, including a pending origin SQL
