@@ -130,6 +130,67 @@ stay hidden until a later change wakes the read: one by another process or by
 plain SQL that nothing forwards to the engine's change stream, and a commit
 whose acknowledgement was lost with its connection.
 
+## Differences
+
+After its first frame, a subscription that asks for differences is sent only
+what changed. The replica's live transport asks, with the request extension
+`extensions.distributed.differences: true`, so no application code does. Any
+other client gets complete frames, and so does one whose server does not know
+the extension.
+
+Each frame of such a subscription has a number: `live.frame` in a complete
+frame, `difference.frame` in a difference. It counts the frames of that
+subscription from 1 and nothing else, so it says nothing of other people's
+rows. A difference applies to the frame before it. Its `data` is `null`, and
+its `extensions.distributed` has only `protocolVersion` and `difference`:
+
+| member | |
+| --- | --- |
+| `frame` | the number of this frame |
+| `change` | what changed in the value of the root field, and in the revisions of its rows; absent when only the members below did |
+| `records`, `indexes`, `observations` | those of the complete frame: the records without a `path`, the positions, and the commands whose effects the frame includes; absent when empty |
+
+Everything else is as in the last complete frame, except that `live.cursors`
+is the `resume` of each index and `live.reset` is `false` in `resumable` mode.
+
+A change is one of three:
+
+- `{ "value": .., "records": [..] }`: another value in this place, with the
+  evidence of each row in it. A record's `path` starts at the value.
+- `{ "fields": { "title": <change> }, "revision": ["1", "8"] }`: the same row.
+  Its selected columns and relationships that changed, and its new incarnation
+  and revision if they did.
+- `{ "items": [[0, 17], [17, <change>], { "value": .. }, [18, 32]] }`: the same
+  list. All of its items now, in order: `[place, count]` items of the last list
+  as they were, `[place, change]` one that changed, or a new one.
+
+A row that left a list is just not among the items. The difference does not say
+whether it was deleted, changed or hidden. A row that enters has all its
+selected columns, a row that stays only those that changed, and one that only
+moved none. The server decides membership and order: the client applies no
+filter. A row is known by its evidence in `snapshot.records`. One without it
+(nothing wrote its revision) is known by its content, so when it changes it is
+sent as a new one.
+
+The server compares results of one read for one role and one set of claims. A
+difference therefore holds nothing that the next complete frame would not, and
+a commit that leaves a subscriber's result as it was sends it nothing.
+
+A frame without `difference` is complete and replaces everything. The server
+sends one whenever it cannot tell what this subscriber has: first, after a
+reconnect, to a subscriber that was too slow and missed a result, when a
+resumable read could not replay, and when the two results have nothing in
+common. A client that gets a number other than the next, or a difference that
+does not fit its last result, shows nothing of it. It ends the subscription and
+opens it again as after a lost connection (below), which starts with a complete
+frame.
+
+The producer finds a difference once for all its subscribers. For that it keeps
+an outline of the last result, a hash for each value ([memory](live/memory.md)),
+and only if someone asked. A gateway that shares a live read among its
+clients asks its origin for complete frames, because each client joins at
+another one.
+
 ## Failed live executions
 
 A live execution that fails (for example a storage error or statement timeout)
