@@ -152,11 +152,13 @@ export type OfflineCopy = Readonly<{
 	/** Calls `run` now and after every change; returns how to stop. */
 	subscribe(run: (state: OfflineState) => void): () => void;
 	/**
-	 * Delete the copy (of this `name`), whoever's it is, and stop. Nothing that a
-	 * page was told before brings it back, but an answer to a later request does.
-	 * So end the session at the server first. Rejects if the copy could not be
-	 * deleted, on a full disk for example: it is all there then, so try again, and
-	 * until it is done do not tell the person that it is.
+	 * Delete the copy (of this `name`), whoever's it is, and turn the store off in
+	 * every open page, until it opens one again. Nothing that a page was told before
+	 * brings the copy back, but an answer to a later request does. So end the
+	 * session at the server first, and revoke a bearer token: as long as the server
+	 * accepts it the user is signed in. Rejects if the copy could not be deleted, on
+	 * a full disk for example: it is all there then, so try again, and until it is
+	 * done do not tell the person that it is.
 	 */
 	signOut(): Promise<void>;
 	/** Stop storing. The copy stays for the next visit. */

@@ -105,8 +105,8 @@ export class OfflineStore implements OfflineCopy {
 	readonly #watched = new Map<string, Watched>();
 	/**
 	 * The last answer to each query that may be stored: when it was asked for, and
-	 * whether it was given to the disk. It stays when the page leaves the query: if it comes back
-	 * soon, the replica still has the rows.
+	 * whether it was given to the disk. It stays when the page leaves the query: if
+	 * it comes back soon, the replica still has the rows.
 	 */
 	readonly #answers = new Map<string, { readonly at: number; given: boolean }>();
 	/** What is shown under the server's rows, and the rights that the disk had it under. */

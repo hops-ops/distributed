@@ -336,7 +336,11 @@ with a `GraphqlHttpError` whose `status` is the HTTP status and `code` its
 class (`UNAUTHENTICATED` 401, `FORBIDDEN` 403, `RATE_LIMITED` 429,
 `UNAVAILABLE` 5xx, `HTTP_ERROR` otherwise). A replica query reports it with
 that `extensions.code` and the `extensions.status`; a WebSocket closed 4401 or
-4403 reports the same codes.
+4403 reports the same codes. A redirect is not followed: a GraphQL endpoint has no
+reason to send one, and a proxy that sends an ended session to its sign-in page
+does. It counts as a 401. A request that got no answer at all, because `fetch`
+itself rejected, rejects with a `GraphqlNetworkError`, whose `cause` is what
+`fetch` said.
 
 When the API refuses the request's credential (401), `load` renews it if you
 pass `renew(event)`, the server-side counterpart of the browser session
@@ -886,12 +890,14 @@ layout that provides the client:
   import { openOffline, type OfflineState } from '@hops-ops/distributed/offline';
 
   const client = provideDistributed({ /* as before */ });
-  const user = $derived(data.session?.user.id ?? null); // the id the server knows
+  // The id the server knows. Without a network the page has no session, so your
+  // sign-in puts the id here, and your sign-out removes it.
+  const user = $derived(data.session?.user.id ?? localStorage.getItem('signed-in'));
   let offline = $state.raw<OfflineState>();
 
   $effect(() => {
     const copy = openOffline(client.replica, {
-      user,                                  // who may see it; null deletes it
+      user,                                  // who may see it; null: nobody
       models: ['todos'],                     // the tables that may be stored
       lifetimeMs: 7 * 24 * 60 * 60 * 1000    // how long after the last answer
     });
@@ -926,8 +932,8 @@ There is no default for any of the three. What they mean:
   looked at the disk). An answer that names nobody is shown and not stored. The
   id must be one person's among all who can sign in at this origin. If it is
   unique only within a tenant, put the tenant into `name`: each name has a copy
-  of its own. `null` means signed out, not "not known yet": call `openOffline`
-  once you know.
+  of its own. With `null` the store of the page is off (`no-user`), and the copy
+  stays where it is: only `signOut()` deletes it.
 - **Lifetime.** Each query is shown until `lifetimeMs` after the last request for
   that very query that the server answered was sent, and then deleted. A live
   query counts from when its stream was opened, and is asked for again after
@@ -935,25 +941,35 @@ There is no default for any of the three. What they mean:
   extends this. The time is that of the device's clock: whoever sets it back
   keeps the copy that much longer.
 
-**When the copy is on the screen.** Only while there is no network: the browser
-says that it is offline, or the last request for the query did not reach the
-server (`fetch` rejected with a `TypeError`). While an answer can still come,
-however slow the network is, nothing of the copy is shown; when it comes, the
-answer is what shows. A server that can be reached but fails (a 503) is a
-network too: the query then shows its error.
+**When the copy is on the screen.** A query shows it once a request for it was
+lost for want of a network (a `GraphqlNetworkError`), and until the server answers
+anything at all to this page: a query, a frame of a live query, a command, also
+with an error such as a 503. Then nothing of the copy stays on the screen, and what
+it was shown for is asked for at once. A query that is lost even then, while others
+are answered, shows its error. As long as the first request for a query is on its
+way, however slow the network is, nothing of the copy is shown for it. Queries
+share rows, so a row of the copy that is there for one query shows in every other
+that reads it, as `stale`.
 
 **What you have to be trusted with.** Without a network your word is all there
 is. Nobody checks that `user` is the person who sits there: if you name ada, the
 page shows ada's copy, whoever signed in last. So remember the user's id only for
-as long as they are signed in, and forget it when they sign out.
+as long as they are signed in, and forget it when they sign out. And a browser does
+not say why a request got no answer: a dead server, a blocker or a missing CORS
+header look like a missing network, and the page then shows the copy of the user
+you named. If your application cannot vouch for its user without the server, do not
+use this.
 
 **Signing out.** `copy.signOut()` deletes the copy, whoever's it is, and ends the
-store in every tab that has saved into it. End the session at the server first:
-nothing that a page was told before `signOut()` brings the copy back, however
-slow that page is, but an answer to a later request does, for the user is then
-signed in as far as the server knows. `signOut()` rejects if the copy could not
-be deleted, for example because the disk is full. Then all of it is still there:
-say so, and try again. Under several `name`s each copy is signed out of by
+store in every open page, for good: a page stores again only once it calls
+`openOffline` again. End the session at the server first: nothing that a page was
+told before `signOut()` brings the copy back, however slow that page is, but an
+answer to a later request of a page that opens a store does, for the user is then
+signed in as far as the server knows. That goes for a bearer token too: one that
+the server still accepts after `signOut()` is a signed-in user, so revoke it at
+sign-out, or stop handing it out in `getAuth`. `signOut()` rejects if the copy
+could not be deleted, for example because the disk is full. Then all of it is still
+there: say so, and try again. Under several `name`s each copy is signed out of by
 itself.
 
 **Another user.** If the user can change without a page load, call `openOffline`
@@ -965,7 +981,9 @@ closes its live WebSockets. A page that is not told keeps its socket, for the
 server does not close one when the cookie's session ends, and goes on showing
 the rows of the user before. The store saves nothing of such rows as the next
 user's: the server names whose they are, and the store turns off
-(`user-mismatch`).
+(`user-mismatch`). Nor does an old socket count for the store: when it opens, and
+when it finds that the copy has become another's, the live queries of the page
+begin anew on a new socket, in the session as it is then.
 
 **Several applications on one origin** need a `name` each. Under one name the
 one that saved last has the copy, and the other's store is off (`replaced`).
@@ -985,8 +1003,12 @@ any time, the copy is deleted and `offline` is off. An expired token that is
 renewed is no refusal; one that cannot be renewed is, also if the identity
 provider could not be reached, and whatever was sent with it: a query, a live
 query or a command. It counts only while that credential is in use. A 403 for a
-single command is no refusal. A 403 of a proxy or a sign-in page on the way looks
-like one. An answer under other rights of the same user (`scope-changed`),
+single command is no refusal. A 403 of a proxy on the way looks like one, and so
+does a redirect to a sign-in page. A provider that keeps renewing a token which the
+service keeps refusing never comes to a refusal: the copy stays on the disk, and is
+not shown while the service answers. A renewed cookie that looks the same to the
+client as the one before is not seen as new: the refusal of the old one deletes the
+copy. An answer under other rights of the same user (`scope-changed`),
 another schema (`schema-changed`) or fewer `models` (`models-changed`) deletes the
 copy too, and a new one begins. Until that answer comes nothing is shown of a copy
 of another schema, or of a table that is not listed any more.
