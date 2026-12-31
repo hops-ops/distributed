@@ -190,9 +190,11 @@ try {
 	counts.statuses.length = 0;
 	await refused.evaluate(() => void refresh());
 	await until('the origin refuses the token', () => counts.statuses.includes(401));
+	await wait(200);
+	assert.doesNotMatch(await refused.evaluate(() => shown()), /ada private/, 'a refusal is an answer');
 	await wait(5000);
-	console.log('5 s after a 401, while the token is renewed:', (await refused.evaluate(() => shown())).includes('ada private 3')
-		? 'FINDING 1, the copy is still on the screen' : 'nothing of the copy', await refused.evaluate(() => state()));
+	assert.doesNotMatch(await refused.evaluate(() => shown()), /ada private/, 'also while the token is renewed');
+	console.log('after a 401, while the token is renewed:', await refused.evaluate(() => state()));
 	await refused.evaluate((token) => ((window.token = token), window.renewed?.()), tokenOf('ada'));
 	await until('the page is confirmed', async () => !(await refused.evaluate(() => state())).unconfirmed);
 

@@ -337,8 +337,9 @@ class (`UNAUTHENTICATED` 401, `FORBIDDEN` 403, `RATE_LIMITED` 429,
 `UNAVAILABLE` 5xx, `HTTP_ERROR` otherwise). A replica query reports it with
 that `extensions.code` and the `extensions.status`; a WebSocket closed 4401 or
 4403 reports the same codes. A request that got no answer at all, because `fetch`
-itself rejected, rejects with a `GraphqlNetworkError`, whose `cause` is what
-`fetch` said. Redirects are followed, except while an
+itself rejected with a `TypeError`, rejects with a `GraphqlNetworkError`, whose
+`cause` is that error. Anything else that a `fetch` of your own throws arrives as
+it was thrown. Redirects are followed, except while an
 [offline store](#offline-use) is open.
 
 When the API refuses the request's credential (401), `load` renews it if you
@@ -919,7 +920,11 @@ There is no default for any of the three. What they mean:
   listed (by its name in `#[table("…")]`). One nested relation to another table
   keeps the whole query off the disk. A filter or a row policy that looks at
   another table does not count as reading it: only the rows the query shows are
-  stored, with the variables it was called with.
+  stored, with the variables it was called with. Access that lives in rows, such
+  as a membership table, is not part of the rights the copy is kept under: rows
+  the server has since withdrawn stay in other stored queries until those are
+  answered again or the lifetime ends, so choose `models` and `lifetimeMs` with
+  that in mind.
 - **User.** Name the user by the id the server knows: the session's `x-user-id`,
   with OIDC the access token's `sub` or configured claim. (`replica.scope?.user`
   shows it; the id an authentication library hands out may be another one.) What
@@ -954,12 +959,17 @@ any `fetch`.
 **When the copy is on the screen.** A query shows it once a request for it was
 lost for want of a network (a `GraphqlNetworkError`), and until the server answers
 anything at all to this page: a query, a frame of a live query, a command, also
-with an error such as a 503. Then nothing of the copy stays on the screen, and what
-it was shown for is asked for at once. A query that is lost even then, while others
+with an error such as a 503, or with a 401 after which a token is renewed. As soon
+as the status arrives nothing of the copy stays on the screen, and what it was shown
+for is asked for at once. A query that is lost even then, while others
 are answered, shows its error. As long as the first request for a query is on its
 way, however slow the network is, nothing of the copy is shown for it. Queries
 share rows, so a row of the copy that is there for one query shows in every other
-that reads it, as `stale`.
+that reads it, as `stale`. "To this page" means to this client object: an answer to
+another client on the same page does not take this client's copy off the screen. A
+missing network is a `TypeError` with which `fetch` rejects, so a `fetch` of your
+own that throws a `TypeError` for a status it dislikes looks like one; anything else
+that it throws does not.
 
 **What you have to be trusted with.** Without a network your word is all there
 is. Nobody checks that `user` is the person who sits there: if you name ada, the
@@ -977,7 +987,9 @@ told before `signOut()` brings the copy back, however slow that page is, but an
 answer to a later request of a page that opens a store does, for the user is then
 signed in as far as the server knows. That goes for a bearer token too: one that
 the server still accepts after `signOut()` is a signed-in user, so revoke it at
-sign-out, or stop handing it out in `getAuth`. `signOut()` rejects if the copy
+sign-out, or stop handing it out in `getAuth`. A copy that this version of the
+application cannot open, because a later one has saved it, is deleted too.
+`signOut()` rejects if the copy
 could not be deleted, for example because the disk is full. Then all of it is still
 there: say so, and try again. Under several `name`s each copy is signed out of by
 itself.
@@ -1015,8 +1027,8 @@ provider could not be reached, and whatever was sent with it: a query, a live
 query or a command. It counts only while that credential is in use. A 403 for a
 single command is no refusal. A 403 of a proxy on the way looks like one, and so
 does a redirect to a sign-in page. A provider that keeps renewing a token which the
-service keeps refusing never comes to a refusal: the copy stays on the disk, and is
-not shown while the service answers. A renewed cookie that looks the same to the
+service keeps refusing never comes to a refusal: the copy stays on the disk, but
+each 401 takes it off the screen as it arrives. A renewed cookie that looks the same to the
 client as the one before is not seen as new: the refusal of the old one deletes the
 copy. An answer under other rights of the same user (`scope-changed`),
 another schema (`schema-changed`) or fewer `models` (`models-changed`) deletes the
@@ -1029,7 +1041,8 @@ the 100 that were saved last. A page stores the answers to requests that it sent
 after it had looked at the disk, so its first requests wait for that, at most a
 tenth of a second. What is on the screen without such an answer, because the
 server rendered it, its rows came with other queries, the disk was slow, or
-`openOffline` was called later, is asked for once more after some two seconds:
+`openOffline` was called later, is asked for once more after some two seconds
+(and at once if its request had been lost before):
 nobody could say how old it is, for the page may itself come from a cache. The
 page hears nothing of that request, not even if it fails; it is then sent again,
 at most once a minute, and when the network returns. Where the browser cannot

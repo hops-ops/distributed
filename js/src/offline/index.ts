@@ -16,10 +16,12 @@
  *   (`user-mismatch`), and what is stored from then on is that other user's.
  *   An answer that names nobody is shown, never stored, and changes nothing.
  * - The copy is on the screen only while there is no network. A query shows it
- *   once a request for it found none (`GraphqlNetworkError`: `fetch` rejected),
- *   also while the next one is on its way, and until the server answers
- *   anything at all to this page. Then nothing of the copy stays, and what it
- *   was shown for is asked for at once; a query that is lost then too, while
+ *   once a request for it found none (`GraphqlNetworkError`: `fetch` rejected
+ *   with a `TypeError`), also while the next one is on its way, and until the
+ *   server answers anything at all to this page. It has answered when its status,
+ *   message or close code arrives, before anything is done about that, such as
+ *   renewing a credential. Then nothing of the copy stays, and what it was shown
+ *   for is asked for at once; a query that is lost then too, while
  *   others are answered, shows its error. (Queries share rows: what one of them
  *   has of the copy, another that reads the same rows shows too, as stale.)
  * - While the store is open a redirect of the GraphQL URL is not followed, and
@@ -45,8 +47,10 @@
  *   live queries anew, on a new socket. What a page was told before somebody
  *   signed out is worth nothing afterwards, however slow the page is.
  *   What a page had before (the server rendered it, or the store was opened
- *   later) is asked for once more, quietly. The first requests of a page wait
+ *   later) is asked for once more, quietly, and what it had lost before is asked
+ *   for as the store opens. The first requests of a page wait
  *   for the epoch, at most a tenth of a second.
+ * - A replica has one store: opening another ends the one before.
  * - A deletion is one for the whole origin: every page that finds it turns its
  *   store off for good, until the application opens one again.
  * - A query is shown only while the last request that the server answered it to
