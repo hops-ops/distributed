@@ -490,6 +490,10 @@ impl Avatar {
             .collect()
     }
 
+    pub(super) fn whiskers(&self, scene: &Scene) -> Result<Vec<[f32; 4]>, String> {
+        self.wardrobe.whiskers(scene)
+    }
+
     pub(super) fn focus(&self, scene: &Scene) -> Result<super::Vector3, String> {
         self.dynamics.focus(scene)
     }
@@ -927,6 +931,10 @@ impl Avatar {
             let mesh = scene.get_mut(id).map_err(error)?;
             if entity.kind != super::ActorKind::Resident {
                 mesh.frustum_culled = !reaching || mesh.skin.is_none();
+            }
+            if self.wardrobe.portrait && mesh.name == "Beard" {
+                // It has no keys of its own (`Wardrobe::whiskers`).
+                mesh.morph_weights.clear();
             }
             let count = mesh.morph_weights.len();
             if count == 14

@@ -5,14 +5,15 @@ use super::{mix, smooth, Dice, Hair, Joint};
 use glam::Vec3;
 
 /// Ribbons on a square millimetre of skin.
-const DENSITY: f32 = 0.95;
+const DENSITY: f32 = 1.05;
 /// How many of those have three hairs, where the beard is thick. One hair to each leaves the
 /// skin bare at this number of triangles.
 const TUFTS: f32 = 0.75;
-/// The parts of a ribbon.
-const PARTS: usize = 3;
-/// A ribbon has so many corners.
-pub const CORNERS: usize = 2 * (PARTS + 1);
+/// A ribbon is one piece. So short a hair shows no bend, and the hairs in a ribbon wind from
+/// side to side (shade.wgsl).
+pub const CORNERS: usize = 4;
+/// The creator has room for the movement of so many ribbons. Kael's beard has 18,162.
+pub const MOST: usize = 20_000;
 
 /// The face, in metres.
 pub struct Skin<'a> {
@@ -91,37 +92,32 @@ impl Hair {
         );
         let way = (down - out * down.dot(out)).normalize_or_zero();
         let side = out.cross(way);
-        let mut turn = 0.17 * swirl + 0.9 * dice.around();
-        let curl = 1.1 * dice.around();
+        let turn = 0.17 * swirl + 0.9 * dice.around();
         let chin = smooth(-78., -100., y) * smooth(50., 25., wide);
         let mut length = mix(6., 9., chin) * mix(0.5, 1., edge) * mix(0.5, 1.3, dice.roll());
         if lip {
             // Trimmed at the lip.
             length = length.min(1. + 1.1 * (y + 58. + 0.012 * x * x).max(0.));
         }
-        let step = 0.001 * length / PARTS as f32;
         let tuft = line > 1. && dice.roll() < TUFTS * smooth(0.3, 1., edge);
         let light = 0.2 * mix(0.6, 1.2, dice.roll());
-        // It leaves the skin at an angle, and bends down.
-        let rise = mix(0.5, 1., dice.roll());
-        let mut at = root - out * 0.0003;
-        let joints: Vec<_> = (0..=PARTS)
-            .map(|i| {
-                let t = i as f32 / PARTS as f32;
-                let joint = Joint {
-                    at,
-                    out,
-                    sway: 0.,
-                    light: light * mix(0.45, 1.1, t),
-                    place: mix(0.2, 0.8, t),
-                };
-                let lift = rise * mix(1., 0.25, t);
-                let run = way * turn.cos() + side * turn.sin();
-                at += (run * lift.cos() + out * lift.sin()) * step;
-                turn += curl / PARTS as f32;
-                joint
-            })
-            .collect();
+        // It leaves the skin at an angle.
+        let rise = mix(0.33, 0.66, dice.roll());
+        let run = way * turn.cos() + side * turn.sin();
+        let at = root - out * 0.0003;
+        let number = self.position.len() / 3 / CORNERS;
+        let joint = |arc: f32, light: f32, place: f32| Joint {
+            at: at + (run * rise.cos() + out * rise.sin()) * arc,
+            out,
+            // It does not sway, and portrait.wgsl has to know which one it is.
+            sway: -1. - number as f32,
+            light,
+            place,
+        };
+        let joints = [
+            joint(0., 0.45 * light, 0.2),
+            joint(0.001 * length, 1.1 * light, 0.8),
+        ];
         let (half, hairs) = if tuft { (0.0005, 3) } else { (0.00019, 1) };
         self.ribbon(&joints, half, hairs, dice.roll());
         true
@@ -179,6 +175,11 @@ mod tests {
             assert!(of.iter().all(|&corner| corner < 41 * 51));
             assert!((shares.iter().sum::<f32>() - 1.).abs() < 1e-4, "{shares:?}");
             assert!(shares.iter().all(|share| *share >= -1e-6), "{shares:?}");
+        }
+        // The shader finds the movement of that piece by the number of the hair.
+        let ribbons = hair.uv.as_chunks::<2>().0.chunks(CORNERS);
+        for (number, corners) in ribbons.enumerate() {
+            assert!(corners.iter().all(|uv| uv[1] == -1. - number as f32));
         }
     }
 
