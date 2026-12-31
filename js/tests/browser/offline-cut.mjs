@@ -20,6 +20,8 @@ import { Service } from '../fixtures/offline-world.mjs';
 
 const SECONDS = Number(process.env.HOW_LONG ?? 60);
 const ALLOWED = [0, 2, 6, 14, 30, 62].filter((at) => at <= SECONDS).length;
+/** What the address of the page ends in whose requests are lost. */
+const LOST = '?lost';
 const kind = process.env.BROWSER ?? 'chromium';
 const { [kind]: type } = createRequire(`${process.env.PLAYWRIGHT}/package.json`)('playwright-core');
 const none = {
@@ -40,7 +42,6 @@ const named = (document) => /^\w+ (\w+)/.exec(document)[1];
 async function visit(browser, { live, many, offline }) {
 	const queries = Array.from({ length: many }, (_, at) => `open${at + 1}`);
 	const service = new Service();
-	let broken = false;
 	let requests = 0;
 	const server = await startGraphqlServer({
 		get: ({ url }) =>
@@ -52,7 +53,8 @@ async function visit(browser, { live, many, offline }) {
 			response.shouldKeepAlive = false;
 			const name = named(query);
 			const answer = service.answer('ada', name);
-			if (!broken) return answer;
+			// The page before this one may still ask as it is closed: that is not counted.
+			if (!response.req.headers.referer.endsWith(LOST)) return answer;
 			if (name !== 'count') requests += 1;
 			if (live) throw new Error('lost');
 			const text = JSON.stringify(answer);
@@ -105,9 +107,8 @@ async function visit(browser, { live, many, offline }) {
 			many
 		);
 		await before.close();
-		broken = true;
 		const page = await context.newPage();
-		await page.goto(url);
+		await page.goto(url + LOST);
 		await page.evaluate(([names, options]) => start(names, options), [
 			queries,
 			{ offline, live, socketPort: streams.port }
