@@ -1,12 +1,13 @@
 /**
- * Two findings of the fourth review, in a real Chromium with its own disk.
+ * Two findings of the fourth review, in a real Chromium with its own disk. Not
+ * part of `npm test`. It fails today, for both.
  *
- * 1. A proxy in front of the service answers a session that has ended with a
+ * Finding 3. A proxy in front of the service answers a session that has ended with a
  * redirect to the sign-in page of another origin, as such proxies do. `fetch`
  * follows it, may not read it, and rejects with the `TypeError` that the store
  * takes for a missing network. Fails if the copy is then on the screen.
  *
- * 2. Bob's copy is on the disk; ada is signed in, and the application names her.
+ * Finding 1. Bob's copy is on the disk; ada is signed in, and the application names her.
  * She turns to the tab, one of its requests is lost, and another is answered a
  * moment later. Fails if a row of bob's is ever on her screen.
  *
