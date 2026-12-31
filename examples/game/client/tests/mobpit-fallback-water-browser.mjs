@@ -316,7 +316,6 @@ test('Babylon requests native habitat geometry only for the optional habitat vie
 		assert.equal(stats.adapters, 0, 'the native geometry export did not request a WebGPU device');
 		assert.equal(stats.webgl, 2);
 		assert.ok(await habitat.evaluate((zone) => window.mobpit.scene.getMeshByName(`${zone}-terrain`)?.getVerticesData('color')?.length > 0, source));
-		assert.ok((await surveyWater(habitat, [source]))[0].ready);
 		await habitat.waitForFunction(() => {
 			const [done, visible] = (document.querySelector('.pit-rooms canvas')?.dataset.surveyed ?? '0/1').split('/').map(Number);
 			return done > 0 && done === visible;
@@ -327,11 +326,13 @@ test('Babylon requests native habitat geometry only for the optional habitat vie
 			return Math.abs(camera.target.y - z - 0.75) < 0.02 &&
 				Math.cos(camera.alpha - Math.atan2(y, x - 20)) > 0.999;
 		});
+		// A habitat that comes after the page is playable has the water compiled once more.
 		await habitat.waitForFunction(zone => {
 			const scene = window.mobpit.scene;
 			const sky = scene.getMeshByName('Habitat sky');
 			const water = scene.getMeshByName(zone + '-water');
-			return sky?.material?.isReady(sky) && water?.subMeshes[0]?.effect?.defines.includes('WATER_SKY');
+			return sky?.material?.isReady(sky) && water?.material?.isReady(water) &&
+				water.subMeshes[0]?.effect?.defines.includes('WATER_SKY');
 		}, source);
 		await habitat.keyboard.press('KeyY');
 		await habitat.waitForFunction(() => document.querySelector('.habitat-time')?.textContent === '22:00');
