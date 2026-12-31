@@ -484,6 +484,26 @@ test('and after a state that was rendered from many answers', async () => {
 	assert.deepEqual(page.shown('all').data.todos.map(({ id }) => id), ['1', '2', '3']);
 });
 
+test('no number that a request had is given again, whatever state the page takes over', async () => {
+	const world = new World();
+	const [server, page] = [world.open({ offline: false }), world.open({ offline: false })];
+	const last = ({ replica }) => Number(replica.dehydrate().payload.nextIndexRevision);
+	for (const { render, refresh } of [server, page].map((of) => ({
+		render: () => of.render('all'),
+		refresh: () => of.refresh('all')
+	}))) {
+		render();
+		await refresh();
+	}
+	for (let times = 0; times < 5; times += 1) await page.refresh('all');
+	const [state, before] = [server.replica.dehydrate(), last(page)];
+	assert.ok(last(server) < before);
+	page.leave('all');
+	page.replica.invalidateAuthorization();
+	assert.equal(page.replica.hydrate(state, state.scope), true);
+	assert.ok(last(page) >= before, `${last(page)} after ${before}`);
+});
+
 test('a name is a string or absent', () => {
 	for (const user of ['', 7, null, {}]) {
 		assert.throws(

@@ -301,6 +301,17 @@ test('once it was answered, one that is lost shows the copy at once again', asyn
 	assert.match(json(page.shown('all').data), /ada\//);
 });
 
+test('a redirect to a sign-in page refuses the session: it shows no copy, and deletes it', async () => {
+	const { world, page, answers } = await halfOffline();
+	answers.all = () => new Response(null, { status: 302, headers: { location: 'https://sign.in' } });
+	await page.refresh('all');
+	await arrive();
+	assert.equal(json(page.shown('all').data), '{}');
+	await world.advance(SAVED);
+	assert.equal(page.state.reason, 'refused');
+	assert.deepEqual([world.copy, world.stored], [undefined, []]);
+});
+
 /* A difference is an answer too. */
 
 /** What a page of ada's with a live list has stored after each change of it. */

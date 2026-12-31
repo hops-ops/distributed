@@ -644,6 +644,30 @@ test('nor does it say whose a new credential is', async () => {
 	assert.equal(page.shown('notes').complete, false);
 });
 
+test('nor does an answer that was asked for before the page had looked at the disk', async () => {
+	const { world } = await visited(['all', 'notes']);
+	const page = world.open({ offline: false });
+	const opened = slowToOpen(page.tab);
+	page.openOffline('ada');
+	page.replica.invalidateAuthorization();
+	page.render('all');
+	await world.advance(HELD);
+	assert.equal(page.replica.scope.user, 'ada');
+	world.online = false;
+	opened();
+	page.render('notes');
+	await world.settle();
+	assert.equal(page.state.status, 'on');
+	assert.equal(page.shown('notes').complete, false);
+	// One that was asked for since does.
+	world.online = true;
+	await page.refresh('all');
+	world.online = false;
+	await page.refresh('notes');
+	await world.settle();
+	assert.equal(page.shown('notes').complete, true);
+});
+
 test('a row that came without a name is stored with no other query either', async () => {
 	const world = new World();
 	const page = world.open();
@@ -1331,6 +1355,24 @@ test('a query counts from when its answer was asked for, however late that comes
 	arrive();
 	await world.advance(SAVED);
 	assert.equal(world.stored[0].confirmedAt, at);
+});
+
+test('one that was under way for a whole lifetime replaces no later one', async () => {
+	const { world } = await visited(['count']);
+	const [slow, page] = [world.open(), world.open()];
+	const arrive = world.hold();
+	slow.render('all');
+	await world.settle();
+	world.hold()(); // Only this one is held up.
+	await world.advance(LIFETIME);
+	page.render('all');
+	await world.advance(SAVED);
+	const { stored } = world;
+	assert.equal(stored.length, 1);
+	arrive();
+	await world.advance(SAVED);
+	assert.equal(slow.shown('all').status, 'ready');
+	assert.deepEqual(world.stored, stored);
 });
 
 test('what another query leaves incomplete does not replace the last whole answer', async () => {
