@@ -670,6 +670,46 @@ mod tests {
         }
     }
 
+    /// `now` is another instant each time that Postgres reads it, `today` once a
+    /// day, and a time without a zone depends on the session. SQLite compares
+    /// their text, so to it they are equal; a filter does not know its database.
+    #[test]
+    fn a_time_without_an_instant_of_its_own_is_not_decided() {
+        for time in [
+            "now",
+            "NOW",
+            " now ",
+            "today",
+            "tomorrow",
+            "yesterday",
+            "today 04:05",
+            "today allballs",
+            "epoch",
+            "infinity",
+            "-infinity",
+            "2026-01-01",
+            "2026-01-01T00:00:00",
+            "2026-01-01 00:00:00 America/New_York",
+        ] {
+            let cmp = |op| FilterExpr::Cmp {
+                column: "c".into(),
+                op,
+                rhs: Operand::from(time),
+            };
+            use CmpOp::{Eq, Gt, Gte, Lt, Lte, Neq};
+            let compared = [Eq, Neq, Gt, Gte, Lt, Lte].map(cmp);
+            let listed = [col("c").is_in([time]), col("c").not_in([time])];
+            for filter in compared.into_iter().chain(listed) {
+                // Against itself, and an instant against it.
+                for written in [time, "2026-01-01T00:00:00Z"] {
+                    let written = Some(RowValue::String(written.into()));
+                    let met = met(ColumnType::Timestamp, written.clone(), &filter);
+                    assert_eq!(met, None, "{written:?}: {filter:?}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn comparison_operands_accept_float_literals() {
         let expr = col("price").gt(9.99);
@@ -915,8 +955,9 @@ impl FilterExpr {
     /// comparison with NULL) and everything that cannot be decided here: a
     /// column missing from `row`, a claim `claims` does not supply, a
     /// relationship, patterns, JSON operators, and timestamps where the order
-    /// of their text is not that of their instants. Callers that authorize on
-    /// the result must require `True`.
+    /// of their text is not that of their instants or that have no fixed
+    /// instant (`now`). Callers that authorize on the result must require
+    /// `True`.
     ///
     /// `row` holds JSON values keyed by field name or column name. `claims`
     /// resolves a claim to a literal of the compared column's type.
@@ -1104,13 +1145,16 @@ fn values_equal(column_type: &ColumnType, left: &JsonValue, right: &LitValue) ->
     Some(match (column_type, right) {
         (ColumnType::Text, LitValue::String(right)) => left.as_str()? == right,
         // SQLite compares the text and Postgres the instants: to one, two
-        // spellings of an instant differ, and to the other they are equal.
+        // spellings of an instant differ, and to the other they are equal. Nor
+        // is equal text always one instant: `now` is another each time that
+        // Postgres reads it.
         (ColumnType::Timestamp, LitValue::String(right)) => {
             let left = left.as_str()?;
-            if left != right && instant(left)? == instant(right)? {
+            let equal = instant(left)? == instant(right)?;
+            if equal != (left == right) {
                 return None;
             }
-            left == right
+            equal
         }
         (ColumnType::Boolean, LitValue::Bool(right)) => left.as_bool()? == *right,
         (ColumnType::Integer, LitValue::I64(right)) => left.as_i64()? == *right,
@@ -1133,9 +1177,9 @@ fn values_order(column_type: &ColumnType, left: &JsonValue, right: &LitValue) ->
         (ColumnType::Text, LitValue::String(right)) => Some(left.as_str()?.cmp(right.as_str())),
         // As for equality, only where the text and the instants agree.
         (ColumnType::Timestamp, LitValue::String(right)) => {
-            let text = left.as_str()?.cmp(right);
-            let instants = || Some(instant(left.as_str()?)?.cmp(&instant(right)?));
-            (text.is_eq() || instants() == Some(text)).then_some(text)
+            let left = left.as_str()?;
+            let order = instant(left)?.cmp(&instant(right)?);
+            (order == left.cmp(right)).then_some(order)
         }
         (ColumnType::Boolean, LitValue::Bool(right)) => left.as_bool()?.partial_cmp(right),
         (ColumnType::Integer, LitValue::I64(right)) => left.as_i64()?.partial_cmp(right),

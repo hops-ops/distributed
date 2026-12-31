@@ -101,7 +101,8 @@ subscribers wait. A commit that writes only rows a subscriber may not see never
 sends it a frame. It does not execute the read either, unless the row alone
 does not decide the condition: `like`, JSON operators, timestamps whose text
 orders differently from their instants (SQLite compares the one, Postgres the
-other), and written values that JSON cannot hold exactly (an infinite float, a
+other) or that name no instant of their own (`now`, `today`, a time without a
+zone), and written values that JSON cannot hold exactly (an infinite float, a
 JSON `null`) are left to the database, so the read executes and sends nothing.
 
 Clients do not decide what a commit costs. A changed row is looked up by what

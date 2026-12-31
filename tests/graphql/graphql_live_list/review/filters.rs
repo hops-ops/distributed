@@ -28,7 +28,7 @@ const FILTERS: usize = 60;
 const ROWS: usize = 90;
 
 /// Spellings Postgres takes, whatever `instant` makes of them.
-const TIMES: [&str; 25] = [
+const TIMES: [&str; 32] = [
     "2026-01-01T24:00:00Z",
     "2026-01-02T00:00:00Z",
     "2026-01-01T23:59:60Z",
@@ -54,6 +54,14 @@ const TIMES: [&str; 25] = [
     "2026-01-01T00:00:00+00:00:30",
     "2026-01-01T00:00:00+15:59",
     "20260101T000000Z",
+    // Another instant each time, or each day.
+    "now",
+    "NOW",
+    "today",
+    "tomorrow",
+    "yesterday",
+    "today 04:05",
+    "today allballs",
 ];
 
 const JSON_OPERATORS: [CmpOp; 3] = [CmpOp::Contains, CmpOp::ContainedIn, CmpOp::HasKey];
@@ -513,17 +521,19 @@ async fn fresh_and_live(db: &Db, arguments: &str, written: RowValues) -> (String
 }
 
 /// Text that names no instant of its own is one value when it is written and
-/// another when it is compared, and equal text is taken for an equal instant.
+/// another when it is compared, so equal text is no equal instant.
 #[cfg(feature = "postgres")]
 #[tokio::test]
-#[ignore = "review finding 1: met_by takes the text `now` for one instant, and a live read stays asleep"]
 async fn a_time_that_moves_wakes_a_live_read() {
-    let Some(db) = Db::postgres("a moving time").await else {
-        return;
-    };
-    let mut row = RowValues::new();
-    row.insert("seen_at", RowValue::String("now".into()));
-    let where_ = r#"(where: { seen_at: { _lt: "now" } })"#;
-    let (fresh, live) = fresh_and_live(&db, where_, row).await;
-    assert_eq!(live, fresh);
+    for condition in [r#"_lt: "now""#, r#"_neq: "now""#, r#"_nin: ["now"]"#] {
+        let Some(db) = Db::postgres("a moving time").await else {
+            return;
+        };
+        let mut row = RowValues::new();
+        row.insert("seen_at", RowValue::String("now".into()));
+        let where_ = format!("(where: {{ seen_at: {{ {condition} }} }})");
+        let (fresh, live) = fresh_and_live(&db, &where_, row).await;
+        assert!(fresh.contains("row"), "{condition}: {fresh}");
+        assert_eq!(live, fresh, "{condition}");
+    }
 }
