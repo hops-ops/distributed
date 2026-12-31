@@ -176,6 +176,9 @@ person is taken apart into layers, and none of them holds a colour that a player
 brows and scalp stubble hide, green the same for the beard, and blue how light each hair
 is. The [shader](../src/render/avatar/shade.wgsl) dyes it, and the strands of the mesh
 stand in it. The jaw's own stubble is in neither, so a face without a beard is shaved clean.
+Close up a painted beard is clouds, so the creator
+[grows one](#materials-and-secondary-motion) and does not show this layer. Of the scalp along
+the hairline it only shows the tone, without the clouds.
 
 **Jeans** are made like the denim jacket and hold their wear alone. Each leg unrolls
 about the line from hip to knee to ankle and opens at the inseam. Folds painted into the
@@ -441,6 +444,13 @@ a frame with 24 players. Contrast between hairs fades where they are thinner tha
 - **Inside of each lock** are darker ribbons with nothing between their hairs, up to half as
   wide as the lock. Without them one sees the head and the room through the hair. They are
   only where the lock is two centimetres behind the hairline, and end before its tips.
+- **A beard** grows out of the face in the same way ([`beard.rs`](../src/hair/beard.rs)), where
+  the edge of the painted one is, which the model holds in millimetres (`beardLine` in
+  [`fibre.mjs`](fibre.mjs)). It is hairs of 3 to 12 mm, longest at the chin, three to a ribbon
+  and single ones among them. They lie the way of the jaw, and end before the lip. Along the
+  cheek and the neck they get fewer and shorter. They have the morph targets and joints of
+  the face, so they move with it. The skin below is only in their shade. The pit draws the
+  painted layer, and close up the hairs of the model on it.
 
 **No room shows through the hair.** A hair is thinner than a pixel, and alpha-to-coverage
 gives a third of a pixel the same sample every time: ten ribbons of a third hide no more than
@@ -455,7 +465,7 @@ in such an order that the first of them, however many, are spread evenly over th
 There are the fewer the wider a pixel is: about half for a face 1,200 pixels high, and a
 fifth for a whole figure. More come while the figure settles: a still of a face has all, and
 one of a whole figure half, where that changes a visible amount in 1 of 2,000 pixels.
-A light hair over a dark gap would flicker then, most of all in the highlight of long
+In motion a light hair over a dark gap would flicker, most of all in the highlight of long
 straight hair. So a hair spreads over two pixels, and the highlight is half as wide again
 and as much fainter, until the rest are back.
 
