@@ -323,23 +323,26 @@ impl LiveRead for ExternalRead {
     type Held = Vec<String>;
 
     async fn execute(
-        &self,
-        _resume: RequestedLiveResume,
-    ) -> LiveResult<(LiveFrame<Self::Meta>, Self::Held)> {
-        let result = self
-            .executor
-            .execute(&self.root, &self.arguments, &self.session)
-            .await
-            .map_err(|error: ExternalReadError| client_error(error.code(), error.message))?;
-        let value = graphql_value(result.value)?;
-        let frame = LiveFrame {
-            hash: response_hash(&value),
-            value,
-            // An external result is snapshot mode: nothing to resume.
-            next: RequestedLiveResume::Absent,
-            meta: result.scope,
-        };
-        Ok((frame, result.change_keys))
+        reads: &[(&Self, RequestedLiveResume)],
+    ) -> LiveResult<Vec<(LiveFrame<Self::Meta>, Self::Held)>> {
+        let mut answers = Vec::with_capacity(reads.len());
+        for (read, _resume) in reads {
+            let result = read
+                .executor
+                .execute(&read.root, &read.arguments, &read.session)
+                .await
+                .map_err(|error: ExternalReadError| client_error(error.code(), error.message))?;
+            let value = graphql_value(result.value)?;
+            let frame = LiveFrame {
+                hash: response_hash(&value),
+                value,
+                // An external result is snapshot mode: nothing to resume.
+                next: RequestedLiveResume::Absent,
+                meta: result.scope,
+            };
+            answers.push((frame, result.change_keys));
+        }
+        Ok(answers)
     }
 
     fn interest(&self, change_keys: &Self::Held) -> Interest {

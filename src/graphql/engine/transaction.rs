@@ -9,7 +9,7 @@ use tokio::sync::oneshot;
 use super::request::{bad_request, single_root_field, Mode, Prepared};
 use super::*;
 use crate::graphql::compile::{QueryPlan, SqlPlan};
-use crate::graphql::execute::{apply_statement_timeout, fetch_value, ExecuteError};
+use crate::graphql::execute::{apply_statement_timeout, fetch_values, ExecuteError};
 use crate::graphql::schema::client_error;
 
 /// A transaction borrowed for [`GraphqlEngine::execute_in_transaction`].
@@ -46,13 +46,13 @@ impl GraphqlTransaction<'_, '_> {
     }
 
     async fn fetch(self, plan: &SqlPlan) -> Result<Value, ExecuteError> {
-        let (value, _) = match self {
+        let mut fetched = match self {
             #[cfg(feature = "postgres")]
-            Self::Postgres(tx) => fetch_value::<sqlx::Postgres>(tx, plan, true).await?,
+            Self::Postgres(tx) => fetch_values::<sqlx::Postgres>(tx, &[plan], true).await?,
             #[cfg(feature = "sqlite")]
-            Self::Sqlite(tx) => fetch_value::<sqlx::Sqlite>(tx, plan, true).await?,
+            Self::Sqlite(tx) => fetch_values::<sqlx::Sqlite>(tx, &[plan], true).await?,
         };
-        Ok(value)
+        Ok(fetched.remove(0).0)
     }
 }
 

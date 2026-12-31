@@ -105,7 +105,11 @@ row as it was and as it is.
 [`list_corpus.rs`](../../tests/graphql/graphql_compile/list_corpus.rs) generates
 the file from a seed and fails when SQL or the generator no longer gives it.
 [`replica-list-corpus.test.mjs`](../../js/tests/replica-list-corpus.test.mjs)
-holds the browser replica to it. To write it again, with a PostgreSQL in
+holds the browser replica to it, and
+[`rules.rs`](../../tests/graphql/graphql_compile/list_corpus/rules.rs) the
+framework's own rules,
+[`graphql::live_list`](../../src/graphql/live_list.rs). No live query uses
+those yet. To write it again, with a PostgreSQL in
 `DATABASE_URL`, run this and review the diff:
 
 ```bash
@@ -114,6 +118,11 @@ DISTRIBUTED_BLESS_CORPUS=1 cargo test --all-features --test graphql -- list_corp
 
 The corpus changes one row of one table at a time. It has no relationship
 lists, aggregates, or several changes at once.
+
+[`graphql_live_list`](../../tests/graphql/graphql_live_list/mod.rs) keeps
+generated lists over many commits by those rules alone, and compares each with
+SQL after every commit. `LIST_RULES_SEEDS=500` runs that many new seeds, and
+`LIST_RULES_SEED=<seed>` one of them again.
 
 ## Scope
 

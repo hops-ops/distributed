@@ -14,7 +14,9 @@ function store(overrides = {}) {
 	};
 }
 function make(storage, options = {}) {
-	return new PersistentPureCache({ identity: () => 'revision', slots: 1, maxBytes: 4, open: async () => storage.store,
+	// The default limit is 60 ms of real time. Only the test of the limit keeps
+	// a short one: a busy machine must not decide the others.
+	return new PersistentPureCache({ identity: () => 'revision', slots: 1, maxBytes: 4, timeout: 60_000, open: async () => storage.store,
 		encode: value => new Uint32Array([value]).buffer,
 		decode: bytes => bytes.byteLength === 4 ? new Uint32Array(bytes)[0] : undefined,
 		...options });
@@ -114,7 +116,7 @@ test('cache writes are bounded in size and concurrency and quota failures disabl
 	const started = new Promise(resolve => reportStarted = resolve);
 	let writes = 0;
 	const db = store({ write() { writes++; reportStarted(); return new Promise((_, reject) => failWrite = reject); } });
-	const cache = reported(db, { timeout: 200 });
+	const cache = reported(db);
 	assert.equal(await cache.cache.get('input', true, () => 7), 7);
 	await started;
 	assert.equal(await cache.cache.get('other', true, () => 8), 8);

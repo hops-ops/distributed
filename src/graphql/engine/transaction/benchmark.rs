@@ -117,10 +117,10 @@ async fn transaction_latency() {
                             }
                             Path::Sql => {
                                 // Exact same statement and binds, through SQLx, including JSON decode.
-                                let json = Postgres::fetch(tx.as_mut().unwrap(), &plan, true)
+                                let json = Postgres::fetch(tx.as_mut().unwrap(), &[&plan], true)
                                     .await
                                     .unwrap();
-                                assert_eq!(json.as_array().unwrap().len(), 10);
+                                assert_eq!(json[0].as_array().unwrap().len(), 10);
                             }
                             Path::Borrowed | Path::Managed => {
                                 let request = Request::new(QUERY);
