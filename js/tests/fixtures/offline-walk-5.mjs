@@ -77,8 +77,9 @@ export function outgrown({ records, indexes }, replica) {
  * application gives up by itself. `nested`: a store may be opened while another
  * takes the place of one. `lasting`: in the end there is no network for a long
  * time, and every page has to show what the disk had for it when it opened its
- * store, unless the last word of the server on it was a failure, or a list of it
- * has {@link outgrown} what was stored. That is for the cookie: with a new token nobody knows whose it is until a server answers.
+ * store, unless the last word of the server on it was a failure, a list of it has
+ * {@link outgrown} what was stored, or the page has another token than before:
+ * whose that is nobody knows until a server answers.
  */
 export async function walk(
 	seed,
@@ -325,7 +326,9 @@ export async function walk(
 									await transit();
 									count('renewal');
 									if (wait.chance(0.3)) throw new Error('the provider is not there');
-									if (world.session !== null) known.token = mint(world.session);
+									if (world.session === null) return;
+									known.token = mint(world.session);
+									known.changed = true;
 								})
 						}
 					: {})
@@ -449,7 +452,7 @@ export async function walk(
 			signedOut = false;
 			const known = some();
 			if (known === undefined || step.chance(0.5)) return;
-			if (bearer) known.token = mint(world.session);
+			if (bearer) Object.assign(known, { token: mint(world.session), changed: true });
 			known.client.invalidateAuthorization();
 			known.given = new Set();
 			store(known, world.session);
@@ -483,6 +486,7 @@ export async function walk(
 			const { copy, stored } = world;
 			if (page.offline?.get().status !== 'on' || copy?.user !== user) continue;
 			const { scope } = page.replica;
+			if (scope === undefined && known.changed) continue;
 			if (scope !== undefined && scope.authorizationGeneration !== copy.scope.authorizationGeneration) continue;
 			for (const query of page.queries) {
 				const entry = stored.find(({ key }) => key.includes(`query:${query}`));
