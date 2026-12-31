@@ -19,7 +19,7 @@ use std::time::Duration;
 use async_graphql::Response;
 use distributed::graphql::{
     claim, col, http::graphql_router_composed, read, GraphqlEngine, IdentityConfig,
-    ModelPermissions,
+    ModelPermissions, WebsocketLimits,
 };
 use distributed::microsvc::{Session, ROLE_KEY, USER_ID_KEY};
 use distributed::read_model::{ReadModel, RelationalReadModel};
@@ -178,6 +178,11 @@ async fn an_idle_subscriber_holds_little_memory() {
         )
         .model::<FeedRow>(ModelPermissions::new().grant("user", read().all_columns()))
         .change_stream(store.read_model_changes())
+        // The clients answer no ping, and stay however long this takes.
+        .websocket_limits(WebsocketLimits {
+            idle_timeout: Duration::from_secs(60 * 60),
+            ..WebsocketLimits::default()
+        })
         .build()
         .unwrap();
     let engine = Arc::new(engine);
