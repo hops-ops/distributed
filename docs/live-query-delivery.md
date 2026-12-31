@@ -47,31 +47,82 @@ When the last subscriber of a read leaves, its producer stops.
 
 A commit publishes the rows it wrote (`ReadModelChange::rows`: each row's key
 and its columns after the commit, or its deletion), and the engine wakes only
-the reads those rows can alter. A row can alter a read in two ways: the read's
-last result holds it, or its new version meets the row policy for the read's
-claims. For `column = claim` in a policy, also inside `and`, `or` and `in`,
-the claim value is taken from the row and looked up, so a commit costs a few
-lookups however many subscribers wait. A commit that writes only rows a
-subscriber may not see never sends it a frame. It does not execute the read
-either, unless the row alone does not decide the policy: `like`, JSON
-operators, timestamps (unless both are spelled alike), and written values that
-JSON cannot hold exactly (an infinite float, a JSON `null`) are left to the
-database, so the read executes and sends nothing.
+the reads those rows can alter. A read is a set of *scans*: its root list, each
+nested relationship, each set it counts, the join table of a many-to-many
+relationship, and the rows a relationship condition looks for. A row can alter
+a read in two ways: a scan of the last result holds it, or its new version
+meets that scan's condition and links. The condition is the row policy of the
+row's own table and the client's `where`, for the read's claims and arguments.
+The link is the relationship: a comment enters only a read that holds its post.
 
-A read is routed by row when it is a list from its first row over one table,
-without relationships in its selection, filter or policy, its rows are keyed
-by text or integers (with the causal protocol on, by a normalized client
-identity), and its live mode is `snapshot`. Every other read executes for each
-change to one of its tables, as does a routed read when the change does not
-say which rows it wrote: a Postgres notification from another process, a
-projection rebuild, or changes missed by a receiver that lagged. A client's
-`where` does not narrow the routing.
+| form | a changed row wakes the read when |
+| --- | --- |
+| root list | the read holds the row, or it meets policy and `where` |
+| has-many, belongs-to | the same, and the row's link names a row the read holds |
+| many-to-many | the same for the target row; a join row wakes who holds its source |
+| `<relationship>_aggregate` | the row is in a counted set, or enters one |
+| relationship in a policy or `where` | the related row is one the condition found, or meets it; the row itself is admitted when it links to a found one |
+
+Values compared with `=` or `in` (claims, arguments and links) are taken from
+the row and looked up, so a commit costs a few lookups however many
+subscribers wait. A commit that writes only rows a subscriber may not see never
+sends it a frame. It does not execute the read either, unless the row alone
+does not decide the condition: `like`, JSON operators, timestamps (unless both
+are spelled alike), and written values that JSON cannot hold exactly (an
+infinite float, a JSON `null`) are left to the database, so the read executes
+and sends nothing.
+
+Clients do not decide what a commit costs. A changed row is looked up by what
+the schema and the row policies say: the claims a policy compares, the columns
+of a relationship, and one column that a client may compare with `=` or `in`. A
+table so has at most one lookup for each column (and one for none), for each
+way through a role's policy and each relationship that leads to it, however
+many reads wait and whatever their `where` is. The rest of a `where` is
+evaluated by the reads that were found, each for itself.
+
+Nor does one read decide what the others wait for. What routing adds to a read
+has a budget, and what does not fit is routed by table, which only wakes the
+read more often:
+
+| a live read | at most | past it |
+| --- | --- | --- |
+| rows it holds, shown, counted, joined or found | 4,096 | each change to the tables of the scans that did not fit wakes it |
+| rows its statement returns beside the result | 4,096 a scan, 16,384 in all | the same; the database stops there and returns none of that scan's |
+| rows looked at to find what a relationship condition looks for | 1,024 a condition | the same |
+| scans it has beside the result | 64 | the same |
+| rows and keys it waits for | 8,192 | each change to the table wakes it |
+
+When the database refuses the statement with what routing adds, or does not
+finish it in time, the read executes the query alone and wakes for the next
+change to its tables. It then tries the whole statement again.
+
+These reads execute for each change to a table, not to a row:
+
+- A relationship condition without an index to find its rows by. The engine
+  holds the rows a condition finds, which is only cheap when an equality of
+  the condition names the first column of the related table's primary key or of
+  a declared index (`#[index]`), and, through a join table, when one leads with
+  the join table's target column. **Declare that index** for a policy such as
+  `rel("members", col("user_id").eq(claim("x-user-id")))`: `#[index]` on
+  `user_id`. Without it the read executes for each change to the two tables.
+- A root list with an `offset`, for its own table: a row before the page moves
+  it. Its nested relationships are still routed by row.
+- A scan past the budget above, for its own table. The read's other scans are
+  still routed by row, and this one is again when its rows fit.
+- A table whose primary key is neither text nor an integer.
+- A read whose live mode is `resumable`: its frames carry the positions of its
+  projections, which each commit to them moves.
+- Any read, when the change does not say which rows it wrote: a Postgres
+  notification from another process, a projection rebuild, or changes missed by
+  a receiver that lagged.
 
 A read woken for its own rows executes at once, then at most every 25ms while
 changes keep coming. A change that no claim value singles reads out for wakes
 every read under the policy, and is debounced for 100ms first: the role has no
 row policy, the policy admits the row to everyone or compares claims other
-than with `=`, or the change does not say which rows it wrote.
+than with `=`, or the change does not say which rows it wrote. Of the reads
+woken under a policy such as `level <= claim`, only those whose claims admit
+the row execute.
 
 A repository publishes a commit in the same task that makes it, so a caller
 that goes away meanwhile hides nothing from live reads. Two kinds of write do
