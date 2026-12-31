@@ -966,7 +966,9 @@ pub async fn an_upstream_that_never_fits_is_not_opened_for_ever(db: Db) {
 }
 
 /// Whether a frame that says it is of someone else, or that something failed,
-/// is refused however it is sent.
+/// is refused however it is sent. A complete one resets the client. A difference
+/// is one that does not fit: the upstream is opened again, and the client is sent
+/// the complete frame that it then starts with.
 pub async fn what_a_difference_says_of_itself_is_checked_as_in_a_complete_frame(db: Db) {
     let foreign: [(&str, Value); 4] = [
         ("/extensions/distributed/cacheScope", json!("someone-else")),
@@ -988,6 +990,7 @@ pub async fn what_a_difference_says_of_itself_is_checked_as_in_a_complete_frame(
             peer.next().await;
             let (parent, member) = place.rsplit_once('/').unwrap();
             let (parent, member, value) = (parent.to_owned(), member.to_owned(), value.clone());
+            let foreign_value = value.clone();
             let mut complete = peer.reads.values().next().unwrap().shown.clone().unwrap();
             complete["extensions"]["distributed"]["live"]["frame"] = json!(2);
             rig.relay.choose(move |payload| {
@@ -1007,8 +1010,17 @@ pub async fn what_a_difference_says_of_itself_is_checked_as_in_a_complete_frame(
             let message = tokio::time::timeout(HUNG, peer.messages.recv());
             let message = message.await.unwrap().unwrap();
             println!("difference: {as_difference}, {place}: {}", message["type"]);
-            if message["type"] == "next" {
+            if message["payload"]
+                .pointer(place)
+                .is_some_and(|said| said == &foreign_value)
+            {
                 passed.push((as_difference, *place, message["payload"].to_string()));
+            } else if as_difference {
+                peer.hear(message).await;
+                assert_eq!(peer.seen.differences, 0);
+                settle(&rig, std::slice::from_mut(&mut peer), place).await;
+            } else {
+                assert_eq!(message["type"], "error", "{message}");
             }
             drop(peer);
             rig.relay.choose(|_| Harm::Pass);
@@ -1018,36 +1030,50 @@ pub async fn what_a_difference_says_of_itself_is_checked_as_in_a_complete_frame(
     assert!(passed.is_empty(), "sent on to a client: {passed:#?}");
 }
 
-/// A read whose answer grew above `frame_bytes` cannot be shared. The origin
-/// still answers it, so a client that subscribes again after its reset should
-/// not be reset for as long as the answer is that large.
+/// A read whose answer grew above `frame_bytes` cannot be shared. Its client is
+/// reset once, and then has an upstream of its own for as long as it reads: the
+/// origin still answers it.
 pub async fn a_read_above_the_limit_is_still_answered(db: Db) {
     let limits = LiveLimits {
         frame_bytes: 20_000,
         ..Default::default()
     };
     let mut rig = Rig::new(db, limits).await;
-    let mut peer = Peer::connect(&rig.gateway.origin, reader()).await;
-    let id = peer.subscribe(NOTES, false).await;
-    assert_eq!(peer.next().await["data"], json!({"notes": []}));
-    rig.note("n0", TENANTS[0], &"x".repeat(20_000), "s0").await;
-    let mut alone = Peer::connect(&rig.origin.origin, reader()).await;
-    alone.subscribe(NOTES, false).await;
-    assert!(alone.next().await.to_string().len() > 20_000);
-    for resets in 0..6 {
-        let message = tokio::time::timeout(HUNG, peer.messages.recv());
-        let message = message.await.unwrap().unwrap();
-        if message["type"] == "next" {
-            return;
-        }
-        println!(
-            "{resets} resets before: {}",
-            message["payload"][0]["message"]
-        );
-        let read = peer.reads.remove(&id).unwrap();
-        peer.subscribe_as(id.clone(), read.document, false).await;
+    let mut peers = Vec::new();
+    for differences in [true, false, true] {
+        let mut peer = Peer::connect(&rig.gateway.origin, reader()).await;
+        peer.subscribe(NOTES, differences).await;
+        peers.push(peer);
     }
-    panic!("reset each time: {:?}", rig.counts());
+    settle(&rig, &mut peers, "small").await;
+    assert_eq!((rig.counts().0, rig.relay.opened()), (1, 1));
+    let large = "x".repeat(20_000);
+    rig.note("n0", TENANTS[0], &large, "s0").await;
+    settle(&rig, &mut peers, "large").await;
+    // Nothing is shared, and nobody is reset for reading on.
+    let alone = || (rig.counts().0, rig.engine.live_subscriber_count());
+    reaches("each reads alone", alone, (0, 3)).await;
+    for n in 0..3 {
+        rig.note("n0", TENANTS[0], &format!("{n} {large}"), "s0")
+            .await;
+        settle(&rig, &mut peers, "still large").await;
+    }
+    let reset = BTreeMap::from([("LIVE_RESET_REQUIRED".to_owned(), 1)]);
+    for peer in &peers {
+        assert_eq!(peer.seen.ended, reset);
+        let asked = peer.reads.values().all(|read| read.differences);
+        assert_eq!(peer.seen.differences > 0, asked);
+    }
+    assert_eq!(rig.counts().3, 3);
+    // Whoever subscribes when it is small again shares it.
+    rig.note("n0", TENANTS[0], "small", "s0").await;
+    settle(&rig, &mut peers, "small again").await;
+    for peer in &mut peers {
+        peer.connect_again().await;
+    }
+    settle(&rig, &mut peers, "shared again").await;
+    let shared = || (rig.counts().0, rig.counts().1);
+    reaches("one upstream for all", shared, (1, 3)).await;
 }
 
 /// What a client that does not ask is sent, next to what the origin sends one.

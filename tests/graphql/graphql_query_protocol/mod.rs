@@ -2995,7 +2995,8 @@ kHmPRiazukxPLb6ilpRAewjW8nihRANCAATDskChT+Altkm9X7MI69T3IUmrQU0L
         );
         socket
     }
-    // `shown` is what a client that asked for differences was sent before.
+    // `shown` is what a client was sent before, which only one that asked for
+    // differences counts. After that it is sent those, and nobody else is.
     async fn next(socket: &mut Socket, id: &str, title: &str, shown: Option<&Value>) -> Value {
         let mut shown = shown.cloned();
         tokio::time::timeout(HUNG, async {
@@ -3006,6 +3007,16 @@ kHmPRiazukxPLb6ilpRAewjW8nihRANCAATDskChT+Altkm9X7MI69T3IUmrQU0L
                     if matches!(value["type"].as_str(), Some("next" | "data")) {
                         assert_eq!(value["id"], id);
                         assert!(value["payload"].get("errors").is_none(), "{value}");
+                        let protocol = &value["payload"]["extensions"]["distributed"];
+                        let counts = "/extensions/distributed/live/frame";
+                        assert_eq!(
+                            protocol.get("difference").is_some(),
+                            shown
+                                .as_ref()
+                                .and_then(|shown| shown.pointer(counts))
+                                .is_some(),
+                            "{value}"
+                        );
                         let frame = follow(shown.as_ref(), value["payload"].clone());
                         let frame = frame.expect("a frame that follows the last one");
                         if frame["data"]["causal_query_views"][0]["title"] == title {
@@ -3118,21 +3129,32 @@ kHmPRiazukxPLb6ilpRAewjW8nihRANCAATDskChT+Altkm9X7MI69T3IUmrQU0L
         )
         .await;
         for (n, socket) in sockets.iter_mut().enumerate() {
-            socket.send(WsMessage::Text(json!({"id":format!("consumer-{n}"),"type":"subscribe","payload":{"query":LIVE_SUBSCRIPTION,"extensions":{"distributed":{"differences":true}}}}).to_string().into())).await.unwrap();
+            let mut payload = json!({ "query": LIVE_SUBSCRIPTION });
+            // Every other one asks for differences.
+            if n % 2 == 0 {
+                payload["extensions"] = json!({"distributed":{"differences":true}});
+            }
+            let subscribe =
+                json!({"id":format!("consumer-{n}"),"type":"subscribe","payload":payload});
+            socket
+                .send(WsMessage::Text(subscribe.to_string().into()))
+                .await
+                .unwrap();
             // Ten at a time, as in `hundred_reads_one_execution_with_cache_disabled`.
             if n % 10 == 9 {
                 reaches("consumers admitted", || delivery.live_counts().1, n + 1).await;
             }
         }
-        let mut first = None;
+        let mut shown = Vec::new();
         for (n, socket) in sockets.iter_mut().enumerate() {
-            let payload = next(socket, &format!("consumer-{n}"), "causal row", None).await;
-            if let Some(first) = &first {
-                assert_eq!(&payload, first);
-            } else {
-                first = Some(payload);
-            }
+            shown.push(next(socket, &format!("consumer-{n}"), "causal row", None).await);
+            assert_eq!(shown[n], shown[n % 2]);
         }
+        // Only the count of its frames is for who asked alone.
+        let mut first = shown[0].clone();
+        let live = first["extensions"]["distributed"]["live"].as_object_mut();
+        assert_eq!(live.unwrap().remove("frame"), Some(json!(1)));
+        assert_eq!(first, shown[1]);
         assert_eq!(
             (delivery.live_counts().0, delivery.live_counts().1),
             (1, 100)
@@ -3144,7 +3166,6 @@ kHmPRiazukxPLb6ilpRAewjW8nihRANCAATDskChT+Altkm9X7MI69T3IUmrQU0L
             1,
             "100 authenticated clients should own one origin live query"
         );
-        let first = first.unwrap();
         let mut bob_socket = connect(&gateway.origin, &bob, false).await;
         bob_socket
             .send(WsMessage::Text(
@@ -3176,7 +3197,7 @@ kHmPRiazukxPLb6ilpRAewjW8nihRANCAATDskChT+Altkm9X7MI69T3IUmrQU0L
         project_item(&fixture.repository, &fixture.bus, 2, "committed-live").await;
         for (n, socket) in sockets.iter_mut().enumerate() {
             let id = format!("consumer-{n}");
-            let frame = next(socket, &id, "committed-live", Some(&first)).await;
+            let frame = next(socket, &id, "committed-live", Some(&shown[n])).await;
             assert_eq!(
                 frame["extensions"]["distributed"]["snapshot"]["indexes"][0]["position"],
                 "2"
@@ -3613,13 +3634,9 @@ on_each_dialect! {
         a_slow_client_reads_what_it_was_sent_and_then_starts_again,
         a_client_that_does_not_ask_is_sent_what_the_origin_sends,
         an_id_used_again_at_once_starts_complete,
-        #[ignore = "PR 646 review: an upstream whose differences never fit is opened again without pause or end"]
         an_upstream_that_never_fits_is_not_opened_for_ever,
-        #[ignore = "PR 646 review: a difference that names another scope, a receipt or errors is relayed"]
         what_a_difference_says_of_itself_is_checked_as_in_a_complete_frame,
-        #[ignore = "PR 646 review: a reopened upstream repeats a frame to clients that hold it"]
         an_upstream_opened_again_says_nothing_to_a_client_that_knows,
-        #[ignore = "PR 646 review: older than it, a read above frame_bytes resets its clients each time"]
         a_read_above_the_limit_is_still_answered,
     }
     difference_review::{
