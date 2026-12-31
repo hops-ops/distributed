@@ -21,6 +21,15 @@ static LYING: LazyLock<Relief> = LazyLock::new(|| {
     })
 });
 
+/// A sack of straw to sleep on, and the blanket over it: worn round at every edge.
+static SACK: LazyLock<Relief> = LazyLock::new(|| {
+    Relief::of(|turn, up| {
+        let (s, c) = turn.sin_cos();
+        let square = (s.powi(12) + c.powi(12)).powf(-1. / 12.);
+        square * (1. - 0.05 * (2. * up - 1.).abs().powi(5))
+    })
+});
+
 pub(super) fn loose() -> Form {
     Form::Carved(&LOOSE)
 }
@@ -31,6 +40,10 @@ pub(super) fn firm() -> Form {
 
 pub(super) fn lying() -> Form {
     Form::Carved(&LYING)
+}
+
+pub(super) fn sack() -> Form {
+    Form::Carved(&SACK)
 }
 
 /// One on its edge, wide along x and thick along y. From its middle to its seams it gets
@@ -68,8 +81,8 @@ mod tests {
             let p = form.bend([0.5 + 0.5 * u, 0.5 + 0.5 * v, z]);
             [2. * p[0] - 1., 2. * p[1] - 1.]
         };
-        for form in [loose(), firm(), lying()] {
-            assert!((0.3..0.95).contains(&form.fills()), "{}", form.fills());
+        for form in [loose(), firm(), lying(), sack()] {
+            assert!((0.3..0.99).contains(&form.fills()), "{}", form.fills());
             for i in 0..=20 {
                 for j in 0..=20 {
                     let [t, z] = [i, j].map(|v| v as f32 / 20.);

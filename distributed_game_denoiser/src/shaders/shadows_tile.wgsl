@@ -62,6 +62,7 @@ struct Params {
   invertedDepth: u32,
   visThreshold: f32,
   _pad: f32,
+  prevProjInv: mat4x4f,
 };
 @group(0) @binding(0) var<uniform> P: Params;
 
@@ -87,6 +88,13 @@ fn linearDepth(did: vec2f, depth: f32) -> f32 {
   return abs(projected.z / projected.w);
 }
 
+fn linearDepthPrev(did: vec2f, depth: f32) -> f32 {
+  let uv = (did + 0.5) * P.invDims;
+  let ndc = 2.0 * vec2f(uv.x, 1.0 - uv.y) - 1.0;
+  let projected = P.prevProjInv * vec4f(ndc, depth, 1.0);
+  return abs(projected.z / projected.w);
+}
+
 @group(0) @binding(1) var t_depth: texture_2d<f32>;
 @group(0) @binding(2) var t_velocity: texture_2d<f32>;
 @group(0) @binding(3) var t_normal: texture_2d<f32>;
@@ -102,7 +110,8 @@ fn linearDepth(did: vec2f, depth: f32) -> f32 {
 const KW = array<f32, 9>(0.110829288, 0.106799584, 0.0955684671, 0.0794126550, 0.0612766269, 0.0439066218, 0.0292142831, 0.0180505518, 0.0103565659);
 const KERNEL_RADIUS: i32 = 8;
 
-var<workgroup> wg_false_count: u32;
+var<workgroup> wg_false_count: atomic<u32>;
+var<workgroup> wg_false_uniform: u32;
 var<workgroup> wg_neighborhood: array<array<f32, 24>, 8>;
 var<workgroup> wg_quad_depth: array<f32, 64>;
 var<workgroup> wg_quad_velocity: array<vec2f, 64>;
@@ -119,10 +128,14 @@ fn loadRaytracedShadowMask(i: u32) -> u32 { return shadow_mask[i]; }
 // FFX_DNSR_Shadows_ThreadGroupAllTrue, LDS path (wave size != 64 on most WebGPU targets).
 fn threadGroupAllTrue(val: bool, li: u32) -> bool {
   workgroupBarrier();
-  if (li == 0u) { wg_false_count = 0u; }
+  if (li == 0u) { atomicStore(&wg_false_count, 0u); }
   workgroupBarrier();
-  if (!val) { wg_false_count = 1u; }
-  return workgroupUniformLoad(&wg_false_count) == 0u;
+  if (!val) { atomicStore(&wg_false_count, 1u); }
+  workgroupBarrier();
+  // atomicLoad is not a uniform value. Broadcast through one writer so the
+  // later workgroup barriers stay in uniform control flow.
+  if (li == 0u) { wg_false_uniform = atomicLoad(&wg_false_count); }
+  return workgroupUniformLoad(&wg_false_uniform) == 0u;
 }
 
 // returns (all_in_light, all_in_shadow)
@@ -157,9 +170,9 @@ fn isDisoccluded(did: vec2i, depth: f32, velocity: vec2f) -> bool {
     let view_direction = normalize(P.eye - world_position);
     var z_alignment = 1.0 - dot(view_direction, normal);
     z_alignment = pow(max(z_alignment, 0.0), 8.0);
-    let linear_depth = linearDepth(vec2f(did), clip.z);
+    let linear_depth = linearDepthPrev(vec2f(did), clip.z);
     let idx = vec2i(previous_uv * vec2f(dims));
-    let previous_depth = linearDepth(vec2f(idx), textureLoad(t_prev_depth, idx, 0).r);
+    let previous_depth = linearDepthPrev(vec2f(idx), textureLoad(t_prev_depth, idx, 0).r);
     let depth_difference = abs(previous_depth - linear_depth) / linear_depth;
     let depth_tolerance = mix(1e-2, 1e-1, z_alignment);
     disoccluded = depth_difference >= depth_tolerance;

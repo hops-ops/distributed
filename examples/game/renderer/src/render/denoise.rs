@@ -20,6 +20,7 @@ use std::{cell::Cell, rc::Rc};
 #[derive(Default, Clone, Copy)]
 struct Light {
     sun: [f32; 4],
+    house: [[f32; 4]; 2],
     cut: bool,
     first_person: bool,
     mode: u8,
@@ -49,8 +50,10 @@ impl Controls {
             ..self.0.get()
         });
     }
-    pub fn update(&self, sun: Vector3, wet: f32, first_person: bool) {
+    /// The house is that of climate.wgsl: where its walls are, and its roof.
+    pub fn update(&self, sun: Vector3, wet: f32, house: [[f32; 4]; 2], first_person: bool) {
         let mut light = self.0.get();
+        light.house = house;
         light.sun = [sun.x as f32, sun.y as f32, sun.z as f32, wet.clamp(0., 1.)];
         light.cut |= light.first_person != first_person;
         light.first_person = first_person;
@@ -193,7 +196,7 @@ impl Rays {
             combine,
             params: device.create_buffer(&BufferDescriptor {
                 label,
-                size: 15 * 16,
+                size: 17 * 16,
                 usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             }),
@@ -240,7 +243,7 @@ impl PhotoPass for Rays {
         }
         let (prev_world, prev_projection) = old.unwrap_or((world, projection));
         let prev_view = prev_world.inverse();
-        let mut params = [[0f32; 4]; 15];
+        let mut params = [[0f32; 4]; 17];
         for (dst, m) in params.as_chunks_mut::<4>().0.iter_mut().zip([
             clip,
             clip.inverse(),
@@ -252,6 +255,7 @@ impl PhotoPass for Rays {
         params[12][3] = (self.frame % 1024) as f32;
         params[13] = light.sun;
         params[14] = [camera.near as f32, camera.far as f32, 0., 0.];
+        params[15..].copy_from_slice(&light.house);
         r.queue
             .write_buffer(&self.params, 0, bytemuck::cast_slice(&params));
         let camera = FrameCamera {

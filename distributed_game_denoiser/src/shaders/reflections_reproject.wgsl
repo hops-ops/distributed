@@ -90,6 +90,7 @@ struct Params {
   paramsPad0: u32,
   paramsPad1: u32,
   paramsPad2: u32,
+  prevInvProjection: mat4x4f,
 };
 @group(0) @binding(0) var<uniform> P: Params;
 
@@ -157,13 +158,16 @@ fn invProjectPosition(coord_in: vec3f, m: mat4x4f) -> vec3f {
 fn getLinearDepth(uv: vec2f, depth: f32) -> f32 {
   return abs(invProjectPosition(vec3f(uv, depth), P.invProjection).z);
 }
+fn getHistoryLinearDepth(uv: vec2f, depth: f32) -> f32 {
+  return abs(invProjectPosition(vec3f(uv, depth), P.prevInvProjection).z);
+}
 fn screenSpaceToViewSpace(c: vec3f) -> vec3f { return invProjectPosition(c, P.invProjection); }
 fn worldSpaceToScreenSpacePrevious(p: vec3f) -> vec3f { return projectPosition(p, P.prevViewProjection); }
 fn viewSpaceToWorldSpace(v: vec4f) -> vec3f { return (P.invView * v).xyz; }
 
 fn roundUp8(v: vec2u) -> vec2u {
   let rd = v & vec2u(~7u);
-  return select(v + 8u, v, rd == v);
+  return select(rd + 8u, v, rd == v);
 }
 
 fn luminance(c: vec3f) -> f32 { return max(dot(c, vec3f(0.299, 0.587, 0.114)), 0.001); }
@@ -325,14 +329,14 @@ fn pickReprojection(did: vec2i, gtid: vec2i, screen_size: vec2u, roughness: f32,
         && hit_normal_similarity + 1.0e-3 > surface_normal_similarity
         && abs(hit_roughness - roughness) < abs(surface_roughness - roughness) + 1.0e-3) {
       history_normal = hit_normal;
-      history_linear_depth = getLinearDepth(hit_reprojection_uv, sampleDepthHistory(hit_reprojection_uv));
+      history_linear_depth = getHistoryLinearDepth(hit_reprojection_uv, sampleDepthHistory(hit_reprojection_uv));
       o.reprojection_uv = hit_reprojection_uv;
       o.reprojection = hit_history;
     } else {
       if (dot2(surface_history - local_neighborhood.mean) <
           REPROJECT_SURFACE_DISCARD_VARIANCE_WEIGHT * length(local_neighborhood.variance)) {
         history_normal = surface_normal;
-        history_linear_depth = getLinearDepth(surface_reprojection_uv, sampleDepthHistory(surface_reprojection_uv));
+        history_linear_depth = getHistoryLinearDepth(surface_reprojection_uv, sampleDepthHistory(surface_reprojection_uv));
         o.reprojection_uv = surface_reprojection_uv;
         o.reprojection = surface_history;
       } else {
@@ -355,7 +359,7 @@ fn pickReprojection(did: vec2i, gtid: vec2i, screen_size: vec2u, roughness: f32,
       for (var x = -1; x <= 1; x++) {
         let suv = base_uv + vec2f(f32(x), f32(y)) * dudv;
         let hn = sampleNormalHistory(suv);
-        let hld = getLinearDepth(suv, sampleDepthHistory(suv));
+        let hld = getHistoryLinearDepth(suv, sampleDepthHistory(suv));
         let w = getDisocclusionFactor(normal, hn, linear_depth, hld);
         if (w > o.disocclusion_factor) {
           o.disocclusion_factor = w;
@@ -371,7 +375,7 @@ fn pickReprojection(did: vec2i, gtid: vec2i, screen_size: vec2u, roughness: f32,
     let fs = vec2f(screen_size);
     let uvx = fract(fs.x * o.reprojection_uv.x + 0.5);
     let uvy = fract(fs.y * o.reprojection_uv.y + 0.5);
-    let rtc = vec2i(fs * o.reprojection_uv - 0.5);
+    let rtc = vec2i(floor(fs * o.reprojection_uv - 0.5));
     let r00 = loadRadianceHistory(rtc + vec2i(0, 0));
     let r10 = loadRadianceHistory(rtc + vec2i(1, 0));
     let r01 = loadRadianceHistory(rtc + vec2i(0, 1));
@@ -380,10 +384,10 @@ fn pickReprojection(did: vec2i, gtid: vec2i, screen_size: vec2u, roughness: f32,
     let n10 = loadNormalHistory(rtc + vec2i(1, 0));
     let n01 = loadNormalHistory(rtc + vec2i(0, 1));
     let n11 = loadNormalHistory(rtc + vec2i(1, 1));
-    let d00 = getLinearDepth(o.reprojection_uv, loadDepthHistory(rtc + vec2i(0, 0)));
-    let d10 = getLinearDepth(o.reprojection_uv, loadDepthHistory(rtc + vec2i(1, 0)));
-    let d01 = getLinearDepth(o.reprojection_uv, loadDepthHistory(rtc + vec2i(0, 1)));
-    let d11 = getLinearDepth(o.reprojection_uv, loadDepthHistory(rtc + vec2i(1, 1)));
+    let d00 = getHistoryLinearDepth(o.reprojection_uv, loadDepthHistory(rtc + vec2i(0, 0)));
+    let d10 = getHistoryLinearDepth(o.reprojection_uv, loadDepthHistory(rtc + vec2i(1, 0)));
+    let d01 = getHistoryLinearDepth(o.reprojection_uv, loadDepthHistory(rtc + vec2i(0, 1)));
+    let d11 = getHistoryLinearDepth(o.reprojection_uv, loadDepthHistory(rtc + vec2i(1, 1)));
     let half_t = DISOCCLUSION_THRESHOLD / 2.0;
     var w = vec4f(
       select(0.0, 1.0, getDisocclusionFactor(normal, n00, linear_depth, d00) > half_t),
@@ -452,6 +456,11 @@ fn main(@builtin(local_invocation_id) lid: vec3u, @builtin(global_invocation_id)
       textureStore(o_variance, did, vec4f(1.0));
       textureStore(o_sample_count, did, vec4f(1.0));
     }
+  } else if (inb) {
+    // Non-glossy pixels must not keep an earlier frame's variance or sample count.
+    textureStore(o_reprojected, did, rn16_4(vec4f(0.0)));
+    textureStore(o_variance, did, vec4f(0.0));
+    textureStore(o_sample_count, did, vec4f(0.0));
   }
 
   // Downsample 8x8 -> 1 radiance using groupshared memory

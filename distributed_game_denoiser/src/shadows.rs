@@ -80,7 +80,7 @@ impl ShadowDenoiser {
         let pipes = Pipes::new(&device, &layouts);
         let params = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("ffx-shadows params"),
-            size: 256,
+            size: 320,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -277,7 +277,10 @@ impl ShadowDenoiser {
         check_size("motion", guides.motion, self.width, self.height)?;
 
         let first = self.needs_reset;
-        self.write_params(camera, first);
+        // Each encode gets its own uniform buffer. `write_buffer` lands before
+        // the next submit, so a shared buffer would make every recorded frame
+        // read the last camera.
+        self.params = self.upload_params(camera, first);
         // Sky pixels are not written by the filter; start from lit so they stay white.
         if let Some(output) = self.output.as_ref() {
             gpu::clear_texture_to(
@@ -502,15 +505,21 @@ impl ShadowDenoiser {
         pass.dispatch_workgroups(groups.0, groups.1, 1);
     }
 
-    fn write_params(&self, camera: FrameCamera, first: bool) {
+    fn upload_params(&self, camera: FrameCamera, first: bool) -> wgpu::Buffer {
         let view_proj = mul(&camera.projection, &camera.view);
         let view_proj_inv = invert(&view_proj);
         let proj_inv = invert(&camera.projection);
-        let reproj = mul(&camera.projection, &mul(&camera.prev_view, &view_proj_inv));
+        // History depth was written with the previous projection. Predict and
+        // decode that depth in the same space, including when the near plane moves.
+        let reproj = mul(
+            &camera.prev_projection,
+            &mul(&camera.prev_view, &view_proj_inv),
+        );
+        let prev_proj_inv = invert(&camera.prev_projection);
         let eye = camera
             .position
             .unwrap_or_else(|| eye_from_view(&camera.view));
-        let mut bytes = [0u8; 256];
+        let mut bytes = [0u8; 320];
         write_mat(&mut bytes, 0, &proj_inv);
         write_mat(&mut bytes, 16, &reproj);
         write_mat(&mut bytes, 32, &view_proj_inv);
@@ -529,7 +538,15 @@ impl ShadowDenoiser {
         write_f32(&mut bytes, 60, self.opts.depth_similarity_sigma);
         write_u32(&mut bytes, 61, if camera.reversed_depth { 1 } else { 0 });
         write_f32(&mut bytes, 62, self.opts.visibility_threshold);
-        self.queue.write_buffer(&self.params, 0, &bytes);
+        write_mat(&mut bytes, 64, &prev_proj_inv);
+        let params = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("ffx-shadows params"),
+            size: 320,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        self.queue.write_buffer(&params, 0, &bytes);
+        params
     }
 
     fn resolve_timestamps(&self, encoder: &mut wgpu::CommandEncoder) -> u32 {

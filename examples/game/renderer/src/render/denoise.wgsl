@@ -7,6 +7,7 @@ struct Params {
     eye: vec4f,
     sun: vec4f,
     lens: vec4f,
+    house: array<vec4f,2>,
 }
 @group(0) @binding(0) var<uniform> u: Params;
 @group(0) @binding(1) var scene: texture_depth_multisampled_2d;
@@ -32,6 +33,16 @@ fn along(p:vec2i, delta:vec2i, here:vec3f) -> vec3f {
     let a=world(p+delta)-here;
     let b=here-world(p-delta);
     return select(a,b,dot(b,b)<dot(a,a));
+}
+// How far a place lies out in the open, not in the house (climate.wgsl::indoors). In a
+// room the sun throws no shadow behind each ledge, and no rain wets the floor.
+fn outside(p:vec3f) -> f32 {
+    let ground=u.house[0]; let roof=u.house[1];
+    let wall=min(p.xz-ground.xy,ground.zw-p.xz);
+    let size=ground.zw-ground.xy;
+    let eaves=max(select(wall.x,wall.y,size.x>size.y),0.);
+    let above=p.y-roof.x-max(roof.w,0.)*eaves;
+    return 1.-roof.y*smoothstep(-.09,-.03,min(wall.x,wall.y))*(1.-smoothstep(0.,.06,above));
 }
 // Return screen position and hit distance. Reject large jumps behind a
 // silhouette instead of treating the entire column behind it as solid.
@@ -75,11 +86,12 @@ fn trace(@builtin(global_invocation_id) id:vec3u) {
         let angle=6.283185*jitter;
         let spread=vec3f(cos(angle),0,sin(angle));
         let start=pos+n*(.015+.0015*z);
-        if u.sun.y>.02 && dot(n,u.sun.xyz)>.05 {
+        let open=outside(pos+.12*n)>0.;
+        if open && u.sun.y>.02 && dot(n,u.sun.xyz)>.05 {
             let blocker=march(start,normalize(u.sun.xyz+.085*spread),1.8,jitter);
             light=select(1.,0.,blocker.z>0.);
         }
-        if gloss(n)>.0 {
+        if open && gloss(n)>.0 {
             let dir=normalize(reflect(incident,n)+spread*mix(.22,.055,u.sun.w));
             let bounce=march(start,dir,9.,jitter);
             if bounce.z>0. {
@@ -123,6 +135,10 @@ fn guides(@builtin(global_invocation_id) id:vec3u) {
     let p=vec2i(pixel.xy);
     let z=linear(depth(p));
     if z>=48. {return vec4f(0);}
+    let here=world(p);
+    let toward=normalize(u.eye.xyz-here);
+    let open=outside(here+.12*toward);
+    if open<=0. {return vec4f(0);}
     // Bilinear upsampling, rejecting neighbours across depth discontinuities.
     // The half-resolution samples sit on even full-resolution pixels.
     let coord=vec2f(p)*.5;
@@ -140,5 +156,5 @@ fn guides(@builtin(global_invocation_id) id:vec3u) {
         sum+=vec4f(reflected,shade)*weight;
         weights+=weight;
     }
-    return sum*((1.-smoothstep(25.,48.,z))/max(weights,.35));
+    return sum*(open*(1.-smoothstep(25.,48.,z))/max(weights,.35));
 }

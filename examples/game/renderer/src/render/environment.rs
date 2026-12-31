@@ -646,6 +646,11 @@ impl Environment {
         self.clouds.set_profile(settings)
     }
 
+    /// Where the walls and the roof of the closest house are.
+    pub fn house(&self) -> [[f32; 4]; 2] {
+        [self.house[0], self.house[1]]
+    }
+
     /// Wall damage, a change of rooms or leaving a building can change the
     /// table. Camera motion and the time of day alone do not.
     pub fn set_house(&mut self, gpu: &GpuApp, next: &House) -> Result<(), String> {

@@ -5,11 +5,10 @@ cd "$(dirname "$0")"
 
 cmd=${1:-serve}
 
-if ! command -v wasm-pack >/dev/null 2>&1; then
-  cargo install wasm-pack --locked
-fi
-
 build() {
+  if ! command -v wasm-pack >/dev/null 2>&1; then
+    cargo install wasm-pack --locked
+  fi
   rustup target add wasm32-unknown-unknown >/dev/null
   wasm-pack build --release --target web --out-dir web/pkg --out-name denoiser_demo
 }

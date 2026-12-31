@@ -62,6 +62,7 @@ struct Params {
   invertedDepth: u32,
   visThreshold: f32,
   _pad: f32,
+  prevProjInv: mat4x4f,
 };
 @group(0) @binding(0) var<uniform> P: Params;
 
@@ -84,6 +85,13 @@ fn linearDepth(did: vec2f, depth: f32) -> f32 {
   let uv = (did + 0.5) * P.invDims;
   let ndc = 2.0 * vec2f(uv.x, 1.0 - uv.y) - 1.0;
   let projected = P.projInv * vec4f(ndc, depth, 1.0);
+  return abs(projected.z / projected.w);
+}
+
+fn linearDepthPrev(did: vec2f, depth: f32) -> f32 {
+  let uv = (did + 0.5) * P.invDims;
+  let ndc = 2.0 * vec2f(uv.x, 1.0 - uv.y) - 1.0;
+  let projected = P.prevProjInv * vec4f(ndc, depth, 1.0);
   return abs(projected.z / projected.w);
 }
 

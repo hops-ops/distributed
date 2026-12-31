@@ -90,6 +90,7 @@ struct Params {
   paramsPad0: u32,
   paramsPad1: u32,
   paramsPad2: u32,
+  prevInvProjection: mat4x4f,
 };
 @group(0) @binding(0) var<uniform> P: Params;
 
@@ -157,13 +158,16 @@ fn invProjectPosition(coord_in: vec3f, m: mat4x4f) -> vec3f {
 fn getLinearDepth(uv: vec2f, depth: f32) -> f32 {
   return abs(invProjectPosition(vec3f(uv, depth), P.invProjection).z);
 }
+fn getHistoryLinearDepth(uv: vec2f, depth: f32) -> f32 {
+  return abs(invProjectPosition(vec3f(uv, depth), P.prevInvProjection).z);
+}
 fn screenSpaceToViewSpace(c: vec3f) -> vec3f { return invProjectPosition(c, P.invProjection); }
 fn worldSpaceToScreenSpacePrevious(p: vec3f) -> vec3f { return projectPosition(p, P.prevViewProjection); }
 fn viewSpaceToWorldSpace(v: vec4f) -> vec3f { return (P.invView * v).xyz; }
 
 fn roundUp8(v: vec2u) -> vec2u {
   let rd = v & vec2u(~7u);
-  return select(v + 8u, v, rd == v);
+  return select(rd + 8u, v, rd == v);
 }
 
 fn luminance(c: vec3f) -> f32 { return max(dot(c, vec3f(0.299, 0.587, 0.114)), 0.001); }
