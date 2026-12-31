@@ -341,7 +341,6 @@ export class OfflineStore implements OfflineCopy {
 		}
 		const turn = key === undefined ? undefined : this.#turns.get(key);
 		if (turn !== undefined) {
-			if (turn.missed) this.#endTurn(turn);
 			turn.missed = false;
 			if (!this.#owed(key!)) turn.count = 0;
 		}
