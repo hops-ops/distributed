@@ -6,17 +6,21 @@
  *
  * - the disk holds exactly the queries the model expects, all of one user, and
  *   nothing of a table that is not opted in and no prediction;
+ * - what a page shows as fresh is what the server gave that very page;
+ * - nothing stays on a screen for longer than the lifetime after the server
+ *   last answered with it;
  * - a page opened without a network shows, byte for byte in canonical JSON,
  *   the last confirmed results its user saw, and has no result otherwise.
  *
- * `OFFLINE_SEED=12 node --test tests/offline-model.test.mjs` replays one seed.
+ * `OFFLINE_SEED=12 node --test tests/offline-model.test.mjs` replays one seed,
+ * and `OFFLINE_SEEDS=4000` walks more of them.
  */
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { canonicalJson } from '../dist/lib/canonical-json.js';
 import { LIFETIME, NOT_STORED, OPTED_IN, SAVED, STORED, World } from './fixtures/offline-world.mjs';
 
-const SEEDS = 40;
+const SEEDS = Number(process.env.OFFLINE_SEEDS ?? 40);
 const STEPS = 60;
 const MAX_PAGES = 3;
 const QUERIES = [...STORED, ...NOT_STORED];
@@ -37,6 +41,9 @@ const TABLES = {
 	notes: ['notes', 'todos']
 };
 
+/** The texts in a result that say which row and revision they are of. */
+const texts = (data) => JSON.stringify(data).match(/(?:ada|bob)\/[^"]+/g) ?? [];
+
 /** A row until it is deleted; the text of its title says which life it is in. */
 const life = ({ title }) => title.replace(/\.\d+$/, '');
 
@@ -56,10 +63,14 @@ function random(seed) {
 	};
 }
 
+const same = (one, other) => canonicalJson(one ?? null) === canonicalJson(other ?? null);
+
 /** What the rules say is on the disk, and which pages still take part. */
 class Model {
 	copy;
 	pages = new Map();
+	/** When the server last answered with a text, to anybody. */
+	said = new Map();
 
 	open(page, now) {
 		const { user, models, schema } = page;
@@ -69,14 +80,16 @@ class Model {
 			models,
 			schema,
 			on: true,
-			confirmed: false,
-			/** The scope this page knows of: the disk's or, once confirmed, the server's. */
+			/** What the server last said to this page, with the rows it gave under that. */
+			scope: undefined,
+			/** The credential changed, and the server has not answered since. */
+			nobody: false,
+			/** The scope of the copy, as this page knows it. */
 			known: undefined,
-			answeredAt: now,
-			/** The lists, and the columns of rows, the server itself gave this page. */
-			given: new Set(),
-			/** What each query showed last, all of it the server's. */
-			last: new Map()
+			/** The lists, and the columns of rows with their revision, the server gave this page. */
+			given: new Map(),
+			/** When the server answered each query of this page. */
+			own: new Map()
 		};
 		this.pages.set(page, state);
 		if (user === null) {
@@ -89,7 +102,7 @@ class Model {
 		} else {
 			// Whoever opened the copy last decides which tables it may hold.
 			for (const other of this.pages.values()) {
-				if (other.user !== user || canonicalJson(other.models) !== canonicalJson(models)) other.on = false;
+				if (other.user !== user || !same(other.models, models)) other.on = false;
 			}
 			copy.models = models;
 			this.sweep(now);
@@ -98,16 +111,16 @@ class Model {
 	}
 
 	/** Another copy: every page of the one before is left behind. */
-	replace(copy, by) {
+	replace(copy, by, raced = () => false) {
 		this.copy = copy;
 		for (const state of this.pages.values()) {
 			if (state === by || !state.on) continue;
-			const waiting =
-				copy !== undefined &&
-				state.known === undefined &&
-				state.user === copy.user &&
-				canonicalJson(state.models) === canonicalJson(copy.models);
-			if (!waiting) state.on = false;
+			const mine = state.user === copy?.user && same(state.models, copy.models);
+			// Of the same user's pages, those without an answer wait for theirs. If
+			// one got its answer at the same moment, either may have been first.
+			state.on =
+				mine && (state.scope === undefined || (raced(state) && state.page.state.status === 'on'));
+			state.known = undefined;
 		}
 	}
 
@@ -123,44 +136,55 @@ class Model {
 
 	/** An old copy is found out by the first query of the new version. */
 	render(state, query) {
-		const { copy } = this;
-		if (!state.on || state.confirmed || !this.stores(state, query)) return;
+		if (!state.on || state.scope !== undefined || state.nobody || !this.stores(state, query)) return;
 		if (state.known === undefined || state.known.schemaHash === state.schema) return;
 		state.known = undefined;
-		this.replace({ ...copy, scope: undefined, queries: new Map() }, state);
+		this.replace({ ...this.copy, scope: undefined, queries: new Map() }, state);
 	}
 
-	answered(state, { query, outcome, scope, data, at }) {
-		if (!state.on) return;
-		if (outcome === 'answered') {
-			state.answeredAt = at;
-			state.given.add(LIST[query] ?? query);
-			for (const todo of data.todos ?? []) {
-				for (const name of Object.keys(todo)) state.given.add(`${life(todo)}.${name}`);
-			}
+	/** The credential changed: the page holds nothing any more. */
+	renew(state) {
+		this.forget(state, undefined);
+		state.nobody = true;
+	}
+
+	forget(state, scope) {
+		state.scope = scope;
+		state.given.clear();
+		state.own.clear();
+	}
+
+	answered(state, { query, outcome, scope, data, at }, events) {
+		if (outcome === 'refused') return this.end(state);
+		if (!same(state.scope, scope)) this.forget(state, scope);
+		state.nobody = false;
+		state.own.set(query, at);
+		state.given.set(LIST[query] ?? query, 0);
+		for (const todo of data.todos ?? []) {
+			const revision = Number(todo.title.split('.').at(-1));
+			for (const name of Object.keys(todo)) state.given.set(`${life(todo)}.${name}`, revision);
 		}
-		if (outcome === 'refused' && !state.confirmed) {
-			state.on = false;
-			return this.replace(undefined);
-		}
-		if (outcome !== 'answered') return;
-		// Another scope is other rights or another user, unless the schema changed
-		// too and the page was only opened: then the copy begins again.
-		const other = [state.known, this.copy.scope].find(
-			(known) => known !== undefined && canonicalJson(known) !== canonicalJson(scope)
-		);
-		if (other !== undefined && (state.confirmed || other.schemaHash === scope.schemaHash)) {
-			state.on = false;
-			return this.replace(undefined);
-		}
-		if (state.confirmed) return;
-		state.confirmed = true;
+		for (const text of texts(data)) this.said.set(text, at);
+		// The server says whose session it is, whatever the application said.
+		if (scope.user !== state.user) return this.end(state);
+		if (!state.on || same(state.known, scope)) return;
 		state.known = scope;
-		if (other !== undefined) this.replace({ ...this.copy, scope, queries: new Map() }, state);
+		if (this.copy.scope !== undefined && !same(this.copy.scope, scope)) {
+			this.replace({ ...this.copy, scope, queries: new Map() }, state, ({ page }) =>
+				events.some((event) => event.page === page && event.at === at && same(event.scope, scope))
+			);
+		}
 		this.copy.scope = scope;
 	}
 
-	/** Whether what a page shows is all the server's, and nothing the copy's. */
+	/** Refused, or somebody else's session: the copy goes, if it is this page's. */
+	end(state) {
+		if (!state.on) return;
+		state.on = false;
+		this.replace(undefined);
+	}
+
+	/** Whether all that a page shows is the server's, and nothing the copy's. */
 	given(state, query, { todos = [] }) {
 		return (
 			state.given.has(LIST[query] ?? query) &&
@@ -168,18 +192,14 @@ class Model {
 		);
 	}
 
-	/** A page shows this, and all of it is the server's. */
-	seen(state, query, text, answeredAt, changedAt) {
-		const before = state.last.get(query);
-		if (answeredAt === undefined && before?.text === text) return false;
-		const at = answeredAt ?? changedAt ?? before?.at ?? state.answeredAt;
-		state.last.set(query, { text, at });
-		return { query, text, at };
-	}
-
-	save({ query, text, at }) {
+	/** A page showed this, all of it the server's: it is stored as of that answer. */
+	save(state, query, text, now) {
+		const at = state.own.get(query);
+		if (!state.on || !(now - at < LIFETIME) || !this.stores(state, query)) return;
 		const held = this.copy.queries.get(query);
-		if (held === undefined || held.at <= at) this.copy.queries.set(query, { text, at });
+		if (held === undefined || held.at <= at) {
+			this.copy.queries.set(query, { text, at, given: new Map(state.given) });
+		}
 	}
 
 	/** What a page showing these queries without a network must show. */
@@ -194,18 +214,22 @@ class Model {
 		// every query it has all the fields for.
 		const rows = new Map();
 		const lists = new Map();
-		for (const [query, { text, at }] of stored) {
+		for (const [query, { text, at, given }] of stored) {
 			const { todos } = JSON.parse(text);
 			if (todos === undefined) continue;
 			const list = LIST[query];
-			if (at > (lists.get(list)?.at ?? -1)) lists.set(list, { at, ids: todos.map(({ id }) => id) });
+			if (at >= (lists.get(list)?.at ?? -1)) lists.set(list, { at, ids: todos.map(({ id }) => id) });
 			for (const todo of todos) {
-				const [life, revision] = todo.title.split('@')[1].split('.').map(Number);
+				const incarnation = Number(life(todo).split('@')[1]);
 				const known = rows.get(todo.id);
-				const row = known === undefined || life > known.life ? { life, fields: {} } : known;
+				const row =
+					known === undefined || incarnation > known.incarnation
+						? { incarnation, fields: {} }
+						: known;
 				rows.set(todo.id, row);
-				if (life < row.life) continue;
+				if (incarnation < row.incarnation) continue;
 				for (const [name, value] of Object.entries(todo)) {
+					const revision = given.get(`${life(todo)}.${name}`);
 					if (revision > (row.fields[name]?.revision ?? -1)) row.fields[name] = { revision, value };
 				}
 			}
@@ -229,7 +253,7 @@ async function walk(seed, stats) {
 	const world = new World();
 	const model = new Model();
 	const trace = [];
-	const now = () => world.profile.clock.now();
+	const now = () => world.profile.now();
 	let predictions = 0;
 
 	const live = () => [...model.pages.values()];
@@ -239,27 +263,16 @@ async function walk(seed, stats) {
 		const events = world.answers.splice(0);
 		for (const event of events) {
 			const state = model.pages.get(event.page);
-			if (state !== undefined) model.answered(state, event);
+			if (state !== undefined) model.answered(state, event, events);
 		}
-		const toSave = [];
 		for (const state of live()) {
-			if (!state.on || !state.confirmed) continue;
-			const own = events.filter(({ page, outcome }) => page === state.page && outcome === 'answered');
 			for (const query of state.page.queries) {
 				const { complete, stale, data } = state.page.shown(query);
-				if (!model.stores(state, query) || !complete || stale) continue;
-				if (!model.given(state, query, data)) continue;
-				const seen = model.seen(
-					state,
-					query,
-					canonicalJson(data),
-					own.findLast((event) => event.query === query)?.at,
-					own.at(-1)?.at
-				);
-				if (seen) toSave.push(seen);
+				if (!complete || stale) continue;
+				assert.ok(model.given(state, query, data), `${query} shows the copy as the server's word`);
+				if (saved) model.save(state, query, canonicalJson(data), now());
 			}
 		}
-		if (saved) for (const seen of toSave) model.save(seen);
 	};
 
 	const render = (state, query) => {
@@ -381,6 +394,21 @@ async function walk(seed, stats) {
 		async wait() {
 			await world.advance(pick([1_000, LIFETIME / 3, LIFETIME - SAVED, LIFETIME]));
 		},
+		/** The application names a user on its own account, right or wrong. */
+		async confuse() {
+			if (live().length >= MAX_PAGES) await closePage(pick(live()));
+			world.online = chance(0.8);
+			const state = openPage({ user: pick(['ada', 'bob']) });
+			for (const query of some(QUERIES)) render(state, query);
+			if (world.online && state.user !== world.session) stats.confused += 1;
+		},
+		async renew() {
+			const state = pick(live());
+			if (state === undefined) return;
+			state.page.replica.invalidateAuthorization();
+			model.renew(state);
+			stats.renewed += 1;
+		},
 		async deploy() {
 			world.service.schema = `schema-${1 + Number(world.service.schema.split('-')[1])}`;
 			stats.deployed += 1;
@@ -409,7 +437,7 @@ async function walk(seed, stats) {
 	};
 	const weights = {
 		visit: 5, reopen: 8, answer: 10, show: 6, leave: 4, edit: 8, predict: 2, close: 3, crash: 2,
-		signOut: 1, signIn: 3, wait: 2, deploy: 1, rights: 1, optOut: 1, full: 3
+		signOut: 1, signIn: 3, confuse: 2, renew: 2, wait: 2, deploy: 1, rights: 1, optOut: 1, full: 3
 	};
 	const deck = Object.entries(weights).flatMap(([name, count]) => Array(count).fill(name));
 
@@ -451,6 +479,15 @@ async function walk(seed, stats) {
 			'the copy has the wrong scope'
 		);
 		for (const state of live()) {
+			for (const query of state.page.queries) {
+				const { complete, stale, data } = state.page.shown(query);
+				if (!complete || !stale) continue;
+				for (const text of texts(data)) {
+					if (model.given(state, query, data)) continue;
+					assert.ok(now() - model.said.get(text) < LIFETIME, `${query} shows ${text} for too long`);
+				}
+				stats.mixed += state.scope === undefined ? 0 : 1;
+			}
 			assert.equal(
 				state.page.state.status,
 				state.on ? 'on' : 'off',
@@ -465,7 +502,7 @@ test('offline copies follow their rules in any order of events', async () => {
 	const seeds = only === undefined ? Array.from({ length: SEEDS }, (_, at) => at + 1) : [Number(only)];
 	const stats = {
 		reopened: 0, shown: 0, unavailable: 0, predicted: 0, crashed: 0,
-		signedOut: 0, switched: 0, deployed: 0, failed: 0
+		signedOut: 0, switched: 0, confused: 0, renewed: 0, mixed: 0, deployed: 0, failed: 0
 	};
 	for (const seed of seeds) await walk(seed, stats);
 	if (process.env.OFFLINE_STATS) console.log(stats);
@@ -473,7 +510,7 @@ test('offline copies follow their rules in any order of events', async () => {
 	// The walk must have been through what it is meant to test.
 	const least = {
 		reopened: 200, shown: 200, unavailable: 200, predicted: 20, crashed: 20,
-		signedOut: 20, switched: 20, deployed: 20, failed: 10
+		signedOut: 20, switched: 20, confused: 20, renewed: 20, mixed: 20, deployed: 20, failed: 10
 	};
 	for (const [name, count] of Object.entries(least)) {
 		assert.ok(stats[name] >= count, `${name}: only ${stats[name]} of ${count}: ${JSON.stringify(stats)}`);

@@ -1,10 +1,8 @@
 /**
  * Review of the offline copy (PR #623). Each test states a rule of
- * `src/offline/index.ts`, the README or the pull request, and fails on
- * 7a311f9cd because the rule does not hold there. They are skipped so that the
- * suite stays green:
- *
- *   npm run build && REVIEW=1 node --test tests/offline-review.test.mjs
+ * `src/offline/index.ts`, the README or the pull request, and failed on
+ * 7a311f9cd because the rule did not hold there, or guards a check that no
+ * other test noticed.
  */
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
@@ -20,8 +18,6 @@ import {
 } from './fixtures/replica-commands.mjs';
 
 const json = JSON.stringify;
-const finding = (number, what, run) =>
-	test(what, { skip: process.env.REVIEW ? false : `review finding ${number}: ${what}` }, run);
 
 /** `user` saw `queries` and closed the page. */
 async function visited(queries = ['all'], world = new World()) {
@@ -60,7 +56,7 @@ async function assertBobFindsNothing(world) {
  * is named. With a cookie the credential the client compares never changes, so
  * the replica still holds ada's rows and scope, and they become bob's copy.
  */
-finding(1, 'a user who signed out is not stored under the next one (cookie session)', async () => {
+test('a user who signed out is not stored under the next one (cookie session)', async () => {
 	const world = new World();
 	const page = world.open({ offline: false });
 	let sessionChanged;
@@ -99,7 +95,7 @@ finding(1, 'a user who signed out is not stored under the next one (cookie sessi
 });
 
 /** The rule `59d988fb7` added, which looks at the copy that signing out deleted. */
-finding(1, 'after signing out, rows are not saved under another name while the page has the old session', async () => {
+test('after signing out, rows are not saved under another name while the page has the old session', async () => {
 	const world = new World();
 	const page = world.open();
 	page.render('all');
@@ -118,7 +114,7 @@ finding(1, 'after signing out, rows are not saved under another name while the p
  * a page that starts has no scope yet, so opening deletes ada's copy, and with
  * it the scope that would have told whose session answers next.
  */
-finding(1, 'a new page that names bob notices the session of the user whose copy is there', async () => {
+test('a new page that names bob notices the session of the user whose copy is there', async () => {
 	const world = await visited();
 	assert.equal(world.copy.user, 'ada');
 	const page = world.open({ user: 'bob' });
@@ -144,14 +140,14 @@ async function columnOfTheCopy() {
 }
 const shownDone = (page) => page.shown('states').data.todos?.[0]?.done;
 
-finding(2, 'a column that only the copy has is shown as stale', async () => {
+test('a column that only the copy has is shown as stale', async () => {
 	const { page } = await columnOfTheCopy();
 	assert.equal(page.shown('states').complete, true);
 	assert.equal(shownDone(page), 'no');
 	assert.equal(page.shown('states').stale, true, 'nothing tells it from an answer of the server');
 });
 
-finding(2, 'a query completed by the copy is asked for when it is shown again', async () => {
+test('a query completed by the copy is asked for when it is shown again', async () => {
 	const { world, page } = await columnOfTheCopy();
 	page.leave('states');
 	world.online = true;
@@ -160,19 +156,19 @@ finding(2, 'a query completed by the copy is asked for when it is shown again', 
 	assert.equal(shownDone(page), 'yes', 'online for ten minutes, and still the value of the copy');
 });
 
-finding(2, 'a column of the copy leaves the screen when its lifetime ends', async () => {
+test('a column of the copy leaves the screen when its lifetime ends', async () => {
 	const { world, page } = await columnOfTheCopy();
 	await world.advance(2 * LIFETIME);
 	assert.equal(shownDone(page), undefined, 'last confirmed two lifetimes ago');
 });
 
-finding(2, 'signing out takes a column of the copy off the screen', async () => {
+test('signing out takes a column of the copy off the screen', async () => {
 	const { page } = await columnOfTheCopy();
 	await page.offline.signOut();
 	assert.equal(shownDone(page), undefined);
 });
 
-finding(2, 'a dehydrated state carries no column of the copy', async () => {
+test('a dehydrated state carries no column of the copy', async () => {
 	const { page } = await columnOfTheCopy();
 	const state = page.replica.dehydrate();
 	const other = createDistributedReplica();
@@ -182,7 +178,7 @@ finding(2, 'a dehydrated state carries no column of the copy', async () => {
 });
 
 /** `#fill` places the rows, which tells every watch, and then says what they are. */
-finding(2, 'rows of the copy are marked before they are shown', async () => {
+test('rows of the copy are marked before they are shown', async () => {
 	const world = await visited();
 	const page = await reopened(world, []);
 	const seen = [];
@@ -196,7 +192,7 @@ finding(2, 'rows of the copy are marked before they are shown', async () => {
 
 /* 3. The lifetime is longer than the server's last answer allows. */
 
-finding(3, 'opening the store again without a network does not extend a lifetime', async () => {
+test('opening the store again without a network does not extend a lifetime', async () => {
 	const world = new World();
 	const page = world.open();
 	page.render('all');
@@ -210,7 +206,7 @@ finding(3, 'opening the store again without a network does not extend a lifetime
 	assert.equal(saved(world, 'all').confirmedAt, confirmedAt);
 });
 
-finding(3, "another query's answer does not extend the lifetime of this one", async () => {
+test("another query's answer does not extend the lifetime of this one", async () => {
 	const world = new World();
 	const page = world.open();
 	page.render('all');
@@ -228,7 +224,7 @@ finding(3, "another query's answer does not extend the lifetime of this one", as
 	assert.doesNotMatch(json(later.shown('all').data), /todos\/2@/, 'last confirmed 1.4 lifetimes ago');
 });
 
-finding(3, 'a query leaves the screen when its own lifetime ends, also beside a newer one', async () => {
+test('a query leaves the screen when its own lifetime ends, also beside a newer one', async () => {
 	const world = new World();
 	const page = world.open();
 	page.render('states');
@@ -245,7 +241,7 @@ finding(3, 'a query leaves the screen when its own lifetime ends, also beside a 
 	assert.equal(later.shown('states').complete, false);
 });
 
-finding(3, 'a clock set back does not extend a lifetime', async () => {
+test('a clock set back does not extend a lifetime', async () => {
 	const world = await visited();
 	// Each time to a moment after the last answer, so its age is never negative.
 	for (let time = 0; time < 5; time += 1) {
@@ -262,7 +258,7 @@ finding(3, 'a clock set back does not extend a lifetime', async () => {
  * ones included: the list gets a revision, and nothing knows any more that the
  * rest of it came from the copy (its reason on the disk is `offline-copy`).
  */
-finding(3, 'a list of the copy that a command added to is not saved as confirmed', async () => {
+test('a list of the copy that a command added to is not saved as confirmed', async () => {
 	const world = new World();
 	world.service.schema = COMMAND_SCHEMA_HASH;
 	const [root] = artifact('all', COMMAND_SCHEMA_HASH).roots;
@@ -300,7 +296,7 @@ finding(3, 'a list of the copy that a command added to is not saved as confirmed
 
 /* 4. A refusal does not delete the copy. */
 
-finding(4, 'a credential refused after the first answer deletes the copy', async () => {
+test('a credential refused after the first answer deletes the copy', async () => {
 	const world = new World();
 	const page = world.open();
 	page.render('all');
@@ -314,17 +310,20 @@ finding(4, 'a credential refused after the first answer deletes the copy', async
 
 /**
  * `src/graphql/http.rs` answers a principal without the requested role with
- * 200 and this body, never with 403 (`resolve_execution_authority`).
+ * 200 and this body, never with 403 (`AuthorityRefusal::Forbidden`, whose test
+ * is `only_a_missing_role_is_refused_as_forbidden`).
  */
-finding(4, 'a user whose role was taken away does not keep the copy', async () => {
+test('a user whose role was taken away does not keep the copy', async () => {
 	const world = await visited();
 	const page = await reopened(world);
 	world.online = true;
 	world.service.answer = () => ({
+		data: null,
 		errors: [
 			{
 				message:
-					'GraphQL execution requires a named application surface for multi-role principals, a membership-checked role surface, or an anonymous session'
+					'GraphQL execution requires a named application surface for multi-role principals, a membership-checked role surface, or an anonymous session',
+				extensions: { code: 'FORBIDDEN' }
 			}
 		]
 	});
@@ -336,14 +335,14 @@ finding(4, 'a user whose role was taken away does not keep the copy', async () =
 
 /* 5. The copy is lost, or saving ends, without need. */
 
-finding(5, 'a full disk does not delete a copy that only has to be read', async () => {
+test('a full disk does not delete a copy that only has to be read', async () => {
 	const world = await visited();
 	world.profile.fail.put = new DOMException('disk full', 'QuotaExceededError');
 	const page = await reopened(world);
 	assert.equal(page.shown('all').complete, true);
 });
 
-finding(5, 'a credential renewed before the first answer does not end offline use', async () => {
+test('a credential renewed before the first answer does not end offline use', async () => {
 	const world = new World();
 	const page = world.open();
 	// What `createDistributedClient` does when `getAuth` returns another token.
@@ -353,7 +352,7 @@ finding(5, 'a credential renewed before the first answer does not end offline us
 	assert.equal(page.state.status, 'on');
 });
 
-finding(5, 'the rest of a confirmed copy is asked for until it is answered', async () => {
+test('the rest of a confirmed copy is asked for until it is answered', async () => {
 	const world = await visited(['all', 'count']);
 	const page = await reopened(world, ['all', 'count']);
 	world.online = true;
@@ -432,7 +431,7 @@ test('the first answer after the credential changed is nobody\'s, also when no s
 	world.online = true;
 	await page.refresh('all');
 	await world.advance(SAVED);
-	assert.equal(page.state.reason, 'scope-changed');
+	assert.equal(page.state.reason, 'user-mismatch');
 	assert.doesNotMatch(world.profile.rawText(), /bob\//);
 });
 
@@ -445,7 +444,7 @@ test('nor when the schema changed as well', async () => {
 	world.online = true;
 	page.render('all');
 	await world.advance(SAVED);
-	assert.equal(page.state.reason, 'scope-changed');
+	assert.equal(page.state.reason, 'user-mismatch');
 	assert.doesNotMatch(world.profile.rawText(), /bob\//);
 });
 

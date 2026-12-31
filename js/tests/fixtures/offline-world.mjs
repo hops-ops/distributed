@@ -177,7 +177,8 @@ export class Service {
 			protocolVersion: DISTRIBUTED_PROTOCOL_VERSION,
 			schemaHash: this.schema,
 			authorizationGeneration: `rights:${this.role}`,
-			cacheScope: `cache:${user}:${this.role}:${this.schema}`
+			cacheScope: `cache:${user}:${this.role}:${this.schema}`,
+			user
 		};
 	}
 
@@ -288,6 +289,11 @@ export class World {
 	/** What the server said to every query of every page, in order. */
 	answers = [];
 
+	constructor() {
+		// The replica notes the wall-clock time of each answer.
+		Date.now = () => this.profile.now();
+	}
+
 	open(options) {
 		const page = new Page(this, options);
 		this.pages.add(page);
@@ -303,7 +309,7 @@ export class World {
 	}
 
 	get copy() {
-		return this.profile.raw(DATABASE, 'copy')[0];
+		return this.profile.databases.get(DATABASE)?.stores.get('copy')?.rows.get('owner');
 	}
 
 	get stored() {
@@ -356,7 +362,7 @@ export class Page {
 		const { profile, service, answers } = this.#world;
 		const query = request.artifact.id.slice('query:'.length);
 		const said = (outcome, scope, data) =>
-			answers.push({ page: this, query, outcome, scope, data, at: profile.clock.now() });
+			answers.push({ page: this, query, outcome, scope, data, at: profile.now() });
 		return profile.work(async () => {
 			await new Promise((resolve) => setImmediate(resolve));
 			if (!this.#world.online) throw new TypeError('fetch failed');
@@ -411,11 +417,14 @@ export class Page {
 		this.#watches.delete(query);
 	}
 
-	/** Close the tab the way a browser does: the page hears it, then is gone. */
+	/**
+	 * Close the tab the way a browser does: the page hears that it is hidden, and
+	 * is gone before anything it starts then is done.
+	 */
 	async close() {
-		this.tab.dispatch('pagehide');
-		await this.#world.settle();
+		this.tab.dispatch('visibilitychange');
 		this.kill();
+		await this.#world.settle();
 	}
 
 	/** The tab is gone at once. */

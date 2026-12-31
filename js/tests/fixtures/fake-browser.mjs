@@ -1,11 +1,11 @@
 /**
- * One browser profile and its tabs: IndexedDB, Web Locks, BroadcastChannel,
- * page events, timers and the wall clock, as far as offline use needs them.
+ * One browser profile and its tabs: IndexedDB, BroadcastChannel, page events,
+ * timers and the wall clock, as far as offline use needs them.
  *
  * What is modelled is what goes wrong in a real browser: a transaction ends as
  * soon as no request of it is pending, all of it is undone when it aborts, a
- * newer version waits for older connections, a lock dies with its tab, and a
- * killed tab takes its unfinished work with it.
+ * newer version waits for older connections, and a killed tab takes its
+ * unfinished work with it.
  */
 import { FakeScheduler } from './game-harness.mjs';
 
@@ -13,21 +13,29 @@ const macrotask = () => new Promise((resolve) => setImmediate(resolve));
 const failure = (name, message = name) => new DOMException(message, name);
 
 export class FakeProfile {
-	/** Wall clock and every timer of every tab. */
-	clock = new FakeScheduler();
+	/** Every timer of every tab. Disks and messages take no time. */
+	clock = new FakeScheduler(() => this.settle());
 	/**
-	 * What fails, and with which error: opening the database (`open`), a
-	 * transaction that adds something (`put`; a full disk still deletes), or the
-	 * locks (`locks`).
+	 * How far the wall clock is ahead of the timers: they stand still while the
+	 * device sleeps, and whoever sets the clock does not move them.
+	 */
+	shifted = 0;
+	/**
+	 * What fails, and with which error: opening the database (`open`), or a
+	 * transaction that adds something (`put`; a full disk still deletes).
 	 */
 	fail = {};
 	databases = new Map();
 	channels = new Set();
-	locks = new Map();
 	busy = 0;
 
 	constructor(start = Date.UTC(2026, 0, 1)) {
 		this.clock.time = start;
+	}
+
+	/** The wall clock. */
+	now() {
+		return this.clock.now() + this.shifted;
 	}
 
 	tab(missing = []) {
@@ -43,15 +51,24 @@ export class FakeProfile {
 	}
 
 	/** Let time pass, with everything due in it. */
-	async advance(ms) {
-		await this.settle();
-		await this.clock.advance(ms);
-		await this.settle();
+	advance(ms) {
+		return this.clock.advance(ms);
 	}
 
 	/** Raw contents of one object store, without any of the module's checks. */
 	raw(name, store) {
 		return [...(this.databases.get(name)?.stores.get(store)?.rows.values() ?? [])];
+	}
+
+	/** The person clears the site's data while its pages are open. */
+	clearSiteData() {
+		for (const { connections } of this.databases.values()) {
+			for (const connection of [...connections]) {
+				connection.die();
+				connection.onclose?.({});
+			}
+		}
+		this.databases.clear();
 	}
 
 	/** Everything on disk as text, to search for what must not be there. */
@@ -87,15 +104,11 @@ export class FakeTab {
 	constructor(profile, missing) {
 		this.#profile = profile;
 		const tab = this;
-		this.Date = { now: () => profile.clock.now() };
+		this.Date = { now: () => profile.now() };
 		this.IDBKeyRange = {
-			upperBound: (upper, open = false) => ({ holds: (key) => (open ? key < upper : key <= upper) }),
-			lowerBound: (lower, open = false) => ({ holds: (key) => (open ? key > lower : key >= lower) })
+			upperBound: (upper) => ({ holds: (key) => key <= upper })
 		};
 		this.indexedDB = { open: (name, version) => openDatabase(profile, tab, name, version) };
-		this.navigator = {
-			locks: { request: (name, options, callback) => requestLock(profile, tab, name, options, callback) }
-		};
 		this.BroadcastChannel = class {
 			onmessage = null;
 			#closed = false;
@@ -124,10 +137,7 @@ export class FakeTab {
 				profile.channels.delete(this);
 			}
 		};
-		for (const name of missing) {
-			if (name === 'locks') this.navigator = {};
-			else this[name] = undefined;
-		}
+		for (const name of missing) this[name] = undefined;
 	}
 
 	setTimeout = (callback, ms) => {
@@ -172,46 +182,7 @@ export class FakeTab {
 		for (const channel of [...this.#profile.channels]) {
 			if (channel.tab === this) this.#profile.channels.delete(channel);
 		}
-		for (const queue of this.#profile.locks.values()) {
-			for (const entry of [...queue]) if (entry.tab === this) entry.drop();
-		}
 	}
-}
-
-/* Web Locks: exclusive, first come first served. */
-
-function requestLock(profile, tab, name, { signal } = {}, callback) {
-	if (profile.fail.locks !== undefined) return Promise.reject(profile.fail.locks);
-	if (signal?.aborted) return Promise.reject(signal.reason);
-	if (!profile.locks.has(name)) profile.locks.set(name, []);
-	const queue = profile.locks.get(name);
-	return new Promise((resolve, reject) => {
-		const entry = { tab, granted: false };
-		const next = () => {
-			const first = queue[0];
-			if (first === undefined || first.granted) return;
-			first.granted = true;
-			void profile.work(macrotask).then(() => queue.includes(first) && first.grant());
-		};
-		entry.drop = () => {
-			const at = queue.indexOf(entry);
-			if (at === -1) return;
-			queue.splice(at, 1);
-			next();
-		};
-		entry.grant = () => {
-			Promise.resolve(callback({ name, mode: 'exclusive' }))
-				.then(resolve, reject)
-				.finally(entry.drop);
-		};
-		signal?.addEventListener('abort', () => {
-			if (entry.granted) return;
-			entry.drop();
-			reject(signal.reason);
-		});
-		queue.push(entry);
-		next();
-	});
 }
 
 /* IndexedDB. */
@@ -428,7 +399,7 @@ class FakeTransaction {
 				const path = store.indexes.get(index);
 				if (path === undefined) throw failure('NotFoundError');
 				return {
-					getAllKeys: (range) =>
+					getAllKeys: (range = { holds: () => true }) =>
 						ask(() =>
 							[...store.rows]
 								.filter(([, row]) => typeof row[path] === 'number' && range.holds(row[path]))
