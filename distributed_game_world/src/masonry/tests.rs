@@ -916,3 +916,24 @@ fn the_castle_stands_where_nothing_grows() {
         );
     }
 }
+
+#[test]
+fn joints_are_the_same_however_many_goes_it_takes_to_find_them() {
+    let plan = Building::Cottage.plan(5, Frame::level([0.; 3]));
+    let whole = plan.built();
+    let parted: BTreeSet<_> = whole.joints.iter().step_by(9).map(|j| j.of).collect();
+    let worn: BTreeMap<_, _> = whole.joints.iter().step_by(7).map(|j| (j.of, 99)).collect();
+    let mut once = Cluster::of(&plan, whole.pieces.clone(), parted.clone());
+    once.wear(&worn);
+    let mut slow = Cluster::begun(&plan, whole.pieces, parted.clone());
+    slow.wear(&worn);
+    let mut goes = 0;
+    while !slow.join(&plan, 7000) {
+        // What is saved meanwhile is what it began with.
+        assert!(slow.waits() && slow.gaps() == parted);
+        assert_eq!(slow.worn().collect::<BTreeMap<_, _>>(), worn);
+        goes += 1;
+    }
+    assert!(goes > 5 && !slow.waits() && !slow.join(&plan, 1));
+    assert_eq!(format!("{:?}", slow.joints), format!("{:?}", once.joints));
+}

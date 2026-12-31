@@ -57,10 +57,13 @@ const LEAN: f32 = 6.;
 /// Steps of the physics in a tick, and their length (s).
 const STEPS: usize = 2;
 const DT: f32 = 1. / 60.;
-/// How many goes the search for the balance has in a tick while fewer things than
-/// that move.
+/// How many goes the search for the balance has in a tick after a blow, while fewer
+/// things than that move. Otherwise it has one.
 const GOES: usize = 3;
 const FEW: usize = 100;
+/// How many spots on its stones a room that just opened feels out in one go, to find
+/// which of them touch.
+const SPOTS: usize = 40_000;
 /// How many parts of its building a room at rest gives to the physics in a tick,
 /// for what may fall later.
 const PARTS: usize = 3;
@@ -680,7 +683,7 @@ impl Ruin {
         let whole = (0..plan.seats.len() as u16).map(|seat| plan.whole(seat));
         let (own, beyond) = whole.partition(|p| p.seat < walls[1][0].start);
         Self {
-            standing: Cluster::of(plan, own, BTreeSet::new()),
+            standing: Cluster::begun(plan, own, BTreeSet::new()),
             beyond,
             walls: walls.clone(),
             plan: plan.clone(),
@@ -745,7 +748,7 @@ impl Ruin {
         let mut motion = saved.motion.into_iter();
         let all = wire::unpack_damage(&self.plan, &unhex(&saved.standing)).into_iter();
         let own = all.filter(|p| p.seat < self.walls[1][0].start).collect();
-        self.standing = Cluster::of(&self.plan, own, saved.parted);
+        self.standing = Cluster::begun(&self.plan, own, saved.parted);
         for (side, damage) in saved.beyond {
             if let Some(beyond) = self.told(side, &unhex(&damage)) {
                 self.beyond = beyond;
@@ -778,8 +781,7 @@ impl Ruin {
             }
         }
         self.cut = saved.cut;
-        // It may have been saved between a blow and the end of its tick.
-        self.shed();
+        self.assess();
         self.bind();
         self.changed = true;
     }
@@ -1053,6 +1055,7 @@ impl Ruin {
 
     /// Whatever hangs on nothing now comes out of the wall.
     fn shed(&mut self) {
+        self.standing.join(&self.plan, usize::MAX);
         let blows = std::mem::take(&mut self.blows);
         let fell = self.standing.shed(true).into_iter();
         for cluster in fell.flat_map(|c| c.flake(&self.plan)).collect::<Vec<_>>() {
@@ -1236,6 +1239,7 @@ impl Ruin {
             self.scatter(id, rubble, push);
         }
         let shade = |p| burst.shade(p);
+        self.standing.join(&self.plan, usize::MAX);
         self.standing
             .blast(&self.plan, Blow { at, work }, shade, key);
         let throws = move |c, mass: f32| thrown(c).map(|v| (v / mass).clamp(-FASTEST, FASTEST));
@@ -1340,6 +1344,7 @@ impl Ruin {
         // It comes back at whoever struck it, and does not hurt them.
         let fastest = if backed { ROLLS } else { FASTEST };
         if let Some(place) = standing {
+            self.standing.join(&self.plan, usize::MAX);
             self.standing
                 .strike(&self.plan, place, Blow { at, work }, key);
             let throws = move |c, mass: f32| {
@@ -1431,10 +1436,16 @@ impl Ruin {
             self.shed();
         }
         let moving = self.loose.values().filter(|r| r.moving > 0).count();
-        for _ in 0..if moving < FEW { GOES } else { 1 } {
+        let hurry = moving < FEW && !self.standing.shaken.is_empty();
+        for _ in 0..if hurry { GOES } else { 1 } {
             // Before all of it is in balance once, the search near a hit would put
             // too much on what is there.
-            if !self.settled {
+            if self.standing.waits() {
+                if self.standing.join(&self.plan, SPOTS) {
+                    // It may have been saved between a blow and the end of its tick.
+                    self.shed();
+                }
+            } else if !self.settled {
                 self.settled = self.load.settle(&self.plan, &mut self.standing);
             } else if !self.standing.shaken.is_empty() {
                 let broken = self.load.part(&self.plan, &mut self.standing);
@@ -1742,10 +1753,10 @@ mod tests {
     /// A building in a room that has no walls of stones around it.
     fn alone(plan: &Plan) -> Ruin {
         let end = plan.seats.len() as u16;
-        Ruin::new(
-            plan,
-            &std::array::from_fn(|_| std::array::from_fn(|_| end..end)),
-        )
+        let walls = std::array::from_fn(|_| std::array::from_fn(|_| end..end));
+        let mut ruin = Ruin::new(plan, &walls);
+        ruin.standing.join(plan, usize::MAX);
+        ruin
     }
 
     /// Until nothing moves, in ticks.
@@ -2139,7 +2150,37 @@ mod tests {
         ruin.standing.parted.insert([a.min(b), a.max(b)]);
         let mut again = self::ruin();
         again.restore(ruin.save());
+        again.standing.join(&ruin.plan, usize::MAX);
         assert_eq!(again.standing.joints.len(), held);
+    }
+
+    /// Nobody stays long in some rooms.
+    #[test]
+    fn a_room_that_sleeps_before_it_knows_its_joints_forgets_nothing() {
+        let mut ruin = ruin();
+        ruin.blast(Killer::Nobody, [0.1, -0.6, 0.4], 1.);
+        settle(&mut ruin);
+        let text = |ruin: &Ruin| serde_json::to_string(&ruin.save()).unwrap();
+        let known = text(&ruin);
+        let mut again = self::ruin();
+        again.restore(serde_json::from_str(&known).unwrap());
+        for _ in 0..2 {
+            assert!(again.standing.waits());
+            assert_eq!(text(&again), known);
+            again.standing.join(&ruin.plan, 1000);
+        }
+        settle(&mut again);
+        while again.standing.waits() {
+            again.advance(&floor(), &[]);
+        }
+        assert_eq!(text(&again), known);
+        // And one that was saved in the middle of a blow goes on with that.
+        ruin.blast(Killer::Nobody, [0.1, -0.6, 0.4], 40.);
+        let stood = ruin.standing.pieces.len();
+        again = self::ruin();
+        again.restore(ruin.save());
+        settle(&mut again);
+        assert!(again.standing.pieces.len() < stood && !again.loose.is_empty());
     }
 
     #[test]

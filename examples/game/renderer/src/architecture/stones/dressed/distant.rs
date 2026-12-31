@@ -159,6 +159,7 @@ impl Skin {
         plan: &Plan,
         piece: &Piece,
         distant: bool,
+        near: &[u16],
         buries: impl Fn(usize, u8) -> bool,
     ) -> bool {
         let seat = piece.seat(plan);
@@ -168,7 +169,7 @@ impl Skin {
         let Some(sides) = sides(seat) else {
             return false;
         };
-        let dress = Dress::of(plan, piece, distant);
+        let dress = Dress::of(plan, piece, distant, near);
         // What is thin all around is not left out.
         let bar = f32::from(seat.size[dress.order[1]]) * 1e-3 < 2. * THIN_AFAR;
         let thin = if distant && !bar { THIN_AFAR } else { THIN };
