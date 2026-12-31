@@ -43,7 +43,7 @@ pub(super) fn standing(bout: &Bout, rig: &Body<'_>, i: usize, t: f64, moving: f6
     pose.equipment = spec.equipment;
     pose.hands = spec.hands.map(|hand| match hand {
         HandPose::Fist => super::Hand::striking(),
-        HandPose::Grip => super::Hand::new(1.),
+        HandPose::Grip => super::Hand::weapon(),
         _ => super::Hand::new(0.),
     });
     pose.strain = if spec.contact.is_some() {
@@ -132,7 +132,13 @@ fn fitted_sword(rig: &Body<'_>, pose: &Pose) -> Sword {
 
 const BLADE_LENGTH: f64 = 0.913;
 
-pub(super) fn target_point(rig: &Body<'_>, pose: &Pose, guard: bool, cleave: bool, sign: f64) -> V {
+pub(super) fn target_point(
+    rig: &Body<'_>,
+    pose: &Pose,
+    guard: bool,
+    action: Action,
+    sign: f64,
+) -> V {
     if guard {
         return shield(rig, pose) - V::Z * sign * 0.018;
     }
@@ -140,7 +146,11 @@ pub(super) fn target_point(rig: &Body<'_>, pose: &Pose, guard: bool, cleave: boo
     chest
         + V::new(
             0.065 * sign,
-            if cleave { 0.02 } else { -0.13 },
+            match action {
+                Action::Cleave => 0.15,
+                Action::Slash => 0.04,
+                _ => -0.13,
+            },
             -0.19 * sign,
         )
 }
@@ -196,30 +206,35 @@ fn authored_path(
     let (mut wind, hit_hand, mut follow, mut rebound, follow_ticks) = if cleave {
         (
             key(direction(-0.12, 0.34, 0.16), direction(-0.1, 0.56, -0.83)),
-            socket + direction(0.20, -0.09, 0.39),
-            key(direction(0.08, -0.27, 0.21), direction(0.13, -0.40, 0.91)),
-            key(direction(-0.09, 0.18, 0.24), direction(-0.28, 0.92, -0.24)),
+            socket
+                + if defended(bout, index) {
+                    direction(0.01, -0.39, 0.49)
+                } else {
+                    direction(-0.14, -0.28, 0.52)
+                },
+            key(direction(-0.14, -0.48, 0.36), direction(0.55, -0.16, 0.8)),
+            key(direction(-0.16, 0.30, 0.24), direction(0.48, 0.24, 0.79)),
             6.,
         )
     } else {
         (
             key(direction(-0.19, 0.13, 0.20), direction(-0.87, 0.49, -0.06)),
-            socket + direction(0.10, 0.05, 0.37),
-            key(direction(0.09, -0.18, 0.26), direction(0.87, -0.33, 0.35)),
+            socket + direction(-0.16, -0.24, 0.48),
+            key(direction(0.09, -0.40, 0.33), direction(0.87, -0.33, 0.35)),
             key(direction(-0.14, 0.08, 0.24), direction(-0.63, 0.32, 0.69)),
             5.,
         )
     };
     let fist = if cleave {
         wind.fist = direction(0.38, 0.72, 0.5);
-        rebound.fist = direction(0.69, 0.27, 0.74);
-        follow.fist = direction(0.8, -0.6, 0.15);
-        direction(1., 0.24, 0.18)
+        rebound.fist = direction(-0.56, 0.46, 0.85);
+        follow.fist = direction(-0.50, -0.86, 0.55);
+        direction(-0.24, -0.85, 0.72)
     } else {
         wind.fist = direction(0.15, 0.35, 0.9);
-        rebound.fist = direction(0.18, 0.93, 0.64);
-        follow.fist = direction(0.08, 0.97, 0.54);
-        direction(0., 1., 0.58)
+        rebound.fist = direction(0.16, -0.6, 0.94);
+        follow.fist = direction(0.24, -0.91, 0.42);
+        direction(-0.10, -0.8, 0.83)
     };
     let hit = finishing_contact(hit_hand, target, sign, fist);
     let load = cue * if cleave { 0.39 } else { 0.37 };
@@ -244,9 +259,19 @@ fn authored_path(
         let lateral = wind.edge.x * (1. - u) + hit.edge.x * u;
         let radius = (1. - lateral * lateral).sqrt();
         let edge = V::new(lateral, radius * pitch.sin(), sign * radius * pitch.cos());
-        let mut sword = wind.along(hit, u, edge);
-        sword.hilt.y += 0.11 * (PI * u).sin();
-        sword
+        // Carry the hand over the crown on the sword side. A guide
+        // through vertical prevents a half-turn between opposite grips.
+        let top = direction(-0.15, -0.32, 0.95);
+        let guide = if u < 0.5 {
+            wind.fist.lerp(top, u * 2.)
+        } else {
+            top.lerp(hit.fist, u * 2. - 1.)
+        };
+        Sword {
+            edge,
+            fist: (guide - edge * guide.dot(edge)).normalize(),
+            hilt: wind.hilt.lerp(hit.hilt, u) + V::Y * (0.035 * (PI * u).sin()),
+        }
     } else {
         let finish = if blocked { rebound } else { follow };
         let time = t - cue;
@@ -395,7 +420,13 @@ pub(super) fn meet(poses: &mut [Pose; 2], rigs: &[Body<'_>; 2], bout: &Bout, alp
         let amount = smooth((age - cue + 3.5) / 3.5) * smooth((cue + 4. - age) / 4.);
         if amount > 0. {
             let sign = f64::from(bout.facing(i));
-            let goal = target_point(&rigs[1 - i], &poses[1 - i], defended(bout, i), false, sign);
+            let goal = target_point(
+                &rigs[1 - i],
+                &poses[1 - i],
+                defended(bout, i),
+                p.action,
+                sign,
+            );
             shield_contact(&rigs[i], &mut poses[i], goal, V::Z * sign, amount);
         }
     }
@@ -422,13 +453,7 @@ pub(super) fn weapons(
             && feedback.action == p.action
             && (feedback.kind == ResultKind::Blocked && feedback.who == i
                 || feedback.kind == ResultKind::Parried && feedback.who == 1 - i);
-        let target = target_point(
-            opponent,
-            &poses[1 - i],
-            guard,
-            p.action == Action::Cleave,
-            sign,
-        );
+        let target = target_point(opponent, &poses[1 - i], guard, p.action, sign);
         let limit = front_limit(opponent, &poses[1 - i], guard, sign);
         // A miss still follows a real swing capped by arm and blade length.
         // Do not follow a target who stepped out past the weapon.

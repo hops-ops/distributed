@@ -360,6 +360,19 @@ fn striking_hands_use_the_unarmed_fist_and_release_into_grappling() {
     assert!(clinch.hands.iter().all(|h| h.fist == 0.));
     let weapon = Hand::new(1.).finger("right_hand_middle_2", Q::IDENTITY, hilt, fist);
     assert!(weapon.angle_between(hilt) < 1e-6);
+    let grip = Hand::weapon();
+    for (digit, weight) in [
+        ("index", 0.2),
+        ("middle", 0.2),
+        ("ring", 0.),
+        ("pinky", 0.),
+        ("thumb", 0.),
+    ] {
+        let actual = grip.finger(&format!("right_hand_{digit}_2"), Q::IDENTITY, hilt, fist);
+        assert!(actual.angle_between(hilt.slerp(fist, weight)) < 1e-6);
+        let strap = grip.finger(&format!("left_hand_{digit}_2"), Q::IDENTITY, hilt, fist);
+        assert!(strap.angle_between(hilt.slerp(fist, 0.8)) < 1e-6);
+    }
 }
 
 #[test]
@@ -453,6 +466,18 @@ fn armed_actions_equip_both_casts_and_fit_contact_surfaces() {
                                         direction.x.abs() < 0.65,
                                         "cleave went sideways at {tick}"
                                     );
+                                    // A descending tip can hide a half-roll. The
+                                    // knuckles must lead along the cutting arc.
+                                    let tangent = V::new(
+                                        0.,
+                                        -pitch.cos(),
+                                        pitch.sin() * f64::from(bout.facing(i)),
+                                    );
+                                    let knuckles = arm.wrist * rigs[i].arms.knuckle.normalize();
+                                    assert!(
+                                        knuckles.dot(tangent) > 0.65,
+                                        "cleave grip rolled at {tick}"
+                                    );
                                     previous_pitch = pitch;
                                 }
                             }
@@ -497,7 +522,7 @@ fn armed_actions_equip_both_casts_and_fit_contact_surfaces() {
                                 victim,
                                 &poses[1 - leader],
                                 bout.players[1 - leader].action == Action::Cover,
-                                action == Action::Cleave,
+                                action,
                                 sign,
                             );
                             let error = if action == Action::Bash {
@@ -506,7 +531,31 @@ fn armed_actions_equip_both_casts_and_fit_contact_surfaces() {
                                 let arm = attack.arm(&poses[leader], 0);
                                 let (_, edge, hilt) = armed::blade(attack);
                                 let start = arm.hand + arm.wrist * hilt;
+                                // A tip on target is insufficient if the pommel has
+                                // been pulled back against the attacker's chest.
+                                let reach = arm.hand.distance(arm.socket);
+                                let ahead = (start.z - arm.socket.z) * sign;
                                 let line = arm.wrist * edge;
+                                let pommel = start - line * 0.174;
+                                if action == Action::Cleave {
+                                    // Rolling palm-up at contact turns a descending
+                                    // cut into a scoop even with a correct tip arc.
+                                    let knuckles = arm.wrist * attack.arms.knuckle.normalize();
+                                    assert!(
+                                        knuckles.y < -0.35,
+                                        "cleave grip rolled over {knuckles:?}"
+                                    );
+                                }
+                                // A raised shield intercepts the descending blade
+                                // higher and closer than an undefended torso.
+                                // A lateral cut extends across the body as well as forward.
+                                let min_forward = if action == Action::Slash { 0.37 } else { 0.44 };
+                                if action == Action::Slash && !block {
+                                    assert!(line.y.abs() < 0.35, "slash must cross the torso");
+                                }
+                                assert!(reach > 0.45 && ahead > 0. && (block || ahead > min_forward),
+                                    "{action:?} block={block} wrist reach={reach}, hilt ahead={ahead}");
+                                assert!(pommel.distance(arm.socket) > 0.30);
                                 let along = ((target - start).dot(line)).clamp(0.12, 0.913);
                                 (start + line * along).distance(target)
                             };
