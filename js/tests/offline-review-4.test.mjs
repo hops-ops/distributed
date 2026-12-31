@@ -75,6 +75,46 @@ test('a page never shows the copy of the user before, whichever of its requests 
 	assert.deepEqual(seen.filter((data) => data.includes('bob')), []);
 });
 
+for (const [who, stored, now] of [
+	['another user', { user: 'bob', role: 'member' }, { user: 'ada', role: 'member' }],
+	['other rights', { user: 'ada', role: 'member' }, { user: 'ada', role: 'guest' }]
+]) test(`nor what the disk had for ${who}, if one more is lost after the answer`, async () => {
+	const before = `${stored.user}#${stored.role}`;
+	const seen = [];
+	for (let turns = 0; turns < 30; turns += 1) {
+		const world = new World();
+		const { service } = world;
+		service.role = stored.role;
+		service.text = (user, table, { id }) => `${user}#${service.role}/${table}/${id}`;
+		service.count = (user, todos) => `${user}#${service.role}/${todos}`;
+		await visited(stored.user, ['all', 'count', 'open'], world);
+
+		service.role = now.role;
+		world.session = now.user;
+		const page = world.open();
+		const waiting = answerByHand(world);
+		for (const query of ['all', 'count', 'open']) {
+			page.render(query).subscribe(({ data }) => {
+				// Her own copy may be there until an answer has told of other rights.
+				const early = page.replica.scope === undefined && stored.user === now.user;
+				if (!early && json(data).includes(before)) seen.push([turns, json(data)]);
+			});
+		}
+		await arrive();
+		// The answer ends the copy, and the loss after it asks for it once more, all
+		// while the page still looks at the disk for the first.
+		page.tab.dispatch('visibilitychange');
+		waiting.get('count').unreached();
+		for (let turn = 0; turn < turns; turn += 1) await macrotask();
+		waiting.get('all').answer();
+		waiting.get('open').unreached();
+		await arrive();
+		await arrive();
+		assert.match(json(page.shown('all').data), new RegExp(`${now.user}#${now.role}`));
+	}
+	assert.deepEqual(seen, []);
+});
+
 test('nor rows that the same user saw under other rights, once an answer has named the rights', async () => {
 	const seen = [];
 	for (let turns = 0; turns < 30; turns += 1) {

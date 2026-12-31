@@ -209,7 +209,10 @@ const ANSWERS = {
 		answers.count = () => new Response('hello');
 		return page.refresh('count');
 	},
-	'a frame of a live query': ({ page }) => void page.render('secrets', { live: true }),
+	'a frame of a live query': ({ page, answers }) => {
+		answers.secrets = () => new Promise(() => undefined);
+		page.render('secrets', { live: true });
+	},
 	'an answer to a command': ({ client, answers }) => {
 		answers.save = () => Response.json({ errors: [{ message: 'no' }] });
 		return client.transport.dispatch(command);
@@ -253,6 +256,31 @@ test('another request that is lost, or a page out of a cache, leaves the copy wh
 	client.replica.hydrate(state, client.replica.scope);
 	await arrive();
 	assert.match(json(page.shown('all').data), /ada\//);
+});
+
+test('a request that is lost afterwards brings back its own query, and no other', async () => {
+	const { page, answers } = await halfOffline();
+	await page.refresh('count');
+	answers.open = () => {
+		throw new TypeError('Failed to fetch');
+	};
+	page.render('open');
+	await arrive();
+	assert.equal(page.shown('open').status, 'error');
+	assert.deepEqual([page.shown('all').fetching, json(page.shown('all').data)], [true, '{}']);
+});
+
+test('what the copy stood for is asked for again soon, if it is lost once more', async () => {
+	const { world, page, answers } = await halfOffline();
+	let lost = 0;
+	answers.all = () => {
+		if ((lost += 1) === 1) throw new TypeError('Failed to fetch');
+	};
+	await page.refresh('count');
+	await arrive();
+	assert.equal(page.shown('all').status, 'error');
+	await world.advance(ASKED);
+	assert.equal(page.shown('all').status, 'ready');
 });
 
 test('a query that is lost though others are answered is asked for ever more seldom', async () => {

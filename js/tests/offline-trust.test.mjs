@@ -1426,7 +1426,7 @@ test('the first answer under the same scope confirms the copy', async () => {
 	await world.settle();
 	assert.deepEqual(page.state, { status: 'on', unconfirmed: false });
 	assert.match(json(page.shown('all').data), /todos\/3@1\.1/);
-	assert.equal(page.shown('open').complete, true, 'the other query is not yet asked again');
+	assert.equal(page.shown('open').status, 'ready', 'the other query was asked for at once');
 	await world.advance(SAVED);
 	assert.match(world.profile.rawText(), /todos\/3@1\.1/);
 });
@@ -1448,6 +1448,42 @@ test('what was stored under other rights leaves the screen, also where the serve
 	const { complete, status, data } = page.shown('notes');
 	// As any query that failed, with or without offline use.
 	assert.deepEqual({ complete, status, data }, { complete: false, status: 'error', data: { todos: [] } });
+});
+
+test('no row of other rights is on the screen beside one of the answer', async () => {
+	const world = new World();
+	const { service } = world;
+	service.text = (user, table, { id }) => `${user}/${table}/${id}#${service.role}`;
+	service.rows('ada');
+	service.write('ada', 'todos', '2', { done: 'yes' });
+	const before = world.open();
+	before.render('all');
+	await world.advance(SAVED);
+	await before.close();
+	const page = await reopened(world);
+	page.render('open');
+	const seen = [];
+	page.watch('all').subscribe(({ data }) => seen.push(json(data)));
+	world.online = true;
+	service.role = 'guest';
+	await page.refresh('open');
+	await world.settle();
+	assert.match(seen[0], /1#member.*2#member/);
+	assert.match(seen.at(-1), /1#guest.*2#guest/);
+	assert.deepEqual(seen.filter((data) => /#guest/.test(data) && /#member/.test(data)), []);
+});
+
+test('a mistake of the program is not a missing network', async () => {
+	const { world } = await visited();
+	world.service.answer = () => {
+		throw new TypeError('x is not a function');
+	};
+	const page = world.open();
+	page.render('all');
+	await world.advance(ASKED);
+	assert.equal(page.shown('all').status, 'error');
+	assertUnavailable(page, 'all');
+	assert.equal(page.state.unconfirmed, false);
 });
 
 test('the first answer under other rights deletes the copy, nothing of it stays, and a new one begins', async () => {
