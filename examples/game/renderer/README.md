@@ -102,6 +102,25 @@ Start the game services and client from `examples/game`.
 - [Kestrel Sound airfield](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.428.-106)
 - [Habitats](http://localhost:5173/mobpit/webgpu/?world=habitats&weather=live)
 
+### Habitats lighting
+
+On hardware WebGPU with spare frame time, Habitats adds short contact
+shadows and glossy reflections to the existing lighting. The renderer
+traces one ray per effect at half width and height, filters each signal
+with the FidelityFX denoisers and composites it into HDR before bloom.
+Software and constrained adapters keep the original lighting by default.
+
+Use the same camera and weather to compare [filtered rays](http://localhost:5173/mobpit/webgpu/?world=habitats&denoise=on),
+[raw rays](http://localhost:5173/mobpit/webgpu/?world=habitats&denoise=raw)
+and [original lighting](http://localhost:5173/mobpit/webgpu/?world=habitats&denoise=off).
+The explicit modes override automatic selection.
+
+Only visible surfaces contribute. Normals and camera motion come from
+scene depth. Upward-facing surfaces get a stronger reflection in wet
+weather. Moving objects have no independent velocity buffer, so some
+temporal smearing is possible. Camera cuts, room changes and resizes
+discard history. The grid, airfield and WebGL renderer are unchanged.
+
 With services already running, use `npm run dev` in `examples/game/client`.
 Set `WEBGPU=1` to include WebGPU, the atlas and the field guide in a production build.
 Build the renderer first, then run `WEBGPU=1 npm run build` in the client.
@@ -150,8 +169,10 @@ client chooses a few for each room from its biome, hour, season and
 weather, and runs animaJS's own simulation and motion. The renderer draws
 each animal as one skinned mesh with the scene's lighting, fog and
 shadows. Twelve species, among them the horse, the cow and the brown bear,
-are textured, and a room shows those first. `?wildlife=0` turns the animals
-off, and `?wildlife=horse,cow` shows the species named.
+are textured, and a room shows those first. The other mammals and the birds
+grow fur or feather strands when a player comes close, and the mammals a
+coat of fur, hide or fleece that repeats over them. `?wildlife=0` turns the
+animals off, and `?wildlife=horse,cow` shows the species named.
 
 ### Vesper players
 

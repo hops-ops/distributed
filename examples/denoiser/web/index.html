@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Real-time denoiser</title>
+  <style>
+    :root { color-scheme: dark; }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font: 15px/1.45 "IBM Plex Sans", "Segoe UI", sans-serif;
+      background: #101218;
+      color: #e8e6e1;
+    }
+    header {
+      padding: 20px 28px 8px;
+      display: flex;
+      justify-content: space-between;
+      gap: 16px;
+      align-items: end;
+    }
+    h1 { margin: 0; font-size: 22px; font-weight: 600; letter-spacing: -0.02em; }
+    .sub { color: #9aa3b2; margin-top: 4px; }
+    .controls { display: flex; gap: 8px; flex-wrap: wrap; }
+    button, select {
+      background: #1c2230;
+      color: #e8e6e1;
+      border: 1px solid #323a4d;
+      border-radius: 8px;
+      padding: 8px 12px;
+      font: inherit;
+    }
+    button:hover { border-color: #6d7c99; }
+    main { padding: 12px 28px 28px; }
+    .panels {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 14px;
+    }
+    figure {
+      margin: 0;
+      background: #171b24;
+      border: 1px solid #2a3142;
+      border-radius: 12px;
+      overflow: hidden;
+    }
+    canvas { display: block; width: 100%; height: auto; background: #000; }
+    figcaption {
+      padding: 10px 12px 12px;
+      color: #c5cbe0;
+      font-size: 13px;
+    }
+    figcaption strong { color: #fff; display: block; font-size: 14px; }
+    #status, #adapter {
+      margin-top: 14px;
+      padding: 12px 14px;
+      background: #171b24;
+      border-radius: 10px;
+      border: 1px solid #2a3142;
+      font-variant-numeric: tabular-nums;
+    }
+    #adapter { color: #9aa3b2; }
+    .note { color: #8b93a7; font-size: 13px; margin-top: 10px; }
+    @media (max-width: 980px) {
+      .panels { grid-template-columns: 1fr; }
+      header { flex-direction: column; align-items: start; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>Real-time denoiser</h1>
+      <div class="sub">One ray per pixel, cleaned with the FidelityFX shadow and reflection filters.</div>
+    </div>
+    <div class="controls">
+      <select id="signal">
+        <option value="shadows">Shadows</option>
+        <option value="reflections">Reflections</option>
+      </select>
+      <button id="pause" type="button">Pause</button>
+      <button id="reset" type="button">Reset history</button>
+    </div>
+  </header>
+  <main>
+    <div class="panels">
+      <figure>
+        <canvas id="noisy"></canvas>
+        <figcaption><strong>Noisy input</strong>One shadow or reflection ray per pixel.</figcaption>
+      </figure>
+      <figure>
+        <canvas id="denoised"></canvas>
+        <figcaption><strong>Denoised</strong>Temporal filter with depth, normals, motion and roughness.</figcaption>
+      </figure>
+      <figure>
+        <canvas id="reference"></canvas>
+        <figcaption><strong>Many-ray reference</strong>Same estimator, 16 samples, same frame.</figcaption>
+      </figure>
+    </div>
+    <div id="status">Starting WebGPU…</div>
+    <div id="adapter"></div>
+    <p class="note">The camera orbits and a sphere moves across the floor, so trails and flicker would show. GPU times on a software rasterizer are labelled as such.</p>
+  </main>
+  <script type="module">
+    import init, { DemoApp } from "./pkg/denoiser_demo.js";
+
+    const q = new URLSearchParams(location.search);
+    const W = Number(q.get("w") ?? 480);
+    const H = Number(q.get("h") ?? 270);
+    const signal = q.get("signal") ?? "shadows";
+    document.getElementById("signal").value = signal;
+
+    await init();
+    let app;
+    try {
+      app = await DemoApp.mount(
+      document.getElementById("noisy"),
+      document.getElementById("denoised"),
+      document.getElementById("reference"),
+      signal,
+      W, H,
+      );
+    } catch (e) {
+      document.getElementById("status").textContent = "Mount failed: " + e;
+      throw e;
+    }
+    document.getElementById("adapter").textContent = app.adapterLabel();
+    window.__denoiser = { app, ready: true };
+
+    if (q.get("mode") === "eval") {
+      const frames = Number(q.get("frames") ?? 24);
+      const spp = Number(q.get("spp") ?? 16);
+      const json = await app.evaluate(frames, spp);
+      window.__denoiser.results = JSON.parse(json);
+      document.getElementById("status").textContent = json;
+    } else {
+      let paused = false;
+      document.getElementById("pause").onclick = () => {
+        paused = !paused;
+        app.set_paused(paused);
+        document.getElementById("pause").textContent = paused ? "Resume" : "Pause";
+      };
+      document.getElementById("reset").onclick = () => app.reset();
+      document.getElementById("signal").onchange = (e) => {
+        const next = new URL(location.href);
+        next.searchParams.set("signal", e.target.value);
+        location.href = next.toString();
+      };
+      const tick = async () => {
+        try {
+          document.getElementById("status").textContent = await app.frame();
+        } catch (e) {
+          document.getElementById("status").textContent = "Frame failed: " + e;
+          return;
+        }
+        requestAnimationFrame(tick);
+      };
+      requestAnimationFrame(tick);
+    }
+  </script>
+</body>
+</html>

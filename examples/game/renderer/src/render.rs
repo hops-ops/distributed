@@ -46,6 +46,7 @@ mod cascade;
 mod clip;
 mod clouds;
 mod compute;
+mod denoise;
 #[path = "render/underwater/camera.rs"]
 mod dive_camera;
 mod drifts;
@@ -951,6 +952,15 @@ impl PitRenderer {
             .set_pixel_limit(Some(pixels.max(1)));
     }
 
+    /// Habitats lighting. Zero disables it, one filters rays and two shows raw rays.
+    #[wasm_bindgen(js_name = setDenoising)]
+    pub fn set_denoising(&self, mode: u8) {
+        let inner = &mut *self.inner.borrow_mut();
+        if inner.environment.is_some() {
+            inner.rays.set(&mut inner.gpu, mode);
+        }
+    }
+
     /// The wide sun map always remains available in habitats. Drop only
     /// the extra close-up pass when the browser cannot sustain both.
     #[wasm_bindgen(js_name = setDetailShadows)]
@@ -1356,9 +1366,12 @@ impl PitRenderer {
     /// Register or replace the shape of a species, near (level 0) or far (1).
     /// In metres, +X forward, +Y up and +Z to the right of the animal, with
     /// linear RGB, four joints and weights for each vertex, and
-    /// `surface = [roughness, metalness]`. It stays until the renderer goes.
-    /// A textured model has two `uvs` for each vertex and its `coat`, an sRGB
-    /// picture the vertex colours shade. The renderer closes the picture.
+    /// `surface = [roughness, metalness, relief]`. It stays until the renderer
+    /// goes. A textured model has two `uvs` for each vertex and its `coat`, an
+    /// sRGB picture the vertex colours shade. The renderer closes the picture.
+    /// A model with a tiled coat has `uvs` too and names its `tiles`, which
+    /// `faunaCoat` registered. `relief` is how far they tilt the light, up to
+    /// 2. Other models leave `tiles` empty and `relief` 0.
     ///
     /// # Errors
     ///
@@ -1382,6 +1395,7 @@ impl PitRenderer {
         surface: &[f32],
         uvs: &[f32],
         coat: Option<web_sys::ImageBitmap>,
+        tiles: &str,
     ) -> Result<(), JsValue> {
         let arrays = fauna::model::Mesh {
             bones,
@@ -1395,12 +1409,39 @@ impl PitRenderer {
             uvs,
         };
         self.with(|inner| {
-            coat.map(Texture::from_bitmap)
-                .transpose()
-                .map_err(|e| e.to_string())
-                .and_then(|coat| fauna::Model::new(&arrays, &inner.avatar_program, coat))
+            let coat = match (coat, tiles) {
+                (None, "") => Ok(None),
+                (Some(picture), "") => Texture::from_bitmap(picture)
+                    .map(|picture| Some(fauna::Coat::Picture(picture)))
+                    .map_err(|e| e.to_string()),
+                (None, kind) => inner
+                    .fauna
+                    .coats
+                    .get(kind)
+                    .map(|tiles| Some(fauna::Coat::Tiles(tiles.clone())))
+                    .ok_or_else(|| format!("no tiles named {kind:?}")),
+                (Some(_), _) => Err("a picture and tiles at once".into()),
+            };
+            coat.and_then(|coat| fauna::Model::new(&arrays, &inner.avatar_program, coat))
                 .and_then(|model| inner.fauna.models.set(key, level, model))
                 .map_err(|e| format!("fauna model {key:?}: {e}"))
+        })
+    }
+
+    /// Register or replace a kind of coat that repeats over the animals
+    /// wearing it: two square RGBA pictures of one size. `pigment` holds its
+    /// strands as shades of grey around 211 and `relief` their tangent-space
+    /// normals. Neither is sRGB.
+    ///
+    /// # Errors
+    /// A string if the pictures are not two squares of one size.
+    #[wasm_bindgen(js_name = faunaCoat)]
+    pub fn fauna_coat(&self, kind: &str, pigment: &[u8], relief: &[u8]) -> Result<(), JsValue> {
+        self.with(|inner| {
+            let tiles = fauna::Tiles::new(pigment, relief)
+                .map_err(|e| format!("fauna coat {kind:?}: {e}"))?;
+            inner.fauna.coats.insert(kind.into(), tiles);
+            Ok(())
         })
     }
 
@@ -2426,6 +2467,7 @@ impl PresentedView {
 }
 
 struct Inner {
+    rays: denoise::Controls,
     clock: life::Clock,
     street: traffic::Street,
     vessels: Vec<surf::VesselFrame>,
@@ -2650,6 +2692,7 @@ impl Inner {
         let interest_geom = Arc::new(ring(0.998, 1.0, 96)?);
         let mob_round = [round_levels(0.8, 0.0, 2.0)?, round_levels(1.2, 0.48, 2.8)?];
         let mut inner = Self {
+            rays: Default::default(),
             gpu,
             camera,
             presented: None,
@@ -2768,6 +2811,7 @@ impl Inner {
         if self.focus == Some((seed, x, y)) {
             return Ok(());
         }
+        self.rays.reset();
         self.fauna.hide(self.gpu.scene_mut())?;
         if let Some(field) = &mut self.airfield {
             field.build(&mut self.gpu, seed)?;
@@ -5379,6 +5423,10 @@ impl Inner {
         } else {
             self.training.as_mut().and_then(|site| site.warmup.take())
         };
+        if let Some(env) = &self.environment {
+            self.rays
+                .update(env.cycle.sun.sun, env.air.wetness, self.first_person);
+        }
         let output = if self.environment.is_some() {
             CanvasOutput::Retained
         } else {

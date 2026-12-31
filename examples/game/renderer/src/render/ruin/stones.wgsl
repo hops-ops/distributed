@@ -74,6 +74,8 @@ var<private> shines:vec3<f32>;
 var<private> town:f32=0.;
 // How much of the light on its other side comes through cloth.
 var<private> sheer:f32=0.;
+// How much of a break of something hard it is (0 to 1).
+var<private> broke:f32=0.;
 fn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32>{return p;}
 // 1 within `wide` of the edge of a face, and less where that is finer than a
 // pixel.
@@ -187,8 +189,8 @@ fn shade(surface:VertexOut,base:vec4<f32>)->vec4<f32>{
         // would show the cells that it is made of.
         let flat_=normalize(cross(dx,dy));
         out=normalize(mix(flat_*sign(dot(flat_,out)),out,.15+.85*smoothstep(0.,.3,s.color.a)));
-    } else if s.color.a>.4 && (code%32==2 || code%32==8 || code%32==9) {
-        // And splinters are flat.
+    } else if s.color.a>.4 && code%32<10 {
+        // And splinters are flat, as is what comes off a stone.
         let flat_=normalize(cross(dx,dy));
         out=normalize(mix(out,flat_*sign(dot(flat_,out)),.75*smoothstep(.4,.7,s.color.a)));
     }
@@ -212,7 +214,16 @@ fn shade(surface:VertexOut,base:vec4<f32>)->vec4<f32>{
     let grit=stone_grit(built,away).x;
     // A break is only as fresh as the noise lets it be near its rim.
     var fresh=0.;
-    if s.color.a>.12 {fresh=smoothstep(.30,.62,s.color.a+.35*(stone_noise(built,900.)-.5));}
+    if s.color.a>.12 {
+        let ragged=s.color.a+.35*(stone_noise(built,900.)-.5);
+        fresh=smoothstep(.30,.62,ragged);
+        // What is hard chips there.
+        if !dressed || (code%32<8 && code%32!=2) {
+            let chips=ragged+.18*(stone_noise(built.zxy,2600.)-.5);
+            fresh=mix(fresh,smoothstep(.43,.49,chips),1.-smoothstep(.004,.016,pixel));
+            broke=fresh;
+        }
+    }
     hollow=.7*max(-s.color.a,0.);
     let high=max(select(s.uv.y,s.color.g,dressed)-climate.ground.w,0.);
     var look:Finish;
@@ -339,7 +350,16 @@ fn transform_surface(surface:VertexOut,input:LitSurface)->LitSurface{
     result.roughness=max(rough,.55*(1.-climate.sun.w));
     // All light but that of the sun and of lamps close by.
     let up=dot(result.normal,(u.view*vec4(0.,1.,0.,0.)).xyz)*.5+.5;
-    let sky=fragment_diffuse.rgb*(1.-metal)*.31830989*outdoors(up);
+    var light=outdoors(up);
+    if broke>0. {
+        // From one facet to the next it goes back and forth, until all have one hue.
+        let about=outdoors(.5);
+        let grey=vec3(.2126,.7152,.0722);
+        let mixed=mix(light,about*dot(light,grey)/max(dot(about,grey),1.e-5),.75*broke);
+        result.emissive+=fragment_diffuse.rgb*(1.-metal)*.31830989*(mixed-light);
+        light=mixed;
+    }
+    let sky=fragment_diffuse.rgb*(1.-metal)*.31830989*light;
     roofed=smoothstep(.6,1.,-s.color.b);
     result=without_sky(s,result,.6);
     // Little of the day gets into a room, and the eye is used to the street as

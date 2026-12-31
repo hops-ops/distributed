@@ -703,25 +703,6 @@ impl Cluster {
         self.waits.is_some()
     }
 
-    /// Put a piece into its seat and join it to everything there that it
-    /// touches, but where the mortar is gone already.
-    pub fn lay(&mut self, plan: &Plan, piece: Piece) {
-        let (me, mut felt) = (self.pieces.len() as u16, contact::Felt::default());
-        for (other, with) in self.pieces.iter().enumerate() {
-            if let Some(joint) =
-                contact::between(plan, [&piece, with], [me, other as u16], &mut felt)
-            {
-                if !self.parted.contains(&pair(piece.seat, with.seat)) {
-                    self.joints.push(joint);
-                }
-            }
-        }
-        if !self.parted.contains(&pair(piece.seat, GROUND)) {
-            self.joints.extend(contact::ground(plan, &piece, me));
-        }
-        self.pieces.push(piece);
-    }
-
     /// Remember that a joint is gone.
     fn part(&mut self, joint: usize) {
         let joint = self.joints.swap_remove(joint);

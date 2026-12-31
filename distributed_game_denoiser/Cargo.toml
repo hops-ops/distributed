@@ -1,0 +1,32 @@
+[package]
+name = "distributed_game_denoiser"
+description = "Real-time WebGPU shadow and reflection denoisers for wgpu renderers, from the AMD FidelityFX WGSL ports."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+bytemuck = { version = "1.25", features = ["derive"] }
+thiserror = "2"
+wgpu = { version = "=26.0.1", default-features = false, features = ["std", "wgsl"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+wgpu = { version = "=26.0.1", default-features = false, features = [
+    "std",
+    "wgsl",
+    "vulkan",
+    "metal",
+    "dx12",
+] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wgpu = { version = "=26.0.1", default-features = false, features = ["std", "wgsl", "webgpu"] }
+
+[dev-dependencies]
+pollster = "0.4"
