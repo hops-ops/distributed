@@ -1,0 +1,60 @@
+# Browser demo and MacBook benchmark for `distributed_game_denoiser`.
+# Own workspace: wasm-pack cdylib, same wgpu 26 pin as the game renderer.
+[workspace]
+members = ["."]
+resolver = "2"
+
+[package]
+name = "denoiser_demo"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Noisy / denoised / reference demo for the real-time wgpu denoiser"
+license = "MIT"
+
+[lib]
+path = "src/lib.rs"
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "denoiser-bench"
+path = "src/bin/bench.rs"
+
+[dependencies]
+distributed_game_denoiser = { path = "../../distributed_game_denoiser" }
+bytemuck = { version = "1.25", features = ["derive"] }
+half = "2"
+wgpu = { version = "=26.0.1", default-features = false, features = ["std", "wgsl"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+pollster = "0.4"
+wgpu = { version = "=26.0.1", default-features = false, features = [
+    "std",
+    "wgsl",
+    "vulkan",
+    "metal",
+    "dx12",
+] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wgpu = { version = "=26.0.1", default-features = false, features = ["std", "wgsl", "webgpu"] }
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+web-sys = { version = "0.3", features = [
+    "Window",
+    "Document",
+    "HtmlCanvasElement",
+    "CanvasRenderingContext2d",
+    "ImageData",
+    "console",
+] }
+
+# gpu.rs yields to the browser while a buffer maps.
+# js-sys Promise is already available through js-sys.
+console_error_panic_hook = "0.1"
+
+[profile.release]
+lto = false
+codegen-units = 16
+opt-level = 2

@@ -22,6 +22,8 @@ class Selection(unittest.TestCase):
             (["distributed_game_babylon/src/stage.ts"], ci_plan.GAME),
             (["distributed_game_world/src/lib.rs"], ci_plan.CORE | ci_plan.GAME | {"celld"}),
             (["distributed_game_three/src/lib.rs"], ci_plan.CORE | ci_plan.GAME | {"celld"}),
+            (["distributed_game_denoiser/src/lib.rs"], ci_plan.CORE),
+            (["examples/denoiser/src/lib.rs"], ci_plan.CORE),
             (["domains/sdk/build.mjs"], {"js-client"}),
             (["domains/support/rust/src/time.rs"], ci_plan.CORE),
             (["scripts/check-framework-release.sh"], {"all-features"}),
