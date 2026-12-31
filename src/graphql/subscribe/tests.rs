@@ -44,7 +44,7 @@ struct Counted {
     resumable: bool,
 }
 
-fn cursor(data: u64) -> RequestedLiveResume {
+pub(super) fn cursor(data: u64) -> RequestedLiveResume {
     let token = ProtocolTokenCodec::new([7; 32])
         .issue(ProtocolTokenPurpose::LiveResume, &data)
         .unwrap();
@@ -59,14 +59,19 @@ impl LiveRead for Counted {
     type Meta = Payload;
     type Held = ();
 
-    async fn execute(&self, _resume: RequestedLiveResume) -> LiveResult<(LiveFrame<Payload>, ())> {
-        let store = &self.store;
+    async fn execute(
+        reads: &[(&Self, RequestedLiveResume)],
+    ) -> LiveResult<Vec<(LiveFrame<Payload>, ())>> {
+        let [(read, _resume)] = reads else {
+            unreachable!("it has no statement in common with others");
+        };
+        let store = &read.store;
         store.executions.fetch_add(1, Ordering::SeqCst);
         let now = store.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
         store.max_in_flight.fetch_max(now, Ordering::SeqCst);
         // An execution sees what was committed when it started.
         let data = store.data.load(Ordering::SeqCst);
-        if let Some(gate) = &self.gate {
+        if let Some(gate) = &read.gate {
             gate.acquire().await.unwrap().forget();
         }
         store.in_flight.fetch_sub(1, Ordering::SeqCst);
@@ -76,14 +81,14 @@ impl LiveRead for Counted {
         let frame = LiveFrame {
             value: Value::from(data),
             hash: data,
-            next: if self.resumable {
+            next: if read.resumable {
                 cursor(data)
             } else {
                 RequestedLiveResume::Absent
             },
             meta: Payload::clone(&store.payload),
         };
-        Ok((frame, ()))
+        Ok(vec![(frame, ())])
     }
 
     fn touched_by(&self, _held: &(), change: &ReadModelChange) -> bool {
@@ -382,6 +387,132 @@ async fn a_subscriber_that_skipped_a_resumable_frame_catches_up_from_its_own_cur
     assert_eq!(store.executions(), 6);
 }
 
+/// A subscriber that skipped a frame has been waiting for what changed, so it
+/// goes before first reads.
+#[tokio::test(start_paused = true)]
+async fn a_subscriber_that_catches_up_goes_before_the_first_reads() {
+    let (hub, registry, store) = (ChangeHub::new(), registry(1), Store::default());
+    let read = |gate| Counted {
+        store: store.clone(),
+        gate,
+        resumable: true,
+    };
+    let mut fast = follow_read(&registry, &hub, "q", read(None));
+    let mut slow = follow_read(&registry, &hub, "q", read(None));
+    assert_eq!(
+        (next_value(&mut fast).await, next_value(&mut slow).await),
+        (0, 0)
+    );
+    for data in 1..=2 {
+        store.set(data);
+        touch(&hub);
+        assert_eq!(next_value(&mut fast).await, data);
+    }
+
+    let gate = Arc::new(Semaphore::new(0));
+    let _crowd = ["a", "b", "c"].map(|key| {
+        let mut stream = follow_read(&registry, &hub, key, read(Some(Arc::clone(&gate))));
+        tokio::spawn(async move { next_value(&mut stream).await })
+    });
+    settle().await;
+    let slow = tokio::spawn(async move { next_value(&mut slow).await });
+    settle().await;
+    assert!(!slow.is_finished(), "one of the crowd executes");
+    gate.add_permits(1);
+    settle().await;
+    assert!(slow.is_finished(), "the others of the crowd still wait");
+    assert_eq!(slow.await.unwrap(), 2);
+}
+
+/// Two executions of one read overlap: the producer's, and that of somebody
+/// who joins. The one that began later saw more, whichever ends first.
+#[tokio::test(start_paused = true)]
+async fn a_subscriber_never_goes_back_to_a_frame_older_than_its_own() {
+    let (hub, registry, store) = (ChangeHub::new(), registry(2), Store::default());
+    let gate = Arc::new(Semaphore::new(1));
+    let read = || Counted {
+        store: store.clone(),
+        gate: Some(Arc::clone(&gate)),
+        resumable: false,
+    };
+    let mut first = follow_read(&registry, &hub, "q", read());
+    assert_eq!(next_value(&mut first).await, 0);
+    store.set(1);
+    touch(&hub);
+    settle().await;
+    store.set(2);
+    let mut second = follow_read(&registry, &hub, "q", read());
+    let second = tokio::spawn(async move { (next_value(&mut second).await, second) });
+    settle().await;
+    assert_eq!(store.executions(), 3, "one read 1 and one read 2");
+
+    // The producer's ends first.
+    gate.add_permits(1);
+    assert_eq!(next_value(&mut first).await, 1);
+    gate.add_permits(10);
+    let (shows, mut second) = second.await.unwrap();
+    assert_eq!(shows, 2);
+    settle().await;
+    let next = tokio::time::timeout(Duration::from_secs(1), second.next()).await;
+    assert!(next.is_err(), "it shows the newest already: {next:?}");
+    assert_eq!(store.executions(), 4, "there was no telling, so it looked");
+}
+
+/// The producer's frame is from before the execution of somebody who joined.
+#[tokio::test(start_paused = true)]
+async fn a_frame_from_before_a_subscribers_own_costs_nothing() {
+    let (hub, registry, store) = (ChangeHub::new(), registry(1), Store::default());
+    let gate = Arc::new(Semaphore::new(1));
+    let read = || Counted {
+        store: store.clone(),
+        gate: Some(Arc::clone(&gate)),
+        resumable: false,
+    };
+    let mut first = follow_read(&registry, &hub, "q", read());
+    assert_eq!(next_value(&mut first).await, 0);
+    store.set(1);
+    touch(&hub);
+    settle().await;
+    let mut second = follow_read(&registry, &hub, "q", read());
+    let second = tokio::spawn(async move { (next_value(&mut second).await, second) });
+    settle().await;
+    gate.add_permits(10);
+    assert_eq!(next_value(&mut first).await, 1);
+    let (shows, mut second) = second.await.unwrap();
+    assert_eq!(shows, 1);
+    let next = tokio::time::timeout(Duration::from_secs(1), second.next()).await;
+    assert!(next.is_err(), "{next:?}");
+    assert_eq!(store.executions(), 3);
+}
+
+/// Nothing limits how long an external read takes. One that hangs must not
+/// keep its place when the clients that asked for it are gone.
+#[tokio::test(start_paused = true)]
+async fn a_read_that_hangs_makes_room_once_its_subscribers_left() {
+    let (hub, registry, store) = (ChangeHub::new(), registry(1), Store::default());
+    let hangs = || Counted {
+        store: store.clone(),
+        gate: Some(Arc::new(Semaphore::new(0))),
+        resumable: false,
+    };
+    let streams = [(); 2].map(|()| {
+        let mut stream = follow_read(&registry, &hub, "hangs", hangs());
+        tokio::spawn(async move { stream.next().await })
+    });
+    let mut other = follow(&registry, &hub, "other", &store);
+    let mut first = std::pin::pin!(next_value(&mut other));
+    for stream in streams {
+        let waits = tokio::time::timeout(Duration::from_secs(60), &mut first).await;
+        assert!(
+            waits.is_err(),
+            "somebody still waits for the one that hangs"
+        );
+        stream.abort();
+    }
+    let after = tokio::time::timeout(Duration::from_secs(60), first).await;
+    assert_eq!(after, Ok(0));
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_failed_shared_execution_ends_every_subscriber_and_the_entry() {
     let (hub, registry, store) = (ChangeHub::new(), registry(8), Store::default());
@@ -414,6 +545,17 @@ async fn a_closed_hub_ends_every_subscriber() {
     drop(hub);
     assert!(stream.next().await.is_none());
     assert_eq!(registry.len(), 0);
+}
+
+/// SQLite takes 32,766 binds and PostgreSQL 65,535. The random reads of
+/// `routing_tests::review` show how often SQLite reads from something.
+#[test]
+fn one_statement_holds_as_many_plans_as_the_database_takes() {
+    assert_eq!(most_together(2_000, 4, 2), 32);
+    assert_eq!(most_together(2_000, 1_000, 2), 16);
+    assert_eq!(most_together(100_000, 4, 2), 2);
+    assert_eq!(most_together(2_000, 4, 100), 9);
+    assert_eq!(most_together(2_000, 20_000, 2), 0);
 }
 
 /// The push gate's hash: equal payloads hash equal, a changed one does not.

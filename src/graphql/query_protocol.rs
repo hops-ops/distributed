@@ -5,13 +5,15 @@
 //! while resumable index scopes are limited to Unit/Constant projectors whose
 //! partition exists even for an empty query result.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 #[cfg(any(feature = "sqlite", feature = "postgres"))]
 use sqlx::{Encode, Executor, IntoArguments, Type};
 
 use super::compile::{ExtractedQueryEvidence, QueryResponsePathSegment, SqlPlan};
+#[cfg(any(feature = "sqlite", feature = "postgres"))]
+use super::execute::{ProtocolEvidence, ProtocolRead};
 use super::protocol::{
     DistributedIndexRevision, DistributedLiveMetadata, DistributedLiveMode,
     DistributedQuerySnapshot, DistributedRecordRevision, ProtocolResponseAccumulator,
@@ -22,7 +24,8 @@ use crate::projection::placement::ProjectionBindingState;
 use crate::projection_protocol::{
     CompiledProjectionTopology, PartitionId, ProjectionChangeCursor, ProjectionChangeRead,
     ProjectionLiveRecordBatchRequest, ProjectionLiveRecordRequest, ProjectionPartitionSnapshot,
-    ProjectionPartitionSpec, ProjectionProtocolError, ProjectionScopeCodec, ProjectorTopologyId,
+    ProjectionPartitionSpec, ProjectionProtocolError, ProjectionRecordMetadata,
+    ProjectionScopeCodec, ProjectorTopologyId,
 };
 #[cfg(any(feature = "sqlite", feature = "postgres"))]
 use crate::sqlx_repo::projection_protocol::{
@@ -528,18 +531,15 @@ struct PreparedLiveMetadata {
     changes: Vec<PreparedLiveChange>,
 }
 
-/// Read every record/index evidence row a query result needs, inside the
-/// result's own snapshot (`connection`), and assemble the wire metadata.
+/// Read every record/index evidence row the results of `queries` need, inside
+/// the results' own snapshot (`connection`), and assemble the wire metadata of
+/// each.
 #[cfg(any(feature = "sqlite", feature = "postgres"))]
-pub(crate) async fn finish_protocol_query<DB>(
+pub(crate) async fn finish_protocol_queries<DB>(
     connection: &mut DB::Connection,
     runtime: &QueryProtocolRuntime,
-    role_surface: &Surface,
-    accumulator: &ProtocolResponseAccumulator,
-    plan: &SqlPlan,
-    evidence: ExtractedQueryEvidence,
-    live_resume: Option<RequestedLiveResume>,
-) -> Result<(DistributedQuerySnapshot, Option<DistributedLiveMetadata>), ProjectionProtocolError>
+    queries: Vec<(&SqlPlan, &ProtocolRead, ExtractedQueryEvidence)>,
+) -> Result<Vec<ProtocolEvidence>, ProjectionProtocolError>
 where
     DB: SqlxRepoBackend,
     for<'c> &'c mut DB::Connection: Executor<'c, Database = DB>,
@@ -551,27 +551,67 @@ where
     for<'q> &'q [u8]: Encode<'q, DB> + Type<DB>,
     for<'r> &'r str: sqlx::ColumnIndex<DB::Row>,
 {
-    let prepared = prepare_query_evidence(runtime, role_surface, plan, evidence)?;
+    let mut prepared = Vec::with_capacity(queries.len());
+    // The records of every result, each once: two results may hold one, and a
+    // batch that names a record twice is refused.
+    let mut requests = Vec::new();
+    let mut positions = HashMap::new();
+    for (plan, read, extracted) in queries {
+        let evidence = prepare_query_evidence(runtime, &read.role_surface, plan, extracted)?;
+        let records = evidence.records.iter().map(|record| {
+            let identity = (
+                record.request.topology.digest(),
+                record.request.model().to_string(),
+                record.request.canonical_key_hash,
+            );
+            *positions.entry(identity).or_insert_with(|| {
+                requests.push(record.request.clone());
+                requests.len() - 1
+            })
+        });
+        let records: Vec<usize> = records.collect();
+        prepared.push((read, evidence, records));
+    }
     // Store evidence batches are deliberately capped at 128 to bound one SQL
     // statement. A query snapshot may carry up to 4,096 records, so read it in
     // bounded chunks inside this same database snapshot and preserve positional
     // alignment for the final wire envelope.
-    let mut record_metadata = Vec::with_capacity(prepared.records.len());
-    for records in prepared
-        .records
-        .chunks(crate::projection_protocol::MAX_PROJECTION_EVIDENCE_BATCH_ITEMS)
+    let mut record_metadata = Vec::with_capacity(requests.len());
+    for requests in requests.chunks(crate::projection_protocol::MAX_PROJECTION_EVIDENCE_BATCH_ITEMS)
     {
-        let record_batch = ProjectionLiveRecordBatchRequest::new(
-            records
-                .iter()
-                .map(|record| record.request.clone())
-                .collect(),
-        )?;
-        let batch =
-            read_projection_live_record_batch_in_executor::<DB>(connection, &record_batch).await?;
+        let batch = ProjectionLiveRecordBatchRequest::new(requests.to_vec())?;
+        let batch = read_projection_live_record_batch_in_executor::<DB>(connection, &batch).await?;
         record_metadata.extend(batch.records);
     }
 
+    let mut finished = Vec::with_capacity(prepared.len());
+    for (read, evidence, records) in prepared {
+        let own = records.into_iter().map(|at| record_metadata[at].clone());
+        finished
+            .push(finish_protocol_query::<DB>(connection, read, evidence, own.collect()).await?);
+    }
+    Ok(finished)
+}
+
+#[cfg(any(feature = "sqlite", feature = "postgres"))]
+async fn finish_protocol_query<DB>(
+    connection: &mut DB::Connection,
+    read: &ProtocolRead,
+    prepared: PreparedQueryEvidence,
+    record_metadata: Vec<Option<ProjectionRecordMetadata>>,
+) -> Result<ProtocolEvidence, ProjectionProtocolError>
+where
+    DB: SqlxRepoBackend,
+    for<'c> &'c mut DB::Connection: Executor<'c, Database = DB>,
+    DB::Arguments: IntoArguments<DB>,
+    for<'q> i64: Encode<'q, DB> + Type<DB> + sqlx::Decode<'q, DB>,
+    for<'q> String: Type<DB> + sqlx::Decode<'q, DB>,
+    for<'q> Vec<u8>: Type<DB> + sqlx::Decode<'q, DB>,
+    for<'q> &'q str: Encode<'q, DB> + Type<DB>,
+    for<'q> &'q [u8]: Encode<'q, DB> + Type<DB>,
+    for<'r> &'r str: sqlx::ColumnIndex<DB::Row>,
+{
+    let accumulator = &read.accumulator;
     let mut partitions = Vec::with_capacity(prepared.indexes.projectors.len());
     for projector in &prepared.indexes.projectors {
         let partition = projector
@@ -588,7 +628,7 @@ where
         );
     }
 
-    let (live, live_changes) = match live_resume {
+    let (live, live_changes) = match read.live_resume.clone() {
         Some(requested) => {
             let prepared_live = wire_live_metadata::<DB>(
                 connection,
@@ -619,7 +659,7 @@ where
         snapshot.indexes.clear();
         snapshot.observations.clear();
     }
-    Ok((snapshot, live))
+    Ok(ProtocolEvidence { snapshot, live })
 }
 
 fn prepare_query_evidence(
@@ -954,7 +994,7 @@ fn query_index_budget_allows(index_count: usize) -> bool {
 fn wire_query_snapshot(
     accumulator: &ProtocolResponseAccumulator,
     mut prepared: PreparedQueryEvidence,
-    metadata: Vec<Option<crate::projection_protocol::ProjectionRecordMetadata>>,
+    metadata: Vec<Option<ProjectionRecordMetadata>>,
     partitions: Vec<ProjectionPartitionSnapshot>,
     live_changes: Vec<PreparedLiveChange>,
 ) -> Result<DistributedQuerySnapshot, ProjectionProtocolError> {

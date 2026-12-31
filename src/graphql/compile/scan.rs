@@ -273,14 +273,16 @@ pub(super) fn value_as_u64(v: &Value) -> Option<u64> {
     }
 }
 
-pub(super) fn compile_order_by(
+/// What a scan sorts by in front of the primary key: the columns of
+/// `order_arg` that the role may read, each with its direction. `strict`
+/// refuses the others.
+pub(super) fn order_columns<'v>(
     schema: &TableSchema,
-    order_arg: Option<&Value>,
-    alias: &str,
+    order_arg: Option<&'v Value>,
     allows_column: impl Fn(&str) -> bool,
     strict: bool,
-) -> Result<String, CompileError> {
-    let mut parts = Vec::new();
+) -> Result<Vec<(&'v str, &'v str)>, CompileError> {
+    let mut columns = Vec::new();
     if let Some(Value::List(items)) = order_arg {
         for item in items {
             if let Value::Object(map) = item {
@@ -307,24 +309,38 @@ pub(super) fn compile_order_by(
                         }
                         continue;
                     }
-                    let dir_s = match dir {
+                    let direction = match dir {
                         Value::Enum(e) => e.as_str(),
                         Value::String(s) => s.as_str(),
                         _ => "asc",
                     };
-                    let sql_dir = match dir_s {
-                        "desc" | "desc_nulls_first" | "desc_nulls_last" => "DESC",
-                        _ => "ASC",
-                    };
-                    let nulls = match dir_s {
-                        "asc_nulls_first" | "desc_nulls_first" => " NULLS FIRST",
-                        "asc_nulls_last" | "desc_nulls_last" => " NULLS LAST",
-                        _ => "",
-                    };
-                    parts.push(format!("{alias}.\"{col}\" {sql_dir}{nulls}"));
+                    columns.push((col.as_str(), direction));
                 }
             }
         }
+    }
+    Ok(columns)
+}
+
+pub(super) fn compile_order_by(
+    schema: &TableSchema,
+    order_arg: Option<&Value>,
+    alias: &str,
+    allows_column: impl Fn(&str) -> bool,
+    strict: bool,
+) -> Result<String, CompileError> {
+    let mut parts = Vec::new();
+    for (col, direction) in order_columns(schema, order_arg, allows_column, strict)? {
+        let sql_dir = match direction {
+            "desc" | "desc_nulls_first" | "desc_nulls_last" => "DESC",
+            _ => "ASC",
+        };
+        let nulls = match direction {
+            "asc_nulls_first" | "desc_nulls_first" => " NULLS FIRST",
+            "asc_nulls_last" | "desc_nulls_last" => " NULLS LAST",
+            _ => "",
+        };
+        parts.push(format!("{alias}.\"{col}\" {sql_dir}{nulls}"));
     }
     // Always append PK asc tiebreaker.
     for pk in &schema.primary_key.columns {
@@ -463,6 +479,29 @@ mod strict_order_by_tests {
         assert!(!sql.contains("secret"), "{sql}");
         assert!(!sql.contains("nope"), "{sql}");
         assert!(sql.contains(r#"t0."id" ASC"#), "pk tiebreak: {sql}");
+    }
+
+    /// The statement does not sort by `secret`, so neither may the rules that
+    /// keep its list.
+    #[test]
+    fn the_list_rules_take_the_compiled_order() {
+        use crate::graphql::live_list::LiveList;
+        use crate::table::{RowValue, TableSqlDialect};
+        let schema = item_schema();
+        let perm = |column: &str| matches!(column, "id" | "name");
+        let arg = order_list(vec![("secret", "asc"), ("name", "desc")]);
+        let order_by = order_columns(&schema, Some(&arg), perm, false).unwrap();
+        assert_eq!(order_by, [("name", "desc")]);
+
+        let every_row = crate::graphql::live_engine::all_rows();
+        let sqlite = TableSqlDialect::Sqlite;
+        let list = LiveList::new(&schema, sqlite, &every_row, &order_by, 10, 0).unwrap();
+        let row = ["id", "name", "secret"].map(|column| RowValue::String(column.into()));
+        let place = list.place(|column| {
+            row.iter()
+                .find(|value| **value == RowValue::String(column.into()))
+        });
+        assert_eq!(place, Some(vec![row[1].clone(), row[0].clone()]));
     }
 
     #[test]

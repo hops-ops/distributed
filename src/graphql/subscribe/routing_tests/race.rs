@@ -135,7 +135,7 @@ where
         open.push(reader.await.unwrap());
     }
     let quiet = async {
-        while lock(&engine.change_hub().engine).settled() != Some(WRITERS * COMMITS) {
+        while settled(&engine) != Some(WRITERS * COMMITS) {
             tokio::time::sleep(Duration::from_millis(2)).await;
         }
     };

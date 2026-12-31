@@ -34,6 +34,9 @@ pub struct SqlPlan {
     /// JSON paths (dot-separated response keys) that need hex→base64 rewrite (SQLite Bytes).
     pub bytes_hex_paths: Vec<String>,
     pub tables_touched: Vec<String>,
+    /// How often the statement reads from something, as SQLite counts: each
+    /// time it reads from a `WITH`, that is all the `WITH` reads from as well.
+    pub(crate) reads_from: usize,
     /// Compiler-owned shape for recovering every causal row identity. The
     /// hidden SQL aliases it describes are stripped before GraphQL sees data.
     pub(crate) evidence: QueryEvidencePlan,
@@ -508,6 +511,12 @@ fn compile_statement(
         });
     }
     let (sets, beside): (Vec<_>, Vec<_>) = reads.beside(&mut binds)?.into_iter().unzip();
+    let reads_from = |sql: &str| {
+        let sources = ["FROM ", "JOIN ", "json_each("];
+        let sources = sources.map(|source| sql.matches(source).count());
+        sources.iter().sum::<usize>()
+    };
+    let mut from = reads_from(&sql);
     let sql = if sets.is_empty() {
         sql
     } else {
@@ -518,10 +527,9 @@ fn compile_statement(
         let result = inner.dialect.ops().nested_json(result);
         let mut members = vec![(QUERY_RESULT_KEY.to_string(), result)];
         members.extend(sets.iter().map(|set| set.hidden_key.clone()).zip(beside));
-        format!(
-            "WITH q AS MATERIALIZED (SELECT ({sql}) AS result) SELECT {}",
-            chunked_json_object(inner.dialect, &members)
-        )
+        let shown = chunked_json_object(inner.dialect, &members);
+        from = reads_from(&shown) + from * shown.matches("FROM q").count();
+        format!("WITH q AS MATERIALIZED (SELECT ({sql}) AS result) SELECT {shown}")
     };
     let evidence = QueryEvidencePlan::new(selection.response_key.clone(), evidence_root, sets)
         .map_err(CompileError::Internal)?;
@@ -530,6 +538,7 @@ fn compile_statement(
         binds,
         bytes_hex_paths: bytes_paths,
         tables_touched: std::mem::take(&mut reads.tables),
+        reads_from: from,
         evidence,
         routed: None,
     };
