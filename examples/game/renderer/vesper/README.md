@@ -201,24 +201,29 @@ bash vesper/footage/make.sh jeans kael <work> deps
 [`make.sh`](footage/make.sh) paints the views that the records list, with their settings
 and in their order, so run it again whenever the shape of a face or a leg has changed, with
 an empty `<work>`. A stopped run goes on where it was. On an M5 Max skin takes about an
-hour and a half a figure, the beard up to two hours and the jeans a quarter of one. Run
-one at a time.
+hour and a half a figure, half of one for a head alone, the beard as long as a head and
+the jeans a quarter of an hour. Run one at a time. The beard is baked by `kael.glb`, so
+generate the models before it.
+
+When only the face has changed, the body need not be painted again: keep `<work>` and
+take both folders `head` out of it, the passes and what was painted on them.
 
 Both models have one atlas, so Lyra gets Kael's beard, for whoever wants one, and her brows
-are her own. `lift` in `bake.json` moves the photographed brows up to the strands of the
-mesh, in heights of the head's quarter of the atlas. Measure it again on a new face: with
-the wrong one the brows are double.
+are her own. `brow` in `bake.json` is the ridge of each brow as photographed: across, up and
+half its width, in the head's quarter of the atlas. [The strands](strands.mjs) grow along
+it, so generate the models again after every bake or the brows are double.
 
 - [`shoot.py`](footage/shoot.py) is `paint.py` for what has no atlas. A view starts
   from what earlier views saw of the same places, found by depth.
 - [`fuse.py`](footage/fuse.py) takes the light out first. The views disagree about
   places they share, and the light of each, nine numbers a colour, is what
-  explains most of it. Then it blends tone widely over all views and
-  takes detail from the best one alone, so a seam shows in neither.
+  explains most of it. Then every view says how neighbouring texels differ, the best
+  one loudest, and the skin is what fits these differences and a wide blend of all
+  tones. So no seam shows where one view ends just as the next begins, as beside the nose.
 - [`grow.py`](footage/grow.py) parts a head into skin and hair. A pixel's colour lies
   between the two, and how far along is how much hair there is. It also takes out most
-  of the shade that the photograph has in the sockets and beside the nose, where the
-  game's own light puts it again.
+  of the shade that the photograph has in the sockets and beside the nose, and the shine
+  on the lower lip, where the game's own light puts them again.
 
 The `views` in each `bake.json` are those it was baked from, and
 [`kael.json`](footage/kael.json) records how the dressed ones were painted.
@@ -570,8 +575,8 @@ from 1.7 to 1.5, the largest from 6.5 to 2.8 and from 6.1 to 4.7. The portraits 
 person do not agree with each other either: the largest errors are at the brows, the tip of
 the nose and the chin.
 
-After a new fit, bake the [skin](#photographed-skin) again, measure `--lift` for the
-[beard](footage), and rebuild models and thumbnails. `LIDS` are moves and not places: on
+After a new fit, bake the [skin](#photographed-skin) and the beard again, and rebuild models
+and thumbnails. `LIDS` are moves and not places: on
 these heads they are within 0.3 mm of what they were.
 
 ## Data and layering

@@ -357,6 +357,11 @@ export function eyes(ctx) {
 		uv.setXY(i, x / WIDTH + 0.5, y / WIDTH + 0.5);
 		const [low, high] = lid(x);
 		uv1.setXY(i, high - y, y - low);
+		// The skin beside the outer corner lies as close as the ball is round: under the
+		// lids the ball gives way, or it comes through there.
+		const place = new T.Vector3().fromBufferAttribute(position, i).sub(middle);
+		place.setLength(place.length() - 0.0007 * step(0.2, 1.2, Math.max(y - high, low - y)));
+		position.setXYZ(i, ...place.add(middle));
 	}
 	g.setAttribute('tangent', tangent);
 	g.setAttribute('uv1', uv1);

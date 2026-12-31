@@ -34,8 +34,7 @@ paint() {
 # grow <model>: once both its skin and the beard are baked.
 grow() {
 	[ -f "$bakes/$1/skin.npz" ] && [ -f "$bakes/kael/beard.npz" ] || return 0
-	uv run vesper/footage/grow.py "vesper/skin/$1" "$bakes/$1" "$bakes/kael" \
-		--lift "$(node -p 'JSON.parse(fs.readFileSync(process.argv[1])).lift' "vesper/skin/$1/bake.json")"
+	uv run vesper/footage/grow.py "vesper/skin/$1" "$bakes/$1" "$bakes/kael"
 }
 
 case $layer in
@@ -53,7 +52,7 @@ skin)
 beard)
 	[ "$model" = kael ] || { echo "Lyra has Kael's beard" >&2; exit 1; }
 	record=vesper/footage/kael.json
-	for shoot in actor-head actor actor-high; do capture $shoot; done
+	for shoot in $(views $record " " | tr " " "\n" | cut -d/ -f1 | sort -u); do capture "$shoot"; done
 	uv run vesper/footage/shoot.py "$shoots/kael" "$takes" $(settings $record) $(views $record " ")
 	cp "$takes/actor.json" $record
 	uv run vesper/footage/layers.py beard "$bakes/kael" "$shoots/kael" "$takes" $(views $record " ")

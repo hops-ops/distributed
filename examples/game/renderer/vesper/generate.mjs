@@ -231,11 +231,13 @@ try {
 	for (const name of ['Kael', 'Lyra']) {
 		const path = new URL(`shape/${name.toLowerCase()}.bin`, import.meta.url);
 		const fit = !rest && existsSync(path) ? await readFile(path, 'base64') : null;
-		const encoded = await page.evaluate(async ({ name, fit, rest }) => {
+		const { brow } = JSON.parse(await readFile(new URL(`skin/${name.toLowerCase()}/bake.json`, import.meta.url)));
+		const encoded = await page.evaluate(async ({ name, fit, brow, rest }) => {
 			const { loadData } = await import('/src/character.js');
 			const { assemble, Attribute } = await import('/wardrobe.mjs');
 			const { exportGLB } = await import('/src/export.js');
 			const data = await loadData('/');
+			data.photographedBrow = brow;
 			if (fit) {
 				// Rows of a vertex, or a joint after the last vertex, and how far it moves in micrometres.
 				const rows = new Uint16Array(Uint8Array.fromBase64(fit).buffer);
@@ -304,7 +306,7 @@ try {
 			const bytes = await exportGLB(ctx);
 			ctx.dispose();
 			return new Uint8Array(bytes).toBase64();
-		}, { name, fit, rest: !!rest });
+		}, { name, fit, brow, rest: !!rest });
 		if (rest) {
 			await writeFile(resolve(rest, name.toLowerCase() + '.f32'), Buffer.from(encoded, 'base64'));
 			continue;

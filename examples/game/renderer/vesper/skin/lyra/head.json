@@ -9,6 +9,7 @@
 	"seed": 11,
 	"steps": 8,
 	"strength": 0.8,
+	"relief": 0,
 	"until": 5,
 	"lead": 4,
 	"template": "A raw, unretouched close-up medical photograph, {view}, of a 30 year old woman. She has a full, dense head of dark hair, shaved down three days ago: stubble about one millimetre long covers her whole scalp like an even dark shadow with a clear, soft, rounded hairline, just as dense and dark on the top, the crown and the back of her head as at the sides, down to a straight neckline. Natural, softly arched dark brown eyebrows, short dark eyelashes, natural pink lips. No make-up at all, no facial hair. Light olive skin with clearly visible pores, very fine lines at the eyes, uneven skin tone, slight redness around the nose and on the cheeks, a few small moles and faint freckles. Neutral relaxed expression, mouth closed, eyes open and looking straight ahead. She wears a plain light grey sports tank top with wide straps. No tattoos, no jewellery. Completely even, flat, shadowless light from all sides, no shine on the skin. Empty, plain, uniform mid-grey background with nothing else in the picture. Extremely sharp and high resolution, every hair and pore in focus.",
@@ -23,85 +24,85 @@
 			"name": "Rest_0_002",
 			"prompt": "A raw, unretouched close-up medical photograph, three-quarter view from the subject's left, of a 30 year old woman. She has a full, dense head of dark hair, shaved down three days ago: stubble about one millimetre long covers her whole scalp like an even dark shadow with a clear, soft, rounded hairline, just as dense and dark on the top, the crown and the back of her head as at the sides, down to a straight neckline. Natural, softly arched dark brown eyebrows, short dark eyelashes, natural pink lips. No make-up at all, no facial hair. Light olive skin with clearly visible pores, very fine lines at the eyes, uneven skin tone, slight redness around the nose and on the cheeks, a few small moles and faint freckles. Neutral relaxed expression, mouth closed, eyes open and looking straight ahead. She wears a plain light grey sports tank top with wide straps. No tattoos, no jewellery. Completely even, flat, shadowless light from all sides, no shine on the skin. Empty, plain, uniform mid-grey background with nothing else in the picture. Extremely sharp and high resolution, every hair and pore in focus.",
 			"scale": 1,
-			"kept": 0.2662
+			"kept": 0.2482
 		},
 		{
 			"name": "Rest_0_014",
 			"prompt": "A raw, unretouched close-up medical photograph, three-quarter view from the subject's right, of a 30 year old woman. She has a full, dense head of dark hair, shaved down three days ago: stubble about one millimetre long covers her whole scalp like an even dark shadow with a clear, soft, rounded hairline, just as dense and dark on the top, the crown and the back of her head as at the sides, down to a straight neckline. Natural, softly arched dark brown eyebrows, short dark eyelashes, natural pink lips. No make-up at all, no facial hair. Light olive skin with clearly visible pores, very fine lines at the eyes, uneven skin tone, slight redness around the nose and on the cheeks, a few small moles and faint freckles. Neutral relaxed expression, mouth closed, eyes open and looking straight ahead. She wears a plain light grey sports tank top with wide straps. No tattoos, no jewellery. Completely even, flat, shadowless light from all sides, no shine on the skin. Empty, plain, uniform mid-grey background with nothing else in the picture. Extremely sharp and high resolution, every hair and pore in focus.",
 			"scale": 1,
-			"kept": 0.2784
+			"kept": 0.2533
 		},
 		{
 			"name": "Rest_0_004",
 			"prompt": "A raw, unretouched close-up medical photograph, side view from the subject's left, of a 30 year old woman. She has a full, dense head of dark hair, shaved down three days ago: stubble about one millimetre long covers her whole scalp like an even dark shadow with a clear, soft, rounded hairline, just as dense and dark on the top, the crown and the back of her head as at the sides, down to a straight neckline. Natural, softly arched dark brown eyebrows, short dark eyelashes, natural pink lips. No make-up at all, no facial hair. Light olive skin with clearly visible pores, very fine lines at the eyes, uneven skin tone, slight redness around the nose and on the cheeks, a few small moles and faint freckles. Neutral relaxed expression, mouth closed, eyes open and looking straight ahead. She wears a plain light grey sports tank top with wide straps. No tattoos, no jewellery. Completely even, flat, shadowless light from all sides, no shine on the skin. Empty, plain, uniform mid-grey background with nothing else in the picture. Extremely sharp and high resolution, every hair and pore in focus.",
 			"scale": 1,
-			"kept": 0.3737
+			"kept": 0.3929
 		},
 		{
 			"name": "Rest_0_012",
 			"prompt": "A raw, unretouched close-up medical photograph, side view from the subject's right, of a 30 year old woman. She has a full, dense head of dark hair, shaved down three days ago: stubble about one millimetre long covers her whole scalp like an even dark shadow with a clear, soft, rounded hairline, just as dense and dark on the top, the crown and the back of her head as at the sides, down to a straight neckline. Natural, softly arched dark brown eyebrows, short dark eyelashes, natural pink lips. No make-up at all, no facial hair. Light olive skin with clearly visible pores, very fine lines at the eyes, uneven skin tone, slight redness around the nose and on the cheeks, a few small moles and faint freckles. Neutral relaxed expression, mouth closed, eyes open and looking straight ahead. She wears a plain light grey sports tank top with wide straps. No tattoos, no jewellery. Completely even, flat, shadowless light from all sides, no shine on the skin. Empty, plain, uniform mid-grey background with nothing else in the picture. Extremely sharp and high resolution, every hair and pore in focus.",
 			"scale": 1,
-			"kept": 0.3725
+			"kept": 0.3844
 		},
 		{
 			"name": "Rest_0_006",
 			"prompt": "A raw, unretouched close-up medical photograph, rear view from the subject's left, of a 30 year old woman. She has a full, dense head of dark hair, shaved down three days ago: stubble about one millimetre long covers her whole scalp like an even dark shadow with a clear, soft, rounded hairline, just as dense and dark on the top, the crown and the back of her head as at the sides, down to a straight neckline. Natural, softly arched dark brown eyebrows, short dark eyelashes, natural pink lips. No make-up at all, no facial hair. Light olive skin with clearly visible pores, very fine lines at the eyes, uneven skin tone, slight redness around the nose and on the cheeks, a few small moles and faint freckles. Neutral relaxed expression, mouth closed, eyes open and looking straight ahead. She wears a plain light grey sports tank top with wide straps. No tattoos, no jewellery. Completely even, flat, shadowless light from all sides, no shine on the skin. Empty, plain, uniform mid-grey background with nothing else in the picture. Extremely sharp and high resolution, every hair and pore in focus.",
 			"scale": 1,
-			"kept": 0.3425
+			"kept": 0.3397
 		},
 		{
 			"name": "Rest_0_010",
 			"prompt": "A raw, unretouched close-up medical photograph, rear view from the subject's right, of a 30 year old woman. She has a full, dense head of dark hair, shaved down three days ago: stubble about one millimetre long covers her whole scalp like an even dark shadow with a clear, soft, rounded hairline, just as dense and dark on the top, the crown and the back of her head as at the sides, down to a straight neckline. Natural, softly arched dark brown eyebrows, short dark eyelashes, natural pink lips. No make-up at all, no facial hair. Light olive skin with clearly visible pores, very fine lines at the eyes, uneven skin tone, slight redness around the nose and on the cheeks, a few small moles and faint freckles. Neutral relaxed expression, mouth closed, eyes open and looking straight ahead. She wears a plain light grey sports tank top with wide straps. No tattoos, no jewellery. Completely even, flat, shadowless light from all sides, no shine on the skin. Empty, plain, uniform mid-grey background with nothing else in the picture. Extremely sharp and high resolution, every hair and pore in focus.",
 			"scale": 1,
-			"kept": 0.4973
+			"kept": 0.4955
 		},
 		{
 			"name": "Rest_0_008",
 			"prompt": "A raw, unretouched close-up medical photograph, back view, seen from directly behind, of a 30 year old woman. She has a full, dense head of dark hair, shaved down three days ago: stubble about one millimetre long covers her whole scalp like an even dark shadow with a clear, soft, rounded hairline, just as dense and dark on the top, the crown and the back of her head as at the sides, down to a straight neckline. Natural, softly arched dark brown eyebrows, short dark eyelashes, natural pink lips. No make-up at all, no facial hair. Light olive skin with clearly visible pores, very fine lines at the eyes, uneven skin tone, slight redness around the nose and on the cheeks, a few small moles and faint freckles. Neutral relaxed expression, mouth closed, eyes open and looking straight ahead. She wears a plain light grey sports tank top with wide straps. No tattoos, no jewellery. Completely even, flat, shadowless light from all sides, no shine on the skin. Empty, plain, uniform mid-grey background with nothing else in the picture. Extremely sharp and high resolution, every hair and pore in focus.",
 			"scale": 1,
-			"kept": 0.5097
+			"kept": 0.5009
 		},
 		{
 			"name": "Rest_65_000",
 			"prompt": "A raw, unretouched close-up medical photograph, front view, camera looking down from above, of a 30 year old woman. She has a full, dense head of dark hair, shaved down three days ago: stubble about one millimetre long covers her whole scalp like an even dark shadow with a clear, soft, rounded hairline, just as dense and dark on the top, the crown and the back of her head as at the sides, down to a straight neckline. Natural, softly arched dark brown eyebrows, short dark eyelashes, natural pink lips. No make-up at all, no facial hair. Light olive skin with clearly visible pores, very fine lines at the eyes, uneven skin tone, slight redness around the nose and on the cheeks, a few small moles and faint freckles. Neutral relaxed expression, mouth closed, eyes open and looking straight ahead. She wears a plain light grey sports tank top with wide straps. No tattoos, no jewellery. Completely even, flat, shadowless light from all sides, no shine on the skin. Empty, plain, uniform mid-grey background with nothing else in the picture. Extremely sharp and high resolution, every hair and pore in focus.",
 			"scale": 1,
-			"kept": 0.2838
+			"kept": 0.2951
 		},
 		{
 			"name": "Rest_65_008",
 			"prompt": "A raw, unretouched close-up medical photograph, back view, seen from directly behind, camera looking down from above, of a 30 year old woman. She has a full, dense head of dark hair, shaved down three days ago: stubble about one millimetre long covers her whole scalp like an even dark shadow with a clear, soft, rounded hairline, just as dense and dark on the top, the crown and the back of her head as at the sides, down to a straight neckline. Natural, softly arched dark brown eyebrows, short dark eyelashes, natural pink lips. No make-up at all, no facial hair. Light olive skin with clearly visible pores, very fine lines at the eyes, uneven skin tone, slight redness around the nose and on the cheeks, a few small moles and faint freckles. Neutral relaxed expression, mouth closed, eyes open and looking straight ahead. She wears a plain light grey sports tank top with wide straps. No tattoos, no jewellery. Completely even, flat, shadowless light from all sides, no shine on the skin. Empty, plain, uniform mid-grey background with nothing else in the picture. Extremely sharp and high resolution, every hair and pore in focus.",
 			"scale": 1,
-			"kept": 0.4262
+			"kept": 0.4237
 		},
 		{
 			"name": "Rest_65_004",
 			"prompt": "A raw, unretouched close-up medical photograph, side view from the subject's left, camera looking down from above, of a 30 year old woman. She has a full, dense head of dark hair, shaved down three days ago: stubble about one millimetre long covers her whole scalp like an even dark shadow with a clear, soft, rounded hairline, just as dense and dark on the top, the crown and the back of her head as at the sides, down to a straight neckline. Natural, softly arched dark brown eyebrows, short dark eyelashes, natural pink lips. No make-up at all, no facial hair. Light olive skin with clearly visible pores, very fine lines at the eyes, uneven skin tone, slight redness around the nose and on the cheeks, a few small moles and faint freckles. Neutral relaxed expression, mouth closed, eyes open and looking straight ahead. She wears a plain light grey sports tank top with wide straps. No tattoos, no jewellery. Completely even, flat, shadowless light from all sides, no shine on the skin. Empty, plain, uniform mid-grey background with nothing else in the picture. Extremely sharp and high resolution, every hair and pore in focus.",
 			"scale": 1,
-			"kept": 0.6933
+			"kept": 0.6937
 		},
 		{
 			"name": "Rest_65_012",
 			"prompt": "A raw, unretouched close-up medical photograph, side view from the subject's right, camera looking down from above, of a 30 year old woman. She has a full, dense head of dark hair, shaved down three days ago: stubble about one millimetre long covers her whole scalp like an even dark shadow with a clear, soft, rounded hairline, just as dense and dark on the top, the crown and the back of her head as at the sides, down to a straight neckline. Natural, softly arched dark brown eyebrows, short dark eyelashes, natural pink lips. No make-up at all, no facial hair. Light olive skin with clearly visible pores, very fine lines at the eyes, uneven skin tone, slight redness around the nose and on the cheeks, a few small moles and faint freckles. Neutral relaxed expression, mouth closed, eyes open and looking straight ahead. She wears a plain light grey sports tank top with wide straps. No tattoos, no jewellery. Completely even, flat, shadowless light from all sides, no shine on the skin. Empty, plain, uniform mid-grey background with nothing else in the picture. Extremely sharp and high resolution, every hair and pore in focus.",
 			"scale": 1,
-			"kept": 0.6886
+			"kept": 0.6905
 		},
 		{
 			"name": "Rest_-25_000",
 			"prompt": "A raw, unretouched close-up medical photograph, front view, camera looking up from below the chin, of a 30 year old woman. She has a full, dense head of dark hair, shaved down three days ago: stubble about one millimetre long covers her whole scalp like an even dark shadow with a clear, soft, rounded hairline, just as dense and dark on the top, the crown and the back of her head as at the sides, down to a straight neckline. Natural, softly arched dark brown eyebrows, short dark eyelashes, natural pink lips. No make-up at all, no facial hair. Light olive skin with clearly visible pores, very fine lines at the eyes, uneven skin tone, slight redness around the nose and on the cheeks, a few small moles and faint freckles. Neutral relaxed expression, mouth closed, eyes open and looking straight ahead. She wears a plain light grey sports tank top with wide straps. No tattoos, no jewellery. Completely even, flat, shadowless light from all sides, no shine on the skin. Empty, plain, uniform mid-grey background with nothing else in the picture. Extremely sharp and high resolution, every hair and pore in focus.",
 			"scale": 1,
-			"kept": 0.6804
+			"kept": 0.6837
 		},
 		{
 			"name": "Rest_-25_002",
 			"prompt": "A raw, unretouched close-up medical photograph, three-quarter view from the subject's left, camera looking up from below the chin, of a 30 year old woman. She has a full, dense head of dark hair, shaved down three days ago: stubble about one millimetre long covers her whole scalp like an even dark shadow with a clear, soft, rounded hairline, just as dense and dark on the top, the crown and the back of her head as at the sides, down to a straight neckline. Natural, softly arched dark brown eyebrows, short dark eyelashes, natural pink lips. No make-up at all, no facial hair. Light olive skin with clearly visible pores, very fine lines at the eyes, uneven skin tone, slight redness around the nose and on the cheeks, a few small moles and faint freckles. Neutral relaxed expression, mouth closed, eyes open and looking straight ahead. She wears a plain light grey sports tank top with wide straps. No tattoos, no jewellery. Completely even, flat, shadowless light from all sides, no shine on the skin. Empty, plain, uniform mid-grey background with nothing else in the picture. Extremely sharp and high resolution, every hair and pore in focus.",
 			"scale": 1,
-			"kept": 0.6506
+			"kept": 0.6468
 		},
 		{
 			"name": "Rest_-25_014",
 			"prompt": "A raw, unretouched close-up medical photograph, three-quarter view from the subject's right, camera looking up from below the chin, of a 30 year old woman. She has a full, dense head of dark hair, shaved down three days ago: stubble about one millimetre long covers her whole scalp like an even dark shadow with a clear, soft, rounded hairline, just as dense and dark on the top, the crown and the back of her head as at the sides, down to a straight neckline. Natural, softly arched dark brown eyebrows, short dark eyelashes, natural pink lips. No make-up at all, no facial hair. Light olive skin with clearly visible pores, very fine lines at the eyes, uneven skin tone, slight redness around the nose and on the cheeks, a few small moles and faint freckles. Neutral relaxed expression, mouth closed, eyes open and looking straight ahead. She wears a plain light grey sports tank top with wide straps. No tattoos, no jewellery. Completely even, flat, shadowless light from all sides, no shine on the skin. Empty, plain, uniform mid-grey background with nothing else in the picture. Extremely sharp and high resolution, every hair and pore in focus.",
 			"scale": 1,
-			"kept": 0.6511
+			"kept": 0.6452
 		}
 	]
 }
