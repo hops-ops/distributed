@@ -299,6 +299,13 @@ through `createDistributedSvelteKitServer`'s `renew(event)`, per request, and
 rejects its `load` with a 401 `GraphqlHttpError` when that fails (see
 `js/README.md`).
 
+Ending the authorization generation closes every socket at once. With a cookie
+session the credential does not tell two users apart, and the server keeps the
+user of the upgrade request until the socket closes. The next subscription dials
+a new one without a backoff. The server does not end a socket when its cookie
+session ends: it closes when a verified identity expires or after
+`WebsocketLimits::max_lifetime`.
+
 A lost connection is not a query error. The query keeps its data, status and
 `errors`; its `live` state is `reconnecting` until the reopened stream delivers
 a frame, and an HTTP refresh that fails meanwhile adds no error either. The

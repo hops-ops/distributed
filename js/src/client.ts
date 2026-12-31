@@ -1,8 +1,14 @@
+import { backoffDelay, defaultScheduler, unrefTimer } from './lib/backoff.js';
 import {
 	createAuthRenewal,
 	sameAuthCredential,
 	snapshotAuthCredential
 } from './identity.js';
+import {
+	LIVE_FAILURE_RETRY_BASE_MS,
+	LIVE_FAILURE_RETRY_JITTER,
+	LIVE_FAILURE_RETRY_MAX_MS
+} from './replica/distributed-replica/constants.js';
 import { createDistributedReplica } from './replica/distributed-replica/index.js';
 import { createReplicaGraphqlTransport, type ReplicaGraphqlTransport } from './replica/graphql-transport.js';
 import type {
@@ -31,7 +37,13 @@ type SessionHydration = Readonly<{
 }>;
 
 export type DistributedSessionSource = Readonly<{
-	/** Current credential. HTTP, WS, and commands all call this exact source. */
+	/**
+	 * Current credential. HTTP, WS, and commands all call this exact source.
+	 *
+	 * When it rejects, what is on screen is dropped, `onAuthError` is told, and
+	 * requests fail with its error. It is asked again after a delay that grows
+	 * from 1 s to 30 s, on a notification, or on `invalidateAuthorization()`.
+	 */
 	getAuth(): GqlAuth | Promise<GqlAuth>;
 	/**
 	 * Fresh server page data received together with the current credential.
@@ -181,7 +193,7 @@ export function createDistributedClient<TCommands>(
 	const auth = createAuthorizationFence(
 		options.session,
 		() => replica?.invalidateAuthorization(),
-		options.onAuthError,
+		options,
 		(transfer) => {
 			const active = replica?.scope;
 			if (
@@ -297,7 +309,7 @@ export function createDistributedClient<TCommands>(
 			return commandRuntime?.preload?.() ?? Promise.resolve();
 		},
 		invalidateAuthorization(): void {
-			if (!destroyed) replica!.invalidateAuthorization();
+			if (!destroyed) auth.restart();
 		},
 		destroy(): void {
 			if (destroyed) return;
@@ -326,11 +338,16 @@ export function prefetchReplicaOperation<TData, TVariables extends GraphqlVariab
 function createAuthorizationFence(
 	source: DistributedSessionSource,
 	invalidate: () => void,
-	onError: ((error: unknown) => void) | undefined,
+	{ onAuthError, replica: { scheduler = defaultScheduler, random } = {} }: Pick<
+		CreateDistributedClientOptions<unknown>,
+		'onAuthError' | 'replica'
+	>,
 	refresh: (transfer: SessionHydration) => boolean
 ): Readonly<{
 	read(): Promise<GqlAuth>;
 	renew(refused: GqlAuth): Promise<boolean>;
+	/** Everything on screen asks again, and so asks the source, now. */
+	restart(): void;
 	dispose(): void;
 }> {
 	let current: Readonly<GqlAuth> | undefined;
@@ -338,7 +355,17 @@ function createAuthorizationFence(
 	const seenAuthorities = new WeakSet<DistributedHydrationAuthority>();
 	let queue = Promise.resolve();
 	let disposed = false;
-	const read = (): Promise<GqlAuth> => {
+	/** Rounds in a row in which the source rejected. */
+	let failures = 0;
+	/** While set, the source rejected with `refusal` and is not asked. */
+	let retry: unknown;
+	let refusal: unknown;
+	const restart = (): void => {
+		scheduler.clearTimeout(retry);
+		retry = undefined;
+		invalidate();
+	};
+	const ask = (): Promise<GqlAuth> => {
 		const candidate = (async () => {
 			// Capture the credential and its independent server transfer together,
 			// synchronously at notification time. A queued read would observe a
@@ -348,29 +375,24 @@ function createAuthorizationFence(
 			return { auth: await credential, transfer };
 		})();
 		const transition = queue.then(async () => {
-			try {
-				const { auth, transfer } = await candidate;
-				const next = snapshotAuthCredential(auth);
-				if (
-					current !== undefined &&
-					!sameAuthCredential(current, next)
-				) {
-					const freshTransfer = transfer !== undefined &&
-						!seenHydrations.has(transfer.hydration) &&
-						!seenAuthorities.has(transfer.authority);
-					if (!freshTransfer || !refresh(transfer)) invalidate();
-				}
-				current = next;
-				if (transfer !== undefined) {
-					seenHydrations.add(transfer.hydration);
-					seenAuthorities.add(transfer.authority);
-				}
-				return next;
-			} catch (error) {
-				current = undefined;
-				invalidate();
-				throw error;
+			const { auth, transfer } = await candidate;
+			const next = snapshotAuthCredential(auth);
+			if (
+				current !== undefined &&
+				!sameAuthCredential(current, next)
+			) {
+				const freshTransfer = transfer !== undefined &&
+					!seenHydrations.has(transfer.hydration) &&
+					!seenAuthorities.has(transfer.authority);
+				if (!freshTransfer || !refresh(transfer)) invalidate();
 			}
+			current = next;
+			failures = 0;
+			if (transfer !== undefined) {
+				seenHydrations.add(transfer.hydration);
+				seenAuthorities.add(transfer.authority);
+			}
+			return next;
 		});
 		queue = transition.then(
 			() => undefined,
@@ -378,26 +400,57 @@ function createAuthorizationFence(
 		);
 		return transition;
 	};
+	const read = async (): Promise<GqlAuth> => {
+		if (retry !== undefined) throw refusal;
+		try {
+			return await ask();
+		} catch (error) {
+			current = undefined;
+			if (retry === undefined && !disposed) {
+				refusal = error;
+				failures += 1;
+				retry = scheduler.setTimeout(
+					restart,
+					backoffDelay(failures, {
+						baseMs: LIVE_FAILURE_RETRY_BASE_MS,
+						maxMs: LIVE_FAILURE_RETRY_MAX_MS,
+						jitter: LIVE_FAILURE_RETRY_JITTER,
+						...(random === undefined ? {} : { random })
+					})
+				);
+				unrefTimer(retry);
+				// Nothing was shown since the round before.
+				if (failures === 1) invalidate();
+				onAuthError?.(error);
+			}
+			throw error;
+		}
+	};
+	// Not `read`: the refused request fails with its 401, and the next one
+	// finds out that the source rejects.
 	const renew = createAuthRenewal(
-		read,
+		ask,
 		source.renew === undefined
 			? undefined
 			: () => (disposed ? Promise.resolve() : source.renew!()),
-		onError
+		onAuthError
 	);
 	const unsubscribe = source.subscribe?.(() => {
 		if (disposed) return;
-		void read().catch((error: unknown) => onError?.(error));
+		if (retry !== undefined) restart();
+		else read().catch(() => undefined);
 	});
 	// Snapshot the bind-time credential so a later first request can fence a
 	// token refresh that retained the same unverified JWT subject.
-	void read().catch((error: unknown) => onError?.(error));
+	read().catch(() => undefined);
 	return Object.freeze({
 		read,
 		renew,
+		restart,
 		dispose(): void {
 			if (disposed) return;
 			disposed = true;
+			scheduler.clearTimeout(retry);
 			unsubscribe?.();
 		}
 	});

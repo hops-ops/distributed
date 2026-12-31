@@ -270,6 +270,10 @@ export class LiveCoordinator {
 		this.#inFlight.clear();
 	}
 
+	disconnect(): void {
+		this.#transport?.disconnect?.();
+	}
+
 	fetch<TData, TVariables extends GraphqlVariables>(
 		watch: ReplicaWatchState<TData, TVariables>,
 		force: boolean

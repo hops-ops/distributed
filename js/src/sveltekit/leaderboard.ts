@@ -124,7 +124,8 @@ export async function loadDistributedLeaderboard<
  * subscription over the client's WebSocket; every push replaces the whole
  * result (server-ranked rows are never merged into the replica). A stream
  * that loses its connection is reopened after a jittered backoff (1 s,
- * doubling to 30 s); its first frame is the current board.
+ * doubling to 30 s); its first frame is the current board. When the session
+ * ends, so does the board: it may hold rows of the member who was signed in.
  */
 export function useDistributedLeaderboard<
 	TData,
@@ -153,13 +154,13 @@ export function createDistributedLeaderboardStore<
 	options: UseDistributedLeaderboardOptions<TData> = {}
 ): DistributedLeaderboardStore<DistributedLeaderboardSnapshot<TData>> {
 	const inBrowser = options.browser ?? typeof window !== 'undefined';
-	const initial: DistributedLeaderboardSnapshot<TData> = Object.freeze({
-		data: options.initial,
-		error: null,
-		live: 'off'
-	});
-	return readable(initial, (set) => {
-		if (!inBrowser) return undefined;
+	const begin = (data: TData | undefined): DistributedLeaderboardSnapshot<TData> =>
+		Object.freeze({ data, error: null, live: 'off' });
+	let initial = begin(options.initial);
+	/** Follow the operation for one session; returns the stop. */
+	const follow = (
+		set: (value: DistributedLeaderboardSnapshot<TData>) => void
+	): (() => void) => {
 		let current = initial;
 		const update = (next: Partial<DistributedLeaderboardSnapshot<TData>>): void => {
 			current = Object.freeze({ ...current, ...next });
@@ -173,7 +174,7 @@ export function createDistributedLeaderboardStore<
 		// Results carry no version. A live frame is always newer than the
 		// initial query, which was sent before the first stream opened.
 		let liveDelivered = false;
-		if (options.initial === undefined) {
+		if (initial.data === undefined) {
 			transport
 				.query<TData, TVariables>(operation.document, variables, controller.signal)
 				.then((result) => {
@@ -245,6 +246,26 @@ export function createDistributedLeaderboardStore<
 			controller.abort();
 			if (retry !== undefined) scheduler.clearTimeout(retry);
 			close();
+		};
+	};
+	let { session } = transport;
+	return readable(initial, (set) => {
+		if (!inBrowser) return undefined;
+		let stop = (): void => undefined;
+		const start = (): void => {
+			stop();
+			if (session.aborted) {
+				({ session } = transport);
+				initial = begin(undefined);
+				set(initial);
+			}
+			session.addEventListener('abort', start);
+			stop = follow(set);
+		};
+		start();
+		return () => {
+			session.removeEventListener('abort', start);
+			stop();
 		};
 	});
 }

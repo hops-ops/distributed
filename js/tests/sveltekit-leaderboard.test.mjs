@@ -59,6 +59,7 @@ test('a leaderboard store starts from the server result and follows live pushes'
 	let observer;
 	let closed = 0;
 	const transport = {
+		session: new AbortController().signal,
 		query: async () => {
 			throw new Error('initial data was given; no query expected');
 		},
@@ -89,6 +90,7 @@ test('a leaderboard store starts from the server result and follows live pushes'
 test('without initial data the browser store queries; on the server it stays idle', async () => {
 	let queries = 0;
 	const transport = {
+		session: new AbortController().signal,
 		query: async () => {
 			queries += 1;
 			return { data: { xpLeaderboard: [{ rank: 0, member: 'cat', score: 5 }] } };
@@ -121,6 +123,7 @@ function scriptedStore(options = {}) {
 	const streams = [];
 	const queries = [];
 	const transport = {
+		session: new AbortController().signal,
 		query: () => new Promise((resolve) => queries.push(resolve)),
 		live(_document, _variables, observer) {
 			const stream = { observer, closed: false };

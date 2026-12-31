@@ -300,9 +300,10 @@ fn build_session(
 ) -> Session {
     let mut vars = HashMap::new();
 
-    // Untrusted payload first.
+    // Untrusted payload first, in the spelling of a metadata key: a claim in
+    // capitals must not hide the trusted one from `Session::get`.
     for (k, v) in payload_vars {
-        vars.insert(k, v);
+        vars.insert(k.to_ascii_lowercase(), v);
     }
 
     // Trusted metadata wins — overwrites any payload-supplied key.
@@ -343,4 +344,18 @@ pub async fn serve_grpc(service: Arc<Service>, addr: &str) -> Result<(), GrpcSer
         .serve(addr)
         .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_payload_claim_in_capitals_does_not_hide_the_trusted_one() {
+        let mut metadata = tonic::metadata::MetadataMap::new();
+        metadata.insert("x-tenant", "trusted".parse().unwrap());
+        let payload = HashMap::from([("X-Tenant".to_string(), "forged".to_string())]);
+        let session = build_session(&metadata, payload);
+        assert_eq!(session.get("X-Tenant"), Some("trusted"));
+    }
 }

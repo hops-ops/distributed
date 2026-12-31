@@ -1633,23 +1633,6 @@ pub async fn row_filtered_surface_never_exposes_partition_wide_live_activity(db:
     assert_eq!(metadata["snapshot"]["observations"], json!([]));
 }
 
-type Socket =
-    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
-
-/// The next GraphQL message. The server also pings, and on a slow machine that
-/// can come first.
-async fn next_message(socket: &mut Socket) -> Value {
-    loop {
-        let message = socket.next().await.expect("the connection goes on");
-        let message = message.expect("a valid frame");
-        match message {
-            WsMessage::Text(text) => return serde_json::from_str(&text).unwrap(),
-            WsMessage::Ping(_) => {}
-            other => panic!("no GraphQL message: {other:?}"),
-        }
-    }
-}
-
 async fn query_over_http_and_graphql_ws(
     address: std::net::SocketAddr,
     document: &str,
@@ -1694,8 +1677,13 @@ async fn query_over_http_and_graphql_ws(
         ))
         .await
         .expect("GraphQL WS init");
+    let acknowledgement = socket
+        .next()
+        .await
+        .expect("GraphQL WS acknowledgement")
+        .expect("valid GraphQL WS acknowledgement");
     assert_eq!(
-        next_message(&mut socket).await,
+        serde_json::from_str::<Value>(acknowledgement.to_text().unwrap()).unwrap(),
         json!({ "type": "connection_ack" })
     );
     socket
@@ -1710,7 +1698,12 @@ async fn query_over_http_and_graphql_ws(
         ))
         .await
         .expect("GraphQL WS query");
-    let next = next_message(&mut socket).await;
+    let next = socket
+        .next()
+        .await
+        .expect("GraphQL WS next frame")
+        .expect("valid GraphQL WS next frame");
+    let next: Value = serde_json::from_str(next.to_text().unwrap()).unwrap();
     assert_eq!(next["type"], "next", "{next}");
     (http, next["payload"].clone())
 }
@@ -1862,7 +1855,11 @@ async fn exercise_query_transport(db: Db, mode: QueryGatewayMode) {
         ))
         .await
         .unwrap();
-    assert_eq!(next_message(&mut socket).await["type"], "connection_ack");
+    let ack = socket.next().await.unwrap().unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(ack.to_text().unwrap()).unwrap()["type"],
+        "connection_ack"
+    );
     socket
         .send(WsMessage::Text(
             json!({"id":"live-proof", "type":"subscribe", "payload":{"query":LIVE_SUBSCRIPTION}})
@@ -1871,6 +1868,19 @@ async fn exercise_query_transport(db: Db, mode: QueryGatewayMode) {
         ))
         .await
         .unwrap();
+    // The server pings a quiet socket every third of its idle timeout, which a
+    // slow run of this test reaches. A ping is no frame.
+    async fn text<S>(socket: &mut S) -> String
+    where
+        S: futures_util::Stream<Item = Result<WsMessage, tokio_tungstenite::tungstenite::Error>>
+            + Unpin,
+    {
+        loop {
+            if let WsMessage::Text(text) = socket.next().await.unwrap().unwrap() {
+                return text.to_string();
+            }
+        }
+    }
     let mut frames = Vec::new();
     for position in 1..=3 {
         if position > 1 {
@@ -1882,9 +1892,8 @@ async fn exercise_query_transport(db: Db, mode: QueryGatewayMode) {
             )
             .await;
         }
-        let frame = tokio::time::timeout(HUNG, next_message(&mut socket))
-            .await
-            .unwrap();
+        let frame = tokio::time::timeout(HUNG, text(&mut socket)).await.unwrap();
+        let frame: Value = serde_json::from_str(&frame).unwrap();
         assert_eq!(frame["id"], "live-proof");
         assert_eq!(frame["type"], "next");
         let title = if position == 1 {
@@ -1911,7 +1920,7 @@ async fn exercise_query_transport(db: Db, mode: QueryGatewayMode) {
             distributed::read_model::ReadModelChange::new(["causal_query_views"]),
         );
         assert!(
-            tokio::time::timeout(Duration::from_millis(350), next_message(&mut socket))
+            tokio::time::timeout(Duration::from_millis(350), text(&mut socket))
                 .await
                 .is_err(),
             "nothing was committed since position {position}"
@@ -2917,6 +2926,9 @@ async fn serve(router: axum::Router) -> Server {
     }
 }
 
+type Socket =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
 #[cfg(feature = "gateway-graphql-native")]
 pub async fn hundred_subscribers_one_upstream_over_embedded_websockets(db: Db) {
     hundred_subscribers_one_upstream(db, false).await;
@@ -2972,21 +2984,29 @@ kHmPRiazukxPLb6ilpRAewjW8nihRANCAATDskChT+Altkm9X7MI69T3IUmrQU0L
         );
         let (mut socket, _) = tokio_tungstenite::connect_async(request).await.unwrap();
         socket.send(WsMessage::Text(json!({"type":"connection_init","payload":{"authorization":format!("Bearer {token}")}}).to_string().into())).await.unwrap();
-        let ack = tokio::time::timeout(HUNG, next_message(&mut socket))
+        let ack = tokio::time::timeout(HUNG, socket.next())
             .await
+            .unwrap()
+            .unwrap()
             .unwrap();
-        assert_eq!(ack["type"], "connection_ack");
+        assert!(
+            matches!(ack,WsMessage::Text(ref text) if serde_json::from_str::<Value>(text).unwrap()["type"]=="connection_ack"),
+            "{ack:?}"
+        );
         socket
     }
     async fn next(socket: &mut Socket, id: &str, title: &str) -> Value {
         tokio::time::timeout(HUNG, async {
             loop {
-                let value = next_message(socket).await;
-                if matches!(value["type"].as_str(), Some("next" | "data")) {
-                    assert_eq!(value["id"], id);
-                    assert!(value["payload"].get("errors").is_none(), "{value}");
-                    if value["payload"]["data"]["causal_query_views"][0]["title"] == title {
-                        return value["payload"].clone();
+                let message = socket.next().await.unwrap().unwrap();
+                if let WsMessage::Text(text) = message {
+                    let value: Value = serde_json::from_str(&text).unwrap();
+                    if matches!(value["type"].as_str(), Some("next" | "data")) {
+                        assert_eq!(value["id"], id);
+                        assert!(value["payload"].get("errors").is_none(), "{value}");
+                        if value["payload"]["data"]["causal_query_views"][0]["title"] == title {
+                            return value["payload"].clone();
+                        }
                     }
                 }
             }
@@ -3228,9 +3248,11 @@ kHmPRiazukxPLb6ilpRAewjW8nihRANCAATDskChT+Altkm9X7MI69T3IUmrQU0L
                 .unwrap();
             let answer = tokio::time::timeout(HUNG, async {
                 loop {
-                    let value = next_message(&mut socket).await;
-                    if value["id"] == "stale" {
-                        return value;
+                    if let WsMessage::Text(text) = socket.next().await.unwrap().unwrap() {
+                        let value: Value = serde_json::from_str(&text).unwrap();
+                        if value["id"] == "stale" {
+                            return value;
+                        }
                     }
                 }
             })
@@ -3555,6 +3577,12 @@ async fn worker_live_coordinator_uses_actual_oidc_origin() {
 
 #[cfg(feature = "gateway-graphql-native")]
 on_each_dialect! {
+    tenants::{
+        an_answer_kept_for_one_tenant_is_not_given_to_another,
+        two_tenants_who_ask_at_once_do_not_share_the_answer,
+        two_tenants_do_not_share_a_live_read_of_the_gateway,
+        a_commit_of_one_tenant_reaches_no_live_read_of_another,
+    }
     upstream::{
         a_quiet_subscriber_gets_the_next_change_embedded,
         a_quiet_subscriber_gets_the_next_change_remote,
@@ -3630,4 +3658,5 @@ on_each_dialect! {
 
 mod difference_review;
 mod load;
+mod tenants;
 mod upstream;
