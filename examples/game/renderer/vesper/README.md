@@ -223,8 +223,9 @@ it, so generate the models again after every bake or the brows are double.
   tones. So no seam shows where one view ends just as the next begins, as beside the nose.
 - [`grow.py`](footage/grow.py) parts a head into skin and hair. A pixel's colour lies
   between the two, and how far along is how much hair there is. It also takes out most
-  of the shade that the photograph has in the sockets and beside the nose, and the shine
-  on the lower lip, where the game's own light puts them again.
+  of the shade that the photograph has in the sockets and beside the nose, and gives both
+  lips one colour with their creases left, where the game's own light puts shade and shine
+  again. The light that the edge of a lip and the corners of a mouth catch goes too.
 - **A painter's eye is not where the mesh has it**: Lyra's was 3 to 4 mm too low and the inner
   ends of the brows as much, so the painted lid with its lashes lay on the cheek as a red
   strip. `skin/<model>/eyes.json` pairs places on the lids and brows of the front picture with
@@ -233,8 +234,12 @@ it, so generate the models again after every bake or the brows are double.
   the lower lashes are the photograph's. The upper lashes are not: the painted lid is half as
   high as ours, and their roots would be drawn out over all of it. Nor is the black line that
   they make on the edge of that lid: on the mesh the edge is a flat rim, and has the colour of
-  flesh in the shade. What is behind it no picture shows, and it is flesh too. Mark the eyes
-  again after a new shoot or a new fit.
+  flesh in the shade. What is behind it no picture shows, and it is flesh too. Outside the outer
+  corner the picture has the tips of its lashes, and ours has bare skin.
+- **Nor its mouth**: painted lips that reach past those of the mesh are stripes on the skin
+  above it. The `mouth` of `eyes.json` pairs both edges of both lips in the same way, and says
+  for the rest of `grow.py` where the lips are. What a closed mouth hides has their colour.
+  Mark eyes and mouth again after a new shoot or a new fit.
 
 The `views` in each `bake.json` are those it was baked from, and
 [`kael.json`](footage/kael.json) records how the dressed ones were painted.
@@ -638,12 +643,15 @@ uv run vesper/swap/judge.py score <out> --set into-held             # reads <out
   top and lobe by eye, in `<shots>/held/ears.json`.
 - **A change** of one part is judged against the part as it was. Mix the new pictures with
   `--base <shots>/mixed/into-held` of the earlier round, or the photographs get the tones
-  of the new skin. `mix.py` stops if such a picture differs from its base away from the
-  part: a few stray pixels at the outline of a head once counted as eye, and left smudges
-  beside it that the judges found before they looked at the eyes. Put `<n>-untouched.png`
-  and each version of the part, by any name, in one folder. The photographs were painted
-  over the mesh of their day: after a new fit of the head a part no longer lies exactly
-  where they have it, and that counts against the new one.
+  of the new skin. Mix the old ones again with `--place <new shots>`: a part goes where
+  its greys fit best, so lips of another colour moved a whole jaw by up to two pixels, and
+  one of the two pictures had a streak at its border. `mix.py` stops if such a picture
+  differs from its base away from the part: a few stray pixels at the outline of a head
+  once counted as eye, and left smudges beside it that the judges found before they looked
+  at the eyes. Put `<n>-untouched.png` and each version of the part, by any name, in one
+  folder. The photographs were painted over the mesh of their day: after a new fit of the
+  head a part no longer lies exactly where they have it, and that counts against the new
+  one.
 - **The border** of a part is bent to meet the photograph, and an eyeball is not. Up to the
   fourth round it was: irises had a straight side and the lamp in them was slanted, and
   judges named both. A part is not blurred to match. At the edge of a lid ours was clearly

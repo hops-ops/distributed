@@ -131,53 +131,84 @@ def tone(color, off, sigma):
 
 
 def moved(head, shoot, painted, marks):
-    """The head's quarter with what is around the eyes from one picture, each place of it
-    where the mesh has it. All in logarithms."""
+    """The head's quarter with what is around the eyes and the mouth from one picture, each
+    place of it where the mesh has it. All in logarithms."""
     q = len(head)
     u, v, part, _ = baker.passes(shoot, marks["view"])
     picture = as_logs(cv2.imread(str(painted / f"{marks['view']}.png"))[..., :3])
-    pairs = np.array(marks["marks"])
-    middle = pairs[:, 2:].mean(0)
-    # Of an eye with its brow, in pixels. Around it, all is where the painter has it.
-    reach = np.array([98, 66]) * len(u) / 1536
-    eyes = [pairs[pairs[:, 2] < middle[0], 2:].mean(0), pairs[pairs[:, 2] > middle[0], 2:].mean(0)]
-    away = lambda at: np.minimum(*(np.linalg.norm((at - eye) / reach, axis=-1) for eye in eyes))
-    turns = np.linspace(0, 2 * np.pi, 24, endpoint=False)
-    still = np.concatenate([eye + reach * np.stack([np.cos(turns), np.sin(turns)], 1) for eye in eyes])
-    still = still[away(still) > 0.99]
-    shift = RBFInterpolator(
-        np.r_[pairs[:, 2:], still], np.r_[pairs[:, :2] - pairs[:, 2:], 0 * still], smoothing=2, kernel="thin_plate_spline"
-    )
-    # Which pixel shows a texel. One on or behind the edge of a lid has the flesh from a
-    # millimetre before it: the painter's edge is not quite there.
+    pixel = len(u) / 1536
+    # One on or behind the edge of a lid has the flesh from a millimetre before it: the
+    # painter's edge is not quite there.
     ball = part == 2
     skin = (part == 1) & (cv2.dilate(ball.astype(np.uint8), np.ones((5, 5), np.uint8)) == 0)
-    y, x = np.nonzero(skin & (away(np.dstack(np.meshgrid(*[np.arange(len(u)) + 0.5] * 2))) < 1.3))
-    places = np.stack([2 * u[y, x], 2 * v[y, x] - 1], 1) * q - 0.5
-    pixels = np.stack([x, y], 1) + 0.5
-    low, high = places.min(0).astype(int), places.max(0).astype(int)
-    box = np.s_[low[1] : high[1], low[0] : high[0]]
-    texels = np.stack(np.mgrid[box][::-1], -1).reshape(-1, 2).astype(float)
-    seen = LinearNDInterpolator(places, pixels)(texels)
-    off, near = cKDTree(places).query(texels)
-    hidden = (off > 1.2 * np.sqrt(4 * np.median(spread(u, v, q)[y, x]))) | np.isnan(seen[:, 0])
-    edge = pixels[near[hidden]]
-    balls = np.argwhere(ball)[:, ::-1] + 0.5
-    centers = [balls[balls[:, 0] < middle[0]].mean(0), balls[balls[:, 0] > middle[0]].mean(0)]
-    out = edge - np.where(edge[:, :1] < middle[0], *centers)
-    seen[hidden] = edge + out / np.linalg.norm(out, axis=1)[:, None] * len(u) / 1536
-    share = (1 - smoothstep(0.75, 1, away(seen))).reshape(high[1] - low[1], -1)
-    from_ = (seen + shift(seen)).reshape(*share.shape, 2).astype(np.float32) - 0.5
-    around = cv2.remap(picture, from_[..., 0], from_[..., 1], cv2.INTER_CUBIC)
-    # The picture has the light of its shoot, and the map no longer has it.
-    both = np.exp(-(((share - 0.4) / 0.2) ** 2)) * (share > 0)
-    light = blur((head[box] - around) * both[..., None], q / 40) / (blur(both.astype(np.float32), q / 40)[..., None] + 1e-4)
+    everywhere = np.dstack(np.meshgrid(*[np.arange(len(u)) + 0.5] * 2))
     out = head.copy()
-    # What no view of a face shows of a lid is flesh, and not the lashes before it.
-    behind = cv2.GaussianBlur(hidden.reshape(share.shape).astype(np.float32), (0, 0), 1)
-    around += 0.8 * behind[..., None] * (np.log(FLESH) - light - around)
-    out[box] += share[..., None] * (around + light - head[box])
+
+    def bent(pairs, centers, reach, inside, flesh, much=1, line=1):
+        """What lies within `reach` pixels of the centers. What no picture shows, and `line` texels
+        across its edge, is as `much` flesh, and the rest is what is seen `inside` of the edge."""
+        away = lambda at: np.min([np.linalg.norm((at - c) / reach, axis=-1) for c in centers], axis=0)
+        turns = np.linspace(0, 2 * np.pi, 24, endpoint=False)
+        still = np.concatenate([c + reach * np.stack([np.cos(turns), np.sin(turns)], 1) for c in centers])
+        still = still[away(still) > 0.99]
+        shift = RBFInterpolator(
+            np.r_[pairs[:, 2:], still], np.r_[pairs[:, :2] - pairs[:, 2:], 0 * still], smoothing=2, kernel="thin_plate_spline"
+        )
+        # Which pixel shows a texel.
+        y, x = np.nonzero(skin & (away(everywhere) < 1.3))
+        places = np.stack([2 * u[y, x], 2 * v[y, x] - 1], 1) * q - 0.5
+        pixels = np.stack([x, y], 1) + 0.5
+        low, high = places.min(0).astype(int), places.max(0).astype(int)
+        box = np.s_[low[1] : high[1], low[0] : high[0]]
+        texels = np.stack(np.mgrid[box][::-1], -1).reshape(-1, 2).astype(float)
+        seen = LinearNDInterpolator(places, pixels)(texels)
+        off, near = cKDTree(places).query(texels)
+        hidden = (off > 1.2 * np.sqrt(4 * np.median(spread(u, v, q)[y, x]))) | np.isnan(seen[:, 0])
+        seen[hidden] = pixels[near[hidden]] + inside(pixels[near[hidden]])
+        share = (1 - smoothstep(0.75, 1, away(seen))).reshape(high[1] - low[1], -1)
+        from_ = (seen + shift(seen)).reshape(*share.shape, 2).astype(np.float32) - 0.5
+        around = cv2.remap(picture, from_[..., 0], from_[..., 1], cv2.INTER_CUBIC)
+        # The picture has the light of its shoot, and the map no longer has it.
+        both = np.exp(-(((share - 0.4) / 0.2) ** 2)) * (share > 0)
+        light = blur((head[box] - around) * both[..., None], q / 40) / (blur(both.astype(np.float32), q / 40)[..., None] + 1e-4)
+        behind = cv2.dilate(hidden.reshape(share.shape).astype(np.float32), np.ones((line, line), np.uint8))
+        around += much * cv2.GaussianBlur(behind, (0, 0), 1)[..., None] * (flesh(light) - around)
+        out[box] += share[..., None] * (around + light - out[box])
+
+    eyes = np.array(marks["marks"])
+    right = eyes[:, 2] < eyes[:, 2].mean()
+    balls = np.argwhere(ball)[:, ::-1] + 0.5
+    centers = [balls[side].mean(0) for side in (balls[:, 0] < eyes[:, 2].mean(), balls[:, 0] > eyes[:, 2].mean())]
+
+    def outward(edge):
+        way = edge - np.where(edge[:, :1] < eyes[:, 2].mean(), *centers)
+        return way / np.linalg.norm(way, axis=1)[:, None] * pixel
+
+    # Of an eye with its brow, in pixels. Around it, all is where the painter has it. What no
+    # view of a face shows of a lid is flesh, and not the lashes before it.
+    middles = [eyes[side, 2:].mean(0) for side in (right, ~right)]
+    bent(eyes, middles, np.array([98, 66]) * pixel, outward, lambda light: np.log(FLESH) - light, much=0.8)
+    lips = np.concatenate([marks["mouth"][line] for line in ("top", "over", "under", "low")])
+    inside = cv2.fillPoly(np.zeros(u.shape, np.uint8), [(outline(marks)[:, :2] * pixel).round().astype(np.int32)], 1) > 0
+    own = np.median(picture[inside], axis=0)
+    # Where lips meet, the mesh has a dark line of its own.
+    bent(lips, [lips[:, 2:].mean(0)], np.array([122, 62]) * pixel, np.zeros_like, lambda _: own, line=9)
     return out
+
+
+def outline(marks):
+    """Around both lips, in the picture and on the mesh."""
+    return np.concatenate([marks["mouth"]["top"], marks["mouth"]["low"][::-1]])
+
+
+def mouth(shoot, marks, q):
+    """The lips of the mesh in the head's quarter, with all of them that a closed mouth hides."""
+    u, v, part, _ = baker.passes(shoot, marks["view"])
+    y, x = np.nonzero(part == 1)
+    rim = outline(marks)[:, 2:] * len(u) / 1536
+    near = cKDTree(np.stack([x, y], 1) + 0.5).query(rim)[1]
+    places = np.stack([2 * u[y, x], 2 * v[y, x] - 1], 1)[near] * q
+    return blur(cv2.fillPoly(np.zeros((q, q), np.float32), [places.round().astype(np.int32)], 1), q / 700)
 
 
 if __name__ == "__main__":
@@ -197,13 +228,8 @@ if __name__ == "__main__":
     at = np.abs(across - 0.5), down
     forehead = ellipse(at, (0, 0.74), (0.1, 0.03), 0.1) > 0.5
     face = forehead | (ellipse(at, (0.14, 0.58), (0.04, 0.03), 0.1) > 0.5)
-    # Lips are redder than the face, and some reach further down than others. Shade is as
-    # red, but much darker.
-    soft = blur(logs[half:, :half], q / 500)
-    soft -= np.median(soft[face], axis=0)
-    lips = smoothstep(0.15, 0.3, soft[..., 2] - soft[..., 1]) * smoothstep(-0.9, -0.5, soft.mean(2))
-    lips *= ellipse(at, (0, 0.468), (0.047, 0.021), 0.15)
-    lips = np.maximum(lips, ellipse(at, (0, 0.475), (0.046, 0.017), 0.15))
+    marks = json.loads((args.out / "eyes.json").read_text())
+    lips = mouth(args.shoot, marks, q)
     # Where hair can grow on either head. The colour says whether it does.
     scalp = above(at, [(0, 0.775), (0.08, 0.775), (0.12, 0.745), (0.17, 0.68), (0.2, 0.65), (0.3, 0.64), (0.36, 0.52), (0.5, 0.47)])
     jaw = above(at, [(0, 0.3), (0.1, 0.32), (0.2, 0.4), (0.28, 0.45)])
@@ -235,7 +261,7 @@ if __name__ == "__main__":
     cool = 0.4 * np.maximum(logs[..., 0] - logs[..., 2], 0)
     logs[..., 0] -= cool
     logs[..., 2] += cool
-    logs[half:, :half] = moved(logs[half:, :half], args.shoot, args.painted, json.loads((args.out / "eyes.json").read_text()))
+    logs[half:, :half] = moved(logs[half:, :half], args.shoot, args.painted, marks)
     atlas = np.exp(logs)
     head = atlas[half:, :half]
 
@@ -295,9 +321,11 @@ if __name__ == "__main__":
     under = np.clip(1.5 * blur(under, q / 500), 0, 1)[..., None]
     skin += under * (tone(skin, np.clip(apart + under[..., 0], 0, 1), q / 40) * pores - skin)
     # The painter's lids are lower than the mesh's, and the roots of the lashes would cover
-    # half of ours. Hairs grow there (strands.mjs), so between them it is bare.
+    # half of ours. Hairs grow there (strands.mjs), so between them it is bare, and so is the
+    # outer corner, where the picture has the tips of its lashes.
     above_eye = (down - 0.6275) / 0.0185
     lid = smoothstep(1.08, 1.2, lids) * (1 - smoothstep(1.32, 1.52, lids)) * smoothstep(-0.1, 0.3, above_eye)
+    lid = np.maximum(lid, ellipse(at, (0.106, 0.6255), (0.016, 0.0115), 0.6) * smoothstep(1.02, 1.12, lids))
     skin += 0.8 * lid[..., None] * (tone(skin, apart, q / 40) * np.float32([0.7, 0.74, 0.86]) * pores - skin)
     # Below, the lashes and folds of the picture have their light and shade in them.
     bag = smoothstep(1.1, 1.3, lids) * (1 - smoothstep(2.2, 3, lids)) * smoothstep(0.1, -0.3, above_eye)
@@ -309,6 +337,9 @@ if __name__ == "__main__":
     rim = smoothstep(0.86, 0.94, lids) * (1 - smoothstep(1.08, 1.2, lids)) * smoothstep(-0.45, -0.1, above_eye)
     rim *= smoothstep(0.053, 0.062, at[0])
     skin += 0.9 * rim[..., None] * (np.float32([0.2, 0.22, 0.31]) * pores - skin)
+    # The corner is brown from there on, the less the further out.
+    corner = smoothstep(0.086, 0.1, at[0]) * (1 - smoothstep(1, 2, lids))
+    skin *= np.float32([0.5, 0.57, 0.7]) ** corner[..., None]
     # What covers little there is shade.
     stubble = stubble * scalp / np.maximum(scalp + around + jaw, 1e-6) + np.clip(1.25 * stubble - 0.25, 0, 1) * brows
     # The light of the game shades a socket and the side of a nose again. The shade of a
@@ -321,18 +352,21 @@ if __name__ == "__main__":
     beside = 0.65 * ellipse(at, (0, 0.555), (0.05, 0.04), 0.6)[..., None] * np.minimum(np.log(fold[0].mean(2) / fold[1].mean(2)), 0)[..., None]
     skin /= np.exp((1 - lips)[..., None] * np.minimum(deep, beside))
     # The skin between nose and lip has patches of light as well, in a colour of their own.
-    below = 0.8 * ellipse(at, (0, 0.508), (0.045, 0.02), 0.5) * (1 - lips)
-    skin *= (tone(skin, apart, q / 40) / blur(skin, q / 200)) ** below[..., None]
-    # The lower lip shines in the photograph, and is as pale as the lamp there. Where the
-    # lips touch nobody has seen them. The reddest third says what colour they are.
-    wet = np.log(blur(skin, q / 200))
-    pink = wet[..., 2] - wet[..., 1]
-    mouth = lips > 0.9
-    own = wet[mouth & (pink > np.quantile(pink[mouth], 0.67))].mean(0)
-    hidden = blur((shaved["seen"][half:, :half] == 0).astype(np.float32), q / 200)[..., None]
-    skin += lips[..., None] * hidden * (np.exp(own) * pores - skin)
-    lower = lips * smoothstep(0.478, 0.472, down)
-    skin /= np.exp(0.8 * lower[..., None] * (1 - hidden) * np.maximum(wet - own, 0))
+    # So has the hollow below the lower one.
+    below = np.maximum(0.8 * ellipse(at, (0, 0.508), (0.045, 0.02), 0.5), 0.6 * ellipse(at, (0, 0.443), (0.05, 0.02), 0.5)) * (1 - lips)
+    skin *= (tone(skin, apart, q / 40) / tone(skin, lips, q / 200)) ** below[..., None]
+    # The edge of a lip catches the lamp, and so does a corner of the mouth, in yellow.
+    beside = 0.8 * ellipse(at, (0, 0.48), (0.1, 0.05), 0.4) * (1 - lips)
+    off = np.log(tone(skin, lips, q / 500) / tone(skin, apart, q / 40))
+    off -= np.minimum(off.mean(2), 0)[..., None]
+    skin /= np.exp(beside[..., None] * off)
+    # The lower lip shines in the photograph and the upper one is in its own shade. Of both
+    # only the creases stay, on one colour. Light bleeds red inside them, and little but that
+    # gets to the upper one, which faces down.
+    wet = np.log(tone(skin, 1 - lips, q / 600))
+    crease = (np.log(skin) - wet).mean(2)
+    own = np.median(wet[lips > 0.9], axis=0) + np.float32([0.28, 0.2, 0]) + 0.42 * smoothstep(0.468, 0.477, down)[..., None]
+    skin *= np.exp(0.85 * lips[..., None] * (own + crease[..., None] - np.log(skin)))
     bearded = np.exp(cv2.resize(np.load(args.beard / "beard.npz")["color"].astype(np.float32), (size, size), interpolation=cv2.INTER_LINEAR)[half:, :half])
     # The forehead and the cheeks say how the two skins and exposures differ.
     bearded *= np.median(head[face], axis=0) / np.median(bearded[face], axis=0)

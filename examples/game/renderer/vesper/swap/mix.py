@@ -224,9 +224,10 @@ def again(picture):
     return cv2.warpAffine(picture, way, size, flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
 
 
-def swapped(picture, other, where, kind, whole=None, marks=None, eyes=None):
-    """The picture with the other's part in it. An ear has too little in common with another for
-    way(): marks are its top and its lobe in our render, and then in the photograph with our ear."""
+def swapped(picture, other, where, kind, whole=None, marks=None, eyes=None, guide=None):
+    """The picture with the other's part in it, moved as the guide's would be, or as its own. An ear
+    has too little in common with another for way(): marks are its top and its lobe in our render,
+    and then in the photograph with our ear."""
     if marks:
         here, there = np.array(marks[2:], np.float32), np.array(marks[:2], np.float32)
         found, _ = cv2.estimateAffinePartial2D(here, there)
@@ -235,7 +236,7 @@ def swapped(picture, other, where, kind, whole=None, marks=None, eyes=None):
         where = warped((away(where) < 1.5).astype(np.uint8), found, cv2.INTER_NEAREST) > 0
         kind = warped(kind, found, cv2.INTER_NEAREST)
     else:
-        found = way(picture, other, where, whole)
+        found = way(picture, other if guide is None else guide, where, whole)
     other = warped(other, found)
     a, b = picture.astype(np.float32), other.astype(np.float32)
     border = np.maximum(away(where), away(~where))
@@ -302,6 +303,7 @@ if __name__ == "__main__":
     parser.add_argument("set", choices=("held", "free"))
     parser.add_argument("--into", choices=("ours", "photograph"), default="ours")
     parser.add_argument("--base", type=Path, help="the mixed/into-<set> of an earlier round, whose untouched photographs to use again")
+    parser.add_argument("--place", type=Path, help="for a photograph: the shots of another state of our render, to lay each part where that one's goes")
     parser.add_argument("--look", type=Path, help="also lay all of them side by side, for us")
     args = parser.parse_args()
     turned = args.into == "photograph"
@@ -323,12 +325,15 @@ if __name__ == "__main__":
         paper = shot.kind < 0
         grown = {name: mask | (paper & (away(mask) < (12 if name == "hair" else PAPER))) for name, mask in masks.items()}
         picture, other, second = (photograph, ours, again(photograph)) if turned else (ours, photograph, read("again"))
+        # A lip of another colour moves a whole jaw by a pixel, and then two pictures differ in
+        # more than the lip.
+        guide = cv2.imread(str(args.place / "ours" / f"{n}.png")) if args.place else other
         # The hair, the neck and the clothes are no part of the face, and have a size of their own.
-        whole = dict.fromkeys(("eyes", "nose", "mouth", "face"), way(picture, other, masks["face"]))
+        whole = dict.fromkeys(("eyes", "nose", "mouth", "face"), way(picture, guide, masks["face"]))
         pictures = {
             "untouched": picture,
             "seam": swapped(picture, second, grown[parts[n % len(parts)]], shot.kind),
-            **{name: swapped(picture, other, grown[name], shot.kind, whole.get(name), eyes=shot.eye) for name in parts},
+            **{name: swapped(picture, other, grown[name], shot.kind, whole.get(name), eyes=shot.eye, guide=guide) for name in parts},
         }
         for name in ("eyes", "nose", "mouth", "face"):
             leak = leaks(pictures[name], picture, masks[name])
