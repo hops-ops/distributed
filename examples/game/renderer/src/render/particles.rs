@@ -31,6 +31,7 @@ pub(super) struct Look {
     #[serde(default)]
     chips: Chips,
     clearance: Option<f32>,
+    ceiling: Option<f32>,
 }
 
 // Mirror the chips in the client's impact table. Sparks and chips share
@@ -98,6 +99,7 @@ impl Particles {
             % 997;
         let u = &mut p.vertex_uniforms;
         u[0] = [look.kind as u8 as f32, look.age, seed as f32, 0.];
+        u[6][0] = look.ceiling.unwrap_or(0.);
         if look.kind == Kind::Fragments {
             let sparks = look.sparks.min(COUNT as u8);
             let c = &look.chips;
@@ -140,6 +142,35 @@ pub(super) fn lay(bolt: &mut Arc<Material>, [begin, part]: [f64; 2]) {
 }
 
 impl Look {
+    // One roll of flame expands rapidly at detonation. The remaining
+    // smoke continues rising long after the pressure front has passed.
+    fn rise(&self, radius: f64) -> f64 {
+        let t = f64::from(self.age).clamp(0., 1.);
+        let height = radius * (0.09 + t * (1.08 + 0.33 * t) + 0.17 * (1. - (1. - t).powi(17)));
+        self.ceiling
+            .map_or(height, |h| height.min(0.55 * f64::from(h)))
+    }
+
+    /// A short-lived source for the ground and nearby objects. Evaluate
+    /// on the same presentation clock as the volume, even on slow frames.
+    pub fn light(&self, at: Vector3, radius: f64) -> Option<[[f32; 4]; 2]> {
+        if self.kind != Kind::Blast || self.age >= 0.45 {
+            return None;
+        }
+        let age = self.age.clamp(0., 1.);
+        let strength = (1. - age / 0.45).powi(3);
+        let y = at.y as f32;
+        Some([
+            [
+                at.x as f32,
+                y + self.rise(radius) as f32,
+                at.z as f32,
+                strength,
+            ],
+            [radius as f32, y + self.ceiling.unwrap_or(12.), y, age],
+        ])
+    }
+
     pub fn update(
         &self,
         node: &mut distributed_game_three::three_rs_wasm::scene::Node,
@@ -151,8 +182,8 @@ impl Look {
             // Move the volume itself so both cameras integrate the same
             // rising column and frustum tests use its actual extent.
             let t = f64::from(self.age).clamp(0., 1.);
-            node.position.y = radius * t * (0.84 + 0.38 * t);
-            node.scale = Vector3::splat(radius * 2.0 * (1.22 - 0.91 * (1. - t).powi(5)));
+            node.position.y = self.rise(radius);
+            node.scale = Vector3::splat(radius * 2.0 * (1.24 - 0.68 * (1. - t).powi(13)));
         } else if self.kind == Kind::Canister {
             let age = f64::from(self.age);
             node.quaternion =
@@ -161,10 +192,11 @@ impl Look {
         if let NodeKind::Mesh(mesh) = &mut node.kind {
             let params = &mut Arc::make_mut(&mut mesh.materials[0])
                 .properties_mut()
-                .vertex_uniforms[0];
-            params[1] = self.age;
+                .vertex_uniforms;
+            params[0][1] = self.age;
             if self.kind == Kind::Blast {
-                params[3] = self
+                params[6][1] = node.position.y as f32;
+                params[0][3] = self
                     .clearance
                     .map_or(-1., |gap| gap + node.position.y as f32);
             }

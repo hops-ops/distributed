@@ -26,8 +26,9 @@ const BODY:i32=13;
 const STONE:i32=28;
 // Driftwood. The sea has taken its bark, and the sun has bleached it.
 const DRIFT:i32=29;
-// At a place around it and along it: how light the grain is, and how much a crack takes away.
-fn driftwood(at:vec2<f32>,key:f32)->vec2<f32>{
+// At a place around it and along it, where a pixel is so `fine` a part of the way around:
+// how light the grain is, how much a crack takes away, and how high the grain stands.
+fn driftwood(at:vec2<f32>,key:f32,fine:f32)->vec3<f32>{
     var p=at*vec2(24.,5.)+key*vec2(31.,17.);
     p.x+=1.6*sin(at.y*3.+key*20.);
     var knot=0.;
@@ -38,9 +39,11 @@ fn driftwood(at:vec2<f32>,key:f32)->vec2<f32>{
         p.x+=5.*d.x*near;
         knot=max(knot,smoothstep(.70,.86,near));
     }
-    let fibre=.5*leaf_noise(p*vec2(1.,.6))+.3*leaf_noise(p*vec2(3.1,.9)+7.)+.2*leaf_noise(p*vec2(8.,1.7));
-    let split=smoothstep(.70,.80,leaf_noise(p*vec2(1.3,.5)+19.))*(1.-smoothstep(.03,.12,abs(fract(p.x*.8)-.5)));
-    return vec2(fibre*(1.-.5*knot),max(split,.8*knot));
+    // Fibres thinner than a pixel would crawl.
+    let keep=1.-smoothstep(vec3(.25),vec3(.7),fine*vec3(24.,74.,192.));
+    let fibre=(vec3(leaf_noise(p*vec2(1.,.35)),leaf_noise(p*vec2(3.1,.5)+7.),leaf_noise(p*vec2(8.,.9)+3.))-.5)*keep;
+    let split=smoothstep(.62,.74,leaf_noise(p*vec2(1.3,.3)+19.))*(1.-smoothstep(.05,.16,abs(fract(p.x*.8)-.5)))*keep.y;
+    return vec3(.5+dot(fibre,vec3(.75,.55,.40)*(1.-.5*knot)),max(split,.8*knot),.0022*fibre.x+.0007*fibre.y-.0030*split);
 }
 fn floating_chart(position:vec3<f32>, phase:f32)->vec2<f32>{
     let slot=u32(floor(phase));
@@ -188,11 +191,15 @@ fn shade(s: VertexOut, base: vec4<f32>) -> vec4<f32> {
         lain=normalize(lain+(u.view*vec4((rock.tilt-rock.grit)*vec3(1.,1.,-1.),0.)).xyz);
         leaf_relief=rock.relief; leaf_rough=rock.rough; leaf_thin=0.;
     } else if shape==DRIFT {
-        let near=1.-smoothstep(.02,.12,max(length(dx),length(dy)));
-        let wood=mix(vec2(.5,.1),driftwood(chart,leaf_hash(vec2(at.x,5.))),near);
+        let wood=driftwood(chart,leaf_hash(vec2(at.x,5.)),.5*max(length(dx),length(dy)));
         let wet=max(deposition(s.position).y,.0);
-        skin=vec4(mix(vec3(.235,.190,.145),vec3(.565,.520,.445),smoothstep(.2,.8,wood.x))*(1.-.75*wood.y)*(1.-.4*wet),1.);
-        leaf_relief=.006*wood.x-.008*wood.y; leaf_rough=.85-.3*wet; leaf_thin=0.;
+        skin=vec4(mix(vec3(.235,.195,.155),vec3(.575,.535,.470),smoothstep(.2,.8,wood.x))*(1.-.75*wood.y)*(1.-.4*wet),1.);
+        leaf_relief=wood.z; leaf_rough=.85-.3*wet; leaf_thin=0.;
+    } else if shape==SHELL {
+        let shell=shell_skin(i32(at.x),s.uv.x,chart,max(length(dx),length(dy)));
+        let wet=max(deposition(s.position).y,0.);
+        skin=vec4(shell.color*(1.-.35*wet),shell.cover);
+        leaf_relief=shell.relief; leaf_rough=shell.rough*(1.-.5*wet); leaf_thin=0.;
     } else if carved {
         let fine=max(length(dx),length(dy));
         if shape>BODY && shape!=IVY {

@@ -720,20 +720,22 @@ mod tests {
             .filter(|(o, _)| o.look == 2)
         {
             let point = [o.x, o.y];
-            let sample = survey.sample_at(point);
+            let Some(sample) = survey.sample_at(point) else {
+                altars += usize::from(recipe == Recipe::Altar);
+                continue;
+            };
+            let root = survey.wood_root(sample.index, sample.local);
+            let logs = survey.fuel_composition(sample.index, 0.21)[sample.local].wood;
             match recipe {
+                // Grass may grow beside it.
                 Recipe::Altar => {
                     altars += 1;
-                    assert!(sample.is_none(), "stone altar at {point:?}");
+                    assert_eq!((root, logs), (None, 0.), "stone altar at {point:?}");
                 }
                 Recipe::Tree => {
-                    if let Some(sample) = sample {
-                        assert_eq!(survey.wood_root(sample.index, sample.local), Some(point));
-                        assert!(
-                            survey.fuel_composition(sample.index, 0.21)[sample.local].wood > 0.
-                        );
-                        wood += 1;
-                    }
+                    assert_eq!(root, Some(point));
+                    assert!(logs > 0.);
+                    wood += 1;
                 }
                 _ => {}
             }

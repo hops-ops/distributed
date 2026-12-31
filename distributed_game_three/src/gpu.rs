@@ -143,6 +143,23 @@ impl GpuApp {
         config: RendererConfig,
         max_pixels: Option<u32>,
     ) -> Result<Self, GpuError> {
+        Self::mount_adaptive(canvas, config, max_pixels, || false).await
+    }
+
+    /// Like [`Self::mount_with_pixel_limit`]. The callback runs once, after
+    /// the canvas knows its actual device. Return true to use a local exposure
+    /// and glow filter instead of building a multi-resolution photo pyramid.
+    /// Other settings, including the depth and sample count, are preserved.
+    ///
+    /// # Errors
+    ///
+    /// See [`Self::mount`].
+    pub async fn mount_adaptive(
+        canvas: HtmlCanvasElement,
+        config: RendererConfig,
+        max_pixels: Option<u32>,
+        compact_photo: impl FnOnce() -> bool,
+    ) -> Result<Self, GpuError> {
         config.validate().map_err(|err| GpuError(err.to_string()))?;
         console_error_panic_hook::set_once();
         let (css_size, (width, height)) = canvas_size(&canvas, max_pixels);
@@ -172,6 +189,7 @@ impl GpuApp {
             configuration.format
         };
         surface.configure(&renderer.device, &configuration);
+        let compact = compact_photo();
         let mut target = RenderTarget::with_options(
             &renderer.device,
             width,
@@ -192,7 +210,7 @@ impl GpuApp {
         .map_err(|err| GpuError(err.to_string()))?;
         target.set_canvas(true);
         let photo = if config.photographic {
-            Some(photo::Photo::new(&renderer, &target, shown_format).await?)
+            Some(photo::Photo::new(&renderer, &target, shown_format, compact).await?)
         } else {
             None
         };

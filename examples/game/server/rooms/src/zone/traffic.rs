@@ -378,14 +378,9 @@ impl MobPit {
                         1
                     };
                     if !self.hit_city(hit.at, grade) {
-                        if let Some(ruin) = &mut self.ruin {
-                            ruin.ram(
-                                Killer::Here(pass.id),
-                                hit.at,
-                                hit.direction,
-                                (force * 0.35).clamp(0.8, 4.6),
-                            );
-                        }
+                        let [x, y] = hit.direction;
+                        let force = (force * 0.35).clamp(0.8, 4.6);
+                        self.strike_stones(ctx, pass.id, hit.at, [x, y, 0.12], force);
                     }
                 }
                 incident::STONE

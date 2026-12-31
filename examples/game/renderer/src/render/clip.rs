@@ -86,13 +86,13 @@ impl Surface {
     }
 
     pub fn new(node: Object3D, geometry: &BufferGeometry) -> Self {
-        Self::padded(node, geometry, Vector3::ZERO, |y| y)
+        Self::padded(node, geometry, Vector3::ZERO, None)
     }
 
     pub fn canopy(node: Object3D, geometry: &BufferGeometry) -> Self {
         // canopy.wgsl caps leverage at 1.25, gust at 1.13 and flutter
         // at .175. The bend uniform approaches .76 at extreme winds.
-        Self::padded(node, geometry, Vector3::new(1.5, 0.33, 1.5), |y| y)
+        Self::padded(node, geometry, Vector3::new(1.5, 0.33, 1.5), None)
     }
 
     pub fn water(node: Object3D, geometry: &BufferGeometry, waves: f64) -> Self {
@@ -104,10 +104,17 @@ impl Surface {
         Self::sheet(node, geometry, padding)
     }
 
-    pub fn sheet(node: Object3D, geometry: &BufferGeometry, padding: Vector3) -> Self {
-        Self::padded(node, geometry, padding, |_| {
-            game_sim::mobpit::drainage::BASIN.level()
-        })
+    pub fn sheet(node: Object3D, geometry: &BufferGeometry, mut padding: Vector3) -> Self {
+        // A newly filled pit can be many metres below the original water
+        // table. Keep the range of each strip from its bed up to the
+        // highest supported pool head, including on pool-only updates.
+        padding.y = padding.y.max(crate::hydrology::pool_height_margin());
+        Self::padded(
+            node,
+            geometry,
+            padding,
+            Some(game_sim::mobpit::drainage::BASIN.level()),
+        )
     }
 
     pub fn plants(node: Object3D, geometry: &BufferGeometry) -> Self {
@@ -143,7 +150,7 @@ impl Surface {
                 0.05 * f + (1.08 * f).max(bend) + lift,
                 1.7 * f + spread,
             ),
-            |y| y,
+            None,
         )
     }
 
@@ -151,7 +158,7 @@ impl Surface {
         node: Object3D,
         geometry: &BufferGeometry,
         padding: Vector3,
-        height: impl Fn(f32) -> f32,
+        datum: Option<f32>,
     ) -> Self {
         let Some(Attribute::F32(points)) = geometry.attributes.get("position") else {
             unreachable!("room surfaces have packed positions");
@@ -167,8 +174,12 @@ impl Surface {
                 // in the GPU's single precision model and projection matrices.
                 let mut b = Box3::from_points(indices.iter().map(|&i| {
                     let [x, y, z] = points[i as usize];
-                    Vector3::new(x.into(), height(y).into(), -f64::from(z))
+                    let bottom = datum.map_or(y, |d| d - y.max(0.));
+                    Vector3::new(x.into(), bottom.into(), -f64::from(z))
                 }));
+                if let Some(level) = datum {
+                    b.max.y = f64::from(level);
+                }
                 b.min -= margin;
                 b.max += margin;
                 bounds.expand_by_point(b.min);

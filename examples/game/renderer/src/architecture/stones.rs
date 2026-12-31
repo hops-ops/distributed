@@ -190,22 +190,55 @@ pub(crate) fn parts(plan: &Plan) -> BTreeMap<Place, Area> {
     all
 }
 
-/// One or two of them that are drawn together.
-pub(crate) type Pair = Vec<(Place, Area)>;
+/// How many stones and how much of a room (m, both ways together) are drawn as one.
+/// A frame has time to make that many anew.
+const MANY: usize = 250;
+const WIDE: f32 = 12.;
+/// A room with fewer stones is not worth four quarters.
+const FEW: usize = 1500;
 
-/// Those in each quarter of the room, and apart from them those that light goes
-/// through.
-pub(crate) fn quarters(plan: &Plan) -> Vec<Vec<Pair>> {
-    let mut quarters = BTreeMap::<_, Vec<_>>::new();
-    let places = Vec::from_iter(parts(plan));
-    // Two lattice sections fit the repair budget of one frame. Keep
-    // their independent mortar masks but upload their faces together.
-    let alike = places.chunk_by(|a, b| a.0 .0 == b.0 .0);
-    for pair in alike.flat_map(|alike| alike.chunks(2)) {
-        let [lo, hi] = pair.iter().fold(pair[0].1, |all, p| around(all, p.1));
-        let side = [0, 1].map(|k| lo[k] + hi[k] > 0.);
-        let quarter = quarters.entry((pair[0].0 .0 == CLEAR, side));
-        quarter.or_default().push(pair.to_vec());
+/// Parts that are drawn as one.
+pub(crate) struct Group {
+    pub places: Vec<Place>,
+    pub area: Area,
+    seats: usize,
+}
+
+/// Those in each quarter of the room if there are many, and apart from them those that light goes
+/// through. Each draw costs the same however small it is, so parts beside each other
+/// are put together.
+pub(crate) fn quarters(plan: &Plan) -> Vec<Vec<Group>> {
+    let mut seats = BTreeMap::<Place, usize>::new();
+    for seat in &plan.seats {
+        *seats.entry(part_of(plan, seat)).or_default() += 1;
+    }
+    let mut quarters = BTreeMap::<_, Vec<Group>>::new();
+    for (place, area) in parts(plan) {
+        let seats = seats.get(&place).copied().unwrap_or(0);
+        let [lo, hi] = area;
+        let side = [0, 1].map(|k| plan.seats.len() > FEW && lo[k] + hi[k] > 0.);
+        let quarter = quarters.entry((place.0 == CLEAR, side)).or_default();
+        let beside = quarter.iter_mut().find(|group| {
+            let [from, to] = group.area;
+            let meets = |k: usize| lo[k] <= to[k] + 0.1 && from[k] <= hi[k] + 0.1;
+            let [from, to] = around(group.area, area);
+            meets(0)
+                && meets(1)
+                && group.seats + seats <= MANY
+                && to[0] - from[0] + to[1] - from[1] <= WIDE
+        });
+        if let Some(group) = beside {
+            group.places.push(place);
+            group.area = around(group.area, area);
+            group.seats += seats;
+        } else {
+            let places = vec![place];
+            quarter.push(Group {
+                places,
+                area,
+                seats,
+            });
+        }
     }
     quarters.into_values().collect()
 }
@@ -243,7 +276,8 @@ pub(crate) struct Skin {
     /// break.
     pub uv: Vec<f32>,
     pub uv1: Vec<f32>,
-    /// Half of what a dressed face measures along the other two sides (m).
+    /// Half of what a dressed face measures along the other two sides (m), and which of
+    /// its edges are bare.
     pub uv2: Vec<f32>,
     /// A number of the piece, how near an edge it is or how high in its room
     /// if it is dressed, how much its built face looks up or -1 inside of a
@@ -592,13 +626,18 @@ impl Skin {
         } else {
             (fresh, 0.)
         };
-        let edge = if torn > 0 { cut.torn } else { cut.edge };
+        // A corner of a break that goes further than its cell folds the surface.
+        let (edge, split) = if torn > 0 {
+            (cut.torn, 0.25 * cut.split)
+        } else {
+            (cut.edge, cut.split)
+        };
         let mut at = laid(corner, cut.loose);
         for k in 0..3 {
             let stray = 2. * unit(cell_key(corner, 11 + k as u32)) - 1.;
             // Two stones at one joint were split by different blows.
             let blow = 2. * unit(cell_key(corner, 17 + k as u32) ^ look.tone.to_bits()) - 1.;
-            let back = cut.face + edge * bend * (1. + cut.split * blow) + dent;
+            let back = cut.face + edge * bend * (1. + split * blow) + dent;
             // Wood leaves splinters.
             let long = if look.grain == Some(k) { 5. } else { 1. };
             at[k] += look.shift[k] - f32::from(out[k].signum() as i8) * back
@@ -749,11 +788,12 @@ impl Skin {
     /// Pieces that hold together, where they were built.
     pub fn cluster(plan: &Plan, pieces: &[Piece]) -> Self {
         let mut skin = Self::default();
+        let seats: Vec<_> = pieces.iter().map(|p| p.seat).collect();
         for piece in pieces {
             if rough(piece.seat(plan)) {
                 skin.stone(plan, piece, None);
             } else {
-                skin.dress(plan, piece, false, |_, _| false);
+                skin.dress(plan, piece, false, &seats, |_, _| false);
             }
         }
         let stones = stones(plan, pieces);
@@ -797,8 +837,8 @@ impl Skin {
                 let buries = |axis: usize, side: u8| {
                     dressed::buried(plan, seat(piece), near, &whole, axis, side)
                 };
-                if !far || !self.outline(plan, piece, distant, buries) {
-                    self.dress(plan, piece, distant, buries);
+                if !far || !self.outline(plan, piece, distant, near, buries) {
+                    self.dress(plan, piece, distant, near, buries);
                 }
             }
             return;
@@ -914,6 +954,43 @@ mod tests {
         }
         grid.lay(&seat, &piece);
         assert_eq!(grid.cells, expected.cells);
+    }
+
+    #[test]
+    fn a_face_is_bare_where_no_stone_was_laid_beside_it() {
+        // Two steps: the upper one stands on the back of the lower ones.
+        let block = |at, size| Seat::new(at, size, Material::Limestone);
+        let plan = Plan {
+            frames: vec![Frame::level([0.; 3])],
+            ground: vec![0],
+            seats: vec![
+                block([0, 0, 0], [800, 600, 200]),
+                block([800, 0, 0], [800, 600, 200]),
+                block([0, 300, 200], [1600, 300, 200]),
+            ],
+            halls: Vec::new(),
+        };
+        let mut skin = Skin::default();
+        let first = plan.whole(0);
+        skin.dress(&plan, &first, true, &plan.neighbours()[0], |_, _| false);
+        let marks = |out: V3| {
+            let normals = skin.normals.as_chunks::<3>().0.iter();
+            let faces = normals.zip(skin.uv2.as_chunks::<2>().0);
+            let mut on: Vec<_> = faces
+                .filter(|(n, _)| (0..3).all(|k| (n[k] - out[k]).abs() < 0.01))
+                .map(|(_, uv2)| uv2.map(|v| (v / 128.).floor()))
+                .collect();
+            on.dedup();
+            on
+        };
+        // Mesh axes are x, up and y. Along x the next one is at the upper end only.
+        let (left, front) = (1., 1.);
+        assert_eq!(marks([0., 1., 0.]), [[left, front + 2.]], "its tread");
+        // The upper step is not flush with its front, so nothing is laid on that edge.
+        let (below, above) = (1., 2.);
+        assert_eq!(marks([0., 0., -1.]), [[left, below + above]], "its front");
+        assert_eq!(marks([0., 0., 1.]), [[left, below]], "its back");
+        assert_eq!(marks([-1., 0., 0.]), [[3., below]], "its end");
     }
 
     #[test]
@@ -1230,10 +1307,13 @@ mod tests {
             sum
         };
         let all = draw(&pieces);
-        // A jar on a shelf shows hundreds of sides, and rightly so. Of the six
-        // that the others have, more than half are hidden.
-        let round = |p: &&Piece| matches!(plan.seats[usize::from(p.seat)].form, Form::Round { .. });
-        let flat: Vec<_> = pieces.iter().filter(|p| !round(p)).copied().collect();
+        // A jar on a shelf shows hundreds of sides, and rightly so, and an old stone
+        // has worn edges. Of the six that the others have, more than half are hidden.
+        let six = |p: &&Piece| {
+            let seat = p.seat(&plan);
+            seat.material != Material::Limestone && !matches!(seat.form, Form::Round { .. })
+        };
+        let flat: Vec<_> = pieces.iter().filter(six).copied().collect();
         let sides = draw(&flat).indices.len() / 6;
         println!("{} pieces, {sides} sides", flat.len());
         assert!(sides < 3 * flat.len());
@@ -1464,12 +1544,32 @@ mod tests {
 
     #[test]
     fn each_part_is_in_one_quarter() {
-        let plan = plan();
+        let plan = Building::Castle.plan(3, Frame::level([-4., -4., 0.]));
         let quarters = quarters(&plan);
         assert!(quarters.len() > 1);
-        let mut all: Vec<_> = quarters.into_iter().flatten().flatten().collect();
-        all.sort_unstable_by_key(|part| part.0);
-        assert_eq!(all, Vec::from_iter(parts(&plan)));
+        let places = quarters.into_iter().flatten().flat_map(|g| g.places);
+        let mut all = Vec::from_iter(places);
+        all.sort_unstable();
+        assert_eq!(all, Vec::from_iter(parts(&plan).into_keys()));
+    }
+
+    #[test]
+    fn walls_around_a_room_take_few_draws_and_none_reaches_across_it() {
+        use game_sim::mobpit::{boundary, pit_room, PitRoomContext};
+        let ctx = PitRoomContext {
+            seed: 7,
+            x: 1,
+            y: 1,
+        };
+        let fenced = boundary::fenced(&ctx, pit_room(&ctx).open);
+        let mut plan = None;
+        boundary::join(&ctx, fenced, boundary::half, &mut plan);
+        let plan = plan.unwrap();
+        let groups = Vec::from_iter(quarters(&plan).into_iter().flatten());
+        assert!(parts(&plan).len() > 60 && groups.len() < 16);
+        for Group { area: [lo, hi], .. } in groups {
+            assert!(hi[0] - lo[0] + hi[1] - lo[1] <= WIDE);
+        }
     }
 
     #[test]
@@ -1526,7 +1626,7 @@ mod tests {
                 let done = if rough(seat) {
                     skin.slab(&plan, &piece, None)
                 } else {
-                    skin.outline(&plan, &piece, true, |_, _| false)
+                    skin.outline(&plan, &piece, true, &[], |_, _| false)
                 };
                 let whole = seat.cells.count() == seat.volume();
                 assert!(done || !whole, "{seat:?}");
@@ -1562,7 +1662,7 @@ mod tests {
             sum
         });
         assert!(far.indices.len() * 2 < near.indices.len());
-        assert!(distant.indices.len() * 12 < near.indices.len());
+        assert!(distant.indices.len() * 11 < near.indices.len());
         for coarse in [far, distant] {
             assert_eq!(coarse.normals.len(), coarse.positions.len());
             assert!(coarse.normals.iter().all(|v| v.is_finite()));

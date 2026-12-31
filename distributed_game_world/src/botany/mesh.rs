@@ -105,6 +105,8 @@ pub enum LeafShape {
     Stone = 28,
     /// Driftwood, around it and along it.
     Drift = 29,
+    /// A shell, across it and from the hinge to the rim.
+    Shell = 30,
 }
 
 /// Double-sided triangle geometry, with world-local metre positions. The
@@ -936,9 +938,9 @@ impl Painter<'_> {
         // The folds of a small leaf are too fine to be seen.
         let small = width * self.root.height < 0.06;
         let [rows, columns] = if small {
-            [self.count([1, 1, 2, 2, 5]), 1]
+            [self.count([1, 1, 2, 4, 5]), 1]
         } else {
-            [self.count([1, 2, 3, 4, 7]), self.count([1, 1, 1, 2, 2])]
+            [self.count([1, 2, 3, 5, 8]), self.count([1, 1, 1, 2, 2])]
         };
         let first = self.mesh.maps.len();
         let turn = angle * 7.3;
@@ -970,64 +972,46 @@ impl Painter<'_> {
         let shape = self.root.species.leaf();
         self.mesh.strip(first, [rows, columns], shape, turn);
     }
-    /// Low-cost grass blade with an upright spring and a bowed, narrow tip.
-    /// The upper segment trails the initial rise instead of ending as a
-    /// triangular spear. Each ring is shared by adjacent faces.
-    fn blade(&mut self, a: Vec3, angle: f32, shape: [f32; 3], color: Rgb, curved: bool) {
+    /// A blade of grass: it springs up, and hangs over the more the longer it is for its
+    /// height. Far away a few straight pieces stand for the curve.
+    fn blade(&mut self, foot: Vec3, angle: f32, shape: [f32; 3], color: Rgb, curved: bool) {
         let [span, height, width] = shape;
         let pasture = self.root.species.info().recipe == Recipe::Grass;
         let arch = ramp(0.62, 1.45, span / height.max(0.001));
-        let root = self.point(a, shade(color, 0.81), Organ::Leaf, [0.5, 0.]);
-        let bend = radial(
-            a,
-            angle,
-            span * 0.24,
-            height * if pasture { 0.59 } else { 0.69 },
-        );
-        let side = mul(ray(angle + TAU * 0.25), width);
-        let l = self.point(add(bend, side), shade(color, 0.88), Organ::Leaf, [0., 0.48]);
-        let r = self.point(sub(bend, side), color, Organ::Leaf, [1., 0.48]);
-        self.mesh.tri(root, l, r);
-        let tip = self.point(
-            radial(
-                a,
-                angle + if pasture { 0.10 * arch } else { 0. },
-                span,
-                height * if pasture { 1. - 0.48 * arch } else { 1. },
-            ),
-            if pasture {
-                mix(color, self.tip, 0.31)
+        let hangs = self.detail >= Detail::Far && span > height * 1.5;
+        let rows = self
+            .count([2, 2, 2, 5, 8])
+            .max(2 + usize::from(curved || hangs));
+        let twist = 0.5 * (angle * 7.3).sin();
+        let tip = if pasture { self.tip } else { shade(color, 1.4) };
+        let place = |t: f32| {
+            let u = 1. - t;
+            let out = 3. * u * t * t * 0.36 + t * t * t;
+            let up = 3. * u * u * t * (0.4 + 0.35 * arch)
+                + 3. * u * t * t * (0.85 + 0.5 * arch)
+                + t * t * t * (1. - 0.48 * arch);
+            radial(foot, angle + 0.1 * arch * t * t, span * out, height * up)
+        };
+        let paint = |t: f32| mix(shade(color, 0.81 + 0.24 * t), tip, 0.31 * t * t);
+        let mut last = [self.point(foot, paint(0.), Organ::Leaf, [0.5, 0.]); 2];
+        for row in 1..rows {
+            let t = row as f32 / rows as f32;
+            let half = width * (0.5 + 1.4 * t).min(1.) * (1. - t.powf(2.6)).powf(0.8);
+            let side = mul(ray(angle + TAU * 0.25 + twist * t), half);
+            let next = [add(place(t), side), sub(place(t), side)];
+            let next = [
+                self.point(next[0], paint(t), Organ::Leaf, [0., t]),
+                self.point(next[1], paint(t), Organ::Leaf, [1., t]),
+            ];
+            if row == 1 {
+                self.mesh.tri(last[0], next[0], next[1]);
             } else {
-                shade(color, 1.11)
-            },
-            Organ::Leaf,
-            [0.5, 1.],
-        );
-        // One that hangs over keeps its arch as far as single blades are seen.
-        if curved || self.detail >= Detail::Far && span > height * 1.5 {
-            let shoulder = radial(
-                a,
-                angle + 0.11,
-                span * 0.64,
-                height * if pasture { 0.91 + 0.10 * arch } else { 1.08 },
-            );
-            let sl = self.point(
-                add(shoulder, mul(side, 0.47)),
-                shade(color, 1.05),
-                Organ::Leaf,
-                [0.265, 0.79],
-            );
-            let sr = self.point(
-                sub(shoulder, mul(side, 0.47)),
-                shade(color, 1.12),
-                Organ::Leaf,
-                [0.735, 0.79],
-            );
-            self.mesh.quad(l, sl, sr, r);
-            self.mesh.tri(sl, tip, sr);
-        } else {
-            self.mesh.tri(l, tip, r);
+                self.mesh.quad(last[0], next[0], next[1], last[1]);
+            }
+            last = next;
         }
+        let end = self.point(place(1.), paint(1.), Organ::Leaf, [0.5, 1.]);
+        self.mesh.tri(last[0], end, last[1]);
     }
     fn sphere(&mut self, center: Vec3, radii: Vec3, color: Rgb, organ: Organ) {
         let sides = self.count([4, 5, 6, 7, 10]) as u32;
@@ -1875,7 +1859,7 @@ impl Painter<'_> {
                         | Species::Gooseberry
                         | Species::Blueberry
                         | Species::RedCurrant
-                        | Species::Vineyard => self.count([1, 1, 2, 3, 5]),
+                        | Species::Vineyard => self.count([1, 1, 2, 4, 5]),
                         Species::Pumpkin if j > 1 => 0,
                         _ => 1,
                     };
@@ -2448,7 +2432,7 @@ mod tests {
                 .enumerate()
                 {
                     let mesh = get_plant_data(&root, detail);
-                    assert!(mesh.triangle_count() <= counts[i] * [2, 4, 4, 4, 4][i]);
+                    assert!(mesh.triangle_count() <= counts[i] * [2, 4, 4, 8, 14][i]);
                     // No face spans the arch of a blade.
                     let size = |[x, y, z]: Vec3| x.hypot(y).hypot(z);
                     let p = mesh.positions.as_chunks::<3>().0;
@@ -2467,10 +2451,10 @@ mod tests {
                 }
                 let mesh = get_plant_data(&root, Detail::Near);
                 let vertices = mesh.positions.as_chunks::<3>().0;
-                let (blades, remainder) = vertices.as_chunks::<6>();
+                let (blades, remainder) = vertices.as_chunks::<10>();
                 assert!(remainder.is_empty());
                 let mut arched = 0;
-                for &[_, l, r, tip, sl, sr] in blades {
+                for &[_, _, _, l, r, _, _, sl, sr, tip] in blades {
                     // Even undergrowth spreads as thin ribbons, never large
                     // spearheads wider than their individual crown height.
                     let width = (l[0] - r[0]).hypot(l[2] - r[2]);

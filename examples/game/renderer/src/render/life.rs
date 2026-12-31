@@ -319,6 +319,21 @@ impl RoomLife {
     }
 }
 
+/// The frozen surface can follow the regional field or the head of an
+/// excavated pond. A dry activated post never supports ice.
+pub(super) fn ice_solid(room: &RoomChunk, p: [f32; 2], seconds: f64) -> bool {
+    !room.living.broken(p)
+        && room.dry.local_level(p).map_or_else(
+            || living::ice_thickness(&room.context, p, seconds) > 0.,
+            |level| {
+                level >= game_sim::mobpit::earth::BEDROCK
+                    && living::IceSite::new(&room.context, p)
+                        .fraction(living::ice_line(room.context.seed, seconds), level)
+                        >= living::SOLID_COVER
+            },
+        )
+}
+
 /// Use the already streamed terrain when available. The broad regional
 /// survey gives a conservative contact for a cold room beyond the window.
 fn vortex_surface(
@@ -331,9 +346,7 @@ fn vortex_surface(
     if let Some(room) = rooms.get(&key) {
         let bed = room.terrain.surface(p[0], p[1]).map_or(0., |s| s.0);
         let level = room.stage(p);
-        let frozen = level - bed > 0.035
-            && !room.living.broken(p)
-            && living::ice_thickness(&room.context, p, seconds) > 0.;
+        let frozen = level - bed > 0.035 && ice_solid(room, p, seconds);
         return Contact::surface(bed, level, frozen);
     }
     let water = game_sim::mobpit::drainage::survey(seed, key, p[0], p[1]);
@@ -543,14 +556,18 @@ impl Clock {
         ];
         let bed = room.living.support(&room.terrain, p[0], p[1])?;
         let ctx = &room.context;
-        let contact = living::WaterContact::at(
+        if room.dry.below_pool(p, eye.y as f32) {
+            return None;
+        }
+        let contact = living::WaterContact::at_level(
             ctx,
             room.living.field,
             self.seconds,
             p,
             room.living.broken(p),
+            room.dry.local_level(p),
         );
-        if room.dry.contains(p) || bed >= contact.level || (eye.y as f32) < bed - 0.25 {
+        if bed >= contact.level || (eye.y as f32) < bed - 0.25 {
             return None;
         }
         let sky = living::cold(ctx.seed, living::world(ctx, p), self.seconds);
@@ -757,8 +774,9 @@ impl Clock {
         // Boarding uses the same contact as the next predicted step.
         // The presentation clock can be ahead during a first observation.
         let contact = (self.contact != 0).then(|| living::WaterContact::decode(self.contact));
-        let stage = room.dry.level(
+        let stage = room.dry.level_at_feet(
             p,
+            z,
             contact.map_or_else(|| r.field.at(living::uv(p)), |c| c.level),
         );
         let bed = r.support(&room.terrain, x, y);
@@ -992,7 +1010,9 @@ struct ChartTile {
     /// mark sealed vertices that cannot carry water or ice.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     earth: Vec<(usize, f32)>,
-    /// One interval of solid rock per supported quad. Use the same
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pools: Vec<(usize, Option<f32>)>,
+    /// Solid rock intervals in each supported quad. Use the same
     /// absolute elevations as the visible mesh and the movement boxes.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     roofs: Vec<(usize, f32, f32)>,
@@ -1011,8 +1031,7 @@ impl Clock {
             let ice = (0..living::ICE_RES.pow(2))
                 .map(|i| {
                     let p = living::ice_center(i);
-                    let solid = !life.broken(p)
-                        && living::ice_thickness(&room.context, p, self.seconds) > 0.;
+                    let solid = ice_solid(room, p, self.seconds);
                     if solid {
                         '1'
                     } else {
@@ -1030,6 +1049,7 @@ impl Clock {
                 smithy: life.sites.smithy,
                 fall: room.waterfall.as_ref().and_then(cascade::RoomCascade::site),
                 vent: room.avalanche.as_ref().map(|v| v.center),
+                pools: room.dry.pools().posts().collect(),
                 earth: room
                     .cuts
                     .posts()

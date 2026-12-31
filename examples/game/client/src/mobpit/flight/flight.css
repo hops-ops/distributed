@@ -1,6 +1,12 @@
+.ks-stick {
+	position: fixed; z-index: 5; pointer-events: none; transform: translate(-50%, -50%);
+	display: grid; place-items: center; border: 1px solid #ffffff6b; border-radius: 50%;
+	background: radial-gradient(circle, #fff9 2px, #0b1a2320 3px, #0b1a2308);
+}
+.ks-stick i { width: 10px; height: 10px; border-radius: 50%; background: #ffca70; box-shadow: 0 1px 5px #0009; }
 .ks-link { display: block; width: fit-content; color: #ffca70; font-weight: 600; margin-bottom: 8px; text-decoration: none; }
 .ks-link:is(:hover,:focus-visible) { text-decoration: underline; }
-body.ks-field :is(.pit-xp, .pit-facts, .pit-top, .pit-rooms, .pit-crosshair, .vr-launch, .labels) { display: none; }
+body.ks-field :is(.pit-xp, .pit-facts, .pit-top, .pit-rooms, .pit-crosshair, .vr-launch, .fp, .labels) { display: none; }
 body.ks-field .webgpu-hud[hidden], .ks [hidden], .ks[hidden], .ks.ks-clean > * { display: none; }
 body.ks-field .webgpu-hud { z-index: 24; }
 .ks {
@@ -22,7 +28,12 @@ body.ks-field .webgpu-hud { z-index: 24; }
 .ks.ks-clean nav { display: flex; opacity: 0; }
 .ks.ks-clean nav:is(:hover,:focus-within) { opacity: 1; }
 .ks.ks-clean nav > :not(.ks-guide), .ks .ks-volume[aria-pressed=true] .ks-silent, .ks .ks-volume[aria-pressed=false] .ks-waves { display: none; }
-.ks-volume svg { filter: drop-shadow(0 1px 3px #0912199a); }
+.ks nav .ks-dusk[aria-pressed=true] { color: var(--sun); }
+.ks:not(.ks-flying) nav .ks-blur, .ks-blur[aria-pressed=true] .ks-off { display: none; }
+@media (prefers-reduced-motion: reduce) {
+	.ks nav .ks-blur { display: none; }
+}
+.ks nav svg { filter: drop-shadow(0 1px 3px #0912199a); }
 .ks header, .ks nav, .ks-controls, .ks-prompt, .ks-nav, .ks-data, .ks-engine, .ks-marker { display: flex; align-items: center; }
 .ks header, .ks nav, .ks-controls, .ks-prompt, .ks-nav, .ks-instruments, .ks-compass, .ks-marker { position: absolute; }
 .ks header, .ks nav { top: var(--gap); gap: 14px; }
@@ -44,6 +55,8 @@ body.ks-field .webgpu-hud { z-index: 24; }
 .ks-controls span { display: flex; gap: 7px; font-size: 13px; align-items: center; }
 .ks-prompt {
 	--key: var(--sun);
+	box-sizing: border-box; width: max-content; max-width: calc(100% - 2 * var(--gap));
+	text-wrap: balance;
 	bottom: var(--gap); left: var(--gap);
 	padding: 12px 17px 12px 12px;
 	gap: 11px; font-size: 15px; font-weight: 550;
@@ -60,14 +73,26 @@ body.ks-field .webgpu-hud { z-index: 24; }
 .ks-flying .ks-controls { font-size: 12px; gap: 13px; max-width: calc(100% - 385px); row-gap: 10px; }
 .ks-flying .ks-controls span { font-size: 12px; }
 .ks-instruments { bottom: var(--gap); width: 268px; }
-.ks-name { color: var(--sun); font-size: 11px; padding: 0 0 8px; border-bottom: 1px solid #fff7; }
+.ks-wind { color: #edf4f6; font-size: 10px; letter-spacing: .035em; white-space: nowrap; }
+.ks-name { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 4px; color: var(--sun); font-size: 11px; padding: 0 0 8px; border-bottom: 1px solid #fff7; }
 .ks-data { padding: 11px 0; font: 600 10px/1 Menlo, monospace; justify-content: space-between; }
 .ks-data b { font: 500 29px/1 "Helvetica Neue", Arial, sans-serif; letter-spacing: -.04em; }
 .ks-engine { gap: 8px; }
 .ks-engine b { min-width: 4ch; text-align: right; }
 .ks-engine i { height: 5px; flex: 1; background: linear-gradient(90deg, var(--sun) var(--fill), #ffffff42 var(--fill)); mask-image: repeating-linear-gradient(90deg,black 0 6px, transparent 6px 8px); }
 .ks-nav { left: 50%; transform: translateX(-50%); top: calc(var(--gap) + 55px); font-size: 12px; font-weight: 600; white-space: pre; gap: 7px; }
-.ks-nav i { color: var(--sun); font-size: 15px; font-style: normal; }
+.ks-nav.ks-cruise { color: #a5f8e6; }
+.ks-nav.ks-cruise i { color: inherit; }
+.ks-nav i {
+	color: var(--sun);
+	width: 14px; height: 17px;
+	background: currentColor;
+	clip-path: polygon(50% 0, 100% 100%, 50% 74%, 0 100%);
+}
+.ks-nav.ks-attitude i {
+	width: 28px; height: 14px;
+	clip-path: polygon(0 56%, 40% 47%, 47% 0, 53% 0, 60% 47%, 100% 56%, 100% 67%, 61% 65%, 55% 87%, 45% 87%, 39% 65%, 0 67%);
+}
 .ks-compass { top: var(--gap); height: 46px; left: 50%; transform: translateX(-50%); width: min(35vw, 430px); text-align: center; overflow: hidden; mask-image: linear-gradient(90deg, transparent, #000 13% 87%, transparent); }
 .ks-tape { position: absolute; left: 50%; top: 7px; }
 .ks-tape i { position: absolute; transform: translateX(-50%); top: 0; padding-top: 12px; font-style: normal; }
@@ -78,24 +103,72 @@ body.ks-field .webgpu-hud { z-index: 24; }
 .ks-cockpit .ks-data b { font-size: 21px; }
 .ks-cockpit .ks-controls { max-width: calc(100% - var(--gap) * 2); }
 .ks-cockpit .ks-prompt { bottom: auto; top: calc(var(--gap) + 106px); }
+@media (min-width: 981px) {
+	.ks-flying .ks-prompt { max-width: calc(100% - 2 * var(--gap) - 564px); }
+}
 @media (max-width: 980px) {
 	.ks-flying .ks-controls { max-width: 45%; }
-	.ks-flying:not(.ks-cockpit) .ks-prompt { bottom: 185px; }
+	.ks-flying .ks-prompt { bottom: 152px; }
+	.ks-cockpit .ks-prompt { bottom: auto; top: calc(var(--gap) + 196px); }
 	.ks-compass { width: 27vw; }
+	.ks-flying nav { gap: 10px; }
 	.ks header strong { font-size: 19px; }
 	.ks-controls { gap: 9px; }
 }
 @media (max-width: 700px) {
 	.ks-emblem, .ks nav .ks-guide, .ks-flying header { display: none; }
-	.ks-compass { width: 60vw; }
+	.ks nav { gap: 8px; }
+	.ks-compass { width: min(60vw, 100vw - 252px); }
 	.ks-controls { bottom: 12px; left: var(--gap); }
-	.ks-flying .ks-controls { max-width: none; }
-	.ks .ks-prompt { top: auto; bottom: 86px; font-size: 13px; white-space: nowrap; }
-	.ks-instruments, .ks-cockpit .ks-instruments { top: auto; bottom: 125px; width: 182px; }
+	.ks-flying .ks-controls { max-width: none; gap: 5px 9px; }
+	.ks .ks-prompt { top: auto; bottom: 86px; font-size: 13px; }
+	.ks-instruments, .ks-cockpit .ks-instruments { top: auto; bottom: 146px; width: 182px; }
 	.ks-data b, .ks-cockpit .ks-data b { font-size: 16px; }
 	.ks-data { padding: 6px 0; }
 }
-@media (max-height: 530px) { .ks-flying .ks-controls, .ks-flying header { display:none; } .ks-flying .ks-prompt { bottom: 16px; top: auto; } }
+@media (max-width: 460px) {
+	.ks-nav { white-space: nowrap; }
+	.ks-flying .ks-prompt { bottom: 120px; }
+	.ks .ks-instruments { bottom: 191px; }
+}
+@media (max-width: 385px) {
+	.ks header { display: none; }
+}
+/* The lower part of the cockpit view contains the moving map and
+   analog gauges. Leave those clear when the window is small. */
+@media (max-width: 700px), (max-height: 530px) {
+	.ks-cockpit .ks-instruments { background: #09161e87; box-shadow: 0 0 0 7px #09161e87; }
+}
+@media (max-width: 700px) and (min-height: 531px) {
+	.ks-cockpit .ks-instruments { top: calc(var(--gap) + 96px); bottom: auto; width: 260px; }
+	.ks-cockpit .ks-hover:not([hidden]) ~ .ks-instruments { top: calc(var(--gap) + 176px); }
+}
+@media (max-height: 530px) {
+	.ks-flying .ks-controls, .ks-flying header { display: none; }
+	.ks-flying .ks-prompt { bottom: var(--gap); top: auto; }
+	.ks-flying .ks-instruments { bottom: var(--gap); top: auto; }
+	.ks-cockpit .ks-instruments { top: var(--gap); bottom: auto; width: 182px; }
+	.ks-cockpit .ks-data { padding: 4px 0; }
+	.ks-cockpit .ks-data b { font-size: 16px; }
+	.ks-cockpit .ks-name, .ks-cockpit .ks-engine { display: none; }
+}
+@media (max-height: 530px) and (max-width: 980px) {
+	.ks-flying .ks-prompt {
+		left: auto; right: var(--gap); transform: none;
+		max-width: calc(100% - 2 * var(--gap) - 284px);
+	}
+	.ks-cockpit .ks-prompt { max-width: max(236px, 44vw); font-size: 13px; padding: 9px 12px; }
+}
+@media (max-height: 530px) and (min-width: 521px) {
+	.ks-cockpit .ks-compass { max-width: calc(100vw - 420px); }
+}
+@media (max-height: 530px) and (max-width: 520px) {
+	.ks-flying:not(.ks-cockpit) .ks-prompt { max-width: calc(100% - 2 * var(--gap)); }
+	.ks-flying:not(.ks-cockpit) .ks-instruments { bottom: 92px; }
+	.ks-cockpit .ks-instruments { width: 64px; }
+	.ks-cockpit .ks-data { display: block; }
+	.ks-cockpit .ks-data small, .ks-cockpit .ks-data > :last-child { display: none; }
+}
 .ks-localizer {
 	position: absolute; left: 50%; transform: translateX(-50%); top: calc(var(--gap) + 78px);
 	background: repeating-linear-gradient(90deg, #ffffffe0 0 2px, transparent 2px 17px) center / 138px 3px no-repeat;
@@ -117,6 +190,6 @@ body.ks-field .webgpu-hud { z-index: 24; }
 .ks-hover b { margin: -3px; height: 6px; width: 6px; border-radius: 50%; background: #85eeff; }
 .ks-hover em { margin-top: -1px; width: 29px; height: 2px; background: #85eeff; transform-origin: 0 50%; }
 .ks-settled i { border-color: #91f5c9; }
-@media (min-width: 701px) and (min-height: 531px) {
+@media (min-width: 981px) and (min-height: 531px) {
 	.ks-cockpit .ks-hover:not([hidden]) ~ .ks-prompt { top: calc(var(--gap) + 176px); }
 }

@@ -2,7 +2,7 @@
 //! place, and five pictures of it: from above, and from its four sides.
 use distributed_game_world::{
     architecture::{Color, Point},
-    masonry::{Building, Frame, Material, Plan, Seat},
+    masonry::{Building, Frame, Material, Plan, Seat, BURNING},
 };
 use game_sim::grid;
 
@@ -44,7 +44,7 @@ impl Default for Album {
 }
 
 /// What the shaders in render/ruin make of a material, on average, and whether it is glass.
-fn look(seat: &Seat) -> (Color, bool) {
+pub(crate) fn look(seat: &Seat) -> (Color, bool) {
     use Material::*;
     let color = match (seat.material, seat.paint) {
         (Sandstone, paint) if paint & 8 != 0 => [0.58, 0.47, 0.35],
@@ -58,6 +58,7 @@ fn look(seat: &Seat) -> (Color, bool) {
         (Pine, 1) => [0.70, 0.69, 0.65],
         (Pine, 2) => [0.31, 0.10, 0.11],
         (Pine, 3) => [0.08, 0.13, 0.17],
+        (Pine, BURNING) => [0.07, 0.065, 0.06],
         (Pine | Oak, _) => [0.29, 0.25, 0.20],
         (Glass, _) => [0.05, 0.065, 0.07],
         (Slate, _) => [0.125, 0.135, 0.145],

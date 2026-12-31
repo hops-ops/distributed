@@ -47,7 +47,7 @@ fn kind(biome: u8, key: u32, small: bool) -> u32 {
 }
 
 /// A stone, the lower half of it in the shelf. No part of its rim may be over deep
-/// water, an edge or a building.
+/// water, an edge or a building, or hang over ground that bends away.
 fn stone(
     mesh: &mut Mesh,
     patch: Patch,
@@ -63,7 +63,9 @@ fn stone(
     };
     let rim = (0..SIDES).all(|i| {
         let (s, c) = (TAU * i as f32 / SIDES as f32).sin_cos();
-        bed(datum, [x + length * c, z + length * s], surface).is_some()
+        let [dx, dz] = [length * c, length * s];
+        let level = height + slope[0] * dx + slope[1] * dz;
+        bed(datum, [x + dx, z + dz], surface).is_some_and(|(h, _)| h > level - 0.5 * relief)
     });
     if rim {
         let half = [length, relief, width];
@@ -233,5 +235,23 @@ mod tests {
         }
         assert!(near.wind.iter().all(|&v| v == 0.));
         assert_eq!(collect(Detail::Far).0, 0);
+    }
+
+    #[test]
+    fn no_stone_hangs_over_the_far_side_of_a_crest() {
+        let laid = |x: f32| {
+            let patch = Patch {
+                point: [x, 0.],
+                tangent: [1., 0.],
+                score: 1.,
+                key: 7,
+            };
+            let mut crest =
+                |[x, _]: [f32; 2]| Some((0.15 - 0.3 * x.abs(), [-0.3 * x.signum(), 0.]));
+            let size = [0.44, 0.35, MAX_RELIEF];
+            stone(&mut Mesh::default(), patch, size, 1, 0, 0., &mut crest)
+        };
+        assert!(!laid(0.1) && !laid(-0.1));
+        assert!(laid(0.46) && laid(-0.46));
     }
 }

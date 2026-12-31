@@ -180,7 +180,7 @@ impl Mixer {
         bank: &Bank,
         scene: &mut Scene,
         armed: bool,
-        hold: Option<f64>,
+        hold: Option<[f64; 2]>,
     ) -> Result<(), String> {
         for (i, action) in self.actions.iter_mut().enumerate() {
             if !action.time.is_finite() || !action.weight.is_finite() || action.weight < 0. {
@@ -262,9 +262,9 @@ impl Mixer {
         if armed || hold.is_some() {
             for &(id, mirror, rot) in &self.grip {
                 let node = scene.get_mut(id).map_err(error)?;
-                node.quaternion = hold.map_or(rot, |t| node.quaternion.slerp(rot, t));
+                node.quaternion = hold.map_or(rot, |[right, _]| node.quaternion.slerp(rot, right));
                 node.matrix_world_needs_update = true;
-                if let (Some(hand), Some(amount)) = (mirror, hold) {
+                if let (Some(hand), Some([_, amount])) = (mirror, hold) {
                     let other = scene.get_mut(hand).map_err(error)?;
                     let pose = Quaternion::from_xyzw(rot.x, -rot.y, -rot.z, rot.w);
                     other.quaternion = other.quaternion.slerp(pose, amount);

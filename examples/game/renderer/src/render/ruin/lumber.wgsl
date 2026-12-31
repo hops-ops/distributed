@@ -357,19 +357,24 @@ fn firewood(c:Cut)->Finish{
     let relief=mix(.0070*high+.0012*flake.x,.0020*g.fibre.x,bare)*fine(c,.010);
     return Finish(color,relief,vec3(0.),.95,0.);
 }
-// A log in a fire: coal that cracked in squares, red in the cracks, with ash on it.
+// A log in a fire: it cracks along the grain and square across it. It is brightest down
+// in the cracks, glows a dull red where the wind gets to it, and grey ash stays on top.
 fn charred(c:Cut)->Finish{
     let q=c.own;
-    let cell=strewn(vec3(q.x*.7,q.yz),.024);
-    let grit=detail(c,q,.0040);
-    let slow=grains(q,.070);
-    let crack=smoothstep(.40,.62,cell.x/.024);
-    var color=vec3(.016,.014,.013)*(.6+.8*grit.x);
-    let ash=smoothstep(.42,.72,.55*slow.y+.45*c.up+.25*(grit.y-.5))*(1.-crack);
-    color=mix(color,vec3(.300,.285,.265)*(.7+.5*grit.z),.75*ash);
-    let hot=smoothstep(.36,.62,slow.x+.18*crack-.25*c.up);
-    shines=mix(vec3(1.10,.12,.010),vec3(3.40,.95,.12),hot*cell.y)*hot*(.12+.88*crack)*(1.-ash);
-    return Finish(color,.0040*(1.-crack)*fine(c,.010),vec3(0.),.95,0.);
+    let slow=grains(q,.075);
+    let mid=grains(q,.013);
+    let grit=detail(c,q,.0028);
+    let lump=cracked((q+.013*(mid-.5))*vec3(24.,42.,42.));
+    let gap=max(lump.x/42.+.0022*(grit.x-.5),0.);
+    let heat=smoothstep(.36,.70,.75*slow.x+.25*mid.y+.06-.22*c.up);
+    let bared=1.-smoothstep(.0006,.0030,gap);
+    var ash=smoothstep(.36,.66,.42*slow.y+.22*lump.z+.36*grit.y+.16*c.up)*(1.-bared);
+    ash*=smoothstep(0.,.35,1.-heat);
+    let color=mix(vec3(.013,.011,.010)*(.5+grit.z),vec3(.250,.238,.225)*(.55+.7*grit.z),.75*ash);
+    // It is hottest down in a crack, and the skin of a lump has cooled.
+    let warm=exp(-gap/mix(.0100,.0022,fine(c,.005)))*(.72+.5*mid.z)+.30*lump.w*(.6+.8*grit.y);
+    shines=smoulders(heat*min(warm,1.1))*(1.-.7*ash);
+    return Finish(color*(1.-.6*bared),.0035*smoothstep(0.,.006,gap)*fine(c,.008)+.0007*grit.z,vec3(0.),.95,0.);
 }
 // Plywood: a sheet peeled off a turning trunk follows one ring for long, so its
 // grain wanders in wide flames. On an edge one sees the sheets that cross.

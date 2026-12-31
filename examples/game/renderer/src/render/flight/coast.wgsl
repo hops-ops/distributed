@@ -8,8 +8,8 @@ fn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32>{
     if uv.x>34.5 {return p;} // the independent FFT water sheet
     let base=patches[vertex_instance_index];
     let at=vec2(base&65535u,base>>16u)+vec2<u32>(p.xz);
-    let xy=axisMetres(vec2<f32>(at)-380.);
-    let post=chart[at.y*761u+at.x];
+    let xy=axisMetres(vec2<f32>(at)-ORIGIN);
+    let post=chart[at.y*COLS+at.x];
     let slope=unpack2x16float(post.slope);
     slopeNormal=normalize(vec3(slope.x,1.,slope.y));
     return vec3(xy.x,post.height,-xy.y);
@@ -59,7 +59,21 @@ fn pad(p:vec2<f32>,aa:f32)->vec2<f32>{
     let crosshair=stripe(min(abs(p.x),abs(p.y)),.11,aa)*stripe(r-5.47,.46,aa);
     return vec2(inner,clamp(border+crosshair,0.,1.));
 }
+fn portApron(q:vec2<f32>,aa:f32)->vec2<f32>{
+    let helipad=pad(q-vec2(-46.,0.),aa);
+    let center=stripe(q.x,.13,aa)*step(q.y,4.);
+    let dock=stripe(q.y-4.,.126,aa)*stripe(q.x,2.27,aa);
+    let taxi=stripe(abs(q.x)-9.42,.142,aa)*step(q.y,-21.);
+    let hold=stripe(abs(q.y+37.)-.3,.121,aa)*step(q.y,-22.);
+    let rim=stripe(rectangle(q-vec2(0.,1.),vec2(93.,21.)),.104,aa);
+    let walk=stripe(q.y-18.4,1.48,aa)*stripe(q.x,77.,aa);
+    let zebra=walk*step(.47,fract(q.x*.738));
+    let broken=stripe(abs(q.y-18.4)-1.72,.083,aa)*stripe(q.x,77.,aa);
+    let yellow=max(max(center,dock),max(hold,max(rim,taxi)));
+    return max(helipad,vec2(max(zebra,broken),yellow));
+}
 fn apron(p:vec2<f32>,aa:f32)->vec2<f32>{
+    if p.x< -14000. {return portApron(p-vec2(-16320.,1689.),aa);}
     let primary=pad(turn2(p-vec2(-8.55,.2),.55),aa);
     let reserve=pad(turn2(p-vec2(-25.,1.),.20),aa);
     let safety=stripe(p.y+7.74,.088,aa)*step(p.x,0.);
@@ -77,9 +91,33 @@ fn apron(p:vec2<f32>,aa:f32)->vec2<f32>{
     let amber=max(limit,max(zebra,max(max(safety,broken),max(angle,max(tip,stands)))));
     return max(max(primary,reserve),vec2(max(mount,walk),amber));
 }
+fn marketPaving(q:vec2<f32>,aa:f32,grain:f32)->vec3<f32>{
+    // Roads pass through the centres of the city's 40 m rooms.
+    let a=abs(fract(q/40.+.5)-.5)*40.;
+    let lane=min(a.x,a.y);
+    let line=stripe(lane-3.59,.076,aa)*step(4.8,max(a.x,a.y));
+    let drain=stripe(lane-3.88,.142,aa);
+    let paving=q/vec2(.91,.61);
+    let grout=stripe(min(repeatLine(paving.x),repeatLine(paving.y)),.018,aa);
+    let concrete=vec3(.509,.471,.399)+.144*(grain-.5)+.063*(spark(floor(paving))-.51)
+        -.094*grout*(1.-smoothstep(.033,.19,aa));
+    let road=vec3(.22,.23,.248)+.073*(billow(q*1.43)-.47)+.38*line-.079*drain;
+    let back=smoothstep(100.,104.,max(abs(q.x),abs(q.y)));
+    return mix(road,concrete,max(back,smoothstep(4.-aa,4.+aa,lane)));
+}
 fn pavement(p:vec2<f32>,aa:f32,grain:f32,apronZone:bool,strip:bool,north:bool)->vec3<f32>{
     let east=p.x>1600.;
-    let v=select(select(p,p-vec2(2070.,0.),east),vec2(p.y-336.,603.-p.x),north);
+    var v=select(select(p,p-vec2(2070.,0.),east),vec2(p.y-336.,603.-p.x),north);
+    var stripLength=select(select(432.,540.,east),348.,north);
+    var halfWidth=select(select(8.,10.,east),9.,north);
+    if p.x< -14000. {
+        v=p-vec2(-16686.,1620.);
+        stripLength=720.;
+        halfWidth=11.;
+    } else if p.x< -7000. {
+        v=p-vec2(-8550.,864.);
+        halfWidth=9.;
+    }
     let deck=apronZone && !strip;
     let slab=(p+vec2(.67,1.21))/5.6;
     let crack=min(repeatLine(slab.x),repeatLine(slab.y))*5.6;
@@ -101,10 +139,10 @@ fn pavement(p:vec2<f32>,aa:f32,grain:f32,apronZone:bool,strip:bool,north:bool)->
     var scuff=0.;
     var ink=vec2(0.);
     if strip {
-        ink.x=runway(v,select(select(432.,540.,east),348.,north),select(select(8.,10.,east),9.,north),aa,north);
+        ink.x=runway(v,stripLength,halfWidth,aa,north);
         let rubber=stripe(abs(v.y)-1.12,.19,.36)*billow(v*vec2(.062,10.));
         let track=stripe(v.y,2.5,1.2)*value2(v*vec2(.038,6.45));
-        let touchdown=1.-smoothstep(60.,240.,min(v.x,select(select(432.,540.,east),348.,north)-v.x));
+        let touchdown=1.-smoothstep(60.,240.,min(v.x,stripLength-v.x));
         let lane=stripe(abs(v.y)-1.209,.42,.677)*touchdown;
         scuff=.131*rubber+.085*track+lane*trackDust*.23;
         rgb-=.016*(1.-trackDust)*near;
@@ -132,16 +170,20 @@ fn pavement(p:vec2<f32>,aa:f32,grain:f32,apronZone:bool,strip:bool,north:bool)->
     return max(rgb-vec3(.89,.91,.87)*scuff,vec3(.052));
 }
 @group(1) @binding(3) var<storage,read> shadeMap:array<u32>;
-fn canopy(i:u32)->f32{
-    let bits=(shadeMap[i>>2u]>>((i&3u)*8u))&255u;
+fn canopy(p:vec2<u32>)->f32{
+    let base=shadeMap[grovePage(p)];
+    if base<=1u{return 0.;}
+    let i=groveSample(p);
+    let bits=(shadeMap[base+(i>>2u)]>>((i&3u)*8u))&255u;
     return f32(countOneBits(bits))*.125;
 }
-fn treeCover(p:vec2<f32>)->f32{
-    let a=p/1.375+2047.5;
-    if any(a<vec2(0.)) || any(a>=vec2(4095.)){ return 0.; }
-    let i=u32(a.x)+u32(a.y)*4096u;
+fn groundCover(p:vec2<f32>)->f32{
+    let a=p/GROVE_PIXEL-.5;
+    if any(abs(a)>vec2<f32>(GROVE_ORIGIN)-2.){return 0.;}
+    let i=vec2<u32>(vec2<i32>(floor(a))+GROVE_ORIGIN);
     let w=fract(a);
-    return mix(mix(canopy(i),canopy(i+1u),w.x),mix(canopy(i+4096u),canopy(i+4097u),w.x),w.y);
+    return mix(mix(canopy(i),canopy(i+vec2(1u,0u)),w.x),
+               mix(canopy(i+vec2(0u,1u)),canopy(i+vec2(1u)),w.x),w.y);
 }
 
 // Specular filtering by the projected pixel footprint. Gently advect and
@@ -183,7 +225,7 @@ fn coastMirror(xz:vec2<f32>,ray:vec3<f32>)->vec3<f32>{
     }
     let edge=smoothstep(-.019,.034,skyline-ray.y)*smoothstep(.003,.047,skyline);
     let hills=mix(vec3(.077,.146,.158),vec3(.321,.407,.453),1.-smoothstep(.045,.38,skyline));
-    return mix(sky,hills,edge);
+    return mix(sky,hills*flight.light.yzw,edge);
 }
 
 fn ocean(s:VertexOut,grain:f32,foot:f32)->vec3<f32>{
@@ -199,9 +241,34 @@ fn ocean(s:VertexOut,grain:f32,foot:f32)->vec3<f32>{
     var slope=waves.xy;
     slope+=vec2(chop-.5,wave-.5)*vec2(.038,.028)*(1.-smoothstep(58.,530.,length(eye)));
     var foam=.45*waves.z;
-    for(var i=0u;i<4u;i+=2u){
+    var occlusion=1.;
+    for(var i=0u;i<4u;i++){
         let state=flight.craft[i];
-        if state.rotor.y>.001 && state.air.z< -3.8 {
+        if state.rotor.z==6. && state.impact.w>=0. && state.impact.y<=-3.92 {
+            // A pressure wave spreads from the point of entry. Foam
+            // lingers on the line between it and the settling hull.
+            let age=state.impact.w;
+            let delta=p-state.impact.xz;
+            if dot(delta,delta)>576. {continue;}
+            let path=state.site.xz-state.impact.xz;
+            let u=clamp(dot(path,delta)/max(.02,dot(path,path)),0.,1.);
+            let slip=delta-u*path;
+            let wake=length(slip);
+            let r=length(delta);
+            let salt=billow(p*3.91+vec2(.51*age,-.073*age)+wave*1.36);
+            let radius=1.14+age*(7.4-.74*age);
+            let offset=r-radius+.69*(wave-.5);
+            let ring=exp(-offset*offset*.46)/(1.+age*.53);
+            slope+=delta/max(.08,r)*ring*.62*sin(offset*3.75+salt);
+            let crown=1.-smoothstep(1.18,5.17,wake+salt*1.61);
+            let within=1.-smoothstep(radius-.47,radius+.19,r);
+            let head=smoothstep(.29,.64,salt+wave*.28)*ring;
+            let trail=crown*within*(1.52-.21*age)*smoothstep(.27,.68,salt+wave*.14);
+            let edge=turn2(p-state.site.xz,state.site.w);
+            let hull=length(edge*vec2(.44,1.));
+            occlusion*=.48+.52*smoothstep(.56,2.56,hull);
+            foam+=head+trail+.36*exp(-4.*abs(hull-.94))*(.25+salt);
+        } else if (i%2u)==0u && state.rotor.y>.001 && state.air.z< -3.8 {
             let delta=p-state.site.xz;
             let r=length(delta);
             let front=state.rotor.y*exp(-.052*(r-5.4)*(r-5.4));
@@ -212,19 +279,20 @@ fn ocean(s:VertexOut,grain:f32,foot:f32)->vec3<f32>{
     let n=normalize(vec3(slope.x,1.,slope.y));
     let mirror=reflect(-toEye,n);
     let glare=max(0.,dot(SUN,mirror));
-    let light=GOLD*(.25*pow(glare,63.)+2.04*pow(glare,735.));
+    let key=mix(GOLD,vec3(.443,.594,.806),flight.light.x);
+    let light=key*(.25*pow(glare,63.)+2.04*pow(glare,735.));
     let reef=exp(-.178*depth)*(.811+chop*.32);
     let scattering=(.79+.35*chop)*(.96+.044*wave);
     let sea=mix(vec3(.026,.178,.248),vec3(.149,.594,.528),reef)*scattering;
     let fresnel=.055+.63*pow(1.-clamp(dot(n,toEye),0.,1.),4.4);
     let reflection=coastMirror(p,mirror);
-    let rgb=mix(sea,reflection,fresnel)+light;
+    let rgb=mix(sea*flight.light.yzw,reflection,fresnel+.058*flight.light.x)+light;
     let wash=sin(2.7*depth-1.84*t+4.1*chop);
     let froth=.39*wave+.61*chop+.19*wash;
     foam+=(1.-smoothstep(.003,3.61,depth))*smoothstep(.32,.61,froth);
     foam+=smoothstep(.78,.96,wave)*smoothstep(.65,.86,chop)*.64;
     let salt=clamp(foam*1.3,0.,1.);
-    return mix(rgb,vec3(.841,.906,.855),salt*.90)+(grain-.5)*.014;
+    return mix(rgb,vec3(.841,.906,.855)*flight.light.yzw,salt*.90)*occlusion+(grain-.5)*.014;
 }
 
 fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
@@ -240,20 +308,31 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     }
     let viewDirection=normalize(u.camera.xyz-s.position);
     var n=normalize(s.local_normal);
-    let leaf=treeCover(s.position.xz);
+    let shade=groundCover(s.position.xz);
     let reliefLight=ridgeLight(s.position);
     let lamps=airfieldLights(s.position);
-    let visible=sunlit(s.position,n)*(1.-.941*leaf)*reliefLight.x*lamps.x;
-    let area=rectangle(p-vec2(-9.,-3.),vec2(35.,19.))<0.;
+    // The near map sees the same buildings at higher resolution.
+    let visible=min(sunlit(s.position,n),1.-.941*shade)*reliefLight.x*lamps.x;
+    let port=rectangle(p-vec2(-16320.,1690.),vec2(94.,22.))<0. ||
+        rectangle(p-vec2(-16320.,1650.),vec2(10.,21.))<0.;
+    let area=rectangle(p-vec2(-9.,-3.),vec2(35.,19.))<0. || port;
     let east=rectangle(p-vec2(2340.,0.),vec2(270.,10.))<0.;
-    let strip=rectangle(p-vec2(216.,0.),vec2(216.,8.))<0. || east;
+    let strip=rectangle(p-vec2(216.,0.),vec2(216.,8.))<0. || east ||
+        rectangle(p-vec2(-8334.,864.),vec2(216.,9.))<0. ||
+        rectangle(p-vec2(-16326.,1620.),vec2(360.,11.))<0.;
     let north=rectangle(p-vec2(603.,510.),vec2(9.,174.))<0.;
     let helipad=length(p-vec2(-594.,546.))<7.25 || length(p-vec2(-2178.,-1278.))<7.25;
-    let hard=area || strip || north || helipad;
+    let district=p-vec2(-16320.,1840.);
+    let market=rectangle(district,vec2(104.))<0. || rectangle(district+vec2(0.,116.),vec2(94.,12.))<0.;
+    let hard=area || strip || north || helipad || market;
     var moisture=0.;
     var color=vec3(0.);
     if hard {
-        color=pavement(p,aa,grain,area,strip||north,north);
+        if market {
+            color=marketPaving(district,aa,grain);
+        } else {
+            color=pavement(p,aa,grain,area,strip||north,north);
+        }
         if r<144. {
             let relief=vec2(value2(p*12.),value2(p*12.32+3.))-.5;
             let grit=vec2(value2(p*57.62),value2(p*57.9-2.))-.5;
@@ -311,17 +390,17 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     }
     let diffuse=max(0.,dot(n,SUN));
     let bank=cloudShadow(s.position);
-    let occlusion=reliefLight.y*(1.-.216*leaf);
+    let occlusion=reliefLight.y*(1.-.216*shade);
     let ambient=vec3(.446,.558,.677)*(.63+.37*n.y)*occlusion;
     let direct=vec3(1.16,.952,.696)*bank*visible*diffuse;
     let glint=pow(max(0.,dot(reflect(-viewDirection,n),SUN)),23.)*.091;
-    var rgb=color*(ambient+direct)+glint*visible;
+    var rgb=(color*(ambient+direct)+glint*visible)*flight.light.yzw;
     if hard && r<144. {
         let mirror=reflect(-viewDirection,n);
         let fres=pow(max(0.,1.-viewDirection.y),4.);
         let spec=pow(max(0.,dot(mirror,SUN)),155.);
         let sheen=.034+.218*moisture;
-        let rain=mirroredSky(s.position,mirror)*(.64+.36*visible)+GOLD*spec*visible*.911;
+        let rain=mirroredSky(s.position,mirror)*(.64+.36*visible)+GOLD*spec*visible*.911*flight.light.yzw;
         rgb=mix(rgb,rain,sheen*(.117+.883*fres));
         for(var i=0u;i<4u;i++){
             let plane=flight.craft[i];
@@ -330,7 +409,19 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
             rgb*=1.-.43*exp(-fall-.87*abs(plane.site.y-s.position.y));
         }
     }
-    rgb+=lamps.y*(.47+.72*color)*GOLD;
+    if flight.light.x>0. && hard {
+        let spill=apronFlood(s.position,n,viewDirection);
+        rgb+=spill*(color+.036)*flight.light.x;
+        if market {
+            let streets=vec2(repeatLine(district.x/40.),repeatLine(district.y/40.))*40.;
+            let crossing=streets-vec2(3.87);
+            let pool=exp(-.038*dot(crossing,crossing));
+            rgb+=vec3(.384,.221,.079)*flight.light.x*pool;
+        }
+    }
+    rgb+=lamps.y*(.47+.72*color)*GOLD*(1.+1.62*flight.light.x);
+    rgb+=lamps.z*vec3(1.,.722,.416)*(color+.21)*flight.light.x;
+    rgb+=lamps.w*vec3(1.,.317,.076)*(color+.132)*(.39+flight.light.x);
     rgb+=(spark(s.clip.xy)-.5)*.011;
     return vec4(veil(rgb,s.position),1.);
 }

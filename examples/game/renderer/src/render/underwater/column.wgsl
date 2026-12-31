@@ -37,14 +37,3 @@ fn water_refracted_sun()->vec3<f32> {
     let sun=normalize(vec3(climate.sun.x,max(.04,climate.sun.y),climate.sun.z));
     return refract(-sun,vec3(0.,1.,0.),1./1.333);
 }
-// Analytic wave focusing using two skewed, periodic refracting crests.
-// Frequencies repeat over 256 metres, so a floating-origin change cannot
-// move a pattern anchored to the water's surface.
-fn water_focus(point:vec2<f32>,t:f32)->f32 {
-    let p=point*.024543693;
-    let a=sin(dot(p,vec2(91.,113.))+t*.86)+.58*sin(dot(p,vec2(-187.,61.))-t*.71);
-    let b=sin(dot(p,vec2(-117.,83.))-t*.73)+.44*sin(dot(p,vec2(57.,167.))+t*.58);
-    let c=sin(dot(p,vec2(231.,-143.))+t*.55+a*.82);
-    let crest=exp(-7.4*abs(a+.62*b))+.65*exp(-5.8*abs(b-.46*c));
-    return clamp(crest*.74,0.,1.);
-}

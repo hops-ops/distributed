@@ -3,7 +3,8 @@ use super::{
     drainage::BASIN,
     living::Sites,
     roads::{RoadNetwork, TILE},
-    ruin, PitRoomContext, PitRoomLayout, RoomTerrain, DOOR_HALF, ROOM_SIZE, WALL_THICKNESS,
+    ruin, stepping_stones, village, PitRoomContext, PitRoomLayout, Platform, RoomTerrain,
+    DOOR_HALF, ROOM_SIZE, WALL_THICKNESS,
 };
 use crate::{arena::HALF, grid};
 use distributed_game_world::{grass::Stand, masonry::Building, water::coast::Coast, Site};
@@ -263,6 +264,8 @@ pub struct Clearings<'a> {
     paving: &'a RoadNetwork,
     footprints: Vec<Footprint>,
     building: Vec<Footprint>,
+    /// It grows right up to these, and up to steps and podiums.
+    walls: Vec<Footprint>,
     /// What is mown.
     pub lawn: Option<[[f32; 2]; 2]>,
 }
@@ -288,22 +291,22 @@ impl<'a> Clearings<'a> {
             })
             .collect();
 
-        // The constructed ramps and platforms are paved over their full
-        // rectangles, including the far bank of a crossing.
-        footprints.extend(layout.ramps.iter().map(|p| Footprint::Rect {
+        // What crosses a trench is paved, the bank with it.
+        let platform = |p: &Platform| Footprint::Rect {
             min: [p.x0, p.y0],
             max: [p.x1, p.y1],
-        }));
-        footprints.extend(layout.platforms.iter().map(|p| Footprint::Rect {
-            min: [p.x0, p.y0],
-            max: [p.x1, p.y1],
-        }));
-        footprints.extend(wall_pieces(layout.open).into_iter().map(|wall| {
+        };
+        footprints.extend(stepping_stones(&layout.platforms).map(platform));
+        let walls = wall_pieces(layout.open).into_iter().map(|wall| {
             Footprint::rect(
                 [wall.x as f32, wall.y as f32],
                 [wall.width as f32 * 0.5, wall.depth as f32 * 0.5],
             )
-        }));
+        });
+        let steps = village::steps(layout).map(|site| {
+            let [min, max] = site.area();
+            Footprint::Rect { min, max }
+        });
 
         if let Some(garden) = sites.garden {
             // The working pad includes its borders and cultivated samples.
@@ -342,6 +345,7 @@ impl<'a> Clearings<'a> {
             paving,
             footprints,
             building: building.collect(),
+            walls: walls.chain(steps).collect(),
             lawn: sites.ruin.and_then(lawn),
         }
     }
@@ -349,8 +353,11 @@ impl<'a> Clearings<'a> {
     /// Whether something other than a building takes up the square of paving
     /// around a place. The ground beside it is worn.
     pub fn taken(&self, p: [f32; 2]) -> bool {
-        let mut all = self.footprints.iter();
-        all.any(|footprint| footprint.distance(p) < 0.5 * TILE)
+        self.on_wall(p) || self.footprints.iter().any(|f| f.distance(p) < 0.5 * TILE)
+    }
+
+    fn on_wall(&self, p: [f32; 2]) -> bool {
+        self.walls.iter().any(|w| w.distance(p) <= 0.)
     }
 
     /// What is left of a stand where someone keeps it short.
@@ -366,7 +373,8 @@ impl<'a> Clearings<'a> {
     }
 
     pub fn cover(&self, p: [f32; 2], field_contains: impl Fn(f32) -> bool) -> f32 {
-        if self.paving.covers(p) {
+        // Nobody treads or grazes at the foot of a wall.
+        if self.paving.covers(p) || self.on_wall(p) {
             return 0.;
         }
         let mut distance = REACH;

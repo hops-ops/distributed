@@ -28,12 +28,13 @@ test('pitched shots include both round caps and an origin inside the submerged t
 	assert.equal(hit([0, 0, 0.4], [0, 0, 1]), undefined);
 });
 
-test('ranged prediction samples ramp and platform tops and handles absent ground', async () => {
+test('ranged prediction samples the ground under steps and handles absent ground', async () => {
 	await pures.ready;
 	const { ramps: [ramp], platforms: [platform] } = pures.pitRoom(room);
-	const centre = ({ x0, y0, x1, y1 }) => [(x0 + x1) / 2, (y0 + y1) / 2];
-	close(mobFloor(pures, room, ...centre(ramp)), ramp.height / 2);
-	close(mobFloor(pures, room, ...centre(platform)), platform.height);
+	for (const { x0, y0, x1, y1, height } of [ramp, platform]) {
+		assert.ok(height > 0);
+		close(mobFloor(pures, room, (x0 + x1) / 2, (y0 + y1) / 2), 0);
+	}
 	const trench = { ...room, x: 0, y: 4 };
 	assert.equal(pures.floorPatch({ seed: trench.seed, roomX: trench.x, roomY: trench.y, x: 0, y: -13.25, radius: 0, rings: 1, segments: 4 })[0], -1000);
 	assert.equal(mobFloor(pures, trench, 0, -13.25), 0);

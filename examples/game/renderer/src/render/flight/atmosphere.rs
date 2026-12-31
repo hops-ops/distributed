@@ -13,13 +13,13 @@ impl Clouds {
         let storage = || GpuBuffer::zeroed(renderer, BYTES, BufferAccess::ReadWrite).map_err(error);
         let density = storage()?;
         let light = storage()?;
-        let generate = ComputeKernel::new(renderer, include_str!("vapor.wgsl"), &[&density])
-            .await
-            .map_err(error)?;
-        let scatter =
-            ComputeKernel::new(renderer, include_str!("scatter.wgsl"), &[&density, &light])
-                .await
-                .map_err(error)?;
+        let cells = [&density];
+        let both = [&density, &light];
+        let (generate, scatter) = futures_util::try_join!(
+            ComputeKernel::new(renderer, include_str!("vapor.wgsl"), &cells),
+            ComputeKernel::new(renderer, include_str!("scatter.wgsl"), &both),
+        )
+        .map_err(error)?;
         generate.dispatch(renderer, [32, 32, 24]).map_err(error)?;
         scatter.dispatch(renderer, [32, 32, 24]).map_err(error)?;
         Ok(Self(GpuBuffer {

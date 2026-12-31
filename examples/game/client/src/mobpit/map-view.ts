@@ -114,7 +114,7 @@ export function mapView(panel: HTMLElement, pures: MobpitPures,
 			const result = parseRoomSurveys(provider());
 			if (result) {
 				tiles.setSurvey(result);
-				cuts.hidden = !result.some(room => room.earth);
+				cuts.hidden = !result.some(room => room.earth?.cuts.size);
 				tunnels.hidden = !result.some(room => room.earth?.roofs);
 			}
 		} catch { /* Renderer may still be loading. Retry on the next survey. */ }

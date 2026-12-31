@@ -85,11 +85,28 @@ code. Both pages use the same room client and weather palette. The [firearms wor
 `examples/game/run.sh mobpit`. Open **Airfield** on the [world atlas](http://localhost:5173/)
 or [go directly to Kestrel Sound](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.428.-106).
 Walk to a pilot door and hold **F** or controller **Y** to climb in.
-Start with **R** or **X**. For the K-61 helicopter raise collective with
-**Space** or **RT**. For the NX 42 plane first accelerate along the runway
-with **W** or left stick up. At 34 kt ease the nose up with **Space** or
-**RT**. **V** or **R3** switches between chase and cockpit.
-See the [controls, landing circuit and simulation notes](renderer/README.md#kestrel-sound).
+Switch to first person before you board to see the pilot work the latch
+and climb in. Use **V** or **View** to switch cameras. Hold **C** or
+**R3** to look back.
+
+**W / S** or **RT / LT** controls throttle in the plane and lift in the
+helicopter. Applying power starts a cold engine. **A / D** or **LB / RB**
+controls yaw. Steer the stick with the **arrows**, **number pad**, left
+mouse drag or **left stick**. Pull back to raise the nose.
+
+Take the NX 42 down the runway. Pull back at **34 kt** and ease off
+after liftoff. Above **74 kt** with power on, hold full back for a loop,
+full sideways for a roll, or both for a barrel roll. Let go upside down
+to stay inverted. The K-61 can roll or flip during a fast climb. Keep
+collective up and allow room to recover.
+
+For a short dusk flight, press **L** or **D-pad left** and follow the lights
+from runway 09 to East Channel in the NX 42. For rain and a lighthouse
+landing, sit in the K-61 and press **M** or **D-pad up** twice to select
+Cape Light. For the long flight west, select **Coppercross** in the plane
+or **Coppercross apron** in the helicopter. After landing, stop and hold
+**F** or **Y** to climb out. Walk to the arrivals hall to enter the market.
+See the [flight controls, cruise, landings and emergency procedures](renderer/README.md#kestrel-sound).
 
 [Habitats](renderer/README.md#habitats) uses the same live world
 with procedural vegetation, architecture, materials, atmosphere, fire and
@@ -172,8 +189,9 @@ The [room interactions](server/rooms/src/zone/traffic.rs), [architecture](render
 part of that work. No purchased city models or vehicle recordings are required.
 
 Keep the [renderer and material credits](renderer/README.md#pin-and-setup),
-[world shader notices](../../distributed_game_world/THIRD_PARTY_NOTICES.md)
-and [Vesper motion attribution](renderer/vesper/THIRD_PARTY_LICENSES.md) with the demo.
+[world shader notices](../../distributed_game_world/THIRD_PARTY_NOTICES.md),
+[Vesper motion attribution](renderer/vesper/THIRD_PARTY_LICENSES.md)
+and the [animaJS wildlife notices](renderer/fauna/README.md) with the demo.
 The city license covers the new city work only. The existing
 [JavaScript SDK](../../js/README.md) is still marked UNLICENSED.
 
@@ -931,8 +949,8 @@ side it carries on into the next room (`PitMessage::LaserLeg`), which
 resolves the rest against its own mobs and credits you for a kill.
 
 **Impact charges.** In [this riverside room](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.5.4&toward=west&hour=10.5&weather=clear&season=summer&grass=lush),
-press **Z** to blast a crater five metres ahead. Wait for the dust to clear
-and fire again to reach groundwater. Turn the camera to join cuts into a
+press **Z** to blast a crater five metres ahead. Fire into the same bowl to
+dig deeper, or turn the camera to join cuts into a
 trench. In first person (**V**), aim at the ground with the crosshair
 within 22 m. The first solid surface stops the charge. Cover shields mobs,
 loose stones can lose their support and the laser shares the cooldown.
@@ -950,10 +968,18 @@ Three charges at one column bring down half of the temple
 To open a river channel, enter [Wildflower Meadow](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.2.-7&toward=west&hour=14.5&weather=clear&season=summer&grass=lush)
 in a fresh room. Fire once beside the blue tower. Stay in place and turn
 about 60° right. Fire into the strip of land between the crater and the
-river. Both cuts fill from the river. Wade in and the player starts
+river. Watch the front cross the bank and run into the lower cut. Wade in and the player starts
 swimming where the pool gets deep. In cold rooms a blast breaks nearby
 ice. Water rushing into a newly opened channel stays open for 44 seconds
 before it can freeze. A dry crater stays free of ice.
+
+**Water.** Widen a small pond and its old shoreline recedes. The room
+tracks the volume in each half-metre square and moves water ten times
+a second. The sea and flowing rivers can replenish a cut through a
+submerged opening. Far from either, an open pit stays dry until it
+reaches groundwater at −7.5 m. Seepage through exposed soil can raise
+the water at most six centimetres a second, up to that level. An intact
+tunnel floor keeps the seepage out.
 
 **Tunnels.** In a fresh [Old Wood](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.4.0&toward=west&season=summer&hour=15&weather=fair&grass=lush)
 room, turn about 10° right to face due west across the cobbled road.
@@ -964,6 +990,9 @@ under the road and switch to first person with **V**.
 - To walk out on dry ground, aim up about 30° and press **Shift + X** again.
 - For a longer tunnel, aim level instead. Walk to the far wall and look
   back at the entrance. Each charge cuts up to 7.5 m.
+- To go deeper, aim down and advance along the ramp between charges.
+  To continue into the next room, tunnel through an open side or under
+  the centre of a doorway, then keep digging on the other side.
 - Aim an ordinary **Z** at the ceiling to open a skylight. To flood the
   passage, face west at the far wall and tunnel uphill into the river.
   Breaching the floor seal can also let water in and bring down the roof.
@@ -972,18 +1001,20 @@ To check before you dig further, press **M** and tap the striped part
 of the map. The two profiles show the same floor and ceiling that stop
 a moving player. Leave a pin there to see a skylight open from above.
 
-The [tunnel simulation](server/sim/src/mobpit/earth/gallery.rs) keeps one
-floor and at most one roof per half-metre column, down to 3.2 m below the
-original surface. Roofs need support from a nearby bank. A player can walk
-over a passage while another walks beneath it. Tunnels stop short of the
-two-metre strip shared by adjoining rooms. Open craters and water channels
-can cross that strip in either direction. Foundations and corners stay
-intact.
+The [tunnel simulation](server/sim/src/mobpit/earth/gallery.rs) cuts up to
+11 m below the original surface. A column can retain five layers of
+supported rock with space to walk beneath each. Two passages can cross
+at different depths while the road above stays open. A roof needs a
+path through solid rock to a nearby bank. Adjacent rooms share two
+metres of terrain on either side of a crossing. Foundations and corners
+stay intact.
 
 The room [excavates the voxels](server/sim/src/mobpit/earth.rs) and sends
 the settled depths to players and observers. Their movement, laser sights
 and combat warnings follow the new surface. The map shows the new banks
-and pools. Depths survive room sleep. For stereo impacts, press **B**,
+and pools. The floors and water levels survive room sleep. Grenades and
+charges throw up dust and falling clods on land or a plume of spray in
+water. For stereo impacts, press **B**,
 open **Play & sound** and enable **Sound**. Joining a room shows the
 crater without replaying the blast or its sound.
 
