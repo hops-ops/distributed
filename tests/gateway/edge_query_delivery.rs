@@ -402,6 +402,20 @@ fn live_scope_replay_and_proof_sensitive_frames() {
     assert!(
         first.same_frame(&LiveFrame::from_origin(&admitted, payload.clone(), None, 4096).unwrap())
     );
+    // In which order the records are, and which frame of its upstream this is,
+    // says nothing.
+    let records = [1, 2].map(|row| json!({"path":["todos",row.to_string()],"model":"Todo","scopeToken":"scope","incarnation":"1","revision":"1"}));
+    let ordered = |frame: u64, records: Vec<&serde_json::Value>| {
+        let mut payload = payload.clone();
+        payload["extensions"]["distributed"]["snapshot"]["records"] = json!(records);
+        payload["extensions"]["distributed"]["live"]["frame"] = json!(frame);
+        LiveFrame::from_origin(&admitted, payload, None, 4096).unwrap()
+    };
+    let [one, two] = &records;
+    let both = ordered(1, vec![one, two]);
+    assert!(both.same_frame(&ordered(2, vec![two, one])));
+    assert!(!both.same_frame(&ordered(1, vec![one])));
+    assert!(!both.same_frame(&ordered(1, vec![one, one])));
     payload["extensions"]["distributed"]["observations"] = json!([{"commandId":"confirmed"}]);
     let proof = LiveFrame::from_origin(&admitted, payload.clone(), None, 4096).unwrap();
     assert!(
