@@ -4,6 +4,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 
 import { BUTTON } from '#mobpit';
 import { createMobPitClient, MobPitApi } from '../src/mobpit/client.ts';
+import { exploreIdle } from '../src/mobpit/idle-input.ts';
 import { fittingFrames, wardrobeFrame } from '../src/mobpit/outfit.ts';
 import { DevApi } from '../src/shared/dev-api.ts';
 import { memoryStorage, until } from './helpers/demo-server.mjs';
@@ -123,6 +124,9 @@ test('a dodge marks the worn pieces for peers and for the same account after a r
 			let equipped;
 			pit.on('wardrobe', e => { equipped = e; });
 			await pit.client.connect('pit.0.0');
+			// As the page does while it loads. A mob strikes who stands here for two
+			// seconds, and that marks the clothes too.
+			pit.client.sendInput(exploreIdle);
 			await until(() => equipped && pit.profile() && pit.me()?.predicted, 12_000, 'loaded character');
 			return pit;
 		}
