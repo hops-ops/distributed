@@ -16,7 +16,7 @@ use distributed::microsvc::{
 };
 use distributed::projection_protocol::ProjectionChangeRetention;
 use distributed::read_model::{ReadModel, ReadModelChange, RelationalReadModel};
-use futures_util::{stream::BoxStream, SinkExt, StreamExt};
+use futures_util::{future::join_all, stream::BoxStream, SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
@@ -1293,6 +1293,107 @@ pub async fn a_replay_is_told_once(db: Db) {
     let moved = next_wire_frame(&mut stream).await;
     assert_live_frame(&moved, "causal_query_views", title, "4", false);
     assert_eq!(replayed(&moved), (Some(2), Some(1)), "{moved}");
+}
+
+/// An engine that executes one statement at a time, so that the reads of a
+/// document that start while it does are the next one together. A `guest` may
+/// not see `LegacyQueryView`.
+fn engine_that_reads_together(repository: &Db, projector: SurfaceProjector) -> GraphqlEngine {
+    GraphqlEngine::builder(repository.pool())
+        .identity(IdentityConfig::dev_headers())
+        .service_id(SERVICE_ID)
+        .protocol_token_key(TEST_PROTOCOL_TOKEN_KEY)
+        .roles(&["user", "guest"])
+        .model::<CausalQueryView>(
+            ModelPermissions::new()
+                .grant("user", read().all_columns())
+                .grant("guest", read().all_columns()),
+        )
+        .model::<LegacyQueryView>(ModelPermissions::new().grant("user", read().all_columns()))
+        .client_projectors([projector])
+        .change_stream(repository.read_model_changes())
+        .live_concurrency(1)
+        .build()
+        .expect("engine of two roles")
+}
+
+/// Each client that connects again left at a position of its own, and is told
+/// what came after it.
+pub async fn resumes_read_together_each_replay_what_they_missed(db: Db) {
+    const CLIENTS: u64 = 6;
+    let ProtocolFixture {
+        repository, bus, ..
+    } = protocol_fixture_with_retention(db, 10).await;
+    let engine = engine_that_reads_together(&repository, projector());
+    let title = |position: u64| match position {
+        1 => "causal row".to_string(),
+        _ => format!("title {position}"),
+    };
+    let subscribe = |client: u64, cursors: Value| {
+        let request = json!({
+            "query": "subscription($not: String!) {
+                causal_query_views(where: { title: { _neq: $not } }) { title }
+            }",
+            "variables": { "not": format!("client {client}") },
+            "extensions": { "distributed": { "resume": { "cursors": cursors } } },
+        });
+        engine.execute_stream(&user_session(), serde_json::from_value(request).unwrap())
+    };
+    let mut left = Vec::new();
+    for position in 1..=CLIENTS {
+        let mut stream = subscribe(position, json!([]));
+        let frame = next_wire_frame(&mut stream).await;
+        let live = &distributed_envelope(&frame)["live"];
+        assert_eq!(live["cursors"][0]["position"], position.to_string());
+        left.push(live["cursors"].clone());
+        drop(stream);
+        let next = position + 1;
+        project_item(&repository, &bus, next, &title(next)).await;
+    }
+
+    let streams = left.into_iter().zip(1..);
+    let mut streams: Vec<_> = streams.map(|(at, client)| subscribe(client, at)).collect();
+    let frames = join_all(streams.iter_mut().map(next_wire_frame)).await;
+    let newest = CLIENTS + 1;
+    for (frame, position) in frames.iter().zip(1..) {
+        let (root, at) = ("causal_query_views", newest.to_string());
+        assert_live_frame(frame, root, &title(newest), &at, false);
+        let observations = &distributed_envelope(frame)["snapshot"]["observations"];
+        let causes = observations.as_array().unwrap().iter();
+        let causes: Vec<_> = causes.map(|change| &change["causationId"]).collect();
+        let missed = position + 1..=newest;
+        let missed: Vec<_> = missed
+            .map(|sequence| json!(format!("query-protocol-command-{sequence}")))
+            .collect();
+        assert_eq!(causes, missed.iter().collect::<Vec<_>>(), "{frame}");
+    }
+}
+
+/// The reads of two roles are the same SQL. The one that may not see every
+/// model of the projector learns no position, whoever is read with it.
+pub async fn roles_read_together_each_get_the_evidence_of_their_own_surface(db: Db) {
+    let fixture = protocol_fixture_before_the_first_write(db, 1).await;
+    let both = projector().models(["CausalQueryView", "LegacyQueryView"]);
+    let engine = engine_that_reads_together(&fixture.repository, both);
+    let subscribe = |role| {
+        let mut session = Session::new();
+        session.set(ROLE_KEY, role);
+        engine.execute_stream(&session, Request::new(LIVE_SUBSCRIPTION))
+    };
+    for [one, other] in [["user", "guest"], ["guest", "user"]] {
+        let roles = [one, one, other, one, other, one];
+        let mut streams = roles.map(subscribe);
+        let frames = join_all(streams.iter_mut().map(next_wire_frame)).await;
+        for (role, frame) in roles.iter().zip(frames) {
+            let live = &distributed_envelope(&frame)["live"];
+            let (mode, cursors) = match *role {
+                "user" => ("resumable", 1),
+                _ => ("snapshot", 0),
+            };
+            assert_eq!(live["mode"], mode, "{role}: {frame}");
+            assert_eq!(live["cursors"].as_array().map(Vec::len), Some(cursors));
+        }
+    }
 }
 
 pub async fn multi_root_causal_query_fails_before_merging_independent_snapshots(db: Db) {
@@ -3394,6 +3495,8 @@ on_each_dialect! {
     unrestricted_live_subscription_follows_commits_outside_its_page,
     resumed_suffix_coalesces_delete_recreate_and_repeated_upserts,
     a_replay_is_told_once,
+    resumes_read_together_each_replay_what_they_missed,
+    roles_read_together_each_get_the_evidence_of_their_own_surface,
     multi_root_causal_query_fails_before_merging_independent_snapshots,
     row_filtered_surface_never_exposes_partition_wide_live_activity,
     http_and_graphql_ws_serialize_the_same_query_revision_envelope,
