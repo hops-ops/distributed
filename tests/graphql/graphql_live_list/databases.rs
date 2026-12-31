@@ -76,9 +76,11 @@ pub async fn every_value_has_its_place(db: Db) {
     let table = Table::new(&db, schema, shapes.collect()).await;
     let rows = (0..ROWS).map(|n| {
         let values = COLUMNS.iter().map(|(column, kind)| {
-            let value = generate::values(kind).into_iter().nth(n);
-            // NaN has no place.
-            let value = value.filter(|value| *value == *value);
+            let value = match generate::values(kind).into_iter().nth(n) {
+                // NaN has no place.
+                Some(RowValue::F64(number)) if number.is_nan() => None,
+                value => value,
+            };
             (*column, value.unwrap_or(RowValue::Null))
         });
         row(schema, text(&format!("{n:02}")), values.collect())
