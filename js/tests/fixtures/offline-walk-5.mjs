@@ -75,7 +75,8 @@ export function outgrown({ records, indexes }, replica) {
  * `bearer`: sessions are of tokens, else of the cookie. `bodies`: an answer may
  * end some time after its status, or break off. `timeouts`: the `fetch` of the
  * application gives up by itself. `nested`: a store may be opened while another
- * takes the place of one. `lasting`: in the end there is no network for a long
+ * takes the place of one. `leaves`: pages begin to be left, and stay: what is
+ * lost in the 30 seconds after that is no reason to show the copy. `lasting`: in the end there is no network for a long
  * time, and every page has to show what the disk had for it when it opened its
  * store, unless the last word of the server on it was a failure, a list of it has
  * {@link outgrown} what was stored, or the page has another token than before:
@@ -88,6 +89,7 @@ export async function walk(
 		bodies = false,
 		timeouts = false,
 		nested = false,
+		leaves = false,
 		lasting = false,
 		stats = {}
 	} = {}
@@ -166,6 +168,9 @@ export async function walk(
 		count(last);
 		void profile.work(() => later(known));
 	};
+	const lose = (known) => {
+		if (profile.clock.now() - known.left >= 30_000) known.lost = order += 1;
+	};
 	/** `answer` after its status, whole or not. */
 	const reply = (known, query, answer, status = 200) => {
 		known.unanswered.delete(query);
@@ -182,7 +187,7 @@ export async function walk(
 							return controller.close();
 						}
 						count('broken off');
-						known.lost = order += 1;
+						lose(known);
 						known.unanswered.add(query);
 						controller.error(new TypeError('network error'));
 					})
@@ -198,7 +203,7 @@ export async function walk(
 	const open = (user) => {
 		if (pages.size === 3) close(step.pick([...pages]));
 		const page = world.open({ offline: false });
-		const known = { page, user: null, given: new Set(), heard: 0, lost: 0, sent: new Map() };
+		const known = { page, user: null, given: new Set(), heard: 0, lost: 0, left: -Infinity, sent: new Map() };
 		/** The queries whose last request got no whole answer. */
 		known.unanswered = new Set();
 		known.token = bearer && world.session !== null ? mint(world.session) : 'none';
@@ -265,10 +270,10 @@ export async function walk(
 				if (!watched && redirect === 'manual') fail(`${query} refuses redirects without a store`);
 				if (watched && redirect !== 'manual') fail(`${query} follows redirects though a store is open`);
 				await transit();
-				const lose = async () => {
+				const fails = async () => {
 					await transit();
 					if (!signal?.aborted) {
-						known.lost = order += 1;
+						lose(known);
 						if (id === undefined) known.unanswered.add(query);
 					}
 					count('lost');
@@ -280,7 +285,7 @@ export async function walk(
 					if (id === undefined && !signal?.aborted) known.unanswered.add(query);
 					throw new DOMException('it takes too long', 'TimeoutError');
 				}
-				if (!world.online || wait.chance(0.15)) return lose();
+				if (!world.online || wait.chance(0.15)) return fails();
 				const session = sessionOf(headers);
 				const away = session === null && proxy === 'redirects';
 				if ((away || moved) && redirect === 'manual') {
@@ -360,6 +365,8 @@ export async function walk(
 			});
 		}
 		known.user = user;
+		// A store that opens later was not told that the page is being left.
+		known.left = -Infinity;
 		known.disk = new Map(world.stored.map(({ key, confirmedAt }) => [key, confirmedAt]));
 		page.openOffline(user);
 		if (within !== undefined) {
@@ -462,12 +469,20 @@ export async function walk(
 			const known = some();
 			if (known !== undefined) close(known);
 		},
+		leave() {
+			const known = some();
+			if (known === undefined) return;
+			count('left');
+			known.left = profile.clock.now();
+			known.page.tab.dispatch('beforeunload');
+		},
 		wait: () => world.advance(step.pick([500, ASKED, ASKED, LIFETIME / 2 + 1]))
 	};
 	const often = { visit: 6, reopen: 8, show: 5, focus: 4, refresh: 6, open: 4, close: 2, command: 3, network: 4, edit: 3 };
 	const deck = Object.entries({
 		...often, rights: 1, proxy: 2, move: 1, failing: 1, signOut: 2, signIn: 4, kill: 2, wait: 5,
-		...(bearer ? { expire: 3 } : {})
+		...(bearer ? { expire: 3 } : {}),
+		...(leaves ? { leave: 5 } : {})
 	});
 	const names = deck.flatMap(([name, share]) => Array(share).fill(name));
 	for (let at = 0; at < 60 && broken === undefined; at += 1) {
