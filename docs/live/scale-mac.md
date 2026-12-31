@@ -15,7 +15,7 @@ Every number says how the subscribers reached the server
 ## Result
 
 - **1,000,000 subscribers, in-process**, fit in one server on both backends:
-  13.9 GB, no CPU while nothing is committed, and one result statement for
+  14.8 GB, no CPU while nothing is committed, and one result statement for
   each one-row commit.
 - **200,000 real connections** to one server, over Unix sockets, is close to
   the 207,000 that this Mac has files for. All five runs were clean, three on
@@ -26,40 +26,47 @@ Every number says how the subscribers reached the server
   six runs never reached 100,000. macOS's loopback is what fails: it does the
   same to a C program without the framework.
 - **The p99 target of 50 ms was not shown.** On SQLite p99 was 13 to 183 ms
-  at 200,000 over Unix. At 1,000,000 in-process the last run had 23 ms and the
-  two before it 61 and 77 ms. On Postgres it was 279 to 423 ms and 251 ms. The
-  delays come in clusters that also hit runs with 10,000 subscribers, so this
-  machine cannot settle it.
+  at 200,000 over Unix. At 1,000,000 in-process it was 20 and 23 ms in the last
+  two runs, and 61 and 77 ms in the two before. On Postgres it was 279 to
+  423 ms and 251 ms. The delays come in clusters that also hit runs with 10,000
+  subscribers, so this machine cannot settle it.
 - **1,000,000 real connections were not measured.** What they need is
   [below](#what-1000000-real-connections-need).
 
 ## 1,000,000 subscribers, in-process
 
-| | SQLite | SQLite | Postgres 18 |
-|---|---:|---:|---:|
-| Measured at | `1f51c5603` | `5eefb6b41` | `6cdc915cf` |
-| Result statements per commit, most | 1 | 1 | 1 |
-| Statements per commit, the commit's own included | 32 | 32 | 45 |
-| Commit to screen ms, p50 / p95 / p99 / max | 4.6 / 47.9 / 77.4 / 97.3 | 2.0 / 13.6 / 22.5 / 30.5 | 21.6 / 153.4 / 251.4 / 372.7 |
-| All subscribed, s | 376 | 776 | 309 |
-| Server CPU to subscribe them, s | 1,397 | 1,251 | 249 |
-| Server memory, GB | 13.9 | 13.8 | 13.9 |
-| Memory per subscriber, KB | 13.9 | 13.8 | 13.8 |
-| Server CPU while idle for 60 s | 0 | 0 | 0 |
-| Everything runs again: until done, s | 508 | 655 | 615 |
-| ... commit to screen meanwhile ms, p50 / max | 3.9 / 256 | 1.0 / 10.0 | 123 / 394 |
+| | SQLite | SQLite | SQLite | Postgres 18 |
+|---|---:|---:|---:|---:|
+| Measured at | `1f51c5603` | `5eefb6b41` | `4bd01f2e1` | `6cdc915cf` |
+| Result statements per commit, most | 1 | 1 | 1 | 1 |
+| Statements per commit, the commit's own included | 32 | 32 | 32 | 45 |
+| Commit to screen ms, p50 / p95 / p99 / max | 4.6 / 47.9 / 77.4 / 97.3 | 2.0 / 13.6 / 22.5 / 30.5 | 2.3 / 12.4 / 19.7 / 28.3 | 21.6 / 153.4 / 251.4 / 372.7 |
+| All subscribed, s | 376 | 776 | 419 | 309 |
+| Server CPU to subscribe them, s | 1,397 | 1,251 | 1,172 | 249 |
+| Server memory, GB | 13.9 | 13.8 | 14.8 | 13.9 |
+| Memory per subscriber, KB | 13.9 | 13.8 | 14.8 | 13.8 |
+| Server CPU while idle for 60 s | 0 | 0 | 0 | 0 |
+| Everything runs again: until done, s | 508 | 655 | 427 | 615 |
+| ... commit to screen meanwhile ms, p50 / max | 3.9 / 256 | 1.0 / 10.0 | 75 / 169 | 123 / 394 |
 
 One repetition of 100 commits, and of 10 more while every live read ran again.
 An earlier SQLite run at `0e6af4858`, whose database had 256 MB of page cache
 per connection instead of SQLite's 2 MB, gave 1.4 / 28.7 / 61.1 / 83.1 ms and
 15.6 GB.
 
-Between the first two columns lie the fixes of a review, and the database was
-filled anew, by the harness instead of with SQL. That everyone was subscribed
-only after twice the time is not the fixes' doing: the commit from before them,
-`b4edbec1e`, took 647 s and 1,619 s of CPU with the new database. What makes
-that one slower was not looked into. The load average was 42 to 75 in all
-three.
+- **`5eefb6b41`** has the fixes of a review, and its database was filled anew.
+  That it took twice as long until everyone was subscribed is not the fixes'
+  doing: the commit from before them, `b4edbec1e`, took 647 s and 1,619 s of
+  CPU with that database.
+- **`4bd01f2e1`** is merged with `feat/incremental-live`, whose routing by row
+  brings the extra memory: at 100,000 subscribers that branch takes 1.0 KB more
+  for each than its commit `91320f3fa`, and with this work 0.3 KB more again.
+  The raw report names the checkout, `c41e09326`, which adds tests and
+  documents.
+- **Postgres** was not run again at this size after the fixes and the merge,
+  only at [100,000](#what-was-slow-before-and-after).
+
+The load average was 42 to 75.
 
 ## Real connections
 
@@ -225,7 +232,7 @@ RUN="cargo test --release --no-default-features \
 export LIVE_LOAD_REPETITIONS=1 LIVE_LOAD_COMMITS=100 LIVE_LOAD_LAG_COMMITS=10 \
   LIVE_LOAD_IDLE_SECONDS=60 LIVE_LOAD_CELL_SECONDS=10800
 
-# 1,000,000 in-process. Uses 14 GB, and takes 20 minutes.
+# 1,000,000 in-process. Uses 15 GB, and takes 20 minutes.
 LIVE_LOAD_OVER=in-process LIVE_LOAD_SUBSCRIBERS=1000000 \
 LIVE_LOAD_DATABASES="sqlite:/path/to/users.db?mode=rwc" $RUN
 LIVE_LOAD_OVER=in-process LIVE_LOAD_SUBSCRIBERS=1000000 \
