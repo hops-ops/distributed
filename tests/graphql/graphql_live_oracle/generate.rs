@@ -414,7 +414,7 @@ fn arguments(rng: &mut Rng, state: &State, grants: &[Option<Grant>], table: usiz
         parts.push(format!("order_by: [{}]", entries.join(", ")));
     }
     if rng.chance(50) {
-        parts.push(format!("limit: {}", 1 + rng.below(4)));
+        parts.push(format!("limit: {}", rng.below(5)));
         if rng.chance(30) {
             parts.push(format!("offset: {}", 1 + rng.below(2)));
         }
