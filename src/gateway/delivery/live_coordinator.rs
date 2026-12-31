@@ -301,9 +301,11 @@ impl<R: LiveRuntime> LiveCoordinator<R> {
             return true;
         }
         group.history.push_back(frame.clone());
-        if group.history.len() > self.limits.history_frames {
-            group.history.pop_front();
-            group.complete_history = false;
+        // Only a complete history is replayed. Of any other, the last frame is
+        // all that is needed.
+        group.complete_history &= group.history.len() <= self.limits.history_frames;
+        if !group.complete_history {
+            group.history.drain(..group.history.len() - 1);
         }
         for id in group.consumers.iter().copied().collect::<Vec<_>>() {
             let Some(consumer) = self.consumers.get_mut(&id) else {
@@ -650,7 +652,9 @@ mod tests {
         assert_eq!(late.generation, first.generation);
         assert_eq!(h.queued("late"), vec![payload(1, "a"), payload(2, "b")]);
         h.emit(first.generation, frame(3, "c"));
-        // History lost frame 1, so an exact initial join can no longer share it.
+        // History lost frame 1, so an exact initial join can no longer share it,
+        // and the rest of it is of no use.
+        assert_eq!(h.live.groups[&first.generation].history.len(), 1);
         let fresh = h.join("fresh");
         assert!(fresh.start);
         assert_ne!(fresh.generation, first.generation);
