@@ -391,10 +391,10 @@ impl Scan {
         };
         let related =
             |relationship: &FilterExpr| self.related(relationship).map_or(Truth::Unknown, tied);
-        let meets = |filter: &FilterExpr| truth(filter, &self.schema, row, &claims, &related);
+        let meets = |filter: &FilterExpr| filter.met_by(&self.schema, row, &claims, &related);
         self.within.as_ref().map(tied) != Some(Truth::False)
-            && meets(&self.condition.policy) != Truth::False
-            && meets(&self.condition.client) != Truth::False
+            && meets(&self.condition.policy) != Some(false)
+            && meets(&self.condition.client) != Some(false)
     }
 }
 
@@ -446,7 +446,7 @@ impl Lookup {
     /// The topic of a row's new version, or `None` when it enters no scan.
     fn offer(&self, row: &RowValues) -> Option<Topic> {
         let fails = |filter: &FilterExpr| {
-            truth(filter, &self.schema, row, &|_, _| None, &|_| Truth::Unknown) == Truth::False
+            filter.met_by(&self.schema, row, &|_, _| None, &|_| Truth::Unknown) == Some(false)
         };
         if self.rest.iter().any(fails) {
             return None;
@@ -461,37 +461,6 @@ impl Lookup {
             _ => Some(self.everyone()),
         }
     }
-}
-
-/// What `filter` says of a written row. `Unknown` when that is not decidable
-/// from the row; `False` also for a comparison with NULL, which no row meets.
-fn truth(
-    filter: &FilterExpr,
-    schema: &TableSchema,
-    row: &RowValues,
-    claims: &dyn Fn(&ClaimRef, &ColumnType) -> Option<LitValue>,
-    related: &dyn Fn(&FilterExpr) -> Truth,
-) -> Truth {
-    let mut cells = serde_json::Map::new();
-    filter.visit_columns(|name| {
-        let column = schema.columns.iter().find(|c| c.column_name == name);
-        // A cell that is left out is unknown to the condition, not false.
-        if let Some((column, value)) = column.zip(row.get(name)) {
-            if let Some(cell) = cell(&column.column_type, value) {
-                cells.insert(column.field_name.clone(), cell);
-            }
-        }
-    });
-    let is_null = |column: &str| matches!(row.get(column), Some(RowValue::Null));
-    filter.decide(&|leaf| match leaf {
-        FilterExpr::Rel { .. } => related(leaf),
-        FilterExpr::Cmp { column, .. } if is_null(column) => Truth::False,
-        // SQL answers an empty list without reading the column.
-        FilterExpr::In { column, values, .. } if is_null(column) && !values.is_empty() => {
-            Truth::False
-        }
-        _ => leaf.evaluate(schema, &cells, claims),
-    })
 }
 
 /// A written row's values in `columns`. `None` when one of them cannot be
@@ -556,18 +525,6 @@ fn stored(column_type: &ColumnType, value: &RowValue) -> Option<BindValue> {
         }
         _ => None,
     }
-}
-
-/// A written value as [`FilterExpr::evaluate`] reads it. `None` when JSON has
-/// no such value (it would read as NULL), or when the database stores another:
-/// JSON written to a column of another type.
-fn cell(column_type: &ColumnType, value: &RowValue) -> Option<JsonValue> {
-    let exact = match value {
-        RowValue::F64(number) => number.is_finite(),
-        RowValue::Json(json) => *column_type == ColumnType::Json && !json.is_null(),
-        _ => true,
-    };
-    exact.then(|| value.clone().into_json())
 }
 
 /// Whether a query result spells a value of the type as [`stored`] does, so

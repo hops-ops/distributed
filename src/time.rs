@@ -74,6 +74,63 @@ pub(crate) fn is_rfc3339_timestamp(value: &str) -> bool {
     }
 }
 
+/// The instant a stored `timestamptz` is, in microseconds since the start of
+/// Julian day 0 (UTC). `None` unless `text` is spelled as RFC 3339, or as
+/// Postgres prints it (`2026-01-31 12:30:45.5+00`), in the years 1 to 9999
+/// and with at most the six fraction digits that Postgres keeps.
+///
+/// Two spellings of one instant are equal here exactly when Postgres calls
+/// them equal. `text` is a value that Postgres took, so its fields are in
+/// range.
+pub(crate) fn instant(text: &str) -> Option<i64> {
+    let digits = |part: &str| -> Option<i64> {
+        let digits = !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit());
+        digits.then(|| part.parse().ok())?
+    };
+    let field = |at: usize, separator: &str| -> Option<i64> {
+        let separated = text.get(at..)?.starts_with(|c| separator.contains(c));
+        separated.then(|| digits(text.get(at + 1..at + 3)?))?
+    };
+    let (mut year, mut month) = (digits(text.get(..4)?)?, field(4, "-")?);
+    let (day, hour) = (field(7, "-")?, field(10, "T ")?);
+    let (minute, second) = (field(13, ":")?, field(16, ":")?);
+
+    let rest = text.get(19..)?;
+    let (fraction, zone) = rest.split_at(rest.find(['Z', '+', '-'])?);
+    let micros = match fraction.strip_prefix('.') {
+        None if fraction.is_empty() => 0,
+        Some(part) if part.len() <= 6 => digits(part)? * 10_i64.pow(6 - part.len() as u32),
+        _ => return None,
+    };
+    let offset = match zone.split_at(1) {
+        ("Z", "") => 0,
+        (sign, offset) => {
+            let (hours, minutes) = offset.split_once(':').unwrap_or((offset, "00"));
+            if hours.len() != 2 || minutes.len() != 2 {
+                return None;
+            }
+            let minutes = digits(hours)? * 60 + digits(minutes)?;
+            match sign {
+                "+" => minutes,
+                "-" => -minutes,
+                _ => return None,
+            }
+        }
+    };
+
+    // The Julian day of a Gregorian date, counting from March so that a leap
+    // day ends its year.
+    if month > 2 {
+        (month, year) = (month + 1, year + 4800);
+    } else {
+        (month, year) = (month + 13, year + 4799);
+    }
+    let leap_days = year / 4 - year / 100 + year / 400;
+    let julian_day = year * 365 + leap_days - 32_167 + 7_834 * month / 256 + day;
+    let minutes = (julian_day * 24 + hour) * 60 + minute - offset;
+    Some((minutes * 60 + second) * 1_000_000 + micros)
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -106,6 +163,59 @@ mod tests {
                 expected,
                 "{name}: {value}"
             );
+        }
+    }
+
+    #[test]
+    fn an_instant_has_many_spellings_and_one_number() {
+        use super::instant;
+        let day = 86_400_000_000;
+        // Julian day 2451545 began at noon; Postgres counts from midnight.
+        assert_eq!(instant("2000-01-01T00:00:00Z"), Some(2_451_545 * day));
+        let first = instant("2026-01-31T12:30:45.5Z");
+        for spelling in [
+            "2026-01-31 12:30:45.5+00",
+            "2026-01-31T12:30:45.500000Z",
+            "2026-01-31T14:30:45.5+02:00",
+            "2026-02-01 00:00:45.50+11:30",
+            "2026-01-30T23:30:45.5-13:00",
+        ] {
+            assert_eq!(instant(spelling), first, "{spelling}");
+        }
+        for (earlier, later) in [
+            ("2026-01-31T12:30:45Z", "2026-01-31T12:30:45.000001Z"),
+            ("2026-01-31T12:30:45.09Z", "2026-01-31T12:30:45.1Z"),
+            ("0001-01-01T00:00:00Z", "9999-12-31T23:59:59.999999Z"),
+        ] {
+            assert!(instant(earlier) < instant(later), "{earlier} {later}");
+        }
+        for (before, after) in [
+            ("2024-02-28", "2024-02-29"),
+            ("2024-02-29", "2024-03-01"),
+            ("2023-02-28", "2023-03-01"),
+            ("1900-02-28", "1900-03-01"),
+            ("2000-02-29", "2000-03-01"),
+            ("2025-12-31", "2026-01-01"),
+        ] {
+            let at = |date: &str| instant(&format!("{date}T00:00:00Z")).unwrap();
+            assert_eq!(at(before) + day, at(after), "{before} {after}");
+        }
+        for unread in [
+            "",
+            "infinity",
+            "2026-01-31",
+            "2026-01-31T12:30:45",
+            "2026-01-31T12:30:45.Z",
+            "2026-01-31T12:30:45.1234567Z",
+            "2026-01-31T12:30:45+0000",
+            "2026-01-31T12:30:45+00:00:10",
+            "2026-01-31T12:30:45Zx",
+            "2026-01-31 12:30:45+00 BC",
+            "12026-01-31 12:30:45+00",
+            "2026-01-31T12:3\u{e9}:45Z",
+            "+026-01-31T12:30:45Z",
+        ] {
+            assert_eq!(instant(unread), None, "{unread}");
         }
     }
 }
