@@ -127,8 +127,13 @@ impl Setup {
 
     /// Until a worker has taken everything that waits.
     async fn taken(&self) {
+        self.taken_but(0).await;
+    }
+
+    /// Until no more than `left` reads wait.
+    async fn taken_but(&self, left: usize) {
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
-        while self.queue.len() > 0 {
+        while self.queue.len() > left {
             assert!(std::time::Instant::now() < deadline, "no worker is free");
             tokio::task::yield_now().await;
         }
@@ -325,6 +330,41 @@ async fn the_further_attempt_is_made_alone() {
     assert_eq!(batches, [vec![1, 2], vec![1], vec![2], vec![1], vec![2]]);
     assert!(answers.iter().all(Option::is_some));
     assert!(join_all(others).await.iter().all(Result::is_ok));
+}
+
+/// The reads of an execution that failed, one or two, stand where they stood:
+/// before all that came after them and still wait. Only what the worker took at
+/// once, while they went back, is before them.
+#[tokio::test(start_paused = true)]
+async fn the_further_attempt_has_the_place_of_the_first() {
+    for reason in [Reason::Refresh, Reason::Other] {
+        for (statements, order) in [
+            (
+                ["a", "b", "c", "d"],
+                [vec![1], vec![2], vec![1], vec![3], vec![4]],
+            ),
+            (
+                ["a", "a", "b", "c"],
+                [vec![1, 2], vec![3], vec![1], vec![2], vec![4]],
+            ),
+        ] {
+            let (setup, first) = Setup::new().await;
+            let reads = (1..).zip(statements);
+            let reads = reads.map(|(number, statement)| setup.queue(reason, number, statement));
+            let reads = reads.collect();
+            setup.gate.add_permits(1);
+            assert!(first.finish(None).await.result.is_ok());
+            setup.taken_but(4 - order[0].len()).await;
+            {
+                let mut takes = lock(&setup.takes);
+                takes.failing = 1;
+                takes.statement = Duration::from_millis(1);
+            }
+            let (answers, batches) = setup.finish(reads).await;
+            assert_eq!(batches, order, "{reason:?}");
+            assert!(answers.iter().all(Option::is_some));
+        }
+    }
 }
 
 /// Reads of one statement that all execute again in each round. Paused time.
