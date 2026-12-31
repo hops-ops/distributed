@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { follow } from '../dist/difference.js';
+import { createReplicaGraphqlTransport } from '../dist/replica/index.js';
+import { FakeScheduler, flush } from './fixtures/game-harness.mjs';
 import { wireFrame } from './fixtures/replica-todos.mjs';
 
 const row = (id) => ({ id, title: id.toUpperCase() });
@@ -15,9 +17,9 @@ const first = (data) => {
 	}
 	return follow(undefined, frame);
 };
-const changed = (change) => ({
+const changed = (change, more) => ({
 	data: null,
-	extensions: { distributed: { protocolVersion: 1, difference: { frame: 2, change } } }
+	extensions: { distributed: { protocolVersion: 1, difference: { frame: 2, change, ...more } } }
 });
 
 for (const [name, change, data] of [
@@ -39,3 +41,80 @@ for (const [name, change, data] of [
 		assert.equal(next, undefined, JSON.stringify(next?.payload.data));
 	});
 }
+
+test('a frame that comes again and would fit does not follow', () => {
+	const again = changed({ items: [[0, 3]] });
+	const second = follow(first(), again);
+	assert.ok(second);
+	assert.equal(follow(second, again), undefined);
+});
+
+test('a difference brings new incarnations and the records that are nowhere shown', () => {
+	const gone = {
+		model: 'TodoView',
+		scopeToken: 'record:z',
+		incarnation: '1',
+		revision: '9',
+		tombstone: true
+	};
+	const change = { items: [[0, { fields: {}, revision: ['2', '1'] }], [1, 2]] };
+	const { records } = follow(first(), changed(change, { records: [gone] })).payload.extensions
+		.distributed.snapshot;
+	assert.deepEqual(records.filter(({ path }) => path === undefined), [gone]);
+	const [recreated] = records.filter(({ scopeToken }) => scopeToken === 'record:a');
+	assert.deepEqual([recreated.incarnation, recreated.revision], ['2', '1']);
+	assert.deepEqual(recreated.path, ['todos', '0']);
+});
+
+test('live queries on one socket each follow their own frames', async () => {
+	let socket;
+	class Socket {
+		static OPEN = 1;
+		readyState = 1;
+		sent = [];
+		constructor() {
+			socket = this;
+		}
+		send(value) {
+			this.sent.push(JSON.parse(value));
+		}
+		close() {}
+		receive(message) {
+			this.onmessage({ data: JSON.stringify(message) });
+		}
+	}
+	const transport = createReplicaGraphqlTransport({
+		getUrl: () => '/graphql',
+		getAuth: () => ({ userId: 'alice', role: 'user' }),
+		webSocket: Socket,
+		fetch: () => new Promise(() => undefined),
+		scheduler: new FakeScheduler(),
+		random: () => 0
+	});
+	const shown = [[], []];
+	const close = shown.map((seen, n) =>
+		transport.subscribe(
+			{ document: `subscription Todos${n} { todos { id title } }`, variables: {} },
+			{
+				next: ({ data }) => seen.push(data.todos.map(({ id }) => id).join('')),
+				error: assert.fail,
+				complete: assert.fail
+			}
+		)
+	);
+	await flush();
+	socket.onopen();
+	socket.receive({ type: 'connection_ack' });
+	await flush();
+	const ids = socket.sent.filter(({ type }) => type === 'subscribe').map(({ id }) => id);
+	const send = (n, payload) => socket.receive({ type: 'next', id: ids[n], payload });
+	for (const [n, rows] of [[row('a'), row('b')], [row('y'), row('z')]].entries()) {
+		const frame = wireFrame({ live: { reset: true }, rows });
+		frame.extensions.distributed.live.frame = 1;
+		send(n, frame);
+	}
+	const { indexes } = wireFrame().extensions.distributed.snapshot;
+	for (const n of [0, 1]) send(n, changed({ items: [[1, 1], [0, 1]] }, { indexes }));
+	assert.deepEqual(shown, [['ab', 'ba'], ['yz', 'zy']]);
+	for (const end of close) end();
+});
