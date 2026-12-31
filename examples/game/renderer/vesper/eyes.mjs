@@ -346,12 +346,12 @@ function lighten({ position, color }, middle, outward) {
 		near = [];
 	for (let i = 0; i < position.count; i++) {
 		p.fromBufferAttribute(position, i).sub(middle).multiplyScalar(1000);
-		if (p.z > -8 && p.length() < BALL + 18) near.push([i, p.length() - BALL, Math.hypot(p.x * outward - 19, p.y + 3)]);
+		if (p.z > -8 && p.length() < BALL + 24) near.push([i, p.length() - BALL, Math.hypot(p.x * outward - 19, p.y + 3)]);
 	}
 	const open = Math.max(...near.map(([i]) => color.getX(i)));
 	for (const [i, away, corner] of near) {
 		// The hollow beside the outer corner gets light from the skin around it.
-		const more = mix(1, open / color.getX(i), 0.85 * (1 - step(6, 18, away))) * (1 + 0.4 * Math.exp(-sq(corner / 9)));
+		const more = mix(1, open / color.getX(i), 0.85 * (1 - step(10, 24, away))) * (1 + 0.4 * Math.exp(-sq(corner / 9)));
 		color.setXYZ(i, color.getX(i) * more, color.getY(i) * more, color.getZ(i) * more);
 	}
 }

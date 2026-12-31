@@ -151,7 +151,6 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
             let fair=1.-.45*sqrt(pale);
             vesper_growth=fair*pow(max(grown.r,grown.g*f32(pigment.w==6.)),1.+2.*pale);
             color=mix(color,2.6*fair*grown.b*dye,vesper_growth);
-            if STAGE {color*=mix(vec3(1.),vec3(.34,.22,.19),vesper_fold(mm).x);}
         }
         if pigment.w==6. && !photo {
             // A directional shadow just underneath the short 3D bristles.

@@ -172,7 +172,7 @@ function brows(ctx, skin) {
 		const line = ctx.data.photographedBrow[side > 0 ? 'left' : 'right'];
 		const last = line.length - 1;
 		const ridge = (f) => {
-			const i = min(last - 1, Math.floor(f * last));
+			const i = max(0, min(last - 1, Math.floor(f * last)));
 			return line[i].map((v, k) => mix(v, line[i + 1][k], f * last - i));
 		};
 		const [start, end] = [0.2, 0.8].map((f) => skin.atlas(0.5 + side * ridge(f)[0], ridge(f)[1]).p);
@@ -185,10 +185,12 @@ function brows(ctx, skin) {
 				const { p, n } = skin.atlas(0.5 + side * x, y + 0.7 * k * half * smooth(0, 3, min(i, 24 - i)));
 				strip.setXYZ(corner++, ...p.addScaledVector(n, 0.4 * mm));
 			}
-		for (let i = 0; i < (refined ? 330 : 380); ) {
-			const f = rand();
-			const [x, y, half] = ridge(f);
-			if (rand() > half / widest) continue;
+		for (let i = 0; i < (refined ? 310 : 360); ) {
+			// Its head begins with a few hairs before the line, and its tail ends in a few.
+			const f = mix(-0.1, 1.05, rand());
+			const [x, y, wide] = ridge(f);
+			const half = max(wide, 0.3 * widest);
+			if (rand() > (half / widest) * mix(0.15, 1, smooth(-0.1, 0.18, f)) * mix(1, 0.35, smooth(0.7, 1.05, f))) continue;
 			i++;
 			const across = rand() + rand() - 1;
 			const length = (refined ? 5.2 : 6.4) * (0.62 + 0.6 * rand()) * mix(1, 0.72, smooth(0.6, 1, f));
@@ -198,7 +200,7 @@ function brows(ctx, skin) {
 				(Math.atan2(after[1] - before[1], after[0] - before[0]) * 180) / PI +
 				mix(62, 8, smooth(0, 0.36, f)) -
 				across * mix(8, 24, smooth(0.1, 0.4, f)) +
-				(rand() - 0.5) * 22;
+				(rand() - 0.5) * mix(44, 26, smooth(0, 0.4, f));
 			const curl = -(8 + 16 * rand());
 			const points = [];
 			let at = [x, y + across * half],
@@ -212,8 +214,8 @@ function brows(ctx, skin) {
 				at = [at[0] + (cos(a) * length * unit) / 3, at[1] + (sin(a) * length * unit) / 3];
 			}
 			if (points.length < 4) continue;
-			const width = (0.2 + 0.1 * rand()) * mm;
-			const light = (refined ? 0.13 : 0.2) + 0.4 * rand() ** 1.5;
+			const width = (0.16 + 0.1 * rand()) * mm;
+			const light = (refined ? 0.32 : 0.28) + 0.5 * rand() ** 1.5;
 			out.hair(points, root.n, width, light, { id: root.id });
 		}
 	}
@@ -233,14 +235,17 @@ function lashes(ctx, skin) {
 			const outward = eye ? -1 : 1;
 			const edge = new T.CatmullRomCurve3(ids.map((id) => skin.p[id]));
 			const wide = edge.getLength();
-			const count = upper ? 124 : 74;
+			const count = upper ? 104 : 40;
 			let tuft = { left: 0 };
 			for (let i = 0; i < count; i++) {
 				if (!tuft.left--) {
 					const size = 2 + Math.floor(rand() * (upper ? 4 : 3));
 					tuft = { left: size - 1, middle: (i + 0.5 * size) / count, lean: (rand() - 0.5) * (upper ? 0.3 : 0.6), long: 0.75 + 0.3 * rand() };
 				}
-				const f = clamp((i + rand() * 0.8) / count);
+				// The lower ones leave gaps between their tufts.
+				const f = clamp(upper ? (i + rand() * 0.8) / count : mix(tuft.middle, (i + rand()) / count, 0.5));
+				// None beside the nose.
+				if (f < 0.1) continue;
 				const id = ids[Math.round(f * (ids.length - 1))];
 				const row = rand();
 				const root = edge.getPoint(f);
@@ -248,12 +253,12 @@ function lashes(ctx, skin) {
 				root.add(V(0, upper ? -0.25 + 0.6 * row : -0.35 - 0.4 * row, upper ? 0.15 + 0.35 * row : 0.1).multiplyScalar(mm));
 				// Longest just outside the middle, and hardly any at the nose.
 				const reach = mix(0.45, 1, smooth(0, 0.6, f)) * mix(1, 0.78, smooth(0.8, 1, f));
-				const length = (upper ? (refined ? 10.6 : 9) : refined ? 5.2 : 4.8) * reach * tuft.long * (0.72 + 0.35 * rand()) * mm;
+				const length = (upper ? (refined ? 10 : 8.6) : 4.4) * reach * tuft.long * (upper ? 0.72 + 0.35 * rand() : 0.45 + 0.75 * rand()) * mm;
 				const meet = (0.75 * (tuft.middle - f) * wide) / length;
 				const fan = outward * (mix(-0.38, 0.95, f) + tuft.lean + meet + (rand() - 0.5) * 0.12);
 				const out0 = V(fan, 0, 1).normalize();
-				const from = upper ? -0.3 : -0.35,
-					to = upper ? (refined ? 1.25 : 0.95) : -0.95;
+				const from = upper ? -0.3 : -0.45,
+					to = upper ? (refined ? 1.25 : 0.95) : -1.05;
 				const points = [root];
 				for (let k = 1; k <= 4; k++) {
 					const a = mix(from, to, (k - 0.5) / 4) + (rand() - 0.5) * 0.08;
@@ -264,7 +269,7 @@ function lashes(ctx, skin) {
 							.add(V(0, (sin(a) * length) / 4, 0))
 					);
 				}
-				out.hair(points, V(0, upper ? 1 : -1, 0.6).normalize(), (upper ? 0.5 : 0.45) * mm, 0.2 + 0.15 * rand(), { id, blunt: 0.08 });
+				out.hair(points, V(0, upper ? 1 : -1, 0.6).normalize(), (upper ? 0.4 : 0.24) * mm, 0.2 + 0.15 * rand(), { id, blunt: 0.08 });
 			}
 		}
 	out.replace(ctx, 'Lash');

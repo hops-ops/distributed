@@ -4,7 +4,7 @@
 # ///
 """Part a photographed head into its skin and the hair that grows on it.
 
-    uv run vesper/footage/grow.py <out> <skin> <beard>
+    uv run vesper/footage/grow.py <out> <skin> <beard> <shoot> <painted>
 
 <skin> and <beard> hold what layers.py made of a shaved head and of a bearded one. The
 second may be another person's, as both have one atlas. A pixel of a face is skin, hair or
@@ -18,8 +18,11 @@ beard, and blue how light each hair is, which a light dye would otherwise turn t
 The stubble of the jaw is in neither: without a beard a chin is shaved clean. A chest
 keeps its hair: nobody dyes it.
 
-A painter who sees no brows on a mesh puts them where it likes. `brow` in bake.json says
-where, and ../strands.mjs grows the model's own brows there.
+A painter puts eyes and brows some millimetres from where the mesh has them. <shoot> and
+<painted> are the passes and the pictures of a head. eyes.json in <out> has places in one of
+these pictures, and where the mesh has the same place there, both read off by eye: the edges
+of the lids, the corners and the brows. Lids, lashes and brows come from there, moved.
+`brow` in bake.json says where a brow is then, and ../strands.mjs grows the model's own there.
 """
 
 import argparse
@@ -29,17 +32,23 @@ from pathlib import Path
 
 import cv2
 import numpy as np
+from scipy.interpolate import LinearNDInterpolator, RBFInterpolator
+from scipy.spatial import cKDTree
 
 sys.path.insert(0, str(Path(__file__).parent))
 sys.path.insert(1, str(Path(__file__).parent.parent))
 
 import bake as baker
 from fuse import blur, srgb
+from fuse import logs as as_logs
+from layers import spread
 
 # The level of bare skin, linear. The game doubles it.
 BARE = 0.55
 # Dark brown hair in the flat light of a shoot where bare skin is about 0.5: linear BGR.
 HAIR = np.array([0.045, 0.05, 0.065], np.float32)
+# The inside of a lid, linear BGR.
+FLESH = np.array([0.24, 0.25, 0.42], np.float32)
 # Texels along the head's quarter: 0.25 mm on a cheek.
 GROWTH = 1024
 
@@ -88,11 +97,13 @@ def ridge(color, bare, side):
     """Where a brow lies: distance from the middle, height and half its width at every
     0.005 of the head's quarter, from the nose out."""
     q = len(color)
-    # Shade is not as dark as this.
-    hair = smoothstep(0.5, 0.7, 1 - blur(color.mean(2), 2) / bare)
+    # Shade is not as dark as this, or as dark beside it: a brow is narrower.
+    soft = blur(color.mean(2), 2)
+    beside = cv2.morphologyEx(soft, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (q // 28, q // 28)))
+    hair = smoothstep(0.45, 0.65, 1 - soft / np.minimum(bare, beside))
     found = {}
     for way in (1, -1):
-        x, middle, reach = 0.07, 0.673, 0.024
+        x, middle, reach = 0.07, 0.68, 0.024
         while 0.01 < x < 0.17:
             column = int((0.5 + side * x) * q)
             low = int((middle - reach) * q)
@@ -119,11 +130,63 @@ def tone(color, off, sigma):
     return baker.fill(mean, np.clip(known[1] * 20, 0, 1))
 
 
+def moved(head, shoot, painted, marks):
+    """The head's quarter with what is around the eyes from one picture, each place of it
+    where the mesh has it. All in logarithms."""
+    q = len(head)
+    u, v, part, _ = baker.passes(shoot, marks["view"])
+    picture = as_logs(cv2.imread(str(painted / f"{marks['view']}.png"))[..., :3])
+    pairs = np.array(marks["marks"])
+    middle = pairs[:, 2:].mean(0)
+    # Of an eye with its brow, in pixels. Around it, all is where the painter has it.
+    reach = np.array([98, 66]) * len(u) / 1536
+    eyes = [pairs[pairs[:, 2] < middle[0], 2:].mean(0), pairs[pairs[:, 2] > middle[0], 2:].mean(0)]
+    away = lambda at: np.minimum(*(np.linalg.norm((at - eye) / reach, axis=-1) for eye in eyes))
+    turns = np.linspace(0, 2 * np.pi, 24, endpoint=False)
+    still = np.concatenate([eye + reach * np.stack([np.cos(turns), np.sin(turns)], 1) for eye in eyes])
+    still = still[away(still) > 0.99]
+    shift = RBFInterpolator(
+        np.r_[pairs[:, 2:], still], np.r_[pairs[:, :2] - pairs[:, 2:], 0 * still], smoothing=2, kernel="thin_plate_spline"
+    )
+    # Which pixel shows a texel. One on or behind the edge of a lid has the flesh from a
+    # millimetre before it: the painter's edge is not quite there.
+    ball = part == 2
+    skin = (part == 1) & (cv2.dilate(ball.astype(np.uint8), np.ones((5, 5), np.uint8)) == 0)
+    y, x = np.nonzero(skin & (away(np.dstack(np.meshgrid(*[np.arange(len(u)) + 0.5] * 2))) < 1.3))
+    places = np.stack([2 * u[y, x], 2 * v[y, x] - 1], 1) * q - 0.5
+    pixels = np.stack([x, y], 1) + 0.5
+    low, high = places.min(0).astype(int), places.max(0).astype(int)
+    box = np.s_[low[1] : high[1], low[0] : high[0]]
+    texels = np.stack(np.mgrid[box][::-1], -1).reshape(-1, 2).astype(float)
+    seen = LinearNDInterpolator(places, pixels)(texels)
+    off, near = cKDTree(places).query(texels)
+    hidden = (off > 1.2 * np.sqrt(4 * np.median(spread(u, v, q)[y, x]))) | np.isnan(seen[:, 0])
+    edge = pixels[near[hidden]]
+    balls = np.argwhere(ball)[:, ::-1] + 0.5
+    centers = [balls[balls[:, 0] < middle[0]].mean(0), balls[balls[:, 0] > middle[0]].mean(0)]
+    out = edge - np.where(edge[:, :1] < middle[0], *centers)
+    seen[hidden] = edge + out / np.linalg.norm(out, axis=1)[:, None] * len(u) / 1536
+    share = (1 - smoothstep(0.75, 1, away(seen))).reshape(high[1] - low[1], -1)
+    from_ = (seen + shift(seen)).reshape(*share.shape, 2).astype(np.float32) - 0.5
+    around = cv2.remap(picture, from_[..., 0], from_[..., 1], cv2.INTER_CUBIC)
+    # The picture has the light of its shoot, and the map no longer has it.
+    both = np.exp(-(((share - 0.4) / 0.2) ** 2)) * (share > 0)
+    light = blur((head[box] - around) * both[..., None], q / 40) / (blur(both.astype(np.float32), q / 40)[..., None] + 1e-4)
+    out = head.copy()
+    # What no view of a face shows of a lid is flesh, and not the lashes before it.
+    behind = cv2.GaussianBlur(hidden.reshape(share.shape).astype(np.float32), (0, 0), 1)
+    around += 0.8 * behind[..., None] * (np.log(FLESH) - light - around)
+    out[box] += share[..., None] * (around + light - head[box])
+    return out
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("out", type=Path)
     parser.add_argument("skin", type=Path)
     parser.add_argument("beard", type=Path)
+    parser.add_argument("shoot", type=Path)
+    parser.add_argument("painted", type=Path)
     args = parser.parse_args()
     shaved = np.load(args.skin / "skin.npz")
     logs = shaved["color"].astype(np.float32)
@@ -172,24 +235,40 @@ if __name__ == "__main__":
     cool = 0.4 * np.maximum(logs[..., 0] - logs[..., 2], 0)
     logs[..., 0] -= cool
     logs[..., 2] += cool
+    logs[half:, :half] = moved(logs[half:, :half], args.shoot, args.painted, json.loads((args.out / "eyes.json").read_text()))
     atlas = np.exp(logs)
     head = atlas[half:, :half]
 
+    # Beside a nose the skin is nearly as dark as the ends of a brow, but redder: hair is not
+    # red, or darker than any shade. The lids have dark lines as well.
+    bald = np.median(head[forehead].mean(1))
+    near = blur(head, q / 500)
+    red = np.log(near[..., 2] / near[..., 1])
+    shade = smoothstep(0.1, 0.22, red - np.median(red[forehead])) * smoothstep(0.17, 0.25, near.mean(2) / bald)
+    lids = np.hypot((at[0] - 0.0735) / 0.0235, (down - 0.6275) / 0.0185)
+    shade = np.maximum(shade, 1 - smoothstep(1.4, 1.7, lids))
+    # Where hair ends in shade it ends as softly as anywhere.
+    soft_shade = blur(shade, q / 150)
     brow = {}
     brows, around = np.zeros((2, q, q), np.float32)
     for name, side in (("right", -1), ("left", 1)):
-        line = ridge(head, np.median(head[forehead].mean(1)), side)
+        line = ridge(head + shade[..., None] * (bald - head), bald, side)
+        # The line holds only what is thick with hair. A quarter more of it is thin.
+        line[:, 2] *= 1.25
         brow[name] = line.tolist()
         x = side * (across - 0.5)
         middle, wide = (np.interp(x, line[:, 0], line[:, k]).astype(np.float32) for k in (1, 2))
         beside = np.maximum(line[0, 0] - x, x - line[-1, 0])
         away = np.abs(down - middle)
-        # A brow is thinner than the photograph has it, most at the temple: the strands grow
-        # in it as well.
-        thin = 0.85 - 0.45 * smoothstep(0.3, 0.9, (x - line[0, 0]) / (line[-1, 0] - line[0, 0]))
-        brows += thin * (1 - smoothstep(0, 0.007, away - wide - 0.003)) * (1 - smoothstep(0, 0.012, beside)) * (x > 0)
+        # Its head and its tail are single hairs, which the line leaves out.
+        own = smoothstep(0.7, 1.2, away / wide) * soft_shade
+        brows += (1 - smoothstep(0.002, 0.012, away - wide)) * (1 - smoothstep(0.004, 0.028, beside)) * (1 - own) * (x > 0)
+        # Its outer half lets the skin through.
+        brows *= 1 - 0.3 * smoothstep(0.055, 0.1, x)
         # Few hairs and the shade of the socket lie around a brow, and end nowhere sharply.
         around += (1 - smoothstep(0.012, 0.032, away)) * (1 - smoothstep(0.01, 0.04, beside)) * (x > 0)
+
+    around *= 1 - soft_shade
 
     chin = above(at, [(0, 0.34), (0.1, 0.36), (0.2, 0.42), (0.28, 0.47)], 0.06) * (1 - above(at, [(0, 0.48), (0.5, 0.52)], 0.04))
 
@@ -206,41 +285,50 @@ if __name__ == "__main__":
         bare *= pores
         return part(color, where * (1 - ellipse(at, (0.302, 0.605), (0.07, 0.11), 0.15)), bare)
 
+    # No skin around an eye is lighter than a forehead: what is has the lamp on it.
+    around_eyes = 1 - smoothstep(1.7, 2.6, lids)
+    head = head / np.exp(around_eyes * np.maximum(np.log(blur(head, 1).mean(2) / bald) + 0.1, 0))[..., None]
     skin, stubble = grown(head, np.clip(scalp + around + jaw, 0, 1).astype(np.float32))
+    # Between the hairs of a brow there is no skin to see, only their shine, and its edge is
+    # neither hair nor skin.
+    under = cv2.dilate(brows, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (q // 80, q // 80)))
+    under = np.clip(1.5 * blur(under, q / 500), 0, 1)[..., None]
+    skin += under * (tone(skin, np.clip(apart + under[..., 0], 0, 1), q / 40) * pores - skin)
+    # The painter's lids are lower than the mesh's, and the roots of the lashes would cover
+    # half of ours. Hairs grow there (strands.mjs), so between them it is bare.
+    above_eye = (down - 0.6275) / 0.0185
+    lid = smoothstep(1.08, 1.2, lids) * (1 - smoothstep(1.32, 1.52, lids)) * smoothstep(-0.1, 0.3, above_eye)
+    skin += 0.8 * lid[..., None] * (tone(skin, apart, q / 40) * np.float32([0.7, 0.74, 0.86]) * pores - skin)
+    # Below, the lashes and folds of the picture have their light and shade in them.
+    bag = smoothstep(1.1, 1.3, lids) * (1 - smoothstep(2.2, 3, lids)) * smoothstep(0.1, -0.3, above_eye)
+    skin *= (blur(skin, q / 200) / skin) ** (0.45 * bag[..., None])
+    # The rim that the lower lid stands on is wet flesh.
+    rim = smoothstep(0.92, 1, lids) * (1 - smoothstep(1.08, 1.18, lids)) * smoothstep(0, -0.4, above_eye)
+    skin += 0.6 * rim[..., None] * (np.float32([0.34, 0.35, 0.44]) * pores - skin)
     # What covers little there is shade.
     stubble = stubble * scalp / np.maximum(scalp + around + jaw, 1e-6) + np.clip(1.25 * stubble - 0.25, 0, 1) * brows
     # The light of the game shades a socket and the side of a nose again. The shade of a
-    # socket is brown as well.
+    # socket is brown as well. A crease and the roots of lashes are dark in any light.
     fold = blur(skin, q / 340), tone(skin, apart, q / 40)
-    deep = 0.85 * ellipse(at, (0.075, 0.625), (0.075, 0.042), 0.5)[..., None] * np.minimum(np.log(fold[0] / fold[1]), 0)
+    # Above the eye and beside it that is all of it. Below, half is the colour of the skin.
+    much = 0.5 + 0.5 * smoothstep(-0.6, 0.3, above_eye)
+    hollow = np.maximum(much * ellipse(at, (0.06, 0.637), (0.1, 0.045), 0.5), 0.9 * ellipse(at, (0.04, 0.59), (0.035, 0.022), 0.5))
+    deep = hollow[..., None] * np.minimum(np.log(blur(skin, q / 80) / tone(skin, np.maximum(apart, hollow), q / 40)), 0)
     beside = 0.65 * ellipse(at, (0, 0.555), (0.05, 0.04), 0.6)[..., None] * np.minimum(np.log(fold[0].mean(2) / fold[1].mean(2)), 0)[..., None]
     skin /= np.exp((1 - lips)[..., None] * np.minimum(deep, beside))
     # The skin between nose and lip has patches of light as well, in a colour of their own.
-    under = 0.8 * ellipse(at, (0, 0.508), (0.045, 0.02), 0.5) * (1 - lips)
-    skin *= (tone(skin, apart, q / 40) / blur(skin, q / 200)) ** under[..., None]
+    below = 0.8 * ellipse(at, (0, 0.508), (0.045, 0.02), 0.5) * (1 - lips)
+    skin *= (tone(skin, apart, q / 40) / blur(skin, q / 200)) ** below[..., None]
     # The lower lip shines in the photograph, and is as pale as the lamp there. Where the
     # lips touch nobody has seen them. The reddest third says what colour they are.
     wet = np.log(blur(skin, q / 200))
-    red = wet[..., 2] - wet[..., 1]
+    pink = wet[..., 2] - wet[..., 1]
     mouth = lips > 0.9
-    own = wet[mouth & (red > np.quantile(red[mouth], 0.67))].mean(0)
+    own = wet[mouth & (pink > np.quantile(pink[mouth], 0.67))].mean(0)
     hidden = blur((shaved["seen"][half:, :half] == 0).astype(np.float32), q / 200)[..., None]
     skin += lips[..., None] * hidden * (np.exp(own) * pores - skin)
     lower = lips * smoothstep(0.478, 0.472, down)
     skin /= np.exp(0.8 * lower[..., None] * (1 - hidden) * np.maximum(wet - own, 0))
-    # The painted eye is not quite where the model's is, and lies on the edge of the lids
-    # with its lashes. They are flesh, darker and less yellow than a cheek, and wet and red
-    # at the nose. The roots of the upper lashes are a line that ends beyond the corner.
-    slit = np.hypot((at[0] - 0.0735) / 0.0235, (down - 0.6275) / 0.0185)
-    edge = np.maximum(1 - smoothstep(1.35, 2, slit), ellipse(at, (0.11, 0.642), (0.024, 0.016), 0.4))
-    flesh = np.array([0.94, 0.86, 0.91], np.float32) ** (1 - smoothstep(1.2, 2, slit))[..., None]
-    flesh *= np.array([0.66, 0.62, 0.9], np.float32) ** ((1 - smoothstep(0.9, 1.15, slit)) * smoothstep(0.058, 0.053, at[0]))[..., None]
-    root = np.exp(-(((slit - 1) / 0.1) ** 2)) * smoothstep(0.625, 0.633, down) * smoothstep(0.05, 0.062, at[0]) * smoothstep(0.097, 0.084, at[0])
-    skin += edge[..., None] * (tone(skin, np.maximum(apart, edge), q / 60) * pores * flesh - skin)
-    # The creases below it were painted for another light, and stand as a line in profile.
-    trough = 0.55 * ellipse(at, (0.065, 0.591), (0.036, 0.016), 0.7)[..., None]
-    skin += trough * (tone(skin, np.maximum(apart, trough[..., 0]), q / 60) * pores - skin)
-    skin *= np.array([0.3, 0.32, 0.4], np.float32) ** root[..., None]
     bearded = np.exp(cv2.resize(np.load(args.beard / "beard.npz")["color"].astype(np.float32), (size, size), interpolation=cv2.INTER_LINEAR)[half:, :half])
     # The forehead and the cheeks say how the two skins and exposures differ.
     bearded *= np.median(head[face], axis=0) / np.median(bearded[face], axis=0)
@@ -251,7 +339,8 @@ if __name__ == "__main__":
     records = {"brow": brow} | {layer: json.loads((getattr(args, layer) / f"{layer}.json").read_text()) for layer in ("skin", "beard")}
     (args.out / "bake.json").write_text(json.dumps(records, indent="\t") + "\n")
     shrunk = lambda a: cv2.resize(a.astype(np.float32), (GROWTH, GROWTH), interpolation=cv2.INTER_AREA)
-    hairs = strands(head, q / 136)
+    # A brow is lighter than a scalp.
+    hairs = strands(head, q / 136) * (1 + 0.6 * brows)
     hairs += jaw * (strands(bearded, q / 136) - hairs)
     cover = np.dstack([shrunk(hairs), shrunk(beard), shrunk(stubble)])
     # Neither channel may bleed into the other, so no halving of the colours.
