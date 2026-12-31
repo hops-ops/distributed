@@ -113,6 +113,10 @@ struct Coverage {
     hidden: usize,
     revealed: usize,
     rejoins: usize,
+    /// Rejoins from a place that some commits had passed.
+    replays: usize,
+    /// Rejoins from what is no place of the subscriber's own.
+    refused: usize,
     /// Subscribers whose frames another one's read makes, though each has
     /// tokens of its own.
     sharing: usize,
@@ -129,6 +133,8 @@ impl AddAssign for Coverage {
         self.hidden += other.hidden;
         self.revealed += other.revealed;
         self.rejoins += other.rejoins;
+        self.replays += other.replays;
+        self.refused += other.refused;
         self.sharing += other.sharing;
         self.forms += &other.forms;
     }
@@ -225,8 +231,19 @@ async fn check_seed(seed: u64, db: Db) -> Coverage {
         Writes::Projector => causal::SCHEMAS.clone(),
         _ => generate::schemas(&mut rng),
     });
-    let roles = generate::roles(&mut rng, &state);
+    let mut roles = generate::roles(&mut rng, &state);
     let subscribers = generate::subscribers(&mut rng, &state, &roles);
+    // What is not of the documents has numbers of its own, so that a seed makes
+    // the documents it always made.
+    let mut again = Rng::new(!seed);
+    for role in &mut roles {
+        // Whom no row policy restricts has a position to resume from.
+        if writes == Writes::Projector && again.chance(50) {
+            role.iter_mut()
+                .flatten()
+                .for_each(|grant| grant.rows = None);
+        }
+    }
     let mut changes = db.read_model_changes();
     let start = changes.recv().await.expect("the feed is followed");
     assert_eq!(start, ReadModelChange::default());
@@ -247,6 +264,15 @@ async fn check_seed(seed: u64, db: Db) -> Coverage {
         }
     }
 
+    // One of these in four is an earlier one again, in another tab.
+    let mut people: Vec<usize> = Vec::new();
+    for index in 0..subscribers.len() {
+        people.push(match index > 0 && again.chance(25) {
+            true => *again.pick(&people),
+            false => index,
+        });
+    }
+
     let views: Vec<View> = subscribers
         .iter()
         .enumerate()
@@ -262,7 +288,9 @@ async fn check_seed(seed: u64, db: Db) -> Coverage {
                 },
                 read: &subscriber.read,
                 session,
-                principal: VerifiedPrincipal::internal(&format!("subscriber-{index}")).unwrap(),
+                person: people[index],
+                principal: VerifiedPrincipal::internal(&format!("person-{}", people[index]))
+                    .unwrap(),
                 document: match subscriber.renamed {
                     true => format!(
                         "{{ {RENAMED}{}: {} }}",
@@ -278,6 +306,8 @@ async fn check_seed(seed: u64, db: Db) -> Coverage {
                 last: None,
                 next: 0,
                 frames: 0,
+                places: Vec::new(),
+                resumed: None,
             }
         })
         .collect();
@@ -302,7 +332,7 @@ async fn check_seed(seed: u64, db: Db) -> Coverage {
 
     live.ask().await;
     for index in 0..live.views.len() {
-        live.subscribe(index);
+        live.subscribe(index, None);
     }
     live.settle().await;
     if writes != Writes::Plan {
@@ -314,8 +344,13 @@ async fn check_seed(seed: u64, db: Db) -> Coverage {
         // may be running, or starts one.
         if rng.chance(25) {
             let index = rng.below(live.views.len());
-            live.subscribe(index);
+            live.subscribe(index, None);
             live.coverage.rejoins += 1;
+        }
+        // Come back from any place one was at, or say to have been where
+        // somebody else was.
+        while writes != Writes::Plan && again.chance(60) {
+            live.come_back(&mut again);
         }
         let commits = live.commits.len();
         let frames: Vec<usize> = live.views.iter().map(|view| view.frames).collect();
@@ -326,6 +361,9 @@ async fn check_seed(seed: u64, db: Db) -> Coverage {
             let mutations = generate::commit(&mut rng, state);
             let writer = *rng.pick(&[&db, &elsewhere]);
             live.commit(writer, mutations).await;
+            if writes != Writes::Plan && again.chance(30) {
+                live.come_back(&mut again);
+            }
             let pause = *rng.pick(&[0, 0, 50, 150]);
             live.listen(Duration::from_millis(pause)).await;
         }
@@ -402,7 +440,7 @@ where
     println!(
         "{passed} seeds passed on {dialect}: {} frames, {} of them differences, {} silences, \
          {} evidence-only frames, {} rows hidden, {} revealed, {} rejoins, \
-         {} sharing the read of somebody else",
+         {} replays, {} refused, {} sharing the read of somebody else",
         coverage.frames,
         coverage.differences,
         coverage.silences,
@@ -410,6 +448,8 @@ where
         coverage.hidden,
         coverage.revealed,
         coverage.rejoins,
+        coverage.replays,
+        coverage.refused,
         coverage.sharing
     );
     if default {
@@ -427,6 +467,8 @@ impl Coverage {
             hidden,
             revealed,
             rejoins,
+            replays,
+            refused,
             sharing,
             forms,
         } = self;
@@ -438,6 +480,8 @@ impl Coverage {
             (hidden, "rows hidden by an update"),
             (revealed, "rows revealed by an update"),
             (rejoins, "rejoins"),
+            (replays, "replays"),
+            (refused, "refused places"),
             (sharing, "subscribers to the read of somebody else"),
         ] {
             assert!(*count > 10, "the default seeds made only {count} {what}");
