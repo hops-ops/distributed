@@ -404,7 +404,8 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 					else if (keys.has(watch.key)) this.#live.askAnew(watch);
 				}
 			},
-			reconnect: () => this.#live.reconnect()
+			reconnect: () => this.#live.reconnect(),
+			refuseRedirects: (refuse) => this.#live.refuseRedirects(refuse)
 		};
 	};
 

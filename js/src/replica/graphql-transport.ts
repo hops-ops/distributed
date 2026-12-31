@@ -1,6 +1,7 @@
 import { sameAuthCredential } from '../identity.js';
 import {
 	GraphqlHttpError,
+	GraphqlNetworkError,
 	requestGraphql,
 	type FetchLike,
 	type RequestGraphqlOptions
@@ -118,6 +119,7 @@ export function createReplicaGraphqlTransport(
 	});
 
 	let session = new AbortController();
+	let refuseRedirects = false;
 
 	/**
 	 * POST one document with the current credential. A 401 refused it before
@@ -138,6 +140,7 @@ export function createReplicaGraphqlTransport(
 				{
 					...(options.fetch === undefined ? {} : { fetch: options.fetch }),
 					...requestOptions,
+					refuseRedirects,
 					beforeSend: () => onWire?.('sending')
 				}
 			);
@@ -154,6 +157,9 @@ export function createReplicaGraphqlTransport(
 	 * POST one read. A non-2xx answer is not a result (it carries no protocol
 	 * envelope): it rejects with a {@link GraphqlHttpError}. An answer to what
 	 * was asked in a session that has ended since is none either.
+	 *
+	 * One that got no answer may have followed a redirect. If redirects are refused
+	 * by now, it is sent once more to find out.
 	 */
 	const read = async <TData, TVariables extends GraphqlVariables>(
 		document: string,
@@ -162,8 +168,15 @@ export function createReplicaGraphqlTransport(
 		onAnswer?: () => void
 	): Promise<ReplicaResultEnvelope<TData>> => {
 		let asked = session.signal;
-		const result = await post<TData, TVariables>(document, variables, requestOptions, () => {
-			asked = session.signal;
+		let refused = refuseRedirects;
+		const send = () =>
+			post<TData, TVariables>(document, variables, requestOptions, () => {
+				asked = session.signal;
+				refused = refuseRedirects;
+			});
+		const result = await send().catch((error: unknown) => {
+			if (refused || !refuseRedirects || !(error instanceof GraphqlNetworkError)) throw error;
+			return send();
 		});
 		onAnswer?.();
 		if (result.status < 200 || result.status >= 300) {
@@ -211,6 +224,10 @@ export function createReplicaGraphqlTransport(
 		},
 
 		newConnection: connection.newConnection,
+
+		refuseRedirects(refuse: boolean): void {
+			refuseRedirects = refuse;
+		},
 
 		async fetch<
 			TData = Record<string, unknown>,

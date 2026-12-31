@@ -62,6 +62,8 @@ export type ReplicaOfflineHost = {
 		 * nothing that is asked from now on is answered in a session from before.
 		 */
 		reconnect(): void;
+		/** `ReplicaTransport.refuseRedirects` */
+		refuseRedirects(refuse: boolean): void;
 	}>;
 	/** The server refused the credential, and there is no other. */
 	[replicaRefused](): void;

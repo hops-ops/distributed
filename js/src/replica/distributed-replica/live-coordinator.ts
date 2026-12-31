@@ -730,6 +730,10 @@ export class LiveCoordinator {
 		for (const [key, { active }] of [...this.#lives]) if (active) this.restartLive(key);
 	}
 
+	refuseRedirects(refuse: boolean): void {
+		this.#transport?.refuseRedirects?.(refuse);
+	}
+
 	restartLive(key: string): void {
 		const previous = this.#lives.get(key);
 		if (previous === undefined) return;

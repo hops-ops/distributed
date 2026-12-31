@@ -719,6 +719,13 @@ export type ReplicaTransport = {
 	 * on, for the server takes the session of a connection when that begins.
 	 */
 	newConnection?(): void;
+	/**
+	 * Whether a redirect refuses the session, as a 401 does, instead of being
+	 * followed. An offline store sets it for as long as it is open, for a request
+	 * that was redirected to the sign-in page of another origin fails as one does
+	 * without a network.
+	 */
+	refuseRedirects?(refuse: boolean): void;
 };
 
 export type ReplicaStatus = 'loading' | 'ready' | 'stale' | 'error';

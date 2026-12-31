@@ -169,6 +169,7 @@ export class OfflineStore implements OfflineCopy {
 			purged: () => this.#purged(),
 			replaced: () => this.#close('replaced')
 		});
+		this.#host.refuseRedirects(true);
 		// This page may have rows already: whose are they?
 		const named = replica.scope?.user;
 		if (named !== undefined && named !== options.user) {
@@ -652,6 +653,8 @@ export class OfflineStore implements OfflineCopy {
 	#close(reason: OfflineOffReason, error?: unknown): void {
 		if (this.#closed) return;
 		this.#closed = true;
+		// There is no host if it was off from the beginning.
+		this.#host?.refuseRedirects(false);
 		this.#opened();
 		this.#browser.clearTimeout(this.#saveTimer);
 		this.#browser.clearTimeout(this.#askTimer);

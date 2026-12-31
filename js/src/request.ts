@@ -22,6 +22,12 @@ export type RequestGraphqlOptions = {
 	/** Mutation admission is checked after any credential lookup or renewal. */
 	beforeSend?: () => void;
 	contractId?: string;
+	/**
+	 * An offline store is open: a redirect is not followed, and refuses the
+	 * session (401). Followed to a sign-in page of another origin, it would
+	 * look like a missing network.
+	 */
+	refuseRedirects?: boolean;
 	/** Cancel the underlying HTTP request when its authorization generation closes. */
 	signal?: AbortSignal;
 };
@@ -133,7 +139,7 @@ export async function requestGraphql<
 				? {}
 				: { extensions: options.extensions })
 		}),
-		redirect: 'manual' as const,
+		...(options.refuseRedirects ? { redirect: 'manual' as const } : {}),
 		...(options.signal === undefined ? {} : { signal: options.signal })
 	};
 	options.beforeSend?.();
@@ -146,10 +152,9 @@ export async function requestGraphql<
 
 	const { body, rawText } = await readResponseBody<TData>(response);
 	const listed = isErrorList(body.errors) ? body.errors : undefined;
-	// A GraphQL endpoint does not redirect. What stands before it does, to where
-	// one signs in; followed, that would look like a result or a lost network.
 	const redirected =
-		response.type === 'opaqueredirect' || (response.status >= 300 && response.status < 400);
+		options.refuseRedirects === true &&
+		(response.type === 'opaqueredirect' || (response.status >= 300 && response.status < 400));
 	const status = redirected ? 401 : response.status;
 	// A refusal or failure is classified by its status: it carries no protocol
 	// envelope, so its body is only read for messages, never for extensions.
@@ -163,7 +168,7 @@ export async function requestGraphql<
 			: [
 					{
 						message: redirected
-							? 'the GraphQL endpoint redirects — sign in again, or check the URL'
+							? 'the GraphQL URL redirected, and redirects are not followed while offline use is on — sign in again, or name the URL that answers by itself'
 							: status !== 401
 								? httpFailureMessage(response, body, rawText)
 								: typeof body.error === 'string'
@@ -231,7 +236,8 @@ export function graphqlHttpErrorCode(status: number): GraphqlHttpErrorCode {
 /**
  * A GraphQL request to which no answer came: `fetch` rejected with `cause`. It
  * does not say why: there is no network, the server is down, or the browser
- * kept the request or its answer back (CORS, a blocker).
+ * kept the request or its answer back (CORS, a blocker, a redirect to an origin
+ * that does not expect it).
  */
 export class GraphqlNetworkError extends Error {
 	constructor(cause: unknown) {
@@ -243,8 +249,8 @@ export class GraphqlNetworkError extends Error {
 /**
  * A GraphQL request the server answered with a non-2xx status: nothing was
  * executed and no result exists. `status` is the HTTP status, `code` its
- * classification and `errors` what the body said. A redirect is not followed
- * and counts as a 401: the session has ended, or the URL is another one.
+ * classification and `errors` what the body said. While an offline store is
+ * open a redirect is one too, with the status 401.
  */
 export class GraphqlHttpError extends Error {
 	readonly status: number;

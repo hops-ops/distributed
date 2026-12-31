@@ -8,9 +8,15 @@ import { createDistributedClient } from '../../dist/client.js';
 import { macrotask } from './fake-browser.mjs';
 
 const named = (document) => /^\w+ (\w+)/.exec(document)[1];
+const ENDPOINT = 'http://service/graphql';
+
+/** An answer that sends whoever asked to `location`. */
+export const redirect = (location, status = 302) =>
+	new Response(null, { status, headers: { location } });
 
 /**
- * `answer(query)` answers a request, if it is not the service that does. Without
+ * `answer(query)` answers a request, if it is not the service that does. A
+ * redirect is followed as a browser does, to the service or elsewhere. Without
  * `differences` the server is one that sends complete frames only.
  */
 export function clientPage(world, { answer, differences = false } = {}) {
@@ -58,16 +64,25 @@ export function clientPage(world, { answer, differences = false } = {}) {
 		}
 	}
 	const client = createDistributedClient({
-		url: 'http://service/graphql',
+		url: ENDPOINT,
 		onAuthError: () => undefined,
 		session: { getAuth: () => ({}) },
-		fetch: async (_, { body }) => {
+		fetch: async (_, { body, redirect: mode }) => {
 			const query = named(JSON.parse(body).query);
 			page.requests.push(query);
 			await macrotask();
 			if (!world.online) throw new TypeError('Failed to fetch');
 			const own = await answer?.(query);
-			if (own !== undefined) return own;
+			const location = own?.headers?.get('location');
+			if (location && mode === 'manual') {
+				// All that a browser tells of it.
+				return { type: 'opaqueredirect', status: 0, text: async () => '' };
+			}
+			if (location && new URL(location, ENDPOINT).origin !== new URL(ENDPOINT).origin) {
+				// It was followed to a page that no script of another origin may read.
+				throw new TypeError('Failed to fetch');
+			}
+			if (own !== undefined && !location) return own;
 			if (world.session === null) return Response.json({ error: 'signed out' }, { status: 401 });
 			return Response.json(world.service.answer(world.session, query));
 		},

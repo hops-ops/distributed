@@ -101,42 +101,88 @@ async function redirecting(context, answer) {
 	const listen = async (name, handle) => {
 		const server = createServer((request, response) => {
 			visits[name] += 1;
-			request.resume().on('end', () => handle(request, response));
+			let body = '';
+			request.on('data', (part) => (body += part));
+			request.on('end', () => handle(request, response, body));
 		});
 		await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
 		context.after(() => server.close());
 		return `http://127.0.0.1:${server.address().port}`;
 	};
 	const signIn = await listen('signIn', (_, response) => response.end('<html>Sign in'));
-	const service = await listen('service', (request, response) => answer(request, response, signIn));
+	const service = await listen('service', (...given) => answer(...given, signIn));
 	return { url: `${service}/graphql`, visits };
 }
 
-test('a redirect is not followed: whoever sends one refuses the session', async (context) => {
+test('a redirect is followed, as by any fetch', async (context) => {
+	let status;
+	const { url, visits } = await redirecting(context, (request, response, body) => {
+		if (request.url === '/graphql') return response.writeHead(status, { location: '/v2' }).end();
+		response.setHeader('content-type', 'application/json');
+		response.end(JSON.stringify({ data: { asked: JSON.parse(body).query } }));
+	});
+	const transport = createReplicaGraphqlTransport({ getUrl: () => url, getAuth: () => ({}) });
+	for (status of [307, 308]) {
+		const { data } = await requestGraphql(url, 'query { ok }');
+		assert.deepEqual(data, { asked: 'query { ok }' });
+		assert.deepEqual((await transport.query('query { ok }', {})).data, data);
+		assert.deepEqual((await transport.dispatch({ document: 'mutation { ok }', variables: {} })).data, {
+			asked: 'mutation { ok }'
+		});
+	}
+	assert.deepEqual(visits, { service: 12, signIn: 0 });
+	// Nothing about it is said to `fetch`, and a status is what it is.
+	let init;
+	const { status: said, errors } = await request(async (_, given) => {
+		init = given;
+		return new Response(null, { status: 304 });
+	});
+	assert.deepEqual(Object.keys(init), ['method', 'headers', 'body']);
+	assert.deepEqual([said, errors[0].extensions.code], [304, 'HTTP_ERROR']);
+});
+
+test('one that ends where nothing may be read is a request without an answer', async (context) => {
+	const { url, visits } = await redirecting(context, (_, response) =>
+		response.writeHead(302, { location: 'http://127.0.0.1:1/' }).end()
+	);
+	await assert.rejects(requestGraphql(url, 'query { ok }'), GraphqlNetworkError);
+	const transport = createReplicaGraphqlTransport({ getUrl: () => url, getAuth: () => ({}) });
+	await assert.rejects(transport.query('query { ok }', {}), GraphqlNetworkError);
+	assert.equal(visits.service, 2, 'and it is not sent again');
+});
+
+test('while redirects are refused, whoever sends one refuses the session', async (context) => {
 	let status = 302;
-	const { url, visits } = await redirecting(context, (_, response, signIn) =>
+	const { url, visits } = await redirecting(context, (_, response, __, signIn) =>
 		response.writeHead(status, { location: signIn }).end('<html>Moved')
 	);
+	const refuseRedirects = true;
 	for (status of [301, 302, 303, 307, 308]) {
-		const result = await requestGraphql(url, 'query { ok }', { accessToken: 'one' });
+		const result = await requestGraphql(url, 'query { ok }', { accessToken: 'one' }, {}, { refuseRedirects });
 		assert.deepEqual([result.status, result.data], [401, undefined]);
 		assert.deepEqual(result.errors.map(({ extensions }) => extensions.code), ['UNAUTHENTICATED']);
-		assert.match(result.errors[0].message, /redirect/);
+		assert.match(result.errors[0].message, /GraphQL URL redirected.*not followed while offline use is on/);
 	}
 	assert.deepEqual(visits, { service: 5, signIn: 0 });
 	// A browser does not say more of one than that it was one.
 	const opaque = { type: 'opaqueredirect', status: 0, text: async () => '' };
-	assert.equal((await request(async () => opaque)).status, 401);
+	assert.equal((await request(async () => opaque, {}, { refuseRedirects })).status, 401);
 	const transport = createReplicaGraphqlTransport({ getUrl: () => url, getAuth: () => ({}) });
+	transport.refuseRedirects(true);
 	await assert.rejects(
 		transport.query('query { ok }', {}),
-		(error) => error instanceof GraphqlHttpError && error.status === 401
+		(error) =>
+			error instanceof GraphqlHttpError && error.status === 401 && /redirected/.test(error.message)
 	);
+	assert.equal(visits.signIn, 0);
+	transport.refuseRedirects(false);
+	assert.deepEqual(await transport.query('query { ok }', {}), {}, 'the sign-in page has no result');
+	assert.equal(visits.signIn, 1);
 });
 
 test('so the credential is renewed, once, and the request sent again', async (context) => {
 	let token = 'one';
-	const { url, visits } = await redirecting(context, ({ headers }, response, signIn) => {
+	const { url, visits } = await redirecting(context, ({ headers }, response, _, signIn) => {
 		if (headers.authorization !== 'Bearer two') {
 			return response.writeHead(302, { location: signIn }).end();
 		}
@@ -151,6 +197,82 @@ test('so the credential is renewed, once, and the request sent again', async (co
 			return true;
 		}
 	});
+	transport.refuseRedirects(true);
 	assert.deepEqual((await transport.query('query { ok }', {})).data, { ok: true });
 	assert.deepEqual(visits, { service: 2, signIn: 0 });
+});
+
+test('a read that got no answer is sent again, once, if redirects are refused by then', async () => {
+	const inits = [];
+	let lose;
+	const transport = createReplicaGraphqlTransport({
+		getUrl: () => '/graphql',
+		getAuth: () => ({}),
+		fetch: (_, init) => {
+			inits.push(init.redirect);
+			return new Promise((_, reject) => (lose = () => reject(new TypeError('Failed to fetch'))));
+		}
+	});
+	const settle = () => new Promise((resolve) => setImmediate(resolve));
+	const lost = async (send) => {
+		inits.length = 0;
+		transport.refuseRedirects(false);
+		const rejected = assert.rejects(send(), GraphqlNetworkError);
+		await settle();
+		transport.refuseRedirects(true);
+		lose();
+		await settle();
+		lose();
+		await rejected;
+		return inits;
+	};
+	assert.deepEqual(await lost(() => transport.query('query { ok }', {})), [undefined, 'manual']);
+	// Nobody knows whether a command was carried out: that is for its runtime to find out.
+	assert.deepEqual(
+		await lost(() => transport.dispatch({ operation: 'mutation', document: 'mutation { ok }', variables: {} })),
+		[undefined]
+	);
+});
+
+test('but not if they were refused by the time it left', async () => {
+	let sent = 0;
+	const { promise, resolve } = Promise.withResolvers();
+	const transport = createReplicaGraphqlTransport({
+		getUrl: () => '/graphql',
+		getAuth: () => promise,
+		fetch: async () => {
+			sent += 1;
+			throw new TypeError('Failed to fetch');
+		}
+	});
+	const rejected = assert.rejects(transport.query('query { ok }', {}), GraphqlNetworkError);
+	transport.refuseRedirects(true);
+	resolve({});
+	await rejected;
+	assert.equal(sent, 1);
+});
+
+test('nor if the page took it back', async () => {
+	let sent = 0;
+	const transport = createReplicaGraphqlTransport({
+		getUrl: () => '/graphql',
+		getAuth: () => ({}),
+		fetch: (_, { signal }) => {
+			sent += 1;
+			return new Promise((_, reject) =>
+				signal.addEventListener('abort', () => reject(signal.reason))
+			);
+		}
+	});
+	const controller = new AbortController();
+	const reason = new DOMException('left', 'AbortError');
+	const rejected = assert.rejects(
+		transport.query('query { ok }', {}, controller.signal),
+		(error) => error === reason
+	);
+	await new Promise((resolve) => setImmediate(resolve));
+	transport.refuseRedirects(true);
+	controller.abort(reason);
+	await rejected;
+	assert.equal(sent, 1);
 });

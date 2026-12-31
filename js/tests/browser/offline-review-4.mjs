@@ -5,7 +5,9 @@
  * Finding 3. A proxy in front of the service answers a session that has ended with a
  * redirect to the sign-in page of another origin, as such proxies do. A `fetch`
  * that follows it may not read it, and rejects as it does without a network.
- * Fails if the copy is then on the screen, or stays on the disk.
+ * Fails if the copy is then on the screen, or stays on the disk. So too if the
+ * request was on its way before the store was open, and was followed. And fails
+ * if a page without a store does not follow a redirect of the service (307, 308).
  *
  * Finding 1. Bob's copy is on the disk; ada is signed in, and the application names her.
  * She turns to the tab, one of its requests is lost, and another is answered a
@@ -54,6 +56,44 @@ try {
 		}
 		if (disk.user !== undefined || disk.queries > 0) failed.push('the copy of an ended session stays');
 	});
+
+	await inContext(async (context) => {
+		await open(context, { user: 'ada', session: 'ada' });
+		await wait(500);
+		Object.assign(moved, { to: signIn, after: 300 });
+		const visited = visits;
+		const page = await open(context, { user: 'ada', session: null, offline: false });
+		await page.evaluate(() => open_('ada'));
+		await wait(1_000);
+		const [seen, state, disk] = await page.evaluate(async () => [
+			[...window.seen],
+			window.offline.get(),
+			await window.disk()
+		]);
+		console.log('and before the store was open:', seen, state, disk);
+		assert.equal(visits, visited + 1, 'the first request was followed, and none after it');
+		if (seen.some((text) => text.includes('ada/'))) failed.push('the copy is shown after a redirect');
+		if (disk.user !== undefined || disk.queries > 0) failed.push('the copy of an ended session stays');
+	});
+
+	for (const status of [307, 308]) {
+		await inContext(async (context) => {
+			Object.assign(moved, { to: '/v2?0', status, after: 0 });
+			const page = await open(context, { user: 'ada', session: 'ada', offline: false });
+			await wait(300);
+			const look = () => page.evaluate(() => [shown(), errors()]);
+			const without = await look();
+			assert.match(without[0], /ada\//, 'a page without a store follows it');
+			assert.deepEqual(without[1], []);
+			await page.evaluate(() => (open_('ada'), refresh()));
+			const [, [said]] = await look();
+			assert.match(said, /GraphQL URL redirected/);
+			await page.evaluate(() => (window.offline.destroy(), refresh()));
+			assert.deepEqual((await look())[1], [], 'and again when it is closed');
+			console.log(`${status} without a store: followed; with one: ${said}`);
+		});
+	}
+	moved.to = undefined;
 
 	for (const later of [0, 1, 2, 5, 10]) {
 		for (let round = 0; round < ROUNDS; round += 1) {

@@ -22,14 +22,15 @@ const { outputFiles } = await build({
 		}
 	]
 });
-/** Where the service, or a proxy before it, sends everybody instead of answering. */
-export const moved = { to: undefined };
+/** Where the service, or a proxy before it, sends everybody instead of answering, how and when. */
+export const moved = { to: undefined, status: 302, after: 0 };
 const server = createServer((request, response) => {
 	const [path, latency] = request.url.split('?');
 	if (path === '/alive' && moved.to !== undefined) {
-		return response.writeHead(302, { location: moved.to }).end();
+		const { to, status, after } = moved;
+		return setTimeout(() => response.writeHead(status, { location: to }).end(), after);
 	}
-	if (path === '/alive') return setTimeout(() => response.end(), Number(latency));
+	if (path === '/alive' || path === '/v2') return setTimeout(() => response.end(), Number(latency));
 	const script = path === '/page.js';
 	response.setHeader('content-type', script ? 'text/javascript' : 'text/html');
 	response.end(script ? outputFiles[0].text : '<script src="/page.js"></script>');

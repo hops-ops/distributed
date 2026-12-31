@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { macrotask } from './fixtures/fake-browser.mjs';
-import { clientPage } from './fixtures/offline-client.mjs';
+import { clientPage, redirect } from './fixtures/offline-client.mjs';
 import { ASKED, HOUR, SAVED, World } from './fixtures/offline-world.mjs';
 
 const json = JSON.stringify;
@@ -348,13 +348,108 @@ test('once it was answered, one that is lost shows the copy at once again', asyn
 
 test('a redirect to a sign-in page refuses the session: it shows no copy, and deletes it', async () => {
 	const { world, page, answers } = await halfOffline();
-	answers.all = () => new Response(null, { status: 302, headers: { location: 'https://sign.in' } });
+	answers.all = () => redirect('https://sign.in');
 	await page.refresh('all');
 	await arrive();
 	assert.equal(json(page.shown('all').data), '{}');
+	const [{ message, extensions }] = page.shown('all').errors;
+	assert.match(message, /GraphQL URL redirected.*not followed while offline use is on/);
+	assert.deepEqual([extensions.code, extensions.status], ['UNAUTHENTICATED', 401]);
 	await world.advance(SAVED);
 	assert.equal(page.state.reason, 'refused');
 	assert.deepEqual([world.copy, world.stored], [undefined, []]);
+});
+
+test('so does one of a request from before the store was open', async () => {
+	const world = await visited();
+	let answer;
+	const { page } = clientPage(world, { answer: () => answer });
+	const first = Promise.withResolvers();
+	answer = first.promise;
+	page.render('all');
+	await arrive();
+	page.openOffline('ada');
+	await world.advance(SAVED);
+	const seen = [];
+	page.watch('all').subscribe(({ data }) => seen.push(json(data)));
+	answer = redirect('https://sign.in');
+	first.resolve(answer);
+	await world.advance(SAVED);
+	assert.deepEqual(new Set(seen), new Set(['{}']), 'it was followed, and fails as without a network');
+	assert.deepEqual([page.state.reason, world.copy], ['refused', undefined]);
+	assert.deepEqual(page.requests, ['all', 'all']);
+});
+
+test('without a network such a request brings the copy like any other', async () => {
+	const world = await visited();
+	const first = Promise.withResolvers();
+	const { page } = clientPage(world, { answer: () => first.promise });
+	page.render('all');
+	await arrive();
+	page.openOffline('ada');
+	await world.advance(SAVED);
+	world.online = false;
+	first.reject(new TypeError('Failed to fetch'));
+	await arrive();
+	assert.match(json(page.shown('all').data), /ada\//);
+	assert.equal(page.state.unconfirmed, true);
+});
+
+test('without a store a redirect of the GraphQL URL is followed', async () => {
+	for (const status of [307, 308]) {
+		const world = new World();
+		const { page } = clientPage(world, { answer: () => redirect('/v2/graphql', status) });
+		page.render('all');
+		await arrive();
+		assert.equal(page.shown('all').status, 'ready');
+		assert.match(json(page.shown('all').data), /ada\//);
+		assert.deepEqual(page.requests, ['all']);
+	}
+});
+
+test('and it is again when the store is closed, however that comes', async () => {
+	const ends = {
+		closed: (page) => page.offline.destroy(),
+		'signed-out': (page) => page.offline.signOut(),
+		'no-user': (page) => page.openOffline(null),
+		'user-mismatch': (page, world) => {
+			world.session = 'bob';
+			return page.refresh('all');
+		}
+	};
+	for (const [reason, end] of Object.entries(ends)) {
+		const world = new World();
+		let answer;
+		const { page } = clientPage(world, { answer: () => answer });
+		page.render('all');
+		page.openOffline('ada');
+		await world.advance(SAVED);
+		assert.equal(page.state.status, 'on');
+		await end(page, world);
+		await arrive();
+		assert.equal(page.state.reason, reason);
+		answer = redirect('/v2/graphql', 307);
+		page.requests.length = 0;
+		await page.refresh('all');
+		assert.deepEqual([page.shown('all').status, page.requests], ['ready', ['all']], reason);
+	}
+});
+
+test('a store that takes the place of another goes on refusing redirects', async () => {
+	const world = new World();
+	let answer;
+	const { page } = clientPage(world, { answer: () => answer });
+	page.render('all');
+	page.openOffline('ada');
+	await world.advance(SAVED);
+	const before = page.offline;
+	page.openOffline('ada');
+	before.destroy();
+	await world.advance(SAVED);
+	answer = redirect('/v2/graphql', 307);
+	await page.refresh('all');
+	assert.match(page.shown('all').errors[0].message, /redirected/);
+	assert.equal(page.state.reason, 'refused');
 });
 
 /* A difference is an answer too. */
