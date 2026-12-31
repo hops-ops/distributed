@@ -19,8 +19,8 @@ use super::execute::ProtocolRead;
 use super::protocol::{
     DistributedIndexRevision, DistributedLiveMetadata, DistributedLiveMode,
     DistributedProjectionObservation, DistributedQuerySnapshot, DistributedRecordRevision,
-    LivePositions, OpaqueProtocolToken, ProtocolAccumulatorError, ProtocolResponseAccumulator,
-    RequestedLiveResume, MAX_LIVE_RESUME_CURSORS,
+    LivePositions, ProtocolAccumulatorError, ProtocolResponseAccumulator, RequestedLiveResume,
+    MAX_LIVE_RESUME_CURSORS,
 };
 use super::surface::{Surface, SurfaceProjectionOwner, SurfaceRowPolicy};
 use crate::projection::placement::ProjectionBindingState;

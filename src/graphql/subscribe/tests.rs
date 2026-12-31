@@ -644,7 +644,7 @@ async fn a_frame_is_issued_once_to_each_scope() {
     }
     let of = std::mem::take(&mut *lock(&issued));
     assert_eq!(of, [one, one, two, None, None, one]);
-    let mut round = async |streams: &mut Vec<LiveQueryStream>, data| {
+    let round = async |streams: &mut Vec<LiveQueryStream>, data| {
         store.set(data);
         touch(&hub);
         for stream in streams {

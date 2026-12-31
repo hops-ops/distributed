@@ -43,7 +43,7 @@ fn notes(engine: &GraphqlEngine) -> Arc<QueryProjectorRuntime> {
 
 /// Write `mutation`, an upsert, as the projector of the notes does.
 async fn project(
-    store: &(impl ProjectionProtocolInspect),
+    store: &impl ProjectionProtocolInspect,
     engine: &GraphqlEngine,
     mutation: TableMutation,
 ) {
@@ -171,7 +171,7 @@ fn user_id(user: usize) -> String {
 /// they watch cost what they did.
 async fn a_change_costs_one_execution_whoever_watches<DB>(
     pool: &sqlx::Pool<DB>,
-    store: &(impl ProjectionProtocolInspect),
+    store: &impl ProjectionProtocolInspect,
     builder: GraphqlEngineBuilder,
     counts: &[usize],
 ) where
@@ -233,7 +233,7 @@ fn scopes_kept(engine: &GraphqlEngine) -> usize {
 /// a frame says is issued once to the two who have one scope and is gone when
 /// both have it; what is issued to the last is not kept for anybody.
 async fn a_frame_is_issued_once_to_those_of_one_scope(
-    store: &(impl ProjectionProtocolInspect),
+    store: &impl ProjectionProtocolInspect,
     builder: GraphqlEngineBuilder,
 ) {
     let engine = causal_engine(store, builder).await;
@@ -276,7 +276,7 @@ async fn a_frame_is_issued_once_to_those_of_one_scope(
 /// changes has its frame, and what it costs the database.
 async fn measure<DB>(
     pool: &sqlx::Pool<DB>,
-    store: &(impl ProjectionProtocolInspect),
+    store: &impl ProjectionProtocolInspect,
     builder: GraphqlEngineBuilder,
 ) where
     DB: sqlx::Database,
