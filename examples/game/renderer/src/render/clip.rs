@@ -212,6 +212,11 @@ impl Surface {
         }
     }
 
+    fn order(&self, eye: Vector3, root: Vector3) -> i32 {
+        let (min, max) = (root + self.bounds.min, root + self.bounds.max);
+        FIRST + eye.distance(eye.clamp(min, max)) as i32
+    }
+
     /// Draw it before what it hides, and what is close first. The GPU skips what
     /// lies behind something else, unless that may have holes, so it gets the
     /// second look only where it can have some.
@@ -224,12 +229,12 @@ impl Surface {
     ) -> Result<(), String> {
         let (min, max) = (root + self.bounds.min, root + self.bounds.max);
         let open = holes.reach((min + max) * 0.5, (max - min).length() * 0.5);
-        let far = holes.eye.distance(holes.eye.clamp(min, max));
+        let order = self.order(holes.eye, root);
         let node = gpu
             .scene_mut()
             .get_mut(self.node)
             .map_err(|e| e.to_string())?;
-        node.render_order = FIRST + far as i32;
+        node.render_order = order;
         if let NodeKind::Mesh(mesh) = &mut node.kind {
             mesh.materials[0] = Arc::clone(looks[usize::from(open)]);
         }

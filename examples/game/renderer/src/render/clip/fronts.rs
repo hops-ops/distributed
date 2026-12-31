@@ -11,10 +11,15 @@ impl Surface {
         root: Vector3,
         [solid, cutaway]: [&Arc<Material>; 2],
     ) -> Result<(), String> {
+        // Depth for the buildings should be available before the ground
+        // and their shop interiors are shaded. As with ruin surfaces, put
+        // nearer batches first; their masked fragments still leave holes.
+        let order = self.order(holes.eye, root);
         let node = gpu
             .scene_mut()
             .get_mut(self.node)
             .map_err(|e| e.to_string())?;
+        node.render_order = order;
         let NodeKind::Mesh(mesh) = &mut node.kind else {
             return Err("expected city masonry".into());
         };

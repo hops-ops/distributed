@@ -46,29 +46,35 @@ fn street(at:vec2<f32>,apron:vec2<f32>,c:vec3<f32>,slant:vec2<f32>)->vec3<f32>{
     // strokes, tool marks along the lips and weed-stained expansion joints.
     let cell=p*vec2(.8,1.);
     let casting=magma_hash(floor(cell));
-    let edge=.5-abs(fract(cell)-.5);
-    let cut=min(edge.x*1.25,edge.y)+.005*stone;
-    let joint=city_line(cut,.006,aa)*(1.-smoothstep(.032,.24,aa));
-    let groove=city_line(cut-.024,.014,aa);
-    let lip=city_line(cut-.043,.006,aa);
-    let broom=(magma_hash(vec2(floor(cell.x),floor(p.y*211.))).x-.5)*(1.-smoothstep(.001,.007,aa));
-    let fracture=city_line(fract(cell.x)-.35-.21*fract(cell.y)-.14*(weather-.5)-.055*(porous-.5),.003,aa);
-    let chip=fracture*step(.86,casting.y)*(1.-smoothstep(.016,.067,aa));
-    var cement=mix(vec3(.423,.403,.354),vec3(.554,.543,.505),casting.x);
-    cement*=.87+.23*cloud+.109*stone+.071*fines+.045*broom+.073*(porous-.5);
-    cement*=1.-.51*joint-.065*groove+.074*lip-.38*chip-.28*smoothstep(.54,.87,dirt);
-    // Faint dark fans under roof edges and a wider gutter at the lip.
-    cement*=1.-.29*smoothstep(4.35,5.72,lane);
-    // Moss in the joints that nobody walks on, chewing gum, and what was spilt.
-    cement=mix(cement,vec3(.085,.105,.045),.75*joint*smoothstep(.42,.62,weather)*smoothstep(4.4,5.6,lane));
-    let spat=magma_hash(floor(p*3.1)+7.);
-    let gum=city_line(length(fract(p*3.1)-.2-.6*spat)/3.1,.007+.010*spat.y,aa)*step(.62,magma_hash(floor(p*3.1)+31.).x)*(1.-smoothstep(.004,.016,aa));
-    cement*=1.-.42*gum-.20*smoothstep(.60,.74,magma_noise(p*.93+19.))*smoothstep(.35,.6,porous);
     let kerb=city_line(r+.073,.106,aa);
     let saw=city_line(fract(along*1.25)-.5,.012,aa*1.25);
     // Granite, rubbed dark by tyres along its edge.
     let granite=vec3(.500,.485,.460)*(.80+.30*casting.y+.19*weather-.46*saw+.40*stone+.30*fines);
-    cement=mix(cement,granite*(1.-.30*exp(-abs(r)/.03)),kerb);
+    // Well away from the kerb there is no contribution from the other
+    // material. Keep both calculations within the antialiased transition.
+    var cement=vec3(0.);
+    if road<1. {
+        let edge=.5-abs(fract(cell)-.5);
+        let cut=min(edge.x*1.25,edge.y)+.005*stone;
+        let joint=city_line(cut,.006,aa)*(1.-smoothstep(.032,.24,aa));
+        let groove=city_line(cut-.024,.014,aa);
+        let lip=city_line(cut-.043,.006,aa);
+        let broom=(magma_hash(vec2(floor(cell.x),floor(p.y*211.))).x-.5)*(1.-smoothstep(.001,.007,aa));
+        let fracture=city_line(fract(cell.x)-.35-.21*fract(cell.y)-.14*(weather-.5)-.055*(porous-.5),.003,aa);
+        let chip=fracture*step(.86,casting.y)*(1.-smoothstep(.016,.067,aa));
+        cement=mix(vec3(.423,.403,.354),vec3(.554,.543,.505),casting.x);
+        cement*=.87+.23*cloud+.109*stone+.071*fines+.045*broom+.073*(porous-.5);
+        cement*=1.-.51*joint-.065*groove+.074*lip-.38*chip-.28*smoothstep(.54,.87,dirt);
+        // Faint dark fans under roof edges and a wider gutter at the lip.
+        cement*=1.-.29*smoothstep(4.35,5.72,lane);
+        // Moss in the joints that nobody walks on, chewing gum, and what was spilt.
+        cement=mix(cement,vec3(.085,.105,.045),.75*joint*smoothstep(.42,.62,weather)*smoothstep(4.4,5.6,lane));
+        let spat=magma_hash(floor(p*3.1)+7.);
+        let gum=city_line(length(fract(p*3.1)-.2-.6*spat)/3.1,.007+.010*spat.y,aa)*step(.62,magma_hash(floor(p*3.1)+31.).x)*(1.-smoothstep(.004,.016,aa));
+        cement*=1.-.42*gum-.20*smoothstep(.60,.74,magma_noise(p*.93+19.))*smoothstep(.35,.6,porous);
+        cement=mix(cement,granite*(1.-.30*exp(-abs(r)/.03)),kerb);
+    }
+    if road<=0. {return cement;}
     // Rolled asphalt. The tar between the two tyre tracks retains its
     // colour. Polished wheel paths and old utility patches catch the rain.
     let tracks=city_line(abs(lane-1.49)-.766,.153,.18)*smoothstep(3.5,6.3,along);
@@ -108,11 +114,13 @@ fn street(at:vec2<f32>,apron:vec2<f32>,c:vec3<f32>,slant:vec2<f32>)->vec3<f32>{
     let lid=p-vec2(1.08,-1.47);
     let d=length(lid);
     let hatch=city_line(d,.386,aa);
-    let cross=fract(vec2(lid.x+lid.y,lid.x-lid.y)*14.);
-    let tread=city_line(min(cross.x,cross.y)-.41,.09,aa*14.)*(1.-smoothstep(.012,.04,aa));
-    let rings=max(city_line(d-.354,.019,aa),city_line(d-.254,.012,aa));
-    let slot=city_box(abs(lid)-vec2(.181,0.),vec2(.028,.053),aa);
-    wearing=mix(wearing,vec3(.148,.137,.128)*(.76+.31*tread+.21*stone+.66*rings-.57*slot),hatch);
+    if hatch>0. {
+        let cross=fract(vec2(lid.x+lid.y,lid.x-lid.y)*14.);
+        let tread=city_line(min(cross.x,cross.y)-.41,.09,aa*14.)*(1.-smoothstep(.012,.04,aa));
+        let rings=max(city_line(d-.354,.019,aa),city_line(d-.254,.012,aa));
+        let slot=city_box(abs(lid)-vec2(.181,0.),vec2(.028,.053),aa);
+        wearing=mix(wearing,vec3(.148,.137,.128)*(.76+.31*tread+.21*stone+.66*rings-.57*slot),hatch);
+    }
     // Cast gutter with rain gullies, dirt in the low corners and narrow
     // highlights on the upstream edge of each bar.
     let gutter=city_line(r-.142,.139,aa);
