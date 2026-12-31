@@ -74,10 +74,26 @@ export function initialTier(style: RenderStyle, software = false) {
 	return style.quality === 'auto' ? (software ? 0 : 2) : tierNames.indexOf(style.quality);
 }
 
+/** A diagnostic URL can force filtered rays, raw rays or neither.
+ * In live play the screen budget and frame pacer can both shed this work. */
+export function denoiseOverride(value: string | null) {
+	if (value === null) return;
+	if (value === 'off') return 0;
+	if (value === 'on') return 1;
+	if (value === 'raw') return 2;
+	throw new Error('Unknown denoise mode');
+}
+
+export function liveDenoising(override: number | undefined, screenTier: number,
+	software: boolean, constrained: boolean) {
+	return override ?? Number(screenTier >= 2 && !software && !constrained);
+}
+
 export type QualityView = {
 	inspectFilm?(inspect: number, effects: number): void;
 	setMotionDebug?(enabled: boolean): void;
 	setQuality?(tier: number): void;
+	setDenoising?(mode: number): void;
 	filmStats?(): Uint32Array;
 	observeQuality?(at: number, sample: Float32Array): boolean;
 };
@@ -96,7 +112,7 @@ export function costsForBudget(frame: GpuFrameSample) {
 		const ms = pass.coveredMs ?? pass.ms ?? 0;
 		if (/shadow depth|shadow map/i.test(pass.name)) shadow += ms;
 		else if (/local light cluster/i.test(pass.name)) light += ms;
-		else if (/^(Surface|Depth hierarchy|Indirect|Reflection|Atmosphere|Reconstruct|Bloom|Obscurance|Exposure|Develop)\b/.test(pass.name)) screen += ms;
+		else if (/^(Rays|Surface|Depth hierarchy|Indirect|Reflection|Atmosphere|Reconstruct|Bloom|Obscurance|Exposure|Develop)\b/.test(pass.name)) screen += ms;
 	}
 	return [frame.passMs, shadow, light, screen];
 }

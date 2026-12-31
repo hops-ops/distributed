@@ -10,7 +10,7 @@ import { validStyle, type RenderStyle } from './render-quality.ts';
 // The file is data. Only calls in this schema can reach the view. In
 // particular never dispatch a property name supplied by an imported file.
 // Match integer widths before wasm-bindgen can wrap a value. I/i are
-// unsigned/signed 32-bit, B/b are byte/boolean, and t is a quality tier.
+// unsigned/signed 32-bit, B/b are byte/boolean, t is a tier and r is a ray mode.
 // f and u encode the cloud profile and byte arrays respectively.
 const calls = {
 	stageTerrain: 'Iiiu', setFocus: 'Iii', setFollow: 'nnnn', setView: 's', setWeather: 'B', setSky: 'IInnnnn',
@@ -23,7 +23,8 @@ const calls = {
 	burn: 'iinnnnnn', blast: 'iinnnn', shake: 'nnn',
 	setRange: 'nB', setFirearm: 's', sync: 'sn', effects: 's',
 	spareShaders: '', prepareMore: '', setCompanionReady: 'B',
-	setFrameBudgets: 'tttt', setQuality: 't', setGeometryBudget: 't', setLightBudget: 'I', setLightMode: 'B', setDetailShadows: 'b'
+	setFrameBudgets: 'tttt', setQuality: 't', setGeometryBudget: 't', setLightBudget: 'I', setLightMode: 'B',
+	setDetailShadows: 'b', setDenoising: 'r'
 } as const;
 
 type Method = keyof typeof calls;
@@ -135,6 +136,7 @@ function valid(type: string, arg: unknown): boolean {
 		case 'B': return integer(arg, 0, 255);
 		case 'o': return integer(arg, -128, 127);
 		case 't': return integer(arg, 0, 3);
+		case 'r': return integer(arg, 0, 2);
 		case 'b': return typeof arg === 'boolean';
 		case 's': return typeof arg === 'string';
 		case 'u': return typeof arg === 'string' && arg.length % 4 === 0 &&
@@ -399,11 +401,12 @@ export function captureView(view: CameraSource, options: CaptureOptions, canvas:
 }
 
 export function playFrame(view: { restoreCamera(values: Float64Array): void; render(ms: number): void },
-	frame: RenderFrame, pinQuality = false, soil?: ReturnType<typeof viewSoil>) {
+	frame: RenderFrame, pinQuality = false, soil?: ReturnType<typeof viewSoil>, pinDenoise = false) {
 	let pose = 0;
 	const camera = new Float64Array(frame.camera);
 	for (const command of frame.commands) {
 		const signature = schema(command);
+		if (pinDenoise && command[0] === 'setDenoising') continue;
 		// An explicit tier is an experiment. Keep the trajectory, world
 		// changes and input pixel count, bypass captured budget decisions.
 		if (pinQuality && ['setFrameBudgets', 'setQuality', 'setGeometryBudget', 'setLightBudget', 'setDetailShadows'].includes(command[0])) continue;

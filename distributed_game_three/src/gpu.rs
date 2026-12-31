@@ -111,6 +111,10 @@ pub enum CanvasOutput {
 /// Optional lighting pass on resolved HDR colour and scene depth, before
 /// exposure and bloom. The matrix is the camera's world transform.
 pub trait PhotoPass {
+    /// Offset of the drawn depth sample in UV space, relative to the
+    /// unjittered camera passed to `apply`. Zero for non-temporal draws.
+    fn set_depth_jitter(&mut self, _offset: [f32; 2]) {}
+
     /// # Errors
     ///
     /// Return a GPU error if the frame cannot be processed.
@@ -803,15 +807,16 @@ impl GpuApp {
             .scene
             .get(self.camera_node)
             .map_err(|err| GpuError(err.to_string()))?;
+        let depth_jitter = sample
+            .as_ref()
+            .map_or([0.; 2], temporal::Sample::depth_uv_offset);
         if let (Some(pass), Some(_), NodeKind::Camera(Camera::Perspective(lens))) =
             (&mut self.lighting_pass, &self.photo, &camera.kind)
         {
             self.labels.mark("Rays");
+            pass.set_depth_jitter(depth_jitter);
             pass.apply(&self.renderer, &self.target, lens, camera.matrix_world)?;
         }
-        let depth_jitter = sample
-            .as_ref()
-            .map_or([0.; 2], temporal::Sample::depth_uv_offset);
         let early_contacts = self.shot.early_contacts()
             && (sample.is_some() || self.shot.has(crate::film::Pass::Surface));
         let exposure = if let NodeKind::Camera(Camera::Perspective(camera)) = &camera.kind {

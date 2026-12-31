@@ -1,6 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { QualitySamples, filmName, initialTier, liveRenderStyle, renderStyle } from '../src/mobpit/render-quality.ts';
+import { QualitySamples, costsForBudget, denoiseOverride, filmName, initialTier, liveDenoising, liveRenderStyle, renderStyle } from '../src/mobpit/render-quality.ts';
+
+test('ray filters follow the screen budget and queue until explicitly overridden', () => {
+	for (const [query, tier, software, busy, expected] of [
+		[null, 2, false, false, 1], [null, 1, false, false, 0], [null, 3, true, false, 0],
+		[null, 2, false, true, 0], ['off', 2, false, false, 0], ['on', 0, false, true, 1],
+		['raw', 0, true, true, 2]
+	]) assert.equal(liveDenoising(denoiseOverride(query), tier, software, busy), expected);
+	assert.throws(() => denoiseOverride('typo'));
+	assert.deepEqual(costsForBudget({ passMs: 12, passes: [
+		{ name: 'Rays / compute', coveredMs: 2 }, { name: 'Rays / Habitats lighting', coveredMs: .3 },
+		{ name: 'World / scene', coveredMs: 9.7 }
+	] }), [12, 0, 0, 2.3]);
+});
 
 test('screen effects distinguish the original finish, fallback and cheapest fixed tier', () => {
 	const film = new Uint32Array(18);

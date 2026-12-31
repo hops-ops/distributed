@@ -297,11 +297,22 @@ test('pinning a tier preserves the pixel budget and the camera while skipping re
 	assert.deepEqual(events, [['pixels', 480000], 'camera', ['render', 17]]);
 });
 
+test('replay retains ray mode changes unless the benchmark pins denoising', () => {
+	const modes = [];
+	const view = { setDenoising: n => modes.push(n), restoreCamera() {}, render() {} };
+	const frame = { ms: 16, camera: [0, 0, 7, 0, 0, 0, 0, 0], commands: [
+		['setDenoising', 1], ['setDenoising', 0]
+	] };
+	playFrame(view, frame, true);
+	playFrame(view, frame, false, undefined, true);
+	assert.deepEqual(modes, [1, 0]);
+});
+
 test('reject malformed inputs, unbounded frames and commands outside the presentation API', () => {
 	for (const command of [
 		['__proto__'], ['constructor'], ['free'], ['setSky', 'wrong'], ['observeEarth', 0, 1, 2, '!'],
 		['observeEarth', 0, 1, 2, '=Q=='], ['setFramePixels', -1], ['setFocus', 1, 4294967296, 1],
-		['setWeather', 256], ['setOcean', 1, 1e100, 0, 0, 0], ['setFrameBudgets', -1, 99, 1.5, 1e99],
+		['setDenoising', 3], ['setWeather', 256], ['setOcean', 1, 1e100, 0, 0, 0], ['setFrameBudgets', -1, 99, 1.5, 1e99],
 		['setCloudProfile', [0.75, 0.5]], ['sync', 'invalid', 0], ['observeLife', '{}'],
 		['setFinish', 'stone', 16, ''], ['setConcept', '{}', 16, 'AA==']
 	]) {

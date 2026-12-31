@@ -34,6 +34,7 @@ export type Setup = CaptureOptions & {
 	benchmarkFrames?: number;
 	avatars?: number;
 	pinQuality: boolean;
+	denoise?: number;
 	mirrorMesh: boolean;
 	spare: boolean;
 };
@@ -107,6 +108,10 @@ export class ReplayOutput {
 		if (!device || !view) throw new Error('This viewer needs WebGPU');
 		view.setRecordedDisplay?.(size[0], size[1], size[2]);
 		applyStyle(view, style);
+		if (setup.denoise !== undefined) {
+			if (!view.setDenoising) throw new Error('Renderer build lacks setDenoising');
+			view.setDenoising(setup.denoise);
+		}
 		device.addEventListener('uncapturederror', event => {
 			if (device === this.device) this.fail(event.error.message);
 		});
@@ -142,7 +147,7 @@ export class ReplayOutput {
 		const benchmark = !!this.setup.benchmarkFrames;
 		const draw = () => {
 			const at = benchmark ? performance.now() : 0;
-			playFrame(view, frame, this.setup.pinQuality, this.soil);
+			playFrame(view, frame, this.setup.pinQuality, this.soil, this.setup.denoise !== undefined);
 			if (benchmark) {
 				const end = performance.now();
 				this.draws.push({ at, cpu: end - at });

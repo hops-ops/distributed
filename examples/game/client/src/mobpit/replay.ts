@@ -2,7 +2,7 @@
 import { rendererScript, rendererWasm } from './renderer-assets.ts';
 import { passCosts, saveFile } from './render-inspector.ts';
 import { comparisonWindow, maxRecordingBytes, presentationDelay, recordingFromJson, mirrorsSoil, type RenderRecording } from './render-recording.ts';
-import { filmName, renderStyle, stages, tierNames } from './render-quality.ts';
+import { denoiseOverride, filmName, renderStyle, stages, tierNames } from './render-quality.ts';
 import { scenes, referenceRecording } from './replay-scenes.ts';
 import { ReplayOutput, type Bindings, type ReplayStats } from './replay-output.ts';
 import { replayBridge } from './replay-bridge.ts';
@@ -370,6 +370,7 @@ async function load(input?: RenderRecording | File, hold = params.has('paused') 
 				habitats: recording.habitats, practice: recording.practice, airfield: recording.airfield,
 				compact: recording.compact, avatars: recording.avatars, size: recording.size,
 				profile: params.get('profile') !== 'off', style, pinQuality: quality.value !== '',
+				denoise: denoiseOverride(params.get('denoise')),
 				benchmarkFrames: benchmark ? recording.frames.length : undefined,
 				mirrorMesh: mirrorsSoil(recording),
 				spare: !recording.frames[0].commands.some(([key]) => key === 'spareShaders')

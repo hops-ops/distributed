@@ -15,7 +15,7 @@
 import { GameplayTelemetry, performanceText } from './telemetry.ts';
 import { DrivePacing, RideTimings } from './frame-pacing.ts';
 import { mountWithGpuTiming } from '@hops-ops/distributed/game';
-import { applyStyle, initialTier, liveRenderStyle, qualityLevels, QualitySamples } from './render-quality.ts';
+import { applyStyle, denoiseOverride, initialTier, liveDenoising, liveRenderStyle, qualityLevels, QualitySamples } from './render-quality.ts';
 import { inspectRenderer, type InstrumentedView } from './render-inspector.ts';
 import { viewSoil } from './render-recording.ts';
 import './render-inspector.css';
@@ -1383,7 +1383,10 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount, soil }:
 		telemetry.reset();
 	}, { signal });
 	const shadowMode = params.get('shadows');
-	const denoise = params.get('denoise');
+	const requested = params.get('denoise');
+	const denoise = requested && ['on', 'raw', 'off'].includes(requested) ? denoiseOverride(requested) : undefined;
+	let screenTier = shadowTier;
+	let rayMode = 0;
 	let detailShadows = shadowTier >= 2;
 	const graphics = document.createElement('label');
 	graphics.className = 'pit-graphics';
@@ -1421,7 +1424,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount, soil }:
 		view.setQuality(tier);
 		style = next;
 		adaptive = level === 'auto' ? new QualitySamples() : undefined;
-		shadowTier = tier;
+		screenTier = shadowTier = tier;
 		detailShadows = tier >= 2;
 		params.set('quality', level);
 		history.replaceState(history.state, '', url);
@@ -1503,17 +1506,19 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount, soil }:
 		if ((habitats || airfield || software) && pixels !== pacing.pixels) {
 			pixels = pacing.pixels;
 			view.setFramePixels(pixels);
-			if (habitats) {
-				const filter = denoise === 'on' || (denoise !== 'off' && !software && !pacing.constrained);
-				view.setDenoising(denoise === 'raw' ? 2 : filter ? 1 : 0);
-			}
 		}
 		const change = playing ? adaptive?.apply(view, inspector?.gpu) : undefined;
 		if (change) {
 			shadowTier = change[2];
+			screenTier = change[3];
 			inspector?.recording?.budgets(change);
 		}
 		if (habitats) {
+			const mode = liveDenoising(denoise, screenTier, software, pacing.constrained);
+			if (rayMode !== mode) {
+				rayMode = mode;
+				view.setDenoising(mode);
+			}
 			const allow = shadowMode === 'full' || (shadowMode !== 'wide' && shadowTier >= 2 &&
 				!software && (style.quality !== 'auto' && style.quality !== 'legacy' || !pacing.constrained));
 			if (change || allow !== detailShadows) {
@@ -2177,7 +2182,8 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount, soil }:
 				observeRenderer();
 				telemetry.reset();
 				adaptive?.reset();
-				shadowTier = initialTier(style, softwareAdapter(activeDevice)) ?? 2;
+				screenTier = shadowTier = initialTier(style, softwareAdapter(activeDevice)) ?? 2;
+				rayMode = 0;
 				detailShadows = shadowTier >= 2;
 				pacing = new FramePacing();
 				pixels = 0;
