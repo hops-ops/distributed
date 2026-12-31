@@ -239,12 +239,12 @@ function lashes(ctx, skin) {
 			const outward = eye ? -1 : 1;
 			const edge = new T.CatmullRomCurve3(ids.map((id) => skin.p[id]));
 			const wide = edge.getLength();
-			const count = upper ? 104 : 54;
+			const count = upper ? 130 : 72;
 			let tuft = { left: 0 };
 			for (let i = 0; i < count; i++) {
 				if (!tuft.left--) {
 					const size = 2 + Math.floor(rand() * (upper ? 4 : 3));
-					tuft = { left: size - 1, middle: (i + 0.5 * size) / count, lean: (rand() - 0.5) * (upper ? 0.4 : 1.6), long: (upper ? 0.75 : 0.5) + (upper ? 0.3 : 0.6) * rand() };
+					tuft = { left: size - 1, middle: (i + 0.5 * size) / count, lean: (rand() - 0.5) * (upper ? 0.4 : 0.8), long: (upper ? 0.75 : 0.5) + (upper ? 0.3 : 0.6) * rand() };
 				}
 				// The lower ones leave gaps between their tufts.
 				const f = clamp(upper ? (i + rand() * 0.8) / count : mix(tuft.middle, (i + rand()) / count, 0.5));
@@ -253,8 +253,8 @@ function lashes(ctx, skin) {
 				const id = ids[Math.round(f * (ids.length - 1))];
 				const row = rand();
 				const root = edge.getPoint(f);
-				// The lower ones stand below the edge, which is bare and wet.
-				root.add(V(0, upper ? -0.25 + 0.6 * row : -0.35 - 0.4 * row, upper ? 0.15 + 0.35 * row : 0.1).multiplyScalar(mm));
+				// The lower ones stand at the outer rim of the edge. Further down they are specks on a cheek.
+				root.add(V(0, upper ? -0.25 + 0.6 * row : -0.1 - 0.25 * row, upper ? 0.15 + 0.35 * row : 0.1).multiplyScalar(mm));
 				// Longest just outside the middle, and hardly any at the nose.
 				const reach = mix(0.45, 1, smooth(0, 0.6, f)) * mix(1, 0.6, smooth(0.7, 1, f));
 				const length = (upper ? (refined ? 10 : 8.6) : 5) * reach * tuft.long * (upper ? 0.72 + 0.35 * rand() : 0.45 + 0.75 * rand()) * mm;
@@ -274,7 +274,7 @@ function lashes(ctx, skin) {
 							.add(V(0, (sin(a) * length) / 4, 0))
 					);
 				}
-				out.hair(points, V(0, upper ? 1 : -1, 0.6).normalize(), (upper ? 0.4 : 0.3) * mm, 0.2 + 0.15 * rand(), { id, blunt: 0.08 });
+				out.hair(points, V(0, upper ? 1 : -1, 0.6).normalize(), (upper ? 0.4 : 0.22) * mm, 0.2 + 0.15 * rand(), { id, blunt: 0.08 });
 			}
 		}
 	out.replace(ctx, 'Lash');

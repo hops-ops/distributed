@@ -230,12 +230,13 @@ it, so generate the models again after every bake or the brows are double.
   ends of the brows as much, so the painted lid with its lashes lay on the cheek as a red
   strip. `skin/<model>/eyes.json` pairs places on the lids and brows of the front picture with
   the same places on the mesh, both read off by eye. `grow.py` takes that region from this one
-  picture, bent so that they meet, and nothing of the eyeball. The crease of the upper lid and
-  the lower lashes are the photograph's. The upper lashes are not: the painted lid is half as
-  high as ours, and their roots would be drawn out over all of it. Nor is the black line that
-  they make on the edge of that lid: on the mesh the edge is a flat rim, and has the colour of
-  flesh in the shade. What is behind it no picture shows, and it is flesh too. Outside the outer
-  corner the picture has the tips of its lashes, and ours has bare skin.
+  picture, bent so that they meet, and nothing of the eyeball. The crease of the upper lid
+  is the photograph's. Its lashes are not. The painted upper lid is half as high as ours,
+  and the roots would be drawn out over all of it; the lower ones lay across those that grow
+  there, and judges saw specks. Nor is the black line that they make on the edge of that
+  lid: on the mesh the edge is a flat rim, and has the colour of flesh in the shade. What is
+  behind it no picture shows, and it is flesh too. Outside the outer corner the picture has
+  the tips of its lashes, and ours has bare skin.
 - **Nor its mouth**: painted lips that reach past those of the mesh are stripes on the skin
   above it. The `mouth` of `eyes.json` pairs both edges of both lips in the same way, and says
   for the rest of `grow.py` where the lips are. What a closed mouth hides has their colour.

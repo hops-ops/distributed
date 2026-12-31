@@ -330,6 +330,11 @@ if __name__ == "__main__":
     # Below, the lashes and folds of the picture have their light and shade in them.
     bag = smoothstep(1.1, 1.3, lids) * (1 - smoothstep(2.2, 3, lids)) * smoothstep(0.1, -0.3, above_eye)
     skin *= (blur(skin, q / 200) / skin) ** (0.45 * bag[..., None])
+    # The lashes themselves would lie across those that grow there, as specks.
+    lash = smoothstep(1.04, 1.12, lids) * (1 - smoothstep(1.36, 1.6, lids)) * smoothstep(0.1, -0.3, above_eye)
+    lash *= smoothstep(0.053, 0.062, at[0])
+    between = blur(np.maximum(skin, blur(skin, q / 250)), q / 250)
+    skin += 0.9 * lash[..., None] * (between * pores - skin)
     # The rim that the lower lid stands on is wet flesh. That of the upper lid lies in the
     # shade of its lashes, and the picture has a black line there, which is the lashes.
     rim = smoothstep(0.92, 1, lids) * (1 - smoothstep(1.08, 1.18, lids)) * smoothstep(0, -0.4, above_eye)
