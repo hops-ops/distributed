@@ -7,31 +7,38 @@
  * - Nothing is stored unless the application calls {@link openOffline}, and
  *   then only queries that read nothing but the tables it lists. A query that
  *   reads any other table, at any depth, is not stored at all.
- * - A copy opens only for the user the application names, and shows a query
- *   only while the server's last answer for it is younger than `lifetimeMs`.
- * - A copy is no authority. Until the server has answered, its rows are shown
- *   as `unconfirmed` and commands are refused, as without a copy. The first
- *   answer confirms the copy (the same scope) or deletes it; being refused
- *   (401 or 403) deletes it too.
- * - Only what the server confirmed is stored, never a prediction, and never a
- *   row that itself came from the copy: being offline does not extend a
- *   lifetime.
- * - A changed schema deletes the copy, and the state says so. No row is shown
- *   under a contract it was not stored for.
- * - One tab saves; the others hand it what they saw.
- * - Where the browser cannot store (no IndexedDB, Web Locks or
- *   BroadcastChannel, a private window, a full disk, an upgrade another tab
- *   blocks), offline use is off, the state says why, and nothing else changes.
+ * - Rows are stored only for the user the *server* says the session is: every
+ *   answer names them (`replica.scope.user`), and an answer that names another
+ *   user than the application did, or nobody, stores nothing, takes the copy
+ *   off the screen, deletes it, and turns the store off (`user-mismatch`).
+ * - Without a network nothing but the application's word says who sits there:
+ *   a copy opens for the user the application names. It opens for no other,
+ *   and it shows a query only while the server's last answer to that very
+ *   query is younger than `lifetimeMs`. Neither being offline, nor an answer
+ *   to another query, nor a clock that is set back extends that.
+ * - A copy is no authority. What it fills in is marked stale, field by field,
+ *   and `unconfirmed` until the server has answered; commands are refused till
+ *   then, as without a copy. A refusal (401, 403, or an answer with the code
+ *   `FORBIDDEN`) deletes the copy, at any time.
+ * - Only what the server confirmed is stored, never a prediction, and never
+ *   anything that itself came from the copy.
+ * - A changed schema, and changed rights of the same user, delete the copy, and
+ *   the state says so. The copy then begins again.
+ * - Every tab saves for itself; the later answer to a query stays.
+ * - Where the browser cannot store (no IndexedDB or BroadcastChannel, a private
+ *   window, a full disk, an upgrade another tab blocks), offline use is off,
+ *   the state says why, and nothing else changes.
  *
  * **What this does not protect against.** The copy is not encrypted. Everyone
  * who can use this browser profile, or read its files, can read it. So can
  * every script of the same origin, which can also change it: a changed copy is
- * shown as unconfirmed until the server answers, and no longer. The store
- * cannot check who the user is: rows saved under a wrong or reused `user` open
- * for that user. (It notices only a new user under the scope of the one whose
- * copy is there, and is then off.) Deletion needs a page of this application to
- * run: a copy of a user who never comes back stays on the disk, past its
- * lifetime too, and the lifetime is measured with the device's clock.
+ * shown as unconfirmed until the server answers, and no longer. An application
+ * that names the wrong user while there is no network shows that user's copy to
+ * whoever sits there. Deletion needs a page of this application to run: a copy
+ * of a user who never comes back stays on the disk, past its lifetime too. It
+ * is not erasure either: a browser may keep deleted rows in its files until it
+ * compacts them. The lifetime is measured with the device's clock, which may
+ * be set back to the last time a page looked at the copy, but not before it.
  */
 import type { DistributedReplica } from '../replica/types.js';
 import type { OfflineDropReason } from './database.js';
@@ -41,9 +48,10 @@ export type { OfflineDropReason } from './database.js';
 
 export type OfflineOptions = Readonly<{
 	/**
-	 * A stable, unique id of the signed-in user, from the same source as the
-	 * credential of the requests, and named after that credential is in place.
-	 * `null`: nobody is signed in, and a stored copy is deleted.
+	 * The signed-in user, by the id the server knows (`replica.scope?.user`): the
+	 * session's `x-user-id`, with OIDC the access token's `sub` or configured
+	 * claim. Name them after the credential of the requests is in place. `null`:
+	 * nobody is signed in, and a stored copy is deleted.
 	 */
 	user: string | null;
 	/**
@@ -62,22 +70,24 @@ export type OfflineOptions = Readonly<{
 
 /** Why offline use is off. */
 export type OfflineOffReason =
-	/** The browser lacks IndexedDB, Web Locks (needs HTTPS) or BroadcastChannel. */
+	/** The browser lacks IndexedDB or BroadcastChannel. */
 	| 'unsupported'
 	/** Storing failed (`error` says how). The copy is deleted if that still works. */
 	| 'storage-failed'
 	/** `user` was `null`, or `signOut()` was called. */
 	| 'signed-out'
-	/** The server refused the credential before it confirmed the copy, now deleted. */
+	/** The server refused the credential, or the user its role: the copy is deleted. */
 	| 'refused'
 	/**
-	 * The user's rights changed, or it is another user's session: the copy is
-	 * deleted. Call `openOffline` again with the current user.
+	 * The server says the session is another user's than `user`, or nobody's.
+	 * Nothing was stored, and the copy is deleted. Call `openOffline` again with
+	 * the user of the session.
 	 */
-	| 'scope-changed'
+	| 'user-mismatch'
 	/**
-	 * The copy is not this page's: another tab deleted it or opened it for another
-	 * user or version, or this page still has the session of the user before.
+	 * The copy is not this page's any more: another tab deleted it or opened it
+	 * for another user, other rights or another version, the browser removed it,
+	 * or this page called `openOffline` again.
 	 */
 	| 'replaced'
 	/** `destroy()` was called. */

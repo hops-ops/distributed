@@ -840,6 +840,8 @@ export type ReplicaAuthoritativeScope = {
 	readonly schemaHash: string;
 	readonly authorizationGeneration: string;
 	readonly cacheScope: string;
+	/** The id of the session's user at the server; absent when it names nobody. */
+	readonly user?: string;
 };
 
 /**

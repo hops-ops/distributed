@@ -95,7 +95,12 @@ export type CacheIndex = {
 
 export type CachePresence<T> =
 	| { readonly present: false }
-	| { readonly present: true; readonly value: T };
+	| {
+			readonly present: true;
+			readonly value: T;
+			/** Not the server's word: a stored copy filled it in (`setUnderlay`). */
+			readonly stale?: boolean;
+	  };
 
 export type SparseRecordMeta = {
 	readonly key: RecordKey;
@@ -243,6 +248,14 @@ export interface CacheEngine {
 	confirmedIndexFences(
 		keys: readonly IndexKey[]
 	): ReadonlyMap<IndexKey, string>;
+	/**
+	 * Show readers `under(base)` in place of the base: what the base lacks,
+	 * filled in from somewhere else. The base itself does not change, so
+	 * everything that reads or writes confirmed state (comparisons, index
+	 * maintenance, `readConfirmed`, `extract`) never meets what was filled in.
+	 * `restore` and `undefined` end it.
+	 */
+	setUnderlay(under: ((base: CacheGraph) => CacheGraph) | undefined): void;
 	watch<T>(
 		selector: CacheSelector<T>,
 		listener: CacheListener<T>,
@@ -351,6 +364,8 @@ export type VisibleRecord = {
 	readonly tombstoned: boolean;
 	readonly fields: ReadonlyMap<string, CacheValue>;
 	readonly links: ReadonlyMap<string, RecordLink>;
+	/** The fields an underlay filled in. */
+	readonly stale?: ReadonlySet<string>;
 };
 
 /** A stored index is already in its visible shape. */

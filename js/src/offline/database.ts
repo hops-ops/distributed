@@ -9,12 +9,15 @@ import type { ReplicaAuthoritativeScope } from '../replica/types.js';
  * The copy on disk: one IndexedDB database per application, holding the rows
  * of **one** user at a time.
  *
- * - `copy`: one record naming whose rows these are ({@link OfflineOwner}).
+ * - `copy`: whose rows these are ({@link OfflineOwner}), and the latest time
+ *   any page looked at them.
  * - `queries`: what each opted-in query last showed, confirmed rows only.
  *
- * Every transaction that reads or saves rows reads `copy` first, in the same
- * transaction: a page that was left behind (another user signed in, the copy
- * was deleted) can neither show rows of the new copy nor add its own to it.
+ * Every transaction that reads or saves rows reads the owner first, in the
+ * same transaction. So every tab may save for itself: one that was left behind
+ * (another user signed in, the copy was deleted) can neither show rows of the
+ * new copy nor add its own to it, and of two saves of one query the one the
+ * server confirmed later stays.
  *
  * The version changes with the stored format, that of {@link CacheEngineSnapshot}
  * included. An upgrade deletes what the older version held: rows can be loaded
@@ -23,22 +26,28 @@ import type { ReplicaAuthoritativeScope } from '../replica/types.js';
  */
 const VERSION = 1;
 const COPY = 'copy';
+const OWNER = 'owner';
+const SEEN_AT = 'seenAt';
 const QUERIES = 'queries';
 const CONFIRMED_AT = 'confirmedAt';
+/** Queries with free text as a variable would otherwise pile up without end. */
+const MAX_QUERIES = 100;
+/** How far a clock may be corrected backwards without ending the copy. */
+const CLOCK_SLACK_MS = 60_000;
 
 /** Whose rows a copy holds, and under which rights and schema. */
 export type OfflineOwner = Readonly<{
 	user: string;
 	/** Sorted names of the tables that may be stored. */
 	models: readonly string[];
-	/** Issued by the server; absent until it has answered this user once. */
+	/** Issued by the server to this very user; absent until it has answered once. */
 	scope?: ReplicaAuthoritativeScope | undefined;
 }>;
 
 /** The confirmed rows and lists of one query. */
 export type StoredQuery = Readonly<{
 	key: string;
-	/** Wall-clock time of the last server answer that said so. */
+	/** Wall-clock time of the server's last answer to this query. */
 	confirmedAt: number;
 	cache: CacheEngineSnapshot;
 }>;
@@ -51,13 +60,15 @@ export type OfflineDropReason =
 	| 'models-changed'
 	/** It was stored under another schema of the service. */
 	| 'schema-changed'
-	/** Some of its queries were past their lifetime. */
+	/** It was stored under other rights of this user. */
+	| 'scope-changed'
+	/** Some of its queries were past their lifetime, or the clock was set back. */
 	| 'expired';
 
 /** Whose copy is on disk now, and what became of the one before. */
 export type OfflineClaim = Readonly<{
 	owner: OfflineOwner;
-	dropped?: OfflineDropReason | 'scope-changed';
+	dropped?: OfflineDropReason;
 }>;
 
 export type OfflineBrowser = Pick<
@@ -65,7 +76,6 @@ export type OfflineBrowser = Pick<
 	| 'indexedDB'
 	| 'IDBKeyRange'
 	| 'BroadcastChannel'
-	| 'navigator'
 	| 'addEventListener'
 	| 'removeEventListener'
 	| 'setTimeout'
@@ -139,12 +149,11 @@ export class OfflineDatabase {
 	 * Make the copy `owner`'s. What is there is kept when it is the same user's,
 	 * holds no table that is no longer opted in, and has the scope and schema the
 	 * caller knows; otherwise it is deleted and an empty copy begins. Queries past
-	 * their lifetime are deleted either way.
+	 * their lifetime are deleted either way. Adds nothing if nothing changes: a
+	 * copy can be read while the disk is full.
 	 *
 	 * Only the page that opens the copy may `create` it: for one that was left
-	 * behind, a copy that is gone or is somebody else's yields `undefined`. So
-	 * does one with the caller's own scope under another user: the server issues
-	 * a scope to one user, so the caller still has that user's session.
+	 * behind, a copy that is gone or is somebody else's yields `undefined`.
 	 */
 	claim(
 		owner: OfflineOwner,
@@ -153,65 +162,63 @@ export class OfflineDatabase {
 		return this.#transact('readwrite', async (transaction) => {
 			const held = await readOwner(transaction);
 			if (!options.create && !sameHolder(held, owner)) return undefined;
-			if (
-				held?.scope !== undefined &&
-				owner.scope !== undefined &&
-				held.user !== owner.user &&
-				sameScope(held.scope, owner.scope)
-			) return undefined;
+			const copy = transaction.objectStore(COPY);
 			const queries = transaction.objectStore(QUERIES);
-			const reason = held === undefined ? undefined : difference(held, owner, options.schemaHash);
-			const kept = held !== undefined && reason === undefined;
-			if (!kept) queries.clear();
-			const expired = kept && (await this.#sweep(queries));
+			const setBack = this.#browser.Date.now() < (await seenAt(copy)) - CLOCK_SLACK_MS;
+			const changed =
+				held === undefined ? undefined : difference(held, owner, options.schemaHash);
+			const kept = held !== undefined && changed === undefined;
+			if (!kept || setBack) queries.clear();
+			if (setBack) copy.delete(SEEN_AT);
+			const expired = (await this.#sweep(queries)) || setBack;
 			const scope = owner.scope ?? (kept ? held.scope : undefined);
 			const next: OfflineOwner = {
 				user: owner.user,
 				models: owner.models,
 				...(scope === undefined ? {} : { scope })
 			};
-			transaction.objectStore(COPY).put(next, COPY);
-			const dropped = reason ?? (expired ? 'expired' : undefined);
+			if (!sameOwner(held, next)) copy.put(next, OWNER);
+			const dropped = changed ?? (kept && expired ? 'expired' : undefined);
 			return { owner: next, ...(dropped === undefined ? {} : { dropped }) };
 		});
 	}
 
-	/** One query of `owner`'s copy, if it is still the copy on disk. */
-	read(owner: OfflineOwner, key: string): Promise<StoredQuery | undefined> {
+	/** What is stored of these queries, if the copy on disk is still `owner`'s. */
+	read(owner: OfflineOwner, keys: readonly string[]): Promise<StoredQuery[]> {
 		return this.#transact('readonly', async (transaction) => {
-			if (!sameOwner(await readOwner(transaction), owner)) return undefined;
-			const stored: StoredQuery | undefined = await settled(
-				transaction.objectStore(QUERIES).get(key)
+			if (!sameOwner(await readOwner(transaction), owner)) return [];
+			const queries = transaction.objectStore(QUERIES);
+			const stored: (StoredQuery | undefined)[] = await Promise.all(
+				keys.map((key) => settled(queries.get(key)))
 			);
-			return stored !== undefined && this.current(stored.confirmedAt)
-				? stored
-				: undefined;
+			return stored.filter((query) => query !== undefined);
 		});
 	}
 
 	/**
-	 * Save what `owner`'s pages saw, unless the disk already holds something
-	 * newer. `false`: the copy on disk is not `owner`'s, and nothing was saved.
+	 * Save what `owner`'s page saw, unless the disk already holds a later answer.
+	 * `false`: the copy on disk is not `owner`'s, and nothing was saved.
 	 */
 	save(owner: OfflineOwner, entries: readonly StoredQuery[]): Promise<boolean> {
 		return this.#transact('readwrite', async (transaction) => {
 			if (!sameOwner(await readOwner(transaction), owner)) return false;
 			const queries = transaction.objectStore(QUERIES);
-			await this.#sweep(queries);
 			for (const entry of entries) {
 				const stored: StoredQuery | undefined = await settled(queries.get(entry.key));
 				if (stored === undefined || stored.confirmedAt <= entry.confirmedAt) {
 					queries.put(entry);
 				}
 			}
+			await this.#sweep(queries);
+			await this.#look(transaction);
 			return true;
 		});
 	}
 
-	/** Delete the copy: only if it is `owner`'s, or whoever's it is. */
-	erase(owner?: OfflineOwner): Promise<void> {
+	/** Delete the copy: only if it is `user`'s, or whoever's it is. */
+	erase(user?: string): Promise<void> {
 		return this.#transact('readwrite', async (transaction) => {
-			if (owner !== undefined && !sameHolder(await readOwner(transaction), owner)) return;
+			if (user !== undefined && (await readOwner(transaction))?.user !== user) return;
 			transaction.objectStore(COPY).clear();
 			transaction.objectStore(QUERIES).clear();
 		});
@@ -224,24 +231,30 @@ export class OfflineDatabase {
 		});
 	}
 
-	/** Whether what was confirmed then may still be shown. A clock set back ends it too. */
-	current(confirmedAt: number): boolean {
-		const age = this.#browser.Date.now() - confirmedAt;
-		return age >= 0 && age < this.#lifetimeMs;
+	/** Note that somebody looked at the copy now, so that the clock cannot go back. */
+	look(): Promise<void> {
+		return this.#transact('readwrite', async (transaction) => {
+			if ((await readOwner(transaction)) !== undefined) await this.#look(transaction);
+		});
 	}
 
-	/** Delete the queries past their lifetime; whether there were any. */
-	async #sweep(queries: IDBObjectStore): Promise<boolean> {
+	async #look(transaction: IDBTransaction): Promise<void> {
+		const copy = transaction.objectStore(COPY);
 		const now = this.#browser.Date.now();
+		if ((await seenAt(copy)) < now) copy.put(now, SEEN_AT);
+	}
+
+	/** Delete the queries past their lifetime, and the oldest of too many. */
+	async #sweep(queries: IDBObjectStore): Promise<boolean> {
 		const confirmedAt = queries.index(CONFIRMED_AT);
-		const { IDBKeyRange } = this.#browser;
-		const ended = [
-			...(await settled(
-				confirmedAt.getAllKeys(IDBKeyRange.upperBound(now - this.#lifetimeMs))
-			)),
-			...(await settled(confirmedAt.getAllKeys(IDBKeyRange.lowerBound(now, true))))
-		];
-		for (const key of ended) queries.delete(key);
+		const oldest = this.#browser.Date.now() - this.#lifetimeMs;
+		const ended = await settled(
+			confirmedAt.getAllKeys(this.#browser.IDBKeyRange.upperBound(oldest))
+		);
+		const stored = await settled(confirmedAt.getAllKeys());
+		for (const key of [...ended, ...stored.slice(ended.length, -MAX_QUERIES)]) {
+			queries.delete(key);
+		}
 		return ended.length > 0;
 	}
 
@@ -280,9 +293,14 @@ function settled<T>(request: IDBRequest<T>): Promise<T> {
 	});
 }
 
+/** The latest time a page looked at the copy; 0 if none did. */
+async function seenAt(copy: IDBObjectStore): Promise<number> {
+	return Number(await settled<unknown>(copy.get(SEEN_AT))) || 0;
+}
+
 /** `undefined` also when what is there does not read as an owner. */
 async function readOwner(transaction: IDBTransaction): Promise<OfflineOwner | undefined> {
-	const stored: unknown = await settled(transaction.objectStore(COPY).get(COPY));
+	const stored: unknown = await settled(transaction.objectStore(COPY).get(OWNER));
 	const { user, models, scope } = (stored ?? {}) as Partial<OfflineOwner>;
 	if (typeof user !== 'string' || !Array.isArray(models)) return undefined;
 	try {
@@ -301,7 +319,7 @@ function difference(
 	held: OfflineOwner,
 	owner: OfflineOwner,
 	schemaHash = owner.scope?.schemaHash
-): OfflineClaim['dropped'] {
+): OfflineDropReason | undefined {
 	if (held.user !== owner.user) return 'other-user';
 	if (!held.models.every((model) => owner.models.includes(model))) return 'models-changed';
 	if (held.scope === undefined) return undefined;

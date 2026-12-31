@@ -1,17 +1,14 @@
 import type { CacheEngine } from '../internal/cache-engine.js';
-import type { DistributedProtocolEnvelope } from '../protocol.js';
 import type { RenderedOperation } from './distributed-replica/types.js';
+import type { ReplicaAuthoritativeScope } from './types.js';
 
 /**
  * Package-private door of the offline store (`src/offline/`) into
  * DistributedReplica. An application that does not use the store pays for
  * these few calls and nothing else.
  *
- * What the store places through the engine carries **revision 0**, which no
- * server issues (rows start at 1, and the replica numbers its lists from 1).
- * It is shown, but it is evidence of nothing: it establishes no scope, takes
- * part in no comparison, is left out of `dehydrate()`, and the server's first
- * word about a row or list replaces it.
+ * The store shows its copy through `CacheEngine.setUnderlay`: under the
+ * server's rows, and outside everything the replica compares, keeps or sends.
  *
  * @internal
  */
@@ -23,21 +20,26 @@ export type ReplicaOfflineObserver = Readonly<{
 	rendered(key: string, operation: RenderedOperation): void;
 	/** The last watch or retained handle of an operation ended. */
 	released(key: string): void;
-	/** The server's answer for an operation, before any of it is admitted. */
-	answered(key: string, answer: DistributedProtocolEnvelope): void;
-	/** A request or live stream ended with this error. */
+	/** Whose session the server says this is, before any of its rows is shown. */
+	scoped(scope: ReplicaAuthoritativeScope): void;
+	/** Server state was admitted under the replica's scope. */
+	admitted(): void;
+	/** The server refused a request, or it did not get there. */
 	failed(error: unknown): void;
-	/** The credential or its rights changed: the cache is emptied. */
+	/** The credential or its rights changed: the cache was emptied. */
 	purged(): void;
+	/** Another store took this one's place. */
+	replaced(): void;
 }>;
 
 export type ReplicaOfflineHost = {
-	/**
-	 * Register the store of this replica, in place of an earlier one. Returns
-	 * the cache it reads and fills, and what is rendered already.
-	 */
-	[replicaOffline](observer: ReplicaOfflineObserver): Readonly<{
+	/** Register the store of this replica, or none, in place of an earlier one. */
+	[replicaOffline](observer: ReplicaOfflineObserver | undefined): Readonly<{
 		engine: CacheEngine;
 		rendered: ReadonlyMap<string, RenderedOperation>;
+		/** When the server last answered this very operation, by the wall clock. */
+		answeredAt(key: string): number | undefined;
+		/** Ask the server for every watched operation that is incomplete or stale. */
+		ask(): void;
 	}>;
 };

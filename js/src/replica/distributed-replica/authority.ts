@@ -90,7 +90,8 @@ export class ReplicaAuthority {
 					protocolVersion: scope.protocolVersion,
 					schemaHash: scope.schemaHash,
 					authorizationGeneration: scope.authorizationGeneration,
-					cacheScope: scope.cacheScope
+					cacheScope: scope.cacheScope,
+					...(scope.user === undefined ? {} : { user: scope.user })
 				});
 	}
 
@@ -365,7 +366,8 @@ export class ReplicaAuthority {
 			protocolVersion: 1,
 			cacheScope: envelope.cacheScope,
 			schemaHash: envelope.schemaHash,
-			authorizationGeneration: envelope.authorizationGeneration
+			authorizationGeneration: envelope.authorizationGeneration,
+			...(envelope.user === undefined ? {} : { user: envelope.user })
 		};
 		const current = this.#scope;
 		if (current === undefined) return next;

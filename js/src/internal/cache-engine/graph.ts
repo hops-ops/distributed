@@ -203,7 +203,8 @@ export class Overlay implements CacheGraph {
 				incarnation: record?.incarnation ?? 0n,
 				tombstoned: false,
 				fields: nextFields ?? record?.fields ?? new Map(),
-				links: nextLinks ?? record?.links ?? new Map()
+				links: nextLinks ?? record?.links ?? new Map(),
+				...(record?.stale === undefined ? {} : { stale: record.stale })
 			});
 			return;
 		}
@@ -331,7 +332,11 @@ export function graphReader(
 			dependencies?.add(recordFieldDependency(key, `field:${name}`));
 			const record = graph.record(key);
 			if (!record || record.tombstoned || !record.fields.has(name)) return ABSENT;
-			return Object.freeze({ present: true, value: record.fields.get(name)! });
+			return Object.freeze({
+				present: true,
+				value: record.fields.get(name)!,
+				...(record.stale?.has(name) ? { stale: true } : {})
+			});
 		},
 		link(key: RecordKey, name: string): CachePresence<RecordLink> {
 			assertName(name, 'record link');

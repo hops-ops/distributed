@@ -100,7 +100,7 @@ export class LiveCoordinator {
 			artifact: ReplicaOperationArtifact<unknown, GraphqlVariables>,
 			key: string
 		) => Readonly<Record<string, unknown>> | undefined;
-		/** Hears why a request or stream of the current generation ended. */
+		/** Hears why a request or stream of the current generation ended for good. */
 		failed: (error: unknown) => void;
 	}) {
 		this.#transport = options.transport;
@@ -533,6 +533,7 @@ export class LiveCoordinator {
 							entry.failures = undefined;
 							if (reconnected) this.emit(watch.key, false);
 						} catch (error) {
+							this.#failed(error);
 							state.live = 'error';
 							state.errors = stableErrors(state.errors, [graphqlError(error)]);
 							this.emit(watch.key, false);
@@ -540,13 +541,13 @@ export class LiveCoordinator {
 					},
 					error: (error) => {
 						if (!entry.active || this.#lives.get(watch.key) !== entry) return;
-						this.#failed(error);
 						if (liveErrorIsRetryable(error)) {
 							// Lost, not failed: keep the data, reopen, and say so once
 							// through the replica's live connection.
 							this.#failLive(watch, entry, undefined);
 							return;
 						}
+						this.#failed(error);
 						this.#operations.retireLive(watch.key);
 						entry.active = false;
 						this.#lives.delete(watch.key);

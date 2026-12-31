@@ -125,6 +125,8 @@ export class PurposeBuiltCacheEngine implements CacheEngine {
 		index: (key) => this.#indexes.get(key),
 		indexKeys: () => this.#indexes.keys()
 	};
+	/** What readers see of the base: more than it holds under {@link setUnderlay}. */
+	#shown = this.#base;
 	readonly #reportWatcherError: (error: AggregateError) => void;
 
 	constructor(options: CacheEngineOptions = {}) {
@@ -157,6 +159,15 @@ export class PurposeBuiltCacheEngine implements CacheEngine {
 			fences.set(key, revisionString(fence));
 		}
 		return fences;
+	}
+
+	setUnderlay(under: ((base: CacheGraph) => CacheGraph) | undefined): void {
+		this.#transaction(() => {
+			this.#shown = under === undefined ? this.#base : under(this.#base);
+			this.#overlay = undefined;
+			this.#changedDependencies.add('*');
+			this.#dirty = true;
+		});
 	}
 
 	watch<T>(
@@ -256,7 +267,7 @@ export class PurposeBuiltCacheEngine implements CacheEngine {
 			const before = this.#view();
 			const prefixLayers = this.#layers.slice(0, targetIndex);
 			const prefix = new Overlay(
-				this.#base,
+				this.#shown,
 				prefixLayers,
 				this.#deriveIndexOperations(prefixLayers),
 				this.#confirmedFloors
@@ -480,6 +491,7 @@ export class PurposeBuiltCacheEngine implements CacheEngine {
 		const restored = parseSnapshot(snapshot);
 		this.#transaction(() => {
 			this.#replaceBase(restored);
+			this.#shown = this.#base;
 			this.#layers = [];
 			this.#derivedIndexOperations = [];
 			this.#confirmedFloors = new Map();
@@ -600,7 +612,7 @@ export class PurposeBuiltCacheEngine implements CacheEngine {
 	/** The graph selectors see: the base, under the overlay when there is one. */
 	#view(): CacheGraph {
 		if (this.#layers.length === 0 && this.#derivedIndexOperations.length === 0) {
-			return this.#base;
+			return this.#shown;
 		}
 		const overlay = this.#overlay;
 		if (
@@ -612,7 +624,7 @@ export class PurposeBuiltCacheEngine implements CacheEngine {
 			return overlay;
 		}
 		return (this.#overlay = new Overlay(
-			this.#base,
+			this.#shown,
 			this.#layers,
 			this.#derivedIndexOperations,
 			this.#confirmedFloors
@@ -1072,7 +1084,7 @@ export class PurposeBuiltCacheEngine implements CacheEngine {
 
 		// A new record or a new incarnation starts empty; otherwise the write
 		// lands on a copy, taken only once a field or link actually changes.
-		const fresh = record === undefined || incarnation !== record.incarnation;
+		const fresh = record === undefined || incarnation > record.incarnation;
 		let changed = fresh;
 		let nextRevision = fresh ? revision : record.revision;
 		let nextFields: Map<string, StoredField<CacheValue>> | undefined = fresh

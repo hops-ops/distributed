@@ -108,8 +108,7 @@ export function reachableConfirmedState(
 			)
 		});
 		const index = indexes.get(key);
-		// Revision 0 was placed by the offline store: no server evidence to carry.
-		if (index === undefined || index.revision === '0') return;
+		if (index === undefined) return;
 		indexKeys.add(key);
 		for (const recordKey of index.records) {
 			visitObject(selection.selection, recordKey, variables);
@@ -229,7 +228,8 @@ function serializeOperationProtocolState(
 					token: cursor.token
 				})
 			)
-		)
+		),
+		...(state.answeredAt === undefined ? {} : { answeredAt: state.answeredAt })
 	});
 }
 
@@ -245,14 +245,16 @@ const SCOPE_FIELDS = [
 	'authorizationGeneration',
 	'cacheScope'
 ] as const;
+const SCOPE_MEMBERS = [...SCOPE_FIELDS, 'user'] as const;
 
 /** Parse the scope a caller independently established. Throws `TypeError`. */
 export function parseAuthoritativeScope(
 	value: unknown,
 	path = 'authoritativeScope'
 ): ProtocolGeneration {
-	const scope = exactRecord(value, path, SCOPE_FIELDS);
+	const scope = exactRecord(value, path, SCOPE_MEMBERS, SCOPE_FIELDS);
 	if (scope.protocolVersion !== 1) invalid(`${path}.protocolVersion`);
+	const user = optional(scope.user, `${path}.user`, nonEmptyString);
 	return Object.freeze({
 		protocolVersion: 1,
 		schemaHash: nonEmptyString(scope.schemaHash, `${path}.schemaHash`),
@@ -260,7 +262,8 @@ export function parseAuthoritativeScope(
 			scope.authorizationGeneration,
 			`${path}.authorizationGeneration`
 		),
-		cacheScope: opaque(scope.cacheScope, `${path}.cacheScope`)
+		cacheScope: opaque(scope.cacheScope, `${path}.cacheScope`),
+		...(user === undefined ? {} : { user })
 	});
 }
 
@@ -272,7 +275,8 @@ export function sameScope(
 		left.protocolVersion === right.protocolVersion &&
 		left.schemaHash === right.schemaHash &&
 		left.authorizationGeneration === right.authorizationGeneration &&
-		left.cacheScope === right.cacheScope
+		left.cacheScope === right.cacheScope &&
+		left.user === right.user
 	);
 }
 
@@ -402,7 +406,8 @@ function operationProtocolState(
 			: { retiredAtRevision: state.retiredAtRevision }),
 		indexKeys: new Set(state.indexKeys),
 		pathRecords: new Map(state.pathRecords),
-		cursors: state.cursors
+		cursors: state.cursors,
+		...(state.answeredAt === undefined ? {} : { answeredAt: state.answeredAt })
 	};
 }
 
@@ -604,10 +609,12 @@ function parseOperationState(
 			'retiredAtRevision',
 			'indexKeys',
 			'pathRecords',
-			'cursors'
+			'cursors',
+			'answeredAt'
 		],
 		['operation', 'indexClocks', 'indexKeys', 'pathRecords', 'cursors']
 	);
+	const answeredAt = optional(raw.answeredAt, `${path}.answeredAt`, nonNegativeInteger);
 	const snapshotScope = optional(raw.snapshotScope, `${path}.snapshotScope`, opaque);
 	const indexRevision = optional(raw.indexRevision, `${path}.indexRevision`, decimal);
 	const retiredAtRevision = optional(
@@ -647,7 +654,8 @@ function parseOperationState(
 					token: opaque(cursor.token, `${entryPath}.token`)
 				});
 			})
-		)
+		),
+		...(answeredAt === undefined ? {} : { answeredAt })
 	});
 }
 

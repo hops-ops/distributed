@@ -50,6 +50,7 @@ export type ProtocolGeneration = {
 	cacheScope: DistributedOpaqueString;
 	schemaHash: string;
 	authorizationGeneration: string;
+	user?: string;
 };
 
 export type RenderedOperation = {
@@ -82,6 +83,7 @@ export type SerializedOperationProtocolState = {
 	readonly indexKeys: readonly string[];
 	readonly pathRecords: readonly (readonly [string, string])[];
 	readonly cursors: readonly DistributedLiveCursor[];
+	readonly answeredAt?: number;
 };
 
 export type SerializedOperationProtocolGroup = {
@@ -167,6 +169,8 @@ export type OperationProtocolState = {
 	indexKeys: Set<string>;
 	pathRecords: Map<string, string>;
 	cursors: readonly DistributedLiveCursor[];
+	/** Wall-clock time of the last complete answer to this very operation. */
+	answeredAt?: number;
 };
 
 export type OperationProtocolSource = 'query' | 'live';

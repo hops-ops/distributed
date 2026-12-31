@@ -382,6 +382,7 @@ export class OperationProtocols {
 	reset(state: OperationProtocolState): void {
 		this.resetCausal(state);
 		state.indexRevision = undefined;
+		state.answeredAt = undefined;
 		state.indexKeys.clear();
 		state.pathRecords.clear();
 	}
@@ -403,11 +404,21 @@ export class OperationProtocols {
 		}
 	}
 
+	/** When the server last gave a complete answer to this very operation. */
+	answeredAt(key: string): number | undefined {
+		const group = this.#groups.get(key);
+		const times = [group?.query?.answeredAt, group?.live?.answeredAt].filter(
+			(time) => time !== undefined
+		);
+		return times.length === 0 ? undefined : Math.max(...times);
+	}
+
 	/** Record which indexes an admitted snapshot wrote for one source, and how. */
 	commitSnapshot(
 		state: OperationProtocolState,
 		written: {
 			readonly writeIndexes: boolean;
+			readonly complete: boolean;
 			readonly indexRevision: string;
 			readonly indexKeys: readonly string[];
 			readonly snapshot: DistributedQuerySnapshot;
@@ -418,6 +429,7 @@ export class OperationProtocols {
 		if (written.writeIndexes) {
 			if (!snapshot.indexesComparable) this.resetCausal(state);
 			state.indexRevision = written.indexRevision;
+			if (written.complete) state.answeredAt = Date.now();
 			for (const indexKey of written.indexKeys) state.indexKeys.add(indexKey);
 			if (snapshot.indexesComparable) {
 				state.snapshotScope = snapshot.scopeToken;

@@ -201,6 +201,7 @@ function materializeObject(
 			complete = false;
 			continue;
 		}
+		stale ||= presence.stale === true;
 		if (member.expose !== false) {
 			defineOutputValue(output, member.responseKey, presence.value);
 		}
