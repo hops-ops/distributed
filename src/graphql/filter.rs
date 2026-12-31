@@ -7,7 +7,8 @@ use serde_json::Value as JsonValue;
 use std::borrow::Cow;
 use std::cmp::Ordering;
 
-use crate::table::{ColumnType, TableSchema};
+use crate::table::{ColumnType, RowValue, RowValues, TableSchema};
+use crate::time::instant;
 
 /// Right-hand side of a comparison: literal, claim header, or nested operand.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -590,9 +591,124 @@ impl std::ops::Not for FilterExpr {
 #[cfg(test)]
 mod tests {
     use super::{
-        claim, col, validate_row_policy_operand_literal, CmpOp, FilterExpr, LitValue, Operand,
+        claim, col, rel, validate_row_policy_operand_literal, CmpOp, FilterExpr, LitValue, Operand,
+        Truth,
     };
-    use crate::table::ColumnType;
+    use crate::table::{ColumnType, RowValue, RowValues, TableColumn, TableSchema};
+
+    /// Whether a row of one column meets `filter`; the claim `x` is `NaN`.
+    fn met(column_type: ColumnType, value: Option<RowValue>, filter: &FilterExpr) -> Option<bool> {
+        let schema = TableSchema {
+            model_name: "Row".into(),
+            table_name: "rows".into(),
+            columns: vec![TableColumn::new("field", "c", column_type)],
+            primary_key: Default::default(),
+            version_column: None,
+            indexes: Vec::new(),
+            relationships: Vec::new(),
+            kind: Default::default(),
+        };
+        let mut row = RowValues::new();
+        if let Some(value) = value {
+            row.insert("c", value);
+        }
+        let claims = |_: &_, _: &_| Some(LitValue::F64(f64::NAN));
+        filter.met_by(&schema, &row, &claims, &|_| Truth::Unknown)
+    }
+
+    #[test]
+    fn a_written_row_tells_the_unknown_of_sql_from_ours() {
+        use ColumnType::{Float, Json, Text};
+        let is_a = col("c").eq("a");
+        let null = || Some(RowValue::Null);
+        let (always, never) = (FilterExpr::And(vec![]), FilterExpr::Or(vec![]));
+        let related = rel("other", is_a.clone());
+        for (filter, of_null, of_unknown) in [
+            (is_a.clone(), Some(false), None),
+            (is_a.clone().not(), Some(false), None),
+            (col("c").not_in(["a"]), Some(false), None),
+            (col("c").not_in([""; 0]), Some(true), Some(true)),
+            (col("c").is_null(true), Some(true), None),
+            (is_a.clone().or(col("c").is_null(true)), Some(true), None),
+            // Whatever the other says.
+            (is_a.clone().and(never), Some(false), Some(false)),
+            (is_a.clone().or(always), Some(true), Some(true)),
+            (related.clone(), None, None),
+            // Not met, whatever the relationship finds; met if it finds nothing.
+            (is_a.clone().and(related.clone()), Some(false), None),
+            (is_a.clone().and(related).not(), None, None),
+        ] {
+            assert_eq!(met(Text, null(), &filter), of_null, "{filter:?}");
+            assert_eq!(met(Text, None, &filter), of_unknown, "{filter:?}");
+        }
+        // What JSON would read as NULL, the database may not.
+        let is_null = col("c").is_null(true);
+        assert_eq!(met(Float, Some(RowValue::F64(f64::NAN)), &is_null), None);
+        let json_null = RowValue::Json(serde_json::Value::Null);
+        assert_eq!(met(Json, Some(json_null), &is_null), None);
+        let is_nan = col("c").eq(claim("x"));
+        assert_eq!(met(Float, Some(RowValue::F64(1.0)), &is_nan.not()), None);
+    }
+
+    #[test]
+    fn timestamps_are_decided_where_text_and_instants_agree() {
+        let at = |text: &str| Some(RowValue::String(text.into()));
+        let first = "2026-01-01T00:00:00Z";
+        for (written, equal, less) in [
+            (first, Some(true), Some(false)),
+            ("2025-12-31T23:59:59Z", Some(false), Some(true)),
+            ("2026-01-01T00:00:00.000Z", None, None),
+            // Behind it as text, and five and a half hours before.
+            ("2026-01-01T01:00:00+05:30", Some(false), None),
+            // Postgres rounds the seventh digit.
+            ("2026-01-01T00:00:00.1234567Z", None, None),
+            ("infinity", None, None),
+        ] {
+            let met = |filter| met(ColumnType::Timestamp, at(written), &filter);
+            assert_eq!(met(col("c").eq(first)), equal, "{written}");
+            assert_eq!(met(col("c").lt(first)), less, "{written}");
+        }
+    }
+
+    /// `now` is another instant each time that Postgres reads it, `today` once a
+    /// day, and a time without a zone depends on the session. SQLite compares
+    /// their text, so to it they are equal; a filter does not know its database.
+    #[test]
+    fn a_time_without_an_instant_of_its_own_is_not_decided() {
+        for time in [
+            "now",
+            "NOW",
+            " now ",
+            "today",
+            "tomorrow",
+            "yesterday",
+            "today 04:05",
+            "today allballs",
+            "epoch",
+            "infinity",
+            "-infinity",
+            "2026-01-01",
+            "2026-01-01T00:00:00",
+            "2026-01-01 00:00:00 America/New_York",
+        ] {
+            let cmp = |op| FilterExpr::Cmp {
+                column: "c".into(),
+                op,
+                rhs: Operand::from(time),
+            };
+            use CmpOp::{Eq, Gt, Gte, Lt, Lte, Neq};
+            let compared = [Eq, Neq, Gt, Gte, Lt, Lte].map(cmp);
+            let listed = [col("c").is_in([time]), col("c").not_in([time])];
+            for filter in compared.into_iter().chain(listed) {
+                // Against itself, and an instant against it.
+                for written in [time, "2026-01-01T00:00:00Z"] {
+                    let written = Some(RowValue::String(written.into()));
+                    let met = met(ColumnType::Timestamp, written.clone(), &filter);
+                    assert_eq!(met, None, "{written:?}: {filter:?}");
+                }
+            }
+        }
+    }
 
     #[test]
     fn comparison_operands_accept_float_literals() {
@@ -805,11 +921,12 @@ mod tests {
 }
 
 /// SQL three-valued truth: a comparison with NULL is neither true nor false.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// In this order `AND` is the least of its operands and `OR` the greatest.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Truth {
-    True,
     False,
     Unknown,
+    True,
 }
 
 impl Truth {
@@ -837,9 +954,10 @@ impl FilterExpr {
     /// Postgres, or [`Truth::Unknown`]. `Unknown` covers SQL's own unknown (a
     /// comparison with NULL) and everything that cannot be decided here: a
     /// column missing from `row`, a claim `claims` does not supply, a
-    /// relationship, patterns, JSON operators, and two different spellings of
-    /// a timestamp. Callers that authorize on the
-    /// result must require `True`.
+    /// relationship, patterns, JSON operators, and timestamps where the order
+    /// of their text is not that of their instants or that have no fixed
+    /// instant (`now`). Callers that authorize on the result must require
+    /// `True`.
     ///
     /// `row` holds JSON values keyed by field name or column name. `claims`
     /// resolves a claim to a literal of the compared column's type.
@@ -849,38 +967,76 @@ impl FilterExpr {
         row: &serde_json::Map<String, JsonValue>,
         claims: &dyn Fn(&ClaimRef, &ColumnType) -> Option<LitValue>,
     ) -> Truth {
-        self.decide(&|leaf| leaf.compare(schema, row, claims))
+        let [truth, _] = self.decide(&|leaf| [leaf.compare(schema, row, claims); 2]);
+        truth
     }
 
-    /// Decide this filter from what `leaf` says of each comparison and
-    /// relationship in it.
-    pub(crate) fn decide(&self, leaf: &dyn Fn(&FilterExpr) -> Truth) -> Truth {
-        match self {
-            FilterExpr::And(items) => {
-                let mut result = Truth::True;
-                for item in items {
-                    match item.decide(leaf) {
-                        Truth::False => return Truth::False,
-                        Truth::Unknown => result = Truth::Unknown,
-                        Truth::True => {}
-                    }
+    /// Whether a written `row` meets this filter, as the compiled `WHERE`
+    /// decides it on SQLite and on Postgres. `None` when the row does not
+    /// tell, and only the database can.
+    ///
+    /// This is [`evaluate`](Self::evaluate) with SQL's own unknown told from
+    /// ours: a comparison with NULL is never met, nor is its negation.
+    /// `related` decides the relationships.
+    pub fn met_by(
+        &self,
+        schema: &TableSchema,
+        row: &RowValues,
+        claims: &dyn Fn(&ClaimRef, &ColumnType) -> Option<LitValue>,
+        related: &dyn Fn(&FilterExpr) -> Truth,
+    ) -> Option<bool> {
+        let range = self.decide(&|leaf| {
+            let compares_null = |column: &String| matches!(row.get(column), Some(RowValue::Null));
+            let truth = match leaf {
+                FilterExpr::Rel { .. } => related(leaf),
+                FilterExpr::Cmp { column, .. } if compares_null(column) => {
+                    return [Truth::Unknown; 2]
                 }
-                result
-            }
-            FilterExpr::Or(items) => {
-                let mut result = Truth::False;
-                for item in items {
-                    match item.decide(leaf) {
-                        Truth::True => return Truth::True,
-                        Truth::Unknown => result = Truth::Unknown,
-                        Truth::False => {}
-                    }
+                // SQL answers an empty list without reading the column.
+                FilterExpr::In { column, values, .. }
+                    if compares_null(column) && !values.is_empty() =>
+                {
+                    return [Truth::Unknown; 2]
                 }
-                result
+                _ => {
+                    let mut cells = serde_json::Map::new();
+                    leaf.visit_columns(|name| cells.extend(cell(schema, row, name)));
+                    leaf.evaluate(schema, &cells, claims)
+                }
+            };
+            match truth {
+                Truth::Unknown => [Truth::False, Truth::True],
+                known => [known; 2],
             }
-            FilterExpr::Not(item) => item.decide(leaf).not(),
-            _ => leaf(self),
+        });
+        match range {
+            [Truth::True, _] => Some(true),
+            [_, Truth::True] => None,
+            _ => Some(false),
         }
+    }
+
+    /// The least and the greatest that this filter may be, from what `leaf`
+    /// says of each comparison and relationship in it.
+    fn decide(&self, leaf: &dyn Fn(&FilterExpr) -> [Truth; 2]) -> [Truth; 2] {
+        let (items, start, pick): (_, _, fn(Truth, Truth) -> Truth) = match self {
+            FilterExpr::And(items) => (items, Truth::True, Ord::min),
+            FilterExpr::Or(items) => (items, Truth::False, Ord::max),
+            FilterExpr::Not(item) => {
+                let [least, greatest] = item.decide(leaf);
+                return [greatest.not(), least.not()];
+            }
+            _ => return leaf(self),
+        };
+        let mut result = [start; 2];
+        for item in items {
+            let [least, greatest] = item.decide(leaf);
+            result = [pick(result[0], least), pick(result[1], greatest)];
+            if result == [start.not(); 2] {
+                break;
+            }
+        }
+        result
     }
 
     /// [`evaluate`](Self::evaluate) for one comparison.
@@ -963,6 +1119,20 @@ impl FilterExpr {
     }
 }
 
+/// A written column as [`FilterExpr::evaluate`] reads it. `None`, which it takes
+/// for unknown, when JSON has no such value (it would read as NULL), or when
+/// the database stores another: JSON written to a column of another type.
+fn cell(schema: &TableSchema, row: &RowValues, name: &str) -> Option<(String, JsonValue)> {
+    let column = schema.columns.iter().find(|c| c.column_name == name)?;
+    let value = row.get(name)?;
+    let exact = match value {
+        RowValue::F64(number) => number.is_finite(),
+        RowValue::Json(json) => column.column_type == ColumnType::Json && !json.is_null(),
+        _ => true,
+    };
+    exact.then(|| (column.field_name.clone(), value.clone().into_json()))
+}
+
 /// `left = right` as SQL decides it, or `None` when SQL says NULL or the
 /// pair has no portable equality.
 ///
@@ -974,20 +1144,26 @@ fn values_equal(column_type: &ColumnType, left: &JsonValue, right: &LitValue) ->
     }
     Some(match (column_type, right) {
         (ColumnType::Text, LitValue::String(right)) => left.as_str()? == right,
-        // Postgres compares instants, so two spellings may still be equal.
+        // SQLite compares the text and Postgres the instants: to one, two
+        // spellings of an instant differ, and to the other they are equal. Nor
+        // is equal text always one instant: `now` is another each time that
+        // Postgres reads it.
         (ColumnType::Timestamp, LitValue::String(right)) => {
-            if left.as_str()? == right {
-                true
-            } else {
+            let left = left.as_str()?;
+            let equal = instant(left)? == instant(right)?;
+            if equal != (left == right) {
                 return None;
             }
+            equal
         }
         (ColumnType::Boolean, LitValue::Bool(right)) => left.as_bool()? == *right,
         (ColumnType::Integer, LitValue::I64(right)) => left.as_i64()? == *right,
         (ColumnType::UnsignedInteger, LitValue::I64(right)) if *right >= 0 => {
             left.as_u64()? == *right as u64
         }
-        (ColumnType::Float, LitValue::F64(right)) => left.as_f64()? == *right,
+        // A claim may be NaN: SQLite binds NULL for it, and to Postgres it is
+        // a number like others.
+        (ColumnType::Float, LitValue::F64(right)) if !right.is_nan() => left.as_f64()? == *right,
         (ColumnType::Float, LitValue::I64(right)) => left.as_f64()? == *right as f64,
         _ => return None,
     })
@@ -999,6 +1175,13 @@ fn values_equal(column_type: &ColumnType, left: &JsonValue, right: &LitValue) ->
 fn values_order(column_type: &ColumnType, left: &JsonValue, right: &LitValue) -> Option<Ordering> {
     match (column_type, right) {
         (ColumnType::Text, LitValue::String(right)) => Some(left.as_str()?.cmp(right.as_str())),
+        // As for equality, only where the text and the instants agree.
+        (ColumnType::Timestamp, LitValue::String(right)) => {
+            let left = left.as_str()?;
+            let order = instant(left)?.cmp(&instant(right)?);
+            (order == left.cmp(right)).then_some(order)
+        }
+        (ColumnType::Boolean, LitValue::Bool(right)) => left.as_bool()?.partial_cmp(right),
         (ColumnType::Integer, LitValue::I64(right)) => left.as_i64()?.partial_cmp(right),
         (ColumnType::UnsignedInteger, LitValue::I64(right)) if *right >= 0 => {
             left.as_u64()?.partial_cmp(&(*right as u64))

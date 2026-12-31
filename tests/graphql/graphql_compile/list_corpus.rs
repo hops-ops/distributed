@@ -15,7 +15,8 @@
 //! there are, and the changed row as it was and as it is.
 //!
 //! `js/tests/replica-list-corpus.test.mjs` holds the client replica to the
-//! file. Rewrite it, with `DATABASE_URL` set to a Postgres, by:
+//! file, and [`rules`] holds `distributed::graphql::live_list` to it. Rewrite
+//! it, with `DATABASE_URL` set to a Postgres, by:
 //!
 //! ```text
 //! DISTRIBUTED_BLESS_CORPUS=1 cargo test --all-features --test graphql -- list_corpus::sqlite
@@ -42,6 +43,8 @@ use super::{
     graphql_order, manifest_fields, CorpusClaim, CORPUS_TIMEOUT,
 };
 use crate::graphql_live_oracle::Rng;
+
+mod rules;
 
 const CORPUS_PATH: &str = "tests/fixtures/client-list-corpus.json";
 const TABLE: &str = "list_rows";
