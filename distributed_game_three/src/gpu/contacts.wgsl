@@ -1,32 +1,67 @@
 // How much farther away a surface is by the pixel, on the side where it changes
 // less.
-fn leaning(field:texture_2d<f32>,p:vec2<i32>,away:f32,step:vec2<i32>)->f32 {
-    let a=textureLoad(field,p+step,0).y-away;
-    let b=away-textureLoad(field,p-step,0).y;
+fn nearest_slope(a:f32,b:f32)->f32 {
     return select(b,a,abs(a)<abs(b));
 }
+fn leaning(field:texture_2d<f32>,p:vec2<i32>,away:f32,step:vec2<i32>)->f32 {
+    return nearest_slope(textureLoad(field,p+step,0).y-away,
+                         away-textureLoad(field,p-step,0).y);
+}
+
+// The four components of a texture gather are the lower left, lower right,
+// upper right and upper left texels of its 2x2 footprint. Evaluate all four
+// depth weights together. The base names the upper left offset of the gather.
+fn contact_quad(open:vec4<f32>,depth:vec4<f32>,away:f32,lean:vec2<f32>,base:vec2<f32>,inv_scale:f32)->vec4<f32> {
+    let x=base.x+vec4(0.,1.,1.,0.);
+    let y=base.y+vec4(1.,1.,0.,0.);
+    let delta=depth-away;
+    let off=abs(delta-(lean.x*x+lean.y*y));
+    let edge=(min(x,y)>vec4(-2.)) & (delta<vec4(0.));
+    let plane=open>vec4(0.);
+    let w=max(1.-off*inv_scale,select(vec4(.001),vec4(.5),edge))*select(vec4(.01),vec4(1.),plane);
+    let relief=abs(delta);
+    return vec4(dot(abs(open),w),dot(w,vec4(1.)),dot(select(vec4(0.),vec4(1.),plane),vec4(1.)),
+                max(max(relief.x,relief.y),max(relief.z,relief.w)));
+}
+
 // All three consumers use the same edge weights and scatter response.
 // Sample the field on its original depth grid before resolving jitter.
 fn contact_light(field:texture_2d<f32>,p:vec2<i32>,color:vec4<f32>)->vec3<f32> {
+    let scatter=clamp(color.a-1.,0.,1.);
+    if scatter>=1. {return vec3(1.);}
     let size=vec2<i32>(textureDimensions(field));
-    // Occlusion is blurred over the pattern of its samples, along a surface but not
-    // across edges. What has no plane takes it from beside, and a pixel at the edge
-    // of something closer shows some of that as well.
-    let away=textureLoad(field,p,0).y;
-    let lean=vec2(leaning(field,p,away,vec2(1,0)),leaning(field,p,away,vec2(0,1)));
-    var sum=0.; var weight=0.; var relief=0.;
-    var planes=0.;
-    for(var x=-2;x<2;x++) {
-        for(var y=-2;y<2;y++) {
-            let there=textureLoad(field,clamp(p+vec2(x,y),vec2(0),size-1),0).xy;
-            relief=max(relief,abs(there.y-away));
-            planes+=select(0.,1.,there.x>0.);
-            let edge=abs(x)<2 && abs(y)<2 && there.y<away;
-            let off=abs(there.y-away-dot(lean,vec2(f32(x),f32(y))));
-            let w=max(1.-off/(.012*away+.02),select(.001,.5,edge))*select(.01,1.,there.x>0.);
-            sum+=abs(there.x)*w; weight+=w;
-        }
+    let lo=vec2<f32>(p-1)/vec2<f32>(size);
+    let hi=vec2<f32>(p+1)/vec2<f32>(size);
+    // Four disjoint gathers cover the same clamped 4x4 neighbourhood as the
+    // point filter. Where every tap is fully open, the depth weights cannot
+    // change the result. Avoid loading depth at all across those surfaces.
+    let oa=textureGather(0,field,input_sampler,lo);
+    let ob=textureGather(0,field,input_sampler,vec2(hi.x,lo.y));
+    let oc=textureGather(0,field,input_sampler,vec2(lo.x,hi.y));
+    let od=textureGather(0,field,input_sampler,hi);
+    if all(abs(oa)==vec4(1.)) && all(abs(ob)==vec4(1.)) &&
+       all(abs(oc)==vec4(1.)) && all(abs(od)==vec4(1.)) {return vec3(1.);}
+    let da=textureGather(1,field,input_sampler,lo);
+    let db=textureGather(1,field,input_sampler,vec2(hi.x,lo.y));
+    let dc=textureGather(1,field,input_sampler,vec2(lo.x,hi.y));
+    let dd=textureGather(1,field,input_sampler,hi);
+    let away=dd.w;
+    // The centre and its four closest neighbours are already in the
+    // gathers. At a border retain the original point-load slope estimate.
+    var lean=vec2(nearest_slope(dd.z-away,away-dc.z),nearest_slope(dd.x-away,away-db.x));
+    if any(p==vec2(0)) || any(p==size-1) {
+        lean=vec2(leaning(field,p,away,vec2(1,0)),leaning(field,p,away,vec2(0,1)));
     }
+    let inv_scale=1./(.012*away+.02);
+    let a=contact_quad(oa,da,away,lean,vec2(-2.,-2.),inv_scale);
+    let b=contact_quad(ob,db,away,lean,vec2(0.,-2.),inv_scale);
+    let c=contact_quad(oc,dc,away,lean,vec2(-2.,0.),inv_scale);
+    let d=contact_quad(od,dd,away,lean,vec2(0.,0.),inv_scale);
+    let totals=a.xyz+b.xyz+c.xyz+d.xyz;
+    let sum=totals.x;
+    let weight=totals.y;
+    let planes=totals.z;
+    let relief=max(max(a.w,b.w),max(c.w,d.w));
     // Close fibres break up the plane without forming a corner. With only
     // one reliable depth sample its darkness spreads across all 4 x 4 pixels.
     // At portrait distance a tuft may stand several centimetres off its
@@ -39,7 +74,6 @@ fn contact_light(field:texture_2d<f32>,p:vec2<i32>,color:vec4<f32>)->vec3<f32> {
     // An opaque shader can use the spare range of the float target to
     // return light scattered inside a material. A sample with alpha at
     // or below one retains the full obscurance and its original opacity.
-    let scatter=clamp(color.a-1.,0.,1.);
     let open=mix(1.,sum/weight,confidence*(1.-scatter));
     // What is pale lights its own corners (Jimenez et al. 2016). In good light a
     // surface looks brighter than it is.
