@@ -57,8 +57,6 @@ type Watched = {
 	readonly stop: () => void;
 	/** Its confirmed rows changed since they were saved. */
 	changed: boolean;
-	/** The answer that was saved last. */
-	saved?: Readonly<{ at: number }>;
 	/** The server answered all of it: nothing of the copy is needed for it. */
 	whole: boolean;
 	/** The last request for it did not reach the server. */
@@ -98,8 +96,12 @@ export class OfflineStore implements OfflineCopy {
 	#source: Source | undefined;
 	/** The rendered queries that may be stored. */
 	readonly #watched = new Map<string, Watched>();
-	/** The last answer to each query that may be stored, by when it was asked for. */
-	readonly #answers = new Map<string, Readonly<{ at: number }>>();
+	/**
+	 * The last answer to each query that may be stored: when it was asked for, and
+	 * whether it was saved. It stays when the page leaves the query: if it comes back
+	 * soon, the replica still has the rows.
+	 */
+	readonly #answers = new Map<string, { readonly at: number; saved: boolean }>();
 	/** The stored queries that are shown under the server's rows. */
 	readonly #copy = new Map<string, StoredQuery>();
 	/** The latest time this page knows of: its clock does not go back. */
@@ -287,7 +289,9 @@ export class OfflineStore implements OfflineCopy {
 	}
 
 	#answered(key: string): void {
-		if (this.#source?.kind === 'answer') this.#answers.set(key, { at: this.#source.at });
+		if (this.#source?.kind === 'answer') {
+			this.#answers.set(key, { at: this.#source.at, saved: false });
+		}
 	}
 
 	/** The replica holds what the server said. */
@@ -373,7 +377,6 @@ export class OfflineStore implements OfflineCopy {
 		if (this.#seen?.held) return this.#close('replaced');
 		this.#seen = { epoch: head, owner: head.owner, held: false };
 		this.#forget();
-		this.#fill();
 		this.#askLater();
 	}
 
@@ -519,9 +522,9 @@ export class OfflineStore implements OfflineCopy {
 
 	/* From the screen to disk. */
 
-	#unsaved(key: string, { changed, saved }: Watched): boolean {
+	#unsaved(key: string, { changed }: Watched): boolean {
 		const answer = this.#answers.get(key);
-		return answer !== undefined && (changed || answer !== saved);
+		return answer !== undefined && (changed || !answer.saved);
 	}
 
 	#saveSoon(): void {
@@ -545,9 +548,9 @@ export class OfflineStore implements OfflineCopy {
 		const entries = [];
 		for (const [key, watched] of unsaved) {
 			const answer = this.#answers.get(key)!;
-			const fresh = answer !== watched.saved;
+			const fresh = !answer.saved;
 			watched.changed = false;
-			watched.saved = answer;
+			answer.saved = true;
 			if (!this.#confirmed(watched).complete) continue;
 			const query = {
 				key,

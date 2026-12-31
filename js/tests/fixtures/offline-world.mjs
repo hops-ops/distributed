@@ -330,6 +330,7 @@ export class World {
 	transit = (leg) => (leg === 'there' ? 1 : 0);
 	/** The server cannot answer at the moment. */
 	failing = false;
+	#held;
 
 	open(options) {
 		this.profile.clock.time += OPENING;
@@ -340,6 +341,24 @@ export class World {
 
 	settle() {
 		return this.profile.settle();
+	}
+
+	/** Whatever servers answer from now on is on its way until the returned call. */
+	hold() {
+		const { promise, resolve } = Promise.withResolvers();
+		this.#held = promise;
+		return () => {
+			this.#held = undefined;
+			resolve();
+		};
+	}
+
+	/** Not a reason for {@link settle} to wait. */
+	async arrival() {
+		if (this.#held === undefined) return;
+		this.profile.busy -= 1;
+		await this.#held;
+		this.profile.busy += 1;
 	}
 
 	advance(ms) {
@@ -426,6 +445,7 @@ export class Page {
 			const at = profile.now();
 			const said = async (outcome, { extensions, data } = {}) => {
 				await on('back');
+				await this.#world.arrival();
 				answers.push({ page: this, query, outcome, scope: extensions?.distributed, data, at, sent });
 			};
 			const { online, session, failing } = this.#world;

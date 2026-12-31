@@ -161,7 +161,6 @@ export class OfflineDatabase {
 			let head = await readHead(transaction);
 			if (head === undefined) {
 				head = newEpoch();
-				queries.clear();
 				transaction.objectStore(COPY).put(head, HEAD);
 			}
 			return { head, expired: await this.#sweep(queries) };

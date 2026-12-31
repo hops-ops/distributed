@@ -476,6 +476,11 @@ async function walk(seed, { lifetimeMs, jumping = false }, stats = {}) {
 	const room = async () => {
 		if (live().length >= MAX_PAGES) await pick(live()).page.close();
 	};
+	let arrive;
+	const release = () => {
+		arrive?.();
+		arrive = undefined;
+	};
 	const makeRoom = () => {
 		if (world.profile.fail.put !== undefined) judge.full = world.order += 1;
 		delete world.profile.fail.put;
@@ -495,6 +500,7 @@ async function walk(seed, { lifetimeMs, jumping = false }, stats = {}) {
 		},
 		/** The point of it all: the page is opened again without a network. */
 		async reopen() {
+			release();
 			await room();
 			world.online = false;
 			world.profile.reportsOnline = chance(0.7);
@@ -650,6 +656,12 @@ async function walk(seed, { lifetimeMs, jumping = false }, stats = {}) {
 		async fail() {
 			world.failing = !world.failing;
 		},
+		/** From now on answers are on their way, while other things happen, until they all arrive. */
+		async stall() {
+			if (arrive !== undefined) return release();
+			arrive = world.hold();
+			count('stalled');
+		},
 		/** The browser stops a page, or lets it go on. */
 		async freeze() {
 			const known = pick(live());
@@ -662,6 +674,7 @@ async function walk(seed, { lifetimeMs, jumping = false }, stats = {}) {
 		},
 		/** Everything works, and nobody does anything. */
 		async rest() {
+			release();
 			Object.assign(world, { online: true, failing: false });
 			world.service.names = () => true;
 			makeRoom();
@@ -678,7 +691,7 @@ async function walk(seed, { lifetimeMs, jumping = false }, stats = {}) {
 	const weights = {
 		visit: 6, reopen: 9, answer: 10, lose: 2, show: 6, leave: 4, edit: 8, predict: 2, close: 3,
 		crash: 2, signOut: 2, signIn: 4, confuse: 2, renew: 2, wait: 2, deploy: 1, roll: 1, rights: 1,
-		optOut: 1, fill: 2, fail: 1, freeze: 2, rest: 4
+		optOut: 1, fill: 2, fail: 1, stall: 4, freeze: 2, rest: 4
 	};
 	const deck = Object.entries(weights).flatMap(([name, share]) => Array(share).fill(name));
 
@@ -738,7 +751,7 @@ test('offline copies follow their rules in any order of events, whatever the clo
 	const least = {
 		reopened: 200, shown: 200, unavailable: 200, stored: 200, predicted: 20, crashed: 20,
 		killed: 100, signedOut: 20, notSignedOut: 3, raced: 20, switched: 20, confused: 20, renewed: 20,
-		deployed: 20, rolled: 20, filled: 20, frozen: 20, jumped: 100
+		deployed: 20, rolled: 20, filled: 20, stalled: 100, frozen: 20, jumped: 100
 	};
 	for (const [name, times] of Object.entries(least)) {
 		assert.ok(stats[name] >= times, `${name}: only ${stats[name]} of ${times}: ${JSON.stringify(stats)}`);

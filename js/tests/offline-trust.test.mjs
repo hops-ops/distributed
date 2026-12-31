@@ -376,6 +376,63 @@ test('no answer from before a sign-out brings the copy back, also not under othe
 	assert.deepEqual([world.copy, world.stored], [undefined, []]);
 });
 
+test('nor does one that is on its way meanwhile, whenever the page has looked at the disk', async () => {
+	for (const late of [false, true]) {
+		const world = new World();
+		const first = world.open();
+		first.render('open');
+		await world.advance(SAVED);
+		const page = world.open({ offline: false });
+		const opened = late ? slowToOpen(page.tab) : () => undefined;
+		page.openOffline('ada');
+		const arrive = world.hold();
+		page.render('all');
+		await world.advance(HELD);
+		assert.equal(page.requests.length, 1);
+		world.session = null;
+		await first.offline.signOut();
+		opened();
+		await world.settle();
+		arrive();
+		await world.advance(SAVED);
+		assert.equal(page.shown('all').status, 'ready');
+		assert.equal(world.copy, undefined, late ? 'it looked afterwards' : 'it looked before');
+		await world.advance(ASKED);
+		assert.equal(page.state.reason, 'refused');
+		assert.equal(world.copy, undefined);
+	}
+});
+
+test('a page that looked at the disk very late asks again then', async () => {
+	const world = new World();
+	const page = world.open({ offline: false });
+	const opened = slowToOpen(page.tab);
+	page.openOffline('ada');
+	page.render('all');
+	await world.advance(60_000);
+	assert.deepEqual([page.shown('all').status, page.requests.length], ['ready', 1]);
+	opened();
+	await world.advance(ASKED + SAVED);
+	assert.deepEqual([page.requests.length, world.stored.length], [2, 1]);
+});
+
+test('a page takes a database that was made anew for another one', async () => {
+	const world = new World();
+	const page = world.open();
+	await world.settle();
+	const { id, count } = world.head;
+	world.profile.databases.values().next().value.stores.get('copy').rows.clear();
+	world.open();
+	await world.settle();
+	assert.equal(world.head.count, count);
+	assert.notEqual(world.head.id, id);
+	page.render('all');
+	await world.advance(SAVED);
+	assert.equal(world.stored.length, 0);
+	await world.advance(ASKED);
+	assert.equal(world.stored.length, 1);
+});
+
 test('no clock says whether a sign-out came before a page', async () => {
 	for (const shift of [-HOUR, -5_000, 5_000, HOUR]) {
 		const { world } = await visited();
@@ -1091,18 +1148,10 @@ test('a query counts from when its answer was asked for, however late that comes
 	await world.advance(SAVED);
 	await world.advance(HOUR / 4);
 	const at = world.profile.now();
-	const sent = Promise.withResolvers();
-	const { answer } = world.service;
-	world.service.answer = async function (...query) {
-		// Do not keep the world from settling meanwhile.
-		world.profile.busy -= 1;
-		await sent.promise;
-		world.profile.busy += 1;
-		return answer.apply(this, query);
-	};
+	const arrive = world.hold();
 	void page.refresh('all');
 	await world.advance(HOUR / 4);
-	sent.resolve();
+	arrive();
 	await world.advance(SAVED);
 	assert.equal(world.stored[0].confirmedAt, at);
 });
@@ -1129,6 +1178,25 @@ test('what another query leaves incomplete does not replace the last whole answe
 });
 
 /* The server's word. */
+
+test('a page that comes back to a query does not replace the later answer of another', async () => {
+	const world = new World();
+	const page = world.open();
+	page.render('all');
+	page.render('notes');
+	await world.advance(SAVED);
+	page.leave('notes');
+	world.service.write('ada', 'notes', '1n', { pinned: true });
+	const other = world.open();
+	other.render('notes');
+	await world.advance(SAVED);
+	const later = json(world.stored);
+	page.render('notes');
+	await world.advance(SAVED);
+	assert.equal(page.shown('notes').status, 'ready');
+	assert.equal(page.requests.length, 2, 'the replica still has the rows');
+	assert.equal(json(world.stored), later);
+});
 
 test('the first answer under the same scope confirms the copy', async () => {
 	const { world } = await visited(['all', 'open']);
