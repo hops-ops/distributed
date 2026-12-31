@@ -10,12 +10,12 @@ Each file embeds `Idle`, `Walk`, `Combo`, `Flight` and `Slash`.
 
 | Model | Everyday triangles | Rider triangles | Sentinel triangles | All triangles in file | Bytes |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| `kael.glb` | 91,891 | 73,107 | 91,895 | 532,223 | 41,036,376 |
-| `lyra.glb` | 90,881 | 63,548 | 82,173 | 534,969 | 40,682,716 |
+| `kael.glb` | 91,817 | 72,969 | 91,821 | 532,554 | 43,199,112 |
+| `lyra.glb` | 90,881 | 63,484 | 82,169 | 536,205 | 42,985,428 |
 
 The last two columns include alternate outfits, hairstyles and hidden
 body regions. `Everyday in the pit` wears the coarser of the two drapes of its
-T-shirt: 72,675 triangles for Kael and 62,877 for Lyra. Mob Pit draws the
+T-shirt: 72,601 triangles for Kael and 62,877 for Lyra. Mob Pit draws the
 selected layers and adapts close details to camera distance.
 
 ## Loading in WebGPU
@@ -26,7 +26,7 @@ groups the byte lanes of successive vertices and stores their differences.
 Images, JSON and padding stay verbatim. The build runs the actual Wasm
 decoder and compares both GLBs byte for byte before publishing. Serve
 the file as binary data without a Zstandard HTTP content encoding.
-The browser downloads about 25.9 MB once per page, 3.0 MB of it the photographed skin
+The browser downloads about 27.0 MB once per page, 3.0 MB of it the photographed skin
 and hair of both faces and 70 kB the wear of photographed denim. The ordinary GLBs
 remain available individually for asset tools and as a recovery path.
 
@@ -325,9 +325,11 @@ no more. The weight lies on the shoulders and the upper chest, and below them th
   it into the trousers and lets it span the chest in the opening. Under a vest it adds the sleeves
   of the T-shirt. They end inside the armhole: further in they would come through the front of the
   vest in a jab.
-- `tucked` does the same for a thermal and a sports top, and lays the collars of the thermal and
-  of the polo on the shirt. There are two of each collar. The one with `_Light` in its name stands
-  up and is worn without a jacket. The other lies on the neck, under the jacket's own.
+- `tucked` does the same for a thermal and a sports top. The thermal's sleeves reach under the
+  vest, and there and below the armpit they sink into the shirt (`long`): a raised arm would push
+  them out through the vest. It lays the collars of the thermal and of the polo on the shirt.
+  There are two of each collar. The one with `_Light` in its name stands up and is worn without a
+  jacket. The other lies on the neck, under the jacket's own.
 - The two shape keys of the T-shirt are here too. A jab lifts one arm, so there are two.
 
 [A tailor's tools](sewing.mjs) then lay the pieces that one sees on that cloth. A panel is a
@@ -345,6 +347,8 @@ map from the unit square onto the pattern, so whatever is sewn on follows the fo
   triangle would be shaded from its other side, and black: `creased` gives it points of its own.
 - Collars, lapels and hoods are not hung. A `leaf` is drawn from the neckline of the hung
   cloth, folds at a height and lies on what is there. Hung, a collar goes round.
+- A collar that stands (`upright`) leans to the neck. A neckline is wide and a neck is round, so
+  ribbing leans most at the sides. Upright it would stand clear of the neck, up to the jaw.
 
 [The trucker jacket](trucker.mjs) is denim, [the rest](jackets.mjs) are the hoodie, the varsity
 jacket, the biker jacket, the vest and the tunic. The sleeves of the denim jacket fold with the
@@ -368,13 +372,13 @@ less the girth of the arm at the upper arm, the elbow and above the cuff, in cen
 | Garment | Chest | Back | Shoulders | Upper arm | Forearm | Sleeve over the arm |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | Hoodie, Kael | 38/55 → 10/37 | 34/48 → 12/55 | 17/44 → 7/14 | 17/32 → 6/29 | 16/19 → 7/30 | +10.1 +13.5 +8.0 → +6.0 +8.0 +5.2 |
-| Varsity jacket, Kael | 34/55 → 6/25 | 31/46 → 9/43 | 22/54 → 6/17 | 13/27 → 6/27 | 12/15 → 6/31 | +9.2 +11.1 +6.1 → +5.6 +8.2 +4.5 |
+| Varsity jacket, Kael | 34/55 → 6/20 | 31/46 → 9/60 | 22/54 → 6/11 | 13/27 → 6/28 | 12/15 → 7/31 | +9.2 +11.1 +6.1 → +5.2 +8.0 +4.7 |
 | Biker jacket, Kael | 34/57 → 6/25 | 29/45 → 9/37 | 22/54 → 6/12 | 13/27 → 5/18 | 12/15 → 6/23 | +9.0 +11.3 +6.9 → +5.4 +6.6 +9.4 |
 | Vest, Kael | 35/56 → 6/40 | 27/44 → 10/61 | 22/54 → 6/10 |  |  |  |
 | Denim jacket, Kael | 11/45 → 7/34 | 25/78 → 7/57 | 4/13 → 6/13 | 17/30 → 6/18 | 16/20 → 6/18 | +12.0 +11.6 +11.2 → +4.4 +6.2 +7.4 |
-| Tunic, Kael | 21/34 → 5/21 | 13/30 → 9/37 | 19/35 → 5/6 | 20/48 → 5/50 |  | +16.1 → +4.2 |
+| Tunic, Kael | 21/34 → 5/21 | 13/30 → 9/37 | 19/35 → 5/6 | 20/48 → 5/50 |  | +16.1 → +4.1 |
 | Hoodie, Lyra | 38/56 → 10/52 | 35/46 → 10/55 | 28/56 → 7/15 | 17/33 → 6/28 | 16/19 → 8/29 | +10.3 +13.2 +7.7 → +6.3 +7.9 +5.0 |
-| Varsity jacket, Lyra | 34/52 → 6/36 | 33/44 → 9/53 | 31/62 → 6/30 | 13/27 → 6/28 | 12/15 → 9/31 | +9.4 +10.8 +5.8 → +6.1 +8.0 +4.8 |
+| Varsity jacket, Lyra | 34/52 → 6/30 | 33/44 → 8/64 | 31/62 → 6/20 | 13/27 → 6/32 | 12/15 → 9/29 | +9.4 +10.8 +5.8 → +6.0 +7.6 +4.6 |
 | Biker jacket, Lyra | 33/52 → 6/37 | 31/43 → 9/47 | 31/62 → 6/21 | 13/27 → 6/23 | 12/15 → 7/22 | +9.3 +11.1 +6.8 → +6.4 +6.5 +8.9 |
 | Vest, Lyra | 35/51 → 7/34 | 29/41 → 8/66 | 29/61 → 6/12 |  |  |  |
 | Denim jacket, Lyra | 11/63 → 7/37 | 24/89 → 8/63 | 6/13 → 6/18 | 16/37 → 6/20 | 16/20 → 6/17 | +9.3 +11.3 +10.9 → +4.9 +5.4 +8.0 |
