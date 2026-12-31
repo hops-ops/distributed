@@ -238,30 +238,126 @@ function refusing(limit) {
 	return provider;
 }
 
-/** A page at a server that refuses its token; `provider` answers once it is renewed. */
-function revokedPage(provider) {
+/** A page whose session source answers with `getAuth`; `told` is what the application hears. */
+function refusedPage(getAuth, session = {}, status = 200) {
 	const scheduler = new FakeScheduler();
 	const told = [];
-	let renewing = false;
 	const client = createDistributedClient({
 		url: 'http://service/graphql',
 		onAuthError: ({ message }) => told.push(message),
-		session: {
-			getAuth: async () => (renewing ? provider() : { accessToken: 'ada-1' }),
-			renew: async () => {
-				renewing = true;
-			}
-		},
-		fetch: async () => Response.json({ error: 'revoked' }, { status: 401 }),
+		session: { getAuth, ...session },
+		fetch: async () =>
+			status === 200 ? Response.json(answerFor('ada')) : Response.json({ error: 'revoked' }, { status }),
 		replica: { scheduler, random: () => 0 }
 	});
-	return { client, scheduler, told };
+	const watch = client.replica.watch(Todos, {}, { live: false });
+	watch.subscribe(() => undefined);
+	return { client, scheduler, told, watch };
+}
+
+/** A page at a server that refuses its token; `provider` answers once it is renewed. */
+function revokedPage(provider) {
+	let renewing = false;
+	return refusedPage(
+		async () => (renewing ? provider() : { accessToken: 'ada-1' }),
+		{ renew: async () => void (renewing = true) },
+		401
+	);
 }
 
 test('a session source that rejects is not asked again at once, without end', async () => {
 	const provider = refusing(100);
-	const { client } = revokedPage(provider);
-	client.replica.watch(Todos, {}, { live: false }).subscribe(() => undefined);
+	revokedPage(provider);
 	await arrive();
 	assert.ok(provider.asked < 10, `asked ${provider.asked} times while no time passed`);
+});
+
+test('a request refused with a 401 fails as refused when its renewal cannot read the session', async () => {
+	const provider = refusing(100);
+	const { told, watch } = revokedPage(provider);
+	await arrive();
+	assert.equal(watch.get().errors[0]?.extensions?.code, 'UNAUTHENTICATED');
+	assert.deepEqual(told, ['invalid_grant: the session was revoked']);
+	assert.equal(provider.asked, 1);
+});
+
+test('a source that rejects is asked once after each of its growing delays, until it answers', async () => {
+	let answers = false;
+	let asked = 0;
+	const { scheduler, told, watch } = refusedPage(async () => {
+		asked += 1;
+		if (!answers) throw new Error('the session service is down');
+		return {};
+	});
+	await arrive();
+	assert.equal(asked, 2, 'the client and the first request asked at once');
+	assert.match(watch.get().errors[0].message, /the session service is down/);
+	const pauses = [];
+	for (let round = asked, since = 0; pauses.length < 7; ) {
+		await scheduler.advance(500);
+		if (asked === round) continue;
+		assert.equal(asked, round + 1, 'one question a round');
+		round = asked;
+		pauses.push(scheduler.time - since);
+		since = scheduler.time;
+	}
+	assert.deepEqual(pauses, [1_000, 2_000, 4_000, 8_000, 16_000, 30_000, 30_000]);
+	assert.equal(told.length, 8, 'the application is told once a round');
+	answers = true;
+	await scheduler.advance(30_000);
+	assert.equal(watch.get().data.todos[0].title, 'ada/todo');
+	assert.deepEqual(watch.get().errors, []);
+});
+
+for (const cause of ['a notification', 'an explicit call']) {
+	test(`${cause} asks a source that rejected at once`, async () => {
+		let answers = false;
+		let notify;
+		const { client, watch } = refusedPage(
+			async () => {
+				if (!answers) throw new Error('signed out');
+				return {};
+			},
+			{ subscribe: (listener) => ((notify = listener), () => undefined) }
+		);
+		await arrive();
+		assert.equal(watch.get().data.todos, undefined);
+		answers = true;
+		if (cause === 'a notification') notify();
+		else client.invalidateAuthorization();
+		await arrive();
+		assert.equal(watch.get().data.todos[0].title, 'ada/todo');
+	});
+}
+
+test('a source that rejects every other time does not keep the page asking', async () => {
+	let asked = 0;
+	refusedPage(async () => {
+		asked += 1;
+		if (asked > 100) return new Promise(() => undefined);
+		if (asked % 2 === 0) throw new Error('flaky');
+		return {};
+	});
+	await arrive();
+	assert.ok(asked < 10, `asked ${asked} times while no time passed`);
+});
+
+test('a source that rejects drops what is on screen, and a destroyed client asks no more', async () => {
+	let rejects = false;
+	let asked = 0;
+	const { client, scheduler, watch } = refusedPage(async () => {
+		asked += 1;
+		if (rejects) throw new Error('signed out');
+		return {};
+	});
+	await arrive();
+	assert.equal(watch.get().data.todos[0].title, 'ada/todo');
+	rejects = true;
+	await watch.refresh().catch(() => undefined);
+	await arrive();
+	assert.equal(watch.get().data.todos, undefined);
+	client.destroy();
+	const before = asked;
+	await scheduler.advance(120_000);
+	assert.equal(asked, before);
 });
