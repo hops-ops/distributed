@@ -86,6 +86,12 @@ const SEEDS: std::ops::RangeInclusive<u64> = 1..=24;
 /// Postgres each one has two pools of up to `common::POOL_CONNECTIONS`.
 const PARALLEL: usize = 6;
 
+/// The same for a crowd behind a gateway. Its seed opens about 230 connections
+/// in 5 s or more, and the system keeps the port of each for 30 s after its
+/// end. Six at once on both databases could need more ports than macOS gives
+/// out (16,384); two need a third of them, however many seeds follow.
+const PARALLEL_CROWDS: usize = 2;
+
 /// Steps per seed: each is a burst of commits, then a settled comparison.
 const STEPS: usize = 8;
 
@@ -325,8 +331,11 @@ async fn check_seed(seed: u64, db: Db, front: Front) -> Coverage {
     }
     live.settle().await;
     #[cfg(feature = "gateway-graphql-native")]
-    if let (Some(gateway), true) = (&connection.gateway, writes != Writes::Plan) {
-        gateway::assert_shared(gateway, &live.views);
+    if let Some(gateway) = &connection.gateway {
+        gateway.assert_same_on_a_socket(&live.views[0]).await;
+        if writes != Writes::Plan {
+            gateway::assert_shared(gateway, &live.views);
+        }
     }
 
     for _ in 0..STEPS {
@@ -425,6 +434,11 @@ where
     F: std::future::Future<Output = Option<Db>> + Send + 'static,
 {
     let (seeds, default) = seeds();
+    let parallel = if crowd() && front != Front::Engine {
+        PARALLEL_CROWDS
+    } else {
+        PARALLEL
+    };
     let mut results = stream::iter(seeds)
         .map(|seed| {
             let open = open();
@@ -432,7 +446,7 @@ where
             let run = tokio::spawn(async move { Some(check_seed(seed, open.await?, front).await) });
             async move { (seed, run.await) }
         })
-        .buffer_unordered(PARALLEL);
+        .buffer_unordered(parallel);
 
     let mut coverage = Coverage::default();
     let (mut passed, mut failed) = (0, Vec::new());

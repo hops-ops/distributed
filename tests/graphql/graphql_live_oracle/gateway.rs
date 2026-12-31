@@ -9,7 +9,8 @@ use distributed::gateway::delivery::LiveLimits;
 use distributed::gateway::native::{NativeDelivery, NativeDeliveryOptions};
 use distributed::graphql::delivery::GatewayVersionStore;
 use distributed::graphql::http::graphql_router_composed;
-use futures_util::{SinkExt, Stream};
+use distributed::microsvc::Session;
+use futures_util::{stream::BoxStream, SinkExt, Stream};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Message};
 
@@ -63,20 +64,55 @@ impl Gateway {
         Self {
             engine,
             delivery,
-            address: server.origin.replace("http:", "ws:"),
+            address: format!("{}/graphql", server.origin),
             _servers: [origin, server],
         }
     }
 
+    /// A live query has a socket of its own, as each client has. One-shot
+    /// queries are posted, as the replica does, on connections that are kept:
+    /// a crowd asks more of them than the machine has ports for new ones.
     pub fn operate(&self) -> Operate {
-        let address = format!("{}/graphql/ws", self.address);
+        let address = self.address.clone();
+        let client = reqwest::Client::new();
         Box::new(move |session, request| {
-            let claims = serde_json::to_vec(session.variables()).unwrap();
-            let token = format!("Bearer {}", URL_SAFE.encode(claims));
-            let payloads = payloads(address.clone(), token, request);
-            stream::once(payloads).flatten().boxed()
+            let query = request["query"].as_str().expect("a document");
+            if query.starts_with("subscription") {
+                return on_a_socket(&address, session, request);
+            }
+            let post = client
+                .post(&address)
+                .header("authorization", token(session));
+            let answer = post.json(&request).send();
+            stream::once(async {
+                let answer = answer.await.and_then(|answer| answer.error_for_status());
+                answer.unwrap().json().await.unwrap()
+            })
+            .boxed()
         })
     }
+
+    /// A client may also send a query on its socket. It is answered as the
+    /// posted one was.
+    pub async fn assert_same_on_a_socket(&self, view: &View<'_>) {
+        let request = json!({ "query": format!("query {}", view.document) });
+        let mut answers = on_a_socket(&self.address, &view.session, request);
+        let answer = answers.next().await.expect("a query is answered");
+        let (answer, _) = Answer::of(answer).unwrap();
+        assert_eq!(Some(&answer), view.answers.last(), "{}", view.document);
+    }
+}
+
+/// The token by which the origin knows the claims of `session`.
+fn token(session: &Session) -> String {
+    let claims = serde_json::to_vec(session.variables()).unwrap();
+    format!("Bearer {}", URL_SAFE.encode(claims))
+}
+
+fn on_a_socket(address: &str, session: &Session, request: Json) -> BoxStream<'static, Json> {
+    let address = format!("{}/ws", address.replace("http:", "ws:"));
+    let payloads = payloads(address, token(session), request);
+    stream::once(payloads).flatten().boxed()
 }
 
 /// What a client on a socket of its own is sent for `request`, until that is
