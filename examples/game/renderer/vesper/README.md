@@ -176,6 +176,10 @@ person is taken apart into layers, and none of them holds a colour that a player
 brows and scalp stubble hide, green the same for the beard, and blue how light each hair
 is. The [shader](../src/render/avatar/shade.wgsl) dyes it, and the strands of the mesh
 stand in it. The jaw's own stubble is in neither, so a face without a beard is shaved clean.
+Close up a painted beard is clouds, so the creator
+[grows one](#materials-and-secondary-motion) and does not show this layer, except on a
+software adapter, which does not grow hair. Of the scalp along the hairline it only shows the
+tone, without the clouds.
 
 **Jeans** are made like the denim jacket and hold their wear alone. Each leg unrolls
 about the line from hip to knee to ankle and opens at the inseam. Folds painted into the
@@ -484,10 +488,28 @@ a frame with 24 players. Contrast between hairs fades where they are thinner tha
   straps. The locks of the pit turn under at their ends, which would be loops of hair, so
   those are straightened.
 - **Hairs keep together** in wisps, which wave, close towards the tip and differ in color.
-  One in seven belongs to none and stands off the head, a single hair against the backdrop.
+  The wisps of a lock lie side by side, for a gap between them is a black slit. One hair in
+  seven belongs to none and stands off the head, a single hair against the backdrop.
 - **Inside of each lock** are darker ribbons with nothing between their hairs, up to half as
   wide as the lock. Without them one sees the head and the room through the hair. They are
-  only where the lock is two centimetres behind the hairline, and end before its tips.
+  only where the lock is two centimetres behind the hairline, and end before its tips. A
+  curl that comes within three has none: on a forehead they were a black comb.
+- **A beard** grows out of the face in the same way ([`beard.rs`](../src/hair/beard.rs)), where
+  the edge of the painted one is, which the model holds in millimetres (`beardLine` in
+  [`fibre.mjs`](fibre.mjs)). It is hairs of 3 to 12 mm, longest at the chin, three to a ribbon
+  and single ones among them. They lie the way of the jaw, and end before the lip. Along the
+  cheek and the neck they get fewer and shorter. They have the joints of the face, and its
+  expression moves each by its root: `Wardrobe::whiskers` in
+  [`template.rs`](../src/render/avatar/template.rs) adds up the morph targets of the skin
+  there, once a frame. The skin below is in their shade, which is most of what is seen of a
+  beard on a whole figure. It takes 36,000 triangles in a still of a face, and half of them
+  in one of a whole figure. In motion that is a half and a fifth. It takes 8 MB of memory,
+  with morph targets for its corners it would be 24, and casts no shadow. The pit draws the
+  painted layer, and close up the hairs of the model on it.
+- **The scalp lies in its shade.** No map has a shadow of single hairs, and where they are
+  few the scalp shone between them like a cap. So it gets less light, the less of the sky it
+  sees below the locks of the pit (`combed` in [`sunlight.wgsl`](../src/render/sunlight.wgsl)).
+  That was baked for each haircut, and is blurred here, for the locks left dark spots.
 
 **No room shows through the hair.** A hair is thinner than a pixel, and alpha-to-coverage
 gives a third of a pixel the same sample every time: ten ribbons of a third hide no more than
@@ -500,8 +522,9 @@ adds up many frames, each with other hairs, and there they are thin again.
 While the figure moves, only a part of the ribbons is drawn, and each is wider. They are
 in such an order that the first of them, however many, are spread evenly over the head.
 There are the fewer the wider a pixel is: about half for a face 1,200 pixels high, and a
-fifth for a whole figure. The rest come while the figure settles, and a still has all.
-A light hair over a dark gap would flicker then, most of all in the highlight of long
+fifth for a whole figure. More come while the figure settles: a still of a face has all, and
+one of a whole figure half, where that changes a visible amount in 1 of 2,000 pixels.
+In motion a light hair over a dark gap would flicker, most of all in the highlight of long
 straight hair. So a hair spreads over two pixels, and the highlight is half as wide again
 and as much fainter, until the rest are back.
 
@@ -619,8 +642,7 @@ dark: look at Kael's eyes after you move one.
   the pit's own [frame pacing](../../../../js/src/game/frame-pacing.ts): when
   frames take longer than 36 ms, or the queue is full, a moving frame has fewer
   pixels, 1 million at the least. From there until it rests it goes without the four
-  maps of the fill as well, and with half as many hairs. A still always has all of
-  them.
+  maps of the fill as well, and with half as many hairs. A still never goes without.
 
 A shader that mirrors the lamps can ask `softbox(lamp, place, ray, rough)`: 0 is the
 key, 1 the rim and 2 a reflector of 110 × 70 cm across from the key, below the face,

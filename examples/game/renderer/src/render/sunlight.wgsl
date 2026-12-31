@@ -127,6 +127,8 @@ var<private> flesh:bool=false;
 var<private> hairy:bool=false;
 // The locks under those hairs, of which only gaps are seen.
 var<private> under_hair:bool=false;
+// How much of the light on a scalp the single hairs take. No map has a shadow of them.
+var<private> combed:f32=0.;
 // How much of the light of the lamps a cloth throws into its own folds (stage.wgsl).
 var<private> thrown_in:f32=0.;
 // How much of the light of a lamp on a place of skin comes out right there. The rest comes
@@ -165,5 +167,6 @@ fn transform_light_color(s:VertexOut,i:u32,color:vec3<f32>)->vec3<f32>{
         else {lamp_seen[map]=1.+sunlit(s.position,side);}
     }
     let lit=lamp_seen[map]-1.;
-    return dazzle*below_clouds(s.position)*select(vec3(lit),pow(vec3(lit),vec3(.6,.88,1.)),flesh)*color;
+    let bare=select(1.,1.-combed,STAGE);
+    return bare*dazzle*below_clouds(s.position)*select(vec3(lit),pow(vec3(lit),vec3(.6,.88,1.)),flesh)*color;
 }

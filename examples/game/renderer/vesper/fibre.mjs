@@ -1,7 +1,6 @@
 // Groom layers share a longitudinal UV. The bitangent follows the hair from
 // its pinned root (v=0) to the free end (v=1), including on the silhouette.
 import * as T from 'three';
-import { beardLine } from '/src/groom.js';
 import { random, clamp, texture, relief, lattice } from '/complexion.mjs';
 
 // A lock that is this far along the texture, which repeats, only stands for hair.
@@ -67,6 +66,26 @@ function behindHairline(p) {
 		if (a.y > p.y !== b.y > p.y && p.z < a.z + ((b.z - a.z) * (p.y - a.y)) / (b.y - a.y)) inside = !inside;
 	}
 	return inside ? far : -far;
+}
+
+// How far a point of the head is inside the edge of a short beard, in millimetres as above.
+// It goes from the sideburns along the jaw, and from the nose around the mouth.
+export function beardLine({ x, y, z }) {
+	const { min, max, abs, exp } = Math;
+	x = abs(x);
+	if (z < 32 || y < -125) return -100;
+	const smooth = (a, b, t) => T.MathUtils.smoothstep(t, a, b);
+	// The edge on the cheek falls from the sideburn to the corner of the mouth.
+	const edge = 24 * (1 - smooth(63, 77, z)) - 4 - 54 * clamp((z - 70) / 54) ** 0.85;
+	const cheek = min(z - 47, y + 121 - 0.009 * x * x, 18 - y, edge - y, max(x - 26, -80 - y));
+	const soul = min(-77 - y, 13 + 0.35 * abs(y + 69) - x, z - 122);
+	const moustache = min(
+		-45 - 0.012 * x * x - y - 1.8 * exp((-x * x) / 14),
+		y + 58 + 0.012 * x * x,
+		33 - x - 4 * smooth(-65, -52, y),
+		z - 113
+	);
+	return max(cheek, soul, moustache);
 }
 
 export function hairDensity(ctx, face) {

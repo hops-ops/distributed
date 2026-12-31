@@ -16,7 +16,14 @@ fn deform(position:vec3<f32>,normal:vec3<f32>,uv:vec2<f32>)->vec3<f32> {
     // No need for the painted edge of the hair, nor for the cap on the scalp under locs
     // (fibre.mjs).
     if kind==7. || (kind==4. && uv.x>20.) {return vec3(0.);}
-    let moved=position+vesper_sway(position,uv);
+    var moved=position;
+    // A hair of a beard does not sway. It has its number there, and goes with the skin,
+    // which moves before the joints do.
+    if uv.y<0. {
+        moved+=skin_morph(tsl_vertex_index,vec3(0.),whisker(u32(-uv.y)-1u),vec4(0.),vec4(0.)).normal;
+    } else {
+        moved+=vesper_sway(position,uv);
+    }
     // The fewer are drawn, the wider they are (`thin` in avatar.rs). But one with a single
     // hair is seen alone, and would be a stroke of a pen.
     let half=uv.x+.01;
