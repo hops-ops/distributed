@@ -561,6 +561,9 @@ test('what got no answer is asked for again, and what got one of no use is not',
 	assert.equal(await requests(() => Response.json({ errors: [{ message: 'no' }] })), 1);
 	assert.ok((await requests(late)) > 5);
 	assert.ok((await requests(() => cut(new DOMException('it takes too long', 'TimeoutError')))) > 5);
+	// A stated limit: one that was lost before is asked for until it is answered.
+	const lost = [late];
+	assert.ok((await requests(() => (lost.pop() ?? (() => new Response('', { status: 503 })))())) > 5);
 });
 
 test('of an answer that breaks off the page is shown what it was without a store', async () => {
