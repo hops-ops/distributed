@@ -4,8 +4,9 @@
  */
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { createDistributedClient } from '../dist/client.js';
 import { macrotask } from './fixtures/fake-browser.mjs';
-import { ASKED, SAVED, World } from './fixtures/offline-world.mjs';
+import { ASKED, HELD, SAVED, World } from './fixtures/offline-world.mjs';
 
 const json = JSON.stringify;
 
@@ -92,3 +93,155 @@ test('nor rows that the same user saw under other rights, once an answer has nam
 	}
 	assert.deepEqual(seen, []);
 });
+
+/* 2. A request that is sent after a sign-out, in the session from before it. */
+
+/**
+ * A page of a real client with a session cookie. The browser sends the cookie
+ * with each request and with the upgrade of a socket, and the server resolves the
+ * session of a socket then (`on_connection_init` in `src/graphql/http.rs`): a
+ * socket stays the session of whoever was signed in when it was opened.
+ * `signedOut` answers the requests of nobody.
+ */
+function cookiePage(world, signedOut) {
+	const page = world.open({ offline: false });
+	const { setTimeout, clearTimeout } = page.tab;
+	const named = (document) => /^\w+ (\w+)/.exec(document)[1];
+	const socketsOpen = new Set();
+	class CookieSocket {
+		user = world.session;
+		constructor() {
+			socketsOpen.add(this);
+			macrotask().then(() => this.onopen?.({}));
+		}
+		send(text) {
+			const { type, id, payload: request } = JSON.parse(text);
+			const reply = (message) =>
+				macrotask().then(() => this.onmessage?.({ data: json(message) }));
+			if (type === 'connection_init') reply({ type: 'connection_ack' });
+			if (type !== 'subscribe') return;
+			const payload = world.service.answer(this.user, named(request.query));
+			const { distributed } = payload.extensions;
+			distributed.operation = `live:${named(request.query)}`;
+			distributed.live = { mode: 'snapshot', reset: true, cursors: [] };
+			Object.assign(distributed.snapshot, { indexesComparable: false, indexes: [] });
+			reply({ type: 'next', id, payload });
+		}
+		close() {
+			socketsOpen.delete(this);
+		}
+	}
+	const client = createDistributedClient({
+		url: 'http://service/graphql',
+		onAuthError: () => undefined,
+		session: { getAuth: () => ({}) },
+		fetch: async (_, { body }) => {
+			const query = named(JSON.parse(body).query);
+			const { session } = world;
+			await arrive();
+			return session === null
+				? signedOut(query)
+				: Response.json(world.service.answer(session, query));
+		},
+		webSocket: CookieSocket,
+		replica: {
+			scheduler: { now: () => world.profile.clock.now(), setTimeout, clearTimeout },
+			random: () => 0
+		}
+	});
+	page.replica = client.replica;
+	return { page, client, socketsOpen };
+}
+
+/** What the server says to who is not signed in. */
+const SIGNED_OUT = {
+	'refuses them (401)': () => () => Response.json({ error: 'signed out' }, { status: 401 }),
+	'serves them as anybody': (world) => (query) => {
+		const answer = world.service.answer('nobody', query);
+		delete answer.extensions.distributed.user;
+		return Response.json(answer);
+	},
+	'fails (503)': () => () => Response.json({ error: 'no' }, { status: 503 }),
+	'is not reached': () => () => {
+		throw new TypeError('Failed to fetch');
+	}
+};
+
+for (const [what, answers] of Object.entries(SIGNED_OUT)) {
+	test(`a socket from before a sign-out does not bring the copy back, where the server ${what}`, async () => {
+		const world = await visited('ada', ['all']);
+		// A tab of ada's with a live list that is not stored: it saves nothing.
+		const { page: tab, socketsOpen } = cookiePage(world, answers(world));
+		tab.openOffline('ada');
+		tab.render('secrets', { live: true });
+		await arrive();
+		await world.advance(SAVED);
+		assert.deepEqual([...socketsOpen].map(({ user }) => user), ['ada']);
+
+		// In another one she does what the README asks for: the server first.
+		const other = world.open();
+		other.render('all');
+		await world.advance(SAVED);
+		assert.deepEqual([world.copy.user, world.stored.length], ['ada', 1]);
+		world.session = null;
+		await other.offline.signOut();
+		await world.advance(SAVED);
+		assert.deepEqual([world.copy, world.stored], [undefined, []]);
+		const { count } = world.head;
+
+		// The tab that is still open goes to another page of the application.
+		tab.render('all', { live: true });
+		await arrive();
+		await arrive();
+		await arrive();
+		await world.advance(ASKED);
+		await tab.close();
+		assert.deepEqual([world.copy?.user, world.stored.length], [undefined, 0]);
+		assert.equal(world.head.count, count, 'nor for a while');
+	});
+
+	test(`nor does one of a tab that nobody touches, where the server ${what}`, async () => {
+		const world = await visited('ada', ['all']);
+		const other = world.open();
+		await world.settle();
+
+		// Her second tab is slow to open its database, and shows a live list.
+		const { page: tab, socketsOpen } = cookiePage(world, answers(world));
+		const { indexedDB } = tab.tab;
+		const opened = Promise.withResolvers();
+		tab.tab.indexedDB = {
+			open: (...args) => {
+				const request = indexedDB.open(...args);
+				return new Proxy(request, {
+					get: (_, name) => request[name],
+					set: (_, name, handler) => {
+						request[name] =
+							name === 'onsuccess' ? () => void opened.promise.then(handler) : handler;
+						return true;
+					}
+				});
+			}
+		};
+		tab.openOffline('ada');
+		tab.render('all', { live: true });
+		await world.advance(HELD);
+		await arrive();
+		await arrive();
+		await arrive();
+		assert.match(json(tab.shown('all').data), /ada\//);
+		assert.deepEqual([...socketsOpen].map(({ user }) => user), ['ada']);
+
+		world.session = null;
+		await other.offline.signOut();
+		assert.deepEqual([world.copy, world.stored], [undefined, []]);
+		const { count } = world.head;
+		opened.resolve();
+		await world.advance(ASKED);
+		await arrive();
+		await arrive();
+		await arrive();
+		await world.advance(SAVED);
+		assert.deepEqual([world.copy?.user, world.stored.length], [undefined, 0]);
+		assert.equal(world.head.count, count, 'nor for a while');
+	});
+}
