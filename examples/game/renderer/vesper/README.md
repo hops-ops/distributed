@@ -10,8 +10,8 @@ Each file embeds `Idle`, `Walk`, `Combo`, `Flight` and `Slash`.
 
 | Model | Everyday triangles | Rider triangles | Sentinel triangles | All triangles in file | Bytes |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| `kael.glb` | 75,299 | 73,518 | 95,188 | 503,512 | 38,533,352 |
-| `lyra.glb` | 78,571 | 65,218 | 86,753 | 507,994 | 38,270,624 |
+| `kael.glb` | 74,903 | 73,518 | 92,204 | 500,132 | 38,422,240 |
+| `lyra.glb` | 75,574 | 65,218 | 83,756 | 504,482 | 38,156,036 |
 
 The last two columns include alternate outfits, hairstyles and hidden
 body regions. Mob Pit draws the selected layers and adapts close details
@@ -336,7 +336,8 @@ a frame with 24 players. Contrast between hairs fades where they are thinner tha
 - **It is held.** `Style` says how: hair that is tied runs over the head by the shortest way
   to its tie and all of it goes that far, spikes close to a point, and the rest ends where it
   likes. A few strands beside a face are neither, and are drawn hair by hair. They are too
-  thin to carry the metal clips of the pit, so the creator does not draw those. The locks of the pit turn under at their ends, which would be loops of hair, so
+  thin to carry a metal clip, and the pit has neither them nor clips: as locks they were
+  straps. The locks of the pit turn under at their ends, which would be loops of hair, so
   those are straightened.
 - **Hairs keep together** in wisps, which wave, close towards the tip and differ in color.
   One in seven belongs to none and stands off the head, a single hair against the backdrop.
@@ -381,8 +382,8 @@ and the shaved style bypasses the map. Ordinary glTF viewers see zero
 occlusion strength because they cannot select a channel by style.
 The short beard, brows and lashes follow the facial expressions. Close
 detail enters below 8 m and leaves above 10 m with game LOD enabled: all single
-hairs and masked ribbons are part of it, 19,300 triangles for Kael in everyday
-clothes and 13,800 for Lyra. From further away brows and beard are painted, and
+hairs and masked ribbons are part of it, 19,100 triangles for Kael in everyday
+clothes and 13,100 for Lyra. From further away brows and beard are painted, and
 hair is its locks.
 
 With the first figure in the pit the renderer asks for the programs of all that both

@@ -130,7 +130,7 @@ function matches(s, name, label, hair, gear) {
 		return hair === Number(id) || (hair === 4 && id === '1');
 	if (s === 'Roots') return hair >= 6;
 	if (s === 'Windswept') return hair === 0;
-	if (s === 'Plait_cuff' || s === 'Braided_knot') return hair === 1 || hair === 4;
+	if (s === 'Braided_knot') return hair === 1 || hair === 4;
 	if (s === 'Side_part') return hair === 2;
 	if (s === 'Ponytail') return hair === 4;
 	if (s === 'Mohawk') return hair === 5;
