@@ -248,16 +248,14 @@ pub async fn a_subscription_with_two_root_fields_is_refused(db: Db) {
         if document.contains("query q") {
             request = request.operation_name("s");
         }
-        let stream = fixture.engine.execute_stream(&user_session(), request);
-        let frames: Vec<_> = stream.collect().await;
-        let [refused] = frames.as_slice() else {
-            panic!("{document}: {frames:?}");
-        };
+        let mut stream = fixture.engine.execute_stream(&user_session(), request);
+        let refused = json!(stream.next().await.expect("an answer"));
         assert_eq!(
-            refused.errors[0].message, "a subscription has exactly one root field",
-            "{document}"
+            refused["errors"][0]["message"], "a subscription has exactly one root field",
+            "{document}: {refused}"
         );
-        assert_eq!(refused.data, async_graphql::Value::Null);
+        assert_eq!(refused["data"], Value::Null);
+        assert!(stream.next().await.is_none(), "{document}");
     }
 }
 
