@@ -14,8 +14,10 @@
  *
  * - what is shown of the copy is of the user whom the application names, was
  *   given under the rights that the server has told, and while a store is open;
- * - the last thing that a page with such a row on its screen has heard of the
- *   network is that a request was lost, and not because it was redirected;
+ * - a query that shows such a row was lost itself, not because it was redirected,
+ *   and nothing was answered since;
+ * - a query that got no answer is not asked for again within two seconds, unless
+ *   the page or its user had a reason to, and then once;
  * - the disk holds the rows of its owner alone, given under the owner's rights;
  * - after a sign-out that began at the server there is no copy until somebody
  *   signs in;
@@ -29,6 +31,10 @@ import { ASKED, LIFETIME, World } from './offline-world.mjs';
 const json = JSON.stringify;
 const ENDPOINT = 'http://service/graphql';
 const WALKED = ['all', 'count', 'notes', 'open', 'secrets'];
+/** The store asks for a query again after two seconds, and later still. */
+const PAUSE = 1_900;
+/** How often in a minute at most, if a live stream that ends has it asked for too. */
+const MOST = 14;
 const texts = (data) => json(data ?? {}).match(/(?:ada|bob)\/[^"]+/g) ?? [];
 const nameIn = (document) => /^\w+ (\w+)/.exec(document)[1];
 
@@ -155,7 +161,11 @@ export async function walk(
 				const state = page.offline?.get();
 				if (state?.status !== 'on') fail(`${what}, and the store is ${state?.status}`);
 				if (!text.startsWith(`${user}/`)) fail(`${what} to ${user}`);
-				if (known.heard > known.lost) fail(`${what}, and the last thing heard is ${known.last}`);
+				// These two read one list, so the copy of either shows in both.
+				const readers = query === 'all' || query === 'notes' ? ['all', 'notes'] : [query];
+				if (!readers.some((reader) => known.lost.get(reader) > known.heard)) {
+					fail(`${what}, and the last thing heard is ${known.last}`);
+				}
 			}
 		}
 	};
@@ -168,8 +178,25 @@ export async function walk(
 		count(last);
 		void profile.work(() => later(known));
 	};
-	const lose = (known) => {
-		if (profile.clock.now() - known.left >= 30_000) known.lost = order += 1;
+	const lose = (known, query) => {
+		if (profile.clock.now() - known.left >= 30_000) known.lost.set(query, (order += 1));
+	};
+	/** Something else than the store has the page ask again. */
+	const nudge = (known) => known.asked.clear();
+	/** Nothing but time, or a nudge, has a query without an answer asked for again. */
+	const pace = (known, query) => {
+		const { page, asked, unanswered } = known;
+		const now = profile.clock.now();
+		const rights = json(page.replica.scope);
+		let before = asked.get(query);
+		if (before?.rights !== rights) before = undefined;
+		const times = [...(before?.times ?? []), now].filter((at) => at > now - 60_000);
+		const early = before !== undefined && unanswered.has(query) && now - before.times.at(-1) < PAUSE;
+		// What a nudge asks for may come just before the next turn.
+		const spare = (before?.spare ?? 1) - Number(early && !known.live.has(query));
+		asked.set(query, { rights, times, spare });
+		if (spare < 0) fail(`${query} is asked for again without a pause`);
+		if (times.length > MOST) fail(`${query} is asked for ${times.length} times in a minute`);
 	};
 	/** `answer` after its status, whole or not. */
 	const reply = (known, query, answer, status = 200) => {
@@ -187,7 +214,7 @@ export async function walk(
 							return controller.close();
 						}
 						count('broken off');
-						lose(known);
+						lose(known, query);
 						known.unanswered.add(query);
 						controller.error(new TypeError('network error'));
 					})
@@ -203,7 +230,9 @@ export async function walk(
 	const open = (user) => {
 		if (pages.size === 3) close(step.pick([...pages]));
 		const page = world.open({ offline: false });
-		const known = { page, user: null, given: new Set(), heard: 0, lost: 0, left: -Infinity, sent: new Map() };
+		const known = { page, user: null, given: new Set(), heard: 0, left: -Infinity, sent: new Map() };
+		/** When each query was lost last, and when it was asked for. */
+		Object.assign(known, { lost: new Map(), asked: new Map(), live: new Set() });
 		/** The queries whose last request got no whole answer. */
 		known.unanswered = new Set();
 		known.token = bearer && world.session !== null ? mint(world.session) : 'none';
@@ -269,11 +298,14 @@ export async function walk(
 				const watched = page.offline !== undefined && page.state.status !== 'off';
 				if (!watched && redirect === 'manual') fail(`${query} refuses redirects without a store`);
 				if (watched && redirect !== 'manual') fail(`${query} follows redirects though a store is open`);
+				if (!watched) nudge(known);
+				// A browser does not send one that was given up already.
+				else if (id === undefined && !signal?.aborted) pace(known, query);
 				await transit();
 				const fails = async () => {
 					await transit();
 					if (!signal?.aborted) {
-						lose(known);
+						lose(known, query);
 						if (id === undefined) known.unanswered.add(query);
 					}
 					count('lost');
@@ -335,6 +367,7 @@ export async function walk(
 									if (world.session === null) return;
 									known.token = mint(world.session);
 									known.changed = true;
+									nudge(known);
 								})
 						}
 					: {})
@@ -354,12 +387,14 @@ export async function walk(
 	};
 	const store = (known, user) => {
 		const { page } = known;
+		nudge(known);
 		let within;
 		if (nested && page.offline !== undefined && page.state.status !== 'off' && step.chance(0.3)) {
 			// Whoever hears that the store has ended opens another at once.
 			page.offline.subscribe(({ status }) => {
 				if (status !== 'off' || within !== undefined || known.user !== user) return;
 				within = 'opening';
+				nudge(known);
 				page.openOffline(user);
 				within = page.offline;
 			});
@@ -374,6 +409,11 @@ export async function walk(
 			page.offline = within;
 		}
 	};
+	const show = (known, query, live) => {
+		nudge(known);
+		known.live[live ? 'add' : 'delete'](query);
+		known.page.render(query, { live });
+	};
 	const close = (known) => {
 		known.page.kill();
 		pages.delete(known);
@@ -386,7 +426,7 @@ export async function walk(
 			const early = step.chance(0.5);
 			const known = open(early ? who() : undefined);
 			for (const query of WALKED) {
-				if (step.chance(0.5)) known.page.render(query, { live: step.chance(0.4) });
+				if (step.chance(0.5)) show(known, query, step.chance(0.4));
 			}
 			if (early || step.chance(0.2)) return;
 			for (let turns = step.below(60); turns > 0; turns -= 1) await macrotask();
@@ -398,29 +438,39 @@ export async function walk(
 			world.online = false;
 			const known = open(step.chance(0.7) ? (world.copy?.user ?? who()) : who());
 			for (const query of WALKED) {
-				if (step.chance(0.7)) known.page.render(query, { live: step.chance(0.3) });
+				if (step.chance(0.7)) show(known, query, step.chance(0.3));
 			}
 			await world.settle();
 			judge(known);
 			world.online = step.chance(0.7);
-			for (const { page } of pages) if (step.chance(0.6)) page.tab.dispatch('online');
+			for (const each of pages) {
+				if (step.chance(0.4)) continue;
+				nudge(each);
+				each.page.tab.dispatch('online');
+			}
 		},
 		show() {
-			some()?.page.render(step.pick(WALKED), { live: step.chance(0.4) });
+			const known = some();
+			if (known !== undefined) show(known, step.pick(WALKED), step.chance(0.4));
 		},
 		focus() {
 			for (const { page } of pages) if (step.chance(0.6)) page.tab.dispatch('visibilitychange');
 		},
 		refresh() {
 			const known = some();
-			for (const query of known?.page.queries ?? []) void known.page.refresh(query);
+			if (known === undefined) return;
+			nudge(known);
+			for (const query of known.page.queries) void known.page.refresh(query);
 		},
 		open() {
 			const known = some();
 			if (known !== undefined) store(known, step.chance(0.1) ? null : who());
 		},
 		close() {
-			some()?.page.offline?.destroy();
+			const known = some();
+			if (known?.page.offline === undefined) return;
+			nudge(known);
+			known.page.offline.destroy();
 		},
 		command() {
 			const known = some();
@@ -450,6 +500,7 @@ export async function walk(
 			if (known?.page.offline === undefined) return;
 			world.session = null;
 			tokens.clear();
+			nudge(known);
 			void known.page.offline.signOut().then(() => {
 				signedOut = world.session === null;
 				count('signedOut');
@@ -461,6 +512,7 @@ export async function walk(
 			const known = some();
 			if (known === undefined || step.chance(0.5)) return;
 			if (bearer) Object.assign(known, { token: mint(world.session), changed: true });
+			nudge(known);
 			known.client.invalidateAuthorization();
 			known.given = new Set();
 			store(known, world.session);
