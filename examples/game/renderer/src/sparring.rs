@@ -3,6 +3,8 @@
 //! cross the receiver without a 180-degree flip halfway through the clip.
 mod bank;
 mod contact;
+mod support;
+pub use contact::Hand;
 #[cfg(test)]
 mod tests;
 
@@ -31,7 +33,7 @@ pub struct Body<'a> {
 #[derive(Clone, Copy)]
 pub struct Pose {
     pub frame: Frame,
-    pub fist: f64,
+    pub hands: [Hand; 2],
     pub strain: f64,
     pub soles: [V; 2],
 }
@@ -40,7 +42,7 @@ impl Pose {
     fn new(frame: Frame, fist: f64) -> Self {
         Self {
             frame,
-            fist,
+            hands: [Hand::new(fist); 2],
             strain: 0.,
             soles: [V::ZERO; 2],
         }
@@ -57,7 +59,9 @@ impl Pose {
             return;
         }
         self.frame.blend(&other.frame, t);
-        self.fist += (other.fist - self.fist) * t;
+        for (a, b) in self.hands.iter_mut().zip(other.hands) {
+            a.blend(b, t);
+        }
         self.strain += (other.strain - self.strain) * t;
     }
 }
@@ -65,6 +69,7 @@ impl Pose {
 #[derive(Default)]
 pub struct Director {
     entry: [Option<Pose>; 2],
+    pins: [[Option<support::Pin>; 2]; 2],
     previous: Option<Exchange>,
     moving: [f64; 2],
     travel: [i32; 2],
@@ -72,6 +77,18 @@ pub struct Director {
 
 impl Director {
     pub fn sample(&self, bank: &Bank, bout: &Bout, rigs: &[Body<'_>; 2], alpha: f64) -> [Pose; 2] {
+        let mut cast = self.raw(bank, bout, rigs, alpha);
+        if bout.exchange.is_some() {
+            for (i, pose) in cast.iter_mut().enumerate() {
+                let mut pins = self.pins[i];
+                rigs[i].supports(pose, &mut pins, false);
+                rigs[i].floor(pose);
+            }
+        }
+        cast
+    }
+
+    fn raw(&self, bank: &Bank, bout: &Bout, rigs: &[Body<'_>; 2], alpha: f64) -> [Pose; 2] {
         let mut cast = std::array::from_fn(|i| {
             let p = bout.players[i];
             let age = f64::from(p.age) + alpha;
@@ -178,6 +195,12 @@ impl Director {
         }
         if let Some(pair) = bout.exchange {
             self.previous = Some(pair);
+            let mut poses = self.raw(bank, bout, rigs, 0.);
+            for (i, pose) in poses.iter_mut().enumerate() {
+                rigs[i].supports(pose, &mut self.pins[i], true);
+            }
+        } else {
+            self.pins = Default::default();
         }
         for (i, p) in bout.players.iter().enumerate() {
             let walk = p.travel != self.travel[i];

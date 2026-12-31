@@ -86,6 +86,12 @@ fn a_throw_keeps_the_sleeve_and_waist_through_the_lift() {
                         if !(13..=21).contains(&p.age) {
                             continue;
                         }
+                        let grip = poses[lead].hands[1];
+                        assert!(grip.wrap > 0.9);
+                        let finger = |name| grip.finger(name, Q::IDENTITY, Q::from_rotation_z(1.));
+                        let middle = finger("left_hand_middle_2");
+                        assert!(middle.is_normalized());
+                        assert!(middle.angle_between(finger("left_hand_pinky_2")) > 0.001);
                         let partner = 1 - lead;
                         let [elbow, wrist, _] = arm_points(&rigs[partner], &poses[partner], 0);
                         let sleeve = pull.distance(elbow.lerp(wrist, 0.7));
@@ -165,6 +171,10 @@ fn fitted_contacts_and_landings_on_both_casts() {
                 );
                 for alpha in [0., 0.5] {
                     let poses = d.sample(&bank, &b, &rigs, alpha);
+                    if b.exchange.is_some() {
+                        let heads = [0, 1].map(|i| rigs[i].head_point(&poses[i]));
+                        assert!(heads[0].distance(heads[1]) >= 0.174);
+                    }
                     for i in 0..2 {
                         let frame = poses[i].frame;
                         assert!(frame.q.iter().all(|q| q.is_normalized()));

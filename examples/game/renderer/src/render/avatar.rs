@@ -1005,7 +1005,7 @@ impl Avatar {
             &self.wardrobe.template.playback,
             scene,
             armed || self.travel.firearm.is_some(),
-            hold,
+            hold.map(|hands| hands.map(crate::sparring::Hand::new)),
         )?;
         self.twist.decode(scene)?;
         self.travel.bearing = self.face.head;
@@ -1194,7 +1194,7 @@ impl Avatar {
             &self.wardrobe.template.playback,
             scene,
             false,
-            Some([pose.fist; 2]),
+            Some(pose.hands),
         )?;
         self.twist.decode(scene)?;
         let hips = self.travel.body(scene)?.rest + pose.frame.hips;
