@@ -104,10 +104,6 @@ impl Subscriber {
         assert!(self.shown.is_some(), "it does not follow: {frame}");
         frame
     }
-
-    fn level(&self, n: usize) -> &Json {
-        &self.shown.as_ref().expect("a frame")["data"]["t0"][n]["level"]
-    }
 }
 
 fn difference(frame: &Json) -> Option<&Json> {
