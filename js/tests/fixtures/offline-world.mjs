@@ -383,11 +383,12 @@ export class Page {
 			},
 			...options.replica
 		});
-		if (options.offline !== false) this.openOffline(this.user, options.lifetimeMs);
+		if (options.offline !== false) this.openOffline(this.user, options);
 	}
 
-	openOffline(user, lifetimeMs = LIFETIME) {
-		this.offline = new OfflineStore(this.replica, { user, models: this.models, lifetimeMs }, this.tab);
+	openOffline(user, { lifetimeMs = LIFETIME, name } = {}) {
+		const options = { user, models: this.models, lifetimeMs, name };
+		this.offline = new OfflineStore(this.replica, options, this.tab);
 		this.offline.subscribe((state) => this.states.push(state));
 	}
 

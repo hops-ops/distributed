@@ -288,12 +288,21 @@ test('signing in again at once after a refusal begins a new copy', async () => {
 	assert.equal(world.stored.length, 1);
 });
 
-test('a full disk does not keep a copy from being deleted', async () => {
+test('a full disk does not keep a copy from being deleted, for good', async () => {
 	const { world } = await visited();
 	const page = await reopened(world);
+	const other = await reopened(world, []);
+	other.tab.hears = () => false;
 	world.profile.fail.put = new DOMException('disk full', 'QuotaExceededError');
 	await page.offline.signOut();
 	assert.equal(page.state.error, undefined);
+	assert.deepEqual([world.copy, world.stored], [undefined, []]);
+	// When there is room again, no answer brings it back.
+	world.profile.fail.put = undefined;
+	world.online = true;
+	other.render('all');
+	await world.advance(SAVED);
+	assert.equal(other.state.reason, 'replaced');
 	assert.deepEqual([world.copy, world.stored], [undefined, []]);
 });
 
@@ -1486,6 +1495,25 @@ test('of two stored queries with one list the newer is shown, whichever comes fi
 });
 
 /* Several tabs. */
+
+test('of two applications under one name the last has the copy; under two each has its own', async () => {
+	const world = new World();
+	const first = world.open({ models: ['todos'] });
+	first.render('all');
+	await world.advance(SAVED);
+	const second = world.open();
+	second.render('all');
+	await world.advance(HOUR / 4);
+	assert.equal(first.state.reason, 'replaced');
+	assert.equal(second.state.status, 'on');
+	assert.deepEqual([first.requests.length, second.requests.length], [1, 1], 'they do not fight');
+	first.openOffline('ada', { name: 'first' });
+	await world.advance(ASKED + SAVED);
+	assert.deepEqual([first.state.status, second.state.status], ['on', 'on']);
+	await first.offline.signOut();
+	assert.equal(world.stored.length, 1);
+	assert.equal(second.state.status, 'on');
+});
 
 test('every tab saves what it sees, whatever became of the others', async () => {
 	const world = new World();
