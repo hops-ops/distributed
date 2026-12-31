@@ -7,12 +7,14 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use async_graphql::dynamic::{
     Field, FieldFuture, InputValue, Object, ResolverContext, Subscription, SubscriptionField,
     SubscriptionFieldFuture, TypeRef,
 };
 use async_graphql::Value;
+use tokio::time::Instant;
 
 use super::engine::{EngineInner, ExecutionAuthority};
 use super::live_engine::Interest;
@@ -324,7 +326,8 @@ impl LiveRead for ExternalRead {
 
     async fn execute(
         reads: &[(&Self, RequestedLiveResume)],
-    ) -> LiveResult<Vec<(LiveFrame<Self::Meta>, Self::Held)>> {
+    ) -> LiveResult<(Vec<(LiveFrame<Self::Meta>, Self::Held)>, Duration)> {
+        let started = Instant::now();
         let mut answers = Vec::with_capacity(reads.len());
         for (read, _resume) in reads {
             let result = read
@@ -342,7 +345,7 @@ impl LiveRead for ExternalRead {
             };
             answers.push((frame, result.change_keys));
         }
-        Ok(answers)
+        Ok((answers, started.elapsed()))
     }
 
     fn interest(&self, change_keys: &Self::Held) -> Interest {

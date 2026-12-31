@@ -13,14 +13,25 @@ struct Numbered {
     statement: &'static str,
     batches: Batches,
     gate: Arc<Semaphore>,
+    takes: Arc<Mutex<Takes>>,
 }
 
-/// These always fail, panic, take long or never end, and so does every
-/// execution they are part of.
-const BROKEN: u32 = 13;
-const PANICS: u32 = 14;
-const TAKES_LONG: u32 = 15;
-const HANGS: u32 = 16;
+/// How long an execution takes.
+#[derive(Default)]
+struct Takes {
+    /// Until there is a connection.
+    connection: Duration,
+    /// Whatever it reads.
+    statement: Duration,
+    /// For each of these that it reads.
+    reads: BTreeMap<u32, Duration>,
+}
+
+/// These always fail, panic or never end, and so does every execution they are
+/// part of.
+const BROKEN: u32 = 1_013;
+const PANICS: u32 = 1_014;
+const HANGS: u32 = 1_016;
 
 impl LiveRead for Numbered {
     type Meta = ();
@@ -29,7 +40,7 @@ impl LiveRead for Numbered {
     /// Each answers its number and, as where to go on from, where it began.
     async fn execute(
         reads: &[(&Self, RequestedLiveResume)],
-    ) -> LiveResult<Vec<(LiveFrame<()>, ())>> {
+    ) -> LiveResult<(Vec<(LiveFrame<()>, ())>, Duration)> {
         let numbers: Vec<_> = reads.iter().map(|(read, _)| read.number).collect();
         reads[0].0.gate.acquire().await.unwrap().forget();
         lock(&reads[0].0.batches).push(numbers.clone());
@@ -37,8 +48,13 @@ impl LiveRead for Numbered {
         if numbers.contains(&BROKEN) {
             return Err(client_error("INTERNAL", "broken"));
         }
-        if numbers.contains(&TAKES_LONG) {
-            tokio::time::sleep(SLOW * 2).await;
+        let (connection, took) = {
+            let takes = lock(&reads[0].0.takes);
+            let reads = numbers.iter().filter_map(|read| takes.reads.get(read));
+            (takes.connection, takes.statement + reads.sum::<Duration>())
+        };
+        if connection + took > Duration::ZERO {
+            tokio::time::sleep(connection + took).await;
         }
         if numbers.contains(&HANGS) {
             std::future::pending::<()>().await;
@@ -52,13 +68,13 @@ impl LiveRead for Numbered {
             };
             (frame, ())
         };
-        Ok(reads.iter().map(answer).collect())
+        Ok((reads.iter().map(answer).collect(), took))
     }
 
     fn statement(&self, resume: &RequestedLiveResume) -> (&str, usize) {
         match resume {
-            RequestedLiveResume::Cursors(_) => (self.statement, 8),
-            _ => ("from the start", 8),
+            RequestedLiveResume::Cursors(_) => (self.statement, MOST_TOGETHER),
+            _ => ("from the start", MOST_TOGETHER),
         }
     }
 
@@ -71,6 +87,7 @@ struct Setup {
     queue: Arc<Queue<Numbered>>,
     batches: Batches,
     gate: Arc<Semaphore>,
+    takes: Arc<Mutex<Takes>>,
 }
 
 impl Setup {
@@ -79,6 +96,7 @@ impl Setup {
             queue: Arc::new(Queue::new(Arc::new(Semaphore::new(most)))),
             batches: Batches::default(),
             gate: Arc::new(Semaphore::new(0)),
+            takes: Arc::default(),
         }
     }
 
@@ -110,8 +128,9 @@ impl Setup {
                 statement,
                 batches: Arc::clone(&self.batches),
                 gate: Arc::clone(&self.gate),
+                takes: Arc::clone(&self.takes),
             },
-            alone: AtomicBool::new(false),
+            company: AtomicUsize::new(usize::MAX),
             queue: Arc::clone(&self.queue),
         })
     }
@@ -232,27 +251,216 @@ async fn a_read_that_fails_or_panics_does_so_alone() {
     }
 }
 
-/// Six reads of one statement, one of which takes long. The others wait for
-/// it once.
+/// Reads of one statement that all execute again in each round. Paused time.
+struct Rounds {
+    setup: Setup,
+    reads: Vec<Arc<Shared<Numbered>>>,
+}
+
+impl Rounds {
+    fn new(workers: usize, reads: u32) -> Self {
+        let setup = Setup::with_workers(workers);
+        setup.gate.add_permits(1_000_000);
+        let reads = (0..reads).map(|number| setup.read(number, "a")).collect();
+        Self { setup, reads }
+    }
+
+    /// How long an execution takes from now on.
+    fn take(&self, change: impl FnOnce(&mut Takes)) {
+        change(&mut lock(&self.setup.takes));
+    }
+
+    /// Execute `reads` once: in which company.
+    async fn of(&self, reads: &[Arc<Shared<Numbered>>]) -> Vec<Vec<u32>> {
+        let queued = reads.iter();
+        let queued = queued.map(|read| self.setup.again(Reason::Refresh, read).finish(None));
+        for execution in join_all(queued).await {
+            assert!(execution.result.is_ok());
+        }
+        std::mem::take(&mut *lock(&self.setup.batches))
+    }
+
+    async fn next(&self) -> Vec<Vec<u32>> {
+        self.of(&self.reads).await
+    }
+}
+
+/// How many executed with `read`, itself included.
+fn company(round: &[Vec<u32>], read: u32) -> usize {
+    let batch = round.iter().find(|batch| batch.contains(&read));
+    batch.unwrap().len()
+}
+
+/// Six reads of one statement, one of which takes long. Those it executes with
+/// wait for it until halving them has left it alone.
 #[tokio::test(start_paused = true)]
 async fn a_read_that_was_slow_executes_alone_from_then_on() {
-    let (setup, first) = Setup::new().await;
-    let numbers = [1, 2, TAKES_LONG, 4, 5, 6];
-    let reads = numbers.map(|number| setup.read(number, "a"));
-    let gate = Arc::clone(&setup.gate);
-    gate.add_permits(1_000);
-    let _ = first.finish(None).await;
-    for _ in 0..3 {
-        let queued = reads.iter().map(|read| setup.again(Reason::Refresh, read));
-        join_all(queued.map(|queued| queued.finish(None))).await;
+    let rounds = Rounds::new(1, 6);
+    rounds.take(|takes| takes.reads = [(2, SLOW * 2)].into());
+    assert_eq!(rounds.next().await, [vec![0, 1, 2, 3], vec![4, 5]]);
+    // Which half of the four it was in shows when each executes by itself.
+    assert_eq!(rounds.next().await, [[0, 1], [2, 3], [4, 5]]);
+    // Read 3 was in it too. The company it may have doubles each time.
+    for _ in 0..5 {
+        let round = rounds.next().await;
+        assert_eq!(company(&round, 2), 1);
     }
-    let batches = lock(&setup.batches).split_off(1);
-    // Which of the first four it was shows when each executed alone.
-    assert_eq!(batches[..2], [vec![1, 2, TAKES_LONG, 4], vec![5, 6]]);
-    let alone = [1, 2, TAKES_LONG, 4].map(|number| vec![number]);
-    assert_eq!(batches[2..6], alone);
-    assert_eq!(batches[6], [5, 6]);
-    assert_eq!(batches[7..], [vec![1, 2, 4, 5], vec![TAKES_LONG], vec![6]]);
+    let round = rounds.next().await;
+    assert_eq!(round, [vec![0, 1, 3, 4], vec![2], vec![5]]);
+}
+
+const READS: u32 = 500;
+/// As few executions as 500 reads take, 32 to each.
+const FEWEST: usize = 17;
+
+/// The one slow read of 500 has company five times, half as much each time.
+#[tokio::test(start_paused = true)]
+async fn one_slow_read_is_alone_after_five_executions() {
+    const CULPRIT: u32 = 77;
+    for workers in [1, 8] {
+        let rounds = Rounds::new(workers, READS);
+        rounds.take(|takes| takes.reads = [(CULPRIT, SLOW + Duration::from_millis(1))].into());
+        let mut had = Vec::new();
+        for _ in 0..12 {
+            let round = rounds.next().await;
+            had.push(company(&round, CULPRIT));
+            assert!(round.len() <= FEWEST + 4, "{} executions", round.len());
+        }
+        assert_eq!(had, [32, 16, 8, 4, 2, 1, 1, 1, 1, 1, 1, 1]);
+        // The others share as if it were not there: 499 reads, and it.
+        let last = rounds.next().await;
+        assert!(last.len() <= FEWEST + 3, "{} executions", last.len());
+    }
+}
+
+/// Whatever an execution reads, it is slow. No read is to blame for that.
+#[tokio::test(start_paused = true)]
+async fn reads_share_executions_while_all_are_slow() {
+    for workers in [1, 8] {
+        let rounds = Rounds::new(workers, READS);
+        rounds.take(|takes| takes.statement = SLOW * 2);
+        let mut executions = Vec::new();
+        for _ in 0..10 {
+            executions.push(rounds.next().await.len());
+        }
+        // The first four may each have a slow read; then most of the last
+        // eight were slow.
+        assert_eq!(executions[..2], [FEWEST, FEWEST + 4], "{workers} workers");
+        assert_eq!(executions[2..], [FEWEST; 8], "{workers} workers");
+    }
+}
+
+/// A busy server makes any execution slow, now this one and now that.
+#[tokio::test(start_paused = true)]
+async fn reads_share_executions_while_any_may_be_slow() {
+    for percent in [10, 30, 50, 70, 90] {
+        let rounds = Rounds::new(1, READS);
+        let mut dice = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut executions = 0;
+        for _ in 0..40 {
+            // One read of each 32, so about this share of the executions.
+            let slow = (0..READS).step_by(MOST_TOGETHER).filter(|_| {
+                dice ^= dice << 13;
+                dice ^= dice >> 7;
+                dice ^= dice << 17;
+                dice % 100 < percent
+            });
+            let slow = slow.map(|read| (read, SLOW * 2)).collect();
+            rounds.take(|takes| takes.reads = slow);
+            executions += rounds.next().await.len();
+        }
+        let average = executions / 40;
+        println!("{percent}% slow: {average} executions a round");
+        assert!(
+            average <= 3 * FEWEST,
+            "{average} executions a round when {percent}% of them are slow"
+        );
+    }
+}
+
+/// While most executions are slow, those of reads that failed or were slow
+/// before are no reason to keep these alone.
+#[tokio::test(start_paused = true)]
+async fn reads_that_were_alone_share_again_while_all_are_slow() {
+    let rounds = Rounds::new(1, READS);
+    for read in &rounds.reads[..64] {
+        read.company.store(1, Ordering::Relaxed);
+    }
+    rounds.take(|takes| takes.statement = SLOW * 2);
+    let mut last = usize::MAX;
+    for _ in 0..8 {
+        last = rounds.next().await.len();
+    }
+    assert_eq!(last, FEWEST);
+}
+
+/// Every tenth read was slow when it executed without company, as any may be
+/// on a busy machine. They do not cost an execution each.
+#[tokio::test(start_paused = true)]
+async fn reads_that_were_slow_without_company_share_with_each_other() {
+    let rounds = Rounds::new(1, READS);
+    for (index, read) in rounds.reads.iter().enumerate() {
+        let slow = if index % 10 == 0 { SLOW * 2 } else { SLOW };
+        rounds.take(|takes| takes.statement = slow);
+        rounds.of(std::slice::from_ref(read)).await;
+    }
+    rounds.take(|takes| takes.statement = Duration::ZERO);
+    let round = rounds.next().await;
+    for slow in (0..READS).step_by(10) {
+        let batch = round.iter().find(|batch| batch.contains(&slow)).unwrap();
+        assert!(batch.iter().all(|read| read % 10 == 0), "{batch:?}");
+    }
+    assert!(round.len() <= FEWEST + 6, "{} executions", round.len());
+}
+
+/// More slow reads than executions are looked back on, and each executes right
+/// before one that has a slow read among others.
+#[tokio::test(start_paused = true)]
+async fn slow_reads_that_are_alone_do_not_hide_another() {
+    const ALONE: u32 = 10;
+    const CULPRIT: u32 = 40;
+    let rounds = Rounds::new(1, 80);
+    for read in &rounds.reads[..ALONE as usize] {
+        read.company.store(1, Ordering::Relaxed);
+    }
+    let slow = (0..ALONE).chain([CULPRIT]);
+    rounds.take(|takes| takes.reads = slow.map(|read| (read, SLOW * 2)).collect());
+    let mut had = Vec::new();
+    for _ in 0..7 {
+        let round = rounds.next().await;
+        assert!((0..ALONE).all(|read| company(&round, read) == 1));
+        had.push(company(&round, CULPRIT));
+    }
+    assert_eq!(had, [32, 16, 8, 4, 2, 1, 1]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_read_that_is_quick_again_has_company_again() {
+    const CULPRIT: u32 = 5;
+    let rounds = Rounds::new(1, 64);
+    rounds.take(|takes| takes.reads = [(CULPRIT, SLOW * 2)].into());
+    for _ in 0..8 {
+        rounds.next().await;
+    }
+    assert_eq!(company(&rounds.next().await, CULPRIT), 1);
+    rounds.take(|takes| takes.reads.clear());
+    let mut had = Vec::new();
+    for _ in 0..7 {
+        had.push(company(&rounds.next().await, CULPRIT));
+    }
+    // It may have twice as much each time. Until that is as much as the others
+    // may have, nobody has as much as it.
+    assert_eq!(had, [1, 1, 1, 1, 1, 32, 32]);
+}
+
+/// Every execution waits longer for its connection than a slow one takes.
+#[tokio::test(start_paused = true)]
+async fn the_wait_for_a_connection_makes_no_read_slow() {
+    let rounds = Rounds::new(8, READS);
+    rounds.take(|takes| takes.connection = SLOW * 2);
+    for _ in 0..5 {
+        assert_eq!(rounds.next().await.len(), FEWEST);
+    }
 }
 
 /// Read 0 hangs and everybody leaves it, one after the other.

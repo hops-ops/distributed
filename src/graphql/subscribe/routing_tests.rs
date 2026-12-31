@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 use std::future::Future;
 use std::sync::atomic::Ordering;
 
+use futures_util::future::LocalBoxFuture;
 use futures_util::{FutureExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value as Json};
@@ -406,29 +407,70 @@ async fn a_commit_costs_what_it_affects<DB>(
     );
 
     // What every commit cost before it was routed: all reads execute. None
-    // of them finds anything that was not already sent. They share statements,
-    // except those that took long the last time, as any may on a busy machine.
-    let slow = |read: &Arc<Shared<_>>| read.alone.load(Ordering::Relaxed);
-    let slow = open_reads(&engine).into_iter().filter(slow).count();
-    let ((), ran) = statements(
-        pool,
-        settle(&engine, 1, async {
-            engine.change_hub().publish(ReadModelChange::new([TABLE]));
-        }),
-    )
-    .await;
-    assert_eq!(reads(&ran), count);
-    let selects = selects(&ran).len();
-    assert!(
-        selects < slow + count / 8,
-        "{selects} statements, and {slow} reads were slow"
-    );
+    // of them finds anything that was not already sent.
+    let selects = everything_executes(pool, &engine).await;
+    assert!(selects < count / 8, "{selects} statements");
     assert_eq!(frames(&mut readers), [0; 0]);
     assert_eq!(readers[7].shows, json!({ TABLE: [] }));
 
     drop(readers);
     while engine.live_producer_count() > 0 {
         tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+}
+
+/// How many statements execute every read that is open, once each.
+async fn everything_executes<DB>(pool: &sqlx::Pool<DB>, engine: &GraphqlEngine) -> usize
+where
+    DB: sqlx::Database,
+    for<'c> &'c sqlx::Pool<DB>: sqlx::Executor<'c, Database = DB>,
+{
+    let change = async {
+        engine.change_hub().publish(ReadModelChange::new([TABLE]));
+    };
+    let ((), ran) = statements(pool, settle(engine, 1, change)).await;
+    assert_eq!(reads(&ran), engine.live_producer_count());
+    selects(&ran).len()
+}
+
+/// Longer than an execution may take and not be slow.
+const HOLD: Duration = Duration::from_millis(600);
+
+/// 500 reads execute while `held` holds every statement up, and once more.
+async fn reads_share_statements_after_all_were_slow<DB>(
+    pool: &sqlx::Pool<DB>,
+    engine: GraphqlEngine,
+    held: impl AsyncFnOnce(LocalBoxFuture<'_, usize>) -> usize,
+) where
+    DB: sqlx::Database,
+    for<'c> &'c sqlx::Pool<DB>: sqlx::Executor<'c, Database = DB>,
+{
+    let mut readers = Vec::new();
+    for user in 0..500 {
+        let session = session("owner", &format!("user-{user}"), 0);
+        readers.push(Reader::open(&engine, session, NOTES).await);
+    }
+    let while_held = held(everything_executes(pool, &engine).boxed_local()).await;
+    let next = everything_executes(pool, &engine).await;
+    println!("{while_held} statements while they are held, then {next}");
+    assert!(next < 500 / 10, "{next} statements");
+}
+
+/// Somebody else has the one connection of `pool` for [`HOLD`], again and
+/// again, while `reads` execute.
+async fn while_the_connection_is_taken<DB: sqlx::Database>(
+    pool: &sqlx::Pool<DB>,
+    reads: LocalBoxFuture<'_, usize>,
+) -> usize {
+    let taken = async {
+        loop {
+            let _taken = pool.acquire().await.unwrap();
+            tokio::time::sleep(HOLD).await;
+        }
+    };
+    tokio::select! {
+        reads = reads => reads,
+        () = taken => unreachable!("it goes on"),
     }
 }
 
@@ -602,6 +644,22 @@ mod sqlite {
     }
 
     #[tokio::test]
+    async fn the_wait_for_a_connection_makes_no_read_slow() {
+        let counting = COUNTING.lock().await;
+        let pool = counted_sqlite_pool(&counting).await;
+        let store = crate::SqliteRepository::new(pool.clone());
+        store
+            .bootstrap_table_schema_for_dev(&registry())
+            .await
+            .unwrap();
+        let engine = engine(pool.clone(), store.read_model_changes());
+        reads_share_statements_after_all_were_slow(&pool, engine, async |reads| {
+            while_the_connection_is_taken(&pool, reads).await
+        })
+        .await;
+    }
+
+    #[tokio::test]
     async fn live_reads_agree_with_their_queries() {
         let store = crate::SqliteRepository::connect_and_migrate("sqlite::memory:")
             .await
@@ -699,6 +757,111 @@ mod postgres {
             .unwrap();
         let engine = engine(pool.clone(), from_here(store.read_model_changes()).await);
         a_commit_costs_what_it_affects(&pool, &store, engine, 500).await;
+    }
+
+    #[tokio::test]
+    async fn the_wait_for_a_connection_makes_no_read_slow() {
+        let counting = COUNTING.lock().await;
+        let Some((_schema, pool)) =
+            counted_postgres_pool(&counting, DATABASE, "live_connection_wait").await
+        else {
+            return;
+        };
+        let store = crate::PostgresRepository::new(pool.clone());
+        store
+            .bootstrap_table_schema_for_dev(&registry())
+            .await
+            .unwrap();
+        let engine = engine(pool.clone(), from_here(store.read_model_changes()).await);
+        reads_share_statements_after_all_were_slow(&pool, engine, async |reads| {
+            while_the_connection_is_taken(&pool, reads).await
+        })
+        .await;
+    }
+
+    /// The database takes long for whatever statement reads the table, once.
+    #[tokio::test]
+    async fn reads_share_statements_when_the_server_is_slow_for_all() {
+        let counting = COUNTING.lock().await;
+        let Some((_schema, pool)) =
+            counted_postgres_pool(&counting, DATABASE, "live_slow_server").await
+        else {
+            return;
+        };
+        let store = crate::PostgresRepository::new(pool.clone());
+        store
+            .bootstrap_table_schema_for_dev(&registry())
+            .await
+            .unwrap();
+        let hold = async |seconds: f64| {
+            let sql = format!(
+                "CREATE OR REPLACE FUNCTION held() RETURNS boolean LANGUAGE plpgsql AS $$ \
+                 BEGIN \
+                   IF coalesce(current_setting('live.held', true), '') = '' THEN \
+                     PERFORM pg_sleep({seconds}), set_config('live.held', 'once', true); \
+                   END IF; \
+                   RETURN true; \
+                 END $$"
+            );
+            let sql = sqlx::AssertSqlSafe(sql);
+            sqlx::raw_sql(sql).execute(&pool).await.unwrap();
+        };
+        hold(0.0).await;
+        const SLOW_TABLE: &str = "ALTER TABLE live_notes RENAME TO stored_notes; \
+             CREATE VIEW live_notes AS SELECT * FROM stored_notes WHERE (SELECT held())";
+        sqlx::raw_sql(SLOW_TABLE).execute(&pool).await.unwrap();
+        let engine = engine(pool.clone(), from_here(store.read_model_changes()).await);
+        reads_share_statements_after_all_were_slow(&pool, engine, async |reads| {
+            hold(HOLD.as_secs_f64()).await;
+            let while_held = reads.await;
+            hold(0.0).await;
+            while_held
+        })
+        .await;
+    }
+
+    /// 32 reads of one statement, and the database takes long for the note
+    /// that one of them shows.
+    #[tokio::test]
+    async fn a_read_that_the_database_takes_long_for_ends_up_alone() {
+        let counting = COUNTING.lock().await;
+        let Some((_schema, pool)) =
+            counted_postgres_pool(&counting, DATABASE, "live_slow_read").await
+        else {
+            return;
+        };
+        let store = crate::PostgresRepository::new(pool.clone());
+        store
+            .bootstrap_table_schema_for_dev(&registry())
+            .await
+            .unwrap();
+        let plan = TableWritePlan::new(vec![owned("n", "user-7", "slow")]);
+        store.commit_write_plan(plan).await.unwrap();
+        let engine = engine(pool.clone(), from_here(store.read_model_changes()).await);
+        let mut readers = Vec::new();
+        for user in 0..32 {
+            let session = session("owner", &format!("user-{user}"), 0);
+            readers.push(Reader::open(&engine, session, NOTES).await);
+        }
+        // A function that costs more than a comparison is called after it.
+        const SLOW_NOTES: &str = "CREATE FUNCTION slow() RETURNS boolean LANGUAGE plpgsql \
+               COST 100000 AS $$ BEGIN PERFORM pg_sleep(0.6); RETURN true; END $$; \
+             ALTER TABLE live_notes RENAME TO stored_notes; \
+             CREATE VIEW live_notes AS SELECT * FROM stored_notes WHERE slow()";
+        sqlx::raw_sql(SLOW_NOTES).execute(&pool).await.unwrap();
+        let slow = BindValue::Text("user-7".into());
+        let slow = open_reads(&engine)
+            .into_iter()
+            .find(|shared| shared.read.plan.binds.contains(&slow))
+            .unwrap();
+        // Five, when the machine is not slow for the others as well.
+        let mut rounds = 0;
+        while slow.company.load(Ordering::Relaxed) > 1 {
+            assert!(rounds < 30, "it still has company");
+            everything_executes(&pool, &engine).await;
+            rounds += 1;
+        }
+        println!("alone after {rounds} rounds");
     }
 
     #[tokio::test]
