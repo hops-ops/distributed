@@ -2186,6 +2186,21 @@ test('a query that the page left before it was lost is not asked for again', asy
 	assert.equal(page.requests.length, 1);
 });
 
+test('nor is one that the page left after it was lost', async () => {
+	const world = new World();
+	world.online = false;
+	const page = world.open();
+	page.render('notes');
+	page.render('all');
+	await world.settle();
+	page.leave('all');
+	page.requests.length = 0;
+	page.tab.dispatch('online');
+	await world.advance(MINUTE);
+	assert.ok(page.requests.length > 1, 'the control: the other one is');
+	assert.ok(!page.requests.includes('all'));
+});
+
 test('what only the store asks for is asked for again also after a failure of the server', async () => {
 	const world = new World();
 	const page = world.open({ offline: false });
