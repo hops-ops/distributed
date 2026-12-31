@@ -436,6 +436,27 @@ test('servers that do and do not name the user of one scope serve one page', () 
 	}
 });
 
+test('a later name excuses no other presets, and a state without one keeps it', () => {
+	const rank = { name: 'x-distributed-rank', codec: 'int32' };
+	const Ranked = { ...Todos, protocol: { ...Todos.protocol, trustedPresets: [rank] } };
+	const ranked = (user, value) => {
+		const envelope = named(user);
+		envelope.extensions.distributed.trustedPresets = [{ ...rank, value }];
+		return envelope;
+	};
+	const replica = createDistributedReplica();
+	replica.writeResult(Ranked, {}, ranked(undefined, 1), 'network');
+	assert.throws(
+		() => replica.writeResult(Ranked, {}, ranked('ada', 2), 'network'),
+		DistributedProtocolError
+	);
+	replica.writeResult(Ranked, {}, ranked('ada', 1), 'network');
+	const other = createDistributedReplica();
+	other.writeResult(Ranked, {}, ranked(undefined, 1), 'network');
+	replica.hydrate(other.dehydrate(), other.scope);
+	assert.equal(replica.scope.user, 'ada');
+});
+
 test('a list is brought up to date after an answer under other rights', async () => {
 	const world = new World();
 	const page = world.open({ offline: false });
@@ -444,6 +465,20 @@ test('a list is brought up to date after an answer under other rights', async ()
 	world.service.role = 'guest';
 	await page.refresh('all');
 	await world.settle();
+	world.service.write('ada', 'todos', '3');
+	await page.refresh('all');
+	assert.deepEqual(page.shown('all').data.todos.map(({ id }) => id), ['1', '2', '3']);
+});
+
+test('and after a state that was rendered from many answers', async () => {
+	const world = new World();
+	const server = world.open({ offline: false });
+	server.render('all');
+	for (let times = 0; times < 5; times += 1) await server.refresh('all');
+	const state = server.replica.dehydrate();
+	const page = world.open({ offline: false });
+	page.replica.hydrate(state, state.scope);
+	page.render('all');
 	world.service.write('ada', 'todos', '3');
 	await page.refresh('all');
 	assert.deepEqual(page.shown('all').data.todos.map(({ id }) => id), ['1', '2', '3']);

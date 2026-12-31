@@ -21,9 +21,9 @@ import type { ReplicaAuthoritativeScope } from '../replica/types.js';
  * deleted one again.
  *
  * The version changes with the stored format, that of {@link CacheEngineSnapshot}
- * included. An upgrade deletes what the older version held: rows can be loaded
- * again. A store that cannot be loaded again (the command queue) must be
- * carried over instead.
+ * included. This is the first. A later one deletes the rows it finds, which can
+ * be loaded again, and turns offline use off where a tab of an earlier version
+ * blocks it. What cannot be loaded again (the command queue) it carries over.
  */
 const VERSION = 1;
 const COPY = 'copy';
@@ -108,7 +108,10 @@ export class OfflineDatabase {
 		this.#lifetimeMs = lifetimeMs;
 	}
 
-	/** `lost` runs when the browser or a newer page takes the database away. */
+	/**
+	 * `lost` runs when the browser takes the database away, or a page with a later
+	 * version waits for it: then it is to be closed.
+	 */
 	static open(
 		browser: OfflineBrowser,
 		name: string,
@@ -117,29 +120,17 @@ export class OfflineDatabase {
 	): Promise<OfflineDatabase> {
 		return new Promise((resolve, reject) => {
 			const request = browser.indexedDB.open(name, VERSION);
-			let abandoned = false;
 			request.onupgradeneeded = () => {
 				const database = request.result;
-				for (const store of [...database.objectStoreNames]) {
-					database.deleteObjectStore(store);
-				}
 				database.createObjectStore(COPY);
 				const queries = database.createObjectStore(QUERIES, { keyPath: 'key' });
 				queries.createIndex(CONFIRMED_AT, CONFIRMED_AT);
 				queries.createIndex(SAVED, SAVED);
 			};
-			request.onblocked = () => {
-				abandoned = true;
-				reject(new Error('a tab with an older version keeps the offline copy open'));
-			};
 			request.onerror = () => reject(request.error);
 			request.onsuccess = () => {
 				const database = request.result;
-				if (abandoned) return database.close();
-				database.onversionchange = () => {
-					database.close();
-					lost();
-				};
+				database.onversionchange = lost;
 				database.onclose = lost;
 				resolve(new OfflineDatabase(browser, database, lifetimeMs));
 			};
@@ -175,10 +166,7 @@ export class OfflineDatabase {
 			const stored: (StoredQuery | undefined)[] = await Promise.all(
 				keys.map((key) => settled(queries.get(key)))
 			);
-			const now = this.#browser.Date.now();
-			return stored.filter(
-				(query) => query !== undefined && Math.abs(now - query.confirmedAt) < this.#lifetimeMs
-			) as StoredQuery[];
+			return stored.filter((query) => query !== undefined);
 		});
 	}
 
@@ -273,19 +261,8 @@ export class OfflineDatabase {
 			transaction.oncomplete = () => resolve(result);
 			transaction.onabort = () =>
 				reject(transaction.error ?? new Error('the offline copy could not be used'));
-			work(transaction).then(
-				(value) => {
-					result = value;
-				},
-				(error: unknown) => {
-					reject(error);
-					try {
-						transaction.abort();
-					} catch {
-						// It ended with the request that failed.
-					}
-				}
-			);
+			// A request that fails ends the transaction, and nothing of it stays.
+			work(transaction).then((value) => (result = value), reject);
 		});
 	}
 }

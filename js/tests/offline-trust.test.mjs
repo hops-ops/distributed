@@ -8,6 +8,7 @@ import { createDistributedClient } from '../dist/client.js';
 import { GraphqlHttpError, GraphqlWsError } from '../dist/index.js';
 import { openOffline } from '../dist/offline/index.js';
 import { createDistributedReplica } from '../dist/replica/index.js';
+import { replicaOffline } from '../dist/replica/offline-hook.js';
 import { macrotask } from './fixtures/fake-browser.mjs';
 import {
 	ASKED,
@@ -352,6 +353,14 @@ test('signing out on a disk that takes nothing is reported, and done when it is 
 	assert.deepEqual([world.copy, world.stored], [undefined, []]);
 });
 
+test('signing out on a full disk makes room for its number first', async () => {
+	const { world } = await visited();
+	const page = await reopened(world);
+	world.profile.fail.full = new DOMException('disk full', 'QuotaExceededError');
+	await page.offline.signOut();
+	assert.deepEqual([world.copy, world.stored, world.head.count], [undefined, [], 2]);
+});
+
 test('signing out is on the disk when it is reported as done', async () => {
 	const { world } = await visited();
 	const page = await reopened(world);
@@ -414,6 +423,21 @@ test('a page that looked at the disk very late asks again then', async () => {
 	opened();
 	await world.advance(ASKED + SAVED);
 	assert.deepEqual([page.requests.length, world.stored.length], [2, 1]);
+});
+
+test('an answer from before a sign-out begins no copy for another user either', async () => {
+	const world = new World();
+	const [first, page] = [world.open(), world.open()];
+	await world.settle();
+	world.session = 'bob';
+	const arrive = world.hold();
+	page.render('all');
+	await world.settle();
+	await first.offline.signOut();
+	arrive();
+	await world.advance(SAVED);
+	assert.equal(page.state.reason, 'user-mismatch');
+	assert.equal(world.copy, undefined);
 });
 
 test('a page takes a database that was made anew for another one', async () => {
@@ -579,6 +603,32 @@ test('of servers that name the user and others that do not, only the first count
 	await world.advance(SAVED);
 	assert.equal(world.stored.length, 2);
 	assert.match(world.profile.rawText(), /todos\/1@1\.2/);
+});
+
+test('an answer without a name costs no other query its own', async () => {
+	const world = new World();
+	const page = world.open();
+	page.render('all');
+	await world.advance(SAVED);
+	naming(world, undefined);
+	page.render('count');
+	await world.advance(ASKED + SAVED);
+	assert.equal(page.shown('count').status, 'ready');
+	assert.equal(page.requests.length, 2);
+});
+
+test('nor does it say whose a new credential is', async () => {
+	const { world } = await visited(['all', 'notes']);
+	const page = world.open();
+	page.replica.invalidateAuthorization();
+	naming(world, undefined);
+	page.render('all');
+	await world.advance(SAVED);
+	assert.equal(page.shown('all').status, 'ready');
+	world.online = false;
+	page.render('notes');
+	await world.settle();
+	assert.equal(page.shown('notes').complete, false);
 });
 
 test('a row that came without a name is stored with no other query either', async () => {
@@ -781,6 +831,36 @@ test('when the token of the same user was renewed, the copy fills in what is not
 	assert.equal(json(page.shown('count').data), seen.count);
 });
 
+test('nor is one kept away that could not be asked for before the answer that names the user', async () => {
+	const { world, seen } = await visited(['all', 'count']);
+	const page = world.open();
+	page.replica.invalidateAuthorization();
+	world.online = false;
+	page.render('count');
+	await world.settle();
+	assertUnavailable(page, 'count');
+	world.online = true;
+	page.render('all');
+	await world.settle();
+	assert.equal(json(page.shown('count').data), seen.count);
+});
+
+test('a credential that changes while the disk is read keeps the copy away', async () => {
+	for (let tasks = 0; tasks < 40; tasks += 1) {
+		const { world } = await visited();
+		const page = await reopened(world, []);
+		const watch = page.render('all');
+		for (let task = 0; task < tasks; task += 1) await macrotask();
+		if (page.shown('all').complete) return assert.ok(tasks > 1, 'the disk was read at once');
+		page.replica.invalidateAuthorization();
+		const shown = [];
+		watch.subscribe(({ data }) => shown.push(json(data)));
+		await world.settle();
+		assert.deepEqual([...new Set(shown)], ['{}'], 'not even for a moment');
+	}
+	assert.fail('the disk was never read');
+});
+
 test('a query that is left takes its copy along, also while the disk is read', async () => {
 	const { world } = await visited();
 	for (let tasks = 0; tasks < 20; tasks += 1) {
@@ -817,6 +897,13 @@ test('a copy on the screen is taken away when its lifetime ends', async () => {
 	assertUnavailable(page, 'all');
 	assert.deepEqual(page.state, { status: 'on', unconfirmed: false, reason: 'expired' });
 	assert.deepEqual(world.stored, []);
+});
+
+test('every page that showed it says why', async () => {
+	const { world } = await visited();
+	const pages = [await reopened(world), await reopened(world)];
+	await world.advance(LIFETIME);
+	assert.deepEqual(pages.map(({ state }) => state.reason), ['expired', 'expired']);
 });
 
 test('a page that is open all the while does not show a copy past its lifetime', async () => {
@@ -903,8 +990,10 @@ test('after the clock was set back, the next copy is kept', async () => {
 test('opening deletes what is past its lifetime, whatever the page shows', async () => {
 	const { world } = await visited();
 	await world.advance(LIFETIME);
-	await reopened(world, []);
+	const page = world.open({ user: 'bob' });
+	await world.settle();
 	assert.deepEqual(world.stored, []);
+	assert.equal(page.state.reason, undefined, 'it was not a copy of bob');
 });
 
 test('a clock set back while the copy is shown does not keep it there', async () => {
@@ -1009,6 +1098,9 @@ test('nor is one asked for again whose answers are never whole', async () => {
 	assert.deepEqual(page.shown('all').errors, []);
 	assert.equal(page.requests.length, 1);
 	assert.deepEqual(world.stored, []);
+	page.render('count');
+	await world.advance(HOUR / 4);
+	assert.equal(page.requests.length, 2, 'nor with every answer to another');
 });
 
 test('what the store asks for on its own the page hears nothing of, unless it asks too', async () => {
@@ -1050,6 +1142,43 @@ test('what the store asks for on its own the page hears nothing of, unless it as
 	assert.equal(world.stored.length, 1);
 });
 
+test('what the page asks for afterwards it hears of again', async () => {
+	const world = new World();
+	const page = world.open({ offline: false });
+	page.render('all');
+	await world.settle();
+	page.openOffline('ada');
+	await world.advance(ASKED + SAVED);
+	assert.equal(page.requests.length, 2);
+	world.failing = true;
+	await page.refresh('all');
+	assert.equal(page.shown('all').errors.length, 1);
+});
+
+test('also if it left the query, or its credential changed, while the store asked', async () => {
+	for (const end of [
+		(page) => page.leave('all'),
+		(page) => page.replica.invalidateAuthorization()
+	]) {
+		const world = new World();
+		const page = world.open({ offline: false });
+		page.render('all');
+		await world.settle();
+		page.openOffline('ada');
+		world.hold();
+		await world.advance(ASKED);
+		assert.equal(page.requests.length, 2);
+		// That request gets no answer any more; what is asked from now on does.
+		world.hold()();
+		world.failing = true;
+		end(page);
+		await world.advance(HOUR / 4);
+		page.render('all');
+		await world.settle();
+		assert.equal(page.shown('all').errors.length, 1);
+	}
+});
+
 test('that the credential was refused is heard also of what the store asks for', async () => {
 	for (const refuse of [
 		() => {
@@ -1082,6 +1211,31 @@ test('a page is asked for too when its rows come later', async () => {
 	await world.advance(ASKED + SAVED);
 	assert.equal(page.requests.length, 2);
 	assert.equal(world.stored.length, 1);
+});
+
+test('a query of it that is shown later is asked for then', async () => {
+	const world = new World();
+	const state = await rendered(world, ['all', 'count']);
+	const page = world.open();
+	page.replica.hydrate(state, state.scope);
+	page.render('all');
+	await world.advance(60_000);
+	page.render('count');
+	await world.settle();
+	assert.deepEqual([page.shown('count').status, page.requests.length], ['ready', 1]);
+	await world.advance(ASKED + SAVED);
+	assert.deepEqual([page.requests.length, world.stored.length], [2, 2]);
+});
+
+test('a page rendered on the server does not begin a copy', async () => {
+	const world = new World();
+	const state = await rendered(world);
+	const page = world.open();
+	await world.settle();
+	page.replica.hydrate(state, { ...state.scope, user: 'ada' });
+	await world.advance(SAVED);
+	assert.equal(page.state.status, 'on');
+	assert.equal(world.copy, undefined);
 });
 
 test('a page out of a cache does not extend a lifetime', async () => {
@@ -1122,16 +1276,22 @@ test('a query answered before the store was opened is asked for once more', asyn
 });
 
 test('so is one whose request was under way when the store was opened', async () => {
-	const world = new World();
-	const page = world.open({ offline: false });
-	page.render('all');
-	page.openOffline('ada');
-	await world.advance(OPENING + SAVED);
-	assert.equal(page.shown('all').status, 'ready');
-	assert.equal(world.stored.length, 0, 'it was asked for before anybody looked at the disk');
-	await world.advance(ASKED);
-	assert.equal(page.requests.length, 2);
-	assert.equal(world.stored.length, 1);
+	for (const slow of [false, true]) {
+		const world = new World();
+		const page = world.open({ offline: false });
+		const arrive = slow ? world.hold() : () => undefined;
+		page.render('all');
+		await world.settle();
+		page.openOffline('ada');
+		await world.settle();
+		arrive();
+		await world.advance(OPENING + SAVED);
+		assert.equal(page.shown('all').status, 'ready');
+		assert.equal(world.stored.length, 0, 'it was asked for before anybody looked at the disk');
+		await world.advance(ASKED);
+		assert.equal(page.requests.length, 2);
+		assert.equal(world.stored.length, 1);
+	}
 });
 
 test('the same rows make the same page on the server, whenever it is rendered', async () => {
@@ -1304,31 +1464,40 @@ for (const [name, refusal] of [
 
 /** The client of an application with tokens, of which `ada-1` has just expired. */
 test('a token that is renewed after a 401 leaves the copy alone', async () => {
-	const { world, seen } = await visited();
-	world.online = true;
-	const page = world.open({ offline: false });
-	let token = 'ada-1';
-	const { setTimeout, clearTimeout } = page.tab;
-	const client = createDistributedClient({
-		url: 'http://service/graphql',
-		session: { getAuth: () => ({ accessToken: token }), subscribe: () => () => undefined },
-		fetch: async (_, { headers }) => {
-			if (new Headers(headers).get('authorization') === 'Bearer ada-1') {
-				token = 'ada-2';
-				return Response.json({ error: 'expired' }, { status: 401 });
-			}
-			return Response.json(world.service.answer('ada', 'all'));
-		},
-		replica: { scheduler: { now: () => world.profile.clock.now(), setTimeout, clearTimeout } }
-	});
-	page.replica = client.replica;
-	page.openOffline('ada');
-	page.render('all');
-	await world.advance(SAVED);
-	assert.equal(token, 'ada-2');
-	assert.deepEqual(page.state, { status: 'on', unconfirmed: false });
-	assert.equal(json(page.shown('all').data), seen.all);
-	assert.equal(world.stored.length, 1);
+	// Also if the session cannot be read for a moment after it was renewed.
+	for (const fails of [0, 3]) {
+		const { world, seen } = await visited();
+		const page = world.open({ offline: false });
+		let token = 'ada-1';
+		let reads = 0;
+		const { setTimeout, clearTimeout } = page.tab;
+		const client = createDistributedClient({
+			url: 'http://service/graphql',
+			session: {
+				getAuth: () => {
+					if (token === 'ada-2' && (reads += 1) === fails) throw new Error('no session');
+					return { accessToken: token };
+				},
+				subscribe: () => () => undefined
+			},
+			fetch: async (_, { headers }) => {
+				if (new Headers(headers).get('authorization') === 'Bearer ada-1') {
+					token = 'ada-2';
+					return Response.json({ error: 'expired' }, { status: 401 });
+				}
+				return Response.json(world.service.answer('ada', 'all'));
+			},
+			replica: { scheduler: { now: () => world.profile.clock.now(), setTimeout, clearTimeout } }
+		});
+		page.replica = client.replica;
+		page.openOffline('ada');
+		page.render('all');
+		await world.advance(SAVED);
+		assert.equal(token, 'ada-2');
+		assert.deepEqual(page.state, { status: 'on', unconfirmed: false });
+		assert.equal(world.stored.length, 1);
+		assert.equal(json(page.shown('all').data), seen.all);
+	}
 });
 
 test('a live stream whose token is renewed (4401) leaves the copy alone', async () => {
@@ -1352,6 +1521,26 @@ test('a live stream for which the user lacks the role deletes the copy', async (
 	assert.equal(page.state.reason, 'refused');
 	assertUnavailable(page, 'all');
 	assert.deepEqual([world.copy, world.stored], [undefined, []]);
+});
+
+test('nor does a refusal of the next user, once the page has none', async () => {
+	const { world } = await visited();
+	const page = world.open({ offline: false });
+	world.session = 'bob';
+	const arrive = world.hold();
+	page.render('all');
+	await world.settle();
+	page.openOffline('ada');
+	await world.settle();
+	arrive();
+	await world.settle();
+	assert.equal(page.state.reason, 'user-mismatch');
+	world.session = null;
+	await page.refresh('all');
+	await world.advance(SAVED);
+	assert.deepEqual([world.copy.user, world.stored.length], ['ada', 1]);
+	page.offline.destroy();
+	assert.equal(page.state.reason, 'user-mismatch', 'the first reason stays');
 });
 
 test('a refusal deletes the copy of the user, whatever tables it holds', async () => {
@@ -1621,6 +1810,22 @@ test('a live query counts from when its stream was opened, and is asked for agai
 	assert.notEqual(page.live, live, 'its frames count from now on too');
 });
 
+test('so is one whose stream overtakes what the store asks for', async () => {
+	const world = new World();
+	const page = world.open({ offline: false });
+	page.render('all', { live: true });
+	await world.settle();
+	page.live.next(liveFrame(world, 'all'));
+	page.openOffline('ada');
+	await world.settle();
+	const arrive = world.hold();
+	await world.advance(ASKED);
+	page.live.next(liveFrame(world, 'all'));
+	arrive();
+	await world.advance(SAVED);
+	assert.equal(world.stored.length, 1);
+});
+
 test('an answer in which something failed does not extend a lifetime', async () => {
 	const world = new World();
 	const page = world.open();
@@ -1635,7 +1840,21 @@ test('an answer in which something failed does not extend a lifetime', async () 
 	assert.equal(world.stored[0].confirmedAt, confirmedAt);
 });
 
-test('nor does one from a server that is behind', async () => {
+test('such an answer takes the copy off the screen as any other', async () => {
+	const { world } = await visited();
+	const page = await reopened(world);
+	assert.equal(page.shown('all').complete, true);
+	failInPart(world);
+	world.online = true;
+	await page.refresh('all');
+	await world.settle();
+	assertUnavailable(page, 'all');
+	const { length } = page.requests;
+	await world.advance(HOUR / 4);
+	assert.equal(page.requests.length, length, 'the server has said what it has to say');
+});
+
+test('no answer from a server that is behind extends one either', async () => {
 	const world = new World();
 	world.service.write('ada', 'todos', '1');
 	const page = world.open();
@@ -1739,6 +1958,21 @@ test('a row that another answer changed is saved with every query that shows it'
 	assert.ok(open.confirmedAt < at, 'its own answer is the older one');
 });
 
+test('a query that changes all the time is written twice a second', async () => {
+	const world = new World();
+	const page = world.open();
+	page.render('all');
+	await world.advance(SAVED);
+	const { puts } = world.traffic;
+	puts.length = 0;
+	for (let times = 0; times < 20; times += 1) {
+		world.service.write('ada', 'todos', '1');
+		await page.refresh('all');
+		await world.advance(100);
+	}
+	assert.ok(puts.length >= 3 && puts.length <= 5, `${puts.length} times in two seconds`);
+});
+
 test('only what changed is written, and only what is missing is read', async () => {
 	const world = new World();
 	const page = world.open();
@@ -1756,6 +1990,10 @@ test('only what changed is written, and only what is missing is read', async () 
 	page.render('open');
 	await world.settle();
 	assert.deepEqual(gets, [], 'with a network the copy is not even read');
+	world.online = false;
+	await page.refresh('all');
+	await world.settle();
+	assert.deepEqual(gets, [], 'nor without one what the server has given');
 	await page.close();
 	const next = await reopened(world);
 	gets.length = 0;
@@ -1865,7 +2103,34 @@ test('the first requests of a page wait for the disk, but not for long', async (
 	assert.equal(page.shown('all').status, 'ready');
 });
 
+test('nor for a store that has ended', async () => {
+	const world = new World();
+	const page = world.open({ offline: false });
+	slowToOpen(page.tab);
+	page.openOffline('ada');
+	page.render('all');
+	await world.settle();
+	assert.deepEqual(page.requests, []);
+	page.offline.destroy();
+	await world.settle();
+	assert.equal(page.requests.length, 1);
+});
+
 /* Several tabs. */
+
+test('a page that began the copy shows what another tab added to it', async () => {
+	const world = new World();
+	const [page, other] = [world.open(), world.open()];
+	page.render('all');
+	await world.advance(SAVED);
+	other.render('notes');
+	await world.advance(ASKED + SAVED);
+	assert.equal(world.stored.length, 2);
+	world.online = false;
+	page.render('notes');
+	await world.settle();
+	assert.equal(page.shown('notes').complete, true);
+});
 
 test('of two applications under one name the last has the copy; under two each has its own', async () => {
 	const world = new World();
@@ -2029,25 +2294,6 @@ test('a copy that can no longer be updated stays until its lifetime ends', async
 	assert.deepEqual(world.stored, []);
 });
 
-test('an upgrade that an older tab blocks turns offline use off', async () => {
-	const world = new World();
-	const older = await new Promise((resolve) => {
-		const request = world.profile.tab().indexedDB.open(DATABASE, 0.5);
-		request.onupgradeneeded = () => request.result.createObjectStore('old');
-		request.onsuccess = () => resolve(request.result);
-	});
-	const page = world.open();
-	page.render('all');
-	await world.advance(SAVED);
-	assert.equal(page.state.reason, 'storage-failed');
-	assert.match(page.state.error.message, /older version/);
-	assert.equal(page.shown('all').status, 'ready');
-	// The connection it no longer waits for must not block the next version.
-	older.close();
-	await world.settle();
-	assert.equal(page.tab.connections.size, 0);
-});
-
 test('a tab makes way for a newer version', async () => {
 	const { world } = await visited();
 	const page = await reopened(world);
@@ -2084,6 +2330,56 @@ test('a damaged copy is not shown as complete, and one that cannot be read not a
 	assert.equal((await reopened(world)).shown('all').complete, true, 'an answer replaces it');
 });
 
+test('rows of which nobody knows whose they are do not become those of the next user', async () => {
+	for (const damage of [
+		{ id: undefined },
+		{ count: '1' },
+		{ saves: undefined },
+		{ owner: { user: undefined } },
+		{ owner: { models: undefined } },
+		{ owner: { scope: undefined } }
+	]) {
+		const { world } = await visited(['all', 'notes']);
+		const { head } = world;
+		const owner = { ...head.owner, ...damage.owner };
+		const { rows } = world.profile.databases.get(DATABASE).stores.get('copy');
+		rows.set('head', { ...head, ...damage, owner });
+		const page = await reopened(world);
+		assertUnavailable(page, 'all');
+		await page.close();
+		world.online = true;
+		world.session = 'bob';
+		const next = world.open({ user: 'bob' });
+		next.render('count');
+		await world.advance(SAVED);
+		assert.deepEqual([world.copy.user, world.stored.length], ['bob', 1]);
+		assert.ok(Number.isSafeInteger(world.head.count) && Number.isSafeInteger(world.head.saves));
+		assert.doesNotMatch(world.profile.rawText(), /ada\//);
+	}
+});
+
+test('a listener that throws keeps nobody else from hearing', async () => {
+	const { reportError } = globalThis;
+	const reported = [];
+	globalThis.reportError = ({ errors }) => reported.push(...errors);
+	try {
+		const world = new World();
+		const page = world.open({ offline: false });
+		page.openOffline('ada');
+		const heard = [];
+		const wrong = new Error('a mistake of the page');
+		page.offline.subscribe(({ status }) => {
+			if (status === 'on') throw wrong;
+		});
+		page.offline.subscribe(({ status }) => heard.push(status));
+		await world.settle();
+		assert.deepEqual(heard, ['opening', 'on']);
+		assert.deepEqual(reported, [wrong]);
+	} finally {
+		globalThis.reportError = reportError;
+	}
+});
+
 test('destroying it leaves the copy and no listener behind', async () => {
 	const world = new World();
 	const page = world.open();
@@ -2098,4 +2394,59 @@ test('destroying it leaves the copy and no listener behind', async () => {
 	assert.equal(page.tab.connections.size, 0);
 	assert.equal(world.profile.channels.size, 0);
 	assert.deepEqual([...OPTED_IN], world.copy.models);
+});
+
+test('nor does one that is destroyed while it opens leave anything', async () => {
+	for (let tasks = 0; tasks < 30; tasks += 1) {
+		const world = new World();
+		const page = world.open();
+		for (let task = 0; task < tasks; task += 1) await macrotask();
+		const opened = page.state.status === 'on';
+		const { length } = world.profile.durabilities;
+		page.offline.destroy();
+		await world.settle();
+		assert.equal(world.profile.durabilities.length, length, 'it does not begin to read the disk');
+		assert.equal(page.tab.timerCount(), 0);
+		assert.equal(page.tab.connections.size, 0);
+		assert.equal(world.profile.channels.size, 0);
+		if (opened) return assert.ok(tasks > 1);
+	}
+	assert.fail('it never opened');
+});
+
+test('the store watches each query once, as long as the page shows it', async () => {
+	const world = new World();
+	const page = world.open({ offline: false });
+	const { replica } = page;
+	const host = replica[replicaOffline].bind(replica);
+	let watched = 0;
+	replica[replicaOffline] = (observer) => {
+		const given = host(observer);
+		const watch = (...args) => {
+			const stop = given.engine.watch(...args);
+			watched += 1;
+			return () => {
+				watched -= 1;
+				stop();
+			};
+		};
+		const engine = new Proxy(given.engine, {
+			get: (engine, name) => (name === 'watch' ? watch : engine[name].bind(engine))
+		});
+		return { ...given, engine };
+	};
+	page.openOffline('ada');
+	page.render('all');
+	page.render('count');
+	const second = replica.watch(artifact('all', 'schema-1'), {}, { live: false });
+	await world.settle();
+	assert.equal(watched, 2);
+	second.destroy();
+	page.leave('count');
+	await world.advance(HOUR / 4);
+	assert.equal(watched, 1);
+	page.offline.destroy();
+	page.render('open');
+	await world.settle();
+	assert.equal(watched, 0);
 });

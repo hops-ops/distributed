@@ -57,8 +57,6 @@ type Watched = {
 	readonly stop: () => void;
 	/** Its confirmed rows changed since they were saved. */
 	changed: boolean;
-	/** The server answered all of it: nothing of the copy is needed for it. */
-	whole: boolean;
 	/** The last request for it did not reach the server. */
 	unreached: boolean;
 	/** It was shown from the copy, and the server has not answered it since. */
@@ -229,14 +227,12 @@ export class OfflineStore implements OfflineCopy {
 				watched.changed = true;
 				// What may not be stored is not stored with another answer either.
 				if (this.#tainted) this.#answers.delete(key);
-				this.#saveSoon();
 			}
 		);
 		const watched: Watched = {
 			operation,
 			stop,
 			changed: true,
-			whole: false,
 			unreached: false,
 			lent: false,
 			asked: false
@@ -306,8 +302,8 @@ export class OfflineStore implements OfflineCopy {
 			// A server that names nobody would not do so if it were asked once more.
 			watched.asked = source.kind === 'nameless';
 		}
-		if (source.kind !== 'nameless') this.#nobody = false;
 		if (source.kind === 'answer') {
+			this.#nobody = false;
 			const owner = this.#owner(this.#options.user!, scope);
 			const held = this.#seen!.owner;
 			if (held === undefined || !sameOwner(held, owner)) this.#write(owner, []);
@@ -342,13 +338,11 @@ export class OfflineStore implements OfflineCopy {
 	#purged(): void {
 		this.#nobody = true;
 		this.#forget();
-		for (const watched of this.#watched.values()) watched.whole = false;
 	}
 
 	/** Nothing that this page was told so far counts any more. */
 	#forget(): void {
 		this.#answers.clear();
-		for (const watched of this.#watched.values()) watched.asked = false;
 		this.#drop();
 	}
 
@@ -435,7 +429,7 @@ export class OfflineStore implements OfflineCopy {
 	 * The copy is shown if there is no network, and only to the user whose it is.
 	 * Without a network that is the application's word; if a server has answered
 	 * before, only under the scope it gave; and never after the credential
-	 * changed, until a server has named its user.
+	 * changed, until an answer that counts has named its user.
 	 */
 	#mayShow(watched: Watched): boolean {
 		const owner = this.#seen?.owner;
@@ -450,13 +444,9 @@ export class OfflineStore implements OfflineCopy {
 		);
 	}
 
-	/** Whether the server has answered this once, without help of the copy. */
+	/** Whether the server has given this page all of it: nothing of the copy is needed. */
 	#whole(watched: Watched): boolean {
-		if (!watched.whole) {
-			const { complete, stale } = this.#confirmed(watched);
-			watched.whole = complete && !stale;
-		}
-		return watched.whole;
+		return this.#confirmed(watched).complete;
 	}
 
 	/** What the server itself has given this page of a query. */
@@ -477,7 +467,6 @@ export class OfflineStore implements OfflineCopy {
 		}
 		this.#update({ unconfirmed: this.#replica.scope === undefined });
 		engine.setUnderlay(copyUnder([...this.#copy.values()]));
-		this.#askLater();
 	}
 
 	#drop(): void {
@@ -551,7 +540,7 @@ export class OfflineStore implements OfflineCopy {
 			const fresh = !answer.saved;
 			watched.changed = false;
 			answer.saved = true;
-			if (!this.#confirmed(watched).complete) continue;
+			if (!this.#whole(watched)) continue;
 			const query = {
 				key,
 				page: this.#page,
@@ -601,10 +590,8 @@ export class OfflineStore implements OfflineCopy {
 			quietly.add(key);
 		}
 		if (quietly.size > 0) this.#host.ask(quietly);
-		if (lent) {
-			this.#askLater();
-			this.#host.ask();
-		} else if (quietly.size === 0) this.#asks = 0;
+		if (lent) this.#host.ask();
+		else if (quietly.size === 0) this.#asks = 0;
 	};
 
 	#askLater(): void {

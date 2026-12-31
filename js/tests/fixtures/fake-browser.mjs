@@ -37,8 +37,9 @@ export class FakeProfile {
 	 */
 	shifted = 0;
 	/**
-	 * What fails, and with which error: opening the database (`open`), or a
-	 * transaction that adds something (`put`; a full disk still deletes).
+	 * What fails, and with which error: opening the database (`open`), a
+	 * transaction that adds something (`put`), or one that does so before it has
+	 * deleted anything (`full`).
 	 */
 	fail = {};
 	/** How many turns of the event loop a tab waits for the next thing it hears. */
@@ -393,6 +394,7 @@ class FakeTransaction {
 	#active = true;
 	#aborted = false;
 	#added = false;
+	#freed = false;
 
 	constructor(profile, tab, connection, database, names, mode) {
 		this.#profile = profile;
@@ -473,13 +475,18 @@ class FakeTransaction {
 				return ask(() => {
 					const at = store.keyPath === undefined ? key : copy[store.keyPath];
 					if (at === undefined) throw failure('DataError');
+					if (this.#profile.fail.full !== undefined && !this.#freed) throw this.#profile.fail.full;
 					store.puts.push(at);
 					store.rows.set(at, copy);
 					return at;
 				}, true);
 			},
 			delete: (key) => ask(() => void store.rows.delete(key), true),
-			clear: () => ask(() => store.rows.clear(), true),
+			clear: () =>
+				ask(() => {
+					this.#freed ||= store.rows.size > 0;
+					store.rows.clear();
+				}, true),
 			index: (index) => {
 				const path = store.indexes.get(index);
 				if (path === undefined) throw failure('NotFoundError');
