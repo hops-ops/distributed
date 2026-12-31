@@ -421,4 +421,12 @@ fn live_scope_replay_and_proof_sensitive_frames() {
     let mut stronger = context();
     stronger.observe([index("scope", "3")]).unwrap();
     assert!(!first.satisfies(&admitted, Some(&stronger)));
+    // Nor is it for anyone of another scope or policy, however they got here.
+    assert!(first.satisfies(&admitted, None));
+    let [mut subject, mut policy] = [admitted.clone(), admitted.clone()];
+    subject.identity.cache_scope = "bob".into();
+    policy.identity.authorization_generation = "policy-2".into();
+    for other in [subject, policy] {
+        assert!(!first.satisfies(&other, None));
+    }
 }
