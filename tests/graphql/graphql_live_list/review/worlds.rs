@@ -7,16 +7,17 @@
 //! here is written from the SQL and shares nothing with the module.
 
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use distributed::graphql::live_list::LiveList;
-use distributed::graphql::Truth;
+use distributed::graphql::{FilterExpr, Truth};
 use distributed::read_model::RowChange;
 use distributed::table::{
     ColumnType, PrimaryKey, RowKey, RowValue, RowValues, TableColumn, TableKind, TableSchema,
     TableSqlDialect,
 };
 
+use super::super::apply;
 use crate::graphql_live_oracle::Rng;
 
 const KEYS: [&str; 2] = ["k0", "k1"];
@@ -124,7 +125,9 @@ impl Config {
             true => TableSqlDialect::Postgres,
             false => TableSqlDialect::Sqlite,
         };
-        LiveList::new(schema, dialect, &self.order_by, self.limit, self.offset).expect("integers")
+        let every_row = FilterExpr::And(Vec::new());
+        let Self { limit, offset, .. } = *self;
+        LiveList::new(schema, dialect, &every_row, &self.order_by, limit, offset).expect("integers")
     }
 }
 
@@ -142,6 +145,8 @@ struct Count {
     next: usize,
     empty_next: usize,
     asked: usize,
+    /// The row that `next` found was on the page already.
+    held: usize,
 }
 
 /// A change to `world`: the row at `key` is now `row`.
@@ -176,14 +181,9 @@ fn follow(
         return None;
     };
     let mut held = held.to_vec();
-    if let Some(from) = edit.from {
-        held.remove(from);
-    }
-    if let Some((to, place)) = edit.to {
-        held.insert(to, place);
-    }
-    held.truncate(config.limit);
-    let Some(next) = edit.next else {
+    let next = edit.next.clone();
+    apply(edit, &mut held, config.limit);
+    let Some(next) = next else {
         count.known += 1;
         return Some(held);
     };
@@ -191,10 +191,13 @@ fn follow(
         let met = next.met_by(schema, &row.values(), &|_, _| None, &|_| Truth::Unknown);
         met.expect("a cursor over integers is decided")
     });
-    match behind {
-        Some(row) => held.extend(places(list, &[row])),
-        None => count.empty_next += 1,
-    }
+    count.empty_next += usize::from(behind.is_none());
+    let found = behind.map(|row| row.values());
+    let Some(edit) = list.answer(&held, found.as_ref()) else {
+        count.held += 1;
+        return None;
+    };
+    apply(edit, &mut held, config.limit);
     count.next += 1;
     Some(held)
 }
@@ -357,6 +360,57 @@ fn long_carried_lists() {
     }
     println!("{count:?}");
     assert!(count.known > 50_000, "{count:?}");
+}
+
+/// The database is ahead of the changes, by up to six of them: they arrive in
+/// the order of the commits, and the first list, every list that is asked for
+/// and every `next` comes from the table as it is by then. A list is SQL's
+/// whenever it has taken all that the database has.
+#[test]
+fn the_database_is_ahead() {
+    let schema = schema();
+    let mut count = Count::default();
+    let mut caught_up = 0;
+    for seed in 0..super::number("REVIEW_LISTS", 2_000) {
+        let mut rng = Rng::new(seed);
+        let config = some_config(&mut rng);
+        let list = config.list(&schema);
+        let keys: Vec<[i64; 2]> = (0..3).flat_map(|a| [[a, 0], [a, 1], [a, 2]]).collect();
+        let mut world: Vec<Row> = Vec::new();
+        let mut held = Vec::new();
+        let mut pending = VecDeque::new();
+        let mut trail = Vec::new();
+        for _ in 0..200 {
+            if pending.len() < 6 && rng.chance(50) {
+                let key = *rng.pick(&keys);
+                let row = (!rng.chance(30)).then(|| some_row(&mut rng, key));
+                world = after(&world, key, row);
+                pending.push_back((key, row));
+                trail.push(format!("commit {key:?} {row:?}"));
+                continue;
+            }
+            let Some((key, row)) = pending.pop_front() else {
+                continue;
+            };
+            let change = published(key, row);
+            let meets = Some(row.is_some_and(|row| row.meets));
+            let given = follow(
+                &config, &schema, &list, &held, &change, meets, &world, &mut count,
+            );
+            trail.push(format!("change {key:?} {row:?}: {given:?}"));
+            let now = places(&list, &config.page(&world));
+            held = given.unwrap_or_else(|| now.clone());
+            if pending.is_empty() {
+                caught_up += 1;
+                assert_eq!(held, now, "seed {seed} {config:?}\n{trail:#?}");
+            }
+        }
+    }
+    println!("{caught_up} times caught up, {count:?}");
+    assert!(
+        caught_up > 10_000 && count.next > 1_000 && count.held > 10,
+        "{caught_up} {count:?}"
+    );
 }
 
 /// What the rules ask for although every world they cannot tell apart gives

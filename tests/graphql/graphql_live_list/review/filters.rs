@@ -414,8 +414,15 @@ async fn an_instant_is_that_of_postgres() {
         return;
     };
     let schema = schema();
-    let order_by = [("seen_at", "asc")];
-    let list = LiveList::new(schema, TableSqlDialect::Postgres, &order_by, 1, 0).expect("a list");
+    let list = LiveList::new(
+        schema,
+        TableSqlDialect::Postgres,
+        &FilterExpr::And(Vec::new()),
+        &[("seen_at", "asc")],
+        1,
+        0,
+    )
+    .expect("a list");
     let mut rng = Rng::new(7);
     let mut read = 0;
     let mut valid = 0;

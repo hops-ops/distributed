@@ -117,7 +117,15 @@ impl ListCorpus {
             let limit = self.pagination["default_limit"].as_u64();
             limit.expect("a page size") as usize
         });
-        let list = LiveList::new(&SCHEMA, dialect, &order_by, limit, offset.unwrap_or(0))
+        let filter = FilterExpr::And(
+            row_policy
+                .iter()
+                .cloned()
+                .chain(where_.as_ref().map(client_filter))
+                .collect(),
+        );
+        let offset = offset.unwrap_or(0);
+        let list = LiveList::new(&SCHEMA, dialect, &filter, &order_by, limit, offset)
             .expect("every column of the corpus has an order");
 
         let record = |id: &str| self.records.iter().find(|row| row.id == id);
@@ -143,13 +151,6 @@ impl ListCorpus {
             key: RowKey::new([("id", RowValue::String(id.clone()))]),
             row: after.map(|row| row.to_row().expect("a row")),
         };
-        let filter = FilterExpr::And(
-            row_policy
-                .iter()
-                .cloned()
-                .chain(where_.as_ref().map(client_filter))
-                .collect(),
-        );
         let meets = change.row.as_ref().map_or(Some(false), |row| {
             let claims = |claim: &_, column_type: &_| {
                 let claim: &distributed::graphql::ClaimRef = claim;
@@ -165,14 +166,14 @@ impl ListCorpus {
         if let Some(from) = edit.from {
             assert_eq!(ids.remove(from), id);
         }
+        if edit.next.is_some() {
+            return Answer::AllButLast(ids);
+        }
         if let Some((to, _)) = edit.to {
             ids.insert(to, id);
         }
         ids.truncate(limit);
-        match edit.next {
-            None => Answer::List(ids),
-            Some(_) => Answer::AllButLast(ids),
-        }
+        Answer::List(ids)
     }
 }
 

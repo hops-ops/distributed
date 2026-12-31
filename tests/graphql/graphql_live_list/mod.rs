@@ -27,7 +27,7 @@ use std::time::Duration;
 use async_graphql::Request;
 use common::graphql::{session, Db};
 use common::with_repository;
-use distributed::graphql::live_list::LiveList;
+use distributed::graphql::live_list::{Edit, LiveList};
 use distributed::graphql::{
     read, CmpOp, FilterExpr, GraphqlEngine, IdentityConfig, LitValue, Operand, Truth,
 };
@@ -108,10 +108,13 @@ impl<'a> Table<'a> {
             false => TableSqlDialect::Sqlite,
         };
         let Shape {
-            order_by, offset, ..
+            policy,
+            order_by,
+            offset,
+            ..
         } = &self.shapes[n];
         let order_by: Vec<_> = order_by.iter().map(|(c, d)| (c.as_str(), *d)).collect();
-        LiveList::new(self.schema, dialect, &order_by, limit, *offset)
+        LiveList::new(self.schema, dialect, policy, &order_by, limit, *offset)
     }
 
     fn lists(&self) -> Vec<Option<LiveList>> {
@@ -179,14 +182,20 @@ impl<'a> Table<'a> {
 
     /// The place of a row that the database returned.
     fn place(&self, list: &LiveList, row: &Json) -> Option<Place> {
-        let columns = self.schema.columns.iter();
-        let row: BTreeMap<_, _> = columns
-            .filter_map(|column| {
-                let name = column.column_name.as_str();
-                Some((name, read_back(&column.column_type, row.get(name)?)?))
-            })
-            .collect();
+        let row = self.values(row);
         list.place(|column| row.get(column))
+    }
+
+    /// What the database returned of a row, as a commit would publish it.
+    fn values(&self, row: &Json) -> RowValues {
+        let mut values = RowValues::new();
+        for column in &self.schema.columns {
+            let value = row.get(&column.column_name);
+            if let Some(value) = value.and_then(|value| read_back(&column.column_type, value)) {
+                values.insert(&column.column_name, value);
+            }
+        }
+        values
     }
 
     fn meets(&self, n: usize, row: &RowValues) -> Option<bool> {
@@ -269,8 +278,8 @@ async fn follow(
         return (2, None);
     };
     let limit = table.shapes[n].limit.unwrap_or(DEFAULT_LIMIT);
-    let mut pending = changes.iter();
-    while let Some(change) = pending.next() {
+    let mut how = 0;
+    for change in changes {
         let meets = match &change.row {
             Some(row) => table.meets(n, row),
             None => Some(false),
@@ -278,28 +287,31 @@ async fn follow(
         let Some(edit) = list.change(&held, change, meets) else {
             return (2, None);
         };
-        if let Some(from) = edit.from {
-            held.remove(from);
-        }
-        if let Some((to, place)) = edit.to {
-            held.insert(to, place);
-        }
-        held.truncate(limit);
-        if let Some(next) = edit.next {
+        let next = edit.next.clone();
+        apply(edit, &mut held, limit);
+        if let Some(next) = next {
+            how = 1;
             // The database has the commit's other rows already.
-            if pending.len() > 0 {
+            let found = table.ask(n, Some(&next)).await;
+            let found = found.first().map(|row| table.values(row));
+            let Some(edit) = list.answer(&held, found.as_ref()) else {
                 return (2, None);
-            }
-            for row in table.ask(n, Some(&next)).await {
-                match table.place(list, &row) {
-                    Some(place) => held.push(place),
-                    None => return (2, None),
-                }
-            }
-            return (1, Some(held));
+            };
+            apply(edit, &mut held, limit);
         }
     }
-    (0, Some(held))
+    (how, Some(held))
+}
+
+/// What a caller does with an edit, `next` or not.
+fn apply(edit: Edit, held: &mut Vec<Place>, limit: usize) {
+    if let Some(from) = edit.from {
+        held.remove(from);
+    }
+    if let Some((to, place)) = edit.to {
+        held.insert(to, place);
+    }
+    held.truncate(limit);
 }
 
 async fn check_seed(seed: u64, db: Db) -> Counts {

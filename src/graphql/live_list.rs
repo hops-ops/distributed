@@ -10,15 +10,16 @@
 //! compiler ends every `ORDER BY` with the primary key, ascending, so no two
 //! rows tie, and SQLite and Postgres order equal rows alike. Nothing else of a
 //! held row decides anything: a row that did not change still meets the
-//! filter. A keyset page needs nothing of its own either, its cursor is part of
-//! the filter.
+//! filter, or [`LiveList::new`] refuses the filter. A keyset page needs nothing
+//! of its own either, its cursor is part of the filter.
 //!
 //! # What only the database can tell
 //!
 //! - Whether a row meets the filter, when [`FilterExpr::met_by`] cannot say.
 //! - The place of a row whose value is not known or does not order here: JSON,
-//!   NaN (SQLite stores NULL for it) and the infinities, and on Postgres a
-//!   timestamp in a spelling that `time::instant` does not read.
+//!   NaN (SQLite stores NULL for it) and the infinities (no JSON answer holds
+//!   one as a number), and on Postgres a timestamp in a spelling that
+//!   `time::instant` does not read.
 //! - The row behind a full page. It was never sent, so a page that loses a row
 //!   asks for that one row ([`Edit::next`]).
 //! - The rows in front of an `offset`. They were never sent either. When one of
@@ -26,6 +27,20 @@
 //!   before. So a changed row that the page does not hold may have been one of
 //!   them, unless the list is sorted by nothing but its primary key: then the
 //!   row stood where it stands now.
+//!
+//! # What the caller owes
+//!
+//! - Every change to the table, one at a time and in the order of the commits.
+//!   A [`RowChange`] has no version: of two changes of one row that arrive the
+//!   wrong way round the older one stays, and nobody can tell. A repository
+//!   publishes a commit once it is done, when the next one may be done too, so
+//!   its channel alone does not promise that order.
+//! - The answer to [`Edit::next`], through [`LiveList::answer`]. The page takes
+//!   no change before.
+//!
+//! The database may be ahead of the changes, when it is asked for the list and
+//! when it answers `next`. The list is then SQL's again once it has taken the
+//! changes that the database was ahead of.
 
 use std::cmp::Ordering;
 
@@ -33,7 +48,7 @@ use base64::Engine as _;
 
 use super::filter::{CmpOp, FilterExpr, LitValue, Operand};
 use crate::read_model::RowChange;
-use crate::table::{ColumnType, RowValue, TableSchema, TableSqlDialect};
+use crate::table::{ColumnType, RowValue, RowValues, TableSchema, TableSqlDialect};
 use crate::time::instant;
 
 /// A list as its query asks for it, apart from the filter.
@@ -66,22 +81,38 @@ pub struct Edit {
     /// Counted without the row at `from`; and the row's new place.
     pub to: Option<(usize, Vec<RowValue>)>,
     /// The page is one row short and only the database has it: the first row
-    /// of the list, in its order and without its offset, that meets this too.
-    /// There may be none.
+    /// of the list, in its order, that meets this too. There may be none.
+    /// Until [`LiveList::answer`] is given it, the page ends with an empty
+    /// place, which is what `to` brings in.
     pub next: Option<FilterExpr>,
 }
 
 impl LiveList {
-    /// `order_by` has each column with its direction as GraphQL spells it;
-    /// `limit` and `offset` are what the statement binds. `None` when a column
-    /// has no order here: every change to the list then asks the database.
+    /// `filter` is the row policy and the client's `where`. `order_by` is what
+    /// the statement sorts by, each column with its direction as GraphQL spells
+    /// it: `compile::order_columns`, and not the argument of the query, of
+    /// which the compiler leaves out the columns that the role may not read.
+    /// `limit` and `offset` are what the statement binds.
+    ///
+    /// `None` when every change to the list has to ask the database: a column
+    /// has no order here, or a row may enter or leave without a change of its
+    /// own.
     pub fn new(
         schema: &TableSchema,
         dialect: TableSqlDialect,
+        filter: &FilterExpr,
         order_by: &[(&str, &str)],
         limit: usize,
         offset: usize,
     ) -> Option<Self> {
+        let is_instant = |name: &str| {
+            let mut columns = schema.columns.iter().filter(|c| c.column_name == name);
+            dialect == TableSqlDialect::Postgres
+                && columns.any(|c| c.column_type == ColumnType::Timestamp)
+        };
+        if !is_steady(filter, &is_instant) {
+            return None;
+        }
         let sort = |(name, direction): (&str, &str)| {
             let column = schema.columns.iter().find(|c| c.column_name == name)?;
             let descending = direction.starts_with("desc");
@@ -131,8 +162,9 @@ impl LiveList {
         change: &RowChange,
         meets: Option<bool>,
     ) -> Option<Edit> {
-        if self.limit == 0 {
-            return Some(Edit::default());
+        if held.last().is_some_and(Vec::is_empty) {
+            // The page awaits its last row, and is no list of its own.
+            return None;
         }
         let full = held.len() >= self.limit;
         let key = self.sort[self.sort.len() - self.key..].iter();
@@ -149,7 +181,7 @@ impl LiveList {
 
         let to = match &change.row {
             Some(row) if meets != Some(false) => {
-                let place = self.place(|column| row.get(column).or(change.key.get(column)))?;
+                let place = self.place(|column| row.get(column))?;
                 let rank = self.rank(held, &place)?;
                 if from.is_none() && !skipped && full && rank == held.len() {
                     // Behind the page, if it meets the filter at all.
@@ -186,15 +218,46 @@ impl LiveList {
             }
             None => None,
         };
-        let next = match full && to.is_none() {
+        let (to, next) = match to {
+            // The database may be ahead: the row it finds may have stood in
+            // front of the page, and nobody would see it leave.
+            None if full && self.offset > 0 => return None,
             // Whatever was behind the page is behind its last row.
-            true => Some(self.after(&held[last])?),
-            false => None,
+            None if full => (Some((last, Vec::new())), Some(self.after(&held[last])?)),
+            to => (to, None),
         };
         Some(Edit {
             from: Some(from),
             to,
             next,
+        })
+    }
+
+    /// What `found`, the row that [`Edit::next`] asked for, does to the page
+    /// `held` that awaits it. `None` when only the database can tell the list:
+    /// the row has no place, or the page holds it already. Then the database is
+    /// ahead of a change that moves the row to the end, and there may be
+    /// another to take its old place.
+    pub fn answer(&self, held: &[Vec<RowValue>], found: Option<&RowValues>) -> Option<Edit> {
+        let (awaited, held) = held.split_last()?;
+        if !awaited.is_empty() {
+            return None;
+        }
+        let to = match found {
+            Some(row) => {
+                let place = self.place(|column| row.get(column))?;
+                let key = &place[place.len() - self.key..];
+                if held.iter().any(|held| held.ends_with(key)) {
+                    return None;
+                }
+                Some((held.len(), place))
+            }
+            None => None,
+        };
+        Some(Edit {
+            from: Some(held.len()),
+            to,
+            next: None,
         })
     }
 
@@ -281,6 +344,30 @@ impl LiveList {
             tied.push(equal);
         }
         Some(FilterExpr::Or(any))
+    }
+}
+
+/// Whether a row that does not change always or never meets `filter`. A
+/// relationship may lead to a row that does change, and Postgres may read a
+/// time off its clock (`now`), if `is_instant` says that the column is one.
+fn is_steady(filter: &FilterExpr, is_instant: &dyn Fn(&str) -> bool) -> bool {
+    let compares = |column: &str, operands: &[Operand]| {
+        let fixed = |operand: &Operand| match operand {
+            Operand::Lit(LitValue::String(text)) => instant(text).is_some(),
+            Operand::Lit(_) => true,
+            Operand::Claim(_) => false,
+        };
+        !is_instant(column) || operands.iter().all(fixed)
+    };
+    match filter {
+        FilterExpr::And(filters) | FilterExpr::Or(filters) => {
+            filters.iter().all(|filter| is_steady(filter, is_instant))
+        }
+        FilterExpr::Not(filter) => is_steady(filter, is_instant),
+        FilterExpr::Rel { .. } => false,
+        FilterExpr::Cmp { column, rhs, .. } => compares(column, std::slice::from_ref(rhs)),
+        FilterExpr::In { column, values, .. } => compares(column, values),
+        FilterExpr::IsNull { .. } => true,
     }
 }
 

@@ -1,7 +1,8 @@
 //! What SQLite and Postgres order in the same way and what not, each shown by
 //! the database, and that the rules know.
 
-use common::graphql::Db;
+use async_graphql::Request;
+use common::graphql::{session, Db};
 use common::on_each_dialect;
 use distributed::graphql::{col, FilterExpr};
 use distributed::read_model::RowChange;
@@ -12,7 +13,7 @@ use distributed::table::{
 use serde_json::json;
 
 use super::generate::{self, Shape, COLUMNS, DIRECTIONS};
-use super::{follow, Place, Table};
+use super::{follow, Place, Table, TABLE, USER};
 
 /// More than any type has values: the others are NULL.
 const ROWS: usize = 22;
@@ -237,7 +238,34 @@ pub async fn a_key_may_be_spelled_in_two_ways(db: Db) {
     assert!(held.iter().flatten().all(|held| held.len() == rows));
 }
 
+/// Both sort the infinities at the ends, but the places of a list are read from
+/// its answer, and JSON has no such number: SQLite fails the query, Postgres
+/// writes text. So a list that gets one asks.
+pub async fn an_infinite_float_has_no_place(db: Db) {
+    let schema = schema(ColumnType::Text);
+    let table = Table::new(&db, schema, vec![list(everything(), &[("score", "asc")])]).await;
+    let list = table.list(0, 10).expect("a list");
+    for (infinite, written) in [
+        (f64::INFINITY, "Infinity"),
+        (f64::NEG_INFINITY, "-Infinity"),
+    ] {
+        let values = vec![("score", RowValue::F64(infinite))];
+        let changes = table.commit(vec![row(schema, text("a"), values)]).await;
+        assert_eq!(list.change(&[], &changes[0], Some(true)), None);
+
+        let request = Request::new(format!("{{ {TABLE} {{ score }} }}"));
+        let answer = table.engine.execute(&session("list0", USER), request).await;
+        if db.is_postgres() {
+            let rows = answer.data.into_json().expect("JSON");
+            assert_eq!(rows, json!({ TABLE: [{ "score": written }] }));
+        } else {
+            assert!(!answer.errors.is_empty(), "{answer:?}");
+        }
+    }
+}
+
 on_each_dialect! { ;
+    an_infinite_float_has_no_place,
     every_value_has_its_place,
     where_the_databases_differ,
     a_key_may_be_spelled_in_two_ways,
