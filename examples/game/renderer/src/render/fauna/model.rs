@@ -17,9 +17,10 @@ pub struct Mesh<'a> {
     pub indices: &'a [u32],
     pub joints: &'a [u16],
     pub weights: &'a [f32],
-    /// Roughness and metalness.
+    /// Roughness, metalness and how far the coat's tiles tilt the light,
+    /// which is 0 without tiles.
     pub surface: &'a [f32],
-    /// Where each vertex lies in the coat picture. Empty without one.
+    /// Where each vertex lies in the coat's picture or tiles. Empty without.
     pub uvs: &'a [f32],
 }
 
@@ -46,7 +47,7 @@ impl Mesh<'_> {
                 ));
             }
         }
-        // A model without a picture has none.
+        // A model without a picture or tiles has none.
         if !self.uvs.is_empty() && self.uvs.len() != vertices * 2 {
             return Err(format!(
                 "{} uvs, expected 2 for each of {vertices} vertices",
@@ -80,8 +81,15 @@ impl Mesh<'_> {
             }
         }
         match self.surface {
-            [r, m] if [r, m].iter().all(|v| (0. ..=1.).contains(*v)) => Ok(()),
-            other => Err(format!("surface {other:?} is no [roughness, metalness]")),
+            [r, m, relief]
+                if [r, m].iter().all(|v| (0. ..=1.).contains(*v))
+                    && (0. ..=2.).contains(relief) =>
+            {
+                Ok(())
+            }
+            other => Err(format!(
+                "surface {other:?} is no [roughness, metalness, relief]"
+            )),
         }
     }
 }
@@ -104,6 +112,17 @@ pub fn matrices(
     Ok(matrices
         .iter()
         .map(|m| Matrix4::from_cols_array(&m.map(f64::from))))
+}
+
+/// The side in texels of the two square RGBA tiles of a coat.
+pub fn tile_side(pigment: usize, relief: usize) -> Result<u32, String> {
+    let side = (pigment / 4).isqrt();
+    match u32::try_from(side) {
+        Ok(texels) if side > 0 && pigment == side * side * 4 && relief == pigment => Ok(texels),
+        _ => Err(format!(
+            "tiles of {pigment} and {relief} bytes are no two squares of one size"
+        )),
+    }
 }
 
 /// Every species near and far, for as long as the renderer lives.
@@ -148,6 +167,16 @@ mod tests {
     use super::*;
     use glam::{DMat4, DVec3, DVec4};
 
+    #[test]
+    fn the_tiles_of_a_coat_are_two_squares_of_one_size() {
+        assert_eq!(tile_side(256 * 256 * 4, 256 * 256 * 4), Ok(256));
+        assert_eq!(tile_side(4, 4), Ok(1));
+        for (pigment, relief) in [(0, 0), (3, 3), (4 * 6, 4 * 6), (16, 4), (4, 16)] {
+            let refusal = tile_side(pigment, relief).unwrap_err();
+            assert!(refusal.contains("no two squares"), "{refusal}");
+        }
+    }
+
     const TRIANGLE: Mesh<'static> = Mesh {
         bones: 2,
         positions: &[0., 0., 0., 1., 0., 0., 0., 1., 0.],
@@ -156,7 +185,7 @@ mod tests {
         indices: &[0, 1, 2],
         joints: &[0, 1, 0, 0, 0, 1, 0, 0, 1, 0, 0, 0],
         weights: &[1., 0., 0., 0., 0.25, 0.75, 0., 0., 1., 0., 0., 0.],
-        surface: &[0.8, 0.],
+        surface: &[0.8, 0., 0.],
         uvs: &[],
     };
 
@@ -231,7 +260,7 @@ mod tests {
         );
         refused(
             Mesh {
-                surface: &[0.8],
+                surface: &[0.8, 0.],
                 ..TRIANGLE
             },
             "surface",
@@ -283,14 +312,14 @@ mod tests {
         );
         refused(
             Mesh {
-                surface: &[1.2, 0.],
+                surface: &[1.2, 0., 0.],
                 ..TRIANGLE
             },
             "surface",
         );
         refused(
             Mesh {
-                surface: &[f32::NAN, 0.],
+                surface: &[f32::NAN, 0., 0.],
                 ..TRIANGLE
             },
             "surface",

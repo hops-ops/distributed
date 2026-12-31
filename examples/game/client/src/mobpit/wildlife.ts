@@ -16,8 +16,12 @@ export type FaunaView = {
 		key: string, level: number, bones: number, positions: Float32Array, normals: Float32Array, colors: Float32Array,
 		indices: Uint32Array, joints: Uint16Array, weights: Float32Array, surface: Float32Array,
 		/** Two for each vertex of a textured model, with its decoded picture. The renderer closes it. */
-		uvs: Float32Array, coat: unknown
+		uvs: Float32Array, coat: unknown,
+		/** The kind of coat that repeats over `uvs`, registered before. Empty without. */
+		tiles: string
 	): void;
+	/** A kind of coat: two square RGBA pictures, its strands in grey and their normals. */
+	faunaCoat(kind: string, pigment: Uint8Array, relief: Uint8Array): void;
 	faunaSpawn(key: string): number;
 	faunaPose(id: number, level: number, palette: Float32Array): boolean;
 	faunaClear(): void;
@@ -33,8 +37,13 @@ type Part = {
 	copies: number;
 	pivot: Vec;
 	geo: { attributes: Record<string, Attribute | undefined>; index: { array: ArrayLike<number> } | null };
-	mat: { roughness?: number; metalness?: number; transparent?: boolean };
+	mat: {
+		roughness?: number; metalness?: number; transparent?: boolean;
+		/** A groomed coat: its kind, its two tiles and how far the second tilts the light. */
+		name?: string; map?: Tile | null; normalMap?: Tile | null; normalScale?: { x: number }; roughnessMap?: unknown;
+	};
 };
+type Tile = { image: { data: Uint8Array } };
 /** One level of an animaJS model. The near level links the far one. */
 /** `foot` is the height of the soles under the body's origin, a negative number. */
 export type Model = { key: string; span: number; foot: number; anchors: { skin?: number }; parts: Part[]; distant?: Model };
@@ -69,6 +78,10 @@ export function mesh(level: Model) {
 	const vertices = drawn.reduce((sum, { part, skinned }) => sum + count(part) * (skinned ? 1 : part.copies), 0);
 	const triangles = drawn.reduce((sum, { part, skinned }) => sum + (part.geo.index?.array.length ?? count(part) * 3) * (skinned ? 1 : part.copies), 0);
 	const mapped = drawn.some(({ part }) => part.geo.attributes.uv);
+	const coat = level.parts[0]?.mat;
+	const tiled = !!(coat?.map && coat.normalMap);
+	// One material draws the whole animal.
+	if (tiled && drawn.length > 1) throw new TypeError(`${level.key} has tiles on one part of ${drawn.length}`);
 	const out = {
 		bones: bones(level),
 		positions: new Float32Array(vertices * 3),
@@ -77,9 +90,12 @@ export function mesh(level: Model) {
 		indices: new Uint32Array(triangles),
 		joints: new Uint16Array(vertices * 4),
 		weights: new Float32Array(vertices * 4),
-		surface: new Float32Array([level.parts[0]?.mat.roughness ?? 0.8, level.parts[0]?.mat.metalness ?? 0]),
-		/** Empty for a model without a picture. */
-		uvs: new Float32Array(mapped ? vertices * 2 : 0)
+		/** Roughness, metalness and the relief of a tiled coat. */
+		surface: new Float32Array([coat?.roughness ?? 0.8, coat?.metalness ?? 0, tiled ? coat!.normalScale?.x ?? 1 : 0]),
+		/** Empty for a model without a picture or tiles. */
+		uvs: new Float32Array(mapped ? vertices * 2 : 0),
+		/** The coat that repeats over `uvs`. A textured model has a picture instead. */
+		tiles: tiled ? { kind: coat!.name ?? 'coat', pigment: coat!.map!.image.data, relief: coat!.normalMap!.image.data } : undefined
 	};
 	let vertex = 0;
 	let index = 0;
@@ -362,16 +378,24 @@ async function runtime(root: string, read: Read): Promise<Runtime> {
 		sampler: motion.makeWildlifePose,
 		parse: (glb) => new loader.GLTFLoader().parseAsync(glb, ''),
 		// The strands share the coat's vertices and joints, so they cost no
-		// draw. The coat tiles animaJS also makes need its own material.
+		// draw. A skin is groomed too: it gets tiles of strands to repeat over
+		// it. A bird's tiles cover some of its parts, and one material draws
+		// them all, so it gets the strands alone.
 		fur: (level) => {
-			const close: Model | undefined = detail.addCloseDetail(level, { coat: false }).close;
-			return close ? { ...level, parts: close.parts } : level;
+			const close: Model | undefined = detail.addCloseDetail(level, { coat: (level.anchors.skin ?? 0) > 0 }).close;
+			if (!close) return level;
+			// A groomed coat keeps its roughness in a ramp for each vertex,
+			// which the renderer's material has not. The skin's own stays.
+			close.parts.forEach((part, i) => {
+				if (part.mat.roughnessMap) part.mat.roughness = level.parts[i]!.mat.roughness;
+			});
+			return { ...level, parts: close.parts };
 		}
 	};
 }
 
-// Near meshes have about forty thousand triangles. Only the closest few
-// animals use them, and only inside this many body spans.
+// Near meshes have about fifty thousand triangles with their strands. Only
+// the closest few animals use them, and only inside this many body spans.
 const NEAR_SPANS = 8;
 const NEAR_ANIMALS = 6;
 const LIMIT = 24;
@@ -465,7 +489,12 @@ export function wildlife(root: string, { read = download, picture = decode, only
 		if (seen.has(name)) return;
 		seen.add(name);
 		const m = mesh(level);
-		view.faunaModel(level.key, index, m.bones, m.positions, m.normals, m.colors, m.indices, m.joints, m.weights, m.surface, m.uvs, m.uvs.length ? decoded.get(view)?.get(level.key) : undefined);
+		const coat = m.tiles && `coat ${m.tiles.kind}`;
+		if (coat && !seen.has(coat)) {
+			seen.add(coat);
+			view.faunaCoat(m.tiles!.kind, m.tiles!.pigment, m.tiles!.relief);
+		}
+		view.faunaModel(level.key, index, m.bones, m.positions, m.normals, m.colors, m.indices, m.joints, m.weights, m.surface, m.uvs, m.uvs.length && !m.tiles ? decoded.get(view)?.get(level.key) : undefined, m.tiles?.kind ?? '');
 	}
 
 	async function enter(run: Runtime, view: FaunaView, room: Room, conditions: Conditions, key: string, players: readonly Observer[], current: () => boolean): Promise<void> {

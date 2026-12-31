@@ -1,9 +1,52 @@
 //! Animals whose shapes and poses come from the client. It hands over a mesh
 //! for each species and level once, and the bones of each animal every frame.
 use super::*;
-use distributed_game_three::three_rs_wasm::{deformation::Skin, material::Filter, scene::Scene};
+use distributed_game_three::three_rs_wasm::{
+    deformation::Skin,
+    material::{Filter, Wrapping},
+    math::Vector2,
+    scene::Scene,
+};
 pub(super) mod model;
 use model::{Mesh as Arrays, Species};
+
+/// A patch of coat that repeats over an animal: its strands as shades of
+/// grey, and which way each one tilts the light.
+#[derive(Clone)]
+pub(super) struct Tiles {
+    pigment: Arc<Texture>,
+    relief: Arc<Texture>,
+}
+
+impl Tiles {
+    /// Two square RGBA pictures of one size, neither of them sRGB.
+    pub fn new(pigment: &[u8], relief: &[u8]) -> Result<Self, String> {
+        let side = model::tile_side(pigment.len(), relief.len())?;
+        let tile = |rgba: &[u8]| {
+            let mut tile =
+                Texture::from_rgba(side, side, rgba.to_vec(), false).map_err(|e| e.to_string())?;
+            tile.wrap_s = Wrapping::Repeat;
+            tile.wrap_t = Wrapping::Repeat;
+            // Rows as they were written, like the picture of a textured model.
+            tile.flip_y = false;
+            tile.anisotropy = 4;
+            tile.min_filter = Some(Filter::Linear);
+            tile.mipmap_filter = Some(Filter::Linear);
+            Ok::<_, String>(Arc::new(tile))
+        };
+        Ok(Self {
+            pigment: tile(pigment)?,
+            relief: tile(relief)?,
+        })
+    }
+}
+
+/// What the `uvs` of a model point into.
+pub(super) enum Coat {
+    /// The picture of a textured model, which the renderer closes.
+    Picture(Texture),
+    Tiles(Tiles),
+}
 
 pub(super) struct Model {
     geometry: Arc<BufferGeometry>,
@@ -12,15 +55,15 @@ pub(super) struct Model {
 }
 
 impl Model {
-    /// `coat` is the picture of a textured model, which then has `uvs`.
+    /// A model with a `coat` has `uvs`, and no other has.
     pub fn new(
         arrays: &Arrays,
         programs: &avatar::Programs,
-        coat: Option<Texture>,
+        coat: Option<Coat>,
     ) -> Result<Self, String> {
         arrays.check()?;
         if coat.is_some() == arrays.uvs.is_empty() {
-            return Err("a coat picture and uvs come together".into());
+            return Err("a coat and uvs come together".into());
         }
         let floats = |values: &[f32], each| {
             BufferAttribute::new(values.to_vec(), each, false)
@@ -49,14 +92,28 @@ impl Model {
         }
         // The dye, which is black at 0.
         look.properties_mut().vertex_uniforms[6] = [1., 1., 1., 0.];
-        if let Some(mut picture) = coat {
-            // As a glTF base colour: the first row of the picture is v = 0.
-            picture.flip_y = false;
-            picture.anisotropy = 4;
-            picture.min_filter = Some(Filter::Linear);
-            picture.mipmap_filter = Some(Filter::Linear);
-            // The vertex colours shade it.
-            look.properties_mut().map = Some(Arc::new(picture));
+        match coat {
+            Some(Coat::Picture(mut picture)) => {
+                // As a glTF base colour: the first row of the picture is v = 0.
+                picture.flip_y = false;
+                picture.anisotropy = 4;
+                picture.min_filter = Some(Filter::Linear);
+                picture.mipmap_filter = Some(Filter::Linear);
+                // The vertex colours shade it.
+                look.properties_mut().map = Some(Arc::new(picture));
+            }
+            Some(Coat::Tiles(tiles)) => {
+                // The strands shade the vertex colours around a grey of 211,
+                // which animaJS's own material lifts to white.
+                look.properties_mut().color = Color(Vector3::splat(255. / 211.));
+                look.properties_mut().map = Some(tiles.pigment);
+                // The plainer shadings have no relief.
+                if let Material::Standard(m) = look {
+                    m.normal_map = Some(tiles.relief);
+                    m.normal_scale = Vector2::splat(f64::from(arrays.surface[2]));
+                }
+            }
+            None => {}
         }
         Ok(Self {
             geometry: Arc::new(geometry),
@@ -131,6 +188,8 @@ impl Animal {
 #[derive(Default)]
 pub(super) struct Fauna {
     pub models: Species<Model>,
+    /// By the name the client gave each kind of coat.
+    pub coats: HashMap<String, Tiles>,
     animals: HashMap<u32, Animal>,
     last: u32,
 }
@@ -216,7 +275,7 @@ impl Fauna {
             indices: &[0; 3],
             joints: &[0; 4],
             weights: &[1., 0., 0., 0.],
-            surface: &[1., 0.],
+            surface: &[1., 0., 0.],
             uvs: &[],
         };
         let mut probe = Animal::new(scene, "warm-up")?;

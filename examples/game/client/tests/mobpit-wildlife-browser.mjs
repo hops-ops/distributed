@@ -37,26 +37,33 @@ test('a habitat room has animals on its ground, and the grid has none', { timeou
 	}
 });
 
-test('a textured species is drawn in detail with its picture', { timeout: 240_000 }, async () => {
+/** Two of a species alone in a room, one of them drawn in detail. */
+async function closeUp(species, triangles, shot) {
 	const h = await startBrowserPit();
 	try {
-		const { page, errors } = await openPit(h, 'webgpu', 'Ranger', 'pit.0.0', { world: 'habitats', weather: 'clear', hour: '13', wildlife: 'horse' });
+		const { page, errors } = await openPit(h, 'webgpu', 'Ranger', 'pit.0.0', { world: 'habitats', weather: 'clear', hour: '13', wildlife: species });
 		await page.waitForFunction(() => window.mobpit.pit.arrival.snapshot()?.status === 'playable' && window.mobpit.wildlife.animals().length > 0);
-		assert.deepEqual(await page.evaluate(() => window.mobpit.wildlife.animals().map((animal) => animal.key)), ['horse', 'horse']);
-		// The detailed level is for animals near the player. Stand the eye by a horse.
+		assert.deepEqual(await page.evaluate(() => window.mobpit.wildlife.animals().map((animal) => animal.key)), [species, species]);
+		// The detailed level is for animals near the player. Stand the eye by one.
 		await page.evaluate(() => {
 			const life = window.mobpit.wildlife;
 			const frame = life.frame.bind(life);
 			life.frame = (view, room, conditions, dt, eye, observers) => {
-				const [horse] = life.animals();
-				return frame(view, room, conditions, dt, horse ? { id: 'eye', x: horse.x + 1, y: horse.y } : eye, observers);
+				const [animal] = life.animals();
+				return frame(view, room, conditions, dt, animal ? { id: 'eye', x: animal.x + 1, y: animal.y } : eye, observers);
 			};
 		});
-		// Its near mesh has 40 940 triangles. The renderer refuses one without its picture.
-		await page.waitForFunction(() => window.mobpit.renderer.faunaStats()[3] >= 40_000, undefined, { timeout: 120_000 });
-		if (screenshotDir) await picture(page, { path: join(screenshotDir, 'wildlife-textured.png') });
+		await page.waitForFunction((count) => window.mobpit.renderer.faunaStats()[3] >= count, triangles, { timeout: 120_000 });
+		if (screenshotDir) await picture(page, { path: join(screenshotDir, shot) });
 		assert.deepEqual(errors, []);
 	} finally {
 		await h.stop();
 	}
-});
+}
+
+// Its near mesh has 40 940 triangles. The renderer refuses one without its picture.
+test('a textured species is drawn in detail with its picture', { timeout: 240_000 }, () => closeUp('horse', 40_000, 'wildlife-textured.png'));
+
+// Its near mesh has 35 184 triangles and 11 540 strands, and uvs into the
+// tiles of a fleece. The renderer refuses one whose tiles it does not have.
+test('a plain mammal is drawn in detail with strands and a tiled coat', { timeout: 240_000 }, () => closeUp('sheep', 46_724, 'wildlife-fleece.png'));

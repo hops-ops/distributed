@@ -47,7 +47,8 @@ test('rigid parts become bones of one mesh and transparent parts are left out', 
 	assert.deepEqual(Array.from(m.joints).filter((_, i) => i % 4 === 0), [0, 0, 0, 2, 2, 2, 3, 3, 3]);
 	assert.deepEqual(Array.from(m.weights).filter((_, i) => i % 4 === 0), Array(9).fill(1));
 	assert.deepEqual(Array.from(m.colors.subarray(9, 18)), [1, 0, 0, 0, 1, 0, 0, 0, 1]);
-	assert.deepEqual(Array.from(m.surface), [0.699999988079071, 0]);
+	assert.deepEqual(Array.from(m.surface), [0.699999988079071, 0, 0]);
+	assert.equal(m.tiles, undefined);
 });
 
 test('a skinned coat keeps its own joints and weights', () => {
@@ -66,6 +67,20 @@ test('a textured coat keeps where each vertex lies in its picture', () => {
 	assert.deepEqual(Array.from(m.uvs, (v) => +v.toFixed(4)), [0, 1, 0.2, 0, 1, 0.5]);
 	const plain = mesh({ ...deer, parts: [part('coat', [0, 0, 0], { ...deer.parts[0].geo, attributes: { ...deer.parts[0].geo.attributes, uv: attribute(new Float32Array([0, 1, 0.25, 0, 1, 0.5]), 2) } })] });
 	assert.deepEqual(Array.from(plain.uvs), [0, 1, 0.25, 0, 1, 0.5]);
+	assert.equal(plain.tiles, undefined, 'a picture is no tile');
+});
+
+test('a groomed coat hands over its tiles and how far they tilt the light', () => {
+	const uv = attribute(new Float32Array([-2, 1.5, 0.25, 0, 7, 0.5]), 2);
+	const tile = (value) => ({ image: { data: new Uint8Array(16).fill(value) } });
+	const mat = { name: 'fur coat', roughness: 0.79, map: tile(211), normalMap: tile(128), normalScale: { x: 0.582 } };
+	const groomed = part('coat', [0, 0, 0], { ...deer.parts[0].geo, attributes: { ...deer.parts[0].geo.attributes, uv } }, { mat });
+	const m = mesh({ ...deer, parts: [groomed] });
+	assert.deepEqual(Array.from(m.uvs), [-2, 1.5, 0.25, 0, 7, 0.5]);
+	assert.deepEqual(Array.from(m.surface, (v) => +v.toFixed(3)), [0.79, 0, 0.582]);
+	assert.deepEqual([m.tiles.kind, m.tiles.pigment[0], m.tiles.relief[0]], ['fur coat', 211, 128]);
+	// One material draws an animal, so tiles cover all of it or none.
+	assert.throws(() => mesh({ ...deer, parts: [groomed, part('horn', [0, 0, 0])] }), /tiles on one part of 2/);
 });
 
 test('a palette places joints and parts in the world as animaJS does', () => {
@@ -270,12 +285,17 @@ test('a woodland room fills with posed animals that react to a player', { skip: 
 		return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
 	};
 	const models = new Map();
+	const coats = new Set();
 	const posed = new Map();
 	let cleared = 0;
 	const view = {
-		faunaModel(key, level, count, positions, normals, colors, indices, joints, weights, surface, uvs, coat) {
-			assert.equal(uvs.length, coat ? (positions.length / 3) * 2 : 0);
-			assert.ok(uvs.every((v) => v >= 0 && v <= 1));
+		faunaCoat: (kind) => void coats.add(kind),
+		faunaModel(key, level, count, positions, normals, colors, indices, joints, weights, surface, uvs, coat, tiles) {
+			assert.equal(uvs.length, coat || tiles ? (positions.length / 3) * 2 : 0);
+			// A picture is laid out once. Tiles repeat.
+			assert.ok(tiles ? uvs.every(Number.isFinite) : uvs.every((v) => v >= 0 && v <= 1));
+			assert.ok(!tiles || (coats.has(tiles) && !coat), `${key} names tiles the renderer has`);
+			assert.equal(surface[2] > 0, !!tiles);
 			assert.equal(positions.length, normals.length);
 			assert.equal(positions.length, colors.length);
 			assert.equal(joints.length / 4, positions.length / 3);
@@ -283,7 +303,7 @@ test('a woodland room fills with posed animals that react to a player', { skip: 
 			assert.ok(joints.every((j) => j < count));
 			assert.ok(indices.every((i) => i < positions.length / 3));
 			assert.ok(colors.every((c) => c >= 0 && c <= 1));
-			assert.equal(surface.length, 2);
+			assert.equal(surface.length, 3);
 			models.set(`${key}/${level}`, { bones: count, triangles: indices.length / 3, coat });
 		},
 		faunaSpawn: (key) => (posed.set(posed.size + 1, { key, frames: 0 }), posed.size),
@@ -350,7 +370,7 @@ test('a woodland room fills with posed animals that react to a player', { skip: 
 // A renderer with a flat dry floor that keeps nothing.
 const plain = () => {
 	let spawned = 0;
-	return { faunaModel() {}, faunaSpawn: () => ++spawned, faunaPose: (id, level, palette) => palette.length > 0, faunaClear() {}, faunaGround: () => new Float32Array([0, NaN]) };
+	return { faunaModel() {}, faunaCoat() {}, faunaSpawn: () => ++spawned, faunaPose: (id, level, palette) => palette.length > 0, faunaClear() {}, faunaGround: () => new Float32Array([0, NaN]) };
 };
 const file = async (url) => {
 	const bytes = await readFile(new URL(url));
@@ -415,7 +435,7 @@ test('a textured species is drawn in detail once its picture is decoded', { skip
 	const noon = { hour: 13, year: 0.3, weather: 'fair' };
 	const renderer = () => {
 		const models = [];
-		return { ...plain(), models, faunaModel: (key, level, ...rest) => void models.push({ key, level, uvs: rest.at(-2), coat: rest.at(-1) }) };
+		return { ...plain(), models, faunaModel: (key, level, ...rest) => void models.push({ key, level, uvs: rest.at(-3), coat: rest.at(-2), tiles: rest.at(-1) }) };
 	};
 	const pictures = [];
 	const picture = async (jpeg) => (pictures.push(new Uint8Array(jpeg).subarray(0, 2).join()), { picture: pictures.length });
@@ -427,6 +447,7 @@ test('a textured species is drawn in detail once its picture is decoded', { skip
 	assert.deepEqual(first.models.find((m) => m.level === 1).uvs.length, 0, 'the far level has vertex colours only');
 	assert.ok(near(first).uvs.length > 50_000);
 	assert.deepEqual(near(first).coat, { picture: 1 });
+	assert.equal(near(first).tiles, '', 'a picture is all the coat it has');
 	// A JPEG, as it was downloaded.
 	assert.deepEqual(pictures, ['255,216']);
 	// A renderer closes its pictures, so the next one gets its own.
@@ -443,7 +464,7 @@ test('a textured species is drawn in detail once its picture is decoded', { skip
 	assert.match(String(warn.mock.calls[0].arguments[0]), /No coat for horse/);
 });
 
-test('the near level of a plain mammal and of a bird carries fur and feather strands', { skip: !built && 'run `npm run build:renderer`', timeout: 120_000 }, async () => {
+test('a plain mammal near by wears strands and a tiled coat, and a bird wears strands', { skip: !built && 'run `npm run build:renderer`', timeout: 120_000 }, async () => {
 	const room = { seed: 3, x: 0, y: 0, size: 40, biome: 2, city: false, obstacles: [] };
 	const noon = { hour: 13, year: 0.3, weather: 'fair' };
 	const [{ animalLibrary }, { GLTFLoader }] = await Promise.all([import(new URL('anima/index.js', fauna).href), import(new URL('three/loaders/GLTFLoader.js', fauna).href)]);
@@ -451,25 +472,49 @@ test('the near level of a plain mammal and of a bird carries fur and feather str
 		const glb = gunzipSync(await readFile(new URL(`glb/${name}.glbz`, fauna)));
 		return new GLTFLoader().parseAsync(glb.buffer.slice(glb.byteOffset, glb.byteOffset + glb.byteLength), '');
 	};
-	/** Triangles of a near level as its file holds it. */
-	const stored = async (key) => mesh(animalLibrary(await parse(key), await parse(`${key}-far`)).get(key)).indices.length / 3;
+	/** A near level as its file holds it. */
+	const stored = async (key) => mesh(animalLibrary(await parse(key), await parse(`${key}-far`)).get(key));
 	// animaJS grows 11,540 strands on a skinned coat, and 3,740, 1,460 and
 	// 2,190 on the body, head and mantle of a bird. A strand is a triangle.
-	for (const [key, strands] of [['red-deer', 11_540], ['blackbird', 7_390]]) {
+	for (const [key, strands, kind] of [['red-deer', 11_540, 'fur coat'], ['sheep', 11_540, 'fleece coat'], ['blackbird', 7_390, '']]) {
 		const levels = new Map();
+		const coats = [];
 		const view = {
 			...plain(),
-			faunaModel(name, level, count, positions, normals, colors, indices, joints, weights) {
+			faunaCoat: (name, pigment, relief) => void coats.push({ name, pigment, relief }),
+			faunaModel(name, level, count, positions, normals, colors, indices, joints, weights, surface, uvs, coat, tiles) {
 				assert.ok(positions.every(Number.isFinite) && normals.every(Number.isFinite), `${name} is finite`);
 				assert.ok(colors.every((c) => c >= 0 && c <= 1), `${name} keeps its colours in range`);
 				assert.ok(joints.every((j) => j < count), `${name} hangs on its own bones`);
 				for (let v = 0; v < weights.length; v += 4) assert.ok(Math.abs(weights[v] + weights[v + 1] + weights[v + 2] + weights[v + 3] - 1) < 1e-3, `${name} is fully weighted`);
-				levels.set(level, indices.length / 3);
+				assert.equal(coat, undefined);
+				levels.set(level, { triangles: indices.length / 3, vertices: positions.length / 3, uvs, surface: Array.from(surface), tiles, coats: coats.length });
 			}
 		};
 		const life = wildlife(fauna.href, { read: file, only: [key] });
 		await approach(life, view, room, noon, () => levels.has(0));
-		assert.equal(levels.get(0), (await stored(key)) + strands, key);
-		assert.ok(levels.get(1) < 3_000, `${key} keeps a far level without strands`);
+		const [near, far, plainer] = [levels.get(0), levels.get(1), await stored(key)];
+		assert.equal(near.triangles, plainer.indices.length / 3 + strands, key);
+		assert.ok(far.triangles < 3_000, `${key} keeps a far level without strands`);
+		assert.deepEqual([far.tiles, far.uvs.length, far.surface[2]], ['', 0, 0]);
+		assert.equal(near.tiles, kind);
+		// The skin's own roughness, not the 1 of animaJS's groomed material.
+		assert.deepEqual(near.surface.slice(0, 2), Array.from(plainer.surface.slice(0, 2)));
+		if (!kind) {
+			assert.deepEqual([near.uvs.length, near.surface[2], coats.length], [0, 0, 0]);
+			continue;
+		}
+		// The renderer had the tiles before the model that names them.
+		assert.equal(near.coats, 1);
+		assert.deepEqual(coats.map((c) => [c.name, c.pigment.length, c.relief.length]), [[kind, 256 * 256 * 4, 256 * 256 * 4]]);
+		assert.equal(near.uvs.length, near.vertices * 2);
+		assert.ok(near.uvs.every(Number.isFinite));
+		// They repeat: a coat spans many tiles.
+		assert.ok(near.uvs.reduce((a, b) => Math.max(a, b)) - near.uvs.reduce((a, b) => Math.min(a, b)) > 3);
+		assert.ok(near.surface[2] > 0.3 && near.surface[2] < 0.7, `relief of ${near.surface[2]}`);
+		// A renderer keeps its own tiles, so the next one is sent them too.
+		levels.clear();
+		await approach(life, { ...view }, room, noon, () => levels.has(0));
+		assert.equal(coats.length, 2);
 	}
 });
