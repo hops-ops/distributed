@@ -1,6 +1,6 @@
 //! Small, bounded corrections in the shared mat frame. Contact follows an
 //! admitted action and never changes the outcome in the simulation.
-use super::{Action, Body, Bout, Pose, Q, V};
+use super::{Action, Body, Bout, Exchange, Pose, Q, V};
 use crate::locomotion::{bend, smooth};
 
 struct Arm {
@@ -220,6 +220,36 @@ impl Body<'_> {
     }
 }
 
+// Take the right sleeve with the left hand through the lift. Release it
+// before impact, when the landing partner needs an arm free to breakfall.
+fn hold_throw(poses: &mut [Pose; 2], rigs: &[Body<'_>; 2], p: Exchange, t: f64) {
+    let Some(impact) = p.action.impact() else {
+        return;
+    };
+    let engage = smooth((t - 5.) / 8.);
+    let hold = engage * smooth((f64::from(impact) - 3. - t) / 8.);
+    if hold == 0. {
+        return;
+    }
+    let i = p.lead;
+    let other = 1 - i;
+    let b = rigs[other].arm(&poses[other], 0);
+    let sleeve = b.elbow.lerp(b.hand, 0.7);
+    // Approach the near surface of the forearm from our elbow.
+    let along = (b.hand - b.elbow).normalize_or(V::Z);
+    let approach = rigs[i].arm(&poses[i], 1).elbow - sleeve;
+    let normal = (approach - along * approach.dot(along)).normalize_or(V::Y);
+    rigs[i].reach(&mut poses[i], 1, sleeve + normal * 0.056, hold, false);
+    if p.action == Action::Hip {
+        // The shirt grip turns with the belt and releases before the sleeve
+        // so the throwing arm can open as the hips pass overhead.
+        let f = &poses[other].frame;
+        let waist = rigs[other].rest + f.hips + f.q[0] * V::new(0.19, 0.144, -0.046);
+        let wrap = engage * smooth((26. - t) / 5.);
+        rigs[i].reach(&mut poses[i], 0, waist, wrap, false);
+    }
+}
+
 pub(super) fn meet(poses: &mut [Pose; 2], rigs: &[Body<'_>; 2], bout: &Bout, alpha: f64) {
     if let Some(p) = bout.exchange {
         if p.action == Action::Ground {
@@ -256,8 +286,8 @@ pub(super) fn meet(poses: &mut [Pose; 2], rigs: &[Body<'_>; 2], bout: &Bout, alp
             rigs[p.lead].reach(&mut poses[p.lead], 0, aim, weight, true);
             return;
         }
-        // Stabilize the initial collar and upper-arm grip. Stop correcting
-        // as the athletes turn under each other and the grip must slide.
+        // Stabilize the initial collar and upper-arm grip. Let that grip
+        // slide as the thrower turns and takes the weight.
         if !matches!(
             p.action,
             Action::Shoulder | Action::Hip | Action::Reap | Action::Clinch | Action::Knee
@@ -293,6 +323,9 @@ pub(super) fn meet(poses: &mut [Pose; 2], rigs: &[Body<'_>; 2], bout: &Bout, alp
                 let goal = near + (hand - near).normalize_or(V::Y) * 0.061;
                 rigs[i].reach(&mut poses[i], side, goal, amount, false);
             }
+        }
+        if matches!(p.action, Action::Shoulder | Action::Hip) {
+            hold_throw(poses, rigs, p, t);
         }
         return;
     }

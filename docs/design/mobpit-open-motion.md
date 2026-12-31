@@ -90,7 +90,10 @@ uses one horizontal origin and scale for both roles, leaving a lifted
 receiver off the floor. The [director](../../examples/game/renderer/src/sparring.rs)
 captures outgoing poses on simulation ticks. It blends into the next
 technique and adjusts for height. [Contact corrections](../../examples/game/renderer/src/sparring/contact.rs)
-aim fists, stabilize the opening grip and plant the shoes. Only the
+aim fists, stabilize the opening grip and plant the shoes. In the shoulder
+and hip throws the pulling hand follows the partner’s forearm through the
+lift. The hip throw releases its waist grip before the sleeve. On the way
+up the elbow clears the mat without moving the planted wrist. Only the
 simulation awards a hit. The current checks cover sampled joints and
 support points, including double-legs at both edges of the mat. They
 cannot rule out mesh intersections or drift in every frame, outfit and

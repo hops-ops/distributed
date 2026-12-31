@@ -26,6 +26,88 @@ fn rig<'a>(name: &str, bones: &'a (Rig, V, [Leg; 2])) -> Body<'a> {
     }
 }
 
+// Measure the bones after the full pose pass, independently of the contact solver.
+fn arm_points(body: &Body<'_>, pose: &Pose, side: usize) -> [V; 3] {
+    let frame = &pose.frame;
+    let (wrist, turn) = hand(body.arms, side, frame, body.rest + frame.hips);
+    let fore = turn * frame.q[9 + 4 * side].inverse();
+    let mut grip = body.arms.knuckle;
+    if side == 1 {
+        grip.x = -grip.x;
+    }
+    [
+        wrist - fore * body.arms.fore[side],
+        wrist,
+        wrist + turn * grip,
+    ]
+}
+
+#[test]
+fn a_throw_keeps_the_sleeve_and_waist_through_the_lift() {
+    let bank =
+        Bank::parse(include_bytes!("../../vesper/motion/sparring/poses.bin").to_vec()).unwrap();
+    let k = player("kael");
+    let l = player("lyra");
+    for swap in [false, true] {
+        let mut rigs = [rig("kael", &k), rig("lyra", &l)];
+        if swap {
+            rigs.swap(0, 1);
+        }
+        for lead in 0..2 {
+            for (key, action) in [(HEAVY, Action::Shoulder), (UP | LIGHT, Action::Hip)] {
+                let mut d = Director::default();
+                let mut b = Bout::new(Mode::Versus);
+                let mut samples = 0;
+                let mut previous: Option<[V; 4]> = None;
+                for tick in 0..65 {
+                    let mut keys = [0; 2];
+                    keys[lead] = match tick {
+                        0 => GRAB,
+                        30 => key,
+                        _ => 0,
+                    };
+                    d.step(&bank, &mut b, &rigs, keys);
+                    let p = b.players[lead];
+                    if p.action != action || !(6..=32).contains(&p.age) {
+                        continue;
+                    }
+                    for alpha in [0., 0.5] {
+                        let poses = d.sample(&bank, &b, &rigs, alpha);
+                        let [re, rw, wrap] = arm_points(&rigs[lead], &poses[lead], 0);
+                        let [le, lw, pull] = arm_points(&rigs[lead], &poses[lead], 1);
+                        let current = [re, rw, le, lw];
+                        // A grip can be on target yet snap to the wrong side on release.
+                        if let Some(last) = previous {
+                            for (a, b) in current.into_iter().zip(last) {
+                                assert!(a.distance(b) < 0.18, "{action:?} arm jump at {tick}");
+                            }
+                        }
+                        previous = Some(current);
+                        if !(13..=21).contains(&p.age) {
+                            continue;
+                        }
+                        let partner = 1 - lead;
+                        let [elbow, wrist, _] = arm_points(&rigs[partner], &poses[partner], 0);
+                        let sleeve = pull.distance(elbow.lerp(wrist, 0.7));
+                        assert!(
+                            (0.035..0.08).contains(&sleeve),
+                            "{action:?} sleeve {sleeve}"
+                        );
+                        if action == Action::Hip {
+                            let f = poses[partner].frame;
+                            let hand = f.q[0].inverse() * (wrap - rigs[partner].rest - f.hips);
+                            assert!((0.166..0.22).contains(&hand.x), "waist side {hand:?}");
+                            assert!((0.10..0.19).contains(&hand.y), "waist height {hand:?}");
+                        }
+                        samples += 1;
+                    }
+                }
+                assert_eq!(samples, 18);
+            }
+        }
+    }
+}
+
 #[test]
 fn fitted_contacts_and_landings_on_both_casts() {
     let bank =
@@ -89,12 +171,8 @@ fn fitted_contacts_and_landings_on_both_casts() {
                         assert!(poses[i].soles.iter().all(|v| v.y >= -0.0001));
                         assert!(rigs[i].head_point(&poses[i]).y >= 0.094);
                         if b.players[i].action == Action::Rise {
-                            let rig = &rigs[i];
                             for side in 0..2 {
-                                let (wrist, turn) =
-                                    hand(rig.arms, side, &frame, rig.rest + frame.hips);
-                                let fore = turn * frame.q[9 + 4 * side].inverse();
-                                let elbow = wrist - fore * rig.arms.fore[side];
+                                let [elbow, wrist, _] = arm_points(&rigs[i], &poses[i], side);
                                 assert!(elbow.y >= 0.049, "get-up elbow height {}", elbow.y);
                                 assert!(wrist.y >= 0.04, "get-up wrist height {}", wrist.y);
                             }
@@ -114,19 +192,13 @@ fn fitted_contacts_and_landings_on_both_casts() {
                             continue;
                         }
                     };
-                    let p = poses[0].frame;
-                    let r = &rigs[0];
-                    let (wrist, rot) = hand(r.arms, side, &p, r.rest + p.hips);
-                    let mut knuckle = r.arms.knuckle;
-                    if side == 1 {
-                        knuckle.x = -knuckle.x;
-                    }
+                    let knuckle = arm_points(&rigs[0], &poses[0], side)[2];
                     let target = match b.feedback.action {
                         Action::BodyShot => rigs[1].ribs(&poses[1], 1.),
                         Action::Ground => rigs[1].head_point(&poses[1]) + V::new(0., 0.107, -0.042),
                         _ => rigs[1].head_point(&poses[1]) + V::new(0., 0.012, -0.097),
                     };
-                    let miss = (wrist + rot * knuckle).distance(target);
+                    let miss = knuckle.distance(target);
                     assert!(
                         miss < 0.05,
                         "{:?} contact missed by {miss}",
