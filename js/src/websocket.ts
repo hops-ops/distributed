@@ -174,6 +174,11 @@ export type GraphqlWsConnection = Readonly<{
 	 * subscribes next gets a new socket.
 	 */
 	disconnect(): void;
+	/**
+	 * Whoever subscribes from now on gets a new socket, and with it the session
+	 * as it is now. Subscriptions still open stay on theirs.
+	 */
+	newConnection(): void;
 }>;
 
 /** Redial delay after a lost socket: 1 s doubling to 30 s, less up to half. */
@@ -227,6 +232,8 @@ export function createGraphqlWsConnection(
 	const scheduler = options.scheduler ?? defaultScheduler;
 	const links = new Map<string, Link>();
 	let nextId = 0;
+	/** Counts `newConnection()`: no socket from before it is shared any more. */
+	let round = 0;
 	let failures = 0;
 	let redialAt = 0;
 	const renewAuth =
@@ -463,7 +470,7 @@ export function createGraphqlWsConnection(
 			location?.href ?? 'ws://127.0.0.1/'
 		).toString();
 		const init = wsConnectionInitPayload(auth);
-		const key = JSON.stringify([url, init]);
+		const key = JSON.stringify([url, init, round]);
 		let link = links.get(key);
 		if (link === undefined) {
 			link = {
@@ -546,6 +553,10 @@ export function createGraphqlWsConnection(
 			queueMicrotask(() =>
 				fail(ended, new GraphqlWsError('GraphQL WebSocket closed: the session ended', true))
 			);
+		},
+
+		newConnection(): void {
+			round += 1;
 		}
 	});
 }

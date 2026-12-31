@@ -403,3 +403,51 @@ test('without a renewal hook a refusal is outlived only when the credential sour
 	await flush();
 	assert.equal(first.events[0].error.retryable, true);
 });
+
+test('who subscribes after `newConnection` gets a new socket, and who has one keeps it', async () => {
+	const { connection, scheduler, sockets, subscribe } = harness();
+	const before = subscribe('subscription A { a }');
+	await flush();
+	sockets[0].accept();
+	connection.newConnection();
+	const [after, beside] = [subscribe('subscription B { b }'), subscribe('subscription C { c }')];
+	await flush();
+	assert.equal(sockets.length, 2);
+	sockets[1].accept();
+	assert.deepEqual(
+		sockets.map((socket) => socket.subscribed().map(({ payload }) => payload.query[13])),
+		[['A'], ['B', 'C']]
+	);
+	sockets[0].message({ type: 'next', id: '1', payload: { data: { a: 1 } } });
+	assert.deepEqual(before.events, [{ next: { data: { a: 1 } } }]);
+	// The one before closes with its last subscription, and all with the session.
+	before.stop();
+	await scheduler.advance(1_000);
+	assert.deepEqual(sockets.map(({ closeCount }) => closeCount), [1, 0]);
+	subscribe('subscription D { d }');
+	await flush();
+	assert.equal(sockets.length, 2);
+	connection.newConnection();
+	const last = subscribe('subscription E { e }');
+	await flush();
+	sockets[2].accept();
+	connection.disconnect();
+	await flush();
+	assert.deepEqual(sockets.map(({ closeCount }) => closeCount), [1, 1, 1]);
+	for (const { events } of [after, beside, last]) assert.equal(events[0].error.retryable, true);
+});
+
+test('one whose credential is still being read then gets the new socket too', async () => {
+	const credential = Promise.withResolvers();
+	const { connection, sockets, subscribe } = harness({ getAuth: () => credential.promise });
+	subscribe('subscription A { a }');
+	await flush();
+	connection.newConnection();
+	credential.resolve({});
+	await flush();
+	subscribe('subscription B { b }');
+	await flush();
+	assert.equal(sockets.length, 1);
+	sockets[0].accept();
+	assert.equal(sockets[0].subscribed().length, 2);
+});
