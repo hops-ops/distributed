@@ -323,7 +323,8 @@ export function graphReader(
 			if (!record || record.tombstoned) return undefined;
 			return Object.freeze({
 				key,
-				incarnation: revisionString(record.incarnation)
+				incarnation: revisionString(record.incarnation),
+				...(record.stale === undefined ? {} : { copied: true })
 			});
 		},
 		field(key: RecordKey, name: string): CachePresence<CacheValue> {

@@ -59,6 +59,7 @@ import {
 } from '../normalize.js';
 import {
 	replicaOffline,
+	replicaRefused,
 	type ReplicaOfflineHost,
 	type ReplicaOfflineObserver
 } from '../offline-hook.js';
@@ -137,8 +138,7 @@ import {
 	hydrationTables,
 	parseAuthoritativeScope,
 	parseDehydratedState,
-	reachableConfirmedState,
-	sameScope
+	reachableConfirmedState
 } from './hydration.js';
 import { ReplicaWatchState } from './watch.js';
 import { ReplicaAuthority } from './authority.js';
@@ -395,14 +395,17 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 		return {
 			engine: this.#engine,
 			rendered: this.#renderedOperations,
-			answeredAt: (key) => this.#operations.answeredAt(key),
-			ask: () => {
+			ask: (keys) => {
 				for (const watch of this.#live.watchedOperations()) {
-					void this._fetch(watch, false);
+					if (keys?.has(watch.key) ?? true) void this._fetch(watch, keys !== undefined);
 				}
 			}
 		};
 	};
+
+	[replicaRefused](): void {
+		this.#offline?.failed(new GraphqlHttpError(401));
+	}
 
 	[replicaCommandDirectProjection](
 		commandId: string,
@@ -707,7 +710,15 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 		} catch {
 			return rejected('invalid');
 		}
-		if (!sameScope(parsed.scope, expectedScope)) return rejected('scope-mismatch');
+		if (
+			parsed.scope.protocolVersion !== expectedScope.protocolVersion ||
+			parsed.scope.schemaHash !== expectedScope.schemaHash ||
+			parsed.scope.authorizationGeneration !==
+				expectedScope.authorizationGeneration ||
+			parsed.scope.cacheScope !== expectedScope.cacheScope
+		) {
+			return rejected('scope-mismatch');
+		}
 		const rejection = this.#authority.hydrationRejection(
 			parsed.scope,
 			parsed.trustedPresets,
@@ -715,7 +726,8 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 		);
 		if (rejection !== undefined) return rejected(rejection);
 		const preserveLocalCommandState = this.#authority.scope !== undefined;
-		this.#offline?.scoped(parsed.scope);
+		// Who the user is, the state does not get to say either.
+		this.#offline?.scoped(expectedScope);
 
 		if (mode === 'reauthorize') {
 			// The independent scope authorizes continued use of the current replica.
@@ -735,7 +747,7 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 			// happens on auth/scope change (closeAuthorizationGeneration path).
 			const retainedIndexes = this.#operations.merge(parsed);
 			const retainedRecords = this.#clocks.merge(parsed);
-			this.#authority.hydrate(parsed.scope, parsed.trustedPresets);
+			this.#authority.hydrate(expectedScope, parsed.trustedPresets);
 			this.#operations.advanceIndexRevisionTo(parsed.nextIndexRevision);
 			this.#engine.mergeConfirmed({
 				...parsed.cache,
@@ -753,7 +765,7 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 			this.#clocks.restore(parsed);
 			this.#optimistic.clear();
 			this.#diagnostics.clearLayers();
-			this.#authority.hydrate(parsed.scope, parsed.trustedPresets);
+			this.#authority.hydrate(expectedScope, parsed.trustedPresets);
 			this.#engine.restore(parsed.cache);
 		}
 		this.#live.resumeLive();
@@ -866,7 +878,7 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 	): boolean {
 		const previousScope = this.#authority.scope;
 		const staged = this.#authority.stage(artifact, distributed, source);
-		this.#offline?.scoped(staged.scope);
+		this.#offline?.scoped(distributed);
 
 		const snapshot = distributed.snapshot;
 		const live = distributed.live;
@@ -1208,12 +1220,12 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 		this.#optimistic.commitReceipts(receiptPlan);
 		this.#operations.commitSnapshot(operationState, {
 			writeIndexes,
-			complete: !summary.partial,
 			indexRevision,
 			indexKeys: summary.indexKeys,
 			snapshot,
 			live
 		});
+		if (writeIndexes && !summary.partial) this.#offline?.answered(key);
 		if (source === 'live') {
 			this.#operations.advance(key);
 		}
@@ -1438,7 +1450,8 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 	}
 
 	/**
-	 * Package-private live fields for pure-reduce optimism.
+	 * Package-private live fields for pure-reduce optimism. Of a stored copy on
+	 * the screen it knows nothing, as before any first answer.
 	 * @internal
 	 */
 	[replicaCommandReadRecord](
@@ -1446,7 +1459,7 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 		identity: ReplicaIdentity
 	): Readonly<Record<string, ReplicaValue>> | undefined {
 		const key = replicaRecordKey(model, identity);
-		return this.#engine.read((reader) => {
+		return this.#engine.readPredicted((reader) => {
 			const record = reader.record(key);
 			if (!record) return undefined;
 			return Object.freeze({ ...record.fields });

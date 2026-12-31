@@ -24,8 +24,7 @@ export function cloneScope(scope: ReplicaAuthoritativeScope): ReplicaAuthoritati
 		protocolVersion: 1,
 		schemaHash: scope.schemaHash,
 		authorizationGeneration: scope.authorizationGeneration,
-		cacheScope: scope.cacheScope,
-		...(scope.user === undefined ? {} : { user: scope.user })
+		cacheScope: scope.cacheScope
 	});
 }
 

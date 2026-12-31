@@ -17,7 +17,6 @@ import {
 	diagnosticReceiptExpectations
 } from './optimistic.js';
 import { reportSafely } from './helpers.js';
-import { sameScope } from './hydration.js';
 import type {
 	OptimisticReceiptState,
 	ProtocolGeneration
@@ -263,7 +262,14 @@ export class DiagnosticsReporter {
 		next: ProtocolGeneration
 	): void {
 		if (this.#sink === undefined) return;
-		if (previous !== undefined && sameScope(previous, next)) return;
+		if (
+			previous !== undefined &&
+			previous.cacheScope === next.cacheScope &&
+			previous.schemaHash === next.schemaHash &&
+			previous.authorizationGeneration === next.authorizationGeneration
+		) {
+			return;
+		}
 		this.event(
 			Object.freeze({
 				kind: 'scope',

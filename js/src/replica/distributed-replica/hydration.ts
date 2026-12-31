@@ -228,8 +228,7 @@ function serializeOperationProtocolState(
 					token: cursor.token
 				})
 			)
-		),
-		...(state.answeredAt === undefined ? {} : { answeredAt: state.answeredAt })
+		)
 	});
 }
 
@@ -275,8 +274,7 @@ export function sameScope(
 		left.protocolVersion === right.protocolVersion &&
 		left.schemaHash === right.schemaHash &&
 		left.authorizationGeneration === right.authorizationGeneration &&
-		left.cacheScope === right.cacheScope &&
-		left.user === right.user
+		left.cacheScope === right.cacheScope
 	);
 }
 
@@ -406,8 +404,7 @@ function operationProtocolState(
 			: { retiredAtRevision: state.retiredAtRevision }),
 		indexKeys: new Set(state.indexKeys),
 		pathRecords: new Map(state.pathRecords),
-		cursors: state.cursors,
-		...(state.answeredAt === undefined ? {} : { answeredAt: state.answeredAt })
+		cursors: state.cursors
 	};
 }
 
@@ -609,12 +606,10 @@ function parseOperationState(
 			'retiredAtRevision',
 			'indexKeys',
 			'pathRecords',
-			'cursors',
-			'answeredAt'
+			'cursors'
 		],
 		['operation', 'indexClocks', 'indexKeys', 'pathRecords', 'cursors']
 	);
-	const answeredAt = optional(raw.answeredAt, `${path}.answeredAt`, nonNegativeInteger);
 	const snapshotScope = optional(raw.snapshotScope, `${path}.snapshotScope`, opaque);
 	const indexRevision = optional(raw.indexRevision, `${path}.indexRevision`, decimal);
 	const retiredAtRevision = optional(
@@ -654,8 +649,7 @@ function parseOperationState(
 					token: opaque(cursor.token, `${entryPath}.token`)
 				});
 			})
-		),
-		...(answeredAt === undefined ? {} : { answeredAt })
+		)
 	});
 }
 

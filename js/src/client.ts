@@ -3,12 +3,9 @@ import {
 	sameAuthCredential,
 	snapshotAuthCredential
 } from './identity.js';
-import {
-	parseAuthoritativeScope,
-	sameScope
-} from './replica/distributed-replica/hydration.js';
 import { createDistributedReplica } from './replica/distributed-replica/index.js';
 import { createReplicaGraphqlTransport, type ReplicaGraphqlTransport } from './replica/graphql-transport.js';
+import { replicaRefused, type ReplicaOfflineHost } from './replica/offline-hook.js';
 import type {
 	ReplicaCommandRuntime,
 	ReplicaCommandRuntimeOptions
@@ -77,8 +74,6 @@ export type DistributedHydration = Readonly<{
  *
  * Do not persist this beside replica state. State never authorizes its own
  * scope; the client compares its embedded scope to this server-owned value.
- * The offline copy (`src/offline/`) is shown before a server has answered, but
- * it gives the replica no scope either.
  */
 export type DistributedHydrationAuthority = Readonly<{
 	version: 1;
@@ -187,12 +182,13 @@ export function createDistributedClient<TCommands>(
 	const auth = createAuthorizationFence(
 		options.session,
 		() => replica?.invalidateAuthorization(),
+		() => (replica as Partial<ReplicaOfflineHost> | undefined)?.[replicaRefused]?.(),
 		options.onAuthError,
 		(transfer) => {
 			const active = replica?.scope;
 			if (
 				active === undefined ||
-				!sameScope(active, validatedHydrationAuthority(transfer.authority))
+				!sameReplicaScope(active, validatedHydrationAuthority(transfer.authority))
 			) return false;
 			if (!accepts(transfer.hydration)) return false;
 			return transfer.hydration.version === 1 && replica!.reauthorize(
@@ -233,7 +229,7 @@ export function createDistributedClient<TCommands>(
 			const expected = validatedHydrationAuthority(authority);
 			const active = replica!.scope;
 			accepted =
-				(active === undefined || sameScope(active, expected)) &&
+				(active === undefined || sameReplicaScope(active, expected)) &&
 				hydration?.version === 1 &&
 				accepts(hydration) &&
 				replica!.hydrate(hydration.state, expected);
@@ -332,6 +328,7 @@ export function prefetchReplicaOperation<TData, TVariables extends GraphqlVariab
 function createAuthorizationFence(
 	source: DistributedSessionSource,
 	invalidate: () => void,
+	refused: () => void,
 	onError: ((error: unknown) => void) | undefined,
 	refresh: (transfer: SessionHydration) => boolean
 ): Readonly<{
@@ -400,7 +397,17 @@ function createAuthorizationFence(
 	void read().catch((error: unknown) => onError?.(error));
 	return Object.freeze({
 		read,
-		renew,
+		async renew(credential) {
+			let renewed = false;
+			try {
+				renewed = await renew(credential);
+				return renewed;
+			} finally {
+				// Said here, for nobody else may hear it: a source that rejects closes
+				// the generation, and with it the request that was refused.
+				if (!renewed && !disposed) refused();
+			}
+		},
 		dispose(): void {
 			if (disposed) return;
 			disposed = true;
@@ -412,8 +419,32 @@ function createAuthorizationFence(
 function validatedHydrationAuthority(
 	value: DistributedHydrationAuthority
 ): ReplicaAuthoritativeScope {
-	if (value?.version !== 1) {
+	const scope = value?.scope;
+	if (
+		value?.version !== 1 ||
+		scope === null ||
+		typeof scope !== 'object' ||
+		scope.protocolVersion !== 1 ||
+		typeof scope.schemaHash !== 'string' ||
+		scope.schemaHash.length === 0 ||
+		typeof scope.authorizationGeneration !== 'string' ||
+		scope.authorizationGeneration.length === 0 ||
+		typeof scope.cacheScope !== 'string' ||
+		scope.cacheScope.length === 0
+	) {
 		throw new TypeError('Distributed client hydration authority is invalid');
 	}
-	return parseAuthoritativeScope(value.scope);
+	return scope;
+}
+
+function sameReplicaScope(
+	left: ReplicaAuthoritativeScope,
+	right: ReplicaAuthoritativeScope
+): boolean {
+	return (
+		left.protocolVersion === right.protocolVersion &&
+		left.schemaHash === right.schemaHash &&
+		left.authorizationGeneration === right.authorizationGeneration &&
+		left.cacheScope === right.cacheScope
+	);
 }

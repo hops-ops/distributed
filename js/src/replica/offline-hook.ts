@@ -13,6 +13,8 @@ import type { ReplicaAuthoritativeScope } from './types.js';
  * @internal
  */
 export const replicaOffline = Symbol('distributed.replica.offline');
+/** @internal */
+export const replicaRefused = Symbol('distributed.replica.refused');
 
 /** What the replica tells the store. None of these may throw. */
 export type ReplicaOfflineObserver = Readonly<{
@@ -20,10 +22,12 @@ export type ReplicaOfflineObserver = Readonly<{
 	rendered(key: string, operation: RenderedOperation): void;
 	/** The last watch or retained handle of an operation ended. */
 	released(key: string): void;
-	/** Whose session the server says this is, before any of its rows is shown. */
+	/** The scope and user that an answer names, before any of its rows is shown. */
 	scoped(scope: ReplicaAuthoritativeScope): void;
 	/** Server state was admitted under the replica's scope. */
 	admitted(): void;
+	/** The server gave a complete answer to this very operation. */
+	answered(key: string): void;
 	/** The server refused a request, or it did not get there. */
 	failed(error: unknown): void;
 	/** The credential or its rights changed: the cache is about to be emptied. */
@@ -37,9 +41,12 @@ export type ReplicaOfflineHost = {
 	[replicaOffline](observer: ReplicaOfflineObserver | undefined): Readonly<{
 		engine: CacheEngine;
 		rendered: ReadonlyMap<string, RenderedOperation>;
-		/** When the server last answered this very operation, by the wall clock. */
-		answeredAt(key: string): number | undefined;
-		/** Ask the server for every watched operation that is incomplete or stale. */
-		ask(): void;
+		/**
+		 * Ask the server again for these watched operations or, without `keys`,
+		 * for every one that is incomplete or stale.
+		 */
+		ask(keys?: ReadonlySet<string>): void;
 	}>;
+	/** The server refused the credential, and there is no other. */
+	[replicaRefused](): void;
 };

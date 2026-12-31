@@ -37,6 +37,8 @@ type Watched = {
 	savedAnswer?: number;
 	/** The server answered it: nothing of the copy is needed for it any more. */
 	answered: boolean;
+	/** This page asked for it only to learn how old it is. */
+	dated: boolean;
 };
 
 /**
@@ -56,6 +58,8 @@ export class OfflineStore implements OfflineCopy {
 	/** Whose copy this page uses. Its scope is that of the copy on disk. */
 	#owner: OfflineOwner;
 	#host!: ReturnType<ReplicaOfflineHost[typeof replicaOffline]>;
+	/** The scope under which a server last named the user of this page. */
+	#named: ReplicaAuthoritativeScope | undefined;
 	#state: OfflineState = { status: 'opening', unconfirmed: false };
 	readonly #listeners = new Set<Readonly<{ run: (state: OfflineState) => void }>>();
 
@@ -65,6 +69,8 @@ export class OfflineStore implements OfflineCopy {
 
 	/** The rendered queries that may be stored. */
 	readonly #watched = new Map<string, Watched>();
+	/** When this page got the last complete answer to each query. */
+	readonly #answers = new Map<string, number>();
 	/** The stored queries that are shown under the server's rows. */
 	readonly #copy = new Map<string, StoredQuery>();
 	/** The latest time this page knows of: its clock does not go back. */
@@ -111,6 +117,7 @@ export class OfflineStore implements OfflineCopy {
 			released: (key) => this.#released(key),
 			scoped: (scope) => this.#scoped(scope),
 			admitted: () => this.#admitted(),
+			answered: (key) => this.#answers.set(key, this.#browser.Date.now()),
 			failed: (error) => this.#failed(error),
 			purged: () => this.#purged(),
 			replaced: () => this.#close('replaced')
@@ -183,9 +190,10 @@ export class OfflineStore implements OfflineCopy {
 				this.#saveSoon();
 			}
 		);
-		const watched: Watched = { operation, stop, changed: true, answered: false };
+		const watched: Watched = { operation, stop, changed: true, answered: false, dated: false };
 		this.#watched.set(key, watched);
 		this.#saveSoon();
+		this.#askLater();
 		this.#fill();
 	}
 
@@ -200,13 +208,21 @@ export class OfflineStore implements OfflineCopy {
 
 	/**
 	 * The application's word opens the copy, and the server's word decides whose
-	 * it is. The server issues a scope to one user and names them in it. If that
-	 * is not the user the application named, or nobody, then neither the rows of
-	 * this session nor the copy belong where they are.
+	 * it is. It issues a scope to one user, and every answer names them. Only a
+	 * server of an older version does not: what it says is of this user if a
+	 * server has named them under the same scope. Otherwise nobody vouches for
+	 * the copy, nor for whose rows would be saved.
 	 */
 	#scoped(scope: ReplicaAuthoritativeScope): void {
 		if (this.#closed) return;
-		if (scope.user !== this.#owner.user) return this.#close('user-mismatch', true);
+		if (scope.user === this.#owner.user) this.#named = scope;
+		else if (
+			scope.user !== undefined ||
+			this.#named === undefined ||
+			!sameScope(this.#named, scope)
+		) {
+			return this.#close('user-mismatch', true);
+		}
 		// The same user under other rights: these rows may not be theirs any more.
 		if (this.#owner.scope !== undefined && !sameScope(this.#owner.scope, scope)) this.#drop();
 	}
@@ -224,6 +240,7 @@ export class OfflineStore implements OfflineCopy {
 		this.#dropIfAnswered();
 		if (wasNobody) this.#fill();
 		this.#saveSoon();
+		this.#askLater();
 	}
 
 	/** Not reaching the server says nothing about the copy; being refused does. */
@@ -235,6 +252,7 @@ export class OfflineStore implements OfflineCopy {
 	/** Until a server answers, nobody knows whose the new credential is. */
 	#purged(): void {
 		this.#nobody = true;
+		this.#answers.clear();
 		for (const watched of this.#watched.values()) watched.answered = false;
 		this.#drop();
 	}
@@ -341,9 +359,6 @@ export class OfflineStore implements OfflineCopy {
 		// The rows are marked before they are shown, and until they are gone.
 		if (this.#copy.size === 0) {
 			this.#browser.clearTimeout(this.#checkTimer);
-			this.#browser.clearTimeout(this.#askTimer);
-			this.#askTimer = undefined;
-			this.#asked = 0;
 			engine.setUnderlay(undefined);
 			return this.#update({ unconfirmed: false });
 		}
@@ -394,7 +409,7 @@ export class OfflineStore implements OfflineCopy {
 	/* From the screen to disk. */
 
 	#unsaved(key: string, { changed, savedAnswer }: Watched): boolean {
-		const answeredAt = this.#host.answeredAt(key);
+		const answeredAt = this.#answers.get(key);
 		return answeredAt !== undefined && (changed || answeredAt !== savedAnswer);
 	}
 
@@ -408,7 +423,7 @@ export class OfflineStore implements OfflineCopy {
 	}
 
 	/**
-	 * Save the queries that the server itself answered, with the time of that
+	 * Save the queries whose own answer this page got, with the time of that
 	 * answer. A row of theirs that another answer or a command changed is saved
 	 * too, and leaves that time as it is.
 	 */
@@ -422,13 +437,13 @@ export class OfflineStore implements OfflineCopy {
 		const cache = this.#host.engine.extract();
 		const entries: StoredQuery[] = [];
 		for (const [key, watched] of unsaved) {
-			const answeredAt = this.#host.answeredAt(key)!;
+			const answeredAt = this.#answers.get(key)!;
 			watched.changed = false;
 			watched.savedAnswer = answeredAt;
 			if (!this.#confirmed(watched).complete) continue;
 			entries.push({
 				key,
-				// The server's clock, if it rendered the page, may be ahead.
+				// The clock may have been set back since.
 				confirmedAt: Math.min(answeredAt, now),
 				cache: reachableConfirmedState(cache, new Map([[key, watched.operation]]), () => undefined)
 					.cache
@@ -458,19 +473,34 @@ export class OfflineStore implements OfflineCopy {
 	}
 
 	/**
-	 * Only live queries ask again by themselves; without them nothing would. One
-	 * answer confirms the copy, but not that the rest of it is up to date.
+	 * Ask for what is on the screen from the copy, until the server answers: only
+	 * live queries ask again by themselves. One answer confirms the copy, but not
+	 * that the rest of it is up to date.
+	 *
+	 * Ask once for a query that is complete without an answer this page got: the
+	 * server rendered it, or the store was opened later. The page may itself come
+	 * from a cache, so nobody knows how old it is, and it could not be saved.
 	 */
 	readonly #ask = (): void => {
-		if (this.#copy.size === 0) return;
 		this.#browser.clearTimeout(this.#askTimer);
 		this.#askTimer = undefined;
+		const undated = new Set<string>();
+		for (const [key, watched] of this.#watched) {
+			if (watched.dated || this.#answers.has(key) || !this.#answered(watched)) continue;
+			watched.dated = true;
+			undated.add(key);
+		}
+		if (undated.size > 0) this.#host.ask(undated);
+		if (this.#copy.size === 0) {
+			this.#asked = 0;
+			return;
+		}
 		this.#askLater();
 		this.#host.ask();
 	};
 
 	#askLater(): void {
-		if (this.#copy.size === 0 || this.#askTimer !== undefined) return;
+		if (this.#closed || this.#askTimer !== undefined) return;
 		this.#asked += 1;
 		this.#askTimer = this.#browser.setTimeout(this.#ask, backoffDelay(this.#asked, ASK_AGAIN));
 	}
@@ -492,6 +522,7 @@ export class OfflineStore implements OfflineCopy {
 		if (this.#closed) return;
 		this.#closed = true;
 		this.#browser.clearTimeout(this.#saveTimer);
+		this.#browser.clearTimeout(this.#askTimer);
 		this.#browser.removeEventListener?.('visibilitychange', this.#visibilityChanged);
 		this.#browser.removeEventListener?.('online', this.#ask);
 		for (const { stop } of this.#watched.values()) stop();
