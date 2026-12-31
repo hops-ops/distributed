@@ -26,31 +26,40 @@ Every number says how the subscribers reached the server
   six runs never reached 100,000. macOS's loopback is what fails: it does the
   same to a C program without the framework.
 - **The p99 target of 50 ms was not shown.** On SQLite p99 was 13 to 183 ms
-  at 200,000 over Unix and 61 to 77 ms at 1,000,000 in-process; on Postgres it
-  was 279 to 423 ms and 251 ms. The delays come in clusters that also hit runs
-  with 10,000 subscribers, so this machine cannot settle it.
+  at 200,000 over Unix. At 1,000,000 in-process the last run had 23 ms and the
+  two before it 61 and 77 ms. On Postgres it was 279 to 423 ms and 251 ms. The
+  delays come in clusters that also hit runs with 10,000 subscribers, so this
+  machine cannot settle it.
 - **1,000,000 real connections were not measured.** What they need is
   [below](#what-1000000-real-connections-need).
 
 ## 1,000,000 subscribers, in-process
 
-| | SQLite | Postgres 18 |
-|---|---:|---:|
-| Result statements per commit, most | 1 | 1 |
-| Statements per commit, the commit's own included | 32 | 45 |
-| Commit to screen ms, p50 / p95 / p99 / max | 4.6 / 47.9 / 77.4 / 97.3 | 21.6 / 153.4 / 251.4 / 372.7 |
-| All subscribed, s | 376 | 309 |
-| Server CPU to subscribe them, s | 1,397 | 249 |
-| Server memory, GB | 13.9 | 13.9 |
-| Memory per subscriber, KB | 13.9 | 13.8 |
-| Server CPU while idle for 60 s | 0 | 0 |
-| Everything runs again: until done, s | 508 | 615 |
-| ... commit to screen meanwhile ms, p50 / max | 3.9 / 256 | 123 / 394 |
+| | SQLite | SQLite | Postgres 18 |
+|---|---:|---:|---:|
+| Measured at | `1f51c5603` | `5eefb6b41` | `6cdc915cf` |
+| Result statements per commit, most | 1 | 1 | 1 |
+| Statements per commit, the commit's own included | 32 | 32 | 45 |
+| Commit to screen ms, p50 / p95 / p99 / max | 4.6 / 47.9 / 77.4 / 97.3 | 2.0 / 13.6 / 22.5 / 30.5 | 21.6 / 153.4 / 251.4 / 372.7 |
+| All subscribed, s | 376 | 776 | 309 |
+| Server CPU to subscribe them, s | 1,397 | 1,251 | 249 |
+| Server memory, GB | 13.9 | 13.8 | 13.9 |
+| Memory per subscriber, KB | 13.9 | 13.8 | 13.8 |
+| Server CPU while idle for 60 s | 0 | 0 | 0 |
+| Everything runs again: until done, s | 508 | 655 | 615 |
+| ... commit to screen meanwhile ms, p50 / max | 3.9 / 256 | 1.0 / 10.0 | 123 / 394 |
 
 One repetition of 100 commits, and of 10 more while every live read ran again.
-The Postgres run is from `6cdc915cf`. An earlier SQLite run at
-`0e6af4858`, whose database had 256 MB of page cache per connection instead of
-SQLite's 2 MB, gave 1.4 / 28.7 / 61.1 / 83.1 ms and 15.6 GB.
+An earlier SQLite run at `0e6af4858`, whose database had 256 MB of page cache
+per connection instead of SQLite's 2 MB, gave 1.4 / 28.7 / 61.1 / 83.1 ms and
+15.6 GB.
+
+Between the first two columns lie the fixes of a review, and the database was
+filled anew, by the harness instead of with SQL. That everyone was subscribed
+only after twice the time is not the fixes' doing: the commit from before them,
+`b4edbec1e`, took 647 s and 1,619 s of CPU with the new database. What makes
+that one slower was not looked into. The load average was 42 to 75 in all
+three.
 
 ## Real connections
 
@@ -110,8 +119,19 @@ that this work did not have. The machine's load may be part of it.
 
 ## What was slow, before and after
 
-100,000 subscribers in-process, before (`91320f3fa`) and after, one run after
-the other. The server commits 5 rows more while every live read runs again.
+100,000 subscribers in-process, before and after, one run after the other. The
+server commits 5 rows more while every live read runs again.
+
+| Database | Before | After | All subscribed, s | CPU for it, s | Everything ran again after, s | Slowest changed row meanwhile, s |
+|---|---|---|---:|---:|---:|---:|
+| SQLite | `d2fde358d` | | 70, 61, 65 | 148, 133, 187 | 63, 61, 52 | 37, 48, 37 |
+| SQLite | | `4bd01f2e1` | 40, 33, 38 | 85, 90, 137 | 37, 34, 36 | 0.002, 0.002, 0.001 |
+| Postgres | `d2fde358d` | | 248, 259 | 67, 65 | 124, 171 | 58, 161 |
+| Postgres | | `4bd01f2e1` | 31, 33 | 26, 27 | 33, 23 | 0.07, 0.04 |
+
+Before is `feat/incremental-live`, after is this work merged with it. The load
+average was 45 to 62 before and 31 to 55 after. Earlier runs, all against
+`91320f3fa`:
 
 | Database, after at | | All subscribed, s | CPU for it, s | Everything ran again after, s | Slowest changed row meanwhile, s |
 |---|---|---:|---:|---:|---:|
@@ -122,11 +142,10 @@ the other. The server commits 5 rows more while every live read runs again.
 | Postgres, `1f51c5603` | before | 218, 286 | 76, 76 | 410, 389 | 225, 287 |
 | Postgres, `1f51c5603` | after | 82, 102 | 34, 33 | 135, 79 | 0.6, 0.4 |
 
-The first pairs ran with a load average of 43 to 50, the others with 55 to
-140. **How much sooner everyone is subscribed depends on that load**: on SQLite
-it was 1.1 to 1.7 times with the lower load, and 1.7 to 6.6 times with the
-higher. What holds in every pair is that a changed row no longer waits for the
-others. In eight more runs of `5eefb6b41` the slowest took 0.2 s.
+**How much sooner everyone is subscribed depends on what else the machine
+does**: 1.1 to 6.6 times on SQLite and 2.7 to 8.0 times on Postgres. What holds
+in every pair is that a changed row no longer waits for the others. In eight
+more runs of `5eefb6b41` the slowest took 0.2 s.
 
 Both versions run one result statement for each one-row commit.
 

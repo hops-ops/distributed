@@ -47,8 +47,10 @@ execution is one of theirs, so they always advance. Within each of the two,
 whoever has waited longest is next.
 
 Of the reads that wait, up to 32 with the same SQL execute as one statement,
-each with its own binds and a result column of its own, in one snapshot. What
-a read costs and how it fails stays its own all the same:
+each with its own binds and a result column of its own, in one snapshot. Large
+reads are fewer to a statement: SQLite and PostgreSQL limit its binds, and
+SQLite how often it reads from a table. What a read costs and how it fails
+stays its own all the same:
 
 - an execution ends when every subscriber that waits for it has left;
 - a shared statement gets one `statement_timeout`, not one for each read;
