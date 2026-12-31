@@ -348,13 +348,9 @@ export class OfflineStore implements OfflineCopy {
 	#reached(): void {
 		if (this.#closed) return;
 		this.#online = true;
-		let missed = false;
-		for (const [key, watched] of this.#watched) {
-			missed ||= watched.unreached;
-			watched.unreached = false;
-			watched.withdrawn ||= this.#copy.has(key);
-		}
-		if (!missed) return;
+		for (const watched of this.#watched.values()) watched.unreached = false;
+		if (this.#copy.size === 0) return;
+		for (const key of this.#copy.keys()) this.#watched.get(key)!.withdrawn = true;
 		this.#drop();
 		this.#browser.clearTimeout(this.#askTimer);
 		this.#askTimer = undefined;

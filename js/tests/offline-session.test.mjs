@@ -577,6 +577,7 @@ test('of an answer that breaks off the page is shown what it was without a store
 	const without = await seen();
 	assert.deepEqual(await seen('ada'), without);
 	assert.deepEqual([without.command, without.query], [{ status: 200 }, {}]);
+	assert.match(without.errors[0].message, /^Invalid Distributed GraphQL protocol envelope/);
 });
 
 test('an answer that breaks off is a missing network at once, not when it is asked for again', async () => {
