@@ -12,7 +12,6 @@ import {
 import { createDistributedReplica } from './replica/distributed-replica/index.js';
 import { createReplicaGraphqlTransport, type ReplicaGraphqlTransport } from './replica/graphql-transport.js';
 import {
-	replicaReached,
 	replicaRefused,
 	type ReplicaOfflineHost
 } from './replica/offline-hook.js';
@@ -221,7 +220,6 @@ export function createDistributedClient<TCommands>(
 				: () => configuredUrl ?? '/graphql',
 		getAuth: auth.read,
 		renewAuth: auth.renew,
-		onAnswer: () => (replica as Partial<ReplicaOfflineHost> | undefined)?.[replicaReached]?.(),
 		...(options.replica?.scheduler === undefined
 			? {}
 			: { scheduler: options.replica.scheduler }),

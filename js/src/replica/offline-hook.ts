@@ -15,8 +15,6 @@ import type { ReplicaAuthoritativeScope } from './types.js';
 export const replicaOffline = Symbol('distributed.replica.offline');
 /** @internal */
 export const replicaRefused = Symbol('distributed.replica.refused');
-/** @internal */
-export const replicaReached = Symbol('distributed.replica.reached');
 
 /** What the replica tells the store. None of these may throw. */
 export type ReplicaOfflineObserver = Readonly<{
@@ -37,13 +35,16 @@ export type ReplicaOfflineObserver = Readonly<{
 	answered(key: string): void;
 	/** It was admitted under the replica's scope; `key`: as an answer to this. */
 	admitted(key?: string): void;
-	/** The server answered something: `scoped` and `admitted` were told of it, if it counts. */
+	/** An answer has arrived: `scoped` and `admitted` were told of it, if it counts. */
 	reached(): void;
-	/** A request (for `key`) failed: refused, no result, or (`GraphqlNetworkError`) no answer. */
+	/**
+	 * A request (for `key`) failed: refused, no result, or (`GraphqlNetworkError`)
+	 * no answer. That last is only told of one that this store saw leave.
+	 */
 	failed(error: unknown, key?: string): void;
 	/** The credential or its rights changed: the cache is about to be emptied. */
 	purged(): void;
-	/** Another store took this one's place. */
+	/** Another store has taken this one's place. */
 	replaced(): void;
 }>;
 
@@ -62,11 +63,9 @@ export type ReplicaOfflineHost = {
 		 * nothing that is asked from now on is answered in a session from before.
 		 */
 		reconnect(): void;
-		/** `ReplicaTransport.refuseRedirects` */
-		refuseRedirects(refuse: boolean): void;
+		/** `ReplicaTransport.onAnswer` */
+		onAnswer(answered: () => void): () => void;
 	}>;
 	/** The server refused the credential, and there is no other. */
 	[replicaRefused](): void;
-	/** The server answered something that the replica does not hear of. */
-	[replicaReached](): void;
 };

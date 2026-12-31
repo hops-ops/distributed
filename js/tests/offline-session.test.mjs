@@ -395,6 +395,66 @@ test('without a network such a request brings the copy like any other', async ()
 	assert.equal(page.state.unconfirmed, true);
 });
 
+test('one that the page took back is not sent once more', async () => {
+	const world = await visited();
+	const first = Promise.withResolvers();
+	const { page } = clientPage(world, { answer: () => first.promise });
+	page.render('all');
+	await arrive();
+	page.openOffline('ada');
+	page.replica.invalidateAuthorization();
+	page.leave('all');
+	await arrive();
+	const { length } = page.requests;
+	first.reject(new TypeError('Failed to fetch'));
+	await arrive();
+	assert.equal(page.requests.length, length);
+});
+
+test('what was lost before the store was open is asked for when it opens, and only that', async () => {
+	const world = await visited(['all', 'open']);
+	const lost = new Set(['all']);
+	const { page } = clientPage(world, {
+		answer: (query) => {
+			if (lost.has(query)) throw new TypeError('Failed to fetch');
+		}
+	});
+	page.render('all');
+	page.render('open');
+	await arrive();
+	assert.deepEqual([page.shown('all').status, page.shown('open').status], ['error', 'ready']);
+	page.requests.length = 0;
+	page.openOffline('ada');
+	await arrive();
+	assert.deepEqual([...new Set(page.requests)], ['all']);
+	assert.match(json(page.shown('all').data), /ada\//, 'it is lost again');
+	lost.clear();
+	await world.advance(ASKED);
+	assert.equal(page.shown('all').status, 'ready');
+	assert.equal(page.state.unconfirmed, false);
+});
+
+test('a socket that is refused has answered, also while the credential is renewed', async () => {
+	const world = await visited();
+	world.online = false;
+	const { page, sockets } = clientPage(world, {
+		// It asks the person to sign in again, for example.
+		session: { getAuth: () => ({}), renew: () => new Promise(() => undefined) }
+	});
+	page.openOffline('ada');
+	page.render('all', { live: true });
+	await arrive();
+	assert.match(json(page.shown('all').data), /ada\//);
+	sockets.at(-1).onclose({ code: 1006 });
+	await arrive();
+	assert.match(json(page.shown('all').data), /ada\//, 'one that is lost has not');
+	await world.advance(MINUTE);
+	assert.equal(sockets.at(-1).closed, false);
+	sockets.at(-1).onclose({ code: 4401, reason: 'token expired' });
+	await arrive();
+	assert.equal(json(page.shown('all').data), '{}');
+});
+
 test('without a store a redirect of the GraphQL URL is followed', async () => {
 	for (const status of [307, 308]) {
 		const world = new World();
@@ -450,6 +510,38 @@ test('a store that takes the place of another goes on refusing redirects', async
 	await page.refresh('all');
 	assert.match(page.shown('all').errors[0].message, /redirected/);
 	assert.equal(page.state.reason, 'refused');
+});
+
+test('a replica has one store, also if one is opened while another takes its place', async () => {
+	const world = await visited();
+	let answer;
+	const { page } = clientPage(world, { answer: () => answer });
+	page.render('all');
+	page.openOffline('ada');
+	await world.advance(SAVED);
+	const [first, listeners] = [page.offline, page.tab.listenerCount()];
+	let last;
+	first.subscribe(({ status }) => {
+		if (status !== 'off' || last !== undefined) return;
+		page.openOffline('ada');
+		last = page.offline;
+	});
+	page.openOffline('ada');
+	const between = page.offline;
+	assert.notEqual(between, last);
+	await world.advance(SAVED);
+	assert.deepEqual(
+		[first, between, last].map((store) => [store.get().status, store.get().reason]),
+		[['off', 'replaced'], ['off', 'replaced'], ['on', undefined]]
+	);
+	assert.equal(page.tab.listenerCount(), listeners);
+	assert.equal(page.tab.connections.size, 1);
+	// Nothing of the others holds the transport.
+	last.destroy();
+	await arrive();
+	answer = redirect('/v2/graphql', 307);
+	await page.refresh('all');
+	assert.equal(page.shown('all').status, 'ready');
 });
 
 /* A difference is an answer too. */

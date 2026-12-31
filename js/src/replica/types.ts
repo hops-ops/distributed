@@ -720,12 +720,15 @@ export type ReplicaTransport = {
 	 */
 	newConnection?(): void;
 	/**
-	 * Whether a redirect refuses the session, as a 401 does, instead of being
-	 * followed. An offline store sets it for as long as it is open, for a request
-	 * that was redirected to the sign-in page of another origin fails as one does
-	 * without a network.
+	 * Call `answered` whenever the server answers anything, with a status, a
+	 * message or the close of a socket, before anything is done about it; until the
+	 * returned function is called. An offline store does so while it is open.
+	 *
+	 * For as long as anybody does, a redirect refuses the session, as a 401 does,
+	 * instead of being followed: a request that was redirected to the sign-in page
+	 * of another origin fails as one does without a network.
 	 */
-	refuseRedirects?(refuse: boolean): void;
+	onAnswer?(answered: () => void): () => void;
 };
 
 export type ReplicaStatus = 'loading' | 'ready' | 'stale' | 'error';

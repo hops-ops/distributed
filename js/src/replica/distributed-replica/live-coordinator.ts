@@ -1,6 +1,7 @@
 import type { GqlError, GraphqlVariables } from '../../types.js';
 import type { DistributedProtocolEnvelope } from '../../protocol.js';
 import { backoffDelay, type Scheduler } from '../../lib/backoff.js';
+import { GraphqlNetworkError } from '../../request.js';
 import type {
 	ReplicaOperationArtifact,
 	ReplicaResultEnvelope,
@@ -373,11 +374,12 @@ export class LiveCoordinator {
 			extensions: this.#requestExtensions(watch.artifact, watch.key),
 			signal: controller.signal
 		});
-		const offline = this.#offline();
+		let seenBy: ReplicaOfflineObserver | undefined;
 		let asked: unknown;
-		const done = Promise.resolve(offline?.opened)
+		const done = Promise.resolve(this.#offline()?.opened)
 			.then(() => {
-				asked = offline?.asked();
+				seenBy = this.#offline();
+				asked = seenBy?.asked();
 				return this.#transport!.fetch(request);
 			})
 			.then((result) => {
@@ -441,7 +443,14 @@ export class LiveCoordinator {
 			.catch((error: unknown) => {
 				if (this.#inFlight.get(watch.key) !== flight) return;
 				if (controller.signal.aborted) return;
-				this.#offline()?.failed(error, watch.key);
+				const offline = this.#offline();
+				if (offline !== seenBy && error instanceof GraphqlNetworkError) {
+					// It left before this store was open, and may have followed a redirect
+					// to a sign-in page, which looks the same. So it is sent once more.
+					this.#inFlight.delete(watch.key);
+					return this.fetch(watch, true, flight.quiet);
+				}
+				offline?.failed(error, watch.key);
 				if (flight.quiet) return;
 				// The reopen owns recovery: it refreshes again once it is back.
 				if (state.live === 'reconnecting') return;
@@ -730,8 +739,8 @@ export class LiveCoordinator {
 		for (const [key, { active }] of [...this.#lives]) if (active) this.restartLive(key);
 	}
 
-	refuseRedirects(refuse: boolean): void {
-		this.#transport?.refuseRedirects?.(refuse);
+	onAnswer(answered: () => void): () => void {
+		return this.#transport?.onAnswer?.(answered) ?? (() => undefined);
 	}
 
 	restartLive(key: string): void {

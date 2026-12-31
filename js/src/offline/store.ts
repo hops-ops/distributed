@@ -123,6 +123,8 @@ export class OfflineStore implements OfflineCopy {
 	#work: Promise<void> = Promise.resolve();
 	/** Lets the requests go that wait for the epoch. */
 	#opened: () => void = () => undefined;
+	/** Hear of no more answers; redirects are followed again. */
+	#unhear: () => void = () => undefined;
 	#filling = false;
 	#saveTimer: ReturnType<typeof setTimeout> | undefined;
 	#checkTimer: ReturnType<typeof setTimeout> | undefined;
@@ -169,7 +171,9 @@ export class OfflineStore implements OfflineCopy {
 			purged: () => this.#purged(),
 			replaced: () => this.#close('replaced')
 		});
-		this.#host.refuseRedirects(true);
+		// Whoever heard that this one takes the place of another may have opened a third.
+		if (this.#closed) return;
+		this.#unhear = this.#host.onAnswer(() => this.#reached());
 		// This page may have rows already: whose are they?
 		const named = replica.scope?.user;
 		if (named !== undefined && named !== options.user) {
@@ -180,6 +184,8 @@ export class OfflineStore implements OfflineCopy {
 		browser.addEventListener('online', this.#ask);
 		this.#work = this.#open().catch((error: unknown) => this.#storageFailed(error));
 		for (const [key, operation] of this.#host.rendered) this.#rendered(key, operation);
+		// What was lost before there was a store is sent once more too.
+		this.#host.ask();
 	}
 
 	get(): OfflineState {
@@ -653,8 +659,7 @@ export class OfflineStore implements OfflineCopy {
 	#close(reason: OfflineOffReason, error?: unknown): void {
 		if (this.#closed) return;
 		this.#closed = true;
-		// There is no host if it was off from the beginning.
-		this.#host?.refuseRedirects(false);
+		this.#unhear();
 		this.#opened();
 		this.#browser.clearTimeout(this.#saveTimer);
 		this.#browser.clearTimeout(this.#askTimer);

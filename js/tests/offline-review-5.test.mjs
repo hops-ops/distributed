@@ -62,11 +62,7 @@ function tokenPage(world, { answer, session }) {
 	return { page, client };
 }
 
-const RENEWAL = {
-	skip: 'finding 1: the store hears of a 401 or 4401 only once the credential has been renewed, however long that takes'
-};
-
-test('a 401 is an answer: the copy leaves the screen, also while the credential is renewed', RENEWAL, async () => {
+test('a 401 is an answer: the copy leaves the screen, also while the credential is renewed', async () => {
 	const world = await visited();
 	world.online = false;
 	let refusals = 0;
@@ -130,11 +126,7 @@ function sharing(world, transport) {
 	return page;
 }
 
-const SHARED = {
-	skip: 'finding 2: the transport has one mark for refusing redirects, which any of its stores takes away'
-};
-
-test('a store that closes does not let the redirects of another store on its transport through', SHARED, async () => {
+test('a store that closes does not let the redirects of another store on its transport through', async () => {
 	const world = await visited();
 	const transport = createReplicaGraphqlTransport({
 		getUrl: () => ENDPOINT,
@@ -157,11 +149,7 @@ test('a store that closes does not let the redirects of another store on its tra
 	assert.equal(one.state.reason, 'refused', JSON.stringify(one.shown('all').data));
 });
 
-const LATE = {
-	skip: 'finding 4: what was lost before the store opened is not asked for again, and the copy never shows'
-};
-
-test('a page that opens its store after its first request was lost shows the copy', LATE, async () => {
+test('a page that opens its store after its first request was lost shows the copy', async () => {
 	const world = await visited();
 	world.online = false;
 	const { page } = tokenPage(world, { session: { getAuth: () => ({}) } });
@@ -174,11 +162,7 @@ test('a page that opens its store after its first request was lost shows the cop
 	assert.match(JSON.stringify(page.shown('all').data ?? {}), /ada\/todos/);
 });
 
-const THROWN = {
-	skip: 'finding 3: what a SvelteKit `handleFetch` throws reaches `load` as a GraphqlNetworkError, also without a store'
-};
-
-test('without a store, a redirect that the fetch of the application throws arrives as it is', THROWN, async () => {
+test('without a store, a redirect that the fetch of the application throws arrives as it is', async () => {
 	// The classes of SvelteKit's `redirect()` and `error()` are no errors either.
 	const redirect = { status: 302, location: '/sign-in' };
 	const transport = createQueryTransport({
@@ -222,21 +206,17 @@ test('a refusal ends the epoch too when nobody has a copy: no answer from before
 	assert.deepEqual([world.copy, world.stored], [undefined, []]);
 });
 
-/**
- * `OFFLINE_SEED` walks one seed, `OFFLINE_SEEDS` how many. Of the walks with
- * tokens one leaves out what finding 1 breaks: an answer that begins a renewal.
- */
+/** `OFFLINE_SEED` walks one seed, `OFFLINE_SEEDS` how many. */
 const seeds =
 	process.env.OFFLINE_SEED === undefined
 		? Array.from({ length: Number(process.env.OFFLINE_SEEDS ?? 60) }, (_, at) => at + 1)
 		: [Number(process.env.OFFLINE_SEED)];
 
-for (const [name, options, more] of [
-	['a cookie', {}, {}],
-	['tokens', { bearer: true, pending: false }, {}],
-	['tokens, whose refusal is an answer', { bearer: true }, RENEWAL]
+for (const [name, options] of [
+	['a cookie', {}],
+	['tokens', { bearer: true }]
 ]) {
-	test(`redirects, renewals, and stores that come and go, with ${name}`, more, async () => {
+	test(`redirects, renewals, and stores that come and go, with ${name}`, async () => {
 		for (const seed of seeds) assert.equal(await walk(seed, options), undefined);
 	});
 }

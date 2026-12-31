@@ -143,6 +143,8 @@ export type GraphqlWsConnectionOptions = Readonly<{
 	 * `getAuth` now returns a different credential.
 	 */
 	renewAuth?: (refused: GqlAuth) => Promise<boolean>;
+	/** Something came from the server, be it that it closed the socket; nothing was done about it yet. */
+	onAnswer?: () => void;
 	/** Override the runtime's global WebSocket constructor. */
 	webSocket?: WebSocketConstructor;
 	/** Clock and timers of the redial delay (tests). */
@@ -446,7 +448,9 @@ export function createGraphqlWsConnection(
 			send(link, { type: 'connection_init', payload: link.init });
 		};
 		socket.onmessage = (event) => {
-			if (link.socket === socket) receive(link, event.data);
+			if (link.socket !== socket) return;
+			options.onAnswer?.();
+			receive(link, event.data);
 		};
 		socket.onerror = () => {
 			if (link.socket !== socket) return;
@@ -454,6 +458,7 @@ export function createGraphqlWsConnection(
 		};
 		socket.onclose = (event) => {
 			if (link.socket !== socket) return;
+			if ((event.code ?? LOST) !== LOST) options.onAnswer?.();
 			if (event.code === UNAUTHORIZED) {
 				refuse(link, event);
 			} else {
@@ -563,6 +568,8 @@ export function createGraphqlWsConnection(
 
 /** The credential was refused or has expired (`unauthorized`, `token expired`). */
 const UNAUTHORIZED = 4401;
+/** What a browser says of a socket that ended without a word of the server. */
+const LOST = 1006;
 
 /**
  * Classify a close by what the servers send (`src/graphql/http.rs`,
@@ -577,7 +584,7 @@ function closeError(
 	event: { code?: number; reason?: string },
 	renewed: boolean
 ): GraphqlWsError {
-	const code = event.code ?? 1006;
+	const code = event.code ?? LOST;
 	const reason = event.reason ?? '';
 	const refused =
 		code === UNAUTHORIZED

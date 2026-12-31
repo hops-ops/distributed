@@ -59,7 +59,6 @@ import {
 } from '../normalize.js';
 import {
 	replicaOffline,
-	replicaReached,
 	replicaRefused,
 	type ReplicaOfflineHost,
 	type ReplicaOfflineObserver
@@ -393,8 +392,10 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 	}
 
 	[replicaOffline]: ReplicaOfflineHost[typeof replicaOffline] = (observer) => {
-		this.#offline?.replaced();
+		// In this order: whoever hears of it may open yet another store.
+		const before = this.#offline;
 		this.#offline = observer;
+		before?.replaced();
 		return {
 			engine: this.#engine,
 			rendered: this.#renderedOperations,
@@ -405,16 +406,12 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 				}
 			},
 			reconnect: () => this.#live.reconnect(),
-			refuseRedirects: (refuse) => this.#live.refuseRedirects(refuse)
+			onAnswer: (answered) => this.#live.onAnswer(answered)
 		};
 	};
 
 	[replicaRefused](): void {
 		this.#offline?.failed(new GraphqlHttpError(401));
-	}
-
-	[replicaReached](): void {
-		this.#offline?.reached();
 	}
 
 	[replicaCommandDirectProjection](

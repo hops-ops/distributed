@@ -28,6 +28,8 @@ export type RequestGraphqlOptions = {
 	 * look like a missing network.
 	 */
 	refuseRedirects?: boolean;
+	/** The server has answered: its status is there, and nothing was done about it yet. */
+	onAnswer?: () => void;
 	/** Cancel the underlying HTTP request when its authorization generation closes. */
 	signal?: AbortSignal;
 };
@@ -153,6 +155,7 @@ export async function requestGraphql<
 			? new GraphqlNetworkError(error)
 			: error;
 	}
+	options.onAnswer?.();
 
 	const { body, rawText } = await readResponseBody<TData>(response);
 	const listed = isErrorList(body.errors) ? body.errors : undefined;

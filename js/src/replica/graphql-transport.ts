@@ -1,7 +1,6 @@
 import { sameAuthCredential } from '../identity.js';
 import {
 	GraphqlHttpError,
-	GraphqlNetworkError,
 	requestGraphql,
 	type FetchLike,
 	type RequestGraphqlOptions
@@ -38,8 +37,6 @@ export type ReplicaGraphqlTransportOptions = Readonly<{
 	 * end retryable. Default: whether `getAuth` now returns a different one.
 	 */
 	renewAuth?: (refused: GqlAuth) => Promise<boolean>;
-	/** The server answered something that is not for the replica, whatever it says. */
-	onAnswer?: () => void;
 	/** Request-scoped SvelteKit fetch on the server, or a test/browser override. */
 	fetch?: FetchLike;
 	/** Browser/test WebSocket constructor override. */
@@ -108,18 +105,24 @@ export function createReplicaGraphqlTransport(
 		(async (refused: GqlAuth): Promise<boolean> =>
 			!sameAuthCredential(refused, await options.getAuth()));
 
+	/** Who hears of every answer: see `ReplicaTransport.onAnswer`. */
+	const hearing = new Set<Readonly<{ heard: () => void }>>();
+	const answered = (): void => {
+		for (const { heard } of hearing) heard();
+	};
+
 	// Every live operation and live document of this transport shares it.
 	const connection = createGraphqlWsConnection({
 		getUrl: options.getUrl,
 		getAuth: options.getAuth,
 		renewAuth,
+		onAnswer: answered,
 		...(options.webSocket === undefined ? {} : { webSocket: options.webSocket }),
 		...(options.scheduler === undefined ? {} : { scheduler: options.scheduler }),
 		...(options.random === undefined ? {} : { random: options.random })
 	});
 
 	let session = new AbortController();
-	let refuseRedirects = false;
 
 	/**
 	 * POST one document with the current credential. A 401 refused it before
@@ -140,7 +143,8 @@ export function createReplicaGraphqlTransport(
 				{
 					...(options.fetch === undefined ? {} : { fetch: options.fetch }),
 					...requestOptions,
-					refuseRedirects,
+					refuseRedirects: hearing.size > 0,
+					onAnswer: answered,
 					beforeSend: () => onWire?.('sending')
 				}
 			);
@@ -157,28 +161,16 @@ export function createReplicaGraphqlTransport(
 	 * POST one read. A non-2xx answer is not a result (it carries no protocol
 	 * envelope): it rejects with a {@link GraphqlHttpError}. An answer to what
 	 * was asked in a session that has ended since is none either.
-	 *
-	 * One that got no answer may have followed a redirect. If redirects are refused
-	 * by now, it is sent once more to find out.
 	 */
 	const read = async <TData, TVariables extends GraphqlVariables>(
 		document: string,
 		variables: TVariables,
-		requestOptions: RequestGraphqlOptions,
-		onAnswer?: () => void
+		requestOptions: RequestGraphqlOptions
 	): Promise<ReplicaResultEnvelope<TData>> => {
 		let asked = session.signal;
-		let refused = refuseRedirects;
-		const send = () =>
-			post<TData, TVariables>(document, variables, requestOptions, () => {
-				asked = session.signal;
-				refused = refuseRedirects;
-			});
-		const result = await send().catch((error: unknown) => {
-			if (refused || !refuseRedirects || !(error instanceof GraphqlNetworkError)) throw error;
-			return send();
+		const result = await post<TData, TVariables>(document, variables, requestOptions, () => {
+			asked = session.signal;
 		});
-		onAnswer?.();
 		if (result.status < 200 || result.status >= 300) {
 			throw new GraphqlHttpError(result.status, result.errors);
 		}
@@ -200,7 +192,6 @@ export function createReplicaGraphqlTransport(
 			...(request.operation === 'mutation' ? { contractId: request.contractId } : {}),
 			...(signal === undefined ? {} : { signal })
 		}, onWire);
-		options.onAnswer?.();
 		return Object.freeze({
 			...(result.data === undefined ? {} : { data: result.data }),
 			...(result.errors === undefined ? {} : { errors: result.errors }),
@@ -225,8 +216,10 @@ export function createReplicaGraphqlTransport(
 
 		newConnection: connection.newConnection,
 
-		refuseRedirects(refuse: boolean): void {
-			refuseRedirects = refuse;
+		onAnswer(heard: () => void): () => void {
+			const one = { heard };
+			hearing.add(one);
+			return () => void hearing.delete(one);
 		},
 
 		async fetch<
@@ -262,8 +255,7 @@ export function createReplicaGraphqlTransport(
 			return read<TData, TVariables>(
 				document,
 				variables,
-				signal === undefined ? {} : { signal },
-				options.onAnswer
+				signal === undefined ? {} : { signal }
 			);
 		},
 
@@ -278,8 +270,7 @@ export function createReplicaGraphqlTransport(
 			return subscribeReplicaOperation<TData, TVariables>(
 				connection,
 				{ document, variables },
-				observer,
-				options.onAnswer
+				observer
 			);
 		},
 
@@ -303,8 +294,7 @@ function subscribeReplicaOperation<
 >(
 	connection: GraphqlWsConnection,
 	request: LiveRequest<TVariables>,
-	observer: ReplicaLiveObserver<TData>,
-	onAnswer?: () => void
+	observer: ReplicaLiveObserver<TData>
 ): () => void {
 	if (request.signal?.aborted) return () => undefined;
 	let closed = false;
@@ -318,9 +308,7 @@ function subscribeReplicaOperation<
 		request.document,
 		{
 			onNext: (result) => {
-				if (closed) return;
-				onAnswer?.();
-				observer.next(result);
+				if (!closed) observer.next(result);
 			},
 			onError: (error) => {
 				if (end()) observer.error(error);

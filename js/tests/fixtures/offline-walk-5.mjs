@@ -55,11 +55,8 @@ function liveFrame(answer) {
 	return answer;
 }
 
-/**
- * `bearer`: sessions are of tokens, else of the cookie. `pending`: whether a
- * renewal may take time, during which finding 1 shows.
- */
-export async function walk(seed, { bearer = false, pending = true, stats = {} } = {}) {
+/** `bearer`: sessions are of tokens, else of the cookie. */
+export async function walk(seed, { bearer = false, stats = {} } = {}) {
 	const [step, wait] = [random(seed), random(~seed)];
 	const world = new World();
 	const { profile, service } = world;
@@ -178,7 +175,7 @@ export async function walk(seed, { bearer = false, pending = true, stats = {} } 
 						return void profile.work(async () => {
 							await transit();
 							if (!page.tab.alive || this.closed) return;
-							if (world.online && (pending || !bearer)) hear(known, 'a 4401');
+							if (world.online) hear(known, 'a 4401');
 							this.onclose?.({ code: world.online ? 4401 : 1006 });
 						});
 					}
@@ -218,7 +215,7 @@ export async function walk(seed, { bearer = false, pending = true, stats = {} } 
 				const away = session === null && proxy === 'redirects';
 				if ((away || moved) && redirect === 'manual') {
 					await transit();
-					if (!signal?.aborted && (pending || !bearer)) hear(known, 'a redirect');
+					if (!signal?.aborted) hear(known, 'a redirect');
 					return { type: 'opaqueredirect', status: 0, text: async () => '' };
 				}
 				if (away) {
@@ -229,7 +226,7 @@ export async function walk(seed, { bearer = false, pending = true, stats = {} } 
 				}
 				if (session === null) {
 					await transit();
-					if (!signal?.aborted && (pending || !bearer)) hear(known, 'a 401');
+					if (!signal?.aborted) hear(known, 'a 401');
 					return Response.json({ error: 'signed out' }, { status: 401 });
 				}
 				if (world.failing) {

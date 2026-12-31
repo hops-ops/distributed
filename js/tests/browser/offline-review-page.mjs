@@ -34,7 +34,7 @@ window.start = ({ user, session, shift = 0, opening = 0, latency = 0, offline = 
 	});
 	const replica = createDistributedReplica({
 		transport: {
-			refuseRedirects: http.refuseRedirects,
+			onAnswer: http.onAnswer,
 			async fetch(request) {
 				// The server has answered by now; it is the answer that is under way.
 				const whose = session ?? localStorage.getItem('session');

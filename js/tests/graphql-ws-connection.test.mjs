@@ -451,3 +451,37 @@ test('one whose credential is still being read then gets the new socket too', as
 	sockets[0].accept();
 	assert.equal(sockets[0].subscribed().length, 2);
 });
+
+test('the server has answered when its message or close arrives, before anything is done about it', async () => {
+	const heardOf = async (happens, accepted = true) => {
+		let heard = 0;
+		const { sockets, subscribe } = harness({
+			onAnswer: () => (heard += 1),
+			// Somebody is to sign in again.
+			renewAuth: () => new Promise(() => undefined)
+		});
+		subscribe();
+		await flush();
+		assert.equal(heard, 0, 'it has only been dialled');
+		if (accepted) sockets[0].accept();
+		const before = heard;
+		happens(sockets[0]);
+		return heard - before;
+	};
+	assert.equal(await heardOf((socket) => socket.accept(), false), 1, 'the acknowledgement');
+	for (const message of [
+		{ type: 'next', id: '1', payload: { data: { a: 1 } } },
+		{ type: 'error', id: '1', payload: [{ message: 'no', extensions: { code: 'LIVE_RESET_REQUIRED' } }] },
+		{ type: 'error', id: '1', payload: [{ message: 'no' }] },
+		{ type: 'connection_error', payload: { message: 'no' } }
+	]) {
+		assert.equal(await heardOf((socket) => socket.message(message)), 1, JSON.stringify(message));
+	}
+	for (const code of [1000, 1001, 1005, 1011, 1013, 4401, 4403, 4408]) {
+		assert.equal(await heardOf((socket) => socket.drop(code)), 1, `${code}`);
+	}
+	assert.equal(await heardOf((socket) => socket.drop(4401), false), 1, 'instead of opening');
+	assert.equal(await heardOf((socket) => socket.drop(1006)), 0, 'the network was lost');
+	assert.equal(await heardOf((socket) => socket.drop(1006), false), 0, 'there was none');
+	assert.equal(await heardOf((socket) => socket.onclose({}), false), 0, 'and a double that says nothing');
+});

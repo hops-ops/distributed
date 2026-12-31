@@ -17,9 +17,13 @@ export const redirect = (location, status = 302) =>
 /**
  * `answer(query)` answers a request, if it is not the service that does. A
  * redirect is followed as a browser does, to the service or elsewhere. Without
- * `differences` the server is one that sends complete frames only.
+ * `differences` the server is one that sends complete frames only. A socket that
+ * is made without a network does not open.
  */
-export function clientPage(world, { answer, differences = false } = {}) {
+export function clientPage(
+	world,
+	{ answer, differences = false, session = { getAuth: () => ({}) } } = {}
+) {
 	const page = world.open({ offline: false });
 	const { setTimeout, clearTimeout } = page.tab;
 	const sockets = [];
@@ -30,7 +34,7 @@ export function clientPage(world, { answer, differences = false } = {}) {
 		subscriptions = new Map();
 		constructor() {
 			sockets.push(this);
-			void macrotask().then(() => this.onopen?.({}));
+			if (world.online) void macrotask().then(() => this.onopen?.({}));
 		}
 		reply(message) {
 			void macrotask().then(() => this.onmessage?.({ data: JSON.stringify(message) }));
@@ -66,7 +70,7 @@ export function clientPage(world, { answer, differences = false } = {}) {
 	const client = createDistributedClient({
 		url: ENDPOINT,
 		onAuthError: () => undefined,
-		session: { getAuth: () => ({}) },
+		session,
 		fetch: async (_, { body, redirect: mode }) => {
 			const query = named(JSON.parse(body).query);
 			page.requests.push(query);
