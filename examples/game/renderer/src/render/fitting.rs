@@ -386,7 +386,9 @@ impl FittingRoom {
         let taps = lens::spread(5 * frame)[0];
         let mut rows = [[taps as f32, 0., 0., 0.]; 10];
         for (rows, (at, size)) in rows
-            .chunks_exact_mut(3)
+            .as_chunks_mut::<3>()
+            .0
+            .iter_mut()
             .zip(panels.into_iter().chain([(board, [1.1, 0.7])]))
         {
             let [across, along] = halves(at, size);
