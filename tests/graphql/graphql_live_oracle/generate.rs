@@ -23,7 +23,7 @@ pub const LEVEL_CLAIM: &str = "x-level";
 /// Rows a table can hold: every id is one of these many.
 const IDS: usize = 8;
 const USERS: [&str; 3] = ["u0", "u1", "u2"];
-const TENANTS: [&str; 2] = ["a", "b"];
+pub const TENANTS: [&str; 2] = ["a", "b"];
 const LEVELS: usize = 4;
 /// Case, accents and pattern characters: where text order and `_like` differ
 /// between a database and a reimplementation.
@@ -506,7 +506,7 @@ fn literal(value: &RowValue) -> String {
 }
 
 /// The `n`th id, for a primary key or a reference to one.
-fn id(kind: &ColumnType, n: usize) -> RowValue {
+pub fn id(kind: &ColumnType, n: usize) -> RowValue {
     match kind {
         ColumnType::Integer => RowValue::I64(n as i64),
         _ => RowValue::String(format!("r{n}")),
@@ -531,8 +531,9 @@ fn present(rng: &mut Rng, column: &TableColumn) -> RowValue {
         ColumnType::Text => RowValue::String(rng.pick(&TEXTS).to_string()),
         ColumnType::Boolean => RowValue::Bool(rng.chance(50)),
         ColumnType::Integer => RowValue::I64(rng.below(LEVELS) as i64),
-        // Halves are exact in binary, so no dialect rounds them.
-        ColumnType::Float => RowValue::F64(rng.below(5) as f64 / 2.0),
+        // Exact in binary, so no dialect rounds them; the last is a whole
+        // number to one of them.
+        ColumnType::Float => RowValue::F64([0.0, 0.5, -1.5, 2.0, 1e16][rng.below(5)]),
         ColumnType::Timestamp => {
             RowValue::String(format!("2026-01-0{}T00:00:00Z", 1 + rng.below(4)))
         }
@@ -617,7 +618,7 @@ fn mutation(rng: &mut Rng, table: &Table, id: RowValue) -> TableMutation {
     }
 }
 
-fn random_row(rng: &mut Rng, schema: &TableSchema, id: RowValue) -> RowValues {
+pub fn random_row(rng: &mut Rng, schema: &TableSchema, id: RowValue) -> RowValues {
     let mut row = RowValues::new();
     row.insert("id", id);
     for column in &schema.columns[1..] {
@@ -626,7 +627,7 @@ fn random_row(rng: &mut Rng, schema: &TableSchema, id: RowValue) -> RowValues {
     row
 }
 
-fn write(schema: &'static TableSchema, values: RowValues, mode: RowWriteMode) -> TableMutation {
+pub fn write(schema: &'static TableSchema, values: RowValues, mode: RowWriteMode) -> TableMutation {
     let id = values.get("id").expect("a row has an id").clone();
     TableMutation::UpsertRow(TableRowMutation {
         schema,

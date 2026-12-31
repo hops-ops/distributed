@@ -21,6 +21,10 @@
 //! nothing outside its rows. A role that reads every table whole may also get
 //! a frame that only moves its position, for a commit to the tables it reads.
 //!
+//! Most subscribers ask for differences. What a difference makes of the last
+//! frame is held to all of the above, and the difference itself to saying only
+//! what is new in it.
+//!
 //! Run one seed again, or many new ones:
 //!
 //! ```text
@@ -32,6 +36,7 @@
 //! also run on Postgres.
 
 mod causal;
+mod differences;
 mod generate;
 mod live;
 mod model;
@@ -85,6 +90,8 @@ const QUIET: Duration = Duration::from_millis(300);
 #[derive(Debug, Default)]
 struct Coverage {
     frames: usize,
+    /// Those that were sent as a difference.
+    differences: usize,
     /// A commit wrote the root table of a read and its answer stayed as it was.
     silences: usize,
     /// Frames whose data was as before and whose causal evidence was not.
@@ -100,6 +107,7 @@ struct Coverage {
 impl AddAssign for Coverage {
     fn add_assign(&mut self, other: Self) {
         self.frames += other.frames;
+        self.differences += other.differences;
         self.silences += other.silences;
         self.evidence_only += other.evidence_only;
         self.hidden += other.hidden;
@@ -206,7 +214,8 @@ async fn check_seed(seed: u64, db: Db) -> Coverage {
 
     let views: Vec<View> = subscribers
         .iter()
-        .map(|subscriber| {
+        .enumerate()
+        .map(|(index, subscriber)| {
             let mut session = session(&role_name(subscriber.role), &subscriber.claims[USER_ID_KEY]);
             for (claim, value) in &subscriber.claims {
                 session.set(*claim, value.clone());
@@ -219,6 +228,8 @@ async fn check_seed(seed: u64, db: Db) -> Coverage {
                 read: &subscriber.read,
                 session,
                 document: format!("{{ {} }}", subscriber.read.render()),
+                differences: index % 4 != 3,
+                shown: None,
                 pace: subscriber.pace,
                 answers: Vec::new(),
                 last: None,
@@ -342,9 +353,10 @@ where
         failed.join("\n")
     );
     println!(
-        "{passed} seeds passed on {dialect}: {} frames, {} silences, {} evidence-only frames, \
-         {} rows hidden, {} revealed, {} rejoins",
+        "{passed} seeds passed on {dialect}: {} frames, {} of them differences, {} silences, \
+         {} evidence-only frames, {} rows hidden, {} revealed, {} rejoins",
         coverage.frames,
+        coverage.differences,
         coverage.silences,
         coverage.evidence_only,
         coverage.hidden,
@@ -360,6 +372,7 @@ impl Coverage {
     fn assert_broad(&self) {
         let Self {
             frames,
+            differences,
             silences,
             evidence_only,
             hidden,
@@ -369,6 +382,7 @@ impl Coverage {
         } = self;
         for (count, what) in [
             (frames, "frames"),
+            (differences, "differences"),
             (silences, "silences"),
             (evidence_only, "evidence-only frames"),
             (hidden, "rows hidden by an update"),
@@ -450,7 +464,7 @@ async fn answer(db: Db, shown: ColumnType, rows: Json, document: &str) -> Result
         .expect("engine");
     let request = Request::new(document);
     let response = engine.execute(&session("user", "u0"), request).await;
-    Answer::of(response).map(|(answer, _)| answer.data)
+    Answer::of(json!(response)).map(|(answer, _)| answer.data)
 }
 
 #[tokio::test]

@@ -2898,7 +2898,7 @@ kHmPRiazukxPLb6ilpRAewjW8nihRANCAATDskChT+Altkm9X7MI69T3IUmrQU0L
         )
         .await;
         for (n, socket) in sockets.iter_mut().enumerate() {
-            socket.send(WsMessage::Text(json!({"id":format!("consumer-{n}"),"type":"subscribe","payload":{"query":LIVE_SUBSCRIPTION}}).to_string().into())).await.unwrap();
+            socket.send(WsMessage::Text(json!({"id":format!("consumer-{n}"),"type":"subscribe","payload":{"query":LIVE_SUBSCRIPTION,"extensions":{"distributed":{"differences":true}}}}).to_string().into())).await.unwrap();
             // Ten at a time, as in `hundred_reads_one_execution_with_cache_disabled`.
             if n % 10 == 9 {
                 reaches("consumers admitted", || delivery.live_counts().1, n + 1).await;

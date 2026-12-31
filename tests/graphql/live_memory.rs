@@ -11,6 +11,7 @@
 //! (`docs/live/README.md`).
 
 use std::alloc::{GlobalAlloc, Layout, System};
+use std::net::SocketAddr;
 use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -72,6 +73,8 @@ const MEASURED: usize = 100;
 /// About 19,400 are held (`docs/live/memory.md` says by what); the rest is room
 /// for a new compiler or dependency, not for a buffer nobody uses.
 const MOST_BYTES_PER_SUBSCRIBER: isize = 21_000;
+/// What asking for differences may add, with these rows.
+const MOST_BYTES_FOR_DIFFERENCES: isize = 1_000;
 
 #[derive(Clone, Serialize, Deserialize, ReadModel)]
 #[readmodel(table = "memory_rows", primary_key = ["id"])]
@@ -85,7 +88,7 @@ struct MemoryRow {
 
 /// Subscribe `user` to its own rows and wait for them. The client keeps only
 /// its bare socket, so nearly everything still allocated is the server's.
-async fn subscribe(address: std::net::SocketAddr, user: usize) -> TcpStream {
+async fn subscribe(address: SocketAddr, user: usize, differences: bool) -> TcpStream {
     let mut request = format!("ws://{address}/graphql/ws")
         .into_client_request()
         .unwrap();
@@ -101,7 +104,10 @@ async fn subscribe(address: std::net::SocketAddr, user: usize) -> TcpStream {
         json!({"type": "connection_init",
             "payload": {"x-user-id": format!("user-{user}"), "x-roles": "user"}}),
         json!({"type": "subscribe", "id": "1",
-            "payload": {"query": "subscription { memory_rows { id title } }"}}),
+        "payload": {
+            "query": "subscription { memory_rows { id title } }",
+            "extensions": {"distributed": {"differences": differences}},
+        }}),
     ] {
         socket
             .send(Message::text(message.to_string()))
@@ -114,6 +120,8 @@ async fn subscribe(address: std::net::SocketAddr, user: usize) -> TcpStream {
         if message["type"] == "subscribe" {
             let rows = answer["payload"]["data"]["memory_rows"].as_array();
             assert_eq!(rows.map(Vec::len), Some(ROWS_PER_USER), "{answer}");
+            let live = &answer["payload"]["extensions"]["distributed"]["live"];
+            assert_eq!(live["frame"] == 1, differences, "{answer}");
         }
     }
     socket.into_inner()
@@ -124,7 +132,7 @@ async fn an_idle_subscriber_holds_little_memory() {
     let store = SqliteRepository::connect_and_migrate("sqlite::memory:")
         .await
         .unwrap();
-    let rows = (0..WARM_UP + MEASURED).flat_map(|user| {
+    let rows = (0..WARM_UP + 2 * MEASURED).flat_map(|user| {
         (0..ROWS_PER_USER)
             .map(move |index| json!([format!("{user}-{index}"), format!("user-{user}"), "t"]))
     });
@@ -158,26 +166,37 @@ async fn an_idle_subscriber_holds_little_memory() {
         .unwrap();
     });
 
-    let mut sockets = Vec::with_capacity(WARM_UP + MEASURED);
+    let mut sockets = Vec::with_capacity(WARM_UP + 2 * MEASURED);
     for user in 0..WARM_UP {
-        sockets.push(subscribe(address, user).await);
+        sockets.push(subscribe(address, user, true).await);
     }
-    let warm = LIVE_BYTES.load(Ordering::Relaxed);
-    for user in WARM_UP..WARM_UP + MEASURED {
-        sockets.push(subscribe(address, user).await);
-    }
-    // The last subscribers' executions may still be giving their memory back.
-    let mut each = isize::MAX;
-    for _ in 0..100 {
-        each = (LIVE_BYTES.load(Ordering::Relaxed) - warm) / MEASURED as isize;
-        if each <= MOST_BYTES_PER_SUBSCRIBER {
-            break;
+    for (differences, most) in [
+        (false, MOST_BYTES_PER_SUBSCRIBER),
+        (true, MOST_BYTES_PER_SUBSCRIBER + MOST_BYTES_FOR_DIFFERENCES),
+    ] {
+        let before = settled().await;
+        for user in sockets.len()..sockets.len() + MEASURED {
+            sockets.push(subscribe(address, user, differences).await);
         }
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        let each = (settled().await - before) / MEASURED as isize;
+        println!("{each} bytes per idle subscriber, differences: {differences}");
+        assert!(
+            each <= most,
+            "an idle subscriber (differences: {differences}) holds {each} bytes, more than {most}"
+        );
     }
-    println!("{each} bytes per idle subscriber");
-    assert!(
-        each <= MOST_BYTES_PER_SUBSCRIBER,
-        "an idle subscriber holds {each} bytes, more than {MOST_BYTES_PER_SUBSCRIBER}"
-    );
+}
+
+/// The live bytes once they stay as they are: the last subscriber's execution
+/// may still be giving its memory back.
+async fn settled() -> isize {
+    let mut bytes = LIVE_BYTES.load(Ordering::Relaxed);
+    loop {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let now = LIVE_BYTES.load(Ordering::Relaxed);
+        if now == bytes {
+            return bytes;
+        }
+        bytes = now;
+    }
 }

@@ -66,10 +66,12 @@ impl Selection {
 
     pub fn render(&self) -> String {
         let related: Vec<String> = self.related.iter().map(Selection::render).collect();
-        let rows = format!("{{ {} {} }}", self.columns.join(" "), related.join(" "));
+        // The generated clients ask for the name of each object.
+        let columns = self.columns.join(" ");
+        let rows = format!("{{ __typename {columns} {} }}", related.join(" "));
         let head = format!("{}{}", self.key(), self.arguments);
         if self.aggregate {
-            format!("{head} {{ aggregate {{ count }} nodes {rows} }}")
+            format!("{head} {{ __typename aggregate {{ __typename count }} nodes {rows} }}")
         } else {
             format!("{head} {rows}")
         }
@@ -245,8 +247,12 @@ impl State {
         let granted = viewer.grants[read.table]
             .as_ref()
             .map_or(&[][..], |grant| &grant.columns);
-        object.len() == read.columns.len() + read.related.len()
+        let model = &self.tables[read.table].schema.model_name;
+        object.len() == 1 + read.columns.len() + read.related.len()
             && object.iter().all(|(key, value)| {
+                if key == "__typename" {
+                    return value == model;
+                }
                 if let Some(related) = read.related.iter().find(|related| related.key() == *key) {
                     let rows = self.related(read.table, row, &related.field);
                     return self.permits_field(viewer, related, rows, value);
