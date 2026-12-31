@@ -1,10 +1,11 @@
-/** A real Chromium for the scripts beside this one, and the pages they open in it. */
+/** A real browser (`BROWSER`, else Chromium) for the scripts beside this one, and the pages they open in it. */
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 
-const { chromium } = createRequire(`${process.env.PLAYWRIGHT}/package.json`)('playwright-core');
+const kind = process.env.BROWSER ?? 'chromium';
+const { [kind]: type } = createRequire(`${process.env.PLAYWRIGHT}/package.json`)('playwright-core');
 const { outputFiles } = await build({
 	entryPoints: [fileURLToPath(new URL('./offline-review-page.mjs', import.meta.url))],
 	bundle: true,
@@ -37,7 +38,7 @@ const server = createServer((request, response) => {
 });
 await new Promise((resolve) => server.listen(0, resolve));
 export const url = `http://localhost:${server.address().port}/`;
-const browser = await chromium.launch();
+const browser = await type.launch();
 export const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 export async function open(context, options, queries = ['all'], prepare = () => undefined) {
@@ -63,7 +64,7 @@ export async function inContext(run) {
 	}
 }
 
-console.log('Chromium', browser.version());
+console.log(kind, browser.version());
 
 export async function close() {
 	await browser.close();
