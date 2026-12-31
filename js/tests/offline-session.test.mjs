@@ -594,14 +594,19 @@ test('an answer that breaks off is a missing network at once, not when it is ask
 test('a query that never showed its copy does so when it is lost, whatever took that of another away', async () => {
 	const world = await visited(['all', 'open']);
 	const under = Promise.withResolvers();
+	let slow = false;
 	const { page } = clientPage(world, {
-		answer: (query) => (query === 'all' ? lost() : query === 'open' ? under.promise : undefined)
+		answer: (query) => {
+			if (query === 'open') return under.promise;
+			if (query === 'all') return slow ? new Promise(() => undefined) : lost();
+		}
 	});
 	page.openOffline('ada');
 	page.render('all');
 	page.render('open');
 	await arrive();
 	assert.equal(page.shown('all').complete, true);
+	slow = true;
 	page.render('secrets');
 	await arrive();
 	assert.equal(page.shown('all').complete, false);
