@@ -91,7 +91,7 @@ function observeFitting() {
 	};
 	// SwiftShader translates a material synchronously per pipeline. Count
 	// translations per canvas so a warm shader cache can't hide a new one.
-	const shaders = new WeakMap(), counts = new WeakMap();
+	const shaders = new WeakMap(), counts = new WeakMap(), worlds = new Map();
 	const gpu = GPUDevice.prototype;
 	const compile = gpu.createShaderModule, build = gpu.createRenderPipeline;
 	gpu.createShaderModule = function (descriptor) {
@@ -107,8 +107,14 @@ function observeFitting() {
 			programs[shader]++;
 			counts.set(this, programs);
 		}
+		if (shader === 'albedo') {
+			const { module } = descriptor.fragment, layouts = worlds.get(module) ?? new Set();
+			worlds.set(module, layouts.add(JSON.stringify(descriptor.vertex.buffers)));
+		}
 		return build.call(this, descriptor);
 	};
+	// Of each compact module, the vertex layouts it was translated for.
+	window.compactLayouts = () => [...worlds.values()].map(layouts => [...layouts]);
 	window.wardrobePipelines = canvas => counts.get(canvas.getContext('webgpu').getConfiguration().device);
 }
 
@@ -176,6 +182,22 @@ test('the fitting room draws and saves while the world is waiting for its GPU qu
 			window.finishPortrait();
 		});
 		await page.waitForFunction(before => window.mobpit.renderer.info() !== before, frame);
+		assert.deepEqual(errors, []);
+	} finally {
+		await h.stop();
+	}
+});
+
+test('on a software adapter animals wear the players\' shader without translating it again', { timeout: 120_000 }, async () => {
+	const h = await startBrowserPit();
+	try {
+		const { page, errors } = await openPit(h, 'webgpu', 'Herder', 'pit.0.0', { world: 'habitats', wildlife: 'horse' }, software);
+		await page.waitForFunction(() => {
+			const [models, , drawn] = window.mobpit?.renderer?.faunaStats() ?? [];
+			return models > 0 && drawn > 0 && window.mobpit.pit.arrival.snapshot()?.status === 'playable';
+		});
+		const layouts = await page.evaluate(() => window.compactLayouts());
+		assert.deepEqual(layouts.map(l => l.length), [1], JSON.stringify(layouts, null, 1));
 		assert.deepEqual(errors, []);
 	} finally {
 		await h.stop();
