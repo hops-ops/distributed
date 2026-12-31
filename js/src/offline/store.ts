@@ -265,9 +265,13 @@ export class OfflineStore implements OfflineCopy {
 		if (!sameHolder(held, this.#owner)) return this.#close('replaced');
 		// Another page of this user got the first answer, or one under other rights.
 		const { scope } = this.#replica;
-		const { scope: opened } = this.#owner;
-		// What this page shows is outdated, and its own answer decides next.
-		if (scope === undefined) return this.#drop();
+		const { scope: opened, ...owner } = this.#owner;
+		if (scope === undefined) {
+			// What this page shows is outdated, and its own answer decides next,
+			// whatever the scope of that: also the one this page opened under.
+			this.#owner = owner;
+			return this.#drop();
+		}
 		// Else, if it has just had its answer, that is still to be compared (`#claim`).
 		if (opened !== undefined && sameScope(opened, scope)) this.#close('replaced');
 	}

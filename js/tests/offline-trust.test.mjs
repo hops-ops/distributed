@@ -358,6 +358,28 @@ test('a page without an answer waits for its own when another gets other rights'
 	assert.equal(world.stored.length, 2, 'both save into the new copy');
 });
 
+test('nor does it matter that the rights it waits with are those it opened under', async () => {
+	const { world } = await visited();
+	const page = await reopened(world);
+	world.service.role = 'guest';
+	world.online = true;
+	const next = world.open();
+	world.service.answer = ((answer) => (user, query) => {
+		if (world.service.role === 'member' || query === 'open') return answer(user, query);
+		throw new GraphqlHttpError(503);
+	})(world.service.answer.bind(world.service));
+	next.render('open');
+	await world.settle();
+	assert.equal(world.copy.scope.authorizationGeneration, 'rights:guest');
+	assertUnavailable(page, 'all');
+	world.service.role = 'member';
+	await page.refresh('all');
+	await world.advance(SAVED);
+	assert.deepEqual(page.state, { status: 'on', unconfirmed: false, reason: 'scope-changed' });
+	assert.equal(world.copy.scope.authorizationGeneration, 'rights:member');
+	assert.equal(world.stored.length, 1);
+});
+
 test('a page left behind before its first answer does not take over the next copy', async () => {
 	const world = new World();
 	const page = await reopened(world, []);
