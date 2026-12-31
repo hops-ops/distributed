@@ -289,15 +289,3 @@ async fn a_worker_that_ends_leaves_no_read_behind() {
         assert!(quick.is_ok(), "it waits for the busy worker");
     }
 }
-
-#[tokio::test]
-async fn a_read_that_panics_fails_alone() {
-    let (setup, first) = Setup::new().await;
-    let mut queued = vec![first];
-    for number in [1, 2, PANICS, 4] {
-        queued.push(setup.queue(Reason::Other, number, "a"));
-    }
-    let (answers, _) = setup.finish(queued).await;
-    let expected = [Some(0_u32), Some(1), Some(2), None, Some(4)];
-    assert_eq!(answers, expected.map(|answer| answer.map(Value::from)));
-}

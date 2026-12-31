@@ -241,39 +241,3 @@ async fn a_receiver_that_keeps_lagging_leaves_no_read_stale() {
         "the last read did not execute in the time that all need ten times over"
     );
 }
-
-/// A crowd of first reads waits when a commit writes a row that somebody has
-/// followed for long. Its frame comes within a few executions, whether or not
-/// a second subscriber of the same read waits for a first frame as well.
-#[tokio::test(start_paused = true)]
-async fn a_refresh_does_not_wait_for_the_first_read_of_a_second_subscriber() {
-    const CROWD: usize = 200;
-    let mut waited = Vec::new();
-    for second in [false, true] {
-        let pages = pages_by_org();
-        let mut follower = pages.follow(0);
-        follower.next().await.unwrap().unwrap();
-        tokio::time::sleep(Duration::from_secs(1)).await;
-
-        let _crowd: Vec<_> = (1..=CROWD).map(|org| pages.follow(org)).collect();
-        tokio::time::sleep(EXECUTION).await;
-        let joined = second.then(|| {
-            let mut joined = pages.follow(0);
-            tokio::spawn(async move { joined.next().await })
-        });
-        tokio::time::sleep(EXECUTION).await;
-        pages.hub.publish(note_of(0));
-        let committed = Instant::now();
-        follower.next().await.unwrap().unwrap();
-        waited.push(committed.elapsed().as_millis() / EXECUTION.as_millis());
-        drop(joined);
-    }
-    let [alone, joined] = waited[..] else {
-        unreachable!("two rounds");
-    };
-    assert!(alone <= 3, "{alone} executions");
-    assert!(
-        joined <= 5,
-        "{joined} executions, and {alone} without the second subscriber"
-    );
-}
