@@ -110,7 +110,7 @@ pub(crate) use core::{
     ProtocolRoleInfo, ProtocolRuntime, ProtocolSurfaceInfo,
 };
 pub(crate) use introspection::is_pure_introspection_request;
-pub(crate) use live_resume::parse_requested_live_resume;
+pub(crate) use live_resume::{asks_for_differences, parse_requested_live_resume};
 pub(crate) use metrics::{
     attach_protocol_response, metrics_status_for_response, protocol_internal_error_response,
     record_metrics,

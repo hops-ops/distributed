@@ -149,7 +149,13 @@ pub(crate) fn enforce_minimum(response: Response, read: &ReadRequest) -> Respons
         return response;
     }
     let value = serde_json::to_value(&response).unwrap_or_default();
-    let snapshot = &value["extensions"]["distributed"]["snapshot"];
+    let protocol = &value["extensions"]["distributed"];
+    // A difference follows a complete frame that met the minimum, and shows
+    // the same primary later.
+    if protocol.get("difference").is_some() {
+        return response;
+    }
+    let snapshot = &protocol["snapshot"];
     let mut evidence = Vec::new();
     for record in snapshot["records"].as_array().into_iter().flatten() {
         let mut record = record.clone();

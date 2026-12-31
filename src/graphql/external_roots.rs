@@ -235,6 +235,7 @@ impl Request {
             mode: DistributedLiveMode::Snapshot,
             reset: true,
             cursors: Vec::new(),
+            frame: None,
         });
         protocol
             .record_query_metadata(snapshot, live)
@@ -285,12 +286,15 @@ impl Request {
             arguments: self.arguments.clone(),
             session: self.session.clone(),
         };
-        let record: Record<serde_json::Value> =
-            Box::new(move |scope| self.record_protocol(scope, true));
+        let record: Record<serde_json::Value> = Box::new(move |frame, _| {
+            self.record_protocol(&frame.meta, true)?;
+            Ok(frame.value.clone())
+        });
         inner.live.external.subscribe(
             &inner.change_hub,
             key,
             RequestedLiveResume::Absent,
+            false,
             || read,
             record,
         )

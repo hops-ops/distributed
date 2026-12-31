@@ -1,6 +1,17 @@
+use async_graphql::Value;
+
 use super::*;
 
 pub(crate) const MAX_LIVE_RESUME_PROJECTION_BYTES: usize = 512;
+
+/// Whether the client follows differences: `differences: true` beside
+/// `resume`.
+pub(crate) fn asks_for_differences(request: &Request) -> bool {
+    let Some(Value::Object(distributed)) = request.extensions.get("distributed") else {
+        return false;
+    };
+    distributed.get("differences") == Some(&Value::Boolean(true))
+}
 
 /// Parse the private request extension used by generated live operations.
 /// Invalid input is a conservative reset signal, never trusted cursor state.

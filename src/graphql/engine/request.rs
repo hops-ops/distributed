@@ -423,6 +423,9 @@ impl GraphqlEngine {
         accumulator
             .set_requested_live_resume(parse_requested_live_resume(request))
             .map_err(|_| ())?;
+        if asks_for_differences(request) {
+            accumulator.ask_for_differences();
+        }
         Ok(Some(accumulator))
     }
 }

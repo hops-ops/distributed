@@ -123,8 +123,9 @@ fn follow_read(
         hub,
         key,
         RequestedLiveResume::Absent,
+        false,
         || read,
-        Box::new(|_| Ok(())),
+        Box::new(|frame, _| Ok(frame.value.clone())),
     )
 }
 

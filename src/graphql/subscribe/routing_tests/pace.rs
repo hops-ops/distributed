@@ -68,7 +68,8 @@ async fn executions(policy: Option<FilterExpr>, change: ReadModelChange) -> usiz
             executions: Arc::clone(&executions),
         };
         let resume = RequestedLiveResume::Absent;
-        let mut stream = registry.subscribe(&hub, org, resume, || page, Box::new(|_| Ok(())));
+        let record = Box::new(|frame: &LiveFrame<()>, _: Option<&_>| Ok(frame.value.clone()));
+        let mut stream = registry.subscribe(&hub, org, resume, false, || page, record);
         stream.next().await.unwrap().unwrap();
         streams.push(stream);
     }

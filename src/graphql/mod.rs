@@ -42,6 +42,8 @@ pub use permissions::{read, AuthorizedReadModel, ModelPermissions, ReadModels, R
 #[cfg(feature = "graphql")]
 mod compile;
 #[cfg(feature = "graphql")]
+mod difference;
+#[cfg(feature = "graphql")]
 mod engine;
 #[cfg(feature = "graphql")]
 mod execute;
@@ -63,6 +65,8 @@ pub(crate) mod read_store;
 mod schema;
 #[cfg(feature = "graphql")]
 pub mod subscribe;
+#[cfg(feature = "graphql")]
+pub use difference::follow;
 #[cfg(all(feature = "graphql", any(feature = "sqlite", feature = "postgres")))]
 pub use engine::GraphqlTransaction;
 #[cfg(feature = "graphql")]

@@ -14,11 +14,16 @@
 //!    whose replay starts where the subscriber's last frame ended is taken as
 //!    is; otherwise (the subscriber joined between frames, or skipped one
 //!    while it was slow) the subscriber executes once from its own cursors.
+//! 4. A subscriber that asked for differences is sent what changed, when its
+//!    last frame is the one the producer compared with, and the complete frame
+//!    otherwise. The difference is found once for all; each subscriber numbers
+//!    its own frames.
 //!
 //! Publishing never waits on a subscriber: the entry holds only the latest
 //! frame, so a slow subscriber skips frames instead of stalling the others.
 //! Once every subscriber has taken it the entry holds no frame at all: an idle
-//! read keeps which changes alter its result, not the result.
+//! read keeps which changes alter its result, not the result. If a subscriber
+//! asked for differences, it also keeps an outline of the result: its hashes.
 //! The producer's executions are exclusive on the entry and a subscriber's own
 //! are shared, so a published frame is always newer than any own execution a
 //! subscriber delivered before it. At most `live_concurrency` live executions
@@ -31,12 +36,13 @@
 //! only at the moment its value is yielded. When the last subscriber leaves,
 //! the producer stops and the entry is removed.
 
+use std::collections::hash_map::RandomState;
 use std::collections::HashMap;
 use std::future::Future;
 use std::hash::Hash;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, LazyLock, Mutex, Weak};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -49,11 +55,15 @@ use tokio::time::Instant;
 use crate::read_model::ReadModelChange;
 
 use super::compile::{BindValue, QueryPlan, SqlPlan};
+use super::difference::{difference, Change, Outline};
 use super::engine::EngineInner;
 use super::execute::{execute_plan, ProtocolEvidence, ProtocolRead};
 use super::external_roots::{ExternalKey, ExternalRead};
 use super::live_engine::{HeldRows, Interest, LiveEngine, Offer, ReadId, RowRead, Scan};
-use super::protocol::{ProtocolResponseAccumulator, RequestedLiveResume, TokenScope};
+use super::protocol::{
+    DistributedDifference, DistributedLiveMode, ProtocolResponseAccumulator, RequestedLiveResume,
+    TokenScope,
+};
 use super::schema::client_error;
 use super::surface::Surface;
 
@@ -228,10 +238,26 @@ pub(crate) trait LiveRead: Send + Sync + 'static {
     fn interest(&self, _held: &Self::Held) -> Interest {
         Interest::any_change()
     }
+
+    /// What tells the rows of a frame apart, so that the next one can say what
+    /// changed. A read without it sends complete frames only.
+    fn evidence(_meta: &Self::Meta) -> Option<&ProtocolEvidence> {
+        None
+    }
 }
 
-/// Records a frame's metadata into one subscriber's response envelope.
-pub(crate) type Record<M> = Box<dyn FnMut(&M) -> Result<(), async_graphql::Error> + Send>;
+/// Records a frame's metadata into one subscriber's response envelope, and
+/// returns the value of the response. With a difference from the subscriber's
+/// last frame, it may record that instead of the frame.
+pub(crate) type Record<M> =
+    Box<dyn FnMut(&LiveFrame<M>, Option<&Difference>) -> LiveResult<Value> + Send>;
+
+/// What a published frame shows that the one before it did not.
+pub(crate) struct Difference {
+    /// The hash of the frame before it.
+    base: u64,
+    change: Option<Change>,
+}
 
 /// The live registries of one engine, sharing one execution bound.
 pub(crate) struct LiveRegistries {
@@ -271,6 +297,8 @@ struct Published<M> {
     /// Where this execution replayed from.
     resumed: RequestedLiveResume,
     result: LiveResult<LiveFrame<M>>,
+    /// For the subscribers that asked, when the two frames can be compared.
+    difference: Option<Difference>,
 }
 
 /// What a producer and its subscribers share.
@@ -281,6 +309,8 @@ struct Shared<R> {
     /// execution was read from a newer snapshot.
     order: RwLock<()>,
     permits: Arc<Semaphore>,
+    /// A subscriber has asked for differences.
+    differences: AtomicBool,
 }
 
 impl<K, R> LiveRegistry<K, R>
@@ -296,12 +326,14 @@ where
     }
 
     /// Follow the live read `key`, creating it from `read` when nobody does
-    /// yet. `resume` is where this subscriber's first frame replays from.
+    /// yet. `resume` is where this subscriber's first frame replays from, and
+    /// `differences` whether `record` can use one.
     pub(crate) fn subscribe(
         &self,
         hub: &ChangeHub,
         key: K,
         resume: RequestedLiveResume,
+        differences: bool,
         read: impl FnOnce() -> R,
         record: Record<R::Meta>,
     ) -> LiveQueryStream {
@@ -319,6 +351,7 @@ where
                     read: read(),
                     order: RwLock::new(()),
                     permits: Arc::clone(&self.permits),
+                    differences: AtomicBool::new(differences),
                 });
                 entries.insert(
                     Arc::clone(&key),
@@ -339,6 +372,9 @@ where
             }
         };
         drop(entries);
+        if differences {
+            shared.differences.store(true, Ordering::Relaxed);
+        }
         let subscriber = Subscriber {
             shared,
             frames,
@@ -393,6 +429,8 @@ where
         let mut resume = first;
         let mut started = Instant::now();
         let mut last: Option<R::Held> = None;
+        // The last frame's hash and outline.
+        let mut outline: Option<(u64, Outline)> = None;
         loop {
             if let Some(held) = &last {
                 // Wait for a change to what the last frame read.
@@ -441,10 +479,31 @@ where
                 Err(error) => return self.retire(Some(error)),
             };
             let resumed = std::mem::replace(&mut resume, frame.next.clone());
+            let difference = self.compare(&mut outline, &frame);
             // Published while the order lock is held.
-            self.publish(resumed, Ok(frame));
+            self.publish(resumed, Ok(frame), difference);
             last = Some(held);
         }
+    }
+
+    /// What `frame` shows that the last one did not, for the subscribers that
+    /// asked. `None` when there is nothing to compare it with, or it has
+    /// nothing in common with it.
+    fn compare(
+        &self,
+        last: &mut Option<(u64, Outline)>,
+        frame: &LiveFrame<R::Meta>,
+    ) -> Option<Difference> {
+        let same = last.as_ref().is_some_and(|(hash, _)| *hash == frame.hash);
+        if same || !self.shared.differences.load(Ordering::Relaxed) {
+            return None;
+        }
+        let evidence = R::evidence(&frame.meta)?;
+        let outlined = last.as_ref().map(|(_, outline)| outline);
+        let (change, outline) = difference(outlined, &frame.value, &evidence.snapshot);
+        let (base, _) = last.replace((frame.hash, outline))?;
+        let whole = matches!(change, Some(Change::Whole { .. }));
+        (!whole).then_some(Difference { base, change })
     }
 
     /// Run `work` unless every subscriber leaves first (`None`: stop).
@@ -465,9 +524,18 @@ where
         }
     }
 
-    fn publish(&self, resumed: RequestedLiveResume, result: LiveResult<LiveFrame<R::Meta>>) {
+    fn publish(
+        &self,
+        resumed: RequestedLiveResume,
+        result: LiveResult<LiveFrame<R::Meta>>,
+        difference: Option<Difference>,
+    ) {
         // Fails only when nobody is left to see it.
-        let _ = self.frames.send(Arc::new(Published { resumed, result }));
+        let _ = self.frames.send(Arc::new(Published {
+            resumed,
+            result,
+            difference,
+        }));
     }
 
     /// Stop for good, publishing a `failure` to every subscriber first.
@@ -475,7 +543,7 @@ where
     fn retire(self, failure: Option<async_graphql::Error>) {
         let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(error) = failure {
-            self.publish(RequestedLiveResume::Absent, Err(error));
+            self.publish(RequestedLiveResume::Absent, Err(error), None);
         }
         self.remove(&mut entries);
         // Dropping the sender ends every subscriber that has nothing left.
@@ -512,6 +580,7 @@ impl<R: LiveRead> Subscriber<R> {
         loop {
             let own;
             let published;
+            let mut difference = None;
             let result = if std::mem::take(&mut self.own_first) {
                 own = self.execute_own().await;
                 &own
@@ -528,6 +597,7 @@ impl<R: LiveRead> Subscriber<R> {
                     own = self.execute_own().await;
                     &own
                 } else {
+                    difference = published.difference.as_ref();
                     &published.result
                 }
             };
@@ -543,12 +613,12 @@ impl<R: LiveRead> Subscriber<R> {
             if self.last_hash == Some(frame.hash) {
                 continue;
             }
-            if let Err(error) = (self.record)(&frame.meta) {
-                self.done = true;
-                return Some(Err(error));
-            }
+            // Only of use to a subscriber that has the frame it starts from.
+            let difference = difference.filter(|from| self.last_hash == Some(from.base));
             self.last_hash = Some(frame.hash);
-            return Some(Ok(frame.value.clone()));
+            let value = (self.record)(frame, difference);
+            self.done = value.is_err();
+            return Some(value);
         }
     }
 
@@ -631,7 +701,7 @@ impl LiveRead for PlanRead {
         // every commit to them moves.
         let resumable = |evidence: &ProtocolEvidence| {
             let live = evidence.live.as_ref();
-            live.is_some_and(|live| live.mode == super::protocol::DistributedLiveMode::Resumable)
+            live.is_some_and(|live| live.mode == DistributedLiveMode::Resumable)
         };
         let by_table = executed.protocol.as_ref().is_some_and(resumable);
         self.by_table.store(by_table, Ordering::Relaxed);
@@ -686,6 +756,10 @@ impl LiveRead for PlanRead {
             _ => names_a_table(change, &self.plan.tables_touched),
         }
     }
+
+    fn evidence(meta: &Self::Meta) -> Option<&ProtocolEvidence> {
+        meta.as_ref()
+    }
 }
 
 /// Build a live-query stream for a subscription root field's compiled plan.
@@ -730,14 +804,42 @@ pub(crate) fn live_query_stream(
         bytes_hex_paths: plan.bytes_hex_paths.clone(),
         protocol: shared_protocol.as_ref().map(|(_, scope)| Arc::clone(scope)),
     };
-    let record: Record<Option<ProtocolEvidence>> = Box::new(move |evidence| {
+    let differences = protocol
+        .as_ref()
+        .is_some_and(ProtocolResponseAccumulator::wants_differences);
+    // The frames sent to this subscriber, when it asked for differences.
+    let mut sent = 0;
+    let record: Record<Option<ProtocolEvidence>> = Box::new(move |frame, difference| {
         let Some(protocol) = &protocol else {
-            return Ok(());
+            return Ok(frame.value.clone());
         };
-        let evidence = evidence.as_ref().ok_or_else(evidence_failed)?;
+        let ProtocolEvidence { snapshot, live } =
+            frame.meta.as_ref().ok_or_else(evidence_failed)?;
+        let mut live = live.clone();
+        if let (true, Some(live)) = (differences, &mut live) {
+            sent += 1;
+            live.frame = Some(sent);
+            // A resumable frame that is a reset does not follow another one.
+            let follows = !live.reset || live.mode == DistributedLiveMode::Snapshot;
+            if let Some(difference) = difference.filter(|_| follows) {
+                let records = snapshot.records.iter().filter(|row| row.path.is_none());
+                protocol
+                    .record_difference(DistributedDifference {
+                        frame: sent,
+                        change: difference.change.clone(),
+                        records: records.cloned().collect(),
+                        indexes: snapshot.indexes.clone(),
+                        observations: snapshot.observations.clone(),
+                    })
+                    .map_err(|_| evidence_failed())?;
+                // The value of a list that is not sent.
+                return Ok(Value::List(Vec::new()));
+            }
+        }
         protocol
-            .record_query_metadata(evidence.snapshot.clone(), evidence.live.clone())
-            .map_err(|_| evidence_failed())
+            .record_query_metadata(snapshot.clone(), live)
+            .map_err(|_| evidence_failed())?;
+        Ok(frame.value.clone())
     });
     let read = || PlanRead {
         inner: Arc::clone(inner),
@@ -748,7 +850,7 @@ pub(crate) fn live_query_stream(
     Ok(inner
         .live
         .plans
-        .subscribe(&inner.change_hub, key, resume, read, record))
+        .subscribe(&inner.change_hub, key, resume, differences, read, record))
 }
 
 fn evidence_failed() -> async_graphql::Error {
@@ -766,10 +868,15 @@ pub fn response_hash(value: &Value) -> u64 {
     hash_json(value)
 }
 
+/// The keys of every hash that stands for a frame or a part of one. They are
+/// this process's own: whoever could make two values with one hash could hide
+/// a change from the others who see it.
+pub(super) static KEYS: LazyLock<RandomState> = LazyLock::new(RandomState::new);
+
 /// Hash the JSON encoding of `value` as it is produced, without building the
 /// string.
-fn hash_json(value: &impl serde::Serialize) -> u64 {
-    use std::hash::Hasher;
+pub(super) fn hash_json(value: &impl serde::Serialize) -> u64 {
+    use std::hash::{BuildHasher, Hasher};
 
     struct HashWriter(std::collections::hash_map::DefaultHasher);
     impl std::io::Write for HashWriter {
@@ -782,7 +889,7 @@ fn hash_json(value: &impl serde::Serialize) -> u64 {
         }
     }
 
-    let mut writer = HashWriter(Default::default());
+    let mut writer = HashWriter(KEYS.build_hasher());
     // Encoding a GraphQL value cannot fail; if it ever did, the partial
     // encoding still hashes deterministically.
     let _ = serde_json::to_writer(&mut writer, value);

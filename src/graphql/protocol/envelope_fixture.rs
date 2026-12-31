@@ -15,6 +15,7 @@ use super::*;
 use crate::command::CommandConsistency;
 use crate::command_ledger::CommandLedgerState;
 use crate::graphql::client_manifest::DISTRIBUTED_CLIENT_PROTOCOL_VERSION;
+use crate::graphql::difference::difference;
 use crate::graphql::engine::live_resume::MAX_LIVE_RESUME_PROJECTION_BYTES;
 use crate::graphql::query_protocol::MAX_PROTOCOL_EVIDENCE_ITEMS;
 use crate::microsvc::{
@@ -182,6 +183,7 @@ fn resumable(snapshot: &DistributedQuerySnapshot, reset: bool) -> DistributedLiv
             .iter()
             .filter_map(|index| index.resume.clone())
             .collect(),
+        frame: None,
     }
 }
 
@@ -296,15 +298,15 @@ fn fixture() -> serde_json::Value {
     let delta = [
         Row {
             id: "todo-1",
-            title: "second",
+            title: "third",
             incarnation: 1,
-            revision: 2,
+            revision: 3,
         },
         Row {
             id: "todo-2",
             title: "added",
             incarnation: 1,
-            revision: 3,
+            revision: 1,
         },
     ];
     let reset = [Row {
@@ -329,6 +331,28 @@ fn fixture() -> serde_json::Value {
         error("GraphQL query snapshot failed: fixture", None, "todos"),
     );
 
+    // The first two frames as a client that asked for differences gets them.
+    let asked = accumulator(LIVE_OPERATION);
+    asked.begin_stream().unwrap();
+    let rows = |rows: &[Row]| Value::from_json(todos(rows)["todos"].clone()).unwrap();
+    let before = snapshot(&asked, &opening, 2, None);
+    let (_, outline) = difference(None, &rows(&opening), &before);
+    let mut metadata = resumable(&before, true);
+    metadata.frame = Some(1);
+    asked.record_query_metadata(before, Some(metadata)).unwrap();
+    let after = snapshot(&asked, &delta, 3, Some(CAUSATION_ID));
+    let (change, _) = difference(Some(&outline), &rows(&delta), &after);
+    asked
+        .record_difference(DistributedDifference {
+            frame: 2,
+            change,
+            records: Vec::new(),
+            indexes: after.indexes,
+            observations: after.observations,
+        })
+        .unwrap();
+    let differences = [&opening[..], &[]].map(|rows| wire(&asked, data(todos(rows))));
+
     // A row-filtered subscription: authorized data without a comparable
     // projector position, so every frame replaces the last one.
     let unresumable = accumulator(LIVE_OPERATION);
@@ -342,6 +366,7 @@ fn fixture() -> serde_json::Value {
                 mode: DistributedLiveMode::Snapshot,
                 reset: true,
                 cursors: Vec::new(),
+                frame: None,
             }),
         )
         .unwrap();
@@ -380,6 +405,7 @@ fn fixture() -> serde_json::Value {
             "delta": frames[1],
             "reset": frames[2],
             "failure": failure,
+            "differences": differences,
             "unresumable": wire(&unresumable, data(todos(&first))),
         },
         "command": {

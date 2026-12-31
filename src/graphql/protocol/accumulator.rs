@@ -1,5 +1,6 @@
 use std::collections::VecDeque;
 use std::fmt;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use async_graphql::{Response, Value};
@@ -7,11 +8,11 @@ use serde::Serialize;
 
 use super::{
     DistributedCommandConsistency, DistributedCommandMetadata, DistributedCommandState,
-    DistributedEnvelopeV1, DistributedLiveCursor, DistributedLiveMetadata,
-    DistributedObservedRecord, DistributedProjectionDisposition, DistributedProjectionExpectation,
-    DistributedProjectionObservation, DistributedQuerySnapshot, DistributedRecordRevision,
-    OpaqueProtocolToken, ProtocolTokenCodec, ProtocolTokenError, ProtocolTokenPurpose,
-    RequestedLiveResume,
+    DistributedDifference, DistributedDifferenceV1, DistributedEnvelopeV1, DistributedLiveCursor,
+    DistributedLiveMetadata, DistributedObservedRecord, DistributedProjectionDisposition,
+    DistributedProjectionExpectation, DistributedProjectionObservation, DistributedQuerySnapshot,
+    DistributedRecordRevision, OpaqueProtocolToken, ProtocolTokenCodec, ProtocolTokenError,
+    ProtocolTokenPurpose, RequestedLiveResume,
 };
 use crate::command::CommandConsistency;
 use crate::command_ledger::CommandLedgerState;
@@ -103,13 +104,22 @@ struct ProtocolResponseState {
     >,
     query_snapshot_scope: Mutex<Option<OpaqueProtocolToken>>,
     requested_live_resume: Mutex<RequestedLiveResume>,
+    /// The client can follow differences.
+    differences: AtomicBool,
     /// `None` is one-shot HTTP execution. `Some` is a stream FIFO containing
     /// one immutable envelope per yielded GraphQL response.
-    stream_frames: Mutex<Option<VecDeque<DistributedEnvelopeV1>>>,
+    stream_frames: Mutex<Option<VecDeque<StreamFrame>>>,
     dispatch_claimed: Mutex<bool>,
     codec: ProtocolTokenCodec,
     #[cfg(feature = "gateway")]
     gateway: Mutex<Option<Box<crate::graphql::delivery::GatewayCapture>>>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+enum StreamFrame {
+    Complete(DistributedEnvelopeV1),
+    Difference(DistributedDifferenceV1),
 }
 
 impl ProtocolResponseAccumulator {
@@ -120,6 +130,7 @@ impl ProtocolResponseAccumulator {
                 projection_request: Mutex::new(None),
                 query_snapshot_scope: Mutex::new(None),
                 requested_live_resume: Mutex::new(RequestedLiveResume::Absent),
+                differences: AtomicBool::new(false),
                 stream_frames: Mutex::new(None),
                 dispatch_claimed: Mutex::new(false),
                 codec,
@@ -323,6 +334,14 @@ impl ProtocolResponseAccumulator {
             .lock()
             .map(|requested| requested.clone())
             .map_err(|_| ProtocolAccumulatorError::Poisoned)
+    }
+
+    pub(crate) fn ask_for_differences(&self) {
+        self.inner.differences.store(true, Ordering::Relaxed);
+    }
+
+    pub(crate) fn wants_differences(&self) -> bool {
+        self.inner.differences.load(Ordering::Relaxed)
     }
 
     /// Switch this request accumulator to stream mode before injecting it into
@@ -956,7 +975,7 @@ impl ProtocolResponseAccumulator {
             let mut frame = envelope.clone();
             frame.snapshot = Some(snapshot);
             frame.live = live;
-            frames.push_back(frame);
+            frames.push_back(StreamFrame::Complete(frame));
             return Ok(());
         }
 
@@ -978,6 +997,26 @@ impl ProtocolResponseAccumulator {
             (Some(_), Some(_)) => return Err(ProtocolAccumulatorError::IncomparableSnapshot),
             (_, None) => {}
         }
+        Ok(())
+    }
+
+    /// Enqueue a frame that says only what changed. Its response's data is not
+    /// a result and is not sent.
+    pub(crate) fn record_difference(
+        &self,
+        difference: DistributedDifference,
+    ) -> Result<(), ProtocolAccumulatorError> {
+        let protocol_version = self.with_envelope(|envelope| envelope.protocol_version)?;
+        self.inner
+            .stream_frames
+            .lock()
+            .map_err(|_| ProtocolAccumulatorError::Poisoned)?
+            .as_mut()
+            .ok_or(ProtocolAccumulatorError::Encoding)?
+            .push_back(StreamFrame::Difference(DistributedDifferenceV1 {
+                protocol_version,
+                difference,
+            }));
         Ok(())
     }
 
@@ -1031,7 +1070,7 @@ impl ProtocolResponseAccumulator {
         if response.extensions.contains_key("distributed") {
             return Err(ProtocolAccumulatorError::ExtensionCollision);
         }
-        let envelope = {
+        let frame = {
             let envelope = self
                 .inner
                 .envelope
@@ -1046,13 +1085,15 @@ impl ProtocolResponseAccumulator {
                 Some(frames) => {
                     let frame = frames.pop_front();
                     frames.shrink_to_fit();
-                    frame.unwrap_or_else(|| envelope.clone())
+                    frame.unwrap_or_else(|| StreamFrame::Complete(envelope.clone()))
                 }
-                None => envelope.clone(),
+                None => StreamFrame::Complete(envelope.clone()),
             }
         };
-        let json =
-            serde_json::to_value(envelope).map_err(|_| ProtocolAccumulatorError::Encoding)?;
+        if matches!(frame, StreamFrame::Difference(_)) {
+            response.data = Value::Null;
+        }
+        let json = serde_json::to_value(frame).map_err(|_| ProtocolAccumulatorError::Encoding)?;
         let value = Value::from_json(json).map_err(|_| ProtocolAccumulatorError::Encoding)?;
         response.extensions.insert("distributed".into(), value);
         #[cfg(feature = "gateway")]
