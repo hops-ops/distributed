@@ -583,6 +583,8 @@ pub(crate) mod shaders {
             SHADE,
             DEVELOP,
             LOCAL,
+            include_str!("gpu/meter.wgsl"),
+            include_str!("gpu/region.wgsl"),
             include_str!("gpu/occlusion.wgsl"),
             &include_str!("gpu/occlusion.wgsl").replace("depth_multisampled_2d", "depth_2d"),
         ] {
