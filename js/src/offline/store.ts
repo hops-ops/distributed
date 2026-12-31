@@ -28,6 +28,13 @@ const CHECK_EVERY_MS = 60_000;
 /** How often a page that shows the copy asks whether the server is back. */
 const ASK_AGAIN = { baseMs: 2_000, maxMs: 60_000 };
 
+/**
+ * When each page (its globals) last said who is signed in: it named a user, or
+ * deleted a copy; and when it has done deleting. A page's words have an order,
+ * also within one millisecond, and the last one counts.
+ */
+const pages = new WeakMap<OfflineBrowser, { saidAt: number; erased: Promise<unknown> }>();
+
 type Watched = {
 	readonly operation: RenderedOperation;
 	readonly stop: () => void;
@@ -55,6 +62,8 @@ export class OfflineStore implements OfflineCopy {
 	readonly #browser: OfflineBrowser;
 	readonly #options: OfflineOptions;
 	readonly #name: string;
+	/** When the application named the user. */
+	readonly #saidAt: number;
 	/** Whose copy this page uses. Its scope is that of the copy on disk. */
 	#owner: OfflineOwner;
 	#host!: ReturnType<ReplicaOfflineHost[typeof replicaOffline]>;
@@ -100,6 +109,7 @@ export class OfflineStore implements OfflineCopy {
 			user: options.user ?? '',
 			models: [...new Set(options.models)].sort()
 		};
+		this.#saidAt = this.#say();
 		if (!supported(browser)) {
 			this.#close('unsupported');
 			return;
@@ -146,7 +156,6 @@ export class OfflineStore implements OfflineCopy {
 
 	async signOut(): Promise<void> {
 		this.#close('signed-out');
-		await this.#work;
 		if (supported(this.#browser)) await this.#erase();
 	}
 
@@ -155,7 +164,17 @@ export class OfflineStore implements OfflineCopy {
 		this.#close('closed');
 	}
 
+	/** The time of a word about who is signed in, later than this page's last. */
+	#say(): number {
+		const last = pages.get(this.#browser);
+		const saidAt = Math.max(this.#browser.Date.now(), (last?.saidAt ?? 0) + 1);
+		pages.set(this.#browser, { saidAt, erased: last?.erased ?? Promise.resolve() });
+		return saidAt;
+	}
+
 	async #open(): Promise<void> {
+		// What this page deleted before it named this user is not this copy.
+		await pages.get(this.#browser)!.erased;
 		this.#database = await OfflineDatabase.open(
 			this.#browser,
 			this.#name,
@@ -165,7 +184,7 @@ export class OfflineStore implements OfflineCopy {
 		if (this.#closed) return;
 		this.#channel = new this.#browser.BroadcastChannel(this.#name);
 		this.#channel.onmessage = () => this.#run((database) => this.#look(database));
-		await this.#claim(this.#database, this.#replica.scope, { create: true });
+		await this.#claim(this.#database, this.#replica.scope, { saidAt: this.#saidAt });
 		if (this.#closed) return;
 		this.#update({ status: 'on' });
 		this.#noteTime();
@@ -235,7 +254,7 @@ export class OfflineStore implements OfflineCopy {
 		this.#nobody = false;
 		this.#update({ unconfirmed: false });
 		if (this.#owner.scope === undefined || !sameScope(this.#owner.scope, scope)) {
-			this.#run((database) => this.#claim(database, scope, { create: false }));
+			this.#run((database) => this.#claim(database, scope, {}));
 		}
 		this.#dropIfAnswered();
 		if (wasNobody) this.#fill();
@@ -263,7 +282,7 @@ export class OfflineStore implements OfflineCopy {
 	async #claim(
 		database: OfflineDatabase,
 		scope: ReplicaAuthoritativeScope | undefined,
-		options: Readonly<{ create: boolean; schemaHash?: string }>
+		options: Readonly<{ saidAt?: number; schemaHash?: string }>
 	): Promise<void> {
 		const claim = await database.claim({ ...this.#owner, scope }, options);
 		if (this.#closed) return;
@@ -312,7 +331,7 @@ export class OfflineStore implements OfflineCopy {
 				// A deployment changed the schema, and with it what every stored row
 				// and list means: nothing is shown under a contract it was not
 				// stored for.
-				return this.#claim(database, undefined, { create: false, schemaHash });
+				return this.#claim(database, undefined, { schemaHash });
 			}
 			const stored = await database.read(this.#owner, missing.map(([key]) => key));
 			if (!this.#mayShow()) return;
@@ -530,16 +549,26 @@ export class OfflineStore implements OfflineCopy {
 		this.#drop();
 		this.#state = { status: 'off', unconfirmed: false, reason, ...(error === undefined ? {} : { error }) };
 		this.#notify();
-		this.#work = this.#work.then(async () => {
+		this.#work = this.#work.then(() => {
 			this.#channel?.close();
 			this.#database?.close();
-			// A failure is in the state.
-			if (erase) await this.#erase(this.#owner.user).catch(() => undefined);
 		});
+		// A failure is in the state.
+		if (erase) this.#erase(this.#owner.user).catch(() => undefined);
 	}
 
-	/** Delete the copy (only `user`'s, if given) and tell the other tabs. */
-	async #erase(user?: string): Promise<void> {
+	/**
+	 * Delete the copy (`OfflineDatabase.erase`) and tell the other tabs. What
+	 * this page still has under way for it finds it gone.
+	 */
+	#erase(user?: string): Promise<void> {
+		const erasing = this.#eraseSaid(this.#say(), user);
+		const page = pages.get(this.#browser)!;
+		page.erased = Promise.allSettled([page.erased, erasing]);
+		return erasing;
+	}
+
+	async #eraseSaid(saidAt: number, user?: string): Promise<void> {
 		try {
 			const database = await OfflineDatabase.open(
 				this.#browser,
@@ -548,7 +577,7 @@ export class OfflineStore implements OfflineCopy {
 				() => undefined
 			);
 			try {
-				await database.erase(user);
+				await database.erase(saidAt, user);
 			} finally {
 				database.close();
 			}

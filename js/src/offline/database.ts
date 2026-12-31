@@ -9,15 +9,18 @@ import type { ReplicaAuthoritativeScope } from '../replica/types.js';
  * The copy on disk: one IndexedDB database per application, holding the rows
  * of **one** user at a time.
  *
- * - `copy`: whose rows these are ({@link OfflineOwner}), and the latest time
- *   any page looked at them.
+ * - `copy`: whose rows these are ({@link OfflineOwner}), the latest time any
+ *   page looked at them, and when a page last said who is signed in now: it
+ *   signed out, or began a copy. That time outlives the copy.
  * - `queries`: what each opted-in query last showed, confirmed rows only.
  *
  * Every transaction that reads or saves rows reads the owner first, in the
  * same transaction. So every tab may save for itself: one that was left behind
  * (another user signed in, the copy was deleted) can neither show rows of the
  * new copy nor add its own to it, and of two saves of one query the one the
- * server confirmed later stays.
+ * server confirmed later stays. And one that named its user before another page
+ * signed them out, but was slow to open the database, does not begin the copy
+ * again.
  *
  * The version changes with the stored format, that of {@link CacheEngineSnapshot}
  * included. An upgrade deletes what the older version held: rows can be loaded
@@ -28,6 +31,7 @@ const VERSION = 1;
 const COPY = 'copy';
 const OWNER = 'owner';
 const SEEN_AT = 'seenAt';
+const SAID_AT = 'saidAt';
 const QUERIES = 'queries';
 const CONFIRMED_AT = 'confirmedAt';
 /** Queries with free text as a variable would otherwise pile up without end. */
@@ -152,19 +156,29 @@ export class OfflineDatabase {
 	 * their lifetime are deleted either way. Adds nothing if nothing changes: a
 	 * copy can be read while the disk is full.
 	 *
-	 * Only the page that opens the copy may `create` it: for one that was left
-	 * behind, a copy that is gone or is somebody else's yields `undefined`.
+	 * A copy that is gone or is somebody else's yields `undefined`, except for a
+	 * page that opens it. Such a page passes when it was told who its user is
+	 * (`saidAt`), and it too is left behind if another page has since signed out
+	 * or begun a copy.
 	 */
 	claim(
 		owner: OfflineOwner,
-		options: Readonly<{ create: boolean; schemaHash?: string }>
+		options: Readonly<{ saidAt?: number; schemaHash?: string }>
 	): Promise<OfflineClaim | undefined> {
 		return this.#transact('readwrite', async (transaction) => {
 			const held = await readOwner(transaction);
-			if (!options.create && !sameHolder(held, owner)) return undefined;
 			const copy = transaction.objectStore(COPY);
 			const queries = transaction.objectStore(QUERIES);
-			const setBack = this.#browser.Date.now() < (await seenAt(copy)) - CLOCK_SLACK_MS;
+			if (!sameHolder(held, owner)) {
+				const { saidAt } = options;
+				if (saidAt === undefined) return undefined;
+				const last = await time(copy, SAID_AT);
+				// One that is still to come was said before the clock was set back.
+				const ahead = last - this.#browser.Date.now();
+				if (saidAt <= last && ahead <= CLOCK_SLACK_MS) return undefined;
+				copy.put(saidAt, SAID_AT);
+			}
+			const setBack = this.#browser.Date.now() < (await time(copy, SEEN_AT)) - CLOCK_SLACK_MS;
 			const changed =
 				held === undefined ? undefined : difference(held, owner, options.schemaHash);
 			const kept = held !== undefined && changed === undefined;
@@ -215,13 +229,23 @@ export class OfflineDatabase {
 		});
 	}
 
-	/** Delete the copy: only if it is `user`'s, or whoever's it is. */
-	erase(user?: string): Promise<void> {
-		return this.#transact('readwrite', async (transaction) => {
-			if (user !== undefined && (await readOwner(transaction))?.user !== user) return;
-			transaction.objectStore(COPY).clear();
-			transaction.objectStore(QUERIES).clear();
-		});
+	/**
+	 * Delete the copy, whoever's it is or unless it is another user's than
+	 * `user`. No page that was told who its user is before `saidAt` begins it
+	 * again.
+	 */
+	erase(saidAt: number, user?: string): Promise<void> {
+		const erase = (remember: boolean) =>
+			this.#transact('readwrite', async (transaction) => {
+				const held = await readOwner(transaction);
+				if (user !== undefined && held !== undefined && held.user !== user) return;
+				const copy = transaction.objectStore(COPY);
+				copy.clear();
+				transaction.objectStore(QUERIES).clear();
+				if (remember) copy.put(saidAt, SAID_AT);
+			});
+		// A full disk still deletes, and lets nobody begin a copy either.
+		return erase(true).catch(() => erase(false));
 	}
 
 	/** Delete the queries past their lifetime. */
@@ -239,7 +263,7 @@ export class OfflineDatabase {
 	async #look(transaction: IDBTransaction): Promise<void> {
 		const copy = transaction.objectStore(COPY);
 		const now = this.#browser.Date.now();
-		if ((await seenAt(copy)) < now) copy.put(now, SEEN_AT);
+		if ((await time(copy, SEEN_AT)) < now) copy.put(now, SEEN_AT);
 	}
 
 	/** Delete the queries past their lifetime, and the oldest of too many. */
@@ -291,9 +315,9 @@ function settled<T>(request: IDBRequest<T>): Promise<T> {
 	});
 }
 
-/** The latest time a page looked at the copy; 0 if none did. */
-async function seenAt(copy: IDBObjectStore): Promise<number> {
-	return Number(await settled<unknown>(copy.get(SEEN_AT))) || 0;
+/** One of the times noted beside the owner; 0 if it was not. */
+async function time(copy: IDBObjectStore, key: string): Promise<number> {
+	return Number(await settled<unknown>(copy.get(key))) || 0;
 }
 
 /** `undefined` also when what is there does not read as an owner. */
