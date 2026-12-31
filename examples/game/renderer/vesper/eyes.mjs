@@ -345,6 +345,8 @@ function lids(face, middle, outward) {
 // tenth. But a ball that is nearly white lies against them, and light goes through them:
 // what shades a lid is the brow, and the renderer knows that. This is for the lamps of the
 // creator, and in alpha: the sun of the pit makes orange bands of lids without their shade.
+// Under the eye there is no brow. There the pit has no need of that shade either: on top of
+// what the sun and the sky do it is a dark ring.
 function lighten({ position, color }, middle, outward, deep) {
 	const p = new T.Vector3(),
 		near = [];
@@ -357,8 +359,10 @@ function lighten({ position, color }, middle, outward, deep) {
 		// Two hollows get light from the skin around them, which no lamp of ours gives: beside
 		// the outer corner, and between the nose and the brow, the deeper the more.
 		const spot = (at, up, wide, high) => Math.exp(-sq((x - at) / wide) - sq((y - up) / high));
-		const more = mix(1, open / color.getW(i), 0.85 * (1 - step(10, 24, away))) * (1 + 0.6 * spot(20, -1, 10, 10) + deep * spot(-17, 9, 11, 8));
-		color.setW(i, color.getW(i) * more);
+		const share = 0.85 * (1 - step(10, 24, away));
+		const more = mix(1, open / color.getW(i), share) * (1 + 0.6 * spot(20, -1, 10, 10) + deep * spot(-17, 9, 11, 8));
+		const under = mix(1, open / color.getX(i), share * (1 - step(0, 6, y)));
+		color.setXYZW(i, color.getX(i) * under, color.getY(i) * under, color.getZ(i) * under, color.getW(i) * more);
 	}
 }
 

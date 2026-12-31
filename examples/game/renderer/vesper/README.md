@@ -385,6 +385,12 @@ that one ([template.rs](../src/render/avatar/template.rs)). And `EYE_TONE` in th
 the light from the ball in the creator only. Look at any change to a face in the pit as well,
 from 3 m and in daylight.
 
+Under the eye the pit does without the studio's shade too. The sun and the sky leave that
+skin darker than the cheek by themselves, and with the shade on top there was a dark ring:
+half as bright as the cheek under Kael's eye, where the portraits have 0.67 to 0.83. So
+`lighten` takes it out of red, green and blue as well, up to the middle of the eye, and
+leaves it above, where the brow is.
+
 An eye shows every lamp once. In the fitting room the film of tears mirrors the
 [lamps](#the-fitting-rooms-light-and-camera) themselves, so a glint moves with the
 lamp, the head and the gaze, and a lamp that hangs high goes behind the upper lid.
