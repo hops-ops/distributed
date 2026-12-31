@@ -616,8 +616,9 @@ impl FittingRoom {
             let budget = if moving { self.budget } else { u32::MAX };
             let pixel = 2. * half / f64::from(lens::corner(pixels, budget)[1]);
             let some = if self.plain { 0.5 * HAIR } else { HAIR } / pixel;
-            // The rest of them grow while the figure comes to rest.
-            let hairs = some.clamp(0.2, 1.).powf(pace);
+            // More of them grow while the figure comes to rest: all in a face, and half of
+            // them on a whole figure, where a pixel has ten hairs.
+            let hairs = some.clamp(0.2, 1.).powf(pace) * (0.5 + 0.5 * zoom).powf(1. - pace);
             self.actors[index].thin(scene, hairs).map_err(js)?;
         }
         let from = target

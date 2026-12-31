@@ -453,7 +453,8 @@ adds up many frames, each with other hairs, and there they are thin again.
 While the figure moves, only a part of the ribbons is drawn, and each is wider. They are
 in such an order that the first of them, however many, are spread evenly over the head.
 There are the fewer the wider a pixel is: about half for a face 1,200 pixels high, and a
-fifth for a whole figure. The rest come while the figure settles, and a still has all.
+fifth for a whole figure. More come while the figure settles: a still of a face has all, and
+one of a whole figure half, where that changes a visible amount in 1 of 2,000 pixels.
 A light hair over a dark gap would flicker then, most of all in the highlight of long
 straight hair. So a hair spreads over two pixels, and the highlight is half as wide again
 and as much fainter, until the rest are back.
@@ -572,8 +573,7 @@ dark: look at Kael's eyes after you move one.
   the pit's own [frame pacing](../../../../js/src/game/frame-pacing.ts): when
   frames take longer than 36 ms, or the queue is full, a moving frame has fewer
   pixels, 1 million at the least. From there until it rests it goes without the four
-  maps of the fill as well, and with half as many hairs. A still always has all of
-  them.
+  maps of the fill as well, and with half as many hairs. A still never goes without.
 
 A shader that mirrors the lamps can ask `softbox(lamp, place, ray, rough)`: 0 is the
 key, 1 the rim and 2 a reflector of 110 × 70 cm across from the key, below the face,
