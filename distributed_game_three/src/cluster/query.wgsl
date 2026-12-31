@@ -17,11 +17,14 @@ fn dg_bin(uv: vec2<f32>, z: u32) -> DgLightList {
     return DgLightList(DG_ENTRY_MASK, first + 1u, count);
 }
 
-fn dg_cluster(p: vec3<f32>) -> DgLightList {
-    let clip = dg_lights.view_projection * vec4(p, 1.);
+fn dg_cluster_clip(clip: vec4<f32>) -> DgLightList {
     if clip.w <= 0. { return DgLightList(DG_ENTRY_MASK, 0u, dg_lights.count); }
     let z = min(u32(clip.w / DG_STEP), DG_BINS.z - 1u);
     return dg_bin(clip.xy * (.5 / clip.w) + .5, z);
+}
+
+fn dg_cluster(p: vec3<f32>) -> DgLightList {
+    return dg_cluster_clip(dg_lights.view_projection * vec4(p, 1.));
 }
 
 fn dg_air(uv: vec2<f32>) -> DgLightList {
@@ -75,11 +78,14 @@ fn dg_index(list: DgLightList, i: u32) -> u32 {
 // A set bit means this source cannot reach the fragment's quarter of
 // the depth slice. Outside the viewport, disable this refinement.
 // The final subdivision extends to infinity.
-fn dg_depth_bit(p: vec3<f32>) -> u32 {
-    let clip = dg_lights.view_projection * vec4(p, 1.);
+fn dg_depth_bit_clip(clip: vec4<f32>) -> u32 {
     if any(abs(clip.xy) > vec2(clip.w)) { return 0u; }
     let level = min(u32(clip.w * (4. / DG_STEP)), 4u * DG_BINS.z - 1u);
     return 1u << (12u + (level & 3u));
+}
+
+fn dg_depth_bit(p: vec3<f32>) -> u32 {
+    return dg_depth_bit_clip(dg_lights.view_projection * vec4(p, 1.));
 }
 
 // Air tags encode the earliest possible contributor depth. Entries
