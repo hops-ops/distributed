@@ -49,10 +49,13 @@ function clientPage(world, options) {
 /**
  * An application with a session cookie. The browser sends the cookie with each
  * request and with the upgrade of a socket, so a socket stays the session of
- * whoever was signed in when it was opened.
+ * whoever was signed in when it was opened. `oldSocket`: at a server of the
+ * version before, which does not name the user.
  */
-function cookiePage(world) {
+function cookiePage(world, { oldSocket = false } = {}) {
 	const sockets = [];
+	const requests = [];
+	const named = (document) => /^\w+ (\w+)/.exec(document)[1];
 	class CookieSocket {
 		user = world.session;
 		constructor() {
@@ -60,26 +63,33 @@ function cookiePage(world) {
 			setImmediate(() => this.onopen?.({}));
 		}
 		send(text) {
-			const { type, id } = JSON.parse(text);
+			const { type, id, payload: request } = JSON.parse(text);
 			const reply = (message) =>
 				setImmediate(() => this.onmessage?.({ data: json(message) }));
 			if (type === 'connection_init') reply({ type: 'connection_ack' });
 			if (type !== 'subscribe') return;
-			const payload = world.service.answer(this.user, 'all');
+			const payload = world.service.answer(this.user, named(request.query));
 			const { distributed } = payload.extensions;
-			distributed.operation = 'live:all';
+			distributed.operation = `live:${named(request.query)}`;
 			distributed.live = { mode: 'snapshot', reset: true, cursors: [] };
 			Object.assign(distributed.snapshot, { indexesComparable: false, indexes: [] });
+			if (oldSocket) delete distributed.user;
 			reply({ type: 'next', id, payload });
 		}
 		close() {}
 	}
 	const { page, client } = clientPage(world, {
 		session: { getAuth: () => ({}) },
-		fetch: async () => Response.json(world.service.answer(world.session, 'all')),
+		fetch: async (_, { body }) => {
+			const query = named(JSON.parse(body).query);
+			requests.push(query);
+			// A page that never comes to rest is stopped here.
+			if (requests.length > 200) return new Promise(() => undefined);
+			return Response.json(world.service.answer(world.session, query));
+		},
 		webSocket: CookieSocket
 	});
-	return { page, client, sockets };
+	return { page, client, sockets, requests };
 }
 
 /**
@@ -136,7 +146,25 @@ test("rows of the user before that reach the next user's page are not stored", a
 	assert.doesNotMatch(world.profile.rawText(), /ada\//);
 });
 
-/* 2. A session that is over keeps its copy, or never stops asking. */
+/* 2. Servers of two versions behind one address. */
+
+test(
+	'a page whose live socket is still at a server that does not name the user comes to rest',
+	{ skip: 'review finding 3: an answer that names nobody is another scope, and empties the cache' },
+	async () => {
+		const world = new World();
+		// The socket was opened before the deployment; requests reach the new server.
+		const { page, sockets, requests } = cookiePage(world, { oldSocket: true });
+		page.render('all', { live: true });
+		page.render('open');
+		for (let turn = 0; turn < 20; turn += 1) await arrive();
+		assert.equal(sockets.length, 1);
+		assert.ok(requests.length < 10, `${requests.length} requests while no time passed`);
+		assert.equal(page.shown('all').complete && page.shown('open').complete, true);
+	}
+);
+
+/* 3. A session that is over keeps its copy, or never stops asking. */
 
 /** ada's page at a server that refuses her token, with an identity provider that says no. */
 function revokedPage(world, provider) {
@@ -166,7 +194,7 @@ function refusing(limit) {
 
 test(
 	'a refused credential that cannot be renewed because `getAuth` rejects deletes the copy',
-	{ skip: 'review finding 3: the refusal is dropped with the request the rejection aborted' },
+	{ skip: 'review finding 4: the refusal is dropped with the request the rejection aborted' },
 	async () => {
 		const world = await visited();
 		const { page } = revokedPage(world, refusing(3));
@@ -192,7 +220,7 @@ test('a refused credential that is not renewed deletes the copy', async () => {
 
 test(
 	'a session source that rejects is not asked again at once, without end',
-	{ skip: 'review finding 4 (older than the PR): the rejection purges, the purge asks, and so on' },
+	{ skip: 'review finding 5 (older than the PR): the rejection purges, the purge asks, and so on' },
 	async () => {
 		const world = new World();
 		const provider = refusing(100);
@@ -203,7 +231,7 @@ test(
 	}
 );
 
-/* 3. A command computes from the copy. */
+/* 4. A command computes from the copy. */
 
 /** The server answered `all`; `done` of its rows is known from the copy of `states` alone. */
 async function columnOfTheCopy() {
@@ -226,7 +254,7 @@ async function columnOfTheCopy() {
 
 test(
 	'a command does not compute its prediction from a value of the copy',
-	{ skip: 'review finding 5: `replicaCommandReadRecord` reads the copy and does not say so' },
+	{ skip: 'review finding 6: `replicaCommandReadRecord` reads the copy and does not say so' },
 	async () => {
 		const { page } = await columnOfTheCopy();
 		// What `reduce_known_record` reduces: a record that lacks a field is not predicted.
@@ -235,11 +263,11 @@ test(
 	}
 );
 
-/* 4. The copy that a mismatch leaves behind. */
+/* 5. The copy that a mismatch leaves behind. */
 
 test(
 	'a mismatch deletes the copy of the user before',
-	{ skip: 'review finding 6: only a copy of the user the application named is deleted' },
+	{ skip: 'review finding 7: only a copy of the user the application named is deleted' },
 	async () => {
 		const world = new World();
 		const page = world.open();
