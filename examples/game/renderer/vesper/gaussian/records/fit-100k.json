@@ -1,0 +1,1490 @@
+{
+	"count": 100000,
+	"steps": 3000,
+	"crisp": 1.0,
+	"seconds": 547,
+	"log": [
+		{
+			"step": 200,
+			"loss": 0.0449,
+			"moved": 938,
+			"seconds": 17
+		},
+		{
+			"step": 400,
+			"loss": 0.03427,
+			"moved": 24,
+			"seconds": 37
+		},
+		{
+			"step": 600,
+			"loss": 0.03082,
+			"moved": 15,
+			"seconds": 70
+		},
+		{
+			"step": 800,
+			"loss": 0.02932,
+			"moved": 9,
+			"seconds": 118
+		},
+		{
+			"step": 1000,
+			"loss": 0.02865,
+			"moved": 8,
+			"seconds": 173
+		},
+		{
+			"step": 1200,
+			"loss": 0.02784,
+			"moved": 4,
+			"seconds": 232
+		},
+		{
+			"step": 1400,
+			"loss": 0.02744,
+			"moved": 5,
+			"seconds": 285
+		},
+		{
+			"step": 1600,
+			"loss": 0.0284,
+			"moved": 40,
+			"seconds": 323
+		},
+		{
+			"step": 1800,
+			"loss": 0.0353,
+			"moved": 149,
+			"seconds": 363
+		},
+		{
+			"step": 2000,
+			"loss": 0.03779,
+			"moved": 369,
+			"seconds": 404
+		},
+		{
+			"step": 2200,
+			"loss": 0.03768,
+			"moved": 793,
+			"seconds": 439
+		},
+		{
+			"step": 2400,
+			"loss": 0.03767,
+			"moved": 1132,
+			"seconds": 473
+		},
+		{
+			"step": 2600,
+			"loss": 0.0377,
+			"moved": 0,
+			"seconds": 497
+		},
+		{
+			"step": 2800,
+			"loss": 0.03555,
+			"moved": 0,
+			"seconds": 519
+		},
+		{
+			"step": 3000,
+			"loss": 0.03388,
+			"moved": 0,
+			"seconds": 547
+		}
+	],
+	"views": {
+		"actor-head/Rest_0_000": {
+			"kind": "fitted",
+			"gaussians": {
+				"actor": {
+					"psnr": 27.34,
+					"ssim": 0.7743,
+					"share": 0.288
+				},
+				"actor, painted here": {
+					"psnr": 27.34,
+					"ssim": 0.7743,
+					"share": 0.288
+				},
+				"skin": {
+					"psnr": 28.31,
+					"ssim": 0.837,
+					"share": 0.1671
+				},
+				"hair": {
+					"psnr": 30.28,
+					"ssim": 0.7876,
+					"share": 0.0673
+				},
+				"jacket": {
+					"psnr": 23.59,
+					"ssim": 0.5426,
+					"share": 0.0429
+				}
+			}
+		},
+		"actor-head/Rest_0_002": {
+			"kind": "fitted",
+			"gaussians": {
+				"actor": {
+					"psnr": 31.03,
+					"ssim": 0.8611,
+					"share": 0.3245
+				},
+				"actor, painted here": {
+					"psnr": 31.05,
+					"ssim": 0.8784,
+					"share": 0.2063
+				},
+				"actor, carried here": {
+					"psnr": 31.01,
+					"ssim": 0.831,
+					"share": 0.1182
+				},
+				"skin": {
+					"psnr": 34.05,
+					"ssim": 0.8965,
+					"share": 0.1572
+				},
+				"hair": {
+					"psnr": 33.1,
+					"ssim": 0.874,
+					"share": 0.1057
+				},
+				"jacket": {
+					"psnr": 27.43,
+					"ssim": 0.7451,
+					"share": 0.05
+				}
+			}
+		},
+		"actor-head/Rest_0_014": {
+			"kind": "fitted",
+			"gaussians": {
+				"actor": {
+					"psnr": 31.19,
+					"ssim": 0.8867,
+					"share": 0.324
+				},
+				"actor, painted here": {
+					"psnr": 31.41,
+					"ssim": 0.9059,
+					"share": 0.2047
+				},
+				"actor, carried here": {
+					"psnr": 30.83,
+					"ssim": 0.8537,
+					"share": 0.1192
+				},
+				"skin": {
+					"psnr": 34.81,
+					"ssim": 0.9176,
+					"share": 0.1554
+				},
+				"hair": {
+					"psnr": 33.22,
+					"ssim": 0.9016,
+					"share": 0.105
+				},
+				"jacket": {
+					"psnr": 26.66,
+					"ssim": 0.7894,
+					"share": 0.0515
+				}
+			}
+		},
+		"actor-head/Rest_0_004": {
+			"kind": "fitted",
+			"gaussians": {
+				"actor": {
+					"psnr": 32.85,
+					"ssim": 0.8989,
+					"share": 0.3218
+				},
+				"actor, painted here": {
+					"psnr": 33.54,
+					"ssim": 0.9201,
+					"share": 0.1523
+				},
+				"actor, carried here": {
+					"psnr": 32.32,
+					"ssim": 0.8798,
+					"share": 0.1695
+				},
+				"skin": {
+					"psnr": 36.44,
+					"ssim": 0.9311,
+					"share": 0.1336
+				},
+				"hair": {
+					"psnr": 34.11,
+					"ssim": 0.9146,
+					"share": 0.1403
+				},
+				"jacket": {
+					"psnr": 27.98,
+					"ssim": 0.76,
+					"share": 0.0426
+				}
+			}
+		},
+		"actor-head/Rest_0_012": {
+			"kind": "fitted",
+			"gaussians": {
+				"actor": {
+					"psnr": 33.25,
+					"ssim": 0.9263,
+					"share": 0.3251
+				},
+				"actor, painted here": {
+					"psnr": 33.08,
+					"ssim": 0.936,
+					"share": 0.1455
+				},
+				"actor, carried here": {
+					"psnr": 33.4,
+					"ssim": 0.9184,
+					"share": 0.1796
+				},
+				"skin": {
+					"psnr": 36.95,
+					"ssim": 0.9444,
+					"share": 0.1307
+				},
+				"hair": {
+					"psnr": 35.95,
+					"ssim": 0.9421,
+					"share": 0.1452
+				},
+				"jacket": {
+					"psnr": 27.88,
+					"ssim": 0.8299,
+					"share": 0.043
+				}
+			}
+		},
+		"actor-head/Rest_0_006": {
+			"kind": "fitted",
+			"gaussians": {
+				"actor": {
+					"psnr": 33.1,
+					"ssim": 0.9216,
+					"share": 0.3034
+				},
+				"actor, painted here": {
+					"psnr": 32.13,
+					"ssim": 0.9306,
+					"share": 0.1403
+				},
+				"actor, carried here": {
+					"psnr": 34.17,
+					"ssim": 0.9139,
+					"share": 0.1631
+				},
+				"skin": {
+					"psnr": 38.47,
+					"ssim": 0.9512,
+					"share": 0.0829
+				},
+				"hair": {
+					"psnr": 38.2,
+					"ssim": 0.9483,
+					"share": 0.1576
+				},
+				"jacket": {
+					"psnr": 30.36,
+					"ssim": 0.8262,
+					"share": 0.056
+				}
+			}
+		},
+		"actor-head/Rest_0_010": {
+			"kind": "fitted",
+			"gaussians": {
+				"actor": {
+					"psnr": 34.63,
+					"ssim": 0.9311,
+					"share": 0.3074
+				},
+				"actor, painted here": {
+					"psnr": 33.99,
+					"ssim": 0.9212,
+					"share": 0.0996
+				},
+				"actor, carried here": {
+					"psnr": 34.97,
+					"ssim": 0.9358,
+					"share": 0.2078
+				},
+				"skin": {
+					"psnr": 38.01,
+					"ssim": 0.9562,
+					"share": 0.0808
+				},
+				"hair": {
+					"psnr": 36.53,
+					"ssim": 0.9477,
+					"share": 0.1616
+				},
+				"jacket": {
+					"psnr": 31.16,
+					"ssim": 0.8577,
+					"share": 0.0621
+				}
+			}
+		},
+		"actor-head/Rest_0_008": {
+			"kind": "fitted",
+			"gaussians": {
+				"actor": {
+					"psnr": 33.43,
+					"ssim": 0.9264,
+					"share": 0.2793
+				},
+				"actor, painted here": {
+					"psnr": 28.65,
+					"ssim": 0.8663,
+					"share": 0.0368
+				},
+				"actor, carried here": {
+					"psnr": 35.01,
+					"ssim": 0.9353,
+					"share": 0.2426
+				},
+				"skin": {
+					"psnr": 36.27,
+					"ssim": 0.9556,
+					"share": 0.0514
+				},
+				"hair": {
+					"psnr": 35.75,
+					"ssim": 0.9533,
+					"share": 0.1528
+				},
+				"jacket": {
+					"psnr": 30.19,
+					"ssim": 0.8493,
+					"share": 0.0727
+				}
+			}
+		},
+		"actor/Rest_0_000": {
+			"kind": "fitted",
+			"gaussians": {
+				"actor": {
+					"psnr": 28.59,
+					"ssim": 0.8168,
+					"share": 0.1964
+				},
+				"actor, painted here": {
+					"psnr": 28.76,
+					"ssim": 0.8144,
+					"share": 0.1823
+				},
+				"actor, carried here": {
+					"psnr": 26.89,
+					"ssim": 0.8477,
+					"share": 0.0141
+				},
+				"skin": {
+					"psnr": 25.32,
+					"ssim": 0.8094,
+					"share": 0.0204
+				},
+				"hair": {
+					"psnr": 27.3,
+					"ssim": 0.8382,
+					"share": 0.0042
+				},
+				"jacket": {
+					"psnr": 28.38,
+					"ssim": 0.7505,
+					"share": 0.091
+				},
+				"jeans": {
+					"psnr": 31.56,
+					"ssim": 0.9148,
+					"share": 0.0496
+				}
+			}
+		},
+		"actor/Rest_0_002": {
+			"kind": "fitted",
+			"gaussians": {
+				"actor": {
+					"psnr": 27.46,
+					"ssim": 0.8216,
+					"share": 0.1792
+				},
+				"actor, painted here": {
+					"psnr": 27.09,
+					"ssim": 0.7981,
+					"share": 0.0678
+				},
+				"actor, carried here": {
+					"psnr": 27.71,
+					"ssim": 0.8358,
+					"share": 0.1114
+				},
+				"skin": {
+					"psnr": 26.41,
+					"ssim": 0.8174,
+					"share": 0.0181
+				},
+				"hair": {
+					"psnr": 21.45,
+					"ssim": 0.6961,
+					"share": 0.0064
+				},
+				"jacket": {
+					"psnr": 27.96,
+					"ssim": 0.7759,
+					"share": 0.088
+				},
+				"jeans": {
+					"psnr": 28.71,
+					"ssim": 0.9059,
+					"share": 0.046
+				}
+			}
+		},
+		"actor/Rest_0_014": {
+			"kind": "fitted",
+			"gaussians": {
+				"actor": {
+					"psnr": 28.3,
+					"ssim": 0.8511,
+					"share": 0.1802
+				},
+				"actor, painted here": {
+					"psnr": 27.85,
+					"ssim": 0.8357,
+					"share": 0.0681
+				},
+				"actor, carried here": {
+					"psnr": 28.6,
+					"ssim": 0.8605,
+					"share": 0.112
+				},
+				"skin": {
+					"psnr": 26.27,
+					"ssim": 0.815,
+					"share": 0.018
+				},
+				"hair": {
+					"psnr": 26.97,
+					"ssim": 0.8505,
+					"share": 0.0065
+				},
+				"jacket": {
+					"psnr": 27.78,
+					"ssim": 0.812,
+					"share": 0.089
+				},
+				"jeans": {
+					"psnr": 32.61,
+					"ssim": 0.9346,
+					"share": 0.046
+				}
+			}
+		},
+		"actor/Rest_0_004": {
+			"kind": "fitted",
+			"gaussians": {
+				"actor": {
+					"psnr": 26.05,
+					"ssim": 0.8182,
+					"share": 0.1099
+				},
+				"actor, painted here": {
+					"psnr": 24.11,
+					"ssim": 0.7756,
+					"share": 0.0467
+				},
+				"actor, carried here": {
+					"psnr": 28.4,
+					"ssim": 0.8498,
+					"share": 0.0632
+				},
+				"skin": {
+					"psnr": 22.67,
+					"ssim": 0.8123,
+					"share": 0.0159
+				},
+				"hair": {
+					"psnr": 23.86,
+					"ssim": 0.7916,
+					"share": 0.0087
+				},
+				"jacket": {
+					"psnr": 27.97,
+					"ssim": 0.7859,
+					"share": 0.0599
+				},
+				"jeans": {
+					"psnr": 27.44,
+					"ssim": 0.913,
+					"share": 0.0251
+				}
+			}
+		},
+		"actor/Rest_0_012": {
+			"kind": "fitted",
+			"gaussians": {
+				"actor": {
+					"psnr": 28.21,
+					"ssim": 0.8496,
+					"share": 0.1097
+				},
+				"actor, painted here": {
+					"psnr": 26.35,
+					"ssim": 0.793,
+					"share": 0.0463
+				},
+				"actor, carried here": {
+					"psnr": 30.38,
+					"ssim": 0.8909,
+					"share": 0.0634
+				},
+				"skin": {
+					"psnr": 25.85,
+					"ssim": 0.8486,
+					"share": 0.0159
+				},
+				"hair": {
+					"psnr": 28.03,
+					"ssim": 0.8984,
+					"share": 0.0091
+				},
+				"jacket": {
+					"psnr": 28.33,
+					"ssim": 0.8014,
+					"share": 0.0591
+				},
+				"jeans": {
+					"psnr": 31.89,
+					"ssim": 0.9503,
+					"share": 0.0252
+				}
+			}
+		},
+		"actor/Rest_0_006": {
+			"kind": "fitted",
+			"gaussians": {
+				"actor": {
+					"psnr": 29.41,
+					"ssim": 0.8732,
+					"share": 0.18
+				},
+				"actor, painted here": {
+					"psnr": 30.08,
+					"ssim": 0.8816,
+					"share": 0.1419
+				},
+				"actor, carried here": {
+					"psnr": 27.55,
+					"ssim": 0.8416,
+					"share": 0.0382
+				},
+				"skin": {
+					"psnr": 25.71,
+					"ssim": 0.8145,
+					"share": 0.0119
+				},
+				"hair": {
+					"psnr": 26.37,
+					"ssim": 0.8341,
+					"share": 0.0097
+				},
+				"jacket": {
+					"psnr": 31.36,
+					"ssim": 0.868,
+					"share": 0.1122
+				},
+				"jeans": {
+					"psnr": 28.45,
+					"ssim": 0.9125,
+					"share": 0.0459
+				}
+			}
+		},
+		"actor/Rest_0_010": {
+			"kind": "fitted",
+			"gaussians": {
+				"actor": {
+					"psnr": 30.32,
+					"ssim": 0.8785,
+					"share": 0.1788
+				},
+				"actor, painted here": {
+					"psnr": 30.0,
+					"ssim": 0.8736,
+					"share": 0.0927
+				},
+				"actor, carried here": {
+					"psnr": 30.7,
+					"ssim": 0.8838,
+					"share": 0.0861
+				},
+				"skin": {
+					"psnr": 29.23,
+					"ssim": 0.8372,
+					"share": 0.0124
+				},
+				"hair": {
+					"psnr": 28.88,
+					"ssim": 0.8776,
+					"share": 0.01
+				},
+				"jacket": {
+					"psnr": 31.74,
+					"ssim": 0.8699,
+					"share": 0.1124
+				},
+				"jeans": {
+					"psnr": 29.46,
+					"ssim": 0.9171,
+					"share": 0.0435
+				}
+			}
+		},
+		"actor/Rest_0_008": {
+			"kind": "fitted",
+			"gaussians": {
+				"actor": {
+					"psnr": 30.11,
+					"ssim": 0.8777,
+					"share": 0.2023
+				},
+				"actor, painted here": {
+					"psnr": 23.79,
+					"ssim": 0.7973,
+					"share": 0.0173
+				},
+				"actor, carried here": {
+					"psnr": 31.7,
+					"ssim": 0.8851,
+					"share": 0.185
+				},
+				"skin": {
+					"psnr": 25.83,
+					"ssim": 0.7658,
+					"share": 0.0079
+				},
+				"hair": {
+					"psnr": 31.02,
+					"ssim": 0.8899,
+					"share": 0.0094
+				},
+				"jacket": {
+					"psnr": 31.75,
+					"ssim": 0.8735,
+					"share": 0.1341
+				},
+				"jeans": {
+					"psnr": 28.85,
+					"ssim": 0.9078,
+					"share": 0.0505
+				}
+			}
+		},
+		"actor-head/Rest_35_000": {
+			"kind": "fitted",
+			"gaussians": {
+				"actor": {
+					"psnr": 31.93,
+					"ssim": 0.8841,
+					"share": 0.4263
+				},
+				"actor, painted here": {
+					"psnr": 32.73,
+					"ssim": 0.8936,
+					"share": 0.1511
+				},
+				"actor, carried here": {
+					"psnr": 31.54,
+					"ssim": 0.8789,
+					"share": 0.2752
+				},
+				"skin": {
+					"psnr": 32.68,
+					"ssim": 0.895,
+					"share": 0.1307
+				},
+				"hair": {
+					"psnr": 31.27,
+					"ssim": 0.8563,
+					"share": 0.1095
+				},
+				"jacket": {
+					"psnr": 33.16,
+					"ssim": 0.9019,
+					"share": 0.1792
+				}
+			}
+		},
+		"actor-head/Rest_35_004": {
+			"kind": "fitted",
+			"gaussians": {
+				"actor": {
+					"psnr": 33.1,
+					"ssim": 0.9057,
+					"share": 0.3567
+				},
+				"actor, painted here": {
+					"psnr": 32.59,
+					"ssim": 0.9012,
+					"share": 0.0658
+				},
+				"actor, carried here": {
+					"psnr": 33.22,
+					"ssim": 0.9067,
+					"share": 0.2908
+				},
+				"skin": {
+					"psnr": 35.35,
+					"ssim": 0.9249,
+					"share": 0.114
+				},
+				"hair": {
+					"psnr": 35.26,
+					"ssim": 0.9166,
+					"share": 0.1704
+				},
+				"jacket": {
+					"psnr": 29.45,
+					"ssim": 0.8605,
+					"share": 0.056
+				}
+			}
+		},
+		"actor-head/Rest_35_012": {
+			"kind": "fitted",
+			"gaussians": {
+				"actor": {
+					"psnr": 33.16,
+					"ssim": 0.9162,
+					"share": 0.3539
+				},
+				"actor, painted here": {
+					"psnr": 31.74,
+					"ssim": 0.8824,
+					"share": 0.0585
+				},
+				"actor, carried here": {
+					"psnr": 33.51,
+					"ssim": 0.923,
+					"share": 0.2954
+				},
+				"skin": {
+					"psnr": 37.24,
+					"ssim": 0.93,
+					"share": 0.1124
+				},
+				"hair": {
+					"psnr": 36.62,
+					"ssim": 0.9371,
+					"share": 0.1662
+				},
+				"jacket": {
+					"psnr": 28.14,
+					"ssim": 0.8611,
+					"share": 0.0596
+				}
+			}
+		},
+		"actor-high/Rest_35_000": {
+			"kind": "fitted",
+			"gaussians": {
+				"actor": {
+					"psnr": 27.31,
+					"ssim": 0.8086,
+					"share": 0.1419
+				},
+				"actor, painted here": {
+					"psnr": 24.0,
+					"ssim": 0.7594,
+					"share": 0.0257
+				},
+				"actor, carried here": {
+					"psnr": 28.58,
+					"ssim": 0.8195,
+					"share": 0.1161
+				},
+				"skin": {
+					"psnr": 26.01,
+					"ssim": 0.7958,
+					"share": 0.0134
+				},
+				"hair": {
+					"psnr": 27.54,
+					"ssim": 0.8307,
+					"share": 0.006
+				},
+				"jacket": {
+					"psnr": 27.38,
+					"ssim": 0.7558,
+					"share": 0.0658
+				},
+				"jeans": {
+					"psnr": 27.48,
+					"ssim": 0.8832,
+					"share": 0.0357
+				}
+			}
+		},
+		"actor-high/Rest_35_001": {
+			"kind": "fitted",
+			"gaussians": {
+				"actor": {
+					"psnr": 27.18,
+					"ssim": 0.8015,
+					"share": 0.1312
+				},
+				"actor, painted here": {
+					"psnr": 25.39,
+					"ssim": 0.7563,
+					"share": 0.0244
+				},
+				"actor, carried here": {
+					"psnr": 27.72,
+					"ssim": 0.8117,
+					"share": 0.1069
+				},
+				"skin": {
+					"psnr": 25.75,
+					"ssim": 0.7939,
+					"share": 0.013
+				},
+				"hair": {
+					"psnr": 25.75,
+					"ssim": 0.8134,
+					"share": 0.0076
+				},
+				"jacket": {
+					"psnr": 27.65,
+					"ssim": 0.7551,
+					"share": 0.0615
+				},
+				"jeans": {
+					"psnr": 27.49,
+					"ssim": 0.8675,
+					"share": 0.0341
+				}
+			}
+		},
+		"actor-high/Rest_35_007": {
+			"kind": "fitted",
+			"gaussians": {
+				"actor": {
+					"psnr": 27.01,
+					"ssim": 0.8228,
+					"share": 0.1316
+				},
+				"actor, painted here": {
+					"psnr": 24.38,
+					"ssim": 0.7866,
+					"share": 0.0231
+				},
+				"actor, carried here": {
+					"psnr": 27.86,
+					"ssim": 0.8305,
+					"share": 0.1085
+				},
+				"skin": {
+					"psnr": 27.99,
+					"ssim": 0.8286,
+					"share": 0.0134
+				},
+				"hair": {
+					"psnr": 26.77,
+					"ssim": 0.8547,
+					"share": 0.0076
+				},
+				"jacket": {
+					"psnr": 26.26,
+					"ssim": 0.7744,
+					"share": 0.0622
+				},
+				"jeans": {
+					"psnr": 28.65,
+					"ssim": 0.8987,
+					"share": 0.0336
+				}
+			}
+		},
+		"actor-high/Rest_35_002": {
+			"kind": "fitted",
+			"gaussians": {
+				"actor": {
+					"psnr": 28.04,
+					"ssim": 0.8439,
+					"share": 0.0864
+				},
+				"actor, painted here": {
+					"psnr": 25.34,
+					"ssim": 0.7874,
+					"share": 0.0131
+				},
+				"actor, carried here": {
+					"psnr": 28.76,
+					"ssim": 0.8539,
+					"share": 0.0733
+				},
+				"skin": {
+					"psnr": 27.1,
+					"ssim": 0.8391,
+					"share": 0.0115
+				},
+				"hair": {
+					"psnr": 25.81,
+					"ssim": 0.8588,
+					"share": 0.0095
+				},
+				"jacket": {
+					"psnr": 29.68,
+					"ssim": 0.8324,
+					"share": 0.0479
+				},
+				"jeans": {
+					"psnr": 29.13,
+					"ssim": 0.8933,
+					"share": 0.0154
+				}
+			}
+		},
+		"actor-high/Rest_35_006": {
+			"kind": "fitted",
+			"gaussians": {
+				"actor": {
+					"psnr": 28.31,
+					"ssim": 0.8628,
+					"share": 0.0868
+				},
+				"actor, painted here": {
+					"psnr": 25.35,
+					"ssim": 0.8025,
+					"share": 0.0141
+				},
+				"actor, carried here": {
+					"psnr": 29.23,
+					"ssim": 0.8745,
+					"share": 0.0727
+				},
+				"skin": {
+					"psnr": 28.43,
+					"ssim": 0.8622,
+					"share": 0.012
+				},
+				"hair": {
+					"psnr": 26.94,
+					"ssim": 0.8962,
+					"share": 0.0093
+				},
+				"jacket": {
+					"psnr": 28.75,
+					"ssim": 0.8517,
+					"share": 0.0484
+				},
+				"jeans": {
+					"psnr": 31.27,
+					"ssim": 0.8984,
+					"share": 0.0153
+				}
+			}
+		},
+		"actor-high/Rest_35_003": {
+			"kind": "fitted",
+			"gaussians": {
+				"actor": {
+					"psnr": 28.76,
+					"ssim": 0.8478,
+					"share": 0.1304
+				},
+				"actor, painted here": {
+					"psnr": 25.68,
+					"ssim": 0.8049,
+					"share": 0.0199
+				},
+				"actor, carried here": {
+					"psnr": 29.66,
+					"ssim": 0.8555,
+					"share": 0.1105
+				},
+				"skin": {
+					"psnr": 25.81,
+					"ssim": 0.7932,
+					"share": 0.0081
+				},
+				"hair": {
+					"psnr": 25.74,
+					"ssim": 0.8464,
+					"share": 0.0101
+				},
+				"jacket": {
+					"psnr": 30.51,
+					"ssim": 0.8413,
+					"share": 0.0745
+				},
+				"jeans": {
+					"psnr": 28.13,
+					"ssim": 0.8736,
+					"share": 0.0376
+				}
+			}
+		},
+		"actor-high/Rest_35_005": {
+			"kind": "fitted",
+			"gaussians": {
+				"actor": {
+					"psnr": 29.47,
+					"ssim": 0.855,
+					"share": 0.1314
+				},
+				"actor, painted here": {
+					"psnr": 26.9,
+					"ssim": 0.8297,
+					"share": 0.0146
+				},
+				"actor, carried here": {
+					"psnr": 29.93,
+					"ssim": 0.8582,
+					"share": 0.1168
+				},
+				"skin": {
+					"psnr": 27.83,
+					"ssim": 0.8215,
+					"share": 0.0086
+				},
+				"hair": {
+					"psnr": 29.99,
+					"ssim": 0.8941,
+					"share": 0.0102
+				},
+				"jacket": {
+					"psnr": 30.34,
+					"ssim": 0.8422,
+					"share": 0.0744
+				},
+				"jeans": {
+					"psnr": 28.86,
+					"ssim": 0.8792,
+					"share": 0.038
+				}
+			}
+		},
+		"actor-high/Rest_35_004": {
+			"kind": "fitted",
+			"gaussians": {
+				"actor": {
+					"psnr": 28.57,
+					"ssim": 0.8417,
+					"share": 0.1454
+				},
+				"actor, painted here": {
+					"psnr": 25.0,
+					"ssim": 0.7474,
+					"share": 0.0123
+				},
+				"actor, carried here": {
+					"psnr": 29.12,
+					"ssim": 0.8502,
+					"share": 0.1331
+				},
+				"skin": {
+					"psnr": 26.85,
+					"ssim": 0.7716,
+					"share": 0.0066
+				},
+				"hair": {
+					"psnr": 24.74,
+					"ssim": 0.8155,
+					"share": 0.0098
+				},
+				"jacket": {
+					"psnr": 29.95,
+					"ssim": 0.8422,
+					"share": 0.087
+				},
+				"jeans": {
+					"psnr": 28.03,
+					"ssim": 0.8593,
+					"share": 0.0417
+				}
+			}
+		},
+		"actor-head/Rest_0_001": {
+			"kind": "held out",
+			"gaussians": {
+				"actor": {
+					"psnr": 21.0,
+					"ssim": 0.6399,
+					"share": 0.3139
+				},
+				"actor, painted here": {
+					"psnr": 21.0,
+					"ssim": 0.6399,
+					"share": 0.3139
+				},
+				"skin": {
+					"psnr": 21.0,
+					"ssim": 0.6982,
+					"share": 0.1661
+				},
+				"hair": {
+					"psnr": 22.17,
+					"ssim": 0.6423,
+					"share": 0.0824
+				},
+				"jacket": {
+					"psnr": 20.85,
+					"ssim": 0.4905,
+					"share": 0.0538
+				}
+			},
+			"texture": {
+				"actor": {
+					"psnr": 20.47,
+					"ssim": 0.5687,
+					"share": 0.3139
+				},
+				"actor, painted here": {
+					"psnr": 20.47,
+					"ssim": 0.5687,
+					"share": 0.3139
+				},
+				"skin": {
+					"psnr": 20.91,
+					"ssim": 0.6415,
+					"share": 0.1661
+				},
+				"hair": {
+					"psnr": 21.33,
+					"ssim": 0.5512,
+					"share": 0.0824
+				},
+				"jacket": {
+					"psnr": 20.13,
+					"ssim": 0.4187,
+					"share": 0.0538
+				}
+			},
+			"texture sees": 0.9766,
+			"hybrid": {
+				"actor": {
+					"psnr": 20.79,
+					"ssim": 0.5922,
+					"share": 0.3139
+				},
+				"actor, painted here": {
+					"psnr": 20.79,
+					"ssim": 0.5922,
+					"share": 0.3139
+				},
+				"skin": {
+					"psnr": 20.89,
+					"ssim": 0.6422,
+					"share": 0.1661
+				},
+				"hair": {
+					"psnr": 22.16,
+					"ssim": 0.6341,
+					"share": 0.0824
+				},
+				"jacket": {
+					"psnr": 20.14,
+					"ssim": 0.419,
+					"share": 0.0538
+				}
+			}
+		},
+		"actor-head/Rest_0_011": {
+			"kind": "held out",
+			"gaussians": {
+				"actor": {
+					"psnr": 26.46,
+					"ssim": 0.8282,
+					"share": 0.3172
+				},
+				"actor, painted here": {
+					"psnr": 26.46,
+					"ssim": 0.8282,
+					"share": 0.3172
+				},
+				"skin": {
+					"psnr": 27.22,
+					"ssim": 0.8733,
+					"share": 0.1066
+				},
+				"hair": {
+					"psnr": 28.68,
+					"ssim": 0.8475,
+					"share": 0.1569
+				},
+				"jacket": {
+					"psnr": 22.95,
+					"ssim": 0.6756,
+					"share": 0.0504
+				}
+			},
+			"texture": {
+				"actor": {
+					"psnr": 25.58,
+					"ssim": 0.78,
+					"share": 0.3172
+				},
+				"actor, painted here": {
+					"psnr": 25.58,
+					"ssim": 0.78,
+					"share": 0.3172
+				},
+				"skin": {
+					"psnr": 26.54,
+					"ssim": 0.831,
+					"share": 0.1066
+				},
+				"hair": {
+					"psnr": 27.19,
+					"ssim": 0.8016,
+					"share": 0.1569
+				},
+				"jacket": {
+					"psnr": 22.56,
+					"ssim": 0.616,
+					"share": 0.0504
+				}
+			},
+			"texture sees": 0.9878,
+			"hybrid": {
+				"actor": {
+					"psnr": 26.01,
+					"ssim": 0.803,
+					"share": 0.3172
+				},
+				"actor, painted here": {
+					"psnr": 26.01,
+					"ssim": 0.803,
+					"share": 0.3172
+				},
+				"skin": {
+					"psnr": 26.63,
+					"ssim": 0.837,
+					"share": 0.1066
+				},
+				"hair": {
+					"psnr": 28.27,
+					"ssim": 0.8432,
+					"share": 0.1569
+				},
+				"jacket": {
+					"psnr": 22.56,
+					"ssim": 0.616,
+					"share": 0.0504
+				}
+			}
+		},
+		"actor/Rest_0_003": {
+			"kind": "held out",
+			"gaussians": {
+				"actor": {
+					"psnr": 19.83,
+					"ssim": 0.5174,
+					"share": 0.1502
+				},
+				"actor, painted here": {
+					"psnr": 19.83,
+					"ssim": 0.5174,
+					"share": 0.1502
+				},
+				"skin": {
+					"psnr": 18.63,
+					"ssim": 0.5178,
+					"share": 0.018
+				},
+				"hair": {
+					"psnr": 19.0,
+					"ssim": 0.4871,
+					"share": 0.0074
+				},
+				"jacket": {
+					"psnr": 20.36,
+					"ssim": 0.4173,
+					"share": 0.0797
+				},
+				"jeans": {
+					"psnr": 23.53,
+					"ssim": 0.7717,
+					"share": 0.0364
+				}
+			},
+			"texture": {
+				"actor": {
+					"psnr": 19.26,
+					"ssim": 0.4727,
+					"share": 0.1502
+				},
+				"actor, painted here": {
+					"psnr": 19.26,
+					"ssim": 0.4727,
+					"share": 0.1502
+				},
+				"skin": {
+					"psnr": 18.36,
+					"ssim": 0.4878,
+					"share": 0.018
+				},
+				"hair": {
+					"psnr": 18.9,
+					"ssim": 0.4639,
+					"share": 0.0074
+				},
+				"jacket": {
+					"psnr": 19.63,
+					"ssim": 0.3642,
+					"share": 0.0797
+				},
+				"jeans": {
+					"psnr": 22.97,
+					"ssim": 0.7411,
+					"share": 0.0364
+				}
+			},
+			"texture sees": 0.9441,
+			"hybrid": {
+				"actor": {
+					"psnr": 19.26,
+					"ssim": 0.4739,
+					"share": 0.1502
+				},
+				"actor, painted here": {
+					"psnr": 19.26,
+					"ssim": 0.4739,
+					"share": 0.1502
+				},
+				"skin": {
+					"psnr": 18.35,
+					"ssim": 0.4871,
+					"share": 0.018
+				},
+				"hair": {
+					"psnr": 18.89,
+					"ssim": 0.4893,
+					"share": 0.0074
+				},
+				"jacket": {
+					"psnr": 19.63,
+					"ssim": 0.3642,
+					"share": 0.0797
+				},
+				"jeans": {
+					"psnr": 22.97,
+					"ssim": 0.7411,
+					"share": 0.0364
+				}
+			}
+		},
+		"actor/Rest_0_009": {
+			"kind": "held out",
+			"gaussians": {
+				"actor": {
+					"psnr": 23.03,
+					"ssim": 0.6298,
+					"share": 0.1964
+				},
+				"actor, painted here": {
+					"psnr": 23.04,
+					"ssim": 0.6299,
+					"share": 0.1964
+				},
+				"skin": {
+					"psnr": 19.2,
+					"ssim": 0.5361,
+					"share": 0.0089
+				},
+				"hair": {
+					"psnr": 24.82,
+					"ssim": 0.6509,
+					"share": 0.0098
+				},
+				"jacket": {
+					"psnr": 23.67,
+					"ssim": 0.5866,
+					"share": 0.1281
+				},
+				"jeans": {
+					"psnr": 22.65,
+					"ssim": 0.7591,
+					"share": 0.0492
+				}
+			},
+			"texture": {
+				"actor": {
+					"psnr": 22.68,
+					"ssim": 0.5966,
+					"share": 0.1964
+				},
+				"actor, painted here": {
+					"psnr": 22.69,
+					"ssim": 0.5966,
+					"share": 0.1964
+				},
+				"skin": {
+					"psnr": 18.77,
+					"ssim": 0.482,
+					"share": 0.0089
+				},
+				"hair": {
+					"psnr": 24.67,
+					"ssim": 0.6312,
+					"share": 0.0098
+				},
+				"jacket": {
+					"psnr": 23.39,
+					"ssim": 0.5517,
+					"share": 0.1281
+				},
+				"jeans": {
+					"psnr": 22.26,
+					"ssim": 0.7324,
+					"share": 0.0492
+				}
+			},
+			"texture sees": 0.9779,
+			"hybrid": {
+				"actor": {
+					"psnr": 22.73,
+					"ssim": 0.598,
+					"share": 0.1964
+				},
+				"actor, painted here": {
+					"psnr": 22.74,
+					"ssim": 0.598,
+					"share": 0.1964
+				},
+				"skin": {
+					"psnr": 18.82,
+					"ssim": 0.4849,
+					"share": 0.0089
+				},
+				"hair": {
+					"psnr": 24.82,
+					"ssim": 0.6502,
+					"share": 0.0098
+				},
+				"jacket": {
+					"psnr": 23.39,
+					"ssim": 0.5517,
+					"share": 0.1281
+				},
+				"jeans": {
+					"psnr": 22.26,
+					"ssim": 0.7324,
+					"share": 0.0492
+				}
+			}
+		}
+	}
+}

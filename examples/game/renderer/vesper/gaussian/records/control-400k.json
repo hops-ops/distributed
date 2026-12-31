@@ -1,0 +1,30 @@
+{
+	"photograph": {
+		"sharpness": 42.5
+	},
+	"gaussians": {
+		"sharpness": 22.9,
+		"psnr": 22.55,
+		"ssim": 0.629
+	},
+	"texture": {
+		"sharpness": 49.1,
+		"psnr": 21.99,
+		"ssim": 0.604
+	},
+	"texture blurred 1 px": {
+		"sharpness": 10.4,
+		"psnr": 22.33,
+		"ssim": 0.649
+	},
+	"texture blurred 1.5 px": {
+		"sharpness": 5.7,
+		"psnr": 22.48,
+		"ssim": 0.666
+	},
+	"texture blurred 2 px": {
+		"sharpness": 3.7,
+		"psnr": 22.62,
+		"ssim": 0.677
+	}
+}

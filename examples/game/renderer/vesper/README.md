@@ -25,7 +25,8 @@ groups the byte lanes of successive vertices and stores their differences.
 Images, JSON and padding stay verbatim. The build runs the actual Wasm
 decoder and compares both GLBs byte for byte before publishing. Serve
 the file as binary data without a Zstandard HTTP content encoding.
-The browser downloads about 19.7 MB once per page. The ordinary GLBs
+The browser downloads about 21.9 MB once per page, 1.3 MB of it Kael's
+photographed skin and 0.8 MB his photographed denim. The ordinary GLBs
 remain available individually for asset tools and as a recovery path.
 
 The [loader](../src/render/avatar/package.rs) yields between decompression
@@ -33,6 +34,103 @@ steps, checks the GLB lengths and decodes distinct images through the
 browser without premultiplication or color conversion. A page keeps one
 device-independent library through renderer replacement. Each mounted
 player gets independent pose, animation and material state.
+
+## Photographed skin
+
+A skin set in `vesper/skin/<model>/` replaces the painted skin of that model
+in the bundle. The checked-in GLBs stay as they are. The set is one file,
+`albedo.jpg`, on the atlas in `TEXCOORD_0`: sRGB color with no skin tone of
+its own. Bare skin is sRGB 188, linear 0.5. The shader doubles it and
+multiplies by the tone.
+
+The [shader](../src/render/avatar/surface.wgsl) reads relief and roughness off
+the same photograph. Fine dark detail becomes pits and hair, redder skin
+becomes smoother. Neither was measured, so a map of them would only cost
+download and GPU memory.
+
+[`build.sh`](../build.sh) attaches the sets it finds. To do it by hand and
+check the result with the studio's Khronos validator:
+
+```sh
+node vesper/attach.mjs vesper/kael.glb target/kael.glb skin=vesper/skin/kael coat_4=vesper/fabric/kael/coat_4 /path/to/gnm-studio
+node vesper/bundle.mjs target/vesper-v3.zst target/kael.glb vesper/lyra.glb
+```
+
+[Attaching](attach.mjs) also takes the painted blush and lips out of the
+face's vertex colors. Their occlusion stays, and so do the maps of pores,
+thickness and folds. The photograph fills the emissive slot as well, which is
+how the shader knows the skin is photographed. It then skips the beard shadow,
+the shaved scalp tint, blush, freckles and mottling, and the painted roughness.
+
+`?skin=classic` on the game page loads the painted models instead. From
+`examples/game/client`, `node tests/mobpit-skin-compare.mjs` renders both in
+the fitting room and saves a sheet of close-ups.
+
+### Making a skin set
+
+No person is photographed. An image model paints one, view by view, over
+renders of the mesh, and every pixel of those renders knows its place on the
+atlas:
+
+```sh
+node vesper/capture.mjs head kael deps shoots
+uv run vesper/paint.py shoots/kael/head footage/head vesper/skin/kael/head.txt --until 5
+uv run vesper/bake.py vesper/skin/kael shoots/kael/head=footage/head
+```
+
+- [`capture.mjs`](capture.mjs) renders a shoot of the model: per frame a
+  depth pass, a normal pass and a pass holding each pixel's atlas coordinate,
+  the part of the body and how squarely the camera sees it. The same command
+  gives the same bytes. `deps` holds `three` and `playwright`. A `head` shoot
+  claims the head alone: the frame cuts its shoulders off, and a body shoot
+  paints them better.
+- [`paint.py`](paint.py) generates a flat-lit person who follows the depth
+  pass, one view at a time, with Z-Image Turbo and its ControlNet on Apple
+  silicon. Skin an earlier view saw well is held fixed. Skin it saw poorly is
+  painted again and keeps its broad colours, so the actor stays one person
+  with one haircut all the way round. `--atlas` continues from an earlier
+  shoot: paint the head first, then the whole body, then the closer `torso`,
+  `legs` and arm shoots, which repaint what the wider one left coarse.
+- [`bake.py`](bake.py) projects the footage onto the atlas, divides the
+  actor's own tone out and writes `albedo.jpg` with `bake.json`. Give it every
+  shoot at once. `--check <shoot>` films a known pattern instead and reports
+  how well the atlas recovers it.
+
+The prompts and the record of each shoot (model, revision, seed, settings and
+views) sit beside the set. The footage itself is not checked in. See the
+[credits](THIRD_PARTY_LICENSES.md#generated-skin) for the models' licenses.
+
+## Photographed fabric
+
+A fabric set in `vesper/fabric/<model>/<garment>/` puts a photograph on the
+shell of one garment, named as its meshes are: `coat_4` is the denim jacket
+and `coat_4_Shell_Textile` its shell. Collar, pockets and stitching are trim
+and stay as they are. The set is
+again one `albedo.jpg` with no colour of its own: linear 0.5 leaves the dye
+alone, darker is a crease or a seam, paler is wear. The dye stays in the
+vertex colours and the weave in its tile, so every colour of the garment
+wears the same photograph.
+
+Garments have no atlas. The photograph lies on a chart worked out from the
+rest position each vertex already carries: the trunk unrolls about the spine
+and opens at the front, each sleeve unrolls about the line from shoulder to
+elbow to wrist and opens under the arm. [`capture.mjs`](capture.mjs) and the
+[cloth shader](../src/render/avatar/cloth.wgsl) hold the same few lines, and
+a change to one is a change to the other.
+
+A set is made like a skin set, from a shoot whose `wear` lists the outfit in
+frame, the garment first:
+
+```sh
+node vesper/capture.mjs jacket kael deps shoots
+uv run vesper/paint.py shoots/kael/jacket footage/jacket vesper/fabric/kael/coat_4/jacket.txt --until 5 --every 2
+uv run vesper/bake.py vesper/fabric/kael/coat_4 shoots/kael/jacket=footage/jacket --size 2048 --bare 50 --grey
+```
+
+`--bare 50` takes the median as the dye, since cloth fades paler and creases
+darker about it. Skin keeps the default, where nothing is brighter than bare
+skin. `--grey` keeps the lightness alone: the hue of the footage would tint
+whatever dye the game puts on.
 
 ## Materials and secondary motion
 
@@ -145,6 +243,9 @@ Swimming, diving and rowing retain their own movement rules.
   [Streetwear](streetwear.mjs) includes fitted linings, short and long
   sleeves, a sleeveless vest, jackets and a pullover. An open jacket can
   show the top color. Remove it to see the full garment and print.
+  A sleeve takes its section from the arm inside it: the convex outline
+  of each slice of the arm, plus the garment's own clearance. Under a
+  long sleeve the arm and shoulder are hidden like the trunk under a top.
   Jeans and trousers have low, ankle and tucked cuts matched to each
   [shoe or boot](footwear.mjs). [Accessories and equipment](equipment.mjs)
   use the same measured waist, neck, hand and forearm frames.

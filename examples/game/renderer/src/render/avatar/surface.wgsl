@@ -1,3 +1,41 @@
+// A photographed skin is only a color map. Read the rest off its sRGB values:
+// fine dark detail is a pit or a hair, and redder skin is smoother.
+const VESPER_GRAY=vec3(.299,.587,.114);
+fn vesper_photo(uv:vec2<f32>,level:f32)->vec3<f32> {
+    return srgb_output(textureSampleLevel(color_map,color_sampler,uv,level).rgb);
+}
+// The color, with a height in w: how much brighter it is than its surroundings.
+// Mip 2.5 blurs by about 2 texels. Anything broader is color, because a vein
+// or a patch of hair is dark without being a groove.
+fn vesper_height(uv:vec2<f32>,level:f32)->vec4<f32> {
+    let color=vesper_photo(uv,level);
+    return vec4(color,dot(color-vesper_photo(uv,max(level,2.5)),VESPER_GRAY));
+}
+// The slope along +u and +v, then the roughness. Four taps lie one texel out,
+// at the mip whose texels span three quarters of a pixel. Magnified, that is
+// still a whole texel, as nearer taps would see the step between two. Far
+// away both mips of the height meet, so relief fades instead of shimmering.
+fn vesper_skin(uv:vec2<f32>)->vec3<f32> {
+    let size=vec2<f32>(textureDimensions(color_map));
+    let dx=dpdx(uv)*size;
+    let dy=dpdy(uv)*size;
+    let reach=max(1.,.75*sqrt(max(dot(dx,dx),dot(dy,dy))));
+    let level=log2(reach);
+    let x=vec2(reach/size.x,0.);
+    let y=vec2(0.,reach/size.y);
+    let left=vesper_height(uv-x,level);
+    let right=vesper_height(uv+x,level);
+    let above=vesper_height(uv-y,level);
+    let below=vesper_height(uv+y,level);
+    // Any stronger and stubble reads as sandpaper.
+    let slope=vec2(right.w-left.w,below.w-above.w)*7./reach;
+    // Mip 5 blurs by about 16 texels.
+    let color=.25*(left+right+above+below).rgb;
+    let bright=dot(color-vesper_photo(uv,5.),VESPER_GRAY);
+    let rough=.58-.9*bright-.8*max(color.r-color.g-.1,0.);
+    return vec3(slope,clamp(rough,.3,.85));
+}
+
 // The imported standard material has already evaluated its normal, color
 // and roughness maps. Normals and view vectors below are in view space.
 fn vesper_relief(s:VertexOut,n:vec3<f32>,height:f32)->vec3<f32> {
@@ -42,6 +80,13 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
     let near=u.custom[7].y;
     let normal=normalize(s.normal);
     let view=normalize(-s.view_position);
+    let photo=EMISSIVE_MAP && (kind==1. || kind==3.);
+    if photo {
+        // The material sampled the pore tile. The bitangent runs along +v.
+        let skin=vesper_skin(s.uv);
+        m.normal=normalize(m.normal-normalize(s.tangent.xyz)*skin.x-normalize(s.bitangent)*skin.y);
+        m.roughness=skin.z;
+    }
     let fres=1.-clamp(dot(m.normal,view),0.,1.);
     let color=fragment_diffuse.rgb;
     if kind==1. || kind==3. {
@@ -58,8 +103,8 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
             let grain=vesper_noise(s.uv1*vec2(179.,245.))-.5;
             m.normal=vesper_relief(s,m.normal,((dermis.b-.5)*.0011+.000043*grain)*near);
             m.roughness=mix(m.roughness,.20,tear*.88);
-            m.roughness=clamp(m.roughness+.073*grain*near,.235,.72);
-        } else {
+            if !photo {m.roughness=clamp(m.roughness+.073*grain*near,.235,.72);}
+        } else if !photo {
             m.roughness=.55;
         }
         // Thin tissue transmits warmer wavelengths. Use the light loop's

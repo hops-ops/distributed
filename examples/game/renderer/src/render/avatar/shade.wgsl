@@ -45,6 +45,10 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     vesper_coverage=base.a;
     let pigment=u.custom[6];
     var color=base.rgb;
+    // Only a photographed skin fills the emissive slot (vesper/attach.mjs).
+    // Its linear .5 is the chosen tone. It replaces the paint skipped below.
+    let photo=EMISSIVE_MAP && (kind==1. || kind==3.);
+    if photo {color*=2.;}
     if kind==1. {
         let uv=s.uv1*vec2(180.,240.);
         let strand=vesper_noise(vec2(abs(uv.x-90.)+.25*uv.y,uv.y*.38)*1.6);
@@ -54,7 +58,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         let dye=srgb_input(pigment.rgb);
         let follicle=mix(.88,.993,strand)*mix(.84,1.,grain);
         let mm=vec2(abs(uv.x-90.),uv.y+1470.);
-        if pigment.w==6. {
+        if pigment.w==6. && !photo {
             // A directional shadow just underneath the short 3D bristles.
             // The moustache sweeps outward. Jaw hairs point down the chin.
             let upper=vesper_gauss(mm,vec2(13.,1546.),vec2(16.,7.4));
@@ -70,7 +74,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         let line=s.uv2.y+breakup*1.18;
         var scalp=smoothstep(-6.,11.,line)*.73;
         if style==3. {
-            scalp=.18*smoothstep(-5.,27.,line);
+            scalp=select(.18,0.,photo)*smoothstep(-5.,27.,line);
         } else if style==5. {
             let x=abs(uv.x-90.);
             let undercut=(1.-smoothstep(13.,30.,x+breakup))*smoothstep(-1.,10.,line);
@@ -78,13 +82,15 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         }
         let down=vesper_noise(s.uv*1160.);
         color=mix(color,dye*.47,scalp*mix(.62,1.,down));
-        let close=u.custom[7].y;
-        let cheeks=vesper_gauss(mm,vec2(39.,1576.),vec2(25.,16.));
-        let fleck=vesper_noise(uv*1.22);
-        let freckle=smoothstep(.758,.961,fleck)*cheeks;
-        let grainy=.068*(grain-.5)+.079*(fleck-.5);
-        color*=vec3(1.,1.-.049*cheeks,1.-.019*cheeks);
-        color*=vec3(1.+close*grainy)-vec3(.21,.37,.4)*freckle*close;
+        if !photo {
+            let close=u.custom[7].y;
+            let cheeks=vesper_gauss(mm,vec2(39.,1576.),vec2(25.,16.));
+            let fleck=vesper_noise(uv*1.22);
+            let freckle=smoothstep(.758,.961,fleck)*cheeks;
+            let grainy=.068*(grain-.5)+.079*(fleck-.5);
+            color*=vec3(1.,1.-.049*cheeks,1.-.019*cheeks);
+            color*=vec3(1.+close*grainy)-vec3(.21,.37,.4)*freckle*close;
+        }
         // One channel per baked crown. Shaved skin sees the entire sky.
         if AO_MAP && style!=3. {
             let group=i32(style)>>2u;
@@ -93,13 +99,15 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
             color*=vis[i32(style)&3];
         }
     } else if kind==3. {
-        let p=s.uv1+s.uv2.x*vec2(.55,-.38);
-        let mottling=vesper_noise(p*67.)-.5;
-        let grain=vesper_noise(p*520.)-.5;
-        let warm=smoothstep(.235,.59,abs(s.uv1.x));
-        let joint=vesper_ridge(s.uv1.y-.54,.058)+vesper_ridge(s.uv1.y-1.24,.079)*warm;
         color*=pow(pigment.rgb,vec3(2.1));
-        color*=vec3(1.+.07*mottling+.076*grain*u.custom[7].y)-vec3(.02,.17,.11)*joint;
+        if !photo {
+            let p=s.uv1+s.uv2.x*vec2(.55,-.38);
+            let mottling=vesper_noise(p*67.)-.5;
+            let grain=vesper_noise(p*520.)-.5;
+            let warm=smoothstep(.235,.59,abs(s.uv1.x));
+            let joint=vesper_ridge(s.uv1.y-.54,.058)+vesper_ridge(s.uv1.y-1.24,.079)*warm;
+            color*=vec3(1.+.07*mottling+.076*grain*u.custom[7].y)-vec3(.02,.17,.11)*joint;
+        }
     } else if kind==2. {
         let radial=(s.uv-vec2(.5))/.203;
         let r=length(radial);
@@ -147,6 +155,9 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     if kind>=8. && kind<=14. {
         vesper_weave=vesper_cloth(s,kind);
         color*=vesper_weave.albedo;
+        // Only a photographed fabric fills a cloth's emissive slot. Its
+        // linear .5 is the dye, as with skin.
+        if EMISSIVE_MAP {color*=2.*vesper_fabric(s);}
     }
     vesper_film=vesper_exposure(s,color,kind);
     return vec4(vesper_film.color,base.a);

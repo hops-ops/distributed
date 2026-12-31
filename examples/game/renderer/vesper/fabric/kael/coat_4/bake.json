@@ -1,0 +1,68 @@
+{
+	"size": 2048,
+	"frames": [
+		{
+			"shoot": "jacket",
+			"name": "Rest_0_000",
+			"pixels": 135288,
+			"bare": 0.031,
+			"spill": 0.07
+		},
+		{
+			"shoot": "jacket",
+			"name": "Rest_0_002",
+			"pixels": 79042,
+			"bare": 0.0264,
+			"spill": 0.0971
+		},
+		{
+			"shoot": "jacket",
+			"name": "Rest_0_004",
+			"pixels": 43941,
+			"bare": 0.0148,
+			"spill": 0.1331
+		},
+		{
+			"shoot": "jacket",
+			"name": "Rest_0_006",
+			"pixels": 190475,
+			"bare": 0.0254,
+			"spill": 0.1231
+		},
+		{
+			"shoot": "jacket",
+			"name": "Rest_0_008",
+			"pixels": 136555,
+			"bare": 0.0136,
+			"spill": 0.0969
+		},
+		{
+			"shoot": "jacket",
+			"name": "Rest_0_010",
+			"pixels": 128114,
+			"bare": 0.0151,
+			"spill": 0.1285
+		},
+		{
+			"shoot": "jacket",
+			"name": "Rest_0_012",
+			"pixels": 46007,
+			"bare": 0.0216,
+			"spill": 0.1606
+		},
+		{
+			"shoot": "jacket",
+			"name": "Rest_0_014",
+			"pixels": 78491,
+			"bare": 0.0262,
+			"spill": 0.129
+		}
+	],
+	"texels_seen": 1935268,
+	"atlas_share_seen": 0.4614,
+	"tone_rgb": [
+		70.0,
+		86.0,
+		101.0
+	]
+}

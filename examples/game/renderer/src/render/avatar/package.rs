@@ -10,6 +10,10 @@ use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{Blob, ColorSpaceConversion, ImageBitmap, ImageBitmapOptions, PremultiplyAlpha};
 
+/// Room for two models that each carry a 4096² photograph. The bundler
+/// (`vesper/bundle.mjs`) holds the same limit.
+const LARGEST: u64 = 128 * 1024 * 1024;
+
 /// Device-independent data can be kept when a renderer is replaced. No
 /// borrowed renderer crosses an await, including on a device loss.
 #[wasm_bindgen]
@@ -34,7 +38,7 @@ pub async fn expand_avatar_bundle(bytes: Vec<u8>) -> Result<Vec<u8>, JsValue> {
 
 #[wasm_bindgen(js_name=prepareExpandedAvatars)]
 pub async fn prepare_expanded_avatars(mut data: Vec<u8>) -> Result<AvatarLibrary, JsValue> {
-    if !(40..=64 * 1024 * 1024).contains(&data.len()) {
+    if !(40..=LARGEST).contains(&(data.len() as u64)) {
         return Err("invalid character bundle size".into());
     }
     let split = glb_length(&data)?;
@@ -79,9 +83,7 @@ async fn pause() -> Result<(), JsValue> {
 async fn expand(mut bytes: &[u8]) -> Result<Vec<u8>, JsValue> {
     let (frame, _) = ruzstd::frame::read_frame_header(bytes).map_err(error)?;
     let length = frame.header.frame_content_size();
-    if !(40..=64 * 1024 * 1024).contains(&length)
-        || frame.header.window_size().map_err(error)? > length
-    {
+    if !(40..=LARGEST).contains(&length) || frame.header.window_size().map_err(error)? > length {
         return Err("invalid character bundle size".into());
     }
     // Work in short slices so a player can still move while a cold cache

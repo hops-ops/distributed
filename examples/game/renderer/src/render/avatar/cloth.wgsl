@@ -5,6 +5,34 @@ fn vesper_ridge(x:f32,width:f32)->f32 {
     return exp(-a*a);
 }
 
+// A photographed fabric (vesper/attach.mjs) is found from the rest position:
+// the trunk unrolls about the spine and opens at the front, each sleeve about
+// the line from shoulder to elbow to wrist and opens under the arm. Keep this
+// in step with fabric in vesper/capture.mjs. The angle jumps where a chart
+// opens, so the mip level comes from the rest position, which does not.
+fn vesper_fabric(s:VertexOut)->vec3<f32> {
+    let p=vec3(s.uv1,s.uv2.x);
+    let q=vec3(abs(p.x),p.y,p.z);
+    let shoulder=vec3(.19,1.47,-.015);
+    let elbow=vec3(.387,1.272,-.03);
+    let wrist=vec3(.579,1.092,.035);
+    let fore=dot(q-elbow,wrist-elbow)>0.;
+    let origin=select(shoulder,elbow,fore);
+    let axis=normalize(select(elbow,wrist,fore)-origin);
+    var along=dot(q-origin,axis);
+    let radius=q-origin-along*axis;
+    along+=select(0.,distance(shoulder,elbow),fore);
+    var uv=vec2(atan2(p.x,.02-p.z)/6.2831853+.5,.55*clamp((p.y-.95)/.75,0.,1.));
+    if length(radius)<=.095 && along>=-.14 {
+        let outward=normalize(cross(vec3(0.,0.,1.),axis));
+        let turn=atan2(dot(radius,cross(axis,outward)),dot(radius,outward))/6.2831853+.5;
+        uv=vec2(select(0.,.5,p.x<0.)+.5*turn,.55+.45*clamp((along+.14)/.72,0.,1.));
+    }
+    // The atlas holds about 1.6 texels a millimetre.
+    let span=max(length(dpdx(p)),length(dpdy(p)))*1600.*f32(textureDimensions(emissive_map).x)/2048.;
+    return textureSampleLevel(emissive_map,emissive_sampler,uv,log2(max(span,1.))).rgb;
+}
+
 struct VesperWeave {
     albedo:vec3<f32>, height:f32, rough:f32,
 }

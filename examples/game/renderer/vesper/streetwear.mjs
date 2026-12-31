@@ -9,16 +9,16 @@ function sleeves(k, name, mat, color, pad, kind) {
 	for (const side of sides) {
 		const { at, bind } = arm(side);
 		const surface = (a, t, r = 0) =>
-			at(a, t, pad + r + 0.004 * bell((t - 0.4) / 0.35) + 0.004 * bell((t - 1.56) / 0.25));
+			at(a, t, pad + r + 0.008 * (1 - smooth((t + 0.05) / 0.35)) + 0.005 * bell((t - 1) / 0.3));
 		section(name, bind);
 		// Cap, sleeve and elbow share weights. The shaped cap tucks under
 		// the shoulder seam. The thermal only needs a sleeve below its tee.
 		const start = kind === 0 ? 0.32 : -0.24;
 		const tube = (a, t, r = 0) => {
 			const p = surface(a, t, r);
-			if (t < 0.07) {
+			if (t < -0.1) {
 				const q = surface(a + PI, t, r);
-				p.lerp(q, 0.492 * (1 - smooth((t + 0.24) / 0.31)));
+				p.lerp(q, 0.492 * (1 - smooth((t + 0.24) / 0.14)));
 			}
 			return p;
 		};
@@ -256,7 +256,7 @@ function jacket(k, id) {
 			name + (bomber ? '' : '_Shell'),
 			bomber ? skin : mat,
 			bomber ? 0xe1d6be : neutral,
-			hood ? 0.023 : 0.016,
+			hood ? 0.015 : 0.011,
 			id
 		);
 }
@@ -291,8 +291,8 @@ function linings(k) {
 		const { bind, at } = arm(side);
 		section('VestSleeve_Top', bind);
 		const cap = (a, t) => {
-			const p = at(a, t, 0.007 - 0.009 * smooth((t - 0.16) / 0.428));
-			if (t < 0.125) p.lerp(at(a + PI, t, 0.007), 0.49 * (1 - smooth((t + 0.22) / 0.345)));
+			const p = at(a, t, 0.007 - 0.002 * smooth((t - 0.16) / 0.428));
+			if (t < -0.08) p.lerp(at(a + PI, t, 0.007), 0.49 * (1 - smooth((t + 0.22) / 0.14)));
 			return p;
 		};
 		grid(cloth, ivory, 24, 11, (u, v) => cap(-tau * u, mix(-0.22, 0.612, v)), true);

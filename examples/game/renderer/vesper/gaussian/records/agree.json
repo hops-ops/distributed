@@ -1,0 +1,26 @@
+{
+	"skin": {
+		"pixels": 73679,
+		"psnr": 22.9,
+		"tone_psnr": 25.1,
+		"detail_psnr": 29.0
+	},
+	"hair": {
+		"pixels": 73878,
+		"psnr": 27.3,
+		"tone_psnr": 31.0,
+		"detail_psnr": 30.8
+	},
+	"jacket": {
+		"pixels": 98726,
+		"psnr": 21.8,
+		"tone_psnr": 25.2,
+		"detail_psnr": 25.5
+	},
+	"jeans": {
+		"pixels": 26545,
+		"psnr": 23.1,
+		"tone_psnr": 25.3,
+		"detail_psnr": 29.5
+	}
+}

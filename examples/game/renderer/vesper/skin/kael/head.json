@@ -1,0 +1,107 @@
+{
+	"model": "kael",
+	"shoot": "head",
+	"generator": "mflux-community/z-image-turbo-controlnet-union-2-1-mflux-q8",
+	"revision": "22d15619d158aaf35725dabb8c1998852d444a75",
+	"base": "z-image-turbo-controlnet-union-2.1",
+	"license": "Apache-2.0 (Tongyi-MAI/Z-Image-Turbo, alibaba-pai/Z-Image-Turbo-Fun-Controlnet-Union-2.1)",
+	"tool": "mflux 0.25.0",
+	"seed": 11,
+	"steps": 8,
+	"strength": 0.8,
+	"until": 5,
+	"lead": 4,
+	"template": "A raw, unretouched close-up medical photograph, {view}, of a 35 year old man. He has a full, dense head of dark hair, shaved down three days ago: stubble about one millimetre long covers his whole scalp like an even dark shadow with a clear hairline, just as dense and dark on the top, the crown and the back of his head as at the sides, down to a straight neckline. The same dark stubble covers his jaw, chin, cheeks and upper lip. Thick dark eyebrows. Light olive skin with clearly visible pores, fine wrinkles at the eyes and on the forehead, uneven skin tone, slight redness around the nose, a few small moles and faint old acne marks. No tattoos, no jewellery. Neutral relaxed expression, mouth closed, eyes open and looking straight ahead. Bare neck and shoulders. Completely even, flat, shadowless light from all sides, no shine on the skin. Empty, plain, uniform mid-grey background with nothing else in the picture. Extremely sharp and high resolution, every hair and pore in focus.",
+	"views": [
+		{
+			"name": "Rest_0_000",
+			"prompt": "A raw, unretouched close-up medical photograph, front view, of a 35 year old man. He has a full, dense head of dark hair, shaved down three days ago: stubble about one millimetre long covers his whole scalp like an even dark shadow with a clear hairline, just as dense and dark on the top, the crown and the back of his head as at the sides, down to a straight neckline. The same dark stubble covers his jaw, chin, cheeks and upper lip. Thick dark eyebrows. Light olive skin with clearly visible pores, fine wrinkles at the eyes and on the forehead, uneven skin tone, slight redness around the nose, a few small moles and faint old acne marks. No tattoos, no jewellery. Neutral relaxed expression, mouth closed, eyes open and looking straight ahead. Bare neck and shoulders. Completely even, flat, shadowless light from all sides, no shine on the skin. Empty, plain, uniform mid-grey background with nothing else in the picture. Extremely sharp and high resolution, every hair and pore in focus.",
+			"scale": 1,
+			"kept": 0.0
+		},
+		{
+			"name": "Rest_0_002",
+			"prompt": "A raw, unretouched close-up medical photograph, three-quarter view from the subject's left, of a 35 year old man. He has a full, dense head of dark hair, shaved down three days ago: stubble about one millimetre long covers his whole scalp like an even dark shadow with a clear hairline, just as dense and dark on the top, the crown and the back of his head as at the sides, down to a straight neckline. The same dark stubble covers his jaw, chin, cheeks and upper lip. Thick dark eyebrows. Light olive skin with clearly visible pores, fine wrinkles at the eyes and on the forehead, uneven skin tone, slight redness around the nose, a few small moles and faint old acne marks. No tattoos, no jewellery. Neutral relaxed expression, mouth closed, eyes open and looking straight ahead. Bare neck and shoulders. Completely even, flat, shadowless light from all sides, no shine on the skin. Empty, plain, uniform mid-grey background with nothing else in the picture. Extremely sharp and high resolution, every hair and pore in focus.",
+			"scale": 1,
+			"kept": 0.2595
+		},
+		{
+			"name": "Rest_0_014",
+			"prompt": "A raw, unretouched close-up medical photograph, three-quarter view from the subject's right, of a 35 year old man. He has a full, dense head of dark hair, shaved down three days ago: stubble about one millimetre long covers his whole scalp like an even dark shadow with a clear hairline, just as dense and dark on the top, the crown and the back of his head as at the sides, down to a straight neckline. The same dark stubble covers his jaw, chin, cheeks and upper lip. Thick dark eyebrows. Light olive skin with clearly visible pores, fine wrinkles at the eyes and on the forehead, uneven skin tone, slight redness around the nose, a few small moles and faint old acne marks. No tattoos, no jewellery. Neutral relaxed expression, mouth closed, eyes open and looking straight ahead. Bare neck and shoulders. Completely even, flat, shadowless light from all sides, no shine on the skin. Empty, plain, uniform mid-grey background with nothing else in the picture. Extremely sharp and high resolution, every hair and pore in focus.",
+			"scale": 1,
+			"kept": 0.2611
+		},
+		{
+			"name": "Rest_0_004",
+			"prompt": "A raw, unretouched close-up medical photograph, side view from the subject's left, of a 35 year old man. He has a full, dense head of dark hair, shaved down three days ago: stubble about one millimetre long covers his whole scalp like an even dark shadow with a clear hairline, just as dense and dark on the top, the crown and the back of his head as at the sides, down to a straight neckline. The same dark stubble covers his jaw, chin, cheeks and upper lip. Thick dark eyebrows. Light olive skin with clearly visible pores, fine wrinkles at the eyes and on the forehead, uneven skin tone, slight redness around the nose, a few small moles and faint old acne marks. No tattoos, no jewellery. Neutral relaxed expression, mouth closed, eyes open and looking straight ahead. Bare neck and shoulders. Completely even, flat, shadowless light from all sides, no shine on the skin. Empty, plain, uniform mid-grey background with nothing else in the picture. Extremely sharp and high resolution, every hair and pore in focus.",
+			"scale": 1,
+			"kept": 0.3816
+		},
+		{
+			"name": "Rest_0_012",
+			"prompt": "A raw, unretouched close-up medical photograph, side view from the subject's right, of a 35 year old man. He has a full, dense head of dark hair, shaved down three days ago: stubble about one millimetre long covers his whole scalp like an even dark shadow with a clear hairline, just as dense and dark on the top, the crown and the back of his head as at the sides, down to a straight neckline. The same dark stubble covers his jaw, chin, cheeks and upper lip. Thick dark eyebrows. Light olive skin with clearly visible pores, fine wrinkles at the eyes and on the forehead, uneven skin tone, slight redness around the nose, a few small moles and faint old acne marks. No tattoos, no jewellery. Neutral relaxed expression, mouth closed, eyes open and looking straight ahead. Bare neck and shoulders. Completely even, flat, shadowless light from all sides, no shine on the skin. Empty, plain, uniform mid-grey background with nothing else in the picture. Extremely sharp and high resolution, every hair and pore in focus.",
+			"scale": 1,
+			"kept": 0.3912
+		},
+		{
+			"name": "Rest_0_006",
+			"prompt": "A raw, unretouched close-up medical photograph, rear view from the subject's left, of a 35 year old man. He has a full, dense head of dark hair, shaved down three days ago: stubble about one millimetre long covers his whole scalp like an even dark shadow with a clear hairline, just as dense and dark on the top, the crown and the back of his head as at the sides, down to a straight neckline. The same dark stubble covers his jaw, chin, cheeks and upper lip. Thick dark eyebrows. Light olive skin with clearly visible pores, fine wrinkles at the eyes and on the forehead, uneven skin tone, slight redness around the nose, a few small moles and faint old acne marks. No tattoos, no jewellery. Neutral relaxed expression, mouth closed, eyes open and looking straight ahead. Bare neck and shoulders. Completely even, flat, shadowless light from all sides, no shine on the skin. Empty, plain, uniform mid-grey background with nothing else in the picture. Extremely sharp and high resolution, every hair and pore in focus.",
+			"scale": 0.75,
+			"kept": 0.3112
+		},
+		{
+			"name": "Rest_0_010",
+			"prompt": "A raw, unretouched close-up medical photograph, rear view from the subject's right, of a 35 year old man. He has a full, dense head of dark hair, shaved down three days ago: stubble about one millimetre long covers his whole scalp like an even dark shadow with a clear hairline, just as dense and dark on the top, the crown and the back of his head as at the sides, down to a straight neckline. The same dark stubble covers his jaw, chin, cheeks and upper lip. Thick dark eyebrows. Light olive skin with clearly visible pores, fine wrinkles at the eyes and on the forehead, uneven skin tone, slight redness around the nose, a few small moles and faint old acne marks. No tattoos, no jewellery. Neutral relaxed expression, mouth closed, eyes open and looking straight ahead. Bare neck and shoulders. Completely even, flat, shadowless light from all sides, no shine on the skin. Empty, plain, uniform mid-grey background with nothing else in the picture. Extremely sharp and high resolution, every hair and pore in focus.",
+			"scale": 0.75,
+			"kept": 0.4856
+		},
+		{
+			"name": "Rest_0_008",
+			"prompt": "A raw, unretouched close-up medical photograph, back view, seen from directly behind, of a 35 year old man. He has a full, dense head of dark hair, shaved down three days ago: stubble about one millimetre long covers his whole scalp like an even dark shadow with a clear hairline, just as dense and dark on the top, the crown and the back of his head as at the sides, down to a straight neckline. The same dark stubble covers his jaw, chin, cheeks and upper lip. Thick dark eyebrows. Light olive skin with clearly visible pores, fine wrinkles at the eyes and on the forehead, uneven skin tone, slight redness around the nose, a few small moles and faint old acne marks. No tattoos, no jewellery. Neutral relaxed expression, mouth closed, eyes open and looking straight ahead. Bare neck and shoulders. Completely even, flat, shadowless light from all sides, no shine on the skin. Empty, plain, uniform mid-grey background with nothing else in the picture. Extremely sharp and high resolution, every hair and pore in focus.",
+			"scale": 0.75,
+			"kept": 0.403
+		},
+		{
+			"name": "Rest_65_000",
+			"prompt": "A raw, unretouched close-up medical photograph, front view, camera looking down from above, of a 35 year old man. He has a full, dense head of dark hair, shaved down three days ago: stubble about one millimetre long covers his whole scalp like an even dark shadow with a clear hairline, just as dense and dark on the top, the crown and the back of his head as at the sides, down to a straight neckline. The same dark stubble covers his jaw, chin, cheeks and upper lip. Thick dark eyebrows. Light olive skin with clearly visible pores, fine wrinkles at the eyes and on the forehead, uneven skin tone, slight redness around the nose, a few small moles and faint old acne marks. No tattoos, no jewellery. Neutral relaxed expression, mouth closed, eyes open and looking straight ahead. Bare neck and shoulders. Completely even, flat, shadowless light from all sides, no shine on the skin. Empty, plain, uniform mid-grey background with nothing else in the picture. Extremely sharp and high resolution, every hair and pore in focus.",
+			"scale": 0.75,
+			"kept": 0.24
+		},
+		{
+			"name": "Rest_65_008",
+			"prompt": "A raw, unretouched close-up medical photograph, back view, seen from directly behind, camera looking down from above, of a 35 year old man. He has a full, dense head of dark hair, shaved down three days ago: stubble about one millimetre long covers his whole scalp like an even dark shadow with a clear hairline, just as dense and dark on the top, the crown and the back of his head as at the sides, down to a straight neckline. The same dark stubble covers his jaw, chin, cheeks and upper lip. Thick dark eyebrows. Light olive skin with clearly visible pores, fine wrinkles at the eyes and on the forehead, uneven skin tone, slight redness around the nose, a few small moles and faint old acne marks. No tattoos, no jewellery. Neutral relaxed expression, mouth closed, eyes open and looking straight ahead. Bare neck and shoulders. Completely even, flat, shadowless light from all sides, no shine on the skin. Empty, plain, uniform mid-grey background with nothing else in the picture. Extremely sharp and high resolution, every hair and pore in focus.",
+			"scale": 0.75,
+			"kept": 0.3636
+		},
+		{
+			"name": "Rest_65_004",
+			"prompt": "A raw, unretouched close-up medical photograph, side view from the subject's left, camera looking down from above, of a 35 year old man. He has a full, dense head of dark hair, shaved down three days ago: stubble about one millimetre long covers his whole scalp like an even dark shadow with a clear hairline, just as dense and dark on the top, the crown and the back of his head as at the sides, down to a straight neckline. The same dark stubble covers his jaw, chin, cheeks and upper lip. Thick dark eyebrows. Light olive skin with clearly visible pores, fine wrinkles at the eyes and on the forehead, uneven skin tone, slight redness around the nose, a few small moles and faint old acne marks. No tattoos, no jewellery. Neutral relaxed expression, mouth closed, eyes open and looking straight ahead. Bare neck and shoulders. Completely even, flat, shadowless light from all sides, no shine on the skin. Empty, plain, uniform mid-grey background with nothing else in the picture. Extremely sharp and high resolution, every hair and pore in focus.",
+			"scale": 0.75,
+			"kept": 0.5478
+		},
+		{
+			"name": "Rest_65_012",
+			"prompt": "A raw, unretouched close-up medical photograph, side view from the subject's right, camera looking down from above, of a 35 year old man. He has a full, dense head of dark hair, shaved down three days ago: stubble about one millimetre long covers his whole scalp like an even dark shadow with a clear hairline, just as dense and dark on the top, the crown and the back of his head as at the sides, down to a straight neckline. The same dark stubble covers his jaw, chin, cheeks and upper lip. Thick dark eyebrows. Light olive skin with clearly visible pores, fine wrinkles at the eyes and on the forehead, uneven skin tone, slight redness around the nose, a few small moles and faint old acne marks. No tattoos, no jewellery. Neutral relaxed expression, mouth closed, eyes open and looking straight ahead. Bare neck and shoulders. Completely even, flat, shadowless light from all sides, no shine on the skin. Empty, plain, uniform mid-grey background with nothing else in the picture. Extremely sharp and high resolution, every hair and pore in focus.",
+			"scale": 0.75,
+			"kept": 0.5402
+		},
+		{
+			"name": "Rest_-25_000",
+			"prompt": "A raw, unretouched close-up medical photograph, front view, camera looking up from below the chin, of a 35 year old man. He has a full, dense head of dark hair, shaved down three days ago: stubble about one millimetre long covers his whole scalp like an even dark shadow with a clear hairline, just as dense and dark on the top, the crown and the back of his head as at the sides, down to a straight neckline. The same dark stubble covers his jaw, chin, cheeks and upper lip. Thick dark eyebrows. Light olive skin with clearly visible pores, fine wrinkles at the eyes and on the forehead, uneven skin tone, slight redness around the nose, a few small moles and faint old acne marks. No tattoos, no jewellery. Neutral relaxed expression, mouth closed, eyes open and looking straight ahead. Bare neck and shoulders. Completely even, flat, shadowless light from all sides, no shine on the skin. Empty, plain, uniform mid-grey background with nothing else in the picture. Extremely sharp and high resolution, every hair and pore in focus.",
+			"scale": 0.75,
+			"kept": 0.6162
+		},
+		{
+			"name": "Rest_-25_002",
+			"prompt": "A raw, unretouched close-up medical photograph, three-quarter view from the subject's left, camera looking up from below the chin, of a 35 year old man. He has a full, dense head of dark hair, shaved down three days ago: stubble about one millimetre long covers his whole scalp like an even dark shadow with a clear hairline, just as dense and dark on the top, the crown and the back of his head as at the sides, down to a straight neckline. The same dark stubble covers his jaw, chin, cheeks and upper lip. Thick dark eyebrows. Light olive skin with clearly visible pores, fine wrinkles at the eyes and on the forehead, uneven skin tone, slight redness around the nose, a few small moles and faint old acne marks. No tattoos, no jewellery. Neutral relaxed expression, mouth closed, eyes open and looking straight ahead. Bare neck and shoulders. Completely even, flat, shadowless light from all sides, no shine on the skin. Empty, plain, uniform mid-grey background with nothing else in the picture. Extremely sharp and high resolution, every hair and pore in focus.",
+			"scale": 0.75,
+			"kept": 0.6193
+		},
+		{
+			"name": "Rest_-25_014",
+			"prompt": "A raw, unretouched close-up medical photograph, three-quarter view from the subject's right, camera looking up from below the chin, of a 35 year old man. He has a full, dense head of dark hair, shaved down three days ago: stubble about one millimetre long covers his whole scalp like an even dark shadow with a clear hairline, just as dense and dark on the top, the crown and the back of his head as at the sides, down to a straight neckline. The same dark stubble covers his jaw, chin, cheeks and upper lip. Thick dark eyebrows. Light olive skin with clearly visible pores, fine wrinkles at the eyes and on the forehead, uneven skin tone, slight redness around the nose, a few small moles and faint old acne marks. No tattoos, no jewellery. Neutral relaxed expression, mouth closed, eyes open and looking straight ahead. Bare neck and shoulders. Completely even, flat, shadowless light from all sides, no shine on the skin. Empty, plain, uniform mid-grey background with nothing else in the picture. Extremely sharp and high resolution, every hair and pore in focus.",
+			"scale": 0.75,
+			"kept": 0.6196
+		}
+	]
+}

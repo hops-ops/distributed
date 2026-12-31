@@ -1,0 +1,26 @@
+{
+	"gaussians": 400000,
+	"visible": 399979,
+	"sizes": {
+		"1536": {
+			"actor pixels": 382951,
+			"shaded pixels": 34621718,
+			"layers": 90.4
+		},
+		"768": {
+			"actor pixels": 95943,
+			"shaded pixels": 8655429,
+			"layers": 90.2
+		},
+		"384": {
+			"actor pixels": 24127,
+			"shaded pixels": 2163857,
+			"layers": 89.7
+		},
+		"192": {
+			"actor pixels": 6128,
+			"shaded pixels": 540964,
+			"layers": 88.3
+		}
+	}
+}
