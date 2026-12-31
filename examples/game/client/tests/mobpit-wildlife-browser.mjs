@@ -37,8 +37,9 @@ test('a habitat room has animals on its ground, and the grid has none', { timeou
 	}
 });
 
-/** Two of a species alone in a room, one of them drawn in detail. */
-async function closeUp(species, triangles, shot) {
+/** Two of a species alone in a room, one of them drawn in detail. `near` and
+ * `far` are the triangles of its two levels. */
+async function closeUp(species, near, far, shot) {
 	const h = await startBrowserPit();
 	try {
 		const { page, errors } = await openPit(h, 'webgpu', 'Ranger', 'pit.0.0', { world: 'habitats', weather: 'clear', hour: '13', wildlife: species });
@@ -53,7 +54,12 @@ async function closeUp(species, triangles, shot) {
 				return frame(view, room, conditions, dt, animal ? { id: 'eye', x: animal.x + 1, y: animal.y } : eye, observers);
 			};
 		});
-		await page.waitForFunction((count) => window.mobpit.renderer.faunaStats()[3] >= count, triangles, { timeout: 120_000 });
+		// What is drawn is one or both of them in detail and the rest far, to the
+		// triangle. A near mesh that lost its strands would not add up.
+		await page.waitForFunction(([near, far]) => {
+			const [, , shown, triangles] = window.mobpit.renderer.faunaStats();
+			return [1, 2].some((fine) => fine <= shown && triangles === fine * near + (shown - fine) * far);
+		}, [near, far], { timeout: 120_000 });
 		if (screenshotDir) await picture(page, { path: join(screenshotDir, shot) });
 		assert.deepEqual(errors, []);
 	} finally {
@@ -61,9 +67,9 @@ async function closeUp(species, triangles, shot) {
 	}
 }
 
-// Its near mesh has 40 940 triangles. The renderer refuses one without its picture.
-test('a textured species is drawn in detail with its picture', { timeout: 240_000 }, () => closeUp('horse', 40_000, 'wildlife-textured.png'));
+// The renderer refuses a near mesh without its picture.
+test('a textured species is drawn in detail with its picture', { timeout: 240_000 }, () => closeUp('horse', 40_940, 2_248, 'wildlife-textured.png'));
 
 // Its near mesh has 35 184 triangles and 11 540 strands, and uvs into the
 // tiles of a fleece. The renderer refuses one whose tiles it does not have.
-test('a plain mammal is drawn in detail with strands and a tiled coat', { timeout: 240_000 }, () => closeUp('sheep', 46_724, 'wildlife-fleece.png'));
+test('a plain mammal is drawn in detail with strands and a tiled coat', { timeout: 240_000 }, () => closeUp('sheep', 35_184 + 11_540, 1_700, 'wildlife-fleece.png'));
