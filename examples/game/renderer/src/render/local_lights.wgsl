@@ -18,17 +18,20 @@ fn dg_incident(light: DgLocalLight, p: vec3<f32>, toward: vec3<f32>, d2: f32) ->
     }
     let side = vec4(light.direction.xz, light.custom);
     let edge = 1. - d2 / (light.range * light.range);
+    let energy = light.power * (street_open * edge * edge);
     if light.shape == 1u {
         // The upper edge of the beam dips. Damage and the first obstruction
         // on this road already limited its reach on the CPU.
-        let gain = 3.6 * headlight(side, -toward, sqrt(d2));
-        return light.power * street_open * gain * edge * edge / (d2 + 150.);
+        return energy * (3.6 * headlight(side, -toward, sqrt(d2)) / (d2 + 150.));
     }
-    if light.shape == 2u {
-        return light.power * street_open * dg_attenuation(light, toward, d2);
-    }
+    // A window uses its actual half size. A point uses the lamp shade in
+    // custom. Both share the same range and inverse-square calculations.
+    let window = light.shape == 2u;
+    let half = select(light.custom, light.size, window);
     let hood = select(1., smoothstep(-.05, .45, toward.y), side.w < .1);
-    return light.power * street_open * hood * edge * edge / (d2 + .3 + 4. * side.z * side.w);
+    let facing = select(hood, max(0., dot(light.direction, -toward)), window);
+    let core = select(.3, .25, window) + 4. * half.x * half.y;
+    return energy * (facing / (d2 + core));
 }
 
 // Reuse the normal, pigments and thickness already evaluated by each

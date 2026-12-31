@@ -46,15 +46,18 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
             sum+=lamp.power*much/off*(1.-smoothstep(.7*radius2,radius2,nearest));
             continue;
         }
-        // No drop hangs inside of the lamp itself.
-        let off=sqrt(max(miss,0.)+.02+side.z*side.w);
-        let seen=atan((far-middle)/off)+atan(middle/off);
         // As in `streetlight`: what the side of the lamp that the ray passes sends out.
-        let way=past/max(length(past),.05);
+        let way=past*inverseSqrt(max(nearest,.0025));
         let out=dot(way.xz,side.xy);
         var much=select(max(out,0.),smoothstep(-.12,.05,out),4.*side.z*side.w<.2);
         // The mist that a hood leaves dark is lit by the mist below.
         if side.w<.1 {much=.2+.8*smoothstep(-.35,.55,-way.y);}
+        if much<=0. {continue;}
+        // Angle between the rays to the two endpoints of the segment.
+        // atan2(cross, dot) keeps the obtuse case when the lamp is near.
+        let off2=max(miss,0.)+.02+side.z*side.w;
+        let off=sqrt(off2);
+        let seen=atan2(far*off,off2-middle*(far-middle));
         let edge=1.-nearest/radius2;
         // It drifts in thin clouds.
         let drift=.7+.6*veil_noise((u.camera.xyz+past+to).xz*.35+vec2(climate.field.x*.12,.5*lamp.at.y));

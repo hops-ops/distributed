@@ -92,15 +92,19 @@ fn gleam(p:vec3<f32>,ray:vec3<f32>,rough:f32)->vec3<f32> {
         let most=2.+2.5*far*rough;
         if far<=0. || dot(miss,miss)>most*most {continue;}
         let side=vec4(lamp.direction.xz,lamp.custom);
-        let x=dot(miss,across); let y=length(miss-across*x);
+        var front=smoothstep(-.12,.05,dot(-ray.xz,side.xy));
+        if front<=0. {continue;}
+        let x=dot(miss,across);
+        let vertical=miss-across*x;
+        let y2=dot(vertical,vertical);
         let blur=far*rough*vec2(.10+.6*ray.y,1.);
         let turned=select(1.,abs(side.x*across.z-side.y*across.x),any(side.xy!=vec2(0.)));
         let half=vec2(side.z*max(turned,.1),select(side.w,side.z,side.w<0.));
         let wide=max(vec2(1.e-6),half*half+blur*blur);
-        var front=smoothstep(-.12,.05,dot(-ray.xz,side.xy));
         if side.w<0. {front*=.004+headlight(side,-ray,0.);}
         let reach=1.-smoothstep(.55*range2,range2,d2);
-        sum+=lamp.power*reach*front*exp(-(x*x/wide.x+y*y/wide.y))/(3.14159265*sqrt(wide.x*wide.y));
+        let density=.31830989*exp(-(x*x/wide.x+y2/wide.y))*inverseSqrt(wide.x*wide.y);
+        sum+=lamp.power*reach*front*density;
     }
     return on*sum;
 }
