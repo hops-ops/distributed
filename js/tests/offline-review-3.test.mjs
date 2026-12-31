@@ -6,6 +6,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createDistributedClient } from '../dist/client.js';
+import { GraphqlNetworkError } from '../dist/index.js';
 import { replicaCommandAwaitsFetch } from '../dist/replica/command-runtime/symbols.js';
 import { macrotask } from './fixtures/fake-browser.mjs';
 import { ASKED, HELD, SAVED, World, artifact } from './fixtures/offline-world.mjs';
@@ -419,7 +420,7 @@ test('whether a command has to wait for a row is not read off the copy', async (
 		const answer = world.service.answer.bind(world.service);
 		world.service.answer = (user, query) => {
 			// Only for want of a network is the copy shown.
-			if (query === 'states') throw new TypeError('Failed to fetch');
+			if (query === 'states') throw new GraphqlNetworkError('Failed to fetch');
 			return answer(user, query);
 		};
 		const page = world.open({ offline });

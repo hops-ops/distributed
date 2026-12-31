@@ -28,8 +28,8 @@ export type RequestGraphqlOptions = {
 
 type GraphqlResponseBody<TData> = {
 	data?: TData;
-	errors?: GqlError[];
-	error?: string;
+	errors?: unknown;
+	error?: unknown;
 	extensions?: unknown;
 };
 
@@ -67,6 +67,13 @@ function asResponseBody<TData>(value: unknown): GraphqlResponseBody<TData> {
 	return value !== null && typeof value === 'object' && !Array.isArray(value)
 		? (value as GraphqlResponseBody<TData>)
 		: {};
+}
+
+function isErrorList(value: unknown): value is GqlError[] {
+	return (
+		Array.isArray(value) &&
+		value.every((error) => typeof (error as Partial<GqlError> | null)?.message === 'string')
+	);
 }
 
 function httpFailureMessage(
@@ -126,31 +133,44 @@ export async function requestGraphql<
 				? {}
 				: { extensions: options.extensions })
 		}),
+		redirect: 'manual' as const,
 		...(options.signal === undefined ? {} : { signal: options.signal })
 	};
 	options.beforeSend?.();
-	const response = await fetchImpl(url, request);
+	let response: Response;
+	try {
+		response = await fetchImpl(url, request);
+	} catch (error) {
+		throw options.signal?.aborted ? error : new GraphqlNetworkError(error);
+	}
 
 	const { body, rawText } = await readResponseBody<TData>(response);
-	const status = response.status;
+	const listed = isErrorList(body.errors) ? body.errors : undefined;
+	// A GraphQL endpoint does not redirect. What stands before it does, to where
+	// one signs in; followed, that would look like a result or a lost network.
+	const redirected =
+		response.type === 'opaqueredirect' || (response.status >= 300 && response.status < 400);
+	const status = redirected ? 401 : response.status;
 	// A refusal or failure is classified by its status: it carries no protocol
 	// envelope, so its body is only read for messages, never for extensions.
 	if (status < 200 || status >= 300) {
 		const code = graphqlHttpErrorCode(status);
-		const errors: GqlError[] = body.errors?.length
-			? body.errors.map((error) => ({
+		const errors: GqlError[] = listed?.length
+			? listed.map((error) => ({
 					...error,
 					extensions: { ...error.extensions, code: error.extensions?.code ?? code }
 				}))
 			: [
 					{
-						message:
-							status === 401
-								? (body.error ??
-									(token
+						message: redirected
+							? 'the GraphQL endpoint redirects — sign in again, or check the URL'
+							: status !== 401
+								? httpFailureMessage(response, body, rawText)
+								: typeof body.error === 'string'
+									? body.error
+									: token
 										? 'Bearer rejected (audience/issuer/expiry) — sign out and back in'
-										: 'no access token — re-login; check OIDC scopes include the project audience'))
-								: httpFailureMessage(response, body, rawText),
+										: 'no access token — re-login; check OIDC scopes include the project audience',
 						extensions: { code }
 					}
 				];
@@ -159,13 +179,16 @@ export async function requestGraphql<
 
 	let extensions;
 	try {
+		if (listed === undefined && body.errors != null) {
+			throw new DistributedProtocolError('DISTRIBUTED_PROTOCOL_INVALID', 'errors');
+		}
 		extensions = parseGraphqlResponseExtensions(body.extensions);
 	} catch (error) {
 		if (error instanceof DistributedProtocolError) {
 			return {
 				data: undefined,
 				errors: [
-					...(body.errors ?? []),
+					...(listed ?? []),
 					{
 						message: error.message,
 						extensions: { code: error.code }
@@ -179,7 +202,7 @@ export async function requestGraphql<
 
 	return {
 		data: body.data,
-		errors: body.errors,
+		errors: listed,
 		...(extensions === undefined ? {} : { extensions }),
 		status
 	};
@@ -206,9 +229,22 @@ export function graphqlHttpErrorCode(status: number): GraphqlHttpErrorCode {
 }
 
 /**
+ * A GraphQL request to which no answer came: `fetch` rejected with `cause`. It
+ * does not say why: there is no network, the server is down, or the browser
+ * kept the request or its answer back (CORS, a blocker).
+ */
+export class GraphqlNetworkError extends Error {
+	constructor(cause: unknown) {
+		super(cause instanceof Error ? cause.message : String(cause), { cause });
+		this.name = 'GraphqlNetworkError';
+	}
+}
+
+/**
  * A GraphQL request the server answered with a non-2xx status: nothing was
  * executed and no result exists. `status` is the HTTP status, `code` its
- * classification and `errors` what the body said.
+ * classification and `errors` what the body said. A redirect is not followed
+ * and counts as a 401: the session has ended, or the URL is another one.
  */
 export class GraphqlHttpError extends Error {
 	readonly status: number;

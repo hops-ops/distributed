@@ -375,7 +375,6 @@ export class LiveCoordinator {
 		});
 		const offline = this.#offline();
 		let asked: unknown;
-		let unreached = false;
 		const done = Promise.resolve(offline?.opened)
 			.then(() => {
 				asked = offline?.asked();
@@ -437,15 +436,12 @@ export class LiveCoordinator {
 					projectionGeneration,
 					asked
 				);
-			}, (error: unknown) => {
-				// How `fetch` says that no answer came.
-				unreached = (error as Partial<Error> | undefined)?.name === 'TypeError';
-				throw error;
 			})
+			.then(() => this.#offline()?.reached())
 			.catch((error: unknown) => {
 				if (this.#inFlight.get(watch.key) !== flight) return;
 				if (controller.signal.aborted) return;
-				this.#offline()?.failed(error, watch.key, unreached);
+				this.#offline()?.failed(error, watch.key);
 				if (flight.quiet) return;
 				// The reopen owns recovery: it refreshes again once it is back.
 				if (state.live === 'reconnecting') return;
@@ -576,6 +572,7 @@ export class LiveCoordinator {
 								projectionGeneration,
 								asked
 							);
+							this.#offline()?.reached();
 							// Accepted without a snapshot, an error-only frame is the
 							// receipt-only failure frame: it admitted nothing.
 							if (
@@ -725,6 +722,12 @@ export class LiveCoordinator {
 	askAnew(watch: Watch): void {
 		void this.fetch(watch, true, true);
 		if (this.streaming(watch.key)) this.restartLive(watch.key);
+	}
+
+	/** Begin every live stream anew, on a connection that begins after this call. */
+	reconnect(): void {
+		this.#transport?.newConnection?.();
+		for (const [key, { active }] of [...this.#lives]) if (active) this.restartLive(key);
 	}
 
 	restartLive(key: string): void {

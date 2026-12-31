@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createDistributedClient } from '../dist/client.js';
-import { GraphqlHttpError, GraphqlWsError } from '../dist/index.js';
+import { GraphqlHttpError, GraphqlNetworkError, GraphqlWsError } from '../dist/index.js';
 import { openOffline } from '../dist/offline/index.js';
 import { createDistributedReplica } from '../dist/replica/index.js';
 import { replicaOffline } from '../dist/replica/offline-hook.js';
@@ -198,11 +198,17 @@ test('another user of the browser finds nothing, and with their first answer the
 	assertUnavailable(await reopened(world), 'all');
 });
 
-test('nobody signed in deletes the copy', async () => {
+test('a page that names nobody has no copy, and leaves it alone until it signs out', async () => {
 	const { world } = await visited();
+	const { copy, stored } = world;
 	const page = await reopened(world, ['all'], { user: null });
 	assertUnavailable(page, 'all');
-	assert.equal(page.state.reason, 'signed-out');
+	assert.deepEqual(page.state, { status: 'off', unconfirmed: false, reason: 'no-user' });
+	world.online = true;
+	await page.refresh('all');
+	await world.advance(SAVED);
+	assert.deepEqual([world.copy, world.stored], [copy, stored]);
+	await page.offline.signOut();
 	assert.deepEqual([world.copy, world.stored], [undefined, []]);
 });
 
@@ -413,7 +419,7 @@ test('nor does one that is on its way meanwhile, whenever the page has looked at
 		assert.equal(page.shown('all').status, 'ready');
 		assert.equal(world.copy, undefined, late ? 'it looked afterwards' : 'it looked before');
 		await world.advance(ASKED);
-		assert.equal(page.state.reason, 'refused');
+		assert.equal(page.state.reason, late ? 'refused' : 'replaced');
 		assert.equal(world.copy, undefined);
 	}
 });
@@ -446,7 +452,7 @@ test('an answer from before a sign-out begins no copy for another user either', 
 	assert.equal(world.copy, undefined);
 });
 
-test('a page takes a database that was made anew for another one', async () => {
+test('a page takes a database that was made anew for one from which it was deleted', async () => {
 	const world = new World();
 	const page = world.open();
 	await world.settle();
@@ -457,10 +463,9 @@ test('a page takes a database that was made anew for another one', async () => {
 	assert.equal(world.head.count, count);
 	assert.notEqual(world.head.id, id);
 	page.render('all');
-	await world.advance(SAVED);
+	await world.advance(SAVED + ASKED);
+	assert.equal(page.state.reason, 'replaced');
 	assert.equal(world.stored.length, 0);
-	await world.advance(ASKED);
-	assert.equal(world.stored.length, 1);
 });
 
 test('no clock says whether a sign-out came before a page', async () => {
@@ -703,7 +708,7 @@ test('opening again on the same page ends the store before', async () => {
 	await world.settle();
 	assert.equal(page.shown('all').complete, true);
 	assert.equal(page.state.unconfirmed, true);
-	assert.equal(page.tab.listenerCount(), 3, 'the store before still listens');
+	assert.equal(page.tab.listenerCount(), 2, 'the store before still listens');
 	page.openOffline(null);
 	await world.settle();
 	assertUnavailable(page, 'all');
@@ -829,7 +834,7 @@ test('when the token of the same user was renewed, the copy fills in what is not
 	await world.advance(SAVED);
 	const answer = world.service.answer.bind(world.service);
 	world.service.answer = (user, query) => {
-		if (query === 'count') throw new TypeError('Failed to fetch');
+		if (query === 'count') throw new GraphqlNetworkError('Failed to fetch');
 		return answer(user, query);
 	};
 	page.replica.invalidateAuthorization();
@@ -839,7 +844,7 @@ test('when the token of the same user was renewed, the copy fills in what is not
 	assert.equal(json(page.shown('count').data), seen.count);
 });
 
-test('nor is one kept away that could not be asked for before the answer that names the user', async () => {
+test('after an answer has named the user, what is lost from then on is shown again', async () => {
 	const { world, seen } = await visited(['all', 'count']);
 	const page = world.open();
 	page.replica.invalidateAuthorization();
@@ -849,6 +854,10 @@ test('nor is one kept away that could not be asked for before the answer that na
 	assertUnavailable(page, 'count');
 	world.online = true;
 	page.render('all');
+	await world.settle();
+	assertUnavailable(page, 'count');
+	world.online = false;
+	await page.refresh('count');
 	await world.settle();
 	assert.equal(json(page.shown('count').data), seen.count);
 });
@@ -931,7 +940,7 @@ test('a column that only the copy has is not saved as confirmed', async () => {
 	world.online = true;
 	await page.refresh('all');
 	world.online = false;
-	await world.advance(SAVED);
+	await world.advance(ASKED);
 	assert.ok(saved('all').confirmedAt > before);
 	assert.equal(page.shown('states').complete, true);
 	assert.equal(saved('states').confirmedAt, before);
@@ -1133,14 +1142,14 @@ test('what the store asks for on its own the page hears nothing of, unless it as
 	};
 	await world.advance(ASKED);
 	assert.equal(page.requests.length, 1);
-	arrive(new TypeError('Failed to fetch'));
+	arrive(new GraphqlNetworkError('Failed to fetch'));
 	await world.advance(2 * ASKED);
 	assert.equal(page.requests.length, 2);
 	assert.deepEqual([...new Set(heard.map(json))], [json(['ready', false, 0])]);
 	// The person presses "refresh" while the store is asking: that is one request.
 	const refreshed = page.refresh('all');
 	assert.equal(page.shown('all').fetching, true);
-	arrive(new TypeError('Failed to fetch'));
+	arrive(new GraphqlNetworkError('Failed to fetch'));
 	await refreshed;
 	assert.equal(page.requests.length, 2);
 	assert.deepEqual([page.shown('all').fetching, page.shown('all').errors.length], [false, 1]);
@@ -1446,7 +1455,7 @@ test('an answer that is not admitted neither confirms the copy nor ends it', asy
 	assert.deepEqual([world.copy, world.stored], [copy, stored]);
 	world.online = false;
 	await page.refresh('all');
-	await world.settle();
+	await world.advance(ASKED);
 	assert.equal(json(page.shown('all').data), seen.all);
 });
 
@@ -1679,7 +1688,7 @@ test('while an answer can still come, nothing of the copy is shown', async () =>
 		world.profile.busy -= 1;
 		await arrived.promise;
 		world.profile.busy += 1;
-		throw new TypeError('Failed to fetch');
+		throw new GraphqlNetworkError('Failed to fetch');
 	};
 	page.render('all');
 	page.render('open');
@@ -1692,27 +1701,40 @@ test('while an answer can still come, nothing of the copy is shown', async () =>
 	assert.equal(page.shown('all').stale, true);
 });
 
-test('a browser that says it is offline does not have to try', async () => {
-	const { world, seen } = await visited();
-	world.profile.reportsOnline = false;
+test('any answer takes the copy off the screen, and what it was shown for is asked for at once', async () => {
+	const { world, seen } = await visited(['all', 'count', 'open']);
 	const page = world.open();
-	world.service.answer = () => new Promise(() => (world.profile.busy -= 1));
-	page.render('all');
-	await world.advance(OPENING);
-	assert.equal(json(page.shown('all').data), seen.all);
-	world.profile.reportsOnline = true;
+	page.render('count');
 	await world.settle();
-	assert.equal(page.shown('all').complete, false, 'now the answer can come');
-	// It loses the network again; and once more while it is frozen.
-	world.profile.reportsOnline = false;
+	world.online = false;
+	const shown = [];
+	page.render('all').subscribe(({ data }) => shown.push(json(data)));
+	page.render('open');
+	// Long enough for the store to ask only once a minute.
+	await world.advance(HOUR / 4);
+	assert.deepEqual(['all', 'open'].map((query) => json(page.shown(query).data)), [seen.all, seen.open]);
+	assert.deepEqual([...new Set(shown)], ['{}', seen.all], 'a retry does not blank it');
+
+	world.online = true;
+	const release = world.hold();
+	const asked = page.requests.length;
+	void page.refresh('count');
 	await world.settle();
-	assert.equal(json(page.shown('all').data), seen.all);
-	page.tab.hears = () => false;
-	world.profile.reportsOnline = true;
-	page.tab.hears = () => true;
-	page.tab.dispatch('visibilitychange');
+	assert.equal(json(page.shown('all').data), seen.all, 'the answer is not there yet');
+	const { answer } = world.service;
+	world.service.answer = function (...query) {
+		// The answers to these two are slow to come.
+		return new Promise((resolve) => {
+			world.profile.busy -= 1;
+			world.later = () => resolve(answer.apply(this, query));
+		});
+	};
+	release();
 	await world.settle();
-	assert.equal(page.shown('all').complete, false);
+	assertUnavailable(page, 'all');
+	assertUnavailable(page, 'open');
+	assert.equal(page.requests.length, asked + 3, 'nobody waited for the next turn');
+	assert.equal(page.shown('all').fetching, true);
 });
 
 test('an unconfirmed copy asks until the server answers, and no longer', async () => {
@@ -1749,15 +1771,13 @@ test('a page that shows nothing of a copy asks no more than one without offline 
 	assert.equal(page.requests.length, asked);
 });
 
-test('one answer confirms the copy, and the rest of it is asked for too', async () => {
+test('one answer ends the copy, and the rest of it is asked for at once', async () => {
 	const { world } = await visited(['all', 'count']);
 	const page = await reopened(world, ['all', 'count']);
 	world.online = true;
 	await page.refresh('all');
 	await world.settle();
 	assert.equal(page.state.unconfirmed, false);
-	assert.equal(page.shown('count').stale, true);
-	await world.advance(10_000);
 	assert.equal(page.shown('count').stale, false);
 	assert.equal(page.shown('count').status, 'ready');
 	const asked = page.requests.length;

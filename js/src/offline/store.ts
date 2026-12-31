@@ -7,6 +7,7 @@ import { materializeReplicaOperation } from '../replica/materialize.js';
 import { replicaOffline, type ReplicaOfflineHost } from '../replica/offline-hook.js';
 import { runtimeRoot, type RuntimeObjectSelection } from '../replica/selection.js';
 import type { DistributedReplica, ReplicaAuthoritativeScope } from '../replica/types.js';
+import { GraphqlNetworkError } from '../request.js';
 import {
 	OfflineDatabase,
 	randomName,
@@ -31,16 +32,20 @@ const CHECK_EVERY_MS = 60_000;
 /** How often the store asks for what this page has no answer to that counts. */
 const ASK_AGAIN = { baseMs: 2_000, maxMs: 60_000 };
 
-/** What this page read of the disk last, and writes to as long as it is so. */
+/**
+ * What the disk said to this page last, and it writes as long as that is so.
+ * Only a transaction that is done changes this: it never says what will be.
+ */
 type Seen = {
-	epoch: OfflineHead;
-	/** Whose the copy is, or will be once what this page writes is on the disk. */
-	owner: OfflineOwner | undefined;
+	head: OfflineHead;
 	/** This page has written. */
 	held: boolean;
 };
 
-/** When this page asked for something, and what it had seen of the disk then. */
+/**
+ * When this page asked for something, and what it had seen of the disk then. The
+ * session that answers began later than that (`#see`).
+ */
 type Asked = Readonly<{ seen: Seen | undefined; at: number }>;
 
 /** Where the state that the replica is taking in comes from. */
@@ -57,10 +62,12 @@ type Watched = {
 	readonly stop: () => void;
 	/** Its confirmed rows changed since they were saved. */
 	changed: boolean;
-	/** The last request for it did not reach the server. */
+	/** The last request for it found no network, and nothing was answered since. */
 	unreached: boolean;
 	/** It was shown from the copy, and the server has not answered it since. */
 	lent: boolean;
+	/** An answer to something else took that away. */
+	withdrawn: boolean;
 	/** The store has asked for it, and there is no use in asking again. */
 	asked: boolean;
 };
@@ -87,6 +94,8 @@ export class OfflineStore implements OfflineCopy {
 
 	/** The credential changed, and no server has said yet whose it is now. */
 	#nobody = false;
+	/** The last request of this page that ended was answered. */
+	#online = false;
 	#closed = false;
 
 	#seen: Seen | undefined;
@@ -96,12 +105,15 @@ export class OfflineStore implements OfflineCopy {
 	readonly #watched = new Map<string, Watched>();
 	/**
 	 * The last answer to each query that may be stored: when it was asked for, and
-	 * whether it was saved. It stays when the page leaves the query: if it comes back
+	 * whether it was given to the disk. It stays when the page leaves the query: if it comes back
 	 * soon, the replica still has the rows.
 	 */
-	readonly #answers = new Map<string, { readonly at: number; saved: boolean }>();
-	/** The stored queries that are shown under the server's rows. */
-	readonly #copy = new Map<string, StoredQuery>();
+	readonly #answers = new Map<string, { readonly at: number; given: boolean }>();
+	/** What is shown under the server's rows, and the rights that the disk had it under. */
+	readonly #copy = new Map<
+		string,
+		Readonly<{ query: StoredQuery; rights: ReplicaAuthoritativeScope }>
+	>();
 	/** The latest time this page knows of: its clock does not go back. */
 	#now = 0;
 
@@ -135,8 +147,7 @@ export class OfflineStore implements OfflineCopy {
 		if (host === undefined) throw new TypeError('openOffline requires a distributed replica');
 		if (options.user === null) {
 			host(undefined);
-			// A failure is in the state.
-			this.signOut().catch(() => undefined);
+			this.#close('no-user');
 			return;
 		}
 		this.#host = host({
@@ -153,7 +164,8 @@ export class OfflineStore implements OfflineCopy {
 			scoped: (scope, asked) => this.#scoped(scope, asked as Asked | undefined),
 			answered: (key) => this.#answered(key),
 			admitted: (key) => this.#admitted(key),
-			failed: (error, key, unreached) => this.#failed(error, key, unreached),
+			reached: () => this.#reached(),
+			failed: (error, key) => this.#failed(error, key),
 			purged: () => this.#purged(),
 			replaced: () => this.#close('replaced')
 		});
@@ -165,7 +177,6 @@ export class OfflineStore implements OfflineCopy {
 		}
 		browser.addEventListener('visibilitychange', this.#visibilityChanged);
 		browser.addEventListener('online', this.#ask);
-		browser.addEventListener('offline', this.#fill);
 		this.#work = this.#open().catch((error: unknown) => this.#storageFailed(error));
 		for (const [key, operation] of this.#host.rendered) this.#rendered(key, operation);
 	}
@@ -235,6 +246,7 @@ export class OfflineStore implements OfflineCopy {
 			changed: true,
 			unreached: false,
 			lent: false,
+			withdrawn: false,
 			asked: false
 		};
 		this.#watched.set(key, watched);
@@ -274,9 +286,8 @@ export class OfflineStore implements OfflineCopy {
 				if (!this.#watched.has(key)) this.#answers.delete(key);
 			}
 		}
-		// The same user under other rights: these rows may not be theirs any more.
-		const owner = this.#seen?.owner;
-		if (owner !== undefined && !sameScope(owner.scope, scope)) this.#drop();
+		// The same user under other rights: the copy's rows may not be theirs any more.
+		this.#prune(scope);
 	}
 
 	/** Whether the replica is taking in rows that may not be stored. */
@@ -286,7 +297,7 @@ export class OfflineStore implements OfflineCopy {
 
 	#answered(key: string): void {
 		if (this.#source?.kind === 'answer') {
-			this.#answers.set(key, { at: this.#source.at, saved: false });
+			this.#answers.set(key, { at: this.#source.at, given: false });
 		}
 	}
 
@@ -298,26 +309,50 @@ export class OfflineStore implements OfflineCopy {
 		if (this.#closed || source === undefined || scope === undefined) return;
 		const watched = key === undefined ? undefined : this.#watched.get(key);
 		if (watched !== undefined) {
-			watched.unreached = watched.lent = false;
+			watched.unreached = watched.lent = watched.withdrawn = false;
 			// A server that names nobody would not do so if it were asked once more.
 			watched.asked = source.kind === 'nameless';
 		}
 		if (source.kind === 'answer') {
 			this.#nobody = false;
-			const owner = this.#owner(this.#options.user!, scope);
-			const held = this.#seen!.owner;
-			if (held === undefined || !sameOwner(held, owner)) this.#write(owner, []);
+			this.#write(this.#owner(this.#options.user!, scope), []);
 		}
 		this.#update({ unconfirmed: false });
 		this.#prune();
-		this.#fill();
 		this.#saveSoon();
 		this.#askLater();
 	}
 
-	/** Not reaching the server says nothing about the copy; being refused does. */
-	#failed(error: unknown, key: string | undefined, unreached = false): void {
+	/**
+	 * There is a network. So nothing of the copy stays on the screen, not even for
+	 * the queries that have no answer yet. Their watches ask for them at once, for
+	 * they lack rows now; if that is lost, the store asks again before long.
+	 */
+	#reached(): void {
 		if (this.#closed) return;
+		this.#online = true;
+		for (const watched of this.#watched.values()) watched.unreached = false;
+		if (this.#copy.size === 0) return;
+		for (const key of this.#copy.keys()) this.#watched.get(key)!.withdrawn = true;
+		this.#drop();
+		this.#browser.clearTimeout(this.#askTimer);
+		this.#askTimer = undefined;
+		this.#asks = 0;
+		this.#askLater();
+	}
+
+	/** Not reaching the server says nothing about the copy; being refused does. */
+	#failed(error: unknown, key: string | undefined): void {
+		if (this.#closed) return;
+		const watched = key === undefined ? undefined : this.#watched.get(key);
+		if (watched !== undefined) watched.asked = false;
+		if (error instanceof GraphqlNetworkError) {
+			// One that is lost while others are answered does not come and go with them.
+			if (watched !== undefined) watched.unreached = !(watched.withdrawn && this.#online);
+			this.#online = false;
+			this.#fill();
+			return this.#askLater();
+		}
 		const code = graphqlError(error).extensions?.code;
 		if (code === 'UNAUTHENTICATED' || code === 'FORBIDDEN') {
 			this.#close('refused');
@@ -325,12 +360,7 @@ export class OfflineStore implements OfflineCopy {
 			this.#erase(this.#options.user!).catch(() => undefined);
 			return;
 		}
-		const watched = key === undefined ? undefined : this.#watched.get(key);
-		if (watched === undefined) return;
-		watched.asked = false;
-		watched.unreached = unreached;
-		this.#prune();
-		this.#fill();
+		this.#reached();
 		this.#askLater();
 	}
 
@@ -360,17 +390,25 @@ export class OfflineStore implements OfflineCopy {
 
 	/**
 	 * Read the epoch. If it is another than this page knows, somebody signed out,
-	 * or the copy changed hands. A page that had written to it ends here; one that
-	 * had not begins anew, and its next answer decides.
+	 * and then this page ends here, or the copy changed hands. Then too, if it had
+	 * written; else it begins anew, and its next answer decides.
+	 *
+	 * Only a session that begins after this may do so. A request is of the one that
+	 * there is when it is sent, but a socket stays the one it was opened in.
 	 */
 	async #see(database: OfflineDatabase): Promise<void> {
 		const { head, expired } = await database.look();
 		if (this.#closed) return;
 		if (expired && head.owner?.user === this.#options.user) this.#update({ reason: 'expired' });
-		if (this.#seen !== undefined && sameEpoch(head, this.#seen.epoch)) return;
-		if (this.#seen?.held) return this.#close('replaced');
-		this.#seen = { epoch: head, owner: head.owner, held: false };
+		if (this.#seen !== undefined) {
+			const { head: known, held } = this.#seen;
+			if (sameEpoch(head, known)) return;
+			if (held || head.id !== known.id || head.erased > known.count) return this.#close('replaced');
+		}
+		this.#seen = { head, held: false };
 		this.#forget();
+		this.#host.reconnect();
+		this.#fill();
 		this.#askLater();
 	}
 
@@ -379,13 +417,14 @@ export class OfflineStore implements OfflineCopy {
 	/** Save queries, or none, in the copy, which is `owner`'s from then on. */
 	#write(owner: OfflineOwner, entries: Parameters<OfflineDatabase['write']>[2]): void {
 		const seen = this.#seen!;
-		seen.owner = owner;
 		this.#run(async (database) => {
-			const written = await database.write(seen.epoch, owner, entries);
+			const held = seen.head.owner;
+			if (entries.length === 0 && held !== undefined && sameOwner(held, owner)) return;
+			const written = await database.write(seen.head, owner, entries);
 			if (written === undefined) return this.#see(database);
 			const { head, dropped } = written;
-			if (!sameEpoch(head, seen.epoch)) this.#channel?.postMessage('look');
-			seen.epoch = head;
+			if (!sameEpoch(head, seen.head)) this.#channel?.postMessage('look');
+			seen.head = head;
 			seen.held = true;
 			if (dropped !== undefined) this.#update({ reason: dropped });
 		});
@@ -393,55 +432,56 @@ export class OfflineStore implements OfflineCopy {
 
 	/* From disk to the screen. */
 
-	/** Show what is stored of the rendered queries that may be shown. */
-	readonly #fill = (): void => {
+	/**
+	 * Show what is stored of the queries that lack it, if the copy is this user's.
+	 * That is what the transaction that read the rows says, and what the page knows
+	 * once it has them: nothing that either was before decides.
+	 */
+	#fill(): void {
 		if (this.#filling) return;
 		this.#filling = true;
 		this.#run(async (database) => {
 			this.#filling = false;
-			const missing = [...this.#watched].filter(
-				([key, watched]) => !this.#copy.has(key) && this.#mayShow(watched)
+			const wanted = [...this.#watched].filter(
+				([key, watched]) => !this.#copy.has(key) && this.#lacks(watched)
 			);
-			if (missing.length === 0) return;
-			const { epoch, owner } = this.#seen!;
-			const { schemaHash } = missing[0]![1].operation.artifact.protocol;
+			if (wanted.length === 0) return;
+			const { head, queries } = await database.read(wanted.map(([key]) => key));
+			if (this.#closed) return;
+			if (!sameEpoch(head, this.#seen!.head)) return this.#see(database);
+			const owner = head!.owner;
+			// Without an answer it is the application's word who this user is.
+			if (owner?.user !== this.#options.user) return;
+			const { schemaHash } = wanted[0]![1].operation.artifact.protocol;
 			if (owner!.scope.schemaHash !== schemaHash) {
 				// A deployment changed the schema, and with it what every stored row
 				// and list means: nothing is shown under a contract it was not
 				// stored for.
 				return this.#update({ reason: 'schema-changed' });
 			}
-			const stored = await database.read(epoch, missing.map(([key]) => key));
-			if (stored === undefined) return this.#see(database);
 			const shown = this.#copy.size;
-			for (const query of stored) {
-				// The page may have left it, or got its answer, meanwhile.
+			for (const query of queries) {
 				const watched = this.#watched.get(query.key);
-				if (watched === undefined || !this.#mayShow(watched)) continue;
+				if (watched === undefined || !this.#mayShow(watched, owner!.scope)) continue;
 				watched.lent = true;
-				this.#copy.set(query.key, query);
+				this.#copy.set(query.key, { query, rights: owner!.scope });
 			}
 			this.#expire(this.#copy.size > shown);
 		});
-	};
+	}
 
 	/**
-	 * The copy is shown if there is no network, and only to the user whose it is.
-	 * Without a network that is the application's word; if a server has answered
-	 * before, only under the scope it gave; and never after the credential
-	 * changed, until an answer that counts has named its user.
+	 * Whether there is nothing better than the copy: no network, and not all of the
+	 * query from before. Never after the credential changed, until an answer that
+	 * counts has named its user.
 	 */
-	#mayShow(watched: Watched): boolean {
-		const owner = this.#seen?.owner;
-		const { scope } = this.#replica;
-		return (
-			(watched.unreached || this.#browser.navigator.onLine === false) &&
-			owner !== undefined &&
-			owner.user === this.#options.user &&
-			!this.#nobody &&
-			(scope === undefined || sameScope(scope, owner.scope)) &&
-			!this.#whole(watched)
-		);
+	#lacks(watched: Watched): boolean {
+		return watched.unreached && !this.#nobody && !this.#whole(watched);
+	}
+
+	/** Once a server has told the rights of this user, only what was stored under them. */
+	#mayShow(watched: Watched, rights: ReplicaAuthoritativeScope, told = this.#replica.scope): boolean {
+		return this.#lacks(watched) && (told === undefined || sameScope(told, rights));
 	}
 
 	/** Whether the server has given this page all of it: nothing of the copy is needed. */
@@ -466,7 +506,7 @@ export class OfflineStore implements OfflineCopy {
 			return this.#update({ unconfirmed: false });
 		}
 		this.#update({ unconfirmed: this.#replica.scope === undefined });
-		engine.setUnderlay(copyUnder([...this.#copy.values()]));
+		engine.setUnderlay(copyUnder([...this.#copy.values()].map(({ query }) => query)));
 	}
 
 	#drop(): void {
@@ -475,12 +515,12 @@ export class OfflineStore implements OfflineCopy {
 		this.#show();
 	}
 
-	/** Take off the screen what may not be shown any more. */
-	#prune(): void {
+	/** Take off the screen what may not be shown any more, now that a server `told` this. */
+	#prune(told = this.#replica.scope): void {
 		const shown = this.#copy.size;
-		for (const key of this.#copy.keys()) {
+		for (const [key, { rights }] of this.#copy) {
 			const watched = this.#watched.get(key);
-			if (watched === undefined || !this.#mayShow(watched)) this.#copy.delete(key);
+			if (watched === undefined || !this.#mayShow(watched, rights, told)) this.#copy.delete(key);
 		}
 		if (this.#copy.size < shown) this.#show();
 	}
@@ -491,8 +531,8 @@ export class OfflineStore implements OfflineCopy {
 		this.#now = Math.max(this.#now, this.#browser.Date.now());
 		let ended = false;
 		let due = this.#now + CHECK_EVERY_MS;
-		for (const [key, { confirmedAt }] of this.#copy) {
-			const ends = confirmedAt + this.#options.lifetimeMs;
+		for (const [key, { query }] of this.#copy) {
+			const ends = query.confirmedAt + this.#options.lifetimeMs;
 			if (ends <= this.#now) ended = this.#copy.delete(key);
 			else due = Math.min(due, ends);
 		}
@@ -513,7 +553,7 @@ export class OfflineStore implements OfflineCopy {
 
 	#unsaved(key: string, { changed }: Watched): boolean {
 		const answer = this.#answers.get(key);
-		return answer !== undefined && (changed || !answer.saved);
+		return answer !== undefined && (changed || !answer.given);
 	}
 
 	#saveSoon(): void {
@@ -537,9 +577,9 @@ export class OfflineStore implements OfflineCopy {
 		const entries = [];
 		for (const [key, watched] of unsaved) {
 			const answer = this.#answers.get(key)!;
-			const fresh = !answer.saved;
+			const fresh = !answer.given;
 			watched.changed = false;
-			answer.saved = true;
+			answer.given = true;
 			if (!this.#whole(watched)) continue;
 			const query = {
 				key,
@@ -621,7 +661,6 @@ export class OfflineStore implements OfflineCopy {
 		this.#browser.clearTimeout(this.#askTimer);
 		this.#browser.removeEventListener?.('visibilitychange', this.#visibilityChanged);
 		this.#browser.removeEventListener?.('online', this.#ask);
-		this.#browser.removeEventListener?.('offline', this.#fill);
 		for (const { stop } of this.#watched.values()) stop();
 		this.#watched.clear();
 		this.#drop();

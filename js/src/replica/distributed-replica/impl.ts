@@ -59,6 +59,7 @@ import {
 } from '../normalize.js';
 import {
 	replicaOffline,
+	replicaReached,
 	replicaRefused,
 	type ReplicaOfflineHost,
 	type ReplicaOfflineObserver
@@ -402,12 +403,17 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 					if (keys === undefined) void this._fetch(watch, false);
 					else if (keys.has(watch.key)) this.#live.askAnew(watch);
 				}
-			}
+			},
+			reconnect: () => this.#live.reconnect()
 		};
 	};
 
 	[replicaRefused](): void {
 		this.#offline?.failed(new GraphqlHttpError(401));
+	}
+
+	[replicaReached](): void {
+		this.#offline?.reached();
 	}
 
 	[replicaCommandDirectProjection](

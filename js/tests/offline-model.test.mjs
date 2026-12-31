@@ -18,8 +18,12 @@
  * With every change of a screen:
  *
  * - what is shown as fresh is what the server gave that very page;
- * - what is shown of the copy is of the user whom the page names, and there is
- *   no network.
+ * - what is shown of the copy is of the user whom the page names and, once a
+ *   server has told their rights, was given under these;
+ * - it is shown because a request was lost, and the server has not answered
+ *   anything to the page since.
+ *
+ * Single requests are lost at random too, though there is a network.
  *
  * A page opened without a network shows, byte for byte in canonical JSON, what
  * is on the disk, and has no result otherwise. A page that is left alone with a
@@ -74,11 +78,11 @@ const TABLES = {
 	notes: ['notes', 'todos']
 };
 
-/** The texts in a result that say which row and revision they are of. */
+/** The texts in a result: whose, which row and revision, and under which rights given. */
 const texts = (data) => JSON.stringify(data).match(/(?:ada|bob)\/[^"]+/g) ?? [];
 
 /** A row until it is deleted; the text of its title says which life it is in. */
-const life = ({ title }) => title.replace(/\.\d+$/, '');
+const life = ({ title }) => title.replace(/\.\d+#\w+$/, '');
 
 const same = (one, other) => canonicalJson(one ?? null) === canonicalJson(other ?? null);
 
@@ -176,9 +180,13 @@ class Judge {
 
 	/** The page opened a store for `user`. */
 	store(known, user) {
-		const causes = new Set(user === null ? ['signed-out'] : []);
-		known.stores.push({ user, opened: (this.#world.order += 1), causes });
+		const store = { user, opened: (this.#world.order += 1), causes: new Set(user === null ? ['no-user'] : []) };
+		known.stores.push(store);
 		known.nobody = false;
+		// From here on a deletion by another page is one of what this page knows of.
+		known.page.offline.subscribe(({ status }) => {
+			if (status === 'on') store.on ??= this.#world.order += 1;
+		});
 	}
 
 	/** The credential changed: the page holds nothing any more. */
@@ -192,7 +200,11 @@ class Judge {
 	}
 
 	render(known, query) {
-		known.page.render(query).subscribe(() => this.#judge(() => this.#screen(known, query)));
+		known.page.render(query).subscribe(() => {
+			this.#judge(() => this.#screen(known, query));
+			// While an answer is taken in, the copy may still be there; not when that is done.
+			process.nextTick(() => this.#judge(() => this.#network(known, query)));
+		});
 	}
 
 	leave({ page, unreached }, query) {
@@ -209,7 +221,7 @@ class Judge {
 			const known = this.#pages.get(page.tab);
 			if (sent.generation !== page.generation) continue;
 			if (outcome === 'unreached') known.unreached.add(query);
-			else known.unreached.delete(query);
+			else known.unreached.clear();
 			// The replica drops the answer to what it asked while the one before emptied it.
 			const dropped = known.emptiedBy === query;
 			if (dropped) known.emptiedBy = undefined;
@@ -245,6 +257,17 @@ class Judge {
 		}
 	}
 
+	/** The copy is shown for want of a network alone. */
+	#network(known, query) {
+		this.#hear();
+		const copied = texts(known.page.shown(query)?.data ?? {}).filter((text) => !known.texts.has(text));
+		const shares = (other) => other === query || (LIST[other] && LIST[query]);
+		assert.ok(
+			copied.length === 0 || [...known.unreached].some(shares),
+			`${query} shows ${copied[0]} though there is a network`
+		);
+	}
+
 	#screen(known, query) {
 		this.#hear();
 		const { page } = known;
@@ -256,13 +279,10 @@ class Judge {
 			const what = `${query} shows ${copied[0]} to ${user}`;
 			assert.ok(stale, `${what} as fresh`);
 			assert.ok(copied.every((text) => text.startsWith(`${user}/`)), what);
+			const rights = known.scope?.authorizationGeneration.replace('rights:', '#') ?? '';
+			assert.ok(copied.every((text) => text.endsWith(rights)), `${what}, whose rights are ${rights}`);
 			assert.deepEqual([...causes], [], what);
 			assert.ok(!known.nobody, `${what}, before a server has named them`);
-			const shares = (other) => other === query || (LIST[other] && LIST[query]);
-			assert.ok(
-				!this.#world.profile.reportsOnline || known.frozen || [...known.unreached].some(shares),
-				`${what} though there is a network`
-			);
 			assert.equal(page.state.unconfirmed, page.replica.scope === undefined, what);
 		}
 		if (!complete || stale || known.predicting) return;
@@ -352,7 +372,10 @@ class Judge {
 		this.#hear();
 		for (const known of this.live) {
 			const { page } = known;
-			for (const query of page.queries) this.#screen(known, query);
+			for (const query of page.queries) {
+				this.#screen(known, query);
+				this.#network(known, query);
+			}
 			const { opened, causes, user } = known.stores.at(-1);
 			const { status, reason } = page.state;
 			// An answer that the replica let go, for it had a later one, is none.
@@ -378,13 +401,19 @@ class Judge {
 		}
 	}
 
-	/** After all pages had a network and time: all that they show is stored. */
+	/**
+	 * After all pages had a network and time: all that they show is stored, and
+	 * nobody who has heard of the copy before it was deleted has a store.
+	 */
 	checkStored() {
 		const { service } = this.#world;
 		const { head, rows } = this.#disk ?? { rows: new Map() };
 		let found = 0;
 		for (const known of this.live) {
 			const { page } = known;
+			const { on = Infinity } = known.stores.at(-1);
+			const erased = this.#raises.some((raise) => raise.erased && raise.order > on);
+			if (erased) assert.equal(page.state.status, 'off', 'a page goes on after a sign-out');
 			if (page.state.status !== 'on' || page.schema !== service.schema || known.nameless) continue;
 			for (const query of page.queries.filter((query) => this.stores(known, query))) {
 				const { complete, stale, data } = page.shown(query);
@@ -462,6 +491,11 @@ class Judge {
 async function walk(seed, { lifetimeMs, jumping = false }, stats = {}) {
 	const { below, chance, pick, some } = random(seed);
 	const world = new World();
+	const { service } = world;
+	for (const name of ['text', 'count']) {
+		const plain = service[name];
+		service[name] = (...row) => `${plain.apply(service, row)}#${service.role}`;
+	}
 	const judge = new Judge(world, lifetimeMs);
 	const count = (name) => (stats[name] = (stats[name] ?? 0) + 1);
 	// These have random numbers of their own, so that a walk is the same with them.
@@ -477,6 +511,8 @@ async function walk(seed, { lifetimeMs, jumping = false }, stats = {}) {
 		}
 		return wait.chance(0.2) ? wait.below(20) : wait.below(3);
 	};
+	const loses = () => wait.chance(0.15) && count('lost') > 0;
+	world.loses = loses;
 	world.transit = () => (wait.chance(0.2) ? wait.below(40) : 1 + wait.below(3));
 	const trace = [];
 	const transcript = [];
@@ -486,6 +522,12 @@ async function walk(seed, { lifetimeMs, jumping = false }, stats = {}) {
 	/** Not awaited where a page may be killed meanwhile: it then never ends. */
 	const turns = async (limit) => {
 		for (let left = below(limit); left > 0; left -= 1) await macrotask();
+	};
+	/** The person turns to a page, which looks at the disk again while it waits for answers. */
+	const focus = async ({ page }) => {
+		if (chance(0.5)) return;
+		await turns(30);
+		page.tab.dispatch('visibilitychange');
 	};
 	const room = async () => {
 		if (live().length >= MAX_PAGES) await pick(live()).page.close();
@@ -511,13 +553,13 @@ async function walk(seed, { lifetimeMs, jumping = false }, stats = {}) {
 			world.online = chance(0.8);
 			const known = openPage();
 			for (const query of some(QUERIES)) judge.render(known, query);
+			await focus(known);
 		},
 		/** The point of it all: the page is opened again without a network. */
 		async reopen() {
 			release();
 			await room();
 			world.online = false;
-			world.profile.reportsOnline = chance(0.7);
 			const queries = some(QUERIES).sort(() => below(3) - 1);
 			const known = openPage();
 			for (const query of queries) judge.render(known, query);
@@ -536,7 +578,6 @@ async function walk(seed, { lifetimeMs, jumping = false }, stats = {}) {
 				[...expected.values()].some((text) => text !== undefined),
 				'an unconfirmed copy must say so, and only then'
 			);
-			world.profile.reportsOnline = true;
 			count('reopened');
 		},
 		async answer() {
@@ -623,6 +664,7 @@ async function walk(seed, { lifetimeMs, jumping = false }, stats = {}) {
 			judge.renew(known);
 			known.page.openOffline(world.session, { lifetimeMs });
 			judge.store(known, world.session);
+			await focus(known);
 		},
 		async wait() {
 			await world.advance(pick([1_000, LIFETIME / 3, LIFETIME - SAVED, LIFETIME]));
@@ -689,7 +731,7 @@ async function walk(seed, { lifetimeMs, jumping = false }, stats = {}) {
 		/** Everything works, and nobody does anything. */
 		async rest() {
 			release();
-			Object.assign(world, { online: true, failing: false });
+			Object.assign(world, { online: true, failing: false, loses: () => false });
 			world.service.names = () => true;
 			makeRoom();
 			for (const known of live()) {
@@ -700,6 +742,7 @@ async function walk(seed, { lifetimeMs, jumping = false }, stats = {}) {
 			}
 			await world.advance(5 * 60_000);
 			stats.stored = (stats.stored ?? 0) + judge.checkStored();
+			world.loses = loses;
 		}
 	};
 	const weights = {
@@ -765,7 +808,7 @@ test('offline copies follow their rules in any order of events, whatever the clo
 	const least = {
 		reopened: 200, shown: 200, unavailable: 200, stored: 200, predicted: 20, crashed: 20,
 		killed: 100, signedOut: 20, notSignedOut: 3, raced: 20, switched: 20, confused: 20, renewed: 20,
-		deployed: 20, rolled: 20, filled: 20, stalled: 100, frozen: 20, jumped: 100
+		deployed: 20, lost: 200, rolled: 20, filled: 20, stalled: 100, frozen: 20, jumped: 100
 	};
 	for (const [name, times] of Object.entries(least)) {
 		assert.ok(stats[name] >= times, `${name}: only ${stats[name]} of ${times}: ${JSON.stringify(stats)}`);

@@ -1,0 +1,361 @@
+/**
+ * The rules of `src/offline/index.ts` about sessions and the network, with the
+ * real client: over HTTP, and over sockets that stay in the session in which
+ * they were opened.
+ */
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { macrotask } from './fixtures/fake-browser.mjs';
+import { clientPage } from './fixtures/offline-client.mjs';
+import { ASKED, HOUR, SAVED, World } from './fixtures/offline-world.mjs';
+
+const json = JSON.stringify;
+const MINUTE = 60_000;
+
+/** Let what does not wait for a timer of the page arrive. */
+async function arrive() {
+	for (let turn = 0; turn < 30; turn += 1) await macrotask();
+}
+
+/** A world in which ada saw `queries` and closed the page. */
+async function visited(queries = ['all']) {
+	const world = new World();
+	const page = world.open();
+	for (const query of queries) page.render(query);
+	await world.advance(SAVED);
+	await page.close();
+	return world;
+}
+
+const subscribed = ({ subscriptions }) => [...subscriptions.values()].map(({ query }) => query);
+
+/* An answer counts only if its session began after the page read the epoch. */
+
+test('live queries from before the store was open begin anew, on a socket of their own', async () => {
+	const world = new World();
+	const { page, client, sockets } = clientPage(world);
+	const board = [];
+	client.transport.live('subscription board { board }', {}, {
+		next: ({ data }) => board.push(data.board),
+		error: (error) => board.push(error),
+		complete: () => board.push('complete')
+	});
+	page.render('all', { live: true });
+	const lives = [];
+	page.render('open', { live: true }).subscribe(({ live, data }) => lives.push([live, data]));
+	await arrive();
+	assert.deepEqual(sockets.map(subscribed), [['board', 'all', 'open']]);
+	assert.equal(page.shown('all').live, 'active');
+	const { length } = lives;
+
+	page.openOffline('ada');
+	await arrive();
+	assert.deepEqual(sockets.map(subscribed), [['board'], ['all', 'open']]);
+	assert.ok(lives.slice(length).every(([live, data]) => live !== 'error' && data.todos), 'no blank');
+	await world.advance(SAVED);
+	assert.equal(world.stored.length, 2, 'their first frames count');
+	// What is not of the replica goes on, and so does a page without the store.
+	sockets[0].push();
+	await arrive();
+	assert.deepEqual(board, [1, 2]);
+	assert.equal(sockets[0].closed, false);
+});
+
+test('a page that opens its store first has one socket', async () => {
+	const world = new World();
+	const { page, sockets } = clientPage(world);
+	page.openOffline('ada');
+	page.render('all', { live: true });
+	page.render('open', { live: true });
+	await world.advance(ASKED + SAVED);
+	assert.deepEqual(sockets.map(subscribed), [['all', 'open']]);
+	assert.equal(world.stored.length, 2);
+});
+
+test('a stream that is over does not begin again with the others', async () => {
+	const world = new World();
+	const { page, sockets } = clientPage(world);
+	page.render('all', { live: true });
+	page.render('open', { live: true });
+	await arrive();
+	const [[id]] = sockets[0].subscriptions;
+	sockets[0].subscriptions.delete(id);
+	sockets[0].reply({ type: 'complete', id });
+	await arrive();
+	page.openOffline('ada');
+	await world.advance(SAVED);
+	assert.deepEqual(sockets.map(subscribed), [[], ['open']]);
+});
+
+test('a page of the user before does not take the copy back on its old socket', async () => {
+	const world = await visited();
+	const { page, sockets } = clientPage(world);
+	page.openOffline('ada');
+	// It saves nothing, so it does not know yet that it was left behind.
+	page.render('secrets', { live: true });
+	await world.advance(SAVED);
+	world.session = 'bob';
+	const next = world.open();
+	next.render('all');
+	await world.advance(SAVED);
+	assert.equal(world.copy.user, 'bob');
+	page.render('all', { live: true });
+	for (let turn = 0; turn < 5; turn += 1) {
+		for (const socket of sockets) socket.push();
+		await world.advance(ASKED);
+	}
+	const [first, ...others] = sockets.map(({ user }) => user);
+	assert.equal(first, 'ada');
+	assert.ok(others.length > 0 && others.every((user) => user === 'bob'), `${others}`);
+	assert.equal(page.state.reason, 'user-mismatch');
+	assert.equal(world.copy.user, 'bob');
+	assert.doesNotMatch(world.profile.rawText(), /ada\//);
+});
+
+/* A deletion is one for the whole origin. */
+
+test('a page that finds the copy deleted stores nothing until its store is opened again', async () => {
+	const world = await visited();
+	// It has read the epoch, and written nothing.
+	const page = world.open();
+	page.render('secrets');
+	await world.advance(SAVED);
+	assert.equal(page.state.status, 'on');
+	await world.open().offline.signOut();
+	await world.settle();
+	assert.deepEqual([page.state.status, page.state.reason], ['off', 'replaced']);
+	// She is signed in all the while, as far as the server knows.
+	page.render('all');
+	await world.advance(ASKED + SAVED);
+	assert.equal(page.shown('all').status, 'ready');
+	assert.deepEqual([world.copy, world.stored], [undefined, []]);
+	page.openOffline('ada');
+	await world.advance(ASKED + SAVED);
+	assert.deepEqual([world.copy.user, world.stored.length], ['ada', 1]);
+});
+
+test('also if it was told of nothing, and somebody has a copy again', async () => {
+	const world = await visited();
+	const page = world.open();
+	await world.settle();
+	page.tab.hears = () => false;
+	await world.open().offline.signOut();
+	const next = world.open();
+	next.render('all');
+	await world.advance(SAVED);
+	assert.equal(world.copy.user, 'ada');
+	const { head } = world;
+	page.render('open');
+	await world.advance(ASKED + SAVED);
+	assert.deepEqual([page.state.reason, world.head.count], ['replaced', head.count]);
+	assert.equal(world.stored.length, 1);
+	assert.equal(next.state.status, 'on');
+});
+
+test('where nothing was deleted, a page that has not written goes on under the new owner', async () => {
+	const world = await visited();
+	const page = world.open();
+	await world.settle();
+	world.service.role = 'guest';
+	const next = world.open();
+	next.render('all');
+	await world.advance(SAVED);
+	assert.equal(page.state.status, 'on');
+	page.render('open');
+	await world.advance(ASKED + SAVED);
+	assert.deepEqual([page.state.status, world.stored.length], ['on', 2]);
+});
+
+/* The copy is on the screen for want of a network alone. */
+
+/** Ada's page: `count` is answered, and `all` was lost and is shown from the copy. */
+async function halfOffline() {
+	const world = await visited(['all', 'count']);
+	let answers = {};
+	const opened = clientPage(world, { answer: (query) => answers[query]?.() });
+	const { page } = opened;
+	page.openOffline('ada');
+	page.render('count');
+	await world.advance(SAVED);
+	world.online = false;
+	page.render('all');
+	// Long enough for the store to ask only once a minute.
+	await world.advance(HOUR / 4);
+	assert.match(json(page.shown('all').data), /ada\//);
+	world.online = true;
+	answers = { all: () => new Promise(() => undefined) };
+	page.requests.length = 0;
+	return { world, answers, ...opened };
+}
+
+const command = {
+	operation: 'mutation',
+	document: 'mutation save { save }',
+	variables: {},
+	contractId: 'contract',
+	extensions: {}
+};
+const ANSWERS = {
+	'an answer to another query': ({ page }) => page.refresh('count'),
+	'an answer without a name': ({ page, world }) => {
+		world.service.names = () => false;
+		return page.refresh('count');
+	},
+	'an error of the server': ({ page, answers }) => {
+		answers.count = () => new Response('down', { status: 503 });
+		return page.refresh('count');
+	},
+	'an answer that is no GraphQL': ({ page, answers }) => {
+		answers.count = () => new Response('hello');
+		return page.refresh('count');
+	},
+	'a frame of a live query': ({ page }) => void page.render('secrets', { live: true }),
+	'an answer to a command': ({ client, answers }) => {
+		answers.save = () => Response.json({ errors: [{ message: 'no' }] });
+		return client.transport.dispatch(command);
+	},
+	'a refusal of a command': ({ client, answers }) => {
+		answers.save = () => new Response('no', { status: 403 });
+		return client.transport.dispatch(command);
+	},
+	'a document that is not of the replica': ({ client, answers }) => {
+		answers.board = () => Response.json({ data: { board: 1 } });
+		return client.transport.query('query board { board }', {});
+	},
+	'a stream that is not of the replica': ({ client }) =>
+		void client.transport.live('subscription board { board }', {}, {
+			next: () => undefined,
+			error: assert.fail,
+			complete: assert.fail
+		})
+};
+for (const [what, happen] of Object.entries(ANSWERS)) {
+	test(`the copy leaves the screen with ${what}, and what it stood for is asked for`, async () => {
+		const half = await halfOffline();
+		const { world, page } = half;
+		const { copy, stored } = world;
+		await happen(half);
+		await arrive();
+		assert.equal(json(page.shown('all').data), '{}');
+		assert.deepEqual([page.shown('all').fetching, page.state.unconfirmed], [true, false]);
+		assert.equal(page.requests.filter((query) => query === 'all').length, 1);
+		assert.equal(world.copy, copy, 'it stays on the disk');
+		assert.ok(stored.every(({ key }) => world.stored.some((query) => query.key === key)));
+	});
+}
+
+test('another request that is lost, or a page out of a cache, leaves the copy where it is', async () => {
+	const { world, page, client } = await halfOffline();
+	const state = client.replica.dehydrate();
+	world.online = false;
+	await page.refresh('count');
+	await client.transport.query('query board { board }', {}).catch(() => undefined);
+	client.replica.hydrate(state, client.replica.scope);
+	await arrive();
+	assert.match(json(page.shown('all').data), /ada\//);
+});
+
+test('a query that is lost though others are answered is asked for ever more seldom', async () => {
+	const { world, page, answers } = await halfOffline();
+	answers.all = () => {
+		throw new TypeError('Failed to fetch');
+	};
+	const counts = [];
+	const shown = new Set();
+	page.watch('all').subscribe(({ data }) => shown.add(json(data)));
+	await page.refresh('count');
+	await arrive();
+	shown.clear();
+	for (let minute = 0; minute < 4; minute += 1) {
+		page.requests.length = 0;
+		for (let second = 0; second < 60; second += 1) {
+			await page.refresh('count');
+			await world.advance(1_000);
+		}
+		counts.push(page.requests.filter((query) => query === 'all').length);
+	}
+	assert.ok(counts[0] >= 4 && counts[0] <= 8, `${counts}`);
+	assert.ok(counts[3] <= 2, `${counts}`);
+	// Nor does it come and go: it shows its error, until the others are lost too.
+	assert.deepEqual([...shown], ['{}']);
+	assert.equal(page.shown('all').status, 'error');
+	world.online = false;
+	await world.advance(2 * MINUTE);
+	assert.match(json(page.shown('all').data), /ada\//);
+});
+
+test('once it was answered, one that is lost shows the copy at once again', async () => {
+	const { world, page, answers } = await halfOffline();
+	delete answers.all;
+	await page.refresh('count');
+	await world.advance(SAVED);
+	assert.equal(page.shown('all').status, 'ready');
+	answers.all = () => {
+		throw new TypeError('Failed to fetch');
+	};
+	// The token was renewed: the page has to ask for everything again.
+	page.replica.invalidateAuthorization();
+	await arrive();
+	assert.equal(page.shown('count').status, 'ready');
+	assert.equal(page.shown('all').stale, true);
+	assert.match(json(page.shown('all').data), /ada\//);
+});
+
+/* A difference is an answer too. */
+
+/** What a page of ada's with a live list has stored after each change of it. */
+async function storedLive(differences) {
+	const world = new World();
+	const { service } = world;
+	const { page, sockets } = clientPage(world, { differences });
+	page.openOffline('ada');
+	page.render('all', { live: true });
+	const opened = world.profile.now();
+	await world.advance(SAVED);
+	const steps = [];
+	const step = async (...changes) => {
+		for (const change of changes) change();
+		sockets.at(-1).push();
+		await world.advance(SAVED);
+		steps.push(world.stored.map(({ page: _, ...query }) => query));
+	};
+	await step(() => service.write('ada', 'todos', '1'));
+	await step(() => service.delete('ada', 'todos', '2'), () => service.write('ada', 'todos', '3'));
+	await step(() => service.write('ada', 'todos', '2'));
+	await step();
+	await step(...['1', '2', '3'].map((id) => () => service.delete('ada', 'todos', id)));
+	return { steps, opened, world, page, sockets };
+}
+
+test('what a live query stores of differences is what complete frames would have stored', async () => {
+	const [complete, differences] = [await storedLive(false), await storedLive(true)];
+	assert.equal(complete.steps.length, 5);
+	assert.deepEqual(differences.steps, complete.steps);
+	assert.match(json(complete.steps), /ada\/todos\/3@1\.1.*ada\/todos\/2@2\.1/);
+	// Each of them is dated by the request for the stream, not by its frame.
+	const dates = differences.steps.flat().map(({ confirmedAt }) => confirmedAt);
+	assert.deepEqual(new Set(dates), new Set([differences.opened]));
+});
+
+test('differences on a stream from before the store was open do not count', async () => {
+	const world = await visited();
+	const { page, sockets } = clientPage(world, { differences: true });
+	page.render('all', { live: true });
+	await arrive();
+	world.service.write('ada', 'todos', '1');
+	page.openOffline('ada');
+	const [before] = sockets;
+	before.push();
+	await arrive();
+	await world.advance(SAVED);
+	assert.equal(sockets.length, 2);
+	const [{ confirmedAt }] = world.stored;
+	assert.equal(confirmedAt, world.profile.now() - SAVED);
+	// Nor does one that is lost: the stream begins anew, and counts from then.
+	const [last] = sockets[1].subscriptions.values();
+	last.number += 1;
+	sockets[1].push();
+	await world.advance(MINUTE);
+	assert.ok(world.stored[0].confirmedAt > confirmedAt, 'a stream that begins anew asks anew');
+	assert.equal(page.state.status, 'on');
+});

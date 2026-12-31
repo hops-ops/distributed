@@ -37,6 +37,8 @@ export type ReplicaGraphqlTransportOptions = Readonly<{
 	 * end retryable. Default: whether `getAuth` now returns a different one.
 	 */
 	renewAuth?: (refused: GqlAuth) => Promise<boolean>;
+	/** The server answered something that is not for the replica, whatever it says. */
+	onAnswer?: () => void;
 	/** Request-scoped SvelteKit fetch on the server, or a test/browser override. */
 	fetch?: FetchLike;
 	/** Browser/test WebSocket constructor override. */
@@ -156,12 +158,14 @@ export function createReplicaGraphqlTransport(
 	const read = async <TData, TVariables extends GraphqlVariables>(
 		document: string,
 		variables: TVariables,
-		requestOptions: RequestGraphqlOptions
+		requestOptions: RequestGraphqlOptions,
+		onAnswer?: () => void
 	): Promise<ReplicaResultEnvelope<TData>> => {
 		let asked = session.signal;
 		const result = await post<TData, TVariables>(document, variables, requestOptions, () => {
 			asked = session.signal;
 		});
+		onAnswer?.();
 		if (result.status < 200 || result.status >= 300) {
 			throw new GraphqlHttpError(result.status, result.errors);
 		}
@@ -183,6 +187,7 @@ export function createReplicaGraphqlTransport(
 			...(request.operation === 'mutation' ? { contractId: request.contractId } : {}),
 			...(signal === undefined ? {} : { signal })
 		}, onWire);
+		options.onAnswer?.();
 		return Object.freeze({
 			...(result.data === undefined ? {} : { data: result.data }),
 			...(result.errors === undefined ? {} : { errors: result.errors }),
@@ -204,6 +209,8 @@ export function createReplicaGraphqlTransport(
 			connection.disconnect();
 			ended.abort();
 		},
+
+		newConnection: connection.newConnection,
 
 		async fetch<
 			TData = Record<string, unknown>,
@@ -238,7 +245,8 @@ export function createReplicaGraphqlTransport(
 			return read<TData, TVariables>(
 				document,
 				variables,
-				signal === undefined ? {} : { signal }
+				signal === undefined ? {} : { signal },
+				options.onAnswer
 			);
 		},
 
@@ -253,7 +261,8 @@ export function createReplicaGraphqlTransport(
 			return subscribeReplicaOperation<TData, TVariables>(
 				connection,
 				{ document, variables },
-				observer
+				observer,
+				options.onAnswer
 			);
 		},
 
@@ -277,7 +286,8 @@ function subscribeReplicaOperation<
 >(
 	connection: GraphqlWsConnection,
 	request: LiveRequest<TVariables>,
-	observer: ReplicaLiveObserver<TData>
+	observer: ReplicaLiveObserver<TData>,
+	onAnswer?: () => void
 ): () => void {
 	if (request.signal?.aborted) return () => undefined;
 	let closed = false;
@@ -291,7 +301,9 @@ function subscribeReplicaOperation<
 		request.document,
 		{
 			onNext: (result) => {
-				if (!closed) observer.next(result);
+				if (closed) return;
+				onAnswer?.();
+				observer.next(result);
 			},
 			onError: (error) => {
 				if (end()) observer.error(error);

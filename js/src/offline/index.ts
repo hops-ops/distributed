@@ -15,26 +15,36 @@
  *   user than the application did turns the store of the page off
  *   (`user-mismatch`), and what is stored from then on is that other user's.
  *   An answer that names nobody is shown, never stored, and changes nothing.
- * - The copy is on the screen only while there is no network: the browser says
- *   that it is offline, or the last request for the query did not reach the
- *   server (`fetch` rejected with a `TypeError`). While an answer can still
- *   come, however slowly, nothing of the copy is shown, nor after the server
- *   has failed to give one.
+ * - The copy is on the screen only while there is no network. A query shows it
+ *   once a request for it found none (`GraphqlNetworkError`: `fetch` rejected),
+ *   also while the next one is on its way, and until the server answers
+ *   anything at all to this page. Then nothing of the copy stays, and what it
+ *   was shown for is asked for at once; a query that is lost then too, while
+ *   others are answered, shows its error. (Queries share rows: what one of them
+ *   has of the copy, another that reads the same rows shows too, as stale.)
+ * - What a page shows of the disk is decided by what the transaction that read
+ *   the rows says of them, whose they are and under which rights, and by what the
+ *   page knows once it has them. What a page believes of the disk is only what a
+ *   transaction that is done has said.
  * - The copy is deleted, or becomes another's, only by an answer of the server
  *   (it names another user, or came under other rights or another schema, or
  *   the application lists fewer tables), by `signOut()`, by a refusal of the
- *   session in use, and by its age. Never because a page named somebody. A
- *   refusal or a failed renewal that arrives after the credential changed, or
- *   after `client.invalidateAuthorization()`, deletes nothing.
+ *   session in use, and by its age. Never because a page named somebody, or
+ *   nobody. A refusal or a failed renewal that arrives after the credential
+ *   changed, or after `client.invalidateAuthorization()`, deletes nothing.
  * - No clock says which page is behind, but the *epoch* on the disk does: a
  *   number that every deletion and every change of the owner raises, and that is
- *   never deleted. A page stores only answers to requests it sent after it had
- *   read the epoch, and only while that is still the one on the disk. So what a
- *   page was told before somebody signed out is worth nothing afterwards, however
- *   slow the page is; it needs a new answer, which an ended session does not give.
+ *   never deleted. A page stores only answers of a session that began after it
+ *   had read the epoch, and only while that is still the one on the disk. Each
+ *   request is of the session that there is when it is sent, but a WebSocket stays
+ *   what it was when it was opened: so a page that reads another epoch begins its
+ *   live queries anew, on a new socket. What a page was told before somebody
+ *   signed out is worth nothing afterwards, however slow the page is.
  *   What a page had before (the server rendered it, or the store was opened
  *   later) is asked for once more, quietly. The first requests of a page wait
  *   for the epoch, at most a tenth of a second.
+ * - A deletion is one for the whole origin: every page that finds it turns its
+ *   store off for good, until the application opens one again.
  * - A query is shown only while the last request that the server answered it to
  *   is younger than `lifetimeMs`. Neither being offline, nor an answer to another
  *   query, nor a page the server rendered extends that. The time is that of the
@@ -53,6 +63,10 @@
  *
  * **What this asks you to trust.** Without a network the application's word is
  * all there is: it shows the copy of the user it names to whoever sits there.
+ * And a browser does not say why a request got no answer: a dead server, a
+ * blocker or a CORS header that is missing look like a missing network. An
+ * application that cannot vouch for its user without the server should not
+ * use this.
  * The copy is not encrypted. Everyone who can use this browser profile, or read
  * its files, can read it. So can every script of the same origin, which can also
  * change it: a changed copy is shown as unconfirmed until the server answers,
@@ -74,7 +88,7 @@ export type OfflineOptions = Readonly<{
 	 * session's `x-user-id`, with OIDC the access token's `sub` or configured
 	 * claim. The id must be one person's among all who can sign in at this
 	 * origin. Name them after the credential of the requests is in place. `null`:
-	 * nobody is signed in, and a stored copy is deleted.
+	 * nobody is named, and the store is off. The copy stays: `signOut()` deletes it.
 	 */
 	user: string | null;
 	/**
@@ -102,7 +116,9 @@ export type OfflineOffReason =
 	| 'unsupported'
 	/** Storing failed (`error` says how). The copy stays, until its lifetime ends. */
 	| 'storage-failed'
-	/** `user` was `null`, or `signOut()` was called. */
+	/** `user` was `null`. */
+	| 'no-user'
+	/** `signOut()` was called. */
 	| 'signed-out'
 	/** The server refused the credential, or the user its role: the copy is deleted. */
 	| 'refused'

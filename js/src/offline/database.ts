@@ -15,10 +15,10 @@ import type { ReplicaAuthoritativeScope } from '../replica/types.js';
  *
  * No clock and no message says which of two pages is behind, but the epoch
  * does: every deletion and every change of the owner raises it in its own
- * transaction, and every transaction that reads or saves rows compares it with
- * the one its page read. So every tab may save for itself, and one that was
- * left behind can neither show rows of a new copy, nor add to it, nor begin a
- * deleted one again.
+ * transaction. A transaction that saves compares it with the one its page read,
+ * and one that reads tells it, with the owner, beside the rows. So every tab may
+ * save for itself, and one that was left behind can neither show rows of a new
+ * copy, nor add to it, nor begin a deleted one again.
  *
  * The version changes with the stored format, that of {@link CacheEngineSnapshot}
  * included. This is the first. A later one deletes the rows it finds, which can
@@ -47,8 +47,10 @@ export type OfflineHead = Readonly<{
 	id: string;
 	/** Raised by every deletion and every change of the owner; never deleted. */
 	count: number;
-	/** How many times something was saved under this epoch. */
+	/** How many times something was saved in this database. */
 	saves: number;
+	/** What `count` was after the last deletion, and 0 before the first. */
+	erased: number;
 	/** Absent while there is no copy. */
 	owner?: OfflineOwner;
 }>;
@@ -88,10 +90,7 @@ export type OfflineBrowser = Pick<
 	| 'setTimeout'
 	| 'clearTimeout'
 > &
-	Readonly<{
-		Date: Pick<DateConstructor, 'now'>;
-		navigator: Pick<Navigator, 'onLine'>;
-	}>;
+	Readonly<{ Date: Pick<DateConstructor, 'now'> }>;
 
 export class OfflineDatabase {
 	readonly #browser: OfflineBrowser;
@@ -154,19 +153,24 @@ export class OfflineDatabase {
 				head = newEpoch();
 				transaction.objectStore(COPY).put(head, HEAD);
 			}
-			return { head, expired: await this.#sweep(queries) };
+			return { head, expired: await this.#sweep(queries, this.#browser.Date.now()) };
 		});
 	}
 
-	/** What is stored of these queries, or `undefined` if the epoch is another. */
-	read(epoch: OfflineHead, keys: readonly string[]): Promise<StoredQuery[] | undefined> {
+	/**
+	 * What is stored of these queries, and of which copy it is: the one thing to
+	 * go by, for the disk may be another by the time the page has it.
+	 */
+	read(
+		keys: readonly string[]
+	): Promise<Readonly<{ head: OfflineHead | undefined; queries: StoredQuery[] }>> {
 		return this.#transact('readonly', async (transaction) => {
-			if (!sameEpoch(await readHead(transaction), epoch)) return undefined;
+			const head = await readHead(transaction);
 			const queries = transaction.objectStore(QUERIES);
 			const stored: (StoredQuery | undefined)[] = await Promise.all(
 				keys.map((key) => settled(queries.get(key)))
 			);
-			return stored.filter((query) => query !== undefined);
+			return { head, queries: stored.filter((query) => query !== undefined) };
 		});
 	}
 
@@ -178,6 +182,7 @@ export class OfflineDatabase {
 	 *
 	 * `fresh`: a new answer, which replaces what another page saved of the query.
 	 * Rows that changed since an answer replace only what this page saved itself.
+	 * An answer that was on its way for a whole lifetime replaces nothing.
 	 */
 	write(
 		epoch: OfflineHead,
@@ -195,16 +200,18 @@ export class OfflineDatabase {
 				head = { ...head, saves: saved };
 			} else {
 				if (held === undefined || dropped !== undefined) queries.clear();
-				head = { id: head.id, count: head.count + 1, saves: saved, owner };
+				head = { ...head, count: head.count + 1, saves: saved, owner };
 			}
 			transaction.objectStore(COPY).put(head, HEAD);
+			const now = this.#browser.Date.now();
 			for (const { query, fresh } of entries) {
+				if (Math.abs(now - query.confirmedAt) >= this.#lifetimeMs) continue;
 				const stored: StoredQuery | undefined = await settled(queries.get(query.key));
 				if (fresh || stored === undefined || stored.page === query.page) {
 					queries.put({ ...query, saved });
 				}
 			}
-			await this.#sweep(queries);
+			await this.#sweep(queries, now);
 			return { head, ...(dropped === undefined ? {} : { dropped }) };
 		});
 	}
@@ -217,11 +224,12 @@ export class OfflineDatabase {
 		return this.#transact(
 			'readwrite',
 			async (transaction) => {
-				const { id, count, saves, owner } = (await readHead(transaction)) ?? newEpoch();
+				const { owner, ...head } = (await readHead(transaction)) ?? newEpoch();
 				if (user !== undefined && owner !== undefined && owner.user !== user) return;
+				const count = head.count + 1;
 				// In this order: a full disk has room again for the number.
 				transaction.objectStore(QUERIES).clear();
-				transaction.objectStore(COPY).put({ id, count: count + 1, saves }, HEAD);
+				transaction.objectStore(COPY).put({ ...head, count, erased: count }, HEAD);
 			},
 			'strict'
 		);
@@ -232,10 +240,9 @@ export class OfflineDatabase {
 	 * saved first. One from the future was saved before the clock was set back, and
 	 * lives that much longer; one that is ahead by a whole lifetime is deleted.
 	 */
-	async #sweep(queries: IDBObjectStore): Promise<boolean> {
+	async #sweep(queries: IDBObjectStore, now: number): Promise<boolean> {
 		const { IDBKeyRange } = this.#browser;
 		const confirmedAt = queries.index(CONFIRMED_AT);
-		const now = this.#browser.Date.now();
 		const ended = new Set<IDBValidKey>();
 		for (const range of [
 			IDBKeyRange.upperBound(now - this.#lifetimeMs),
@@ -275,7 +282,7 @@ function settled<T>(request: IDBRequest<T>): Promise<T> {
 }
 
 function newEpoch(): OfflineHead {
-	return { id: randomName(), count: 0, saves: 0 };
+	return { id: randomName(), count: 0, saves: 0, erased: 0 };
 }
 
 export function randomName(): string {
@@ -285,11 +292,11 @@ export function randomName(): string {
 /** `undefined` if there is none, or what is there does not read as one. */
 async function readHead(transaction: IDBTransaction): Promise<OfflineHead | undefined> {
 	const stored: unknown = await settled(transaction.objectStore(COPY).get(HEAD));
-	const { id, count, saves, owner } = (stored ?? {}) as Partial<OfflineHead>;
-	if (typeof id !== 'string' || !Number.isSafeInteger(count) || !Number.isSafeInteger(saves)) {
+	const { id, count, saves, erased, owner } = (stored ?? {}) as Partial<OfflineHead>;
+	if (typeof id !== 'string' || ![count, saves, erased].every(Number.isSafeInteger)) {
 		return undefined;
 	}
-	const epoch = { id, count: count!, saves: saves! };
+	const epoch = { id, count: count!, saves: saves!, erased: erased! };
 	const { user, models, scope } = (owner ?? {}) as Partial<OfflineOwner>;
 	if (typeof user !== 'string' || !Array.isArray(models)) return epoch;
 	try {

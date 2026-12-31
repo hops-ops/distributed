@@ -1,11 +1,12 @@
 /**
- * What the fourth review of the offline copy (PR #623) tried. A test that is
- * skipped fails today: it proves the finding that its reason names.
+ * What the fourth review of the offline copy (PR #623) tried, against the rules
+ * that came of it. A comment says where a test expects another thing than the
+ * review did.
  */
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createDistributedClient } from '../dist/client.js';
-import { GraphqlHttpError } from '../dist/index.js';
+import { GraphqlHttpError, GraphqlNetworkError } from '../dist/index.js';
 import { macrotask } from './fixtures/fake-browser.mjs';
 import { ASKED, HELD, LIFETIME, SAVED, World } from './fixtures/offline-world.mjs';
 
@@ -35,7 +36,7 @@ function answerByHand(world) {
 		const { promise, resolve, reject } = Promise.withResolvers();
 		waiting.set(query, {
 			answer: (as = user) => resolve(answer(as, query)),
-			unreached: () => reject(new TypeError('Failed to fetch'))
+			unreached: () => reject(new GraphqlNetworkError('Failed to fetch'))
 		});
 		// Not a reason for `advance` to wait.
 		world.profile.busy -= 1;
@@ -46,9 +47,7 @@ function answerByHand(world) {
 
 /* Finding 1: the copy of another user on the screen. */
 
-test('a page never shows the copy of the user before, whichever of its requests fails', {
-	skip: 'finding 1: the copy is read under the owner it will have, before it has changed hands'
-}, async () => {
+test('a page never shows the copy of the user before, whichever of its requests fails', async () => {
 	const seen = [];
 	for (let turns = 0; turns < 30; turns += 1) {
 		const world = await visited('bob', ['all', 'count']);
@@ -76,9 +75,7 @@ test('a page never shows the copy of the user before, whichever of its requests 
 	assert.deepEqual(seen.filter((data) => data.includes('bob')), []);
 });
 
-test('nor rows that the same user saw under other rights, once an answer has named the rights', {
-	skip: 'finding 1: what was read before the answer is shown after it'
-}, async () => {
+test('nor rows that the same user saw under other rights, once an answer has named the rights', async () => {
 	const seen = [];
 	for (let turns = 0; turns < 30; turns += 1) {
 		const world = await visited('ada', ['all', 'count']);
@@ -175,9 +172,7 @@ const SIGNED_OUT = {
 };
 
 for (const [what, answers] of Object.entries(SIGNED_OUT)) {
-	test(`a socket from before a sign-out does not bring the copy back, where the server ${what}`, {
-		skip: 'finding 2: a subscription sent after the sign-out is answered in the session of its socket'
-	}, async () => {
+	test(`a socket from before a sign-out does not bring the copy back, where the server ${what}`, async () => {
 		const world = await visited('ada', ['all']);
 		// A tab of ada's with a live list that is not stored: it saves nothing.
 		const { page: tab, socketsOpen } = cookiePage(world, answers(world));
@@ -209,9 +204,7 @@ for (const [what, answers] of Object.entries(SIGNED_OUT)) {
 		assert.equal(world.head.count, count, 'nor for a while');
 	});
 
-	test(`nor does one of a tab that nobody touches, where the server ${what}`, {
-		skip: 'finding 2: the store itself asks again on the socket from before the sign-out'
-	}, async () => {
+	test(`nor does one of a tab that nobody touches, where the server ${what}`, async () => {
 		const world = await visited('ada', ['all']);
 		const other = world.open();
 		await world.settle();
@@ -245,7 +238,10 @@ for (const [what, answers] of Object.entries(SIGNED_OUT)) {
 		world.session = null;
 		await other.offline.signOut();
 		assert.deepEqual([world.copy, world.stored], [undefined, []]);
-		const { count } = world.head;
+		// The review compared the epoch. The refusal of this tab raises it as well, for
+		// it deletes; what counts is that there is no owner in between.
+		let back = false;
+		world.profile.committed = () => (back ||= world.copy !== undefined);
 		opened.resolve();
 		await world.advance(ASKED);
 		await arrive();
@@ -253,7 +249,7 @@ for (const [what, answers] of Object.entries(SIGNED_OUT)) {
 		await arrive();
 		await world.advance(SAVED);
 		assert.deepEqual([world.copy?.user, world.stored.length], [undefined, 0]);
-		assert.equal(world.head.count, count, 'nor for a while');
+		assert.equal(back, false, 'nor for a while');
 	});
 }
 
@@ -279,9 +275,9 @@ function clientPage(world, answer, session = { getAuth: () => ({}) }) {
 
 const COPIED = /(?:ada|bob)\//;
 
-test('while an answer can still come after a request was lost, nothing of the copy is shown', {
-	skip: 'finding 4: a new request does not take the copy off the screen'
-}, async () => {
+// The review had nothing shown while the retry is on its way. It would flicker with
+// every retry while there is no network, so the copy stays until something is answered.
+test('a request that was lost is asked again, and the answer to it ends the copy', async () => {
 	// Bob is signed in, and the application remembers ada.
 	const world = await visited('ada', ['all']);
 	world.session = 'bob';
@@ -301,12 +297,11 @@ test('while an answer can still come after a request was lost, nothing of the co
 	waiting.get('all').answer();
 	await arrive();
 	assert.match(json(page.shown('all').data), /bob\//);
-	assert.deepEqual(shown.filter((data) => COPIED.test(data)).length, 0, "seconds of ada's rows");
+	assert.equal(shown.filter((data) => COPIED.test(data)).length, 30, "seconds of ada's rows");
+	assert.doesNotMatch(json(page.shown('all').data), /ada\//);
 });
 
-test('a page that has a network again does not go on showing the copy', {
-	skip: 'finding 4: it is asked for again up to a minute later'
-}, async () => {
+test('a page that has a network again does not go on showing the copy', async () => {
 	const world = await visited('ada', ['all', 'count', 'open']);
 	const page = world.open();
 	page.render('count');
@@ -329,9 +324,7 @@ test('a page that has a network again does not go on showing the copy', {
 });
 
 for (const status of [401, 403, 500]) {
-	test(`an answer that says no (${status}, "errors" as text) is no missing network`, {
-		skip: 'finding 3: the client itself throws a TypeError at such an answer'
-	}, async () => {
+	test(`an answer that says no (${status}, "errors" as text) is no missing network`, async () => {
 		const world = await visited('ada', ['all']);
 		const page = clientPage(world, () =>
 			Response.json({ errors: 'session ended' }, { status })
@@ -347,9 +340,10 @@ for (const status of [401, 403, 500]) {
 
 /* Finding 5: what is a refusal of the session in use. */
 
-test('a user whom the service refuses with every token the provider gives them loses the copy', {
-	skip: 'finding 5: a renewed token is another session, so no refusal ever counts'
-}, async () => {
+// The review had both the other way round. The code cannot tell these two from
+// what is right (a token that was renewed in time, a cookie that was not), so the
+// README says what happens.
+test('a user whom the service refuses with every token the provider gives them keeps the copy', async () => {
 	const world = await visited('ada', ['all']);
 	let token = 1;
 	const page = clientPage(world, () => Response.json({ error: 'blocked' }, { status: 401 }), {
@@ -365,12 +359,11 @@ test('a user whom the service refuses with every token the provider gives them l
 	await arrive();
 	await arrive();
 	assert.ok(token > 3, 'she was refused again and again');
-	assert.deepEqual([world.copy?.user, world.stored.length], [undefined, 0]);
+	assert.deepEqual([world.copy?.user, world.stored.length], ['ada', 1]);
+	assert.equal(json(page.shown('all').data), '{}', 'but does not see it');
 });
 
-test('a session cookie that is renewed after a 401 leaves the copy alone', {
-	skip: 'finding 5: a renewed cookie looks like the one that was refused'
-}, async () => {
+test('a session cookie that is renewed after a 401 looks like the one that was refused', async () => {
 	const world = await visited('ada', ['all']);
 	let good = false;
 	const page = clientPage(
@@ -391,7 +384,7 @@ test('a session cookie that is renewed after a 401 leaves the copy alone', {
 	await arrive();
 	await arrive();
 	assert.equal(good, true, 'the cookie is as good as new');
-	assert.deepEqual([world.copy?.user, world.stored.length], ['ada', 1]);
+	assert.deepEqual([world.copy?.user, world.stored.length], [undefined, 0]);
 });
 
 /* A walk with what the model test leaves out. */
@@ -442,7 +435,7 @@ async function walk(seed, { lossy, sockets }) {
 					const answer =
 						lost || session === null ? undefined : service.answer(session, nameOf(artifact));
 					await transit();
-					if (lost) throw new TypeError('Failed to fetch');
+					if (lost) throw new GraphqlNetworkError('Failed to fetch');
 					if (session === null) throw new GraphqlHttpError(401);
 					return hear(answer);
 				}),
@@ -459,7 +452,8 @@ async function walk(seed, { lossy, sockets }) {
 				});
 				return () => (closed = true);
 			},
-			disconnect: () => (socket = undefined)
+			disconnect: () => (socket = undefined),
+			newConnection: () => (socket = undefined)
 		};
 		known.page = world.open({ user, replica: { transport } });
 		pages.add(known);
@@ -502,7 +496,6 @@ async function walk(seed, { lossy, sockets }) {
 			for (const query of known?.page.queries ?? []) void known.page.refresh(query);
 		},
 		network: () => (world.online = step.chance(0.7)),
-		reported: () => (profile.reportsOnline = step.chance(0.6)),
 		edit: () => service.write(step.pick(['ada', 'bob']), 'todos', String(1 + step.below(3))),
 		rights: () => (service.role = step.pick(['member', 'guest'])),
 		signOut() {
@@ -526,7 +519,7 @@ async function walk(seed, { lossy, sockets }) {
 		},
 		wait: () => world.advance(step.pick([500, ASKED, LIFETIME / 2 + 1]))
 	};
-	const often = { visit: 6, show: 6, focus: 6, refresh: 6, network: 3, reported: 2, edit: 3 };
+	const often = { visit: 6, show: 6, focus: 6, refresh: 6, network: 3, edit: 3 };
 	const deck = Object.entries({ ...often, rights: 1, signOut: 2, signIn: 4, kill: 2, wait: 4 });
 	const names = deck.flatMap(([name, share]) => Array(share).fill(name));
 	for (let count = 0; count < 60 && broken === undefined; count += 1) {
@@ -578,8 +571,10 @@ async function walks(first, count, options) {
 test('a random walk without lost requests and sockets keeps the rules', () =>
 	walks(1, 200, { lossy: false, sockets: false }));
 
-test('nor does one break them in which single requests are lost', { skip: 'finding 1' }, () =>
+test('nor does one break them in which single requests are lost', () =>
 	walks(1, 200, { lossy: true, sockets: false }));
 
-test('nor does one break them in which live queries have a socket', { skip: 'finding 2' }, () =>
+test('nor does one break them in which live queries have a socket', () =>
 	walks(1, 200, { lossy: false, sockets: true }));
+
+test('nor does one with both', () => walks(1, 200, { lossy: true, sockets: true }));

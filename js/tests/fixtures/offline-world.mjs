@@ -3,7 +3,11 @@
  * offline use. Every text a row carries names its user, table, row, life and
  * revision, so a value found on a disk or a screen says where it came from.
  */
-import { DISTRIBUTED_PROTOCOL_VERSION, GraphqlHttpError } from '../../dist/index.js';
+import {
+	DISTRIBUTED_PROTOCOL_VERSION,
+	GraphqlHttpError,
+	GraphqlNetworkError
+} from '../../dist/index.js';
 import { OfflineStore } from '../../dist/offline/store.js';
 import { createDistributedReplica } from '../../dist/replica/index.js';
 import { FakeProfile, macrotask } from './fake-browser.mjs';
@@ -212,8 +216,12 @@ export class Service {
 		};
 	}
 
-	text(user, table, row) {
-		return `${user}/${table}/${row.id}@${row.incarnation}.${row.revision}`;
+	text(user, table, { id, incarnation, revision }) {
+		return `${user}/${table}/${id}@${incarnation}.${revision}`;
+	}
+
+	count(user, todos) {
+		return `${user}/count/${todos}`;
 	}
 
 	/** The data of a query and, for each row in it, its evidence. */
@@ -267,7 +275,7 @@ export class Service {
 			pins: () => ({
 				todos: todos(all, ['id', 'title'], (todo, path) => ({ pinned: pinned(todo, path) }))
 			}),
-			count: () => ({ todo_count: { count: `${user}/count/${live('todos').length}` } }),
+			count: () => ({ todo_count: { count: this.count(user, live('todos').length) } }),
 			private: () => ({
 				todos: todos(all, ['id', 'title'], (todo, path) => ({
 					secrets: nested('secrets', 'Secret', todo, [...path, 'secrets'])
@@ -330,6 +338,8 @@ export class World {
 	transit = (leg) => (leg === 'there' ? 1 : 0);
 	/** The server cannot answer at the moment. */
 	failing = false;
+	/** Whether this one request is lost, though there is a network. */
+	loses = () => false;
 	#held;
 
 	open(options) {
@@ -450,10 +460,10 @@ export class Page {
 				await this.#world.arrival();
 				answers.push({ page: this, query, outcome, scope: extensions?.distributed, data, at, sent });
 			};
-			const { online, session, failing } = this.#world;
-			if (!online) {
+			const { session, failing } = this.#world;
+			if (!this.#world.online || this.#world.loses()) {
 				await said('unreached');
-				throw new TypeError('fetch failed');
+				throw new GraphqlNetworkError(new TypeError('fetch failed'));
 			}
 			if (session === null) {
 				await said('refused');
@@ -481,8 +491,12 @@ export class Page {
 		return watch;
 	}
 
+	watch(query) {
+		return this.#watches.get(query);
+	}
+
 	shown(query) {
-		return this.#watches.get(query)?.get();
+		return this.watch(query)?.get();
 	}
 
 	get queries() {

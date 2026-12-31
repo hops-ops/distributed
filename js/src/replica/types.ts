@@ -714,6 +714,11 @@ export type ReplicaTransport = {
 	 * One may still speak for the user who was signed in then.
 	 */
 	disconnect?(): void;
+	/**
+	 * Whatever is subscribed to from now on gets a connection that begins from now
+	 * on, for the server takes the session of a connection when that begins.
+	 */
+	newConnection?(): void;
 };
 
 export type ReplicaStatus = 'loading' | 'ready' | 'stale' | 'error';
