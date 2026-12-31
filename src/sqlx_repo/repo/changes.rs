@@ -205,12 +205,12 @@ pub struct Entries {
 impl Entries {
     /// From rows of `complete` and `cursor`, the same in each, and `position`
     /// and `change`, which are `NULL` in the only row if there is no entry.
-    pub(crate) fn read<R: Row>(rows: Vec<R>) -> Result<Self, sqlx::Error>
+    pub(crate) fn read<Change, R: Row>(rows: Vec<R>) -> Result<Self, sqlx::Error>
     where
         for<'r> bool: Type<R::Database> + sqlx::Decode<'r, R::Database>,
         for<'r> i64: Type<R::Database> + sqlx::Decode<'r, R::Database>,
         for<'r> String: Type<R::Database> + sqlx::Decode<'r, R::Database>,
-        for<'r> Vec<u8>: sqlx::Decode<'r, R::Database>,
+        for<'r> Change: sqlx::Decode<'r, R::Database> + Into<Vec<u8>>,
         for<'n> &'n str: sqlx::ColumnIndex<R>,
     {
         let first = rows.first().ok_or(sqlx::Error::RowNotFound)?;
@@ -222,8 +222,8 @@ impl Entries {
         for row in &rows {
             if let Some(position) = row.try_get("position")? {
                 // Unchecked: SQLite stores bytes in a column of text.
-                let change = row.try_get_unchecked("change")?;
-                entries.changes.push((position, change));
+                let change: Change = row.try_get_unchecked("change")?;
+                entries.changes.push((position, change.into()));
             }
         }
         Ok(entries)

@@ -543,41 +543,137 @@ mod postgres {
         }
     }
 
-    /// Not even with the statistics that a bulk insert leaves, which say that
-    /// any transaction may have written all of it.
+    /// How a feed comes to be full, and what the planner then believes: that one
+    /// transaction wrote it all, or that hardly a row is in it.
+    const FILLED: [&[&str]; 2] = [
+        &[AT_ONCE, "ANALYZE distributed_read_model_changes"],
+        &[
+            AT_ONCE,
+            "DELETE FROM distributed_read_model_changes WHERE xid <> '0'",
+            "VACUUM (ANALYZE, TRUNCATE off) distributed_read_model_changes",
+            "DO $$ BEGIN FOR n IN 1..16384 LOOP \
+               INSERT INTO distributed_read_model_changes (change) \
+               VALUES ('{\"tables\":[\"todos\"]}'); \
+               COMMIT; END LOOP; END $$",
+        ],
+    ];
+    const AT_ONCE: &str = "INSERT INTO distributed_read_model_changes (change) \
+         SELECT '{\"tables\":[\"todos\"]}' FROM generate_series(1, 65536)";
+    const ONE: &str = "INSERT INTO distributed_read_model_changes (change) VALUES ('{}')";
+
+    /// A full feed, a pool of one connection to it, and a transaction that has
+    /// been open since before the first entry.
+    async fn full_feed(
+        filled: &[&'static str],
+    ) -> Option<(impl Sized, sqlx::PgPool, sqlx::PgConnection)> {
+        let (schema, here, there) = schema().await?;
+        let mut older = there.pool().acquire().await.unwrap().detach();
+        let begin = "BEGIN; SELECT pg_current_xact_id()";
+        sqlx::raw_sql(begin).execute(&mut older).await.unwrap();
+        let options = here.pool().connect_options().as_ref().clone();
+        let one = sqlx::postgres::PgPoolOptions::new().max_connections(1);
+        let pool = one.connect_with(options).await.unwrap();
+        let alone = "SET synchronous_commit = off; \
+             ALTER TABLE distributed_read_model_changes SET (autovacuum_enabled = off)";
+        for sql in [&[alone], filled].concat() {
+            sqlx::raw_sql(sql).execute(&pool).await.unwrap();
+        }
+        Some((schema, pool, older))
+    }
+
+    /// How often this connection has read the feed from end to end, and how many
+    /// blocks of it and its indexes it has asked for. That is exact between two
+    /// calls in one transaction. The counts that all can see come in late: each
+    /// connection adds its own when it is idle, and not more than once a second.
+    async fn reads(connection: &mut sqlx::PgConnection) -> (i64, i64) {
+        let reads = "SELECT pg_stat_get_xact_numscans(feed), \
+               (pg_stat_get_xact_blocks_fetched(feed) + ( \
+                 SELECT SUM(pg_stat_get_xact_blocks_fetched(indexrelid)) \
+                 FROM pg_index WHERE indrelid = feed))::bigint \
+             FROM (SELECT 'distributed_read_model_changes'::regclass::oid AS feed) AS feed";
+        sqlx::query_as(reads).fetch_one(connection).await.unwrap()
+    }
+
+    /// Enough for a handful of index lookups, one for each of `ids`, and a few
+    /// blocks for each of `entries`. The full feed has 900.
+    fn assert_brief(what: &str, before: (i64, i64), after: (i64, i64), ids: usize, entries: usize) {
+        assert_eq!(after.0, before.0, "{what} read the whole feed");
+        let (blocks, enough) = (after.1 - before.1, 24 + 4 * ids + 8 * entries);
+        assert!(
+            blocks <= enough as i64,
+            "{what} read {blocks} blocks, not {enough}"
+        );
+    }
+
+    /// Whatever the planner believes, and also while a transaction is open that
+    /// is older than all there is: that is no news.
     #[tokio::test]
-    async fn a_look_never_reads_the_whole_feed() {
-        let Some((_schema, here, there)) = schema().await else {
-            return;
-        };
-        sqlx::raw_sql(
-            "INSERT INTO distributed_read_model_changes (change) \
-             SELECT '{\"tables\":[\"todos\"]}' FROM generate_series(1, 65536); \
-             ANALYZE distributed_read_model_changes",
-        )
-        .execute(there.pool())
-        .await
-        .unwrap();
-        let mut follower = sqlx::Postgres::follower(here.pool()).await.unwrap();
-        let mut cursor = None;
-        for _ in 0..20 {
-            // Enough for the server to settle on a plan.
-            let look = sqlx::Postgres::look(&mut follower, cursor.as_deref());
-            cursor = look.await.unwrap().cursor;
+    async fn a_look_reads_no_more_than_is_new() {
+        for filled in FILLED {
+            let Some((_schema, pool, mut older)) = full_feed(filled).await else {
+                return;
+            };
+            let mut follower = sqlx::Postgres::follower(&pool).await.unwrap();
+            let mut last = sqlx::Postgres::look(&mut follower, None).await.unwrap();
+            let mut look = async |what| {
+                let cursor = last.cursor.take().unwrap();
+                let running = cursor.split([':', ',']).skip(2).count();
+                sqlx::raw_sql("BEGIN").execute(&mut follower).await.unwrap();
+                let before = reads(&mut follower).await;
+                let look = sqlx::Postgres::look(&mut follower, Some(&cursor));
+                last = look.await.unwrap();
+                assert!(last.complete);
+                let after = reads(&mut follower).await;
+                sqlx::raw_sql("COMMIT")
+                    .execute(&mut follower)
+                    .await
+                    .unwrap();
+                assert_brief(what, before, after, running, last.changes.len());
+                last.changes.len()
+            };
+            // Of a prepared statement, the sixth has the plan that stays.
+            for _ in 0..10 {
+                assert_eq!(look("a look at nothing new").await, 0);
+            }
+            for _ in 0..30 {
+                sqlx::raw_sql(ONE).execute(&pool).await.unwrap();
+                assert_eq!(look("a look at one commit").await, 1);
+            }
+            let end = sqlx::raw_sql(sqlx::AssertSqlSafe(format!("{ONE}; COMMIT")));
+            end.execute(&mut older).await.unwrap();
+            assert_eq!(look("a look at the older transaction").await, 1);
         }
-        let scans = "SELECT pg_stat_force_next_flush(); \
-             SELECT seq_scan FROM pg_stat_user_tables \
-             WHERE relid = 'distributed_read_model_changes'::regclass";
-        let scans = async |follower: &mut sqlx::PgConnection| -> i64 {
-            let row = sqlx::raw_sql(scans).fetch_all(follower).await.unwrap();
-            row.last().unwrap().get(0)
-        };
-        let before = scans(&mut follower).await;
-        for _ in 0..20 {
-            let look = sqlx::Postgres::look(&mut follower, cursor.as_deref());
-            cursor = look.await.unwrap().cursor;
+    }
+
+    /// Nor does a deletion read what stays.
+    #[tokio::test]
+    async fn a_deletion_reads_no_more_than_it_deletes() {
+        for filled in FILLED {
+            let Some((_schema, pool, mut older)) = full_feed(filled).await else {
+                return;
+            };
+            // All on the pool's one connection.
+            let prune = async |what| {
+                sqlx::raw_sql("BEGIN").execute(&pool).await.unwrap();
+                let before = reads(&mut pool.acquire().await.unwrap()).await;
+                let pruned = sqlx::Postgres::prune(&pool, 1_000, PRUNED_AT_ONCE);
+                let pruned = pruned.await.unwrap() as usize;
+                let after = reads(&mut pool.acquire().await.unwrap()).await;
+                sqlx::raw_sql("COMMIT").execute(&pool).await.unwrap();
+                assert_brief(what, before, after, 0, pruned);
+                pruned
+            };
+            for _ in 0..10 {
+                // It could yet commit an entry older than all of these.
+                assert_eq!(prune("a deletion that has to wait").await, 0);
+            }
+            sqlx::raw_sql("COMMIT").execute(&mut older).await.unwrap();
+            // Of the entries of one transaction all stay or none.
+            sqlx::raw_sql(ONE).execute(&pool).await.unwrap();
+            for _ in 0..10 {
+                prune("a deletion").await;
+            }
         }
-        assert_eq!(scans(&mut follower).await, before);
     }
 
     /// The server at the other end of the next connection may have lost what

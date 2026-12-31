@@ -122,7 +122,7 @@ impl crate::sqlx_repo::repo::SqlxRepoBackend for Sqlite {
                ON feed.complete AND entry.position > CAST($1 AS INTEGER) \
              ORDER BY entry.position",
         );
-        Entries::read(rows.bind(cursor).fetch_all(&mut *connection).await?)
+        Entries::read::<Vec<u8>, _>(rows.bind(cursor).fetch_all(&mut *connection).await?)
     }
 
     async fn prune(pool: &SqlitePool, retained: i64, at_once: i64) -> Result<u64, sqlx::Error> {
