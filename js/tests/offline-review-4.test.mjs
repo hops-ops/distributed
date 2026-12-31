@@ -36,7 +36,9 @@ function answerByHand(world) {
 			answer: (as = user) => resolve(answer(as, query)),
 			unreached: () => reject(new TypeError('Failed to fetch'))
 		});
-		return promise;
+		// Not a reason for `advance` to wait.
+		world.profile.busy -= 1;
+		return promise.finally(() => (world.profile.busy += 1));
 	};
 	return waiting;
 }
@@ -243,5 +245,87 @@ for (const [what, answers] of Object.entries(SIGNED_OUT)) {
 		await world.advance(SAVED);
 		assert.deepEqual([world.copy?.user, world.stored.length], [undefined, 0]);
 		assert.equal(world.head.count, count, 'nor for a while');
+	});
+}
+
+/* 3. The copy on the screen of a page that has a network. */
+
+/** A page of a real client whose requests `answer`. */
+function clientPage(world, answer) {
+	const page = world.open({ offline: false });
+	const { setTimeout, clearTimeout } = page.tab;
+	const client = createDistributedClient({
+		url: 'http://service/graphql',
+		onAuthError: () => undefined,
+		session: { getAuth: () => ({}) },
+		fetch: async (_, { body }) => answer(/^\w+ (\w+)/.exec(JSON.parse(body).query)[1]),
+		replica: {
+			scheduler: { now: () => world.profile.clock.now(), setTimeout, clearTimeout },
+			random: () => 0
+		}
+	});
+	page.replica = client.replica;
+	return page;
+}
+
+const COPIED = /(?:ada|bob)\//;
+
+test('while an answer can still come after a request was lost, nothing of the copy is shown', async () => {
+	// Bob is signed in, and the application remembers ada.
+	const world = await visited('ada', ['all']);
+	world.session = 'bob';
+	const page = world.open({ user: 'ada' });
+	const waiting = answerByHand(world);
+	page.render('all');
+	await arrive();
+	waiting.get('all').unreached();
+	waiting.delete('all');
+	await world.advance(ASKED);
+	assert.ok(waiting.has('all'), 'the network is back, and the store has asked again');
+	const shown = [];
+	for (let second = 0; second < 30; second += 1) {
+		await world.advance(1_000);
+		shown.push(json(page.shown('all').data));
+	}
+	waiting.get('all').answer();
+	await arrive();
+	assert.match(json(page.shown('all').data), /bob\//);
+	assert.deepEqual(shown.filter((data) => COPIED.test(data)).length, 0, "seconds of ada's rows");
+});
+
+test('a page that has a network again does not go on showing the copy', async () => {
+	const world = await visited('ada', ['all', 'count', 'open']);
+	const page = world.open();
+	page.render('count');
+	await world.advance(SAVED);
+	world.online = false;
+	page.render('all');
+	// A train ride: the browser is connected to its network all the while.
+	await world.advance(5 * 60_000 + 20_000);
+	assert.equal(page.shown('all').stale, true);
+	world.online = true;
+	let seconds = 0;
+	for (; seconds < 120 && page.shown('all').stale; seconds += 1) {
+		// What else is on the page the server answers at once, over and over.
+		await page.refresh('count');
+		await world.settle();
+		assert.equal(page.shown('count').status, 'ready');
+		await world.advance(1_000);
+	}
+	assert.ok(seconds <= 3, `the copy stays for ${seconds} s beside answers of the server`);
+});
+
+for (const status of [401, 403, 500]) {
+	test(`an answer that says no (${status}, "errors" as text) is no missing network`, async () => {
+		const world = await visited('ada', ['all']);
+		const page = clientPage(world, () =>
+			Response.json({ errors: 'session ended' }, { status })
+		);
+		page.openOffline('ada');
+		page.render('all');
+		await arrive();
+		await arrive();
+		assert.equal(json(page.shown('all').data), '{}');
+		if (status < 500) assert.equal(world.copy, undefined, 'and a refusal deletes the copy');
 	});
 }

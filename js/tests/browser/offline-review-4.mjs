@@ -1,6 +1,12 @@
 /**
- * The first finding of the fourth review, in a real Chromium with its own disk.
- * Bob's copy is on the disk; ada is signed in, and the application names her.
+ * Two findings of the fourth review, in a real Chromium with its own disk.
+ *
+ * 1. A proxy in front of the service answers a session that has ended with a
+ * redirect to the sign-in page of another origin, as such proxies do. `fetch`
+ * follows it, may not read it, and rejects with the `TypeError` that the store
+ * takes for a missing network. Fails if the copy is then on the screen.
+ *
+ * 2. Bob's copy is on the disk; ada is signed in, and the application names her.
  * She turns to the tab, one of its requests is lost, and another is answered a
  * moment later. Fails if a row of bob's is ever on her screen.
  *
@@ -8,12 +14,41 @@
  *     node tests/browser/offline-review-4.mjs
  */
 import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
 import { close, inContext, open, wait } from './chromium.mjs';
 
 const ROUNDS = Number(process.env.ROUNDS ?? 5);
 const shown = {};
+const failed = [];
 let bobs = 0;
+/** Another origin, for it has another port. */
+let visits = 0;
+const provider = createServer((_, response) => {
+	visits += 1;
+	response.end('Sign in');
+});
+await new Promise((resolve) => provider.listen(0, resolve));
+const signIn = `http://localhost:${provider.address().port}/sign-in`;
 try {
+	await inContext(async (context) => {
+		await open(context, { user: 'ada', session: 'ada' });
+		await wait(500);
+		const page = await open(context, { user: 'ada', session: null }, ['all'], (page) =>
+			page.route('**/alive*', (route) =>
+				route.fulfill({ status: 302, headers: { location: signIn } })
+			)
+		);
+		await wait(500);
+		const [screen, state, why] = await page.evaluate(async () => [
+			shown(),
+			offline.get(),
+			await fetch('/alive?0').catch(({ name, message }) => `${name}: ${message}`)
+		]);
+		console.log('redirected to a sign-in page of another origin:', why, screen, state);
+		assert.ok(visits > 0, 'the request got as far as the sign-in page');
+		if (screen.includes('ada/')) failed.push('the copy is on the screen of a page with a network');
+	});
+
 	for (const later of [0, 1, 2, 5, 10]) {
 		for (let round = 0; round < ROUNDS; round += 1) {
 			await inContext(async (context) => {
@@ -52,7 +87,9 @@ try {
 		}
 	}
 	console.log(`bob's rows on ada's screen, of ${ROUNDS} rounds each, by ms between the two:`, shown);
-	assert.equal(bobs, 0);
+	if (bobs > 0) failed.push("a row of bob's is on ada's screen");
+	assert.deepEqual(failed, []);
 } finally {
+	provider.close();
 	await close();
 }
