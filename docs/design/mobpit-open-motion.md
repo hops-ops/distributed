@@ -99,6 +99,27 @@ support points, including double-legs at both edges of the mat. They
 cannot rule out mesh intersections or drift in every frame, outfit and
 viewing angle.
 
+## Preview equipment
+
+The [prop module](../../examples/game/renderer/vesper/motion/preview-props.mjs)
+creates original geometry for the offline Open Motion viewer. It runs only
+in the preview. Open Mat keeps its unarmed rules and the motion banks retain
+their original samples.
+
+Use **With props** in the source list. Toggle **Props** at a paused frame
+to compare the original pose. Handheld items use the wrist and finger bases.
+Ladder and beam studies add travel and fit nearby hands or feet. Throw and
+pickup timing is estimated from the hand path. Check the release, support
+hand and shoe contacts on both characters before using a clip in a game.
+
+For another Three.js viewer, call `propFor(row)` with the source record.
+`mountProps(THREE, scene, row, rig, pose)` builds a prop for each performer.
+The rig supplies a dedicated base group at the origin, the hips rest vector,
+22 Vesper body bones and 30 finger bones ordered right then left, thumb to
+pinky. The pose callback samples normalized clip time without rendering.
+Restore the original local transforms before each `update(time, visible)`
+and call `dispose()` on clip changes. Unmapped clips return null.
+
 ## Intake for the next batch
 
 A free download or a code license alone is insufficient evidence that
