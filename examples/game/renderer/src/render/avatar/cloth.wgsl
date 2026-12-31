@@ -198,6 +198,7 @@ fn vesper_jersey(s:VertexOut,cloth_in:VesperWeave)->VesperWeave {
         return cloth;
     }
     cloth.albedo*=1.-.09*groove;
+    thrown_in=.3;
 
     // The ends of both pieces lie under the back, 7 mm wide, and lift it. A sleeve
     // starts under the edge of the body, which stands a millimetre above it.

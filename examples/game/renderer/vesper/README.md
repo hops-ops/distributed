@@ -305,6 +305,10 @@ where they are gone, the lapped seams, the ribs of the band and the two rows of 
 of a hem. All of that is relief and is drawn in the creator only. In the pit a shirt keeps
 its shape and a darker line in its seams and along its hems, up to 10 m away.
 
+What shades a fold in a white shirt is white cloth in the light of the lamps, and throws
+some of it back. `thrown_in` adds that in the creator, where little of the sky is seen
+([stage.wgsl](../src/render/stage.wgsl)). Without it a fold is a gray smear.
+
 The fine drape has 29,000 triangles on Kael and 28,400 on Lyra, the other 9,700 and
 9,600, and the two put 1.6 MB and 0.7 MB into the download. After a change, look at both
 with the arms down, up and in a guard, from the back as well.
