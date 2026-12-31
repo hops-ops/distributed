@@ -508,6 +508,35 @@ test('animals keep off a cliff, however a player drives them', { skip: !built &&
 	assert.ok(farthest > 5, `the farthest went ${farthest} m`);
 });
 
+test('animals move a little every frame, also far from the player', { skip: !built && 'run `npm run build:renderer`', timeout: 120_000 }, async () => {
+	const room = { seed: 11, x: 4, y: -9, size: 40, biome: 2, city: false, obstacles: [] };
+	const noon = { hour: 13, year: 0.3, weather: 'fair' };
+	// Where the renderer is told each animal's first bone is, frame by frame.
+	const tracks = new Map();
+	const view = { ...plain(), faunaPose: (id, level, bones) => (bones.length && (tracks.get(id) ?? tracks.set(id, []).get(id)).push([bones[12], bones[14]]), true) };
+	const life = wildlife(fauna.href, { read: file });
+	// The player stands in a corner, far from most of them. Four frames to a step of animaJS.
+	const corner = { id: 'me', x: 19, y: 19 };
+	await arrive(life, view, room, noon, [corner]);
+	for (let n = 0; n < 2400; n++) life.frame(view, room, noon, 1 / 120, corner, [corner]);
+	let [longest, underWay, still] = [0, 0, 0];
+	for (const track of tracks.values()) {
+		const steps = track.slice(1).map(([x, z], i) => Math.hypot(x - track[i][0], z - track[i][1]));
+		longest = Math.max(longest, ...steps);
+		for (let i = 4; i + 4 < track.length; i++) {
+			// Under way: 2 cm in eight frames is a slow walk.
+			if (Math.hypot(track[i + 4][0] - track[i - 4][0], track[i + 4][1] - track[i - 4][1]) < 0.02) continue;
+			underWay++;
+			if (steps[i] < 1e-7) still++;
+		}
+	}
+	assert.ok(underWay > 2000, `${underWay} frames under way`);
+	// Drawn at its last step an animal stands still three frames in four.
+	assert.ok(still < underWay / 20, `${still} of ${underWay} frames under way moved nothing`);
+	// The fastest runs 14 m/s, 12 cm a frame. A step of a far animal undrawn is 0.3 m and more.
+	assert.ok(longest < 0.15, `an animal moved ${longest.toFixed(2)} m in one frame`);
+});
+
 test('horses across a hillside stand upright with their hooves on it', { skip: !built && 'run `npm run build:renderer`', timeout: 120_000 }, async () => {
 	const room = { seed: 3, x: 0, y: 0, size: 40, biome: 2, city: false, obstacles: [] };
 	const noon = { hour: 13, year: 0.3, weather: 'fair' };

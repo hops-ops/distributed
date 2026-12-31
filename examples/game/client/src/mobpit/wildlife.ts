@@ -422,7 +422,10 @@ export type Observer = { id: string; x: number; y: number };
 type Actor = { id: string; key: string; x: number; z: number; removed?: boolean };
 type World = {
 	actors: Actor[];
-	time: number;
+	/** Seconds stepped, and those waiting for the next whole tick. */
+	elapsed: number;
+	/** Where an actor is between its last two steps, written into `out`. */
+	interpolate(id: string, out: object): unknown;
 	step(dt: number, context: { eye?: Vec; players?: { id: string; x: number; z: number; radius: number; noise: number }[] }): number;
 	setSite(site: Climate): void;
 };
@@ -480,6 +483,8 @@ async function runtime(root: string, read: Read): Promise<Runtime> {
 // Near meshes have about fifty thousand triangles with their strands. Only
 // the closest few animals use them, and only inside this many body spans.
 const NEAR_SPANS = 8;
+/** Seconds in a step of animaJS. */
+const TICK = 1 / 30;
 const NEAR_ANIMALS = 6;
 const LIMIT = 24;
 /** Milliseconds before a failed near model is asked for again. */
@@ -488,7 +493,8 @@ const RETRY = 10_000;
 /** Where to look for a finished floor, in room sizes from the centre. */
 const PROBES = [[0, 0], [0.25, 0.25], [-0.25, 0.25], [0.25, -0.25], [-0.25, -0.25]] as const;
 
-type Animal = { actor: Actor; id: number; level: Model; sample: ReturnType<Runtime['sampler']>; shown: number; up: number; lean: number; pitch: number };
+/** `between` is the actor as it is drawn: where it is between its steps. */
+type Animal = { actor: Actor; between: Actor; id: number; level: Model; sample: ReturnType<Runtime['sampler']>; shown: number; up: number; lean: number; pitch: number };
 type Stage = { key: string; world: World; animals: Animal[]; climate: string; land: ReturnType<typeof terrain>; ground(level: Model): unknown; water: unknown };
 
 /** Wildlife for the focus room. `frame` is called once per rendered frame.
@@ -642,7 +648,11 @@ export function wildlife(root: string, { read = download, picture = decode, only
 			seed: roomSeed(room.seed, room.x, room.y), limit: LIMIT, site: here, animals, walkable,
 			bounds: { minX: EDGE - half, maxX: half - EDGE, minZ: EDGE - half, maxZ: half - EDGE },
 			// Nothing walks in through a wall. A room keeps the animals it starts with.
-			immigration: 1e9, calm: 0.5
+			immigration: 1e9, calm: 0.5,
+			// animaJS steps an animal 7 m from everybody ten times a second and
+			// one 26 m away twice, and it jumps when it is woken between two such
+			// steps. A room is in sight from end to end: all step at the full rate.
+			near: 2 * room.size, far: 2 * room.size
 		});
 		// A standing animal takes the slope of the ground between its feet,
 		// not of the half metre under its middle.
@@ -653,7 +663,8 @@ export function wildlife(root: string, { read = download, picture = decode, only
 			key, world, land, ground, water, climate: JSON.stringify({ ...climate(conditions), hour: Math.floor(here.hour) }),
 			animals: world.actors.map((actor) => {
 				const level = levels.get(actor.key)!;
-				return { actor, level, id: view.faunaSpawn(actor.key), sample: run.sampler({ world, actor, model: level, ground: ground(level), water }), shown: -1, up: 0, lean: 0, pitch: 0 };
+				const between = Object.create(actor) as Actor;
+				return { actor, between, level, id: view.faunaSpawn(actor.key), sample: run.sampler({ world, actor: between, model: level, ground: ground(level), water }), shown: -1, up: 0, lean: 0, pitch: 0 };
 			})
 		};
 	}
@@ -703,13 +714,12 @@ export function wildlife(root: string, { read = download, picture = decode, only
 				const arrived = models.get(animal.actor.key)!;
 				if (arrived !== animal.level) {
 					animal.level = arrived;
-					animal.sample = run.sampler({ world: stage.world, actor: animal.actor, model: arrived, ground: stage.ground(arrived), water: stage.water });
+					animal.sample = run.sampler({ world: stage.world, actor: animal.between, model: arrived, ground: stage.ground(arrived), water: stage.water });
 				}
-				const d = distance(animal);
-				// Distant animals are posed every second or fourth frame, in turns.
-				const every = d < 14 ? 1 : d < 26 ? 2 : 4;
-				if ((tick + animal.id) % every) continue;
-				const pose = animal.actor.removed ? null : animal.sample(stage.world.time);
+				// animaJS steps thirty times a second. Drawn at its last step an
+				// animal would move in jumps, so it is drawn on its way there, one
+				// tick behind, as animaJS's own layer draws it.
+				const pose = animal.actor.removed || !stage.world.interpolate(animal.actor.id, animal.between) ? null : animal.sample(Math.max(0, stage.world.elapsed - TICK));
 				if (!pose || pose.visible === false) {
 					if (animal.shown >= 0) view.faunaPose(animal.id, FAR, empty);
 					animal.shown = -1;
