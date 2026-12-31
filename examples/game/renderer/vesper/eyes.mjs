@@ -13,7 +13,8 @@ const BALL = 14.6,
 	PUPIL = 1.65,
 	// Of the map: it lies flat on the front of the eye.
 	WIDTH = 29;
-const WHITE = [0.355, 0.33, 0.29];
+// In the light of day. The creator's lamps get less of it back (eye.wgsl).
+const WHITE = [0.62, 0.59, 0.55];
 // How much of the light on the white beside it an iris gives back, by the distance from
 // the middle. With these numbers ours is in the fitting room's Portrait light what the one
 // in the person's portraits is: olive around a brown pupil, and greyer at the edge. The
@@ -340,19 +341,22 @@ function lids(face, middle, outward) {
 
 // The studio has darkened the skin by how little of the sky it sees, and the lids to a
 // tenth. But a ball that is nearly white lies against them, and light goes through them:
-// what shades a lid is the brow, and the renderer knows that.
-function lighten({ position, color }, middle, outward) {
+// what shades a lid is the brow, and the renderer knows that. This is for the lamps of the
+// creator, and in alpha: the sun of the pit makes orange bands of lids without their shade.
+function lighten({ position, color }, middle, outward, deep) {
 	const p = new T.Vector3(),
 		near = [];
 	for (let i = 0; i < position.count; i++) {
 		p.fromBufferAttribute(position, i).sub(middle).multiplyScalar(1000);
-		if (p.z > -8 && p.length() < BALL + 24) near.push([i, p.length() - BALL, Math.hypot(p.x * outward - 19, p.y + 3)]);
+		if (p.z > -12 && p.length() < BALL + 24) near.push([i, p.length() - BALL, p.x * outward, p.y]);
 	}
-	const open = Math.max(...near.map(([i]) => color.getX(i)));
-	for (const [i, away, corner] of near) {
-		// The hollow beside the outer corner gets light from the skin around it.
-		const more = mix(1, open / color.getX(i), 0.85 * (1 - step(10, 24, away))) * (1 + 0.4 * Math.exp(-sq(corner / 9)));
-		color.setXYZ(i, color.getX(i) * more, color.getY(i) * more, color.getZ(i) * more);
+	const open = Math.max(...near.map(([i]) => color.getW(i)));
+	for (const [i, away, x, y] of near) {
+		// Two hollows get light from the skin around them, which no lamp of ours gives: beside
+		// the outer corner, and between the nose and the brow, the deeper the more.
+		const spot = (at, up, wide, high) => Math.exp(-sq((x - at) / wide) - sq((y - up) / high));
+		const more = mix(1, open / color.getW(i), 0.85 * (1 - step(10, 24, away))) * (1 + 0.6 * spot(20, -1, 10, 10) + deep * spot(-17, 9, 11, 8));
+		color.setW(i, color.getW(i) * more);
 	}
 }
 
@@ -370,7 +374,11 @@ export function eyes(ctx, name) {
 			middle = ctx.joints[joint];
 		return { outward, middle, lid: lids(face, middle, outward) };
 	});
-	for (const { middle, outward } of sides) lighten(face.attributes, middle, outward);
+	const { color } = face.attributes;
+	const tone = new T.Float32BufferAttribute(new Float32Array(4 * color.count), 4);
+	for (let i = 0; i < color.count; i++) tone.setXYZW(i, color.getX(i), color.getY(i), color.getZ(i), color.getX(i));
+	face.setAttribute('color', tone);
+	for (const { middle, outward } of sides) lighten(face.attributes, middle, outward, ctx.options.frame === 'female' ? 0.2 : 0.7);
 	const up = new T.Quaternion().setFromAxisAngle(new T.Vector3(1, 0, 0), -UP);
 	for (const { tracks } of ctx.clips)
 		for (const { name, values } of tracks)
