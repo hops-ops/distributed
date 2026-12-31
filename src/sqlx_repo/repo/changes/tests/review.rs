@@ -599,28 +599,28 @@ mod postgres {
     }
 
     /// A dump of a feed that was pruned, restored into a younger cluster: its
-    /// entries come from transactions that this cluster has yet to run.
+    /// entries come from transactions that this cluster has yet to run. No look
+    /// takes that for a gap, or it would wake every live read again and again.
     #[tokio::test]
     async fn a_restored_feed_is_quiet_while_nobody_writes() {
-        let Some((_schema, here, there, _)) = schema().await else {
+        let Some((_schema, _here, there, _)) = schema().await else {
             return;
         };
+        let pool = there.pool();
         sqlx::query("UPDATE distributed_read_model_changes SET xid = '1000000000000'")
-            .execute(there.pool())
+            .execute(pool)
             .await
             .unwrap();
-        let mut changes = here.read_model_changes();
-        assert!(next(&mut changes).await.is_empty());
-        tokio::time::sleep(Duration::from_secs(16)).await;
-        let mut again = 0;
-        loop {
-            match changes.try_recv() {
-                Ok(_) => again += 1,
-                Err(broadcast::error::TryRecvError::Lagged(missed)) => again += missed,
-                Err(_) => break,
-            }
+        let mut follower = sqlx::Postgres::follower(pool).await.unwrap();
+        let mut last = sqlx::Postgres::look(&mut follower, None).await.unwrap();
+        for _ in 0..3 {
+            let pruned = sqlx::Postgres::prune(pool, 0, PRUNED_AT_ONCE).await;
+            assert_eq!(pruned.unwrap(), 0);
+            let look = sqlx::Postgres::look(&mut follower, last.cursor.as_deref());
+            last = look.await.unwrap();
+            assert!(last.complete, "nothing is missing");
+            assert_eq!(last.changes, []);
         }
-        assert_eq!(again, 0, "times that anything may have changed");
     }
 
     /// Two commits that it is time to prune after, where the server's default is
