@@ -1763,6 +1763,19 @@ async fn exercise_query_transport(db: Db, mode: QueryGatewayMode) {
         ))
         .await
         .unwrap();
+    // The server pings a quiet socket every third of its idle timeout, which a
+    // slow run of this test reaches. A ping is no frame.
+    async fn text<S>(socket: &mut S) -> String
+    where
+        S: futures_util::Stream<Item = Result<WsMessage, tokio_tungstenite::tungstenite::Error>>
+            + Unpin,
+    {
+        loop {
+            if let WsMessage::Text(text) = socket.next().await.unwrap().unwrap() {
+                return text.to_string();
+            }
+        }
+    }
     let mut frames = Vec::new();
     for position in 1..=3 {
         if position > 1 {
@@ -1774,12 +1787,8 @@ async fn exercise_query_transport(db: Db, mode: QueryGatewayMode) {
             )
             .await;
         }
-        let frame = tokio::time::timeout(HUNG, socket.next())
-            .await
-            .unwrap()
-            .unwrap()
-            .unwrap();
-        let frame: Value = serde_json::from_str(frame.to_text().unwrap()).unwrap();
+        let frame = tokio::time::timeout(HUNG, text(&mut socket)).await.unwrap();
+        let frame: Value = serde_json::from_str(&frame).unwrap();
         assert_eq!(frame["id"], "live-proof");
         assert_eq!(frame["type"], "next");
         let title = if position == 1 {
@@ -1806,7 +1815,7 @@ async fn exercise_query_transport(db: Db, mode: QueryGatewayMode) {
             distributed::read_model::ReadModelChange::new(["causal_query_views"]),
         );
         assert!(
-            tokio::time::timeout(Duration::from_millis(350), socket.next())
+            tokio::time::timeout(Duration::from_millis(350), text(&mut socket))
                 .await
                 .is_err(),
             "nothing was committed since position {position}"
@@ -3463,6 +3472,12 @@ async fn worker_live_coordinator_uses_actual_oidc_origin() {
 
 #[cfg(feature = "gateway-graphql-native")]
 on_each_dialect! {
+    tenants::{
+        an_answer_kept_for_one_tenant_is_not_given_to_another,
+        two_tenants_who_ask_at_once_do_not_share_the_answer,
+        two_tenants_do_not_share_a_live_read_of_the_gateway,
+        a_commit_of_one_tenant_reaches_no_live_read_of_another,
+    }
     upstream::{
         a_quiet_subscriber_gets_the_next_change_embedded,
         a_quiet_subscriber_gets_the_next_change_remote,
@@ -3524,4 +3539,5 @@ on_each_dialect! {
 }
 
 mod load;
+mod tenants;
 mod upstream;

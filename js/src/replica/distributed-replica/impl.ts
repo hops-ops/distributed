@@ -829,6 +829,7 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 	#closeAuthorizationGeneration(): void {
 		this.#authority.close();
 		this.#live.closeTransports();
+		this.#live.disconnect();
 	}
 
 	#writeCanonicalResult<TData, TVariables extends GraphqlVariables>(

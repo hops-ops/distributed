@@ -122,15 +122,11 @@ async function nextUserOfOnePage({ mounted }) {
 	return { world, page, sockets, shown };
 }
 
-test(
-	'the live query of the next user of a page is not answered for the user before',
-	{ skip: "review finding 1: the open socket of the session before carries the next user's subscriptions" },
-	async () => {
-		const { page, shown } = await nextUserOfOnePage({ mounted: true });
-		assert.deepEqual(shown.filter((data) => /ada\//.test(data)), [], "bob's screen shows ada's rows");
-		assert.equal(page.replica.scope.user, 'bob');
-	}
-);
+test('the live query of the next user of a page is not answered for the user before', async () => {
+	const { page, shown } = await nextUserOfOnePage({ mounted: true });
+	assert.deepEqual(shown.filter((data) => /ada\//.test(data)), [], "bob's screen shows ada's rows");
+	assert.equal(page.replica.scope.user, 'bob');
+});
 
 test('a socket that closed in between is opened again for the next user', async () => {
 	const { world, page, shown, sockets } = await nextUserOfOnePage({ mounted: false });
@@ -140,11 +136,9 @@ test('a socket that closed in between is opened again for the next user', async 
 	assert.doesNotMatch(world.profile.rawText(), /ada\//);
 });
 
-test("rows of the user before that reach the next user's page are not stored", async () => {
-	const { world, page, shown } = await nextUserOfOnePage({ mounted: true });
-	// They do as long as the defect of the test above is there.
-	const reached = shown.some((data) => /ada\//.test(data));
-	assert.equal(page.state.reason, reached ? 'user-mismatch' : undefined);
+test("nothing of the user before is stored as the next user's", async () => {
+	const { world, page } = await nextUserOfOnePage({ mounted: true });
+	assert.deepEqual(page.state, { status: 'on', unconfirmed: false });
 	assert.doesNotMatch(world.profile.rawText(), /ada\//);
 });
 
@@ -290,18 +284,14 @@ test('a refused credential that is not renewed deletes the copy', async () => {
 	assert.equal(page.state.reason, 'refused');
 });
 
-test(
-	'a session source that rejects is not asked again at once, without end',
-	{ skip: 'review finding 5 (older than the PR): the rejection purges, the purge asks, and so on' },
-	async () => {
-		const world = new World();
-		const provider = refusing(100);
-		const { page } = revokedPage(world, provider);
-		page.render('all');
-		await arrive();
-		assert.ok(provider.asked < 10, `asked ${provider.asked} times while no time passed`);
-	}
-);
+test('a session source that rejects is not asked again at once, without end', async () => {
+	const world = new World();
+	const provider = refusing(100);
+	const { page } = revokedPage(world, provider);
+	page.render('all');
+	await arrive();
+	assert.ok(provider.asked < 10, `asked ${provider.asked} times while no time passed`);
+});
 
 /* 4. A command computes from the copy. */
 

@@ -703,6 +703,11 @@ export type ReplicaTransport = {
 		request: ReplicaTransportRequest<TData, TVariables>,
 		observer: ReplicaLiveObserver<TData>
 	): () => void;
+	/**
+	 * The authorization generation ended: close every connection opened in it.
+	 * One may still speak for the user who was signed in then.
+	 */
+	disconnect?(): void;
 };
 
 export type ReplicaStatus = 'loading' | 'ready' | 'stale' | 'error';

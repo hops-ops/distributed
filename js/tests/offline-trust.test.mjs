@@ -1463,41 +1463,107 @@ for (const [name, refusal] of [
 }
 
 /** The client of an application with tokens, of which `ada-1` has just expired. */
+/** A page of ada's over a copy, its client given `session` and answered by `fetch`. */
+function clientPage(world, session, fetch) {
+	const page = world.open({ offline: false });
+	const { setTimeout, clearTimeout } = page.tab;
+	const client = createDistributedClient({
+		url: 'http://service/graphql',
+		onAuthError: () => undefined,
+		session,
+		fetch,
+		replica: {
+			scheduler: { now: () => world.profile.clock.now(), setTimeout, clearTimeout },
+			random: () => 0
+		}
+	});
+	page.replica = client.replica;
+	page.openOffline('ada');
+	page.render('all');
+	return { page, client };
+}
+
+const EXPIRED = () => Response.json({ error: 'expired' }, { status: 401 });
+
 test('a token that is renewed after a 401 leaves the copy alone', async () => {
 	// Also if the session cannot be read for a moment after it was renewed.
-	for (const fails of [0, 3]) {
+	for (const fails of [0, 2, 3]) {
 		const { world, seen } = await visited();
-		const page = world.open({ offline: false });
 		let token = 'ada-1';
 		let reads = 0;
-		const { setTimeout, clearTimeout } = page.tab;
-		const client = createDistributedClient({
-			url: 'http://service/graphql',
-			session: {
+		const { page } = clientPage(
+			world,
+			{
 				getAuth: () => {
 					if (token === 'ada-2' && (reads += 1) === fails) throw new Error('no session');
 					return { accessToken: token };
 				},
 				subscribe: () => () => undefined
 			},
-			fetch: async (_, { headers }) => {
-				if (new Headers(headers).get('authorization') === 'Bearer ada-1') {
-					token = 'ada-2';
-					return Response.json({ error: 'expired' }, { status: 401 });
+			async (_, { headers }) => {
+				if (new Headers(headers).get('authorization') === 'Bearer ada-2') {
+					return Response.json(world.service.answer('ada', 'all'));
 				}
-				return Response.json(world.service.answer('ada', 'all'));
-			},
-			replica: { scheduler: { now: () => world.profile.clock.now(), setTimeout, clearTimeout } }
-		});
-		page.replica = client.replica;
-		page.openOffline('ada');
-		page.render('all');
-		await world.advance(SAVED);
+				token = 'ada-2';
+				return EXPIRED();
+			}
+		);
+		await world.advance(ASKED);
 		assert.equal(token, 'ada-2');
 		assert.deepEqual(page.state, { status: 'on', unconfirmed: false });
 		assert.equal(world.stored.length, 1);
 		assert.equal(json(page.shown('all').data), seen.all);
 	}
+});
+
+test('a renewal that fails is no refusal of a token that somebody else renewed meanwhile', async () => {
+	const { world } = await visited();
+	let token = 'ada-1';
+	const provider = Promise.withResolvers();
+	const { page } = clientPage(
+		world,
+		{ getAuth: () => ({ accessToken: token }), renew: () => provider.promise },
+		async (_, { headers }) =>
+			new Headers(headers).get('authorization') === 'Bearer ada-2'
+				? Response.json(world.service.answer('ada', 'all'))
+				: EXPIRED()
+	);
+	await world.settle();
+	// Another tab did, and nothing tells this client of it.
+	token = 'ada-2';
+	provider.reject(new Error('invalid_grant: the refresh token was used before'));
+	await world.advance(SAVED);
+	assert.deepEqual(page.state, { status: 'on', unconfirmed: false });
+	assert.deepEqual([world.copy.user, world.stored.length], ['ada', 1]);
+});
+
+test('a refusal of a cookie session does not count against the one after it', async () => {
+	const { world } = await visited();
+	let user = 'ada';
+	const refusal = Promise.withResolvers();
+	// Every session has the same credential, as far as a script can see.
+	const { page, client } = clientPage(world, { getAuth: () => ({}) }, async () =>
+		user === 'ada' ? refusal.promise : Response.json(world.service.answer(user, 'all'))
+	);
+	await world.settle();
+	user = 'bob';
+	client.invalidateAuthorization();
+	page.openOffline('bob');
+	await world.advance(ASKED + SAVED);
+	assert.deepEqual([world.copy.user, world.stored.length], ['bob', 1]);
+	refusal.resolve(EXPIRED());
+	await world.advance(SAVED);
+	assert.equal(page.state.status, 'on', `the store is ${page.state.reason}`);
+	assert.deepEqual([world.copy?.user, world.stored.length], ['bob', 1]);
+});
+
+test('a refusal of the cookie session in use deletes the copy', async () => {
+	const { world } = await visited();
+	const { page, client } = clientPage(world, { getAuth: () => ({}) }, async () => EXPIRED());
+	client.invalidateAuthorization();
+	await world.advance(SAVED);
+	assert.equal(page.state.reason, 'refused');
+	assert.deepEqual([world.copy, world.stored], [undefined, []]);
 });
 
 test('a live stream whose token is renewed (4401) leaves the copy alone', async () => {

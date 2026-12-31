@@ -96,7 +96,6 @@ pub(super) fn operand_to_bind(
 pub(super) fn claim_text<'s>(claim: &str, session: &'s Session) -> Result<&'s str, String> {
     session
         .get(claim)
-        .or_else(|| session.get(&claim.to_ascii_lowercase()))
         .ok_or_else(|| format!("missing claim `{claim}`"))
 }
 

@@ -280,6 +280,10 @@ export class LiveCoordinator {
 		this.#quiet.clear();
 	}
 
+	disconnect(): void {
+		this.#transport?.disconnect?.();
+	}
+
 	/**
 	 * Ask for an operation over HTTP, unless it is up to date or being asked for.
 	 * A `quiet` request is no business of the page: its state does not tell of
