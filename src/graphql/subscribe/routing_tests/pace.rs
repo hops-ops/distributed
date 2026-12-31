@@ -4,20 +4,13 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::*;
-use crate::graphql::compile::ExtractedQueryEvidence;
-use crate::graphql::live_engine::RowRead;
+use crate::graphql::compile::Scanned;
+use crate::graphql::live_engine::{all_rows, Condition, RowRead, Scan};
 
 /// An empty page of `live_notes` under a policy; it counts its executions.
 struct Page {
     read: RowRead,
     executions: Arc<AtomicUsize>,
-}
-
-fn nothing() -> ExtractedQueryEvidence {
-    ExtractedQueryEvidence {
-        records: Vec::new(),
-        complete: true,
-    }
 }
 
 impl LiveRead for Page {
@@ -32,7 +25,7 @@ impl LiveRead for Page {
             next: RequestedLiveResume::Absent,
             meta: (),
         };
-        Ok((frame, self.read.hold(&nothing()).unwrap()))
+        Ok((frame, self.read.hold(&Scanned::default())))
     }
 
     fn touched_by(&self, held: &HeldRows, change: &ReadModelChange) -> bool {
@@ -53,10 +46,25 @@ async fn executions(policy: Option<FilterExpr>, change: ReadModelChange) -> usiz
     let executions = Arc::new(AtomicUsize::new(0));
     let mut streams = Vec::new();
     for org in 1..=READS {
-        let shape = hub.shape(LiveNotes::schema(), policy.as_ref());
-        let claims = shape.claims().iter().map(|_| org.to_string()).collect();
+        let scan = Scan {
+            id: 0,
+            schema: Arc::new(LiveNotes::schema().clone()),
+            condition: Condition {
+                policy: policy.clone().unwrap_or_else(all_rows),
+                ..Condition::default()
+            },
+            claims: vec![("x-org".into(), org.to_string())],
+            within: None,
+            related: Vec::new(),
+            found_by: Vec::new(),
+        };
+        let mut read = RowRead {
+            scans: vec![scan],
+            ..RowRead::default()
+        };
+        hub.watch(&mut read);
         let page = Page {
-            read: RowRead::new(shape, claims),
+            read,
             executions: Arc::clone(&executions),
         };
         let resume = RequestedLiveResume::Absent;

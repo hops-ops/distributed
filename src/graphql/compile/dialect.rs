@@ -1,5 +1,3 @@
-use crate::table::{DirectJoinPair, JoinColumnPair, RelationshipKind};
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SqlDialect {
     #[cfg_attr(not(feature = "postgres"), allow(dead_code))]
@@ -16,8 +14,13 @@ pub struct DialectOps {
     pub json_agg: &'static str,
     pub empty_array: &'static str,
     pub build_object: &'static str,
+    pub build_array: &'static str,
     /// SQLite wraps list roots with `json(...)`; Postgres leaves this empty.
     pub json_cast_fn: Option<&'static str>,
+    /// Names the column of [`elements`](Self::elements) `value`.
+    pub(super) element_column: &'static str,
+    /// The type integer columns compare as.
+    pub(super) integer: &'static str,
 }
 
 impl SqlDialect {
@@ -27,14 +30,20 @@ impl SqlDialect {
                 json_agg: "jsonb_agg",
                 empty_array: "'[]'::jsonb",
                 build_object: "jsonb_build_object",
+                build_array: "jsonb_build_array",
                 json_cast_fn: None,
+                element_column: "(value)",
+                integer: "BIGINT",
             },
             SqlDialect::Sqlite => DialectOps {
                 json_agg: "json_group_array",
                 empty_array: "'[]'",
                 build_object: "json_object",
+                build_array: "json_array",
                 // Ensures json_object TEXT is treated as JSON, not a JSON string.
                 json_cast_fn: Some("json"),
+                element_column: "",
+                integer: "INTEGER",
             },
         }
     }
@@ -54,6 +63,36 @@ impl DialectOps {
             Some(cast) => format!("{cast}({subquery})"),
         }
     }
+
+    /// The elements of the list at `path` in a `json` value, as rows. A path
+    /// is member names, dot-separated; there are none at one that leads
+    /// nowhere.
+    pub(super) fn elements(&self, json: &str, path: &str) -> String {
+        match self.json_cast_fn {
+            None => format!("jsonb_array_elements({json} #> '{}')", array_path(path)),
+            Some(_) => format!("json_each({json}, '{}')", member_path(path)),
+        }
+    }
+
+    /// The scalar at `path` in a `json` value, as text.
+    pub(super) fn text_at(&self, json: &str, path: &str) -> String {
+        match self.json_cast_fn {
+            None => format!("({json} #>> '{}')", array_path(path)),
+            Some(_) => format!("json_extract({json}, '{}')", member_path(path)),
+        }
+    }
+}
+
+/// A path as Postgres spells it: `{a,b}`.
+fn array_path(path: &str) -> String {
+    format!("{{{}}}", path.replace('.', ","))
+}
+
+/// A path as SQLite spells it: `$."a"."b"`.
+fn member_path(path: &str) -> String {
+    let members = path.split('.').filter(|member| !member.is_empty());
+    let members: String = members.map(|member| format!(".\"{member}\"")).collect();
+    format!("${members}")
 }
 
 /// `column` matched against a text `pattern`, with one meaning on both
@@ -125,64 +164,6 @@ pub(super) fn placeholder(dialect: SqlDialect, n: usize) -> String {
     }
 }
 
-/// AND of `fk = pk` equalities for a direct HasMany / BelongsTo join.
-pub(crate) fn join_predicate_direct(
-    kind: RelationshipKind,
-    parent_alias: &str,
-    child_alias: &str,
-    pairs: &[DirectJoinPair],
-) -> Result<String, String> {
-    if pairs.is_empty() {
-        return Err("direct join requires at least one key column".into());
-    }
-    match kind {
-        RelationshipKind::HasMany => Ok(pairs
-            .iter()
-            .map(|pair| {
-                format!(
-                    "{child_alias}.\"{}\" = {parent_alias}.\"{}\"",
-                    pair.foreign_key_column, pair.primary_key_column
-                )
-            })
-            .collect::<Vec<_>>()
-            .join(" AND ")),
-        RelationshipKind::BelongsTo => Ok(pairs
-            .iter()
-            .map(|pair| {
-                format!(
-                    "{child_alias}.\"{}\" = {parent_alias}.\"{}\"",
-                    pair.primary_key_column, pair.foreign_key_column
-                )
-            })
-            .collect::<Vec<_>>()
-            .join(" AND ")),
-        RelationshipKind::ManyToMany => {
-            Err("m2m relationships use join_predicate_m2m_pairs, not join_predicate_direct".into())
-        }
-    }
-}
-
-/// AND of `through.col = end.pk` equalities for one m2m side.
-pub(crate) fn join_predicate_m2m_pairs(
-    through_alias: &str,
-    end_alias: &str,
-    pairs: &[JoinColumnPair],
-) -> Result<String, String> {
-    if pairs.is_empty() {
-        return Err("m2m join requires at least one key column".into());
-    }
-    Ok(pairs
-        .iter()
-        .map(|pair| {
-            format!(
-                "{through_alias}.\"{}\" = {end_alias}.\"{}\"",
-                pair.through_column, pair.end_column
-            )
-        })
-        .collect::<Vec<_>>()
-        .join(" AND "))
-}
-
 #[cfg(test)]
 mod dialect_ops_tests {
     use super::*;
@@ -221,92 +202,5 @@ mod dialect_ops_tests {
         assert_eq!(glob(r"a\\b"), r"a\b");
         assert!(text_pattern(SqlDialect::Sqlite, "c", "?", r"a\", '\\', true).is_err());
         assert!(text_pattern(SqlDialect::Postgres, "c", "$1", r"a\", '\\', false).is_err());
-    }
-}
-
-#[cfg(test)]
-mod join_predicate_tests {
-    use super::*;
-
-    #[test]
-    fn has_many_join_equates_every_key_pair() {
-        struct Case {
-            name: &'static str,
-            pairs: &'static [(&'static str, &'static str)],
-            expected: &'static str,
-        }
-        const CASES: &[Case] = &[
-            Case {
-                name: "one key",
-                pairs: &[("order_id", "order_id")],
-                expected: r#"t1."order_id" = t0."order_id""#,
-            },
-            Case {
-                name: "a composite key ands the equalities",
-                pairs: &[("workspace_id", "workspace_id"), ("path", "path")],
-                expected: r#"t1."workspace_id" = t0."workspace_id" AND t1."path" = t0."path""#,
-            },
-        ];
-        for case in CASES {
-            let pairs: Vec<_> = case
-                .pairs
-                .iter()
-                .map(|&(foreign_key, primary_key)| DirectJoinPair::new(foreign_key, primary_key))
-                .collect();
-            let sql = join_predicate_direct(RelationshipKind::HasMany, "t0", "t1", &pairs)
-                .unwrap_or_else(|err| panic!("{}: {err}", case.name));
-            assert_eq!(sql, case.expected, "{}", case.name);
-        }
-    }
-
-    #[test]
-    fn belongs_to_join() {
-        let sql = join_predicate_direct(
-            RelationshipKind::BelongsTo,
-            "t0",
-            "t1",
-            &[DirectJoinPair::new("customer_id", "customer_id")],
-        )
-        .unwrap();
-        assert_eq!(sql, r#"t1."customer_id" = t0."customer_id""#);
-    }
-
-    #[test]
-    fn m2m_rejects_direct_helper() {
-        let err = join_predicate_direct(
-            RelationshipKind::ManyToMany,
-            "t0",
-            "t1",
-            &[DirectJoinPair::new("a", "b")],
-        )
-        .unwrap_err();
-        assert!(err.contains("m2m"), "{err}");
-    }
-
-    #[test]
-    fn m2m_fragments() {
-        assert_eq!(
-            join_predicate_m2m_pairs("j1", "t1", &[JoinColumnPair::new("post_id", "id")]).unwrap(),
-            r#"j1."post_id" = t1."id""#
-        );
-        assert_eq!(
-            join_predicate_m2m_pairs("j1", "t0", &[JoinColumnPair::new("user_id", "id")]).unwrap(),
-            r#"j1."user_id" = t0."id""#
-        );
-        assert_eq!(
-            join_predicate_m2m_pairs(
-                "j1",
-                "t1",
-                &[
-                    JoinColumnPair::new("workspace_id", "workspace_id"),
-                    JoinColumnPair::new("path", "path"),
-                ]
-            )
-            .unwrap(),
-            r#"j1."workspace_id" = t1."workspace_id" AND j1."path" = t1."path""#
-        );
-        assert!(join_predicate_m2m_pairs("j1", "t1", &[])
-            .unwrap_err()
-            .contains("at least one key column"));
     }
 }

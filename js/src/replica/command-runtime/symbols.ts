@@ -71,3 +71,16 @@ export const replicaCommandAwaitsFetch = Symbol(
 export const replicaCommandLayerHeld = Symbol(
 	'distributed.replica.command-layer-held'
 );
+
+/**
+ * Package-private delivery of the filter, order and placement rules to
+ * DistributedReplica, which does not import them: a page that only reads
+ * never loads them. Whatever can start an optimistic layer brings them first
+ * (the command runtime when it is constructed). The replica keeps the first
+ * ones for its lifetime, so a hold outlives the runtime that caused it.
+ *
+ * @internal
+ */
+export const replicaCommandIndexMaintenance = Symbol(
+	'distributed.replica.command-index-maintenance'
+);

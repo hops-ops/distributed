@@ -35,6 +35,7 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::hash::Hash;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::task::{Context, Poll};
 use std::time::Duration;
@@ -46,14 +47,12 @@ use tokio::sync::{broadcast, oneshot, watch, RwLock, Semaphore};
 use tokio::time::Instant;
 
 use crate::read_model::ReadModelChange;
-use crate::table::TableSchema;
 
 use super::compile::{BindValue, QueryPlan, SqlPlan};
 use super::engine::EngineInner;
 use super::execute::{execute_plan, ProtocolEvidence, ProtocolRead};
 use super::external_roots::{ExternalKey, ExternalRead};
-use super::filter::FilterExpr;
-use super::live_engine::{HeldRows, Interest, LiveEngine, Offer, ReadId, Shape};
+use super::live_engine::{HeldRows, Interest, LiveEngine, Offer, ReadId, RowRead, Scan};
 use super::protocol::{ProtocolResponseAccumulator, RequestedLiveResume, TokenScope};
 use super::schema::client_error;
 use super::surface::Surface;
@@ -123,8 +122,11 @@ impl ChangeHub {
         });
     }
 
-    pub(crate) fn shape(&self, schema: &TableSchema, policy: Option<&FilterExpr>) -> Arc<Shape> {
-        lock(&self.engine).shape(schema, policy)
+    /// Look rows up for the scans of `read` until it is dropped.
+    pub(crate) fn watch(&self, read: &mut RowRead) {
+        // A client's filter is taken apart before anyone waits for the lock.
+        let ways = read.scans.iter().map(Scan::ways).collect();
+        lock(&self.engine).watch(read, ways);
     }
 
     fn changes(&self) -> Changes {
@@ -599,6 +601,9 @@ pub(crate) struct PlanKey {
 pub(crate) struct PlanRead {
     inner: Arc<EngineInner>,
     plan: Arc<SqlPlan>,
+    /// The rows of the last result do not decide which commits alter it: every
+    /// change to its tables wakes the read, and it executes its query alone.
+    by_table: AtomicBool,
     /// The role surface and what its tokens are bound to, under the causal
     /// protocol.
     protocol: Option<(Arc<Surface>, Arc<TokenScope>)>,
@@ -606,26 +611,45 @@ pub(crate) struct PlanRead {
 
 impl LiveRead for PlanRead {
     type Meta = Option<ProtocolEvidence>;
-    /// The rows in the frame, when they and the row policy decide which
-    /// commits alter it.
+    /// The rows the frame was made from, when they decide which commits alter
+    /// it.
     type Held = Option<HeldRows>;
 
     async fn execute(
         &self,
         resume: RequestedLiveResume,
     ) -> LiveResult<(LiveFrame<Self::Meta>, Self::Held)> {
-        let read = self
-            .protocol
-            .as_ref()
-            .zip(self.inner.protocol.as_ref())
-            .map(|((role_surface, scope), runtime)| ProtocolRead {
+        let execute = |plan| {
+            let protocol = self.protocol.as_ref().zip(self.inner.protocol.as_ref());
+            let read = protocol.map(|((role_surface, scope), runtime)| ProtocolRead {
                 role_surface: Arc::clone(role_surface),
                 accumulator: ProtocolResponseAccumulator::issuer(scope, runtime.codec.clone()),
-                live_resume: Some(resume),
+                live_resume: Some(resume.clone()),
             });
-        let executed = execute_plan(&self.inner, &self.inner.pool, true, &self.plan, read)
-            .await
-            .map_err(|error| error.client_error())?;
+            execute_plan(&self.inner, &self.inner.pool, true, plan, read)
+        };
+        let query = self.plan.query();
+        let by_table = self.by_table.load(Ordering::Relaxed);
+        let statement = if by_table { query } else { &self.plan };
+        let mut executed = execute(statement).await;
+        if let (Err(error), false) = (&executed, std::ptr::eq(statement, query)) {
+            // The rows are asked for on top of the query. If the database
+            // answers the query without them, so does the read, and any change
+            // to its tables wakes it. It then asks for them again: it may only
+            // have been out of time, or of connections.
+            tracing::debug!(%error, "live read failed with the rows it is routed by; executing its query alone");
+            executed = execute(query).await;
+        }
+        let executed = executed.map_err(|error| error.client_error())?;
+        // A resumable frame also carries its projections' positions, which
+        // every commit to them moves.
+        let resumable = |evidence: &ProtocolEvidence| {
+            let live = evidence.live.as_ref();
+            live.is_some_and(|live| live.mode == super::protocol::DistributedLiveMode::Resumable)
+        };
+        let by_table = executed.protocol.as_ref().is_some_and(resumable);
+        self.by_table.store(by_table, Ordering::Relaxed);
+        let held = executed.held.filter(|_| !by_table);
         let Some(evidence) = executed.protocol else {
             let frame = LiveFrame {
                 hash: response_hash(&executed.value),
@@ -633,7 +657,7 @@ impl LiveRead for PlanRead {
                 next: RequestedLiveResume::Absent,
                 meta: None,
             };
-            return Ok((frame, executed.held));
+            return Ok((frame, held));
         };
         // A frame is news when what it shows is: the answer, the revisions of
         // its rows or the positions of its projections. What it replays, and
@@ -651,14 +675,9 @@ impl LiveRead for PlanRead {
         let next = evidence
             .live
             .as_ref()
-            .filter(|live| live.mode == super::protocol::DistributedLiveMode::Resumable)
+            .filter(|_| resumable(&evidence))
             .map(|live| RequestedLiveResume::Cursors(live.cursors.clone()))
             .unwrap_or(RequestedLiveResume::Absent);
-        // A resumable frame also carries its projections' positions, which
-        // every commit to them moves.
-        let held = executed
-            .held
-            .filter(|_| matches!(next, RequestedLiveResume::Absent));
         let frame = LiveFrame {
             value: executed.value,
             hash,
@@ -669,15 +688,15 @@ impl LiveRead for PlanRead {
     }
 
     fn interest(&self, held: &Self::Held) -> Interest {
-        match (&self.plan.rows, held) {
-            (Some(rows), Some(held)) => rows.interest(held),
+        match (&self.plan.routed, held) {
+            (Some(routed), Some(held)) => routed.rows.interest(held),
             _ => Interest::tables(&self.plan.tables_touched),
         }
     }
 
     fn touched_by(&self, held: &Self::Held, change: &ReadModelChange) -> bool {
-        match (&self.plan.rows, held) {
-            (Some(rows), Some(held)) => rows.touched_by(held, change),
+        match (&self.plan.routed, held) {
+            (Some(routed), Some(held)) => routed.rows.touched_by(held, change),
             _ => names_a_table(change, &self.plan.tables_touched),
         }
     }
@@ -737,6 +756,7 @@ pub(crate) fn live_query_stream(
     let read = || PlanRead {
         inner: Arc::clone(inner),
         plan: Arc::clone(&plan),
+        by_table: AtomicBool::new(false),
         protocol: shared_protocol,
     };
     Ok(inner

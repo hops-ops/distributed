@@ -36,6 +36,9 @@ rounded up: the second column adds 6 % more than the heap really holds.
 | Socket and its I/O registration | 1,200 | 1,200 | connection |
 | Timers and channels | 400 | 400 | connection |
 
+Since then the compiled plan has grown by 800 bytes: the scans that route
+commits to the read, with their policy and claims.
+
 Measured as the test does, with short rows: one more row held costs 80 bytes
 (553 before), one more live query on the same connection 12 KB (23 KB before).
 

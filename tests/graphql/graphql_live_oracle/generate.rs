@@ -11,7 +11,7 @@ use distributed::microsvc::USER_ID_KEY;
 use distributed::table::{
     ColumnType, DeleteTableRowMutation, ExpectedVersion, PatchMode, PatchTableRowMutation,
     PrimaryKey, RelationshipDef, RelationshipKind, RowKey, RowPatch, RowValue, RowValues,
-    RowWriteMode, TableColumn, TableKind, TableMutation, TableRowMutation, TableSchema,
+    RowWriteMode, TableColumn, TableIndex, TableKind, TableMutation, TableRowMutation, TableSchema,
 };
 use serde_json::json;
 
@@ -101,6 +101,16 @@ pub fn schemas(rng: &mut Rng) -> Vec<&'static TableSchema> {
                         format!("t{source}_id"),
                     )
                 });
+            }
+        }
+    }
+    // An index decides whether the rows of a relationship condition are held
+    // or their table is watched as a whole.
+    for schema in &mut schemas {
+        for column in &schema.columns[1..] {
+            let indexable = !matches!(column.column_type, ColumnType::Json | ColumnType::Bytes);
+            if indexable && rng.chance(60) {
+                schema.indexes.push(TableIndex::new([&column.column_name]));
             }
         }
     }

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {createReplicaCommandRuntime} from '../dist/replica/index.js';
 import {createLazyReplicaCommandRuntime} from '../dist/replica/lazy.js';
 import { GraphqlHttpError } from '../dist/index.js';
 import test from 'node:test';
@@ -16,6 +17,7 @@ import {
 	TodoModel,
 	todoFrame
 } from './fixtures/adapter-conformance.mjs';
+import { commandArtifact } from './fixtures/replica-commands.mjs';
 
 function jsonResponse(body, status = 200) {
 	return {
@@ -586,7 +588,10 @@ test('fresh same-scope SSR authority rotates credentials without emptying the vi
 		boundaries: [todosBoundary], session: pageData.session,
 		hydration: first.distributed, authority: first.distributedAuthority,
 		fetch: (url, init) => new Promise(resolve => requests.push({init, resolve})),
-		webSocket: SsrWebSocket
+		webSocket: SsrWebSocket,
+		// The pending edit below is a command's: its runtime brings the list rules.
+		createCommands: (replica, transport) => createReplicaCommandRuntime(replica, transport,
+			{edit: commandArtifact({model: TodoModel, ...TodosArtifact.protocol})})
 	});
 	const todos = client.operation(TodosArtifact).use();
 	const values = [];

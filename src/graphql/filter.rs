@@ -4,6 +4,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
 
+use std::borrow::Cow;
 use std::cmp::Ordering;
 
 use crate::table::{ColumnType, TableSchema};
@@ -14,6 +15,20 @@ use crate::table::{ColumnType, TableSchema};
 pub enum Operand {
     Lit(LitValue),
     Claim(ClaimRef),
+}
+
+impl Operand {
+    /// Its value to compare a column of the type to, if `claims` knows it.
+    fn literal(
+        &self,
+        column_type: &ColumnType,
+        claims: &dyn Fn(&ClaimRef, &ColumnType) -> Option<LitValue>,
+    ) -> Option<Cow<'_, LitValue>> {
+        match self {
+            Self::Lit(literal) => Some(Cow::Borrowed(literal)),
+            Self::Claim(claim) => claims(claim, column_type).map(Cow::Owned),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -834,25 +849,17 @@ impl FilterExpr {
         row: &serde_json::Map<String, JsonValue>,
         claims: &dyn Fn(&ClaimRef, &ColumnType) -> Option<LitValue>,
     ) -> Truth {
-        let cell = |column: &str| {
-            let column = schema
-                .columns
-                .iter()
-                .find(|candidate| candidate.column_name == column)?;
-            let value = row
-                .get(&column.field_name)
-                .or_else(|| row.get(&column.column_name))?;
-            Some((&column.column_type, value))
-        };
-        let literal = |operand: &Operand, column_type: &ColumnType| match operand {
-            Operand::Lit(literal) => Some(literal.clone()),
-            Operand::Claim(claim) => claims(claim, column_type),
-        };
+        self.decide(&|leaf| leaf.compare(schema, row, claims))
+    }
+
+    /// Decide this filter from what `leaf` says of each comparison and
+    /// relationship in it.
+    pub(crate) fn decide(&self, leaf: &dyn Fn(&FilterExpr) -> Truth) -> Truth {
         match self {
             FilterExpr::And(items) => {
                 let mut result = Truth::True;
                 for item in items {
-                    match item.evaluate(schema, row, claims) {
+                    match item.decide(leaf) {
                         Truth::False => return Truth::False,
                         Truth::Unknown => result = Truth::Unknown,
                         Truth::True => {}
@@ -863,7 +870,7 @@ impl FilterExpr {
             FilterExpr::Or(items) => {
                 let mut result = Truth::False;
                 for item in items {
-                    match item.evaluate(schema, row, claims) {
+                    match item.decide(leaf) {
                         Truth::True => return Truth::True,
                         Truth::Unknown => result = Truth::Unknown,
                         Truth::False => {}
@@ -871,12 +878,34 @@ impl FilterExpr {
                 }
                 result
             }
-            FilterExpr::Not(item) => item.evaluate(schema, row, claims).not(),
+            FilterExpr::Not(item) => item.decide(leaf).not(),
+            _ => leaf(self),
+        }
+    }
+
+    /// [`evaluate`](Self::evaluate) for one comparison.
+    fn compare(
+        &self,
+        schema: &TableSchema,
+        row: &serde_json::Map<String, JsonValue>,
+        claims: &dyn Fn(&ClaimRef, &ColumnType) -> Option<LitValue>,
+    ) -> Truth {
+        let cell = |column: &str| {
+            let column = schema
+                .columns
+                .iter()
+                .find(|candidate| candidate.column_name == column)?;
+            let value = row
+                .get(&column.field_name)
+                .or_else(|| row.get(&column.column_name))?;
+            Some((&column.column_type, value))
+        };
+        match self {
             FilterExpr::Cmp { column, op, rhs } => {
                 let Some((column_type, left)) = cell(column) else {
                     return Truth::Unknown;
                 };
-                let Some(right) = literal(rhs, column_type) else {
+                let Some(right) = rhs.literal(column_type, claims) else {
                     return Truth::Unknown;
                 };
                 Truth::of(match op {
@@ -907,7 +936,8 @@ impl FilterExpr {
                 };
                 let mut unknown = false;
                 for value in values {
-                    let equal = literal(value, column_type)
+                    let equal = value
+                        .literal(column_type, claims)
                         .and_then(|right| values_equal(column_type, left, &right));
                     match equal {
                         Some(true) => return Truth::of(Some(!*negated)),
@@ -925,7 +955,10 @@ impl FilterExpr {
                 Some((_, value)) => Truth::of(Some(value.is_null() == *is_null)),
                 None => Truth::Unknown,
             },
-            FilterExpr::Rel { .. } => Truth::Unknown,
+            FilterExpr::And(_)
+            | FilterExpr::Or(_)
+            | FilterExpr::Not(_)
+            | FilterExpr::Rel { .. } => Truth::Unknown,
         }
     }
 }

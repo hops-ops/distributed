@@ -1,4 +1,4 @@
-export { createDistributedReplica } from './distributed-replica/index.js';
+export { createDistributedReplica } from './standalone.js';
 export { createReplicaDevelopmentCapability, createReplicaDiagnostics } from './diagnostics/event-log.js';
 export { inspectReplicaCommandArtifact, inspectReplicaOperationArtifact } from './diagnostics/inspect.js';
 export type {
@@ -98,7 +98,7 @@ export { compareReplicaOrder } from './query-plan/order.js';
 export { decideReplicaPaginationMaintenance } from './query-plan/pagination.js';
 export { evaluateReplicaFilter } from './query-plan/filter.js';
 export { createReplicaIndexMaintenanceRegistry } from './index-maintenance/registry.js';
-export { formatReplicaIndexStaleReason } from './index-maintenance/engine.js';
+export { formatReplicaIndexStaleReason } from './index-maintenance/stale-reason.js';
 export type {
 	ReplicaIndexDependencyChange,
 	ReplicaIndexMaintenanceDecision,
