@@ -423,7 +423,7 @@ async fn client_loop(
     let mut heartbeat = Heartbeat::new(execution.inner.options.limits.idle_timeout);
     let (mut sink, stream) = client.split();
     let mut stream = heartbeat.listen(stream);
-    let (out, mut output) = mpsc::channel::<serde_json::Value>(32);
+    let (out, mut output) = mpsc::channel(32);
     let (close, mut closed) = watch::channel(false);
     let mut operations = Operations::<Operation>::default();
     let mut close_frame = Some(axum::extract::ws::CloseFrame {
@@ -434,14 +434,13 @@ async fn client_loop(
         tokio::select! {biased;
             _ = closed.changed() => break,
             next = output.recv() => {
-                let Some(value) = next else { break };
-                let terminal = ws::ended_operation(&value).map(str::to_owned);
-                let sending = sink.send(Message::Text(value.to_string().into()));
+                let Some(Outgoing { text, ends }) = next else { break };
+                let sending = sink.send(Message::Text(text.into()));
                 tokio::select! {
                     _ = closed.changed() => break,
                     sent = tokio::time::timeout(write_timeout, sending) => if !matches!(sent, Ok(Ok(()))) { break },
                 }
-                if let Some(id) = terminal {
+                if let Some(id) = ends {
                     operations.close(&id);
                 }
             }
@@ -454,8 +453,8 @@ async fn client_loop(
                                 break;
                             }
                             if let Err(error) = crate::gateway::graphql::admit_request(&payload, execution.capabilities()) {
-                                let _ = out.try_send(protocol.next(&id, error.envelope()));
-                                let _ = out.try_send(ws::complete(&id));
+                                let _ = out.try_send(protocol.next(&id, error.envelope()).into());
+                                let _ = out.try_send(ws::complete(&id).into());
                                 continue;
                             }
                             let task = tokio::spawn(operation(
@@ -511,22 +510,37 @@ async fn client_loop(
     .await;
 }
 
+/// One message to the client, and the operation that it ends.
+struct Outgoing {
+    text: String,
+    ends: Option<String>,
+}
+impl From<serde_json::Value> for Outgoing {
+    fn from(message: serde_json::Value) -> Self {
+        Self {
+            text: message.to_string(),
+            ends: ws::ended_operation(&message).map(str::to_owned),
+        }
+    }
+}
+
 /// Where one operation writes its frames.
 #[derive(Clone)]
 struct Output {
-    out: mpsc::Sender<serde_json::Value>,
+    out: mpsc::Sender<Outgoing>,
     close: watch::Sender<bool>,
     protocol: WsProtocol,
 }
 impl Output {
     async fn next(&self, id: &str, payload: serde_json::Value) -> bool {
-        self.out.send(self.protocol.next(id, payload)).await.is_ok()
+        let message = self.protocol.next(id, payload).into();
+        self.out.send(message).await.is_ok()
     }
     async fn complete(&self, id: &str) {
-        let _ = self.out.send(ws::complete(id)).await;
+        let _ = self.out.send(ws::complete(id).into()).await;
     }
     async fn fail(&self, id: &str, end: LiveEnd) {
-        let _ = self.out.send(ws::error(id, end.code())).await;
+        let _ = self.out.send(ws::error(id, end.code()).into()).await;
     }
     /// Answer once, then complete.
     async fn answer(&self, id: &str, payload: serde_json::Value) {
@@ -586,20 +600,24 @@ async fn operation(
             Err(_) => {
                 let _ = output
                     .out
-                    .send(ws::error(&id, "FRESHNESS_SCOPE_CHANGED"))
+                    .send(ws::error(&id, "FRESHNESS_SCOPE_CHANGED").into())
                     .await;
                 return;
             }
         },
         None => None,
     };
+    // How this client wants its frames is not part of what it reads, so whoever
+    // reads the same can share it.
+    let mut read = payload.clone();
+    let differences = take_differences(&mut read);
     let admission = super::delivery::validate(
         &execution.binding,
         &execution.inner,
         execution.executor(),
         &execution.context,
         &parts,
-        &payload,
+        &read,
     )
     .await;
     match admission {
@@ -607,7 +625,8 @@ async fn operation(
             let Some(live) = &coordinator.live else {
                 return;
             };
-            let mut lease = match live.join(admission, payload.clone(), freshness, source.clone()) {
+            let joined = live.join(admission, read, differences, freshness, source.clone());
+            let mut lease = match joined {
                 Ok(lease) => lease,
                 // Sharing is an optimization. A full registry, or a group this
                 // consumer cannot join, means this consumer runs alone.
@@ -616,11 +635,14 @@ async fn operation(
             loop {
                 match lease.next().await {
                     Ok(Some(frame)) => {
-                        let message = output.protocol.next(&id, frame.payload().clone());
+                        let message = Outgoing {
+                            text: output.protocol.next_text(&id, &lease.text(frame)),
+                            ends: None,
+                        };
                         tokio::select! {
                             sent = output.out.send(message) => if sent.is_err() { break },
                             end = lease.interrupted() => {
-                                let _ = output.out.try_send(ws::error(&id, end.code()));
+                                let _ = output.out.try_send(ws::error(&id, end.code()).into());
                                 let _ = output.close.send(true);
                                 break;
                             }
@@ -631,7 +653,11 @@ async fn operation(
                         break;
                     }
                     Err(end) => {
-                        if output.out.try_send(ws::error(&id, end.code())).is_err() {
+                        if output
+                            .out
+                            .try_send(ws::error(&id, end.code()).into())
+                            .is_err()
+                        {
                             let _ = output.close.send(true);
                         }
                         break;
@@ -656,6 +682,27 @@ async fn operation(
             }
         }
     }
+}
+/// Take out of `request` whether it asks for differences, and with it a protocol
+/// extension that then says nothing: another client leaves that out.
+fn take_differences(request: &mut serde_json::Value) -> bool {
+    let extensions = request
+        .get_mut("extensions")
+        .and_then(serde_json::Value::as_object_mut);
+    let Some(extensions) = extensions else {
+        return false;
+    };
+    let protocol = extensions
+        .get_mut("distributed")
+        .and_then(serde_json::Value::as_object_mut);
+    let Some(protocol) = protocol else {
+        return false;
+    };
+    let asked = protocol.remove("differences") == Some(true.into());
+    if protocol.is_empty() {
+        extensions.remove("distributed");
+    }
+    asked
 }
 fn origin_unavailable() -> serde_json::Value {
     serde_json::json!({"errors":[{"message":"origin unavailable"}]})

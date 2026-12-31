@@ -42,6 +42,10 @@ pub trait LiveRuntime {
     type Source: Clone;
     /// Running upstream driver. Dropping it must cancel the upstream.
     type Driver;
+    /// Whether the driver can follow differences, and so asks the origin for
+    /// them. It hands complete frames on either way: a consumer joins at any
+    /// one of them, and each has to prove its own freshness.
+    const DIFFERENCES: bool = false;
     /// The validated frame behind a handle.
     fn frame(frame: &Self::Frame) -> &LiveFrame;
 }
@@ -236,8 +240,8 @@ impl<R: LiveRuntime> LiveCoordinator<R> {
     }
     /// Input for (re)opening the group's upstream: the remaining unexpired
     /// consumer with the latest expiry, resuming at the last retained cursor.
-    /// Its frames are complete, whoever asked for differences: a consumer joins
-    /// at any one of them, and each has to prove its own freshness.
+    /// Whether it asks for differences is [`LiveRuntime::DIFFERENCES`], whoever
+    /// of its consumers did.
     /// None means no consumer can authorize the upstream any more.
     pub fn upstream(&mut self, generation: u64, now: u64) -> Option<LiveInput<R::Source>> {
         let group = self.groups.get(&generation)?;
@@ -254,20 +258,21 @@ impl<R: LiveRuntime> LiveCoordinator<R> {
         {
             distributed.remove("differences");
         }
+        if R::DIFFERENCES {
+            ask(&mut input.request, "differences", true.into());
+        }
         if let Some(frame) = group.history.back() {
             let cursors =
-                R::frame(frame).payload()["extensions"]["distributed"]["live"]["cursors"].clone();
-            if !input.request["extensions"].is_object() {
-                input.request["extensions"] = serde_json::json!({});
-            }
-            if !input.request["extensions"]["distributed"].is_object() {
-                input.request["extensions"]["distributed"] = serde_json::json!({});
-            }
-            input.request["extensions"]["distributed"]["resume"] =
-                serde_json::json!({ "cursors": cursors });
+                &R::frame(frame).payload()["extensions"]["distributed"]["live"]["cursors"];
+            let resume = serde_json::json!({ "cursors": cursors });
+            ask(&mut input.request, "resume", resume);
         }
         self.counts.upstreams = self.counts.upstreams.saturating_add(1);
         Some(input)
+    }
+    /// The last frame of a group, at which its consumers stand.
+    pub fn last(&self, generation: u64) -> Option<&R::Frame> {
+        self.groups.get(&generation)?.history.back()
     }
     /// Fan out one upstream frame. `None` is a frame the adapter rejected
     /// (unprovable, oversized or over budget) and ends the group. False means
@@ -415,6 +420,18 @@ impl<R: LiveRuntime> LiveCoordinator<R> {
             self.groups.remove(&generation);
         }
     }
+}
+
+/// Set `member` of a request's protocol extension.
+fn ask(request: &mut serde_json::Value, member: &str, value: serde_json::Value) {
+    let mut object = request;
+    for key in ["extensions", "distributed"] {
+        if !object[key].is_object() {
+            object[key] = serde_json::json!({});
+        }
+        object = &mut object[key];
+    }
+    object[member] = value;
 }
 
 #[cfg(test)]

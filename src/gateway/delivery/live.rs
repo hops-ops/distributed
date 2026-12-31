@@ -1,9 +1,10 @@
 use super::{
     canonical_json, CoordinatorLimits, DeliveryError, FreshnessContext, OperationKey,
-    OriginAdmission, SnapshotResponse,
+    OriginAdmission,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::sync::{Arc, Weak};
 
 /// Authenticated live operation identity and initial replay requirements.
 /// HTTP query documents can never construct this key.
@@ -146,11 +147,34 @@ pub type LiveRegistry = super::CoordinatorRegistry<LiveKey>;
 /// One admitted live consumer's generation ticket.
 pub type LiveTicket = super::CoordinatorTicket<LiveKey>;
 
-/// Full origin frame, including every causal observation and checkpoint.
+/// Everything of a complete frame up to its number, and of a difference. The
+/// number is all that differs between the consumers of a shared read, which
+/// each count the frames they were sent themselves.
+const COMPLETE: &str = r#"{"extensions":{"distributed":{"live":{"#;
+const DIFFERENCE: &str = r#"{"extensions":{"distributed":{"difference":{"#;
+
+/// `object` as text from after the member that `path` leads to: every other
+/// member on the way, each after a comma, and the ends of what the path opens.
+fn rest(object: &serde_json::Value, path: &[&str]) -> String {
+    let [key, path @ ..] = path else {
+        return String::new();
+    };
+    let mut text = rest(&object[*key], path);
+    let members = object.as_object().into_iter().flatten();
+    for (name, value) in members.filter(|(name, _)| name != key) {
+        text += &format!(",{}:{value}", serde_json::json!(name));
+    }
+    text + "}"
+}
+
+/// Full origin frame, including every causal observation and checkpoint. It is
+/// encoded here, once, for every consumer it is sent to.
 #[derive(Clone, Debug)]
 pub struct LiveFrame {
     payload: serde_json::Value,
-    hash: [u8; 32],
+    text: String,
+    /// The frame before it in the shared read, and what changed since then.
+    since: Option<(Weak<LiveFrame>, String)>,
     cursor: Option<Vec<u8>>,
     identity: super::OriginIdentity,
     operation: String,
@@ -164,22 +188,12 @@ impl LiveFrame {
         freshness: Option<&FreshnessContext>,
         max_bytes: usize,
     ) -> Result<Self, DeliveryError> {
-        let bytes = serde_json::to_vec(&payload).map_err(|_| DeliveryError::Ineligible)?;
-        if bytes.len() > max_bytes {
+        let text = rest(&payload, &["extensions", "distributed", "live", "frame"]);
+        if COMPLETE.len() + text.len() > max_bytes {
             return Err(DeliveryError::Unavailable);
         }
-        let response = SnapshotResponse {
-            status: 200,
-            headers: Vec::new(),
-            body: bytes.clone(),
-        };
-        if !response.live_shareable(admission, freshness) {
-            return Err(DeliveryError::Ineligible);
-        }
-        let evidence = response
-            .evidence(admission, false, true)
+        let evidence = super::snapshot::evidence(&payload, admission, false, true)
             .ok_or(DeliveryError::Ineligible)?;
-        let canonical = canonical_json(&payload).unwrap_or(bytes);
         let protocol = &payload["extensions"]["distributed"];
         let cursors = &protocol["live"]["cursors"];
         let cursor = if protocol["live"]["mode"] == "resumable"
@@ -205,14 +219,33 @@ impl LiveFrame {
         } else {
             None
         };
-        Ok(Self {
+        let frame = Self {
             payload,
-            hash: Sha256::digest(canonical).into(),
+            text,
+            since: None,
             cursor,
             identity: admission.identity.clone(),
             operation: admission.operation.clone(),
             evidence,
-        })
+        };
+        if !frame.satisfies(admission, freshness) {
+            return Err(DeliveryError::Ineligible);
+        }
+        Ok(frame)
+    }
+    /// What `frame` of an upstream that was asked for differences says changed,
+    /// for [`Self::follows`]. `None` when it is complete.
+    pub fn changes(frame: &serde_json::Value) -> Option<String> {
+        let path = ["extensions", "distributed", "difference", "frame"];
+        frame["extensions"]["distributed"]
+            .get("difference")
+            .map(|_| rest(frame, &path))
+    }
+    /// This frame is `last`, the one before it in the shared read, with
+    /// `changes`.
+    pub fn follows(mut self, last: &Arc<LiveFrame>, changes: String) -> Self {
+        self.since = Some((Arc::downgrade(last), changes));
+        self
     }
     /// Check each consumer's independent authority and retained minima.
     pub fn satisfies(
@@ -226,13 +259,33 @@ impl LiveFrame {
                 context.bind(&admission.identity).is_ok() && context.satisfied_by(&self.evidence)
             })
     }
-    /// Full payload to serialize under each consumer's own transport ID.
+    /// Full payload to serialize under each consumer's own transport ID. Its
+    /// `live.frame`, if it has one, is the upstream's own count.
     pub fn payload(&self) -> &serde_json::Value {
         &self.payload
     }
+    /// The full payload as text for one consumer: as its `number`th frame when
+    /// it counts them, which one that asked for differences does.
+    pub fn complete(&self, number: Option<u64>) -> String {
+        match number {
+            Some(number) => format!("{COMPLETE}\"frame\":{number}{}", self.text),
+            None => {
+                let members = self.text.strip_prefix(',').unwrap_or(&self.text);
+                format!("{COMPLETE}{members}")
+            }
+        }
+    }
+    /// What changed since `last`, the frame its consumer was sent before, as
+    /// the text of its `number`th. `None` when that is not known: `last` is of
+    /// another group, or the upstream sent this frame complete.
+    pub fn difference(&self, last: &Arc<LiveFrame>, number: u64) -> Option<String> {
+        let (before, changes) = self.since.as_ref()?;
+        std::ptr::eq(before.as_ptr(), Arc::as_ptr(last))
+            .then(|| format!("{DIFFERENCE}\"frame\":{number}{changes}"))
+    }
     /// Suppress only fully identical data plus protocol, never data alone.
     pub fn same_frame(&self, other: &Self) -> bool {
-        self.hash == other.hash
+        self.text == other.text
     }
     /// Independent replay can hand off only at an exact proven cursor vector.
     /// Adapters must also compare LiveKey::same_operation and preserve queued

@@ -107,12 +107,7 @@ pub struct SnapshotResponse {
     pub body: Vec<u8>,
 }
 impl SnapshotResponse {
-    pub(super) fn evidence(
-        &self,
-        admission: &OriginAdmission,
-        complete: bool,
-        live: bool,
-    ) -> Option<Vec<Minimum>> {
+    fn evidence(&self, admission: &OriginAdmission, complete: bool) -> Option<Vec<Minimum>> {
         if self.status != 200
             || self.headers.iter().any(|(name, value)| {
                 name.eq_ignore_ascii_case("set-cookie")
@@ -126,68 +121,12 @@ impl SnapshotResponse {
         {
             return None;
         }
-        let value: serde_json::Value = serde_json::from_slice(&self.body).ok()?;
-        if value.get("data").is_none()
-            || value["data"].is_null()
-            || value
-                .get("errors")
-                .is_some_and(|e| e.as_array().is_none_or(|e| !e.is_empty()))
-        {
-            return None;
-        }
-        let protocol = &value["extensions"]["distributed"];
-        if protocol["protocolVersion"] != 1
-            || protocol["schemaHash"] != admission.identity.schema_hash
-            || protocol["authorizationGeneration"] != admission.identity.authorization_generation
-            || protocol["cacheScope"] != admission.identity.cache_scope
-            || protocol["operation"] != admission.operation
-            || protocol.get("command").is_some()
-            || protocol.get("receipt").is_some()
-            || (!live && protocol.get("live").is_some())
-        {
-            return None;
-        }
-        let snapshot = &protocol["snapshot"];
-        if complete
-            && (snapshot["recordsComplete"] != true || snapshot["indexesComparable"] != true)
-        {
-            return None;
-        }
-        if complete
-            && (snapshot["records"].as_array().is_none()
-                || snapshot["indexes"].as_array().is_none())
-        {
-            return None;
-        }
-        let mut evidence = Vec::new();
-        for record in snapshot["records"]
-            .as_array()
-            .map(Vec::as_slice)
-            .unwrap_or(&[])
-        {
-            let minimum = Minimum::Record {
-                model: record["model"].as_str()?.into(),
-                scope_token: record["scopeToken"].as_str()?.into(),
-                incarnation: record["incarnation"].as_str()?.into(),
-                revision: record["revision"].as_str()?.into(),
-            };
-            minimum.validate().ok()?;
-            evidence.push(minimum);
-        }
-        for index in snapshot["indexes"]
-            .as_array()
-            .map(Vec::as_slice)
-            .unwrap_or(&[])
-        {
-            let minimum = Minimum::Index {
-                projection: index["projection"].as_str()?.into(),
-                scope_token: index["scopeToken"].as_str()?.into(),
-                position: index["position"].as_str()?.into(),
-            };
-            minimum.validate().ok()?;
-            evidence.push(minimum);
-        }
-        Some(evidence)
+        evidence(
+            &serde_json::from_slice(&self.body).ok()?,
+            admission,
+            complete,
+            false,
+        )
     }
     /// Complete admitted HTTP result may be shared in flight without requiring
     /// future cache eligibility. Any supplied minima still require actual proof.
@@ -196,25 +135,11 @@ impl SnapshotResponse {
         admission: &OriginAdmission,
         freshness: Option<&FreshnessContext>,
     ) -> bool {
-        self.evidence(admission, false, false)
-            .is_some_and(|evidence| {
-                freshness.is_none_or(|context| {
-                    context.bind(&admission.identity).is_ok() && context.satisfied_by(&evidence)
-                })
+        self.evidence(admission, false).is_some_and(|evidence| {
+            freshness.is_none_or(|context| {
+                context.bind(&admission.identity).is_ok() && context.satisfied_by(&evidence)
             })
-    }
-    /// Validate live fan-out while retaining the origin's live envelope.
-    pub fn live_shareable(
-        &self,
-        admission: &OriginAdmission,
-        freshness: Option<&FreshnessContext>,
-    ) -> bool {
-        self.evidence(admission, false, true)
-            .is_some_and(|evidence| {
-                freshness.is_none_or(|context| {
-                    context.bind(&admission.identity).is_ok() && context.satisfied_by(&evidence)
-                })
-            })
+        })
     }
     /// Candidate proof covers every required floor in the admitted scope.
     pub fn satisfies(
@@ -222,13 +147,80 @@ impl SnapshotResponse {
         admission: &OriginAdmission,
         freshness: Option<&FreshnessContext>,
     ) -> bool {
-        self.evidence(admission, true, false)
-            .is_some_and(|evidence| {
-                freshness.is_none_or(|context| {
-                    context.bind(&admission.identity).is_ok() && context.satisfied_by(&evidence)
-                })
+        self.evidence(admission, true).is_some_and(|evidence| {
+            freshness.is_none_or(|context| {
+                context.bind(&admission.identity).is_ok() && context.satisfied_by(&evidence)
             })
+        })
     }
+}
+
+/// What a GraphQL response to `admission`'s operation proves, or `None` when it
+/// is not a complete answer to it. A `live` one may be a subscription's frame.
+pub(super) fn evidence(
+    value: &serde_json::Value,
+    admission: &OriginAdmission,
+    complete: bool,
+    live: bool,
+) -> Option<Vec<Minimum>> {
+    if value.get("data").is_none()
+        || value["data"].is_null()
+        || value
+            .get("errors")
+            .is_some_and(|e| e.as_array().is_none_or(|e| !e.is_empty()))
+    {
+        return None;
+    }
+    let protocol = &value["extensions"]["distributed"];
+    if protocol["protocolVersion"] != 1
+        || protocol["schemaHash"] != admission.identity.schema_hash
+        || protocol["authorizationGeneration"] != admission.identity.authorization_generation
+        || protocol["cacheScope"] != admission.identity.cache_scope
+        || protocol["operation"] != admission.operation
+        || protocol.get("command").is_some()
+        || protocol.get("receipt").is_some()
+        || (!live && protocol.get("live").is_some())
+    {
+        return None;
+    }
+    let snapshot = &protocol["snapshot"];
+    if complete && (snapshot["recordsComplete"] != true || snapshot["indexesComparable"] != true) {
+        return None;
+    }
+    if complete
+        && (snapshot["records"].as_array().is_none() || snapshot["indexes"].as_array().is_none())
+    {
+        return None;
+    }
+    let mut evidence = Vec::new();
+    for record in snapshot["records"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or(&[])
+    {
+        let minimum = Minimum::Record {
+            model: record["model"].as_str()?.into(),
+            scope_token: record["scopeToken"].as_str()?.into(),
+            incarnation: record["incarnation"].as_str()?.into(),
+            revision: record["revision"].as_str()?.into(),
+        };
+        minimum.validate().ok()?;
+        evidence.push(minimum);
+    }
+    for index in snapshot["indexes"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or(&[])
+    {
+        let minimum = Minimum::Index {
+            projection: index["projection"].as_str()?.into(),
+            scope_token: index["scopeToken"].as_str()?.into(),
+            position: index["position"].as_str()?.into(),
+        };
+        minimum.validate().ok()?;
+        evidence.push(minimum);
+    }
+    Some(evidence)
 }
 
 #[derive(Clone)]
