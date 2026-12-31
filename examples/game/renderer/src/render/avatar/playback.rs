@@ -31,11 +31,18 @@ struct Binding {
     layers: Vec<(usize, Keys)>,
 }
 
+struct Grip {
+    right: Object3D,
+    left: Option<Object3D>,
+    hilt: Quaternion,
+    fist: Quaternion,
+}
+
 pub(super) struct Bank {
     durations: [f64; ACTIONS],
     timelines: Vec<Timeline>,
     bindings: Vec<Binding>,
-    grip: Vec<(Object3D, Option<Object3D>, Quaternion)>,
+    grip: Vec<Grip>,
 }
 
 impl Bank {
@@ -51,6 +58,7 @@ impl Bank {
             grip: Vec::new(),
         };
         let mut indices = HashMap::new();
+        let mut fists = HashMap::new();
         for (slot, name) in CLIPS.into_iter().enumerate() {
             let i = clips
                 .iter()
@@ -67,6 +75,15 @@ impl Bank {
                     continue;
                 }
                 let action = if glance { EYES } else { slot };
+                if name == "Combo"
+                    && property == Property::Rotation
+                    && node.name.starts_with("right_hand_")
+                {
+                    fists.insert(
+                        target,
+                        Quaternion::from_slice(&track.sample(0.).map_err(error)?),
+                    );
+                }
                 if name == "Slash"
                     && property == Property::Rotation
                     && node.name.starts_with("right_hand_")
@@ -77,11 +94,13 @@ impl Bank {
                         .iter()
                         .copied()
                         .find(|&id| scene.get(id).is_ok_and(|n| n.name == left));
-                    bank.grip.push((
-                        target,
-                        mirror,
-                        Quaternion::from_slice(&track.sample(0.).map_err(error)?),
-                    ));
+                    let hilt = Quaternion::from_slice(&track.sample(0.).map_err(error)?);
+                    bank.grip.push(Grip {
+                        right: target,
+                        left: mirror,
+                        hilt,
+                        fist: hilt,
+                    });
                 }
                 let index = *indices.entry((target, property)).or_insert_with(|| {
                     let rest = match property {
@@ -129,6 +148,11 @@ impl Bank {
                 bank.bindings[index].layers.push((timeline, keys));
             }
         }
+        for grip in &mut bank.grip {
+            if let Some(&fist) = fists.get(&grip.right) {
+                grip.fist = fist;
+            }
+        }
         Ok(bank)
     }
 
@@ -150,7 +174,11 @@ impl Bank {
             grip: self
                 .grip
                 .iter()
-                .map(|&(id, mirror, q)| (nodes[&id], mirror.map(|m| nodes[&m]), q))
+                .map(|g| Grip {
+                    right: nodes[&g.right],
+                    left: g.left.map(|m| nodes[&m]),
+                    ..*g
+                })
                 .collect(),
             sample: vec![0.; width],
             result: vec![0.; width],
@@ -168,7 +196,7 @@ pub(super) struct Mixer {
     pub actions: [Action; ACTIONS],
     cursors: Vec<Cursor>,
     targets: Vec<Object3D>,
-    grip: Vec<(Object3D, Option<Object3D>, Quaternion)>,
+    grip: Vec<Grip>,
     sample: Vec<f64>,
     result: Vec<f64>,
 }
@@ -259,16 +287,23 @@ impl Mixer {
             node.matrix_world_needs_update = true;
         }
         if armed || hold.is_some() {
-            for &(id, mirror, rot) in &self.grip {
+            for &Grip {
+                right: id,
+                left: mirror,
+                hilt: rot,
+                fist,
+            } in &self.grip
+            {
                 let node = scene.get_mut(id).map_err(error)?;
                 node.quaternion = hold.map_or(rot, |[right, _]| {
-                    right.finger(&node.name, node.quaternion, rot)
+                    right.finger(&node.name, node.quaternion, rot, fist)
                 });
                 node.matrix_world_needs_update = true;
                 if let (Some(hand), Some([_, amount])) = (mirror, hold) {
                     let other = scene.get_mut(hand).map_err(error)?;
-                    let pose = Quaternion::from_xyzw(rot.x, -rot.y, -rot.z, rot.w);
-                    other.quaternion = amount.finger(&other.name, other.quaternion, pose);
+                    let reflect = |q: Quaternion| Quaternion::from_xyzw(q.x, -q.y, -q.z, q.w);
+                    other.quaternion =
+                        amount.finger(&other.name, other.quaternion, reflect(rot), reflect(fist));
                     other.matrix_world_needs_update = true;
                 }
             }

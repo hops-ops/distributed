@@ -88,7 +88,14 @@ fn a_throw_keeps_the_sleeve_and_waist_through_the_lift() {
                         }
                         let grip = poses[lead].hands[1];
                         assert!(grip.wrap > 0.9);
-                        let finger = |name| grip.finger(name, Q::IDENTITY, Q::from_rotation_z(1.));
+                        let finger = |name| {
+                            grip.finger(
+                                name,
+                                Q::IDENTITY,
+                                Q::from_rotation_z(1.),
+                                Q::from_rotation_z(1.4),
+                            )
+                        };
                         let middle = finger("left_hand_middle_2");
                         assert!(middle.is_normalized());
                         assert!(middle.angle_between(finger("left_hand_pinky_2")) > 0.001);
@@ -291,4 +298,66 @@ fn a_shot_at_either_edge_keeps_the_pair_on_the_mat_through_recovery() {
             assert!(b.exchange.is_none());
         }
     }
+}
+
+#[test]
+fn striking_hands_use_the_unarmed_fist_and_release_into_grappling() {
+    let bank =
+        Bank::parse(include_bytes!("../../vesper/motion/sparring/poses.bin").to_vec()).unwrap();
+    let mut fighter = Bout::new(Mode::Versus).players[0];
+    let fist = Q::from_rotation_z(1.65);
+    let hilt = Q::from_rotation_z(1.3);
+    let check = |hand: Hand| {
+        assert!(
+            hand.finger("right_hand_middle_2", Q::IDENTITY, hilt, fist)
+                .angle_between(fist)
+                < 1e-6
+        );
+    };
+    for action in [
+        Action::Ready,
+        Action::Cover,
+        Action::Lift,
+        Action::Jab,
+        Action::Cross,
+        Action::Hook,
+        Action::Uppercut,
+        Action::BodyShot,
+        Action::Slip,
+    ] {
+        fighter.action = action;
+        for t in [0., f64::from(action.contact().unwrap_or(1))] {
+            for hand in standing(&bank, &fighter, 1., t, 0.).hands {
+                check(hand);
+            }
+        }
+    }
+    let mut bout = Bout::new(Mode::Versus);
+    for tick in 0..85 {
+        bout.step([
+            match tick {
+                0 => GRAB | DOWN,
+                73 => LIGHT,
+                _ => 0,
+            },
+            0,
+        ]);
+    }
+    let pair = bout.exchange.unwrap();
+    assert_eq!(pair.action, Action::Ground);
+    let top = paired(&bank, pair, pair.lead, 10.);
+    check(top.hands[0]);
+    assert_eq!(top.hands[1].fist, 0.);
+    let clinch = paired(
+        &bank,
+        Exchange {
+            action: Action::Clinch,
+            ..pair
+        },
+        pair.lead,
+        10.,
+    );
+    assert!(clinch.hands.iter().all(|h| h.fist == 0.));
+    let weapon = Hand::new(1.).finger("right_hand_middle_2", Q::IDENTITY, hilt, fist);
+    assert!(weapon.angle_between(hilt) < 1e-6);
 }

@@ -39,12 +39,19 @@ pub struct Pose {
 }
 
 impl Pose {
-    fn new(frame: Frame, fist: f64) -> Self {
+    fn new(frame: Frame, curl: f64) -> Self {
         Self {
             frame,
-            hands: [Hand::new(fist); 2],
+            hands: [Hand::new(curl); 2],
             strain: 0.,
             soles: [V::ZERO; 2],
+        }
+    }
+
+    fn striking(frame: Frame) -> Self {
+        Self {
+            hands: [Hand::striking(); 2],
+            ..Self::new(frame, 0.)
         }
     }
 
@@ -211,10 +218,8 @@ impl Director {
 }
 
 fn guard(bank: &Bank, t: f64) -> Pose {
-    let mut pose = Pose::new(
-        bank.sample(Take::Boxing, false, (13. + 12. * (t * 0.085).sin()) / 110.),
-        1.,
-    );
+    let mut pose =
+        Pose::striking(bank.sample(Take::Boxing, false, (13. + 12. * (t * 0.085).sin()) / 110.));
     let breath = (t * 0.124).sin();
     pose.frame.q[2] *= Q::from_rotation_x(0.023 * breath);
     pose.frame.q[4] *= Q::from_rotation_x(-0.018 * breath);
@@ -228,10 +233,8 @@ fn standing(bank: &Bank, p: &Fighter, sign: f64, t: f64, walk: f64) -> Pose {
     match p.action {
         Action::Ready | Action::Cover => {
             if p.action == Action::Cover {
-                pose = Pose::new(
-                    bank.sample(Take::Cover, false, 0.47 + 0.35 * (t * 0.14).sin()),
-                    1.,
-                );
+                pose =
+                    Pose::striking(bank.sample(Take::Cover, false, 0.47 + 0.35 * (t * 0.14).sin()));
             }
             if walk > 0. {
                 let gait = Clip::Walk.sample(f64::from(p.travel) * sign / 1420.);
@@ -259,7 +262,7 @@ fn standing(bank: &Bank, p: &Fighter, sign: f64, t: f64, walk: f64) -> Pose {
             } else {
                 contact + (last - contact) * (t - cue) / (f64::from(p.action.duration()) - cue)
             };
-            pose = Pose::new(bank.sample(source, false, point), 1.);
+            pose = Pose::striking(bank.sample(source, false, point));
             pose.strain = (phase * PI).sin();
         }
         Action::BodyShot => {
@@ -269,17 +272,14 @@ fn standing(bank: &Bank, p: &Fighter, sign: f64, t: f64, walk: f64) -> Pose {
             let reach = (t / contact).min(1.);
             let recover = ((t - contact) / f64::from(Action::Fold.duration())).clamp(0., 1.);
             let point = (39. * reach + 45. * recover) / 84.;
-            pose = Pose::new(bank.sample(Take::BodyShot, false, point), 1.);
+            pose = Pose::striking(bank.sample(Take::BodyShot, false, point));
             pose.frame.hips.z += 0.42 - 0.09 * (smooth(reach) + smooth(recover));
             pose.strain = (phase * PI).sin();
         }
         Action::Fold => {
             // Use the second role only on a landed hit. A blocked, missed
             // or parried punch leaves the defender in their own stance.
-            pose = Pose::new(
-                bank.sample(Take::BodyShot, true, (39. + 45. * phase) / 84.),
-                0.9,
-            );
+            pose = Pose::striking(bank.sample(Take::BodyShot, true, (39. + 45. * phase) / 84.));
             pose.turn(PI);
             pose.frame.hips.z += 0.51 + 0.15 * smooth(phase);
             pose.strain = 1. - smooth(phase);
@@ -308,6 +308,9 @@ fn standing(bank: &Bank, p: &Fighter, sign: f64, t: f64, walk: f64) -> Pose {
             };
             let cue = f64::from(p.action.contact().unwrap_or(1));
             let mut entry = Pose::new(bank.sample(clip, false, end * (t / cue).min(1.)), 0.45);
+            if p.action == Action::Lift {
+                entry.hands = [Hand::striking(); 2];
+            }
             entry.frame.hips.z += match p.action {
                 Action::Reach => 0.60,
                 Action::Shoot => 0.66,
@@ -352,14 +355,17 @@ fn paired(bank: &Bank, p: Exchange, who: usize, t: f64) -> Pose {
         _ => unreachable!("not a paired movement"),
     };
     let second = who != p.lead;
-    let mut pose = Pose::new(
-        bank.sample(take, second, point),
-        if p.action == Action::Kick || (p.action == Action::Ground && !second) {
-            0.92
-        } else {
-            0.32
-        },
-    );
+    let frame = bank.sample(take, second, point);
+    let mut pose = match p.action {
+        Action::Kick => Pose::striking(frame),
+        Action::Ground if !second => {
+            // The right hand punches while the left can still control the guard.
+            let mut pose = Pose::new(frame, 0.32);
+            pose.hands[0] = Hand::striking();
+            pose
+        }
+        _ => Pose::new(frame, 0.32),
+    };
     if p.action == Action::Bridge {
         pose.frame.hips.z -= 1.59;
     } else if matches!(p.action, Action::Control | Action::Ground) {

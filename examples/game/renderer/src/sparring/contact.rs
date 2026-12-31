@@ -405,6 +405,7 @@ pub(super) fn meet(poses: &mut [Pose; 2], rigs: &[Body<'_>; 2], bout: &Bout, alp
 #[derive(Clone, Copy)]
 pub struct Hand {
     curl: f64,
+    pub(super) fist: f64,
     pub wrap: f64,
     axis: V,
     curvature: f64,
@@ -414,13 +415,24 @@ impl Hand {
     pub(crate) fn new(curl: f64) -> Self {
         Self {
             curl,
+            fist: 0.,
             wrap: 0.,
             axis: V::X,
             curvature: 0.,
         }
     }
 
+    // A hilt leaves room for the weapon. The unarmed combo folds the
+    // fingertips into the palm and brings the thumb across the index.
+    pub(super) fn striking() -> Self {
+        Self {
+            fist: 1.,
+            ..Self::new(0.)
+        }
+    }
+
     pub(super) fn blend(&mut self, other: Self, t: f64) {
+        self.fist += (other.fist - self.fist) * t;
         self.curl += (other.curl - self.curl) * t;
         self.wrap += (other.wrap - self.wrap) * t;
         if other.wrap > 0. {
@@ -431,8 +443,8 @@ impl Hand {
 
     // Half the angle subtended by each adjacent phalanx gives the
     // rotation between successive chords of the padded contact surface.
-    pub fn finger(self, name: &str, idle: Q, closed: Q) -> Q {
-        let base = idle.slerp(closed, self.curl);
+    pub fn finger(self, name: &str, idle: Q, closed: Q, fist: Q) -> Q {
+        let base = idle.slerp(closed, self.curl).slerp(fist, self.fist);
         if self.wrap <= 0. {
             return base;
         }
