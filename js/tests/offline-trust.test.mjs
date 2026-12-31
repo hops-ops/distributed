@@ -1990,6 +1990,20 @@ test('what the server rendered confirms the copy as an answer does', async () =>
 	assert.equal(page.shown('count').stale, true);
 });
 
+test('also if that page has nothing of what the copy shows', async () => {
+	const { world } = await visited(['count']);
+	const server = world.open({ offline: false });
+	server.render('all');
+	await world.settle();
+	const state = server.replica.dehydrate();
+	const page = await reopened(world, ['count']);
+	page.replica.hydrate(state, state.scope);
+	await world.settle();
+	assert.deepEqual(page.state, { status: 'on', unconfirmed: false });
+	assert.equal(page.shown('count').complete, true);
+	assert.equal(page.shown('count').stale, true);
+});
+
 test('a live query counts from when its stream was opened, and is asked for again in time', async () => {
 	const world = new World();
 	const page = world.open();

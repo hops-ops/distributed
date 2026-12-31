@@ -317,7 +317,6 @@ export class OfflineStore implements OfflineCopy {
 			this.#write(this.#owner(this.#options.user!, scope), []);
 		}
 		this.#update({ unconfirmed: false });
-		this.#prune();
 		this.#saveSoon();
 		this.#askLater();
 	}
@@ -597,7 +596,6 @@ export class OfflineStore implements OfflineCopy {
 		// A page may end without another event than this one.
 		this.#save();
 		// One that was frozen heard nothing, and its timers stood still.
-		this.#prune();
 		this.#expire();
 		this.#look();
 	};
@@ -615,7 +613,6 @@ export class OfflineStore implements OfflineCopy {
 	readonly #ask = (): void => {
 		this.#browser.clearTimeout(this.#askTimer);
 		this.#askTimer = undefined;
-		this.#prune();
 		let lent = false;
 		const quietly = new Set<string>();
 		const recent = this.#browser.Date.now() - this.#options.lifetimeMs / 2;
