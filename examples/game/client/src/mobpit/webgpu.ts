@@ -127,6 +127,7 @@ type PitView = HabitatRenderer & PiecesView & EarthView & FaunaView & {
 	setFocus(seed: number, x: number, y: number): void;
 	setFramePixels(pixels: number): void;
 	setDetailShadows(enabled: boolean): void;
+	setDenoising(mode: number): void;
 	spareShaders(): void;
 	prepareMore(): void;
 	setCompanionBuilder?(build: ReturnType<typeof companionBuilder>): void;
@@ -1330,6 +1331,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 		telemetry.reset();
 	}, { signal });
 	const shadowMode = params.get('shadows');
+	const denoise = params.get('denoise');
 	let detailShadows = true;
 	let nextReport = 0;
 	const floating = params.get('perf') === '1';
@@ -1403,6 +1405,8 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 			if (habitats) {
 				detailShadows = shadowMode === 'full' || (shadowMode !== 'wide' && !software && !pacing.constrained);
 				view.setDetailShadows(detailShadows);
+				const filter = denoise === 'on' || (denoise !== 'off' && !software && !pacing.constrained);
+				view.setDenoising(denoise === 'raw' ? 2 : filter ? 1 : 0);
 			}
 		}
 		arms.perf.begin(performance.now());

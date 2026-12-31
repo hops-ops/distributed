@@ -46,6 +46,7 @@ mod cascade;
 mod clip;
 mod clouds;
 mod compute;
+mod denoise;
 #[path = "render/underwater/camera.rs"]
 mod dive_camera;
 mod drifts;
@@ -948,6 +949,15 @@ impl PitRenderer {
             .borrow_mut()
             .gpu
             .set_pixel_limit(Some(pixels.max(1)));
+    }
+
+    /// Habitats lighting. Zero disables it, one filters rays and two shows raw rays.
+    #[wasm_bindgen(js_name = setDenoising)]
+    pub fn set_denoising(&self, mode: u8) {
+        let inner = &mut *self.inner.borrow_mut();
+        if inner.environment.is_some() {
+            inner.rays.set(&mut inner.gpu, mode);
+        }
     }
 
     /// The wide sun map always remains available in habitats. Drop only
@@ -2456,6 +2466,7 @@ impl PresentedView {
 }
 
 struct Inner {
+    rays: denoise::Controls,
     clock: life::Clock,
     street: traffic::Street,
     vessels: Vec<surf::VesselFrame>,
@@ -2671,6 +2682,7 @@ impl Inner {
         let interest_geom = Arc::new(ring(0.998, 1.0, 96)?);
         let mob_round = [round_levels(0.8, 0.0, 2.0)?, round_levels(1.2, 0.48, 2.8)?];
         let mut inner = Self {
+            rays: Default::default(),
             gpu,
             camera,
             presented: None,
@@ -2787,6 +2799,7 @@ impl Inner {
         if self.focus == Some((seed, x, y)) {
             return Ok(());
         }
+        self.rays.reset();
         self.fauna.hide(self.gpu.scene_mut())?;
         if let Some(field) = &mut self.airfield {
             field.build(&mut self.gpu, seed)?;
@@ -5394,6 +5407,10 @@ impl Inner {
         } else {
             self.training.as_mut().and_then(|site| site.warmup.take())
         };
+        if let Some(env) = &self.environment {
+            self.rays
+                .update(env.cycle.sun.sun, env.air.wetness, self.first_person);
+        }
         let output = if self.environment.is_some() {
             CanvasOutput::Retained
         } else {
