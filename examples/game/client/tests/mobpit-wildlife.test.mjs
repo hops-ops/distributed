@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { gunzipSync } from 'node:zlib';
-import { relink, withheld } from '../../renderer/fauna/bundle.mjs';
+import { patiently, relink, withheld } from '../../renderer/fauna/bundle.mjs';
 import { coarsen, readGlb, splitGlb, writeGlb } from '../../renderer/fauna/split.mjs';
 import { bones, cast, climate, dice, fur, mesh, palette, roomSeed, site, terrain, wildlife } from '../src/mobpit/wildlife.ts';
 
@@ -102,6 +102,19 @@ test('a palette places joints and parts in the world as animaJS does', () => {
 	palette(rigid, bird, { position: { x: 0, y: 0, z: 0 } }, axes);
 	assert.deepEqual(translation(rigid, 2), [0.3, 0.2, -0.1]);
 	assert.deepEqual(translation(rigid, 3), [0.3, 0.2, -0.1]);
+});
+
+test('a refused download is tried again, but not for ever', async () => {
+	let asked = 0;
+	const refuses = (times) => async () => {
+		if (asked++ < times) throw new Error('403');
+		return 'here';
+	};
+	assert.equal(await patiently(refuses(2), [0, 0]), 'here');
+	assert.equal(asked, 3);
+	asked = 0;
+	await assert.rejects(patiently(refuses(9), [0, 0]), /403/);
+	assert.equal(asked, 3);
 });
 
 test('a room maps to an animaJS site', () => {

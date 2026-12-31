@@ -167,7 +167,7 @@ export function habitatHud(params: URLSearchParams, signal: AbortSignal, markHom
 				<dt>D-pad</dt><dd>With firearms holstered, left and right cycle pets, up uses the ability, down toggles the close camera</dd>
 				<dt>Space</dt><dd>Hold for a three-strike fist or sword combo</dd>
 				<dt>Z</dt><dd>Blast the ground five metres ahead or use the first-person crosshair (V). On a controller, click the left stick (L3).</dd>
-				<dt>Shift + Z</dt><dd>Set off a demolition charge there. It takes a few to bring down a temple or a castle. In first person (V) it goes off where you look, up to 22 metres away.</dd>
+				<dt>Shift + Z</dt><dd>Set off a demolition charge there. It takes a few to bring down a temple or a castle. In first person (V) it goes off where you look, up to 22 metres away. On a controller, hold LT and press up on the D-pad.</dd>
 				<dt>Shift + X</dt><dd>Dig a tunnel with weapons holstered (LT + L3). Start on dry ground. Aim uphill in first person to dig an exit.</dd>
 				<dt>Q</dt><dd>Jump or hold to fly with Skyweave boxers</dd>
 				<dt>Shift</dt><dd>Face your attacker and hold to block. Press just before impact to parry.</dd>

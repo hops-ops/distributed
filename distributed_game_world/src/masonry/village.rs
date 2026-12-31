@@ -10,6 +10,7 @@ mod brazier;
 mod cabin;
 mod fence;
 mod framed;
+mod gate;
 mod granary;
 mod hall;
 mod house;
@@ -26,6 +27,7 @@ mod turret;
 mod well;
 
 pub use fence::Fence;
+pub use gate::Gate;
 pub use steps::{Kind as StepsKind, Steps};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

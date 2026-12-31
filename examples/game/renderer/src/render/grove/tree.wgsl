@@ -43,8 +43,12 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     // Twigs are darker, and where a pixel is not full there are only some.
     let wood=bark*mix(.50,1.,smoothstep(.35,.9,seen.r));
     var color=mix(wood,green*tone,leaves/max(cover,.01));
-    let load=clamp(climate.ground.x*1.4,0.,1.)*smoothstep(-.1,.5,lift+.3*(tone-.7))*select(.85,.35,bare);
-    color=mix(color,vec3(.80,.86,.93),load);
+    // It lies on the tops of tufts, which are the light ones, and dark needles show between.
+    // On twigs it lies all over a crown.
+    let tufts=.75*smoothstep(.35,1.05,tone+.35*lift);
+    let twigs=.62*smoothstep(-1.1,.3,lift+.3*(tone-.7));
+    let load=clamp(climate.ground.x*1.4,0.,1.)*select(tufts,twigs,bare);
+    color=mix(color,SNOW,load);
 
     // A crown is round, and so is each of its tufts.
     let side=normalize(cross(vec3(0.,1.,0.),toward)+vec3(1.e-6,0.,0.));

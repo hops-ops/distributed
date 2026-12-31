@@ -25,7 +25,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     var color=mix(s.color.rgb*worn,vec3(.50,.48,.43),open);
     color=mix(color,vec3(.085,.095,.100),glass);
     let load=clamp(climate.ground.x*1.4,0.,1.)*smoothstep(.25,.6,own.y);
-    color=mix(color,vec3(.80,.86,.93),load);
+    color=mix(color,SNOW,load);
     var lit=daylit(color,own,ray);
     lit+=glass*.16*overhead(reflect(normalize(ray),own));
     let night=1.-smoothstep(.07,.67,climate.sun.w);

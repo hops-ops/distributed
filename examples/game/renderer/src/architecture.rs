@@ -600,15 +600,16 @@ fn assemble(
         let buried = p.width.max(p.depth) < 1. && upland.crag(x, y) > 0.4;
         upland.cave().is_none() && upland.cave_at(x, y).is_none() && !buried
     });
+    // Some walls are built of stones that come apart, like what is within them, and so
+    // are their gates.
+    let fenced = game_sim::mobpit::boundary::fenced(ctx, layout.open);
     let gates = [1u8, 2, 4, 8].map(|edge| {
-        if layout.open & edge == 0 {
+        if (layout.open | fenced) & edge == 0 {
             gateway_site(ctx, edge)
         } else {
             None
         }
     });
-    // Some walls are built of stones that come apart, like what is within them.
-    let fenced = game_sim::mobpit::boundary::fenced(ctx, layout.open);
     for piece in &pieces {
         if plan.city.skyline() {
             // Keep the perimeter and its gate gaps, skip individual stones.
@@ -639,7 +640,6 @@ fn assemble(
             (true, _, false) => 3,
         };
         if fenced & 1 << edge != 0 {
-            coastal::jamb(piece, span.seed, gates[edge], &mut mesh, &mut record_finish);
             continue;
         }
         match span.treatment {

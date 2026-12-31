@@ -18,7 +18,9 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     if far<=near {discard;}
     let toward=max(dot(ray,climate.sun.xyz),0.);
     let day=climate.sun.w;
-    let sky=mix(vec3(.016,.030,.052),vec3(.115,.185,.120),day)*(.5+.5*luminance(climate.haze.rgb)/.4);
+    // What comes through leaves is green. In winter, the last quarter, there are none.
+    let leaves=select(1.,0.,climate.optics.z>=.75);
+    let sky=mix(vec3(.016,.030,.052),mix(vec3(.155,.166,.176),vec3(.115,.185,.120),leaves),day)*(.5+.5*luminance(climate.haze.rgb)/.4);
     let beam=(climate.solar.w*climate.solar.rgb*vec3(1.,.92,.62)*1.5+(1.-day)*climate.optics.w*vec3(.30,.46,.75))
         *(.62+1.9*pow(toward,5.));
     let jitter=fract(52.9829189*fract(dot(s.clip.xy,vec2(.06711056,.00583715))));

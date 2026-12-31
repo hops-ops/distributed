@@ -1563,7 +1563,7 @@ mod tests {
         };
         let fenced = boundary::fenced(&ctx, pit_room(&ctx).open);
         let mut plan = None;
-        boundary::join(&ctx, fenced, boundary::half, &mut plan);
+        boundary::own(&ctx, fenced, &mut plan, |_| {});
         let plan = plan.unwrap();
         let groups = Vec::from_iter(quarters(&plan).into_iter().flatten());
         assert!(parts(&plan).len() > 60 && groups.len() < 16);

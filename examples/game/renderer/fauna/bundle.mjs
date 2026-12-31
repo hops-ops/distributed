@@ -14,6 +14,7 @@ import { constants } from 'node:fs';
 import { copyFile, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
 
@@ -61,9 +62,23 @@ async function once(name, build) {
 	return dir;
 }
 
+/** A server refuses a download now and then, and that must not end a build or a
+ * deploy. Try again after so many seconds each. */
+export async function patiently(load, waits = [5, 20, 60]) {
+	for (const wait of waits) {
+		try {
+			return await load();
+		} catch (error) {
+			console.error(`${error.message.split('\n')[0]}: trying again in ${wait} s`);
+			await sleep(1000 * wait);
+		}
+	}
+	return load();
+}
+
 const animajs = () => once(`animajs-${ANIMAJS.commit}`, async (dir) => {
 	run(dir, 'git', 'init', '--quiet');
-	run(dir, 'git', 'fetch', '--quiet', '--depth', '1', ANIMAJS.url, ANIMAJS.commit);
+	await patiently(() => run(dir, 'git', 'fetch', '--quiet', '--depth', '1', ANIMAJS.url, ANIMAJS.commit));
 	run(dir, 'git', '-c', 'advice.detachedHead=false', 'checkout', '--quiet', 'FETCH_HEAD');
 	const head = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: dir, encoding: 'utf8' }).trim();
 	if (head !== ANIMAJS.commit) throw new Error(`animaJS checkout is ${head}, expected ${ANIMAJS.commit}`);
@@ -71,9 +86,11 @@ const animajs = () => once(`animajs-${ANIMAJS.commit}`, async (dir) => {
 });
 
 const three = () => once(`three-${THREE.version}`, async (dir) => {
-	const response = await fetch(THREE.url);
-	if (!response.ok) throw new Error(`${THREE.url} returned HTTP ${response.status}`);
-	const bytes = Buffer.from(await response.arrayBuffer());
+	const bytes = await patiently(async () => {
+		const response = await fetch(THREE.url);
+		if (!response.ok) throw new Error(`${THREE.url} returned HTTP ${response.status}`);
+		return Buffer.from(await response.arrayBuffer());
+	});
 	const digest = 'sha512-' + createHash('sha512').update(bytes).digest('base64');
 	if (digest !== THREE.integrity) throw new Error(`three.js tarball is ${digest}, expected ${THREE.integrity}`);
 	await writeFile(join(dir, 'three.tgz'), bytes);

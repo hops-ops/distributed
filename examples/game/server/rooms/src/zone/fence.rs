@@ -313,6 +313,54 @@ mod tests {
         assert!(through, "nobody gets through the hole");
     }
 
+    /// The arch is above head height, so both rooms have to tell of what is left of it.
+    #[test]
+    fn a_charge_at_a_pier_brings_down_both_halves_of_an_arch() {
+        let gated = |&(x, y): &(i32, i32)| {
+            let ctx = PitRoomContext {
+                seed: rooms::DEFAULT_SEED,
+                x,
+                y,
+            };
+            let gate = game_sim::mobpit::boundary::gate(&ctx, 1);
+            let arch = matches!(gate, Some((game_sim::mobpit::boundary::GateKind::Arch, _)));
+            arch && RoomMovement::new(ctx).fenced() & 1 != 0
+        };
+        let rooms = (0..225).map(|i| (i % 15 - 7, i / 15 - 7));
+        let mut pair = Pair::new(rooms.into_iter().find(gated).expect("an arch"));
+        let id = pair.player.0;
+        let gates = |pair: &Pair| {
+            [0, 1].map(|of| {
+                [(of, 0), (1 - of, 1)].map(|(room, half)| {
+                    let zone = pair.rooms[room].zone();
+                    let gate = zone.movement.walls()[half][room].gate.clone();
+                    let ruin = zone.ruin.as_ref().unwrap();
+                    let stands = ruin.stands().into_iter().filter(|p| gate.contains(&p.seat));
+                    let stands: Vec<_> = stands.map(|p| (p.seat - gate.start, p.cells)).collect();
+                    (gate.len(), stands)
+                })
+            })
+        };
+        for [(all, stands), there] in gates(&pair) {
+            assert!(all > 40 && stands.len() == all);
+            assert_eq!((all, stands), there);
+        }
+        pair.rooms[0].zone_mut().place_player(id, 14., -3.);
+        let bomb = PitInput {
+            buttons: PitInput::FIRE | PitInput::BED_TWO | PitInput::NO_COMP,
+            ..Default::default()
+        };
+        pair.tick(bomb);
+        for _ in 0..600 {
+            pair.tick(PitInput::default());
+        }
+        for [(all, stands), there] in gates(&pair) {
+            println!("{} of {all} stones stand", stands.len());
+            assert!(stands.len() < all / 2, "{} of {all}", stands.len());
+            assert_eq!((all, stands), there, "both know the same");
+        }
+    }
+
     /// Every stroke that reaches the other half is passed on to its room.
     #[test]
     fn a_blade_gets_through_both_halves() {

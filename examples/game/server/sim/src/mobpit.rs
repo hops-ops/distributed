@@ -461,17 +461,14 @@ impl RoomMovement {
         let terrain = RoomTerrain::from_heightfield(&field);
         let recipes = roads::settlement_recipes(&context, &layout, &terrain);
         let village = village::sites(&layout, &recipes, &terrain);
-        let mut ground = room_bed(field, at, &layout.platforms);
+        let ground = room_bed(field, at, &layout.platforms);
         let sites = living::Sites::survey(&context, &layout, |x, y| {
             ground.terrain()?.height_at([x, y]).map(|p| p.0)
         });
         let level = |x, y| Some(ground.terrain()?.height_at([x, y])?.0);
         let fenced = boundary::fenced(&context, layout.open);
         let (mut ruin, own) = ruin::all(&context, &layout, &sites, &village, fenced, level);
-        let others = boundary::join(&context, fenced, boundary::other_half, &mut ruin);
-        for [lo, hi] in boundary::jambs(&context, fenced) {
-            ground.push(Collider::aabb(lo, hi, WALL_HEIGHT).on_layers(LAYER_FIXTURE));
-        }
+        let others = boundary::others(&context, fenced, &mut ruin);
         Self {
             context,
             sites,
@@ -629,8 +626,8 @@ impl RoomMovement {
         self.fenced
     }
 
-    /// The seats of the walls of stones on each side: those on the ground of this
-    /// room, and those on that of the next one.
+    /// The seats of the walls of stones on each side, and of their gates: those on the
+    /// ground of this room, and those on that of the next one.
     pub fn walls(&self) -> &[boundary::Sides; 2] {
         &self.walls
     }
