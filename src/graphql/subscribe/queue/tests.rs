@@ -459,6 +459,25 @@ async fn a_read_that_is_quick_again_has_company_again() {
     assert_eq!(had, [1, 1, 1, 1, 1, 32, 32]);
 }
 
+/// A read executes for each subscriber that joins it, and these executions make
+/// one statement as those of different reads do. How many join says nothing
+/// about how slow the read is.
+#[tokio::test(start_paused = true)]
+async fn many_subscribers_give_a_read_no_more_company() {
+    let rounds = Rounds::new(1, 1);
+    let read = &rounds.reads[0];
+    let joining = vec![Arc::clone(read); 4];
+    let company = || read.company.load(Ordering::Relaxed);
+    read.company.store(4, Ordering::Relaxed);
+    for then in [8, 16] {
+        assert_eq!(rounds.of(&joining).await, [[0; 4]]);
+        assert_eq!(company(), then);
+    }
+    rounds.take(|takes| takes.reads = [(0, SLOW)].into());
+    assert_eq!(rounds.of(&joining).await, [[0; 4]]);
+    assert_eq!(company(), 2);
+}
+
 /// Each read is quick alone, and 32 together take longer than an execution
 /// may. They fail once, and not again each time that all of them execute.
 #[tokio::test(start_paused = true)]

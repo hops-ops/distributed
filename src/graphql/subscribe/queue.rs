@@ -202,11 +202,16 @@ impl<R: LiveRead> Worker<R> {
             // slow one is. A read that had no company may only have been
             // unlucky, so it is not alone next, but with others like it.
             let suspects = if reads.len() > 1 { reads.len() } else { most };
-            for (shared, _) in &reads {
+            // A read is here once for each subscriber that it executes for. It
+            // may still have only twice the company, however many these are.
+            let had = reads.iter();
+            let had = had.map(|(shared, _)| shared.company.load(Ordering::Relaxed));
+            let had: Vec<_> = had.collect();
+            for ((shared, _), had) in reads.iter().zip(had) {
                 let company = match &executed {
                     Err(_) => 1,
                     Ok(_) if one_is_slow => (suspects / 2).max(1),
-                    Ok(_) => shared.company.load(Ordering::Relaxed).saturating_mul(2),
+                    Ok(_) => had.saturating_mul(2),
                 };
                 shared.company.store(company, Ordering::Relaxed);
             }
