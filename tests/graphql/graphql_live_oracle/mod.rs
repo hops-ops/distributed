@@ -56,7 +56,6 @@ use std::time::Duration;
 
 use async_graphql::Request;
 use common::graphql::{session, Db};
-use distributed::command_dispatch::VerifiedPrincipal;
 use distributed::graphql::{read, GraphqlEngine, GraphqlEngineBuilder, IdentityConfig};
 use distributed::microsvc::USER_ID_KEY;
 use distributed::read_model::ReadModelChange;
@@ -68,6 +67,7 @@ use tokio_stream::StreamMap;
 
 use causal::{Projector, Row};
 pub use generate::Rng;
+use generate::Subscriber;
 use live::{Answer, Live, View};
 use model::{Grant, State, Viewer, RENAMED};
 
@@ -117,9 +117,12 @@ struct Coverage {
     replays: usize,
     /// Rejoins from what is no place of the subscriber's own.
     refused: usize,
-    /// Subscribers whose frames another one's read makes, though each has
-    /// tokens of its own.
+    /// Subscribers whose frames another one's read makes, though each person
+    /// has tokens apart.
     sharing: usize,
+    /// Subscribers who take the tokens of another one: the same person, or
+    /// neither of them anybody in particular.
+    alike: usize,
     /// Every document and row policy, to look for the forms they use.
     forms: String,
 }
@@ -136,6 +139,7 @@ impl AddAssign for Coverage {
         self.replays += other.replays;
         self.refused += other.refused;
         self.sharing += other.sharing;
+        self.alike += other.alike;
         self.forms += &other.forms;
     }
 }
@@ -264,12 +268,17 @@ async fn check_seed(seed: u64, db: Db) -> Coverage {
         }
     }
 
-    // One of these in four is an earlier one again, in another tab.
-    let mut people: Vec<usize> = Vec::new();
-    for index in 0..subscribers.len() {
-        people.push(match index > 0 && again.chance(25) {
-            true => *again.pick(&people),
-            false => index,
+    // One of these in four has not signed in, and one is an earlier one again, in
+    // another tab. Of those who read what an earlier one does half are.
+    let mut people: Vec<Option<usize>> = Vec::new();
+    for (index, subscriber) in subscribers.iter().enumerate() {
+        let read = |earlier: &Subscriber| earlier.read.render() == subscriber.read.render();
+        let same = subscribers[..index].iter().rposition(read);
+        people.push(match (again.below(4), same) {
+            (0, _) => None,
+            (1 | 2, Some(same)) => people[same],
+            (1, None) if index > 0 => *again.pick(&people),
+            _ => Some(index),
         });
     }
 
@@ -289,8 +298,6 @@ async fn check_seed(seed: u64, db: Db) -> Coverage {
                 read: &subscriber.read,
                 session,
                 person: people[index],
-                principal: VerifiedPrincipal::internal(&format!("person-{}", people[index]))
-                    .unwrap(),
                 document: match subscriber.renamed {
                     true => format!(
                         "{{ {RENAMED}{}: {} }}",
@@ -337,6 +344,11 @@ async fn check_seed(seed: u64, db: Db) -> Coverage {
     live.settle().await;
     if writes != Writes::Plan {
         live.coverage.sharing += live.views.len() - live.engine.live_producer_count();
+        let earlier = |(index, view): &(usize, &View)| {
+            let mut earlier = live.views[..*index].iter();
+            earlier.any(|earlier| view.alike(earlier))
+        };
+        live.coverage.alike += live.views.iter().enumerate().filter(earlier).count();
     }
 
     for _ in 0..STEPS {
@@ -440,7 +452,7 @@ where
     println!(
         "{passed} seeds passed on {dialect}: {} frames, {} of them differences, {} silences, \
          {} evidence-only frames, {} rows hidden, {} revealed, {} rejoins, \
-         {} replays, {} refused, {} sharing the read of somebody else",
+         {} replays, {} refused, {} sharing the read of somebody else, {} their tokens",
         coverage.frames,
         coverage.differences,
         coverage.silences,
@@ -450,7 +462,8 @@ where
         coverage.rejoins,
         coverage.replays,
         coverage.refused,
-        coverage.sharing
+        coverage.sharing,
+        coverage.alike
     );
     if default {
         coverage.assert_broad();
@@ -470,6 +483,7 @@ impl Coverage {
             replays,
             refused,
             sharing,
+            alike,
             forms,
         } = self;
         for (count, what) in [
@@ -483,6 +497,7 @@ impl Coverage {
             (replays, "replays"),
             (refused, "refused places"),
             (sharing, "subscribers to the read of somebody else"),
+            (alike, "subscribers with the tokens of another"),
         ] {
             assert!(*count > 10, "the default seeds made only {count} {what}");
         }

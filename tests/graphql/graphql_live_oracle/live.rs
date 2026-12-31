@@ -95,10 +95,10 @@ pub struct View<'a> {
     pub viewer: Viewer<'a>,
     pub read: &'a Selection,
     pub session: Session,
-    /// The person, who may be the one of an earlier subscriber: whoever is
-    /// not has tokens apart, also where session and document are the same.
-    pub person: usize,
-    pub principal: VerifiedPrincipal,
+    /// The person, who may be the one of an earlier subscriber, or nobody in
+    /// particular: whoever is another has tokens apart, also where session and
+    /// document are the same.
+    pub person: Option<usize>,
     pub document: String,
     /// Asks for differences, as the replica does.
     pub differences: bool,
@@ -152,6 +152,24 @@ fn position(indexes: &Json) -> Option<u64> {
 }
 
 impl View<'_> {
+    /// `operation` with its document, as who it is.
+    fn request(&self, operation: &str) -> Request {
+        let request = Request::new(format!("{operation} {}", self.document));
+        match self.person {
+            Some(person) => {
+                let person = VerifiedPrincipal::internal(&format!("person-{person}"));
+                request.data(person.expect("a name"))
+            }
+            None => request,
+        }
+    }
+
+    /// Whether it has the scopes of `other`, so that both have the same tokens.
+    pub fn alike(&self, other: &Self) -> bool {
+        let scopes = |view: &Self| view.places.first().map(|place| place.scopes.clone());
+        scopes(self).is_some_and(|own| scopes(other) == Some(own))
+    }
+
     /// Whether the last frame says what a fresh query would. A position that
     /// only commits to tables outside the read moved is not awaited: nothing
     /// tells this subscriber of them.
@@ -185,10 +203,10 @@ pub struct Live<'a> {
     pub commits: Vec<Vec<TableMutation>>,
     pub views: Vec<View<'a>>,
     pub frames: StreamMap<usize, Frames>,
-    /// To which person each token in a frame was sent. What an answer says is
+    /// To whom each token in a frame was sent. What an answer says is
     /// compared with the subscriber's own query, tokens included; this is about
     /// what a query does not have, such as the replay.
-    pub tokens: HashMap<String, usize>,
+    pub tokens: HashMap<String, Option<usize>>,
     pub coverage: Coverage,
 }
 
@@ -201,8 +219,7 @@ impl Live<'_> {
         view.frames = 0;
         view.shown = None;
         view.resumed.clone_from(&place);
-        let request = Request::new(format!("subscription {}", view.document));
-        let mut request = request.data(view.principal.clone());
+        let mut request = view.request("subscription");
         let mut ask = json!({});
         if view.differences {
             ask["differences"] = json!(true);
@@ -283,8 +300,7 @@ impl Live<'_> {
     pub async fn ask(&mut self) {
         let state = self.states.last().expect("a state");
         for view in &mut self.views {
-            let request = Request::new(format!("query {}", view.document));
-            let request = request.data(view.principal.clone());
+            let request = view.request("query");
             let response = self.engine.execute(&view.session, request).await;
             let (answer, _) = Answer::of(json!(response)).unwrap_or_else(|errors| {
                 panic!(
@@ -402,7 +418,7 @@ impl Live<'_> {
         let person = view.person;
         let whose = |token: &&String| self.tokens.get(*token).is_some_and(|had| *had != person);
         if let Some(token) = tokens.iter().find(whose) {
-            fail(&format!("got a token of {}: {token}", self.tokens[token]));
+            fail(&format!("got a token of {:?}: {token}", self.tokens[token]));
         }
         let place = Place::of(&shown);
         self.coverage.replays += self.check_replay(index, &shown, place.as_ref());
