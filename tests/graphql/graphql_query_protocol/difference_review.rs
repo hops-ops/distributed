@@ -60,7 +60,7 @@ pub async fn a_root_alias_keeps_its_own_record_paths(db: Db) {
     }
 }
 
-/// A selection may turn out empty, and then a row is `{}`.
+/// A selection may turn out empty, and then the answer to a row is `null`.
 pub async fn a_row_without_selected_fields_stays_empty(db: Db) {
     let fixture = protocol_fixture_with_rows(db).await;
     let selection = "causal_query_views { title @skip(if: true) }";
