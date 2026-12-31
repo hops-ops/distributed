@@ -94,18 +94,17 @@ async function visit(browser, { live, many, offline }) {
 		await before.goto(url);
 		await before.evaluate((names) => start(names), queries);
 		await before.waitForFunction(() => window.watches.every((watch) => watch.get().complete));
-		await before.waitForFunction(
-			(many) =>
-				new Promise((resolve) => {
-					const open = indexedDB.open('distributed-offline:');
-					open.onsuccess = () => {
-						const rows = open.result.transaction('queries').objectStore('queries').count();
-						rows.onsuccess = () => resolve(rows.result >= many);
-						open.result.close();
-					};
-				}),
-			many
-		);
+		// Not `waitForFunction`, which takes a promise for a yes.
+		const stored = () =>
+			new Promise((resolve) => {
+				const open = indexedDB.open('distributed-offline:');
+				open.onsuccess = () => {
+					const rows = open.result.transaction('queries').objectStore('queries').count();
+					rows.onsuccess = () => resolve(rows.result);
+					open.result.close();
+				};
+			});
+		while ((await before.evaluate(stored)) < many) await wait(50);
 		await before.close();
 		const page = await context.newPage();
 		await page.goto(url + LOST);
