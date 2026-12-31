@@ -189,8 +189,14 @@ const hood = ({ neckline, evenly, sheet }) => sheet(evenly((w) => {
 		const out = under.reduce((sum, { shapes }) => sum.add(shapes[k].out), V(0, 1, 0)).normalize();
 		return profile.map(([d, h], i) => under[i].shapes[k].at.clone().addScaledVector(out, h).add(V(0, Math.max(0, -d), 0)));
 	});
-	// Down the back it goes with the cloth that carries it, and at its edge with the neckline.
-	return { from: (v) => (v < 0.02 ? root : under[Math.min(8, Math.round(8 * v))]).from, shapes: curves };
+	// Down the back it goes with the cloth that carries it, and at its edge with the neckline. The
+	// change is gradual: a step would be a crease in every pose but the one it is sewn in.
+	const carried = [root, ...under.slice(1)];
+	const from = (v) => {
+		const i = Math.min(7, Math.floor(8 * v));
+		return [1 + i - 8 * v, 8 * v - i].flatMap((share, k) => carried[i + k].from.map(([point, w]) => [point, w * share]));
+	};
+	return { from, shapes: curves };
 }), -1);
 
 function hoodie(ctx, coat, triangles) {
