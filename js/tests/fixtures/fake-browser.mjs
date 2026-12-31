@@ -39,6 +39,8 @@ export class FakeProfile {
 	channels = new Set();
 	/** What each transaction asked for, in order. */
 	durabilities = [];
+	/** Runs after a transaction of a tab has changed the disk, before anybody hears of it. */
+	committed = () => undefined;
 	busy = 0;
 
 	constructor(start = Date.UTC(2026, 0, 1)) {
@@ -409,6 +411,8 @@ class FakeTransaction {
 		}
 		if (this.#aborted || this.#connection.dead) {
 			for (const [name, rows] of before) this.#database.stores.get(name).rows = rows;
+		} else if (this.#mode === 'readwrite') {
+			this.#profile.committed(this.#tab);
 		}
 		// The next transaction does not wait until this tab has heard.
 		void this.#tell(() => (this.#aborted ? this.onabort : this.oncomplete)?.({}));

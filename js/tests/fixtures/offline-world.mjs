@@ -162,6 +162,8 @@ export function artifact(query, schema) {
 export class Service {
 	schema = 'schema-1';
 	role = 'member';
+	/** Whether the server that answers is one that names the user. */
+	names = () => true;
 	#users = new Map();
 
 	rows(user) {
@@ -206,7 +208,7 @@ export class Service {
 			schemaHash: this.schema,
 			authorizationGeneration: `rights:${this.role}`,
 			cacheScope: `cache:${user}:${this.role}:${this.schema}`,
-			user
+			...(this.names() ? { user } : {})
 		};
 	}
 
@@ -320,8 +322,14 @@ export class World {
 	/** The user of the browser's session cookie, shared by every tab. */
 	session = 'ada';
 	pages = new Set();
-	/** What the server said to every query of every page, in order. */
+	/** What became of every request of every page, in the order the pages heard it. */
 	answers = [];
+	/** Counts what happens, whatever the clocks say. */
+	order = 0;
+	/** How many turns of the event loop a request is on its way `there` and `back`. */
+	transit = (leg) => (leg === 'there' ? 1 : 0);
+	/** The server cannot answer at the moment. */
+	failing = false;
 
 	open(options) {
 		this.profile.clock.time += OPENING;
@@ -362,6 +370,8 @@ export class World {
 export class Page {
 	states = [];
 	requests = [];
+	/** Raised with every change of the credential or its rights. */
+	generation = 0;
 	#world;
 	#watches = new Map();
 
@@ -403,19 +413,38 @@ export class Page {
 		this.requests.push(request);
 		const { profile, service, answers } = this.#world;
 		const query = request.artifact.id.slice('query:'.length);
-		const said = (outcome, scope, data) =>
-			answers.push({ page: this, query, outcome, scope, data, at: profile.now() });
+		const sent = {
+			order: (this.#world.order += 1),
+			at: this.tab.Date.now(),
+			generation: this.generation
+		};
+		const on = async (leg) => {
+			for (let turns = this.#world.transit(leg); turns > 0; turns -= 1) {
+				await new Promise((resolve) => setImmediate(resolve));
+			}
+		};
 		return profile.work(async () => {
-			await new Promise((resolve) => setImmediate(resolve));
-			if (!this.#world.online) throw new TypeError('fetch failed');
-			const user = this.#world.session;
-			if (user === null) {
-				said('refused');
+			await on('there');
+			const at = profile.now();
+			const said = async (outcome, { extensions, data } = {}) => {
+				await on('back');
+				answers.push({ page: this, query, outcome, scope: extensions?.distributed, data, at, sent });
+			};
+			const { online, session, failing } = this.#world;
+			if (!online) {
+				await said('unreached');
+				throw new TypeError('fetch failed');
+			}
+			if (session === null) {
+				await said('refused');
 				throw new GraphqlHttpError(401);
 			}
-			if (service.schema !== this.schema) throw new GraphqlHttpError(400);
-			const answer = service.answer(user, query);
-			said('answered', service.scope(user), answer.data);
+			if (failing || service.schema !== this.schema) {
+				await said('failed');
+				throw new GraphqlHttpError(failing ? 503 : 400);
+			}
+			const answer = service.answer(session, query);
+			await said('answered', answer);
 			return answer;
 		});
 	}

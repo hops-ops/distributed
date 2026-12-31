@@ -880,7 +880,7 @@ test('what is saved is kept no longer than its lifetime, whoever looks', async (
 	assert.deepEqual(world.stored.map(({ key }) => key.includes('query:all')), [true]);
 });
 
-test('no more than a hundred queries are kept, the latest answers', async () => {
+test('no more than a hundred queries are kept, those that were saved last', async () => {
 	const world = new World();
 	const page = world.open();
 	page.render('all');
@@ -889,7 +889,7 @@ test('no more than a hundred queries are kept, the latest answers', async () => 
 	const { rows } = world.profile.databases.get(DATABASE).stores.get('queries');
 	for (let text = 0; text < 150; text += 1) {
 		const key = `search:${text}`;
-		rows.set(key, { ...stored, key, confirmedAt: stored.confirmedAt + 1 + text });
+		rows.set(key, { ...stored, key, saved: (world.head.saves += 1) });
 	}
 	await world.advance(HOUR / 2);
 	await page.refresh('all');

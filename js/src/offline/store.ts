@@ -9,6 +9,7 @@ import { runtimeRoot, type RuntimeObjectSelection } from '../replica/selection.j
 import type { DistributedReplica, ReplicaAuthoritativeScope } from '../replica/types.js';
 import {
 	OfflineDatabase,
+	randomName,
 	sameEpoch,
 	sameOwner,
 	type OfflineBrowser,
@@ -84,6 +85,7 @@ export class OfflineStore implements OfflineCopy {
 	readonly #browser: OfflineBrowser;
 	readonly #options: OfflineOptions;
 	readonly #name: string;
+	readonly #page = randomName();
 	readonly #models: readonly string[];
 	#host!: ReturnType<ReplicaOfflineHost[typeof replicaOffline]>;
 	#state: OfflineState = { status: 'opening', unconfirmed: false };
@@ -224,9 +226,8 @@ export class OfflineStore implements OfflineCopy {
 			},
 			() => {
 				watched.changed = true;
-				// Of these rows nobody says whose they are: they are not stored.
-				const from = this.#source?.kind;
-				if (from === 'nameless' || from === 'rendered') this.#answers.delete(key);
+				// What may not be stored is not stored with another answer either.
+				if (this.#tainted) this.#answers.delete(key);
 				this.#saveSoon();
 			}
 		);
@@ -272,7 +273,7 @@ export class OfflineStore implements OfflineCopy {
 			if (this.#source.kind === 'answer') this.#write(this.#owner(user, scope), []);
 			return this.#close('user-mismatch');
 		}
-		if (this.#source.kind === 'nameless' || this.#source.kind === 'rendered') {
+		if (this.#tainted) {
 			// Nobody would notice that it changes a query that is not on the screen.
 			for (const key of this.#answers.keys()) {
 				if (!this.#watched.has(key)) this.#answers.delete(key);
@@ -283,14 +284,13 @@ export class OfflineStore implements OfflineCopy {
 		if (owner !== undefined && !sameScope(owner.scope, scope)) this.#drop();
 	}
 
+	/** Whether the replica is taking in rows that may not be stored. */
+	get #tainted(): boolean {
+		return this.#source !== undefined && this.#source.kind !== 'answer';
+	}
+
 	#answered(key: string): void {
-		const source = this.#source;
-		if (this.#closed || source === undefined || source.kind === 'rendered') return;
-		if (source.kind === 'answer') this.#answers.set(key, { at: source.at });
-		else if (source.kind === 'early') this.#answers.delete(key);
-		const watched = this.#watched.get(key);
-		// A server that names nobody would not do so if it were asked once more.
-		if (watched !== undefined) watched.asked = source.kind === 'nameless';
+		if (this.#source?.kind === 'answer') this.#answers.set(key, { at: this.#source.at });
 	}
 
 	/** The replica holds what the server said. */
@@ -300,7 +300,11 @@ export class OfflineStore implements OfflineCopy {
 		const { scope } = this.#replica;
 		if (this.#closed || source === undefined || scope === undefined) return;
 		const watched = key === undefined ? undefined : this.#watched.get(key);
-		if (watched !== undefined) watched.unreached = watched.lent = false;
+		if (watched !== undefined) {
+			watched.unreached = watched.lent = false;
+			// A server that names nobody would not do so if it were asked once more.
+			watched.asked = source.kind === 'nameless';
+		}
 		if (source.kind === 'answer' || source.kind === 'early') this.#nobody = false;
 		if (source.kind === 'answer') {
 			const owner = this.#owner(this.#options.user!, scope);
@@ -550,6 +554,7 @@ export class OfflineStore implements OfflineCopy {
 			if (!this.#confirmed(watched).complete) continue;
 			const query = {
 				key,
+				page: this.#page,
 				confirmedAt: answer.at,
 				cache: reachableConfirmedState(cache, new Map([[key, watched.operation]]), () => undefined)
 					.cache

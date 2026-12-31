@@ -16,10 +16,10 @@ const metadata = {
 };
 
 /** What a page saved: `write` is what the server had told it. */
-function stored(confirmedAt, write) {
+function stored(saved, write) {
 	const engine = createCacheEngine();
 	engine.batch(write);
-	return { key: `query:${confirmedAt}`, confirmedAt, cache: engine.extract() };
+	return { key: `query:${saved}`, saved, cache: engine.extract() };
 }
 
 const row = (key, incarnation, revision, fields) => ({ key, incarnation, revision, fields });

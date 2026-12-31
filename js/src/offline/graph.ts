@@ -16,15 +16,15 @@ import type { StoredQuery } from './database.js';
  * The server's word wins wherever there is one: a row it deleted or created
  * again, a column or a list it sent. (A list it could not load is no word.)
  * What the copy fills in is marked: a field in `stale`, a list with the stale
- * reason `offline-copy`. Where stored queries share a row or a list, the newer
- * one is shown.
+ * reason `offline-copy`. Where stored queries share a row, the newer one is
+ * shown; where they share a list, the one that was saved last.
  *
  * Throws if a stored query does not read as one.
  */
 export function copyUnder(queries: readonly StoredQuery[]): (base: CacheGraph) => CacheGraph {
 	const rows = new Map<string, StoredRecord>();
 	const lists = new Map<string, StoredIndex>();
-	for (const { cache } of [...queries].sort((a, b) => a.confirmedAt - b.confirmedAt)) {
+	for (const { cache } of [...queries].sort((a, b) => a.saved - b.saved)) {
 		const { records, indexes } = parseSnapshot(cache);
 		for (const [key, row] of records) rows.set(key, newer(rows.get(key), row));
 		for (const [key, list] of indexes) {
