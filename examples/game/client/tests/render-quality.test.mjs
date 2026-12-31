@@ -12,7 +12,7 @@ test('ray filters follow the screen budget and queue until explicitly overridden
 	assert.deepEqual(costsForBudget({ passMs: 12, passes: [
 		{ name: 'Rays / compute', coveredMs: 2 }, { name: 'Rays / Habitats lighting', coveredMs: .3 },
 		{ name: 'World / scene', coveredMs: 9.7 }
-	] }), [12, 0, 0, 2.3]);
+	] }), [12, 0, 0, 2.3, 9.7]);
 });
 
 test('screen effects distinguish the original finish, fallback and cheapest fixed tier', () => {
@@ -81,7 +81,7 @@ test('budget samples follow submitted frames, ignore detached queues and count a
 	samples.complete(40, 6);
 	samples.apply(view, profiler);
 	samples.apply(view, profiler);
-	assert.deepEqual(observed, [[20, 12, 24, 1, 13, 3, 2, 1], [40, 1, 6, 0]]);
+	assert.deepEqual(observed, [[20, 12, 24, 1, 13, 3, 2, 1, 7], [40, 1, 6, 0]]);
 	// Resuming after a few covered frames starts a fresh Rust window.
 	// The last mapped sample can still describe the covered scene.
 	samples.reset();
@@ -107,7 +107,7 @@ test('both hardware queue completions count even when one callback follows a mis
 	samples.complete(20, 21);
 	samples.complete(28, 13);
 	assert.deepEqual(Array.from(samples.apply(view, profiler) ?? []), [2, 2, 2, 1]);
-	assert.deepEqual(rows, [[20, 5, 21, 1], [28, 6, 13, 0, 12, 0, 0, 0]]);
+	assert.deepEqual(rows, [[20, 5, 21, 1], [28, 6, 13, 0, 12, 0, 0, 0, 0]]);
 	samples.apply(view, profiler);
 	// Discard a completed pair if the view is hidden before the next draw.
 	samples.submit(44, 5);

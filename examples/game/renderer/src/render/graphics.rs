@@ -423,7 +423,7 @@ impl PitRenderer {
     }
 
     /// Existing frame-pacer completion and CPU callback. Optionally provide
-    /// measured total, shadow, cluster and post milliseconds in the same sample.
+    /// measured total, shadow, cluster, post and scene times in milliseconds.
     /// An empty slice starts a fresh pressure window after a pause.
     /// Returns true only when a setting changed.
     #[wasm_bindgen(js_name = observeQuality)]
@@ -433,15 +433,15 @@ impl PitRenderer {
             inner.graphics.control.suspend();
             return Ok(false);
         };
-        let passes = match rest {
-            &[total_ms, shadows_ms, lights_ms, screen_ms] => Some(PassCost {
+        let passes = rest.split_first_chunk::<4>().map(
+            |(&[total_ms, shadows_ms, lights_ms, screen_ms], scene)| PassCost {
                 total_ms,
                 shadows_ms,
                 lights_ms,
                 screen_ms,
-            }),
-            _ => None,
-        };
+                scene_ms: scene.first().copied().unwrap_or_default(),
+            },
+        );
         let sample = FrameCost {
             cpu_ms,
             queue_ms,

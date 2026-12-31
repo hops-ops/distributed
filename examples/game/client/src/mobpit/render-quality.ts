@@ -107,14 +107,15 @@ export function applyStyle(view: QualityView, style: RenderStyle) {
  * by work the Rust view can reduce independently. */
 export function costsForBudget(frame: GpuFrameSample) {
 	if (frame.passMs === undefined) return [];
-	let shadow = 0, light = 0, screen = 0;
+	let shadow = 0, light = 0, screen = 0, scene = 0;
 	for (const pass of frame.passes) {
 		const ms = pass.coveredMs ?? pass.ms ?? 0;
 		if (/shadow depth|shadow map/i.test(pass.name)) shadow += ms;
 		else if (/local light cluster/i.test(pass.name)) light += ms;
+		else if (pass.name === 'World / scene') scene += ms;
 		else if (/^(Rays|Surface|Depth hierarchy|Indirect|Reflection|Atmosphere|Reconstruct|Bloom|Obscurance|Exposure|Develop)\b/.test(pass.name)) screen += ms;
 	}
-	return [frame.passMs, shadow, light, screen];
+	return [frame.passMs, shadow, light, screen, scene];
 }
 
 /** Reuse the frame pacer's completions. No extra queue fences or synchronous

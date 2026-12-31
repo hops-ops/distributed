@@ -103,6 +103,7 @@ rendering options on the offline viewer.
 | `quality=medium` | Up to 192 lights. Wide 2048 shadow map, contacts, bloom, diffuse bounce and air sampled at one quarter of each scene dimension. |
 | `quality=high` | Up to 512 lights. Adds detailed shadows and wet reflections. Lighting samples at one third of each dimension. |
 | `quality=ultra` | Up to 4096 lights. Longer reflection traces. Lighting samples at half of each dimension. |
+| `denoise=on`, `off` or `raw` | Force filtered contact and reflection rays, skip them or show noisy rays. Live Habitats enables filtering on unconstrained hardware at High or Ultra screen quality. Replay follows recorded switches. Synthetic clips start with it off unless requested. |
 | `quality=legacy` | Original photographic finish in the current build. Geometry and local lighting still use the new implementation. Use an actual earlier build for a performance baseline. |
 | `temporal=off` | Default 4× spatial MSAA. |
 | `temporal=native` | Jittered temporal antialiasing at the budgeted output resolution. |
@@ -121,7 +122,11 @@ sustained pressure and takes longer to raise detail again. It skips light
 limits large enough to hold every light seen during that window. For
 example, crossing a field with five torches will leave the light budget
 available for a nearby town. Browser queue delay includes scheduling.
-The game can still reduce work on devices without a timestamp clock.
+Local lights are applied during the scene draw. The cluster pass only prepares
+their lists. If dense draws dominate slow frames, Auto can reduce the light
+budget before sacrificing shadow detail. Without timestamps it tries reducing
+screen effects first and then checks whether the scene is still overloaded.
+Fixed tiers never use this controller.
 
 Mob Pit keeps its existing colour palette. Some materials such as
 [grass](../src/render/grass/shade.wgsl) apply a display curve before the

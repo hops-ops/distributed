@@ -112,12 +112,16 @@ On hardware WebGPU with spare frame time, Habitats adds short contact
 shadows and glossy reflections to the existing lighting. The renderer
 traces one ray per effect at half width and height, filters each signal
 with the FidelityFX denoisers and composites it into HDR before bloom.
-Software and constrained adapters keep the original lighting by default.
+The extra rays run at High or Ultra screen quality on unconstrained
+hardware. Auto can release those resources when the screen budget falls.
+Software adapters start with the filter off.
 
 Use the same camera and weather to compare [filtered rays](http://localhost:5173/mobpit/webgpu/?world=habitats&denoise=on),
 [raw rays](http://localhost:5173/mobpit/webgpu/?world=habitats&denoise=raw)
 and [original lighting](http://localhost:5173/mobpit/webgpu/?world=habitats&denoise=off).
-The explicit modes override automatic selection.
+The explicit modes override automatic selection. A view recording preserves
+changes to this setting. To reproduce filtered live lighting on both sides of
+a replay benchmark, add `denoise=on` to both queries.
 
 Only visible surfaces contribute. Normals and camera motion come from
 scene depth. Upward-facing surfaces get a stronger reflection in wet

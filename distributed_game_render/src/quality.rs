@@ -133,6 +133,8 @@ pub struct PassCost {
     pub lights_ms: f32,
     /// Screen-space illumination, reflection, atmosphere and finishing.
     pub screen_ms: f32,
+    /// Main scene draw, including per-fragment lighting. Zero when unknown.
+    pub scene_ms: f32,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -141,6 +143,7 @@ struct Window {
     samples: u32,
     cpu_bound: u32,
     gpu_bound: u32,
+    dense_draws: u32,
     fast: u32,
     peak_lights: usize,
     costs: [f32; 3],
@@ -242,6 +245,22 @@ impl Controller {
                 }
             }
         }
+        // The cluster pass only builds lists. Applying many lights happens
+        // in the scene draw. Look for a sustained majority of expensive
+        // dense draws, so crossing one busy doorway cannot set the policy.
+        if gpu_bound
+            && sample
+                .active_lights
+                .is_some_and(|n| n > Tier::Medium.lights())
+        {
+            let dense = match sample.passes {
+                Some(p) => p.scene_ms > 0.6 * p.total_ms && p.scene_ms > 8.,
+                // Without timestamps, try reducing the screen budget once
+                // before trimming lights in an overloaded city.
+                None => self.current.screen < Tier::High,
+            };
+            w.dense_draws += u32::from(dense);
+        }
         w.gpu_bound += u32::from(gpu_bound);
         w.fast += u32::from(fast);
 
@@ -267,11 +286,14 @@ impl Controller {
                     lighting < q.lighting,
                     q.screen > Tier::Low,
                 ];
-                // In the absence of query support, drop optional screen
-                // effects first. Never lower the same exhausted limit again.
-                let choice = (0..3)
-                    .filter(|&i| budgets[i])
-                    .max_by(|&a, &b| w.costs[a].total_cmp(&w.costs[b]));
+                let choice = if budgets[1] && w.dense_draws * 2 > w.gpu_bound {
+                    Some(1)
+                } else {
+                    // With equal (or unknown) costs, shed screen effects first.
+                    (0..3)
+                        .filter(|&i| budgets[i])
+                        .max_by(|&a, &b| w.costs[a].total_cmp(&w.costs[b]))
+                };
                 match choice {
                     Some(0) => q.shadows = q.shadows.down(),
                     Some(1) => q.lighting = lighting,
@@ -324,6 +346,7 @@ mod tests {
                 shadows_ms: 9.,
                 screen_ms: 2.,
                 lights_ms: 0.5,
+                scene_ms: 7.5,
             }),
             ..Default::default()
         };
@@ -335,6 +358,41 @@ mod tests {
         assert_eq!(feed(&mut c, 151..450, FrameCost::default()), 0);
         assert_eq!(feed(&mut c, 450..1051, FrameCost::default()), 2);
         assert_eq!(c.quality(), Quality::new(Tier::High));
+    }
+
+    #[test]
+    fn dense_forward_lighting_is_charged_to_the_scene_draw() {
+        let market = FrameCost {
+            active_lights: Some(512),
+            passes: Some(PassCost {
+                total_ms: 22.,
+                scene_ms: 17.,
+                lights_ms: 0.2,
+                shadows_ms: 1.8,
+                screen_ms: 3.,
+            }),
+            ..Default::default()
+        };
+        let meadow = FrameCost {
+            active_lights: Some(29),
+            ..market
+        };
+        for (city_frames, expected) in [(1, [2, 2, 2, 1]), (38, [2, 2, 2, 1]), (76, [2, 1, 2, 2])] {
+            let mut c = Controller::new(Tier::High);
+            feed(&mut c, 0..city_frames, market);
+            feed(&mut c, city_frames..76, meadow);
+            assert_eq!(c.quality().levels(), expected);
+        }
+        let mut c = Controller::new(Tier::High);
+        let queue_only = FrameCost {
+            passes: None,
+            queue_ms: 42.,
+            ..market
+        };
+        assert_eq!(feed(&mut c, 0..76, queue_only), 1);
+        assert_eq!(c.quality().levels(), [2, 2, 2, 1]);
+        assert_eq!(feed(&mut c, 76..151, queue_only), 1);
+        assert_eq!(c.quality().levels(), [2, 1, 2, 1]);
     }
 
     #[test]
