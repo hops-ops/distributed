@@ -13,6 +13,8 @@ use serde_json::Value as JsonValue;
 use common::graphql::Db;
 use common::on_each_dialect;
 
+mod list_corpus;
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ReadModel)]
 #[table("items")]
 struct ItemView {
@@ -144,6 +146,40 @@ struct ClientPlanCase {
 
 const CORPUS_PATH: &str = "tests/fixtures/client-query-plan-corpus.json";
 
+/// A corpus is about what SQL returns, not how soon a loaded machine sends it.
+const CORPUS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Whether to rewrite a corpus from what SQL returns instead of checking it.
+fn blessing() -> bool {
+    std::env::var_os("DISTRIBUTED_BLESS_CORPUS").is_some()
+}
+
+/// One field, claim, record or case per line keeps a corpus diff reviewable.
+fn corpus_section<T: Serialize>(name: &str, items: &[T]) -> String {
+    let lines: Vec<String> = items
+        .iter()
+        .map(|item| format!("    {}", serde_json::to_string(item).unwrap()))
+        .collect();
+    format!("  \"{name}\": [\n{}\n  ]", lines.join(",\n"))
+}
+
+fn corpus_text(sections: &[String]) -> String {
+    format!("{{\n{}\n}}\n", sections.join(",\n"))
+}
+
+/// A `user` whose session carries `claims`.
+fn claims_session(claims: &[CorpusClaim]) -> Session {
+    let mut session = user();
+    for claim in claims {
+        let value = match &claim.value {
+            JsonValue::String(value) => value.clone(),
+            other => other.to_string(),
+        };
+        session.set(&claim.name, value);
+    }
+    session
+}
+
 fn graphql_input(value: &JsonValue) -> String {
     match value {
         JsonValue::Null => "null".into(),
@@ -199,15 +235,22 @@ fn corpus_engine(db: &Db, policy: Option<FilterExpr>) -> GraphqlEngine {
         .service_id("corpus")
         .roles(&["user"])
         .model::<ClientPlanRow>(ModelPermissions::new().grant("user", read))
+        .statement_timeout(CORPUS_TIMEOUT)
         .build()
         .unwrap()
 }
 
-async fn corpus_ids(engine: &GraphqlEngine, session: &Session, arguments: &str) -> Vec<String> {
-    let query = format!("{{ client_plan_rows({arguments}) {{ id }} }}");
+/// The ids `root(arguments)` lists, in order.
+async fn corpus_ids(
+    engine: &GraphqlEngine,
+    session: &Session,
+    root: &str,
+    arguments: &str,
+) -> Vec<String> {
+    let query = format!("{{ {root}({arguments}) {{ id }} }}");
     let response = engine.execute(session, Request::new(&query)).await;
     assert!(!response.is_err(), "{query}: {:?}", response.errors);
-    serde_json::to_value(response.data).unwrap()["client_plan_rows"]
+    serde_json::to_value(response.data).unwrap()[root]
         .as_array()
         .expect("rows")
         .iter()
@@ -267,18 +310,10 @@ pub async fn query_plan_corpus_matches_server_semantics(db: Db) {
     let mut corpus: ClientPlanCorpus =
         serde_json::from_str(&std::fs::read_to_string(CORPUS_PATH).expect("read corpus"))
             .expect("parse shared client query-plan corpus");
-    let bless =
-        std::env::var_os("DISTRIBUTED_BLESS_CORPUS").is_some() && matches!(db, Db::Sqlite(_));
+    let bless = blessing() && matches!(db, Db::Sqlite(_));
     db.seed(corpus.records.clone()).await;
 
-    let mut session = user();
-    for claim in &corpus.claims {
-        let value = match &claim.value {
-            JsonValue::String(value) => value.clone(),
-            other => other.to_string(),
-        };
-        session.set(&claim.name, value);
-    }
+    let session = claims_session(&corpus.claims);
     let unrestricted = corpus_engine(&db, None);
     let fields = manifest_fields(&unrestricted);
     if bless {
@@ -324,6 +359,7 @@ pub async fn query_plan_corpus_matches_server_semantics(db: Db) {
         let page = corpus_ids(
             &engine,
             &session,
+            "client_plan_rows",
             &format!(
                 "{filter}order_by: {}, limit: {}, offset: {}",
                 graphql_order(&case.order_by),
@@ -332,10 +368,19 @@ pub async fn query_plan_corpus_matches_server_semantics(db: Db) {
             ),
         )
         .await;
-        let matches = sorted(corpus_ids(&engine, &session, &format!("{filter}limit: 1000")).await);
+        let matches = sorted(
+            corpus_ids(
+                &engine,
+                &session,
+                "client_plan_rows",
+                &format!("{filter}limit: 1000"),
+            )
+            .await,
+        );
         let rejected = corpus_ids(
             &negated_engine,
             &session,
+            "client_plan_rows",
             &format!("{negated_filter}limit: 1000"),
         )
         .await;
@@ -389,21 +434,12 @@ pub async fn query_plan_corpus_matches_server_semantics(db: Db) {
     }
 
     if bless {
-        // One field, claim, record or case per line keeps the diff reviewable.
-        fn lines<T: Serialize>(items: &[T]) -> String {
-            items
-                .iter()
-                .map(|item| format!("    {}", serde_json::to_string(item).unwrap()))
-                .collect::<Vec<_>>()
-                .join(",\n")
-        }
-        let text = format!(
-            "{{\n  \"fields\": [\n{}\n  ],\n  \"claims\": [\n{}\n  ],\n  \"records\": [\n{}\n  ],\n  \"cases\": [\n{}\n  ]\n}}\n",
-            lines(corpus.fields.as_array().expect("fields")),
-            lines(&corpus.claims),
-            lines(&corpus.records),
-            lines(&corpus.cases),
-        );
+        let text = corpus_text(&[
+            corpus_section("fields", corpus.fields.as_array().expect("fields")),
+            corpus_section("claims", &corpus.claims),
+            corpus_section("records", &corpus.records),
+            corpus_section("cases", &corpus.cases),
+        ]);
         std::fs::write(CORPUS_PATH, text).expect("write blessed corpus");
     }
 }
