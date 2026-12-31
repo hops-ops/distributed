@@ -147,9 +147,16 @@ impl Session {
         }
     }
 
-    /// Get a session variable by key.
+    /// The value of the claim `key`: as it is written, else in lower case, as
+    /// every HTTP header and gRPC metadata key arrives.
+    ///
+    /// Policies, cache scopes, trusted presets and handlers all ask here. What
+    /// tells two sessions' rows apart must tell their answers apart.
     pub fn get(&self, key: &str) -> Option<&str> {
-        self.variables.get(key).map(|v| v.as_str())
+        self.variables
+            .get(key)
+            .or_else(|| self.variables.get(&key.to_ascii_lowercase()))
+            .map(|v| v.as_str())
     }
 
     /// Set a session variable.
@@ -162,9 +169,9 @@ impl Session {
         Arc::make_mut(&mut self.variables).remove(key)
     }
 
-    /// Whether `key` is set.
+    /// Whether [`get`](Self::get) finds `key`.
     pub fn has(&self, key: &str) -> bool {
-        self.variables.contains_key(key)
+        self.get(key).is_some()
     }
 
     /// Get all session variables.
@@ -219,6 +226,18 @@ mod tests {
         session.set("x-hasura-user-id", "hasura-user");
         assert_eq!(session.get("x-hasura-user-id"), Some("hasura-user"));
         assert_eq!(session.user_id(), None); // convenience key not set
+    }
+
+    #[test]
+    fn a_claim_spelled_with_capitals_is_the_header_in_lower_case() {
+        let mut session = Session::new();
+        session.set("x-tenant", "tenant-a");
+        assert_eq!(session.get("X-Tenant"), Some("tenant-a"));
+        assert!(session.has("X-Tenant"));
+        // A key that is set as written comes first.
+        session.set("X-Tenant", "tenant-b");
+        assert_eq!(session.get("X-Tenant"), Some("tenant-b"));
+        assert_eq!(session.get("x-tenant"), Some("tenant-a"));
     }
 
     #[test]

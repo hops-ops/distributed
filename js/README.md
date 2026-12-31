@@ -532,6 +532,30 @@ change, stale+revalidate, or a newer authoritative write. Same-scope soft
 navigation merges a route SSR seed into the warm client and does **not** wipe
 keys the seed omitted (a page dehydrate is only the subset for that route).
 
+#### Cookie sessions
+
+A session cookie that scripts cannot read gives every user the same (empty)
+credential, so the client cannot see that another user signed in. When that can
+happen without a full page load, here or in another tab, do one of these:
+
+- Name the user in the page data (`session.user.id`). `pageData.set(data)`
+  with another user, or none, is then enough.
+- Call `client.invalidateAuthorization()` once the cookie has changed, after a
+  sign-in as well as after a sign-out.
+
+Both drop the data of the user before, ignore what is still on its way to them,
+close the open WebSockets and read again on a new one. The last matters because
+a server that takes the user from the upgrade request keeps that user until the
+socket closes. Bearer tokens need neither: a new token is a new credential.
+
+#### A session source that fails
+
+When `getAuth` rejects, the client drops what is on screen, tells `onAuthError`,
+and fails requests with that error. It asks again after a delay that grows from
+1 s to 30 s, and at once when the source notifies its subscribers or you call
+`client.invalidateAuthorization()`. When it rejects while a refused request (401)
+is being renewed, that request fails with `UNAUTHENTICATED`.
+
 Use a separate generated surface and replica for elevated routes. A normal
 client cannot import or mix admin artifacts. Configure it as a separate virtual
 module such as `$distributed/admin` and provide it only in the elevated layout.
