@@ -893,16 +893,17 @@ There is no default for any of the three. What they mean:
   stored, with the variables it was called with.
 - **User.** Name the user by the id the server knows: the session's `x-user-id`,
   with OIDC the access token's `sub` or configured claim. (`replica.scope?.user`
-  shows it; the id an authentication library hands out may be another one.)
-  What you name decides one thing: this page may show the copy only if it is
-  that user's. Whose it is, only the server decides: every answer names the user
-  of its session. If that is another one than `user`, the store of the page turns
+  shows it; the id an authentication library hands out may be another one.) What
+  you name decides one thing: this page may show the copy only if it is that
+  user's. Whose it is, only the server decides: every answer names the user of
+  its session. If that is another one than `user`, the store of the page turns
   off (`user-mismatch`), and the copy is the other user's from then on, without
-  the rows it had. An answer that names nobody is shown and not stored. The id
-  must be one person's among all who can sign in at this origin. If it is unique
-  only within a tenant, put the tenant into `name`: each name has a copy of its
-  own. `null` means signed out, not "not known yet": call `openOffline` once you
-  know.
+  the rows it had (but not by an answer the page asked for before the store had
+  looked at the disk). An answer that names nobody is shown and not stored. The
+  id must be one person's among all who can sign in at this origin. If it is
+  unique only within a tenant, put the tenant into `name`: each name has a copy
+  of its own. `null` means signed out, not "not known yet": call `openOffline`
+  once you know.
 - **Lifetime.** Each query is shown until `lifetimeMs` after the last request for
   that very query that the server answered was sent, and then deleted. A live
   query counts from when its stream was opened, and is asked for again after
@@ -983,7 +984,9 @@ What the application has to bring:
 
 - a service worker that serves the page itself without a network. Let it cache
   the scripts and a shell without user data. A server-rendered page holds rows,
-  which in a service worker's cache are outside all of these rules;
+  which in a service worker's cache are outside all of these rules. It must let
+  the requests of the client fail: one that it answers by itself, with a 503 for
+  example, looks like a server that was reached;
 - the user's id without a network, for example remembered at sign-in and
   forgotten at sign-out;
 - a `getAuth` that resolves without a network. One that rejects closes the
