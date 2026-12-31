@@ -647,10 +647,9 @@ export class OfflineStore implements OfflineCopy {
 	#ask(key: string): void {
 		const turn = this.#turns.get(key)!;
 		this.#endTurn(turn);
-		const watched = this.#watched.get(key);
 		if (!turn.missed) {
 			if (!this.#owed(key)) return;
-			watched!.asked = true;
+			this.#watched.get(key)!.asked = true;
 		}
 		turn.count += 1;
 		if (turn.missed) this.#askLater(key);
