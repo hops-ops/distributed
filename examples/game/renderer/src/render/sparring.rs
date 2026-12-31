@@ -266,7 +266,7 @@ impl OpenMat {
         );
         // Keep the blade in view during the overhead windup and recovery.
         let distance = (if self.bout.armed {
-            5.8_f64
+            6.05_f64
         } else if lifting || reduced {
             5.45_f64
         } else {
@@ -280,7 +280,7 @@ impl OpenMat {
         let required = (hi - self.focus).max(self.focus - lo) + margin;
         self.distance = self.distance.max(required / (0.26 * aspect.max(0.15)));
         let yaw = view.clamp(-0.67, 0.67);
-        let center = Vector3::new(self.focus, if self.bout.armed { 1.08 } else { 0.88 }, 0.);
+        let center = Vector3::new(self.focus, if self.bout.armed { 1.24 } else { 0.88 }, 0.);
         scene.get_mut(camera).map_err(js)?.position =
             center + Vector3::new(yaw.sin(), 0.135, yaw.cos()) * self.distance;
         scene.look_at(camera, center).map_err(js)?;

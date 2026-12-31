@@ -396,6 +396,8 @@ fn armed_actions_equip_both_casts_and_fit_contact_surfaces() {
                     let mut contacts = 0;
                     let mut prior_tip: Option<[V; 2]> = None;
                     let mut prior_stop = false;
+                    let mut previous_hand: Option<Q> = None;
+                    let mut previous_pitch = PI;
                     for tick in 0..40 {
                         let mut inputs = [0; 2];
                         if tick == 0 {
@@ -416,6 +418,44 @@ fn armed_actions_equip_both_casts_and_fit_contact_surfaces() {
                             let hilt = arm.hand + arm.wrist * hilt;
                             let direction = arm.wrist * edge;
                             tips[i] = hilt + direction * 0.913;
+                            if i == leader {
+                                let age = bout.players[i].age;
+                                let wrist = pose.frame.q[9].angle_between(Q::IDENTITY).to_degrees();
+                                assert!(
+                                    wrist < 75.,
+                                    "{action:?} wrist {wrist} at {tick} block={block}"
+                                );
+                                if let Some(last) = previous_hand {
+                                    let turn = last.angle_between(arm.wrist).to_degrees();
+                                    assert!(
+                                        turn < 45.,
+                                        "{action:?} hand turn {turn} at {tick} block={block}"
+                                    );
+                                }
+                                previous_hand = Some(arm.wrist);
+                                if action == Action::Cleave
+                                    && bout.players[i].action == action
+                                    && (6..=cue).contains(&age)
+                                {
+                                    let pitch =
+                                        direction.y.atan2(direction.z * f64::from(bout.facing(i)));
+                                    if age == 6 {
+                                        assert!(
+                                            pitch > PI / 2.,
+                                            "blade never loaded behind the head"
+                                        );
+                                    }
+                                    assert!(
+                                        pitch <= previous_pitch + 0.04,
+                                        "cleave reversed at {tick}"
+                                    );
+                                    assert!(
+                                        direction.x.abs() < 0.65,
+                                        "cleave went sideways at {tick}"
+                                    );
+                                    previous_pitch = pitch;
+                                }
+                            }
                             let opponent = 1 - i;
                             let sign = f64::from(bout.facing(i));
                             let limit =

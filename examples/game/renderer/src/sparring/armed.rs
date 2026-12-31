@@ -92,13 +92,30 @@ pub(super) fn shield(rig: &Body<'_>, pose: &Pose) -> V {
 struct Sword {
     hilt: V,
     edge: V,
+    fist: V,
 }
 
 impl Sword {
     fn between(self, next: Self, t: f64) -> Self {
+        let swing = Q::from_rotation_arc(self.edge, next.edge);
+        self.along(next, t, Q::IDENTITY.slerp(swing, t) * self.edge)
+    }
+
+    // Transport both grips onto the moving blade before interpolating
+    // the twist. This keeps the crossguard stable when the sword points
+    // along the reach of the arm, including on the return to guard.
+    fn along(self, next: Self, t: f64, edge: V) -> Self {
+        let transport = |key: Self| {
+            let fist = Q::from_rotation_arc(key.edge, edge) * key.fist;
+            (fist - edge * edge.dot(fist)).normalize()
+        };
+        let from = transport(self);
+        let to = transport(next);
+        let twist = edge.dot(from.cross(to)).atan2(from.dot(to));
         Self {
             hilt: self.hilt.lerp(next.hilt, t),
-            edge: Q::IDENTITY.slerp(Q::from_rotation_arc(self.edge, next.edge), t) * self.edge,
+            fist: Q::from_axis_angle(edge, t * twist) * from,
+            edge,
         }
     }
 }
@@ -109,6 +126,7 @@ fn fitted_sword(rig: &Body<'_>, pose: &Pose) -> Sword {
     Sword {
         hilt: arm.hand + arm.wrist * hilt,
         edge: arm.wrist * edge,
+        fist: arm.wrist * rig.arms.knuckle.normalize(),
     }
 }
 
@@ -127,7 +145,7 @@ pub(super) fn target_point(rig: &Body<'_>, pose: &Pose, guard: bool, cleave: boo
         )
 }
 
-fn finishing_contact(desired: V, target: V, sign: f64) -> Sword {
+fn finishing_contact(desired: V, target: V, sign: f64, fist: V) -> Sword {
     // Near the tip a cut can meet a surface without leaving most of the
     // blade protruding through it. At closer range take up more of the
     // arm's reach by angling the blade off the line of travel.
@@ -138,6 +156,7 @@ fn finishing_contact(desired: V, target: V, sign: f64) -> Sword {
     let along = delta.length().clamp(0.75, 0.9);
     Sword {
         hilt: target - direction * along,
+        fist,
         edge: direction,
     }
 }
@@ -157,6 +176,7 @@ fn authored_path(
     let key = |hilt: V, edge: V| Sword {
         hilt: socket + hilt,
         edge: edge.normalize(),
+        fist: direction(0.08, -0.1, 1.),
     };
     let guard = key(direction(-0.19, -0.25, 0.29), direction(-0.16, 0.96, 0.15));
     if !matches!(p.action, Action::Slash | Action::Cleave) {
@@ -173,25 +193,36 @@ fn authored_path(
     let cue = f64::from(spec.contact.unwrap_or_default()).max(1.);
     let end = f64::from(spec.duration);
     let cleave = p.action == Action::Cleave;
-    let (wind, hit_hand, follow, rebound, follow_ticks) = if cleave {
+    let (mut wind, hit_hand, mut follow, mut rebound, follow_ticks) = if cleave {
         (
-            key(direction(-0.18, 0.235, 0.06), direction(-0.15, 0.53, -0.84)),
-            socket + direction(-0.09, 0.15, 0.49),
-            key(direction(-0.16, -0.30, 0.34), direction(-0.10, -0.88, 0.46)),
-            key(direction(-0.20, 0.09, 0.22), direction(-0.28, 0.92, -0.24)),
+            key(direction(-0.12, 0.34, 0.16), direction(-0.1, 0.56, -0.83)),
+            socket + direction(0.20, -0.09, 0.39),
+            key(direction(0.08, -0.27, 0.21), direction(0.13, -0.40, 0.91)),
+            key(direction(-0.09, 0.18, 0.24), direction(-0.28, 0.92, -0.24)),
             6.,
         )
     } else {
         (
-            key(direction(-0.27, -0.21, -0.07), direction(-0.88, 0.36, 0.12)),
-            socket + direction(-0.13, -0.09, 0.50),
-            key(direction(0.06, 0.12, 0.30), direction(0.91, 0.39, 0.10)),
-            key(direction(-0.26, -0.10, 0.17), direction(-0.73, 0.64, 0.20)),
+            key(direction(-0.19, 0.13, 0.20), direction(-0.87, 0.49, -0.06)),
+            socket + direction(0.10, 0.05, 0.37),
+            key(direction(0.09, -0.18, 0.26), direction(0.87, -0.33, 0.35)),
+            key(direction(-0.14, 0.08, 0.24), direction(-0.63, 0.32, 0.69)),
             5.,
         )
     };
-    let hit = finishing_contact(hit_hand, target, sign);
-    let load = cue * 0.39;
+    let fist = if cleave {
+        wind.fist = direction(0.38, 0.72, 0.5);
+        rebound.fist = direction(0.69, 0.27, 0.74);
+        follow.fist = direction(0.8, -0.6, 0.15);
+        direction(1., 0.24, 0.18)
+    } else {
+        wind.fist = direction(0.15, 0.35, 0.9);
+        rebound.fist = direction(0.18, 0.93, 0.64);
+        follow.fist = direction(0.08, 0.97, 0.54);
+        direction(0., 1., 0.58)
+    };
+    let hit = finishing_contact(hit_hand, target, sign, fist);
+    let load = cue * if cleave { 0.39 } else { 0.37 };
     let start = previous.unwrap_or(guard);
     // A cancel can start from the finishing side of the previous cut.
     // Take a shorter windup in that case to keep angular speed continuous.
@@ -202,7 +233,20 @@ fn authored_path(
         start.between(wind, smooth(t / load))
     } else if t <= cue {
         let phase = ((t - load) / (cue - load)).clamp(0., 1.);
-        wind.between(hit, (phase + smooth(phase)) * 0.5)
+        let u = (phase + smooth(phase)) * 0.5;
+        if !cleave {
+            return wind.between(hit, phase);
+        }
+        // Travel over the crown even when a nearly opposite target would
+        // make the shortest 3D rotation pass around the side of the head.
+        let elevation = |v: V| v.y.atan2(v.z * sign);
+        let pitch = elevation(wind.edge) * (1. - u) + elevation(hit.edge) * u;
+        let lateral = wind.edge.x * (1. - u) + hit.edge.x * u;
+        let radius = (1. - lateral * lateral).sqrt();
+        let edge = V::new(lateral, radius * pitch.sin(), sign * radius * pitch.cos());
+        let mut sword = wind.along(hit, u, edge);
+        sword.hilt.y += 0.11 * (PI * u).sin();
+        sword
     } else {
         let finish = if blocked { rebound } else { follow };
         let time = t - cue;
@@ -288,14 +332,10 @@ fn avoid_self(sword: &mut Sword, rig: &Body<'_>, pose: &Pose, sign: f64) {
 fn fit_sword(rig: &Body<'_>, pose: &mut Pose, sword: Sword, sign: f64) {
     let arm = rig.arm(pose, 0);
     let (grip, edge, hilt) = blade(rig);
-    // The knuckle axis follows the reaching forearm in the plane
-    // perpendicular to the cutting edge. This also fixes wrist roll.
-    let aim = (sword.hilt - arm.socket).normalize_or(V::Z * sign);
-    let knuckles = (aim - sword.edge * aim.dot(sword.edge)).normalize_or(-V::Y);
-    let orientation = align(edge, grip, sword.edge, knuckles);
     let upper = rig.arms.upper[0];
     let fore = rig.arms.fore[0];
-    let pole = V::new(-0.70 * sign, -0.92, -0.13 * sign);
+    let orientation = align(edge, grip, sword.edge, sword.fist);
+    let pole = -(orientation * grip) + V::new(-0.28 * sign, -0.32, 0.);
     let (a, b) = bend(
         upper.length(),
         fore.length(),
@@ -303,7 +343,8 @@ fn fit_sword(rig: &Body<'_>, pose: &mut Pose, sword: Sword, sign: f64) {
         pole,
     );
     let arm_rotation = align(upper, fore, a, b);
-    let fore_rotation = align(fore, upper, b, a);
+    // Carry pronation in the forearm instead of rolling the wrist joint.
+    let fore_rotation = Q::from_rotation_arc(orientation * fore.normalize(), b) * orientation;
     pose.frame.q[7] = arm.parent.inverse() * arm_rotation;
     pose.frame.q[8] = arm_rotation.inverse() * fore_rotation;
     pose.frame.q[9] = fore_rotation.inverse() * orientation;
@@ -401,9 +442,11 @@ pub(super) fn weapons(
         for _ in 0..2 {
             avoid_self(&mut sword, rig, &poses[i], sign);
             wall(&mut sword, limit, sign);
+            let fist = sword.fist;
             fit_sword(rig, &mut poses[i], sword, sign);
             // Recheck the physical point after the finite arm's IK limit.
             sword = fitted_sword(rig, &poses[i]);
+            sword.fist = fist;
         }
     }
 }
