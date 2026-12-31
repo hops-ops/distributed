@@ -16,8 +16,8 @@ export function reportSafely(
 	}
 }
 
-/** Best-effort delivery of an unhandled AggregateError to the host. */
-export function reportUnhandledError(error: AggregateError): void {
+/** Best-effort delivery of an unhandled error to the host. */
+export function reportUnhandledError(error: unknown): void {
 	const reportError = (globalThis as { reportError?: (cause: unknown) => void })
 		.reportError;
 	if (typeof reportError === 'function') {

@@ -1,4 +1,5 @@
 import { sameAuthCredential } from '../identity.js';
+import { reportUnhandledError } from '../lib/report.js';
 import {
 	GraphqlHttpError,
 	requestGraphql,
@@ -108,7 +109,13 @@ export function createReplicaGraphqlTransport(
 	/** Who hears of every answer: see `ReplicaTransport.onAnswer`. */
 	const hearing = new Set<Readonly<{ heard: () => void }>>();
 	const answered = (): void => {
-		for (const { heard } of hearing) heard();
+		for (const { heard } of hearing) {
+			try {
+				heard();
+			} catch (error) {
+				reportUnhandledError(error);
+			}
+		}
 	};
 
 	// Every live operation and live document of this transport shares it.
