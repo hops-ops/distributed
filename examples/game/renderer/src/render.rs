@@ -3231,23 +3231,6 @@ impl Inner {
             };
             let geometry = Arc::clone(walls);
             self.spawn(root, geometry, wall_color, Pose::default())?;
-            for ends in boundary::jambs(&ctx, fenced) {
-                let [lo, hi] = ends.map(|p| p.map(|v| f64::from(v.clamp(-HALF, HALF))));
-                let height = f64::from(WALL_HEIGHT);
-                self.block(
-                    root,
-                    wall_color,
-                    Pose {
-                        position: Vector3::new(
-                            (lo[0] + hi[0]) / 2.,
-                            height / 2.,
-                            (lo[1] + hi[1]) / 2.,
-                        ),
-                        scale: Vector3::new(hi[0] - lo[0], height, hi[1] - lo[1]),
-                        ..Pose::default()
-                    },
-                )?;
-            }
         }
         let sealed = yard::sealed((x, y));
         if !training && sealed != 0 {
@@ -3432,7 +3415,7 @@ impl Inner {
             if let (Some(habit), Some(alone)) = (habit, alone) {
                 overgrowth.grow(habit, &alone, 0, key, ground);
             }
-            for (side, seats) in walls.iter().enumerate() {
+            for (side, seats) in walls.iter().map(|side| &side.walls).enumerate() {
                 let key = game_sim::grid::hash32(key ^ (side as u32 + 1));
                 if let (false, Some(habit)) =
                     (seats.is_empty(), overgrowth::on_wall(layout.biome, key))
@@ -3441,9 +3424,10 @@ impl Inner {
                     overgrowth.grow(habit, &wall, seats.start, key, ground);
                 }
             }
-            // Steps and podiums come after the walls.
-            let mut first = walls[3].end;
-            let steps = &plan.seats[usize::from(first)..];
+            // Steps and podiums are between the walls and their gates.
+            let mut first = walls[3].walls.end;
+            let steps = usize::from(first)..usize::from(walls[0].gate.start);
+            let steps = &plan.seats[steps];
             for steps in steps.chunk_by(|a, b| a.frame == b.frame) {
                 let seats = first..first + steps.len() as u16;
                 let key = game_sim::grid::hash32(key ^ u32::from(first) << 3);
@@ -3452,7 +3436,7 @@ impl Inner {
                 first = seats.end;
             }
             let mut both = Some(plan.clone());
-            let others = boundary::join(&ctx, fenced, boundary::other_half, &mut both);
+            let others = boundary::others(&ctx, fenced, &mut both);
             let both = (both.expect("there is one"), others);
             let mut wall = ruin::Ruin::new((plan, walls), both, overgrowth);
             let stones = self.stones();

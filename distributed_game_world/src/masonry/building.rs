@@ -2,7 +2,8 @@
 //! on a lattice in millimetres that begins at a corner: x runs along the front,
 //! y goes in from it, and level 0 is the foot of its foundations.
 use super::{
-    castle, cottage, house, shop, temple, wall, workshop, Fence, Frame, Plan, Steps, Village, CELL,
+    castle, cottage, house, shop, temple, wall, workshop, Fence, Frame, Gate, Plan, Steps, Village,
+    CELL,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -25,6 +26,8 @@ pub enum Building {
     Village(Village),
     /// Half of a wall between two fields.
     Fence(Fence),
+    /// Half of a gate in one.
+    Gate(Gate),
     /// Steps, or a podium.
     Steps(Steps),
 }
@@ -54,6 +57,7 @@ impl Building {
             Self::Workshop => workshop::SIZE,
             Self::Village(village) => village.size(),
             Self::Fence(fence) => fence.size(),
+            Self::Gate(gate) => gate.size(),
             Self::Steps(steps) => [0, 1].map(|k| f32::from(steps.size[k]) * 1e-3),
         }
     }
@@ -68,7 +72,7 @@ impl Building {
             Self::Temple => temple::EAVES,
             Self::Workshop => workshop::EAVES,
             Self::Village(village) => village.eaves(),
-            Self::Fence(_) | Self::Steps(_) => 0.,
+            Self::Fence(_) | Self::Gate(_) | Self::Steps(_) => 0.,
         }
     }
 
@@ -86,6 +90,7 @@ impl Building {
             Self::Workshop => workshop::DEPTH,
             Self::Village(village) => village.depth(),
             Self::Fence(_) => Fence::DEPTH,
+            Self::Gate(_) => Gate::DEPTH,
             Self::Steps(_) => Steps::DEPTH,
         }
     }
@@ -123,6 +128,7 @@ impl Building {
             Self::Workshop => workshop::workshop(key, on),
             Self::Village(village) => village.plan(key, on),
             Self::Fence(fence) => fence.plan(key, on),
+            Self::Gate(gate) => gate.plan(key, on),
             Self::Steps(steps) => steps.plan(key, on),
         }
     }

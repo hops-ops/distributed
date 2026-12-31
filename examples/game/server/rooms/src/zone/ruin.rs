@@ -695,7 +695,7 @@ fn face(boxes: &[[V3; 2]], at: V3, way: V3) -> Option<usize> {
 impl Ruin {
     pub fn new(plan: &Plan, walls: &[Sides; 2]) -> Self {
         let whole = (0..plan.seats.len() as u16).map(|seat| plan.whole(seat));
-        let (own, beyond) = whole.partition(|p| p.seat < walls[1][0].start);
+        let (own, beyond) = whole.partition(|p| p.seat < walls[1][0].walls.start);
         Self {
             standing: Cluster::begun(plan, own, BTreeSet::new()),
             beyond,
@@ -719,7 +719,7 @@ impl Ruin {
 
     pub fn save(&self) -> SavedRuin {
         let loose = self.loose.values().map(|r| &r.cluster);
-        let others = self.walls[1][0].start..self.plan.seats.len() as u16;
+        let others = self.walls[1][0].walls.start..self.plan.seats.len() as u16;
         let whole: Vec<_> = others.map(|seat| self.plan.whole(seat)).collect();
         let own = [&self.standing.pieces[..], &whole].concat();
         SavedRuin {
@@ -762,7 +762,8 @@ impl Ruin {
     pub fn restore(&mut self, saved: SavedRuin) {
         let mut motion = saved.motion.into_iter();
         let all = wire::unpack_damage(&self.plan, &unhex(&saved.standing)).into_iter();
-        let own = all.filter(|p| p.seat < self.walls[1][0].start).collect();
+        let own = all.filter(|p| p.seat < self.walls[1][0].walls.start);
+        let own = own.collect();
         self.standing = Cluster::begun(&self.plan, own, saved.parted);
         for (side, damage) in saved.beyond {
             if let Some(beyond) = self.told(side, &unhex(&damage)) {
@@ -1108,7 +1109,7 @@ impl Ruin {
     }
 
     /// All that stands in the way.
-    fn stands(&self) -> Vec<Piece> {
+    pub fn stands(&self) -> Vec<Piece> {
         [&self.standing.pieces[..], &self.beyond].concat()
     }
 
@@ -1130,7 +1131,7 @@ impl Ruin {
     /// many voxels are gone, and the bytes of [`wire::pack_damage`].
     pub fn wall(&self, half: usize, side: usize) -> (u32, Vec<u8>) {
         let seats = &self.walls[half][side];
-        let wall = self.plan.only(seats.clone());
+        let wall = self.plan.only(seats.seats());
         let whole = (0..wall.seats.len() as u16).map(|seat| wall.whole(seat));
         let left = part(&self.stands(), seats);
         let gone = voxels(whole) - voxels(left.iter().copied());
@@ -1140,7 +1141,7 @@ impl Ruin {
     /// What stands of the next rooms' halves if the damage to the one on a side is news.
     fn told(&self, side: usize, damage: &[u8]) -> Option<Vec<Piece>> {
         let seats = self.walls[1].get(side)?;
-        let left = wire::unpack_damage(&self.plan.only(seats.clone()), damage);
+        let left = wire::unpack_damage(&self.plan.only(seats.seats()), damage);
         less(&self.beyond, seats, &left)
     }
 
@@ -1152,7 +1153,7 @@ impl Ruin {
         // What lay on that falls.
         let still = Frame::level([0.; 3]);
         let seats = &self.walls[1][side];
-        let had = self.beyond.iter().filter(|p| seats.contains(&p.seat));
+        let had = self.beyond.iter().filter(|p| seats.contains(p.seat));
         let lost = had.filter(|p| !beyond.contains(p));
         let boxes = lost.flat_map(|p| p.boxes(&self.plan, &still));
         let there = boxes.fold(NOTHING, around);
@@ -1764,6 +1765,7 @@ mod tests {
         wall::wall,
         Building, Cells, Seat, Village,
     };
+    use game_sim::mobpit::boundary::Side;
     use std::{
         cmp::Ordering,
         sync::Arc,
@@ -1789,7 +1791,11 @@ mod tests {
     /// A building in a room that has no walls of stones around it.
     fn alone(plan: &Plan) -> Ruin {
         let end = plan.seats.len() as u16;
-        let walls = std::array::from_fn(|_| std::array::from_fn(|_| end..end));
+        let none = || Side {
+            walls: end..end,
+            gate: end..end,
+        };
+        let walls = std::array::from_fn(|_| std::array::from_fn(|_| none()));
         let mut ruin = Ruin::new(plan, &walls);
         ruin.standing.join(plan, usize::MAX);
         ruin

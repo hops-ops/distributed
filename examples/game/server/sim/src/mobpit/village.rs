@@ -141,7 +141,8 @@ mod tests {
             let (sites, all) = (&room.sites, &room.village);
             let plan = |village: &[Option<Site>]| ruin::plan(&ctx, sites, village, ground);
             // Then come the walls, and the steps after them.
-            let first = room.walls[0].iter().find(|seats| !seats.is_empty());
+            let mut walls = room.walls[0].iter().map(|side| &side.walls);
+            let first = walls.find(|seats| !seats.is_empty());
             if let (Some(first), Some(plan)) = (first, plan(all)) {
                 assert_eq!(usize::from(first.start), plan.seats.len());
             }

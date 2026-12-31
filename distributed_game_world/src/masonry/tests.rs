@@ -603,6 +603,36 @@ fn every_wall_between_fields_fits_and_stands() {
     }
 }
 
+#[test]
+fn every_gate_fits_and_stands_until_its_keystone_is_gone() {
+    use crate::settlement::Region::*;
+    for region in [Highlands, Steppe, Forest, Meadow] {
+        for arch in [true, false] {
+            let what = Building::Gate(Gate { region, arch });
+            building_fits_and_stands(what, 5);
+            let plan = what.plan(5, Frame::level([0.; 3]));
+            // The way through it is as wide and high as the view through a gate.
+            for seat in &plan.seats {
+                let [lo, hi] = plan.box_of(seat);
+                let (x, z) = (0.5 * (lo[0] + hi[0]) - 3.41, 0.5 * (lo[2] + hi[2]) - 0.21);
+                let far = if z > 3.9 { x.hypot(z - 3.9) } else { x.abs() };
+                // Only the braces of a beam are in it.
+                let beam = !arch && (z > 3.9 || seat.material == Material::Oak);
+                assert!(far > 2.5 || beam, "{seat:?}");
+            }
+            if !arch {
+                continue;
+            }
+            let mut pieces = plan.built().pieces;
+            let turned = |p: &Piece| p.seat(&plan).form != Form::Block;
+            let ring: Vec<_> = (0..pieces.len()).filter(|&i| turned(&pieces[i])).collect();
+            pieces.remove(ring[ring.len() / 2]);
+            let mut left = Cluster::of(&plan, pieces, BTreeSet::new());
+            assert!(fall(&plan, &mut left) > ring.len() / 2, "{region:?}");
+        }
+    }
+}
+
 /// From the smallest to the largest that a room may have.
 #[test]
 fn all_steps_and_podiums_fit_and_stand() {

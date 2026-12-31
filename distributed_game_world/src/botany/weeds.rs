@@ -9,6 +9,8 @@ use std::f32::consts::TAU;
 
 /// Between two places where one may come up (m).
 const APART: f32 = 0.22;
+/// How much wider than the cushion its skirt is.
+const SKIRT: f32 = 1.3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
@@ -26,6 +28,8 @@ pub struct Weed {
     pub on: Hold,
     /// Where it grows to.
     way: Vec3,
+    /// How many times as wide as others it is.
+    wide: f32,
 }
 
 /// Fewer where somebody looks after the place: `kept` is 0 for a ruin.
@@ -61,8 +65,11 @@ pub fn weeds(touch: &Touch, ground: impl Fn(f32, f32) -> f32, kept: f32, key: u3
         if z < ground(x, y) + 0.2 || roll(1) > 4.5 * (good - bare) {
             return;
         }
+        // On top moss makes mats, with grass between them.
+        let mat = top && wander(on.at.map(|v| v / 0.8), key ^ 0x35) > 0.55;
         // Grass is on top, where it is light, and ferns are where it is not.
         let kind = match roll(5) + if top { 0. } else { 1. + 0.25 * shady(&on) } {
+            _ if mat && roll(6) < 0.85 => Kind::Moss,
             p if p < 0.72 => Kind::Grass,
             p if p < 0.84 => Kind::Stonecrop,
             p if p < 0.92 => Kind::Moss,
@@ -76,11 +83,24 @@ pub fn weeds(touch: &Touch, ground: impl Fn(f32, f32) -> f32, kept: f32, key: u3
         let up = if kind == Kind::Moss { 0. } else { 0.7 };
         let way = [on.out[0], on.out[1], on.out[2] + up];
         let long = way.iter().map(|v| v * v).sum::<f32>().sqrt();
+        // As far as there is stone below.
+        let lies = |far: f32| {
+            [[far, 0.], [0., far], [-far, 0.], [0., -far]]
+                .into_iter()
+                .all(|[u, v]| {
+                    let from = [x + u, y + v, z + 0.1];
+                    touch.meet(from, [0., 0., -1.], 0.13).is_some()
+                })
+        };
+        let wide = [2.8, 1.8]
+            .into_iter()
+            .find(|wide| mat && kind == Kind::Moss && lies(0.07 * wide));
         all.push(Weed {
             kind,
             seed,
             on,
             way: way.map(|v| v / long),
+            wide: wide.unwrap_or(1.),
         });
     };
     let count = |k: usize| ((hi[k] - lo[k]) / APART) as u32;
@@ -175,13 +195,11 @@ impl Kind {
         };
         match self {
             Self::Grass => grass,
+            // A renderer draws its shoots.
             Self::Moss => Habit {
-                leaves: 60,
-                long: 0.018,
-                half: 0.005,
+                leaves: 0,
                 spread: 0.08,
                 high: 0.025,
-                lean: 1.2,
                 young: 0x8c9c3a,
                 old: 0x5d6b2a,
                 ..grass
@@ -227,16 +245,15 @@ fn tuft(weed: &Weed, season: Season, detail: Detail) -> Mesh {
     let roll = |k: u32| unit(weed.seed ^ k.wrapping_mul(0x2545_f491));
     let habit = weed.kind.habit();
     let mut mesh = Mesh::default();
-    // From afar there are fewer, and each stands for more. Those of moss are not seen.
+    // From afar there are fewer, and each stands for more.
     let far = detail <= Detail::Far;
-    let some = match (far, weed.kind) {
-        (false, _) => habit.leaves,
-        (true, Kind::Moss) => 0,
-        (true, _) => habit.leaves.div_ceil(4),
-    };
+    let some = habit.leaves.div_ceil(if far { 4 } else { 1 });
     let half = habit.half * if far { 2.8 } else { 1. };
     let size = 0.55 + 0.9 * roll(1) * roll(2);
-    let [spread, high] = [habit.spread, habit.high].map(|v| v * size.sqrt());
+    let [spread, high] =
+        [habit.spread * weed.wide, habit.high * weed.wide.sqrt()].map(|v| v * size.sqrt());
+    // The cushion, and around it a skirt that a renderer cuts ragged.
+    let rises = |t: f32| high * (1. - 1.4 * t * t).max(0.08);
     // Stone holds little water, so that much of the grass is dry.
     let dry = match (weed.kind, season) {
         (Kind::Grass, Season::Winter) => 1.2,
@@ -249,28 +266,30 @@ fn tuft(weed: &Weed, season: Season, detail: Detail) -> Mesh {
     // A cushion looks closed: below its leaves are others.
     let bulge = |turn: f32| 1. + 0.25 * (3. * turn + TAU * roll(7)).sin();
     if high > 0. {
-        let sides = if far { 5 } else { 7 };
+        let sides = match far {
+            true => 5,
+            false if weed.wide > 1. => 11,
+            false => 7,
+        };
         let first = mesh.maps.len() as u32;
-        let dark = shade(mix(pigment(habit.young), pigment(habit.old), dry), 0.8);
+        // The skin of moss keeps about a quarter of its light.
+        let moss = shade(mix(pigment(habit.young), pigment(habit.old), dry), 3.2);
         let mut point = |t: f32, turn: f32| {
-            let out = t * spread * bulge(turn);
+            let out = SKIRT * t * spread * bulge(turn);
             let (s, c) = turn.sin_cos();
             mesh.point(
-                [out * c, high * (1. - 1.1 * t * t), out * s],
-                shade(dark, 1.1 - 0.35 * t),
+                [out * c, rises(t), out * s],
+                shade(moss, 1.1 - 0.35 * t),
                 0.,
                 0.,
                 Organ::Tissue,
-                (
-                    PlantTexture::Surface,
-                    [0.5 + 0.5 * t * c, 0.5 + 0.5 * t * s],
-                ),
+                (PlantTexture::Leaf, [0.5 + 0.5 * t * c, 0.5 + 0.5 * t * s]),
             );
         };
         point(0., 0.);
         for i in 0..2 * sides {
             point(
-                [0.6, 1.][(i / sides) as usize],
+                [0.55, 1.][(i / sides) as usize],
                 TAU * i as f32 / sides as f32,
             );
         }
@@ -279,6 +298,7 @@ fn tuft(weed: &Weed, season: Season, detail: Detail) -> Mesh {
             mesh.tri(first, b, a);
             mesh.quad(a, b, b + sides, a + sides);
         }
+        mesh.leaf(first as usize, LeafShape::Moss, 32. * roll(8));
     }
     for i in 1..=some {
         let roll = |k: u32| roll(i * 8 + k);
@@ -286,7 +306,7 @@ fn tuft(weed: &Weed, season: Season, detail: Detail) -> Mesh {
         let t = ((i as f32 - 0.5) / some as f32).sqrt();
         let turn = 2.4 * i as f32 + roll(0);
         let (s, c) = turn.sin_cos();
-        let foot = [t * spread * bulge(turn), high * (1. - t * t)];
+        let foot = [t * spread * bulge(turn), rises(t / SKIRT)];
         let long = habit.long * size * (1.1 - 0.4 * t) * (0.6 + 0.5 * roll(1));
         let lean = habit.lean * (0.15 + 0.5 * t + 0.35 * roll(2));
         let old = (1.5 * dry * roll(4) + 0.4 * dry).min(1.);
@@ -363,6 +383,13 @@ mod tests {
                     assert!(far < 0.8, "{:?} {far}", weed.kind);
                 }
             }
+            // Mats of moss lie on stone all over.
+            let mut mats = all.iter().filter(|weed| weed.wide > 1.).peekable();
+            // Only these have wide tops of stone.
+            if matches!(what, Building::Castle | Building::Wall) {
+                assert!(mats.peek().is_some(), "{what:?}");
+            }
+            assert!(mats.all(|weed| weed.kind == Kind::Moss && weed.on.out[2] > 0.7));
             let count = |detail| weeds_mesh(&all, Season::Summer, detail).triangle_count();
             assert!(2 * count(Detail::Far) < count(Detail::Near));
         }
