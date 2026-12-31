@@ -167,6 +167,8 @@ try {
 	assert.doesNotMatch(await other.evaluate(() => seen.join()), /ada private/);
 	console.log('with one again:', await away.evaluate(() => state()), await other.evaluate(() => state()));
 	// Tabs of two users side by side do not take the copy from one another for ever.
+	// A stream that lost its socket waits the longer the longer there was no network.
+	await until('every page has its socket again', () => sockets.size === 3, 60_000);
 	await wait(3000);
 	const calm = { ...counts };
 	await wait(10_000);
