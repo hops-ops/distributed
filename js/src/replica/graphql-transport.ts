@@ -200,7 +200,7 @@ export function createReplicaGraphqlTransport(
 			request: ReplicaTransportRequest<TData, TVariables>,
 			observer: ReplicaLiveObserver<TData>
 		): () => void {
-			return subscribeReplicaOperation(connection, request, observer);
+			return subscribeReplicaOperation(connection, request, observer, true);
 		},
 
 		async query<
@@ -229,7 +229,8 @@ export function createReplicaGraphqlTransport(
 			return subscribeReplicaOperation<TData, TVariables>(
 				connection,
 				{ document, variables },
-				observer
+				observer,
+				false
 			);
 		},
 
@@ -252,7 +253,8 @@ function subscribeReplicaOperation<
 >(
 	connection: GraphqlWsConnection,
 	request: LiveRequest<TVariables>,
-	observer: ReplicaLiveObserver<TData>
+	observer: ReplicaLiveObserver<TData>,
+	differences: boolean
 ): () => void {
 	if (request.signal?.aborted) return () => undefined;
 	let closed = false;
@@ -277,6 +279,7 @@ function subscribeReplicaOperation<
 		},
 		{
 			variables: request.variables,
+			differences,
 			...(request.extensions === undefined
 				? {}
 				: { extensions: request.extensions }),
