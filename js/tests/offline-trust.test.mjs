@@ -1558,6 +1558,21 @@ test('a related row that was never loaded is not known to be absent', async () =
 	assert.equal(json(again.shown('pins').data), all.seen.pins);
 });
 
+test('of a row that the server gave this page it counts as absent, as without offline use', async () => {
+	for (const offline of [false, true]) {
+		const world = new World();
+		const page = world.open({ offline });
+		page.render('all');
+		await world.settle();
+		world.online = false;
+		page.render('pins');
+		await world.settle();
+		const { complete, data } = page.shown('pins');
+		assert.equal(complete, true);
+		assert.deepEqual(data.todos.map(({ pinned }) => pinned), [null, null]);
+	}
+});
+
 test('of two stored queries with one list the newer is shown, whichever comes first', async () => {
 	const { world } = await visited(['notes']);
 	world.service.delete('ada', 'todos', '1');
