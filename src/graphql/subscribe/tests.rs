@@ -555,6 +555,63 @@ fn one_statement_holds_as_many_plans_as_its_binds_and_sql_allow() {
     assert_eq!(most_together(2_000, 20_000), 0);
 }
 
+/// A client opens a read that hangs and goes away. Its execution must end with
+/// it: otherwise a few clients hold every execution of the engine for as long
+/// as the read hangs, and an external read has no time limit at all.
+#[tokio::test(start_paused = true)]
+async fn a_read_that_everybody_left_does_not_keep_the_others_waiting() {
+    let (hub, registry, store) = (ChangeHub::new(), registry(1), Store::default());
+    let hangs = Counted {
+        store: store.clone(),
+        gate: Some(Arc::new(Semaphore::new(0))),
+        resumable: false,
+    };
+    let mut left = follow_read(&registry, &hub, "hangs", hangs);
+    assert!(
+        tokio::time::timeout(Duration::from_secs(1), left.next())
+            .await
+            .is_err(),
+        "it hangs"
+    );
+    assert_eq!(store.executions(), 1);
+    drop(left);
+
+    let mut other = follow(&registry, &hub, "other", &store);
+    let first = tokio::time::timeout(Duration::from_secs(3_600), next_value(&mut other)).await;
+    assert_eq!(first, Ok(0), "nobody waits for the read that hangs");
+}
+
+/// A server that runs its connections on several runtimes, or a test that
+/// starts one after the other, may drop one while it executes a read.
+#[test]
+fn a_runtime_that_is_dropped_takes_no_execution_with_it() {
+    let (hub, registry, store) = (ChangeHub::new(), registry(1), Store::default());
+    let runtime = || {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .start_paused(true)
+            .build()
+            .unwrap()
+    };
+    let hangs = Counted {
+        store: store.clone(),
+        gate: Some(Arc::new(Semaphore::new(0))),
+        resumable: false,
+    };
+    runtime().block_on(async {
+        let mut stream = follow_read(&registry, &hub, "hangs", hangs);
+        let waited = tokio::time::timeout(Duration::from_secs(1), stream.next()).await;
+        assert!(waited.is_err(), "it hangs");
+    });
+    assert_eq!(store.executions(), 1);
+
+    let first = runtime().block_on(async {
+        let mut stream = follow(&registry, &hub, "other", &store);
+        tokio::time::timeout(Duration::from_secs(3_600), next_value(&mut stream)).await
+    });
+    assert_eq!(first, Ok(0));
+}
+
 /// The push gate's hash: equal payloads hash equal, a changed one does not.
 #[test]
 fn response_hash_stable() {

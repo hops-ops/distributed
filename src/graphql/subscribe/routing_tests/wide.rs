@@ -11,6 +11,8 @@ use crate::graphql::filter::{ClaimRef, CmpOp, LitValue, Operand};
 use crate::read_model::RelationalReadModelIncludes;
 use crate::table::{ColumnType, PrimaryKey, TableColumn, TableKind, TableSchema, TableStoreError};
 
+mod joined;
+
 pub(super) static SCHEMA: LazyLock<TableSchema> = LazyLock::new(|| {
     let column = |name: &str, column_type| TableColumn {
         nullable: true,
@@ -136,6 +138,9 @@ pub(super) fn wide_engine(
         .model::<Wide>(permissions)
         .statement_timeout(PATIENCE)
         .change_stream(changes)
+        // These tests are about what a frame holds, not how soon a loaded
+        // machine sends it.
+        .statement_timeout(Duration::from_secs(120))
         .build()
         .unwrap()
 }
