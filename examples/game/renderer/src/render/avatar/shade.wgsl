@@ -70,8 +70,8 @@ fn vesper_ribbon_hairs(s:VertexOut)->vec2<f32> {
     for(var i=0.;i<count;i+=1.) {
         let a=vesper_hash(vec2(seed,i));
         let b=vesper_hash(vec2(i+9.,seed));
-        let middle=(2.*i+1.+sin(6.3*(a+t*(.4+b))))/count-1.;
-        let half=mix(.3,.62,b)/count*(1.-smoothstep(.3+.4*a,.6+.4*a,t))*smoothstep(.12*b,.12*b+.08,t);
+        let middle=(2.*i+1.+2.2*sin(6.3*(a+t*(.4+b))))/count-1.;
+        let half=mix(.22,.5,b)*select(1.,2.2,count>15.)/count*(1.-smoothstep(.36+.38*a,.62+.38*a,t))*smoothstep(.12*b,.12*b+.08,t);
         let part=max(0.,min(x+reach,middle+half)-max(x-reach,middle-half))/(2.*reach);
         sum+=part*vec2(1.,a);
     }
@@ -165,6 +165,8 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         let style=u.custom[8].w;
         let line=s.uv2.y+breakup*1.18;
         var scalp=smoothstep(-6.,8.,line)*.86;
+        // Hair grows on it in the creator, and at the hairline the skin is seen between them.
+        if STAGE && u.custom[7].y>0. && style!=3. && style!=5. {scalp=smoothstep(4.,30.,line)*.8;}
         if style==3. {
             scalp=select(.18,0.,photo)*smoothstep(-5.,27.,line);
         } else if style==5. {
@@ -188,7 +190,8 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
             let group=i32(style)>>2u;
             let tile=vec2(f32(group&1),f32(group>>1u));
             let vis=textureSample(ao_map,ao_sampler,(s.uv+tile)*.5);
-            color*=vis[i32(style)&3];
+            // Baked under whole locks. Their edge is not that of hair.
+            color*=mix(vis[i32(style)&3],1.,select(0.,1.-smoothstep(2.,30.,line),STAGE));
         }
     } else if kind==3. {
         color*=pow(pigment.rgb,vec3(2.1));
@@ -227,7 +230,8 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
             if kind==4. {vesper_facing=smoothstep(-.45,0.,dot(normalize(s.normal),normalize(-s.view_position)));}
             if grown {vesper_facing=smoothstep(-.45,0.,dot(normalize(s.tangent.xyz),normalize(-s.view_position)));}
             color*=mix(.4,1.,vesper_facing);
-            if grown {color*=.72;}
+            // No two hairs beside each other have the same color.
+            if grown {color*=.72*mix(vec3(1.2,.98,.78),vec3(.92,.96,1.),vesper_hash(s.color.gb));}
             if STAGE && kind==4. && u.custom[7].y==2. {
                 if cut!=12. {
                     vesper_facing=.15;

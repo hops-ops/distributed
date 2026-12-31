@@ -181,11 +181,16 @@ impl Programs {
             Some(Arc::new(
                 ShadowProgram::new(
                     gpu.renderer(),
-                    concat!(
+                    &[
+                        // Only the creator has room for the shadow of every hair.
+                        match scatter {
+                            Some(_) => "const STAGE:bool=true;",
+                            None => "const STAGE:bool=false;",
+                        },
                         include_str!("avatar/deform.wgsl"),
-                        "\nfn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32>{return vesper_deform(p,n,uv);}",
-                        "\nfn shade(surface:VertexOut,base:vec4<f32>)->vec4<f32>{return base;}"
-                    ),
+                        include_str!("avatar/shadow.wgsl"),
+                    ]
+                    .join("\n"),
                 )
                 .await
                 .map_err(error)?,
@@ -558,8 +563,19 @@ impl Avatar {
                     outfit.physique,
                 )?;
                 let kind = outfit.fabric(&node.name);
-                if kind == 5. && self.wardrobe.portrait {
-                    self.wardrobe.comb(&node.name, mesh)?;
+                if self.wardrobe.portrait && node.name == "Plait_cuff" {
+                    self.wardrobe.tighten(&node.name, mesh)?;
+                }
+                if self.wardrobe.portrait && (4. ..=5.).contains(&kind) {
+                    // Its hairs are all of the hair, and cast its shadow. The locks that the
+                    // pit draws would show between them. But a loc is a lock, and between
+                    // curls one looks deep into the hair.
+                    if kind == 5. {
+                        self.wardrobe.comb(&node.name, mesh)?;
+                        node.cast_shadow = true;
+                    } else if !matches!(cut, 7 | 9 | 12) {
+                        node.visible = false;
+                    }
                 }
                 self.wardrobe.compact_mesh(&mut mesh.geometry)?;
                 let properties = Arc::make_mut(&mut mesh.materials[0]).properties_mut();

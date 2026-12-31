@@ -319,17 +319,28 @@ so it gets faint instead of flickering, and it is gone where a pixel is wider
 than 2 mm. Locks fray by their height above the skin.
 
 In the creator the ribbons on the locks are only guides. The renderer [grows a
-full head of hair](../src/hair.rs) along them the first time it shows a haircut:
-for most cuts 4,000 to 10,000 ribbons, one to seven millimetres wide with three to
-fifteen hairs each, which turn to face the camera. Short hairs root in the skin
-around the hairline, get sparser over a centimetre, but for the forehead of a
-fade, and lie the way of the nearest locks. The locks become the dark inside. This
-takes at most 120,000 triangles a haircut and 12 MB of memory, and nothing of the
-download: a guide says how long the hair on it gets, and how tightly it curls. The
-pit and the software renderer never grow it. Their programs do not hold the code for it
-either (`STAGE` in [`surface.wgsl`](../src/render/avatar/surface.wgsl)): its mere size
-took a millisecond of a frame with 24 players. Contrast between hairs fades where
-they are thinner than a pixel.
+full head of hair](../src/hair.rs) along them the first time it shows a haircut, and
+draws no locks but those of locs and the dark inside of curls. It is made of 5,000 to
+20,000 ribbons, most of them one to four millimetres wide with three to twelve hairs each,
+which turn to face the camera. This takes at most 180,000 triangles a haircut and 17 MB of
+memory, and nothing of the download: a guide says how long the hair
+on it gets, and how tightly it curls. The pit and the software renderer never grow it.
+Their programs do not hold the code for it either (`STAGE` in
+[`surface.wgsl`](../src/render/avatar/surface.wgsl)): its mere size took a millisecond of
+a frame with 24 players. Contrast between hairs fades where they are thinner than a pixel.
+
+- **It grows out of the skin.** Each hair begins at a place on the scalp and bends into its
+  lock from there. The [hairline](fibre.mjs) is a line around the head, drawn in
+  millimetres, with a peak and bays at the temples. A model holds how far each point of the
+  skin is behind it. The hair gets denser over two centimetres from there, the line itself
+  swings by a few millimetres, and what grows at it is finer, and some of it short.
+- **It is held.** `Style` says how: hair that is tied runs flat over the head and all of it
+  goes as far as the tie, spikes close to a point, and the rest ends where it likes. A few
+  strands beside a face are neither, and are drawn hair by hair.
+- **Hairs keep together** in wisps, which wave, close towards the tip and differ in color.
+  One in seven belongs to none and stands off the head, a single hair against the backdrop.
+- **Inside of each lock** are a few dark ribbons as wide as it is. Without them one sees the
+  head through the hair. They begin two centimetres behind the hairline.
 
 While the figure moves, only a part of the ribbons is drawn, and each is wider. They are
 in such an order that the first of them, however many, are spread evenly over the head.
@@ -337,15 +348,14 @@ There are the fewer the wider a pixel is: about half for a face 1,200 pixels hig
 fifth for a whole figure. The rest come while the figure settles, and a still has all.
 A light hair over a dark gap would flicker then, most of all in the highlight of long
 straight hair. So a hair spreads over two pixels, and the highlight is half as wide again
-and as much fainter, until the rest are back. The dark locks inside take the part of a
-lamp that is open to them, not one place of it, which left dots between the hairs.
+and as much fainter, until the rest are back.
 
 All lamps of the fitting room shine on this hair, and one behind the head lights up
-its edge. It casts no shadow itself: the whole locks do, 6,000 to 28,000 triangles in
-each of the six maps, and so each hair looks for the lamps from the outside of its
-lock. A hair takes few samples of each map, for its own grain hides theirs, and
-[`surface.wgsl`](../src/render/avatar/surface.wgsl) alone lights it: without the
-engine's light for any material, a frame of a face costs about half.
+its edge. It casts its own shadow in the maps of the lamps, each ribbon as wide as its
+hairs are together ([`shadow.wgsl`](../src/render/avatar/shadow.wgsl)): the shadow of whole
+locks is a hard edge on the forehead. A hair takes few samples of each map, for its own
+grain hides theirs, and [`surface.wgsl`](../src/render/avatar/surface.wgsl) alone lights it:
+without the engine's light for any material, a frame of a face costs about half.
 
 Both WebGPU views use alpha-to-coverage on all hair with 4× multisampling, and
 write depth, so nothing has to be sorted. Light

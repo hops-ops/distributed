@@ -3,7 +3,7 @@
 use super::super::{Attribute, BufferAttribute, BufferGeometry, Matrix4, Mesh, Vector3};
 use super::ears::{thickness, THICK};
 use super::{error, patterns, playback, Arc, NodeKind, Object3D, Outfit, Programs, Scene};
-use crate::hair::{Hair, Ribbons, Scalp};
+use crate::hair::{Hair, Ribbons, Scalp, Style};
 use distributed_game_three::three_rs_wasm::{
     gltf::GltfInstance,
     material::{Material, MeshBasicMaterial},
@@ -187,19 +187,22 @@ fn floats<const N: usize>(from: &BufferGeometry, name: &str) -> Result<Vec<[f32;
     Ok(values)
 }
 
-/// Triangles for one haircut. The ponytail goes with the crown of the braid.
-fn budget(name: &str) -> usize {
+/// How one haircut is held, and its triangles. The ponytail goes with the crown of the
+/// braid.
+fn style(name: &str) -> (Style, usize) {
     match name {
-        "Flyaways_1" => 75_000,
-        "Flyaways_4" => 45_000,
-        _ => 120_000,
+        "Flyaways_1" => (Style::Tied, 150_000),
+        "Flyaways_4" => (Style::Tail, 45_000),
+        "Flyaways_11" | "Flyaways_13" | "Flyaways_14" => (Style::Tied, 180_000),
+        "Flyaways_5" | "Flyaways_15" => (Style::Spikes, 180_000),
+        _ => (Style::Cut, 180_000),
     }
 }
 
 fn grown(
     ribbons: &BufferGeometry,
     face: &BufferGeometry,
-    budget: usize,
+    (style, budget): (Style, usize),
 ) -> Result<BufferGeometry, String> {
     let light: Vec<_> = floats::<1>(ribbons, "color")?.concat();
     let inside: Vec<_> = floats::<2>(face, "uv2")?.iter().map(|uv| uv[1]).collect();
@@ -218,6 +221,7 @@ fn grown(
             inside: &inside,
             index: face.get_index().ok_or("the face has no index")?,
         },
+        style,
         budget,
     );
     // All of it moves with the head, the only joint that is left.
@@ -240,6 +244,36 @@ fn grown(
     }
     geometry.set_index(Some(hair.index));
     Ok(geometry)
+}
+
+/// The clips on the loose strands are as wide as the locks of the pit. The hair of a
+/// portrait is thinner there, and they have to hold it. It hides the ring under a bun.
+fn tighten(cuffs: &mut BufferGeometry) -> Result<(), String> {
+    let mut points = floats::<3>(cuffs, "position")?;
+    let part = |p: &[f32; 3]| {
+        if p[2] < 0.05 {
+            0
+        } else {
+            1 + usize::from(p[0] > 0.)
+        }
+    };
+    let mut middle = [[0.; 4]; 3];
+    for p in &points {
+        let sum = &mut middle[part(p)];
+        for (sum, v) in sum.iter_mut().zip([p[0], p[1], p[2], 1.]) {
+            *sum += v;
+        }
+    }
+    for p in &mut points {
+        let [x, y, z, count] = middle[part(p)];
+        let size = if part(p) == 0 { 0. } else { 0.75 };
+        for (v, sum) in p.iter_mut().zip([x, y, z]) {
+            *v = sum / count + (*v - sum / count) * size;
+        }
+    }
+    let points = BufferAttribute::new(points.concat(), 3, false).map_err(error)?;
+    cuffs.set_attribute("position", Attribute::F32(points));
+    Ok(())
 }
 
 /// What surface.wgsl needs to know of a face goes where its color has no alpha. The
@@ -384,7 +418,7 @@ impl Wardrobe {
         if last[0].0 != name {
             let ribbons = &self.template.mesh(name)?.geometry;
             let face = &self.template.mesh("Face")?.geometry;
-            let hair = grown(ribbons, face, budget(name))?;
+            let hair = grown(ribbons, face, style(name))?;
             last[0] = (name.into(), Arc::new(hair));
         }
         mesh.geometry = last[0].1.clone();
@@ -392,6 +426,12 @@ impl Wardrobe {
         properties.map = Some(self.program.white.clone());
         mesh.materials[0] = Arc::new(Material::Basic(MeshBasicMaterial { properties }));
         Ok(())
+    }
+
+    /// The metal on it.
+    pub fn tighten(&self, name: &str, mesh: &mut Mesh) -> Result<(), String> {
+        mesh.geometry = self.template.mesh(name)?.geometry.clone();
+        tighten(Arc::make_mut(&mut mesh.geometry))
     }
 
     pub fn mixer(&self) -> playback::Mixer {
