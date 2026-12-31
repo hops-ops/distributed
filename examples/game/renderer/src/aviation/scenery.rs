@@ -4,14 +4,19 @@
 use super::*;
 use game_sim::mobpit::airfield::islands::*;
 mod headlands;
+mod market;
+pub use market::coppercross;
 
-// 760 cells per axis. One 9 by 9 vertex grid supplies every dry patch,
+// One 9 by 9 vertex grid supplies every dry patch,
 // with a one-post overlap at the edge for a watertight triangle seam.
-const SIDE: usize = 2 * COAST as usize + 1;
+pub const WIDTH: usize = (WEST + COAST + 1) as usize;
+pub const HEIGHT: usize = (2 * COAST + 1) as usize;
 const TILE: usize = 8;
-pub const PATCHES: usize = ((SIDE - 1) / TILE).pow(2);
-pub const CHART_SAMPLES: usize = SIDE * SIDE;
-const _: () = assert!((SIDE - 1).is_multiple_of(TILE));
+pub const PATCHES: usize = ((WIDTH - 1) / TILE) * ((HEIGHT - 1) / TILE);
+pub const CHART_SAMPLES: usize = WIDTH * HEIGHT;
+pub const TREE_LIMIT: usize = 180_224;
+pub const SHADOW_PAGES: usize = 1280;
+const _: () = assert!((WIDTH - 1).is_multiple_of(TILE) && (HEIGHT - 1).is_multiple_of(TILE));
 
 /// The only CPU samples are collision data the pilot can interact with.
 /// WebGPU expands the shared grid, generates normals and horizon lighting,
@@ -20,47 +25,108 @@ pub struct Survey {
     pub posts: Vec<f32>,
     pub patches: Vec<u32>,
     pub trees: Vec<[f32; 4]>,
+    pub groves: Groves,
+}
+
+/// Two vectors per occluder, stored after the last visible tree. Keep the
+/// tree instance range unchanged. The shadow bake consumes both arrays.
+pub fn structures(seed: u32) -> Vec<[[f32; 4]; 2]> {
+    let mut shapes = Vec::new();
+    let mut push = |b: &Building, deck: f32, round: bool| {
+        let [x, y] = b.center;
+        shapes.push([
+            [x, deck, -y, b.height],
+            [b.half[0], b.half[1], f32::from(round), 0.],
+        ]);
+    };
+    for b in HANGARS.iter().chain(&STRUCTURES) {
+        // Leave small airfield signs and service equipment to the
+        // near shadow map. They are smaller than a texel at altitude.
+        if b.half[0].min(b.half[1]) < 1.5 || b.height < 3. {
+            continue;
+        }
+        let [x, y] = b.center;
+        let tower = b.half[0] == b.half[1] && b.height > 12.;
+        push(b, terrain(seed, x, y), tower);
+    }
+    west::district(seed, |lots| {
+        for lot in lots {
+            push(&lot.shell, west::DECK, false);
+        }
+    });
+    shapes
+}
+
+/// A prefix sum per longitude column. Keep the trees resident and
+/// submit one contiguous section of their instance table on each frame.
+#[derive(Default)]
+pub struct Groves(Vec<(f32, u32)>);
+
+impl Groves {
+    pub fn visible(&self, x: f32) -> std::ops::Range<u32> {
+        const FAR: f32 = 4600.;
+        let n = self.0.partition_point(|(edge, _)| *edge <= x - FAR);
+        let m = self.0.partition_point(|(edge, _)| *edge < x + FAR);
+        let start = self.0.get(n.saturating_sub(1)).map_or(0, |v| v.1);
+        let end = self
+            .0
+            .get(m.min(self.0.len().saturating_sub(1)))
+            .map_or(0, |v| v.1);
+        start..end
+    }
 }
 
 pub fn survey(seed: u32) -> Survey {
-    let metres = |i: usize| axis(i as i32 - COAST);
+    let east = |i: usize| easting(i as i32 - WEST);
+    let north = |i: usize| axis(i as i32 - COAST);
     let mut posts = Vec::with_capacity(CHART_SAMPLES);
-    for y in 0..SIDE {
-        for x in 0..SIDE {
-            posts.push(post(seed, metres(x), metres(y)));
+    for y in 0..HEIGHT {
+        for x in 0..WIDTH {
+            posts.push(post(seed, east(x), north(y)));
         }
     }
     let mut patches = Vec::with_capacity(PATCHES);
     let mut trees = Vec::new();
+    // Each candidate sees the exact three vertices already computed
+    // above. Skip repeated generation of those coastline samples.
+    let read = |x, y| posts[post_index(y) * WIDTH + west_post_index(x)];
+    let height = |x, y| interpolate(x, y, read);
     // Within the grove both the 6 m and 18 m charts have patch
     // boundaries on whole 8 m planting cells. Each cell belongs to
     // exactly one patch. No scatter work on the open sea.
-    let edge = |i: usize| {
-        let radius = GROVE_RADIUS as f32;
-        let slot = (metres(i) / GROVE).clamp(-radius, radius);
+    let edge = |metres: f32, min: i32| {
+        let slot = (metres / GROVE).clamp(min as f32, GROVE_RADIUS as f32);
         debug_assert_eq!(slot.fract(), 0.);
         slot as i32
     };
-    for y in (0..SIDE - 1).step_by(TILE) {
-        for x in (0..SIDE - 1).step_by(TILE) {
+    let mut groves = Groves::default();
+    for x in (0..WIDTH - 1).step_by(TILE) {
+        groves.0.push((east(x), trees.len() as u32));
+        for y in (0..HEIGHT - 1).step_by(TILE) {
             let dry = (y..=y + TILE).any(|row| {
-                let start = row * SIDE + x;
+                let start = row * WIDTH + x;
                 posts[start..=start + TILE].iter().any(|&h| h >= SEA)
             });
             if !dry {
                 continue;
             }
             patches.push(x as u32 | (y as u32) << 16);
-            for j in edge(y)..edge(y + TILE) {
-                for i in edge(x)..edge(x + TILE) {
-                    if let Some([a, b, h, r]) = pine(seed, i, j) {
-                        trees.push([a, h, -b, r]);
+            let first = edge(east(x), -WEST_GROVE);
+            let last = edge(east(x + TILE), -WEST_GROVE);
+            if first < last {
+                for j in edge(north(y), -GROVE_RADIUS)..edge(north(y + TILE), -GROVE_RADIUS) {
+                    for i in first..last {
+                        if let Some([a, b, h, r]) = pine_on(seed, i, j, height) {
+                            trees.push([a, h, -b, r]);
+                        }
                     }
                 }
             }
         }
     }
+    groves.0.push((east(WIDTH - 1), trees.len() as u32));
     Survey {
+        groves,
         posts,
         patches,
         trees,
@@ -84,7 +150,13 @@ pub fn patch() -> Surface {
 
 pub fn water() -> Surface {
     let mut sea = Surface::default();
-    let corner = |x: f64, z: f64| v(12000. * x, SEA as f64, 12000. * z);
+    let corner = |x: f64, z: f64| {
+        v(
+            12000. * x + f64::from(EXTENSION) * 0.5 * (x - 1.),
+            SEA as f64,
+            12000. * z,
+        )
+    };
     sea.panel(
         [
             corner(-1., 1.),
@@ -166,14 +238,26 @@ pub fn fir() -> Surface {
     m
 }
 
-pub fn airport() -> (Surface, Surface) {
+pub const FLOOD_PAIRS: usize = 9;
+pub struct Airport {
+    pub terminal: Surface,
+    pub lenses: Surface,
+    pub floods: [[f32; 4]; FLOOD_PAIRS],
+}
+
+pub fn airport() -> Airport {
     let mut m = Surface::default();
+    let mut guidance = lights::approaches(&mut m);
+    let mut floods = Vec::with_capacity(FLOOD_PAIRS);
     let siding = Paint(0xb8bdb4, 30.);
     let roof = Paint(0x34424b, 30.);
     let curb = Paint(0x98968e, 31.);
     for (i, h) in HANGARS.iter().enumerate() {
         let door = Paint(
-            [0x3f5961, 0x77868a, 0x536462, 0x4c5d66, 0x896453, 0x3f5964][i],
+            [
+                0x3f5961, 0x77868a, 0x536462, 0x4c5d66, 0x896453, 0x3f5964, 0x976a43, 0x284455,
+                0x366361, 0x536462,
+            ][i],
             30.,
         );
         let trim = if i == 1 || i == 5 { KEEL } else { STRIPE };
@@ -182,15 +266,18 @@ pub fn airport() -> (Surface, Surface) {
             match i {
                 4 => f64::from(NORTH_HEIGHT),
                 5 => f64::from(EAST_HEIGHT),
+                6 => f64::from(west::BREAKWATER_DECK),
+                7..=9 => f64::from(west::DECK),
                 _ => 0.,
             },
             -h.center[1] as f64,
         );
-        if i == 2 {
-            tower(&mut m, base);
+        if matches!(i, 2 | 9) {
+            tower(&mut m, &mut guidance, base);
             continue;
         }
-        let (x, z) = if i < 2 || i == 5 {
+        let south = !(2..5).contains(&i);
+        let (x, z) = if south {
             (V::X, V::Z)
         } else if i == 3 {
             (-V::Z, V::X)
@@ -198,11 +285,18 @@ pub fn airport() -> (Surface, Surface) {
             (V::Z, -V::X)
         };
         let [w, d] = h.half.map(f64::from);
-        let [w, d] = if i < 2 || i == 5 { [w, d] } else { [d, w] };
+        let [w, d] = if south { [w, d] } else { [d, w] };
         let y = V::Y;
         let height = f64::from(h.height);
         let eave = height * 0.794;
         let p = |a: f64, b: f64, c: f64| base + x * a + y * b + z * c;
+        floods.push(flood_pair(
+            &mut m,
+            &mut guidance,
+            p(0., eave - 0.33, d + 0.45),
+            x * (0.701 * w),
+            z,
+        ));
         m.oriented(
             p(0., eave * 0.5, 0.),
             [x * w * 2., y * eave, z * d * 2.],
@@ -443,40 +537,98 @@ pub fn airport() -> (Surface, Surface) {
         }
     }
     apron::furnish(&mut m);
-    // Recessed white edge lights, blue apron lamps and the threshold bar.
+    // Apron and taxiway lights live in the same transparent draw as
+    // the angular approach lenses. Their bulbs are part of the solid mesh.
     for side in [-1., 1.] {
-        for i in 0..=30 {
-            lamp(&mut m, v(2070. + i as f64 * 18., 24., 10.28 * side), WHITE);
-        }
-        for i in 0..=24 {
-            let a = v(i as f64 * 18., 0., 8.27 * side);
-            lamp(&mut m, a, WHITE);
-            if i < 20 {
-                lamp(
-                    &mut m,
-                    v(603. + 9.28 * side, 18., -336. - 18. * i as f64),
-                    WHITE,
-                );
-            }
-        }
+        let blue = Paint(0x2587ea, 14.);
         for i in 0..=6 {
+            let x = -42. + i as f64 * 10.;
+            let z = if side > 0. { 22.3 } else { -16.3 };
+            lamp(&mut m, &mut guidance, v(x, 0., z), blue);
+        }
+        for i in 0..=3 {
+            let z = -1636. - i as f64 * 9.4;
             lamp(
                 &mut m,
-                v(
-                    -42. + i as f64 * 10.,
-                    0.,
-                    side * if side > 0. { 22.3 } else { 16.3 },
-                ),
-                Paint(0x2587ea, 14.),
+                &mut guidance,
+                v(-16320. + side * 10.25, west::DECK.into(), z),
+                blue,
             );
         }
     }
-    let guidance = lights::approaches(&mut m);
-    headlands::build(&mut m);
+    for slot in [0, 2] {
+        let stand = game_sim::mobpit::airfield::HOME[slot];
+        pad_lights(&mut m, &mut guidance, [stand.x, stand.y, stand.z]);
+    }
+    pad_lights(&mut m, &mut guidance, west::PAD);
+    // Two lights on the lip of the projecting Coppercross canopy.
+    let [x, y] = west::TERMINAL.center.map(f64::from);
+    floods.push(flood_pair(
+        &mut m,
+        &mut guidance,
+        v(x, f64::from(west::DECK) + 3.47, -y + 12.49),
+        V::X * 5.4,
+        V::Z,
+    ));
+    let [x, y] = west::BEACON.center.map(f64::from);
+    mast(
+        &mut m,
+        &mut guidance,
+        v(x, west::BREAKWATER_DECK.into(), -y),
+        west::BEACON.height.into(),
+    );
+    headlands::build(&mut m, &mut guidance);
     // Wind cone and fabric ribs. Its free end waves in the vertex shader.
-    let foot = v(48., 0., -14.);
+    for sock in SOCKS {
+        wind_cone(&mut m, &mut guidance, sock);
+    }
+    Airport {
+        terminal: m,
+        lenses: guidance,
+        floods: floods
+            .try_into()
+            .expect("pair for each hangar and arrivals"),
+    }
+}
+
+/// One centre and signed half span per pair. Negative spans run north
+/// to south. The spot lights use these same positions on all surfaces.
+fn flood_pair(m: &mut Surface, lenses: &mut Surface, at: V, span: V, out: V) -> [f32; 4] {
+    let right = span.normalize();
+    for sign in [-1., 1.] {
+        let fixture = at + span * sign;
+        m.oriented(
+            fixture - out * 0.21,
+            [right * 0.11, V::Y * 0.091, out * 0.39],
+            DARK,
+        );
+        m.oriented(fixture, [right * 0.78, V::Y * 0.132, out * 0.31], INK);
+        let bulb = fixture - V::Y * 0.073 + out * 0.051;
+        m.oriented(bulb, [right * 0.69, V::Y * 0.033, out * 0.229], WHITE);
+        lights::halo(lenses, bulb - V::Y * 0.02, Paint(0xffda91, 16.));
+    }
+    [
+        at.x as f32,
+        at.y as f32,
+        at.z as f32,
+        (span.x.abs() - span.z.abs()) as f32,
+    ]
+}
+
+fn pad_lights(m: &mut Surface, lenses: &mut Surface, [x, y, z]: [f32; 3]) {
+    let deck = v(x.into(), z.into(), -f64::from(y));
+    for k in 0..12 {
+        let (s, c) = (TAU * k as f64 / 12.).sin_cos();
+        lamp(m, lenses, deck + v(c, 0., s) * 6.79, GREEN);
+    }
+}
+
+fn wind_cone(m: &mut Surface, lenses: &mut Surface, [x, y, z]: [f32; 3]) {
+    let foot = v(x.into(), z.into(), -f64::from(y));
     m.cylinder(foot, foot + V::Y * 7.1, 0.075, 12, ALLOY);
-    let axis = v(1., -0.271, 0.16).normalize();
+    let wind = game_sim::mobpit::airfield::Wind::at(x, y, z + 6.5);
+    let axis = v(wind.east.into(), -0.71, -f64::from(wind.north)).normalize();
+    let first = m.uv.len();
     let at = foot + V::Y * 6.5;
     for k in 0..7 {
         let t = k as f64;
@@ -491,16 +643,39 @@ pub fn airport() -> (Surface, Surface) {
             Paint(if k % 2 == 0 { 0xe95116 } else { 0xfff8d7 }, 32.),
         );
     }
+    for (uv, st) in m.uv[first..]
+        .as_chunks_mut::<2>()
+        .0
+        .iter_mut()
+        .zip(m.coords[first..].as_chunks::<2>().0)
+    {
+        uv[1] = st[0];
+    }
+    lights::halo(lenses, foot + V::Y * 7.21, BEACON);
     m.oval(foot + V::Y * 7.21, V::splat(0.106), 10, BEACON);
-    (m, guidance)
 }
 
-fn lamp(m: &mut Surface, a: V, paint: Paint) {
+pub(super) fn lamp(m: &mut Surface, lenses: &mut Surface, a: V, paint: Paint) {
+    // The light that falls onto the tarmac remains horizontal, even
+    // when the billboard of the bulb turns to face the eye.
+    let ground = a + V::Y * 0.024;
+    let x = V::X * 1.23;
+    let z = V::Z * 1.23;
+    lenses.panel(
+        [
+            ground - x - z,
+            ground - x + z,
+            ground + x + z,
+            ground + x - z,
+        ],
+        Paint(paint.0, 46.),
+    );
+    lights::halo(lenses, a + V::Y * 0.168, paint);
     m.cylinder(a, a + V::Y * 0.142, 0.083, 8, DARK);
     m.oval(a + V::Y * 0.168, v(0.083, 0.064, 0.083), 8, paint);
 }
 
-fn tower(m: &mut Surface, base: V) {
+fn tower(m: &mut Surface, lenses: &mut Surface, base: V) {
     let y = V::Y;
     let panel = Paint(0xdddacc, 30.);
     m.block(base + y * 5.1, v(5.4, 10.2, 5.4), panel);
@@ -555,10 +730,11 @@ fn tower(m: &mut Surface, base: V) {
         );
     }
     m.oval(base + y * 15.8, V::splat(1.08), 24, PAINT);
-    mast(m, base + v(1.92, 14.88, -1.4), 4.);
+    mast(m, lenses, base + v(1.92, 14.88, -1.4), 4.);
 }
 
-fn mast(m: &mut Surface, at: V, height: f64) {
+fn mast(m: &mut Surface, lenses: &mut Surface, at: V, height: f64) {
+    lights::halo(lenses, at + V::Y * height, BEACON);
     for k in 0..8 {
         let a = k as f64 * height / 8.;
         let b = a + height / 8.;

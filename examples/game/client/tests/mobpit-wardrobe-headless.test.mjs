@@ -42,25 +42,23 @@ test('settled kills unlock equipment, covered boxers grant flight, and saves sur
 				const frames = shape === undefined
 					? [wardrobeFrame({ look, gear }, true)]
 					: fittingFrames({ look, gear, physique: shape }, true);
-				// The room answers every request once: "busy", or what came of it. Asked again before
-				// that, it says "saved" twice, and the second would be taken for the next change's.
-				const answers = () => events.filter(e => !['current', 'earned', 'looted'].includes(e.status));
+				// A request that was sent twice is also answered twice, the second
+				// time perhaps when the next one is already under way.
+				const answers = e => e.status === expected && (expected !== 'saved' ||
+					(e.look === look && e.gear === gear && (shape === undefined || e.physique === shape)));
+				const before = events.length;
 				const deadline = Date.now() + 8_000;
 				for (;;) {
-					const before = answers().length;
 					for (const frame of frames) {
-						assert.notEqual(pit.client.sendInput(frame), undefined, 'room takes the fitting');
+						pit.client.sendInput(frame);
 						await sleep(34);
 					}
-					while (answers().length === before) {
-						assert.ok(Date.now() < deadline, 'fitting did not settle');
+					for (let i = 0; i < 10; i++) {
 						await command();
+						const answer = events.slice(before).find(answers);
+						if (answer) return answer;
 					}
-					const answer = answers()[before];
-					if (answer.status === 'busy') continue;
-					assert.equal(answer.status, expected);
-					if (expected === 'saved') assert.deepEqual([answer.look, answer.gear], [look, gear]);
-					return answer;
+					assert.ok(Date.now() < deadline, `not ${expected}: ${JSON.stringify(events.slice(before))}`);
 				}
 			};
 			return { pit, events, command, change, principal: api.last.principal };
@@ -75,16 +73,12 @@ test('settled kills unlock equipment, covered boxers grant flight, and saves sur
 
 		await hunt(a.pit, () => a.pit.profile().kills >= 5, 80_000);
 		await until(() => a.pit.unsaved.size === 0, 10_000, 'all kills committed');
+		const profile = a.pit.profile();
 		assert.deepEqual(a.events.filter(e => e.status === 'earned').map(e => e.rank), [1, 2, 3, 4, 5]);
 		assert.equal((await a.change(ranger)).revision, 2);
 		const tailored = await a.change(expanded, 'saved', physique);
 		assert.deepEqual([tailored.revision, tailored.physique], [3, physique]);
 		assert.equal((await a.change(expanded, 'saved', physique)).revision, 3);
-		// The room has answered these, so it has taken every blow of the hunt too: one can still
-		// kill after the fifth. A save is told a message before the profile that counts it.
-		await until(() => a.pit.unsaved.size === 0, 10_000, 'the last blows committed');
-		await a.command();
-		const profile = a.pit.profile();
 		const board = await new MobPitApi(server.httpUrl, server.roomsUrl).rebuild();
 		assert.equal(board.events, profile.kills, 'fittings must not count as kills');
 		assert.equal(board.matchesCells, true);

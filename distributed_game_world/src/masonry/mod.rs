@@ -9,6 +9,7 @@ use crate::variation;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 mod building;
+mod burst;
 mod castle;
 mod contact;
 pub mod cottage;
@@ -30,6 +31,7 @@ pub mod wall;
 pub mod wire;
 mod workshop;
 pub use building::Building;
+pub use burst::Burst;
 pub use contact::Joint;
 pub use load::Load;
 pub use material::{Bond, Breaks, Material, Traits, BARK, BURNING, MORTAR, VESSEL};
@@ -38,7 +40,7 @@ pub use seat::{Cells, Form, Seat, DRUM, FLUTE};
 pub use strike::{closest, Blow};
 pub use ties::{ties, Rod, Tie};
 pub use touch::{Hold, Touch};
-pub use village::Village;
+pub use village::{Fence, Steps, StepsKind, Village};
 
 pub type V3 = [f32; 3];
 
@@ -159,6 +161,14 @@ impl Plan {
         }
     }
 
+    /// Some of it alone, whose first seat is number 0 there.
+    pub fn only(&self, seats: std::ops::Range<u16>) -> Self {
+        Self {
+            seats: self.seats[usize::from(seats.start)..usize::from(seats.end)].to_vec(),
+            ..self.clone()
+        }
+    }
+
     /// Put another building beside this one.
     pub fn join(&mut self, other: Self) {
         let first = self.frames.len() as u16;
@@ -252,13 +262,13 @@ impl Plan {
         fires.into_iter().map(middle).collect()
     }
 
-    /// For each seat all those that touch it.
+    /// For each seat all those that touch it, or have a joint of 2 mm between them.
     pub fn neighbours(&self) -> Vec<Vec<u16>> {
         let mut all = vec![Vec::new(); self.seats.len()];
         let seats: Vec<_> = (0..self.seats.len() as u16).collect();
         self.meet(&seats, |a, b| {
             let [s, t] = [a, b].map(|i| &self.seats[usize::from(i)]);
-            if contact::near(self, s, t) {
+            if contact::near(self, s, t, 2) {
                 all[usize::from(a)].push(b);
                 all[usize::from(b)].push(a);
             }
@@ -599,6 +609,10 @@ pub struct Cluster {
     pub parted: BTreeSet<[u16; 2]>,
     /// Where something changed since its weight was last found to hold.
     pub shaken: Vec<V3>,
+    /// Pairs of pieces that [`Self::join`] has not looked at, the next one last, until
+    /// it is done, and what blows had left of the joints.
+    waits: Option<Vec<[u16; 2]>>,
+    tired: BTreeMap<[u16; 2], i16>,
 }
 
 /// Pieces that are further apart than this do not touch (m).
@@ -620,33 +634,83 @@ fn find(root: &mut [usize], mut i: usize) -> usize {
 impl Cluster {
     /// Pieces in their seats, joined to each other but where that has `parted`.
     pub fn of(plan: &Plan, pieces: Vec<Piece>, parted: BTreeSet<[u16; 2]>) -> Self {
-        let mut joints = Vec::new();
+        let mut all = Self::begun(plan, pieces, parted);
+        all.join(plan, usize::MAX);
+        all
+    }
+
+    /// The same, but [`Self::join`] is still to find the joints. Until then all that
+    /// can be asked is what stands where, and what to save.
+    pub fn begun(plan: &Plan, pieces: Vec<Piece>, parted: BTreeSet<[u16; 2]>) -> Self {
         let seats: Vec<_> = pieces.iter().map(|p| p.seat).collect();
+        let both = |of: [u16; 2]| of.map(|p| &pieces[usize::from(p)]);
+        let mut waits = Vec::new();
         plan.meet(&seats, |me, other| {
-            let (piece, with) = (&pieces[usize::from(me)], &pieces[usize::from(other)]);
-            if !parted.contains(&pair(piece.seat, with.seat)) {
-                joints.extend(contact::between(plan, [piece, with], [me, other]));
+            let of = both([me, other]);
+            let [a, b] = of.map(|p| p.seat(plan));
+            if contact::near(plan, a, b, contact::FLUSH)
+                && !parted.contains(&pair(of[0].seat, of[1].seat))
+            {
+                waits.push([me, other]);
             }
         });
-        for (me, piece) in pieces.iter().enumerate() {
-            if !parted.contains(&pair(piece.seat, GROUND)) {
-                joints.extend(contact::ground(plan, piece, me as u16));
-            }
-        }
+        // One after the other, each piece feels for all others at once.
+        waits.sort_by_key(|&of| of[contact::feels(plan, both(of))]);
         Self {
             pieces,
-            joints,
             parted,
-            shaken: Vec::new(),
+            waits: Some(waits),
+            ..Self::default()
         }
+    }
+
+    /// Look at more pairs of pieces until so many spots on their outsides are felt
+    /// out, and tell whether that was the last of them.
+    pub fn join(&mut self, plan: &Plan, most: usize) -> bool {
+        let Some(waits) = &mut self.waits else {
+            return false;
+        };
+        let mut felt = contact::Felt::default();
+        // Two blocks of one lattice take about as long as that many spots.
+        const FLUSH: usize = 10;
+        let mut pairs = 0;
+        while felt.spots + FLUSH * pairs < most {
+            let Some(of) = waits.pop() else {
+                break;
+            };
+            pairs += 1;
+            let both = of.map(|p| &self.pieces[usize::from(p)]);
+            self.joints
+                .extend(contact::between(plan, both, of, &mut felt));
+        }
+        if !waits.is_empty() {
+            return false;
+        }
+        self.waits = None;
+        self.joints.sort_by_key(|joint| joint.of);
+        for (me, piece) in self.pieces.iter().enumerate() {
+            if !self.parted.contains(&pair(piece.seat, GROUND)) {
+                self.joints.extend(contact::ground(plan, piece, me as u16));
+            }
+        }
+        let worn = std::mem::take(&mut self.tired);
+        self.wear(&worn);
+        true
+    }
+
+    /// Whether [`Self::join`] is not done.
+    pub fn waits(&self) -> bool {
+        self.waits.is_some()
     }
 
     /// Put a piece into its seat and join it to everything there that it
     /// touches, but where the mortar is gone already.
     pub fn lay(&mut self, plan: &Plan, piece: Piece) {
-        let me = self.pieces.len() as u16;
+        let (me, mut felt) = (self.pieces.len() as u16, contact::Felt::default());
         for (other, with) in self.pieces.iter().enumerate() {
-            if let Some(joint) = contact::between(plan, [&piece, with], [me, other as u16]) {
+            if let Some(joint) =
+                contact::between(plan, [&piece, with], [me, other as u16], &mut felt)
+            {
                 if !self.parted.contains(&pair(piece.seat, with.seat)) {
                     self.joints.push(joint);
                 }
@@ -685,11 +749,16 @@ impl Cluster {
     pub fn worn(&self) -> impl Iterator<Item = ([u16; 2], i16)> + '_ {
         let left = |j: &Joint| (255. * j.left / (j.area * j.bond.toughness)).round() as i16;
         let all = self.joints.iter().map(move |j| (self.seats(j), left(j)));
-        all.filter(|&(_, left)| left < 255)
+        let tired = self.tired.iter().map(|(&of, &left)| (of, left));
+        all.filter(|&(_, left)| left < 255).chain(tired)
     }
 
     /// Wear joints that are like new.
     pub fn wear(&mut self, worn: &BTreeMap<[u16; 2], i16>) {
+        if self.waits() {
+            self.tired = worn.clone();
+            return;
+        }
         for i in 0..self.joints.len() {
             if let Some(&left) = worn.get(&self.seats(&self.joints[i])) {
                 self.joints[i].left *= f32::from(left) / 255.;

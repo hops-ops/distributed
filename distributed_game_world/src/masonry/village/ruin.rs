@@ -143,7 +143,7 @@ pub fn arch(yard: &mut Yard, village: Village) {
 }
 
 /// Drums of a column, and how high each is. Every one is thinner than the one below.
-const DRUMS: usize = 4;
+pub const DRUMS: usize = 4;
 const DRUM_HIGH: i16 = 560;
 const COLUMN: i16 = 440;
 static SHAFT: [[[f32; 2]; 2]; DRUMS] = {
@@ -169,6 +169,49 @@ static CUSHION: [[f32; 2]; 7] = [
     [1., 0.96],
 ];
 
+/// Half as wide as one of the drums of a column that is so wide, and its form.
+fn drum(wide: i16, i: usize) -> (i16, Form) {
+    let form = Form::Round {
+        profile: &SHAFT[i],
+        flutes: 20,
+    };
+    ((f32::from(wide / 2) * thin(i)).round() as i16, form)
+}
+
+/// A column of so many whole drums on a place. If those are not all, the next one broke:
+/// it still reaches so much higher for each step along x and y.
+pub fn column(
+    yard: &mut Yard,
+    [x, y, foot]: [i16; 3],
+    [wide, long]: [i16; 2],
+    whole: usize,
+    lean: [f32; 2],
+    what: Material,
+) {
+    let level = |i: usize| foot + i as i16 * long;
+    for i in 0..=whole.min(DRUMS - 1) {
+        let (r, form) = drum(wide, i);
+        let seat = Seat::new([x - r, y - r, level(i)], [2 * r, 2 * r, long], what);
+        let high = f32::from(level(i)) + 0.5 * f32::from(long);
+        let [x, y] = [x, y].map(f32::from);
+        yard.fit(seat.form(form), |[a, b, z]| {
+            i < whole || z < high + lean[0] * (a - x) + lean[1] * (b - y)
+        });
+    }
+    if whole < DRUMS {
+        return;
+    }
+    let part = wide / 88;
+    let r = wide / 2 + 5 * part;
+    let [low, plate, top] = [0, 26, 46].map(|up| level(DRUMS) + up * part);
+    yard.put(0, [[x - r, y - r, low], [x + r, y + r, plate]], what)
+        .form = Form::Round {
+        profile: &CUSHION,
+        flutes: 0,
+    };
+    yard.put(0, [[x - r, y - r, plate], [x + r, y + r, top]], what);
+}
+
 /// Three columns on two steps. One of them broke, and a drum of it lies before them.
 pub fn columns(yard: &mut Yard, village: Village) {
     let [long, deep] = village.size.map(|v| v * MM);
@@ -193,40 +236,20 @@ pub fn columns(yard: &mut Yard, village: Village) {
     if yard.chance() < 0.5 {
         at.reverse();
     }
-    let level = |i: usize| top + i as i16 * DRUM_HIGH;
-    let drum = |i: usize| Form::Round {
-        profile: &SHAFT[i],
-        flutes: 20,
-    };
-    let wide = |i: usize| (f32::from(COLUMN / 2) * thin(i)).round() as i16;
     let [side, slope] = [yard.chance() - 0.5, 0.5 + 0.4 * yard.chance()];
     for (n, x) in at.into_iter().enumerate() {
         let whole = if n < 2 { DRUMS } else { 1 };
-        for i in 0..=whole.min(DRUMS - 1) {
-            let r = wide(i);
-            let lo = [x - r, y - r, level(i)];
-            let seat = Seat::new(lo, [2 * r, 2 * r, DRUM_HIGH], Limestone).form(drum(i));
-            // Where it broke.
-            let high = f32::from(level(i)) + 0.5 * f32::from(DRUM_HIGH);
-            let [x, y] = [x, y].map(f32::from);
-            yard.fit(seat, |[a, b, z]| {
-                i < whole || z < high + slope * (a - x) + side * (b - y)
-            });
-        }
-        if n < 2 {
-            let z = level(DRUMS);
-            let r = COLUMN / 2 + 25;
-            let seat = [[x - r, y - r, z], [x + r, y + r, z + 130]];
-            yard.put(0, seat, Limestone).form = Form::Round {
-                profile: &CUSHION,
-                flutes: 0,
-            };
-            let plate = [[x - r, y - r, z + 130], [x + r, y + r, z + 230]];
-            yard.put(0, plate, Limestone);
-        }
+        column(
+            yard,
+            [x, y, top],
+            [COLUMN, DRUM_HIGH],
+            whole,
+            [slope, side],
+            Limestone,
+        );
     }
     // What is left of the beams on them.
-    let z = level(DRUMS) + 230;
+    let z = top + DRUMS as i16 * DRUM_HIGH + 230;
     let [a, b] = [at[0].min(at[1]), at[0].max(at[1])];
     let lo = [a - COLUMN / 2, y - 200, z];
     let beam = Seat::new(lo, [b - a + COLUMN, 400, 340], Limestone);
@@ -235,7 +258,7 @@ pub fn columns(yard: &mut Yard, village: Village) {
     yard.fit(beam, |[x, _, up]| {
         way * (x - broken) < 120. + 0.5 * (up - f32::from(z))
     });
-    let r = wide(1);
+    let (r, form) = drum(COLUMN, 1);
     let turn = 0.5 * (0.5 - yard.chance());
     let lies = Frame {
         at: [0.; 3],
@@ -248,5 +271,5 @@ pub fn columns(yard: &mut Yard, village: Village) {
     let on = yard.lattice(lies);
     let half = DRUM_HIGH / 2;
     yard.put(on, [[-r, -r, -half], [r, r, half]], Limestone)
-        .form = drum(1);
+        .form = form;
 }

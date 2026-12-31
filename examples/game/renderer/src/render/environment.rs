@@ -19,6 +19,7 @@ use game_sim::{grid, mobpit::meadow::Clearings};
 const HOUSE_OFFSET: usize = size_of::<atmosphere::Snapshot>()
     + size_of::<crate::region::Swatches>()
     + (tracks::PRINTS + burns::BURNS) * 16
+    + size_of::<[[f32; 4]; 2]>()
     + size_of::<Caves>();
 const AFTER_HOUSE: usize = HOUSE_OFFSET + size_of::<House>();
 const FIELD_BYTES: usize = AFTER_HOUSE
@@ -147,6 +148,7 @@ pub(super) struct Environment {
     pub landmarks: landmark::Landmarks,
     pub tracks: tracks::Tracks,
     pub burns: burns::Burns,
+    pub impact: [[f32; 4]; 2],
     pub finishes: finishes::Finishes,
     pub field: GpuBuffer,
     verge: GpuBuffer,
@@ -185,7 +187,12 @@ fn tile(data: Vec<u8>) -> Result<Arc<Texture>, String> {
     Ok(Arc::new(texture))
 }
 
-async fn dome(gpu: &GpuApp, field: &GpuBuffer, pages: &GpuBuffer) -> Result<Arc<Material>, String> {
+async fn dome(
+    gpu: &GpuApp,
+    field: &GpuBuffer,
+    pages: &GpuBuffer,
+    software: bool,
+) -> Result<Arc<Material>, String> {
     let mut mat = MeshBasicMaterial::default();
     let p = &mut mat.properties;
     let source = format!(
@@ -194,7 +201,11 @@ async fn dome(gpu: &GpuApp, field: &GpuBuffer, pages: &GpuBuffer) -> Result<Arc<
         include_str!("country.wgsl"),
         include_str!("aurora.wgsl"),
         panorama::shader(1),
-        include_str!("sky.wgsl")
+        if software {
+            include_str!("compact/sky.wgsl")
+        } else {
+            include_str!("sky.wgsl")
+        }
     );
     p.vertex_program = Some(Arc::new(
         ShaderProgram::new(gpu.renderer(), &source, &[field, pages])
@@ -342,7 +353,7 @@ impl Environment {
             vista::Vista::new(gpu, &field),
             star::StarFx::new(gpu, &field, &pages),
             reef::ReefRenderer::new(gpu, &field),
-            dome(gpu, &field, &pages),
+            dome(gpu, &field, &pages, software),
             traffic::material(gpu, &field),
         )?;
         let wildfire = wildfire::Wildfire::new(gpu, &field).await?;
@@ -538,6 +549,7 @@ impl Environment {
             foundry_fx,
             tracks: tracks::Tracks::default(),
             burns: burns::Burns::default(),
+            impact: [[0.; 4]; 2],
             looks: looks(gpu)?,
             wood: wood(gpu)?,
             grove: grove(gpu)?,
@@ -823,6 +835,7 @@ impl Environment {
             .chain(region)
             .chain(prints.take(tracks::PRINTS))
             .chain(self.burns.uniforms(origin))
+            .chain(self.impact)
             .chain(self.caves);
         for (dst, row) in header.iter_mut().zip(uniforms) {
             *dst = row;
@@ -842,6 +855,8 @@ impl Environment {
         let (rows, rest) = weather.split_at_mut(end);
         let rims = self.vista.rims(eye);
         self.lamps[0][2] = self.cycle.weather.clock.hour as f32;
+        // The listener's ears are followed 1.2 m above their feet.
+        self.wood.near[2] = listener.y as f32 - 1.2;
         let land = self.country.around(self.verge_seed, (focus.x, focus.y));
         let mut offset = 0;
         for part in [
@@ -994,14 +1009,7 @@ impl Environment {
         root: Object3D,
         room: &RoomChunk,
         plan: &architecture::SettlementPlan,
-    ) -> Result<
-        (
-            fire::Hearths,
-            excavation::Masonry,
-            Option<super::tree_cover::TreeCover>,
-        ),
-        String,
-    > {
+    ) -> Result<(excavation::Masonry, Option<super::tree_cover::TreeCover>), String> {
         let ctx = &room.context;
         let address = VergeAddress {
             x: ctx.x,
@@ -1059,33 +1067,15 @@ impl Environment {
             ctx,
             trees,
             (scars, self.cycle.plant_season()),
-            Arc::clone(&self.wood.tree),
+            &self.wood,
             &mut self.rain,
         )?;
-        let mut radiance: Vec<f32> = structures
-            .positions
-            .as_chunks::<3>()
-            .0
-            .iter()
-            .flat_map(|p| {
-                let heat = structures
-                    .hearths
-                    .iter()
-                    .map(|bowl| {
-                        let q = bowl.origin;
-                        let d =
-                            (p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2) + (p[2] - q[2]).powi(2);
-                        (1. - d / (bowl.radius + 0.15).powi(2)).max(0.).powi(3)
-                    })
-                    .fold(0_f32, f32::max);
-                [heat, 0.]
-            })
-            .collect();
-        let mut centers = vec![0.; radiance.len()];
+        let mut reach = vec![0.; structures.positions.len() / 3 * 2];
+        let mut centers = reach.clone();
         for placement in &structures.placements {
             for i in placement.vertices.clone() {
                 centers[i * 2..i * 2 + 2].copy_from_slice(&placement.center);
-                radiance[i * 2 + 1] = placement.radius;
+                reach[i * 2 + 1] = placement.radius;
             }
         }
         // The roofs of a city are only painted white.
@@ -1124,12 +1114,12 @@ impl Environment {
                 }
             }
         }
-        architecture::windows::project_windows(&structures, &mut uv, &mut radiance);
+        architecture::windows::project_windows(&structures, &mut uv, &mut reach);
         let footings = dressing.project(&mut centers);
         let mut stone = mesh_from(structures.positions, uv, structures.indices)?;
         stone.set_attribute(
             "uv1",
-            Attribute::F32(BufferAttribute::new(radiance, 2, false).map_err(|e| e.to_string())?),
+            Attribute::F32(BufferAttribute::new(reach, 2, false).map_err(|e| e.to_string())?),
         );
         stone.set_attribute(
             "uv2",
@@ -1156,7 +1146,6 @@ impl Environment {
             .transpose()?;
         let panes = panes?;
         Ok((
-            fire::Hearths::kindled(gpu, root, ctx, structures.hearths, &self.fire.material)?,
             excavation::Masonry {
                 surface: clip::Surface::mounted(gpu, handle)?,
                 works,

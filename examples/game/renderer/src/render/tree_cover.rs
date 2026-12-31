@@ -3,7 +3,7 @@
 //! their true triangles, including their shadows and rain interception.
 use super::*;
 use crate::{
-    architecture::tree_cover::{crown_charts, TreeCoverModel},
+    architecture::tree_cover::{crown_charts, simplify_crowns, TreeCoverModel},
     bough::{Boughs, FALLS},
     habitat::CoverScars,
 };
@@ -31,6 +31,7 @@ pub(super) struct TreeCover {
     pub surface: clip::Surface,
     model: TreeCoverModel,
     base: Arc<BufferGeometry>,
+    compact: bool,
     revision: Vec<u8>,
     season: Season,
     gust_phase: f32,
@@ -72,13 +73,17 @@ fn staged_geometry(
 
 /// What is drawn of the trees. In winter the rain falls through a crown, but its
 /// twigs are there still: the shader cuts them out of the same sprays.
-fn crowns(model: &TreeCoverModel, revision: &[u8], season: Season) -> Architecture {
+fn crowns(model: &TreeCoverModel, revision: &[u8], season: Season, compact: bool) -> Architecture {
     let season = if season == Season::Winter {
         Season::Summer
     } else {
         season
     };
-    model.mesh(revision, season)
+    let mut mesh = model.mesh(revision, season);
+    if compact {
+        simplify_crowns(&mut mesh);
+    }
+    mesh
 }
 
 impl TreeCover {
@@ -88,7 +93,7 @@ impl TreeCover {
         ctx: &PitRoomContext,
         source: Architecture,
         (scars, season): (&CoverScars, Season),
-        material: Arc<Material>,
+        wood: &wood::Wood,
         rain: &mut rain::Rain,
     ) -> Result<Option<Self>, String> {
         let model = TreeCoverModel::new(source);
@@ -97,7 +102,7 @@ impl TreeCover {
         }
         let revision = model.revision(scars);
         let damaged = revision.iter().any(|&grade| grade != 0) || season != Season::Summer;
-        let healthy = model.mesh(&vec![0; revision.len()], Season::Summer);
+        let mut healthy = model.mesh(&vec![0; revision.len()], Season::Summer);
         if !damaged {
             rain.tree_roofs(ctx, &healthy);
         }
@@ -105,10 +110,15 @@ impl TreeCover {
             .placements
             .iter()
             .fold(f32::MIN, |high, tree| high.max(tree.elevation));
+        // Keep the original sprays in the model for rain and seasonal damage.
+        // Only the submitted colour and shadow geometry uses fewer triangles.
+        if wood.compact {
+            simplify_crowns(&mut healthy);
+        }
         let base = geometry(healthy)?;
         let draw_geometry = if damaged {
             rain.tree_roofs(ctx, &model.mesh(&revision, season));
-            staged_geometry(&base, crowns(&model, &revision, season))?
+            staged_geometry(&base, crowns(&model, &revision, season, wood.compact))?
         } else {
             Arc::clone(&base)
         };
@@ -116,7 +126,7 @@ impl TreeCover {
             .spawn_with_material(
                 group,
                 Arc::clone(&draw_geometry),
-                material,
+                Arc::clone(&wood.tree),
                 Default::default(),
             )
             .map_err(|e| e.to_string())?;
@@ -127,6 +137,7 @@ impl TreeCover {
             surface: clip::Surface::canopy(node, &draw_geometry),
             model,
             base,
+            compact: wood.compact,
             revision,
             season,
             boughs: Boughs::default(),
@@ -193,7 +204,10 @@ impl TreeCover {
         let revision = self.model.revision(scars);
         rain.tree_roofs(ctx, &self.model.mesh(&revision, season));
         let geometry = if revision.iter().any(|&grade| grade != 0) || season != Season::Summer {
-            staged_geometry(&self.base, crowns(&self.model, &revision, season))?
+            staged_geometry(
+                &self.base,
+                crowns(&self.model, &revision, season, self.compact),
+            )?
         } else {
             Arc::clone(&self.base)
         };

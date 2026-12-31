@@ -12,9 +12,16 @@ use std::{collections::HashMap, f32::consts::FRAC_PI_4};
 mod bars;
 mod distant;
 mod rolled;
+mod worn;
 
 /// No edge of a face is near (m).
 pub(super) const FAR: f32 = 50.;
+/// In `Skin::uv2` this marks a [`bare`] edge. It is more than any side measures.
+const BARE: f32 = 128.;
+/// Two blocks touch if they are no further apart, and what begins no deeper behind the
+/// side of one than this goes on beside it (mm).
+const TOUCH: i32 = 2;
+const FLUSH: i32 = 12;
 /// How far the corners of a break go to the matter that sticks out there, how
 /// far into a hollow, which makes a scoop of it, and how far they stray: in
 /// voxels.
@@ -201,10 +208,13 @@ struct Dress<'a> {
     /// Kind, and paint or else flutes, in `Skin::uv1`.
     code: f32,
     tone: f32,
+    /// The [`bare`] edges of its sides.
+    bare: [[[f32; 2]; 2]; 3],
 }
 
 impl<'a> Dress<'a> {
-    fn of(plan: &'a Plan, piece: &Piece, far: bool) -> Self {
+    /// `near` are the seats that touch it.
+    fn of(plan: &'a Plan, piece: &Piece, far: bool, near: &[u16]) -> Self {
         let seat = piece.seat(plan);
         let mut order = [0, 1, 2];
         order.sort_by_key(|&k| -seat.size[k]);
@@ -232,6 +242,7 @@ impl<'a> Dress<'a> {
             middle: seat.point(half),
             code: f32::from(seat.material as u8) + 32. * f32::from(paint),
             tone: unit(hash32(u32::from(piece.seat) ^ 0x51ed_270b)),
+            bare: bare(plan, seat, order, near),
         }
     }
 
@@ -433,7 +444,10 @@ impl<'a> Dress<'a> {
         let number = skin.positions.len() as u32 / 3;
         let [x, y, z] = self.frame.place(p);
         let [a, b, c] = self.order.map(|k| p[k] - self.middle[k]);
-        let half = axis.map_or([FAR; 2], |k| self.half(k, at));
+        let half = axis.map_or([FAR; 2], |k| {
+            let (half, bare) = (self.half(k, at), self.bare[k][usize::from(at[k] > 0.)]);
+            [0, 1].map(|i| half[i] + bare[i])
+        });
         // Which axis of the piece the face is across, from 1 on.
         let face = axis.and_then(|k| self.order.iter().position(|&o| o == k));
         let face = face.map_or(4., |k| k as f32 + 1.);
@@ -621,14 +635,18 @@ impl Skin {
         plan: &Plan,
         piece: &Piece,
         far: bool,
+        near: &[u16],
         buries: impl Fn(usize, u8) -> bool,
     ) {
-        let dress = Dress::of(plan, piece, far);
+        let dress = Dress::of(plan, piece, far, near);
         if dress.rolled() {
             self.rolled(plan, piece, &dress);
         } else if piece.cells.count() == dress.seat.volume() {
             let shown = (0..3).flat_map(|k| [(k, 0), (k, 1)]);
             let shown: Vec<_> = shown.filter(|&(k, side)| !buries(k, side)).collect();
+            if !far && self.worn(plan, &dress, &shown) {
+                return;
+            }
             // Those that lie flat need what the others do not: their normals.
             for &(axis, side) in shown.iter().filter(|s| s.0 < 2) {
                 let (inside, corners) = dress.whole(plan, axis, side);
@@ -882,6 +900,39 @@ impl Skin {
         }
         self.smooth(first, from);
     }
+}
+
+/// Edges of a block along which nothing was laid, so that there is no mortar: for each
+/// side of it, along the other two axes in the order of their length, [`BARE`] at the lower
+/// end and twice that at the upper one.
+fn bare(plan: &Plan, seat: &Seat, order: [usize; 3], near: &[u16]) -> [[[f32; 2]; 2]; 3] {
+    if seat.form != Form::Block || !seat.material.is_stone() {
+        return Default::default();
+    }
+    let ends = seat.ends().map(|p| p.map(i32::from));
+    let near = near.iter().map(|&i| &plan.seats[usize::from(i)]);
+    let near = near.filter(|it| it.frame == seat.frame);
+    let near: Vec<_> = near.map(|it| it.ends().map(|p| p.map(i32::from))).collect();
+    let edge = |axis: usize, side: usize, along: usize, end: usize| {
+        let inner = ends[side][axis] + [FLUSH, -FLUSH][side];
+        let third = 3 - axis - along;
+        near.iter().all(|it| {
+            (it[1 - end][along] - ends[end][along]).abs() > TOUCH
+                || !(it[0][axis]..=it[1][axis]).contains(&inner)
+                || it[0][third] >= ends[1][third]
+                || it[1][third] <= ends[0][third]
+        })
+    };
+    std::array::from_fn(|axis| {
+        [0, 1].map(|side| {
+            let mut others = order.into_iter().filter(|&k| k != axis);
+            std::array::from_fn(|_| {
+                let along = others.next().expect("two are left");
+                let bare = [0, 1].map(|end| f32::from(u8::from(edge(axis, side, along, end))));
+                BARE * (bare[0] + 2. * bare[1])
+            })
+        })
+    })
 }
 
 /// For each side of a whole piece whether others that are whole hide all of it.

@@ -9,6 +9,7 @@ use mesh::*;
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 mod apron;
+pub mod attitude;
 pub mod boarding;
 mod cabin;
 mod fuselage;
@@ -18,6 +19,8 @@ mod lights;
 pub mod mesh;
 mod plane;
 pub mod scenery;
+pub mod vortex;
+pub mod wiper;
 
 pub(crate) fn ramp(a: f64, b: f64, t: f64) -> f64 {
     let u = ((t - a) / (b - a)).clamp(0., 1.);
@@ -110,7 +113,10 @@ pub fn hinge(kind: Kind) -> V {
 pub fn pivot(kind: Kind, part: Part) -> V {
     match (kind, part) {
         (_, Part::Door | Part::DoorGlass) => hinge(kind),
-        (Kind::Helicopter, Part::Rotor | Part::Disc | Part::RotorHead) => v(-0.18, 3.16, 0.),
+        (Kind::Helicopter, Part::Rotor | Part::Disc | Part::RotorHead) => {
+            let [x, h, _] = game_sim::mobpit::airfield::HUB;
+            v(x.into(), h.into(), 0.)
+        }
         (Kind::Helicopter, Part::TailRotor | Part::TailDisc) => v(-6.47, 1.94, 0.26),
         (Kind::Plane, Part::Rotor | Part::Disc) => v(2.49, 1.33, 0.),
         (_, Part::Elevator) => v(-4.31, 1.42, 0.),
@@ -142,6 +148,38 @@ pub fn lever_angle(power: u8) -> f64 {
 /// directly. Even a long frame cannot skip the open door and climb.
 pub fn entry_progress(old: f64, target: f64, ms: f64) -> f64 {
     target.clamp(old, old + ms.clamp(0., 118.) * 0.00079)
+}
+
+/// Cover a discontinuous rescue between the last view of the wreck
+/// and the first settled view of the apron. Never run on a door exit.
+#[derive(Default)]
+pub struct Rescue {
+    wreck: bool,
+    cover: f64,
+}
+
+impl Rescue {
+    pub fn snap(&self) -> bool {
+        self.wreck || self.cover > 0.
+    }
+
+    pub fn update(&mut self, wreck_tick: Option<u8>, dt: f64) -> f64 {
+        use game_sim::mobpit::airfield::RESCUE;
+        let step = dt / 0.38;
+        if let Some(tick) = wreck_tick {
+            // Hold until the room has confirmed the player's return.
+            // Ticks can pause or go backwards on reconciliation.
+            let left = f64::from(RESCUE.saturating_sub(tick));
+            let target = ((18. - left) / 12.).clamp(0., 1.);
+            self.cover = target.clamp(self.cover, self.cover + step);
+        } else if self.wreck {
+            self.cover = 1.16;
+        } else {
+            self.cover = (self.cover - step).max(0.);
+        }
+        self.wreck = wreck_tick.is_some();
+        ramp(0., 1., self.cover)
+    }
 }
 
 /// Thin airfoil with distinct rounded leading edge and trailing edge.
@@ -195,10 +233,159 @@ fn foil(
     }
 }
 
+pub const TREE_MATERIAL: &str = concat!(
+    include_str!("render/flight/grid.wgsl"),
+    include_str!("render/flight/chart.wgsl"),
+    include_str!("render/flight/forest.wgsl")
+);
+
+pub const GRASS_MATERIAL: &str = concat!(
+    include_str!("render/flight/grid.wgsl"),
+    include_str!("render/flight/chart.wgsl"),
+    include_str!("render/flight/lighting.wgsl"),
+    include_str!("render/flight/grass.wgsl")
+);
+
+pub const LAND_MATERIAL: &str = concat!(
+    include_str!("render/flight/grid.wgsl"),
+    include_str!("render/flight/chart.wgsl"),
+    include_str!("render/water/spectrum.wgsl"),
+    include_str!("render/flight/lighting.wgsl"),
+    include_str!("render/flight/coast.wgsl")
+);
+
+pub const TERMINAL_MATERIAL: &str = concat!(
+    include_str!("render/flight/grid.wgsl"),
+    include_str!("render/flight/chart.wgsl"),
+    include_str!("render/flight/lighting.wgsl"),
+    include_str!("render/flight/metal.wgsl"),
+    include_str!("render/flight/terminal.wgsl")
+);
+
+pub const GLASS_MATERIAL: &str = concat!(
+    include_str!("render/flight/grid.wgsl"),
+    include_str!("render/flight/chart.wgsl"),
+    include_str!("render/flight/lighting.wgsl"),
+    include_str!("render/flight/metal.wgsl"),
+    include_str!("render/flight/finish.wgsl"),
+    include_str!("render/flight/glazing.wgsl"),
+    include_str!("render/flight/motion.wgsl"),
+    include_str!("render/flight/optics.wgsl")
+);
+
+pub const AIRCRAFT_MATERIAL: &str = concat!(
+    include_str!("render/flight/grid.wgsl"),
+    include_str!("render/flight/chart.wgsl"),
+    include_str!("render/flight/instruments.wgsl"),
+    include_str!("render/flight/lighting.wgsl"),
+    include_str!("render/flight/finish.wgsl"),
+    include_str!("render/flight/glazing.wgsl"),
+    include_str!("render/flight/motion.wgsl"),
+    include_str!("render/flight/metal.wgsl"),
+    include_str!("render/flight/paint.wgsl")
+);
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use game_sim::mobpit::DEFAULT_SEED;
+
+    #[test]
+    fn rescue_covers_the_cut_without_easing_the_camera_across_the_map() {
+        use game_sim::mobpit::airfield::RESCUE;
+        for rate in [30, 60, 120] {
+            let mut transition = Rescue::default();
+            let dt = 1. / f64::from(rate);
+            assert_eq!(transition.update(None, dt), 0.);
+            assert!(!transition.snap());
+            let mut opacity = 0.;
+            for tick in 0..RESCUE {
+                for _ in 0..rate / 30 {
+                    let next = transition.update(Some(tick), dt);
+                    assert!(next >= opacity);
+                    if tick < RESCUE - 18 {
+                        assert_eq!(next, 0.);
+                    }
+                    opacity = next;
+                }
+            }
+            assert_eq!(opacity, 1.);
+            assert_eq!(transition.update(Some(RESCUE - 23), dt), 1.);
+            assert!(transition.snap());
+            assert_eq!(transition.update(None, dt), 1.);
+            for _ in 0..rate / 2 {
+                let next = transition.update(None, dt);
+                assert!(next <= opacity);
+                opacity = next;
+            }
+            assert_eq!(opacity, 0.);
+            assert!(!transition.snap());
+        }
+    }
+
+    #[test]
+    fn flight_kernels_and_aircraft_material_compile() {
+        // Native tests have no WebGPU device. Supply only the small portion of
+        // the Three material interface used by the actual draw shader.
+        let material = |body: &str, cloud: usize| {
+            let volume =
+                format!("@group(1) @binding({cloud}) var<storage,read> cloudCells:array<u32>;");
+            [
+            r#"struct Draw { model:mat4x4<f32>,view:mat4x4<f32>,camera:vec4<f32>,
+                    custom:array<vec4<f32>,8>, shadow_params:array<vec4<f32>,8> }
+                struct VertexOut { position:vec3<f32>,local_position:vec3<f32>,
+                    normal:vec3<f32>,local_normal:vec3<f32>,color:vec4<f32>,
+                    uv:vec2<f32>,uv1:vec2<f32>,clip:vec4<f32>,instance_index:u32 }
+var<private> vertex_instance_index:u32;
+                var<private> u:Draw;
+                fn light_count()->u32{return 0u;}
+                fn shadow_visibility(i:u32,p:vec3<f32>,n:vec3<f32>)->f32{return 1.;}
+                "#,
+&volume,
+            include_str!("render/flight/weather.wgsl"),
+            include_str!("render/flight/clouds.wgsl"),
+            body,
+            "@fragment fn fs()->@location(0) vec4<f32>{var v:VertexOut;return shade(v,vec4(1.));}",
+        ]
+        .join("\n")
+        };
+        let canopy = concat!(
+            include_str!("render/flight/grid.wgsl"),
+            include_str!("render/flight/chart.wgsl"),
+            include_str!("render/flight/canopy.wgsl")
+        )
+        .replace("@group(1)", "@group(0)");
+        for source in [
+            include_str!("render/flight/shutter.wgsl"),
+            include_str!("render/flight/sheet.wgsl"),
+            include_str!("render/flight/vapor.wgsl"),
+            include_str!("render/flight/scatter.wgsl"),
+            concat!(
+                include_str!("render/flight/grid.wgsl"),
+                include_str!("render/flight/horizon.wgsl")
+            ),
+            &canopy,
+            &material(AIRCRAFT_MATERIAL, 4),
+            &material(TERMINAL_MATERIAL, 2),
+            &material(GLASS_MATERIAL, 4),
+            &material(GRASS_MATERIAL, 2),
+            &material(LAND_MATERIAL, 5),
+            &material(TREE_MATERIAL, 3),
+            &material(include_str!("render/flight/sky.wgsl"), 1),
+            &material(include_str!("render/flight/guides.wgsl"), 1),
+            &material(include_str!("render/flight/wash.wgsl"), 1),
+            &material(include_str!("render/flight/rain.wgsl"), 1),
+        ] {
+            let module = naga::front::wgsl::parse_str(source)
+                .unwrap_or_else(|e| panic!("{}", e.emit_to_string(source)));
+            naga::valid::Validator::new(
+                naga::valid::ValidationFlags::all(),
+                naga::valid::Capabilities::empty(),
+            )
+            .validate(&module)
+            .unwrap_or_else(|e| panic!("{}", e.emit_to_string(source)));
+        }
+    }
 
     fn validate(m: &Surface) {
         assert!(m.points.iter().all(|v| v.is_finite()));
@@ -218,6 +405,15 @@ mod tests {
             let mut triangles = 0;
             for (_, surface) in &frame.sections {
                 validate(surface);
+                // Interpolating between material ids can turn a panel
+                // edge into a lens or an unrelated cockpit instrument.
+                for &[a, b, c] in surface.indices.as_chunks::<3>().0 {
+                    let paint = |i: u32| surface.uv[2 * i as usize];
+                    assert!(
+                        paint(a) == paint(b) && paint(a) == paint(c),
+                        "{kind:?} mixes finishes"
+                    );
+                }
                 triangles += surface.indices.len() / 3;
             }
             assert!((7500..150000).contains(&triangles), "{kind:?} {triangles}");
@@ -291,11 +487,31 @@ mod tests {
         assert_eq!(tile.indices.len(), 8 * 8 * 6);
         validate(&scenery::water());
         validate(&scenery::tuft());
-        let (airport, approach) = scenery::airport();
-        validate(&airport);
+        let airport = scenery::airport();
+        validate(&airport.terminal);
+        let approach = airport.lenses;
+        for [_, y, _, span] in airport.floods {
+            assert!(y > 3. && span.abs() > 4.);
+        }
+        let city = scenery::coppercross(game_sim::mobpit::DEFAULT_SEED);
+        validate(&city);
+        assert!(city.uv.as_chunks::<2>().0.iter().any(|uv| uv[0] == 29.));
         validate(&approach);
         // Four slope lights and nine inset threshold lights on each end.
-        assert_eq!(approach.indices.len(), 6 * (4 + 9) * 6);
+        let count = |tag: f32| {
+            approach
+                .uv
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .filter(|v| v[0] == tag)
+                .count()
+                / 4
+        };
+        assert_eq!(count(4.), 10 * 9);
+        assert_eq!(count(0.) + count(1.) + count(2.) + count(3.), 10 * 4);
+        assert_eq!(count(41.), 5 * 12, "all five pads have a perimeter");
+        assert_eq!(count(44.), 2 * scenery::FLOOD_PAIRS);
         validate(&scenery::fir());
     }
 
@@ -305,9 +521,51 @@ mod tests {
         let mut data = scenery::survey(DEFAULT_SEED);
         assert_eq!(data.posts.len(), scenery::CHART_SAMPLES);
         assert!((1..scenery::PATCHES).contains(&data.patches.len()));
-        assert!(data.trees.len() > 1200);
+        let mut pages = std::collections::HashSet::new();
+        for &[x, _, z, _] in &data.trees {
+            for dx in [-5, 26] {
+                for dz in [-19, 4] {
+                    pages.insert((
+                        ((x / 1.375).floor() as i32 + dx) >> 7,
+                        ((z / 1.375).floor() as i32 + dz) >> 7,
+                    ));
+                }
+            }
+        }
+        let roofs = scenery::structures(DEFAULT_SEED);
+        assert!(roofs.len() > HANGARS.len() + STRUCTURES.len());
+        assert!(data.trees.len() + roofs.len() * 2 <= scenery::TREE_LIMIT);
+        // The compute pass can reserve a page for each corner because
+        // no projected footprint spans an entire 176 m page.
+        for [[x, _, z, h], [w, d, _, _]] in roofs {
+            let a = [
+                ((x - w - 3.) / 1.375).floor() as i32,
+                ((z - d - 3. - 39. * h / 38.) / 1.375).floor() as i32,
+            ];
+            let b = [
+                ((x + w + 3. + 56. * h / 38.) / 1.375).ceil() as i32,
+                ((z + d + 3.) / 1.375).ceil() as i32,
+            ];
+            assert!(b[0] - a[0] < 128 && b[1] - a[1] < 128);
+            for i in [a[0], b[0]] {
+                for j in [a[1], b[1]] {
+                    pages.insert((i >> 7, j >> 7));
+                }
+            }
+        }
+        assert!(pages.len() <= scenery::SHADOW_PAGES);
+        assert!((1200..scenery::TREE_LIMIT).contains(&data.trees.len()));
+        for x in [0., -4350., -8334., -12700., -16320.] {
+            let range = data.groves.visible(x);
+            assert!(range.len() < data.trees.len());
+            for (index, tree) in data.trees.iter().enumerate() {
+                if (x - tree[0]).abs() < 4600. {
+                    assert!(range.contains(&(index as u32)));
+                }
+            }
+        }
         let mut all = Vec::new();
-        for i in -GROVE_RADIUS..GROVE_RADIUS {
+        for i in -WEST_GROVE..GROVE_RADIUS {
             for j in -GROVE_RADIUS..GROVE_RADIUS {
                 if let Some([x, y, h, r]) = pine(DEFAULT_SEED, i, j) {
                     all.push([x, h, -y, r]);

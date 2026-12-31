@@ -98,6 +98,7 @@ impl CelldZone for MobPit {
                         fractures: view.fractures,
                         embers: view.embers,
                         soil: view.soil,
+                        walls: view.walls,
                     })
                 },
             )

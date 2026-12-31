@@ -425,12 +425,13 @@ impl RoomMovement {
             for j in cells(y) {
                 for i in cells(x) {
                     let corner = [i, j].map(|k| k as f32 * TERRAIN_CELL);
-                    let Some(roof) = self.excavation.roof_at(bed, corner) else {
+                    let Some(roof) = self
+                        .excavation
+                        .roofs_at(bed, corner)
+                        .find(|roof| roof.base < span[1] && roof.top > span[0])
+                    else {
                         continue;
                     };
-                    if roof.base >= span[1] || roof.top <= span[0] {
-                        continue;
-                    }
                     let [a, b] = roof.corner;
                     let cx = x.clamp(a, a + TERRAIN_CELL);
                     let cy = y.clamp(b, b + TERRAIN_CELL);

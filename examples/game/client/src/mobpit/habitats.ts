@@ -1,4 +1,5 @@
 import { habitatHeading, habitatShortcut, nextSolarHour, timeText } from './habitat-heading.ts';
+import { guestAirfield } from './flight/navigation.ts';
 import { seasons, weatherModes, weatherPhases as phases } from './sky-settings.ts';
 import { HabitatSound } from './habitat-sound.ts';
 import { conceptControls } from './concept-controls.ts';
@@ -179,7 +180,7 @@ export function habitatHud(params: URLSearchParams, signal: AbortSignal, markHom
 				<dt>H</dt><dd>Hide the interface</dd>
 			</dl>
 		</section>
-		<footer><a href="/">← Home</a><a href="${signedIn ? '/pit?airfield=1' : '/mobpit/webgpu/?world=habitats&zone=pit.428.-106'}">Airfield ↗</a><button type="button">Reset</button></footer>`;
+		<footer><a href="/">← Home</a><a href="${signedIn ? '/pit?airfield=1' : guestAirfield(params)}">Airfield ↗</a><button type="button">Reset</button></footer>`;
 	const tabs = [...panel.querySelectorAll<HTMLButtonElement>('[role=tab]')];
 	const sections = tabs.map(tab => panel.querySelector<HTMLElement>('#' + tab.getAttribute('aria-controls'))!);
 	function selectSection(index: number) {
@@ -488,6 +489,8 @@ export function habitatHud(params: URLSearchParams, signal: AbortSignal, markHom
 	return {
 		blast(distance: number, pan: number) { sound.blast(distance, pan); },
 		sound,
+		/** The previewed season as a fraction of a year from spring, if one is chosen. */
+		season: (): number | undefined => (season.value === 'live' ? undefined : season.selectedIndex / 4),
 		/** The play panel and the field controls share one worklet and volume. */
 		audio,
 		detach() {

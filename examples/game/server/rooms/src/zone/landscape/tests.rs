@@ -513,6 +513,36 @@ fn shock_opens_only_nearby_ice_even_when_the_bed_does_not_move() {
 }
 
 #[test]
+fn a_drawn_down_pool_refreezes_for_players_and_mobs_without_resuming_the_current() {
+    let mut land = patch(-9, -16, START);
+    let room = RoomMovement::new(land.context);
+    let p = [4.5, 4.5];
+    let terrain = room.terrain();
+    let i = ((p[0] - terrain.min_x) / terrain.cell) as u16
+        + terrain.nx * ((p[1] - terrain.min_y) / terrain.cell) as u16;
+    let [lo, hi] = i.to_le_bytes();
+    let level = land.regional_level(p) - 0.12;
+    let [a, b] = ((level * 1000.).round() as i16).to_le_bytes();
+    land.dry
+        .set_pools(rooms::earth::Pools::unpack(&[lo, hi, 1, a, b]).unwrap());
+    let actor = MoveState {
+        z: level,
+        travel: living::ICE,
+        ..standing(p)
+    };
+    land.open_plate(living::ice_cell(p), START + CRACK_SECONDS);
+    for (elapsed, solid) in [(0, false), (CRACK_SECONDS, true)] {
+        land.advance_to(u64::from(START + elapsed) * 1000);
+        let water = WaterContact::decode(land.ambient(actor));
+        assert!((water.level - level).abs() < 0.001);
+        assert_eq!(water.velocity, [0.; 2]);
+        assert_eq!(water.solid, solid);
+        let mob = land.mob_support(room.ground(), p, 1.5, &mut None);
+        assert_eq!(mob.travel == living::ICE, solid);
+    }
+}
+
+#[test]
 fn skating_load_breaks_ice_once_and_the_open_lead_survives_a_restart() {
     let mut land = patch(-9, -16, START);
     let p = [4.5, 4.5];

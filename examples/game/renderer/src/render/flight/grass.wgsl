@@ -6,6 +6,14 @@ fn clipped(xy:vec2<f32>)->bool{
     let runway=abs(xy-vec2(216.,0.));
     let remote=abs(xy-vec2(2340.,0.));
     let north=abs(xy-vec2(603.,510.));
+    if xy.x< -7000. {
+        return all(abs(xy-vec2(-8334.,864.))<vec2(216.15,9.15)) ||
+            all(abs(xy-vec2(-16326.,1620.))<vec2(360.15,11.15)) ||
+            all(abs(xy-vec2(-16320.,1650.))<vec2(10.15,21.15)) ||
+            all(abs(xy-vec2(-16320.,1690.))<vec2(94.15,22.15)) ||
+            all(abs(xy-vec2(-16320.,1840.))<vec2(104.15)) ||
+            all(abs(xy-vec2(-16320.,1724.))<vec2(94.15,12.15));
+    }
     return all(apron<vec2(35.12,19.12)) || all(runway<vec2(216.12,8.14)) ||
         all(remote<vec2(270.11,10.11)) || all(north<vec2(9.1,174.11)) ||
         distance(xy,vec2(-594.,546.))<7.33 || distance(xy,vec2(-2178.,-1278.))<7.33;
@@ -64,5 +72,6 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let light=sunlit(p,vec3(0.,1.,0.))*cloudShadow(p)*sky.x*lamps.x;
     let transmission=pow(clamp(dot(normalize(p-u.camera.xyz),SUN),0.,1.),5.);
     let rim=vec3(.416,.313,.071)*h*h*transmission*light;
-    return vec4(veil(leaf*(vec3(.41,.483,.626)*sky.y+light*vec3(.667,.552,.327))+rim+lamps.y*GOLD*leaf,p),1.);
+    return vec4(veil((leaf*(vec3(.41,.483,.626)*sky.y+light*vec3(.667,.552,.327))+rim)*flight.light.yzw
+        +(lamps.y+lamps.z*flight.light.x)*GOLD*leaf,p),1.);
 }

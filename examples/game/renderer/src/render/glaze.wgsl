@@ -61,14 +61,6 @@ fn transform_surface(vertex:VertexOut,input:LitSurface)->LitSurface{
     }
     result.emissive+=growth_light;
     result=snowed(s,result);
-    if s.uv1.x>.001 {
-        for(var i=0u;i<light_count();i++){
-            if light_type(i)==1. {
-                let delta=s.position-u.light_position[i].xyz;
-                result.emissive+=u.light_color[i].rgb*max(0.,1.-dot(delta,delta)*.45)*.026*s.uv1.x;
-            }
-        }
-    }
     result=without_sky(s,result,.24);
     if fresh_rock(s,id,paved) {return cut_light(s,result,1.);}
     return result;

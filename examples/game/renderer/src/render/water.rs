@@ -5,6 +5,7 @@ mod contact;
 use contact::GroundWater;
 mod fft;
 mod grid;
+mod pools;
 pub(super) use grid::Grid;
 mod splash;
 use crate::hydrology::{self, Sheet};
@@ -179,6 +180,7 @@ pub(super) struct WaterRenderer {
     gpu_ocean: Option<GpuOcean>,
     reseed_gpu: bool,
     pub(super) shore: ShoreAtlas,
+    pools: pools::PoolAtlas,
     impacts: Impacts,
     controls: FoamControls,
     seed: u32,
@@ -213,6 +215,7 @@ impl WaterRenderer {
         software: bool,
     ) -> Result<Self, String> {
         let shore = ShoreAtlas::new();
+        let pools = pools::PoolAtlas::new(gpu)?;
         let shore_buffer = GpuBuffer::new(gpu.renderer(), &shore.bytes, BufferAccess::Read)
             .map_err(|e| e.to_string())?;
         let wave_buffer =
@@ -231,6 +234,7 @@ impl WaterRenderer {
                 &panorama::shader(4),
                 include_str!("water/sky.wgsl"),
                 include_str!("water/optics.wgsl"),
+                include_str!("water/net.wgsl"),
                 include_str!("water/fresh.wgsl"),
                 include_str!("water/surface.wgsl"),
             ]
@@ -239,6 +243,7 @@ impl WaterRenderer {
         let shader = [
             include_str!("climate.wgsl"),
             SHORE_SHADER,
+            pools::SHADER,
             include_str!("water/spectrum.wgsl"),
             include_str!("water/hull.wgsl"),
             include_str!("water/displace.wgsl"),
@@ -253,7 +258,14 @@ impl WaterRenderer {
                 ShaderProgram::with_projection(
                     gpu.renderer(),
                     &shader,
-                    &[field, &shore_buffer, &wave_buffer, &impact_buffer, sky],
+                    &[
+                        field,
+                        &shore_buffer,
+                        &wave_buffer,
+                        &impact_buffer,
+                        sky,
+                        &pools.buffer,
+                    ],
                     &[],
                     include_str!("water/project.wgsl"),
                 )
@@ -285,6 +297,7 @@ impl WaterRenderer {
             gpu_ocean,
             reseed_gpu: false,
             shore,
+            pools,
             impacts: Impacts::default(),
             controls: FoamControls::default(),
             seed,
@@ -463,6 +476,7 @@ impl WaterRenderer {
         (_, x, y): (u32, i32, i32),
         submerged: bool,
     ) -> Result<(), String> {
+        self.pools.sync(gpu, rooms, self.real_time)?;
         // A distant warp may alias the thirty-two-room phase lattice.
         // Adjacent cuts (including -1 to 0) retain both wake and droplets.
         if self
@@ -593,7 +607,7 @@ impl WaterRenderer {
         } else {
             Priority::Remote
         };
-        let level = pet.z.max(room.stage([pet.x, pet.y]));
+        let level = pet.z.max(room.stage_at_feet([pet.x, pet.y], pet.z));
         self.splashes.release(drop, level, priority);
     }
 
@@ -614,7 +628,7 @@ impl WaterRenderer {
             return;
         }
         let water_at = |x, y| GroundWater {
-            level: room.stage([x, y]),
+            level: room.stage_at_feet([x, y], feet),
             bed: room.living.support(&room.terrain, x, y),
         };
         let center = water_at(entity.x, entity.y);

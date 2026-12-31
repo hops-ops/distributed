@@ -47,6 +47,19 @@ export class HabitatSound {
 		document.addEventListener('visibilitychange', () => this.visibility(), { signal });
 	}
 
+	/** Open the output while the field loads. The first AudioContext can
+	 * block the first movement command for more than a tenth of a second.
+	 * Keep it suspended and leave the worklet unloaded until a gesture. */
+	prepare(): void {
+		if (this.signal.aborted || document.hidden || this.context) return;
+		try {
+			this.context = new AudioContext();
+			void this.context.suspend().catch(() => {});
+		} catch {
+			// Some browsers require a gesture even to construct the context.
+		}
+	}
+
 	/** Start synchronously from a user gesture, before any download awaits. */
 	async start(): Promise<void> {
 		if (this.signal.aborted) return Promise.resolve();
@@ -54,7 +67,7 @@ export class HabitatSound {
 		if (this.ready && this.context) {
 			return document.hidden ? Promise.resolve() : this.context.resume();
 		}
-		const context = new AudioContext();
+		const context = this.context ?? new AudioContext();
 		const attempt = new AbortController();
 		this.context = context;
 		this.attempt = attempt;
@@ -207,7 +220,7 @@ export class HabitatSound {
 
 	private visibility(): void {
 		const context = this.context;
-		if (!context || context.state === 'closed') return;
+		if (!this.attempt || !context || context.state === 'closed') return;
 		if (document.hidden) {
 			this.endGreeting();
 			this.lastVisit = 0;

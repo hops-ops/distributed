@@ -96,6 +96,7 @@ import { FallbackWater, type WaterWalkerSample } from './fallback-water.ts';
 import { FallbackGround, tunnelCamera } from './fallback-earth.ts';
 import { exposedRock } from './fallback-rock.ts';
 import { blastDebris } from './fallback-burst.ts';
+import { BURST, SMOKE } from './arms/thrown.ts';
 import type { EarthView } from './earth.ts';
 import type { FallbackHabitat, HabitatDressing } from './fallback-habitats.ts';
 import { habitatHeading, habitatShortcut, nextSolarHour } from './habitat-heading.ts';
@@ -406,7 +407,8 @@ const templates = (() => {
 		ground.setEnabled(false);
 		return ground;
 	});
-	const wallMat = material(scene, 'room-wall', '#4b5668');
+	// As the stones of the WebGPU page's grid world.
+	const wallMat = material(scene, 'room-wall', '#9c8a70');
 	const wall = CreateBox('room-wall', { size: 1 }, scene);
 	wall.material = wallMat;
 	wall.isPickable = false;
@@ -434,15 +436,7 @@ const templates = (() => {
 	crystal.material = crystalMat;
 	crystal.isPickable = false;
 	crystal.setEnabled(false);
-	// Walls take the biome's tone.
-	const walls = BIOME_COLOR.map((color, biome) => {
-		const w = wall.clone(`room-wall-${biome}`);
-		w.material = material(scene, `room-wall-${biome}`, Color3.FromHexString(color).scale(0.55).toHexString());
-		w.setEnabled(false);
-		return w;
-	});
-	// Ramps: stone you can walk up; rust-red where it is too steep (over
-	// about 45°, `walkable` in the room) and you slide off.
+	// Ramps stand for steps; rust-red where these are too high to walk up (`walkable` in the room).
 	const rampMats = {
 		walk: material(scene, 'ramp-walk', '#9a9384'),
 		steep: material(scene, 'ramp-steep', '#b5653b')
@@ -459,7 +453,7 @@ const templates = (() => {
 	platform.material = material(scene, 'room-platform', '#8c7f6a');
 	platform.isPickable = false;
 	platform.setEnabled(false);
-	return { floors, wall, walls, gate, pillar, boulder, tree, crystal, rampMats, shaftMat, platform };
+	return { floors, wall, gate, pillar, boulder, tree, crystal, rampMats, shaftMat, platform };
 })();
 
 /** Each built room's terrain, for standing mobs on it. */
@@ -526,7 +520,7 @@ function rampMesh(name: string, r: Ramp): Mesh {
 	data.normals = normals;
 	const mesh = new Mesh(name, scene);
 	data.applyToMesh(mesh);
-	mesh.material = r.degrees <= 45 ? templates.rampMats.walk : templates.rampMats.steep;
+	mesh.material = r.degrees <= 37 ? templates.rampMats.walk : templates.rampMats.steep;
 	mesh.isPickable = false;
 	return mesh;
 }
@@ -556,15 +550,32 @@ scene.onDisposeObservable.addOnce(() => {
 const rock = exposedRock(scene);
 const burst = blastDebris(scene);
 const setTunnelFocus = tunnelCamera(stage.camera, pit.pures.tunnelView, clearTunnelSight);
-panels.setSurvey(() => JSON.stringify([...chunks.values()].flatMap(c => c.ground?.cuts ? [c.ground.chart()] : [])));
+panels.setSurvey(() => JSON.stringify([...chunks.values()].flatMap(c => c.ground?.altered ? [c.ground.chart()] : [])));
 let earthRevision = 0;
 const earthView: EarthView = {
-	observeEarth(seed, x, y, cuts) {
+	observePools(seed, x, y, pools) {
+		const chunk = chunks.get(roomZone(x, y));
+		if (!chunk?.ground || chunk.seed !== seed) return false;
+		chunk.ground.wet(pools, cuts => pit.pures.surveyEarth({ report: { seed, x, y, cuts }, first: 0 }).shelves);
+		return true;
+	},
+	observeEarth(seed, x, y, cuts, pools) {
 		const id = roomZone(x, y);
 		const chunk = chunks.get(id);
 		if (!chunk?.ground || chunk.seed !== seed || !pit.pures.loaded()) return false;
-		if (!cuts.length && !chunk.ground.cuts) return true;
-		if (chunk.ground.recut(cuts, pit.pures.surveyEarth({ seed, x, y, cuts }))) {
+		if (!cuts.length && !chunk.ground.cuts) {
+			chunk.ground.wet(pools);
+			return true;
+		}
+		const report = { seed, x, y, cuts };
+		const initial = pit.pures.surveyEarth({ report, first: 0 });
+		const survey = { ...initial, roofs: [...initial.roofs] };
+		for (let first = survey.next; first; ) {
+			const page = pit.pures.surveyEarth({ report, first });
+			survey.roofs.push(...page.roofs);
+			first = page.next;
+		}
+		if (chunk.ground.recut(cuts, survey, pools)) {
 			earthRevision++;
 			terrains.set(id, chunk.ground.bed);
 			for (const refresh of chunk.gates) refresh();
@@ -592,6 +603,13 @@ const earthView: EarthView = {
 pit.on('blast', ({ x, y, z, size }, zone) => {
 	const room = parseRoom(zone);
 	if (room) pit.earth?.blast(earthView, room[0], room[1], x, y, z, size);
+});
+// The fallback has no interpolated grenade tracks. Use the authoritative
+// burst once, then let the normal draw queue apply the crater before flying debris.
+pit.on('thrown', ({ what, kind, x, y, z }, zone) => {
+	if (what !== BURST || kind === SMOKE) return;
+	const room = parseRoom(zone);
+	if (room) pit.earth?.blast(earthView, room[0], room[1], x, y, z, 1);
 });
 const preparation = prepareRooms(ROOM_VIEW);
 scene.onDisposeObservable.addOnce(preparation.dispose);
@@ -653,10 +671,9 @@ function createChunk(room: Room): Chunk {
 		terrains.delete(key);
 		add(templates.floors[biome ?? 0]!, 'floor', 0, 0, 0);
 	}
-	const wall = templates.walls[biome ?? 0] ?? templates.wall;
 	const open = layout?.open ?? 0;
 	for (const piece of roomWallPieces(open)) {
-		const instance = add(wall, piece.name, piece.x, piece.y, PIT_WORLD.waterLevel + WALL_H / 2);
+		const instance = add(templates.wall, piece.name, piece.x, piece.y, PIT_WORLD.waterLevel + WALL_H / 2);
 		instance.scaling.set(piece.width, WALL_H, piece.depth);
 	}
 	const gates: Chunk['gates'] = [];
@@ -716,7 +733,7 @@ function createChunk(room: Room): Chunk {
 			instance.scaling.set(r * 2, 1, r * 2);
 		}
 	});
-	// Its sloped ramps (what the step walks on and the laser bounces off).
+	// Its flights of steps, which are drawn as slopes here.
 	const ramps = layout?.ramps ?? [];
 	ramps.forEach((r, i) => {
 		rampMesh(`${key}-ramp-${i}`, r).parent = grid;
@@ -1187,7 +1204,7 @@ const commandFrames = new InputPacer({
 
 // Ranged: R, a click or RT fires along the view (first person: where you
 // look; third person: the camera's heading). The laser bounces off walls,
-// obstacles, ramps and the floor; the room resolves it lag-compensated
+// obstacles and the floor; the room resolves it lag-compensated
 // (C toggles it per shot).
 let fireQueued = false;
 let chargeQueued: Charge | false = false;
@@ -1640,9 +1657,10 @@ stage.onFrame((now, dtMs) => {
 			visual.body.position.copyFrom(at(x, y, 0.9 + z));
 			if (mine && visible && !dead) {
 				const room = parseRoom(entity.zoneId);
-				const ground = chunks.get(entity.zoneId)?.ground?.waterBed(x, y, z) ?? NaN;
-				if (room !== undefined && Number.isFinite(ground)) {
-					walkerSample = { room, x, y, depth: PIT_WORLD.waterLevel - ground, lift: Math.max(0, z - ground) };
+				const patch = chunks.get(entity.zoneId)?.ground;
+				const ground = patch?.waterBed(x, y, z) ?? NaN;
+				if (room !== undefined && patch && Number.isFinite(ground)) {
+					walkerSample = { room, x, y, depth: patch.waterLevel(x, y, z) - ground, lift: Math.max(0, z - ground) };
 				}
 			}
 			visual.body.material = dead ? mats.dead : mine ? mats.me : mats.other;

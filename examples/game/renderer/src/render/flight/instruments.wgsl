@@ -32,13 +32,95 @@ fn needle(v:vec2<f32>,angle:f32,width:f32)->f32 {
 fn bearing(st:AirframeState)->f32{
     return fract(.25-st.site.w/TAU_F+1.)*TAU_F;
 }
-fn flightDial(p:vec2<f32>,k:i32,st:AirframeState)->vec3<f32>{
+// 4 by 7 masks used on the engraved warning lenses and dial faces.
+const A=0x699f999u; const E=0xf88e88fu; const F=0xf88e888u;
+const G=0x698b996u; const H=0x999f999u; const I=0x7222227u;
+const K=0x99aca99u; const L=0x888888fu; const M=0x9ff9999u;
+const N=0x99ddb99u; const O=0x6999996u; const P=0xe99e888u;
+const R=0xe99ea99u; const S=0x788611eu; const T=0xf222222u;
+const U=0x9999996u; const V=0x9999966u; const W=0x9999ff9u;
+
+fn annunciator(uv:vec2<f32>,st:AirframeState,heli:bool)->vec3<f32>{
+    let x=(uv.x+1.)*2.5;
+    let id=i32(clamp(floor(x),0.,4.));
+    let q=vec2((fract(x)-.5)*4.49,uv.y);
+    let live=st.rotor.z==3.;
+    let fired=st.systems.x>.19 && st.flow.w<.5;
+    let fall=heli && st.air.y< -4.6 && st.site.y-st.air.z<32.;
+    let warning=st.systems.w>.12 || fall;
+    let low=st.engine.z<select(.18,.82,heli);
+    var words=array(0u,R,U,N,0u);
+    var lit=fired;
+    var tone=vec3(.225,.972,.738);
+    switch id {
+        case 1: {
+            words=array(0u,R,P,M,0u);
+            tone=vec3(1.,.64,.123);
+            lit=low;
+        }
+        case 2: {
+            words=array(0u,F,U,E,L);
+            tone=vec3(1.,.28,.057);
+            lit=st.flow.w>.5;
+        }
+        case 3: {
+            words=array(F,R,A,M,E);
+            tone=vec3(1.,.164,.073);
+            lit=st.systems.y>.01;
+        }
+        case 4: {
+            words=array(S,T,A,L,L);
+            if heli {words=array(0u,S,I,N,K);}
+            tone=vec3(1.,.097,.02);
+            lit=warning;
+        }
+        default: {}
+    }
+    let frame=max(abs(q.x)*.444,abs(q.y));
+    let mask=1.-smoothstep(.862,.97,frame);
+    let lettering=inscription(q-vec2(select(0.,.335,id==2 || (heli && id==4)),0.),.86,words,.04);
+    let tile=vec3(.059,.064,.069)+.085*lettering;
+    let hot=mix(tone*(.922-.25*frame*frame),vec3(.052,.039,.021),lettering);
+    let lens=select(tile,hot,live && lit);
+    return mix(vec3(.029,.034,.04),lens,mask);
+}
+
+fn standbyCompass(p:vec2<f32>,st:AirframeState)->vec3<f32>{
+    let radius=length(p);
+    let deg=bearing(st)*(360./TAU_F);
+    let x=p.x*(1.+p.x*p.x*.154);
+    let heading=deg+x*24.;
+    let tick=repeatLine(heading/5.);
+    let run=round(heading/30.);
+    let y=p.y+.088*p.x*p.x+clamp(st.engine.x*.145,-.089,.089);
+    let stop=round(heading/5.)*5.;
+    let major=repeatLine(stop/30.)<.022;
+    let dash=stripe(tick,.076,.05)*stripe(y+.248,select(.058,.135,major),.019);
+    let point=(run+12.)%12.;
+    let face=vec2((heading-run*30.)/24.,y-.116);
+    var letter=digital(face,point*3.,select(1.,2.,point>3.),.359);
+    if point%3.==0. {
+        let card=array(NORTH_LETTER,EAST_LETTER,SOUTH_LETTER,WEST_LETTER);
+        letter=glyph(face/.422,card[u32(point/3.)],.043);
+    }
+    let graduations=max(dash,letter)*(1.-.51*x*x);
+    let hairline=stripe(p.x,.017,.011)*stripe(p.y,.516,.031);
+    let metal=vec3(.109,.122,.131);
+    let tape=mix(vec3(.028,.042,.052),vec3(.931,.944,.82),graduations);
+    let slot=stripe(abs(p.y)+p.x*p.x*.105,.509,.043)*stripe(radius,.857,.031);
+    let trim=stripe(radius-.898,.021,.037)*.152;
+    return mix(metal,mix(tape,vec3(.987,.389,.089),hairline),slot)+trim;
+}
+
+fn flightDial(p:vec2<f32>,k:i32,st:AirframeState,heli:bool)->vec3<f32>{
     let r=length(p);
     let angle=atan2(p.x,p.y+.00001);
     let rose=bearing(st);
     let orange=vec3(1.,.457,.115);
     let white=vec3(.861,.884,.795);
-    var color=vec3(.056,.072,.082);
+    var color=vec3(.039,.053,.065);
+    // Fine circular tooling around the scale and a recessed dial face.
+    color+=.016*(1.-r)+.007*sin(156.*r)*smoothstep(.73,.88,r);
     var major=0.;
     var minor=0.;
     var label=0.;
@@ -70,7 +152,7 @@ fn flightDial(p:vec2<f32>,k:i32,st:AirframeState)->vec3<f32>{
         label=digital(p+vec2(0.,.386),rose*360./TAU_F,3.,.144);
         color+=vec3(.88,.29,.04)*stripe(p.x,.04,.014)*step(.817,p.y);
     }else{
-        let knots=st.air.x*1.943844;
+        let knots=st.flow.z*1.943844;
         let feet=(st.site.y+4.)*3.28084;
         let rpm=st.engine.z*100.;
         let climb=st.air.y;
@@ -112,10 +194,27 @@ fn flightDial(p:vec2<f32>,k:i32,st:AirframeState)->vec3<f32>{
         if k==2 {marking=(i+5.)%10.;}
         let at=p-vec2(sin(theta),cos(theta))*.627;
         let number=select(1.,select(2.,3.,marking>99.),marking>9.);
-        label=digital(at,marking,number,.137)*step(0.,i)*step(i,steps);
-        let band=stripe(r-.902,.046,.016)*step(-1.58,a)*step(a,1.92);
-        if k==0 || k==3 {color+=band*vec3(.047,.53,.269);}
-        if k==3 {color+=stripe(r-.902,.046,.016)*stripe(a-2.339,.205,.02)*vec3(.89,.15,.051);}
+        label=digital(at,marking,number,.148)*step(0.,i)*step(i,steps);
+        let band=stripe(r-.942,.043,.016);
+        if k==0 {
+            let lower=select(-1.352,-2.55,heli);
+            color+=band*vec3(.047,.53,.269)*step(lower,a)*step(a,1.225);
+            color+=band*vec3(.98,.652,.08)*step(1.225,a)*step(a,1.918);
+            color+=band*vec3(.96,.165,.034)*stripe(a-1.971,.052,.013);
+        }
+        if k==3 {
+            let edge=select(-1.543,1.729,heli);
+            color+=band*vec3(.046,.67,.29)*step(edge,a)*step(a,2.554);
+            color+=band*vec3(1.,.45,.063)*step(edge-.487,a)*step(a,edge);
+            let drive=(st.systems.x*2.-1.)*span;
+            color=mix(color,brass,needle(p*1.21,drive,.054));
+        }
+        var units=array(K,N,O,T,S);
+        if k==2 {units=array(0u,F,E,E,T);}
+        if k==3 {units=array(0u,R,P,M,0u);}
+        if k==5 {units=array(0u,V,S,I,0u);}
+        let stamp=vec2(select(0.,.04,k==2),select(.29,-.28,k==5));
+        color+=vec3(.51,.559,.537)*inscription(p-stamp,.103,units,.028);
         let center=p-vec2(0.,select(-.348,.379,k==5));
         color+=vec3(.041,.092,.083)*stripe(center.x,.29,.015)*stripe(center.y,.119,.015);
         index=digital(center,reading,select(3.,4.,k==2),.158);
@@ -153,6 +252,11 @@ fn navigation(v:vec2<f32>,st:AirframeState,own:bool)->vec3<f32>{
     let land=mix(vec3(.126,.316,.241),vec3(.603,.46,.28),smoothstep(30.,200.,h));
     let contour=stripe(repeatLine(h/50.),.055,.11)*smoothstep(23.,85.,h);
     var rgb=mix(water,land-contour*.076,smoothstep(-6.,-2.,h))+.037*grid;
+    // Precipitation on the terrain display uses the same cells as the
+    // flight model. Draw the course and runway marks above the returns.
+    let cell=rainAt(north);
+    let wx=mix(vec3(.082,.697,.406),vec3(.993,.561,.079),smoothstep(.52,.94,cell));
+    rgb=mix(rgb,wx,.46*smoothstep(.061,.23,cell));
     let pen=max(.48,scale*.009);
     let width=max(10.,scale*.018);
     let home=stripe(north.x-216.,216.,pen)*stripe(north.y,width,pen);
@@ -161,13 +265,21 @@ fn navigation(v:vec2<f32>,st:AirframeState,own:bool)->vec3<f32>{
     let ridge=stripe(length(north-vec2(-594.,546.))-ringM,pen,pen);
     let east=stripe(north.x-2340.,270.,pen)*stripe(north.y,width,pen);
     let point=stripe(length(north-vec2(-2178.,-1278.))-ringM,pen,pen);
+    let relay=stripe(north.x+8334.,216.,pen)*stripe(north.y-864.,width,pen);
+    let port=stripe(north.x+16326.,360.,pen)*stripe(north.y-1620.,width,pen);
+    let ramp=stripe(length(north-vec2(-16366.,1689.))-ringM,pen,pen);
+    let blocks=abs(north-vec2(-16320.,1840.));
+    if all(blocks<vec2(100.)) {
+        let streets=min(repeatLine(blocks.x/40.),repeatLine(blocks.y/40.));
+        rgb=mix(vec3(.287,.299,.342),vec3(.658,.58,.436),1.-smoothstep(.049,.17,streets));
+    }
     let wing=stripe(p.y,.017,.01)*stripe(p.x,.114,.011);
     let fuselage=stripe(p.x,.017,.011)*stripe(p.y,.116,.009);
     let tail=stripe(p.y+.082,.014,.01)*stripe(p.x,.053,.011);
     let ring=stripe(length(p)-.794,.006,.006);
     let poles=turn2(p,-bearing(st));
     let marker=glyph((poles-vec2(0.,.881))/.092,NORTH_LETTER,.044);
-    rgb=mix(rgb,vec3(.213,.924,.794),max(max(max(max(home,remote),ridge),max(east,point)),max(ring,marker)));
+    rgb=mix(rgb,vec3(.213,.924,.794),max(max(max(max(home,remote),ridge),max(east,point)),max(max(ring,marker),max(relay,max(port,ramp)))));
     rgb+=vec3(.851,.843,.664)*digital((p-vec2(0.,.921)),bearing(st)*360./TAU_F,3.,.098);
     if own {
         // Heading-up course line and ground track are independent. Near
@@ -196,7 +308,15 @@ fn navigation(v:vec2<f32>,st:AirframeState,own:bool)->vec3<f32>{
         let trail=stripe(length(p-stem*drift),.013,.008);
         let tip=stripe(length(p-drift),.046,.012);
         rgb=mix(rgb,vec3(.44,.926,1.),max(tip,trail)*smoothstep(.08,.14,length(drift)));
-        let readout=digital(p-vec2(1.17,.862),range,4.,.138);
+        let readout=digital(p-vec2(1.124,.862),range,select(4.,5.,range>9999.),.143);
+        let wind=turn2(st.flow.xy*vec2(1.,-1.),-heading);
+        let mag=length(wind);
+        let vane=turn2(p-vec2(-1.205,.695),atan2(wind.x,wind.y+.0001));
+        let shaft=stripe(vane.x,.012,.007)*stripe(vane.y,.172,.008);
+        let head=stripe(abs(vane.x)+vane.y-.174,.017,.009)*stripe(vane.y-.124,.054,.011);
+        let windKt=digital(p-vec2(-1.205,.362),mag*1.943844,2.,.154);
+        let label=inscription(p-vec2(-1.216,.162),.1,array(0u,W,I,N,0xd99999eu),.03);
+        rgb=mix(rgb,vec3(.872,.939,.93),max(max(windKt,label),max(head,shaft)*smoothstep(.12,.44,mag)));
         let belowSite=st.site.y<flight.waypoint.z-1.;
         rgb=mix(rgb,select(vec3(1.,.83,.42),vec3(1.,.38,.18),belowSite),readout);
     }

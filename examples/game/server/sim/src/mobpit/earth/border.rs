@@ -8,7 +8,8 @@ use super::*;
 const WIDTH: usize = (2. * PASSAGE / TERRAIN_CELL) as usize + 1;
 pub(super) const LENGTH: usize = SIDE - 2 * WIDTH;
 const COUNT: usize = LENGTH * WIDTH;
-pub(super) const WET: u8 = 0x40;
+#[cfg(test)]
+const WET: u8 = 0x40;
 
 fn side(step: (i32, i32)) -> Option<usize> {
     DOORWAYS.iter().position(|&(_, d)| d == step)
@@ -131,50 +132,101 @@ pub(super) fn pins<'a>(
     move |i| outside(i) || supported(i) || borders.fixed(ctx, layout, i)
 }
 
-/// Only occupied, submerged cuts can carry water. Zero is an intact post.
-pub fn valid_strip(bytes: &[u8]) -> bool {
-    bytes.len() == COUNT
-        && bytes.iter().any(|&b| b != 0)
-        && bytes
-            .iter()
-            .all(|&b| b == 0 || (1..=LAYERS).contains(&(b & !WET)))
+fn decode(bytes: &[u8]) -> Option<Vec<Column>> {
+    // The original fixed-width packet has no header. A new packet
+    // always needs at least one byte per post plus its version prefix.
+    let extended = bytes.len() != COUNT;
+    let mut rest = if extended {
+        bytes.strip_prefix(&column::VERSION)?
+    } else {
+        bytes
+    };
+    let mut columns = Vec::with_capacity(COUNT);
+    for _ in 0..COUNT {
+        columns.push(Column::read(&mut rest, extended, true)?);
+    }
+    (rest.is_empty() && columns.iter().any(|c| c.depth > 0)).then_some(columns)
 }
 
-/// Merge two valid observations, retaining the deeper floor and either
-/// route to water. An old ticket can never put soil back.
-pub fn merge_strip(into: &mut [u8], from: &[u8]) -> bool {
+fn encode(columns: &[Column]) -> Vec<u8> {
+    if columns.iter().all(|c| c.simple()) {
+        return columns.iter().map(|c| c.old_byte()).collect();
+    }
+    let mut out = Vec::with_capacity(COUNT + 2);
+    out.extend(column::VERSION);
+    for c in columns {
+        c.write(&mut out);
+    }
+    out
+}
+
+pub fn valid_strip(bytes: &[u8]) -> bool {
+    decode(bytes).is_some()
+}
+
+/// Union all removals, including individual storeys and missing ceilings.
+/// Old tickets cannot restore a roof or re-seal a breached floor.
+pub fn merge_strip(into: &mut Vec<u8>, from: &[u8]) -> bool {
+    let (Some(mut left), Some(right)) = (decode(into), decode(from)) else {
+        return false;
+    };
     let mut changed = false;
-    for (a, &b) in into.iter_mut().zip(from) {
-        let next = (*a & !WET).max(b & !WET) | ((*a | b) & WET);
+    for (a, b) in left.iter_mut().zip(right) {
+        let next = a.join(b);
         changed |= next != *a;
         *a = next;
+    }
+    if changed {
+        *into = encode(&left);
     }
     changed
 }
 
 impl Excavation {
-    pub(super) fn encoded(&self, i: usize) -> u8 {
-        self.empty[i]
-            | if self.inlets.binary_search(&(i as u16)).is_ok() {
-                WET
-            } else {
-                0
-            }
-    }
-
     /// Carry flood connectivity across the seam, including when the
     /// actual river breach is well outside the other room's survey.
-    pub(super) fn remember_inlets(&mut self, dry: &DryCuts, original: &[f32]) {
-        self.inlets.clear();
-        for (i, &depth) in self.empty.iter().enumerate() {
-            if depth > 0
-                && apron(i)
-                && original[i] - self.depth(i) < DryCuts::HIGH
-                && !dry.sealed(i)
+    pub(super) fn remember_inlets(&mut self, ctx: PitRoomContext, original: &[f32]) {
+        if self.is_empty() || !self.posts().any(|(i, _, _)| apron(i)) {
+            return;
+        }
+        // Only real through-flow is a renewable source. Never convert
+        // a spring or an inland pond into a permanent tidal connection.
+        let mut reached = vec![false; POSTS];
+        for &i in &self.inlets {
+            reached[usize::from(i)] = true;
+        }
+        let mut front = VecDeque::new();
+        let low = |i: usize| {
+            original[i] >= drainage::REEF_FLOOR && original[i] - self.depth(i) < BASIN.level()
+        };
+        for (i, _, _) in self.posts() {
+            if !low(i) {
+                continue;
+            }
+            let fed = |j: usize| {
+                original[j] >= drainage::REEF_FLOOR
+                    && original[j] < BASIN.level()
+                    && water::through_flow(ctx, j)
+            };
+            if self.inlets.binary_search(&(i as u16)).is_ok() || fed(i) || water::edges(i).any(fed)
             {
-                self.inlets.push(i as u16);
+                reached[i] = true;
+                front.push_back(i);
             }
         }
+        while let Some(i) = front.pop_front() {
+            for j in water::edges(i) {
+                if !reached[j] && self.empty[j] > 0 && low(j) {
+                    reached[j] = true;
+                    front.push_back(j);
+                }
+            }
+        }
+        self.inlets = reached
+            .into_iter()
+            .enumerate()
+            .filter_map(|(i, wet)| (wet && apron(i)).then_some(i as u16))
+            .collect();
     }
 
     /// The shared soil in a neighbouring room's direction. Unchanged
@@ -188,7 +240,9 @@ impl Excavation {
         if !(0..COUNT).any(|k| self.empty[at(k)] != 0) {
             return None;
         }
-        Some((0..COUNT).map(|k| self.encoded(at(k))).collect())
+        Some(encode(
+            &(0..COUNT).map(|k| self.column(at(k))).collect::<Vec<_>>(),
+        ))
     }
 }
 
@@ -198,23 +252,26 @@ impl RoomMovement {
     /// so their pointwise minimum preserves the walking grade.
     pub fn join_passage(&mut self, step: (i32, i32), bytes: &[u8]) -> bool {
         let Some(edge) = side(step) else { return false };
-        if !valid_strip(bytes) || !mutable(self.context) || self.layout.pattern == CAVERN {
+        let Some(columns) = decode(bytes) else {
+            return false;
+        };
+        if !mutable(self.context) || self.layout.pattern == CAVERN {
             return false;
         }
         let mut next = self.excavation.clone();
         next.empty.resize(POSTS, 0);
         let mut changed = false;
-        for (k, &sample) in bytes.iter().enumerate().filter(|(_, b)| **b != 0) {
+        for (k, sample) in columns.into_iter().enumerate().filter(|(_, c)| c.depth > 0) {
             let i = vertex(edge, k);
-            let depth = sample & !WET;
-            if depth > next.empty[i] {
-                next.empty[i] = depth;
+            let prior = next.column(i);
+            let column = prior.join(sample);
+            if column != prior {
                 changed = true;
-            }
-            if sample & WET != 0 {
-                if let Err(pos) = next.inlets.binary_search(&(i as u16)) {
+                next.empty[i] = column.depth;
+                next.gallery.set(i, column.rock);
+                if column.wet && !prior.wet {
+                    let pos = next.inlets.partition_point(|&k| (k as usize) < i);
                     next.inlets.insert(pos, i as u16);
-                    changed = true;
                 }
             }
         }
@@ -293,6 +350,8 @@ mod tests {
             assert!(latest.iter().any(|b| b & !WET >= 10));
             wet += usize::from(latest.iter().any(|b| b & WET != 0));
         }
-        assert!((1..4).contains(&wet), "exercise both springs and dry cuts");
+        // These crossings touch no large river or open sea. A finite
+        // puddle never grants the neighbouring room an infinite inlet.
+        assert_eq!(wet, 0);
     }
 }

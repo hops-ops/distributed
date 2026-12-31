@@ -12,8 +12,7 @@ const LAMPS: usize = 4;
 const SEED: u32 = 40913;
 const RADIUS: f64 = 11.;
 /// The same for a fire in a bowl, whose rim keeps its light off what is below
-/// (`over_rim` in sunlight.wgsl, which knows it by this). One that is built of
-/// pieces burns on a hearth or in a basket.
+/// (`over_rim` in sunlight.wgsl, which knows it by this).
 const REACH: f64 = 14.;
 const UPDATE: f64 = 1. / 30.;
 
@@ -57,6 +56,15 @@ impl Beacon {
             },
         })
     }
+}
+
+/// The middle of what burns, by x, up and y, and how far it reaches.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct FireBowl {
+    pub origin: [f32; 3],
+    pub radius: f32,
+    /// Whether it has a rim, and does not burn on a hearth or in a basket.
+    pub rim: bool,
 }
 
 #[derive(Default)]
@@ -121,6 +129,7 @@ fn geometry(ctx: &PitRoomContext, hearths: &[FireBowl]) -> Result<BufferGeometry
         &FireBowl {
             origin: center,
             radius,
+            ..
         },
     ) in hearths.iter().enumerate()
     {
@@ -266,8 +275,8 @@ impl Flames {
         // current instant. The source clock, beacons and wildfire still run.
         if rooms
             .values()
-            .flat_map(RoomChunk::fires)
-            .any(|(_, h)| h.flames.is_some())
+            .filter_map(|room| room.ruin.as_ref())
+            .any(|ruin| ruin.hearths.flames.is_some())
         {
             if t >= self.next {
                 self.fuel.update(t * profile.speed);
@@ -332,10 +341,9 @@ impl Flames {
                     bowl: false,
                 });
             }
-            for (ruin, hearths) in room.fires() {
-                let Some(handle) = hearths.flames else {
-                    continue;
-                };
+            if let Some((ruin, handle)) =
+                (room.ruin.as_ref()).and_then(|r| Some((r, r.hearths.flames?)))
+            {
                 let node = gpu.scene_mut().get_mut(handle).map_err(|e| e.to_string())?;
                 let NodeKind::Mesh(mesh) = &mut node.kind else {
                     continue;
@@ -348,12 +356,13 @@ impl Flames {
                     &FireBowl {
                         origin: [x, up, z],
                         radius,
+                        rim,
                     },
-                ) in hearths.bowls.iter().enumerate()
+                ) in ruin.hearths.bowls.iter().enumerate()
                 {
                     // No wind blows and no rain falls on one in a room, and the eye is
                     // used to it there by day and by night.
-                    let (sample, seen) = if ruin.is_some_and(|r| r.shelters([x, z, up])) {
+                    let (sample, seen) = if ruin.shelters([x, z, up]) {
                         (crate::exposure::Sample::CALM, 1.2 - 0.6 * sky.sun.night)
                     } else {
                         let seen = 0.25 + 0.75 * sky.sun.night;
@@ -372,7 +381,7 @@ impl Flames {
                     if distance > 23. {
                         continue;
                     }
-                    let id = key(&room.context, slot + if ruin.is_some() { 64 } else { 0 });
+                    let id = key(&room.context, slot);
                     let phase = game_sim::grid::unit(variation(id)) as f64 * 7.1;
                     let flicker = 1.
                         + 0.08 * (t * 11.3 + phase).sin()
@@ -388,7 +397,7 @@ impl Flames {
                         wind: (wx.hypot(wz) / (14. * 0.082 * 0.45)).min(1.),
                         drive: None,
                         tint: None,
-                        bowl: ruin.is_none(),
+                        bowl: rim,
                     };
                     self.emitters.push(emitter);
                     self.light_sources.push(emitter);

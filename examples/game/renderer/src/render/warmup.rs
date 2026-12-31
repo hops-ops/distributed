@@ -94,6 +94,7 @@ impl Inner {
             set_fibre_colors(&mut shape, &[1.; 3])?;
             prepare(gpu, root, mat, &Arc::new(shape), [true; 2], Vector3::ONE)?;
         }
+        fauna::Fauna::prepare(gpu.scene_mut(), root, &self.avatar_program)?;
         prepare(
             gpu,
             root,

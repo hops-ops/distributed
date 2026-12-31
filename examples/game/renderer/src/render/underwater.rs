@@ -61,6 +61,7 @@ impl Underwater {
             let source = [
                 include_str!("climate.wgsl"),
                 include_str!("underwater/column.wgsl"),
+                include_str!("water/net.wgsl"),
                 effect,
             ]
             .join("\n");

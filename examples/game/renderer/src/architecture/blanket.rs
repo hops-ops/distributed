@@ -90,15 +90,10 @@ pub(crate) fn of_mesh(mesh: &Mesh, ground: impl Fn(f32, f32) -> f32) -> Vec<Top>
         );
         Top::new(corners.map(|i| points[i as usize]), holds)
     });
-    let clear = tops.filter_map(|mut top| {
+    let clear = tops.filter(|top| {
         let [a, b, c] = top.corners;
         let at = [0, 2].map(|k| (a[k] + b[k] + c[k]) / 3.);
-        // It melts on what a fire stands on.
-        top.holds &= mesh.hearths.iter().all(|fire| {
-            let [x, _, y] = fire.origin;
-            (at[0] - x).hypot(at[1] - y) > 1.8 * fire.radius
-        });
-        (top.high(at) > ground(at[0], at[1]) - 0.02).then_some(top)
+        top.high(at) > ground(at[0], at[1]) - 0.02
     });
     clear.collect()
 }

@@ -491,13 +491,14 @@ fn look_into(c:ptr<function,Cut>)->vec4<f32>{
     let share=dot(on,on)/(wide*wide)-1.;
     let turn=dot(on,-eye.xy)/(wide*wide);
     let flat_=dot(eye.xy,eye.xy)/(wide*wide);
+    let full=((*c).paint&24)!=0;
     var far:f32; var n:vec3<f32>; var light:f32;
     if high>1.1*rim {
         far=(sqrt(max(turn*turn-flat_*share,0.))-turn)/max(flat_,1.e-6);
         // Tea, or soil, is close below its rim.
-        let foot=select(deep,.14*high,((*c).paint&24)!=0)/eye.z;
+        let foot=select(deep,.14*high,full)/eye.z;
         n=select(vec3((eye.xy*far-on)/wide,.05),vec3(0.,0.,1.),foot<far);
-        if foot<far && ((*c).paint&24)!=0 {(*c).face=4;}
+        if foot<far && full {(*c).face=4;}
         far=min(far,foot);
         light=.95*exp(-.75*far*eye.z/wide);
     } else {
@@ -505,6 +506,14 @@ fn look_into(c:ptr<function,Cut>)->vec4<f32>{
         far=-2.*deep*share/(b+sqrt(max(b*b-4.*deep*deep*flat_*share,0.)));
         n=vec3((eye.xy*far-on)*2.*deep/(wide*wide),1.);
         light=1.-.45*far*eye.z/deep;
+        // Coals reach almost to the rim.
+        let foot=.05*high/eye.z;
+        if full && foot<far {
+            far=foot;
+            n=vec3(0.,0.,1.);
+            light=1.;
+            (*c).face=4;
+        }
     }
     (*c).own+=vec3(-eye.xy*far,eye.z*far);
     (*c).edge=50.;

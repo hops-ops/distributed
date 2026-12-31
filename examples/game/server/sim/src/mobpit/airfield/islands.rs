@@ -2,12 +2,55 @@
 //! A coast, a runway and a mountain landing site share one vertical datum.
 use crate::grid::{mix, unit};
 
+pub mod west;
+
 pub const SEA: f32 = -4.;
 pub const GRID: f32 = 6.;
 pub const NEAR: i32 = 234;
 pub const OUTER: i32 = NEAR + 100;
 pub const COAST: i32 = OUTER + 46;
 const CHANNEL: f32 = 18.;
+const OVER_WATER: i32 = 216;
+const COASTAL: i32 = 208;
+pub const WEST: i32 = COAST + OVER_WATER + COASTAL;
+const DEEP: f32 = 54.;
+const EAST_BOUNDARY: f32 = NEAR as f32 * GRID + (OUTER - NEAR) as f32 * CHANNEL;
+const WEST_BOUNDARY: f32 = EAST_BOUNDARY + OVER_WATER as f32 * DEEP;
+pub const EXTENSION: f32 = OVER_WATER as f32 * DEEP + COASTAL as f32 * CHANNEL;
+
+/// The new edge is 15,408 m west of the previous one. A finer band at
+/// either coast leaves 54 m cells for the intervening strait.
+pub fn easting(index: i32) -> f32 {
+    if index >= -OUTER {
+        return axis(index);
+    }
+    let i = -index - OUTER;
+    let edge = (i - OVER_WATER - COASTAL).max(0) as f32;
+    -EAST_BOUNDARY
+        - i.min(OVER_WATER) as f32 * DEEP
+        - (i - OVER_WATER).max(0) as f32 * CHANNEL
+        - 1.24 * edge * edge
+}
+
+pub fn west_post_index(x: f32) -> usize {
+    if x >= -EAST_BOUNDARY {
+        return (WEST - COAST) as usize + post_index(x);
+    }
+    let ocean = (-x - EAST_BOUNDARY).min(WEST_BOUNDARY - EAST_BOUNDARY);
+    let shelf = (-x - WEST_BOUNDARY).max(0.);
+    (WEST - OUTER - (ocean / DEEP) as i32 - (shelf / CHANNEL) as i32) as usize
+}
+
+fn longitude(x: f32) -> (f32, f32) {
+    if (-WEST_BOUNDARY..-EAST_BOUNDARY).contains(&x) {
+        (
+            ((x + EAST_BOUNDARY) / DEEP).floor() * DEEP - EAST_BOUNDARY,
+            DEEP,
+        )
+    } else {
+        cell(x)
+    }
+}
 
 /// Closely spaced posts near the apron, a coarser shelf on the outer
 /// islands and a progressively wider skirt beyond the flying area.
@@ -27,6 +70,14 @@ fn cell(x: f32) -> (f32, f32) {
     };
     ((x / stride).floor() * stride, stride)
 }
+/// Index of an existing grid post inside the 6 m and 18 m terrain bands.
+pub fn post_index(x: f32) -> usize {
+    let d = x.abs();
+    let near = GRID * NEAR as f32;
+    let i = d.min(near) / GRID + (d - near).max(0.) / CHANNEL;
+    (COAST + i.copysign(x) as i32) as usize
+}
+
 pub const STRIP: [f32; 4] = [0., -8., 432., 8.];
 pub const APRON: [f32; 4] = [-44., -22., 26., 16.];
 pub const RIDGE: [f32; 3] = [-594., 546., 162.];
@@ -52,7 +103,7 @@ impl Building {
     }
 }
 
-pub const HANGARS: [Building; 6] = [
+pub const HANGARS: [Building; 10] = [
     Building {
         center: [-30., 28.],
         half: [13., 8.],
@@ -83,6 +134,26 @@ pub const HANGARS: [Building; 6] = [
         half: [18., 10.],
         height: 9.6,
     },
+    Building {
+        center: [-8334., 904.],
+        half: [11., 8.],
+        height: 8.7,
+    },
+    Building {
+        center: [-16390., 1723.],
+        half: [16., 9.],
+        height: 11.1,
+    },
+    Building {
+        center: [-16266., 1723.],
+        half: [15., 9.],
+        height: 9.3,
+    },
+    Building {
+        center: [-16230., 1703.],
+        half: [3.8, 3.8],
+        height: 16.8,
+    },
 ];
 
 // Shared parked-equipment footprints. A low pass, a pilot on foot and
@@ -104,7 +175,23 @@ pub const LOCKER: Building = Building {
 };
 
 /// Other solid silhouettes approached on a low pass.
-pub const STRUCTURES: [Building; 8] = [
+pub const SOCKS: [[f32; 3]; 5] = [
+    [48., 14., 0.],
+    [622., 383., NORTH_HEIGHT],
+    [2150., 19., EAST_HEIGHT],
+    [-8180., 886., west::BREAKWATER_DECK],
+    [-16037., 1643., west::DECK],
+];
+
+const fn windsock(at: [f32; 3]) -> Building {
+    Building {
+        center: [at[0], at[1]],
+        half: [0.13, 0.13],
+        height: 7.35,
+    }
+}
+
+pub const STRUCTURES: [Building; 14] = [
     FUELER,
     TUG,
     LOCKER,
@@ -128,11 +215,13 @@ pub const STRUCTURES: [Building; 8] = [
         half: [5., 3.6],
         height: 4.5,
     },
-    Building {
-        center: [48., 14.],
-        half: [0.13, 0.13],
-        height: 7.35,
-    },
+    windsock(SOCKS[0]),
+    windsock(SOCKS[1]),
+    windsock(SOCKS[2]),
+    windsock(SOCKS[3]),
+    windsock(SOCKS[4]),
+    west::TERMINAL,
+    west::BEACON,
 ];
 
 fn fade(v: f32) -> f32 {
@@ -167,6 +256,9 @@ fn terrace(x: f32, y: f32, rect: [f32; 4], width: f32) -> f32 {
 /// Height of one grid post. Warp the coast independently of the ridges.
 /// Keep the approach clear all the way to the end of each strip.
 pub fn post(seed: u32, x: f32, y: f32) -> f32 {
+    if x < -EAST_BOUNDARY {
+        return west::post(seed, x, y);
+    }
     let home = terrace(x, y, [-60., -30., 456., 42.], 66.);
     if home == 1. {
         return 0.;
@@ -253,21 +345,57 @@ pub fn post(seed: u32, x: f32, y: f32) -> f32 {
 /// Barycentric interpolation against the actual triangles, including the
 /// diagonal. Both wheels and skids touch the same surface seen by the pilot.
 pub fn terrain(seed: u32, x: f32, y: f32) -> f32 {
-    let (a, width) = cell(x);
+    interpolate(x, y, |a, b| post(seed, a, b))
+}
+
+/// The wheel, wing and rotor probes for one tick share most of their
+/// triangle vertices. Keep a small, stack-local table for that footprint.
+/// All three grid spacings are odd multiples of GRID, so adjacent posts
+/// within a band occupy separate slots. Always compare both coordinates.
+pub(super) fn patch(seed: u32) -> impl FnMut(f32, f32) -> f32 {
+    let mut cache = [[f32::NAN; 3]; 16];
+    move |x, y| {
+        interpolate(x, y, |a, b| {
+            let index = |v: f32| ((v / GRID) as i32 & 3) as usize;
+            let entry = &mut cache[index(a) + 4 * index(b)];
+            if entry[0] != a || entry[1] != b {
+                *entry = [a, b, post(seed, a, b)];
+            }
+            entry[2]
+        })
+    }
+}
+
+/// Sample the same triangles from an existing chart or the procedural posts.
+pub fn interpolate(x: f32, y: f32, mut sample: impl FnMut(f32, f32) -> f32) -> f32 {
+    let (a, width) = longitude(x);
     let (b, height) = cell(y);
     let (u, v) = ((x - a) / width, (y - b) / height);
-    let h = |dx, dy| post(seed, a + width * dx, b + height * dy);
+    let mut h = |dx, dy| sample(a + width * dx, b + height * dy);
     if u + v <= 1. {
-        h(0., 0.) * (1. - u - v) + h(1., 0.) * u + h(0., 1.) * v
+        // Interpolate differences so the flat parts of a strip stay
+        // exactly at deck height even near a triangle boundary.
+        let base = h(0., 0.);
+        base + (h(1., 0.) - base) * u + (h(0., 1.) - base) * v
     } else {
-        h(1., 1.) * (u + v - 1.) + h(1., 0.) * (1. - v) + h(0., 1.) * (1. - u)
+        let base = h(1., 1.);
+        base + (h(1., 0.) - base) * (1. - v) + (h(0., 1.) - base) * (1. - u)
     }
 }
 
 pub fn paved(x: f32, y: f32) -> bool {
-    [APRON, STRIP, NORTH, EAST]
-        .iter()
-        .any(|&[l, b, r, t]| x >= l && x <= r && y >= b && y <= t)
+    [
+        APRON,
+        STRIP,
+        NORTH,
+        EAST,
+        west::BREAKWATER,
+        west::COPPERCROSS,
+        west::RAMP,
+        west::TAXI,
+    ]
+    .iter()
+    .any(|&[l, b, r, t]| x >= l && x <= r && y >= b && y <= t)
         || [RIDGE, LIGHTHOUSE]
             .iter()
             .any(|p| (x - p[0]).abs().max((y - p[1]).abs()) < 9.)
@@ -277,14 +405,27 @@ pub fn paved(x: f32, y: f32) -> bool {
 /// scale. Collision queries only need to visit the nearest few squares.
 pub const GROVE: f32 = 8.;
 pub const GROVE_RADIUS: i32 = 350;
+pub const WEST_GROVE: i32 = 2214;
 pub fn pine(seed: u32, i: i32, j: i32) -> Option<[f32; 4]> {
-    if i.abs().max(j.abs()) >= GROVE_RADIUS {
+    pine_on(seed, i, j, |x, y| terrain(seed, x, y))
+}
+
+/// Use a precomputed height chart when scattering the entire forest.
+pub fn pine_on(
+    seed: u32,
+    i: i32,
+    j: i32,
+    height: impl FnOnce(f32, f32) -> f32,
+) -> Option<[f32; 4]> {
+    let western = (-WEST_GROVE..-GROVE_RADIUS).contains(&i) && j.abs() < GROVE_RADIUS;
+    if !western && i.abs().max(j.abs()) >= GROVE_RADIUS {
         return None;
     }
     let key = mix(seed, 18239, i, j);
     let x = (i as f32 + 0.1 + 0.8 * unit(key)) * GROVE;
     let y = (j as f32 + 0.1 + 0.8 * unit(key.rotate_left(11))) * GROVE;
-    if (-95. ..530.).contains(&x) && (-44. ..60.).contains(&y)
+    if western && west::cleared(x, y)
+        || (-95. ..530.).contains(&x) && (-44. ..60.).contains(&y)
         || (548. ..678.).contains(&x) && (256. ..754.).contains(&y)
         || (1935. ..2760.).contains(&x) && (-70. ..87.).contains(&y)
         || [RIDGE, LIGHTHOUSE]
@@ -294,7 +435,7 @@ pub fn pine(seed: u32, i: i32, j: i32) -> Option<[f32; 4]> {
     {
         return None;
     }
-    let z = terrain(seed, x, y);
+    let z = height(x, y);
     if !(0.5..140.).contains(&z) {
         return None;
     }
@@ -302,25 +443,90 @@ pub fn pine(seed: u32, i: i32, j: i32) -> Option<[f32; 4]> {
     Some([x, y, z, height])
 }
 
+/// A wreck can come to rest on a building, but not on a treetop or
+/// antenna. The roof belongs to the obstacle, not the walkable terrain.
+pub fn wreck_surface(seed: u32, x: f32, y: f32) -> f32 {
+    let mut top = terrain(seed, x, y).max(SEA);
+    for b in HANGARS.iter().chain(&STRUCTURES) {
+        if b.half[0].min(b.half[1]) >= 1. && b.distance(x, y) < 0. {
+            top = top.max(terrain(seed, b.center[0], b.center[1]) + b.height);
+        }
+    }
+    if west::near_market(x, y, 0.) {
+        west::district(seed, |lots| {
+            for lot in lots {
+                if lot.shell.distance(x, y) < 0. {
+                    top = top.max(west::DECK + lot.shell.height);
+                }
+            }
+        });
+    }
+    top
+}
+
 pub fn solid(seed: u32, x: f32, y: f32, z: f32, r: f32) -> bool {
-    if HANGARS
-        .iter()
-        .chain(&STRUCTURES)
-        .any(|b| b.distance(x, y) < r && z < terrain(seed, b.center[0], b.center[1]) + b.height)
+    obstacles(seed, [x, y, z], r, |_, _, _, _| true)
+}
+
+/// Visit obstacles overlapping the query footprint, starting at its
+/// lowest point. Provide the closest offset, top and tree radius for
+/// a second test against a tilted surface such as the rotor disk.
+pub(super) fn obstacles(
+    seed: u32,
+    [x, y, z]: [f32; 3],
+    r: f32,
+    mut intersects: impl FnMut(f32, f32, f32, f32) -> bool,
+) -> bool {
+    let mut building = |b: &Building, top: f32| {
+        if z >= top {
+            return false;
+        }
+        let dx = b.center[0] - x;
+        let dy = b.center[1] - y;
+        intersects(
+            dx - dx.clamp(-b.half[0], b.half[0]),
+            dy - dy.clamp(-b.half[1], b.half[1]),
+            top,
+            0.,
+        )
+    };
+    if HANGARS.iter().chain(&STRUCTURES).any(|b| {
+        b.distance(x, y) < r && building(b, terrain(seed, b.center[0], b.center[1]) + b.height)
+    }) {
+        return true;
+    }
+    if z < west::DECK + 32.
+        && west::near_market(x, y, r)
+        && west::district(seed, |lots| {
+            lots.iter().any(|lot| {
+                lot.shell.distance(x, y) < r && building(&lot.shell, west::DECK + lot.shell.height)
+            })
+        })
     {
         return true;
     }
     if z > 156. {
         return false;
     }
-    let i = (x / GROVE).floor() as i32;
-    let j = (y / GROVE).floor() as i32;
-    for a in i - 1..=i + 1 {
-        for b in j - 1..=j + 1 {
-            if let Some([tx, ty, base, h]) = pine(seed, a, b) {
+    // Only query grove cells touched by this footprint. Do the
+    // horizontal test before generating the terrain under each pine.
+    let reach = r + 1.05;
+    let cells =
+        |v: f32| ((v - reach) / GROVE).floor() as i32..=((v + reach) / GROVE).floor() as i32;
+    let bed = |tx: f32, ty: f32| {
+        if (x - tx) * (x - tx) + (y - ty) * (y - ty) < reach * reach {
+            terrain(seed, tx, ty)
+        } else {
+            SEA
+        }
+    };
+    for a in cells(x) {
+        for b in cells(y) {
+            if let Some([tx, ty, base, h]) = pine_on(seed, a, b, bed) {
                 let radius = if z < base + 1.6 { 0.22 } else { 1.05 };
                 if z < base + h
                     && (x - tx) * (x - tx) + (y - ty) * (y - ty) < (r + radius) * (r + radius)
+                    && intersects(tx - x, ty - y, base + h, radius)
                 {
                     return true;
                 }

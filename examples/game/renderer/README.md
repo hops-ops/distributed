@@ -85,6 +85,9 @@ notices](../../../distributed_game_world/THIRD_PARTY_NOTICES.md).
 Keep the [Vesper credits](vesper/THIRD_PARTY_LICENSES.md), including
 the attribution for adapted 100STYLE motion, with the characters.
 Keep the [FPS lab notice](FPS-LAB-LICENSE.txt) with the renderer too.
+The animals are [animaJS](fauna/README.md), MIT. The build puts its
+licence, third-party credits and motion references in `fauna/`. Keep them
+with the animals.
 
 Start the game services and client from `examples/game`.
 
@@ -138,6 +141,17 @@ While the page creates the WebGPU device and materials, a short-lived
 module to carve all guardian variants. It transfers the resulting arrays
 to the page for upload. The same carving code runs locally if the worker
 is unavailable, including after device loss.
+
+### Wildlife
+
+Habitat rooms have animals: deer, boar, foxes, farm animals, songbirds,
+owls, lizards and more, 232 species from [animaJS](fauna/README.md). The
+client chooses a few for each room from its biome, hour, season and
+weather, and runs animaJS's own simulation and motion. The renderer draws
+each animal as one skinned mesh with the scene's lighting, fog and
+shadows. Twelve species, among them the horse, the cow and the brown bear,
+are textured, and a room shows those first. `?wildlife=0` turns the animals
+off, and `?wildlife=horse,cow` shows the species named.
 
 ### Vesper players
 
@@ -310,13 +324,15 @@ Choose **Airfield** in the atlas or enter `pit.428.-106` in the WebGPU client.
 The signed SvelteKit route is `/pit?airfield=1`. The flight scene requires
 WebGPU. Sound starts on a key or pointer gesture. Use the speaker icon to mute
 or enable it when playing with a gamepad. Controllers with dual rumble give
-brief feedback when you grab a door, step up, start, lift off, stall or land.
+brief feedback when you grab a door, step up, start, lift off, pull hard, stall or land.
 The system's reduced motion preference also disables these pulses.
 
 You arrive on foot between two pairs of aircraft. The **K-61** is on the
 left pad and the **NX 42** is at the threshold to your right. More aircraft
-are parked west of the pads. Walk to the marked step beside the right-hand
-door and stand still. Hold the indicated button until the door opens. Your
+are parked west of the pads, including the blue and gold plane marked
+**NX 43**. Markers show the closest free door of each type on the apron.
+Look for the gold arrow if one is behind you. Walk to the marked step beside
+the right-hand door and stand still. Hold the indicated button until it opens. Your
 character pulls it open, climbs onto the skid or step and settles into the
 seat. Switch to first person on foot before boarding to see the step and
 inside pull from the pilot's point of view. Start the engine to turn the
@@ -326,19 +342,36 @@ An occupied seat stays with its pilot until they land and get out.
 | Action | Keyboard and mouse | Standard gamepad |
 |---|---|---|
 | Walk to an aircraft | W A S D | Left stick |
+| Jump on foot | Space | A |
 | Board at the step, or shut down and climb out at rest | Hold F | Hold Y |
-| Start engine | R | X |
-| Helicopter cyclic | W A S D | Left stick |
-| Helicopter climb / descend | Space / Shift | RT / LT |
-| Plane power up / down | W / S | Left stick up / down |
-| Plane steer on ground, bank in air | A / D | Left stick left / right |
-| Plane elevator up / down | Space / Shift | RT / LT |
-| Pedals left / right | Q / E | LB / RB |
-| Wheel brake | B | B |
-| Chase / cockpit, third / first person on foot | V | R3 |
-| Orbit / look around | Drag, or click for mouse look in first person | Right stick |
+| Start or restart engine | R | X |
+| Increase / reduce throttle or collective | W / S | RT / LT |
+| Yaw or steer on the runway | A / D | LB / RB |
+| Pull back / push forward | ↓ / ↑ or Num 5 / 8 | Left stick back / forward |
+| Roll or bank left / right | ← / → or Num 4 / 6 | Left stick left / right |
+| Wheel brake | Space or B | B |
+| Cut fuel in flight | K | D-pad down |
+| Chase / cockpit, third / first person on foot | V | View |
+| Look back while seated | Hold C | Hold R3 |
+| Look around while seated | Right drag | Right stick |
+| Orbit on foot | Drag | Right stick |
 | Cycle navigation target | M | D-pad up |
+| Engage or disconnect cruise in flight | J | D-pad right |
+| Enter the market on foot at Coppercross arrivals | F | Y |
+| Toggle dusk lighting | L or moon icon | D-pad left |
 | Hide / show flight display | H | |
+
+Advancing power with **W** or **RT** also starts a cold aircraft once
+seated. After a fuel cut, restart explicitly. On a number pad, **2** also
+pulls back. In both aircraft the stick commands pitch and roll.
+
+**Dusk.** Try the East Channel crossing with the flight display hidden.
+Look for white edge lights, the green threshold and red lights at the far
+end of the strip. Green rings mark the helipads. At Cape Light a rotating
+beacon identifies the headland. The step light follows the door and the
+instrument backlights come on when seated. Lighting is local to your view.
+Other pilots can fly in daylight with the same weather, traffic and runway
+positions.
 
 **First helicopter trip.** Wait for rotor speed, raise collective and
 clear the roofline. Releasing the triggers holds altitude once the climb
@@ -351,13 +384,21 @@ about 50 m to stop. Cape Light is a second landing site by the lighthouse.
 
 The cockpit map follows your heading, zooms in on approach and stays
 active with the overlay hidden. **M** or **D-pad up** changes the destination
-on both displays. Planes cycle through the three runways. Helicopters can
-also select either pad. The display only gives guidance. You fly the route.
+on both displays. Planes cycle through the five runways. Helicopters can
+also select the pads at Relay Peak, Cape Light and Coppercross.
+
+For a short trip through weather, board the K-61, select **Cape Light**
+and fly southwest. On the moving map green and amber patches show the
+extent and intensity of showers. The shower across this channel and a
+broader one west of Breakwater bring crosswind gusts and downdrafts. The
+K-61 wipers start as you enter rain under power. Switch to the cockpit
+to hear drops on the canopy. Reduced motion keeps the blades parked and
+hides the streaks outside.
 
 **First plane trip.** Start the engine, apply full throttle and keep
-straight on runway 09. Rotate at 34 kt, climb to about 65 m above the
-field and release the elevator to trim out. Throttle holds its last
-setting. East Channel lies straight ahead on a plateau 24 m above the
+straight on runway 09. Pull back to rotate at 34 kt and release the
+elevator after the initial climb. Use partial back stick or taps to
+climb to 65 m above the field. Throttle holds its last setting. East Channel lies straight ahead on a plateau 24 m above the
 starting runway. Use the distance and alignment cues to reduce power
 and ease the nose down. Look for a green threshold and four approach
 lights on the left. Two red and two white mark the descent path for
@@ -370,8 +411,96 @@ button to shut down. If water, a steep drop or another aircraft blocks
 the step, the pilot keeps the engine running. Move to a clear spot
 and try again. The aircraft remains where you left it, available to
 another pilot.
-The shorter North Strip runs north–south. A stall costs height and
-a steep or fast impact returns the pilot to the apron on foot.
+
+The shorter North Strip runs north–south. Look at the windsocks before
+rolling. The wind readout gives the direction the air comes **from**.
+Airspeed measures movement through that air. A crosswind can push you
+to one side even with the heading held steady. The map and hover cue
+track movement over the ground.
+
+**Fast passes and aerobatics.** Fly the controls throughout each maneuver.
+Use a little stick to turn normally. On a keyboard, tap the arrows for
+small corrections. A left drag on the canvas gives you finer control.
+The ring marks full travel and releasing the mouse centres the stick.
+
+In the NX 42, leave the brakes off and keep at least 45% power. Full stick
+travel commands a rotation at **74 kt** once you have more than **5.5 m**
+of ground clearance. Build extra height over open water for practice.
+Hold **W** or **RT** at full power for a fast pass. Releasing it keeps the
+throttle setting and lets the propeller settle back to cruise.
+
+| NX 42 maneuver | How to fly it |
+|---|---|
+| Loop | Hold **↓**, **Num 5** or full back stick through the climb, over the top and down. Ease off as the nose comes level. Allow about five seconds. |
+| Aileron roll | Hold **←** or **→**, **Num 4** or **6**, or full sideways stick. Centre as the wings come level after about two seconds. |
+| Inverted flight | Release halfway through a roll, or level out at the top of a loop. Roll another half turn to return upright. Pulling back while inverted takes you toward the ground. |
+| Barrel roll | Pull back and roll together. Keep both inputs in through the turn, then ease off as you return upright. |
+| Half loop and roll | Release at the top of a half loop, then roll upright to fly the opposite heading. Reverse the order for a descending turn with plenty of room below. |
+
+In the K-61, build at least **35 kt** of forward airspeed and climb above
+**46 m** with the rotor at speed. Practise higher, around 100 m. Keep
+**W** or **RT** held and move from forward cyclic to hard left or right
+for a roll, or pull all the way back for a flip. Keep the input through
+the rotation, then centre or push forward to resume translation. The
+rotor loses lift upside down. Complete the rotation promptly.
+
+The chase camera opens up with speed. The cockpit moves with the aircraft
+even when inverted. Use the motion blur icon beside the moon to toggle
+the shutter separately. Reduced motion turns off blur, condensation
+trails, speed zoom and camera vibration.
+
+**Crossing to Coppercross.** Select Breakwater for an 8.4 km hop or
+Coppercross for the full 16.4 km flight. Fly west along the channel,
+keeping the high mountains to your left. The shorter Breakwater strip
+is a diversion between the two coasts. After passing it, look for the
+valley running inland from the far shore. Runway 27 is 720 m long.
+Helicopter pilots can aim for the marked pad west of the taxiway.
+
+For longer trips, climb at least 22 m above the ground,
+release the controls and tap **J** or **D-pad right**. Cruise uses normal
+stick, pedal and power inputs to bank onto course, correct for wind,
+climb and descend. You can look around or switch cameras. Move a flight
+control, change destination or tap the switch again to disconnect.
+It also releases on an engine failure or stall. The helicopter needs a leg
+of at least 2.2 km. The plane needs 2.2 km of east–west separation, an
+east–west runway and at least 18 m/s of ground speed. Watch the terrain throughout the flight.
+
+Take over on final. The NX 42 hands back control about 510 m before the
+threshold. Follow the centreline, reduce power on the approach cue and
+brake through touchdown. The K-61 hands back control 210 m from the pad.
+Continue forward, allow room for the flare and descend in a hover.
+
+At Coppercross, come to a stop and climb out. Follow the arrow on foot to
+the arrivals hall across the apron. Press **F** or **Y** at the marked doors
+to enter the live market. To return, open the field controls with **B**
+and select **Airfield**. If a plane or helicopter is still available on
+the field, you return on foot at the hall. Follow the marker back to a
+pilot door. **M** or **D-pad up** switches directions between the market
+and the nearest available aircraft. If the last one has left, you return
+on foot at Kestrel.
+
+The flight scene uses the city's street grid and building generator for its exteriors.
+The market session loads separately with residents, destructible interiors
+and street vehicles. The aircraft stays with the airfield.
+
+**Power loss and hard landings.** Practise with height to spare. Cut fuel
+with **K** or **D-pad down**. The K-61 turbine spins down independently
+of the rotor. Hold **S** or **LT** to keep air flowing up through the
+blades, then raise collective in the last few metres to cushion the landing.
+The flare spends stored rotor energy. Pulling early leaves less for touchdown.
+The NX 42 trims into a glide with its propeller windmilling. A steep turn or
+an abrupt pull can stall the wing even above the straight-flight stall speed.
+Lower the nose, level the wings and add power as the buffet subsides.
+
+Press **R** or **X** to restart a healthy engine. A tip strike or hard landing
+can damage the aircraft and trip the engine. Stay with the aircraft, brake
+to a stop, then exit at the door or wait for the restart prompt. If the
+step is blocked, wait for the engine to cool before restarting to move
+clear. A severe runway impact folds the nose strut and leaves dust where
+the plane hit. A ditching sends up spray and a wave as the hull settles.
+If you brush a hangar roof in a powered hover, raise collective to lift
+clear. An engine-out impact there leaves the helicopter on the roof.
+After a crash, rescue brings you back to the apron on foot.
 
 ### Room and renderer
 
@@ -381,10 +510,16 @@ a steep or fast impact returns the pilot to the apron on foot.
   placement and aircraft doors all use the same metre coordinates.
 - [Fleet ownership](../server/rooms/src/zone/airfield.rs) transfers between
   a parked room entity and its pilot. A player's four additional state
-  words encode engine and phase, attitude, course and approach to the door.
+  words encode engine and phase, attitude, course and either the approach
+  to the door or the engine speed, damage, impact and flow separation.
   To fit the 32-field player update mask alongside companions, the room
   sends the engine word in `motor` and the last three as little-endian
   bytes in `instruments`. An empty byte string means all three are zero.
+  During [aerobatics](../server/sim/src/mobpit/airfield/dynamics/aerobatics.rs)
+  the door timer byte carries both signed stick deflections.
+  [Body-axis rotations](../server/sim/src/mobpit/airfield/attitude.rs)
+  cross the vertical and the roll seam. The [camera](src/aviation/attitude.rs)
+  interpolates orientations and carries the chase frame around a loop.
   The client predicts flight and the interaction meter. A room snapshot
   confirms ownership changes and shutdown. Parked positions survive room
   sleep. A reconnect within grace keeps the existing seat.
@@ -399,14 +534,28 @@ a steep or fast impact returns the pilot to the apron on foot.
 - [WebGPU](src/render/flight.rs) handles the cockpit gauges and moving map,
   livery, runway markings, atmosphere, ground materials, forest instances,
   canopy shadows, runway lights, headlamp spill, rotor exposure and shadow,
-  tyre smoke, downwash and FFT sea.
+  tyre smoke, downwash and FFT sea. The [air mass](../server/sim/src/mobpit/airfield/wind.rs)
+  supplies the shower footprints to the map, atmosphere and aircraft.
+  The GPU projects the rain over the actual sight line. The moving blades
+  and the [cleared arcs](src/render/flight/glazing.wgsl) follow the same
+  curved glass as the procedural shell. The airframe, transparent parts
+  and [airport](src/render/flight/terminal.wgsl) use separate programs
+  to keep the instrument code out of the glazing and buildings. At dusk
+  the moon shares the daytime shadow direction. The ground and aircraft
+  use the same nine pairs of [floodlights](src/render/flight/lighting.wgsl)
+  as the hangars and arrivals canopy.
   One indexed 8 × 8 tile repeats over the land. The vertex shader reads
   each instance's grid coordinates, height and slope. A [compute pass](src/render/flight/horizon.wgsl)
   traces the sun and sky visibility and computes normals once per field.
   The ground, grass, trees and aircraft share that shading. A compact
   uniform block supplies the moving aircraft transforms and instruments.
+  The [shutter](src/render/flight/shutter.wgsl) uses scene depth and the
+  last camera projection to blur moving scenery while keeping the cockpit,
+  aircraft and interface clear. [Tip vortices](src/render/flight/wash.wgsl)
+  use the last 16 wing positions and disperse in the local wind.
   The [Wasm worklet](audio/src/flight.rs)
-  synthesizes engine, airflow and mechanical sounds from those same aircraft.
+  synthesizes engine, airflow, rain and mechanical sounds from those same
+  aircraft. Pressure, sideslip and clearance change the wind during a pass.
 - The [browser scenario](../client/tests/mobpit-flight-browser.mjs) drives
   a keyboard and an emulated standard controller through real room inputs.
   Run `node --test tests/mobpit-flight-browser.mjs` from the client
@@ -693,9 +842,9 @@ measurements.
 ### Excavation
 
 Try two **Z** shots from the [riverbank](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.5.4&toward=west&hour=10.5&weather=clear&season=summer&grass=lush).
-The first strips away paving and grass and exposes the soil. Cut through a
-bank or reach the water table at −2 m and the connected hollow floods.
-You can walk down into a dry cut and swim out of a deep one.
+The first strips away paving and grass and exposes the soil. Blow through
+the bank to watch water advance. Deep inland cuts start to seep when
+the unlined bed drops below the water table at −7.5 m.
 
 **Shift + Z** fires a demolition charge at the same target. Its horizontal
 reach is about 5.3 m compared with 2.85 m for a regular charge. The room
@@ -709,21 +858,31 @@ extends the passage under the road. Look up and press **Z** to blow out
 a skylight, or aim uphill at the far wall and press **Shift + X** to
 cut a way out. Breaking into the river can flood the passage.
 
-[Loose earth](../server/sim/src/mobpit/earth.rs) has up to 32 layers of
-50 × 50 × 10 cm voxels. Each column can retain one supported roof above
-the floor. The [simulation](../server/sim/src/mobpit/earth/gallery.rs)
+[Loose earth](../server/sim/src/mobpit/earth.rs) has up to 110 layers of
+50 × 50 × 10 cm voxels. [Solid spans](../server/sim/src/mobpit/earth/column.rs)
+leave room for up to five passages under the same road. The
+[simulation](../server/sim/src/mobpit/earth/gallery.rs)
 checks for overlapping rock leading back to a bank after every cut.
-Flooding or cutting away the supports can bring the roof down. The
+Cutting away the supports can bring a roof down. The
 [mesh](src/terrain_mesh.rs), collision boxes and [third-person camera](../server/sim/src/mobpit/earth/camera.rs)
-use the same remaining spans. The room sends runs of missing layers
-with one extra byte per roofed post.
+use the same remaining spans. Shallow cuts retain the original compact
+format. A deeper stack adds the thickness and spacing of the remaining rock.
 
-Open cuts and water connections cross room boundaries. Both sides
+Open cuts, covered passages and water connections cross room boundaries. Both sides
 share the [same soil samples](../server/sim/src/mobpit/earth/border.rs)
-for two metres either side of an opening. A new report can deepen the
-floor or connect it to water. Late reports cannot refill a cut with
-soil. Tunnels stop at this strip. Bedrock, corners, crags, caverns,
+for two metres either side of an opening. Late reports cannot refill a
+cut with soil. Bedrock, corners, crags, caverns,
 temple floors and fixed foundations stay solid.
+
+[Water](../server/sim/src/mobpit/earth/water.rs) flows in steps of
+100 ms. Each millimetre over a post represents a quarter litre.
+An isolated pond spreads the same volume over its new bed. Only
+groundwater, flowing rivers and the open sea can supply more. Neighbours
+acknowledge cumulative transfers so a retried message cannot add the
+same water twice. The room replicates local surface heights separately
+from the cuts. The [water material](src/render/water/pools.wgsl)
+interpolates between samples and shades the moving front on the
+resident mesh. Joining a room mid-flow starts at its current levels.
 
 On receipt, the movement and aim caches use the authoritative soil.
 Movement also checks the replica on the first replay of a new tick

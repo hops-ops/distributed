@@ -114,6 +114,8 @@ pub const DIAL: u8 = 7;
 pub const LACQUER: u8 = 8;
 /// Old bronze, green with age. That of an iron railing is one less.
 pub const BRONZE: u8 = 65;
+/// Iron out of the forge that stood in the rain. What is hollow is full of coals.
+pub const COALS: u8 = 72;
 /// Leaf of gold, on the letters over a shop.
 pub const GILT: u8 = 66;
 /// Of tin: the shade of a lamp, which hangs, and from the last one on drums that

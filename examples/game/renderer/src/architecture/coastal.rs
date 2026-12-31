@@ -3,6 +3,7 @@
 //! same strata, hue, fracture positions and profile along the shared face.
 use super::boundary::{self, Span};
 use super::*;
+use game_sim::mobpit::boundary::JAMB;
 
 #[cfg(test)]
 fn survey_wall(ctx: &PitRoomContext, piece: &WallPiece) -> Option<Span> {
@@ -22,208 +23,244 @@ struct Section {
     seam: Point,
 }
 
-impl Span {
-    fn rock(self, mesh: &mut Architecture, frame: &WallFrame, seam_sign: f32) {
-        let mut rng = Random::new(self.seed ^ 21913);
-        let palette = Palette::for_region(region(self.biome));
-        let marine = self.sea > 0.25;
-        let sandstone = self.biome == 1 || (marine && self.biome != 0 && rng.sample() > 0.23);
-        let rock = if sandstone {
-            blend(
-                palette.rock,
-                [0.88, 0.69, 0.45],
-                if marine { 0.75 } else { 0.40 },
-            )
-        } else if marine {
-            blend(palette.rock, [0.53, 0.62, 0.64], 0.71)
-        } else {
-            blend(
-                palette.rock,
-                palette.stone,
-                if self.biome == 0 { 0.23 } else { 0.35 },
-            )
-        };
-        let bed = BASIN.level() - 0.27;
-        let phase = rng.range(0., std::f32::consts::TAU);
-        let count = (frame.length / rng.range(0.83, 1.36)).ceil() as usize;
-        let step = frame.length / count as f32;
-        let half = frame.length * 0.5;
-        let depth = frame.depth * 0.5;
-        let outer = -seam_sign;
-        let mut sections = Vec::with_capacity(count + 1);
-        for i in 0..=count {
-            let end = i == 0 || i == count;
-            let x = -half
-                + step * i as f32
-                + if end {
-                    0.
-                } else {
-                    rng.range(-0.31, 0.31) * step
-                };
-            let fracture = (x * 0.46 + phase).sin();
-            let strata = if !marine && self.biome == 0 {
-                0.15
+fn rock(span: Span, mesh: &mut Architecture, frame: &WallFrame, seam_sign: f32) {
+    let mut rng = Random::new(span.seed ^ 21913);
+    let palette = Palette::for_region(region(span.biome));
+    let marine = span.sea > 0.25;
+    let sandstone = span.biome == 1 || (marine && span.biome != 0 && rng.sample() > 0.23);
+    let rock = if sandstone {
+        blend(
+            palette.rock,
+            [0.88, 0.69, 0.45],
+            if marine { 0.75 } else { 0.40 },
+        )
+    } else if marine {
+        blend(palette.rock, [0.53, 0.62, 0.64], 0.71)
+    } else {
+        blend(
+            palette.rock,
+            palette.stone,
+            if span.biome == 0 { 0.23 } else { 0.35 },
+        )
+    };
+    let bed = BASIN.level() - 0.27;
+    let phase = rng.range(0., std::f32::consts::TAU);
+    let count = (frame.length / rng.range(0.83, 1.36)).ceil() as usize;
+    let step = frame.length / count as f32;
+    let half = frame.length * 0.5;
+    let depth = frame.depth * 0.5;
+    let outer = -seam_sign;
+    let mut sections = Vec::with_capacity(count + 1);
+    for i in 0..=count {
+        let end = i == 0 || i == count;
+        let x = -half
+            + step * i as f32
+            + if end {
+                0.
             } else {
-                0.105
-            } * (x * 0.36 + phase).sin()
-                + 0.06 * x / half
-                + rng.range(-0.035, 0.035);
-            let peak = if end {
-                WALL_HEIGHT
-            } else {
-                // A broad ledge alternates with short fractured ridges.
-                // Some of the crests still reach the exact wall height.
-                WALL_HEIGHT
-                    - if marine {
-                        (0.05 + 0.17 * fracture.abs()) * rng.range(0.25, 1.)
-                    } else {
-                        0.
-                    }
+                rng.range(-0.31, 0.31) * step
             };
-            let shoulder = if end {
-                peak
-            } else {
-                peak - rng.range(0.045, 0.22)
-            };
-            let heights = [
-                bed,
-                -0.51,
-                -0.30 + strata * 0.32,
-                -0.09 + strata,
-                0.18 + strata,
-                0.45 + strata * 1.3,
-                0.51 + strata * 1.3,
-                0.88 + strata,
-                (1.17 + strata).min(shoulder - 0.07),
-                shoulder,
-            ];
-            let face = std::array::from_fn(|j| {
-                // Slight erosion at the tide and deeper, irregular joints at
-                // the soft stratum. The broader ridges stay within 7 cm of
-                // the collider, and each end meets the solid pier.
-                let cut = if end {
-                    0.
-                } else {
-                    match j {
-                        0 | 1 | 4 | 7 => rng.range(0., 0.021),
-                        2 | 3 | 6 => rng.range(0.06, 0.11),
-                        _ => rng.range(0.008, 0.062),
-                    }
-                };
-                let slip = if end {
-                    0.
-                } else {
-                    rng.range(-0.11, 0.11) * step
-                };
-                frame.point([x + slip, heights[j], outer * (depth - cut)])
-            });
-            sections.push(Section {
-                face,
-                ridge: frame.point([
-                    x,
-                    if end || marine {
-                        peak
-                    } else {
-                        peak - rng.range(0.025, 0.11)
-                    },
-                    0.,
-                ]),
-                seam: frame.point([x, peak, seam_sign * depth]),
-            });
-        }
-        // A weathered rock surface has bands of different minerals, but the
-        // shift in height, depth and color around a joint breaks repetition.
-        let salt = blend(rock, [0.94, 0.85, 0.67], if marine { 0.33 } else { 0.12 });
-        let tidal = blend(
-            tint(rock, if marine { 0.54 } else { 0.73 - self.wet * 0.13 }),
-            [0.24, 0.35, 0.29],
-            if marine { 0.42 } else { 0.18 + self.wet * 0.22 },
-        );
-        let clay = if sandstone {
-            blend(rock, [0.44, 0.29, 0.16], 0.46)
+        let fracture = (x * 0.46 + phase).sin();
+        let strata = if !marine && span.biome == 0 {
+            0.15
         } else {
-            blend(rock, [0.29, 0.35, 0.39], 0.55)
+            0.105
+        } * (x * 0.36 + phase).sin()
+            + 0.06 * x / half
+            + rng.range(-0.035, 0.035);
+        let peak = if end {
+            WALL_HEIGHT
+        } else {
+            // A broad ledge alternates with short fractured ridges.
+            // Some of the crests still reach the exact wall height.
+            WALL_HEIGHT
+                - if marine {
+                    (0.05 + 0.17 * fracture.abs()) * rng.range(0.25, 1.)
+                } else {
+                    0.
+                }
         };
-        let band = [
-            tint(tidal, 0.67),
-            tidal,
-            tint(tidal, 0.87),
-            blend(rock, tidal, 0.24),
-            tint(rock, 1.10),
-            clay,
-            salt,
-            rock,
-            blend(clay, salt, 0.65),
+        let shoulder = if end {
+            peak
+        } else {
+            peak - rng.range(0.045, 0.22)
+        };
+        let heights = [
+            bed,
+            -0.51,
+            -0.30 + strata * 0.32,
+            -0.09 + strata,
+            0.18 + strata,
+            0.45 + strata * 1.3,
+            0.51 + strata * 1.3,
+            0.88 + strata,
+            (1.17 + strata).min(shoulder - 0.07),
+            shoulder,
         ];
-        let surface = Surface::Rock;
-        for pair in sections.windows(2) {
-            let (a, b) = (&pair[0], &pair[1]);
-            let weather = rng.range(0.78, 1.14);
-            for (j, &pigment) in band.iter().enumerate() {
-                let color = if !marine && self.biome == 2 && j >= 5 {
-                    blend(
-                        tint(pigment, weather * rng.range(0.87, 1.12)),
-                        palette.moss,
-                        rng.range(0., 0.16 + self.wet * 0.18),
-                    )
+        let face = std::array::from_fn(|j| {
+            // Slight erosion at the tide and deeper, irregular joints at
+            // the soft stratum. The broader ridges stay within 7 cm of
+            // the collider, and each end meets the solid pier.
+            let cut = if end {
+                0.
+            } else {
+                match j {
+                    0 | 1 | 4 | 7 => rng.range(0., 0.021),
+                    2 | 3 | 6 => rng.range(0.06, 0.11),
+                    _ => rng.range(0.008, 0.062),
+                }
+            };
+            let slip = if end {
+                0.
+            } else {
+                rng.range(-0.11, 0.11) * step
+            };
+            frame.point([x + slip, heights[j], outer * (depth - cut)])
+        });
+        sections.push(Section {
+            face,
+            ridge: frame.point([
+                x,
+                if end || marine {
+                    peak
                 } else {
-                    tint(pigment, weather * rng.range(0.87, 1.12))
-                };
-                let mut face = [a.face[j], b.face[j], b.face[j + 1], a.face[j + 1]];
-                if outer < 0. {
-                    face.reverse();
-                }
-                // Split uneven sedimentary bedding into individual facets.
-                mesh.face_as(&face[..3], color, surface);
-                mesh.face_as(
-                    &[face[0], face[2], face[3]],
-                    tint(color, rng.range(0.87, 1.08)),
-                    surface,
-                );
-            }
-            let lichen = blend(
-                rock,
-                palette.moss,
-                rng.range(0.05, if marine { 0.35 } else { 0.23 + self.wet * 0.24 }),
-            );
-            for (mut cap, color) in [
-                ([a.seam, b.seam, b.ridge, a.ridge], tint(rock, weather)),
-                (
-                    [a.ridge, b.ridge, b.face[LEVELS - 1], a.face[LEVELS - 1]],
-                    tint(lichen, weather),
-                ),
-            ] {
-                if outer > 0. {
-                    cap.reverse();
-                }
-                mesh.face_as(&cap[..3], color, surface);
-                mesh.face_as(&[cap[0], cap[2], cap[3]], tint(color, 0.94), surface);
-            }
-            // The shared inner face has matching height at every station.
-            // Close the strip when its neighbor is outside the render window.
-            let seam_base = |p: Point| [p[0], bed, p[2]];
-            let mut back = [seam_base(a.seam), seam_base(b.seam), b.seam, a.seam];
-            if outer > 0. {
-                back.reverse();
-            }
-            mesh.face_as(&back, tint(rock, 0.72), surface);
-        }
-        for (i, s) in [sections.first().unwrap(), sections.last().unwrap()]
-            .into_iter()
-            .enumerate()
-        {
-            let mut end = [
-                s.face[0],
-                s.face[LEVELS - 1],
-                s.seam,
-                [s.seam[0], bed, s.seam[2]],
-            ];
-            if (i == 0) != (outer > 0.) {
-                end.reverse();
-            }
-            mesh.face_as(&end, rock, surface);
-        }
+                    peak - rng.range(0.025, 0.11)
+                },
+                0.,
+            ]),
+            seam: frame.point([x, peak, seam_sign * depth]),
+        });
     }
+    // A weathered rock surface has bands of different minerals, but the
+    // shift in height, depth and color around a joint breaks repetition.
+    let salt = blend(rock, [0.94, 0.85, 0.67], if marine { 0.33 } else { 0.12 });
+    let tidal = blend(
+        tint(rock, if marine { 0.54 } else { 0.73 - span.wet * 0.13 }),
+        [0.24, 0.35, 0.29],
+        if marine { 0.42 } else { 0.18 + span.wet * 0.22 },
+    );
+    let clay = if sandstone {
+        blend(rock, [0.44, 0.29, 0.16], 0.46)
+    } else {
+        blend(rock, [0.29, 0.35, 0.39], 0.55)
+    };
+    let band = [
+        tint(tidal, 0.67),
+        tidal,
+        tint(tidal, 0.87),
+        blend(rock, tidal, 0.24),
+        tint(rock, 1.10),
+        clay,
+        salt,
+        rock,
+        blend(clay, salt, 0.65),
+    ];
+    let surface = Surface::Rock;
+    for pair in sections.windows(2) {
+        let (a, b) = (&pair[0], &pair[1]);
+        let weather = rng.range(0.78, 1.14);
+        for (j, &pigment) in band.iter().enumerate() {
+            let color = if !marine && span.biome == 2 && j >= 5 {
+                blend(
+                    tint(pigment, weather * rng.range(0.87, 1.12)),
+                    palette.moss,
+                    rng.range(0., 0.16 + span.wet * 0.18),
+                )
+            } else {
+                tint(pigment, weather * rng.range(0.87, 1.12))
+            };
+            let mut face = [a.face[j], b.face[j], b.face[j + 1], a.face[j + 1]];
+            if outer < 0. {
+                face.reverse();
+            }
+            // Split uneven sedimentary bedding into individual facets.
+            mesh.face_as(&face[..3], color, surface);
+            mesh.face_as(
+                &[face[0], face[2], face[3]],
+                tint(color, rng.range(0.87, 1.08)),
+                surface,
+            );
+        }
+        let lichen = blend(
+            rock,
+            palette.moss,
+            rng.range(0.05, if marine { 0.35 } else { 0.23 + span.wet * 0.24 }),
+        );
+        for (mut cap, color) in [
+            ([a.seam, b.seam, b.ridge, a.ridge], tint(rock, weather)),
+            (
+                [a.ridge, b.ridge, b.face[LEVELS - 1], a.face[LEVELS - 1]],
+                tint(lichen, weather),
+            ),
+        ] {
+            if outer > 0. {
+                cap.reverse();
+            }
+            mesh.face_as(&cap[..3], color, surface);
+            mesh.face_as(&[cap[0], cap[2], cap[3]], tint(color, 0.94), surface);
+        }
+        // The shared inner face has matching height at every station.
+        // Close the strip when its neighbor is outside the render window.
+        let seam_base = |p: Point| [p[0], bed, p[2]];
+        let mut back = [seam_base(a.seam), seam_base(b.seam), b.seam, a.seam];
+        if outer > 0. {
+            back.reverse();
+        }
+        mesh.face_as(&back, tint(rock, 0.72), surface);
+    }
+    for (i, s) in [sections.first().unwrap(), sections.last().unwrap()]
+        .into_iter()
+        .enumerate()
+    {
+        let mut end = [
+            s.face[0],
+            s.face[LEVELS - 1],
+            s.seam,
+            [s.seam[0], bed, s.seam[2]],
+        ];
+        if (i == 0) != (outer > 0.) {
+            end.reverse();
+        }
+        mesh.face_as(&end, rock, surface);
+    }
+}
+
+/// Which way along a wall leads away from the middle of its side.
+fn outward(piece: &WallPiece) -> f32 {
+    let along = if piece.width >= piece.depth {
+        piece.x
+    } else {
+        piece.y
+    };
+    along.signum() as f32
+}
+
+/// What the gate of a side stands on, at the end of a piece of wall.
+pub(super) fn jamb(
+    piece: &WallPiece,
+    seed: u32,
+    gate: Option<(Point, f32, u8, boundary::GateKind)>,
+    mesh: &mut Architecture,
+    mut record_finish: impl FnMut(std::ops::Range<usize>, u8),
+) {
+    let Some((_, _, biome, kind)) = gate else {
+        return;
+    };
+    let frame = WallFrame::new(piece);
+    let frame = WallFrame {
+        origin: frame.point([-outward(piece) * (frame.length - JAMB) * 0.5, 0., 0.]),
+        length: JAMB,
+        ..frame
+    };
+    let owner = Palette::for_region(region(biome));
+    // Keep the trim continuous to the paired gateway.
+    let first = mesh.materials.len();
+    let rng = &mut Random::new(seed ^ 741);
+    match kind {
+        boundary::GateKind::Arch => frame.wall(mesh, &owner, rng),
+        boundary::GateKind::Lintel => frame.rural(mesh, &owner, rng),
+    }
+    record_finish(first..mesh.materials.len(), biome);
 }
 
 /// Preserve the innermost masonry jamb when it carries an arch. The edge
@@ -241,39 +278,19 @@ pub(super) fn emit(
     } else {
         piece.x.signum() as f32
     };
-    let along_sign = if frame.along_x {
-        piece.x.signum()
-    } else {
-        piece.y.signum()
-    } as f32;
-    let jamb = if gate.is_some() { 0.92 } else { 0. };
-    if let Some((_, _, biome, kind)) = gate {
-        let jamb_frame = WallFrame {
-            origin: frame.point([-along_sign * (frame.length - jamb) * 0.5, 0., 0.]),
-            length: jamb,
-            ..frame
-        };
-        let owner = Palette::for_region(region(biome));
-        // Keep the trim continuous to the paired gateway.
-        let first = mesh.materials.len();
-        let rng = &mut Random::new(coast.seed ^ 741);
-        match kind {
-            boundary::GateKind::Arch => jamb_frame.wall(mesh, &owner, rng),
-            boundary::GateKind::Lintel => jamb_frame.rural(mesh, &owner, rng),
-        }
-        record_finish(first..mesh.materials.len(), biome);
-    }
+    let foot = if gate.is_some() { JAMB } else { 0. };
+    jamb(piece, coast.seed, gate, mesh, &mut record_finish);
     let rock_frame = WallFrame {
-        origin: frame.point([along_sign * jamb * 0.5, 0., 0.]),
-        length: frame.length - jamb,
+        origin: frame.point([outward(piece) * foot * 0.5, 0., 0.]),
+        length: frame.length - foot,
         ..frame
     };
-    if coast.sea > 0.25 {
-        coast.rock(mesh, &rock_frame, seam_sign);
+    if coast.is_cliff() {
+        rock(coast, mesh, &rock_frame, seam_sign);
         return;
     }
     let first = mesh.materials.len();
-    coast.drystone(mesh, &rock_frame, seam_sign);
+    drystone::drystone(coast, mesh, &rock_frame, seam_sign);
     record_finish(first..mesh.materials.len(), coast.biome);
 }
 
@@ -349,7 +366,7 @@ mod tests {
                 let coast = survey_wall(&ctx, &piece).unwrap();
                 let build = |sign| {
                     let mut mesh = Architecture::default();
-                    coast.rock(&mut mesh, &frame, sign);
+                    rock(coast, &mut mesh, &frame, sign);
                     mesh
                 };
                 let a = build(1.);

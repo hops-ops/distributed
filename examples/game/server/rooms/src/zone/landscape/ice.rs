@@ -25,9 +25,8 @@ impl Landscape {
         }
     }
 
-    /// Open the water column above an underwater detonation and any ponds
-    /// it just filled. Cold water needs time to freeze. A bank breach can
-    /// flood a sealed depression several plates away from the impact.
+    /// Open ice over an underwater detonation. Only the water present
+    /// now can fracture. The front may reach other plates much later.
     pub(super) fn blast_plates(
         &self,
         [x, y, z]: [f32; 3],
@@ -44,7 +43,9 @@ impl Landscape {
         let line = living::ice_line(self.context.seed, self.last_ms as f64 * 0.001);
         let mut plates = 0;
         for (i, (&prior, &h)) in old.samples().iter().zip(bed.samples()).enumerate() {
-            if h < rooms::drainage::REEF_FLOOR || h + 0.035 >= high || movement.dry_cuts().sealed(i)
+            if h < rooms::earth::BEDROCK - 0.01
+                || h + 0.035 >= high
+                || movement.dry_cuts().sealed(i)
             {
                 continue;
             }
@@ -67,7 +68,9 @@ impl Landscape {
             if plates & bit != 0 {
                 continue;
             }
-            let level = self.field.at(living::uv([a, b]));
+            let level = movement
+                .dry_cuts()
+                .level([a, b], self.field.at(living::uv([a, b])));
             if h + 0.035 >= level {
                 continue;
             }
@@ -90,7 +93,34 @@ impl Landscape {
         radius: f32,
         movement: &RoomMovement,
     ) -> bool {
-        let mut plates = self.blast_plates(at, radius, ctx.colliders(), movement);
+        let plates = self.blast_plates(at, radius, ctx.colliders(), movement);
+        self.open_plates(ctx, plates)
+    }
+
+    /// Newly arrived water takes time to freeze, including water from
+    /// the next room. Don't reopen plates on every tick of a full pond.
+    pub(in super::super) fn flood(
+        &mut self,
+        ctx: &mut Ctx<'_, MobPit>,
+        runoff: &rooms::earth::Runoff,
+        movement: &RoomMovement,
+    ) {
+        let line = living::ice_line(self.context.seed, self.last_ms as f64 * 0.001);
+        let mut plates = 0;
+        for (point, level) in runoff.newly_wet(self.dry.pools(), 0.035) {
+            let bit = 1u64 << living::ice_cell(point);
+            if plates & bit == 0
+                && living::IceSite::new(&self.context, point).fraction(line, level)
+                    >= living::SOLID_COVER
+            {
+                plates |= bit;
+            }
+        }
+        self.dry = movement.dry_cuts().clone();
+        self.open_plates(ctx, plates);
+    }
+
+    fn open_plates(&mut self, ctx: &mut Ctx<'_, MobPit>, mut plates: u64) -> bool {
         let before = self.cracks;
         let until = self.second.saturating_add(CRACK_SECONDS);
         while plates != 0 {

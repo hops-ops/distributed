@@ -241,6 +241,8 @@ try {
 	for (const name of names) {
 		const [zone, params] = routes[name];
 		if (shadows) params.shadows = shadows;
+		// For comparisons, such as MOBPIT_PERF_PARAMS=wildlife=0.
+		Object.assign(params, Object.fromEntries(new URLSearchParams(process.env.MOBPIT_PERF_PARAMS ?? '')));
 		const retina = name === 'retina' || name === 'metal';
 		const count = retina ? 1080 : 360;
 		const { page, errors } = await openPit(harness, 'webgpu', 'Perf', zone, params, undefined, {

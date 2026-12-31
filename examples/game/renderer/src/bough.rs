@@ -143,7 +143,7 @@ impl Boughs {
         }
     }
 
-    /// Two rows for each, as wood/spray.wgsl reads them: the foot and the age, then the
+    /// Two rows for each, as wood/bough.wgsl reads them: the foot and the age, then the
     /// end and how bare the bough is still.
     pub fn rows(&self) -> [[f32; 4]; 2 * FALLS] {
         let mut rows = [[0.; 4]; _];

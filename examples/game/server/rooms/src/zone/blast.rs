@@ -6,7 +6,7 @@ use rooms::earth::RADIUS;
 
 /// How much more is in a demolition charge. It reaches as many times further as
 /// the cube root of that.
-const BOMB: f32 = 40.;
+pub(super) const BOMB: f32 = 40.;
 
 pub(super) struct Charge {
     player: PlayerId,
@@ -50,8 +50,9 @@ impl Charge {
             [dx, dy, aim - z - 0.01]
         };
         let hit = solids.raycast(&Ray::new(self.from, dir, 22.).mask(LASER_MASK))?;
-        // Each cell owns only its interior, never the simulated overlap.
-        (hit.point[0].abs().max(hit.point[1].abs()) <= movement::HALF).then_some(hit.point)
+        // Each cell owns only its interior, never the simulated overlap. The face of a
+        // wall on the other side is right at the line.
+        (hit.point[0].abs().max(hit.point[1].abs()) <= movement::HALF + 0.01).then_some(hit.point)
     }
 }
 
@@ -120,9 +121,18 @@ impl MobPit {
             // A state transfer is not a second explosion. Damage, effects
             // and timed ice fractures belong to the original detonation.
             self.earth = self.movement.cuts().pack();
+            self.recut_water();
             self.refresh_ground(ctx);
             self.publish_passages(ctx, &prior, &updates);
         }
+    }
+
+    pub(super) fn recut_water(&mut self) {
+        self.runoff.recut_at(
+            &mut self.movement,
+            |p| self.landscape.regional_level(p),
+            self.landscape.survey_time(),
+        );
     }
 
     pub(super) fn refresh_ground(&mut self, ctx: &mut Ctx<'_, Self>) {
@@ -196,6 +206,7 @@ impl MobPit {
         if let Some(ruin) = &mut self.ruin {
             ruin.blast(by.clone(), at, charge.power);
         }
+        self.blast_next_door(ctx, charge.player, at, charge.power);
         if let Some(bore) = bore {
             let prior = self.movement.cuts().clone();
             self.movement.set_cuts(bore.cuts);
@@ -246,6 +257,7 @@ impl MobPit {
         by: Killer,
         prior: &rooms::earth::Excavation,
     ) {
+        self.recut_water();
         // Both ice and rubble need the old floor until they have compared
         // it to the new one. The collider swap refreshes all supports.
         self.landscape.shatter(ctx, at, radius, &self.movement);
@@ -376,6 +388,77 @@ mod tests {
     }
 
     #[test]
+    fn a_sleeping_room_remembers_a_middle_floor_and_loads_a_single_level_save() {
+        let clock = ManualClock::new().with_unix_origin_ms(1_798_011_322_000);
+        let zone = "pit.4.0";
+        let host = || {
+            ZoneHost::<MobPit>::new(
+                zone,
+                HostConfig::default(),
+                Arc::new(clock.clone()),
+                RoomConfig::for_zone(zone, rooms::DEFAULT_SEED).unwrap(),
+            )
+        };
+        let join = |room: &mut ZoneHost<MobPit>, name: &str| {
+            let claims = TicketClaims::new(name, zone, u64::MAX, name, Role::Player);
+            let distributed_game::Viewer::Player(player) =
+                room.join(&claims, 0, "").unwrap().viewer
+            else {
+                panic!("player")
+            };
+            player
+        };
+        let mut room = host();
+        let player = join(&mut room, "wayfarer");
+        let pit = room.zone_mut();
+        let walk = &mut pit.movement;
+        let (cx, cy) = (0., 4.);
+        let mut drill = |x: f32, y: f32, dir: [f32; 3]| {
+            let z = walk.ground().ground_at([x, y], GROUND_MASK).unwrap().height;
+            let route = walk
+                .plan_bore([x, y, z], dir, dir[2] < 0., &walk.colliders())
+                .unwrap();
+            walk.set_cuts(route.cuts);
+        };
+        // A pitched drive from the east passes beneath a level one
+        // from the north and both still have their own ceilings.
+        for x in [15., 9., 3.] {
+            drill(x, cy, [-1., 0., -0.5]);
+        }
+        for y in [13., 7.] {
+            drill(cx, y, [0., -1., 0.]);
+        }
+        let bed = walk.terrain();
+        let roofs: Vec<_> = walk.cuts().roofs_at(&bed.heights, [cx, cy]).collect();
+        assert_eq!(roofs.len(), 2, "{roofs:?}");
+        let mid = roofs[1].top;
+        let lower = bed.surface(cx, cy).unwrap().0;
+        pit.earth = walk.cuts().pack();
+        pit.recut_water();
+        pit.place_player(player, cx, cy);
+        pit.players.get_mut(&player).unwrap().state.z = mid;
+        let bytes = room.hibernate_state().unwrap();
+        for (hint, level) in [
+            (None, mid),
+            (Some(true), lower),
+            (Some(false), roofs[0].top),
+        ] {
+            let mut json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            if let Some(old) = hint {
+                json["parked"][0]["underground"] = old.into();
+            }
+            let mut next = host();
+            next.restore(&serde_json::to_vec(&json).unwrap(), "");
+            let returned = join(&mut next, "wayfarer");
+            let state = next.zone().players[&returned].state;
+            assert!(
+                (state.z - level).abs() < 0.02,
+                "{hint:?} restored at {state:?} instead of {level}"
+            );
+        }
+    }
+
+    #[test]
     fn a_sleeping_room_remembers_who_was_under_the_road() {
         let clock = ManualClock::new().with_unix_origin_ms(1_798_011_322_000);
         let zone = "pit.4.0";
@@ -502,6 +585,49 @@ mod tests {
         assert_eq!((small.1, bomb.1), (FIRE_COOLDOWN, BOMB_COOLDOWN));
         // The large crater reaches where the ground beside a small one stands.
         assert!(bomb.2 > small.2 + 0.2, "{small:?} {bomb:?}");
+    }
+
+    #[test]
+    fn a_drawdown_replicates_without_recutting_the_floor_and_wakes_at_the_last_level() {
+        let clock = ManualClock::new().with_unix_origin_ms(1_798_011_322_000);
+        let zone = "pit.0.0";
+        let host = || {
+            let config = RoomConfig::for_zone(zone, rooms::DEFAULT_SEED).unwrap();
+            ZoneHost::<MobPit>::new(zone, HostConfig::default(), Arc::new(clock.clone()), config)
+        };
+        let mut room = host();
+        let claims = TicketClaims::new("shore", zone, u64::MAX, "charge", Role::Player);
+        let client = room.join(&claims, 0, "").unwrap().client;
+        let player = *room.zone().players.keys().next().unwrap();
+        room.zone_mut().place_player(player, 11.5, -13.);
+        let charge = PitInput {
+            buttons: PitInput::FIRE | PitInput::BED_TWO,
+            yaw: -std::f32::consts::FRAC_PI_2,
+            ..Default::default()
+        };
+        room.push_input(client, 1, 1, &charge.to_payload());
+        let step = |room: &mut ZoneHost<MobPit>| {
+            clock.advance(Duration::from_micros(33_334));
+            room.advance();
+            room.drain_outbound();
+            Project::<PitView>::view(room.zone()).unwrap()
+        };
+        let start = step(&mut room);
+        assert!(!start.earth.is_empty() && !start.pools.is_empty());
+        for _ in 0..8 {
+            step(&mut room);
+        }
+        let later = step(&mut room);
+        assert_eq!(start.earth, later.earth);
+        assert_ne!(start.pools, later.pools);
+        let mut next = host();
+        next.restore(&room.hibernate_state().unwrap(), "");
+        let resumed = Project::<PitView>::view(next.zone()).unwrap();
+        assert_eq!(later.pools, resumed.pools);
+        assert_eq!(
+            next.zone().movement.dry_cuts().pools(),
+            room.zone().movement.dry_cuts().pools()
+        );
     }
 
     #[test]
