@@ -209,7 +209,7 @@ const STREET=array<vec3<f32>,4>(vec3(.035,.085,.060),vec3(.480,.270,.075),vec3(.
 // A coat of paint on a board. Rain and hands wear it off where it stands out.
 fn painted(c:Cut,wood:vec4<f32>,g:Grain)->Finish{
     var coat=vec3(.755,.745,.700);
-    if c.paint==2 {coat=mix(vec3(.270,.088,.095),vec3(.345,.116,.124),fract(c.tone*5.3));}
+    if c.paint==2 {coat=mix(vec3(.262,.066,.040),vec3(.338,.094,.058),fract(c.tone*5.3));}
     if c.paint==3 {coat=vec3(.082,.128,.168);}
     if c.paint>10 {coat=STREET[min(c.paint,14)-11];}
     let out=1.-c.inside;
@@ -257,7 +257,7 @@ fn lumber(c:Cut,kind:i32)->Finish{
     if kind==2 {
         var wood=oak(c);
         if c.paint==GREY {wood=silvered(c,wood);}
-        let seam=joint(c,.0015);
+        let seam=line(c,.0015,nearest(c,0.));
         return Finish(wood.rgb*(1.-.5*seam),wood.a-.002*seam,vec3(0.),.80,0.);
     }
     if c.paint==8 {return firewood(c);}
@@ -326,7 +326,7 @@ fn lumber(c:Cut,kind:i32)->Finish{
         }
     }
     // Boards never meet without a line of shade.
-    let seam=joint(c,select(.0007,.0012,c.paint==4));
+    let seam=line(c,select(.0007,.0012,c.paint==4),nearest(c,0.));
     look.color*=1.-select(.45,.65,c.paint==4)*seam;
     look.relief+=eased(c,select(.0026,.0012,kind==9 || c.paint==4));
     // Where it broke the fibres stand out, pale and of many lengths.

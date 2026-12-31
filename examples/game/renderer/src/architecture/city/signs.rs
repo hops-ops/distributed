@@ -2,35 +2,7 @@
 //! pilasters beside its windows, lanterns, and pipes that carry off the rain.
 use super::works::*;
 use super::*;
-
-/// The strokes of a letter, between points in rows of three from its foot up.
-fn strokes(letter: u8) -> &'static [[u8; 2]] {
-    match letter {
-        b'A' => &[[0, 9], [9, 13], [13, 11], [11, 2], [6, 8]],
-        b'B' => &[
-            [0, 12],
-            [12, 13],
-            [13, 11],
-            [11, 7],
-            [6, 7],
-            [7, 5],
-            [5, 1],
-            [1, 0],
-        ],
-        b'D' => &[[0, 12], [12, 13], [13, 11], [11, 5], [5, 1], [1, 0]],
-        b'E' => &[[0, 12], [12, 14], [6, 7], [0, 2]],
-        b'I' => &[[1, 13]],
-        b'K' => &[[0, 12], [6, 14], [6, 2]],
-        b'L' => &[[0, 12], [0, 2]],
-        b'N' => &[[0, 12], [12, 2], [2, 14]],
-        b'O' => &[[13, 9], [9, 3], [3, 1], [1, 5], [5, 11], [11, 13]],
-        b'P' => &[[0, 12], [12, 13], [13, 11], [11, 7], [7, 6]],
-        b'R' => &[[0, 12], [12, 13], [13, 11], [11, 7], [7, 6], [7, 2]],
-        b'S' => &[[11, 13], [13, 9], [9, 5], [5, 1], [1, 3]],
-        b'T' => &[[1, 13], [12, 14]],
-        _ => unreachable!("no sign has this letter"),
-    }
-}
+use crate::architecture::letters::strokes;
 
 impl Shop<'_> {
     /// Letters this high around `x`, on a board whose face is at `z`.

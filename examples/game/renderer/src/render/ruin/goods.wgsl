@@ -13,7 +13,37 @@ fn stands(c:Cut)->vec2<f32>{
 // 1 where the sides of a face run to the right and up, and -1 where one would
 // read them in a mirror.
 fn reads()->f32{return sign(determinant(frame));}
-// Ink of a line of letters so high (m) and so long, around the middle of `at`.
+// One of the texts under a name (letters.rs).
+fn any_of(texts:vec2<i32>,tone:f32)->i32{return texts.x+i32(fract(tone*97.3)*f32(texts.y));}
+// Ink of a text whose begin (0), middle (.5) or end (1) is `at`. Its letters are so high (m),
+// or lower where it would get longer than `long`, and the strokes `pen` times that to either
+// side.
+fn written(c:Cut,text:i32,at:vec2<f32>,part:f32,high:f32,long:f32,pen:f32)->f32{
+    let count=f32(TEXTS[text][0]);
+    let tall=min(high,long/(.8*count));
+    let x=at.x/(.8*tall)+part*count;
+    if x<0. || x>=count || abs(at.y)>.6*tall {return 0.;}
+    let i=i32(x);
+    let code=(TEXTS[text][1+i/5]>>u32(6*(i%5)))&63u;
+    let seen=fine(c,.30*tall);
+    if code==0u {return 0.;}
+    if seen<=0. {return 5.*pen;}
+    let on=vec2((fract(x)-.5)*.8,at.y/tall);
+    let glyph=GLYPHS[code];
+    var far=1.;
+    for(var k=0u;k<8u;k++){
+        let ends=(glyph[k/4u]>>(8u*(k%4u)))&255u;
+        if ends==0u {break;}
+        let a=corner_of(ends>>4u);
+        let way=corner_of(ends&15u)-a;
+        far=min(far,length(on-a-way*clamp(dot(on-a,way)/max(dot(way,way),1.e-4),0.,1.)));
+    }
+    return mix(5.*pen,covers(c,far*tall,pen*tall),seen);
+}
+// One of the points between which strokes run: three to a row, from the foot up.
+fn corner_of(point:u32)->vec2<f32>{return vec2(f32(point%3u)-1.,f32(point/3u)-2.)*.25;}
+// Print too small to read: ink of a line of letters so high (m) and so long, around the
+// middle of `at`.
 fn letters(c:Cut,at:vec2<f32>,high:f32,long:f32,line:f32)->f32{
     let x=at.x/(.78*high);
     let on=vec2(fract(x)*1.28,at.y/high+.5);
@@ -192,7 +222,7 @@ fn lacquer(c:Cut)->Finish{
     let print=step(0.,in_)*step(c.low,9.);
     if print>0. {
         var paper=vec3(.700,.640,.500)*(.92+.12*hand.y);
-        let mark=max(letters(c,at-vec2(0.,.35*half.y),.36*half.y,1.5*half.x,1.),max(letters(c,at+vec2(0.,.15*half.y),.17*half.y,1.2*half.x,2.),letters(c,at+vec2(0.,.55*half.y),.14*half.y,1.4*half.x,3.)));
+        let mark=max(written(c,any_of(TEAS,c.tone),at-vec2(0.,.35*half.y),.5,.40*half.y,1.6*half.x,.085),max(letters(c,at+vec2(0.,.15*half.y),.17*half.y,1.2*half.x,2.),letters(c,at+vec2(0.,.55*half.y),.14*half.y,1.4*half.x,3.)));
         paper=mix(paper,vec3(.050,.035,.030),.85*mark);
         paper=mix(paper,coat*.8,covers(c,in_-.0020,.0006));
         color=mix(color,paper,print);
@@ -234,11 +264,11 @@ fn paper(c:Cut)->Finish{
             // On its back the title runs along it. The other thing there is a rule
             // near each end.
             if back>.5 {
-                ink=max(letters(c,c.q.xz*vec2(reads(),1.)-vec2(.02,0.),min(.9*thick,.013),.55*2.*c.half.x,4.),covers(c,c.half.x-abs(c.q.x)-.016,.0009));
+                ink=max(written(c,any_of(TITLES,c.tone),c.q.xz*vec2(reads(),1.)-vec2(.02,0.),.5,min(.9*thick,.013),1.1*c.half.x,.08),covers(c,c.half.x-abs(c.q.x)-.016,.0009));
             }
             if c.face==2 {
                 let at=c.q.yx*vec2(-reads(),1.)-vec2(0.,.35*c.half.x);
-                ink=max(letters(c,at,.018,1.3*c.half.y,5.),letters(c,at+vec2(0.,.030),.010,.9*c.half.y,6.))*step(.45,k.z);
+                ink=written(c,any_of(TITLES,c.tone),at,.5,.018,1.4*c.half.y,.07)*step(.45,k.z);
             }
             cloth=mix(cloth,select(vec3(.560,.420,.180),vec3(.700,.660,.560),k.z>.6),.8*ink);
             let rub=(1.-smoothstep(.0,.0020,c.edge+.0016*(slow.y-.5)))*fine(c,.003);
@@ -255,9 +285,9 @@ fn paper(c:Cut)->Finish{
                 let at=vec2(-reads()*c.q.y,c.q.x);
                 let half=vec2(c.half.y,c.half.x);
                 let top=half.y-at.y;
-                var ink=.9*letters(c,vec2(at.x,at.y-half.y+.026),.019,1.1*half.x,1.);
+                var ink=.9*written(c,NEWS.x,vec2(at.x,at.y-half.y+.026),.5,.022,1.7*half.x,.08);
                 ink=max(ink,covers(c,top-.044,.0005)*step(abs(at.x),.92*half.x));
-                ink=max(ink,.75*letters(c,vec2(at.x,at.y-half.y+.060),.0105,1.75*half.x,2.));
+                ink=max(ink,.75*written(c,NEWS.x+1,vec2(at.x,at.y-half.y+.060),.5,.0125,1.8*half.x,.08));
                 ink=max(ink,.65*letters(c,vec2(at.x+.2*half.x,at.y-half.y+.077),.0070,1.35*half.x,3.));
                 let wide=1.84*half.x/4.;
                 let x=at.x+.92*half.x;
@@ -320,11 +350,13 @@ fn paper(c:Cut)->Finish{
             let at=stands(c);
             let high=dot(abs(c.rise.xy),c.half); let wide=dot(1.-abs(c.rise.xy),c.half);
             let smudge=grains(vec3(at*vec2(.5,1.),c.tone*9.),.16);
-            var ink=.95*letters(c,at-vec2(0.,.62*high),.22*high,1.3*wide,1.);
+            // The hand leans, and is not quite steady.
+            let hand=at-vec2(.12*at.y,0.)+.10*high*(grains(vec3(at,c.tone*9.),.055).xy-.5);
+            var ink=.95*written(c,BOARD.x,hand-vec2(0.,.62*high),.5,.22*high,1.3*wide,.065);
             for(var i=0;i<5;i++) {
                 let y=.22-.24*f32(i);
-                ink=max(ink,.80*letters(c,at-vec2(-.22*wide,y*high),.105*high,1.15*wide,f32(i)+2.));
-                ink=max(ink,.80*letters(c,at-vec2(.70*wide,y*high),.105*high,.34*wide,f32(i)+9.));
+                ink=max(ink,.85*written(c,MENU.x+i,hand-vec2(-.80*wide,y*high),0.,.13*high,1.1*wide,.075));
+                ink=max(ink,.85*written(c,PRICES.x+i,hand-vec2(.82*wide,y*high),1.,.13*high,.4*wide,.075));
             }
             ink=max(ink,covers(c,at.y-.40*high,.0022)*step(abs(at.x),.62*wide));
             let dust=mix(.6,smoothstep(.25,.6,hair.x),fine(c,.0016));
@@ -336,7 +368,7 @@ fn paper(c:Cut)->Finish{
             let at=stands(c);
             let high=dot(abs(c.rise.xy),c.half); let wide=dot(1.-abs(c.rise.xy),c.half);
             var ink=0.;
-            for(var i=0;i<4;i++) {ink=max(ink,letters(c,at-vec2(0.,(.55-.34*f32(i))*high),.20*high,1.5*wide,f32(i)));}
+            for(var i=0;i<4;i++) {ink=max(ink,written(c,ERRANDS.x+i,at-vec2(-.72*wide,(.55-.34*f32(i))*high),0.,.20*high,1.5*wide,.07));}
             let sheet=select(vec3(.720,.710,.670),vec3(.720,.590,.160),k.x<.5)*(.95+.08*slow.x);
             result=Finish(mix(sheet,vec3(.060,.070,.160),.7*ink),0.,vec3(0.),.85,0.);
         }
@@ -366,7 +398,7 @@ fn paper(c:Cut)->Finish{
                 let in_=min(.72*wide-abs(at.x),.50*high-abs(at.y));
                 if in_>0. {
                     var label=vec3(.690,.640,.520);
-                    let ink=max(letters(c,at-vec2(0.,.20*high),.20*high,1.2*wide,1.),max(letters(c,at+vec2(0.,.06*high),.08*high,1.*wide,2.),letters(c,at+vec2(0.,.24*high),.08*high,1.1*wide,3.)));
+                    let ink=max(written(c,any_of(TEAS,c.tone),at-vec2(0.,.20*high),.5,.22*high,1.3*wide,.085),max(letters(c,at+vec2(0.,.06*high),.08*high,1.*wide,2.),letters(c,at+vec2(0.,.24*high),.08*high,1.1*wide,3.)));
                     label=mix(label,vec3(.060,.045,.040),.85*ink);
                     card=mix(label,vec3(.420,.290,.110),covers(c,in_-.0022,.0008));
                 }

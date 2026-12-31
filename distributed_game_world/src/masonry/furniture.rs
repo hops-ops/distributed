@@ -15,10 +15,12 @@ use Material::{Ceramic, Glass, Glasswool, Iron, Oak, Pine};
 
 type V3I = [i16; 3];
 
-/// What wool is woven to: a red blanket, and linen. Straw is as light.
+/// What wool is woven to: a red blanket, and linen. Straw is as light, and so is a sack
+/// full of it. For more kinds of cloth see goods.rs.
 pub const RED: u8 = 1;
 pub const LINEN: u8 = 2;
-pub const STRAW: u8 = 13;
+pub const STRAW: u8 = 15;
+pub const SACKING: u8 = 24;
 
 pub const fn round(profile: &'static [[f32; 2]]) -> Form {
     Form::Round { profile, flutes: 0 }

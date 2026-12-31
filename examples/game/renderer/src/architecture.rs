@@ -36,6 +36,7 @@ mod grotto;
 pub(crate) mod halls;
 #[cfg(any(target_arch = "wasm32", test))]
 mod homes;
+pub(crate) mod letters;
 mod pier;
 mod roads;
 mod scree;

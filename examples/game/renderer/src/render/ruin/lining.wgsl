@@ -2,7 +2,7 @@
 // sheep's wool on its floor.
 fn lining(c:Cut,kind:i32)->Finish{
     if kind==11 && c.paint>19 {return canvas(c);}
-    if kind==11 && c.paint==13 {return straw(c);}
+    if kind==11 && c.paint==15 {return straw(c);}
     if kind==11 && c.paint==14 {return blind(c);}
     if kind==11 && c.paint>0 {return woven(c);}
     if kind==11 {return wool(c);}
@@ -254,7 +254,7 @@ fn woven(c:Cut)->Finish{
         let weave=mix(.5,.25*(thread.x*thread.y+1.)+.25*hair.x,fine(c,.0048));
         let sag=grains(vec3(c.own.xy,.30*c.own.z),.075);
         if c.face==4 {return food(tea(c));}
-        let print=letters(c,stands(c)-vec2(0.,-.02),.060,.21,1.)*step(.25,hair.z);
+        let print=written(c,any_of(TEAS,c.tone),stands(c)-vec2(0.,-.02),.5,.060,.21,.07)*step(.25,hair.z);
         let jute=mix(vec3(.300,.225,.135),vec3(.560,.450,.300),.55*weave+.45*sag.x)*(.85+.25*slow.x);
         return Finish(mix(jute,vec3(.045,.040,.038),.75*print),.030*sag.x+.010*sag.y+.0009*weave*fine(c,.0048),vec3(0.),1.,0.);
     }

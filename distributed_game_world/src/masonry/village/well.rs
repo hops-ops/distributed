@@ -3,7 +3,7 @@
 use super::pyramid::Pyramid;
 use super::roof::{Cover, Roof};
 use super::*;
-use crate::masonry::house::chimney::PIPE;
+use crate::masonry::{furniture::SACKING, house::chimney::PIPE};
 use std::f32::consts::{FRAC_1_SQRT_2, PI};
 use Material::{Glasswool, Iron, Oak, Pine};
 
@@ -19,7 +19,6 @@ const STONES: i16 = 8;
 const POST: i16 = 110;
 const HEAD: i16 = GRASS + 1960;
 const PLATE: i16 = 140;
-const ROPE: u8 = 24;
 
 /// A bucket and the hoops around it are wider at the top.
 static STAVES: [[f32; 2]; 2] = [[0., 0.84], [1., 1.]];
@@ -167,7 +166,7 @@ fn windlass(yard: &mut Yard, [x, y]: [i16; 2], out: i16, region: Region) {
         [at + wide / 2 + 20, y + 78, low],
         [at + wide / 2 + 36, y + 94, up],
     ];
-    yard.put(0, rope, Glasswool).paint = ROPE;
+    yard.put(0, rope, Glasswool).paint = SACKING;
 }
 
 /// Staves around a bottom, held by two hoops, with an iron handle.
