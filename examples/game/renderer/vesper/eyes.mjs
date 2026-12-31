@@ -369,7 +369,8 @@ function lighten({ position, color }, middle, outward, deep) {
 // The studio has no floor, shirt or lips to throw light up, and makes a black bar of the
 // underside of the nose. Only the holes in it are dark, and these are the darkest there.
 // Into Lyra's one looks from the side as well: they are holes from the rim up, with the wall
-// between them, and turn softly into skin below it. `sill` is where, in metres below the eyes.
+// between them, and turn softly into skin below it. Flesh lets light into them, so none is
+// black. `sill` is where, in metres below the eyes.
 function underNose({ position, color }, { y }, sill) {
 	const near = [];
 	for (let i = 0; i < position.count; i++) {
@@ -382,7 +383,7 @@ function underNose({ position, color }, { y }, sill) {
 			hole = sill ? step(-sill, 0.003 - sill, position.getY(i) - y) : 1,
 			skin = step(mix(0.1, 0.4, hole), mix(0.8, 0.65, hole), lit),
 			wall = sill ? 0.4 * hole * (1 - step(0.4, 0.6, lit)) : 0;
-		color.setW(i, open * mix(lit, 1, 0.9 * skin * (1 - step(22, 34, far))) * (1 - wall));
+		color.setW(i, open * Math.max(mix(lit, 1, 0.9 * skin * (1 - step(22, 34, far))) * (1 - wall), sill ? 0.1 * hole : 0));
 	}
 }
 
