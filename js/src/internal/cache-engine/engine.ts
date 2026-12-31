@@ -144,8 +144,7 @@ export class PurposeBuiltCacheEngine implements CacheEngine {
 	}
 
 	readPredicted<T>(selector: CacheSelector<T>): T {
-		if (this.#shown === this.#base) return this.read(selector);
-		return selector(graphReader(this.#overlayOver(this.#base)));
+		return selector(graphReader(this.#predicted()));
 	}
 
 	confirmedIndexFences(
@@ -440,7 +439,7 @@ export class PurposeBuiltCacheEngine implements CacheEngine {
 	optimisticLayerProvisional(id: string): boolean {
 		const layer = this.#layers.find((candidate) => candidate.id === id);
 		if (layer === undefined) return false;
-		const view = this.#view();
+		const view = this.#predicted();
 		return layer.operations.some(
 			(operation) =>
 				operation.kind === 'write-record' &&
@@ -628,6 +627,11 @@ export class PurposeBuiltCacheEngine implements CacheEngine {
 			return overlay;
 		}
 		return (this.#overlay = this.#overlayOver(this.#shown));
+	}
+
+	/** The optimistic layers over the base alone, whatever {@link setUnderlay} fills in. */
+	#predicted(): CacheGraph {
+		return this.#shown === this.#base ? this.#view() : this.#overlayOver(this.#base);
 	}
 
 	#overlayOver(base: CacheGraph): Overlay {
