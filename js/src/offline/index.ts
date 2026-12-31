@@ -23,7 +23,9 @@
  * - The copy is deleted, or becomes another's, only by an answer of the server
  *   (it names another user, or came under other rights or another schema, or
  *   the application lists fewer tables), by `signOut()`, by a refusal of the
- *   credential in use, and by its age. Never because a page named somebody.
+ *   session in use, and by its age. Never because a page named somebody. A
+ *   refusal or a failed renewal that arrives after the credential changed, or
+ *   after `client.invalidateAuthorization()`, deletes nothing.
  * - No clock says which page is behind, but the *epoch* on the disk does: a
  *   number that every deletion and every change of the owner raises, and that is
  *   never deleted. A page stores only answers to requests it sent after it had
@@ -46,8 +48,8 @@
  *   anything that itself came from the copy.
  * - Every tab saves for itself; of two that save one query, the last one stays.
  * - Where the browser cannot store (no IndexedDB or BroadcastChannel, a private
- *   window, a full disk, an upgrade another tab blocks), offline use is off,
- *   the state says why, and nothing else changes.
+ *   window, a full disk), offline use is off, the state says why, and nothing
+ *   else changes.
  *
  * **What this asks you to trust.** Without a network the application's word is
  * all there is: it shows the copy of the user it names to whoever sits there.
@@ -88,8 +90,8 @@ export type OfflineOptions = Readonly<{
 	lifetimeMs: number;
 	/**
 	 * Tells apart several applications on one origin, or tenants whose user ids
-	 * overlap: each name has a copy of its own. Under one name whoever opened it
-	 * last has it, and the other's store is off (`replaced`).
+	 * overlap: each name has a copy of its own. Under one name whoever saved last
+	 * has it, and the other's store is off (`replaced`).
 	 */
 	name?: string;
 }>;
