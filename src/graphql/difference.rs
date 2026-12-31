@@ -70,9 +70,10 @@ pub(crate) enum Item {
 
 /// What [`difference`] has to know of the last result: a 64-bit hash of each
 /// value with its place. An origin keeps one for each distinct live read, so
-/// it is a tenth of the result. Two values with one hash would hide a change,
-/// which is as unlikely as in the hash gate of `super::subscribe`: the hashes
-/// are keyed, so nobody can look for such values.
+/// it has to be small (`docs/live/memory.md`). Two values with one hash would
+/// hide a change, which is as unlikely as in the hash gate of
+/// `super::subscribe`: the hashes are keyed, so nobody can look for such
+/// values.
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct Outline {
     /// Values and rows' revisions, sorted.
