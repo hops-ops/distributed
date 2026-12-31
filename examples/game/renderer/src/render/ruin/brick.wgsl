@@ -64,11 +64,16 @@ fn brick(c:Cut,kind:i32)->Finish{
     color=mix(color,grown.rgb,grown.a);
 
     // Inside it is raw and red, and full of grit.
-    let crumb=mix(vec3(.430,.190,.115),vec3(.520,.265,.165),dent.x)*(.62+.45*sand.x+.35*grit.x);
+    let crumb=mix(vec3(.440,.245,.170),vec3(.530,.335,.235),dent.x)*(.62+.45*sand.x+.35*grit.x);
     let core=mix(crumb,vec3(.590,.500,.400),.55*smoothstep(.66,.80,grit.y));
-    color=mix(color,core,.92*c.fresh);
-    relief+=c.fresh*(.007*lump.x+.004*dent.x+.0015*grit.x);
-    return Finish(color,relief,(r.xyz-.5)*.07*old,rough,0.);
+    var tilt=(r.xyz-.5)*.07*old;
+    if c.fresh>0. {
+        let scar=scars(c,q+.012*(lump-.5),.034);
+        color=mix(color,core*(.76+.24*scar.ridge+.24*scar.tone),.92*c.fresh);
+        relief=mix(relief,scar.relief+.0014*dent.x+.0008*grit.x+.0003*sand.x,c.fresh);
+        tilt=mix(tilt,.55*scar.tilt,c.fresh);
+    }
+    return Finish(color,relief,tilt,rough,0.);
 }
 // What old walls have inside: broken bricks, more or less in courses, in more
 // lime than the front would show.

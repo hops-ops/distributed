@@ -373,7 +373,7 @@ fn parts_of_a_stone_share_what_it_carried() {
         Piece { cells, ..whole }
     };
     let place = all.pieces.iter().position(|p| p.seat == 1).unwrap();
-    all.leave(&plan, place, vec![half(false), half(true)]);
+    all.leave(&plan, vec![(place, vec![half(false), half(true)])]);
     let after = passes(&all);
     println!("{before:.0?} {after:.0?}");
     assert!(before[2].abs() > 9e4);
@@ -394,7 +394,7 @@ fn a_cracked_drum_stays_up() {
             .for_each(|i| cells.put(i));
         Piece { cells, ..whole }
     };
-    all.leave(&plan, place, vec![half(false), half(true)]);
+    all.leave(&plan, vec![(place, vec![half(false), half(true)])]);
     let mut load = Load::default();
     let broken = (0..100).find_map(|_| load.part(&plan, &mut all));
     assert_eq!(broken, Some(0));

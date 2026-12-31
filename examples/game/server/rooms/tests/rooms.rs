@@ -2062,6 +2062,10 @@ fn a_winter_blast_breaks_the_wall_and_a_second_cut_floods_the_dry_hollow() {
     let view = |r: &ZoneHost<MobPit>| Project::<PitView>::view(r.zone()).unwrap();
     let before = view(&room);
     assert!(before.earth.is_empty() && before.ruin == 0);
+    // The room finds out which of its stones touch.
+    for _ in 0..30 {
+        tick(&mut room, &clock);
+    }
     let charge = PitInput {
         buttons: PitInput::FIRE | PitInput::BED_TWO,
         // Aim at the end stone (6.44, 8.94) from the rise south of it.

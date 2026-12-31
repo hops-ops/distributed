@@ -30,6 +30,23 @@ fn strewn(q:vec3<f32>,size:f32)->vec4<f32>{
     }
     return near*vec4(size,1.,1.,1.);
 }
+// What a blow leaves where it takes something off that is hard: one flat scar beside
+// the other, of about that size (m), and a ridge where two meet.
+struct Scar {
+    // How far it stands out (m), and how it leans.
+    relief:f32,
+    tilt:vec3<f32>,
+    // How close to a ridge it is, and a number of the scar (0 to 1).
+    ridge:f32,
+    tone:f32,
+};
+fn scars(c:Cut,q:vec3<f32>,size:f32)->Scar{
+    let share=fine(c,.5*size);
+    if share<=0. {return Scar(0.,vec3(0.),.5,.5);}
+    let scar=strewn(q,size);
+    let far=scar.x/size;
+    return Scar(.14*size*far*far*share,(scar.yzw-.5)*share,mix(.5,smoothstep(.25,.75,far),share),mix(.5,scar.y,share));
+}
 // What embers shine: a dull red, orange, and yellow where it is 1.
 fn smoulders(heat:f32)->vec3<f32>{
     let t=clamp(heat,0.,1.2);
