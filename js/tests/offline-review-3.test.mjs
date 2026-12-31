@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import { createDistributedClient } from '../dist/client.js';
 import { GraphqlNetworkError } from '../dist/index.js';
 import { replicaCommandAwaitsFetch } from '../dist/replica/command-runtime/symbols.js';
-import { macrotask } from './fixtures/fake-browser.mjs';
+import { bounded, macrotask } from './fixtures/fake-browser.mjs';
 import { ASKED, HELD, SAVED, World, artifact } from './fixtures/offline-world.mjs';
 import { COMMAND_SCHEMA_HASH, commandArtifact, commandRuntime } from './fixtures/replica-commands.mjs';
 
@@ -89,11 +89,11 @@ function tokenPage(world, server) {
 				return provider.promise;
 			}
 		},
-		fetch: async (_, { headers, body }) => {
+		fetch: bounded(async (_, { headers, body }) => {
 			const user = server[new Headers(headers).get('authorization').slice('Bearer '.length)];
 			if (user === undefined) return Response.json({ error: 'expired' }, { status: 401 });
 			return Response.json(world.service.answer(user, /^\w+ (\w+)/.exec(JSON.parse(body).query)[1]));
-		},
+		}),
 		replica: {
 			scheduler: { now: () => world.profile.clock.now(), setTimeout, clearTimeout },
 			random: () => 0

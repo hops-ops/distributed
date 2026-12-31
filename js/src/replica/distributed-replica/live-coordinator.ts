@@ -365,6 +365,8 @@ export class LiveCoordinator {
 		 */
 		const requestRevision = this.#operations.allocateIndexRevision();
 		const controller = new AbortController();
+		let cut: unknown;
+		let answered = false;
 		const request = Object.freeze({
 			operation: 'query' as const,
 			operationId: watch.artifact.id,
@@ -372,7 +374,8 @@ export class LiveCoordinator {
 			variables: watch.variables,
 			artifact: watch.artifact,
 			extensions: this.#requestExtensions(watch.artifact, watch.key),
-			signal: controller.signal
+			signal: controller.signal,
+			onCut: (error: unknown) => void (cut = error)
 		});
 		let seenBy: ReplicaOfflineObserver | undefined;
 		let asked: unknown;
@@ -383,6 +386,7 @@ export class LiveCoordinator {
 				return this.#transport!.fetch(request);
 			})
 			.then((result) => {
+				answered = cut === undefined;
 				if (this.#authority.sequence !== authorizationGeneration) {
 					if (this.#diagnostics.enabled) {
 						this.#diagnostics.event(
@@ -439,18 +443,19 @@ export class LiveCoordinator {
 					asked
 				);
 			})
-			.then(() => this.#offline()?.reached())
 			.catch((error: unknown) => {
 				if (this.#inFlight.get(watch.key) !== flight) return;
 				if (controller.signal.aborted) return;
 				const offline = this.#offline();
-				if (offline !== seenBy && error instanceof GraphqlNetworkError) {
+				// The store hears why there is no answer. The page is shown what it got.
+				const why = cut ?? error;
+				if (offline !== seenBy && why instanceof GraphqlNetworkError) {
 					// It left before this store was open, and may have followed a redirect
 					// to a sign-in page, which looks the same. So it is sent once more.
 					this.#inFlight.delete(watch.key);
 					return this.fetch(watch, true, flight.quiet);
 				}
-				offline?.failed(error, watch.key);
+				offline?.failed(why, answered ? undefined : watch.key);
 				if (flight.quiet) return;
 				// The reopen owns recovery: it refreshes again once it is back.
 				if (state.live === 'reconnecting') return;
@@ -581,7 +586,6 @@ export class LiveCoordinator {
 								projectionGeneration,
 								asked
 							);
-							this.#offline()?.reached();
 							// Accepted without a snapshot, an error-only frame is the
 							// receipt-only failure frame: it admitted nothing.
 							if (
@@ -740,7 +744,11 @@ export class LiveCoordinator {
 	}
 
 	onAnswer(answered: () => void): () => void {
-		return this.#transport?.onAnswer?.(answered) ?? (() => undefined);
+		if (this.#transport === undefined) return () => undefined;
+		if (this.#transport.onAnswer === undefined) {
+			throw new TypeError('openOffline requires a transport with onAnswer');
+		}
+		return this.#transport.onAnswer(answered);
 	}
 
 	restartLive(key: string): void {

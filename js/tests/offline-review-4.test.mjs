@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createDistributedClient } from '../dist/client.js';
 import { GraphqlHttpError, GraphqlNetworkError } from '../dist/index.js';
-import { macrotask } from './fixtures/fake-browser.mjs';
+import { bounded, macrotask } from './fixtures/fake-browser.mjs';
 import { ASKED, HELD, LIFETIME, SAVED, World } from './fixtures/offline-world.mjs';
 
 const json = JSON.stringify;
@@ -181,14 +181,14 @@ function cookiePage(world, signedOut) {
 		url: 'http://service/graphql',
 		onAuthError: () => undefined,
 		session: { getAuth: () => ({}) },
-		fetch: async (_, { body }) => {
+		fetch: bounded(async (_, { body }) => {
 			const query = named(JSON.parse(body).query);
 			const { session } = world;
 			await arrive();
 			return session === null
 				? signedOut(query)
 				: Response.json(world.service.answer(session, query));
-		},
+		}),
 		webSocket: CookieSocket,
 		replica: {
 			scheduler: { now: () => world.profile.clock.now(), setTimeout, clearTimeout },
@@ -305,7 +305,7 @@ function clientPage(world, answer, session = { getAuth: () => ({}) }) {
 		url: 'http://service/graphql',
 		onAuthError: () => undefined,
 		session,
-		fetch: async (_, { body }) => answer(/^\w+ (\w+)/.exec(JSON.parse(body).query)[1]),
+		fetch: bounded(async (_, { body }) => answer(/^\w+ (\w+)/.exec(JSON.parse(body).query)[1])),
 		replica: {
 			scheduler: { now: () => world.profile.clock.now(), setTimeout, clearTimeout },
 			random: () => 0
@@ -468,8 +468,14 @@ async function walk(seed, { lossy, sockets }) {
 			return answer;
 		};
 		let socket;
+		const hearing = new Set();
+		const answered = () => hearing.forEach((heard) => heard());
 		const transport = {
-			fetch: ({ artifact }) =>
+			onAnswer: (heard) => {
+				hearing.add(heard);
+				return () => hearing.delete(heard);
+			},
+			fetch: bounded(({ artifact }) =>
 				profile.work(async () => {
 					await transit();
 					const { online, session } = world;
@@ -478,9 +484,11 @@ async function walk(seed, { lossy, sockets }) {
 						lost || session === null ? undefined : service.answer(session, nameOf(artifact));
 					await transit();
 					if (lost) throw new GraphqlNetworkError('Failed to fetch');
+					answered();
 					if (session === null) throw new GraphqlHttpError(401);
 					return hear(answer);
-				}),
+				})
+			),
 			subscribe: ({ artifact }, observer) => {
 				let closed = !sockets;
 				void profile.work(async () => {
@@ -490,7 +498,9 @@ async function walk(seed, { lossy, sockets }) {
 					if (closed || socket === undefined || !world.online) return;
 					const frame = liveFrame(service.answer(socket, nameOf(artifact)));
 					await transit();
-					if (!closed && known.page.tab.alive) observer.next(hear(frame));
+					if (closed || !known.page.tab.alive) return;
+					answered();
+					observer.next(hear(frame));
 				});
 				return () => (closed = true);
 			},

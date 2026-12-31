@@ -9,7 +9,7 @@ import { GraphqlHttpError, GraphqlNetworkError, GraphqlWsError } from '../dist/i
 import { openOffline } from '../dist/offline/index.js';
 import { createDistributedReplica } from '../dist/replica/index.js';
 import { replicaOffline } from '../dist/replica/offline-hook.js';
-import { macrotask } from './fixtures/fake-browser.mjs';
+import { bounded, macrotask } from './fixtures/fake-browser.mjs';
 import {
 	ASKED,
 	DATABASE,
@@ -790,12 +790,13 @@ test('opening again on the same page ends the store before', async () => {
 	const world = await visited().then(({ world }) => world);
 	const page = await reopened(world);
 	const before = page.offline;
+	const listeners = page.tab.listenerCount();
 	page.openOffline('ada');
 	assert.equal(before.get().reason, 'replaced');
 	await world.settle();
 	assert.equal(page.shown('all').complete, true);
 	assert.equal(page.state.unconfirmed, true);
-	assert.equal(page.tab.listenerCount(), 2, 'the store before still listens');
+	assert.equal(page.tab.listenerCount(), listeners, 'the store before still listens');
 	page.openOffline(null);
 	await world.settle();
 	assertUnavailable(page, 'all');
@@ -1309,11 +1310,11 @@ test('a page is asked for too when its rows come later', async () => {
 	const page = world.open();
 	page.render('all');
 	await world.advance(ASKED);
-	assert.equal(page.requests.length, 1, 'there is nothing to ask again for');
+	assert.equal(page.requests.length, 2, 'it was lost, so it is asked for again');
 	world.online = true;
 	page.replica.hydrate(state, state.scope);
-	await world.advance(ASKED + SAVED);
-	assert.equal(page.requests.length, 2);
+	await world.advance(2 * ASKED + SAVED);
+	assert.equal(page.requests.length, 3);
 	assert.equal(world.stored.length, 1);
 });
 
@@ -1436,6 +1437,24 @@ test('one that was under way for a whole lifetime replaces no later one', async 
 	await world.advance(SAVED);
 	assert.equal(slow.shown('all').status, 'ready');
 	assert.deepEqual(world.stored, stored);
+});
+
+test('beside a later list with a row that it knows nothing of, a stored query is not complete', async () => {
+	// The page has one state of the list that both read, and the notes of a new todo
+	// are on no disk.
+	const { world } = await visited(['notes']);
+	const page = world.open();
+	page.render('all');
+	world.service.write('ada', 'todos', '3');
+	await page.refresh('all');
+	await world.advance(SAVED);
+	await page.close();
+	world.online = false;
+	const both = await reopened(world, ['all', 'notes']);
+	assert.equal(both.shown('all').data.todos.length, 3);
+	assert.deepEqual([both.shown('notes').complete, both.shown('notes').data.todos.length], [false, 2]);
+	const alone = await reopened(world, ['notes']);
+	assert.deepEqual([alone.shown('notes').complete, alone.shown('notes').data.todos.length], [true, 2]);
 });
 
 test('nor does one that was asked for before the clock was set back by a lifetime', async () => {
@@ -1647,7 +1666,7 @@ function clientPage(world, session, fetch) {
 		url: 'http://service/graphql',
 		onAuthError: () => undefined,
 		session,
-		fetch,
+		fetch: bounded(fetch),
 		replica: {
 			scheduler: { now: () => world.profile.clock.now(), setTimeout, clearTimeout },
 			random: () => 0
@@ -1742,15 +1761,17 @@ test('a refusal of the cookie session in use deletes the copy', async () => {
 	assert.deepEqual([world.copy, world.stored], [undefined, []]);
 });
 
-test('a live stream whose token is renewed (4401) leaves the copy alone', async () => {
-	const { world, seen } = await visited();
+test('a live stream whose token is renewed (4401) leaves the copy on the disk', async () => {
+	const { world } = await visited();
+	const { copy, stored } = world;
 	const page = await reopened(world, []);
 	page.render('all', { live: true });
 	await world.settle();
 	page.live.error(new GraphqlWsError('closed', true, 4401));
 	await world.settle();
-	assert.deepEqual(page.state, { status: 'on', unconfirmed: true });
-	assert.equal(json(page.shown('all').data), seen.all);
+	assert.deepEqual(page.state, { status: 'on', unconfirmed: false });
+	assertUnavailable(page, 'all');
+	assert.deepEqual([world.copy, world.stored], [copy, stored]);
 });
 
 test('a live stream for which the user lacks the role deletes the copy', async () => {

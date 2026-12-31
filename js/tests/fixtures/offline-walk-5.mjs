@@ -23,7 +23,7 @@
  * - with no store open a redirect is followed.
  */
 import { createDistributedClient } from '../../dist/client.js';
-import { macrotask } from './fake-browser.mjs';
+import { bounded, macrotask } from './fake-browser.mjs';
 import { ASKED, LIFETIME, World } from './offline-world.mjs';
 
 const json = JSON.stringify;
@@ -55,8 +55,21 @@ function liveFrame(answer) {
 	return answer;
 }
 
-/** More requests than any walk that ends has sent, by far. */
-const ENOUGH = 10_000;
+/**
+ * Whether a list that `stored` reads has a row on this page that `stored` does not
+ * know, or knows from an earlier life. A replica has one state of a list, so what
+ * the query reads of that row is nowhere, and the query cannot be complete.
+ */
+export function outgrown({ records, indexes }, replica) {
+	const known = new Map(records.map(({ key, incarnation }) => [key, BigInt(incarnation)]));
+	return indexes.some(({ metadata }) =>
+		replica.inspectIndex(metadata)?.records.some((row) => {
+			const [, id, identity] = /^record:(\w+):(.*)$/.exec(row) ?? [];
+			const now = id && replica.inspectRecord({ id, identityFields: ['id'] }, JSON.parse(identity)[0]);
+			return !known.has(row) || known.get(row) < BigInt(now?.incarnation ?? 0);
+		})
+	);
+}
 
 /**
  * `bearer`: sessions are of tokens, else of the cookie. `bodies`: an answer may
@@ -64,8 +77,8 @@ const ENOUGH = 10_000;
  * application gives up by itself. `nested`: a store may be opened while another
  * takes the place of one. `lasting`: in the end there is no network for a long
  * time, and every page has to show what the disk had for it when it opened its
- * store, unless the last word of the server on it was a failure. That is for the
- * cookie: with a new token nobody knows whose it is until a server answers.
+ * store, unless the last word of the server on it was a failure, or a list of it
+ * has {@link outgrown} what was stored. That is for the cookie: with a new token nobody knows whose it is until a server answers.
  */
 export async function walk(
 	seed,
@@ -176,7 +189,6 @@ export async function walk(
 			{ status }
 		);
 	};
-	let asked = 0;
 	const give = (known, answer) => {
 		for (const text of texts(answer.data)) known.given.add(text);
 		return answer;
@@ -242,16 +254,11 @@ export async function walk(
 				this.closed = true;
 			}
 		}
-		const fetch = (_, { body, redirect, headers, signal }) =>
+		const fetch = bounded((_, { body, redirect, headers, signal }) =>
 			profile.work(async () => {
 				const { query: document, variables } = JSON.parse(body);
 				const query = nameIn(document);
 				const id = document.startsWith('mutation') ? document : undefined;
-				if ((asked += 1) > ENOUGH) {
-					// What is sent again without end would keep this walk from ending.
-					fail(`${ENOUGH} requests, the last of ${query}`);
-					return new Promise(() => undefined);
-				}
 				if (id !== undefined) known.sent.set(id, (known.sent.get(id) ?? 0) + 1);
 				const watched = page.offline !== undefined && page.state.status !== 'off';
 				if (!watched && redirect === 'manual') fail(`${query} refuses redirects without a store`);
@@ -304,7 +311,8 @@ export async function walk(
 					if (id === undefined) give(known, answer);
 				}
 				return reply(known, query, answer);
-			});
+			})
+		);
 		const client = createDistributedClient({
 			url: ENDPOINT,
 			onAuthError: () => undefined,
@@ -485,7 +493,10 @@ export async function walk(
 				if (!known.unanswered.has(query)) continue;
 				count('lasting');
 				const { complete, errors, status } = page.shown(query);
-				if (!complete) {
+				if (complete) continue;
+				if (outgrown(entry.cache, page.replica)) {
+					count('outgrown');
+				} else {
 					count('missing');
 					fail(`${query} is on the disk, and is not shown after 10 minutes (${status} ${errors[0]?.message}); scope ${scope?.user}, last heard ${known.last}`);
 				}

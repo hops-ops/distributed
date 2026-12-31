@@ -10,7 +10,7 @@ import {
 } from '../../dist/index.js';
 import { OfflineStore } from '../../dist/offline/store.js';
 import { createDistributedReplica } from '../../dist/replica/index.js';
-import { FakeProfile, macrotask } from './fake-browser.mjs';
+import { FakeProfile, bounded, macrotask } from './fake-browser.mjs';
 import { NoVariables } from './replica-todos.mjs';
 
 export const DATABASE = 'distributed-offline:';
@@ -405,6 +405,8 @@ export class Page {
 	generation = 0;
 	#world;
 	#watches = new Map();
+	/** Who hears that the server has answered. */
+	#hearing = new Set();
 
 	constructor(world, options = {}) {
 		this.#world = world;
@@ -422,11 +424,28 @@ export class Page {
 			},
 			random: () => 0,
 			transport: {
-				fetch: (request) => this.#fetch(request),
+				fetch: bounded(async (request) => {
+					try {
+						const answer = await this.#fetch(request);
+						this.#answered();
+						return answer;
+					} catch (error) {
+						if (error instanceof GraphqlHttpError) this.#answered();
+						throw error;
+					}
+				}),
 				subscribe: (request, observer) => {
 					this.requests.push(request);
-					this.live = observer;
+					const told = (kind) => (word) => {
+						this.#answered();
+						observer[kind](word);
+					};
+					this.live = { ...observer, next: told('next'), error: told('error') };
 					return () => (this.live = undefined);
+				},
+				onAnswer: (heard) => {
+					this.#hearing.add(heard);
+					return () => this.#hearing.delete(heard);
 				}
 			},
 			...options.replica
@@ -438,6 +457,10 @@ export class Page {
 		const options = { user, models: this.models, lifetimeMs, name };
 		this.offline = new OfflineStore(this.replica, options, this.tab);
 		this.offline.subscribe((state) => this.states.push(state));
+	}
+
+	#answered() {
+		for (const heard of [...this.#hearing]) heard();
 	}
 
 	#fetch(request) {

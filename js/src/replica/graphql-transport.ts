@@ -237,7 +237,8 @@ export function createReplicaGraphqlTransport(
 		): Promise<ReplicaResultEnvelope<TData>> {
 			return read<TData, TVariables>(request.document, request.variables, {
 				...(request.extensions === undefined ? {} : { extensions: request.extensions }),
-				...(request.signal === undefined ? {} : { signal: request.signal })
+				...(request.signal === undefined ? {} : { signal: request.signal }),
+				...(request.onCut === undefined ? {} : { onCut: request.onCut })
 			});
 		},
 

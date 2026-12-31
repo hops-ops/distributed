@@ -26,6 +26,28 @@ export const macrotask = () =>
 	new Promise((resolve) => {
 		if (turns.push(resolve) === 1) process.nextTick(turn);
 	});
+
+/** More requests than any page that comes to rest has sent, by far. */
+const ENOUGH = 2_000;
+let runaway;
+/**
+ * `fetch`, for a page that may send the same again without end. As no timer of
+ * Node runs meanwhile, not even that of the test, the test fails here instead.
+ * No page of this file is answered any more, and soon the file ends, for a test
+ * may wait for such an answer.
+ */
+export function bounded(fetch) {
+	let sent = 0;
+	return async (...request) => {
+		if (runaway === undefined && (sent += 1) > ENOUGH) {
+			runaway = new Error(`a page sent ${ENOUGH} requests`);
+			void Promise.reject(runaway);
+			setTimeout(() => process.exit(1), 1_000);
+		}
+		if (runaway !== undefined) throw runaway;
+		return fetch(...request);
+	};
+}
 const failure = (name, message = name) => new DOMException(message, name);
 
 export class FakeProfile {

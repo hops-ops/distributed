@@ -30,6 +30,12 @@ export type RequestGraphqlOptions = {
 	refuseRedirects?: boolean;
 	/** The server has answered: its status is there, and nothing was done about it yet. */
 	onAnswer?: () => void;
+	/**
+	 * The body of a successful answer broke off: why, as if `fetch` had said it. The
+	 * result is what it is without this, one of an empty body. (If it was a command,
+	 * it probably ran.)
+	 */
+	onCut?: (error: unknown) => void;
 	/** Cancel the underlying HTTP request when its authorization generation closes. */
 	signal?: AbortSignal;
 };
@@ -44,15 +50,19 @@ type GraphqlResponseBody<TData> = {
 type ParsedResponseBody<TData> = {
 	body: GraphqlResponseBody<TData>;
 	rawText?: string;
+	/** Why it could not be read. */
+	cut?: unknown;
 };
 
 async function readResponseBody<TData>(response: Response): Promise<ParsedResponseBody<TData>> {
 	let rawText: string | undefined;
+	let cut: unknown;
 	if (typeof response.text === 'function') {
 		try {
 			rawText = await response.text();
-		} catch {
+		} catch (error) {
 			// A fetch-compatible test double may only implement json().
+			cut = error;
 		}
 	}
 
@@ -67,7 +77,7 @@ async function readResponseBody<TData>(response: Response): Promise<ParsedRespon
 	try {
 		return { body: asResponseBody<TData>(await response.json()) };
 	} catch {
-		return { body: {} };
+		return { body: {}, cut };
 	}
 }
 
@@ -110,6 +120,14 @@ function httpFailureMessage(
 	return `${status}: ${boundedDetail}`;
 }
 
+/**
+ * With a `TypeError` `fetch` says that there is no network. What else it throws is
+ * an abort, or of an application's own `fetch`, and is for whoever threw it.
+ */
+function unanswered(error: unknown, signal: AbortSignal | undefined): unknown {
+	return error instanceof TypeError && !signal?.aborted ? new GraphqlNetworkError(error) : error;
+}
+
 /** POST a GraphQL document to `url`. */
 export async function requestGraphql<
 	TData = Record<string, unknown>,
@@ -149,15 +167,11 @@ export async function requestGraphql<
 	try {
 		response = await fetchImpl(url, request);
 	} catch (error) {
-		// So `fetch` says that there is no answer. What else it throws is an abort,
-		// or of an application's own `fetch`, and is for whoever threw it.
-		throw error instanceof TypeError && !options.signal?.aborted
-			? new GraphqlNetworkError(error)
-			: error;
+		throw unanswered(error, options.signal);
 	}
 	options.onAnswer?.();
 
-	const { body, rawText } = await readResponseBody<TData>(response);
+	const { body, rawText, cut } = await readResponseBody<TData>(response);
 	const listed = isErrorList(body.errors) ? body.errors : undefined;
 	const redirected =
 		options.refuseRedirects === true &&
@@ -188,6 +202,7 @@ export async function requestGraphql<
 				];
 		return { data: body.data, errors, status };
 	}
+	if (cut !== undefined) options.onCut?.(unanswered(cut, options.signal));
 
 	let extensions;
 	try {

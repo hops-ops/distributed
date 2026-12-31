@@ -5,7 +5,7 @@
  * `src/graphql/http.rs`).
  */
 import { createDistributedClient } from '../../dist/client.js';
-import { macrotask } from './fake-browser.mjs';
+import { bounded, macrotask } from './fake-browser.mjs';
 
 const named = (document) => /^\w+ (\w+)/.exec(document)[1];
 const ENDPOINT = 'http://service/graphql';
@@ -71,7 +71,7 @@ export function clientPage(
 		url: ENDPOINT,
 		onAuthError: () => undefined,
 		session,
-		fetch: async (_, { body, redirect: mode }) => {
+		fetch: bounded(async (_, { body, redirect: mode }) => {
 			const query = named(JSON.parse(body).query);
 			page.requests.push(query);
 			await macrotask();
@@ -89,7 +89,7 @@ export function clientPage(
 			if (own !== undefined && !location) return own;
 			if (world.session === null) return Response.json({ error: 'signed out' }, { status: 401 });
 			return Response.json(world.service.answer(world.session, query));
-		},
+		}),
 		webSocket: CookieSocket,
 		replica: {
 			scheduler: { now: () => world.profile.clock.now(), setTimeout, clearTimeout },

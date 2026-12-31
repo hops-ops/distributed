@@ -75,6 +75,7 @@ test('a user who signed out is not stored under the next one (cookie session)', 
 				clearTimeout: page.tab.clearTimeout
 			},
 			transport: {
+				onAnswer: () => () => undefined,
 				fetch: async ({ artifact }) =>
 					world.service.answer(world.session, artifact.id.slice('query:'.length))
 			}

@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import { createDistributedClient } from '../dist/client.js';
 import { createQueryTransport } from '../dist/query/index.js';
 import { createDistributedReplica, createReplicaGraphqlTransport } from '../dist/replica/index.js';
-import { macrotask } from './fixtures/fake-browser.mjs';
+import { bounded, macrotask } from './fixtures/fake-browser.mjs';
 import { walk } from './fixtures/offline-walk-5.mjs';
 import { ASKED, SAVED, World } from './fixtures/offline-world.mjs';
 
@@ -29,7 +29,7 @@ async function visited(queries = ['all']) {
 }
 
 /** The `fetch` of a browser: `answer(query, init)` stands for the service and what is before it. */
-const fetching = (world, answer) => async (_, init) => {
+const fetching = (world, answer) => bounded(async (_, init) => {
 	const query = named(JSON.parse(init.body).query);
 	await macrotask();
 	if (!world.online) throw new TypeError('Failed to fetch');
@@ -41,7 +41,7 @@ const fetching = (world, answer) => async (_, init) => {
 	if (location) throw new TypeError('Failed to fetch');
 	if (own !== undefined) return own;
 	return Response.json(world.service.answer(world.session, query));
-};
+});
 
 /** A page of the real client with a credential of its own. */
 function tokenPage(world, { answer, session }) {

@@ -7,7 +7,7 @@ import { materializeReplicaOperation } from '../replica/materialize.js';
 import { replicaOffline, type ReplicaOfflineHost } from '../replica/offline-hook.js';
 import { runtimeRoot, type RuntimeObjectSelection } from '../replica/selection.js';
 import type { DistributedReplica, ReplicaAuthoritativeScope } from '../replica/types.js';
-import { GraphqlNetworkError } from '../request.js';
+import { GraphqlHttpError, GraphqlNetworkError } from '../request.js';
 import {
 	OfflineDatabase,
 	randomName,
@@ -64,9 +64,9 @@ type Watched = {
 	changed: boolean;
 	/** The last request for it found no network, and nothing was answered since. */
 	unreached: boolean;
-	/** It was shown from the copy, and the server has not answered it since. */
-	lent: boolean;
-	/** An answer to something else took that away. */
+	/** A request for it ended without an answer, and none has come since. */
+	missed: boolean;
+	/** It was shown from the copy, until something else was answered. */
 	withdrawn: boolean;
 	/** The store has asked for it, and there is no use in asking again. */
 	asked: boolean;
@@ -166,22 +166,29 @@ export class OfflineStore implements OfflineCopy {
 			scoped: (scope, asked) => this.#scoped(scope, asked as Asked | undefined),
 			answered: (key) => this.#answered(key),
 			admitted: (key) => this.#admitted(key),
-			reached: () => this.#reached(),
 			failed: (error, key) => this.#failed(error, key),
 			purged: () => this.#purged(),
 			replaced: () => this.#close('replaced')
 		});
 		// Whoever heard that this one takes the place of another may have opened a third.
 		if (this.#closed) return;
+		try {
+			this.#start();
+		} catch (error) {
+			this.#close('closed');
+			throw error;
+		}
+	}
+
+	#start(): void {
 		this.#unhear = this.#host.onAnswer(() => this.#reached());
 		// This page may have rows already: whose are they?
-		const named = replica.scope?.user;
-		if (named !== undefined && named !== options.user) {
-			this.#close('user-mismatch');
-			return;
+		const named = this.#replica.scope?.user;
+		if (named !== undefined && named !== this.#options.user) {
+			return this.#close('user-mismatch');
 		}
-		browser.addEventListener('visibilitychange', this.#visibilityChanged);
-		browser.addEventListener('online', this.#ask);
+		this.#browser.addEventListener('visibilitychange', this.#visibilityChanged);
+		this.#browser.addEventListener('online', this.#ask);
 		this.#work = this.#open().catch((error: unknown) => this.#storageFailed(error));
 		for (const [key, operation] of this.#host.rendered) this.#rendered(key, operation);
 		// What was lost before there was a store is sent once more too.
@@ -252,7 +259,7 @@ export class OfflineStore implements OfflineCopy {
 			stop,
 			changed: true,
 			unreached: false,
-			lent: false,
+			missed: false,
 			withdrawn: false,
 			asked: false
 		};
@@ -315,7 +322,7 @@ export class OfflineStore implements OfflineCopy {
 		if (this.#closed || source === undefined || scope === undefined) return;
 		const watched = key === undefined ? undefined : this.#watched.get(key);
 		if (watched !== undefined) {
-			watched.lent = watched.withdrawn = false;
+			watched.missed = watched.withdrawn = false;
 			// A server that names nobody would not do so if it were asked once more.
 			watched.asked = source.kind === 'nameless';
 		}
@@ -336,9 +343,13 @@ export class OfflineStore implements OfflineCopy {
 	#reached(): void {
 		if (this.#closed) return;
 		this.#online = true;
-		for (const watched of this.#watched.values()) watched.unreached = false;
-		if (this.#copy.size === 0) return;
-		for (const key of this.#copy.keys()) this.#watched.get(key)!.withdrawn = true;
+		let missed = false;
+		for (const [key, watched] of this.#watched) {
+			missed ||= watched.unreached;
+			watched.unreached = false;
+			watched.withdrawn ||= this.#copy.has(key);
+		}
+		if (!missed) return;
 		this.#drop();
 		this.#browser.clearTimeout(this.#askTimer);
 		this.#askTimer = undefined;
@@ -346,11 +357,18 @@ export class OfflineStore implements OfflineCopy {
 		this.#askLater();
 	}
 
-	/** Not reaching the server says nothing about the copy; being refused does. */
+	/**
+	 * Not reaching the server says nothing about the copy; being refused does. And
+	 * what is neither, as when the application gives up on a request, says nothing of
+	 * the server or the network: what is on the screen stays as it is.
+	 */
 	#failed(error: unknown, key: string | undefined): void {
 		if (this.#closed) return;
 		const watched = key === undefined ? undefined : this.#watched.get(key);
-		if (watched !== undefined) watched.asked = false;
+		if (watched !== undefined) {
+			watched.asked = false;
+			watched.missed ||= !(error instanceof GraphqlHttpError);
+		}
 		if (error instanceof GraphqlNetworkError) {
 			// One that is lost while others are answered does not come and go with them.
 			if (watched !== undefined) watched.unreached = !(watched.withdrawn && this.#online);
@@ -365,7 +383,6 @@ export class OfflineStore implements OfflineCopy {
 			this.#erase(this.#options.user!).catch(() => undefined);
 			return;
 		}
-		this.#reached();
 		this.#askLater();
 	}
 
@@ -468,7 +485,6 @@ export class OfflineStore implements OfflineCopy {
 			for (const query of queries) {
 				const watched = this.#watched.get(query.key);
 				if (watched === undefined || !this.#mayShow(watched, owner!.scope)) continue;
-				watched.lent = true;
 				this.#copy.set(query.key, { query, rights: owner!.scope });
 			}
 			this.#expire(this.#copy.size > shown);
@@ -609,8 +625,8 @@ export class OfflineStore implements OfflineCopy {
 	};
 
 	/**
-	 * Ask for what was on the screen from the copy, until the server answers: only
-	 * live queries ask again by themselves.
+	 * Ask for what got no answer, whether the copy has it or not, until the server
+	 * answers: only live queries ask again by themselves.
 	 *
 	 * And ask for what is on the screen without an answer that may be stored: the
 	 * server rendered it, its rows came with other queries, or the store was
@@ -621,19 +637,19 @@ export class OfflineStore implements OfflineCopy {
 	readonly #ask = (): void => {
 		this.#browser.clearTimeout(this.#askTimer);
 		this.#askTimer = undefined;
-		let lent = false;
+		let missed = false;
 		const quietly = new Set<string>();
 		const recent = this.#browser.Date.now() - this.#options.lifetimeMs / 2;
 		for (const [key, watched] of this.#watched) {
 			const whole = this.#whole(watched);
-			lent ||= watched.lent && !whole;
+			missed ||= watched.missed && !whole;
 			if (this.#seen === undefined || watched.asked || !whole) continue;
 			if ((this.#answers.get(key)?.at ?? -Infinity) > recent) continue;
 			watched.asked = true;
 			quietly.add(key);
 		}
 		if (quietly.size > 0) this.#host.ask(quietly);
-		if (lent) this.#host.ask();
+		if (missed) this.#host.ask();
 		else if (quietly.size === 0) this.#asks = 0;
 	};
 

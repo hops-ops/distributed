@@ -509,6 +509,118 @@ test('a socket that is refused has answered, also while the credential is renewe
 	assert.equal(json(page.shown('all').data), '{}');
 });
 
+/* What is neither an answer nor a missing network. */
+
+const late = () => {
+	throw new DOMException('it takes too long', 'TimeoutError');
+};
+const lost = () => {
+	throw new TypeError('Failed to fetch');
+};
+/** A successful answer whose body breaks off. */
+const cut = (error = new TypeError('network error')) =>
+	new Response(new ReadableStream({ pull: (body) => body.error(error) }, { highWaterMark: 0 }));
+
+test('a request that the application gives up on shows no copy, and takes none away', async () => {
+	const world = await visited();
+	let answer = late;
+	const { page } = clientPage(world, { answer: () => answer() });
+	page.openOffline('ada');
+	page.render('all');
+	await world.advance(MINUTE);
+	assert.equal(json(page.shown('all').data), '{}');
+	assert.ok(page.requests.length > 2, 'it is asked for again');
+	answer = lost;
+	await world.advance(MINUTE);
+	assert.match(json(page.shown('all').data), /ada\//);
+	answer = late;
+	page.requests.length = 0;
+	await world.advance(5 * MINUTE);
+	assert.ok(page.requests.length > 1);
+	assert.match(json(page.shown('all').data), /ada\//);
+});
+
+test('what got no answer is asked for again, and what got one of no use is not', async () => {
+	const requests = async (answer) => {
+		const world = await visited();
+		const { page } = clientPage(world, { answer });
+		page.openOffline('ada');
+		page.render('all');
+		await world.advance(10 * MINUTE);
+		assert.equal(json(page.shown('all').data), '{}');
+		return page.requests.length;
+	};
+	assert.equal(await requests(() => new Response('', { status: 503 })), 1);
+	assert.equal(await requests(() => new Response('<html>')), 1);
+	assert.equal(await requests(() => Response.json({ errors: [{ message: 'no' }] })), 1);
+	assert.ok((await requests(late)) > 5);
+	assert.ok((await requests(() => cut(new DOMException('it takes too long', 'TimeoutError')))) > 5);
+});
+
+test('of an answer that breaks off the page is shown what it was without a store', async () => {
+	const seen = async (user) => {
+		const world = await visited();
+		const { page, client } = clientPage(world, { answer: () => cut() });
+		if (user !== undefined) page.openOffline(user);
+		page.render('all');
+		await arrive();
+		// It asks once more when it gets the copy.
+		assert.equal(page.requests.length, user === undefined ? 1 : 2);
+		const { transport } = client;
+		const command = { operation: 'mutation', document: 'mutation Run { run }', variables: {}, contractId: 'c' };
+		return {
+			errors: page.shown('all').errors,
+			query: await transport.query('query board { board }', {}),
+			command: await transport.dispatch(command)
+		};
+	};
+	const without = await seen();
+	assert.deepEqual(await seen('ada'), without);
+	assert.deepEqual([without.command, without.query], [{ status: 200 }, {}]);
+});
+
+test('an answer that breaks off is a missing network at once, not when it is asked for again', async () => {
+	const world = await visited();
+	const answers = [cut()];
+	const { page } = clientPage(world, { answer: () => answers.pop() ?? new Promise(() => undefined) });
+	page.openOffline('ada');
+	page.render('all');
+	await arrive();
+	assert.match(json(page.shown('all').data), /ada\//);
+	assert.equal(page.state.unconfirmed, true);
+});
+
+test('a refusal is one also if its body breaks off', async () => {
+	const world = await visited();
+	const { page } = clientPage(world, { answer: () => new Response(cut().body, { status: 403 }) });
+	page.openOffline('ada');
+	page.render('all');
+	await world.advance(SAVED);
+	assert.equal(page.state.reason, 'refused');
+	assert.equal(world.copy, undefined);
+});
+
+test('a store that could not be opened does not go on refusing redirects', async () => {
+	const world = new World();
+	const { page } = clientPage(world, { answer: () => redirect('/v2/graphql', 307) });
+	const { addEventListener } = page.tab;
+	page.tab.addEventListener = () => {
+		throw new Error('no');
+	};
+	assert.throws(() => page.openOffline('ada'), { message: 'no' });
+	page.tab.addEventListener = addEventListener;
+	page.render('all');
+	await arrive();
+	assert.equal(page.shown('all').status, 'ready');
+	assert.equal(page.tab.listenerCount(), 0);
+});
+
+test('a store needs a transport that tells of answers', async () => {
+	const world = new World();
+	const page = world.open({ offline: false, replica: { transport: { fetch: lost } } });
+	assert.throws(() => page.openOffline('ada'), /requires a transport with onAnswer/);
+});
+
 test('without a store a redirect of the GraphQL URL is followed', async () => {
 	for (const status of [307, 308]) {
 		const world = new World();

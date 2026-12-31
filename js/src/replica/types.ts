@@ -681,6 +681,12 @@ export type ReplicaTransportRequest<
 	 * may do so; if absent, it may. The observer gets complete results always.
 	 */
 	readonly differences?: boolean;
+	/**
+	 * The body of the answer to a query broke off, and why: a `GraphqlNetworkError`
+	 * for want of a network. It is told before `fetch` ends as it does anyway, for
+	 * an offline store.
+	 */
+	readonly onCut?: (error: unknown) => void;
 };
 
 export type ReplicaLiveObserver<TData = unknown> = {
@@ -722,7 +728,8 @@ export type ReplicaTransport = {
 	/**
 	 * Call `answered` whenever the server answers anything, with a status, a
 	 * message or the close of a socket, before anything is done about it; until the
-	 * returned function is called. An offline store does so while it is open.
+	 * returned function is called. What it throws is reported, and changes nothing.
+	 * An offline store does so while it is open, and needs a transport that can.
 	 *
 	 * For as long as anybody does, a redirect refuses the session, as a 401 does,
 	 * instead of being followed: a request that was redirected to the sign-in page
