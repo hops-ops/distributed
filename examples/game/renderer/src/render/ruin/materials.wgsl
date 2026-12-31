@@ -12,7 +12,8 @@ fn finish(cut:Cut,material:i32)->Finish{
         case 0,1,3: {look=ashlar(c,material);}
         case 2,8,9: {look=lumber(c,material);}
         case 4,7: {look=polished(c,material);}
-        case 5,6: {look=brick(c,material);}
+        case 5: {look=brick(c);}
+        case 6: {look=concrete(c);}
         case 10,11: {look=lining(c,material);}
         case 12: {look=opal(c);}
         case 13,14,15: {look=roofing(c,material);}
