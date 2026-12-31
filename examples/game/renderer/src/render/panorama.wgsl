@@ -63,9 +63,11 @@ fn cloudy(ray:vec3<f32>,behind:vec3<f32>)->vec3<f32> {
     let edge=field.b*(.9*pow(mu,9.)+2.4*pow(mu,90.));
     var light=beam*(2.5*field.r*(1.+.35*pow(mu,5.))+edge);
     // A closed deck is lit from above: much gets through where it is thin and
-    // high, little where it is thick and hangs low.
+    // high, little where it is thick and hangs low. Snow on the ground lights it from
+    // below as well, the same everywhere.
     light+=climate.gain.w*mix(vec3(.55,.80,1.55),mix(vec3(.92,.98,1.08),vec3(.80,.96,1.16),storm),climate.sun.w)
-        *mix(.42+.62*field.g,.13+1.75*field.g*field.g+2.2*field.r*field.r,smoothstep(.6,.9,climate.air.x))*(1.-.25*storm);
+        *mix(.42+.62*field.g,.13+1.75*field.g*field.g+2.2*field.r*field.r,smoothstep(.6,.9,climate.air.x))*(1.-.25*storm)
+        +climate.gain.w*.6*climate.ground.x;
     light+=vec3(.030,.042,.066)*climate.optics.w*(.3+field.r+field.g+4.*pow(max(0.,dot(ray,climate.moon.xyz)),21.)*field.b);
     let lamp=max(0.,dot(ray,climate.strike.xyz));
     light+=vec3(.64,.79,1.)*climate.optics.x*(.21+1.83*pow(lamp,16.));

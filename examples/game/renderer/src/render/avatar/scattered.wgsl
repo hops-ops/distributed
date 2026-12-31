@@ -4,8 +4,8 @@
 // (2015) with the distances that "nobody" by Ediz Ege Mercan (MIT) has for skin with 2% of
 // blood: .36, .128 and .096 mm, see vesper/THIRD_PARTY_LICENSES.md. Those that Jensen and
 // others measured on skin (2001) are two to three times as long, and look like wax.
-@group(1) @binding(1) var skin_light:texture_2d<f32>;
-@group(1) @binding(2) var skin_sampler:sampler;
+@group(1) @binding(2) var skin_light:texture_2d<f32>;
+@group(1) @binding(3) var skin_sampler:sampler;
 fn vesper_scatter(uv:vec2<f32>) {
     let at=vec2(uv.x,1.-uv.y);
     let near=textureSampleLevel(skin_light,skin_sampler,at,0.);

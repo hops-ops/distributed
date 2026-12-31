@@ -3,7 +3,9 @@
 //! same strata, hue, fracture positions and profile along the shared face.
 use super::boundary::{self, Span};
 use super::*;
-use game_sim::mobpit::boundary::JAMB;
+
+/// How long the foot of a gate is on each side of it (m).
+const JAMB: f32 = 0.92;
 
 #[cfg(test)]
 fn survey_wall(ctx: &PitRoomContext, piece: &WallPiece) -> Option<Span> {
@@ -236,7 +238,7 @@ fn outward(piece: &WallPiece) -> f32 {
 }
 
 /// What the gate of a side stands on, at the end of a piece of wall.
-pub(super) fn jamb(
+fn jamb(
     piece: &WallPiece,
     seed: u32,
     gate: Option<(Point, f32, u8, boundary::GateKind)>,

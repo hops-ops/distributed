@@ -116,7 +116,7 @@ impl Model {
             None => {}
         }
         Ok(Self {
-            geometry: Arc::new(geometry),
+            geometry: Arc::new(programs.layout(geometry)?),
             material,
             bones: arrays.bones as usize,
         })

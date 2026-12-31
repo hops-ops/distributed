@@ -90,6 +90,18 @@ impl Programs {
         Arc::new(material)
     }
 
+    /// Each vertex layout is one more shader to translate too. So whatever the plainer
+    /// shadings draw has the one of the players. A GPU keeps the smaller meshes.
+    pub(super) fn layout(
+        &self,
+        geometry: super::BufferGeometry,
+    ) -> Result<super::BufferGeometry, String> {
+        match self.shading {
+            Shading::Full => Ok(geometry),
+            Shading::Standard | Shading::Albedo => compact::pack(geometry),
+        }
+    }
+
     /// Each combination of maps is one more shader to translate, and this is a
     /// long one. So every part has all of them, plain where its model has none.
     fn dress(&self, material: &mut Material) {
@@ -492,6 +504,10 @@ impl Avatar {
             .collect()
     }
 
+    pub(super) fn whiskers(&self, scene: &Scene) -> Result<Vec<[f32; 4]>, String> {
+        self.wardrobe.whiskers(scene)
+    }
+
     pub(super) fn focus(&self, scene: &Scene) -> Result<super::Vector3, String> {
         self.dynamics.focus(scene)
     }
@@ -525,7 +541,7 @@ impl Avatar {
             let NodeKind::Mesh(mesh) = &mut node.kind else {
                 continue;
             };
-            if node.name.starts_with("Flyaways_") {
+            if node.name.starts_with("Flyaways_") || node.name == "Beard" {
                 let triangles = mesh.geometry.draw_count() as f64 / 3.;
                 node.draw_range = Some(DrawRange {
                     start: 0,
@@ -557,6 +573,9 @@ impl Avatar {
         {
             self.hair_span = None;
         }
+        let mut shown = self.wardrobe.shown.iter();
+        let face = shown.find_map(|id| scene.get(*id).ok().filter(|node| node.name == "Face"));
+        let joints = face.and_then(|face| face.skin.clone());
         for &id in &self.wardrobe.shown {
             let node = scene.get_mut(id).map_err(error)?;
             if let NodeKind::Mesh(mesh) = &mut node.kind {
@@ -589,6 +608,13 @@ impl Avatar {
                     "Lash" => 2.,
                     _ => 0.,
                 };
+                if self.wardrobe.portrait && node.name == "Beard" {
+                    // Every hair of it, on the joints of the skin. Their shadow on that is in
+                    // shade.wgsl: a lamp cannot tell hairs so close to it from the skin.
+                    kind = 5.;
+                    node.skin = joints.clone();
+                    node.cast_shadow = false;
+                }
                 // Its hairs are all of the hair of a portrait. But a loc is a lock.
                 if self.wardrobe.portrait && kind == 5. {
                     self.wardrobe.comb(&node.name, false, mesh)?;
@@ -615,7 +641,12 @@ impl Avatar {
                 if matches!(node.name.as_str(), "Face" | "Toes") || node.name.starts_with("Body_") {
                     properties.color = skin;
                 }
-                properties.vertex_uniforms[6] = outfit.pigment(&node.name);
+                let mut pigment = outfit.pigment(&node.name);
+                if self.wardrobe.portrait && pigment[3] == 6. {
+                    // No paint under a beard that is grown (shade.wgsl).
+                    pigment[3] = 9.;
+                }
+                properties.vertex_uniforms[6] = pigment;
                 properties.vertex_uniforms[7][0] = kind;
                 let portrait = self.wardrobe.portrait
                     && ((4. ..=5.).contains(&kind) || node.name.starts_with("Hairline"));
@@ -925,6 +956,10 @@ impl Avatar {
             if entity.kind != super::ActorKind::Resident {
                 mesh.frustum_culled = !reaching || mesh.skin.is_none();
             }
+            if self.wardrobe.portrait && mesh.name == "Beard" {
+                // It has no keys of its own (`Wardrobe::whiskers`).
+                mesh.morph_weights.clear();
+            }
             let count = mesh.morph_weights.len();
             if count == 14
                 || (count == 2 && matches!(mesh.name.as_str(), "Mouth" | "Beard" | "Face"))
@@ -956,7 +991,12 @@ impl Avatar {
                     }
                 }
             }
-            if mesh.name.starts_with(TEE) || mesh.name.contains("_Front_") {
+            if mesh.name.starts_with(TEE)
+                || mesh.name.contains("_Front_")
+                || mesh.name.starts_with("coat_")
+                || mesh.name.starts_with("VestSleeve_")
+                || mesh.name.starts_with("Tunic_")
+            {
                 // Two shape keys lift its arms, and what is sewn on goes with it.
                 // Far away it only follows the joints.
                 for (weight, arm) in mesh.morph_weights.iter_mut().zip(&sleeves) {

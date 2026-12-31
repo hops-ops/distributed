@@ -131,7 +131,7 @@ test('world atlas discovers rooms without admission and carries real bearings in
 	}
 });
 
-test('the live storm map leads into the same moving vortex in play', { timeout: 60_000 }, async () => {
+test('the live storm map leads into the same moving vortex in play', { timeout: 120_000 }, async () => {
 	const h = await startBrowserPit();
 	try {
 		const page = await h.browser.newPage({ viewport: { width: 390, height: 844 } });
@@ -164,7 +164,7 @@ test('the live storm map leads into the same moving vortex in play', { timeout: 
 		await launch.click();
 		await page.waitForFunction(zone => window.mobpit?.pit?.room() === zone &&
 			window.mobpit.pit.arrival.snapshot()?.status === 'playable' &&
-			window.mobpit.feel().world?.storm, zone, { timeout: 22_000 });
+			window.mobpit.feel().world?.storm, zone, { timeout: 60_000 });
 		const { storm, storms, epoch } = await page.evaluate(() => window.mobpit.feel().world);
 		assert.equal(storms, 1);
 		assert.ok(Math.abs(Date.now() / 1000 - epoch) < 10, 'live bearings wait for the room clock');

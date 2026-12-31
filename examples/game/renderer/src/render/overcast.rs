@@ -77,15 +77,11 @@ impl Overcast {
         pages: [f32; 4],
         seen: [Vector3; 2],
     ) -> Result<(), String> {
-        let smooth = |from: f64, to: f64, x: f64| {
-            let t = ((x - from) / (to - from)).clamp(0., 1.);
-            t * t * (3. - 2. * t)
-        };
         let sun = sky.sun.sun;
         // A closed sky takes from the sun everywhere (`Clock::light`), and a low sun
         // shines in below the clouds.
-        let open = 1. - smooth(0.52, 0.98, sky.weather.conditions.clouds);
-        let much = open * smooth(0.06, 0.2, sun.y);
+        let open = 1. - atmosphere::overcast(sky.weather.conditions.clouds);
+        let much = open * atmosphere::smooth(0.06, 0.2, sun.y);
         let [a, b, c, d] = corners(eye);
         let [previous, current, between, _] = pages.map(f64::from);
         let frame = [

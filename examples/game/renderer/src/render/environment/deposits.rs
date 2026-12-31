@@ -110,6 +110,35 @@ impl Deposits {
         self.bytes[4..8].copy_from_slice(&((t - t.floor()) as f32).to_le_bytes());
     }
 
+    /// Snow and wetness at a place, east and north of the middle of the window (m), as
+    /// `deposition` in climate.wgsl has them in the open. None without a climate.
+    pub(super) fn at(&self, place: [f64; 2]) -> Option<[f32; 2]> {
+        let [live, part] = [0, 4].map(|i| {
+            let bytes = self.bytes[i..i + 4].try_into().expect("four bytes");
+            f32::from_le_bytes(bytes)
+        });
+        if live < 0.5 {
+            return None;
+        }
+        let last = (SIDE - 1) as f64;
+        let [x, y] = place.map(|v| {
+            let v = (v / f64::from(ROOM_SIZE) * f64::from(POINTS_PER_ROOM) + 0.5 * last)
+                .clamp(0., last);
+            let from = v.floor().min(last - 1.);
+            (from as usize, (v - from) as f32)
+        });
+        let mix = |a: f32, b: f32, t: f32| a + (b - a) * t;
+        Some([0, 1].map(|k| {
+            let node = |i: usize, j: usize| {
+                let [now, next] =
+                    [0, 1].map(|n| f32::from(self.data[n][(y.0 + j) * SIDE + x.0 + i][k]) / 255.);
+                mix(now, next, part)
+            };
+            let row = |j: usize| mix(node(0, j), node(1, j), x.1);
+            mix(row(0), row(1), y.1)
+        }))
+    }
+
     pub(super) fn bytes(&self) -> &[u8] {
         self.bytes.as_slice()
     }
@@ -152,6 +181,38 @@ mod tests {
             map.update(Some((adjacent, time + PERIOD)));
             assert_eq!(map.bytes(), fresh.bytes());
         }
+    }
+
+    #[test]
+    fn the_hero_stands_in_the_snow_that_the_ground_shows() {
+        let mut map = Deposits::default();
+        assert_eq!(map.at([0.; 2]), None);
+        let ctx = PitRoomContext {
+            seed: DEFAULT_SEED,
+            x: -16,
+            y: 16,
+        };
+        let time = 1_798_011_322.;
+        map.update(Some((ctx, time)));
+        let part = (time / PERIOD).fract() as f32;
+        for place in [[0., 0.], [10., -20.], [-90., 70.], [100., 100.]] {
+            let own = place.map(|v| v as f32);
+            let [now, next] = [0., 1.].map(|n| {
+                let epoch = (time / PERIOD).floor() + n;
+                let w = living::fuel_weather(&ctx, own, epoch * PERIOD);
+                [w.snow, w.wetness]
+            });
+            let there = map.at(place).unwrap();
+            for k in 0..2 {
+                let lies = now[k] + (next[k] - now[k]) * part;
+                assert!((there[k] - lies).abs() < 0.005, "{place:?}: {there:?}");
+            }
+        }
+        let [a, b, half] = [0., 10., 5.].map(|x| map.at([x, 0.]).unwrap()[0]);
+        assert!((0.5 * (a + b) - half).abs() < 1e-5);
+        assert_eq!(map.at([1e6, 0.]), map.at([100., 0.]), "none beyond its end");
+        map.update(None);
+        assert_eq!(map.at([0.; 2]), None);
     }
 
     #[test]

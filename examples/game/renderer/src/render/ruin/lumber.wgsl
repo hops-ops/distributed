@@ -8,6 +8,8 @@ struct Grain {
     // 1 in a knot, and how far from its middle, in parts of its size.
     knot:f32,
     core:f32,
+    // How far the late wood stands out.
+    ridge:f32,
     // Around the knot the wood is darker.
     halo:f32,
     // Fibres, fine and coarse, and slow changes along the board.
@@ -20,7 +22,7 @@ const GREY:i32=15;
 // `years` how many rings there are to a metre.
 fn grain(c:Cut,q:vec3<f32>,heart:vec2<f32>,years:f32)->Grain{
     // Under paint it only shows from close by.
-    if ((c.paint>0 && c.paint<4) || (c.paint>10 && c.paint!=GREY)) && fine(c,.0065)<=0. {return Grain(.36,0.,9.,0.,vec3(.5),vec3(.5));}
+    if ((c.paint>0 && c.paint<4) || (c.paint>10 && c.paint!=GREY)) && fine(c,.0065)<=0. {return Grain(.36,0.,9.,.36,0.,vec3(.5),vec3(.5));}
     var g:Grain;
     let sway=grains(vec3(q.x*.55+c.tone*40.,c.tone*17.,3.),1.)-.5;
     let pith=q.yz-heart-vec2(.050,.034)*sway.xy;
@@ -48,7 +50,11 @@ fn grain(c:Cut,q:vec3<f32>,heart:vec2<f32>,years:f32)->Grain{
     let ring=fract(year);
     let strong=.55+.45*roll(vec3(floor(year),c.tone*31.,5.)).x;
     let sharp=max(.07,.8*blur);
-    g.late=mix(.36,smoothstep(.22,.88,ring)*(1.-smoothstep(1.-sharp,1.,ring))*strong,1.-smoothstep(.30,.75,blur));
+    let grows=smoothstep(.22,.88,ring)*strong;
+    g.late=mix(.36,grows*(1.-smoothstep(1.-sharp,1.,ring)),1.-smoothstep(.30,.75,blur));
+    // Where it ends its color changes at once, but its ridge has worn round. As
+    // narrow as a pixel, that would be a row of sparks.
+    g.ridge=mix(.36,grows*(1.-smoothstep(1.-max(.24,3.*blur),1.,ring)),1.-smoothstep(.08,.26,blur));
     g.fibre=detail(c,vec3(c.own.x*.030,c.own.yz),.0014);
     g.streak=detail(c,vec3(c.own.x*.045,c.own.yz),.0065);
     return g;
@@ -93,9 +99,14 @@ fn oak(c:Cut)->vec4<f32>{
     // Each came out of another part of its trunk.
     let heart=heartwood(tone,.34);
     let sway=vec2(stone_noise(vec3(q.x*.45,tone*40.,3.),60.),stone_noise(vec3(q.x*.45,9.,tone*40.),60.))-.5;
-    let r=length(q.yz-heart-.05*sway)+.010*stone_noise(vec3(q.x*.5,q.yz)+tone*7.,420.);
-    let ring=fract(r*62.);
-    let late=smoothstep(.45,.95,ring)*(1.-smoothstep(.95,1.,ring));
+    let r=length(q.yz-heart-.05*sway)+.007*stone_noise(vec3(q.x*.5,q.yz)+tone*7.,420.);
+    // A year is 5 mm, and what grew in summer is darker in some than in others.
+    let year=r*200.;
+    let ring=fract(year);
+    // Its sharp end gets as wide as a pixel, and all of it leaves before two years are.
+    let soft=clamp(200.*c.pixel,.05,.5);
+    let late=(.30+.70*roll(vec3(floor(year),tone*31.,5.)).x)*smoothstep(.45,1.-soft,ring)*(1.-smoothstep(1.-soft,1.,ring))
+        *(1.-smoothstep(.15,.45,200.*c.pixel));
     // Fibres and the checks that opened when it dried.
     let fibre=mix(.5,stone_noise(vec3(q.x*.030,q.yz)+tone*3.,5200.),near);
     let streak=mix(.5,stone_noise(vec3(q.x*.10,q.yz)+tone*5.,900.),fine(c,.040));
@@ -122,7 +133,7 @@ fn oak(c:Cut)->vec4<f32>{
         moss=smoothstep(.62,.80,.50*slow.y+.30*tuft.x+.34*wet+.22*shade-.10)*mix(.25,1.,shade)*sky;
     }
     color=mix(color,vec3(.560,.385,.215)*(.82+.30*fibre),.88*c.fresh);
-    color*=1.-.30*late*mix(.25,1.,near)*mid*(1.-.7*sky);
+    color*=1.-.38*late*(1.-.7*sky);
     color*=.80+.24*fibre+.26*streak;
     color*=1.-.72*check;
     color=mix(color,mix(vec3(.050,.070,.020),vec3(.150,.185,.062),fibre*streak*2.),.88*moss);
@@ -141,7 +152,7 @@ fn pine(c:Cut,g:Grain)->vec4<f32>{
     // Resin that ran along some fibres.
     color=mix(color,vec3(.470,.235,.080),.30*smoothstep(.72,.86,g.streak.y));
     color=mix(color,vec3(.500,.240,.085),.55*g.halo);
-    var relief=(.00022*g.late+.00018*g.fibre.y)*fine(c,.004);
+    var relief=(.00022*g.ridge+.00018*g.fibre.y)*fine(c,.004);
     // A branch has rings of its own, and dead bark around it.
     let rings=.5+.5*sin(g.core*19.+3.*g.streak.z);
     var knot=mix(vec3(.330,.150,.055),vec3(.200,.080,.030),rings);
@@ -278,7 +289,7 @@ fn lumber(c:Cut,kind:i32)->Finish{
             let worn=smoothstep(.45,.75,g.streak.z);
             let scratch=smoothstep(.80,.86,detail(c,vec3(c.own.x*.10+c.own.y*.02,c.own.yz),.0016).z);
             board=mix(board,board*1.10+.012,.5*worn+.5*scratch);
-            look=Finish(board,.4*wood.a-.00005*scratch,vec3(0.),.20+.16*worn+.05*g.fibre.x,0.);
+            look=Finish(board,.4*wood.a,vec3(0.),.20+.16*worn+.05*g.fibre.x+.15*scratch,0.);
         }
         case 7: {
             // A split log: bark at its back, and else as the axe left it.
@@ -329,8 +340,9 @@ fn lumber(c:Cut,kind:i32)->Finish{
     }
     return look;
 }
-// A log in its bark: plates between deep furrows. Some were split, and show pale
-// wood on one side. Its ends turned grey and cracked from the heart out.
+// A log in its bark: ridges that part and meet again, and deep furrows between them.
+// Some were split, and show pale wood on one side. On its ends the heart is darker, and
+// it cracked from there as it dried.
 fn firewood(c:Cut)->Finish{
     let q=c.own;
     let g=grain(c,c.q,vec2(0.),330.);
@@ -338,23 +350,42 @@ fn firewood(c:Cut)->Finish{
     let far=length(c.q.yz);
     let turn=atan2(c.q.z,c.q.y);
     let slow=grains(q,.055);
+    let tone=fract(c.tone*vec3(7.3,13.7,23.9));
     if c.face==0 {
-        let crack=smoothstep(.70,.80,grains(vec3(turn*5.,c.tone*30.,far*5.),.62).x)*fine(c,.004);
-        var end=mix(wood.rgb,vec3(.330,.270,.200),fract(c.tone*7.3)*(.5+.6*slow.x))*(1.-.75*crack);
-        end*=mix(.45,1.,smoothstep(.0,.006,c.edge))*(.75+.45*slow.y);
-        return Finish(end,wood.a-.003*crack,vec3(0.),.9,0.);
+        // To the outside of the bark, which is not even.
+        let rim=(1.-length(c.on/c.half))*min(c.half.x,c.half.y)+.005*(grains(q,.016).x-.5);
+        // Fat years and lean ones, which one still sees where the rings are too fine.
+        let years=grains(vec3(far+.004*(slow.z-.5),c.tone*30.,2.),.0062);
+        var end=mix(wood.rgb*.92,vec3(.440,.385,.300),.55+.35*tone.x*slow.x);
+        end*=mix(vec3(.74,.63,.55),vec3(1.08),smoothstep(.35,.62,far/(far+rim)+.10*(slow.y-.5)));
+        end*=(.80+.40*years.x)*(.80+.40*slow.y);
+        // It cracks from the outside in. Few of the cracks are wide, and few reach the heart.
+        let part=turn*1.27324+.5*(slow.z-.5)+c.tone*50.;
+        let r=roll(vec3(floor(part),c.tone*997.,23.));
+        let bend=.16*(grains(vec3(far*.8,part,c.tone*9.),.012).x-.5);
+        let aside=abs(fract(part)-.15-.7*r.x+bend)*far/1.27324;
+        let wide=(.0004+.0034*r.y*r.y)*smoothstep(.0,.035,far-.55*r.z*min(c.half.x,c.half.y));
+        let crack=1.-smoothstep(wide,wide+.0006+.7*c.pixel,aside);
+        end*=1.-.86*crack*min(1.,2.*wide/max(c.pixel,.0001));
+        // The bark around it, and dirt.
+        end=mix(vec3(.075,.056,.042)*(.7+.8*slow.z),end,smoothstep(.0062,.0074+c.pixel,rim));
+        return Finish(end,wood.a-.004*crack*fine(c,.006),vec3(0.),.9,0.);
     }
-    let plate=grains(vec3(q.x*.30,q.yz)+.004*(slow-.5),.016);
-    let flake=detail(c,vec3(q.x*.5,q.yz),.0052);
-    let high=smoothstep(.30,.62,.75*plate.x+.25*flake.x);
-    var color=mix(vec3(.038,.028,.021),mix(vec3(.170,.128,.094),vec3(.215,.196,.168),slow.y),high);
-    color*=.75+.5*flake.y;
+    // Long plates with furrows between them, and scales on those.
+    let bent=q+vec3(.030,.007,.007)*(slow-.5);
+    let plate=cracked(bent*vec3(13.,58.,58.));
+    let flake=detail(c,vec3(q.x*.35,q.yz),.0042);
+    let gap=plate.x/58.+.0016*(flake.x-.5);
+    let high=smoothstep(.0002,.0042,gap);
+    let top=mix(vec3(.142,.104,.076),vec3(.250,.222,.188),.55*plate.y+.45*slow.y);
+    var color=mix(vec3(.036,.027,.021),top*(.72+.56*flake.y),high);
+    color*=.84+.32*plate.z;
     let side=abs(fract((turn+c.tone*40.)/6.2832)-.5)*2.;
-    let bare=smoothstep(.0,.03,side-.70-.05*(plate.y-.5))*step(.45,fract(c.tone*13.7));
+    let bare=smoothstep(.0,.03,side-.70-.05*(plate.w-.5))*step(.45,tone.y);
     let split=mix(wood.rgb,vec3(.400,.310,.210),.4)*(.75+.35*slow.x+.25*g.fibre.x);
     color=mix(color,split,bare);
     color=mix(color,wood.rgb*1.05,.9*c.fresh);
-    let relief=mix(.0070*high+.0012*flake.x,.0020*g.fibre.x,bare)*fine(c,.010);
+    let relief=mix((.0050+.0020*plate.w)*high+.0012*flake.x,.0020*g.fibre.x,bare)*fine(c,.010);
     return Finish(color,relief,vec3(0.),.95,0.);
 }
 // A log in a fire: it cracks along the grain and square across it. It is brightest down

@@ -52,8 +52,8 @@ fn sand_grains(p:vec2<f32>,pixel:f32,mottling:f32,crest:f32,near:f32)->vec3<f32>
     let drift=stone_noise(q,56.);
     let clump=mix(.5,stone_noise(q.zyx,1000.),1.-smoothstep(.010,.035,pixel));
     let grain=mix(.5,stone_noise(q,8000.),1.-smoothstep(.0015,.005,pixel));
-    let light=.34+.22*crest+.30*(drift-.5)+.10*mottling+.34*(clump-.5)+.60*(grain-.5);
-    let tone=mix(vec3(.235,.145,.080),vec3(.560,.405,.255),clamp(light+.12,0.,1.));
+    let light=.38+.22*crest+.18*(drift-.5)+.06*mottling+.34*(clump-.5)+.60*(grain-.5);
+    let tone=mix(vec3(.232,.155,.097),vec3(.548,.420,.288),clamp(light+.12,0.,1.));
     let black=smoothstep(.80,.90,stone_noise(vec3(p.y,31.,p.x),6000.)+.08*(1.-crest))*(1.-smoothstep(.0015,.004,pixel));
     return tone*(1.-(.6-.47*near)*black);
 }
@@ -197,6 +197,37 @@ fn drop_twig(on:Litter,p:vec2<f32>,few:f32)->Litter{
         litter.tilt=vec2(-way.y,way.x)*1.3*round;
         litter.lies+=1.;
     }
+    return litter;
+}
+// Dry stalks as thick as a match. Seen from further off than that, one still tints the
+// pixel that it is in.
+fn drop_straw(on:Litter,p:vec2<f32>,k:i32,few:f32,pixel:f32)->Litter{
+    let turned=array<vec2<f32>,5>(vec2(1.,0.),vec2(.6,.8),vec2(-.8,.6),vec2(.28,-.96),vec2(-.96,-.28))[k];
+    let scale=6.+.5*f32(k);
+    let q=vec2(dot(p,turned),dot(p,vec2(-turned.y,turned.x)))*scale+f32(k)*3.7;
+    let r=stone_cell(vec3(floor(q.x),71.+f32(k),floor(q.y)),4096.);
+    let there=smoothstep(0.,.10,r.z-few);
+    if there<=0. {return on;}
+    var litter=on;
+    let a=r.x*6.2832;
+    let way=vec2(cos(a),sin(a));
+    let o=fract(q)-.5-.24*(r.xy-.5);
+    let along=dot(o,way);
+    let across=dot(o,vec2(-way.y,way.x))+(r.y-.5)*along*along;
+    let long=(.22+.26*fract(r.y*5.3))*there;
+    if abs(along)>long {return on;}
+    let wide=pixel*scale;
+    let thick=(.010+.012*r.y)*(1.2-.6*along/long);
+    let far=abs(across)-thick;
+    let cover=clamp(.5-far/wide,0.,1.)*min(1.,2.*thick/wide);
+    litter.color*=1.-.42*(1.-smoothstep(0.,.030,far))*(1.-cover);
+    if cover<=0. {return litter;}
+    let round=clamp(across/thick,-1.,1.);
+    let dry=mix(vec3(.330,.268,.180),vec3(.640,.555,.400),fract(r.y*7.7))*(1.-.30*round*round);
+    litter.color=mix(litter.color,dry,cover);
+    let lean=vec2(-way.y,way.x)*1.2*round;
+    litter.tilt=mix(litter.tilt,lean.x*turned+lean.y*vec2(-turned.y,turned.x),cover);
+    litter.lies=max(litter.lies,cover);
     return litter;
 }
 // What lies on `earth`, of which the wood has covered so much as `shed`.
@@ -353,13 +384,25 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
         pressed=tread(s.position.xz,s.position-u.camera.xyz,s.local_normal,sinks,crumbs,1.-smoothstep(.004,.014,pixel));
         loose_slope=vec3(pressed.slope,give);
     }
+    var crust=0.;
     if dune>.01 {
         let close=1.-smoothstep(7.,24.,length(s.view_position));
+        // On the level the wind took what was loose, and rain left a crust of crumbs.
+        crust=smoothstep(.40,.56,stone_noise(vec3(p.x,53.,p.y),14.)+.8*(warp-.86))
+            *smoothstep(.985,.997,s.local_normal.y);
         let wave=ripples(p);
-        let calm=(1.-pressed.turned)*close*dune;
+        let calm=(1.-pressed.turned)*close*dune*(1.-crust);
         loose_slope=vec3(loose_slope.xy+vec2(.928,.371)*wave.y*.17*calm,loose_slope.z);
         let near=1.-smoothstep(.00072,.0024,pixel);
-        let tone=sand_grains(p,pixel,mottling,wave.x*calm,near);
+        var tone=sand_grains(p,pixel,mottling,wave.x*calm,near);
+        if crust>0. && pixel<.09 {
+            let lump=stone_waves(vec3(p.x,59.,p.y),260.);
+            let crumb=stone_waves(vec3(p.x,61.,p.y),1100.);
+            let large=crust*(1.-smoothstep(.03,.09,pixel));
+            let small=crust*(1.-smoothstep(.007,.022,pixel));
+            loose_slope=vec3(loose_slope.xy+(.016*large*lump.yw+.0075*small*crumb.yw)*(1.-pressed.turned),loose_slope.z);
+            tone*=(1.+.36*large*(lump.x-.5))*(1.+.62*small*(crumb.x-.5));
+        }
         let spark=fract(sin(dot(floor(p*46.),vec2(12.9898,78.233)))*43758.5453);
         let angle=dot(normalize(s.view_position),vec3(3.,5.,2.))*.7;
         var flash=step(.998,fract(spark+angle));
@@ -376,7 +419,7 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
             flash=mix(flash,spread*facet,near);
             grains*=1.+near*(.16*(chip.z-.5)+spread*(.93*(chip.x-.5)-.604*fleck));
         }
-        let desert=grains+vec3(1.,.86,.62)*flash*close*climate.solar.w*.4;
+        let desert=grains+vec3(1.,.86,.62)*flash*close*climate.solar.w*.4*min(1.,.0015/pixel);
         inland=mix(inland,desert*(1.-.42*damp_variation),dune);
     }
     // Compacted earth follows actual pavers, with a ragged loose-gravel
@@ -415,6 +458,8 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
         let moss=mix(vec3(.089,.094,.035),vec3(.173,.174,.065),mineral);
         shoulder_color=mix(shoulder_color,moss*earth_contact,clumps*(.73+.23*damp_variation));
         shoulder_color=regional_color(shoulder_color,climate.region_earth.rgb,.27);
+        // Where all is sand, that was trodden down.
+        shoulder_color=mix(shoulder_color,inland*mix(.92,.74,packed),.8*dune);
         let settled_dust=mix(shoulder_color,inland,.15+.21*shore);
         inland=mix(inland,settled_dust*(1.-.33*damp_variation)*(1.-.30*packed),shoulder);
         road_surface=vec2(shoulder,pebbles+(.18+.17*detail)*(1.-packed));
@@ -500,6 +545,21 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
         litter=fallen(ground,shed,p,moss,green*(1.-.35*wet),-.022*tuft.yw,near,pixel);
         ground=litter.color*(1.-.35*wet*litter.lies);
     }
+    let parched=dune*(1.-road_surface.x)*(1.-min(shed*4.,1.));
+    if parched>.01 {
+        // Straw and twigs lie where the wind left them.
+        let swept=stone_noise(vec3(p.x,67.,p.y),26.)+.30*(stone_noise(vec3(p.x,73.,p.y),160.)-.5);
+        let heap=parched*smoothstep(.44,.70,swept);
+        litter.color=ground;
+        let seen=1.-smoothstep(.008,.020,pixel);
+        if seen>0. {
+            for(var k=0;k<5;k++){litter=drop_straw(litter,p,k,mix(1.,.10,min(heap+.06*parched,1.)),pixel);}
+            litter=drop_twig(litter,p,mix(1.04,.62,heap));
+        }
+        ground=mix(mix(ground,vec3(.400,.335,.230),.34*heap),litter.color,seen);
+        litter.tilt*=seen;
+        litter.lies=min(litter.lies,1.)*seen;
+    }
     if burnable {
         // Fresh soot is black, the cooler leeward pockets retain pale ash.
         // Keep the mineral and relief detail underneath. Wet banks extinguish
@@ -559,7 +619,7 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
         outcrop_tilt=mix(rock.tilt-rock.grit,outcrop_tilt,bare);
     }
     // Bare soil crumbles into clods and grit, and small stones stick out of it.
-    let naked=(1.-strewn)*(1.-turf)*(1.-dune)*(1.-pale)*(1.-bare)*(1.-shed)*(1.-road_surface.x);
+    let naked=(1.-strewn)*(1.-turf)*(1.-dune*(1.-crust))*(1.-pale)*(1.-bare)*(1.-shed)*(1.-road_surface.x);
     if naked>.01 {
         let shown=naked*(1.-min(cobble.z,1.)*step(.5,bed));
         let q=vec3(p.x,13.,p.y);
@@ -567,7 +627,7 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
         let crumb=mix(.5,stone_noise(q.zyx,2200.),1.-smoothstep(.006,.018,pixel));
         let grit=mix(.5,stone_noise(q,7000.),1.-smoothstep(.002,.006,pixel));
         let light=dot(ground,vec3(.2126,.7152,.0722));
-        var crumbly=mix(ground,light*vec3(1.27,.97,.68),.70)*(.52+.42*clod+.34*crumb+.28*grit);
+        var crumbly=mix(ground,light*mix(vec3(1.27,.97,.68),vec3(1.17,.98,.76),dune),.70)*(.52+.42*clod+.34*crumb+.28*grit);
         if pixel<.02 {
             // They lie in patches, where rain washed the soil away.
             let bits=cobbles(p+vec2(1.7,4.1),720.,mix(.97,.62,smoothstep(.40,.75,stone_noise(q,50.))),vec4(0.));

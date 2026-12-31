@@ -10,12 +10,12 @@ Each file embeds `Idle`, `Walk`, `Combo`, `Flight` and `Slash`.
 
 | Model | Everyday triangles | Rider triangles | Sentinel triangles | All triangles in file | Bytes |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| `kael.glb` | 96,363 | 77,579 | 96,367 | 536,695 | 42,176,256 |
-| `lyra.glb` | 95,473 | 68,140 | 86,765 | 539,561 | 41,853,816 |
+| `kael.glb` | 91,817 | 72,969 | 91,821 | 532,554 | 43,199,112 |
+| `lyra.glb` | 90,881 | 63,484 | 82,169 | 536,205 | 42,985,428 |
 
 The last two columns include alternate outfits, hairstyles and hidden
 body regions. `Everyday in the pit` wears the coarser of the two drapes of its
-T-shirt: 77,147 triangles for Kael and 67,469 for Lyra. Mob Pit draws the
+T-shirt: 72,601 triangles for Kael and 62,877 for Lyra. Mob Pit draws the
 selected layers and adapts close details to camera distance.
 
 ## Loading in WebGPU
@@ -26,7 +26,7 @@ groups the byte lanes of successive vertices and stores their differences.
 Images, JSON and padding stay verbatim. The build runs the actual Wasm
 decoder and compares both GLBs byte for byte before publishing. Serve
 the file as binary data without a Zstandard HTTP content encoding.
-The browser downloads about 26.2 MB once per page, 3.0 MB of it the photographed skin
+The browser downloads about 27.0 MB once per page, 3.0 MB of it the photographed skin
 and hair of both faces and 70 kB the wear of photographed denim. The ordinary GLBs
 remain available individually for asset tools and as a recovery path.
 
@@ -176,6 +176,10 @@ person is taken apart into layers, and none of them holds a colour that a player
 brows and scalp stubble hide, green the same for the beard, and blue how light each hair
 is. The [shader](../src/render/avatar/shade.wgsl) dyes it, and the strands of the mesh
 stand in it. The jaw's own stubble is in neither, so a face without a beard is shaved clean.
+Close up a painted beard is clouds, so the creator
+[grows one](#materials-and-secondary-motion) and does not show this layer, except on a
+software adapter, which does not grow hair. Of the scalp along the hairline it only shows the
+tone, without the clouds.
 
 **Jeans** are made like the denim jacket and hold their wear alone. Each leg unrolls
 about the line from hip to knee to ankle and opens at the inseam. Folds painted into the
@@ -247,39 +251,6 @@ and at the outer end, for a brow that would have a dark block there.
 The `views` in each `bake.json` are those it was baked from, and
 [`kael.json`](footage/kael.json) records how the dressed ones were painted.
 
-## A garment cut from a pattern
-
-[The trucker jacket](trucker.mjs) is cut as a tailor cuts one, unlike the
-wrapped shells in [streetwear](streetwear.mjs). It starts from slices of the
-body (`figure` in [patterns](patterns.mjs)): cloth lies on the chest and the
-shoulder blades and spans the hollows between them and the waistband. Large
-folds are part of that surface. Each piece is a panel between seam curves
-drawn on it, so whatever is sewn on follows the folds:
-
-- A side of a panel is a `lap`, raised by the seam allowance under it, a
-  `free` edge that turns around and shows its inside, or goes `under` the
-  neighbour's lap. That gives cloth its thickness without a second shell.
-- The panels carry the distance to the nearest seam, exported in the second
-  half of TEXCOORD_2. [The cloth shader](../src/render/avatar/cloth.wgsl)
-  draws topstitching, puckers and worn edges from it, in the creator and up
-  close only. Thread is added after the dye, so it stays copper on every
-  colour.
-- Skin weights are averaged from the body within a few centimetres. The
-  collar stays with the shoulders when the head turns. The bottom of the
-  armhole follows a raised arm a third of the way: with the ribs it would gape.
-
-Its sleeves fold with the arms, in the [cloth shader](../src/render/avatar/cloth.wgsl)
-(`vesper_folds`): at the elbow as it bends, down from the shoulder point while
-the arm hangs, and at the armpit when it lifts. `Travel::sleeves` reads the
-joints once a frame. The folds are relief and the shade in it, and an armpit is
-dark only while the arm hangs. The outline does not move. Folds stay where they
-are in the cloth and deepen with the joint, so nothing pops. They fade where a
-pixel covers 10 to 20 mm, which is 10 to 20 m away on a 900-pixel screen.
-
-One mesh in one cloth holds all of it, thinned to 21,000 triangles. Both
-models get theirs from the same code: seams are placed by the wearer's own
-shoulders, neck and hips.
-
 ## A garment that hangs
 
 [The T-shirt](tee.mjs) is sewn and hung on the body, because nobody can draw where a
@@ -336,6 +307,90 @@ some of it back. `thrown_in` adds that in the creator, where little of the sky i
 The fine drape has 29,000 triangles on Kael and 28,400 on Lyra, the other 9,700 and
 9,600, and the two put 1.6 MB and 0.7 MB into the download. After a change, look at both
 with the arms down, up and in a guard, from the back as well.
+
+## Jackets
+
+What is worn over a shirt is sewn and hung like [the T-shirt](#a-garment-that-hangs), on the body
+that wears that shirt and jeans. [`cuts`](coat.mjs) holds the pattern of each in metres: fronts,
+back, sleeves and the strip a collar stands on. It has the ease of a real garment of its kind and
+no more. The weight lies on the shoulders and the upper chest, and below them the cloth falls.
+
+- Each cloth has its own weight and stiffness (`DENIM`, `LEATHER`, `FLEECE`, `WOOL`, `MELTON`). A
+  waistband, a cuff, a front edge and a welt are several layers, so `stiff` holds them flat.
+- A sleeve is as wide as the arm and some 5 cm at the upper arm and the elbow, narrows to the
+  cuff, and is long enough for one or two soft breaks above it.
+- `open` ties the edges of an open front, at the neck and at the hem. Without it the arms push the
+  fronts aside on their way up, and there they stay.
+- `take` is the cloth that the two seams of a front take in below a bust. Without it the front
+  falls straight from there, and one looks into the hollow behind it.
+- The tunic is narrowest where a belt goes (`skirt`) and lies on the body there, so that each of
+  the three belts goes round the outside of it.
+- An open jacket ends 3 to 7 cm below the top of the jeans and a closed one on their waistband, so
+  that no shirt shows under it when the player bends into a guard.
+- Over the vest's armhole an arm slides almost without friction. Otherwise it catches the edge as
+  it rises, and lifts the whole front.
+- `dressed` in [lining](lining.mjs) presses the shirt to the skin where the jacket covers it, tucks
+  it into the trousers and lets it span the chest in the opening. Under a vest it adds the sleeves
+  of the T-shirt. They end inside the armhole: further in they would come through the front of the
+  vest in a jab.
+- `tucked` does the same for a thermal and a sports top. The thermal's sleeves reach under the
+  vest, and there and below the armpit they sink into the shirt (`long`): a raised arm would push
+  them out through the vest. It lays the collars of the thermal and of the polo on the shirt.
+  There are two of each collar. The one with `_Light` in its name stands up and is worn without a
+  jacket. The other lies on the neck, under the jacket's own.
+- The two shape keys of the T-shirt are here too. A jab lifts one arm, so there are two.
+
+[A tailor's tools](sewing.mjs) then lay the pieces that one sees on that cloth. A panel is a
+map from the unit square onto the pattern, so whatever is sewn on follows the folds:
+
+- A side of a panel is a `lap`, raised by the seam allowance under it, a
+  `free` edge that turns around and shows its inside, or goes `under` the
+  neighbour's lap. That gives cloth its thickness without a second shell.
+- The panels carry the distance to the nearest seam, exported in the second
+  half of TEXCOORD_2. [The cloth shader](../src/render/avatar/cloth.wgsl)
+  draws the topstitching, puckers and worn edges of denim from it, in the creator and up
+  close only. Thread is added after the dye, so it stays copper on every
+  colour. The inside of denim is pale: only the warp is dyed.
+- `bound` thins the panels to what the game may draw. Where cloth turns round an edge a thinned
+  triangle would be shaded from its other side, and black: `creased` gives it points of its own.
+- Collars, lapels and hoods are not hung. A `leaf` is drawn from the neckline of the hung
+  cloth, folds at a height and lies on what is there. Hung, a collar goes round.
+- A collar that stands (`upright`) leans to the neck. A neckline is wide and a neck is round, so
+  ribbing leans most at the sides. Upright it would stand clear of the neck, up to the jaw.
+
+[The trucker jacket](trucker.mjs) is denim, [the rest](jackets.mjs) are the hoodie, the varsity
+jacket, the biker jacket, the vest and the tunic. The sleeves of the denim jacket fold with the
+arms in the [cloth shader](../src/render/avatar/cloth.wgsl) as well
+(`vesper_folds`): at the elbow as it bends, down from the shoulder point while
+the arm hangs, and at the armpit when it lifts. `Travel::sleeves` reads the
+joints once a frame. Those folds are relief and the shade in it, and an armpit is
+dark only while the arm hangs. The outline does not move. Folds stay where they
+are in the cloth and deepen with the joint, so nothing pops. They fade where a
+pixel covers 10 to 20 mm, which is 10 to 20 m away on a 900-pixel screen.
+
+There is one mesh of each, for the creator and the pit, with no more triangles than before it
+was hung.
+
+How far the inside of each is from what is under it, on a standing player in everyday clothes, as
+the shell fitted round the body that it was before and as it hangs now: the median and the 95th
+percentile, in millimeters. Cloth that hangs touches where it is carried and stands off where it
+falls free, so the first is small and the second is not. The last column is the girth of the sleeve
+less the girth of the arm at the upper arm, the elbow and above the cuff, in centimeters.
+
+| Garment | Chest | Back | Shoulders | Upper arm | Forearm | Sleeve over the arm |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Hoodie, Kael | 38/55 → 10/37 | 34/48 → 12/55 | 17/44 → 7/14 | 17/32 → 6/29 | 16/19 → 7/30 | +10.1 +13.5 +8.0 → +6.0 +8.0 +5.2 |
+| Varsity jacket, Kael | 34/55 → 6/20 | 31/46 → 9/60 | 22/54 → 6/11 | 13/27 → 6/28 | 12/15 → 7/31 | +9.2 +11.1 +6.1 → +5.2 +8.0 +4.7 |
+| Biker jacket, Kael | 34/57 → 6/25 | 29/45 → 9/37 | 22/54 → 6/12 | 13/27 → 5/18 | 12/15 → 6/23 | +9.0 +11.3 +6.9 → +5.4 +6.6 +9.4 |
+| Vest, Kael | 35/56 → 6/40 | 27/44 → 10/61 | 22/54 → 6/10 |  |  |  |
+| Denim jacket, Kael | 11/45 → 7/34 | 25/78 → 7/57 | 4/13 → 6/13 | 17/30 → 6/18 | 16/20 → 6/18 | +12.0 +11.6 +11.2 → +4.4 +6.2 +7.4 |
+| Tunic, Kael | 21/34 → 5/21 | 13/30 → 9/37 | 19/35 → 5/6 | 20/48 → 5/50 |  | +16.1 → +4.1 |
+| Hoodie, Lyra | 38/56 → 10/52 | 35/46 → 10/55 | 28/56 → 7/15 | 17/33 → 6/28 | 16/19 → 8/29 | +10.3 +13.2 +7.7 → +6.3 +7.9 +5.0 |
+| Varsity jacket, Lyra | 34/52 → 6/30 | 33/44 → 8/64 | 31/62 → 6/20 | 13/27 → 6/32 | 12/15 → 9/29 | +9.4 +10.8 +5.8 → +6.0 +7.6 +4.6 |
+| Biker jacket, Lyra | 33/52 → 6/37 | 31/43 → 9/47 | 31/62 → 6/21 | 13/27 → 6/23 | 12/15 → 7/22 | +9.3 +11.1 +6.8 → +6.4 +6.5 +8.9 |
+| Vest, Lyra | 35/51 → 7/34 | 29/41 → 8/66 | 29/61 → 6/12 |  |  |  |
+| Denim jacket, Lyra | 11/63 → 7/37 | 24/89 → 8/63 | 6/13 → 6/18 | 16/37 → 6/20 | 16/20 → 6/17 | +9.3 +11.3 +10.9 → +4.9 +5.4 +8.0 |
+| Tunic, Lyra | 22/32 → 5/41 | 15/28 → 6/30 | 15/37 → 5/7 | 26/42 → 6/60 |  | +19.5 → +4.9 |
 
 ## Materials and secondary motion
 
@@ -479,10 +534,28 @@ a frame with 24 players. Contrast between hairs fades where they are thinner tha
   straps. The locks of the pit turn under at their ends, which would be loops of hair, so
   those are straightened.
 - **Hairs keep together** in wisps, which wave, close towards the tip and differ in color.
-  One in seven belongs to none and stands off the head, a single hair against the backdrop.
+  The wisps of a lock lie side by side, for a gap between them is a black slit. One hair in
+  seven belongs to none and stands off the head, a single hair against the backdrop.
 - **Inside of each lock** are darker ribbons with nothing between their hairs, up to half as
   wide as the lock. Without them one sees the head and the room through the hair. They are
-  only where the lock is two centimetres behind the hairline, and end before its tips.
+  only where the lock is two centimetres behind the hairline, and end before its tips. A
+  curl that comes within three has none: on a forehead they were a black comb.
+- **A beard** grows out of the face in the same way ([`beard.rs`](../src/hair/beard.rs)), where
+  the edge of the painted one is, which the model holds in millimetres (`beardLine` in
+  [`fibre.mjs`](fibre.mjs)). It is hairs of 3 to 12 mm, longest at the chin, three to a ribbon
+  and single ones among them. They lie the way of the jaw, and end before the lip. Along the
+  cheek and the neck they get fewer and shorter. They have the joints of the face, and its
+  expression moves each by its root: `Wardrobe::whiskers` in
+  [`template.rs`](../src/render/avatar/template.rs) adds up the morph targets of the skin
+  there, once a frame. The skin below is in their shade, which is most of what is seen of a
+  beard on a whole figure. It takes 36,000 triangles in a still of a face, and half of them
+  in one of a whole figure. In motion that is a half and a fifth. It takes 8 MB of memory,
+  with morph targets for its corners it would be 24, and casts no shadow. The pit draws the
+  painted layer, and close up the hairs of the model on it.
+- **The scalp lies in its shade.** No map has a shadow of single hairs, and where they are
+  few the scalp shone between them like a cap. So it gets less light, the less of the sky it
+  sees below the locks of the pit (`combed` in [`sunlight.wgsl`](../src/render/sunlight.wgsl)).
+  That was baked for each haircut, and is blurred here, for the locks left dark spots.
 
 **No room shows through the hair.** A hair is thinner than a pixel, and alpha-to-coverage
 gives a third of a pixel the same sample every time: ten ribbons of a third hide no more than
@@ -495,8 +568,9 @@ adds up many frames, each with other hairs, and there they are thin again.
 While the figure moves, only a part of the ribbons is drawn, and each is wider. They are
 in such an order that the first of them, however many, are spread evenly over the head.
 There are the fewer the wider a pixel is: about half for a face 1,200 pixels high, and a
-fifth for a whole figure. The rest come while the figure settles, and a still has all.
-A light hair over a dark gap would flicker then, most of all in the highlight of long
+fifth for a whole figure. More come while the figure settles: a still of a face has all, and
+one of a whole figure half, where that changes a visible amount in 1 of 2,000 pixels.
+In motion a light hair over a dark gap would flicker, most of all in the highlight of long
 straight hair. So a hair spreads over two pixels, and the highlight is half as wide again
 and as much fainter, until the rest are back.
 
@@ -614,8 +688,7 @@ dark: look at Kael's eyes after you move one.
   the pit's own [frame pacing](../../../../js/src/game/frame-pacing.ts): when
   frames take longer than 36 ms, or the queue is full, a moving frame has fewer
   pixels, 1 million at the least. From there until it rests it goes without the four
-  maps of the fill as well, and with half as many hairs. A still always has all of
-  them.
+  maps of the fill as well, and with half as many hairs. A still never goes without.
 
 A shader that mirrors the lamps can ask `softbox(lamp, place, ray, rough)`: 0 is the
 key and 1 the rim, both from 1.15 times as far away as they hang. Place and ray are in world

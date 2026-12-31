@@ -190,12 +190,29 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
             // is thin, and is darker on a face than on a head.
             let pale=dot(dye,vec3(.2126,.7152,.0722));
             let fair=1.-.45*sqrt(pale);
-            vesper_growth=fair*pow(max(grown.r,grown.g*f32(pigment.w==6.)),1.+2.*pale);
+            var stubble=grown.r;
+            // In the creator the hair along the hairline grows (src/hair), but not on a shaved
+            // head. The photographed skin is lighter there, so what is left of the paint is its
+            // tone, without clouds.
+            if STAGE && u.custom[8].w!=3. && u.custom[8].w!=5. {
+                let even=textureSampleLevel(emissive_map,emissive_sampler,vec2(2.*s.uv.x,2.*s.uv.y-1.),5.).r;
+                stubble=mix(stubble,even,smoothstep(-30.,-20.,s.uv2.y)*(1.-smoothstep(14.,36.,s.uv2.y)));
+            }
+            vesper_growth=fair*pow(max(stubble,grown.g*f32(pigment.w==6.)),1.+2.*pale);
             // Between the single hairs of a brow the skin is darker than a photograph resolves.
-            if STAGE && s.uv2.y<0. && grown.r>grown.g {
+            if STAGE && s.uv2.y<0. && stubble>grown.g {
                 vesper_growth+=vesper_growth*vesper_growth*(1.-vesper_growth);
             }
             color=mix(color,2.6*fair*grown.b*dye,vesper_growth);
+            if STAGE && pigment.w==9. {
+                // So does the beard. Little light gets down to the skin between its hairs. From
+                // far away this is most of the tone of a beard. A moustache is narrow, and dark
+                // from its edge.
+                let lip=(1.-smoothstep(28.,36.,abs(uv.x-90.)))*smoothstep(54.,62.,uv.y);
+                let under=smoothstep(mix(-6.,-2.,lip),mix(16.,6.,lip),s.uv2.x);
+                color*=1.-under*vec3(.68,.73,.75);
+                vesper_growth=max(vesper_growth,.7*under);
+            }
         }
         if pigment.w==6. && !photo {
             // A directional shadow just underneath the short 3D bristles.
@@ -214,7 +231,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         var scalp=smoothstep(-6.,8.,line)*.86;
         // Hair grows on it in the creator, and at the hairline the skin is seen between them.
         if STAGE && u.custom[7].y>0. && style!=3. && style!=5. {
-            vesper_scalp=smoothstep(4.,30.,line);
+            vesper_scalp=smoothstep(4.,30.,s.uv2.y);
             scalp=vesper_scalp*.8;
         }
         if style==3. {
@@ -239,9 +256,13 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         if AO_MAP && style!=3. {
             let group=i32(style)>>2u;
             let tile=vec2(f32(group&1),f32(group>>1u));
-            let vis=textureSample(ao_map,ao_sampler,(s.uv+tile)*.5);
-            // Baked under whole locks. Their edge is not that of hair.
-            color*=mix(vis[i32(style)&3],1.,select(0.,1.-smoothstep(2.,30.,line),STAGE));
+            var vis=textureSample(ao_map,ao_sampler,(s.uv+tile)*.5);
+            // Baked under whole locks. Hair has no such edges, neither where it begins nor
+            // where a lock ends on the skin.
+            if STAGE {vis=textureSampleLevel(ao_map,ao_sampler,(s.uv+tile)*.5,4.);}
+            let open=vis[i32(style)&3];
+            color*=mix(open,1.,select(0.,1.-smoothstep(2.,30.,line),STAGE));
+            if STAGE {combed=.6*vesper_scalp*(1.-smoothstep(.6,.95,open));}
         }
     } else if kind==3. {
         color*=pow(pigment.rgb,vec3(2.1));

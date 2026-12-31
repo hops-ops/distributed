@@ -16,6 +16,10 @@ struct Stage {
 }
 @group(1) @binding(0) var<uniform> stage:Stage;
 fn grain_turn()->f32{return stage.turn.x;}
+// How far the expression of the face has moved the skin under each hair of a beard
+// (`Wardrobe::whiskers`).
+@group(1) @binding(1) var<storage,read> whiskers:array<vec4<f32>>;
+fn whisker(hair:u32)->vec3<f32>{return whiskers[hair].xyz;}
 fn evening()->f32{return 0.;}
 fn indoors(p:vec3<f32>)->f32{return 0.;}
 fn of_room(c:vec4<f32>)->vec4<f32>{return c;}

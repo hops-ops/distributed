@@ -5,7 +5,7 @@ use super::{
     cuts, Form, Frame, Material, BACK, BASE, COURSE, DEEP, FRONT, HALF, LONG, QUARTER, STACK,
     THICK, TOP, WHITE,
 };
-use crate::masonry::DRUM;
+use crate::masonry::{material::PAINTED, DRUM};
 use Material::{Iron, Oak, Pine, Slate};
 
 /// It rises by three where it goes in by four.
@@ -155,12 +155,16 @@ impl Works {
                 let long = (TOP + 40 - BASE) / 3;
                 let from = BASE + 18 + long * i;
                 let pipe = on.space([60, 136], [-160, -84], [from, from + long - 10]);
-                self.put(pipe, Iron).form = Form::Round {
-                    profile: &PIPE,
-                    flutes: 0,
-                };
+                let pipe = self.put(pipe, Iron);
+                (pipe.form, pipe.paint) = (
+                    Form::Round {
+                        profile: &PIPE,
+                        flutes: 0,
+                    },
+                    PAINTED,
+                );
                 let holds = [from + long - 440, from + long - 320];
-                self.put(on.space([78, 118], [-84, 0], holds), Iron);
+                self.put(on.space([78, 118], [-84, 0], holds), Iron).paint = PAINTED;
             }
         }
     }

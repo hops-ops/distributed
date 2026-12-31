@@ -311,7 +311,7 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
             // Light that comes out a quarter of a millimetre on has seen less than a third
             // of the slope of a pore.
             let soft=normalize(m.normal-.7*fine);
-            m.emissive+=color*(vesper_glow+vesper_soft*vesper_nearby(s,soft));
+            m.emissive+=color*((1.-combed)*vesper_glow+vesper_soft*vesper_nearby(s,soft));
         }
         else {m.light_map+=vec3(.114,.046,.029);}
     } else if kind==2. {
@@ -394,7 +394,9 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
             // Deep in the hair there is less light: at the roots, and on the dark
             // layer under the locks.
             let deep=select(mix(.4,1.,smoothstep(0.,.3,s.uv.y)),1.,grown)*mix(.2,1.,smoothstep(.06,.2,s.color.r));
-            m.emissive+=sheen*deep*select(1.,vesper_facing,kind==4. || grown)*select(select(.95,.8,curly),2.6,grown)*(1.+1.4*vesper_film.moisture)*exp(.4*vesper_strands);
+            // The turns of a curl point everywhere, and few of them at a lamp.
+            let shines=select(select(.95,.8,curly),select(2.6,1.4,curly),grown);
+            m.emissive+=sheen*deep*select(1.,vesper_facing,kind==4. || grown)*shines*(1.+1.4*vesper_film.moisture)*exp(.4*vesper_strands);
         }
         m.thickness_color=vec3(.047,.032,.015)*sqrt(color);
         m.thickness=vec4(.2,.01,.7,3.);

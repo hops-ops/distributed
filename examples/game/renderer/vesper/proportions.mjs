@@ -72,7 +72,8 @@ export function fitRest(ctx, name) {
 			.multiplyScalar(1 / 0.0003);
 	const axes = [V(1, 0, 0), V(0, 1, 0), V(0, 0, 1)];
 	for (const mesh of ctx.group.children) {
-		if (!mesh.isSkinnedMesh || !mesh.visible) continue;
+		// What hangs was laid on the fitted body already.
+		if (!mesh.isSkinnedMesh || !mesh.visible || mesh.userData.fitted) continue;
 		if (
 			!/^(Body_|Underlayer_|Sports_|Boxers|Crew |Trousers|Ankle_|Tucked_|Jeans |Training_|Tunic_|Belt_|Liner_|VestSleeve_|Thermal_|Pauldron_|Harness_|shirt_|coat_|legs_|waist_|shoulders_|neck_)/.test(
 				mesh.name

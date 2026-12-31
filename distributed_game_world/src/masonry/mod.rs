@@ -19,6 +19,7 @@ mod goods;
 mod house;
 mod load;
 mod material;
+mod pillow;
 mod relief;
 mod seat;
 mod shop;
@@ -34,13 +35,13 @@ pub use building::Building;
 pub use burst::Burst;
 pub use contact::Joint;
 pub use load::Load;
-pub use material::{Bond, Breaks, Material, Traits, BARK, BURNING, MORTAR, VESSEL};
+pub use material::{Bond, Breaks, Material, Traits, BARK, BURNING, LATHED, MORTAR, VESSEL};
 pub use relief::{Relief, AROUND, UP};
 pub use seat::{Cells, Form, Seat, DRUM, FLUTE};
 pub use strike::{closest, Blow};
 pub use ties::{ties, Rod, Tie};
 pub use touch::{Hold, Touch};
-pub use village::{Fence, Steps, StepsKind, Village};
+pub use village::{Fence, Gate, Steps, StepsKind, Village};
 
 pub type V3 = [f32; 3];
 
@@ -162,9 +163,10 @@ impl Plan {
     }
 
     /// Some of it alone, whose first seat is number 0 there.
-    pub fn only(&self, seats: std::ops::Range<u16>) -> Self {
+    pub fn only(&self, seats: impl IntoIterator<Item = u16>) -> Self {
+        let seats = seats.into_iter().map(|seat| self.seats[usize::from(seat)]);
         Self {
-            seats: self.seats[usize::from(seats.start)..usize::from(seats.end)].to_vec(),
+            seats: seats.collect(),
             ..self.clone()
         }
     }

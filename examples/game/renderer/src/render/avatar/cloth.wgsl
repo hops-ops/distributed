@@ -307,6 +307,8 @@ fn vesper_cloth(s:VertexOut,kind:f32)->VesperWeave {
             cloth.albedo*=1.+.45*cloud+.4*broad;
         }
         if close>0. {cloth=vesper_sewn(s,cloth);}
+        // Only the warp of a twill is dyed: the back of it is white weft.
+        if !fragment_front {cloth.cotton=.6;}
         // The narrowest folds are 39 mm apart: under two pixels they would shimmer.
         let pixel=max(length(dpdx(s.uv1)),length(dpdy(s.uv1)));
         if pixel<.02 {

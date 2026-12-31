@@ -2,261 +2,19 @@
 // rest bodies. Each named section becomes one draw per surface finish.
 import * as T from 'three';
 import { V, tau, smooth, bell, mix, sides, ink, ivory, steel, gold, neutral } from '/patterns.mjs';
-const { sin, cos, abs, max, hypot, PI } = Math;
-
-function sleeves(k, name, mat, color, pad, kind) {
-	const { grid, section, arm, strip, seam, ring, cloth, skin, plate } = k;
-	for (const side of sides) {
-		const { at, bind } = arm(side);
-		const surface = (a, t, r = 0) =>
-			at(a, t, pad + r + 0.008 * (1 - smooth((t + 0.05) / 0.35)) + 0.005 * bell((t - 1) / 0.3));
-		section(name, bind);
-		// Cap, sleeve and elbow share weights. The shaped cap tucks under
-		// the shoulder seam. The thermal only needs a sleeve below its tee.
-		const start = kind === 0 ? 0.32 : -0.24;
-		const tube = (a, t, r = 0) => {
-			const p = surface(a, t, r);
-			if (t < -0.1) {
-				const q = surface(a + PI, t, r);
-				p.lerp(q, 0.492 * (1 - smooth((t + 0.24) / 0.14)));
-			}
-			return p;
-		};
-		grid(
-			mat,
-			color,
-			21,
-			28,
-			(u, v) => tube(-tau * u, mix(start, 1.861, v)),
-			true,
-			(u, v) => 0.89 + 0.09 * sin(29 * v + 3 * sin(tau * u * 4)) + 0.018 * cos(9 * tau * u)
-		);
-		const elastic = kind === 3 || kind === 5 || kind === 0;
-		const band = (a, v, r) => surface(a, 1.758 + 0.187 * v, 0.005 - 0.011 * smooth(v) + r);
-		section(name.replace('_Shell', '').replace('_Top', ''), bind);
-		strip(elastic ? cloth : mat, elastic ? 0x28282b : 0x24202a, 21, 3, (a, v) => band(a, v, 0));
-		if (kind === 3) {
-			for (const v of [0.19, 0.54]) strip(cloth, ivory, 20, 1, (a, u) => band(a, v + 0.13 * u, 0.001));
-			for (const t of [0.49, 0.62])
-				strip(cloth, 0x8b3231, 20, 1, (a, v) => surface(a, t + 0.073 * v, 0.0028));
-		}
-		if (kind === 2) {
-			seam(mat, 0x443a35, 0.0016, 28, (t) => surface(side * 1.39, 0.16 + t * 1.54, 0.002));
-			for (let j = 0; j < 4; j++)
-				strip(skin, 0x23242b, 16, 1, (a, v) => surface(a, 0.34 + 0.061 * j + 0.045 * v, 0.0027));
-			seam(plate, steel, 0.002, 7, (t) => surface(side * 0.83, 1.52 + t * 0.37, 0.006));
-		}
-		ring(elastic ? cloth : mat, ink, 0.0025, 18, (a) => band(a, 0.99, 0));
-	}
-}
-
-// Keep the same small allowance for denim hardware in both layers.
-// It clears the fly and rear belt loops without widening the hips.
-function waistEase(a, h) {
-	return (
-		smooth((1.032 - h) / 0.063) * smooth((h - 0.88) / 0.058) * cos(a) ** 6 * (cos(a) > 0 ? 0.005 : 0.008)
-	);
-}
-
-// Leather, varsity cloth, fleece and sleeveless hide. The denim jacket has
-// a pattern of its own in trucker.mjs.
-function jacket(k, id) {
-	const { grid, chest, seam, ring, piping, trunk, cloth, skin, plate, brass, stud } = k;
-	const name = 'coat_' + id;
-	const biker = id === 2,
-		bomber = id === 3,
-		hood = id === 5,
-		vest = id === 6;
-	const mat = biker || vest ? skin : cloth;
-	const trim = bomber ? ivory : 0x483a34;
-	const hardware = vest ? brass : plate,
-		metal = vest ? gold : steel;
-	const low = hood ? 0.859 : vest ? 0.949 : 0.906;
-	const gap = (h) => {
-		const v = smooth((h - 1.13) / 0.3);
-		if (biker) return 0.006 + 0.355 * v;
-		if (bomber) return 0.002 + 0.247 * v;
-		if (vest) return 0.34 + 0.123 * v;
-		return 0;
-	};
-	const offset = (h) => (biker ? -0.159 + 0.122 * smooth((h - 1.12) / 0.25) : 0);
-	const hem = (a) =>
-		low + 0.006 * cos(5 * a) + 0.008 * cos(2 * a) + (vest ? 0.036 * abs(sin(a)) : 0.012 * abs(sin(a)));
-	const clothAt = (a, h, r = 0) => {
-		const fold = sin(17 * a + h * 7) + 0.67 * sin(a * 11 - h * 9);
-		const roll = sin(106 * h + 1.96 * sin(3 * a + h * 13)) * 0.0042 * bell((h - 1.02) / 0.14);
-		const tuck = bomber || hood ? 0.012 * bell((h - 1.064) / 0.092) : 0;
-		const ease = (vest ? 0.014 : hood ? 0.018 : 0.016) + 0.0021 * fold + roll + tuck;
-		const p = trunk(a, h, ease + waistEase(a, h) + r);
-		// Drop the shoulder into the sleeve armhole without narrowing
-		// the chest panel over the player's chosen shirt.
-		p.y += 0.023 * smooth((h - 1.38) / 0.07) * sin(a) ** 2;
-		return p;
-	};
-	const opening = (side, h) => offset(h) + side * gap(h);
-	const shell = (u, v, r = 0) => {
-		const h = mix(hem(tau * u), 1.454, v);
-		return clothAt(mix(opening(1, h), tau + opening(-1, h), u), h, r);
-	};
-	chest(name + '_Shell');
-	// Close the top of each shoulder all the way to the neck opening.
-	// The outer half meets the sleeve cap as the arm drops from rest.
-	const tuck = (u, v) => {
-		const a = mix(opening(1, 1.454), tau + opening(-1, 1.454), u);
-		const edge = clothAt(a, 1.454);
-		const turn = mix(1.38, tau - 1.38, u);
-		const n = k.joints.neck
-			.clone()
-			.add(V(0.088 * sin(turn), 0.035 - 0.032 * cos(turn), 0.011 + 0.088 * cos(turn)));
-		edge.lerp(n, v);
-		edge.y += 0.017 * sin(PI * v) * (1 - 0.68 * Math.max(0, cos(a)));
-		return edge;
-	};
-	grid(mat, neutral, 44, 5, tuck, hood);
-	grid(
-		mat,
-		neutral,
-		48,
-		26,
-		shell,
-		hood,
-		(u, v) => 0.865 + 0.046 * sin(u * tau * 14 + v * 7) + 0.061 * sin(5 * u * tau - v) + 0.05 * sin(7 * v)
-	);
-	// Back yoke and twin seams, visible in third-person play.
-	grid(mat, neutral, 20, 5, (u, v) =>
-		clothAt(PI + (u - 0.5) * 2.45, 1.318 + 0.108 * v - 0.052 * sin(PI * u), 0.004)
-	);
-	chest(name);
-	for (const v of [0, 0.008])
-		seam(mat, trim, 0.0016, 24, (u) =>
-			clothAt(PI + (u - 0.5) * 2.45, 1.318 + v - 0.052 * sin(PI * u), 0.006)
-		);
-	for (const side of sides)
-		seam(mat, trim, 0.00145, 23, (t) =>
-			clothAt(PI + side * (0.76 + 0.102 * sin(PI * t)), mix(low + 0.025, 1.296, t), 0.003)
-		);
-	// A distinct waistband, with double tipping on the letter jacket.
-	const band = (u, v, r = 0) => shell(u, v * (hood || bomber ? 0.095 : 0.061), 0.004 + r);
-	grid(mat, hood ? 0x202626 : bomber ? 0x302a32 : ink, 48, 3, band, hood);
-	if (bomber)
-		for (const j of [0.24, 0.64]) grid(cloth, ivory, 48, 1, (u, v) => band(u, j + v * 0.106, 0.002));
-	if (!hood)
-		for (const edge of [0, 1]) {
-			seam(mat, trim, 0.002, 46, (u) => band(u, edge, 0.002));
-			const path = (t) => shell(edge, t, 0.004);
-			seam(mat, ink, 0.006, 28, path);
-			seam(hardware, metal, 0.0026, 28, (t) => shell(edge, t, 0.009));
-			if (biker || bomber) stud(shell(edge, 0.58, 0.016), [0.004, 0.017, 0.004], plate, steel);
-		}
-	for (const side of sides) {
-		// Folded lapels with a bright snap, or a tipped knit collar.
-		if (biker || vest) {
-			const collar = (u, v, r = 0) => {
-				const h = mix(1.192 + 0.111 * u, 1.446 - 0.034 * u, v);
-				const a = opening(side, h) + side * (0.018 + u * (0.48 + 0.077 * v));
-				return clothAt(a, h, 0.007 + 0.007 * (1 - u) + 0.007 * v + r);
-			};
-			grid(skin, 0x343237, 8, 8, collar);
-			seam(mat, ink, 0.0034, 8, (u) => collar(u, 0, 0.002));
-			seam(mat, ink, 0.0034, 9, (v) => collar(0, v, 0.002));
-			const notch = (u, v) => {
-				const a = opening(side, 1.406) + side * (0.1 + 0.81 * u);
-				return clothAt(a, 1.373 + 0.069 * v - 0.034 * sin(u * PI), 0.036 - 0.023 * v);
-			};
-			grid(skin, 0x393437, 6, 3, notch);
-			seam(skin, ink, 0.0024, 8, (t) => notch(t, 0));
-			stud(collar(0.22, 0.23, 0.005), [0.008, 0.008, 0.004], hardware, metal);
-		}
-		// Slash pockets are pitched toward the hand, with a raised welt.
-		if (!hood) {
-			const pocket = (u, v) =>
-				clothAt(side * (0.5 + 0.56 * u), low + 0.103 + 0.09 * u + 0.019 * v, 0.008 + 0.005 * v);
-			grid(mat, ink, 8, 2, pocket);
-			seam(biker ? plate : mat, biker ? steel : trim, 0.002, 8, (t) => pocket(t, 1));
-			if (biker) stud(pocket(0.91, 1), [0.004, 0.013, 0.005], plate, steel);
-		}
-		if (vest) {
-			const flap = (u, v) =>
-				clothAt(
-					side * (0.445 + 0.493 * u),
-					1.203 + 0.049 * v - 0.018 * sin(u * PI),
-					0.009 + 0.006 * (1 - v)
-				);
-			grid(mat, 0x3c2e2a, 6, 3, flap);
-			seam(mat, trim, 0.002, 7, (t) => flap(t, 0));
-			stud(flap(0.5, 0.44), 0.006, brass, gold);
-		}
-	}
-	// Build the collar from the neck socket so a hood never rises with
-	// the head joint as the player looks around.
-	const neck = k.joints.neck;
-	const rim = (a, t, h = 0) => {
-		const r = (bomber ? 0.088 : hood ? 0.121 : 0.087) + 0.006 * sin(PI * t) + h;
-		return neck
-			.clone()
-			.add(V(r * sin(a), 0.027 + 0.048 * t - (0.012 + 0.025 * t) * cos(a), 0.011 + r * cos(a)));
-	};
-	const collar = (u, v) => rim(mix(1.36, tau - 1.36, u), v);
-	grid(mat, bomber ? 0x2b2730 : ink, 30, 4, collar);
-	seam(mat, bomber ? ivory : 0x393036, 0.0038, 32, (t) => collar(t, 0.88));
-	if (hood) {
-		chest(name + '_Shell');
-		const cowl = (u, v) => {
-			const a = mix(0.38, tau - 0.38, u);
-			const r = 0.136 + 0.049 * sin(PI * v) + 0.013 * sin(a * 4) * v;
-			const drop = (0.155 - 0.109 * cos(a)) * (1 - v);
-			return neck
-				.clone()
-				.add(V(r * sin(a), 0.063 - drop - 0.024 * cos(a), -0.034 + r * cos(a) - 0.066 * (1 - v)));
-		};
-		grid(cloth, neutral, 36, 10, cowl);
-		chest(name);
-		seam(cloth, 0x313739, 0.008, 34, (u) => cowl(u, 0.92));
-		for (const side of sides) {
-			const lace = (t) =>
-				clothAt(side * (0.147 + 0.04 * sin(5 * t + side)), 1.393 - (0.161 + side * 0.02) * t, 0.026);
-			piping(cloth, ivory, 0.004, 12, lace);
-			stud(lace(1), [0.004, 0.011, 0.004], plate, steel);
-		}
-		const pocket = (u, v) =>
-			clothAt((u - 0.5) * (1.79 - 0.67 * v), 0.957 + v * 0.146, 0.009 + 0.009 * sin(PI * v));
-		chest(name + '_Shell');
-		grid(cloth, neutral, 14, 6, pocket);
-		chest(name);
-		for (const u of [0, 1]) seam(cloth, ink, 0.0038, 9, (t) => pocket(u, t));
-	}
-	if (bomber) {
-		// Cut felt star patch, with a contrasting border.
-		const patch = (a, t) => {
-			const r = (0.034 + 0.011 * cos(5 * a)) * (0.021 + t);
-			return clothAt(0.506 + (r / 0.193) * sin(a), 1.263 + r * cos(a), 0.012);
-		};
-		grid(cloth, ivory, 30, 1, (u, v) => patch(tau * u, v), true);
-		ring(cloth, 0xdbb36a, 0.0034, 30, (a) => patch(a, 1));
-	}
-	if (!vest)
-		sleeves(
-			k,
-			name + (bomber ? '' : '_Shell'),
-			bomber ? skin : mat,
-			bomber ? 0xe1d6be : neutral,
-			hood ? 0.015 : 0.011,
-			id
-		);
-}
+import { skinUnder } from '/lining.mjs';
+const { sin, cos, abs, min, max, hypot, PI } = Math;
 
 export function streetwear(k) {
-	for (const id of [2, 3, 5, 6]) jacket(k, id);
 	linings(k);
 	trousers(k);
 	tops(k);
 }
 
-// A shirt under an open jacket lies on the body, since the coat above needs the
-// room, and sinks into the waistband of whatever is worn below. An exposed tee
-// keeps its looser drape.
+// The shirt in the opening of a jacket. It sinks into the waistband of whatever is
+// worn below. lining.mjs presses the rest of it to the body, for the jacket to hang on.
 function linings(k) {
-	const { ctx, chest, section, grid, arm, seam, cloth, figure, Y } = k;
+	const { ctx, chest, grid, seam, cloth, figure, Y } = k;
 	chest('Liner_Top');
 	const body = figure();
 	// The shorts follow the skin into the hollow of the belly, which the shirt
@@ -278,28 +36,23 @@ function linings(k) {
 		r += body(a, h) + mix(-0.006, 0.0045, smooth((h - 0.947) / 0.015)) + pull;
 		return V(r * sin(a), Y(h), r * cos(a));
 	};
-	const panel = (u, v, r = 0) => {
-		const a = (u - 0.5) * 2.2;
-		return lying(a, mix(0.929, 1.382 + 0.062 * smooth(abs(a) / 1.1), v), r);
-	};
-	grid(cloth, ivory, 28, 26, panel);
-	seam(cloth, ivory, 0.0035, 24, (t) => panel(t, 1, 0.001));
+	// The neck: deepest in front, and up over the shoulders to the nape.
+	const neck = (a) => 1.382 + 0.062 * smooth(abs(a) / 1.1) + 0.028 * smooth((abs(a) - 0.9) / 1.6);
+	grid(cloth, ivory, 28, 24, (u, v) => lying((u - 0.5) * 2.2, mix(0.929, neck((u - 0.5) * 2.2), v), 0));
+	grid(cloth, ivory, 22, 3, (u, v) => {
+		const a = mix(1.1, tau - 1.1, u),
+			top = neck(min(a, tau - a));
+		// Behind it, a strip of three centimetres, however flat the shoulder is.
+		let low = top;
+		while (low > top - 0.045 && body(a, low) < body(a, top) + 0.03) low -= 0.001;
+		return lying(a, mix(low, top, v), 0);
+	});
+	seam(cloth, ivory, 0.0035, 36, (t) => lying((t - 0.5) * tau, neck((t - 0.5) * tau), 0.001));
 	// A cropped vest can expose the hem in back, especially on a narrow
 	// torso. Join the back and sides to the same yoke and lining.
-	grid(cloth, ivory, 28, 6, (u, v) => {
+	grid(cloth, ivory, 24, 4, (u, v) => {
 		return lying(mix(1.08, tau - 1.08, u), 0.929 + 0.155 * v, 0);
 	});
-	for (const side of sides) {
-		const { bind, at } = arm(side);
-		section('VestSleeve_Top', bind);
-		const cap = (a, t) => {
-			const p = at(a, t, 0.007 - 0.002 * smooth((t - 0.16) / 0.428));
-			if (t < -0.08) p.lerp(at(a + PI, t, 0.007), 0.49 * (1 - smooth((t + 0.22) / 0.14)));
-			return p;
-		};
-		grid(cloth, ivory, 24, 11, (u, v) => cap(-tau * u, mix(-0.22, 0.612, v)), true);
-		seam(cloth, ivory, 0.003, 24, (t) => cap(t * tau, 0.6));
-	}
 }
 
 // The same continuous trouser block is cut at two hem heights. The upper
@@ -408,23 +161,51 @@ function trousers(k) {
 // The shape follows its cloth, including the two different chest profiles.
 function tops(k) {
 	const { grid, strip, chest, seam, stud, cloth, plate, ring, trunk } = k;
-	chest('shirt_3_Top');
 	const neck = k.joints.neck;
 	const at = (a, v, r = 0) => {
 		const r0 = 0.086 - 0.014 * v + r;
 		return neck.clone().add(V(r0 * sin(a), 0.009 + 0.068 * v - 0.038 * cos(a), 0.019 + r0 * cos(a)));
 	};
-	strip(cloth, ivory, 28, 5, (a, v) => at(a, v));
-	ring(cloth, ivory, 0.0037, 30, (a) => at(a, 1));
-	chest('shirt_4');
-	grid(cloth, 0x2e3542, 32, 4, (u, v) => at(mix(0.23, tau - 0.23, u), 0.12 + 0.74 * v, 0.01));
-	for (const side of sides) {
-		const wing = (u, v) => {
-			const p = at(side * (0.22 + 0.93 * u), 0.56, 0.018);
-			return p.lerp(trunk(side * (0.135 + 0.42 * u), 1.331 + 0.048 * u, 0.016), v * (1 - 0.76 * u));
-		};
-		grid(cloth, 0x29333d, 6, 5, wing);
-		seam(cloth, 0xbf7042, 0.003, 8, (u) => wing(u, 1));
+	// Under a jacket a collar lies on the neck, or it would come through the jacket's own: `a` from
+	// the front, `y` over the joint of the neck and `r` off the skin. lining.mjs lays it over the shirt.
+	const below = skinUnder(k.ctx);
+	const round = (a, y, r) => {
+		const out = (t) => neck.clone().add(V(t * sin(a), y, 0.019 + t * cos(a)));
+		let t = 0.03;
+		for (let step = 0.016; step > 1e-4; step /= 2) while (t < 0.13 && below(out(t + step)).off < r) t += step;
+		return out(t);
+	};
+	const lying = (p, r) => {
+		for (const rise of [0, 0, r]) {
+			const { way, off } = below(p);
+			p.addScaledVector(way, rise - off);
+		}
+		return p;
+	};
+	const level = (a, v) => {
+		const turn = min(abs(a), tau - abs(a)),
+			up = smooth(turn / 1.6);
+		return mix(0.069 * up - 0.029, 0.039 + 0.038 * up + 0.02 * smooth((turn - 1.5) / 1.2), v);
+	};
+	for (const light of [true, false]) {
+		const kind = light ? '_Light' : '';
+		chest('shirt_3_Top' + kind);
+		const band = (a, v) => (light ? at(a, v) : round(a, level(a, v), 0.0035));
+		strip(cloth, ivory, 28, 5, band);
+		ring(cloth, ivory, 0.0037, 30, (a) => band(a, 1));
+		chest('shirt_4' + kind);
+		const stand = (a, v) => (light ? at(a, 0.12 + 0.74 * v, 0.01) : round(a, level(a, 0.85 * v), 0.0045));
+		grid(cloth, 0x2e3542, 32, 4, (u, v) => stand(mix(0.23, tau - 0.23, u), v));
+		for (const side of sides) {
+			const wing = (u, v) => {
+				const a = side * (0.22 + 0.93 * u);
+				const fold = light ? at(a, 0.56, 0.018) : stand(a, 1);
+				const p = fold.lerp(trunk(side * (0.135 + 0.42 * u), 1.331 + 0.048 * u, 0.016), v * (1 - 0.76 * u));
+				return light ? p : lying(p, 0.0057);
+			};
+			grid(cloth, 0x29333d, 6, 5, wing);
+			seam(cloth, 0xbf7042, light ? 0.003 : 0.002, 8, (u) => wing(u, 1));
+		}
 	}
 	const under = new T.MeshBasicMaterial({ side: T.DoubleSide });
 	let tee;

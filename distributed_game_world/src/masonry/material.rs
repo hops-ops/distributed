@@ -112,7 +112,9 @@ pub const BRASS: u8 = 5;
 pub const COPPER: u8 = 6;
 pub const DIAL: u8 = 7;
 pub const LACQUER: u8 = 8;
-/// Old bronze, green with age. That of an iron railing is one less.
+/// Cast iron with a coat of black paint, like a railing, a column or a drainpipe.
+pub const PAINTED: u8 = 64;
+/// Old bronze, green with age.
 pub const BRONZE: u8 = 65;
 /// Iron out of the forge that stood in the rain. What is hollow is full of coals.
 pub const COALS: u8 = 72;
@@ -269,6 +271,9 @@ pub static DOWELS: Bond = bond(12e3, 120e3, 0.7, 12e6, 60.);
 pub static CRAMPS: Bond = bond(45e3, 120e3, 0.7, 12e6, 60.);
 /// The big stones of a castle, with cramps set in lead and thin joints.
 pub static LEAD: Bond = bond(100e3, 200e3, 0.7, 12e6, 60.);
+/// The same between two stones beside each other in a ring. There are cramps at both
+/// edges of these joints, as a ring with nothing on it wants to open at its top.
+pub static RING: Bond = bond(250e3, 300e3, 0.7, 12e6, 60.);
 /// Oak pegs through two timbers, and what stands deep in a pot. They hold alike in
 /// every direction.
 pub static PEGS: Bond = bond(420e3, 420e3, 0.3, 6e6, 900.);
@@ -416,7 +421,12 @@ impl Bond {
                 &CRAMPS
             }
         } else if any(Limestone) && both(Material::is_stone) {
-            &LEAD
+            let bent = |s: &Seat| matches!(s.form, Form::Arc { .. });
+            if bent(a) && bent(b) && !on_top {
+                &RING
+            } else {
+                &LEAD
+            }
         } else if any(Reinforced) && both(|m| matches!(m, Brick | Concrete | Reinforced)) {
             &INFILL
         } else if both(|m| matches!(m, Brick | Concrete)) {

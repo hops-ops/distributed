@@ -113,6 +113,7 @@ fn shade_at(p:vec2<f32>,k:u32)->f32 {
 // Only the fitting room has lamps of a stated size (stage.wgsl).
 const STAGE:bool=false;
 fn grain_turn()->f32{return 0.;}
+fn whisker(hair:u32)->vec3<f32>{return vec3(0.);}
 fn softbox(lamp:u32,at:vec3<f32>,ray:vec3<f32>,rough:vec2<f32>)->f32{return 0.;}
 // How much of the sun the clouds leave to a place.
 fn below_clouds(at:vec3<f32>)->f32 {
@@ -178,7 +179,7 @@ fn daylit(base:vec3<f32>,face:vec3<f32>,way:vec3<f32>)->vec3<f32> {
 // The meadows of the season, or the snow on them.
 fn grown()->vec3<f32> {
     return mix(mix(vec3(.195,.210,.094),vec3(.34,.27,.12),.75*climate.grass.y),
-        vec3(.80,.86,.93),clamp(climate.ground.x*1.4,0.,1.));
+        SNOW,clamp(climate.ground.x*1.4,0.,1.));
 }
 const COUNTRY=31;
 fn country_room(i:vec2<i32>)->u32 {
@@ -207,7 +208,7 @@ fn plain(ray:vec3<f32>,away:f32)->vec3<f32> {
     let way=normalize(ray);
     let soil=country_soil(country_room(vec2<i32>(floor(country_at(way,away)))));
     let base=mix(mix(soil.rgb,vec3(.34,.27,.12),.75*climate.grass.y*(1.-.5*soil.a)),
-        vec3(.80,.86,.93),clamp(climate.ground.x*1.4,0.,1.));
+        SNOW,clamp(climate.ground.x*1.4,0.,1.));
     return mix(daylit(base,vec3(0.,1.,0.),away*way),land_end(ray),lost(away,0.));
 }
 // What the haze ends in that way.
@@ -316,7 +317,7 @@ fn distant(base:vec3<f32>,face:vec3<f32>,rise:f32,ray:vec3<f32>)->vec4<f32> {
 // up, and the snow of the season.
 fn hillside(ray:vec3<f32>,rise:f32)->vec3<f32> {
     let bare=mix(grown(),vec3(.15,.14,.13),smoothstep(20.,38.,rise)*(1.-climate.ground.x));
-    let base=mix(bare,vec3(.80,.86,.93),smoothstep(45.,53.,rise));
+    let base=mix(bare,SNOW,smoothstep(45.,53.,rise));
     let toward=normalize(ray.xz+vec2(.001));
     let seen=distant(base,normalize(vec3(-toward.x,1.8,-toward.y)),rise,ray);
     if seen.a<=0. {return seen.rgb;}
@@ -581,7 +582,7 @@ fn dripped(p:vec2<f32>,pixel:f32)->vec2<f32> {
 }
 // Snow is all but white, and what is blue about it is the light of the sky. This is less than
 // it throws back: an eye that looks at it takes in less of everything.
-const SNOW=vec3<f32>(.58,.605,.635);
+const SNOW=vec3<f32>(.595,.605,.612);
 fn deposition(position:vec3<f32>)->vec2<f32> {
     let open=(1.-underground(position))*(1.-indoors(position))*(1.-.95*sheltered(position));
     if climate.deposits.x<.5 { return vec2(climate.ground.x,climate.haze.w)*open; }

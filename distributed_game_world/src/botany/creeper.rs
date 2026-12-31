@@ -4,7 +4,7 @@
 //!
 //! Unlike other plants they are measured as the pieces are, with z up.
 use super::{mix, pigment, shade, unit, LeafShape, Mesh, Organ, PlantTexture, Rgb, Vec3};
-use crate::masonry::{Hold, Material, Touch};
+use crate::masonry::{Form, Hold, Material, Touch};
 use std::{collections::HashMap, f32::consts::TAU};
 
 /// From joint to joint (m).
@@ -98,12 +98,21 @@ pub fn feet(touch: &Touch, ground: impl Fn(f32, f32) -> f32, key: u32) -> Vec<Ho
 /// Whether plants hold on to it: rough stone or concrete that nobody looks after, and
 /// not in a room.
 pub(super) fn old(touch: &Touch, on: &Hold) -> bool {
-    let plan = touch.plan;
     let before = std::array::from_fn(|k| on.at[k] + 0.1 * on.out[k]);
+    rough(touch, on) && !touch.plan.shelters(before)
+}
+
+fn rough(touch: &Touch, on: &Hold) -> bool {
     matches!(
-        plan.seats[usize::from(on.seat)].material,
+        touch.plan.seats[usize::from(on.seat)].material,
         Material::Limestone | Material::Sandstone | Material::Granite | Material::Concrete
-    ) && !plan.shelters(before)
+    )
+}
+
+/// Whether it stays where it is for long enough: no log, barrel or pot does.
+fn stays(touch: &Touch, on: &Hold) -> bool {
+    let form = touch.plan.seats[usize::from(on.seat)].form;
+    rough(touch, on) || !matches!(form, Form::Round { .. } | Form::Stave { .. })
 }
 
 /// 1 where the sun never comes, which is on the side of +y.
@@ -161,7 +170,7 @@ pub fn creep(
             // If one way ends, it tries another one.
             let next = [0., 1., -1.].into_iter().find_map(|aside| {
                 let way = add(bent, scaled(cross(here.out, bent), aside));
-                feel(touch, &here, flat(way, here.out)?)
+                feel(touch, &here, flat(way, here.out)?).filter(|(hold, _)| stays(touch, hold))
             });
             let Some((hold, on)) = next else { break };
             let [x, y, z] = hold.at;
@@ -264,6 +273,10 @@ fn hang(all: &mut Vec<Joint>, touch: &Touch, roll: &mut impl FnMut() -> f32) {
             let lift = (0.05 - 0.02 * k as f32).max(-0.02);
             let sway = 0.03 * (roll() - 0.5);
             let side = cross([0., 0., 1.], out);
+            // Not into what stands below.
+            if touch.meet(at, [0., 0., -1.], 0.15).is_some() {
+                break;
+            }
             at = std::array::from_fn(|k| at[k] + lift * out[k] + sway * side[k]);
             at[2] -= 0.075;
             // Not in front of a window.
@@ -539,6 +552,10 @@ mod tests {
                     let from_ = &all[from as usize];
                     assert!((from as usize) < i && from_.bears > joint.bears);
                 }
+                let on = &plan.seats[usize::from(joint.seat)];
+                let turned = matches!(on.form, Form::Round { .. } | Form::Stave { .. });
+                let loose = turned && on.material != Material::Limestone;
+                assert!(!loose, "{what:?}: it climbs a thing of {:?}", on.material);
                 // Strands hang free, the others have stone behind them.
                 if joint.deep > 0. {
                     let before = std::array::from_fn(|k| joint.at[k] + 0.2 * joint.out[k]);

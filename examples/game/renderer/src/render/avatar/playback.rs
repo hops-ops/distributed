@@ -254,7 +254,7 @@ impl Mixer {
                 Property::Position => node.position = Vector3::from_slice(result),
                 Property::Scale => node.scale = Vector3::from_slice(result),
                 Property::Rotation => node.quaternion = rotation.normalize(),
-                Property::Weights => node.morph_weights.copy_from_slice(result),
+                Property::Weights => result.clone_into(&mut node.morph_weights),
             }
             node.matrix_auto_update = true;
             node.matrix_world_needs_update = true;

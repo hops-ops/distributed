@@ -90,7 +90,7 @@ fn country(ray:vec3<f32>,away:f32)->vec3<f32> {
     let path=country_path(q,wide);
     if path>0. {base=mix(base,vec3(.290,.268,.210)*(.80+.45*country_noise(at,2048.)),.8*path);}
     if (country_room(vec2<i32>(floor(q)))&(1u<<20u))!=0u {base=country_street(q,at,wide);}
-    base=mix(base,vec3(.80,.86,.93),clamp(climate.ground.x*1.4,0.,1.));
+    base=mix(base,SNOW,clamp(climate.ground.x*1.4,0.,1.));
     var lit=daylit(base,up,away*way);
 
     // Rivers, ponds and the sea.
@@ -133,7 +133,7 @@ fn country(ray:vec3<f32>,away:f32)->vec3<f32> {
             let face=select(vec3(0.,0.,f32(on.y)),vec3(-f32(on.x),0.,0.),y==0);
             let stone=vec3(.40,.375,.325)*(.85+.3*country_noise(at+.25,2048.));
             let rise=(last-s)*fall;
-            lit=daylit(mix(stone,vec3(.80,.86,.93),climate.ground.x*smoothstep(high-.3,high-.1,rise)),face,away*way);
+            lit=daylit(mix(stone,SNOW,climate.ground.x*smoothstep(high-.3,high-.1,rise)),face,away*way);
             break;
         }
         next[y]+=pace[y];

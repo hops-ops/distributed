@@ -911,6 +911,7 @@ mod tests {
     use super::*;
     use distributed_game_world::masonry::{
         center, cottage::cottage, wall::wall, Building, Cells, Form, Seat, CELL, DRUM, FLUTE,
+        LATHED,
     };
     use std::collections::HashMap;
 
@@ -1125,7 +1126,16 @@ mod tests {
                         piece.cells.iter().map(holds).sum()
                     };
                     assert!(closed(&skin), "{what:?} {seat} {round}");
-                    let share = is / should;
+                    // A coat of plaster goes on over its joints, 2 mm on each side.
+                    let coat = match (it.material, it.paint) {
+                        (Material::Plasterboard, LATHED) => {
+                            let mut size = it.size.map(f32::from);
+                            size.sort_by(f32::total_cmp);
+                            size[1..].iter().map(|v| (v + 4.) / v).product()
+                        }
+                        _ => 1.,
+                    };
+                    let share = is / (should * coat);
                     // Its grooves take 15 % of a thin row of pegs.
                     let bars = matches!(plan.seats[usize::from(seat)].form, Form::Bars(_));
                     // A ruin was built with stones that had broken long ago.
@@ -1382,8 +1392,15 @@ mod tests {
     /// All parts together are the whole without the faces that nobody sees.
     #[test]
     fn a_board_on_a_wall_looks_into_the_room_with_one_side() {
-        let plan = Building::House.plan(3, Frame::level([0.; 3]));
-        let hall = &plan.halls[0];
+        // The shop has no walls between its rooms, but sheets that meet in corners.
+        boards_look_into_the_room(Building::House, 18);
+        boards_look_into_the_room(Building::Shop, 0);
+    }
+
+    /// `inner` of them are between two rooms, and may look into either.
+    fn boards_look_into_the_room(building: Building, inner: i32) {
+        let plan = building.plan(3, Frame::level([0.; 3]));
+        let hall = plan.ends(&plan.halls[0]);
         let thin = |s: &Seat| {
             let [lo, hi] = plan.box_of(s);
             let wide = |k: &usize| hi[*k] - lo[*k];
@@ -1400,8 +1417,9 @@ mod tests {
         let mut seen = 0;
         for (board, axis) in boards {
             let [lo, hi] = plan.box_of(&plan.seats[usize::from(board)]);
-            let [from, to] = [hall.from[axis], hall.to[axis]].map(|v| f32::from(v) * 1e-3);
-            within += i32::from(lo[axis] - from > 0.5 && to - hi[axis] > 0.5);
+            let [from, to] = hall.map(|p| p[axis]);
+            let between = lo[axis] - from > 0.5 && to - hi[axis] > 0.5;
+            within += i32::from(between);
             let skin = Skin::cluster(&plan, &[plan.whole(board)]);
             let normals = skin.normals.as_chunks::<3>().0.iter();
             let faces = normals.zip(skin.colors.as_chunks::<4>().0);
@@ -1416,11 +1434,17 @@ mod tests {
                     inside,
                     [(true, true), (false, false)] | [(false, false), (true, true)]
                 ),
-                "{board}: {inside:?}"
+                "{building:?} {board}: {inside:?}"
+            );
+            let inward = usize::from(lo[axis] + hi[axis] < from + to);
+            assert!(
+                between || inside[inward].0,
+                "{building:?} {board} is turned around"
             );
             seen += 1;
         }
-        assert!(seen > 12 && within > 4, "{seen} boards, {within} within");
+        assert!(seen > 12, "{seen} boards");
+        assert_eq!(within, inner, "{building:?}");
     }
 
     /// Or a stone of a tower would lie in the yard as dark as its room was.
@@ -1563,7 +1587,7 @@ mod tests {
         };
         let fenced = boundary::fenced(&ctx, pit_room(&ctx).open);
         let mut plan = None;
-        boundary::join(&ctx, fenced, boundary::half, &mut plan);
+        boundary::own(&ctx, fenced, &mut plan, |_| {});
         let plan = plan.unwrap();
         let groups = Vec::from_iter(quarters(&plan).into_iter().flatten());
         assert!(parts(&plan).len() > 60 && groups.len() < 16);

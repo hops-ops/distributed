@@ -110,10 +110,16 @@ fn pond_skin(shape:i32,pigment:vec3<f32>,p:vec2<f32>,key:f32,fine:f32,half:f32,f
         case MOSS: {
             let q=vec2(x,2.*y-1.);
             let lobe=leaf_noise(q*3.4+key*41.);
-            let shoot=leaf_noise(q*34.+key*11.);
-            let inside=.72-length(q)+.62*(lobe-.5)+.16*(shoot-.5)*near;
-            let tone=.40+.50*lobe+.75*(shoot-.5)*near;
-            result=PondSkin(vec4(pigment*vec3(.46,.38,.55)*tone,pond_cover(inside,fine)),half*(.10*lobe+.03*shoot*near),.97,0.);
+            let fades=1.-smoothstep(.014,.050,fine);
+            // Tufts of them, which one still sees from farther away.
+            let tuft=mix(.5,.6*leaf_noise(q*9.+key*23.)+.4*leaf_noise(q*21.+key*5.),1.-smoothstep(.05,.16,fine));
+            // A patch is some 40 cm wide.
+            let shoot=mix(.5,moss_shoots(q*.20+key*11.).z,fades);
+            let inside=.72-length(q)+.62*(lobe-.5)+.20*(shoot-.5)+.25*(tuft-.5);
+            // The leaves on top are young and pale.
+            let tone=(.40+.50*lobe)*(.10+1.80*shoot)*(.25+1.50*tuft);
+            let color=pigment*mix(vec3(.46,.38,.55),vec3(.52,.40,.44),shoot);
+            result=PondSkin(vec4(color*tone,pond_cover(inside,fine)),half*(.10*lobe+.06*tuft+.020*shoot),.97,0.);
         }
         default: {
             // A stalk, with a ring here and there where a leaf left it.
