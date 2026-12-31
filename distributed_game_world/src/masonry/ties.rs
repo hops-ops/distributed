@@ -202,7 +202,7 @@ mod tests {
         );
         // It folds where it is bent too far, and is not held where it was cut.
         let mut beam = Cluster::of(&all, vec![whole], Default::default());
-        beam.snap(&all, 0, 1.2);
+        beam.snap(&all, &[(0, 1.2)]);
         assert_eq!(beam.pieces.len(), 2);
         let tie = ties(&all, &beam.pieces);
         assert!(
