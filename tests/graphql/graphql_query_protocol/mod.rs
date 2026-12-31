@@ -3594,6 +3594,10 @@ on_each_dialect! {
         #[ignore = "measurement: PEOPLE watch a list of ROWS rows"]
         what_a_frame_costs_a_crowd,
     }
+    shared_reads_review_2::{
+        tokens_are_those_of_ones_own_scope,
+        whoever_takes_a_frame_in_whatever_order_gets_their_own,
+    }
     tenants::{
         an_answer_kept_for_one_tenant_is_not_given_to_another,
         two_tenants_who_ask_at_once_do_not_share_the_answer,
@@ -3677,5 +3681,6 @@ mod difference_review;
 mod load;
 mod shared_reads;
 mod shared_reads_review;
+mod shared_reads_review_2;
 mod tenants;
 mod upstream;

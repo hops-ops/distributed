@@ -60,7 +60,7 @@ impl LiveRead for Counted {
             unreachable!("it has no statement in common with others");
         };
         let store = &read.store;
-        store.executions.fetch_add(1, Ordering::SeqCst);
+        let executed = store.executions.fetch_add(1, Ordering::SeqCst);
         let now = store.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
         store.max_in_flight.fetch_max(now, Ordering::SeqCst);
         // An execution sees what was committed when it started.
@@ -69,7 +69,11 @@ impl LiveRead for Counted {
             gate.acquire().await.unwrap().forget();
         }
         store.in_flight.fetch_sub(1, Ordering::SeqCst);
-        if store.fail.load(Ordering::SeqCst) || lock(&store.unreadable).as_ref() == Some(resume) {
+        let fails =
+            store.fail.load(Ordering::SeqCst) || lock(&store.unreadable).as_ref() == Some(resume);
+        // It does well in the end, so that a read that is executed until it
+        // does fails its test and does not go on for ever.
+        if fails && executed < 1_000 {
             return Err(async_graphql::Error::new("boom"));
         }
         let frame = LiveFrame {
@@ -524,7 +528,8 @@ async fn a_failed_shared_execution_ends_every_subscriber_and_the_entry() {
     store.fail.store(true, Ordering::SeqCst);
     touch(&hub);
     for stream in [&mut first, &mut second] {
-        assert!(stream.next().await.expect("failure frame").is_err());
+        let failure = tokio::time::timeout(Duration::from_secs(60), stream.next()).await;
+        assert!(failure.expect("an end").expect("failure frame").is_err());
         assert!(stream.next().await.is_none(), "a failure is terminal");
     }
     assert_eq!((registry.len(), hub.subscriber_count()), (0, 0));
@@ -711,3 +716,5 @@ fn response_hash_stable() {
     assert_eq!(response_hash(&a), response_hash(&b));
     assert_ne!(response_hash(&a), response_hash(&c));
 }
+
+mod review;

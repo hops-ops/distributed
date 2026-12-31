@@ -124,7 +124,7 @@ async fn subscribe(engine: &GraphqlEngine, session: &Session, root: &SelectionNo
 }
 
 /// `posts` posts with `comments` comments each.
-fn busy_posts(posts: usize, comments: usize) -> Vec<TableMutation> {
+pub(super) fn busy_posts(posts: usize, comments: usize) -> Vec<TableMutation> {
     (0..posts)
         .flat_map(|p| {
             let id = format!("p{p:04}");

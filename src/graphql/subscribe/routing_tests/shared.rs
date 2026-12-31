@@ -329,7 +329,9 @@ mod sqlite {
     use super::*;
     use crate::sqlx_repo::statement_count_tests::counted_sqlite_pool;
 
-    async fn store(pool: &sqlx::SqlitePool) -> (crate::SqliteRepository, GraphqlEngineBuilder) {
+    pub(super) async fn store(
+        pool: &sqlx::SqlitePool,
+    ) -> (crate::SqliteRepository, GraphqlEngineBuilder) {
         let store = crate::SqliteRepository::new(pool.clone());
         store
             .bootstrap_table_schema_for_dev(&registry())
@@ -406,3 +408,5 @@ mod postgres {
         measure(&pool, &store, builder).await;
     }
 }
+
+mod review;

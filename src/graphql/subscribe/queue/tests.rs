@@ -162,7 +162,10 @@ impl Setup {
     /// the one that held the worker.
     async fn finish(self, queued: Vec<Queued<Numbered>>) -> (Vec<Option<Value>>, Vec<Vec<u32>>) {
         self.gate.add_permits(1_000);
-        let answers = join_all(queued.into_iter().map(|queued| queued.finish(None))).await;
+        let answers = join_all(queued.into_iter().map(|queued| queued.finish(None)));
+        // A read that executes for ever is stopped by the gate, and by this.
+        let answers = tokio::time::timeout(Duration::from_secs(10), answers).await;
+        let answers = answers.expect("every read has an answer");
         let answers = answers.into_iter().map(|execution| {
             let (frame, ()) = execution.result.ok()?;
             let Value::Number(number) = &frame.value else {
@@ -629,3 +632,5 @@ async fn a_worker_that_ends_leaves_no_read_behind() {
         assert!(quick.is_ok(), "it waits for the busy worker");
     }
 }
+
+mod review;
