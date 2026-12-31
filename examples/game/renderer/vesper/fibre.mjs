@@ -8,22 +8,76 @@ import { random, clamp, texture, relief, lattice } from '/complexion.mjs';
 // Where the hair itself grows, deform.wgsl leaves it out.
 export const far = 30;
 
+// Where hair begins on the left half of the head at rest: from the middle of the forehead
+// past the temple, around the sideburn and the ear, to the middle of the nape. x, y and z in
+// millimetres, with y from 1.6 m.
+const line = [
+	[0, 55, 130],
+	[8, 55, 130],
+	[16, 56, 128],
+	[24, 58, 125],
+	[31, 60, 121],
+	[37, 60, 116],
+	[42, 58, 113],
+	[47, 54, 110],
+	[52, 47, 108],
+	[57, 39, 104],
+	[62, 28, 99],
+	[69, 16, 85],
+	[72, 4, 78],
+	[74, -8, 74],
+	[74, -20, 71],
+	[73, -29, 66],
+	[73, -30, 55],
+	[75, -15, 52],
+	[76, 0, 50],
+	[77, 6, 42],
+	[78, 8, 32],
+	[77, 4, 22],
+	[75, -8, 15],
+	[72, -22, 12],
+	[66, -38, 9],
+	[56, -51, 3],
+	[44, -62, -6],
+	[29, -71, -16],
+	[14, -77, -24],
+	[0, -79, -27]
+].map((p) => new T.Vector3(...p));
+
+// How far a point of the head is behind the hairline. In front of it that is negative.
+function behindHairline(p) {
+	let far = Infinity,
+		inside = false;
+	const near = new T.Vector3(),
+		edge = new T.Line3();
+	for (let i = 1; i < line.length; i++) {
+		const [a, b] = [line[i - 1], line[i]];
+		far = Math.min(far, edge.set(a, b).closestPointToPoint(p, true, near).distanceTo(p));
+	}
+	// Seen from the side, all that the line and the crown go around.
+	const crown = [
+		{ y: -79, z: -999 },
+		{ y: 999, z: -999 },
+		{ y: 999, z: 999 },
+		{ y: 51, z: 999 }
+	];
+	const around = [...line, ...crown];
+	for (const [i, b] of around.entries()) {
+		const a = around.at(i - 1);
+		if (a.y > p.y !== b.y > p.y && p.z < a.z + ((b.z - a.z) * (p.y - a.y)) / (b.y - a.y)) inside = !inside;
+	}
+	return inside ? far : -far;
+}
+
 export function hairDensity(ctx, face) {
 	const values = [];
 	for (const id of ctx.faceSources) {
 		const [x, y, z] = ctx.template.subarray(id * 3, id * 3 + 3);
-		const distance = beardLine({ x: 1000 * x, y: 1000 * y - 1600, z: 1000 * z });
+		const p = new T.Vector3(1000 * x, 1000 * y - 1600, 1000 * z);
 		// Two signed distances in millimetres. Interpolating through the
 		// skin keeps the follicles in place during jaw and brow poses.
-		const temple = clamp((z - 0.063) / 0.056);
-		const ear = Math.exp(-(((z - 0.035) / 0.021) ** 2));
-		const hairline =
-			1.58 +
-			0.069 * temple +
-			0.011 * clamp(Math.abs(x) / 0.04) +
-			0.015 * ear -
-			0.048 * clamp((0.02 - z) / 0.058);
-		values.push(Math.max(-9, Math.min(16, distance)), (y - hairline) * 1000);
+		const beard = Math.max(-9, Math.min(16, beardLine(p)));
+		values.push(beard, behindHairline(p.setX(Math.abs(p.x))));
 	}
 	face.setAttribute('uv2', new T.Float32BufferAttribute(values, 2));
 }

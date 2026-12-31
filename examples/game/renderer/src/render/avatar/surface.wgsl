@@ -100,7 +100,7 @@ fn vesper_strand(run:vec3<f32>,v:vec3<f32>,l:vec3<f32>,color:vec3<f32>,wide:f32,
     // Each strand of a lock is turned a little differently.
     let tilt=sl+sv+.08*vesper_strands;
     let edge=1.-sqrt(clamp(.5+.5*dot(v,l),0.,1.));
-    let outside=vesper_lobe(1.41*wide*max(ch,.1),tilt+.14*ch)*.25*ch*(.0465+.9535*pow(edge,5.));
+    let outside=select(vec3(1.),vec3(.64,.49,.35),STAGE)*vesper_lobe(1.41*wide*max(ch,.1),tilt+.14*ch)*.25*ch*(.0465+.9535*pow(edge,5.));
     let through=vesper_lobe(.5*wide,tilt-.035)*exp(-3.65*cp-3.98)*pow(color,vec3(.5/cd));
     let within=vesper_lobe(2.*wide,tilt-.14)*exp(17.*cp-16.78)*.065*pow(color,vec3(.4/cd));
     // A strand seen from its end shines without limit.
@@ -335,13 +335,10 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
                     if near>0. {light=transform_light_color(outside,i,light);}
                     let facing=dot(m.normal,l);
                     // The engine only draws these hairs (template.rs). Here is what it adds
-                    // for the rest of the hair, without looking for each lamp again.
+                    // for the rest of the hair, without looking for each lamp again. But
+                    // hairs are no surface that mirrors a lamp: that is a gray haze.
                     if grown {
-                        let half=normalize(l+view);
-                        let edge=.04+.96*exp2((-5.55473*dot(view,half)-6.98316)*dot(view,half));
-                        let nl=clamp(facing,0.,1.);
-                        let nv=clamp(dot(m.normal,view),0.,1.);
-                        lit+=light*nl*(color+.5*edge/max(nl+nv,1.e-6))/3.14159265;
+                        lit+=light*clamp(facing,0.,1.)*color/3.14159265;
                         let back=pow(clamp(dot(view,-normalize(l+.2*m.normal)),0.,1.),3.);
                         lit+=light*.7*(back+.01)*vec3(.047,.032,.015)*sqrt(color);
                     }
@@ -350,7 +347,7 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
                     // edge in all directions: the scattering of Karis 2016, for that alone.
                     if portrait {
                         let behind=smoothstep(-.1,.7,-dot(view,l));
-                        sheen+=light*1.1*behind*fres*fres*fres*smoothstep(-.1,.8,facing)*sqrt(color);
+                        sheen+=light*.42*behind*fres*fres*fres*smoothstep(-.1,.8,facing)*sqrt(color);
                     }
                 }
             }
@@ -362,8 +359,8 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
             }
             // Deep in the hair there is less light: at the roots, and on the dark
             // layer under the locks.
-            let deep=mix(.4,1.,smoothstep(0.,.3,s.uv.y))*mix(.2,1.,smoothstep(.06,.2,s.color.r));
-            m.emissive+=sheen*deep*select(1.,vesper_facing,kind==4. || grown)*select(1.,select(.95,.8,curly),grown)*(1.+1.4*vesper_film.moisture)*exp(.4*vesper_strands);
+            let deep=select(mix(.4,1.,smoothstep(0.,.3,s.uv.y)),1.,grown)*mix(.2,1.,smoothstep(.06,.2,s.color.r));
+            m.emissive+=sheen*deep*select(1.,vesper_facing,kind==4. || grown)*select(select(.95,.8,curly),2.6,grown)*(1.+1.4*vesper_film.moisture)*exp(.4*vesper_strands);
         }
         m.thickness_color=vec3(.047,.032,.015)*sqrt(color);
         m.thickness=vec4(.2,.01,.7,3.);
@@ -416,7 +413,7 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
     if portrait {
         // Of the light from all around, some goes from hair to hair: the darkest is not black.
         let around=(sky+m.light_map)/3.14159265;
-        m.emissive+=.25*sqrt(color)*around;
+        m.emissive+=.25*sqrt(color)*around*select(1.,vesper_facing,under_hair);
         if grown {m.backdrop=vec4(m.emissive+lit+color*around,1.);}
     }
     if (kind==1. || kind==3.) && near>0. {m.emissive+=vesper_lamps(s,m,normal,view,through);}

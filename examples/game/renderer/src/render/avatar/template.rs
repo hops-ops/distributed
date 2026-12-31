@@ -3,7 +3,7 @@
 use super::super::{Attribute, BufferAttribute, BufferGeometry, Matrix4, Mesh, Vector3};
 use super::ears::{thickness, THICK};
 use super::{error, patterns, playback, Arc, NodeKind, Object3D, Outfit, Programs, Scene};
-use crate::hair::{Hair, Ribbons, Scalp};
+use crate::hair::{Hair, Ribbons, Scalp, Style};
 use distributed_game_three::three_rs_wasm::{
     gltf::GltfInstance,
     material::{Material, MeshBasicMaterial},
@@ -187,19 +187,22 @@ fn floats<const N: usize>(from: &BufferGeometry, name: &str) -> Result<Vec<[f32;
     Ok(values)
 }
 
-/// Triangles for one haircut. The ponytail goes with the crown of the braid.
-fn budget(name: &str) -> usize {
+/// How one haircut is held, and its triangles. The ponytail goes with the crown of the
+/// braid.
+fn style(name: &str) -> (Style, usize) {
     match name {
-        "Flyaways_1" => 75_000,
-        "Flyaways_4" => 45_000,
-        _ => 120_000,
+        "Flyaways_1" => (Style::Tied, 150_000),
+        "Flyaways_4" => (Style::Tail, 45_000),
+        "Flyaways_11" | "Flyaways_13" | "Flyaways_14" => (Style::Tied, 180_000),
+        "Flyaways_5" | "Flyaways_15" => (Style::Spikes, 180_000),
+        _ => (Style::Cut, 180_000),
     }
 }
 
 fn grown(
     ribbons: &BufferGeometry,
     face: &BufferGeometry,
-    budget: usize,
+    (style, budget): (Style, usize),
 ) -> Result<BufferGeometry, String> {
     let light: Vec<_> = floats::<1>(ribbons, "color")?.concat();
     let inside: Vec<_> = floats::<2>(face, "uv2")?.iter().map(|uv| uv[1]).collect();
@@ -218,6 +221,7 @@ fn grown(
             inside: &inside,
             index: face.get_index().ok_or("the face has no index")?,
         },
+        style,
         budget,
     );
     // All of it moves with the head, the only joint that is left.
@@ -384,7 +388,7 @@ impl Wardrobe {
         if last[0].0 != name {
             let ribbons = &self.template.mesh(name)?.geometry;
             let face = &self.template.mesh("Face")?.geometry;
-            let hair = grown(ribbons, face, budget(name))?;
+            let hair = grown(ribbons, face, style(name))?;
             last[0] = (name.into(), Arc::new(hair));
         }
         mesh.geometry = last[0].1.clone();
