@@ -3,19 +3,20 @@
 These self-contained gameplay models use metres, +Y up, +Z forward
 and a ground plane at Y = 0. Each GLB contains an 88-joint skin,
 15 attachment nodes, 12 animated facial controls and two additive
-rest-shape controls for the jaw and nose. The 24 scenes share meshes,
+rest-shape controls for the jaw and nose. The 27 scenes share meshes,
 rig and clips. A viewer opens Everyday. Scene extras include the gear,
 haircut and beard settings needed to reproduce the visible pieces.
 Each file embeds `Idle`, `Walk`, `Combo`, `Flight` and `Slash`.
 
 | Model | Everyday triangles | Rider triangles | Sentinel triangles | All triangles in file | Bytes |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| `kael.glb` | 74,903 | 73,518 | 92,204 | 500,132 | 38,422,240 |
-| `lyra.glb` | 75,574 | 65,218 | 83,756 | 504,482 | 38,156,036 |
+| `kael.glb` | 92,067 | 73,283 | 92,071 | 532,399 | 41,074,148 |
+| `lyra.glb` | 91,057 | 63,724 | 82,349 | 535,145 | 40,720,480 |
 
 The last two columns include alternate outfits, hairstyles and hidden
-body regions. Mob Pit draws the selected layers and adapts close details
-to camera distance.
+body regions. `Everyday in the pit` wears the coarser of the two drapes of its
+T-shirt: 72,851 triangles for Kael and 63,053 for Lyra. Mob Pit draws the
+selected layers and adapts close details to camera distance.
 
 ## Loading in WebGPU
 
@@ -25,7 +26,7 @@ groups the byte lanes of successive vertices and stores their differences.
 Images, JSON and padding stay verbatim. The build runs the actual Wasm
 decoder and compares both GLBs byte for byte before publishing. Serve
 the file as binary data without a Zstandard HTTP content encoding.
-The browser downloads about 26.4 MB once per page, 3.3 MB of it the photographed skin
+The browser downloads about 25.9 MB once per page, 3.0 MB of it the photographed skin
 and hair of both faces and 70 kB the wear of photographed denim. The ordinary GLBs
 remain available individually for asset tools and as a recovery path.
 
@@ -465,7 +466,7 @@ occlusion strength because they cannot select a channel by style.
 The short beard, brows and lashes follow the facial expressions. Close
 detail enters below 8 m and leaves above 10 m with game LOD enabled: all single
 hairs and masked ribbons are part of it, 19,100 triangles for Kael in everyday
-clothes and 12,400 for Lyra. From further away brows and beard are painted, and
+clothes and 11,800 for Lyra. From further away brows and beard are painted, and
 hair is its locks.
 
 With the first figure in the pit the renderer asks for the programs of all that both
