@@ -344,6 +344,17 @@ test('once it was answered, one that is lost shows the copy at once again', asyn
 	assert.match(json(page.shown('all').data), /ada\//);
 });
 
+test('with its answer the schedule of a query ends, and the next loss begins one', async () => {
+	const { world, page, answers } = await halfOffline();
+	delete answers.all;
+	while (page.shown('all').status !== 'ready') await world.advance(1_000);
+	world.online = false;
+	page.requests.length = 0;
+	await page.refresh('all');
+	await world.advance(ASKED);
+	assert.deepEqual(page.requests, ['all', 'all']);
+});
+
 test('under another credential a lost query is asked for at once, whatever its turn was', async () => {
 	const { page, answers } = await halfOffline();
 	delete answers.all;

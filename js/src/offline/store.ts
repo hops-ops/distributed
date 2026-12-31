@@ -340,8 +340,8 @@ export class OfflineStore implements OfflineCopy {
 			watched.asked = source.kind === 'nameless';
 		}
 		const turn = key === undefined ? undefined : this.#turns.get(key);
-		if (turn?.missed) {
-			this.#endTurn(turn);
+		if (turn !== undefined) {
+			if (turn.missed) this.#endTurn(turn);
 			turn.missed = false;
 			if (!this.#owed(key!)) turn.count = 0;
 		}
@@ -650,11 +650,7 @@ export class OfflineStore implements OfflineCopy {
 		this.#endTurn(turn);
 		const watched = this.#watched.get(key);
 		if (!turn.missed) {
-			if (watched?.asked) return;
-			if (!this.#owed(key)) {
-				turn.count = 0;
-				return;
-			}
+			if (!this.#owed(key)) return;
 			watched!.asked = true;
 		}
 		turn.count += 1;
