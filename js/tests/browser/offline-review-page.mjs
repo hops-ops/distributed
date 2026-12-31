@@ -1,5 +1,5 @@
 /** Bundled into every page by `chromium.mjs`: the real store, and a service beside it. */
-import { GraphqlHttpError } from '../../dist/index.js';
+import { GraphqlHttpError, requestGraphql } from '../../dist/index.js';
 import { openOffline } from '../../dist/offline/index.js';
 import { createDistributedReplica } from '../../dist/replica/index.js';
 import { Service, artifact } from '../fixtures/offline-world.mjs';
@@ -32,7 +32,8 @@ window.start = ({ user, session, shift = 0, opening = 0, latency = 0 }, queries)
 			async fetch(request) {
 				// The server has answered by now; it is the answer that is under way.
 				const whose = session ?? localStorage.getItem('session');
-				await fetch(`/alive?${latency}`, { cache: 'no-store' });
+				const { status, errors } = await requestGraphql(`/alive?${latency}`, request.document);
+				if (status !== 200) throw new GraphqlHttpError(status, errors);
 				if (whose === null) throw new GraphqlHttpError(401);
 				return service.answer(whose, request.artifact.id.slice('query:'.length));
 			}

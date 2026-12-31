@@ -22,8 +22,13 @@ const { outputFiles } = await build({
 		}
 	]
 });
+/** Where the service, or a proxy before it, sends everybody instead of answering. */
+export const moved = { to: undefined };
 const server = createServer((request, response) => {
 	const [path, latency] = request.url.split('?');
+	if (path === '/alive' && moved.to !== undefined) {
+		return response.writeHead(302, { location: moved.to }).end();
+	}
 	if (path === '/alive') return setTimeout(() => response.end(), Number(latency));
 	const script = path === '/page.js';
 	response.setHeader('content-type', script ? 'text/javascript' : 'text/html');
