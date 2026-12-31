@@ -36,6 +36,7 @@ import { test } from 'node:test';
 import { createCacheEngine } from '../dist/internal/cache-engine.js';
 import { canonicalJson } from '../dist/lib/canonical-json.js';
 import { materializeReplicaOperation } from '../dist/replica/materialize.js';
+import { macrotask } from './fixtures/fake-browser.mjs';
 import {
 	HOUR,
 	LIFETIME,
@@ -467,9 +468,7 @@ async function walk(seed, { lifetimeMs, jumping = false }, stats = {}) {
 
 	/** Not awaited where a page may be killed meanwhile: it then never ends. */
 	const turns = async (limit) => {
-		for (let left = below(limit); left > 0; left -= 1) {
-			await new Promise((resolve) => setImmediate(resolve));
-		}
+		for (let left = below(limit); left > 0; left -= 1) await macrotask();
 	};
 	const room = async () => {
 		if (live().length >= MAX_PAGES) await pick(live()).page.close();

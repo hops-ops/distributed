@@ -8,6 +8,7 @@ import { createDistributedClient } from '../dist/client.js';
 import { GraphqlHttpError, GraphqlWsError } from '../dist/index.js';
 import { openOffline } from '../dist/offline/index.js';
 import { createDistributedReplica } from '../dist/replica/index.js';
+import { macrotask } from './fixtures/fake-browser.mjs';
 import {
 	ASKED,
 	DATABASE,
@@ -728,7 +729,7 @@ test('a query that is left takes its copy along, also while the disk is read', a
 	for (let tasks = 0; tasks < 20; tasks += 1) {
 		const page = await reopened(world, []);
 		page.render('all');
-		for (let task = 0; task < tasks; task += 1) await new Promise((done) => setImmediate(done));
+		for (let task = 0; task < tasks; task += 1) await macrotask();
 		page.leave('all');
 		await world.settle();
 		assert.deepEqual(page.state, { status: 'on', unconfirmed: false }, `left after ${tasks}`);
@@ -1570,7 +1571,7 @@ test('state of another scope that arrives while the disk is read keeps the copy 
 		const state = server.replica.dehydrate();
 		const page = await reopened(world, []);
 		page.render('all');
-		for (let task = 0; task < tasks; task += 1) await new Promise((done) => setImmediate(done));
+		for (let task = 0; task < tasks; task += 1) await macrotask();
 		if (page.shown('all').complete) return assert.ok(tasks > 1, 'the disk was read at once');
 		page.replica.hydrate(state, state.scope);
 		await world.settle();

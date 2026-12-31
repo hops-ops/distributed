@@ -6,7 +6,7 @@
 import { DISTRIBUTED_PROTOCOL_VERSION, GraphqlHttpError } from '../../dist/index.js';
 import { OfflineStore } from '../../dist/offline/store.js';
 import { createDistributedReplica } from '../../dist/replica/index.js';
-import { FakeProfile } from './fake-browser.mjs';
+import { FakeProfile, macrotask } from './fake-browser.mjs';
 import { NoVariables } from './replica-todos.mjs';
 
 export const DATABASE = 'distributed-offline:';
@@ -419,9 +419,7 @@ export class Page {
 			generation: this.generation
 		};
 		const on = async (leg) => {
-			for (let turns = this.#world.transit(leg); turns > 0; turns -= 1) {
-				await new Promise((resolve) => setImmediate(resolve));
-			}
+			for (let turns = this.#world.transit(leg); turns > 0; turns -= 1) await macrotask();
 		};
 		return profile.work(async () => {
 			await on('there');

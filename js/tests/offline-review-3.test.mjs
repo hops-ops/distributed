@@ -6,8 +6,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createDistributedClient } from '../dist/client.js';
-import { GraphqlHttpError } from '../dist/index.js';
 import { replicaCommandAwaitsFetch } from '../dist/replica/command-runtime/symbols.js';
+import { macrotask } from './fixtures/fake-browser.mjs';
 import { ASKED, HELD, SAVED, World, artifact } from './fixtures/offline-world.mjs';
 import { COMMAND_SCHEMA_HASH, commandArtifact, commandRuntime } from './fixtures/replica-commands.mjs';
 
@@ -16,7 +16,7 @@ const MINUTE = 60_000;
 
 /** Let answers that do not wait for a timer of the page arrive. */
 async function arrive() {
-	for (let turn = 0; turn < 20; turn += 1) await new Promise((resolve) => setImmediate(resolve));
+	for (let turn = 0; turn < 20; turn += 1) await macrotask();
 }
 
 /** A world in which ada saw `queries` and closed the page. */
@@ -464,7 +464,7 @@ test('a page that ends at any moment while the copy changes hands leaves one use
 		page.render('open');
 		// Long enough for the answers; the save is under way when the time is up.
 		if (turns % 2 === 1) await world.settle().then(() => page.tab.dispatch('visibilitychange'));
-		for (let turn = 0; turn < turns; turn += 1) await new Promise((resolve) => setImmediate(resolve));
+		for (let turn = 0; turn < turns; turn += 1) await macrotask();
 		page.kill();
 		await world.settle();
 		const rows = json(world.stored);

@@ -6,8 +6,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createDistributedClient } from '../dist/client.js';
-import { GraphqlHttpError } from '../dist/index.js';
 import { replicaCommandReadRecord } from '../dist/replica/command-runtime/symbols.js';
+import { macrotask } from './fixtures/fake-browser.mjs';
 import { HELD, SAVED, World } from './fixtures/offline-world.mjs';
 
 const json = JSON.stringify;
@@ -15,7 +15,7 @@ const TODO = { id: 'Todo', identityFields: ['id'] };
 
 /** Let answers and frames that do not wait for a timer of the page arrive. */
 async function arrive() {
-	for (let turn = 0; turn < 20; turn += 1) await new Promise((resolve) => setImmediate(resolve));
+	for (let turn = 0; turn < 20; turn += 1) await macrotask();
 }
 
 /** A world in which ada saw `queries` and closed the page. */
@@ -60,12 +60,12 @@ function cookiePage(world, { oldSocket = false } = {}) {
 		user = world.session;
 		constructor() {
 			sockets.push(this);
-			setImmediate(() => this.onopen?.({}));
+			macrotask().then(() => this.onopen?.({}));
 		}
 		send(text) {
 			const { type, id, payload: request } = JSON.parse(text);
 			const reply = (message) =>
-				setImmediate(() => this.onmessage?.({ data: json(message) }));
+				macrotask().then(() => this.onmessage?.({ data: json(message) }));
 			if (type === 'connection_init') reply({ type: 'connection_ack' });
 			if (type !== 'subscribe') return;
 			const payload = world.service.answer(this.user, named(request.query));
@@ -211,10 +211,10 @@ const send = (client) =>
 /** A server that opens sockets, but refuses the credential of each. */
 class RefusingSocket {
 	constructor() {
-		setImmediate(() => this.onopen?.({}));
+		macrotask().then(() => this.onopen?.({}));
 	}
 	send() {
-		setImmediate(() => this.onclose?.({ code: 4401, reason: 'unauthenticated', wasClean: true }));
+		macrotask().then(() => this.onclose?.({ code: 4401, reason: 'unauthenticated', wasClean: true }));
 	}
 	close() {}
 }

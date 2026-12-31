@@ -12,7 +12,20 @@
  */
 import { FakeScheduler } from './game-harness.mjs';
 
-const macrotask = () => new Promise((resolve) => setImmediate(resolve));
+const turns = [];
+const turn = () => {
+	turns.shift()();
+	// After all that this one has set going.
+	if (turns.length > 0) queueMicrotask(() => process.nextTick(turn));
+};
+/**
+ * A turn of the browser's event loop: whatever is due in promises runs before
+ * it. The loop of Node is left out, for a busy machine is slow to come back to it.
+ */
+export const macrotask = () =>
+	new Promise((resolve) => {
+		if (turns.push(resolve) === 1) process.nextTick(turn);
+	});
 const failure = (name, message = name) => new DOMException(message, name);
 
 export class FakeProfile {
