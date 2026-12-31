@@ -15,6 +15,8 @@ with one harness on any revision. The contract being measured is
   make it smaller.
 - [Application check at `91320f3fa`](e2e-check.md): the JS client and the
   `e2e-ui` application, unmodified, on the incremental live queries.
+- [The same check at `17876d3e3`](e2e-check-2.md), with the change feed and
+  differences, and what each live frame was.
 
 ## The scenario
 
