@@ -120,7 +120,7 @@ function packImages(doc, chunk) {
 }
 // The portable scenes mirror Outfit::visible. All variants share the rig,
 // clips and buffers. No game code is required to select a look in a GLB viewer.
-function matches(s, name, label, hair, gear) {
+function matches(s, name, label, hair, gear, fine) {
 	const { shirt = 0, legs = 0, feet = 0, coat = 0 } = gear;
 	const ranger = coat === 1,
 		sleeve = coat >= 2 && coat <= 5,
@@ -151,7 +151,8 @@ function matches(s, name, label, hair, gear) {
 	if (s === 'Mohawk') return hair === 5;
 	if (s === 'Toes') return !ranger && !feet;
 	if (s === 'Sports_top') return top === 0;
-	if (s === 'Crew neck T-shirt') return short && !coat;
+	if (/^Crew neck|_Front_/.test(s) && s.includes('fine') !== fine) return false;
+	if (s.startsWith('Crew neck T-shirt')) return short && !coat;
 	if (s === 'Thermal_Knit') return top === 3 && coat === 6;
 	if (s.endsWith('_Knit')) return !coat && Number(id) === top;
 	if (slot === 'Liner') return tee && coat >= 2 && coat !== 5;
@@ -191,12 +192,12 @@ function outfitScenes(bytes, name) {
 	const end = 20 + bytes.readUInt32LE(12);
 	const doc = JSON.parse(bytes.subarray(20, end));
 	const original = doc.scenes[0];
-	const scene = (label, hair, gear) => ({
+	const scene = (label, hair, gear, fine = true) => ({
 		name: label,
-		extras: { fitting: { gear, hair, beard: name === 'Kael' || label === 'Trail' } },
+		extras: { fitting: { gear, hair, beard: name === 'Kael' || label === 'Trail', fine } },
 		nodes: original.nodes.filter((index) => {
 			const n = doc.nodes[index];
-			return n.mesh === undefined || matches(n.name, name, label, hair, gear);
+			return n.mesh === undefined || matches(n.name, name, label, hair, gear, fine);
 		})
 	});
 	const sets = collection.sets;
@@ -209,7 +210,11 @@ function outfitScenes(bytes, name) {
 		scene('Trail', 0, { coat: 1, neck: 1, waist: 1 }),
 		scene('Sentinel', 1, { ...sets.find(([label]) => label === 'Ranger')[2], legs: 2 }),
 
-		...sets.slice(3).map((args) => scene(...args))
+		...sets.slice(3).map((args) => scene(...args)),
+		// The pit draws the coarser drape of each T-shirt.
+		...sets
+			.filter(([label]) => ['Everyday', 'Skater', 'Courtside'].includes(label))
+			.map(([label, ...args]) => scene(label + ' in the pit', ...args, false))
 	];
 	Object.assign(doc.scenes[0].extras, original.extras);
 	const used = new Set(doc.scenes.flatMap((s) => s.nodes));
@@ -345,8 +350,9 @@ try {
 		for (const key of ['TANGENT', 'TEXCOORD_1']) assert.ok(key in part('Eyes').attributes);
 		assert.equal(part('Beard').targets.length, face.targets.length);
 		// Left arm, right arm (src/render/avatar/patterns.rs).
-		for (const shirt of ['Crew neck T-shirt', 'shirt_4_Front_Textile', 'shirt_4_Front_Steel', 'shirt_5_Front_Textile'])
-			assert.equal(part(shirt).targets.length, 2);
+		for (const grain of ['', '_fine'])
+			for (const shirt of ['Crew neck T-shirt' + grain.replace('_', ' '), ...['4_Front$_Textile', '4_Front$_Steel', '5_Front$_Textile'].map((s) => 'shirt_' + s.replace('$', grain))])
+				assert.equal(part(shirt).targets.length, 2);
 		for (const style of collection.hair.keys()) {
 			if (style === 3) continue;
 			const fringe = part(`Flyaways_${style}`);

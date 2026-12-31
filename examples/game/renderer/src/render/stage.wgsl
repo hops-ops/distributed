@@ -64,8 +64,10 @@ fn without_sky(s:VertexOut,input:LitSurface,keep:f32)->LitSurface{
     // Without the lamps, what a place sees on the average.
     var around=.02;
     var open=.015;
+    var lamps=vec3(0.);
     for(var i=0u;i<light_count();i++) {
         let way=u.light_position[i].xyz;
+        if light_type(i)==0. {lamps+=u.light_color[i].rgb;}
         if light_type(i)==3. {
             fill=mix(u.light_params[i].xyz,u.light_color[i].rgb,.5*dot(n,way)+.5);
         } else if u.shadow_params[i].x>0. && all(u.light_color[i].rgb<=vec3(0.)) {
@@ -84,5 +86,8 @@ fn without_sky(s:VertexOut,input:LitSurface,keep:f32)->LitSurface{
     let share=max(vec3(v),((v*(2.0404*c-.3324)-4.7951*c+.6417)*v+2.7552*c+.6903)*v);
     // The renderer adds `fill` itself. Nobody scatters it: skin gives back all of it here.
     m.light_map=share*(m.light_map+fill)/vesper_own-fill;
+    // What takes the sky from a fold is cloth with the lamps on it. Without its light a
+    // fold in a white shirt is a black smear.
+    m.light_map+=thrown_in*max(around-open-.005,0.)/around*c*lamps;
     return m;
 }

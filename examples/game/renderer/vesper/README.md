@@ -25,7 +25,7 @@ groups the byte lanes of successive vertices and stores their differences.
 Images, JSON and padding stay verbatim. The build runs the actual Wasm
 decoder and compares both GLBs byte for byte before publishing. Serve
 the file as binary data without a Zstandard HTTP content encoding.
-The browser downloads about 25.5 MB once per page, 3.3 MB of it the photographed skin
+The browser downloads about 26.4 MB once per page, 3.3 MB of it the photographed skin
 and hair of both faces and 70 kB the wear of photographed denim. The ordinary GLBs
 remain available individually for asset tools and as a recovery path.
 
@@ -265,17 +265,26 @@ shoulders, neck and hips.
 
 [The T-shirt](tee.mjs) is sewn and hung on the body, because nobody can draw where a
 jersey folds. `cuts` holds its pattern in metres: front, back, two sleeves and a neck
-band. [The drape](drape.mjs) fills them with threads 7.5 mm apart, draws the seams
-together around the resting figure and lets the cloth fall. Then the arms go up and come
-down again, and what friction holds back are the folds of a worn shirt. All of it runs in
-the baker, in about a minute, and comes out the same every time.
+band. [The drape](drape.mjs) fills them with threads, draws the seams together around the
+resting figure and lets the cloth fall. Then the arms go up and come down again, and what
+friction holds back are the folds of a worn shirt. All of it runs in the baker, in about
+two minutes, and comes out the same every time.
 
-- The shoulder seam ends on the body's own shoulder point. Cut wider, the sleeve starts
-  down the arm: the shoulders look square, and a raised arm folds the shirt through itself.
-- `worn` widens the cloth where wear does, across the lines from the shoulders to the
-  breastbone. The slack hangs in the soft V that a photographed shirt has there.
-- A seam, a hem and the band bend in long waves. They are several layers of cloth, and
-  the points of the drape would leave teeth in them.
+It is hung twice (`GRAINS`). `Crew neck T-shirt fine` has threads 6 mm apart, and the
+creator draws it. `Crew neck T-shirt` has them 12.5 mm apart, and the pit draws it, and
+the creator on software WebGPU. A mesh of the fine one thinned as far tears along its
+folds. `Outfit::fine` picks one, and with it the chest prints that lie on its folds.
+
+- The folds come from the cut. Its shoulders are flatter than the wearer's and end 2.5 cm
+  past the shoulder point, so the front hangs from there in a long fold beside the armhole.
+  With a lower `tip` the chest is smooth. Slack in the cloth itself (`worn`) stands on the
+  chest in short slashes that look painted: keep it low.
+- A fold needs some six threads across. On fewer it is a low ridge in its own soft shadow,
+  and that looks painted too.
+- `ironed` takes out what is narrower than that. It weighs neighbours by the angles between
+  them on the pattern (`woven`), or the points would slide and the knit run in zigzags.
+- A seam and a hem bend in long waves, and the band is one smooth curve round the neck.
+  They are several layers of cloth, and the points of the drape would leave teeth in them.
 - Two relative shape keys, `Left arm` and `Right arm`, are the same shirt hung again on
   arms held in a guard. They are held forward with the collarbones, as the game moves
   them. A shirt hung on arms that go straight up lets skin through in every punch.
@@ -299,10 +308,15 @@ shader](../src/render/avatar/cloth.wgsl) knits it from there, loop by loop, so n
 repeats: wales 0.9 mm apart that fade before they get finer than the pixels, uneven yarn
 where they are gone, the lapped seams, the ribs of the band and the two rows of stitches
 of a hem. All of that is relief and is drawn in the creator only. In the pit a shirt keeps
-its shape and the shade in its seams, up to 10 m away.
+its shape and a darker line in its seams and along its hems, up to 10 m away.
 
-A shirt has 22,800 triangles on Kael and 22,400 on Lyra. After a change, look at it with
-the arms down, up and in a guard, from the back as well.
+What shades a fold in a white shirt is white cloth in the light of the lamps, and throws
+some of it back. `thrown_in` adds that in the creator, where little of the sky is seen
+([stage.wgsl](../src/render/stage.wgsl)). Without it a fold is a gray smear.
+
+The fine drape has 29,000 triangles on Kael and 28,400 on Lyra, the other 9,700 and
+9,600, and the two put 1.6 MB and 0.7 MB into the download. After a change, look at both
+with the arms down, up and in a guard, from the back as well.
 
 ## Materials and secondary motion
 

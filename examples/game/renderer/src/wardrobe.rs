@@ -66,7 +66,12 @@ pub struct Outfit {
     pub kit: Kit,
     pub stowed: bool,
     pub close: bool,
+    /// Wear the finer of the two drapes of a T-shirt (vesper/tee.mjs), as in the creator.
+    pub fine: bool,
 }
+
+/// What hangs on its own, and was draped twice.
+const TEE: &str = "Crew neck T-shirt";
 
 /// Named after the independently fitted parts in the portable GLBs.
 /// The numeric material selectors are shared with avatar/surface.wgsl.
@@ -82,7 +87,7 @@ pub fn surface(name: &str) -> f32 {
         _ if name.starts_with("Flyaways_") => 5.,
         "Beard" | "Brow_strands" | "Brows" | "Lash" => 6.,
         _ if name.starts_with("Hairline_") => 7.,
-        "Crew neck T-shirt" => 8.,
+        _ if name.starts_with(TEE) => 8.,
         _ if name.ends_with("_Knit") => 8.,
         "Tucked_jeans" | "Ankle_jeans" => 9.,
         _ if name.starts_with("Jeans") => 9.,
@@ -144,6 +149,11 @@ impl Outfit {
         let short = tee && !matches!(top, 2 | 3);
         let cap = short && coat == 6;
         let cut = kit.haircut(self.look);
+        // Its print lies on the folds of one of the drapes.
+        if (name.starts_with(TEE) || name.contains("_Front_")) && name.contains("fine") != self.fine
+        {
+            return false;
+        }
         let mut parts = name.split('_');
         let key = parts.next().unwrap_or_default();
         let id = parts.next().and_then(|s| s.parse::<u32>().ok());
@@ -187,7 +197,7 @@ impl Outfit {
             "Mohawk" => cut == 5,
             "Boxers" => !ranger && legs == 0,
             "Sports" => !ranger && top == 0,
-            "Crew neck T-shirt" => tee && !matches!(top, 2 | 3) && coat == 0,
+            _ if name.starts_with(TEE) => tee && !matches!(top, 2 | 3) && coat == 0,
             "Thermal" => top == 3 && coat == 6,
             "shirt" if name.ends_with("_Knit") => coat == 0 && id == Some(top),
             "Liner" => tee && coat >= 2 && coat != 5,
@@ -284,7 +294,7 @@ impl Outfit {
                     0.,
                 )
             }
-            "Crew neck T-shirt" => (color(DYE, COTTON), COTTON[0], 0.),
+            _ if name.starts_with(TEE) => (color(DYE, COTTON), COTTON[0], 0.),
             "Tunic_Textile" | "Sports_top" => (color(DYE, COTTON), COTTON[0], 3.),
             "Boxers" if self.kit.flight() => (0x498aaf, 0x293a54, 4.),
             // Photographed jeans keep their own hues too, in their own dye.
@@ -343,6 +353,7 @@ mod tests {
                         physique: 0,
                         stowed: false,
                         close: true,
+                        fine: false,
                     },
                 )
             })
@@ -399,6 +410,7 @@ mod tests {
                 let selected = Outfit {
                     look,
                     kit: Kit(gear),
+                    fine: fitting["fine"] == true,
                     ..outfit
                 };
                 let inside = scene["nodes"].as_array().unwrap();
@@ -434,6 +446,7 @@ mod tests {
                 physique: 0,
                 stowed: false,
                 close: true,
+                fine: true,
             };
             outfit.pigment(&format!("coat_{coat}_Shell_Textile"))
         };
@@ -469,6 +482,15 @@ mod tests {
                     )
                 };
                 exactly_one(&["Body_0", "Underlayer_0"]);
+                let portrait = Outfit {
+                    fine: true,
+                    ..fitted
+                };
+                assert_eq!(
+                    portrait.visible("Crew neck T-shirt fine"),
+                    fitted.visible(TEE)
+                );
+                assert!(!portrait.visible(TEE) && !fitted.visible("Crew neck T-shirt fine"));
                 if (2..=6).contains(&kit.get(COAT)) && kit.get(COAT) != 5 && !kit.has(SHIRT) {
                     assert_eq!(has("Sports_top"), name == "lyra");
                     assert_eq!(has("Liner_Top_Textile"), name == "kael");

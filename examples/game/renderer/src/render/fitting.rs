@@ -457,6 +457,7 @@ impl FittingRoom {
             physique,
             stowed: false,
             close: true,
+            fine: true,
         };
         let hovering = action == 5 && stage.kit.flight();
         let swing = u8::from((1..=3).contains(&action));

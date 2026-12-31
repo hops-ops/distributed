@@ -127,6 +127,8 @@ var<private> flesh:bool=false;
 var<private> hairy:bool=false;
 // The locks under those hairs, of which only gaps are seen.
 var<private> under_hair:bool=false;
+// How much of the light of the lamps a cloth throws into its own folds (stage.wgsl).
+var<private> thrown_in:f32=0.;
 // How much of the light of a lamp on a place of skin comes out right there. The rest comes
 // out nearby, and in the creator `vesper_scatter` adds it (avatar/scattered.wgsl).
 var<private> vesper_own:vec3<f32>=vec3(1.);

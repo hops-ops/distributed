@@ -137,7 +137,7 @@ export function cubes(points, wide) {
 // how much shorter the thread is than the cloth it holds, by lower id * count +
 // higher id. Along them it is `sewn` times as stiff. ties: pairs of points and
 // how far apart they can get.
-export function cloth({ position, faces, flat, density = 0.17, stretch = 250, squash = 0.35, bend = 1.2e-6, sewn = 6, seams = new Map(), ease = () => 1, ties = [], random }) {
+export function cloth({ position, faces, flat, density = 0.17, stretch = 250, squash = 0.35, bend = 2.5e-6, sewn = 6, seams = new Map(), ease = () => 1, ties = [], random }) {
 	const n = position.length / 3;
 	const x = Float64Array.from(position),
 		from = x.slice(),

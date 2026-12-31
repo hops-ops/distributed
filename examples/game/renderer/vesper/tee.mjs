@@ -11,8 +11,16 @@ import { MeshoptSimplifier } from 'three/addons/libs/meshopt_simplifier.module.j
 const { sin, cos, abs, min, max, hypot, PI, round } = Math;
 const V = (...v) => new T.Vector3(...v);
 
-// How far apart the threads are that the drape follows, in metres.
-const STEP = 0.0075;
+// The shirt is sewn and hung twice, on finer threads and on coarser ones: `step` is how far
+// apart they are, in metres, and `triangles` how many are left to draw the cloth with. A fold
+// needs some six threads across. The fitting room sees the narrow ones, and the pit does
+// not, where two dozen people wear it at once.
+export const GRAINS = {
+	fine: { step: 0.006, triangles: 24000 },
+	coarse: { step: 0.0125, triangles: 8600 }
+};
+// Passes of spread() that even out bumps of some width, whatever the grain.
+const passes = (wide, step) => max(1, round((wide / step) ** 2));
 
 // A small generator, so every bake falls the same way.
 const seeded = (seed) => () => {
@@ -23,14 +31,16 @@ const seeded = (seed) => () => {
 };
 
 // Lengths of the cut in metres on the pattern, from the point where the
-// shoulder meets the neck: x to the side, y up. `tip` is where the seam of the
-// shoulder ends: on the body's own shoulder point, 21 and 18 cm out, and as far
-// down as its shoulders slope and a centimetre more, so that it hangs from there
-// and not from the neck. Past that the shirt would ride on the arm, and
-// buckle when the arm goes up.
+// shoulder meets the neck: x to the side, y up. A plain T-shirt is cut flatter than
+// its wearer: `tip`, where the seam of the shoulder ends, is a finger's width past the
+// body's own shoulder point, and less far down than the shoulders slope. The front is
+// as wide there as at the shoulder (`scoop` takes from it), and the cap of the wide
+// sleeve is low. So what is too much stands in a fold from the shoulder down beside the
+// armhole, and the sleeve drops from an edge. `worn` is how much wider wear has made
+// the cloth (see below). With more of it folds stand on the chest like slashes.
 export const cuts = {
-	Kael: { chest: 0.286, neck: 0.098, drop: 0.128, nape: 0.028, tip: [0.215, -0.036], pit: -0.272, scoop: 0, length: 0.655, sleeve: 0.225, biceps: 0.215, hem: 0.186, worn: 0.27 },
-	Lyra: { chest: 0.258, neck: 0.09, drop: 0.12, nape: 0.026, tip: [0.183, -0.034], pit: -0.245, scoop: 0, length: 0.61, sleeve: 0.2, biceps: 0.187, hem: 0.164, worn: 0.19 }
+	Kael: { chest: 0.286, neck: 0.098, drop: 0.128, nape: 0.028, tip: [0.234, -0.022], pit: -0.272, scoop: -0.02, length: 0.655, sleeve: 0.225, biceps: 0.243, hem: 0.17, worn: 0.112 },
+	Lyra: { chest: 0.258, neck: 0.09, drop: 0.102, nape: 0.026, tip: [0.205, -0.02], pit: -0.245, scoop: -0.02, length: 0.61, sleeve: 0.2, biceps: 0.215, hem: 0.148, worn: 0.08 }
 };
 const BAND = 0.019;
 
@@ -79,7 +89,7 @@ const uneven = (random, wide) => {
 
 // The four pieces and the band, sewn. Each piece keeps its own flat corners;
 // points on a seam are one.
-export function cut(name, place, random) {
+export function cut(name, place, random, step) {
 	const c = cuts[name];
 	const points = [],
 		pieces = [],
@@ -110,7 +120,7 @@ export function cut(name, place, random) {
 		inner: full([-c.biceps, -high], [-c.hem, -c.sleeve]),
 		cuff: full([-c.hem, -c.sleeve], [c.hem, -c.sleeve])
 	};
-	const count = (line) => max(2, round(lengthOf(line) / STEP));
+	const count = (line) => max(2, round(lengthOf(line) / step));
 	const n = {
 		hem: count(hem),
 		side: count(side),
@@ -143,7 +153,7 @@ export function cut(name, place, random) {
 		// A corner belongs to two seams, and either may know it already.
 		const corners = spots.map((s, i) => (s.end ? i : -1)).filter((i) => i >= 0);
 		corners.forEach((i, k) => (spots[i].other = spots[corners[(k + corners.length - 1) % corners.length]].end));
-		const { points: flat, faces } = mesh(outline, STEP, random);
+		const { points: flat, faces } = mesh(outline, step, random);
 		const ids = flat.map((p, i) => {
 			const { seam, i: k, other } = spots[i] ?? {};
 			let shared = seam ? seam[k] : -1;
@@ -156,7 +166,7 @@ export function cut(name, place, random) {
 		});
 		// Threads that run straight through the piece, short ones and long ones.
 		const inside = within(outline);
-		for (const far of [5 * STEP, 0.09, 0.22])
+		for (const far of [5 * step, 0.09, 0.22])
 			for (let i = 0; i < flat.length; i++) {
 				const [x, y] = flat[i],
 					turn = 2 * PI * random();
@@ -500,15 +510,18 @@ function worn(much, x, y, u, v) {
 // Sew the shirt on the figure and let it hang. A shirt has its folds from the
 // movements before: the arms go up and the shoulders back, and when they come
 // down again, friction leaves the slack on the chest and under the arms.
-export function hang(ctx, name, garments) {
+export function hang(ctx, name, garments, grain) {
+	const { step } = grain;
 	const random = seeded(7);
-	const shirt = cut(name, arrange(ctx, name), random);
+	const shirt = cut(name, arrange(ctx, name), random, step);
 	const faces = shirt.pieces.flatMap((p) => p.faces.map((t) => t.map((i) => p.ids[i])));
 	const [broad, fine] = [uneven(random, 0.05), uneven(random, 0.026)];
+	const flat = shirt.pieces.flatMap((p) => p.faces.flatMap((t) => t.map((i) => p.flat[i])));
+	const links = woven(faces, flat);
 	const fabric = cloth({
 		position: shirt.position,
 		faces,
-		flat: shirt.pieces.flatMap((p) => p.faces.flatMap((t) => t.flatMap((i) => p.flat[i]))),
+		flat: flat.flat(),
 		seams: shirt.sewn,
 		ties: shirt.ties,
 		// Washing shrinks a jersey unevenly, and wear widens it.
@@ -540,36 +553,40 @@ export function hang(ctx, name, garments) {
 		return arm > 0.5 ? 'arm' : 'trunk';
 	});
 	const near = (i, j) => parts[i].includes(kind[j]);
-	const grip = held(fabric.x, faces, body, near);
+	const grip = held(fabric.x, faces, body, near, passes(0.028, step));
 	const LIFT = { down: -0.6, up: 0.22, back: 0.15 };
 	move(25, (t) => ({ down: LIFT.down * t, up: LIFT.up * t, back: LIFT.back * t }), { friction: 0.7 });
 	move(60, (t) => ({ down: mix(LIFT.down, STAND.down, t), twist: STAND.twist * t, up: LIFT.up * (1 - t), back: LIFT.back * (1 - t) }), { steps: 12, friction: 0.7 });
-	move(50, null, { steps: 12, friction: 0.7 });
-	move(30, null, { steps: 12, friction: 0.7, drag: 10 });
+	// Let go of what else it holds: a shirt that is worn does not keep a pleat on the back.
+	move(50, null, { steps: 12, friction: 0.25 });
+	move(30, null, { steps: 12, friction: 0.25, drag: 10 });
 	const band = shirt.pieces.at(-1).ids,
 		wide = shirt.ring.length + 1;
+	// Each from end to end, and one that goes round a point further.
+	const looped = (line) => [line.at(-1), ...line, line[0]];
 	const edges = [
-		[...shirt.seams.get('front hem'), ...[...shirt.seams.get('back hem')].reverse().slice(1, -1)],
-		...[1, -1].flatMap((s) => ['cuff ', 'cap '].map((line) => shirt.seams.get(line + s).slice(1))),
-		...[0, 1, 2, 3, 4].map((row) => band.slice(row * wide, (row + 1) * wide - 1))
+		looped([...shirt.seams.get('front hem'), ...[...shirt.seams.get('back hem')].reverse().slice(1, -1)]),
+		...[1, -1].flatMap((s) => ['cuff ', 'cap '].map((line) => looped(shirt.seams.get(line + s).slice(1)))),
+		...[1, -1].flatMap((s) => ['shoulder ', 'side ', 'inner '].map((line) => shirt.seams.get(line + s)))
 	];
-	const even = (passes) => evened(opened(ironed(fabric.x, faces, passes), faces), edges, faces);
+	const rings = [0, 1, 2, 3, 4].map((row) => band.slice(row * wide, (row + 1) * wide - 1));
+	const even = (bumps) => evened(opened(ironed(fabric.x, links, passes(bumps, step)), faces, links), edges, rings, links, passes(0.02, step));
 	const at = (share) => {
 		const bones = stand(ctx, pose(ctx, { ...STAND, ahead: share }));
 		return { share, bones, flesh: posed(body, bones) };
 	};
 	const [low, high] = [{ ...at(0), share: 1 }, at(1)];
 	const home = (x, { bones }) => carried(x, grip, bones, true);
-	const still = home(even(3), low);
-	const rest = cleared(still, still, faces, grip, near, [low]);
+	const still = home(even(0.013), low);
+	const rest = cleared(still, still, links, grip, near, [low]);
 	// Lifted, it keeps some distance: the way there must stay clear of the arm.
 	const cling = { steps: 12, friction: 0.4, margin: 0.005 };
 	move(60, (t) => ({ ...STAND, ahead: t }), cling);
 	move(40, null, cling);
 	move(20, null, { ...cling, drag: 10 });
-	const up = cleared(rest, home(even(5), high), faces, grip, near, [...[0.2, 0.35, 0.5, 0.65, 0.8].map(at), high]);
+	const up = cleared(rest, home(even(0.017), high), links, grip, near, [...[0.2, 0.35, 0.5, 0.65, 0.8].map(at), high]);
 	const [hung, lifted] = [carried(rest, grip, low.bones), carried(up, grip, high.bones)];
-	return { ...shirt, faces, grip, hung, lifted, strain: fabric.strain() };
+	return { ...shirt, grain, faces, grip, hung, lifted, strain: fabric.strain() };
 }
 
 // The matrix that moves a point with these joints.
@@ -595,7 +612,7 @@ function carried(x, grip, bones, home = false) {
 // second shape in a pose, the body and its bones. Where an arm is pressed to the
 // chest nothing fits between them: `near` keeps a sleeve off the arm only, and the
 // trunk of the shirt off the trunk.
-function cleared(from, to, faces, grip, near, ways) {
+function cleared(from, to, links, grip, near, ways) {
 	const reach = 0.015;
 	const steps = ways.map(({ share, flesh, bones }) => ({
 		share,
@@ -630,7 +647,7 @@ function cleared(from, to, faces, grip, near, ways) {
 				for (let k = 0; k < 3; k++) away[i + k] += push.getComponent(k);
 			}
 		// The cloth around it comes along.
-		away = spread(away, faces, 0.5);
+		away = spread(away, links, 0.5);
 	}
 	return to.map((v, i) => v + away[i]);
 }
@@ -638,7 +655,7 @@ function cleared(from, to, faces, grip, near, ways) {
 // What moves each point of the cloth: the joints of the body around it when it
 // has just been sewn on. `near` tells whether point i of the cloth goes with point j
 // of the body. A garment is stiffer than skin, so spread them.
-function held(x, faces, body, near) {
+function held(x, faces, body, near, passes) {
 	const n = x.length / 3,
 		joints = 1 + body.bone.reduce((a, b) => max(a, b));
 	let grip = new Float64Array(n * joints);
@@ -664,7 +681,7 @@ function held(x, faces, body, near) {
 		return g;
 	};
 	share(grip);
-	for (let pass = 0; pass < 14; pass++) {
+	for (let pass = 0; pass < passes; pass++) {
 		const next = grip.slice();
 		for (const t of faces) for (const a of t) for (const b of t) if (a !== b) for (let k = 0; k < joints; k++) next[a * joints + k] += 0.5 * grip[b * joints + k];
 		grip = share(next);
@@ -679,32 +696,47 @@ function held(x, faces, body, near) {
 	});
 }
 
+// What joins two points of the cloth, and how firmly: by the angles that face it on the
+// pattern. Cloth that lies as it was cut then stays so when it is evened out, and the
+// columns of the knit run straight over it.
+function woven(faces, flat) {
+	const links = new Map();
+	faces.forEach((t, f) =>
+		t.forEach((a, k) => {
+			const b = t[(k + 1) % 3];
+			const [p, q, o] = [k, (k + 1) % 3, (k + 2) % 3].map((i) => flat[3 * f + i]);
+			const [x, y, u, v] = [p[0] - o[0], p[1] - o[1], q[0] - o[0], q[1] - o[1]];
+			const key = min(a, b) * 1e6 + max(a, b);
+			const firm = (links.get(key)?.[2] ?? 0) + max(0.05, (x * u + y * v) / abs(x * v - y * u));
+			links.set(key, [a, b, firm]);
+		})
+	);
+	return [...links.values()];
+}
 // Move the value of each point so far to the mean of its neighbours'.
-function spread(values, faces, amount) {
+function spread(values, links, amount) {
 	const sum = new Float64Array(values.length),
 		count = new Float64Array(values.length / 3);
-	for (const t of faces)
-		for (let k = 0; k < 3; k++) {
-			const [a, b] = [t[k], t[(k + 1) % 3]];
-			for (let e = 0; e < 3; e++) {
-				sum[3 * a + e] += values[3 * b + e];
-				sum[3 * b + e] += values[3 * a + e];
-			}
-			count[a]++;
-			count[b]++;
+	for (const [a, b, firm] of links) {
+		for (let e = 0; e < 3; e++) {
+			sum[3 * a + e] += firm * values[3 * b + e];
+			sum[3 * b + e] += firm * values[3 * a + e];
 		}
+		count[a] += firm;
+		count[b] += firm;
+	}
 	return Float64Array.from(values, (v, i) => v + amount * (sum[i] / count[Math.floor(i / 3)] - v));
 }
 // Even out what the triangles of the drape are too coarse for. Quick arms leave more of
 // it than a shirt that has come to rest.
-function ironed(x, faces, passes) {
-	for (let k = 0; k < passes; k++) x = spread(spread(x, faces, 0.5), faces, -0.52);
+function ironed(x, links, passes) {
+	for (let k = 0; k < passes; k++) x = spread(spread(x, links, 0.5), links, -0.52);
 	return x;
 }
 // Where an arm folds the shirt small, its layers get closer than the points of
 // the drape can keep apart, and cross. A knit gives there instead of folding: even
 // out what turns by more than 70 degrees from one triangle to the next.
-function opened(x, faces) {
+function opened(x, faces, links) {
 	const across = new Map(),
 		n = x.length / 3;
 	faces.forEach((t, f) =>
@@ -729,29 +761,39 @@ function opened(x, faces) {
 			for (const i of [...faces[f], ...faces[g]]) tight.fill(1, 3 * i, 3 * i + 3);
 		}
 		if (!some) break;
-		tight = spread(spread(tight, faces, 0.6), faces, 0.6);
-		const even = spread(x, faces, 0.6);
+		tight = spread(spread(tight, links, 0.6), links, 0.6);
+		const even = spread(x, links, 0.6);
 		x = x.map((v, i) => mix(v, even[i], min(1, 2 * tight[i])));
 	}
 	return x;
 }
-// A hem, a seam and a band are several layers and a thread. They bend in long
-// waves, not from one point to the next, and take the cloth beside them along.
-function evened(x, edges, faces) {
+// A hem and a seam are several layers and a thread. They bend in long waves, not from one
+// point to the next. A rib is folded over on top of that, and runs round the neck in one
+// curve over every hollow. All of them take the cloth beside them along.
+function evened(x, edges, rings, links, passes) {
 	const out = Float64Array.from(x);
 	for (let pass = 0; pass < 20; pass++)
 		for (const edge of edges) {
 			const old = edge.map((i) => out.slice(3 * i, 3 * i + 3));
-			edge.forEach((i, k) => {
-				const [a, b] = [old.at(k - 1), old[(k + 1) % edge.length]];
-				for (let e = 0; e < 3; e++) out[3 * i + e] += (pass % 2 ? -0.53 : 0.5) * ((a[e] + b[e]) / 2 - old[k][e]);
-			});
+			for (let k = 1; k < edge.length - 1; k++)
+				for (let e = 0; e < 3; e++) out[3 * edge[k] + e] += (pass % 2 ? -0.53 : 0.5) * ((old[k - 1][e] + old[k + 1][e]) / 2 - old[k][e]);
+		}
+	for (const ring of rings)
+		for (let e = 0; e < 3; e++) {
+			const at = ring.map((i) => x[3 * i + e]);
+			ring.forEach((i) => (out[3 * i + e] = 0));
+			for (let wave = 0; wave < 8; wave++) {
+				const turn = (k) => (2 * PI * wave * k) / ring.length;
+				const [a, b] = [cos, sin].map((f) => (at.reduce((sum, v, k) => sum + v * f(turn(k)), 0) * (wave ? 2 : 1) * bell((wave / 4) ** 2)) / ring.length);
+				ring.forEach((i, k) => (out[3 * i + e] += a * cos(turn(k)) + b * sin(turn(k))));
+			}
 		}
 	const pull = out.map((v, i) => v - x[i]);
+	const pinned = [...edges, ...rings].flat();
 	let moved = pull;
-	for (let pass = 0; pass < 6; pass++) {
-		moved = spread(moved, faces, 0.6);
-		for (const i of edges.flat()) for (let e = 3 * i; e < 3 * i + 3; e++) moved[e] = pull[e];
+	for (let pass = 0; pass < passes; pass++) {
+		moved = spread(moved, links, 0.6);
+		for (const i of pinned) for (let e = 3 * i; e < 3 * i + 3; e++) moved[e] = pull[e];
 	}
 	return moved.map((v, i) => v + x[i]);
 }
@@ -774,6 +816,8 @@ function normals(x, faces) {
 // from the outside of the cloth towards `along`, another place on it.
 function finish(shirt, name) {
 	const c = cuts[name];
+	// From across the pit nobody sees how a hem turns in.
+	const fine = shirt.grain.step < 0.01;
 	const points = [],
 		faces = [];
 	const put = (from, uv, seam, { out = 0, tilt = 0, along = null } = {}) => points.push({ from, uv, seam, out, tilt, along }) - 1;
@@ -796,8 +840,13 @@ function finish(shirt, name) {
 		return collar < joined ? min(collar, 0.06) : 1 - min(joined, 0.06);
 	};
 	const band = shirt.pieces.at(-1);
+	// Round a sleeve the ends of both pieces lie under the edge of the body, three layers
+	// that hold it up. So the sleeve starts a step lower, also where the shoulder ends.
+	const holes = [1, -1].map((s) => shirt.seams.get('cap ' + s));
+	const high = new Set(fine ? holes.flat() : []);
+	const lap = { out: 0.0008 };
 	for (const p of shirt.pieces.slice(0, -1)) {
-		const own = p.flat.map((at, i) => put([[p.ids[i], 1]], [at[0], at[1] + floor(p.id)], beside(p, at)));
+		const own = p.flat.map((at, i) => put([[p.ids[i], 1]], [at[0], at[1] + floor(p.id)], beside(p, at), !p.id.startsWith('sleeve') && high.has(p.ids[i]) ? lap : {}));
 		// Next to a corner an edge may cross from one seam to another, and would be
 		// seam all the way. Put a point in the middle of it.
 		const sides = new Map();
@@ -826,7 +875,7 @@ function finish(shirt, name) {
 			least = -Infinity;
 		for (const t of p.faces) {
 			const [a, b, d] = t.map((i) => p.flat[i]);
-			if (abs(a[0] - x) > 0.02 || abs(a[1] - y) > 0.02) continue;
+			if (abs(a[0] - x) > 0.026 || abs(a[1] - y) > 0.026) continue;
 			const area = (b[0] - a[0]) * (d[1] - a[1]) - (d[0] - a[0]) * (b[1] - a[1]);
 			const u = ((x - a[0]) * (d[1] - a[1]) - (d[0] - a[0]) * (y - a[1])) / area,
 				v = ((b[0] - a[0]) * (y - a[1]) - (x - a[0]) * (b[1] - a[1])) / area;
@@ -851,6 +900,12 @@ function finish(shirt, name) {
 					faces.push(flip ? t.reverse() : t);
 			}
 	};
+	for (const [i, hole] of fine ? holes.entries() : []) {
+		const p = shirt.pieces.find(({ id }) => id === 'sleeve ' + [1, -1][i]);
+		const edge = hole.map((id, k) => [p.flat[k], [[id, 1]], among(p, p.flat[k][0], p.flat[k][1] - 0.006)]);
+		const row = (options) => edge.map(([[x, y], from, along]) => put(from, [x, y + floor(p.id)], 1, { tilt: PI / 3, along, ...options }));
+		quilt([row(lap), row({})], i > 0);
+	}
 	// The hems are turned inside. Where a sleeve stands off the arm the inside shows.
 	for (const p of shirt.pieces.slice(0, -1)) {
 		const sleeve = p.id.startsWith('sleeve');
@@ -868,9 +923,9 @@ function finish(shirt, name) {
 		const edge = rim.map(([, i]) => [[p.ids[i], 1]]);
 		const rows = [
 			row(edge, 0, { out: 0, tilt: -PI / 4 }),
-			row(edge, 0, { out: -0.0006, tilt: -PI / 2 }),
+			...(fine ? [row(edge, 0, { out: -0.0006, tilt: -PI / 2 })] : []),
 			row(edge, 0, { out: -0.0014, tilt: -0.8 * PI }),
-			...(sleeve ? [0.17, 0.4, 0.7, 1] : [0.2, 0.42]).map((t) => row(inside(t * deep), t * deep, { out: -0.0018 - 0.003 * t, tilt: PI }))
+			...(sleeve ? (fine ? [0.17, 0.4, 0.7, 1] : [0.4, 1]) : fine ? [0.2, 0.42] : [0.42]).map((t) => row(inside(t * deep), t * deep, { out: -0.0018 - 0.003 * t, tilt: PI }))
 		];
 		quilt(rows, p.id === 'front' || p.id === 'sleeve -1');
 	}
@@ -896,7 +951,7 @@ function finish(shirt, name) {
 		[0.019, 0, PI / 2],
 		[0.0182, -0.0008, 0.75 * PI],
 		[0.014, -0.0011, PI]
-	];
+	].filter((_, i) => fine || [0, 2, 4, 6, 7, 9].includes(i));
 	const strip = profile.map(([high, out, tilt]) =>
 		Array.from({ length: wide }, (_, i) => put(over(i, high), [band.flat[i][0], high], 0.06, { out, tilt, along: over(i, high < 0.012 ? high + 0.004 : high - 0.004) }))
 	);
@@ -918,21 +973,25 @@ export function tee(ctx, name) {
 	};
 	// Fit it to the body as it will be when fitRest is done with it.
 	const jeans = ctx.group.getObjectByName('Jeans · indigo').geometry;
-	const shirt = hang({ ...fit(ctx), positions: warped(ctx.positions) }, name, [
-		{ position: warped(jeans.attributes.position.array), skinIndex: jeans.attributes.skinIndex.array, skinWeight: jeans.attributes.skinWeight.array }
-	]);
+	const trousers = { position: warped(jeans.attributes.position.array), skinIndex: jeans.attributes.skinIndex.array, skinWeight: jeans.attributes.skinWeight.array };
+	const body = { ...fit(ctx), positions: warped(ctx.positions) };
+	const drape = (grain) => sewn(ctx, name, hang(body, name, [trousers], grain), (at) => restShape(p.copy(at), male, true, V()));
 	const mesh = ctx.group.getObjectByName('Crew neck T-shirt');
-	mesh.geometry = sewn(ctx, name, shirt, (at) => restShape(p.copy(at), male, true, V()));
+	mesh.geometry = drape(GRAINS.coarse);
 	mesh.updateMorphTargets();
+	const fine = new T.Mesh(drape(GRAINS.fine), mesh.material);
+	fine.name = mesh.name + ' fine';
+	ctx.bind(fine);
 }
 // What is printed or sewn on the front of the shirt goes with the cloth behind it.
 export function follow(ctx, names) {
-	const shirt = ctx.group.getObjectByName('Crew neck T-shirt').geometry;
-	const { skinIndex, skinWeight } = shirt.attributes;
-	const cloth = new T.Mesh(shirt, new T.MeshBasicMaterial());
+	const material = new T.MeshBasicMaterial();
 	const ray = new T.Raycaster(),
 		[p, q] = [V(), V()];
 	for (const mesh of ctx.group.children.filter((m) => names.test(m.name))) {
+		const shirt = ctx.group.getObjectByName('Crew neck T-shirt' + (mesh.name.includes('fine') ? ' fine' : '')).geometry;
+		const { skinIndex, skinWeight } = shirt.attributes;
+		const cloth = new T.Mesh(shirt, material);
 		const g = mesh.geometry,
 			at = g.attributes.position;
 		const under = Array.from({ length: at.count }, (_, i) => {
@@ -964,7 +1023,7 @@ export function follow(ctx, names) {
 			});
 		mesh.updateMorphTargets();
 	}
-	cloth.material.dispose();
+	material.dispose();
 }
 // The studio's context has the rig in its own shape. Take what a drape needs.
 function fit(ctx) {
@@ -1045,6 +1104,6 @@ export function sewn(ctx, name, shirt, warp) {
 	const index = Uint32Array.from(faces.slice(0, cloth).flat());
 	const features = new Float32Array(points.length * 9);
 	points.forEach((_, i) => features.set([...hung[i].normal.toArray(), ...lifted[i].normal.toArray(), ...lifted[i].at.clone().sub(hung[i].at).toArray()], 9 * i));
-	const [kept] = MeshoptSimplifier.simplifyWithAttributes(index, g.attributes.position.array, 3, features, 9, [0.02, 0.02, 0.02, 0.01, 0.01, 0.01, 0.5, 0.5, 0.5], round, 3 * 19000, 0.02, ['LockBorder']);
+	const [kept] = MeshoptSimplifier.simplifyWithAttributes(index, g.attributes.position.array, 3, features, 9, [0.1, 0.1, 0.1, 0.03, 0.03, 0.03, 0.5, 0.5, 0.5], round, 3 * shirt.grain.triangles, 0.02, ['LockBorder']);
 	return subset(g, [...kept, ...faces.slice(cloth).flat()]);
 }
