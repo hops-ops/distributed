@@ -179,12 +179,13 @@ function brows(ctx, skin) {
 		// Of the atlas to a millimetre of this face.
 		const unit = hypot(ridge(0.8)[0] - ridge(0.2)[0], ridge(0.8)[1] - ridge(0.2)[1]) / (end.distanceTo(start) / mm);
 		const widest = max(...line.map(([, , half]) => half));
-		for (let i = 0; i <= 24; i++)
-			for (const k of [-1, 1]) {
-				const [x, y, half] = ridge(i / 24);
-				const { p, n } = skin.atlas(0.5 + side * x, y + 0.7 * k * half * smooth(0, 3, min(i, 24 - i)));
-				strip.setXYZ(corner++, ...p.addScaledVector(n, 0.4 * mm));
-			}
+		for (let i = 0; i <= 24; i++) {
+			const [x, y, half] = ridge(i / 24);
+			const [low, middle, high] = [-1, 0, 1].map((k) => skin.atlas(0.5 + side * x, y + 0.85 * k * half * smooth(0, 3, min(i, 24 - i))));
+			// The ridge is round, and the strip is flat from edge to edge.
+			const round = middle.p.clone().addScaledVector(low.p, -0.5).addScaledVector(high.p, -0.5).dot(middle.n);
+			for (const { p } of [low, high]) strip.setXYZ(corner++, ...p.addScaledVector(middle.n, max(0, round) + 0.4 * mm));
+		}
 		for (let i = 0; i < (refined ? 310 : 360); ) {
 			// Its head begins with a few hairs before the line, and its tail ends in a few.
 			const f = mix(-0.1, 1.05, rand());

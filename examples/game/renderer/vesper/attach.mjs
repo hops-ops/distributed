@@ -105,8 +105,9 @@ export function attach(glb, albedo, growth) {
 		// Only lips are this red. The studio also halves their brightness.
 		const lip = c[1] / c[0] < (0.8 * green) / red ? 2 : 1;
 		// It lightens the face by 1.105 to offset the complexion map.
-		const shade = Math.min(open, (c[0] * lip) / 1.105);
-		c.set([shade, (shade * green) / red, (shade * blue) / red].map(Math.round));
+		// Alpha is what red is in the creator (eyes.mjs).
+		const [shade, lifted] = [c[0], c[3]].map((v) => Math.min(open, (v * lip) / 1.105));
+		c.set([shade, (shade * green) / red, (shade * blue) / red, lifted].map(Math.round));
 	}
 	return pack(doc, views);
 }

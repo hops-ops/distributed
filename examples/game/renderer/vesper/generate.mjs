@@ -286,7 +286,7 @@ try {
 					'color',
 					new Attribute(
 						Uint8Array.from(color.array, (x) => Math.max(0, Math.min(255, Math.round(x * 255)))),
-						3,
+						color.itemSize,
 						true
 					)
 				);

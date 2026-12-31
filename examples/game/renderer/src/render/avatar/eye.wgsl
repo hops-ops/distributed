@@ -9,6 +9,9 @@ const EYE_DOME=vec2(6.5,9.); // middle and radius of the cornea in the mesh
 const EYE_CURVE=7.8; // radius of a real one, which the lids of the mesh leave no room for
 const EYE_IRIS=vec3(6.3,12.9,1.65); // radius, height, radius of the painted pupil
 const EYE_MAP=29.;
+// How much of the creator's light an eye gives back. In its Portrait light the white is then
+// as grey as in a photograph.
+const EYE_TONE=select(vec3(1.),vec3(.573,.559,.527),STAGE);
 
 struct VesperEye {
     normal:vec3<f32>, // of what the light falls on, behind the film
@@ -71,7 +74,7 @@ fn vesper_look(s:VertexOut,painted:vec3<f32>,pigment:vec3<f32>)->vec3<f32> {
     let n=normalize(s.normal);
     vesper_eye=VesperEye(n,n,vec2(0.),smoothstep(0.,.4,up),0.);
     if u.custom[7].y==0. || abs(s.tangent.w)<.5 {
-        return painted*vesper_lids(up,max(s.uv1.y-lift.y,0.))*mix(vec3(1.),dye*smoothstep(-edge,edge,r-pupil),iris);
+        return painted*EYE_TONE*vesper_lids(up,max(s.uv1.y-lift.y,0.))*mix(vec3(1.),dye*smoothstep(-edge,edge,r-pupil),iris);
     }
 
     // Normal and tangent are those of a ball. Turn them back by the place on it.
@@ -106,7 +109,7 @@ fn vesper_look(s:VertexOut,painted:vec3<f32>,pigment:vec3<f32>)->vec3<f32> {
     let hole=1.-smoothstep(-edge,edge,out-pupil);
     // The ring at its edge is darker than any fibre.
     let ring=mix(1.,.55,smoothstep(.72,1.,out/EYE_IRIS.x));
-    var color=mix(white,inside*dye*ring*(1.-hole),iris);
+    var color=EYE_TONE*mix(white,inside*dye*ring*(1.-hole),iris);
 
     // Under the lids the white is pink, and flesh fills the corners. The lower lid
     // stands .9 mm in front of the ball and hides more of it from below.

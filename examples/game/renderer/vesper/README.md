@@ -310,6 +310,14 @@ the brow and beside the outer corner, and it gives them light that no lamp of ou
 white of the eye on the far side of the nose was half a stop too bright: in the creator
 `vesper_across` takes a third of the light from an eye whose lamp hangs across the nose.
 
+All of that is for the lamps of the creator. Under the sun of the pit it made two dim smudges
+of the eyes at 3 m: lids without their shade are bands of orange, and a white that is as grey
+as a photograph's is no brighter than the skin. So the face's `COLOR_0` has the studio's shade
+in red, green and blue, and in alpha what `lighten` makes of red. A portrait gets a face with
+that one ([template.rs](../src/render/avatar/template.rs)). And `EYE_TONE` in the shader takes
+the light from the ball in the creator only. Look at any change to a face in the pit as well,
+from 3 m and in daylight.
+
 An eye shows every lamp once. In the fitting room the film of tears mirrors the
 [lamps](#the-fitting-rooms-light-and-camera) themselves, so a glint moves with the
 lamp, the head and the gaze, and a lamp that hangs high goes behind the upper lid.
