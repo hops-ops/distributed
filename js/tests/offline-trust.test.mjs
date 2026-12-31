@@ -516,16 +516,25 @@ test('signing out deletes the copy of a later version, which this one cannot ope
 	await page.offline.signOut();
 	assert.doesNotMatch(world.profile.rawText(), /ada/);
 	assert.equal(later.connections.size, 0, 'whoever has it open lets go of it');
-	// A refusal is only of this user, and nobody can say whose that copy is.
-	const again = await visited();
-	again.world.profile.tab().indexedDB.open(DATABASE, 99);
-	await again.world.settle();
-	const refused = again.world.open({ user: 'ada' });
-	again.world.online = true;
-	again.world.session = null;
-	refused.render('all');
-	await again.world.settle();
-	assert.match(again.world.profile.rawText(), /ada/);
+});
+
+test('a refusal does not, for nobody can say whose that copy is', async () => {
+	const { world } = await visited();
+	const holder = world.profile.tab().indexedDB.open(DATABASE, 1);
+	await world.settle();
+	world.profile.tab().indexedDB.open(DATABASE, 99);
+	await world.settle();
+	// The database is still opening when the page is refused.
+	world.session = null;
+	world.online = true;
+	const page = world.open({ user: 'ada' });
+	page.render('all');
+	await world.advance(SAVED);
+	assert.equal(page.state.reason, 'refused');
+	holder.result.close();
+	await world.settle();
+	assert.equal(page.state.error.name, 'VersionError');
+	assert.match(world.profile.rawText(), /ada/);
 });
 
 test('a refused copy that could not be deleted is reported', async () => {

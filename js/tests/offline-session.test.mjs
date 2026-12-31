@@ -395,6 +395,60 @@ test('without a network such a request brings the copy like any other', async ()
 	assert.equal(page.state.unconfirmed, true);
 });
 
+test('the page hears of what is sent once more as it did of the first', async () => {
+	const world = await visited();
+	let lose;
+	const { page } = clientPage(world, {
+		answer: () => new Promise((_, reject) => (lose = () => reject(new TypeError('Failed to fetch'))))
+	});
+	// It asked for this one itself, and there is no copy of it.
+	page.render('secrets');
+	await arrive();
+	page.openOffline('ada');
+	await arrive();
+	lose();
+	await arrive();
+	assert.deepEqual([page.shown('secrets').status, page.shown('secrets').fetching], ['loading', true]);
+	lose();
+	await arrive();
+	assert.deepEqual([page.shown('secrets').status, page.shown('secrets').fetching], ['error', false]);
+});
+
+test('and not at all if only the store had asked', async () => {
+	const world = new World();
+	let answer;
+	const { page } = clientPage(world, { answer: () => answer });
+	page.render('all');
+	await arrive();
+	page.openOffline('ada');
+	const under = Promise.withResolvers();
+	answer = under.promise;
+	await world.advance(ASKED);
+	assert.equal(page.requests.length, 2);
+	const states = [];
+	page.watch('all').subscribe(({ status, fetching }) => states.push(`${status} ${fetching}`));
+	page.openOffline('ada');
+	await arrive();
+	under.reject(new TypeError('Failed to fetch'));
+	await arrive();
+	assert.equal(page.requests.length, 3);
+	assert.deepEqual([...new Set(states)], ['ready false']);
+});
+
+test('one that is answered with an error is not sent once more', async () => {
+	const world = await visited();
+	const first = Promise.withResolvers();
+	const { page } = clientPage(world, { answer: () => first.promise });
+	page.render('all');
+	await arrive();
+	page.openOffline('ada');
+	await arrive();
+	first.resolve(Response.json({}, { status: 503 }));
+	await arrive();
+	assert.equal(page.shown('all').errors[0].extensions.code, 'UNAVAILABLE');
+	assert.deepEqual(page.requests, ['all']);
+});
+
 test('one that the page took back is not sent once more', async () => {
 	const world = await visited();
 	const first = Promise.withResolvers();
