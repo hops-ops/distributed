@@ -442,13 +442,15 @@ function necklaces(k) {
 	}
 	section('neck_3', 'spine_3');
 	const gaiter = (a, t) => {
-		const f = max(0, cos(a)),
+		// Low on the back it lies close, so that the hood of a hoodie covers it.
+		const back = max(0, -cos(a)),
+			f = max(0, cos(a)),
 			drape = 0.004 * sin(5 * a + 12 * t) + 0.005 * cos(22 * t + 4 * sin(a * 2));
 		const r = 0.092 + 0.055 * (1 - t) ** 2 + 0.012 * sin(PI * t) + drape;
 		return V(
 			r * sin(a),
 			Y(1.391 + t * 0.123 - 0.094 * f ** 3 * (1 - t) + 0.009 * sin(3 * a + t * 4)),
-			(r + 0.026 * (1 - t)) * cos(a) - 0.012 * (1 - t) + 0.018 * t
+			(r + 0.026 * (1 - t)) * cos(a) - 0.012 * (1 - t) + 0.018 * t + 0.028 * back * (1 - t) ** 2
 		);
 	};
 	grid(

@@ -313,8 +313,17 @@ no more. The weight lies on the shoulders and the upper chest, and below them th
   falls straight from there, and one looks into the hollow behind it.
 - The tunic is narrowest where a belt goes (`skirt`) and lies on the body there, so that each of
   the three belts goes round the outside of it.
-- `dressed` in [lining](lining.mjs) presses the shirt to the skin where the jacket covers it and
-  lets it span the chest in the opening. Under a vest it adds the sleeves of the T-shirt.
+- An open jacket ends 3 to 7 cm below the top of the jeans and a closed one on their waistband, so
+  that no shirt shows under it when the player bends into a guard.
+- Over the vest's armhole an arm slides almost without friction. Otherwise it catches the edge as
+  it rises, and lifts the whole front.
+- `dressed` in [lining](lining.mjs) presses the shirt to the skin where the jacket covers it, tucks
+  it into the trousers and lets it span the chest in the opening. Under a vest it adds the sleeves
+  of the T-shirt. They end inside the armhole: further in they would come through the front of the
+  vest in a jab.
+- `tucked` does the same for a thermal and a sports top, and lays the collars of the thermal and
+  of the polo on the shirt. There are two of each collar. The one with `_Light` in its name stands
+  up and is worn without a jacket. The other lies on the neck, under the jacket's own.
 - The two shape keys of the T-shirt are here too. A jab lifts one arm, so there are two.
 
 [A tailor's tools](sewing.mjs) then lay the pieces that one sees on that cloth. A panel is a
@@ -354,18 +363,18 @@ less the girth of the arm at the upper arm, the elbow and above the cuff, in cen
 
 | Garment | Chest | Back | Shoulders | Upper arm | Forearm | Sleeve over the arm |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Hoodie, Kael | 38/55 → 10/34 | 34/48 → 12/53 | 17/44 → 7/13 | 17/32 → 6/27 | 16/19 → 7/30 | +10.1 +13.5 +8.0 → +5.5 +8.0 +5.1 |
-| Varsity jacket, Kael | 34/55 → 6/23 | 31/46 → 9/42 | 22/54 → 6/10 | 13/27 → 6/28 | 12/15 → 6/31 | +9.2 +11.1 +6.1 → +5.4 +7.8 +5.3 |
-| Biker jacket, Kael | 34/57 → 6/32 | 29/45 → 9/37 | 22/54 → 6/10 | 13/27 → 5/18 | 12/15 → 6/23 | +9.0 +11.3 +6.9 → +5.0 +6.2 +8.2 |
-| Vest, Kael | 35/56 → 6/45 | 27/44 → 9/48 | 22/54 → 6/8 |  |  |  |
-| Denim jacket, Kael | 11/45 → 7/36 | 25/78 → 8/53 | 4/13 → 6/9 | 17/30 → 6/17 | 16/20 → 6/18 | +12.0 +11.6 +11.2 → +4.2 +5.8 +7.2 |
-| Tunic, Kael | 21/34 → 5/21 | 13/30 → 10/36 | 19/35 → 5/7 | 20/48 → 5/50 |  | +16.1 → +4.0 |
-| Hoodie, Lyra | 38/56 → 9/51 | 35/46 → 9/53 | 28/56 → 6/15 | 17/33 → 6/29 | 16/19 → 9/29 | +10.3 +13.2 +7.7 → +6.3 +8.1 +4.8 |
-| Varsity jacket, Lyra | 34/52 → 6/38 | 33/44 → 8/52 | 31/62 → 6/32 | 13/27 → 6/29 | 12/15 → 8/30 | +9.4 +10.8 +5.8 → +6.1 +8.1 +4.4 |
-| Biker jacket, Lyra | 33/52 → 6/37 | 31/43 → 8/47 | 31/62 → 6/19 | 13/27 → 6/24 | 12/15 → 7/22 | +9.3 +11.1 +6.8 → +6.2 +6.5 +9.0 |
-| Vest, Lyra | 35/51 → 6/42 | 29/41 → 6/48 | 29/61 → 6/12 |  |  |  |
-| Denim jacket, Lyra | 11/63 → 7/33 | 24/89 → 7/63 | 6/13 → 6/18 | 16/37 → 6/19 | 16/20 → 6/17 | +9.3 +11.3 +10.9 → +5.1 +5.4 +7.3 |
-| Tunic, Lyra | 22/32 → 5/40 | 15/28 → 7/34 | 15/37 → 5/11 | 26/42 → 6/60 |  | +19.5 → +5.3 |
+| Hoodie, Kael | 38/55 → 10/37 | 34/48 → 12/55 | 17/44 → 7/14 | 17/32 → 6/29 | 16/19 → 7/30 | +10.1 +13.5 +8.0 → +6.0 +8.0 +5.2 |
+| Varsity jacket, Kael | 34/55 → 6/25 | 31/46 → 9/43 | 22/54 → 6/17 | 13/27 → 6/27 | 12/15 → 6/31 | +9.2 +11.1 +6.1 → +5.6 +8.2 +4.5 |
+| Biker jacket, Kael | 34/57 → 6/25 | 29/45 → 9/37 | 22/54 → 6/12 | 13/27 → 5/18 | 12/15 → 6/23 | +9.0 +11.3 +6.9 → +5.4 +6.6 +9.4 |
+| Vest, Kael | 35/56 → 6/40 | 27/44 → 10/61 | 22/54 → 6/10 |  |  |  |
+| Denim jacket, Kael | 11/45 → 7/34 | 25/78 → 7/57 | 4/13 → 6/13 | 17/30 → 6/18 | 16/20 → 6/18 | +12.0 +11.6 +11.2 → +4.4 +6.2 +7.4 |
+| Tunic, Kael | 21/34 → 5/21 | 13/30 → 9/37 | 19/35 → 5/6 | 20/48 → 5/50 |  | +16.1 → +4.2 |
+| Hoodie, Lyra | 38/56 → 10/52 | 35/46 → 10/55 | 28/56 → 7/15 | 17/33 → 6/28 | 16/19 → 8/29 | +10.3 +13.2 +7.7 → +6.3 +7.9 +5.0 |
+| Varsity jacket, Lyra | 34/52 → 6/36 | 33/44 → 9/53 | 31/62 → 6/30 | 13/27 → 6/28 | 12/15 → 9/31 | +9.4 +10.8 +5.8 → +6.1 +8.0 +4.8 |
+| Biker jacket, Lyra | 33/52 → 6/37 | 31/43 → 9/47 | 31/62 → 6/21 | 13/27 → 6/23 | 12/15 → 7/22 | +9.3 +11.1 +6.8 → +6.4 +6.5 +8.9 |
+| Vest, Lyra | 35/51 → 7/34 | 29/41 → 8/66 | 29/61 → 6/12 |  |  |  |
+| Denim jacket, Lyra | 11/63 → 7/37 | 24/89 → 8/63 | 6/13 → 6/18 | 16/37 → 6/20 | 16/20 → 6/17 | +9.3 +11.3 +10.9 → +4.9 +5.4 +8.0 |
+| Tunic, Lyra | 22/32 → 5/41 | 15/28 → 6/30 | 15/37 → 5/7 | 26/42 → 6/60 |  | +19.5 → +4.9 |
 
 ## Materials and secondary motion
 

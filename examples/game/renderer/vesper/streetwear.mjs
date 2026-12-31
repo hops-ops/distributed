@@ -2,6 +2,7 @@
 // rest bodies. Each named section becomes one draw per surface finish.
 import * as T from 'three';
 import { V, tau, smooth, bell, mix, sides, ink, ivory, steel, gold, neutral } from '/patterns.mjs';
+import { skinUnder } from '/lining.mjs';
 const { sin, cos, abs, min, max, hypot, PI } = Math;
 
 export function streetwear(k) {
@@ -37,8 +38,8 @@ function linings(k) {
 	};
 	// The neck: deepest in front, and up over the shoulders to the nape.
 	const neck = (a) => 1.382 + 0.062 * smooth(abs(a) / 1.1) + 0.028 * smooth((abs(a) - 0.9) / 1.6);
-	grid(cloth, ivory, 28, 26, (u, v) => lying((u - 0.5) * 2.2, mix(0.929, neck((u - 0.5) * 2.2), v), 0));
-	grid(cloth, ivory, 22, 4, (u, v) => {
+	grid(cloth, ivory, 28, 24, (u, v) => lying((u - 0.5) * 2.2, mix(0.929, neck((u - 0.5) * 2.2), v), 0));
+	grid(cloth, ivory, 22, 3, (u, v) => {
 		const a = mix(1.1, tau - 1.1, u),
 			top = neck(min(a, tau - a));
 		// Behind it, a strip of three centimetres, however flat the shoulder is.
@@ -46,10 +47,10 @@ function linings(k) {
 		while (low > top - 0.045 && body(a, low) < body(a, top) + 0.03) low -= 0.001;
 		return lying(a, mix(low, top, v), 0);
 	});
-	seam(cloth, ivory, 0.0035, 44, (t) => lying((t - 0.5) * tau, neck((t - 0.5) * tau), 0.001));
+	seam(cloth, ivory, 0.0035, 36, (t) => lying((t - 0.5) * tau, neck((t - 0.5) * tau), 0.001));
 	// A cropped vest can expose the hem in back, especially on a narrow
 	// torso. Join the back and sides to the same yoke and lining.
-	grid(cloth, ivory, 28, 6, (u, v) => {
+	grid(cloth, ivory, 24, 4, (u, v) => {
 		return lying(mix(1.08, tau - 1.08, u), 0.929 + 0.155 * v, 0);
 	});
 }
@@ -160,23 +161,51 @@ function trousers(k) {
 // The shape follows its cloth, including the two different chest profiles.
 function tops(k) {
 	const { grid, strip, chest, seam, stud, cloth, plate, ring, trunk } = k;
-	chest('shirt_3_Top');
 	const neck = k.joints.neck;
 	const at = (a, v, r = 0) => {
 		const r0 = 0.086 - 0.014 * v + r;
 		return neck.clone().add(V(r0 * sin(a), 0.009 + 0.068 * v - 0.038 * cos(a), 0.019 + r0 * cos(a)));
 	};
-	strip(cloth, ivory, 28, 5, (a, v) => at(a, v));
-	ring(cloth, ivory, 0.0037, 30, (a) => at(a, 1));
-	chest('shirt_4');
-	grid(cloth, 0x2e3542, 32, 4, (u, v) => at(mix(0.23, tau - 0.23, u), 0.12 + 0.74 * v, 0.01));
-	for (const side of sides) {
-		const wing = (u, v) => {
-			const p = at(side * (0.22 + 0.93 * u), 0.56, 0.018);
-			return p.lerp(trunk(side * (0.135 + 0.42 * u), 1.331 + 0.048 * u, 0.016), v * (1 - 0.76 * u));
-		};
-		grid(cloth, 0x29333d, 6, 5, wing);
-		seam(cloth, 0xbf7042, 0.003, 8, (u) => wing(u, 1));
+	// Under a jacket a collar lies on the neck, or it would come through the jacket's own: `a` from
+	// the front, `y` over the joint of the neck and `r` off the skin. lining.mjs lays it over the shirt.
+	const below = skinUnder(k.ctx);
+	const round = (a, y, r) => {
+		const out = (t) => neck.clone().add(V(t * sin(a), y, 0.019 + t * cos(a)));
+		let t = 0.03;
+		for (let step = 0.016; step > 1e-4; step /= 2) while (t < 0.13 && below(out(t + step)).off < r) t += step;
+		return out(t);
+	};
+	const lying = (p, r) => {
+		for (const rise of [0, 0, r]) {
+			const { way, off } = below(p);
+			p.addScaledVector(way, rise - off);
+		}
+		return p;
+	};
+	const level = (a, v) => {
+		const turn = min(abs(a), tau - abs(a)),
+			up = smooth(turn / 1.6);
+		return mix(0.069 * up - 0.029, 0.039 + 0.038 * up + 0.02 * smooth((turn - 1.5) / 1.2), v);
+	};
+	for (const light of [true, false]) {
+		const kind = light ? '_Light' : '';
+		chest('shirt_3_Top' + kind);
+		const band = (a, v) => (light ? at(a, v) : round(a, level(a, v), 0.0035));
+		strip(cloth, ivory, 28, 5, band);
+		ring(cloth, ivory, 0.0037, 30, (a) => band(a, 1));
+		chest('shirt_4' + kind);
+		const stand = (a, v) => (light ? at(a, 0.12 + 0.74 * v, 0.01) : round(a, level(a, 0.85 * v), 0.0045));
+		grid(cloth, 0x2e3542, 32, 4, (u, v) => stand(mix(0.23, tau - 0.23, u), v));
+		for (const side of sides) {
+			const wing = (u, v) => {
+				const a = side * (0.22 + 0.93 * u);
+				const fold = light ? at(a, 0.56, 0.018) : stand(a, 1);
+				const p = fold.lerp(trunk(side * (0.135 + 0.42 * u), 1.331 + 0.048 * u, 0.016), v * (1 - 0.76 * u));
+				return light ? p : lying(p, 0.0057);
+			};
+			grid(cloth, 0x29333d, 6, 5, wing);
+			seam(cloth, 0xbf7042, light ? 0.003 : 0.002, 8, (u) => wing(u, 1));
+		}
 	}
 	const under = new T.MeshBasicMaterial({ side: T.DoubleSide });
 	let tee;

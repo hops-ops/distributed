@@ -17,7 +17,7 @@ import { equipment } from '/equipment.mjs';
 import { footwear } from '/footwear.mjs';
 import { streetwear } from '/streetwear.mjs';
 import { follow, tee } from '/tee.mjs';
-import { dressed } from '/lining.mjs';
+import { armhole, dressed, tucked } from '/lining.mjs';
 import { jackets } from '/jackets.mjs';
 import { haircuts } from '/haircuts.mjs';
 import { textiles } from '/textiles.mjs';
@@ -30,7 +30,6 @@ const TEE = 1,
 	SHOES = 8,
 	BOOTS = 16,
 	SLEEVES = 32,
-	CAPS = 64,
 	LOOSE = 128;
 
 // Preserve eyelid contours and asymmetric mouth shapes. Lock the original
@@ -262,9 +261,10 @@ function jerseys(ctx) {
 			// On a broad waist the fitted hem can extend past the armhole.
 			// Reject the lower torso in template space before testing the
 			// sleeve seam so a vest never reveals loose scraps of the shirt.
+			const shows = armhole(ctx.joints.left_arm);
 			const arm = (i) => {
 				const { x, y } = nodes[i].p;
-				return (Math.abs(x) > 0.254 || y > 1.18) && Math.abs(position.getX(i)) > 0.172;
+				return (Math.abs(x) > 0.254 || y > 1.18) && shows(position.getX(i), position.getY(i), position.getZ(i));
 			};
 			for (let j = 0; j < reduced.length; j += 3) {
 				const tri = reduced.subarray(j, j + 3);
@@ -315,12 +315,12 @@ function regions(ctx, mesh) {
 		const y = ctx.template[base * 3 + 1];
 		// A sleeve fitted to the arm cannot also clear every elbow in
 		// motion, nor can its cap clear a deltoid that rises with the
-		// collarbone. A long sleeve ends in a cuff above the wrist. A cap
-		// sleeve ends above the biceps. The loose sleeve of a T-shirt is
-		// open, so the arm starts 6 cm up inside it, cut square.
+		// collarbone. A long sleeve ends in a cuff above the wrist. The
+		// loose sleeve of a T-shirt is open, so the arm starts 6 cm up
+		// inside it, cut square.
 		// The rest pose holds the arms out and down, clear of the hips.
 		limb[i] = (x > 0.18 && y > 1.33 - x) || (x > 0.158 && y > 1.26);
-		if (limb[i]) return (x < 0.465 ? SLEEVES : 0) | (x < 0.22 ? CAPS | LOOSE : x - y < -1.055 ? LOOSE : 0);
+		if (limb[i]) return (x < 0.465 ? SLEEVES : 0) | (x < 0.22 || x - y < -1.055 ? LOOSE : 0);
 		let mask = 0;
 		if (y < 0.953 && y > 0.124) mask |= JEANS;
 		if (y < 0.95 && y > 0.606) mask |= SHORTS;
@@ -339,7 +339,7 @@ function regions(ctx, mesh) {
 		const arm = corners.filter((id) => limb[id]).reduce((mask, id) => mask & masks[id], -1);
 		if (arm !== -1) for (const id of corners) if (!limb[id]) masks[id] |= arm;
 	}
-	if (masks.some((mask) => mask & (SLEEVES | CAPS | LOOSE) && mask & (SHORTS | JEANS | SHOES | BOOTS)))
+	if (masks.some((mask) => mask & (SLEEVES | LOOSE) && mask & (SHORTS | JEANS | SHOES | BOOTS)))
 		throw Error(mesh.name + ' has a leg under a sleeve');
 	const groups = new Map();
 	for (let i = 0; i < g.index.count; i += 3) {
@@ -466,12 +466,14 @@ export function assemble(data, name) {
 	equipment(book);
 	book.finish();
 	follow(ctx, /^shirt_[45]_Front/);
-	jackets(ctx, name, dressed(ctx, name));
+	const worn = dressed(ctx, name);
+	jackets(ctx, name, worn);
 	jerseys(ctx);
 	bootCut(ctx, 'Jeans · indigo', 'Ankle_jeans');
 	bootCut(ctx, 'Trousers_Leather', 'Trousers_ankle_Leather');
 	textiles(ctx, name);
 	fitRest(ctx, name);
+	tucked(ctx, name, worn.figure);
 	// Scene zero is the portable, fully dressed starting character.
 	Object.assign(ctx.options, everyday, {
 		hairStyle: starters[name].hairStyle,

@@ -66,10 +66,12 @@ function block(ctx, coat, id, cloth) {
 // Turned into a jacket's own collar and lapels: from q0 to q1 of the way from the front to the nape.
 const turned = (sew, into, surface, w0, w1, n, how = {}) => sew.panel(into, (u, v) => surface(mix(w0, w1, u), v), n, 9, { left: 'free', right: 'free', bottom: 'butt', top: 'free', flip: true, ...how });
 
-// A collar that stands on the neckline and leans to the neck a little.
-const upright = ({ c, neckline, above, sheet }) => sheet((w) => {
-	const { root } = neckline(w);
-	return { from: () => root.from, shapes: root.shapes.map((at) => new T.CatmullRomCurve3([0, 0.5, 1].map((t) => above(at, c.rib * t, 0.12 * t)))) };
+// A collar that stands on the neckline and leans to the neck a little. It may begin a little way
+// down the cloth, `lap` metres, where the edge of that is too coarse to follow the neckline.
+const upright = ({ c, neckline, above, sheet }, lap = 0) => sheet((w) => {
+	const { root, out, lying } = neckline(w);
+	const foot = lap ? lying(out(lap)).shapes.map(({ at, out }) => [at.clone().addScaledVector(out, 0.003)]) : [[], []];
+	return { from: () => root.from, shapes: root.shapes.map((at, k) => new T.CatmullRomCurve3([...foot[k], ...[0, 0.5, 1].map((t) => above(at, c.rib * t, 0.12 * t))])) };
 }, -1);
 
 const SNAP = [[0.0062, -0.003], [0.0062, 0.0008], [0.0046, 0.0022], [0, 0.0024]];
@@ -234,8 +236,9 @@ function tunic(ctx, coat, triangles) {
 			const flip = side < 0 === sidewise;
 			const laidOn = (pattern) => (u, v) => place(side)(...pattern(u, v));
 			const ends = { flip };
-			panel(wool, laidOn(cut(level(0, seam(WAIST), WAIST), [part(shape.neck, 1, 0), shape.shoulder], line(inner, WAIST, shape.neck(1)[1]), [line(seam, WAIST, -0.13), (t) => [mix(seam(-0.13), shape.hole(high)[0], t), -0.13], part(shape.hole, high, 1)])), 12, 30, { ...ends, right: 'lap', bottom: 'under', top: 'under', color: jerkin });
-			panel(wool, laidOn(cut(level(seam(WAIST), shape.side(at)[0], WAIST), level(seam(-0.13), shape.hole(high)[0], -0.13), line(seam, WAIST, -0.13), [part(shape.side, at, 1), part(shape.hole, 0, high)])), 8, 24, { ...ends, left: 'under', right: 'lap', bottom: 'under', top: 'under', color: gusset, ...(!sidewise && { sewn: (v) => smooth((v - armpit) / 0.03 + 0.7) }) });
+			panel(wool, laidOn(cut(level(0, seam(WAIST), WAIST), level(0, seam(-0.13), -0.13), line(inner, WAIST, -0.13), line(seam, WAIST, -0.13))), 24, 20, { ...ends, right: 'butt', bottom: 'under', color: jerkin });
+			panel(wool, laidOn(cut(level(0, shape.hole(high)[0], -0.13), [part(shape.neck, 1, 0), shape.shoulder], line(inner, -0.13, shape.neck(1)[1]), part(shape.hole, high, 1))), 24, 10, { ...ends, right: 'lap', top: 'under', color: jerkin });
+			panel(wool, laidOn(cut(level(seam(WAIST), shape.side(at)[0], WAIST), level(seam(-0.13), shape.hole(high)[0], -0.13), line(seam, WAIST, -0.13), [part(shape.side, at, 1), part(shape.hole, 0, high)])), 8, 24, { ...ends, left: 'butt', right: 'lap', bottom: 'under', top: 'butt', color: gusset, ...(!sidewise && { sewn: (v) => smooth((v - armpit) / 0.03 + 0.7) }) });
 			panel(wool, laidOn(cut(level(0, shape.side(0)[0], HEM), level(0, shape.side(at)[0], WAIST), line(inner, HEM, WAIST), part(shape.side, 0, at))), 18, 16, { ...ends, left: sidewise ? 'fold' : 'none', right: sidewise ? 'lap' : 'under', bottom: 'fold', top: 'lap', color: skirt });
 			cord(trim, (t) => place(side)(seam(mix(WAIST, -0.13, t)), mix(WAIST, -0.13, t)), 0.0028, 12, { color: hide, lift: 0.0024, round: 3 });
 			cord(trim, (t) => place(side)(mix(0, shape.side(0)[0], t), HEM + 0.003), 0.003, 12, { color: tan, lift: 0.0012, round: 3 });
@@ -246,7 +249,7 @@ function tunic(ctx, coat, triangles) {
 	}
 	const stud = (spot) => sew.turned(metal, spot, [[0.005, 0], [0.0034, 0.0024], [0, 0.0032]], { lift: 0.0048, color: gold, n: 6 });
 	for (let j = 0; j < 7; j++) stud(front(1)(0, mix(-c.drop - 0.03, WAIST + 0.03, j / 6)));
-	panel(trim, upright(sew), 30, 2, { bottom: 'butt', top: 'fold', lift: 0.002, color: hide });
+	panel(trim, upright(sew, 0.009), 30, 3, { bottom: 'butt', top: 'fold', lift: 0.002, color: hide });
 	for (const side of sides) {
 		const arm = (u, y) => sleeve(side)(2 * u - 0.72, y);
 		const flip = side < 0;

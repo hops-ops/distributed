@@ -92,7 +92,17 @@ export function patch(bottom, top, left, right) {
 // Straight lines on a pattern, and a panel between four curves by their length.
 export const line = (f, y0, y1) => (t) => [f(mix(y0, y1, t)), mix(y0, y1, t)];
 export const level = (x0, x1, y) => (t) => [mix(x0, x1, t), y];
-export const cut = (...curves) => patch(...curves.map((f) => rope(...[f].flat())));
+export const cut = (...curves) => {
+	const at = patch(...curves.map((f) => rope(...[f].flat())));
+	// Where a curve turns sharply between two corners the panel would fold over itself.
+	const turns = Array.from({ length: 24 * 24 }, (_, i) => {
+		const [u, v] = [(i % 24) / 24, Math.floor(i / 24) / 24];
+		const [p, q, r] = [at(u, v), at(u + 1 / 24, v), at(u, v + 1 / 24)];
+		return (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0]);
+	});
+	if (min(...turns) < 0 && max(...turns) > 0) throw Error('a panel folds over itself');
+	return at;
+};
 export const part = (f, a, b) => (t) => f(mix(a, b, t));
 export const mirrored = (f) => (t) => {
 	const [x, y] = f(t);

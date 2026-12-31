@@ -140,7 +140,7 @@ function matches(s, name, label, hair, gear, fine) {
 		Number(tee) |
 		([1, 6].includes(legs) ? 2 : legs ? 4 : 0) |
 		(tall ? 16 : feet ? 8 : 0) |
-		(sleeve ? 32 | 128 : cap ? 64 : short && !coat ? 128 : 0);
+		(sleeve ? 32 | (tee ? 128 : 0) : coat === 6 && top === 3 ? 32 | 128 : short && (!coat || cap) ? 128 : 0);
 	const [slot, id] = s.split('_');
 	if (['Face', 'Mouth', 'Eyes', 'Brows', 'Brow_strands', 'Lash'].includes(s)) return true;
 	if (s === 'Beard') return name === 'Kael' || label === 'Trail';
@@ -186,7 +186,10 @@ function matches(s, name, label, hair, gear, fine) {
 	if (slot === 'Greaves' || slot === 'Boots') return feet === 2;
 	if (
 		slot === 'shirt' &&
-		(ranger || coat === 5 || (sleeve && s.includes('_Sleeve')) || (coat && s.includes('_Front')))
+		(ranger ||
+			coat === 5 ||
+			(sleeve && s.includes('_Sleeve')) ||
+			(s.includes('_Front') ? coat : [3, 4].includes(Number(id)) && s.includes('_Light_') !== (coat === 0)))
 	)
 		return false;
 	if (s.includes('_Hem') && (tall || mid)) return false;

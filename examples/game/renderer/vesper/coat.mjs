@@ -14,20 +14,20 @@ const V = (...v) => new T.Vector3(...v);
 // the side, y up. Widths of a piece are from its middle.
 export const cuts = {
 	Kael: {
-		1: { front: 0.272, back: 0.274, neck: 0.1, drop: 0.07, nape: 0.028, tip: [0.224, -0.036], pit: -0.268, scoop: 0.012, blade: 0.004, length: 0.79, waist: 0.205, skirt: [-0.53, 0.285], band: 0, lap: 0, closed: 0, slit: -0.57, placket: 0.026, stand: 0.014, rib: 0.026, sleeve: 0.235, biceps: 0.196, elbow: 0.19, wrist: 0.184, cuff: 0.182, deep: 0.03 },
-		4: { front: 0.262, back: 0.266, neck: 0.088, drop: 0.095, nape: 0.022, tip: [0.224, -0.036], pit: -0.262, scoop: 0.012, blade: 0.004, length: 0.592, waist: 0.228, band: 0.049, lap: 0.012, open: [0.12, 0.095], take: [0.024, 0, -0.31, -0.42], zip: [0.158, 0.03, 0.183, 0.16], sleeve: 0.612, biceps: 0.2, elbow: 0.155, wrist: 0.114, cuff: 0.108, deep: 0.056, yoke: [-0.125, -0.105], collar: [0.031, 0.02], point: [0.068, -0.124] },
-		5: { front: 0.288, back: 0.292, neck: 0.088, drop: 0.075, nape: 0.02, tip: [0.232, -0.04], pit: -0.278, scoop: 0.012, blade: 0.004, length: 0.64, waist: 0.226, band: 0.06, lap: 0, closed: 0, placket: 0, sleeve: 0.626, biceps: 0.206, elbow: 0.167, wrist: 0.132, cuff: 0.092, deep: 0.065, stand: 0.014 },
-		3: { front: 0.285, back: 0.289, neck: 0.088, drop: 0.085, nape: 0.02, tip: [0.23, -0.038], pit: -0.275, scoop: 0.012, blade: 0.004, length: 0.63, waist: 0.222, band: 0.062, lap: 0, closed: -0.27, placket: 0.02, stand: 0.014, rib: 0.042, sleeve: 0.618, biceps: 0.203, elbow: 0.165, wrist: 0.13, cuff: 0.09, deep: 0.06, zip: [0.12, 0.03, 0.185, 0.15] },
-		2: { front: 0.276, back: 0.278, neck: 0.088, drop: 0.27, vee: true, nape: 0.02, tip: [0.224, -0.036], pit: -0.265, scoop: 0.012, blade: 0.004, length: 0.632, waist: 0.236, band: 0.045, lap: 0, closed: 0, placket: 0.03, stand: 0.014, sleeve: 0.612, biceps: 0.196, elbow: 0.157, wrist: 0.118, cuff: 0.111, deep: 0.03, zip: [0.115, 0.045, 0.175, 0.165] },
-		6: { front: 0.257, back: 0.26, neck: 0.088, drop: 0.24, vee: true, nape: 0.02, tip: [0.2, -0.032], pit: -0.282, scoop: 0.02, blade: 0.012, length: 0.575, waist: 0.222, band: 0.045, lap: 0, placket: 0.03, stand: 0.014, open: [0.13, 0.13], zip: [0.096, 0.04, 0.163, 0.125] }
+		1: { front: 0.272, back: 0.274, neck: 0.088, drop: 0.085, nape: 0.022, tip: [0.224, -0.036], pit: -0.268, scoop: 0.012, blade: 0.004, length: 0.79, waist: 0.205, skirt: [-0.53, 0.285], band: 0, lap: 0, closed: 0, slit: -0.57, placket: 0.026, stand: 0.014, rib: 0.026, sleeve: 0.235, biceps: 0.196, elbow: 0.19, wrist: 0.184, cuff: 0.182, deep: 0.03 },
+		4: { front: 0.262, back: 0.266, neck: 0.088, drop: 0.095, nape: 0.022, tip: [0.224, -0.036], pit: -0.262, scoop: 0.012, blade: 0.004, length: 0.622, waist: 0.228, band: 0.049, lap: 0.012, open: [0.12, 0.095], take: [0.024, 0, -0.31, -0.42], zip: [0.158, 0.03, 0.183, 0.16], sleeve: 0.612, biceps: 0.2, elbow: 0.155, wrist: 0.114, cuff: 0.108, deep: 0.056, yoke: [-0.125, -0.105], collar: [0.031, 0.02], point: [0.068, -0.124] },
+		5: { front: 0.288, back: 0.292, neck: 0.088, drop: 0.075, nape: 0.02, tip: [0.232, -0.04], pit: -0.278, scoop: 0.012, blade: 0.004, length: 0.656, waist: 0.23, band: 0.06, lap: 0, closed: 0, placket: 0, sleeve: 0.626, biceps: 0.206, elbow: 0.167, wrist: 0.132, cuff: 0.092, deep: 0.065, stand: 0.014 },
+		3: { front: 0.285, back: 0.289, neck: 0.088, drop: 0.085, nape: 0.02, tip: [0.23, -0.038], pit: -0.275, scoop: 0.012, blade: 0.004, length: 0.656, waist: 0.227, band: 0.062, lap: 0, closed: -0.27, placket: 0.02, stand: 0.014, rib: 0.042, sleeve: 0.618, biceps: 0.203, elbow: 0.165, wrist: 0.13, cuff: 0.09, deep: 0.06, zip: [0.12, 0.03, 0.185, 0.15] },
+		2: { front: 0.276, back: 0.278, neck: 0.088, drop: 0.27, vee: true, nape: 0.02, tip: [0.224, -0.036], pit: -0.265, scoop: 0.012, blade: 0.004, length: 0.644, waist: 0.236, band: 0.045, lap: 0, closed: 0, placket: 0.03, stand: 0.014, sleeve: 0.612, biceps: 0.196, elbow: 0.157, wrist: 0.118, cuff: 0.111, deep: 0.03, zip: [0.115, 0.045, 0.175, 0.165] },
+		6: { front: 0.257, back: 0.26, neck: 0.088, drop: 0.24, vee: true, nape: 0.02, tip: [0.2, -0.032], pit: -0.282, scoop: 0.02, blade: 0.012, length: 0.612, waist: 0.222, band: 0.045, lap: 0, placket: 0.03, stand: 0.014, open: [0.13, 0.13], zip: [0.096, 0.04, 0.163, 0.125] }
 	},
 	Lyra: {
-		1: { front: 0.257, back: 0.25, neck: 0.09, drop: 0.063, nape: 0.025, tip: [0.19, -0.032], pit: -0.246, scoop: 0.012, blade: 0.004, length: 0.735, waist: 0.19, skirt: [-0.44, 0.285], band: 0, lap: 0, closed: 0, slit: -0.5, placket: 0.026, stand: 0.014, rib: 0.024, sleeve: 0.218, biceps: 0.172, elbow: 0.167, wrist: 0.162, cuff: 0.16, deep: 0.03 },
-		4: { front: 0.25, back: 0.244, neck: 0.08, drop: 0.085, nape: 0.02, tip: [0.19, -0.032], pit: -0.238, scoop: 0.012, blade: 0.004, length: 0.55, waist: 0.211, band: 0.046, lap: 0.012, open: [0.11, 0.078], take: [0.044, 0, -0.29, -0.39], zip: [0.151, 0.03, 0.175, 0.16], sleeve: 0.566, biceps: 0.175, elbow: 0.139, wrist: 0.103, cuff: 0.098, deep: 0.053, yoke: [-0.115, -0.095], collar: [0.029, 0.019], point: [0.062, -0.112] },
-		5: { front: 0.27, back: 0.268, neck: 0.08, drop: 0.068, nape: 0.018, tip: [0.198, -0.036], pit: -0.255, scoop: 0.012, blade: 0.004, length: 0.597, waist: 0.212, band: 0.055, lap: 0, closed: 0, placket: 0, sleeve: 0.578, biceps: 0.181, elbow: 0.15, wrist: 0.119, cuff: 0.083, deep: 0.06, stand: 0.014 },
-		3: { front: 0.268, back: 0.265, neck: 0.08, drop: 0.077, nape: 0.018, tip: [0.196, -0.034], pit: -0.252, scoop: 0.012, blade: 0.004, length: 0.611, waist: 0.208, band: 0.057, lap: 0, closed: -0.25, placket: 0.02, stand: 0.014, rib: 0.038, sleeve: 0.572, biceps: 0.178, elbow: 0.148, wrist: 0.117, cuff: 0.082, deep: 0.055, zip: [0.113, 0.03, 0.174, 0.15] },
+		1: { front: 0.257, back: 0.25, neck: 0.08, drop: 0.075, nape: 0.02, tip: [0.19, -0.032], pit: -0.246, scoop: 0.012, blade: 0.004, length: 0.735, waist: 0.19, skirt: [-0.44, 0.285], band: 0, lap: 0, closed: 0, slit: -0.5, placket: 0.026, stand: 0.014, rib: 0.024, sleeve: 0.218, biceps: 0.172, elbow: 0.167, wrist: 0.162, cuff: 0.16, deep: 0.03 },
+		4: { front: 0.25, back: 0.244, neck: 0.08, drop: 0.085, nape: 0.02, tip: [0.19, -0.032], pit: -0.238, scoop: 0.012, blade: 0.004, length: 0.572, waist: 0.22, band: 0.046, lap: 0.012, open: [0.11, 0.078], take: [0.044, 0, -0.29, -0.39], zip: [0.151, 0.03, 0.175, 0.16], sleeve: 0.566, biceps: 0.175, elbow: 0.139, wrist: 0.103, cuff: 0.098, deep: 0.053, yoke: [-0.115, -0.095], collar: [0.029, 0.019], point: [0.062, -0.112] },
+		5: { front: 0.27, back: 0.268, neck: 0.08, drop: 0.068, nape: 0.018, tip: [0.198, -0.036], pit: -0.255, scoop: 0.012, blade: 0.004, length: 0.612, waist: 0.217, band: 0.055, lap: 0, closed: 0, placket: 0, sleeve: 0.578, biceps: 0.181, elbow: 0.15, wrist: 0.119, cuff: 0.083, deep: 0.06, stand: 0.014 },
+		3: { front: 0.268, back: 0.265, neck: 0.08, drop: 0.077, nape: 0.018, tip: [0.196, -0.034], pit: -0.252, scoop: 0.012, blade: 0.004, length: 0.625, waist: 0.213, band: 0.057, lap: 0, closed: -0.25, placket: 0.02, stand: 0.014, rib: 0.038, sleeve: 0.572, biceps: 0.178, elbow: 0.148, wrist: 0.117, cuff: 0.082, deep: 0.055, zip: [0.113, 0.03, 0.174, 0.15] },
 		2: { front: 0.262, back: 0.257, neck: 0.08, drop: 0.25, vee: true, nape: 0.018, tip: [0.19, -0.032], pit: -0.242, scoop: 0.012, blade: 0.004, length: 0.595, waist: 0.222, band: 0.042, lap: 0, closed: 0, placket: 0.03, stand: 0.014, sleeve: 0.566, biceps: 0.172, elbow: 0.141, wrist: 0.107, cuff: 0.1, deep: 0.028, zip: [0.109, 0.045, 0.166, 0.165] },
-		6: { front: 0.247, back: 0.24, neck: 0.08, drop: 0.22, vee: true, nape: 0.018, tip: [0.172, -0.028], pit: -0.256, scoop: 0.02, blade: 0.012, length: 0.53, waist: 0.21, band: 0.042, lap: 0, placket: 0.03, stand: 0.014, open: [0.125, 0.115], take: [0.034, 0, -0.29, -0.39], zip: [0.092, 0.04, 0.157, 0.125] }
+		6: { front: 0.247, back: 0.24, neck: 0.08, drop: 0.22, vee: true, nape: 0.018, tip: [0.172, -0.028], pit: -0.256, scoop: 0.02, blade: 0.012, length: 0.575, waist: 0.218, band: 0.042, lap: 0, placket: 0.03, stand: 0.014, open: [0.125, 0.115], take: [0.05, 0, -0.29, -0.39], zip: [0.092, 0.04, 0.157, 0.125] }
 	}
 };
 
@@ -294,9 +294,11 @@ export function hang(ctx, c, { garments, layers, step, fabric: made = DENIM }) {
 	const room = () => margin - 0.001;
 	const still = home(even(0.012), down);
 	const rest = cleared(still, still, links, grip, near, [down], room);
-	move(60, (t) => ({ ...STAND, ahead: t }), worn);
-	move(40, null, worn);
-	move(20, null, { ...worn, drag: 10 });
+	// An arm that rises slides through an armhole that no sleeve holds on it.
+	const slid = c.sleeve ? worn : { ...worn, friction: 0.05 };
+	move(60, (t) => ({ ...STAND, ahead: t }), slid);
+	move(40, null, slid);
+	move(20, null, { ...slid, drag: 10 });
 	const ahead = cleared(rest, home(even(0.014), up), links, grip, near, [...[0.2, 0.35, 0.5, 0.65, 0.8].map(raised), up], room);
 	const shapes = [
 		[rest, down.bones],

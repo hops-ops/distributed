@@ -171,13 +171,14 @@ impl Outfit {
                         2 | 6 => 16,
                         _ => 8,
                     }
-                    // A long sleeve covers the arm down to its cuff. A cap
-                    // sleeve covers the shoulder. A T-shirt hangs loose, and
-                    // the arm must not come through when it is raised.
+                    // A long sleeve covers the arm down to its cuff. A T-shirt
+                    // hangs loose, and the arm must not come through when it
+                    // is raised. Over a sports top an open jacket shows the
+                    // belly.
                     | match coat {
-                        2..=5 => 32 | 128,
-                        6 if cap => 64,
-                        0 if short => 128,
+                        2..=5 => 32 | if tee { 128 } else { 0 },
+                        6 if top == 3 => 32 | 128,
+                        0 | 6 if short => 128,
                         _ => 0,
                     };
                 (key == "Underlayer") == ranger && id.is_some_and(|mask| mask & hidden == 0)
@@ -226,6 +227,10 @@ impl Outfit {
                 if ranger
                     || coat == 5
                     || (coat != 0 && name.contains("_Front"))
+                    // Under a jacket the collars of a thermal and of a polo lie closer.
+                    || (matches!(id, Some(3 | 4))
+                        && !name.contains("_Front")
+                        && name.contains("_Light_") != (coat == 0))
                     || ((2..=5).contains(&coat) && name.contains("_Sleeve")) =>
             {
                 false
@@ -510,10 +515,23 @@ mod tests {
                     ]);
                 }
                 // The arm is missing under a sleeve, and only there.
-                let sleeve = has("Crew neck T-shirt") || (1..=5).contains(&kit.get(COAT));
-                for part in ["Body_128", "Body_160"] {
-                    assert_eq!(fitted.visible(part), !sleeve, "{name} {gear:x} {part}");
-                }
+                let sleeve = [
+                    "Crew neck T-shirt",
+                    "VestSleeve_Top_Textile",
+                    "Thermal_Knit",
+                ]
+                .iter()
+                .any(|s| has(s))
+                    || (1..=5).contains(&kit.get(COAT));
+                assert_eq!(fitted.visible("Body_160"), !sleeve, "{name} {gear:x}");
+                // No jacket hides the belly under a sports top.
+                let bare = has("Sports_top");
+                assert_eq!(fitted.visible("Body_129"), bare, "{name} {gear:x}");
+                assert_eq!(
+                    fitted.visible("Body_128"),
+                    bare || !sleeve,
+                    "{name} {gear:x}"
+                );
                 if kit.get(COAT) != 1 || kit.get(LEGS) != 0 {
                     exactly_one(&[
                         "Boxers",
@@ -525,6 +543,16 @@ mod tests {
                         "Trousers_ankle_Leather",
                         "Trousers_Leather",
                     ]);
+                }
+                for (shirt, collar) in [(3, "shirt_3_Top"), (4, "shirt_4")] {
+                    let shown = [
+                        format!("{collar}_Light_Textile"),
+                        format!("{collar}_Textile"),
+                    ]
+                    .map(|part| has(&part));
+                    let coat = kit.get(COAT);
+                    let worn = kit.get(SHIRT) == shirt && !matches!(coat, 1 | 5);
+                    assert_eq!(shown, [worn && coat == 0, worn && coat != 0]);
                 }
                 assert_eq!(has("Toes"), kit.get(COAT) != 1 && !kit.has(FEET));
                 assert_eq!(has("Scarf_Drape"), kit.get(NECK) == 1);
