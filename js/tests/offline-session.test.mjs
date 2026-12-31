@@ -591,6 +591,25 @@ test('an answer that breaks off is a missing network at once, not when it is ask
 	assert.equal(page.state.unconfirmed, true);
 });
 
+test('one that breaks off and was asked for before there was a store is sent once more', async () => {
+	// It may have been the sign-in page of a redirect that was followed.
+	const world = await visited();
+	let breakOff;
+	const body = new ReadableStream({
+		start: (controller) => (breakOff = () => controller.error(new TypeError('network error')))
+	});
+	const answers = [new Response(body)];
+	const { page } = clientPage(world, { answer: () => answers.pop() ?? new Promise(() => undefined) });
+	page.render('all');
+	await arrive();
+	page.openOffline('ada');
+	await arrive();
+	breakOff();
+	await arrive();
+	assert.deepEqual(page.requests, ['all', 'all']);
+	assert.equal(json(page.shown('all').data), '{}');
+});
+
 test('a refusal is one also if its body breaks off', async () => {
 	const world = await visited();
 	const { page } = clientPage(world, { answer: () => new Response(cut().body, { status: 403 }) });
