@@ -31,10 +31,22 @@ for (const [name, change, data] of [
 	['new items of nothing', { items: [{ value: 1 }] }, { todos: null }],
 	['no change of nothing', { fields: {} }, { todos: null }],
 	['no change of a list', { fields: {} }],
-	['a run of a text', { items: [[0, 1]] }, { todos: 'text' }]
+	['a run of a text', { items: [[0, 1]] }, { todos: 'text' }],
+	['a run of a part of an item', { items: [[0, 0.5]] }],
+	['an item twice', { items: [[0, 1], [0, 1]] }],
+	['an item of an earlier run', { items: [[0, 2], [1, { fields: {} }]] }],
+	['two runs that overlap', { items: [[1, 2], [0, 2]] }],
+	['a new item that is a change', { items: [{ fields: {} }] }],
+	['a new item that is a list of old ones', { items: [{ items: [] }] }],
+	['a revision of what is no row', { fields: {}, revision: ['1', '2'] }, { todos: { id: 'a' } }],
+	['a root that does not exist', { items: [] }, {}],
+	['a root of nothing', { value: [] }, null],
+	...['constructor', '__proto__', 'toString'].map((key) => [
+		`a member that every object has, ${key},`,
+		{ items: [[0, { fields: JSON.parse(`{"${key}":{"value":1}}`) }]] }
+	])
 ]) {
-	const skip = 'review finding 3: a change that does not fit is applied';
-	test(`${name} does not follow`, { skip }, () => {
+	test(`${name} does not follow`, () => {
 		const last = first(data);
 		assert.ok(last);
 		const next = follow(last, changed(change));

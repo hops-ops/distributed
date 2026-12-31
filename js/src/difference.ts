@@ -64,19 +64,22 @@ export function follow(
 ): FollowedFrame | undefined {
 	const { data, extensions } = (payload ?? {}) as Payload;
 	const protocol = extensions?.distributed;
-	const difference = protocol?.difference;
-	const number = difference?.frame ?? protocol?.live?.frame;
-	if (number !== undefined && number !== (last?.number ?? 0) + 1) return undefined;
 	const rows = new Map<unknown, Evidence>();
-	if (number === undefined || difference === undefined) {
-		if (number !== undefined) note(data, protocol?.snapshot?.records, rows);
-		return { payload, number: number ?? 0, rows };
+	const difference = protocol?.difference;
+	if (difference === undefined) {
+		const number = protocol?.live?.frame;
+		if (number === undefined) return { payload, number: 0, rows };
+		if (number !== (last?.number ?? 0) + 1) return undefined;
+		note(data, protocol?.snapshot?.records, rows);
+		return { payload, number, rows };
 	}
-	const before = last?.payload as Payload | undefined;
-	const envelope = before?.extensions?.distributed;
+	const number = difference.frame;
+	if (!last?.number || number !== last.number + 1) return undefined;
+	const before = last.payload as Payload;
+	const envelope = before.extensions?.distributed;
 	// A subscription has one root field.
-	const [root] = Object.entries(before?.data ?? {});
-	if (last === undefined || envelope === undefined || root === undefined) return undefined;
+	const [root] = Object.entries(before.data ?? {});
+	if (envelope === undefined || root === undefined) return undefined;
 
 	const known = new Map(last.rows);
 	let value = root[1];
@@ -147,18 +150,24 @@ function apply(change: Change, value: unknown, rows: Map<unknown, Evidence>): un
 		return change.value;
 	}
 	if ('items' in change) {
-		const last = value as readonly unknown[];
+		if (!Array.isArray(value)) throw new TypeError('not a list');
+		const left = new Set<number>(value.keys());
+		const take = (place: number): unknown => {
+			if (!left.delete(place)) throw new RangeError('no such item, or it is taken');
+			return value[place];
+		};
 		return change.items.flatMap((item) => {
 			if (!isPlaced(item)) return [apply(item, undefined, rows)];
 			const [place, what] = item;
-			const count = typeof what === 'number' ? what : 1;
-			if (place + count > last.length) throw new RangeError('no such item');
-			return typeof what === 'number'
-				? last.slice(place, place + count)
-				: [apply(what, last[place], rows)];
+			if (typeof what !== 'number') return [apply(what, take(place), rows)];
+			if (!Number.isInteger(what) || what < 1) throw new RangeError('no such run');
+			return Array.from({ length: what }, (_, n) => take(place + n));
 		});
 	}
-	const next = { ...(value as Record<string, unknown>) };
+	if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+		throw new TypeError('not an object');
+	}
+	const next: Record<string, unknown> = { ...value };
 	for (const [key, changed] of Object.entries(change.fields)) {
 		if (!Object.hasOwn(next, key)) throw new RangeError('no such field');
 		next[key] = apply(changed, next[key], rows);
@@ -170,6 +179,8 @@ function apply(change: Change, value: unknown, rows: Map<unknown, Evidence>): un
 			evidence.revision
 		];
 		rows.set(next, { ...evidence, incarnation, revision });
+	} else if (change.revision !== undefined) {
+		throw new TypeError('not a row with a revision');
 	}
 	return next;
 }

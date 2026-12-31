@@ -203,6 +203,11 @@ export type ReplicaDiagnosticEventInput =
 			transport: 'http' | 'live';
 			reason: 'authorization-generation' | 'operation-generation' | 'superseded';
 	  }>
+	/** Its differences did not fit twice; it gets complete results from now on. */
+	| Readonly<{
+			kind: 'differences-refused';
+			operation: string;
+	  }>
 	| Readonly<{
 			kind: 'gc';
 			records: number;

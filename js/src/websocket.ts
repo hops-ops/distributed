@@ -119,12 +119,15 @@ export class GraphqlWsError extends Error {
 	readonly retryable: boolean;
 	/** WebSocket close code, when the socket closed. */
 	readonly code: number | undefined;
+	/** What the server said changed is no change of what it had sent. */
+	readonly misfit: boolean;
 
-	constructor(message: string, retryable: boolean, code?: number) {
+	constructor(message: string, retryable: boolean, code?: number, misfit = false) {
 		super(message);
 		this.name = 'GraphqlWsError';
 		this.retryable = retryable;
 		this.code = code;
+		this.misfit = misfit;
 	}
 }
 
@@ -594,7 +597,8 @@ function completed(subscription: Subscription, payload: unknown): unknown {
 	if (!subscription.differences) return payload;
 	subscription.frame = follow(subscription.frame, payload);
 	if (subscription.frame === undefined) {
-		throw new GraphqlWsError('a live frame does not follow the last one', true);
+		const message = 'a live frame does not follow the last one';
+		throw new GraphqlWsError(message, true, undefined, true);
 	}
 	return subscription.frame.payload;
 }

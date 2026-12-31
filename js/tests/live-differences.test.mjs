@@ -8,8 +8,12 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
 import { follow } from '../dist/difference.js';
-import { parseDistributedProtocolEnvelope } from '../dist/index.js';
-import { createDistributedReplica, createReplicaGraphqlTransport } from '../dist/replica/index.js';
+import { DistributedProtocolError, parseDistributedProtocolEnvelope } from '../dist/index.js';
+import {
+	createDistributedReplica,
+	createReplicaDiagnostics,
+	createReplicaGraphqlTransport
+} from '../dist/replica/index.js';
 import { FakeScheduler, flush } from './fixtures/game-harness.mjs';
 import { scripted, Todo, Todos, wireFrame } from './fixtures/replica-todos.mjs';
 
@@ -110,7 +114,7 @@ const wire = [
 ];
 
 /** A replica over the real transport and a scripted socket. */
-function connected() {
+function connected(options) {
 	class Socket {
 		static OPEN = 1;
 		static opened = [];
@@ -146,12 +150,12 @@ function connected() {
 		scheduler,
 		random: () => 0
 	});
-	const replica = createDistributedReplica({ transport, scheduler, random: () => 0 });
+	const replica = createDistributedReplica({ transport, scheduler, random: () => 0, ...options });
 	return { replica, transport, scheduler, sockets: Socket.opened };
 }
 
-async function watching() {
-	const client = connected();
+async function watching(options) {
+	const client = connected(options);
 	const watch = client.replica.watch(Todos, {}, { live: true });
 	await flush();
 	const [socket] = client.sockets;
@@ -235,6 +239,92 @@ for (const [name, frames] of Object.entries({
 		watch.destroy();
 	});
 }
+
+const misfit = (frame) => changed(states[1], { items: [[9, 1]] }, frame);
+/** What each subscription of the replica asked for, on a socket that stays open. */
+async function reopening(options) {
+	const client = await watching(options);
+	client.transport.live('subscription Board { board }', {}, { next() {}, error: assert.fail, complete() {} });
+	await flush();
+	const asked = () =>
+		client.socket.subscribed
+			.filter(({ payload }) => payload.extensions !== undefined)
+			.map(({ payload }) => payload.extensions.distributed.differences);
+	const receive = (payload) => {
+		const { id } = client.socket.subscribed.findLast(({ payload }) => payload.extensions !== undefined);
+		client.receive(payload, id);
+	};
+	return { ...client, asked, receive };
+}
+
+test('after two differences in a row that do not fit, complete results are asked for', async () => {
+	const diagnostics = createReplicaDiagnostics({ maxEvents: 5_000 });
+	const { watch, scheduler, socket, asked, receive } = await reopening({ diagnostics });
+	const refused = () =>
+		diagnostics.snapshot().events.filter(({ kind }) => kind === 'differences-refused');
+	for (const expected of [[true], [true, true]]) {
+		assert.deepEqual(asked(), expected);
+		assert.deepEqual(refused(), []);
+		receive(wire[0]);
+		receive(misfit(2));
+		await scheduler.advance(1_000);
+	}
+	const [{ operation }] = refused();
+	assert.equal(operation, Todos.live.id);
+	// Ten minutes of changes later it is still the same subscription.
+	for (let second = 1; second <= 600; second += 1) {
+		const frame = numbered({ position: `${second}`, rows: [row('a', `${second}`)] });
+		delete frame.extensions.distributed.live.frame;
+		receive(frame);
+		await scheduler.advance(1_000);
+	}
+	assert.deepEqual(asked(), [true, true, undefined]);
+	assert.equal(refused().length, 1);
+	assert.deepEqual(watch.get().data, { todos: [row('a', '600')] });
+	assert.equal(watch.get().live, 'active');
+	// Nor are they asked for when the stream is opened again for another reason.
+	const { id } = socket.subscribed.at(-1);
+	socket.message({ type: 'error', id, payload: [{ extensions: { code: 'LIVE_RESET_REQUIRED' } }] });
+	await scheduler.advance(1_000);
+	assert.deepEqual(asked(), [true, true, undefined, undefined]);
+	watch.destroy();
+});
+
+test('a difference that fits forgets the one that did not', async () => {
+	const { watch, scheduler, asked, receive } = await reopening();
+	for (let round = 0; round < 3; round += 1) {
+		receive(wire[0]);
+		receive(wire[1]);
+		receive(misfit(3));
+		await scheduler.advance(1_000);
+	}
+	assert.deepEqual(asked(), [true, true, true, true]);
+	watch.destroy();
+});
+
+test('a difference does not follow a result that was not counted', () => {
+	const uncounted = numbered({ rows: [row('a', 'A')] });
+	delete uncounted.extensions.distributed.live.frame;
+	const first = follow(undefined, uncounted);
+	assert.ok(first);
+	assert.equal(follow(first, changed(states[1], { items: [[0, 1]] }, 1)), undefined);
+});
+
+test('a difference that nobody asked for shows nothing', async () => {
+	const { transport, socket } = await watching();
+	const seen = [];
+	transport.live(
+		'subscription Board { board }',
+		{},
+		{ next: (result) => seen.push(result), error: (error) => seen.push(error), complete() {} }
+	);
+	await flush();
+	const { id } = socket.subscribed.at(-1);
+	socket.message({ type: 'next', id, payload: wire[1] });
+	assert.equal(seen.length, 1);
+	assert.ok(seen[0] instanceof DistributedProtocolError, String(seen[0]));
+	assert.deepEqual(socket.sent.at(-1), { type: 'complete', id });
+});
 
 test('a server that does not know differences is followed as before', async () => {
 	const { watch, receive } = await watching();
