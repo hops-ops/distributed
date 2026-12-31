@@ -711,7 +711,7 @@ mod tests {
         room.layout.platforms.clear();
         room.layout.portals.clear();
         room.round.clear();
-        room.ground = room_bed(field, (ROAD.x, ROAD.y), &[], &[]);
+        room.ground = room_bed(field, (ROAD.x, ROAD.y), &[]);
         room.firm = room.ground.len();
         room
     }

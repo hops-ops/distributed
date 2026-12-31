@@ -51,7 +51,7 @@ struct Climate {
     // between the places along x and then along y, four in each, and what patches of
     // sun throw on to the places (masonry::daylight).
     light: array<vec4<f32>,2470>,
-    woods: vec4<f32>, // which of 5x5 rooms are old wood: 15 bits, then 10
+    woods: vec4<f32>, // which of 5x5 rooms are old wood: 15 bits, then 10, and how high the hero's feet are
     // Road contacts in camera-relative room coordinates. Counts, then
     // two vectors per vehicle and one per person, then 32 paired tyre paths
     // with a midpoint and freshness followed by the two wheel paths.

@@ -440,7 +440,7 @@ export function createMobPitPanels(options: {
 				if (layout !== undefined && s > 0.6) {
 					for (const r of layout.ramps) {
 						const [ax, ay] = toMap(rx * ROOM_SIZE + r.x0, ry * ROOM_SIZE + r.y1);
-						ctx.fillStyle = r.degrees <= 45 ? '#c9c2b088' : '#d0703f99';
+						ctx.fillStyle = r.degrees <= 37 ? '#c9c2b088' : '#d0703f99';
 						ctx.fillRect(ax, ay, (r.x1 - r.x0) * s, (r.y1 - r.y0) * s);
 					}
 					// Holes black, then platforms and stepping stones over them.

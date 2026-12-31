@@ -41,6 +41,10 @@ test('settled kills unlock equipment, covered boxers grant flight, and saves sur
 				const frames = shape === undefined
 					? [wardrobeFrame({ look, gear }, true)]
 					: fittingFrames({ look, gear, physique: shape }, true);
+				// A request that was sent twice is also answered twice, the second
+				// time perhaps when the next one is already under way.
+				const answers = e => e.status === expected && (expected !== 'saved' ||
+					(e.look === look && e.gear === gear && (shape === undefined || e.physique === shape)));
 				const before = events.length;
 				const deadline = Date.now() + 8_000;
 				for (;;) {
@@ -50,14 +54,10 @@ test('settled kills unlock equipment, covered boxers grant flight, and saves sur
 					}
 					for (let i = 0; i < 10; i++) {
 						await command();
-						const answer = events.slice(before).find(e => !['busy', 'current', 'earned'].includes(e.status));
-						if (answer) {
-							assert.equal(answer.status, expected);
-							if (expected === 'saved') assert.deepEqual([answer.look, answer.gear], [look, gear]);
-							return answer;
-						}
+						const answer = events.slice(before).find(answers);
+						if (answer) return answer;
 					}
-					assert.ok(Date.now() < deadline, 'fitting did not settle');
+					assert.ok(Date.now() < deadline, `not ${expected}: ${JSON.stringify(events.slice(before))}`);
 				}
 			};
 			return { pit, events, command, change, principal: api.last.principal };

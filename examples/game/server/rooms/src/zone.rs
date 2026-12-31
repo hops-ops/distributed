@@ -1164,7 +1164,7 @@ pub const SLAM_CLEARANCE: f32 = 0.9;
 pub const FALL_DEATH: f32 = -2.0;
 /// Laser reach (m): the whole path, bounces included.
 pub const RANGE: f32 = LASER_RANGE;
-/// Most bounces of a laser shot (off walls, obstacles, ramps, the floor).
+/// Most bounces of a laser shot (off walls, obstacles, the floor).
 pub const BOUNCES: usize = LASER_BOUNCES;
 /// Damage per laser hit.
 pub const RANGED_DAMAGE: i32 = 12;
@@ -1342,7 +1342,7 @@ pub struct PitRules {
     pub mob_heights: Vec<f32>,
 }
 
-/// Ground height under `(x, y)`: the terrain, a ramp or a platform; 0
+/// Ground height under `(x, y)`: the terrain or a stepping stone; 0
 /// over a hole (the fall is the player's step's business).
 fn floor_at(ground: &Colliders, x: f32, y: f32) -> f32 {
     standing_floor(ground, [x, y], None).unwrap_or(0.)
@@ -1497,10 +1497,10 @@ struct Mob {
 
 impl Mob {
     fn refresh_support(&mut self, landscape: &landscape::Landscape, ground: &Colliders) {
+        let (at, feet) = ([self.x, self.y], self.support.z);
         self.support = landscape.mob_support_from(
-            ground,
-            [self.x, self.y],
-            self.support.z,
+            at,
+            || floor_from(ground, at, feet),
             mob_height(self.tier),
             &mut self.contact,
         );
@@ -4580,6 +4580,7 @@ impl MobPit {
             report.parking = self.movement.parking_bytes();
             self.movement.tell(&report);
             ctx.set_colliders(self.movement.colliders());
+            self.refresh_companion_supports(ctx.colliders());
         }
     }
 

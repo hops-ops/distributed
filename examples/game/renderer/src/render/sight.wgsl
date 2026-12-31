@@ -17,7 +17,11 @@ fn sight_cut(site:vec2<f32>,radius:f32,v:vec3<f32>)->f32{
     let near=clamp(climate.edge.z*.18,1.35,3.6);
     let foreground=1.-smoothstep(near,near+.84,-v.z);
     let size=mix(.91,1.68,clamp(-v.z*.11,0.,1.));
-    let cutaway=max(foreground,(1.-smoothstep(.68,1.,length(v.xy)/size))*smoothstep(.16,.88,climate.edge.z+v.z));
+    // What is lower than the feet, like the steps that somebody came up, hides nothing
+    // unless the eye is lower still.
+    let low=min(climate.woods.z,u.camera.y);
+    let above=smoothstep(low,low+.25,u.camera.y+dot(u.view[1].xyz,v));
+    let cutaway=above*max(foreground,(1.-smoothstep(.68,1.,length(v.xy)/size))*smoothstep(.16,.88,climate.edge.z+v.z));
     if radius<.001 {return cutaway;}
     let center=(u.model*vec4(site.x,0.,site.y,1.)).xz;
     let to_site=center-u.camera.xz;

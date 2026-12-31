@@ -1,5 +1,5 @@
-//! Ramps and low terraces. Walls of field stones hold up a bed of earth, with slabs along
-//! its edges and flagstones between them.
+//! What stands in a trench to step on. Walls of field stones hold up a bed of earth, with
+//! slabs along its edges and flagstones between them.
 use super::drystone::{cuts, lump, weathered, Face, RECESS};
 use super::roads::{flags, Dressing};
 use super::*;
@@ -10,76 +10,33 @@ const KERB: [f32; 2] = [0.30, 0.13];
 const EARTH: f32 = 0.05;
 const GAP: f32 = 0.008;
 
-/// It rises along its length from a corner. `y` counts from the ground.
-pub(super) struct Deck {
+/// How deep a trench is (m).
+const DEEP: f32 = 4.;
+
+/// `y` counts from the ground, and its top is what is walked on.
+pub(super) struct Pier {
     origin: [f32; 2],
     length: f32,
     width: f32,
-    direction: u8,
-    bottom: f32,
-    low: f32,
-    high: f32,
+    top: f32,
 }
 
-impl From<&Ramp> for Deck {
-    fn from(ramp: &Ramp) -> Self {
-        let (dx, dz) = (ramp.x1 - ramp.x0, ramp.y1 - ramp.y0);
-        let (origin, length, width) = match ramp.uphill {
-            0 => ([ramp.x0, ramp.y0], dx, dz),
-            1 => ([ramp.x1, ramp.y1], dx, dz),
-            2 => ([ramp.x1, ramp.y0], dz, dx),
-            _ => ([ramp.x0, ramp.y1], dz, dx),
-        };
-        Self {
-            origin,
-            length,
-            width,
-            direction: ramp.uphill,
-            bottom: 0.,
-            low: 0.,
-            high: ramp.height,
-        }
-    }
-}
-
-impl From<&Platform> for Deck {
+impl From<&Platform> for Pier {
     fn from(platform: &Platform) -> Self {
         Self {
             origin: [platform.x0, platform.y0],
             length: platform.x1 - platform.x0,
             width: platform.y1 - platform.y0,
-            direction: 0,
-            bottom: if platform.height > 0. { 0. } else { -4. },
-            low: platform.height,
-            high: platform.height,
+            top: platform.height,
         }
     }
 }
 
-impl Deck {
-    fn top(&self, u: f32) -> f32 {
-        self.low + (self.high - self.low) * u / self.length
-    }
-
+impl Pier {
     /// So far along it and across, and up from the ground.
     fn point(&self, [u, v]: [f32; 2], y: f32) -> Point {
         let [x, z] = self.origin;
-        match self.direction {
-            0 => [x + u, y, z + v],
-            1 => [x - u, y, z - v],
-            2 => [x - v, y, z + u],
-            _ => [x + v, y, z - u],
-        }
-    }
-
-    /// How far along it a place in the room is.
-    fn along(&self, x: f32, z: f32) -> f32 {
-        match self.direction {
-            0 => x - self.origin[0],
-            1 => self.origin[0] - x,
-            2 => z - self.origin[1],
-            _ => self.origin[1] - z,
-        }
+        [x + u, y, z + v]
     }
 
     pub(super) fn lay(
@@ -100,44 +57,32 @@ impl Deck {
             self.side(mesh, [corners[i], corners[(i + 1) % 4]], palette.stone, rng);
             self.corner(mesh, corners[i], palette.stone, rng);
         }
-        // Slabs lie along the edges that drop, and earth and flagstones between them.
-        let rises = self.low == self.bottom;
+        // Slabs lie along the edges, and earth and flagstones between them.
         let [wide, _] = KERB;
-        let start = if rises { 0. } else { wide };
         let [end, side] = [self.length - wide, self.width - wide];
         for v in [[0., wide], [side, self.width]] {
             for [a, b] in pieces([0., self.length], rng) {
                 self.slab(mesh, [[a, v[0]], [b, v[1]]], palette.stone, rng);
             }
         }
-        let ends = [[end, self.length], [0., wide]];
-        for u in &ends[..if rises { 1 } else { 2 }] {
+        for u in [[end, self.length], [0., wide]] {
             for [a, b] in pieces([wide, side], rng) {
                 self.slab(mesh, [[u[0], a], [u[1], b]], palette.stone, rng);
             }
         }
         // The earth reaches in under the slabs.
-        let [a, b] = [0.03, self.width - 0.03];
-        let bed = [
-            [0., a],
-            [0., b],
-            [self.length - 0.03, b],
-            [self.length - 0.03, a],
-        ];
-        let bed = bed.map(|p| self.point(p, self.top(p[0]) - EARTH));
+        let level = self.top - EARTH;
+        let ([a, b], [c, d]) = ([0.03; 2], [self.length - 0.03, self.width - 0.03]);
+        let bed = [[a, b], [a, d], [c, d], [c, b]].map(|p| self.point(p, level));
         mesh.face_as(&bed, [0.17, 0.13, 0.09], Surface::Masonry);
-        let [a, b] = [[start, wide], [end, side]].map(|p| self.point(p, 0.));
-        let area = [f32::min, f32::max].map(|f| [f(a[0], b[0]), f(a[2], b[2])]);
-        let slope = |x: f32, z: f32| self.top(self.along(x, z)) - EARTH;
-        flags(mesh, area, &slope, palette, seed ^ 0x51, dressing);
+        let [x, z] = self.origin;
+        let area = [[x + wide, z + wide], [x + end, z + side]];
+        flags(mesh, area, &|_, _| level, palette, seed ^ 0x51, dressing);
     }
 
     /// The wall between two of its corners.
     fn side(&self, mesh: &mut Architecture, ends: [[f32; 2]; 2], stone: Color, rng: &mut Random) {
-        let top = ends.map(|p| self.top(p[0]) - KERB[1]);
-        if top[0].max(top[1]) <= self.bottom {
-            return;
-        }
+        let top = self.top - KERB[1];
         let way: [f32; 2] = std::array::from_fn(|k| ends[1][k] - ends[0][k]);
         let length = way[0].hypot(way[1]);
         let way = way.map(|v| v / length);
@@ -148,19 +93,19 @@ impl Deck {
             let on = [0, 1].map(|k| ends[0][k] + t * way[k] + back * [-way[1], way[0]][k]);
             self.point(on, y)
         };
-        let foot = self.bottom - 0.4;
+        let foot = -DEEP - 0.4;
         let dark = [
             [-0.5 * length, foot],
             [0.5 * length, foot],
-            [0.5 * length, top[1]],
-            [-0.5 * length, top[0]],
+            [0.5 * length, top],
+            [-0.5 * length, top],
         ];
         let dark = dark.map(|[t, y]| place([t, y, RECESS]));
         mesh.face_as(&dark, tint(stone, 0.26), Surface::Masonry);
         let face = Face {
             length,
-            foot: [foot, self.bottom - 0.2],
-            top,
+            foot: [foot, -DEEP - 0.2],
+            top: [top; 2],
             // Stones that hold back earth are large.
             size: 1.7,
             stone,
@@ -170,23 +115,17 @@ impl Deck {
 
     /// Large stones hold a corner. They lie along one side of it and then along the other.
     fn corner(&self, mesh: &mut Architecture, at: [f32; 2], stone: Color, rng: &mut Random) {
-        let mut y = self.bottom - 0.3;
+        let mut y = -DEEP - 0.3;
         let mut along = rng.sample() < 0.5;
         loop {
-            let next = (y + rng.range(0.20, 0.36)).min(self.top(at[0]) - KERB[1]);
-            // Its slope may end one earlier.
-            let room = if self.high > self.low {
-                self.length * (1. - (next + KERB[1] - self.low) / (self.high - self.low))
-            } else {
-                self.length
-            };
+            let next = (y + rng.range(0.20, 0.36)).min(self.top - KERB[1]);
             if next - y < 0.08 {
                 return;
             }
             let long = rng.range(0.36, 0.52);
             let short = rng.range(0.20, 0.27);
             let size = if along { [long, short] } else { [short, long] };
-            let size = [size[0].min(room), size[1].min(0.5 * self.width)];
+            let size = [size[0].min(self.length), size[1].min(0.5 * self.width)];
             along = !along;
             // Its broken corners need 0.05 on each side, and its upper edge 0.014.
             if size[0] > 0.13 {
@@ -196,7 +135,7 @@ impl Deck {
                 });
                 let [a, b] = [f32::min, f32::max].map(|f| [f(at[0], far[0]), f(at[1], far[1])]);
                 let rings = [(0.004, y), (0., next - 0.024), (0.014, next - 0.006)];
-                self.stone(mesh, [a, b], &rings, |_, y| y, stone, rng);
+                self.stone(mesh, [a, b], &rings, stone, rng);
             }
             y = next;
         }
@@ -206,7 +145,13 @@ impl Deck {
     fn slab(&self, mesh: &mut Architecture, [a, b]: [[f32; 2]; 2], stone: Color, rng: &mut Random) {
         let ends = [a.map(|v| v + 0.5 * GAP), b.map(|v| v - 0.5 * GAP)];
         let rings = [(0.006, -KERB[1]), (0., -0.024), (0.02, 0.)];
-        self.stone(mesh, ends, &rings, |u, y| self.top(u) + y, stone, rng);
+        self.stone(
+            mesh,
+            ends,
+            &rings.map(|(inset, y)| (inset, self.top + y)),
+            stone,
+            rng,
+        );
     }
 
     /// A stone between two corners, with its own broken off. Each ring is so much smaller,
@@ -216,7 +161,6 @@ impl Deck {
         mesh: &mut Architecture,
         [a, b]: [[f32; 2]; 2],
         rings: &[(f32, f32)],
-        level: impl Fn(f32, f32) -> f32,
         stone: Color,
         rng: &mut Random,
     ) {
@@ -233,7 +177,7 @@ impl Deck {
                 [a[0], b[1] - n],
                 [a[0], a[1] + k],
             ]
-            .map(|p| self.point(p, level(p[0], y)))
+            .map(|p| self.point(p, y))
             .into()
         };
         let mut rings: Vec<_> = rings.iter().map(ring).collect();
@@ -255,15 +199,25 @@ mod tests {
     const AT: [f32; 4] = [-3., 2., 4., 7.];
 
     /// They stay in their place, and nobody walks far above or below what they see.
-    fn check(deck: &Deck, plane: impl Fn(f32, f32) -> f32) -> usize {
+    #[test]
+    fn a_pier_is_where_somebody_steps() {
+        let [x0, x1, y0, y1] = AT;
+        let height = 0.;
+        let platform = Platform {
+            x0,
+            x1,
+            y0,
+            y1,
+            height,
+        };
         let mut mesh = Architecture::default();
         let palette = Palette::for_region(Region::Meadow);
-        deck.lay(&mut mesh, &palette, 19, &mut Dressing::default());
+        Pier::from(&platform).lay(&mut mesh, &palette, 19, &mut Dressing::default());
         let points = mesh.positions.as_chunks::<3>().0;
         for &[x, y, z] in points {
             assert!((AT[0] - 1e-3..=AT[1] + 1e-3).contains(&x), "{x}");
             assert!((AT[2] - 1e-3..=AT[3] + 1e-3).contains(&z), "{z}");
-            assert!(y >= deck.bottom - 0.5 && y <= plane(x, z) + 0.025, "{y}");
+            assert!(y >= -DEEP - 0.5 && y <= height + 0.025, "{y}");
         }
         let triangles = mesh.indices.as_chunks::<3>().0;
         let above = |x: f32, z: f32| {
@@ -282,42 +236,10 @@ mod tests {
         for i in 0..400 {
             let [u, v] = [i % 20, i / 20].map(|n| (n as f32 + 0.5) / 20.);
             let (x, z) = (AT[0] + 5. * u, AT[2] + 3. * v);
-            let off = above(x, z) - plane(x, z);
+            let off = above(x, z) - height;
             // Between two slabs somebody sees the wall under them.
             assert!((-0.16..0.02).contains(&off), "{x} {z}: {off}");
         }
-        triangles.len()
-    }
-
-    #[test]
-    fn a_ramp_is_where_somebody_walks() {
-        let [x0, x1, y0, y1] = AT;
-        for uphill in 0..4 {
-            let ramp = Ramp {
-                x0,
-                x1,
-                y0,
-                y1,
-                height: 1.7,
-                uphill,
-                degrees: 30,
-            };
-            let count = check(&Deck::from(&ramp), |x, z| {
-                let along = [(x + 3.) / 5., (2. - x) / 5., (z - 4.) / 3., (7. - z) / 3.];
-                1.7 * along[usize::from(uphill)]
-            });
-            assert!(count < 9000, "{count}");
-        }
-        for height in [0., 1.3] {
-            let platform = Platform {
-                x0,
-                x1,
-                y0,
-                y1,
-                height,
-            };
-            let count = check(&Deck::from(&platform), |_, _| height);
-            assert!(count < 40_000, "{count}");
-        }
+        assert!(triangles.len() < 40_000, "{}", triangles.len());
     }
 }

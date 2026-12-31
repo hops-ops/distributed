@@ -2,6 +2,7 @@
 //! what came loose. Their shapes are `architecture::stones`.
 use super::*;
 use crate::architecture::stones::{self, around, litter::Litter, Area, Range, Skin, CLEAR};
+use distributed_game::collide::Colliders;
 use distributed_game_three::{
     three_rs_wasm::{
         deformation, material::MeshStandardMaterial, math::Matrix4, shadow::ShadowProgram,
@@ -13,7 +14,7 @@ use distributed_game_world::masonry::{
     daylight::{Dawn, Daylight, ALL},
     moved, wire, Breaks, Building, Cells, Frame, Hall, Loose, Piece, Plan, Seat, V3,
 };
-use std::collections::BTreeSet;
+use std::{cell::OnceCell, collections::BTreeSet};
 
 mod quarter;
 use quarter::Quarter;
@@ -434,6 +435,8 @@ pub(super) struct Ruin {
     light: Vec<Light>,
     pub damage: Vec<u8>,
     standing: Vec<Piece>,
+    /// What feet stand on of that, once somebody is near.
+    treads: OnceCell<Colliders>,
     /// Where a house is tried out, and nothing else shows.
     lot: Option<Area>,
     quarters: Vec<Quarter>,
@@ -587,6 +590,7 @@ impl Ruin {
             ground,
             quarters: Quarter::all(&plan),
             standing,
+            treads: OnceCell::new(),
             lot: None,
             beside: plan.neighbours(),
             dry: vec![1.; plan.halls.len()],
@@ -763,6 +767,18 @@ impl Ruin {
         Ok(())
     }
 
+    /// The highest stone under a place that lies no higher than `limit`.
+    pub fn tread(&self, at: [f32; 2], limit: f32) -> Option<f32> {
+        let treads = self.treads.get_or_init(|| {
+            let mut treads = Colliders::new();
+            for (solid, base) in game_sim::mobpit::ruin::solids(&self.plan, &self.standing, &[]) {
+                treads.push_with_base(solid, base);
+            }
+            treads
+        });
+        Some(treads.ground_below(at, limit, u32::MAX)?.height)
+    }
+
     /// Whether a place in the room is in one of the halls.
     pub fn shelters(&self, at: V3) -> bool {
         self.plan.shelters(at)
@@ -899,6 +915,7 @@ impl Ruin {
             let now: BTreeSet<Piece> = standing.iter().copied().collect();
             let before: BTreeSet<Piece> = self.standing.iter().copied().collect();
             self.standing = standing;
+            self.treads.take();
             // Chipped where it stands, or out of its seat.
             let mut lost: BTreeMap<u16, Cells> = BTreeMap::new();
             for piece in before.difference(&now) {

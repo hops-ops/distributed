@@ -2,7 +2,7 @@ import type { MobpitPures, PitRoomContext } from '#mobpit';
 import type { Vec3 } from './client.ts';
 
 /** Read the authoritative collision floor at one point. The Rust pure caches
- * room ground, including ramps and platforms. A zero-radius patch samples
+ * room ground without what is built on it. A zero-radius patch samples
  * the requested site. Holes and an unavailable pure use the same datum
  * fallback as the server and the original client, respectively. */
 export function mobFloor(pures: Pick<MobpitPures, 'loaded' | 'floorPatch'>, room: PitRoomContext | undefined, x: number, y: number): number {

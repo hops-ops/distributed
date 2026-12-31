@@ -21,10 +21,12 @@ mod roof;
 mod rubble;
 mod ruin;
 mod stall;
+mod steps;
 mod turret;
 mod well;
 
 pub use fence::Fence;
+pub use steps::{Kind as StepsKind, Steps};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Village {
@@ -119,12 +121,7 @@ impl Village {
             Recipe::Altar => brazier::brazier(&mut yard, self),
             _ => house::house(&mut yard, self),
         }
-        if self.region == Region::Steppe {
-            let seats = yard.plan.seats.iter_mut();
-            for seat in seats.filter(|s| s.material == Material::Sandstone) {
-                seat.paint |= OCHRE;
-            }
-        }
+        yard.weather(self.region);
         yard.plan
     }
 
@@ -202,6 +199,16 @@ struct Yard {
 }
 
 impl Yard {
+    /// The sandstone of the steppe is redder than others.
+    fn weather(&mut self, region: Region) {
+        if region == Region::Steppe {
+            let seats = self.plan.seats.iter_mut();
+            for seat in seats.filter(|s| s.material == Material::Sandstone) {
+                seat.paint |= OCHRE;
+            }
+        }
+    }
+
     /// From 0 to 1.
     fn chance(&mut self) -> f32 {
         self.rolls += 1;

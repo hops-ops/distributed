@@ -615,6 +615,41 @@ fn every_wall_between_fields_fits_and_stands() {
     }
 }
 
+/// From the smallest to the largest that a room may have.
+#[test]
+fn all_steps_and_podiums_fit_and_stand() {
+    use StepsKind::*;
+    let sizes = [
+        (Flight, [3200, 9000, 1590]),
+        (Flight, [2500, 800, 800]),
+        (Flight, [4000, 2200, 2200]),
+        (Tiers, [2500, 460, 800]),
+        (Tiers, [4000, 1270, 2200]),
+        (Tiers, [3100, 2050, 2190]),
+        (Podium, [1600, 1600, 600]),
+        (Podium, [3200, 2300, 1300]),
+    ];
+    for (kind, size) in sizes {
+        let region = crate::settlement::Region::Meadow;
+        let what = Building::Steps(Steps { region, size, kind });
+        for key in 5..8 {
+            building_fits_and_stands(what, key);
+            // Each step is as high as the last one, and one walks up no more than 0.36 m.
+            let plan = what.plan(key, Frame::level([0.; 3]));
+            let tops = plan.seats.iter().map(|s| s.at[2] + s.size[2]);
+            let tops: std::collections::BTreeSet<_> = tops.collect();
+            let tops: Vec<_> = tops.into_iter().collect();
+            assert_eq!(*tops.last().unwrap(), size[2] + 250);
+            let rises = tops.windows(2).map(|t| t[1] - t[0]);
+            match kind {
+                Flight => rises.for_each(|rise| assert!((120..260).contains(&rise), "{rise}")),
+                Tiers => rises.for_each(|rise| assert!(rise > 420, "{rise}")),
+                Podium => {}
+            }
+        }
+    }
+}
+
 fn building_fits_and_stands(what: Building, key: u32) {
     let begin = Instant::now();
     let plan = what.plan(key, Frame::level([0.; 3]));

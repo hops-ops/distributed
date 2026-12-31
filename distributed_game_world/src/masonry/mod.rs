@@ -38,7 +38,7 @@ pub use seat::{Cells, Form, Seat, DRUM, FLUTE};
 pub use strike::{closest, Blow};
 pub use ties::{ties, Rod, Tie};
 pub use touch::{Hold, Touch};
-pub use village::{Fence, Village};
+pub use village::{Fence, Steps, StepsKind, Village};
 
 pub type V3 = [f32; 3];
 

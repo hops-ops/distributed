@@ -45,18 +45,22 @@ pub(super) fn on_wall(biome: u8, key: u32) -> Option<Habit> {
     (key % 100 < part).then_some((1, 400, 0.2, 14.))
 }
 
+/// The same for steps and podiums, where nobody has walked for long.
+pub(super) const STEPS: Habit = (0, 0, 0.17, 14.);
+
 pub(super) fn habit(what: Building) -> Option<Habit> {
     match what {
         Building::Castle => Some((6, 3000, 0., 4.)),
         Building::Wall => Some((1, 2200, 0., 4.)),
         Building::Workshop => Some((2, 2600, 0.04, 4.)),
         Building::Cottage => Some((1, 2200, 0.12, 4.)),
-        // These are looked after, and walls between rooms have their own.
+        // These are looked after, and walls between rooms and steps have their own.
         Building::House
         | Building::Shop
         | Building::Temple
         | Building::Village(_)
-        | Building::Fence(_) => None,
+        | Building::Fence(_)
+        | Building::Steps(_) => None,
     }
 }
 

@@ -53,7 +53,7 @@ pub mod upland;
 pub mod village;
 pub mod wonders;
 
-use distributed_game::collide::{self, layer, Collider, Colliders, Heightfield, Ray, Uphill, HOLE};
+use distributed_game::collide::{self, layer, Collider, Colliders, Heightfield, Ray, HOLE};
 use distributed_game::{game_pure, predict, FieldType, GameInput, GameRecord};
 
 use crate::arena::{self, MoveInput, MoveState};
@@ -461,18 +461,14 @@ impl RoomMovement {
         let terrain = RoomTerrain::from_heightfield(&field);
         let recipes = roads::settlement_recipes(&context, &layout, &terrain);
         let village = village::sites(&layout, &recipes, &terrain);
-        let mut ground = room_bed(field, at, &layout.ramps, &layout.platforms);
+        let mut ground = room_bed(field, at, &layout.platforms);
         let sites = living::Sites::survey(&context, &layout, |x, y| {
             ground.terrain()?.height_at([x, y]).map(|p| p.0)
         });
-        let mut ruin = ruin::plan(&context, &sites, &village, |x, y| {
-            Some(ground.terrain()?.height_at([x, y])?.0)
-        });
+        let level = |x, y| Some(ground.terrain()?.height_at([x, y])?.0);
         let fenced = boundary::fenced(&context, layout.open);
-        // Damage is saved by the number of a seat: what is built of pieces from now on
-        // comes after the room's own half of the walls. That of the next rooms is last.
-        let walls = [boundary::half, boundary::other_half]
-            .map(|half| boundary::join(&context, fenced, half, &mut ruin));
+        let (mut ruin, own) = ruin::all(&context, &layout, &sites, &village, fenced, level);
+        let others = boundary::join(&context, fenced, boundary::other_half, &mut ruin);
         for [lo, hi] in boundary::jambs(&context, fenced) {
             ground.push(Collider::aabb(lo, hi, WALL_HEIGHT).on_layers(LAYER_FIXTURE));
         }
@@ -487,7 +483,7 @@ impl RoomMovement {
                 .collect(),
             village,
             fenced,
-            walls,
+            walls: [own, others],
             solids: SkiffClearance::new(context, &layout, &sites),
             damage: city::Damage::default(),
             debris: Vec::new(),
@@ -708,6 +704,7 @@ impl RoomMovement {
                 return false;
             }
             // Low stones it steps over, and it ducks under high ones.
+            let z = if feet.is_finite() { z.max(feet) } else { z };
             let body = [z + 0.5, z + 1.5];
             !self
                 .ground
@@ -1012,7 +1009,7 @@ fn skirt(s: &PitState, next: MoveState, slope: [f32; 3], off: f32) -> MoveState 
 const SLIM: f32 = 0.34;
 const TALL: f32 = 1.7;
 /// How high a player steps from stone to stone (m): a course of a wall.
-const STONE_STEP: f32 = 0.36;
+pub const STONE_STEP: f32 = 0.36;
 
 /// Whether a stone is in the way from one point to another, with the feet at
 /// `z`. A player whom one has caught gets out, but no deeper into it. Nobody
@@ -1849,9 +1846,9 @@ fn grow_foundations(
     }
 }
 
-/// A sloped ramp of a room (room-local): a wedge over an axis-aligned
-/// rectangle whose top climbs from the floor at one edge to `height` at the
-/// opposite one ([`collide::Collider::ramp`]).
+/// A slope of a room (room-local): over an axis-aligned rectangle it climbs from
+/// the floor at one edge to `height` at the opposite one, in steps of stone
+/// ([`village::steps`]).
 #[derive(Debug, Clone, Copy, PartialEq, GameRecord)]
 pub struct Ramp {
     /// Lowest x (m, room-local).
@@ -1871,26 +1868,15 @@ pub struct Ramp {
 }
 
 impl Ramp {
-    /// Its collider.
-    pub fn collider(&self) -> Collider {
-        let uphill = match self.uphill {
-            0 => Uphill::PosX,
-            1 => Uphill::NegX,
-            2 => Uphill::PosY,
-            _ => Uphill::NegY,
-        };
-        Collider::ramp([self.x0, self.y0], [self.x1, self.y1], self.height, uphill)
-            .on_layers(LAYER_RAMP)
-    }
-
-    /// Whether a player can walk up it ([`collide::walkable`]).
+    /// Whether a player can walk up its steps. A body is so wide that on steeper ones
+    /// it runs into the third step from where it stands.
     pub fn walkable(&self) -> bool {
-        self.degrees <= 45
+        self.degrees <= 37
     }
 }
 
 /// The slopes a ramp may have (degrees, inclusive): some walkable, some
-/// too steep to stand on (over about 45°).
+/// with steps so high that one has to jump.
 pub const RAMP_DEGREES: (u8, u8) = (10, 60);
 /// `tan` of 10°..=60°, as literals (no trig: native and WebAssembly agree
 /// bit for bit).
@@ -1909,8 +1895,6 @@ pub const MAX_RAMPS: usize = 3;
 const SALT_RAMP: u32 = 903;
 /// Layer bits of the room geometry ([`room_colliders`]).
 pub const LAYER_SOLID: u32 = layer::DEFAULT;
-/// Ramps.
-pub const LAYER_RAMP: u32 = 1 << 1;
 /// The floor (lasers bounce off it; movers ignore it).
 pub const LAYER_FLOOR: u32 = 1 << 2;
 /// Holes, for mobs to keep out of (shots and players pass).
@@ -2091,6 +2075,12 @@ struct Hill {
     y: f32,
     r: f32,
     amp: f32,
+}
+
+/// The platforms that cross a trench. The others are podiums built of pieces
+/// ([`village::steps`]).
+fn stepping_stones(platforms: &[Platform]) -> impl Iterator<Item = &Platform> {
+    platforms.iter().filter(|p| p.height <= 0.)
 }
 
 /// Hash salts of the holes, platforms and hills.
@@ -2578,15 +2568,10 @@ pub fn room_terrain(seed: u32, room: (i32, i32)) -> Heightfield {
     catchment.terrain(edge, TERRAIN_CELL)
 }
 
-/// What a player stands on in room `room`: its ramps and platforms over
-/// its terrain (the predicted step's ground).
+/// What a player stands on in room `room` but for what is built of pieces, which
+/// is most of what rises above its terrain (the predicted step's ground).
 pub fn room_ground(seed: u32, room: (i32, i32)) -> Colliders {
-    let mut ground = room_bed(
-        room_terrain(seed, room),
-        room,
-        &room_ramps(seed, room),
-        &room_platforms(seed, room),
-    );
+    let mut ground = room_bed(room_terrain(seed, room), room, &room_platforms(seed, room));
     add_city(
         &mut ground,
         &city::solids(seed, room),
@@ -2604,21 +2589,15 @@ fn add_city(ground: &mut Colliders, solids: &[city::CitySolid], damage: &city::D
     }
 }
 
-fn room_bed(
-    field: Heightfield,
-    room: (i32, i32),
-    ramps: &[Ramp],
-    platforms: &[Platform],
-) -> Colliders {
+fn room_bed(field: Heightfield, room: (i32, i32), platforms: &[Platform]) -> Colliders {
     if yard::practice(room) {
         let mut bed = Colliders::new().with_terrain(field, LAYER_FLOOR);
         yard::build(room, &mut bed);
         return bed;
     }
-    platforms
-        .iter()
+    stepping_stones(platforms)
         .map(Platform::collider)
-        .fold(ramp_colliders(ramps), Colliders::with)
+        .fold(Colliders::new(), Colliders::with)
         .with_terrain(field, LAYER_FLOOR)
 }
 
@@ -2897,17 +2876,9 @@ pub fn ring_dirs(n: usize) -> Vec<(f32, f32)> {
     dirs
 }
 
-/// The ramps as colliders (what the predicted step stands on).
-pub fn ramp_colliders(ramps: &[Ramp]) -> Colliders {
-    ramps
-        .iter()
-        .map(Ramp::collider)
-        .fold(Colliders::new(), Colliders::with)
-}
-
 /// Room `room`'s level geometry (room-local): the obstacles
 /// ([`OBSTACLE_HEIGHT`]), platforms and walls with their doorway gaps
-/// ([`WALL_HEIGHT`]) on [`LAYER_SOLID`], the ramps on [`LAYER_RAMP`], the
+/// ([`WALL_HEIGHT`]) on [`LAYER_SOLID`], the
 /// terrain (floor and passages, hills, holes) on [`LAYER_FLOOR`], and the
 /// holes' footprints on [`LAYER_HOLE`] (mobs keep out; shots use
 /// [`LASER_MASK`]), and above each wall its laser barrier on
@@ -4436,12 +4407,6 @@ mod tests {
                     let tan = TAN[usize::from(r.degrees - RAMP_DEGREES.0)];
                     assert!((r.height / run - tan).abs() < 1e-3, "{r:?}");
                     assert!(r.height > 0.0 && r.height <= 2.2 + 1e-3, "{r:?}");
-                    // The collider's normal agrees with walkable().
-                    let (_, n) = r
-                        .collider()
-                        .top_at([(r.x0 + r.x1) / 2.0, (r.y0 + r.y1) / 2.0])
-                        .unwrap();
-                    assert_eq!(collide::walkable(n), r.walkable(), "{r:?} {n:?}");
                     if r.walkable() {
                         walkable += 1;
                     } else {
@@ -4475,7 +4440,13 @@ mod tests {
             uphill: 0,
             degrees,
         };
-        (ramp, ramp_colliders(&[ramp]))
+        let slope = Collider::ramp(
+            [ramp.x0, ramp.y0],
+            [ramp.x1, ramp.y1],
+            ramp.height,
+            collide::Uphill::PosX,
+        );
+        (ramp, Colliders::new().with(slope))
     }
 
     fn on_ramps(s: PitState, mx: i8, my: i8, buttons: u16, ramps: &Colliders) -> PitState {

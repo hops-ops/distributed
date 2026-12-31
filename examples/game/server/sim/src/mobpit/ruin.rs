@@ -2,8 +2,8 @@
 //! The rules here are where they stand and what their pieces block. What
 //! happens to them is up to the authority of the room.
 use super::{
-    drainage::BASIN, living::Sites, PitRoomContext, PitRoomLayout, LAYER_PIECE, LAYER_SOFT,
-    LAYER_SOLID, SLIM, STONE_STEP, STREET_SOLIDS, TALL, TOUCH,
+    boundary, drainage::BASIN, living::Sites, PitRoomContext, PitRoomLayout, LAYER_PIECE,
+    LAYER_SOFT, LAYER_SOLID, SLIM, STONE_STEP, STREET_SOLIDS, TALL, TOUCH,
 };
 use crate::grid;
 use distributed_game::collide::{Collider, Colliders, Ray, RayHit};
@@ -302,9 +302,25 @@ pub fn key(ctx: &PitRoomContext) -> u32 {
     grid::mix(ctx.seed, RUIN + 1, ctx.x, ctx.y)
 }
 
-/// The pieces of all that stands in a room, as they were laid: of what it has a
-/// lot for, and then of its [`village`](super::village::sites), by the rank of each.
-/// The walls around it follow ([`super::boundary::join`]).
+/// The pieces of all that stands in a room, as they were laid, and the seats of the walls
+/// around it. Damage is saved by the number of a seat: what is built of pieces from now on
+/// comes after the steps.
+pub fn all(
+    ctx: &PitRoomContext,
+    layout: &PitRoomLayout,
+    sites: &Sites,
+    village: &[Option<Site>],
+    fenced: u8,
+    ground: impl Fn(f32, f32) -> Option<f32>,
+) -> (Option<Plan>, boundary::Sides) {
+    let mut all = plan(ctx, sites, village, ground);
+    let walls = boundary::join(ctx, fenced, boundary::half, &mut all);
+    super::village::raise(ctx, layout, &mut all);
+    (all, walls)
+}
+
+/// The pieces of what a room has a lot for, and then of its
+/// [`village`](super::village::sites), by the rank of each.
 pub fn plan(
     ctx: &PitRoomContext,
     sites: &Sites,

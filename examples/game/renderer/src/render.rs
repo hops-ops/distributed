@@ -30,8 +30,8 @@ use game_sim::arena::{HALF, PLAYER_RADIUS};
 use game_sim::mobpit::arms::{range, yard};
 use game_sim::mobpit::boundary;
 use game_sim::mobpit::{
-    city, pit_room, terrain, FloorPatch, PitRoomContext, PitRoomLayout, Ramp, RoomTerrain,
-    DOOR_HALF, ROOM_SIZE, WALL_HEIGHT,
+    city, pit_room, terrain, FloorPatch, PitRoomContext, PitRoomLayout, RoomTerrain, DOOR_HALF,
+    ROOM_SIZE, WALL_HEIGHT,
 };
 use game_sim::vesper::{Kit, SWORD};
 use serde::Deserialize;
@@ -1723,6 +1723,15 @@ impl RoomChunk {
         Ok(())
     }
 
+    /// On what somebody stands there whose feet are so high: a stone that is no more than
+    /// a step above them, or the ground.
+    fn footing(&self, x: f32, y: f32, feet: f32) -> Option<f32> {
+        let step = feet + game_sim::mobpit::STONE_STEP;
+        let stone = self.ruin.as_ref().and_then(|r| r.tread([x, y], step));
+        let bed = self.living.support(&self.terrain, x, y);
+        stone.into_iter().chain(bed).reduce(f32::max)
+    }
+
     /// How high what lies there lies, by x and y.
     fn ground(&self) -> impl Fn(f32, f32) -> f32 + Copy + '_ {
         |x, y| {
@@ -3212,42 +3221,25 @@ impl Inner {
         if self.environment.is_none() {
             city_grid =
                 grid_buildings(&mut self.gpu, root, &ctx, &layout, &city.damage, &self.rock)?;
-            for platform in &layout.platforms {
-                let width = (platform.x1 - platform.x0) as f64;
-                let depth = (platform.y1 - platform.y0) as f64;
-                let (bottom, top) = if platform.height > 0.0 {
-                    (0.0, (platform.height as f64))
-                } else {
-                    (-4.0, 0.0)
-                };
+            // Podiums and steps are built of pieces.
+            for stone in layout.platforms.iter().filter(|p| p.height <= 0.) {
+                let [width, depth] = [stone.x1 - stone.x0, stone.y1 - stone.y0].map(f64::from);
+                let [x, y] = [stone.x0 + stone.x1, stone.y0 + stone.y1].map(|v| f64::from(v) * 0.5);
                 self.block(
                     root,
                     0x8c7f6a,
                     Pose {
-                        position: Vector3::new(
-                            (platform.x0 + platform.x1) as f64 * 0.5,
-                            (bottom + top) / 2.0,
-                            (platform.y0 + platform.y1) as f64 * 0.5,
-                        ),
-                        scale: Vector3::new(width, (top - bottom).max(0.05), depth),
+                        position: Vector3::new(x, -2., y),
+                        scale: Vector3::new(width, 4., depth),
                         ..Pose::default()
                     },
                 )?;
             }
-            for ramp in &layout.ramps {
-                let geometry = Arc::new(wedge(ramp)?);
-                let color = if ramp.degrees > 45 {
-                    0xb5653b
-                } else {
-                    0x9a9384
-                };
-                self.spawn(root, geometry, color, Pose::default())?;
-            }
         }
         let living = life::RoomLife::new(&ctx, &layout, &ground);
         let level = |x, y| Some(ground.surface(x, y)?.0);
-        let mut plan = game_sim::mobpit::ruin::plan(&ctx, &living.sites, &village, level);
-        let walls = boundary::join(&ctx, fenced, boundary::half, &mut plan);
+        let (plan, walls) =
+            game_sim::mobpit::ruin::all(&ctx, &layout, &living.sites, &village, fenced, level);
         let mut ruin = None;
         if let Some(plan) = plan {
             let mut overgrowth = overgrowth::Overgrowth::default();
@@ -3268,6 +3260,16 @@ impl Inner {
                     let wall = plan.only(seats.clone());
                     overgrowth.grow(habit, &wall, seats.start, key, ground);
                 }
+            }
+            // Steps and podiums come after the walls.
+            let mut first = walls[3].end;
+            let steps = &plan.seats[usize::from(first)..];
+            for steps in steps.chunk_by(|a, b| a.frame == b.frame) {
+                let seats = first..first + steps.len() as u16;
+                let key = game_sim::grid::hash32(key ^ u32::from(first) << 3);
+                let alone = plan.only(seats.clone());
+                overgrowth.grow(overgrowth::STEPS, &alone, first, key, ground);
+                first = seats.end;
             }
             let mut wall = ruin::Ruin::new(plan, overgrowth);
             let stones = self.stones();
@@ -4094,10 +4096,10 @@ impl Inner {
                     let [x, y] = [entity.x + dx as f32, entity.y + dy as f32];
                     let [rx, ry] = [x, y].map(|v| (v / ROOM_SIZE).round() as i32);
                     let room = rooms.get(&(entity.rx + rx, entity.ry + ry))?;
-                    let height = room.living.support(
-                        &room.terrain,
+                    let height = room.footing(
                         x - rx as f32 * ROOM_SIZE,
                         y - ry as f32 * ROOM_SIZE,
+                        base as f32,
                     )?;
                     let offset = f64::from(height) - base;
                     // Unsupported ledges and overhead platforms are not steps.
@@ -6844,46 +6846,6 @@ fn mesh_from_terrain(
         );
     }
     Ok(geometry)
-}
-
-fn wedge(ramp: &Ramp) -> Result<BufferGeometry, String> {
-    let corners = [
-        (ramp.x0, ramp.y0),
-        (ramp.x1, ramp.y0),
-        (ramp.x1, ramp.y1),
-        (ramp.x0, ramp.y1),
-    ];
-    let high = |index: usize| match ramp.uphill {
-        0 => index == 1 || index == 2,
-        1 => index == 0 || index == 3,
-        2 => index == 2 || index == 3,
-        _ => index == 0 || index == 1,
-    };
-    let mut positions = Vec::new();
-    let mut indices = Vec::new();
-    let mut push_quad = |quad: [[f32; 3]; 4]| {
-        let base = (positions.len() / 3) as u32;
-        for point in quad {
-            positions.extend(point);
-        }
-        indices.extend([base, base + 2, base + 1, base, base + 3, base + 2]);
-    };
-    let top: [[f32; 3]; 4] = std::array::from_fn(|index| {
-        let (x, y) = corners[index];
-        let up = if high(index) { ramp.height } else { 0.0 };
-        [x, up, y]
-    });
-    let bottom: [[f32; 3]; 4] = std::array::from_fn(|index| {
-        let (x, y) = corners[index];
-        [x, 0.0, y]
-    });
-    push_quad(top);
-    for index in 0..4 {
-        let next = (index + 1) % 4;
-        push_quad([bottom[index], bottom[next], top[next], top[index]]);
-    }
-    let uvs = vec![0.0; (positions.len() / 3) * 2];
-    mesh_from(positions, uvs, indices)
 }
 
 /// Bake the solid, untextured wall pieces into one draw per room. Keep the
