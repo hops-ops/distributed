@@ -10,12 +10,12 @@ Each file embeds `Idle`, `Walk`, `Combo`, `Flight` and `Slash`.
 
 | Model | Everyday triangles | Rider triangles | Sentinel triangles | All triangles in file | Bytes |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| `kael.glb` | 91,817 | 72,969 | 91,821 | 532,554 | 43,199,112 |
-| `lyra.glb` | 90,881 | 63,484 | 82,169 | 536,205 | 42,985,428 |
+| `kael.glb` | 96,289 | 77,441 | 96,293 | 537,026 | 44,338,996 |
+| `lyra.glb` | 95,473 | 68,076 | 86,761 | 540,797 | 44,156,528 |
 
 The last two columns include alternate outfits, hairstyles and hidden
 body regions. `Everyday in the pit` wears the coarser of the two drapes of its
-T-shirt: 72,601 triangles for Kael and 62,877 for Lyra. Mob Pit draws the
+T-shirt: 77,073 triangles for Kael and 67,469 for Lyra. Mob Pit draws the
 selected layers and adapts close details to camera distance.
 
 ## Loading in WebGPU
@@ -26,7 +26,7 @@ groups the byte lanes of successive vertices and stores their differences.
 Images, JSON and padding stay verbatim. The build runs the actual Wasm
 decoder and compares both GLBs byte for byte before publishing. Serve
 the file as binary data without a Zstandard HTTP content encoding.
-The browser downloads about 27.0 MB once per page, 3.0 MB of it the photographed skin
+The browser downloads about 27.2 MB once per page, 3.0 MB of it the photographed skin
 and hair of both faces and 70 kB the wear of photographed denim. The ordinary GLBs
 remain available individually for asset tools and as a recovery path.
 
