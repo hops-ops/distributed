@@ -445,11 +445,11 @@ async fn reads_share_statements_after_all_were_slow<DB>(
     DB: sqlx::Database,
     for<'c> &'c sqlx::Pool<DB>: sqlx::Executor<'c, Database = DB>,
 {
-    let mut readers = Vec::new();
-    for user in 0..500 {
+    let readers = (0..500).map(|user| {
         let session = session("owner", &format!("user-{user}"), 0);
-        readers.push(Reader::open(&engine, session, NOTES).await);
-    }
+        Reader::open(&engine, session, NOTES)
+    });
+    let _readers = futures_util::future::join_all(readers).await;
     let while_held = held(everything_executes(pool, &engine).boxed_local()).await;
     let next = everything_executes(pool, &engine).await;
     println!("{while_held} statements while they are held, then {next}");

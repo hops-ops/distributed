@@ -25,6 +25,8 @@ struct Takes {
     statement: Duration,
     /// For each of these that it reads.
     reads: BTreeMap<u32, Duration>,
+    /// It fails when that comes to more.
+    timeout: Option<Duration>,
 }
 
 /// These always fail, panic or never end, and so does every execution they are
@@ -48,13 +50,17 @@ impl LiveRead for Numbered {
         if numbers.contains(&BROKEN) {
             return Err(client_error("INTERNAL", "broken"));
         }
-        let (connection, took) = {
+        let (connection, took, timeout) = {
             let takes = lock(&reads[0].0.takes);
             let reads = numbers.iter().filter_map(|read| takes.reads.get(read));
-            (takes.connection, takes.statement + reads.sum::<Duration>())
+            let took = takes.statement + reads.sum::<Duration>();
+            (takes.connection, took, takes.timeout.unwrap_or(took))
         };
         if connection + took > Duration::ZERO {
-            tokio::time::sleep(connection + took).await;
+            tokio::time::sleep(connection + took.min(timeout)).await;
+        }
+        if took > timeout {
+            return Err(client_error("TIMEOUT", "statement timeout"));
         }
         if numbers.contains(&HANGS) {
             std::future::pending::<()>().await;
@@ -451,6 +457,25 @@ async fn a_read_that_is_quick_again_has_company_again() {
     // It may have twice as much each time. Until that is as much as the others
     // may have, nobody has as much as it.
     assert_eq!(had, [1, 1, 1, 1, 1, 32, 32]);
+}
+
+/// Each read is quick alone, and 32 together take longer than an execution
+/// may. They fail once, and not again each time that all of them execute.
+#[tokio::test(start_paused = true)]
+async fn reads_that_fail_only_together_are_not_put_together_each_time() {
+    const ROUNDS: usize = 12;
+    let rounds = Rounds::new(1, 64);
+    rounds.take(|takes| {
+        takes.reads = (0..64).map(|read| (read, SLOW * 2 / 5)).collect();
+        takes.timeout = Some(SLOW * 10);
+    });
+    let mut failed = 0;
+    for _ in 0..ROUNDS {
+        let round = rounds.next().await;
+        failed += round.iter().filter(|batch| batch.len() > 25).count();
+    }
+    println!("{failed} failed");
+    assert!(failed <= ROUNDS / 2, "{failed} failed in {ROUNDS} rounds");
 }
 
 /// Every execution waits longer for its connection than a slow one takes.
