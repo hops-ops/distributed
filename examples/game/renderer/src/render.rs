@@ -1356,9 +1356,12 @@ impl PitRenderer {
     /// Register or replace the shape of a species, near (level 0) or far (1).
     /// In metres, +X forward, +Y up and +Z to the right of the animal, with
     /// linear RGB, four joints and weights for each vertex, and
-    /// `surface = [roughness, metalness]`. It stays until the renderer goes.
-    /// A textured model has two `uvs` for each vertex and its `coat`, an sRGB
-    /// picture the vertex colours shade. The renderer closes the picture.
+    /// `surface = [roughness, metalness, relief]`. It stays until the renderer
+    /// goes. A textured model has two `uvs` for each vertex and its `coat`, an
+    /// sRGB picture the vertex colours shade. The renderer closes the picture.
+    /// A model with a tiled coat has `uvs` too and names its `tiles`, which
+    /// `faunaCoat` registered. `relief` is how far they tilt the light, up to
+    /// 2. Other models leave `tiles` empty and `relief` 0.
     ///
     /// # Errors
     ///
@@ -1382,6 +1385,7 @@ impl PitRenderer {
         surface: &[f32],
         uvs: &[f32],
         coat: Option<web_sys::ImageBitmap>,
+        tiles: &str,
     ) -> Result<(), JsValue> {
         let arrays = fauna::model::Mesh {
             bones,
@@ -1395,12 +1399,39 @@ impl PitRenderer {
             uvs,
         };
         self.with(|inner| {
-            coat.map(Texture::from_bitmap)
-                .transpose()
-                .map_err(|e| e.to_string())
-                .and_then(|coat| fauna::Model::new(&arrays, &inner.avatar_program, coat))
+            let coat = match (coat, tiles) {
+                (None, "") => Ok(None),
+                (Some(picture), "") => Texture::from_bitmap(picture)
+                    .map(|picture| Some(fauna::Coat::Picture(picture)))
+                    .map_err(|e| e.to_string()),
+                (None, kind) => inner
+                    .fauna
+                    .coats
+                    .get(kind)
+                    .map(|tiles| Some(fauna::Coat::Tiles(tiles.clone())))
+                    .ok_or_else(|| format!("no tiles named {kind:?}")),
+                (Some(_), _) => Err("a picture and tiles at once".into()),
+            };
+            coat.and_then(|coat| fauna::Model::new(&arrays, &inner.avatar_program, coat))
                 .and_then(|model| inner.fauna.models.set(key, level, model))
                 .map_err(|e| format!("fauna model {key:?}: {e}"))
+        })
+    }
+
+    /// Register or replace a kind of coat that repeats over the animals
+    /// wearing it: two square RGBA pictures of one size. `pigment` holds its
+    /// strands as shades of grey around 211 and `relief` their tangent-space
+    /// normals. Neither is sRGB.
+    ///
+    /// # Errors
+    /// A string if the pictures are not two squares of one size.
+    #[wasm_bindgen(js_name = faunaCoat)]
+    pub fn fauna_coat(&self, kind: &str, pigment: &[u8], relief: &[u8]) -> Result<(), JsValue> {
+        self.with(|inner| {
+            let tiles = fauna::Tiles::new(pigment, relief)
+                .map_err(|e| format!("fauna coat {kind:?}: {e}"))?;
+            inner.fauna.coats.insert(kind.into(), tiles);
+            Ok(())
         })
     }
 
