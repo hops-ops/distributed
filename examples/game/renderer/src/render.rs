@@ -51,6 +51,7 @@ mod dive_camera;
 mod drifts;
 mod environment;
 mod excavation;
+mod fauna;
 mod finishes;
 mod fire;
 mod firearms;
@@ -1351,6 +1352,116 @@ impl PitRenderer {
         stats
     }
 
+    /// Register or replace the shape of a species, near (level 0) or far (1).
+    /// In metres, +X forward, +Y up and +Z to the right of the animal, with
+    /// linear RGB, four joints and weights for each vertex, and
+    /// `surface = [roughness, metalness]`. It stays until the renderer goes.
+    /// A textured model has two `uvs` for each vertex and its `coat`, an sRGB
+    /// picture the vertex colours shade. The renderer closes the picture.
+    ///
+    /// # Errors
+    ///
+    /// A string that says which array does not fit.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "typed arrays cross to wasm one by one"
+    )]
+    #[wasm_bindgen(js_name = faunaModel)]
+    pub fn fauna_model(
+        &self,
+        key: &str,
+        level: u8,
+        bones: u32,
+        positions: &[f32],
+        normals: &[f32],
+        colors: &[f32],
+        indices: &[u32],
+        joints: &[u16],
+        weights: &[f32],
+        surface: &[f32],
+        uvs: &[f32],
+        coat: Option<web_sys::ImageBitmap>,
+    ) -> Result<(), JsValue> {
+        let arrays = fauna::model::Mesh {
+            bones,
+            positions,
+            normals,
+            colors,
+            indices,
+            joints,
+            weights,
+            surface,
+            uvs,
+        };
+        self.with(|inner| {
+            coat.map(Texture::from_bitmap)
+                .transpose()
+                .map_err(|e| e.to_string())
+                .and_then(|coat| fauna::Model::new(&arrays, &inner.avatar_program, coat))
+                .and_then(|model| inner.fauna.models.set(key, level, model))
+                .map_err(|e| format!("fauna model {key:?}: {e}"))
+        })
+    }
+
+    /// One animal of a species, whose model can still follow. It is hidden
+    /// until its first pose.
+    ///
+    /// # Errors
+    ///
+    /// A string when the scene refuses it.
+    #[wasm_bindgen(js_name = faunaSpawn)]
+    pub fn fauna_spawn(&self, key: &str) -> Result<u32, JsValue> {
+        let inner = &mut *self.inner.borrow_mut();
+        (inner.fauna)
+            .spawn(inner.gpu.scene_mut(), key)
+            .map_err(|e| JsValue::from_str(&e))
+    }
+
+    /// Pose an animal with a column-major world matrix for each bone, where
+    /// the focused room is around the origin: x, height and -y of the room.
+    /// Returns whether it is drawn. An empty palette hides it.
+    ///
+    /// # Errors
+    ///
+    /// A string when the palette does not fit the bones of the model.
+    #[wasm_bindgen(js_name = faunaPose)]
+    pub fn fauna_pose(&self, id: u32, level: u8, palette: &[f32]) -> Result<bool, JsValue> {
+        let inner = &mut *self.inner.borrow_mut();
+        (inner.fauna)
+            .pose(inner.gpu.scene_mut(), id, level, palette)
+            .map_err(|e| JsValue::from_str(&format!("fauna pose {id}: {e}")))
+    }
+
+    #[wasm_bindgen(js_name = faunaRemove)]
+    pub fn fauna_remove(&self, id: u32) {
+        let inner = &mut *self.inner.borrow_mut();
+        inner.fauna.remove(inner.gpu.scene_mut(), id);
+    }
+
+    /// Remove all animals. The models stay.
+    #[wasm_bindgen(js_name = faunaClear)]
+    pub fn fauna_clear(&self) {
+        let inner = &mut *self.inner.borrow_mut();
+        inner.fauna.clear(inner.gpu.scene_mut());
+    }
+
+    /// `[floor, water]` heights at a point of the focused room now. NaN where
+    /// there is no ground, or no open water.
+    #[wasm_bindgen(js_name = faunaGround)]
+    pub fn fauna_ground(&self, x: f64, y: f64) -> Vec<f32> {
+        self.inner
+            .borrow()
+            .fauna_ground(x as f32, y as f32)
+            .to_vec()
+    }
+
+    /// Models, animals, drawn animals and their triangles.
+    #[wasm_bindgen(js_name = faunaStats)]
+    pub fn fauna_stats(&self) -> Vec<u32> {
+        let inner = self.inner.borrow();
+        inner.fauna.stats(inner.gpu.scene()).to_vec()
+    }
+
     /// Offscreen RGBA8 of the current camera. Width and height are the first
     /// eight bytes, little-endian, then tightly packed pixels.
     ///
@@ -2349,6 +2460,7 @@ struct Inner {
     pet_signals: companion_cues::Ribbons,
     pet_models: companion_models::Models,
     herd: quadruped::Herd,
+    fauna: fauna::Fauna,
     pet_camera: Option<Portrait>,
     pair: Option<portrait::Pair>,
     pet_warmup: Option<Object3D>,
@@ -2547,6 +2659,7 @@ impl Inner {
             avatar_program,
             flock,
             herd,
+            fauna: Default::default(),
             pet_signals,
             pet_models: Default::default(),
             pet_camera: None,
@@ -2643,6 +2756,7 @@ impl Inner {
         if self.focus == Some((seed, x, y)) {
             return Ok(());
         }
+        self.fauna.hide(self.gpu.scene_mut())?;
         if let Some(field) = &mut self.airfield {
             field.build(&mut self.gpu, seed)?;
             self.focus = Some((seed, x, y));

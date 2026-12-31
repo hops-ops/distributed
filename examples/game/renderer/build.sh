@@ -47,3 +47,7 @@ for dir in ../client/public/mobpit-renderer "$dest"; do
 	cp vesper/motion/sources.json "$dir/vesper/motion/"
 	cp "$packs"/{*.rgba,manifest.json} "$dir/materials/"
 done
+
+# Ambient wildlife: animaJS and three.js at pinned revisions, fetched once
+# into a cache outside the checkout.
+node fauna/bundle.mjs ../client/public/mobpit-renderer "$dest"

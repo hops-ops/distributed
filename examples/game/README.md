@@ -189,8 +189,9 @@ The [room interactions](server/rooms/src/zone/traffic.rs), [architecture](render
 part of that work. No purchased city models or vehicle recordings are required.
 
 Keep the [renderer and material credits](renderer/README.md#pin-and-setup),
-[world shader notices](../../distributed_game_world/THIRD_PARTY_NOTICES.md)
-and [Vesper motion attribution](renderer/vesper/THIRD_PARTY_LICENSES.md) with the demo.
+[world shader notices](../../distributed_game_world/THIRD_PARTY_NOTICES.md),
+[Vesper motion attribution](renderer/vesper/THIRD_PARTY_LICENSES.md)
+and the [animaJS wildlife notices](renderer/fauna/README.md) with the demo.
 The city license covers the new city work only. The existing
 [JavaScript SDK](../../js/README.md) is still marked UNLICENSED.
 

@@ -77,7 +77,8 @@ import { Hud } from '../shared/hud.ts';
 import { Trauma, easeOutCubic } from '../shared/feel.ts';
 import { createMobPitPanels, div } from './panels.ts';
 import { arrivalBearing, BIOME_LIGHT, roomSkyAt } from './presentation.ts';
-import { carrySky } from './sky-settings.ts';
+import { carrySky, weatherPhases } from './sky-settings.ts';
+import { wildlife, type FaunaView } from './wildlife.ts';
 import { activeGamepad, cameraRelative, InputSampler, PAD, rightStick, toAxis } from '../shared/input.ts';
 import {
 	createMobPitClient,
@@ -98,7 +99,7 @@ const STICK_YAW = 2.6;
 const STICK_PITCH = 1.6;
 const CLICK_SLOP_PX = 5;
 
-type PitView = HabitatRenderer & PiecesView & EarthView & {
+type PitView = HabitatRenderer & PiecesView & EarthView & FaunaView & {
 	streetStep?(state: Float64Array, input: Float64Array, seed: number, x: number, y: number, previous: number): Float64Array;
 	setRange(tick: number, fallen: number): void;
 	setFirearm(json: string): void;
@@ -1348,6 +1349,9 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 	let lastStats = -Infinity;
 	const drawn: Drawn[] = [];
 	const audible: Drawn[] = [];
+	// `?wildlife=0` leaves the animals out. `?wildlife=horse,cow` shows those species everywhere.
+	const animals = params.get('wildlife') ?? '';
+	const fauna = habitats && animals !== '0' ? wildlife(new URL('/mobpit-renderer/fauna/', location.origin).href, animals ? { only: animals.split(',') } : {}) : undefined;
 	const seen = new Set<string>();
 	const names = new Map<string, string>();
 	const hits: { row: Drawn; drop: number }[] = [];
@@ -1714,6 +1718,18 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 		}
 		if (flight && me) me.destination = flight.destination();
 		view.sync(JSON.stringify(drawn), elapsedMs);
+		if (fauna) {
+			// Animals notice the players and mobs of their own room, also behind the camera.
+			const local = (row: Drawn) => ({ id: row.k, x: (row.rx - at![0]) * ROOM_SIZE + row.x, y: (row.ry - at![1]) * ROOM_SIZE + row.y });
+			const room = at && roomLayout && lastRoom === here
+				? { seed, x: at[0], y: at[1], size: ROOM_SIZE, biome: roomLayout.biome, city: roomLayout.city.length > 0, obstacles: roomLayout.obstacles }
+				: undefined;
+			fauna.frame(
+				view, room, { hour: view.solarHour(), year: field?.season() ?? living?.read()?.year ?? 0.25, weather: weatherPhases[weather] ?? '' }, dt,
+				room && me ? local(me) : undefined,
+				room ? audible.filter((row) => (row.kind === 'player' || row.kind === 'mob') && row.rx === at![0] && row.ry === at![1]).map(local) : []
+			);
+		}
 		const slow = airfield ? 0 : arms.frame(now, dt, me, audible, elapsedMs / 1000);
 		living?.refresh(view, rendered, me, now, sampler.usingPad);
 		stones.refresh(view, rendered, now, here, seed);
@@ -2008,6 +2024,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 			return sample;
 		},
 		preparation: () => terrain?.stats(),
+		wildlife: fauna,
 		cameraState: () => remounting ? [...remounting.camera] : Array.from(view.cameraState()),
 		setCamera: (alpha: number, beta: number, radius: number) => activeView?.setCamera(alpha, beta, radius),
 		async remountRenderer() {
