@@ -543,28 +543,22 @@ mod postgres {
         }
     }
 
-    /// How a feed comes to be full, and what the planner then believes: that one
-    /// transaction wrote it all, or that hardly a row is in it.
-    const FILLED: [&[&str]; 2] = [
-        &[AT_ONCE, "ANALYZE distributed_read_model_changes"],
-        &[
-            AT_ONCE,
-            "DELETE FROM distributed_read_model_changes WHERE xid <> '0'",
-            "VACUUM (ANALYZE, TRUNCATE off) distributed_read_model_changes",
-            "DO $$ BEGIN FOR n IN 1..16384 LOOP \
-               INSERT INTO distributed_read_model_changes (change) \
-               VALUES ('{\"tables\":[\"todos\"]}'); \
-               COMMIT; END LOOP; END $$",
-        ],
+    /// How a feed comes to be full: one bulk insert, after which the statistics
+    /// say that a transaction's entries are all there are, or many commits.
+    const FILLED: [&str; 2] = [
+        "INSERT INTO distributed_read_model_changes (change) \
+         SELECT '{\"tables\":[\"todos\"]}' FROM generate_series(1, 65536)",
+        "DO $$ BEGIN FOR n IN 1..16384 LOOP \
+           INSERT INTO distributed_read_model_changes (change) \
+           VALUES ('{\"tables\":[\"todos\"]}'); \
+           COMMIT; END LOOP; END $$",
     ];
-    const AT_ONCE: &str = "INSERT INTO distributed_read_model_changes (change) \
-         SELECT '{\"tables\":[\"todos\"]}' FROM generate_series(1, 65536)";
     const ONE: &str = "INSERT INTO distributed_read_model_changes (change) VALUES ('{}')";
 
     /// A full feed, a pool of one connection to it, and a transaction that has
     /// been open since before the first entry.
     async fn full_feed(
-        filled: &[&'static str],
+        filled: &'static str,
     ) -> Option<(impl Sized, sqlx::PgPool, sqlx::PgConnection)> {
         let (schema, here, there) = schema().await?;
         let mut older = there.pool().acquire().await.unwrap().detach();
@@ -575,7 +569,7 @@ mod postgres {
         let pool = one.connect_with(options).await.unwrap();
         let alone = "SET synchronous_commit = off; \
              ALTER TABLE distributed_read_model_changes SET (autovacuum_enabled = off)";
-        for sql in [&[alone], filled].concat() {
+        for sql in [alone, filled, "ANALYZE distributed_read_model_changes"] {
             sqlx::raw_sql(sql).execute(&pool).await.unwrap();
         }
         Some((schema, pool, older))
@@ -595,7 +589,7 @@ mod postgres {
     }
 
     /// Enough for a handful of index lookups, one for each of `ids`, and a few
-    /// blocks for each of `entries`. The full feed has 900.
+    /// blocks for each of `entries`. All of a full feed takes hundreds.
     fn assert_brief(what: &str, before: (i64, i64), after: (i64, i64), ids: usize, entries: usize) {
         assert_eq!(after.0, before.0, "{what} read the whole feed");
         let (blocks, enough) = (after.1 - before.1, 24 + 4 * ids + 8 * entries);
@@ -653,14 +647,17 @@ mod postgres {
                 return;
             };
             // All on the pool's one connection.
-            let prune = async |what| {
+            let mut gone = 0;
+            let mut prune = async |what| {
                 sqlx::raw_sql("BEGIN").execute(&pool).await.unwrap();
                 let before = reads(&mut pool.acquire().await.unwrap()).await;
                 let pruned = sqlx::Postgres::prune(&pool, 1_000, PRUNED_AT_ONCE);
                 let pruned = pruned.await.unwrap() as usize;
                 let after = reads(&mut pool.acquire().await.unwrap()).await;
                 sqlx::raw_sql("COMMIT").execute(&pool).await.unwrap();
-                assert_brief(what, before, after, 0, pruned);
+                // It passes what is gone, until a `VACUUM` has removed that.
+                gone += pruned;
+                assert_brief(what, before, after, 0, gone);
                 pruned
             };
             for _ in 0..10 {
@@ -670,6 +667,8 @@ mod postgres {
             sqlx::raw_sql("COMMIT").execute(&mut older).await.unwrap();
             // Of the entries of one transaction all stay or none.
             sqlx::raw_sql(ONE).execute(&pool).await.unwrap();
+            // A transaction of another test may hold it up as well.
+            while prune("a deletion").await == 0 {}
             for _ in 0..10 {
                 prune("a deletion").await;
             }
