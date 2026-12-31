@@ -269,6 +269,13 @@ async fn check_seed(seed: u64, db: Db, front: Front) -> Coverage {
             for (claim, value) in &subscriber.claims {
                 session.set(*claim, value.clone());
             }
+            // Behind a gateway, each read has a client of every kind.
+            let (differences, pace) = match (clients, index % clients) {
+                (1, _) => (index % 4 != 3, subscriber.pace),
+                (_, 0) => (true, subscriber.pace),
+                (_, 1) => (false, subscriber.pace),
+                _ => (true, Duration::from_millis(120)),
+            };
             View {
                 viewer: Viewer {
                     grants: &roles[subscriber.role],
@@ -284,13 +291,9 @@ async fn check_seed(seed: u64, db: Db, front: Front) -> Coverage {
                     ),
                     false => format!("{{ {} }}", subscriber.read.render()),
                 },
-                differences: index % 4 != 3,
+                differences,
                 shown: None,
-                // Behind a gateway, one client of each subscriber is slow.
-                pace: match index % clients {
-                    2 => Duration::from_millis(120),
-                    _ => subscriber.pace,
-                },
+                pace,
                 answers: Vec::new(),
                 last: None,
                 next: 0,
