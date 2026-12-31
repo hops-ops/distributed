@@ -993,7 +993,7 @@ HTTP each time its stream opens again.
 - When somebody stops the loading of the page (the stop button, `window.stop()`), the
   browser rejects what is under way as if there were no network, and tells the page
   nothing else: the user's own copy is on the screen, marked `unconfirmed`, until the
-  next answer, which is about as long as one request takes.
+  next answer, which is some two seconds and as long as one request takes.
 - WebKit rejects every request while the page is being left, so for 30 seconds from
   `beforeunload` on a missing network is not believed, in any browser. If the network
   goes just then and the page stays, as after a download, the copy comes up to about

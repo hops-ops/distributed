@@ -16,6 +16,8 @@
 import { close, inContext, open, url, wait } from './chromium.mjs';
 
 const LATENCY = 1000;
+/** When a page asks for the first time for what it lost. */
+const ASKED = 2000;
 const away = () => void (location.href = '/alive?6000');
 const failures = [];
 try {
@@ -28,7 +30,7 @@ try {
 				setTimeout(() => window.stop(), 1000);
 			}
 		},
-		{ name: 'window.stop()', begin: () => window.stop(), limit: 1.5 * LATENCY }
+		{ name: 'window.stop()', begin: () => window.stop(), limit: ASKED + 1.5 * LATENCY }
 	]) {
 		await inContext(async (context) => {
 			const before = await open(context, { user: 'ada', session: 'ada' });
