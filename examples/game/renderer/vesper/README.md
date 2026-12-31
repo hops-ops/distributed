@@ -369,9 +369,12 @@ it is. All are duller than their names: an iris returns a third of the light tha
 white beside it does. The lids get no painted shade. The studio darkens them by how little
 sky they see, down to a tenth, and `lighten` takes that away: the brow shades them enough.
 Beside a photograph two hollows were still more than a stop too dark, between the nose and
-the brow and beside the outer corner, and it gives them light that no lamp of ours does. The
-white of the eye on the far side of the nose was half a stop too bright: in the creator
-`vesper_across` takes a third of the light from an eye whose lamp hangs across the nose.
+the brow and beside the outer corner, and it gives them light that no lamp of ours does.
+
+A white is not a hard ball: light spreads in it. Lit as one, it was more than a stop too dark
+on the side of the nose, which looks like grey paint. In the creator it is almost flat to the
+lamps, and what darkens it are the upper lid and, at the outer corner of the eye whose lamp
+hangs across the nose, `vesper_across`.
 
 All of that is for the lamps of the creator. Under the sun of the pit it made two dim smudges
 of the eyes at 3 m: lids without their shade are bands of orange, and a white that is as grey
@@ -384,11 +387,15 @@ from 3 m and in daylight.
 An eye shows every lamp once. In the fitting room the film of tears mirrors the
 [lamps](#the-fitting-rooms-light-and-camera) themselves, so a glint moves with the
 lamp, the head and the gaze, and a lamp that hangs high goes behind the upper lid.
-A photographer's lamp is nearer to the lens than ours, and in the portraits the glint touches
-the pupil. Ours lay at the edge of the iris, so the film sees each lamp 40% closer to the lens.
-A reflector below the face adds a faint, wide glint low in the iris, which is what is
-left when the head turns away from the key. What lies behind the film has no
-highlight of its own. In the pit the sun's is that of the renderer.
+It has to be small. As large as our lamps are, it is a pale disc over half of the pupil, and
+people see a grey pupil. In the [test with photographs](swap) they named that of photographs
+with such a disc as well. So the film sees each lamp from 1.8 times as far away, brighter, and a little lower
+than it hangs. What lies behind the film has no highlight of its own. In the pit the sun's is
+that of the renderer.
+
+In the fitting room someone who comes to rest looks at the camera, if it is before their face,
+and both eyes turn to that one point (`regard` in [travel.rs](../src/render/avatar/travel.rs)).
+Until then the clip has them look around.
 
 A character shades itself. In the pit the sun's two shadow maps do it; in the
 [fitting room](#the-fitting-rooms-light-and-camera) every lamp has a map of its
@@ -418,7 +425,8 @@ hairs drawn [one by one](strands.mjs): the brows, the lashes and the short beard
 Such a hair is a ribbon three times as wide as itself, marked by a `u` below
 zero. The shader works out how much of each pixel the hair in the middle covers,
 so it gets faint instead of flickering, and it is gone where a pixel is wider
-than 2 mm. Locks fray by their height above the skin.
+than 2 mm. The lower lashes hang: when they pointed at whoever stands there, they were a row
+of dots. Locks fray by their height above the skin.
 
 In the creator the ribbons on the locks are only guides. The renderer [grows a
 full head of hair](../src/hair.rs) along them the first time it shows a haircut, and
@@ -581,8 +589,7 @@ dark: look at Kael's eyes after you move one.
   them.
 
 A shader that mirrors the lamps can ask `softbox(lamp, place, ray, rough)`: 0 is the
-key, 1 the rim and 2 a reflector of 110 × 70 cm across from the key, below the face,
-which only mirrors see and which stands for the fill. Place and ray are in world
+key and 1 the rim, both from 1.8 times as far away as they hang. Place and ray are in world
 space. Times the colour of the lamp it is what a mirror shows that way: a rectangle
 with a hot middle, and the wider and fainter the rougher the mirror. It is 0 in the
 pit, and `STAGE` is false there, so that the pit compiles none of this. A software

@@ -243,7 +243,7 @@ impl PitRenderer {
             node.shadow.map_size = Some(1024);
             node.shadow.far = 14.;
         }
-        let stage = GpuBuffer::zeroed(gpu.renderer(), 160, BufferAccess::Uniform).map_err(js)?;
+        let stage = GpuBuffer::zeroed(gpu.renderer(), 112, BufferAccess::Uniform).map_err(js)?;
         let around = include_str!("stage.wgsl");
         // Skin: after the lights, before the programs that read it.
         let scatter = if software {
@@ -370,18 +370,12 @@ impl FittingRoom {
             ground: Color::from_hex(ground),
             intensity,
         });
-        // A reflector stands across from the key, below the face. The fill is from all around,
-        // but what mirrors the room sees the reflector, as bright as if it gave all of it.
-        let board = Vector3::new(-0.83 * setup.key.at.x.signum(), -1., 0.8);
         let panels = [&setup.key, &setup.rim].map(|lamp| (lamp.at, lamp.size));
         // The taps of a shadow (sunlight.wgsl) turn in another order than the lamp moves in, or
         // the frames keep the stripes of one.
         let taps = lens::spread(5 * frame)[0];
-        let mut rows = [[taps as f32, 0., 0., 0.]; 10];
-        for (rows, (at, size)) in rows
-            .chunks_exact_mut(3)
-            .zip(panels.into_iter().chain([(board, [1.1, 0.7])]))
-        {
+        let mut rows = [[taps as f32, 0., 0., 0.]; 7];
+        for (rows, (at, size)) in rows.chunks_exact_mut(3).zip(panels) {
             let [across, along] = halves(at, size);
             for (row, v) in rows.iter_mut().zip([face + at, across, along]) {
                 *row = v.extend(at.length_squared()).as_vec4().to_array();
@@ -523,6 +517,7 @@ impl FittingRoom {
         self.gpu.resize_to_canvas().map_err(js)?;
         let pixels = self.gpu.size();
         let aspect = f64::from(pixels.0) / f64::from(pixels.1.max(1));
+        let camera = self.gpu.camera_node();
         let scene = self.gpu.scene_mut();
         for (i, actor) in self.actors.iter().enumerate() {
             scene.get_mut(actor.mount).map_err(js)?.visible = i == index;
@@ -549,6 +544,7 @@ impl FittingRoom {
             },
             dt,
         );
+        let viewer = scene.get(camera).map_err(js)?.position;
         let moving = pace > 0.;
         self.plain = moving && (self.plain || self.budget < PLAIN);
         self.actors[index]
@@ -564,6 +560,8 @@ impl FittingRoom {
                     reduced: self.reduced,
                     solid: None,
                     contact: None,
+                    // Someone who comes to rest looks up at whoever is there.
+                    viewer: Some((viewer, 1. - pace)),
                 },
                 |_, _| Some(0.),
             )
@@ -649,7 +647,6 @@ impl FittingRoom {
         // the pixel and of the lamp.
         let [x, y] = lens::spread(frame * 27 % 64);
         let beside = lens::on_disc(lens::spread(frame * 11 % 64)).map(|v| v * opening);
-        let camera = self.gpu.camera_node();
         let scene = self.gpu.scene_mut();
         let node = scene.get_mut(camera).map_err(js)?;
         node.position = from;

@@ -21,8 +21,8 @@ const WHITE = [0.62, 0.59, 0.55];
 // fourth colour in the menu stands for both (../src/wardrobe.rs).
 const TONES = {
 	at: [0.41, 0.52, 0.64, 0.76, 0.87],
-	Kael: [[0.215, 0.157, 0.04], [0.28, 0.216, 0.057], [0.22, 0.193, 0.071], [0.178, 0.156, 0.088], [0.155, 0.133, 0.09]],
-	Lyra: [[0.3, 0.235, 0.08], [0.354, 0.307, 0.115], [0.3, 0.267, 0.142], [0.213, 0.182, 0.137], [0.118, 0.092, 0.073]]
+	Kael: [[0.2, 0.157, 0.062], [0.28, 0.216, 0.088], [0.227, 0.193, 0.103], [0.19, 0.156, 0.11], [0.165, 0.133, 0.1]],
+	Lyra: [[0.28, 0.235, 0.108], [0.354, 0.307, 0.155], [0.309, 0.267, 0.175], [0.228, 0.182, 0.15], [0.126, 0.092, 0.08]]
 };
 // In the portraits the eyes look this much further up between the lids than GNM's.
 const UP = (2.5 * Math.PI) / 180;
@@ -152,7 +152,8 @@ function iris(rand, tones, W = 1024, H = 128) {
 		far = blur(height, W, H, 9, 6);
 	const luma = (k) => 0.3 * color[k] + 0.6 * color[k + 1] + 0.1 * color[k + 2];
 	const wide = around(rand, 7, 1),
-		narrow = around(rand, 38, 3);
+		narrow = around(rand, 38, 3),
+		rays = around(rand, 26, 2);
 	for (let j = 0, k = 0; j < H; j++) {
 		const light = Float32Array.from({ length: W }, (_, i) => {
 			const open = 1 - 7 * Math.max(0, near[k + i] - height[k + i]) - 5 * Math.max(0, far[k + i] - height[k + i]);
@@ -167,8 +168,9 @@ function iris(rand, tones, W = 1024, H = 128) {
 			const m = Math.max(0, TONES.at.findLastIndex((v) => v <= at)),
 				next = Math.min(m + 1, TONES.at.length - 1);
 			const part = next > m ? clamp((at - TONES.at[m]) / (TONES.at[next] - TONES.at[m])) : 0;
-			// A cornea and a wet front leave less than half of the contrast of dry fibres.
-			const value = (light[i] / mean) ** 0.5;
+			// What is left of it from half a metre away are the wide ones: every seventh of a turn
+			// or so a lighter ray. A cornea and a wet front leave half of the contrast of the rest.
+			const value = (light[i] / mean) ** 0.6 * (1 + 0.22 * rays(t + 0.05 * narrow(t, out), out));
 			for (let c = 0; c < 3; c++) color[3 * k + c] = WHITE[c] * mix(tones[m][c], tones[next][c], part) * value;
 		}
 	}

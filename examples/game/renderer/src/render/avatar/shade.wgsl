@@ -264,7 +264,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         } else if u.custom[8].w==2. {
             // Lashes are nearly black, whatever the color of the hair, and brown where they
             // are thin.
-            color=mix(vec3(.018,.012,.009)+.04*tint,vec3(.045,.027,.017)+.08*tint,s.uv.y);
+            color=mix(vec3(.018,.012,.009)+.04*tint,vec3(.045,.027,.017)+.08*tint,s.uv.y)*select(1.,.45,STAGE);
         } else if (kind==7. || pigment.w==5.) && !single {
             let edge=smoothstep(.12,.78,s.color.r);
             color=mix(tint*clamp(shade,.25,.78),srgb_input(u.custom[8].rgb)*.67,edge);

@@ -4271,6 +4271,7 @@ impl Inner {
                     dt: elapsed_ms.clamp(0., 100.) * 0.001,
                     reduced: self.clock.reduced,
                     solid,
+                    viewer: None,
                 },
                 |dx, dy| {
                     let [x, y] = [entity.x + dx as f32, entity.y + dy as f32];
