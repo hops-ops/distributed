@@ -3,18 +3,18 @@
 use super::*;
 
 /// How long and deep one is, how high, and how much of that is in the ground, in cells.
-const SIZE: [i16; 2] = [244, 5];
-/// How much shorter it is beside a gate, which stands on something firm.
-const JAMB: i16 = 13;
+pub(super) const SIZE: [i16; 2] = [244, 5];
+/// How much shorter it is beside a gate, for the pier of that.
+pub(super) const JAMB: i16 = 13;
 const HIGH: i16 = 26;
-const FOOT: i16 = 3;
+pub(super) const FOOT: i16 = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Fence {
     pub region: Region,
     /// Of blocks that were cut, and not of what lay in the fields.
     pub cut: bool,
-    /// Whether it ends at the jamb of a gate.
+    /// Whether it ends at the pier of a gate.
     pub gate: bool,
 }
 

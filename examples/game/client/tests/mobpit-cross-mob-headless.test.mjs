@@ -61,6 +61,11 @@ test('a chasing mob follows through a doorway and keeps chasing', { timeout: 300
 			await sleep(1000 / 30);
 		}
 		console.error(`chaser ${chaser.key} at ${chaser.x.toFixed(1)},${chaser.y.toFixed(1)}`);
+		// It only follows from within 10 m of the doorway (`FOLLOW_REACH`), and
+		// a blow holds it up on the way: lead it there first.
+		await walkTo(pit, [], [15, 1.7]);
+		const close = (m) => m.key === chaser.key && m.state === CHASE && Math.hypot(20 - m.x, 1.7 - m.y) < 8;
+		await until(() => mobsIn(pit, 'pit.0.0').some(close), 20_000, 'the chaser near the doorway');
 		const east = await walkThroughDoor(pit, [1, 0]);
 		assert.equal(east.room, 'pit.1.0');
 		// In pit.1.0: keep moving about near the doorway for 15 s.

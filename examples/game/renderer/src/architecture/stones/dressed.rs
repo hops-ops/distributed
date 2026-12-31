@@ -4,7 +4,7 @@
 //! pulled to where matter is left, so that no cube is seen.
 use super::{cell_key, unit, Skin};
 use distributed_game_world::masonry::{
-    turned, Cells, Form, Frame, Material, Piece, Plan, Seat, AROUND, FLUTE, UP, V3,
+    turned, Cells, Form, Frame, Material, Piece, Plan, Seat, AROUND, BARK, FLUTE, UP, V3,
 };
 use game_sim::grid::hash32;
 use std::{collections::HashMap, f32::consts::FRAC_PI_4};
@@ -118,8 +118,14 @@ impl Run {
                 })
             }
             Form::Carved(_) => [0, 1].map(|_| {
+                // A pillow is smoother than what a sculptor made.
+                let of = match (seat.material, far) {
+                    (Material::Glasswool, true) => 16,
+                    (Material::Glasswool, false) => 8,
+                    _ => 4,
+                };
                 vec![Self {
-                    strips: (AROUND / 4) as u8,
+                    strips: (AROUND / of) as u8,
                     ..Self::PLAIN
                 }]
             }),
@@ -263,6 +269,8 @@ impl<'a> Dress<'a> {
             Form::Round { profile, .. } if axis == 2 && self.seat.is_hollow() && voxels[2] > 0. => {
                 size[k] * profile.last().map_or(1., |p| p[1])
             }
+            // The end of a log has bark around it.
+            Form::Round { .. } if axis == 2 && self.seat.paint == BARK => size[k],
             // One does not see where a statue was put together.
             Form::Round { .. } if k < 2 => FAR,
             Form::Carved(_) => FAR,
@@ -458,7 +466,12 @@ impl<'a> Dress<'a> {
         let up = if inside { -1. } else { 0. };
         // Where it is not broken, less than 0: how deep it lies in a fold.
         let deep = match self.seat.form {
-            Form::Carved(relief) if fresh == 0. && axis.is_some_and(|k| k < 2) => {
+            // A pillow has none.
+            Form::Carved(relief)
+                if fresh == 0.
+                    && self.seat.material != Material::Glasswool
+                    && axis.is_some_and(|k| k < 2) =>
+            {
                 let [x, y] = [0, 1].map(|k| p[k] - self.middle[k]);
                 relief.hollow([x, y], at[2] / f32::from(self.seat.grid[2]))
             }

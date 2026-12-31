@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { padCharge } from '../src/mobpit/charges.ts';
 import { FieldPad } from '../src/mobpit/field-pad.ts';
 
 const pad = (...keys) => ({
@@ -23,6 +24,15 @@ test('each field control has one action per press, including after a slide or di
 			assert.equal(input.read(pad(key), false), undefined);
 		}
 	}
+});
+
+test('the left trigger turns a blast into a tunnel and an ability into a demolition charge', () => {
+	const trigger = (value) => ({ buttons: Array.from({ length: 17 }, (_, i) => ({ value: i === 6 ? value : 0 })) });
+	for (const [action, value, charge] of [['blast', 0, 'blast'], ['blast', 0.4, 'blast'], ['blast', 1, 'bore'],
+		['ability', 0, false], ['ability', 0.4, false], ['ability', 1, 'bomb'], ['camera', 1, false], [undefined, 1, false]]) {
+		assert.equal(padCharge(action, trigger(value)), charge, `${action} at ${value}`);
+	}
+	assert.equal(padCharge('blast', undefined), 'blast');
 });
 
 test('holstering a weapon with Up and resuming or replacing a pad cannot trigger a charge', () => {

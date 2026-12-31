@@ -194,8 +194,18 @@ impl<'a> Touch<'a> {
         let at = |t: f32| -> V3 { std::array::from_fn(|k| from[k] + t * way[k]) };
         let mut t = near + 1e-3;
         let first = t;
+        let hit = |t: f32| seat.find(at(t)).filter(|&i| seat.cells.has(i));
         while t < out {
-            if let Some(cell) = seat.find(at(t)).filter(|&i| seat.cells.has(i)) {
+            if let Some(mut cell) = hit(t) {
+                // It went past its face on the last step.
+                let mut before = if t > first { t - STEP } else { t };
+                for _ in 0..5 {
+                    let half = 0.5 * (before + t);
+                    match hit(half) {
+                        Some(i) => (t, cell) = (half, i),
+                        None => before = half,
+                    }
+                }
                 let mut normal = [0.; 3];
                 match side {
                     Some(k) if t == first && seat.form == Form::Block => {

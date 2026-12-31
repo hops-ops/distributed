@@ -56,7 +56,7 @@ import { rarity, readyFrame } from './encounter.ts';
 import { companionHud } from './companion.ts';
 import { companionBuilder } from './companion-preparation.ts';
 import { FieldPad } from './field-pad.ts';
-import { chargeButtons, chargeFireTime, keyboardCharge, type Charge } from './charges.ts';
+import { chargeButtons, chargeFireTime, keyboardCharge, padCharge, type Charge } from './charges.ts';
 import { greeting, petCoat, petKind } from './companion-input.ts';
 import { encounterHud } from './encounter-hud.ts';
 import { combatIndicator, pitButtons } from './combat.ts';
@@ -1150,8 +1150,9 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 		const blocked = airfield || arms.active || arms.pending || arms.modal || paused() || !!living?.browsing() ||
 			document.hidden || !document.hasFocus();
 		const action = fieldPad.read(pad, blocked, companions.open());
-		if (action === 'blast') chargeQueued = pad && pad.buttons[6]?.value >= 0.5 ? 'bore' : 'blast';
-		else if (action || pad?.mapping !== 'standard' || arms.active) companions.onPad(action);
+		const charge = padCharge(action, pad);
+		if (charge) chargeQueued = charge;
+		else if (action !== 'blast' && (action || pad?.mapping !== 'standard' || arms.active)) companions.onPad(action);
 	};
 	let fireQueued = false;
 	let lastFireAt = 0;

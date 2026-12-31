@@ -304,7 +304,7 @@ pub fn key(ctx: &PitRoomContext) -> u32 {
 
 /// The pieces of all that stands in a room, as they were laid, and the seats of the walls
 /// around it. Damage is saved by the number of a seat: what is built of pieces from now on
-/// comes after the steps.
+/// comes after the gates in those.
 pub fn all(
     ctx: &PitRoomContext,
     layout: &PitRoomLayout,
@@ -314,8 +314,8 @@ pub fn all(
     ground: impl Fn(f32, f32) -> Option<f32>,
 ) -> (Option<Plan>, boundary::Sides) {
     let mut all = plan(ctx, sites, village, ground);
-    let walls = boundary::join(ctx, fenced, boundary::half, &mut all);
-    super::village::raise(ctx, layout, &mut all);
+    let steps = |all: &mut _| super::village::raise(ctx, layout, all);
+    let walls = boundary::own(ctx, fenced, &mut all, steps);
     (all, walls)
 }
 
