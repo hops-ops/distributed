@@ -77,9 +77,13 @@ assert_eq!(view.quality().geometry, Tier::Medium);
 assert_eq!(view.quality().lighting, Tier::High);
 ```
 
-The controller takes at least 24 samples, reduces one budget under persistent
-pressure after 1.5 seconds and recovers one level after six seconds of spare
-time. Supply `active_lights` from the current `cluster::Frame::len()` to skip
+The controller normally waits for 24 samples. It can lower one budget after
+1.5 seconds of sustained pressure or restore one after six seconds of spare
+time. Four consecutive frames costing at least 250 ms each can trigger a
+reduction after the same 1.5 seconds. Slow frames stay in the window when
+measured CPU and queue time explain the gap between submissions.
+
+Supply `active_lights` from the current `cluster::Frame::len()` to skip
 light limits that would admit every source observed during the window.
 For example, a view with 90 lights can reduce its list by going directly
 from High to Low. A view with 64 lights can only benefit from other cuts.
