@@ -29,8 +29,16 @@ fn document_engine(db: &Db) -> GraphqlEngine {
 async fn asked(engine: &GraphqlEngine, selection: &str) -> Value {
     let request = Request::new(format!("query {{ {selection} }}"));
     let response = engine.execute(&user_session(), request).await;
-    let response = serde_json::to_value(response).expect("a response");
-    json!({ "data": response["data"], "errors": response["errors"] })
+    answer(&serde_json::to_value(response).expect("a response"))
+}
+
+/// What a response says, but for where in its document a field failed.
+fn answer(response: &Value) -> Value {
+    let mut errors = response["errors"].clone();
+    for error in errors.as_array_mut().into_iter().flatten() {
+        error["locations"].take();
+    }
+    json!({ "data": response["data"], "errors": errors })
 }
 
 fn paths(frame: &Value) -> Vec<String> {
@@ -96,7 +104,12 @@ pub async fn a_changed_row_without_selected_fields_is_followed(db: Db) {
     let second = next_wire_frame(&mut stream).await;
     let wire = second.to_string();
     let followed = follow(Some(&first), second);
-    assert!(followed.is_some(), "the server's own frame: {wire}");
+    let followed = followed.unwrap_or_else(|| panic!("the server's own frame: {wire}"));
+    assert!(!wire.contains("secret"), "{wire}");
+    assert_eq!(
+        followed["data"],
+        asked(&fixture.engine, selection).await["data"]
+    );
 }
 
 /// JSON `null` in a column that is never NULL: a query answers an error. The
@@ -114,22 +127,25 @@ pub async fn a_json_null_is_the_error_it_is_in_a_query(db: Db) {
     let first = next_wire_frame(&mut stream).await;
     assert_eq!(first["data"], asked(&engine, selection).await["data"]);
 
-    db.execute("UPDATE review_documents SET body = 'null'")
-        .await;
-    db.publish_read_model_change(ReadModelChange::new(["review_documents"]));
-    let second = tokio::time::timeout(HUNG, stream.next()).await;
-    let second = second.expect("a frame in time").expect("a frame");
-    let second = serde_json::to_value(second).expect("a response");
-    let query = asked(&engine, selection).await;
-    println!("query: {query}\nframe: {second}");
-    if query["errors"].is_null() {
-        let followed = follow(Some(&first), second).expect("the next frame");
-        assert_eq!(followed["data"], query["data"]);
-    } else {
-        assert!(
-            !second["errors"].is_null(),
-            "a query says {query}, the live query {second}"
-        );
+    // Its errors, and its data without them: neither is a difference, and the
+    // live query goes on.
+    let mut shown = first;
+    for (body, failed, is_difference) in [
+        ("null", true, false),
+        ("2", false, false),
+        ("3", false, true),
+    ] {
+        db.execute(format!("UPDATE review_documents SET body = '{body}'"))
+            .await;
+        db.publish_read_model_change(ReadModelChange::new(["review_documents"]));
+        let frame = tokio::time::timeout(HUNG, stream.next()).await;
+        let frame = json!(frame.expect("a frame in time").expect("a frame"));
+        let query = asked(&engine, selection).await;
+        assert_eq!(query["errors"].is_array(), failed, "{query}");
+        let difference = &distributed_envelope(&frame)["difference"];
+        assert_eq!(difference.is_object(), is_difference, "{frame}");
+        shown = follow(Some(&shown), frame).expect("the next frame");
+        assert_eq!(answer(&shown), query);
     }
 }
 
@@ -216,23 +232,33 @@ pub async fn a_recreated_row_brings_its_new_incarnation(db: Db) {
     assert_eq!(row["incarnation"], "2");
 }
 
-/// A query with two root fields is refused. A subscription is not when both
-/// ask the same: each counts its own frames, so the second is another first.
-pub async fn frames_of_two_root_fields_follow_each_other(db: Db) {
+/// Its frames would be of two results, and none says of which it is. GraphQL
+/// has one root field in a subscription, by whatever name.
+pub async fn a_subscription_with_two_root_fields_is_refused(db: Db) {
     let fixture = protocol_fixture_with_rows(db).await;
-    let document =
-        "subscription { a: causal_query_views { title } b: causal_query_views { title } }";
-    let request = asking_for_differences(document);
-    let mut stream = fixture.engine.execute_stream(&user_session(), request);
-    let first = json!(stream.next().await.expect("a frame"));
-    if first["errors"].is_array() {
-        return; // Refused, as a query is.
+    let one = "causal_query_views { title }";
+    let two = [
+        format!("subscription {{ a: {one} b: {one} }}"),
+        format!("subscription {{ {one} {one} }}"),
+        format!("subscription {{ {one} ...on subscription_root {{ b: {one} }} }}"),
+        format!("query q {{ {one} }} subscription s {{ a: {one} b: {one} }}"),
+    ];
+    for document in two {
+        let mut request = asking_for_differences(&document);
+        if document.contains("query q") {
+            request = request.operation_name("s");
+        }
+        let stream = fixture.engine.execute_stream(&user_session(), request);
+        let frames: Vec<_> = stream.collect().await;
+        let [refused] = frames.as_slice() else {
+            panic!("{document}: {frames:?}");
+        };
+        assert_eq!(
+            refused.errors[0].message, "a subscription has exactly one root field",
+            "{document}"
+        );
+        assert_eq!(refused.data, async_graphql::Value::Null);
     }
-    let second = next_wire_frame(&mut stream).await;
-    assert!(
-        follow(Some(&first), second.clone()).is_some(),
-        "{second} does not follow {first}"
-    );
 }
 
 /// What a commit did to rows the read does not show comes with a difference

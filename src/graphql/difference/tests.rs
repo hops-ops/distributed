@@ -145,13 +145,36 @@ fn shown(rows: &[Row], list: bool, identified: bool) -> Shown {
     }
 }
 
+/// The selection of `depth` levels of rows below the root: a document is a
+/// column like any other.
+fn selection(key: &str, depth: u32) -> SelectionNode {
+    let member = |key: &str, children| SelectionNode {
+        response_key: key.into(),
+        field_name: key.into(),
+        args: BTreeMap::new(),
+        children,
+    };
+    let mut children = vec![member("title", vec![]), member("document", vec![])];
+    if depth > 0 {
+        let aggregate = member("aggregate", vec![member("count", vec![])]);
+        let nodes = selection("nodes", depth - 1);
+        children.extend([
+            selection("author", depth - 1),
+            selection("comments", depth - 1),
+            member("comments_aggregate", vec![aggregate, nodes]),
+        ]);
+    }
+    member(key, children)
+}
+
 fn compare(last: &Shown, next: &Shown) -> Option<Change> {
-    let (_, outline) = difference(None, &last.value, &last.snapshot);
-    let (change, after) = difference(Some(&outline), &next.value, &next.snapshot);
-    // What comparing leaves behind is what outlining alone does.
+    let nested = Nested::of(&selection("rows", 3));
+    let outlined = |shown: &Shown| difference(None, &shown.value, &nested, &shown.snapshot).1;
+    let last = outlined(last);
+    let (change, after) = difference(Some(&last), &next.value, &nested, &next.snapshot);
     assert_eq!(
         after,
-        difference(None, &next.value, &next.snapshot).1,
+        outlined(next),
         "the outline depends on what came before"
     );
     change
@@ -272,17 +295,41 @@ fn a_row_that_stays_brings_only_what_changed() {
     );
 }
 
-/// A reader refuses a change of a member that the object does not have.
+/// However much of it stays as it was: it is a value of a column.
 #[test]
-fn a_document_with_other_members_is_another_one() {
+fn a_document_that_changes_is_sent_whole() {
     let mut last = plain(1, "a");
-    last.document = json!({ "a": 1 });
-    let mut next = last.clone();
-    next.document = json!({ "b": 1 });
-    assert_eq!(
-        sent(&[last], &[next]),
-        json!({ "items": [[0, { "fields": { "document": { "value": { "b": 1 } } } }]] })
-    );
+    for (before, after) in [
+        (
+            json!({ "a": 1, "b": [1, 2] }),
+            json!({ "a": 1, "b": [1, 3] }),
+        ),
+        (json!([1, 2, 3]), json!([1, 2])),
+        (json!({}), json!([])),
+    ] {
+        last.document = before;
+        let mut next = last.clone();
+        next.document = after;
+        assert_eq!(
+            sent(&[last.clone()], &[next.clone()]),
+            json!({ "items": [[0, { "fields": { "document": { "value": next.document } } }]] })
+        );
+    }
+}
+
+/// Neither does it say more of the last result than one hash.
+#[test]
+fn an_outline_has_one_hash_for_a_document() {
+    let mut row = plain(1, "a");
+    let hashes = |row: &Row| {
+        let shown = shown(&[row.clone()], true, true);
+        let nested = Nested::of(&selection("rows", 1));
+        let (_, outline) = difference(None, &shown.value, &nested, &shown.snapshot);
+        outline.values.len() + outline.places.len()
+    };
+    let small = hashes(&row);
+    row.document = json!({ "a": [{ "b": 1 }, { "c": [1, 2, 3] }], "d": { "e": {} } });
+    assert_eq!(hashes(&row), small);
 }
 
 #[test]
@@ -358,6 +405,18 @@ fn a_change_of_another_result_is_refused() {
         json!({ "items": [[0, { "items": [] }]] }),
         json!({ "items": [[0, { "fields": { "hidden": { "value": 1 } } }]] }),
         json!({ "fields": {} }),
+        // An item is taken once.
+        json!({ "items": [[0, 1], [0, 1]] }),
+        json!({ "items": [[1, 1], [0, 2]] }),
+        json!({ "items": [[0, 2], [1, { "fields": {} }]] }),
+        json!({ "items": [[0, 0]] }),
+        // A new item is no change, and a list is no row.
+        json!({ "items": [{ "fields": {} }] }),
+        json!({ "items": [{ "items": [] }] }),
+        json!({ "items": [[0, { "fields": { "comments": { "fields": {} } } }]] }),
+        json!({ "items": [[0, { "fields": {
+            "comments_aggregate": { "fields": {}, "revision": ["1", "2"] },
+        } }]] }),
     ] {
         let change: Change = serde_json::from_value(change).unwrap();
         assert_eq!(applied(&two, Some(change)), None);
@@ -420,6 +479,47 @@ fn a_reader_follows_frames_in_order_only() {
     let unnumbered = follow(Some(&second), complete(None, "e")).unwrap();
     assert_eq!(title(&unnumbered), "e");
     assert_eq!(follow(Some(&unnumbered), retitled(3, "x")), None);
+    assert_eq!(follow(Some(&unnumbered), retitled(1, "x")), None);
+
+    // What is no difference at all is no complete frame either.
+    for change in [
+        json!({ "items": [[-1, 1]] }),
+        json!({ "items": [[0.5, 1]] }),
+        json!({ "items": [[0, -1]] }),
+        json!({ "items": 1 }),
+    ] {
+        assert_eq!(follow(Some(&first), changed(2, change)), None);
+    }
+}
+
+/// The frame of a subscription that asked, for a response with `errors`.
+fn next(followed: &mut Followed, frame: Json, errors: &[&str]) -> (u64, bool) {
+    let data = Value::from_json(frame["data"].clone()).unwrap();
+    let mut response = Response::new(data);
+    let errors = errors.iter();
+    response.errors = errors
+        .map(|error| async_graphql::ServerError::new(*error, None))
+        .collect();
+    let mut envelope = serde_json::from_value(frame["extensions"]["distributed"].clone()).unwrap();
+    let difference = followed.next(&response, &mut envelope);
+    let live = envelope.live.unwrap();
+    let number = live.frame.unwrap();
+    assert!(difference
+        .as_ref()
+        .is_none_or(|difference| difference.frame == number));
+    (number, difference.is_some())
+}
+
+#[test]
+fn an_answer_with_errors_is_sent_complete_and_so_is_the_next() {
+    let mut followed = Followed::default();
+    let mut send =
+        |title: &str, errors: &[&str]| next(&mut followed, complete(None, title), errors);
+    assert_eq!(send("a", &[]), (1, false));
+    assert_eq!(send("b", &[]), (2, true));
+    assert_eq!(send("c", &["a field has no value"]), (3, false));
+    assert_eq!(send("d", &[]), (4, false));
+    assert_eq!(send("e", &[]), (5, true));
 }
 
 /// Subscriptions for the browser's reader to follow: each frame as it is sent

@@ -88,9 +88,8 @@ impl Pages {
             takes: self.takes,
         };
         let resume = RequestedLiveResume::Absent;
-        let record = Box::new(|_: &LiveFrame<()>, _: Option<&_>| Ok(()));
         self.registry
-            .subscribe(&self.hub, org, resume, false, || page, record)
+            .subscribe(&self.hub, org, resume, || page, Box::new(|_| Ok(())))
     }
 
     /// Follow the pages of `orgs`, each of which has its first frame.

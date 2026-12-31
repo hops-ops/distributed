@@ -15,20 +15,14 @@
 //!    execution began after the subscriber's own last one, is taken as is;
 //!    otherwise (the subscriber joined between frames, or skipped one while it
 //!    was slow) the subscriber executes once from its own cursors.
-//! 4. A subscriber that asked for differences is sent what changed, when its
-//!    last frame is the one the producer compared with, and the complete frame
-//!    otherwise. The difference is found once for all; each subscriber numbers
-//!    its own frames.
 //!
 //! Neither executing nor publishing waits on a subscriber: the entry holds
 //! only the latest frame, so a slow subscriber skips frames instead of
 //! stalling the others. Once every subscriber has taken it the entry holds no
 //! frame at all: an idle read keeps which changes alter its result, not the
-//! result. If a subscriber asked for differences, it also keeps an outline of
-//! the result: its hashes. At most `live_concurrency` live executions (first
-//! reads, refreshes and catch-ups) run at once per engine, those of reads that
-//! a change singled out first, and reads of one statement together
-//! ([`queue`]).
+//! result. At most `live_concurrency` live executions (first reads, refreshes
+//! and catch-ups) run at once per engine, those of reads that a change singled
+//! out first, and reads of one statement together ([`queue`]).
 //!
 //! A failed execution is terminal (`docs/live-query-delivery.md`): a failed
 //! shared execution ends every subscriber of the entry with that one error,
@@ -42,7 +36,7 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::hash::Hash;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, LazyLock, Mutex, Weak};
 use std::task::{Context, Poll};
 use std::time::Duration;
@@ -55,16 +49,12 @@ use tokio::time::Instant;
 
 use crate::read_model::ReadModelChange;
 
-use super::compile::{BindValue, QueryPlan, SqlPlan};
-use super::difference::{difference, Change, Outline};
+use super::compile::{BindValue, QueryPlan, SelectionNode, SqlPlan};
 use super::engine::EngineInner;
 use super::execute::{execute_plans, ExecuteError, Executed, ProtocolEvidence, ProtocolRead};
 use super::external_roots::{ExternalKey, ExternalRead};
 use super::live_engine::{HeldRows, Interest, LiveEngine, Offer, ReadId, RowRead, Scan};
-use super::protocol::{
-    DistributedDifference, DistributedLiveMode, ProtocolResponseAccumulator, RequestedLiveResume,
-    TokenScope,
-};
+use super::protocol::{ProtocolResponseAccumulator, RequestedLiveResume, TokenScope};
 use super::schema::client_error;
 use super::surface::Surface;
 
@@ -284,26 +274,10 @@ pub(crate) trait LiveRead: Send + Sync + 'static {
     fn interest(&self, _held: &Self::Held) -> Interest {
         Interest::any_change()
     }
-
-    /// What tells the rows of a frame apart, so that the next one can say what
-    /// changed. A read without it sends complete frames only.
-    fn evidence(_meta: &Self::Meta) -> Option<&ProtocolEvidence> {
-        None
-    }
 }
 
-/// Records a frame's metadata into one subscriber's response envelope, and
-/// returns the value of the response. With a difference from the subscriber's
-/// last frame, it may record that instead of the frame.
-pub(crate) type Record<M> =
-    Box<dyn FnMut(&LiveFrame<M>, Option<&Difference>) -> LiveResult<Value> + Send>;
-
-/// What a published frame shows that the one before it did not.
-pub(crate) struct Difference {
-    /// The hash of the frame before it.
-    base: u64,
-    change: Option<Change>,
-}
+/// Records a frame's metadata into one subscriber's response envelope.
+pub(crate) type Record<M> = Box<dyn FnMut(&M) -> Result<(), async_graphql::Error> + Send>;
 
 /// The live registries of one engine, sharing one execution bound.
 pub(crate) struct LiveRegistries {
@@ -344,8 +318,6 @@ struct Published<M> {
     resumed: RequestedLiveResume,
     span: Span,
     result: LiveResult<LiveFrame<M>>,
-    /// For the subscribers that asked, when the two frames can be compared.
-    difference: Option<Difference>,
 }
 
 /// What a producer and its subscribers share.
@@ -355,8 +327,6 @@ struct Shared<R: LiveRead> {
     /// is its own.
     alone: AtomicBool,
     queue: Arc<Queue<R>>,
-    /// A subscriber has asked for differences.
-    differences: AtomicBool,
 }
 
 impl<K, R> LiveRegistry<K, R>
@@ -372,14 +342,12 @@ where
     }
 
     /// Follow the live read `key`, creating it from `read` when nobody does
-    /// yet. `resume` is where this subscriber's first frame replays from, and
-    /// `differences` whether `record` can use one.
+    /// yet. `resume` is where this subscriber's first frame replays from.
     pub(crate) fn subscribe(
         &self,
         hub: &ChangeHub,
         key: K,
         resume: RequestedLiveResume,
-        differences: bool,
         read: impl FnOnce() -> R,
         record: Record<R::Meta>,
     ) -> LiveQueryStream {
@@ -397,7 +365,6 @@ where
                     read: read(),
                     alone: AtomicBool::new(false),
                     queue: Arc::clone(&self.queue),
-                    differences: AtomicBool::new(differences),
                 });
                 entries.insert(
                     Arc::clone(&key),
@@ -418,9 +385,6 @@ where
             }
         };
         drop(entries);
-        if differences {
-            shared.differences.store(true, Ordering::Relaxed);
-        }
         let subscriber = Subscriber {
             shared,
             frames,
@@ -476,8 +440,6 @@ where
         let mut resume = first;
         let mut started = Instant::now();
         let mut last: Option<R::Held> = None;
-        // The last frame's hash and outline.
-        let mut outline: Option<(u64, Outline)> = None;
         loop {
             let mut reason = Reason::Other;
             let mut interest = None;
@@ -523,35 +485,13 @@ where
                 Err(error) => return self.retire(Some(error)),
             };
             let resumed = std::mem::replace(&mut resume, frame.next.clone());
-            let difference = self.compare(&mut outline, &frame);
             self.publish(Published {
                 resumed,
                 span: execution.span,
                 result: Ok(frame),
-                difference,
             });
             last = Some(held);
         }
-    }
-
-    /// What `frame` shows that the last one did not, for the subscribers that
-    /// asked. `None` when there is nothing to compare it with, or it has
-    /// nothing in common with it.
-    fn compare(
-        &self,
-        last: &mut Option<(u64, Outline)>,
-        frame: &LiveFrame<R::Meta>,
-    ) -> Option<Difference> {
-        let same = last.as_ref().is_some_and(|(hash, _)| *hash == frame.hash);
-        if same || !self.shared.differences.load(Ordering::Relaxed) {
-            return None;
-        }
-        let evidence = R::evidence(&frame.meta)?;
-        let outlined = last.as_ref().map(|(_, outline)| outline);
-        let (change, outline) = difference(outlined, &frame.value, &evidence.snapshot);
-        let (base, _) = last.replace((frame.hash, outline))?;
-        let whole = matches!(change, Some(Change::Whole { .. }));
-        (!whole).then_some(Difference { base, change })
     }
 
     /// Run `work` unless every subscriber leaves first (`None`: stop).
@@ -586,7 +526,6 @@ where
                 resumed: RequestedLiveResume::Absent,
                 span: Span::default(),
                 result: Err(error),
-                difference: None,
             });
         }
         self.remove(&mut entries);
@@ -626,7 +565,6 @@ impl<R: LiveRead> Subscriber<R> {
         loop {
             let own;
             let published;
-            let mut difference = None;
             let result = if std::mem::take(&mut self.own_first) {
                 own = self.execute_own(Reason::Other).await;
                 &own
@@ -640,7 +578,6 @@ impl<R: LiveRead> Subscriber<R> {
                 };
                 let newer = self.own.before(published.span);
                 if published.result.is_err() || newer && published.resumed == self.resume {
-                    difference = published.difference.as_ref();
                     &published.result
                 } else if published.span.before(self.own) {
                     continue;
@@ -663,12 +600,12 @@ impl<R: LiveRead> Subscriber<R> {
             if self.last_hash == Some(frame.hash) {
                 continue;
             }
-            // Only of use to a subscriber that has the frame it starts from.
-            let difference = difference.filter(|from| self.last_hash == Some(from.base));
+            if let Err(error) = (self.record)(&frame.meta) {
+                self.done = true;
+                return Some(Err(error));
+            }
             self.last_hash = Some(frame.hash);
-            let value = (self.record)(frame, difference);
-            self.done = value.is_err();
-            return Some(value);
+            return Some(Ok(frame.value.clone()));
         }
     }
 
@@ -696,6 +633,9 @@ impl<R: LiveRead> Subscriber<R> {
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub(crate) struct PlanKey {
     role: String,
+    /// What the document calls the root field: the evidence of a row starts
+    /// with it, and the SQL has nothing of it.
+    root: String,
     sql: Arc<str>,
     binds: Vec<BindValue>,
     tables: Vec<String>,
@@ -755,10 +695,6 @@ impl LiveRead for PlanRead {
             (Some(routed), Some(held)) => routed.rows.touched_by(held, change),
             _ => names_a_table(change, &self.plan.tables_touched),
         }
-    }
-
-    fn evidence(meta: &Self::Meta) -> Option<&ProtocolEvidence> {
-        meta.as_ref()
     }
 }
 
@@ -858,6 +794,7 @@ pub(crate) fn live_query_stream(
     inner: &Arc<EngineInner>,
     role: String,
     plan: QueryPlan,
+    selection: &SelectionNode,
     protocol: Option<ProtocolResponseAccumulator>,
 ) -> Result<LiveQueryStream, async_graphql::Error> {
     let plan: Arc<SqlPlan> = match plan {
@@ -884,53 +821,27 @@ pub(crate) fn live_query_stream(
                 client_error("INTERNAL", "authorized GraphQL role surface is unavailable")
             })?;
             let scope = accumulator.token_scope().map_err(|_| evidence_failed())?;
+            accumulator.show(selection).map_err(|_| evidence_failed())?;
             Some((role_surface, Arc::new(scope)))
         }
     };
     let key = PlanKey {
         role,
+        root: selection.response_key.clone(),
         sql: Arc::clone(&plan.sql),
         binds: plan.binds.clone(),
         tables: plan.tables_touched.clone(),
         bytes_hex_paths: plan.bytes_hex_paths.clone(),
         protocol: shared_protocol.as_ref().map(|(_, scope)| Arc::clone(scope)),
     };
-    let differences = protocol
-        .as_ref()
-        .is_some_and(ProtocolResponseAccumulator::wants_differences);
-    // The frames sent to this subscriber, when it asked for differences.
-    let mut sent = 0;
-    let record: Record<Option<ProtocolEvidence>> = Box::new(move |frame, difference| {
+    let record: Record<Option<ProtocolEvidence>> = Box::new(move |evidence| {
         let Some(protocol) = &protocol else {
-            return Ok(frame.value.clone());
+            return Ok(());
         };
-        let ProtocolEvidence { snapshot, live } =
-            frame.meta.as_ref().ok_or_else(evidence_failed)?;
-        let mut live = live.clone();
-        if let (true, Some(live)) = (differences, &mut live) {
-            sent += 1;
-            live.frame = Some(sent);
-            // A resumable frame that is a reset does not follow another one.
-            let follows = !live.reset || live.mode == DistributedLiveMode::Snapshot;
-            if let Some(difference) = difference.filter(|_| follows) {
-                let records = snapshot.records.iter().filter(|row| row.path.is_none());
-                protocol
-                    .record_difference(DistributedDifference {
-                        frame: sent,
-                        change: difference.change.clone(),
-                        records: records.cloned().collect(),
-                        indexes: snapshot.indexes.clone(),
-                        observations: snapshot.observations.clone(),
-                    })
-                    .map_err(|_| evidence_failed())?;
-                // The value of a list that is not sent.
-                return Ok(Value::List(Vec::new()));
-            }
-        }
+        let evidence = evidence.as_ref().ok_or_else(evidence_failed)?;
         protocol
-            .record_query_metadata(snapshot.clone(), live)
-            .map_err(|_| evidence_failed())?;
-        Ok(frame.value.clone())
+            .record_query_metadata(evidence.snapshot.clone(), evidence.live.clone())
+            .map_err(|_| evidence_failed())
     });
     let read = || PlanRead {
         inner: Arc::clone(inner),
@@ -940,10 +851,10 @@ pub(crate) fn live_query_stream(
     Ok(inner
         .live
         .plans
-        .subscribe(&inner.change_hub, key, resume, differences, read, record))
+        .subscribe(&inner.change_hub, key, resume, read, record))
 }
 
-fn evidence_failed() -> async_graphql::Error {
+pub(super) fn evidence_failed() -> async_graphql::Error {
     client_error("INTERNAL", "query evidence encoding failed")
 }
 

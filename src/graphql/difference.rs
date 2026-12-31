@@ -1,15 +1,15 @@
-//! What changed between two results of one live read.
+//! What changed between two frames of one subscription.
 //!
 //! A subscriber that asks for differences gets, after a complete frame, only
-//! what changed: [`difference`] finds it, and [`follow`] is a reader that puts
+//! what changed: [`Followed`] finds it, and [`follow`] is a reader that puts
 //! the next complete frame together again. `docs/live-query-delivery.md` is
 //! the contract and `js/src/difference.ts` the browser's reader.
 //!
 //! # What a difference may carry
 //!
-//! Both results are what the database answered to the same compiled read, for
-//! one role and one set of claims. Every value and every row's evidence in a
-//! difference is copied out of the next result, so it holds nothing that the
+//! Both frames are complete responses that GraphQL resolved for this one
+//! subscriber, as if it had not asked. Every value and every row's evidence in
+//! a difference is copied out of the next one, so it holds nothing that the
 //! complete frame would not. A row that left is just not taken along: the
 //! difference does not say whether it was deleted, changed or hidden.
 //!
@@ -24,12 +24,13 @@
 use std::collections::{BTreeMap, HashMap};
 use std::hash::BuildHasher;
 
-use async_graphql::{Name, Value};
+use async_graphql::{Name, Response, Value};
 use serde::{Deserialize, Serialize};
 
+use super::compile::SelectionNode;
 use super::protocol::{
-    DistributedDifferenceV1, DistributedEnvelopeV1, DistributedQuerySnapshot,
-    DistributedRecordRevision,
+    DistributedDifference, DistributedDifferenceV1, DistributedEnvelopeV1, DistributedLiveMode,
+    DistributedQuerySnapshot, DistributedRecordRevision,
 };
 use super::subscribe::{hash_json, KEYS};
 
@@ -68,14 +69,96 @@ pub(crate) enum Item {
     New(Change),
 }
 
+/// What a subscriber that asked for differences was sent, as far as its next
+/// frame depends on it.
+#[derive(Debug, Default)]
+pub(crate) struct Followed {
+    /// How many frames.
+    frames: u64,
+    nested: Nested,
+    last: Option<Outline>,
+}
+
+impl Followed {
+    /// Every frame shows `selection`, a root field.
+    pub(crate) fn show(&mut self, selection: &SelectionNode) {
+        self.nested = Nested::of(selection);
+    }
+
+    /// Number the next frame, which is `response` with `envelope`, and say
+    /// what changed since the last one. `None` when it is to be sent complete:
+    /// the subscriber has nothing that it follows, or nothing in common with
+    /// it.
+    pub(crate) fn next(
+        &mut self,
+        response: &Response,
+        envelope: &mut DistributedEnvelopeV1,
+    ) -> Option<DistributedDifference> {
+        let last = self.last.take();
+        let (live, snapshot) = (envelope.live.as_mut()?, envelope.snapshot.as_mut()?);
+        self.frames += 1;
+        live.frame = Some(self.frames);
+        let Value::Object(data) = &response.data else {
+            return None;
+        };
+        // A difference has no place for errors, and values are missing where
+        // they are. A subscription has one root field.
+        let value = data
+            .values()
+            .next()
+            .filter(|_| response.errors.is_empty())?;
+        let (change, outline) = difference(last.as_ref(), value, &self.nested, snapshot);
+        self.last = Some(outline);
+        // A resumable frame that is a reset does not follow another one.
+        let follows = last.is_some() && (!live.reset || live.mode == DistributedLiveMode::Snapshot);
+        if !follows || matches!(change, Some(Change::Whole { .. })) {
+            return None;
+        }
+        let nowhere = snapshot.records.iter().filter(|row| row.path.is_none());
+        Some(DistributedDifference {
+            frame: self.frames,
+            change,
+            records: nowhere.cloned().collect(),
+            indexes: std::mem::take(&mut snapshot.indexes),
+            observations: std::mem::take(&mut snapshot.observations),
+        })
+    }
+}
+
+/// The members of an object that are objects or lists of them, by response
+/// key. Every other one, a JSON column as well as a number, is one value that
+/// changes as a whole: GraphQL selects fields of the former and none of the
+/// latter.
+#[derive(Debug, Default)]
+struct Nested(Vec<(Name, Nested)>);
+
+impl Nested {
+    fn of(selection: &SelectionNode) -> Self {
+        let members = selection.children.iter();
+        let nested = members.filter(|member| !member.children.is_empty());
+        Self(
+            nested
+                .map(|member| (Name::new(&member.response_key), Self::of(member)))
+                .collect(),
+        )
+    }
+
+    fn below(&self, key: &Name) -> Option<&Self> {
+        let mut members = self.0.iter();
+        members
+            .find(|(member, _)| member == key)
+            .map(|(_, nested)| nested)
+    }
+}
+
 /// What [`difference`] has to know of the last result: a 64-bit hash of each
-/// value with its place. An origin keeps one for each distinct live read, so
-/// it has to be small (`docs/live/memory.md`). Two values with one hash would
-/// hide a change, which is as unlikely as in the hash gate of
-/// `super::subscribe`: the hashes are keyed, so nobody can look for such
-/// values.
+/// value with its place. An origin keeps one for each subscriber that asked,
+/// so it has to be small (`docs/live/memory.md`). Two values with one hash
+/// would hide a change (`docs/live-query-delivery.md` says until when), which
+/// is as unlikely as in the hash gate of `super::subscribe`: the hashes are
+/// keyed, so nobody can look for such values.
 #[derive(Debug, Default, PartialEq)]
-pub(crate) struct Outline {
+struct Outline {
     /// Values and rows' revisions, sorted.
     values: Box<[u64]>,
     /// The objects and lists that a change can go into, sorted: an object
@@ -87,9 +170,10 @@ pub(crate) struct Outline {
 /// as it was or there is no last one; and the outline of `value`. A
 /// [`Change::Whole`] means that the two have nothing in common, not even what
 /// kind of evidence they carry: send a complete frame.
-pub(crate) fn difference(
+fn difference(
     last: Option<&Outline>,
     value: &Value,
+    nested: &Nested,
     snapshot: &DistributedQuerySnapshot,
 ) -> (Option<Change>, Outline) {
     let records = by_path(&snapshot.records);
@@ -108,7 +192,7 @@ pub(crate) fn difference(
         records: &records,
         depth: 1,
     };
-    let change = walk.visit(value, rows, place, last.is_some());
+    let change = walk.visit(value, Some(nested), rows, place, last.is_some());
     walk.values.sort_unstable();
     walk.places.sort_unstable();
     let outline = Outline {
@@ -188,13 +272,25 @@ struct Walk<'a> {
 }
 
 impl Walk<'_> {
-    fn visit(&mut self, value: &Value, rows: Rows<'_>, place: u64, known: bool) -> Option<Change> {
-        match value {
-            Value::Object(fields) => match self.object(fields, rows, place, 0, known) {
-                Some((_, change)) => change,
-                None => known.then(|| rows.whole(value)),
-            },
-            Value::List(items) if !items.is_empty() => self.list(value, items, rows, place, known),
+    /// `nested` is absent for what changes as a whole.
+    fn visit(
+        &mut self,
+        value: &Value,
+        nested: Option<&Nested>,
+        rows: Rows<'_>,
+        place: u64,
+        known: bool,
+    ) -> Option<Change> {
+        match (value, nested) {
+            (Value::Object(fields), Some(nested)) => {
+                match self.object(fields, nested, rows, place, 0, known) {
+                    Some((_, change)) => change,
+                    None => known.then(|| rows.whole(value)),
+                }
+            }
+            (Value::List(items), Some(nested)) if !items.is_empty() => {
+                self.list(value, items, nested, rows, place, known)
+            }
             _ => {
                 let had = self.had(KEYS.hash_one((place, hash_json(value))));
                 (known && !had).then(|| rows.whole(value))
@@ -222,6 +318,7 @@ impl Walk<'_> {
     fn object(
         &mut self,
         fields: &async_graphql::indexmap::IndexMap<Name, Value>,
+        nested: &Nested,
         rows: Rows<'_>,
         place: u64,
         at: usize,
@@ -235,7 +332,8 @@ impl Walk<'_> {
         let mut changed = BTreeMap::new();
         for (key, value) in fields {
             let place = KEYS.hash_one((place, key.as_str()));
-            if let Some(change) = self.visit(value, rows.below(key), place, was.is_some()) {
+            let (nested, rows) = (nested.below(key), rows.below(key));
+            if let Some(change) = self.visit(value, nested, rows, place, was.is_some()) {
                 changed.insert(key.clone(), change);
             }
         }
@@ -260,6 +358,7 @@ impl Walk<'_> {
         &mut self,
         value: &Value,
         items: &[Value],
+        nested: &Nested,
         rows: Rows<'_>,
         place: u64,
         known: bool,
@@ -281,7 +380,7 @@ impl Walk<'_> {
             let place = KEYS.hash_one((place, identity, *nth));
             *nth += 1;
             let met = match row {
-                Some((_, fields)) => self.object(fields, rows, place, at, had.is_some()),
+                Some((_, fields)) => self.object(fields, nested, rows, place, at, had.is_some()),
                 None => self.was(place, at).map(|was| (was, None)),
             };
             if had.is_none() {
@@ -338,7 +437,11 @@ fn apply(
             if fields.keys().any(|key| !old.contains_key(key)) {
                 return None;
             }
-            if let Some(row) = rows.own() {
+            let row = rows.own();
+            if row.is_none() && revision.is_some() {
+                return None;
+            }
+            if let Some(row) = row {
                 let revision = revision.clone();
                 let (incarnation, revision) =
                     revision.unwrap_or_else(|| (row.incarnation.clone(), row.revision.clone()));
@@ -359,10 +462,12 @@ fn apply(
             Some(Value::Object(next))
         }
         (Some(Change::Items { items }), Value::List(old)) => {
+            // An item that is taken is there no more.
+            let mut left: Vec<_> = old.iter().map(Some).collect();
             let mut next = Vec::new();
             let mut add = |at: Option<usize>, change: Option<&Change>| {
                 let (value, rows) = match at {
-                    Some(at) => (old.get(at)?, rows.below(&at.to_string())),
+                    Some(at) => (left.get_mut(at)?.take()?, rows.below(&at.to_string())),
                     None => (
                         &Value::Null,
                         Rows {
@@ -379,6 +484,7 @@ fn apply(
             };
             for item in items {
                 match item {
+                    Item::Same(_, 0) => return None,
                     Item::Same(from, count) => {
                         (0..*count).try_for_each(|n| add(Some(from.checked_add(n)?), None))?;
                     }
@@ -395,8 +501,9 @@ fn apply(
 /// Follow a live query that was asked for differences, one response at a time:
 /// `frame` itself when it is complete, or `last`, the complete frame before
 /// it, with what `frame` says changed. `None` when `frame` is not the one
-/// after `last`, because one was lost, repeated or overtaken: the reader has to
-/// subscribe again, and the first frame of a subscription is complete.
+/// after `last`, because one was lost, repeated or overtaken, or its change is
+/// none of `last`: the reader has to subscribe again, and the first frame of a
+/// subscription is complete.
 pub fn follow(
     last: Option<&serde_json::Value>,
     frame: serde_json::Value,
@@ -411,13 +518,14 @@ pub fn follow(
     let expected = live.and_then(|live| live.frame).unwrap_or(0) + 1;
 
     let protocol = &frame["extensions"]["distributed"];
-    let Ok(DistributedDifferenceV1 { difference, .. }) = serde_json::from_value(protocol.clone())
-    else {
+    if protocol.get("difference").is_none() {
         let number = protocol["live"]["frame"].as_u64();
         return number
             .is_none_or(|number| number == expected)
             .then_some(frame);
-    };
+    }
+    let DistributedDifferenceV1 { difference, .. } =
+        serde_json::from_value(protocol.clone()).ok()?;
     let (last, mut envelope) = last.filter(|_| difference.frame == expected)?;
     let (snapshot, live) = (envelope.snapshot.as_mut()?, envelope.live.as_mut()?);
 
@@ -433,7 +541,8 @@ pub fn follow(
     let change = difference.change.as_ref();
     let value = apply(change, &value, rows, &mut path, &mut records)?;
 
-    live.frame = Some(difference.frame);
+    // Nothing follows a frame that was not counted.
+    live.frame.replace(difference.frame)?;
     live.reset = !snapshot.indexes_comparable;
     live.cursors = difference
         .indexes

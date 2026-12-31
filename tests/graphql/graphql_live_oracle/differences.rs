@@ -176,47 +176,23 @@ async fn each_subscriber_of_one_execution_counts_its_own_frames() {
     }
 }
 
+/// A difference is from what this subscriber was sent last.
 #[tokio::test]
-async fn a_subscriber_that_missed_a_result_gets_the_next_one_whole() {
+async fn a_subscriber_that_missed_a_result_gets_the_difference_to_the_next() {
     for (writes, policy) in modes() {
         let mut table = Table::new(writes, policy).await;
         let (mut quick, mut slow) = (table.subscribe(true), table.subscribe(true));
         quick.next().await;
         slow.next().await;
-        for (level, number) in [(1000, 2), (2000, 3)] {
-            table.set_level(30, level).await;
-            // A frame for each commit: `slow` does not look, and misses one.
+        for (row, number) in [(10, 2), (20, 3), (30, 4)] {
+            table.set_level(row, 1000).await;
+            // A frame for each commit: `slow` does not look.
             assert_eq!(kind(&quick.next().await), (Some(number), true));
         }
-        assert_eq!(kind(&slow.next().await), (Some(2), false));
-        assert_eq!(slow.level(30), 2000);
-
-        table.set_level(30, 3000).await;
+        assert_eq!(kind(&slow.next().await), (Some(2), true));
         assert_eq!(
-            kind(&slow.next().await),
-            (Some(3), true),
-            "it has caught up"
+            slow.shown.as_ref().unwrap()["data"],
+            quick.shown.unwrap()["data"]
         );
-        assert_eq!(slow.level(30), 3000);
-    }
-}
-
-/// The producer keeps nothing to compare with until someone asks.
-#[tokio::test]
-async fn whoever_asks_first_gets_differences_from_a_running_read() {
-    for (writes, policy) in modes() {
-        let mut table = Table::new(writes, policy).await;
-        let mut plain = table.subscribe(false);
-        plain.next().await;
-        let mut asking = table.subscribe(true);
-        asking.next().await;
-        for (number, is_difference) in [(2, false), (3, true), (4, true)] {
-            let level = 1000 * number as i64;
-            table.set_level(30, level).await;
-            assert_eq!(kind(&plain.next().await), (None, false));
-            let frame = asking.next().await;
-            assert_eq!(kind(&frame), (Some(number), is_difference));
-            assert_eq!(asking.level(30), level);
-        }
     }
 }

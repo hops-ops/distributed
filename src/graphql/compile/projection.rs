@@ -10,9 +10,7 @@ use crate::table::{ColumnType, TableSchema};
 use super::super::engine::EngineInner;
 use super::super::filter::{CmpOp, FilterExpr, LitValue, Operand, Truth};
 use super::super::live_engine::RowRead;
-use super::super::naming::{
-    aggregate_fields_type_name, aggregate_type_name, is_valid_graphql_name,
-};
+use super::super::naming::is_valid_graphql_name;
 use super::binds::{operand_to_bind, value_to_bind, BindValue};
 use super::dialect::{placeholder, SqlDialect};
 use super::evidence::{
@@ -586,15 +584,6 @@ pub(super) fn validate_response_key(key: &str) -> Result<(), CompileError> {
     }
 }
 
-/// `__typename` as a member of the projected object. The schema answers it for
-/// a complete result by itself; a difference takes new rows from this one.
-fn typename_pair(member: &SelectionNode, name: &str) -> Result<(String, String), CompileError> {
-    if member.response_key != member.field_name {
-        validate_response_key(&member.response_key)?;
-    }
-    Ok((member.response_key.clone(), format!("'{name}'")))
-}
-
 fn page_offset(args: &BTreeMap<String, Value>) -> u64 {
     args.get("offset").and_then(value_as_u64).unwrap_or(0)
 }
@@ -677,19 +666,13 @@ pub(super) fn compile_aggregate<'a>(
     let mut rows = Rows::default();
     for member in &selection.children {
         match member.field_name.as_str() {
-            "__typename" => {
-                let name = aggregate_type_name(scan.schema);
-                pairs.push(typename_pair(member, &name)?);
-            }
+            "__typename" => {}
             "aggregate" => {
                 validate_response_key(&member.response_key)?;
                 let mut metrics = Vec::new();
                 for metric in &member.children {
                     match metric.field_name.as_str() {
-                        "__typename" => {
-                            let name = aggregate_fields_type_name(scan.schema);
-                            metrics.push(typename_pair(metric, &name)?);
-                        }
+                        "__typename" => {}
                         "count" => {
                             validate_response_key(&metric.response_key)?;
                             let rows = scan.visible_rows(
@@ -797,31 +780,8 @@ pub(super) fn compile_object_projection<'a>(
             format!("{path_prefix}.{response_key}")
         }
     };
-    let column_pair = |column: &crate::table::TableColumn,
-                       response_key: &str,
-                       bytes_paths: &mut Vec<String>|
-     -> Result<(String, String), CompileError> {
-        let expr = column_json_expr(inner.dialect, alias, column);
-        if matches!(column.column_type, ColumnType::Bytes)
-            && matches!(inner.dialect, SqlDialect::Sqlite)
-        {
-            bytes_paths.push(path(response_key));
-        }
-        validate_response_key(response_key)?;
-        Ok((response_key.to_string(), expr))
-    };
-
-    // No selection set: every column the privilege may read.
-    if selection.children.is_empty() {
-        for column in schema.columns.iter().filter(|c| !c.skipped) {
-            if scan.allows_column(&column.column_name) {
-                pairs.push(column_pair(column, &column.column_name, bytes_paths)?);
-            }
-        }
-    }
     for child in &selection.children {
         if child.field_name == "__typename" {
-            pairs.push(typename_pair(child, &scan.grant.object_name)?);
             continue;
         }
         if let Some(column) = schema
@@ -836,7 +796,14 @@ pub(super) fn compile_object_projection<'a>(
                     column.column_name, schema.model_name
                 )));
             }
-            pairs.push(column_pair(column, &child.response_key, bytes_paths)?);
+            validate_response_key(&child.response_key)?;
+            if matches!(column.column_type, ColumnType::Bytes)
+                && matches!(inner.dialect, SqlDialect::Sqlite)
+            {
+                bytes_paths.push(path(&child.response_key));
+            }
+            let expr = column_json_expr(inner.dialect, alias, column);
+            pairs.push((child.response_key.clone(), expr));
             continue;
         }
         let relationship = |name: &str| schema.relationships.iter().find(|r| r.field_name == name);
