@@ -26,7 +26,7 @@ use super::*;
 use crate::graphql::compile::{
     compile_query, CompileError, QueryPlan, RootKind, SelectionNode, SqlPlan,
 };
-use crate::graphql::execute::execute_plan;
+use crate::graphql::execute::{execute_plan, execute_plans};
 use crate::graphql::filter::{claim, col, rel, CmpOp, LitValue, Operand};
 use crate::graphql::live_engine::HeldRows;
 use crate::read_model::RelationalReadModelIncludes;
@@ -829,6 +829,9 @@ struct Seen {
     declined: usize,
     /// … or executed for nothing.
     vain: usize,
+    /// Reads that executed as one statement with another and got another
+    /// answer than it.
+    joined: usize,
 }
 
 const ROLES: [&str; 3] = ["a", "b", "c"];
@@ -867,6 +870,30 @@ fn build(
     builder
         .build()
         .unwrap_or_else(|error| panic!("{error:?}\n{log}"))
+}
+
+/// As many reads as one statement may hold, each of one of `plans`, get what
+/// they get alone.
+async fn joined_as_alone(inner: &EngineInner, plans: &[&SqlPlan], about: &str) -> usize {
+    let (sql, from) = (&plans[0].sql, plans[0].reads_from);
+    let most = most_together(sql.len(), plans[0].binds.len(), from).max(1);
+    let together: Vec<_> = plans.iter().copied().cycle().take(most).collect();
+    let joined = execute_plans(inner, &inner.pool, true, &together, None).await;
+    let joined = joined.unwrap_or_else(|error| panic!("{most} of {from}: {error}\n{about}\n{sql}"));
+    let mut alone = Vec::new();
+    for plan in plans {
+        let (shows, held) = run(inner, plan, about).await;
+        alone.push((shows, format!("{held:?}")));
+    }
+    for (joined, (plan, alone)) in joined.into_iter().zip(plans.iter().zip(&alone).cycle()) {
+        let joined = (
+            joined.value.into_json().unwrap(),
+            format!("{:?}", joined.held),
+        );
+        assert_eq!(&joined, alone, "{about}\n{}\n{:?}", plan.sql, plan.binds);
+    }
+    let alone = &alone[..plans.len().min(most)];
+    alone.windows(2).filter(|two| two[0] != two[1]).count()
 }
 
 async fn check_seed<S>(
@@ -937,6 +964,10 @@ where
     while published.try_recv().is_ok() {}
 
     let mut lives = Vec::new();
+    let their = &mut Rng {
+        state: !seed,
+        ..*rng
+    };
     for _ in 0..10 {
         let role = *rng.pick(&ROLES);
         let mut session = session(role, "r0", 0);
@@ -981,6 +1012,21 @@ where
         let interest = live.interest();
         assert!(live.changes.next(&interest).now_or_never().is_none());
         live.shows = fresh;
+        let others: Vec<_> = (0..3)
+            .filter_map(|_| {
+                for (claim, value) in self::claims(their) {
+                    session.set(claim, value);
+                }
+                let kind = RootKind::Live;
+                match compile_query(inner, &session, role, model, kind, &selection) {
+                    Ok(QueryPlan::Sql(plan)) if plan.sql == live.plan.sql => Some(plan),
+                    _ => None,
+                }
+            })
+            .collect();
+        let plans = [&live.plan].into_iter().chain(&others);
+        let plans: Vec<&SqlPlan> = plans.map(|plan| &**plan).collect();
+        seen.joined += joined_as_alone(inner, &plans, &live.about).await;
         lives.push(live);
     }
 
@@ -1081,6 +1127,7 @@ fn report(seen: &[Seen]) {
         total.unoffered += seen.unoffered;
         total.declined += seen.declined;
         total.vain += seen.vain;
+        total.joined += seen.joined;
     }
     println!("{seeds} seeds: {total:?}");
 }
