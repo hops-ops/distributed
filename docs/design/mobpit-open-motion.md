@@ -46,6 +46,11 @@ simultaneous punch request. The defender can still cover through the
 punch after it starts. Both fighters recover before a new exchange.
 Computer opponents select commands from the previous state.
 
+Link directly to a drill with `?move=shoulder`. Add `swap=1` for Lyra
+as player one and `tick=67` to [pause at impact](http://localhost:5173/mobpit/sparring/?move=shoulder&swap=1&tick=67).
+A tick is one 30 Hz simulation step. Seeking replays both players'
+inputs from the start. **Swap** preserves the selected tick.
+
 ## What the game ships
 
 The [packer](../../examples/game/renderer/vesper/motion/sparring/pack.mjs)

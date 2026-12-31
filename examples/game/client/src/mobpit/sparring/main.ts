@@ -291,8 +291,13 @@ function failure(error: unknown) {
 async function boot() {
 	mat = await mount(canvas, text => label('#detail', text));
 	loaded = true;
-	const requested = new URLSearchParams(location.search).get('move');
-	reset(moves.find(m => m.id === requested));
+	const query = new URLSearchParams(location.search);
+	const requested = moves.find(m => m.id === query.get('move'));
+	swap = !!requested && query.get('swap') === '1';
+	reset(requested);
+	// Review links replay the drill up to a simulation tick, just like the slider.
+	const tick = query.get('tick');
+	if (requested && tick && /^\d+$/.test(tick)) seek(Number(tick));
 	requestAnimationFrame(render);
 }
 void boot().catch(failure);

@@ -33,12 +33,19 @@ test('Open Mat plays both roles through the rules, including counter windows and
 		if (/Invalid CommandBuffer|does not match the size of the other attachments/.test(m.text())) errors.push(m.text());
 	});
 	page.on('websocket', ws => { if (new URL(ws.url()).pathname.startsWith('/zones/')) errors.push(ws.url()); });
-	await page.goto(server.resolvedUrls.local[0] + 'mobpit/sparring/?move=shoulder');
+	await page.goto(server.resolvedUrls.local[0] + 'mobpit/sparring/?move=shoulder&swap=1&tick=67');
 	const stage = page.locator('#stage');
 	const time = page.locator('#timeline');
 	await page.waitForFunction(() => document.querySelector('#overlay').hidden || document.querySelector('#heading').textContent.startsWith('Unable'));
 	assert.ok(await page.locator('#overlay').isHidden(), await page.locator('#detail').textContent());
 	assert.equal(await page.locator('#tag').textContent(), 'Shoulder throw');
+	assert.equal(await page.locator('#p1 h2').textContent(), 'Lyra');
+	assert.equal(await page.locator('#pause').getAttribute('aria-label'), 'Resume');
+	assert.equal(await time.inputValue(), '67');
+	assert.equal(await page.locator('#beat:visible').textContent(), 'Shoulder throw');
+	await page.locator('#swap').click();
+	assert.equal(await page.locator('#p1 h2').textContent(), 'Kael');
+	assert.equal(await time.inputValue(), '67');
 
 	// Each timeline input runs the same controller sequence as continuous
 	// playback. Check what actually scored, including parries and reversals.
