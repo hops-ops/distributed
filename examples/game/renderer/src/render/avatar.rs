@@ -90,6 +90,18 @@ impl Programs {
         Arc::new(material)
     }
 
+    /// Each vertex layout is one more shader to translate too. So whatever the plainer
+    /// shadings draw has the one of the players. A GPU keeps the smaller meshes.
+    pub(super) fn layout(
+        &self,
+        geometry: super::BufferGeometry,
+    ) -> Result<super::BufferGeometry, String> {
+        match self.shading {
+            Shading::Full => Ok(geometry),
+            Shading::Standard | Shading::Albedo => compact::pack(geometry),
+        }
+    }
+
     /// Each combination of maps is one more shader to translate, and this is a
     /// long one. So every part has all of them, plain where its model has none.
     fn dress(&self, material: &mut Material) {
