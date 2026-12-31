@@ -12,11 +12,11 @@ fn polished(c:Cut,kind:i32)->Finish{
     let dent=grains(q.zxy,.012);
     let sugar=grains(q,.0024);
     let flake=smoothstep(.64,.84,lump.x)*.016*r.z;
-    let joint=mortar(c,.0012+.0016*(dent.x-.4)*fine(c,.012)+flake,.007,mix(.004,.014,r.x));
+    let joint=mortar(c,.0020+.0016*(dent.x-.4)*fine(c,.012)+flake,.007,mix(.004,.014,r.x));
 
     // Honey, as iron in it rusts, and white where it is still pure.
-    var color=mix(vec3(.715,.650,.550),vec3(.740,.710,.655),.7*r.x+.3*broad.x);
-    color*=mix(.93,1.05,r.w);
+    var color=mix(vec3(.665,.590,.505),vec3(.700,.650,.595),.7*r.x+.3*broad.x);
+    color*=mix(.84,1.05,r.w);
     // Mica lies in nearly level sheets, some of them bent a little. Few of the
     // veins are wider than a line.
     let lie=c.high+.10*(broad.y-.5)+.018*(lump.y-.5)+.22*(r.y-.5)*(q.x+q.y)+3.*c.tone;
@@ -39,16 +39,22 @@ fn polished(c:Cut,kind:i32)->Finish{
     let ragged=.46*scale.x+.24*lump.z+.18*mix(.5,dent.x,fine(c,.012))+.12*mix(.5,sugar.y,fine(c,.0024));
     // A thin skin as golden as honey grew on it. It comes off in scales, and the
     // stone below is pale. Few of them hold the rust of iron.
-    let skin=smoothstep(-.02,.05,ragged-mix(.62,.34,zone.y))*out*old;
-    color=mix(color,color*vec3(.94,.82,.65),(.45+.40*scale.y)*skin);
-    let rust=smoothstep(.0,.06,ragged-mix(.78,.50,smoothstep(.45,.75,zone.z)))*skin;
-    color=mix(color,color*vec3(.86,.62,.40),(.20+.40*scale.z)*rust);
+    let skin=smoothstep(-.06,.12,ragged-mix(.58,.30,zone.y))*out*old;
+    color=mix(color,color*vec3(.94,.82,.68),(.45+.40*scale.y)*skin);
+    // That runs down with the rain, in streaks as wide as a hand.
+    let streak=grains(at*(1.-.93*down),.085);
+    let rust=smoothstep(.0,.16,.55*streak.x+.25*scale.x+.20*lump.z-mix(.72,.48,smoothstep(.40,.75,zone.z)))*skin;
+    color=mix(color,color*vec3(.95,.66,.40),(.25+.45*streak.z)*rust);
     // Where no rain gets, soot and gypsum made a dark crust: under a ledge, and
     // in runs down some of the faces.
     let under=1.-smoothstep(-.50,-.10,c.up);
     let runs=smoothstep(.55,.78,zone.x)*smoothstep(.42,.66,.6*run.x+.4*scale.y);
-    let crust=smoothstep(0.,.05,ragged-mix(.80,.46,max(.85*under*(.4+zone.y),runs)))*step(.0001,c.below+under)*out*old;
-    color=mix(color,color*vec3(.42,.37,.31),(.40+.45*dent.y)*crust);
+    let crust=smoothstep(0.,.12,ragged-mix(.80,.46,max(.85*under*(.4+zone.y),runs)))*step(.0001,c.below+under)*out*old;
+    color=mix(color,color*vec3(.44,.45,.47),(.40+.45*dent.y)*crust);
+    // The eaves keep the rain off all that is above the columns, 5.6 m up: it is grey.
+    let eaves=smoothstep(5.60,5.75,c.high)*(1.-smoothstep(.2,.6,c.up))*out*old;
+    let soot=smoothstep(.28,.72,.45*streak.y+.30*scale.y+.25*mix(.5,run.y,fine(c,.060)));
+    color=mix(color,dot(color,vec3(.24,.68,.08))*vec3(.52,.49,.46),eaves*(.15+.55*soot));
     // The paint of something round is how many flutes run up it, as many on each
     // quarter. Dirt stays in their hollows.
     if c.paint>=4 && c.below>0. {

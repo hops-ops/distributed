@@ -5408,8 +5408,8 @@ impl Inner {
             self.training.as_mut().and_then(|site| site.warmup.take())
         };
         if let Some(env) = &self.environment {
-            self.rays
-                .update(env.cycle.sun.sun, env.air.wetness, self.first_person);
+            let (sun, wet) = (env.cycle.sun.sun, env.air.wetness);
+            self.rays.update(sun, wet, env.house(), self.first_person);
         }
         let output = if self.environment.is_some() {
             CanvasOutput::Retained

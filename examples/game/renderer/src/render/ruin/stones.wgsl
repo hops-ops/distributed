@@ -80,7 +80,10 @@ fn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32>{return p;}
 // 1 within `wide` of the edge of a face, and less where that is finer than a
 // pixel.
 fn joint(c:Cut,wide:f32)->f32{
-    return (1.-smoothstep(wide-.5*c.pixel,wide+.5*c.pixel+.0008,c.edge))*min(1.,2.5*wide/c.pixel);
+    return line(c,wide,c.edge);
+}
+fn line(c:Cut,wide:f32,far:f32)->f32{
+    return (1.-smoothstep(wide-.5*c.pixel,wide+.5*c.pixel+.0008,far))*min(1.,2.5*wide/c.pixel);
 }
 // How visible something of that size still is.
 fn fine(c:Cut,size:f32)->f32{return 1.-smoothstep(.3,.9,c.pixel/size);}
@@ -110,11 +113,12 @@ fn rim(half:vec2<f32>,on:vec2<f32>,worn:f32)->f32{
     let turn=max(vec2(worn)-far,vec2(0.));
     return select(min(far.x,far.y),worn-length(turn),min(turn.x,turn.y)>0.);
 }
-// To the closest edge along which nothing was laid, or far away.
-fn free(c:Cut)->f32{
-    let far=vec4(c.half+c.on,c.half-c.on)+9.*(1.-vec4(c.bare%2.,floor(.5*c.bare)));
+// To the closest edge along which nothing was laid (1) or something was (0), or far away.
+fn nearest(c:Cut,bare:f32)->f32{
+    let far=vec4(c.half+c.on,c.half-c.on)+9.*abs(bare-vec4(c.bare%2.,floor(.5*c.bare)));
     return min(min(far.x,far.y),min(far.z,far.w));
 }
+fn free(c:Cut)->f32{return nearest(c,1.);}
 // The mortar between two pieces. It lies behind their faces, so one sees it
 // from aside less than from in front, and their edges cast a shadow on it.
 struct Bed {

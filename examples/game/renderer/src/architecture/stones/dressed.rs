@@ -936,7 +936,7 @@ impl Skin {
 /// side of it, along the other two axes in the order of their length, [`BARE`] at the lower
 /// end and twice that at the upper one.
 fn bare(plan: &Plan, seat: &Seat, order: [usize; 3], near: &[u16]) -> [[[f32; 2]; 2]; 3] {
-    if seat.form != Form::Block || !seat.material.is_stone() {
+    if seat.form != Form::Block || !(seat.material.is_stone() || seat.material.is_wood()) {
         return Default::default();
     }
     let ends = seat.ends().map(|p| p.map(i32::from));

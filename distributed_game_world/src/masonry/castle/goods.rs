@@ -6,7 +6,7 @@ use super::{
 };
 use crate::masonry::{
     about,
-    furniture::{CASK, JUG, LINEN, MUG, RED, STRAW},
+    furniture::{CASK, JUG, LINEN, MUG, RED, SACKING, STRAW},
     house::{
         carpentry::parts,
         chimney::{BOWL, PIPE, SHADE},
@@ -332,9 +332,9 @@ impl Plan {
     /// A sack of straw to sleep on, with a blanket.
     fn pallet(&mut self, on: u16) {
         for (at, size, paint, form) in [
-            ([-850, -330, 0], [1700, 660, 170], STRAW, Form::Block),
+            ([-850, -330, 0], [1700, 660, 170], SACKING, pillow::sack()),
             ([-820, -260, 170], [340, 520, 90], LINEN, pillow::lying()),
-            ([-420, -335, 170], [1180, 670, 26], RED, Form::Block),
+            ([-420, -335, 170], [1180, 670, 26], RED, pillow::sack()),
         ] {
             let seat = Seat::new(at, size, Glasswool).form(form);
             self.seats.push(seat.on(on).paint(paint));

@@ -1279,6 +1279,7 @@ pub(super) async fn looks(
     ]
     .join("\n");
     let made = [
+        &crate::architecture::letters::shader(),
         include_str!("ruin/materials.wgsl"),
         include_str!("ruin/rubble.wgsl"),
         include_str!("ruin/ashlar.wgsl"),
