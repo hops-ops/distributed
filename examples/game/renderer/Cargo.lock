@@ -232,6 +232,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "distributed_game_denoiser"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "thiserror 2.0.21",
+ "wgpu",
+]
+
+[[package]]
 name = "distributed_game_macros"
 version = "0.1.0"
 dependencies = [
@@ -831,6 +840,7 @@ dependencies = [
  "bytemuck",
  "console_error_panic_hook",
  "distributed_game",
+ "distributed_game_denoiser",
  "distributed_game_three",
  "distributed_game_world",
  "futures-util",
