@@ -1383,6 +1383,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount, soil }:
 		telemetry.reset();
 	}, { signal });
 	const shadowMode = params.get('shadows');
+	const denoise = params.get('denoise');
 	let detailShadows = shadowTier >= 2;
 	const graphics = document.createElement('label');
 	graphics.className = 'pit-graphics';

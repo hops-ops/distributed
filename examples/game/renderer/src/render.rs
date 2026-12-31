@@ -2886,12 +2886,13 @@ impl Inner {
         };
         let inputs = environment.as_ref().map(|e| [&e.field, e.local.buffer()]);
         let climate = inputs.as_ref();
+        let surroundings = around(climate);
         let (avatar_program, flock, herd, pet_signals) = futures_util::try_join!(
             avatar::Programs::new(
                 &gpu,
                 habitats || airfield,
-                around(climate),
-                climate.as_slice(),
+                &surroundings,
+                climate.map_or(&[], |inputs| inputs.as_slice()),
                 None
             ),
             raptor::Flock::new(&gpu, climate),
