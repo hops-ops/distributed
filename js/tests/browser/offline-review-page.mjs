@@ -8,7 +8,7 @@ import { Service, artifact } from '../fixtures/offline-world.mjs';
  * Open a page for `user`. Whose session it is says `session` or, without it,
  * the browser (`localStorage.session`), as a cookie would. `shift`: how far the
  * clock of this page is ahead. `opening`: how long the disk takes to open the
- * database. `latency`: how long a request takes.
+ * database. `latency`: how long an answer is under way.
  */
 window.start = ({ user, session, shift = 0, opening = 0, latency = 0 }, queries) => {
 	const { now } = Date;
@@ -30,8 +30,9 @@ window.start = ({ user, session, shift = 0, opening = 0, latency = 0 }, queries)
 	const replica = createDistributedReplica({
 		transport: {
 			async fetch(request) {
-				await fetch(`/alive?${latency}`, { cache: 'no-store' });
+				// The server has answered by now; it is the answer that is under way.
 				const whose = session ?? localStorage.getItem('session');
+				await fetch(`/alive?${latency}`, { cache: 'no-store' });
 				if (whose === null) throw new GraphqlHttpError(401);
 				return service.answer(whose, request.artifact.id.slice('query:'.length));
 			}

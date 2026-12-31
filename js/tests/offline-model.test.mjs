@@ -339,14 +339,17 @@ class Judge {
 		for (const known of this.live) {
 			const { page } = known;
 			for (const query of page.queries) this.#screen(known, query);
-			const { opened, causes } = known.stores.at(-1);
+			const { opened, causes, user } = known.stores.at(-1);
 			const { status, reason } = page.state;
+			// An answer that the replica let go, for it had a later one, is none.
+			const other = ![undefined, user].includes(page.replica.scope?.user);
+			const due = [...causes].filter((cause) => cause !== 'user-mismatch' || other);
 			const excuse = {
 				replaced: this.#raises.some(({ order, tab }) => order > opened && tab !== page.tab),
 				'storage-failed': this.full > opened || this.#world.profile.fail.put !== undefined
 			};
 			if (status === 'off') assert.ok(causes.has(reason) || excuse[reason], `off: ${reason}`);
-			else assert.deepEqual([...causes], [], `a page is ${status}`);
+			else assert.deepEqual(due, [], `a page is ${status}`);
 		}
 	}
 

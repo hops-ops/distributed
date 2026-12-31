@@ -41,9 +41,11 @@ try {
 	}
 	console.log(`four tabs of two users at once, ${rounds} times: one owner, only their rows (${kept} queries kept)`);
 
-	// ada signs out while three more tabs of hers open: slowly, and with other clocks.
+	// ada signs out while three more tabs of hers open, with a slow disk, a slow
+	// network and other clocks. The server has answered some of them before.
 	const HOUR = 3_600_000;
-	const outcomes = { answered: 0, late: 0 };
+	const pick = (values) => values[Math.floor(Math.random() * values.length)];
+	const outcomes = { answered: 0, late: 0, underway: 0 };
 	for (let round = 0; round < rounds * 2; round += 1) {
 		await inContext(async (context) => {
 			const first = await context.newPage();
@@ -60,33 +62,45 @@ try {
 			await wait(250);
 			assert.equal((await read(first)).user, 'ada');
 			const at = Date.now() + 150;
-			const shifts = [[-HOUR, 0, HOUR], [-500, 500, 0], [HOUR, -HOUR, -HOUR]][round % 3];
-			const openings = [[0, 0, 0], [0, 120, 400], [400, 400, 0], [30, 60, 90]][round % 4];
+			const each = tabs.map(() => ({
+				shift: pick([-HOUR, -500, 0, 500, HOUR]),
+				opening: pick([0, 0, 30, 120, 400]),
+				latency: pick([0, 0, 40, 150, 300])
+			}));
+			const signOut = pick([4, 20, 40, 90, 200]) + (round % 12);
 			await Promise.all([
-				...tabs.map((page, tab) => page.evaluate(async ([at, shift, opening]) => {
+				...tabs.map((page, tab) => page.evaluate(async ([at, given]) => {
 					while (Date.now() < at) await new Promise((r) => setTimeout(r, 0));
-					start({ user: 'ada', shift, opening }, ['all', 'open']);
-				}, [at, shifts[tab], openings[tab]])),
+					start({ user: 'ada', ...given }, ['all', 'open']);
+				}, [at, each[tab]])),
 				first.evaluate(async (at) => {
 					while (Date.now() < at) await new Promise((r) => setTimeout(r, 0));
 					localStorage.removeItem('session');
 					await offline.signOut();
-				}, at + (round % 5 === 0 ? 200 : 4) + (round % 12))
+				}, at + signOut)
 			]);
-			const answered = await Promise.all(tabs.map((page) => page.evaluate(() => shown().includes('ada/'))));
+			const hers = (page) => page.evaluate(() => shown().includes('ada/'));
+			const answered = await Promise.all(tabs.map(hers));
 			// Longer than the store waits before it asks again.
 			await wait(2_600);
+			const heard = await Promise.all(tabs.map(hers));
 			outcomes.answered += answered.filter(Boolean).length;
-			outcomes.late += openings.filter((opening) => opening > 200).length;
+			outcomes.underway += heard.filter((has, tab) => has && !answered[tab]).length;
+			outcomes.late += each.filter(({ opening }) => opening > 200).length;
 			const { user, queries } = await read(first);
-			assert.deepEqual([user, queries], [undefined, 0], `round ${round}: a copy outlived its sign-out`);
+			assert.deepEqual(
+				[user, queries],
+				[undefined, 0],
+				`round ${round}: a copy outlived its sign-out after ${signOut} ms, ${JSON.stringify(each)}`
+			);
 		});
 	}
 	console.log(
 		`sign-out while three tabs of ada's open, ${rounds * 2} times, with clocks up to an hour apart: no copy left ` +
-			`(${outcomes.answered} tabs had their answers, ${outcomes.late} opened the database 400 ms late)`
+			`(${outcomes.answered} tabs had their answers, ${outcomes.underway} got them afterwards, ` +
+			`${outcomes.late} opened the database 400 ms late)`
 	);
-	assert.ok(outcomes.answered > 0 && outcomes.late > 0);
+	for (const [what, times] of Object.entries(outcomes)) assert.ok(times > 0, what);
 } finally {
 	await close();
 }
