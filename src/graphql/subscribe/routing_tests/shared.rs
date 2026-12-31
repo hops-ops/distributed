@@ -43,7 +43,7 @@ fn notes(engine: &GraphqlEngine) -> Arc<QueryProjectorRuntime> {
 
 /// Write `mutation`, an upsert, as the projector of the notes does.
 async fn project(
-    store: &(impl ProjectionProtocolStore + ProjectionProtocolInspect),
+    store: &(impl ProjectionProtocolInspect),
     engine: &GraphqlEngine,
     mutation: TableMutation,
 ) {
@@ -171,7 +171,7 @@ fn user_id(user: usize) -> String {
 /// they watch cost what they did.
 async fn a_change_costs_one_execution_whoever_watches<DB>(
     pool: &sqlx::Pool<DB>,
-    store: &(impl ProjectionProtocolStore + ProjectionProtocolInspect),
+    store: &(impl ProjectionProtocolInspect),
     builder: GraphqlEngineBuilder,
     counts: &[usize],
 ) where
@@ -223,7 +223,7 @@ async fn a_change_costs_one_execution_whoever_watches<DB>(
 /// changes has its frame, and what it costs the database.
 async fn measure<DB>(
     pool: &sqlx::Pool<DB>,
-    store: &(impl ProjectionProtocolStore + ProjectionProtocolInspect),
+    store: &(impl ProjectionProtocolInspect),
     builder: GraphqlEngineBuilder,
 ) where
     DB: sqlx::Database,
