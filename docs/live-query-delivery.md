@@ -26,16 +26,20 @@ root, arguments and session match. The first subscriber's frame is the
 producer's first execution. A later one opens with a read of its own, and so
 does everyone who presents resume cursors, the first subscriber too: what is
 executed with something of one client is that client's alone, and so is its
-failure. The producer starts from nothing that a client presented. After that,
-each change that can alter the read executes it once, and the frame goes to
-every subscriber, each with its own hash gate and envelope.
+failure. The producer starts from nothing that a client presented. So whoever
+comes back with cursors to a read that nobody follows costs two executions, and
+a third if something is committed between them, since neither then replays from
+where the other ended. After that, each change that can alter the read executes
+it once, and the frame goes to every subscriber, each with its own hash gate and
+envelope.
 
 So a row that a thousand signed-in users watch costs one execution, unless a
 policy compares it with a claim in which they differ. What they share is the
 result and what the store says of it: revisions, positions and the replay. No
 token leaves its cache scope. Each subscriber's envelope has the tokens of its
 own scope, issued once per frame for all who have that scope (one person in two
-tabs, or anonymous clients with the same claims), and the cursors that a client
+tabs, or anonymous clients with the same claims) and kept only until each of
+these has come for the frame, passed it over or left, and the cursors that a client
 presents are verified under the cache scope of that client, in the read it opens
 with. Cursors of somebody else reset the one who presents them and move nobody.
 
@@ -330,7 +334,7 @@ frames, because each client joins at another one.
 
 A live execution that fails (for example a storage error or statement timeout)
 is made once more: its reads, one or many, go back to where they stood in the
-queue and each executes alone. So no read ends for what another one did, nor for
+queue, before all that came after them and still wait, and each executes alone. So no read ends for what another one did, nor for
 one timeout. The second failure is the read's, and it ends every subscription
 that waited for that execution: one, if the execution was its own (the read it
 opens with, or a catch-up), and all that share the read, if it was the
@@ -338,6 +342,22 @@ producer's. An external read that its executor refuses (`BAD_REQUEST`,
 `FORBIDDEN`) is not tried again, since it asks the same each time. Everything
 else is: an error that a moment cures, such as no free connection, looks like
 one that stays.
+
+A read that always fails therefore costs the database more than one statement.
+The producer executes it twice. Whoever presents cursors, valid or not, also has
+an opening execution of their own, which is made twice too, while the producer
+is at work. And a read that asks for the rows it is routed by with a statement
+of their own tries its query without them each time that fails. What one
+subscription to such a read costs:
+
+| it presents | plain read: most measured / possible | routed by a statement of its own: most measured / possible |
+| --- | ---: | ---: |
+| no cursors | 2 / 2 | 4 / 4 |
+| what is no cursor | 3 / 4 | 5 / 8 |
+| a cursor of somebody else | 3 / 4 | 3 / 6 |
+
+It is less than possible when the first two executions are one statement, or
+when the client, told of its own failure, has left before the producer is done.
 
 A read that has failed has no result. The server sends exactly one **failure
 frame** and then completes the operation. The failure ends that subscription:

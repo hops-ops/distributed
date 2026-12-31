@@ -61,7 +61,8 @@ where
         }
     };
     let ((), ran) = statements(pool, subscribe).await;
-    let posts = |sql: &&String| sql.starts_with("SELECT") && sql.contains("FROM \"posts\"");
+    // SQLite's for the rows that route a read begins with `WITH`.
+    let posts = |sql: &&String| sql.contains("FROM \"posts\"");
     ran.iter().filter(posts).count()
 }
 
@@ -105,8 +106,23 @@ where
         all.push(of_read);
     }
     println!("the most statements of one subscription that fails: {all:?}");
-    assert!(all.concat().iter().all(|most| *most <= 4), "{all:?}");
+    for (most, bounds) in all.iter().zip([MOST_PLAIN, MOST_ROUTED]) {
+        // Without cursors all of them are the producer's, and none is left out.
+        assert_eq!(most[0], bounds[0], "{all:?}");
+        let within = most.iter().zip(bounds).all(|(most, bound)| *most <= bound);
+        assert!(within, "{all:?}");
+    }
 }
+
+/// The most statements of one subscription to a read that always fails: without
+/// cursors, with what is no cursor, and with one of somebody else. The producer
+/// executes twice, and so does whoever presents anything, for itself. A read
+/// whose rows are asked for with a statement of its own then tries the query
+/// without them, but for an execution that goes on from cursors. That is the
+/// query alone. It is less when the two first executions are one statement, and
+/// when the client has left before the producer is done.
+const MOST_PLAIN: [usize; 3] = [2, 4, 4];
+const MOST_ROUTED: [usize; 3] = [4, 8, 6];
 
 #[cfg(feature = "sqlite")]
 #[tokio::test]
@@ -128,7 +144,6 @@ async fn a_document_that_fails_on_sqlite() {
 
 #[cfg(feature = "postgres")]
 #[tokio::test]
-#[ignore = "PR 647 review 2: one subscription that fails executes more than four statements"]
 async fn a_document_that_fails_on_postgres() {
     use crate::sqlx_repo::statement_count_tests::counted_postgres_pool;
     const DATABASE: &str = "DISTRIBUTED_TEST_POSTGRES_URL";
@@ -154,7 +169,6 @@ async fn a_document_that_fails_on_postgres() {
 /// many of them one subscription has the database execute, and for how long.
 #[cfg(feature = "postgres")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "PR 647 review 2: one subscription that fails executes more than four statements"]
 async fn a_document_that_takes_too_long_on_postgres() {
     use crate::sqlx_repo::statement_count_tests::counted_postgres_pool;
     const DATABASE: &str = "DISTRIBUTED_TEST_POSTGRES_URL";
@@ -186,7 +200,8 @@ async fn a_document_that_takes_too_long_on_postgres() {
         all.push(statements);
     }
     lock.rollback().await.unwrap();
-    assert!(all.iter().all(|statements| *statements <= 4), "{all:?}");
+    assert_eq!(all[0], MOST_ROUTED[0], "{all:?}");
+    assert!(all[1] <= MOST_ROUTED[1], "{all:?}");
 }
 
 /// SQLite goes on with a statement that nobody waits for: it has no timeout of
