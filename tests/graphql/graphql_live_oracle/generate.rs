@@ -274,6 +274,8 @@ pub struct Subscriber {
     pub role: usize,
     pub claims: Claims,
     pub read: Selection,
+    /// Whether it asks for the root field under another name.
+    pub renamed: bool,
     pub pace: Duration,
 }
 
@@ -299,6 +301,7 @@ pub fn subscribers(rng: &mut Rng, state: &State, roles: &[Vec<Option<Grant>>]) -
                 role,
                 claims,
                 read,
+                renamed: rng.chance(20),
                 pace,
             });
             continue;
@@ -314,6 +317,7 @@ pub fn subscribers(rng: &mut Rng, state: &State, roles: &[Vec<Option<Grant>>]) -
             role,
             claims,
             read,
+            renamed: false,
             pace,
         });
     }

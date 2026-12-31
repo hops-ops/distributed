@@ -21,7 +21,7 @@ use tokio_stream::wrappers::UnboundedReceiverStream;
 use tokio_stream::StreamMap;
 
 use super::causal::Projector;
-use super::model::{Selection, State, Viewer};
+use super::model::{only_key, Selection, State, Viewer};
 use super::{Coverage, SETTLE_TIMEOUT};
 
 /// What a response says of one state of the database.
@@ -312,13 +312,12 @@ impl Live<'_> {
         }
         let difference = protocol.get("difference");
         if let Some(difference) = difference {
-            let was = view
-                .shown
-                .as_ref()
-                .map(|last| &last["data"][&view.read.field]);
-            let is = &shown["data"][&view.read.field];
+            let root = |frame: &'_ Json| only_key(&frame["data"], &view.read.key()).cloned();
+            let was = view.shown.as_ref().and_then(root);
+            let is = root(&shown).unwrap_or_default();
             let change = difference.get("change");
-            if !frame["data"].is_null() || change.is_some_and(|change| !only_news(change, was, is))
+            if !frame["data"].is_null()
+                || change.is_some_and(|change| !only_news(change, was.as_ref(), &is))
             {
                 fail(&format!("got more than what changed: {frame} for {is}"));
             }

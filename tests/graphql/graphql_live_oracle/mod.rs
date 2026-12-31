@@ -60,7 +60,7 @@ use tokio_stream::StreamMap;
 use causal::{Projector, Row};
 pub use generate::Rng;
 use live::{Answer, Live, View};
-use model::{Grant, State, Viewer};
+use model::{Grant, State, Viewer, RENAMED};
 
 const SERVICE: &str = "live-oracle";
 
@@ -238,7 +238,14 @@ async fn check_seed(seed: u64, db: Db) -> Coverage {
                 },
                 read: &subscriber.read,
                 session,
-                document: format!("{{ {} }}", subscriber.read.render()),
+                document: match subscriber.renamed {
+                    true => format!(
+                        "{{ {RENAMED}{}: {} }}",
+                        subscriber.read.key(),
+                        subscriber.read.render()
+                    ),
+                    false => format!("{{ {} }}", subscriber.read.render()),
+                },
                 differences: index % 4 != 3,
                 shown: None,
                 pace: subscriber.pace,
@@ -427,6 +434,7 @@ impl Coverage {
             "Rel { field: \"parent",
             "Rel { field: \"joined",
             "limit: Some(",
+            "{ x_t: t",
         ]
         .into_iter()
         .filter(|form| !forms.contains(form))

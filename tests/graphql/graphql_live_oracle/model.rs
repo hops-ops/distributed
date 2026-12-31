@@ -42,7 +42,7 @@ impl Viewer<'_> {
 }
 
 /// Some members are asked for under another name, or under two.
-const RENAMED: &str = "x_";
+pub const RENAMED: &str = "x_";
 
 fn original(key: &str) -> &str {
     key.strip_prefix(RENAMED).unwrap_or(key)
@@ -411,11 +411,12 @@ impl State {
     }
 }
 
-/// The value of `data`'s only key, when that key is `key`.
-fn only_key<'a>(data: &'a Json, key: &str) -> Option<&'a Json> {
+/// The value of `data`'s only key, when that key is `key` or its other name.
+pub fn only_key<'a>(data: &'a Json, key: &str) -> Option<&'a Json> {
     data.as_object()
         .filter(|fields| fields.len() == 1)
-        .and_then(|fields| fields.get(key))
+        .and_then(|fields| fields.iter().next())
+        .and_then(|(name, value)| (original(name) == key).then_some(value))
 }
 
 /// A literal, or a claim header parsed as the column it is compared with.
