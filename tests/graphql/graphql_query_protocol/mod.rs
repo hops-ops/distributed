@@ -3156,8 +3156,8 @@ kHmPRiazukxPLb6ilpRAewjW8nihRANCAATDskChT+Altkm9X7MI69T3IUmrQU0L
         );
         assert_eq!(
             (delivery.live_counts().0, engine.live_producer_count()),
-            (2, 2),
-            "identical roles/data must not cross subject scopes"
+            (2, 1),
+            "each subject has an upstream of its own; at the origin they share the read"
         );
         bob_socket
             .send(WsMessage::Text(
