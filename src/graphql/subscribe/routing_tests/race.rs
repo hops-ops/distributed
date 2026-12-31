@@ -143,7 +143,7 @@ async fn readers_come_and_go_while_writers_commit<S>(
     // its own: those that the follower finds together are one.
     let changes = published.len() as u64;
     let quiet = async {
-        while lock(&engine.change_hub().engine).settled() != Some(changes) {
+        while settled(&engine) != Some(changes) {
             tokio::time::sleep(Duration::from_millis(2)).await;
         }
     };

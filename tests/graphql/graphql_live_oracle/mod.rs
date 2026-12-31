@@ -32,6 +32,9 @@
 //!
 //! With `--features graphql,sqlite,postgres` and `DATABASE_URL` the same seeds
 //! also run on Postgres.
+//!
+//! `LIVE_ORACLE_CROWD=1` has 24 subscribers of few documents and one execution
+//! at a time, so that most reads execute as one statement with others.
 
 mod causal;
 mod generate;
@@ -148,6 +151,9 @@ fn engine(
         // machine sends it.
         .statement_timeout(SETTLE_TIMEOUT)
         .change_stream(changes);
+    if crowd() {
+        engine = engine.live_concurrency(1);
+    }
     if writes != Writes::Plan {
         engine = engine.protocol_token_key([7; 32]);
     }
@@ -162,6 +168,11 @@ fn engine(
         }
     }
     engine.build().expect("the generated engine is valid")
+}
+
+/// Whether most reads wait for others of the same statement to execute.
+fn crowd() -> bool {
+    std::env::var_os("LIVE_ORACLE_CROWD").is_some()
 }
 
 fn role_name(role: usize) -> String {

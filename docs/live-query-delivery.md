@@ -27,8 +27,10 @@ each change that can alter the read executes it once, and the frame goes to
 every subscriber, each with its own hash gate and envelope.
 A subscriber whose cursors are not where a frame replays from (it joined
 between frames, or skipped one while slow) catches up with one read of its
-own, so replay stays exact. The producer keeps only the latest frame, so a
-slow subscriber never holds the others back.
+own, so replay stays exact. It also does when a frame's execution overlapped
+its own last one, since either may be the newer. The producer keeps only the
+latest frame and waits for no subscriber, so a slow one never holds the others
+back.
 
 The gate sends a frame only when it shows something its subscriber's last one
 did not: other data, another revision of a row in it, or another position of
@@ -39,6 +41,36 @@ reads the same positions again, replays nothing and is silent.
 
 At most `GraphqlEngineBuilder::live_concurrency` live executions (default
 8) run at once per engine: first reads, refreshes and catch-ups together.
+Reads that a change singled out go first. First reads, and reads that run
+again because anything may have changed, wait behind them; every eighth
+execution is one of theirs, so they always advance. Within each of the two,
+whoever has waited longest is next.
+
+Of the reads that wait, up to 32 with the same SQL execute as one statement,
+each with its own binds and a result column of its own, in one snapshot. Large
+reads are fewer to a statement: SQLite and PostgreSQL limit its binds, and
+SQLite how often it reads from a table. What a read costs and how it fails
+stays its own all the same:
+
+- an execution ends when every subscriber that waits for it has left;
+- a shared statement gets one `statement_timeout`, not one for each read;
+- when it fails, for whatever reason, its reads go back to where they stood
+  in the queue and each executes alone, so a failure ends only the read that
+  caused it;
+- a read whose last execution took more than 500ms, alone or shared, executes
+  alone the next time, until it is quick again. A read that turns slow holds up
+  those it shares that one statement with.
+
+PostgreSQL's JIT is off for a shared statement. It would compile one whose
+plans are together expensive, which costs more than many cheap plans take.
+
+A change that singles no read out wakes a crowd: every read of a table or of
+a row policy, or all there are when anything may have changed (a receiver
+that lagged, or a follower of the change feed that started over). A crowd takes
+turns: 4,096 of its reads are awake at a time, and the one that has waited
+longest wakes when one of these executes, ends or has no use for the change. A
+change that singles out a read whose turn has not come wakes it like any other.
+
 When the last subscriber of a read leaves, its producer stops.
 `GraphqlEngine::live_producer_count()` counts producers (distinct reads);
 `GraphqlEngine::live_subscriber_count()` counts subscription streams.

@@ -762,7 +762,9 @@ async fn each_form_executes_only_the_reads_a_commit_alters<DB>(
         }
         assert_eq!(engine.live_producer_count(), USERS, "{}", form.name);
         let from = format!("FROM \"{}\" t0", form.root);
-        let executions = |ran: &[String]| ran.iter().filter(|sql| sql.contains(&from)).count();
+        // One statement may execute several reads.
+        let executions =
+            |ran: &[String]| -> usize { ran.iter().map(|sql| sql.matches(&from).count()).sum() };
 
         for (label, mutations, sent, executed) in form.steps {
             let label = format!("{}: {label}", form.name);
