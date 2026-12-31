@@ -862,7 +862,7 @@ layout that provides the client:
   import { openOffline, type OfflineState } from '@hops-ops/distributed/offline';
 
   const client = provideDistributed({ /* as before */ });
-  const user = $derived(data.session?.user.id ?? null);
+  const user = $derived(data.session?.user.id ?? null); // the id the server knows
   let offline = $state.raw<OfflineState>();
 
   $effect(() => {
@@ -891,32 +891,47 @@ There is no default for any of the three. What they mean:
   keeps the whole query off the disk. A filter or a row policy that looks at
   another table does not count as reading it: only the rows the query shows are
   stored, with the variables it was called with.
-- **User.** The copy opens only for the user it was stored for; for another one
-  it is deleted. Use a stable, unique id from the same source as the
-  credential. `null` means signed out, not "not known yet": call `openOffline`
-  once you know. If the user can change without a page load, call it again only
-  when requests carry the new credential; a store that finds the old session
-  turns itself off. `copy.signOut()` deletes the copy at once, in every tab,
-  and rejects if it could not.
+- **User.** Name the user by the id the server knows: the session's `x-user-id`,
+  with OIDC the access token's `sub` or configured claim. (`replica.scope?.user`
+  shows it; the id an authentication library hands out may be another one.)
+  Every answer of the server names the user of its session. An answer for
+  another user than `user`, or for nobody, stores nothing, deletes the copy and
+  turns the store off (`user-mismatch`). Without a network nobody checks: a
+  copy opens for the user the application names, and for no other. `null` means
+  signed out, not "not known yet": call `openOffline` once you know.
+  `copy.signOut()` deletes the copy at once, in every tab, and rejects if it
+  could not.
 - **Lifetime.** Each query is shown until `lifetimeMs` after the server last
-  answered it, and then deleted. Reading it offline does not extend this.
+  answered that very query, and then deleted; for a live query its last frame
+  counts. Neither reading it offline nor an answer to another query extends
+  this. A clock that is set back by more than a minute ends the copy.
 
-While `unconfirmed` is true no server has confirmed the copy. A query shown
-from it is `complete` and `stale`, and its `status` is `error` once the request
-failed, so show data by `complete`, not by `status`. A query that was never
-loaded, or is not stored, is not `complete`; do not show its list as empty.
-Commands are refused, as they are before any first answer.
+If the user can change without a page load, call `openOffline` again when
+requests carry the new credential. With a session cookie the client cannot see
+that change: call `client.invalidateAuthorization()` first, or the replica still
+holds the rows of the user before, and the store refuses them.
 
-The first answer under the same scope confirms the copy; a query stays `stale`
-until its own answer is there. Under another scope, or when the server refuses
-the credential (401, 403), the copy is deleted and `offline` is off. A changed
-schema deletes it too (`schema-changed`), and a new copy begins.
+While `unconfirmed` is true no server has confirmed the copy. A query that shows
+anything of the copy, be it one column, is `complete` and `stale`, and its
+`status` is `error` once the request failed, so show data by `complete`, not by
+`status`. A query that was never loaded, or is not stored, is not `complete`; do
+not show its list as empty. Commands are refused, as they are before any first
+answer.
 
-Only confirmed rows are stored, never a command's prediction. One tab saves for
-all of them. Where the browser cannot store (no IndexedDB, Web Locks or
-BroadcastChannel, a private window, a full disk), `offline.status` is `off`,
-`reason` and `error` say why, and the application goes on without a copy. Web
-Locks need HTTPS or `localhost`.
+The first answer under the same scope confirms the copy; a query stays `stale`,
+and is asked for, until its own answer is there. When the server refuses the
+credential (401, 403) or the user its role (the code `FORBIDDEN`), at any time,
+the copy is deleted and `offline` is off. An expired token that is renewed is no
+refusal. A 403 of a proxy or a sign-in page on the way looks like one. Other
+rights of the same user (`scope-changed`) or a changed schema
+(`schema-changed`) delete the copy too, and a new one begins.
+
+Only confirmed rows are stored, never a command's prediction. Every tab saves
+what it sees; at most the 100 queries answered last are kept. A query whose rows
+the page has only from other queries is not stored. Where the browser cannot
+store (no IndexedDB or BroadcastChannel, a private window, a full disk),
+`offline.status` is `off`, `reason` and `error` say why, and the application
+goes on without a copy.
 
 What the application has to bring:
 
@@ -932,8 +947,10 @@ What the application has to bring:
 its files can read it, and so can every script of the same origin, which can
 change it as well: the change is shown, as `unconfirmed`, until the server
 answers. The copy of a user who never comes back stays on the disk until a page
-of the application opens there again. Do not list tables that must never be
-found on a shared computer.
+of the application opens there again. Deleting is not erasing: the browser may
+keep deleted rows in its files until it compacts them. A row the server deleted
+while the page was closed is shown, `stale`, until an answer says so. Do not list
+tables that must never be found on a shared computer.
 
 ## Diagnostics
 
@@ -1200,7 +1217,11 @@ records it serves (e.g. a content pack over HTTP) get generated
 Every accepted artifact and response is protocol v1 and carries an exact
 schema/client-surface binding. Every response is also bound to a server-issued
 cache scope, operation ID, and trusted-preset inventory; any supplied record
-clocks or index vector are bound to that same scope. Missing, malformed,
+clocks or index vector are bound to that same scope. It also names the user the
+scope was issued to (`extensions.distributed.user`, in the client
+`replica.scope?.user`): the session's own `x-user-id`, unhashed, to that session
+only, and so in the page a server renders for it; absent when nobody is signed
+in. Missing, malformed,
 stale-schema, or cross-surface evidence fails closed. An exact authorized
 payload without a safely comparable index vector may render, but it cannot
 advance index clocks/vectors, observations, live resume, or optimistic

@@ -183,7 +183,9 @@ credential. Ending a session that cannot be renewed (sending the user to sign
 in) is the application's, in its `renew()`. A read still refused ends with
 `extensions.code` `UNAUTHENTICATED`, as a socket closed 4401 does (`FORBIDDEN`
 for 403 and 4403): a non-2xx HTTP answer is classified by its status and never
-read as a protocol envelope. A SvelteKit server render renews the same way
+read as a protocol envelope. A session without the role the client's surface
+asks for is answered 200 with the code `FORBIDDEN` and no envelope, over HTTP
+and in a live frame; the client takes that for a 403. A SvelteKit server render renews the same way
 through `createDistributedSvelteKitServer`'s `renew(event)`, per request, and
 rejects its `load` with a 401 `GraphqlHttpError` when that fails (see
 `js/README.md`).
