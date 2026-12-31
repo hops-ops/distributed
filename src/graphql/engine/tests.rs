@@ -664,6 +664,115 @@ mod client_surface_parity_tests {
         );
     }
 
+    /// A client that keeps rows (`js/src/offline`) stores them for the user
+    /// the envelope names. That holds only while an answer never names one
+    /// user under the scope of another.
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn the_envelope_names_the_user_its_scope_was_issued_to() {
+        let engine = protocol_engine("envelope-user");
+        let mut scopes = std::collections::BTreeMap::new();
+        for user in [None, Some("ada"), Some("bob"), Some("ada"), Some("")] {
+            let mut session = Session::new();
+            session.set("x-roles", "user");
+            if let Some(user) = user {
+                session.set("x-user-id", user);
+            }
+            let response = engine
+                .execute(&session, Request::new("{ __typename }"))
+                .await;
+            let envelope = distributed_extension(&response);
+            let named = user.filter(|user| !user.is_empty());
+            assert_eq!(envelope.get("user"), named.map(Into::into).as_ref());
+            let scope = envelope["cacheScope"].as_str().unwrap().to_string();
+            assert!(!scope.contains("ada"));
+            assert_eq!(
+                scopes.entry(scope).or_insert(user),
+                &user,
+                "one scope names one user"
+            );
+        }
+        assert_eq!(scopes.len(), 4, "every user has a scope of their own");
+    }
+
+    /// What a client learns when the role that opened its surface is taken
+    /// away, and that a new schema does not read the same.
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn only_a_missing_role_is_refused_as_forbidden() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .connect_lazy("sqlite::memory:")
+            .unwrap();
+        let project = ReadModelCatalog::new("orders-service").table_schema(orders());
+        let engine = GraphqlEngine::from_schema_catalog(&project, pool)
+            .unwrap()
+            .identity(crate::graphql::IdentityConfig::dev_headers())
+            .roles(&["admin", "user"])
+            .grant_all("admin")
+            .grant_all("user")
+            .client_application_surface("shop", ["user"], ["user"])
+            .protocol_token_key([7; 32])
+            .build()
+            .unwrap();
+        let role = serde_json::json!({"kind": "role", "name": "user"});
+        let application = serde_json::json!({
+            "kind": "application", "name": "shop", "eligible_roles": ["user"], "schema_roles": ["user"]
+        });
+        let hash = |surface: &serde_json::Value| {
+            let protocol = engine.inner.protocol.as_ref().unwrap();
+            if surface == &role {
+                protocol.roles["user"].surface.schema_fingerprint.clone()
+            } else {
+                protocol.applications["shop"]
+                    .surface
+                    .schema_fingerprint
+                    .clone()
+            }
+        };
+        let answer = |roles: &'static str, client: Option<(serde_json::Value, String)>| {
+            let mut session = Session::new();
+            session.set("x-user-id", "ada");
+            session.set("x-roles", roles);
+            let request: Request = serde_json::from_value(match client {
+                None => serde_json::json!({"query": "{ __typename }"}),
+                Some((surface, schema_hash)) => serde_json::json!({
+                    "query": "{ __typename }",
+                    "extensions": {"distributed": {"client": {
+                        "surface": surface, "schemaHash": schema_hash
+                    }}}
+                }),
+            })
+            .unwrap();
+            let engine = &engine;
+            async move { serde_json::to_value(engine.execute(&session, request).await).unwrap() }
+        };
+        let stale = || "sha256:stale".to_string();
+
+        for surface in [&role, &application] {
+            let served = answer("user", Some((surface.clone(), hash(surface)))).await;
+            assert!(served.get("errors").is_none(), "{served}");
+
+            for schema_hash in [hash(surface), stale()] {
+                let refused = answer("admin", Some((surface.clone(), schema_hash))).await;
+                assert_eq!(refused["errors"][0]["extensions"]["code"], "FORBIDDEN");
+                assert!(refused.get("extensions").is_none(), "{refused}");
+            }
+
+            let outdated = answer("user", Some((surface.clone(), stale()))).await;
+            assert!(
+                outdated["errors"][0].get("extensions").is_none(),
+                "{outdated}"
+            );
+        }
+        let unknown = answer("ghost", None).await;
+        assert_eq!(unknown["errors"][0]["extensions"]["code"], "FORBIDDEN");
+        let unnamed = answer("admin,user", None).await;
+        assert!(
+            unnamed["errors"][0].get("extensions").is_none(),
+            "{unnamed}"
+        );
+    }
+
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn multi_role_without_named_surface_is_rejected() {

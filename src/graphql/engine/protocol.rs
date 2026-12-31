@@ -46,6 +46,35 @@ fn principal_has_role(asserted: &[String], role: &str) -> bool {
     asserted.iter().any(|existing| existing == role)
 }
 
+/// Why a request gets no execution authority.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AuthorityRefusal {
+    /// The session may not open the surface: it lacks every role that may.
+    Forbidden,
+    /// The request names no surface this engine serves, names one of another
+    /// schema, or has to name one and does not. It says nothing about the user.
+    Unservable,
+}
+
+impl AuthorityRefusal {
+    /// Only [`Self::Forbidden`] has a code: a client that keeps rows deletes
+    /// them when their user is refused, and must not when a deployment
+    /// changed the schema under it.
+    pub(crate) fn into_response(self) -> Response {
+        let mut error = ServerError::new(
+            "GraphQL execution requires a named application surface for multi-role principals, a membership-checked role surface, or an anonymous session",
+            None,
+        );
+        if self == Self::Forbidden {
+            error
+                .extensions
+                .get_or_insert_with(Default::default)
+                .set("code", "FORBIDDEN");
+        }
+        Response::from_errors(vec![error])
+    }
+}
+
 /// Resolve execution authority for one GraphQL request.
 ///
 /// - Identity is the asserted **set** (`x-roles`).
@@ -60,15 +89,17 @@ pub(crate) fn resolve_execution_authority(
     inner: &EngineInner,
     session: &Session,
     request: &Request,
-) -> Result<ExecutionAuthority, ()> {
+) -> Result<ExecutionAuthority, AuthorityRefusal> {
+    use AuthorityRefusal::{Forbidden, Unservable};
+
     let asserted = principal_asserted_roles(session);
     let anonymous = inner.anonymous_role.as_str();
 
-    let Some(requested) = requested_protocol_client(request)? else {
+    let Some(requested) = requested_protocol_client(request).map_err(|()| Unservable)? else {
         return match asserted.len() {
             0 => {
                 if !inner.schemas.contains_key(anonymous) {
-                    return Err(());
+                    return Err(Forbidden);
                 }
                 Ok(ExecutionAuthority {
                     privilege_role: anonymous.to_string(),
@@ -79,7 +110,7 @@ pub(crate) fn resolve_execution_authority(
             1 => {
                 let only = asserted[0].clone();
                 if !inner.schemas.contains_key(only.as_str()) {
-                    return Err(());
+                    return Err(Forbidden);
                 }
                 Ok(ExecutionAuthority {
                     privilege_role: only.clone(),
@@ -87,7 +118,7 @@ pub(crate) fn resolve_execution_authority(
                     surface: ClientSurfaceIdentity::role(only),
                 })
             }
-            _ => Err(()), // multi-role must name an application surface
+            _ => Err(Unservable), // multi-role must name an application surface
         };
     };
 
@@ -96,12 +127,12 @@ pub(crate) fn resolve_execution_authority(
             // Anonymous role surface may be opened without asserted roles.
             let allowed = name == anonymous || principal_has_role(&asserted, &name);
             if !allowed {
-                return Err(());
+                return Err(Forbidden);
             }
             let Some(runtime) = &inner.protocol else {
                 // Non-protocol engines still honor role membership for bare role surfaces.
                 if !inner.schemas.contains_key(&name) {
-                    return Err(());
+                    return Err(Unservable);
                 }
                 return Ok(ExecutionAuthority {
                     privilege_role: name.clone(),
@@ -109,9 +140,9 @@ pub(crate) fn resolve_execution_authority(
                     surface: ClientSurfaceIdentity::role(name),
                 });
             };
-            let info = runtime.roles.get(&name).ok_or(())?;
+            let info = runtime.roles.get(&name).ok_or(Unservable)?;
             if requested.schema_hash != info.surface.schema_fingerprint {
-                return Err(());
+                return Err(Unservable);
             }
             Ok(ExecutionAuthority {
                 privilege_role: name.clone(),
@@ -124,15 +155,17 @@ pub(crate) fn resolve_execution_authority(
             eligible_roles,
             schema_roles,
         } => {
-            let runtime = inner.protocol.as_ref().ok_or(())?;
-            let application = runtime.applications.get(&name).ok_or(())?;
+            let runtime = inner.protocol.as_ref().ok_or(Unservable)?;
+            let application = runtime.applications.get(&name).ok_or(Unservable)?;
+            if !principal_may_open_application(&asserted, &application.eligible_roles) {
+                return Err(Forbidden);
+            }
             // Wire roles must equal the registered eligible set (canonical).
             if eligible_roles != application.eligible_roles
                 || schema_roles != application.schema_roles
-                || !principal_may_open_application(&asserted, &application.eligible_roles)
                 || requested.schema_hash != application.surface.schema_fingerprint
             {
-                return Err(());
+                return Err(Unservable);
             }
             Ok(ExecutionAuthority {
                 privilege_role: application.privilege_key.clone(),

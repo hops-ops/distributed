@@ -44,6 +44,7 @@ const KNOWN = {
 		'schemaHash',
 		'authorizationGeneration',
 		'cacheScope',
+		'user',
 		'generation',
 		'operation',
 		'command',
@@ -134,7 +135,7 @@ test('every server response parses, and carries nothing the client does not read
 			},
 			name
 		);
-		for (const member of ['protocolVersion', 'schemaHash', 'authorizationGeneration', 'cacheScope']) {
+		for (const member of ['protocolVersion', 'schemaHash', 'authorizationGeneration', 'cacheScope', 'user']) {
 			assert.equal(parsed[member], scope[member], `${name}.${member}`);
 		}
 	}

@@ -143,9 +143,9 @@ failure frame has:
 - a nonempty `errors` array, where each entry is an object with a string
   `message`;
 - a valid base `extensions.distributed` envelope (`protocolVersion`,
-  `schemaHash`, `authorizationGeneration`, `cacheScope`, `operation`, and
-  `trustedPresets` when the surface has any), with no `snapshot`, `live` or
-  `command`.
+  `schemaHash`, `authorizationGeneration`, `cacheScope`, `operation`, `user`
+  when the session names one, and `trustedPresets` when the surface has any),
+  with no `snapshot`, `live` or `command`.
 
 The client checks the envelope's binding, schema, operation and authorization
 generation in the same way as for any other response. The failure frame then
