@@ -87,7 +87,10 @@ are left as they are.
 run time. It maps a room to an animaJS site, asks animaJS which species
 are active there, starts a few of them from the room seed and steps
 animaJS's own simulation. Animals graze, hunt, flee from players and mobs,
-and stay out of deep water unless they swim. animaJS poses each animal.
+and stay out of deep water unless they swim. They also keep off ground
+steeper than a player can walk, 37 degrees, anywhere under their body:
+animaJS sets each foot on the ground under it, so an animal on a cliff is
+drawn out from its top to its foot. animaJS poses each animal.
 Only its drawing layer is replaced: every animal becomes one skinned mesh,
 with one bone for each rigid part of a bird, and the renderer draws it
 with the lighting, fog and shadows of everything else

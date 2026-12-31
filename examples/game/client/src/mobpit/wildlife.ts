@@ -282,6 +282,8 @@ export function cast(
 const WADE = 0.25;
 /** Metres animals keep from the walls. */
 const EDGE = 1.5;
+/** Players walk up slopes of 37 degrees, and so do animals. Metres a metre. */
+const STEEP = 0.75;
 
 /** Floor and water heights of a room on a half-metre grid. */
 export function terrain(size: number, sample: (x: number, y: number) => ArrayLike<number>) {
@@ -322,7 +324,21 @@ export function terrain(size: number, sample: (x: number, y: number) => ArrayLik
 		floor: (x: number, y: number): number => blend(floor, x, y),
 		/** The water surface, or the floor where it is dry. */
 		water: (x: number, y: number): number => blend(level, x, y),
-		depth: (x: number, y: number): number => blend(level, x, y) - blend(floor, x, y)
+		depth: (x: number, y: number): number => blend(level, x, y) - blend(floor, x, y),
+		/** The steepest floor within `reach` of a point, in metres a metre. */
+		steep: (x: number, y: number, reach: number): number => {
+			const cell = (value: number): number => Math.min(Math.max(Math.floor((value + half) * 2), 0), side - 2);
+			let most = 0;
+			for (let j = cell(y - reach); j <= cell(y + reach); j++) {
+				for (let i = cell(x - reach); i <= cell(x + reach); i++) {
+					const at = j * side + i;
+					const [a, b, c, d] = [floor[at]!, floor[at + 1]!, floor[at + side]!, floor[at + side + 1]!];
+					// Cells are half a metre wide. The steeper edge counts each way.
+					most = Math.max(most, 2 * Math.hypot(Math.max(Math.abs(b - a), Math.abs(d - c)), Math.max(Math.abs(c - a), Math.abs(d - b))));
+				}
+			}
+			return most;
+		}
 	};
 }
 
@@ -524,9 +540,13 @@ export function wildlife(root: string, { read = download, picture = decode, only
 		const swims = (name = ''): boolean => !!run.profiles[name]?.water;
 		// An animal wades to half the length of its legs. Only swimmers go deeper.
 		const wade = (name = ''): number => -(levels.get(name)?.foot ?? 0) / 2;
+		// animaJS sets each foot on the ground under it. With a cliff under the
+		// body the feet are metres apart in height and the animal is drawn out.
+		const reach = (name = ''): number => (levels.get(name)?.span ?? 0) / 2;
 		const walkable = (x: number, z: number, subject?: { key?: string }): boolean =>
 			Math.abs(x) < half - EDGE && Math.abs(z) < half - EDGE && land.solid(x, -z) &&
-			(swims(subject?.key) || land.depth(x, -z) <= wade(subject?.key)) &&
+			// A swimmer floats over any bed. On its feet an animal keeps off the steep.
+			(land.depth(x, -z) > wade(subject?.key) ? swims(subject?.key) : land.steep(x, -z, reach(subject?.key)) <= STEEP) &&
 			// Nothing enters a tree.
 			!room.obstacles.some((o) => Math.hypot(o.x - x, o.y + z) < o.r + 0.4);
 		const animals: { id: string; key: string; x: number; z: number; heading: number; leader?: string }[] = [];
