@@ -18,8 +18,8 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     if far<=near {discard;}
     let toward=max(dot(ray,climate.sun.xyz),0.);
     let day=climate.sun.w;
-    // What comes through leaves is green. In winter there are none.
-    let leaves=smoothstep(.08,.16,abs(climate.optics.z-.75));
+    // What comes through leaves is green. In winter, the last quarter, there are none.
+    let leaves=select(1.,0.,climate.optics.z>=.75);
     let sky=mix(vec3(.016,.030,.052),mix(vec3(.155,.166,.176),vec3(.115,.185,.120),leaves),day)*(.5+.5*luminance(climate.haze.rgb)/.4);
     let beam=(climate.solar.w*climate.solar.rgb*vec3(1.,.92,.62)*1.5+(1.-day)*climate.optics.w*vec3(.30,.46,.75))
         *(.62+1.9*pow(toward,5.));

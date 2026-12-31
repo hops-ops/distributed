@@ -744,13 +744,18 @@ impl Environment {
             };
             self.cycle.sun = weather.clock.light(weather.conditions);
         }
-        self.cycle.frost = self.air.frost;
         self.cycle.scene_sky(sky, boss_distance, dt);
         let c = self.cycle.weather.conditions;
         let instant = c.rain as f32;
         self.air.advance(dt, instant, c.snow as f32);
         self.air.rain = instant;
         self.air.snow = c.snow as f32;
+        // In a climate snow lies long after it fell, and may fall where none stays.
+        if let Some([snow, wet]) = self.deposits.at([listener.x, -listener.z]) {
+            self.air.frost = snow;
+            self.air.wetness = wet;
+        }
+        self.cycle.frost = self.air.frost;
         let wind = (c.speed as f32 / 13.5).clamp(0.1, 1.);
         let wave_speed = 0.24 + 0.60 * wind;
         self.wave_phase += dt * wave_speed;
