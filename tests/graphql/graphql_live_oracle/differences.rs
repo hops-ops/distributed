@@ -33,7 +33,7 @@ impl Table {
             aggregations: false,
         };
         let role = state.tables.iter().map(grant).map(Some).collect();
-        let engine = engine(&db, writes, &state, &[role]);
+        let engine = engine(&db, db.read_model_changes(), writes, &state, &[role]);
         db.create_tables(state.tables.iter().map(|table| table.schema))
             .await;
         let projector = (writes == Writes::Projector).then(Projector::default);
