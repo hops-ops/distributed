@@ -239,39 +239,6 @@ it, so generate the models again after every bake or the brows are double.
 The `views` in each `bake.json` are those it was baked from, and
 [`kael.json`](footage/kael.json) records how the dressed ones were painted.
 
-## A garment cut from a pattern
-
-[The trucker jacket](trucker.mjs) is cut as a tailor cuts one, unlike the
-wrapped shells in [streetwear](streetwear.mjs). It starts from slices of the
-body (`figure` in [patterns](patterns.mjs)): cloth lies on the chest and the
-shoulder blades and spans the hollows between them and the waistband. Large
-folds are part of that surface. Each piece is a panel between seam curves
-drawn on it, so whatever is sewn on follows the folds:
-
-- A side of a panel is a `lap`, raised by the seam allowance under it, a
-  `free` edge that turns around and shows its inside, or goes `under` the
-  neighbour's lap. That gives cloth its thickness without a second shell.
-- The panels carry the distance to the nearest seam, exported in the second
-  half of TEXCOORD_2. [The cloth shader](../src/render/avatar/cloth.wgsl)
-  draws topstitching, puckers and worn edges from it, in the creator and up
-  close only. Thread is added after the dye, so it stays copper on every
-  colour.
-- Skin weights are averaged from the body within a few centimetres. The
-  collar stays with the shoulders when the head turns. The bottom of the
-  armhole follows a raised arm a third of the way: with the ribs it would gape.
-
-Its sleeves fold with the arms, in the [cloth shader](../src/render/avatar/cloth.wgsl)
-(`vesper_folds`): at the elbow as it bends, down from the shoulder point while
-the arm hangs, and at the armpit when it lifts. `Travel::sleeves` reads the
-joints once a frame. The folds are relief and the shade in it, and an armpit is
-dark only while the arm hangs. The outline does not move. Folds stay where they
-are in the cloth and deepen with the joint, so nothing pops. They fade where a
-pixel covers 10 to 20 mm, which is 10 to 20 m away on a 900-pixel screen.
-
-One mesh in one cloth holds all of it, thinned to 21,000 triangles. Both
-models get theirs from the same code: seams are placed by the wearer's own
-shoulders, neck and hips.
-
 ## A garment that hangs
 
 [The T-shirt](tee.mjs) is sewn and hung on the body, because nobody can draw where a
@@ -328,6 +295,77 @@ some of it back. `thrown_in` adds that in the creator, where little of the sky i
 The fine drape has 29,000 triangles on Kael and 28,400 on Lyra, the other 9,700 and
 9,600, and the two put 1.6 MB and 0.7 MB into the download. After a change, look at both
 with the arms down, up and in a guard, from the back as well.
+
+## Jackets
+
+What is worn over a shirt is sewn and hung like [the T-shirt](#a-garment-that-hangs), on the body
+that wears that shirt and jeans. [`cuts`](coat.mjs) holds the pattern of each in metres: fronts,
+back, sleeves and the strip a collar stands on. It has the ease of a real garment of its kind and
+no more. The weight lies on the shoulders and the upper chest, and below them the cloth falls.
+
+- Each cloth has its own weight and stiffness (`DENIM`, `LEATHER`, `FLEECE`, `WOOL`, `MELTON`). A
+  waistband, a cuff, a front edge and a welt are several layers, so `stiff` holds them flat.
+- A sleeve is as wide as the arm and some 5 cm at the upper arm and the elbow, narrows to the
+  cuff, and is long enough for one or two soft breaks above it.
+- `open` ties the edges of an open front, at the neck and at the hem. Without it the arms push the
+  fronts aside on their way up, and there they stay.
+- `take` is the cloth that the two seams of a front take in below a bust. Without it the front
+  falls straight from there, and one looks into the hollow behind it.
+- The tunic is narrowest where a belt goes (`skirt`) and lies on the body there, so that each of
+  the three belts goes round the outside of it.
+- `dressed` in [lining](lining.mjs) presses the shirt to the skin where the jacket covers it and
+  lets it span the chest in the opening. Under a vest it adds the sleeves of the T-shirt.
+- The two shape keys of the T-shirt are here too. A jab lifts one arm, so there are two.
+
+[A tailor's tools](sewing.mjs) then lay the pieces that one sees on that cloth. A panel is a
+map from the unit square onto the pattern, so whatever is sewn on follows the folds:
+
+- A side of a panel is a `lap`, raised by the seam allowance under it, a
+  `free` edge that turns around and shows its inside, or goes `under` the
+  neighbour's lap. That gives cloth its thickness without a second shell.
+- The panels carry the distance to the nearest seam, exported in the second
+  half of TEXCOORD_2. [The cloth shader](../src/render/avatar/cloth.wgsl)
+  draws the topstitching, puckers and worn edges of denim from it, in the creator and up
+  close only. Thread is added after the dye, so it stays copper on every
+  colour. The inside of denim is pale: only the warp is dyed.
+- `bound` thins the panels to what the game may draw. Where cloth turns round an edge a thinned
+  triangle would be shaded from its other side, and black: `creased` gives it points of its own.
+- Collars, lapels and hoods are not hung. A `leaf` is drawn from the neckline of the hung
+  cloth, folds at a height and lies on what is there. Hung, a collar goes round.
+
+[The trucker jacket](trucker.mjs) is denim, [the rest](jackets.mjs) are the hoodie, the varsity
+jacket, the biker jacket, the vest and the tunic. The sleeves of the denim jacket fold with the
+arms in the [cloth shader](../src/render/avatar/cloth.wgsl) as well
+(`vesper_folds`): at the elbow as it bends, down from the shoulder point while
+the arm hangs, and at the armpit when it lifts. `Travel::sleeves` reads the
+joints once a frame. Those folds are relief and the shade in it, and an armpit is
+dark only while the arm hangs. The outline does not move. Folds stay where they
+are in the cloth and deepen with the joint, so nothing pops. They fade where a
+pixel covers 10 to 20 mm, which is 10 to 20 m away on a 900-pixel screen.
+
+There is one mesh of each, for the creator and the pit, with no more triangles than before it
+was hung.
+
+How far the inside of each is from what is under it, on a standing player in everyday clothes, as
+the shell fitted round the body that it was before and as it hangs now: the median and the 95th
+percentile, in millimeters. Cloth that hangs touches where it is carried and stands off where it
+falls free, so the first is small and the second is not. The last column is the girth of the sleeve
+less the girth of the arm at the upper arm, the elbow and above the cuff, in centimeters.
+
+| Garment | Chest | Back | Shoulders | Upper arm | Forearm | Sleeve over the arm |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Hoodie, Kael | 38/55 → 10/34 | 34/48 → 12/53 | 17/44 → 7/13 | 17/32 → 6/27 | 16/19 → 7/30 | +10.1 +13.5 +8.0 → +5.5 +8.0 +5.1 |
+| Varsity jacket, Kael | 34/55 → 6/23 | 31/46 → 9/42 | 22/54 → 6/10 | 13/27 → 6/28 | 12/15 → 6/31 | +9.2 +11.1 +6.1 → +5.4 +7.8 +5.3 |
+| Biker jacket, Kael | 34/57 → 6/32 | 29/45 → 9/37 | 22/54 → 6/10 | 13/27 → 5/18 | 12/15 → 6/23 | +9.0 +11.3 +6.9 → +5.0 +6.2 +8.2 |
+| Vest, Kael | 35/56 → 6/45 | 27/44 → 9/48 | 22/54 → 6/8 |  |  |  |
+| Denim jacket, Kael | 11/45 → 7/36 | 25/78 → 8/53 | 4/13 → 6/9 | 17/30 → 6/17 | 16/20 → 6/18 | +12.0 +11.6 +11.2 → +4.2 +5.8 +7.2 |
+| Tunic, Kael | 21/34 → 5/21 | 13/30 → 10/36 | 19/35 → 5/7 | 20/48 → 5/50 |  | +16.1 → +4.0 |
+| Hoodie, Lyra | 38/56 → 9/51 | 35/46 → 9/53 | 28/56 → 6/15 | 17/33 → 6/29 | 16/19 → 9/29 | +10.3 +13.2 +7.7 → +6.3 +8.1 +4.8 |
+| Varsity jacket, Lyra | 34/52 → 6/38 | 33/44 → 8/52 | 31/62 → 6/32 | 13/27 → 6/29 | 12/15 → 8/30 | +9.4 +10.8 +5.8 → +6.1 +8.1 +4.4 |
+| Biker jacket, Lyra | 33/52 → 6/37 | 31/43 → 8/47 | 31/62 → 6/19 | 13/27 → 6/24 | 12/15 → 7/22 | +9.3 +11.1 +6.8 → +6.2 +6.5 +9.0 |
+| Vest, Lyra | 35/51 → 6/42 | 29/41 → 6/48 | 29/61 → 6/12 |  |  |  |
+| Denim jacket, Lyra | 11/63 → 7/33 | 24/89 → 7/63 | 6/13 → 6/18 | 16/37 → 6/19 | 16/20 → 6/17 | +9.3 +11.3 +10.9 → +5.1 +5.4 +7.3 |
+| Tunic, Lyra | 22/32 → 5/40 | 15/28 → 7/34 | 15/37 → 5/11 | 26/42 → 6/60 |  | +19.5 → +5.3 |
 
 ## Materials and secondary motion
 

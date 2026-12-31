@@ -135,9 +135,10 @@ export function cubes(points, wide) {
 // six numbers. ease(x, y, u, v): how much wider than cut the cloth is there, in
 // the direction u, v. seams:
 // how much shorter the thread is than the cloth it holds, by lower id * count +
-// higher id. Along them it is `sewn` times as stiff. ties: pairs of points and
+// higher id. Along them it is `sewn` times as stiff. stiff(x, y): how many times as
+// stiff the cloth is there, where it is double or lined. ties: pairs of points and
 // how far apart they can get.
-export function cloth({ position, faces, flat, density = 0.17, stretch = 250, squash = 0.35, bend = 2.5e-6, sewn = 6, seams = new Map(), ease = () => 1, ties = [], random }) {
+export function cloth({ position, faces, flat, density = 0.17, stretch = 250, squash = 0.35, bend = 2.5e-6, sewn = 6, stiff = () => 1, seams = new Map(), ease = () => 1, ties = [], random }) {
 	const n = position.length / 3;
 	const x = Float64Array.from(position),
 		from = x.slice(),
@@ -158,8 +159,9 @@ export function cloth({ position, faces, flat, density = 0.17, stretch = 250, sq
 			if (!edges.has(key)) edges.set(key, []);
 			const run = [0, 1].map((e) => q[b][e] - q[a][e]),
 				length = size(...run);
-			const wide = ease((q[a][0] + q[b][0]) / 2, (q[a][1] + q[b][1]) / 2, run[0] / length, run[1] / length);
-			edges.get(key).push({ a: t[a], b: t[b], c: t[c], length: length * wide, area, atA: angle(a, b, c), atB: angle(b, a, c) });
+			const middle = [0, 1].map((e) => (q[a][e] + q[b][e]) / 2);
+			const wide = ease(...middle, run[0] / length, run[1] / length);
+			edges.get(key).push({ a: t[a], b: t[b], c: t[c], length: length * wide, area, stiff: stiff(...middle), atA: angle(a, b, c), atB: angle(b, a, c) });
 		}
 	});
 	const inverse = mass.map((m) => 1 / m);
@@ -179,7 +181,7 @@ export function cloth({ position, faces, flat, density = 0.17, stretch = 250, sq
 			[qa, qb] = q.a === a ? [q.atA, q.atB] : [q.atB, q.atA];
 		hinge.push(a, b, p.c, q.c);
 		weights.push(p.atB + qb, p.atA + qa, -p.atA - p.atB, -qa - qb);
-		softness.push((p.area + q.area) / (3 * bend * (seams.has(key) ? sewn : 1)));
+		softness.push((p.area + q.area) / (3 * bend * max(p.stiff, q.stiff) * (seams.has(key) ? sewn : 1)));
 	});
 	const hinges = Int32Array.from(hinge),
 		spread = Float64Array.from(weights),

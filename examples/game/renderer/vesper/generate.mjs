@@ -34,8 +34,13 @@ const bakers = new Map(
 		'proportions',
 		'streetwear',
 		'drape',
+		'hang',
 		'tee',
+		'coat',
+		'lining',
+		'sewing',
 		'trucker',
+		'jackets',
 		'footwear',
 		'equipment'
 	].map((name) => [resolve(root, name + '.mjs'), new URL(name + '.mjs', import.meta.url)])
@@ -285,16 +290,20 @@ try {
 				// Keep portable FLOAT accessors. Snap noise below 8 micrometres
 				// and 0.013 degrees to a shared grid for the web compressor.
 				// Do this before export so the accessor bounds stay exact.
+				// What hangs has no plane or edge that a tenth of a millimetre or of a degree shows on.
+				// The exporter changes a normal whose length is off by more than .0005.
+				const hung = /^(coat|VestSleeve|Tunic)_/.test(mesh.name);
+				const grid = hung ? { position: 16384, normal: 2048, tangent: 256, uv: mesh.name === 'coat_4_Shell_Textile' ? 2048 : 8192, uv1: 16384, uv2: 16384 } : { normal: 4096, tangent: 4096 };
 				for (const key of ['position', 'normal', 'tangent', 'uv', 'uv1', 'uv2']) {
 					const src = geometry.attributes[key];
 					if (!src) continue;
-					snap(src.array, key === 'normal' || key === 'tangent' ? 4096 : 65536);
+					snap(src.array, grid[key] ?? 65536);
 				}
-				// The arms move the folds of the T-shirt by shape keys, and its prints too.
+				// The arms move the folds of the T-shirt by shape keys, its prints too, and the jackets.
 				if (geometry.morphAttributes.normal)
 					for (const [key, n] of [
-						['position', 65536],
-						['normal', 1024]
+						['position', hung ? 4096 : 65536],
+						['normal', hung ? 128 : 1024]
 					])
 						for (const target of geometry.morphAttributes[key]) snap(target.array, n);
 				// Core glTF supports byte joint IDs, UNORM8 colors and UNORM16 weights.
@@ -353,6 +362,7 @@ try {
 		for (const grain of ['', '_fine'])
 			for (const shirt of ['Crew neck T-shirt' + grain.replace('_', ' '), ...['4_Front$_Textile', '4_Front$_Steel', '5_Front$_Textile'].map((s) => 'shirt_' + s.replace('$', grain))])
 				assert.equal(part(shirt).targets.length, 2);
+		for (const node of doc.nodes) if (/^(coat|VestSleeve|Tunic)_/.test(node.name)) assert.equal(part(node.name).targets.length, 2);
 		for (const style of collection.hair.keys()) {
 			if (style === 3) continue;
 			const fringe = part(`Flyaways_${style}`);

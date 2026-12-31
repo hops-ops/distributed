@@ -17,7 +17,8 @@ import { equipment } from '/equipment.mjs';
 import { footwear } from '/footwear.mjs';
 import { streetwear } from '/streetwear.mjs';
 import { follow, tee } from '/tee.mjs';
-import { trucker } from '/trucker.mjs';
+import { dressed } from '/lining.mjs';
+import { jackets } from '/jackets.mjs';
 import { haircuts } from '/haircuts.mjs';
 import { textiles } from '/textiles.mjs';
 import { MeshoptSimplifier } from 'three/addons/libs/meshopt_simplifier.module.js';
@@ -465,7 +466,7 @@ export function assemble(data, name) {
 	equipment(book);
 	book.finish();
 	follow(ctx, /^shirt_[45]_Front/);
-	trucker(book);
+	jackets(ctx, name, dressed(ctx, name));
 	jerseys(ctx);
 	bootCut(ctx, 'Jeans · indigo', 'Ankle_jeans');
 	bootCut(ctx, 'Trousers_Leather', 'Trousers_ankle_Leather');
