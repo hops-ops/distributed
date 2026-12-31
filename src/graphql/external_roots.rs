@@ -295,10 +295,11 @@ impl Request {
             session: self.session.clone(),
         };
         let record: Record<serde_json::Value> =
-            Box::new(move |scope| self.record_protocol(scope, true));
+            Box::new(move |scope, _| self.record_protocol(scope, true));
         Ok(inner.live.external.subscribe(
             &inner.change_hub,
             key,
+            None,
             RequestedLiveResume::Absent,
             || read,
             record,

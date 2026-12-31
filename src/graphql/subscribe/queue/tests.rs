@@ -147,6 +147,7 @@ impl Setup {
                 takes: Arc::clone(&self.takes),
             },
             company: AtomicUsize::new(usize::MAX),
+            scopes: Mutex::default(),
             queue: Arc::clone(&self.queue),
         })
     }

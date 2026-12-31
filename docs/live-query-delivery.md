@@ -23,25 +23,28 @@ live roots are the same read share one producer, whoever they are. A catalog
 root is the same read when its role, response key, compiled SQL and every bind
 (row policies and claim values included) match; an external root when its role,
 root, arguments and session match. The first subscriber's frame is the
-producer's first execution; a later one opens with its own read, which honours
-its own resume cursors. After that, each change that can alter the read executes
-it once, and the frame goes to every subscriber, each with its own hash gate and
-envelope.
+producer's first execution. A later one opens with a read of its own, and so
+does everyone who presents resume cursors, the first subscriber too: what is
+executed with something of one client is that client's alone, and so is its
+failure. The producer starts from nothing that a client presented. After that,
+each change that can alter the read executes it once, and the frame goes to
+every subscriber, each with its own hash gate and envelope.
 
 So a row that a thousand signed-in users watch costs one execution, unless a
 policy compares it with a claim in which they differ. What they share is the
 result and what the store says of it: revisions, positions and the replay. No
-token is shared. Each subscriber's envelope issues its own, under its own cache
-scope, and the cursors that a client presents are verified under the cache scope
-of that client, in the read it opens with. Cursors of somebody else reset the
-one who presents them and move nobody.
+token leaves its cache scope. Each subscriber's envelope has the tokens of its
+own scope, issued once per frame for all who have that scope (one person in two
+tabs, or anonymous clients with the same claims), and the cursors that a client
+presents are verified under the cache scope of that client, in the read it opens
+with. Cursors of somebody else reset the one who presents them and move nobody.
 
 A subscriber whose cursors are not where a frame replays from (it joined
 between frames, or skipped one while slow) catches up with one read of its
 own, so replay stays exact. It also does when a frame's execution overlapped
-its own last one, since either may be the newer. The producer keeps only the
-latest frame and waits for no subscriber, so a slow one never holds the others
-back.
+its own last one, since either may be the newer, unless both show the same. The
+producer keeps only the latest frame and waits for no subscriber, so a slow one
+never holds the others back.
 
 The gate sends a frame only when it shows something its subscriber's last one
 did not: other data, another revision of a row in it, or another position of

@@ -811,7 +811,7 @@ async fn resolve_root(
                 .map_err(|error| error.client_error())?;
             if let (Some(accumulator), Some(evidence)) = (protocol, executed.protocol) {
                 evidence
-                    .record(accumulator)
+                    .record(accumulator, 1)
                     .map_err(|_| client_error("INTERNAL", "query evidence encoding failed"))?;
             }
             executed.value

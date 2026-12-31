@@ -219,6 +219,58 @@ async fn a_change_costs_one_execution_whoever_watches<DB>(
     }
 }
 
+/// One person in two tabs, nobody in particular twice, and somebody alone. What
+/// a frame says is issued once to the two who have one scope and is gone when
+/// both have it; what is issued to the last is not kept for anybody.
+async fn a_frame_is_issued_once_to_those_of_one_scope(
+    store: &(impl ProjectionProtocolInspect),
+    builder: GraphqlEngineBuilder,
+) {
+    let engine = causal_engine(store, builder).await;
+    let note = |body: &str| write("n", Some("user-1"), 1, true, body);
+    project(store, &engine, note("first")).await;
+    let mut streams = Vec::new();
+    for who in [
+        Some("two tabs"),
+        Some("two tabs"),
+        None,
+        None,
+        Some("alone"),
+    ] {
+        let request = async_graphql::Request::new(format!("subscription {NOTES}"));
+        let request = match who {
+            Some(who) => request.data(VerifiedPrincipal::internal(who).unwrap()),
+            None => request,
+        };
+        let stream = engine.execute_stream(&session("admin", "user-1", 5), request);
+        let mut stream = stream.boxed();
+        wire(stream.next().await.unwrap());
+        streams.push(stream);
+    }
+    let mut frames = {
+        let entries = lock(&engine.inner.live.plans.entries);
+        assert_eq!(entries.len(), 1, "one read");
+        let frames = entries.values().next().unwrap().frames.upgrade();
+        frames.unwrap().subscribe()
+    };
+    project(store, &engine, note("second")).await;
+    let published = tokio::time::timeout(PATIENCE, frames.recv()).await;
+    let published = published.unwrap().unwrap();
+    let evidence = published.result.as_ref().ok().unwrap().meta.as_ref();
+    let mut got = Vec::new();
+    for (stream, kept) in streams.iter_mut().zip([1, 0, 1, 0, 0]) {
+        got.push(wire(stream.next().await.unwrap()));
+        assert_eq!(evidence.unwrap().scopes_kept(), kept);
+    }
+    assert_eq!((&got[0], &got[2]), (&got[1], &got[3]));
+    let scope = |frame: &Json| {
+        let scope = &frame["extensions"]["distributed"]["snapshot"]["scopeToken"];
+        scope.as_str().unwrap().to_owned()
+    };
+    let scopes: BTreeSet<_> = got.iter().map(scope).collect();
+    assert_eq!(scopes.len(), 3);
+}
+
 /// How long after a commit each of `LIVE_WATCHERS` people who watch the row it
 /// changes has its frame, and what it costs the database.
 async fn measure<DB>(
@@ -293,6 +345,14 @@ mod sqlite {
         let pool = counted_sqlite_pool(&counting).await;
         let (store, builder) = store(&pool).await;
         a_change_costs_one_execution_whoever_watches(&pool, &store, builder, &[2, 5_000]).await;
+    }
+
+    #[tokio::test]
+    async fn those_of_one_scope_are_issued_a_frame_once() {
+        let counting = COUNTING.lock().await;
+        let pool = counted_sqlite_pool(&counting).await;
+        let (store, builder) = store(&pool).await;
+        a_frame_is_issued_once_to_those_of_one_scope(&store, builder).await;
     }
 
     #[tokio::test(flavor = "multi_thread")]

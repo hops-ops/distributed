@@ -8,7 +8,7 @@
 use std::cmp::Ordering;
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 
 #[cfg(any(feature = "sqlite", feature = "postgres"))]
 use sqlx::{Encode, Executor, IntoArguments, Type};
@@ -19,8 +19,8 @@ use super::execute::ProtocolRead;
 use super::protocol::{
     DistributedIndexRevision, DistributedLiveMetadata, DistributedLiveMode,
     DistributedProjectionObservation, DistributedQuerySnapshot, DistributedRecordRevision,
-    LivePositions, ProtocolAccumulatorError, ProtocolResponseAccumulator, RequestedLiveResume,
-    MAX_LIVE_RESUME_CURSORS,
+    LivePositions, OpaqueProtocolToken, ProtocolAccumulatorError, ProtocolResponseAccumulator,
+    RequestedLiveResume, MAX_LIVE_RESUME_CURSORS,
 };
 use super::surface::{Surface, SurfaceProjectionOwner, SurfaceRowPolicy};
 use crate::projection::placement::ProjectionBindingState;
@@ -531,8 +531,8 @@ pub(crate) const MAX_PROTOCOL_EVIDENCE_ITEMS: usize = 4_096;
 /// What the store says of one result: the revisions of its rows, where its
 /// projections are and, for a live query, what happened since the positions it
 /// resumed from. It is the same for everybody whose query has this result and
-/// says nothing of who asks. Whoever gets it [records](Self::record) it in
-/// tokens of their own, which nobody else can use.
+/// says nothing of who asks. Whoever gets it [records](Self::record) it in the
+/// tokens of their own scope, which nobody of another can use.
 pub(crate) struct ProtocolEvidence {
     pub(crate) records_complete: bool,
     pub(crate) records: Vec<RecordEvidence>,
@@ -543,7 +543,14 @@ pub(crate) struct ProtocolEvidence {
     observations: Vec<ObservationEvidence>,
     /// For a live query, how it goes on from here and whether it starts over.
     pub(crate) live: Option<(DistributedLiveMode, bool)>,
+    /// In the tokens of each scope that several record it for, until the last
+    /// of them has.
+    issued: Mutex<HashMap<OpaqueProtocolToken, (Arc<OnceLock<Issued>>, usize)>>,
 }
+
+/// The evidence in the tokens of one scope.
+type Issued =
+    Result<(DistributedQuerySnapshot, Option<DistributedLiveMetadata>), ProtocolAccumulatorError>;
 
 pub(crate) struct RecordEvidence {
     pub(crate) revision: RecordRevision,
@@ -573,12 +580,53 @@ struct ObservationEvidence {
 
 impl ProtocolEvidence {
     /// Record the evidence with the response of `accumulator`, in the tokens of
-    /// whom that response is for.
+    /// whom that response is for. For the `sharers` that have the same scope,
+    /// this one included, they are issued once.
+    ///
+    /// The scope is that of the query's snapshot: a MAC over the cache scope and
+    /// the schema hash, which are all that a token says of whom it is for.
     pub(crate) fn record(
         &self,
         accumulator: &ProtocolResponseAccumulator,
+        sharers: usize,
     ) -> Result<(), ProtocolAccumulatorError> {
-        let snapshot_scope = accumulator.query_snapshot_scope()?;
+        let scope = accumulator.query_snapshot_scope()?;
+        let issued = self.issued_to(&scope, sharers);
+        issued.get_or_init(|| self.issue(accumulator, scope));
+        let issued = Arc::unwrap_or_clone(issued).into_inner();
+        let (snapshot, live) = issued.expect("issued above")?;
+        accumulator.record_query_metadata(snapshot, live)
+    }
+
+    /// Where the evidence is, or will be, in the tokens of `scope`. Kept only
+    /// for others who still come for it: a frame that one of many has not taken
+    /// must not hold what each of them was issued.
+    fn issued_to(&self, scope: &OpaqueProtocolToken, sharers: usize) -> Arc<OnceLock<Issued>> {
+        if sharers < 2 {
+            return Arc::default();
+        }
+        let mut issued = self.issued.lock().unwrap_or_else(|e| e.into_inner());
+        let (tokens, others) = issued
+            .entry(scope.clone())
+            .or_insert_with(|| (Arc::default(), sharers));
+        *others -= 1;
+        match others {
+            0 => issued.remove(scope).unwrap_or_default().0,
+            _ => Arc::clone(tokens),
+        }
+    }
+
+    /// For how many scopes it is kept in their tokens.
+    #[cfg(test)]
+    pub(crate) fn scopes_kept(&self) -> usize {
+        self.issued.lock().unwrap().len()
+    }
+
+    fn issue(
+        &self,
+        accumulator: &ProtocolResponseAccumulator,
+        snapshot_scope: OpaqueProtocolToken,
+    ) -> Issued {
         let mut records = Vec::with_capacity(self.records.len());
         for record in &self.records {
             let scope = record.revision.scope();
@@ -659,7 +707,7 @@ impl ProtocolEvidence {
             indexes,
             observations,
         };
-        accumulator.record_query_metadata(snapshot, live)
+        Ok((snapshot, live))
     }
 }
 
@@ -1063,6 +1111,7 @@ fn query_evidence(
         },
         observations,
         live,
+        issued: Mutex::default(),
     })
 }
 
@@ -1155,6 +1204,58 @@ fn replayed_evidence(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::graphql::protocol::{
+        DistributedEnvelopeV1, ProtocolTokenCodec, ProtocolTokenPurpose,
+    };
+
+    /// Two who have the same scope get the same tokens, issued once and kept
+    /// until the second has them. Nobody else gets them, and what is issued to
+    /// somebody who shares with nobody is not kept at all.
+    #[test]
+    fn evidence_is_issued_once_to_those_of_one_scope() {
+        let codec = ProtocolTokenCodec::new([0x4b; 32]);
+        let response = |who: &str| {
+            let cache = codec.issue(ProtocolTokenPurpose::CacheScope, &who);
+            let envelope = DistributedEnvelopeV1::new("schema", "auth", cache.unwrap(), None);
+            let response = ProtocolResponseAccumulator::new(envelope, codec.clone());
+            response.bind_query_snapshot_scope(&"query").unwrap();
+            response
+        };
+        let evidence = query_evidence(
+            PreparedQueryEvidence {
+                records_complete: true,
+                records: Vec::new(),
+                indexes: QueryIndexPlan::default(),
+            },
+            Vec::new(),
+            LivePositions::default(),
+            None,
+            Vec::new(),
+        )
+        .unwrap();
+        let kept = || evidence.scopes_kept();
+        let record = |who: &str, sharers| {
+            let response = response(who);
+            evidence.record(&response, sharers).unwrap();
+            let own = response.query_snapshot_scope().unwrap();
+            let issued = response.snapshot().unwrap().snapshot.unwrap();
+            assert_eq!(issued.scope_token, own, "{who} has tokens of their own");
+        };
+        record("alone", 1);
+        assert_eq!(kept(), 0);
+        record("two tabs", 2);
+        record("anonymous", 3);
+        assert_eq!(kept(), 2);
+        record("two tabs", 2);
+        assert_eq!(kept(), 1);
+
+        let scope = response("anonymous").query_snapshot_scope().unwrap();
+        let issued = evidence.issued_to(&scope, 3);
+        assert!(issued.get().is_some(), "not issued again");
+        assert_eq!(kept(), 1);
+        assert!(Arc::ptr_eq(&issued, &evidence.issued_to(&scope, 3)));
+        assert_eq!(kept(), 0);
+    }
 
     #[test]
     fn live_and_index_resume_budget_accepts_64_and_rejects_65() {
@@ -1375,7 +1476,7 @@ mod tests {
             .unwrap();
             assert_eq!(evidence.live, Some((DistributedLiveMode::Resumable, false)));
             let response = response();
-            evidence.record(&response).unwrap();
+            evidence.record(&response, 1).unwrap();
             response.snapshot().unwrap().snapshot.unwrap()
         };
         let snapshot_with_identity = snapshot().await;
