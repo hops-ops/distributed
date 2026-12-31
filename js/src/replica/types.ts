@@ -676,6 +676,11 @@ export type ReplicaTransportRequest<
 	readonly signal?: AbortSignal;
 	/** Latest server-issued cursors for the private generated resume extension. */
 	readonly resume?: readonly DistributedLiveCursor[];
+	/**
+	 * Whether a transport that can have a live operation sent as what changed
+	 * may do so; if absent, it may. The observer gets complete results always.
+	 */
+	readonly differences?: boolean;
 };
 
 export type ReplicaLiveObserver<TData = unknown> = {
@@ -683,7 +688,8 @@ export type ReplicaLiveObserver<TData = unknown> = {
 	/**
 	 * The stream ended without completing. An error whose `retryable`
 	 * property is `true` (a lost socket, a server reset) is reopened after a
-	 * backoff, like a live failure frame; any other error is terminal.
+	 * backoff, like a live failure frame; any other error is terminal. One
+	 * whose `misfit` is `true` says that a difference did not fit.
 	 */
 	error(error: unknown): void;
 	complete(): void;

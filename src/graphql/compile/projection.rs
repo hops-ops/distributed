@@ -780,28 +780,6 @@ pub(super) fn compile_object_projection<'a>(
             format!("{path_prefix}.{response_key}")
         }
     };
-    let column_pair = |column: &crate::table::TableColumn,
-                       response_key: &str,
-                       bytes_paths: &mut Vec<String>|
-     -> Result<(String, String), CompileError> {
-        let expr = column_json_expr(inner.dialect, alias, column);
-        if matches!(column.column_type, ColumnType::Bytes)
-            && matches!(inner.dialect, SqlDialect::Sqlite)
-        {
-            bytes_paths.push(path(response_key));
-        }
-        validate_response_key(response_key)?;
-        Ok((response_key.to_string(), expr))
-    };
-
-    // No selection set: every column the privilege may read.
-    if selection.children.is_empty() {
-        for column in schema.columns.iter().filter(|c| !c.skipped) {
-            if scan.allows_column(&column.column_name) {
-                pairs.push(column_pair(column, &column.column_name, bytes_paths)?);
-            }
-        }
-    }
     for child in &selection.children {
         if child.field_name == "__typename" {
             continue;
@@ -818,7 +796,14 @@ pub(super) fn compile_object_projection<'a>(
                     column.column_name, schema.model_name
                 )));
             }
-            pairs.push(column_pair(column, &child.response_key, bytes_paths)?);
+            validate_response_key(&child.response_key)?;
+            if matches!(column.column_type, ColumnType::Bytes)
+                && matches!(inner.dialect, SqlDialect::Sqlite)
+            {
+                bytes_paths.push(path(&child.response_key));
+            }
+            let expr = column_json_expr(inner.dialect, alias, column);
+            pairs.push((child.response_key.clone(), expr));
             continue;
         }
         let relationship = |name: &str| schema.relationships.iter().find(|r| r.field_name == name);

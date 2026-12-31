@@ -229,22 +229,22 @@ fn gained(position: u64, player: &str, xp: u32) -> DomainEventOccurrence {
     .unwrap()
 }
 
+fn xp_changes(event: &DomainEventOccurrence) -> Result<Vec<LeaderboardChange>, LeaderboardError> {
+    let body: XpGained = event
+        .decode_body()
+        .map_err(|error| LeaderboardError::invalid(error.to_string()))?;
+    Ok(vec![LeaderboardChange::new(
+        xp_board(),
+        ScoreSubmission::new(body.player, f64::from(body.xp), ScorePolicy::Increment),
+    )])
+}
+
 #[tokio::test]
 async fn live_top_n_updates_after_an_applied_score_change() {
     let store = Arc::new(InMemoryLeaderboard::new());
     seed(&store).await;
     let engine = engine(store.clone()).await;
-    let projection =
-        |event: &DomainEventOccurrence| -> Result<Vec<LeaderboardChange>, LeaderboardError> {
-            let body: XpGained = event
-                .decode_body()
-                .map_err(|error| LeaderboardError::invalid(error.to_string()))?;
-            Ok(vec![LeaderboardChange::new(
-                xp_board(),
-                ScoreSubmission::new(body.player, f64::from(body.xp), ScorePolicy::Increment),
-            )])
-        };
-    let projector = LeaderboardProjector::new(store.clone(), Arc::new(projection))
+    let projector = LeaderboardProjector::new(store.clone(), Arc::new(xp_changes))
         .with_change_listener(distributed_leaderboard::change_listener(&engine));
 
     let mut stream = engine.execute_stream(
@@ -422,19 +422,44 @@ async fn protocol_envelopes_mark_leaderboards_as_snapshot_only() {
     assert_eq!(snapshot["recordsComplete"], false, "{query}");
     assert_eq!(snapshot["indexesComparable"], false, "{query}");
 
-    let mut stream = engine.execute_stream(
-        &cat,
-        Request::new("subscription { xpLeaderboard(first: 1) { member } }"),
+    let mut request = Request::new("subscription { xpLeaderboard(first: 2) { member score } }");
+    let differences = serde_json::json!({ "differences": true });
+    request.extensions.insert(
+        "distributed".into(),
+        async_graphql::Value::from_json(differences).unwrap(),
     );
-    let frame = tokio::time::timeout(Duration::from_secs(5), stream.next())
-        .await
-        .unwrap()
-        .unwrap();
-    assert!(frame.errors.is_empty(), "{:?}", frame.errors);
-    let frame = serde_json::to_value(&frame).unwrap();
+    let mut stream = engine.execute_stream(&cat, request);
+    let mut next = async || {
+        let frame = tokio::time::timeout(Duration::from_secs(60), stream.next())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(frame.errors.is_empty(), "{:?}", frame.errors);
+        serde_json::to_value(&frame).unwrap()
+    };
+    let frame = next().await;
     let live = &frame["extensions"]["distributed"]["live"];
     assert_eq!(live["mode"], "snapshot", "{frame}");
     assert_eq!(live["reset"], true, "{frame}");
+
+    // It asked for differences, and gets them like that of any live query.
+    LeaderboardProjector::new(store, Arc::new(xp_changes))
+        .with_change_listener(distributed_leaderboard::change_listener(&engine))
+        .apply_event(&gained(1, "bob", 5))
+        .await
+        .unwrap();
+    let changed = next().await;
+    assert_eq!(
+        changed["extensions"]["distributed"]["difference"],
+        serde_json::json!({ "frame": 2, "change": {
+            "items": [[0, 1], { "value": { "member": "bob", "score": 45.0 } }],
+        } })
+    );
+    let shown = distributed::graphql::follow(Some(&frame), changed).unwrap();
+    assert_eq!(
+        shown["data"]["xpLeaderboard"],
+        serde_json::json!([{ "member": "ann", "score": 50.0 }, { "member": "bob", "score": 45.0 }])
+    );
 }
 
 /// The framework's manifest compiles with the CLI client compiler: the CLI

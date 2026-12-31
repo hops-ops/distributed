@@ -507,6 +507,9 @@ export class LiveCoordinator {
 					variables: watch.variables,
 					artifact: watch.artifact,
 					extensions: this.#requestExtensions(watch.artifact, watch.key),
+					// The reopened stream starts with a complete result, so another
+					// misfit is no accident and would come again.
+					differences: (state.misfits ?? 0) < 2,
 					...(resume === undefined || resume.length === 0
 						? {}
 						: { resume })
@@ -584,6 +587,10 @@ export class LiveCoordinator {
 							}
 							const reconnected = state.live === 'reconnecting';
 							state.live = 'active';
+							// Not the stream's first frame: a difference that fits.
+							if (state.misfits === 1 && entry.operationGeneration !== undefined) {
+								state.misfits = 0;
+							}
 							entry.operationGeneration =
 								this.#operations.generation(watch.key);
 							entry.failures = undefined;
@@ -598,6 +605,17 @@ export class LiveCoordinator {
 					error: (error) => {
 						if (!entry.active || this.#lives.get(watch.key) !== entry) return;
 						if (liveErrorIsRetryable(error)) {
+							if ((error as { misfit?: unknown }).misfit === true) {
+								state.misfits = (state.misfits ?? 0) + 1;
+								if (state.misfits === 2 && this.#diagnostics.enabled) {
+									this.#diagnostics.event(
+										Object.freeze({
+											kind: 'differences-refused',
+											operation: watch.artifact.live!.id
+										})
+									);
+								}
+							}
 							// Lost, not failed: keep the data, reopen, and say so once
 							// through the replica's live connection.
 							this.#failLive(watch, entry, undefined);

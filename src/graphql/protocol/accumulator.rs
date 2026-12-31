@@ -1,13 +1,13 @@
 use std::collections::VecDeque;
 use std::fmt;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use async_graphql::{Response, Value};
 use serde::Serialize;
 
 use super::{
     DistributedCommandConsistency, DistributedCommandMetadata, DistributedCommandState,
-    DistributedEnvelopeV1, DistributedLiveCursor, DistributedLiveMetadata,
+    DistributedDifferenceV1, DistributedEnvelopeV1, DistributedLiveCursor, DistributedLiveMetadata,
     DistributedObservedRecord, DistributedProjectionDisposition, DistributedProjectionExpectation,
     DistributedProjectionObservation, DistributedQuerySnapshot, DistributedRecordRevision,
     OpaqueProtocolToken, ProtocolTokenCodec, ProtocolTokenError, ProtocolTokenPurpose,
@@ -15,6 +15,8 @@ use super::{
 };
 use crate::command::CommandConsistency;
 use crate::command_ledger::CommandLedgerState;
+use crate::graphql::compile::SelectionNode;
+use crate::graphql::difference::Followed;
 use crate::graphql::projection_delta::runtime::ModeledProjectionStatusDisposition;
 use crate::microsvc::{
     CausalCommandPublicState, CausalCommandPublicStatus, CausalCommandReceiptSource,
@@ -103,6 +105,8 @@ struct ProtocolResponseState {
     >,
     query_snapshot_scope: Mutex<Option<OpaqueProtocolToken>>,
     requested_live_resume: Mutex<RequestedLiveResume>,
+    /// Absent unless the client can follow differences.
+    followed: Mutex<Option<Followed>>,
     /// `None` is one-shot HTTP execution. `Some` is a stream FIFO containing
     /// one immutable envelope per yielded GraphQL response.
     stream_frames: Mutex<Option<VecDeque<DistributedEnvelopeV1>>>,
@@ -120,6 +124,7 @@ impl ProtocolResponseAccumulator {
                 projection_request: Mutex::new(None),
                 query_snapshot_scope: Mutex::new(None),
                 requested_live_resume: Mutex::new(RequestedLiveResume::Absent),
+                followed: Mutex::new(None),
                 stream_frames: Mutex::new(None),
                 dispatch_claimed: Mutex::new(false),
                 codec,
@@ -323,6 +328,25 @@ impl ProtocolResponseAccumulator {
             .lock()
             .map(|requested| requested.clone())
             .map_err(|_| ProtocolAccumulatorError::Poisoned)
+    }
+
+    /// The client can follow differences.
+    pub(crate) fn ask_for_differences(&self) -> Result<(), ProtocolAccumulatorError> {
+        *self.followed()? = Some(Followed::default());
+        Ok(())
+    }
+
+    /// This stream's frames show `selection`, a root field.
+    pub(crate) fn show(&self, selection: &SelectionNode) -> Result<(), ProtocolAccumulatorError> {
+        if let Some(followed) = self.followed()?.as_mut() {
+            followed.show(selection);
+        }
+        Ok(())
+    }
+
+    fn followed(&self) -> Result<MutexGuard<'_, Option<Followed>>, ProtocolAccumulatorError> {
+        let followed = self.inner.followed.lock();
+        followed.map_err(|_| ProtocolAccumulatorError::Poisoned)
     }
 
     /// Switch this request accumulator to stream mode before injecting it into
@@ -1031,7 +1055,7 @@ impl ProtocolResponseAccumulator {
         if response.extensions.contains_key("distributed") {
             return Err(ProtocolAccumulatorError::ExtensionCollision);
         }
-        let envelope = {
+        let mut frame = {
             let envelope = self
                 .inner
                 .envelope
@@ -1051,8 +1075,21 @@ impl ProtocolResponseAccumulator {
                 None => envelope.clone(),
             }
         };
-        let json =
-            serde_json::to_value(envelope).map_err(|_| ProtocolAccumulatorError::Encoding)?;
+        let difference = self
+            .followed()?
+            .as_mut()
+            .and_then(|followed| followed.next(response, &mut frame));
+        let json = match difference {
+            Some(difference) => {
+                response.data = Value::Null;
+                serde_json::to_value(DistributedDifferenceV1 {
+                    protocol_version: frame.protocol_version,
+                    difference,
+                })
+            }
+            None => serde_json::to_value(frame),
+        };
+        let json = json.map_err(|_| ProtocolAccumulatorError::Encoding)?;
         let value = Value::from_json(json).map_err(|_| ProtocolAccumulatorError::Encoding)?;
         response.extensions.insert("distributed".into(), value);
         #[cfg(feature = "gateway")]

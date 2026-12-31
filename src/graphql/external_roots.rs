@@ -14,6 +14,7 @@ use async_graphql::dynamic::{
 };
 use async_graphql::Value;
 
+use super::compile::{selection_from_field, SelectionNode};
 use super::engine::{EngineInner, ExecutionAuthority};
 use super::live_engine::Interest;
 use super::protocol::{
@@ -22,7 +23,8 @@ use super::protocol::{
 };
 use super::schema::{client_error, execution_privilege};
 use super::subscribe::{
-    names_a_table, response_hash, LiveFrame, LiveQueryStream, LiveRead, LiveResult, Record,
+    evidence_failed, names_a_table, response_hash, LiveFrame, LiveQueryStream, LiveRead,
+    LiveResult, Record,
 };
 use super::surface::external::external_types;
 use super::surface::{
@@ -119,7 +121,9 @@ pub(crate) fn add_subscription_roots(
             let name = root.name.clone();
             let field = SubscriptionField::new(root.name.clone(), result_type(&root), move |ctx| {
                 let request = Request::from_context(&ctx, &key, &name);
-                SubscriptionFieldFuture::new(async move { Ok(request?.live()) })
+                super::engine::keep_field_errors(&ctx);
+                let selection = selection_from_field(ctx.field());
+                SubscriptionFieldFuture::new(async move { request?.live(&selection) })
             });
             subscription = subscription.field(with_arguments(
                 field,
@@ -214,7 +218,6 @@ impl Request {
         let Some(protocol) = &self.protocol else {
             return Ok(());
         };
-        let encoding = |_| client_error("INTERNAL", "query evidence encoding failed");
         let scope_token = protocol
             .bind_query_snapshot_scope(&serde_json::json!({
                 "section": self.key.0,
@@ -222,7 +225,7 @@ impl Request {
                 "root": self.root,
                 "scope": scope,
             }))
-            .map_err(encoding)?;
+            .map_err(|_| evidence_failed())?;
         let snapshot = DistributedQuerySnapshot {
             scope_token,
             records_complete: false,
@@ -235,10 +238,11 @@ impl Request {
             mode: DistributedLiveMode::Snapshot,
             reset: true,
             cursors: Vec::new(),
+            frame: None,
         });
         protocol
             .record_query_metadata(snapshot, live)
-            .map_err(encoding)
+            .map_err(|_| evidence_failed())
     }
 }
 
@@ -264,7 +268,10 @@ impl Request {
     /// Follow this read live, sharing one producer with every subscriber
     /// whose read is identical: same role, root, arguments and session (the
     /// executor sees nothing else, so their results are the same).
-    fn live(self) -> LiveQueryStream {
+    fn live(self, selection: &SelectionNode) -> LiveResult<LiveQueryStream> {
+        if let Some(protocol) = &self.protocol {
+            protocol.show(selection).map_err(|_| evidence_failed())?;
+        }
         let key = ExternalKey {
             role: self.role.clone(),
             section: self.key.0.clone(),
@@ -287,13 +294,13 @@ impl Request {
         };
         let record: Record<serde_json::Value> =
             Box::new(move |scope| self.record_protocol(scope, true));
-        inner.live.external.subscribe(
+        Ok(inner.live.external.subscribe(
             &inner.change_hub,
             key,
             RequestedLiveResume::Absent,
             || read,
             record,
-        )
+        ))
     }
 }
 

@@ -24,6 +24,8 @@ export type QueryState = {
 	fetching: boolean;
 	errors: readonly GqlError[];
 	live: ReplicaLiveState;
+	/** Differences that did not fit since one did: at 2, no more are asked for. */
+	misfits?: number;
 };
 
 export type LiveEntry = {

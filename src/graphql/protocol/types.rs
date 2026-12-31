@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 use crate::graphql::client_manifest::DISTRIBUTED_CLIENT_PROTOCOL_VERSION;
 
 use super::OpaqueProtocolToken;
+use crate::graphql::difference::Change;
 
 /// Stable command lifecycle vocabulary exposed to generated clients.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -204,6 +205,42 @@ pub(crate) struct DistributedLiveMetadata {
     pub(crate) mode: DistributedLiveMode,
     pub(crate) reset: bool,
     pub(crate) cursors: Vec<DistributedLiveCursor>,
+    /// Which frame of its subscription this is, counted from 1, for a client
+    /// that asked for differences.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) frame: Option<u64>,
+}
+
+/// `extensions.distributed` of a difference frame, whose `data` is `null`. It
+/// follows a complete frame of the same subscription, and what that one says
+/// and this one does not is as it was.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DistributedDifferenceV1 {
+    pub(crate) protocol_version: u32,
+    pub(crate) difference: DistributedDifference,
+}
+
+/// What a subscription's next frame shows that its last one did not.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DistributedDifference {
+    /// One more than the number of the frame it applies to. It counts this
+    /// subscription's frames and nothing else: a position in a table or a log
+    /// would tell the reader of changes it may not see.
+    pub(crate) frame: u64,
+    /// What changed in the value of the root field and the evidence of its
+    /// rows. Absent when only the positions below did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) change: Option<Change>,
+    /// The `records` without a path, `indexes` and `observations` of the
+    /// complete frame. A live cursor is the `resume` of its index.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) records: Vec<DistributedRecordRevision>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) indexes: Vec<DistributedIndexRevision>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) observations: Vec<DistributedProjectionObservation>,
 }
 
 /// One server-derived value for a descriptor already present in the selected

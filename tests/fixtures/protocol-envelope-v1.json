@@ -346,7 +346,7 @@
         "todos": [
           {
             "id": "todo-1",
-            "title": "second"
+            "title": "third"
           },
           {
             "id": "todo-2",
@@ -402,7 +402,7 @@
                   "todos",
                   "0"
                 ],
-                "revision": "2",
+                "revision": "3",
                 "scopeToken": "v1.record-revision.1SYfSxrPw7g5l_xQHNuyIR1cwISQTfuzwzj178ukDAM",
                 "tombstone": false
               },
@@ -413,7 +413,7 @@
                   "todos",
                   "1"
                 ],
-                "revision": "3",
+                "revision": "1",
                 "scopeToken": "v1.record-revision.8ZyjnisPgN7dxXftdGdrJmf6h3E7k8828Dh2m_9YEQU",
                 "tombstone": false
               }
@@ -425,6 +425,135 @@
         }
       }
     },
+    "differences": [
+      {
+        "data": {
+          "todos": [
+            {
+              "id": "todo-1",
+              "title": "second"
+            }
+          ]
+        },
+        "extensions": {
+          "distributed": {
+            "authorizationGeneration": "sha256:a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7",
+            "cacheScope": "v1.cache-scope.lUsXGfYHX9iMPzQ_QvHaWhVUWuiXxSVpZ-XERUX9Kuw",
+            "live": {
+              "cursors": [
+                {
+                  "position": "2",
+                  "projection": "todos-projector",
+                  "token": "v1.live-resume.APMEJsAMVfOcKow3PduylNBBIhze165zTNroNM0REOU"
+                }
+              ],
+              "frame": 1,
+              "mode": "resumable",
+              "reset": true
+            },
+            "operation": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+            "protocolVersion": 1,
+            "schemaHash": "sha256:5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c",
+            "snapshot": {
+              "indexes": [
+                {
+                  "position": "2",
+                  "projection": "todos-projector",
+                  "resume": {
+                    "position": "2",
+                    "projection": "todos-projector",
+                    "token": "v1.live-resume.APMEJsAMVfOcKow3PduylNBBIhze165zTNroNM0REOU"
+                  },
+                  "scopeToken": "v1.query-index.lXykjmM1Rv8CBlNSMWrnIApu3_MPJP2lMEZ6NZTeVIc"
+                }
+              ],
+              "indexesComparable": true,
+              "observations": [],
+              "records": [
+                {
+                  "incarnation": "1",
+                  "model": "TodoView",
+                  "path": [
+                    "todos",
+                    "0"
+                  ],
+                  "revision": "2",
+                  "scopeToken": "v1.record-revision.1SYfSxrPw7g5l_xQHNuyIR1cwISQTfuzwzj178ukDAM",
+                  "tombstone": false
+                }
+              ],
+              "recordsComplete": true,
+              "scopeToken": "v1.query-snapshot.7q-sYBSAUBxVfgqSUaBsTdJ7k5G4zya4KY2xE6xP7QQ"
+            }
+          }
+        }
+      },
+      {
+        "data": null,
+        "extensions": {
+          "distributed": {
+            "difference": {
+              "change": {
+                "items": [
+                  [
+                    0,
+                    {
+                      "fields": {
+                        "title": {
+                          "value": "third"
+                        }
+                      },
+                      "revision": [
+                        "1",
+                        "3"
+                      ]
+                    }
+                  ],
+                  {
+                    "records": [
+                      {
+                        "incarnation": "1",
+                        "model": "TodoView",
+                        "path": [],
+                        "revision": "1",
+                        "scopeToken": "v1.record-revision.8ZyjnisPgN7dxXftdGdrJmf6h3E7k8828Dh2m_9YEQU",
+                        "tombstone": false
+                      }
+                    ],
+                    "value": {
+                      "id": "todo-2",
+                      "title": "added"
+                    }
+                  }
+                ]
+              },
+              "frame": 2,
+              "indexes": [
+                {
+                  "position": "3",
+                  "projection": "todos-projector",
+                  "resume": {
+                    "position": "3",
+                    "projection": "todos-projector",
+                    "token": "v1.live-resume.wnTnR1_S3NoFT9Etj2FeGw7OHgMFJdMlxiy4IW8Oyzo"
+                  },
+                  "scopeToken": "v1.query-index.lXykjmM1Rv8CBlNSMWrnIApu3_MPJP2lMEZ6NZTeVIc"
+                }
+              ],
+              "observations": [
+                {
+                  "causationId": "0190a000-0000-7000-8000-000000000017",
+                  "model": "TodoView",
+                  "projection": "todos-projector",
+                  "scopeToken": "v1.projection-obligation.V-zwQuoZlwDQ124uHiYcNrPcbJtakUTwmLQAfoipZ0w"
+                }
+              ]
+            },
+            "protocolVersion": 1
+          }
+        }
+      }
+    ],
     "failure": {
       "data": null,
       "errors": [

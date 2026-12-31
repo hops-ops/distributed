@@ -183,6 +183,7 @@ fn resumable(snapshot: &DistributedQuerySnapshot, reset: bool) -> DistributedLiv
             .iter()
             .filter_map(|index| index.resume.clone())
             .collect(),
+        frame: None,
     }
 }
 
@@ -287,7 +288,6 @@ fn fixture() -> serde_json::Value {
     // One GraphQL-WS subscription: the opening snapshot, a delta, a reset
     // after the retained change log was outrun, then the failure frame.
     let live = accumulator(LIVE_OPERATION);
-    live.begin_stream().unwrap();
     let opening = [Row {
         id: "todo-1",
         title: "second",
@@ -297,15 +297,15 @@ fn fixture() -> serde_json::Value {
     let delta = [
         Row {
             id: "todo-1",
-            title: "second",
+            title: "third",
             incarnation: 1,
-            revision: 2,
+            revision: 3,
         },
         Row {
             id: "todo-2",
             title: "added",
             incarnation: 1,
-            revision: 3,
+            revision: 1,
         },
     ];
     let reset = [Row {
@@ -314,21 +314,31 @@ fn fixture() -> serde_json::Value {
         incarnation: 2,
         revision: UNSAFE_POSITION,
     }];
-    for (rows, position, is_reset, observed) in [
-        (&opening[..], 2, true, None),
-        (&delta[..], 3, false, Some(CAUSATION_ID)),
-        (&reset[..], UNSAFE_POSITION, true, None),
-    ] {
-        let snapshot = snapshot(&live, rows, position, observed);
-        let metadata = resumable(&snapshot, is_reset);
-        live.record_query_metadata(snapshot, Some(metadata))
-            .unwrap();
-    }
-    let frames = [&opening[..], &delta[..], &reset[..]].map(|rows| wire(&live, data(todos(rows))));
+    let subscribe = |accumulator: &ProtocolResponseAccumulator| {
+        accumulator.begin_stream().unwrap();
+        for (rows, position, is_reset, observed) in [
+            (&opening[..], 2, true, None),
+            (&delta[..], 3, false, Some(CAUSATION_ID)),
+            (&reset[..], UNSAFE_POSITION, true, None),
+        ] {
+            let snapshot = snapshot(accumulator, rows, position, observed);
+            let metadata = resumable(&snapshot, is_reset);
+            accumulator
+                .record_query_metadata(snapshot, Some(metadata))
+                .unwrap();
+        }
+        [&opening[..], &delta[..], &reset[..]].map(|rows| wire(accumulator, data(todos(rows))))
+    };
+    let frames = subscribe(&live);
     let failure = wire(
         &live,
         error("GraphQL query snapshot failed: fixture", None, "todos"),
     );
+
+    // The first two frames as a client that asked for differences gets them.
+    let asked = accumulator(LIVE_OPERATION);
+    asked.ask_for_differences().unwrap();
+    let differences = &subscribe(&asked)[..2];
 
     // A row-filtered subscription: authorized data without a comparable
     // projector position, so every frame replaces the last one.
@@ -343,6 +353,7 @@ fn fixture() -> serde_json::Value {
                 mode: DistributedLiveMode::Snapshot,
                 reset: true,
                 cursors: Vec::new(),
+                frame: None,
             }),
         )
         .unwrap();
@@ -382,6 +393,7 @@ fn fixture() -> serde_json::Value {
             "delta": frames[1],
             "reset": frames[2],
             "failure": failure,
+            "differences": differences,
             "unresumable": wire(&unresumable, data(todos(&first))),
         },
         "command": {

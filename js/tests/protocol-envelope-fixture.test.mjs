@@ -14,6 +14,7 @@ import {
 	parseDistributedProtocolEnvelope,
 	parseGraphqlResponseExtensions
 } from '../dist/index.js';
+import { follow } from '../dist/difference.js';
 import { createReplicaCommandRuntime } from '../dist/replica/index.js';
 import { flush } from './fixtures/game-harness.mjs';
 import { scripted, Todos } from './fixtures/replica-todos.mjs';
@@ -24,7 +25,8 @@ const fixture = JSON.parse(
 		'utf8'
 	)
 );
-const { scope, limits, operations, live, command } = fixture;
+const { scope, limits, operations, command } = fixture;
+const { differences, ...live } = fixture.live;
 
 const Query = Object.freeze({
 	...Todos,
@@ -71,7 +73,8 @@ const KNOWN = {
 		'indexes',
 		'observations'
 	],
-	live: ['mode', 'reset', 'cursors'],
+	live: ['mode', 'reset', 'cursors', 'frame'],
+	difference: ['frame', 'change', 'records', 'indexes', 'observations'],
 	record: ['path', 'model', 'scopeToken', 'incarnation', 'revision', 'tombstone'],
 	index: ['projection', 'scopeToken', 'position', 'resume'],
 	cursor: ['projection', 'position', 'token'],
@@ -139,6 +142,17 @@ test('every server response parses, and carries nothing the client does not read
 			assert.equal(parsed[member], scope[member], `${name}.${member}`);
 		}
 	}
+});
+
+test('a difference makes the frame that a client without them gets', () => {
+	const [first, second] = differences;
+	assertOnlyKnownMembers(first.extensions.distributed, 'differences.0');
+	assertKnown('difference', second.extensions.distributed.difference, 'differences.1');
+	assert.equal(second.data, null);
+	const { payload } = follow(follow(undefined, first), second);
+	const complete = structuredClone(live.delta);
+	complete.extensions.distributed.live.frame = 2;
+	assert.deepEqual(payload, complete);
 });
 
 test('query and live frames are admitted through the replica in server order', async () => {

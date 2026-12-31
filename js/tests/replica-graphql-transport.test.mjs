@@ -196,7 +196,8 @@ test('replica GraphQL live work merges surface binding with resume and closes on
 			extensions: {
 				distributed: {
 					client: extensions.distributed.client,
-					resume: { cursors: resume }
+					resume: { cursors: resume },
+					differences: true
 				}
 			}
 		}
