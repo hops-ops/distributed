@@ -34,6 +34,7 @@ impl Table {
         };
         let role = state.tables.iter().map(grant).map(Some).collect();
         let engine = engine(&db, db.read_model_changes(), writes, &state, &[role]);
+        let engine = engine.build().expect("engine");
         db.create_tables(state.tables.iter().map(|table| table.schema))
             .await;
         let projector = (writes == Writes::Projector).then(Projector::default);
