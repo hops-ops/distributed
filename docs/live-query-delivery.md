@@ -302,8 +302,10 @@ each process, so nobody can look for such values, and by chance it happens, in a
 result of a thousand values, to one change in 10^16. The next change of that
 value repairs it, and so does any complete frame, as after a reconnect.
 
-A gateway that shares a live read among its clients asks its origin for complete
-frames, because each client joins at another one.
+The native gateway, which [shares a live read](gateway/live-sharing.md) among its
+clients, asks its origin for differences and passes them on to the clients that
+asked. It finds none itself. The Worker gateway asks its origin for complete
+frames, and gives every client those.
 
 ## Failed live executions
 

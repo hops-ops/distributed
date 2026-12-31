@@ -22,7 +22,7 @@ freshness requirements. Different resume cursors start independent replay. Hando
 requires the same operation plus an exact resumable, comparable cursor vector and
 matching data; the consumer's replay frames remain queued before future shared
 frames. Unknown cursors keep independent streams. Equal data alone never proves
-cursor equality. Duplicate suppression hashes the whole data and protocol envelope,
+cursor equality. Duplicate suppression compares the whole data and protocol envelope,
 so new confirmation evidence is delivered even when values are unchanged.
 
 Cursorless `live.mode = "snapshot"` frames carry no cursor vector, so they never
@@ -42,6 +42,39 @@ latest-value replacement silently discards confirmation proof. Group deadline,
 upstream loss and incomplete/invalid origin envelopes also require recovery.
 An origin failure frame (an error-only live execution result) carries no evidence
 and is not fanned out; the group's consumers receive `LIVE_RESET_REQUIRED`.
+
+## Differences
+
+A client that asked for [differences](../live-query-delivery.md#differences) shares
+one upstream with those that did not: what it asked for is not part of what it
+reads. The native gateway asks the origin for differences whoever joins, and holds
+the complete answer that they make. Per frame it sends a client
+
+- all of the answer, if the client did not ask for differences;
+- the origin's difference, if the last frame that the client was sent is the one
+  before it in this shared read;
+- all of the answer otherwise: its first frame, the first one after it moved here
+  from a replay of its own, and one that the origin itself sent complete.
+
+The gateway finds no differences itself, and skips no frame: a client whose queue
+is full is reset, as above, and starts with a complete frame when it subscribes
+again.
+
+A frame is written as JSON once, complete and as a difference, for all clients.
+Two things in it are a client's own: the `id` of its operation, and, if it asked
+for differences, the frame's number, which counts what this client was sent.
+Everything else, the cursors and the cache scope among it, is the same for all who
+may share the read. One changed row of 50 is 187 to 614 bytes instead of 9 to
+18 KB.
+
+If a difference does not fit the answer that the gateway holds, no client sees it:
+the gateway opens the upstream again, which then starts with a complete frame. An
+upstream that does not even start with one resets its clients.
+
+The Worker gateway asks the origin for complete frames and sends those to everyone,
+without a number.
+
+## Quiet and lost connections
 
 A quiet group stays open however long it is quiet. The gateway pings each client
 and the origin of each shared upstream three times in `ProxyLimits::idle_timeout`
