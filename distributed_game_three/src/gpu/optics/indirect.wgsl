@@ -17,10 +17,13 @@ fn effect(uv:vec2<f32>)->vec4<f32> {
     let count=i32(select(6.,select(10.,16.,params[3].w>=3.),params[3].w>=2.));
     var energy=vec3(0.);
     // A fixed low-discrepancy pattern avoids shimmer with no history.
+    var direction=vec2(1.,0.);
+    // Rotate by the fixed golden angle (2.39996323 radians) at each step.
+    let rotation=mat2x2<f32>(-.73736888,.67549029,-.67549029,-.73736888);
     for(var i=0;i<count;i++){
         let t=(f32(i)+.5)/f32(count);
-        let a=f32(i)*2.39996323;
-        let there=at+vec2<i32>(round(radius*t*vec2(cos(a),sin(a))));
+        let there=at+vec2<i32>(round(radius*t*direction));
+        direction=rotation*direction;
         if any(there<vec2(0)) || any(there>=vec2<i32>(params[1].xy)){continue;}
         let surface=textureLoad(history_texture,there,0);
         let v=eye_ray(center_of(there))*surface.w-q;

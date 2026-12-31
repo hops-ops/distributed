@@ -5,9 +5,9 @@
 fn z_at(s:f32,inverse:vec2<f32>)->f32 {
     return 1./max(.00001,inverse.x+inverse.y*s);
 }
-fn leave_tile(p:vec2<f32>,d:vec2<f32>,width:f32)->f32 {
-    let next=(floor(p/width)+select(vec2(0.),vec2(1.),d>vec2(0.)))*width;
-    let dt=select(vec2(1.e4),(next-p)/select(d,vec2(1.),abs(d)<vec2(.00001)),abs(d)>=vec2(.00001));
+fn leave_tile(p:vec2<f32>,reciprocal:vec2<f32>,moving:vec2<bool>,forward:vec2<f32>,width:f32)->f32 {
+    let next=(floor(p/width)+forward)*width;
+    let dt=select(vec2(1.e4),(next-p)*reciprocal,moving);
     return max(.05,min(dt.x,dt.y)+.05);
 }
 fn overlaps(ray:vec2<f32>,bin:vec2<f32>,thickness:f32)->bool {
@@ -24,6 +24,10 @@ fn trace(start:vec3<f32>,r:vec3<f32>)->vec4<f32> {
     let extent=length(delta);
     if extent<2. {return vec4(0.);}
     let direction=delta/extent;
+    // Every hierarchy level traverses the same screen-space ray.
+    let moving=abs(direction)>=vec2(.00001);
+    let reciprocal=1./select(vec2(1.),direction,moving);
+    let forward=select(vec2(0.),vec2(1.),direction>vec2(0.));
     let inverse=vec2(1./start.z,(1./last.z-1./start.z)/extent);
     var s=1.5;
     let limit=i32(select(24.,44.,params[3].w>=3.));
@@ -33,18 +37,18 @@ fn trace(start:vec3<f32>,r:vec3<f32>)->vec4<f32> {
         let z=z_at(s,inverse);
         let thickness=min(.48,.055+z*.018);
         let p=vec2<i32>(at);
-        let wide=min(extent-s+.05,leave_tile(at,direction,16.));
+        let wide=min(extent-s+.05,leave_tile(at,reciprocal,moving,forward,16.));
         let chunk=textureLoad(spans,p/16,0).xy;
         if !overlaps(vec2(z,z_at(s+wide,inverse)),chunk,thickness) {
             s+=wide; continue;
         }
-        let narrow=min(extent-s+.05,leave_tile(at,direction,4.));
+        let narrow=min(extent-s+.05,leave_tile(at,reciprocal,moving,forward,4.));
         let cell=textureLoad(tiles,p/4,0).xy;
         if !overlaps(vec2(z,z_at(s+narrow,inverse)),cell,thickness) {
             s+=narrow; continue;
         }
         let surface=textureLoad(history_texture,p,0);
-        let step=leave_tile(at,direction,1.);
+        let step=leave_tile(at,reciprocal,moving,forward,1.);
         let next=z_at(s+step,inverse);
         let side=dot(surface.xyz,-r);
         if overlaps(vec2(z,next),surface.ww,thickness) && side>.04 {
@@ -64,6 +68,7 @@ fn trace(start:vec3<f32>,r:vec3<f32>)->vec4<f32> {
     return vec4(0.);
 }
 fn effect(uv:vec2<f32>)->vec4<f32> {
+    if params[2].w<=0. {return vec4(0.);}
     let p=pixel(uv);
     let sample=textureLoad(history_texture,p,0);
     let n=sample.xyz;
