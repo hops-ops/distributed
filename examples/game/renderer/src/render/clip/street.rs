@@ -16,6 +16,14 @@ impl RoomChunk {
         let Some(paving) = &masonry.paving else {
             return Ok(());
         };
+        // Put the street down before the bed, but after the city fronts.
+        // Even when it is unsafe to skip the ground entirely, depth can
+        // reject the individual soil samples behind the street. Paving
+        // that fades at a room boundary still leaves the ground visible.
+        gpu.scene_mut()
+            .get_mut(masonry.surface.node)
+            .map_err(|e| e.to_string())?
+            .render_order = -1;
         // A recut can precede its replacement masonry by several frames.
         // Snow in soil_detail.wgsl can raise the bed above the asphalt.
         if self.refresh || !self.cuts.is_empty() || self.present < 1. || env.air.frost > 0. {

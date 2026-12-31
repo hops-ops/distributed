@@ -35,9 +35,17 @@ fn street(at:vec2<f32>,apron:vec2<f32>,c:vec3<f32>,slant:vec2<f32>)->vec3<f32>{
     let along=abs(q.y);
     let r=select(out,max(low,0.),out>0.);
     let road=smoothstep(-aa,aa,out);
-    let grit=magma_hash(floor(p*114.));
-    let fines=(grit.x-.5)*(1.-smoothstep(.002,.014,aa));
-    let stone=(magma_noise(p*32.7)-.5)*(1.-smoothstep(.008,.058,aa));
+    // The finest grain contributes nothing beyond its existing footprint
+    // fade. Do not generate it at those distances.
+    var fines=0.;
+    var stone=0.;
+    if aa<.014 {
+        let grit=magma_hash(floor(p*114.));
+        fines=(grit.x-.5)*(1.-smoothstep(.002,.014,aa));
+    }
+    if aa<.058 {
+        stone=(magma_noise(p*32.7)-.5)*(1.-smoothstep(.008,.058,aa));
+    }
     let porous=magma_noise(p*7.71);
     let cloud=magma_noise(p*.62);
     let weather=magma_noise(p*1.91);
@@ -59,7 +67,10 @@ fn street(at:vec2<f32>,apron:vec2<f32>,c:vec3<f32>,slant:vec2<f32>)->vec3<f32>{
         let joint=city_line(cut,.006,aa)*(1.-smoothstep(.032,.24,aa));
         let groove=city_line(cut-.024,.014,aa);
         let lip=city_line(cut-.043,.006,aa);
-        let broom=(magma_hash(vec2(floor(cell.x),floor(p.y*211.))).x-.5)*(1.-smoothstep(.001,.007,aa));
+        var broom=0.;
+        if aa<.007 {
+            broom=(magma_hash(vec2(floor(cell.x),floor(p.y*211.))).x-.5)*(1.-smoothstep(.001,.007,aa));
+        }
         let fracture=city_line(fract(cell.x)-.35-.21*fract(cell.y)-.14*(weather-.5)-.055*(porous-.5),.003,aa);
         let chip=fracture*step(.86,casting.y)*(1.-smoothstep(.016,.067,aa));
         cement=mix(vec3(.423,.403,.354),vec3(.554,.543,.505),casting.x);
@@ -69,8 +80,11 @@ fn street(at:vec2<f32>,apron:vec2<f32>,c:vec3<f32>,slant:vec2<f32>)->vec3<f32>{
         cement*=1.-.29*smoothstep(4.35,5.72,lane);
         // Moss in the joints that nobody walks on, chewing gum, and what was spilt.
         cement=mix(cement,vec3(.085,.105,.045),.75*joint*smoothstep(.42,.62,weather)*smoothstep(4.4,5.6,lane));
-        let spat=magma_hash(floor(p*3.1)+7.);
-        let gum=city_line(length(fract(p*3.1)-.2-.6*spat)/3.1,.007+.010*spat.y,aa)*step(.62,magma_hash(floor(p*3.1)+31.).x)*(1.-smoothstep(.004,.016,aa));
+        var gum=0.;
+        if aa<.016 {
+            let spat=magma_hash(floor(p*3.1)+7.);
+            gum=city_line(length(fract(p*3.1)-.2-.6*spat)/3.1,.007+.010*spat.y,aa)*step(.62,magma_hash(floor(p*3.1)+31.).x)*(1.-smoothstep(.004,.016,aa));
+        }
         cement*=1.-.42*gum-.20*smoothstep(.60,.74,magma_noise(p*.93+19.))*smoothstep(.35,.6,porous);
         cement=mix(cement,granite*(1.-.30*exp(-abs(r)/.03)),kerb);
     }
