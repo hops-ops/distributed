@@ -361,16 +361,25 @@ impl PhotoPass for Rays {
                     (10, &images.rough),
                 ],
             );
-            self.shadow
-                .encode(
-                    &mut encoder,
-                    ShadowInputs {
-                        visibility: &images.visibility,
-                    },
-                    images.guides(),
-                    camera,
-                )
-                .map_err(fail)?;
+            // trace emits full visibility and combine applies zero shadow
+            // below this solar elevation. Keep filtering reflections at
+            // night, and start a fresh shadow history at sunrise.
+            let shadow = if light.sun[1] > 0.02 {
+                self.shadow
+                    .encode(
+                        &mut encoder,
+                        ShadowInputs {
+                            visibility: &images.visibility,
+                        },
+                        images.guides(),
+                        camera,
+                    )
+                    .map_err(fail)?;
+                self.shadow.output().expect("encoded")
+            } else {
+                self.shadow.reset_history();
+                &images.visibility
+            };
             self.reflection
                 .encode(
                     &mut encoder,
@@ -382,10 +391,7 @@ impl PhotoPass for Rays {
                     camera,
                 )
                 .map_err(fail)?;
-            (
-                self.shadow.output().expect("encoded"),
-                self.reflection.output().expect("encoded"),
-            )
+            (shadow, self.reflection.output().expect("encoded"))
         };
         let group = bind(
             &self.combine.get_bind_group_layout(0),

@@ -24,11 +24,12 @@ fn linear(d:f32) -> f32 {
     return u.lens.x*u.lens.y / max(u.lens.y-d*(u.lens.y-u.lens.x),.00001);
 }
 fn ndc(uv:vec2f) -> vec2f {return (uv-.5)*vec2f(2,-2);}
-fn world(p:vec2i) -> vec3f {
+fn unproject(p:vec2i, d:f32) -> vec3f {
     let uv=(vec2f(p)+.5)/vec2f(textureDimensions(scene));
-    let h=u.inverse*vec4f(ndc(uv),depth(p),1.);
+    let h=u.inverse*vec4f(ndc(uv),d,1.);
     return h.xyz/h.w;
 }
+fn world(p:vec2i) -> vec3f {return unproject(p,depth(p));}
 fn along(p:vec2i, delta:vec2i, here:vec3f) -> vec3f {
     let a=world(p+delta)-here;
     let b=here-world(p-delta);
@@ -47,10 +48,13 @@ fn outside(p:vec3f) -> f32 {
 // Return screen position and hit distance. Reject large jumps behind a
 // silhouette instead of treating the entire column behind it as solid.
 fn march(start:vec3f, dir:vec3f, reach:f32, jitter:f32) -> vec3f {
+    // Project the ray once. Clip coordinates are affine in travel.
+    let origin=u.clip*vec4f(start,1.);
+    let step=u.clip*vec4f(dir,0.);
     for(var i=0;i<12;i++) {
         let t=(f32(i)+.55+.45*jitter)/12.;
         let travel=.035+reach*t*t;
-        let h=u.clip*vec4f(start+dir*travel,1.);
+        let h=origin+step*travel;
         if h.w<=0. {break;}
         let uv=.5+vec2f(.5,-.5)*h.xy/h.w;
         if any(uv<vec2f(0)) || any(uv>=vec2f(1)) {break;}
@@ -77,7 +81,7 @@ fn trace(@builtin(global_invocation_id) id:vec3u) {
     var rgb=vec3f(0);
     var hit=0.;
     if d>0. && d<1. && z<48. {
-        let pos=world(p);
+        let pos=unproject(p,d);
         let incident=normalize(pos-u.eye.xyz);
         let plane=cross(along(p,vec2i(0,1),pos),along(p,vec2i(1,0),pos));
         n=plane*inverseSqrt(max(dot(plane,plane),1e-18));
@@ -117,11 +121,12 @@ fn guides(@builtin(global_invocation_id) id:vec3u) {
     let size=textureDimensions(normals);
     if any(id.xy>=size) {return;}
     let p=vec2i(id.xy*2u);
-    let old=u.previous*vec4f(world(p),1.);
+    let d=depth(p);
+    let old=u.previous*vec4f(unproject(p,d),1.);
     let here=ndc((vec2f(p)+.5)/vec2f(textureDimensions(scene)));
     let delta=here-old.xy/max(old.w,.001);
     let n=textureLoad(normals,id.xy,0).xyz;
-    textureStore(resolved,id.xy,vec4f(depth(p)));
+    textureStore(resolved,id.xy,vec4f(d));
     textureStore(motion,id.xy,vec4f(delta,0,0));
     textureStore(rough,id.xy,vec4f(mix(.64,.22,gloss(n))));
 }
@@ -142,16 +147,20 @@ fn guides(@builtin(global_invocation_id) id:vec3u) {
     // Bilinear upsampling, rejecting neighbours across depth discontinuities.
     // The half-resolution samples sit on even full-resolution pixels.
     let coord=vec2f(p)*.5;
+    let sunlight=.30*smoothstep(.02,.18,u.sun.y);
     let last=vec2i(textureDimensions(normals))-1;
     var sum=vec4f(0);
     var weights=0.;
     for(var i=0;i<4;i++) {
         let offset=vec2i(i&1,i>>1);
+        let axes=1.-abs(fract(coord)-vec2f(offset));
+        // Exactly aligned pixels only need the contributing neighbours.
+        if axes.x*axes.y==0. {continue;}
         let q=min(p/2+offset,last);
         let guide=textureLoad(normals,q,0);
-        let axes=1.-abs(fract(coord)-vec2f(offset));
         let weight=axes.x*axes.y*(1.-smoothstep(.008,.04,abs(guide.w-z)/max(z,.1)));
-        let shade=.30*(1.-clamp(textureLoad(shadows,q,0).r,0.,1.))*smoothstep(.02,.18,u.sun.y);
+        if weight==0. {continue;}
+        let shade=(1.-clamp(textureLoad(shadows,q,0).r,0.,1.))*sunlight;
         let reflected=textureLoad(reflections,q,0).rgb*(.32*gloss(guide.xyz));
         sum+=vec4f(reflected,shade)*weight;
         weights+=weight;

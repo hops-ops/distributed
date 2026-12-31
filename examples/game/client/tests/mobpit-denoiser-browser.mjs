@@ -26,9 +26,30 @@ test('filtered lighting uses the temporal depth and survives jitter, cuts and re
 		const raw = await draw(2);
 		canvas.style.width = '277px';
 		const resized = await draw(1);
-		r.dispose();
-		r.free();
-		return { filtered, same, raw, resized };
+		// At night the contact ray returns full visibility. Only the
+		// reflection filter should run until the sun rises again.
+		const passes = [];
+		const begin = GPUCommandEncoder.prototype.beginComputePass;
+		GPUCommandEncoder.prototype.beginComputePass = function (descriptor) {
+			if (descriptor?.label) passes.push(descriptor.label);
+			return begin.apply(this, arguments);
+		};
+		async function at(hour) {
+			passes.length = 0;
+			r.setDaylight(hour, 0.48, 0, true);
+			await draw(1);
+			return {
+				shadow: passes.some(p => p.endsWith('filter_0')),
+				reflection: passes.some(p => p.endsWith('resolve_temporal'))
+			};
+		}
+		try {
+			return { filtered, same, raw, resized, night: await at(0), day: await at(14.8) };
+		} finally {
+			GPUCommandEncoder.prototype.beginComputePass = begin;
+			r.dispose();
+			r.free();
+		}
 	}, { seed: PIT_WORLD.defaultSeed, software: process.env.MOBPIT_WEBGPU_SWIFTSHADER === '1' });
 	const { filtered, same, raw, resized } = result;
 	assert.equal(filtered[0], 2);
@@ -37,6 +58,8 @@ test('filtered lighting uses the temporal depth and survives jitter, cuts and re
 	assert.equal(same[6], filtered[6]);
 	assert.ok(raw[6] > same[6]);
 	assert.ok(resized[1] < raw[1] && resized[6] > raw[6]);
+	assert.deepEqual(result.night, { shadow: false, reflection: true });
+	assert.deepEqual(result.day, { shadow: true, reflection: true });
 });
 
 test('Habitats filters noisy lighting before presentation and rebuilds history on resize', { timeout: 240_000 }, async () => {
