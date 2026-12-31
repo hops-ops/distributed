@@ -212,7 +212,9 @@ take both folders `head` out of it, the passes and what was painted on them.
 Both models have one atlas, so Lyra gets Kael's beard, for whoever wants one, and her brows
 are her own. `brow` in `bake.json` is the ridge of each brow as photographed: across, up and
 half its width, in the head's quarter of the atlas. [The strands](strands.mjs) grow along
-it, so generate the models again after every bake or the brows are double.
+it, so generate the models again after every bake or the brows are double. The colour painted
+under them shows between the hairs. `bare` in `eyes.json` is how much of it goes at the inner
+and at the outer end, for a brow that would have a dark block there.
 
 - [`shoot.py`](footage/shoot.py) is `paint.py` for what has no atlas. A view starts
   from what earlier views saw of the same places, found by depth.

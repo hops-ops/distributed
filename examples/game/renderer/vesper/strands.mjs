@@ -173,7 +173,7 @@ function brows(ctx, skin) {
 	for (const side of [1, -1]) {
 		const line = ctx.data.photographedBrow[side > 0 ? 'left' : 'right'].slice();
 		// The front of a head loses sight of its tail, which runs down to the temple.
-		for (let [x, y, half] = line.at(-1); x < 0.13; ) line.push([(x += 0.005), (y -= 0.0016), half]);
+		for (let [x, y, half] = line.at(-1); x < (refined ? 0.14 : 0.13); ) line.push([(x += 0.005), (y -= 0.0016), half]);
 		const last = line.length - 1;
 		const ridge = (f) => {
 			const i = max(0, min(last - 1, Math.floor(f * last)));
@@ -194,11 +194,11 @@ function brows(ctx, skin) {
 			// Its head begins with a few hairs before the line, and its tail ends in a few.
 			const f = mix(-0.1, 1.05, rand());
 			const [x, y, wide] = ridge(f);
-			// The line holds what is thick with hair. Around that some stand on bare skin. Lyra's
-			// tail runs together to a point, his thins out.
-			const tail = smooth(0.65, 1.05, f);
-			const half = 1.6 * max(wide, (refined ? 0.7 : 0.5) * widest) * (refined ? mix(1, 0.35, tail) : 1);
-			if (rand() > (half / widest) * mix(0.1, 1, smooth(-0.1, 0.2, f)) * (refined ? 1 : mix(1, 0.3, tail))) continue;
+			// The line holds what is thick with hair. Around that some stand on bare skin.
+			// His tail thins out. Hers stays wide, and both her ends fade: fine hairs, and lighter.
+			const tail = smooth(refined ? 0.8 : 0.65, 1.05, f);
+			const half = (refined ? 1.85 : 1.6) * max(wide, (refined ? 0.7 : 0.5) * widest) * (refined ? mix(1, 0.75, tail) : 1);
+			if (rand() > (half / widest) * mix(0.1, 1, smooth(-0.1, refined ? 0.4 : 0.2, f)) * (refined ? 1 : mix(1, 0.3, tail))) continue;
 			i++;
 			const across = rand() + rand() - 1;
 			const length = (refined ? 6.8 : 8) * (0.55 + 0.65 * rand()) * mix(1, 0.8, smooth(0.6, 1, f)) * mix(1, 0.6, abs(across));
@@ -222,8 +222,9 @@ function brows(ctx, skin) {
 				at = [at[0] + (cos(a) * length * unit) / 3, at[1] + (sin(a) * length * unit) / 3];
 			}
 			if (points.length < 4) continue;
-			const width = (0.14 + 0.1 * rand()) * mm;
-			const light = (refined ? 0.2 : 0.12) + 0.45 * rand() ** 1.5;
+			const fade = refined ? max(tail, 1 - smooth(-0.1, 0.25, f)) : 0;
+			const width = (0.14 + 0.1 * rand()) * mix(1, 0.7, fade) * mm;
+			const light = (refined ? 0.16 : 0.12) + 0.2 * fade + 0.45 * rand() ** 1.5;
 			out.hair(points, root.n, width, light, { id: root.id });
 		}
 	}

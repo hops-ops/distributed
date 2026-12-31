@@ -289,12 +289,14 @@ if __name__ == "__main__":
         # Its head and its tail are single hairs, which the line leaves out.
         own = smoothstep(0.7, 1.2, away / wide) * soft_shade
         brows += (1 - smoothstep(0.002, 0.012, away - wide)) * (1 - smoothstep(0.004, 0.028, beside)) * (1 - own) * (x > 0)
-        # Its outer half lets the skin through.
-        brows *= 1 - 0.3 * smoothstep(0.055, 0.1, x)
         # Few hairs and the shade of the socket lie around a brow, and end nowhere sharply.
         around += (1 - smoothstep(0.012, 0.032, away)) * (1 - smoothstep(0.01, 0.04, beside)) * (x > 0)
 
     around *= 1 - soft_shade
+    # Its ends let the skin through: how much of it at the nose and at the temple.
+    near, far = marks.get("bare", (0, 0.3))
+    outward = smoothstep(0.055, 0.1, at[0])
+    brows *= 1 - near * (1 - outward) - far * outward
 
     chin = above(at, [(0, 0.34), (0.1, 0.36), (0.2, 0.42), (0.28, 0.47)], 0.06) * (1 - above(at, [(0, 0.48), (0.5, 0.52)], 0.04))
 
