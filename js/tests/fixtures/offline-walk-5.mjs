@@ -55,8 +55,29 @@ function liveFrame(answer) {
 	return answer;
 }
 
-/** `bearer`: sessions are of tokens, else of the cookie. */
-export async function walk(seed, { bearer = false, stats = {} } = {}) {
+/** More requests than any walk that ends has sent, by far. */
+const ENOUGH = 10_000;
+
+/**
+ * `bearer`: sessions are of tokens, else of the cookie. `bodies`: an answer may
+ * end some time after its status, or break off. `timeouts`: the `fetch` of the
+ * application gives up by itself. `nested`: a store may be opened while another
+ * takes the place of one. `lasting`: in the end there is no network for a long
+ * time, and every page has to show what the disk had for it when it opened its
+ * store, unless the last word of the server on it was a failure. That is for the
+ * cookie: with a new token nobody knows whose it is until a server answers.
+ */
+export async function walk(
+	seed,
+	{
+		bearer = false,
+		bodies = false,
+		timeouts = false,
+		nested = false,
+		lasting = false,
+		stats = {}
+	} = {}
+) {
 	const [step, wait] = [random(seed), random(~seed)];
 	const world = new World();
 	const { profile, service } = world;
@@ -131,6 +152,31 @@ export async function walk(seed, { bearer = false, stats = {} } = {}) {
 		count(last);
 		void profile.work(() => later(known));
 	};
+	/** `answer` after its status, whole or not. */
+	const reply = (known, query, answer, status = 200) => {
+		known.unanswered.delete(query);
+		if (!bodies) return Response.json(answer, { status });
+		const breaks = wait.chance(0.25);
+		const text = new TextEncoder().encode(json(answer));
+		return new Response(
+			new ReadableStream({
+				pull: (controller) =>
+					profile.work(async () => {
+						await transit();
+						if (!breaks && world.online) {
+							controller.enqueue(text);
+							return controller.close();
+						}
+						count('broken off');
+						known.lost = order += 1;
+						known.unanswered.add(query);
+						controller.error(new TypeError('network error'));
+					})
+			}, { highWaterMark: 0 }),
+			{ status }
+		);
+	};
+	let asked = 0;
 	const give = (known, answer) => {
 		for (const text of texts(answer.data)) known.given.add(text);
 		return answer;
@@ -140,6 +186,8 @@ export async function walk(seed, { bearer = false, stats = {} } = {}) {
 		if (pages.size === 3) close(step.pick([...pages]));
 		const page = world.open({ offline: false });
 		const known = { page, user: null, given: new Set(), heard: 0, lost: 0, sent: new Map() };
+		/** The queries whose last request got no whole answer. */
+		known.unanswered = new Set();
 		known.token = bearer && world.session !== null ? mint(world.session) : 'none';
 		const sessionOf = (headers) =>
 			bearer ? (tokens.get(/token-\d+/.exec(json(headers))?.[0]) ?? null) : world.session;
@@ -199,6 +247,11 @@ export async function walk(seed, { bearer = false, stats = {} } = {}) {
 				const { query: document, variables } = JSON.parse(body);
 				const query = nameIn(document);
 				const id = document.startsWith('mutation') ? document : undefined;
+				if ((asked += 1) > ENOUGH) {
+					// What is sent again without end would keep this walk from ending.
+					fail(`${ENOUGH} requests, the last of ${query}`);
+					return new Promise(() => undefined);
+				}
 				if (id !== undefined) known.sent.set(id, (known.sent.get(id) ?? 0) + 1);
 				const watched = page.offline !== undefined && page.state.status !== 'off';
 				if (!watched && redirect === 'manual') fail(`${query} refuses redirects without a store`);
@@ -206,10 +259,19 @@ export async function walk(seed, { bearer = false, stats = {} } = {}) {
 				await transit();
 				const lose = async () => {
 					await transit();
-					if (!signal?.aborted) known.lost = order += 1;
+					if (!signal?.aborted) {
+						known.lost = order += 1;
+						if (id === undefined) known.unanswered.add(query);
+					}
 					count('lost');
 					throw new TypeError('Failed to fetch');
 				};
+				if (timeouts && wait.chance(0.15)) {
+					await transit();
+					count('timed out');
+					if (id === undefined && !signal?.aborted) known.unanswered.add(query);
+					throw new DOMException('it takes too long', 'TimeoutError');
+				}
 				if (!world.online || wait.chance(0.15)) return lose();
 				const session = sessionOf(headers);
 				const away = session === null && proxy === 'redirects';
@@ -227,11 +289,12 @@ export async function walk(seed, { bearer = false, stats = {} } = {}) {
 				if (session === null) {
 					await transit();
 					if (!signal?.aborted) hear(known, 'a 401');
-					return Response.json({ error: 'signed out' }, { status: 401 });
+					return reply(known, query, { error: 'signed out' }, 401);
 				}
 				if (world.failing) {
 					await transit();
 					if (!signal?.aborted) hear(known, 'a 503');
+					known.unanswered.delete(query);
 					return new Response('', { status: 503 });
 				}
 				const answer = id === undefined ? service.answer(session, query) : { data: { done: true } };
@@ -240,7 +303,7 @@ export async function walk(seed, { bearer = false, stats = {} } = {}) {
 					hear(known, 'an answer');
 					if (id === undefined) give(known, answer);
 				}
-				return Response.json(answer);
+				return reply(known, query, answer);
 			});
 		const client = createDistributedClient({
 			url: ENDPOINT,
@@ -273,8 +336,24 @@ export async function walk(seed, { bearer = false, stats = {} } = {}) {
 		return known;
 	};
 	const store = (known, user) => {
-		known.page.openOffline(user);
+		const { page } = known;
+		let within;
+		if (nested && page.offline !== undefined && page.state.status !== 'off' && step.chance(0.3)) {
+			// Whoever hears that the store has ended opens another at once.
+			page.offline.subscribe(({ status }) => {
+				if (status !== 'off' || within !== undefined || known.user !== user) return;
+				within = 'opening';
+				page.openOffline(user);
+				within = page.offline;
+			});
+		}
 		known.user = user;
+		known.disk = new Map(world.stored.map(({ key, confirmedAt }) => [key, confirmedAt]));
+		page.openOffline(user);
+		if (within !== undefined) {
+			count('nested');
+			page.offline = within;
+		}
 	};
 	const close = (known) => {
 		known.page.kill();
@@ -386,6 +465,32 @@ export async function walk(seed, { bearer = false, stats = {} } = {}) {
 			await world.settle();
 			for (const known of pages) judge(known);
 		} else for (let turns = step.below(40); turns > 0; turns -= 1) await macrotask();
+	}
+	if (lasting && broken === undefined) {
+		world.online = false;
+		await world.advance(10 * 60_000);
+		for (const known of pages) {
+			judge(known);
+			const { page, user } = known;
+			const { copy, stored } = world;
+			if (page.offline?.get().status !== 'on' || copy?.user !== user) continue;
+			const { scope } = page.replica;
+			if (scope !== undefined && scope.authorizationGeneration !== copy.scope.authorizationGeneration) continue;
+			for (const query of page.queries) {
+				const entry = stored.find(({ key }) => key.includes(`query:${query}`));
+				if (entry === undefined || world.profile.clock.now() - entry.confirmedAt > LIFETIME / 2) continue;
+				// What another page stored since is not read again.
+				if (known.disk.get(entry.key) !== entry.confirmedAt) continue;
+				// Nor is asked for again what the server has answered with a failure.
+				if (!known.unanswered.has(query)) continue;
+				count('lasting');
+				const { complete, errors, status } = page.shown(query);
+				if (!complete) {
+					count('missing');
+					fail(`${query} is on the disk, and is not shown after 10 minutes (${status} ${errors[0]?.message}); scope ${scope?.user}, last heard ${known.last}`);
+				}
+			}
+		}
 	}
 	for (const known of [...pages]) close(known);
 	await world.settle();
