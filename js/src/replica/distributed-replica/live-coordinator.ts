@@ -310,6 +310,7 @@ export class LiveCoordinator {
 			}
 			return Promise.resolve();
 		}
+		if (!force && this.#offline()?.waits(watch.key)) return Promise.resolve();
 		const state = this.state(watch.key);
 		const existing = this.#inFlight.get(watch.key);
 		if (existing) {
@@ -455,7 +456,7 @@ export class LiveCoordinator {
 					this.#inFlight.delete(watch.key);
 					return this.fetch(watch, true, flight.quiet);
 				}
-				offline?.failed(why, answered ? undefined : watch.key);
+				offline?.failed(why, watch.key, answered || undefined);
 				if (flight.quiet) return;
 				// The reopen owns recovery: it refreshes again once it is back.
 				if (state.live === 'reconnecting') return;

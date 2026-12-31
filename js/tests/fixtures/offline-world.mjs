@@ -75,9 +75,10 @@ const ROOTS = {
 	/** The same list with one more column. */
 	states: () =>
 		list('todos', 'todos', normalized('Todo', [scalar('id'), scalar('title'), scalar('done')])),
-	open: () =>
+	open: (number) =>
 		list('todos', 'todos', normalized('Todo', [scalar('id'), scalar('title'), scalar('done')]), {
-			where: { kind: 'literal', value: { done: 'no' } }
+			where: { kind: 'literal', value: { done: 'no' } },
+			...(number && { limit: { kind: 'literal', value: number } })
 		}),
 	/** A nested list and a nested row that may be absent. */
 	notes: () =>
@@ -140,8 +141,15 @@ const ROOTS = {
 export const STORED = Object.freeze(['all', 'states', 'open', 'notes', 'count']);
 export const NOT_STORED = Object.freeze(['private', 'secrets', 'both', 'external']);
 
+/** `open7` is a query like `open`, with a list of its own. */
+const split = (query) => {
+	const [, name, number] = /^(\D+)(\d*)$/.exec(query);
+	return [name, Number(number)];
+};
+
 const artifacts = new Map();
 export function artifact(query, schema) {
+	const [name, number] = split(query);
 	const key = `${query}/${schema}`;
 	if (!artifacts.has(key)) {
 		artifacts.set(key, {
@@ -156,7 +164,7 @@ export function artifact(query, schema) {
 			},
 			variableCodec: NoVariables,
 			live: { id: `live:${query}`, document: `subscription ${query} { … }` },
-			roots: [ROOTS[query]()].flat()
+			roots: [ROOTS[name](number)].flat()
 		});
 	}
 	return artifacts.get(key);
@@ -289,13 +297,13 @@ export class Service {
 			both: () => ({ ...data.all(), ...data.secrets() }),
 			external: () => ({ weather: { text: `${user}/secrets/weather` } })
 		};
-		return { data: data[query](), records };
+		return { data: data[split(query)[0]](), records };
 	}
 
 	answer(user, query) {
 		const { data, records } = this.resolve(user, query);
 		const position = String(this.rows(user).version);
-		const projection = `projector:${['open', 'count', 'external'].includes(query) ? query : 'lists'}`;
+		const projection = `projector:${/^(open|count|external)/.test(query) ? query : 'lists'}`;
 		return {
 			data,
 			extensions: {

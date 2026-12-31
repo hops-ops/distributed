@@ -43,11 +43,7 @@ function counted(answer, most = 300) {
 
 /* Finding 1. `browser/offline-cut.mjs` shows it in a real browser. */
 
-const LOOP = {
-	skip: 'finding 1: as one query is lost, the next that is shows its copy, though the server has just answered; that asks at once, and so on without a pause'
-};
-
-test('a page whose answers all break off does not ask without a pause', LOOP, async () => {
+test('a page whose answers all break off does not ask without a pause', async () => {
 	const queries = ['all', 'notes'];
 	const world = await visited(queries);
 	const after = { all: 2, notes: 10 };
@@ -73,11 +69,10 @@ test('a page whose answers all break off does not ask without a pause', LOOP, as
 		await world.advance(SECOND);
 		await arrive();
 	}
-	// At once, as the copy comes, and after 2, 6, 14, 30 and 62 seconds.
 	assert.ok(requests.length <= 10 * queries.length, `${requests.length} requests in a minute`);
 });
 
-test('nor one whose requests are lost while its live query is answered', LOOP, async () => {
+test('nor one whose requests are lost while its live query is answered', async () => {
 	const queries = ['all', 'notes'];
 	const world = await visited([...queries, 'count']);
 	const { requests, answer } = counted(lost);
@@ -97,13 +92,65 @@ test('nor one whose requests are lost while its live query is answered', LOOP, a
 	assert.ok(requests.length <= 10 * queries.length, `${requests.length} requests in a minute`);
 });
 
-/* Finding 2. */
+/* The bound on requests, whatever is on the screen: 0, 2, 6, 14 and 30 seconds. */
 
-const TOLD = {
-	skip: 'finding 2: a store that opens after `beforeunload` does not know that the page is being left'
+const NETWORKS = {
+	'cuts every answer off': {
+		answer: (query, number) =>
+			new Response(
+				new ReadableStream(
+					{
+						pull: async (body) => {
+							await arrive(2 + (number % 7));
+							body.error(new TypeError('network error'));
+						}
+					},
+					{ highWaterMark: 0 }
+				)
+			)
+	},
+	'loses every request': { answer: lost },
+	'loses every request while a socket answers': { answer: lost, live: true }
 };
+for (const [what, { answer, live = false }] of Object.entries(NETWORKS)) {
+	for (const many of [2, 5, 50]) {
+		test(`a network that ${what} gets five requests for each of ${many} queries in a minute`, async () => {
+			const queries = Array.from({ length: many }, (_, at) => `open${at + 1}`);
+			const world = await visited([...queries, 'count']);
+			const asked = new Map(queries.map((query) => [query, []]));
+			const start = world.profile.clock.now();
+			const { page, sockets } = clientPage(world, {
+				answer: (query) => {
+					asked.get(query)?.push(Math.round((world.profile.clock.now() - start) / SECOND));
+					return answer(query, queries.indexOf(query));
+				}
+			});
+			page.openOffline('ada');
+			if (live) page.render('count', { live });
+			const changes = new Map();
+			for (const query of queries) {
+				let was;
+				page.render(query).subscribe(({ complete }) => {
+					if (complete !== was) changes.set(query, (changes.get(query) ?? -1) + 1);
+					was = complete;
+				});
+			}
+			for (let at = 0; at < 60; at += 1) {
+				for (const socket of sockets) if (!socket.closed) socket.push();
+				await arrive();
+				await world.advance(SECOND);
+			}
+			for (const [query, at] of asked) assert.deepEqual(at, [0, 2, 6, 14, 30], query);
+			const most = Math.max(...changes.values());
+			assert.ok(most <= 2, `the copy came or went ${most} times`);
+			if (live) assert.equal(page.shown('count').status, 'ready', 'the control: there is a network');
+		});
+	}
+}
 
-test('a store that opens while the page is being left does not believe a loss either', TOLD, async () => {
+/* Finding 2, which is a stated limit. */
+
+test('a store that opens while the page is being left was not told, and believes a loss', async () => {
 	const world = await visited();
 	const { page } = clientPage(world, { answer: lost });
 	page.openOffline('ada');
@@ -111,7 +158,7 @@ test('a store that opens while the page is being left does not believe a loss ei
 	page.openOffline('ada');
 	page.render('all');
 	await arrive();
-	assert.equal(page.shown('all').complete, false);
+	assert.equal(page.shown('all').complete, true);
 });
 
 /* What holds. */

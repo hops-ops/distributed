@@ -233,17 +233,20 @@ const ANSWERS = {
 		})
 };
 for (const [what, happen] of Object.entries(ANSWERS)) {
-	test(`the copy leaves the screen with ${what}, and what it stood for is asked for`, async () => {
+	test(`the copy leaves the screen with ${what}, and what it stood for is asked for in its turn`, async () => {
 		const half = await halfOffline();
 		const { world, page } = half;
 		const { copy, stored } = world;
 		await happen(half);
 		await arrive();
 		assert.equal(json(page.shown('all').data), '{}');
-		assert.deepEqual([page.shown('all').fetching, page.state.unconfirmed], [true, false]);
-		assert.equal(page.requests.filter((query) => query === 'all').length, 1);
+		assert.deepEqual([page.shown('all').status, page.state.unconfirmed], ['error', false]);
+		const asked = () => page.requests.filter((query) => query === 'all').length;
+		assert.equal(asked(), 0, 'not because it left the screen');
 		assert.equal(world.copy, copy, 'it stays on the disk');
 		assert.ok(stored.every(({ key }) => world.stored.some((query) => query.key === key)));
+		await world.advance(MINUTE);
+		assert.deepEqual([page.shown('all').fetching, asked()], [true, 1]);
 	});
 }
 
@@ -267,24 +270,20 @@ test('a request that is lost afterwards brings back its own query, and no other'
 	page.render('open');
 	await arrive();
 	assert.equal(page.shown('open').status, 'error');
-	assert.deepEqual([page.shown('all').fetching, json(page.shown('all').data)], [true, '{}']);
+	assert.deepEqual([page.shown('all').status, json(page.shown('all').data)], ['error', '{}']);
 });
 
-test('what the copy stood for is asked for again soon, if it is lost once more', async () => {
+test('what the copy stood for is asked for a minute later, if it is lost once more', async () => {
 	const { world, page, answers } = await halfOffline();
-	// The store has just asked, and would do so again in a minute.
-	world.online = false;
-	await world.advance(5_000);
-	world.online = true;
 	let lost = 0;
 	answers.all = () => {
 		if ((lost += 1) === 1) throw new TypeError('Failed to fetch');
 	};
 	await page.refresh('count');
-	await arrive();
-	assert.equal(page.shown('all').status, 'error');
-	await world.advance(ASKED);
-	assert.equal(page.shown('all').status, 'ready');
+	await world.advance(MINUTE);
+	assert.deepEqual([page.shown('all').status, lost], ['error', 1]);
+	await world.advance(MINUTE);
+	assert.deepEqual([page.shown('all').status, lost], ['ready', 2]);
 });
 
 test('what is old is asked for again, also while an answer to what the copy stood for hangs', async () => {
@@ -300,7 +299,7 @@ test('what is old is asked for again, also while an answer to what the copy stoo
 	assert.equal(page.requests.filter((query) => query === 'count').length, 1);
 });
 
-test('a query that is lost though others are answered is asked for ever more seldom', async () => {
+test('a query that is lost though others are answered is asked for as seldom as before', async () => {
 	const { world, page, answers } = await halfOffline();
 	answers.all = () => {
 		throw new TypeError('Failed to fetch');
@@ -319,8 +318,7 @@ test('a query that is lost though others are answered is asked for ever more sel
 		}
 		counts.push(page.requests.filter((query) => query === 'all').length);
 	}
-	assert.ok(counts[0] >= 4 && counts[0] <= 8, `${counts}`);
-	assert.ok(counts[3] <= 2, `${counts}`);
+	assert.deepEqual(counts, [1, 1, 1, 1]);
 	// Nor does it come and go: it shows its error, until the others are lost too.
 	assert.deepEqual([...shown], ['{}']);
 	assert.equal(page.shown('all').status, 'error');
@@ -333,7 +331,7 @@ test('once it was answered, one that is lost shows the copy at once again', asyn
 	const { world, page, answers } = await halfOffline();
 	delete answers.all;
 	await page.refresh('count');
-	await world.advance(SAVED);
+	await world.advance(MINUTE);
 	assert.equal(page.shown('all').status, 'ready');
 	answers.all = () => {
 		throw new TypeError('Failed to fetch');
@@ -564,8 +562,7 @@ test('of an answer that breaks off the page is shown what it was without a store
 		if (user !== undefined) page.openOffline(user);
 		page.render('all');
 		await arrive();
-		// It asks once more when it gets the copy.
-		assert.equal(page.requests.length, user === undefined ? 1 : 2);
+		assert.equal(page.requests.length, 1);
 		const { transport } = client;
 		const command = { operation: 'mutation', document: 'mutation Run { run }', variables: {}, contractId: 'c' };
 		return {

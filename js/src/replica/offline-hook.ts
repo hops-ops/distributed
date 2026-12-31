@@ -36,12 +36,13 @@ export type ReplicaOfflineObserver = Readonly<{
 	/** It was admitted under the replica's scope; `key`: as an answer to this. */
 	admitted(key?: string): void;
 	/**
-	 * A request failed: refused, an answer of no use, or (with the `key` of what it
-	 * was for) no answer, or not all of it. A `GraphqlNetworkError` is only told of
-	 * one that this store saw leave. If the server said anything, `onAnswer` was
-	 * told as it arrived.
+	 * A request (for `key`) failed: refused, no answer, not all of it, or (`answered`)
+	 * one of no use. A `GraphqlNetworkError` is only told of one that this store saw
+	 * leave. If the server said anything, `onAnswer` was told as it arrived.
 	 */
-	failed(error: unknown, key?: string): void;
+	failed(error: unknown, key?: string, answered?: true): void;
+	/** The store asks for this in its time, so a change on the page does not. */
+	waits(key: string): boolean;
 	/** The credential or its rights changed: the cache is about to be emptied. */
 	purged(): void;
 	/** Another store has taken this one's place. */
@@ -54,10 +55,10 @@ export type ReplicaOfflineHost = {
 		engine: CacheEngine;
 		rendered: ReadonlyMap<string, RenderedOperation>;
 		/**
-		 * Ask the server again for these watched operations, without a word of it on
-		 * the page, or without `keys` for every one that is incomplete or stale.
+		 * Ask the server again for this watched operation, if `quietly` without a word
+		 * of it on the page, or without `key` for all that are incomplete or stale.
 		 */
-		ask(keys?: ReadonlySet<string>): void;
+		ask(key?: string, quietly?: boolean): void;
 		/**
 		 * Begin every live stream anew, on a connection that begins from now on: so
 		 * nothing that is asked from now on is answered in a session from before.

@@ -121,7 +121,8 @@ test('an answer that stops after its status keeps the copy away until the applic
 	giveUp();
 	await arrive();
 	assert.equal(shown(page), '{}', 'which says nothing of the network');
-	await world.advance(MINUTE);
+	// The copy was taken off the screen, so it has to be lost twice.
+	await world.advance(2 * MINUTE);
 	assert.match(shown(page), /ada\/todos/, 'but it is asked for again, and that says it');
 });
 

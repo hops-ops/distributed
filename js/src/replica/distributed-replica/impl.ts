@@ -399,10 +399,11 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 		return {
 			engine: this.#engine,
 			rendered: this.#renderedOperations,
-			ask: (keys) => {
+			ask: (key, quietly) => {
 				for (const watch of this.#live.watchedOperations()) {
-					if (keys === undefined) void this._fetch(watch, false);
-					else if (keys.has(watch.key)) this.#live.askAnew(watch);
+					if (key !== undefined && key !== watch.key) continue;
+					if (quietly) this.#live.askAnew(watch);
+					else void this._fetch(watch, key !== undefined);
 				}
 			},
 			reconnect: () => this.#live.reconnect(),

@@ -28,6 +28,7 @@ import { replicaCommandDirectProjection } from '../dist/replica/command-runtime/
 import { COMMAND_SCHEMA_HASH, commandArtifact, commandRuntime } from './fixtures/replica-commands.mjs';
 
 const json = JSON.stringify;
+const MINUTE = HOUR / 60;
 
 /** A world in which `user` saw `queries` and closed the page. */
 async function visited(queries = ['all'], options = {}) {
@@ -867,7 +868,8 @@ test('a page without an answer waits for its own when another gets other rights'
 	next.render('open');
 	await world.settle();
 	assert.deepEqual(page.state, { status: 'on', unconfirmed: false });
-	assert.equal(page.shown('all').stale, false, 'it lost the copy, and so has asked');
+	await world.advance(ASKED);
+	assert.equal(page.shown('all').status, 'ready', 'it has asked in its turn');
 	await world.advance(SAVED);
 	assert.equal(world.stored.length, 2, 'both save into the new copy');
 });
@@ -1028,7 +1030,8 @@ test('a column that only the copy has is not saved as confirmed', async () => {
 	world.online = true;
 	await page.refresh('all');
 	world.online = false;
-	await world.advance(ASKED);
+	// It lost the copy to that answer, and gets it back once it is lost twice.
+	await world.advance(MINUTE);
 	assert.ok(saved('all').confirmedAt > before);
 	assert.equal(page.shown('states').complete, true);
 	assert.equal(saved('states').confirmedAt, before);
@@ -1526,7 +1529,8 @@ test('the first answer under the same scope confirms the copy', async () => {
 	await world.settle();
 	assert.deepEqual(page.state, { status: 'on', unconfirmed: false });
 	assert.match(json(page.shown('all').data), /todos\/3@1\.1/);
-	assert.equal(page.shown('open').status, 'ready', 'the other query was asked for at once');
+	await world.advance(ASKED);
+	assert.equal(page.shown('open').status, 'ready', 'the other query was asked for in its turn');
 	await world.advance(SAVED);
 	assert.match(world.profile.rawText(), /todos\/3@1\.1/);
 });
@@ -1567,7 +1571,7 @@ test('no row of other rights is on the screen beside one of the answer', async (
 	world.online = true;
 	service.role = 'guest';
 	await page.refresh('open');
-	await world.settle();
+	await world.advance(ASKED);
 	assert.match(seen[0], /1#member.*2#member/);
 	assert.match(seen.at(-1), /1#guest.*2#guest/);
 	assert.deepEqual(seen.filter((data) => /#guest/.test(data) && /#member/.test(data)), []);
@@ -1605,7 +1609,7 @@ test('the first answer under other rights deletes the copy, nothing of it stays,
 	);
 	assert.deepEqual(page.state, { status: 'on', unconfirmed: false, reason: 'scope-changed' });
 	assert.equal(world.copy.scope.authorizationGeneration, 'rights:guest');
-	await world.advance(SAVED);
+	await world.advance(ASKED + SAVED);
 	assert.equal(world.stored.length, 2);
 	assert.doesNotMatch(json(world.stored), /rights:member/);
 });
@@ -1881,7 +1885,7 @@ test('while an answer can still come, nothing of the copy is shown', async () =>
 	assert.equal(page.shown('all').stale, true);
 });
 
-test('any answer takes the copy off the screen, and what it was shown for is asked for at once', async () => {
+test('any answer takes the copy off the screen, and what it was shown for is asked for in its turn', async () => {
 	const { world, seen } = await visited(['all', 'count', 'open']);
 	const page = world.open();
 	page.render('count');
@@ -1913,7 +1917,9 @@ test('any answer takes the copy off the screen, and what it was shown for is ask
 	await world.settle();
 	assertUnavailable(page, 'all');
 	assertUnavailable(page, 'open');
-	assert.equal(page.requests.length, asked + 3, 'nobody waited for the next turn');
+	assert.equal(page.requests.length, asked + 1, 'and at no other time');
+	await world.advance(MINUTE);
+	assert.equal(page.requests.length, asked + 3);
 	assert.equal(page.shown('all').fetching, true);
 });
 
@@ -1951,13 +1957,14 @@ test('a page that shows nothing of a copy asks no more than one without offline 
 	assert.equal(page.requests.length, asked);
 });
 
-test('one answer ends the copy, and the rest of it is asked for at once', async () => {
+test('one answer ends the copy, and the rest of it is asked for in its turn', async () => {
 	const { world } = await visited(['all', 'count']);
 	const page = await reopened(world, ['all', 'count']);
 	world.online = true;
 	await page.refresh('all');
 	await world.settle();
 	assert.equal(page.state.unconfirmed, false);
+	await world.advance(ASKED);
 	assert.equal(page.shown('count').stale, false);
 	assert.equal(page.shown('count').status, 'ready');
 	const asked = page.requests.length;
