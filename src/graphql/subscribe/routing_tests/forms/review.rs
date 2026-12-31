@@ -369,6 +369,30 @@ async fn a_read_the_database_can_answer_stays_live() {
     assert_eq!(live.shows, json!({ "comments": [] }));
 }
 
+/// The rows of a resumable frame decide nothing, so the read that goes on from
+/// it does not ask for them.
+#[tokio::test]
+async fn a_read_that_resumes_executes_its_query_alone() {
+    let (_store, engine) = database().await;
+    let comments = count("comments", "comments", json!({}));
+    let root = node("posts", "posts", json!({}), vec![comments]);
+    let plan = open_read(&engine, &session("admin", "ann", 0), root)
+        .await
+        .plan;
+    let read = PlanRead {
+        inner: Arc::clone(&engine.inner),
+        plan,
+        protocol: None,
+    };
+    let (routed, query) = (&*read.plan.sql, &*read.plan.query().sql);
+    assert_ne!(routed, query);
+    assert_eq!(read.statement(&RequestedLiveResume::Absent).0, routed);
+    assert_eq!(
+        read.statement(&super::super::super::tests::cursor(1)).0,
+        query
+    );
+}
+
 /// A statement may fail for want of time or of a connection. The read then
 /// executes the query alone, and wakes for any change to its tables until it
 /// has executed again: a busy moment must not make every later one busier.

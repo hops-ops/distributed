@@ -325,7 +325,7 @@ fn a_read_that_holds_many_rows_waits_on_a_bounded_number_of_topics() {
         let holds: Vec<_> = holds.iter().map(|id| (NOTES, &id[..])).collect();
         let held = read.hold(&rows(&holds));
         let interest = read.interest(&held);
-        assert!(interest.topics.len() <= MAX_TOPICS + 20, "{notes}");
+        assert!(interest.own.len() <= MAX_TOPICS + 20, "{notes}");
         for (note, table) in [("n0", comments()), (&ids[notes - 1], tagged())] {
             while engine.next(id).is_some() {}
             engine.wait(id, &interest, "ann");
@@ -382,7 +382,7 @@ fn a_value_the_client_asks_for_is_looked_up() {
         let change = commit([written(&tags(), &[id, state])]);
         let topics = engine.offers(&change);
         let accepts = open.touched_by(held, &change);
-        let wakes = engine.interested(&topics).len();
+        let wakes = entries(&engine, &topics);
         let singled_out = Offer { topics, change }.singles_out(interest);
         (wakes, accepts, singled_out)
     };
@@ -600,7 +600,7 @@ fn a_commit_costs_the_same_however_many_reads_wait() {
             for change in &changes {
                 let started = Instant::now();
                 let topics = engine.offers(change);
-                found += engine.interested(&topics).len();
+                found += entries(&engine, &topics);
                 times.push(started.elapsed());
             }
             // Unlike the mean, these say little of what else the machine does.
@@ -635,4 +635,9 @@ fn a_commit_costs_the_same_however_many_reads_wait() {
         ]);
     }
     assert_eq!(measured[0], measured[1], "as many entries are found");
+}
+
+/// How many index entries a change that offers `topics` finds.
+fn entries<W>(engine: &LiveEngine<W>, topics: &BTreeSet<Topic>) -> usize {
+    engine.own.reads(topics).len() + engine.wholesale.reads(topics).len()
 }
