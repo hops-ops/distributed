@@ -137,6 +137,16 @@ const vest = (tip) => ({
 	clear: ({ x, y }) => mix(0.002, 0.005, smooth((abs(x) - tip.x + 0.05) / 0.02) * smooth((tip.y + 0.03 - y) / 0.05))
 });
 
+// The same for the sleeves of a thermal. The skin is left out under them, so they can be tight in
+// the armpit too, and sink: well inside the vest, where the shirt is there as well, and below the
+// armpit, where the arm rests on the side of the vest. A raised arm would push them out there.
+const long = (tip) => {
+	const inside = ({ x }) => smooth((tip.x - 0.035 - abs(x)) / 0.03);
+	const under = ({ x, y }) => (1 - smooth((abs(abs(x) - tip.x - 0.015) - 0.05) / 0.03)) * smooth((tip.y - 0.1 - y) / 0.03);
+	const pit = ({ x, y }) => 1 - smooth((hypot(abs(x) - tip.x - 0.016, y - tip.y + 0.068) - 0.06) / 0.03);
+	return { covered: (p) => max(smooth((tip.x + 0.012 - abs(p.x)) / 0.03), pit(p), under(p)), clear: (p) => mix(0.002, -0.01, max(inside(p), under(p))) };
+};
+
 // The sleeves of the T-shirt that hangs already (tee.mjs), cut off where a vest covers them.
 function capped(ctx, figure, warped) {
 	const shirt = ctx.group.getObjectByName('Crew neck T-shirt').geometry;
@@ -193,14 +203,9 @@ export function tucked(ctx, name, figure) {
 	const put = ({ attributes }, to) => {
 		for (const [key, values] of Object.entries(to)) attributes[key].array.set(values);
 	};
-	// The skin is left out under a long sleeve, so it can be tight in the armpit too.
-	const { left_arm: tip } = figure.joints;
-	const tight = ({ x, y }) => max(smooth((tip.x + 0.012 - abs(x)) / 0.03), 1 - smooth((hypot(abs(x) - tip.x - 0.016, y - tip.y + 0.068) - 0.06) / 0.03));
-	// Under the vest it sinks below the shirt that is there too. A raised arm would push it out.
-	const { covered } = vest(tip);
-	const deep = (p) => mix(0.002, -0.01, smooth((covered(p) - 0.3) / 0.4));
+	const { covered, clear } = long(figure.joints.left_arm);
 	const thermal = worn('Thermal_Knit');
-	thermal.position.set(pressed(figure, thermal.position, tight, deep, thermal.index).position);
+	thermal.position.set(pressed(figure, thermal.position, covered, clear, thermal.index).position);
 	for (const [top, lies] of [['shirt_3_Top_Textile', 0.0035], ['shirt_4_Textile', 0.0045]]) {
 		const collar = worn(top);
 		put(collar, raised(figure, worn('Liner_Top_Textile'), collar.position, lies));
