@@ -9,7 +9,8 @@ use common::{on_each_dialect, with_repository};
 use distributed::bus::{Bus, InMemoryBus, Message, RunOptions};
 use distributed::domain_event::{DomainEvent, DomainEventOccurrence, ExternalEventSource};
 use distributed::graphql::{
-    col, read, GraphqlEngine, ModelNormalization, ModelPermissions, SurfaceProjector,
+    col, read, GraphqlEngine, GraphqlPoolSource, ModelNormalization, ModelPermissions,
+    SurfaceProjector,
 };
 use distributed::microsvc::{
     CausalProjectorContext, HandlerError, Routes, Service, Session, ROLE_KEY,
@@ -298,9 +299,19 @@ async fn protocol_fixture_before_the_first_write(db: Db, retention: u64) -> Prot
         .await;
 
     let bus = InMemoryBus::new();
-    let declaration = projector();
+    let engine = protocol_engine(repository.pool(), repository.read_model_changes());
+    ProtocolFixture {
+        repository,
+        bus,
+        engine,
+    }
+}
 
-    let engine = GraphqlEngine::builder(repository.pool())
+fn protocol_engine(
+    source: GraphqlPoolSource,
+    changes: tokio::sync::broadcast::Receiver<ReadModelChange>,
+) -> GraphqlEngine {
+    GraphqlEngine::builder(source)
         .identity(IdentityConfig::dev_headers())
         .service_id(SERVICE_ID)
         .protocol_token_key(TEST_PROTOCOL_TOKEN_KEY)
@@ -309,15 +320,10 @@ async fn protocol_fixture_before_the_first_write(db: Db, retention: u64) -> Prot
             ModelPermissions::new().grant("user", read().all_columns().aggregations()),
         )
         .model::<LegacyQueryView>(ModelPermissions::new().grant("user", read().all_columns()))
-        .client_projectors([declaration])
-        .change_stream(repository.read_model_changes())
+        .client_projectors([projector()])
+        .change_stream(changes)
         .build()
-        .expect("query protocol GraphQL engine");
-    ProtocolFixture {
-        repository,
-        bus,
-        engine,
-    }
+        .expect("query protocol GraphQL engine")
 }
 
 fn wire_response(response: async_graphql::Response) -> Value {
@@ -916,6 +922,105 @@ pub async fn live_subscription_out_of_window_resume_resets_to_current_snapshot(d
     assert_ne!(
         current_cursors, stale_cursors,
         "the reset frame must carry only the current authoritative cursor"
+    );
+}
+
+fn asking_for_differences(document: &str) -> Request {
+    let mut request = Request::new(document);
+    let ask = async_graphql::Value::from_json(json!({ "differences": true }));
+    request
+        .extensions
+        .insert("distributed".into(), ask.expect("a JSON value"));
+    request
+}
+
+/// The same window can close between two frames of one subscription. The next
+/// one has lost evidence, so it is complete, and differences follow it.
+pub async fn a_frame_after_a_closed_resume_window_is_complete(db: Db) {
+    let fixture = protocol_fixture_with_rows(db).await;
+    let (tell, changes) = tokio::sync::broadcast::channel(4);
+    let engine = protocol_engine(fixture.repository.graphql_pool().into(), changes);
+    let mut stream =
+        engine.execute_stream(&user_session(), asking_for_differences(LIVE_SUBSCRIPTION));
+    let first = next_wire_frame(&mut stream).await;
+    assert_live_frame(&first, "causal_query_views", "causal row", "1", false);
+    assert_eq!(distributed_envelope(&first)["live"]["frame"], 1);
+
+    for (sequences, number, reset) in [(2..=2, 2, false), (3..=4, 3, true), (5..=5, 4, false)] {
+        let title = format!("causal row {}", sequences.end());
+        for sequence in sequences.clone() {
+            let title = format!("causal row {sequence}");
+            project_item(&fixture.repository, &fixture.bus, sequence, &title).await;
+        }
+        tell.send(ReadModelChange::new(["causal_query_views"]))
+            .expect("the engine listens");
+        let frame = next_wire_frame(&mut stream).await;
+        if reset {
+            let position = sequences.end().to_string();
+            assert_live_frame(&frame, "causal_query_views", &title, &position, true);
+            assert_eq!(distributed_envelope(&frame)["live"]["frame"], number);
+        } else {
+            let difference = &distributed_envelope(&frame)["difference"];
+            assert_eq!(difference["frame"], number, "{frame}");
+            let revision = sequences.end().to_string();
+            assert_eq!(
+                difference["change"],
+                json!({ "items": [[0, {
+                    "fields": { "title": { "value": title } }, "revision": ["1", revision]
+                }]] })
+            );
+            assert_eq!(
+                difference["observations"][0]["causationId"],
+                format!("query-protocol-command-{revision}")
+            );
+        }
+    }
+}
+
+/// A minimum is met by the complete frame that every difference follows.
+#[cfg(feature = "gateway")]
+pub async fn a_live_query_with_a_minimum_gets_differences(db: Db) {
+    let fixture = protocol_fixture_with_retention(db, 10).await;
+    let engine = &fixture.engine;
+    let request = || asking_for_differences(LIVE_SUBSCRIPTION);
+    let identity = engine
+        .delivery_identity(&user_session(), &request())
+        .unwrap();
+    let shown = next_wire_frame(&mut engine.execute_stream(&user_session(), request())).await;
+    let index = &distributed_envelope(&shown)["snapshot"]["indexes"][0];
+    let with_minimum = |position: &str| {
+        let freshness = json!({
+            "version": 1, "schemaHash": identity.schema_hash,
+            "protocolHash": identity.protocol_hash,
+            "authorizationGeneration": identity.authorization_generation,
+            "cacheScope": identity.cache_scope, "pending": [],
+            "minimum": [{
+                "kind": "index", "projection": index["projection"],
+                "scopeToken": index["scopeToken"], "position": position,
+            }]
+        });
+        let mut request = request();
+        request.extensions.insert(
+            "gatewayFreshness".into(),
+            async_graphql::Value::from_json(freshness).unwrap(),
+        );
+        engine.execute_stream(&user_session(), request)
+    };
+    let mut early = with_minimum("2");
+    let refused = early.next().await.expect("a frame");
+    assert_eq!(
+        serde_json::to_value(refused).unwrap()["errors"][0]["extensions"]["code"],
+        "FRESHNESS_PENDING"
+    );
+    let mut stream = with_minimum("1");
+    let first = next_wire_frame(&mut stream).await;
+    assert_live_frame(&first, "causal_query_views", "causal row", "1", false);
+    project_item(&fixture.repository, &fixture.bus, 2, "causal row 2").await;
+    let second = next_wire_frame(&mut stream).await;
+    assert_eq!(
+        distributed_envelope(&second)["difference"]["frame"],
+        2,
+        "{second}"
     );
 }
 
@@ -3386,6 +3491,9 @@ on_each_dialect! {
     live_subscription_opened_before_the_first_write_receives_it_without_reset,
     live_subscription_tampering_and_wrong_scope_reset_without_errors,
     live_subscription_out_of_window_resume_resets_to_current_snapshot,
+    a_frame_after_a_closed_resume_window_is_complete,
+    #[cfg(feature = "gateway")]
+    a_live_query_with_a_minimum_gets_differences,
     live_subscription_frames_keep_data_and_metadata_in_fifo_order,
     live_subscription_initial_failure_is_one_terminal_error_only_frame,
     live_subscription_refresh_failure_is_terminal_and_never_takes_later_metadata,
