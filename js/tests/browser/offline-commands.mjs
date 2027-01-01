@@ -123,8 +123,8 @@ await withOrigin(async (world) => {
 		page = await open(ada);
 		await until('the page tells of it', () => ada.heard.size > 0);
 		assert.deepEqual([...ada.heard.values()], [['REPLICA_COMMAND_TRANSPORT_AMBIGUOUS']]);
-		const left = await kept(page);
-		assert.equal(left.length, Number(refused), JSON.stringify(left));
+		// It leaves the disk once its effect is saved, which is after it was told.
+		await until(`${Number(refused)} is left`, async () => (await kept(page)).length === Number(refused));
 		// The user decides: here, to forget it.
 		if (refused) {
 			await close(ada, page);
@@ -229,7 +229,7 @@ await withOrigin(async (world) => {
 		for (const client of walkers) {
 			const [page] = client.pages;
 			const ran = new Map();
-			for (const [commandId, { name }] of client.issued) {
+			for (const [commandId, { name, store }] of client.issued) {
 				const { data, errors } = await page.evaluate((id) => ask(
 					'query Of($commandId: ID!) { commandStatus(commandId: $commandId) { state } }', { commandId: id }
 				), commandId);
@@ -237,12 +237,20 @@ await withOrigin(async (world) => {
 				const state = data.commandStatus.state.toLowerCase();
 				const heard = client.heard.get(commandId) ?? [];
 				counts.issued += 1;
-				for (const code of heard) told[code] = (told[code] ?? 0) + 1;
+				for (const code of heard) {
+					const what = store.status === 'off' ? `${code}, issued as the store was off (${store.reason})` : code;
+					told[what] = (told[what] ?? 0) + 1;
+				}
 				if (['rejected', 'unknown'].includes(state)) {
 					counts.didNotRun += 1;
 					// Who gives up, and leaves the page, has nobody to tell.
 					const gone = state === 'unknown' && client.givenUp.has(commandId);
-					assert.ok(gone || heard.some((code) => TOLD.includes(code)), `nobody heard of ${name} ${commandId}, ${state}: ${heard}`);
+					// As without a store: whoever had issued it, the page is somebody else's or nobody's.
+					const ended = store.status === 'off' && heard.includes('REPLICA_COMMAND_SCOPE_INVALIDATED');
+					assert.ok(
+						gone || ended || heard.some((code) => TOLD.includes(code)),
+						`nobody heard of ${name} ${commandId}, ${state}: ${heard}; ${JSON.stringify(store)}`
+					);
 				} else {
 					ran.set(commandId, state);
 					counts.ran += 1;
@@ -267,12 +275,27 @@ await withOrigin(async (world) => {
 			// The same from the disk.
 			const answer = await page.evaluate(() => canonical());
 			await stored(page);
-			await wait(1_500);
+			// It is saved within half a second, or as soon as the machine gets to it.
+			let before;
+			await until('the disk is at rest', async () => {
+				const last = before;
+				before = JSON.stringify(await page.evaluate(() => disk()));
+				await wait(1_500);
+				return before === last;
+			});
 			await close(client, page);
 			await connect(client, false);
 			const copy = await open(client);
-			await until('the copy is shown', async () => (await copy.evaluate(() => state())).unconfirmed);
-			assert.deepEqual(await copy.evaluate(() => canonical()), answer);
+			// One query comes before the other.
+			let shown;
+			await until('the copy shows what the server answered', async () => {
+				shown = await copy.evaluate(() => canonical());
+				return JSON.stringify(shown) === JSON.stringify(answer);
+			}).catch((error) => {
+				assert.deepEqual(shown, answer);
+				throw error;
+			});
+			assert.equal((await copy.evaluate(() => state())).unconfirmed, true);
 			await client.context.close();
 		}
 		console.log(`seed ${seed}:`, counts, told, `waiting at the end: ${waiting}`, met, `${Date.now() - begun} ms`);

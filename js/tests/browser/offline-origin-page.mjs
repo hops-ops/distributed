@@ -51,7 +51,7 @@ window.start = ({ user, token, renews = false, live = true }) => {
 		const gives = new AbortController();
 		const call = client.commands[model][verb](input, { signal: gives.signal });
 		const { commandId } = call;
-		note({ commandId, name, input: call.input });
+		note({ commandId, name, input: call.input, store: window.offline?.get() });
 		waiting.set(commandId, gives);
 		call.then(
 			() => note({ commandId, outcome: 'succeeded' }),

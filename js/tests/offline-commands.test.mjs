@@ -1835,9 +1835,11 @@ test('every page that shows what a command did has it in the copy before the com
 	world.online = true;
 	sender.tab.dispatch('online');
 	for (let turn = 0; turn < 400 && kept(world).length > 0; turn += 1) await macrotask();
-	assert.deepEqual([kept(world), commands(page)], [[], []]);
+	// What a page has not finished as it ends the disk takes back.
+	for (let turn = 0; turn < 20; turn += 1) await macrotask();
 	await page.kill();
 	await sender.kill();
+	assert.deepEqual([kept(world), commands(page)], [[], []]);
 	world.online = false;
 	const later = opened(world);
 	await world.advance(SAVED);
@@ -1992,28 +1994,37 @@ test('a page that hears late that a command was taken back, and another issued u
 });
 
 test('nor does it send the one that was taken back in place of that', async () => {
-	const world = new CommandWorld();
-	const [page, other] = [opened(world), opened(world)];
+	const { world, page } = await disconnected();
+	const other = opened(world);
 	await world.advance(SAVED);
-	// A third one has the lock, so nothing is sent, and it can be taken back.
-	const { promise, resolve: release } = Promise.withResolvers();
-	void world.profile.tab().navigator.locks.request(DATABASE, () => promise);
+	page.issue('todo.rename', TWO);
 	const gives = new AbortController();
 	const { commandId } = page.issue('todo.rename', ONE, { signal: gives.signal });
-	await world.settle();
-	other.tab.dispatch('visibilitychange');
-	await world.advance(SAVED);
-	assert.deepEqual(titles(other), ['ONE', OLD[1]]);
+	await world.advance(MINUTE);
+	// The other one sends the first, which takes its time, and hears nothing meanwhile.
 	other.tab.hears = () => false;
+	world.transit = () => 200;
+	world.online = true;
+	other.tab.dispatch('online');
+	while (commands(other).length === 0) await macrotask();
+	const turns = async () => {
+		for (let turn = 0; turn < 40; turn += 1) await macrotask();
+	};
 	gives.abort();
-	await world.settle();
-	assert.deepEqual([...page.outcomes.values()], ['REPLICA_COMMAND_ABORTED']);
+	await turns();
+	assert.deepEqual([...page.outcomes.values()], ['pending', 'REPLICA_COMMAND_ABORTED']);
 	page.issue('todo.rename', { id: '1', title: 'instead' }, { commandId });
-	await world.settle();
+	await turns();
+	assert.deepEqual(kept(world).map(({ input }) => input.title), ['TWO', 'instead']);
 	await page.kill();
-	release();
+	await world.advance(900);
+	assert.deepEqual(
+		other.sent.map(({ name, input }) => input?.title ?? name),
+		['status', 'TWO', 'instead'],
+		'without a pause, or another question'
+	);
 	await world.advance(SAVED);
-	assert.deepEqual(world.service.ran.map(({ input }) => input.title), ['instead']);
+	assert.deepEqual(world.service.ran.map(({ input }) => input.title), ['TWO', 'instead']);
 	converged(world, other);
 });
 
@@ -2079,6 +2090,49 @@ test('a page that hears of a refused one does not tell of it again, however ofte
 	assert.deepEqual(reports(), ['REPLICA_COMMAND_TRANSPORT_AMBIGUOUS']);
 });
 
+test('a refused one that another page issues again is told of by a sign-out', async () => {
+	const { world, page } = await disconnected();
+	const { commandId } = page.issue('todo.rename', ONE);
+	await world.advance(SAVED);
+	world.service.fails = (name) => (name === undefined ? undefined : 'FORBIDDEN');
+	await connected(world, page);
+	assert.equal(kept(world)[0].refused, 'FORBIDDEN');
+	world.online = false;
+	const other = opened(world);
+	await world.advance(MINUTE);
+	reports();
+	other.issue('todo.rename', { id: '1', title: 'again' }, { commandId });
+	await world.advance(SAVED);
+	await other.close();
+	page.tab.dispatch('visibilitychange');
+	await world.advance(SAVED);
+	assert.deepEqual(titles(page), ['again', OLD[1]]);
+	reports();
+	await page.offline.signOut();
+	assert.deepEqual(kept(world), []);
+	assert.deepEqual(reports(), ['REPLICA_COMMAND_TRANSPORT_AMBIGUOUS']);
+});
+
+test('who waits is not put in the place of another that has the id by now', async () => {
+	const { world, page } = await disconnected();
+	const { commandId } = page.issue('todo.rename', ONE);
+	await world.advance(SAVED);
+	const other = opened(world);
+	await world.advance(SAVED);
+	page.tab.hears = () => false;
+	await connected(world, other);
+	assert.deepEqual([kept(world), [...page.outcomes.values()]], [[], ['pending']]);
+	world.online = false;
+	other.issue('todo.rename', { id: '1', title: 'again' }, { commandId });
+	await world.advance(MINUTE);
+	await other.close();
+	page.tab.dispatch('visibilitychange');
+	await world.advance(SAVED);
+	assert.deepEqual([...page.outcomes.values()], ['REPLICA_COMMAND_TRANSPORT_AMBIGUOUS']);
+	assert.deepEqual(kept(world).map(({ input }) => input.title), ['again']);
+	assert.deepEqual(titles(page), ['again', OLD[1]]);
+});
+
 /* 8. What the answers leave in doubt. */
 
 test('what the answers of a long queue leave in doubt is asked for now and then, and at its end', async () => {
@@ -2114,4 +2168,55 @@ test('what the answers of a long queue leave in doubt is asked for now and then,
 		await world.settle();
 		assert.equal(asked(), before + 1, 'by the store that has ended');
 	}
+});
+
+test('nor does one that is left in doubt wait for those behind it', async () => {
+	const { world, page } = await disconnected();
+	for (const id of ['a', 'b', 'c']) page.issue('todo.create', { id, title: id, done: 'no' });
+	await world.advance(MINUTE);
+	// The first two fail once, and the last one always.
+	const tried = new Set();
+	world.service.fails = (name, { id } = {}) => {
+		if (name === undefined || (tried.has(id) && id !== 'c')) return undefined;
+		tried.add(id);
+		return 'INTERNAL';
+	};
+	page.requests.length = 0;
+	world.online = true;
+	page.tab.dispatch('online');
+	const asked = () => page.requests.filter((query) => query === 'tasks').length;
+	while (kept(world).length > 1) await world.advance(1_000);
+	const before = asked();
+	await world.advance(MINUTE - 5_000);
+	assert.equal(asked(), before);
+	await world.advance(10_000);
+	assert.equal(asked(), before + 1, 'of the second');
+	await world.advance(10 * MINUTE);
+	assert.equal(asked(), before + 1, 'and then there is no doubt');
+	assert.equal(kept(world).length, 1);
+});
+
+test('nor is it asked for sooner for one that came before', async () => {
+	const { world, page } = await disconnected();
+	await connected(world, page);
+	const tried = new Set();
+	world.service.fails = (name, { id } = {}) => {
+		if (name === undefined || (tried.has(id) && id !== 'd')) return undefined;
+		tried.add(id);
+		return 'INTERNAL';
+	};
+	page.requests.length = 0;
+	const asked = () => page.requests.filter((query) => query === 'tasks').length;
+	const create = (id) => page.issue('todo.create', { id, title: id, done: 'no' });
+	create('a');
+	await world.advance(30_000);
+	create('b');
+	await world.advance(20_000);
+	assert.equal(asked(), 2, 'each was the last');
+	create('c');
+	create('d');
+	await world.advance(20_000);
+	assert.deepEqual([asked(), kept(world).length], [2, 1]);
+	await world.advance(30_000);
+	assert.equal(asked(), 3, 'a minute after the second');
 });

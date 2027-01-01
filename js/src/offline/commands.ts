@@ -265,8 +265,7 @@ export class CommandQueue implements ReplicaCommandQueue {
 				entry.sent = true;
 				void this.#store(entry);
 			} else {
-				const next = now?.refused === undefined ? now : undefined;
-				Object.assign(entry, { heard: true, refetch: entry.wire?.plan, next });
+				Object.assign(entry, { heard: true, refetch: entry.wire?.plan, next: now });
 				this.#answer(entry, { message: 'not known to this page', ran: true, refused: false });
 			}
 		}
@@ -344,7 +343,6 @@ export class CommandQueue implements ReplicaCommandQueue {
 			entry.caller = undefined;
 			entry.wire?.reject(pending(id));
 		}
-		this.#refetch();
 		return waiting;
 	}
 
@@ -564,7 +562,8 @@ export class CommandQueue implements ReplicaCommandQueue {
 				if (!(await this.#send(entry!, taken, doubts))) return this.#rest();
 			} else {
 				doubts = this.#doubts;
-				if (confirmed === doubts || !(await this.#confirm(wire))) return this.#rest();
+				// Or it was not ready yet as the disk was read, or another has its id: again.
+				if (confirmed !== doubts && !(await this.#confirm(wire))) return this.#rest();
 				confirmed = doubts;
 			}
 		}

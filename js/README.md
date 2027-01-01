@@ -1196,10 +1196,11 @@ try {
   server runs a command id once and repeats its answer, so one whose answer was lost
   is sent again and takes effect once.
 - **Only an answer that the server has recorded ends one.** No network, a 401, a 503,
-  a command that is still being run and anything the client does not recognise pause
-  the queue: 2, 4, 8, 16 and 32 seconds, and then a minute, each shorter by up to a
-  half at random. Only `online` and a recorded answer begin the pauses again. Between
-  two of them a page sends at most one command in vain, and two questions about it.
+  a command that is still being run, one whose caller gives up while it is on its way,
+  and anything the client does not recognise pause the queue: 2, 4, 8, 16 and 32
+  seconds, and then a minute, each shorter by up to a half at random. Only `online` and
+  a recorded answer begin the pauses again. Between two of them a page sends at most
+  one command in vain, and two questions about it.
 - **A rejected command** loses its prediction, and its caller gets
   `REPLICA_COMMAND_REJECTED`, as with a network.
 - **A command that the server will not take stays, for its user to decide**: its input
@@ -1253,7 +1254,9 @@ Limits:
   whose session it would be sent in, and it ends with `REPLICA_COMMAND_ABORTED`.
 - A page that has just begun knows nobody. Until its first request is answered, or is
   lost and the copy shown, a command ends with `REPLICA_COMMAND_AUTHORITY_UNAVAILABLE`,
-  as without a store.
+  as without a store. So does a page whose credential has changed (another token) until
+  it has an answer under the new one: it shows nothing of the copy and takes no command,
+  for only the server can say whose the new one is. What it had kept stays on the disk.
 - `lifetimeMs` is that of rows. Commands of a user who never comes back stay on the
   disk, as readable there as the copy is.
 - While a long queue is sent, a query that an answer leaves in doubt is asked for once a
