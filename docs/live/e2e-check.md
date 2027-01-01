@@ -74,6 +74,7 @@ With the `browser` job's stack running and the browser suite run once (it
 leaves the admin session the script reuses):
 
 ```sh
+(cd js && npm ci && npm run build)   # the script follows differences as the client does
 node docs/live/e2e-check/two-users.mjs
 ```
 
