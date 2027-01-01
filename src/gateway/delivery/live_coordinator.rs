@@ -871,6 +871,22 @@ mod tests {
         assert_eq!((h.live.counts().groups, h.live.counts().handoffs), (2, 0));
     }
 
+    /// A field may fail only once. Who was told so is told when it is over, though
+    /// the data is what it was.
+    #[test]
+    fn an_answer_without_the_errors_of_the_one_before_is_no_duplicate() {
+        let mut h = Harness::new(LiveLimits::default());
+        let group = h.join("a").generation;
+        let whole = payload(1, "x");
+        let mut failed = whole.clone();
+        failed["errors"] = serde_json::json!([{"message":"failed"}]);
+        for answer in [&whole, &failed, &failed, &whole] {
+            assert!(h.emit(group, shared(answer.clone())));
+        }
+        assert_eq!(h.queued("a"), [whole.clone(), failed, whole]);
+        assert_eq!(h.live.counts().deduplicated, 1);
+    }
+
     /// Who is one too many has an upstream of another group, and stays there.
     #[test]
     fn a_group_has_no_more_consumers_than_it_may() {
