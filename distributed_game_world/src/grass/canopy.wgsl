@@ -26,14 +26,17 @@ struct GrassPattern {
     stature: f32,
     tone: f32,
 }
-fn grass_pattern(phase:vec2<f32>, bunch:f32, tuft:f32)->GrassPattern {
+fn grass_pattern(phase:vec2<f32>, bunch:f32, tuft:f32, bank:f32)->GrassPattern {
     // Periods of about 5.4 m, .62 m and .24 m. The weighted field avoids
     // abrupt circles or boundaries at the CPU's 2.5 m dispatch tiles.
     let colony = grass_noise(phase,237u);
     let field = .62*colony+.26*bunch+.12*tuft;
     let cover = mix(.025,1.,smoothstep(.30,.63,field));
     let stature = smoothstep(.22,.70,.70*colony+.30*bunch);
-    return GrassPattern(cover,stature,colony);
+    // Damp hollows support taller shoots between colonies. The bank is
+    // height above local water, shared by the turf and the blade roots.
+    let moisture = .76*(1.-smoothstep(.14,.76,bank));
+    return GrassPattern(mix(cover,1.,moisture),mix(stature,1.,moisture),colony);
 }
 
 // The terrain and the blade pass sample this field at the same world

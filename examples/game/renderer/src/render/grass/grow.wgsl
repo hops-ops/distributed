@@ -160,7 +160,7 @@ fn grow(id:u32, batch:u32) -> Blade {
     let wild_style = cinematic() && !mown;
     var pattern = GrassPattern(1.,1.,.5);
     if wild_style {
-        pattern = grass_pattern(world,bunch,tuft);
+        pattern = grass_pattern(world,bunch,tuft,ground-water);
         rank /= pattern.cover;
         if rank>=1. {return Blade();}
     }
