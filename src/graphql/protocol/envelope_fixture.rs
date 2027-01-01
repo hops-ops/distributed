@@ -59,7 +59,8 @@ fn accumulator(operation: &str) -> ProtocolResponseAccumulator {
             AUTHORIZATION_GENERATION,
             cache_scope,
             Some(operation.into()),
-        ),
+        )
+        .with_user(Some("user-42")),
         codec,
     )
 }
@@ -371,6 +372,7 @@ fn fixture() -> serde_json::Value {
             "schemaHash": scope.schema_hash,
             "authorizationGeneration": scope.authorization_generation,
             "cacheScope": scope.cache_scope,
+            "user": scope.user,
         },
         "limits": {
             "evidenceItems": MAX_PROTOCOL_EVIDENCE_ITEMS,

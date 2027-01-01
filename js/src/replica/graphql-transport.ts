@@ -1,4 +1,5 @@
 import { sameAuthCredential } from '../identity.js';
+import { reportUnhandledError } from '../lib/report.js';
 import {
 	GraphqlHttpError,
 	requestGraphql,
@@ -105,11 +106,24 @@ export function createReplicaGraphqlTransport(
 		(async (refused: GqlAuth): Promise<boolean> =>
 			!sameAuthCredential(refused, await options.getAuth()));
 
+	/** Who hears of every answer: see `ReplicaTransport.onAnswer`. */
+	const hearing = new Set<Readonly<{ heard: () => void }>>();
+	const answered = (): void => {
+		for (const { heard } of hearing) {
+			try {
+				heard();
+			} catch (error) {
+				reportUnhandledError(error);
+			}
+		}
+	};
+
 	// Every live operation and live document of this transport shares it.
 	const connection = createGraphqlWsConnection({
 		getUrl: options.getUrl,
 		getAuth: options.getAuth,
 		renewAuth,
+		onAnswer: answered,
 		...(options.webSocket === undefined ? {} : { webSocket: options.webSocket }),
 		...(options.scheduler === undefined ? {} : { scheduler: options.scheduler }),
 		...(options.random === undefined ? {} : { random: options.random })
@@ -136,6 +150,8 @@ export function createReplicaGraphqlTransport(
 				{
 					...(options.fetch === undefined ? {} : { fetch: options.fetch }),
 					...requestOptions,
+					refuseRedirects: hearing.size > 0,
+					onAnswer: answered,
 					beforeSend: () => onWire?.('sending')
 				}
 			);
@@ -205,6 +221,14 @@ export function createReplicaGraphqlTransport(
 			ended.abort();
 		},
 
+		newConnection: connection.newConnection,
+
+		onAnswer(heard: () => void): () => void {
+			const one = { heard };
+			hearing.add(one);
+			return () => void hearing.delete(one);
+		},
+
 		async fetch<
 			TData = Record<string, unknown>,
 			TVariables extends GraphqlVariables = GraphqlVariables
@@ -213,7 +237,8 @@ export function createReplicaGraphqlTransport(
 		): Promise<ReplicaResultEnvelope<TData>> {
 			return read<TData, TVariables>(request.document, request.variables, {
 				...(request.extensions === undefined ? {} : { extensions: request.extensions }),
-				...(request.signal === undefined ? {} : { signal: request.signal })
+				...(request.signal === undefined ? {} : { signal: request.signal }),
+				...(request.onCut === undefined ? {} : { onCut: request.onCut })
 			});
 		},
 

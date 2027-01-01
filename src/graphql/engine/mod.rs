@@ -118,7 +118,7 @@ pub(crate) use metrics::{
 pub(crate) use protocol::{
     has_multiple_protocol_query_roots, operation_fingerprint, protocol_multi_root_error_response,
     protocol_trusted_presets, resolve_execution_authority, resolve_protocol_preset,
-    select_protocol_surface,
+    select_protocol_surface, AuthorityRefusal,
 };
 pub(crate) use request::{keep_field_errors, MutationRefusal};
 pub(crate) use validation::validate_generated_names;

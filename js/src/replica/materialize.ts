@@ -1,4 +1,4 @@
-import type { CacheIndex, CacheReader } from '../internal/cache-engine.js';
+import type { CacheIndex, CacheReader, SparseRecordMeta } from '../internal/cache-engine.js';
 import type { GraphqlVariables } from '../types.js';
 import { replicaIndexKey, resolveArguments } from './identity/keys.js';
 import {
@@ -201,6 +201,7 @@ function materializeObject(
 			complete = false;
 			continue;
 		}
+		stale ||= presence.stale === true;
 		if (member.expose !== false) {
 			defineOutputValue(output, member.responseKey, presence.value);
 		}
@@ -210,8 +211,7 @@ function materializeObject(
 		if (member.kind !== 'branch') continue;
 		const branchResult = materializeNestedBranch(
 			reader,
-			key,
-			record.incarnation,
+			record,
 			member,
 			variables,
 			pending
@@ -242,8 +242,7 @@ function materializeObject(
 
 function materializeNestedBranch(
 	reader: CacheReader,
-	parentKey: string,
-	parentIncarnation: string,
+	parent: SparseRecordMeta,
 	selection: RuntimeObjectBranch,
 	variables: GraphqlVariables,
 	pending: PendingCollector
@@ -254,19 +253,20 @@ function materializeNestedBranch(
 		selection.coverage
 	);
 	const indexKey = replicaIndexKey({
-		parent: parentKey,
+		parent: parent.key,
 		field: selection.field,
 		arguments: argumentsValue
 	});
 	const index = reader.index(indexKey);
-	if (index?.metadata?.parentIncarnation !== parentIncarnation) {
+	if (index?.metadata?.parentIncarnation !== parent.incarnation) {
 		/*
 		 * Optimistic parent upserts often write the FK row before a relationship
 		 * index exists. For nullable joins (e.g. ChatMessages.author), treat the
 		 * missing edge as an authorized null so the parent list stays complete
-		 * and visible. Required relationships still fail closed as incomplete.
+		 * and visible. Required relationships still fail closed as incomplete,
+		 * and so do those of a stored copy, which may never have been loaded.
 		 */
-		if (selection.nullable) {
+		if (selection.nullable && !parent.copied) {
 			return {
 				value: null,
 				present: true,
@@ -279,7 +279,7 @@ function materializeNestedBranch(
 			present: false,
 			complete: false,
 			stale: index !== undefined,
-			identitySignature: `parent-incarnation-mismatch:${parentIncarnation}`
+			identitySignature: `parent-incarnation-mismatch:${parent.incarnation}`
 		};
 	}
 	return materializeBranch(reader, selection, index, variables, pending);
