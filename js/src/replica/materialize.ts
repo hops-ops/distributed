@@ -348,19 +348,18 @@ function materializeNestedBranch(
 			identitySignature: `parent-incarnation-mismatch:${parent.incarnation}`
 		};
 	}
-	const own = reader.index(
-		replicaIndexKey({
-			parent: parent.key,
-			field: ownField(artifactId, selection.field),
-			arguments: argumentsValue
-		})
-	);
 	return materializeList(
 		reader,
 		artifactId,
 		selection,
 		index,
-		own?.metadata?.parentIncarnation === parent.incarnation ? own : undefined,
+		reader.index(
+			replicaIndexKey({
+				parent: parent.key,
+				field: ownField(artifactId, selection.field),
+				arguments: argumentsValue
+			})
+		),
 		variables,
 		pending
 	);

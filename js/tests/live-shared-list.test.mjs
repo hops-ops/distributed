@@ -292,30 +292,31 @@ test('rows without a key are of the query itself: its own answer writes them, an
 });
 
 /**
- * Queries of `board`, a list of rows without a key, each with one field of its own. If
- * `nested`, they are in a row that has one. If `keyed`, they have a key and no evidence.
+ * Queries of `board`, a list of rows without a key, each with the fields that its name has.
+ * If `nested`, they are in a row that has one. If `keyed`, they have a key and no evidence.
  */
 function boards({ nested = false, keyed = false } = {}) {
 	const scheduler = new FakeScheduler(flush);
-	const page = { rows: ['x', 'y'], requests: 0, streams: 0, watches: {} };
+	const page = { rows: ['x', 'y'], born: '1', fails: {}, requests: 0, streams: 0, watches: {} };
 	const says = (name) => {
 		const rows = page.rows.map((row) => ({
 			...(keyed && { id: row }),
-			[name]: `${name} of ${row}`
+			...Object.fromEntries(name.split('+').map((field) => [field, `${field} of ${row}`]))
 		}));
 		return nested ? [{ id: '1', entries: rows }] : rows;
 	};
 	const [id, title] = Todos.roots[0].selection.members;
-	const evidence = { model: 'TodoView', scopeToken: 'record:1', incarnation: '1', revision: '1' };
+	const evidence = { model: 'TodoView', scopeToken: 'record:1', revision: '1', tombstone: false };
 	const result = (operation, name, live) => ({
 		...wireFrame({
 			operation,
-			records: nested ? [{ path: ['board', '0'], tombstone: false, ...evidence }] : [],
+			records: nested ? [{ path: ['board', '0'], incarnation: page.born, ...evidence }] : [],
 			recordsComplete: !keyed,
 			indexesComparable: false,
 			...(live && { live: { mode: 'snapshot', reset: true } })
 		}),
-		data: { board: says(name) }
+		data: { board: page.fails[name]?.length === 1 ? null : says(name) },
+		...(page.fails[name] && { errors: [{ message: 'it failed', path: page.fails[name] }] })
 	});
 	page.replica = createDistributedReplica({
 		scheduler,
@@ -336,10 +337,10 @@ function boards({ nested = false, keyed = false } = {}) {
 		}
 	});
 	page.show = (name, live = false) => {
-		const field = { ...title, responseKey: name, field: name };
+		const fields = name.split('+').map((field) => ({ ...title, responseKey: field, field }));
 		const entries = keyed
-			? { ...Todos.roots[0].selection, members: [id, field] }
-			: { typename: 'Entry', storage: { kind: 'embedded' }, members: [field] };
+			? { ...Todos.roots[0].selection, members: [id, ...fields] }
+			: { typename: 'Entry', storage: { kind: 'embedded' }, members: fields };
 		const branch = {
 			kind: 'branch',
 			semantic: 'relationship',
@@ -405,6 +406,27 @@ test('so do those with other fields of such rows in a row that has a key', async
 	}
 	page.right('title', 'done');
 	assert.equal(page.requests, 2);
+	// Those of a row that is another one now are not shown, whatever is known of them.
+	page.born = '2';
+	page.rows = ['v', 'w'];
+	void page.watches.done.refresh();
+	await page.settle();
+	page.right('title', 'done');
+	assert.equal(page.requests, 4);
+});
+
+test('a query with more fields is asked for again if another one has other values', async () => {
+	const page = boards();
+	for (const name of ['title+done', 'title']) {
+		page.show(name);
+		await page.settle();
+	}
+	assert.equal(page.requests, 1);
+	page.rows = ['z', 'y'];
+	void page.watches.title.refresh();
+	await page.settle();
+	page.right('title+done', 'title');
+	assert.equal(page.requests, 3);
 });
 
 test('also if both are live, and no stream is taken for lost for the rows of the other', async () => {
@@ -427,6 +449,49 @@ test('but it is if it says nothing of what its own query is answered', async () 
 	await page.settle();
 	page.right('title');
 	assert.equal(page.streams, 2);
+});
+
+test('one whose rows failed in part is asked for again once another one has the list', async () => {
+	const page = boards();
+	page.fails = { title: ['board', 0, 'title'] };
+	page.show('title');
+	await page.settle();
+	assert.equal(page.watches.title.get().status, 'error');
+	page.show('done');
+	await page.settle();
+	assert.ok(page.requests < 10, `${page.requests} requests`);
+	page.fails = {};
+	void page.watches.done.refresh();
+	await page.settle();
+	page.right('title', 'done');
+});
+
+test('and so is one whose rows are whole, if the list fails for a stream', async () => {
+	const page = boards();
+	for (const name of ['title', 'done']) {
+		page.show(name);
+		await page.settle();
+	}
+	page.rows = ['z', 'y'];
+	page.fails = { done: ['board'] };
+	page.show('done', true);
+	await page.settle();
+	page.right('title');
+	assert.equal(page.requests, 4);
+});
+
+test('but not for the rows that a live one had before', async () => {
+	const page = boards();
+	page.show('done', true);
+	await page.settle();
+	page.show('title');
+	await page.settle();
+	page.rows = ['x', 'y', 'z'];
+	const { requests } = page;
+	void page.watches.title.refresh();
+	await flush();
+	page.right('title');
+	assert.equal(page.requests, requests + 1);
 });
 
 test('and they are stale from a command on until it has been asked for them', async () => {
