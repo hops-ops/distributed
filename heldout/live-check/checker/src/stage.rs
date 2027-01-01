@@ -629,6 +629,7 @@ pub struct Stage {
     http: reqwest::Client,
     _watching: Connection,
     _keeping: Connection,
+    _peers: Vec<Connection>,
     arrivals: mpsc::UnboundedReceiver<Arrival>,
     began: Instant,
     /// How many subscriptions the reader has.
@@ -677,7 +678,7 @@ impl Stage {
         let (aside, mut others) = mpsc::unbounded_channel();
         let watching = Connection::open(&address, &reader, sender).await?;
         let keeping =
-            Connection::open(&origin.address, &token("keeper1", "keeper")?, aside).await?;
+            Connection::open(&origin.address, &token("keeper1", "keeper")?, aside.clone()).await?;
         let none = json!({});
         for (number, query) in queries.iter().enumerate() {
             let text = format!("subscription {{ {query} }}");
@@ -689,6 +690,20 @@ impl Stage {
         let text =
             "subscription { elsewhere(order_by: [{id: asc}], limit: 50) { id owner level note } }";
         keeping.subscribe(queries.len(), text, &none, false);
+        // The denied rows belong to the first of the peers.
+        let mut peers = Vec::new();
+        for number in 0..options.peers {
+            let name = match number {
+                0 => "someone".to_owned(),
+                _ => format!("peer{number}"),
+            };
+            let peer = Connection::open(&address, &token(&name, "reader")?, aside.clone()).await?;
+            for (number, query) in queries.iter().enumerate() {
+                let text = format!("subscription {{ {query} }}");
+                peer.subscribe(number, &text, &none, false);
+            }
+            peers.push(peer);
+        }
         tokio::spawn(async move { while others.recv().await.is_some() {} });
         let mut stage = Self {
             origin,
@@ -699,6 +714,7 @@ impl Stage {
             http: reqwest::Client::new(),
             _watching: watching,
             _keeping: keeping,
+            _peers: peers,
             arrivals,
             began: Instant::now(),
             watched: queries.len(),

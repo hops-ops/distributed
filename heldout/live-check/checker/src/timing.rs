@@ -39,6 +39,8 @@ pub struct Options {
     pub gateway: bool,
     /// Whether another user watches the same tables and may see every row.
     pub kept: bool,
+    /// Others of the reader's role with the same live reads.
+    pub peers: usize,
     /// Whether the user's own commits come from a second process.
     pub second: bool,
     pub attack: Option<String>,

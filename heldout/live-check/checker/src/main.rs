@@ -89,6 +89,7 @@ async fn start() -> Result<(), Failure> {
             quiet: (quiet[0].parse()?, quiet[quiet.len() - 1].parse()?),
             gateway: get("via", "origin") == "gateway",
             kept: get("keeper", "yes") == "yes",
+            peers: get("peers", "0").parse()?,
             second: get("writer", "origin") == "second",
             attack,
             reads: get("reads", "16").parse()?,

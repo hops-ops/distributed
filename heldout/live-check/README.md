@@ -102,6 +102,7 @@ they see (`hidden`).
 | `--cases`, `--happenings`, `--probes frame,query`, `--delays` | which |
 | `--rest 160,310` | how long it is quiet, in ms. A whole number of 150 ms apart, so that a trial begins anywhere between two ticks |
 | `--via gateway`, `--version old` | a user behind a native gateway; the old version |
+| `--peers N` | so many others of the same role with the same live reads; the denied rows belong to the first |
 | `--writer second` | the user's own commits come from another process |
 | `--cases new-claimed,...` | the latency of commits that let a row into what the user sees; nothing is denied |
 
