@@ -3,7 +3,7 @@
 use super::*;
 use distributed_game_three::three_rs_wasm::math::Vector4;
 use distributed_game_world::grass::Season as GrassSeason;
-use distributed_game_world::weather::forecast::{Light as Sunlight, Preset, Weather};
+use distributed_game_world::weather::forecast::{Conditions, Light as Sunlight, Preset, Weather};
 
 pub(super) const VECTORS: usize = 19;
 pub(super) type Snapshot = [[f32; 4]; VECTORS];
@@ -72,7 +72,7 @@ impl FallbackSky {
             return Err("Invalid sky frame".into());
         }
         self.cycle.weather.flashes = flashes;
-        self.cycle.step_weather(mode, dt.clamp(0., 0.1));
+        self.cycle.step_weather(mode, dt.clamp(0., 0.1), None);
         self.cycle.sun = self
             .cycle
             .weather
@@ -214,7 +214,7 @@ impl SkyCycle {
         self.weather.clock.time_scale = scale.clamp(0., 3600.);
         self.weather.flashes = flashes;
     }
-    pub fn step_weather(&mut self, mode: u8, dt: f32) {
+    pub fn step_weather(&mut self, mode: u8, dt: f32, front: Option<Conditions>) {
         let preset = match mode {
             0 => Preset::Storm,
             1 => Preset::Rain,
@@ -230,6 +230,11 @@ impl SkyCycle {
         if mode != self.mode {
             self.weather.set(preset, self.mode == u8::MAX);
             self.mode = mode;
+        }
+        // Flow is integrated here. Use this frame's local wind even on
+        // the first frame after joining a room or changing the sky mode.
+        if let Some(conditions) = front {
+            self.weather.customize(conditions, true);
         }
         self.weather.advance(f64::from(dt), [0., 0.].into());
         self.rainbow += (f32::from(mode == 2) - self.rainbow) * (1. - (-dt * 1.5).exp());

@@ -42,10 +42,14 @@ at the horizon before the moon takes over. Low air softens the far ridges
 more than high ground, especially in rain.
 
 Clouds travel with the front in world coordinates. Wind near the ground
-can turn locally, steering grass and loose dust. In an authored sky the
-prevailing wind varies with position and season. The terrain, footsteps
-and tyres sample retained snow and moisture at their own locations in
-the same moving window of rooms.
+can turn locally, steering grass and loose dust. The listener samples
+the velocity from `Front::at` before integrating that frame's drift.
+The velocity already includes gusts, distance to the band and rotation
+around the core. Vegetation and nearby emitters limit their response to
+18 m/s. The forecast still reports the full velocity. In an authored
+sky the prevailing wind varies with position and season. Terrain,
+footsteps and tyres sample retained snow and moisture at their own
+locations in the same moving window of rooms.
 
 The default Live weather mode follows the authority. The weather, season,
 cloudscape and solar controls also support local presentation, including the

@@ -709,29 +709,35 @@ impl Environment {
             self.cycle.weather.clock.season = (year * 4.) as u8 % 4;
             self.cycle.weather.clock.day = crate::solar::date(year) as u32;
         }
-        self.cycle.weather.direction = self.storm.map_or_else(
+        // Clouds follow the front. Wind near the ground can turn around
+        // the core, so both local drift and instantaneous gusts use its bearing.
+        self.cycle.weather.direction = self.storm.as_ref().map_or_else(
             || crate::solar::prevailing(position, self.cycle.season),
-            |storm| storm.heading[0].atan2(-storm.heading[1]).to_degrees(),
+            |storm| storm.wind_direction,
         );
-        self.cycle.step_weather(self.weather, dt);
-        if let Some(storm) = &self.storm {
+        let conditions = self.storm.as_ref().map(|storm| {
             let rain = f64::from(storm.rain_at(position));
             let proximity = storm.proximity(position);
             let strength = f64::from(storm.strength) * proximity;
-            let weather = &mut self.cycle.weather;
-            // Below cloud base the wind can turn around the storm core.
-            weather.direction = storm.wind_direction;
-            weather.customize(
-                distributed_game_world::weather::forecast::Conditions {
-                    clouds: 0.42 + 0.52 * strength,
-                    rain: rain * (1. - f64::from(self.cold)),
-                    snow: rain * f64::from(self.cold),
-                    speed: 3.5 + f64::from(storm.wind) * proximity,
-                    fog: 0.015 + 0.10 * rain + 0.035 * strength,
-                    storm: strength,
+            distributed_game_world::weather::forecast::Conditions {
+                clouds: 0.42 + 0.52 * strength,
+                rain: rain * (1. - f64::from(self.cold)),
+                snow: rain * f64::from(self.cold),
+                // Front::at already includes the prevailing wind, local
+                // gusts and distance to the band. Only the tour supplies
+                // an amplitude for the whole storm instead of a sample.
+                speed: if storm.live_temperature {
+                    f64::from(storm.wind)
+                } else {
+                    3.5 + f64::from(storm.wind) * proximity
                 },
-                true,
-            );
+                fog: 0.015 + 0.10 * rain + 0.035 * strength,
+                storm: strength,
+            }
+        });
+        self.cycle.step_weather(self.weather, dt, conditions);
+        if let Some(storm) = &self.storm {
+            let weather = &mut self.cycle.weather;
             weather.stroke = if weather.flashes {
                 storm
                     .strike

@@ -536,7 +536,7 @@ impl Clock {
             width: seen.width,
             strength,
             rain: 1.,
-            wind: wind.min(18.),
+            wind: wind.min(crate::exposure::WIND_LIMIT),
             tornado,
             tornado_seed: seed,
             contact,

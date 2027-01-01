@@ -4,10 +4,44 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { PIT_RULES, PIT_WORLD } from '../src/generated/mobpit/constants.ts';
+import { evaluateRenderer } from './helpers/renderer-fixture.mjs';
 import { delayRoomAdmission, openPit, startBrowserPit } from './helpers/webgpu-browser.mjs';
 
 // Each wait has a limit of its own. All of them together take five times as long on a busy machine.
 const timeout = 180_000;
+
+test('wind at the listener follows the local forecast as a front passes', { timeout }, async () => {
+	const samples = await evaluateRenderer(256, 144, async ({ defaultSeed, roomSize }) => {
+		const { default: init, PitRenderer } = await import('/mobpit_renderer.js');
+		await init();
+		const canvas = document.querySelector('canvas');
+		const r = await PitRenderer.mount(canvas, true, 0, false, undefined, undefined, 'native', 'high');
+		const { device } = canvas.getContext('webgpu').getConfiguration();
+		try {
+			const rx = 2, ry = -7;
+			r.setFocus(defaultSeed, rx, ry);
+			r.setFollow(rx * roomSize, 1.5, ry * roomSize, 5000);
+			r.worldMode(1, true, false);
+			const samples = [];
+			for (const epoch of [1798791517, 1798791538, 1798791557, 1798791597]) {
+				r.observeLife(JSON.stringify([{ rx, ry, epoch, strike: 0, cracksLo: 0, cracksHi: 0,
+					workshop: 0, crops: 0, woodland: '' }]));
+				r.sync('[]', 33);
+				r.render(33);
+				await device.queue.onSubmittedWorkDone();
+				const { wind } = JSON.parse(r.worldInfo());
+				// The acoustic frame and vegetation read the same local weather.
+				// Wind in the acoustic frame reaches full intensity at 14 m/s.
+				samples.push([Math.hypot(...wind), r.soundFrame()[1]]);
+			}
+			return samples;
+		} finally { r.free(); }
+	}, PIT_WORLD);
+	assert.ok(samples.some(([speed]) => speed < 5) && samples.some(([speed]) => speed > 14));
+	for (const [speed, heard] of samples) {
+		assert.ok(Math.abs(heard - Math.min(1, speed / 14)) < .0001, JSON.stringify({ speed, heard }));
+	}
+});
 
 async function visit(h, name, room, options = {}, prepare) {
 	const tab = await openPit(h, 'webgpu', name, room, { world: 'habitats', weather: 'clear', hour: '15', ...options }, prepare);
