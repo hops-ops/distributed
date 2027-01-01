@@ -3,6 +3,7 @@
 //! does not wake a read tells its reader nothing, however they aim.
 
 use super::*;
+use crate::graphql::execute::execute_plan;
 
 /// A name in a query that alters nothing but its text, so that the read has ticks
 /// of its own.
@@ -109,20 +110,55 @@ async fn a_read_that_skips_more_than_it_holds_misses_nothing() {
     assert!(next.to_string().contains(&id(4_151)), "{next}");
 }
 
-/// How Ann aims: `reads` of hers each have ticks of their own, and the one of
+/// What the engine is not told may concern anybody.
+#[tokio::test(start_paused = true)]
+async fn a_read_executes_for_a_change_that_does_not_tell_whose_row_it_is() {
+    let scene = Scene::new(of_two());
+    let (work, log) = logged(&scene, "owner", "{ posts(offset: 1) { title } }");
+    let mut ann = scene.follow("ann", work);
+    ann.next().await.unwrap().unwrap();
+    assert_eq!(executions(&log), 1);
+    // The feed between processes leaves long values out.
+    let long = post("b1", &"ben".repeat(1_000), "edited");
+    let partial = serde_json::to_string(&published([&long].into_iter())).unwrap();
+    let partial = serde_json::from_str(&partial).unwrap();
+    let rebuilt = ReadModelChange::new(["posts"]);
+    for change in [partial, rebuilt, ReadModelChange::default()] {
+        scene.database.engine.change_hub().publish(change.clone());
+        tokio::time::sleep(DEBOUNCE * 2).await;
+        assert_eq!(executions(&log), 1, "{change:?}");
+    }
+}
+
+/// So that they execute together: what a page skips is not in its text.
+#[tokio::test(start_paused = true)]
+async fn the_pages_of_a_list_have_one_statement() {
+    let scene = Scene::new(of_two());
+    let pages = [
+        "{ posts(offset: 1) { title } }",
+        "{ posts(offset: 2) { title } }",
+    ];
+    let [one, two] = pages.map(|page| scene.database.compile("owner", "ann", page));
+    assert_eq!(one.read.plan.sql, two.read.plan.sql);
+}
+
+/// How Ann aims: 32 reads of hers each have ticks of their own, and the one of
 /// `plain` answers her own change at once.
 struct Aim {
     role: &'static str,
     /// With `ALWAYS` where a condition goes.
     ticking: &'static str,
+    /// The role in which she reads `{ posts { title } }` as well.
     plain: &'static str,
     /// The change of hers in a round, and the one that she may not see.
     own: fn(usize) -> TableMutation,
     denied: fn(usize) -> TableMutation,
 }
 
-/// When each of Ann's reads sent a frame, in order.
+/// When each of Ann's reads sent a frame, in order. The plain one is the last.
 type Seen = Vec<(u128, usize)>;
+
+const READS: usize = 32;
 
 /// In each round Ann makes a change of her own, of which the engine hears up to
 /// 25 ms later, as from another process. Just before it somebody writes the denied
@@ -133,13 +169,13 @@ async fn aimed(
     rounds: usize,
     denied: impl Fn(usize) -> bool,
 ) -> Vec<Seen> {
-    const READS: usize = 32;
     let (send, mut came) = tokio::sync::mpsc::unbounded_channel();
-    let ticking = (0..READS).map(|number| another(aim.ticking, number));
-    for (number, selection) in ticking.chain([aim.plain]).enumerate() {
+    let ticking = (0..READS).map(|number| (aim.role, another(aim.ticking, number)));
+    let plain = (aim.plain, "{ posts { title } }");
+    for (number, (role, selection)) in ticking.chain([plain]).enumerate() {
         let name = number.to_string();
         let mut stream = scene
-            .open(&name, aim.role, "ann", selection, Duration::ZERO)
+            .open(&name, role, "ann", selection, Duration::ZERO)
             .await;
         let (send, opened) = (send.clone(), scene.opened);
         tokio::spawn(async move {
@@ -173,9 +209,8 @@ async fn aimed(
 /// Whether one of the reads that wait for ticks showed Ann's change before the
 /// plain one did: something else had it execute.
 fn is_told(seen: &Seen) -> bool {
-    seen.first().is_some_and(|(_, read)| *read < 32)
-        && seen.first().map(|(at, _)| at)
-            != seen.iter().find(|(_, read)| *read == 32).map(|(at, _)| at)
+    let plain = seen.iter().find(|(_, read)| *read == READS);
+    seen.first().map(|(at, _)| at) < plain.map(|(at, _)| at)
 }
 
 /// The held-out check of #668 told a denied commit by this from one process to
@@ -186,7 +221,7 @@ async fn whoever_aims_learns_nothing_of_a_row_that_their_policy_denies() {
     let aim = Aim {
         role: "owner",
         ticking: "{ posts(offset: 1, where: { _and: [ALWAYS] }) { title } }",
-        plain: "{ posts { title } }",
+        plain: "owner",
         own: |round| post("a2", "ann", &format!("edit {round}")),
         denied: |round| post("b1", "ben", &format!("secret {round}")),
     };
@@ -196,14 +231,18 @@ async fn whoever_aims_learns_nothing_of_a_row_that_their_policy_denies() {
     let without = aimed(&scene, &aim, ROUNDS, |_| false).await;
     let scene = template.again(of_two());
     let with = aimed(&scene, &aim, ROUNDS, |_| true).await;
-    assert!(without.iter().all(|seen| seen.len() == 33), "{without:?}");
+    assert!(
+        without.iter().all(|seen| seen.len() == READS + 1),
+        "{without:?}"
+    );
     assert_eq!(with, without);
 }
 
-/// How many of a hundred denied commits the same tells in real time, and how many
-/// it imagines: first of those that Ann's policy denies by itself, then of those
-/// that it leaves to the database.
-#[tokio::test(flavor = "multi_thread")]
+/// How many of a hundred denied commits the same tells, and how many it imagines:
+/// first of those that Ann's policy denies by itself, then of those that it leaves
+/// to the database. That answers in no time here. With real ones a change is also
+/// shown early that is committed between the tick and the answer.
+#[tokio::test(start_paused = true)]
 #[ignore = "a measurement"]
 async fn how_often_one_who_aims_learns_of_a_row_that_only_the_database_can_deny() {
     for (name, aim) in [
@@ -212,7 +251,7 @@ async fn how_often_one_who_aims_learns_of_a_row_that_only_the_database_can_deny(
             Aim {
                 role: "owner",
                 ticking: "{ posts(offset: 1, where: { _and: [ALWAYS] }) { title } }",
-                plain: "{ posts { title } }",
+                plain: "owner",
                 own: |round| post("a2", "ann", &format!("edit {round}")),
                 denied: |round| post("b1", "ben", &format!("secret {round}")),
             },
@@ -222,7 +261,7 @@ async fn how_often_one_who_aims_learns_of_a_row_that_only_the_database_can_deny(
             Aim {
                 role: "author",
                 ticking: "{ posts(where: { _and: [ALWAYS] }) { title } }",
-                plain: "{ posts { title } }",
+                plain: "author",
                 own: |round| post("a2", "ann", &format!("public {round}")),
                 denied: |round| post("a9", "ann", &format!("draft {round}")),
             },
@@ -232,7 +271,7 @@ async fn how_often_one_who_aims_learns_of_a_row_that_only_the_database_can_deny(
             Aim {
                 role: "public",
                 ticking: "{ posts(where: { _and: [ALWAYS] }) { title } }",
-                plain: "{ posts { title } }",
+                plain: "owner",
                 own: |round| post("a2", "ann", &format!("public {round}")),
                 denied: |round| post("b9", "ben", &format!("draft {round}")),
             },
@@ -242,7 +281,7 @@ async fn how_often_one_who_aims_learns_of_a_row_that_only_the_database_can_deny(
             Aim {
                 role: "reader",
                 ticking: "{ posts(where: { _and: [ALWAYS] }) { title } }",
-                plain: "{ posts { title } }",
+                plain: "member",
                 own: |round| post("b1", "ben", &format!("edit {round}")),
                 denied: |round| post("b2", "ben", &format!("edit {round}")),
             },
@@ -252,7 +291,7 @@ async fn how_often_one_who_aims_learns_of_a_row_that_only_the_database_can_deny(
             Aim {
                 role: "member",
                 ticking: "{ posts(where: { _and: [ALWAYS] }) { title } }",
-                plain: "{ posts { title } }",
+                plain: "member",
                 own: |round| post("b1", "ben", &format!("edit {round}")),
                 denied: |round| member("m9", &format!("none {round}"), "ann"),
             },
@@ -266,5 +305,37 @@ async fn how_often_one_who_aims_learns_of_a_row_that_only_the_database_can_deny(
             rounds.filter(|seen| is_told(seen)).count()
         };
         println!("{name}: {} of {rounds} told, {} imagined", of(1), of(0));
+    }
+}
+
+/// What one execution takes with the rows that the page skips, and without.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "a measurement"]
+async fn what_the_rows_before_a_page_cost() {
+    let posts = (0..4_300).map(|number| post(&format!("a{number:04}"), "ann", "title"));
+    let scene = Scene::new(posts.collect());
+    for selection in [
+        "{ posts(offset: 0, limit: 20) { title } }",
+        "{ posts(offset: 100, limit: 20) { title } }",
+        "{ posts(offset: 1000, limit: 20) { title } }",
+        "{ posts(offset: 4000, limit: 20) { title } }",
+        "{ posts(offset: 4200, limit: 20) { title } }",
+    ] {
+        let read = scene.database.compile("owner", "ann", selection);
+        let (inner, plan) = (&read.read.inner, &read.read.plan);
+        let time = |plan: &SqlPlan| {
+            let mut times: Vec<_> = (0..100)
+                .map(|_| {
+                    let started = std::time::Instant::now();
+                    let execution = execute_plan(inner, &inner.pool, true, plan, None);
+                    run(scene.database.runtime, execution).unwrap();
+                    started.elapsed().as_micros()
+                })
+                .collect();
+            times.sort_unstable();
+            times[50]
+        };
+        let (routed, query) = (time(plan), time(plan.query()));
+        println!("{selection}: {routed} us, {query} us as a query");
     }
 }

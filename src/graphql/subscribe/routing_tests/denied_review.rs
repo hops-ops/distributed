@@ -662,11 +662,10 @@ fn micros(since: Instant) -> u64 {
     since.elapsed().as_micros() as u64
 }
 
-/// A subscriber learns when ticks may come from nothing but the times of
-/// their own frames. They come in the first 50ms of every 150ms, so that much is
-/// sure: 51ms after the start the tick is over. All that hides a denied commit
-/// then is that the read has executed by then, and whoever keeps the engine
-/// busy for that long, by reads that they open, holds it back.
+/// A subscriber learns when ticks come from nothing but the times of their own
+/// frames. If a denied commit wakes their read, all that hides it after the tick
+/// is that the read has executed, and whoever keeps the engine busy for that
+/// long, by reads that they open, holds it back.
 ///
 /// On the paused clock, and with reads that only take their time:
 /// `a_busy_engine_on_postgres_does_not_tell_a_denied_commit` tries it with real
@@ -699,7 +698,7 @@ async fn who_keeps_the_engine_busy_cannot_tell_a_denied_commit_from_none() {
         ann.next().await.unwrap().unwrap();
         phases.push(micros(epoch) % period);
     }
-    // The longest time without a frame ends where ticks may begin.
+    // The longest time without a frame ends where ticks come.
     phases.sort_unstable();
     let gaps = (0..phases.len()).map(|index| {
         let next = phases[(index + 1) % phases.len()];
@@ -715,8 +714,7 @@ async fn who_keeps_the_engine_busy_cannot_tell_a_denied_commit_from_none() {
         let now = micros(epoch);
         let slot = (now / period + 4) * period + start;
         let bens = dice.below(2) == 1;
-        // At any time since the last tick at the latest, until this one at the
-        // earliest.
+        // At any time since the last tick.
         let when = slot - 100_000 + dice.below(100_000);
         sleep_until(epoch + Duration::from_micros(when)).await;
         if bens {
@@ -730,11 +728,11 @@ async fn who_keeps_the_engine_busy_cannot_tell_a_denied_commit_from_none() {
             tokio::spawn(async move { stream.next().await })
         });
         let busy: Vec<_> = busy.collect();
-        sleep_until(epoch + Duration::from_micros(slot + 53_000)).await;
+        sleep_until(epoch + Duration::from_micros(slot + 5_000)).await;
         scene.commit(vec![edit()]);
         let edited = Instant::now();
         ann.next().await.unwrap().unwrap();
-        // The next tick is 150ms after the start at the earliest.
+        // The next tick is 97 ms after the edit.
         let guess = edited.elapsed() < Duration::from_millis(90);
         told[usize::from(bens)][usize::from(guess)] += 1;
         for busy in busy {
@@ -1417,9 +1415,8 @@ async fn how_long_a_new_member_waits_behind_first_reads() {
     }
 }
 
-/// Ann knows when ticks may come (see finding 1): in the first 50 ms of every
-/// 150. Her read takes `takes`. She makes one change of her own in every such
-/// period, 50 ms after its start, and Ben commits in some of them. How many of
+/// Ann knows when ticks come (see finding 1). She comments on her post once a
+/// period, just after the tick, and Ben commits in some of them. How many of
 /// his commits does a late frame tell her, and how many does she imagine?
 async fn told_by_one_change_a_period(takes: u64, seed: u64) -> [usize; 3] {
     let mut dice = dice(seed);
@@ -1434,13 +1431,15 @@ async fn told_by_one_change_a_period(takes: u64, seed: u64) -> [usize; 3] {
     let usual = Duration::from_millis(takes);
     let mut ann = scene.open("ann", "blogger", "ann", selection, usual).await;
     let period = TICK_INTERVAL;
+    let work = scene.real("blogger", "ann", selection, usual);
+    let tick = scene.registry.queue.tick(&work, scene.opened);
     let (mut bens, mut caught, mut wrong) = (0, 0, 0);
     for round in 10..10 + rounds(200) as u32 {
-        let probe = scene.registry.queue.opened + period * round + period / 2;
+        let probe = tick + period * round + Duration::from_millis(3);
         let ben = dice.below(2) == 1;
         if ben {
             bens += 1;
-            // After Ann's last frame, and before a tick can come.
+            // After Ann's last frame, and before the tick.
             let before = Duration::from_micros(51_000 + dice.below(40_000));
             sleep_until(probe - before).await;
             scene.commit(vec![post("b1", "ben", &format!("{round}"))]);
@@ -1914,13 +1913,13 @@ async fn a_real_engine_does_not_tell_a_denied_commit_by_the_time_of_a_frame() {
         "a read takes {} ms; ticks come {} to {} ms into a period ({} of 150)",
         usual / 1_000,
         start / 1_000,
-        start / 1_000 + 50,
+        start / 1_000 + 10,
         inside
     );
 
     let mut waits = [vec![], vec![]];
     for round in 0..rounds(300) as u64 {
-        let probe = (now() / period + 2) * period + start + 48_000;
+        let probe = (now() / period + 2) * period + start + 12_000;
         let ben = dice.below(2) == 1;
         sleep_until(epoch + Duration::from_micros(probe - 52_000 - dice.below(40_000))).await;
         // Either is a commit, and only the other table's has nothing to do with
@@ -1961,9 +1960,9 @@ async fn a_real_engine_does_not_tell_a_denied_commit_by_the_time_of_a_frame() {
     assert!(share < 60.0);
 }
 
-/// When in a period of 150 ms ticks may come, in microseconds after `epoch`, as
-/// Ann learns it from her own edits, which wait for them: the 50 ms that have
-/// the most of 150 frames, and how many they have. Her read takes `usual`.
+/// When in a period ticks come, in microseconds after `epoch`, as Ann learns it
+/// from her own edits, if these wait for them: the 10 ms that have the most of 150
+/// frames, and how many they have. Her read takes `usual`.
 async fn when_ticks_come(
     store: &impl ReadModelWritePlanStore,
     ann: &mut Reader,
@@ -1980,7 +1979,7 @@ async fn when_ticks_come(
         phases.push((micros(epoch) - usual) % period);
     }
     let within = |start: u64| {
-        let inside = |phase: &&u64| (**phase + period - start) % period < 50_000;
+        let inside = |phase: &&u64| (**phase + period - start) % period < 10_000;
         phases.iter().filter(inside).count()
     };
     let starts = (0..period).step_by(1_000);
@@ -2064,14 +2063,14 @@ async fn guesses(store: &impl ReadModelWritePlanStore, engine: GraphqlEngine) ->
             let engine = Arc::clone(&engine);
             async move { open_many(&engine, reads).await }
         });
-        sleep_until(epoch + Duration::from_micros(slot + 53_000)).await;
+        sleep_until(epoch + Duration::from_micros(slot + 15_000)).await;
         let made = Instant::now();
         write_to(store, vec![post("a2", "ann", &format!("edit {round}"))]).await;
         data(ann.stream.next().await.unwrap());
         let wait = made.elapsed();
         waits[usize::from(ben)].push(wait.as_secs_f64() * 1_000.0);
-        // The next tick is 97 ms after the edit at the earliest.
-        let guess = wait < Duration::from_millis(90);
+        // The next tick is 87 ms after the edit at the earliest.
+        let guess = wait < Duration::from_millis(80);
         told[usize::from(ben)][usize::from(guess)] += 1;
         busy.await.unwrap();
     }
