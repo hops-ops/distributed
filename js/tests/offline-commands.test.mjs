@@ -2924,6 +2924,42 @@ test('it is sent once more as it was issued, whatever its caller has made of the
 	assert.deepEqual(world.service.ran.map(({ input }) => input.title), ['ONE']);
 });
 
+test('the live queries of a page go on in the session that a command was answered in', async () => {
+	const world = new CommandWorld();
+	const page = commandPage(world, { offline: false });
+	page.render('private', { live: true });
+	await world.advance(SAVED);
+	const [before] = page.sockets;
+	world.service.role = 'owner';
+	page.issue('todo.rename', ONE);
+	await world.advance(SAVED);
+	assert.equal(page.outcomes.values().next().value.title, 'ONE');
+	assert.ok(page.sockets.length > 1 && page.sockets.at(-1) !== before, 'on a new socket');
+	assert.equal(page.shown('private').complete, true);
+});
+
+test('a page shows what another one keeps, also while its own are prepared for other rights', async () => {
+	const { world, page } = await elsewhere({});
+	page.render('tasks');
+	await world.advance(SAVED);
+	world.online = false;
+	page.issue('todo.rename', ONE);
+	await world.advance(SAVED);
+	world.service.role = 'owner';
+	// It is answered in the session that there is now, and never done.
+	world.service.fails = () => 'COMMAND_IN_PROGRESS';
+	await connected(world, page);
+	await world.advance(MINUTE);
+	assert.equal(page.replica.scope.authorizationGeneration, 'rights:owner');
+	assert.deepEqual(titles(page), ['ONE', OLD[1]]);
+	const other = opened(world);
+	await world.advance(MINUTE);
+	other.issue('todo.rename', TWO);
+	await world.advance(2 * MINUTE);
+	assert.equal(kept(world).length, 2);
+	assert.deepEqual(titles(page), ['ONE', 'TWO']);
+});
+
 test('a page that shows no query takes the session from the answer to a kept command too', async () => {
 	for (const session of ['ada', 'bob']) {
 		const { world, page } = await elsewhere({});
@@ -2941,6 +2977,23 @@ test('a page that shows no query takes the session from the answer to a kept com
 			assert.deepEqual([page.state.reason, kept(world).length, world.service.ran], ['user-mismatch', 1, []]);
 		}
 	}
+});
+
+test('nothing of the copy is left once a command was answered in the session that there is now', async () => {
+	const { world } = await left(['todo.rename', ONE]);
+	const page = opened(world);
+	await world.advance(MINUTE);
+	assert.deepEqual([titles(page), page.state.unconfirmed], [['ONE', OLD[1]], true]);
+	page.leave('tasks');
+	world.service.role = 'owner';
+	await connected(world, page);
+	await world.advance(MINUTE);
+	assert.deepEqual([world.service.ran.length, kept(world)], [1, []]);
+	assert.equal(page.state.unconfirmed, false);
+	// A command that is not to be kept goes as without a store: the server has answered.
+	page.issue('secret.write', { id: '1', title: 'mine' });
+	await world.advance(SAVED);
+	assert.equal(typeof [...page.outcomes.values()][0], 'object');
 });
 
 test('a page that only the queue hears of it prepares its commands again, and sends them', async () => {
