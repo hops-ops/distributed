@@ -15,8 +15,8 @@ use crate::gateway::{
 };
 use futures_channel::mpsc;
 use futures_util::{
-    future::{ready, select, AbortHandle, Abortable, Either},
-    Sink, SinkExt, StreamExt,
+    future::{select, AbortHandle, Abortable, Either},
+    SinkExt, StreamExt,
 };
 use std::time::Duration;
 use worker::{Env, Request, RequestInit, RequestRedirect, Response, Result, WebSocketPair};
@@ -138,13 +138,13 @@ async fn modern(
     binding: String,
     init: serde_json::Value,
 ) {
-    let (out, mut outgoing) = mpsc::channel::<(AbortHandle, serde_json::Value)>(32);
+    let (out, mut outgoing) = mpsc::channel::<serde_json::Value>(32);
     let mut operations = Operations::<Operation>::default();
     let protocol = WsProtocol::TransportWs;
     loop {
         enum Event {
             Client(std::result::Result<serde_json::Value, String>),
-            Output(Option<(AbortHandle, serde_json::Value)>),
+            Output(Option<serde_json::Value>),
         }
         let event = match select(Box::pin(client.next()), Box::pin(outgoing.next())).await {
             Either::Left((value, _)) => Event::Client(value),
@@ -152,11 +152,7 @@ async fn modern(
         };
         let value = match event {
             Event::Client(Ok(value)) => value,
-            Event::Output(Some((operation, value))) => {
-                // Of an operation that is over, whose id may be another's by now.
-                if operation.is_aborted() {
-                    continue;
-                }
+            Event::Output(Some(value)) => {
                 if client.send(&value).is_err() {
                     break;
                 }
@@ -186,10 +182,6 @@ async fn modern(
                 }
                 let (abort, registration) = AbortHandle::new_pair();
                 let (ack, acks) = mpsc::channel(1);
-                let over = abort.clone();
-                let mut out = out
-                    .clone()
-                    .with(move |value| ready(Ok::<_, mpsc::SendError>((over.clone(), value))));
                 let opened = Operation {
                     abort,
                     credit: None,
@@ -203,6 +195,7 @@ async fn modern(
                 let delivery = delivery.clone();
                 let binding = binding.clone();
                 let init = init.clone();
+                let mut out = out.clone();
                 worker::wasm_bindgen_futures::spawn_local(async move {
                     let task = async {
                         if let Err(reason) = operation(
@@ -236,13 +229,9 @@ async fn modern(
             Ok(ClientFrame::Pong(payload)) => {
                 let id = payload["gatewayOperation"].as_str();
                 if let Some(operation) = id.and_then(|id| operations.get_mut(id)) {
-                    if operation
-                        .credit
-                        .take_if(|credit| *credit == payload)
-                        .is_some()
-                        && operation.ack.try_send(ws::pong(payload)).is_err()
-                    {
-                        break;
+                    if operation.credit.as_ref() == Some(&payload) {
+                        operation.credit = None;
+                        let _ = operation.ack.try_send(ws::pong(payload));
                     }
                 }
             }
@@ -296,7 +285,7 @@ async fn operation(
     delivery: Option<WorkerDeliveryBinding>,
     binding: String,
     init: serde_json::Value,
-    out: &mut (impl Sink<serde_json::Value> + Unpin),
+    out: &mut mpsc::Sender<serde_json::Value>,
     mut acks: mpsc::Receiver<serde_json::Value>,
 ) -> std::result::Result<(), String> {
     mark_connection(&mut value, init.clone());
