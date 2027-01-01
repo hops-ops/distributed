@@ -108,8 +108,8 @@ def reduce(trials):
             if trial["happening"] != "denied":
                 usual[place(trial)].append(trial["ms"])
         for trial in group:
-            known = usual.get(place(trial)) or [part([t["ms"] for t in group], 0.5)]
-            trial["left"] = trial["ms"] - sum(known) / len(known)
+            known = usual.get(place(trial)) or [t["ms"] for t in group]
+            trial["left"] = trial["ms"] - part(known, 0.5)
     return ticked
 
 

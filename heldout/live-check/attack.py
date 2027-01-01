@@ -97,6 +97,8 @@ def main():
         for trial in trials:
             trial["aim"] = trial["own"][0] - trial["start"]
             trial["ms"] = trial["seen"] - trial["own"][0]
+        # A busy host lets some commits come long after they were meant to.
+        trials = [trial for trial in trials if trial["aim"] < 60]
         low = min(trial["aim"] for trial in trials) if attack == "dear" else -40
         width = 10
         places = by(trials, lambda trial: int((trial["aim"] - low) // width))
@@ -134,10 +136,11 @@ def main():
             if left and right:
                 print(f"  mean wait, denied against {other}: auc, p", compare(left, right))
         # A frame on the wire may pass another by a little.
-        early = lambda trial: sum(seen < trial["herald"] - 1 for seen in trial["seen"])
-        for name, some in sorted(groups.items()):
-            counts = collections.Counter(min(early(trial), 5) for trial in some)
-            print(f"  {name}: probes by how many reads showed the change before the herald (5: or more):", dict(sorted(counts.items())))
+        for lead in 0, 0.5, 1, 2:
+            early = lambda trial: sum(seen < trial["herald"] - lead for seen in trial["seen"])
+            shares = [f"{name} {sum(early(t) > 0 for t in some)}/{len(some)}" for name, some in sorted(groups.items())]
+            print(f"  probes in which a read showed the change more than {lead} ms before the herald:", ", ".join(shares))
+        early = lambda trial: sum(seen < trial["herald"] - 0.5 for seen in trial["seen"])
         show("before the herald", lambda trial: [min(early(trial), 3)], groups, rng)
     else:
         for trial in trials:

@@ -6,8 +6,8 @@
 //! - `edge`: their own change right around a tick. An execution that a denied
 //!   commit caused shows what is committed just after the tick.
 //! - `many`: one change of their own, and `reads` reads of different SQL, each
-//!   with ticks of its own, so that one of them always has a tick just there. One
-//!   read more, the herald, answers the change at once: no other can show the
+//!   with ticks of its own in those 50 ms, so that one of them always has a tick
+//!   just there. One read more, the herald, answers the change at once: no other can show the
 //!   change before it does, but in an execution that something else caused.
 //! - `dear`: a read that takes long, and a change that it answers at once. An
 //!   execution that a denied commit caused holds that up.
@@ -148,26 +148,37 @@ async fn many(
     let herald = format!("{table}(limit: 50) {{ id note }}");
     let queries: Vec<String> = queries.into_iter().chain([herald]).collect();
     let mut stage = Stage::open(options, name, &queries).await?;
+    let mut ticks = Ticks::default();
+    for number in 0..20 {
+        let quiet = rng.gen_range(100.0..100.0 + SLOT);
+        stage.sleep_until(stage.now() + quiet).await;
+        let note = format!("learn{number}");
+        stage.commit((case.own)(rng, &note)).await?;
+        let seen = stage.seen_by_all(&note).await?;
+        seen[..options.reads]
+            .iter()
+            .for_each(|seen| ticks.learn(*seen));
+    }
     for number in 0..options.trials {
         let note = format!("n{number}");
         let happening = happening(options, rng);
-        stage
-            .sleep_until(stage.now() + rng.gen_range(options.quiet.0..=options.quiet.1))
-            .await;
+        // The ticks of all reads come in the same 50 ms of each slot.
+        let aim = rng.gen_range(0.0..40.0);
+        let start = ticks.next(stage.now() + 250.0);
+        stage.sleep_until(start - rng.gen_range(45.0..70.0)).await;
         let strays = stage.strays();
         let happened = match happening.as_str() {
             "denied" => stage.commit((case.denied)(number, rng, &note)).await?,
             "elsewhere" => stage.commit(elsewhere(rng, &note)).await?,
             _ => [stage.now(); 2],
         };
-        stage
-            .sleep_until(happened[1] + rng.gen_range(20.0..100.0))
-            .await;
+        stage.sleep_until(start + aim).await;
         let own = stage.commit_by(true, vec![(case.own)(rng, &note)]).await?;
         let mut seen = stage.seen_by_all(&note).await?;
         let herald = seen.pop();
+        seen.iter().for_each(|seen| ticks.learn(*seen));
         let line = json!({ "attack": "many", "case": case.name, "happening": happening,
-            "happened": happened, "own": own, "herald": herald, "seen": seen,
+            "start": start, "happened": happened, "own": own, "herald": herald, "seen": seen,
             "told": strays, "load": load() });
         writeln!(out, "{line}")?;
     }
