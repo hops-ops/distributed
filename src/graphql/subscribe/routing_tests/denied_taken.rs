@@ -118,7 +118,7 @@ struct Book {
 /// sure once that may have gone, and the engine cannot tell which ones it holds.
 #[tokio::test(start_paused = true)]
 async fn what_is_below_a_row_that_cannot_be_told_does_not_move_her_frame() {
-    fn on<M: RelationalReadModel>(mutation: TableMutation) -> TableMutation {
+    fn on(mutation: TableMutation) -> TableMutation {
         let TableMutation::UpsertRow(mut row) = mutation else {
             unreachable!("a row is put");
         };
@@ -128,9 +128,9 @@ async fn what_is_below_a_row_that_cannot_be_told_does_not_move_her_frame() {
         }
         TableMutation::UpsertRow(row)
     }
-    let shelf = |owner| on::<Shelf>(put::<Shelf>(0, &[("owner_id", owner)]));
+    let shelf = |owner| on(put::<Shelf>(0, &[("owner_id", owner)]));
     let book = |title| {
-        on::<Book>(put::<Book>(
+        on(put::<Book>(
             1,
             &[("book_id", "b"), ("reader_id", "ann"), ("title", title)],
         ))

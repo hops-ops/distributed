@@ -533,6 +533,23 @@ fn a_read_whose_turn_has_not_come_still_wakes_for_its_own_change() {
     assert!(engine.next(readers[slow].id).is_none());
 }
 
+/// However many they are, and however often they wait for their ticks: nobody
+/// else waits for them to learn that a table changed.
+#[test]
+fn reads_that_wake_for_rows_of_their_own_take_no_turns() {
+    let mut engine = LiveEngine::default();
+    let readers = crowd(&mut engine, 1);
+    let other = engine.open();
+    engine.wait(other, &Interest::tables(["scores"]), readers.len());
+    let own = (0..readers.len()).map(|number| owned("n", &number.to_string()));
+    assert_eq!(engine.publish(change(own)).len(), readers.len());
+    for (number, reader) in readers.iter().enumerate() {
+        reader.listen(&mut engine, number, &[]);
+    }
+    let woken = engine.publish(ReadModelChange::new(["scores"]));
+    assert_eq!(woken, [readers.len()]);
+}
+
 /// A crowd wakes while a read has yet to look at a change of its own, which
 /// must not be passed over.
 #[test]
