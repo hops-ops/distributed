@@ -146,6 +146,21 @@ test('predictions stay in the order of issue, also as more of the copy is shown'
 	converged(world, page);
 });
 
+test('also if one is issued just as the others are prepared again', async () => {
+	for (let turns = 0; turns < 60; turns += 1) {
+		const { world } = await left(['todo.cheer', { id: '1', title: `${OLD[0]}!` }]);
+		const page = opened(world);
+		await world.advance(SAVED);
+		page.render('undone');
+		for (let turn = 0; turn < turns; turn += 1) await (turn % 6 === 5 ? macrotask() : undefined);
+		page.issue('todo.rename', { id: '1', title: 'later' });
+		await world.advance(SAVED);
+		for (const query of ['tasks', 'undone']) {
+			assert.deepEqual(titles(page, query), ['later', OLD[1]], `after ${turns}`);
+		}
+	}
+});
+
 test('a prediction that is computed from a row is there as soon as the row is', async () => {
 	const { world } = await left(['todo.cheer', { id: '1', title: `${OLD[0]}!` }]);
 	const page = commandPage(world);
