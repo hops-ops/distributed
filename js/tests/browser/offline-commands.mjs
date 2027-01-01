@@ -1,8 +1,8 @@
 /**
  * Commands that are issued without a network, in a real browser against the real Rust
  * origin, whose start `origin.mjs` explains. First what another version of the
- * application leaves on the disk, and a user who changes the organization, then random
- * sequences as in
+ * application leaves on the disk, a user who changes the organization, and a page that
+ * was loaded for somebody else than is signed in, then random sequences as in
  * `../fixtures/offline-commands-walk.mjs`, with what a model of the server may have
  * wrong: numbers and times as the server spells them, projections that come after the
  * answer, its own ledger, and the locks, databases and tabs of a browser.
@@ -181,6 +181,44 @@ await withOrigin(async (world) => {
 	assert.match(JSON.stringify(await page.evaluate(() => canonical())), /of the north/);
 	await eve.context.close();
 	console.log('what was issued in one organization waits there for its user');
+
+	/* A command that waits for its store, in a page for her whose credential is his by now. */
+
+	const grace = await newClient('grace');
+	page = await open(grace);
+	await stored(page);
+	const ended = new Map();
+	/** After how many visits he had what she wrote. */
+	let written = 0;
+	for (let visit = 0; visit < 12; visit += 1) {
+		// Another tab keeps the disk busy, and the page asks before it opens its store: so the
+		// answer, which names him, comes while the command waits for that.
+		await page.evaluate(async (ms) => {
+			const settled = (request) => new Promise((done) => (request.onsuccess = () => done(request.result)));
+			const [{ name }] = await indexedDB.databases();
+			const database = await settled(indexedDB.open(name));
+			const until = Date.now() + ms;
+			const store = database.transaction('copy', 'readwrite').objectStore('copy');
+			const again = () => (store.count().onsuccess = () => (Date.now() < until ? again() : database.close()));
+			again();
+		}, 50 + visit * 50);
+		const other = await grace.context.newPage();
+		await other.goto(url);
+		await other.evaluate(([token]) => {
+			start({ token });
+			open_('grace');
+			issue('todo.create', { title: "grace's words" });
+		}, [tokenOf('heidi')]);
+		await until('its caller hears of it', () => grace.heard.size > visit);
+		const outcome = [...grace.heard.values()].at(-1).join();
+		ended.set(outcome, (ended.get(outcome) ?? 0) + 1);
+		await until('the store is off', async () => (await other.evaluate(() => state())).reason === 'user-mismatch');
+				written += /grace/.test(JSON.stringify(await other.evaluate(() => fresh())));
+		await other.close();
+	}
+	assert.deepEqual([written, Object.fromEntries(ended)], [0, { REPLICA_COMMAND_AUTHORITY_UNAVAILABLE: 12 }]);
+	await grace.context.close();
+	console.log('a command does not run for who is signed in by now');
 
 	/* Anything, in any order. */
 
