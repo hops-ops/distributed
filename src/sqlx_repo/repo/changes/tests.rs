@@ -566,7 +566,7 @@ mod postgres {
         sqlx::raw_sql(begin).execute(&mut older).await.unwrap();
         let options = here.pool().connect_options().as_ref().clone();
         let one = sqlx::postgres::PgPoolOptions::new().max_connections(1);
-        let pool = one.connect_with(options).await.unwrap();
+        let pool = common::postgres::connect(one, options).await.unwrap();
         let alone = "SET synchronous_commit = off; \
              ALTER TABLE distributed_read_model_changes SET (autovacuum_enabled = off)";
         for sql in [alone, filled, "ANALYZE distributed_read_model_changes"] {
