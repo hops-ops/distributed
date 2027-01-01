@@ -17,7 +17,7 @@
  * - a query that shows such a row was lost itself, not because it was redirected,
  *   and nothing was answered since;
  * - a query that got no answer is asked for again after a pause, which doubles each
- *   time, also when the page left it meanwhile and shows it again;
+ *   time, also when it gets a 503 then, or the page left it meanwhile and shows it again;
  * - while nothing is answered over HTTP, a query is asked for in ten minutes as often
  *   as its schedule allows, a live one once more for each time its socket is lost, and
  *   its stream is hardly ever begun anew on a socket that is there;
@@ -99,7 +99,8 @@ export function outgrown({ records, indexes }, replica) {
  * application gives up by itself. `nested`: a store may be opened while another
  * takes the place of one. `leaves`: pages begin to be left, and stay: what is
  * lost in the 30 seconds after that is no reason to show the copy. `lasting`: in the
- * end no request is answered for a long time, but sockets are, if it is `requests`.
+ * end all requests are lost for a long time, but sockets are answered, if it is
+ * `requests`, and some queries get a 503 each time, if it is `some`.
  * If it is `network`, every page has to show what the disk had for it when it opened
  * its store, unless the last word of the server on it was a failure, a list of it has
  * {@link outgrown} what was stored, or the page has another token than before:
@@ -216,12 +217,19 @@ export async function walk(
 		const pause = pauseAfter(tries);
 		if (now - at >= pause / 2 - 100) {
 			const goesOn = now - at <= pause + 100;
-			asked.set(query, { rights, tries: goesOn ? tries + 1 : 1, at: now });
+			const missed = goesOn && before.missed;
+			asked.set(query, { rights, tries: goesOn ? tries + 1 : 1, at: now, missed });
 			return;
 		}
 		const left = spare.get(query) ?? 1;
 		if (left === 0) return fail(`${query} is asked for again ${now - at} ms after try ${tries}`);
 		spare.set(query, left - 1);
+	};
+	/** It waits for its turns from now on, also once it gets a 503. */
+	const missed = (known, query) => {
+		known.unanswered.add(query);
+		const last = known.asked.get(query);
+		if (last !== undefined) last.missed = true;
 	};
 	/** Its last request was answered, or its stream. */
 	const answered = (known, query) => void known.asked.delete(query);
@@ -253,12 +261,18 @@ export async function walk(
 						}
 						count('broken off');
 						lose(known, query);
-						known.unanswered.add(query);
+						missed(known, query);
 						controller.error(new TypeError('network error'));
 					})
 			}, { highWaterMark: 0 }),
 			{ status }
 		);
+	};
+	/** An answer of no use. What was not lost may ask again as without a store: it is shown anew, or its rows change. */
+	const refuse = (known, query) => {
+		known.unanswered.delete(query);
+		if (!known.asked.get(query)?.missed) answered(known, query);
+		return new Response('', { status: 503 });
 	};
 	const give = (known, answer) => {
 		for (const text of texts(answer.data)) known.given.add(text);
@@ -352,7 +366,7 @@ export async function walk(
 					await transit();
 					if (!signal?.aborted) {
 						lose(known, query);
-						if (id === undefined) known.unanswered.add(query);
+						if (id === undefined) missed(known, query);
 					}
 					count('lost');
 					throw new TypeError('Failed to fetch');
@@ -360,8 +374,13 @@ export async function walk(
 				if (timeouts && wait.chance(0.15)) {
 					await transit();
 					count('timed out');
-					if (id === undefined && !signal?.aborted) known.unanswered.add(query);
+					if (id === undefined && !signal?.aborted) missed(known, query);
 					throw new DOMException('it takes too long', 'TimeoutError');
+				}
+				if (world.refuses?.has(query)) {
+					await transit();
+					if (!signal?.aborted) hear(known, 'a 503');
+					return refuse(known, query);
 				}
 				if (!world.online || world.dead || wait.chance(0.15)) return fails();
 				const session = sessionOf(headers);
@@ -385,8 +404,7 @@ export async function walk(
 				if (world.failing) {
 					await transit();
 					if (!signal?.aborted) hear(known, 'a 503');
-					known.unanswered.delete(query);
-					return new Response('', { status: 503 });
+					return refuse(known, query);
 				}
 				const answer = id === undefined ? service.answer(session, query) : { data: { done: true } };
 				await transit();
@@ -615,8 +633,9 @@ export async function walk(
 		} else for (let turns = step.below(40); turns > 0; turns -= 1) await macrotask();
 	}
 	if (lasting !== undefined && broken === undefined) {
-		world.online = lasting === 'requests';
+		world.online = lasting !== 'network';
 		world.dead = true;
+		if (lasting === 'some') world.refuses = new Set(WALKED.filter(() => step.chance(0.4)));
 		for (const known of pages) known.tally = new Tally();
 		await world.advance(10 * 60_000);
 		for (const known of pages) {
@@ -624,6 +643,9 @@ export async function walk(
 			const { page, user, tally } = known;
 			const within = page.offline?.get().status === 'on';
 			for (const query of within ? WALKED : []) {
+				if (world.refuses?.has(query)) {
+					stats.refused = Math.max(stats.refused ?? 0, tally.of('requests', query));
+				}
 				const [requests, streams, severed] = ['requests', 'streams', 'severed'].map((what) => tally.of(what, query));
 				for (const [what, times, most] of [
 					['requests', requests, MOST_IN_TEN_MINUTES],
@@ -635,7 +657,7 @@ export async function walk(
 					}
 				}
 			}
-			if (lasting === 'requests') continue;
+			if (world.online) continue;
 			const { copy, stored } = world;
 			if (page.offline?.get().status !== 'on' || copy?.user !== user) continue;
 			const { scope } = page.replica;

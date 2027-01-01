@@ -115,6 +115,23 @@ test('a list that another query made incomplete waits for its turn too', async (
 	assert.equal(page.shown('states').complete, true);
 });
 
+test('a query that gets a 503 is asked for when the copy of another comes, and no more often', async () => {
+	const world = await visited(['all', 'notes']);
+	const answers = { all: lost, notes: () => new Response('', { status: 503 }) };
+	const { page, times } = asking(world, { answer: (query) => answers[query]() });
+	page.render('all');
+	page.render('notes');
+	await pass(world, 10 * MINUTE);
+	assert.equal(times().length, 14);
+	// The 503 takes the copy off, and it comes again once `all` is lost twice in a row.
+	const comes = times().filter((_, turn) => turn % 2 === 1);
+	assert.deepEqual(times('notes'), [0, ...comes]);
+	// So it finds out by itself that there is no network any more.
+	answers.notes = lost;
+	await pass(world, 2 * MINUTE);
+	assert.equal(page.shown('notes').complete, true);
+});
+
 /* Live queries: a stream that answers says nothing of the requests that are lost. */
 
 for (const share of SHARES) {
@@ -459,13 +476,13 @@ const seeds =
 		? Array.from({ length: Number(process.env.OFFLINE_SEEDS ?? 60) }, (_, at) => at + 1)
 		: [Number(process.env.OFFLINE_SEED)];
 
-for (const [name, bearer] of [
-	['a cookie', false],
-	['tokens', true]
+for (const [name, options] of [
+	['no request, with a cookie', { lasting: 'requests' }],
+	['no request, with tokens', { lasting: 'requests', bearer: true }],
+	['some requests with a 503, with a cookie', { lasting: 'some' }],
+	['some requests with a 503, with tokens', { lasting: 'some', bearer: true }]
 ]) {
-	test(`pages whose sockets are answered in the end, and no request, with ${name}`, async () => {
-		for (const seed of seeds) {
-			assert.equal(await walk(seed, { bearer, lasting: 'requests' }), undefined);
-		}
+	test(`pages whose sockets are answered in the end, and ${name}`, async () => {
+		for (const seed of seeds) assert.equal(await walk(seed, options), undefined);
 	});
 }

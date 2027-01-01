@@ -1024,7 +1024,10 @@ does without a store, but for the request in half a lifetime that renews its dat
   for that turn, as if it had never left. Only its error is forgotten after 30 seconds:
   then the status is `loading` until the turn, unless the copy has the query.
 - A query that was lost once, and then gets a 503 or an answer of no use, is still
-  asked for once a minute. One that was never lost is not asked for again.
+  asked for once a minute. One that was never lost is asked for only as without a
+  store: when the page shows it anew, or when rows that it reads change. They do when
+  the copy of another query comes or goes, and how often that is, the schedule of the
+  other query bounds.
 - The store asks as often on a hidden page as on a visible one, and each `online`
   event has every query without an answer asked for at once. With 50 of them that is
   at most 300 requests in the first minute, and from 50 to 100 a minute after that.

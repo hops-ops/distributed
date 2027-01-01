@@ -36,6 +36,10 @@
  *   store knows of it, the copy too, stays until its next turn, and the schedule for
  *   one more pause. So a page never asks without a pause, whatever is on its screen,
  *   what it shows instead, and whatever becomes of its other queries.
+ *   (A 503, or another answer of no use, is an answer. A query that was never lost and
+ *   got one is asked for again as without a store: once it is shown anew, or its rows
+ *   change. They do when the copy of another query comes or goes, and how often that
+ *   is, the schedule of the other one bounds.)
  * - The store begins a live stream anew only to renew the date of the copy, which
  *   counts from when the stream was opened, and then in the turns of its query.
  * - A request that ends without an answer in any other way, as by a timeout of the
