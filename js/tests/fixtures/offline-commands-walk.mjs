@@ -129,7 +129,8 @@ async function walkIn(worlds, seed, steps, reported, seen, trace) {
 		}
 		if (!dice.chance(strict)) return undefined;
 		met('refused');
-		return dice.pick(['FORBIDDEN', 'BAD_REQUEST', 'NOT_FOUND', 'UNAUTHORIZED', 'COMMAND_IN_PROGRESS', 'COMMAND_ID_REUSE']);
+		// Not `COMMAND_ID_REUSE`: a server that says so once says it ever after.
+		return dice.pick(['FORBIDDEN', 'BAD_REQUEST', 'NOT_FOUND', 'UNAUTHORIZED', 'COMMAND_IN_PROGRESS']);
 	};
 	service.lags = true;
 	const project = () => {
