@@ -7,6 +7,7 @@ import { test } from 'node:test';
 import { macrotask } from './fixtures/fake-browser.mjs';
 import { clientPage } from './fixtures/offline-client.mjs';
 import { LIFETIME, SAVED, World } from './fixtures/offline-world.mjs';
+import { walk } from './fixtures/offline-walk-5.mjs';
 
 const SECOND = 1_000;
 const MINUTE = 60;
@@ -449,5 +450,22 @@ for (const [name, end, reason] of [
 		await arrive();
 		assert.equal(times().length, before + 1, 'it is asked for at once, as any other');
 		assert.equal(page.shown('all').complete, false);
+	});
+}
+
+/** `OFFLINE_SEED` walks one seed, `OFFLINE_SEEDS` how many. */
+const seeds =
+	process.env.OFFLINE_SEED === undefined
+		? Array.from({ length: Number(process.env.OFFLINE_SEEDS ?? 60) }, (_, at) => at + 1)
+		: [Number(process.env.OFFLINE_SEED)];
+
+for (const [name, bearer] of [
+	['a cookie', false],
+	['tokens', true]
+]) {
+	test(`pages whose sockets are answered in the end, and no request, with ${name}`, async () => {
+		for (const seed of seeds) {
+			assert.equal(await walk(seed, { bearer, lasting: 'requests' }), undefined);
+		}
 	});
 }

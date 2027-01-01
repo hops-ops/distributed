@@ -334,9 +334,9 @@ const all = { nested: true, bodies: true, timeouts: true };
 for (const [name, options] of [
 	['a cookie', all],
 	['tokens', { ...all, bearer: true }],
-	['a cookie, and no network in the end', { lasting: true }],
-	['a cookie, all of that, and no network in the end', { ...all, lasting: true }],
-	['tokens, all of that, and no network in the end', { ...all, bearer: true, lasting: true }]
+	['a cookie, and no network in the end', { lasting: 'network' }],
+	['a cookie, all of that, and no network in the end', { ...all, lasting: 'network' }],
+	['tokens, all of that, and no network in the end', { ...all, bearer: true, lasting: 'network' }]
 ]) {
 	test(`answers that break off, timeouts, and stores opened by listeners, with ${name}`, async () => {
 		for (const seed of seeds) assert.equal(await walk(seed, options), undefined);
