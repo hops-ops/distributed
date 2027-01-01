@@ -6,7 +6,7 @@
 
 use crate::client::{Arrival, Connection, Failure};
 use crate::generate::User;
-use crate::system::{database, fresh, Issuer, Process, ISSUER};
+use crate::system::{database, fresh, validate, Issuer, Process, ISSUER};
 use crate::timing::Options;
 use crate::wakes::is_live;
 use rand::{rngs::StdRng, Rng};
@@ -1276,6 +1276,17 @@ impl Stage {
             }
         }
         Ok(seen.into_iter().flatten().collect())
+    }
+
+    /// What the reader is told who asks as a gateway does, but for the times in it.
+    pub async fn validate(&self, query: &str) -> Result<String, Failure> {
+        let mut answer = validate(&self.http, &self.address, &self.reader, query).await?;
+        if let Some(Value::Object(admission)) =
+            answer.pointer_mut("/extensions/gatewayDelivery/admission")
+        {
+            admission.retain(|name, _| !name.ends_with("_at") && !name.ends_with("At"));
+        }
+        Ok(answer.to_string())
     }
 
     /// Ask one query of the reader's over HTTP; when it began and was answered.

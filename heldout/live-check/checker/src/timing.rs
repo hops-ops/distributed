@@ -50,6 +50,8 @@ pub struct Options {
     pub second: bool,
     /// Whether the commits of others do, in the attack `many`.
     pub others_second: bool,
+    /// Milliseconds from what happened to the user's own commit, in that attack.
+    pub gap: (f64, f64),
     pub attack: Option<String>,
     /// How many reads an attacker has beside the one, if it takes more.
     pub reads: usize,

@@ -25,6 +25,9 @@
 //! - `order`: two reads of the same SQL, which show one post each. A comment that
 //!   they may not read comes below the one or the other, and then both posts get one
 //!   that they may. Whose frame is first?
+//! - `validates`: no clock and no live read. Somebody asks by the extension with
+//!   which a gateway asks whether an answer that it keeps is current. Does what they
+//!   are told change with a denied commit?
 //! - `tells`: no clock. How often a denied commit made the read execute, for every
 //!   case and for queries at the edge of each budget.
 
@@ -37,6 +40,7 @@ use crate::timing::{case, Options};
 use rand::{rngs::StdRng, seq::SliceRandom, Rng, SeedableRng};
 use serde_json::{json, Value};
 use spec::Write;
+use std::collections::BTreeMap;
 use std::io::Write as _;
 
 const SLOT: f64 = 102.0;
@@ -91,6 +95,7 @@ pub async fn run(options: &Options, name: &str, attack: &str) -> Result<(), Fail
         "pending" => pending(options, name, rng, out).await,
         "weight" => weight(options, name, rng, out).await,
         "order" => order(options, name, rng, out).await,
+        "validates" => validates(options, name, rng, out).await,
         "tells" => tells(options, name, rng, out).await,
         _ => Err(format!("no attack `{attack}`").into()),
     }
@@ -233,7 +238,7 @@ async fn many(
             _ => [stage.now(); 2],
         };
         // Some reads have had their tick by then, and some are still to have it.
-        let gap = rng.gen_range(0.0..90.0);
+        let gap = rng.gen_range(options.gap.0..=options.gap.1);
         stage.sleep_until(happened[1] + gap).await;
         let between = stage.strays();
         let own = stage.commit_by(true, own(rng, &note)).await?;
@@ -342,6 +347,42 @@ async fn order(
     }
     out.flush()?;
     stage.close().await;
+    Ok(())
+}
+
+async fn validates(
+    options: &Options,
+    name: &str,
+    rng: &mut StdRng,
+    mut out: Out,
+) -> Result<(), Failure> {
+    for case in options.cases.iter().map(|name| case(name)) {
+        let case = case?;
+        let name = format!("{name}x{}", case.name);
+        let mut stage = Stage::open(options, &name, &[case.watches.to_owned()]).await?;
+        let (mut counted, mut told) = (BTreeMap::new(), String::new());
+        for number in 0..options.trials {
+            let note = format!("n{number}");
+            let happening = happening(options, rng);
+            let before = stage.validate(case.watches).await?;
+            match happening.as_str() {
+                "denied" => stage.commit((case.denied)(number, rng, &note)).await?,
+                "elsewhere" => stage.commit(elsewhere(rng, &note)).await?,
+                _ => [0.0; 2],
+            };
+            let after = stage.validate(case.watches).await?;
+            let count = counted.entry(happening).or_insert([0, 0]);
+            count[0] += usize::from(before != after);
+            count[1] += 1;
+            told = after;
+        }
+        let line = json!({ "attack": "validates", "case": case.name, "changed": counted,
+            "last": told });
+        println!("{}", line.to_string().chars().take(900).collect::<String>());
+        writeln!(out, "{line}")?;
+        stage.close().await;
+        crate::system::drop_database(options.dialect, &options.container, &name).await;
+    }
     Ok(())
 }
 

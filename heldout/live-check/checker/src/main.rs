@@ -73,6 +73,7 @@ async fn start() -> Result<(), Failure> {
             .map(|delay| delay.parse())
             .collect();
         let quiet = list("rest", "160,310");
+        let gap = list("gap", "0,90");
         let attack = options.get("attack").cloned();
         if attack.as_deref() == Some("tells") {
             // The application inherits it.
@@ -100,6 +101,7 @@ async fn start() -> Result<(), Failure> {
             peers: get("peers", "0").parse()?,
             second: get("writer", "origin") == "second",
             others_second: get("others", "origin") == "second",
+            gap: (gap[0].parse()?, gap[gap.len() - 1].parse()?),
             attack,
             reads: get("reads", "16").parse()?,
             weight: get("weight", "40").parse()?,

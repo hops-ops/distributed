@@ -222,6 +222,19 @@ pub async fn fresh(
     serde_json::from_str(&text).map_err(|_| format!("{status}: {text}").into())
 }
 
+/// What the origin, or a gateway, says to one who asks for a query's versions.
+pub async fn validate(
+    http: &reqwest::Client,
+    origin: &str,
+    token: &str,
+    query: &str,
+) -> Result<Value, Failure> {
+    let body = json!({ "query": format!("{{ {query} }}"),
+        "extensions": { "gatewayDelivery": { "action": "validate" } } });
+    let request = http.post(format!("{origin}/graphql")).bearer_auth(token);
+    Ok(request.json(&body).send().await?.json().await?)
+}
+
 /// One query over HTTP: its status, headers (but the date) and body.
 pub async fn whole(
     http: &reqwest::Client,
