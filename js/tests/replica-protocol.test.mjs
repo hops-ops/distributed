@@ -417,9 +417,10 @@ function commandMetadata(options = {}) {
 	}).command;
 }
 
-const named = (user) => {
+const named = (user, tenant) => {
 	const envelope = wireFrame({ rows: [{ id: 'todo-1', title: 'first' }] });
 	if (user !== undefined) envelope.extensions.distributed.user = user;
+	if (tenant !== undefined) envelope.extensions.distributed.tenant = tenant;
 	return envelope;
 };
 
@@ -434,6 +435,18 @@ test('servers that do and do not name the user of one scope serve one page', () 
 		assert.equal(replica.authorizationGeneration, 0, 'the replica was emptied');
 		assert.deepEqual(names, [order[0], 'ada', 'ada', 'ada'], 'a name that was given stays');
 	}
+});
+
+test('so it is with those that do and do not name the tenant', () => {
+	const replica = createDistributedReplica();
+	const tenants = [];
+	for (const [user, tenant] of [[], ['ada'], ['ada', 'north'], ['ada'], ['ada', 'north'], []]) {
+		replica.writeResult(Todos, {}, named(user, tenant), 'network');
+		tenants.push(replica.scope.tenant);
+	}
+	assert.deepEqual(tenants, [undefined, undefined, 'north', 'north', 'north', 'north']);
+	assert.deepEqual([replica.authorizationGeneration, replica.scope.user], [0, 'ada']);
+	assert.ok(!('tenant' in replica.dehydrate().scope));
 });
 
 test('a later name excuses no other presets, and a state without one keeps it', () => {
@@ -505,17 +518,19 @@ test('no number that a request had is given again, whatever state the page takes
 });
 
 test('a name is a string or absent', () => {
-	for (const user of ['', 7, null, {}]) {
+	for (const name of ['', 7, null, {}]) for (const names of [{ user: name }, { tenant: name }]) {
+		const [member] = Object.keys(names);
+		const { user, tenant } = { user: 'ada', ...names };
 		assert.throws(
-			() => createDistributedReplica().writeResult(Todos, {}, named(user), 'network'),
-			/extensions\.distributed\.user/
+			() => createDistributedReplica().writeResult(Todos, {}, named(user, tenant), 'network'),
+			new RegExp(`extensions\\.distributed\\.${member}`)
 		);
 		const server = createDistributedReplica();
 		server.writeResult(Todos, {}, named('ada'), 'network');
 		const state = server.dehydrate();
 		const page = createDistributedReplica();
-		assert.equal(page.hydrate(state, { ...server.scope, user }), false);
-		assert.equal(page.hydrate({ ...state, scope: { ...state.scope, user } }, server.scope), false);
+		assert.equal(page.hydrate(state, { ...server.scope, ...names }), false);
+		assert.equal(page.hydrate({ ...state, scope: { ...state.scope, ...names } }, server.scope), false);
 		assert.equal(page.hydrate(state, server.scope), true);
 	}
 });
@@ -524,8 +539,9 @@ test('who the user of a dehydrated state is, its authority says', () => {
 	const server = createDistributedReplica();
 	server.writeResult(Todos, {}, named(undefined), 'network');
 	const page = createDistributedReplica();
-	assert.equal(page.hydrate(server.dehydrate(), { ...server.scope, user: 'ada' }), true);
-	assert.equal(page.scope.user, 'ada');
+	const names = { user: 'ada', tenant: 'north' };
+	assert.equal(page.hydrate(server.dehydrate(), { ...server.scope, ...names }), true);
+	assert.deepEqual(page.scope, { ...server.scope, ...names });
 });
 
 test('authorized replacement snapshots render without a causal index vector', () => {

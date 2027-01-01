@@ -9,11 +9,15 @@
  *   then only queries that read nothing but the tables it lists. A query that
  *   reads any other table, at any depth, is not stored at all.
  * - Only the server's word decides whose the copy is: every answer names the
- *   user of the session (`replica.scope.user`), and the copy belongs to whom
+ *   user of the session (`replica.scope.user`), and the tenant they are in if
+ *   it has one (`replica.scope.tenant`), and the copy belongs to whom
  *   it named. The user that the application names decides one thing: this page
  *   may show the copy only if it is that user's. An answer that names another
  *   user than the application did turns the store of the page off
  *   (`user-mismatch`), and what is stored from then on is that other user's.
+ *   So does one that names the same user in another tenant than the store is for:
+ *   that is the first one that it was told, or, before any answer, that of the copy.
+ *   Wherever these rules say another user, that is another one too.
  *   An answer that names nobody is shown, never stored, and changes nothing.
  * - The copy is on the screen only while there is no network. A query shows it
  *   once a request for it found none (`GraphqlNetworkError`: `fetch` rejected
@@ -130,10 +134,11 @@
  * - Whose session it is as a command arrives only the server can tell. Each names the one
  *   it is for (`extensions.distributed.cacheScope`), and the server refuses it in another
  *   (`SESSION_CHANGED`) before it runs or repeats anything. The page takes the session
- *   that the refusal names. If it is the same user's with other rights the command is
- *   prepared again and sent, and if not it stays for its user.
- * - Nobody but its user sees or sends a command. Another user and a refusal leave it on
- *   the disk, `signOut()` deletes those of its user and has each reported.
+ *   that the refusal names. If it is the same user's, in the same tenant, with other rights
+ *   the command is prepared again and sent, and if not it stays for its user.
+ * - Nobody but its user sees or sends a command, and they only in the tenant that they
+ *   issued it in. Another user and a refusal leave it on the disk, `signOut()` deletes
+ *   those of its user, in every tenant, and has each reported.
  * - Nothing is sent for a store that has ended. A command that was on its way to the disk
  *   is there then, for the next store, or its caller hears that it did not run: so none
  *   overtakes an earlier one. If the disk fails before it has any command of this page,
@@ -213,13 +218,13 @@ export type OfflineOffReason =
 	 */
 	| 'refused'
 	/**
-	 * The server says the session is another user's than `user`. The copy is that
-	 * user's now. Call `openOffline` again with them.
+	 * The server says the session is another user's than `user`, or that of `user` in
+	 * another tenant than before. The copy is theirs now. Call `openOffline` again.
 	 */
 	| 'user-mismatch'
 	/**
 	 * The copy is not this page's any more: another tab deleted it, or saved into
-	 * it for another user, other rights, another version or other tables; the
+	 * it for another user or tenant, other rights, another version or other tables; the
 	 * browser removed it; or this page called `openOffline` again.
 	 */
 	| 'replaced'
@@ -242,8 +247,8 @@ export type OfflineCopy = Readonly<{
 	/** Calls `run` now and after every change; returns how to stop. */
 	subscribe(run: (state: OfflineState) => void): () => void;
 	/**
-	 * Delete the copy (of this `name`), whoever's it is, and the commands of `user` that
-	 * were not answered, each of which is reported, and turn the store off in
+	 * Delete the copy (of this `name`), whoever's it is, and the commands of `user`, in
+	 * every tenant, that were not answered, each of which is reported, and turn the store off in
 	 * every open page, until it opens one again. Nothing that a page was told before
 	 * brings the copy back, but an answer to a later request does. So end the
 	 * session at the server first, and revoke a bearer token: as long as the server

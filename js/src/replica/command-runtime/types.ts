@@ -444,6 +444,7 @@ export interface ReplicaCommandRuntime<
 export type CapturedAuthority = Readonly<{
 	generation: number;
 	user: string | undefined;
+	tenant: string | undefined;
 	scope: ReplicaAuthoritativeScope;
 	trustedPresets: readonly DistributedTrustedPreset[];
 	signal?: AbortSignal;

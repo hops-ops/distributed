@@ -9,7 +9,7 @@ import { test } from 'node:test';
 import { CommandWorld, REPLAYS_MS, commandPage, kept, schemaHash } from './fixtures/offline-commands.mjs';
 import { commandCaller } from '../dist/replica/command-runtime/lib/sent.js';
 import { macrotask } from './fixtures/fake-browser.mjs';
-import { ASKED, DATABASE, HOUR, SAVED } from './fixtures/offline-world.mjs';
+import { ASKED, DATABASE, HOUR, SAVED, sessionOf } from './fixtures/offline-world.mjs';
 
 const MINUTE = 60_000;
 const ONE = Object.freeze({ id: '1', title: 'ONE' });
@@ -70,7 +70,8 @@ function converged(world, ...pages) {
 		for (const query of page.queries) {
 			const { data, complete } = page.shown(query);
 			assert.equal(complete, true);
-			assert.deepEqual(data, world.service.resolve(page.user, query).data);
+			const session = sessionOf(page.replica.scope) ?? page.user;
+			assert.deepEqual(data, world.service.resolve(session, query).data);
 		}
 	}
 }
@@ -2961,7 +2962,7 @@ test('a page shows what another one keeps, also while its own are prepared for o
 });
 
 test('a page that shows no query takes the session from the answer to a kept command too', async () => {
-	for (const session of ['ada', 'bob']) {
+	for (const session of ['ada', 'bob', 'ada@south']) {
 		const { world, page } = await elsewhere({});
 		page.leave('external');
 		await world.advance(MINUTE);
@@ -3075,4 +3076,267 @@ test('an id that is pending is refused by a code, with a store, without one, and
 	const first = plain.issue('todo.rename', ONE);
 	await assert.rejects(plain.issue('todo.rename', TWO, { commandId: first.commandId }), IN_USE);
 	assert.equal((await first).result.title, 'ONE');
+});
+
+/* 14. The same user in another organization. */
+
+const NORTH = 'ada@north';
+const SOUTH = 'ada@south';
+
+/** In which session each command took effect. */
+const ran = (world) => world.service.ran.map(({ user, input }) => [user, input.title]);
+
+/** ada has seen her tasks in one organization, and has issued a command there without a network. */
+async function north() {
+	const world = new CommandWorld();
+	world.session = NORTH;
+	const page = opened(world);
+	await world.advance(SAVED);
+	assert.deepEqual(titles(page), ['ada@north/todos/1', 'ada@north/todos/2']);
+	world.online = false;
+	page.issue('todo.rename', ONE);
+	await world.advance(SAVED);
+	return { world, page };
+}
+
+const MOVES = {
+	/** Nothing but the queue asks. */
+	async 'the page stays open'(world, page) {
+		page.leave('tasks');
+		world.session = SOUTH;
+		await connected(world, page);
+		page.render('tasks');
+		await world.advance(SAVED);
+		assert.deepEqual([page.state.reason, [...page.outcomes.values()]], ['user-mismatch', [PENDING]]);
+		return page;
+	},
+	async 'the page is loaded again'(world, page) {
+		await page.close();
+		world.session = SOUTH;
+		world.online = true;
+		const next = opened(world);
+		await world.advance(SAVED);
+		assert.deepEqual([next.state.status, next.state.reason], ['on', 'other-user']);
+		return next;
+	},
+	/** Until the server answers nobody can know that it is another organization. */
+	async 'the page is loaded again, without a network at first'(world, page) {
+		await page.close();
+		world.session = SOUTH;
+		const next = opened(world);
+		await world.advance(SAVED);
+		assert.deepEqual(titles(next), ['ONE', 'ada@north/todos/2']);
+		await connected(world, next);
+		assert.equal(next.state.reason, 'user-mismatch');
+		return next;
+	},
+	/** Both are ada, so it is the page that has to know in which organization it was. */
+	async 'the page is told that its credential is another'(world, page) {
+		page.replica.invalidateAuthorization();
+		world.session = SOUTH;
+		await connected(world, page);
+		await page.refresh('tasks');
+		await world.advance(SAVED);
+		assert.deepEqual([page.state.reason, [...page.outcomes.values()]], ['user-mismatch', [PENDING]]);
+		return page;
+	},
+	/** Without an answer this page goes by the copy, which is another one from then on. */
+	async 'another tab is opened, while the first one shows the copy'(world, page) {
+		await page.close();
+		const copy = opened(world);
+		await world.advance(SAVED);
+		assert.deepEqual(titles(copy), ['ONE', 'ada@north/todos/2']);
+		world.session = SOUTH;
+		world.online = true;
+		const next = opened(world);
+		await world.advance(SAVED);
+		assert.deepEqual([copy.state.status, copy.shown('tasks').data], ['on', {}]);
+		await world.advance(MINUTE);
+		assert.equal(copy.state.reason, 'user-mismatch');
+		return next;
+	},
+	async 'another tab is opened'(world, page) {
+		world.session = SOUTH;
+		world.online = true;
+		const next = opened(world);
+		await world.advance(SAVED);
+		await connected(world, page);
+		assert.deepEqual([page.state.reason, [...page.outcomes.values()]], ['replaced', [PENDING]]);
+		return next;
+	},
+	async 'another tab is opened, and the first one does not hear of it'(world, page) {
+		page.tab.hears = () => false;
+		world.session = SOUTH;
+		world.online = true;
+		const next = opened(world);
+		await world.advance(SAVED);
+		await connected(world, page);
+		assert.deepEqual([page.state.status, [...page.outcomes.values()]], ['off', [PENDING]]);
+		return next;
+	}
+};
+
+for (const [what, move] of Object.entries(MOVES)) {
+	test(`what a user issued in one organization is for no other: ${what}`, async () => {
+		const { world, page } = await north();
+		const here = await move(world, page);
+		await world.advance(10 * MINUTE);
+		assert.equal(sessionOf(here.replica.scope), SOUTH);
+		assert.deepEqual(titles(here), ['ada@south/todos/1', 'ada@south/todos/2']);
+		for (const open of world.pages) assert.deepEqual(commands(open), []);
+		assert.deepEqual([ran(world), kept(world).map(sessionOf)], [[], [NORTH]]);
+
+		// What she issues here is of here, and does not wait for it.
+		if (here.state.status === 'off') here.openOffline('ada');
+		await world.advance(MINUTE);
+		assert.deepEqual([here.state.status, sessionOf(world.copy)], ['on', SOUTH]);
+		world.online = false;
+		here.issue('todo.rename', TWO);
+		await world.advance(SAVED);
+		assert.deepEqual(kept(world).map(sessionOf), [NORTH, SOUTH]);
+		await connected(world, here);
+		assert.deepEqual([ran(world), kept(world).map(sessionOf)], [[[SOUTH, 'TWO']], [NORTH]]);
+		assert.deepEqual(titles(here), ['ada@south/todos/1', 'TWO']);
+		for (const open of [...world.pages]) await open.close();
+		assert.deepEqual(reports(), [], 'nobody is told of what stays');
+
+		world.session = NORTH;
+		const back = opened(world);
+		await world.advance(SAVED);
+		assert.deepEqual(ran(world), [[SOUTH, 'TWO'], [NORTH, 'ONE']]);
+		converged(world, back);
+	});
+}
+
+test('one that is not kept is told as it is for another user, and not sent again', async () => {
+	for (const session of ['bob@north', SOUTH]) {
+		for (const offline of [false, {}]) {
+			const world = new CommandWorld();
+			world.session = NORTH;
+			const page = commandPage(world, { offline });
+			page.render('external');
+			await world.advance(SAVED);
+			world.session = session;
+			page.issue('secret.write', ONE);
+			await world.advance(MINUTE);
+			assert.deepEqual([...page.outcomes.values()], ['REPLICA_COMMAND_SCOPE_INVALIDATED']);
+			assert.deepEqual([ran(world), commands(page).length], [[], 1]);
+			assert.equal(sessionOf(page.replica.scope), session);
+			if (offline) assert.equal(page.state.reason, 'user-mismatch');
+			page.issue('secret.write', TWO);
+			await world.advance(SAVED);
+			assert.deepEqual(ran(world), [[session, 'TWO']]);
+		}
+	}
+});
+
+test('other rights and a deployment leave a command in its organization, and it goes on', async () => {
+	for (const change of [(service) => (service.role = 'owner'), (service) => service.deploy(2)]) {
+		const { world, page } = await north();
+		await page.close();
+		reports();
+		change(world.service);
+		const next = opened(world);
+		await connected(world, next);
+		assert.deepEqual([ran(world), next.state.status], [[[NORTH, 'ONE']], 'on']);
+		converged(world, next);
+	}
+	for (const offline of [false, {}]) {
+		const { world, page } = await elsewhere(offline);
+		world.session = NORTH;
+		const inNorth = commandPage(world, { offline });
+		inNorth.render('external');
+		await world.advance(SAVED);
+		await page.close();
+		world.service.role = 'owner';
+		for (const [name, input] of [['secret.write', ONE], ['todo.rename', TWO]]) inNorth.issue(name, input);
+		await world.advance(MINUTE);
+		assert.deepEqual(ran(world), [[NORTH, 'ONE'], [NORTH, 'TWO']]);
+		assert.deepEqual([...inNorth.outcomes.values()].map(({ title }) => title), ['ONE', 'TWO']);
+	}
+});
+
+test('one that was refused is told of in its organization, and in no other', async () => {
+	const { world, page } = await north();
+	world.service.fails = () => 'FORBIDDEN';
+	await connected(world, page);
+	assert.equal(kept(world)[0].refused, 'FORBIDDEN');
+	await page.close();
+	world.session = SOUTH;
+	const south = opened(world);
+	await world.advance(SAVED);
+	assert.equal(south.state.status, 'on');
+	await south.close();
+	assert.deepEqual(reports(), []);
+	world.session = NORTH;
+	opened(world);
+	await world.advance(SAVED);
+	assert.equal(reports().length, 1);
+});
+
+test('who signs out leaves nothing in any organization, and is told of each', async () => {
+	const { world, page } = await north();
+	await page.close();
+	reports();
+	world.session = SOUTH;
+	world.online = true;
+	const south = opened(world);
+	await world.advance(SAVED);
+	world.online = false;
+	south.issue('todo.rename', TWO);
+	await world.advance(SAVED);
+	assert.deepEqual(kept(world).map(sessionOf), [NORTH, SOUTH]);
+	await south.offline.signOut();
+	await world.settle();
+	assert.deepEqual(kept(world), []);
+	assert.doesNotMatch(world.profile.rawText(), /ONE|TWO/);
+	assert.equal(reports().length + south.outcomes.size, 2);
+	assert.match([...south.outcomes.values()][0], /AMBIGUOUS|ABORTED/);
+});
+
+test('an id that is issued in two organizations is a command of each', async () => {
+	const { world, page } = await north();
+	const [commandId] = page.outcomes.keys();
+	await page.close();
+	reports();
+	world.session = SOUTH;
+	world.online = true;
+	const [south, other] = [opened(world), opened(world)];
+	await world.advance(SAVED);
+	world.online = false;
+	south.issue('todo.rename', TWO, { commandId });
+	await world.advance(SAVED);
+	assert.deepEqual(kept(world).map((one) => [sessionOf(one), one.input.title]), [[NORTH, 'ONE'], [SOUTH, 'TWO']]);
+	// The other page sends it, and this one does not hear of that.
+	south.tab.hears = () => false;
+	await connected(world, other);
+	assert.deepEqual([ran(world), kept(world).map(sessionOf)], [[[SOUTH, 'TWO']], [NORTH]]);
+	assert.deepEqual([...south.outcomes.values()], ['pending']);
+	south.offline.destroy();
+	await world.advance(SAVED);
+	assert.deepEqual([...south.outcomes.values()], ['REPLICA_COMMAND_TRANSPORT_AMBIGUOUS']);
+});
+
+test('what an earlier store has read, and could not tell whose it is, still comes first', async () => {
+	const { world, page } = await north();
+	await page.close();
+	reports();
+	world.online = true;
+	world.transit = (way) => (way === 'there' ? 400 : 1);
+	const next = opened(world);
+	// The store has read the disk, and nobody has answered.
+	for (let turns = 0; turns < 50; turns += 1) await macrotask();
+	assert.deepEqual([next.state.status, next.replica.scope], ['on', undefined]);
+	next.tab.dispatch('online');
+	for (let turns = 0; turns < 50; turns += 1) await macrotask();
+	next.tab.told = () => false;
+	next.openOffline('ada');
+	await world.advance(SAVED);
+	assert.equal(sessionOf(next.replica.scope), NORTH);
+	world.transit = () => 1;
+	next.issue('todo.rename', { id: '1', title: 'later' });
+	await world.advance(MINUTE);
+	assert.equal(next.state.reason, 'storage-failed');
+	assert.deepEqual([...next.outcomes.values()], ['REPLICA_COMMAND_ABORTED']);
+	assert.deepEqual(ran(world), []);
 });

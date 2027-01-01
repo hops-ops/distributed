@@ -27,7 +27,7 @@ use super::commands::TypedCommandInventory;
 use super::compile::SqlDialect;
 use super::cost;
 use super::filter::FilterExpr;
-use super::identity::{IdentityConfig, IdentityResolver};
+use super::identity::{IdentityConfig, IdentityResolver, ORG_ID_KEY};
 use super::naming::{
     by_pk_field, is_valid_graphql_name, object_type_name, reserved_type_names, root_list_field,
 };

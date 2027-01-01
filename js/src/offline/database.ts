@@ -1,7 +1,8 @@
 import type { CacheEngineSnapshot } from '../internal/cache-engine.js';
 import {
 	parseAuthoritativeScope,
-	sameScope
+	sameScope,
+	sameSession
 } from '../replica/distributed-replica/hydration.js';
 import {
 	parseDistributedTrustedPresetInventory,
@@ -44,9 +45,15 @@ const MAX_QUERIES = 100;
 /** How long the disk may take. One that hangs never says so, and somebody waits for it. */
 const ANSWERS_MS = 30_000;
 
-/** Whose rows a copy holds, and under which rights and schema: the server's word. */
-export type OfflineOwner = Readonly<{
+/** Whose something is: the server's word. */
+export type OfflineSession = Readonly<{
 	user: string;
+	/** The organization, or other tenant, this user was in; absent if the server named none. */
+	tenant?: string | undefined;
+}>;
+
+/** Whose rows a copy holds, and under which rights and schema: the server's word. */
+export type OfflineOwner = OfflineSession & Readonly<{
 	/** Sorted names of the tables that may be stored. */
 	models: readonly string[];
 	scope: ReplicaAuthoritativeScope;
@@ -79,13 +86,14 @@ export type StoredQuery = Readonly<{
 	cache: CacheEngineSnapshot;
 }>;
 
-/** A command that no recorded answer is known to. */
-export type KeptCommand = Readonly<{
+/**
+ * A command that no recorded answer is known to. It is for nobody else to see or to send
+ * than who issued it, and in the tenant that they were in.
+ */
+export type KeptCommand = OfflineSession & Readonly<{
 	/** Given by the database: the order of issue, also among several pages. */
 	order: number;
 	commandId: string;
-	/** Who issued it. It is for nobody else to see or to send. */
-	user: string;
 	name: string;
 	/** With everything that was generated for it; absent if the command has none. */
 	input?: unknown;
@@ -97,7 +105,7 @@ export type KeptCommand = Readonly<{
 
 /** Why an earlier copy, or part of it, is not shown or was deleted. */
 export type OfflineDropReason =
-	/** It was another user's. */
+	/** It was another user's, or of another tenant of this one. */
 	| 'other-user'
 	/** It held a table that is no longer listed. */
 	| 'models-changed'
@@ -192,7 +200,7 @@ export class OfflineDatabase {
 	}
 
 	/**
-	 * What is on the disk now, with the commands of `user`, and whether anything was
+	 * What is on the disk now, with the commands of `user` in any tenant, and whether anything was
 	 * past its lifetime, which is deleted. Adds nothing but the first epoch: a copy
 	 * can be read while the disk is full.
 	 */
@@ -234,8 +242,8 @@ export class OfflineDatabase {
 	/**
 	 * Make the copy `owner`'s and save these queries in it, or do nothing and
 	 * yield `undefined` if the epoch is another. What the copy held stays if it is
-	 * the same user's under the same rights and schema, and of no table that is
-	 * no longer opted in; `dropped` says why it did not.
+	 * the same user's, in the same tenant, under the same rights and schema, and of no
+	 * table that is no longer opted in; `dropped` says why it did not.
 	 *
 	 * `fresh`: a new answer, which replaces what another page saved of the query.
 	 * Rows that changed since an answer replace only what this page saved itself.
@@ -277,7 +285,7 @@ export class OfflineDatabase {
 	 * Delete the copy and end the epoch: all of it or, rejecting, nothing. If `user`
 	 * was `refused`, nothing is done to a copy that is another user's, and the
 	 * commands stay. If they signed out, whoever's copy it is goes, and with it the
-	 * commands of `user`, or else of the owner: those are returned.
+	 * commands of `user`, or else of the owner, in every tenant: those are returned.
 	 */
 	erase(user: string | null, refused: boolean): Promise<readonly KeptCommand[]> {
 		return this.#transact(
@@ -313,7 +321,7 @@ export class OfflineDatabase {
 			if (!sameEpoch(await readHead(transaction), epoch)) return undefined;
 			const store = transaction.objectStore(COMMANDS);
 			const held = (await readCommands(store, command.user)).find(
-				({ commandId }) => commandId === command.commandId
+				(held) => held.commandId === command.commandId && sameSession(held, command)
 			);
 			if (held !== undefined && held.refused === undefined) return held.order;
 			if (held !== undefined) store.delete(held.order);
@@ -328,19 +336,21 @@ export class OfflineDatabase {
 	}
 
 	/**
-	 * The commands of a user, in order, or `undefined` if the epoch is another. The
+	 * The commands of a session, in order, or `undefined` if the epoch is another. The
 	 * first that is to be sent is marked as `sent` if `sends` says so: so whoever
 	 * sends it has compared the epoch just before.
 	 */
 	commands(
 		epoch: OfflineHead,
-		user: string,
+		session: OfflineSession,
 		sends: (command: KeptCommand) => boolean
 	): Promise<readonly KeptCommand[] | undefined> {
 		return this.#transact('readwrite', async (transaction) => {
 			if (!sameEpoch(await readHead(transaction), epoch)) return undefined;
 			const store = transaction.objectStore(COMMANDS);
-			const commands = await readCommands(store, user);
+			const commands = (await readCommands(store, session.user)).filter((command) =>
+				sameSession(command, session)
+			);
 			const first = commands.find(({ refused }) => refused === undefined);
 			if (first !== undefined && sends(first) && !first.sent) {
 				store.put({ ...first, sent: true });
@@ -464,13 +474,14 @@ async function readHead(transaction: IDBTransaction): Promise<OfflineHead | unde
 		return undefined;
 	}
 	const epoch = { id, count: count!, saves: saves!, erased: erased! };
-	const { user, models, scope, trustedPresets } = (owner ?? {}) as Partial<OfflineOwner>;
+	const { user, tenant, models, scope, trustedPresets } = (owner ?? {}) as Partial<OfflineOwner>;
 	if (typeof user !== 'string' || !Array.isArray(models)) return epoch;
 	try {
 		return {
 			...epoch,
 			owner: {
 				user,
+				tenant,
 				models,
 				scope: parseAuthoritativeScope(scope),
 				trustedPresets: parseDistributedTrustedPresetInventory(trustedPresets, 'owner')
@@ -495,7 +506,7 @@ export function sameEpoch(held: OfflineHead | undefined, known: OfflineHead): bo
 
 /** Why what `held` owns cannot go on as `owner`'s. */
 function difference(held: OfflineOwner, owner: OfflineOwner): OfflineDropReason | undefined {
-	if (held.user !== owner.user) return 'other-user';
+	if (!sameSession(held, owner)) return 'other-user';
 	if (!held.models.every((model) => owner.models.includes(model))) return 'models-changed';
 	if (held.scope.schemaHash !== owner.scope.schemaHash) return 'schema-changed';
 	return sameScope(held.scope, owner.scope) ? undefined : 'scope-changed';

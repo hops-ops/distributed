@@ -4,7 +4,11 @@ import { ReplicaCommandRuntimeError } from '../replica/command-runtime/errors.js
 import { replicaCommandQueue, replicaCommandSession } from '../replica/command-runtime/symbols.js';
 import type { ReplicaCommandAuthorityHost } from '../replica/command-runtime/types.js';
 import { refused } from '../replica/distributed-replica/helpers.js';
-import { reachableConfirmedState, sameScope } from '../replica/distributed-replica/hydration.js';
+import {
+	reachableConfirmedState,
+	sameScope,
+	sameSession
+} from '../replica/distributed-replica/hydration.js';
 import type { RenderedOperation } from '../replica/distributed-replica/types.js';
 import { materializeReplicaOperation } from '../replica/materialize.js';
 import {
@@ -26,6 +30,7 @@ import {
 	type KeptCommand,
 	type OfflineHead,
 	type OfflineOwner,
+	type OfflineSession,
 	type StoredQuery
 } from './database.js';
 import { copyUnder } from './graph.js';
@@ -115,6 +120,11 @@ export class OfflineStore implements OfflineCopy {
 	#state: OfflineState = { status: 'opening', unconfirmed: false };
 	readonly #listeners = new Set<Readonly<{ run: (state: OfflineState) => void }>>();
 
+	/**
+	 * Whose session this store is for, once a server has said so, or the copy has for it:
+	 * the user may be in one tenant or in another. In another one it ends.
+	 */
+	#session: OfflineSession | undefined;
 	/** The credential changed, and no server has said yet whose it is now. */
 	#nobody = false;
 	/** A request found no network, and nothing was answered since. */
@@ -124,6 +134,8 @@ export class OfflineStore implements OfflineCopy {
 	/** And some of them predict what is computed from a row, which is one of the copy then. */
 	#guessed = false;
 	#commands: CommandQueue | undefined;
+	/** What the disk had for this user last, in any tenant; `undefined` until it is read. */
+	#kept: readonly KeptCommand[] | undefined;
 	#closed = false;
 
 	#seen: Seen | undefined;
@@ -228,10 +240,8 @@ export class OfflineStore implements OfflineCopy {
 	#start(): void {
 		this.#unhear = this.#host.onAnswer(() => this.#reached());
 		// This page may have rows already: whose are they?
-		const named = this.#replica.scope?.user;
-		if (named !== undefined && named !== this.#options.user) {
-			return this.#close('user-mismatch');
-		}
+		const named = sessionOf(this.#replica.scope);
+		if (named !== undefined && !this.#meets(named)) return this.#close('user-mismatch');
 		this.#browser.addEventListener('visibilitychange', this.#visibilityChanged);
 		this.#browser.addEventListener('online', this.#online);
 		this.#browser.addEventListener('beforeunload', this.#unload);
@@ -250,7 +260,6 @@ export class OfflineStore implements OfflineCopy {
 	}
 
 	#queue(opened: Promise<void>): CommandQueue {
-		const user = this.#options.user!;
 		const replica = this.#replica;
 		if (!left.has(replica)) left.set(replica, { value: false });
 		return new CommandQueue({
@@ -267,7 +276,7 @@ export class OfflineStore implements OfflineCopy {
 				}
 				return listed && this.#authorized;
 			},
-			named: () => replica.scope?.user === user,
+			named: () => replica.scope?.user === this.#options.user,
 			authorized: () => this.#host.caller() !== undefined && this.#authorized,
 			caller: () => this.#host.caller(),
 			moved: (envelope) =>
@@ -281,8 +290,12 @@ export class OfflineStore implements OfflineCopy {
 					return true;
 				}),
 			keep: (command) =>
-				this.#ask((database, head) => database.keep(head, { ...command, user })),
-			take: (sends) => this.#ask((database, head) => database.commands(head, user, sends)),
+				this.#ask((database, head) => database.keep(head, { ...command, ...this.#session! })),
+			take: async (sends) => {
+				const session = this.#session;
+				if (session === undefined) return undefined;
+				return this.#ask((database, head) => database.commands(head, session, sends));
+			},
 			settle: (order, how) =>
 				this.#ask(async (database) => {
 					const done = await database.settle(order, how);
@@ -299,6 +312,28 @@ export class OfflineStore implements OfflineCopy {
 	/** The server has named this user to this page, or, while it cannot be reached, once. */
 	get #authorized(): boolean {
 		return this.#lent !== undefined || this.#replica.scope?.user === this.#options.user;
+	}
+
+	/** Whether this is whose session the store is for, or may be, as long as that is open. */
+	readonly #mine = (of: OfflineSession): boolean =>
+		sameSession(of, this.#session ?? { user: this.#options.user!, tenant: of.tenant });
+
+	/** So it is the session of the store from now on, unless that is for another one. */
+	#meets(named: OfflineSession): boolean {
+		if (!this.#mine(named)) return false;
+		if (this.#session === undefined) {
+			this.#session = named;
+			this.#adopt();
+		}
+		return true;
+	}
+
+	/** Take what is kept for this session. Until it is known which that is, all of it waits. */
+	#adopt(): void {
+		const commands = this.#kept?.filter(this.#mine);
+		if (commands === undefined) return;
+		if (this.#session !== undefined) this.#commands!.adopt(commands);
+		else if (commands.length > 0) left.get(this.#replica)!.value = true;
 	}
 
 	get(): OfflineState {
@@ -411,22 +446,22 @@ export class OfflineStore implements OfflineCopy {
 
 	/**
 	 * Only the server says whose rows these are, and whose the copy is. If that is
-	 * somebody else than the application says, the copy becomes theirs, empty,
-	 * and this page has none.
+	 * somebody else than the application says, or the same user in another tenant than
+	 * before, the copy becomes theirs, empty, and this page has none.
 	 */
 	#scoped(
 		scope: Parameters<ReplicaOfflineObserver['scoped']>[0],
 		asked: Asked | undefined
 	): void {
 		if (this.#closed) return;
-		const { user } = scope;
+		const named = sessionOf(scope);
 		const counts = asked?.seen !== undefined && asked.seen === this.#seen;
-		if (user === undefined) this.#source = { kind: 'nameless' };
+		if (named === undefined) this.#source = { kind: 'nameless' };
 		else if (counts) this.#source = { kind: 'answer', at: asked.at };
 		else this.#source = { kind: 'early' };
-		if (user !== undefined && user !== this.#options.user) {
+		if (named !== undefined && !this.#meets(named)) {
 			if (this.#source.kind === 'answer') {
-				this.#write(this.#owner(user, scope, scope.trustedPresets), []);
+				this.#write(this.#owner(named, scope, scope.trustedPresets), []);
 			}
 			return this.#close('user-mismatch');
 		}
@@ -477,7 +512,7 @@ export class OfflineStore implements OfflineCopy {
 		}
 		if (source.kind === 'answer') {
 			this.#nobody = false;
-			this.#write(this.#owner(this.#options.user!, scope), []);
+			this.#write(this.#owner(this.#session!, scope), []);
 			// What was computed from the copy is now from what the server said, or not at all.
 			if (guessed) this.#prepareAnew();
 			else this.#commands!.prepare();
@@ -557,14 +592,14 @@ export class OfflineStore implements OfflineCopy {
 	/* What is on the disk. */
 
 	#owner(
-		user: string,
+		session: OfflineSession,
 		scope: ReplicaAuthoritativeScope,
 		trustedPresets = this.#host.trustedPresets()
 	): OfflineOwner {
 		// Of an answer only what makes the scope, and not its rows.
 		const { protocolVersion, schemaHash, authorizationGeneration, cacheScope } = scope;
 		return {
-			user,
+			...session,
 			models: this.#models,
 			scope: { protocolVersion, schemaHash, authorizationGeneration, cacheScope },
 			trustedPresets
@@ -582,7 +617,7 @@ export class OfflineStore implements OfflineCopy {
 	async #see(database: OfflineDatabase): Promise<void> {
 		const { head, expired, commands } = await database.look(this.#options.user!);
 		if (this.#closed) return;
-		if (expired && head.owner?.user === this.#options.user) this.#update({ reason: 'expired' });
+		if (expired && head.owner && this.#mine(head.owner)) this.#update({ reason: 'expired' });
 		if (this.#seen === undefined || !sameEpoch(head, this.#seen.head)) {
 			if (this.#seen !== undefined) {
 				const { head: known, held } = this.#seen;
@@ -595,7 +630,8 @@ export class OfflineStore implements OfflineCopy {
 			this.#fill();
 			this.#askAllLater();
 		}
-		this.#commands!.adopt(commands);
+		this.#kept = commands;
+		this.#adopt();
 	}
 
 	readonly #look = (): void => void this.#run((database) => this.#see(database));
@@ -637,11 +673,12 @@ export class OfflineStore implements OfflineCopy {
 			if (this.#closed) return;
 			if (!sameEpoch(head, this.#seen!.head)) return this.#see(database);
 			const owner = head!.owner;
-			// Without an answer it is the application's word who this user is.
-			if (owner?.user !== this.#options.user) return;
+			// Without an answer it is the application's word who this user is, and the copy's
+			// in which tenant.
+			if (owner === undefined || !this.#mine(owner)) return;
 			const [rendered] = this.#host.rendered.values();
 			if (rendered === undefined) return;
-			if (owner!.scope.schemaHash !== rendered.artifact.protocol.schemaHash) {
+			if (owner.scope.schemaHash !== rendered.artifact.protocol.schemaHash) {
 				// A deployment changed the schema, and with it what every stored row
 				// and list means: nothing is shown under a contract it was not
 				// stored for.
@@ -650,8 +687,8 @@ export class OfflineStore implements OfflineCopy {
 			const shown = this.#copy.size;
 			for (const query of queries) {
 				const watched = this.#watched.get(query.key);
-				if (watched === undefined || !this.#mayShow(watched, owner!.scope)) continue;
-				this.#copy.set(query.key, { query, rights: owner!.scope });
+				if (watched === undefined || !this.#mayShow(watched, owner.scope)) continue;
+				this.#copy.set(query.key, { query, rights: owner.scope });
 			}
 			this.#expire(this.#copy.size > shown);
 			if (unable && this.#lent === undefined) this.#lend(owner);
@@ -664,8 +701,9 @@ export class OfflineStore implements OfflineCopy {
 	 */
 	#lend(owner: OfflineOwner | undefined): void {
 		if (this.#replica.scope !== undefined || (owner ?? this.#lent) === undefined) return;
-		this.#lent = owner;
 		if (owner === undefined) this.#guessed = false;
+		else this.#meets(owner);
+		this.#lent = owner;
 		this.#prepareAnew();
 	}
 
@@ -800,7 +838,7 @@ export class OfflineStore implements OfflineCopy {
 			};
 			entries.push({ query, fresh });
 		}
-		if (entries.length > 0) this.#write(this.#owner(this.#options.user!, scope), entries);
+		if (entries.length > 0) this.#write(this.#owner(this.#session!, scope), entries);
 	};
 
 	/* The page and its end. */
@@ -999,7 +1037,7 @@ export class OfflineStore implements OfflineCopy {
 		if (waiting.size > 0) {
 			// What was on its way to the disk is there then, or never will be.
 			void this.#ask((database) => database.look(this.#options.user!)).then((found) =>
-				abandon(waiting, found?.commands)
+				abandon(waiting, found?.commands.filter(this.#mine))
 			);
 		}
 		this.#state = { status: 'off', unconfirmed: false, reason, ...(error === undefined ? {} : { error }) };
@@ -1072,6 +1110,13 @@ export class OfflineStore implements OfflineCopy {
 			}
 		}
 	}
+}
+
+/** Whose session an answer names, if it does. */
+function sessionOf(
+	scope: Partial<OfflineSession> | undefined
+): OfflineSession | undefined {
+	return scope?.user === undefined ? undefined : { user: scope.user, tenant: scope.tenant };
 }
 
 /** Who waits for these commands hears that they stay on the disk, or what has become of them. */

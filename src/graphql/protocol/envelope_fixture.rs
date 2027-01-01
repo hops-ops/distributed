@@ -53,6 +53,9 @@ fn accumulator(operation: &str) -> ProtocolResponseAccumulator {
     let cache_scope = codec
         .issue(ProtocolTokenPurpose::CacheScope, &("principal", "user"))
         .unwrap();
+    let tenant = codec
+        .issue(ProtocolTokenPurpose::Tenant, &("todos", "organization-7"))
+        .unwrap();
     ProtocolResponseAccumulator::new(
         DistributedEnvelopeV1::new(
             SCHEMA_HASH,
@@ -60,7 +63,7 @@ fn accumulator(operation: &str) -> ProtocolResponseAccumulator {
             cache_scope,
             Some(operation.into()),
         )
-        .with_user(Some("user-42")),
+        .with_user(Some("user-42"), Some(tenant)),
         codec,
     )
 }
@@ -373,6 +376,7 @@ fn fixture() -> serde_json::Value {
             "authorizationGeneration": scope.authorization_generation,
             "cacheScope": scope.cache_scope,
             "user": scope.user,
+            "tenant": scope.tenant,
         },
         "limits": {
             "evidenceItems": MAX_PROTOCOL_EVIDENCE_ITEMS,

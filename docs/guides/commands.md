@@ -456,20 +456,25 @@ that did arrive. A value that is no scope is refused too. A request that names n
 executed in the session it arrives in. The TypeScript client names it with every
 command.
 
-Three things are left to the service:
+Whether the session that did arrive is the same one with other rights, or another one,
+the answer tells by two more members: `user`, and `tenant`, an opaque value for the
+organization (`x-org-id`) and the claims in `OidcConfig::principal_tenant_claims`. They
+do not change with the roles of the user or with a deployment. The TypeScript client goes
+by both. If they are the same it prepares the command again for the session that arrived,
+and sends it once more. If not, the command has ended, or stays in the offline store until
+its user is back in that organization.
+
+Two things are left to the service:
 
 - A handler can read any variable of its session. If it goes by one that is not in
   the list above, a command that was prepared under one value of it runs under the
   next one, which may be days later for a command that was kept offline. Name the claim
-  in `OidcConfig::principal_tenant_claims`, which also keeps the command IDs of the
-  tenants apart, or in a row policy or a preset. Behind a gateway every request
-  header is such a variable, and many of them differ from one request to the next, so
-  the engine cannot take them all.
-- The TypeScript client goes by the user that the answer names: if it is the same one,
-  it takes the change for one of their rights, prepares the command again for the
-  session that arrived, and sends it once more. So where one user can act for several
-  organizations, let the input of a command name the one it is for, and have the handler
-  compare that with `x-org-id`.
+  in `OidcConfig::principal_tenant_claims` if it tells tenants apart: that keeps their
+  command IDs apart too, and a command of one is never sent in another. A claim that a row
+  policy or a preset names is one of the rights: the command is prepared again under its
+  new value. Behind a gateway every request header is such a variable, and many of them
+  differ from one request to the next, so the engine cannot take them all. A gateway
+  names the tenant in `x-org-id`.
 - A server from before this field ignores it, and executes the request in whatever
   session it arrives in. So the server has to be deployed before its clients may rely
   on it.

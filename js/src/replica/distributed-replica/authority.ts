@@ -94,7 +94,8 @@ export class ReplicaAuthority {
 					schemaHash: scope.schemaHash,
 					authorizationGeneration: scope.authorizationGeneration,
 					cacheScope: scope.cacheScope,
-					...(scope.user === undefined ? {} : { user: scope.user })
+					...(scope.user === undefined ? {} : { user: scope.user }),
+					...(scope.tenant === undefined ? {} : { tenant: scope.tenant })
 				});
 	}
 
@@ -407,18 +408,18 @@ export class ReplicaAuthority {
 			cacheScope: envelope.cacheScope,
 			schemaHash: envelope.schemaHash,
 			authorizationGeneration: envelope.authorizationGeneration,
-			...(envelope.user === undefined ? {} : { user: envelope.user })
+			...(envelope.user === undefined ? {} : { user: envelope.user }),
+			...(envelope.tenant === undefined ? {} : { tenant: envelope.tenant })
 		};
 		const current = this.#lent?.scope ?? this.#scope;
 		if (current !== undefined && !sameScope(current, next)) this.#purge();
 		return this.#named(next);
 	}
 
-	/** `next`, unless it is the scope in force and adds no name to it. */
+	/** `next`, or the scope in force if that is the same, with the names that `next` adds. */
 	#named(next: ProtocolGeneration): ProtocolGeneration {
 		const current = this.#scope;
-		if (current === undefined || !sameScope(current, next)) return next;
-		return current.user === undefined && next.user !== undefined ? next : current;
+		return current !== undefined && sameScope(current, next) ? { ...next, ...current } : next;
 	}
 
 	#stageTrustedPresets<TData, TVariables extends GraphqlVariables>(

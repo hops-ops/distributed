@@ -140,6 +140,12 @@ pub(crate) struct DistributedEnvelopeV1 {
     /// Absent when the session names nobody.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) user: Option<String>,
+    /// Tells apart the tenants that `user` may act in: their organization and the
+    /// claims in `principal_tenant_claims`, as one token that says nothing of their
+    /// values. With `user` it is whose session this is, and it stays when their rights
+    /// or the schema change, as `cache_scope` does not. Absent without a tenant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) tenant: Option<OpaqueProtocolToken>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) generation: Option<Box<DistributedGenerationEnvelope>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -167,6 +173,7 @@ impl DistributedEnvelopeV1 {
             authorization_generation: authorization_generation.into(),
             cache_scope,
             user: None,
+            tenant: None,
             generation: DistributedGenerationEnvelope::from_environment().map(Box::new),
             operation,
             command: None,
@@ -176,8 +183,13 @@ impl DistributedEnvelopeV1 {
         }
     }
 
-    pub(crate) fn with_user(mut self, user: Option<&str>) -> Self {
+    pub(crate) fn with_user(
+        mut self,
+        user: Option<&str>,
+        tenant: Option<OpaqueProtocolToken>,
+    ) -> Self {
         self.user = user.filter(|user| !user.is_empty()).map(str::to_owned);
+        self.tenant = tenant.filter(|_| self.user.is_some());
         self
     }
 

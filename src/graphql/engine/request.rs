@@ -445,6 +445,16 @@ impl GraphqlEngine {
             .codec
             .issue(ProtocolTokenPurpose::CacheScope, &material)
             .map_err(|_| ())?;
+        // Nothing of this changes with the user's rights, or with a deployment.
+        let organization = session.get(ORG_ID_KEY).filter(|id| !id.is_empty());
+        let tenant_claims = principal.map_or(&[][..], VerifiedPrincipal::tenant_partitions);
+        let tenant = (organization.is_some() || !tenant_claims.is_empty())
+            .then(|| {
+                let material = (&runtime.service_id, organization, tenant_claims);
+                runtime.codec.issue(ProtocolTokenPurpose::Tenant, &material)
+            })
+            .transpose()
+            .map_err(|_| ())?;
         let envelope = DistributedEnvelopeV1::new(
             surface_info.schema_fingerprint.clone(),
             authorization_fingerprint.to_string(),
@@ -454,7 +464,7 @@ impl GraphqlEngine {
             // identity/drift fence without claiming APQ negotiation.
             Some(operation_fingerprint(&request.query)),
         )
-        .with_user(session.user_id())
+        .with_user(session.user_id(), tenant)
         .with_trusted_presets(trusted_presets.clone());
         let accumulator = ProtocolResponseAccumulator::new(envelope, runtime.codec.clone());
         if let Some(principal_scope) = projection_principal {

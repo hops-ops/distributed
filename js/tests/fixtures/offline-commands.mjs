@@ -10,7 +10,7 @@ import { canonicalJson } from '../../dist/lib/canonical-json.js';
 import { createLazyReplicaCommandRuntime } from '../../dist/replica/lazy.js';
 import { macrotask } from './fake-browser.mjs';
 import { clientPage } from './offline-client.mjs';
-import { HOUR, Service, World } from './offline-world.mjs';
+import { HOUR, Service, World, userOf } from './offline-world.mjs';
 import {
 	COMMAND_SCHEMA_HASH,
 	commandArtifact,
@@ -77,7 +77,7 @@ export class CommandService extends Service {
 	schema = COMMAND_SCHEMA_HASH;
 	contract = 1;
 	sorted = true;
-	/** What was recorded of each command, by its user and id. */
+	/** What was recorded of each command, by its session and id. */
 	ledger = new Map();
 	/** Every command that took effect, in order. */
 	ran = [];
@@ -286,7 +286,7 @@ export class CommandWorld extends World {
  */
 export function commandPage(
 	world,
-	{ user = world.session, offline = {}, session, random, missing, build, lifecycle, late, enough, through = (transport) => transport } = {}
+	{ user = userOf(world.session), offline = {}, session, random, missing, build, lifecycle, late, enough, through = (transport) => transport } = {}
 ) {
 	const { service } = world;
 	const { contract } = service;

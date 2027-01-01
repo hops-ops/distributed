@@ -5,7 +5,7 @@ use serde_json::Value;
 use crate::microsvc::{Session, USER_ID_KEY};
 
 const EMAIL_KEY: &str = "x-email";
-const ORG_ID_KEY: &str = "x-org-id";
+pub(crate) const ORG_ID_KEY: &str = "x-org-id";
 /// What a token puts into a session beside the user and their roles. Every command
 /// handler is given these, so each is in the cache scope: see `engine/auth.rs`.
 pub(crate) const PROFILE_KEYS: [&str; 2] = [EMAIL_KEY, ORG_ID_KEY];

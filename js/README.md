@@ -942,7 +942,9 @@ There is no default for any of the three. What they mean:
   its session. If that is another one than `user`, the store of the page turns
   off (`user-mismatch`), and the copy is the other user's from then on, without
   the rows it had (but not by an answer the page asked for before the store had
-  looked at the disk). An answer that names nobody is shown and not stored. The
+  looked at the disk). An answer that names nobody is shown and not stored. An
+  answer also names the organization that its user is in, if the server knows of one,
+  and the same user in another organization is as another user (see below). The
   id must be one person's among all who can sign in at this origin. If it is
   unique only within a tenant, put the tenant into `name`: each name has a copy
   of its own. With `null` the store of the page is off (`no-user`), and the copy
@@ -1102,6 +1104,17 @@ user's: the server names whose they are, and the store turns off
 when it finds that the copy has become another's, the live queries of the page
 begin anew on a new socket, in the session as it is then.
 
+**Another organization of the same user** is another session too, where the server
+knows of it: by `x-org-id` (from an OIDC token `org_id`) and by the claims in
+`OidcConfig::principal_tenant_claims`. The copy is the other organization's from its
+first answer on, without the rows it had, and a store that was open turns off
+(`user-mismatch`). The `user` that you name is the same one then, so nothing opens the
+store again by itself: load the page anew, or call `client.invalidateAuthorization()`
+and then `openOffline` once requests carry the new credential. Without a network only
+the copy says which organization it is, so a page that is opened then shows the last one,
+until the server answers. An application that knows the organization can put it into
+`name`: then each has a copy of its own.
+
 **Several applications on one origin** need a `name` each. Under one name the
 one that saved last has the copy, and the other's store is off (`replaced`).
 
@@ -1233,7 +1246,7 @@ try {
   The code is `REPLICA_COMMAND_OUTCOME_PENDING` if the disk may have the command.
 
 **Whose commands these are.** A command belongs to the user that the server had named
-to the page, or under whom it has the copy.
+to the page, or under whom it has the copy, and to the organization they were in.
 
 - *Another user* neither sees nor sends it. It waits on the disk until its own user
   opens the store again. Before a command is sent that has waited, the page asks the
@@ -1243,13 +1256,13 @@ to the page, or under whom it has the copy.
   for (see [Protocol and security boundaries](#protocol-and-security-boundaries)).
 - *The same user with other rights* is no other user: the page takes the rights that
   the server names, prepares its commands again and sends them. Whether they may still
-  run the server decides. **Another organization of the same user looks just like
-  that**: the server tells the client the user of a session and not their organization.
-  If one person can act for several, have the input of a command name the one it is for,
-  and its handler compare that with the session.
+  run the server decides. So it is after a deployment.
+- *The same user in another organization* is as another user: what was issued in one is
+  neither shown nor sent in the other, and goes on once they are back.
 - *A refusal* of the session deletes the copy and keeps the commands, for the same
   user may sign in again.
-- *`signOut()`* deletes the commands of the user whom the store names, and reports each:
+- *`signOut()`* deletes the commands of the user whom the store names, in every
+  organization, and reports each:
   `REPLICA_COMMAND_ABORTED` if it was never sent, `REPLICA_COMMAND_TRANSPORT_AMBIGUOUS`
   if it may have arrived. Who waits for one on this page gets that as its outcome; on
   another page it is always the latter. To warn of that is up to the application: it
@@ -1286,10 +1299,13 @@ Limits:
 - A server from before commands named their session ignores that. Then a cookie that
   changes while a command is on its way still has it run for another user. So deploy the
   server first.
-- Two sessions of one user are the same to the server if their roles are, the
-  organization (`x-org-id`), the email, and the claims that a row policy, a preset or
-  `OidcConfig::principal_tenant_claims` names. What else a handler goes by may have
-  changed since the command was issued, and nobody notices.
+- An organization is what `x-org-id` and `OidcConfig::principal_tenant_claims` name, and
+  nothing else. A tenant that only a row policy or a preset goes by is one of the user's
+  rights, so a command that was kept in one is sent in the next. What else a handler goes
+  by may have changed since the command was issued, and nobody notices.
+- Another `protocol_token_key`, or other `principal_tenant_claims`, make every session
+  that has an organization another one. Its copy is fetched again, but the commands that
+  were kept before stay on the disk until `signOut()`, neither shown nor sent.
 - `lifetimeMs` is that of rows. Commands of a user who never comes back stay on the
   disk, as readable there as the copy is.
 - While a long queue is sent, a query that an answer leaves in doubt is asked for once a
@@ -1576,7 +1592,12 @@ clocks or index vector are bound to that same scope. It also names the user the
 scope was issued to (`extensions.distributed.user`, in the client
 `replica.scope?.user`): the session's own `x-user-id`, unhashed, to that session
 only, and so in the page a server renders for it; absent when nobody is signed
-in. Missing, malformed,
+in. Beside it stands the tenant that this user acts in (`extensions.distributed.tenant`,
+`replica.scope?.tenant`), if the session has one: a keyed hash of its organization
+(`x-org-id`) and of the claims in `OidcConfig::principal_tenant_claims`, which says
+nothing of their values. Unlike the cache scope, the two stay as they are when the rights
+of the user or the schema change, so by them a client knows a session again.
+Missing, malformed,
 stale-schema, or cross-surface evidence fails closed. An exact authorized
 payload without a safely comparable index vector may render, but it cannot
 advance index clocks/vectors, observations, live resume, or optimistic
@@ -1587,10 +1608,10 @@ Every command names the cache scope it was prepared under
 another session, for the cookie is another user's by now, refuses it with
 `SESSION_CHANGED` before it runs or repeats anything. The page takes the session that
 the answer names, and lets go of what it had under the one before. If that is the same
-user with other rights, the command is prepared again, and sent once more under its id:
-the server decides by the rights that are there. In any other case the call rejects with
-`REPLICA_COMMAND_SCOPE_INVALIDATED`, and its prediction is removed; a command that an
-offline store keeps stays there for its user.
+user in the same tenant, with other rights, the command is prepared again, and sent once
+more under its id: the server decides by the rights that are there. In any other case the
+call rejects with `REPLICA_COMMAND_SCOPE_INVALIDATED`, and its prediction is removed; a
+command that an offline store keeps stays there for its user in that tenant.
 
 OIDC credentials authorize transport requests; decoded client claims never
 create cache authority, and neither does a stored [offline copy](#offline-use).

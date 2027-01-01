@@ -244,7 +244,7 @@ const SCOPE_FIELDS = [
 	'authorizationGeneration',
 	'cacheScope'
 ] as const;
-const SCOPE_MEMBERS = [...SCOPE_FIELDS, 'user'] as const;
+const SCOPE_MEMBERS = [...SCOPE_FIELDS, 'user', 'tenant'] as const;
 
 /** Parse the scope a caller independently established. Throws `TypeError`. */
 export function parseAuthoritativeScope(
@@ -254,6 +254,7 @@ export function parseAuthoritativeScope(
 	const scope = exactRecord(value, path, SCOPE_MEMBERS, SCOPE_FIELDS);
 	if (scope.protocolVersion !== 1) invalid(`${path}.protocolVersion`);
 	const user = optional(scope.user, `${path}.user`, nonEmptyString);
+	const tenant = optional(scope.tenant, `${path}.tenant`, nonEmptyString);
 	return Object.freeze({
 		protocolVersion: 1,
 		schemaHash: nonEmptyString(scope.schemaHash, `${path}.schemaHash`),
@@ -262,8 +263,17 @@ export function parseAuthoritativeScope(
 			`${path}.authorizationGeneration`
 		),
 		cacheScope: opaque(scope.cacheScope, `${path}.cacheScope`),
-		...(user === undefined ? {} : { user })
+		...(user === undefined ? {} : { user }),
+		...(tenant === undefined ? {} : { tenant })
 	});
+}
+
+/** Whether the same user is in the same tenant, whatever their rights and the schema are. */
+export function sameSession(
+	left: Pick<ReplicaAuthoritativeScope, 'user' | 'tenant'>,
+	right: Pick<ReplicaAuthoritativeScope, 'user' | 'tenant'>
+): boolean {
+	return left.user === right.user && left.tenant === right.tenant;
 }
 
 export function sameScope(

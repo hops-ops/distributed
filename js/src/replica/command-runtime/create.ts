@@ -3,7 +3,7 @@ import {
 	type DistributedCommandMetadata,
 	type DistributedProtocolEnvelope
 } from '../../protocol.js';
-import { sameScope } from '../distributed-replica/hydration.js';
+import { sameScope, sameSession } from '../distributed-replica/hydration.js';
 import { compareCodeUnits } from '../../lib/compare-code-units.js';
 import { matchReplicaTrustedPresetInventory } from '../commands/presets.js';
 import { prepareReplicaCommandWithTrustedPresets } from '../commands/prepare.js';
@@ -801,6 +801,7 @@ export function createReplicaCommandRuntime<
 		return Object.freeze({
 			generation: snapshot.generation,
 			user: scope.user,
+			tenant: scope.tenant,
 			scope: cloneScope(scope),
 			trustedPresets: matched.values,
 			...(snapshot.signal === undefined ? {} : { signal: snapshot.signal })
@@ -1290,7 +1291,7 @@ export function createReplicaCommandRuntime<
 			/*
 			 * Its user has other rights now. So it is prepared under these, and the server
 			 * decides by them. It has the same id, so it runs once, whatever became of it
-			 * before. Not for another user, and not a third time.
+			 * before. Not for another user or tenant, and not a third time.
 			 */
 			if (
 				disposed ||
@@ -1305,7 +1306,7 @@ export function createReplicaCommandRuntime<
 			if (
 				generation === unkept.authority.generation ||
 				scope?.user === undefined ||
-				scope.user !== unkept.authority.user
+				!sameSession(scope, unkept.authority)
 			) {
 				throw error;
 			}

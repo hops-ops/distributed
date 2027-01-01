@@ -45,8 +45,9 @@ pub struct OidcConfig {
     pub require_role: bool,
     pub claim_map: ClaimMapConfig,
     /// Signed claim paths that participate in the durable command principal
-    /// partition. Every configured claim must be present as a portable,
-    /// non-null JSON value before a bearer identity can enter causal dispatch.
+    /// partition, and in the tenant that an answer names to a client. Every
+    /// configured claim must be present as a portable, non-null JSON value before a
+    /// bearer identity can enter causal dispatch.
     pub principal_tenant_claims: Vec<String>,
     /// Static JWKS JSON for tests / offline (skips network).
     pub static_jwks: Option<String>,

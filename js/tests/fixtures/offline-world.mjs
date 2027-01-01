@@ -179,6 +179,11 @@ const split = (query) => {
 	return [name, Number(number)];
 };
 
+/** A session is that of a user, or of one in a tenant: `ada` or `ada@north`. */
+export const userOf = (session) => session?.split('@')[0] ?? null;
+/** The same of what says so in two parts: a scope, the owner of a copy, or a command. */
+export const sessionOf = ({ user, tenant }) => user && [user, tenant?.replace('tenant:', '')].filter(Boolean).join('@');
+
 const artifacts = new Map();
 export function artifact(query, schema) {
 	const [name, number] = split(query);
@@ -202,7 +207,7 @@ export function artifact(query, schema) {
 	return artifacts.get(key);
 }
 
-/** The service: the rows of every user, and what each query answers. */
+/** The service: the rows of every session, and what each query answers. */
 export class Service {
 	schema = 'schema-1';
 	role = 'member';
@@ -248,13 +253,14 @@ export class Service {
 		rows[table].set(id, { ...row, live: false, revision: row.revision + 1 });
 	}
 
-	scope(user) {
+	scope(session) {
+		const [user, tenant] = session?.split('@') ?? [session];
 		return {
 			protocolVersion: DISTRIBUTED_PROTOCOL_VERSION,
 			schemaHash: this.schema,
 			authorizationGeneration: `rights:${this.role}`,
-			cacheScope: `cache:${user}:${this.role}:${this.schema}`,
-			...(this.names() ? { user } : {})
+			cacheScope: `cache:${session}:${this.role}:${this.schema}`,
+			...(this.names() ? { user, ...(tenant && { tenant: `tenant:${tenant}` }) } : {})
 		};
 	}
 
@@ -373,7 +379,7 @@ export class World {
 	profile = new FakeProfile();
 	service = new Service();
 	online = true;
-	/** The user of the browser's session cookie, shared by every tab. */
+	/** The session of the browser's cookie, shared by every tab. */
 	session = 'ada';
 	pages = new Set();
 	/** What became of every request of every page, in the order the pages heard it. */
@@ -459,7 +465,7 @@ export class Page {
 		const { profile, service } = world;
 		this.tab = profile.tab(options.missing);
 		this.schema = service.schema;
-		this.user = 'user' in options ? options.user : world.session;
+		this.user = 'user' in options ? options.user : userOf(world.session);
 		this.models = options.models ?? OPTED_IN;
 		const { tab } = this;
 		this.replica = createDistributedReplica({

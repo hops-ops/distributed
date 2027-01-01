@@ -55,11 +55,12 @@ type QueueHost = Readonly<{
 	/** Have the copy hold what the replica takes in by then. */
 	save(): Promise<unknown>;
 	/*
-	 * The database. Each of these yields `undefined` if the store ends. One that was called
-	 * before that is done all the same, unless the epoch is another.
+	 * The database. Each of these yields `undefined` if the store ends, and `take` while it
+	 * is not known whose session this is. One that was called before the store ends is done
+	 * all the same, unless the epoch is another.
 	 */
 	keep(
-		command: Omit<KeptCommand, 'order' | 'user'> & Partial<Pick<KeptCommand, 'order'>>
+		command: Omit<KeptCommand, 'order' | 'user' | 'tenant'> & Partial<Pick<KeptCommand, 'order'>>
 	): Promise<number | undefined>;
 	take(sends: (command: KeptCommand) => boolean): Promise<readonly KeptCommand[] | undefined>;
 	settle(
@@ -266,7 +267,7 @@ export class CommandQueue implements ReplicaCommandQueue {
 
 	/* What the store tells. */
 
-	/** All commands of the user that are on the disk. */
+	/** All commands of the session that are on the disk. */
 	adopt(commands: readonly KeptCommand[]): void {
 		if (this.#closed) return;
 		this.#host.left.value = false;
@@ -429,7 +430,7 @@ export class CommandQueue implements ReplicaCommandQueue {
 	}
 
 	/** One that is on the disk, and that nobody here waits for. */
-	#restore({ commandId, name, input, sent, order }: Omit<KeptCommand, 'user'>): Entry {
+	#restore({ commandId, name, input, sent, order }: KeptCommand): Entry {
 		const entry = this.#enter(commandId, input, async (kept, signal) => {
 			const caller = this.#host.caller();
 			if (caller === undefined) throw new ReplicaCommandRuntimeError('REPLICA_COMMAND_DISPOSED');

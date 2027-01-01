@@ -1430,6 +1430,84 @@ mod client_surface_parity_tests {
         }
     }
 
+    /// A client that keeps something for later asks by it, and by the user, whether this is
+    /// the same session again, with whatever rights, or another one.
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn an_answer_names_the_tenant_of_its_user_which_nothing_else_changes() {
+        let named = async |engine: &GraphqlEngine, variables: &[&str], claims: &[&str]| {
+            let mut session = Session::new();
+            session.set("x-roles", "user");
+            for variable in variables {
+                let (name, value) = variable.split_once('=').unwrap();
+                session.set(name, value);
+            }
+            let claims = claims.iter().map(|claim| {
+                let (path, value) = claim.split_once('=').unwrap();
+                (path.to_string(), serde_json::json!(value))
+            });
+            let mut request = Request::new("{ __typename }").data(VerifiedPrincipal::oidc(
+                "https://issuer.example".into(),
+                "ada".into(),
+                Vec::new(),
+                claims.collect(),
+                None,
+            ));
+            // Also where it is not the session that the request was prepared for.
+            if session.get("elsewhere").is_some() {
+                let scope = async_graphql::value!({ "cacheScope": "v1.cache-scope.other" });
+                request.extensions.insert("distributed".into(), scope);
+            }
+            let envelope = distributed_extension(&engine.execute(&session, request).await);
+            (envelope["tenant"].clone(), envelope["cacheScope"].clone())
+        };
+        let engine = protocol_engine("public/graphql");
+        let ada = ["x-user-id=ada", "x-org-id=north"];
+        let (tenant, scope) = named(&engine, &ada, &[]).await;
+        assert!(OpaqueProtocolToken::parse(tenant.as_str().unwrap()).is_ok());
+        let refused = named(&engine, &[&ada[..], &["elsewhere=yes"]].concat(), &[]).await;
+        assert_eq!(refused, (tenant.clone(), scope.clone()));
+
+        // Other rights, another email, and a deployment with another policy.
+        let other_policy = policy_protocol_engine("public/graphql", "x-region");
+        for (engine, more) in [
+            (&engine, "x-roles=anonymous"),
+            (&engine, "x-email=ada@south.example"),
+            (&other_policy, "x-region=eu"),
+        ] {
+            let (same, other) = named(engine, &[&ada[..], &[more]].concat(), &[]).await;
+            assert_eq!(same, tenant, "{more}");
+            assert_ne!(other, scope, "{more}");
+        }
+
+        // Each of what tells a tenant does.
+        let mut tenants = vec![tenant.to_string()];
+        for (variables, claims) in [
+            (&["x-user-id=ada", "x-org-id=south"][..], &[][..]),
+            (&ada, &["region=eu"]),
+            (&ada, &["region=us"]),
+            (&["x-user-id=ada"], &["region=eu"]),
+            (&["x-user-id=ada"], &["org=eu"]),
+        ] {
+            let (tenant, _) = named(&engine, variables, claims).await;
+            assert!(tenant.is_string(), "{variables:?} {claims:?}");
+            tenants.push(tenant.to_string());
+        }
+        assert_eq!(
+            tenants.iter().collect::<BTreeSet<_>>().len(),
+            6,
+            "{tenants:?}"
+        );
+
+        for none in [
+            &["x-user-id=ada"][..],
+            &["x-user-id=ada", "x-org-id="],
+            &["x-org-id=north"],
+        ] {
+            assert!(named(&engine, none, &[]).await.0.is_null(), "{none:?}");
+        }
+    }
+
     /// What a request is answered that was prepared in some other session.
     #[cfg(feature = "sqlite")]
     async fn refusal_of_another_session(engine: &GraphqlEngine, document: &str) -> Response {

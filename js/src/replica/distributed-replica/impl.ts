@@ -694,7 +694,7 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 			);
 		}
 		// Whose rows these are only an answer of the server says, not a state.
-		const { user: _, ...scope } = established;
+		const { user: _, tenant: __, ...scope } = established;
 		const reachable = reachableConfirmedState(
 			this.#engine.extract(),
 			this.#renderedOperations,
