@@ -118,9 +118,10 @@ def main():
                     line += f"{part(times, .5):6.1f} p90 {part(times, .9):6.1f} n{len(some):<3} | "
             print(line)
         box = (lambda trial: [edge(trial)]) if attack == "edge" else (lambda trial: [int(trial["ms"] // 4)])
-        for start in range(-40, 60, 20) if attack == "edge" else range(int(low), 50, 20):
-            some = [trial for trial in trials if start <= trial["aim"] < start + 20]
-            show(f"aimed at {start:+} to {start + 20:+} ms", box, by(some, lambda trial: trial["happening"]), rng)
+        spans = [(-40, 0), (0, 20), (0, 40), (20, 50)] if attack == "edge" else [(low, 60), (-20, 20), (0, 50)]
+        for start, end in spans:
+            some = [trial for trial in trials if start <= trial["aim"] < end]
+            show(f"aimed at {start:+.0f} to {end:+.0f} ms", box, by(some, lambda trial: trial["happening"]), rng)
     elif attack == "many":
         for trial in trials:
             trial["waits"] = [seen - trial["own"][0] for seen in trial["seen"]]
@@ -140,7 +141,7 @@ def main():
             early = lambda trial: sum(seen < trial["herald"] - lead for seen in trial["seen"])
             shares = [f"{name} {sum(early(t) > 0 for t in some)}/{len(some)}" for name, some in sorted(groups.items())]
             print(f"  probes in which a read showed the change more than {lead} ms before the herald:", ", ".join(shares))
-        early = lambda trial: sum(seen < trial["herald"] - 0.5 for seen in trial["seen"])
+        early = lambda trial: sum(seen < trial["herald"] for seen in trial["seen"])
         show("before the herald", lambda trial: [min(early(trial), 3)], groups, rng)
     else:
         for trial in trials:
