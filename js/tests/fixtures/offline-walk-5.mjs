@@ -16,8 +16,11 @@
  *   given under the rights that the server has told, and while a store is open;
  * - a query that shows such a row was lost itself, not because it was redirected,
  *   and nothing was answered since;
- * - a query that got no answer is not asked for again within two seconds, unless
- *   the page or its user had a reason to, and then once;
+ * - a query that got no answer is asked for again after a pause, which doubles each
+ *   time, also when the page left it meanwhile and shows it again;
+ * - while nothing is answered over HTTP, a query is asked for in ten minutes as often
+ *   as its schedule allows, a live one once more for each time its socket is lost, and
+ *   its stream is hardly ever begun anew on a socket that is there;
  * - the disk holds the rows of its owner alone, given under the owner's rights;
  * - after a sign-out that began at the server there is no copy until somebody
  *   signs in;
@@ -31,10 +34,12 @@ import { ASKED, LIFETIME, World } from './offline-world.mjs';
 const json = JSON.stringify;
 const ENDPOINT = 'http://service/graphql';
 const WALKED = ['all', 'count', 'notes', 'open', 'secrets'];
-/** The store asks for a query again after two seconds, and later still. */
-const PAUSE = 1_900;
-/** How often in a minute at most, if a live stream that ends has it asked for too. */
-const MOST = 14;
+/** The pause after so many requests in a row that got no answer; jitter may halve it. */
+const pauseAfter = (tries) => Math.min(60_000, 2_000 * 2 ** (tries - 1));
+/** At 0, 1, 3, 7, 15, 31 and 61 seconds and then every 30: with the most jitter there is. */
+const MOST_IN_TEN_MINUTES = 24;
+/** Once for the network that is there again, and once for the date of the copy. */
+const MOST_STREAMS = 2;
 const texts = (data) => json(data ?? {}).match(/(?:ada|bob)\/[^"]+/g) ?? [];
 const nameIn = (document) => /^\w+ (\w+)/.exec(document)[1];
 
@@ -51,6 +56,17 @@ export function random(seed) {
 		chance: (probability) => next() < probability,
 		pick: (values) => values[Math.floor(next() * values.length)]
 	};
+}
+
+/** How often something happened to each query. */
+class Tally {
+	#times = new Map();
+	add(what, query) {
+		this.#times.set(`${what} ${query}`, this.of(what, query) + 1);
+	}
+	of(what, query) {
+		return this.#times.get(`${what} ${query}`) ?? 0;
+	}
 }
 
 function liveFrame(answer) {
@@ -82,9 +98,10 @@ export function outgrown({ records, indexes }, replica) {
  * end some time after its status, or break off. `timeouts`: the `fetch` of the
  * application gives up by itself. `nested`: a store may be opened while another
  * takes the place of one. `leaves`: pages begin to be left, and stay: what is
- * lost in the 30 seconds after that is no reason to show the copy. `lasting`: in the end there is no network for a long
- * time, and every page has to show what the disk had for it when it opened its
- * store, unless the last word of the server on it was a failure, a list of it has
+ * lost in the 30 seconds after that is no reason to show the copy. `lasting`: in the
+ * end no request is answered for a long time, but sockets are, if it is `requests`.
+ * If it is `network`, every page has to show what the disk had for it when it opened
+ * its store, unless the last word of the server on it was a failure, a list of it has
  * {@link outgrown} what was stored, or the page has another token than before:
  * whose that is nobody knows until a server answers.
  */
@@ -96,11 +113,11 @@ export async function walk(
 		timeouts = false,
 		nested = false,
 		leaves = false,
-		lasting = false,
+		lasting,
 		stats = {}
 	} = {}
 ) {
-	const [step, wait] = [random(seed), random(~seed)];
+	const [step, wait, jitter] = [random(seed), random(~seed), random(seed ^ 0x5bd1e995)];
 	const world = new World();
 	const { profile, service } = world;
 	const count = (name) => (stats[name] = (stats[name] ?? 0) + 1);
@@ -182,26 +199,46 @@ export async function walk(
 		if (profile.clock.now() - known.left >= 30_000) known.lost.set(query, (order += 1));
 	};
 	/** Something else than the store has the page ask again. */
-	const nudge = (known) => known.asked.clear();
+	const nudge = (known) => {
+		known.asked.clear();
+		// What it asks for may come just before the next turn.
+		for (const [query, left] of known.spare) if (left === 0) known.spare.delete(query);
+	};
 	/** Nothing but time, or a nudge, has a query without an answer asked for again. */
 	const pace = (known, query) => {
-		const { page, asked, unanswered } = known;
+		const { page, asked, spare, tally } = known;
+		tally?.add('requests', query);
 		const now = profile.clock.now();
 		const rights = json(page.replica.scope);
 		let before = asked.get(query);
 		if (before?.rights !== rights) before = undefined;
-		const times = [...(before?.times ?? []), now].filter((at) => at > now - 60_000);
-		const early = before !== undefined && unanswered.has(query) && now - before.times.at(-1) < PAUSE;
-		// What a nudge asks for may come just before the next turn.
-		const spare = (before?.spare ?? 1) - Number(early && !known.live.has(query));
-		asked.set(query, { rights, times, spare });
-		if (spare < 0) fail(`${query} is asked for again without a pause`);
-		if (times.length > MOST) fail(`${query} is asked for ${times.length} times in a minute`);
+		const { tries, at } = before ?? { tries: 0, at: -Infinity };
+		const pause = pauseAfter(tries);
+		if (now - at >= pause / 2 - 100) {
+			const goesOn = now - at <= pause + 100;
+			asked.set(query, { rights, tries: goesOn ? tries + 1 : 1, at: now });
+			return;
+		}
+		const left = spare.get(query) ?? 1;
+		if (left === 0) return fail(`${query} is asked for again ${now - at} ms after try ${tries}`);
+		spare.set(query, left - 1);
+	};
+	/** Its last request was answered, or its stream. */
+	const answered = (known, query) => void known.asked.delete(query);
+	/** The socket is gone, so each live query is read once more as it opens again. */
+	const severed = (known) => {
+		for (const query of known.live) {
+			known.tally?.add('severed', query);
+			known.spare.set(query, (known.spare.get(query) ?? 1) + 1);
+		}
 	};
 	/** `answer` after its status, whole or not. */
 	const reply = (known, query, answer, status = 200) => {
 		known.unanswered.delete(query);
-		if (!bodies) return Response.json(answer, { status });
+		if (!bodies) {
+			answered(known, query);
+			return Response.json(answer, { status });
+		}
 		const breaks = wait.chance(0.25);
 		const text = new TextEncoder().encode(json(answer));
 		return new Response(
@@ -210,6 +247,7 @@ export async function walk(
 					profile.work(async () => {
 						await transit();
 						if (!breaks && world.online) {
+							answered(known, query);
 							controller.enqueue(text);
 							return controller.close();
 						}
@@ -233,6 +271,8 @@ export async function walk(
 		const known = { page, user: null, given: new Set(), heard: 0, left: -Infinity, sent: new Map() };
 		/** When each query was lost last, and when it was asked for. */
 		Object.assign(known, { lost: new Map(), asked: new Map(), live: new Set() });
+		/** How often it may be asked for besides, if not once. */
+		known.spare = new Map();
 		/** The queries whose last request got no whole answer. */
 		known.unanswered = new Set();
 		known.token = bearer && world.session !== null ? mint(world.session) : 'none';
@@ -244,9 +284,13 @@ export async function walk(
 			constructor() {
 				void this.#open();
 			}
+			#lost(code = 1006) {
+				if (!this.closed) severed(known);
+				this.onclose?.({ code });
+			}
 			async #open() {
 				await profile.work(transit);
-				if (!world.online || !page.tab.alive) return this.onclose?.({ code: 1006 });
+				if (!world.online || !page.tab.alive) return this.#lost();
 				if (!bearer) this.user = world.session;
 				this.onopen?.({});
 			}
@@ -254,8 +298,9 @@ export async function walk(
 				void profile.work(async () => {
 					await transit();
 					if (!page.tab.alive || this.closed) return;
-					if (!world.online) return this.onclose?.({ code: 1006 });
+					if (!world.online) return this.#lost();
 					if (message.type === 'next' && this.subscriptions.has(message.id)) {
+						answered(known, this.subscriptions.get(message.id));
 						hear(known, 'a frame');
 						give(known, message.payload);
 					}
@@ -271,7 +316,7 @@ export async function walk(
 							await transit();
 							if (!page.tab.alive || this.closed) return;
 							if (world.online) hear(known, 'a 4401');
-							this.onclose?.({ code: world.online ? 4401 : 1006 });
+							this.#lost(world.online ? 4401 : 1006);
 						});
 					}
 					this.#reply({ type: 'connection_ack' });
@@ -279,6 +324,7 @@ export async function walk(
 				if (type === 'complete') this.subscriptions.delete(id);
 				if (type !== 'subscribe') return;
 				this.subscriptions.set(id, nameIn(payload.query));
+				known.tally?.add('streams', this.subscriptions.get(id));
 				this.push(id);
 			}
 			push(id) {
@@ -317,7 +363,7 @@ export async function walk(
 					if (id === undefined && !signal?.aborted) known.unanswered.add(query);
 					throw new DOMException('it takes too long', 'TimeoutError');
 				}
-				if (!world.online || wait.chance(0.15)) return fails();
+				if (!world.online || world.dead || wait.chance(0.15)) return fails();
 				const session = sessionOf(headers);
 				const away = session === null && proxy === 'redirects';
 				if ((away || moved) && redirect === 'manual') {
@@ -376,7 +422,7 @@ export async function walk(
 			webSocket: Socket,
 			replica: {
 				scheduler: { now: () => profile.clock.now(), setTimeout, clearTimeout },
-				random: () => 0
+				random: () => jitter.below(1_000) / 1_000
 			}
 		});
 		page.replica = client.replica;
@@ -408,9 +454,27 @@ export async function walk(
 			count('nested');
 			page.offline = within;
 		}
+		if (step.chance(0.5)) swap(known);
+	};
+	/**
+	 * A page that shows something else while the copy is on the screen: another view of
+	 * the same query, or one without it. The view before ends first, as effects do.
+	 */
+	const swap = ({ page }) => {
+		const [query, stays] = [step.pick(WALKED), step.chance(0.5)];
+		let was = page.state.unconfirmed;
+		page.offline.subscribe(({ unconfirmed }) => {
+			if (unconfirmed === was) return;
+			was = unconfirmed;
+			queueMicrotask(() => {
+				if (!page.tab.alive || (unconfirmed && !page.queries.includes(query))) return;
+				count('swapped');
+				page.leave(query);
+				if (stays || !unconfirmed) page.render(query);
+			});
+		});
 	};
 	const show = (known, query, live) => {
-		nudge(known);
 		known.live[live ? 'add' : 'delete'](query);
 		known.page.render(query, { live });
 	};
@@ -452,6 +516,11 @@ export async function walk(
 		show() {
 			const known = some();
 			if (known !== undefined) show(known, step.pick(WALKED), step.chance(0.4));
+		},
+		/** Another view, without a query of this one. */
+		turn() {
+			const known = some();
+			if (known !== undefined) known.page.leave(step.pick(WALKED));
 		},
 		focus() {
 			for (const { page } of pages) if (step.chance(0.6)) page.tab.dispatch('visibilitychange');
@@ -530,7 +599,7 @@ export async function walk(
 		},
 		wait: () => world.advance(step.pick([500, ASKED, ASKED, LIFETIME / 2 + 1]))
 	};
-	const often = { visit: 6, reopen: 8, show: 5, focus: 4, refresh: 6, open: 4, close: 2, command: 3, network: 4, edit: 3 };
+	const often = { visit: 6, reopen: 8, show: 6, turn: 5, focus: 4, refresh: 6, open: 4, close: 2, command: 3, network: 4, edit: 3 };
 	const deck = Object.entries({
 		...often, rights: 1, proxy: 2, move: 1, failing: 1, signOut: 2, signIn: 4, kill: 2, wait: 5,
 		...(bearer ? { expire: 3 } : {}),
@@ -545,12 +614,28 @@ export async function walk(
 			for (const known of pages) judge(known);
 		} else for (let turns = step.below(40); turns > 0; turns -= 1) await macrotask();
 	}
-	if (lasting && broken === undefined) {
-		world.online = false;
+	if (lasting !== undefined && broken === undefined) {
+		world.online = lasting === 'requests';
+		world.dead = true;
+		for (const known of pages) known.tally = new Tally();
 		await world.advance(10 * 60_000);
 		for (const known of pages) {
 			judge(known);
-			const { page, user } = known;
+			const { page, user, tally } = known;
+			const within = page.offline?.get().status === 'on';
+			for (const query of within ? WALKED : []) {
+				const [requests, streams, severed] = ['requests', 'streams', 'severed'].map((what) => tally.of(what, query));
+				for (const [what, times, most] of [
+					['requests', requests, MOST_IN_TEN_MINUTES],
+					['streams', streams, MOST_STREAMS]
+				]) {
+					stats[what] = Math.max(stats[what] ?? 0, times - severed);
+					if (times > most + severed) {
+						fail(`${times} ${what} for ${query} in ten minutes, and its socket was lost ${severed} times`);
+					}
+				}
+			}
+			if (lasting === 'requests') continue;
 			const { copy, stored } = world;
 			if (page.offline?.get().status !== 'on' || copy?.user !== user) continue;
 			const { scope } = page.replica;
