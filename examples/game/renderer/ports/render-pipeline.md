@@ -103,20 +103,52 @@ screen budget prepares the passes before playback.
 Select **B → Play & sound → Camera** to change the framing. Share a view
 by copying its URL. The vertical field of view stays at 0.93 radians
 (53.3°) on foot. A wider viewport reveals more of the street on both
-sides. These measurements use level ground and an unobstructed camera.
+sides. The table gives the projection of an upright character on level
+ground at the camera's follow point, with a clear view.
 
 | Camera | Boom | Eye height | Downward pitch | Right offset | Height of a 1.8 m character |
 |---|---:|---:|---:|---:|---:|
-| `camera=exploration` (default) | 3.7 m | 1.82 m | 7.7° | 48 cm | 46.7% |
+| `camera=exploration` (default), standing or walking | 2.85 m | 1.79 m | 7.7° | 35 cm | 59.6% |
+| Exploration, sustained run | 3.10 m | 1.83 m | 7.7° | 38 cm | 55.0% |
 | `camera=combat` | 5.6 m | 2.26 m | 10.3° | 38 cm | 30.8% |
 | `camera=overview` | 12.8 m | 4.35 m | 16.3° | centred | 13.5% |
 
-The camera eases between presets. Dragging or zooming takes control of
-the orbit. The shoulder camera leads movement by up to 28 cm and pulls
-in beside standing walls. Reduced motion snaps to a preset and removes
-the lead. The low, centred `camera=close` framing remains available for
-terrain demos. Replays store the framing with the orbit and accept
-recordings made with the original eight camera values.
+The camera eases between presets. Exploration responds to the player's
+speed in metres per second. Its boom stays at 2.85 m through a 2.5 m/s
+walk, then eases to 3.10 m at full running speed (5 m/s). Follow
+smoothing and movement anticipation leave the player about 10 cm ahead
+of the follow point on a straight run away from the camera. In a 30 fps
+run this puts a 1.8 m subject at 53.3% of screen height. Dragging
+controls the orbit angle. Wheel zoom takes ownership of the radius until
+a preset is selected again. Zooming inward allows deliberate close-ups
+as near as 1.95 m in Exploration, with gradual depth of field below 2.78 m.
+The ordinary walking and running camera keeps scenery in focus. The
+shoulder camera leads movement by up to 28 cm and pulls in beside
+standing walls. Reduced motion snaps to a stable preset radius and
+removes the lead. The low, centred `camera=close` framing remains
+available for terrain demos. Replays store the framing and zoom state
+with the orbit and accept both eight-value and historical fifteen-value
+camera samples.
+
+### Light and movement at street level
+
+In cinematic Habitats, Vesper skin and clothing receive a cooler sky and
+less light from the ground. Four samples around the feet in the wide
+shadow map pick up reflected sunlight from exposed pavement. The room
+and canopy masks attenuate this outdoor contribution. Folds on the
+game shirt follow its sewn pattern and arm motion. The fitting room
+keeps its studio lights and fine mesh.
+
+Coppercross streets use a common pattern for wear, roughness and water.
+Rain gathers in low patches beside the kerb and drains at the grates.
+In meadows the blades and the ground share a density pattern so gaps
+reveal soil. Check both with the game clock held steady when comparing
+changes to materials.
+
+On foot, nearby sidewalk residents can turn toward a passerby, nod or
+check the road while waiting. Only the closest twelve retained residents
+and the local player take part. These poses leave routes, collisions and
+the network state unchanged. Reduced motion disables them.
 
 ### Rendering options
 

@@ -19,18 +19,36 @@ fn kerbside(p:vec2<f32>)->f32 {
     return length(max(corner,vec2(0.)))-1.;
 }
 
+struct StreetFinish {
+    color:vec3<f32>,
+    roughness:f32,
+    metalness:f32,
+    film:vec2<f32>,
+}
+var<private> street_finish:StreetFinish;
+
+// The slab's subtle aggregate tint also carries the block coordinates modulo
+// 32 (architecture/city/street.rs). Grain and damp patches cross room seams
+// in this chart, irrespective of the changing origin of the scene.
+fn street_chart(p:vec2<f32>,pigment:vec3<f32>)->vec2<f32> {
+    return p+40.*round((pigment.rg-vec2(.4921875,.45703125))*2048.);
+}
+
 // A six-metre carriageway in the heritage quarter. The radius at each
 // corner matches street::KERB. Distance is measured in metres so markings,
 // aggregate and cast joints keep their scale even from a sixth-floor window.
 // The ground is flat, but one looks down on a road that lies lower than what people
 // walk on: `slant` is how far the eye's ray goes aside for each metre down.
-fn street(at:vec2<f32>,apron:vec2<f32>,c:vec3<f32>,slant:vec2<f32>)->vec3<f32>{
+fn street(at:vec2<f32>,apron:vec2<f32>,c:vec3<f32>,slant:vec2<f32>,pigment:vec3<f32>,wet:f32)->StreetFinish{
     let aa=max(.001,.52*max(apron.x,apron.y));
     const STEP=.065;
     let out=kerbside(at);
     let low=kerbside(at+slant*STEP);
     let p=select(at,at+slant*STEP,out>0.);
-    let q=select(p,p.yx,abs(p.x)>abs(p.y));
+    let chart=street_chart(p,pigment);
+    let across=abs(p.x)>abs(p.y);
+    let q=select(p,p.yx,across);
+    let way=select(chart,chart.yx,across);
     let lane=abs(q.x);
     let along=abs(q.y);
     let r=select(out,max(low,0.),out>0.);
@@ -40,24 +58,30 @@ fn street(at:vec2<f32>,apron:vec2<f32>,c:vec3<f32>,slant:vec2<f32>)->vec3<f32>{
     var fines=0.;
     var stone=0.;
     if aa<.014 {
-        let grit=magma_hash(floor(p*114.));
+        let grit=magma_hash(floor(chart*114.));
         fines=(grit.x-.5)*(1.-smoothstep(.002,.014,aa));
     }
     if aa<.058 {
-        stone=(magma_noise(p*32.7)-.5)*(1.-smoothstep(.008,.058,aa));
+        // Set the grain off-axis from the paving grid. Its variation is
+        // finer than the mottling left by the binder and wheel paths.
+        let aggregate=mat2x2(35.,19.,-19.,35.)*chart;
+        stone=(magma_noise(aggregate)-.5)*(1.-smoothstep(.006,.043,aa));
     }
-    let porous=magma_noise(p*7.71);
-    let cloud=magma_noise(p*.62);
-    let weather=magma_noise(p*1.91);
+    let porous=magma_noise(chart*7.71);
+    let cloud=magma_noise(chart*.62);
+    let weather=magma_noise(chart*1.91);
     let dirt=.44*weather+.41*cloud+.15*porous;
     // Portland cement flags. Warm variations at the pour, fine broom
     // strokes, tool marks along the lips and weed-stained expansion joints.
-    let cell=p*vec2(.8,1.);
+    let cell=chart*vec2(.8,1.);
     let casting=magma_hash(floor(cell));
     let kerb=city_line(r+.073,.106,aa);
     let saw=city_line(fract(along*1.25)-.5,.012,aa*1.25);
     // Granite, rubbed dark by tyres along its edge.
     let granite=vec3(.500,.485,.460)*(.80+.30*casting.y+.19*weather-.46*saw+.40*stone+.30*fines);
+    let edge_stain=exp(-max(-r-.10,0.)/(.08+.19*cloud))*smoothstep(.40,.72,.57*weather+.43*porous);
+    let sidewalk_damp=wet*(.22+.24*weather+.38*edge_stain);
+    let cement_rough=mix(.83+.08*(weather-.5),.67,kerb);
     // Well away from the kerb there is no contribution from the other
     // material. Keep both calculations within the antialiased transition.
     var cement=vec3(0.);
@@ -69,7 +93,7 @@ fn street(at:vec2<f32>,apron:vec2<f32>,c:vec3<f32>,slant:vec2<f32>)->vec3<f32>{
         let lip=city_line(cut-.043,.006,aa);
         var broom=0.;
         if aa<.007 {
-            broom=(magma_hash(vec2(floor(cell.x),floor(p.y*211.))).x-.5)*(1.-smoothstep(.001,.007,aa));
+            broom=(magma_hash(vec2(floor(cell.x),floor(chart.y*211.))).x-.5)*(1.-smoothstep(.001,.007,aa));
         }
         let fracture=city_line(fract(cell.x)-.35-.21*fract(cell.y)-.14*(weather-.5)-.055*(porous-.5),.003,aa);
         let chip=fracture*step(.86,casting.y)*(1.-smoothstep(.016,.067,aa));
@@ -79,32 +103,55 @@ fn street(at:vec2<f32>,apron:vec2<f32>,c:vec3<f32>,slant:vec2<f32>)->vec3<f32>{
         // Faint dark fans under roof edges and a wider gutter at the lip.
         cement*=1.-.29*smoothstep(4.35,5.72,lane);
         // Moss in the joints that nobody walks on, chewing gum, and what was spilt.
-        cement=mix(cement,vec3(.085,.105,.045),.75*joint*smoothstep(.42,.62,weather)*smoothstep(4.4,5.6,lane));
+        cement=mix(cement,vec3(.095,.110,.063),.42*joint*smoothstep(.55,.72,weather)*smoothstep(4.5,5.8,lane));
+        // Grime accumulates on the edge and in the adjacent cut joints.
+        // Scattered warm stains break the straight line of the kerb.
+        cement=mix(cement,vec3(.243,.216,.171)*(.82+.2*porous),(.32+.13*joint)*edge_stain);
         var gum=0.;
         if aa<.016 {
-            let spat=magma_hash(floor(p*3.1)+7.);
-            gum=city_line(length(fract(p*3.1)-.2-.6*spat)/3.1,.007+.010*spat.y,aa)*step(.62,magma_hash(floor(p*3.1)+31.).x)*(1.-smoothstep(.004,.016,aa));
+            let spat=magma_hash(floor(chart*3.1)+7.);
+            gum=city_line(length(fract(chart*3.1)-.2-.6*spat)/3.1,.007+.010*spat.y,aa)*step(.62,magma_hash(floor(chart*3.1)+31.).x)*(1.-smoothstep(.004,.016,aa));
         }
-        cement*=1.-.42*gum-.20*smoothstep(.60,.74,magma_noise(p*.93+19.))*smoothstep(.35,.6,porous);
-        cement=mix(cement,granite*(1.-.30*exp(-abs(r)/.03)),kerb);
+        cement*=1.-.42*gum-.20*smoothstep(.60,.74,magma_noise(chart*.93+19.))*smoothstep(.35,.6,porous);
+        let rubbed_lip=city_line(r+.025,.035,aa)*smoothstep(.58,.88,porous);
+        cement=mix(cement,granite*(1.-.30*exp(-abs(r)/.03))*(1.+.14*rubbed_lip-.21*edge_stain),kerb);
     }
-    if road<=0. {return cement;}
+    if road<=0. {return StreetFinish(cement,cement_rough,0.,vec2(sidewalk_damp,0.));}
     // Rolled asphalt. The tar between the two tyre tracks retains its
     // colour. Polished wheel paths and old utility patches catch the rain.
-    let tracks=city_line(abs(lane-1.49)-.766,.153,.18)*smoothstep(3.5,6.3,along);
+    let wheel_zone=city_line(abs(lane-1.49)-.766,.19,.17);
+    let tracks=wheel_zone*smoothstep(3.5,6.3,along);
     let seam=city_line(q.x-1.78-.073*(weather-.5)-.06*stone,.013,aa);
-    let repair=city_box(p-vec2(-1.87,10.42)+.055*(porous-.5),vec2(.53,1.683),aa);
-    let tar=.8+.16*cloud+.13*weather+.097*porous+.251*stone+.211*fines;
-    var wearing=mix(vec3(.184,.195,.207),vec3(.227,.214,.196),dirt)*tar;
-    wearing*=1.-.14*tracks-.17*repair-.29*seam*smoothstep(7.,10.,along);
-    wearing=mix(wearing,c*.49,.17);
+    // A few trenches and resurfaced patches, offset along each half-lane.
+    // Their widths and placement vary with the block; no tile grid shows.
+    let segment=way.y/4.8;
+    let half_lane=2.*round((way.x-q.x)/40.)+step(0.,q.x);
+    let patch_seed=magma_hash(vec2(half_lane,floor(segment))+vec2(13.,31.)+f32(across)*19.);
+    let patch_center=.85+1.36*patch_seed.x;
+    let patch_extent=vec2(.19+.42*patch_seed.y,.48+1.19*patch_seed.x);
+    let patch_point=vec2(lane-patch_center,(fract(segment)-.5)*4.8+.55*(patch_seed.y-.5))+.052*(porous-.5);
+    let repaired=step(.72,patch_seed.y)*smoothstep(6.4,7.5,along)*(1.-smoothstep(18.,19.8,along));
+    let repair=city_box(patch_point,patch_extent,aa)*repaired;
+    let repair_seam=max(0.,city_box(patch_point,patch_extent+vec2(.018),aa)-city_box(patch_point,patch_extent-vec2(.014),aa))*repaired;
+    // Mineral aggregate shows through the binder where the traffic abrades
+    // it. Fine, bright flecks disappear smoothly before they become pixels.
+    let polished=tracks*(.32+.68*weather);
+    let exposed=smoothstep(.48,.78,.62*weather+.38*porous)*(.32+.68*polished);
+    let gravel=smoothstep(.025,.23,stone)*(.27+.73*exposed);
+    let tar=.86+.09*cloud+.10*weather+.072*porous+.13*stone+.17*fines;
+    var wearing=mix(vec3(.184,.192,.201),vec3(.233,.221,.207),dirt)*tar;
+    wearing+=vec3(.048,.044,.038)*gravel+vec3(.024,.021,.017)*polished*exposed;
+    wearing*=1.-.08*tracks-.13*repair-.23*repair_seam-.24*seam*smoothstep(7.,10.,along)*smoothstep(.36,.63,cloud);
+    wearing=mix(wearing,c*.49,.13);
+    var rough=clamp(.84-.11*polished-.075*repair+.055*exposed,.68,.94);
+    var metal=0.;
     // Reclaimed stone setts at the loading bays. Stagger the courses,
     // bevel the edges and wear two tyre paths through the surface.
     let service=smoothstep(3.22,4.41,lane)*smoothstep(16.4,17.5,along);
     if service>0. {
         let row=vec2(lane,along)*vec2(5.,8.);
         let grid=vec2(row.x+.5*floor(row.y)+.044*(porous-.5),row.y);
-        let block=magma_hash(floor(grid));
+        let block=magma_hash(floor(grid)+floor(chart/40.)*vec2(13.,9.));
         let border=(.5-abs(fract(grid)-.5))*vec2(.2,.125);
         let lip_d=min(border.x,border.y);
         let wear=city_line(abs(along-18.55)-.78,.14,.23);
@@ -113,17 +160,24 @@ fn street(at:vec2<f32>,apron:vec2<f32>,c:vec3<f32>,slant:vec2<f32>)->vec3<f32>{
         let laid=brick*(1.-.43*join-.18*wear+.12*(block.y-.5));
         let surface=mix(laid,vec3(.239,.224,.208),smoothstep(.02,.08,aa));
         wearing=mix(wearing,surface*tar,service);
+        rough=mix(rough,.72,service);
     }
     // Brushed bands at the crossings and intermittent chalk-white lane
     // dividers. Paint abrades fastest on the wheel paths.
-    let band=city_line(along-4.72,.792,aa)*city_line(lane,2.684,aa);
-    let bars=city_line(fract((q.x+.34)/.68)-.5,.277,aa/.68);
+    let close=1.-smoothstep(.025,.11,aa);
+    let flaking=smoothstep(.60,.83,.72*porous+.28*weather+.13*wheel_zone);
+    let eroded=close*(.012+.034*wheel_zone)*flaking;
+    let band=city_line(along-4.72,.792-eroded,aa)*city_line(lane,2.684,aa);
+    let bars=city_line(fract((q.x+.34)/.68)-.5,.277-eroded/.68,aa/.68);
     let stripes=band*mix(bars,.554,smoothstep(.067,.26,aa));
-    let middle=city_line(lane,.047,aa)*city_line(fract(along*.25)-.46,.209,aa*.25)*smoothstep(6.,6.6,along);
-    let stopline=city_box(vec2(p.x*sign(p.y)+1.49,abs(p.y)-6.04),vec2(1.32,.091),aa);
+    let middle=city_line(lane,.047-.36*eroded,aa)*city_line(fract(along*.25)-.46,.209,aa*.25)*smoothstep(6.,6.6,along);
+    let stopline=city_box(vec2(p.x*sign(p.y)+1.49,abs(p.y)-6.04),vec2(1.32,.091)-vec2(.4,1.)*eroded,aa);
     let paint=max(stopline,max(middle,stripes));
-    let scuff=clamp(.57+.37*weather+.184*stone-.31*tracks-.19*step(.78,porous),0.,1.);
-    wearing=mix(wearing,vec3(.754,.726,.632)*tar,paint*scuff);
+    let wear=clamp(.84+.14*weather-.19*wheel_zone-.33*flaking*close+.08*stone,.38,.96);
+    // Abraded paint reveals the same asphalt aggregate below the coating.
+    let coat=paint*wear;
+    wearing=mix(wearing,vec3(.754,.726,.632)*tar*(.92+.11*porous),coat);
+    rough=mix(rough,mix(.81,.65,wear),coat);
     // Recessed iron inspection cover with rings, diamond tread and keyholes.
     let lid=p-vec2(1.08,-1.47);
     let d=length(lid);
@@ -134,6 +188,8 @@ fn street(at:vec2<f32>,apron:vec2<f32>,c:vec3<f32>,slant:vec2<f32>)->vec3<f32>{
         let rings=max(city_line(d-.354,.019,aa),city_line(d-.254,.012,aa));
         let slot=city_box(abs(lid)-vec2(.181,0.),vec2(.028,.053),aa);
         wearing=mix(wearing,vec3(.148,.137,.128)*(.76+.31*tread+.21*stone+.66*rings-.57*slot),hatch);
+        rough=mix(rough,.61,hatch);
+        metal=mix(metal,.38,hatch);
     }
     // Cast gutter with rain gullies, dirt in the low corners and narrow
     // highlights on the upstream edge of each bar.
@@ -143,14 +199,38 @@ fn street(at:vec2<f32>,apron:vec2<f32>,c:vec3<f32>,slant:vec2<f32>)->vec3<f32>{
     let grill=city_line(fract(grate_at*11.)-.5,.207,11.*aa)*city_line(r-.154,.106,aa);
     wearing*=1.-.19*gutter-.40*city_line(r,.028,aa)-.135*city_line(r-.282,.017,aa);
     // Rain leaves its silt along the kerb, most in the corners.
-    let silt=exp(-r/(.07+.16*cloud))*smoothstep(.25,.65,.6*weather+.5*porous);
-    wearing=mix(wearing,vec3(.120,.098,.068)*(.75+.5*stone+.4*fines),.85*silt);
+    let silt=exp(-max(r,0.)/(.065+.24*cloud))*smoothstep(.31,.72,.58*weather+.42*porous);
+    wearing=mix(wearing,vec3(.151,.122,.089)*(.82+.42*stone+.35*fines),.83*silt);
+    // Dirt washed into a gutter is darkest upstream of the grate. The
+    // baked slots remain legible, even under a narrow water film.
+    let sediment=exp(-abs(grate_at)/(.20+.25*weather))*gutter*smoothstep(.30,.72,cloud);
+    wearing=mix(wearing,vec3(.114,.095,.068),.34*sediment*(1.-iron));
     wearing=mix(wearing,vec3(.153,.141,.127)*(1.-.88*grill),iron);
+    rough=mix(rough,.57,iron);
+    metal=mix(metal,.40,iron*(1.-grill));
     // The side of the kerb, darker toward the road.
     let side=1.-smoothstep(-aa,aa,low);
     let deep=clamp(out/max(out-low,.001),0.,1.);
     wearing=mix(wearing,mix(granite*.62,vec3(.095,.080,.060),.25+.65*deep*deep),side);
-    return mix(cement,wearing,road);
+    rough=mix(rough,.75,side);
+    // Street drainage: rain wets the whole carriageway weakly but gathers
+    // in intermittent depressions just off the kerb and around repaired
+    // trenches. The grate throat drains, and elevated kerbs stay exposed.
+    var film=vec2(0.);
+    if wet>0. {
+        let low_spot=(r-.31)/(.25+.45*cloud);
+        let basin=low_spot*low_spot+.80*(1.-cloud)+.27*(1.-weather)+.05*(porous-.5);
+        let filling=smoothstep(.24,.87,wet);
+        let level=.075+.65*filling;
+        let feather=.034+.40*aa;
+        let puddle=(1.-smoothstep(level-feather,level+feather,basin))*smoothstep(.27,.71,wet);
+        let repaired_pool=repair*smoothstep(.62,.80,.72*weather+.28*porous)*smoothstep(.64,.98,wet)*.68;
+        let drained=smoothstep(.22,.60,abs(grate_at))*(1.-iron)*(1.-side);
+        let pool=max(puddle,repaired_pool)*drained*(1.-.65*hatch);
+        let damp=max(pool,wet*(.22+.23*weather+.15*cloud+.25*max(gutter,repair)+.14*silt));
+        film=vec2(mix(sidewalk_damp,damp,road),pool*road);
+    }
+    return StreetFinish(mix(cement,wearing,road),mix(cement_rough,rough,road),metal*road,film);
 }
 
 fn city_stock(p:vec2<f32>,pigment:vec3<f32>,aa:f32)->vec3<f32>{

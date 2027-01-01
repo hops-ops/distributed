@@ -165,6 +165,11 @@ impl Programs {
     ) -> Result<Self, String> {
         let surface = [
             around,
+            if material_guides {
+                include_str!("avatar/skylight.wgsl")
+            } else {
+                "fn vesper_air(s:VertexOut,m:LitSurface)->LitSurface{return without_sky(s,m,.48);}"
+            },
             match scatter {
                 Some(_) => include_str!("avatar/scattered.wgsl"),
                 None => "fn vesper_scatter(uv:vec2<f32>) {}",
@@ -861,6 +866,35 @@ impl Avatar {
                 },
                 dt,
                 attack,
+            );
+        }
+        let sidewalk = entity.sidewalk.filter(|_| {
+            !reduced
+                && on_foot
+                && entity.tumble == 0.
+                && entity.drive == 0
+                && entity.pilot.is_none()
+                && entity.passage.is_none()
+                && entity.reach.is_none()
+                && entity.dash == 0
+                && entity.swing == 0
+                && entity.shot == 0
+                && entity.defense == 0
+                && attack < 0.01
+                && self.travel.firearm.is_none()
+                && !self.travel.visit.hands_busy()
+                && self.performance.pain() < 0.01
+                && !self.performance.active().into_iter().any(|active| active)
+        });
+        if reduced {
+            self.travel.sidewalk.reset();
+        } else {
+            self.travel.sidewalk.advance(
+                sidewalk,
+                self.motion.heading,
+                dt,
+                entity.held,
+                1. - super::flight::ramp(12., 18., camera_distance),
             );
         }
         let [idle, gait, slash, combo, flight, face] = &mut self.mixer.actions;

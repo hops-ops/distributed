@@ -190,6 +190,36 @@ mod tests {
     use std::collections::HashSet;
 
     #[test]
+    fn growth_and_compaction_shader_validates() {
+        use naga::valid::{Capabilities, ValidationFlags, Validator};
+        let warnings = game_sim::mobpit::MAX_MOBS * MAX_ROOMS;
+        let frame = include_str!("../render/grass/frame.wgsl")
+            .replace("WARNING_CAPACITY", &warnings.to_string());
+        let lawn = format!("const LAWN:f32={:?};", game_sim::mobpit::meadow::LAWN);
+        let common = [
+            include_str!("../render/climate.wgsl"),
+            distributed_game_world::grass::BLADES,
+            &frame,
+            &lawn,
+        ]
+        .join("\n")
+        .replace("@group(1)", "@group(0)");
+        let source = [
+            &common,
+            include_str!("../render/fire_ground.wgsl"),
+            include_str!("../render/grass/verge.wgsl"),
+            include_str!("../render/grass/grow.wgsl"),
+            include_str!("../render/grass/pack.wgsl"),
+        ]
+        .join("\n");
+        let shader = naga::front::wgsl::parse_str(&source)
+            .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
+        Validator::new(ValidationFlags::all(), Capabilities::empty())
+            .validate(&shader)
+            .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
+    }
+
+    #[test]
     fn signed_room_window_reuses_only_vacated_pages() {
         for (x, y) in [(-1, 2), (-873_421, 991_514), (0, 0)] {
             let pages: HashSet<_> = (-2..=2)

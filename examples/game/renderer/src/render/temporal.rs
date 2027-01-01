@@ -12,8 +12,8 @@ impl Inner {
             && !self.first_person
             && !self.flight_camera.active()
         {
-            // A wall shortening the boom is never a focus cue.
-            let zoom = ((3.6 - self.distance) / 0.65).clamp(0., 1.);
+            // A wall shortening the boom and the ordinary walk camera
+            // are never focus cues. Intentional close-ups can use the lens.
             let (subject, portrait) = if self.pet_camera.is_some() {
                 (target, 1.)
             } else if let Some(pair) = self.pair {
@@ -24,7 +24,7 @@ impl Inner {
             {
                 (face, 1.)
             } else {
-                (target, zoom * zoom * (3. - 2. * zoom))
+                (target, self.framing.portrait_zoom(self.distance))
             };
             Lens {
                 // Five milliseconds at most. Keep at least 65% of each

@@ -84,16 +84,37 @@ test('graphics quality applies in place, survives a new visit and yields to a sh
 		const picker = panel(page).getByRole('combobox', { name: 'Graphics quality' });
 		const ready = () => page.waitForFunction(() => window.mobpit?.pit?.arrival.snapshot()?.status === 'playable');
 		await ready();
+		// In the walking view the player's feet reach the bottom of the
+		// screen, slightly left of centre. Keep the shortcuts clear of them.
+		const shortcuts = page.locator('.habitat-guide');
+		assert.equal(await shortcuts.isVisible(), false);
+		await page.setViewportSize({ width: 1280, height: 720 });
+		await shortcuts.waitFor({ state: 'visible' });
+		assert.ok(await shortcuts.locator('kbd').evaluateAll(keys => keys.length > 0 && keys.every(key => {
+			const { left, right, width } = key.getBoundingClientRect();
+			return width > 0 && left >= innerWidth / 2 && right <= innerWidth;
+		})));
 		assert.equal(await picker.inputValue(), 'auto');
 		await page.locator('#play-tab').click();
 		const camera = control(page, 'camera');
 		assert.equal(await camera.inputValue(), 'exploration');
-		for (const [preset, radius] of [['combat', 5.6], ['overview', 12.8], ['exploration', 3.7]]) {
+		for (const [preset, radius] of [['combat', 5.6], ['overview', 12.8], ['exploration', 2.85]]) {
 			await camera.selectOption(preset);
 			await page.waitForFunction(r => Math.abs(window.mobpit.renderer.cameraState()[2] - r) < .01, radius);
 			assert.equal(await page.evaluate(() => window.mobpit.renderer.cameraPreset()), preset);
 			assert.equal(params(page).get('camera'), preset);
 		}
+		// Starting at the walking radius still leaves room for deliberate
+		// close-ups. A wheel gesture owns the radius until reselecting a preset.
+		const wheel = deltaY => page.locator('#stage').evaluate((canvas, deltaY) =>
+			canvas.dispatchEvent(new WheelEvent('wheel', { deltaY, cancelable: true })), deltaY);
+		await wheel(-260);
+		await page.waitForFunction(() => window.mobpit.renderer.cameraState()[2] < 2.25 && window.mobpit.renderer.captureCamera()[15] === 3);
+		await wheel(400);
+		await page.waitForFunction(() => window.mobpit.renderer.cameraState()[2] > 2.9);
+		await camera.selectOption('combat');
+		await camera.selectOption('exploration');
+		await page.waitForFunction(() => Math.abs(window.mobpit.renderer.cameraState()[2] - 2.85) < .01 && window.mobpit.renderer.captureCamera()[15] === 1);
 		const original = new URL(page.url());
 		const renderer = await page.evaluateHandle(() => window.mobpit.renderer);
 		for (const [choice, tier] of [['low', 0], ['medium', 1], ['high', 2], ['ultra', 3], ['auto', null], ['low', 0]]) {

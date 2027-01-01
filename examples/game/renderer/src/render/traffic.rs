@@ -6,6 +6,7 @@ pub(super) mod props;
 mod seats;
 pub(super) mod trails;
 use crate::audio_layout as sound;
+use crate::sidewalk::{self, Nearby};
 use crate::traffic::{
     boarding::ease,
     headlights::Headlight,
@@ -369,6 +370,59 @@ impl Street {
 }
 
 impl Inner {
+    fn street_attention(
+        &self,
+        crowd: &mut [(f64, Drawn)],
+        local: Option<&Drawn>,
+        (rx, ry): (i32, i32),
+    ) {
+        let nearby = |e: &Drawn, key| Nearby {
+            key,
+            at: [
+                f64::from(e.rx - rx) * 40. + f64::from(e.x),
+                f64::from(e.ry - ry) * 40. + f64::from(e.y),
+            ],
+            height: f64::from(e.z),
+            face: f64::from(e.face),
+            speed: f64::from(e.vx.hypot(e.vy)),
+        };
+        let visitor = local
+            .filter(|e| {
+                !e.dead
+                    && !e.airborne
+                    && e.drive == 0
+                    && e.travel & game_sim::mobpit::living::MODE == 0
+                    && e.dash == 0
+                    && e.swing == 0
+                    && e.shot == 0
+                    && e.defense == 0
+                    && e.pulling == 0
+                    && e.tumble == 0.
+                    && crate::firearms::carry::Carry::read(e.arms, e.ammo).is_none()
+                    && self.rooms.get(&(e.rx, e.ry)).is_some_and(|room| {
+                        room.shelter(Vector3::new(
+                            e.x.into(),
+                            f64::from(e.z) + 1.2,
+                            -f64::from(e.y),
+                        ))
+                        .is_none()
+                    })
+            })
+            .map(|e| nearby(e, u32::MAX));
+        // Limit social attention to the same twelve retained walkers
+        // and the playable visitor. A stack array avoids allocating a
+        // second population or comparing the distant streamed rooms.
+        let mut neighbours = [None; sidewalk::LIMIT];
+        for (row, (_, entity)) in neighbours.iter_mut().zip(crowd.iter()) {
+            *row = entity.sidewalk.map(|cue| nearby(entity, cue.key));
+        }
+        for ((_, entity), person) in crowd.iter_mut().zip(neighbours) {
+            if let (Some(cue), Some(person)) = (&mut entity.sidewalk, person) {
+                cue.attention = sidewalk::attention(person, &neighbours, visitor);
+            }
+        }
+    }
+
     pub(super) fn street_frame(
         &mut self,
         drawn: &mut Vec<Drawn>,
@@ -739,6 +793,16 @@ impl Inner {
                             vx: walk.vx,
                             vy: walk.vy,
                             hp: 100.,
+                            sidewalk: fall.is_none().then(|| {
+                                let block = game_sim::grid::mix(seed, 0x51de, x, y);
+                                sidewalk::Cue::new(
+                                    game_sim::grid::hash32(block ^ i as u32),
+                                    time,
+                                    f64::from(walk.vx.hypot(walk.vy)),
+                                    i >= 8,
+                                    [walk.x, walk.y],
+                                )
+                            }),
                             ..Default::default()
                         },
                     ));
@@ -751,6 +815,11 @@ impl Inner {
             .bridge(&mut frames, rx, ry, dt, pending_exit);
         seats::residents(&mut frames, drawn, seed, (rx, ry), self.follow);
         let local = local.map(|i| &drawn[i]);
+        crowd.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.k.cmp(&b.1.k)));
+        crowd.truncate(sidewalk::LIMIT);
+        if !crowd.is_empty() && !self.clock.reduced {
+            self.street_attention(&mut crowd, local, (rx, ry));
+        }
         if let Some(e) = local.filter(|e| e.drive == 0) {
             self.street.telemetry[31] = f64::from(e.pulling);
             if let Some(name) = self.street.seats.prompt(e, &frames, rx, ry) {
@@ -854,8 +923,6 @@ impl Inner {
                 self.street.telemetry[30] += f64::from(f.cabin.mask.count_ones());
             }
         }
-        crowd.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.k.cmp(&b.1.k)));
-        crowd.truncate(12);
         self.street.stats = [
             frames.iter().filter(|f| !f.driver).count() as u32,
             player_drivers,

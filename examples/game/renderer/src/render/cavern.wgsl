@@ -151,7 +151,7 @@ fn filmed(s:VertexOut,input:LitSurface,film:vec2<f32>,tilt:vec2<f32>)->LitSurfac
 // takes its place. The lamps still reach it, and the sun is up to the shadow of
 // the roof or the leaves.
 @diagnostic(off,derivative_uniformity)
-fn filtered_sky(s:VertexOut,input:LitSurface,keep:f32,thin:f32)->LitSurface {
+fn receive_sky(s:VertexOut,input:LitSurface,keep:f32,thin:f32,outside_fill:vec3<f32>)->LitSurface {
     var result=input;
     // The relief that is finer than a pixel faces many ways, and mirrors as if it were rougher:
     // without this it sparkles (Tokuyoshi and Kaplanyan 2019, as in Overclock.js,
@@ -167,6 +167,9 @@ fn filtered_sky(s:VertexOut,input:LitSurface,keep:f32,thin:f32)->LitSurface {
     let n=transpose(mat3x3(u.view[0].xyz,u.view[1].xyz,u.view[2].xyz))*result.normal;
     let house=indoors(s.position+.12*n);
     let deep=max(cave,.30*wooded(s.position));
+    // A material's correction to the outdoor hemisphere belongs only to
+    // the portion of sky left after the room or canopy replaces its light.
+    result.light_map+=outside_fill*(1.-house)*(1.-deep*(1.-keep));
     let street=(1.-house)*(1.-roofed);
     let stray=vec3(.034,.024,.015)*(.6+.4*n.y)*climate.lamps.x;
     let ambient=(1.-house)*lamplight(s.position)+evening()*street*stray;
@@ -186,6 +189,10 @@ fn filtered_sky(s:VertexOut,input:LitSurface,keep:f32,thin:f32)->LitSurface {
     if cave>0. {bounce=vec3(.15,.21,.29);}
     result.emissive+=deep*(fragment_diffuse.rgb*bounce-(1.-keep)*color*sky);
     return result;
+}
+
+fn filtered_sky(s:VertexOut,input:LitSurface,keep:f32,thin:f32)->LitSurface {
+    return receive_sky(s,input,keep,thin,vec3(0.));
 }
 
 fn without_sky(s:VertexOut,input:LitSurface,keep:f32)->LitSurface {

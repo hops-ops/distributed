@@ -123,10 +123,11 @@ function finite(arg: unknown): arg is number {
 }
 
 function validCamera(sample: number[]) {
-	if (!Array.isArray(sample) || ![8, 15].includes(sample.length) || !sample.every(finite) || sample[2] < 0 || sample[2] > 60) return false;
+	if (!Array.isArray(sample) || ![8, 15, 16].includes(sample.length) || !sample.every(finite) || sample[2] < 0 || sample[2] > 60) return false;
 	if (sample.length === 8) return true;
-	const [, , , , , , , , preset, moving, height, shoulder, x, z, clearance] = sample;
-	return [1, 2, 3].includes(preset) && [0, 1].includes(moving) && height >= 0.75 && height <= 1.32 &&
+	const [, , , , , , , , preset, moving, height, shoulder, x, z, clearance, zoom = 0] = sample;
+	return [1, 2, 3].includes(preset) && [0, 1].includes(moving) && [0, 1, 2, 3].includes(zoom) &&
+		height >= 0.75 && height <= (zoom === 0 ? 1.32 : 1.41) &&
 		shoulder >= 0 && shoulder <= 0.48 && Math.hypot(x, z) <= 0.281 && clearance >= 0 && clearance <= 1;
 }
 

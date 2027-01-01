@@ -29,7 +29,8 @@ fn shade(vertex:VertexOut,unpainted:vec4f)->vec4f {
         if city {
             let look=s.position-u.camera.xyz;
             let slant=look.xz*vec2f(1.,sign(u.model[2].z))/max(-look.y,.05*length(look.xz)+.01);
-            color=street(p.xz,pixel,color,slant);
+            street_finish=street(p.xz,pixel,color,slant,s.color.rgb,deposits.y);
+            color=street_finish.color;
             if abs(s.position.y)<.18 {
                 road_light=street_contacts(s.position.xz);
                 if climate.contacts[0].z>.5 {
@@ -50,7 +51,11 @@ fn shade(vertex:VertexOut,unpainted:vec4f)->vec4f {
     let up=smoothstep(.2,.92,s.local_normal.y);
     if paved || fresh {road_light.w=max(road_light.w,foot_contact(s.position)*up);}
     film.x=deposits.y;
-    let rain=film.x*(.08+.18*up);
+    var rain=film.x*(.08+.18*up);
+    if city && paved {
+        film=street_finish.film*up*(1.-deposits.x);
+        rain=.32*film.x+.25*film.y;
+    }
     color=mix(color*(1.-rain),vec3f(.84,.89,.93),up*deposits.x);
     return vec4f(color*(1.-road_light.w),1.);
 }
@@ -62,6 +67,12 @@ fn transform_surface(vertex:VertexOut,input:LitSurface)->LitSurface {
     lit.normal=normalize(s.normal);
     lit.metalness=select(.02,.71,id==7 || id==10);
     lit.roughness=.82-.42*lit.metalness-.21*film.x;
+    if pavement(s) && (finish_code(s)&CITY)!=0 {
+        // The inexpensive pass retains the same dampness and roughness
+        // guides without the full material's analytic reflection model.
+        lit.roughness=mix(mix(street_finish.roughness,min(street_finish.roughness,.36),film.x),.07,film.y);
+        lit.metalness=street_finish.metalness;
+    }
     lit.emissive=road_light.rgb;
     if id==10 {lit.emissive+=s.color.rgb*(1.-climate.sun.w)*.63;}
     if id==12 {lit.emissive+=molten.hot.rgb*molten.hot.w;}

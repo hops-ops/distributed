@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { PIT_WORLD } from '../src/generated/mobpit/constants.ts';
 import { stages } from '../src/mobpit/render-quality.ts';
-import { evaluateRenderer } from './helpers/renderer-fixture.mjs';
+import { evaluateRenderer, wardrobe } from './helpers/renderer-fixture.mjs';
 
 const output = process.env.MOBPIT_RENDER_REPORT;
 const options = { timeout: 420_000 };
@@ -464,6 +464,79 @@ test('dry streets and delayed wall replacements agree with probe and temporal hi
 	assert.equal(result.beams[0][1] - result.beams[1][1], 2, 'both headlamps leave the direct list');
 	assert.deepEqual(result.fire, [0, 1, 1, 2], 'discard earlier illumination only on a hearth switch');
 	assert.equal(settled.resets, before.resets, 'local changes retain the rest of the view');
+});
+
+test('Play frames the same walker across displays and lights cotton in street shade and sun', options, async () => {
+	const readings = await evaluateRenderer(640, 360, async ({ defaultSeed: seed, roomSize, wardrobe }) => {
+		const { default: init, PitRenderer, prepareAvatars } = await import('/mobpit_renderer.js');
+		await init();
+		const canvas = document.querySelector('canvas');
+		const r = await PitRenderer.mount(canvas, true, 0, false, undefined, undefined, 'native', 'high');
+		const { device } = canvas.getContext('webgpu').getConfiguration();
+		try {
+			const library = await prepareAvatars(new Uint8Array(await (await fetch('/' + wardrobe)).arrayBuffer()));
+			try { library.install(r); } finally { library.free(); }
+			const rx = 20, ry = -60, x = 0, y = -6;
+			const person = JSON.stringify([{ k: 'hero', kind: 'player', mine: true, avatar: 1, rx, ry, x, y, z: 0,
+				hp: 100, look: 818113699, gear: 26, face: Math.PI / 2 }]);
+			r.setFocus(seed, rx, ry);
+			r.worldMode(0, false, true);
+			r.setDetailShadows(true);
+			r.setWeather(3);
+			r.setCameraBearing(-Math.PI / 2);
+			r.setReducedMotion(true);
+			r.setCameraPreset('exploration');
+			r.setReducedMotion(false);
+			r.setFollow(rx * roomSize + x, 1.2, ry * roomSize + y, 5000);
+			const frame = async dt => {
+				r.sync(person, dt);
+				r.render(dt);
+				await device.queue.onSubmittedWorkDone();
+			};
+			// Let the block and its shadow casters arrive. Hold the pose
+			// and weather fixed while the two lighting histories settle.
+			r.setDaylight(15.6, .25, 0, false);
+			for (let i = 0; i < 36; i++) await frame(33);
+			const measure = async hour => {
+				r.setDaylight(hour, .25, 0, false);
+				for (let i = 0; i < 14; i++) await frame(0);
+				const [cx, cy] = r.project(rx * roomSize + x, 1.18, ry * roomSize + y);
+				const image = await r.readback();
+				const width = new DataView(image.buffer, image.byteOffset).getUint32(0, true);
+				const samples = [];
+				for (let j = -20; j < 20; j++) for (let i = -12; i < 12; i++) {
+					const k = 8 + 4 * ((Math.round(cy) + j) * width + Math.round(cx) + i);
+					samples.push(.2126 * image[k] + .7152 * image[k + 1] + .0722 * image[k + 2]);
+				}
+				samples.sort((a, b) => a - b);
+				return { median: samples[480], range: samples[912] - samples[48] };
+			};
+			const shade = await measure(15.6), sun = await measure(12.5);
+			// At constant height the native camera reveals more world on
+			// each side without changing the shoulder shift in pixels.
+			const views = [];
+			for (const width of [640, 480, 840]) {
+				canvas.style.width = width + 'px';
+				await frame(0);
+				const [footX, feet] = r.project(rx * roomSize + x, 0, ry * roomSize + y);
+				const [, head] = r.project(rx * roomSize + x, 1.8, ry * roomSize + y);
+				views.push({ width, span: (feet - head) / canvas.clientHeight, offset: width / 2 - footX });
+			}
+			return { shade, sun, views, fallback: r.filmStats()[14] };
+		} finally {
+			r.free();
+			device.destroy();
+		}
+	}, { ...PIT_WORLD, wardrobe });
+	console.log('Play cotton', readings);
+	assert.equal(readings.fallback, 0);
+	assert.ok(readings.shade.median > 95 && readings.shade.median < 195, 'cotton retains detail in open shade');
+	assert.ok(readings.sun.median > readings.shade.median + 12, 'the hemisphere cannot wash out the sun');
+	assert.ok(readings.sun.range > 16, 'the sun resolves the drape across the back');
+	for (const { width, span, offset } of readings.views) {
+		assert.ok(Math.abs(span - .596) < .004, `walker height at ${width}px`);
+		assert.ok(Math.abs(offset - 41) < 2, `shoulder shift at ${width}px`);
+	}
 });
 
 test('compact Auto defers transport until an upgrade and tolerates a resize while compiling', options, async () => {

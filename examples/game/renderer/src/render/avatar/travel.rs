@@ -53,6 +53,7 @@ pub(super) struct Travel {
     pub firearm: Option<crate::firearms::carry::Carry>,
     rig: crate::melee::Rig,
     pub(super) visit: crate::greeting::Visit,
+    pub(super) sidewalk: crate::sidewalk::Social,
 }
 
 impl Travel {
@@ -136,6 +137,7 @@ impl Travel {
             melee: Default::default(),
             firearm: None,
             visit: Default::default(),
+            sidewalk: Default::default(),
             rig,
         })
     }
@@ -260,6 +262,7 @@ impl Travel {
         if flying > 0.001 {
             body.blend(&authored, flying);
         }
+        self.sidewalk.apply(&mut body);
         performance.react(&mut body);
         let mut hips = self.rest + body.hips * scale;
         hips += self.rig.meet(&self.melee, &mut body, hips);

@@ -113,6 +113,8 @@ struct VesperWeave {
     cotton:f32,
     // The part of the height that is seen from any distance.
     fold:f32,
+    // Screen-space slope of folds narrower than a derivative quad.
+    rise:vec2<f32>,
 }
 var<private> vesper_weave:VesperWeave;
 
@@ -162,6 +164,18 @@ fn vesper_sewn(s:VertexOut,cloth_in:VesperWeave)->VesperWeave {
     return cloth;
 }
 
+// A roll and the trough tucked underneath it. Differentiate the smooth
+// distance field, then evaluate the slope at each pixel. Differencing the
+// final height would give four pixels the same highlight at a time.
+fn vesper_pleat(t:f32,width:f32)->vec3<f32> {
+    let p=t/width;
+    let q=1.25*p+1.45;
+    let high=exp(-p*p);
+    let low=.73*exp(-q*q);
+    let slope=2.*(1.25*q*low-p*high)/width;
+    return vec3(high-low,slope*vec2(dpdx(t),dpdy(t)));
+}
+
 // The T-shirt sewn and hung by vesper/tee.mjs. Its folds are in the mesh; here are the knit
 // and the thread. uv is the pattern in metres, x across and y up from the hem or the cuff:
 // the front around 0, the back around 1, the sleeves around 2 and 3, the band around 4.
@@ -195,6 +209,33 @@ fn vesper_jersey(s:VertexOut,cloth_in:VesperWeave)->VesperWeave {
         let rows=max(.003,.7*pixel);
         groove+=.003/rows*vesper_ridge(height-.0214,rows);
         cloth.albedo*=1.-.3*groove;
+        if cinematic() {
+            // Secondary folds in the slack of the coarser game mesh. The
+            // sleeve pulls diagonally from the armhole and the waist gathers
+            // over the belt. Work in sewn metres so the ridges follow a pose.
+            let x=at.x-round(at.x);
+            let side=abs(x);
+            let stride_phase=u.custom[0].z*cos(u.custom[0].y);
+            let back=step(.5,at.x);
+            let y=at.y+x*(.145-.23*back+.057*stride_phase);
+            let visible=(1.-band)*(1.-smoothstep(.007,.023,pixel))*min(1.,u.custom[7].y);
+            let free=smoothstep(.016,.04,at.y)*smoothstep(.001,.012,min(seam,collar));
+            let sway=vesper_noise(at*vec2(12.,21.))-.5;
+            let flank=vesper_ridge(side-.163,.09);
+            let pull=vesper_pleat(y-.243-.66*side+.023*sway,.022);
+            let hang=vesper_pleat(side-.119+.032*sin(10.*y+6.*x)+.023*sway,.024);
+            let hem=y-.102-1.2*x*x+.027*sin(x*19.+.7)+.023*sway;
+            let gather=vesper_pleat(-hem,.019);
+            let tug=vesper_pleat(y-.168+.42*x+.02*sway,.016);
+            let trunk=.004*flank*pull+.0044*hang*vesper_ridge(y-.29,.21)
+                +.0036*gather*(.16+.87*flank)+.003*tug*vesper_ridge(x+.115,.097);
+            let pinch=y-.07-.4*side+.018*sway;
+            let relief=select(trunk,.0029*vesper_pleat(pinch,.017),at.x>=1.5);
+            let lap=vesper_ridge(height-.026,.005)+vesper_ridge(min(collar,seam)-.008,.006);
+            cloth.rise=visible*free*relief.yz;
+            cloth.fold+=visible*(.00055*lap-.00038*groove);
+            cloth.albedo*=1.+visible*(free*(37.*relief.x+.073*sway)-.065*lap);
+        }
         return cloth;
     }
     cloth.albedo*=1.-.09*groove;
@@ -249,7 +290,7 @@ fn vesper_jersey(s:VertexOut,cloth_in:VesperWeave)->VesperWeave {
 }
 
 fn vesper_cloth(s:VertexOut,kind:f32)->VesperWeave {
-    var cloth=VesperWeave(vec3(1.),0.,0.,vec4(0.),0.,0.);
+    var cloth=VesperWeave(vec3(1.),0.,0.,vec4(0.),0.,0.,vec2(0.));
     let x=s.uv1.x;
     let y=s.uv1.y;
     let z=s.uv2.x;

@@ -353,7 +353,7 @@ pub(super) fn build(
 ) -> Works {
     let first = m.materials.len();
     let mut works = Works {
-        paving: street::pave(m, cuts),
+        paving: street::pave(m, ctx, cuts),
         ..Works::default()
     };
     finish(first..m.materials.len(), STREET);
@@ -512,6 +512,37 @@ mod tests {
     }
 
     #[test]
+    fn street_finish_shader_validates() {
+        // Reuse the real procedural material, keeping just the uniform
+        // fields that the street and magma noise module refer to.
+        let source = concat!(
+            r#"
+struct Uniforms {custom:array<vec4<f32>,16>};
+struct Climate {field:vec4<f32>,sun:vec4<f32>,contacts:array<vec4<f32>,145>};
+@group(0) @binding(0) var<uniform> u:Uniforms;
+@group(1) @binding(0) var<uniform> climate:Climate;
+"#,
+            include_str!("../render/magma-state.wgsl"),
+            "\n",
+            include_str!("../render/city.wgsl"),
+            r#"
+@fragment fn sample(@location(0) p:vec2<f32>)->@location(0) vec4<f32> {
+    let finish=street(p,vec2(.01),vec3(.5),vec2(0.),vec3(.5,.465,.415),climate.field.z);
+    return vec4(finish.color,finish.roughness);
+}
+"#,
+        );
+        let module = naga::front::wgsl::parse_str(source)
+            .unwrap_or_else(|err| panic!("{}", err.emit_to_string(source)));
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::empty(),
+        )
+        .validate(&module)
+        .unwrap_or_else(|err| panic!("{}", err.emit_to_string(source)));
+    }
+
+    #[test]
     fn the_paving_ends_at_the_disturbed_soil() {
         let ctx = PitRoomContext {
             seed: DEFAULT_SEED,
@@ -522,6 +553,8 @@ mod tests {
         let intact = works.paving.expect("intact street");
         assert_eq!(intact.len(), 6);
         let points = block.positions.as_chunks::<3>().0;
+        let colors = block.colors.as_chunks::<3>().0;
+        let pigment = colors[block.indices[intact.start] as usize];
         assert!(block.indices[intact].iter().all(|&index| {
             let [x, y, z] = points[index as usize];
             x.abs() == game_sim::arena::HALF
@@ -532,7 +565,19 @@ mod tests {
         let mut room = game_sim::mobpit::RoomMovement::new(ctx);
         assert!(room.excavate([0., 0., 0.]));
         let mut mesh = Architecture::default();
-        assert!(street::pave(&mut mesh, room.cuts()).is_none());
+        assert!(street::pave(&mut mesh, &ctx, room.cuts()).is_none());
+        // Excavation subdivides the slab without shifting its material chart.
+        assert!(mesh.colors.as_chunks::<3>().0.iter().all(|c| *c == pigment));
+        let next = PitRoomContext {
+            x: ctx.x + 1,
+            ..ctx
+        };
+        let adjacent = game_sim::mobpit::RoomMovement::new(next);
+        let mut mesh_next = Architecture::default();
+        assert!(street::pave(&mut mesh_next, &next, adjacent.cuts()).is_some());
+        let other = mesh_next.colors.as_chunks::<3>().0[0];
+        assert_eq!((other[0] - pigment[0]) * 2048., 1.);
+        assert_eq!(other[1..], pigment[1..]);
         for i in 0..80 {
             for j in 0..80 {
                 let [x, y] = [i, j].map(|k| k as f32 * 0.5 - 19.75);

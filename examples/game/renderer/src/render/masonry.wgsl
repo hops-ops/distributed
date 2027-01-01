@@ -19,6 +19,8 @@ fn shade(vertex:VertexOut,unpainted:vec4<f32>)->vec4<f32>{
     let base=unpainted*s.color;
     let id=craft(s);
     let paved=pavement(s);
+    let city=(finish_code(s)&CITY)!=0;
+    let street_paving=paved && city;
     let flag=paved;
     let layer=select(id,4,id>=11 || (flag && id!=6)); // the cuts share basalt
     var uv=s.uv*select(vec2(1.),vec2(1.35,.75),id==5);
@@ -132,7 +134,7 @@ fn shade(vertex:VertexOut,unpainted:vec4<f32>)->vec4<f32>{
         let moss=smoothstep(.71,.96,pockets+.20*crust-.16*strata+(.42-grit_value)*.65+.31*(dust.a-.34));
         let plant=mix(vec3(.046,.058,.019),vec3(.204,.257,.085),clamp(.1+grain*.56+weather*.45,0.,1.));
         var old=.80*dry;
-        if near_rock>0. {
+        if near_rock>0. && !street_paving {
             let crusted=crusts(paver_p,grit_value+.5*(dust.a-.35)+.15);
             let spots=crusted.x*near_rock*smoothstep(.36,.62,crust+.25*(strata-.5));
             old=mix(old,mix(vec3(.43,.44,.37),vec3(.42,.35,.15),step(.86,crusted.y))*(.62+.55*grain*cavity),.62*spots);
@@ -249,11 +251,12 @@ fn shade(vertex:VertexOut,unpainted:vec4<f32>)->vec4<f32>{
         let dusk=mix(.25,1.,1.-climate.sun.w);
         growth_light=(vec3(.02,.66,.60)*pore*(.07+1.7*awake)+crown*tip*h*(.03+.75*awake))*dusk;
     }
-    if (finish_code(s)&CITY)!=0 {
+    if city {
         if paved {
             let look=s.position-u.camera.xyz;
             let slant=look.xz*vec2(1.,sign(u.model[2].z))/max(-look.y,.05*length(look.xz)+.01);
-            masonry=street(s.local_position.xz,apron,masonry,slant);
+            street_finish=street(s.local_position.xz,apron,masonry,slant,s.color.rgb,deposits.y);
+            masonry=street_finish.color;
             if abs(s.position.y)<.18 {
                 road_light=street_contacts(s.position.xz);
                 if climate.contacts[0].z>.5 {
@@ -303,10 +306,15 @@ fn shade(vertex:VertexOut,unpainted:vec4<f32>)->vec4<f32>{
         let corner=exp(-2.45*abs(edge-.22))*step(0.,edge);
         masonry*=1.-.52*contact-.39*corner;
     }
-    let rain=deposits.y*select(.09+.19*up,.20+.32*up,paved);
-    if paved && deposits.y>0. {
-        // Water covers the edge of a low stone, and stands in what is hollow about one. A
-        // street is of one piece, and drained.
+    var rain=deposits.y*select(.09+.19*up,.20+.32*up,paved);
+    if street_paving {
+        // Drainage and material finish are computed in the same stable chart
+        // as the shaded road. Snow displaces water on the covered fragments.
+        film=street_finish.film*up*(1.-frost);
+        rain=.32*film.x+.25*film.y;
+        if film.y>0. {film_tilt=dripped(s.position.xz,max(length(dx),length(dy)));}
+    } else if paved && deposits.y>0. {
+        // Water covers the edge of a low stone and stands in its hollows.
         let laid=s.uv2.y>0.;
         let high=select(.045,.125*(fract(s.uv2.y)-.1),laid)+.012*(crust-.5)+.006*(dust.a-.35);
         let deep=standing(s.position.xz,s.local_normal.y,deposits.y)-high;

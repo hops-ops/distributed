@@ -478,9 +478,9 @@ impl PitRenderer {
             std::f64::consts::FRAC_PI_2 - 1.45,
             std::f64::consts::FRAC_PI_2 - 0.01,
         );
+        inner.framing = Framing::new(Preset::Custom);
         inner.distance = radius.clamp(inner.min_orbit(), 60.0);
         inner.orbit_pending = Vector3::ZERO;
-        inner.framing = Framing::new(Preset::Custom);
     }
 
     /// Select a walk camera while keeping the current heading.
@@ -575,7 +575,7 @@ impl PitRenderer {
             inner.snap_follow = false;
             inner.framing.reset_motion();
         } else {
-            let k = 1.0 - (-dt_ms / 120.0).exp();
+            let k = inner.framing.follow_blend(dt_ms, inner.on_foot_framing());
             inner.follow = inner.follow.lerp(at, k);
         }
     }
@@ -6577,6 +6577,12 @@ impl Inner {
         if self.pet_camera.is_some() {
             return radius * Portrait::CLOSE;
         }
+        if self.environment.is_some()
+            && self.street.current.id() == 0
+            && self.framing.close_zoom(self.distance)
+        {
+            return 1.95;
+        }
         radius
     }
 
@@ -6584,7 +6590,6 @@ impl Inner {
         if self.first_person || delta == 0.0 {
             return;
         }
-        self.framing.moving_orbit = false;
         // Babylon wheelDeltaPercentage=0.02, with its inward radius
         // estimate to avoid accumulating too much zoom across rapid events.
         let amount = -delta * 0.0002;
@@ -6597,8 +6602,12 @@ impl Inner {
             let target = (self.distance + self.orbit_pending.z - impulse / 0.1).max(0.0);
             impulse = target * amount / 1.02;
         }
-        self.orbit_pending.z = (self.orbit_pending.z - impulse / 0.1)
+        let wanted = (self.orbit_pending.z - impulse / 0.1)
             .clamp(self.min_orbit() - self.distance, 60.0 - self.distance);
+        if self.street.current.id() == 0 {
+            self.framing.manual_zoom(wanted < self.orbit_pending.z);
+        }
+        self.orbit_pending.z = wanted;
     }
 
     fn advance_orbit(&mut self, dt_ms: f64) {
@@ -6609,6 +6618,7 @@ impl Inner {
             self.framing.advance(
                 &mut self.orbit_pitch,
                 &mut self.distance,
+                self.player_velocity,
                 dt_ms,
                 self.clock.reduced,
             );
@@ -6917,6 +6927,9 @@ struct Drawn {
     reach: Option<crate::traffic::boarding::Reach>,
     #[serde(skip)]
     tilt: Option<Quaternion>,
+    /// Local presentation context for synthetic sidewalk pedestrians.
+    #[serde(skip)]
+    sidewalk: Option<crate::sidewalk::Cue>,
     #[serde(default)]
     tumble: f32,
     #[serde(default)]

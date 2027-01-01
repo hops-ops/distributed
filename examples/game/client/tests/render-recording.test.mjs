@@ -327,13 +327,16 @@ test('replay retains ray mode changes unless the benchmark pins denoising', () =
 test('walk framing survives recording, including a portrait that temporarily restores an eight-control orbit', () => {
 	const take = referenceRecording('sea', () => new Float32Array([0]));
 	const legacy = take.frames[1].camera;
-	const preset = [...legacy, 1, 0, 1.32, 0.48, 0.14, -0.05, 0.9];
-	take.frames[1].camera = preset;
-	take.frames[1].syncCameras = [legacy];
-	const loaded = recordingFromJson(JSON.stringify(take));
-	assert.deepEqual(loaded.frames[1].camera, preset);
-	assert.deepEqual(loaded.frames[1].syncCameras, [legacy]);
-	for (const [index, value] of [[8, 5], [9, 0.5], [10, 4], [11, 1], [12, 1], [14, -1]]) {
+	const oldPreset = [...legacy, 1, 0, 1.32, 0.48, 0.14, -0.05, 0.9];
+	const preset = [...legacy, 1, 0, 1.41, 0.38, 0.14, -0.05, 0.9, 1];
+	for (const sample of [oldPreset, preset, [...preset.slice(0, -1), 2], [...preset.slice(0, -1), 3]]) {
+		take.frames[1].camera = sample;
+		take.frames[1].syncCameras = [legacy];
+		const loaded = recordingFromJson(JSON.stringify(take));
+		assert.deepEqual(loaded.frames[1].camera, sample);
+		assert.deepEqual(loaded.frames[1].syncCameras, [legacy]);
+	}
+	for (const [index, value] of [[8, 5], [9, 0.5], [10, 4], [11, 1], [12, 1], [14, -1], [15, 4], [15, 0]]) {
 		const invalid = [...preset];
 		invalid[index] = value;
 		take.frames[1].camera = invalid;
