@@ -123,9 +123,9 @@ async fn within<T>(what: &str, answer: impl Future<Output = T>) -> T {
 }
 
 /// How long to listen, after every subscriber has caught up, for a frame that
-/// should not come. The engine executes a change 100 ms after it (the
-/// debounce in `src/graphql/subscribe.rs`), these reads take milliseconds, and
-/// a commit of the second repository to SQLite is noticed within 100 ms more.
+/// should not come. The engine executes a change within 200 ms (the ticks in
+/// `src/graphql/subscribe.rs`), these reads take milliseconds, and a commit of
+/// the second repository to SQLite is noticed within 100 ms more.
 ///
 /// Correctness does not rest on this number. Nothing here fails because time
 /// passed: a frame is judged whenever it arrives, against the commits since
