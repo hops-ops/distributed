@@ -6,6 +6,7 @@
  * last frame, so everything after the transport gets complete results, as if
  * the server had sent them.
  */
+import { DISTRIBUTED_PROTOCOL_VERSION } from './protocol.js';
 
 /** A row's entry in `snapshot.records`; `path` leads to it from the data. */
 type Evidence = Readonly<Record<string, unknown> & { path?: readonly string[] }>;
@@ -29,6 +30,7 @@ type Item =
 
 type Payload = Readonly<{
 	data?: Readonly<Record<string, unknown>> | null;
+	errors?: unknown;
 	extensions?: Readonly<{
 		distributed?: Readonly<Record<string, unknown>> & {
 			readonly snapshot?: { readonly records?: readonly Evidence[] };
@@ -56,25 +58,46 @@ export type FollowedFrame = Readonly<{
 /**
  * The complete frame after `last`: `payload` itself, or `last` with the
  * changes `payload` has. `undefined` when it is not the next one, because a
- * frame was lost, repeated or overtaken, or does not fit.
+ * frame was lost, repeated or overtaken, or does not fit, or when it says
+ * anything besides what changed.
  */
 export function follow(
 	last: FollowedFrame | undefined,
 	payload: unknown
 ): FollowedFrame | undefined {
-	const { data, extensions } = (payload ?? {}) as Payload;
+	const { data, errors, extensions } = (payload ?? {}) as Payload;
 	const protocol = extensions?.distributed;
 	const rows = new Map<unknown, Evidence>();
-	const difference = protocol?.difference;
-	if (difference === undefined) {
+	if (protocol?.difference === undefined) {
 		const number = protocol?.live?.frame;
 		if (number === undefined) return { payload, number: 0, rows };
 		if (number !== (last?.number ?? 0) + 1) return undefined;
 		note(data, protocol?.snapshot?.records, rows);
 		return { payload, number, rows };
 	}
-	const number = difference.frame;
+	// Every member that a difference can have, as `DistributedDifferenceV1` in
+	// `src/graphql/protocol/types.rs`.
+	const { protocolVersion, difference, ...beside } = protocol;
+	const {
+		frame: number,
+		change,
+		records: nowhere = [],
+		indexes = [],
+		observations = [],
+		...unknown
+	} = difference ?? {};
 	if (!last?.number || number !== last.number + 1) return undefined;
+	// Whoever checks the frame that this makes sees the envelope of `last`. So
+	// what the difference has of one must be nothing.
+	if (
+		(data ?? null) !== null ||
+		errors !== undefined ||
+		protocolVersion !== DISTRIBUTED_PROTOCOL_VERSION ||
+		Object.keys({ ...beside, ...unknown }).length > 0 ||
+		![nowhere, indexes, observations].every(Array.isArray)
+	) {
+		return undefined;
+	}
 	const before = last.payload as Payload;
 	const envelope = before.extensions?.distributed;
 	// A subscription has one root field.
@@ -84,11 +107,11 @@ export function follow(
 	const known = new Map(last.rows);
 	let value = root[1];
 	try {
-		if (difference.change !== undefined) value = apply(difference.change, value, known);
+		if (change !== undefined) value = apply(change, value, known);
 	} catch {
 		return undefined;
 	}
-	const records = [...(difference.records ?? [])];
+	const records = [...nowhere];
 	const collect = (shown: unknown, path: readonly string[]): void => {
 		if (shown === null || typeof shown !== 'object') return;
 		const evidence = known.get(shown);
@@ -99,7 +122,6 @@ export function follow(
 		for (const [key, child] of Object.entries(shown)) collect(child, [...path, key]);
 	};
 	collect(value, [root[0]]);
-	const indexes = difference.indexes ?? [];
 	return {
 		number,
 		rows,
@@ -108,13 +130,7 @@ export function follow(
 			extensions: {
 				distributed: {
 					...envelope,
-					protocolVersion: protocol?.protocolVersion,
-					snapshot: {
-						...envelope.snapshot,
-						records,
-						indexes,
-						observations: difference.observations ?? []
-					},
+					snapshot: { ...envelope.snapshot, records, indexes, observations },
 					live: {
 						...envelope.live,
 						reset: envelope.live?.mode === 'snapshot',

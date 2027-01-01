@@ -30,7 +30,8 @@ test("the server's frames make its complete results", () => {
 	for (const [line, { read, sent, shows }] of corpus.entries()) {
 		const before = JSON.stringify(last.get(read)?.payload);
 		const next = follow(last.get(read), sent);
-		assert.deepEqual(next?.payload, shows, `${read}, line ${line + 2}`);
+		// `null`: the server's own reader refuses it.
+		assert.deepEqual(next?.payload ?? null, shows, `${read}, line ${line + 2}`);
 		assert.equal(JSON.stringify(last.get(read)?.payload), before, 'the last result is not written to');
 		if (sent.extensions.distributed.difference !== undefined) differences += 1;
 		last.set(read, next);
@@ -202,7 +203,20 @@ test('a replica over differences is the replica over complete frames', async () 
 	reference.destroy();
 });
 
+/** A difference that fits, and says more than what changed. */
+const saying = (more, envelope, difference) => {
+	const frame = { ...structuredClone(wire[1]), ...more };
+	Object.assign(frame.extensions.distributed, envelope);
+	Object.assign(frame.extensions.distributed.difference, difference);
+	return frame;
+};
+
 for (const [name, frames] of Object.entries({
+	'a difference with errors': [wire[0], saying({ errors: [{ message: 'no' }] })],
+	'a difference with data': [wire[0], saying({ data: states[1].data })],
+	'a difference of another protocol': [wire[0], saying({}, { protocolVersion: 2 })],
+	'a difference with a member of a complete frame': [wire[0], saying({}, { cacheScope: 'other' })],
+	'a difference with a member nobody knows': [wire[0], saying({}, {}, { newer: 1 })],
 	lost: [wire[0], wire[2]],
 	repeated: [wire[0], wire[1], wire[1]],
 	overtaken: [wire[0], wire[1], wire[0]],
@@ -262,11 +276,14 @@ test('after two differences in a row that do not fit, complete results are asked
 	const { watch, scheduler, socket, asked, receive } = await reopening({ diagnostics });
 	const refused = () =>
 		diagnostics.snapshot().events.filter(({ kind }) => kind === 'differences-refused');
-	for (const expected of [[true], [true, true]]) {
+	for (const [expected, difference] of [
+		[[true], misfit(2)],
+		[[true, true], saying({ errors: [] })]
+	]) {
 		assert.deepEqual(asked(), expected);
 		assert.deepEqual(refused(), []);
 		receive(wire[0]);
-		receive(misfit(2));
+		receive(difference);
 		await scheduler.advance(1_000);
 	}
 	const [{ operation }] = refused();
