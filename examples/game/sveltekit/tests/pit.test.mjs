@@ -363,8 +363,18 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 			assert.equal(await page.evaluate(() => window.mobpit.pit.me().fields.pet), 0, 'Bramble waits at home');
 			assert.equal(await page.locator('.pit-companion').isVisible(), false);
 			assert.equal(await page.textContent('[data-testid=user]'), 'ana');
+			// The renderer lives for the whole document. A speculative fetch
+			// for this route can race the reload and fail as the field unloads.
+			const exits = [];
+			const recordExit = request => {
+				const url = new URL(request.url());
+				if (url.origin === ORIGIN && url.searchParams.get('airfield') === '0') exits.push(request.resourceType());
+			};
+			page.on('request', recordExit);
 			await activate(page.getByRole('link', { name: /Leave field/ }));
 			await page.waitForURL(`${ORIGIN}/pit?airfield=0`);
+			page.off('request', recordExit);
+			assert.deepEqual(exits, ['document'], 'leave the field in a single navigation');
 			await waitForGame(page);
 			await page.waitForFunction(() => window.mobpit.renderer.habitatRooms() > 0, null, ready);
 			// Restored from the account on a new page without a guest identity.
