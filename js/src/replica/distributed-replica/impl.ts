@@ -1539,6 +1539,7 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 			}
 			this.#retired.delete(key);
 			this.#live.forget(key);
+			this.#live.askAfter(key);
 			this.#operations.collect(key);
 			dropped = true;
 		}

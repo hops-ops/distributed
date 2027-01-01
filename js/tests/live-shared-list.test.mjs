@@ -725,6 +725,131 @@ test('a list that a stream had only in part is whole again once that is closed',
 	assert.deepEqual(page.shown('titles'), { ...page.fresh('titles'), fetching: true });
 });
 
+/**
+ * `titles` is live and the last one that said something of the list, and `states` and
+ * `dates` are on the page, and a query of another list. Then a row goes, and `titles` is
+ * closed before it says so.
+ */
+async function untold(shown = [['states', false], ['dates', false], ['titles', true]]) {
+	const page = sharedLists({ ...QUERIES, another: { fields: ['another'], list: 'another' } });
+	page.rows = rows('1', '2');
+	for (const [name, live] of [['another', false], ...shown]) {
+		page.show(name, live);
+		await page.scheduler.advance(SECOND);
+	}
+	page.commit(edit('1', { title: 'new' }));
+	await page.scheduler.advance(SECOND);
+	page.commit(remove('2'));
+	page.watches.titles.destroy();
+	page.before = page.cost();
+	page.more = () => page.cost().requests - page.before.requests;
+	return page;
+}
+
+test('a list is asked for once, a while after the last stream of it was closed', async () => {
+	const [titles, ...others] = [['titles', true], ['states', false], ['dates', false]];
+	for (const order of [[titles, ...others], [...others, titles]]) {
+		const page = await untold(order);
+		const shown = new Set();
+		page.watches.states.subscribe(({ status }) => shown.add(status));
+		await page.scheduler.advance(20 * SECOND);
+		assert.equal(page.more(), 0);
+		await page.scheduler.advance(TEN_MINUTES);
+		right(page, 'states', 'dates');
+		assert.equal(page.more(), 1);
+		assert.equal(page.cost().streams, page.before.streams);
+		assert.deepEqual([...shown], ['ready']);
+	}
+});
+
+test('but not if nothing on the page shows it, or that was answered since', async () => {
+	for (const [meanwhile, more] of [
+		[({ watches }) => void (watches.states.destroy(), watches.dates.destroy()), 0],
+		[({ watches }) => void watches.dates.refresh(), 1],
+		[(page) => void page.show('titles', true), 0]
+	]) {
+		const page = await untold();
+		meanwhile(page);
+		await page.scheduler.advance(TEN_MINUTES);
+		assert.equal(page.more(), more);
+	}
+});
+
+test('nor for one that was not live', async () => {
+	const page = await untold([['states', false], ['titles', false]]);
+	await page.scheduler.advance(TEN_MINUTES);
+	assert.equal(page.more(), 0);
+});
+
+test('nor if positions say that what is shown is as late', async () => {
+	const reads = () => ['todos'];
+	const { titles, states } = QUERIES;
+	const page = sharedLists(
+		{ titles: { ...titles, reads }, states: { ...states, reads } },
+		{ comparable: true }
+	);
+	page.rows = rows('1', '2');
+	page.show('titles');
+	page.show('states', false);
+	await page.scheduler.advance(SECOND);
+	const { requests } = page.cost();
+	page.watches.titles.destroy();
+	await page.scheduler.advance(TEN_MINUTES);
+	assert.equal(page.cost().requests, requests);
+});
+
+test('nor if another stream has it, or comes back to it', async () => {
+	for (const end of [() => undefined, LOST]) {
+		const page = await untold([['states', false], ['dates', true], ['titles', true]]);
+		await page.scheduler.advance(30 * SECOND - 1);
+		end(page, page.streams.find(({ name }) => name === 'dates'));
+		await page.scheduler.advance(500);
+		assert.equal(page.more(), 0);
+		await page.scheduler.advance(TEN_MINUTES);
+		right(page, 'states', 'dates');
+		assert.equal(page.more(), end === LOST ? 1 : 0);
+	}
+});
+
+test('a query that was asked for itself last and then closed has told no later change either', async () => {
+	const page = sharedLists(QUERIES);
+	page.rows = rows('1', '2');
+	page.show('titles');
+	page.show('states', false);
+	await page.scheduler.advance(SECOND);
+	for (const name of ['states', 'titles']) {
+		void page.watches[name].refresh();
+		await page.scheduler.advance(SECOND);
+	}
+	const { requests } = page.cost();
+	page.commit(remove('2'));
+	page.watches.titles.destroy();
+	await page.scheduler.advance(TEN_MINUTES);
+	right(page, 'states');
+	assert.equal(page.cost().requests, requests + 1);
+});
+
+test('a query that the offline store asks for in its time is not asked for besides', async () => {
+	const world = new World();
+	const page = world.open();
+	page.render('states');
+	await world.advance(SECOND);
+	page.render('all', { live: true });
+	await world.advance(SECOND);
+	page.live.next(liveFrame(world.service.answer('ada', 'all'), 1));
+	world.online = false;
+	page.refresh('states');
+	await world.advance(SECOND);
+	page.leave('all');
+	await world.advance(30 * SECOND - 100);
+	const { length } = page.requests;
+	await world.advance(200);
+	assert.equal(page.requests.length, length);
+	world.online = true;
+	await world.advance(TEN_MINUTES);
+	assert.equal(page.shown('states').status, 'ready');
+});
+
 test('a list has the rows of the answer that was left to a stream, once that has ended', async () => {
 	for (const end of [({ watches }) => watches.titles.destroy(), LOST]) {
 		const page = await silent(remove('2'));

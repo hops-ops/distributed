@@ -244,6 +244,35 @@ export class LiveCoordinator {
 	}
 
 	/**
+	 * An operation that had a stream is collected, a while after the page closed it. What
+	 * has changed since its last result nobody has told, unless another operation on the
+	 * page that has the index has a stream too, or was answered later, or will be asked
+	 * for. Else one of those is asked for now.
+	 */
+	askAfter(key: string): void {
+		const last = this.#operations.written(key);
+		for (const indexKey of last.group?.live?.indexKeys ?? []) {
+			const shown = [...this.watchedOperations()].filter((watch) => {
+				const { query, live } = this.#operations.group(watch.key) ?? {};
+				return query?.indexKeys.has(indexKey) || live?.indexKeys.has(indexKey);
+			});
+			const told = shown.some((watch) => {
+				const stream = this.#lives.get(watch.key);
+				const { query = '0' } = this.#operations.written(watch.key);
+				return (
+					stream?.active ||
+					stream?.retry !== undefined ||
+					this.#offline()?.waits(watch.key) ||
+					[last.query, last.live].every(
+						(revision = '0') => compareDistributedDecimal(query, revision) >= 0
+					)
+				);
+			});
+			if (!told && shown[0] !== undefined) void this.fetch(shown[0], true);
+		}
+	}
+
+	/**
 	 * Whether an open stream brings an index, so that an answer for the operation
 	 * `key` leaves it, unless it is what was said last. Embedded rows only the
 	 * operation's own answer can replace. An answer that a command asked for leaves

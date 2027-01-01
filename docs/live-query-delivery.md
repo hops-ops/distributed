@@ -488,6 +488,11 @@ the same members in it, whatever fields they select:
   has it, the answers below write it, and the one that was last left to the ended
   subscription does so at once. Frames of a closed subscription, or of a previous
   authorization generation, are ignored.
+- What changes after the last frame of a subscription that the page closes, nobody may
+  have told. So once its query is collected (`retentionGraceMs`, 30 seconds unless the
+  page says otherwise), one query on the page that has the relationship is asked for, with
+  one request. It is not if another subscription has the relationship, or if one of these
+  queries was answered after the closed one.
 - An answer completes rows, and leaves the members of each relationship that an open
   subscription has as they are, also if the page asked with `refresh()`. They are not
   marked good if the answer has other ones. A row that is new in the answer is kept, and
