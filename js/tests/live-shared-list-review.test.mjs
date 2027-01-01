@@ -766,3 +766,41 @@ for (const [how, gap, end] of [
 		}
 	);
 }
+
+/*
+ * 16 (new). One answer that failed leaves a live query failed. Its stream is healthy and
+ * has said all there is, so nothing comes that makes it right: 05464d5f4 began its stream
+ * anew, which is no longer done.
+ */
+
+const asks = {
+	'after refresh()': ({ watches }) => void watches.titles.refresh(),
+	'after a command': ({ replica }) =>
+		void replica
+			.revalidate({ dependencies: ['todos'], models: [], relationships: [] })
+			.catch(() => undefined)
+};
+
+for (const [when, ask] of Object.entries(asks)) {
+	for (const [how, what] of [
+		['partly', 'in part'],
+		['failed', 'whole']
+	]) {
+		test(
+			`a live query is ready again after one answer failed ${what} ${when}`,
+			finding('16: new, and until the list changes'),
+			async () => {
+				const page = sharedLists({ titles: { fields: ['title', 'done'] } });
+				page.rows = rows('1', '2');
+				page.show('titles');
+				await page.scheduler.advance(SECOND);
+				page.http = () => how;
+				ask(page);
+				await page.scheduler.advance(SECOND / 10);
+				page.http = () => 'whole';
+				await page.scheduler.advance(10 * MINUTE);
+				right(page, 'titles');
+			}
+		);
+	}
+}
