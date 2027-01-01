@@ -109,21 +109,25 @@ test('a live query with a list in each row shows a row that another brought whil
 
 /**
  * `titles` and `states`, two queries of one list. `index(name)` has the projectors that a
- * query reads with their positions, or is undefined in snapshot mode.
+ * query reads with their positions, or is undefined in snapshot mode. With `late` a frame
+ * arrives so long after its commit, and `page.between` is called before that. With `slow`
+ * an answer arrives so long after its request.
  */
-function service({ index }) {
+function service({ index, fields = { titles: 'title', states: 'done' }, late = 0, slow = 0 }) {
 	const arrive = async () => {
 		for (let turn = 0; turn < 3; turn += 1) await new Promise((resolve) => setImmediate(resolve));
 	};
 	const scheduler = new FakeScheduler(arrive);
-	const fields = { titles: 'title', states: 'done' };
 	const page = { scheduler, rows: rows('1', '2'), position: 1, streams: [], watches: {} };
 	const read = (name, live) => {
-		const indexes = index(name)?.map((projection) => ({
+		// The service gives a cursor for each of them, or for none if they are more than 64.
+		const indexes = index(name, live)?.map((projection, _, { length }) => ({
 			projection,
 			scopeToken: `index:${projection}`,
 			position: String(page.position),
-			resume: { projection, position: String(page.position), token: `resume:${page.position}` }
+			...(length <= 64 && {
+				resume: { projection, position: String(page.position), token: `resume:${page.position}` }
+			})
 		}));
 		const mode = indexes === undefined ? 'snapshot' : 'resumable';
 		return wireFrame({
@@ -146,7 +150,11 @@ function service({ index }) {
 		scheduler,
 		random: () => 0,
 		transport: {
-			fetch: async ({ artifact: { id } }) => read(id.slice('query:'.length), false),
+			fetch: async ({ artifact: { id } }) => {
+				const answer = read(id.slice('query:'.length), false);
+				if (slow > 0) await new Promise((resolve) => scheduler.setTimeout(resolve, slow));
+				return answer;
+			},
 			subscribe({ operationId }, observer) {
 				const stream = { name: operationId.slice('live:'.length), observer, open: true };
 				page.streams.push(stream);
@@ -179,7 +187,13 @@ function service({ index }) {
 	page.commit = async (change) => {
 		page.rows = change(page.rows);
 		page.position += 1;
-		for (const { name, observer, open } of [...page.streams]) if (open) observer.next(read(name, true));
+		for (const stream of page.streams.filter(({ open }) => open)) {
+			const frame = read(stream.name, true);
+			if (late > 0) scheduler.setTimeout(() => stream.open && stream.observer.next(frame), late);
+			else stream.observer.next(frame);
+		}
+		await scheduler.advance(late / 2);
+		page.between?.();
 		await scheduler.advance(MINUTE);
 	};
 	page.ids = (name) => page.watches[name].get().data.todos?.map(({ id }) => id).join();
@@ -404,4 +418,310 @@ test('a live query has its rows after one frame of each query failed', async () 
 	page.stream = () => 'whole';
 	await page.scheduler.advance(10 * MINUTE);
 	assert.deepEqual([page.ids('notes'), page.shown('notes').complete], ['1,2,3', true]);
+});
+
+/*
+ * Round five, on ca492c8d5: streams write what they bring, and answers complete it. What
+ * the version before and 05464d5f4 do is said with each. `REVIEW=1` runs them.
+ */
+const finding = (name) => ({ skip: process.env.REVIEW ? false : name });
+
+/* 9 (new). The last frame of a live query that is closed then may be the older one. */
+
+const CLOSED = '9: an older frame of a closed live query stays, also after refresh()';
+
+/**
+ * `titles` is told of `change` before a frame of `states` arrives that was read before it.
+ * Then `states` ends, so that it does not say what has changed.
+ */
+async function endedBehind(change, end, next = () => 'whole') {
+	const page = sharedLists(
+		{
+			titles: { fields: ['title', 'done'] },
+			states: { fields: ['done'] },
+			dates: { fields: ['date'] }
+		},
+		{ latency: (which, name) => (which === 'frame' && name === 'states' ? 200 : 10) }
+	);
+	page.rows = rows('1', '2');
+	page.show('titles');
+	await page.scheduler.advance(SECOND);
+	page.show('states');
+	await page.scheduler.advance(50);
+	page.stream = next;
+	page.commit(change);
+	await page.scheduler.advance(170);
+	end(page, page.streams.find(({ name }) => name === 'states'));
+	return page;
+}
+
+for (const [what, end] of [
+	['was closed', (page) => page.watches.states.destroy()],
+	['was completed by the service', (_, { observer }) => observer.complete()],
+	['was refused', (_, { observer }) => observer.error(new Error('not any more'))]
+]) {
+	test(`a live query shows a new row after another live one of its list ${what}`, finding(CLOSED), async () => {
+		const page = await endedBehind(add('3'), end);
+		await page.scheduler.advance(10 * MINUTE);
+		right(page, 'titles');
+	});
+}
+
+test('a live query does not show a removed row for good after another live one was closed', finding(CLOSED), async () => {
+	const page = await endedBehind(remove('2'), ({ watches }) => watches.states.destroy());
+	await page.scheduler.advance(10 * MINUTE);
+	right(page, 'titles');
+});
+
+test('refresh() shows what there is after another live query was closed', finding(CLOSED), async () => {
+	const page = await endedBehind(remove('2'), ({ watches }) => watches.states.destroy());
+	await page.scheduler.advance(MINUTE);
+	void page.watches.titles.refresh();
+	await page.scheduler.advance(MINUTE);
+	right(page, 'titles');
+});
+
+test('and so does a query that is shown for the first time after that', finding(CLOSED), async () => {
+	const page = await endedBehind(remove('2'), ({ watches }) => watches.states.destroy());
+	await page.scheduler.advance(MINUTE);
+	page.show('dates', false);
+	await page.scheduler.advance(MINUTE);
+	right(page, 'dates');
+});
+
+test('a live query shows what there is beside one of which the list fails from then on', finding(CLOSED), async () => {
+	const next = (name) => (name === 'states' ? 'failed' : 'whole');
+	const page = await endedBehind(remove('2'), () => undefined, next);
+	await page.scheduler.advance(10 * MINUTE);
+	right(page, 'titles');
+});
+
+/* 10 (new). Rows without a key: the query that selects more loses them. */
+
+const KEYLESS = '10: rows without a key of a query with more fields are lost to one with fewer';
+
+/**
+ * Two queries of a list of which the rows have no key, or of which the service has no
+ * evidence, as it says of every root that is another service's.
+ */
+function unidentified({ key }) {
+	const scheduler = new FakeScheduler(async () => {
+		for (let turn = 0; turn < 3; turn += 1) await new Promise((resolve) => setImmediate(resolve));
+	});
+	const fields = { more: ['title', 'done'], fewer: ['title'] };
+	const page = { scheduler, rows: ['1', '2'], watches: {}, streams: [] };
+	const scalar = (field) => ({ ...Todos.roots[0].selection.members[1], responseKey: field, field });
+	const selection = (name) => ({
+		typename: 'TodoView',
+		storage: key
+			? { kind: 'normalized', model: 'TodoView', identityFields: ['id'] }
+			: { kind: 'embedded' },
+		members: [...(key ? [Todos.roots[0].selection.members[0]] : []), ...fields[name].map(scalar)]
+	});
+	const read = (name, live) => ({
+		...wireFrame({
+			records: [],
+			recordsComplete: false,
+			indexesComparable: false,
+			operation: `${live ? 'live' : 'query'}:${name}`,
+			...(live && { live: { mode: 'snapshot', reset: true } })
+		}),
+		data: { todos: page.expected(name) }
+	});
+	page.expected = (name) =>
+		page.rows.map((id) => ({
+			...(key && { id }),
+			...Object.fromEntries(fields[name].map((field) => [field, `${field} of ${id}`]))
+		}));
+	page.replica = createDistributedReplica({
+		scheduler,
+		random: () => 0,
+		transport: {
+			fetch: ({ operationId }) =>
+				new Promise((resolve) => {
+					scheduler.setTimeout(() => resolve(read(operationId.slice('query:'.length), false)), 20);
+				}),
+			subscribe({ operationId }, observer) {
+				let open = true;
+				const say = () => open && observer.next(read(operationId.slice('live:'.length), true));
+				page.streams.push(say);
+				scheduler.setTimeout(say, 20);
+				return () => (open = false);
+			}
+		}
+	});
+	page.show = (name, live) => {
+		const watch = page.replica.watch(
+			{
+				...Todos,
+				id: `query:${name}`,
+				protocol: { ...Todos.protocol, operation: `query:${name}` },
+				live: { ...Todos.live, id: `live:${name}` },
+				roots: [{ ...Todos.roots[0], selection: selection(name) }]
+			},
+			{},
+			{ live }
+		);
+		watch.subscribe(() => undefined);
+		page.watches[name] = watch;
+	};
+	page.shows = (name) => {
+		const { data, status } = page.watches[name].get();
+		return { status, rows: data.todos };
+	};
+	return page;
+}
+
+for (const key of [false, true]) {
+	const what = key ? 'without evidence' : 'without a key';
+	test(`a live query keeps its rows ${what} when a live one with fewer fields is shown`, finding(KEYLESS), async () => {
+		const page = unidentified({ key });
+		page.show('more', true);
+		await page.scheduler.advance(SECOND);
+		page.show('fewer', true);
+		await page.scheduler.advance(10 * MINUTE);
+		for (const name of ['more', 'fewer']) {
+			assert.deepEqual(page.shows(name), { status: 'ready', rows: page.expected(name) }, name);
+		}
+	});
+	test(`a query shows its rows ${what} beside a live one with fewer fields`, finding(KEYLESS), async () => {
+		const page = unidentified({ key });
+		page.show('fewer', true);
+		await page.scheduler.advance(SECOND);
+		page.show('more', false);
+		await page.scheduler.advance(MINUTE);
+		void page.watches.more.refresh();
+		await page.scheduler.advance(10 * MINUTE);
+		for (const name of ['more', 'fewer']) {
+			assert.deepEqual(page.shows(name), { status: 'ready', rows: page.expected(name) }, name);
+		}
+	});
+}
+
+/* 11 (new). A dead stream is not taken for lost if it was once, for the same two results. */
+
+const DOUBTED = '11: a dead stream is never noticed if the same two results differed once before';
+
+for (const name of ['titles', 'states']) {
+	test(`refresh() of ${name === 'titles' ? 'a live query' : 'the query beside it'} shows a row although its stream is dead, also for the second time`, finding(DOUBTED), async () => {
+		const page = sharedLists(
+			{ titles: { fields: ['title'] }, states: { fields: ['done'] } },
+			{ latency: { wake: 100 } }
+		);
+		page.rows = rows('1', '2');
+		page.show('titles');
+		await page.scheduler.advance(SECOND);
+		page.show('states', false);
+		await page.scheduler.advance(SECOND);
+		// Row 3 comes and goes before the stream reads again. An answer has it.
+		page.commit(add('3'));
+		void page.watches[name].refresh();
+		await page.scheduler.advance(50);
+		page.commit(remove('3'));
+		await page.scheduler.advance(MINUTE);
+		right(page, 'titles');
+		// An hour later it comes back, and the stream is dead. One that begins now is not.
+		for (const stream of page.streams) stream.open = false;
+		await page.scheduler.advance(60 * MINUTE);
+		page.commit(add('3'));
+		for (let times = 0; times < 3; times += 1) {
+			void page.watches[name].refresh();
+			await page.scheduler.advance(MINUTE);
+		}
+		right(page, 'titles', 'states');
+	});
+}
+
+/* 12 (new, a matter of cost). Commands that wait for one request begin a stream each. */
+
+test('commands that share a request begin the stream of a live query once', finding('12: commands that share a request begin a stream each'), async () => {
+	const page = sharedLists(
+		{ titles: { fields: ['title'] } },
+		{ latency: { there: 100, back: 100, begin: 200 } }
+	);
+	page.rows = rows('1', '2');
+	page.show('titles');
+	await page.scheduler.advance(MINUTE);
+	const before = page.cost();
+	// Someone types: ten commands in the time of one request and its answer.
+	for (let key = 0; key < 10; key += 1) {
+		page.commit(add(String(key + 3)));
+		page.replica
+			.revalidate({ dependencies: ['todos'], models: [], relationships: [] })
+			.catch(() => undefined); // The next command made the list stale again. So before.
+		await page.scheduler.advance(20);
+	}
+	await page.scheduler.advance(MINUTE);
+	right(page, 'titles');
+	const asked = page.cost().requests - before.requests;
+	const begun = page.cost().streams - before.streams;
+	assert.ok(begun <= asked, `${begun} streams for ${asked} requests`);
+});
+
+/* 13 (new). An answer that leaves a list to a stream is noted as one that has written it. */
+
+const CLAIMED = '13: the frame after an answer that left its list is refused as a conflict';
+
+const THREE = { titles: 'title', states: 'done', dates: 'date' };
+
+test('a resumable live query never fails because two others were asked for before its frame', finding(CLAIMED), async () => {
+	const page = service({
+		fields: THREE,
+		// `titles` and `dates` read what another projector writes too.
+		index: (name) => (name === 'states' ? ['todos'] : ['notes', 'todos']),
+		late: 50
+	});
+	const errors = [];
+	for (const [name, live] of [['titles', true], ['dates', false], ['states', false]]) {
+		page.show(name, live).subscribe((shown) => errors.push(...shown.errors.map(({ message }) => message)));
+		await page.scheduler.advance(SECOND);
+	}
+	page.between = () => void page.watches.dates.refresh();
+	await page.commit(add('3'));
+	assert.equal(page.ids('titles'), '1,2,3');
+	assert.deepEqual(errors, []);
+});
+
+test('a query shows its rows after a resumable live one was closed before its frame', finding(CLAIMED), async () => {
+	const page = service({
+		fields: THREE,
+		// `dates` and `states` read what another projector writes too.
+		index: (name) => (name === 'titles' ? ['todos'] : ['notes', 'todos']),
+		late: 50
+	});
+	page.show('titles', true);
+	await page.scheduler.advance(SECOND);
+	page.between = () => {
+		page.show('dates', false);
+		page.scheduler.setTimeout(() => {
+			page.watches.titles.destroy();
+			page.show('states', false);
+		}, 10);
+	};
+	await page.commit(add('3'));
+	await page.scheduler.advance(10 * MINUTE);
+	const { status, errors } = page.watches.states.get();
+	assert.deepEqual(errors.map(({ message }) => message), []);
+	assert.equal(status, 'ready');
+	assert.equal(page.ids('states'), '1,2,3');
+});
+
+/*
+ * 14 (new). The service answers a query that reads more projections than a stream has
+ * cursors for (MAX_LIVE_RESUME_CURSORS, 64) with positions, and its stream without.
+ */
+
+const MORE = '14: an answer with positions ends what a stream without them shows';
+
+test('a live query with too many projections to resume shows a new row after refresh()', finding(MORE), async () => {
+	const projections = Array.from({ length: 65 }, (_, at) => `projection ${at}`);
+	const page = service({ index: (_, live) => (live ? undefined : projections), slow: 50 });
+	const live = page.show('titles', true);
+	await page.scheduler.advance(SECOND);
+	void live.refresh();
+	await page.scheduler.advance(SECOND);
+	await page.commit(add('3'));
+	await page.commit(add('4'));
+	await page.scheduler.advance(10 * MINUTE);
+	assert.equal(page.ids('titles'), '1,2,3,4');
 });
