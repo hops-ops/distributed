@@ -729,8 +729,8 @@ mod tests {
             context,
             &room.terrain().heights
         ));
-        super::super::PREDICTED_ROOM.with_borrow(|slot| {
-            assert_eq!(slot.as_ref().unwrap().ground().len(), room.ground().len());
+        super::super::PREDICTED_ROOMS.with_borrow(|rooms| {
+            assert_eq!(rooms.last().unwrap().ground().len(), room.ground().len());
         });
         let solids = room.colliders();
         let after: Vec<_> = strikes
@@ -745,6 +745,23 @@ mod tests {
         }
         assert_ne!(after[30], before, "it goes into the hole");
         assert!(after.iter().flatten().count() > 40);
+
+        // News for a warm room must reach it even while predicting next door.
+        let next = PitRoomContext {
+            x: context.x + 1,
+            ..context
+        };
+        super::super::pit_step(&Default::default(), &Default::default(), &next, 0.);
+        let restored = PiecesReport {
+            damage: Vec::new(),
+            ..report
+        };
+        room.tell(&restored);
+        super::super::tell_pieces(&restored);
+        super::super::PREDICTED_ROOMS.with_borrow(|rooms| {
+            let warm = rooms.iter().find(|r| r.context == context).unwrap();
+            assert_eq!(warm.ground().len(), room.ground().len());
+        });
     }
 
     /// So that a room with a large building is no slower than others.
