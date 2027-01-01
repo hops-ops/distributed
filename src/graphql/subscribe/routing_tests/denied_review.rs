@@ -1778,11 +1778,12 @@ async fn sqlite() -> (crate::SqliteRepository, GraphqlEngine) {
 }
 
 /// A database with connections for as many reads as execute at once, and more.
+/// `None`: the run has none.
 #[cfg(feature = "postgres")]
-async fn postgres(name: &str) -> (impl Drop, crate::PostgresRepository, GraphqlEngine) {
+async fn postgres(name: &str) -> Option<(impl Drop, crate::PostgresRepository, GraphqlEngine)> {
     use crate::sqlx_repo::postgres_test_schema::postgres_test_schema;
     let schema = postgres_test_schema("DISTRIBUTED_TEST_POSTGRES_URL", "a review", name).await;
-    let (schema, url) = schema.expect("a database is needed");
+    let (schema, url) = schema?;
     let pool = sqlx::postgres::PgPoolOptions::new().max_connections(20);
     let pool = pool.connect(&url).await.unwrap();
     crate::PostgresRepository::migrate_pool(&pool)
@@ -1794,7 +1795,7 @@ async fn postgres(name: &str) -> (impl Drop, crate::PostgresRepository, GraphqlE
         .await
         .unwrap();
     let engine = quiet_engine(pool, from_here(store.read_model_changes()).await);
-    (schema, store, engine)
+    Some((schema, store, engine))
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1809,7 +1810,9 @@ async fn real_latencies_on_sqlite() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "a measurement"]
 async fn real_latencies_on_postgres() {
-    let (_schema, store, engine) = postgres("live_review_latencies").await;
+    let Some((_schema, store, engine)) = postgres("live_review_latencies").await else {
+        return;
+    };
     write_to(&store, seeded()).await;
     latencies(&store, &engine).await;
 }
@@ -2098,7 +2101,9 @@ async fn a_busy_engine_on_sqlite_does_not_tell_a_denied_commit() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "takes three minutes of the real clock"]
 async fn a_busy_engine_on_postgres_does_not_tell_a_denied_commit() {
-    let (_schema, store, engine) = postgres("live_review_guesses").await;
+    let Some((_schema, store, engine)) = postgres("live_review_guesses").await else {
+        return;
+    };
     let (right, of) = guesses(&store, engine).await;
     assert!(right * 100 < of * 65, "{right} of {of} guesses are right");
 }
@@ -2157,7 +2162,9 @@ async fn a_removed_member_on_sqlite_cannot_tell_a_later_write_to_the_post() {
 #[cfg(feature = "postgres")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_removed_member_on_postgres_cannot_tell_a_later_write_to_the_post() {
-    let (_schema, store, engine) = postgres("live_review_removal").await;
+    let Some((_schema, store, engine)) = postgres("live_review_removal").await else {
+        return;
+    };
     let (right, of) = guesses_after_a_removal(&store, &engine).await;
     assert!(right * 100 < of * 65, "{right} of {of} guesses are right");
 }
