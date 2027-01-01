@@ -194,9 +194,8 @@ where
 /// What differs between the SQL backends when executing a plan.
 #[cfg(any(feature = "sqlite", feature = "postgres"))]
 pub(crate) trait GraphqlBackend: crate::sqlx_repo::repo::SqlxRepoBackend {
-    /// What opens a read snapshot for `plans` plans in one statement, bounded
-    /// by `timeout`.
-    fn begin_read(timeout: Duration, plans: usize) -> String;
+    /// What opens a read snapshot, bounded by `timeout`.
+    fn begin_read(timeout: Duration) -> String;
 
     /// Run the statement of `plans`, which have the same SQL, and decode the
     /// JSON column of each (`null` for no row). With `primary`, fail on a
@@ -253,7 +252,7 @@ where
     let mut connection = pool.acquire().await?;
     let started = Instant::now();
     let mut tx = connection
-        .begin_with(sqlx::AssertSqlSafe(DB::begin_read(timeout, plans.len())))
+        .begin_with(sqlx::AssertSqlSafe(DB::begin_read(timeout)))
         .await?;
     #[cfg(feature = "gateway")]
     if let Some(store) = &inner.gateway_versions {
@@ -421,7 +420,7 @@ macro_rules! apply_binds {
 
 #[cfg(feature = "sqlite")]
 impl GraphqlBackend for sqlx::Sqlite {
-    fn begin_read(_timeout: Duration, _plans: usize) -> String {
+    fn begin_read(_timeout: Duration) -> String {
         // SQLite has no statement timeout; `apply_statement_timeout` bounds
         // the whole execution instead.
         <Self as crate::sqlx_repo::repo::SqlxRepoBackend>::BEGIN_READ_SNAPSHOT.to_owned()
@@ -472,20 +471,15 @@ impl GraphqlBackend for sqlx::Sqlite {
 
 #[cfg(feature = "postgres")]
 impl GraphqlBackend for sqlx::Postgres {
-    fn begin_read(timeout: Duration, plans: usize) -> String {
+    fn begin_read(timeout: Duration) -> String {
         // The setting is an `integer`.
         let timeout_ms = i32::try_from(timeout.as_millis()).unwrap_or(i32::MAX);
-        // PostgreSQL compiles a statement above a cost, and the cost of this
-        // one is the sum of its plans. Compiling pays off for a plan that is
-        // expensive itself, not for many cheap ones.
-        let jit = if plans > 1 {
-            "; SET LOCAL jit = off"
-        } else {
-            ""
-        };
+        // PostgreSQL compiles a statement above an estimated cost. Those of
+        // deeply nested reads, and the sum of many cheap ones, are far above it,
+        // and then it compiles for seconds what runs for milliseconds.
         // One simple-query message: the statements cost one round trip.
         format!(
-            "{}; SET LOCAL statement_timeout = '{timeout_ms}ms'{jit}",
+            "{}; SET LOCAL statement_timeout = '{timeout_ms}ms'; SET LOCAL jit = off",
             <Self as crate::sqlx_repo::repo::SqlxRepoBackend>::BEGIN_READ_SNAPSHOT
         )
     }
@@ -637,18 +631,18 @@ mod select_each_tests {
 
 #[cfg(all(test, feature = "postgres"))]
 #[test]
-fn a_postgres_read_is_bounded_and_a_shared_one_is_not_compiled() {
-    let settings = |timeout, plans| {
-        let begin = <sqlx::Postgres as GraphqlBackend>::begin_read(timeout, plans);
+fn a_postgres_read_is_bounded_and_not_compiled() {
+    let settings = |timeout| {
+        let begin = <sqlx::Postgres as GraphqlBackend>::begin_read(timeout);
         let (_, settings) = begin.split_once("; ").unwrap();
         settings.to_string()
     };
     assert_eq!(
-        settings(Duration::from_secs(5), 1),
-        "SET LOCAL statement_timeout = '5000ms'"
+        settings(Duration::from_secs(5)),
+        "SET LOCAL statement_timeout = '5000ms'; SET LOCAL jit = off"
     );
     assert_eq!(
-        settings(Duration::MAX, 2),
+        settings(Duration::MAX),
         "SET LOCAL statement_timeout = '2147483647ms'; SET LOCAL jit = off"
     );
 }

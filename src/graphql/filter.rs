@@ -670,6 +670,24 @@ mod tests {
         }
     }
 
+    #[test]
+    fn at_least_admits_the_bound_itself() {
+        let met = |level| {
+            let level = Some(RowValue::I64(level));
+            met(ColumnType::Integer, level, &col("c").gte(3))
+        };
+        assert_eq!([2, 3, 4].map(met), [Some(false), Some(true), Some(true)]);
+    }
+
+    #[test]
+    fn at_most_admits_the_bound_itself() {
+        let met = |level| {
+            let level = Some(RowValue::I64(level));
+            met(ColumnType::Integer, level, &col("c").lte(3))
+        };
+        assert_eq!([2, 3, 4].map(met), [Some(true), Some(true), Some(false)]);
+    }
+
     /// `now` is another instant each time that Postgres reads it, `today` once a
     /// day, and a time without a zone depends on the session. SQLite compares
     /// their text, so to it they are equal; a filter does not know its database.

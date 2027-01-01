@@ -24,6 +24,10 @@ use super::relationship::{compile_relationship_aggregate_subquery, compile_relat
 use super::scan::{value_as_u64, ModelScan, ScanLink};
 use super::CompileError;
 
+/// SQLite refuses to read from a `WITH` in a statement that has read from so many
+/// things before. PostgreSQL has no such limit.
+const SQLITE_READ_BEFORE: usize = 1_000;
+
 #[derive(Clone, Debug)]
 pub struct SqlPlan {
     /// Shared with every execution, so running the plan copies no SQL.
@@ -402,7 +406,8 @@ pub fn compile_root(
 }
 
 /// The statement for a root field. If it is `routed`, it also shows which
-/// rows it scans, and returns how commits are routed to them.
+/// rows it scans, and returns how commits are routed to them: by table if the
+/// database would refuse it.
 fn compile_statement(
     scan: ModelScan<'_>,
     kind: RootKind,
@@ -440,7 +445,8 @@ fn compile_statement(
         RootKind::ByPk => {
             // Binds are positional: the projection's (nested LIMIT/OFFSET)
             // come first in the statement text, then the key, then the WHERE.
-            let row = reads.open(scan.schema, "", false);
+            let client_where = selection.args.get("where");
+            let (row, condition) = scan.show("", false, &root, client_where, &mut reads, 0)?;
             let (projection, evidence, nested) = compile_object_projection(
                 scan,
                 row,
@@ -472,15 +478,7 @@ fn compile_statement(
                 on: format!("({})", key.join(" AND ")),
                 ..ScanLink::default()
             };
-            let rows = scan.visible_rows(
-                Some(row),
-                alias,
-                &one_row,
-                selection.args.get("where"),
-                &mut binds,
-                &mut reads,
-                0,
-            )?;
+            let rows = scan.visible_rows(alias, &one_row, condition, &mut binds, &mut reads, 0)?;
             (
                 format!("SELECT {projection} {rows} LIMIT 1"),
                 QueryEvidenceNode::Object(evidence),
@@ -515,6 +513,7 @@ fn compile_statement(
         sources.iter().sum::<usize>()
     };
     let mut from = reads_from(&sql);
+    let mut refused = false;
     let sql = if sets.is_empty() {
         sql
     } else {
@@ -526,7 +525,10 @@ fn compile_statement(
         let mut members = vec![(QUERY_RESULT_KEY.to_string(), result)];
         members.extend(sets.iter().map(|set| set.hidden_key.clone()).zip(beside));
         let shown = chunked_json_object(inner.dialect, &members);
-        from = reads_from(&shown) + from * shown.matches("FROM q").count();
+        // All but what the last `FROM q` reads from.
+        let before = reads_from(&shown) + from * (shown.matches("FROM q").count() - 1);
+        refused = inner.dialect == SqlDialect::Sqlite && before >= SQLITE_READ_BEFORE;
+        from += before;
         format!("WITH q AS MATERIALIZED (SELECT ({sql}) AS result) SELECT {shown}")
     };
     let evidence = QueryEvidencePlan::new(selection.response_key.clone(), evidence_root, sets)
@@ -540,7 +542,7 @@ fn compile_statement(
         evidence,
         routed: None,
     };
-    Ok((plan, reads.finish()))
+    Ok((plan, reads.finish().filter(|_| !refused)))
 }
 
 /// The most model rows one evaluation of a compiled expression can produce:
@@ -605,7 +607,8 @@ pub(super) fn compile_page<'a>(
     let dialect = scan.inner.dialect;
     let ops = dialect.ops();
     let order_sql = scan.order_by(args.get("order_by"), alias)?;
-    let page = reads.open(scan.schema, path_prefix, true);
+    let client_where = args.get("where");
+    let (page, condition) = scan.show(path_prefix, true, link, client_where, reads, depth)?;
     let (projection, evidence, nested) = compile_object_projection(
         scan,
         page,
@@ -617,12 +620,13 @@ pub(super) fn compile_page<'a>(
         path_prefix,
         depth,
     )?;
-    let client_where = args.get("where");
-    let rows = scan.visible_rows(Some(page), alias, link, client_where, binds, reads, depth)?;
     if page_offset(args) > 0 {
-        // A row before the page shifts it by leaving, and is not held.
-        reads.any_row_of(&scan.schema.table_name);
+        // A row before the page shifts it by leaving.
+        let order = |alias: &str| scan.order_by(args.get("order_by"), alias);
+        let (skipped, offset) = (condition.clone(), page_offset(args));
+        reads.hold_skipped(scan.schema, skipped, link, offset, order)?;
     }
+    let rows = scan.visible_rows(alias, link, condition, binds, reads, depth)?;
     let limit = scan.limit(args.get("limit"));
     binds.push(BindValue::I64(i64::try_from(limit).unwrap_or(i64::MAX)));
     let limit_ph = placeholder(dialect, binds.len());
@@ -675,15 +679,10 @@ pub(super) fn compile_aggregate<'a>(
                         "__typename" => {}
                         "count" => {
                             validate_response_key(&metric.response_key)?;
-                            let rows = scan.visible_rows(
-                                None,
-                                alias,
-                                link,
-                                selection.args.get("where"),
-                                binds,
-                                reads,
-                                depth,
-                            )?;
+                            let condition = scan.condition(selection.args.get("where"), depth)?;
+                            reads.hold(scan.schema, condition.clone(), link.linked.clone())?;
+                            let rows =
+                                scan.visible_rows(alias, link, condition, binds, reads, depth)?;
                             metrics.push((
                                 metric.response_key.clone(),
                                 format!("(SELECT count(*) {rows})"),
