@@ -282,9 +282,7 @@ export class LiveCoordinator {
 	restartFenced(key: string): void {
 		const entry = this.#lives.get(key);
 		if (!entry?.active || entry.fencedIndexKeys === undefined || entry.retry !== undefined) return;
-		const state = this.state(key);
-		const now = this.#scheduler.now();
-		const wait = (state.restarted ?? -Infinity) + LIVE_FENCED_RESTART_MS - now;
+		const wait = this.#restartWait(key);
 		if (wait > 0) {
 			entry.retry = this.#scheduler.setTimeout(() => {
 				entry.retry = undefined;
@@ -292,8 +290,19 @@ export class LiveCoordinator {
 			}, wait);
 			return;
 		}
-		state.restarted = now;
+		this.state(key).restarted = this.#scheduler.now();
 		this.restartLive(key);
+	}
+
+	/** Whether {@link restartFenced} begins the stream anew at once. */
+	mayRestart(key: string): boolean {
+		const entry = this.#lives.get(key);
+		return entry?.active === true && entry.retry === undefined && this.#restartWait(key) <= 0;
+	}
+
+	#restartWait(key: string): number {
+		const { restarted = -Infinity } = this.state(key);
+		return restarted + LIVE_FENCED_RESTART_MS - this.#scheduler.now();
 	}
 
 	/** Whether the request for an operation only completes what others wrote. */

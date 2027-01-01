@@ -23,10 +23,7 @@ const right = (page, ...names) => {
 	for (const name of names) assert.deepEqual(page.shown(name), page.fresh(name), name);
 };
 
-/* 1. An answer that completes a live query with more than one list is not taken in. */
-
-const STUCK =
-	'1 (new): a live query with a list in each row refuses the whole answer that would complete it';
+/* 1 (new, repaired since). An answer that completes a live query with more than one list was not taken in. */
 
 /** `titles` has a list in each row, and its last field is the one that fails in part. */
 const NESTED = {
@@ -39,7 +36,7 @@ for (const [how, what] of [
 	['partly', 'in part'],
 	['failed', 'whole']
 ]) {
-	test(`a live query with a list in each row is right again after one frame failed ${what}`, finding(STUCK), async () => {
+	test(`a live query with a list in each row is right again after one frame failed ${what}`, async () => {
 		const page = sharedLists(NESTED);
 		page.rows = rows('1', '2');
 		page.show('titles');
@@ -53,7 +50,7 @@ for (const [how, what] of [
 	});
 }
 
-test('a live query with a list in each row is right again after its list was marked stale', finding(STUCK), async () => {
+test('a live query with a list in each row is right again after its list was marked stale', async () => {
 	const page = sharedLists(NESTED);
 	page.rows = rows('1', '2');
 	page.show('titles');
@@ -63,7 +60,7 @@ test('a live query with a list in each row is right again after its list was mar
 	right(page, 'titles');
 });
 
-test('a live query with a list in each row keeps its rows after another query of the list was closed', finding(STUCK), async () => {
+test('a live query with a list in each row keeps its rows after another query of the list was closed', async () => {
 	const page = sharedLists({ ...NESTED, again: NESTED.states });
 	page.rows = rows('1', '2');
 	// `again` has all that it needs when it is shown, so row 3 is why it is first asked for.
@@ -80,7 +77,7 @@ test('a live query with a list in each row keeps its rows after another query of
 	right(page, 'titles', 'states');
 });
 
-test('and so after another live one was closed', finding(STUCK), async () => {
+test('and so after another live one was closed', async () => {
 	const page = sharedLists({ ...NESTED, notes: { fields: ['notes'] } });
 	page.rows = rows('1', '2');
 	page.show('dates');
@@ -97,7 +94,7 @@ test('and so after another live one was closed', finding(STUCK), async () => {
 	right(page, 'titles', 'dates');
 });
 
-test('a live query with a list in each row shows a row that another brought while its stream is silent', finding(STUCK), async () => {
+test('a live query with a list in each row shows a row that another brought while its stream is silent', async () => {
 	const page = sharedLists(NESTED);
 	page.rows = rows('1', '2');
 	page.show('titles');

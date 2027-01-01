@@ -996,18 +996,26 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 			? { compared: false }
 			: fencedSharedDisposition;
 		/*
-		 * This operation is asked for because others wrote rows that lack something
-		 * for it. While a stream brings the list, the answer completes these rows and
-		 * leaves the list. Else two operations that the server gives other rows would
-		 * take it from each other without end.
+		 * This operation is asked for because there is something that it lacks. The
+		 * answer completes it, and leaves each list that an open stream brings. Else
+		 * two operations that the server gives other rows would take it from each
+		 * other without end. What only its own stream brings it does write if that is
+		 * behind, and has the stream begin anew, so that no older frame comes after it.
 		 */
-		const streamedIndexKeys =
-			source === 'network' && !snapshot.indexesComparable && this.#live.completes(key)
-				? this.#operations.streamed(incomingMemberships.keys(), (other) =>
-						this.#live.streaming(other)
-					)
-				: new Set<string>();
-		const keptIndexKeys = sharedMembershipAdmitted ? fencedIndexKeys! : streamedIndexKeys;
+		const completes =
+			source === 'network' && !snapshot.indexesComparable && this.#live.completes(key);
+		const streamed = (by: (other: string) => boolean) =>
+			this.#operations.streamed(
+				incomingMemberships.keys(),
+				(other) => by(other) && this.#live.streaming(other)
+			);
+		const heldIndexKeys = completes ? streamed(() => true) : new Set<string>();
+		const behind = !this.#membershipsMatch(heldIndexKeys, incomingMemberships);
+		const keptIndexKeys = sharedMembershipAdmitted
+			? fencedIndexKeys!
+			: behind && whole && this.#live.mayRestart(key)
+				? streamed((other) => other !== key)
+				: heldIndexKeys;
 		// A non-resumable stream has no causal vector to compare. An HTTP
 		// refresh may replace it only if the request began after its last
 		// accepted membership. fetchWatch also fences intervening live frames.
@@ -1015,7 +1023,6 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 		const snapshotRefresh =
 			source === 'network' &&
 			previousActiveSource === 'live' &&
-			streamedIndexKeys.size === 0 &&
 			!snapshot.indexesComparable &&
 			activeState?.snapshotScope === undefined &&
 			activeState?.indexRevision !== undefined &&
@@ -1047,16 +1054,17 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 					? 'lower'
 					: sharedDisposition.disposition ?? disposition;
 		}
+		const accepted = !handoffBlocked && isComparableHandoffDisposition(disposition);
 		const sourceSwitched =
-			!handoffBlocked &&
-			isComparableHandoffDisposition(disposition) &&
+			accepted &&
+			heldIndexKeys.size === 0 &&
 			this.#operations.activate(
 				key,
 				operationSource,
 				artifact,
 				stableVariables
 			);
-		const rejectedHandoff = handoff && !sourceSwitched;
+		const rejectedHandoff = handoff && !accepted;
 		if (
 			snapshot.indexesComparable &&
 			(reset || ownDisposition === 'incomparable')
@@ -1260,7 +1268,14 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 			snapshot,
 			live
 		});
-		if (writeIndexes && !summary.partial) this.#offline?.answered(key);
+		// A list that was left to a stream is as old as its last frame.
+		if (
+			writeIndexes &&
+			!summary.partial &&
+			this.#membershipsMatch(keptIndexKeys, incomingMemberships)
+		) {
+			this.#offline?.answered(key);
+		}
 		if (source === 'live') {
 			this.#operations.advance(key);
 		}
@@ -1283,12 +1298,9 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 		} else if (source === 'network' && !snapshot.indexesComparable && disposition === 'lower') {
 			this.#live.overtaken(key);
 		}
-		if (
-			streamedIndexKeys.size > 0 &&
-			!this.#membershipsMatch(streamedIndexKeys, incomingMemberships)
-		) {
+		if (behind) {
 			// If the operation has a stream itself, its next frame would be fenced too.
-			this.#live.fenceLive(key, streamedIndexKeys);
+			this.#live.fenceLive(key, heldIndexKeys);
 			this.#live.restartFenced(key);
 		}
 		if (source === 'live' && sharedDisposition.restart) {
