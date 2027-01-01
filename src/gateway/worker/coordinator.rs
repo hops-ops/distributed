@@ -675,8 +675,7 @@ async fn shared(
                 continue;
             }
         };
-        let text = lease.text(frame);
-        let sent = Box::pin(deliver(socket, &text, ack_timeout));
+        let sent = Box::pin(deliver(socket, lease.text(frame), ack_timeout));
         let acknowledged = matches!(
             select(sent, Box::pin(lease.interrupted())).await,
             Either::Left((Ok(()), _))
@@ -703,15 +702,13 @@ async fn independent(
             Either::Left((frame, _)) => frame,
             Either::Right(_) => return,
         };
-        match frame {
-            Some(Ok(frame)) => {
-                let sent = deliver(socket, &frame.to_string(), ack_timeout).await;
-                if sent.is_err() {
-                    return;
-                }
-            }
+        let text = match frame {
+            Some(Ok(frame)) => frame.to_string(),
             Some(Err(_)) => return reset(socket),
             None => break,
+        };
+        if deliver(socket, text, ack_timeout).await.is_err() {
+            return;
         }
     }
     let _ = socket.send(&serde_json::json!({"type":"complete"}));
@@ -722,13 +719,15 @@ fn reset(socket: &super::socket::Socket) {
 }
 /// Send one payload, which is JSON text, and wait for the credit to send the
 /// next: workerd's WebSocket API has no bufferedAmount, and standard GraphQL
-/// ping/pong provides one.
+/// ping/pong provides one. Nothing counts the text, and every client of a shared
+/// read may keep this waiting at once, so it is not held for that long.
 async fn deliver(
     socket: &mut super::socket::Socket,
-    payload: &str,
+    payload: String,
     ack_timeout: u64,
 ) -> std::result::Result<(), String> {
     socket.send_text(&format!(r#"{{"type":"next","payload":{payload}}}"#))?;
+    drop(payload);
     let nonce = uuid::Uuid::now_v7().to_string();
     socket.send(&ws::ping(serde_json::json!({"gatewayDeliveryAck":nonce})))?;
     wait_ack(socket, &nonce, ack_timeout).await

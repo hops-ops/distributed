@@ -3666,7 +3666,6 @@ on_each_dialect! {
         a_read_above_the_limit_is_still_answered,
         a_finished_operation_says_nothing_to_the_next_one,
         ids_used_again_all_the_time_mix_nothing_up,
-        #[ignore = "review finding 2, with GATEWAY_REVIEW=worker"]
         a_frame_that_nobody_acknowledges_is_held_once,
         #[ignore = "review finding 1, with GATEWAY_REVIEW=worker"]
         clients_that_come_to_a_quiet_read_are_not_reset,
