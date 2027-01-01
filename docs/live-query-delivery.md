@@ -515,12 +515,13 @@ command. That begins no subscription anew, whatever number of commands there is.
 A subscription may be open and dead: the server's pings are WebSocket control frames,
 which a browser does not show to a page. If an answer, or a frame of another
 subscription, has other members than the last frame of a subscription, and nothing comes
-of that subscription for five seconds, it is taken for lost: it begins anew, and the
-relationship has the members of the other result until the first frame. This is done once
-for the same two results, until the two agree, because the subscription may be right. The
-row may have come and gone, or the server gives the two queries different rows. Two such
-queries share the relationship, and both show what was written last. If nothing is asked
-for beside a dead subscription, the page learns of it when the socket closes.
+of that subscription for five seconds, it is taken for lost: it begins anew, and until
+its first frame the relationship has the members of the other result, if that came later.
+This is done once for the same two results, until the two agree, because the subscription
+may be right. The row may have come and gone, or the server gives the two queries
+different rows. Two such queries share the relationship, and both show what was written
+last. If nothing is asked for beside a dead subscription, the page learns of it when the
+socket closes.
 
 With `resumable` delivery positions decide between the answers and the frames of one
 query, and these rules hold for the relationships whose positions do not compare, such as

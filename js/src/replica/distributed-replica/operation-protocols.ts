@@ -216,7 +216,8 @@ export class OperationProtocols {
 
 	/**
 	 * Write an index as it was before, or with the rows that `said` has, and without
-	 * those that are gone for good.
+	 * those that are gone for good. One that has the same rows stays as it is: if it is
+	 * stale it has been asked for, and a write now would be newer than the answer.
 	 */
 	rewrite(
 		list: CacheIndex,
@@ -229,13 +230,7 @@ export class OperationProtocols {
 		const current = now();
 		const { parentRevision: _, parentIncarnation: __, ...metadata } = list.metadata!;
 		const { coverage } = metadata;
-		if (
-			current?.complete &&
-			current.metadata?.staleReason === undefined &&
-			hasMembers(current, { records, nullValue })
-		) {
-			return current;
-		}
+		if (current?.complete && hasMembers(current, { records, nullValue })) return current;
 		this.#engine.batch((writer) =>
 			writer.writeIndex({
 				key: list.key,

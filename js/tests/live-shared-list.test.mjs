@@ -492,26 +492,45 @@ for (const how of ['failed', 'invalid']) {
 	});
 }
 
-test('nor does a list wait for an answer after such a frame', async () => {
+test('and it does not wait for an answer', async () => {
 	for (const how of ['failed', 'invalid']) {
-		for (const reads of [undefined, () => ['todos']]) {
-			const page = sharedLists({
-				titles: { ...QUERIES.titles, reads },
-				states: { ...QUERIES.states, reads }
-			});
-			page.rows = rows('1', '2');
-			page.show('titles');
-			page.show('states');
-			await page.scheduler.advance(SECOND);
-			page.stream = (name) => (name === 'states' ? how : 'whole');
-			page.commit(edit('1', { done: 'yes' }));
-			await page.scheduler.advance(35);
-			assert.equal(page.watches.states.get().status, 'error');
-			// It may be asked for, but is as it was without the answer.
-			const shown = { ...page.shown('titles'), fetching: false };
-			assert.deepEqual(shown, page.fresh('titles'));
-		}
+		const page = sharedLists(QUERIES, {
+			latency: (which, name) =>
+				which === 'frame' && name === 'states' ? 200 : which === 'wake' ? 25 : 10
+		});
+		page.rows = rows('1', '2');
+		page.show('titles');
+		page.show('states');
+		await page.scheduler.advance(SECOND);
+		page.commit(edit('1', { done: 'yes' }));
+		await page.scheduler.advance(30);
+		page.stream = (name) => (name === 'states' ? how : 'whole');
+		page.commit(remove('2'));
+		await page.scheduler.advance(200);
+		assert.equal(page.ids('titles'), '1,2');
+		await page.scheduler.advance(25);
+		assert.equal(page.watches.states.get().status, 'error');
+		assert.equal(page.ids('titles'), '1');
 	}
+});
+
+test('an answer is taken that a stream which ends meanwhile cannot tell', async () => {
+	const page = sharedLists(QUERIES, {
+		latency: (which, name) =>
+			which === 'frame' && name === 'titles' ? 200 : which === 'wake' ? 25 : 10
+	});
+	page.rows = rows('1', '2');
+	page.show('titles');
+	page.show('dates', false);
+	page.show('states');
+	await page.scheduler.advance(SECOND);
+	page.stream = (name) => (name === 'states' ? 'failed' : 'whole');
+	page.commit(remove('2'));
+	// The list failed, so all three are asked for.
+	await page.scheduler.advance(40);
+	page.watches.titles.destroy();
+	await page.scheduler.advance(SECOND);
+	right(page, 'dates');
 });
 
 test('a list that was given back to a stream goes to the next one when that ends too', async () => {
