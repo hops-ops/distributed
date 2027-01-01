@@ -60,8 +60,8 @@ reads the same positions again, replays nothing and is silent.
 
 At most `GraphqlEngineBuilder::live_concurrency` live executions (default
 8) run at once per engine: first reads, refreshes and catch-ups together.
-Reads that a change singled out go first. First reads, and reads that run
-again because anything may have changed, wait behind them; every eighth
+Reads that answer a change [at once](#when-a-live-read-executes) go first.
+First reads, and those that execute at a tick, wait behind them; every eighth
 execution is one of theirs, so they always advance. Within each of the two,
 whoever has waited longest is next.
 
@@ -176,13 +176,58 @@ These reads execute for each change to a table, not to a row:
 - Any read, when the change does not say which rows it wrote: a projection
   rebuild, or changes missed by a receiver that lagged.
 
-A read woken for its own rows executes at once, then at most every 25ms while
-changes keep coming. A change that no claim value singles reads out for wakes
-every read under the policy, and is debounced for 100ms first: the role has no
-row policy, the policy admits the row to everyone or compares claims other
-than with `=`, or the change does not say which rows it wrote. Of the reads
-woken under a policy such as `level <= claim`, only those whose claims admit
-the row execute.
+### When a live read executes
+
+**At once**, and then at most every 25ms while such changes keep coming, for a
+change that writes a row of the read's own: one that the last result holds, or
+that meets the row policy for certain, and that no crowd wakes for.
+
+**At its next tick** for every other change that wakes it. Ticks are 100ms
+apart, at instants that no change moves, so such a change is answered after 0
+to 100ms, 50ms on average, and however many come, a read executes for them once
+a tick at most. Reads with the same SQL have the same ticks, to execute
+together; others have others. They are the changes
+
+- that no claim value singles reads out for, so that every read under the
+  policy wakes: the role has no row policy, the policy admits the row to
+  everyone or compares claims other than with `=`, or the change does not say
+  which rows it wrote. Of the reads woken under a policy such as
+  `level <= claim`, only those whose claims admit the row execute;
+- to a table that wakes the read [as a whole](#which-commits-execute-a-live-read):
+  a root list with an `offset`, a relationship condition without an index;
+- to a row of which the engine cannot tell whether the reader may see it: the
+  policy has a condition that is left to the database, such as `like`;
+- to a row that only decides what the reader sees: of a join table, or of a
+  table that a relationship condition looks in, such as a membership.
+
+A change of the first kind that comes while the read waits for its tick is
+still answered at once, with all that was committed before it.
+
+#### What the time of a frame tells
+
+A subscriber must not learn that a row was written that they may not see. Such
+a commit sends them no frame, and it does not move the next one: ticks stay
+where they are, and the 25ms count from the last execution for a row of the
+read's own, not from one that another commit caused. What is left is that the
+server did work:
+
+- A read executes once at a time. A change that comes while it executes for
+  such a commit waits for the end of that, so never longer than it takes: some
+  milliseconds as a rule, and four `statement_timeout`s if every attempt runs
+  out of time. One that is answered at a tick is late only if the end is after
+  the tick.
+- An execution shows what was committed until it starts, and it starts after
+  its tick: about 1ms, or as long as the read waits for its turn among the
+  `live_concurrency`. A change between the two is answered by it, up to 100ms
+  sooner than at the next tick.
+- Executions of other reads, and the turns of a crowd of more than 4,096, take
+  time from everybody's.
+
+This is about rows. A commit to a row that the subscriber does see, which
+changes only a column that they may not read or nothing at all, still counts as
+one to a row of their own. It sends no frame (unless the row's revision is sent,
+which says so), but the read executes at once for it. So the next change is
+answered up to 25ms later, and one that waits for a tick up to 100ms sooner.
 
 ### How a commit reaches the engine
 
