@@ -5,6 +5,7 @@ mod generate;
 mod query;
 mod run;
 mod system;
+mod timing;
 mod world;
 
 use client::Failure;
@@ -56,6 +57,22 @@ async fn start() -> Result<(), Failure> {
     };
     let old = get("old", "");
     let runs = PathBuf::from(get("runs", "target/heldout-runs"));
+    if let Some(trials) = options.get("timing") {
+        let policies = get("policies", &timing::POLICIES.join(","));
+        let options = timing::Options {
+            seed: first,
+            dialect,
+            container: get("container", ""),
+            binary: match get("version", "new").as_str() {
+                "old" => old,
+                _ => get("new", ""),
+            },
+            folder: runs.join(format!("timing-{first}")),
+            trials: trials.parse()?,
+            policies: policies.split(',').map(str::to_owned).collect(),
+        };
+        return timing::run(&options).await;
+    }
     let mut failed = 0;
     for seed in (first..).take(seeds as usize) {
         let options = Options {

@@ -529,7 +529,10 @@ impl Run {
             self.judge(
                 place,
                 last,
-                self.subscribers[place].held.frames - frames[place],
+                self.subscribers[place]
+                    .held
+                    .frames
+                    .saturating_sub(frames[place]),
             );
         }
         let users = (0..self.users.len()).map(|user| self.denied(user));
