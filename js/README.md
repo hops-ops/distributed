@@ -1243,6 +1243,9 @@ Limits:
   page. So are all commands if the server names no user. Behind a kept command on the
   same row it waits, but not for a network: once the queue has paused nobody knows
   whose session it would be sent in, and it ends with `REPLICA_COMMAND_ABORTED`.
+- A page that has just begun knows nobody. Until its first request is answered, or is
+  lost and the copy shown, a command ends with `REPLICA_COMMAND_AUTHORITY_UNAVAILABLE`,
+  as without a store.
 - `lifetimeMs` is that of rows. Commands of a user who never comes back stay on the
   disk, as readable there as the copy is.
 - A page that has just heard from the server sends a command at once. If the cookie

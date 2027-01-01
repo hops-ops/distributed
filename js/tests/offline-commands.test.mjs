@@ -176,12 +176,45 @@ test('a command is taken before the store has opened, and waits for those of bef
 	world.online = true;
 	const page = opened(world, { offline: false });
 	await world.settle();
+	world.online = false;
 	page.openOffline('ada');
 	const call = page.issue('todo.rename', { id: '1', title: 'later' });
 	await world.advance(SAVED);
+	assert.equal(titles(page)[0], 'later', 'the last prediction is above the others');
+	await connected(world, page);
 	assert.deepEqual(world.service.ran.map(({ input }) => input.title), ['ONE', 'later']);
 	assert.equal(page.outcomes.get(call.commandId).title, 'later');
 	converged(world, page);
+});
+
+test('a page that has just begun knows nobody, and its command is refused as without a store', async () => {
+	const { world } = await left(['todo.rename', ONE]);
+	const page = opened(world);
+	page.issue('todo.rename', TWO);
+	await world.advance(SAVED);
+	assert.deepEqual([...page.outcomes.values()], ['REPLICA_COMMAND_AUTHORITY_UNAVAILABLE']);
+	page.issue('todo.rename', TWO);
+	await world.advance(SAVED);
+	assert.deepEqual(kept(world).map(({ input }) => input.title), ['ONE', 'TWO']);
+});
+
+test('a page that reads the disk as another has the answer does not show the prediction again', async () => {
+	for (let turns = 0; turns < 60; turns += 1) {
+		const { world, page } = await disconnected();
+		page.issue('todo.rename', { id: '1', title: 'unfit: FORBIDDEN' });
+		const other = opened(world);
+		await world.advance(SAVED);
+		const seen = [];
+		other.watch('tasks').subscribe(() => seen.push(titles(other)?.[0]));
+		world.online = true;
+		page.tab.dispatch('online');
+		for (let turn = 0; turn < turns; turn += 1) await macrotask();
+		other.tab.dispatch('visibilitychange');
+		await world.advance(SAVED);
+		const shown = seen.filter((title, at) => title !== seen[at - 1]);
+		assert.deepEqual(shown, ['unfit: FORBIDDEN', OLD[0]], `read after ${turns}`);
+		reports();
+	}
 });
 
 test('only a command on tables that may be stored is kept', async () => {
