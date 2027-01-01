@@ -201,14 +201,19 @@ export function fieldHud(signal: AbortSignal, press: (bits: number, pointer?: nu
 	function close() {
 		marker.hidden = nextMarker.hidden = controls.hidden = true;
 	}
+	function clearMessage() {
+		clearTimeout(timer);
+		notice.hidden = true;
+	}
 	signal.addEventListener('abort', () => { root.remove(); clearTimeout(timer); }, { once: true });
 	return {
 		close,
+		clearMessage,
 		message(text: string) {
 			write(notice, text);
 			notice.hidden = false;
 			clearTimeout(timer);
-			timer = window.setTimeout(() => { notice.hidden = true; }, 2400);
+			timer = window.setTimeout(clearMessage, 2400);
 		},
 		draw(info: StreetHud) {
 			const { device, point, hostile, locked, next } = info;

@@ -136,6 +136,7 @@ export function streetFights(options: Options) {
 
 	function focus() {
 		if (!me || options.blocked()) return;
+		hud.clearMessage();
 		if (locked) {
 			locked = 0;
 			abandon();
@@ -157,6 +158,7 @@ export function streetFights(options: Options) {
 			hud.message('No other pedestrian in reach. Move within 5 m.');
 			return;
 		}
+		hud.clearMessage();
 		locked = p.id;
 		shoulder = shoulderSide(p, me);
 		if (attempt && attempt.id !== locked) abandon();
@@ -377,6 +379,7 @@ export function streetFights(options: Options) {
 				if (person && person.available && person.distance <= (keys & STRIKE ? target ? PURSUIT : reach : 1.28)) {
 					if (!target) shoulder = shoulderSide(person, me);
 					const running = !target && (keys & (STRIKE | MODIFIER)) === LIGHT && runningToward(body, person, toward);
+					hud.clearMessage();
 					attempt = { id: person.id, keys, running, until: now + 2400 };
 				} else if (keys & STRIKE) {
 					hud.message('Move closer and face someone to attack.');
@@ -522,6 +525,9 @@ export function streetFights(options: Options) {
 		}
 		for (const key of cache.keys()) if (!seen.has(key)) cache.delete(key);
 		if (own) {
+			// A failed target switch can also happen mid-grip. Let the next
+			// confirmed move replace its hint, even without a new approach.
+			if (contact?.row.action !== own.row.action || contact.state.action[0] !== own.state.action[0]) hud.clearMessage();
 			if (contact?.row.action !== own.row.action || contact.state.event.serial !== own.state.event.serial) impact(own.state);
 			local = drawn.find(row => row.mine && row.kind === 'player') ?? local;
 			const disposition = attemptDisposition(attempt, own.row);
