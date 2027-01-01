@@ -560,6 +560,14 @@ and fails requests with that error. It asks again after a delay that grows from
 `client.invalidateAuthorization()`. When it rejects while a refused request (401)
 is being renewed, that request fails with `UNAUTHENTICATED`.
 
+The same delays apply when the service refuses each credential that `renew`
+obtains. The first two renewals are made at once, and the next ones after pauses of
+1, 2, 4, 8, 16 and then 30 s, each shorter by a random share of up to half. What was
+refused waits meanwhile: it is `loading` and does not fail. In ten minutes that is
+at most 46 requests for a query. The pauses begin again when 30 s have gone by after
+the last one without a renewal, so a renewal whose credential is accepted costs no
+pause, unless credentials live for less than that.
+
 Use a separate generated surface and replica for elevated routes. A normal
 client cannot import or mix admin artifacts. Configure it as a separate virtual
 module such as `$distributed/admin` and provide it only in the elevated layout.

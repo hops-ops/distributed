@@ -425,7 +425,10 @@ or `FRESHNESS_SCOPE_CHANGED`.
 `token expired` later). The client asks the session source's `renew()` for a
 fresh credential, once for every request and socket refused while it runs,
 and reports nothing meanwhile. With a new credential the subscriptions reopen
-on it; without one they end with the 4401 error and are not retried. An HTTP
+on it; without one they end with the 4401 error and are not retried. If the
+server refuses each new credential too, the renewals after the second wait for
+growing delays of up to 30s (see "A session source that fails" in
+`js/README.md`). An HTTP
 request refused 401 is sent once more after a renewal that changed the
 credential. Ending a session that cannot be renewed (sending the user to sign
 in) is the application's, in its `renew()`. A read still refused ends with

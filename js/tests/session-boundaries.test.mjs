@@ -227,6 +227,14 @@ for (const mounted of [true, false]) {
 	});
 }
 
+/** The list of {@link Todos}, as another query. */
+const Other = {
+	...Todos,
+	id: 'query:other',
+	document: 'query Other { todos { id title } }',
+	protocol: { ...Todos.protocol, operation: 'query:other' }
+};
+
 /** `getAuth` rejects, but only so often: a page that asks without end is stopped. */
 function refusing(limit) {
 	const provider = async () => {
@@ -339,10 +347,44 @@ test('a source that rejects every other time does not keep the page asking', asy
 		return {};
 	});
 	// Of two queries one is always refused, which makes both ask again.
-	const other = { ...Todos, id: 'query:other', protocol: { ...Todos.protocol, operation: 'query:other' } };
-	client.replica.watch(other, {}, { live: false }).subscribe(() => undefined);
+	client.replica.watch(Other, {}, { live: false }).subscribe(() => undefined);
 	await arrive();
 	assert.ok(asked < 10, `asked ${asked} times while no time passed`);
+});
+
+test('nor for ten minutes: it is asked less and less, and nothing is shown meanwhile', async () => {
+	let asked = 0;
+	let rejected = 0;
+	const { client, scheduler, watch } = refusedPage(async () => {
+		asked += 1;
+		if (asked > 2_000) return new Promise(() => undefined);
+		if (asked % 2 === 1) return {};
+		rejected += 1;
+		throw new Error('flaky');
+	});
+	client.replica.watch(Other, {}, { live: false }).subscribe(() => undefined);
+	for (let second = 0; second < 600; second += 1) {
+		await scheduler.advance(1_000);
+		assert.equal(watch.get().data.todos, undefined, `after ${second} s`);
+	}
+	assert.ok(rejected >= 20, 'the control: it goes on being asked');
+	assert.ok(asked <= 100, `asked ${asked} times`);
+});
+
+test('a source that rejects soon after it answered drops what is on screen again', async () => {
+	let answers = false;
+	const { scheduler, watch } = refusedPage(async () => {
+		if (!answers) throw new Error('flaky');
+		return {};
+	});
+	await scheduler.advance(500);
+	answers = true;
+	await scheduler.advance(500);
+	assert.equal(watch.get().data.todos[0].title, 'ada/todo');
+	answers = false;
+	void watch.refresh().catch(() => undefined);
+	await arrive();
+	assert.equal(watch.get().data.todos, undefined);
 });
 
 test('a source that rejects drops what is on screen, and a destroyed client asks no more', async () => {
@@ -363,4 +405,198 @@ test('a source that rejects drops what is on screen, and a destroyed client asks
 	const before = asked;
 	await scheduler.advance(120_000);
 	assert.equal(asked, before);
+});
+
+/*
+ * A credential that is renewed and refused each time. The first renewal is at once, and
+ * so is the one after it, which tells whether the session is over. Between the others
+ * are the delays of a source that rejects: 1, 2, 4, 8, 16 and then 30 seconds, each
+ * shorter by up to a half at random. For each query that is at most this many requests
+ * in ten minutes, one with the first credential and one with each that was renewed:
+ */
+const MOST_REFUSED = 46;
+const MINUTE = 60_000;
+
+/**
+ * A page whose session source has another token after each renewal. `refuses` says
+ * whether the server refuses a request, which it does so many milliseconds `late`; it
+ * refuses every socket.
+ */
+function renewingPage(refuses, { random = 0, late = 0, live = false, queries = [Todos], ...session } = {}) {
+	const scheduler = new FakeScheduler(arrive);
+	const page = { scheduler, token: 1, asked: 0, renewed: [], requests: [], sockets: [] };
+	class RefusingSocket {
+		constructor() {
+			page.sockets.push(scheduler.time);
+			setImmediate(() => this.onopen?.({}));
+		}
+		send() {
+			setImmediate(() => this.onclose?.({ code: 4401, reason: 'unauthorized' }));
+		}
+		close() {}
+	}
+	page.client = createDistributedClient({
+		url: 'http://service/graphql',
+		session: {
+			getAuth: () => {
+				page.asked += 1;
+				return { accessToken: `token-${page.token}` };
+			},
+			renew: async () => {
+				page.renewed.push(scheduler.time);
+				page.token += 1;
+			},
+			...session
+		},
+		webSocket: RefusingSocket,
+		fetch: async (_, { body, headers, signal }) => {
+			// A browser does not send one that was given up before.
+			signal?.throwIfAborted();
+			const { query } = JSON.parse(body);
+			const request = { query, token: Number(headers.authorization.split('-')[1]), at: scheduler.time };
+			page.requests.push(request);
+			// A page that never comes to rest is stopped here.
+			if (page.requests.length > 500) return new Promise(() => undefined);
+			if (late > 0) await new Promise((resolve) => scheduler.setTimeout(resolve, late));
+			return (await refuses(request))
+				? Response.json({ error: 'refused' }, { status: 401 })
+				: Response.json(answerFor('ada', query === Other.document ? { operation: Other.id } : {}));
+		},
+		replica: { scheduler, random: () => random }
+	});
+	page.watches = queries.map((query) => page.client.replica.watch(query, {}, { live }));
+	for (const watch of page.watches) watch.subscribe(() => undefined);
+	return page;
+}
+
+/** What lay between the renewals, in seconds. */
+const pausesOf = ({ renewed }) => renewed.slice(1).map((at, turn) => (at - renewed[turn]) / 1_000);
+
+test('a token that is refused each time it was renewed is renewed after growing delays', async () => {
+	const page = renewingPage(() => true);
+	await arrive();
+	assert.equal(page.requests.length, 3, 'requests while no time passed');
+	await page.scheduler.advance(10 * MINUTE);
+	assert.deepEqual(pausesOf(page).slice(0, 9), [0, 1, 2, 4, 8, 16, 30, 30, 30]);
+	assert.equal(page.requests.length, page.renewed.length + 1, 'each token is tried once');
+	assert.equal(page.requests.length, 26);
+});
+
+for (const random of [0, 0.5, 1 - Number.EPSILON]) {
+	for (const late of [0, 1_100, 29_000, 31_000]) {
+		test(`nor more often with ${random.toFixed(1)} of the jitter and refusals ${late} ms late`, async () => {
+			const page = renewingPage(() => true, { random, late });
+			await page.scheduler.advance(10 * MINUTE);
+			assert.ok(page.requests.length <= MOST_REFUSED, `${page.requests.length} requests`);
+			assert.ok(page.requests.length >= 10, 'the control: it goes on asking');
+			assert.ok(page.asked <= 4 * MOST_REFUSED, `the source was asked ${page.asked} times`);
+		});
+	}
+}
+
+test('one query that is refused with each token does not keep the others asking', async () => {
+	const page = renewingPage(({ query }) => query === Other.document, { queries: [Todos, Other], random: 1 - Number.EPSILON });
+	await page.scheduler.advance(10 * MINUTE);
+	for (const { document } of [Todos, Other]) {
+		const sent = page.requests.filter(({ query }) => query === document).length;
+		assert.ok(sent <= MOST_REFUSED, `${sent} requests for ${document}`);
+	}
+	// While the other waits for the next token, this one is on the screen.
+	assert.deepEqual(page.watches.map((watch) => watch.get().fetching), [false, true]);
+	assert.equal(page.watches[0].get().data.todos[0].title, 'ada/todo');
+});
+
+test('nor do sockets that are refused with each token, while requests are answered', async () => {
+	const page = renewingPage(() => false, { live: true, random: 1 - Number.EPSILON });
+	await page.scheduler.advance(10 * MINUTE);
+	assert.ok(page.sockets.length > 10, 'the control: they are opened again and again');
+	assert.ok(page.sockets.length <= MOST_REFUSED, `${page.sockets.length} sockets`);
+	assert.ok(page.requests.length <= MOST_REFUSED, `${page.requests.length} requests`);
+});
+
+test('a renewal whose token is accepted costs no pause, however many there are', async () => {
+	let good = 1;
+	const page = renewingPage(({ token }) => token < good, { queries: [Todos, Other] });
+	await arrive();
+	for (let turn = 1; turn <= 20; turn += 1) {
+		// The token expires, and both queries are asked for at the same moment.
+		good += 1;
+		const before = page.requests.length;
+		for (const watch of page.watches) void watch.refresh();
+		await arrive();
+		assert.equal(page.renewed.length, turn);
+		assert.equal(page.requests.length, before + 4, 'each is refused once, and answered');
+		for (const watch of page.watches) assert.equal(watch.get().status, 'ready');
+		await page.scheduler.advance(30_000);
+	}
+});
+
+test('a command whose token was replaced meanwhile is sent again at once', async () => {
+	let refuse;
+	const page = renewingPage(({ query, token }) =>
+		query === 'mutation M { m }' && token === 1 ? new Promise((resolve) => (refuse = resolve)) : token < 3
+	);
+	const command = { operation: 'mutation', document: 'mutation M { m }', variables: {}, contractId: 'c' };
+	void page.client.transport.dispatch(command).catch(() => undefined);
+	await arrive();
+	assert.equal(page.watches[0].get().status, 'ready');
+	refuse(true);
+	await arrive();
+	const sent = page.requests.filter(({ query }) => query === command.document);
+	assert.deepEqual(sent.map(({ token }) => token), [1, 3]);
+	assert.equal(page.renewed.length, 2);
+});
+
+test('a request fails at once if renewals give nothing new, however often it is made', async () => {
+	const page = renewingPage(() => true, { renew: async () => void page.renewed.push(page.scheduler.time) });
+	await arrive();
+	for (let turn = 2; turn <= 10; turn += 1) {
+		void page.watches[0].refresh().catch(() => undefined);
+		await arrive();
+		assert.equal(page.watches[0].get().errors[0]?.extensions?.code, 'UNAUTHENTICATED');
+		assert.deepEqual([page.watches[0].get().fetching, page.renewed.length], [false, turn]);
+	}
+	await page.scheduler.advance(10 * MINUTE);
+	assert.equal(page.requests.length, 10, 'nobody asks but the user');
+});
+
+test('once a token was accepted for half a minute the delays begin again', async () => {
+	let good = Infinity;
+	const page = renewingPage(({ token }) => token < good);
+	await page.scheduler.advance(2 * MINUTE);
+	good = 0;
+	await page.scheduler.advance(2 * MINUTE);
+	assert.equal(page.watches[0].get().status, 'ready');
+	good = Infinity;
+	page.renewed.length = 0;
+	void page.watches[0].refresh();
+	await page.scheduler.advance(MINUTE);
+	assert.deepEqual(pausesOf(page), [0, 1, 2, 4, 8, 16]);
+});
+
+test('a token from elsewhere is used at once, while a renewal waits', async () => {
+	let notify;
+	const page = renewingPage(({ token }) => token !== 100, {
+		subscribe: (listener) => ((notify = listener), () => undefined)
+	});
+	await page.scheduler.advance(20_000);
+	assert.equal(page.watches[0].get().status, 'loading');
+	const renewed = page.renewed.length;
+	page.token = 100;
+	notify();
+	await arrive();
+	assert.equal(page.watches[0].get().status, 'ready');
+	await page.scheduler.advance(10 * MINUTE);
+	assert.equal(page.renewed.length, renewed, 'what waited has nothing to renew any more');
+	assert.equal(page.watches[0].get().status, 'ready');
+});
+
+test('a client that is destroyed while a renewal waits asks nobody any more', async () => {
+	const page = renewingPage(() => true);
+	await page.scheduler.advance(20_000);
+	page.client.destroy();
+	const { asked, token, requests } = page;
+	const sent = requests.length;
+	await page.scheduler.advance(10 * MINUTE);
+	assert.deepEqual([page.asked, page.token, page.requests.length], [asked, token, sent]);
 });

@@ -69,6 +69,9 @@ export type DistributedSessionSource = Readonly<{
 	 *
 	 * Called at most once at a time, and once per refused credential: work
 	 * refused while a renewal runs waits for it.
+	 *
+	 * When the server refuses what it obtained each time, the calls after the
+	 * second wait for the delays of a `getAuth` that rejects.
 	 */
 	renew?(): Promise<void>;
 }>;
@@ -366,11 +369,33 @@ function createAuthorizationFence(
 	const seenAuthorities = new WeakSet<DistributedHydrationAuthority>();
 	let queue = Promise.resolve();
 	let disposed = false;
-	/** Rounds in a row in which the source rejected. */
+	/** Delays in a row, and when the last of them is over. */
 	let failures = 0;
+	let due = -Infinity;
+	/** The session whose credential was renewed last. */
+	let renewedIn: number | undefined;
 	/** While set, the source rejected with `refusal` and is not asked. */
 	let retry: unknown;
 	let refusal: unknown;
+	/**
+	 * Begin the next delay. They grow from 1 s to 30 s. 30 s after the last one is over
+	 * they begin again, at the `first`: 1, or 0 for none before the one of 1 s.
+	 */
+	const delay = (first: 0 | 1): number => {
+		const now = scheduler.now();
+		failures = now - due >= LIVE_FAILURE_RETRY_MAX_MS ? first : failures + 1;
+		const ms =
+			failures === 0
+				? 0
+				: backoffDelay(failures, {
+						baseMs: LIVE_FAILURE_RETRY_BASE_MS,
+						maxMs: LIVE_FAILURE_RETRY_MAX_MS,
+						jitter: LIVE_FAILURE_RETRY_JITTER,
+						...(random === undefined ? {} : { random })
+					});
+		due = now + ms;
+		return ms;
+	};
 	const restart = (): void => {
 		scheduler.clearTimeout(retry);
 		retry = undefined;
@@ -401,7 +426,6 @@ function createAuthorizationFence(
 				if (!freshTransfer || !refresh(transfer)) invalidate();
 			}
 			current = next;
-			failures = 0;
 			if (transfer !== undefined) {
 				seenHydrations.add(transfer.hydration);
 				seenAuthorities.add(transfer.authority);
@@ -419,22 +443,14 @@ function createAuthorizationFence(
 		try {
 			return await ask();
 		} catch (error) {
+			const answered = current !== undefined;
 			current = undefined;
 			if (retry === undefined && !disposed) {
 				refusal = error;
-				failures += 1;
-				retry = scheduler.setTimeout(
-					restart,
-					backoffDelay(failures, {
-						baseMs: LIVE_FAILURE_RETRY_BASE_MS,
-						maxMs: LIVE_FAILURE_RETRY_MAX_MS,
-						jitter: LIVE_FAILURE_RETRY_JITTER,
-						...(random === undefined ? {} : { random })
-					})
-				);
+				retry = scheduler.setTimeout(restart, delay(1));
 				unrefTimer(retry);
-				// Nothing was shown since the round before.
-				if (failures === 1) invalidate();
+				// Else nothing was shown since the round before.
+				if (answered || failures === 1) invalidate();
 				onAuthError?.(error);
 			}
 			throw error;
@@ -448,6 +464,10 @@ function createAuthorizationFence(
 			? undefined
 			: async () => {
 					if (disposed) return;
+					renewedIn = session;
+					// What it gives may be refused too, and be renewed at once: that tells
+					// whether the session is over. The one after that waits (see below).
+					delay(0);
 					try {
 						await source.renew!();
 					} catch (error) {
@@ -469,6 +489,13 @@ function createAuthorizationFence(
 	return Object.freeze({
 		read,
 		async renew(credential) {
+			const wait = due - scheduler.now();
+			// What the last renewal gave is refused as well. (If it gave nothing new, this
+			// one is not likely to, and the request fails.)
+			if (wait > 0 && session !== renewedIn && sessions.get(credential) === session) {
+				await new Promise<void>((over) => unrefTimer(scheduler.setTimeout(over, wait)));
+				if (disposed) return false;
+			}
 			const renewed = await renew(credential);
 			// One that was renewed belongs to a session that is over.
 			if (!disposed && sessions.get(credential) === session) refused();
