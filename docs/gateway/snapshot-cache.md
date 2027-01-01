@@ -31,7 +31,9 @@ operation bypass reuse; unknown/custom resolver dependencies, commands/status,
 errors, partial results, cookie-setting responses, `no-store`, and `Vary: *` also
 bypass storage. Required client freshness minima must be covered by the stored proof.
 A client freshness context that does not bind the origin's current identity neither
-reads nor fills the cache; the request executes alone, as with the cache off.
+reads nor fills the cache; the request executes alone, as with the cache off. So does
+one whose versions the origin cannot read now: it may still be answered, or fail with
+an error of its own.
 
 Defaults are 1,024 entries, 16 MiB total response bytes and 1 MiB per response.
 Oversized/streaming responses continue to the consumer without truncation or storage.

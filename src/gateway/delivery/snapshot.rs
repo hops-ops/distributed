@@ -156,19 +156,20 @@ impl SnapshotResponse {
 }
 
 /// What a GraphQL response to `admission`'s operation proves, or `None` when it
-/// is not a complete answer to it. A `live` one may be a subscription's frame.
+/// is not a complete answer to it. A `live` one may be a subscription's frame, and
+/// then also an answer in which a field failed: the live query goes on after it.
 pub(super) fn evidence(
     value: &serde_json::Value,
     admission: &OriginAdmission,
     complete: bool,
     live: bool,
 ) -> Option<Vec<Minimum>> {
-    if value.get("data").is_none()
-        || value["data"].is_null()
-        || value
-            .get("errors")
-            .is_some_and(|e| e.as_array().is_none_or(|e| !e.is_empty()))
-    {
+    let failed = |errors: &serde_json::Value| {
+        errors
+            .as_array()
+            .is_none_or(|errors| !live && !errors.is_empty())
+    };
+    if value["data"].is_null() || value.get("errors").is_some_and(failed) {
         return None;
     }
     let protocol = &value["extensions"]["distributed"];

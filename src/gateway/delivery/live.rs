@@ -4,6 +4,7 @@ use super::{
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
 
 /// Authenticated live operation identity and initial replay requirements.
@@ -34,21 +35,7 @@ impl LiveKey {
             freshness.bind(&admission.identity)?;
         }
         let mut base = request.clone();
-        if let Some(extensions) = base
-            .get_mut("extensions")
-            .and_then(serde_json::Value::as_object_mut)
-        {
-            if let Some(distributed) = extensions
-                .get_mut("distributed")
-                .and_then(serde_json::Value::as_object_mut)
-            {
-                distributed.remove("resume");
-                distributed.remove("differences");
-                if distributed.is_empty() {
-                    extensions.remove("distributed");
-                }
-            }
-        }
+        take(&mut base, "resume");
         let base = OperationKey::from_origin(&admission.identity, &base)?
             .as_str()
             .to_owned();
@@ -81,6 +68,25 @@ impl LiveKey {
         self.base == other.base && self.initial == other.initial
     }
 }
+
+/// Take `member` out of a request's protocol extension, and with it an
+/// extension that then says nothing: another client leaves that out.
+fn take(request: &mut serde_json::Value, member: &str) -> Option<serde_json::Value> {
+    let extensions = request.get_mut("extensions")?.as_object_mut()?;
+    let protocol = extensions.get_mut("distributed")?.as_object_mut()?;
+    let value = protocol.remove(member);
+    if protocol.is_empty() {
+        extensions.remove("distributed");
+    }
+    value
+}
+/// Take out of a consumer's request whether it asks for differences, before it
+/// is admitted. How it wants its frames is not part of what it reads, so whoever
+/// reads the same can share it.
+pub fn take_differences(request: &mut serde_json::Value) -> bool {
+    take(request, "differences") == Some(true.into())
+}
+
 /// Bounded per-coordinator and per-consumer live resources.
 #[derive(Clone, Copy, Debug)]
 pub struct LiveLimits {
@@ -168,7 +174,7 @@ fn rest(object: &serde_json::Value, path: &[&str]) -> String {
 }
 
 /// Full origin frame, including every causal observation and checkpoint.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct LiveFrame {
     payload: serde_json::Value,
     bytes: usize,
@@ -181,6 +187,19 @@ pub struct LiveFrame {
     identity: super::OriginIdentity,
     operation: String,
     evidence: Vec<super::Minimum>,
+    charge: Option<Charge>,
+}
+/// What a frame adds to the bytes that the frames of its coordinator hold, for
+/// as long as anybody has it: a group, or a consumer that moved to another.
+#[derive(Debug)]
+struct Charge {
+    held: Arc<AtomicUsize>,
+    bytes: usize,
+}
+impl Drop for Charge {
+    fn drop(&mut self) {
+        self.held.fetch_sub(self.bytes, Ordering::Relaxed);
+    }
 }
 impl LiveFrame {
     /// Validate exact origin authority and any supplied floors before fan-out.
@@ -233,6 +252,7 @@ impl LiveFrame {
             identity: admission.identity.clone(),
             operation: admission.operation.clone(),
             evidence,
+            charge: None,
         };
         if !frame.satisfies(admission, freshness) {
             return Err(DeliveryError::Ineligible);
@@ -270,9 +290,26 @@ impl LiveFrame {
     pub fn payload(&self) -> &serde_json::Value {
         &self.payload
     }
-    /// The length of the payload as text.
+    /// The most bytes of text that it holds: the payload, all of it again once
+    /// somebody is sent that, and what changed.
     pub fn bytes(&self) -> usize {
-        self.bytes
+        let changes = self.since.as_ref().map_or(0, |(_, changes)| changes.len());
+        2 * self.bytes + changes
+    }
+    /// Count it in `held`, or refuse it when that is then more than `limit`.
+    pub(super) fn charge(
+        mut self,
+        held: &Arc<AtomicUsize>,
+        limit: usize,
+    ) -> Result<Self, DeliveryError> {
+        let bytes = self.bytes();
+        let before = held.fetch_add(bytes, Ordering::Relaxed);
+        let held = held.clone();
+        self.charge = Some(Charge { held, bytes });
+        if before.saturating_add(bytes) > limit {
+            return Err(DeliveryError::Unavailable);
+        }
+        Ok(self)
     }
     /// The full payload as text for one consumer: as its `number`th frame when
     /// it counts them, which one that asked for differences does.
@@ -290,9 +327,10 @@ impl LiveFrame {
     /// What changed since `last`, the frame its consumer was sent before, as
     /// the text of its `number`th. `None` when that is not known: `last` is of
     /// another group, or the upstream sent this frame complete.
-    pub fn difference(&self, last: &Arc<LiveFrame>, number: u64) -> Option<String> {
+    pub fn difference(&self, last: &Weak<LiveFrame>, number: u64) -> Option<String> {
         let (before, changes) = self.since.as_ref()?;
-        std::ptr::eq(before.as_ptr(), Arc::as_ptr(last))
+        before
+            .ptr_eq(last)
             .then(|| format!("{DIFFERENCE}\"frame\":{number}{changes}"))
     }
     /// Suppress only fully identical data plus protocol, never data alone. Of
@@ -318,29 +356,91 @@ impl LiveFrame {
     /// Adapters must also compare LiveKey::same_operation and preserve queued
     /// frames before moving the consumer to the target's future stream.
     pub fn same_cursor(&self, other: &Self) -> bool {
-        self.cursor.is_some()
-            && self.cursor == other.cursor
-            && self.payload["data"] == other.payload["data"]
+        let same = |member: &str| self.payload.get(member) == other.payload.get(member);
+        self.cursor.is_some() && self.cursor == other.cursor && same("data") && same("errors")
+    }
+}
+
+/// What one consumer of a shared read was sent, as far as it says what the next
+/// frame can be to it.
+#[derive(Debug)]
+pub struct LiveSent {
+    /// How many frames, for a consumer that asked for differences.
+    frames: Option<u64>,
+    /// Which frame was the last one. It is not kept for that: its consumer has
+    /// it, and may hear nothing new for long. No other frame can be taken for it
+    /// when it is gone, as its place in memory stays taken for as long as this is
+    /// here.
+    last: Weak<LiveFrame>,
+}
+impl LiveSent {
+    /// Nothing yet.
+    pub fn new(differences: bool) -> Self {
+        Self {
+            frames: differences.then_some(0),
+            last: Weak::new(),
+        }
+    }
+    /// What the consumer is sent for `frame`, the next one: what changed since
+    /// the last one it was sent, if it asked for that and this is known, or all
+    /// of it. Only its number is this consumer's own.
+    pub fn text(&mut self, frame: Arc<LiveFrame>) -> String {
+        let Some(frames) = &mut self.frames else {
+            return frame.complete(None);
+        };
+        *frames += 1;
+        let last = std::mem::replace(&mut self.last, Arc::downgrade(&frame));
+        frame
+            .difference(&last, *frames)
+            .unwrap_or_else(|| frame.complete(Some(*frames)))
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::{OriginIdentity, SnapshotPolicy};
     use super::*;
     use serde_json::json;
 
-    /// What a coordinator retains of a frame is its payload, which is what
-    /// `bytes` is for: a Worker, which sends that, has a budget of those.
-    #[test]
-    fn a_frame_is_held_as_text_only_once_somebody_is_sent_all_of_it() {
-        let identity = super::super::OriginIdentity {
+    fn identity() -> OriginIdentity {
+        OriginIdentity {
             application: "app".into(),
             endpoint: "origin".into(),
             schema_hash: "schema".into(),
             protocol_hash: "protocol".into(),
             authorization_generation: "policy".into(),
             cache_scope: "alice".into(),
-        };
+        }
+    }
+
+    #[test]
+    fn who_asks_for_differences_reads_the_same() {
+        let plain = json!({"query":"subscription { rows { title } }"});
+        let mut resumed = plain.clone();
+        resumed["extensions"]["distributed"]["resume"] = json!({"cursors":[]});
+        let identity = identity();
+        let key =
+            |request: &serde_json::Value| OperationKey::from_origin(&identity, request).unwrap();
+        for request in [plain, resumed] {
+            for asks in [true, false] {
+                let mut read = request.clone();
+                read["extensions"]["distributed"]["differences"] = asks.into();
+                assert_ne!(key(&read), key(&request));
+                assert_eq!(take_differences(&mut read), asks);
+                assert_eq!(key(&read), key(&request));
+            }
+            assert!(!take_differences(&mut request.clone()));
+        }
+    }
+
+    fn payload() -> serde_json::Value {
+        json!({"data":{"rows":[]},"extensions":{"distributed":{
+            "protocolVersion":1,"schemaHash":"schema","authorizationGeneration":"policy",
+            "cacheScope":"alice","operation":"operation","live":{"mode":"snapshot"},
+        }}})
+    }
+    fn shared(payload: serde_json::Value, limit: usize) -> Result<LiveFrame, DeliveryError> {
+        let identity = identity();
         let admission = OriginAdmission {
             key: OperationKey::from_origin(&identity, &json!({"query":"{ rows }"})).unwrap(),
             identity,
@@ -348,22 +448,44 @@ mod tests {
             validator: "v1".into(),
             validated_at: 0,
             expires_at: 1,
-            policy: super::super::SnapshotPolicy::Current,
+            policy: SnapshotPolicy::Current,
         };
-        let payload = json!({"data":{"rows":[]},"extensions":{"distributed":{
-            "protocolVersion":1,"schemaHash":"schema","authorizationGeneration":"policy",
-            "cacheScope":"alice","operation":"operation","live":{"mode":"snapshot"},
-        }}});
-        let length = payload.to_string().len();
-        let shared = |limit| LiveFrame::from_origin(&admission, payload.clone(), None, limit);
-        assert_eq!(shared(length - 1).unwrap_err(), DeliveryError::Unavailable);
-        let last = Arc::new(shared(length).unwrap());
-        assert_eq!(last.bytes(), length);
-        let frame = shared(length).unwrap().follows(&last, "}}}".into());
+        LiveFrame::from_origin(&admission, payload, None, limit)
+    }
+    fn frame() -> LiveFrame {
+        shared(payload(), 1 << 20).unwrap()
+    }
+
+    #[test]
+    fn a_frame_is_held_as_text_only_once_somebody_is_sent_all_of_it() {
+        let length = payload().to_string().len();
+        let above = shared(payload(), length - 1).unwrap_err();
+        assert_eq!(above, DeliveryError::Unavailable);
+        let last = Arc::new(shared(payload(), length).unwrap());
+        let frame = frame().follows(&last, "}}}".into());
         assert!(frame.same_frame(&last));
-        assert!(frame.difference(&last, 2).is_some());
+        assert!(frame.difference(&Arc::downgrade(&last), 2).is_some());
         assert!(frame.text.get().is_none());
         assert_eq!(frame.complete(None).len(), length);
         assert!(frame.text.get().is_some());
+    }
+
+    /// Who was sent a frame has it, and is sent what changed since then also
+    /// when it is there no more. No later one is taken for it, though it would
+    /// get its place in memory.
+    #[test]
+    fn a_frame_that_was_sent_is_not_kept() {
+        let mut sent = LiveSent::new(true);
+        sent.text(Arc::new(frame()));
+        for _ in 0..1000 {
+            let other = Arc::new(frame());
+            let next = frame().follows(&other, "}}}".into());
+            assert_eq!(next.difference(&sent.last, 2), None);
+        }
+        let last = Arc::new(frame());
+        let next = frame().follows(&last, "}}}".into());
+        sent.text(last);
+        assert!(sent.last.upgrade().is_none());
+        assert!(next.difference(&sent.last, 3).is_some());
     }
 }

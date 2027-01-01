@@ -21,7 +21,8 @@ export async function startWorkers(options){
   try{await mf.ready;}catch(error){await mf.dispose();throw error;}
   return mf;
 }
-let built=false;
+// A review starts many runtimes at once, and builds before the first.
+let built=process.env.GATEWAY_WORKER_BUILT==='yes';
 function build(){
   if(built)return;
   execFileSync('worker-build',['--dev'],{cwd:root,stdio:['ignore','ignore','inherit'],env:{PATH:process.env.PATH,HOME:process.env.HOME,RUSTUP_TOOLCHAIN:process.env.RUSTUP_TOOLCHAIN||'stable'}});
@@ -30,9 +31,9 @@ function build(){
 // Clients reach workerd's own socket. `wrangler dev` puts a proxy before it that
 // keeps connections, and answers 500 when it takes one that was idle for the
 // five seconds after which workerd closes it.
-export async function startRuntime({apiOrigin,uiOrigin=apiOrigin,mode='all',auth='anonymous',port=0,artifact='query-workerd.log',requestBytes=16*1024*1024}={}){
+export async function startRuntime({apiOrigin,uiOrigin=apiOrigin,mode='all',auth='anonymous',port=0,artifact='query-workerd.log',requestBytes=16*1024*1024,live={}}={}){
   build();port ||= await freePort();const publicOrigin=`http://127.0.0.1:${port}`;let log='';
-  const bindings={PUBLIC_ORIGIN:publicOrigin,UI_ORIGIN:uiOrigin,API_ORIGIN:apiOrigin,DELIVERY_MODE:mode,AUTH:auth,REQUEST_BYTES:String(requestBytes)};
+  const bindings={PUBLIC_ORIGIN:publicOrigin,UI_ORIGIN:uiOrigin,API_ORIGIN:apiOrigin,DELIVERY_MODE:mode,AUTH:auth,REQUEST_BYTES:String(requestBytes),LIVE_LIMITS:JSON.stringify(live)};
   const save=async()=>{await mkdir(path.join(root,'artifacts'),{recursive:true});await writeFile(path.join(root,'artifacts',artifact),log);};
   let mf;
   try{mf=await startWorkers({

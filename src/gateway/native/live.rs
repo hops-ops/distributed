@@ -1,7 +1,7 @@
 use crate::gateway::delivery::*;
-use crate::graphql::follow;
-use futures_util::{future::BoxFuture, stream::BoxStream, StreamExt};
+use futures_util::{future::BoxFuture, stream::BoxStream, StreamExt, TryFutureExt};
 use std::{
+    pin::pin,
     sync::{Arc, Mutex, Weak},
     time::{Duration, Instant},
 };
@@ -11,14 +11,14 @@ pub(super) type LiveSource = BoxStream<'static, Result<serde_json::Value, String
 pub(super) type LiveSourceFactory =
     Arc<dyn Fn(serde_json::Value) -> BoxFuture<'static, Result<LiveSource, String>> + Send + Sync>;
 
-/// Tokio channels, Arc frames and an aborting task handle for the portable
-/// live state machine.
+/// Tokio channels and an aborting task handle for the portable live state
+/// machine.
 pub(super) struct Native;
 pub(super) struct Outlet {
     frames: mpsc::Sender<Arc<LiveFrame>>,
     end: oneshot::Sender<LiveEnd>,
 }
-impl LiveOutlet<Arc<LiveFrame>> for Outlet {
+impl LiveOutlet for Outlet {
     fn offer(&mut self, frame: Arc<LiveFrame>) -> bool {
         self.frames.try_send(frame).is_ok()
     }
@@ -33,13 +33,9 @@ impl Drop for Driver {
     }
 }
 impl LiveRuntime for Native {
-    type Frame = Arc<LiveFrame>;
     type Outlet = Outlet;
     type Source = LiveSourceFactory;
     type Driver = Driver;
-    fn frame(frame: &Arc<LiveFrame>) -> &LiveFrame {
-        frame
-    }
 }
 
 /// Native stream drivers are owned by their groups; removing the last consumer
@@ -56,14 +52,7 @@ pub(super) struct LiveLease {
     end: oneshot::Receiver<LiveEnd>,
     expiry: u64,
     terminal: Option<LiveEnd>,
-    /// For a consumer that asked for differences.
-    sent: Option<Sent>,
-}
-/// How many frames a consumer was sent, and the last one of them.
-#[derive(Default)]
-struct Sent {
-    frames: u64,
-    last: Option<Arc<LiveFrame>>,
+    sent: LiveSent,
 }
 impl Drop for LiveLease {
     fn drop(&mut self) {
@@ -93,17 +82,9 @@ impl LiveLease {
             }
         }
     }
-    /// What the consumer is sent for `frame`, the next one: what changed since
-    /// the last one it was sent, if it asked for that and this is known, or all
-    /// of it. Only its number is this consumer's own.
+    /// What the consumer is sent for `frame`, the next one.
     pub(super) fn text(&mut self, frame: Arc<LiveFrame>) -> String {
-        let Some(sent) = &mut self.sent else {
-            return frame.complete(None);
-        };
-        sent.frames += 1;
-        let last = sent.last.replace(frame.clone());
-        last.and_then(|last| frame.difference(&last, sent.frames))
-            .unwrap_or_else(|| frame.complete(Some(sent.frames)))
+        self.sent.text(frame)
     }
     fn unexpired<T>(&self, frame: T) -> Result<T, LiveEnd> {
         if super::now() >= self.expiry {
@@ -136,8 +117,9 @@ impl LiveLease {
 
 impl NativeLive {
     pub(super) fn new(limits: LiveLimits) -> Result<Arc<Self>, super::GatewayError> {
-        let state =
-            LiveCoordinator::new(limits).map_err(|_| super::GatewayError("invalid live limits"))?;
+        // What a frame can hold is bounded here only by how many there can be.
+        let state = LiveCoordinator::new(limits, usize::MAX)
+            .map_err(|_| super::GatewayError("invalid live limits"))?;
         Ok(Arc::new(Self {
             state: Mutex::new(state),
             limits,
@@ -183,12 +165,10 @@ impl NativeLive {
             // The group owns the abort handle; the driver holds only Weak so
             // the coordinator can be dropped cleanly.
             let driver = tokio::spawn(async move {
-                let end = tokio::time::timeout(lifetime, drive(weak.clone(), generation))
-                    .await
-                    .unwrap_or(LiveEnd::ResetRequired);
+                let _ = tokio::time::timeout(lifetime, drive(&weak, generation)).await;
                 if let Some(owner) = weak.upgrade() {
                     if let Ok(mut state) = owner.state.lock() {
-                        state.end(generation, end);
+                        state.end(generation, LiveEnd::ResetRequired);
                     }
                 }
             });
@@ -204,112 +184,44 @@ impl NativeLive {
             end: end_receiver,
             expiry,
             terminal: None,
-            sent: differences.then(Sent::default),
+            sent: LiveSent::new(differences),
         })
     }
-    fn upstream(&self, generation: u64, differences: bool) -> Option<LiveInput<LiveSourceFactory>> {
+    fn upstream(&self, generation: u64) -> Option<LiveUpstream<LiveSourceFactory>> {
         let mut state = self.state.lock().ok()?;
-        state.upstream(generation, differences, super::now())
+        state.upstream(generation, super::now())
     }
-    /// Whether none of the group's consumers was sent anything.
-    fn is_unread(&self, generation: u64) -> bool {
+    fn hear(&self, upstream: &mut LiveUpstream<LiveSourceFactory>, said: LiveSaid) -> bool {
         let state = self.state.lock();
-        state.is_ok_and(|state| state.last(generation).is_none())
-    }
-    /// Hand on the next frame of the upstream, which is `payload`, with what it
-    /// says changed. `None` when nobody is left to read it, and an error when
-    /// it cannot be shared.
-    fn emit(
-        &self,
-        generation: u64,
-        input: &LiveInput<LiveSourceFactory>,
-        payload: serde_json::Value,
-        changes: Option<String>,
-    ) -> Result<Option<Arc<LiveFrame>>, DeliveryError> {
-        let limit = self.limits.frame_bytes;
-        let frame = LiveFrame::from_origin(&input.admission, payload, None, limit)?;
-        let Ok(mut state) = self.state.lock() else {
-            return Ok(None);
-        };
-        // What the upstream sent last, and so what the changes are to, is what
-        // the group has last: one that was no news to it has the same content.
-        let frame = Arc::new(match (state.last(generation), changes) {
-            (Some(last), Some(changes)) => frame.follows(last, changes),
-            _ => frame,
-        });
-        let is_read = state.emit(generation, Some(frame.clone()), self.now_ms(), super::now());
-        Ok(is_read.then_some(frame))
+        state.is_ok_and(|mut state| state.hear(upstream, said, self.now_ms(), super::now()))
     }
 }
-async fn drive(owner: Weak<NativeLive>, generation: u64) -> LiveEnd {
-    // How many differences did not fit since the last one that did.
-    let mut misfits = 0;
-    loop {
-        // An upstream that was opened again starts with a complete frame, so a
-        // second misfit is no accident and would come again. As any reader of
-        // differences, this one then asks for complete frames.
-        let differences = misfits < 2;
-        let input = owner.upgrade();
-        let Some(input) = input.and_then(|owner| owner.upstream(generation, differences)) else {
-            return LiveEnd::AuthExpired;
-        };
+/// Read each upstream of a group for as long as the coordinator says so and its
+/// credential lasts.
+async fn drive(owner: &Weak<NativeLive>, generation: u64) {
+    let next = || owner.upgrade()?.upstream(generation);
+    while let Some(mut upstream) = next() {
+        let input = &upstream.input;
         let expiry = Duration::from_secs(input.admission.expires_at.saturating_sub(super::now()));
-        let run = async {
-            let mut stream = (input.source)(input.request.clone()).await?;
-            let mut last: Option<Arc<LiveFrame>> = None;
-            while let Some(frame) = stream.next().await {
-                let frame = frame?;
-                let changes = LiveFrame::changes(&frame);
-                let Some(payload) = follow(last.as_ref().map(|last| last.payload()), frame) else {
-                    // Opening it again repairs this, unless there was nothing
-                    // that the frame could have followed.
-                    if last.is_none() || !differences {
-                        return Err("the frames of the upstream do not follow".to_owned());
-                    }
-                    misfits += 1;
-                    tracing::warn!(
-                        misfits,
-                        "a difference of a shared live upstream does not fit"
-                    );
-                    return Ok(None);
-                };
-                if changes.is_some() {
-                    misfits = 0;
+        let sent = (input.source)(input.request.clone()).try_flatten_stream();
+        let read = async {
+            let mut sent = pin!(sent);
+            loop {
+                let said = upstream.read(sent.next().await);
+                let owner = owner.upgrade();
+                if !owner.is_some_and(|owner| owner.hear(&mut upstream, said)) {
+                    return;
                 }
-                // Without an owner, or a consumer: the last one left, or moved
-                // to an older upstream of the same read.
-                let Some(owner) = owner.upgrade() else {
-                    return Ok(Some(LiveEnd::ConsumerLeft));
-                };
-                last = match owner.emit(generation, &input, payload, changes) {
-                    Ok(None) => return Ok(Some(LiveEnd::ConsumerLeft)),
-                    Ok(frame) => frame,
-                    Err(DeliveryError::Unavailable) if owner.is_unread(generation) => {
-                        tracing::warn!("a live read above `frame_bytes` is not shared");
-                        return Ok(Some(LiveEnd::Alone));
-                    }
-                    Err(error) => return Err(format!("a frame cannot be shared: {error}")),
-                };
             }
-            Ok(Some(LiveEnd::Complete))
         };
-        match tokio::time::timeout(expiry, run).await {
-            Ok(Ok(Some(end))) => return end,
-            Ok(Err(reason)) if super::now() < input.admission.expires_at => {
-                tracing::warn!(reason, "shared live upstream failed");
-                return LiveEnd::ResetRequired;
-            }
-            // Its frames no longer followed each other; or the credential
-            // expired, which the origin may notice first: reauthenticate with a
-            // remaining unexpired consumer.
-            _ => continue,
-        }
+        let _ = tokio::time::timeout(expiry, read).await;
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::graphql::follow;
     use futures_util::FutureExt;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -800,21 +712,28 @@ mod tests {
     async fn a_thousand_consumers_share_one_encoding() {
         let live = NativeLive::new(LiveLimits::default()).unwrap();
         let mut origin = Origin::new();
-        let mut consumers: Vec<_> = (0..1000).map(|n| origin.join(&live, n % 2 == 0)).collect();
+        let asked = |n: usize| n % 2 == 0;
+        let mut consumers: Vec<_> = (0..1000).map(|n| origin.join(&live, asked(n))).collect();
         let upstream = origin.open().await;
         for frame in [numbered(1, 1), difference(2, 2)] {
             upstream.send(frame).unwrap();
         }
         wait(|| live.counts().frames == 2).await;
         let mut shared = std::collections::HashSet::new();
-        for consumer in &mut consumers {
+        for (n, consumer) in consumers.iter_mut().enumerate() {
             consumer.next().await;
             let frame = consumer.lease.next().await.unwrap().unwrap();
             shared.insert(Arc::as_ptr(&frame));
             let sent = consumer.lease.text(frame);
             let sent: serde_json::Value = serde_json::from_str(&sent).unwrap();
-            let asked = consumer.lease.sent.is_some();
-            assert_eq!(sent, if asked { difference(2, 2) } else { titled(2) });
+            assert_eq!(
+                sent,
+                if asked(n) {
+                    difference(2, 2)
+                } else {
+                    titled(2)
+                }
+            );
         }
         assert_eq!(shared.len(), 1);
     }

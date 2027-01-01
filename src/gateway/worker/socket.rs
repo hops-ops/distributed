@@ -83,7 +83,11 @@ impl Socket {
         serde_json::from_str(&text).map_err(|_| "invalid GraphQL frame".to_owned())
     }
     pub fn send(&self, value: &serde_json::Value) -> std::result::Result<(), String> {
-        self.ws.send(value).map_err(|_| "socket send failed".into())
+        self.send_text(&value.to_string())
+    }
+    pub fn send_text(&self, text: &str) -> std::result::Result<(), String> {
+        let sent = self.ws.send_with_str(text);
+        sent.map_err(|_| "socket send failed".into())
     }
 }
 impl Drop for Socket {

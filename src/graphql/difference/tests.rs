@@ -4,11 +4,14 @@ use proptest::prelude::*;
 use proptest::strategy::ValueTree;
 use serde_json::{json, Value as Json};
 
+use super::find::{difference, Nested};
 use super::*;
+use crate::graphql::compile::SelectionNode;
 use crate::graphql::protocol::{
-    DistributedIndexRevision, DistributedLiveCursor, DistributedProjectionObservation,
-    ProtocolTokenCodec, ProtocolTokenPurpose,
+    DistributedDifference, DistributedIndexRevision, DistributedLiveCursor,
+    DistributedProjectionObservation, ProtocolTokenCodec, ProtocolTokenPurpose,
 };
+use async_graphql::Response;
 
 /// One row of a generated result, which every read below selects alike. Ids
 /// and values come from small sets, so two results have much in common.
@@ -648,6 +651,12 @@ fn the_corpus_for_the_browser_is_current() {
         for (sent, shows) in [(&first, Some(&first)), (&sent, shows.as_ref())] {
             corpus.push(json!({ "read": says, "sent": sent, "shows": shows }).to_string());
         }
+    }
+    let mut failed = complete(Some(1), "a");
+    failed["errors"] = json!([{ "message": "a field has no value" }]);
+    for (sent, shows) in [(&failed, Some(&failed)), (&retitled(2, "b"), None)] {
+        let read = "after an answer with errors";
+        corpus.push(json!({ "read": read, "sent": sent, "shows": shows }).to_string());
     }
     let actual = format!("[\n{}\n]\n", corpus.join(",\n"));
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(CORPUS);
