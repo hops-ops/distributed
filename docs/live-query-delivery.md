@@ -153,14 +153,26 @@ read more often:
 | rows it holds, shown, skipped, counted, joined or found | 4,096 | each change to the tables of the scans that did not fit wakes it |
 | rows its statement returns beside the result | 4,096 a scan, 16,384 in all | the same; the database stops there and returns none of that scan's |
 | rows looked at to find what a relationship condition looks for | 1,024 a condition | the same |
-| scans it has beside the result | 64 | the same |
+| scans it has beside the result | 64, and that of the rows its root list skips | the same |
 | rows and keys it waits for | 8,192 | each change to the table wakes it |
 
 When the database refuses the statement with what routing adds, or does not
 finish it in time, the read executes the query alone and wakes for the next
-change to its tables. It then tries the whole statement again. A read whose
-statement would read from more than 900 tables and results, which SQLite refuses
-at 1,000, always executes the query alone.
+change to its tables. It then tries the whole statement again.
+
+SQLite refuses a statement that goes back to its own result after it has read from
+1,000 tables and results. The engine knows from the text which ones would, so it
+does not try: such a read always executes the query alone, and wakes for each
+change to its tables. It takes many nested lists to get there. With a count below
+each, 14 are routed by row and 15 are not. PostgreSQL has no such limit.
+
+The rows before a page have a price. The statement of a root list with an `offset`
+looks for them once more. If no index serves the order, that about doubles what it
+takes, from an `offset` of 1 on: on PostgreSQL with 20,000 rows, 18.5ms against
+10.2. And each read holds their keys for itself, also when others have the same
+SQL: about 50 bytes for each, which makes 215KB for a page of one row at an
+`offset` of 4,000, and 15.6KB at 0. Above 4,096 neither is paid, for these rows are
+not asked for.
 
 These reads execute for each change to a table, not to a row:
 
@@ -173,9 +185,9 @@ These reads execute for each change to a table, not to a row:
   `user_id`. Without it the read executes for each change to the two tables,
   and never [at once](#when-a-live-read-executes), not even for a row that it
   shows.
-- A scan past the budget above, for its own table: a list with an `offset` above
-  4,096, for one. The read's other scans are still routed by row, and this one is
-  again when its rows fit.
+- A scan past the budget above, for its own table. The read's other scans are
+  still routed by row, and this one is again when its rows fit.
+- A root list with an `offset` above 4,096, for its own table.
 - A table whose primary key is neither text nor an integer.
 - A read whose live mode is `resumable`: its frames carry the positions of its
   projections, which each commit to them moves.
@@ -228,12 +240,17 @@ change waits with it.
 A commit that changes nothing a subscriber may see sends them no frame. Whether
 the time of their other frames can tell of it depends on what rejects the row.
 
-**Nothing tells of a row that its policy denies by itself.** The row's own
-columns and the reader's claims decide the policy, by `=`, `in`, a comparison or
-`IS NULL`, and they deny it before the commit and after: somebody else's row under
-`owner_id = claim`, for one. Such a row does not wake the read, whatever the
-query's `where`, order, `limit` and `offset`, so nothing executes and nothing
-waits. The same goes for a row below a parent that the read does not hold, and,
+**Nothing tells of a row that its policy denies by itself, if its table is routed
+by row.** The row's own columns and the reader's claims decide the policy, by `=`,
+`in`, a comparison or `IS NULL`, and they deny it before the commit and after:
+somebody else's row under `owner_id = claim`, for one. Such a row does not wake the
+read, so nothing executes and nothing waits. That holds for any order, `limit` and
+`offset` up to 4,096, and for a `where` on the columns of the rows that the query
+shows. It does not hold for every query: one that makes the engine [watch the
+table](#which-commits-execute-a-live-read) is woken by each of its rows, and it is
+the client who writes the query. The list below says how.
+
+The same goes for a row below a parent that the read does not hold, and,
 where an index finds the related rows that a policy asks for, for a row that none
 of those the read holds leads to: a post that the reader is no member of. A
 condition that the database decides beside such a comparison (`owner_id = claim
@@ -241,12 +258,13 @@ AND title LIKE 'public%'`) leaves this so for the rows that the comparison denie
 A row that changes hands concerns both: who had it in their result, and who may
 see it now.
 
-**Other denied rows do wake a read**, for it is the database that denies them. The
-commit sends no frame and moves no tick, and a change that is answered at once is
-answered as if it had not been. But the execution at the next tick shows whatever
-is committed by then: also a change that another process made in the last 25ms and
-that this one has not heard of, or one made between the tick and the moment the
-statement begins. Such a change comes early, and so something else woke the read.
+**Other denied rows do wake a read**, for it is the database that denies them, or
+the engine watches their table. The commit sends no frame and moves no tick, and a
+change that is answered at once is answered as if it had not been. But the
+execution at the next tick shows whatever is committed by then: also a change that
+another process made in the last 25ms and that this one has not heard of, or one
+made between the tick and the moment the statement begins. Such a change comes
+early, and so something else woke the read.
 For somebody who waits for the changes of others that is a rare accident. Somebody
 who makes changes of their own can bring it about: ticks come every 102ms, so
 their times are soon learnt from such frames, and each subscription with other SQL
@@ -255,6 +273,13 @@ can find out that such a row was written, for
 
 - a policy that asks for related rows without [an index](#which-commits-execute-a-live-read)
   to find them by: each commit to its tables wakes the read. An index ends that;
+- a `where` that asks for related rows without an index to find them by, whatever
+  their policy is. **The client chooses this.** With a policy `author_id = claim` on
+  `papers` and no index of `author_id`, `folders(where: { papers: { title: { _eq:
+  "x" } } })` is woken by each commit to `papers`, and so tells of everybody's. What
+  the condition looks for includes the policy, so `#[index]` on the column that
+  the policy compares ends that, for as long as the reader's own rows are within
+  the budget. Give one to each table that others lead to;
 - a policy that compares with `like`, JSON operators or [ambiguous
   timestamps](#which-commits-execute-a-live-read), and the rows that the rest of
   it does not deny. Give the row a column that says it, such as `is_public`. To
@@ -263,9 +288,13 @@ can find out that such a row was written, for
 - a policy that asks that a related row is *not* there;
 - a row of a membership or join table that names the reader, or something they
   see, but leads to nothing that they may see;
-- a table whose key is neither text nor an integer, a read or a scan past its
-  [budget](#which-commits-execute-a-live-read), and a `resumable` read: each
+- a table whose key is neither text nor an integer, and a `resumable` read: each
   commit to the tables wakes them;
+- a read or a scan past its [budget](#which-commits-execute-a-live-read), which
+  each commit to its tables wakes. The client chooses this as well: by an `offset`
+  above 4,096 on a list with as many rows of their own, by more than 64 counts and
+  conditions on related rows, by a statement that does not end in time or, on
+  SQLite, by 15 nested counts;
 - a commit that does not say which rows it wrote, such as a rebuild. Nor is it
   known which rows that took from the reader, so until the next tick a write to one
   of them is answered at once.
@@ -273,7 +302,7 @@ can find out that such a row was written, for
 In the measurement `how_often_one_who_aims`, a client has 32 subscriptions that
 differ in their `where` alone and makes one change through another process. That
 told them of 83 to 95 in 100 such commits in the 95ms before it, and of none in
-100 to a row that its policy denies by itself.
+100 to a row that its policy denies by itself when they used lists with an `offset`.
 
 The order of two frames hints at these other rows as well. Two reads of one client
 that wait for the same tick execute in the order in which they were opened, if both
@@ -281,7 +310,8 @@ are in the queue when a thread is free. With more than one thread the first to c
 there begins, and that leans on which of them was woken first. In
 `the_order_of_real_frames` a comment that `like` hides, below one post or below the
 other, moved the share of the first frames that were the first post's from 54 to 65
-in 100: no more than a hint for a single commit.
+in 100, and in a second measurement from 44 to 64, both on a machine that was busy
+with other work: a hint for a single commit, and more for many.
 
 **A write to a row that the reader does see is no secret**, even if it changes
 only a column that they may not read, or nothing. The engine does not know which
