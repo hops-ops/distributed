@@ -272,10 +272,12 @@ impl WorkerCoordinator {
             }
             Admitted::Bypass => None,
             Admitted::Error(mut response) => {
+                let status = response.status_code();
                 let bytes = read_response(&mut response, MAX_VALIDATION_BYTES).await?;
-                let payload = serde_json::from_slice::<serde_json::Value>(&bytes).unwrap_or_else(
-                    |_| serde_json::json!({"errors":[{"message":"origin admission failed"}]}),
-                );
+                let Some(payload) = refusal(status, &bytes) else {
+                    reset(&socket);
+                    return Ok(());
+                };
                 let _ = socket.send(&serde_json::json!({"type":"next","payload":payload}));
                 let _ = socket.send(&serde_json::json!({"type":"complete"}));
                 return Ok(());

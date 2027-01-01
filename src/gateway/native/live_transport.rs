@@ -4,7 +4,7 @@ use super::{
     proxy, NativeDelivery, NativeInner, RequestContext,
 };
 use crate::gateway::{
-    delivery::{mark_connection, take_differences, FreshnessContext, LiveEnd},
+    delivery::{mark_connection, refusal, take_differences, FreshnessContext, LiveEnd},
     graphql::ws::{self, ClientFrame, Operations, ServerFrame, WsProtocol},
     BindingKind, Forwarding, GraphqlCapabilities, GraphqlExecutor,
 };
@@ -692,16 +692,16 @@ async fn operation(
             independent(&id, payload, source, &output).await
         }
         super::delivery::AdmissionResult::Error(response) => {
+            let status = response.status().as_u16();
             let bytes = axum::body::to_bytes(
                 response.into_body(),
                 crate::gateway::delivery::MAX_VALIDATION_BYTES,
             )
             .await
             .unwrap_or_else(|_| Bytes::new());
-            match serde_json::from_slice(&bytes) {
-                Ok(answer) => output.answer(&id, answer).await,
-                // Not the origin's answer: it is gone, perhaps for a moment.
-                Err(_) => output.fail(&id, LiveEnd::ResetRequired).await,
+            match refusal(status, &bytes) {
+                Some(answer) => output.answer(&id, answer).await,
+                None => output.fail(&id, LiveEnd::ResetRequired).await,
             }
         }
     }

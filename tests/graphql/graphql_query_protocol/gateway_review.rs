@@ -1804,6 +1804,31 @@ pub async fn a_read_whose_versions_cannot_be_read_is_not_shared(db: Db) {
     assert_eq!(shared(rig.counts().await), (1, 3));
 }
 
+/// What stands before an origin answers for it while it is gone. That is no
+/// answer to whoever subscribes then, who is told to come back.
+pub async fn an_origin_that_is_gone_refuses_nobody(db: Db) {
+    let mut rig = Rig::new(db, limits()).await;
+    rig.note("n0", TENANTS[0], "first", "s0").await;
+    for instead in [
+        (502, "<html>"),
+        (503, r#"{"message":"no healthy upstream"}"#),
+        (503, r#"{"errors":[{"message":"no healthy upstream"}]}"#),
+        (429, r#"{"message":"later"}"#),
+    ] {
+        rig.relay.answer(Some(instead));
+        let mut peer = Peer::connect(&rig.gateway.origin, reader()).await;
+        peer.subscribe(NOTES, true).await;
+        let message = tokio::time::timeout(HUNG, peer.messages.recv()).await;
+        let message = message.expect("a message").unwrap();
+        let ends = (&message["type"], &message["payload"][0]["message"]);
+        let reset = (&json!("error"), &json!("LIVE_RESET_REQUIRED"));
+        assert_eq!(ends, reset, "{instead:?}: {message}");
+        rig.relay.answer(None);
+        peer.hear(message).await;
+        settle(&rig, std::slice::from_mut(&mut peer), "it is back").await;
+    }
+}
+
 /// The same where the gateway has more than one thread, as it does when it is
 /// deployed: what it does for an upstream, for each of its clients and for
 /// their sockets then really happens at once.

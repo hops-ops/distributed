@@ -112,6 +112,9 @@ What a consumer is told when its shared read ends:
 | cannot be reached when the consumer subscribes | `error` `LIVE_RESET_REQUIRED` | subscribe again |
 | refuses the operation | the origin's answer, then `complete` | show the refusal |
 
+A refusal is an answer below status 500 with GraphQL `errors`. Any other, such as the
+502 page of a load balancer, means that the origin cannot be reached.
+
 The gateway opens an upstream again by itself only after a difference that does not
 fit, as above, and when the credential that it was opened with expires. An upstream
 that fails, or cannot be opened, ends its clients, and it is they who pause: the
