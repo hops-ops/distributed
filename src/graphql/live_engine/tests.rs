@@ -452,11 +452,10 @@ fn a_read_that_falls_too_far_behind_is_told_anything_changed() {
 }
 
 /// As many readers as are awake at a time and `more`, each of whom sees the
-/// notes of the user with its number, and has none.
-fn crowd(engine: &mut LiveEngine<usize>, more: usize) -> Vec<Reader> {
-    let policy = by_owner();
+/// notes that `policy` shows the user with its number, and has none.
+fn crowd(engine: &mut LiveEngine<usize>, policy: &FilterExpr, more: usize) -> Vec<Reader> {
     let open = |number: usize| {
-        let reader = reader(engine, Some(&policy), &[("x-user-id", &number.to_string())]);
+        let reader = reader(engine, Some(policy), &[("x-user-id", &number.to_string())]);
         assert_eq!(reader.wait(engine, number, &[]), [0; 0]);
         reader
     };
@@ -468,7 +467,7 @@ fn a_crowd_takes_turns() {
     // Lag, and a rebuild, which does not say which rows it wrote.
     for change in [ReadModelChange::default(), ReadModelChange::new(["notes"])] {
         let mut engine = LiveEngine::default();
-        let readers = crowd(&mut engine, 4);
+        let readers = crowd(&mut engine, &by_owner(), 4);
         let woken = engine.publish(change.clone());
         assert_eq!(woken, (0..AWAKE).collect::<Vec<_>>());
         // Whoever executes, leaves or has no use for it makes room for one.
@@ -494,7 +493,7 @@ fn a_crowd_takes_turns() {
 fn whoever_has_waited_longest_is_next() {
     const ROUNDS: usize = 12;
     let mut engine = LiveEngine::default();
-    let readers = crowd(&mut engine, AWAKE);
+    let readers = crowd(&mut engine, &by_owner(), AWAKE);
     let mut executions = vec![0; readers.len()];
     let mut awake = VecDeque::new();
     for _ in 0..ROUNDS {
@@ -512,7 +511,7 @@ fn whoever_has_waited_longest_is_next() {
 #[test]
 fn a_read_whose_turn_has_not_come_still_wakes_for_its_own_change() {
     let mut engine = LiveEngine::default();
-    let readers = crowd(&mut engine, 3);
+    let readers = crowd(&mut engine, &by_owner(), 3);
     let [executes, waits, slow] = [AWAKE, AWAKE + 1, AWAKE + 2];
     engine.publish(ReadModelChange::default());
     let own = [executes, waits, slow].map(|number| owned("n", &number.to_string()));
@@ -537,17 +536,20 @@ fn a_read_whose_turn_has_not_come_still_wakes_for_its_own_change() {
 /// else waits for them to learn that a table changed.
 #[test]
 fn reads_that_wake_for_rows_of_their_own_take_no_turns() {
-    let mut engine = LiveEngine::default();
-    let readers = crowd(&mut engine, 1);
-    let other = engine.open();
-    engine.wait(other, &Interest::tables(["scores"]), readers.len());
-    let own = (0..readers.len()).map(|number| owned("n", &number.to_string()));
-    assert_eq!(engine.publish(change(own)).len(), readers.len());
-    for (number, reader) in readers.iter().enumerate() {
-        reader.listen(&mut engine, number, &[]);
+    // Of rows that they certainly see, and of rows that they may see.
+    for policy in [by_owner(), by_owner().and(col("id").like("n%"))] {
+        let mut engine = LiveEngine::default();
+        let readers = crowd(&mut engine, &policy, 1);
+        let other = engine.open();
+        engine.wait(other, &Interest::tables(["scores"]), readers.len());
+        let own = (0..readers.len()).map(|number| owned("n", &number.to_string()));
+        assert_eq!(engine.publish(change(own)).len(), readers.len());
+        for (number, reader) in readers.iter().enumerate() {
+            reader.listen(&mut engine, number, &[]);
+        }
+        let woken = engine.publish(ReadModelChange::new(["scores"]));
+        assert_eq!(woken, [readers.len()]);
     }
-    let woken = engine.publish(ReadModelChange::new(["scores"]));
-    assert_eq!(woken, [readers.len()]);
 }
 
 /// A crowd wakes while a read has yet to look at a change of its own, which
