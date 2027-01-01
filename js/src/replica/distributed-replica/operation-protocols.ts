@@ -38,6 +38,11 @@ export class OperationProtocols {
 	readonly #engine: CacheEngine;
 	readonly #groups = new Map<string, OperationProtocolGroup>();
 	readonly #generations = new Map<string, number>();
+	/**
+	 * Never goes back, also not when the replica is emptied: the answer that
+	 * empties it is written under the revision of its own request, and the next
+	 * one must be higher.
+	 */
 	#nextIndexRevision = '0';
 
 	constructor(engine: CacheEngine) {
@@ -470,7 +475,6 @@ export class OperationProtocols {
 	clear(): void {
 		this.#groups.clear();
 		this.#generations.clear();
-		this.#nextIndexRevision = '0';
 	}
 
 	/** Replace the state with a dehydrated one's (cold hydration). */
@@ -483,7 +487,7 @@ export class OperationProtocols {
 		for (const [key, generation] of parsed.operationGenerations) {
 			this.#generations.set(key, generation);
 		}
-		this.#nextIndexRevision = parsed.nextIndexRevision;
+		this.advanceIndexRevisionTo(parsed.nextIndexRevision);
 	}
 
 	/**
@@ -536,7 +540,6 @@ export class OperationProtocols {
 		return retainedIndexes;
 	}
 
-	/** Never let a merged state move the local revision counter back. */
 	advanceIndexRevisionTo(revision: string): void {
 		if (
 			compareDistributedDecimal(

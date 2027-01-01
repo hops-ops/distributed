@@ -43,6 +43,7 @@ export {
 } from './auth-headers.js';
 export {
 	GraphqlHttpError,
+	GraphqlNetworkError,
 	requestGraphql,
 	type GraphqlHttpErrorCode,
 	type FetchLike,

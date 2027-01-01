@@ -681,6 +681,12 @@ export type ReplicaTransportRequest<
 	 * may do so; if absent, it may. The observer gets complete results always.
 	 */
 	readonly differences?: boolean;
+	/**
+	 * The body of the answer to a query broke off, and why: a `GraphqlNetworkError`
+	 * for want of a network. It is told before `fetch` ends as it does anyway, for
+	 * an offline store.
+	 */
+	readonly onCut?: (error: unknown) => void;
 };
 
 export type ReplicaLiveObserver<TData = unknown> = {
@@ -714,6 +720,22 @@ export type ReplicaTransport = {
 	 * One may still speak for the user who was signed in then.
 	 */
 	disconnect?(): void;
+	/**
+	 * Whatever is subscribed to from now on gets a connection that begins from now
+	 * on, for the server takes the session of a connection when that begins.
+	 */
+	newConnection?(): void;
+	/**
+	 * Call `answered` whenever the server answers anything, with a status, a
+	 * message or the close of a socket, before anything is done about it; until the
+	 * returned function is called. What it throws is reported, and changes nothing.
+	 * An offline store does so while it is open, and needs a transport that can.
+	 *
+	 * For as long as anybody does, a redirect refuses the session, as a 401 does,
+	 * instead of being followed: a request that was redirected to the sign-in page
+	 * of another origin fails as one does without a network.
+	 */
+	onAnswer?(answered: () => void): () => void;
 };
 
 export type ReplicaStatus = 'loading' | 'ready' | 'stale' | 'error';
@@ -851,6 +873,8 @@ export type ReplicaAuthoritativeScope = {
 	readonly schemaHash: string;
 	readonly authorizationGeneration: string;
 	readonly cacheScope: string;
+	/** The id of the session's user at the server; absent when it names nobody. */
+	readonly user?: string;
 };
 
 /**

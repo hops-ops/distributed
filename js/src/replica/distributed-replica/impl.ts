@@ -23,6 +23,7 @@ import {
 	type DistributedProtocolEnvelope,
 	type DistributedQuerySnapshot
 } from '../../protocol.js';
+import { GraphqlHttpError } from '../../request.js';
 import {
 	replicaCommandAuthority,
 	replicaCommandAwaitsFetch,
@@ -56,6 +57,13 @@ import {
 	type ReplicaNormalizationProtocol,
 	type ReplicaProtocolRecordResolution
 } from '../normalize.js';
+import {
+	replicaOffline,
+	replicaRefused,
+	type ReplicaOfflineHost,
+	type ReplicaOfflineObserver,
+	type ReplicaOfflineTurn
+} from '../offline-hook.js';
 import { createReplicaRevalidationMatcher } from '../revalidation.js';
 import { formatReplicaIndexStaleReason } from '../index-maintenance/stale-reason.js';
 import type {
@@ -159,6 +167,7 @@ import { RecordClocks } from './record-clocks.js';
 export class DistributedReplicaImpl implements DistributedReplicaApi {
 	readonly #engine: CacheEngine;
 	readonly #scheduler: Scheduler;
+	readonly #random: () => number;
 	readonly #retentionGraceMs: number;
 	readonly #reportObserverError: (error: AggregateError) => void;
 	readonly #authority: ReplicaAuthority;
@@ -176,6 +185,8 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 	readonly #resultObservers = new Set<
 		(envelope: ReplicaResultEnvelope<unknown>) => void
 	>();
+	#offline: ReplicaOfflineObserver | undefined;
+	readonly #offlineTurns = new Map<string, ReplicaOfflineTurn>();
 	/** The list rules, once something that can start a layer brought them. */
 	#indexMaintenance: ReplicaIndexMaintenanceRegistry | undefined;
 	readonly #indexPlanRegistrations = new Map<
@@ -194,6 +205,7 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 
 	constructor(options: DistributedReplicaOptions = {}) {
 		this.#scheduler = options.scheduler ?? defaultScheduler;
+		this.#random = options.random ?? Math.random;
 		this.#retentionGraceMs =
 			options.retentionGraceMs ?? OPERATION_RETENTION_GRACE_MS;
 		this.#reportObserverError = options.onObserverError ?? reportUnhandledObserverError;
@@ -227,7 +239,7 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 		this.#live = new LiveCoordinator({
 			transport: options.transport,
 			scheduler: this.#scheduler,
-			random: options.random,
+			random: this.#random,
 			authority: this.#authority,
 			operations: this.#operations,
 			clocks: this.#clocks,
@@ -238,7 +250,8 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 				envelope,
 				source,
 				requestRevision,
-				responseProjectionGeneration
+				responseProjectionGeneration,
+				asked
 			) =>
 				this.#writeCanonicalResult(
 					artifact,
@@ -246,9 +259,11 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 					envelope,
 					source,
 					requestRevision,
-					responseProjectionGeneration
+					responseProjectionGeneration,
+					asked
 				),
-			freshness: (artifact, key) => this.#freshness(artifact, key)
+			freshness: (artifact, key) => this.#freshness(artifact, key),
+			offline: () => this.#offline
 		});
 		this.#engine.setDerivedIndexReconciler(this.#derivedIndexReconciler);
 		this.#diagnostics.sync();
@@ -378,6 +393,31 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 				this.#resultObservers.delete(observer);
 			}
 		});
+	}
+
+	[replicaOffline]: ReplicaOfflineHost[typeof replicaOffline] = (observer) => {
+		const before = this.#offline;
+		this.#offline = observer;
+		return {
+			before,
+			engine: this.#engine,
+			rendered: this.#renderedOperations,
+			turns: this.#offlineTurns,
+			random: this.#random,
+			ask: (key, how) => {
+				for (const watch of this.#live.watchedOperations()) {
+					if (key !== undefined && key !== watch.key) continue;
+					if (how === 'anew') this.#live.askAnew(watch);
+					else void this.#live.fetch(watch, key !== undefined, how === 'quietly');
+				}
+			},
+			reconnect: () => this.#live.reconnect(),
+			onAnswer: (answered) => this.#live.onAnswer(answered)
+		};
+	};
+
+	[replicaRefused](): void {
+		this.#offline?.failed(new GraphqlHttpError(401));
 	}
 
 	[replicaCommandDirectProjection](
@@ -611,12 +651,14 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 	}
 
 	dehydrate(): ReplicaDehydratedState {
-		const scope = this.#authority.scope;
-		if (scope === undefined) {
+		const established = this.#authority.publicScope();
+		if (established === undefined) {
 			throw new Error(
 				'cannot dehydrate replica before the server establishes an authoritative scope'
 			);
 		}
+		// Whose rows these are only an answer of the server says, not a state.
+		const { user: _, ...scope } = established;
 		const reachable = reachableConfirmedState(
 			this.#engine.extract(),
 			this.#renderedOperations,
@@ -635,12 +677,7 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 		});
 		return Object.freeze({
 			version: 1 as const,
-			scope: Object.freeze({
-				protocolVersion: 1 as const,
-				schemaHash: scope.schemaHash,
-				authorizationGeneration: scope.authorizationGeneration,
-				cacheScope: scope.cacheScope
-			}),
+			scope: Object.freeze(scope),
 			payload
 		});
 	}
@@ -704,6 +741,7 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 		);
 		if (rejection !== undefined) return rejected(rejection);
 		const preserveLocalCommandState = this.#authority.scope !== undefined;
+		this.#offline?.scoped(expectedScope);
 
 		if (mode === 'reauthorize') {
 			// The independent scope authorizes continued use of the current replica.
@@ -723,7 +761,7 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 			// happens on auth/scope change (closeAuthorizationGeneration path).
 			const retainedIndexes = this.#operations.merge(parsed);
 			const retainedRecords = this.#clocks.merge(parsed);
-			this.#authority.hydrate(parsed.scope, parsed.trustedPresets);
+			this.#authority.hydrate(expectedScope, parsed.trustedPresets);
 			this.#operations.advanceIndexRevisionTo(parsed.nextIndexRevision);
 			this.#engine.mergeConfirmed({
 				...parsed.cache,
@@ -741,7 +779,7 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 			this.#clocks.restore(parsed);
 			this.#optimistic.clear();
 			this.#diagnostics.clearLayers();
-			this.#authority.hydrate(parsed.scope, parsed.trustedPresets);
+			this.#authority.hydrate(expectedScope, parsed.trustedPresets);
 			this.#engine.restore(parsed.cache);
 		}
 		this.#live.resumeLive();
@@ -763,6 +801,7 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 				})
 			);
 		}
+		this.#offline?.admitted();
 		return true;
 	}
 
@@ -772,6 +811,8 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 	 * retained operations outlive it; their index plans are registered again.
 	 */
 	#purge(): void {
+		if (this.#offline === undefined) this.#offlineTurns.clear();
+		else this.#offline.purged();
 		this.#closeAuthorizationGeneration();
 		this.#live.clearStates();
 		this.#operations.clear();
@@ -808,7 +849,8 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 		envelope: ReplicaResultEnvelope<TData>,
 		source: ReplicaWriteSource,
 		requestRevision?: string,
-		responseProjectionGeneration?: number
+		responseProjectionGeneration?: number,
+		asked?: unknown
 	): DistributedProtocolEnvelope {
 		const extensions = parseGraphqlResponseExtensions(envelope.extensions);
 		const parsedEnvelope: ReplicaResultEnvelope<TData> = Object.freeze({
@@ -818,6 +860,12 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 		const key = operationKey(artifact, stableVariables);
 		const distributed = extensions?.distributed;
 		if (distributed === undefined) {
+			const errors = envelope.errors ?? [];
+			if (errors.some(({ extensions: of }) => of?.code === 'FORBIDDEN')) {
+				// The user lacks the role this client is for: the server executed
+				// nothing, and so says it without an envelope.
+				throw new GraphqlHttpError(403, errors);
+			}
 			protocolInvalid('extensions.distributed');
 		}
 		const accepted = this.#writeProtocolResult(
@@ -828,8 +876,10 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 			source,
 			distributed,
 			requestRevision,
-			responseProjectionGeneration
+			responseProjectionGeneration,
+			asked
 		);
+		this.#offline?.admitted(key, source === 'live');
 		if (accepted) this.#notifyResultObservers(parsedEnvelope);
 		return distributed;
 	}
@@ -842,10 +892,12 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 		source: ReplicaWriteSource,
 		distributed: DistributedProtocolEnvelope,
 		requestRevision: string | undefined,
-		responseProjectionGeneration: number | undefined
+		responseProjectionGeneration: number | undefined,
+		asked: unknown
 	): boolean {
 		const previousScope = this.#authority.scope;
 		const staged = this.#authority.stage(artifact, distributed, source);
+		this.#offline?.scoped(distributed, asked);
 
 		const snapshot = distributed.snapshot;
 		const live = distributed.live;
@@ -1192,6 +1244,7 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 			snapshot,
 			live
 		});
+		if (writeIndexes && !summary.partial) this.#offline?.answered(key);
 		if (source === 'live') {
 			this.#operations.advance(key);
 		}
@@ -1416,7 +1469,8 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 	}
 
 	/**
-	 * Package-private live fields for pure-reduce optimism.
+	 * Package-private live fields for pure-reduce optimism. Of a stored copy on
+	 * the screen it knows nothing, as before any first answer.
 	 * @internal
 	 */
 	[replicaCommandReadRecord](
@@ -1424,7 +1478,7 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 		identity: ReplicaIdentity
 	): Readonly<Record<string, ReplicaValue>> | undefined {
 		const key = replicaRecordKey(model, identity);
-		return this.#engine.read((reader) => {
+		return this.#engine.readPredicted((reader) => {
 			const record = reader.record(key);
 			if (!record) return undefined;
 			return Object.freeze({ ...record.fields });
@@ -1465,15 +1519,14 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 		variables: TVariables
 	): void {
 		this.#registerIndexPlan(key, artifact, variables);
-		this.#renderedOperations.set(
-			key,
-			Object.freeze({
-				artifact: artifact as ReplicaOperationArtifact<unknown, GraphqlVariables>,
-				variables
-			})
-		);
+		const rendered: RenderedOperation = Object.freeze({
+			artifact: artifact as ReplicaOperationArtifact<unknown, GraphqlVariables>,
+			variables
+		});
+		this.#renderedOperations.set(key, rendered);
 		this.#renderCounts.set(key, (this.#renderCounts.get(key) ?? 0) + 1);
 		this.#retired.delete(key);
+		this.#offline?.rendered(key, rendered);
 	}
 
 	#registerIndexPlan<TData, TVariables extends GraphqlVariables>(
@@ -1510,6 +1563,7 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 		}
 		this.#renderCounts.delete(key);
 		const rendered = this.#renderedOperations.get(key);
+		this.#offline?.released(key);
 		this.#renderedOperations.delete(key);
 		this.#disposeIndexPlan(key);
 		if (rendered !== undefined) this.#retireOperation(key, rendered);

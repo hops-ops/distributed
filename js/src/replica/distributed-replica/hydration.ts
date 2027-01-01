@@ -244,14 +244,16 @@ const SCOPE_FIELDS = [
 	'authorizationGeneration',
 	'cacheScope'
 ] as const;
+const SCOPE_MEMBERS = [...SCOPE_FIELDS, 'user'] as const;
 
 /** Parse the scope a caller independently established. Throws `TypeError`. */
 export function parseAuthoritativeScope(
 	value: unknown,
 	path = 'authoritativeScope'
 ): ProtocolGeneration {
-	const scope = exactRecord(value, path, SCOPE_FIELDS);
+	const scope = exactRecord(value, path, SCOPE_MEMBERS, SCOPE_FIELDS);
 	if (scope.protocolVersion !== 1) invalid(`${path}.protocolVersion`);
+	const user = optional(scope.user, `${path}.user`, nonEmptyString);
 	return Object.freeze({
 		protocolVersion: 1,
 		schemaHash: nonEmptyString(scope.schemaHash, `${path}.schemaHash`),
@@ -259,7 +261,8 @@ export function parseAuthoritativeScope(
 			scope.authorizationGeneration,
 			`${path}.authorizationGeneration`
 		),
-		cacheScope: opaque(scope.cacheScope, `${path}.cacheScope`)
+		cacheScope: opaque(scope.cacheScope, `${path}.cacheScope`),
+		...(user === undefined ? {} : { user })
 	});
 }
 

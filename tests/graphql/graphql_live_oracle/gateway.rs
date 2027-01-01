@@ -97,7 +97,8 @@ impl Gateway {
     pub async fn assert_same_on_a_socket(&self, view: &View<'_>) {
         let request = json!({ "query": format!("query {}", view.document) });
         let mut answers = on_a_socket(&self.address, &view.session, request);
-        let answer = answers.next().await.expect("a query is answered");
+        let answer = within(&format!("the query {}", view.document), answers.next()).await;
+        let answer = answer.expect("a query is answered");
         let (answer, _) = Answer::of(answer).unwrap();
         assert_eq!(Some(&answer), view.answers.last(), "{}", view.document);
     }

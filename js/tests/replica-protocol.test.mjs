@@ -25,6 +25,7 @@ import {
 	eventualResponse,
 	projectionObservation
 } from './fixtures/replica-commands.mjs';
+import { World } from './fixtures/offline-world.mjs';
 import { NoVariables, Todo, Todos, wireFrame } from './fixtures/replica-todos.mjs';
 
 const TodosOtherOperation = Object.freeze({
@@ -415,6 +416,117 @@ function commandMetadata(options = {}) {
 		})
 	}).command;
 }
+
+const named = (user) => {
+	const envelope = wireFrame({ rows: [{ id: 'todo-1', title: 'first' }] });
+	if (user !== undefined) envelope.extensions.distributed.user = user;
+	return envelope;
+};
+
+test('servers that do and do not name the user of one scope serve one page', () => {
+	for (const order of [['ada', undefined], [undefined, 'ada']]) {
+		const replica = createDistributedReplica();
+		const names = [];
+		for (const user of [...order, ...order]) {
+			replica.writeResult(Todos, {}, named(user), 'network');
+			names.push(replica.scope.user);
+		}
+		assert.equal(replica.authorizationGeneration, 0, 'the replica was emptied');
+		assert.deepEqual(names, [order[0], 'ada', 'ada', 'ada'], 'a name that was given stays');
+	}
+});
+
+test('a later name excuses no other presets, and a state without one keeps it', () => {
+	const rank = { name: 'x-distributed-rank', codec: 'int32' };
+	const Ranked = { ...Todos, protocol: { ...Todos.protocol, trustedPresets: [rank] } };
+	const ranked = (user, value) => {
+		const envelope = named(user);
+		envelope.extensions.distributed.trustedPresets = [{ ...rank, value }];
+		return envelope;
+	};
+	const replica = createDistributedReplica();
+	replica.writeResult(Ranked, {}, ranked(undefined, 1), 'network');
+	assert.throws(
+		() => replica.writeResult(Ranked, {}, ranked('ada', 2), 'network'),
+		DistributedProtocolError
+	);
+	replica.writeResult(Ranked, {}, ranked('ada', 1), 'network');
+	const other = createDistributedReplica();
+	other.writeResult(Ranked, {}, ranked(undefined, 1), 'network');
+	replica.hydrate(other.dehydrate(), other.scope);
+	assert.equal(replica.scope.user, 'ada');
+});
+
+test('a list is brought up to date after an answer under other rights', async () => {
+	const world = new World();
+	const page = world.open({ offline: false });
+	page.render('all');
+	for (let times = 0; times < 5; times += 1) await page.refresh('all');
+	world.service.role = 'guest';
+	await page.refresh('all');
+	await world.settle();
+	world.service.write('ada', 'todos', '3');
+	await page.refresh('all');
+	assert.deepEqual(page.shown('all').data.todos.map(({ id }) => id), ['1', '2', '3']);
+});
+
+test('and after a state that was rendered from many answers', async () => {
+	const world = new World();
+	const server = world.open({ offline: false });
+	server.render('all');
+	for (let times = 0; times < 5; times += 1) await server.refresh('all');
+	const state = server.replica.dehydrate();
+	const page = world.open({ offline: false });
+	page.replica.hydrate(state, state.scope);
+	page.render('all');
+	world.service.write('ada', 'todos', '3');
+	await page.refresh('all');
+	assert.deepEqual(page.shown('all').data.todos.map(({ id }) => id), ['1', '2', '3']);
+});
+
+test('no number that a request had is given again, whatever state the page takes over', async () => {
+	const world = new World();
+	const [server, page] = [world.open({ offline: false }), world.open({ offline: false })];
+	const last = ({ replica }) => Number(replica.dehydrate().payload.nextIndexRevision);
+	for (const { render, refresh } of [server, page].map((of) => ({
+		render: () => of.render('all'),
+		refresh: () => of.refresh('all')
+	}))) {
+		render();
+		await refresh();
+	}
+	for (let times = 0; times < 5; times += 1) await page.refresh('all');
+	const [state, before] = [server.replica.dehydrate(), last(page)];
+	assert.ok(last(server) < before);
+	page.leave('all');
+	page.replica.invalidateAuthorization();
+	assert.equal(page.replica.hydrate(state, state.scope), true);
+	assert.ok(last(page) >= before, `${last(page)} after ${before}`);
+});
+
+test('a name is a string or absent', () => {
+	for (const user of ['', 7, null, {}]) {
+		assert.throws(
+			() => createDistributedReplica().writeResult(Todos, {}, named(user), 'network'),
+			/extensions\.distributed\.user/
+		);
+		const server = createDistributedReplica();
+		server.writeResult(Todos, {}, named('ada'), 'network');
+		const state = server.dehydrate();
+		const page = createDistributedReplica();
+		assert.equal(page.hydrate(state, { ...server.scope, user }), false);
+		assert.equal(page.hydrate({ ...state, scope: { ...state.scope, user } }, server.scope), false);
+		assert.equal(page.hydrate(state, server.scope), true);
+	}
+});
+
+test('who the user of a dehydrated state is, its authority says', () => {
+	const server = createDistributedReplica();
+	server.writeResult(Todos, {}, named(undefined), 'network');
+	const page = createDistributedReplica();
+	assert.equal(page.hydrate(server.dehydrate(), { ...server.scope, user: 'ada' }), true);
+	assert.equal(page.scope.user, 'ada');
+});
 
 test('authorized replacement snapshots render without a causal index vector', () => {
 	const replica = createDistributedReplica();

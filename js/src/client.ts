@@ -11,6 +11,10 @@ import {
 } from './replica/distributed-replica/constants.js';
 import { createDistributedReplica } from './replica/distributed-replica/index.js';
 import { createReplicaGraphqlTransport, type ReplicaGraphqlTransport } from './replica/graphql-transport.js';
+import {
+	replicaRefused,
+	type ReplicaOfflineHost
+} from './replica/offline-hook.js';
 import type {
 	ReplicaCommandRuntime,
 	ReplicaCommandRuntimeOptions
@@ -193,6 +197,7 @@ export function createDistributedClient<TCommands>(
 	const auth = createAuthorizationFence(
 		options.session,
 		() => replica?.invalidateAuthorization(),
+		() => (replica as Partial<ReplicaOfflineHost> | undefined)?.[replicaRefused]?.(),
 		options,
 		(transfer) => {
 			const active = replica?.scope;
@@ -338,6 +343,7 @@ export function prefetchReplicaOperation<TData, TVariables extends GraphqlVariab
 function createAuthorizationFence(
 	source: DistributedSessionSource,
 	invalidate: () => void,
+	refused: () => void,
 	{ onAuthError, replica: { scheduler = defaultScheduler, random } = {} }: Pick<
 		CreateDistributedClientOptions<unknown>,
 		'onAuthError' | 'replica'
@@ -351,6 +357,11 @@ function createAuthorizationFence(
 	dispose(): void;
 }> {
 	let current: Readonly<GqlAuth> | undefined;
+	/** Counts the sessions: another credential or `invalidateAuthorization()` begins one. */
+	let session = 0;
+	/** The session of each credential given, and the last one given. */
+	const sessions = new WeakMap<GqlAuth, number>();
+	let latest: Readonly<GqlAuth> | undefined;
 	const seenHydrations = new WeakSet<DistributedHydration>();
 	const seenAuthorities = new WeakSet<DistributedHydrationAuthority>();
 	let queue = Promise.resolve();
@@ -377,6 +388,9 @@ function createAuthorizationFence(
 		const transition = queue.then(async () => {
 			const { auth, transfer } = await candidate;
 			const next = snapshotAuthCredential(auth);
+			if (latest !== undefined && !sameAuthCredential(latest, next)) session += 1;
+			latest = next;
+			sessions.set(next, session);
 			if (
 				current !== undefined &&
 				!sameAuthCredential(current, next)
@@ -432,7 +446,16 @@ function createAuthorizationFence(
 		ask,
 		source.renew === undefined
 			? undefined
-			: () => (disposed ? Promise.resolve() : source.renew!()),
+			: async () => {
+					if (disposed) return;
+					try {
+						await source.renew!();
+					} catch (error) {
+						// It took its time: somebody else may have signed in.
+						await ask().catch(() => undefined);
+						throw error;
+					}
+				},
 		onAuthError
 	);
 	const unsubscribe = source.subscribe?.(() => {
@@ -445,8 +468,16 @@ function createAuthorizationFence(
 	read().catch(() => undefined);
 	return Object.freeze({
 		read,
-		renew,
-		restart,
+		async renew(credential) {
+			const renewed = await renew(credential);
+			// One that was renewed belongs to a session that is over.
+			if (!disposed && sessions.get(credential) === session) refused();
+			return renewed;
+		},
+		restart(): void {
+			session += 1;
+			restart();
+		},
 		dispose(): void {
 			if (disposed) return;
 			disposed = true;

@@ -133,6 +133,13 @@ pub(crate) struct DistributedEnvelopeV1 {
     pub(crate) schema_hash: String,
     pub(crate) authorization_generation: String,
     pub(crate) cache_scope: OpaqueProtocolToken,
+    /// The session's `x-user-id`: the id row policies compare with, told to
+    /// the user it belongs to. It lets a client that keeps rows check whose
+    /// they are, which it cannot read out of `cache_scope`. The scope covers
+    /// this id, so whoever shares an answer under one scope is this user.
+    /// Absent when the session names nobody.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) user: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) generation: Option<Box<DistributedGenerationEnvelope>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -159,6 +166,7 @@ impl DistributedEnvelopeV1 {
             schema_hash: schema_hash.into(),
             authorization_generation: authorization_generation.into(),
             cache_scope,
+            user: None,
             generation: DistributedGenerationEnvelope::from_environment().map(Box::new),
             operation,
             command: None,
@@ -166,6 +174,11 @@ impl DistributedEnvelopeV1 {
             live: None,
             trusted_presets: Vec::new(),
         }
+    }
+
+    pub(crate) fn with_user(mut self, user: Option<&str>) -> Self {
+        self.user = user.filter(|user| !user.is_empty()).map(str::to_owned);
+        self
     }
 
     pub(crate) fn with_trusted_presets(

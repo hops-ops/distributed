@@ -117,20 +117,21 @@ impl Db {
     /// The same database as another process has it open: what is committed
     /// there is not published here.
     pub async fn elsewhere(&self) -> Self {
-        async fn reopened<DB: sqlx::Database>(pool: &sqlx::Pool<DB>) -> sqlx::Pool<DB> {
-            let database = pool.connect_options().as_ref().clone();
-            let pool = pool.options().clone().connect_with(database);
-            pool.await.expect("a second pool")
-        }
         match self {
             Db::Sqlite(repository) => {
-                Db::Sqlite(SqliteRepository::new(reopened(repository.pool()).await))
+                let pool = repository.pool();
+                let database = pool.connect_options().as_ref().clone();
+                let pool = pool.options().clone().connect_with(database).await;
+                Db::Sqlite(SqliteRepository::new(pool.expect("a second pool")))
             }
             #[cfg(feature = "postgres")]
-            Db::Postgres(repository, schema) => Db::Postgres(
-                distributed::PostgresRepository::new(reopened(repository.pool()).await),
-                schema.clone(),
-            ),
+            Db::Postgres(repository, schema) => {
+                let pool = repository.pool();
+                let database = pool.connect_options().as_ref().clone();
+                let pool = crate::postgres::connect(pool.options().clone(), database).await;
+                let pool = pool.expect("a second pool");
+                Db::Postgres(distributed::PostgresRepository::new(pool), schema.clone())
+            }
         }
     }
 
