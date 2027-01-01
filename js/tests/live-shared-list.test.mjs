@@ -604,6 +604,65 @@ test('and the answer is still the one, if another stream ended meanwhile', async
 	right(page, 'states');
 });
 
+test('unless the list was written since, of which positions say that it is later', async () => {
+	const reads = () => ['todos'];
+	const page = sharedLists(
+		{
+			titles: { ...QUERIES.titles, reads },
+			states: { ...QUERIES.states, reads },
+			dates: QUERIES.dates
+		},
+		{ comparable: true }
+	);
+	page.rows = rows('1', '2');
+	page.show('titles');
+	page.show('dates', false);
+	page.show('states', false);
+	await page.scheduler.advance(SECOND);
+	page.stream = () => 'silent';
+	page.commit(add('3'));
+	void page.watches.dates.refresh();
+	await page.scheduler.advance(100);
+	page.commit(remove('1'));
+	void page.watches.states.refresh();
+	await page.scheduler.advance(100);
+	page.watches.titles.destroy();
+	await flush();
+	right(page, 'states');
+});
+
+test('nor is a list given back to a stream of which positions say that it is behind', async () => {
+	const reads = () => ['todos'];
+	const page = sharedLists(
+		{ titles: { ...QUERIES.titles, reads }, states: { ...QUERIES.states, reads } },
+		{
+			comparable: true,
+			latency: (which, name) => (which === 'frame' && name === 'titles' ? 200 : 10)
+		}
+	);
+	page.rows = rows('1', '2');
+	page.show('titles');
+	page.show('states');
+	await page.scheduler.advance(SECOND);
+	page.commit(remove('2'));
+	await page.scheduler.advance(50);
+	assert.equal(page.ids('titles'), '1');
+	page.watches.states.destroy();
+	await flush();
+	assert.equal(page.ids('titles'), '1');
+});
+
+test('a stream that says what an ended one said goes on', async () => {
+	const page = sharedLists(QUERIES);
+	page.rows = rows('1', '2');
+	page.show('titles');
+	page.show('states');
+	await page.scheduler.advance(SECOND);
+	page.watches.states.destroy();
+	await page.scheduler.advance(MINUTE);
+	assert.equal(page.cost().streams, 2);
+});
+
 test('and if none was left, the next answer writes it', async () => {
 	const page = sharedLists(QUERIES);
 	page.rows = rows('1', '2');

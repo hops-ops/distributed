@@ -279,7 +279,7 @@ export class LiveCoordinator {
 			const about = JSON.stringify([by, indexKey]);
 			if (deepEqual(now, other)) doubts?.delete(about);
 			// A stream that began anew for that: whether they still differ an answer says.
-			else if (before === undefined && doubts?.has(about)) this.#refresh(by);
+			else if (before === undefined) this.#refresh(by);
 		}
 		this.answered(key, said);
 	}

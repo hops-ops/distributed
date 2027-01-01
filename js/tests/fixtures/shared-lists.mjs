@@ -86,7 +86,8 @@ const evidence = (model, { id, revision }, path) => ({
  * `queries`: `{ [name]: { fields, list, members, and, reads } }`. A list has the rows of
  * which `members(row)` holds: what `lists` says of it, unless a query has its own. With
  * `and`, the name of another list, an answer has that one too, as `others`. `reads(live)`
- * names the projections whose positions an answer and a frame of it have, or none.
+ * names the projections whose positions an answer and a frame of it have, or none. As at
+ * the origin, those of two queries do not compare, unless `comparable`.
  * A row has a note of its own, and those that its `noted` names.
  * `latency` has some of {@link LATENCY}, or is a function of which and whose it is. With
  * `again` each stream repeats its first frame after so long. A page that sends more than
@@ -94,7 +95,7 @@ const evidence = (model, { id, revision }, path) => ({
  */
 export function sharedLists(
 	queries,
-	{ lists = {}, latency = {}, mode = 'snapshot', again, most = 20_000 } = {}
+	{ lists = {}, latency = {}, mode = 'snapshot', again, most = 20_000, comparable = false } = {}
 ) {
 	const takes =
 		typeof latency === 'function' ? latency : (which) => latency[which] ?? LATENCY[which];
@@ -123,8 +124,7 @@ export function sharedLists(
 		const at = String(behind ? position - 1 : position);
 		const indexes = reads?.(live)?.map((projection) => ({
 			projection,
-			// Positions of two queries do not compare at the origin.
-			scopeToken: `index:${name}:${projection}`,
+			scopeToken: `index:${comparable ? '' : name}:${projection}`,
 			position: at,
 			resume: { projection, position: at, token: `resume:${at}` }
 		}));
