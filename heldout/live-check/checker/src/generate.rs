@@ -46,6 +46,8 @@ pub struct User {
 }
 
 pub struct Generator {
+    /// Rows that were deleted, as they were.
+    graves: Vec<(usize, Row)>,
     pub rng: StdRng,
     size: Size,
     purposes: BTreeMap<(usize, String), Purpose>,
@@ -100,6 +102,7 @@ pub const MARK: &str = "zq9x";
 impl Generator {
     pub fn new(rng: StdRng, size: Size) -> Self {
         Self {
+            graves: Vec::new(),
             rng,
             size,
             purposes: BTreeMap::new(),
@@ -964,8 +967,16 @@ impl Generator {
             .collect();
         let existing = free.choose(&mut self.rng).map(|key| (*key).clone());
         let Some(existing) = existing.filter(|_| !self.chance(0.25)) else {
-            let row = self.row(world, table)?;
+            // A row that was deleted may come back.
+            let back = self.graves.iter().position(|(at, _)| *at == table);
+            let row = match back.filter(|_| self.chance(0.4)) {
+                Some(grave) => self.graves.swap_remove(grave).1,
+                None => self.row(world, table)?,
+            };
             let key = world.key(table, &row);
+            if world.tables[table].contains_key(&key) {
+                return None;
+            }
             if written.contains(&(table, key)) {
                 return None;
             }
@@ -981,6 +992,7 @@ impl Generator {
             .map(|name| (name.clone(), row[name].clone()))
             .collect();
         if self.chance(0.2) {
+            self.graves.push((table, row));
             return Some(Write::Delete { table, key });
         }
         // Change one thing or some, or write the row as it was.

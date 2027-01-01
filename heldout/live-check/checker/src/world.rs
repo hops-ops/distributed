@@ -367,6 +367,16 @@ impl<'a> Viewer<'a> {
         Ok(json!({ name: self.page(page, rows)? }))
     }
 
+    /// Whether the user lacks a claim that some policy of their role compares.
+    /// With the protocol each request names the claims of all policies that the
+    /// role's clients are told of, so it may be refused whatever it asks for.
+    pub fn lacks_a_claim(&self) -> bool {
+        self.world.app.protocol_key.is_some()
+            && (0..self.world.app.tables.len())
+                .filter(|table| self.world.app.grant(self.role, *table).is_some())
+                .any(|table| self.admit(table).is_err())
+    }
+
     /// Whether every claim that the policy of `table` needs is one that the
     /// user has and the column can be compared with. Also without a row.
     fn admit(&self, table: usize) -> Result<(), Stop> {

@@ -4,7 +4,7 @@
 use crate::client::{Arrival, Connection, Failure, Held};
 use crate::generate::{Generator, Size, User, MARK};
 use crate::query::{document, Document};
-use crate::system::{database, drop_database, fresh, Issuer, Process, ISSUER};
+use crate::system::{database, drop_database, fresh, whole, Issuer, Process, ISSUER};
 use crate::world::{same_json, Dialect, Page, Sight, Stop, Viewer, World};
 use rand::{rngs::StdRng, Rng, SeedableRng};
 use serde_json::{json, Value};
@@ -100,6 +100,12 @@ pub struct Counts {
     pub respelled: u64,
     pub unknown: u64,
     pub refused: u64,
+    /// The same where the query itself needs no claim that the user lacks, but
+    /// another policy of the role does.
+    pub refused_for_the_role: u64,
+    /// Whole answers (status, headers and body) asked for before and after a
+    /// commit to rows that the user may not see.
+    pub still: u64,
     /// Settled states that the old version could not answer (`Stop::OldFails`).
     pub old_fails: u64,
     pub fresh: u64,
@@ -135,6 +141,10 @@ pub struct Report {
 
 struct Run {
     options: Options,
+    /// Whether the application has the causal protocol.
+    protocol: bool,
+    /// By user: whether they lack a claim of their role.
+    short: Vec<bool>,
     users: Vec<User>,
     tokens: Vec<String>,
     /// Each query with the role that asks it.
@@ -164,7 +174,8 @@ async fn drive(options: &Options, name: &str) -> Result<Report, Failure> {
     let folder = &options.folder;
     let mut make = Generator::new(StdRng::seed_from_u64(options.seed), options.size);
     let issuer = Issuer::new()?;
-    let app = Arc::new(make.app("livecheck", ISSUER, issuer.jwks.clone(), true));
+    let protocol = StdRng::seed_from_u64(!options.seed).gen_bool(0.85);
+    let app = Arc::new(make.app("livecheck", ISSUER, issuer.jwks.clone(), protocol));
     let users = make.users(&app);
     let app_file = folder.join("app.json");
     std::fs::write(&app_file, serde_json::to_vec_pretty(&*app)?)?;
@@ -255,6 +266,8 @@ async fn drive(options: &Options, name: &str) -> Result<Report, Failure> {
     }
     let mut run = Run {
         options: options.clone(),
+        protocol,
+        short: Vec::new(),
         tokens,
         users,
         queries,
@@ -271,6 +284,11 @@ async fn drive(options: &Options, name: &str) -> Result<Report, Failure> {
     }
     let state = run.state(&world);
     run.window = vec![state];
+    run.short = run
+        .users
+        .iter()
+        .map(|user| Viewer::new(&world, &user.role, &user.claims).lacks_a_claim())
+        .collect();
 
     // The clients: each user has a connection to each place.
     let (sender, mut arrivals) = mpsc::unbounded_channel();
@@ -304,6 +322,11 @@ async fn drive(options: &Options, name: &str) -> Result<Report, Failure> {
         for subscriber in &mut run.subscribers {
             subscriber.state = 0;
         }
+        // What somebody is answered now, to be asked again should the commit
+        // touch nothing of theirs.
+        let keys: Vec<(usize, usize)> = run.window[0].answers.keys().copied().collect();
+        let (user, query) = keys[make.rng.gen_range(0..keys.len())];
+        let before = run.whole(&http, &places, user, query).await?;
         run.began = Instant::now();
         // Somebody leaves, or loses the connection, and is back at once with
         // new subscriptions, while the next commits come.
@@ -343,6 +366,21 @@ async fn drive(options: &Options, name: &str) -> Result<Report, Failure> {
             }
         }
         run.settle(&mut arrivals).await;
+        if !run.touched.is_empty() && run.denied(user) == Some(true) {
+            let after = run.whole(&http, &places, user, query).await?;
+            run.counts.still += 1;
+            for ((place, before), (_, after)) in before.iter().zip(&after) {
+                if before != after {
+                    let detail = json!({ "user": run.users[user].name, "before": before,
+                        "text": run.queries[query].2.query, "after": after });
+                    run.find(
+                        "another answer after a denied commit",
+                        &label(*place, false),
+                        detail,
+                    );
+                }
+            }
+        }
         if run.step % 5 == 0 {
             run.ask_all(&http, &places).await;
         }
@@ -356,6 +394,10 @@ async fn drive(options: &Options, name: &str) -> Result<Report, Failure> {
         run.counts.shared = counts;
     }
     Ok(run.finish(&history, &app_file))
+}
+
+fn wants_a_claim(errors: Option<&str>) -> bool {
+    errors.is_some_and(|errors| errors.contains("required session input"))
 }
 
 fn over_first(over: &[bool]) -> bool {
@@ -599,7 +641,8 @@ impl Run {
                 strange.iter().all(|mark| own.contains(mark)), "frame": arrival.text });
             self.find("leak", &place, detail);
         }
-        let asked = self.subscribers[arrival.subscriber].differences;
+        // Without the protocol there are no envelopes, so no differences.
+        let asked = self.subscribers[arrival.subscriber].differences && self.protocol;
         let subscriber = &mut self.subscribers[arrival.subscriber];
         let before = subscriber.held.data.clone();
         if let Some(errors) = arrival.payload.get("errors") {
@@ -703,6 +746,9 @@ impl Run {
                     self.counts.denied_only_subscribers += u64::from(frames == 0);
                 }
             }
+            Ok(_) if self.short[subscriber.user] && wants_a_claim(subscriber.ended.as_deref()) => {
+                self.counts.refused_for_the_role += 1;
+            }
             Ok(expected) => {
                 let detail = json!({ "who": self.name(subscriber), "held": subscriber.held.data,
                     "expected": expected, "ended": subscriber.ended, "frames": frames });
@@ -711,11 +757,30 @@ impl Run {
         }
     }
 
+    /// All that each place answers `user` now, with the headers.
+    async fn whole(
+        &self,
+        http: &reqwest::Client,
+        places: &[(Place, String)],
+        user: usize,
+        query: usize,
+    ) -> Result<Vec<(Place, String)>, Failure> {
+        let text = &self.queries[query].2;
+        let mut answers = Vec::new();
+        for (place, address) in places {
+            let token = &self.tokens[user];
+            let answer = whole(http, address, token, &text.query, &text.variables).await?;
+            answers.push((*place, answer));
+        }
+        Ok(answers)
+    }
+
     /// Ask every query anew, and compare it with the evaluation.
     async fn ask_all(&mut self, http: &reqwest::Client, places: &[(Place, String)]) {
         let last = self.window.len() - 1;
         let keys: Vec<(usize, usize)> = self.window[last].answers.keys().copied().collect();
         for (user, query) in keys {
+            let mut wanting = Vec::new();
             for (place, address) in places {
                 let text = &self.queries[query].2;
                 let token = &self.tokens[user];
@@ -739,7 +804,10 @@ impl Run {
                     let detail = json!({ "who": who, "marks": strange, "answer": answer });
                     self.find("leak", &place, detail);
                 }
+                let errors = answer.get("errors").map(Value::to_string);
+                wanting.push(wants_a_claim(errors.as_deref()));
                 match self.window[last].answers[&(user, query)].of(at) {
+                    Ok(_) if self.short[user] && wanting.last() == Some(&true) => {}
                     Ok(expected) if !same_json(&answer["data"], expected) => {
                         let detail = json!({ "who": who, "answer": answer, "expected": expected });
                         self.find("fresh answer", &place, detail);
@@ -750,6 +818,10 @@ impl Run {
                     }
                     _ => {}
                 }
+            }
+            if wanting.iter().any(|wants| *wants != over_first(&wanting)) {
+                let detail = json!([self.users[user].name, self.queries[query].2.query, wanting]);
+                self.find("only some want the claim", "", detail);
             }
         }
     }

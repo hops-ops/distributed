@@ -167,7 +167,7 @@ impl Issuer {
     }
 }
 
-/// One query over HTTP: its whole answer.
+/// One query over HTTP: the body of its answer.
 pub async fn fresh(
     http: &reqwest::Client,
     origin: &str,
@@ -175,13 +175,41 @@ pub async fn fresh(
     query: &str,
     variables: &Value,
 ) -> Result<Value, Failure> {
-    let request = http
-        .post(format!("{origin}/graphql"))
-        .bearer_auth(token)
-        .json(&json!({ "query": query, "variables": variables }))
-        .timeout(Duration::from_secs(60));
-    let response = request.send().await?;
+    let response = ask(http, origin, token, query, variables).await?;
     let status = response.status();
     let text = response.text().await?;
     serde_json::from_str(&text).map_err(|_| format!("{status}: {text}").into())
+}
+
+/// One query over HTTP: its status, headers (but the date) and body.
+pub async fn whole(
+    http: &reqwest::Client,
+    origin: &str,
+    token: &str,
+    query: &str,
+    variables: &Value,
+) -> Result<String, Failure> {
+    let response = ask(http, origin, token, query, variables).await?;
+    let mut answer = response.status().to_string();
+    for (name, value) in response.headers() {
+        if name != "date" {
+            answer += &format!("\n{name}: {value:?}");
+        }
+    }
+    Ok(answer + "\n" + &response.text().await?)
+}
+
+async fn ask(
+    http: &reqwest::Client,
+    origin: &str,
+    token: &str,
+    query: &str,
+    variables: &Value,
+) -> Result<reqwest::Response, reqwest::Error> {
+    http.post(format!("{origin}/graphql"))
+        .bearer_auth(token)
+        .json(&json!({ "query": query, "variables": variables }))
+        .timeout(Duration::from_secs(60))
+        .send()
+        .await
 }
