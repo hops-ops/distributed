@@ -72,6 +72,12 @@ const WORDS: [&str; 12] = [
     "knoll", "lagoon",
 ];
 const OWNERS: [&str; 5] = ["u1", "u2", "u3", "u4", "U1"];
+/// Owners that are told apart by what a looser comparison overlooks: a space at
+/// the end, and one letter in two encodings.
+const LOOKALIKES: [&str; 3] = ["u1 ", "\u{fc}1", "u\u{308}1"];
+/// Claims that are numbers, but not as the framework writes them. With the
+/// protocol they are refused.
+pub const ODD_NUMBERS: [&str; 3] = ["+2", "02", "+4"];
 const STATES: [&str; 6] = ["open", "held", "done", "Open", "", "ope%"];
 const TIMES: [&str; 9] = [
     "2024-03-01T10:00:00Z",
@@ -84,9 +90,10 @@ const TIMES: [&str; 9] = [
     "1999-12-31T19:00:00-05:00",
     "2031-07-04T04:05:06.070000+00:00",
 ];
-const SCORES: [f64; 9] = [
+const SCORES: [f64; 10] = [
     -1.5,
     0.0,
+    -0.0,
     2.0,
     0.1,
     0.30000000000000004,
@@ -488,6 +495,7 @@ impl Generator {
             Purpose::Owner | Purpose::Team => {
                 let claim = Operand::Claim(claim?);
                 Some(match self.rng.gen_range(0..8) {
+                    0 if column.ty == Ty::Text => Policy::Cmp(name, *self.pick(&order), claim),
                     0 => Policy::Cmp(name, Op::Neq, claim),
                     1 => {
                         let mut values = vec![claim];
@@ -518,8 +526,21 @@ impl Generator {
                     negated: self.chance(0.3),
                 })
             }
+            Purpose::Long => {
+                let op = *self.pick(&[Op::Neq, Op::Gt, Op::Lte]);
+                let middle = Cell::Text(format!("{MARK}0003"));
+                Some(Policy::Cmp(name, op, Operand::Lit(middle)))
+            }
+            Purpose::Big => {
+                let op = *self.pick(&order);
+                let value = self.value(column, purpose);
+                Some(Policy::Cmp(name, op, Operand::Lit(value)))
+            }
             Purpose::State | Purpose::Flag => {
-                let op = *self.pick(&[Op::Eq, Op::Eq, Op::Neq]);
+                let op = match purpose {
+                    Purpose::State if self.chance(0.3) => *self.pick(&order),
+                    _ => *self.pick(&[Op::Eq, Op::Eq, Op::Neq]),
+                };
                 let rhs = self.operand(column, purpose, claim);
                 Some(Policy::Cmp(name, op, rhs))
             }
@@ -567,9 +588,13 @@ impl Generator {
                 } else {
                     *self.pick(&OWNERS)
                 };
-                claims.insert("x-user-id".into(), owner.to_owned());
+                let owner = self.lookalike(owner);
+                claims.insert("x-user-id".into(), owner);
                 if !self.chance(0.04) {
-                    let team = self.rng.gen_range(1..=4).to_string();
+                    let mut team = self.rng.gen_range(1..=4).to_string();
+                    if self.chance(0.05) {
+                        team = self.pick(&ODD_NUMBERS).to_string();
+                    }
                     claims.insert("x-org-id".into(), team);
                 }
                 if !self.chance(0.04) {
@@ -593,13 +618,27 @@ impl Generator {
 
     // ---- values ----------------------------------------------------------
 
+    /// `owner`, or sometimes one that is nearly another, or a long one, which
+    /// the framework does not repeat in its feed of changes.
+    fn lookalike(&mut self, owner: &str) -> String {
+        match self.rng.gen_range(0..40) {
+            _ if self.size == Size::Tiny => owner.to_owned(),
+            0..=3 => self.pick(&LOOKALIKES).to_string(),
+            4 => "long".repeat(300),
+            _ => owner.to_owned(),
+        }
+    }
+
     /// A value of this column's purpose, never null.
     fn value(&mut self, column: &Column, purpose: &Purpose) -> Cell {
         match purpose {
             Purpose::Key | Purpose::Person | Purpose::Link(..) => {
                 unreachable!("keys are made with their rows")
             }
-            Purpose::Owner => Cell::Text(self.pick(&OWNERS).to_string()),
+            Purpose::Owner => {
+                let owner = *self.pick(&OWNERS);
+                Cell::Text(self.lookalike(owner))
+            }
             Purpose::State => Cell::Text(self.pick(&STATES).to_string()),
             Purpose::Team | Purpose::Level => {
                 let value = self.rng.gen_range(1..=4);
@@ -628,7 +667,10 @@ impl Generator {
                     1 => json!(mark),
                     2 => json!({ "mark": mark, "n": 1.5, "deep": { "x": [1, 2, { "y": false }] } }),
                     3 => json!({ "mark": mark, "items": [1, 2, 3], "value": { "records": [] } }),
-                    4 => json!(7),
+                    // Not in a required column: GraphQL then has no value for it,
+                    // and the versions say so in different ways (README).
+                    4 if column.nullable => self.pick(&[json!(7), json!(null)]).clone(),
+                    4 => json!(7.5),
                     _ => json!({ "mark": mark }),
                 })
             }
@@ -931,7 +973,9 @@ impl Generator {
             return Filter::In(column.name, self.chance(0.3), values);
         }
         let op = match purpose {
-            Purpose::Owner | Purpose::Team | Purpose::State | Purpose::Flag => {
+            Purpose::Owner | Purpose::Team | Purpose::State | Purpose::Flag
+                if purpose == Purpose::Flag || self.chance(0.8) =>
+            {
                 *self.pick(&[Op::Eq, Op::Eq, Op::Neq])
             }
             _ => *self.pick(&[Op::Eq, Op::Neq, Op::Gt, Op::Gte, Op::Lt, Op::Lte]),

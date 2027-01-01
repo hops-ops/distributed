@@ -2,7 +2,7 @@
 //! version and on the new one, judged after each commit.
 
 use crate::client::{Arrival, Connection, Failure, Held};
-use crate::generate::{Generator, Size, User, MARK};
+use crate::generate::{Generator, Size, User, MARK, ODD_NUMBERS};
 use crate::query::{document, Document};
 use crate::system::{database, drop_database, fresh, whole, Issuer, Process, ISSUER};
 use crate::world::{same_json, Dialect, Page, Sight, Stop, Viewer, World};
@@ -305,7 +305,11 @@ async fn drive(options: &Options, name: &str) -> Result<Report, Failure> {
     run.short = run
         .users
         .iter()
-        .map(|user| Viewer::new(&world, &user.role, &user.claims).lacks_a_claim())
+        .map(|user| {
+            let odd = |claim: &String| ODD_NUMBERS.contains(&claim.as_str());
+            protocol && user.claims.values().any(odd)
+                || Viewer::new(&world, &user.role, &user.claims).lacks_a_claim()
+        })
         .collect();
 
     // The clients: each user has a connection to each place.
