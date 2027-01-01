@@ -18,11 +18,12 @@ has both: `errors` as a query would say them, and the live query goes on. The
 client shows that data with its errors and asks over HTTP for what is missing,
 since the failure may be over without another commit. It waits before it asks: 2,
 4, 8, 16 and then 30s, each less up to half at random. The answer takes the query
-over, and the subscription is reopened. So while nothing is committed, a part
-that always fails costs at most 44 requests and as many subscriptions in ten
-minutes, and each other query of the same list, which may lack something after
-either of them, twice that. A frame that the client cannot take in counts the
-same. `refresh()` asks at once.
+over, and the subscription is reopened. So while little is committed, a part that
+always fails costs up to 47 requests and as many subscriptions in ten minutes. Each
+other query of the same list may lack something after either of them and ask as
+well: up to 103 requests, the most measured in 25,000 random pages of two to four
+queries. A frame that the client cannot take in counts the same. `refresh()` asks
+at once.
 
 ## Shared execution at the origin
 
