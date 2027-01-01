@@ -15,7 +15,10 @@ use axum::{
     http::{header, request::Parts, HeaderMap, HeaderValue, Method},
 };
 use futures_util::{FutureExt, SinkExt, StreamExt};
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{Arc, Weak},
+    time::Duration,
+};
 use tokio::sync::{mpsc, watch};
 use tokio_tungstenite::{
     tungstenite::{protocol::Role, Message as Upstream},
@@ -401,10 +404,13 @@ async fn initial_message(
         _ => None,
     }
 }
-struct Operation(tokio::task::JoinHandle<()>);
+struct Operation {
+    task: tokio::task::JoinHandle<()>,
+    _open: Arc<()>,
+}
 impl Drop for Operation {
     fn drop(&mut self) {
-        self.0.abort();
+        self.task.abort();
     }
 }
 async fn client_loop(
@@ -434,7 +440,12 @@ async fn client_loop(
         tokio::select! {biased;
             _ = closed.changed() => break,
             next = output.recv() => {
-                let Some(Outgoing { text, ends }) = next else { break };
+                let Some(Outgoing { text, ends, from }) = next else { break };
+                // An abort ends a task only where it waits. What it said until then
+                // would be taken for the next operation's with its id.
+                if from.is_some_and(|open| open.strong_count() == 0) {
+                    continue;
+                }
                 let sending = sink.send(Message::Text(text.into()));
                 tokio::select! {
                     _ = closed.changed() => break,
@@ -457,6 +468,8 @@ async fn client_loop(
                                 let _ = out.try_send(ws::complete(&id).into());
                                 continue;
                             }
+                            let open = Arc::new(());
+                            let from = Arc::downgrade(&open);
                             let task = tokio::spawn(operation(
                                 id.clone(),
                                 payload,
@@ -464,10 +477,10 @@ async fn client_loop(
                                 parts.clone(),
                                 coordinator.clone(),
                                 source.clone(),
-                                Output { out: out.clone(), close: close.clone(), protocol },
+                                Output { out: out.clone(), close: close.clone(), protocol, from },
                                 init.clone(),
                             ));
-                            let _ = operations.open(id, Operation(task));
+                            let _ = operations.open(id, Operation { task, _open: open });
                             continue;
                         }
                         Ok(ClientFrame::Complete { id }) => {
@@ -514,12 +527,15 @@ async fn client_loop(
 struct Outgoing {
     text: String,
     ends: Option<String>,
+    /// Gone when the operation that says it is over. The loop's own has none.
+    from: Option<Weak<()>>,
 }
 impl From<serde_json::Value> for Outgoing {
     fn from(message: serde_json::Value) -> Self {
         Self {
             text: message.to_string(),
             ends: ws::ended_operation(&message).map(str::to_owned),
+            from: None,
         }
     }
 }
@@ -530,17 +546,31 @@ struct Output {
     out: mpsc::Sender<Outgoing>,
     close: watch::Sender<bool>,
     protocol: WsProtocol,
+    from: Weak<()>,
 }
 impl Output {
+    fn own(&self, message: impl Into<Outgoing>) -> Outgoing {
+        Outgoing {
+            from: Some(self.from.clone()),
+            ..message.into()
+        }
+    }
+    async fn send(&self, message: impl Into<Outgoing>) -> bool {
+        self.out.send(self.own(message)).await.is_ok()
+    }
+    /// Without waiting for room.
+    fn try_fail(&self, id: &str, end: LiveEnd) -> bool {
+        let message = self.own(ws::error(id, end.code()));
+        self.out.try_send(message).is_ok()
+    }
     async fn next(&self, id: &str, payload: serde_json::Value) -> bool {
-        let message = self.protocol.next(id, payload).into();
-        self.out.send(message).await.is_ok()
+        self.send(self.protocol.next(id, payload)).await
     }
     async fn complete(&self, id: &str) {
-        let _ = self.out.send(ws::complete(id).into()).await;
+        self.send(ws::complete(id)).await;
     }
     async fn fail(&self, id: &str, end: LiveEnd) {
-        let _ = self.out.send(ws::error(id, end.code()).into()).await;
+        self.send(ws::error(id, end.code())).await;
     }
     /// Answer once, then complete.
     async fn answer(&self, id: &str, payload: serde_json::Value) {
@@ -598,10 +628,7 @@ async fn operation(
         Some(value) => match FreshnessContext::parse(value) {
             Ok(value) => Some(value),
             Err(_) => {
-                let _ = output
-                    .out
-                    .send(ws::error(&id, "FRESHNESS_SCOPE_CHANGED").into())
-                    .await;
+                output.send(ws::error(&id, "FRESHNESS_SCOPE_CHANGED")).await;
                 return;
             }
         },
@@ -636,11 +663,12 @@ async fn operation(
                         let message = Outgoing {
                             text: output.protocol.next_text(&id, &lease.text(frame)),
                             ends: None,
+                            from: None,
                         };
                         tokio::select! {
-                            sent = output.out.send(message) => if sent.is_err() { break },
+                            sent = output.send(message) => if !sent { break },
                             end = lease.interrupted() => {
-                                let _ = output.out.try_send(ws::error(&id, end.code()).into());
+                                output.try_fail(&id, end);
                                 let _ = output.close.send(true);
                                 break;
                             }
@@ -652,11 +680,7 @@ async fn operation(
                     }
                     Err(LiveEnd::Alone) => return independent(&id, payload, source, &output).await,
                     Err(end) => {
-                        if output
-                            .out
-                            .try_send(ws::error(&id, end.code()).into())
-                            .is_err()
-                        {
+                        if !output.try_fail(&id, end) {
                             let _ = output.close.send(true);
                         }
                         break;

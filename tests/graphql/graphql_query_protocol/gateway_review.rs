@@ -1626,9 +1626,7 @@ mod threads {
         a_read_above_the_limit_is_still_answered,
         clients_that_come_to_a_quiet_read_are_not_reset,
         an_answer_with_errors_is_handed_on,
-        #[ignore = "review finding 3"]
         a_finished_operation_says_nothing_to_the_next_one,
-        #[ignore = "review finding 3"]
         ids_used_again_all_the_time_mix_nothing_up,
     }
 }
