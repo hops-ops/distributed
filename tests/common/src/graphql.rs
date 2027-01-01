@@ -114,8 +114,8 @@ impl Db {
         Some(Db::Postgres(repository, std::sync::Arc::new(schema)))
     }
 
-    /// The same database as another process has it open: what is committed
-    /// there is not published here.
+    /// The same database as another process has it open, which does one thing at
+    /// a time: what is committed there is not published here.
     pub async fn elsewhere(&self) -> Self {
         match self {
             Db::Sqlite(repository) => {
@@ -128,10 +128,25 @@ impl Db {
             Db::Postgres(repository, schema) => {
                 let pool = repository.pool();
                 let database = pool.connect_options().as_ref().clone();
-                let pool = crate::postgres::connect(pool.options().clone(), database).await;
+                let options = pool.options().clone().max_connections(1);
+                let pool = crate::postgres::connect(options, database).await;
                 let pool = pool.expect("a second pool");
                 Db::Postgres(distributed::PostgresRepository::new(pool), schema.clone())
             }
+        }
+    }
+
+    /// The same database with all connections open (see `postgres::opened`).
+    /// SQLite has none that a network could lose.
+    pub async fn opened(self) -> Self {
+        match self {
+            #[cfg(feature = "postgres")]
+            Db::Postgres(repository, schema) => {
+                let pool = crate::postgres::opened(repository.pool()).await;
+                let pool = pool.expect("all connections of a pool");
+                Db::Postgres(distributed::PostgresRepository::new(pool), schema)
+            }
+            sqlite => sqlite,
         }
     }
 

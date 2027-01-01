@@ -1,30 +1,35 @@
-//! A review of the difference frames that the native gateway relays: what each
-//! client holds, next to what the same document answers as a query through the
-//! same gateway, while upstreams are harmed, credentials expire, and clients
-//! come, leave and use an id again.
+//! A review of the difference frames that a gateway relays: what each client
+//! holds, next to what the same document answers as a query through the same
+//! gateway, while upstreams are harmed, credentials expire, and clients come,
+//! leave and use an id again. [`behind`] says which gateway.
 use super::*;
 use crate::graphql_live_oracle::Rng;
 use axum::extract::Request as HttpRequest;
 use axum::middleware::{from_fn, Next};
 use base64::engine::general_purpose::URL_SAFE;
-use distributed::gateway::{delivery::LiveLimits, native::*};
+use distributed::gateway::delivery::LiveLimits;
 use distributed::graphql::{claim, delivery::GatewayVersionStore};
 use distributed::read_model::RelationalReadModel;
 use futures_util::stream::SplitSink;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::Ordering;
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
 
+mod behind;
+mod partial;
 pub(crate) mod relay;
-use relay::{difference, number, Harm, Relay};
+use behind::{is_worker, limits, Counts, Gateway};
+pub use partial::*;
+use relay::{difference, number, unix_time, Harm, Relay};
 
 const TENANTS: [&str; 2] = ["tenant-a", "tenant-b"];
 
 /// The bodies of the documents, each a query and a live query.
-const NOTES: &str = "{ notes(order_by: [{ id: asc }]) { id text shelf { id name } } }";
+const NOTES: &str = "{ notes(order_by: [{ id: asc }]) { id text mood shelf { id name } } }";
 const DOCUMENTS: [&str; 3] = [
     NOTES,
-    "{ notes(order_by: [{ text: asc }], limit: 3) { id text } }",
+    "{ notes(order_by: [{ text: asc }], limit: 3) { id text mood } }",
     "{ shelves(order_by: [{ id: asc }]) { id name } }",
 ];
 
@@ -34,6 +39,9 @@ struct Note {
     id: String,
     tenant: String,
     text: String,
+    /// JSON `null` in it is an error in every answer that has the row.
+    #[readmodel(jsonb)]
+    mood: Value,
     shelf_id: String,
     #[readmodel(belongs_to = "Shelf", foreign_key = "shelf_id")]
     shelf: Option<Shelf>,
@@ -78,9 +86,8 @@ struct Rig {
     commits: u64,
     notes: BTreeSet<String>,
     engine: Arc<GraphqlEngine>,
-    delivery: Arc<NativeDelivery>,
     relay: Relay,
-    gateway: Server,
+    gateway: Gateway,
     origin: Server,
 }
 
@@ -108,6 +115,25 @@ fn guest(tenant: &str) -> Claims {
     [("x-roles", "member".into()), ("x-tenant", tenant.into())].into()
 }
 
+/// An origin whose proxy makes headers of what a client's token says.
+async fn behind_a_proxy(engine: Arc<GraphqlEngine>) -> Server {
+    let authenticate = async |mut request: HttpRequest, next: Next| {
+        let headers = request.headers_mut();
+        let token = headers.remove("authorization").expect("a token");
+        let token = token.to_str().unwrap().trim_start_matches("Bearer ");
+        let claims: BTreeMap<String, String> =
+            serde_json::from_slice(&URL_SAFE.decode(token).unwrap()).unwrap();
+        for (name, value) in claims {
+            let name: axum::http::HeaderName = name.parse().unwrap();
+            headers.insert(name, value.parse().unwrap());
+        }
+        headers.insert("x-proxy-secret", "secret".parse().unwrap());
+        next.run(request).await
+    };
+    let router = distributed::graphql::http::graphql_router_composed(engine, None, None);
+    serve(router.layer(from_fn(authenticate))).await
+}
+
 impl Rig {
     async fn new(db: Db, limits: LiveLimits) -> Self {
         let db = db.with_projection_change_retention(ProjectionChangeRetention::new(1000).unwrap());
@@ -129,7 +155,7 @@ impl Rig {
                 ModelPermissions::new().grant("reader", everything()).grant(
                     "member",
                     read()
-                        .columns(["id", "text", "shelf_id"])
+                        .columns(["id", "text", "mood", "shelf_id"])
                         // No HTTP header keeps these capitals.
                         .rows(col("tenant").eq(claim("X-Tenant"))),
                 ),
@@ -146,35 +172,15 @@ impl Rig {
             .build()
             .unwrap();
         let engine = Arc::new(engine);
-        let authenticate = async |mut request: HttpRequest, next: Next| {
-            let headers = request.headers_mut();
-            let token = headers.remove("authorization").expect("a token");
-            let token = token.to_str().unwrap().trim_start_matches("Bearer ");
-            let claims: BTreeMap<String, String> =
-                serde_json::from_slice(&URL_SAFE.decode(token).unwrap()).unwrap();
-            for (name, value) in claims {
-                let name: axum::http::HeaderName = name.parse().unwrap();
-                headers.insert(name, value.parse().unwrap());
-            }
-            headers.insert("x-proxy-secret", "secret".parse().unwrap());
-            next.run(request).await
-        };
-        let router =
-            distributed::graphql::http::graphql_router_composed(engine.clone(), None, None);
-        let origin = serve(router.layer(from_fn(authenticate))).await;
+        let origin = behind_a_proxy(engine.clone()).await;
         let relay = Relay::before(&origin).await;
-        let live = NativeDeliveryOptions {
-            live: Some(limits),
-            ..Default::default()
-        };
-        let (gateway, delivery) = tenants::gateway(&relay.server, live).await;
+        let gateway = Gateway::before(&relay.server, limits).await;
         let mut rig = Self {
             db,
             bus: InMemoryBus::new(),
             commits: 0,
             notes: BTreeSet::new(),
             engine,
-            delivery,
             relay,
             gateway,
             origin,
@@ -199,7 +205,9 @@ impl Rig {
                     if let Some(name) = fact.shelf {
                         project(&context, &Shelf { id, name }).await?;
                     } else if let Some([tenant, text, shelf_id]) = fact.note {
-                        project(&context, &Note { id, tenant, text, shelf_id, shelf: None }).await?;
+                        let mood = json!(0);
+                        let note = Note { id, tenant, text, mood, shelf_id, shelf: None };
+                        project(&context, &note).await?;
                     } else {
                         let key = distributed::table::RowKey::new([(
                             "id",
@@ -244,6 +252,18 @@ impl Rig {
         .await;
     }
 
+    /// Another writer gives a note a mood, which no projector knows of: what
+    /// proves the row stays as it was.
+    async fn mood(&self, id: &str, mood: &str) {
+        self.db
+            .execute(format!(
+                "UPDATE notes SET mood = '{mood}' WHERE id = '{id}'"
+            ))
+            .await;
+        let change = distributed::read_model::ReadModelChange::new(["notes"]);
+        self.db.publish_read_model_change(change);
+    }
+
     async fn remove(&mut self, id: &str) {
         if self.notes.remove(id) {
             let id = id.into();
@@ -263,29 +283,50 @@ impl Rig {
             .send()
             .await
             .unwrap();
-        let answer: Value = answer.json().await.unwrap();
-        assert!(answer.get("errors").is_none(), "{answer}");
-        answer
+        answer.json().await.unwrap()
     }
 
-    /// Groups, clients, upstreams, resets, frames, equal frames, hand-offs.
-    fn counts(&self) -> (usize, usize, u64, u64, u64, u64, u64) {
-        self.delivery.live_counts()
+    async fn counts(&self) -> Counts {
+        self.gateway.counts().await
+    }
+
+    /// Wait until `read` gives `expected`.
+    async fn reaches<T>(&self, what: &str, read: impl Fn(Counts) -> T, expected: T)
+    where
+        T: PartialEq + std::fmt::Debug,
+    {
+        let end = tokio::time::Instant::now() + HUNG;
+        loop {
+            let now = read(self.counts().await);
+            if now == expected {
+                return;
+            }
+            let hung = tokio::time::Instant::now() > end;
+            assert!(!hung, "{what}: {now:?}, not {expected:?}");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
     }
 }
 
-/// What an answer says of the rows: its data and the evidence of each row in
-/// it, in whichever order. Positions and what was replayed are left out.
-fn says(answer: &Value) -> (Value, Value, Vec<String>) {
+/// What an answer says of the rows: its data, its errors but for where in the
+/// document, and the evidence of each row in it, in whichever order. Positions
+/// and what was replayed are left out.
+fn says(answer: &Value) -> (Value, Value, Vec<String>, Vec<String>) {
     let protocol = &answer["extensions"]["distributed"];
     let records = protocol["snapshot"]["records"].as_array().unwrap();
     let shown = records.iter().filter(|record| record.get("path").is_some());
     let mut records: Vec<_> = shown.map(Value::to_string).collect();
     records.sort();
+    let errors = answer["errors"].as_array().into_iter().flatten();
+    let mut errors: Vec<_> = errors
+        .map(|error| format!("{} {}", error["path"], error["message"]))
+        .collect();
+    errors.sort();
     (
         answer["data"].clone(),
         protocol["cacheScope"].clone(),
         records,
+        errors,
     )
 }
 
@@ -310,6 +351,8 @@ struct Seen {
     /// A frame that says what the client was already shown, though it did not
     /// subscribe again.
     nothing_new: usize,
+    /// Answers in which a field failed.
+    failed: usize,
 }
 
 /// A socket and the live queries on it.
@@ -471,6 +514,11 @@ impl Peer {
         let id = message["id"].as_str().unwrap_or_default().to_owned();
         match message["type"].as_str().unwrap() {
             "pong" => self.left.clear(),
+            // A Worker asks for more frames so.
+            "ping" => {
+                let pong = json!({"type": "pong", "payload": message["payload"]});
+                self.say(pong).await;
+            }
             "next" => {
                 let Some(read) = self.reads.get_mut(&id) else {
                     assert!(self.left.contains(&id), "of a read that is over: {message}");
@@ -522,10 +570,21 @@ impl Peer {
         }
     }
 
+    /// The next message that is not about the connection.
+    async fn message(&mut self) -> Value {
+        loop {
+            let message = tokio::time::timeout(HUNG, self.messages.recv());
+            let message = message.await.expect("a message").unwrap();
+            if message["type"] != "ping" {
+                return message;
+            }
+            self.hear(message).await;
+        }
+    }
+
     /// The payload of the next frame of the only read.
     async fn next(&mut self) -> Value {
-        let message = tokio::time::timeout(HUNG, self.messages.recv());
-        let message = message.await.expect("a frame").unwrap();
+        let message = self.message().await;
         assert_eq!(message["type"], "next", "{message}");
         self.hear(message.clone()).await;
         message["payload"].clone()
@@ -534,7 +593,11 @@ impl Peer {
 
 impl Read {
     fn hear(&mut self, payload: &Value, claims: &Claims, seen: &mut Seen) {
-        assert!(payload.get("errors").is_none(), "{payload}");
+        let failed = |frame: &Value| frame.get("errors").is_some();
+        let complete = difference(payload).is_none();
+        assert!(complete || !failed(payload), "{payload}");
+        assert!(complete || !self.shown.as_ref().is_some_and(failed));
+        seen.failed += usize::from(failed(payload));
         if let Some(tenant) = claims.get("x-tenant") {
             let other = TENANTS.iter().find(|other| **other != tenant).unwrap();
             let sent = payload.to_string();
@@ -608,7 +671,7 @@ async fn settle(rig: &Rig, peers: &mut [Peer], what: &str) {
         assert!(
             tokio::time::Instant::now() < end,
             "{what}: {behind}\n{:?}",
-            rig.counts()
+            rig.counts().await
         );
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
@@ -619,6 +682,17 @@ async fn settle(rig: &Rig, peers: &mut [Peer], what: &str) {
 /// one of them holds what a query says, and nobody was sent what does not
 /// follow, or anything of another tenant.
 pub async fn every_client_holds_what_a_query_says(db: Db) {
+    walk(db, false).await;
+}
+
+/// The same while a value of a row, now and then, is one that no answer can
+/// show: then an answer has errors for as long as that stays so, and often says
+/// afterwards what it said before.
+pub async fn every_client_holds_what_a_query_says_when_fields_fail(db: Db) {
+    walk(db, true).await;
+}
+
+async fn walk(db: Db, fails: bool) {
     let seeds = std::env::var("GATEWAY_REVIEW_SEED").map(|seed| vec![seed.parse().unwrap()]);
     let first = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
     let first = first.unwrap().as_micros() as u64;
@@ -630,14 +704,14 @@ pub async fn every_client_holds_what_a_query_says(db: Db) {
     // be open, or shared by few, the others read alone.
     let alone = rng.chance(25);
     // Some answers are above the smaller limit, and those are read alone too.
-    let frame_bytes = *Rng::new(seed ^ 3).pick(&[1 << 20, 1 << 20, 3_000]);
-    let small = frame_bytes == 3_000;
+    let small = *Rng::new(seed ^ 3).pick(&[false, false, true]);
+    let usual = limits();
     let limits = LiveLimits {
-        frame_bytes,
+        frame_bytes: if small { 3_000 } else { usual.frame_bytes },
         history_frames: *rng.pick(&[1, 2, 8]),
-        groups: if alone { 2 } else { 256 },
-        consumers: if alone { 2 } else { 1024 },
-        ..Default::default()
+        groups: if alone { 2 } else { usual.groups },
+        consumers: if alone { 2 } else { usual.consumers },
+        ..usual
     };
     let mut rig = Rig::new(db, limits).await;
     let mut harms = Rng::new(seed ^ 1);
@@ -702,6 +776,14 @@ pub async fn every_client_holds_what_a_query_says(db: Db) {
     let mut left = Seen::default();
     for step in 0..steps {
         let mut did = Vec::new();
+        if fails && rng.chance(60) {
+            for _ in 0..1 + rng.below(2) {
+                let id = format!("n{}", rng.below(8));
+                let mood = *rng.pick(&["null", "null", "0", "1"]);
+                rig.mood(&id, mood).await;
+                did.push(format!("{id} is {mood}"));
+            }
+        }
         for _ in 0..1 + rng.below(4) {
             match rng.below(14) {
                 0..=2 if peers.len() < 8 => {
@@ -750,6 +832,7 @@ pub async fn every_client_holds_what_a_query_says(db: Db) {
                     left.differences += peer.seen.differences;
                     left.nothing_new += peer.seen.nothing_new;
                     left.resumed += peer.seen.resumed;
+                    left.failed += peer.seen.failed;
                     did.push("one is gone".into());
                 }
                 6 if !peers.is_empty() => {
@@ -795,6 +878,7 @@ pub async fn every_client_holds_what_a_query_says(db: Db) {
         left.frames += peer.seen.frames;
         left.differences += peer.seen.differences;
         left.nothing_new += peer.seen.nothing_new;
+        left.failed += peer.seen.failed;
         lost += peer.seen.lost_sockets;
         resumed += peer.seen.resumed;
         for (code, count) in &peer.seen.ended {
@@ -802,19 +886,20 @@ pub async fn every_client_holds_what_a_query_says(db: Db) {
         }
     }
     println!(
-        "seed {seed}: harm {harm}% expiry {expire}% alone {alone} small {small}: {} frames, {} differences, {} said nothing new, \
+        "seed {seed}: harm {harm}% expiry {expire}% alone {alone} small {small}: {} frames, {} differences, {} with errors, {} said nothing new, \
          {} upstreams, {} harmed, {:?} ended, {resumed} resumed, {lost} sockets lost, counts {:?}",
         left.frames,
         left.differences,
+        left.failed,
         left.nothing_new,
         rig.relay.opened(),
         rig.relay.harmed(),
         ended,
-        rig.counts(),
+        rig.counts().await,
     );
     if harm == 0 && expire == 0 {
         assert!(
-            rig.counts().3 == 0 || small,
+            rig.counts().await.3 == 0 || small,
             "seed {seed}: a reset, and nothing was harmed"
         );
         assert_eq!(left.nothing_new, 0, "seed {seed}");
@@ -824,7 +909,7 @@ pub async fn every_client_holds_what_a_query_says(db: Db) {
 /// What three clients of one read are sent when one difference of its upstream
 /// is harmed: nothing that does not follow, and what they miss at once.
 pub async fn what_does_not_fit_is_seen_by_nobody(db: Db) {
-    let mut rig = Rig::new(db, LiveLimits::default()).await;
+    let mut rig = Rig::new(db, limits()).await;
     rig.note("n0", TENANTS[0], "first", "s0").await;
     let mut peers = Vec::new();
     for (claims, differences) in [
@@ -846,7 +931,7 @@ pub async fn what_does_not_fit_is_seen_by_nobody(db: Db) {
         Harm::PassThenMisfit,
     ] {
         let before: Vec<_> = peers.iter().map(|peer| peer.seen.frames).collect();
-        let (opened, resets) = (rig.relay.opened(), rig.counts().3);
+        let (opened, resets) = (rig.relay.opened(), rig.counts().await.3);
         // One difference of each of the two upstreams.
         let mut left = 2;
         let once = harm.clone();
@@ -866,7 +951,7 @@ pub async fn what_does_not_fit_is_seen_by_nobody(db: Db) {
             .map(|(peer, before)| peer.seen.frames - before)
             .collect();
         println!("{harm:?}: frames {frames:?}");
-        assert_eq!(rig.counts().3, resets, "{harm:?} resets a client");
+        assert_eq!(rig.counts().await.3, resets, "{harm:?} resets a client");
         // And the next one is a difference again.
         rig.note("n0", TENANTS[0], &format!("after {harm:?}"), "s0")
             .await;
@@ -886,7 +971,7 @@ pub async fn what_does_not_fit_is_seen_by_nobody(db: Db) {
 /// A client whose queue filled up is told to subscribe again. What it reads
 /// before that, everything that the gateway had already sent it, follows.
 pub async fn a_slow_client_reads_what_it_was_sent_and_then_starts_again(db: Db) {
-    let mut rig = Rig::new(db, LiveLimits::default()).await;
+    let mut rig = Rig::new(db, limits()).await;
     let mut steady = Peer::connect(&rig.gateway.origin, reader()).await;
     steady.subscribe(NOTES, true).await;
     steady.subscribe(NOTES, false).await;
@@ -901,11 +986,11 @@ pub async fn a_slow_client_reads_what_it_was_sent_and_then_starts_again(db: Db) 
     for peer in &slow {
         peer.reads_on.send_replace(false);
     }
-    let large = "x".repeat(150_000);
+    let large = "x".repeat(limits().frame_bytes / 7);
     let mut commits = 0;
-    while rig.counts().3 < 3 {
+    while rig.counts().await.3 < 3 {
         commits += 1;
-        assert!(commits < 200, "nobody is reset: {:?}", rig.counts());
+        assert!(commits < 200, "nobody is reset: {:?}", rig.counts().await);
         rig.note("n0", TENANTS[0], &format!("{commits} {large}"), "s0")
             .await;
         settle(&rig, std::slice::from_mut(&mut steady), "steady").await;
@@ -936,7 +1021,7 @@ pub async fn a_slow_client_reads_what_it_was_sent_and_then_starts_again(db: Db) 
 /// so that a live query goes on. A gateway that opens the upstream again each
 /// time does so for as long as anybody reads.
 pub async fn an_upstream_that_never_fits_is_not_opened_for_ever(db: Db) {
-    let mut rig = Rig::new(db, LiveLimits::default()).await;
+    let mut rig = Rig::new(db, limits()).await;
     // Every difference is wrong: each commit then opens the upstream again.
     rig.relay.choose(|payload| match difference(payload) {
         Some(_) => Harm::Misplace,
@@ -951,7 +1036,7 @@ pub async fn an_upstream_that_never_fits_is_not_opened_for_ever(db: Db) {
     }
     println!("{} upstreams for 5 commits", rig.relay.opened());
     drop(peers);
-    reaches("nobody reads", || rig.counts().0, 0).await;
+    rig.reaches("nobody reads", |counts| counts.0, 0).await;
     let before = rig.relay.opened();
     // One comes right after each first frame of an upstream that was asked for
     // differences, which numbers its frames.
@@ -986,7 +1071,7 @@ pub async fn what_a_difference_says_of_itself_is_checked_as_in_a_complete_frame(
         ("/extensions/distributed/protocolVersion", json!(2)),
         ("/errors", json!([{"message": "failed"}])),
     ];
-    let mut rig = Rig::new(db, LiveLimits::default()).await;
+    let mut rig = Rig::new(db, limits()).await;
     // So that the next commit is sent as a difference.
     rig.note("n0", TENANTS[0], "first", "s0").await;
     let mut passed = Vec::new();
@@ -1014,13 +1099,14 @@ pub async fn what_a_difference_says_of_itself_is_checked_as_in_a_complete_frame(
             });
             let text = format!("{as_difference} {member}", member = place);
             rig.note("n0", TENANTS[0], &text, "s0").await;
-            let message = tokio::time::timeout(HUNG, peer.messages.recv());
-            let message = message.await.unwrap().unwrap();
+            let message = peer.message().await;
             println!("difference: {as_difference}, {place}: {}", message["type"]);
-            if message["payload"]
-                .pointer(place)
-                .is_some_and(|said| said == &foreign_value)
-            {
+            let handed_on = message["payload"].pointer(place) == Some(&foreign_value);
+            if *place == "/errors" && !as_difference {
+                // An answer in which a field failed is one all the same.
+                assert!(handed_on, "{message}");
+                assert!(difference(&message["payload"]).is_none(), "{message}");
+            } else if handed_on {
                 passed.push((as_difference, *place, message["payload"].to_string()));
             } else if as_difference {
                 peer.hear(message).await;
@@ -1031,7 +1117,7 @@ pub async fn what_a_difference_says_of_itself_is_checked_as_in_a_complete_frame(
             }
             drop(peer);
             rig.relay.choose(|_| Harm::Pass);
-            reaches("nobody reads", || rig.counts().0, 0).await;
+            rig.reaches("nobody reads", |counts| counts.0, 0).await;
         }
     }
     assert!(passed.is_empty(), "sent on to a client: {passed:#?}");
@@ -1043,7 +1129,7 @@ pub async fn what_a_difference_says_of_itself_is_checked_as_in_a_complete_frame(
 pub async fn a_read_above_the_limit_is_still_answered(db: Db) {
     let limits = LiveLimits {
         frame_bytes: 20_000,
-        ..Default::default()
+        ..limits()
     };
     let mut rig = Rig::new(db, limits).await;
     let mut peers = Vec::new();
@@ -1053,13 +1139,13 @@ pub async fn a_read_above_the_limit_is_still_answered(db: Db) {
         peers.push(peer);
     }
     settle(&rig, &mut peers, "small").await;
-    assert_eq!((rig.counts().0, rig.relay.opened()), (1, 1));
+    assert_eq!((rig.counts().await.0, rig.relay.opened()), (1, 1));
     let large = "x".repeat(20_000);
     rig.note("n0", TENANTS[0], &large, "s0").await;
     settle(&rig, &mut peers, "large").await;
     // Nothing is shared, and nobody is reset for reading on.
-    let alone = || (rig.counts().0, rig.engine.live_subscriber_count());
-    reaches("each reads alone", alone, (0, 3)).await;
+    let alone = |counts: Counts| (counts.0, rig.engine.live_subscriber_count());
+    rig.reaches("each reads alone", alone, (0, 3)).await;
     for n in 0..3 {
         rig.note("n0", TENANTS[0], &format!("{n} {large}"), "s0")
             .await;
@@ -1071,7 +1157,7 @@ pub async fn a_read_above_the_limit_is_still_answered(db: Db) {
         let asked = peer.reads.values().all(|read| read.differences);
         assert_eq!(peer.seen.differences > 0, asked);
     }
-    assert_eq!(rig.counts().3, 3);
+    assert_eq!(rig.counts().await.3, 3);
     // Whoever subscribes when it is small again shares it.
     rig.note("n0", TENANTS[0], "small", "s0").await;
     settle(&rig, &mut peers, "small again").await;
@@ -1079,14 +1165,14 @@ pub async fn a_read_above_the_limit_is_still_answered(db: Db) {
         peer.connect_again().await;
     }
     settle(&rig, &mut peers, "shared again").await;
-    let shared = || (rig.counts().0, rig.counts().1);
-    reaches("one upstream for all", shared, (1, 3)).await;
+    let shared = |counts: Counts| (counts.0, counts.1);
+    rig.reaches("one upstream for all", shared, (1, 3)).await;
 }
 
 /// What a client that does not ask is sent, next to what the origin sends one.
 /// Rows with one shelf, which each of them shows.
 pub async fn a_client_that_does_not_ask_is_sent_what_the_origin_sends(db: Db) {
-    let mut rig = Rig::new(db, LiveLimits::default()).await;
+    let mut rig = Rig::new(db, limits()).await;
     for n in 0..12 {
         let tenant = TENANTS[usize::from(n > 9)];
         rig.note(&format!("n{n}"), tenant, "first", "s0").await;
@@ -1132,7 +1218,7 @@ pub async fn a_client_that_does_not_ask_is_sent_what_the_origin_sends(db: Db) {
 /// The first client's credential ends while nothing happens. The other keeps
 /// the read, whose upstream is opened again and says what it already shows.
 pub async fn an_upstream_opened_again_says_nothing_to_a_client_that_knows(db: Db) {
-    let mut rig = Rig::new(db, LiveLimits::default()).await;
+    let mut rig = Rig::new(db, limits()).await;
     for n in 0..4 {
         rig.note(&format!("n{n}"), TENANTS[0], "first", "s0").await;
     }
@@ -1147,7 +1233,7 @@ pub async fn an_upstream_opened_again_says_nothing_to_a_client_that_knows(db: Db
         long.subscribe(NOTES, false).await;
         long.next().await;
         let opened = rig.relay.opened();
-        println!("{:?} before", rig.counts());
+        println!("{:?} before", rig.counts().await);
         rig.shelf("s0", &format!("renamed {}", claims["x-roles"]))
             .await;
         long.next().await;
@@ -1163,11 +1249,11 @@ pub async fn an_upstream_opened_again_says_nothing_to_a_client_that_knows(db: Db
             "{:?}: {} frames that said nothing new, {:?}",
             claims["x-roles"],
             long.seen.nothing_new,
-            rig.counts()
+            rig.counts().await
         );
         nothing_new.push((claims["x-roles"].clone(), long.seen.nothing_new));
         drop((short, long));
-        reaches("nobody reads", || rig.counts().0, 0).await;
+        rig.reaches("nobody reads", |counts| counts.0, 0).await;
     }
     assert!(
         nothing_new.iter().all(|(_, frames)| *frames == 0),
@@ -1175,12 +1261,39 @@ pub async fn an_upstream_opened_again_says_nothing_to_a_client_that_knows(db: Db
     );
 }
 
+/// The credential that opened the upstream ends, and the origin, whose clock
+/// this is, ends the upstream before the gateway does. That is no failure: who
+/// is still admitted reads on.
+pub async fn an_origin_that_ends_an_expired_upstream_resets_nobody_else(db: Db) {
+    let mut rig = Rig::new(db, limits()).await;
+    let mut lives = [Some(3), Some(1000)].into_iter();
+    rig.relay.admit_for(move || lives.next().flatten());
+    let mut peers = Vec::new();
+    let mut ends = Vec::new();
+    for differences in [false, true] {
+        let mut peer = Peer::connect(&rig.gateway.origin, reader()).await;
+        peer.subscribe(NOTES, differences).await;
+        peer.next().await;
+        ends.push(rig.relay.acts.admitted_until.load(Ordering::SeqCst));
+        peers.push(peer);
+    }
+    assert_eq!(rig.relay.opened(), 1);
+    while unix_time() < ends[0] {
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    rig.relay.acts.cut.notify_waiters();
+    rig.note("n0", TENANTS[0], "after", "s0").await;
+    settle(&rig, &mut peers[1..], "after").await;
+    assert!(peers[1].seen.ended.is_empty(), "{:?}", peers[1].seen);
+    assert_eq!(rig.relay.opened(), 2);
+}
+
 /// `complete` and `subscribe` in one breath, with the id that was just used,
 /// while frames are on their way. A frame of the read before can still come,
 /// as with any server; the first of the new one is complete, and all after it
 /// follow.
 pub async fn an_id_used_again_at_once_starts_complete(db: Db) {
-    let mut rig = Rig::new(db, LiveLimits::default()).await;
+    let mut rig = Rig::new(db, limits()).await;
     rig.note("n0", TENANTS[0], "first", "s0").await;
     let mut peer = Peer::connect(&rig.gateway.origin, reader()).await;
     peer.subscribe_as("one".into(), NOTES, true).await;
@@ -1196,8 +1309,7 @@ pub async fn an_id_used_again_at_once_starts_complete(db: Db) {
         peer.say(complete).await;
         peer.subscribe_as("one".into(), NOTES, true).await;
         loop {
-            let message = tokio::time::timeout(HUNG, peer.messages.recv());
-            let message = message.await.unwrap().unwrap();
+            let message = peer.message().await;
             let payload = &message["payload"];
             if number(payload) == Some(1) && difference(payload).is_none() {
                 peer.hear(message).await;
@@ -1215,4 +1327,540 @@ pub async fn an_id_used_again_at_once_starts_complete(db: Db) {
     }
     println!("{stale} frames of the read before, {stale_differences} of them differences");
     assert_eq!(rig.engine.live_subscriber_count(), 1);
+}
+
+/// An id is free when the gateway answered a ping that came after its
+/// `complete`. Whatever is said of it from then on is of the operation that
+/// uses it next, which here is one of another document.
+pub async fn a_finished_operation_says_nothing_to_the_next_one(db: Db) {
+    const ROUNDS: u64 = 30;
+    const READS: usize = 20;
+    let mut rig = Rig::new(db, limits()).await;
+    // It takes a while to write this as JSON.
+    let large = "x".repeat(limits().frame_bytes / 4);
+    rig.note("n0", TENANTS[0], &large, "s0").await;
+    let mut peer = Peer::connect(&rig.gateway.origin, reader()).await;
+    let ids: Vec<_> = (0..READS).map(|n| format!("read {n}")).collect();
+    let (passed, mut passes) = watch::channel(());
+    rig.relay.choose(move |payload| {
+        if difference(payload).is_some() {
+            passed.send_replace(());
+        }
+        Harm::Pass
+    });
+    async fn left(peer: &mut Peer) {
+        while !peer.left.is_empty() {
+            let message = tokio::time::timeout(HUNG, peer.messages.recv()).await;
+            peer.hear(message.expect("a pong").unwrap()).await;
+        }
+    }
+    let mut wrong = Vec::new();
+    for round in 0..ROUNDS {
+        for id in &ids {
+            peer.subscribe_as(id.clone(), NOTES, false).await;
+        }
+        settle(&rig, std::slice::from_mut(&mut peer), "at first").await;
+        passes.mark_unchanged();
+        rig.note("n0", TENANTS[0], &format!("{round} {large}"), "s0")
+            .await;
+        // At the moment at which its frame may be anywhere in the gateway.
+        let passing = tokio::time::timeout(HUNG, passes.changed()).await;
+        passing.expect("a difference").unwrap();
+        tokio::time::sleep(Duration::from_millis(round)).await;
+        for id in &ids {
+            peer.reads.remove(id).unwrap();
+            peer.say(json!({"id": id, "type": "complete"})).await;
+        }
+        peer.left.extend(ids.iter().cloned());
+        peer.say(json!({"type": "ping"})).await;
+        left(&mut peer).await;
+        let shelves = json!({"query": format!("subscription {}", DOCUMENTS[2])});
+        for id in &ids {
+            peer.say(json!({"id": id, "type": "subscribe", "payload": shelves}))
+                .await;
+        }
+        let mut waits: BTreeSet<_> = ids.iter().cloned().collect();
+        while !waits.is_empty() {
+            let message = peer.message().await;
+            let data = message["payload"]["data"].as_object();
+            if !data.is_some_and(|data| data.contains_key("shelves")) {
+                let fields = data.map(|data| data.keys().cloned().collect::<Vec<_>>());
+                wrong.push((round, message["type"].clone(), fields));
+            }
+            waits.remove(message["id"].as_str().unwrap());
+        }
+        for id in &ids {
+            peer.say(json!({"id": id, "type": "complete"})).await;
+        }
+        peer.left.extend(ids.iter().cloned());
+        peer.say(json!({"type": "ping"})).await;
+        left(&mut peer).await;
+    }
+    assert!(
+        wrong.is_empty(),
+        "of {} reads, {} were sent what another operation reads: {wrong:?}",
+        ROUNDS * READS as u64,
+        wrong.len()
+    );
+}
+
+/// Sixteen ids that are left and used again all the time, mostly in one breath,
+/// while frames and credits are on their way. What each answer is called says
+/// which use of its id it is for.
+pub async fn ids_used_again_all_the_time_mix_nothing_up(db: Db) {
+    let seed = std::env::var("GATEWAY_REVIEW_SEED").map(|seed| seed.parse().unwrap());
+    let seed = seed.unwrap_or(unix_time() * 1000 + u64::from(std::process::id()) % 1000);
+    eprintln!("GATEWAY_REVIEW_SEED={seed}");
+    let steps = std::env::var("GATEWAY_REVIEW_STEPS").map_or(600, |steps| steps.parse().unwrap());
+    let mut rng = Rng::new(seed);
+    let mut rig = Rig::new(db, limits()).await;
+    let large = "x".repeat(limits().frame_bytes / 8);
+    rig.note("n0", TENANTS[0], &large, "s0").await;
+    let mut peer = Peer::connect(&rig.gateway.origin, reader()).await;
+    // Of each id: the use that is open, whether that was answered, and the
+    // last one that is over as the gateway has confirmed.
+    let mut uses = [(0_u64, false, 0_u64); 16];
+    let (mut frames, mut late, mut wrong) = (0, 0, Vec::new());
+    let mut hear = async |peer: &mut Peer, uses: &mut [(u64, bool, u64); 16], message: Value| {
+        let at = message["id"]
+            .as_str()
+            .map(|id| id.parse::<usize>().unwrap());
+        match message["type"].as_str().unwrap() {
+            "ping" => {
+                let pong = json!({"type": "pong", "payload": message["payload"]});
+                peer.say(pong).await;
+            }
+            "pong" => {
+                let over = message["payload"]["over"].as_array().unwrap();
+                let over = [0, 1].map(|at| over[at].as_u64().unwrap());
+                uses[over[0] as usize].2 = over[1];
+            }
+            "next" => {
+                let data = message["payload"]["data"].as_object().unwrap();
+                let of: u64 = data.keys().next().unwrap()[1..].parse().unwrap();
+                let (open, answered, over) = &mut uses[at.unwrap()];
+                frames += 1;
+                late += usize::from(of < *open);
+                *answered |= of == *open;
+                if of <= *over {
+                    wrong.push((at, of, *over));
+                }
+            }
+            _ => wrong.push((at, 0, 0)),
+        }
+    };
+    for step in 0..steps {
+        let at = rng.below(uses.len());
+        let (open, answered, _) = &mut uses[at];
+        if *open > 0 {
+            peer.say(json!({"id": at.to_string(), "type": "complete"}))
+                .await;
+            peer.say(json!({"type": "ping", "payload": {"over": [at, *open]}}))
+                .await;
+        }
+        (*open, *answered) = (*open + 1, false);
+        let query = format!("subscription {{ u{open}: notes {{ id text }} }}");
+        let payload = json!({"query": query});
+        peer.say(json!({"id": at.to_string(), "type": "subscribe", "payload": payload}))
+            .await;
+        if step % 10 == 0 {
+            rig.note("n0", TENANTS[0], &format!("{step} {large}"), "s0")
+                .await;
+        }
+        tokio::time::sleep(Duration::from_micros(rng.below(12_000) as u64)).await;
+        while let Ok(message) = peer.messages.try_recv() {
+            hear(&mut peer, &mut uses, message).await;
+        }
+    }
+    while uses
+        .iter()
+        .any(|(open, answered, _)| *open > 0 && !answered)
+    {
+        let message = tokio::time::timeout(HUNG, peer.messages.recv()).await;
+        let message = message.unwrap_or_else(|_| panic!("seed {seed}: not answered: {uses:?}"));
+        hear(&mut peer, &mut uses, message.unwrap()).await;
+    }
+    println!("{frames} frames, {late} of them of the use before, {wrong:?}");
+    assert!(wrong.is_empty(), "seed {seed}: {wrong:?}");
+}
+
+/// A client sends all of this at once: of each id a live query that is refused,
+/// that it is done with it, and one that is not refused. What the gateway says of
+/// the first is not said of the second, which is answered, and goes on.
+pub async fn a_refused_operation_says_nothing_of_the_next_one(db: Db) {
+    // A Worker takes no more messages at once than its queue holds.
+    let ids = if is_worker() { 10 } else { 100 };
+    let mut rig = Rig::new(db, limits()).await;
+    rig.note("n0", TENANTS[0], "first", "s0").await;
+    let mut wrong = Vec::new();
+    for round in 0..5 {
+        let mut peer = Peer::connect(&rig.gateway.origin, reader()).await;
+        for id in 0..ids {
+            let id = id.to_string();
+            let good = json!({"query": format!("subscription {NOTES}")});
+            for message in [
+                json!({"id": id, "type": "subscribe", "payload": {"query": "subscription {"}}),
+                json!({"id": id, "type": "complete"}),
+                json!({"id": id, "type": "subscribe", "payload": good}),
+            ] {
+                peer.sink.feed(text(message)).await.unwrap();
+            }
+        }
+        peer.sink.flush().await.unwrap();
+        let mut answered = BTreeSet::new();
+        // Of each id, whether what it is told now is of the one not refused.
+        let mut refused = BTreeMap::new();
+        while answered.len() < ids {
+            let message = tokio::time::timeout(Duration::from_secs(10), peer.messages.recv());
+            let Ok(message) = message.await else { break };
+            let message = message.unwrap();
+            let id = message["id"].as_str().unwrap_or_default().to_owned();
+            match message["type"].as_str().unwrap() {
+                "ping" => {
+                    let pong = json!({"type": "pong", "payload": message["payload"]});
+                    peer.say(pong).await;
+                }
+                "next" if message["payload"]["data"].is_object() => {
+                    answered.insert(id);
+                }
+                "next" | "error" | "complete" => *refused.entry(id).or_insert(0) += 1,
+                _ => panic!("{message}"),
+            }
+        }
+        let silent = ids - answered.len();
+        println!(
+            "round {round}: {silent} of {ids} are not answered, {} were told of a refusal",
+            refused.len()
+        );
+        if silent > 0 {
+            wrong.push((round, silent));
+        }
+    }
+    assert!(wrong.is_empty(), "round, never answered: {wrong:?}");
+}
+
+/// An answer that fails for a moment, and is then what it was before: nobody
+/// goes on showing the failure, or is told of somebody else's. Who comes while it
+/// lasts, or comes back to where it was, sees it end as well.
+pub async fn an_answer_that_failed_for_a_moment_is_shown_again(db: Db) {
+    let mut rig = Rig::new(db, limits()).await;
+    for (id, tenant) in [("n0", 0), ("n1", 1)] {
+        rig.note(id, TENANTS[tenant], "first", "s0").await;
+    }
+    let mut peers = Vec::new();
+    for claims in [reader(), member(TENANTS[0]), member(TENANTS[1])] {
+        for differences in [true, false] {
+            let mut peer = Peer::connect(&rig.gateway.origin, claims.clone()).await;
+            peer.subscribe(NOTES, differences).await;
+            peers.push(peer);
+        }
+    }
+    settle(&rig, &mut peers, "at first").await;
+    for round in 0..3 {
+        let before: Vec<_> = peers.iter().map(|peer| peer.seen.failed).collect();
+        rig.mood("n0", "null").await;
+        settle(&rig, &mut peers, "one fails").await;
+        for (peer, before) in peers.iter().zip(before) {
+            let other = peer
+                .claims
+                .get("x-tenant")
+                .is_some_and(|it| it == TENANTS[1]);
+            let more = usize::from(!other);
+            assert_eq!(peer.seen.failed - before, more, "{:?}", peer.claims);
+        }
+        // Two come now, one of them from before the failure.
+        for differences in [true, false] {
+            let mut peer = Peer::connect(&rig.gateway.origin, reader()).await;
+            let id = peer.subscribe(NOTES, differences).await;
+            peers.push(peer);
+            settle(&rig, &mut peers, "one came").await;
+            let peer = peers.last_mut().unwrap();
+            let read = peer.leave(&id).await;
+            peer.again("again".into(), read, differences).await;
+        }
+        settle(&rig, &mut peers, "two came").await;
+        rig.mood("n0", "0").await;
+        settle(&rig, &mut peers, "it is well again").await;
+        let differences = |peer: &Peer| peer.seen.differences;
+        let before: Vec<_> = peers.iter().map(differences).collect();
+        rig.note("n0", TENANTS[0], &format!("{round}"), "s0").await;
+        settle(&rig, &mut peers, "a commit").await;
+        for (peer, before) in peers.iter().zip(before) {
+            let follows = peer.reads.values().all(|read| read.differences);
+            let other = peer
+                .claims
+                .get("x-tenant")
+                .is_some_and(|it| it == TENANTS[1]);
+            let more = differences(peer) - before;
+            assert_eq!(more, usize::from(follows && !other), "{:?}", peer.claims);
+        }
+    }
+    assert!(peers.iter().all(|peer| peer.seen.ended.is_empty()));
+    assert_eq!(rig.counts().await.3, 0, "resets");
+}
+
+/// A live query of 55 KB that was open for a while, and then clients that come
+/// one after the other while nothing changes. Each has read all that it was
+/// sent, and they share one upstream: the next commit reaches them all.
+/// `GATEWAY_REVIEW_CLIENTS` says how many come.
+pub async fn clients_that_come_to_a_quiet_read_are_not_reset(db: Db) {
+    let clients =
+        std::env::var("GATEWAY_REVIEW_CLIENTS").map_or(200, |clients| clients.parse().unwrap());
+    let limits = LiveLimits {
+        groups: 4,
+        consumers: 1024,
+        frame_bytes: 64 << 10,
+        ..limits()
+    };
+    let mut rig = Rig::new(db, limits).await;
+    let text = "x".repeat(55_000);
+    let mut steady = Peer::connect(&rig.gateway.origin, reader()).await;
+    steady.subscribe(NOTES, false).await;
+    for n in 0..12 {
+        rig.note("n0", TENANTS[0], &format!("{n} {text}"), "s0")
+            .await;
+        settle(&rig, std::slice::from_mut(&mut steady), "steady").await;
+    }
+    // The next frame of each read of a client, or what it is told instead.
+    async fn next(peer: &mut Peer, reads: usize) -> BTreeMap<String, usize> {
+        let mut said = BTreeMap::new();
+        while said.values().sum::<usize>() < reads {
+            let message = tokio::time::timeout(HUNG, peer.messages.recv()).await;
+            let message = message.expect("a message").unwrap();
+            if message["type"] == "ping" {
+                peer.say(json!({"type": "pong", "payload": message["payload"]}))
+                    .await;
+            } else {
+                *said.entry(message["type"].to_string()).or_default() += 1;
+            }
+        }
+        said
+    }
+    let mut peers = Vec::new();
+    for _ in 0..clients / 50 {
+        let mut peer = Peer::connect(&rig.gateway.origin, reader()).await;
+        for n in 0..50 {
+            let differences = json!({"distributed": {"differences": true}});
+            let query = format!("subscription {NOTES}");
+            let payload = json!({"query": query, "extensions": differences});
+            peer.say(json!({"id": n.to_string(), "type": "subscribe", "payload": payload}))
+                .await;
+            next(&mut peer, 1).await;
+        }
+        peers.push(peer);
+    }
+    // And the last of them gave its credit.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let counts = rig.counts().await;
+    println!("{counts:?} before the commit");
+    rig.note("n0", TENANTS[0], &format!("last {text}"), "s0")
+        .await;
+    let mut said: BTreeMap<String, usize> = BTreeMap::new();
+    for peer in &mut peers {
+        for (kind, times) in next(peer, 50).await {
+            *said.entry(kind).or_default() += times;
+        }
+    }
+    let after = rig.counts().await;
+    println!("{said:?}, {after:?} after it");
+    assert_eq!(
+        (counts.0, counts.1),
+        (1, clients + 1),
+        "who shares one read"
+    );
+    assert_eq!(after.3, 0, "resets");
+}
+
+/// A Worker has 128 MiB for everything, and the configuration is refused when
+/// what live sharing holds can be above 16. A client that does not give the
+/// credit for its frame is waited for, and all of them for the same one.
+pub async fn a_frame_that_nobody_acknowledges_is_held_once(db: Db) {
+    if !is_worker() {
+        return;
+    }
+    const CLIENTS: u64 = 600;
+    let limits = LiveLimits {
+        groups: 4,
+        consumers: 1024,
+        frame_bytes: 64 << 10,
+        ..limits()
+    };
+    let mut rig = Rig::new(db, limits).await;
+    let text = "x".repeat(55_000);
+    rig.note("n0", TENANTS[0], &text, "s0").await;
+    let mut took = Vec::new();
+    for gives_credit in [true, false] {
+        let before = rig.gateway.memory().await;
+        let mut peers = Vec::new();
+        for _ in 0..CLIENTS / 50 {
+            let mut peer = Peer::connect(&rig.gateway.origin, reader()).await;
+            for _ in 0..50 {
+                peer.subscribe(NOTES, false).await;
+                // One frame at a time, or its socket holds too many.
+                let message = tokio::time::timeout(HUNG, peer.messages.recv()).await;
+                assert_eq!(message.expect("a frame").unwrap()["type"], "next");
+                let message = tokio::time::timeout(HUNG, peer.messages.recv()).await;
+                let ping = message.expect("a ping").unwrap();
+                assert_eq!(ping["type"], "ping");
+                if gives_credit {
+                    peer.hear(ping).await;
+                }
+            }
+            peers.push(peer);
+        }
+        let counts = rig.counts().await;
+        assert_eq!((counts.0, counts.1), (1, CLIENTS as usize));
+        let after = rig.gateway.memory().await;
+        println!("credit {gives_credit}: {before} bytes before, {after} after");
+        took.push(after - before);
+        drop(peers);
+        rig.reaches("nobody reads", |counts| counts.0, 0).await;
+    }
+    let budget = 16 << 20;
+    assert!(
+        took[1] < took[0] + budget,
+        "{CLIENTS} clients of one frame of {} bytes that give no credit took {} bytes",
+        text.len(),
+        took[1]
+    );
+}
+
+/// The frames that wait for a client may not fill a Worker either, where all of
+/// them together have 16 MiB here: a payload, that as text and what changed. When
+/// there is no room for another one, also a client that read each at once is reset.
+/// The queue of the one that gives no credit is not full by then.
+pub async fn a_worker_holds_no_more_frames_than_it_has_room_for(db: Db) {
+    if !is_worker() {
+        return;
+    }
+    const QUEUE: usize = 28;
+    let limits = LiveLimits {
+        groups: 1,
+        queue_frames: QUEUE,
+        frame_bytes: 256 << 10,
+        ..limits()
+    };
+    let mut rig = Rig::new(db, limits).await;
+    let text = "x".repeat(220_000);
+    let fit = (16 << 20) / (3 * text.len());
+    rig.note("n0", TENANTS[0], &text, "s0").await;
+    let mut slow = Peer::connect(&rig.gateway.origin, reader()).await;
+    slow.subscribe(NOTES, false).await;
+    let mut steady = Peer::connect(&rig.gateway.origin, reader()).await;
+    steady.subscribe(NOTES, true).await;
+    rig.reaches("they share a read", |counts| (counts.0, counts.1), (1, 2))
+        .await;
+    let mut frames = 0;
+    loop {
+        settle(&rig, std::slice::from_mut(&mut steady), "steady").await;
+        if !steady.seen.ended.is_empty() {
+            break;
+        }
+        frames += 1;
+        assert!(frames < QUEUE, "{frames} frames of {} bytes", text.len());
+        rig.note("n0", TENANTS[0], &format!("{frames} {text}"), "s0")
+            .await;
+    }
+    println!("{frames} frames, and there is room for {fit}");
+    assert!(frames + 3 > fit, "reset after {frames} of {fit} frames");
+}
+
+/// The gateway shares a read by the versions of its tables. While the origin
+/// cannot read those, sharing is what is lost: who subscribes or asks is
+/// answered as without a gateway.
+pub async fn a_read_whose_versions_cannot_be_read_is_not_shared(db: Db) {
+    let mut rig = Rig::new(db, limits()).await;
+    rig.note("n0", TENANTS[0], "first", "s0").await;
+    let mut peers = Vec::new();
+    for differences in [true, false] {
+        peers.push(Peer::connect(&rig.gateway.origin, reader()).await);
+        let peer = peers.last_mut().unwrap();
+        peer.subscribe(NOTES, differences).await;
+    }
+    settle(&rig, &mut peers, "before").await;
+    let shared = |counts: Counts| (counts.0, counts.1);
+    assert_eq!(shared(rig.counts().await), (1, 2));
+
+    let versions = ["distributed_gateway_versions", "versions_elsewhere"];
+    let moved = |from, to| rig.db.execute(format!("ALTER TABLE {from} RENAME TO {to}"));
+    moved(versions[0], versions[1]).await;
+    for differences in [true, false] {
+        peers.push(Peer::connect(&rig.gateway.origin, reader()).await);
+        let peer = peers.last_mut().unwrap();
+        peer.subscribe(NOTES, differences).await;
+    }
+    settle(&rig, &mut peers, "without the versions").await;
+    assert_eq!(shared(rig.counts().await), (1, 2), "who came is alone");
+
+    moved(versions[1], versions[0]).await;
+    rig.note("n0", TENANTS[0], "second", "s0").await;
+    settle(&rig, &mut peers, "what comes after it").await;
+    for peer in &peers {
+        assert!(peer.seen.ended.is_empty(), "{:?}", peer.seen);
+    }
+    let mut next = Peer::connect(&rig.gateway.origin, reader()).await;
+    next.subscribe(NOTES, true).await;
+    settle(&rig, std::slice::from_mut(&mut next), "after it").await;
+    assert_eq!(shared(rig.counts().await), (1, 3));
+}
+
+/// What stands before an origin answers for it while it is gone. That is no
+/// answer to whoever subscribes then, who is told to come back.
+pub async fn an_origin_that_is_gone_refuses_nobody(db: Db) {
+    let mut rig = Rig::new(db, limits()).await;
+    rig.note("n0", TENANTS[0], "first", "s0").await;
+    for instead in [
+        (502, "<html>"),
+        (503, r#"{"message":"no healthy upstream"}"#),
+        (503, r#"{"errors":[{"message":"no healthy upstream"}]}"#),
+        (429, r#"{"message":"later"}"#),
+    ] {
+        rig.relay.answer(Some(instead));
+        let mut peer = Peer::connect(&rig.gateway.origin, reader()).await;
+        peer.subscribe(NOTES, true).await;
+        let message = tokio::time::timeout(HUNG, peer.messages.recv()).await;
+        let message = message.expect("a message").unwrap();
+        let ends = (&message["type"], &message["payload"][0]["message"]);
+        let reset = (&json!("error"), &json!("LIVE_RESET_REQUIRED"));
+        assert_eq!(ends, reset, "{instead:?}: {message}");
+        rig.relay.answer(None);
+        peer.hear(message).await;
+        settle(&rig, std::slice::from_mut(&mut peer), "it is back").await;
+    }
+}
+
+/// The same where the gateway has more than one thread, as it does when it is
+/// deployed: what it does for an upstream, for each of its clients and for
+/// their sockets then really happens at once.
+mod threads {
+    use super::*;
+
+    macro_rules! on_threads {
+        ($($(#[$meta:meta])* $case:ident),* $(,)?) => {
+            $($(#[$meta])*
+            #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+            async fn $case() {
+                super::$case(Db::sqlite().await).await;
+            })*
+        };
+    }
+    on_threads! {
+        every_client_holds_what_a_query_says,
+        every_client_holds_what_a_query_says_when_fields_fail,
+        an_answer_that_failed_for_a_moment_is_shown_again,
+        a_refused_operation_says_nothing_of_the_next_one,
+        what_does_not_fit_is_seen_by_nobody,
+        a_slow_client_reads_what_it_was_sent_and_then_starts_again,
+        a_client_that_does_not_ask_is_sent_what_the_origin_sends,
+        an_id_used_again_at_once_starts_complete,
+        an_upstream_that_never_fits_is_not_opened_for_ever,
+        what_a_difference_says_of_itself_is_checked_as_in_a_complete_frame,
+        an_upstream_opened_again_says_nothing_to_a_client_that_knows,
+        an_origin_that_ends_an_expired_upstream_resets_nobody_else,
+        a_read_above_the_limit_is_still_answered,
+        clients_that_come_to_a_quiet_read_are_not_reset,
+        an_answer_with_errors_is_handed_on,
+        a_finished_operation_says_nothing_to_the_next_one,
+        ids_used_again_all_the_time_mix_nothing_up,
+    }
 }
