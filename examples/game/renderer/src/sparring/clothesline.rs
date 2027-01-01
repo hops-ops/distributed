@@ -1,8 +1,11 @@
 //! The runner keeps moving past the resident while extending the inside
 //! arm across the upper chest or back. After release the fall continues on the
 //! pedestrian alone with the same pose and local origin.
+mod fit;
 use super::{guard, knockout, smooth, Bank, Body, Hand, Pose, Take, PI, Q, V};
 use crate::motion_bank::Clip;
+pub(crate) use fit::Chest;
+pub(super) use fit::Sweep;
 use game_sim::mobpit::{
     fight::{FALL_STAND_START, KNOCKDOWN_TICKS},
     sparring::Clothesline,
@@ -114,6 +117,31 @@ fn rear_recovery(bank: &Bank, rig: &Body<'_>, age: f64) -> Pose {
     pose
 }
 
+// The approaching runner is visible from the front. Start to raise
+// the hands, then let the far arm fly out for balance. Keep the near
+// elbow low as the runner passes. Both feed into the solo breakfall.
+fn flinch(rig: &Body<'_>, pose: &mut Pose, near: usize, age: f64) {
+    let brace = smooth((age + 7.) / 6.) * smooth((7. - age) / 5.);
+    if brace <= 0. {
+        return;
+    }
+    let hit = smooth((age + 2.) / 4.) * smooth((7. - age) / 4.);
+    for (i, side) in [1., -1.].into_iter().enumerate() {
+        let arm = rig.arm(pose, i);
+        let (lift, spread, bend) = if i == near {
+            let tuck = brace * smooth((4. - age) / 3.);
+            (0.06 * tuck, 0.04 * tuck, 0.76 * tuck)
+        } else {
+            (0.20 * brace, 0.19 * brace + 0.58 * hit, 0.94 * brace)
+        };
+        let up = Q::from_rotation_z(side * spread) * Q::from_rotation_x(lift);
+        let q = &mut pose.frame.q[7 + i * 4..];
+        q[0] = arm.parent.inverse() * up * arm.arm;
+        q[1] = arm.arm.inverse() * Q::from_rotation_x(bend) * arm.fore;
+        crate::anatomy::Limb::arm(rig.arms.upper[i], rig.arms.fore[i]).constrain(q);
+    }
+}
+
 pub(crate) fn sample(bank: &Bank, rigs: &[Body<'_>; 2], run: Clothesline, t: f64) -> [Pose; 2] {
     let hit = f64::from(Clothesline::CONTACT);
     let side = run.side();
@@ -124,6 +152,7 @@ pub(crate) fn sample(bank: &Bank, rigs: &[Body<'_>; 2], run: Clothesline, t: f64
     } else {
         let mut pose = recovery(bank, &rigs[1], t - hit);
         pose.turn(PI);
+        flinch(&rigs[1], &mut pose, hand, t - hit);
         pose
     };
     receiver.frame.hips += b;
@@ -174,7 +203,7 @@ mod tests {
         sparring::{spacing, tests::rig},
     };
 
-    fn continuous(pose: &Pose, prev: &Pose, t: f64) {
+    pub(super) fn continuous(pose: &Pose, prev: &Pose, t: f64) {
         for (i, (q, r)) in pose.frame.q.into_iter().zip(prev.frame.q).enumerate() {
             // No single local joint may jump over seven degrees per
             // 240 Hz sample, even when running through on the other arm.

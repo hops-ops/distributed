@@ -167,6 +167,55 @@ impl FingerDigit {
     }
 }
 
+fn read_floats(
+    data: &serde_json::Value,
+    bin: &[u8],
+    accessor: &serde_json::Value,
+    width: usize,
+) -> Vec<f32> {
+    let index = |value: &serde_json::Value| value.as_u64().unwrap() as usize;
+    let a = &data["accessors"][index(accessor)];
+    assert_eq!(a["componentType"], 5126);
+    let v = &data["bufferViews"][index(&a["bufferView"])];
+    let start = v["byteOffset"].as_u64().unwrap_or(0) as usize
+        + a["byteOffset"].as_u64().unwrap_or(0) as usize;
+    let stride = v["byteStride"].as_u64().unwrap_or((4 * width) as u64) as usize;
+    (0..index(&a["count"]))
+        .flat_map(|i| {
+            (0..width).map(move |j| {
+                let k = start + stride * i + 4 * j;
+                f32::from_le_bytes(bin[k..k + 4].try_into().unwrap())
+            })
+        })
+        .collect()
+}
+
+pub fn meshes(name: &str) -> Vec<(String, Vec<[f32; 3]>)> {
+    let bytes = std::fs::read(format!("vesper/{name}.glb")).unwrap();
+    let size = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
+    let data: serde_json::Value = serde_json::from_slice(&bytes[20..20 + size]).unwrap();
+    let mut parts = Vec::new();
+    for node in data["nodes"].as_array().unwrap() {
+        let Some(mesh) = node["mesh"].as_u64() else {
+            continue;
+        };
+        for part in data["meshes"][mesh as usize]["primitives"]
+            .as_array()
+            .unwrap()
+        {
+            let raw = read_floats(
+                &data,
+                &bytes[28 + size..],
+                &part["attributes"]["POSITION"],
+                3,
+            );
+            let xyz = raw.as_chunks::<3>().0.to_vec();
+            parts.push((node["name"].as_str().unwrap().to_owned(), xyz));
+        }
+    }
+    parts
+}
+
 pub fn finger_digits(name: &str) -> [FingerDigit; 10] {
     use serde_json::Value;
     let bytes = std::fs::read(format!("vesper/{name}.glb")).unwrap();
@@ -176,19 +225,9 @@ pub fn finger_digits(name: &str) -> [FingerDigit; 10] {
     let nodes = data["nodes"].as_array().unwrap();
     let index = |value: &Value| value.as_u64().unwrap() as usize;
     let read = |accessor: &Value, width: usize| -> Vec<f64> {
-        let a = &data["accessors"][index(accessor)];
-        assert_eq!(a["componentType"], 5126);
-        let v = &data["bufferViews"][index(&a["bufferView"])];
-        let start = v["byteOffset"].as_u64().unwrap_or(0) as usize
-            + a["byteOffset"].as_u64().unwrap_or(0) as usize;
-        let stride = v["byteStride"].as_u64().unwrap_or((4 * width) as u64) as usize;
-        (0..index(&a["count"]))
-            .flat_map(|i| {
-                (0..width).map(move |j| {
-                    let k = start + stride * i + 4 * j;
-                    f64::from(f32::from_le_bytes(bin[k..k + 4].try_into().unwrap()))
-                })
-            })
+        read_floats(&data, bin, accessor, width)
+            .into_iter()
+            .map(f64::from)
             .collect()
     };
     let animation = |name: &str| {

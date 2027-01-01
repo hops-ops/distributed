@@ -101,9 +101,10 @@ impl Fights {
                 continue;
             };
             let rigs = [p.measurements(scene)?, q.measurements(scene)?];
-            let (mut poses, clock) =
-                t.stream
-                    .draw(bank, &rigs, [p.outfit_scale(), q.outfit_scale()], ms);
+            let scales = [p.outfit_scale(), q.outfit_scale()];
+            t.stream
+                .fit_run(bank, &rigs, scales, || q.chest_vertices(scene))?;
+            let (mut poses, clock) = t.stream.draw(bank, &rigs, scales, ms);
             partner.down_in_fight = poses[1].knocked_out;
             // In the lab both skeletons start at the same mounting point.
             // Here each already has its own authoritative root, which can

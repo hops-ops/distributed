@@ -5,13 +5,24 @@ use super::{smooth, spacing, Body, Equipment, Pose, Q, V};
 use crate::{anatomy::Limb, locomotion::bend};
 
 #[derive(Clone, Copy)]
-struct Model {
+pub(super) struct Model {
     hip: V,
     scale: V,
 }
 
 impl Model {
-    fn world(self, point: V) -> V {
+    pub(super) fn new(rig: &Body<'_>, pose: &Pose, scale: V) -> Self {
+        Self {
+            hip: (rig.rest + pose.frame.hips).with_y(0.),
+            scale,
+        }
+    }
+
+    pub(super) fn local(self, point: V) -> V {
+        self.hip + (point - self.hip) / self.scale
+    }
+
+    pub(super) fn world(self, point: V) -> V {
         // paired_pose cancels horizontal scaling of the pelvis itself.
         self.hip + (point - self.hip) * self.scale
     }
@@ -21,10 +32,7 @@ pub(super) fn fit_outfits(rigs: &[Body<'_>; 2], actors: &mut [Pose; 2], scales: 
     if actors.iter().any(|p| p.knocked_out) {
         return;
     }
-    let models: [Model; 2] = std::array::from_fn(|i| Model {
-        hip: (rigs[i].rest + actors[i].frame.hips).with_y(0.),
-        scale: scales[i],
-    });
+    let models = [0, 1].map(|i| Model::new(&rigs[i], &actors[i], scales[i]));
     // Read both original poses before moving either arm.
     let shapes = std::array::from_fn::<_, 2, _>(|i| spacing::inner(&rigs[i], &actors[i]));
     for (i, pose) in actors.iter_mut().enumerate() {

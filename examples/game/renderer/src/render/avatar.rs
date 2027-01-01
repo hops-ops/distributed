@@ -1287,6 +1287,25 @@ impl Avatar {
         })
     }
 
+    pub(super) fn chest_vertices(
+        &self,
+        scene: &Scene,
+    ) -> Result<crate::sparring::clothesline::Chest, String> {
+        let mut chest = crate::sparring::clothesline::Chest::default();
+        let Some(outfit) = self.outfit else {
+            return Ok(chest);
+        };
+        for &id in &self.wardrobe.shown {
+            let part = scene.get(id).map_err(error)?;
+            if let Some(super::Attribute::F32(p)) =
+                part.geometry().and_then(|g| g.get_attribute("position"))
+            {
+                chest.add(outfit, &part.name, p.array().as_chunks::<3>().0);
+            }
+        }
+        Ok(chest)
+    }
+
     pub(super) fn measurements(&self, scene: &Scene) -> Result<crate::sparring::Body<'_>, String> {
         self.travel.body(scene)
     }

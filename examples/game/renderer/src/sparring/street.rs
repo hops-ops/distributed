@@ -1,9 +1,12 @@
 //! Render the street's last accepted combat history on the display clock.
 //! The owner and spectators share the same stream, including late joins.
-use super::{Bank, Body, Director, Pose, V};
+use super::{
+    clothesline::{Chest, Sweep},
+    Bank, Body, Director, Pose, V,
+};
 use game_sim::mobpit::{
     fight::Playback,
-    sparring::{Action, Bout, HZ, REVERSE_END, WRESTLE},
+    sparring::{Action, Bout, Clothesline, HZ, REVERSE_END, WRESTLE},
 };
 
 /// Once the pair separates, a conscious resident has a fixed rise
@@ -29,14 +32,26 @@ pub(crate) struct Stream {
     time: f64,
     preview: Option<Box<(Director, Bout)>>,
     ahead: u16,
+    sweep: Option<Sweep>,
 }
 
 // Between packets, continue only the already committed part of the
 // motion. The last sample is the approach to the next cue. Scoring,
 // reversals, mount choices and hit-stop always need confirmation.
 fn lookahead(b: &Bout) -> u16 {
-    if b.winner.is_some() || b.run.is_some() {
+    if b.winner.is_some() {
         return 0;
+    }
+    if b.run.is_some() {
+        // The room already cleared the passing lane. Do not project
+        // through an unconfirmed hit or past the exit back to walking.
+        let age = b.players[0].age;
+        let end = if age < Clothesline::CONTACT {
+            Clothesline::CONTACT
+        } else {
+            Clothesline::RELEASE + u16::from(b.hit_stop)
+        };
+        return end.saturating_sub(age).saturating_sub(1);
     }
     // Once the hit is real, spend exactly its remaining stop ticks,
     // then play the recovery up to the first possible step. Never
@@ -84,12 +99,16 @@ impl Stream {
             time: f64::from(frame.tick()),
             preview: None,
             ahead: 0,
+            sweep: None,
         }
     }
 
     pub fn observe(&mut self, frame: Playback, latest: &Bout) {
         if self.frame.tick() != frame.tick() || self.frame.base.tick != frame.base.tick {
             self.preview = None;
+        }
+        if self.frame.base.run != frame.base.run {
+            self.sweep = None;
         }
         self.ahead = lookahead(latest);
         if self.bout.tick < frame.base.tick
@@ -104,6 +123,21 @@ impl Stream {
             self.time = f64::from(frame.tick());
         }
         self.frame = frame;
+    }
+
+    /// The pass and its two residents are fixed for the life of a running
+    /// strike. Read their wardrobe once, even for a late spectator.
+    pub fn fit_run(
+        &mut self,
+        bank: &Bank,
+        rigs: &[Body<'_>; 2],
+        scales: [V; 2],
+        surface: impl FnOnce() -> Result<Chest, String>,
+    ) -> Result<(), String> {
+        if let Some(run) = self.frame.base.run.filter(|_| self.sweep.is_none()) {
+            self.sweep = Some(Sweep::fit(bank, rigs, scales, run, surface()?));
+        }
+        Ok(())
     }
 
     pub fn draw(
@@ -134,6 +168,23 @@ impl Stream {
                 self.director.step(bank, &mut self.bout, rigs, inputs);
             }
         }
+        // The lane is a closed path parameterized by age. Sample it
+        // directly up to the next cue without predicting the collision.
+        if let Some(run) = self.bout.run {
+            let elapsed = (self.time - f64::from(self.bout.tick)).max(0.);
+            let progress = elapsed - f64::from(self.bout.hit_stop);
+            let age = f64::from(self.bout.players[0].age) + progress.max(0.);
+            let mut pair = crate::sparring::clothesline::sample(bank, rigs, run, age);
+            if let Some(sweep) = &self.sweep {
+                sweep.apply(&rigs[0], &mut pair[0], run, age);
+            }
+            let clock = if progress < 0. {
+                f64::from(self.bout.feedback.tick)
+            } else {
+                self.time
+            };
+            return (pair, clock / f64::from(HZ));
+        }
         // A disposable copy owns the extra poses. Never advance
         // the checkpoint, cues or the confirmed IK/contact history.
         let (director, bout) = if self.time > end + 1. {
@@ -141,7 +192,7 @@ impl Stream {
                 .preview
                 .get_or_insert_with(|| Box::new((self.director.clone(), self.bout.clone())));
             let (dir, b) = &mut **preview;
-            while f64::from(b.tick + 1) < self.time {
+            while b.winner.is_none() && f64::from(b.tick + 1) < self.time {
                 dir.step(bank, b, rigs, [WRESTLE, 0]);
             }
             (&*dir, &*b)
@@ -159,12 +210,7 @@ impl Stream {
         } else {
             f64::from(bout.tick) + alpha
         }) / f64::from(HZ);
-        let poses = if let Some(run) = bout.run {
-            let age = f64::from(bout.players[0].age) + alpha;
-            crate::sparring::clothesline::sample(bank, rigs, run, age)
-        } else {
-            director.sample(bank, bout, rigs, alpha)
-        };
+        let poses = director.sample(bank, bout, rigs, alpha);
         (poses, clock)
     }
 }
@@ -188,6 +234,52 @@ mod tests {
         assert_eq!(fall_time(t, 5., 17, true), 52.);
         assert_eq!(fall_time(t, 5., 22, false), 23.);
         assert_eq!(fall_time(t, dt, 0, true), 0.);
+    }
+
+    #[test]
+    fn a_delayed_running_strike_stops_at_contact_then_carries_through() {
+        let bank =
+            Bank::parse(include_bytes!("../../vesper/motion/sparring/poses.bin").to_vec()).unwrap();
+        let (kael, lyra) = (player("kael"), player("lyra"));
+        let rigs = [rig("kael", &kael), rig("lyra", &lyra)];
+        let mut bout = Bout::street(1350, None, Default::default(), None);
+        let pass = Clothesline::new(1350, true).unwrap();
+        bout.running_strike(pass);
+        let mut frame = Playback::new(&bout);
+        let mut stream = Stream::new(&frame);
+        stream
+            .fit_run(&bank, &rigs, [V::ONE; 2], || Ok(Chest::default()))
+            .unwrap();
+        for (age, end) in [
+            (2, Clothesline::CONTACT),
+            (Clothesline::CONTACT, Clothesline::RELEASE),
+        ] {
+            while bout.players[0].age < age {
+                frame.record(&mut bout, 0);
+                assert!(bout.tick <= u32::from(Clothesline::CONTACT));
+            }
+            stream.observe(frame.clone(), &bout);
+            stream
+                .fit_run(&bank, &rigs, [V::ONE; 2], || {
+                    panic!("refitting the same run")
+                })
+                .unwrap();
+            let mut last = None;
+            for _ in 0..36 {
+                let pair = stream.draw(&bank, &rigs, [V::ONE; 2], 1000. / 60.).0;
+                last = Some(pair);
+            }
+            assert_eq!(stream.bout, bout);
+            let expected = crate::sparring::clothesline::sample(&bank, &rigs, pass, f64::from(end));
+            for (actual, target) in last.unwrap().iter().zip(&expected) {
+                assert!(
+                    actual.frame.hips.distance(target.frame.hips) < 1e-8,
+                    "stalled after tick {age} at {:?} expected {:?}",
+                    actual.frame.hips,
+                    target.frame.hips
+                );
+            }
+        }
     }
 
     #[test]
