@@ -29,7 +29,7 @@ users, queries and commits. What a burst is coalesced into depends on timing.
 | `--size` | `tiny` (one table, one policy), `normal`, `large`, or a published application: `slack`, `todo` (see `checker/src/fixed.rs` for their source) |
 | `--database postgres --container NAME` | a database per seed in that container of `postgres:18` (password `postgres`), which is reached at its own address. Start it with `-c jit=off`: PostgreSQL otherwise compiles a deeply nested statement for seconds, which ends reads of both versions by their timeout |
 | `--commits N`, `--seeds N`, `--strict yes` | how much, and whether to stop at the first finding |
-| `--patience S`, `--quiet MS` | how long a subscriber may take (20 s), and how long nothing may arrive before a commit counts as settled (300 ms) |
+| `--patience S`, `--quiet MS` | how long a subscriber may take (20 s), and how long nothing may arrive before a commit counts as settled (300 ms). On a slow database a frame without new data may come later and is then held against the next commit: repeat the seed with more |
 | `--projected yes` | let a projector write the tables: each commit is an external fact on a bus. Rows then have revisions, by which a difference changes a row in place (`patched` counts them), and most keys are text, as rows with a whole number in their key get no revision in an answer |
 | `--open yes` | the first role may see every row; with `--projected yes` its live reads are `resumable` |
 | `--old-writer yes` | give the old version a second process too. It does not follow what that commits, so this fails |
@@ -71,8 +71,9 @@ Infinite and NaN floats are not generated either; both versions answer them alik
 
 Not compared: the evidence beside the data (`records`, revisions, cursors) and
 subscribing with a cursor of an earlier frame; command and external roots; what an
-old client library does with a frame. In the `resumable` mode a write to a column
-that is hidden from the user sends a frame with the same data, at both versions.
+old client library does with a frame. Where rows have revisions (`--projected yes`), a
+write to a column that is hidden from the user sends a frame with the same data
+and a new revision, at both versions.
 
 ## Timing
 
