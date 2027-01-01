@@ -719,7 +719,7 @@ test('a live query with too many projections to resume shows a new row after ref
 });
 
 /*
- * Round six: on 5b6877c18. Each name says what the version before the change, 05464d5f4,
+ * Round six: on 5b6877c18 and dd095ba20. Each name says what the version before the change, 05464d5f4,
  * does with the same page. `REVIEW=1 npm test` runs them.
  */
 const finding = (name) => ({ skip: process.env.REVIEW ? false : name });
