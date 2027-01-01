@@ -2,7 +2,7 @@
 //! place, and five pictures of it: from above, and from its four sides.
 use distributed_game_world::{
     architecture::{Color, Point},
-    masonry::{Building, Frame, House, Material, Plan, Seat, BURNING, CLAD, COAT},
+    masonry::{Building, Frame, House, Material, Plan, Seat, BURNING, CLAD, COAT, FIRED},
 };
 use game_sim::grid;
 
@@ -56,18 +56,34 @@ const COATS: [Color; 8] = [
     [0.23, 0.04, 0.03],
 ];
 
+/// Five paints of bricks with the mortar around them, as in render/ruin/brick.wgsl.
+const FACTORY: [Color; 5] = [
+    [0.215, 0.122, 0.083],
+    [0.305, 0.14, 0.10],
+    [0.155, 0.136, 0.126],
+    [0.46, 0.37, 0.26],
+    [0.615, 0.60, 0.56],
+];
+
 /// What the boards of a house have for a colour and besides it.
 const BOARDS: (Color, f32) = ([0.5; 3], 0.375);
 /// Its doors and shutters. Nothing else is as blue.
 pub(crate) const DOORS: Color = [0., 0., 1.];
 
-/// How the boards and the shingles of a house differ from those in the pictures, and the
-/// colour of its doors.
-pub(crate) fn tints(house: &House) -> [Color; 3] {
+/// How the boards and the shingles of a house differ from those in the pictures, the colour
+/// of its doors, and how bricks differ from boards. Those reach so high (m), or cover the
+/// front if that is below 0.
+pub(crate) fn tints(house: &House) -> [[f32; 4]; 4] {
     let [boards, doors] = [house.siding, house.accent].map(|paint| look(Material::Pine, paint));
     let [shingles, plain] = [house.roof, 0].map(|paint| look(Material::Shingle, paint));
-    let by = |a: Color, b: Color| std::array::from_fn(|k| a[k] / b[k]);
-    [by(boards, BOARDS.0), by(shingles, plain), doors]
+    let bricks = look(Material::Brick, house.bricks.unwrap_or(FIRED));
+    let by = |[r, g, b]: Color, [x, y, z]: Color, more: f32| [r / x, g / y, b / z, more];
+    [
+        by(boards, BOARDS.0, 1.),
+        by(shingles, plain, 1.),
+        by(doors, [1.; 3], 1.),
+        by(bricks, BOARDS.0, house.bricked()),
+    ]
 }
 
 /// What the shaders in render/ruin make of a material, on average.
@@ -85,7 +101,8 @@ pub(crate) fn look(material: Material, paint: u8) -> Color {
         (Plasterboard, 7) => [0.56, 0.405, 0.31],
         (Plasterboard, 8) => [0.52, 0.52, 0.50],
         (Plasterboard, _) => [0.68, 0.64, 0.57],
-        (Brick, paint) if paint > 7 => [0.39, 0.23, 0.16],
+        (Brick, 8) => [0.39, 0.23, 0.16],
+        (Brick, FIRED..) => FACTORY[usize::from(paint / FIRED - 1).min(4)],
         (Brick, _) => [0.30, 0.205, 0.16],
         (Concrete | Reinforced, _) => [0.48, 0.47, 0.44],
         (Pine, 1) => [0.70, 0.69, 0.65],

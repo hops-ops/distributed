@@ -145,7 +145,8 @@ pub fn fence(house: &House, front: &Wall) -> (Vec<Seat>, Vec<(Frame, Vec<Seat>)>
 /// at them.
 pub fn path(house: &House, front: &Wall) -> Vec<Seat> {
     let [from, to] = house.gate();
-    let area = [[from, 0], [to, front.corner[1] - porch::REACH]];
+    let end = front.corner[1] + house.face(front) - porch::REACH;
+    let area = [[from, 0], [to, end]];
     let slabs = cladding::sheets(area, [(to - from) / 2, 430], 0, &[]);
     let flat = |[lo, hi]: Sheet| {
         let size = [hi[0] - lo[0], hi[1] - lo[1] - 8, GROUND + 15];

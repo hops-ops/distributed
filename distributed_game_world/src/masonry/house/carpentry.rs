@@ -387,7 +387,8 @@ pub fn outer(house: &House, wall: &Wall, openings: &[Opening]) -> Vec<Seat> {
     }
     more.extend(house.tees(wall).concat());
     let mut out = plates(wall, top, &below);
-    let under = if house.lift() > 0 { 2 } else { 1 };
+    let more_to_carry = house.lift() > 0 || house.is_brick(wall);
+    let under = if more_to_carry { 2 } else { 1 };
     let up = |_| TOP - 2 * TWO;
     out.extend(studs(wall, DECK + TWO, up, &more, &below, under));
     if house.is_gabled(wall) {
@@ -492,8 +493,18 @@ pub fn rafters(house: &House) -> Vec<Seat> {
                 Plywood,
             ));
         }
-        // It lies on the siding and hides how that ends.
-        out.push(board(-75, 25, [110, past(soffit)], soffit - SIX, SIX, Pine));
+        // It lies on the siding and hides how that ends. Bricks below it come out further.
+        let (out_at, parts) = if house.bricks.is_some() && house.lift() == 0 {
+            (
+                brick::FACE - 25,
+                &[([110, 440], 25), ([440, past(soffit)], 63)][..],
+            )
+        } else {
+            (-75, &[([110, past(soffit)], 25)][..])
+        };
+        for &(up, thick) in parts {
+            out.push(board(out_at, thick, up, soffit - SIX, SIX, Pine));
+        }
     }
     out
 }

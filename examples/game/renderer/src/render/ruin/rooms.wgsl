@@ -36,7 +36,8 @@ fn wall_open(side:i32,on:vec2<f32>)->f32{
 // begins among the places where the light is known, and goes on so many of them.
 fn walled(from_:vec2<f32>,way:vec2<f32>,level:i32,k:i32)->f32{
     let on=select(-1,1,way[k]>0.);
-    for(var i=i32(floor(from_[k]));i>=0&&i<9;i+=on){
+    // At an outer wall it is half a place outside of them.
+    for(var i=clamp(i32(floor(from_[k])),0,8);i>=0&&i<9;i+=on){
         let side=from_[1-k]+way[1-k]*max((f32(i)+.5-from_[k])/way[k],0.);
         if side<-.5 || side>9.5 {break;}
         let j=clamp(i32(side+.5),0,9);

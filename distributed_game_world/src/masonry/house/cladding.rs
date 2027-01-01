@@ -175,6 +175,11 @@ fn rows(house: &House, wall: &Wall) -> i16 {
 /// Siding of a wall on its own lattice, between the boards at its corners and
 /// up to the frieze or to the roof.
 pub fn siding(house: &House, wall: &Wall, openings: &[Opening]) -> Vec<Seat> {
+    let first = match (house.is_brick(wall), house.is_gabled(wall)) {
+        (true, false) => return Vec::new(),
+        (true, true) => brick::ROW,
+        _ => 0,
+    };
     let holes: Vec<Sheet> = openings
         .iter()
         .map(|o| {
@@ -189,7 +194,7 @@ pub fn siding(house: &House, wall: &Wall, openings: &[Opening]) -> Vec<Seat> {
         FOUR - TRIM - THIN
     };
     let area = [
-        [end, 0],
+        [end, first * SIDING.shows],
         [wall.long - end, rows(house, wall) * SIDING.shows],
     ];
     let boards = SIDING.lay(area, STOCK, 1430, &holes);
@@ -232,18 +237,25 @@ fn joined(mut boards: Vec<Sheet>) -> Vec<Sheet> {
 
 /// White boards at the corners of a wall, and a frieze below the eaves or the next storey.
 pub fn corners(house: &House, wall: &Wall) -> Vec<Seat> {
-    let (d, gable, rows) = (-THIN - TRIM, house.is_gabled(wall), rows(house, wall));
+    let (gable, rows) = (house.is_gabled(wall), rows(house, wall));
+    let (d, thick) = match house.is_brick(wall) {
+        // It lies on the bricks.
+        true if house.is_top(wall) && !gable => (brick::FACE, brick::DEEP),
+        true => return Vec::new(),
+        false => (-THIN - TRIM, TRIM),
+    };
     let from = if wall.is_side() { -THIN } else { d };
     let top = if gable {
         house.under(0) as i16 + TWO
     } else {
         row(rows) - house.clear(wall)
     };
-    let board = |[lo, hi]: Sheet| upright(wall, [lo, hi], d, TRIM, Pine).paint(WHITE);
-    let mut out: Vec<_> = [from, wall.long - from - FOUR]
-        .into_iter()
-        .map(|a| board([[a, FIRST], [a + FOUR, top]]))
-        .collect();
+    let board = |[lo, hi]: Sheet| upright(wall, [lo, hi], d, thick, Pine).paint(WHITE);
+    let mut out = Vec::new();
+    if !house.is_brick(wall) {
+        let ends = [from, wall.long - from - FOUR];
+        out.extend(ends.map(|a| board([[a, FIRST], [a + FOUR, top]])));
+    }
     if !gable {
         let all = [from, wall.long - from];
         out.extend(

@@ -37,7 +37,7 @@ pub use contact::Joint;
 pub use house::House;
 pub use load::Load;
 pub use material::{
-    Bond, Breaks, Material, Traits, BARK, BURNING, CLAD, COAT, LATHED, MORTAR, VESSEL,
+    Bond, Breaks, Material, Traits, BARK, BURNING, CLAD, COAT, FIRED, LATHED, MORTAR, VESSEL,
 };
 pub use relief::{Relief, AROUND, UP};
 pub use seat::{Cells, Form, Seat, DRUM, FLUTE};

@@ -252,8 +252,10 @@ fn shade(surface:VertexOut,base:vec4<f32>)->vec4<f32>{
     if dressed {
         let material=code%32;
         look=finish(cut,material);
-        // No cushions grow on boards, and roofs have moss of their own.
+        // No cushions grow on boards and on bricks out of a factory, and roofs have moss of
+        // their own.
         bed=select(select(.35,0.,material>=8),1.,material==0||material==1||material==3||material==5||material==6||material==26);
+        if material==5 && cut.paint>15 {bed=0.;}
     } else {
         look=rubble(cut,code%32);
         if plain {

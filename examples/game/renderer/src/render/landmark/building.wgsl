@@ -27,7 +27,9 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     if seen.a<.25 {discard;}
 
     let load=clamp(climate.ground.x*1.4,0.,1.)*smoothstep(.25,.6,own.y);
-    let paint=select(u.custom[1].rgb,u.custom[2].rgb,view<.5);
+    let bricks=u.custom[4];
+    let bricked=p.y<bricks.w || (bricks.w<0. && abs(view-1.)<.5);
+    let paint=select(select(u.custom[1].rgb,bricks.rgb,bricked),u.custom[2].rgb,view<.5);
     var color=seen.rgb*seen.rgb;
     // How much of it is a door, before its boards are painted, which may be blue too.
     let door=max(0.,color.b-max(color.r,color.g));

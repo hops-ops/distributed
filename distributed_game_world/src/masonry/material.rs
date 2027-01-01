@@ -96,6 +96,9 @@ pub const AGED: u8 = 10;
 /// cabinets, in eight colours each.
 pub const CLAD: u8 = 32;
 pub const COAT: u8 = 40;
+/// The paint of bricks out of a factory: this many times 1 to 5 for several browns, red,
+/// almost black, buff, and white paint on them.
+pub const FIRED: u8 = 16;
 /// Paints of marble: white without veins, for a statue, and one that has a spiral
 /// cut into its ends. What is fluted and has none has the number of its flutes.
 pub const STATUARY: u8 = 1;
@@ -287,6 +290,12 @@ pub static NAILS: Bond = bond(60e3, 110e3, 0.3, 6e6, 260.);
 pub static SCREWS: Bond = bond(30e3, 45e3, 0.3, 3e6, 90.);
 /// A timber let into stone, or a board nailed down on it.
 pub static NOTCH: Bond = bond(160e3, 160e3, 0.6, 1.4e6, 120.);
+/// Strips of steel from sheets on a frame to the bricks in front. They bend up and down, so
+/// that each of the two carries only itself.
+pub static TIES: Bond = Bond {
+    stiff: 0.12,
+    ..bond(60e3, 60e3, 0.6, 1.4e6, 60.)
+};
 /// Slates, tiles and shingles hang on a nail or a hook. They shift a little, so
 /// the roof does not lean on them.
 pub static HOOK: Bond = Bond {
@@ -414,6 +423,8 @@ impl Bond {
             }
         } else if both(Material::is_wood) {
             &NAILS
+        } else if any(Brick) && any(Plywood) {
+            &TIES
         } else if a.material.is_wood() || b.material.is_wood() {
             &NOTCH
         } else if both(|m| m == Marble) {

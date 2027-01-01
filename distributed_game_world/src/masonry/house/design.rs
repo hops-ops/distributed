@@ -1,6 +1,6 @@
 //! What sets one house apart from the next.
 use super::*;
-use crate::masonry::material::{CLAD, COAT};
+use crate::masonry::material::{CLAD, COAT, FIRED};
 
 /// Outer faces of the studs, on the lot.
 pub const FROM: [i16; 2] = [50, 3580];
@@ -32,6 +32,9 @@ pub struct House {
     pub shutters: bool,
     /// How many panes a sash of a common window has.
     pub panes: [i16; 2],
+    /// Paint of its bricks, if it has some outside: one with a second storey only in front,
+    /// and another one all around, up to its gables.
+    pub bricks: Option<u8>,
     /// Paints of its boards, and of its front door and shutters.
     pub siding: u8,
     pub accent: u8,
@@ -73,6 +76,7 @@ impl House {
         hedged: true,
         shutters: true,
         panes: [3, 2],
+        bricks: None,
         siding: RED,
         accent: BLUE,
         roof: 0,
@@ -93,7 +97,7 @@ impl House {
         let corners = [Corner::Work, Corner::Bed, Corner::Desk];
         let (paints, rooms, cloth) = (roll(OUTSIDE.len()), roll(WITHIN.len()), roll(CLOTH.len()));
         let ([siding, accent, roof], (walls, units)) = (OUTSIDE[paints], WITHIN[rooms]);
-        let house = Self {
+        let mut house = Self {
             long: Self::PLAIN.long + wing + more,
             deep: Self::PLAIN.deep + roll(2) as i16 * SHEET[1],
             wing,
@@ -112,6 +116,7 @@ impl House {
             hedged: roll(3) > 0,
             shutters: roll(3) > 0,
             panes: [[3, 2], [2, 2], [2, 1], [1, 1]][roll(4)],
+            bricks: None,
             siding,
             accent,
             roof,
@@ -120,10 +125,14 @@ impl House {
             cloth: CLOTH[cloth],
         };
         if wing == 0 && roll(3) < 2 {
-            house.higher()
-        } else {
-            house
+            house = house.higher();
         }
+        if roll(3) == 0 {
+            let paints = roll(BRICKED.len());
+            house.bricks = Some(FIRED * (1 + paints as u8));
+            [house.siding, house.accent, house.roof] = BRICKED[paints];
+        }
+        house
     }
 
     /// The same one with a second storey. Its stairs are where the large table was.
@@ -141,6 +150,29 @@ impl House {
             STOREY
         } else {
             0
+        }
+    }
+
+    /// Whether an outer wall has bricks in front.
+    pub fn is_brick(&self, wall: &Wall) -> bool {
+        self.bricks.is_some() && (self.lift() == 0 || wall.turn == 0)
+    }
+
+    /// How high over the grass its bricks reach (m), or less than 0 if they cover its front.
+    pub fn bricked(&self) -> f32 {
+        match (self.bricks, self.lift()) {
+            (None, _) => 0.,
+            (_, 0) => 1e-3 * f32::from(row(brick::ROW)) - DEPTH,
+            _ => -1.,
+        }
+    }
+
+    /// How far the outer face of a wall is from its studs: that of its bricks, or of its trim.
+    pub fn face(&self, wall: &Wall) -> i16 {
+        if self.is_brick(wall) {
+            brick::FACE
+        } else {
+            -THIN - TRIM
         }
     }
 
@@ -413,6 +445,15 @@ const OUTSIDE: [[u8; 3]; 9] = [
     [CLAD + CHARCOAL, COAT + YELLOW, 1],
     [CLAD + GREEN, COAT + CREAM, 0],
     [CLAD + CREAM, COAT + SLATE, 1],
+];
+
+/// The same around bricks of each paint from [`FIRED`] on.
+const BRICKED: [[u8; 3]; 5] = [
+    [CLAD + SAGE, COAT + GREEN, 0],
+    [CLAD + CREAM, COAT + CHARCOAL, 0],
+    [CLAD + GREY, COAT + OXBLOOD, 1],
+    [CLAD + CREAM, COAT + SLATE, 1],
+    [CLAD + CHARCOAL, COAT + CHARCOAL, 1],
 ];
 
 /// Paints of plasterboard are white, sage, and from 5 on cream, pale blue, clay and grey: of

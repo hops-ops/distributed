@@ -701,6 +701,45 @@ fn a_house_of_every_shape_fits_and_stands() {
     }
 }
 
+/// Each of those shapes with bricks outside.
+fn of_bricks() -> impl Iterator<Item = House> {
+    House::shapes().into_iter().map(|house| House {
+        bricks: Some(FIRED),
+        ..house
+    })
+}
+
+#[test]
+fn a_house_of_bricks_of_every_shape_fits_and_stands() {
+    for house in of_bricks() {
+        building_fits_and_stands(Building::House(house), 5);
+    }
+}
+
+#[test]
+fn a_house_stands_without_the_bricks_in_front() {
+    for house in [House::PLAIN, House::PLAIN.higher()] {
+        let bricks = Some(FIRED);
+        let plan = Building::House(House { bricks, ..house }).plan(5, Frame::level([0.; 3]));
+        let count = |all: &Cluster| {
+            let is_one = |p: &&Piece| p.seat(&plan).paint == FIRED;
+            let bricks = all.pieces.iter().filter(is_one).count();
+            [bricks, all.pieces.len() - bricks]
+        };
+        let mut all = plan.built();
+        let was = count(&all);
+        cut(&plan, &mut all, |p| (3.48..3.55).contains(&p[1]));
+        let [bricks, _] = count(&all);
+        fall(&plan, &mut all);
+        let left = count(&all);
+        assert!(
+            bricks + 900 < was[0] && left[0] == bricks,
+            "{left:?} of {was:?}"
+        );
+        assert!(left[1] * 20 > was[1] * 19, "{left:?} of {was:?}");
+    }
+}
+
 #[test]
 fn a_second_storey_outlives_a_hole_below_it_but_not_its_walls() {
     let house = House::PLAIN.higher();
