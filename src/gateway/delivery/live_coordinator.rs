@@ -2,8 +2,8 @@
 //! history and safe handoff, and decides what becomes of an upstream; adapters
 //! own the lock, clock, spawned upstream driver and consumer queues, all
 //! reached through [`LiveRuntime`].
-use super::{take_differences, LiveTicket, OriginAdmission};
 use super::{DeliveryError, FreshnessContext, LiveFrame, LiveKey, LiveLimits, LiveRegistry};
+use super::{LiveTicket, OriginAdmission};
 use crate::graphql::follow;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{atomic::AtomicUsize, Arc};
@@ -61,7 +61,7 @@ pub trait LiveOutlet {
 pub struct LiveInput<S> {
     /// Fresh origin admission for this consumer.
     pub admission: OriginAdmission,
-    /// The consumer's subscription request.
+    /// The consumer's subscription request, after [`super::take_differences`].
     pub request: serde_json::Value,
     /// Retained client freshness minima, if any.
     pub freshness: Option<FreshnessContext>,
@@ -315,7 +315,6 @@ impl<R: LiveRuntime> LiveCoordinator<R> {
             self.end(generation, LiveEnd::AuthExpired);
             return None;
         };
-        take_differences(&mut input.request);
         if group.misfits < 2 {
             ask(&mut input.request, "differences", true.into());
         }
@@ -912,16 +911,12 @@ mod tests {
     }
 
     #[test]
-    fn a_shared_upstream_asks_for_differences_whoever_asked() {
+    fn a_shared_upstream_asks_for_differences() {
         let mut h = Harness::new(LiveLimits::default());
+        let group = h.join("a").generation;
         let mut asked = request();
         asked["extensions"]["distributed"]["differences"] = true.into();
-        for request in [request(), asked.clone()] {
-            let lease = h.join_as("reader", request, NOW + 30, 16).unwrap();
-            let upstream = h.open(lease.generation).unwrap();
-            assert_eq!(upstream.input.request, asked);
-            h.live.leave(lease.id);
-        }
+        assert_eq!(h.open(group).unwrap().input.request, asked);
     }
 
     #[test]

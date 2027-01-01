@@ -573,7 +573,7 @@ fn now() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gateway::{Binding, GatewayConfig, Route, RoutePath};
+    use crate::gateway::{delivery::LiveLimits, Binding, GatewayConfig, Route, RoutePath};
 
     fn zones(origin: &str) -> Gateway {
         GatewayConfig {
@@ -604,5 +604,27 @@ mod tests {
             mount(zones("https://app.test/")).is_err(),
             "a zone host cannot be the gateway itself"
         );
+    }
+
+    /// Of a group 12 + 4 frames can be there at once, each of them twice: that
+    /// is 2 MiB, and there are 16.
+    #[test]
+    fn live_sharing_reserves_all_that_its_frames_can_hold() {
+        let valid = |groups| {
+            let live = LiveLimits {
+                groups,
+                queue_frames: 12,
+                history_frames: 4,
+                frame_bytes: 64 << 10,
+                ..Default::default()
+            };
+            let options = WorkerDeliveryOptions {
+                live: Some(live),
+                ..Default::default()
+            };
+            options.validate().is_ok()
+        };
+        assert!(valid(8));
+        assert!(!valid(9));
     }
 }

@@ -36,7 +36,6 @@ impl LiveKey {
         }
         let mut base = request.clone();
         take(&mut base, "resume");
-        take(&mut base, "differences");
         let base = OperationKey::from_origin(&admission.identity, &base)?
             .as_str()
             .to_owned();
@@ -81,9 +80,9 @@ fn take(request: &mut serde_json::Value, member: &str) -> Option<serde_json::Val
     }
     value
 }
-/// Take out of a consumer's request whether it asks for differences. How it
-/// wants its frames is not part of what it reads, so whoever reads the same can
-/// share it, and is admitted for the same.
+/// Take out of a consumer's request whether it asks for differences, before it
+/// is admitted. How it wants its frames is not part of what it reads, so whoever
+/// reads the same can share it.
 pub fn take_differences(request: &mut serde_json::Value) -> bool {
     take(request, "differences") == Some(true.into())
 }
@@ -394,19 +393,44 @@ impl LiveSent {
 
 #[cfg(test)]
 mod tests {
+    use super::super::{OriginIdentity, SnapshotPolicy};
     use super::*;
     use serde_json::json;
 
-    #[test]
-    fn a_frame_is_held_as_text_only_once_somebody_is_sent_all_of_it() {
-        let identity = super::super::OriginIdentity {
+    fn identity() -> OriginIdentity {
+        OriginIdentity {
             application: "app".into(),
             endpoint: "origin".into(),
             schema_hash: "schema".into(),
             protocol_hash: "protocol".into(),
             authorization_generation: "policy".into(),
             cache_scope: "alice".into(),
-        };
+        }
+    }
+
+    #[test]
+    fn who_asks_for_differences_reads_the_same() {
+        let plain = json!({"query":"subscription { rows { title } }"});
+        let mut resumed = plain.clone();
+        resumed["extensions"]["distributed"]["resume"] = json!({"cursors":[]});
+        let identity = identity();
+        let key =
+            |request: &serde_json::Value| OperationKey::from_origin(&identity, request).unwrap();
+        for request in [plain, resumed] {
+            for asks in [true, false] {
+                let mut read = request.clone();
+                read["extensions"]["distributed"]["differences"] = asks.into();
+                assert_ne!(key(&read), key(&request));
+                assert_eq!(take_differences(&mut read), asks);
+                assert_eq!(key(&read), key(&request));
+            }
+            assert!(!take_differences(&mut request.clone()));
+        }
+    }
+
+    #[test]
+    fn a_frame_is_held_as_text_only_once_somebody_is_sent_all_of_it() {
+        let identity = identity();
         let admission = OriginAdmission {
             key: OperationKey::from_origin(&identity, &json!({"query":"{ rows }"})).unwrap(),
             identity,
@@ -414,7 +438,7 @@ mod tests {
             validator: "v1".into(),
             validated_at: 0,
             expires_at: 1,
-            policy: super::super::SnapshotPolicy::Current,
+            policy: SnapshotPolicy::Current,
         };
         let payload = json!({"data":{"rows":[]},"extensions":{"distributed":{
             "protocolVersion":1,"schemaHash":"schema","authorizationGeneration":"policy",
