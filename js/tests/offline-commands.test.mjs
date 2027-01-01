@@ -1228,6 +1228,29 @@ test('nor one of a page that has not heard that the copy is another\'s now', asy
 	assert.doesNotMatch(JSON.stringify(bob.shown('tasks')), /ONE/);
 });
 
+test('a page that has not heard of what is kept finds it as the server names its user', async () => {
+	const { world } = await left();
+	world.online = true;
+	// It asks for nothing yet, so nobody is named to it, and it has read that nothing is kept.
+	const page = commandPage(world);
+	await world.advance(SAVED);
+	page.tab.hears = () => false;
+	const other = opened(world);
+	await world.advance(SAVED);
+	world.online = false;
+	other.issue('todo.rename', ONE);
+	await world.advance(SAVED);
+	assert.equal(kept(world).length, 1);
+	await other.close();
+	reports();
+	world.online = true;
+	assert.equal(page.replica.scope, undefined);
+	page.render('tasks');
+	await world.advance(SAVED);
+	assert.equal(world.service.ran.length, 1);
+	converged(world, page);
+});
+
 test('a command of a page that has not heard of the sign-out is not kept', async () => {
 	const { world, page } = await disconnected();
 	const other = opened(world);

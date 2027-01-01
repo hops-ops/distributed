@@ -327,6 +327,8 @@ export class OfflineStore implements OfflineCopy {
 		if (this.#session === undefined) {
 			this.#session = named;
 			this.#adopt();
+			// That may be from long ago, and it need not have heard of what came since.
+			this.#commands?.wake();
 		}
 		return true;
 	}
