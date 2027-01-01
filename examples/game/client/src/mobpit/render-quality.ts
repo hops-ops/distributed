@@ -92,6 +92,7 @@ export function liveDenoising(override: number | undefined, screenTier: number,
 export type QualityView = {
 	inspectFilm?(inspect: number, effects: number): void;
 	setMotionDebug?(enabled: boolean): void;
+	prepareQuality?(tier: number): Promise<void> | undefined;
 	setQuality?(tier: number): void;
 	setDenoising?(mode: number): void;
 	filmStats?(): Uint32Array;

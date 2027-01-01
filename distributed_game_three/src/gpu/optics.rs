@@ -1,6 +1,8 @@
 //! Screen-space light transport at a fraction of the frame resolution.
 //! Read the same HDR source image in each evaluation. A single joint
 //! bilateral reconstruction applies the results before temporal resolve.
+use std::rc::Rc;
+
 use super::{
     photo::{flat, gpu_error, Pool, FORMAT},
     GpuApp, GpuError, GpuNode, Light, NodeKind, PassLabels, RenderTarget, Renderer, Scene, Vector3,
@@ -13,6 +15,7 @@ use three_rs_wasm::{
     camera::{OrthographicCamera, PerspectiveCamera},
     math::Matrix4,
     postprocessing::Effect,
+    render_target::RenderTargetOptions,
 };
 
 impl GpuApp {
@@ -26,9 +29,60 @@ impl GpuApp {
             return Err(GpuError("Light transport needs photographic output".into()));
         };
         if self.transport.is_none() {
-            self.transport = Some(Transport::new(&self.renderer, &self.target, &photo.pool).await?);
+            self.transport =
+                Some(Transport::new(&self.renderer, &self.target, &photo.pool.empty.view).await?);
         }
         self.set_film(film);
+        Ok(())
+    }
+
+    /// Compile deferred transport independently of the live frame loop. The
+    /// temporary depth attachment stays valid while normal frames resize.
+    /// # Errors
+    /// Returns a GPU error if photographic output is unavailable or compilation fails.
+    pub fn prepare_transport(
+        &self,
+    ) -> Result<
+        impl std::future::Future<Output = Result<PreparedTransport, GpuError>> + 'static,
+        GpuError,
+    > {
+        let Some(photo) = &self.photo else {
+            return Err(GpuError("Light transport needs photographic output".into()));
+        };
+        let renderer = self.renderer.clone();
+        let empty = photo.pool.empty.view.clone();
+        let samples = self.target.options.samples;
+        Ok(async move {
+            let target = RenderTarget::with_options(
+                &renderer.device,
+                1,
+                1,
+                RenderTargetOptions {
+                    samples,
+                    format: FORMAT,
+                    ..Default::default()
+                },
+            )
+            .map_err(gpu_error)?;
+            let transport = Transport::new(&renderer, &target, &empty).await?;
+            Ok(PreparedTransport {
+                renderer,
+                transport,
+            })
+        })
+    }
+
+    /// Install asynchronously prepared transport. Its depth binding is
+    /// replaced with the current scene attachment on the first render.
+    /// # Errors
+    /// Returns a GPU error if the prepared pipelines belong to another renderer.
+    pub fn install_transport(&mut self, prepared: PreparedTransport) -> Result<(), GpuError> {
+        if !Rc::ptr_eq(&self.renderer, &prepared.renderer) {
+            return Err(GpuError(
+                "Light transport belongs to another renderer".into(),
+            ));
+        }
+        self.transport = Some(prepared.transport);
         Ok(())
     }
 
@@ -96,6 +150,12 @@ impl GpuApp {
     }
 }
 
+/// Optional lighting pipelines prepared independently of a mounted frame loop.
+pub struct PreparedTransport {
+    renderer: Rc<Renderer>,
+    transport: Transport,
+}
+
 pub(super) struct Transport {
     surface: Effect,
     ranges: Effect,
@@ -141,7 +201,7 @@ impl Transport {
     pub async fn new(
         renderer: &Renderer,
         scene: &RenderTarget,
-        pool: &Pool,
+        empty: &wgpu::TextureView,
     ) -> Result<Self, GpuError> {
         let missing = || GpuError("Missing scene depth".into());
         let device = &renderer.device;
@@ -162,7 +222,7 @@ impl Transport {
         let [x, y, z] = DIMENSIONS.map(|v| v as u32);
         let probes = flat(renderer, [x, y * z], FORMAT)?;
         let field = (&probes.view, &sampler);
-        let none = (&pool.empty.view, &sampler);
+        let none = (empty, &sampler);
         // The shadow atlas only exists once a caster has been rendered.
         let fallback = depth_layer(&device.create_texture(&wgpu::TextureDescriptor {
             label: Some("unshadowed atmosphere"),
