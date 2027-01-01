@@ -409,7 +409,7 @@ fn nothing_in_a_change_is_sure_by_a_row_that_it_may_take_away() {
     assert!(!shows(&[comment("b"), gone(&notes(), "b")]));
     // Ann is answered at once for this alone, so with what Cat wrote then, too.
     let removed = gone(&members(), "mb");
-    assert!(shows(&[removed.clone()]) && shows(&[removed, note("b", "cat")]));
+    assert!(shows(std::slice::from_ref(&removed)) && shows(&[removed, note("b", "cat")]));
 }
 
 /// A read wants nothing at once of a row that its `where` leaves out.
