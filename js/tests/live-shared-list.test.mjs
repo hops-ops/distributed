@@ -336,19 +336,21 @@ test('a live query that a frame without one of its lists ended does not ask with
 	assert.deepEqual(page.cost(), { requests: 2, streams: 1 });
 });
 
-test('a list that is gone is not left to the streams that had it', async () => {
+test('a list that is gone is not left to the stream that had it', async () => {
 	const page = sharedLists(QUERIES);
 	page.rows = rows('1', '2');
 	page.show('titles');
-	page.show('dates');
+	for (const name of ['dates', 'states']) {
+		await page.scheduler.advance(SECOND);
+		page.show(name, false);
+	}
 	await page.scheduler.advance(SECOND);
-	page.show('states', false);
-	await page.scheduler.advance(SECOND);
-	// It goes with the query that wrote it last, 30 seconds after that one. A new stream says nothing.
 	page.stream = () => 'silent';
+	page.http = (name) => (name === 'titles' ? 'failed' : 'whole');
+	// The list goes with the query that wrote it last, 30 seconds after that one.
 	page.watches.states.destroy();
 	await page.scheduler.advance(MINUTE);
-	right(page, 'titles', 'dates');
+	right(page, 'dates');
 });
 
 test('an answer that fails takes no rows away that a stream brings, and is asked for once', async () => {
