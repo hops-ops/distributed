@@ -77,14 +77,43 @@ that is hidden from the user sends a frame with the same data, at both versions.
 ## Timing
 
 ```sh
-./heldout/live-check/check.sh --timing 200 --policies claimed,paged
-python3 heldout/live-check/timing.py target/heldout-runs/timing-*/trials.jsonl
+./heldout/live-check/check.sh --timing 200 --cases paged,worded
+python3 heldout/live-check/timing.py -v target/heldout-runs/timing-*/trials.jsonl
 ```
 
-A trial is quiet (230 to 330 ms), then nothing, a commit to another table or a
-commit to rows denied to the user, a delay of 0, 10, 40 or 110 ms, and a timed
-probe: a commit that the user does see, until its frame arrives, or their query
-over HTTP. All of it is drawn at random for each trial, so load hits all alike.
-`timing.py` compares the three with the Mann-Whitney U test and says how small a
-shift it would have found. `--version old` times the old version, and
-`--via gateway` a user behind a native gateway.
+A trial is quiet, then nothing, a commit to another table or a commit to rows
+denied to the user, a delay of 0, 10, 40 or 110 ms, and a timed probe: a commit
+that the user does see, until its frame arrives, or their query over HTTP. All of
+it is drawn at random for each trial, so load hits all alike, and each trial has
+the load in it. `timing.py` compares the three and says how small a shift it
+would have found. Time a release build (`NEW=binary`).
+
+Each case of `checker/src/stage.rs` is another position of a read towards what its
+user may not see: `claimed`, `ranked`, `joined`, `paged`, `worded` and
+`unindexed` by the policy of the table it lists; a row of their own that a `like`
+beside the claim rejects (`mixed`), a comment that they may not read on a post of
+theirs (`comment`), a membership, a row of a join table (`tagging`), the row that
+one of theirs belongs to (`parent`) and a column they may not read of a row that
+they see (`hidden`).
+
+| option | |
+| --- | --- |
+| `--timing N` | trials of each case, happening, probe and delay |
+| `--cases`, `--happenings`, `--probes frame,query`, `--delays` | which |
+| `--rest 160,310` | how long it is quiet, in ms. A whole number of 150 ms apart, so that a trial begins anywhere between two ticks |
+| `--via gateway`, `--version old` | a user behind a native gateway; the old version |
+| `--writer second` | the user's own commits come from another process |
+| `--cases new-claimed,...` | the latency of commits that let a row into what the user sees; nothing is denied |
+
+`latency.py name=trials.jsonl ...` prints the time from commit to frame for
+several versions side by side.
+
+### A user who aims
+
+`--timing N --attack edge|many|dear|yoke|pending` has N trials of somebody who
+knows how the engine paces itself, learns its ticks from their own frames and
+chooses their reads and the moment of their own commit accordingly
+(`checker/src/attack.rs`). `--reads`, `--weight` and `--body` say how many reads
+they have, and how dear these are. `attack.py` says how often one probe tells
+whether a commit came that they may not learn of, and how many probes make that
+certain.

@@ -133,7 +133,12 @@ def main():
             right = [sum(t["waits"]) / len(t["waits"]) for t in groups.get("denied", [])]
             if left and right:
                 print(f"  mean wait, denied against {other}: auc, p", compare(left, right))
-        show("one change", lambda trial: [int(min(wait, 40) // 1 if wait < 12 else 12 + wait // 25) for wait in trial["waits"]], groups, rng)
+        # A frame on the wire may pass another by a little.
+        early = lambda trial: sum(seen < trial["herald"] - 1 for seen in trial["seen"])
+        for name, some in sorted(groups.items()):
+            counts = collections.Counter(min(early(trial), 5) for trial in some)
+            print(f"  {name}: probes by how many reads showed the change before the herald (5: or more):", dict(sorted(counts.items())))
+        show("before the herald", lambda trial: [min(early(trial), 3)], groups, rng)
     else:
         for trial in trials:
             trial["ms"] = trial["seen"] - trial["own"][0]

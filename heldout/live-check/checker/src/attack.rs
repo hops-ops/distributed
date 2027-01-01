@@ -6,7 +6,9 @@
 //! - `edge`: their own change right around a tick. An execution that a denied
 //!   commit caused shows what is committed just after the tick.
 //! - `many`: one change of their own, and `reads` reads of different SQL, each
-//!   with ticks of its own, so that one of them always has a tick just there.
+//!   with ticks of its own, so that one of them always has a tick just there. One
+//!   read more, the herald, answers the change at once: no other can show the
+//!   change before it does, but in an execution that something else caused.
 //! - `dear`: a read that takes long, and a change that it answers at once. An
 //!   execution that a denied commit caused holds that up.
 //! - `yoke`: reads of the same SQL, which therefore have the same ticks. One
@@ -143,6 +145,8 @@ async fn many(
             format!("{table}(where: {{_and: [{always}]}}, {rest}")
         })
         .collect();
+    let herald = format!("{table}(limit: 50) {{ id note }}");
+    let queries: Vec<String> = queries.into_iter().chain([herald]).collect();
     let mut stage = Stage::open(options, name, &queries).await?;
     for number in 0..options.trials {
         let note = format!("n{number}");
@@ -160,9 +164,11 @@ async fn many(
             .sleep_until(happened[1] + rng.gen_range(20.0..100.0))
             .await;
         let own = stage.commit_by(true, vec![(case.own)(rng, &note)]).await?;
-        let seen = stage.seen_by_all(&note).await?;
+        let mut seen = stage.seen_by_all(&note).await?;
+        let herald = seen.pop();
         let line = json!({ "attack": "many", "case": case.name, "happening": happening,
-            "happened": happened, "own": own, "seen": seen, "told": strays, "load": load() });
+            "happened": happened, "own": own, "herald": herald, "seen": seen,
+            "told": strays, "load": load() });
         writeln!(out, "{line}")?;
     }
     out.flush()?;
