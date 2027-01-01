@@ -4040,6 +4040,9 @@ impl Inner {
         self.fights.draw(
             &mut self.gpu,
             &mut self.bodies,
+            self.environment
+                .as_mut()
+                .map(|env| (self.street.people.as_slice(), &mut env.contacts)),
             elapsed_ms,
             self.clock.reduced,
         )?;
@@ -4791,9 +4794,20 @@ impl Inner {
                 avatar.street_fall(self.gpu.scene_mut(), bank, &entity, self.clock.reduced)?;
             }
             if let Some(env) = &mut self.environment {
-                let identity = crate::traffic::ground::identity(&entity.k);
-                let slot = self.street.people.iter().position(|&key| key == identity);
-                let landed = if posed_tracks { avatar.landed() } else { None };
+                // The paired director places both rigs after the second
+                // actor arrives. Its feet will replace the capsule then.
+                let paired = entity.fight.is_some() && !entity.street_free;
+                let slot = if paired {
+                    None
+                } else {
+                    let identity = crate::traffic::ground::identity(&entity.k);
+                    self.street.people.iter().position(|&key| key == identity)
+                };
+                let landed = if posed_tracks && !paired {
+                    avatar.landed()
+                } else {
+                    None
+                };
                 let tilt = entity.tilt.unwrap_or(Quaternion::IDENTITY);
                 let soles = if slot.is_some() || landed.is_some() {
                     Some(

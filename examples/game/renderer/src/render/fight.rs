@@ -2,6 +2,7 @@
 //! The regular city camera, physics and root transforms stay in place.
 use super::{sparring::status, Body, Drawn, GpuApp, HashMap, Vector3};
 use crate::sparring::{street::Stream, Bank};
+use crate::traffic::ground;
 use game_sim::mobpit::fight::Playback;
 
 /// The shared playback frame can face the opposite direction to this
@@ -78,6 +79,7 @@ impl Fights {
         &mut self,
         gpu: &mut GpuApp,
         bodies: &mut HashMap<String, Body>,
+        mut contacts: Option<(&[u64], &mut ground::Contacts)>,
         ms: f64,
         reduced: bool,
     ) -> Result<(), String> {
@@ -110,18 +112,25 @@ impl Fights {
             // Here each already has its own authoritative root, which can
             // be ahead of the pose by a tick. Subtract the corresponding
             // snapshot positions, including the travel during a throw.
-            for (i, ((avatar, pose), offset)) in [p, q]
-                .into_iter()
-                .zip(poses.iter_mut())
-                .zip(t.offsets)
-                .enumerate()
-            {
+            let actors = [(p, &a, owner.root), (q, &b, partner.root)];
+            for (i, (avatar, key, root)) in actors.into_iter().enumerate() {
                 if i == 0 && t.mobile {
                     continue;
                 }
-                pose.frame.hips -= offset;
+                let pose = &mut poses[i];
+                pose.frame.hips -= t.offsets[i];
                 avatar.street_pose(scene, pose, clock, Vector3::ZERO, t.yaw)?;
                 avatar.practice_effects(scene, pose, reduced)?;
+                if let Some((people, rows)) = &mut contacts {
+                    let identity = ground::identity(key);
+                    if let Some(slot) = people.iter().position(|&id| id == identity) {
+                        let soles = avatar.soles(scene, root)?;
+                        let node = scene.get(root).map_err(|e| e.to_string())?;
+                        let world =
+                            soles.map(|foot| foot.map(|p| node.position + node.quaternion * p));
+                        ground::soles(rows, slot, world);
+                    }
+                }
             }
         }
         Ok(())

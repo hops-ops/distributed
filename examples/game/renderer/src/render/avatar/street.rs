@@ -10,6 +10,7 @@ pub(super) struct Street {
     pub active: bool,
     pub time: f64,
     transition: Option<Transition>,
+    sleeves: [[f32; 4]; 2],
     shield: Option<(Object3D, Arc<BufferGeometry>)>,
 }
 
@@ -18,7 +19,7 @@ pub(super) struct Transition {
     hips: Object3D,
     turn: Turn,
     joints: Vec<(Object3D, Vector3, Quaternion)>,
-    expressions: Vec<(Object3D, [f64; 12])>,
+    sleeves: [[f32; 4]; 2],
 }
 
 fn roots(scene: &Scene, mount: Object3D, hips: Object3D) -> Result<(Root, Root), String> {
@@ -55,21 +56,12 @@ impl Transition {
                 Ok((id, node.position, node.quaternion))
             })
             .collect::<Result<_, String>>()?;
-        let mut expressions = Vec::new();
-        for &id in &avatar.wardrobe.shown {
-            let node = scene.get(id).map_err(error)?;
-            if node.morph_weights.len() == 14 {
-                // The final two channels describe the face and nose shape.
-                // Keep those (and all body/clothing shape keys) intact.
-                expressions.push((id, std::array::from_fn(|i| node.morph_weights[i])));
-            }
-        }
         Ok(Self {
             mount,
             hips,
             turn: Turn::new(outer.compose(inner), active),
             joints,
-            expressions,
+            sleeves: avatar.street.sleeves,
         })
     }
 }
@@ -108,19 +100,20 @@ impl Street {
         Ok(())
     }
 
-    pub(super) fn face(&self, scene: &mut Scene) -> Result<(), String> {
+    // Sleeve controls are measured before the skin splits the arm twist.
+    // Fade them over the same interval as the visible shoulder and elbow.
+    pub(super) fn sleeves(&mut self, mut next: [[f32; 4]; 2]) -> [[f32; 4]; 2] {
         if let Some(transition) = &self.transition {
-            let weight = transition.turn.weight;
-            for (id, expression) in &transition.expressions {
-                let node = scene.get_mut(*id).map_err(error)?;
-                if node.morph_weights.len() == 14 {
-                    for (target, &from) in node.morph_weights.iter_mut().zip(expression) {
-                        *target = from + (*target - from) * weight;
-                    }
-                }
+            for (target, from) in next
+                .as_flattened_mut()
+                .iter_mut()
+                .zip(transition.sleeves.as_flattened())
+            {
+                *target = from + (*target - from) * transition.turn.weight as f32;
             }
         }
-        Ok(())
+        self.sleeves = next;
+        next
     }
 
     pub(super) fn fit_shield(

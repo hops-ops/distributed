@@ -340,6 +340,73 @@ const GOOD: &str = "Hey, buddy. Who's a good one?";
 
 const TEE: &str = "Crew neck T-shirt";
 
+// Both the mixer and the paired director reset the face. Compute its named
+// movements and the lid shade together after the eyes have been posed.
+// The same arm controls drive shoulder shape keys and the denim fold shader.
+struct PoseDetails {
+    sleeves: [[f32; 4]; 2],
+    reach: f64,
+    face: crate::face::Weights,
+    build: [f64; 2],
+    lids: [f32; 4],
+}
+
+impl PoseDetails {
+    fn new(
+        scene: &Scene,
+        eye: Object3D,
+        sleeves: [[f32; 4]; 2],
+        reach: f64,
+        face: crate::face::Weights,
+        outfit: Outfit,
+    ) -> Result<Self, String> {
+        let build = [vesper::FACE, vesper::NOSE].map(|field| outfit.amount(field));
+        let gaze = scene.get(eye).map_err(error)?.quaternion * super::Vector3::Z;
+        let [upper, lower] = crate::face::lids(&face);
+        // A lowered brow comes before the lid, and is as good as a lower one.
+        let brow = 2. * face[crate::face::Move::brow_lowerer as usize];
+        let lids = [
+            upper - brow + 0.5 * build[0] + 0.2 * build[1],
+            lower + 0.5 * build[0] + build[1],
+            14.6 * gaze.y,
+            14.6 * gaze.x,
+        ]
+        .map(|v| v as f32);
+        Ok(Self {
+            sleeves,
+            reach,
+            face,
+            build,
+            lids,
+        })
+    }
+
+    fn fit(&self, features: &Features, name: &str, weights: &mut [f64]) {
+        features.pose(name, weights, &self.face, self.build);
+        if name.starts_with(TEE)
+            || name.contains("_Front_")
+            || name.starts_with("coat_")
+            || name.starts_with("VestSleeve_")
+            || name.starts_with("Tunic_")
+        {
+            // Two shape keys lift its arms, and what is sewn on goes with it.
+            // Far away it only follows the joints.
+            for (weight, arm) in weights.iter_mut().zip(&self.sleeves) {
+                *weight = self.reach * travel::lifted(arm[3]);
+            }
+        }
+    }
+
+    fn uniforms(&self, u: &mut [[f32; 4]; 16]) {
+        if u[7][0] == 2. {
+            u[10] = self.lids;
+        }
+        if u[8][3] == 32. {
+            u[10..12].copy_from_slice(&self.sleeves);
+        }
+    }
+}
+
 const CLIPS: [&str; 5] = ["Idle", "Walk", "Slash", "Combo", "Flight"];
 
 fn error(e: impl std::fmt::Display) -> String {
@@ -457,6 +524,8 @@ pub(super) struct Avatar {
 // Room animation sets up materials before both partners have been bound.
 // Sample dynamic anchors only once, after the director places the head.
 struct PairedDynamics {
+    reach: f64,
+    near: f64,
     input: crate::secondary::Drivers,
     flash: f32,
     dt: f64,
@@ -1170,8 +1239,12 @@ impl Avatar {
         };
         let scarf = outfit.kit.get(vesper::NECK) == 1;
         let flash = pose[3][0];
+        // From farther away nobody sees what a face does, and it costs the time of every key.
+        let near = 1. - super::flight::ramp(12., 16., camera_distance);
         let shape = if fighting {
             self.paired_dynamics = Some(PairedDynamics {
+                reach,
+                near,
                 input,
                 flash,
                 dt,
@@ -1196,27 +1269,23 @@ impl Avatar {
         // is in the centre. Draw nearby players' skins as a unit through
         // hand contact and release. Residents keep their own culling budget.
         let reaching = outfit.close && self.travel.visit.hands_busy();
-        // From farther away nobody sees what a face does, and it costs the time of every key.
-        let near = 1. - super::flight::ramp(12., 16., camera_distance);
-        let face = self.face.weights.map(|w| w * near);
-        let build = [vesper::FACE, vesper::NOSE].map(|field| outfit.amount(field));
-        // The shade of the lids stays with them while the eyes look around and the face
-        // blinks. The ball measures 14.6 mm.
         if let Some((point, much)) = viewer {
             self.travel.regard(scene, point, much)?;
         }
-        let [eye, _] = self.travel.eyes;
-        let gaze = scene.get(eye).map_err(error)?.quaternion * super::Vector3::Z;
-        let [upper, lower] = crate::face::lids(&face);
-        // A lowered brow comes before the lid, and is as good as a lower one.
-        let brow = 2. * face[crate::face::Move::brow_lowerer as usize];
-        let lids = [
-            upper - brow + 0.5 * build[0] + 0.2 * build[1],
-            lower + 0.5 * build[0] + build[1],
-            14.6 * gaze.y,
-            14.6 * gaze.x,
-        ]
-        .map(|v| v as f32);
+        let sleeves = if fighting {
+            sleeves
+        } else {
+            self.street.sleeves(sleeves)
+        };
+        let details = PoseDetails::new(
+            scene,
+            self.travel.eyes[0],
+            sleeves,
+            reach,
+            self.face.weights.map(|w| w * near),
+            outfit,
+        )?;
+        let features = &self.wardrobe.template.features;
         for &id in &self.wardrobe.shown {
             let mesh = scene.get_mut(id).map_err(error)?;
             if entity.kind != super::ActorKind::Resident {
@@ -1226,20 +1295,7 @@ impl Avatar {
                 // It has no keys of its own (`Wardrobe::whiskers`).
                 mesh.morph_weights.clear();
             }
-            let features = &self.wardrobe.template.features;
-            features.pose(&mesh.name, &mut mesh.morph_weights, &face, build);
-            if mesh.name.starts_with(TEE)
-                || mesh.name.contains("_Front_")
-                || mesh.name.starts_with("coat_")
-                || mesh.name.starts_with("VestSleeve_")
-                || mesh.name.starts_with("Tunic_")
-            {
-                // Two shape keys lift its arms, and what is sewn on goes with it.
-                // Far away it only follows the joints.
-                for (weight, arm) in mesh.morph_weights.iter_mut().zip(&sleeves) {
-                    *weight = reach * travel::lifted(arm[3]);
-                }
-            }
+            details.fit(features, &mesh.name, &mut mesh.morph_weights);
             if let NodeKind::Mesh(m) = &mut mesh.kind {
                 super::apply_pose(m, pose);
                 let u = &mut Arc::make_mut(&mut m.materials[0])
@@ -1262,19 +1318,11 @@ impl Avatar {
                 } else {
                     ((entity.wear >> (4 * piece as u32)) & 15) as f32
                 };
-                if u[7][0] == 2. {
-                    u[10] = lids;
-                }
                 if let Some(guides) = &shape {
                     dynamics::uniforms(guides, u, time);
                 }
-                if u[8][3] == 32. {
-                    u[10..12].copy_from_slice(&sleeves);
-                }
+                details.uniforms(u);
             }
-        }
-        if !fighting {
-            self.street.face(scene)?;
         }
         Ok(())
     }
@@ -1456,11 +1504,28 @@ impl Avatar {
         hips.z /= scale.z;
         let shield = armed.then(|| crate::sparring::shield_mount(body.arms));
         self.travel.place(scene, hips, &pose.frame)?;
+        let sleeves = self.travel.sleeves(scene)?;
         self.twist.apply(scene, shield)?;
         self.travel.mount_sword(scene, armed)?;
-        if street {
+        let sleeves = if street {
             self.street.joints(scene)?;
-        }
+            self.street.sleeves(sleeves)
+        } else {
+            sleeves
+        };
+        let outfit = self.outfit.ok_or("missing paired outfit")?;
+        let (reach, near) = self
+            .paired_dynamics
+            .as_ref()
+            .map_or((1., 1.), |frame| (frame.reach, frame.near));
+        let details = PoseDetails::new(
+            scene,
+            self.travel.eyes[0],
+            sleeves,
+            reach,
+            self.face.weights.map(|w| w * near),
+            outfit,
+        )?;
         let guides = if let Some(frame) = self.paired_dynamics.take() {
             let guides = self.dynamics.update(
                 scene,
@@ -1481,26 +1546,22 @@ impl Avatar {
         } else {
             None
         };
+        let features = &self.wardrobe.template.features;
         for id in &self.wardrobe.shown {
             let node = scene.get_mut(*id).map_err(error)?;
             if node.skin.is_some() {
                 node.frustum_culled = false;
             }
-            if let (Some((shape, time)), NodeKind::Mesh(mesh)) = (&guides, &mut node.kind) {
+            details.fit(features, &node.name, &mut node.morph_weights);
+            if let NodeKind::Mesh(mesh) = &mut node.kind {
                 let uniforms = &mut Arc::make_mut(&mut mesh.materials[0])
                     .properties_mut()
                     .vertex_uniforms;
-                dynamics::uniforms(shape, uniforms, *time);
-            }
-            if node.morph_weights.len() == 14 {
-                for (j, w) in [(1, 0.13), (2, 0.27), (8, 0.31)] {
-                    let value = &mut node.morph_weights[j];
-                    *value += (1. - *value) * pose.strain * w;
+                if let Some((shape, time)) = &guides {
+                    dynamics::uniforms(shape, uniforms, *time);
                 }
+                details.uniforms(uniforms);
             }
-        }
-        if street {
-            self.street.face(scene)?;
         }
         Ok(())
     }
