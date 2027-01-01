@@ -711,6 +711,20 @@ test('a command that a new contract refuses stays, is told of, and holds nobody 
 	assert.deepEqual(ids(kept(world)), [calls[1].commandId]);
 });
 
+test('nor where there are no locks, and the disk is read before it is known', async () => {
+	const { world, calls } = await left(
+		['todo.finish', { id: '1', done: 'yes' }],
+		['todo.create', { id: '3', title: 'new', done: 'no' }]
+	);
+	world.service.deploy(3);
+	world.online = true;
+	opened(world, { missing: ['navigator'] });
+	await world.advance(SAVED);
+	assert.deepEqual(ids(world.service.ran), [calls[1].commandId]);
+	assert.deepEqual(ids(kept(world)), [calls[0].commandId]);
+	assert.deepEqual(reports(), ['REPLICA_COMMAND_TRANSPORT_AMBIGUOUS']);
+});
+
 test('a command that takes no input any more is not sent without the one it was given', async () => {
 	const commands = new Map([['todo.clear', { hasInput: false, send: () => assert.fail('sent') }]]);
 	const caller = commandCaller(commands, async () => undefined);
