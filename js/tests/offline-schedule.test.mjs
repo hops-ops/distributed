@@ -4,6 +4,8 @@
  */
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { replicaOffline } from '../dist/replica/offline-hook.js';
+import { GraphqlWsError } from '../dist/websocket.js';
 import { macrotask } from './fixtures/fake-browser.mjs';
 import { clientPage } from './fixtures/offline-client.mjs';
 import { LIFETIME, SAVED, World } from './fixtures/offline-world.mjs';
@@ -249,20 +251,21 @@ test('only for the date of the copy does the store begin a stream anew, and in i
 	assert.deepEqual([times().length, streams], [2, 2], 'its first frame has the new date');
 	const { confirmedAt } = world.stored[0];
 	assert.ok(world.profile.clock.now() - confirmedAt < 11 * MINUTE * SECOND);
-	// If the new stream says nothing the store tries again, ever more rarely.
+	// If the new stream says nothing the store asks again, ever more rarely.
 	begins = () => undefined;
 	await world.advance(LIFETIME / 2);
 	page.tab.dispatch('online');
 	await pass(world, 10 * MINUTE);
-	const most = turns(1, 10 * MINUTE).length;
-	assert.ok(times().length - 2 <= most && streams - 2 <= most, `${times().length - 2}, ${streams - 2}`);
+	const requests = times().length - 2;
+	assert.ok(requests > 5 && requests <= turns(1, 10 * MINUTE).length, `${requests} requests`);
+	assert.equal(streams, 3, 'what the third says, whenever it does, has the new date');
 });
 
 for (const [late, what, answer] of [
 	[3, 'lost', lost],
 	[5, 'not answered', () => new Promise(() => undefined)]
 ]) {
-	test(`as rarely if its frames may not be stored, ${late} s late, and requests are ${what}`, async () => {
+	test(`once if its frames may not be stored, ${late} s late, and requests are ${what}`, async () => {
 		const world = await visited(['all', 'count']);
 		let streams = 0;
 		let begins = (push) => push();
@@ -295,8 +298,15 @@ for (const [late, what, answer] of [
 		});
 		assert.equal(page.shown('all').complete, true, 'the control: it keeps what it had');
 		const [requests, most] = [times().length - before, turns(1, 10 * MINUTE).length];
-		assert.ok(streams > 5 && streams <= most, `${streams} streams`);
-		assert.ok(requests <= most, `${requests} requests`);
+		assert.equal(streams, 1);
+		const least = what === 'lost' ? 6 : 1;
+		assert.ok(requests >= least && requests <= most, `${requests} requests`);
+		// Nor is it needed: once a frame may be stored its date is that of the stream.
+		world.service.answer = whole;
+		for (const socket of sockets) if (!socket.closed) socket.push();
+		await pass(world, 1);
+		const { confirmedAt } = world.stored.find(({ key }) => key.includes('query:all'));
+		assert.ok(world.profile.clock.now() - confirmedAt < 11 * MINUTE * SECOND);
 	});
 }
 
@@ -318,6 +328,191 @@ test('and if a live query of the same list overtakes each answer', async () => {
 	assert.equal(page.shown('all').status, 'ready', 'the control: it is answered');
 	const requests = times().length - before;
 	assert.ok(requests > 5 && requests <= turns(1, 10 * MINUTE).length, `${requests} requests`);
+});
+
+/* Nor does an application that opens the store anew. */
+
+/** At each of these seconds the page opens its store anew, with `between` in between. */
+async function opening(world, { page }, seconds, until, between) {
+	await pass(world, until, async (at) => {
+		if (!seconds.includes(at)) return;
+		page.offline.destroy();
+		if (between !== undefined) await between();
+		page.openOffline('ada');
+	});
+}
+
+for (const query of ['all', 'secrets']) {
+	test(`a store that is opened anew goes on with the schedule of a lost query: ${query}`, async () => {
+		const world = await visited();
+		const opened = asking(world);
+		opened.page.render(query);
+		const often = Array.from({ length: 300 }, (_, at) => 5 + at);
+		await opening(world, opened, often, 10 * MINUTE);
+		assert.deepEqual(opened.times(query), turns(1, 10 * MINUTE));
+	});
+}
+
+test('opened at once it shows the copy, and later than that after the next turn', async () => {
+	for (const [between, copied] of [
+		[undefined, true],
+		[() => macrotask(), false]
+	]) {
+		const world = await visited();
+		const opened = asking(world);
+		opened.page.render('all');
+		const seen = [];
+		await pass(world, 20);
+		await opening(world, opened, [0], 1, between);
+		seen.push(opened.page.shown('all').complete, opened.page.state.unconfirmed);
+		// Without a store the page asks as its copy goes, and that says nothing to the next one.
+		const without = copied ? [] : [20];
+		assert.deepEqual(opened.times(), [0, 2, 6, 14, ...without]);
+		await pass(world, 10);
+		seen.push(opened.page.shown('all').complete);
+		assert.deepEqual(seen, [copied, copied, true]);
+		assert.deepEqual(opened.times(), [0, 2, 6, 14, ...without, 30]);
+	}
+});
+
+test('an effect that opens the store and reads `unconfirmed` opens two for each lost request', async () => {
+	const world = await visited(['all', 'count', 'open']);
+	const { page, times } = asking(world);
+	let stores = 0;
+	const effect = () => {
+		stores += 1;
+		page.openOffline('ada');
+		const store = page.offline;
+		const was = store.get().unconfirmed;
+		const stop = store.subscribe(({ unconfirmed }) => {
+			if (unconfirmed === was) return;
+			queueMicrotask(() => {
+				if (page.offline !== store) return;
+				stop();
+				store.destroy();
+				effect();
+			});
+		});
+	};
+	for (const query of ['all', 'count', 'open']) page.render(query);
+	effect();
+	await pass(world, 10 * MINUTE);
+	// What was under way as the store was opened anew is sent once more.
+	const asked = ['all', 'count', 'open'].map((query) => times(query).length);
+	for (const each of asked) assert.ok(each >= 14 && each <= 15, `${each} requests`);
+	const lost = asked.reduce((sum, each) => sum + each);
+	assert.ok(stores > 14 && stores <= 2 * lost + 1, `${stores} stores`);
+});
+
+test('what was under way as a store was opened is sent once more, and then in its turns', async () => {
+	const world = await visited();
+	let network = [];
+	const { page, times } = asking(world, {
+		answer: () => new Promise((_, reject) => network.push(() => reject(new TypeError('lost'))))
+	});
+	const lose = async () => {
+		for (const end of network.splice(0)) end();
+		await arrive();
+	};
+	page.render('all');
+	await arrive();
+	for (let store = 0; store < 5; store += 1) {
+		page.openOffline('ada');
+		await lose();
+	}
+	assert.deepEqual(times(), [0, 0]);
+	// The second was lost to a store that did not see it leave: who knows where it was sent?
+	assert.equal(page.state.unconfirmed, false);
+	await pass(world, 2);
+	await lose();
+	assert.deepEqual(times(), [0, 0, 2]);
+	assert.equal(page.state.unconfirmed, true);
+});
+
+for (const [name, end] of [
+	['a sign-out', ({ page }) => page.offline.signOut()],
+	['a refusal', async ({ page }) => {
+		page.render('notes');
+		await arrive();
+		page.leave('notes');
+	}],
+	['an answer to somebody else', async ({ page }, world) => {
+		world.session = 'bob';
+		page.render('open');
+		await arrive();
+		assert.equal(page.state.reason, 'user-mismatch');
+	}],
+	['another credential', ({ client }) => client.invalidateAuthorization()],
+	['another credential while no user was named', ({ page, client }) => {
+		page.openOffline(null);
+		client.invalidateAuthorization();
+	}]
+]) {
+	test(`${name} ends the schedules for the next store too`, async () => {
+		const world = await visited();
+		const opened = asking(world, {
+			answer: (query) => {
+				if (query === 'notes') return Response.json({}, { status: 401 });
+				return query === 'all' ? lost() : undefined;
+			}
+		});
+		const { page, times } = opened;
+		page.render('all');
+		await pass(world, 20);
+		await end(opened, world);
+		page.offline.destroy();
+		await arrive();
+		const before = times().length;
+		page.openOffline(world.session);
+		await pass(world, 10);
+		const [first, ...after] = times().slice(before);
+		assert.deepEqual([first, ...after.map((at) => at - first)], [20, 2, 6]);
+	});
+}
+
+test('nor does the next store wait for a query that was answered before it opened', async () => {
+	const world = await visited();
+	let network = lost;
+	const { page, times } = asking(world, { answer: () => network() });
+	page.render('all');
+	await pass(world, 40);
+	page.offline.destroy();
+	network = () => undefined;
+	await page.refresh('all');
+	network = lost;
+	page.openOffline('ada');
+	await arrive();
+	void page.refresh('all');
+	await pass(world, 10);
+	assert.deepEqual(times().slice(-3), [40, 42, 46]);
+});
+
+test('a clock that was set back meanwhile has nothing wait for longer than a minute', async () => {
+	const world = await visited();
+	const { page, asked } = asking(world);
+	page.render('all');
+	await pass(world, 20);
+	page.offline.destroy();
+	world.profile.shifted = -LIFETIME;
+	page.openOffline('ada');
+	const before = asked.length;
+	await pass(world, MINUTE);
+	assert.equal(asked.length, before + 1);
+});
+
+test('a page may render as it hears that a store takes the place of another', async () => {
+	const world = await visited(['all', 'open']);
+	const { page, times } = asking(world);
+	page.render('all');
+	await pass(world, 1);
+	let shown;
+	page.offline.subscribe(({ status }) => {
+		if (status === 'off') shown ??= page.render('open');
+	});
+	page.openOffline('ada');
+	await pass(world, 10);
+	assert.equal(shown.get().complete, true);
+	assert.deepEqual(times('open'), [1, 3, 7]);
 });
 
 /* Leaving does not forget. */
@@ -349,6 +544,22 @@ for (const share of SHARES) {
 		});
 	}
 }
+
+test('a page that shows a query again at the moment that its copy goes asks for it once', async () => {
+	const world = await visited();
+	const { page, times } = asking(world);
+	page.render('all');
+	let was = false;
+	page.offline.subscribe(({ unconfirmed }) => {
+		if (unconfirmed === was) return;
+		was = unconfirmed;
+		// At once, as no framework does.
+		if (unconfirmed) queueMicrotask(() => page.leave('all'));
+		else page.render('all');
+	});
+	await pass(world, 10 * MINUTE);
+	assert.deepEqual(times(), turns(1, 10 * MINUTE));
+});
 
 test('a query that is shown again within its pause is as it was left', async () => {
 	const world = await visited();
@@ -402,6 +613,19 @@ test('so is one that may not be stored, and one that is lost only when it is lef
 	assert.deepEqual(times('open'), [0, 2, 6]);
 });
 
+test('what changed in a query just before it is left is saved', async () => {
+	const world = await visited(['all', 'open']);
+	const { page } = asking(world, { answer: () => undefined });
+	for (const query of ['all', 'open']) page.render(query);
+	await pass(world, 2);
+	world.service.write('ada', 'todos', '1');
+	await page.refresh('open');
+	page.leave('all');
+	await pass(world, 1);
+	const saved = world.stored.find(({ key }) => key.includes('query:all'));
+	assert.match(JSON.stringify(saved.cache), /todos\/1@1\.2/);
+});
+
 test('what changes in a query that is left is not saved', async () => {
 	const world = await visited(['all', 'open']);
 	const { page } = asking(world, { answer: () => undefined });
@@ -422,24 +646,53 @@ test('what changes in a query that is left is not saved', async () => {
 	assert.equal(saved().filter(([key, cache]) => before.get(key) !== cache).length, 2);
 });
 
-test('what is known of a query that is left is gone two pauses later, and nothing asked for it', async () => {
-	const world = await visited();
-	const { page, times } = asking(world);
-	page.render('all');
-	await pass(world, 20);
-	page.leave('all');
-	const { unconfirmed } = page.state;
-	assert.equal(unconfirmed, true, 'until its next turn');
-	await pass(world, 11);
-	assert.equal(page.state.unconfirmed, false);
-	await pass(world, 33);
-	assert.equal(page.tab.timerCount(), 0);
-	assert.deepEqual(times(), [0, 2, 6, 14]);
-	// It begins as any other.
-	page.render('all');
-	await pass(world, 7);
-	assert.deepEqual(times().slice(4).map((at) => at - times()[4]), [0, 2, 6]);
-});
+/** What the replica of a page keeps of the schedules of its queries. */
+function kept({ replica }) {
+	const door = replica[replicaOffline];
+	let turns;
+	replica[replicaOffline] = (observer) => {
+		const host = door(observer);
+		turns = host.turns;
+		return host;
+	};
+	return () => [...turns.keys()].map((key) => /query:(\w+)/.exec(key)[1]);
+}
+
+for (const query of ['all', 'secrets']) {
+	test(`the copy of a query that is left goes with its next turn, its schedule later: ${query}`, async () => {
+		const world = await visited();
+		const { page, times } = asking(world, { offline: false });
+		const known = kept(page);
+		page.openOffline('ada');
+		page.render(query);
+		await pass(world, 20);
+		page.leave(query);
+		assert.equal(page.state.unconfirmed, query === 'all', 'until its next turn');
+		await pass(world, 11);
+		assert.equal(page.state.unconfirmed, false);
+		// Its turn came while it was away, so it is asked for as it is there again.
+		await pass(world, 4 * MINUTE);
+		assert.equal(page.tab.timerCount(), 0);
+		assert.deepEqual(times(query), [0, 2, 6, 14]);
+		page.render(query);
+		await pass(world, 2 * MINUTE);
+		const back = times(query).slice(4);
+		assert.ok(back[0] - 271 <= 0.5, `${back[0]} s`);
+		assert.deepEqual(back.slice(1).map((at) => at - back[0]), [32, 92]);
+		// Later than that its schedule begins as any other, and nothing is kept of it.
+		page.leave(query);
+		await pass(world, 7 * MINUTE);
+		page.render('open');
+		page.leave('open');
+		await pass(world, 3);
+		assert.deepEqual(known(), ['open']);
+		const asked = times(query).length;
+		page.render(query);
+		await pass(world, 7);
+		const [first, ...after] = times(query).slice(asked);
+		assert.deepEqual(after.map((at) => at - first), [2, 6]);
+	});
+}
 
 for (const [name, end, reason] of [
 	['signs out', ({ page }) => page.offline.signOut(), 'signed-out'],
@@ -470,6 +723,31 @@ for (const [name, end, reason] of [
 	});
 }
 
+/* A refusal, by whatever road it comes: two more in `offline-review-9.test.mjs`. */
+
+test('a socket that was refused an older credential is no refusal, and no answer', async () => {
+	const world = await visited();
+	const sent = [];
+	const page = world.open({
+		replica: {
+			transport: {
+				fetch: async () => {
+					sent.push(Math.round((world.profile.clock.now() - start) / SECOND));
+					// As the connection says it once the credential is renewed.
+					throw new GraphqlWsError('token expired', true, 4401);
+				},
+				onAnswer: () => () => undefined
+			}
+		}
+	});
+	const start = world.profile.clock.now();
+	page.render('all');
+	await pass(world, 10);
+	assert.equal(page.state.status, 'on');
+	assert.equal(world.stored.length, 1);
+	assert.deepEqual(sent, [0, 2, 6]);
+});
+
 /** `OFFLINE_SEED` walks one seed, `OFFLINE_SEEDS` how many. */
 const seeds =
 	process.env.OFFLINE_SEED === undefined
@@ -480,7 +758,11 @@ for (const [name, options] of [
 	['no request, with a cookie', { lasting: 'requests' }],
 	['no request, with tokens', { lasting: 'requests', bearer: true }],
 	['some requests with a 503, with a cookie', { lasting: 'some' }],
-	['some requests with a 503, with tokens', { lasting: 'some', bearer: true }]
+	['some requests with a 503, with tokens', { lasting: 'some', bearer: true }],
+	['no request, with other views for the copy', { lasting: 'requests', views: true }],
+	['some with a 503, with other views', { lasting: 'some', views: true }],
+	['no request, and stores that are opened anew', { lasting: 'requests', views: true, anew: true }],
+	['some with a 503, and stores anew', { lasting: 'some', views: true, anew: true }]
 ]) {
 	test(`pages whose sockets are answered in the end, and ${name}`, async () => {
 		for (const seed of seeds) assert.equal(await walk(seed, options), undefined);

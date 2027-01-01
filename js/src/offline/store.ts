@@ -1,11 +1,15 @@
 import { backoffDelay } from '../lib/backoff.js';
 import { reportUnhandledError } from '../lib/report.js';
 import { LIVE_FAILURE_RETRY_JITTER } from '../replica/distributed-replica/constants.js';
-import { graphqlError } from '../replica/distributed-replica/helpers.js';
+import { refused } from '../replica/distributed-replica/helpers.js';
 import { reachableConfirmedState, sameScope } from '../replica/distributed-replica/hydration.js';
 import type { RenderedOperation } from '../replica/distributed-replica/types.js';
 import { materializeReplicaOperation } from '../replica/materialize.js';
-import { replicaOffline, type ReplicaOfflineHost } from '../replica/offline-hook.js';
+import {
+	replicaOffline,
+	type ReplicaOfflineHost,
+	type ReplicaOfflineTurn as Turn
+} from '../replica/offline-hook.js';
 import { runtimeRoot, type RuntimeObjectSelection } from '../replica/selection.js';
 import type { DistributedReplica, ReplicaAuthoritativeScope } from '../replica/types.js';
 import { GraphqlNetworkError } from '../request.js';
@@ -32,6 +36,11 @@ const SAVE_EVERY_MS = 500;
 const CHECK_EVERY_MS = 60_000;
 /** When the store asks for a query that has no answer that counts. */
 const ASK_AGAIN = { baseMs: 2_000, maxMs: 60_000, jitter: LIVE_FAILURE_RETRY_JITTER };
+/**
+ * How long a turn stays that came while the page did not show its query. After that a
+ * schedule that begins anew asks no more often in all than one that had gone on.
+ */
+const TURN_KEPT_MS = 5 * ASK_AGAIN.maxMs;
 /** How long a navigation may take. A browser does not say that one came to nothing. */
 const LEAVING_MS = 30_000;
 
@@ -71,15 +80,8 @@ type Watched = {
 	withdrawn: boolean;
 	/** The store has asked for it, and there is no use in asking again. */
 	asked: boolean;
-};
-
-/** When the store looks at a query next, to ask for it if it has to. */
-type Turn = {
-	/** A request for it ended without an answer, and none was admitted since. */
-	missed: boolean;
-	/** Which pause it waits for or has next, from 1: they become longer. */
-	pause: number;
-	timer: ReturnType<typeof setTimeout> | undefined;
+	/** When the store began its live stream anew, for the date of the copy. */
+	begun: number;
 };
 
 /**
@@ -111,8 +113,8 @@ export class OfflineStore implements OfflineCopy {
 	#source: Source | undefined;
 	/** The rendered queries that may be stored, and those that wait for their turn. */
 	readonly #watched = new Map<string, Watched>();
-	/** Of the same queries, and of those that were lost and may not be stored. */
-	readonly #turns = new Map<string, Turn>();
+	/** Of the same queries, and of those that were lost, here or in a store before this. */
+	#turns = new Map<string, Turn>();
 	/**
 	 * The last answer to each query that may be stored: when it was asked for, and
 	 * whether it was given to the disk. It stays when the page leaves the query: if
@@ -158,7 +160,7 @@ export class OfflineStore implements OfflineCopy {
 		const host = (replica as Partial<ReplicaOfflineHost>)[replicaOffline];
 		if (host === undefined) throw new TypeError('openOffline requires a distributed replica');
 		if (options.user === null) {
-			host(undefined);
+			host(undefined).before?.replaced();
 			this.#close('no-user');
 			return;
 		}
@@ -178,11 +180,13 @@ export class OfflineStore implements OfflineCopy {
 			admitted: (key, live) => this.#admitted(key, live),
 			failed: (error, key) => this.#failed(error, key),
 			unanswered: (error, key) => this.#unanswered(error, key),
-			waits: (key) => this.#turns.get(key)?.missed === true,
+			waits: (key) => !this.#closed && this.#turns.get(key)?.missed === true,
 			purged: () => this.#purged(),
 			replaced: () => this.#close('replaced')
 		});
-		// Whoever heard that this one takes the place of another may have opened a third.
+		this.#turns = this.#host.turns;
+		this.#host.before?.replaced();
+		// Whoever heard of that may have opened a third.
 		if (this.#closed) return;
 		try {
 			this.#start();
@@ -250,9 +254,11 @@ export class OfflineStore implements OfflineCopy {
 	/* What the replica reports. */
 
 	#rendered(key: string, operation: RenderedOperation): void {
-		if (this.#closed || !mayStore(operation, this.#models)) return;
+		if (this.#closed) return;
+		const stored = mayStore(operation, this.#models);
+		if (stored || this.#turns.has(key)) this.#askLater(key);
+		if (!stored) return;
 		this.#saveSoon();
-		this.#askLater(key);
 		if (this.#watched.has(key)) return;
 		const { artifact, variables } = operation;
 		const stop = this.#host.engine.watch(
@@ -269,14 +275,17 @@ export class OfflineStore implements OfflineCopy {
 				if (this.#tainted) this.#answers.delete(key);
 			}
 		);
+		const turn = this.#turns.get(key)!;
 		const watched: Watched = {
 			operation,
 			stop,
 			changed: true,
-			lost: 0,
+			lost: Number(turn.lost),
 			withdrawn: false,
-			asked: false
+			asked: false,
+			begun: -Infinity
 		};
+		turn.lost = false;
 		this.#watched.set(key, watched);
 	}
 
@@ -291,7 +300,8 @@ export class OfflineStore implements OfflineCopy {
 		this.#askLater(key);
 	}
 
-	#leave(key: string): void {
+	#leave(key: string, turn: Turn): void {
+		turn.lost = false;
 		this.#watched.get(key)?.stop();
 		if (this.#watched.delete(key)) this.#prune();
 	}
@@ -337,6 +347,8 @@ export class OfflineStore implements OfflineCopy {
 	#admitted(key?: string, live?: boolean): void {
 		const source = this.#source;
 		this.#source = undefined;
+		// No store is open, but the next one need not wait for this query.
+		if (this.#closed && key !== undefined && !live) this.#turns.delete(key);
 		const { scope } = this.#replica;
 		if (this.#closed || source === undefined || scope === undefined) return;
 		const watched = key === undefined ? undefined : this.#watched.get(key);
@@ -368,6 +380,7 @@ export class OfflineStore implements OfflineCopy {
 	#reached(): void {
 		if (this.#closed) return;
 		for (const watched of this.#watched.values()) watched.lost = 0;
+		for (const turn of this.#turns.values()) turn.lost = false;
 		for (const key of this.#copy.keys()) this.#watched.get(key)!.withdrawn = true;
 		this.#drop();
 	}
@@ -386,6 +399,7 @@ export class OfflineStore implements OfflineCopy {
 		watched.asked = false;
 		if (!(error instanceof GraphqlNetworkError) || this.#leaving !== undefined) return;
 		watched.lost += 1;
+		this.#turns.get(key)!.lost = watched.lost > Number(watched.withdrawn);
 		this.#fill();
 	}
 
@@ -396,19 +410,19 @@ export class OfflineStore implements OfflineCopy {
 			watched.asked = false;
 			this.#askLater(key!);
 		}
-		const code = graphqlError(error).extensions?.code;
-		if (code === 'UNAUTHENTICATED' || code === 'FORBIDDEN') {
-			this.#close('refused');
-			// A failure is in the state.
-			this.#erase(this.#options.user!).catch(() => undefined);
-		}
+		if (!refused(error)) return;
+		this.#close('refused');
+		// A failure is in the state.
+		this.#erase(this.#options.user!).catch(() => undefined);
 	}
 
 	/** Until a server answers, nobody knows whose the new credential is. */
 	#purged(): void {
 		this.#nobody = true;
 		// To another session these are other questions.
-		this.#endTurns();
+		const turns = [...this.#turns];
+		this.#turns.clear();
+		for (const [key, turn] of turns) this.#endTurn(key, turn);
 		this.#forget();
 	}
 
@@ -660,40 +674,43 @@ export class OfflineStore implements OfflineCopy {
 
 	/**
 	 * Ask for a query, if it got no answer, whether the copy has it or not, or if
-	 * one is `#owed`: only live queries ask again by themselves. After a turn with
-	 * nothing to ask for, and no answer to come, the next schedule begins anew.
+	 * one is `#owed`: only live queries ask again by themselves. `pause` is the one that
+	 * follows. After a turn with nothing to ask for, and no answer to come, the next
+	 * schedule begins anew.
+	 *
+	 * If the page has left the query, the turn is for when it shows it again, and that
+	 * may be soon, because the copy goes now: so a page that comes and goes with the
+	 * copy asks no more often than one that stays.
 	 */
-	#take(key: string, turn: Turn): void {
-		this.#endTurn(turn);
+	#take(key: string, turn: Turn, pause = turn.pause + 1): void {
 		const { rendered, ask } = this.#host;
 		const operation = rendered.get(key);
-		if (operation === undefined) return this.#pass(key, turn);
+		this.#endTurn(key, turn);
+		if (operation === undefined) return this.#forgetTurns();
+		turn.due = undefined;
 		const watched = this.#watched.get(key);
 		const owed = this.#owed(key);
 		if (!owed && !turn.missed) {
 			if (!watched?.asked) turn.pause = 1;
 			return;
 		}
-		if (owed) watched!.asked = true;
-		turn.pause += 1;
+		turn.pause = pause;
 		if (turn.missed) this.#askLater(key);
 		// A stream goes on answering to the request that opened it, so only another
-		// one renews the date of the copy.
-		ask(key, owed ? 'anew' : this.#whole(operation) ? 'quietly' : undefined);
+		// one renews the date of the copy. Once is enough, whatever becomes of its frames.
+		const anew = owed && watched!.begun <= this.#recent;
+		if (owed) watched!.asked = true;
+		if (anew) watched!.begun = this.#browser.Date.now();
+		ask(key, anew ? 'anew' : this.#whole(operation) ? 'quietly' : undefined);
 	}
 
-	/**
-	 * The page has left this query, so its turn is for whoever shows it next. That
-	 * may be because the copy goes now, so the schedule stays for one more pause: a
-	 * page that comes and goes with the copy asks no more often than one that stays.
-	 */
-	#pass(key: string, turn: Turn): void {
-		if (turn.missed) {
-			turn.missed = false;
-			turn.pause += 1;
-			this.#askLater(key);
-		} else this.#turns.delete(key);
-		this.#leave(key);
+	/** Of the queries that the page has left, what has waited for it long enough. */
+	#forgetTurns(): void {
+		const now = this.#browser.Date.now();
+		for (const [key, { missed, due, timer }] of this.#turns) {
+			if (timer !== undefined || this.#host.rendered.has(key)) continue;
+			if (!missed || due! + TURN_KEPT_MS <= now) this.#turns.delete(key);
+		}
 	}
 
 	/**
@@ -705,21 +722,25 @@ export class OfflineStore implements OfflineCopy {
 	 */
 	#owed(key: string): boolean {
 		const watched = this.#watched.get(key);
-		const recent = this.#browser.Date.now() - this.#options.lifetimeMs / 2;
 		return (
 			watched !== undefined &&
 			!watched.asked &&
 			this.#seen !== undefined &&
-			(this.#answers.get(key)?.at ?? -Infinity) <= recent &&
+			(this.#answers.get(key)?.at ?? -Infinity) <= this.#recent &&
 			this.#whole(watched.operation)
 		);
+	}
+
+	/** What was asked for up to then has to be asked for again. */
+	get #recent(): number {
+		return this.#browser.Date.now() - this.#options.lifetimeMs / 2;
 	}
 
 	/** Every schedule begins again, with a turn now: the network may take a moment. */
 	readonly #online = (): void => {
 		for (const [key, turn] of [...this.#turns]) {
-			turn.pause = 0;
-			this.#take(key, turn);
+			this.#take(key, turn, 1);
+			if (!this.#host.rendered.has(key)) this.#turns.delete(key);
 		}
 	};
 
@@ -732,30 +753,30 @@ export class OfflineStore implements OfflineCopy {
 	#askLater(key: string, missed = false): void {
 		let turn = this.#turns.get(key);
 		if (turn === undefined) {
-			this.#turns.set(key, (turn = { missed: false, pause: 1, timer: undefined }));
+			turn = { missed: false, pause: 1, due: undefined, timer: undefined, lost: false };
+			this.#turns.set(key, turn);
 		}
 		if (missed && !turn.missed) {
-			this.#endTurn(turn);
-			turn.missed = true;
+			this.#browser.clearTimeout(turn.timer);
+			Object.assign(turn, { missed, due: undefined, timer: undefined });
 		}
-		turn.timer ??= this.#browser.setTimeout(
-			() => this.#take(key, turn),
-			backoffDelay(turn.pause, { ...ASK_AGAIN, random: this.#host.random })
-		);
+		if (turn.timer !== undefined) return;
+		const now = this.#browser.Date.now();
+		turn.due ??= now + backoffDelay(turn.pause, { ...ASK_AGAIN, random: this.#host.random });
+		// No longer than the longest pause, should the clock have been set back.
+		const pause = Math.min(Math.max(turn.due - now, 0), ASK_AGAIN.maxMs);
+		turn.timer = this.#browser.setTimeout(() => this.#take(key, turn), pause);
 	}
 
 	#askAllLater(): void {
 		for (const key of this.#watched.keys()) this.#askLater(key);
 	}
 
-	#endTurn(turn: Turn): void {
+	/** What is known of a query that the page has left waits for its turn, and ends with it. */
+	#endTurn(key: string, turn: Turn): void {
 		this.#browser.clearTimeout(turn.timer);
 		turn.timer = undefined;
-	}
-
-	#endTurns(): void {
-		for (const turn of this.#turns.values()) this.#endTurn(turn);
-		this.#turns.clear();
+		if (!this.#host.rendered.has(key)) this.#leave(key, turn);
 	}
 
 	/** Queue database work; nothing runs if the database could not be opened. */
@@ -778,7 +799,17 @@ export class OfflineStore implements OfflineCopy {
 		this.#opened();
 		this.#browser.clearTimeout(this.#saveTimer);
 		this.#browser.clearTimeout(this.#leaving);
-		this.#endTurns();
+		const ended = reason === 'signed-out' || reason === 'refused' || reason === 'user-mismatch';
+		for (const [key, turn] of this.#turns) {
+			this.#browser.clearTimeout(turn.timer);
+			turn.timer = undefined;
+			// To another session these are other questions.
+			if (ended || !turn.missed) this.#turns.delete(key);
+		}
+		// A store that is opened now, and not later, shows the copy where this one did.
+		queueMicrotask(() => {
+			for (const turn of this.#turns.values()) turn.lost = false;
+		});
 		this.#browser.removeEventListener?.('visibilitychange', this.#visibilityChanged);
 		this.#browser.removeEventListener?.('online', this.#online);
 		this.#browser.removeEventListener?.('beforeunload', this.#unload);

@@ -68,9 +68,7 @@ function drawn(seed) {
  * is nothing between two requests but their own time. With three queries and no network
  * 19,644 requests in ten seconds in Chromium 149, and 6,591 in WebKit 27.2.
  */
-test('a page that opens the store anew with `unconfirmed` asks with pauses', {
-	skip: 'finding 1 of round nine: it asks without a pause'
-}, async () => {
+test('a page that opens the store anew with `unconfirmed` asks with pauses', async () => {
 	const world = await visited();
 	const { requests, answer } = counted(lost, 200);
 	const { page } = clientPage(world, { answer });
@@ -102,9 +100,7 @@ test('a page that opens the store anew with `unconfirmed` asks with pauses', {
  * everything that is no `GraphqlHttpError` counts as no answer.
  */
 for (const code of [4401, 4403]) {
-	test(`a query that a transport of its own has refused with ${code} closes the store`, {
-		skip: 'finding 2 of round nine: it counts as no answer, and the copy stays on the disk'
-	}, async () => {
+	test(`a query that a transport of its own has refused with ${code} closes the store`, async () => {
 		const world = await visited();
 		const heard = new Set();
 		const page = world.open({
@@ -165,9 +161,7 @@ const beside = async (swaps, seed) => {
 };
 const SEEDS = Array.from({ length: 12 }, (_, at) => (at + 1) * 7_919);
 
-test('a page with a view without queries for `unconfirmed` asks no more often than one that stays', {
-	skip: 'finding 3 of round nine: up to 41 times in ten minutes, and not 24'
-}, async () => {
+test('a page with a view without queries for `unconfirmed` asks no more often than one that stays', async () => {
 	for (const seed of SEEDS) {
 		const { most, times } = await beside(true, seed);
 		assert.ok(times > 2, 'the control: the views were swapped');
@@ -238,9 +232,7 @@ test('of 400 queries that a page without a network left nothing is kept', async 
 	assert.equal(page.tab.timerCount(), 0);
 });
 
-test('nor if its credential changed meanwhile', {
-	skip: 'finding 4 of round nine: they stay until the server answers'
-}, async () => {
+test('nor if its credential changed meanwhile', async () => {
 	const { left } = await browsing(({ client }, at) => {
 		if (at % 10 === 0) client.invalidateAuthorization();
 	});
@@ -266,9 +258,8 @@ test('they go once the server has answered', async () => {
  * no more than one new stream in half a lifetime.
  */
 for (const lasting of ['requests', 'some']) {
-	test(`walk 660241 with ${lasting} lost begins no stream anew in each turn`, {
-		skip: 'finding 5 of round nine: 18 streams in ten minutes, and the walk allows 2'
-	}, async () => assert.equal(await walk(660_241, { lasting }), undefined));
+	test(`walk 660241 with ${lasting} lost begins no stream anew in each turn`, async () =>
+		assert.equal(await walk(660_241, { lasting }), undefined));
 }
 
 /* What holds. */

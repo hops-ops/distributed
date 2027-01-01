@@ -34,14 +34,18 @@
  *   with a frame of a live query, for its stream may be answered while every
  *   request is lost. Nor does a page that leaves a query begin them again: what the
  *   store knows of it, the copy too, stays until its next turn, and the schedule for
- *   one more pause. So a page never asks without a pause, whatever is on its screen,
- *   what it shows instead, and whatever becomes of its other queries.
+ *   five minutes more. By then to begin anew is to ask no more often. And an
+ *   application that opens another store begins no schedule anew, but with another
+ *   credential, and after a sign-out or a refusal. So a page never asks without a
+ *   pause, whatever is on its screen, what it shows instead, and whatever becomes of
+ *   its other queries.
  *   (A 503, or another answer of no use, is an answer. A query that was never lost and
  *   got one is asked for again as without a store: once it is shown anew, or its rows
  *   change. They do when the copy of another query comes or goes, and how often that
  *   is, the schedule of the other one bounds.)
  * - The store begins a live stream anew only to renew the date of the copy, which
- *   counts from when the stream was opened, and then in the turns of its query.
+ *   counts from when the stream was opened, so once in half a lifetime, also if the
+ *   frames may not be stored: the first that may then has the new date.
  * - A request that ends without an answer in any other way, as by a timeout of the
  *   application's own `fetch`, neither shows the copy nor takes it away. Nor does
  *   one that is lost within 30 seconds after the page began to be left: WebKit
@@ -69,10 +73,12 @@
  *   live queries anew, on a new socket. What a page was told before somebody
  *   signed out is worth nothing afterwards, however slow the page is.
  *   What a page had before (the server rendered it, or the store was opened
- *   later) is asked for once more, quietly, and what it had lost before is asked
- *   for as the store opens. The first requests of a page wait
+ *   later) is asked for once more, quietly, and what it had lost before there was a
+ *   store is asked for as the first one opens. The first requests of a page wait
  *   for the epoch, at most a tenth of a second.
- * - A replica has one store: opening another ends the one before.
+ * - A replica has one store: opening another ends the one before. If it is opened at
+ *   once it shows the copy where that one did. Later than that nobody has heard what
+ *   the server answered meanwhile, so a query has to be lost once more, in its turn.
  * - A deletion is one for the whole origin: every page that finds it turns its
  *   store off for good, until the application opens one again.
  * - A query is shown only while the last request that the server answered it to
@@ -81,9 +87,9 @@
  *   device's clock: setting it back keeps the copy that much longer.
  * - A copy is no authority. What it fills in is marked stale, field by field,
  *   and `unconfirmed` until the server has answered; commands are refused till
- *   then, as without a copy, and never compute from it. A refusal (401, 403, or
- *   an answer with the code `FORBIDDEN`) deletes the copy of the user the
- *   application named, at any time.
+ *   then, as without a copy, and never compute from it. A refusal (401 or 403, 4401
+ *   or 4403 of a socket, or an answer with the code `FORBIDDEN`) deletes the copy of
+ *   the user the application named, at any time.
  * - Only what the server confirmed is stored, never a prediction, and never
  *   anything that itself came from the copy.
  * - Every tab saves for itself; of two that save one query, the last one stays.
@@ -200,8 +206,8 @@ export type OfflineCopy = Readonly<{
 
 /**
  * Keep an offline copy of `replica` for one signed-in user. Call it again when
- * the signed-in user changes. On the server it does nothing. The GraphQL URL has
- * to answer without a redirect.
+ * the signed-in user changes, and not when the state of the store does. On the
+ * server it does nothing. The GraphQL URL has to answer without a redirect.
  */
 export function openOffline(
 	replica: DistributedReplica,

@@ -18,6 +18,7 @@ import {
 import {
 	graphqlError,
 	isGraphqlFailurePayload,
+	refused,
 	replicaClientRequestExtensions,
 	stableErrors
 } from './helpers.js';
@@ -443,24 +444,27 @@ export class LiveCoordinator {
 					asked
 				);
 			}, (error: unknown) => {
-				if (!(error instanceof GraphqlHttpError)) cut = error;
+				cut = error instanceof GraphqlHttpError || refused(error) ? undefined : error;
 				throw error;
 			})
 			.catch((error: unknown) => {
 				if (this.#inFlight.get(watch.key) !== flight) return;
 				if (controller.signal.aborted) return;
 				const offline = this.#offline();
-				if (offline !== seenBy && cut instanceof GraphqlNetworkError) {
-					// It left before this store was open, and may have followed a redirect
-					// to a sign-in page, which looks the same. So it is sent once more.
-					this.#inFlight.delete(watch.key);
-					return this.fetch(watch, true, flight.quiet);
-				}
 				// The store hears why there is no answer. The page is shown what it got.
 				if (cut === undefined) offline?.failed(error, watch.key);
 				// Unless the live stream has answered meanwhile, which would fence it.
 				else if (this.#operations.generation(watch.key) === operationGeneration) {
-					offline?.unanswered(cut, watch.key);
+					// It left before this store was open, and may have followed a redirect to
+					// a sign-in page, which looks the same. So it is sent once more, in its
+					// turn if it waits for one.
+					const unseen = offline !== seenBy && cut instanceof GraphqlNetworkError;
+					const again = unseen && !offline?.waits(watch.key);
+					offline?.unanswered(unseen ? undefined : cut, watch.key);
+					if (again) {
+						this.#inFlight.delete(watch.key);
+						return this.fetch(watch, true, flight.quiet);
+					}
 				}
 				if (flight.quiet) return;
 				// The reopen owns recovery: it refreshes again once it is back.

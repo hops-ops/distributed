@@ -24,7 +24,7 @@ export type ReplicaOfflineObserver = Readonly<{
 	asked(): unknown;
 	/** A watch or retained handle of an operation began (one of maybe several). */
 	rendered(key: string, operation: RenderedOperation): void;
-	/** The last watch or retained handle of an operation ends. */
+	/** The last watch or retained handle of an operation ends: it is in `rendered` still. */
 	released(key: string): void;
 	/**
 	 * The scope and user that an answer names, before any of its rows is shown.
@@ -45,8 +45,8 @@ export type ReplicaOfflineObserver = Readonly<{
 	failed(error: unknown, key?: string): void;
 	/**
 	 * A request for `key` ended without an answer, or not all of it came, and nor has
-	 * its live stream answered since. Of one that found no network
-	 * (`GraphqlNetworkError`) only the store is told that saw it leave.
+	 * its live stream answered since. `error` says why, but not if it found no network
+	 * (`GraphqlNetworkError`) and left before this store was open.
 	 */
 	unanswered(error: unknown, key: string): void;
 	/** The store asks for this in its time, so neither a change nor a new watch does. */
@@ -57,11 +57,35 @@ export type ReplicaOfflineObserver = Readonly<{
 	replaced(): void;
 }>;
 
+/** When the store looks at a query next, to ask for it if it has to. */
+export type ReplicaOfflineTurn = {
+	/** A request for it ended without an answer, and none was admitted since. */
+	missed: boolean;
+	/** Which pause it waits for or has next, from 1: they become longer. */
+	pause: number;
+	/** When that pause ends, or has ended while the page did not show it. */
+	due: number | undefined;
+	/** While a store is open that waits for it. */
+	timer: ReturnType<typeof setTimeout> | undefined;
+	/**
+	 * The open store may show its copy for it, and so may one that is opened in its
+	 * place at once.
+	 */
+	lost: boolean;
+};
+
 export type ReplicaOfflineHost = {
 	/** Register the store of this replica, or none, in place of an earlier one. */
 	[replicaOffline](observer: ReplicaOfflineObserver | undefined): Readonly<{
+		/** That earlier one. It is to be told, and whoever hears of it may open yet another. */
+		before: ReplicaOfflineObserver | undefined;
 		engine: CacheEngine;
 		rendered: ReadonlyMap<string, RenderedOperation>;
+		/**
+		 * By operation. They outlive the store, for the network is no better because an
+		 * application opens another one, but not the credential.
+		 */
+		turns: Map<string, ReplicaOfflineTurn>;
 		/** Uniform in [0, 1): spreads what many pages would do at once. */
 		random: () => number;
 		/**

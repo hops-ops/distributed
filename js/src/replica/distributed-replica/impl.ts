@@ -61,7 +61,8 @@ import {
 	replicaOffline,
 	replicaRefused,
 	type ReplicaOfflineHost,
-	type ReplicaOfflineObserver
+	type ReplicaOfflineObserver,
+	type ReplicaOfflineTurn
 } from '../offline-hook.js';
 import { createReplicaRevalidationMatcher } from '../revalidation.js';
 import { formatReplicaIndexStaleReason } from '../index-maintenance/stale-reason.js';
@@ -185,6 +186,7 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 		(envelope: ReplicaResultEnvelope<unknown>) => void
 	>();
 	#offline: ReplicaOfflineObserver | undefined;
+	readonly #offlineTurns = new Map<string, ReplicaOfflineTurn>();
 	/** The list rules, once something that can start a layer brought them. */
 	#indexMaintenance: ReplicaIndexMaintenanceRegistry | undefined;
 	readonly #indexPlanRegistrations = new Map<
@@ -394,13 +396,13 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 	}
 
 	[replicaOffline]: ReplicaOfflineHost[typeof replicaOffline] = (observer) => {
-		// In this order: whoever hears of it may open yet another store.
 		const before = this.#offline;
 		this.#offline = observer;
-		before?.replaced();
 		return {
+			before,
 			engine: this.#engine,
 			rendered: this.#renderedOperations,
+			turns: this.#offlineTurns,
 			random: this.#random,
 			ask: (key, how) => {
 				for (const watch of this.#live.watchedOperations()) {
@@ -809,7 +811,8 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 	 * retained operations outlive it; their index plans are registered again.
 	 */
 	#purge(): void {
-		this.#offline?.purged();
+		if (this.#offline === undefined) this.#offlineTurns.clear();
+		else this.#offline.purged();
 		this.#closeAuthorizationGeneration();
 		this.#live.clearStates();
 		this.#operations.clear();

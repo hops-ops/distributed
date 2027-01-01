@@ -98,7 +98,9 @@ export function outgrown({ records, indexes }, replica) {
  * end some time after its status, or break off. `timeouts`: the `fetch` of the
  * application gives up by itself. `nested`: a store may be opened while another
  * takes the place of one. `leaves`: pages begin to be left, and stay: what is
- * lost in the 30 seconds after that is no reason to show the copy. `lasting`: in the
+ * lost in the 30 seconds after that is no reason to show the copy. `views`: pages with
+ * another view for the copy may have one without any query of theirs. `anew`: pages may
+ * open their store anew each time that `unconfirmed` changes. `lasting`: in the
  * end all requests are lost for a long time, but sockets are answered, if it is
  * `requests`, and some queries get a 503 each time, if it is `some`.
  * If it is `network`, every page has to show what the disk had for it when it opened
@@ -115,6 +117,8 @@ export async function walk(
 		timeouts = false,
 		nested = false,
 		leaves = false,
+		views = false,
+		anew = false,
 		lasting,
 		stats = {}
 	} = {}
@@ -454,7 +458,7 @@ export async function walk(
 	};
 	const store = (known, user) => {
 		const { page } = known;
-		nudge(known);
+		if (page.offline === undefined || page.state.status === 'off') nudge(known);
 		let within;
 		if (nested && page.offline !== undefined && page.state.status !== 'off' && step.chance(0.3)) {
 			// Whoever hears that the store has ended opens another at once.
@@ -476,13 +480,35 @@ export async function walk(
 			page.offline = within;
 		}
 		if (step.chance(0.5)) swap(known);
+		known.anew = anew && step.chance(0.5);
+		if (known.anew) effect(known, user);
+	};
+	/** An application whose effect opens the store and reads `unconfirmed` too. */
+	const effect = (known, user) => {
+		const { page } = known;
+		const store = page.offline;
+		const { unconfirmed: was } = store.get();
+		let again = false;
+		store.subscribe(({ unconfirmed }) => {
+			if (unconfirmed === was || again) return;
+			again = true;
+			queueMicrotask(() => {
+				if (!page.tab.alive || page.offline !== store || store.get().status === 'off') return;
+				count('opened anew');
+				store.destroy();
+				page.openOffline(user);
+				effect(known, user);
+			});
+		});
 	};
 	/**
 	 * A page that shows something else while the copy is on the screen: another view of
-	 * the same query, or one without it. The view before ends first, as effects do.
+	 * the same query, or one without it, or one without all of them. The view before
+	 * ends first, as effects do.
 	 */
-	const swap = ({ page, back }) => {
+	const swap = ({ page, back, live }) => {
 		const [query, stays] = [step.pick(WALKED), step.chance(0.5)];
+		if (views && step.chance(0.5)) return part({ page, back, live });
 		let was = page.state.unconfirmed;
 		page.offline.subscribe(({ unconfirmed }) => {
 			if (unconfirmed === was) return;
@@ -493,6 +519,28 @@ export async function walk(
 				page.leave(query);
 				if (stays || !unconfirmed) page.render(query);
 				if (!stays && !unconfirmed) back.set(query, (order += 1));
+			});
+		});
+	};
+	const part = ({ page, back, live }) => {
+		let was = page.state.unconfirmed;
+		const away = new Set();
+		page.offline.subscribe(({ unconfirmed }) => {
+			if (unconfirmed === was) return;
+			was = unconfirmed;
+			queueMicrotask(() => {
+				if (!page.tab.alive) return;
+				count('parted');
+				for (const query of unconfirmed ? page.queries : away) {
+					if (unconfirmed) {
+						away.add(query);
+						page.leave(query);
+					} else {
+						page.render(query, { live: live.has(query) });
+						back.set(query, (order += 1));
+					}
+				}
+				if (!unconfirmed) away.clear();
 			});
 		});
 	};
@@ -663,7 +711,7 @@ export async function walk(
 			}
 			if (world.online) continue;
 			const { copy, stored } = world;
-			if (page.offline?.get().status !== 'on' || copy?.user !== user) continue;
+			if (page.offline?.get().status !== 'on' || copy?.user !== user || known.anew) continue;
 			const { scope } = page.replica;
 			if (scope === undefined && known.changed) continue;
 			if (scope !== undefined && scope.authorizationGeneration !== copy.scope.authorizationGeneration) continue;
