@@ -62,8 +62,9 @@ At most `GraphqlEngineBuilder::live_concurrency` live executions (default
 8) run at once per engine: first reads, refreshes and catch-ups together.
 Reads that answer a change [at once](#when-a-live-read-executes) go first.
 First reads, and those that execute at a tick, wait behind them; every eighth
-execution is one of theirs, so they always advance. Within each of the two,
-whoever has waited longest is next.
+execution is one of theirs, so they always advance. These two take turns, so a
+crowd of new clients holds up no read that is open, and the other way round.
+Within each of the three, whoever has waited longest is next.
 
 Of the reads that wait, up to 32 with the same SQL execute as one statement,
 each with its own binds and a result column of its own, in one snapshot. Large
@@ -165,7 +166,9 @@ These reads execute for each change to a table, not to a row:
   a declared index (`#[index]`), and, through a join table, when one leads with
   the join table's target column. **Declare that index** for a policy such as
   `rel("members", col("user_id").eq(claim("x-user-id")))`: `#[index]` on
-  `user_id`. Without it the read executes for each change to the two tables.
+  `user_id`. Without it the read executes for each change to the two tables,
+  and never [at once](#when-a-live-read-executes), not even for a row that it
+  shows.
 - A root list with an `offset`, for its own table: a row before the page moves
   it. Its nested relationships are still routed by row.
 - A scan past the budget above, for its own table. The read's other scans are
@@ -179,15 +182,23 @@ These reads execute for each change to a table, not to a row:
 ### When a live read executes
 
 **At once**, and then at most every 25ms while such changes keep coming, for a
-change that writes a row of the read's own: one that the last result holds, or
-that meets the row policy for certain, and that no crowd wakes for.
+change to a row that the reader certainly sees, unless a crowd wakes for it. By
+the last result, that is
 
-**At its next tick** for every other change that wakes it. Ticks are 100 to
-200ms apart, 150ms on average, at instants that no change moves and nobody can
-foretell. So such a change is answered after 0 to 200ms: 76ms on average, or
-150ms if it is made as soon as the last one is answered. However many come, a
-read executes for them at most once every 100ms. Reads with the same SQL have
-the same ticks, to execute together; others have others. They are the changes
+- a row that it shows or counts, whatever became of it;
+- a row that it does not show but that leads to one of these: the membership by
+  which the reader sees a post, or the row of a join table;
+- a new row that meets its table's row policy for certain and, below another
+  row, is tied to one of these.
+
+**At its next tick** for every other change that wakes it. There is one tick in
+every 150ms, 110 to 190ms after the last, and no change moves it. So such a
+change is answered after 0 to 190ms: 76ms on average, or 150ms if it is made as
+soon as the last one is answered. However many come, the executions for them
+begin 100ms apart or more (but for one that ends unfinished, see below); when a
+busy engine begins one late, the read may pass over its next tick for that.
+Reads with the same SQL have the same ticks, to execute together; others have
+others. The changes that wait for one are those
 
 - that no claim value singles reads out for, so that every read under the
   policy wakes: the role has no row policy, the policy admits the row to
@@ -197,42 +208,66 @@ the same ticks, to execute together; others have others. They are the changes
 - to a table that wakes the read [as a whole](#which-commits-execute-a-live-read):
   a root list with an `offset`, a relationship condition without an index;
 - to a row of which the engine cannot tell whether the reader may see it: the
-  policy has a condition that is left to the database, such as `like`;
-- to a row that only decides what the reader sees: of a join table, or of a
-  table that a relationship condition looks in, such as a membership.
+  policy has a condition that is left to the database, such as `like`, or asks
+  that a related row is *not* there;
+- to a row that leads to nothing that the last result shows. So a new
+  membership, or a new row of a join table, shows what it leads to after a tick.
 
-While the read waits for its tick, a change to a row of its own is still
-answered at once, with all that was committed before it.
+While the read waits for its tick, or executes at it, a change that is answered
+at once still is, with all that was committed before it. The execution for the
+tick then ends unfinished. There is one exception: a change that waits may have
+taken a row from the reader that the last result shows, or that led to one.
+Until it is answered the last result says nothing for certain, and every later
+change waits with it.
 
 #### What the time of a frame tells
 
 A subscriber must not learn that a row was written that they may not see. Such
 a commit sends them no frame, and it does not move the next one: ticks stay
-where they are, and the 25ms count from the last execution for a row of the
-read's own, not from one that another commit caused. What is left is that the
-server did work:
+where they are, a change that is answered at once waits for no execution that
+another one caused, and the 25ms count from the last execution for a row that
+the reader certainly sees. What is left is that the server did work:
 
-- A read executes once at a time. A change that comes while it executes for
-  such a commit waits for the end of that, so never longer than it takes: some
-  milliseconds as a rule, and four `statement_timeout`s if every attempt runs
-  out of time. One that is answered at a tick is late only if the end is after
-  that tick, and then until the next one.
-- An execution shows what is committed when its statement begins, a little
-  after the tick: once the read has its turn among the `live_concurrency` and a
-  connection. A change that is committed by then, but that the engine hears of
-  after the tick, would else wait for the next one. An execution for such a
-  commit shows it, up to 200ms sooner. That can happen to a change in the few
-  milliseconds around a tick, or in the 25ms before it if another process
-  commits it. Whoever tries to bring it about must guess the tick: it comes at
-  any instant of 50ms.
+- An execution shows what is committed when its statement begins. That is a
+  little after the tick, once the read has its turn among the
+  `live_concurrency` and a connection. A change that waits for ticks and is
+  committed in between would else be answered at the next one. If a hidden
+  commit came since the last tick, the read executes, and shows it up to 190ms
+  sooner. The same goes for the 25ms before a tick if another process commits
+  the change, since the engine may not have heard of it.
+
+  A client can try to bring that about with a change of its own. It can learn
+  from its frames when each 150ms begin, and so that the tick comes in the first
+  40ms of them. It cannot learn when in these 40ms: that is drawn by a secret of
+  the process. So if the statement begins 2ms after the tick, one try in twenty
+  tells whether there was a hidden commit in the last 190ms, and the others
+  tell nothing. Each subscription with other SQL has other ticks, and so is
+  another try at the same commit: what hides it is that a try costs a
+  subscription, not that it cannot succeed.
+- An execution for a hidden commit that begins more than 10ms after its tick, or
+  takes more than 100ms, can make the read pass over its next tick. A change that
+  waits for that one is then answered one tick later, or as soon after the
+  execution as its ticks allow.
+- A database goes on with a statement for a moment after its execution has
+  ended unfinished. Until then its connection is taken, which matters to the next
+  one if the pool has no other.
 - Executions of other reads, and the turns of a crowd of more than 4,096, take
-  time from everybody's.
+  time from everybody's. Two frames of one client that are due at the same
+  moment come in the order in which their reads were opened, but how far apart
+  depends on what else the server does, and with more than one thread so may
+  their order.
+- A change that does not say which rows it wrote, such as a rebuild, or a
+  receiver that lagged, may have taken a row from the reader too. It leaves the
+  rest certain all the same: else every rebuild would show in when the reader's
+  own changes are answered. So if it did take one, a write to that row before the
+  next tick is answered at once.
 
 This is about rows. A commit to a row that the subscriber does see, which
 changes only a column that they may not read or nothing at all, still counts as
-one to a row of their own. It sends no frame (unless the row's revision is sent,
-which says so), but the read executes at once for it. So the next change is
-answered up to 25ms later, and one that waits for a tick up to 200ms sooner.
+one to a row that they see. So does one to a membership of theirs. It sends no
+frame (unless the row's revision is sent, which says so), but the read executes
+at once for it. So the next change is answered up to 25ms later, and one that
+waits for a tick up to 190ms sooner.
 
 ### How a commit reaches the engine
 
