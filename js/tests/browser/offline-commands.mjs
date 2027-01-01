@@ -90,6 +90,9 @@ await withOrigin(async (world) => {
 		}, change);
 		await page.close();
 	};
+	/** Both of its queries are on the disk. */
+	const stored = (page) => until('it is stored', async () =>
+		(await page.evaluate(() => disk())).queries?.length === 2);
 	const settled = (client, page) => until('nothing is kept, predicted or different', async () => {
 		if ((await kept(page)).some(({ refused }) => refused === undefined)) return false;
 		if ((await page.evaluate((ids) => predicted(ids), [...client.issued.keys()])).length > 0) return false;
@@ -148,7 +151,8 @@ await withOrigin(async (world) => {
 			client.trouble = 0;
 			client.givenUp = new Set();
 			client.loses = () => dice.chance(client.trouble);
-			await open(client);
+			// Without a copy a page that has no network knows nobody, and takes no command.
+			await stored(await open(client));
 		}
 		let number = 0;
 		const does = {
@@ -220,7 +224,8 @@ await withOrigin(async (world) => {
 		}
 		for (const client of walkers) await settled(client, client.pages[0]);
 
-		const counts = { issued: 0, ran: 0, rejected: 0 };
+		const counts = { issued: 0, ran: 0, didNotRun: 0 };
+		const told = {};
 		for (const client of walkers) {
 			const [page] = client.pages;
 			const ran = new Map();
@@ -232,8 +237,9 @@ await withOrigin(async (world) => {
 				const state = data.commandStatus.state.toLowerCase();
 				const heard = client.heard.get(commandId) ?? [];
 				counts.issued += 1;
+				for (const code of heard) told[code] = (told[code] ?? 0) + 1;
 				if (['rejected', 'unknown'].includes(state)) {
-					counts.rejected += 1;
+					counts.didNotRun += 1;
 					// Who gives up, and leaves the page, has nobody to tell.
 					const gone = state === 'unknown' && client.givenUp.has(commandId);
 					assert.ok(gone || heard.some((code) => TOLD.includes(code)), `nobody heard of ${name} ${commandId}, ${state}: ${heard}`);
@@ -260,7 +266,7 @@ await withOrigin(async (world) => {
 			}
 			// The same from the disk.
 			const answer = await page.evaluate(() => canonical());
-			await until('it is stored', async () => JSON.stringify(await page.evaluate(() => disk())).includes('"queries"'));
+			await stored(page);
 			await wait(1_500);
 			await close(client, page);
 			await connect(client, false);
@@ -269,6 +275,6 @@ await withOrigin(async (world) => {
 			assert.deepEqual(await copy.evaluate(() => canonical()), answer);
 			await client.context.close();
 		}
-		console.log(`seed ${seed}:`, counts, `waiting at the end: ${waiting}`, met, `${Date.now() - begun} ms`);
+		console.log(`seed ${seed}:`, counts, told, `waiting at the end: ${waiting}`, met, `${Date.now() - begun} ms`);
 	}
 });
