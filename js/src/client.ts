@@ -49,6 +49,10 @@ export type DistributedSessionSource = Readonly<{
 	 * requests fail with its error. It is asked again after a delay that grows
 	 * from 1 s to 30 s, and at once on a notification or `invalidateAuthorization()`.
 	 * `onAuthError` is told once after each delay, not when one of these has it asked.
+	 *
+	 * Give the same credential until there is a reason for another: each other one is
+	 * another session. A source that gives another one each time is treated as one that
+	 * rejects.
 	 */
 	getAuth(): GqlAuth | Promise<GqlAuth>;
 	/**
@@ -354,6 +358,14 @@ const refusedForNow = () =>
 		{ retryable: true }
 	);
 
+/**
+ * With another credential the page asks for everything again, and for the credential as
+ * well. If it gets yet another one so soon (answers may be slow), this often in a row, it
+ * would never come to rest.
+ */
+const SOON_MS = 10_000;
+const TOO_MANY_IN_A_ROW = 2;
+
 function createAuthorizationFence(
 	source: DistributedSessionSource,
 	invalidate: () => void,
@@ -392,6 +404,9 @@ function createAuthorizationFence(
 	const rejections = newPace();
 	/** Between the renewals of credentials that are refused, until there is one from elsewhere. */
 	let renewals = newPace();
+	/** When there was another credential last, and how many in a row came soon after one. */
+	let changedAt = -Infinity;
+	let inARow = 0;
 	/** Between those of these delays that are cut short. */
 	const cuts = newPace();
 	/** The session whose credential was renewed last: what comes after it is what that gave. */
@@ -434,7 +449,17 @@ function createAuthorizationFence(
 		delay(cuts, 1);
 		return true;
 	};
-	const ask = (): Promise<GqlAuth> => {
+	/** There is no credential to send. The source is asked again later. */
+	const rejected = (error: unknown): void => {
+		// Whoever is told may be who has it asked `now`, each time they are told.
+		if (rejects() || disposed) return;
+		current = undefined;
+		wait(error, delay(rejections, 1), invalidate);
+		onAuthError?.(error);
+	};
+	/** `now`: somebody said that there may be another one. */
+	const ask = (now = false): Promise<GqlAuth> => {
+		const begun = scheduler.now();
 		const candidate = (async () => {
 			// Capture the credential and its independent server transfer together,
 			// synchronously at notification time. A queued read would observe a
@@ -447,12 +472,24 @@ function createAuthorizationFence(
 			const { auth, transfer } = await candidate;
 			const next = snapshotAuthCredential(auth);
 			if (latest !== undefined && !sameAuthCredential(latest, next)) {
-				// Somebody signed in, or another tab has renewed it.
-				if (!renewing && session !== renewedIn) {
+				const renewed = renewing || session === renewedIn;
+				if (!renewed) {
+					// Somebody signed in, or another tab has renewed it.
 					renewals = newPace();
 					another();
 				}
 				session += 1;
+				inARow = !renewed && !now && begun - changedAt < SOON_MS ? inARow + 1 : 0;
+				changedAt = scheduler.now();
+				if (inARow >= TOO_MANY_IN_A_ROW) {
+					inARow = 0;
+					latest = next;
+					const error = new Error(
+						'getAuth gives another credential each time it is asked, and each is taken for another session'
+					);
+					rejected(error);
+					throw error;
+				}
 			}
 			latest = next;
 			sessions.set(next, session);
@@ -491,17 +528,12 @@ function createAuthorizationFence(
 			if (waiting !== undefined) throw waiting.error;
 		}
 		try {
-			const auth = await ask();
+			const auth = await ask(now);
 			// It may reject every other time, so that does not end each delay.
 			if (now && rejects() && !disposed && mayCut()) endWait();
 			return auth;
 		} catch (error) {
-			// Whoever is told may be who has it asked `now`, each time they are told.
-			if (!rejects() && !disposed) {
-				current = undefined;
-				wait(error, delay(rejections, 1), invalidate);
-				onAuthError?.(error);
-			}
+			rejected(error);
 			throw error;
 		}
 	};
@@ -537,7 +569,8 @@ function createAuthorizationFence(
 						renewing = false;
 					}
 				},
-		onAuthError
+		// Of what `rejected` it has been told.
+		(error) => waiting?.error !== error && onAuthError?.(error)
 	);
 	const renewNow = async (credential: GqlAuth): Promise<boolean> => {
 		const renewed = await renewOnce(credential);

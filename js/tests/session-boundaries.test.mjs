@@ -831,6 +831,134 @@ for (const [what, { loses = false, same = false, most }] of Object.entries({
 	});
 }
 
+/*
+ * A source that gives another token each time it is asked. Each is taken for another
+ * session, so the page drops everything and asks again, and for the token too. It is told
+ * why it never comes to rest, and goes on after the delays of a source that rejects.
+ */
+const NEVER_SETTLES = /^getAuth gives another credential each time it is asked/;
+
+/**
+ * `getAuth` gives each token so many `times`, and takes so many milliseconds, until the
+ * source has `settled` on one, which the server does not refuse.
+ */
+function unsettledPage({ times = 1, takes = 0, refuses = false, ...options } = {}) {
+	const source = { asked: 0, told: [], settled: undefined };
+	const page = renewingPage(() => refuses && source.settled === undefined, {
+		onAuthError: (error) => source.told.push(error.message),
+		getAuth: async () => {
+			source.asked += 1;
+			// A page that asks without end is stopped here.
+			if (source.asked > 2_000) return new Promise(() => undefined);
+			const accessToken = `token-${source.settled ?? Math.ceil(source.asked / times)}`;
+			if (takes > 0) {
+				// The client asks as it is made, before there is a page.
+				await undefined;
+				await new Promise((resolve) => page.scheduler.setTimeout(resolve, takes));
+			}
+			return { accessToken };
+		},
+		...options
+	});
+	return { page, source };
+}
+
+for (const [what, options] of Object.entries({
+	'two queries': { queries: [Todos, Other] },
+	'a live query': { live: true },
+	'two live queries': { queries: [Todos, Other], live: true },
+	'a slow source': { queries: [Todos, Other], takes: 300 },
+	'a slow network': { live: true, times: 2, late: 4_000 },
+	'one that gives each token twice': { queries: [Todos, Other], live: true, times: 2 },
+	'a server that refuses each': { refuses: true },
+	'a server that refuses each, and each token twice': { refuses: true, times: 2 },
+	'a server that refuses each, and each token three times': { refuses: true, times: 3 }
+})) {
+	test(`a source that never settles is reported, and asked after growing delays: ${what}`, async () => {
+		for (const random of [0, 1 - Number.EPSILON]) {
+			const { page, source } = unsettledPage({ ...options, random });
+			// After three credentials.
+			await page.scheduler.advance(3 * (options.takes ?? 0) + 2 * (options.late ?? 0));
+			assert.ok(source.asked <= 20, `asked ${source.asked} times while no time passed`);
+			const { data, status, errors } = page.watches[0].get();
+			assert.deepEqual([data.todos, status], [undefined, 'error']);
+			assert.match(errors[0].message, NEVER_SETTLES);
+			await page.scheduler.advance(10 * MINUTE);
+			const { length } = source.told;
+			assert.ok(length >= 15 && length <= MOST_TOLD, `told ${length} times`);
+			assert.deepEqual(source.told.filter((message) => !NEVER_SETTLES.test(message)), []);
+			assert.ok(source.asked <= 12 * length, `asked ${source.asked} times`);
+			for (const { document } of page.watches.map(({ artifact }) => artifact)) {
+				const sent = page.requests.filter(({ query }) => query === document).length;
+				assert.ok(sent <= 3 * MOST_TOLD, `${sent} requests`);
+			}
+			// Once it does settle it is as good as any other.
+			source.settled = 9_999;
+			await page.scheduler.advance(31_000 + 2 * (options.late ?? 0));
+			assert.equal(page.requests.at(-1).token, 9_999);
+			assert.equal(page.watches[0].get().data.todos[0].title, 'ada/todo');
+		}
+	});
+}
+
+test('also if the application answers each report by having it asked', async () => {
+	for (const how of ['notifies', 'invalidates']) {
+		const sign = signingIn();
+		const { page, source } = unsettledPage({
+			queries: [Todos, Other],
+			subscribe: sign.subscribe,
+			random: 1 - Number.EPSILON,
+			onAuthError: (error) => {
+				source.told.push(error.message);
+				setImmediate(() => how === 'notifies' ? sign.signIn(page, 0) : page.client.invalidateAuthorization());
+			}
+		});
+		await page.scheduler.advance(10 * MINUTE);
+		const { length } = source.told;
+		assert.ok(length >= 20 && length <= 2 * MOST_TOLD, `told ${length} times`);
+		assert.ok(source.asked <= 12 * length, `asked ${source.asked} times`);
+	}
+});
+
+test('a token that is another one now and then is used at once', async () => {
+	const source = signingIn();
+	const told = [];
+	const page = renewingPage(() => false, { ...source, onAuthError: (error) => told.push(error) });
+	const [watch] = page.watches;
+	const isShown = () =>
+		assert.deepEqual([watch.get().status, page.requests.at(-1).token], ['ready', page.token]);
+	const found = async () => {
+		page.token += 1;
+		void watch.refresh().catch(() => undefined);
+		await arrive();
+		isShown();
+	};
+	await arrive();
+	// Nobody says so, and a request finds out.
+	for (let turn = 1; turn <= 50; turn += 1) {
+		await page.scheduler.advance(10_000);
+		await found();
+		// Another one right after that is no reason to doubt the source.
+		if (turn % 2 === 0) await found();
+		if (turn % 2 === 0) await page.scheduler.advance(10_000);
+	}
+	// Somebody does say so.
+	for (let turn = 1; turn <= 10; turn += 1) {
+		await source.signIn(page, page.token + 1);
+		isShown();
+	}
+	assert.deepEqual(told, []);
+});
+
+test('tokens that `renew` obtains are not taken for those of a source that never settles', async () => {
+	const told = [];
+	const page = renewingPage(() => true, { onAuthError: (error) => told.push(error) });
+	await page.scheduler.advance(10 * MINUTE);
+	assert.ok(page.renewed.length > 20);
+	assert.deepEqual(told, []);
+	assert.equal(page.watches[0].get().errors[0].message, 'the service refuses each credential that is renewed');
+});
+
 /* What happens while the third renewal or a later one waits, and what does not. */
 
 /** What a source is that notifies: `page.signIn(token)`, a number, and then it does. */
@@ -846,6 +974,26 @@ function signingIn(options = {}) {
 		}
 	};
 }
+
+test('nor is there a renewal without a delay if each gives two credentials, and says so', async () => {
+	const source = signingIn();
+	const page = renewingPage(() => true, {
+		...source,
+		late: 50,
+		renew: async () => {
+			page.renewed.push(page.scheduler.time);
+			// Each is read, and the renewal is over before the answer to either.
+			for (let turn = 0; turn < 2; turn += 1) {
+				void source.signIn(page, page.token + 1);
+				await new Promise((resolve) => setImmediate(resolve));
+			}
+		}
+	});
+	await page.scheduler.advance(10 * MINUTE);
+	assert.ok(page.renewed.length > 20, 'the control: it goes on');
+	assert.ok(page.renewed.length <= MOST_REFUSED, `renewed ${page.renewed.length} times`);
+	assert.equal(page.requests.length, 2 * page.renewed.length + 1, 'each token is tried once');
+});
 
 test('what was shown goes with the refusal, not after the wait, and the page hears why', async () => {
 	let blocked = false;

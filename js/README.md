@@ -562,6 +562,16 @@ told once after each delay, and not when such a call has the source asked in vai
 When `getAuth` rejects while a refused request (401) is being renewed, that request
 fails with `UNAUTHENTICATED`.
 
+`getAuth` has to settle. It is called for each request, and another credential than the
+last one is another session: what is on screen is dropped and asked for again, with a
+call of `getAuth` each. So a source that mints a token on each call would have the page
+ask without end. When a third credential in a row comes less than 10 s after the one
+before it, and no renewal or notification brought it, the client treats that as a
+`getAuth` that rejects, with the error "getAuth gives another credential each time it is
+asked, and each is taken for another session". The same delays follow. In ten minutes
+that is at most 138 requests for a query. Once the source gives the same credential
+again, the page works after the next delay. Keep a token until it is about to expire.
+
 The same delays apply between the calls of `renew` when the service refuses each
 credential that it obtains. The first two are made at once, and the next ones after
 pauses of 1, 2, 4, 8, 16 and then 30 s, each shorter by a random share of up to half.
