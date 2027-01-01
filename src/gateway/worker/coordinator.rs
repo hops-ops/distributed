@@ -47,17 +47,18 @@ impl WorkerDeliveryOptions {
         // Bound retained wire payload independently of the native defaults.
         // Parsed JSON, credentials and runtime socket overhead require additional
         // headroom; this is a payload budget, not the platform heap limit.
+        // Of a live group there are at once: the frames in a queue (the history is
+        // among them), one more that a consumer's channel holds, one that is being
+        // sent, and the last two of the upstream; each with its payload and that as
+        // text. What changed is counted when a frame has it ([`LiveFrame::bytes`]).
         let snapshots = self.snapshots.map_or(0, |l| l.bytes);
         let flights = self
             .coalescing
             .map_or(0, |l| l.groups.saturating_mul(l.response_bytes));
         let live = self.live.map_or(0, |l| {
             l.groups
-                .saturating_mul(
-                    l.queue_frames
-                        .saturating_add(l.history_frames)
-                        .saturating_add(2),
-                )
+                .saturating_mul(l.queue_frames.saturating_add(4))
+                .saturating_mul(2)
                 .saturating_mul(l.frame_bytes)
         });
         if snapshots.saturating_add(flights).saturating_add(live) > 16 * 1024 * 1024 {
@@ -251,7 +252,9 @@ impl WorkerCoordinator {
             .cloned()
             .unwrap_or_else(|| serde_json::json!({}));
         let source = super::live_transport::source(origin.clone(), live_path, init);
-        let admission = origin.validate(&value).await?;
+        let mut read = value.clone();
+        let differences = take_differences(&mut read);
+        let admission = origin.validate(&read).await?;
         let lifetime = origin.options.limits.websocket_lifetime_ms;
         let ack_timeout = origin.options.limits.read_timeout_ms;
         let lease = match admission {
@@ -262,7 +265,7 @@ impl WorkerCoordinator {
                     .ok_or_else(|| worker::Error::RustError("live coordinator absent".into()))?;
                 // Sharing is an optimization. A full registry, or a group this
                 // consumer cannot join, means this consumer runs alone.
-                live.join(admission, value.clone(), freshness, source.clone())
+                live.join(admission, read, differences, freshness, source.clone())
                     .ok()
             }
             Admitted::Bypass => None,
@@ -276,146 +279,18 @@ impl WorkerCoordinator {
                 return Ok(());
             }
         };
-        match lease {
-            Some(mut lease) => {
-                worker::wasm_bindgen_futures::spawn_local(async move {
-                    let run = async {
-                        loop {
-                            enum Event {
-                                Frame(
-                                    std::result::Result<
-                                        Option<Rc<super::live::WorkerFrame>>,
-                                        LiveEnd,
-                                    >,
-                                ),
-                                Client(std::result::Result<serde_json::Value, String>),
-                            }
-                            let event = match futures_util::future::select(
-                                Box::pin(lease.next()),
-                                Box::pin(socket.next()),
-                            )
-                            .await
-                            {
-                                futures_util::future::Either::Left((frame, _)) => {
-                                    Event::Frame(frame)
-                                }
-                                futures_util::future::Either::Right((client, _)) => {
-                                    Event::Client(client)
-                                }
-                            };
-                            let frame = match event {
-                                Event::Frame(frame) => frame,
-                                Event::Client(Ok(value)) => {
-                                    match WsProtocol::TransportWs.decode_client(value) {
-                                        Ok(ClientFrame::Ping(payload)) => {
-                                            let _ = socket.send(&ws::pong(payload));
-                                            continue;
-                                        }
-                                        _ => return,
-                                    }
-                                }
-                                Event::Client(Err(_)) => return,
-                            };
-                            let frame = match frame {
-                                Ok(Some(frame)) => frame,
-                                Ok(None) => {
-                                    let _ = socket.send(&serde_json::json!({"type":"complete"}));
-                                    return;
-                                }
-                                Err(end) => {
-                                    let _ = socket.send(
-                                        &serde_json::json!({"type":"error","payload":end.code()}),
-                                    );
-                                    return;
-                                }
-                            };
-                            if socket
-                                .send(&serde_json::json!({"type":"next","payload":frame.payload()}))
-                                .is_err()
-                            {
-                                return;
-                            }
-                            // Standard GraphQL ping/pong provides a delivery credit on
-                            // workerd, whose WebSocket API has no bufferedAmount.
-                            let nonce = uuid::Uuid::now_v7().to_string();
-                            if socket
-                                .send(&ws::ping(serde_json::json!({"gatewayDeliveryAck":nonce})))
-                                .is_err()
-                            {
-                                return;
-                            }
-                            let acknowledged = {
-                                let ack = wait_ack(&mut socket, &nonce, ack_timeout);
-                                matches!(
-                                    futures_util::future::select(
-                                        Box::pin(ack),
-                                        Box::pin(lease.interrupted())
-                                    )
-                                    .await,
-                                    futures_util::future::Either::Left((Ok(()), _))
-                                )
-                            };
-                            if !acknowledged {
-                                let _ = socket
-                                    .ws
-                                    .close(Some(1013), Some(LiveEnd::ResetRequired.code()));
-                                return;
-                            }
-                        }
-                    };
-                    let _ = super::timer::deadline(std::time::Duration::from_millis(lifetime), run)
-                        .await;
-                });
-            }
-            None => {
-                worker::wasm_bindgen_futures::spawn_local(async move {
-                    let run = async {
-                        let Ok(mut stream) = source(value).await else {
-                            return;
-                        };
-                        loop {
-                            let frame = {
-                                let result = futures_util::future::select(
-                                    Box::pin(stream.next()),
-                                    Box::pin(socket.next()),
-                                )
-                                .await;
-                                match result {
-                                    futures_util::future::Either::Left((frame, _)) => frame,
-                                    _ => return,
-                                }
-                            };
-                            let Some(frame) = frame else {
-                                break;
-                            };
-                            let Ok(frame) = frame else {
-                                let _ = socket
-                                    .ws
-                                    .close(Some(1013), Some(LiveEnd::ResetRequired.code()));
-                                return;
-                            };
-                            if socket
-                                .send(&serde_json::json!({"type":"next","payload":frame}))
-                                .is_err()
-                            {
-                                return;
-                            }
-                            let nonce = uuid::Uuid::now_v7().to_string();
-                            if socket
-                                .send(&ws::ping(serde_json::json!({"gatewayDeliveryAck":nonce})))
-                                .is_err()
-                                || wait_ack(&mut socket, &nonce, ack_timeout).await.is_err()
-                            {
-                                return;
-                            }
-                        }
-                        let _ = socket.send(&serde_json::json!({"type":"complete"}));
-                    };
-                    let _ = super::timer::deadline(std::time::Duration::from_millis(lifetime), run)
-                        .await;
-                });
-            }
-        }
+        worker::wasm_bindgen_futures::spawn_local(async move {
+            let run = async {
+                let alone = match lease {
+                    Some(lease) => shared(&mut socket, lease, ack_timeout).await,
+                    None => true,
+                };
+                if alone {
+                    independent(&mut socket, source, value, ack_timeout).await;
+                }
+            };
+            let _ = super::timer::deadline(std::time::Duration::from_millis(lifetime), run).await;
+        });
         Ok(())
     }
     pub(super) fn capabilities(&self) -> DeliveryCapabilities {
@@ -767,6 +642,97 @@ impl Flights {
     }
 }
 
+/// Hand the frames of a shared read on. True when there are none, because it
+/// cannot be shared: the consumer then needs an upstream of its own.
+async fn shared(
+    socket: &mut super::socket::Socket,
+    mut lease: super::live::LiveLease,
+    ack_timeout: u64,
+) -> bool {
+    use futures_util::future::{select, Either};
+    loop {
+        let event = match select(Box::pin(lease.next()), Box::pin(socket.next())).await {
+            Either::Left((frame, _)) => Either::Left(frame),
+            Either::Right((client, _)) => Either::Right(client),
+        };
+        let frame = match event {
+            Either::Left(Ok(Some(frame))) => frame,
+            Either::Left(Ok(None)) => {
+                let _ = socket.send(&serde_json::json!({"type":"complete"}));
+                return false;
+            }
+            Either::Left(Err(LiveEnd::Alone)) => return true,
+            Either::Left(Err(end)) => {
+                let _ = socket.send(&serde_json::json!({"type":"error","payload":end.code()}));
+                return false;
+            }
+            Either::Right(client) => {
+                let client = client.map(|client| WsProtocol::TransportWs.decode_client(client));
+                let Ok(Ok(ClientFrame::Ping(payload))) = client else {
+                    return false;
+                };
+                let _ = socket.send(&ws::pong(payload));
+                continue;
+            }
+        };
+        let text = lease.text(frame);
+        let sent = Box::pin(deliver(socket, &text, ack_timeout));
+        let acknowledged = matches!(
+            select(sent, Box::pin(lease.interrupted())).await,
+            Either::Left((Ok(()), _))
+        );
+        if !acknowledged {
+            reset(socket);
+            return false;
+        }
+    }
+}
+/// Hand the frames of a consumer's own upstream on.
+async fn independent(
+    socket: &mut super::socket::Socket,
+    source: super::live::LiveSourceFactory,
+    request: serde_json::Value,
+    ack_timeout: u64,
+) {
+    use futures_util::future::{select, Either};
+    let Ok(mut stream) = source(request).await else {
+        return;
+    };
+    loop {
+        let frame = match select(Box::pin(stream.next()), Box::pin(socket.next())).await {
+            Either::Left((frame, _)) => frame,
+            Either::Right(_) => return,
+        };
+        match frame {
+            Some(Ok(frame)) => {
+                let sent = deliver(socket, &frame.to_string(), ack_timeout).await;
+                if sent.is_err() {
+                    return;
+                }
+            }
+            Some(Err(_)) => return reset(socket),
+            None => break,
+        }
+    }
+    let _ = socket.send(&serde_json::json!({"type":"complete"}));
+}
+fn reset(socket: &super::socket::Socket) {
+    let code = LiveEnd::ResetRequired.code();
+    let _ = socket.ws.close(Some(1013), Some(code));
+}
+/// Send one payload, which is JSON text, and wait for the credit to send the
+/// next: workerd's WebSocket API has no bufferedAmount, and standard GraphQL
+/// ping/pong provides one.
+async fn deliver(
+    socket: &mut super::socket::Socket,
+    payload: &str,
+    ack_timeout: u64,
+) -> std::result::Result<(), String> {
+    socket.send_text(&format!(r#"{{"type":"next","payload":{payload}}}"#))?;
+    let nonce = uuid::Uuid::now_v7().to_string();
+    socket.send(&ws::ping(serde_json::json!({"gatewayDeliveryAck":nonce})))?;
+    wait_ack(socket, &nonce, ack_timeout).await
+}
 async fn wait_ack(
     socket: &mut super::socket::Socket,
     nonce: &str,

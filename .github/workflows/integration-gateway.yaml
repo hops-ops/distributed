@@ -128,8 +128,8 @@ jobs:
       - name: Verify embedded and remote GraphQL protocols
         run: 'cargo test -p distributed --no-default-features --features gateway-graphql-native,sqlite --test gateway --test graphql --test repositories -- gateway_graphql:: gateway_graphql_operation:: graphql_causal_transport:: graphql_query_protocol:: graphql_identity:: graphql_sqlite:: sqlite_repository::'
 
-      - name: Verify the portable delivery state machines and WS codec
-        run: 'cargo test -p distributed --no-default-features --features gateway --lib gateway::'
+      - name: Verify the portable delivery state machines, WS codec and difference reader
+        run: 'cargo test -p distributed --no-default-features --features gateway --lib -- gateway:: graphql::difference::'
       - name: Verify native query cancellation, expiry and deadlines
         run: cargo test -p distributed --no-default-features --features gateway-graphql-native,sqlite --lib gateway::native::flight::tests
       - name: Verify native live driver teardown and reset delivery
@@ -211,6 +211,8 @@ jobs:
         run: 'cargo test --no-default-features --features gateway-graphql-native,sqlite --test graphql graphql_query_protocol::load::separate_origin_and_client_savings -- --ignored --nocapture'
       - name: Prove actual DO coordination, SQL reduction, restart and cancellation
         run: 'cargo test --no-default-features --features gateway-graphql-native,sqlite --test graphql graphql_query_protocol::worker_ -- --ignored --nocapture --test-threads=1'
+      - name: Review the relayed differences behind workerd
+        run: 'GATEWAY_REVIEW=worker cargo test --no-default-features --features gateway-graphql-native,sqlite --test graphql sqlite::gateway_review:: -- --nocapture'
       - uses: actions/upload-artifact@v4
         if: always()
         with:

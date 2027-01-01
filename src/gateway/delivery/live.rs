@@ -4,6 +4,7 @@ use super::{
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
 
 /// Authenticated live operation identity and initial replay requirements.
@@ -34,21 +35,8 @@ impl LiveKey {
             freshness.bind(&admission.identity)?;
         }
         let mut base = request.clone();
-        if let Some(extensions) = base
-            .get_mut("extensions")
-            .and_then(serde_json::Value::as_object_mut)
-        {
-            if let Some(distributed) = extensions
-                .get_mut("distributed")
-                .and_then(serde_json::Value::as_object_mut)
-            {
-                distributed.remove("resume");
-                distributed.remove("differences");
-                if distributed.is_empty() {
-                    extensions.remove("distributed");
-                }
-            }
-        }
+        take(&mut base, "resume");
+        take(&mut base, "differences");
         let base = OperationKey::from_origin(&admission.identity, &base)?
             .as_str()
             .to_owned();
@@ -81,6 +69,25 @@ impl LiveKey {
         self.base == other.base && self.initial == other.initial
     }
 }
+
+/// Take `member` out of a request's protocol extension, and with it an
+/// extension that then says nothing: another client leaves that out.
+fn take(request: &mut serde_json::Value, member: &str) -> Option<serde_json::Value> {
+    let extensions = request.get_mut("extensions")?.as_object_mut()?;
+    let protocol = extensions.get_mut("distributed")?.as_object_mut()?;
+    let value = protocol.remove(member);
+    if protocol.is_empty() {
+        extensions.remove("distributed");
+    }
+    value
+}
+/// Take out of a consumer's request whether it asks for differences. How it
+/// wants its frames is not part of what it reads, so whoever reads the same can
+/// share it, and is admitted for the same.
+pub fn take_differences(request: &mut serde_json::Value) -> bool {
+    take(request, "differences") == Some(true.into())
+}
+
 /// Bounded per-coordinator and per-consumer live resources.
 #[derive(Clone, Copy, Debug)]
 pub struct LiveLimits {
@@ -168,7 +175,7 @@ fn rest(object: &serde_json::Value, path: &[&str]) -> String {
 }
 
 /// Full origin frame, including every causal observation and checkpoint.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct LiveFrame {
     payload: serde_json::Value,
     bytes: usize,
@@ -181,6 +188,19 @@ pub struct LiveFrame {
     identity: super::OriginIdentity,
     operation: String,
     evidence: Vec<super::Minimum>,
+    charge: Option<Charge>,
+}
+/// What a frame adds to the bytes that the frames of its coordinator hold, for
+/// as long as anybody has it: a group, or a consumer that moved to another.
+#[derive(Debug)]
+struct Charge {
+    held: Arc<AtomicUsize>,
+    bytes: usize,
+}
+impl Drop for Charge {
+    fn drop(&mut self) {
+        self.held.fetch_sub(self.bytes, Ordering::Relaxed);
+    }
 }
 impl LiveFrame {
     /// Validate exact origin authority and any supplied floors before fan-out.
@@ -233,6 +253,7 @@ impl LiveFrame {
             identity: admission.identity.clone(),
             operation: admission.operation.clone(),
             evidence,
+            charge: None,
         };
         if !frame.satisfies(admission, freshness) {
             return Err(DeliveryError::Ineligible);
@@ -270,9 +291,26 @@ impl LiveFrame {
     pub fn payload(&self) -> &serde_json::Value {
         &self.payload
     }
-    /// The length of the payload as text.
+    /// The most bytes of text that it holds: the payload, all of it again once
+    /// somebody is sent that, and what changed.
     pub fn bytes(&self) -> usize {
-        self.bytes
+        let changes = self.since.as_ref().map_or(0, |(_, changes)| changes.len());
+        2 * self.bytes + changes
+    }
+    /// Count it in `held`, or refuse it when that is then more than `limit`.
+    pub(super) fn charge(
+        mut self,
+        held: &Arc<AtomicUsize>,
+        limit: usize,
+    ) -> Result<Self, DeliveryError> {
+        let bytes = self.bytes();
+        let before = held.fetch_add(bytes, Ordering::Relaxed);
+        let held = held.clone();
+        self.charge = Some(Charge { held, bytes });
+        if before.saturating_add(bytes) > limit {
+            return Err(DeliveryError::Unavailable);
+        }
+        Ok(self)
     }
     /// The full payload as text for one consumer: as its `number`th frame when
     /// it counts them, which one that asked for differences does.
@@ -324,13 +362,41 @@ impl LiveFrame {
     }
 }
 
+/// What one consumer of a shared read was sent, as far as it says what the next
+/// frame can be to it.
+#[derive(Debug)]
+pub struct LiveSent {
+    /// How many frames, for a consumer that asked for differences.
+    frames: Option<u64>,
+    last: Option<Arc<LiveFrame>>,
+}
+impl LiveSent {
+    /// Nothing yet.
+    pub fn new(differences: bool) -> Self {
+        Self {
+            frames: differences.then_some(0),
+            last: None,
+        }
+    }
+    /// What the consumer is sent for `frame`, the next one: what changed since
+    /// the last one it was sent, if it asked for that and this is known, or all
+    /// of it. Only its number is this consumer's own.
+    pub fn text(&mut self, frame: Arc<LiveFrame>) -> String {
+        let Some(frames) = &mut self.frames else {
+            return frame.complete(None);
+        };
+        *frames += 1;
+        let last = self.last.replace(frame.clone());
+        last.and_then(|last| frame.difference(&last, *frames))
+            .unwrap_or_else(|| frame.complete(Some(*frames)))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
 
-    /// What a coordinator retains of a frame is its payload, which is what
-    /// `bytes` is for: a Worker, which sends that, has a budget of those.
     #[test]
     fn a_frame_is_held_as_text_only_once_somebody_is_sent_all_of_it() {
         let identity = super::super::OriginIdentity {
@@ -358,7 +424,6 @@ mod tests {
         let shared = |limit| LiveFrame::from_origin(&admission, payload.clone(), None, limit);
         assert_eq!(shared(length - 1).unwrap_err(), DeliveryError::Unavailable);
         let last = Arc::new(shared(length).unwrap());
-        assert_eq!(last.bytes(), length);
         let frame = shared(length).unwrap().follows(&last, "}}}".into());
         assert!(frame.same_frame(&last));
         assert!(frame.difference(&last, 2).is_some());

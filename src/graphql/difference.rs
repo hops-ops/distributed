@@ -287,5 +287,7 @@ pub fn follow(
     }))
 }
 
+#[cfg(test)]
+mod corpus;
 #[cfg(all(test, feature = "graphql"))]
 mod tests;

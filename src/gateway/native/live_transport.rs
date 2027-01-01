@@ -4,7 +4,7 @@ use super::{
     proxy, NativeDelivery, NativeInner, RequestContext,
 };
 use crate::gateway::{
-    delivery::{mark_connection, FreshnessContext, LiveEnd},
+    delivery::{mark_connection, take_differences, FreshnessContext, LiveEnd},
     graphql::ws::{self, ClientFrame, Operations, ServerFrame, WsProtocol},
     BindingKind, Forwarding, GraphqlCapabilities, GraphqlExecutor,
 };
@@ -607,8 +607,6 @@ async fn operation(
         },
         None => None,
     };
-    // How this client wants its frames is not part of what it reads, so whoever
-    // reads the same can share it.
     let mut read = payload.clone();
     let differences = take_differences(&mut read);
     let admission = super::delivery::validate(
@@ -683,27 +681,6 @@ async fn operation(
             }
         }
     }
-}
-/// Take out of `request` whether it asks for differences, and with it a protocol
-/// extension that then says nothing: another client leaves that out.
-fn take_differences(request: &mut serde_json::Value) -> bool {
-    let extensions = request
-        .get_mut("extensions")
-        .and_then(serde_json::Value::as_object_mut);
-    let Some(extensions) = extensions else {
-        return false;
-    };
-    let protocol = extensions
-        .get_mut("distributed")
-        .and_then(serde_json::Value::as_object_mut);
-    let Some(protocol) = protocol else {
-        return false;
-    };
-    let asked = protocol.remove("differences") == Some(true.into());
-    if protocol.is_empty() {
-        extensions.remove("distributed");
-    }
-    asked
 }
 fn origin_unavailable() -> serde_json::Value {
     serde_json::json!({"errors":[{"message":"origin unavailable"}]})
