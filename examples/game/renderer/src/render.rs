@@ -1239,6 +1239,15 @@ impl PitRenderer {
             .map_err(|e| JsValue::from_str(&e))
     }
 
+    /// Optional materials still waiting for a frame in which to be prepared.
+    pub fn warming(&self) -> bool {
+        self.inner
+            .borrow()
+            .environment
+            .as_ref()
+            .is_some_and(|env| env.probes.pending())
+    }
+
     #[wasm_bindgen(js_name = setReducedMotion)]
     pub fn set_reduced_motion(&self, reduced: bool) {
         let mut inner = self.inner.borrow_mut();
@@ -6012,10 +6021,10 @@ impl Inner {
                         .values()
                         .any(|r| !r.layout.city.is_empty() || !r.parking.0.is_empty()))
             {
-                Some(env.prepare_road(&mut self.gpu, &self.avatar_program)?)
-            } else {
-                None
+                env.prepare_road(&mut self.gpu, &self.avatar_program)?;
             }
+            env.probes.advance(&mut self.gpu)?;
+            None
         } else {
             self.training.as_mut().and_then(|site| site.warmup.take())
         };
@@ -6064,6 +6073,9 @@ impl Inner {
         let probes = [warmup, self.pet_warmup.take(), self.avatar_warmup.take()];
         for group in probes.into_iter().flatten() {
             self.gpu.dispose(group).map_err(|err| err.to_string())?;
+        }
+        if let Some(env) = &mut self.environment {
+            env.probes.retire(&mut self.gpu)?;
         }
         result?;
         self.record_presentation(camera.projection);

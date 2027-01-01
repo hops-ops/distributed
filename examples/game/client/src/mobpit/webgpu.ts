@@ -145,6 +145,7 @@ type PitView = FightRenderer & HabitatRenderer & PiecesView & EarthView & FaunaV
 	setMotionDebug(enabled: boolean): void;
 	spareShaders(): void;
 	prepareMore(): void;
+	warming(): boolean;
 	setCompanionBuilder(build: ReturnType<typeof companionBuilder>): void;
 	prepareCompanion(kind: number): void;
 	stageTerrain(seed: number, x: number, y: number, heights: Float32Array): boolean;
@@ -2291,7 +2292,7 @@ function start({ view: initial, glue, loadAvatars, terrain, mount, soil }: Await
 		},
 		performance: report,
 		feel: () => ({
-			complete: complete(activeDevice),
+			complete: !remounting && !view.warming() && complete(activeDevice),
 			pacing: pacing.stats(),
 			ride: rideTimings.stats(),
 			trauma: trauma.value,

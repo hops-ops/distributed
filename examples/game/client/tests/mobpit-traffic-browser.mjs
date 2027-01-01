@@ -290,6 +290,7 @@ test('a utility pole falls on contact, the collision sounds once and the dents s
 function observeRoadMaterials() {
 	const modules = new WeakMap();
 	window.roadShaders = [];
+	window.roadFrames = new Set();
 	const device = GPUDevice.prototype;
 	const compile = device.createShaderModule, build = device.createRenderPipeline, aside = device.createRenderPipelineAsync;
 	device.createShaderModule = function (descriptor) {
@@ -298,7 +299,7 @@ function observeRoadMaterials() {
 		if (match) modules.set(module, match[1]);
 		return module;
 	};
-	const translated = descriptor => {
+	const translated = (descriptor, frame) => {
 		// Droplet deformation only appears in the vertex module. Dust
 		// shares the forest lighting helper in its fragment module.
 		let material = modules.get(descriptor.vertex?.module) ?? modules.get(descriptor.fragment?.module);
@@ -308,15 +309,21 @@ function observeRoadMaterials() {
 			if (descriptor.vertex.entryPoint !== 'vs_main_206') return;
 			material += '/' + (descriptor.primitive?.frontFace ?? 'ccw');
 		}
-		if (material) window.roadShaders.push(material);
+		if (material) {
+			window.roadShaders.push(material);
+			window.roadFrames.add(frame);
+		}
 	};
 	device.createRenderPipeline = function (descriptor) {
-		translated(descriptor);
+		translated(descriptor, document.timeline.currentTime);
 		return build.call(this, descriptor);
 	};
 	device.createRenderPipelineAsync = async function (descriptor) {
+		// Count the frame that requested a translation, even if the browser
+		// resolves several unrelated promises together later.
+		const frame = document.timeline.currentTime;
 		const pipeline = await aside.call(this, descriptor);
-		translated(descriptor);
+		translated(descriptor, frame);
 		return pipeline;
 	};
 }
@@ -329,6 +336,8 @@ test('the market car drives over the city limit, locks its wheels, parks on the 
 		await board(page, 121, 'Car');
 		await page.waitForFunction(() => window.mobpit.feel().complete);
 		const prepared = await page.evaluate(() => window.roadShaders);
+		const frames = await page.evaluate(() => window.roadFrames.size);
+		assert.ok(frames >= 5, `road materials requested in only ${frames} frames as play began`);
 		assert.deepEqual([...new Set(prepared)].sort(),
 			['fall_hash', 'frond', 'plant_flex', 'puff_age', 'sea_runup', 'splash_up', 'sunbeam', 'surf_hash', 'tyre_slot',
 				'vesper_fibers/ccw', 'vesper_fibers/cw']);
