@@ -34,6 +34,7 @@ import {
 	replicaCommandCaller,
 	replicaCommandFreshness,
 	replicaCommandIndexMaintenance,
+	replicaCommandIssuedIn,
 	replicaCommandDirectProjection,
 	replicaCommandLayerHeld,
 	replicaCommandProjectionDelta,
@@ -106,7 +107,7 @@ export type ReplicaCommandAuthorityHost = DistributedReplica & {
 	readonly [replicaCommandLayerHeld]?: (commandId: string) => boolean;
 	readonly [replicaCommandCaller]?: (caller: ReplicaCommandCaller) => void;
 	readonly [replicaCommandQueue]?: ReplicaCommandQueue | undefined;
-	readonly [replicaCommandSession]?: (envelope: DistributedProtocolEnvelope) => void;
+	readonly [replicaCommandSession]?: (envelope: DistributedProtocolEnvelope) => boolean;
 };
 
 /** Issues a command by its name, as the application did before the page was loaded again. */
@@ -115,7 +116,7 @@ export type ReplicaCommandCaller = Readonly<{
 	call(
 		name: string,
 		input: unknown,
-		options: Required<Pick<ReplicaCommandCallOptions<unknown>, 'commandId' | 'signal'>>
+		options: IssuedCommandOptions
 	): Promise<unknown>;
 	preload(): Promise<void>;
 }>;
@@ -124,6 +125,8 @@ export type ReplicaCommandCaller = Readonly<{
 export type ReplicaCommandSend = Readonly<{
 	/** What it was prepared under. */
 	scope: ReplicaAuthoritativeScope;
+	/** Those it changes, as far as its preparation tells, by a key each. */
+	rows: readonly string[];
 	/** Resolves once what was dispatched before for the same rows has settled. */
 	ready: Promise<unknown>;
 	/** The same, but for those that are kept: what is on the disk has an order of its own. */
@@ -139,20 +142,23 @@ export type ReplicaCommandSend = Readonly<{
 
 /** What the offline store does with the commands that are issued while it is open. */
 export type ReplicaCommandQueue = Readonly<{
+	/** Whom the application has opened the store for. */
+	user: string;
 	/**
 	 * Settles as `run` does. But while a command is kept, and its preparation ends
 	 * because the authority for it does, it is run again in time, with the input
-	 * that was kept. `signal` ends such a run, in place of the one of the `options`.
+	 * that was kept, and one that is not kept once. `signal` ends such a run, and
+	 * `session` is the one it is for, in place of those of the `options`.
 	 */
 	issue<T>(
-		options: Readonly<{ commandId: string; signal?: AbortSignal }>,
+		options: IssuedCommandOptions,
 		input: unknown,
-		run: (input: unknown, signal?: AbortSignal) => Promise<T>
+		run: (input: unknown, signal?: AbortSignal, session?: ReplicaCommandSession) => Promise<T>
 	): Promise<T>;
 	/**
 	 * Keep a prepared command, whose prediction is shown. What this returns sends it
-	 * in its turn, and answers only with what settles it. `undefined`: it is not one
-	 * to keep.
+	 * in its turn, and answers only with what settles it. `undefined`: it goes as
+	 * without a store.
 	 */
 	keep(
 		prepared: ReplicaPreparedCommand<unknown, unknown>,
@@ -441,10 +447,23 @@ export interface ReplicaCommandRuntime<
 	dispose(): void;
 }
 
+/**
+ * Whose session a command was issued in (`lib/session.ts`): of a `user` in their `tenant`,
+ * or, if the server had named nobody, the one of this `generation`.
+ */
+export type ReplicaCommandSession = Pick<ReplicaAuthoritativeScope, 'user' | 'tenant'> &
+	Readonly<{
+		generation?: number;
+		/** Nor had it answered at all: whose it has to be then; `null`: nobody has said. */
+		expects?: string | null;
+	}>;
+
+/** The options of a call, and the session that it stays in, whatever it waits for. */
+export type IssuedCommandOptions = ReplicaCommandCallOptions<unknown> &
+	Readonly<{ commandId: string; [replicaCommandIssuedIn]: ReplicaCommandSession }>;
+
 export type CapturedAuthority = Readonly<{
 	generation: number;
-	user: string | undefined;
-	tenant: string | undefined;
 	scope: ReplicaAuthoritativeScope;
 	trustedPresets: readonly DistributedTrustedPreset[];
 	signal?: AbortSignal;

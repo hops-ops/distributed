@@ -20,7 +20,7 @@ import {
 import { runtimeRoot, type RuntimeObjectSelection } from '../replica/selection.js';
 import type { DistributedReplica, ReplicaAuthoritativeScope } from '../replica/types.js';
 import { GraphqlNetworkError } from '../request.js';
-import { ASK_AGAIN, CommandQueue, type Waiting } from './commands.js';
+import { ASK_AGAIN, CommandQueue, type Left, type Waiting } from './commands.js';
 import {
 	OfflineDatabase,
 	randomName,
@@ -57,8 +57,8 @@ const LEAVING_MS = 30_000;
  * what one has still to write is there when the next one reads.
  */
 const works = new WeakMap<DistributedReplica, Promise<void>>();
-/** Whether the last store of a replica has left commands that none has read since. */
-const left = new WeakMap<DistributedReplica, { value: boolean }>();
+/** What the stores of a replica have left on the disk that none has read since. */
+const left = new WeakMap<DistributedReplica, { commands: Left[] }>();
 
 /**
  * What the disk said to this page last, and it writes as long as that is so.
@@ -261,8 +261,9 @@ export class OfflineStore implements OfflineCopy {
 
 	#queue(opened: Promise<void>): CommandQueue {
 		const replica = this.#replica;
-		if (!left.has(replica)) left.set(replica, { value: false });
+		if (!left.has(replica)) left.set(replica, { commands: [] });
 		return new CommandQueue({
+			user: this.#options.user!,
 			left: left.get(replica)!,
 			browser: this.#browser,
 			name: this.#name,
@@ -289,8 +290,10 @@ export class OfflineStore implements OfflineCopy {
 					this.#save();
 					return true;
 				}),
-			keep: (command) =>
-				this.#ask((database, head) => database.keep(head, { ...command, ...this.#session! })),
+			keep: (command, begins) =>
+				this.#ask(async (database, head) =>
+					begins() ? database.keep(head, command) : 'withdrawn'
+				),
 			take: async (sends) => {
 				const session = this.#session;
 				if (session === undefined) return undefined;
@@ -332,8 +335,10 @@ export class OfflineStore implements OfflineCopy {
 	#adopt(): void {
 		const commands = this.#kept?.filter(this.#mine);
 		if (commands === undefined) return;
-		if (this.#session !== undefined) this.#commands!.adopt(commands);
-		else if (commands.length > 0) left.get(this.#replica)!.value = true;
+		if (this.#session !== undefined) return this.#commands!.adopt(commands);
+		left.get(this.#replica)!.commands = commands
+			.filter(({ refused }) => refused === undefined)
+			.map((session) => ({ session, rows: undefined }));
 	}
 
 	get(): OfflineState {
@@ -355,6 +360,8 @@ export class OfflineStore implements OfflineCopy {
 		let deleted: readonly KeptCommand[] | undefined;
 		try {
 			deleted = supported(this.#browser) ? await this.#erase(this.#options.user, false) : [];
+			const rest = left.get(this.#replica);
+			if (rest) rest.commands = rest.commands.filter(({ session }) => session.user !== this.#options.user);
 		} finally {
 			for (const { commandId, sent, refused } of deleted ?? []) {
 				if (refused !== undefined && this.#commands?.tells(commandId)) continue;
@@ -710,7 +717,8 @@ export class OfflineStore implements OfflineCopy {
 	/** For another authority, or because the rows have changed that something is computed from. */
 	#prepareAnew(): void {
 		this.#commands!.restart();
-		this.#host.lend(this.#lent);
+		const { scope, trustedPresets, user, tenant } = this.#lent ?? {};
+		this.#host.lend(scope && { scope: { ...scope, user, tenant }, trustedPresets: trustedPresets! });
 		this.#commands!.prepare();
 	}
 
@@ -1126,7 +1134,9 @@ async function abandon(
 ): Promise<void> {
 	for (const [commandId, { reject, kept }] of waiting) {
 		const had = await kept;
-		const stays = there?.some((command) => command.commandId === commandId) ?? had;
+		// One that was refused is the one before it, which it was to replace.
+		const stays =
+			there?.some((one) => one.commandId === commandId && (had || one.refused === undefined)) ?? had;
 		// Another page has deleted it, and knows more, or the disk never had it.
 		const gone = had ? 'REPLICA_COMMAND_TRANSPORT_AMBIGUOUS' : 'REPLICA_COMMAND_ABORTED';
 		reject(

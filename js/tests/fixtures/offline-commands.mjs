@@ -188,7 +188,7 @@ export class CommandService extends Service {
 		if (this.role === 'guest') return refuse('FORBIDDEN');
 		const fields = artifact.input.definition.fields.map((field) => field.name);
 		if (fields.some((field) => input[field] === undefined)) return refuse('BAD_REQUEST');
-		const failure = this.fails(name, input);
+		const failure = this.fails(name, input, commandId);
 		const attempted = failure === 'INTERNAL' || failure === 'crash';
 		if (failure !== undefined && !attempted) return refuse(failure);
 		const asked = canonicalJson([name, this.contract, input]);

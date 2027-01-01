@@ -3,7 +3,7 @@ import {
 	type DistributedCommandMetadata,
 	type DistributedProtocolEnvelope
 } from '../../protocol.js';
-import { sameScope, sameSession } from '../distributed-replica/hydration.js';
+import { sameScope } from '../distributed-replica/hydration.js';
 import { compareCodeUnits } from '../../lib/compare-code-units.js';
 import { matchReplicaTrustedPresetInventory } from '../commands/presets.js';
 import { prepareReplicaCommandWithTrustedPresets } from '../commands/prepare.js';
@@ -55,6 +55,7 @@ import {
 } from './lib/transport.js';
 import { defineBoundCommand, freezeCommandTree } from './lib/binding.js';
 import { commandCaller, sendCommand, type SendCommands } from './lib/sent.js';
+import { assertCommandSession, commandSession, mayRepeat } from './lib/session.js';
 import { requireStatusEnvelope, validateStatusProgression } from './lib/status.js';
 import { ReplicaCommandRuntimeError } from './errors.js';
 import {
@@ -62,6 +63,7 @@ import {
 	replicaCommandCaller,
 	replicaCommandFreshness,
 	replicaCommandIndexMaintenance,
+	replicaCommandIssuedIn,
 	replicaCommandProjectionDelta,
 	replicaCommandQueue,
 	replicaCommandReadRecord,
@@ -72,6 +74,7 @@ import {
 } from './symbols.js';
 import type {
 	CapturedAuthority,
+	IssuedCommandOptions,
 	CommandEntry,
 	CommandStatusTracker,
 	PendingProjection,
@@ -571,6 +574,7 @@ export function createReplicaCommandRuntime<
 		const unkept = Promise.all(predecessors.map((predecessor) => predecessor.unkept));
 		let released = false;
 		return Object.freeze({
+			keys,
 			wait: Promise.all(predecessors.map((predecessor) => predecessor.last)),
 			/** What a kept one waits for: the queue orders it against the others that are. */
 			unkept,
@@ -779,10 +783,14 @@ export function createReplicaCommandRuntime<
 		}
 	};
 
-	const currentAuthority = (): CapturedAuthority => {
+	const assertAlive = (): void => {
 		if (disposed) {
 			throw new ReplicaCommandRuntimeError('REPLICA_COMMAND_DISPOSED');
 		}
+	};
+
+	const currentAuthority = (): CapturedAuthority => {
+		assertAlive();
 		const snapshot = authoritySnapshot();
 		const scope = snapshot.scope;
 		if (
@@ -800,8 +808,6 @@ export function createReplicaCommandRuntime<
 		);
 		return Object.freeze({
 			generation: snapshot.generation,
-			user: scope.user,
-			tenant: scope.tenant,
 			scope: cloneScope(scope),
 			trustedPresets: matched.values,
 			...(snapshot.signal === undefined ? {} : { signal: snapshot.signal })
@@ -1282,7 +1288,7 @@ export function createReplicaCommandRuntime<
 	const invoke = async <TInput, TOutput>(
 		artifact: ReplicaCommandArtifact<TInput, TOutput>,
 		input: TInput,
-		callOptions: ReplicaCommandCallOptions<TOutput>
+		callOptions: IssuedCommandOptions
 	): Promise<ReplicaCommandReceipt<TOutput>> => {
 		let unkept: Unkept<TInput> | undefined;
 		try {
@@ -1293,24 +1299,19 @@ export function createReplicaCommandRuntime<
 			 * decides by them. It has the same id, so it runs once, whatever became of it
 			 * before. Not for another user or tenant, and not a third time.
 			 */
-			if (
-				disposed ||
-				unkept === undefined ||
-				!(error instanceof ReplicaCommandRuntimeError) ||
-				(error.code !== 'REPLICA_COMMAND_SCOPE_INVALIDATED' &&
-					error.code !== 'REPLICA_COMMAND_TRANSPORT_AMBIGUOUS')
-			) {
+			if (disposed || unkept === undefined || !mayRepeat(error)) throw error;
+			const { authority, input: sent } = unkept;
+			if (authoritySnapshot().generation === authority.generation) throw error;
+			const session = commandSession(authority, undefined);
+			try {
+				assertCommandSession(session, currentAuthority(), callOptions.commandId);
+			} catch {
 				throw error;
 			}
-			const { generation, scope } = authoritySnapshot();
-			if (
-				generation === unkept.authority.generation ||
-				scope?.user === undefined ||
-				!sameSession(scope, unkept.authority)
-			) {
-				throw error;
-			}
-			return await dispatchCommand(artifact, unkept.input as TInput, callOptions);
+			return await dispatchCommand(artifact, sent as TInput, {
+				...callOptions,
+				[replicaCommandIssuedIn]: session
+			});
 		} finally {
 			sweep();
 		}
@@ -1320,11 +1321,12 @@ export function createReplicaCommandRuntime<
 	const dispatchCommand = async <TInput, TOutput>(
 		artifact: ReplicaCommandArtifact<TInput, TOutput>,
 		input: TInput,
-		callOptions: ReplicaCommandCallOptions<TOutput>,
+		callOptions: IssuedCommandOptions,
 		unkept?: (sent: Unkept<TInput> | undefined) => void
 	): Promise<ReplicaCommandReceipt<TOutput>> => {
 		assertDispatchOpen();
 		const authority = currentAuthority();
+		assertCommandSession(callOptions[replicaCommandIssuedIn], authority, callOptions.commandId);
 		sweepWhenGenerationCloses(authority.signal);
 		const prepared = prepareReplicaCommandWithTrustedPresets(
 			artifact,
@@ -1415,12 +1417,10 @@ export function createReplicaCommandRuntime<
 		try {
 			const keptDispatch = replica[replicaCommandQueue]?.keep(prepared, {
 				scope: authority.scope,
+				rows: dispatchReservation.keys,
 				ready: dispatchReservation.wait,
 				unkept: dispatchReservation.unkept,
-				kept: () => {
-					dispatchReservation.kept();
-					unkept?.(undefined);
-				},
+				kept: dispatchReservation.kept,
 				dispatch: (sent, onWire) => transport.dispatch(sent, onWire),
 				...(statusArtifact === undefined
 					? {}
@@ -1428,8 +1428,8 @@ export function createReplicaCommandRuntime<
 				assertDispatchOpen,
 				updateRequired: () => options.lifecycle?.updateRequired?.()
 			});
-			// A kept one waits on the disk, in the order of issue.
 			if (keptDispatch === undefined) await dispatchReservation.wait;
+			else unkept?.(undefined);
 			result = await dispatchPrepared(
 				keptDispatch === undefined ? transport : { dispatch: keptDispatch },
 				request,
@@ -1504,11 +1504,17 @@ export function createReplicaCommandRuntime<
 			const session = elsewhere
 				? parseGraphqlResponseExtensions(result.extensions)?.distributed
 				: undefined;
-			if (session !== undefined) replica[replicaCommandSession]?.(session);
+			const foreign = session !== undefined && replica[replicaCommandSession]?.(session) === false;
 			if (attempts > 1) {
 				// A refusal on retry leaves the original send uncertain.
 				throw new ReplicaCommandRuntimeError('REPLICA_COMMAND_TRANSPORT_AMBIGUOUS', {
 					commandId: prepared.commandId, recovery: recoveryForRetainedLayer(true)
+				});
+			}
+			if (foreign) {
+				// It did not run, so there is nothing to ask for either.
+				throw new ReplicaCommandRuntimeError('REPLICA_COMMAND_PROTOCOL_INVALID', {
+					commandId: prepared.commandId
 				});
 			}
 			revalidateInBackground(prepared, authority);
@@ -1810,6 +1816,10 @@ export function createReplicaCommandRuntime<
 				artifact.input.kind !== 'none',
 				input,
 				callOptions,
+				() => {
+					assertAlive();
+					return authoritySnapshot();
+				},
 				replica[replicaCommandQueue],
 				(sent, options) => invoke(artifact, sent, options)
 			);

@@ -291,13 +291,9 @@ export class ReplicaAuthority {
 		};
 	}
 
-	/** The same for an answer that only says which session it came from. */
-	stageSession(envelope: DistributedProtocolEnvelope): StagedAuthority {
-		const contract = this.#commandContract!;
-		if (contract.schemaHash !== envelope.schemaHash) {
-			this.#purge();
-			protocolInvalid('extensions.distributed.schemaHash');
-		}
+	/** The same for an answer that only says which session it came from, if of this contract. */
+	stageSession(envelope: DistributedProtocolEnvelope): StagedAuthority | undefined {
+		if (this.#commandContract!.schemaHash !== envelope.schemaHash) return undefined;
 		const scope = this.#stageScope(envelope);
 		return {
 			scope,

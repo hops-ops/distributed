@@ -24,6 +24,7 @@ import type { ReplicaResultEnvelope } from '../types.js';
 import type { ReplicaCommandInputDefault } from '../commands/types.js';
 import type {
 	CommandEntry,
+	IssuedCommandOptions,
 	ReplicaBoundCommands,
 	ReplicaCommandAuthorityHost,
 	ReplicaCommandCallOptions,
@@ -133,6 +134,10 @@ export function createLazyReplicaCommandRuntime<
 				descriptor.hasInput,
 				input,
 				callOptions,
+				() => {
+					assertAlive();
+					return readAuthority();
+				},
 				replica[replicaCommandQueue],
 				(sent, options) => invoke(name, sent, options)
 			);
@@ -251,7 +256,7 @@ export function createLazyReplicaCommandRuntime<
 	async function invoke(
 		name: string,
 		input: unknown,
-		callOptions: ReplicaCommandCallOptions<unknown>
+		callOptions: IssuedCommandOptions
 	) {
 		assertAlive();
 		try {

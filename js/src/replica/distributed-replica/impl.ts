@@ -401,20 +401,22 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 		return this.#offline?.commands;
 	}
 
-	[replicaCommandSession](envelope: DistributedProtocolEnvelope): void {
+	[replicaCommandSession](envelope: DistributedProtocolEnvelope): boolean {
 		const previous = this.#authority.scope;
 		try {
 			const staged = this.#authority.stageSession(envelope);
+			if (staged === undefined) return false;
 			this.#offline?.scoped(envelope);
 			this.#authority.commit(staged);
 		} catch {
-			// It is of another contract. The replica is empty now, and asks.
-			return;
+			// Its presets are not those of the contract. The replica is empty now, and asks.
+			return true;
 		}
 		this.#live.resumeLive();
 		this.#diagnostics.scopeTransition(previous, this.#authority.scope!);
 		this.#diagnostics.sync();
 		this.#offline?.admitted();
+		return true;
 	}
 
 	[replicaCommandCaller](caller: ReplicaCommandCaller): void {

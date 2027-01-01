@@ -3,12 +3,17 @@ import { createReplicaCommandId } from '../../command-id.js';
 import { generateDefault } from '../../commands/clone.js';
 import type { ReplicaCommandInputDefault } from '../../commands/types.js';
 import { ReplicaCommandContractError } from '../../commands/errors.js';
+import { replicaCommandIssuedIn } from '../symbols.js';
 import type {
+	IssuedCommandOptions,
+	ReplicaCommandAuthoritySnapshot,
 	ReplicaCommandCall,
 	ReplicaCommandCallOptions,
 	ReplicaCommandCaller,
-	ReplicaCommandQueue
+	ReplicaCommandQueue,
+	ReplicaCommandSession
 } from '../types.js';
+import { commandSession } from './session.js';
 
 /** The bound commands of a runtime, by name. */
 export type SendCommands = Map<
@@ -39,9 +44,10 @@ export function commandCaller(
 }
 
 /**
- * Start one command call: fix its command id and generate its declared
- * input defaults now, so the caller holds both synchronously, then dispatch
- * with exactly those values, or have the offline store do so in time.
+ * Start one command call: fix its command id, note whose session it is issued in
+ * and generate its declared input defaults now, so the caller holds its id and input
+ * synchronously, then dispatch with exactly those values, or have the offline store
+ * do so in time.
  *
  * Only absent top-level defaults are generated here; the dispatch validates
  * the whole input as before and rejects the returned promise when it is
@@ -51,17 +57,21 @@ export function sendCommand(
 	defaults: readonly ReplicaCommandInputDefault[] | undefined,
 	hasInput: boolean,
 	input: unknown,
-	callOptions: ReplicaCommandCallOptions<unknown>,
+	callOptions: ReplicaCommandCallOptions<unknown> | IssuedCommandOptions,
+	authority: () => ReplicaCommandAuthoritySnapshot,
 	queue: ReplicaCommandQueue | undefined,
-	dispatch: (
-		input: unknown,
-		callOptions: ReplicaCommandCallOptions<unknown>
-	) => Promise<unknown>
+	dispatch: (input: unknown, callOptions: IssuedCommandOptions) => Promise<unknown>
 ): ReplicaCommandCall<unknown, unknown> {
 	let commandId: string;
 	let sentInput: unknown;
+	let session: ReplicaCommandSession;
 	try {
 		commandId = callOptions.commandId ?? createReplicaCommandId();
+		session =
+			// A lazy call goes through here again once its code is loaded.
+			replicaCommandIssuedIn in callOptions
+				? callOptions[replicaCommandIssuedIn]
+				: commandSession(authority(), queue?.user);
 		sentInput = hasInput
 			? withGeneratedDefaults(defaults ?? [], input, callOptions)
 			: undefined;
@@ -73,12 +83,16 @@ export function sendCommand(
 			})
 		) as ReplicaCommandCall<unknown, unknown>;
 	}
-	const options = { ...callOptions, commandId };
+	const options = { ...callOptions, commandId, [replicaCommandIssuedIn]: session };
 	const promise =
 		queue === undefined
 			? dispatch(sentInput, options)
-			: queue.issue(options, sentInput, (input, signal = options.signal) =>
-					dispatch(input, { ...options, ...(signal === undefined ? {} : { signal }) })
+			: queue.issue(options, sentInput, (input, signal = options.signal, of = session) =>
+					dispatch(input, {
+						...options,
+						[replicaCommandIssuedIn]: of,
+						...(signal === undefined ? {} : { signal })
+					})
 				);
 	return Object.freeze(
 		Object.assign(promise, { commandId, input: sentInput })

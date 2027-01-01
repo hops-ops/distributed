@@ -14,7 +14,11 @@
  *   without a network;
  * - each command took effect at most once, and never after somebody was told that it did
  *   not run, unless it was issued again, those of one client in the order of their
- *   issue, and each in the session it was issued in;
+ *   issue, and each in the session it was issued in, whenever that has changed between
+ *   the call and the answer;
+ * - whatever has become of the stores of a page, its user has the last word on a row: none
+ *   of its commands undoes what a later one did. (But one that the server called a reuse
+ *   of its id has left the queue, and may run yet, as was told.)
  * - of each command that had no effect somebody was told: who issued it, or whoever
  *   hears of an error that nobody waited for. Or it is still there, and refused. (One
  *   whose page ended before the disk had it is gone with the page, and so may be one
@@ -46,8 +50,14 @@ const DID_NOT_RUN = [
 /** And what tells that nothing will come of it any more, or that its user has to act. */
 const FINAL = [...DID_NOT_RUN, 'REPLICA_COMMAND_TRANSPORT_AMBIGUOUS'];
 
-/** Every title begins with the session it is of. */
+/**
+ * Every title begins with the session it is of. Before the server has named anybody to a
+ * page nobody knows that: `ada?` is of her, in whichever organization.
+ */
 const whose = (title) => /^[^:/]+/.exec(title)[0];
+const unsure = (owner) => owner.endsWith('?');
+const belongs = (owner, session) =>
+	unsure(owner) ? userOf(session) === owner.slice(0, -1) : owner === session;
 
 export function random(seed) {
 	let state = seed >>> 0;
@@ -126,15 +136,18 @@ async function walkIn(worlds, seed, steps, reported, seen, trace) {
 	let unwell = 0;
 	/** And how often it is refused before it runs, or cannot be told of. */
 	let strict = 0;
-	service.fails = () => {
+	/** Those of which it has said that their id is taken, which says nothing of whether they run later. */
+	const reused = new Set();
+	service.fails = (_name, _input, commandId) => {
 		if (dice.chance(unwell)) {
 			met('ended without an answer');
 			return dice.pick(['INTERNAL', 'INTERNAL', 'crash']);
 		}
 		if (!dice.chance(strict)) return undefined;
 		met('refused');
-		// Not `COMMAND_ID_REUSE`: a server that says so once says it ever after.
-		return dice.pick(['FORBIDDEN', 'BAD_REQUEST', 'NOT_FOUND', 'UNAUTHORIZED', 'COMMAND_IN_PROGRESS']);
+		const code = dice.pick(['FORBIDDEN', 'BAD_REQUEST', 'NOT_FOUND', 'UNAUTHORIZED', 'COMMAND_IN_PROGRESS', 'COMMAND_ID_REUSE']);
+		if (code === 'COMMAND_ID_REUSE') reused.add(commandId);
+		return code;
 	};
 	service.lags = true;
 	const project = () => {
@@ -219,12 +232,16 @@ async function walkIn(worlds, seed, steps, reported, seen, trace) {
 
 	const does = {
 		edit(client, page) {
-			// Who sits there sees rows, and whose they are.
+			// Who sits there sees rows, and whose they are, or the page has just begun.
 			const rows = page?.shown('tasks').data?.todos ?? [];
-			if (rows.length === 0 || (page.offline !== undefined && off(page))) return;
-			if (client.world.session !== null && userOf(client.world.session) !== page.user) return;
-			const { id, title: shown } = dice.pick(rows);
-			const session = whose(shown);
+			const blank = page?.replica.scope === undefined && page?.offline !== undefined && !off(page);
+			if (page === undefined || (rows.length === 0 && !blank)) return;
+			if (!blank && client.world.session !== null && userOf(client.world.session) !== page.user) return;
+			const owner = rows.map(({ title }) => whose(title)).find((one) => !unsure(one));
+			const session = owner ?? sessionOf(page.replica.scope ?? {}) ?? `${page.user}?`;
+			const { id } = rows.length === 0 ? { id: '1' } : dice.pick(rows);
+			if (unsure(session)) met('issued before anybody was named');
+			if (page.offline !== undefined && off(page)) met('issued after the store has ended');
 			const title = `${session}:${dice.pick(['', '', '', '', 'refuse ', 'unfit: BAD_REQUEST ', 'unfit: FORBIDDEN '])}${(number += 1)}`;
 			const [name, input] = dice.pick([
 				['todo.rename', { id, title }],
@@ -235,7 +252,8 @@ async function walkIn(worlds, seed, steps, reported, seen, trace) {
 				...(dice.chance(0.3) ? [['secret.write', { id, title }]] : [])
 			]);
 			if (name === 'todo.rename' && page.contract > 2) return;
-			const commandId = (name !== 'secret.write' && dice.chance(0.2) ? again(client, page, session) : undefined) ?? commandIdOf(number);
+			const repeats = name !== 'secret.write' && !unsure(session) && dice.chance(0.2);
+			const commandId = (repeats ? again(client, page, session) : undefined) ?? commandIdOf(number);
 			const gives = new AbortController();
 			const call = page.issue(name, input, { commandId, signal: gives.signal });
 			issued.set(commandId, { client, page, session, number, quiet, name, input, gives, alone: off(page) });
@@ -329,6 +347,16 @@ async function walkIn(worlds, seed, steps, reported, seen, trace) {
 			await signedIn(client, session === user ? `${user}@south` : user);
 			met('in another organization');
 		},
+		/** At any moment between the call of a command and its answer. */
+		async overtake(client, page) {
+			const before = number;
+			does.edit(client, page);
+			if (number === before) return;
+			for (let turns = dice.below(45); turns > 0; turns -= 1) await macrotask();
+			client.world.session = dice.pick(['ada', 'bob', 'ada@south', 'bob@south', null]);
+			if (dice.chance(0.3)) page.client.invalidateAuthorization();
+			met('overtaken');
+		},
 		async signOut(client, page) {
 			if (page?.offline === undefined || !page.tab.told()) return;
 			let ended = false;
@@ -352,7 +380,7 @@ async function walkIn(worlds, seed, steps, reported, seen, trace) {
 	};
 	const often = { edit: 14, sleep: 6, connect: 3, disconnect: 3, trouble: 2, reload: 2, reopen: 2, giveUp: 2, project: 2 };
 	const rarely = {
-		open: 2, close: 1, expire: 1, signIn: 2, handOver: 1, move: 1, signOut: 0.6, deploy: 0.4, month: 0.2, replace: 2,
+		open: 2, close: 1, expire: 1, signIn: 2, handOver: 1, move: 1, overtake: 2, signOut: 0.6, deploy: 0.4, month: 0.2, replace: 2,
 		unwell: 1, strict: 1, rights: 1, failing: 1, deaf: 1, hang: 0.2
 	};
 	const bag = Object.entries({ ...often, ...rarely }).flatMap(([name, weight]) =>
@@ -365,7 +393,7 @@ async function walkIn(worlds, seed, steps, reported, seen, trace) {
 			const session = sessionOf(page.replica.scope ?? {});
 			for (const query of QUERIES) {
 				for (const { title } of page.shown(query).data?.todos ?? []) {
-					const theirs = session === undefined ? userOf(whose(title)) === page.user : whose(title) === session;
+					const theirs = belongs(whose(title), session ?? page.user) || (session === undefined && userOf(whose(title)) === page.user);
 					assert.ok(theirs, `a page of ${session ?? page.user} shows ${title}`);
 				}
 			}
@@ -451,9 +479,10 @@ async function walkIn(worlds, seed, steps, reported, seen, trace) {
 	const ran = new Map();
 	for (const { user: session, commandId, input } of service.ran) {
 		assert.ok(!ran.has(commandId), `${commandId} took effect twice`);
-		ran.set(commandId, { at: ran.size, input: canonicalJson(input) });
-		assert.equal(session, issued.get(commandId).session, `${issued.get(commandId).name} ${issued.get(commandId).number} in its own session`);
-		if (input.title !== undefined) assert.equal(whose(input.title), session);
+		ran.set(commandId, { at: ran.size, session, input: canonicalJson(input) });
+		const { session: of, name, number: which } = issued.get(commandId);
+		assert.ok(belongs(of, session), `${name} ${which} of ${of} ran for ${session}`);
+		if (input.title !== undefined) assert.ok(belongs(whose(input.title), session));
 	}
 	const waiting = new Set();
 	for (const { world } of clients) {
@@ -495,8 +524,10 @@ async function walkIn(worlds, seed, steps, reported, seen, trace) {
 	for (const client of clients) {
 		const order = [...issued]
 			.filter(([commandId, command]) => command.client === client && ran.get(commandId)?.input === canonicalJson(command.input))
-			.map(([commandId, command]) => ({ ...command, id: commandId, at: ran.get(commandId).at }));
+			.map(([commandId, command]) => ({ ...command, id: commandId, at: ran.get(commandId).at, session: ran.get(commandId).session }));
 		for (const one of order) {
+			// It has left the queue, and somebody was told that it may run yet.
+			if (reused.has(one.id)) continue;
 			for (const other of order) {
 				const before =
 					one.session === other.session &&
@@ -510,6 +541,13 @@ async function walkIn(worlds, seed, steps, reported, seen, trace) {
 						? saved.has(one.id) || saved.has(other.id) || !client.hung
 						: one.quiet < other.quiet && !client.hung);
 				if (before) assert.ok(one.at < other.at, `${other.number} ran before ${one.number}`);
+				// Whatever has become of the stores of a page, its user has the last word on a row.
+				const undone =
+					one.page === other.page &&
+					one.session === other.session &&
+					one.input.id === other.input.id &&
+					one.number < other.number;
+				if (undone) assert.ok(one.at < other.at, `${one.number} ran over ${other.number}`);
 			}
 		}
 	}

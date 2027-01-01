@@ -74,6 +74,8 @@ export class FakeProfile {
 	durabilities = [];
 	/** Runs after a transaction of a tab has changed the disk, before anybody hears of it. */
 	committed = () => undefined;
+	/** What a transaction that writes waits for, before the disk has any of it. */
+	writes = () => undefined;
 	busy = 0;
 
 	constructor(start = Date.UTC(2026, 0, 1)) {
@@ -482,6 +484,12 @@ class FakeTransaction {
 			});
 			await macrotask();
 			this.#active = false;
+		}
+		const stuck = this.#mode === 'readwrite' ? this.#profile.writes() : undefined;
+		if (stuck !== undefined) {
+			this.#profile.busy -= 1;
+			await stuck;
+			this.#profile.busy += 1;
 		}
 		this.#requests = undefined;
 		if (!this.#aborted && this.#added && this.#profile.fail.put !== undefined) {

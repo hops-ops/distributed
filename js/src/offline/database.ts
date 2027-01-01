@@ -40,6 +40,11 @@ const QUERIES = 'queries';
 const COMMANDS = 'commands';
 const CONFIRMED_AT = 'confirmedAt';
 const SAVED = 'saved';
+/**
+ * How many commands of one session may wait, whichever tabs they are from. Each prediction
+ * is shown over all those before it, so a page gets slower with the square.
+ */
+export const MAX_KEPT = 256;
 /** Queries with free text as a variable would otherwise pile up without end. */
 const MAX_QUERIES = 100;
 /** How long the disk may take. One that hangs never says so, and somebody waits for it. */
@@ -315,15 +320,18 @@ export class OfflineDatabase {
 	keep(
 		epoch: OfflineHead,
 		command: Omit<KeptCommand, 'order'> & Partial<Pick<KeptCommand, 'order'>>
-	): Promise<number | undefined> {
+	): Promise<number | 'full' | undefined> {
 		let order: number | undefined;
 		const keeping = this.#transact('readwrite', async (transaction) => {
 			if (!sameEpoch(await readHead(transaction), epoch)) return undefined;
 			const store = transaction.objectStore(COMMANDS);
-			const held = (await readCommands(store, command.user)).find(
-				(held) => held.commandId === command.commandId && sameSession(held, command)
+			const commands = (await readCommands(store, command.user)).filter((other) =>
+				sameSession(other, command)
 			);
+			const held = commands.find(({ commandId }) => commandId === command.commandId);
 			if (held !== undefined && held.refused === undefined) return held.order;
+			const waiting = commands.filter(({ refused }) => refused === undefined);
+			if (command.order === undefined && waiting.length >= MAX_KEPT) return 'full';
 			if (held !== undefined) store.delete(held.order);
 			const kept = held === undefined ? command : { ...command, sent: held.sent };
 			return (order = (await settled(store.put(kept))) as number);
