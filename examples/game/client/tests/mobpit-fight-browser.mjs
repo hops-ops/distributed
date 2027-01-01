@@ -114,18 +114,25 @@ test('a walk-up grapple, slam and mount keep both players in the same live stree
 		return !m.fight().status && m.client.authority.replica.entities()
 			.some(e => e.kind === 12 && e.fields.rival === id && e.fields.owner && e.fields.action &&
 				e.fields.playback.length && e.fields.hp === 72);
-	}, focus, { timeout: 10_000 });
-	await Promise.all([seen, (async () => {
+	}, focus, { polling: 20, timeout: 10_000 });
+	// The two browsers present independently. Waiting for the witness
+	// between mount and punch can use up the entire time on top.
+	async function mountAndPunch() {
 		await page.waitForFunction(() => window.mobpit.fight().status?.mount === false, null, { timeout: 4500 });
 		await page.keyboard.press('l');
-		await action(page, 'Control');
-	})()]);
-	await page.keyboard.press('j');
-	await action(page, 'Ground');
-	await page.waitForFunction(() => window.mobpit.fight()?.status?.event.action === 'Ground');
-	assert.equal((await street(page)).status.health[0], 100);
-	assert.ok((await street(page)).status.health[1] < 72);
-	await page.waitForFunction(() => !window.mobpit.fight().status);
+		await page.waitForFunction(() => {
+			const s = window.mobpit.fight().status;
+			return s?.lead === 0 && s.action[0] === 'Control';
+		}, null, { timeout: 10_000 });
+		await page.keyboard.press('j');
+		await action(page, 'Ground');
+		await page.waitForFunction(() => window.mobpit.fight()?.status?.event.action === 'Ground');
+		const { health } = (await street(page)).status;
+		assert.equal(health[0], 100);
+		assert.ok(health[1] < 72);
+		await page.waitForFunction(() => !window.mobpit.fight().status);
+	}
+	await Promise.all([seen, mountAndPunch()]);
 	const here = await position(page);
 	assert.ok(Math.hypot(here[0] - initial[0], here[1] - initial[1]) < 5);
 	await page.keyboard.press('Tab');
