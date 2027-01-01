@@ -162,6 +162,9 @@ pub struct App {
     pub jwks: String,
     /// The secret of the causal protocol, or nothing to run without it.
     pub protocol_key: Option<[u8; 32]>,
+    /// Whether a projector writes the tables, or the application itself.
+    #[serde(default)]
+    pub projected: bool,
 }
 
 impl App {

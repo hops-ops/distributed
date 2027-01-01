@@ -2856,6 +2856,7 @@ version = "0.0.0"
 dependencies = [
  "axum",
  "distributed",
+ "serde",
  "serde_json",
  "spec",
  "tokio",

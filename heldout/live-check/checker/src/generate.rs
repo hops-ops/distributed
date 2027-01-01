@@ -172,6 +172,7 @@ impl Generator {
             audience: "live-check".into(),
             jwks,
             protocol_key: protocol.then(|| self.rng.gen()),
+            projected: false,
         };
         if self.size == Size::Tiny {
             app.grants.push(Grant {

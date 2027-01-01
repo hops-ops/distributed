@@ -91,6 +91,7 @@ async fn start() -> Result<(), Failure> {
             patience: Duration::from_secs(get("patience", "20").parse()?),
             strict: get("strict", "no") == "yes",
             old_writer: get("old-writer", "no") == "yes",
+            projected: get("projected", "no") == "yes",
         };
         let began = std::time::Instant::now();
         println!("seed {seed} {dialect:?} {size:?} begins");

@@ -143,6 +143,7 @@ fn app(jwks: String) -> App {
         audience: "live-check".into(),
         jwks,
         protocol_key: Some([7; 32]),
+        projected: false,
     }
 }
 

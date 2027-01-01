@@ -27,7 +27,47 @@ fn declared(table: usize) -> &'static TableSchema {
 }
 
 #[derive(Clone)]
-struct Slot<const TABLE: usize>(RowValues);
+pub struct Slot<const TABLE: usize>(RowValues);
+
+impl<const TABLE: usize> Slot<TABLE> {
+    pub fn of(row: &Row) -> Self {
+        Self(values(row))
+    }
+}
+
+/// `$body` with `$slot` as the read model of a table known by its place.
+macro_rules! slot {
+    ($table:expr, $slot:ident => $body:expr) => {
+        $crate::models::slot!(@ $table, $slot, $body, 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15)
+    };
+    (@ $table:expr, $slot:ident, $body:expr, $($place:literal)*) => {
+        match $table {
+            $($place => {
+                type $slot = Slot<$place>;
+                $body
+            })*
+            _ => panic!("more tables than slots"),
+        }
+    };
+}
+pub(crate) use slot;
+
+pub fn key_of(table: usize, row: &Row) -> Row {
+    let columns = declared(table).primary_key.columns.iter();
+    columns
+        .map(|column| (column.clone(), row[column].clone()))
+        .collect()
+}
+
+pub fn row_key(key: &Row) -> RowKey {
+    RowKey::new(key.iter().map(|(column, cell)| (column, value(cell))))
+}
+
+pub fn row_patch(set: &Row) -> RowPatch {
+    set.iter().fold(RowPatch::new(), |patch, (column, cell)| {
+        patch.set(column, value(cell))
+    })
+}
 
 impl<const TABLE: usize> RelationalReadModel for Slot<TABLE> {
     fn schema() -> &'static TableSchema {
@@ -230,7 +270,6 @@ fn mutation(write: &Write) -> TableMutation {
             mode,
         })
     };
-    let key = |key: &Row| RowKey::new(key.iter().map(|(column, cell)| (column, value(cell))));
     match write {
         Write::Put { table, row: cells } => row(*table, cells, RowWriteMode::Upsert),
         Write::Insert { table, row: cells } => row(*table, cells, RowWriteMode::Insert),
@@ -240,16 +279,14 @@ fn mutation(write: &Write) -> TableMutation {
             set,
         } => TableMutation::PatchRow(PatchTableRowMutation {
             schema: declared(*table),
-            key: key(at),
-            patch: set.iter().fold(RowPatch::new(), |patch, (column, cell)| {
-                patch.set(column, value(cell))
-            }),
+            key: row_key(at),
+            patch: row_patch(set),
             expected_version: ExpectedVersion::Any,
             mode: PatchMode::UpdateExisting,
         }),
         Write::Delete { table, key: at } => TableMutation::DeleteRow(DeleteTableRowMutation {
             schema: declared(*table),
-            key: key(at),
+            key: row_key(at),
             expected_version: ExpectedVersion::Any,
         }),
     }

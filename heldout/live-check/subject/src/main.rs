@@ -14,7 +14,9 @@
 
 mod gateway;
 mod models;
+mod projector;
 
+use distributed::bus::InMemoryBus;
 use distributed::graphql::delivery::GatewayVersionStore;
 use distributed::graphql::{GraphqlEngine, IdentityConfig, OidcConfig};
 use distributed::microsvc::{router, PostgresStores, Service, SqlStores, SqliteStores};
@@ -58,7 +60,7 @@ async fn run<St: SqlStores>(
     if role == "writer" {
         // The origin made the tables; this process only learns of them.
         reply(&Reply::Ready(String::new()));
-        return commits(&stores).await;
+        return commits(&stores, app).await;
     }
     stores.bootstrap_read_models(&catalog).await?;
     let changes = stores.read_model_changes();
@@ -81,6 +83,9 @@ async fn run<St: SqlStores>(
     if let Some(versions) = versions {
         engine = engine.gateway_versions(versions);
     }
+    if app.projected {
+        engine = engine.client_projectors([projector::declaration(app)]);
+    }
     let engine = models::expose(engine, app).build()?;
     if role == "sdl" {
         for role in roles {
@@ -96,7 +101,7 @@ async fn run<St: SqlStores>(
     reply(&Reply::Ready(format!("http://{}", listener.local_addr()?)));
     tokio::select! {
         served = axum::serve(listener, router(Arc::new(service))) => Ok(served?),
-        ended = commits(&stores) => ended,
+        ended = commits(&stores, app) => ended,
     }
 }
 
@@ -110,12 +115,19 @@ pub fn oidc(app: &App) -> OidcConfig {
 }
 
 /// Write each commit that stdin names.
-async fn commits<St: SqlStores>(stores: &St) -> Result<(), Failure> {
+async fn commits<St: SqlStores>(stores: &St, app: &App) -> Result<(), Failure> {
+    let bus = InMemoryBus::new();
     let mut lines = BufReader::with_capacity(1 << 20, tokio::io::stdin()).lines();
     while let Some(line) = lines.next_line().await? {
         let commit: Commit = serde_json::from_str(&line)?;
-        let plan = models::plan(&commit);
-        reply(&match stores.read_models().commit_write_plan(plan).await {
+        let committed = if app.projected {
+            projector::commit(stores, app, &bus, &commit).await
+        } else {
+            let plan = models::plan(&commit);
+            let committed = stores.read_models().commit_write_plan(plan).await;
+            committed.map_err(Failure::from)
+        };
+        reply(&match committed {
             Ok(()) => Reply::Committed,
             Err(error) => Reply::Refused(error.to_string()),
         });

@@ -157,6 +157,8 @@ pub struct Held {
     pub data: Option<Value>,
     pub frames: u64,
     pub differences: u64,
+    /// Rows that differences changed in place.
+    pub patched: u64,
 }
 
 impl Held {
@@ -202,12 +204,12 @@ impl Held {
             .filter(|data| data.len() == 1)
             .and_then(|data| data.values_mut().next())
             .ok_or("a difference to nothing")?;
-        *root = apply(root, change)?;
+        *root = apply(root, change, &mut self.patched)?;
         Ok(())
     }
 }
 
-fn apply(last: &Value, change: &Value) -> Result<Value, String> {
+fn apply(last: &Value, change: &Value, patched: &mut u64) -> Result<Value, String> {
     let change = change.as_object().ok_or("a change that is no object")?;
     if let Some(value) = change.get("value") {
         return Ok(value.clone());
@@ -234,7 +236,8 @@ fn apply(last: &Value, change: &Value) -> Result<Value, String> {
                 }
                 Value::Array(pair) if pair.len() == 2 => {
                     let place = take(&pair[0])?;
-                    list.push(apply(&last[place], &pair[1])?);
+                    *patched += 1;
+                    list.push(apply(&last[place], &pair[1], patched)?);
                 }
                 Value::Object(new) if new.contains_key("value") => list.push(new["value"].clone()),
                 _ => return Err(format!("an unknown item {item}")),
@@ -251,7 +254,7 @@ fn apply(last: &Value, change: &Value) -> Result<Value, String> {
             let value = object
                 .get_mut(name)
                 .ok_or_else(|| format!("no member `{name}`"))?;
-            *value = apply(value, change)?;
+            *value = apply(value, change, patched)?;
         }
     } else if !change.contains_key("revision") {
         return Err(format!("an unknown change {change:?}"));

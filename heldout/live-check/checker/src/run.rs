@@ -34,6 +34,8 @@ pub struct Options {
     /// Let the old version have a second process as well. Nothing tells its
     /// live reads of what that commits.
     pub old_writer: bool,
+    /// A projector writes the tables, so rows have revisions.
+    pub projected: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -96,6 +98,8 @@ pub struct Counts {
     pub subscribers: BTreeMap<String, u64>,
     pub frames: BTreeMap<String, u64>,
     pub differences: u64,
+    /// Rows of a list that a difference changed in place.
+    pub patched: u64,
     /// Settled states compared, per subscriber and commit.
     pub compared: u64,
     /// Those of the old version whose answer has a value that it spells
@@ -178,7 +182,11 @@ async fn drive(options: &Options, name: &str) -> Result<Report, Failure> {
     let mut make = Generator::new(StdRng::seed_from_u64(options.seed), options.size);
     let issuer = Issuer::new()?;
     let protocol = StdRng::seed_from_u64(!options.seed).gen_bool(0.85);
-    let app = Arc::new(make.app("livecheck", ISSUER, issuer.jwks.clone(), protocol));
+    // Revisions are shown by the protocol, so rows that have them need it.
+    let protocol = protocol || options.projected;
+    let mut app = make.app("livecheck", ISSUER, issuer.jwks.clone(), protocol);
+    app.projected = options.projected;
+    let app = Arc::new(app);
     let users = make.users(&app);
     let app_file = folder.join("app.json");
     std::fs::write(&app_file, serde_json::to_vec_pretty(&*app)?)?;
@@ -686,6 +694,7 @@ impl Run {
         }
         self.counts.differences += subscriber.held.differences;
         subscriber.held.differences = 0;
+        self.counts.patched += std::mem::take(&mut subscriber.held.patched);
         let data = subscriber.held.data.clone().unwrap_or_default();
         // It must be the answer of one moment of this window, not before the
         // one that the subscriber has already seen.
