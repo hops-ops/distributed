@@ -1100,7 +1100,8 @@ test('and so is one of which two frames come from before that, also with positio
 		await page.scheduler.advance(30);
 		page.commit(remove('3'));
 		await page.scheduler.advance(190);
-		assert.equal(page.ids('titles'), '1,2,3');
+		// A frame with positions says that the row was deleted, so it does not come back.
+		assert.equal(page.ids('titles'), reads ? '1,2' : '1,2,3');
 		page.streams.at(-1).open = false;
 		await page.scheduler.advance(6 * SECOND);
 		right(page, 'titles', 'states');
@@ -1928,16 +1929,19 @@ test('a live query has its own rows again after one that the service gives other
 });
 
 test('a query is not asked for without end while its answers are behind the stream', async () => {
-	const page = sharedLists(QUERIES, { mode: 'resumable', most: 500 });
-	page.rows = rows('1', '2');
-	page.show('titles');
-	page.show('states', false);
-	await page.scheduler.advance(SECOND);
-	page.http = () => 'behind';
-	page.commit(add('3'));
-	const before = page.cost();
-	await page.scheduler.advance(MINUTE);
-	assert.ok(page.cost().requests <= before.requests + 1, `${page.cost().requests} requests`);
+	// Without an order the stream begins anew for the difference, and the answer is asked for again.
+	for (const [comparable, most] of [[true, 1], [false, 2]]) {
+		const page = sharedLists(QUERIES, { mode: 'resumable', comparable, most: 500 });
+		page.rows = rows('1', '2');
+		page.show('titles');
+		page.show('states', false);
+		await page.scheduler.advance(SECOND);
+		page.http = () => 'behind';
+		page.commit(add('3'));
+		const before = page.cost();
+		await page.scheduler.advance(MINUTE);
+		assert.ok(page.cost().requests <= before.requests + most, `${page.cost().requests} requests`);
+	}
 });
 
 test('a query is asked for again if a row came while it was being asked for', async () => {

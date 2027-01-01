@@ -92,8 +92,9 @@ const evidence = (model, { id, revision, gone = false }, path) => ({
  * `queries`: `{ [name]: { fields, list, members, and, reads, limit } }`. A list has the rows of
  * which `members(row)` holds: what `lists` says of it, unless a query has its own. With
  * `and`, the name of another list, an answer has that one too, as `others`. `reads(live)`
- * names the projections whose positions an answer and a frame of it have, or none. As at
- * the origin, those of two queries do not compare, unless `comparable`.
+ * names the projections whose positions an answer and a frame of it have, or none: `todos`
+ * moves with each commit, `notes` if rows came or went. As at the origin, those of two
+ * queries do not compare, unless `comparable`, as if they had the same SQL.
  * A row has a note of its own, and those that its `noted` names. Rows that are `gone`
  * have evidence of that.
  * `latency` has some of {@link LATENCY}, or is a function of which and whose it is. With
@@ -116,27 +117,37 @@ export function sharedLists(
 		watches: {},
 		/**
 		 * `whole`; `partly`: the last field of the first row fails; `failed`: the list does;
-		 * `behind`: as it was before the last commit; `invalid`: without its evidence. A
+		 * `behind`: as it was before the last commit; `invalid`: without its evidence;
+		 * `unread`: it could not be read, so there is no result, and a stream ends. A
 		 * stream may be `silent`.
 		 */
 		http: () => 'whole',
 		stream: () => 'whole'
 	};
 	let position = 1;
+	/** Where the projections are, and where they were before the last commit. */
+	let at = { todos: 1, notes: 1 };
+	let was = at;
+	/** What each commit did to a row: a stream with positions says it of those it does not show. */
+	const changes = [];
 	const after = (which, name, run) => scheduler.setTimeout(run, takes(which, name));
 
 	/** What the service says now to who asks for `name`. */
 	const read = (name, how, live) => {
-		const { fields, members, reads } = queries[name];
+		const { fields, members, reads = () => (mode === 'resumable' ? ['todos'] : undefined) } =
+			queries[name];
 		const behind = how === 'behind';
-		const at = String(behind ? position - 1 : position);
-		const indexes = reads?.(live)?.map((projection) => ({
-			projection,
-			scopeToken: `index:${comparable ? '' : name}:${projection}`,
-			position: at,
-			resume: { projection, position: at, token: `resume:${at}` }
-		}));
-		const delivery = indexes === undefined ? mode : 'resumable';
+		const scope = comparable ? '' : name;
+		const indexes = reads(live)?.map((projection) => {
+			const position = String((behind ? was : at)[projection]);
+			return {
+				projection,
+				scopeToken: `index:${scope}:${projection}`,
+				position,
+				resume: { projection, position, token: `resume:${scope}:${projection}:${position}` }
+			};
+		});
+		const delivery = indexes === undefined ? 'snapshot' : 'resumable';
 		const records = [];
 		const data = {};
 		for (const [key, list] of Object.entries(listsOf(queries[name]))) {
@@ -163,10 +174,9 @@ export function sharedLists(
 		}
 		const payload = wireFrame({
 			records,
-			position: at,
 			indexes,
 			operation: `${live ? 'live' : 'query'}:${name}`,
-			snapshotScope: `snapshot:${name}`,
+			snapshotScope: `snapshot:${scope}`,
 			indexesComparable: delivery === 'resumable',
 			...(live && {
 				live: {
@@ -191,7 +201,29 @@ export function sharedLists(
 			...page.gone.map((row) => evidence('TodoView', { ...row, gone: true }))
 		);
 		if (how === 'invalid') payload.extensions.distributed.snapshot.records = [];
+		if (how === 'unread') {
+			payload.data = null;
+			payload.errors = [{ message: 'it could not be read' }];
+			delete payload.extensions.distributed.snapshot;
+			delete payload.extensions.distributed.live;
+		}
 		return payload;
+	};
+
+	/** The rows that were written since the position `from` and that a frame does not show. */
+	const replay = ({ extensions: { distributed } }, from) => {
+		const { snapshot, live } = distributed;
+		if (live?.mode !== 'resumable' || from === undefined) return;
+		const shown = new Set(snapshot.records.map(({ scopeToken }) => scopeToken));
+		const last = new Map(changes.filter(({ revision }) => revision > from).map((row) => [row.id, row]));
+		for (const row of last.values()) {
+			const written = evidence('TodoView', row);
+			if (!shown.has(written.scopeToken)) snapshot.records.push(written);
+		}
+	};
+	const todosAt = (cursors) => {
+		const position = cursors?.find(({ projection }) => projection === 'todos')?.position;
+		return position === undefined ? undefined : Number(position);
 	};
 
 	page.replica = createDistributedReplica({
@@ -209,30 +241,36 @@ export function sharedLists(
 					});
 				});
 			},
-			subscribe({ operationId }, observer) {
+			subscribe({ operationId, resume }, observer) {
 				const name = operationId.slice('live:'.length);
 				const stream = { name, observer, open: true, said: undefined, waking: false };
+				let from = todosAt(resume);
 				page.streams.push(stream);
 				let arrives = 0;
-				const send = (frame) => {
+				const send = (frame, last) => {
 					// Frames of one stream stay in order.
 					arrives = Math.max(arrives, scheduler.time + takes('frame', name));
-					scheduler.setTimeout(
-						() => stream.open && observer.next(frame),
-						arrives - scheduler.time
-					);
+					scheduler.setTimeout(() => {
+						if (!stream.open) return;
+						observer.next(frame);
+						if (last) observer.complete();
+					}, arrives - scheduler.time);
 				};
 				const look = () => {
 					stream.waking = false;
 					if (!stream.open || page.stream(name) === 'silent') return;
-					const frame = read(name, page.stream(name), true);
+					const how = page.stream(name);
+					const frame = read(name, how, true);
 					const said = JSON.stringify(frame);
+					// What was written and is not shown is no reason to send a frame.
+					replay(frame, from);
+					from = todosAt(frame.extensions.distributed.live?.cursors);
 					if (said === stream.said) return;
 					if (stream.said === undefined && again !== undefined) {
 						scheduler.setTimeout(() => stream.open && send(frame), again);
 					}
 					stream.said = said;
-					send(frame);
+					send(frame, how === 'unread');
 				};
 				stream.wake = () => {
 					if (!stream.open || stream.said === undefined || stream.waking) return;
@@ -256,6 +294,15 @@ export function sharedLists(
 		page.before = page.rows;
 		page.rows = change(page.rows).map((row) =>
 			page.before.includes(row) ? row : { ...row, revision: position }
+		);
+		const has = (rows, { id }) => rows.some((row) => row.id === id);
+		const gone = page.before.filter((row) => !has(page.rows, row));
+		const came = page.rows.some((row) => !has(page.before, row));
+		was = at;
+		at = { todos: position, notes: at.notes + Number(came || gone.length > 0) };
+		changes.push(
+			...page.rows.filter(({ revision }) => revision === position),
+			...gone.map(({ id }) => ({ id, revision: position, gone: true }))
 		);
 		for (const stream of page.streams) stream.wake();
 	};
