@@ -432,7 +432,7 @@ fn a_chasing_mob_follows_through_a_doorway_and_is_never_in_two_rooms() {
     // lapses first, then the grunt is back home; never both, never gone for
     // good.
     let mut back = None;
-    for t in 0..200u32 {
+    for t in 0..400u32 {
         tick(&mut a, &mut b, &clock);
         a.take_zone_messages();
         b.take_zone_messages();
@@ -447,7 +447,7 @@ fn a_chasing_mob_follows_through_a_doorway_and_is_never_in_two_rooms() {
     }
     let t = back.expect("home again after the grace");
     eprintln!("messages stopped: home again after {t} ticks");
-    assert!((60..=130).contains(&t), "back after {t} ticks");
+    assert!((180..=310).contains(&t), "back after {t} ticks");
 }
 
 /// A wave belongs to its arena. The same walk that takes a grunt of an
@@ -559,6 +559,32 @@ fn the_home_room_restarts_while_its_mob_is_away_and_keeps_the_lease() {
 }
 
 #[test]
+fn a_mob_keeps_chasing_while_messages_are_held_back_for_five_seconds() {
+    let clock = ManualClock::new();
+    let mut a = host("pit.0.0", &clock);
+    let mut b = host("pit.1.0", &clock);
+    let (id, own_b, _) = follow_across(&mut a, &mut b, &clock);
+    let mut held = Vec::new();
+    for t in 0..300u32 {
+        tick(&mut a, &mut b, &clock);
+        held.extend(a.take_zone_messages());
+        held.extend(b.take_zone_messages());
+        if t >= 150 {
+            for message in held.drain(..) {
+                let to = if message.to == "pit.0.0" {
+                    &mut a
+                } else {
+                    &mut b
+                };
+                let _ = to.deliver_zone(message);
+            }
+        }
+        assert_eq!(visitors(&b, own_b), 1, "tick {t}: still next door");
+        assert!(!alive(&a, id), "tick {t}: in both rooms");
+    }
+}
+
+#[test]
 fn the_room_holding_a_visitor_restarts_and_the_mob_goes_home() {
     let clock = ManualClock::new();
     let mut a = host("pit.0.0", &clock);
@@ -576,7 +602,7 @@ fn the_room_holding_a_visitor_restarts_and_the_mob_goes_home() {
     assert_eq!(visitors(&b, own_b), 0, "a restarted room holds no visitor");
     // No more beats: the grunt is home after the grace, and only there.
     let mut back = None;
-    for t in 0..200u32 {
+    for t in 0..400u32 {
         tick(&mut a, &mut b, &clock);
         pump(&mut a, &mut b);
         assert!(
@@ -589,7 +615,7 @@ fn the_room_holding_a_visitor_restarts_and_the_mob_goes_home() {
         }
     }
     let t = back.expect("home again after the grace");
-    assert!(t <= 130, "back after {t} ticks");
+    assert!(t <= 310, "back after {t} ticks");
     for _ in 0..100 {
         tick(&mut a, &mut b, &clock);
         pump(&mut a, &mut b);
