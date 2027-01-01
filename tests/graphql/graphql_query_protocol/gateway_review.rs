@@ -1765,6 +1765,45 @@ pub async fn a_worker_holds_no_more_frames_than_it_has_room_for(db: Db) {
     assert!(frames + 3 > fit, "reset after {frames} of {fit} frames");
 }
 
+/// The gateway shares a read by the versions of its tables. While the origin
+/// cannot read those, sharing is what is lost: who subscribes or asks is
+/// answered as without a gateway.
+pub async fn a_read_whose_versions_cannot_be_read_is_not_shared(db: Db) {
+    let mut rig = Rig::new(db, limits()).await;
+    rig.note("n0", TENANTS[0], "first", "s0").await;
+    let mut peers = Vec::new();
+    for differences in [true, false] {
+        peers.push(Peer::connect(&rig.gateway.origin, reader()).await);
+        let peer = peers.last_mut().unwrap();
+        peer.subscribe(NOTES, differences).await;
+    }
+    settle(&rig, &mut peers, "before").await;
+    let shared = |counts: Counts| (counts.0, counts.1);
+    assert_eq!(shared(rig.counts().await), (1, 2));
+
+    let versions = ["distributed_gateway_versions", "versions_elsewhere"];
+    let moved = |from, to| rig.db.execute(format!("ALTER TABLE {from} RENAME TO {to}"));
+    moved(versions[0], versions[1]).await;
+    for differences in [true, false] {
+        peers.push(Peer::connect(&rig.gateway.origin, reader()).await);
+        let peer = peers.last_mut().unwrap();
+        peer.subscribe(NOTES, differences).await;
+    }
+    settle(&rig, &mut peers, "without the versions").await;
+    assert_eq!(shared(rig.counts().await), (1, 2), "who came is alone");
+
+    moved(versions[1], versions[0]).await;
+    rig.note("n0", TENANTS[0], "second", "s0").await;
+    settle(&rig, &mut peers, "what comes after it").await;
+    for peer in &peers {
+        assert!(peer.seen.ended.is_empty(), "{:?}", peer.seen);
+    }
+    let mut next = Peer::connect(&rig.gateway.origin, reader()).await;
+    next.subscribe(NOTES, true).await;
+    settle(&rig, std::slice::from_mut(&mut next), "after it").await;
+    assert_eq!(shared(rig.counts().await), (1, 3));
+}
+
 /// The same where the gateway has more than one thread, as it does when it is
 /// deployed: what it does for an upstream, for each of its clients and for
 /// their sockets then really happens at once.

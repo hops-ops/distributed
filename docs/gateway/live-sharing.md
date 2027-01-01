@@ -16,6 +16,12 @@ acknowledgement. It owns no subscription and closes before operation coordinatio
 Thus 100 clients incur 100 admissions and handshake costs but can share one steady
 upstream subscription and producer. HTTP control requests do not execute result SQL.
 
+Sharing needs more than an answer does: the origin reads the versions of the tables
+that the read depends on. When it cannot, as when it loses its connection to the
+database in that moment, the consumer is not refused: it has an upstream of its own
+until it subscribes again, and gets what it would get without sharing. The origin
+logs the error.
+
 Groups bind the exact document, variables, origin subject/cache scope, policy,
 schema and protocol. Each consumer keeps its own transport ID, expiry, queue and
 freshness requirements. Different resume cursors start independent replay. Handoff

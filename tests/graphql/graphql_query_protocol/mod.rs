@@ -3673,6 +3673,7 @@ on_each_dialect! {
         a_worker_holds_no_more_frames_than_it_has_room_for,
         clients_that_come_to_a_quiet_read_are_not_reset,
         an_answer_with_errors_is_handed_on,
+        a_read_whose_versions_cannot_be_read_is_not_shared,
     }
     difference_review::{
         a_root_alias_keeps_its_own_record_paths,
