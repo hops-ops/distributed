@@ -32,7 +32,7 @@ import type { DiagnosticsReporter } from './diagnostics.js';
 import type { OperationProtocols } from './operation-protocols.js';
 import type { RecordClocks } from './record-clocks.js';
 import type { ReplicaLiveConnection } from '../types.js';
-import type { LiveEntry, QueryState } from './types.js';
+import type { LiveDoubt, LiveEntry, QueryState } from './types.js';
 import type { ReplicaWatchState } from './watch.js';
 
 /**
@@ -307,13 +307,14 @@ export class LiveCoordinator {
 			for (const [indexKey, membership] of gone) {
 				const list = lists!.get(indexKey);
 				// Nobody has written it since, or it is gone with what this stream wrote.
-				const isLast = [list?.revision, last].includes(
-					this.#operations.fence(indexKey)
-				);
+				const fence = this.#operations.fence(indexKey);
+				const isLast = [list?.revision, last].includes(fence);
 				const other = this.#lastOf(indexKey);
 				if (other === undefined) {
 					const left = others.get(indexKey)?.left;
-					if (isLast && left && list) this.#operations.rewrite(list, left);
+					if (list && left && (isLast || left.fence === fence)) {
+						this.#operations.rewrite(list, left.said);
+					}
 					continue;
 				}
 				const [streamKey, stream] = other;
@@ -365,7 +366,8 @@ export class LiveCoordinator {
 					entry.others.delete(indexKey);
 					this.state(key).doubts?.delete(JSON.stringify([by, indexKey]));
 				} else {
-					this.#doubt(key, entry, indexKey, by, other, other);
+					const fence = this.#operations.fence(indexKey);
+					this.#doubt(key, entry, indexKey, by, other, { said: other, fence });
 				}
 			}
 		}
@@ -378,7 +380,7 @@ export class LiveCoordinator {
 		indexKey: string,
 		by: string,
 		other: ReplicaIndexMembership,
-		left: ReplicaIndexMembership | undefined
+		left: LiveDoubt['left']
 	): void {
 		const before = entry.said?.get(indexKey);
 		// Embedded rows of two operations do not compare.

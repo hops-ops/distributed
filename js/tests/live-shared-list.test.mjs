@@ -583,6 +583,27 @@ test('but not what a stream said that ended before', async () => {
 	right(page, 'dates');
 });
 
+test('and the answer is still the one, if another stream ended meanwhile', async () => {
+	const page = sharedLists(QUERIES);
+	page.rows = rows('1', '2');
+	page.show('titles');
+	page.show('dates');
+	const other = page.show('states', false);
+	await page.scheduler.advance(SECOND);
+	page.stream = (name) => (name === 'titles' ? 'silent' : 'whole');
+	page.commit(add('3'));
+	await page.scheduler.advance(100);
+	page.stream = () => 'silent';
+	page.commit(remove('1'));
+	void other.refresh();
+	await page.scheduler.advance(100);
+	page.watches.dates.destroy();
+	await flush();
+	page.watches.titles.destroy();
+	await flush();
+	right(page, 'states');
+});
+
 test('and if none was left, the next answer writes it', async () => {
 	const page = sharedLists(QUERIES);
 	page.rows = rows('1', '2');
@@ -683,6 +704,28 @@ test('and so is one of which two frames come from before that, also with positio
 		right(page, 'titles', 'states');
 		assert.ok(page.cost().streams <= 4);
 	}
+});
+
+test('and if that one is closed before it could ask', async () => {
+	const page = sharedLists(QUERIES, {
+		latency: (which, name) =>
+			which === 'frame' && name === 'titles' ? 200 : which === 'wake' ? 25 : 10
+	});
+	page.rows = rows('1', '2');
+	page.show('titles');
+	page.show('states');
+	await page.scheduler.advance(SECOND);
+	page.commit(add('3'));
+	await page.scheduler.advance(30);
+	page.stream = (name) => (name === 'titles' ? 'silent' : 'whole');
+	page.commit(remove('3'));
+	await page.scheduler.advance(200);
+	assert.equal(page.ids('titles'), '1,2,3');
+	page.watches.states.destroy();
+	page.stream = () => 'whole';
+	await page.scheduler.advance(6 * SECOND);
+	right(page, 'titles');
+	assert.equal(page.cost().streams, 3);
 });
 
 test('the silent stream that a list is given back to is asked whether it is alive', async () => {
@@ -1013,10 +1056,12 @@ test('an answer that fails leaves the live query beside it as it is', async () =
 		shown.length = 0;
 		page.http = () => how;
 		void other.refresh();
-		await page.scheduler.advance(SECOND);
+		await page.scheduler.advance(MINUTE);
 		right(page, 'titles');
 		assert.deepEqual(shown, [], how);
 		assert.equal(page.requests.filter((name) => name === 'titles').length, 1, how);
+		assert.equal(page.cost().streams, 1);
+		assert.deepEqual(other.get().errors.map(({ message }) => message), ['it failed']);
 	}
 });
 

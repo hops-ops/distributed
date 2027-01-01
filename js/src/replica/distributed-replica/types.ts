@@ -32,6 +32,18 @@ export type QueryState = {
 	doubts?: Map<string, string>;
 };
 
+/** A result of another operation that is not what a stream said last of an index. */
+export type LiveDoubt = {
+	readonly by: string;
+	readonly other: ReplicaIndexMembership;
+	/** What the stream had said; nothing before the first frame. */
+	readonly before: ReplicaIndexMembership | null | undefined;
+	/** The last one that came after that, and the revision that the index then had. */
+	readonly left:
+		| { readonly said: ReplicaIndexMembership; readonly fence: string | undefined }
+		| undefined;
+};
+
 export type LiveEntry = {
 	count: number;
 	unsubscribe: () => void;
@@ -52,17 +64,7 @@ export type LiveEntry = {
 	/** When its stream sent the last frame. */
 	heardAt: number;
 	/** What other results say of these indexes, and of which operation. */
-	readonly others: Map<
-		string,
-		{
-			readonly by: string;
-			readonly other: ReplicaIndexMembership;
-			/** What its stream had said; nothing before the first frame. */
-			readonly before: ReplicaIndexMembership | null | undefined;
-			/** The last one that came after what its stream said. */
-			readonly left: ReplicaIndexMembership | undefined;
-		}
-	>;
+	readonly others: Map<string, LiveDoubt>;
 	/** Pending look at whether its stream has said the same meanwhile. */
 	look?: unknown;
 };
