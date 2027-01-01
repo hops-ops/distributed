@@ -65,7 +65,7 @@ type QueueHost = Readonly<{
 	settle(
 		order: number,
 		how: Parameters<OfflineDatabase['settle']>[1]
-	): Promise<boolean | undefined>;
+	): Promise<Readonly<{ sent: boolean }> | false | undefined>;
 	/** Tell the other pages. */
 	tell(message: 'look' | CommandOutcome): void;
 }>;
@@ -484,8 +484,7 @@ export class CommandQueue implements ReplicaCommandQueue {
 		const kept = await entry.kept;
 		if (kept && !entry.over && !this.#closed && errorCode(error) === 'REPLICA_COMMAND_INPUT_INVALID') {
 			// There is no such command any more, or it takes another input.
-			const { message } = error as Error;
-			await this.#refuse(entry, { message, ran: entry.sent, refused: true });
+			await this.#refuse(entry, (error as Error).message);
 		}
 		const ended = entry.round !== this.#round;
 		// Not before: nothing prepares it again until this is known.
@@ -537,14 +536,13 @@ export class CommandQueue implements ReplicaCommandQueue {
 	}
 
 	/** Leave it to its user: on the disk first, for who hears that it did not run goes by that. */
-	async #refuse(entry: Entry, failure: Failure): Promise<void> {
-		const { message: refused, ran: sent } = failure;
-		const done = await this.#host.settle(entry.order!, { refused, sent });
+	async #refuse(entry: Entry, message: string, sent?: boolean): Promise<void> {
+		const done = await this.#host.settle(entry.order!, { refused: message, sent });
 		// Another page had its answer: `adopt` finds it gone. Or the next store tells of it.
 		if (!done || this.#closed) return;
 		this.#told.set(entry.id, 'refused');
 		this.#host.tell('look');
-		this.#answer(entry, failure);
+		this.#answer(entry, { message, ran: done.sent, refused: true });
 	}
 
 	/** Delete one that was answered. If it is there again later, a page needs its answer. */
@@ -672,7 +670,7 @@ export class CommandQueue implements ReplicaCommandQueue {
 		this.#pause = 1;
 		if (entry.sent || !('result' in outcome)) entry.refetch = wire.plan;
 		if ('refused' in outcome && outcome.refused) {
-			await this.#refuse(entry, outcome);
+			await this.#refuse(entry, outcome.message, outcome.ran);
 			return true;
 		}
 		// In this order: whoever finds it gone should know why, and have what it did.

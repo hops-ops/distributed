@@ -356,16 +356,20 @@ export class OfflineDatabase {
 	 */
 	settle(
 		order: number,
-		how: 'answered' | 'unsent' | Required<Pick<KeptCommand, 'refused' | 'sent'>>
-	): Promise<boolean> {
+		how: 'answered' | 'unsent' | Readonly<{ refused: string; sent: boolean | undefined }>
+	): Promise<Readonly<{ sent: boolean }> | false> {
 		return this.#transact('readwrite', async (transaction) => {
 			const store = transaction.objectStore(COMMANDS);
 			const command: KeptCommand | undefined = await settled(store.get(order));
-			if (command === undefined) return how === 'answered';
+			if (command === undefined) return how === 'answered' && { sent: true };
 			if (how === 'unsent' && command.sent) return false;
-			if (typeof how === 'string') store.delete(order);
-			else store.put({ ...command, ...how });
-			return true;
+			if (typeof how === 'string') {
+				store.delete(order);
+				return command;
+			}
+			const { refused, sent = command.sent } = how;
+			store.put({ ...command, refused, sent });
+			return { sent };
 		});
 	}
 

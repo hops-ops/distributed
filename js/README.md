@@ -1047,10 +1047,10 @@ another new stream.
   was one without a store meanwhile, and a query that was lost before shows the copy
   after its next turn, so up to a minute later, or after `refresh()`.
 - A query that was lost once, and then gets a 503 or an answer of no use, is still
-  asked for once a minute. One that was never lost is asked for only as without a
-  store: when the page shows it anew, or when rows that it reads change. They do when
-  the copy of another query comes or goes, and how often that is, the schedule of the
-  other query bounds.
+  asked for once a minute, and so is every query of a page whose session the server has
+  not named yet. Any other is asked for only as without a store: when the page shows it
+  anew, or when rows that it reads change. They do when the copy of another query comes
+  or goes, and how often that is, the schedule of the other query bounds.
 - The store asks as often on a hidden page as on a visible one, and each `online`
   event has every query without an answer asked for at once. With 50 of them that is
   at most 300 requests in the first minute, and from 50 to 100 a minute after that.
@@ -1192,9 +1192,11 @@ try {
   then, so a failure that nobody waits for is reported as an unhandled error
   (`reportError`, the `error` event of the window): a `ReplicaCommandRuntimeError`
   with the `commandId` and the code that the caller would have got.
-- **They are sent one at a time, in the order of issue**, all tabs together. The
-  server runs a command id once and repeats its answer, so one whose answer was lost
-  is sent again and takes effect once.
+- **They are sent one at a time, in the order of issue**, whatever rows they change,
+  all tabs together, and also if the page opens another store among them. (Two tabs
+  have an order between them once the disk has the first command.) The server runs a
+  command id once and repeats its answer, so one whose answer was lost is sent again
+  and takes effect once.
 - **Only an answer that the server has recorded ends one.** No network, a 401, a 503,
   a command that is still being run and anything the client does not recognise pause
   the queue: 2, 4, 8, 16 and 32 seconds, and then a minute, each shorter by up to a
@@ -1208,7 +1210,16 @@ try {
   caller gets `REPLICA_COMMAND_REJECTED`, or `REPLICA_COMMAND_TRANSPORT_AMBIGUOUS` if
   an earlier attempt may have reached the server. The same is reported each time a
   page opens the store. To issue a command with its `commandId` replaces it, as the
-  last of the queue.
+  last of the queue. Who hears `REPLICA_COMMAND_REJECTED` may do that at once, or load
+  the page anew: the disk has it as refused by then. Where there are no locks (below)
+  the code is always the other one, for another tab may have sent it at the same time.
+- **The id of a command that still waits is taken.** To issue another one under it ends
+  with `REPLICA_COMMAND_ID_IN_USE`, and changes nothing. That also happens to an
+  application that remembers an id and issues the command again after the page was
+  loaded anew: the store has done so already.
+- **At most 256 wait on a page**, those of other tabs included. The next one ends with
+  `REPLICA_COMMAND_QUEUE_FULL`, was never kept, and shows nothing. One that its user
+  has to decide on does not count.
 - **If the server cannot say what became of one** (it was sent more than 30 days ago,
   or under an earlier contract of the same command) it is not run again. It ends with
   `REPLICA_COMMAND_TRANSPORT_AMBIGUOUS`, and the queries on its tables are asked for
@@ -1217,6 +1228,9 @@ try {
   sent. One that may have reached the server goes on, and its caller gets
   `REPLICA_COMMAND_OUTCOME_PENDING`. So does a caller whose store ends first
   (`copy.destroy()`): the command stays for the next store.
+- **A disk that says nothing for 30 seconds has failed**: the store is off
+  (`storage-failed`), and whoever waits is told, also after a signal or `destroy()`.
+  The code is `REPLICA_COMMAND_OUTCOME_PENDING` if the disk may have the command.
 
 **Whose commands these are.** A command belongs to the user that the server had named
 to the page, or under whom it has the copy.
@@ -1227,6 +1241,12 @@ to the page, or under whom it has the copy.
   another one the command stays, and the page begins anew. And should the cookie change
   while it is on its way, the server refuses it: every command names the session it is
   for (see [Protocol and security boundaries](#protocol-and-security-boundaries)).
+- *The same user with other rights* is no other user: the page takes the rights that
+  the server names, prepares its commands again and sends them. Whether they may still
+  run the server decides. **Another organization of the same user looks just like
+  that**: the server tells the client the user of a session and not their organization.
+  If one person can act for several, have the input of a command name the one it is for,
+  and its handler compare that with the session.
 - *A refusal* of the session deletes the copy and keeps the commands, for the same
   user may sign in again.
 - *`signOut()`* deletes the commands of the user whom the store names, and reports each:
@@ -1236,7 +1256,8 @@ to the page, or under whom it has the copy.
   knows which of its commands still wait.
 - *A store that has ended*, by any of these, by `copy.destroy()` or because another one
   was opened, sends nothing any more. A command that was not on the disk yet ends with
-  `REPLICA_COMMAND_ABORTED`: it did not run.
+  `REPLICA_COMMAND_ABORTED`: it did not run. Only if the disk fails before a store of
+  this page has put any command there, those that wait are sent as without a store.
 
 **Several tabs.** One tab sends at a time, by a lock of the browser
 (`navigator.locks`), and tells the others. Where there are no locks (a page that is not
@@ -1256,6 +1277,19 @@ Limits:
   as without a store. So does a page whose credential has changed (another token) until
   it has an answer under the new one: it shows nothing of the copy and takes no command,
   for only the server can say whose the new one is. What it had kept stays on the disk.
+  Its queries ask for that answer, on their schedule also after a 503. A page that
+  shows no query asks nobody.
+- A long queue costs more than it has commands, for each has a prediction over those
+  before it. With 256 waiting, one more takes some 5 ms of the page's time where the
+  lists have 20 rows, and 20 ms where they have 1,000; to open such a page again takes
+  half a second, and three to four (measured in Node on a laptop that was busy).
+- A server from before commands named their session ignores that. Then a cookie that
+  changes while a command is on its way still has it run for another user. So deploy the
+  server first.
+- Two sessions of one user are the same to the server if their roles are, the
+  organization (`x-org-id`), the email, and the claims that a row policy, a preset or
+  `OidcConfig::principal_tenant_claims` names. What else a handler goes by may have
+  changed since the command was issued, and nobody notices.
 - `lifetimeMs` is that of rows. Commands of a user who never comes back stay on the
   disk, as readable there as the copy is.
 - While a long queue is sent, a query that an answer leaves in doubt is asked for once a
@@ -1551,7 +1585,10 @@ confirmation. Independently valid record clocks remain usable.
 Every command names the cache scope it was prepared under
 (`extensions.distributed.cacheScope` of the request). A server that receives it in
 another session, for the cookie is another user's by now, refuses it with
-`SESSION_CHANGED` before it runs or repeats anything. The call then rejects with
+`SESSION_CHANGED` before it runs or repeats anything. The page takes the session that
+the answer names, and lets go of what it had under the one before. If that is the same
+user with other rights, the command is prepared again, and sent once more under its id:
+the server decides by the rights that are there. In any other case the call rejects with
 `REPLICA_COMMAND_SCOPE_INVALIDATED`, and its prediction is removed; a command that an
 offline store keeps stays there for its user.
 

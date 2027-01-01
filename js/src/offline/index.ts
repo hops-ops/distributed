@@ -39,10 +39,12 @@
  *   credential, and after a sign-out or a refusal. So a page never asks without a
  *   pause, whatever is on its screen, what it shows instead, and whatever becomes of
  *   its other queries.
- *   (A 503, or another answer of no use, is an answer. A query that was never lost and
- *   got one is asked for again as without a store: once it is shown anew, or its rows
- *   change. They do when the copy of another query comes or goes, and how often that
- *   is, the schedule of the other one bounds.)
+ *   (A 503, or another answer of no use, is an answer. While the server has named no
+ *   session to this page, a query that got one is asked for in its turns all the same,
+ *   for no command can be issued or sent before. Later, one that was never lost is
+ *   asked for as without a store: once it is shown anew, or its rows change. They do
+ *   when the copy of another query comes or goes, and how often that is, the schedule
+ *   of the other one bounds.)
  * - Once it is open the store begins a live stream anew only to renew the date of the
  *   copy, which counts from when the stream was opened, so once in half a lifetime, also
  *   if the frames may not be stored: the first that may then has the new date.
@@ -105,6 +107,11 @@
  *   the server has answered to the page that is done under what the copy says that the
  *   server last said to this user; an answer under anything else ends it. Only that long
  *   is a prediction computed from the copy: after an answer nothing of it is left in one.
+ * - They come to the disk in the order of issue, also if another store is opened among
+ *   them: a store does nothing before the last one has written all it had to.
+ * - A page lets 256 wait, for the cost of their predictions grows faster than their
+ *   number. The next one is refused, by a code, and so is another one under an id that
+ *   still waits.
  * - One is sent at a time, the first on the disk, each page in its turn by a lock of
  *   the browser; where there is none each page sends the first. The ledger of the
  *   server runs an id once and repeats its answer, so a command that may have arrived is
@@ -114,20 +121,27 @@
  *   Whoever issued it is told as ever; what nobody waits for, and failed, is reported as
  *   an unhandled error, by one page.
  * - One that the server refuses to run, or that there is no artifact for any more, stays
- *   for its user to decide. Its prediction goes, and the next ones are sent.
+ *   for its user to decide. Its prediction goes, and the next ones are sent. It is told
+ *   once the disk has it so, for whoever hears that it did not run goes by that.
  * - Anything else pauses the queue, on the schedule of a query without an answer; only
  *   `online` and a recorded answer begin that anew. What has waited, or was issued on
  *   another page, or before the session may have become another's, is sent only once the
  *   server has confirmed, in this turn, that the session is the one it was prepared for.
  * - Whose session it is as a command arrives only the server can tell. Each names the one
  *   it is for (`extensions.distributed.cacheScope`), and the server refuses it in another
- *   (`SESSION_CHANGED`) before it runs or repeats anything. It stays for its user then.
+ *   (`SESSION_CHANGED`) before it runs or repeats anything. The page takes the session
+ *   that the refusal names. If it is the same user's with other rights the command is
+ *   prepared again and sent, and if not it stays for its user.
  * - Nobody but its user sees or sends a command. Another user and a refusal leave it on
  *   the disk, `signOut()` deletes those of its user and has each reported.
  * - Nothing is sent for a store that has ended. A command that was on its way to the disk
  *   is there then, for the next store, or its caller hears that it did not run: so none
  *   overtakes an earlier one. If the disk fails before it has any command of this page,
- *   and only then, they are sent as without a store.
+ *   and only then, they are sent as without a store. It has failed too if it says nothing
+ *   for 30 seconds. Nobody waits longer for it, and what it may have is told as pending.
+ * - A store that ends, and a page that leaves, tell the other pages once they have
+ *   nothing more to write. A page that hears an answer to a command it does not know
+ *   looks at the disk once the other one is done, for that may end before it deletes it.
  * - A command is known by its place on the disk: if that is empty, or another one has its
  *   id, somebody took it back or has its answer.
  * - What an answer leaves in doubt (it may be an old one) is asked for again at once, and

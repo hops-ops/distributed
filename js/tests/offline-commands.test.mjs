@@ -2655,6 +2655,21 @@ test('a command that there is no artifact for any more is told of once the disk 
 	reports();
 });
 
+test('nor is one that another page has sent since told as one that did not run', async () => {
+	const { world } = await left(['todo.rename', ONE], ['todo.rename', TWO]);
+	world.service.deploy(3);
+	// It knows nobody, so it cannot say yet that there is no such command any more.
+	const page = opened(world);
+	await world.advance(SAVED);
+	const { rows } = world.profile.databases.get(DATABASE).stores.get('commands');
+	assert.deepEqual([...rows.values()].map(({ sent }) => sent), [true, false]);
+	for (const row of rows.values()) row.sent = true;
+	await connected(world, page);
+	await world.advance(MINUTE);
+	assert.deepEqual(kept(world).map(({ refused, sent }) => [typeof refused, sent]), [['string', true], ['string', true]]);
+	assert.deepEqual(reports(), Array(2).fill('REPLICA_COMMAND_TRANSPORT_AMBIGUOUS'));
+});
+
 test('nor is a command told as refused that another page had run meanwhile', async () => {
 	const { world, page } = await disconnected();
 	// Without locks two pages send the same one. This one hears of nothing.

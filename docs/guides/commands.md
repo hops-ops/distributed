@@ -456,7 +456,7 @@ that did arrive. A value that is no scope is refused too. A request that names n
 executed in the session it arrives in. The TypeScript client names it with every
 command.
 
-Two things are left to the service:
+Three things are left to the service:
 
 - A handler can read any variable of its session. If it goes by one that is not in
   the list above, a command that was prepared under one value of it runs under the
@@ -465,6 +465,11 @@ Two things are left to the service:
   tenants apart, or in a row policy or a preset. Behind a gateway every request
   header is such a variable, and many of them differ from one request to the next, so
   the engine cannot take them all.
+- The TypeScript client goes by the user that the answer names: if it is the same one,
+  it takes the change for one of their rights, prepares the command again for the
+  session that arrived, and sends it once more. So where one user can act for several
+  organizations, let the input of a command name the one it is for, and have the handler
+  compare that with `x-org-id`.
 - A server from before this field ignores it, and executes the request in whatever
   session it arrives in. So the server has to be deployed before its clients may rely
   on it.
