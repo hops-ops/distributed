@@ -77,7 +77,7 @@ const OPENING_AT_ONCE: usize = 1_000;
 const SPARE_FILES: usize = 30_000;
 const USERS_SEEDED_AT_ONCE: usize = 1_000;
 /// A commit is over when nothing was read or delivered for this long: well
-/// past the engine's 100 ms debounce.
+/// past the 200 ms that a read may wait for its tick.
 const QUIET_MS: f64 = 1_000.0;
 /// The changed row is lost when its subscriber has neither it nor an error by
 /// now: past the engine's statement timeout, which ends a read that stalls.
