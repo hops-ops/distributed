@@ -4,6 +4,9 @@
 
 use super::*;
 
+#[path = "denied_review_three.rs"]
+mod three;
+
 #[derive(Clone, Serialize, Deserialize, ReadModel)]
 #[table("folders")]
 struct Folder {
