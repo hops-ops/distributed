@@ -1404,14 +1404,14 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount, soil }:
 	quality.onchange = event => {
 		event.stopPropagation();
 		const level = qualityLevels.find(value => value === quality.value);
-		if (!level || remounting || stopped || !view.setQuality) {
+		if (!level || remounting || stopped || quality.disabled || !view.setQuality) {
 			quality.value = style.quality;
 			return;
 		}
-		const url = new URL(location.href);
-		url.searchParams.set('quality', level);
 		if (style.quality === 'legacy') {
 			// This diagnostic mount has no photographic resources.
+			const url = new URL(location.href);
+			url.searchParams.set('quality', level);
 			location.replace(url);
 			return;
 		}
@@ -1419,14 +1419,42 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount, soil }:
 		// transition at the next submitted frame, just like automatic changes.
 		const next = { ...style, quality: level };
 		const tier = initialTier(next, softwareAdapter(activeDevice))!;
-		view.setQuality(tier);
-		style = next;
-		adaptive = level === 'auto' ? new QualitySamples() : undefined;
-		screenTier = shadowTier = tier;
-		detailShadows = tier >= 2;
-		params.set('quality', level);
-		history.replaceState(history.state, '', url);
-		try { localStorage.setItem(QUALITY_KEY, level); } catch { /* Session only. */ }
+		const selectedView = view;
+		const apply = () => {
+			if (stopped || remounting || selectedView !== view) {
+				quality.value = style.quality;
+				return;
+			}
+			selectedView.setQuality!(tier);
+			quality.value = level;
+			style = next;
+			adaptive = level === 'auto' ? new QualitySamples() : undefined;
+			[shadowTier, screenTier] = selectedView.filmStats?.().slice(2, 4) ?? [tier, tier];
+			detailShadows = shadowTier >= 2;
+			params.set('quality', level);
+			// Other world controls can edit the URL while the shaders compile.
+			const current = new URL(location.href);
+			current.searchParams.set('quality', level);
+			history.replaceState(history.state, '', current);
+			try { localStorage.setItem(QUALITY_KEY, level); } catch { /* Session only. */ }
+		};
+		rendererAction(() => {
+			const pending = selectedView.prepareQuality?.(tier);
+			if (pending) {
+				quality.disabled = true;
+				quality.setAttribute('aria-busy', 'true');
+				void pending.then(() => {
+					if (activeView === selectedView) rendererAction(apply);
+					else quality.value = style.quality;
+				}, error => {
+					if (activeView === selectedView) recover(error);
+					else quality.value = style.quality;
+				}).finally(() => {
+					quality.disabled = false;
+					quality.removeAttribute('aria-busy');
+				});
+			} else apply();
+		});
 		quality.blur();
 	};
 	graphics.append(quality);

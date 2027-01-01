@@ -1,7 +1,23 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { comparisonWindow, captureView, presentationDelay, recordingFromJson, playFrame, viewSoil } from '../src/mobpit/render-recording.ts';
+import { comparisonWindow, captureView, presentationDelay, recordingFromJson, playFrame, viewSoil, needsRecordedTransport } from '../src/mobpit/render-recording.ts';
 import { referenceRecording, scenes } from '../src/mobpit/replay-scenes.ts';
+
+test('compact replay prepares only the transport required by recorded quality transitions', () => {
+	const cases = [
+		[[], false],
+		[[['setQuality', 0]], false],
+		[[['setFrameBudgets', 2, 2, 2, 0]], false],
+		[[['setQuality', 2]], true],
+		[[['setFrameBudgets', 3, 2, 2, 1]], true]
+	];
+	for (const [commands, expected] of cases) {
+		const recording = { habitats: true, compact: true, frames: [{ commands: [] }, { commands }] };
+		assert.equal(needsRecordedTransport(recording, false), expected);
+		assert.equal(needsRecordedTransport(recording, true), false);
+		assert.equal(needsRecordedTransport({ ...recording, habitats: false }, false), false);
+	}
+});
 
 test('presentation delays use the next pose interval independently of its animation step', () => {
 	const take = [16, 125, 12, 5000].map(elapsed => ({

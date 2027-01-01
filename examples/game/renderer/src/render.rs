@@ -334,7 +334,7 @@ impl PitRenderer {
                 // shaders. Keep direct mounts and explicit inspectors free
                 // to switch to any stage without reopening the device.
                 if software && tier == Tier::Low && inspect == Some(false) {
-                    inner.graphics.disable_transport(None);
+                    inner.graphics.defer_transport();
                     inner.gpu.set_film(film);
                 } else if let Err(err) = inner.gpu.enable_transport(film).await {
                     inner.graphics.disable_transport(Some(err.to_string()));

@@ -48,6 +48,7 @@ pub(super) struct Graphics {
     inspect: Inspection,
     uploads: u32,
     pub fallback: Option<String>,
+    transport_deferred: bool,
 }
 
 fn limits(tier: Tier, habitats: bool, transport: bool) -> Controller {
@@ -67,6 +68,7 @@ impl Graphics {
             control: limits(ceiling, habitats, habitats && quality.is_some()),
             direct: None,
             fallback: None,
+            transport_deferred: false,
             probes: (habitats && quality.is_some()).then(Field::default),
             refresh_at: 0.,
             probe_beams: Vec::new(),
@@ -82,8 +84,21 @@ impl Graphics {
     /// when a device cannot build one of the optional effect pipelines.
     pub fn disable_transport(&mut self, reason: Option<String>) {
         self.probes = None;
+        self.transport_deferred = false;
         self.fallback = reason;
         self.control = limits(self.control.quality().geometry, true, false);
+    }
+
+    /// Skip compilation for a compact Low mount until a higher tier is selected.
+    pub fn defer_transport(&mut self) {
+        self.disable_transport(None);
+        self.transport_deferred = true;
+    }
+
+    fn enable_transport(&mut self) {
+        self.probes = Some(Field::default());
+        self.control = limits(self.control.quality().geometry, true, true);
+        self.relight();
     }
 
     /// World changes discard the cache. A neighbouring room reuses samples.
@@ -389,6 +404,36 @@ impl PitRenderer {
             10 => Inspection::Radiance,
             _ => Inspection::Final,
         };
+    }
+
+    /// Start optional lighting compilation only if it was deferred at mount.
+    /// The caller can keep rendering and receiving input while it completes.
+    #[wasm_bindgen(js_name = prepareQuality)]
+    pub fn prepare_quality(&self, tier: u8) -> Option<js_sys::Promise> {
+        let pending = {
+            let mut inner = self.inner.borrow_mut();
+            if !inner.graphics.transport_deferred || Tier::from_index(tier) == Tier::Low {
+                return None;
+            }
+            inner.graphics.transport_deferred = false;
+            match inner.gpu.prepare_transport() {
+                Ok(pending) => pending,
+                Err(err) => {
+                    inner.graphics.disable_transport(Some(err.to_string()));
+                    return None;
+                }
+            }
+        };
+        let inner = self.inner.clone();
+        Some(wasm_bindgen_futures::future_to_promise(async move {
+            let result = pending.await;
+            let mut inner = inner.borrow_mut();
+            match result.and_then(|prepared| inner.gpu.install_transport(prepared)) {
+                Ok(()) => inner.graphics.enable_transport(),
+                Err(err) => inner.graphics.disable_transport(Some(err.to_string())),
+            }
+            Ok(JsValue::UNDEFINED)
+        }))
     }
 
     /// Pin all four independent budgets. Subsequent calls to observeQuality

@@ -141,6 +141,7 @@ pub struct PassCost {
 struct Window {
     first: f64,
     samples: u32,
+    severe_run: u32,
     cpu_bound: u32,
     gpu_bound: u32,
     dense_draws: u32,
@@ -155,7 +156,7 @@ struct Window {
 pub struct Controller {
     current: Quality,
     ceiling: Quality,
-    last: Option<f64>,
+    last: Option<(f64, f32)>,
     window: Window,
 }
 
@@ -201,7 +202,7 @@ impl Controller {
         self.window = Window::default();
     }
 
-    /// Record one completion with its monotonic time in milliseconds.
+    /// Record a completed frame using its monotonic submission time in milliseconds.
     /// Returns settings only if the backend has work to do.
     pub fn observe(&mut self, now: f64, sample: FrameCost) -> Option<Quality> {
         if !now.is_finite()
@@ -212,18 +213,29 @@ impl Controller {
         {
             return None;
         }
-        if self
-            .last
-            .is_none_or(|last| now < last || now - last > 1000.)
-        {
+        // A long interval between submissions can be time spent waiting
+        // for the preceding frame. Keep the idle timeout for unexplained
+        // gaps, but allow the measured work and a callback scheduling margin.
+        if self.last.is_none_or(|(last, queue_ms)| {
+            let active_ms = f64::from(queue_ms) + f64::from(sample.cpu_ms);
+            now < last || now - last > 1000_f64.max(active_ms + 100.)
+        }) {
             self.window = Window {
                 first: now,
                 ..Window::default()
             };
         }
-        self.last = Some(now);
+        self.last = Some((now, sample.queue_ms));
         let w = &mut self.window;
         w.samples += 1;
+        // Four consecutive frames costing a quarter second or more are
+        // enough evidence to act once the pressure duration has elapsed.
+        // Waiting for 24 frames at these rates can leave a view unusable.
+        if sample.cpu_ms + sample.queue_ms >= 250. {
+            w.severe_run += 1;
+        } else {
+            w.severe_run = 0;
+        }
         w.peak_lights = w
             .peak_lights
             .max(sample.active_lights.unwrap_or(usize::MAX));
@@ -266,7 +278,8 @@ impl Controller {
 
         let pressured = w.cpu_bound.max(w.gpu_bound) * 3 > w.samples;
         let duration = if pressured { 1500. } else { 6000. };
-        if w.samples < 24 || now - w.first < duration {
+        let enough_samples = w.samples >= 24 || (pressured && w.severe_run >= 4);
+        if !enough_samples || now - w.first < duration {
             return None;
         }
         let before = self.current;
@@ -454,6 +467,78 @@ mod tests {
         assert_eq!(c.quality().levels(), [2, 0, 0, 0]);
         c.restore([3, 3, 3, 3]);
         assert_eq!(c.quality().levels(), [2, 0, 0, 0]);
+    }
+
+    #[test]
+    fn sustained_overload_sheds_work_even_when_submissions_are_seconds_apart() {
+        let slow = FrameCost {
+            cpu_ms: 40.,
+            queue_ms: 1880.,
+            deferred: true,
+            active_lights: Some(512),
+            passes: None,
+        };
+        for interval in [1000., 1001., 1200., 2000.] {
+            let mut c = Controller::new(Tier::High);
+            for i in 0..3 {
+                assert_eq!(c.observe(i as f64 * interval, slow), None);
+            }
+            assert_eq!(
+                c.observe(3. * interval, slow).unwrap().levels(),
+                [2, 2, 2, 1]
+            );
+            for i in 4..7 {
+                assert_eq!(c.observe(i as f64 * interval, slow), None);
+            }
+            assert_eq!(
+                c.observe(7. * interval, slow).unwrap().levels(),
+                [2, 1, 2, 1]
+            );
+        }
+    }
+
+    #[test]
+    fn idle_gaps_and_suspension_discard_pressure() {
+        let slow = FrameCost {
+            queue_ms: 1880.,
+            deferred: true,
+            ..Default::default()
+        };
+        let expensive = FrameCost {
+            queue_ms: 45.,
+            deferred: true,
+            ..Default::default()
+        };
+        let mut c = Controller::new(Tier::High);
+        for i in 0..30 {
+            assert_eq!(c.observe(i as f64 * 1200., expensive), None);
+        }
+        for i in 0..8 {
+            assert_eq!(c.observe(60_000. + i as f64 * 10_000., slow), None);
+        }
+        for i in 1..3 {
+            assert_eq!(c.observe(130_000. + i as f64 * 1200., slow), None);
+        }
+        c.suspend();
+        assert_eq!(c.observe(133_600., slow), None);
+        assert_eq!(c.quality(), Quality::new(Tier::High));
+    }
+
+    #[test]
+    fn isolated_expensive_completion_does_not_short_circuit_the_window() {
+        let mut c = Controller::new(Tier::High);
+        let hiccup = FrameCost {
+            queue_ms: 1500.,
+            ..Default::default()
+        };
+        assert_eq!(c.observe(0., hiccup), None);
+        for i in 1..10 {
+            assert_eq!(
+                c.observe(1500. + i as f64 * 20., FrameCost::default()),
+                None
+            );
+        }
+        assert_eq!(c.quality(), Quality::new(Tier::High));
     }
 
     #[test]

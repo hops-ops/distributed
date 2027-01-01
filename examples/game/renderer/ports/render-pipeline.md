@@ -92,6 +92,12 @@ selector in the overlay (**O**). Auto adjusts to the available frame time.
 The browser remembers a manual choice for future visits. A valid quality
 in a shared URL takes precedence for that visit. Replay settings are separate.
 
+On a software adapter, Habitats starts Auto or Low without compiling the
+optional lighting passes. Selecting Medium, High or Ultra prepares those
+passes once while the room keeps running. The selector becomes available
+again when preparation finishes. A recording that switches to a higher
+screen budget prepares the passes before playback.
+
 [Inspect the meadow](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.2.-7&grass=lush&camera=close&profile=gpu&record=1)
 or add the following query parameters to a WebGPU view. Use the same
 rendering options on the offline viewer.
