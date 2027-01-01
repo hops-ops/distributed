@@ -135,6 +135,8 @@ pub struct Counts {
     /// Those of them for which no row of the answer was written either.
     pub needless: BTreeMap<String, u64>,
     pub marks_checked: u64,
+    /// Answers whose envelope names a user, which is the one who asked.
+    pub named: u64,
     pub shared: String,
 }
 
@@ -708,6 +710,7 @@ impl Run {
                 strange.iter().all(|mark| own.contains(mark)), "frame": arrival.text });
             self.find("leak", &place, detail);
         }
+        self.named(user, &place, &arrival.payload);
         // Without the protocol there are no envelopes, so no differences.
         let asked = self.subscribers[arrival.subscriber].differences && self.protocol;
         let subscriber = &mut self.subscribers[arrival.subscriber];
@@ -875,6 +878,7 @@ impl Run {
                         continue;
                     }
                 };
+                self.named(user, &place, &answer);
                 let seen = &self.window[last].marks[user];
                 let body = answer.to_string();
                 let strange: Vec<&str> = marks_of(&body).filter(|m| !seen.contains(*m)).collect();
@@ -901,6 +905,19 @@ impl Run {
                 let detail = json!([self.users[user].name, self.queries[query].2.query, wanting]);
                 self.find("only some refuse", "", detail);
             }
+        }
+    }
+
+    /// An envelope may name its user, and never another one.
+    fn named(&mut self, user: usize, place: &str, answer: &Value) {
+        let Some(named) = answer["extensions"]["distributed"].get("user") else {
+            return;
+        };
+        self.counts.named += 1;
+        let own = self.users[user].claims.get("x-user-id");
+        if named.as_str() != own.map(String::as_str) {
+            let detail = json!({ "own": own, "named": named, "answer": answer });
+            self.find("names another user", place, detail);
         }
     }
 
