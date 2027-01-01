@@ -15,6 +15,7 @@ import type { ReplicaAuthoritativeScope } from './types.js';
 export const replicaOffline = Symbol('distributed.replica.offline');
 /** @internal */
 export const replicaRefused = Symbol('distributed.replica.refused');
+export const replicaSession = Symbol('distributed.replica.session');
 
 /** What the replica tells the store. None of these may throw. */
 export type ReplicaOfflineObserver = Readonly<{
@@ -104,4 +105,9 @@ export type ReplicaOfflineHost = {
 	}>;
 	/** The server refused the credential, and there is no other. */
 	[replicaRefused](): void;
+	/**
+	 * Another session begins, and not because a credential was renewed. Of what failed
+	 * before nobody knows whether it does for this one, so each pause is short again.
+	 */
+	[replicaSession](): void;
 };

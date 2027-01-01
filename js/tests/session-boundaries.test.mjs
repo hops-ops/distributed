@@ -590,11 +590,11 @@ const MINUTE = 60_000;
 /**
  * A page whose session source has another token after each renewal. `refuses` says
  * whether the server refuses a request, which it does so many milliseconds `late`; it
- * refuses every socket.
+ * refuses every socket, if the page is not given another `webSocket`.
  */
 function renewingPage(
 	refuses,
-	{ random = 0, late = 0, live = false, queries = [Todos], onAuthError, ...session } = {}
+	{ random = 0, late = 0, live = false, queries = [Todos], onAuthError, webSocket, ...session } = {}
 ) {
 	const scheduler = new FakeScheduler(arrive);
 	const page = { scheduler, token: 1, asked: 0, renewed: [], requests: [], sockets: [] };
@@ -622,7 +622,7 @@ function renewingPage(
 			},
 			...session
 		},
-		webSocket: RefusingSocket,
+		webSocket: webSocket ?? RefusingSocket,
 		fetch: async (_, { body, headers, signal }) => {
 			// A browser does not send one that was given up before.
 			signal?.throwIfAborted();
@@ -736,19 +736,100 @@ test('a request fails at once if renewals give nothing new, however often it is 
 	assert.equal(page.requests.length, 10, 'nobody asks but the user');
 });
 
-test('once a token was accepted for half a minute the delays begin again', async () => {
-	let good = Infinity;
-	const page = renewingPage(({ token }) => token < good);
-	await page.scheduler.advance(2 * MINUTE);
-	good = 0;
-	await page.scheduler.advance(2 * MINUTE);
-	assert.equal(page.watches[0].get().status, 'ready');
-	good = Infinity;
-	page.renewed.length = 0;
-	void page.watches[0].refresh();
-	await page.scheduler.advance(MINUTE);
-	assert.deepEqual(pausesOf(page), [0, 1, 2, 4, 8, 16]);
+for (const [seconds, pauses] of [[89, [30, 30]], [90, [0, 1, 2, 4, 8, 16]]]) {
+	test(`when no delay was needed for ${seconds} s, they are ${pauses.slice(0, 2)} s and so on`, async () => {
+		let good = Infinity;
+		const page = renewingPage(({ token }) => token < good);
+		await page.scheduler.advance(2 * MINUTE);
+		good = 0;
+		// The next renewal is after 121 s, and would have been followed by one 30 s later.
+		await page.scheduler.advance((31 + seconds) * 1_000);
+		assert.equal(page.watches[0].get().status, 'ready');
+		good = Infinity;
+		page.renewed.length = 0;
+		void page.watches[0].refresh();
+		await page.scheduler.advance(65_000);
+		assert.deepEqual(pausesOf(page).slice(0, 6), pauses);
+	});
+}
+
+test('each delay is shorter by up to a half at random', async () => {
+	for (const [random, pauses] of [[0.5, [0, 0.75, 1.5, 3, 6, 12, 22.5, 22.5]], [1 - Number.EPSILON, [0, 0.5, 1, 2, 4, 8, 15, 15]]]) {
+		const page = renewingPage(() => true, { random });
+		await page.scheduler.advance(2 * MINUTE);
+		assert.deepEqual(pausesOf(page).slice(0, 8).map((s) => Math.round(s * 100) / 100), pauses);
+	}
 });
+
+/*
+ * Tokens that are accepted for a while. Then the delays do not add up to more, whatever
+ * that while is, and if streams are lost too, what that costs comes on top.
+ */
+for (const [what, { loses = false, same = false, most }] of Object.entries({
+	'whatever the tokens live for': { most: MOST_REFUSED },
+	'also if every other renewal gives the same one': { same: true, most: MOST_REFUSED },
+	'and streams that are lost add what they cost by themselves': { loses: true, most: 2 * MOST_REFUSED }
+})) {
+	test(`a query is asked for ${most} times at most, ${what}`, async () => {
+		for (const lives of [1_000, 5_000, 10_000, 29_000, 37_500, 60_000, 89_000, 91_000]) {
+			for (const refused of [1, 2, 5]) {
+				let accepted;
+				let inARow = 0;
+				const tried = new Set();
+				const open = new Set();
+				const refuses = ({ token }) => {
+					if (token === accepted) return false;
+					if (tried.has(token)) return true;
+					tried.add(token);
+					if ((inARow += 1) <= refused) return true;
+					inARow = 0;
+					accepted = token;
+					page.scheduler.setTimeout(() => {
+						accepted = undefined;
+						for (const socket of open) socket.onclose?.({ code: 4401 });
+					}, lives);
+					return false;
+				};
+				let renewals = 0;
+				const page = renewingPage(refuses, {
+					live: true,
+					random: 1 - Number.EPSILON,
+					renew: async () => {
+						page.renewed.push(page.scheduler.time);
+						if (!same || (renewals += 1) % 2) page.token += 1;
+					},
+					webSocket: class {
+						constructor() {
+							open.add(this);
+							setImmediate(() => this.onopen?.({}));
+						}
+						send(text) {
+							const { type, id, payload } = JSON.parse(text);
+							const say = (message) => this.onmessage?.({ data: JSON.stringify(message) });
+							setImmediate(() => {
+								if (type === 'connection_init') {
+									const token = Number(payload.accessToken.split('-')[1]);
+									if (refuses({ token })) this.onclose?.({ code: 4401 });
+									else say({ type: 'connection_ack' });
+								}
+								if (type !== 'subscribe') return;
+								const live = { mode: 'resumable', reset: true };
+								say({ type: 'next', id, payload: answerFor('ada', { operation: Todos.live.id, live }) });
+								if (loses) setImmediate(() => this.onclose?.({ code: 1006 }));
+							});
+						}
+						close() {
+							open.delete(this);
+						}
+					}
+				});
+				await page.scheduler.advance(10 * MINUTE);
+				const sent = `${page.requests.length} requests, tokens live ${lives} ms, ${refused} refused`;
+				assert.ok(page.requests.length <= most, sent);
+			}
+		}
+	});
+}
 
 /* What happens while the third renewal or a later one waits, and what does not. */
 

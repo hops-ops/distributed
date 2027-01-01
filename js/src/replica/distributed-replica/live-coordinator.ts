@@ -218,9 +218,19 @@ export class LiveCoordinator {
 		return this.#queryStates.get(key);
 	}
 
+	/** To another credential these are other queries, but what fails may do so again. */
 	clearStates(): void {
-		this.#queryStates.clear();
+		for (const [key, { streams, requests }] of [...this.#queryStates]) {
+			this.#queryStates.delete(key);
+			if (this.#watches.has(key)) Object.assign(this.state(key), { streams, requests });
+		}
 		this.#noteConnection();
+	}
+
+	resetPaces(): void {
+		for (const state of this.#queryStates.values()) {
+			Object.assign(state, { streams: newPace(), requests: newPace() });
+		}
 	}
 
 	/** Tell an operation's watches its state changed. */

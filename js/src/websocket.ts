@@ -227,7 +227,7 @@ type Link = {
  * subscription made with them under its own operation id. A socket that is
  * lost ends all of its subscriptions with a retryable {@link GraphqlWsError};
  * however many of them subscribe again, the endpoint is redialed once, after
- * a jittered exponential delay that begins again once a socket has lasted.
+ * a jittered exponential delay that begins again 90 s after the last one.
  */
 export function createGraphqlWsConnection(
 	options: GraphqlWsConnectionOptions = {}

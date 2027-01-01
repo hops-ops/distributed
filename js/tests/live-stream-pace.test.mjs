@@ -21,8 +21,8 @@ const TEN_MINUTES = 600 * SECOND;
  * minutes, the first time included.
  */
 const MOST = 44;
-/** They begin again once a stream has lasted for 30 s. No pattern costs more than this. */
-const MOST_OF_ALL = 72;
+/** They begin again 90 s after the last one, and no pattern of losses costs more than this. */
+const MOST_OF_ALL = 46;
 
 async function arrive() {
 	for (let turn = 0; turn < 20; turn += 1) await new Promise((resolve) => setImmediate(resolve));
@@ -38,7 +38,8 @@ const operation = (name) => ({
 
 /**
  * A page at a server that has one list. `stream` says what becomes of each subscription
- * there: it may give a `frame()`, `refuse()` it, or `lose()` the socket it came on.
+ * there: it may give a `frame()`, `refuse()` it, for good unless the `code` says that it
+ * may begin anew, or `lose()` the socket it came on.
  * Requests are answered so many milliseconds `late`.
  */
 function pageAt(stream, { random = 0, late = 0, ...session } = {}) {
@@ -70,8 +71,8 @@ function pageAt(stream, { random = 0, late = 0, ...session } = {}) {
 				name,
 				at: scheduler.time,
 				frame: () => this.reply({ type: 'next', id, payload: answer(`live:${name}`, true) }),
-				refuse: () =>
-					this.reply({ type: 'error', id, payload: [{ message: 'not allowed', extensions: { code: 'NO' } }] }),
+				refuse: (code = 'NO') =>
+					this.reply({ type: 'error', id, payload: [{ message: 'not allowed', extensions: { code } }] }),
 				lose: (code = 1006) => setImmediate(() => this.onclose?.({ code }))
 			};
 			page.streams.push(begun);
@@ -178,15 +179,18 @@ test('a request for its query does not have it begin before its delay is over', 
 });
 
 test('nor does any pattern of losses have it begin much more often', async () => {
-	for (const quick of [1, 2, 3, 4, 5, 6, 7]) {
-		// So many are lost at once, and the next one when the delays begin again.
-		const page = pageAt(
-			(stream, { streams }) => lasting(streams.length % (quick + 1) ? 0 : 30 * SECOND)(stream, page),
-			{ random: 1 - Number.EPSILON }
-		);
-		page.show('a');
-		await page.scheduler.advance(TEN_MINUTES);
-		assert.ok(page.streams.length <= MOST_OF_ALL, `${page.streams.length} streams, ${quick} lost at once`);
+	for (const seconds of [15, 30, 60, 90]) {
+		for (const quick of [1, 2, 4, 7]) {
+			// So many are lost at once, and the next one when the delays may begin again.
+			const page = pageAt(
+				(stream, { streams }) => lasting(streams.length % (quick + 1) ? 0 : seconds * SECOND)(stream, page),
+				{ random: 1 - Number.EPSILON }
+			);
+			page.show('a');
+			await page.scheduler.advance(TEN_MINUTES);
+			const what = `${quick} lost at once, and one after ${seconds} s`;
+			assert.ok(page.streams.length <= MOST_OF_ALL, `${page.streams.length} streams: ${what}`);
+		}
 	}
 });
 
@@ -208,22 +212,45 @@ test('what changed while it was lost is shown once it is back', async () => {
 	}
 });
 
-test('a stream that lasts costs nothing, and after 30 s the delays begin again', async () => {
-	let ms = 0;
-	const page = pageAt((stream) => ms === undefined ? stream.frame() : lasting(ms)(stream, page));
-	const watch = page.show('a');
-	await page.scheduler.advance(20 * SECOND);
-	ms = undefined;
-	await page.scheduler.advance(20 * SECOND);
-	assert.equal(watch.get().live, 'active');
-	const [streams, requests, sockets] = [page.streams.length, page.requests.length, page.sockets];
-	await page.scheduler.advance(TEN_MINUTES);
-	assert.deepEqual([page.streams.length, page.requests.length, page.sockets], [streams, requests, sockets]);
-	page.streams.at(-1).lose();
-	const before = page.scheduler.time;
-	await page.scheduler.advance(5 * SECOND);
-	assert.equal(page.streams.at(-1).at - before, SECOND);
-	assert.equal(watch.get().live, 'active');
+for (const [seconds, next] of [[89, 30], [90, 1], [600, 1]]) {
+	test(`a stream that lasts costs nothing, and after ${seconds} s the next delay is ${next} s`, async () => {
+		let lasts = false;
+		const page = pageAt((stream) => (lasts ? stream.frame() : lasting(0)(stream, page)));
+		const watch = page.show('a');
+		// The fifth delay is over after 31 s.
+		await page.scheduler.advance(20 * SECOND);
+		lasts = true;
+		await page.scheduler.advance(11 * SECOND);
+		assert.equal(watch.get().live, 'active');
+		const cost = () => [page.streams.length, page.requests.length, page.sockets];
+		const before = cost();
+		await page.scheduler.advance(seconds * SECOND);
+		assert.deepEqual(cost(), before);
+		page.streams.at(-1).lose();
+		const at = page.scheduler.time;
+		await page.scheduler.advance(40 * SECOND);
+		assert.equal(page.streams.at(-1).at - at, next * SECOND);
+		assert.equal(watch.get().live, 'active');
+	});
+}
+
+test('the streams of who signs in begin without the delays of the one before', async () => {
+	for (const how of ['signs in', 'loses what is on the screen']) {
+		let notify;
+		const ends = (stream) => stream.refuse('LIVE_RESET_REQUIRED');
+		const page = pageAt(ends, { subscribe: (listener) => ((notify = listener), () => undefined) });
+		page.show('a');
+		await page.scheduler.advance(100 * SECOND);
+		const { length } = page.streams;
+		if (how === 'signs in') {
+			page.token = 'bob';
+			notify();
+		} else page.client.replica.invalidateAuthorization();
+		const at = page.scheduler.time;
+		await page.scheduler.advance(20 * SECOND);
+		const begun = page.streams.slice(length).map((stream) => (stream.at - at) / SECOND);
+		assert.deepEqual(begun, how === 'signs in' ? [0, 1, 3, 7, 15] : [0], how);
+	}
 });
 
 test('a stream whose token has expired goes on with the next one, without a delay', async () => {

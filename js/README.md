@@ -566,10 +566,12 @@ The same delays apply between the calls of `renew` when the service refuses each
 credential that it obtains. The first two are made at once, and the next ones after
 pauses of 1, 2, 4, 8, 16 and then 30 s, each shorter by a random share of up to half.
 Only the call waits. What was on screen goes with the refusal, and until the next
-credential is there every request fails with `UNAUTHENTICATED`, without being sent. In
-ten minutes that is at most 46 requests for a query. The pauses begin again when 30 s
-have gone by after the last one without a renewal, so a renewal whose credential is
-accepted costs no pause, unless credentials live for less than that.
+credential is there every request fails with `UNAUTHENTICATED`, without being sent. The
+pauses begin again when 90 s have gone by after the last one without a renewal. So
+however long the credentials between those that are refused live, that is at most 46
+requests for a query in ten minutes. If its streams are lost as well, each that begins
+again costs one more, which adds another 46 at most. A renewal whose credential is
+accepted costs no pause, unless credentials live for less than 30 s.
 
 The pauses are of one session. A credential that no renewal gave, as after a sign-in or
 from another tab, is used at once and renewed without a pause. Nor does
@@ -1001,7 +1003,9 @@ to tell of answers (`onAnswer`), or `openOffline` throws.
 own: it is asked for after pauses of 2, 4, 8, 16 and 32 seconds, and then of a minute.
 Each pause is shorter by up to a half, at random, so that pages that lost the server
 together do not all come back at once. The schedule ends with the answer to this very
-query, and begins again when the browser says that the network is back (`online`).
+query, and begins again when the browser says that the network is back (`online`), or
+when somebody signs in. A credential that was only renewed has the query asked for at
+once, and if that is lost, the pauses go on.
 Nothing else has the query asked for sooner: not that the copy came or went, that its
 rows changed, that another query was lost or answered, that the page left it and
 shows it again, as where it has another view for `unconfirmed`, or that `openOffline`

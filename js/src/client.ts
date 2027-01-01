@@ -13,6 +13,7 @@ import { createDistributedReplica } from './replica/distributed-replica/index.js
 import { createReplicaGraphqlTransport, type ReplicaGraphqlTransport } from './replica/graphql-transport.js';
 import {
 	replicaRefused,
+	replicaSession,
 	type ReplicaOfflineHost
 } from './replica/offline-hook.js';
 import type {
@@ -203,6 +204,7 @@ export function createDistributedClient<TCommands>(
 		options.session,
 		() => replica?.invalidateAuthorization(),
 		() => (replica as Partial<ReplicaOfflineHost> | undefined)?.[replicaRefused]?.(),
+		() => (replica as Partial<ReplicaOfflineHost> | undefined)?.[replicaSession]?.(),
 		options,
 		(transfer) => {
 			const active = replica?.scope;
@@ -356,6 +358,7 @@ function createAuthorizationFence(
 	source: DistributedSessionSource,
 	invalidate: () => void,
 	refused: () => void,
+	another: () => void,
 	{ onAuthError, replica: { scheduler = defaultScheduler, random } = {} }: Pick<
 		CreateDistributedClientOptions<unknown>,
 		'onAuthError' | 'replica'
@@ -445,7 +448,10 @@ function createAuthorizationFence(
 			const next = snapshotAuthCredential(auth);
 			if (latest !== undefined && !sameAuthCredential(latest, next)) {
 				// Somebody signed in, or another tab has renewed it.
-				if (!renewing && session !== renewedIn) renewals = newPace();
+				if (!renewing && session !== renewedIn) {
+					renewals = newPace();
+					another();
+				}
 				session += 1;
 			}
 			latest = next;
@@ -570,6 +576,7 @@ function createAuthorizationFence(
 		renew,
 		restart(): void {
 			session += 1;
+			another();
 			if (rejects()) askNow();
 			else if (waiting !== undefined && mayCut()) {
 				renewals.due = scheduler.now();

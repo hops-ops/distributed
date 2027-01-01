@@ -125,7 +125,7 @@ export async function loadDistributedLeaderboard<
  * subscription over the client's WebSocket; every push replaces the whole
  * result (server-ranked rows are never merged into the replica). A stream
  * that loses its connection is reopened after a jittered backoff (1 s,
- * doubling to 30 s, and 1 s again once a stream has lasted for 30 s); its first
+ * doubling to 30 s, and 1 s again 90 s after the last delay); its first
  * frame is the current board. When the session ends, so does the board: it may
  * hold rows of the member who was signed in.
  */

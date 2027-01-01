@@ -197,7 +197,7 @@ test('consecutive leaderboard losses back off with jitter; a stream that lasts r
 	assert.equal(streams.length, 5, 'a frame alone does not');
 	await scheduler.advance(1);
 	assert.equal(streams.length, 6);
-	await scheduler.advance(30_000);
+	await scheduler.advance(90_000);
 	streams[5].observer.error(lost());
 	await scheduler.advance(1000);
 	assert.equal(streams.length, 7);

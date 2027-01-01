@@ -408,9 +408,9 @@ delay shortened by a random share of up to half so that clients do not reopen
 in step), it refreshes the operation over HTTP and opens a fresh subscription
 for the operation's current watches. That subscription resumes from the last
 admitted cursors, if there are any, and the first frame it admits replaces the
-errors. The backoff does not reset with that frame, but once a stream has lasted
-for 30s: one that ends right after its first frame each time is reopened at most
-43 times in ten minutes. This is how a live query recovers after its storage comes
+errors. The backoff does not reset with that frame, but once 90s have gone by since
+its last delay, so a query is reopened at most 45 times in ten minutes, however
+long its streams last. This is how a live query recovers after its storage comes
 back, without a page reload. Disposing the last watch or ending the
 authorization generation cancels a pending reopen.
 

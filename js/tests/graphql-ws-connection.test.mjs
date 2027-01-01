@@ -216,9 +216,9 @@ test('a lost socket ends every subscription once and is redialed once however ma
 	await scheduler.advance(1);
 	assert.equal(sockets.length, 4);
 
-	// That it lasts for 30 s does: the next loss waits 1 s again.
+	// That it lasts for 90 s does: the next loss waits 1 s again.
 	sockets[3].accept();
-	await scheduler.advance(30_000);
+	await scheduler.advance(90_000);
 	sockets[3].drop(1006);
 	subscribe();
 	await scheduler.advance(1000);

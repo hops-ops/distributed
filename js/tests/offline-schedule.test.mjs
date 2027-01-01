@@ -636,6 +636,40 @@ test('nor does it keep a schedule from before if the credential changes at that 
 	assert.deepEqual([...new Set(times())], [0, 2, 6, 14, 15, 17, 21, 29]);
 });
 
+test('a renewed credential has a query asked for at once, and who signs in its schedule begin anew', async () => {
+	for (const [how, after] of [['renewed', [0, 16]], ['signed in', [0, 2, 6, 14, 30]]]) {
+		const world = await visited();
+		let token = 1;
+		let refuse = false;
+		let notify;
+		const { page, times } = asking(world, {
+			session: {
+				getAuth: () => ({ accessToken: `ada-${token}` }),
+				renew: async () => void (token += 1),
+				subscribe: (listener) => ((notify = listener), () => undefined)
+			},
+			answer: (query) => {
+				if (query !== 'notes' || !refuse) return lost();
+				refuse = false;
+				return Response.json({}, { status: 401 });
+			}
+		});
+		page.render('all');
+		await pass(world, 20);
+		const before = times().length;
+		if (how === 'renewed') {
+			// Another query finds out that the credential has expired.
+			refuse = true;
+			page.render('notes');
+		} else {
+			token += 1;
+			notify();
+		}
+		await pass(world, 40);
+		assert.deepEqual([...new Set(times().slice(before))].map((at) => at - 20), after, how);
+	}
+});
+
 test('a query that is shown again within its pause is as it was left', async () => {
 	const world = await visited();
 	const { page, times } = asking(world);

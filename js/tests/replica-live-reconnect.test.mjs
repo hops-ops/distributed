@@ -78,7 +78,7 @@ test('a lost live stream reopens with its cursors and an HTTP refresh, without t
 	assert.equal(subscriptions.length, 2);
 	await scheduler.advance(1);
 	assert.equal(subscriptions.length, 3);
-	await scheduler.advance(30_000);
+	await scheduler.advance(90_000);
 	subscriptions[2].observer.error(lost());
 	await scheduler.advance(1000);
 	assert.equal(subscriptions.length, 4);

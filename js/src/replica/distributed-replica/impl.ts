@@ -60,6 +60,7 @@ import {
 import {
 	replicaOffline,
 	replicaRefused,
+	replicaSession,
 	type ReplicaOfflineHost,
 	type ReplicaOfflineObserver,
 	type ReplicaOfflineTurn
@@ -415,6 +416,11 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 			onAnswer: (answered) => this.#live.onAnswer(answered)
 		};
 	};
+
+	[replicaSession](): void {
+		for (const turn of this.#offlineTurns.values()) turn.pause = 1;
+		this.#live.resetPaces();
+	}
 
 	[replicaRefused](): void {
 		this.#offline?.failed(new GraphqlHttpError(401));
