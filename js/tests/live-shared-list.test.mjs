@@ -501,6 +501,24 @@ test('and if none was left, the next answer writes it', async () => {
 	right(page, 'states');
 });
 
+test('but not for the next user', async () => {
+	for (const page of [await silent(remove('2')), await behind()]) {
+		const shown = [];
+		for (const watch of Object.values(page.watches)) {
+			watch.subscribe(({ data }) => shown.push(data));
+		}
+		page.http = () => 'failed';
+		page.stream = () => 'silent';
+		shown.length = 0;
+		page.replica.invalidateAuthorization();
+		await flush();
+		for (const watch of Object.values(page.watches)) shown.push(watch.get().data);
+		assert.deepEqual(shown, shown.map(() => ({})));
+		await page.scheduler.advance(SECOND);
+		assert.ok(!JSON.stringify(page.replica.dehydrate()).includes('TodoView:['));
+	}
+});
+
 test('streams that are lost together put no rows back of each other', async () => {
 	const page = await behind();
 	const shown = [];

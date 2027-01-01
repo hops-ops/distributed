@@ -307,10 +307,9 @@ export class LiveCoordinator {
 		);
 		if (gone.length === 0) return;
 		const last = this.#operations.group(key)?.live?.indexRevision;
-		const authorizationGeneration = this.#authority.sequence;
 		// Streams that share a connection end together, one after the other.
 		queueMicrotask(() => {
-			if (this.#authority.sequence !== authorizationGeneration) return;
+			if (this.#authority.sequence !== entry.protocolGeneration) return;
 			for (const [indexKey, membership] of gone) {
 				const wrote = [lists!.get(indexKey)?.revision, last];
 				const fence = this.#operations.fence(indexKey);
