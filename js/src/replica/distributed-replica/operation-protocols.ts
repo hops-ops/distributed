@@ -413,7 +413,6 @@ export class OperationProtocols {
 		}
 		for (const [key, group] of parsed.operationProtocols) {
 			const previous = this.#groups.get(key);
-			if (previous?.live !== undefined && streaming(key)) continue;
 			const before = previous?.query;
 			const incoming = group.query;
 			if (

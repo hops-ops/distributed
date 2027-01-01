@@ -1831,6 +1831,31 @@ test('snapshot live admits a frame whose shared membership matches an independen
 	layout.destroy();
 });
 
+test('a result that the application writes leaves an index that an open snapshot stream brings', () => {
+	let observer;
+	const replica = createDistributedReplica({ transport: {
+		fetch: () => new Promise(() => undefined),
+		subscribe(_request, next) { observer = next; return () => {}; }
+	} });
+	const ids = () => replica.read(Todos, {}).data.todos.map(({ id }) => id);
+	const seed = wireFrame({
+		operation: TodosOtherOperation.id,
+		rows: [{ id: 'todo-2', title: 'seed' }],
+		indexesComparable: false
+	});
+	const watch = replica.watch(Todos, {}, { live: true });
+	observer.next(wireFrame({
+		operation: Todos.live.id,
+		indexesComparable: false,
+		live: { mode: 'snapshot', reset: true }
+	}));
+	replica.writeResult(TodosOtherOperation, {}, seed, 'ssr');
+	assert.deepEqual(ids(), ['todo-1']);
+	watch.destroy();
+	replica.writeResult(TodosOtherOperation, {}, seed, 'ssr');
+	assert.deepEqual(ids(), ['todo-2']);
+});
+
 test('of two snapshot streams with a shared index each frame has it, and none begins anew', () => {
 	const { replica, subscriptions, latest } = sharedGamesHarness();
 	const layout = replica.watch(GamesRootLive, {}, { live: true });

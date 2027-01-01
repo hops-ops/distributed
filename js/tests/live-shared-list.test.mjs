@@ -12,8 +12,10 @@ import test from 'node:test';
 
 import { GraphqlWsError } from '../dist/index.js';
 import { random as randomFrom } from './fixtures/cache-engine-random.mjs';
+import { flush } from './fixtures/game-harness.mjs';
 import { liveFrame } from './fixtures/offline-client.mjs';
 import { World } from './fixtures/offline-world.mjs';
+import { scripted, Todos, wireFrame } from './fixtures/replica-todos.mjs';
 import { add, edit, remove, sharedLists } from './fixtures/shared-lists.mjs';
 
 const SECOND = 1_000;
@@ -206,6 +208,79 @@ test('an answer is taken that has a row twice, and older than a frame had it', a
 	await page.scheduler.advance(MINUTE);
 	assert.deepEqual(both.get().errors, []);
 	right(page, 'titles', 'both');
+});
+
+test('rows without a key are of the query itself: its own answer writes them, and no other one', async () => {
+	const board = (name) => ({
+		...Todos,
+		id: `query:${name}`,
+		protocol: { ...Todos.protocol, operation: `query:${name}` },
+		live: { ...Todos.live, id: `live:${name}` },
+		roots: [
+			{
+				...Todos.roots[0],
+				responseKey: 'board',
+				field: 'board',
+				selection: {
+					typename: 'Entry',
+					storage: { kind: 'embedded' },
+					members: [Todos.roots[0].selection.members[1]]
+				}
+			}
+		]
+	});
+	const says = (operation, ...titles) => ({
+		...wireFrame({
+			operation,
+			rows: [],
+			recordsComplete: false,
+			indexesComparable: false,
+			...(operation.startsWith('live:') && { live: { mode: 'snapshot', reset: true } })
+		}),
+		data: { board: titles.map((title) => ({ title })) }
+	});
+	const { replica, fetches, subscriptions } = scripted();
+	const live = replica.watch(board('live'), {}, { live: true });
+	const shown = () => live.get().data.board.map(({ title }) => title).join();
+	await flush();
+	fetches[0].resolve(says('query:live', 'x', 'y'));
+	await flush();
+	subscriptions[0].observer.next(says('live:live', 'x', 'y'));
+	void live.refresh();
+	await flush();
+	fetches.at(-1).resolve(says('query:live', 'z', 'x', 'y'));
+	await flush();
+	assert.equal(shown(), 'z,x,y');
+	subscriptions[0].observer.next(says('live:live', 'z', 'y'));
+	const other = replica.watch(board('other'), {});
+	void other.refresh();
+	await flush();
+	fetches.at(-1).resolve(says('query:other', 'w'));
+	await flush();
+	assert.equal(shown(), 'z,y');
+	live.destroy();
+	other.destroy();
+});
+
+test('a page that is hydrated again takes the lists that no open stream brings', async () => {
+	const pages = [];
+	for (const ids of [['1'], ['1', '2']]) {
+		const page = sharedLists(QUERIES);
+		page.rows = rows(...ids);
+		page.show('titles', pages.length === 0);
+		await page.scheduler.advance(SECOND);
+		pages.push(page);
+	}
+	const [page, { replica }] = pages;
+	const seed = replica.dehydrate();
+	const scope = { protocolVersion: 1, ...seed.scope };
+	page.stream = () => 'silent';
+	assert.equal(page.replica.hydrate(seed, scope), true);
+	assert.equal(page.ids('titles'), '1');
+	page.watches.titles.destroy();
+	assert.equal(page.replica.hydrate(seed, scope), true);
+	page.show('titles', false);
+	assert.equal(page.ids('titles'), '1,2');
 });
 
 test('two live queries change a list no more often than their streams say something', async () => {
