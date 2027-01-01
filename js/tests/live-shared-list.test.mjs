@@ -312,6 +312,8 @@ function boards() {
 		transport: {
 			fetch: async ({ operationId }) => {
 				page.requests += 1;
+				// So that a test of a page that asks without end ends.
+				if (page.requests > 500) await new Promise(() => undefined);
 				return result(operationId, operationId.slice('query:'.length));
 			},
 			subscribe({ operationId }, observer) {
