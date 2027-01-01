@@ -12,15 +12,16 @@ const options = { timeout: 420_000 };
 
 // Exercise the production WGSL with analytically known inputs. A fixed
 // plane through the near clip has a depth of zero in conventional WebGPU.
-test('near surfaces retain unit normals and filtered probes conserve linear light', options, async () => {
+test('the film resolves near normals, linear probes and light paths through adjoining rooms', options, async () => {
 	const shader = file => readFile(new URL('../../../../distributed_game_three/src/gpu/optics/' + file + '.wgsl', import.meta.url), 'utf8');
 	const source = (await shader('view')) + (await shader('field')) + (await shader('surface'))
-		.replace('@binding(0)', '@binding(2)').replace('depth_multisampled_2d', 'depth_2d');
+		.replace('@binding(0)', '@binding(2)').replace('depth_multisampled_2d', 'depth_2d')
+		+ (await shader('air')).split('fn effect(')[0];
 	const results = await evaluateRenderer(4, 4, async source => {
 		const device = await (await navigator.gpu.requestAdapter()).requestDevice();
 		const gpu = GPUBufferUsage;
 		const tex = GPUTextureUsage;
-		const bytes = 9 * 16;
+		const bytes = 11 * 16;
 		const output = device.createBuffer({ size: bytes, usage: gpu.STORAGE | gpu.COPY_SRC });
 		const read = device.createBuffer({ size: bytes, usage: gpu.MAP_READ | gpu.COPY_DST });
 		const depth = device.createTexture({ size: [1920, 1080], format: 'depth32float',
@@ -32,8 +33,18 @@ test('near surfaces retain unit normals and filtered probes conserve linear ligh
 			new Uint16Array([0x3c00, 0x3800, 0x3400, 0x3c00]), {}, [1, 1]);
 		const sampler = device.createSampler({ minFilter: 'linear', magFilter: 'linear' });
 		const module = device.createShaderModule({ code: source + `
-			@group(0) @binding(0) var<storage, read_write> output: array<vec4f,9>;
+			@group(0) @binding(0) var<storage, read_write> output: array<vec4f,11>;
 			var<private> params:array<vec4f,16>;
+			// Both rooms are sunlit. A sample in the outdoor notch would
+			// be dark, even if the total length happened to be correct.
+			fn sunlight(p:vec4f,soft:f32)->f32 {
+				return select(1.,0.,p.x>2. && p.z<4.);
+			}
+			fn through(p:vec3f,d:vec3f,limit:f32)->f32 {
+				let shadow=mat4x4f(vec4(1.,0.,0.,0.),vec4(0.,1.,0.,0.),
+					vec4(0.,0.,1.,0.),vec4(0.,0.,0.,1.));
+				return local_scattering(p,normalize(d),limit,shadow,vec2(.5));
+			}
 			@compute @workgroup_size(1)
 			fn run() {
 				let distances=array(.2,1.,3.);
@@ -49,6 +60,20 @@ test('near surfaces retain unit normals and filtered probes conserve linear ligh
 				output[7]=irradiance(lit+vec3(1.5,1.,1.5));
 				output[8]=vec4(rain_exposure(lit), rain_exposure(lit+vec3(3.,0.,0.)),
 					rain_exposure(far),irradiance(far).w);
+				params[0]=vec4(0.,0.,0.,3.);
+				params[2].w=.15;
+				params[10]=vec4(0.,0.,2.,6.);
+				params[5].w=2.;
+				params[6]=vec4(4.,4.,6.,0.);
+				let start=vec3(0.,1.,1.);
+				let diagonal=vec3(1.,0.,1.);
+				let east=vec3(1.,0.,0.);
+				output[9]=vec4(through(start,diagonal,7.),
+					through(vec3(4.,1.,5.),-diagonal,7.),
+					through(start,diagonal,3.5),through(vec3(1.,1.,5.),east,8.));
+				output[10]=vec4(through(vec3(2.25,1.,5.),east,.875),
+					through(vec3(2.25,1.,2.),east,8.),
+					through(vec3(1.,4.,5.),east,8.),through(start,east,1.25));
 			}
 		` });
 		const pipeline = await device.createComputePipelineAsync({ layout: 'auto', compute: { module, entryPoint: 'run' } });
@@ -74,7 +99,9 @@ test('near surfaces retain unit normals and filtered probes conserve linear ligh
 	}, source);
 	const expected = [
 		...[.2, 1, 3, .2, 1, 3].flatMap(z => [0, 0, -1, z]),
-		.5, .25, .125, .5, .125, .0625, .03125, .125, 1, 0, 0, 1
+		.5, .25, .125, .5, .125, .0625, .03125, .125, 1, 0, 0, 1,
+		...[3 * Math.SQRT2, 3 * Math.SQRT2, 2 * Math.SQRT2, 3, .875, 0, 0, 1.25]
+			.map(metres => 1 - Math.exp(-.15 * metres))
 	];
 	results.forEach((v, i) => assert.ok(Math.abs(v - expected[i]) < .002, 'word ' + i + ' = ' + v));
 });
