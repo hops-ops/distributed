@@ -44,16 +44,17 @@ An origin failure frame (an error-only live execution result) carries no evidenc
 and is not fanned out; the group's consumers receive `LIVE_RESET_REQUIRED`.
 
 An answer above `LiveLimits::frame_bytes` is not shared. If the first answer of a
-group is, the native gateway gives each of its clients an upstream of its own, as it
-does when it has no room for another group. If the answer grows above the limit
-later, the clients receive `LIVE_RESET_REQUIRED` once, and have their own upstreams
-when they subscribe again. The Worker gateway resets them each time.
+group is, the gateway gives each of its clients an upstream of its own, as it does
+when it has no room for another group. If the answer grows above the limit later, the
+clients receive `LIVE_RESET_REQUIRED` once, and have their own upstreams when they
+subscribe again. The same happens to an answer that the Worker gateway has
+[no room](worker.md#optional-coordination) for.
 
 ## Differences
 
 A client that asked for [differences](../live-query-delivery.md#differences) shares
 one upstream with those that did not: what it asked for is not part of what it
-reads. The native gateway asks the origin for differences whoever joins, and holds
+reads. The gateway asks the origin for differences whoever joins, and holds
 the complete answer that they make. Per frame it sends a client
 
 - all of the answer, if the client did not ask for differences;
@@ -82,9 +83,6 @@ clients receive `LIVE_RESET_REQUIRED`.
 
 What an upstream that was opened again says first is no news to a client that holds
 it already, and is not sent.
-
-The Worker gateway asks the origin for complete frames and sends those to everyone,
-without a number.
 
 ## Quiet and lost connections
 

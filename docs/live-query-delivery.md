@@ -316,7 +316,7 @@ fit its last result, shows nothing of it: a place the list does not have or that
 was taken already, a member the object does not have, a change of another kind of
 value. Nor does a difference fit that says anything besides what changed:
 `errors`, `data`, another `protocolVersion`, or in `extensions.distributed` a
-member that is not in the table above. The browser and the native gateway refuse
+member that is not in the table above. The browser and the gateways refuse
 the same ones (`tests/fixtures/live-difference-corpus.json`), so a server that
 gives a difference a new member needs clients that know it.
 
@@ -338,12 +338,11 @@ each process, so nobody can look for such values, and by chance it happens, in a
 result of a thousand values, to one change in 10^16. The next change of that
 value repairs it, and so does any complete frame, as after a reconnect.
 
-The native gateway, which [shares a live read](gateway/live-sharing.md) among its
-clients, asks its origin for differences and passes them on to the clients that
-asked. It finds none itself. To the origin it is a reader like any other: it opens
-its upstream again after a difference that does not fit, and asks for complete
-frames after the second one. The Worker gateway asks its origin for complete
-frames, and gives every client those.
+A gateway that [shares a live read](gateway/live-sharing.md) among its clients,
+native or Worker, asks its origin for differences and passes them on to the clients
+that asked. It finds none itself. To the origin it is a reader like any other: it
+opens its upstream again after a difference that does not fit, and asks for complete
+frames after the second one.
 
 ## Failed live executions
 
