@@ -523,7 +523,7 @@ export function createReplicaCommandRuntime<
 			revalidation: ReplicaCommandRevalidationPlan | undefined;
 		}>
 	>();
-	const dispatchTails = new Map<string, { last: Promise<unknown>; unkept: Promise<unknown> }>();
+	const dispatchTails = new Map<string, { last: Promise<unknown>; unkept: Promise<unknown>; kept: boolean }>();
 	// The value records whether this layer has reached the wire.
 	const unmanagedLayers = new Map<string, boolean>();
 	const runtimeAbort = new AbortController();
@@ -569,25 +569,33 @@ export function createReplicaCommandRuntime<
 		const last = new Promise<void>((settled) => {
 			resolve = settled;
 		});
-		const tail = { last, unkept: last as Promise<unknown> };
+		const behind = predecessors.some((predecessor) => predecessor.kept);
+		const tail = { last, unkept: last as Promise<unknown>, kept: behind };
 		for (const key of keys) dispatchTails.set(key, tail);
+		const wait = Promise.all(predecessors.map((predecessor) => predecessor.last));
 		const unkept = Promise.all(predecessors.map((predecessor) => predecessor.unkept));
 		let released = false;
 		return Object.freeze({
 			keys,
-			wait: Promise.all(predecessors.map((predecessor) => predecessor.last)),
+			wait,
+			/** Whether it waits for one that is kept, or that waits for one. */
+			behind,
 			/** What a kept one waits for: the queue orders it against the others that are. */
 			unkept,
 			kept(): void {
 				tail.unkept = unkept;
+				tail.kept = true;
 			},
+			/** One that gave up its turn has the next ones still wait for those before it. */
 			release(): void {
 				if (released) return;
 				released = true;
-				for (const key of keys) {
-					if (dispatchTails.get(key) === tail) dispatchTails.delete(key);
-				}
-				resolve();
+				void wait.then(() => {
+					for (const key of keys) {
+						if (dispatchTails.get(key) === tail) dispatchTails.delete(key);
+					}
+					resolve();
+				});
 			}
 		});
 	};
@@ -1419,6 +1427,7 @@ export function createReplicaCommandRuntime<
 				scope: authority.scope,
 				rows: dispatchReservation.keys,
 				ready: dispatchReservation.wait,
+				behind: dispatchReservation.behind,
 				unkept: dispatchReservation.unkept,
 				kept: dispatchReservation.kept,
 				dispatch: (sent, onWire) => transport.dispatch(sent, onWire),

@@ -1285,9 +1285,9 @@ with `REPLICA_COMMAND_AUTHORITY_UNAVAILABLE` if nobody had been named.
 - *A refusal* of the session deletes the copy and keeps the commands, for the same
   user may sign in again.
 - *`signOut()`* deletes the commands of the user whom the store names, in every
-  organization, and reports each:
-  `REPLICA_COMMAND_ABORTED` if it was never sent, `REPLICA_COMMAND_TRANSPORT_AMBIGUOUS`
-  if it may have arrived. Who waits for one on this page gets that as its outcome; on
+  organization, and reports each, also one that was refused, unless this page has told of
+  that: `REPLICA_COMMAND_ABORTED` if it was never sent,
+  `REPLICA_COMMAND_TRANSPORT_AMBIGUOUS` if it may have arrived. Who waits for one on this page gets that as its outcome; on
   another page it is always the latter. To warn of that is up to the application: it
   knows which of its commands still wait.
 - *A store that has ended*, by any of these, by `copy.destroy()` or because another one

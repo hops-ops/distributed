@@ -2403,6 +2403,59 @@ test('a refused one that another page issues again is told of by a sign-out', as
 	assert.deepEqual(reports(), ['REPLICA_COMMAND_TRANSPORT_AMBIGUOUS']);
 });
 
+test('nor does one go untold that is refused once more as the store ends', async () => {
+	const AMBIGUOUS = 'REPLICA_COMMAND_TRANSPORT_AMBIGUOUS';
+	// Who sends it, and whether another page has told of the one before it, and is open then.
+	for (const [sends, tells] of [['page', false], ['page', true], ['other', true]]) {
+		for (let turns = 0; turns < 60; turns += 1) {
+			const { world, page } = await disconnected();
+			world.service.fails = (name) => (name === undefined ? undefined : 'FORBIDDEN');
+			const { commandId } = page.issue('todo.rename', ONE);
+			await connected(world, page);
+			assert.equal(page.outcomes.get(commandId), 'REPLICA_COMMAND_REJECTED');
+			const other = tells ? opened(world) : page;
+			await world.advance(SAVED);
+			assert.equal(reports().length, Number(tells));
+			world.online = false;
+			page.issue('todo.rename', TWO, { commandId });
+			await world.advance(SAVED);
+			if (sends === 'other') page.offline.destroy();
+			world.online = true;
+			(sends === 'other' ? other : page).tab.dispatch('online');
+			for (let turn = 0; turn < turns; turn += 1) await macrotask();
+			(sends === 'other' ? other : page).offline.destroy();
+			await world.settle();
+			await other.offline.signOut();
+			await world.settle();
+			const outcome = page.outcomes.get(commandId);
+			assert.ok([PENDING, AMBIGUOUS].includes(outcome));
+			// A page cannot know whether another one still told of what it had refused.
+			const again = other !== page && sends === 'page';
+			const told = outcome === PENDING || again ? [AMBIGUOUS] : [];
+			assert.deepEqual(reports(), told, `${sends}, ${tells}, after ${turns}`);
+		}
+	}
+});
+
+test('a page that has told of a refused one tells of the next one under its id too, once', async () => {
+	const { world, page } = await disconnected();
+	world.service.fails = (name) => (name === undefined ? undefined : 'FORBIDDEN');
+	const { commandId } = page.issue('todo.rename', ONE);
+	await connected(world, page);
+	const other = opened(world);
+	await world.advance(SAVED);
+	assert.equal(reports().length, 1);
+	other.tab.hears = () => false;
+	page.issue('todo.rename', TWO, { commandId });
+	await world.advance(SAVED);
+	assert.deepEqual([page.outcomes.get(commandId), reports()], ['REPLICA_COMMAND_REJECTED', []]);
+	for (const told of [['REPLICA_COMMAND_REJECTED'], []]) {
+		other.tab.dispatch('online');
+		await world.advance(MINUTE);
+		assert.deepEqual(reports(), told);
+	}
+});
+
 test('who waits is not put in the place of another that has the id by now', async () => {
 	const { world, page } = await disconnected();
 	const { commandId } = page.issue('todo.rename', ONE);
@@ -3710,6 +3763,61 @@ test('one that is not kept stays behind what is, when both are prepared for othe
 		assert.equal(page.replica.scope.authorizationGeneration, 'rights:owner');
 		converged(world, page);
 	}
+});
+
+test('also if another one waits between them, and gives up its turn', async () => {
+	const ways = {
+		'the caller': (_page, gives) => gives.abort(),
+		'the pause': (page) => page.tab.dispatch('online'),
+		'the end of the store': (page) => page.offline.destroy()
+	};
+	for (const [kind, ends] of Object.entries(ways)) {
+		for (const turns of [undefined, 0, 1, 3]) {
+			const { world, page } = await disconnected();
+			const write = (title, options) => page.issue('secret.write', { id: '1', title }, options);
+			page.issue('todo.rename', ONE);
+			const gives = new AbortController();
+			const issued = [write('between', { signal: gives.signal })];
+			if (turns === undefined) issued.push(write('last'));
+			await world.advance(SAVED);
+			world.online = true;
+			ends(page, gives);
+			for (let turn = 0; turn < turns; turn += 1) await macrotask();
+			if (turns !== undefined) issued.push(write('last'));
+			await world.advance(MINUTE);
+			if (kind === 'the end of the store') page.openOffline('ada');
+			await world.advance(MINUTE);
+			const outcomes = issued.map(({ commandId }) => page.outcomes.get(commandId));
+			assert.equal(outcomes[0], ABORTED, `${kind}, ${turns}`);
+			// The last one goes, if at all, after the first.
+			const ran = outcomes[1] === ABORTED ? ['ONE'] : ['ONE', 'last'];
+			assert.deepEqual(first(world), ran, `${kind}, ${turns}: ${outcomes[1]}`);
+			converged(world, page);
+		}
+	}
+});
+
+test('what waits for its turn as its store ends goes before what the next one is given', async () => {
+	const world = new CommandWorld();
+	const page = opened(world);
+	await world.advance(SAVED);
+	// The disk has something else to do, and never says that it has done it.
+	page.tab.told = () => false;
+	page.tab.dispatch('visibilitychange');
+	page.issue('todo.finish', { id: '1', done: 'yes' });
+	await world.settle();
+	// It is to be prepared for other rights, and that is not over before the disk has answered.
+	world.service.role = 'owner';
+	void page.refresh('tasks');
+	await world.settle();
+	const waits = page.issue('todo.rename', ONE);
+	await world.settle();
+	page.openOffline('ada');
+	const last = page.issue('todo.rename', { id: '1', title: 'last' });
+	await world.advance(3 * MINUTE);
+	assert.equal(page.state.reason, 'storage-failed');
+	assert.deepEqual([waits, last].map(({ commandId }) => page.outcomes.get(commandId).title), ['ONE', 'last']);
+	assert.deepEqual(first(world), ['ONE', 'last']);
 });
 
 test('and behind one that could not be prepared until then', async () => {

@@ -129,7 +129,9 @@ export type ReplicaCommandSend = Readonly<{
 	rows: readonly string[];
 	/** Resolves once what was dispatched before for the same rows has settled. */
 	ready: Promise<unknown>;
-	/** The same, but for those that are kept: what is on the disk has an order of its own. */
+	/** Whether one of these is kept, or waits for one that is. */
+	behind: boolean;
+	/** As `ready`, but for those that are kept: what is on the disk has an order of its own. */
 	unkept: Promise<unknown>;
 	/** This is one of those. */
 	kept(): void;

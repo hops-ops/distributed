@@ -368,8 +368,8 @@ export class OfflineStore implements OfflineCopy {
 			const rest = left.get(this.#replica);
 			if (rest) rest.commands = rest.commands.filter(({ session }) => session.user !== this.#options.user);
 		} finally {
-			for (const { commandId, sent, refused } of deleted ?? []) {
-				if (refused !== undefined && this.#commands?.tells(commandId)) continue;
+			for (const { commandId, order, sent, refused } of deleted ?? []) {
+				if (refused !== undefined && this.#commands?.tells(commandId, order)) continue;
 				const error = new ReplicaCommandRuntimeError(
 					sent ? 'REPLICA_COMMAND_TRANSPORT_AMBIGUOUS' : 'REPLICA_COMMAND_ABORTED',
 					{ commandId, cause: new Error('the user signed out') }

@@ -163,9 +163,12 @@ export class CommandQueue implements ReplicaCommandQueue {
 	readonly #entries = new Map<string, Entry>();
 	/**
 	 * Those this page has told of, as long as they may be on the disk. It deletes what it
-	 * has `answered`; of what it has `heard` another page does, unless that has ended.
+	 * has `answered`; of what it has `heard` another page does, unless that has ended. One
+	 * that was refused stays in its place there, and another one under its id has another.
 	 */
-	readonly #told = new Map<string, 'answered' | 'heard' | 'refused'>();
+	readonly #told = new Map<string, 'answered' | 'heard' | number>();
+	/** The places of those that another page has refused, and told of, if it has not ended. */
+	readonly #hearsay = new Set<number>();
 	/** What is to be asked for again, by the name of the command, and when that is next. */
 	readonly #stale = new Map<string, ReplicaRevalidationPlan>();
 	#asking: ReturnType<typeof setTimeout> | undefined;
@@ -276,11 +279,10 @@ export class CommandQueue implements ReplicaCommandQueue {
 			if (!(await entry.kept)) {
 				// The store has ended before the disk had it, which may have one that came first.
 				if (entry.failure !== undefined || (keeps && !this.#free)) throw aborted(commandId);
-				await send.unkept;
 				const doubts = this.#doubts;
 				await send.ready;
-				// It has waited for those that are kept: whose session is it now?
-				if (doubts !== this.#doubts) throw aborted(commandId);
+				// It has waited for one that is kept: whose session is it now?
+				if (send.behind && doubts !== this.#doubts) throw aborted(commandId);
 				onWire?.('sending');
 				return send.dispatch(request, onWire);
 			}
@@ -327,9 +329,10 @@ export class CommandQueue implements ReplicaCommandQueue {
 			const outcome = { commandId, message: refused, ran: sent, refused: true };
 			// Another page has found that out just now, or it is so from an earlier visit.
 			if (entry !== undefined) {
+				this.#hearsay.add(order);
 				this.heard(outcome);
-			} else if (told !== 'refused') {
-				this.#told.set(commandId, 'refused');
+			} else if (told !== order) {
+				this.#told.set(commandId, order);
 				this.#answer(this.#restore(command), outcome);
 			}
 		}
@@ -367,7 +370,7 @@ export class CommandQueue implements ReplicaCommandQueue {
 			if (envelope?.operation !== request.operationHash) return;
 		}
 		entry.heard = true;
-		this.#told.set(entry.id, 'refused' in outcome && outcome.refused ? 'refused' : 'heard');
+		this.#told.set(entry.id, 'refused' in outcome && outcome.refused ? entry.order! : 'heard');
 		this.#answer(entry, outcome);
 		void this.#host.save();
 	}
@@ -377,7 +380,7 @@ export class CommandQueue implements ReplicaCommandQueue {
 		const entries = [...this.#entries.values()].filter(({ over }) => !over);
 		const older = ({ round }: Entry): boolean => round !== undefined && round !== this.#round;
 		// The preparations of an earlier round are about to end.
-		if (entries.some(older)) return;
+		if (!this.#closed && entries.some(older)) return;
 		const waiting = entries.filter(({ round }) => round === undefined);
 		const authorized = !this.#closed && this.#host.authorized();
 		// One that is not kept, or not yet, is not to wait, and comes after what came before it.
@@ -409,9 +412,9 @@ export class CommandQueue implements ReplicaCommandQueue {
 		if (this.#entries.size > 0) this.#host.tell('look');
 	}
 
-	/** Whether this page has told that it was refused. */
-	tells(commandId: string): boolean {
-		return this.#told.get(commandId) === 'refused';
+	/** Whether this page has told that the one in this place was refused. */
+	tells(commandId: string, order: number): boolean {
+		return this.#told.get(commandId) === order && !this.#hearsay.has(order);
 	}
 
 	/** Stop. Who waits for a command that the disk has, or is about to, the store tells. */
@@ -428,7 +431,7 @@ export class CommandQueue implements ReplicaCommandQueue {
 		if (!this.#free) left.commands.push(...entries.filter(({ kept }) => kept !== undefined));
 		// Nobody needs to hear of these once more. But one that was refused may be there again.
 		for (const [id, told] of this.#told) {
-			if (told !== 'refused') waiting.set(id, { reject: () => undefined, kept: Promise.resolve(true) });
+			if (typeof told === 'string') waiting.set(id, { reject: () => undefined, kept: Promise.resolve(true) });
 		}
 		for (const entry of entries) {
 			const { id, caller, kept } = entry;
@@ -437,6 +440,8 @@ export class CommandQueue implements ReplicaCommandQueue {
 			entry.caller = undefined;
 			entry.wire?.reject(pending(id));
 		}
+		// What has waited for its turn goes as without a store, before what is issued after it.
+		this.prepare();
 		return waiting;
 	}
 
@@ -605,7 +610,7 @@ export class CommandQueue implements ReplicaCommandQueue {
 		const done = await this.#host.settle(entry.order!, { refused: message, sent });
 		// Another page had its answer: `adopt` finds it gone. Or the next store tells of it.
 		if (!done || this.#closed) return;
-		this.#told.set(entry.id, 'refused');
+		this.#told.set(entry.id, entry.order!);
 		this.#host.tell('look');
 		this.#answer(entry, { message, ran: done.sent, refused: true });
 	}
