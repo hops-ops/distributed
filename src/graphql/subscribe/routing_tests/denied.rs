@@ -23,6 +23,15 @@ struct Post {
     comments: Vec<Comment>,
     #[readmodel(has_many = "Reading", foreign_key = "post_id")]
     readings: Vec<Reading>,
+    #[readmodel(has_many = "Member", foreign_key = "post_id")]
+    members: Vec<Member>,
+    #[readmodel(
+        many_to_many = "Tag",
+        through = "post_tags",
+        foreign_key = "post_id",
+        target_foreign_key = "tag_id"
+    )]
+    tags: Vec<Tag>,
 }
 
 #[derive(Clone, Serialize, Deserialize, ReadModel)]
@@ -45,8 +54,38 @@ struct Reading {
     user_id: String,
 }
 
-/// `cells` of a row that `M` has, the first of them its key.
-fn put<M: RelationalReadModel>(cells: &[(&'static str, &str)]) -> TableMutation {
+/// Who may read a post. An index finds the posts of a user.
+#[derive(Clone, Serialize, Deserialize, ReadModel)]
+#[table("members")]
+struct Member {
+    #[id("member_id")]
+    member_id: String,
+    post_id: String,
+    #[index]
+    user_id: String,
+}
+
+#[derive(Clone, Serialize, Deserialize, ReadModel)]
+#[table("tags")]
+struct Tag {
+    #[id("tag_id")]
+    tag_id: String,
+    #[index]
+    owner_id: String,
+    label: String,
+}
+
+#[derive(Clone, Serialize, Deserialize, ReadModel)]
+#[table("post_tags")]
+#[readmodel(primary_key = ["post_id", "tag_id"])]
+struct PostTag {
+    post_id: String,
+    #[index]
+    tag_id: String,
+}
+
+/// `cells` of a row that `M` has. Those of its key are the first `keys`.
+fn put<M: RelationalReadModel>(keys: usize, cells: &[(&'static str, &str)]) -> TableMutation {
     let cells = || {
         let cells = cells.iter();
         cells.map(|(column, value)| (*column, RowValue::String(value.to_string())))
@@ -57,7 +96,7 @@ fn put<M: RelationalReadModel>(cells: &[(&'static str, &str)]) -> TableMutation 
     }
     TableMutation::UpsertRow(TableRowMutation {
         schema: M::schema(),
-        key: RowKey::new(cells().take(1)),
+        key: RowKey::new(cells().take(keys)),
         values,
         expected_version: ExpectedVersion::Any,
         mode: RowWriteMode::Upsert,
@@ -65,15 +104,33 @@ fn put<M: RelationalReadModel>(cells: &[(&'static str, &str)]) -> TableMutation 
 }
 
 fn post(id: &str, owner: &str, title: &str) -> TableMutation {
-    put::<Post>(&[("post_id", id), ("owner_id", owner), ("title", title)])
+    put::<Post>(1, &[("post_id", id), ("owner_id", owner), ("title", title)])
 }
 
 fn comment(id: &str, post: &str, body: &str) -> TableMutation {
-    put::<Comment>(&[("comment_id", id), ("post_id", post), ("body", body)])
+    put::<Comment>(1, &[("comment_id", id), ("post_id", post), ("body", body)])
 }
 
 fn reading(id: &str, post: &str, user: &str) -> TableMutation {
-    put::<Reading>(&[("reading_id", id), ("post_id", post), ("user_id", user)])
+    put::<Reading>(
+        1,
+        &[("reading_id", id), ("post_id", post), ("user_id", user)],
+    )
+}
+
+fn member(id: &str, post: &str, user: &str) -> TableMutation {
+    put::<Member>(
+        1,
+        &[("member_id", id), ("post_id", post), ("user_id", user)],
+    )
+}
+
+fn tag(id: &str, owner: &str, label: &str) -> TableMutation {
+    put::<Tag>(1, &[("tag_id", id), ("owner_id", owner), ("label", label)])
+}
+
+fn tagged(post: &str, tag: &str) -> TableMutation {
+    put::<PostTag>(2, &[("post_id", post), ("tag_id", tag)])
 }
 
 /// What Ann reads, with commits that change it and commits that she may not
@@ -122,23 +179,66 @@ fn forms() -> Vec<Form> {
             selection: "{ posts(offset: 1) { title comments { body } } }",
             own: vec![
                 post("a2", "ann", "public, edited"),
-                comment("c1", "a2", "edited"),
+                comment("c1", "a2", "public, edited"),
             ],
             denied: vec![post("b1", "ben", "edited")],
+        },
+        // Here a row that Ann may not see wakes her read and no other.
+        Form {
+            name: "like, beside her claim",
+            role: "author",
+            selection: "{ posts { title } }",
+            own: vec![
+                post("a1", "ann", "public, edited"),
+                post("a3", "ann", "public, new"),
+            ],
+            denied: vec![post("a4", "ann", "draft")],
+        },
+        Form {
+            name: "like, on the comments of her posts",
+            role: "owner",
+            selection: "{ posts { comments { body } } }",
+            own: vec![comment("c1", "a2", "public, edited")],
+            denied: vec![comment("c2", "a1", "draft")],
+        },
+        Form {
+            name: "relationship with an index",
+            role: "member",
+            selection: "{ posts { title } }",
+            own: vec![post("a1", "ann", "edited")],
+            denied: vec![post("b1", "ben", "edited"), member("m9", "b9", "ann")],
+        },
+        Form {
+            name: "many to many",
+            role: "owner",
+            selection: "{ posts { title tags { label } } }",
+            own: vec![
+                post("a1", "ann", "edited"),
+                tag("t1", "ann", "edited"),
+                tagged("a2", "t1"),
+            ],
+            denied: vec![tagged("a1", "t2"), tag("t2", "ben", "edited")],
         },
     ]
 }
 
 fn registry() -> TableSchemaRegistry {
     let mut registry = TableSchemaRegistry::new();
-    for schema in [Post::schema(), Comment::schema(), Reading::schema()] {
+    for schema in [
+        Post::schema(),
+        Comment::schema(),
+        Reading::schema(),
+        Member::schema(),
+        Tag::schema(),
+        PostTag::schema(),
+    ] {
         registry.register_schema(schema.clone()).unwrap();
     }
     registry
 }
 
 fn engine(store: &crate::SqliteRepository) -> GraphqlEngine {
-    const ROLES: [&str; 3] = ["owner", "reader", "public"];
+    const ROLES: [&str; 5] = ["owner", "reader", "public", "author", "member"];
     let all = || read().all_columns();
     fn open<M>() -> ModelPermissions<M> {
         ROLES.iter().fold(ModelPermissions::new(), |granted, role| {
@@ -146,6 +246,7 @@ fn engine(store: &crate::SqliteRepository) -> GraphqlEngine {
         })
     }
     let user = |column: &str| col(column).eq(claim("x-user-id"));
+    let public = |column: &str| col(column).like("public%");
     GraphqlEngine::builder(GraphqlPool::from(store.pool().clone()))
         .identity(IdentityConfig::dev_headers())
         .roles(&ROLES)
@@ -153,10 +254,15 @@ fn engine(store: &crate::SqliteRepository) -> GraphqlEngine {
             ModelPermissions::new()
                 .grant("owner", all().rows(user("owner_id")))
                 .grant("reader", all().rows(rel("readings", user("user_id"))))
-                .grant("public", all().rows(col("title").like("public%"))),
+                .grant("public", all().rows(public("title")))
+                .grant("author", all().rows(user("owner_id").and(public("title"))))
+                .grant("member", all().rows(rel("members", user("user_id")))),
         )
-        .model::<Comment>(open())
+        .model::<Comment>(ModelPermissions::new().grant("owner", all().rows(public("body"))))
+        .model::<Tag>(ModelPermissions::new().grant("owner", all().rows(user("owner_id"))))
         .model::<Reading>(open())
+        .model::<Member>(open())
+        .model::<PostTag>(open())
         .statement_timeout(PATIENCE)
         .change_stream(store.read_model_changes())
         .build()
@@ -279,6 +385,10 @@ impl Compiled {
             comment("c1", "a2", "public, first"),
             reading("r1", "a1", "ann"),
             reading("r2", "a2", "ann"),
+            member("m1", "a1", "ann"),
+            tag("t1", "ann", "first"),
+            tag("t2", "ben", "first"),
+            tagged("a1", "t1"),
         ])
         .await;
         let engine = engine(&store);

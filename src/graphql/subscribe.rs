@@ -810,6 +810,13 @@ impl LiveRead for PlanRead {
             _ => names_a_table(change, &self.plan.tables_touched),
         }
     }
+
+    fn at_once(&self, held: &Self::Held, interest: &Interest, offer: &Offer) -> bool {
+        match (&self.plan.routed, held) {
+            (Some(routed), Some(held)) => routed.rows.shows(held, interest, &offer.change),
+            _ => false,
+        }
+    }
 }
 
 /// How many plans one statement holds, each of `sql` bytes and `binds` binds,

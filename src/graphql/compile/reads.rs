@@ -263,6 +263,7 @@ impl<'a> Reads<'a> {
         for join in joins {
             // The join table's rows, whether or not they lead to a target the
             // read may see.
+            self.read.unseen.insert(join.schema.table_name.clone());
             let link = self.link(from, &join.from(), join.schema, &join.to());
             let Some(joined) = self.hold(join.schema, Condition::default(), link)? else {
                 return Ok(None);
@@ -380,6 +381,7 @@ impl<'a> Reads<'a> {
         let mut sought = Some(sought);
         let mut within = None;
         for (index, hop) in hops.iter().enumerate().rev() {
+            self.read.unseen.insert(hop.schema.table_name.clone());
             if sought.is_none() && within.is_none() {
                 self.any_row_of(&hop.schema.table_name);
                 continue;

@@ -118,7 +118,7 @@ fn note_read<W>(engine: &mut LiveEngine<W>, user: &str) -> RowRead {
             scan(TAGS, col("state").eq("public"), Some(link("id", tag))),
         ],
         sources: vec![source(NOTES, 0), source(MEMBERS, 1), source(TAGGED, 1)],
-        tables: BTreeSet::new(),
+        ..RowRead::default()
     };
     watched(engine, read)
 }

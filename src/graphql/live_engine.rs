@@ -124,6 +124,11 @@ impl Interest {
             .map(|table| Subject::Table(table.as_ref()).into());
         Self::new(tables.collect(), BTreeSet::new())
     }
+
+    /// Whether a change that offers `topic` wakes many reads at once.
+    fn is_wholesale(&self, topic: &Topic) -> bool {
+        self.wholesale.binary_search(topic).is_ok()
+    }
 }
 
 fn sorted(topics: BTreeSet<Topic>) -> Vec<Topic> {
@@ -374,21 +379,51 @@ impl Scan {
         change.tables.contains(self.table())
             && change.rows.get(self.table()).is_none_or(|rows| {
                 rows.iter().any(|change| {
-                    written_row(&self.schema, change)
-                        .is_none_or(|row| held.rows.binary_search(&row).is_ok())
-                        || change
-                            .row
-                            .as_ref()
-                            .is_some_and(|row| self.may_admit(held, row))
+                    let row = change.row.as_ref();
+                    self.holds(held, change) != Some(false)
+                        || row.is_some_and(|row| self.may_admit(held, row))
                 })
             })
     }
 
+    /// Whether the reader certainly sees the row that `change` wrote, or saw
+    /// it, and the row wakes no crowd.
+    fn shows(&self, held: &HeldRows, interest: &Interest, change: &RowChange) -> bool {
+        let row = change.row.as_ref();
+        let admits = |row| {
+            self.may_admit(held, row) && self.meets(held, &self.condition.policy, row) == Some(true)
+        };
+        let wakes_a_crowd = |row| {
+            let mut offered = self.found_by.iter().filter_map(|by| by.lookup.offer(row));
+            offered.any(|topic| interest.is_wholesale(&topic))
+        };
+        (self.holds(held, change) == Some(true) || row.is_some_and(admits))
+            && !row.is_some_and(wakes_a_crowd)
+    }
+
+    /// Whether the last result was made from the row that `change` wrote.
+    /// `None`: it cannot be told which row that is.
+    fn holds(&self, held: &HeldRows, change: &RowChange) -> Option<bool> {
+        let row = written_row(&self.schema, change)?;
+        Some(held.rows.binary_search(&row).is_ok())
+    }
+
     fn may_admit(&self, held: &HeldRows, row: &RowValues) -> bool {
-        let tied = |link: &Link| match values(&self.schema, &link.columns, row) {
+        let within = self.within.as_ref();
+        within.map(|link| self.tied(held, link, row)) != Some(Truth::False)
+            && self.meets(held, &self.condition.policy, row) != Some(false)
+            && self.meets(held, &self.condition.client, row) != Some(false)
+    }
+
+    fn tied(&self, held: &HeldRows, link: &Link, row: &RowValues) -> Truth {
+        match values(&self.schema, &link.columns, row) {
             None => Truth::Unknown,
             Some(key) => held.has(link.source, key),
-        };
+        }
+    }
+
+    /// Whether `row` meets `filter`. `None`: only the database can tell.
+    fn meets(&self, held: &HeldRows, filter: &FilterExpr, row: &RowValues) -> Option<bool> {
         let claims = |claim: &ClaimRef, column_type: &ColumnType| {
             Some(match self.claim(claim, column_type)? {
                 BindValue::Text(value) => LitValue::String(value),
@@ -398,12 +433,11 @@ impl Scan {
                 _ => return None,
             })
         };
-        let related =
-            |relationship: &FilterExpr| self.related(relationship).map_or(Truth::Unknown, tied);
-        let meets = |filter: &FilterExpr| filter.met_by(&self.schema, row, &claims, &related);
-        self.within.as_ref().map(tied) != Some(Truth::False)
-            && meets(&self.condition.policy) != Some(false)
-            && meets(&self.condition.client) != Some(false)
+        let related = |relationship: &FilterExpr| {
+            let link = self.related(relationship);
+            link.map_or(Truth::Unknown, |link| self.tied(held, link, row))
+        };
+        filter.met_by(&self.schema, row, &claims, &related)
     }
 }
 
@@ -584,6 +618,9 @@ pub(crate) struct RowRead {
     /// The tables it also reads in a way that no scan describes: any change
     /// to them may alter it.
     pub(crate) tables: BTreeSet<String>,
+    /// The tables it looks in to tell what its reader may see: join tables, and
+    /// where a relationship condition looks. Their rows are not shown.
+    pub(crate) unseen: BTreeSet<String>,
 }
 
 /// What a read knows of the rows its last result was made from. What it does
@@ -705,6 +742,24 @@ impl RowRead {
         change.is_empty()
             || !held.tables.is_disjoint(&change.tables)
             || self.scans.iter().any(|scan| scan.touched_by(held, change))
+    }
+
+    /// Whether `change` alters the read by a row that its reader certainly sees,
+    /// or saw, and that wakes no crowd. Of any other row they must not learn
+    /// that it was written, or it concerns too many to execute at once.
+    pub(crate) fn shows(
+        &self,
+        held: &HeldRows,
+        interest: &Interest,
+        change: &ReadModelChange,
+    ) -> bool {
+        self.scans.iter().any(|scan| {
+            let table = scan.table();
+            let rows = change.rows.get(table);
+            !self.unseen.contains(table)
+                && !interest.is_wholesale(&Subject::Table(table).into())
+                && rows.is_some_and(|rows| rows.iter().any(|row| scan.shows(held, interest, row)))
+        })
     }
 }
 
