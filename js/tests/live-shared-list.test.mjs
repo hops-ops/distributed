@@ -605,6 +605,21 @@ test('a list that was given back to a stream goes to the next one when that ends
 	right(page, 'dates');
 });
 
+test('a list that a stream had only in part is whole again once that is closed', async () => {
+	const page = sharedLists(QUERIES);
+	page.rows = rows('1', '2');
+	page.show('titles');
+	page.show('states');
+	await page.scheduler.advance(SECOND);
+	page.stream = (name) => (name === 'states' ? 'partly' : 'whole');
+	page.commit(edit('2', { state: 'new' }));
+	await page.scheduler.advance(40);
+	page.watches.states.destroy();
+	await flush();
+	// It was asked for meanwhile.
+	assert.deepEqual(page.shown('titles'), { ...page.fresh('titles'), fetching: true });
+});
+
 test('a list has the rows of the answer that was left to a stream, once that has ended', async () => {
 	for (const end of [({ watches }) => watches.titles.destroy(), LOST]) {
 		const page = await silent(remove('2'));
