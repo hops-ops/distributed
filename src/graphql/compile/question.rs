@@ -24,14 +24,20 @@ use super::reads::has_identity;
 use super::scan::hops;
 use super::CompileError;
 
-/// Rows one question may find. One that finds more is not answered.
-const MAX_ANSWERS: usize = 4_096;
+/// Rows one question may find. Of more, it does not say which they are.
+const MAX_FOUND_ROWS: usize = 4_096;
+
+/// Whom they may concern then. A question that finds more is not answered.
+const MAX_CONCERNED: usize = 65_536;
 
 /// What the database is asked of a row that a way to meet a policy leads to.
 #[derive(Clone, Debug)]
 pub(crate) struct Question {
-    /// What it selects, `FROM` what, `WHERE` what: all but which row it is of.
-    sql: [String; 3],
+    /// What it selects, of these [`types`](Self::types).
+    selected: Vec<String>,
+    /// `FROM` what, and `WHERE` what: all but which row it is of.
+    from: String,
+    met: String,
     binds: Vec<BindValue>,
     /// The types of what it selects: the primary key of the row, then
     /// [`Way::columns`] and [`Way::link`].
@@ -128,23 +134,20 @@ impl Question {
                 )?);
             }
         }
-        let names = (0..selected.len()).map(|n| format!("c{n}"));
-        let selected = selected.iter().zip(names);
-        let selected: Vec<_> = selected
-            .map(|(of, name)| format!("{of} AS {name}"))
-            .collect();
         Ok(Self {
-            sql: [selected.join(", "), from, met.join(" AND ")],
+            selected,
+            from,
+            met: met.join(" AND "),
             binds,
             types,
             tables,
         })
     }
 
-    /// This for the rows with these `keys` in one of its [`tables`](Self::tables):
-    /// a JSON list of what it finds, or NULL if that is too much. Before what it
-    /// [selects](Self::types) comes the place in `keys` of the row that leads
-    /// there.
+    /// This for the rows with these `keys` in one of its [`tables`](Self::tables).
+    /// It finds a JSON list: for each row the place in `keys` of the one that leads
+    /// there, and what it [selects](Self::types). If these are too many, whom they
+    /// concern: the same but for the primary key. And NULL if that is too much.
     fn of(
         &self,
         place: usize,
@@ -170,26 +173,37 @@ impl Question {
             format!("{}.\"{column}\" = asked.column{}", asked.alias, at + 2)
         });
         let is_one = is_one.collect::<Vec<_>>().join(" AND ");
-        let ops = dialect.ops();
-        let names = (0..self.types.len()).map(|n| format!(", c{n}"));
-        let row = format!("{}(n{})", ops.build_array, names.collect::<String>());
-        let row = match ops.json_cast_fn {
-            None => row,
-            Some(cast) => format!("{cast}({row})"),
-        };
-        let [selected, from, met] = &self.sql;
         // Binds go by their place in the text.
-        let met = shift_binds(met, binds.len());
+        let met = shift_binds(&self.met, binds.len());
         binds.extend_from_slice(&self.binds);
-        let found = format!(
-            "(SELECT CASE WHEN count(*) <= {MAX_ANSWERS} THEN coalesce({}({row}), {}) END \
-             FROM (SELECT DISTINCT asked.column1 AS n, {selected} \
-             FROM (VALUES {rows}) asked, {from} WHERE {is_one} AND {met} LIMIT {}) found)",
-            ops.json_agg,
-            ops.empty_array,
-            MAX_ANSWERS + 1,
+        let rows = format!(
+            "FROM (VALUES {rows}) asked, {} WHERE {is_one} AND {met}",
+            self.from
         );
-        (ops.nested_json(found), binds)
+
+        let ops = dialect.ops();
+        let list = |from: usize, rows: &str, most: usize, more: &str| {
+            let selected = self.selected.iter().enumerate().skip(from);
+            let (selected, names): (String, String) = selected
+                .map(|(n, of)| (format!(", {of} AS c{n}"), format!(", c{n}")))
+                .unzip();
+            let row = format!("{}(n{names})", ops.build_array);
+            let row = match ops.json_cast_fn {
+                None => row,
+                Some(cast) => format!("{cast}({row})"),
+            };
+            format!(
+                "(SELECT CASE WHEN count(*) <= {most} THEN coalesce({}({row}), {}) ELSE {more} END \
+                 FROM (SELECT DISTINCT asked.column1 AS n{selected} {rows} LIMIT {}) found)",
+                ops.json_agg,
+                ops.empty_array,
+                most + 1,
+            )
+        };
+        let concerned = list(self.tables[0].key.len(), &rows, MAX_CONCERNED, "NULL");
+        let rows = shift_binds(&rows, binds.len());
+        let found = list(0, &rows, MAX_FOUND_ROWS, &concerned);
+        (ops.nested_json(found), [binds.as_slice(), &binds].concat())
     }
 }
 

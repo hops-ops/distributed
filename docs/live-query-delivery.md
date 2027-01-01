@@ -245,7 +245,8 @@ reads under the policy, whoever may see the row. So the time that it takes tells
 nobody whom the row is for.
 
 A read that has the row does not wait for the answer. It wakes for what was
-written to it.
+written to it. Nor does one that has another row by the same related one: a new post
+in a group of which it has a post.
 
 **Declare an index** on the column of a related table that leads back to the row:
 `#[index]` on `post_id` of `members`. The policy needs it in every query. The
@@ -255,15 +256,20 @@ read holds. Without it each looks through the whole table.
 **When there is no answer, whoever the row may concern wakes**, as if it was
 written for all of them. No change is missed. That is so
 
-- for more than 256 rows that are asked about for one policy in one statement;
-- when one policy in one statement has more than 4,096 answers: a user of a group
-  that has so many posts;
+- for more than 1,024 rows that are asked about for one policy in one statement;
+- when these concern more than 65,536 users under one policy: a post in a group that
+  has so many members. Put such a group in a claim and a column of the post, and
+  nothing is asked;
 - when the statement fails or does not end within `statement_timeout`, which
   counts from when it waits for a connection.
 
 The first two are up to those who write, and a query does not bring them about.
 Whoever can keep the database so busy that statements do not end can bring about
 the third.
+
+A row that leads to more than 4,096 others, such as a membership in a group with so
+many posts, is answered with whom it concerns, but not with which rows. Those
+execute at their next tick.
 
 ### When a live read executes
 
@@ -278,7 +284,7 @@ the last result, that is
   row, is tied to one of these. What its columns do not say, [the
   database](#what-the-database-is-asked) does, and that is waited for: about a
   millisecond, on a server that is not busy. A new membership shows at once what
-  it leads to.
+  it leads to, up to 4,096 rows.
 
 **At its next tick** for every other change that wakes it. There is one tick
 every 102ms, and no change moves it. So such a change is answered after 0 to
@@ -357,8 +363,8 @@ policies are
   known which rows that took from the reader, so until the next tick a write to one
   of them is answered at once;
 - a commit, or several within the time of a statement, for which the database [does
-  not answer](#what-the-database-is-asked): more than 256 rows or 4,096 answers for
-  one policy.
+  not answer](#what-the-database-is-asked): of more than 1,024 rows, or for more
+  than 65,536 users, under one policy.
 
 **The client chooses these**, because it is the client who writes the query:
 

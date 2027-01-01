@@ -95,7 +95,7 @@ const AWAKE: usize = 4_096;
 const MAX_ASKING: usize = 4;
 
 /// Rows that the database is asked about at a time for one [`Lookup`].
-const MAX_ASKED_ROWS: usize = 256;
+const MAX_ASKED_ROWS: usize = 1_024;
 
 /// Ways one condition is split into at most.
 const MAX_WAYS: usize = 64;
@@ -309,6 +309,8 @@ pub(crate) struct FoundBy {
     source: Option<usize>,
     /// Whether every read that brings the same arguments is found together.
     shared: bool,
+    /// As [`Way::near`].
+    near: bool,
 }
 
 /// One way for a row to meet a condition. What is left out of it only widens
@@ -328,6 +330,10 @@ pub(crate) struct Way {
     pub(crate) rest: Vec<(usize, FilterExpr)>,
     /// Whether the policy asks for more.
     partial: bool,
+    /// Its link leads to a [near](Scan::near) row. It is no way for a row of which
+    /// those that the read holds do not say that its reader may see it: they would
+    /// learn that it was written. Another way leads to that one.
+    near: bool,
     /// What tells who is found this way, if the row does not.
     pub(crate) question: Option<Question>,
 }
@@ -409,6 +415,7 @@ impl Way {
             joined: self.joined.iter().cloned().chain(joined).collect(),
             rest: self.rest.iter().cloned().chain(rest).collect(),
             partial: self.partial || other.partial,
+            near: false,
             question: None,
         }
     }
@@ -473,14 +480,24 @@ impl Scan {
         let ways = conjoin(vec![within], split(&self.condition.policy, false));
         let asked = split(&self.condition.client, true);
         let many = ways.len() * asked.len() > MAX_WAYS;
-        if many || asked.len() > 1 && ways.iter().any(|way| way.link.is_some()) {
-            return ways;
-        }
-        let mut ways = conjoin(ways, asked);
+        let mut ways = match many || asked.len() > 1 && ways.iter().any(|way| way.link.is_some()) {
+            true => ways,
+            false => conjoin(ways, asked),
+        };
         // Each column that a client compares would be one more question.
         for way in ways.iter_mut().filter(|way| !way.joined.is_empty()) {
             way.asked = None;
         }
+        // Who has a row by a related one need not wait to be told that they see
+        // another by it.
+        let policy = relationships(&self.condition.policy);
+        let near = self.near.iter().filter(|(of, _)| policy.contains(&of));
+        ways.extend(near.map(|(_, link)| Way {
+            link: Some(link.clone()),
+            partial: true,
+            near: true,
+            ..Way::default()
+        }));
         ways
     }
 
@@ -602,11 +619,35 @@ impl Scan {
         linked(&self.related, relationship)
     }
 
+    /// Whether `offer` has rows for the read by one of its lookups, without saying
+    /// which.
+    fn asks_for(&self, held: &HeldRows, offer: &Offer) -> bool {
+        self.found_by.iter().any(|by| {
+            let admitted = |key| by.lookup.admitted(&by.values, key);
+            let topics = match by.source.and_then(|source| held.keys[source].as_ref()) {
+                Some(keys) => {
+                    let keys = keys.sure.iter().chain(&keys.other);
+                    keys.map(|key| admitted(Some(*key))).collect()
+                }
+                None => vec![admitted(None)],
+            };
+            let mut topics = topics.into_iter().chain([by.lookup.everyone()]);
+            topics.any(|topic| offer.topics.contains(&topic))
+        })
+    }
+
     /// Whether `offer` has the `row` of `change` for the read by one of its
     /// lookups. If so, whether it is decided by one that the reader may read it.
-    fn offered(&self, offer: &Offer, change: &RowChange, row: &RowValues) -> Option<bool> {
+    fn offered(
+        &self,
+        held: &HeldRows,
+        offer: &Offer,
+        change: &RowChange,
+        row: &RowValues,
+    ) -> Option<bool> {
         let id = written_row(&self.schema, change)?;
-        let found_by = self.found_by.iter().flat_map(|by| {
+        let leads = |by: &&FoundBy| !by.near || self.admits(held, row, false);
+        let found_by = self.found_by.iter().filter(leads).flat_map(|by| {
             let key = match by.source {
                 None => Some(None),
                 Some(_) => values(&self.schema, &by.lookup.link, row)
@@ -830,27 +871,34 @@ impl Lookup {
     }
 
     /// A row that the database has `found`, and whom it concerns: nobody if it has
-    /// a NULL where the reads have a value. What is `known` of it otherwise, the
-    /// database does not say again.
+    /// a NULL where the reads have a value. It is the one that was `written`, or
+    /// else a related one. If these are too many, it does not say which.
     fn found(
         &self,
         found: &[BindValue],
-        known: Option<RowValues>,
-    ) -> Option<(RowChange, Vec<Topic>)> {
-        let key = &self.schema.primary_key.columns;
-        let (of_key, others) = found.split_at_checked(key.len())?;
-        let (own, link) = others.split_at_checked(self.columns.len())?;
-        let mut row = known.unwrap_or_default();
-        let columns = self.columns.iter().zip(own);
-        let columns = columns.filter(|((place, _), _)| *place == 0);
-        let columns = columns.map(|((_, column), value)| (column, value));
-        for (column, value) in columns.chain(self.link.iter().zip(link)) {
-            row.insert(column, written(value));
-        }
-        let change = RowChange {
-            key: RowKey::new(key.iter().zip(of_key.iter().map(written))),
-            row: Some(row),
+        written: Option<&RowChange>,
+    ) -> Option<(Option<RowChange>, Vec<Topic>)> {
+        let of_key = found
+            .len()
+            .checked_sub(self.columns.len() + self.link.len())?;
+        let (of_key, others) = found.split_at(of_key);
+        let (own, link) = others.split_at(self.columns.len());
+        let related = || {
+            let key = self.schema.primary_key.columns.iter();
+            (!of_key.is_empty()).then(|| RowChange {
+                key: RowKey::new(key.zip(of_key.iter().map(spelled))),
+                row: Some(RowValues::default()),
+            })
         };
+        let mut change = written.cloned().or_else(related);
+        if let Some(row) = change.as_mut().and_then(|change| change.row.as_mut()) {
+            let columns = self.columns.iter().zip(own);
+            let columns = columns.filter(|((place, _), _)| *place == 0);
+            let columns = columns.map(|((_, column), value)| (column, value));
+            for (column, value) in columns.chain(self.link.iter().zip(link)) {
+                row.insert(column, spelled(value));
+            }
+        }
         if own.contains(&BindValue::Null) || link.contains(&BindValue::Null) {
             return Some((change, Vec::new()));
         }
@@ -958,7 +1006,7 @@ fn scanned(column_type: &ColumnType, value: &JsonValue) -> Option<BindValue> {
 }
 
 /// What [`stored`] spells so.
-fn written(value: &BindValue) -> RowValue {
+fn spelled(value: &BindValue) -> RowValue {
     match value {
         BindValue::Text(text) => RowValue::String(text.clone()),
         BindValue::I64(value) => RowValue::I64(*value),
@@ -1202,6 +1250,8 @@ impl RowRead {
                         of_sure.extend(keys.sure.iter().map(|key| admitted(Some(*key))));
                         own.extend(keys.other.iter().map(|key| admitted(Some(*key))));
                     }
+                    // Another way leads there.
+                    Some(_) if found.near => {}
                     Some(_) => {
                         wholesale.insert(whole(scan.table()));
                         wholesale.insert(admitted(None));
@@ -1229,10 +1279,13 @@ impl RowRead {
         };
         offer.names(&held.tables)
             || self.scans.iter().any(|scan| {
-                let rows = offer.change.rows.get(scan.table());
-                let whole = rows.is_none() && offer.change.tables.contains(scan.table());
-                let mut rows = rows.into_iter().flatten();
-                whole || rows.any(|change| touches(scan, change))
+                if !offer.change.tables.contains(scan.table()) {
+                    return false;
+                }
+                match offer.change.rows.get(scan.table()) {
+                    Some(rows) => rows.iter().any(|change| touches(scan, change)),
+                    None => offer.is_of_writes() || scan.asks_for(held, offer),
+                }
             })
     }
 
@@ -1255,7 +1308,7 @@ impl RowRead {
             && scan.holds(held, change, Truth::True) == Truth::True
             && has_one_policy();
         (!is_seen)
-            .then(|| scan.offered(offer, change, row))
+            .then(|| scan.offered(held, offer, change, row))
             .flatten()
     }
 
@@ -1385,15 +1438,15 @@ impl Ask {
             let (at, found) = found.as_array()?.split_first()?;
             let at = usize::try_from(at.as_u64()?).ok()?;
             let (seen_from, written) = self.rows.as_ref()?.get(at)?;
-            let found = types.iter().zip(found);
+            // Without the key of the row, if these are too many.
+            let found = types.iter().rev().zip(found.iter().rev()).rev();
             let found = found.map(|(column_type, value)| scanned(column_type, value));
             let found = found.collect::<Option<Vec<_>>>()?;
-            // Of a row that is written itself, all is known that the change says.
-            let written = written.row.as_ref().filter(|_| self.place == 0);
-            let (row, topics) = self.lookup.found(&found, written.cloned())?;
+            let written = Some(written).filter(|_| self.place == 0);
+            let (row, topics) = self.lookup.found(&found, written)?;
             Some(Concerns {
                 seen_from: *seen_from,
-                row: Some(row),
+                row,
                 topics,
                 decided: self.lookup.decides,
             })
@@ -1544,6 +1597,7 @@ impl<W> LiveEngine<W> {
 
     fn find_by(&mut self, schema: &Arc<TableSchema>, way: Way) -> FoundBy {
         let shared = way.claimed.is_empty() && way.link.is_none();
+        let near = way.near;
         let (columns, link) = (way.columns(), way.link().to_vec());
         let claimed = way.claimed.into_iter().map(|(_, value)| value);
         let values = claimed.chain(way.asked.map(|(_, value)| value)).collect();
@@ -1587,6 +1641,7 @@ impl<W> LiveEngine<W> {
             values,
             source,
             shared,
+            near,
         }
     }
 

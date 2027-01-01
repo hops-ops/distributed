@@ -615,6 +615,95 @@ async fn a_commit_asks_the_database_once_however_many_read_on_postgres() {
     what_a_commit_costs(&pool, &store, store.read_model_changes(), builder).await;
 }
 
+/// How long the database takes to tell whom one row concerns, by how many that are
+/// and with and without an index on `talks.club_id`. 1,000 clubs have 100 talks each.
+async fn how_long_a_question_takes<DB>(
+    pool: &sqlx::Pool<DB>,
+    store: &impl ReadModelWritePlanStore,
+    mut heard: broadcast::Receiver<ReadModelChange>,
+    builder: GraphqlEngineBuilder,
+) where
+    DB: sqlx::Database,
+    for<'c> &'c sqlx::Pool<DB>: sqlx::Executor<'c, Database = DB>,
+{
+    const USERS: [usize; 4] = [1, 100, 10_000, 60_000];
+    let rows = |table: &str, columns: &str, most: usize| {
+        format!(
+            "WITH RECURSIVE n(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM n WHERE n < {most}) \
+             INSERT INTO {table} SELECT {columns} FROM n"
+        )
+    };
+    let clubs = "'c' || n, 'a', 1, true";
+    run(
+        pool,
+        rows("clubs (club_id, name, level, open)", clubs, 1_000),
+    )
+    .await;
+    let talks = "'t' || n, 'c' || (n % 1000 + 1), 'open'";
+    run(
+        pool,
+        rows("talks (talk_id, club_id, title)", talks, 100_000),
+    )
+    .await;
+    for (at, users) in USERS.into_iter().enumerate() {
+        run(pool, many_places(&format!("c{}", at + 1), users)).await;
+    }
+    let engine = builder.build().unwrap();
+    let ann = Reader::open(&engine, session("place", "ann", 0), TALKS[1]).await;
+    for index in ["", "CREATE INDEX by_club ON talks (club_id);"] {
+        run(pool, format!("{index} ANALYZE")).await;
+        for (at, users) in USERS.into_iter().enumerate() {
+            let id = format!("c{}", at + 1);
+            let mut took = [Vec::new(), Vec::new()];
+            for number in 0..rounds(30) {
+                let guest = format!("guest {number}");
+                let writes = [talk("new", &id, "-", "x"), place(&id, &guest, "guest")];
+                for (write, took) in writes.into_iter().zip(&mut took) {
+                    let change = heard_of(store, &mut heard, vec![write]).await;
+                    let begun = std::time::Instant::now();
+                    publish(engine.change_hub(), change).await;
+                    took.push(begun.elapsed().as_micros() as f64 / 1_000.0);
+                }
+            }
+            let [of_talk, of_place] = took.map(|mut took| {
+                took.sort_by(f64::total_cmp);
+                format!(
+                    "{:.1} ({:.1})",
+                    took[took.len() / 2],
+                    took[took.len() * 9 / 10]
+                )
+            });
+            println!(
+                "{users:6} users, {}: a talk {of_talk} ms, a place {of_place} ms",
+                if index.is_empty() {
+                    "no index"
+                } else {
+                    "index"
+                }
+            );
+        }
+    }
+    drop(ann);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "a measurement"]
+async fn how_long_a_question_takes_on_sqlite() {
+    let (store, builder) = clubs_on_sqlite().await;
+    let heard = store.read_model_changes();
+    how_long_a_question_takes(store.pool(), &store, heard, builder).await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "a measurement"]
+async fn how_long_a_question_takes_on_postgres() {
+    if let Some((_schema, store, builder)) = clubs_on_postgres("live_question").await {
+        let heard = store.read_model_changes();
+        how_long_a_question_takes(store.pool(), &store, heard, builder).await;
+    }
+}
+
 // ---- When the database does not tell --------------------------------------------
 
 /// Ann, who has a place in the club of one talk of two, and a commit that gives her a
@@ -700,7 +789,26 @@ async fn a_question_whose_runtime_ends_wakes_all_whom_it_may_concern() {
     of.she_sees_it().await;
 }
 
-/// More rows than are asked about, and more readers of them than are told.
+async fn run<DB>(pool: &sqlx::Pool<DB>, sql: String)
+where
+    DB: sqlx::Database,
+    for<'c> &'c sqlx::Pool<DB>: sqlx::Executor<'c, Database = DB>,
+{
+    let sql = sqlx::raw_sql(sqlx::AssertSqlSafe(sql));
+    sqlx::Executor::execute(pool, sql).await.unwrap();
+}
+
+/// Places of so many users more in a club.
+fn many_places(club: &str, users: usize) -> String {
+    format!(
+        "WITH RECURSIVE n(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM n WHERE n < {users}) \
+         INSERT INTO places (club_id, user_id, rank) SELECT '{club}', \
+         'user ' || (n + (SELECT count(*) FROM places WHERE club_id = '{club}')), 'guest' FROM n"
+    )
+}
+
+/// More rows than are asked about, more that one leads to than are named, and more
+/// readers of a row than are told.
 #[tokio::test]
 async fn too_much_to_ask_wakes_all_whom_it_may_concern() {
     let of = Joins::new(PATIENCE).await;
@@ -714,23 +822,26 @@ async fn too_much_to_ask_wakes_all_whom_it_may_concern() {
     };
     for (what, write, wakes) in [
         ("a club of nobody's", vec![club("c3", "a", 1, false)], false),
-        ("256 rows of nobody's", talks(0, 256, "none"), false),
-        ("257 rows of nobody's", talks(0, 257, "none"), true),
-        ("4,096 talks of a club", talks(0, 4_096, "c3"), true),
+        ("1,024 rows of nobody's", talks(0, 1_024, "none"), false),
+        ("1,025 rows of nobody's", talks(0, 1_025, "none"), true),
+        ("4,097 talks of a club", talks(0, 4_097, "c3"), true),
         (
             "a place of Ben's there",
             vec![place("c3", "ben", "guest")],
             false,
         ),
-        ("one talk more", talks(4_096, 1, "c3"), false),
-        (
-            "a place of Cat's there",
-            vec![place("c3", "cat", "guest")],
-            true,
-        ),
+        ("one of hers", vec![place("c3", "ann", "guest")], true),
+        ("another big club", vec![club("c4", "a", 1, false)], false),
     ] {
         let change = heard_of(&of.store, &mut heard, write).await;
         assert_eq!(touches(&read.read, &held, &change).await, wakes, "{what}");
+    }
+    for (users, wakes) in [(65_536, false), (1, true)] {
+        // Nobody asks about these.
+        run(of.store.pool(), many_places("c4", users)).await;
+        let change = heard_of(&of.store, &mut heard, talks(0, 1, "c4")).await;
+        let woken = touches(&read.read, &held, &change).await;
+        assert_eq!(woken, wakes, "{users} more users of a talk");
     }
     assert!(!lock(&hub.engine).is_asking());
 }
@@ -772,6 +883,56 @@ async fn commits_that_come_together_are_asked_about_together_and_answered_apart(
     // The first statements end in any order.
     answers[..4].sort_by_key(|answer| commits.iter().position(|commit| commit == answer));
     assert_eq!(answers, commits);
+}
+
+/// Whoever has a talk of a club sees the next one of it at once, whatever the
+/// database is at. What else the policy asks for has to be known as well: of a talk
+/// that they may not see, they learn nothing.
+#[tokio::test]
+async fn another_row_by_the_same_related_one_is_not_asked_about() {
+    let (store, builder) = clubs_on_sqlite().await;
+    let engine = builder.build().unwrap();
+    let mut heard = store.read_model_changes();
+    let seeded = vec![
+        club("c1", "a", 1, false),
+        club("c2", "a", 1, false),
+        place("c1", "ann", "guest"),
+        talk("t1", "c1", "-", "first"),
+        talk("t2", "c2", "-", "second"),
+        label("l1", "ann"),
+        labelled("t1", "l1"),
+    ];
+    heard_of(&store, &mut heard, seeded).await;
+    for (role, at, by_itself, in_all) in [
+        ("place", "c1", true, true),
+        // She joins it after her last result.
+        ("place", "c2", false, true),
+        ("place", "none", false, false),
+        ("author_or_place", "c1", true, true),
+        // No label of hers is on it.
+        ("label_and_place", "c1", false, false),
+    ] {
+        let reader = Reader::open(&engine, session(role, "ann", 0), TALKS[0]);
+        let read = compiled(&engine, reader.await);
+        let (_, held) = routed(&read.read).await;
+        let joins = vec![place("c2", "ann", "guest")];
+        heard_of(&store, &mut heard, joins).await;
+        let new = vec![talk("t3", at, "-", "third")];
+        let change = heard_of(&store, &mut heard, new).await;
+        let offers = offers(engine.change_hub(), change).await;
+        let interest = read.read.interest(&held);
+        let wakes = |offer: &Arc<Offer>| read.read.touched_by(&held, offer);
+        let shows = |offer: &Arc<Offer>| read.read.at_once(&held, &interest, offer);
+        assert_eq!(wakes(&offers[0]), by_itself, "{role}, {at}");
+        assert_eq!(shows(&offers[0]), by_itself, "{role}, {at}");
+        assert_eq!(offers.iter().any(wakes), in_all, "{role}, {at}");
+        assert_eq!(offers.iter().any(shows), in_all, "{role}, {at}");
+        let as_it_was = vec![
+            delete_row::<Talk>(&[("talk_id", "t3")]),
+            delete_row::<Place>(&[("club_id", "c2"), ("user_id", "ann")]),
+        ];
+        heard_of(&store, &mut heard, as_it_was).await;
+    }
 }
 
 /// A read that begins to execute after a commit is published has seen it. What the
