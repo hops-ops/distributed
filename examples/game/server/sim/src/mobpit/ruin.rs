@@ -1083,7 +1083,7 @@ mod tests {
 
     #[test]
     fn a_house_is_entered_through_its_gate_and_its_door() {
-        let mut seen = Vec::new();
+        let mut seen = std::collections::HashSet::new();
         for (_, room) in rooms() {
             let Some(Building::House(house)) = room.sites().ruin.map(|site| site.what) else {
                 continue;
@@ -1106,10 +1106,9 @@ mod tests {
                 let inside = stroll(&room, &on, [x, -1.2, 1.1], [x, 3.])[1] > 0.1;
                 assert_eq!(inside, !house.fenced, "{x} {house:?}");
             }
-            seen.push(house);
+            seen.insert(house);
         }
         // And hardly any two are the same.
-        seen.dedup();
         assert!(seen.len() > 5, "{seen:?}");
     }
 

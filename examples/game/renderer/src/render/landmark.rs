@@ -6,7 +6,7 @@ use super::{
     *,
 };
 use crate::architecture::city::far;
-use crate::landmark::{tints, Album, Shape, KINDS, SHEET};
+use crate::landmark::{tints, Album, Shape, DOORS, KINDS, SHEET};
 use distributed_game_three::three_rs_wasm::material::MeshBasicMaterial;
 use distributed_game_world::masonry::{Building, House};
 use game_sim::mobpit::{city::Damage, ruin};
@@ -69,10 +69,12 @@ fn block_mesh(block: far::Far) -> Result<BufferGeometry, String> {
 fn looks([shadow, own]: [&MeshBasicMaterial; 2], row: f32, reach: f32, tall: f32) -> Looks {
     [own, shadow].map(|mat| {
         let mut mat = mat.clone();
-        mat.properties.vertex_uniforms[..3].copy_from_slice(&[
+        let [r, g, b] = DOORS;
+        mat.properties.vertex_uniforms[..4].copy_from_slice(&[
             [row, reach, tall, 0.],
             [1.; 4],
             [1.; 4],
+            [r, g, b, 1.],
         ]);
         Arc::new(Material::Basic(mat))
     })
