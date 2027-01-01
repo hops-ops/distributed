@@ -492,6 +492,49 @@ for (const how of ['failed', 'invalid']) {
 	});
 }
 
+test('nor does a list wait for an answer after such a frame', async () => {
+	for (const how of ['failed', 'invalid']) {
+		for (const reads of [undefined, () => ['todos']]) {
+			const page = sharedLists({
+				titles: { ...QUERIES.titles, reads },
+				states: { ...QUERIES.states, reads }
+			});
+			page.rows = rows('1', '2');
+			page.show('titles');
+			page.show('states');
+			await page.scheduler.advance(SECOND);
+			page.stream = (name) => (name === 'states' ? how : 'whole');
+			page.commit(edit('1', { done: 'yes' }));
+			await page.scheduler.advance(35);
+			assert.equal(page.watches.states.get().status, 'error');
+			// It may be asked for, but is as it was without the answer.
+			const shown = { ...page.shown('titles'), fetching: false };
+			assert.deepEqual(shown, page.fresh('titles'));
+		}
+	}
+});
+
+test('a list that was given back to a stream goes to the next one when that ends too', async () => {
+	const page = sharedLists(QUERIES, {
+		latency: (which, name) =>
+			which === 'frame' ? { dates: 10, titles: 200, states: 250 }[name] : 10
+	});
+	page.rows = rows('1', '2');
+	for (const name of ['dates', 'titles', 'states']) page.show(name);
+	await page.scheduler.advance(SECOND);
+	page.commit(add('3'));
+	await page.scheduler.advance(30);
+	page.stream = (name) => (name === 'dates' ? 'whole' : 'silent');
+	page.commit(remove('3'));
+	await page.scheduler.advance(300);
+	assert.equal(page.ids('dates'), '1,2,3');
+	page.watches.states.destroy();
+	await flush();
+	page.watches.titles.destroy();
+	await flush();
+	right(page, 'dates');
+});
+
 test('a list has the rows of the answer that was left to a stream, once that has ended', async () => {
 	for (const end of [({ watches }) => watches.titles.destroy(), LOST]) {
 		const page = await silent(remove('2'));

@@ -305,13 +305,14 @@ export class LiveCoordinator {
 		queueMicrotask(() => {
 			if (this.#authority.sequence !== entry.protocolGeneration) return;
 			for (const [indexKey, membership] of gone) {
-				const wrote = [lists!.get(indexKey)?.revision, last];
-				const fence = this.#operations.fence(indexKey);
-				const isLast = fence === undefined || wrote.includes(fence);
+				const list = lists!.get(indexKey);
+				// Nobody has written it since, or it is gone with what this stream wrote.
+				const isLast = [list?.revision, last].includes(
+					this.#operations.fence(indexKey)
+				);
 				const other = this.#lastOf(indexKey);
 				if (other === undefined) {
 					const left = others.get(indexKey)?.left;
-					const list = lists!.get(indexKey);
 					if (isLast && left && list) this.#operations.rewrite(list, left);
 					continue;
 				}
