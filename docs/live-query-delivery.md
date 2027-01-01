@@ -494,18 +494,17 @@ another one wrote, or a relationship that is missing or stale. Its answer comple
 the rows, and each relationship is decided by itself:
 
 - One that no open stream has, or that is missing or stale, is written.
-- One that the open stream of another operation has is left to it. That stream brings
-  any later row, and two operations to which the server gives different rows would
-  otherwise take it from each other without end.
-- One that only the operation's own stream has is written if the answer differs and
-  the subscription may be reopened at once, which it then is. Otherwise it is left.
+- One that an open stream has, its own or that of another operation, is left to it.
+  That stream brings any later row, and two operations to which the server gives
+  different rows would otherwise take it from each other without end.
 
-If a relationship that is left differs from the answer, the operation's own
-subscription, if it has one, is reopened. The first answer to a query, and one to
-`refresh()` or a revalidation, takes all of them over. If a relationship was written
-while the query was being asked for, the answer comes too late for it, and the query
-asks again if it still lacks something. So a change costs at most one request for
-each query of the page, the live one included.
+If a relationship that would be left differs from the answer, the operation's own
+subscription, if it has one, is reopened. If that may be done at once (see below),
+a whole answer is written with all its relationships. The first answer to a query,
+and one to `refresh()` or a revalidation, takes all of them over. If a relationship
+was written while the query was being asked for, the answer comes too late for it,
+and the query asks again if it still lacks something. So a change costs at most one
+request for each query of the page, the live one included.
 
 Independent streams often share an index without disagreeing about it. A
 layout and a page may both select

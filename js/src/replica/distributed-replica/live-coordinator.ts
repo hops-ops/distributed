@@ -296,8 +296,7 @@ export class LiveCoordinator {
 
 	/** Whether {@link restartFenced} begins the stream anew at once. */
 	mayRestart(key: string): boolean {
-		const entry = this.#lives.get(key);
-		return entry?.active === true && entry.retry === undefined && this.#restartWait(key) <= 0;
+		return this.streaming(key) && this.#restartWait(key) <= 0;
 	}
 
 	#restartWait(key: string): number {

@@ -999,22 +999,20 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 		 * This operation is asked for because there is something that it lacks. The
 		 * answer completes it, and leaves each list that an open stream brings. Else
 		 * two operations that the server gives other rows would take it from each
-		 * other without end. What only its own stream brings it does write if that is
-		 * behind, and has the stream begin anew, so that no older frame comes after it.
+		 * other without end. If such a list differs, the answer is taken whole when the
+		 * operation's own stream may begin anew, so that no older frame comes after it.
 		 */
-		const completes =
-			source === 'network' && !snapshot.indexesComparable && this.#live.completes(key);
-		const streamed = (by: (other: string) => boolean) =>
-			this.#operations.streamed(
-				incomingMemberships.keys(),
-				(other) => by(other) && this.#live.streaming(other)
-			);
-		const heldIndexKeys = completes ? streamed(() => true) : new Set<string>();
+		const heldIndexKeys =
+			source === 'network' && !snapshot.indexesComparable && this.#live.completes(key)
+				? this.#operations.streamed(incomingMemberships.keys(), (other) =>
+						this.#live.streaming(other)
+					)
+				: new Set<string>();
 		const behind = !this.#membershipsMatch(heldIndexKeys, incomingMemberships);
 		const keptIndexKeys = sharedMembershipAdmitted
 			? fencedIndexKeys!
 			: behind && whole && this.#live.mayRestart(key)
-				? streamed((other) => other !== key)
+				? new Set<string>()
 				: heldIndexKeys;
 		// A non-resumable stream has no causal vector to compare. An HTTP
 		// refresh may replace it only if the request began after its last

@@ -325,8 +325,38 @@ test('a live query with more than one list is right again, whatever becomes of o
 	}
 });
 
-test('an answer that fails takes no rows away that a stream brings', async () => {
-	const page = sharedLists({ titles: { ...QUERIES.titles, and: 'open' }, states: QUERIES.states }, OPEN);
+test('a live query that a frame without one of its lists ended does not ask without end', async () => {
+	const page = sharedLists({ notes: { fields: ['notes'] } });
+	page.rows = rows('1', '2');
+	page.show('notes');
+	await page.scheduler.advance(SECOND);
+	page.stream = () => 'partly';
+	page.commit(add('3'));
+	await page.scheduler.advance(TEN_MINUTES);
+	assert.deepEqual(page.cost(), { requests: 2, streams: 1 });
+});
+
+test('a list that is gone is not left to the streams that had it', async () => {
+	const page = sharedLists(QUERIES);
+	page.rows = rows('1', '2');
+	page.show('titles');
+	page.show('dates');
+	await page.scheduler.advance(SECOND);
+	page.show('states', false);
+	await page.scheduler.advance(SECOND);
+	// It goes with the query that wrote it last, 30 seconds after that one. A new stream says nothing.
+	page.stream = () => 'silent';
+	page.watches.states.destroy();
+	await page.scheduler.advance(MINUTE);
+	right(page, 'titles', 'dates');
+});
+
+test('an answer that fails takes no rows away that a stream brings, and is asked for once', async () => {
+	const page = sharedLists(
+		{ titles: { ...QUERIES.titles, and: 'open' }, states: QUERIES.states },
+		// The answer comes before the next frame.
+		{ ...OPEN, latency: { frame: 200 } }
+	);
 	page.rows = rows('1', '2');
 	const live = page.show('titles');
 	const other = page.show('states', false);
@@ -339,6 +369,8 @@ test('an answer that fails takes no rows away that a stream brings', async () =>
 	await page.scheduler.advance(MINUTE);
 	assert.deepEqual([...shown], [2, 3]);
 	right(page, 'titles', 'states');
+	// Two first ones, the refresh, and the one that failed.
+	assert.equal(page.cost().requests, 4);
 });
 
 test('a stored copy is not dated by an answer of which it does not have the rows', async () => {
