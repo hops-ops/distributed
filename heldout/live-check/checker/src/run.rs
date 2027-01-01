@@ -31,6 +31,9 @@ pub struct Options {
     pub patience: Duration,
     /// Stop at the first finding.
     pub strict: bool,
+    /// Let the old version have a second process as well. Nothing tells its
+    /// live reads of what that commits.
+    pub old_writer: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -100,9 +103,9 @@ pub struct Counts {
     pub respelled: u64,
     pub unknown: u64,
     pub refused: u64,
-    /// The same where the query itself needs no claim that the user lacks, but
-    /// another policy of the role does.
-    pub refused_for_the_role: u64,
+    /// States that no place answered, all for the same reason: a claim that
+    /// another policy of the role compares, or the row budget.
+    pub refused_alike: u64,
     /// Whole answers (status, headers and body) asked for before and after a
     /// commit to rows that the user may not see.
     pub still: u64,
@@ -210,6 +213,7 @@ async fn drive(options: &Options, name: &str) -> Result<Report, Failure> {
         &folder.join("gateway.log"),
     )
     .await?;
+    let mut old_url = None;
     let mut old = match &options.old {
         None => None,
         Some(binary) => {
@@ -221,9 +225,16 @@ async fn drive(options: &Options, name: &str) -> Result<Report, Failure> {
             )
             .await?;
             let args = ["origin", &app_file, &url, local];
+            old_url = Some(url.clone());
             Some(Process::start(binary, &args, &folder.join("old.log")).await?)
         }
     };
+    let mut old_writer = None;
+    if let (true, Some(binary), Some(url)) = (options.old_writer, &options.old, old_url) {
+        let args = ["writer", app_file.as_str(), url.as_str()];
+        let log = folder.join("old-writer.log");
+        old_writer = Some(Process::start(binary, &args, &log).await?);
+    }
     if !first.writes.is_empty() {
         origin.commit(&first).await?;
         if let Some(old) = &mut old {
@@ -362,7 +373,11 @@ async fn drive(options: &Options, name: &str) -> Result<Report, Failure> {
             run.counts.other_process += u64::from(other);
             let process = if other { &mut writer } else { &mut origin };
             let new = process.commit(&commit);
-            let refused = match &mut old {
+            let old = match &mut old_writer {
+                Some(writer) if other => Some(writer),
+                _ => old.as_mut(),
+            };
+            let refused = match old {
                 Some(old) => tokio::try_join!(new, old.commit(&commit)).err(),
                 None => new.await.err(),
             };
@@ -403,8 +418,12 @@ async fn drive(options: &Options, name: &str) -> Result<Report, Failure> {
     Ok(run.finish(&history, &app_file))
 }
 
-fn wants_a_claim(errors: Option<&str>) -> bool {
-    errors.is_some_and(|errors| errors.contains("required session input"))
+/// The two refusals that my evaluation does not foretell exactly. Each is
+/// accepted where it can be right and all places refuse alike.
+fn refusal(errors: Option<&str>) -> Option<&'static str> {
+    ["required session input", "row budget exceeded"]
+        .into_iter()
+        .find(|refusal| errors.is_some_and(|errors| errors.contains(refusal)))
 }
 
 fn over_first(over: &[bool]) -> bool {
@@ -753,14 +772,21 @@ impl Run {
                     self.counts.denied_only_subscribers += u64::from(frames == 0);
                 }
             }
-            Ok(_) if self.short[subscriber.user] && wants_a_claim(subscriber.ended.as_deref()) => {
-                self.counts.refused_for_the_role += 1;
+            Ok(_) if self.may_refuse(subscriber.user, refusal(subscriber.ended.as_deref())) => {
+                self.counts.refused_alike += 1;
             }
             Ok(expected) => {
                 let detail = json!({ "who": self.name(subscriber), "held": subscriber.held.data,
                     "expected": expected, "ended": subscriber.ended, "frames": frames });
                 self.find("not what it should hold", &at, detail);
             }
+        }
+    }
+
+    fn may_refuse(&self, user: usize, refusal: Option<&str>) -> bool {
+        match refusal {
+            Some("required session input") => self.short[user],
+            refusal => refusal.is_some(),
         }
     }
 
@@ -812,9 +838,9 @@ impl Run {
                     self.find("leak", &place, detail);
                 }
                 let errors = answer.get("errors").map(Value::to_string);
-                wanting.push(wants_a_claim(errors.as_deref()));
+                wanting.push(refusal(errors.as_deref()));
                 match self.window[last].answers[&(user, query)].of(at) {
-                    Ok(_) if self.short[user] && wanting.last() == Some(&true) => {}
+                    Ok(_) if self.may_refuse(user, wanting.last().copied().flatten()) => {}
                     Ok(expected) if !same_json(&answer["data"], expected) => {
                         let detail = json!({ "who": who, "answer": answer, "expected": expected });
                         self.find("fresh answer", &place, detail);
@@ -826,9 +852,9 @@ impl Run {
                     _ => {}
                 }
             }
-            if wanting.iter().any(|wants| *wants != over_first(&wanting)) {
+            if wanting.iter().any(|refusal| *refusal != wanting[0]) {
                 let detail = json!([self.users[user].name, self.queries[query].2.query, wanting]);
-                self.find("only some want the claim", "", detail);
+                self.find("only some refuse", "", detail);
             }
         }
     }

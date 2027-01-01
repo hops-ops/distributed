@@ -89,6 +89,7 @@ async fn start() -> Result<(), Failure> {
             quiet: Duration::from_millis(get("quiet", "300").parse()?),
             patience: Duration::from_secs(get("patience", "20").parse()?),
             strict: get("strict", "no") == "yes",
+            old_writer: get("old-writer", "no") == "yes",
         };
         let began = std::time::Instant::now();
         println!("seed {seed} {dialect:?} {size:?} begins");
