@@ -1,9 +1,12 @@
 //! Portable live sharing state machine. It owns groups, consumers, retained
-//! history and safe handoff; adapters own the lock, clock, spawned upstream
-//! driver and consumer queues, all reached through [`LiveRuntime`].
+//! history and safe handoff, and decides what becomes of an upstream; adapters
+//! own the lock, clock, spawned upstream driver and consumer queues, all
+//! reached through [`LiveRuntime`].
 use super::{DeliveryError, FreshnessContext, LiveFrame, LiveKey, LiveLimits, LiveRegistry};
 use super::{LiveTicket, OriginAdmission};
+use crate::graphql::follow;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::{atomic::AtomicUsize, Arc};
 
 /// Why a live consumer stopped receiving frames.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,22 +40,18 @@ impl LiveEnd {
 
 /// Runtime types an adapter supplies to [`LiveCoordinator`].
 pub trait LiveRuntime {
-    /// Shared handle to one validated frame (for example `Arc<LiveFrame>`).
-    type Frame: Clone;
     /// One consumer's bounded queue plus its terminal signal.
-    type Outlet: LiveOutlet<Self::Frame>;
+    type Outlet: LiveOutlet;
     /// Per-consumer upstream factory; it carries that consumer's credentials.
     type Source: Clone;
     /// Running upstream driver. Dropping it must cancel the upstream.
     type Driver;
-    /// The validated frame behind a handle.
-    fn frame(frame: &Self::Frame) -> &LiveFrame;
 }
 
 /// A consumer's queue, written without waiting.
-pub trait LiveOutlet<F> {
+pub trait LiveOutlet {
     /// Queue one frame; false when the queue is full or closed.
-    fn offer(&mut self, frame: F) -> bool;
+    fn offer(&mut self, frame: Arc<LiveFrame>) -> bool;
     /// Signal the terminal end; the outlet is consumed.
     fn close(self, end: LiveEnd);
 }
@@ -62,12 +61,60 @@ pub trait LiveOutlet<F> {
 pub struct LiveInput<S> {
     /// Fresh origin admission for this consumer.
     pub admission: OriginAdmission,
-    /// The consumer's subscription request.
+    /// The consumer's subscription request, after [`super::take_differences`].
     pub request: serde_json::Value,
     /// Retained client freshness minima, if any.
     pub freshness: Option<FreshnessContext>,
     /// Upstream factory under this consumer's credentials.
     pub source: S,
+}
+
+/// One opening of a group's upstream. Its driver opens `input.source` for
+/// `input.request`, and reads that until `input.admission` expires or
+/// [`LiveCoordinator::hear`] says not to.
+pub struct LiveUpstream<S> {
+    /// The consumer with whose credentials it is opened.
+    pub input: LiveInput<S>,
+    generation: u64,
+    frame_bytes: usize,
+    /// The last frame that it sent.
+    last: Option<Arc<LiveFrame>>,
+}
+
+/// What an upstream said.
+pub enum LiveSaid {
+    /// A complete frame, and what the upstream says changed in it.
+    Frame(LiveFrame, Option<String>),
+    /// A frame that does not follow the one before it.
+    Misfit,
+    /// A frame above `frame_bytes`, or one more than there is room for.
+    TooLarge,
+    /// It failed, or sent what no consumer may have.
+    Failed(String),
+    /// It is complete.
+    End,
+}
+
+impl<S> LiveUpstream<S> {
+    /// Make a complete frame of what the upstream sent next, if it is for its
+    /// consumers. For a large one this takes a while, and it needs no lock.
+    pub fn read(&self, sent: Option<Result<serde_json::Value, String>>) -> LiveSaid {
+        let frame = match sent {
+            Some(Ok(frame)) => frame,
+            Some(Err(reason)) => return LiveSaid::Failed(reason),
+            None => return LiveSaid::End,
+        };
+        let changes = LiveFrame::changes(&frame);
+        let last = self.last.as_ref().map(|last| last.payload());
+        let Some(payload) = follow(last, frame) else {
+            return LiveSaid::Misfit;
+        };
+        match LiveFrame::from_origin(&self.input.admission, payload, None, self.frame_bytes) {
+            Ok(frame) => LiveSaid::Frame(frame, changes),
+            Err(DeliveryError::Unavailable) => LiveSaid::TooLarge,
+            Err(error) => LiveSaid::Failed(format!("a frame cannot be shared: {error}")),
+        }
+    }
 }
 
 /// Result of a join. `start` means the caller must spawn the group's driver
@@ -105,8 +152,11 @@ struct Group<R: LiveRuntime> {
     key: LiveKey,
     initial: LiveKey,
     consumers: BTreeSet<u64>,
-    history: VecDeque<R::Frame>,
+    history: VecDeque<Arc<LiveFrame>>,
     complete_history: bool,
+    /// How many differences of its upstreams did not fit since the last one
+    /// that did.
+    misfits: u8,
     driver: Option<R::Driver>,
 }
 struct Consumer<R: LiveRuntime> {
@@ -120,6 +170,9 @@ struct Consumer<R: LiveRuntime> {
 /// (`now_ms` monotonic milliseconds, `now` Unix seconds).
 pub struct LiveCoordinator<R: LiveRuntime> {
     limits: LiveLimits,
+    /// The most bytes that its frames may hold, and those that they do.
+    bytes: usize,
+    held: Arc<AtomicUsize>,
     registry: LiveRegistry,
     groups: BTreeMap<u64, Group<R>>,
     consumers: BTreeMap<u64, Consumer<R>>,
@@ -128,10 +181,13 @@ pub struct LiveCoordinator<R: LiveRuntime> {
 }
 
 impl<R: LiveRuntime> LiveCoordinator<R> {
-    /// Allocate empty state with validated limits.
-    pub fn new(limits: LiveLimits) -> Result<Self, DeliveryError> {
+    /// Allocate empty state with validated limits, whose frames hold at most
+    /// `bytes` ([`LiveFrame::bytes`]) together.
+    pub fn new(limits: LiveLimits, bytes: usize) -> Result<Self, DeliveryError> {
         Ok(Self {
             limits,
+            bytes,
+            held: Arc::default(),
             registry: LiveRegistry::new(limits)?,
             groups: BTreeMap::new(),
             consumers: BTreeMap::new(),
@@ -191,6 +247,7 @@ impl<R: LiveRuntime> LiveCoordinator<R> {
                     consumers: BTreeSet::new(),
                     history: VecDeque::new(),
                     complete_history: true,
+                    misfits: 0,
                     driver: None,
                 },
             );
@@ -200,7 +257,7 @@ impl<R: LiveRuntime> LiveCoordinator<R> {
             return Err(DeliveryError::Unavailable);
         };
         for frame in &group.history {
-            let error = if !R::frame(frame).satisfies(&input.admission, input.freshness.as_ref()) {
+            let error = if !frame.satisfies(&input.admission, input.freshness.as_ref()) {
                 DeliveryError::Pending
             } else if !outlet.offer(frame.clone()) {
                 DeliveryError::Unavailable
@@ -237,63 +294,108 @@ impl<R: LiveRuntime> LiveCoordinator<R> {
     pub fn leave(&mut self, id: u64) {
         self.remove(id, LiveEnd::ConsumerLeft);
     }
-    /// Input for (re)opening the group's upstream: the remaining unexpired
-    /// consumer with the latest expiry, resuming at the last retained cursor.
-    /// Whether it asks for `differences` is for the driver to say, which has to
-    /// follow them, whoever of its consumers did: it hands complete frames on
-    /// either way, as a consumer joins at any one of them, and each has to prove
-    /// its own freshness.
-    /// None means no consumer can authorize the upstream any more.
-    pub fn upstream(
-        &mut self,
-        generation: u64,
-        differences: bool,
-        now: u64,
-    ) -> Option<LiveInput<R::Source>> {
+    /// The next upstream to open for a group: with the credentials of the
+    /// remaining unexpired consumer with the latest expiry, resuming at the
+    /// last retained cursor. `None` when there is none to open: the group ended,
+    /// or ends now because nobody in it is admitted any more.
+    ///
+    /// It asks for differences, whoever of its consumers did: complete frames
+    /// are handed on either way, as a consumer joins at any one of them, and
+    /// each has to prove its own freshness. An upstream that is opened again
+    /// starts with a complete frame, so a second misfit is no accident and would
+    /// come again. As any reader of differences, a group then reads on without.
+    pub fn upstream(&mut self, generation: u64, now: u64) -> Option<LiveUpstream<R::Source>> {
         let group = self.groups.get(&generation)?;
-        let mut input = group
-            .consumers
-            .iter()
-            .filter_map(|id| self.consumers.get(id))
-            .filter(|consumer| consumer.input.admission.expires_at > now)
-            .max_by_key(|consumer| consumer.input.admission.expires_at)?
-            .input
-            .clone();
-        if let Some(serde_json::Value::Object(distributed)) =
-            input.request.pointer_mut("/extensions/distributed")
-        {
-            distributed.remove("differences");
-        }
-        if differences {
+        let consumers = group.consumers.iter();
+        let input = consumers
+            .filter_map(|id| Some(&self.consumers.get(id)?.input))
+            .filter(|input| input.admission.expires_at > now)
+            .max_by_key(|input| input.admission.expires_at);
+        let Some(mut input) = input.cloned() else {
+            self.end(generation, LiveEnd::AuthExpired);
+            return None;
+        };
+        if group.misfits < 2 {
             ask(&mut input.request, "differences", true.into());
         }
         if let Some(frame) = group.history.back() {
-            let cursors =
-                &R::frame(frame).payload()["extensions"]["distributed"]["live"]["cursors"];
+            let cursors = &frame.payload()["extensions"]["distributed"]["live"]["cursors"];
             let resume = serde_json::json!({ "cursors": cursors });
             ask(&mut input.request, "resume", resume);
         }
         self.counts.upstreams = self.counts.upstreams.saturating_add(1);
-        Some(input)
+        Some(LiveUpstream {
+            input,
+            generation,
+            frame_bytes: self.limits.frame_bytes,
+            last: None,
+        })
     }
-    /// The last frame of a group, at which its consumers stand.
-    pub fn last(&self, generation: u64) -> Option<&R::Frame> {
-        self.groups.get(&generation)?.history.back()
-    }
-    /// Fan out one upstream frame. `None` is a frame the adapter rejected
-    /// (unprovable, oversized or over budget) and ends the group. False means
-    /// the group no longer exists and its driver must stop.
-    pub fn emit(
+    /// Act on what an upstream said: hand a frame on, or end the group. False
+    /// when it is to be read no more, and [`Self::upstream`] says whether there
+    /// is another one to open.
+    pub fn hear(
         &mut self,
-        generation: u64,
-        frame: Option<R::Frame>,
+        upstream: &mut LiveUpstream<R::Source>,
+        said: LiveSaid,
         now_ms: u64,
         now: u64,
     ) -> bool {
-        let Some(frame) = frame else {
-            self.end(generation, LiveEnd::ResetRequired);
+        let generation = upstream.generation;
+        let Some(group) = self.groups.get_mut(&generation) else {
             return false;
         };
+        let reason = match said {
+            LiveSaid::Frame(frame, changes) => {
+                // What the upstream sent last, and so what the changes are to, is
+                // what the group has last: one that was no news to it has the
+                // same content.
+                let frame = match (group.history.back(), changes) {
+                    (Some(last), Some(changes)) => {
+                        group.misfits = 0;
+                        frame.follows(last, changes)
+                    }
+                    _ => frame,
+                };
+                let Ok(frame) = frame.charge(&self.held, self.bytes) else {
+                    return self.hear(upstream, LiveSaid::TooLarge, now_ms, now);
+                };
+                let frame = Arc::new(frame);
+                upstream.last = Some(frame.clone());
+                return self.emit(generation, frame, now_ms, now);
+            }
+            LiveSaid::Misfit if upstream.last.is_some() && group.misfits < 2 => {
+                group.misfits += 1;
+                let misfits = group.misfits;
+                tracing::warn!(misfits, "a difference of a live upstream does not fit");
+                return false;
+            }
+            // Opening it again would not repair this: there was nothing that the
+            // frame could have followed, or it was to be complete.
+            LiveSaid::Misfit => "its frames do not follow each other".to_owned(),
+            LiveSaid::TooLarge if group.history.is_empty() => {
+                tracing::warn!("a live read is too large to be shared");
+                self.end(generation, LiveEnd::Alone);
+                return false;
+            }
+            LiveSaid::TooLarge => "a frame is too large to be shared".to_owned(),
+            LiveSaid::Failed(reason) => reason,
+            LiveSaid::End => {
+                self.end(generation, LiveEnd::Complete);
+                return false;
+            }
+        };
+        // It may have failed because its credential expired, which the origin may
+        // notice first: then it is opened again with another one.
+        if now < upstream.input.admission.expires_at {
+            tracing::warn!(reason, "shared live upstream failed");
+            self.end(generation, LiveEnd::ResetRequired);
+        }
+        false
+    }
+    /// Fan out one upstream frame. False means that nobody of the group is left
+    /// to read the next one.
+    fn emit(&mut self, generation: u64, frame: Arc<LiveFrame>, now_ms: u64, now: u64) -> bool {
         self.counts.frames = self.counts.frames.saturating_add(1);
         let Some(group) = self.groups.get_mut(&generation) else {
             return false;
@@ -301,7 +403,7 @@ impl<R: LiveRuntime> LiveCoordinator<R> {
         if group
             .history
             .back()
-            .is_some_and(|last| R::frame(last).same_frame(R::frame(&frame)))
+            .is_some_and(|last| last.same_frame(&frame))
         {
             self.counts.deduplicated = self.counts.deduplicated.saturating_add(1);
             return true;
@@ -319,8 +421,7 @@ impl<R: LiveRuntime> LiveCoordinator<R> {
             };
             let end = if consumer.input.admission.expires_at <= now {
                 LiveEnd::AuthExpired
-            } else if !R::frame(&frame)
-                .satisfies(&consumer.input.admission, consumer.input.freshness.as_ref())
+            } else if !frame.satisfies(&consumer.input.admission, consumer.input.freshness.as_ref())
             {
                 LiveEnd::FreshnessPending
             } else if !consumer.outlet.offer(frame.clone()) {
@@ -335,7 +436,7 @@ impl<R: LiveRuntime> LiveCoordinator<R> {
     // Each replay's own frame is queued first. At an equal proven cursor and
     // data, future frames can come from an older group of the same operation
     // without a gap, so the replay's consumers move there.
-    fn hand_off(&mut self, generation: u64, frame: &R::Frame, now_ms: u64) -> bool {
+    fn hand_off(&mut self, generation: u64, frame: &LiveFrame, now_ms: u64) -> bool {
         let Some(group) = self.groups.get(&generation) else {
             return false;
         };
@@ -347,7 +448,7 @@ impl<R: LiveRuntime> LiveCoordinator<R> {
                     && target
                         .history
                         .back()
-                        .is_some_and(|head| R::frame(head).same_cursor(R::frame(frame)))
+                        .is_some_and(|head| head.same_cursor(frame))
             })
             .map(|(id, target)| (*id, target.key.clone()))
         else {
@@ -447,7 +548,7 @@ fn ask(request: &mut serde_json::Value, member: &str, value: serde_json::Value) 
 
 #[cfg(test)]
 mod tests {
-    use super::super::{OperationKey, OriginIdentity, SnapshotPolicy};
+    use super::super::{LiveSent, OperationKey, OriginIdentity, SnapshotPolicy};
     use super::*;
     use std::{
         cell::{Cell, RefCell},
@@ -471,8 +572,8 @@ mod tests {
         capacity: usize,
         log: Log,
     }
-    impl LiveOutlet<Rc<LiveFrame>> for Outlet {
-        fn offer(&mut self, frame: Rc<LiveFrame>) -> bool {
+    impl LiveOutlet for Outlet {
+        fn offer(&mut self, frame: Arc<LiveFrame>) -> bool {
             let mut log = self.log.borrow_mut();
             let queue = log.queued.entry(self.name).or_default();
             if queue.len() >= self.capacity {
@@ -492,13 +593,9 @@ mod tests {
         }
     }
     impl LiveRuntime for Test {
-        type Frame = Rc<LiveFrame>;
         type Outlet = Outlet;
         type Source = &'static str;
         type Driver = Driver;
-        fn frame(frame: &Rc<LiveFrame>) -> &LiveFrame {
-            frame
-        }
     }
 
     fn request() -> serde_json::Value {
@@ -536,17 +633,38 @@ mod tests {
             "live":{"mode":"resumable","reset":false,"cursors":[{"projection":"rows","position":position.to_string(),"token":format!("token-{position}")}]}
         }}})
     }
-    fn frame(position: u64, proof: &str) -> Option<Rc<LiveFrame>> {
-        let request = request();
-        Some(Rc::new(
-            LiveFrame::from_origin(
-                &admission(&request, NOW + 30),
-                payload(position, proof),
-                None,
-                1 << 20,
-            )
-            .unwrap(),
-        ))
+    fn shared(payload: serde_json::Value) -> Arc<LiveFrame> {
+        let admission = admission(&request(), NOW + 30);
+        Arc::new(LiveFrame::from_origin(&admission, payload, None, 1 << 20).unwrap())
+    }
+    fn frame(position: u64, proof: &str) -> Arc<LiveFrame> {
+        shared(payload(position, proof))
+    }
+    /// The answer at `position`, each of which has another title, as the
+    /// `number`th frame of an upstream that counts them.
+    fn numbered(position: u64, number: u64) -> serde_json::Value {
+        let index = index(position);
+        let mut frame = payload(position, "");
+        frame["data"]["rows"][0]["title"] = format!("title {position}").into();
+        let protocol = &mut frame["extensions"]["distributed"];
+        protocol["snapshot"]["scopeToken"] = "scope".into();
+        protocol["snapshot"]["observations"] = serde_json::json!([]);
+        protocol["live"]["frame"] = number.into();
+        protocol["live"]["cursors"] = serde_json::json!([index["resume"]]);
+        protocol["snapshot"]["indexes"] = serde_json::json!([index]);
+        frame
+    }
+    /// What changed from the answer before `position`.
+    fn difference(position: u64, number: u64) -> serde_json::Value {
+        let title = format!("title {position}");
+        let change = serde_json::json!({"items":[[0,{"fields":{"title":{"value":title}}}]]});
+        serde_json::json!({"data":null,"extensions":{"distributed":{"protocolVersion":1,"difference":{
+            "frame":number,"change":change,"indexes":[index(position)]}}}})
+    }
+    fn index(position: u64) -> serde_json::Value {
+        let position = position.to_string();
+        serde_json::json!({"projection":"rows","scopeToken":"scope","position":position,
+            "resume":{"projection":"rows","position":position,"token":format!("token-{position}")}})
     }
 
     struct Harness {
@@ -556,8 +674,11 @@ mod tests {
     }
     impl Harness {
         fn new(limits: LiveLimits) -> Self {
+            Self::holding(limits, usize::MAX)
+        }
+        fn holding(limits: LiveLimits, bytes: usize) -> Self {
             Self {
-                live: LiveCoordinator::new(limits).unwrap(),
+                live: LiveCoordinator::new(limits, bytes).unwrap(),
                 log: Log::default(),
                 now_ms: Cell::new(0),
             }
@@ -590,8 +711,20 @@ mod tests {
         fn join(&mut self, name: &'static str) -> LiveJoin {
             self.join_as(name, request(), NOW + 30, 16).unwrap()
         }
-        fn emit(&mut self, generation: u64, frame: Option<Rc<LiveFrame>>) -> bool {
+        fn emit(&mut self, generation: u64, frame: Arc<LiveFrame>) -> bool {
             self.live.emit(generation, frame, self.now_ms.get(), NOW)
+        }
+        fn open(&mut self, generation: u64) -> Option<LiveUpstream<&'static str>> {
+            self.live.upstream(generation, NOW)
+        }
+        /// As a driver does with what its upstream sent.
+        fn hear(
+            &mut self,
+            upstream: &mut LiveUpstream<&'static str>,
+            sent: Option<Result<serde_json::Value, String>>,
+        ) -> bool {
+            let said = upstream.read(sent);
+            self.live.hear(upstream, said, self.now_ms.get(), NOW)
         }
         fn queued(&self, name: &str) -> Vec<serde_json::Value> {
             self.log
@@ -662,8 +795,11 @@ mod tests {
         assert_eq!(h.queued("late"), vec![payload(1, "a"), payload(2, "b")]);
         h.emit(first.generation, frame(3, "c"));
         // History lost frame 1, so an exact initial join can no longer share it,
-        // and the rest of it is of no use.
-        assert_eq!(h.live.groups[&first.generation].history.len(), 1);
+        // and the rest of it is of no use. Nor is what comes after that.
+        for (position, proof) in [(4, "d"), (5, "e")] {
+            assert_eq!(h.live.groups[&first.generation].history.len(), 1);
+            h.emit(first.generation, frame(position, proof));
+        }
         let fresh = h.join("fresh");
         assert!(fresh.start);
         assert_ne!(fresh.generation, first.generation);
@@ -724,18 +860,71 @@ mod tests {
     }
 
     #[test]
-    fn different_data_at_the_same_cursor_does_not_hand_off() {
+    fn another_operation_at_the_same_cursor_does_not_hand_off() {
         let mut h = Harness::new(LiveLimits::default());
         let existing = h.join("existing");
         h.emit(existing.generation, frame(1, "existing"));
-        let replay = h.join_as("replay", resume(0), NOW + 30, 16).unwrap();
-        let mut other = payload(1, "x");
-        other["data"]["rows"][0]["title"] = "changed".into();
-        let request = request();
-        let other =
-            LiveFrame::from_origin(&admission(&request, NOW + 30), other, None, 1 << 20).unwrap();
-        assert!(h.emit(replay.generation, Some(Rc::new(other))));
+        let mut other = request();
+        other["query"] = "subscription Other { rows { title } }".into();
+        let other = h.join_as("other", other, NOW + 30, 16).unwrap();
+        assert!(h.emit(other.generation, frame(1, "other")));
         assert_eq!((h.live.counts().groups, h.live.counts().handoffs), (2, 0));
+    }
+
+    /// A field may fail only once. Who was told so is told when it is over, though
+    /// the data is what it was.
+    #[test]
+    fn an_answer_without_the_errors_of_the_one_before_is_no_duplicate() {
+        let mut h = Harness::new(LiveLimits::default());
+        let group = h.join("a").generation;
+        let whole = payload(1, "x");
+        let mut failed = whole.clone();
+        failed["errors"] = serde_json::json!([{"message":"failed"}]);
+        for answer in [&whole, &failed, &failed, &whole] {
+            assert!(h.emit(group, shared(answer.clone())));
+        }
+        assert_eq!(h.queued("a"), [whole.clone(), failed, whole]);
+        assert_eq!(h.live.counts().deduplicated, 1);
+    }
+
+    /// Who is one too many has an upstream of another group, and stays there.
+    #[test]
+    fn a_group_has_no_more_consumers_than_it_may() {
+        let mut h = Harness::new(LiveLimits {
+            consumers: 2,
+            ..Default::default()
+        });
+        let full = h.join("a").generation;
+        assert_eq!(h.join("b").generation, full);
+        let other = h.join("c");
+        assert!(other.start);
+        for generation in [full, other.generation] {
+            assert!(h.emit(generation, frame(1, "x")));
+        }
+        let counts = h.live.counts();
+        assert_eq!(
+            (counts.groups, counts.consumers, counts.handoffs),
+            (2, 3, 0)
+        );
+    }
+
+    /// Who moved would go on showing its own answer until the next one. Errors
+    /// are part of that: the same read may have failed only once.
+    #[test]
+    fn another_answer_at_the_same_cursor_does_not_hand_off() {
+        for (member, value) in [
+            ("data", serde_json::json!({"rows":[{"title":"changed"}]})),
+            ("errors", serde_json::json!([{"message":"failed"}])),
+        ] {
+            let mut h = Harness::new(LiveLimits::default());
+            let existing = h.join("existing");
+            h.emit(existing.generation, frame(1, "existing"));
+            let replay = h.join_as("replay", resume(0), NOW + 30, 16).unwrap();
+            let mut other = payload(1, "x");
+            other[member] = value;
+            assert!(h.emit(replay.generation, shared(other)));
+            assert_eq!((h.live.counts().groups, h.live.counts().handoffs), (2, 0));
+        }
     }
 
     #[test]
@@ -764,11 +953,11 @@ mod tests {
         let mut payload = payload(2, "bob's");
         payload["extensions"]["distributed"]["cacheScope"] = "bob".into();
         let foreign = LiveFrame::from_origin(&bob, payload, None, 1 << 20);
-        let foreign = Rc::new(foreign.unwrap());
+        let foreign = Arc::new(foreign.unwrap());
 
         let mut h = Harness::new(LiveLimits::default());
         let alice = h.join("alice");
-        assert!(!h.emit(alice.generation, Some(foreign.clone())));
+        assert!(!h.emit(alice.generation, foreign.clone()));
         assert!(h.queued("alice").is_empty());
         assert_eq!(h.ended("alice"), Some(LiveEnd::FreshnessPending));
 
@@ -781,59 +970,252 @@ mod tests {
     }
 
     #[test]
-    fn a_shared_upstream_never_sends_differences() {
+    fn a_shared_upstream_asks_for_differences() {
         let mut h = Harness::new(LiveLimits::default());
-        let plain = h.join("plain");
-        h.emit(plain.generation, frame(1, "plain"));
-        let mut asked = resume(0);
+        let group = h.join("a").generation;
+        let mut asked = request();
         asked["extensions"]["distributed"]["differences"] = true.into();
-        let lease = h.join_as("asked", asked, NOW + 30, 16).unwrap();
-        let upstream = h.live.upstream(lease.generation, false, NOW).unwrap();
-        assert_eq!(upstream.request, resume(0));
-        // Whether a consumer asked is not part of what it reads: it meets the
-        // others at their next equal cursor.
-        h.emit(lease.generation, frame(1, "asked"));
-        assert_eq!(h.live.counts().handoffs, 1);
+        assert_eq!(h.open(group).unwrap().input.request, asked);
     }
+
+    #[test]
+    fn a_difference_is_followed_and_handed_on_as_the_origin_found_it() {
+        let mut h = Harness::new(LiveLimits::default());
+        let group = h.join("a").generation;
+        let mut upstream = h.open(group).unwrap();
+        assert!(h.hear(&mut upstream, Some(Ok(numbered(1, 1)))));
+        assert!(h.hear(&mut upstream, Some(Ok(difference(2, 2)))));
+        assert_eq!(h.queued("a"), vec![numbered(1, 1), numbered(2, 2)]);
+        let history = &h.live.groups[&group].history;
+        let (first, second) = (history[0].clone(), history[1].clone());
+        let mut sent = LiveSent::new(true);
+        sent.text(first.clone());
+        let text: serde_json::Value = serde_json::from_str(&sent.text(second.clone())).unwrap();
+        assert_eq!(text, difference(2, 2));
+
+        // Who does not ask, or was not sent the first one, gets all of it.
+        let mut plain = LiveSent::new(false);
+        plain.text(first);
+        let mut late = LiveSent::new(true);
+        for (sent, number) in [(&mut plain, None), (&mut late, Some(1))] {
+            let text: serde_json::Value = serde_json::from_str(&sent.text(second.clone())).unwrap();
+            assert_eq!(text["data"], numbered(2, 2)["data"]);
+            let frame = &text["extensions"]["distributed"]["live"]["frame"];
+            assert_eq!(frame.as_u64(), number);
+        }
+    }
+
+    /// A difference cannot say what became of errors, so the origin sends the
+    /// answer after them complete too. Were one to come, it would not fit.
+    #[test]
+    fn an_answer_with_errors_is_handed_on_complete_and_so_is_the_next() {
+        let errors = serde_json::json!([{"message":"a field has no value"}]);
+        let mut failed = numbered(2, 2);
+        failed["errors"] = errors.clone();
+        let frames = [numbered(1, 1), failed, numbered(3, 3), difference(4, 4)];
+        let mut h = Harness::new(LiveLimits::default());
+        let group = h.join("a").generation;
+        let mut upstream = h.open(group).unwrap();
+        for frame in &frames {
+            assert!(h.hear(&mut upstream, Some(Ok(frame.clone()))));
+        }
+        for differences in [false, true] {
+            let mut sent = LiveSent::new(differences);
+            let history = h.live.groups[&group].history.iter();
+            let sent = history.map(|frame| sent.text(frame.clone()));
+            for (at, sent) in sent.enumerate() {
+                let sent: serde_json::Value = serde_json::from_str(&sent).unwrap();
+                let mut whole = numbered(at as u64 + 1, at as u64 + 1);
+                if !differences {
+                    let live = &mut whole["extensions"]["distributed"]["live"];
+                    live.as_object_mut().unwrap().remove("frame");
+                }
+                if at == 1 {
+                    whole["errors"] = errors.clone();
+                }
+                let changed = differences && at == 3;
+                assert_eq!(sent, if changed { difference(4, 4) } else { whole });
+            }
+        }
+
+        for last in [difference(3, 3), {
+            let mut nothing = numbered(3, 3);
+            nothing["data"].take();
+            nothing["errors"] = errors.clone();
+            nothing
+        }] {
+            let mut h = Harness::new(LiveLimits::default());
+            let group = h.join("a").generation;
+            let mut upstream = h.open(group).unwrap();
+            for frame in &frames[..2] {
+                assert!(h.hear(&mut upstream, Some(Ok(frame.clone()))));
+            }
+            let nothing = last.get("errors").is_some();
+            assert!(!h.hear(&mut upstream, Some(Ok(last))));
+            assert_eq!(h.queued("a").len(), 2);
+            let end = nothing.then_some(LiveEnd::ResetRequired);
+            assert_eq!(h.ended("a"), end, "a misfit opens another upstream");
+        }
+    }
+
+    #[test]
+    fn after_two_misfits_an_upstream_is_asked_for_complete_frames() {
+        let asks = |upstream: &LiveUpstream<&str>| {
+            upstream.input.request["extensions"]["distributed"]["differences"] == true
+        };
+        let mut h = Harness::new(LiveLimits::default());
+        let group = h.join("a").generation;
+        let mut position = 0;
+        // One that fits in between makes a misfit an accident again.
+        for fits in [true, true, false] {
+            let mut upstream = h.open(group).unwrap();
+            assert!(asks(&upstream));
+            position += 1;
+            assert!(h.hear(&mut upstream, Some(Ok(numbered(position, 1)))));
+            if fits {
+                position += 1;
+                assert!(h.hear(&mut upstream, Some(Ok(difference(position, 2)))));
+            }
+            // Nobody hears of it: the group opens another upstream.
+            assert!(!h.hear(&mut upstream, Some(Ok(difference(9, 9)))));
+            assert_eq!(h.ended("a"), None);
+        }
+        let mut plain = h.open(group).unwrap();
+        assert!(!asks(&plain));
+        assert!(h.hear(&mut plain, Some(Ok(numbered(6, 1)))));
+        // One that did not ask gets none, so this would only come again.
+        assert!(!h.hear(&mut plain, Some(Ok(difference(9, 9)))));
+        assert_eq!(h.ended("a"), Some(LiveEnd::ResetRequired));
+        let titles = h.queued("a").into_iter();
+        let titles: Vec<_> = titles
+            .map(|frame| frame["data"]["rows"][0]["title"].clone())
+            .collect();
+        let expected: Vec<_> = (1..=6).map(|n| format!("title {n}")).collect();
+        assert_eq!(titles, expected);
+    }
+
+    #[test]
+    fn an_upstream_that_starts_with_a_difference_resets_its_consumers() {
+        let mut h = Harness::new(LiveLimits::default());
+        let group = h.join("a").generation;
+        let mut upstream = h.open(group).unwrap();
+        assert!(!h.hear(&mut upstream, Some(Ok(difference(1, 1)))));
+        assert_eq!(h.ended("a"), Some(LiveEnd::ResetRequired));
+    }
+
+    /// What no consumer could be sent is read by each for itself. Who was sent
+    /// something holds a result that another reader does not continue.
+    #[test]
+    fn a_frame_above_the_limit_is_a_reset_only_for_who_was_sent_something() {
+        let limits = LiveLimits {
+            frame_bytes: 2048,
+            ..Default::default()
+        };
+        let mut large = numbered(2, 2);
+        large["data"]["rows"][0]["title"] = "x".repeat(2048).into();
+        for (sent, end) in [(0, LiveEnd::Alone), (1, LiveEnd::ResetRequired)] {
+            let mut h = Harness::new(limits);
+            let group = h.join("a").generation;
+            let mut upstream = h.open(group).unwrap();
+            if sent == 1 {
+                assert!(h.hear(&mut upstream, Some(Ok(numbered(1, 1)))));
+            } else {
+                large["extensions"]["distributed"]["live"]["frame"] = 1.into();
+            }
+            assert!(!h.hear(&mut upstream, Some(Ok(large.clone()))));
+            large["extensions"]["distributed"]["live"]["frame"] = 2.into();
+            assert_eq!(h.ended("a"), Some(end));
+            assert_eq!(h.queued("a").len(), sent);
+        }
+    }
+
+    /// A frame is there as its payload, as text once somebody is sent all of
+    /// it, and as what changed. Its bytes are free when nobody has it.
+    #[test]
+    fn frames_hold_no_more_bytes_than_there_is_room_for() {
+        let length = |value: &serde_json::Value| value.to_string().len();
+        let changes = LiveFrame::changes(&difference(2, 2)).unwrap().len();
+        let room = 2 * (length(&numbered(1, 1)) + length(&numbered(2, 2))) + changes;
+        for (room, end) in [(room, None), (room - 1, Some(LiveEnd::ResetRequired))] {
+            let mut h = Harness::holding(LiveLimits::default(), room);
+            let group = h.join("a").generation;
+            let mut upstream = h.open(group).unwrap();
+            assert!(h.hear(&mut upstream, Some(Ok(numbered(1, 1)))));
+            assert_eq!(
+                h.hear(&mut upstream, Some(Ok(difference(2, 2)))),
+                end.is_none()
+            );
+            assert_eq!(h.ended("a"), end);
+            let held = |h: &Harness| h.live.held.load(std::sync::atomic::Ordering::Relaxed);
+            assert_eq!(end.is_none(), held(&h) == room);
+            h.live.end(group, LiveEnd::Complete);
+            drop(upstream);
+            assert_eq!(held(&h), 0);
+        }
+        // With no room for a first frame its consumer reads alone.
+        let mut h = Harness::holding(LiveLimits::default(), 2 * length(&numbered(1, 1)) - 1);
+        let group = h.join("a").generation;
+        let mut upstream = h.open(group).unwrap();
+        assert!(!h.hear(&mut upstream, Some(Ok(numbered(1, 1)))));
+        assert_eq!(h.ended("a"), Some(LiveEnd::Alone));
+    }
+
+    /// An origin ends a subscription when its credential expires, which it may
+    /// notice before this side does not wait for it any more.
+    #[test]
+    fn an_upstream_that_fails_with_its_credential_is_opened_with_another() {
+        for (now, ended) in [(NOW, Some(LiveEnd::ResetRequired)), (NOW + 1, None)] {
+            let mut h = Harness::new(LiveLimits::default());
+            let group = h.join_as("early", request(), NOW + 1, 16).unwrap();
+            let group = group.generation;
+            let mut upstream = h.open(group).unwrap();
+            h.join("later");
+            let said = upstream.read(Some(Err("token expired".into())));
+            assert!(!h.live.hear(&mut upstream, said, 0, now));
+            assert_eq!(h.ended("later"), ended);
+            let next = h.live.upstream(group, now);
+            assert_eq!(
+                next.map(|next| next.input.source),
+                ended.is_none().then_some("later")
+            );
+        }
+    }
+
     #[test]
     fn expired_consumers_end_and_never_authorize_the_upstream() {
         let mut h = Harness::new(LiveLimits::default());
         let early = h.join_as("early", request(), NOW + 1, 16).unwrap();
         let later = h.join_as("later", request(), NOW + 30, 16).unwrap();
-        assert_eq!(
-            h.live
-                .upstream(early.generation, false, NOW)
-                .unwrap()
-                .source,
-            "later"
-        );
         // At expiry the upstream reconnects under the remaining consumer.
-        assert_eq!(
-            h.live
-                .upstream(early.generation, false, NOW + 1)
-                .unwrap()
-                .source,
-            "later"
-        );
+        for now in [NOW, NOW + 1] {
+            let upstream = h.live.upstream(early.generation, now).unwrap();
+            assert_eq!(upstream.input.source, "later");
+        }
+        h.emit(early.generation, frame(1, "before"));
         assert!(h.live.emit(early.generation, frame(2, "after"), 0, NOW + 1));
         assert_eq!(h.ended("early"), Some(LiveEnd::AuthExpired));
-        assert_eq!(h.queued("later"), vec![payload(2, "after")]);
-        let resumed = h.live.upstream(later.generation, false, NOW + 1).unwrap();
+        let both = vec![payload(1, "before"), payload(2, "after")];
+        assert_eq!(h.queued("later"), both);
+        let resumed = h.live.upstream(later.generation, NOW + 1).unwrap();
         assert_eq!(
-            resumed.request["extensions"]["distributed"]["resume"]["cursors"],
+            resumed.input.request["extensions"]["distributed"]["resume"]["cursors"],
             payload(2, "after")["extensions"]["distributed"]["live"]["cursors"],
-            "a reconnect resumes at the last retained cursor"
+            "a reconnect resumes at the newest cursor, not at the first one"
         );
-        assert!(h.live.upstream(later.generation, false, NOW + 30).is_none());
+        assert!(h.live.upstream(later.generation, NOW + 30).is_none());
+        assert_eq!(h.ended("later"), Some(LiveEnd::AuthExpired));
         assert_eq!(h.live.counts().upstreams, 3);
     }
 
     #[test]
-    fn a_rejected_frame_resets_the_whole_group() {
+    fn a_frame_that_no_consumer_may_have_resets_the_whole_group() {
         let mut h = Harness::new(LiveLimits::default());
         let a = h.join("a");
         h.join("b");
-        assert!(!h.emit(a.generation, None));
+        let mut upstream = h.open(a.generation).unwrap();
+        let mut foreign = payload(1, "bob's");
+        foreign["extensions"]["distributed"]["cacheScope"] = "bob".into();
+        assert!(!h.hear(&mut upstream, Some(Ok(foreign))));
         assert_eq!(h.ended("a"), Some(LiveEnd::ResetRequired));
         assert_eq!(h.ended("b"), Some(LiveEnd::ResetRequired));
         assert_eq!((h.live.counts().groups, h.live.counts().resets), (0, 2));
@@ -844,7 +1226,8 @@ mod tests {
     fn completion_ends_consumers_without_counting_a_reset() {
         let mut h = Harness::new(LiveLimits::default());
         let a = h.join("a");
-        h.live.end(a.generation, LiveEnd::Complete);
+        let mut upstream = h.open(a.generation).unwrap();
+        assert!(!h.hear(&mut upstream, None));
         assert_eq!(h.ended("a"), Some(LiveEnd::Complete));
         assert_eq!(h.live.counts().resets, 0);
         assert_eq!(h.cancelled(), 1);
