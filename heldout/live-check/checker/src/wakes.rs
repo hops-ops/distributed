@@ -68,7 +68,10 @@ async fn drive(options: &Options, name: &str) -> Result<(Counts, Vec<Value>), Fa
     let mut make = Generator::new(StdRng::seed_from_u64(options.seed), options.size);
     make.searching = true;
     let issuer = Issuer::new()?;
-    let app = Arc::new(make.app("livewakes", ISSUER, issuer.jwks.clone(), true));
+    make.text_keys = options.projected && options.seed % 4 != 0;
+    let mut app = make.app("livewakes", ISSUER, issuer.jwks.clone(), true);
+    app.projected = options.projected;
+    let app = Arc::new(app);
     let users = make.users(&app);
     let file = folder.join("app.json");
     std::fs::write(&file, serde_json::to_vec_pretty(&*app)?)?;
