@@ -28,7 +28,7 @@ import type {
 } from './replica/types.js';
 import type { GqlAuth, GraphqlVariables } from './types.js';
 import type { WebSocketConstructor } from './websocket.js';
-import type { FetchLike } from './request.js';
+import { GraphqlHttpError, type FetchLike } from './request.js';
 
 // Framework adapters publish these contracts under their own entry point;
 // the SvelteKit entry names them `Sveltekit*`.
@@ -72,7 +72,8 @@ export type DistributedSessionSource = Readonly<{
 	 * refused while a renewal runs waits for it.
 	 *
 	 * When the server refuses what it obtained each time, the calls after the
-	 * second wait for the delays of a `getAuth` that rejects.
+	 * second wait for the delays of a `getAuth` that rejects. Nothing else does:
+	 * what is on screen is dropped, and requests fail meanwhile.
 	 */
 	renew?(): Promise<void>;
 }>;
@@ -344,6 +345,13 @@ export function prefetchReplicaOperation<TData, TVariables extends GraphqlVariab
 	return watch.refresh().finally(() => watch.destroy());
 }
 
+/** Why a request fails while a renewal waits: a refusal, but not the last word on the session. */
+const refusedForNow = () =>
+	Object.assign(
+		new GraphqlHttpError(401, [{ message: 'the service refuses each credential that is renewed' }]),
+		{ retryable: true }
+	);
+
 function createAuthorizationFence(
 	source: DistributedSessionSource,
 	invalidate: () => void,
@@ -370,15 +378,24 @@ function createAuthorizationFence(
 	const seenAuthorities = new WeakSet<DistributedHydrationAuthority>();
 	let queue = Promise.resolve();
 	let disposed = false;
-	/** Between the questions to a source that rejects, and between renewals. */
-	const pace = newPace();
-	/** Between the delays of a source that rejects that are cut short, as it answers again. */
+	/**
+	 * While set, there is no credential to send: the source rejected, or the server
+	 * `refused` what it gave. Each request fails with `error` until `timer` is over.
+	 */
+	let waiting: Readonly<{ error: unknown; refused?: GqlAuth; timer: unknown }> | undefined;
+	/** Done when the source has answered whoever had it asked last, also while `waiting`. */
+	let asked: Promise<unknown> | undefined;
+	/** Between the questions to a source that rejects. */
+	const rejections = newPace();
+	/** Between the renewals of credentials that are refused, until there is one from elsewhere. */
+	let renewals = newPace();
+	/** Between those of these delays that are cut short. */
 	const cuts = newPace();
-	/** The session whose credential was renewed last. */
+	/** The session whose credential was renewed last: what comes after it is what that gave. */
 	let renewedIn: number | undefined;
-	/** While set, the source rejected with `refusal` and is not asked. */
-	let retry: unknown;
-	let refusal: unknown;
+	let renewing = false;
+	/** The session whose credential is refused and was not renewed. */
+	let overIn: number | undefined;
 	const delay = (of: Pace, first: 0 | 1): number =>
 		nextDelay(
 			of,
@@ -391,26 +408,28 @@ function createAuthorizationFence(
 			},
 			first
 		);
-	const restart = (): void => {
-		scheduler.clearTimeout(retry);
-		retry = undefined;
+	const wait = (error: unknown, ms: number, then: () => void, refused?: GqlAuth): void => {
+		scheduler.clearTimeout(waiting?.timer);
+		const timer = scheduler.setTimeout(() => {
+			waiting = undefined;
+			then();
+		}, ms);
+		unrefTimer(timer);
+		waiting = { error, timer, ...(refused === undefined ? {} : { refused }) };
+		// Whatever it waits for, what was shown goes now.
 		invalidate();
 	};
-	/**
-	 * Somebody says that the source that rejected may answer now. If it does not,
-	 * `onAuthError` is not told: it may be what says so, each time it is told. Nor is
-	 * it if the source rejects every other time, so that does not end each delay.
-	 */
-	const askNow = (): void => {
+	const rejects = (): boolean => waiting !== undefined && waiting.refused === undefined;
+	const endWait = (): void => {
+		scheduler.clearTimeout(waiting?.timer);
+		waiting = undefined;
 		invalidate();
-		ask().then(
-			() => {
-				if (retry === undefined || disposed || scheduler.now() < cuts.due) return;
-				delay(cuts, 1);
-				restart();
-			},
-			() => undefined
-		);
+	};
+	/** Whether a delay may be cut short: not each of them, or there would be none. */
+	const mayCut = (): boolean => {
+		if (scheduler.now() < cuts.due) return false;
+		delay(cuts, 1);
+		return true;
 	};
 	const ask = (): Promise<GqlAuth> => {
 		const candidate = (async () => {
@@ -424,10 +443,16 @@ function createAuthorizationFence(
 		const transition = queue.then(async () => {
 			const { auth, transfer } = await candidate;
 			const next = snapshotAuthCredential(auth);
-			if (latest !== undefined && !sameAuthCredential(latest, next)) session += 1;
+			if (latest !== undefined && !sameAuthCredential(latest, next)) {
+				// Somebody signed in, or another tab has renewed it.
+				if (!renewing && session !== renewedIn) renewals = newPace();
+				session += 1;
+			}
 			latest = next;
 			sessions.set(next, session);
-			if (
+			if (waiting !== undefined) {
+				if (!rejects() && !sameAuthCredential(waiting.refused!, next)) endWait();
+			} else if (
 				current !== undefined &&
 				!sameAuthCredential(current, next)
 			) {
@@ -449,78 +474,111 @@ function createAuthorizationFence(
 		);
 		return transition;
 	};
-	const read = async (): Promise<GqlAuth> => {
-		if (retry !== undefined) throw refusal;
+	/** Somebody says that there may be a credential to send again. */
+	const askNow = (): void => {
+		asked = read(true).catch(() => undefined);
+	};
+	const read = async (now = false): Promise<GqlAuth> => {
+		if (waiting !== undefined && !now) {
+			await asked;
+			if (waiting !== undefined) throw waiting.error;
+		}
 		try {
-			return await ask();
+			const auth = await ask();
+			// It may reject every other time, so that does not end each delay.
+			if (now && rejects() && !disposed && mayCut()) endWait();
+			return auth;
 		} catch (error) {
-			const answered = current !== undefined;
-			current = undefined;
-			if (retry === undefined && !disposed) {
-				refusal = error;
-				retry = scheduler.setTimeout(restart, delay(pace, 1));
-				unrefTimer(retry);
-				// Else nothing was shown since the round before.
-				if (answered || pace.delays === 1) invalidate();
+			// Whoever is told may be who has it asked `now`, each time they are told.
+			if (!rejects() && !disposed) {
+				current = undefined;
+				wait(error, delay(rejections, 1), invalidate);
 				onAuthError?.(error);
 			}
 			throw error;
 		}
 	};
+	/** The credential is refused, and there is no other. */
+	const isOver = (): void => {
+		if (disposed) return;
+		overIn = session;
+		refused();
+	};
 	// Not `read`: the refused request fails with its 401, and the next one
 	// finds out that the source rejects.
-	const renew = createAuthRenewal(
+	const renewOnce = createAuthRenewal(
 		ask,
 		source.renew === undefined
 			? undefined
 			: async () => {
 					if (disposed) return;
 					renewedIn = session;
+					renewing = true;
 					// What it gives may be refused too, and be renewed at once: that tells
-					// whether the session is over. The one after that waits (see below).
-					delay(pace, 0);
+					// whether the session is over. The one after that waits (see `renew`).
+					delay(renewals, 0);
 					try {
 						await source.renew!();
 					} catch (error) {
 						// It took its time: somebody else may have signed in.
 						await ask().catch(() => undefined);
+						// Before the application hears of it, which may begin another session.
+						if (session === renewedIn) isOver();
+						renewedIn = undefined;
 						throw error;
+					} finally {
+						renewing = false;
 					}
 				},
 		onAuthError
 	);
+	const renewNow = async (credential: GqlAuth): Promise<boolean> => {
+		const renewed = await renewOnce(credential);
+		// One that was renewed belongs to a session that is over.
+		if (sessions.get(credential) === session) isOver();
+		return renewed;
+	};
+	const renew = async (credential: GqlAuth): Promise<boolean> => {
+		const ms = renewals.due - scheduler.now();
+		if (
+			ms <= 0 ||
+			source.renew === undefined ||
+			renewing ||
+			rejects() ||
+			session === overIn ||
+			sessions.get(credential) !== session
+		) {
+			return renewNow(credential);
+		}
+		// What the last renewal gave is refused as well. Only the next renewal waits:
+		// what was shown goes now, and nothing more is sent with this credential.
+		if (waiting === undefined && !disposed) {
+			const again = (next: GqlAuth) => sameAuthCredential(credential, next) && renewNow(next);
+			wait(refusedForNow(), ms, () => void read().then(again, () => undefined), credential);
+		}
+		return false;
+	};
 	const unsubscribe = source.subscribe?.(() => {
-		if (disposed) return;
-		if (retry !== undefined) askNow();
-		else read().catch(() => undefined);
+		if (!disposed) askNow();
 	});
 	// Snapshot the bind-time credential so a later first request can fence a
 	// token refresh that retained the same unverified JWT subject.
 	read().catch(() => undefined);
 	return Object.freeze({
 		read,
-		async renew(credential) {
-			const wait = pace.due - scheduler.now();
-			// What the last renewal gave is refused as well. (If it gave nothing new, this
-			// one is not likely to, and the request fails.)
-			if (wait > 0 && session !== renewedIn && sessions.get(credential) === session) {
-				await new Promise<void>((over) => unrefTimer(scheduler.setTimeout(over, wait)));
-				if (disposed) return false;
-			}
-			const renewed = await renew(credential);
-			// One that was renewed belongs to a session that is over.
-			if (!disposed && sessions.get(credential) === session) refused();
-			return renewed;
-		},
+		renew,
 		restart(): void {
 			session += 1;
-			if (retry !== undefined) askNow();
-			else invalidate();
+			if (waiting?.refused !== undefined && mayCut()) {
+				renewals.due = scheduler.now();
+				endWait();
+			} else invalidate();
+			if (rejects()) askNow();
 		},
 		dispose(): void {
 			if (disposed) return;
 			disposed = true;
-			scheduler.clearTimeout(retry);
+			scheduler.clearTimeout(waiting?.timer);
 			unsubscribe?.();
 		}
 	});

@@ -562,13 +562,19 @@ told once after each delay, and not when such a call has the source asked in vai
 When `getAuth` rejects while a refused request (401) is being renewed, that request
 fails with `UNAUTHENTICATED`.
 
-The same delays apply when the service refuses each credential that `renew`
-obtains. The first two renewals are made at once, and the next ones after pauses of
-1, 2, 4, 8, 16 and then 30 s, each shorter by a random share of up to half. What was
-refused waits meanwhile: it is `loading` and does not fail. In ten minutes that is
-at most 46 requests for a query. The pauses begin again when 30 s have gone by after
-the last one without a renewal, so a renewal whose credential is accepted costs no
-pause, unless credentials live for less than that.
+The same delays apply between the calls of `renew` when the service refuses each
+credential that it obtains. The first two are made at once, and the next ones after
+pauses of 1, 2, 4, 8, 16 and then 30 s, each shorter by a random share of up to half.
+Only the call waits. What was on screen goes with the refusal, and until the next
+credential is there every request fails with `UNAUTHENTICATED`, without being sent. In
+ten minutes that is at most 46 requests for a query. The pauses begin again when 30 s
+have gone by after the last one without a renewal, so a renewal whose credential is
+accepted costs no pause, unless credentials live for less than that.
+
+The pauses are of one session. A credential that no renewal gave, as after a sign-in or
+from another tab, is used at once and renewed without a pause. Nor does
+`client.invalidateAuthorization()` wait for one: everything is asked for again at once,
+unless you call it again and again. `refresh()` does not end a pause, and fails.
 
 Use a separate generated surface and replica for elevated routes. A normal
 client cannot import or mix admin artifacts. Configure it as a separate virtual

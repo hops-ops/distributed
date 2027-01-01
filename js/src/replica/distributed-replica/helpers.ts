@@ -816,13 +816,13 @@ function transportErrorCode(error: unknown): string {
 
 /**
  * Whether the server refused the credential in use, or its user, by whatever road it
- * says so. A socket that can be opened again was refused an older credential.
+ * says so. What is `retryable` was refused an older credential, or will have another.
  */
 export function refused(error: unknown): boolean {
 	const code = transportErrorCode(error);
 	return (
 		(code === 'UNAUTHENTICATED' || code === 'FORBIDDEN') &&
-		!(error instanceof GraphqlWsError && error.retryable)
+		(error as { retryable?: unknown }).retryable !== true
 	);
 }
 
