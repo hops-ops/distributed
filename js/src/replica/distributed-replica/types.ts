@@ -51,6 +51,11 @@ export type LiveEntry = {
 	 * could not be taken in. Asked again, the server would say the same.
 	 */
 	flawed?: boolean;
+	/**
+	 * The server refused this stream for good, or it could not be opened. It stays
+	 * registered, so that only a request for the same query begins it anew.
+	 */
+	refused?: boolean;
 };
 
 export type ProtocolGeneration = {

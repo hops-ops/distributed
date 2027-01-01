@@ -424,7 +424,9 @@ connection keeps its own backoff, so the queries of one page cause one dial
 per attempt. A close that reconnecting cannot fix is not retried: a protocol
 violation (1002) and the 4400-4499 codes except 4408 and 4401. An `error`
 message for one subscription is retried only when it is `LIVE_RESET_REQUIRED`
-or `FRESHNESS_SCOPE_CHANGED`.
+or `FRESHNESS_SCOPE_CHANGED`. A stream that is not retried leaves its query with
+`live: 'error'` and the data it had, whatever arrives for other queries. A
+`refresh()` of that query begins it anew, and so does another session.
 
 4401 is a refused or expired credential (`unauthorized` at `connection_init`,
 `token expired` later). The client asks the session source's `renew()` for a

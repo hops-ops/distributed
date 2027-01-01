@@ -321,6 +321,8 @@ export class LiveCoordinator {
 		// with the same frame.
 		const live = this.#lives.get(watch.key);
 		if (!force && live?.active && live.flawed) return Promise.resolve();
+		/** Somebody asks for the query after its stream was refused: then for that too. */
+		const streamToo = force && !quiet && live?.refused;
 		const state = this.state(watch.key);
 		const existing = this.#inFlight.get(watch.key);
 		if (existing) {
@@ -452,6 +454,7 @@ export class LiveCoordinator {
 					projectionGeneration,
 					asked
 				);
+				if (streamToo && this.#lives.get(watch.key) === live) this.restartLive(watch.key);
 			}, (error: unknown) => {
 				cut = error instanceof GraphqlHttpError || refused(error) ? undefined : error;
 				throw error;
@@ -654,7 +657,7 @@ export class LiveCoordinator {
 						this.#offline()?.failed(error);
 						this.#operations.retireLive(watch.key);
 						entry.active = false;
-						this.#lives.delete(watch.key);
+						entry.refused = true;
 						const unsub = entry.unsubscribe;
 						entry.unsubscribe = () => undefined;
 						try {
@@ -686,7 +689,7 @@ export class LiveCoordinator {
 		} catch (error) {
 			this.#operations.retireLive(watch.key);
 			entry.active = false;
-			this.#lives.delete(watch.key);
+			entry.refused = true;
 			state.live = 'error';
 			state.errors = stableErrors(state.errors, [graphqlError(error)]);
 		}

@@ -218,6 +218,33 @@ test('a turn does not begin a stream anew that is there, also if the page has al
 	assert.deepEqual([times().length, streams], [before[0] + turns(1, 10 * MINUTE).length, before[1]]);
 });
 
+test('nor one that the server refused for good', async () => {
+	const world = await visited();
+	let network = () => undefined;
+	let streams = 0;
+	const { page, sockets, times } = asking(world, {
+		answer: () => network(),
+		begins: (push) => {
+			streams += 1;
+			push();
+		}
+	});
+	page.render('all', { live: true });
+	await pass(world, 5);
+	const [id] = sockets[0].subscriptions.keys();
+	sockets[0].reply({ type: 'error', id, payload: [{ message: 'no', extensions: { code: 'NO' } }] });
+	await arrive();
+	assert.equal(page.shown('all').live, 'error', 'the control: it is refused');
+	network = lost;
+	const before = times().length;
+	void page.refresh('all');
+	await pass(world, 20);
+	network = () => undefined;
+	await pass(world, MINUTE);
+	assert.ok(times().length > before + 2, 'the control: it is asked for until it is answered');
+	assert.equal(streams, 1);
+});
+
 test('a frame leaves the schedule of a live query where it was', async () => {
 	const world = await visited();
 	const { page, sockets, times } = asking(world, { begins: () => undefined });

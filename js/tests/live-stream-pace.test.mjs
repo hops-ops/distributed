@@ -1,12 +1,14 @@
 /**
  * How often the live queries of a page begin their streams. A stream that is lost is
  * begun anew, as a change may have been missed, but less and less often if that does
- * not last.
+ * not last. One that the server refused for good is begun anew only if the page asks
+ * for that query, or the session is another one.
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { createDistributedClient } from '../dist/client.js';
+import { createDistributedReplica } from '../dist/replica/index.js';
 import { createDistributedLeaderboardStore } from '../dist/sveltekit/index.js';
 import { FakeScheduler } from './fixtures/game-harness.mjs';
 import { Todos, wireFrame } from './fixtures/replica-todos.mjs';
@@ -275,4 +277,125 @@ test('a leaderboard that is lost after each frame is begun anew after growing de
 		assert.deepEqual(shown.data, { board: begun.length }, 'the last board stays');
 		leave();
 	}
+});
+
+/* A stream that the server refused for good. */
+
+/** `b` is refused each time, unless `allowed`. */
+const refusingB = (stream, page) => (stream.name === 'b' && !page.allowed ? stream.refuse() : stream.frame());
+
+test('a stream refused for good is not begun anew with what comes for other queries', async () => {
+	const page = pageAt(refusingB);
+	const a = page.show('a');
+	const b = page.show('b');
+	await arrive();
+	for (let second = 1; second <= 600; second += 1) {
+		page.position += 1;
+		page.title = `change ${second}`;
+		page.of('a')[0].frame();
+		if (second % 10 === 0) void a.refresh();
+		await page.scheduler.advance(SECOND);
+	}
+	assert.equal(page.of('b').length, 1);
+	assert.equal(a.get().data.todos[0].title, 'change 600');
+	// The page is told, and has what it was answered over HTTP.
+	const { data, errors, live } = b.get();
+	assert.equal(live, 'error');
+	assert.equal(errors[0].message, 'not allowed');
+	assert.equal(data.todos.length, 1);
+});
+
+test('nor with a request that nobody made, if it was refused after a good frame', async () => {
+	const page = pageAt((stream) => {
+		stream.frame();
+		stream.refuse();
+	});
+	const b = page.show('b');
+	await arrive();
+	assert.equal(b.get().live, 'error');
+	for (let turn = 1; turn <= 5; turn += 1) {
+		// Part of another query fails, so `b` lacks a title and asks for it.
+		page.position += 1;
+		const partly = wireFrame({
+			operation: 'query:c',
+			position: String(page.position),
+			snapshotScope: 'snapshot:c',
+			indexesComparable: false,
+			rows: [{ id: 'todo-1', title: null }]
+		});
+		page.client.replica.writeResult(
+			operation('c'),
+			{},
+			{ ...partly, errors: [{ message: 'the title failed', path: ['todos', 0, 'title'] }] },
+			'network'
+		);
+		await page.scheduler.advance(SECOND);
+		assert.equal(b.get().data.todos[0].title, 'one');
+	}
+	assert.equal(page.requests.length, 6, 'the control: it asks each time');
+	assert.equal(page.streams.length, 1);
+});
+
+test('but once for each refresh of its own query, and it goes on once it is allowed', async () => {
+	const page = pageAt(refusingB);
+	page.show('a');
+	const b = page.show('b');
+	await arrive();
+	for (const turn of [2, 3, 4]) {
+		await b.refresh();
+		await page.scheduler.advance(TEN_MINUTES);
+		assert.equal(page.of('b').length, turn);
+		assert.equal(b.get().live, 'error');
+	}
+	page.allowed = true;
+	await b.refresh();
+	await arrive();
+	assert.deepEqual([b.get().live, b.get().errors], ['active', []]);
+	await b.refresh();
+	page.of('b').at(-1).frame();
+	await arrive();
+	assert.equal(b.get().live, 'active');
+});
+
+test('and for another session, or another view after the last one was left', async () => {
+	let notify;
+	const page = pageAt(refusingB, { subscribe: (listener) => ((notify = listener), () => undefined) });
+	page.show('a');
+	const b = page.show('b');
+	await arrive();
+	assert.equal(page.of('b').length, 1);
+	page.token = 'bob';
+	notify();
+	await arrive();
+	assert.equal(page.of('b').length, 2);
+	b.destroy();
+	page.allowed = true;
+	const again = page.show('b');
+	await arrive();
+	assert.equal(page.of('b').length, 3);
+	assert.equal(again.get().live, 'active');
+});
+
+test('a stream that cannot be made is not tried again with each answer', async () => {
+	let tried = 0;
+	const replica = createDistributedReplica({
+		scheduler: new FakeScheduler(),
+		transport: {
+			fetch: async () => wireFrame(),
+			subscribe() {
+				tried += 1;
+				throw new Error('no WebSocket here');
+			}
+		}
+	});
+	const live = replica.watch(Todos, {}, { live: true });
+	live.subscribe(() => undefined);
+	const other = replica.watch({ ...operation('b'), live: undefined }, {}, { live: false });
+	other.subscribe(() => undefined);
+	await arrive();
+	for (let turn = 0; turn < 20; turn += 1) {
+		await replica.writeResult(Todos, {}, wireFrame({ position: String(turn + 2) }), 'network');
+	}
+	assert.equal(tried, 1);
+	assert.equal(live.get().live, 'error');
 });
