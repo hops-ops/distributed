@@ -17,8 +17,10 @@ use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
 
 mod behind;
+mod partial;
 pub(crate) mod relay;
 use behind::{is_worker, limits, Counts, Gateway};
+pub use partial::*;
 use relay::{difference, number, unix_time, Harm, Relay};
 
 const TENANTS: [&str; 2] = ["tenant-a", "tenant-b"];
@@ -110,6 +112,25 @@ fn guest(tenant: &str) -> Claims {
     [("x-roles", "member".into()), ("x-tenant", tenant.into())].into()
 }
 
+/// An origin whose proxy makes headers of what a client's token says.
+async fn behind_a_proxy(engine: Arc<GraphqlEngine>) -> Server {
+    let authenticate = async |mut request: HttpRequest, next: Next| {
+        let headers = request.headers_mut();
+        let token = headers.remove("authorization").expect("a token");
+        let token = token.to_str().unwrap().trim_start_matches("Bearer ");
+        let claims: BTreeMap<String, String> =
+            serde_json::from_slice(&URL_SAFE.decode(token).unwrap()).unwrap();
+        for (name, value) in claims {
+            let name: axum::http::HeaderName = name.parse().unwrap();
+            headers.insert(name, value.parse().unwrap());
+        }
+        headers.insert("x-proxy-secret", "secret".parse().unwrap());
+        next.run(request).await
+    };
+    let router = distributed::graphql::http::graphql_router_composed(engine, None, None);
+    serve(router.layer(from_fn(authenticate))).await
+}
+
 impl Rig {
     async fn new(db: Db, limits: LiveLimits) -> Self {
         let db = db.with_projection_change_retention(ProjectionChangeRetention::new(1000).unwrap());
@@ -148,22 +169,7 @@ impl Rig {
             .build()
             .unwrap();
         let engine = Arc::new(engine);
-        let authenticate = async |mut request: HttpRequest, next: Next| {
-            let headers = request.headers_mut();
-            let token = headers.remove("authorization").expect("a token");
-            let token = token.to_str().unwrap().trim_start_matches("Bearer ");
-            let claims: BTreeMap<String, String> =
-                serde_json::from_slice(&URL_SAFE.decode(token).unwrap()).unwrap();
-            for (name, value) in claims {
-                let name: axum::http::HeaderName = name.parse().unwrap();
-                headers.insert(name, value.parse().unwrap());
-            }
-            headers.insert("x-proxy-secret", "secret".parse().unwrap());
-            next.run(request).await
-        };
-        let router =
-            distributed::graphql::http::graphql_router_composed(engine.clone(), None, None);
-        let origin = serve(router.layer(from_fn(authenticate))).await;
+        let origin = behind_a_proxy(engine.clone()).await;
         let relay = Relay::before(&origin).await;
         let gateway = Gateway::before(&relay.server, limits).await;
         let mut rig = Self {
@@ -1577,6 +1583,8 @@ mod threads {
         an_origin_that_ends_an_expired_upstream_resets_nobody_else,
         a_read_above_the_limit_is_still_answered,
         clients_that_come_to_a_quiet_read_are_not_reset,
+        #[ignore = "review finding 4"]
+        an_answer_with_errors_is_handed_on,
         #[ignore = "review finding 3"]
         a_finished_operation_says_nothing_to_the_next_one,
         #[ignore = "review finding 3"]

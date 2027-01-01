@@ -3667,6 +3667,8 @@ on_each_dialect! {
         a_frame_that_nobody_acknowledges_is_held_once,
         #[ignore = "review finding 1, with GATEWAY_REVIEW=worker"]
         clients_that_come_to_a_quiet_read_are_not_reset,
+        #[ignore = "review finding 4"]
+        an_answer_with_errors_is_handed_on,
     }
     difference_review::{
         a_root_alias_keeps_its_own_record_paths,
