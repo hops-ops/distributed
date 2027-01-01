@@ -9,6 +9,11 @@ const PER_DRAW: usize = 8;
 const CARDS: usize = 38;
 const STEP: f32 = 0.104;
 
+pub(super) struct Step {
+    pub dt: f32,
+    pub reduced: bool,
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Cloud {
     Soil = 1,
@@ -16,6 +21,7 @@ enum Cloud {
     Water,
     Steam,
     Jet,
+    Spray,
 }
 
 struct Pulse {
@@ -137,10 +143,24 @@ impl Trails {
                 rear,
                 angle,
                 track,
-                speed * 0.031 + pose.burnout.abs() * 0.92 + slip,
+                (speed * 0.036 + pose.burnout.abs() * 0.92 + slip) * f.surface.dry,
+            );
+        } else if f.marks && f.surface.water > 0. {
+            self.emit(
+                Cloud::Spray,
+                rear,
+                angle,
+                track,
+                f.surface.spray(speed, drive.skid()),
             );
         } else if f.marks && drive.skid() {
-            self.emit(Cloud::Rubber, rear, angle, track, (speed - 1.8) * 0.09);
+            self.emit(
+                Cloud::Rubber,
+                rear,
+                angle,
+                track,
+                (speed - 1.8) * 0.09 * f.surface.dry,
+            );
         }
         if kind.enclosed() && f.driver {
             let wear = Panels(f.dents).engine();
@@ -157,9 +177,9 @@ impl Trails {
         street: &Street,
         frames: &[Frame],
         focus: (u32, i32, i32),
-        dt: f32,
-        reduced: bool,
+        step: Step,
     ) -> Result<(), String> {
+        let Step { dt, reduced } = step;
         let (seed, rx, ry) = focus;
         let origin = Vector3::new(rx.into(), 0., -f64::from(ry)) * f64::from(ROOM_SIZE);
         for cloud in &mut self.recent {

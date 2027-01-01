@@ -466,6 +466,82 @@ test('dry streets and delayed wall replacements agree with probe and temporal hi
 	assert.equal(settled.resets, before.resets, 'local changes retain the rest of the view');
 });
 
+test('Guild Hall window bars, swinging doors and a wall breach change the developed image locally', options, async () => {
+	const light = await evaluateRenderer(640, 360, async ({ defaultSeed: seed, roomSize, wardrobe }) => {
+		const { default: init, PitRenderer, prepareAvatars } = await import('/mobpit_renderer.js');
+		await init();
+		const canvas = document.querySelector('canvas');
+		const r = await PitRenderer.mount(canvas, true, 0, false, undefined, undefined, 'native', 'high');
+		const { device } = canvas.getContext('webgpu').getConfiguration();
+		try {
+			const library = await prepareAvatars(new Uint8Array(await (await fetch('/' + wardrobe)).arrayBuffer()));
+			try { library.install(r); } finally { library.free(); }
+			const rx = 20, ry = -60;
+			r.setFocus(seed, rx, ry);
+			r.worldMode(0, false, true);
+			r.setDetailShadows(true);
+			r.setWeather(3);
+			r.setDaylight(8.7, .25, 0, false);
+			const aim = (x, y, eye, bearing, pitch) => {
+				r.setCamera(bearing - Math.PI / 2, Math.PI / 2 - pitch, 3.5);
+				r.setFollow(rx * roomSize + x, eye, ry * roomSize + y, 5000);
+			};
+			const expose = async (count, visitors = []) => {
+				const packet = JSON.stringify(visitors);
+				for (let i = 0; i < count + 5; i++) {
+					const ms = i < count ? 33 : 0;
+					r.sync(packet, ms);
+					r.render(ms);
+					await device.queue.onSubmittedWorkDone();
+				}
+				const image = await r.readback();
+				const size = new DataView(image.buffer, image.byteOffset);
+				const w = size.getUint32(0, true), h = size.getUint32(4, true);
+				// Use broad regions of the 16:9 frame to allow for subpixel
+				// differences in shadow filtering and temporal jitter.
+				return (x0, y0, x1, y1) => {
+					const values = [];
+					for (let y = Math.round(y0 * h); y < y1 * h; y++) {
+						for (let x = Math.round(x0 * w); x < x1 * w; x++) {
+							const k = 8 + 4 * (y * w + x);
+							values.push(.2126 * image[k] + .7152 * image[k + 1] + .0722 * image[k + 2]);
+						}
+					}
+					values.sort((a, b) => a - b);
+					const n = values.length;
+					return { mean: values.reduce((a, b) => a + b, 0) / n,
+						range: values[Math.floor(.95 * n)] - values[Math.floor(.05 * n)],
+						white: values.filter(v => v > 243).length / n };
+				};
+			};
+			aim(10.9, 7.45, .79, 3.14, .23);
+			const rug = sample => sample(.44, .49, .57, .56).mean;
+			const shadow = sample => sample(.444, .694, .544, .83).mean;
+			const closed = await expose(48);
+			const open = await expose(34, [{ k: 'guest', kind: 'mob', rx, ry, x: 10.3, y: 4.23, hp: 100 }]);
+			aim(9.1, 6.1, .62, 3.48, .32);
+			const boards = sample => sample(.462, .62, .693, .918);
+			const intact = boards(await expose(32));
+			const city = Array(506).fill(0);
+			city[128] = 3 << 2; // south bay
+			city[505] = 3; // neighbouring section
+			r.observePieces(JSON.stringify([{ rx, ry, city, loose: [], damage: [] }]));
+			const broken = boards(await expose(35));
+			return { rug: rug(open) - rug(closed), shadow: shadow(open) - shadow(closed),
+				window: closed(.18, .555, .305, .702), intact, broken, fallback: r.filmStats()[14] };
+		} finally {
+			r.free();
+			device.destroy();
+		}
+	}, { ...PIT_WORLD, wardrobe });
+	console.log('Guild Hall sunlight', light);
+	assert.equal(light.fallback, 0);
+	assert.ok(light.window.range > 35, 'mullions separate bright patches on the floor');
+	assert.ok(light.rug > 35 && Math.abs(light.shadow) < 18, 'opening the doors lights only the near end of the rug');
+	assert.ok(light.broken.mean > light.intact.mean + 6, 'removing the wall admits direct light');
+	assert.ok(Math.max(light.intact.white, light.broken.white) < .15, 'the sunlit boards retain their finish');
+});
+
 test('Play frames the same walker across displays and lights cotton in street shade and sun', options, async () => {
 	const readings = await evaluateRenderer(640, 360, async ({ defaultSeed: seed, roomSize, wardrobe }) => {
 		const { default: init, PitRenderer, prepareAvatars } = await import('/mobpit_renderer.js');

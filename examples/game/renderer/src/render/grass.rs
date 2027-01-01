@@ -148,6 +148,7 @@ pub(super) struct Grass {
     bodies: Vec<Contact>,
     warnings: Vec<Warning>,
     footprint: Imprint,
+    step_serial: u32,
     quality: u8,
     software: bool,
     form: u8,
@@ -275,6 +276,7 @@ impl Grass {
             bodies: Vec::new(),
             warnings: Vec::new(),
             footprint: Imprint::default(),
+            step_serial: 0,
             quality: 2,
             software,
             form: 0,
@@ -377,18 +379,21 @@ impl Grass {
         if let Some(kind) = game_sim::mobpit::street::Drive(entity.drive).kind() {
             let track = crate::traffic::tyres::half_track(kind);
             let [dx, dy] = game_sim::mobpit::street::Drive(entity.drive).axis();
-            for (index, side) in [-track, track].into_iter().enumerate() {
-                let axle = kind.chassis().axles * 0.5;
-                self.bodies.push(Contact {
-                    id: id.wrapping_add(index as u32),
-                    radius: if kind.enclosed() { 0.8 } else { 0.38 },
-                    position: [
-                        position.x as f32 - axle * dx + side * dy,
-                        position.z as f32 + axle * dy + side * dx,
-                    ],
-                });
-                if track == 0. {
-                    break;
+            let radius = 0.10 + 1.6 * f32::from(kind.tread_mm()) * 0.001;
+            for (axle_index, axle) in [-0.5, 0.5].into_iter().enumerate() {
+                let axle = axle * kind.chassis().axles;
+                for (index, side) in [-track, track].into_iter().enumerate() {
+                    self.bodies.push(Contact {
+                        id: id.wrapping_add((axle_index * 2 + index) as u32),
+                        radius,
+                        position: [
+                            position.x as f32 - axle * dx + side * dy,
+                            position.z as f32 + axle * dy + side * dx,
+                        ],
+                    });
+                    if track == 0. {
+                        break;
+                    }
                 }
             }
             return;
@@ -413,8 +418,26 @@ impl Grass {
             radius: if entity.kind == ActorKind::Mob {
                 mob_radius(entity.tier) as f32 + 0.45
             } else {
-                0.98
+                // Leave the edge of the trail to the alternating feet.
+                0.37
             },
+        });
+    }
+
+    /// A single footfall bends stems outwards around the shoe. Its unique
+    /// contact id prevents the imprint from sweeping between alternating feet.
+    pub fn step(&mut self, step: &tracks::Landing, at: Vector3, entity: &Drawn) {
+        if self.quality == 0 || !self.interaction {
+            return;
+        }
+        self.step_serial = self.step_serial.wrapping_add(1);
+        self.bodies.push(Contact {
+            id: 0x96c4_2000 ^ self.step_serial,
+            position: [
+                at.x as f32 + step.at[0] - entity.x,
+                at.z as f32 - step.at[1] + entity.y,
+            ],
+            radius: step.length * 1.16,
         });
     }
 

@@ -28,7 +28,8 @@ fn wall_open(side:i32,on:vec2<f32>)->f32{
         let c=vec2(k&1,k>>1u);
         let at=i.x+c.x+48*(i.y+c.y+12*side);
         let w=select(1.-f,f,c==vec2(1));
-        open+=w.x*w.y*climate.light[1144+at/4][at%4];
+        let packed=u32(climate.light[1144+at/4][at%4]);
+        open+=w.x*w.y*f32(packed&255u)/255.;
     }
     return open;
 }

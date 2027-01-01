@@ -348,6 +348,7 @@ impl Frame {
             loose,
             depth: 0.,
             marks: false,
+            surface: tyres::Surface::default(),
             drive: v.drive,
             at,
             driver: false,

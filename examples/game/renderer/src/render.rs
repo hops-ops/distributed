@@ -2047,6 +2047,16 @@ impl RoomChunk {
         None
     }
 
+    /// Lighting follows the geometry selected for this submission. Preserve
+    /// the independent shelter test for the camera, footsteps and traffic.
+    fn lighting_shelter(&self, at: Vector3) -> Option<excavation::Walls> {
+        crate::grounding::city_light_volume(
+            &self.buildings,
+            graphics::Graphics::visible_damage(self),
+            [at.x as f32, -at.z as f32, at.y as f32],
+        )
+    }
+
     fn set_drip_sites(&mut self, sites: Vec<crate::drip_sites::Leaf>) {
         if self.drip_sites != sites {
             self.drip_sites = sites;
@@ -3881,6 +3891,8 @@ impl Inner {
         if let Some(env) = &mut self.environment {
             env.water.begin_contacts(elapsed_ms);
             env.grass.begin();
+            env.tracks
+                .begin(self.focus.map_or(0, |f| f.0), (elapsed_ms * 0.001) as f32);
             env.companions = Default::default();
             env.footfalls.begin((elapsed_ms * 0.001) as f32);
         }
@@ -4281,6 +4293,11 @@ impl Inner {
             avatar.carry(body.firearm.carry);
             avatar.visible = !hide;
         }
+        let effects_distance = position.distance(self.follow);
+        let posed_tracks = detailed
+            && effects_distance < 24.
+            && body.avatar.as_ref().is_some_and(|avatar| avatar.visible);
+        let show_dust = !self.clock.reduced && effects_distance < 12.;
         let mut vessel = None;
         if detailed {
             if let (Some(env), Some(room)) = (
@@ -4310,10 +4327,14 @@ impl Inner {
                     env.cover.player(position, &entity, dt_ms);
                 }
                 env.grass.actor(&entity, position, room);
-                if entity.drive == 0
-                    && (env.air.frost > 0.05 || tracks::loose(room, &entity, env.air.wetness))
-                {
-                    env.tracks.actor(&entity, room);
+                if !posed_tracks {
+                    let air = env.surface_air(position);
+                    if let Some(step) =
+                        env.tracks
+                            .actor(&entity, room, &air, tracks::Gait::Distance)
+                    {
+                        step.apply(env, &mut self.gpu, room, &entity, position, show_dust)?;
+                    }
                 }
             }
         } else if entity.mine {
@@ -4617,7 +4638,13 @@ impl Inner {
                     camera_distance: if self.lod { eye.distance(position) } else { 0. },
                     wind: self.environment.as_ref().map_or(Vector3::ZERO, |env| {
                         let breeze = env.cycle.weather.wind();
-                        Vector3::new(breeze.x, 0., -breeze.y) * 0.57
+                        let span = f64::from(ROOM_SIZE);
+                        let cover = env.rain.cover_at([
+                            f64::from(entity.rx) * span + f64::from(entity.x),
+                            base + 1.2,
+                            -f64::from(entity.ry) * span - f64::from(entity.y),
+                        ]);
+                        Vector3::new(breeze.x, 0., breeze.y) * (0.57 - 0.54 * f64::from(cover))
                     }),
                     dt: elapsed_ms.clamp(0., 100.) * 0.001,
                     reduced: self.clock.reduced,
@@ -4638,6 +4665,48 @@ impl Inner {
                     (offset.abs() < 0.26).then_some(offset)
                 },
             )?;
+            if let Some(env) = &mut self.environment {
+                let identity = crate::traffic::ground::identity(&entity.k);
+                let slot = self.street.people.iter().position(|&key| key == identity);
+                let landed = if posed_tracks { avatar.landed() } else { None };
+                let tilt = entity.tilt.unwrap_or(Quaternion::IDENTITY);
+                let soles = if slot.is_some() || landed.is_some() {
+                    Some(
+                        avatar
+                            .soles(self.gpu.scene(), body.root)?
+                            .map(|foot| foot.map(|p| tilt * p)),
+                    )
+                } else {
+                    None
+                };
+                if let (Some(slot), Some(soles)) = (slot, soles) {
+                    let world = soles.map(|foot| foot.map(|point| position + point));
+                    crate::traffic::ground::soles(&mut env.contacts, slot, world);
+                }
+                if posed_tracks {
+                    if let Some(room) = self.rooms.get(&(entity.rx, entity.ry)) {
+                        let shoe = landed.and_then(|index| {
+                            let [heel, toe] = soles?[index].map(|p| {
+                                [
+                                    entity.x + p.x as f32,
+                                    entity.y - p.z as f32,
+                                    entity.z + p.y as f32,
+                                ]
+                            });
+                            crate::ground_steps::Shoe::from_pivots(heel, toe, index == 0)
+                        });
+                        let gait = if landed.is_some() && shoe.is_none() {
+                            tracks::Gait::Distance
+                        } else {
+                            tracks::Gait::Posed(shoe)
+                        };
+                        let air = env.surface_air(position);
+                        if let Some(step) = env.tracks.actor(&entity, room, &air, gait) {
+                            step.apply(env, &mut self.gpu, room, &entity, position, show_dust)?;
+                        }
+                    }
+                }
+            }
             if let Some(orbit) = entity.pet_view.filter(|_| {
                 entity.mine
                     && !portrait
@@ -4708,7 +4777,7 @@ impl Inner {
                         );
                         if !pet.airborne {
                             env.grass.actor(&pet, at, room);
-                            walker.footfalls(entity.mine, &pet, &self.rooms, env);
+                            walker.footfalls(entity.mine, &pet, at, &self.rooms, env);
                             if entity.mine || at.distance(eye) < 12. {
                                 for drop in walker.droplets() {
                                     env.water.shed(room, &pet, entity.mine, drop);
@@ -5413,6 +5482,13 @@ impl Inner {
             (self.distance * self.boom_scale, 0.)
         };
         if let Some(env) = &mut self.environment {
+            let world_origin = self.focus.map_or(Vector3::ZERO, |(_, x, y)| {
+                Vector3::new(
+                    f64::from(x) * f64::from(ROOM_SIZE),
+                    0.,
+                    -f64::from(y) * f64::from(ROOM_SIZE),
+                )
+            });
             env.dust.settle(&mut self.gpu, env.time);
             if let Some(origin) = self.focus {
                 let current = self.rooms.get(&(origin.1, origin.2));
@@ -5439,6 +5515,14 @@ impl Inner {
                 } else {
                     0.
                 };
+            }
+            let year = self
+                .focus
+                .filter(|_| self.clock.seasonal)
+                .map(|(seed, _, _)| game_sim::mobpit::living::year(seed, self.clock.seconds));
+            env.update_sky(dt_ms, world_origin + self.follow, year);
+            if let Some(origin) = self.focus {
+                let current = self.rooms.get(&(origin.1, origin.2));
                 if let Some(room) = current {
                     let at = game_sim::mobpit::living::world(
                         &room.context,
@@ -5476,17 +5560,19 @@ impl Inner {
                 let mut lighting: environment::House = [[0.; 4]; _];
                 env.shelter = None;
                 let shop = self.rooms.get_mut(&(origin.1, origin.2)).and_then(|room| {
-                    let walls = room.shelter(self.follow)?;
-                    Some((walls, room.structure.as_mut()?.light(walls)))
+                    let walls = room.lighting_shelter(self.follow)?;
+                    Some((
+                        walls,
+                        room.structure.as_mut()?.light(walls, &room.buildings),
+                    ))
                 });
                 // Where the light of the sun comes from, as `Cycle::apply` has it, in a room.
                 let sun = env.cycle.sun.sun;
-                let sun = Vector3::new(sun.x, sun.y.max(0.22), sun.z).normalize();
                 let sun = [sun.x, -sun.z, sun.y].map(|v| v as f32);
                 if let Some((walls, light)) = shop {
                     lighting[..2].copy_from_slice(&walls);
                     lighting[3] = walls[0];
-                    lighting[4..].copy_from_slice(light);
+                    lighting[crate::grounding::HOUSE_HEADER..].copy_from_slice(light);
                 } else if let Some((ruin, hall, walls, room)) = self
                     .rooms
                     .iter_mut()
@@ -5517,24 +5603,11 @@ impl Inner {
                         .growth
                         .advance(&self.gpu, self.clock.seconds as f32)?;
                 }
-                if self.clock.seasonal {
-                    let year = game_sim::mobpit::living::year(origin.0, self.clock.seconds);
-                    env.cycle.season = year;
-                    env.cycle.weather.clock.season = (year * 4.) as u8 % 4;
-                    env.cycle.weather.clock.day = 1 + ((year * 365.) as u32 + 90) % 365;
-                }
             }
             let boss_distance = self
                 .focus
                 .and_then(|(_, x, y)| self.rooms.get(&(x, y)))
                 .map_or(6, |room| room.layout.boss_distance);
-            let world_origin = self.focus.map_or(Vector3::ZERO, |(_, x, y)| {
-                Vector3::new(
-                    f64::from(x) * f64::from(ROOM_SIZE),
-                    0.,
-                    -f64::from(y) * f64::from(ROOM_SIZE),
-                )
-            });
             env.advance(
                 &mut self.gpu,
                 dt_ms,

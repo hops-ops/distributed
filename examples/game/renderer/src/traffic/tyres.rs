@@ -12,6 +12,29 @@ pub(crate) fn half_track(kind: Kind) -> f32 {
     kind.half_track()
 }
 
+/// A film of water lifts into spray. Snow also holds down dust and tyre
+/// smoke but never throws liquid droplets on its own.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Surface {
+    pub water: f32,
+    pub dry: f32,
+}
+
+impl Surface {
+    pub fn new(air: distributed_game_world::weather::Atmosphere) -> Self {
+        let thaw = (1. - 6. * air.frost).max(0.);
+        let water = air.wetness * thaw;
+        Self {
+            water: if water > 0.25 { water } else { 0. },
+            dry: (1. - air.wetness * 4.).max(0.) * thaw,
+        }
+    }
+
+    pub fn spray(self, speed: f32, sliding: bool) -> f32 {
+        (speed - 1.5).max(0.) * if sliding { 0.15 } else { 0.096 } * self.water.sqrt()
+    }
+}
+
 /// Both front wheel axes intersect the rear axle at the same instantaneous
 /// centre of rotation (Ackermann steering). Ordered left, right for each axle.
 #[derive(Clone, Copy, Default)]
@@ -59,21 +82,35 @@ struct Segment {
     age: f32,
     width: f32,
     strength: f32,
+    life: f32,
 }
 
 /// Signed width distinguishes a cut through the soil from a rubber mark.
 pub(crate) struct Contact {
+    pub key: u64,
     pub drive: Drive,
     pub x: f64,
     pub z: f64,
     pub loose: bool,
+    pub wet: bool,
     pub hand: bool,
+}
+
+struct WheelPath {
+    key: u64,
+    vehicle: u8,
+    front: bool,
+    loose: bool,
+    wet: bool,
+    start: Axle,
+    last: Axle,
+    seen: bool,
 }
 
 #[derive(Default)]
 pub(crate) struct Marks {
     seed: Option<u32>,
-    sliding: Vec<(u8, bool, bool, Axle, bool)>,
+    sliding: Vec<WheelPath>,
     recent: VecDeque<Segment>,
     soil: Vec<(f32, [[f32; 4]; 3])>,
 }
@@ -91,45 +128,71 @@ impl Marks {
         for line in &mut self.recent {
             line.age += dt;
         }
-        self.recent.retain(|line| line.age < SECONDS);
-        for (.., seen) in &mut self.sliding {
-            *seen = false;
+        self.recent.retain(|line| line.age < line.life);
+        for path in &mut self.sliding {
+            path.seen = false;
         }
         for Contact {
+            key,
             drive,
             x,
             z,
             loose,
+            wet,
             hand,
         } in drivers
         {
-            if !loose && !drive.skid() {
+            if !loose && !wet && !drive.skid() {
                 continue;
             }
-            let Some(kind) = drive.kind() else {
-                continue;
-            };
+            let Some(kind) = drive.kind() else { continue };
             let width = f32::from(kind.tread_mm()) * if loose { -0.001 } else { 0.001 };
             for front in [false, true] {
-                if front && (!kind.enclosed() || hand || !drive.skid() || !drive.braking()) {
+                // At cruising speed the rear tyres follow the front paths.
+                // A turn or hard braking separates the four contact patches.
+                if front
+                    && (!kind.enclosed()
+                        || hand
+                        || !(drive.skid() && drive.braking()
+                            || (loose || wet) && drive.steer().abs() > 0.2))
+                {
                     continue;
                 }
                 let end = Axle::contact(drive, kind, x, z, front);
-                let Some((_, _, _, start, seen)) =
-                    self.sliding.iter_mut().find(|(id, is_front, earth, a, _)| {
-                        *id == drive.id()
-                            && *is_front == front
-                            && *earth == loose
-                            && (a.at[0] - end.at[0]).hypot(a.at[1] - end.at[1]) < 2.7
-                    })
-                else {
-                    self.sliding.push((drive.id(), front, loose, end, true));
+                let Some(path) = self.sliding.iter_mut().find(|path| {
+                    path.key == key
+                        && path.vehicle == drive.id()
+                        && path.front == front
+                        && path.loose == loose
+                        && path.wet == wet
+                }) else {
+                    if self.sliding.len() < 96 {
+                        self.sliding.push(WheelPath {
+                            key,
+                            vehicle: drive.id(),
+                            front,
+                            loose,
+                            wet,
+                            start: end,
+                            last: end,
+                            seen: true,
+                        });
+                    }
                     continue;
                 };
-                *seen = true;
+                path.seen = true;
+                let travel = (end.at[0] - path.last.at[0]).hypot(end.at[1] - path.last.at[1]);
+                path.last = end;
+                // Reject a discontinuity against the last observed sample,
+                // independently of the longer accumulated mark segment.
+                if dt > 0.25 || travel > f64::from((33. * dt + 0.2).clamp(0.5, 3.)) {
+                    path.start = end;
+                    continue;
+                }
+                let start = path.start;
                 let length = (end.at[0] - start.at[0]).hypot(end.at[1] - start.at[1]);
                 let turn = (end.side[0] - start.side[0]).hypot(end.side[1] - start.side[1]);
-                if length < 0.28 || (turn < 0.04 && length < if loose { 0.91 } else { 0.42 }) {
+                if length < 0.24 || (turn < 0.035 && length < if loose { 0.85 } else { 0.42 }) {
                     continue;
                 }
                 if length < 2.4 {
@@ -137,23 +200,38 @@ impl Marks {
                         self.recent.pop_front();
                     }
                     self.recent.push_back(Segment {
-                        start: *start,
+                        start,
                         end,
                         age: 0.,
                         width,
-                        strength: if front {
+                        strength: if wet && !loose {
+                            if drive.skid() {
+                                0.73
+                            } else {
+                                0.51
+                            }
+                        } else if front {
                             0.75
                         } else if drive.skid() {
                             1.
                         } else {
-                            0.72
+                            0.83
+                        },
+                        life: if wet && !loose {
+                            if drive.skid() {
+                                13.
+                            } else {
+                                9.
+                            }
+                        } else {
+                            SECONDS
                         },
                     });
                 }
-                *start = end;
+                path.start = end;
             }
         }
-        self.sliding.retain(|(.., seen)| *seen);
+        self.sliding.retain(|path| path.seen);
     }
 
     /// Rebase saved tracks from the neighbouring blocks to this camera.
@@ -216,7 +294,7 @@ impl Marks {
                 [
                     (ax + bx) * 0.5,
                     (az + bz) * 0.5,
-                    line.strength * (2. - 2. * line.age / SECONDS).min(1.),
+                    line.strength * (2. - 2. * line.age / line.life).min(1.),
                     line.width,
                 ],
                 strip(-1.),
@@ -236,6 +314,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn spray_needs_liquid_water_and_a_moving_wheel() {
+        let surface = |wetness, frost| {
+            Surface::new(distributed_game_world::weather::Atmosphere {
+                wetness,
+                frost,
+                ..Default::default()
+            })
+        };
+        let dry = surface(0., 0.);
+        let frozen = surface(1., 0.5);
+        let wet = surface(0.8, 0.);
+        assert_eq!(dry.dry, 1.);
+        assert_eq!(dry.spray(12., true), 0.);
+        assert_eq!(frozen.dry, 0.);
+        assert_eq!(frozen.spray(12., true), 0.);
+        assert_eq!(wet.dry, 0.);
+        assert_eq!(wet.spray(0., true), 0.);
+        assert!(wet.spray(6., false) > 0.);
+        assert!(wet.spray(6., true) > wet.spray(6., false));
+    }
+
+    #[test]
     fn soil_takes_a_rut_at_cruise_and_hard_braking_marks_both_axles() {
         let mut marks = Marks::default();
         assert!(marks.is_empty());
@@ -250,10 +350,12 @@ mod tests {
                     7,
                     0.07,
                     std::iter::once(Contact {
+                        key: 121,
                         drive,
                         x,
                         z: 0.,
                         loose,
+                        wet: false,
                         hand: false,
                     }),
                 );
@@ -262,6 +364,57 @@ mod tests {
         assert_eq!(marks.recent.len(), 3);
         assert!(marks.recent[0].width < 0. && marks.recent[2].width > 0.);
         assert!((marks.recent[2].end.at[0] - marks.recent[1].end.at[0] - 2.58).abs() < 0.001);
+    }
+
+    #[test]
+    fn switching_vehicle_ids_never_connects_two_wheel_paths() {
+        let mut marks = Marks::default();
+        for (id, x) in [(121, 0.), (121, 0.3), (122, 0.8), (122, 1.2)] {
+            let drive = Drive::new(id, 0., 0.);
+            marks.update(
+                7,
+                0.05,
+                std::iter::once(Contact {
+                    key: 1,
+                    drive,
+                    x,
+                    z: 0.,
+                    loose: false,
+                    wet: true,
+                    hand: false,
+                }),
+            );
+        }
+        assert!(marks.recent.is_empty());
+    }
+
+    #[test]
+    fn free_rolling_wet_tyres_leave_short_lived_tracks_but_motion_gaps_do_not() {
+        let mut marks = Marks::default();
+        let drive = Drive::new(121, 0., 0.);
+        let contact = |x, wet| Contact {
+            key: 1,
+            drive,
+            x,
+            z: 0.,
+            loose: false,
+            wet,
+            hand: false,
+        };
+        for x in [0., 0.4, 0.8] {
+            marks.update(7, 0.05, std::iter::once(contact(x, true)));
+        }
+        assert_eq!(marks.recent.len(), 1);
+        assert!(marks.recent[0].width > 0.);
+        assert_eq!(marks.recent[0].life, 9.);
+        marks.update(7, 0.016, std::iter::once(contact(2.1, true)));
+        assert_eq!(marks.recent.len(), 1);
+        marks.update(7, 0.05, std::iter::once(contact(2.6, true)));
+        assert_eq!(marks.recent.len(), 2);
+        marks.update(7, 0.05, std::iter::once(contact(3.1, false)));
+        assert_eq!(marks.recent.len(), 2);
+        marks.update(7, 10., std::iter::empty());
+        assert!(marks.is_empty());
     }
 
     #[test]
@@ -302,11 +455,13 @@ mod tests {
                 7,
                 dt,
                 std::iter::once(Contact {
+                    key: 121,
                     drive,
                     x,
                     z: 0.,
                     hand: true,
                     loose: false,
+                    wet: false,
                 }),
             );
             let n = marks.write(&mut packet, 40., 0.);

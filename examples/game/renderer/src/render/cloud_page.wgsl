@@ -14,3 +14,10 @@ fn cloud_page(p:vec2<f32>,base:u32)->vec4<f32> {
     return mix(mix(cloud_texel(i,base),cloud_texel(i+vec2(1,0),base),f.x),
         mix(cloud_texel(i+vec2(0,1),base),cloud_texel(i+vec2(1,1),base),f.x),f.y);
 }
+// Trace a point on the shared reference layer from the eye of a cached page.
+// Both the visible panorama and ground shadow map use this projection.
+fn projected_cloud(way:vec3<f32>,offset:vec3<f32>,base:u32)->vec4<f32> {
+    let old=way+offset;
+    let ray=old*inverseSqrt(max(.0001,dot(old,old)));
+    return cloud_page(cloud_place(ray),base);
+}

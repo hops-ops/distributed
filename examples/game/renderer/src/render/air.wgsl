@@ -2,9 +2,18 @@
 fn hazed_linear(base:vec3<f32>,s:VertexOut)->vec3<f32> {
     let c=impact_light(base,s.position,s.normal,u.view);
     let thick=smoothstep(climate.fog.x,climate.fog.y,-s.view_position.z);
-    if thick<=0. {return c;}
     if climate.caves[0].z>1.5 {return mix(c,palette_radiance(climate.land.rgb),thick);}
     let ray=s.position-u.camera.xyz;
+    if cinematic() {
+        // Integrate haze on the actual sightline, including when the eye is
+        // above the low-lying layer. The room fade still handles streaming.
+        // A sheltered room does not fill with the light of the outdoor sky.
+        let away=length(ray);
+        if away<.1 {return c;}
+        let shelter=1.-.92*max(underground(s.position),min(indoors(s.position),indoors(u.camera.xyz)));
+        return aerial_perspective(c,ray,away,u.camera.y,s.position.y,shelter);
+    }
+    if thick<=0. {return c;}
     let end=palette_radiance(land_end(ray));
     return mix(c,end*(1.-.94*underground(s.position)),thick*lost(length(ray),s.position.y));
 }

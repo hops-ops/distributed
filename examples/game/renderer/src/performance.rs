@@ -1,11 +1,11 @@
 //! Gameplay events drive the presentation. No clip moves the capsule or
 //! triggers a hit. A held frame freezes every layer, including recovery.
-use crate::locomotion::{smooth, Gait};
+use crate::locomotion::{bend, smooth, Gait, Leg};
 use crate::motion_bank::{Clip, Frame};
 #[cfg(target_arch = "wasm32")]
-use distributed_game_three::three_rs_wasm::math::Quaternion;
+use distributed_game_three::three_rs_wasm::math::{Quaternion, Vector3};
 #[cfg(not(target_arch = "wasm32"))]
-use glam::DQuat as Quaternion;
+use glam::{DQuat as Quaternion, DVec3 as Vector3};
 
 #[derive(Default)]
 pub struct Events {
@@ -15,6 +15,120 @@ pub struct Events {
     pub vz: f64,
     pub air: bool,
     pub dead: bool,
+}
+
+#[derive(Clone, Copy)]
+pub struct IdleCue {
+    pub enabled: bool,
+    pub held: bool,
+    pub moving: f64,
+    pub seconds: f64,
+    pub phase: f64,
+    pub social: bool,
+}
+
+#[derive(Default)]
+struct Calm {
+    weight: f64,
+    seconds: f64,
+    phase: f64,
+    social: bool,
+}
+
+impl Calm {
+    fn advance(&mut self, cue: IdleCue, dt: f64) {
+        if !cue.enabled {
+            *self = Self::default();
+            return;
+        }
+        if cue.held || !dt.is_finite() || dt <= 0. {
+            return;
+        }
+        let target = 1. - smooth(cue.moving / 0.25);
+        let rate = if target < self.weight { 18. } else { 2.4 };
+        self.weight += (target - self.weight) * (1. - (-dt * rate).exp());
+        self.seconds = cue.seconds;
+        self.phase = cue.phase;
+        self.social = cue.social;
+    }
+
+    fn gesture(&self, body: &mut Frame) -> Vector3 {
+        let w = self.weight;
+        if w < 0.001 {
+            return Vector3::ZERO;
+        }
+        let t = self.seconds;
+        let p = self.phase;
+        // A stance change arrives gradually, stays for a few breaths, and
+        // releases. Each character has a different rhythm and favored side.
+        // The asymmetric gestures are little one-shots between quiet rests.
+        let pace = 6.4 + 1.3 * p.sin();
+        let cycle = (t + p * 1.7) / pace;
+        let sign = if cycle.floor().rem_euclid(2.) == 0. {
+            1.
+        } else {
+            -1.
+        };
+        let age = cycle.fract() * pace;
+        let settle = smooth(age / 1.25) * smooth((pace - age) / 1.15);
+        let support = sign * settle * w;
+        let gesture = smooth((age - 1.35) / 0.48) * smooth((3.35 - age) / 0.72);
+        let release = smooth((age - 3.45) / 0.6) * smooth((4.85 - age) / 0.65);
+        let breath = (t * (1.65 + 0.16 * p.cos()) + p).sin() * w;
+        let glance = if self.social { 0. } else { sign * gesture * w };
+        let stretch = if self.social {
+            release * w * 0.4
+        } else {
+            release * w
+        };
+        let mut turn = |i: usize, x: f64, y: f64, z: f64| {
+            body.q[i] = Quaternion::from_rotation_y(y)
+                * Quaternion::from_rotation_x(x)
+                * Quaternion::from_rotation_z(z)
+                * body.q[i];
+        };
+        // Counterbalance the shift in the spine, distribute a glance over
+        // chest and neck, then let one shoulder and wrist settle.
+        turn(1, 0.013 * breath, 0.026 * glance, -0.038 * support);
+        turn(
+            2,
+            0.012 * breath - 0.035 * stretch,
+            0.033 * glance,
+            -0.026 * support,
+        );
+        turn(3, -0.007 * breath, 0.031 * glance, -0.012 * support);
+        turn(4, 0.025 * stretch, 0.105 * glance, 0.018 * support);
+        turn(
+            5,
+            -0.038 * gesture * w + 0.023 * stretch,
+            0.18 * glance,
+            0.018 * support,
+        );
+        for (shoulder, arm, elbow, wrist, side) in [(6, 7, 8, 9, -1.), (10, 11, 12, 13, 1.)] {
+            let easing = stretch * (0.57 + 0.43 * side * sign);
+            turn(
+                shoulder,
+                -0.075 * easing,
+                0.028 * support * side,
+                side * 0.045 * easing,
+            );
+            turn(
+                arm,
+                0.035 * easing,
+                0.,
+                side * (0.053 * easing + 0.012 * breath),
+            );
+            turn(elbow, -0.085 * easing, 0., 0.);
+            turn(wrist, -0.055 * easing, 0.042 * easing * side, 0.);
+        }
+        // Shift the pelvis in metres. Travel solves the feet back to their
+        // existing support points, so the change transfers weight naturally.
+        Vector3::new(
+            0.027 * support,
+            -0.009 * settle * w + 0.003 * breath,
+            0.006 * support,
+        )
+    }
 }
 
 #[derive(Default)]
@@ -28,9 +142,22 @@ pub struct Performance {
     flinch: f64,
     dash: f64,
     combat: f64,
+    calm: Calm,
 }
 
 impl Performance {
+    pub fn idle_advance(&mut self, mut cue: IdleCue, dt: f64) {
+        cue.enabled &= self.ground_weight() > 0.98
+            && self.combat < 0.01
+            && self.landing < 0.01
+            && self.dash < 0.01;
+        self.calm.advance(cue, dt);
+    }
+
+    pub fn idle_gesture(&self, body: &mut Frame) -> Vector3 {
+        self.calm.gesture(body)
+    }
+
     pub fn advance(&mut self, event: Events, dt: f64, attack: f64) {
         let prev = self.previous.as_ref().unwrap_or(&event);
         self.recoil = if event.shot > prev.shot {
@@ -221,6 +348,24 @@ impl Performance {
     }
 }
 
+/// Move the pelvis over a fixed ankle while retaining the existing bend
+/// plane and axial twist. The ankle's orientation (and hence the toe) is
+/// held, including an authored foot pitch during an idle transition.
+pub fn keep_support(body: &mut Frame, before: &Frame, start: usize, leg: &Leg, shift: Vector3) {
+    let pelvis = before.q[0];
+    let thigh = pelvis * before.q[start];
+    let shin = thigh * before.q[start + 1];
+    let foot = shin * before.q[start + 2];
+    let upper = thigh * leg.thigh;
+    let lower = shin * leg.shin;
+    let (a, b) = bend(upper.length(), lower.length(), upper + lower - shift, upper);
+    let turned_thigh = Quaternion::from_rotation_arc(upper.normalize(), a) * thigh;
+    let turned_shin = Quaternion::from_rotation_arc(lower.normalize(), b) * shin;
+    body.q[start] = pelvis.inverse() * turned_thigh;
+    body.q[start + 1] = turned_thigh.inverse() * turned_shin;
+    body.q[start + 2] = turned_shin.inverse() * foot;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -293,6 +438,81 @@ mod tests {
                 _ => {}
             }
         }
+    }
+
+    #[test]
+    fn shifting_weight_keeps_the_soles_on_their_authored_support() {
+        for name in ["kael", "lyra"] {
+            let (_, rest, legs) = crate::rig_fixture::player(name);
+            for (start, leg) in [14, 18].into_iter().zip(legs) {
+                let before = Clip::Idle.sample(0.35);
+                let shift = Vector3::new(0.022, -0.014, 0.005);
+                let mut supported = before;
+                keep_support(&mut supported, &before, start, &leg, shift);
+                let ankle = |pose: Frame, hips: Vector3| {
+                    let thigh = pose.q[0] * pose.q[start];
+                    let shin = thigh * pose.q[start + 1];
+                    (
+                        hips + pose.q[0] * leg.socket + thigh * leg.thigh + shin * leg.shin,
+                        shin * pose.q[start + 2],
+                    )
+                };
+                let (origin, foot) = ankle(before, rest);
+                let (moved, same_foot) = ankle(supported, rest + shift);
+                assert!(
+                    origin.distance(moved) < 0.0015,
+                    "{name}: {origin:?} -> {moved:?}"
+                );
+                assert!(foot.angle_between(same_foot) < 1e-6);
+            }
+        }
+    }
+
+    #[test]
+    fn calm_gestures_shift_support_look_around_and_yield_to_gameplay() {
+        let mut player = Performance::default();
+        let dt = 1. / 60.;
+        let mut cue = IdleCue {
+            enabled: true,
+            held: false,
+            moving: 0.,
+            seconds: 0.,
+            phase: 0.4,
+            social: false,
+        };
+        let base = Clip::Idle.sample(0.);
+        let mut range = [0_f64, 0_f64];
+        let mut glance = 0_f64;
+        for i in 0..900 {
+            cue.seconds = dt * f64::from(i);
+            player.idle_advance(cue, dt);
+            let mut posed = base;
+            let pelvis = player.idle_gesture(&mut posed);
+            range[0] = range[0].min(pelvis.x);
+            range[1] = range[1].max(pelvis.x);
+            glance = glance.max(posed.q[5].angle_between(base.q[5]));
+            assert!(posed.q.iter().all(|q| q.is_normalized()));
+            assert!(pelvis.length() < 0.035);
+        }
+        assert!(range[0] < -0.02 && range[1] > 0.02);
+        assert!(glance > 0.15 && glance < 0.25);
+        let mut posed = base;
+        let held = player.idle_gesture(&mut posed);
+        cue.held = true;
+        cue.seconds += 10.;
+        player.idle_advance(cue, dt);
+        let mut frozen = base;
+        assert_eq!(player.idle_gesture(&mut frozen), held);
+        assert_eq!(frozen.q, posed.q);
+        cue.held = false;
+        player.advance(event(), dt, 1.);
+        player.idle_advance(cue, dt);
+        let mut combat = base;
+        assert_eq!(player.idle_gesture(&mut combat), Vector3::ZERO);
+        assert_eq!(combat.q, base.q);
+        cue.enabled = false;
+        player.idle_advance(cue, dt);
+        assert_eq!(player.idle_gesture(&mut combat), Vector3::ZERO);
     }
 
     #[test]

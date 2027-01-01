@@ -275,12 +275,16 @@ impl Masonry {
         self.surfaces().map(|s| s.node).chain(self.panes)
     }
 
-    pub fn light(&mut self, walls: Walls) -> &[[f32; 4]] {
+    pub fn light(&mut self, walls: Walls, buildings: &[city::Building]) -> &[[f32; 4]] {
+        use crate::grounding::{Floor, WALL_OFFSET, WALL_ROWS};
         let light = self.light.take().filter(|(of, _)| *of == walls);
         let light = light.unwrap_or_else(|| {
             let [[w, n, e, s], [_, _, floor, ceiling]] = walls;
             let room = [[w, -s, floor], [e, -n, -ceiling]];
-            (walls, crate::architecture::city::light(room, &self.rooms))
+            let mut light = crate::architecture::city::light(room, &self.rooms);
+            let grounding = Floor::city(room, buildings, &self.damage);
+            grounding.pack(&mut light[WALL_OFFSET..WALL_OFFSET + WALL_ROWS]);
+            (walls, light)
         });
         &self.light.insert(light).1
     }

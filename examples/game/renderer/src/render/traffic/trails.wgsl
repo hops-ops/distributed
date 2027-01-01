@@ -19,6 +19,8 @@ fn deform(anchor:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32> {
     let radial=vec3(cos(dir),0.,sin(dir));
     let age=max(0.,origin.w-.052*k);
     let up=vec3(0.,1.,0.);
+    // These meshes are already in scene XZ, unlike room-local dust cards.
+    let wind=vec3(climate.wind.x,0.,climate.wind.y);
     var drift=across*(side*settings.y);
     var size=.03;
     var stretch=1.;
@@ -33,6 +35,17 @@ fn deform(anchor:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32> {
         drift+=radial*(.09+grain*.17);
         drift+=age*(up*(.69+k*.47)+rear*.42+radial*.12);
         size=(.057+.18*age)*(.67+.56*grain);
+    }else if kind==6u {
+        // The thin film on asphalt breaks up in a low, trailing fan.
+        let t=min(age,.41);
+        let rise=.46+strength*(.66+.97*k);
+        // Stagger the release along the tyre path between successive pulses.
+        let trail=grain*(.24+.78*strength);
+        drift+=rear*(trail+t*(1.1+2.35*grain))+across*side*(.025+t*(.19+1.22*jitter));
+        drift+=wind*(t*t*.23);
+        drift.y=.024+max(0.,t*(rise-4.905*t));
+        size=.014+.022*jitter+.093*t;
+        stretch=1.+.27*max(0.,rise-9.81*t);
     }else if kind==3u {
         let speed=.89+strength*(1.+2.6*k);
         let t=min(age,speed/4.905);
@@ -53,7 +66,7 @@ fn deform(anchor:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32> {
         drift+=radial*(.07+spread*.43*grain);
         drift.y=.059+spread*(.17+.31*k);
         drift+=rear*(.13+spread*(.13+.58*jitter));
-        drift.x+=age*.16*climate.field.y;
+        drift+=age*.075*wind;
         size=(.071+.36*spread)*(.61+.7*k);
     }
     let centre=origin.xyz+drift;
@@ -76,7 +89,11 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     var alpha=.112*info.z;
     var duration=.83;
     var edge=dot(p,p);
-    if kind==3u || kind==5u {
+    if kind==6u {
+        duration=.23+.18*k;
+        c=mix(vec3(.60,.639,.65),vec3(.91,.935,.95),k);
+        alpha=(.13+.12*k)*info.z;
+    }else if kind==3u || kind==5u {
         duration=select(.54,.95,kind==5u);
         let core=1.-smoothstep(.03,.73,edge);
         let glint=pow(max(0.,1.-length(p-vec2(-.23,.21))),4.);

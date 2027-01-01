@@ -150,6 +150,35 @@ check the road while waiting. Only the closest twelve retained residents
 and the local player take part. These poses leave routes, collisions and
 the network state unchanged. Reduced motion disables them.
 
+Watch the hem and sleeves when the player comes to a stop. Hair and loose
+cloth follow the pose with a short delay. While idle, the player shifts
+weight, breathes and occasionally glances aside. Reduced motion quiets
+these movements. The game still uses the same skeleton for foot placement.
+
+### Sunlight and ground contact
+
+Visit the Guild Hall in [Coppercross at 08:42](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.20.-60&weather=clear&season=summer&hour=8.7&quality=high).
+Watch the near end of the rug as the doors swing open. The window bars,
+moving doors and surviving masonry cast into the same directional shadow
+map. The film passes sample that map along the view through the room and
+across the sunlit floor. Scattering covers the occupied storey. The
+extra floor reflection covers open ground-floor city rooms. Upper floors
+use the visible surfaces for bounce and cottages keep their own daylight
+probes. This avoids reflecting a floor across a partition or an open stair.
+
+The shadows beneath furniture follow the surviving legs and supports.
+Walk around a parked car on a slope to see the difference between the
+shadow under the body and the contact at each tyre. Nearby people cast a
+small shadow beneath each heel and toe that fades as the foot lifts.
+
+Try the same street [in rain](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.20.-60&weather=rain).
+Wet soles carry water indoors for a few steps. Moving tyres throw a low
+spray and leave tracks that fade sooner than dry skids. On dry sand the
+feet kick up dust. In the meadow each landing bends nearby blades. Close
+walkers use the animated heel strike. First person and distant walkers
+use distance travelled. These short-lived marks belong to the viewer.
+The world still owns excavations and persistent ruts.
+
 ### Rendering options
 
 [Inspect the meadow](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.2.-7&grass=lush&camera=close&profile=gpu&record=1)

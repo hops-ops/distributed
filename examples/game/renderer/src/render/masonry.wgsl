@@ -257,8 +257,8 @@ fn shade(vertex:VertexOut,unpainted:vec4<f32>)->vec4<f32>{
             let slant=look.xz*vec2(1.,sign(u.model[2].z))/max(-look.y,.05*length(look.xz)+.01);
             street_finish=street(s.local_position.xz,apron,masonry,slant,s.color.rgb,deposits.y);
             masonry=street_finish.color;
+            road_light=street_contacts(s.position);
             if abs(s.position.y)<.18 {
-                road_light=street_contacts(s.position.xz);
                 if climate.contacts[0].z>.5 {
                     masonry*=1.-.63*street_rubber(s.position.xz,apron);
                 }
@@ -298,13 +298,10 @@ fn shade(vertex:VertexOut,unpainted:vec4<f32>)->vec4<f32>{
         frost*=.14+.81*smoothstep(.69,1.04,settle);
     }
     if climate.house[1].w<0. && up>.67 {
-        let floor=climate.house[1].z;
         let wall=min(s.position.xz-climate.house[0].xy,climate.house[0].zw-s.position.xz);
         let edge=min(wall.x,wall.y);
-        let hero=s.position.xz-climate.wonder.zw;
-        let contact=exp(-6.1*dot(hero,hero))*(1.-smoothstep(.06,.41,abs(s.position.y-floor)));
         let corner=exp(-2.45*abs(edge-.22))*step(0.,edge);
-        masonry*=1.-.52*contact-.39*corner;
+        masonry*=1.-.39*corner;
     }
     var rain=deposits.y*select(.09+.19*up,.20+.32*up,paved);
     if street_paving {
@@ -326,8 +323,20 @@ fn shade(vertex:VertexOut,unpainted:vec4<f32>)->vec4<f32>{
     let burnt=burn(s.position,s.position);
     growth_light+=vec3(2.2,.29,.019)*burnt.y;
     masonry=scorched(mix(masonry*(1.-rain),snow_at(s,frost),frost),burnt.x);
-    if paved || fresh {
-        road_light.w=max(road_light.w,foot_contact(s.position)*up);
+    if paved && !city && climate.contacts[0].z>.5 && up>.35 && length(s.view_position)<40. {
+        masonry*=1.-.63*street_rubber(s.position.xz,apron)*up;
+    }
+    if paved && up>.35 && length(s.view_position)<24. {
+        // Water left by the sole fills the pores. A puddle already has a
+        // continuous film, so it cannot hold a darker print.
+        let sole=tread_mask(s.position,max(apron.x,apron.y),true)*up*(1.-film.y);
+        masonry*=1.-.45*sole;
+        film.x=max(film.x,.92*sole);
+    }
+    if up>.35 && length(s.view_position)<34. {
+        var shadow=foot_contact(s.position);
+        if !city || !paved {shadow=max(shadow,vehicle_shadow(s.position));}
+        road_light.w=max(road_light.w,shadow*up);
     }
     return vec4(masonry*(1.-road_light.w)*paw_shade(s.position),1.);
 }

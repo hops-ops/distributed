@@ -137,9 +137,16 @@ impl Clock {
         self.hour = h.rem_euclid(24.);
     }
     pub fn light(self, c: Conditions) -> Light {
+        self.light_on(c, f64::from(self.day))
+    }
+
+    /// Illuminate the clock's hour at a fractional day of the year. Worlds
+    /// with a faster seasonal cycle can move the solar declination smoothly
+    /// without changing the integer calendar used for weather events.
+    pub fn light_on(self, c: Conditions, day: f64) -> Light {
         let position = |hour, day| sun_position(hour, day, self.latitude, self.north);
-        let sun = position(self.hour, f64::from(self.day));
-        let moon = position(self.hour + 11.47, f64::from(self.day) + 172.);
+        let sun = position(self.hour, day);
+        let moon = position(self.hour + 11.47, day + 172.);
         let night = 1. - smooth(-0.19, 0.051, sun.y);
         let sunset = (1. - smooth(0.055, 0.52, sun.y)) * smooth(-0.175, 0.017, sun.y);
         let daylight = smooth(-0.053, 0.104, sun.y);

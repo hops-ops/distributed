@@ -100,6 +100,7 @@ enum Bits {
     Tufts,
     Earth,
     Spray,
+    FootDust,
 }
 
 /// What a blow or a charge hits.
@@ -114,6 +115,8 @@ pub(super) enum Hit {
     /// By a charge: what somebody built.
     Wall,
     Water,
+    /// A shoe lifting fine mineral dust from dry ground.
+    Footstep,
     /// By a laser.
     Burn,
 }
@@ -157,6 +160,9 @@ impl Blow {
 
     /// For how long its dust hangs in the air (s), as in dust.wgsl.
     fn lasts(&self) -> f32 {
+        if matches!(self.of, Hit::Footstep) {
+            return 0.68 + self.size;
+        }
         let limit = match self.of {
             Hit::Earth { .. } | Hit::Wall => 3.65,
             Hit::Water => 2.35,
@@ -199,6 +205,12 @@ impl Blow {
             }
             // The shader has its colours.
             Hit::Water => return [[1.; 4], [1., 1., 1., f32::from(Bits::Spray as u8)]],
+            Hit::Footstep => {
+                return [
+                    [0.63, 0.49, 0.31, 1.18],
+                    [0., 0., 0., f32::from(Bits::FootDust as u8)],
+                ];
+            }
             Hit::Burn => {
                 return [
                     [0.30, 0.29, 0.28, 0.75],
@@ -412,6 +424,8 @@ impl Batch {
 /// The light in a hall.
 struct Light {
     now: Option<Daylight>,
+    /// Packed wall openness and floor contacts for the currently drawn pieces.
+    grounded_walls: Option<Vec<[f32; 4]>>,
     /// What that was worked out with, for the patches of sun.
     dawn: Option<Dawn>,
     /// Where the sun was, and what its patches throw on.
@@ -420,6 +434,16 @@ struct Light {
     next: Option<Dawn>,
     /// Whether something broke since that was begun.
     stale: bool,
+}
+
+impl Light {
+    fn geometry_changed(&mut self) {
+        self.grounded_walls = None;
+        self.stale = true;
+        // A bake begun before the latest damage or lot change must never
+        // publish a wall field from geometry that is no longer present.
+        self.next = None;
+    }
 }
 
 /// Crumbs, shards and powder.
@@ -618,6 +642,7 @@ impl Ruin {
                 .iter()
                 .map(|_| Light {
                     now: None,
+                    grounded_walls: None,
                     dawn: None,
                     sunshine: None,
                     next: None,
@@ -640,7 +665,7 @@ impl Ruin {
 
     /// How much of what was built in an area still stands, from 0 to 1.
     pub fn left(&self, area: Area) -> f32 {
-        let there = |seat: &Seat| within(&self.plan, seat, &area);
+        let there = |seat: &Seat| crate::grounding::seat_in_area(&self.plan, seat, &area);
         let seats = self.plan.seats.iter().filter(|seat| there(seat));
         let built: usize = seats.map(|seat| seat.cells.count()).sum();
         let standing = self.standing.iter().filter(|p| there(p.seat(&self.plan)));
@@ -653,6 +678,7 @@ impl Ruin {
         if self.lot != lot {
             self.lot = lot;
             self.quarters.iter_mut().for_each(|q| q.spoil(|_| true));
+            self.light.iter_mut().for_each(Light::geometry_changed);
         }
     }
 
@@ -693,11 +719,8 @@ impl Ruin {
                 .mend(gpu, parent, plants, season, standing, eye)?;
         }
         let plan = &self.plan;
-        let shown: Option<Vec<_>> = self.lot.as_ref().map(|lot| {
-            let away = |p: &&Piece| !within(plan, p.seat(plan), lot);
-            self.standing.iter().filter(away).copied().collect()
-        });
-        let standing = shown.as_ref().unwrap_or(&self.standing);
+        let standing = crate::grounding::visible_pieces(plan, &self.standing, self.lot.as_ref());
+        let standing = standing.as_ref();
         let add = |skin: &mut Skin, place, range| {
             skin.add_part(plan, &self.beside, standing, place, range);
         };
@@ -741,11 +764,12 @@ impl Ruin {
             if let Some(next) = &mut light.next {
                 if let Some(now) = next.advance(LOOKS) {
                     light.now = Some(now);
+                    light.grounded_walls = None;
                     light.dawn = light.next.take();
                     light.sunshine = None;
                 }
             } else {
-                let next = Dawn::new(&self.plan, &self.standing, &self.plan.halls[i]);
+                let next = Dawn::new(&self.plan, standing, &self.plan.halls[i]);
                 let stays = light.now.as_ref().is_some_and(|l| l.stays(&next));
                 light.next = (!stays).then_some(next);
                 light.stale = false;
@@ -866,9 +890,16 @@ impl Ruin {
         fire: bool,
     ) -> impl Iterator<Item = [f32; 4]> + '_ {
         let light = &mut self.light[hall];
+        let standing = (light.now.is_none() || light.grounded_walls.is_none()).then(|| {
+            crate::grounding::visible_pieces(&self.plan, &self.standing, self.lot.as_ref())
+        });
         if light.now.is_none() {
             // Someone is in there already.
-            let mut dawn = Dawn::new(&self.plan, &self.standing, &self.plan.halls[hall]);
+            let mut dawn = Dawn::new(
+                &self.plan,
+                standing.as_deref().unwrap(),
+                &self.plan.halls[hall],
+            );
             light.now = dawn.advance(ALL);
             light.dawn = Some(dawn);
         }
@@ -877,15 +908,28 @@ impl Ruin {
         if let (Some(dawn), Some(now)) = (&light.dawn, &mut light.now) {
             dawn.set_hearths(now, fire && !self.hearths.bowls.is_empty());
         }
-        // Its patches creep: two degrees are a few minutes.
-        let near = |was: &V3| (0..3).map(|k| was[k] * sun[k]).sum::<f32>() > 0.9994;
+        // The patches creep by two degrees at a time, except at the horizon
+        // where a ray that previously missed the floor now reaches it.
+        let near = |was: &V3| {
+            (was[2] > 0.) == (sun[2] > 0.) && (0..3).map(|k| was[k] * sun[k]).sum::<f32>() > 0.9994
+        };
         if !light.sunshine.as_ref().is_some_and(|(was, _)| near(was)) {
             light.sunshine = light.dawn.as_ref().map(|d| (sun, d.sunshine(sun)));
         }
         let all = light.now.as_ref();
+        if let Some(field) = all.filter(|_| light.grounded_walls.is_none()) {
+            let mut packed = field.walls.as_chunks::<4>().0.to_vec();
+            crate::grounding::Floor::pack_cottage(
+                &self.plan,
+                standing.as_deref().unwrap(),
+                &self.plan.halls[hall],
+                &mut packed,
+            );
+            light.grounded_walls = Some(packed);
+        }
         let (day, evening) = all.map_or((&[][..], &[][..]), |l| l.light.split_at(ALL));
         let glow = all.map_or(&[][..], |l| l.glow.as_chunks().0);
-        let walls = all.map_or(&[][..], |l| l.walls.as_chunks().0);
+        let walls = light.grounded_walls.as_deref().unwrap_or_default();
         let apart = all.map_or(&[][..], |l| l.apart.as_chunks().0);
         let mean = day.iter().map(|l| l[0]).sum::<f32>() / ALL as f32;
         let part = move |l: &[f32; 4]| l.map(|v| v / mean.max(0.008));
@@ -977,7 +1021,9 @@ impl Ruin {
         self.overgrowth.shake(&changed);
         self.dry = dry(plan, &self.standing);
         self.litter.stale = true;
-        self.light.iter_mut().for_each(|l| l.stale = true);
+        if before != now {
+            self.light.iter_mut().for_each(Light::geometry_changed);
+        }
         self.lit = false;
         for quarter in &mut self.quarters {
             quarter.spoil(|place| {
@@ -1106,12 +1152,6 @@ impl Ruin {
     }
 }
 
-/// Whether the middle of a seat is over an area.
-fn within(plan: &Plan, seat: &Seat, area: &Area) -> bool {
-    let [a, b] = plan.box_of(seat);
-    holds(area, [0, 1].map(|k| 0.5 * (a[k] + b[k])), 0.)
-}
-
 /// Whether a point lies in a rectangle, or no further than a `radius` beside it.
 fn holds([lo, hi]: &Area, at: [f32; 2], radius: f32) -> bool {
     (0..2).all(|k| (lo[k] - radius..hi[k] + radius).contains(&at[k]))
@@ -1186,7 +1226,7 @@ impl Dust {
         Ok(Self {
             material: Arc::new(Material::Basic(mat)),
             cards: Arc::new(cards),
-            puffs: Vec::new(),
+            puffs: Vec::with_capacity(PUFFS),
             count: 0,
         })
     }
@@ -1202,9 +1242,17 @@ impl Dust {
     ) -> Result<(), String> {
         // A collapse is one cloud: only the largest of its blows are drawn,
         // and they never take the place of a larger one.
-        let mut blows: Vec<_> = blows.iter().collect();
-        blows.sort_by(|a, b| b.size.total_cmp(&a.size));
-        for blow in blows.into_iter().take(8) {
+        let mut biggest: [Option<&Blow>; 8] = [None; 8];
+        for blow in blows {
+            let index = biggest.partition_point(|old| {
+                old.is_some_and(|old| old.size.total_cmp(&blow.size).is_ge())
+            });
+            if index < biggest.len() {
+                biggest.copy_within(index..7, index + 1);
+                biggest[index] = Some(blow);
+            }
+        }
+        for blow in biggest.into_iter().flatten() {
             if self.puffs.len() >= PUFFS {
                 self.puffs.sort_by(|a, b| b.2.total_cmp(&a.2));
                 let Some((old, ..)) = self.puffs.pop_if(|p| p.2 <= blow.size) else {

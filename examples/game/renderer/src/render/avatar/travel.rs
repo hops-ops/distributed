@@ -194,6 +194,42 @@ impl Travel {
         self.sides[0].bind.length() * self.stature[1]
     }
 
+    /// Ground contacts at the heel and toe pivots of both posed feet, left first.
+    pub(super) fn soles(&self, scene: &Scene, root: Object3D) -> Result<[[Vector3; 2]; 2], String> {
+        let mut soles = [[Vector3::ZERO; 2]; 2];
+        for (points, side) in soles.iter_mut().zip(&self.sides) {
+            let bind = &side.bind;
+            let height = (self.rest + bind.socket + bind.thigh + bind.shin).y;
+            let size = bind.toe.length() / 0.145;
+            let toe = self.controls[if side.sign < 0. { 17 } else { 21 }];
+            points[0] = super::dynamics::anchor(
+                scene,
+                side.foot,
+                Some(root),
+                Vector3::new(0., -height, -0.074 * size),
+            )?
+            .0;
+            points[1] = super::dynamics::anchor(
+                scene,
+                toe,
+                Some(root),
+                Vector3::new(0., -height, 0.197 * size) - bind.toe,
+            )?
+            .0;
+        }
+        Ok(soles)
+    }
+
+    pub(super) fn fabric_joints(&self) -> [Object3D; 5] {
+        [
+            self.hips,
+            self.sides[0].elbow,
+            self.sides[1].elbow,
+            self.sides[0].foot,
+            self.sides[1].foot,
+        ]
+    }
+
     /// What folds the sleeves, left arm first, in the frame of the rig at rest: where the
     /// forearm has gone from there, then how far the upper arm points down. Read it before
     /// the twist is spread, as the cloth at an elbow turns with all of it.
@@ -311,6 +347,18 @@ impl Travel {
                     *joint = joint.slerp(q, weight * planted);
                 }
             }
+        }
+        let before = body;
+        let shift = performance.idle_gesture(&mut body) * scale;
+        if shift.length_squared() > 1e-10 {
+            // Shift through the pelvis but keep the same ankle and sole
+            // transforms. Preserve knee bend and limb twist from the pose
+            // the gait and floor IK already solved.
+            for side in &self.sides {
+                let start = if side.sign < 0. { 14 } else { 18 };
+                crate::performance::keep_support(&mut body, &before, start, &side.bind, shift);
+            }
+            hips += shift;
         }
         self.visit.pose(
             crate::greeting::Stance {

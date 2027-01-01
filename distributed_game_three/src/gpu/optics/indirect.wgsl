@@ -1,3 +1,33 @@
+// Gather sunlight reflected off the floor, including portions outside the
+// picture. The live atlas sees shutters, door leaves and damage. Sample a
+// wider footprint toward the ceiling, clipped to this storey on every side.
+fn floor_bounce(world:vec3<f32>,normal:vec3<f32>)->vec3<f32> {
+    let floor=params[0].z;
+    let ceiling=params[0].w;
+    let albedo=vec3(params[2].w,params[5].w,params[6].w);
+    if floor>=ceiling || params[8].w<.5 || all(albedo==vec3(0.)) {return vec3(0.);}
+    let bounds=params[10];
+    let h=world.y-floor;
+    if h<=.05 || world.y>ceiling+.08 || normal.y>.85 ||
+        any(world.xz<bounds.xy-.08) || any(world.xz>bounds.zw+.08) {return vec3(0.);}
+    let projection=mat4x4<f32>(params[12],params[13],params[14],params[15]);
+    let mid=world.xz+normal.xz*(.17+.50*h);
+    let scale=.17+.38*h;
+    let turn=mat2x2<f32>(-.73736888,.67549029,-.67549029,-.73736888);
+    var direction=vec2(1.,0.);
+    var lit=0.;
+    for(var i=0;i<8;i++) {
+        let xz=mid+direction*scale*sqrt((f32(i)+.5)/8.);
+        direction=turn*direction;
+        if all(xz>bounds.xy) && all(xz<bounds.zw) {
+            let hit=vec4(xz.x,floor+.075,xz.y,1.);
+            lit+=sunlight(projection*hit,.00009);
+        }
+    }
+    let view=(1.-smoothstep(.30,3.5,h))*(.5-.5*normal.y);
+    return albedo*view*(lit/8.);
+}
+
 // A short cosine-weighted screen-space gather. The radiance comes from
 // the unmodified scene. Never feed the previous composite back into it.
 fn effect(uv:vec2<f32>)->vec4<f32> {
@@ -8,7 +38,8 @@ fn effect(uv:vec2<f32>)->vec4<f32> {
     let q=eye_ray(center_of(at))*s.w;
     let n=s.xyz;
     let world_n=world_vector(n);
-    let probes=irradiance(params[2].xyz+world_vector(q)+world_n*.45);
+    let world=params[2].xyz+world_vector(q);
+    let probes=irradiance(world+world_n*.45);
     // Diffuse irradiance integrates the upper hemisphere. Light reflected
     // from sunlit ground also reaches vertical walls and shadowed slopes.
     // Both off-screen terms lose strength under overhead geometry.
@@ -16,7 +47,7 @@ fn effect(uv:vec2<f32>)->vec4<f32> {
     let sky=mix(params[11].rgb,params[6].rgb,.52)*(.28*hemisphere*probes.w);
     let solar=params[8].rgb*max(0.,params[7].w)*max(0.,params[7].y);
     let ground_bounce=solar*mix(.38,.14,hemisphere)*probes.w;
-    let distant=sky+ground_bounce+min(probes.rgb,vec3(2.4))*.20;
+    let distant=sky+ground_bounce+solar*floor_bounce(world,world_n)+min(probes.rgb,vec3(2.4))*.20;
     if i32(params[4].w)==6 {return vec4(distant,1.);}
     let reach=min(1.95,s.w*.55);
     let radius=min(110.,reach*params[1].y/(2.*s.w*params[0].y));

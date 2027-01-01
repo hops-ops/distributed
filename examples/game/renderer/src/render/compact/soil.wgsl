@@ -51,6 +51,11 @@ fn shade(s:VertexOut,base:vec4f)->vec4f {
         let ruts=ground_ruts(s.position.xz,footprint);
         color=color*(1.-.48*ruts.z)+vec3f(.05,.035,.022)*ruts.w;
     }
-    color*=1.-foot_contact(s.position)*smoothstep(.26,.76,up);
+    if cut<.10 && length(s.view_position)<24. && up>.3 {
+        color*=1.-.56*tread_mask(s.position,footprint,false);
+    }
+    if length(s.view_position)<34. && up>.26 {
+        color*=1.-ground_contact(s.position)*smoothstep(.26,.76,up);
+    }
     return vec4f(color*(1.+.50*grain+.25*cloud)*(1.-.31*damp),1.);
 }

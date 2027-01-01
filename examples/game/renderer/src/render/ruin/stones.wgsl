@@ -344,6 +344,9 @@ fn shade(surface:VertexOut,base:vec4<f32>)->vec4<f32>{
     rough=mix(rough,.92,burnt.x);
     metal*=1.-burnt.x;
     glows=burnt.y;
+    if outward.y>.35 && away<34. {
+        color*=1.-ground_contact(s.position)*smoothstep(.35,.85,outward.y);
+    }
     return vec4(color,hides(q.xy,s.color.a,pixel));
 }
 var<private> glows:f32;

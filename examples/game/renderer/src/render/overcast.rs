@@ -9,9 +9,7 @@ const SIDE: u32 = 64;
 /// Rooms are a whole number of them wide, so that the maps stay where they are
 /// when the scene moves its origin.
 const STEPS: [f64; 2] = [5., 40.];
-/// The clouds begin 307 m up. They are thickest a little above.
-const HEIGHT: f64 = 370.;
-const BYTES: usize = STEPS.len() * (SIDE * SIDE) as usize;
+pub(super) const BYTES: usize = STEPS.len() * (SIDE * SIDE) as usize;
 
 /// The block of the climate with room for the maps behind its `size` bytes.
 pub(super) fn field(gpu: &GpuApp, size: usize) -> GpuBuffer {
@@ -67,29 +65,34 @@ impl Overcast {
         Ok(Self { frame, kernel })
     }
 
-    /// `pages` are the two of the sky and how far it is between them, `seen` the way
-    /// that the clouds have come since each, against the eye, and how high that was.
+    /// `views` are the two capture displacements and heights above the eye
+    /// also used to project the visible cloud pages.
     pub fn cast(
         &self,
         gpu: &GpuApp,
         sky: &atmosphere::SkyCycle,
         eye: Vector3,
         pages: [f32; 4],
-        seen: [Vector3; 2],
+        views: [[f32; 4]; 2],
     ) -> Result<(), String> {
         let sun = sky.sun.sun;
         // A closed sky takes from the sun everywhere (`Clock::light`), and a low sun
         // shines in below the clouds.
         let open = 1. - atmosphere::overcast(sky.weather.conditions.clouds);
-        let much = open * atmosphere::smooth(0.06, 0.2, sun.y);
+        let (horizon, above) = if gpu.cinematic() {
+            (0.025, 0.065)
+        } else {
+            (0.06, 0.2)
+        };
+        let much = open * atmosphere::smooth(horizon, above, sun.y);
         let [a, b, c, d] = corners(eye);
         let [previous, current, between, _] = pages.map(f64::from);
         let frame = [
             [a - eye.x, b - eye.z, c - eye.x, d - eye.z],
-            [sun.x, sun.y.max(0.06), sun.z, much],
-            [previous, current, between, HEIGHT],
-            [seen[0].x, HEIGHT - seen[0].y, seen[0].z, 0.],
-            [seen[1].x, HEIGHT - seen[1].y, seen[1].z, 0.],
+            [sun.x, sun.y.max(horizon), sun.z, much],
+            [previous, current, between, eye.y + f64::from(views[0][3])],
+            views[0].map(f64::from),
+            views[1].map(f64::from),
         ];
         let mut bytes = [0; 80];
         for (v, to) in frame.iter().flatten().zip(bytes.as_chunks_mut::<4>().0) {

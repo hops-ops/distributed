@@ -526,6 +526,13 @@ impl Clock {
             front: center,
             live_temperature: !preview,
             heading,
+            wind_direction: if preview {
+                heading[0].atan2(-heading[1]).to_degrees()
+            } else {
+                f64::from(seen.wind[0])
+                    .atan2(f64::from(seen.wind[1]))
+                    .to_degrees()
+            },
             width: seen.width,
             strength,
             rain: 1.,

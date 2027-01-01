@@ -34,6 +34,19 @@ climate determines rain and snow, water accumulation, snowmelt and ice.
 Combustion samples rain at the ignition contact and active fuel cells, and
 ember transfer uses the same boundary lane weather on either side.
 
+The live year starts at the spring equinox. One season lasts two front
+cycles. The renderer uses a fractional day for the sun so the light moves
+smoothly between calendar days. The visible disc and directional shadows
+share a bearing and elevation, including at low sun. Direct light fades
+at the horizon before the moon takes over. Low air softens the far ridges
+more than high ground, especially in rain.
+
+Clouds travel with the front in world coordinates. Wind near the ground
+can turn locally, steering grass and loose dust. In an authored sky the
+prevailing wind varies with position and season. The terrain, footsteps
+and tyres sample retained snow and moisture at their own locations in
+the same moving window of rooms.
+
 The default Live weather mode follows the authority. The weather, season,
 cloudscape and solar controls also support local presentation, including the
 44-second travelling storm tour. Those settings change the rendered sky and

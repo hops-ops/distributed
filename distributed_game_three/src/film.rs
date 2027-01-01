@@ -36,6 +36,60 @@ impl Default for Atmosphere {
     }
 }
 
+/// A room where the sun can scatter in the air and reflect off the floor.
+/// Corners are in the same origin-relative, Y-up metres as scene geometry.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SunlitRoom {
+    /// Lower bound on each world axis.
+    pub min: [f32; 3],
+    /// Upper bound on each world axis.
+    pub max: [f32; 3],
+    /// Optional second footprint for scattering, [min X, min Z, max X, max Z].
+    /// It shares the storey's floor and ceiling. Floor bounce stays in the main room.
+    pub extension_xz: Option<[f32; 4]>,
+    /// Extra scattering per metre, zero to disable.
+    pub density: f32,
+    /// Linear diffuse reflectance. Use black for a precomputed floor bounce.
+    pub floor_albedo: [f32; 3],
+}
+
+impl SunlitRoom {
+    /// Air and indirect light use linear depth from the surface pass. Reuse
+    /// the lens depth coefficients and reconstruction flags in their copies.
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(crate) fn write(self, params: &mut [[f32; 4]; 16], pass: Pass) {
+        params[0][2..].fill(0.);
+        params[2][3] = 0.;
+        params[10] = [0.; 4];
+        if !self.density.is_finite()
+            || !self.floor_albedo.into_iter().all(f32::is_finite)
+            || !(0..3).all(|i| {
+                self.min[i].is_finite() && self.max[i].is_finite() && self.min[i] < self.max[i]
+            })
+        {
+            return;
+        }
+        if pass == Pass::Air {
+            params[2][3] = self.density.clamp(0., 0.12);
+            // The air pass uses only the horizon colour. Its copy of the
+            // zenith RGB and the spare camera lane hold the front room.
+            let [west, north, east, south] = self
+                .extension_xz
+                .filter(|b| b.iter().all(|v| v.is_finite()) && b[0] < b[2] && b[1] < b[3])
+                .unwrap_or_default();
+            params[5][3] = west;
+            params[6][..3].copy_from_slice(&[north, east, south]);
+        } else {
+            let [r, g, b] = self.floor_albedo.map(|c| c.clamp(0., 1.));
+            params[2][3] = r;
+            params[5][3] = g;
+            params[6][3] = b;
+        }
+        params[0][2..].copy_from_slice(&[self.min[1], self.max[1]]);
+        params[10] = [self.min[0], self.min[2], self.max[0], self.max[2]];
+    }
+}
+
 /// Exposure adaptation in photographic stops. The eye takes longer to
 /// become sensitive to darkness than to adjust to direct sunlight.
 #[derive(Default, Debug)]
@@ -431,6 +485,60 @@ mod tests {
     use super::*;
 
     #[test]
+    fn local_scattering_keeps_the_camera_and_shadow_transform_intact() {
+        let volume = SunlitRoom {
+            min: [-2., 4., 10.],
+            max: [3., 7., 18.],
+            extension_xz: Some([-1., 7., 1., 10.]),
+            density: 0.03,
+            floor_albedo: [0.36, 0.18, 0.08],
+        };
+        let mut params = [[1.; 4]; 16];
+        volume.write(&mut params, Pass::Air);
+        assert_eq!(params[2], [1., 1., 1., 0.03]);
+        assert_eq!(params[0], [1., 1., 4., 7.]);
+        assert_eq!(params[5], [1., 1., 1., -1.]);
+        assert_eq!(params[6], [7., 1., 10., 1.]);
+        // Each pass receives a fresh copy of the frame parameters.
+        params = [[1.; 4]; 16];
+        volume.write(&mut params, Pass::Indirect);
+        assert_eq!(params[6][..3], [1.; 3]);
+        assert_eq!(
+            [params[2][3], params[5][3], params[6][3]],
+            volume.floor_albedo
+        );
+        assert_eq!(params[4][3], 1., "preserve inspection mode");
+        assert_eq!(params[10], [-2., 10., 3., 18.]);
+        assert_eq!(params[12..], [[1.; 4]; 4]);
+        for extension_xz in [None, Some([1., 1., 1., 2.]), Some([0., 0., 1., f32::NAN])] {
+            SunlitRoom {
+                extension_xz,
+                ..volume
+            }
+            .write(&mut params, Pass::Air);
+            assert_eq!(params[5][3], 0.);
+            assert_eq!(params[6][..3], [0.; 3]);
+            assert_eq!(params[10], [-2., 10., 3., 18.]);
+        }
+        for invalid in [
+            SunlitRoom::default(),
+            SunlitRoom {
+                max: volume.min,
+                ..volume
+            },
+            SunlitRoom {
+                density: f32::NAN,
+                ..volume
+            },
+        ] {
+            params[2][3] = 1.;
+            invalid.write(&mut params, Pass::Air);
+            assert_eq!(params[2][3], 0.);
+            assert_eq!(params[0][2..], [0., 0.]);
+        }
+    }
+
+    #[test]
     fn compact_development_keeps_contacts_and_resolve_without_a_pyramid() {
         for temporal in [false, true] {
             for inspect in [Inspection::Final, Inspection::Exposure, Inspection::Bloom] {
@@ -606,6 +714,7 @@ pub(crate) mod shaders {
         include_str!("gpu/optics/material.wgsl"),
         include_str!("gpu/optics/view.wgsl"),
         include_str!("gpu/optics/field.wgsl"),
+        include_str!("gpu/optics/sun.wgsl"),
         include_str!("gpu/optics/indirect.wgsl")
     );
     pub const REFLECTION: &str = concat!(
@@ -617,6 +726,7 @@ pub(crate) mod shaders {
     pub const AIR: &str = concat!(
         include_str!("gpu/optics/view.wgsl"),
         include_str!("gpu/optics/field.wgsl"),
+        include_str!("gpu/optics/sun.wgsl"),
         include_str!("gpu/optics/air.wgsl")
     );
     pub const COMBINE: &str = concat!(

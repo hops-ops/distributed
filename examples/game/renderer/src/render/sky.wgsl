@@ -61,10 +61,18 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
     // The disc is far brighter than the frame can hold, so it blooms.
     let off=acos(clamp(dot(sun,r),-1.,1.));
     let clear=1.-climate.glow.w;
-    light+=climate.solar.rgb*clear*smoothstep(-.012,.03,sun.y)*(40.*smoothstep(.0085,.0062,off)+.0022/(off*off+.0004)*exp(-off*5.));
+    var disc=vec3(0.);
+    if cinematic() {
+        // The photosphere and optical aureole are both behind the clouds and
+        // terrain. The HDR development blooms the emitter at its actual depth.
+        light+=solar_aureole(r);
+        disc=solar_disc(r);
+    } else {
+        light+=climate.solar.rgb*clear*smoothstep(-.012,.03,sun.y)*(40.*smoothstep(.0085,.0062,off)+.0022/(off*off+.0004)*exp(-off*5.));
+    }
     let frost=smoothstep(.3,.8,deposition(u.camera.xyz).x)*clear*smoothstep(.02,.12,sun.y);
     if frost>.01 && off<.9 {light+=.55*frost*climate.solar.rgb*halo(r,sun);}
-    light=cloudy(r,light);
+    light=cloud_composite(r,light,disc);
     // Faint primary rainbow opposite the sun following a shower.
     let arc=dot(-sun,r)-.747;
     let bands=(arc+vec3(.012,0.,-.012))*vec3(85.,92.,84.);

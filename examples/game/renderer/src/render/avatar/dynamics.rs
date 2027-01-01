@@ -11,6 +11,9 @@ pub(super) struct Guides {
     shape: Shape,
     links: [(Quaternion, Vector3); 6],
     panel: [Vector3; 6],
+    hair_origin: Vector3,
+    hair_right: Vector3,
+    detail: bool,
 }
 
 pub(super) fn anchor(
@@ -41,6 +44,7 @@ pub(super) struct Dynamics {
     portrait: Vector3,
     eyes: [Vector3; 2],
     chest: Object3D,
+    fabric_joints: [Object3D; 5],
     seam: Vector3,
     scarf: Drape,
     previous_flash: f32,
@@ -73,6 +77,7 @@ impl Dynamics {
             portrait,
             eyes,
             chest,
+            fabric_joints: travel.fabric_joints(),
             seam: q.inverse() * (shoulder - p),
             scarf: Default::default(),
             previous_flash: 0.,
@@ -102,12 +107,19 @@ impl Dynamics {
             let (tie, head) = anchor(scene, self.head, None, self.tie)?;
             let (shoulders, _) = anchor(scene, self.neck, None, Vector3::new(0., -0.099, -0.019))?;
             let (feet, body) = anchor(scene, model, None, Vector3::ZERO)?;
+            let mut cloth_points = [Vector3::ZERO; 5];
+            if input.detail {
+                for (point, joint) in cloth_points.iter_mut().zip(self.fabric_joints) {
+                    *point = anchor(scene, joint, None, Vector3::ZERO)?.0;
+                }
+            }
             input.frame = Frame {
                 tie,
                 head,
                 shoulders,
                 body,
                 floor: feet.y,
+                cloth_points,
             };
             if flash > self.previous_flash + 0.08 {
                 input.impact = body * input.impact * f64::from(flash);
@@ -119,8 +131,14 @@ impl Dynamics {
         let shape = self.solver.sample(input, dt);
         let mut guides = Guides {
             shape,
+            detail: input.enabled && input.detail,
             ..Guides::default()
         };
+        if guides.detail && input.style != 4 {
+            let (center, rotation) = anchor(scene, self.head, Some(model), self.portrait)?;
+            guides.hair_origin = center;
+            guides.hair_right = rotation * Vector3::X;
+        }
         if input.enabled && input.style == 4 {
             let (tie, head) = anchor(scene, self.head, Some(model), self.tie)?;
             let scale = scene.get(self.head).map_err(error)?.scale;
@@ -155,5 +173,18 @@ pub(super) fn uniforms(guides: &Guides, u: &mut [[f32; 4]; 16], time: f32) {
             u[slot] = row(q.xyz(), u[slot][3]);
             u[10 + i] = row(*p, q.w as f32);
         }
+    } else if matches!(u[7][0], 4. | 5.) || (u[7][0] == 13. && u[8][3] == 12.) {
+        u[10] = row(guides.hair_origin, 0.);
+        u[11] = row(guides.hair_right, f32::from(guides.detail));
+        for (slot, p) in u[12..15].iter_mut().zip(shape.locks) {
+            *slot = row(p, 0.);
+        }
+    } else if matches!(u[7][0], 8. | 9. | 11.) {
+        // Preserve 10/11 for the denim sleeve fold shader. Its material
+        // uses upper-body rows only; trousers use the fifth row here.
+        for (slot, p) in [12, 13, 14, 15, 10].into_iter().zip(shape.fabric) {
+            u[slot] = row(p, 0.);
+        }
+        u[12][3] = f32::from(guides.detail);
     }
 }
