@@ -314,7 +314,13 @@ the difference between the last one it was sent and the newest.
 A client that gets a number other than the next, or a difference that does not
 fit its last result, shows nothing of it: a place the list does not have or that
 was taken already, a member the object does not have, a change of another kind of
-value. It ends the subscription and opens it again as after a lost connection
+value. Nor does a difference fit that says anything besides what changed:
+`errors`, `data`, another `protocolVersion`, or in `extensions.distributed` a
+member that is not in the table above. The browser and the native gateway refuse
+the same ones (`tests/fixtures/live-difference-corpus.json`), so a server that
+gives a difference a new member needs clients that know it.
+
+The client then ends the subscription and opens it again as after a lost connection
 (below), which starts with a complete frame. If a difference does not fit then
 either, the replica asks for complete frames for as long as the query is live,
 and reports it once as the diagnostic event `differences-refused`. One that fits
@@ -336,11 +342,8 @@ The native gateway, which [shares a live read](gateway/live-sharing.md) among it
 clients, asks its origin for differences and passes them on to the clients that
 asked. It finds none itself. To the origin it is a reader like any other: it opens
 its upstream again after a difference that does not fit, and asks for complete
-frames after the second one. Because others read what it passes on, a difference
-does not fit either if it says anything besides what changed: `errors`, `data`, or
-in `extensions.distributed` a member that is not in the table above or another
-`protocolVersion`. The Worker gateway asks its origin for complete frames, and gives
-every client those.
+frames after the second one. The Worker gateway asks its origin for complete
+frames, and gives every client those.
 
 ## Failed live executions
 

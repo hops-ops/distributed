@@ -7,7 +7,10 @@ use serde_json::{json, Value as Json};
 use super::find::{difference, Nested};
 use super::*;
 use crate::graphql::compile::SelectionNode;
-use crate::graphql::protocol::{ProtocolTokenCodec, ProtocolTokenPurpose};
+use crate::graphql::protocol::{
+    DistributedDifference, DistributedIndexRevision, DistributedLiveCursor,
+    DistributedProjectionObservation, ProtocolTokenCodec, ProtocolTokenPurpose,
+};
 use async_graphql::Response;
 
 /// One row of a generated result, which every read below selects alike. Ids
@@ -495,23 +498,83 @@ fn a_reader_follows_frames_in_order_only() {
     }
 }
 
+/// Differences that say more than `retitled(2, "b")`, and whether each follows
+/// `complete(Some(1), "a")` all the same.
+fn saying_more() -> Vec<(String, Json, bool)> {
+    let nowhere = DistributedRecordRevision {
+        path: None,
+        model: "Row".into(),
+        scope_token: token(1),
+        incarnation: "1".into(),
+        revision: "2".into(),
+        tombstone: true,
+    };
+    // With every member there is: a new one has to be added here, and the
+    // browser has to know it.
+    let whole = DistributedDifferenceV1 {
+        protocol_version: DISTRIBUTED_CLIENT_PROTOCOL_VERSION,
+        difference: DistributedDifference {
+            frame: 2,
+            change: Some(Change::Items { items: Vec::new() }),
+            records: vec![nowhere],
+            indexes: vec![DistributedIndexRevision {
+                projection: "rows".into(),
+                scope_token: token(2),
+                position: "2".into(),
+                resume: Some(DistributedLiveCursor {
+                    projection: "rows".into(),
+                    position: "2".into(),
+                    token: token(2),
+                }),
+            }],
+            observations: vec![DistributedProjectionObservation {
+                causation_id: "cause".into(),
+                projection: "rows".into(),
+                model: "Row".into(),
+                scope_token: token(3),
+                record: None,
+            }],
+        },
+    };
+    let (envelope, difference) = (
+        "/extensions/distributed",
+        "/extensions/distributed/difference",
+    );
+    let cases = [
+        ("", "errors", json!([]), false),
+        ("", "errors", json!(null), false),
+        ("", "data", json!({ "rows": [] }), false),
+        ("", "data", json!(false), false),
+        (envelope, "protocolVersion", json!(2), false),
+        (envelope, "protocolVersion", json!(null), false),
+        (envelope, "cacheScope", json!(token(0)), false),
+        (envelope, "receipt", json!(null), false),
+        (envelope, "difference", json!(null), false),
+        (difference, "live", json!({}), false),
+        (difference, "records", json!(null), false),
+        (difference, "indexes", json!(null), false),
+        (difference, "observations", json!(null), false),
+        // Beside the envelope, where a complete frame may have it too.
+        ("/extensions", "gatewayDelivery", json!({}), true),
+        ("/extensions", "distributed", json!(whole), true),
+    ];
+    let cases = cases.into_iter().map(|(place, member, value, follows)| {
+        let mut frame = retitled(2, "b");
+        let says = format!("{place}/{member}: {value}");
+        frame.pointer_mut(place).unwrap()[member] = value;
+        (says, frame, follows)
+    });
+    cases.collect()
+}
+
 /// A gateway checks the frame that `follow` makes, whose envelope is that of
 /// the last one, and sends the difference on as it is.
 #[test]
 fn a_difference_that_says_more_than_what_changed_is_refused() {
     let first = follow(None, complete(Some(1), "a")).unwrap();
     assert!(follow(Some(&first), retitled(2, "b")).is_some());
-    for (place, member, value) in [
-        ("", "errors", json!([])),
-        ("", "data", json!({ "rows": [] })),
-        ("/extensions/distributed", "cacheScope", json!(token(0))),
-        ("/extensions/distributed", "receipt", json!({})),
-        ("/extensions/distributed", "protocolVersion", json!(2)),
-        ("/extensions/distributed/difference", "live", json!({})),
-    ] {
-        let mut more = retitled(2, "b");
-        more.pointer_mut(place).unwrap()[member] = value;
-        assert_eq!(follow(Some(&first), more), None, "{place}/{member}");
+    for (says, frame, follows) in saying_more() {
+        assert_eq!(follow(Some(&first), frame).is_some(), follows, "{says}");
     }
 }
 
@@ -546,7 +609,8 @@ fn an_answer_with_errors_is_sent_complete_and_so_is_the_next() {
 }
 
 /// Subscriptions for the browser's reader to follow: each frame as it is sent
-/// and the complete one that it stands for, a line each. Regenerate with
+/// and the complete one that it stands for, or `null` when it is refused, a
+/// line each. Regenerate with
 /// `UPDATE_GOLDEN=1 cargo test -p distributed --features graphql --lib difference`.
 #[test]
 fn the_corpus_for_the_browser_is_current() {
@@ -580,6 +644,13 @@ fn the_corpus_for_the_browser_is_current() {
             (rows, last) = (next, Some(result));
         }
         corpus.extend(frames.iter().map(Json::to_string));
+    }
+    let first = complete(Some(1), "a");
+    for (says, sent, _) in saying_more() {
+        let shows = follow(Some(&first), sent.clone());
+        for (sent, shows) in [(&first, Some(&first)), (&sent, shows.as_ref())] {
+            corpus.push(json!({ "read": says, "sent": sent, "shows": shows }).to_string());
+        }
     }
     let actual = format!("[\n{}\n]\n", corpus.join(",\n"));
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(CORPUS);
