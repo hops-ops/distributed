@@ -859,7 +859,7 @@ test('shared non-comparable membership follows request-start order across operat
 	second.destroy();
 });
 
-test('non-comparable request order is atomic across shared root and nested indexes', async () => {
+test('non-comparable request order decides each of the shared root and nested indexes by itself', async () => {
 	const fetches = [];
 	const replica = createDistributedReplica({
 		transport: {
@@ -915,10 +915,10 @@ test('non-comparable request order is atomic across shared root and nested index
 	);
 	await incomingRefresh;
 
-	assert.equal(
+	assert.notEqual(
 		replica.inspectIndex({ field: 'games', arguments: {} }).revision,
 		rootBefore.revision,
-		'the earlier request cannot update only its older root'
+		'nobody wrote the root since the earlier request'
 	);
 	assert.equal(
 		replica.read(GamesWithOwner, {}).data.games[0].owner.name,
@@ -1174,7 +1174,7 @@ test('a comparable shared root cannot promote an incomparable nested sibling', a
 			responseKey: 'games',
 			position: '7',
 			ownerId: 'user-live',
-			ownerName: 'unfenced live frame',
+			ownerName: 'live frame',
 			operation: GamesWithOwnerLiveOperation.live.id,
 			live: {
 				mode: "resumable",
@@ -1192,8 +1192,8 @@ test('a comparable shared root cannot promote an incomparable nested sibling', a
 	);
 	assert.equal(
 		replica.read(GamesWithOwner, {}).data.games[0].owner.name,
-		'incomparable nested owner',
-		'a live frame without a request-start fence cannot promote the graph'
+		'live frame',
+		'a frame has what its stream brings'
 	);
 	incoming.destroy();
 	rootOwner.destroy();
@@ -1617,7 +1617,7 @@ test('snapshot live stays attached and fences overlapping HTTP membership', asyn
 	assert.equal(unsubscribeCount, 2);
 });
 
-test('snapshot live cannot supersede an incomparable sibling index owner', async () => {
+test('a snapshot frame replaces an index that another live operation wrote', async () => {
 	const fetches = [];
 	let liveObserver;
 	let unsubscribeCount = 0;
@@ -1657,7 +1657,7 @@ test('snapshot live cannot supersede an incomparable sibling index owner', async
 	liveObserver.next(
 		wireFrame({
 			operation: 'live:todos',
-			rows: [{ id: 'todo-live', title: 'conflicting provisional membership' }],
+			rows: [{ id: 'todo-live', title: 'later membership' }],
 			recordScope: 'record:live',
 			indexesComparable: false,
 			live: { mode: "snapshot", reset: true }
@@ -1668,15 +1668,13 @@ test('snapshot live cannot supersede an incomparable sibling index owner', async
 
 	assert.equal(fetches.length, 0, 'a complete live result needs no HTTP fallback');
 	assert.deepEqual(replica.read(Todos, {}).data.todos, [
-		{ id: 'todo-other', title: 'other provisional membership' }
+		{ id: 'todo-live', title: 'later membership' }
 	]);
 	liveObserver.next(wireFrame({
 		operation: 'live:todos', rows: [], indexesComparable: false,
 		live: { mode: 'snapshot', reset: true }
 	}));
-	assert.deepEqual(replica.read(Todos, {}).data.todos, [
-		{ id: 'todo-other', title: 'other provisional membership' }
-	]);
+	assert.deepEqual(replica.read(Todos, {}).data.todos, []);
 	assert.equal(watch.get().live, 'active');
 	assert.equal(unsubscribeCount, 0);
 
@@ -1833,56 +1831,35 @@ test('snapshot live admits a frame whose shared membership matches an independen
 	layout.destroy();
 });
 
-test('snapshot live keeps a disagreeing frame fenced and reopens after the owner catches up', () => {
+test('of two snapshot streams with a shared index each frame has it, and none begins anew', () => {
 	const { replica, subscriptions, latest } = sharedGamesHarness();
 	const layout = replica.watch(GamesRootLive, {}, { live: true });
-	latest('live:games-root').observer.next(sharedGamesFrame({
-		artifact: GamesRootLive, games: [{ id: 'game-1', owner_id: 'user-1' }]
-	}));
+	const layoutStream = latest('live:games-root');
 	const page = replica.watch(GamesWithOwnerLiveOperation, {}, { live: true });
-	const firstPageStream = latest('live:games-with-owner');
-	// The page stream observed a newer membership than the layout owner.
-	firstPageStream.observer.next(sharedGamesFrame({
-		artifact: GamesWithOwnerLiveOperation, withOwner: true, revision: '2',
-		games: [
-			{ id: 'game-1', owner_id: 'user-1', name: 'Owner' },
-			{ id: 'game-2', owner_id: 'user-2', name: 'Second' }
-		]
+	const pageStream = latest('live:games-with-owner');
+	const ids = (artifact) => replica.read(artifact, {}).data.games.map((game) => game.id);
+	const games = [
+		{ id: 'game-1', owner_id: 'user-1', name: 'Owner' },
+		{ id: 'game-2', owner_id: 'user-2', name: 'Second' }
+	];
+	const root = games.map(({ id, owner_id }) => ({ id, owner_id }));
+	layoutStream.observer.next(sharedGamesFrame({ artifact: GamesRootLive, games: root.slice(0, 1) }));
+	pageStream.observer.next(sharedGamesFrame({
+		artifact: GamesWithOwnerLiveOperation, withOwner: true, revision: '2', games
 	}));
-	assert.deepEqual(
-		replica.read(GamesRootLive, {}).data.games.map((game) => game.id),
-		['game-1'],
-		'a disagreeing frame cannot replace the independent owner membership'
-	);
-	assert.equal(firstPageStream.closed, false);
-	const subscriptionCount = subscriptions.length;
+	assert.deepEqual(ids(GamesRootLive), ['game-1', 'game-2']);
 
-	latest('live:games-root').observer.next(sharedGamesFrame({
-		artifact: GamesRootLive, revision: '2',
-		games: [{ id: 'game-1', owner_id: 'user-1' }, { id: 'game-2', owner_id: 'user-2' }]
-	}));
-	assert.equal(firstPageStream.closed, true, 'the owner rewrite reopens the fenced stream');
-	assert.equal(subscriptions.length, subscriptionCount + 1);
-	const reopened = latest('live:games-with-owner');
-	assert.notEqual(reopened, firstPageStream);
-
-	// A late frame from the closed stream stays fenced.
-	firstPageStream.observer.next(sharedGamesFrame({
-		artifact: GamesWithOwnerLiveOperation, withOwner: true, revision: '2',
-		games: [{ id: 'game-1', owner_id: 'user-1', name: 'Late' }]
-	}));
-	reopened.observer.next(sharedGamesFrame({
-		artifact: GamesWithOwnerLiveOperation, withOwner: true, revision: '2',
-		games: [
-			{ id: 'game-1', owner_id: 'user-1', name: 'Owner' },
-			{ id: 'game-2', owner_id: 'user-2', name: 'Second' }
-		]
-	}));
+	// The other stream is behind: its frame is older, and its next one is not.
+	layoutStream.observer.next(sharedGamesFrame({ artifact: GamesRootLive, games: [] }));
+	assert.deepEqual(ids(GamesWithOwnerLiveOperation), []);
+	layoutStream.observer.next(sharedGamesFrame({ artifact: GamesRootLive, revision: '2', games: root }));
 	assert.deepEqual(
 		replica.read(GamesWithOwnerLiveOperation, {}).data.games.map((game) => game.owner.name),
 		['Owner', 'Second']
 	);
-	assert.equal(page.get().live, 'active');
+	assert.equal(page.get().status, 'ready');
+	assert.equal(subscriptions.length, 2);
+	assert.equal(layoutStream.closed || pageStream.closed, false);
 	page.destroy();
 	layout.destroy();
 });
@@ -1962,164 +1939,7 @@ test('snapshot live takes over a nested graph from a disposed page subscription'
 	current.destroy();
 });
 
-test('snapshot live keeps a stream started before disposal behind the retired owner', () => {
-	const observers = [];
-	const closed = [];
-	const previousPage = {
-		...FeaturedGamesWithOwner,
-		live: { id: 'live:featured-owner-before-disposal', document: 'subscription FeaturedOwnerBeforeDisposal { featuredGames { id owner { id name } } }' }
-	};
-	const replica = createDistributedReplica({ transport: {
-		fetch() { throw new Error('complete snapshot must not force HTTP fallback'); },
-		subscribe(_request, observer) { observers.push(observer); return () => { closed.push(observer); }; }
-	} });
-	const oldFrame = (ownerName) => gamesFrame({
-		artifact: previousPage, responseKey: 'featuredGames', operation: previousPage.live.id,
-		position: '2', ownerId: 'user-1', ownerName, indexesComparable: false,
-		live: { mode: 'snapshot', reset: true, cursors: [] }
-	});
-	const oldWatch = replica.watch(previousPage, {}, { live: true });
-	observers[0].next(oldFrame('active owner'));
-	const empty = gamesFrame({
-		artifact: GamesWithOwnerLiveOperation, responseKey: 'games', position: '1',
-		ownerId: 'user-1', ownerName: 'Owner', indexesComparable: false
-	});
-	empty.data.games = [];
-	empty.extensions.distributed.snapshot.records = [];
-	replica.writeResult(GamesWithOwnerLiveOperation, {}, empty, 'ssr');
-	const current = replica.watch(GamesWithOwnerLiveOperation, {}, { live: true });
-	// The contender disagrees with the active owner's shared owner membership;
-	// agreeing frames are admitted (docs/live-query-delivery.md).
-	observers[1].next(gamesFrame({
-		artifact: GamesWithOwnerLiveOperation, responseKey: 'games',
-		operation: GamesWithOwnerLiveOperation.live.id, position: '3',
-		ownerId: 'user-2', ownerName: 'started before disposal', indexesComparable: false,
-		live: { mode: 'snapshot', reset: true, cursors: [] }
-	}));
-	assert.deepEqual(current.get().data.games, []);
-	const layout = replica.watch(Todos, {}, { live: true });
-	observers[2].next(wireFrame({ operation: Todos.live.id, indexesComparable: false,
-		live: { mode: 'snapshot', reset: true }, rows: [{ id: 'retained', title: 'layout' }] }));
-	oldWatch.destroy();
-	observers[1].next(gamesFrame({
-		artifact: GamesWithOwnerLiveOperation, responseKey: 'games',
-		operation: GamesWithOwnerLiveOperation.live.id, position: '4',
-		ownerId: 'user-2', ownerName: 'still started before disposal', indexesComparable: false,
-		live: { mode: 'snapshot', reset: true, cursors: [] }
-	}));
-	assert.deepEqual(current.get().data.games, []);
-	assert.equal(observers.length, 4, 'retired ownership must reopen only the contender after the disposal fence');
-	assert.deepEqual(closed, [observers[0], observers[1]]);
-	assert.equal(layout.get().live, 'active');
-	observers[1].next(gamesFrame({
-		artifact: GamesWithOwnerLiveOperation, responseKey: 'games',
-		operation: GamesWithOwnerLiveOperation.live.id, position: '5',
-		ownerId: 'user-2', ownerName: 'queued old receiver', indexesComparable: false,
-		live: { mode: 'snapshot', reset: true, cursors: [] }
-	}));
-	assert.deepEqual(current.get().data.games, [], 'old receiver stays fenced after reopening');
-	observers[3].next(gamesFrame({
-		artifact: GamesWithOwnerLiveOperation, responseKey: 'games',
-		operation: GamesWithOwnerLiveOperation.live.id, position: '6',
-		ownerId: 'user-1', ownerName: 'fresh authoritative receiver', indexesComparable: false,
-		live: { mode: 'snapshot', reset: true, cursors: [] }
-	}));
-	assert.equal(current.get().data.games[0].owner.name, 'fresh authoritative receiver');
-	assert.equal(observers.length, 4, 'the same retirement boundary cannot reopen repeatedly');
-	observers[2].next(wireFrame({ operation: Todos.live.id, indexesComparable: false,
-		live: { mode: 'snapshot', reset: true }, revision: '2', rows: [{ id: 'retained', title: 'continued layout' }] }));
-	assert.equal(layout.get().data.todos[0].title, 'continued layout');
-	current.destroy();
-	layout.destroy();
-	assert.deepEqual(closed, [observers[0], observers[1], observers[3], observers[2]]);
-});
-
-test('reopening a retired live owner restores its ownership fence', () => {
-	const observers = [];
-	const previousPage = {
-		...FeaturedGamesWithOwner,
-		live: { id: 'live:featured-owner-reopened', document: 'subscription FeaturedOwnerReopened { featuredGames { id owner { id name } } }' }
-	};
-	const frame = (artifact, responseKey, operation, position, ownerName, ownerId = 'user-1') => gamesFrame({
-		artifact, responseKey, operation, position, ownerId, ownerName,
-		indexesComparable: false, live: { mode: 'snapshot', reset: true, cursors: [] }
-	});
-	const replica = createDistributedReplica({ transport: {
-		fetch() { throw new Error('complete snapshot must not force HTTP fallback'); },
-		subscribe(_request, observer) {
-		observers.push(observer);
-		if (observers.length === 2) {
-			observer.next(frame(previousPage, 'featuredGames', previousPage.live.id, '3', 'reopened owner'));
-		}
-		return () => {};
-	} } });
-	const first = replica.watch(previousPage, {}, { live: true });
-	observers[0].next(frame(previousPage, 'featuredGames', previousPage.live.id, '2', 'first owner'));
-	first.destroy();
-	const reopened = replica.watch(previousPage, {}, { live: true });
-	const empty = gamesFrame({
-		artifact: GamesWithOwnerLiveOperation, responseKey: 'games', position: '1',
-		ownerId: 'user-1', ownerName: 'Owner', indexesComparable: false
-	});
-	empty.data.games = [];
-	empty.extensions.distributed.snapshot.records = [];
-	replica.writeResult(GamesWithOwnerLiveOperation, {}, empty, 'ssr');
-	const current = replica.watch(GamesWithOwnerLiveOperation, {}, { live: true });
-	observers[2].next(frame(
-		GamesWithOwnerLiveOperation,
-		'games',
-		GamesWithOwnerLiveOperation.live.id,
-		'4',
-		'current contender',
-		// Disagrees with the reopened owner; an agreeing frame is admitted.
-		'user-2'
-	));
-	assert.deepEqual(current.get().data.games, []);
-	reopened.destroy();
-	current.destroy();
-});
-
-test('reopening a retired live owner clears the marker before its first frame', () => {
-	const observers = [];
-	const previousPage = {
-		...FeaturedGamesWithOwner,
-		live: { id: 'live:featured-owner-reopened-empty', document: 'subscription FeaturedOwnerReopenedEmpty { featuredGames { id owner { id name } } }' }
-	};
-	const frame = (artifact, responseKey, operation, position, ownerName) => gamesFrame({
-		artifact, responseKey, operation, position, ownerId: 'user-1', ownerName,
-		indexesComparable: false, live: { mode: 'snapshot', reset: true, cursors: [] }
-	});
-	const replica = createDistributedReplica({ transport: {
-		fetch() { throw new Error('complete snapshot must not force HTTP fallback'); },
-		subscribe(_request, observer) { observers.push(observer); return () => {}; }
-	} });
-	const first = replica.watch(previousPage, {}, { live: true });
-	observers[0].next(frame(previousPage, 'featuredGames', previousPage.live.id, '2', 'first owner'));
-	first.destroy();
-	// Reopen the operation, but do not deliver a frame yet. The replacement
-	// stream must still be treated as an active owner immediately.
-	const reopened = replica.watch(previousPage, {}, { live: true });
-	const empty = gamesFrame({
-		artifact: GamesWithOwnerLiveOperation, responseKey: 'games', position: '1',
-		ownerId: 'user-1', ownerName: 'Owner', indexesComparable: false
-	});
-	empty.data.games = [];
-	empty.extensions.distributed.snapshot.records = [];
-	replica.writeResult(GamesWithOwnerLiveOperation, {}, empty, 'ssr');
-	const contender = replica.watch(GamesWithOwnerLiveOperation, {}, { live: true });
-	observers[1].next(frame(
-		GamesWithOwnerLiveOperation,
-		'games',
-		GamesWithOwnerLiveOperation.live.id,
-		'3',
-		'contender before reopened frame'
-	));
-	assert.deepEqual(contender.get().data.games, []);
-	reopened.destroy();
-	contender.destroy();
-});
-
-test('two watches retire shared live ownership only after final disposal', () => {
+test('a snapshot stream brings a shared index whichever of the others is open, and a closed one does not', () => {
 	const observers = [];
 	const previousPage = {
 		...FeaturedGamesWithOwner,
@@ -2129,63 +1949,29 @@ test('two watches retire shared live ownership only after final disposal', () =>
 		fetch() { throw new Error('complete snapshot must not force HTTP fallback'); },
 		subscribe(_request, observer) { observers.push(observer); return () => {}; }
 	} });
-	const oldFrame = (ownerName) => gamesFrame({
-		artifact: previousPage, responseKey: 'featuredGames', operation: previousPage.live.id,
-		position: '2', ownerId: 'user-1', ownerName, indexesComparable: false,
-		live: { mode: 'snapshot', reset: true, cursors: [] }
+	const frame = (artifact, responseKey, position, ownerId, ownerName) => gamesFrame({
+		artifact, responseKey, operation: artifact.live.id, position, ownerId, ownerName,
+		indexesComparable: false, live: { mode: 'snapshot', reset: true, cursors: [] }
 	});
 	const first = replica.watch(previousPage, {}, { live: true });
 	const second = replica.watch(previousPage, {}, { live: true });
 	assert.equal(observers.length, 1, 'same operation shares one live transport');
-	observers[0].next(oldFrame('active owner'));
+	observers[0].next(frame(previousPage, 'featuredGames', '2', 'user-1', 'previous page'));
 	first.destroy();
 
-	const empty = gamesFrame({
-		artifact: GamesWithOwnerLiveOperation, responseKey: 'games', position: '1',
-		ownerId: 'user-1', ownerName: 'Owner', indexesComparable: false
-	});
-	empty.data.games = [];
-	empty.extensions.distributed.snapshot.records = [];
-	replica.writeResult(GamesWithOwnerLiveOperation, {}, empty, 'ssr');
-	const startedBeforeFinalRelease = replica.watch(
-		GamesWithOwnerLiveOperation,
-		{},
-		{ live: true }
-	);
-	observers[1].next(gamesFrame({
-		artifact: GamesWithOwnerLiveOperation, responseKey: 'games',
-		operation: GamesWithOwnerLiveOperation.live.id, position: '3',
-		// Disagrees with the owner; an agreeing frame is admitted.
-		ownerId: 'user-2', ownerName: 'before final release', indexesComparable: false,
-		live: { mode: 'snapshot', reset: true, cursors: [] }
-	}));
-	assert.deepEqual(startedBeforeFinalRelease.get().data.games, []);
+	const current = replica.watch(GamesWithOwnerLiveOperation, {}, { live: true });
+	const owner = () => current.get().data.games[0].owner.name;
+	observers[1].next(frame(GamesWithOwnerLiveOperation, 'games', '3', 'user-2', 'beside an open stream'));
+	assert.equal(owner(), 'beside an open stream');
+	observers[0].next(frame(previousPage, 'featuredGames', '4', 'user-1', 'previous page again'));
+	assert.equal(owner(), 'previous page again', 'one of its two watches is left');
 	second.destroy();
-	observers[0].next(oldFrame('late disposed callback'));
-	observers[1].next(gamesFrame({
-		artifact: GamesWithOwnerLiveOperation, responseKey: 'games',
-		operation: GamesWithOwnerLiveOperation.live.id, position: '4',
-		ownerId: 'user-2', ownerName: 'still before final release', indexesComparable: false,
-		live: { mode: 'snapshot', reset: true, cursors: [] }
-	}));
-	assert.deepEqual(startedBeforeFinalRelease.get().data.games, []);
-	assert.equal(observers.length, 3, 'the final release enables one fresh contender receiver');
-	startedBeforeFinalRelease.destroy();
-
-	const afterFinalRelease = replica.watch(
-		GamesWithOwnerLiveOperation,
-		{},
-		{ live: true }
-	);
-	assert.equal(observers.length, 4, 'reopening after disposal creates another receiver');
-	observers[3].next(gamesFrame({
-		artifact: GamesWithOwnerLiveOperation, responseKey: 'games',
-		operation: GamesWithOwnerLiveOperation.live.id, position: '5',
-		ownerId: 'user-1', ownerName: 'after final release', indexesComparable: false,
-		live: { mode: 'snapshot', reset: true, cursors: [] }
-	}));
-	assert.equal(afterFinalRelease.get().data.games[0].owner.name, 'after final release');
-	afterFinalRelease.destroy();
+	observers[0].next(frame(previousPage, 'featuredGames', '5', 'user-1', 'late disposed callback'));
+	assert.equal(owner(), 'previous page again');
+	observers[1].next(frame(GamesWithOwnerLiveOperation, 'games', '6', 'user-2', 'beside a closed stream'));
+	assert.equal(owner(), 'beside a closed stream');
+	assert.equal(observers.length, 2);
+	current.destroy();
 });
 
 test('terminal live retirement permits a later snapshot handoff', () => {
@@ -2239,7 +2025,7 @@ test('terminal live retirement permits a later snapshot handoff', () => {
 	}
 });
 
-test('retired live ownership survives dehydration before a later handoff', () => {
+test('a snapshot stream takes over from the closed one of a hydrated page, and hydration does not from it', () => {
 	const observers = [];
 	const previousPage = {
 		...FeaturedGamesWithOwner,
@@ -2265,10 +2051,6 @@ test('retired live ownership survives dehydration before a later handoff', () =>
 	observers[0].next(oldFrame);
 	oldWatch.destroy();
 	const dehydrated = replica.dehydrate();
-	const oldProtocol = dehydrated.payload.operations.find((entry) =>
-		entry.live?.retiredAtRevision !== undefined
-	);
-	assert.ok(oldProtocol?.live?.retiredAtRevision !== undefined);
 
 	const restoredObservers = [];
 	const restored = createDistributedReplica({
@@ -2352,7 +2134,7 @@ test('snapshot live adds a row with an unchanged SSR-owned nested relationship',
 	watch.destroy();
 });
 
-test('snapshot live cannot take over query ownership acquired after stream start', () => {
+test('a snapshot frame replaces an index that another query was answered after its stream began', () => {
 	let observer;
 	const replica = createDistributedReplica({ transport: {
 		fetch() { throw new Error('complete snapshot must not force HTTP fallback'); },
@@ -2373,12 +2155,12 @@ test('snapshot live cannot take over query ownership acquired after stream start
 	observer.next(gamesFrame({
 		artifact: GamesWithOwnerLiveOperation, responseKey: 'games',
 		operation: GamesWithOwnerLiveOperation.live.id,
-		position: '1', ownerId: 'user-1', ownerName: 'Old stream', indexesComparable: false,
+		position: '1', ownerId: 'user-1', ownerName: 'Stream', indexesComparable: false,
 		live: { mode: 'snapshot', reset: true, cursors: [] }
 	}));
 	assert.deepEqual(watch.get().errors, []);
-	assert.deepEqual(watch.get().data.games, []);
-	assert.equal(replica.read(FeaturedGamesWithOwner, {}).data.featuredGames[0].owner.name, 'New query');
+	assert.equal(watch.get().data.games[0].owner.name, 'Stream');
+	assert.equal(replica.read(FeaturedGamesWithOwner, {}).data.featuredGames[0].owner.name, 'Stream');
 	watch.destroy();
 });
 

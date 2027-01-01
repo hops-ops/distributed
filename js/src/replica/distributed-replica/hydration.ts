@@ -211,9 +211,6 @@ function serializeOperationProtocolState(
 		...(state.indexRevision === undefined
 			? {}
 			: { indexRevision: state.indexRevision }),
-		...(state.retiredAtRevision === undefined
-			? {}
-			: { retiredAtRevision: state.retiredAtRevision }),
 		indexKeys: Object.freeze([...state.indexKeys].sort()),
 		pathRecords: Object.freeze(
 			[...state.pathRecords]
@@ -399,9 +396,6 @@ function operationProtocolState(
 		...(state.indexRevision === undefined
 			? {}
 			: { indexRevision: state.indexRevision }),
-		...(state.retiredAtRevision === undefined
-			? {}
-			: { retiredAtRevision: state.retiredAtRevision }),
 		indexKeys: new Set(state.indexKeys),
 		pathRecords: new Map(state.pathRecords),
 		cursors: state.cursors
@@ -603,7 +597,6 @@ function parseOperationState(
 			'snapshotScope',
 			'indexClocks',
 			'indexRevision',
-			'retiredAtRevision',
 			'indexKeys',
 			'pathRecords',
 			'cursors'
@@ -612,11 +605,6 @@ function parseOperationState(
 	);
 	const snapshotScope = optional(raw.snapshotScope, `${path}.snapshotScope`, opaque);
 	const indexRevision = optional(raw.indexRevision, `${path}.indexRevision`, decimal);
-	const retiredAtRevision = optional(
-		raw.retiredAtRevision,
-		`${path}.retiredAtRevision`,
-		decimal
-	);
 	return Object.freeze({
 		operation: nonEmptyString(raw.operation, `${path}.operation`),
 		...(snapshotScope === undefined ? {} : { snapshotScope }),
@@ -632,7 +620,6 @@ function parseOperationState(
 			}
 		),
 		...(indexRevision === undefined ? {} : { indexRevision }),
-		...(retiredAtRevision === undefined ? {} : { retiredAtRevision }),
 		indexKeys: uniqueStrings(raw.indexKeys, `${path}.indexKeys`),
 		pathRecords: parseUniquePairs(raw.pathRecords, `${path}.pathRecords`, nonEmptyString),
 		cursors: Object.freeze(
@@ -720,10 +707,7 @@ function assertMetadataConsistent(payload: ReplicaDehydratedPayloadV1): void {
 	for (const group of payload.operations) {
 		for (const state of [group.query, group.live]) {
 			if (state === undefined) continue;
-			if (
-				beyondCheckpoint(state.indexRevision) ||
-				beyondCheckpoint(state.retiredAtRevision)
-			) {
+			if (beyondCheckpoint(state.indexRevision)) {
 				throw new TypeError('replica state operation revision exceeds its checkpoint');
 			}
 			if (state.indexRevision === undefined && state.indexKeys.length > 0) {

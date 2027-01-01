@@ -13,6 +13,7 @@ import type {
 	DistributedTrustedPreset
 } from '../../protocol.js';
 import type { ReplicaTrustedPresetDescriptor } from '../commands/types.js';
+import type { ReplicaIndexMembership, ReplicaIndexMemberships } from './helpers.js';
 import type {
 	ReplicaIndexSemanticChange,
 	ReplicaLiveState,
@@ -26,8 +27,8 @@ export type QueryState = {
 	live: ReplicaLiveState;
 	/** Differences that did not fit since one did: at 2, no more are asked for. */
 	misfits?: number;
-	/** When its stream last began anew because a frame was fenced. */
-	restarted?: number;
+	/** The other answers for which its stream was taken for lost. */
+	doubts?: Map<string, string>;
 };
 
 export type LiveEntry = {
@@ -35,18 +36,30 @@ export type LiveEntry = {
 	unsubscribe: () => void;
 	active: boolean;
 	protocolGeneration: number;
-	/** Local fence for taking over query snapshots that preceded this stream. */
-	startRevision: string;
 	operationGeneration?: number;
 	/** Consecutive failed live executions; drives the reopen backoff. */
 	failures?: number;
-	/** Pending reopen of this entry: its stream failed, or its frames are fenced. */
+	/** Pending reopen of this entry, whose stream failed. */
 	retry?: unknown;
 	/**
-	 * Shared indexes whose independent owner disagreed with this stream's last
-	 * frame. Another operation rewriting one of them reopens this stream.
+	 * What its stream last said of each index; `null` of one that failed. Absent
+	 * until the first frame.
 	 */
-	fencedIndexKeys?: ReadonlySet<string>;
+	said?: ReplicaIndexMemberships;
+	/** When its stream sent the last frame. */
+	heardAt: number;
+	/** What answers say otherwise of these indexes, and for which operation. */
+	readonly others: Map<
+		string,
+		{
+			readonly by: string;
+			readonly other: ReplicaIndexMembership;
+			/** What its stream had said. */
+			readonly before: ReplicaIndexMembership;
+		}
+	>;
+	/** Pending look at whether its stream has said the same meanwhile. */
+	look?: unknown;
 };
 
 export type ProtocolGeneration = {
@@ -82,8 +95,6 @@ export type SerializedOperationProtocolState = {
 		Readonly<{ scopeToken: string; position: string }>
 	])[];
 	readonly indexRevision?: string;
-	/** Local boundary after which a disposed live owner may be handed off. */
-	readonly retiredAtRevision?: string;
 	readonly indexKeys: readonly string[];
 	readonly pathRecords: readonly (readonly [string, string])[];
 	readonly cursors: readonly DistributedLiveCursor[];
@@ -167,8 +178,6 @@ export type OperationProtocolState = {
 	snapshotScope?: DistributedOpaqueString;
 	indexClocks: Map<string, IndexProtocolClock>;
 	indexRevision?: string;
-	/** Local boundary after which a disposed live owner may be handed off. */
-	retiredAtRevision?: string;
 	indexKeys: Set<string>;
 	pathRecords: Map<string, string>;
 	cursors: readonly DistributedLiveCursor[];
@@ -197,17 +206,14 @@ export type OptimisticReceiptState = {
 export type IndexDisposition = 'fresh' | 'equal' | 'higher' | 'lower' | 'incomparable';
 
 export type SharedIndexDisposition = {
-	readonly compared: boolean;
+	/** By positions, if there are any, and they say so of every shared index. */
 	readonly disposition?: 'equal' | 'higher' | 'lower';
 	readonly indexRevision?: string;
-	/** The fenced stream is to begin anew: the owner brings nothing more by itself. */
-	readonly restart?: boolean;
 	/**
-	 * Incoming indexes owned by an independent live stream or later query
-	 * owner. A snapshot frame may be admitted without writing them when its
-	 * membership for each is identical to the owner's.
+	 * Indexes of which nothing that the server said tells whether the snapshot or
+	 * what is there is the newer one. In `snapshot` mode that is every index.
 	 */
-	readonly fencedIndexKeys?: ReadonlySet<string>;
+	readonly unordered: ReadonlySet<string>;
 };
 
 export type CapturedReplicaOptimisticOperation =

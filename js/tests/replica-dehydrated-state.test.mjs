@@ -38,11 +38,6 @@ test('a state whose live stream was lost hydrates, also after a JSON round trip'
 	const { replica, subscriptions, watch } = await liveReplica();
 	subscriptions[0].observer.error(Object.assign(new Error('lost'), { retryable: true }));
 	const state = replica.dehydrate();
-	assert.equal(
-		state.payload.operations[0].live.retiredAtRevision,
-		state.payload.nextIndexRevision,
-		'the retired live operation is part of what dehydrate() writes'
-	);
 
 	assert.equal(createDistributedReplica().hydrate(state, SCOPE), true);
 

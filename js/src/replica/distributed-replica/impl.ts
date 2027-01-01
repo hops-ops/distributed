@@ -3,6 +3,7 @@ import {
 	createCacheEngine,
 	type BaseCacheWriter,
 	type CacheEngine,
+	type CacheIndex,
 	type CacheReader,
 	type DerivedIndexMutation,
 	type DerivedIndexReconciler,
@@ -107,12 +108,12 @@ import type {
 	QueryState,
 	RenderedOperation,
 	RetiredOperation,
-	ReplicaDehydratedPayloadV1,
-	SharedIndexDisposition
+	ReplicaDehydratedPayloadV1
 } from './types.js';
 import {
 	compareRecordClock,
 	compareSnapshotToOperationState,
+	deepEqual,
 	isComparableHandoffDisposition,
 	protocolInvalid,
 	modelFromRecordKey,
@@ -124,14 +125,13 @@ import {
 	indexMaintenanceSnapshot,
 	indexSemanticLayer,
 	isGraphqlFailurePayload,
+	keepMemberships,
 	operationKey,
 	prepareRecordEvidence,
 	protocolOperationSource,
-	replicaResultIndexKeys,
-	type ReplicaIndexMemberships,
+	replicaResultMemberships,
 	reportSafely,
 	reportUnhandledObserverError,
-	skipIndexWrites,
 	snapshotFrom,
 	stableErrors
 } from './helpers.js';
@@ -609,9 +609,22 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 
 				// One operation key may have several component subscribers. The
 				// existing fetch coordinator owns deduplication and response fences.
-				return [...active.values()].map((watch) =>
-					this._fetch(watch, true).then(() => watch)
-				);
+				return [...active.values()].map((watch) => {
+					const asked = this._fetch(watch, true);
+					/*
+					 * Without positions nothing else says whether a frame, or none,
+					 * has the command (docs/live-query-delivery.md).
+					 */
+					const stream = this.#operations.group(watch.key)?.live;
+					if (
+						stream !== undefined &&
+						stream.snapshotScope === undefined &&
+						this.#live.streaming(watch.key)
+					) {
+						this.#live.restartLive(watch.key);
+					}
+					return asked.then(() => watch);
+				});
 			})
 			.then((requests) => Promise.all(requests))
 			.then((watches) => {
@@ -759,7 +772,9 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 			// Warm same-scope re-hydrate (soft nav / second SSR seed): keep confirmed
 			// records and indexes the route seed omitted. Seed keys upsert; purge only
 			// happens on auth/scope change (closeAuthorizationGeneration path).
-			const retainedIndexes = this.#operations.merge(parsed);
+			const retainedIndexes = this.#operations.merge(parsed, (key) =>
+				this.#live.streaming(key)
+			);
 			const retainedRecords = this.#clocks.merge(parsed);
 			this.#authority.hydrate(expectedScope, parsed.trustedPresets);
 			this.#operations.advanceIndexRevisionTo(parsed.nextIndexRevision);
@@ -943,129 +958,61 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 		}
 
 		this.#validateLiveSnapshot(snapshot, live);
-		const snapshotLive = source === 'live' && live?.mode === 'snapshot';
+		const { indexesComparable } = snapshot;
 		const reset = live?.reset === true;
 		const group = this.#operations.group(key)!;
-		const previousActiveSource = group.active;
+		const activeState = group.active && group[group.active];
+		/*
+		 * Positions of the query and of the live stream govern which of the two has
+		 * the result. Without them each index is decided by itself, below.
+		 */
 		const handoff =
-			previousActiveSource !== undefined &&
-			previousActiveSource !== operationSource;
-		const activeState =
-			previousActiveSource === undefined
-				? undefined
-				: group[previousActiveSource];
-		const ownDisposition = reset
-			? 'fresh'
-			: compareSnapshotToOperationState(operationState, snapshot);
+			indexesComparable &&
+			group.active !== undefined &&
+			group.active !== operationSource;
+		const ownDisposition =
+			reset || !indexesComparable
+				? 'fresh'
+				: compareSnapshotToOperationState(operationState, snapshot);
 		const activeDisposition =
 			handoff && activeState !== undefined
 				? compareSnapshotToOperationState(activeState, snapshot)
 				: 'fresh';
-		const whole = (envelope.errors ?? []).length === 0;
-		const incomingMemberships: ReplicaIndexMemberships = new Map();
-		const fencedSharedDisposition = this.#operations.sharedIndexDisposition(
-			key,
-			replicaResultIndexKeys(
-				artifact,
-				stableVariables,
-				envelope,
-				snapshot,
-				incomingMemberships
-			),
-			snapshot,
-			requestRevision,
-			source,
-			source === 'live' && !snapshot.indexesComparable
-				? this.#live.liveStartRevision(key)
-				: undefined,
-			whole ? (indexKeys) => this.#membershipsMatch(indexKeys, incomingMemberships) : undefined
+		const memberships = replicaResultMemberships(
+			artifact,
+			stableVariables,
+			envelope,
+			snapshot
 		);
-		/*
-		 * A snapshot frame that agrees with an independent owner on every
-		 * index they share is exactly its server result once admitted: the
-		 * owner keeps those indexes and this frame writes only the rest
-		 * (docs/live-query-delivery.md). Disagreement keeps the atomic fence.
-		 */
-		const fencedIndexKeys =
-			snapshotLive ? fencedSharedDisposition.fencedIndexKeys : undefined;
-		const sharedMembershipAdmitted =
-			fencedIndexKeys !== undefined &&
-			whole &&
-			this.#membershipsMatch(fencedIndexKeys, incomingMemberships);
-		const sharedDisposition: SharedIndexDisposition = sharedMembershipAdmitted
-			? { compared: false }
-			: fencedSharedDisposition;
-		/*
-		 * This operation is asked for because there is something that it lacks. The
-		 * answer completes it, and leaves each list that an open stream brings. Else
-		 * two operations that the server gives other rows would take it from each
-		 * other without end. If such a list differs, the answer is taken whole when the
-		 * operation's own stream may begin anew, so that no older frame comes after it.
-		 */
-		const heldIndexKeys =
-			source === 'network' && !snapshot.indexesComparable && this.#live.completes(key)
-				? this.#operations.streamed(incomingMemberships.keys(), (other) =>
-						this.#live.streaming(other)
-					)
-				: new Set<string>();
-		const behind = !this.#membershipsMatch(heldIndexKeys, incomingMemberships);
-		const keptIndexKeys = sharedMembershipAdmitted
-			? fencedIndexKeys!
-			: behind && whole && this.#live.mayRestart(key)
-				? new Set<string>()
-				: heldIndexKeys;
-		// A non-resumable stream has no causal vector to compare. An HTTP
-		// refresh may replace it only if the request began after its last
-		// accepted membership. fetchWatch also fences intervening live frames.
-		// Taking query ownership restarts the stream, fencing queued callbacks.
-		const snapshotRefresh =
-			source === 'network' &&
-			previousActiveSource === 'live' &&
-			!snapshot.indexesComparable &&
-			activeState?.snapshotScope === undefined &&
-			activeState?.indexRevision !== undefined &&
-			requestRevision !== undefined &&
-			compareDistributedDecimal(requestRevision, activeState.indexRevision) > 0;
-		const handoffBlocked =
-			handoff &&
-			!snapshotLive &&
-			!snapshotRefresh &&
-			(
-				!snapshot.indexesComparable ||
-				!isComparableHandoffDisposition(ownDisposition) ||
-				!isComparableHandoffDisposition(activeDisposition)
-			);
-		let disposition: IndexDisposition = handoffBlocked
-			? !isComparableHandoffDisposition(activeDisposition)
-				? activeDisposition
-				: !isComparableHandoffDisposition(ownDisposition)
-					? ownDisposition
-					: 'incomparable'
-			: ownDisposition;
-		if (
-			!handoffBlocked &&
-			isComparableHandoffDisposition(disposition) &&
-			sharedDisposition.compared
-		) {
-			disposition =
-				sharedDisposition.disposition === 'lower'
-					? 'lower'
-					: sharedDisposition.disposition ?? disposition;
+		const shared = this.#operations.sharedIndexDisposition(
+			key,
+			memberships.keys(),
+			snapshot
+		);
+		let disposition: IndexDisposition = isComparableHandoffDisposition(
+			activeDisposition
+		)
+			? ownDisposition
+			: activeDisposition;
+		if (isComparableHandoffDisposition(disposition)) {
+			disposition = shared.disposition ?? disposition;
 		}
-		const accepted = !handoffBlocked && isComparableHandoffDisposition(disposition);
+		const writeIndexes = isComparableHandoffDisposition(disposition);
+		const rejectedHandoff = handoff && !writeIndexes;
 		const sourceSwitched =
-			accepted &&
-			heldIndexKeys.size === 0 &&
+			writeIndexes &&
+			indexesComparable &&
 			this.#operations.activate(
 				key,
 				operationSource,
 				artifact,
 				stableVariables
 			);
-		const rejectedHandoff = handoff && !accepted;
 		if (
-			snapshot.indexesComparable &&
-			(reset || ownDisposition === 'incomparable')
+			indexesComparable &&
+			(reset ||
+				ownDisposition === 'incomparable' ||
+				disposition === 'incomparable')
 		) {
 			if (rejectedHandoff) {
 				this.#operations.reset(operationState);
@@ -1077,62 +1024,42 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 				);
 			}
 		}
-		if (sourceSwitched && disposition !== 'incomparable') {
-			// Query and live operation hashes describe independent protocol
-			// streams. A handoff is authoritative, but must receive a fresh local
-			// index revision rather than reusing the inactive stream's revision.
-			disposition = 'fresh';
+		// Query and live operation hashes describe independent protocol
+		// streams. A handoff is authoritative, but must receive a fresh local
+		// index revision rather than reusing the inactive stream's revision.
+		if (sourceSwitched) disposition = 'fresh';
+		/*
+		 * Nothing tells whether an answer or the last frame of a stream is the newer
+		 * one. The stream says what changes after its frame, so an index that it
+		 * brings is left to it (docs/live-query-delivery.md).
+		 */
+		const kept = new Map<string, CacheIndex>();
+		if (source !== 'live') {
+			this.#engine.readConfirmed((reader) => {
+				for (const indexKey of shared.unordered) {
+					const index = this.#live.brings(indexKey, key)
+						? reader.index(indexKey)
+						: undefined;
+					if (index !== undefined) kept.set(indexKey, index);
+				}
+			});
 		}
-
-		if (!snapshot.indexesComparable) {
-			if (rejectedHandoff) {
-				this.#operations.reset(operationState);
-			} else {
-				/*
-				 * The server-authorized GraphQL payload is still an exact
-				 * replacement result. Only its partition-wide causal vector is
-				 * unavailable (most commonly because exposing that position
-				 * would leak denied-row activity). Preserve local membership,
-				 * while dropping every capability that requires comparison.
-				 */
-				this.#operations.resetCausal(operationState);
-			}
-			disposition = rejectedHandoff
-				? 'incomparable'
-				: sharedDisposition.disposition === 'lower'
-					? 'lower'
-					: 'fresh';
-		} else if (disposition === 'incomparable') {
-			if (rejectedHandoff) {
-				this.#operations.reset(operationState);
-			} else {
-				this.#operations.discardSnapshot(
-					operationState,
-					artifact,
-					stableVariables
-				);
-			}
-		}
-
-		const writeIndexes =
-			!rejectedHandoff &&
-			disposition !== 'lower' &&
-			disposition !== 'incomparable';
 		// Snapshot frames receive local membership revisions, not fabricated
-		// projection clocks. Live ownership fences older overlapping HTTP work.
+		// projection clocks. Requests have theirs since they began, so what was
+		// written meanwhile stays.
 		const indexRevision =
-			writeIndexes &&
-			(sourceSwitched || sharedDisposition.disposition === 'higher')
+			sourceSwitched || (writeIndexes && shared.disposition === 'higher')
 				? this.#operations.allocateIndexRevision()
-				: writeIndexes &&
-					  sharedDisposition.disposition === 'equal' &&
-					  sharedDisposition.indexRevision !== undefined
-					? sharedDisposition.indexRevision
-				: snapshot.indexesComparable &&
-					  disposition === 'equal' &&
-					  operationState.indexRevision !== undefined
-					? operationState.indexRevision
-					: (requestRevision ?? this.#operations.allocateIndexRevision());
+				: writeIndexes && shared.indexRevision !== undefined
+					? shared.indexRevision
+					: disposition === 'equal' && operationState.indexRevision !== undefined
+						? operationState.indexRevision
+						: (requestRevision ?? this.#operations.allocateIndexRevision());
+		const overtaken =
+			requestRevision !== undefined &&
+			[...this.#engine.confirmedIndexFences([...memberships.keys()]).values()].some(
+				(revision) => compareDistributedDecimal(revision, requestRevision) > 0
+			);
 		const recordEvidence = prepareRecordEvidence(
 			snapshot,
 			distributed.command?.records ?? Object.freeze([])
@@ -1142,7 +1069,7 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 		const consumedRecordPaths = new Set<string>();
 		const observationsAdmissible =
 			snapshot.recordsComplete &&
-				snapshot.indexesComparable &&
+				indexesComparable &&
 				disposition !== 'incomparable' &&
 				(disposition !== 'lower' ||
 					this.#operations.group(key)?.active === operationSource);
@@ -1208,9 +1135,7 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 		let summary: ReturnType<typeof normalizeReplicaResult>;
 		try {
 			const update = (writer: BaseCacheWriter) => {
-				const guarded = keptIndexKeys.size > 0
-					? skipIndexWrites(writer, keptIndexKeys)
-					: writer;
+				const guarded = kept.size > 0 ? keepMemberships(writer, kept) : writer;
 				admitted.tombstones(
 					guarded,
 					recordEvidence.tombstones,
@@ -1266,47 +1191,27 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 			snapshot,
 			live
 		});
-		// A list that was left to a stream is as old as its last frame.
+		// An index that was left to a stream is as old as its last frame.
 		if (
 			writeIndexes &&
+			!overtaken &&
 			!summary.partial &&
-			this.#membershipsMatch(keptIndexKeys, incomingMemberships)
+			[...kept].every(([indexKey, { records, metadata }]) =>
+				deepEqual(memberships.get(indexKey), {
+					records,
+					nullValue: metadata?.nullValue === true
+				})
+			)
 		) {
 			this.#offline?.answered(key);
 		}
 		if (source === 'live') {
 			this.#operations.advance(key);
-		}
-		if (source !== 'live' && sourceSwitched) {
-			this.#live.restartLive(key);
-		}
-		if (source === 'live') {
-			this.#live.fenceLive(
-				key,
-				fencedIndexKeys !== undefined && !sharedMembershipAdmitted
-					? fencedIndexKeys
-					: undefined
-			);
-		}
-		if (writeIndexes) {
-			this.#live.reopenFencedBy(
-				key,
-				summary.indexKeys.filter((indexKey) => !keptIndexKeys.has(indexKey))
-			);
-		} else if (source === 'network' && !snapshot.indexesComparable && disposition === 'lower') {
-			this.#live.overtaken(key);
-		}
-		if (behind) {
-			// If the operation has a stream itself, its next frame would be fenced too.
-			this.#live.fenceLive(key, heldIndexKeys);
-			this.#live.restartFenced(key);
-		}
-		if (source === 'live' && sharedDisposition.restart) {
-			// This receiver began before a shared owner retired, or before a query
-			// answered. Its buffered frame stays fenced, but a fresh receiver starts
-			// after that boundary and can obtain an authoritative replacement
-			// without polling.
-			this.#live.restartFenced(key);
+			this.#live.heard(key, memberships);
+		} else {
+			if (sourceSwitched) this.#live.restartLive(key);
+			if (overtaken) this.#live.overtaken(key);
+			else this.#live.answered(key, shared.unordered, memberships);
 		}
 		this.#authority.commit(staged);
 		this.#live.resumeLive();
@@ -1340,7 +1245,7 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 						index: indexKey,
 						decision:
 							!writeIndexes ||
-							!snapshot.indexesComparable ||
+							!indexesComparable ||
 							disposition === 'incomparable'
 								? ('revalidate' as const)
 								: staleReason === undefined
@@ -1422,34 +1327,6 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 
 	rejectOptimisticLayer(id: string): boolean {
 		return this.#optimistic.reject(id);
-	}
-
-	#membershipsMatch(
-		indexKeys: Iterable<string>,
-		incoming: ReplicaIndexMemberships
-	): boolean {
-		return this.#engine.readConfirmed((reader) => {
-			for (const indexKey of indexKeys) {
-				const membership = incoming.get(indexKey);
-				const current = reader.index(indexKey);
-				if (
-					membership === undefined ||
-					membership === null ||
-					current === undefined ||
-					!current.complete ||
-					(current.staleRevision !== undefined &&
-						compareDistributedDecimal(current.staleRevision, current.revision) > 0) ||
-					(current.metadata?.nullValue === true) !== membership.nullValue ||
-					current.records.length !== membership.records.length ||
-					current.records.some(
-						(record, ordinal) => record !== membership.records[ordinal]
-					)
-				) {
-					return false;
-				}
-			}
-			return true;
-		});
 	}
 
 	tombstoneRecord(

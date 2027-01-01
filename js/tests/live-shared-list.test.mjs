@@ -2,10 +2,10 @@
  * Live queries beside other queries of their list, in `snapshot` mode
  * (docs/live-query-delivery.md). No change is missed, and what it costs is bounded:
  *
- * 1. A stream whose frame differs from what a query was answered later begins anew, but
- *    not twice within a second.
- * 2. A query that is asked for because a row of another's list lacks something for it
- *    completes that row, and leaves the list to the stream that brings it.
+ * 1. Each frame of an open stream writes the lists that it has.
+ * 2. An answer leaves a list that an open stream brings, and completes its rows.
+ * 3. A stream that says nothing for five seconds of what an answer says is taken for lost,
+ *    once.
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -156,45 +156,131 @@ test('nor does an answer from before a frame, if another one has said the same a
 	right(page, 'titles', 'states', 'dates');
 });
 
-/** A page whose stream began anew for row 3, and waits until it may for row 4. */
-async function waiting() {
+test('an answer leaves the list that a stream brings, and its row is whole once the stream has it', async () => {
+	const page = sharedLists(QUERIES, { latency: { frame: 200 } });
+	page.rows = rows('1', '2');
+	page.show('titles');
+	const other = page.show('states', false);
+	await page.scheduler.advance(SECOND);
+	page.commit((all) => add('3')(edit('1', { done: 'yes' })(all)));
+	void other.refresh();
+	await page.scheduler.advance(100);
+	assert.equal(page.ids('states'), '1,2');
+	assert.equal(page.shown('states').rows[0].done, 'yes');
+	assert.equal(other.get().status, 'ready');
+	await page.scheduler.advance(MINUTE);
+	right(page, 'titles', 'states');
+	assert.deepEqual(page.cost(), { requests: 3, streams: 1 });
+});
+
+test('an answer makes a list good again that was stale, with the rows of the stream', async () => {
+	const page = sharedLists(QUERIES, { latency: { frame: 200 } });
+	page.rows = rows('1', '2');
+	const live = page.show('titles');
+	page.show('states', false);
+	await page.scheduler.advance(SECOND);
+	page.commit(add('3'));
+	page.replica.markIndexStale({ field: 'todos', arguments: { list: 'all' } }, 'by hand');
+	await page.scheduler.advance(100);
+	assert.equal(live.get().status, 'ready');
+	assert.equal(page.ids('titles'), '1,2');
+	await page.scheduler.advance(MINUTE);
+	right(page, 'titles', 'states');
+});
+
+test('two live queries change a list no more often than their streams say something', async () => {
+	// The frames of one come long after those of the other.
+	const page = sharedLists(QUERIES, { latency: (which, name) => (name === 'states' ? 300 : 10) });
+	page.rows = rows('1', '2');
+	const live = page.show('titles');
+	page.show('states');
+	await page.scheduler.advance(SECOND);
+	const shown = [page.ids('titles')];
+	live.subscribe(() => page.ids('titles') !== shown.at(-1) && shown.push(page.ids('titles')));
+	for (const id of ['3', '4', '5', '6']) {
+		page.commit(add(id));
+		await page.scheduler.advance(100);
+	}
+	await page.scheduler.advance(TEN_MINUTES);
+	right(page, 'titles', 'states');
+	assert.ok(shown.length > 5, 'an older frame has put rows back');
+	assert.ok(shown.length <= 1 + 2 * 4, `lists in turn: ${shown.join(' ')}`);
+});
+
+test('a command that asks for a list shows what it was answered, whatever the stream says', async () => {
+	const page = sharedLists(QUERIES);
+	page.rows = rows('1', '2');
+	page.show('titles');
+	page.show('states', false);
+	await page.scheduler.advance(SECOND);
+	page.stream = () => 'silent';
+	page.commit(remove('1'));
+	const before = page.cost();
+	await Promise.all([
+		page.replica.revalidate({ dependencies: ['todos'], models: [], relationships: [] }),
+		page.scheduler.advance(SECOND / 10)
+	]);
+	right(page, 'titles', 'states');
+	// Of each query one request, and the stream, which may be behind, begins anew.
+	assert.deepEqual(page.cost(), { requests: before.requests + 2, streams: before.streams + 1 });
+});
+
+/** A page whose stream says nothing of row 3, which `states` was answered. */
+async function silent() {
 	const page = sharedLists(QUERIES);
 	page.rows = rows('1', '2');
 	page.show('titles');
 	const other = page.show('states', false);
 	await page.scheduler.advance(SECOND);
-	for (const id of ['3', '4']) {
-		void other.refresh();
-		await page.scheduler.advance(50);
-		page.commit(add(id));
-		await page.scheduler.advance(100);
-	}
-	assert.equal(page.streams.length, 2);
-	assert.equal(page.ids('titles'), '1,2,3');
+	page.stream = () => 'silent';
+	page.commit(add('3'));
+	void other.refresh();
+	await page.scheduler.advance(4 * SECOND);
+	assert.equal(page.ids('titles'), '1,2');
+	assert.deepEqual(page.cost(), { requests: 3, streams: 1 });
 	return page;
 }
 
-test('a stream that waits to begin anew does so', async () => {
-	const page = await waiting();
-	await page.scheduler.advance(SECOND);
-	assert.equal(page.streams.length, 3);
+test('a stream that says nothing for five seconds of what an answer says is taken for lost', async () => {
+	const page = await silent();
+	await page.scheduler.advance(1_100);
 	right(page, 'titles', 'states');
+	assert.deepEqual(page.cost(), { requests: 4, streams: 2 });
+	await page.scheduler.advance(TEN_MINUTES);
+	assert.deepEqual(page.cost(), { requests: 4, streams: 2 });
 });
 
-test('but not if a frame comes meanwhile that says what the list has', async () => {
-	const page = await waiting();
-	page.commit(add('5'));
-	page.show('dates', false);
+test('but not if it has said so meanwhile', async () => {
+	const page = await silent();
+	page.stream = () => 'whole';
+	page.commit(edit('1', { title: 'new' }));
+	await page.scheduler.advance(TEN_MINUTES);
+	right(page, 'titles', 'states');
+	assert.deepEqual(page.cost(), { requests: 3, streams: 1 });
+});
+
+test('nor while it says something, and once if it says the same as before after that', async () => {
+	const page = sharedLists(NEVER);
+	page.rows = rows('1', '2', '3');
+	page.show('titles');
+	page.show('states', false);
+	for (let at = 1; at <= 10; at += 1) {
+		await page.scheduler.advance(3 * SECOND);
+		page.commit(edit('3', { title: `title ${at}` }));
+	}
+	assert.equal(page.streams.length, 1);
+	await page.scheduler.advance(6 * SECOND);
+	assert.equal(page.streams.length, 2);
+	void page.watches.states.refresh();
 	await page.scheduler.advance(MINUTE);
 	assert.equal(page.streams.length, 2);
-	right(page, 'titles', 'states', 'dates');
 });
 
 test('nor if the page no longer shows its query', async () => {
-	const page = await waiting();
+	const page = await silent();
 	page.watches.titles.destroy();
 	await page.scheduler.advance(MINUTE);
-	assert.equal(page.streams.length, 2);
+	assert.deepEqual(page.cost(), { requests: 3, streams: 1 });
 });
 
 test('nor if the service has ended it for good', async () => {
@@ -202,30 +288,27 @@ test('nor if the service has ended it for good', async () => {
 		(observer) => observer.error(new GraphqlWsError('FORBIDDEN', false)),
 		(observer) => observer.complete()
 	]) {
-		const page = await waiting();
+		const page = await silent();
 		end(page.streams.at(-1).observer);
 		await page.scheduler.advance(MINUTE);
-		assert.equal(page.streams.length, 2);
+		assert.equal(page.streams.length, 1);
 	}
 });
 
-test('nor before its time if it is lost meanwhile', async () => {
-	const page = await waiting();
+test('nor a second time if it is lost meanwhile', async () => {
+	const page = await silent();
+	page.stream = () => 'whole';
 	page.streams.at(-1).observer.error(new GraphqlWsError('the socket is lost', true));
-	await page.scheduler.advance(900);
-	assert.equal(page.streams.length, 2);
 	await page.scheduler.advance(MINUTE);
-	assert.equal(page.streams.length, 3);
 	right(page, 'titles', 'states');
+	assert.equal(page.streams.length, 2);
 });
 
-test('and it waits with one timer, whatever comes meanwhile', async () => {
-	const page = await waiting();
+test('and it waits with one timer', async () => {
+	const page = await silent();
 	const timers = page.scheduler.waiting;
-	page.commit(add('5'));
+	void page.watches.states.refresh();
 	await page.scheduler.advance(100);
-	assert.equal(page.scheduler.waiting, timers);
-	page.streams.at(-1).observer.error(new GraphqlWsError('the socket is lost', true));
 	assert.equal(page.scheduler.waiting, timers);
 });
 
@@ -361,18 +444,17 @@ test('an answer that fails takes no rows away that a stream brings, and is asked
 	);
 	page.rows = rows('1', '2');
 	const live = page.show('titles');
-	const other = page.show('states', false);
+	page.show('states', false);
 	await page.scheduler.advance(SECOND);
 	const shown = new Set();
 	live.subscribe(({ data }) => shown.add(data.todos?.length));
 	page.http = (name) => (name === 'titles' ? 'failed' : 'whole');
 	page.commit(add('3'));
-	void other.refresh();
+	void live.refresh();
 	await page.scheduler.advance(MINUTE);
 	assert.deepEqual([...shown], [2, 3]);
 	right(page, 'titles', 'states');
-	// Two first ones, the refresh, and the one that failed.
-	assert.equal(page.cost().requests, 4);
+	assert.equal(page.cost().requests, 4, 'two first ones, the refresh, and `done` of row 3');
 });
 
 test('a stored copy is not dated by an answer of which it does not have the rows', async () => {
@@ -399,13 +481,11 @@ test('a stored copy is not dated by an answer of which it does not have the rows
 	const before = copy();
 	assert.equal(before.rows, 2);
 	service.write('ada', 'todos', '3');
-	frame(); // It differs, so the stream begins anew.
-	await world.settle();
 	frame();
 	// The stream has not said so when `states` is asked for, for what it lacks of row 3.
 	service.write('ada', 'todos', '4');
 	await world.advance(SECOND);
-	assert.deepEqual(page.requests.map(({ artifact }) => artifact.id.slice(6)), ['all', 'all', 'states', 'all', 'states']);
+	assert.deepEqual(page.requests.map(({ artifact }) => artifact.id.slice(6)), ['all', 'all', 'states', 'states']);
 	assert.deepEqual(copy(), { rows: 3, confirmedAt: before.confirmedAt });
 	frame();
 	await world.advance(SECOND);
@@ -435,23 +515,6 @@ for (const [what, mode, live] of [
 		assert.equal(page.ids('states'), '1,2,3,4');
 	});
 }
-
-test('what a query only completes has no other stream begin anew', async () => {
-	const page = sharedLists({ ...NEVER, dates: QUERIES.dates });
-	page.rows = rows('3', '4');
-	page.show('titles');
-	page.show('states');
-	await page.scheduler.advance(SECOND);
-	page.show('dates', false);
-	page.commit(add('1'));
-	await page.scheduler.advance(MINUTE);
-	const { requests, streams } = page.cost();
-	page.commit(add('5'));
-	await page.scheduler.advance(MINUTE);
-	// The frame of one of the two has the other begin anew, and the answer does not.
-	assert.deepEqual(page.cost(), { requests: requests + 2, streams: streams + 1 });
-	right(page, 'dates');
-});
 
 test('a query has its rows while the live one beside it fails', async () => {
 	const page = sharedLists(QUERIES);
@@ -521,29 +584,6 @@ test('refresh() shows what it was answered, also if no frame came with that', as
 	assert.equal(page.ids('titles'), '1,2,3');
 });
 
-test('and if the query was being asked for already, for a row that it lacks', async () => {
-	const page = sharedLists(
-		{ ...QUERIES, again: QUERIES.titles },
-		{ latency: (which, name) => (which === 'there' && name === 'states' ? 200 : 10) }
-	);
-	page.rows = rows('1', '2');
-	page.show('titles');
-	await page.scheduler.advance(SECOND);
-	const other = page.show('states', false);
-	await page.scheduler.advance(SECOND);
-	page.stream = () => 'silent';
-	page.commit(add('3'));
-	// It brings the row without what `states` has of it.
-	page.show('again', false).refresh();
-	await page.scheduler.advance(100);
-	assert.equal(other.get().complete, false);
-	assert.equal(other.get().fetching, true);
-	page.commit(add('4'));
-	void other.refresh();
-	await page.scheduler.advance(MINUTE);
-	assert.equal(page.ids('states'), '1,2,3,4');
-});
-
 test('a list of two live queries that was marked stale is asked for, and is ready', async () => {
 	const page = sharedLists(QUERIES);
 	page.rows = rows('1', '2');
@@ -587,15 +627,15 @@ test('beside another query each change costs one request, and no stream', async 
 	const { commits, requests, streams } = await tenMinutes(page, 500);
 	right(page, 'titles', 'states');
 	assert.ok(requests <= commits, `${requests} requests for ${commits} changes`);
-	assert.equal(streams, 1, 'the first change has the stream begun anew, and no other');
+	assert.equal(streams, 0);
 });
 
-for (const [what, queries, latency, least, most] of [
-	['', QUERIES, {}, 300, 601],
-	[', and not at all if its frames are only slow', QUERIES, { frame: 400 }, 0, 1],
-	[', nor more if it never agrees with the other query', NEVER, {}, 300, 601]
+for (const [what, queries, latency] of [
+	['', QUERIES, {}],
+	[', nor if its frames are slow', QUERIES, { frame: 400 }],
+	[', nor if it never agrees with the other query', NEVER, {}]
 ]) {
-	test(`beside a query that is asked for all the time a stream begins anew once a second at most${what}`, async () => {
+	test(`beside a query that is asked for all the time no stream begins anew while it says something${what}`, async () => {
 		const page = sharedLists(queries, { latency });
 		page.rows = rows('1', '2');
 		page.show('titles');
@@ -603,9 +643,10 @@ for (const [what, queries, latency, least, most] of [
 		await page.scheduler.advance(SECOND);
 		const { commits, requests, streams } = await tenMinutes(page, 500, () => void other.refresh());
 		if (queries === QUERIES) right(page, 'titles', 'states');
-		// The page asks each time, and for a row that came without a field each query may once.
-		assert.ok(requests <= 3 * commits, `${requests} requests for ${commits} changes`);
-		assert.ok(streams >= least && streams <= most, `${streams} streams in ten minutes`);
+		// The page asks each time, and for a row that came without a field the query may once.
+		assert.ok(requests <= 2 * commits, `${requests} requests for ${commits} changes`);
+		// Once it says nothing more, one that never agrees is taken for lost.
+		assert.equal(streams, queries === QUERIES ? 0 : 1);
 	});
 }
 
@@ -617,7 +658,7 @@ test('nor do two live queries cost more that never agree', async () => {
 	await page.scheduler.advance(SECOND);
 	const { commits, requests, streams } = await tenMinutes(page, 250);
 	assert.ok(requests <= 2 * commits, `${requests} requests for ${commits} changes`);
-	assert.ok(streams <= 2 * 601, `${streams} streams in ten minutes`);
+	assert.ok(streams <= 2, `${streams} streams in ten minutes`);
 	const before = page.cost();
 	await page.scheduler.advance(TEN_MINUTES);
 	assert.deepEqual(page.cost(), before, 'and nothing once nothing changes');
@@ -733,9 +774,11 @@ test('at random: queries that never agree come to rest, if one of them at most i
 			page.show(name, live.has(name));
 			await page.scheduler.advance(below(random, 1_500));
 		}
-		await page.scheduler.advance(10 * SECOND);
+		await page.scheduler.advance(MINUTE);
 		const before = page.cost();
-		assert.ok(before.requests + before.streams <= 30, `seed ${seed}: ${JSON.stringify(before)}`);
+		// Each stream is taken for lost once at most for what each other query is answered.
+		assert.ok(before.streams <= live.size * names.length, `seed ${seed}: ${before.streams} streams`);
+		assert.ok(before.requests <= 30, `seed ${seed}: ${before.requests} requests`);
 		await page.scheduler.advance(TEN_MINUTES);
 		assert.deepEqual(page.cost(), before, `seed ${seed}`);
 	}

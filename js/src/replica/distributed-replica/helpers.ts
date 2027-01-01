@@ -112,23 +112,23 @@ export function prepareRecordEvidence(
 }
 
 /**
- * Membership a result would write for one index: normalized record keys in
- * response order. `null` means it cannot be established from the response
- * alone (blocked by errors, missing, embedded, or without record evidence).
+ * What a result says of one index: normalized record keys in response order.
+ * `null` means that it failed or is missing.
  */
-type ReplicaIndexMembership = {
+export type ReplicaIndexMembership = {
 	readonly records: readonly string[];
 	readonly nullValue: boolean;
+	/** Its rows are the operation's own, without a key, so `records` has what they say. */
+	readonly embedded?: true;
 };
 
 export type ReplicaIndexMemberships = Map<string, ReplicaIndexMembership | null>;
 
 function recordMembership(
-	memberships: ReplicaIndexMemberships | undefined,
+	memberships: ReplicaIndexMemberships,
 	key: string,
 	membership: ReplicaIndexMembership | null
 ): void {
-	if (memberships === undefined) return;
 	const previous = memberships.get(key);
 	if (previous === undefined) {
 		memberships.set(key, membership);
@@ -146,17 +146,17 @@ function recordMembership(
 	}
 }
 
-export function replicaResultIndexKeys<
+/** What a result says of each index that it has. */
+export function replicaResultMemberships<
 	TData,
 	TVariables extends GraphqlVariables
 >(
 	artifact: ReplicaOperationArtifact<TData, TVariables>,
 	variables: TVariables,
 	envelope: ReplicaResultEnvelope<TData>,
-	snapshot: DistributedQuerySnapshot,
-	memberships?: ReplicaIndexMemberships
-): ReadonlySet<string> {
-	const keys = new Set<string>();
+	snapshot: DistributedQuerySnapshot
+): ReplicaIndexMemberships {
+	const memberships: ReplicaIndexMemberships = new Map();
 	if (
 		envelope.data === undefined ||
 		envelope.data === null ||
@@ -165,7 +165,7 @@ export function replicaResultIndexKeys<
 			(error) => !Array.isArray(error.path) || error.path.length === 0
 		)
 	) {
-		return keys;
+		return memberships;
 	}
 	const errorPaths = (envelope.errors ?? []).flatMap((error) =>
 		Array.isArray(error.path) && error.path.length > 0
@@ -190,7 +190,6 @@ export function replicaResultIndexKeys<
 				root.coverage
 			)
 		});
-		keys.add(rootKey);
 		if (
 			resultPathBlocked(errorPaths, rootPath) ||
 			!Object.prototype.hasOwnProperty.call(
@@ -218,11 +217,10 @@ export function replicaResultIndexKeys<
 			variables,
 			errorPaths,
 			evidencePaths,
-			keys,
 			memberships
 		);
 	}
-	return keys;
+	return memberships;
 }
 
 function collectResultBranchIndexKeys(
@@ -234,8 +232,7 @@ function collectResultBranchIndexKeys(
 	variables: GraphqlVariables,
 	errorPaths: readonly (readonly (string | number)[])[],
 	evidencePaths: ReadonlySet<string>,
-	keys: Set<string>,
-	memberships?: ReplicaIndexMemberships
+	memberships: ReplicaIndexMemberships
 ): void {
 	if (value === null) {
 		recordMembership(
@@ -249,6 +246,10 @@ function collectResultBranchIndexKeys(
 		recordMembership(memberships, enclosingIndexKey, null);
 		return;
 	}
+	const embedded = (): ReplicaIndexMembership | null =>
+		resultPathHasErrors(errorPaths, path)
+			? null
+			: { records: [JSON.stringify(value)], nullValue: false, embedded: true };
 	if (selection.cardinality === 'one') {
 		const recordKey = collectResultObjectIndexKeys(
 			artifactId,
@@ -260,13 +261,14 @@ function collectResultBranchIndexKeys(
 			variables,
 			errorPaths,
 			evidencePaths,
-			keys,
 			memberships
 		);
 		recordMembership(
 			memberships,
 			enclosingIndexKey,
-			recordKey === undefined ? null : { records: [recordKey], nullValue: false }
+			recordKey === undefined
+				? embedded()
+				: { records: [recordKey], nullValue: false }
 		);
 		return;
 	}
@@ -291,7 +293,6 @@ function collectResultBranchIndexKeys(
 			variables,
 			errorPaths,
 			evidencePaths,
-			keys,
 			memberships
 		);
 		if (recordKey === undefined) certain = false;
@@ -300,7 +301,7 @@ function collectResultBranchIndexKeys(
 	recordMembership(
 		memberships,
 		enclosingIndexKey,
-		certain ? { records, nullValue: false } : null
+		certain ? { records, nullValue: false } : embedded()
 	);
 }
 
@@ -314,8 +315,7 @@ function collectResultObjectIndexKeys(
 	variables: GraphqlVariables,
 	errorPaths: readonly (readonly (string | number)[])[],
 	evidencePaths: ReadonlySet<string>,
-	keys: Set<string>,
-	memberships?: ReplicaIndexMemberships
+	memberships: ReplicaIndexMemberships
 ): string | undefined {
 	if (resultPathBlocked(errorPaths, path) || !isReplicaResultObject(value)) {
 		return undefined;
@@ -377,7 +377,6 @@ function collectResultObjectIndexKeys(
 				member.coverage
 			)
 		});
-		keys.add(branchKey);
 		if (
 			resultPathBlocked(errorPaths, branchPath) ||
 			!Object.prototype.hasOwnProperty.call(value, member.responseKey)
@@ -402,7 +401,6 @@ function collectResultObjectIndexKeys(
 			variables,
 			errorPaths,
 			evidencePaths,
-			keys,
 			memberships
 		);
 	}
@@ -504,12 +502,13 @@ export function indexSemanticLayer(
 }
 
 /**
- * A base writer that leaves `keys` alone: those indexes stay with their
- * independent owner (an admitted live stream or later query).
+ * A writer for an answer that takes the rows of the `kept` indexes from what is
+ * there, as open streams said it. An answer without such an index changes nothing
+ * of it.
  */
-export function skipIndexWrites(
+export function keepMemberships(
 	writer: BaseCacheWriter,
-	keys: ReadonlySet<string>
+	kept: ReadonlyMap<string, CacheIndex>
 ): BaseCacheWriter {
 	return {
 		recordClock: (key) => writer.recordClock(key),
@@ -517,11 +516,28 @@ export function skipIndexWrites(
 		tombstoneRecord: (key, revision, incarnation) =>
 			writer.tombstoneRecord(key, revision, incarnation),
 		discardRecord: (key) => writer.discardRecord(key),
-		writeIndex: (write) => !keys.has(write.key) && writer.writeIndex(write),
+		writeIndex: (write) => {
+			const index = kept.get(write.key);
+			if (index === undefined) return writer.writeIndex(write);
+			return (
+				write.complete === true &&
+				writer.writeIndex({
+					...write,
+					records: index.records.filter(
+						(record) => writer.recordClock(record)?.tombstoned !== true
+					),
+					metadata: {
+						...write.metadata!,
+						coverage: index.metadata!.coverage,
+						nullValue: index.metadata!.nullValue === true
+					}
+				})
+			);
+		},
 		markIndexStale: (key, reason, revision) =>
-			!keys.has(key) && writer.markIndexStale(key, reason, revision),
+			!kept.has(key) && writer.markIndexStale(key, reason, revision),
 		deleteIndex: (key, revision) =>
-			!keys.has(key) && writer.deleteIndex(key, revision)
+			!kept.has(key) && writer.deleteIndex(key, revision)
 	};
 }
 
