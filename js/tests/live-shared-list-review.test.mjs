@@ -1,9 +1,9 @@
 /**
  * What a review of "live queries beside other queries of their list" found
  * (docs/live-query-delivery.md, js/tests/live-shared-list.test.mjs). Each test fails on
- * the version that was reviewed (63e18a834) and is skipped with its finding named; run
- * them with REVIEW=1. "New" is what 05464d5f4, which that version is made from, does
- * right, and "before" what it does wrong too.
+ * the version that was reviewed: 1 to 4 on 63e18a834, and 5 to 8 on ac1335cc6. "New" is
+ * what 05464d5f4, which those versions are made from, does right, and "before" what it
+ * does wrong too.
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -13,8 +13,6 @@ import { FakeScheduler } from './fixtures/game-harness.mjs';
 import { add, remove, sharedLists } from './fixtures/shared-lists.mjs';
 import { Todos, wireFrame } from './fixtures/replica-todos.mjs';
 
-const finding = (name) => ({ skip: process.env.REVIEW ? false : name });
-
 const SECOND = 1_000;
 const MINUTE = 60 * SECOND;
 
@@ -23,7 +21,7 @@ const right = (page, ...names) => {
 	for (const name of names) assert.deepEqual(page.shown(name), page.fresh(name), name);
 };
 
-/* 1 (new, repaired since). An answer that completes a live query with more than one list was not taken in. */
+/* 1 (new). An answer that completes a live query with more than one list was not taken in. */
 
 /** `titles` has a list in each row, and its last field is the one that fails in part. */
 const NESTED = {
@@ -107,9 +105,7 @@ test('a live query with a list in each row shows a row that another brought whil
 	right(page, 'titles');
 });
 
-/* 2. Live queries whose frames have an order, but not with the other query's answer. */
-
-const ORDERED = '2 (before): a resumable live query never shows new rows beside some queries';
+/* 2 (before). Live queries whose frames have an order, but not with the other query's answer. */
 
 /**
  * `titles` and `states`, two queries of one list. `index(name)` has the projectors that a
@@ -202,7 +198,7 @@ for (const [what, index] of [
 	],
 	['whose answers are in snapshot mode', (name) => (name === 'titles' ? ['todos'] : undefined)]
 ]) {
-	test(`a resumable live query shows a new row beside a query ${what}`, finding(ORDERED), async () => {
+	test(`a resumable live query shows a new row beside a query ${what}`, async () => {
 		const page = service({ index });
 		page.show('titles', true);
 		await page.scheduler.advance(SECOND);
@@ -214,9 +210,9 @@ for (const [what, index] of [
 	});
 }
 
-/* 3. What a live query shows while a part of its frames fails. */
+/* 3 (before). What a live query shows while a part of its frames fails. */
 
-test('a live query beside another one shows what changed if a part of the frame failed', finding('3 (before): a frame that failed in part is refused, and the query not asked for'), async () => {
+test('a live query beside another one shows what changed if a part of the frame failed', async () => {
 	const page = sharedLists({ titles: { fields: ['date', 'title'] }, states: { fields: ['done'] } });
 	page.rows = rows('1', '2');
 	page.show('titles');
@@ -231,9 +227,9 @@ test('a live query beside another one shows what changed if a part of the frame 
 	assert.equal(page.ids('titles'), '1,3');
 });
 
-/* 4. What a query leaves that the page no longer shows. */
+/* 4 (before). What a query leaves that the page no longer shows. */
 
-test('a live query shows its rows all the time after another query of the list was closed', finding('4 (before): a list goes with the query that wrote it last, and is asked for again'), async () => {
+test('a live query shows its rows all the time after another query of the list was closed', async () => {
 	const page = sharedLists({ titles: { fields: ['title'] }, states: { fields: ['done'] } });
 	page.rows = rows('1', '2');
 	const live = page.show('titles');
@@ -248,12 +244,10 @@ test('a live query shows its rows all the time after another query of the list w
 });
 
 /*
- * 5. Two live queries that have two lists in common. If each comes to own one of the two, a
- * frame that changes both is refused for what the other query owns, in both, whatever comes.
+ * 5 (new). Two live queries that have two lists in common. If each comes to own one of the
+ * two, a frame that changes both is refused for what the other query owns, in both,
+ * whatever comes.
  */
-
-const FROZEN =
-	'5 (new): two live queries refuse each other\'s lists for good, and show no change any more';
 
 /** Every row is in both lists. */
 const TWO = {
@@ -265,7 +259,7 @@ for (const [how, what] of [
 	['partly', 'in part'],
 	['failed', 'without one of them']
 ]) {
-	test(`two live queries of two lists show later rows after one frame failed ${what}`, finding(FROZEN), async () => {
+	test(`two live queries of two lists show later rows after one frame failed ${what}`, async () => {
 		const page = sharedLists(TWO);
 		page.rows = rows('1', '2');
 		page.show('titles');
@@ -297,7 +291,7 @@ for (const [what, before, event] of [
 		(page) => page.replica.markIndexStale({ field: 'todos', arguments: { list: 'all' } }, 'by hand')
 	]
 ]) {
-	test(`two live queries with a list in each row show later rows after ${what}`, finding(FROZEN), async () => {
+	test(`two live queries with a list in each row show later rows after ${what}`, async () => {
 		const page = sharedLists(
 			{
 				other: { fields: ['title'] },
@@ -328,12 +322,11 @@ for (const [what, before, event] of [
 }
 
 /*
- * 6. A row that comes and goes before a stream reads again. The stream has nothing to say of
- * it then, as the origin's does not, which waits up to 100 ms for more changes. If an answer
- * brought the row meanwhile, only a stream that begins anew takes it away.
+ * 6 (new, and before if the other query has the same fields). A row that comes and goes
+ * before a stream reads again. The stream has nothing to say of it then, as the origin's
+ * does not, which waits up to 100 ms for more changes. If an answer brought the row
+ * meanwhile, only a stream that begins anew takes it away.
  */
-
-const LEFT = 'a live query shows a row for good that was gone before its stream read again';
 
 /** A row is there for 50 ms, in which `ask` asks for a query. */
 async function passing(queries, ask) {
@@ -349,29 +342,29 @@ async function passing(queries, ask) {
 	assert.deepEqual([page.ids('live'), page.shown('live').status], ['1,2', 'ready']);
 }
 
-for (const [fields, other, origin] of [
-	[['notes', 'title'], ['done'], 'new'],
-	[['title'], ['done'], 'new'],
-	[['title'], ['done', 'title'], 'before']
+for (const [fields, other] of [
+	[['notes', 'title'], ['done']],
+	[['title'], ['done']],
+	[['title'], ['done', 'title']]
 ]) {
-	test(`a live query of ${fields} does not keep a row that another one of ${other} found in passing`, finding(`6 (${origin}): ${LEFT}`), () =>
+	test(`a live query of ${fields} does not keep a row that another one of ${other} found in passing`, () =>
 		passing({ live: { fields }, other: { fields: other } }, (page) => page.show('other', false))
 	);
 }
 
-test('a live query with a list in each row does not keep a row that it found in passing', finding(`6 (new): ${LEFT}`), () =>
+test('a live query with a list in each row does not keep a row that it found in passing', () =>
 	passing({ live: { fields: ['notes', 'title'] } }, (page) =>
 		page.replica.markIndexStale({ field: 'todos', arguments: { list: 'all' } }, 'by hand')
 	)
 );
 
-/* 7. An answer of two lists, one of which a frame wrote while the query was asked for. */
+/* 7 (new). An answer of two lists, one of which a frame wrote while the query was asked for. */
 
 for (const [what, ask] of [
 	['that refresh() brought', (page) => void page.watches.states.refresh()],
 	['that it was asked for to complete a row', (page) => void page.watches.again.refresh()]
 ]) {
-	test(`a query of two lists shows a row in both of them ${what}`, finding('7 (new): an answer that a frame overtakes in one list is refused in the other too'), async () => {
+	test(`a query of two lists shows a row in both of them ${what}`, async () => {
 		const page = sharedLists(
 			{
 				titles: { fields: ['title'] },
@@ -393,9 +386,9 @@ for (const [what, ask] of [
 	});
 }
 
-/* 8. A live query is not asked for again if an answer to another one overtook its own. */
+/* 8 (new). A live query is not asked for again if an answer to another one overtook its own. */
 
-test('a live query has its rows after one frame of each query failed', finding('8 (new): a live query whose answer came too late is not asked for again'), async () => {
+test('a live query has its rows after one frame of each query failed', async () => {
 	const page = sharedLists(
 		{ titles: { fields: ['title'] }, states: { fields: ['done'] }, notes: { fields: ['notes', 'date'] } },
 		{ latency: { frame: 200 } }
