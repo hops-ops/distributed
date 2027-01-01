@@ -10,7 +10,7 @@
 
 use crate::attack;
 use crate::client::Failure;
-use crate::stage::{elsewhere, load, Case, Stage, CASES};
+use crate::stage::{elsewhere, load, Case, Stage, CASES, ENTRIES};
 use crate::system::drop_database;
 use crate::world::Dialect;
 use rand::{rngs::StdRng, seq::SliceRandom, Rng, SeedableRng};
@@ -39,10 +39,12 @@ pub struct Options {
     pub gateway: bool,
     /// Whether another user watches the same tables and may see every row.
     pub kept: bool,
-    /// Whether an attacker's own commits come from a second process.
+    /// Whether the user's own commits come from a second process.
     pub second: bool,
     pub attack: Option<String>,
-    /// How many patterns an attacker's dear read has, or how many reads.
+    /// How many reads an attacker has beside the one, if it takes more.
+    pub reads: usize,
+    /// How many patterns an attacker's dear read has.
     pub weight: usize,
     /// The bytes of each text that the dear read looks through.
     pub body: usize,
@@ -54,10 +56,46 @@ pub async fn run(options: &Options) -> Result<(), Failure> {
     let name = format!("t{}", options.seed);
     let done = match &options.attack {
         Some(attack) => attack::run(options, &name, attack).await,
+        None if options.cases[0].starts_with("new-") => entries(options, &name).await,
         None => trials(options, &name).await,
     };
     drop_database(options.dialect, &options.container, &name).await;
     done
+}
+
+/// The time from a commit that lets a row into what the user sees until the
+/// frame that shows it. The commit that takes it out again is not timed.
+async fn entries(options: &Options, name: &str) -> Result<(), Failure> {
+    let mut rng = StdRng::seed_from_u64(options.seed);
+    let entry = |name: &String| ENTRIES.iter().find(|entry| entry.name == name);
+    let entries: Vec<_> = options.cases.iter().filter_map(entry).collect();
+    let queries: Vec<String> = entries
+        .iter()
+        .map(|entry| entry.watches.to_owned())
+        .collect();
+    let mut stage = Stage::open(options, name, &queries).await?;
+    let mut plan: Vec<_> = (0..options.trials).flat_map(|_| &entries).collect();
+    plan.shuffle(&mut rng);
+    let file = options.folder.join("trials.jsonl");
+    let mut out = std::io::BufWriter::new(std::fs::File::create(file)?);
+    println!("{} trials into {}", plan.len(), options.folder.display());
+    for (number, entry) in plan.into_iter().enumerate() {
+        let note = format!("n{number}");
+        let quiet = rng.gen_range(options.quiet.0..=options.quiet.1);
+        stage.sleep_until(stage.now() + quiet).await;
+        let strays = stage.strays();
+        let own = stage.commit_by(true, (entry.enters)(&note)).await?;
+        let (seen, told) = stage.seen(&note).await?;
+        let line = json!({ "policy": entry.name, "happening": "nothing", "probe": "frame",
+            "delay": 0, "us": ((seen - own[0]) * 1000.0) as u64, "strays": strays,
+            "told": told, "happened": [own[0], own[0]], "own": own, "seen": seen,
+            "load": load() });
+        writeln!(out, "{line}")?;
+        stage.commit_by(true, (entry.leaves)()).await?;
+        stage.any().await?;
+    }
+    out.flush()?;
+    Ok(())
 }
 
 pub fn case(name: &str) -> Result<&'static Case, Failure> {
@@ -114,7 +152,8 @@ async fn trials(options: &Options, name: &str) -> Result<(), Failure> {
             let [began, ended] = stage.query(case.watches).await?;
             ([began, began], ended)
         } else {
-            let own = stage.commit((case.own)(&mut rng, &note)).await?;
+            let write = (case.own)(&mut rng, &note);
+            let own = stage.commit_by(true, vec![write]).await?;
             let (seen, before) = stage.seen(&note).await?;
             told += before;
             (own, seen)

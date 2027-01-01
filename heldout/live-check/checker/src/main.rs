@@ -91,7 +91,8 @@ async fn start() -> Result<(), Failure> {
             kept: get("keeper", "yes") == "yes",
             second: get("writer", "origin") == "second",
             attack,
-            weight: get("weight", "32").parse()?,
+            reads: get("reads", "16").parse()?,
+            weight: get("weight", "40").parse()?,
             body: get("body", "20").parse()?,
         };
         return timing::run(&options).await;

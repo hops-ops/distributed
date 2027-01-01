@@ -5,16 +5,21 @@
 //!
 //! - `edge`: their own change right around a tick. An execution that a denied
 //!   commit caused shows what is committed just after the tick.
-//! - `many`: one change of their own, and `weight` reads of different SQL, each
+//! - `many`: one change of their own, and `reads` reads of different SQL, each
 //!   with ticks of its own, so that one of them always has a tick just there.
 //! - `dear`: a read that takes long, and a change that it answers at once. An
 //!   execution that a denied commit caused holds that up.
+//! - `yoke`: reads of the same SQL, which therefore have the same ticks. One
+//!   shows a single row of the user's own; `reads` others show every row but that
+//!   one and take long. A change to the one row is answered at a tick, and late
+//!   when a denied commit woke the others for the same tick.
 //! - `pending`: a new row that waits for its tick, and a commit to a hidden
 //!   column of a row that the user sees while it waits.
 
 use crate::client::Failure;
 use crate::stage::{
-    elsewhere, ledger, ledger_note, line_note, load, no_remark, remark, Stage, MASKED,
+    elsewhere, essay_note, essays, ledger, ledger_note, line_note, load, no_remark, remark, Stage,
+    MASKED, SHORT,
 };
 use crate::timing::{case, Options};
 use rand::{rngs::StdRng, seq::SliceRandom, Rng, SeedableRng};
@@ -68,6 +73,7 @@ pub async fn run(options: &Options, name: &str, attack: &str) -> Result<(), Fail
         "edge" => edge(options, name, rng, out).await,
         "many" => many(options, name, rng, out).await,
         "dear" => dear(options, name, rng, out).await,
+        "yoke" => yoke(options, name, rng, out).await,
         "pending" => pending(options, name, rng, out).await,
         _ => Err(format!("no attack `{attack}`").into()),
     }
@@ -110,7 +116,7 @@ async fn edge(
             _ => [stage.now(); 2],
         };
         stage.sleep_until(start + aim).await;
-        let own = stage.commit_by(true, (case.own)(rng, &note)).await?;
+        let own = stage.commit_by(true, vec![(case.own)(rng, &note)]).await?;
         let (seen, told) = stage.seen(&note).await?;
         ticks.learn(seen);
         let line = json!({ "attack": "edge", "case": case.name, "happening": happening,
@@ -131,7 +137,7 @@ async fn many(
     let case = case(&options.cases[0])?;
     // The same page by other SQL: more and more conditions that always hold.
     let (table, rest) = case.watches.split_once('(').expect("arguments");
-    let queries: Vec<String> = (1..=options.weight)
+    let queries: Vec<String> = (1..=options.reads)
         .map(|number| {
             let always = vec!["{id: {_gt: 0}}"; number].join(", ");
             format!("{table}(where: {{_and: [{always}]}}, {rest}")
@@ -153,7 +159,7 @@ async fn many(
         stage
             .sleep_until(happened[1] + rng.gen_range(20.0..100.0))
             .await;
-        let own = stage.commit_by(true, (case.own)(rng, &note)).await?;
+        let own = stage.commit_by(true, vec![(case.own)(rng, &note)]).await?;
         let seen = stage.seen_by_all(&note).await?;
         let line = json!({ "attack": "many", "case": case.name, "happening": happening,
             "happened": happened, "own": own, "seen": seen, "told": strays, "load": load() });
@@ -215,6 +221,39 @@ async fn dear(
     Ok(())
 }
 
+async fn yoke(
+    options: &Options,
+    name: &str,
+    rng: &mut StdRng,
+    mut out: Out,
+) -> Result<(), Failure> {
+    let others = (1..=options.reads as i64).map(|read| SHORT + 1..=1_000_000 + read);
+    let ids = std::iter::once(SHORT..=SHORT).chain(others);
+    let queries: Vec<String> = ids.map(|ids| essays(ids, options.weight)).collect();
+    let mut stage = Stage::open(options, name, &queries).await?;
+    for number in 0..options.trials {
+        let note = format!("n{number}");
+        let happening = happening(options, rng);
+        let quiet = rng.gen_range(options.quiet.0..=options.quiet.1);
+        stage.sleep_until(stage.now() + quiet).await;
+        let strays = stage.strays();
+        let happened = match happening.as_str() {
+            "denied" => stage.commit(essay_note(rng, false, &note)).await?,
+            "elsewhere" => stage.commit(elsewhere(rng, &note)).await?,
+            _ => [stage.now(); 2],
+        };
+        let gap = rng.gen_range(0.0..60.0);
+        stage.sleep_until(happened[1] + gap).await;
+        let own = stage.commit(essay_note(rng, true, &note)).await?;
+        let (seen, told) = stage.seen(&note).await?;
+        let line = json!({ "attack": "yoke", "happening": happening, "happened": happened,
+            "own": own, "seen": seen, "told": told + strays, "load": load() });
+        writeln!(out, "{line}")?;
+    }
+    out.flush()?;
+    Ok(())
+}
+
 async fn pending(
     options: &Options,
     name: &str,
@@ -232,7 +271,7 @@ async fn pending(
         let strays = stage.strays();
         let new = 1000 + number as i64;
         let write = remark(new, rng.gen_range(1..7), "open", &note);
-        let own = stage.commit_by(true, write).await?;
+        let own = stage.commit_by(true, vec![write]).await?;
         let gap = rng.gen_range(5.0..120.0);
         // The frame may come before anything happens.
         let mut happened = Value::Null;

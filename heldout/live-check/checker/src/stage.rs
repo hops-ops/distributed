@@ -31,6 +31,15 @@ pub struct Case {
     pub denied: fn(usize, &mut StdRng, &str) -> Write,
 }
 
+/// A change that lets a row into what the reader sees, and the one that takes
+/// it out again. For the latency of such changes; nothing is denied here.
+pub struct Entry {
+    pub name: &'static str,
+    pub watches: &'static str,
+    pub enters: fn(&str) -> Vec<Write>,
+    pub leaves: fn() -> Vec<Write>,
+}
+
 trait ToCell {
     fn cell(self) -> Cell;
 }
@@ -159,8 +168,7 @@ pub const CASES: &[Case] = &[
     // them, written and deleted in turn.
     Case {
         name: "tagging",
-        watches: "story(order_by: [{id: asc}], limit: 50) { id owner note \
-            tags(order_by: [{id: asc}], limit: 50) { id label note } }",
+        watches: STORIES,
         own: |rng, note| {
             put(
                 "story",
@@ -206,6 +214,69 @@ pub const CASES: &[Case] = &[
     },
 ];
 
+/// The id of whatever enters.
+const NEW: i64 = 50;
+
+pub const ENTRIES: &[Entry] = &[
+    // An equality alone lets it in.
+    Entry {
+        name: "new-claimed",
+        watches: "claimed(order_by: [{id: asc}], limit: 50) { id owner level note }",
+        enters: |note| {
+            let row = row! { id: NEW, owner: "reader1", level: 3, note: note };
+            vec![put("claimed", row)]
+        },
+        leaves: || vec![delete("claimed", row! { id: NEW })],
+    },
+    // A `like` beside the claim.
+    Entry {
+        name: "new-mixed",
+        watches: "mixed(order_by: [{id: asc}], limit: 50) { id owner label note }",
+        enters: |note| {
+            let row = row! { id: NEW, owner: "reader1", label: "open", note: note };
+            vec![put("mixed", row)]
+        },
+        leaves: || vec![delete("mixed", row! { id: NEW })],
+    },
+    // A nested row that a `like` lets in.
+    Entry {
+        name: "new-remark",
+        watches: MASKED,
+        enters: |note| vec![remark(NEW, 1, "open", note)],
+        leaves: || vec![no_remark(NEW)],
+    },
+    // An item and the membership that shows it to the reader, in one commit.
+    Entry {
+        name: "new-member",
+        watches: JOINED,
+        enters: |note| {
+            let member = row! { id: NEW, item_id: NEW, owner: "reader1" };
+            vec![item("joined", NEW, note), put("member", member)]
+        },
+        leaves: || {
+            let key = || row! { id: NEW };
+            vec![delete("member", key()), delete("joined", key())]
+        },
+    },
+    // A tag and the row that ties it to a story of theirs, in one commit.
+    Entry {
+        name: "new-tagging",
+        watches: STORIES,
+        enters: |note| {
+            let tag = row! { id: NEW, label: "open", note: note };
+            let tie = row! { story_id: 1, tag_id: NEW };
+            vec![put("tag", tag), put("tagging", tie)]
+        },
+        leaves: || {
+            let tie = row! { story_id: 1, tag_id: NEW };
+            vec![delete("tagging", tie), delete("tag", row! { id: NEW })]
+        },
+    },
+];
+
+const STORIES: &str = "story(order_by: [{id: asc}], limit: 50) { id owner note \
+    tags(order_by: [{id: asc}], limit: 50) { id label note } }";
+
 /// A read that answers some changes at once (its own rows, and the remarks it
 /// shows) and others at a tick (new remarks: only the database can decide whether
 /// the reader may see one).
@@ -220,7 +291,11 @@ pub fn remark(id: i64, of: i64, label: &str, note: &str) -> Write {
 }
 
 pub fn no_remark(id: i64) -> Write {
-    let (table, key) = (place("remark"), row! { id: id });
+    delete("remark", row! { id: id })
+}
+
+fn delete(table: &str, key: Row) -> Write {
+    let table = place(table);
     Write::Delete { table, key }
 }
 
@@ -240,16 +315,41 @@ fn member(table: &str, id: i64) -> Write {
     put(table, row! { id: id, item_id: id, owner: owner })
 }
 
-/// The page that is as dear as the reader wants it: each of the `weight`
-/// patterns is held against the text of all their rows.
-pub fn ledger(weight: usize) -> String {
+/// A condition that always holds and is as dear as the reader wants it: each of
+/// the `weight` patterns is held against the text of their rows.
+fn dear(weight: usize) -> String {
     let patterns = (0..weight).map(|number| format!("{{body: {{_ilike: \"%q{number}z%\"}}}}"));
     let patterns = patterns.collect::<Vec<_>>().join(", ");
+    format!("_not: {{_or: [{patterns}]}}")
+}
+
+/// A page of the reader's ledger. Its offset makes every write to the table wake
+/// it, and its lines are answered at once.
+pub fn ledger(weight: usize) -> String {
+    let dear = dear(weight);
     format!(
-        "ledger(order_by: [{{id: asc}}], limit: 50, offset: 1, \
-            where: {{_not: {{_or: [{patterns}]}}}}) \
+        "ledger(order_by: [{{id: asc}}], limit: 50, offset: 1, where: {{{dear}}}) \
             {{ id note lines(order_by: [{{id: asc}}], limit: 50) {{ id note }} }}"
     )
+}
+
+/// The essays with these ids. By its policy only the database can decide who
+/// may see an essay, and the engine knows that a write outside of these ids does
+/// not alter the page. The SQL is the same for all ids.
+pub fn essays(ids: std::ops::RangeInclusive<i64>, weight: usize) -> String {
+    let (first, last, dear) = (ids.start(), ids.end(), dear(weight));
+    format!(
+        "essay(order_by: [{{id: asc}}], limit: 50, \
+            where: {{id: {{_gte: {first}, _lte: {last}}}, {dear}}}) {{ id note }}"
+    )
+}
+
+/// The one essay of the reader's that is short.
+pub const SHORT: i64 = 1;
+
+pub fn essay_note(rng: &mut StdRng, own: bool, note: &str) -> Write {
+    let id = if own { SHORT } else { a(rng, DENIED) };
+    patch("essay", id, row! { note: note })
 }
 
 pub fn ledger_note(rng: &mut StdRng, own: bool, note: &str) -> Write {
@@ -269,7 +369,7 @@ pub fn elsewhere(rng: &mut StdRng, note: &str) -> Write {
     item("elsewhere", a(rng, DENIED), note)
 }
 
-const TABLES: [&str; 21] = [
+const TABLES: [&str; 22] = [
     "claimed",
     "ranked",
     "joined",
@@ -291,6 +391,7 @@ const TABLES: [&str; 21] = [
     "member",
     "mate",
     "elsewhere",
+    "essay",
 ];
 
 fn place(name: &str) -> usize {
@@ -375,6 +476,12 @@ fn shape(name: &str) -> (&'static str, &'static str, Option<Rel>, Option<Policy>
             let lines = many("lines", "line", "ledger_id");
             ("id owner note body", "owner", lines, Some(own()))
         }
+        "essay" => (
+            "id owner note body",
+            "",
+            None,
+            Some(like("owner", "reader%")),
+        ),
         "line" => ("id ledger_id owner note", "ledger_id", None, Some(own())),
         "member" => ("id item_id owner", "owner item_id", None, None),
         "mate" => ("id item_id owner", "", None, None),
@@ -489,6 +596,11 @@ fn first(body: usize) -> Commit {
             put(
                 "masked",
                 row! { id: id, owner: owner, note: "first", secret: "first" },
+            ),
+            put(
+                "essay",
+                row! { id: id, owner: owner, note: "first",
+                body: if id == SHORT { "short" } else { text.as_str() } },
             ),
             put(
                 "ledger",
@@ -618,12 +730,15 @@ impl Stage {
 
     /// Commit a write at the origin; when it began and when it was answered.
     pub async fn commit(&mut self, write: Write) -> Result<[f64; 2], Failure> {
-        self.commit_by(false, write).await
+        self.commit_by(false, vec![write]).await
     }
 
     /// The same, by the second process if there is one and `second` says so.
-    pub async fn commit_by(&mut self, second: bool, write: Write) -> Result<[f64; 2], Failure> {
-        let writes = vec![write];
+    pub async fn commit_by(
+        &mut self,
+        second: bool,
+        writes: Vec<Write>,
+    ) -> Result<[f64; 2], Failure> {
         let began = self.now();
         let by = match &mut self.writer {
             Some(writer) if second => writer,
