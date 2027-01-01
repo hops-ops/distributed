@@ -1665,6 +1665,35 @@ test('a command names the session it is for, and another one refuses it', async 
 	}
 });
 
+test('for other rights of its user it is sent again as it was issued', async () => {
+	const harness = commandReplica({ scoped: false });
+	const titles = { ...TodoTitles, protocol: { ...TodoTitles.protocol, schemaHash: HASH_B, surface: SURFACE } };
+	const frame = commandFrame(titles, [{ id: 'todo-1', title: 'base' }]);
+	frame.extensions.distributed.user = 'ada';
+	harness.replica.writeResult(titles, {}, frame, 'network');
+	const input = { id: 'todo-1', title: 'as issued' };
+	const sent = [];
+	const runtime = createReplicaCommandRuntime(harness.replica, {
+		dispatch(request) {
+			sent.push([request.variables.input.title, request.extensions.distributed.cacheScope]);
+			input.title = 'changed since';
+			const { distributed } = envelope(request).extensions;
+			return {
+				status: 200,
+				data: null,
+				errors: [{ message: 'the session has changed', extensions: { code: 'SESSION_CHANGED' } }],
+				extensions: { distributed: { ...distributed, user: 'ada', cacheScope: token('cache-scope', 9 - sent.length) } }
+			};
+		}
+	}, { change: artifact() });
+	await assert.rejects(runtime.commands.change(input, { commandId: COMMAND_A }), {
+		code: 'REPLICA_COMMAND_SCOPE_INVALIDATED'
+	});
+	assert.deepEqual(sent.map(([title]) => title), ['as issued', 'as issued']);
+	assert.notEqual(sent[0][1], sent[1][1]);
+	runtime.dispose();
+});
+
 test('activation during credential lookup or renewal prevents the next HTTP send', async () => {
 	for (const renew of [false, true]) {
 		const harness = commandReplica();
