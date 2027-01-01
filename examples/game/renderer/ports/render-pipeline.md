@@ -193,6 +193,9 @@ filmic curve, sRGB conversion and a subtle colour grade at display time.
 Grass, characters and sky preserve their linear lighting. Procedural
 materials authored in display colours decode their palette at the
 material boundary. The radiance inspector shows the input to development.
+The lighting passes use alpha for strand coverage and material properties.
+Development writes an opaque frame so a saved replay shows the same hair
+and fine detail as the WebGPU canvas.
 Sky access at the camera drives gradual eye adaptation under cover. A
 camera cut resets the exposure and reduced motion uses fixed gain.
 

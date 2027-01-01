@@ -503,13 +503,18 @@ test('Play frames the same walker across displays and lights cotton in street sh
 				const [cx, cy] = r.project(rx * roomSize + x, 1.18, ry * roomSize + y);
 				const image = await r.readback();
 				const width = new DataView(image.buffer, image.byteOffset).getUint32(0, true);
+				const rgba = image.subarray(8);
+				// The final frame includes sky behind every cutout. A replay
+				// saved as PNG must not expose the hair's coverage mask.
+				let transparent = 0;
+				for (let i = 3; i < rgba.length; i += 4) if (rgba[i] !== 255) transparent++;
 				const samples = [];
 				for (let j = -20; j < 20; j++) for (let i = -12; i < 12; i++) {
-					const k = 8 + 4 * ((Math.round(cy) + j) * width + Math.round(cx) + i);
-					samples.push(.2126 * image[k] + .7152 * image[k + 1] + .0722 * image[k + 2]);
+					const k = 4 * ((Math.round(cy) + j) * width + Math.round(cx) + i);
+					samples.push(.2126 * rgba[k] + .7152 * rgba[k + 1] + .0722 * rgba[k + 2]);
 				}
 				samples.sort((a, b) => a - b);
-				return { median: samples[480], range: samples[912] - samples[48] };
+				return { median: samples[480], range: samples[912] - samples[48], transparent };
 			};
 			const shade = await measure(15.6), sun = await measure(12.5);
 			// At constant height the native camera reveals more world on
@@ -530,6 +535,7 @@ test('Play frames the same walker across displays and lights cotton in street sh
 	}, { ...PIT_WORLD, wardrobe });
 	console.log('Play cotton', readings);
 	assert.equal(readings.fallback, 0);
+	assert.equal(readings.shade.transparent + readings.sun.transparent, 0, 'developed frames are opaque');
 	assert.ok(readings.shade.median > 95 && readings.shade.median < 195, 'cotton retains detail in open shade');
 	assert.ok(readings.sun.median > readings.shade.median + 12, 'the hemisphere cannot wash out the sun');
 	assert.ok(readings.sun.range > 16, 'the sun resolves the drape across the back');

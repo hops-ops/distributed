@@ -72,6 +72,9 @@ fn effect(uv:vec2<f32>)->vec4<f32> {
     }
     if params[0].y>0. {lit*=contact_light(history_texture,p,color);}
     let exposed=lit*light.w+light.rgb;
-    if params[1].z>0. {return vec4(develop_linear(exposed*params[1].w),min(1.,color.a));}
+    // The cinematic image already includes the sky behind every cutout.
+    // Keep strand coverage and material guides inside the lighting passes.
+    // A saved frame must not apply that coverage again as transparency.
+    if params[1].z>0. {return vec4(develop_linear(exposed*params[1].w),1.);}
     return vec4(rolled_off(exposed),min(1.,color.a));
 }

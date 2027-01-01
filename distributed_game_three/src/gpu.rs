@@ -839,7 +839,8 @@ impl GpuApp {
     }
 
     /// Select the scene-linear cinematic finish and its current eye gain.
-    /// Scene materials must write linear radiance to the photographic target.
+    /// Scene materials write linear radiance to the photographic target.
+    /// The composed scene fills the canvas and develops to opaque RGBA.
     /// `None` retains the original display-palette finish.
     pub fn set_cinematic_exposure(&mut self, gain: Option<f32>) {
         self.cinematic_exposure = gain.filter(|_| self.photo.is_some());
