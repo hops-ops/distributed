@@ -418,6 +418,25 @@ test('an effect that opens the store and reads `unconfirmed` opens two for each 
 	assert.ok(stores > 14 && stores <= 2 * lost + 1, `${stores} stores`);
 });
 
+test('each store that opens begins a live stream once, and asks for nothing more', async () => {
+	const world = await visited(['all', 'count']);
+	let streams = 0;
+	const { page, times } = asking(world, {
+		begins: (push) => {
+			streams += 1;
+			push();
+		}
+	});
+	page.render('all');
+	page.render('count', { live: true });
+	await pass(world, MINUTE, (at) => {
+		if (at > 0 && at % 10 === 0) page.openOffline('ada');
+	});
+	assert.equal(streams, 1 + 5);
+	assert.deepEqual(times('count'), [0]);
+	assert.deepEqual(times(), turns(1, MINUTE));
+});
+
 test('what was under way as a store was opened is sent once more, and then in its turns', async () => {
 	const world = await visited();
 	let network = [];

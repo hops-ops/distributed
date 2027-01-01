@@ -40,6 +40,8 @@ const pauseAfter = (tries) => Math.min(60_000, 2_000 * 2 ** (tries - 1));
 const MOST_IN_TEN_MINUTES = 24;
 /** Once for the network that is there again, and once for the date of the copy. */
 const MOST_STREAMS = 2;
+/** It comes with a lost request, and goes as the next store opens. */
+const STORES_FOR_EACH_LOSS = 2;
 const texts = (data) => json(data ?? {}).match(/(?:ada|bob)\/[^"]+/g) ?? [];
 const nameIn = (document) => /^\w+ (\w+)/.exec(document)[1];
 
@@ -61,10 +63,10 @@ export function random(seed) {
 /** How often something happened to each query. */
 class Tally {
 	#times = new Map();
-	add(what, query) {
+	add(what, query = '') {
 		this.#times.set(`${what} ${query}`, this.of(what, query) + 1);
 	}
-	of(what, query) {
+	of(what, query = '') {
 		return this.#times.get(`${what} ${query}`) ?? 0;
 	}
 }
@@ -202,6 +204,7 @@ export async function walk(
 		void profile.work(() => later(known));
 	};
 	const lose = (known, query) => {
+		known.tally?.add('losses');
 		if (profile.clock.now() - known.left >= 30_000) known.lost.set(query, (order += 1));
 	};
 	/** Something else than the store has the page ask again. */
@@ -495,6 +498,7 @@ export async function walk(
 			queueMicrotask(() => {
 				if (!page.tab.alive || page.offline !== store || store.get().status === 'off') return;
 				count('opened anew');
+				known.tally?.add('stores');
 				store.destroy();
 				page.openOffline(user);
 				effect(known, user);
@@ -694,6 +698,10 @@ export async function walk(
 			judge(known);
 			const { page, user, tally } = known;
 			const within = page.offline?.get().status === 'on';
+			const stores = tally.of('stores');
+			// One may have been lost just before.
+			const losses = 1 + tally.of('losses');
+			if (stores > losses * STORES_FOR_EACH_LOSS) fail(`${stores} stores for ${losses} lost requests`);
 			for (const query of within ? WALKED : []) {
 				if (world.refuses?.has(query)) {
 					stats.refused = Math.max(stats.refused ?? 0, tally.of('requests', query));
@@ -701,7 +709,8 @@ export async function walk(
 				const [requests, streams, severed] = ['requests', 'streams', 'severed'].map((what) => tally.of(what, query));
 				for (const [what, times, most] of [
 					['requests', requests, MOST_IN_TEN_MINUTES],
-					['streams', streams, MOST_STREAMS]
+					// A store may count only what was asked for after it opened.
+					['streams', streams, MOST_STREAMS + stores]
 				]) {
 					stats[what] = Math.max(stats[what] ?? 0, times - severed);
 					if (times > most + severed) {
