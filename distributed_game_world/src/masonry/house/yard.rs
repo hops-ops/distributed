@@ -30,10 +30,15 @@ impl House {
         const Y: f32 = 3.1;
         let [from, to] = self.door().along.map(|a| 1e-3 * f32::from(a));
         let long = 1e-3 * f32::from(self.long);
-        let all = vec![
+        let mut all = vec![
             [[0.45, Y], [from - 1.02, Y]],
             [[to + 1.12, Y], [long - 0.34, Y]],
         ];
+        // One goes around a room in front.
+        if let Some([[x, y], [to, _]]) = self.room_ahead() {
+            all[0][0][0] = to + 0.5;
+            all.push([[x + 0.35, y - 0.48], [to - 0.35, y - 0.48]]);
+        }
         if self.hedged {
             self.seen(all)
         } else {
@@ -44,11 +49,22 @@ impl House {
     /// The house itself, its steps, and the slabs up to them (m).
     pub fn covers(&self) -> Vec<[[f32; 2]; 2]> {
         let [from, to] = self.door().along.map(|a| 1e-3 * f32::from(a));
-        self.seen(vec![
+        let mut all = vec![
             [[0., 3.53], self.size()],
             [[from - 0.72, 2.43], [to + 0.72, 3.53]],
             [[from - 0.22, 0.], [to + 0.22, 2.43]],
-        ])
+        ];
+        all.extend(
+            self.room_ahead()
+                .map(|[[x, y], [to, far]]| [[x - 0.05, y - 0.05], [to + 0.05, far]]),
+        );
+        self.seen(all)
+    }
+
+    /// Outer faces of the studs of a room in front of it (m).
+    fn room_ahead(&self) -> Option<[[f32; 2]; 2]> {
+        let [from, to] = self.ell()?.map(|a| FROM[0] + a);
+        Some([[from, FROM[1] - ell::DEEP], [to, FROM[1]]].map(|p| p.map(|v| 1e-3 * f32::from(v))))
     }
 
     /// Lines or areas on its lot as they are if it is mirrored.

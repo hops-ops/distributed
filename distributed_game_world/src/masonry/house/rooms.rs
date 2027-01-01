@@ -590,12 +590,12 @@ pub fn furniture(house: &House, front: &Wall) -> Vec<Seat> {
     out
 }
 
-/// Shelves of bare boards against the wall before the kitchen, behind its skirting.
-pub fn shelves(house: &House) -> Vec<Seat> {
-    let ([wide, deep], wall) = ([1000, 280], house.before_kitchen());
+/// Shelves of bare boards with their middle there along a wall, and so far from it.
+pub fn shelves(wall: &Wall, [middle, far]: [i16; 2]) -> Vec<Seat> {
+    let [wide, deep] = [1000, 280];
     let mut out = Vec::new();
     let mut add = |[x, d, z]: [i16; 3], size| {
-        let at = [house.shelves() - wide / 2 + x, SHELVES + d, LEVEL + z];
+        let at = [middle - wide / 2 + x, far + d, LEVEL + z];
         out.push(wall.seat(at, size, Pine));
     };
     for x in [0, wide - 25] {

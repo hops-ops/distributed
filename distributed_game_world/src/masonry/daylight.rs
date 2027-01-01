@@ -75,10 +75,15 @@ type Opening = (V3, V3, f32);
 /// all of it.
 pub struct Dawn {
     dark: Dark,
-    /// Corners of the hall, and what parts its storeys.
+    /// Corners of the hall and of a second one in front of it, those of a box around both, and
+    /// what parts its storeys.
+    halls: Vec<[V3; 2]>,
     ends: [V3; 2],
     between: Option<[f32; 2]>,
     places: Vec<V3>,
+    /// The closest place in one of the halls to each of them: the light outside of both is as
+    /// it is there.
+    home: Vec<usize>,
     openings: Vec<Opening>,
     lamps: Vec<V3>,
     /// The first lamps are standing fires. The rest are luminous glass.
@@ -266,12 +271,15 @@ impl Dawn {
 
     /// Find where light gets into a hall with these pieces around it.
     pub fn new(plan: &Plan, standing: &[Piece], hall: &Hall) -> Self {
-        let ends = plan.ends(hall);
-        let lo: V3 = std::array::from_fn(|k| ends[0][k].min(ends[1][k]));
-        let hi: V3 = std::array::from_fn(|k| ends[0][k].max(ends[1][k]));
-        let gable = 0.5 * hall.pitch * (hi[0] - lo[0]).min(hi[1] - lo[1]);
+        let halls: Vec<[V3; 2]> = plan.ends(hall).collect();
+        let lo: V3 =
+            std::array::from_fn(|k| halls.iter().map(|h| h[0][k]).fold(f32::MAX, f32::min));
+        let hi: V3 =
+            std::array::from_fn(|k| halls.iter().map(|h| h[1][k]).fold(f32::MIN, f32::max));
+        let gable = |[lo, hi]: [V3; 2]| 0.5 * hall.pitch * (hi[0] - lo[0]).min(hi[1] - lo[1]);
+        let high = gable(halls[0]);
         let from = lo.map(|v| v - WALL);
-        let to = [hi[0] + WALL, hi[1] + WALL, hi[2] + gable + WALL];
+        let to = [hi[0] + WALL, hi[1] + WALL, hi[2] + high + WALL];
         let size: [usize; 3] = std::array::from_fn(|k| ((to[k] - from[k]) / CELL).ceil() as usize);
         let mut dark = Dark {
             from,
@@ -302,7 +310,9 @@ impl Dawn {
         let between = plan.between(hall);
         let places: Vec<V3> = Self::places([lo, hi], between).collect();
         Self {
-            openings: openings(&dark, [lo, hi], gable),
+            openings: openings(&dark, &halls, gable),
+            home: homes(&places, &halls),
+            halls,
             apart: apart(
                 &dark,
                 &places,
@@ -429,7 +439,8 @@ impl Dawn {
             }
             all = self.aired(all);
         }
-        let smooth = self.seen.iter().map(|Seen { beside, .. }| {
+        let smooth = self.home.iter().map(|&i| {
+            let beside = &self.seen[i].beside;
             let whole: f32 = beside.iter().map(|b| b.1).sum();
             let mut mean = [0.; 4];
             for &(j, much) in beside {
@@ -453,6 +464,14 @@ impl Dawn {
 
     fn look(&self, i: usize) -> Seen {
         let (dark, place) = (&self.dark, self.places[i]);
+        if self.home[i] != i {
+            return Seen {
+                first: [[0.; 4]; 2],
+                meets: [None; RAYS],
+                beside: Vec::new(),
+                shut: true,
+            };
+        }
         let to = |p: V3| -> V3 { std::array::from_fn(|k| p[k] - place[k]) };
         let mut day = [0.; 4];
         for &(at, normal, open) in &self.openings {
@@ -491,7 +510,10 @@ impl Dawn {
         Seen {
             first: [day, evening],
             meets,
-            beside: Self::nearby(i).filter_map(much).collect(),
+            beside: Self::nearby(i)
+                .filter(|&j| self.home[j] == j)
+                .filter_map(much)
+                .collect(),
             shut: sees < AIR,
         }
     }
@@ -500,7 +522,7 @@ impl Dawn {
         std::array::from_fn(|k| self.ends[1][k] - self.ends[0][k])
     }
 
-    /// The place closest to a point.
+    /// The place in a hall that is closest to a point.
     fn closest(&self, p: V3) -> usize {
         let size = self.size();
         let share = |far: f32, all: usize| ((far * all as f32) as usize).min(all - 1);
@@ -514,7 +536,7 @@ impl Dawn {
                 LOWER + share((p[2] - from) / (hi - from), PLACES[2] - LOWER)
             };
         }
-        of[0] + PLACES[0] * (of[1] + PLACES[1] * of[2])
+        self.home[of[0] + PLACES[0] * (of[1] + PLACES[1] * of[2])]
     }
 
     /// Update the completed field from this same dawn when the fires change.
@@ -572,7 +594,7 @@ impl Dawn {
 
     /// Put together what was seen from everywhere.
     fn light(&self) -> Daylight {
-        let ([lo, hi], size) = (self.ends, self.size());
+        let [lo, hi] = self.halls[0];
         let thrown = |of: usize| self.thrown(self.seen.iter().map(|s| s.first[of]).collect());
         let mut light = thrown(0);
         if self.lamps.is_empty() {
@@ -587,9 +609,13 @@ impl Dawn {
             let (from, out) = if side % 2 == 0 { (lo, -1.) } else { (hi, 1.) };
             let mut at = from;
             for (j, on, all) in [(1 - k, on[0], WALLS[0]), (2, on[1], WALLS[1])] {
-                at[j] = lo[j] + size[j] * (on as f32 + 0.5) / all as f32;
+                at[j] = lo[j] + (hi[j] - lo[j]) * (on as f32 + 0.5) / all as f32;
             }
-            self.dark.through(at, k, out * WALL)
+            if leads(&self.halls, at, k, out) {
+                0.
+            } else {
+                self.dark.through(at, k, out * WALL)
+            }
         });
         Daylight {
             glow,
@@ -686,10 +712,42 @@ fn apart(
     all.collect()
 }
 
-/// Where light gets in through the walls and the roof of a hall.
-fn openings(dark: &Dark, [lo, hi]: [V3; 2], gable: f32) -> Vec<Opening> {
+/// Whether a place is above the floor of a hall, and so far from its walls.
+fn covers([lo, hi]: &[V3; 2], p: V3, far: f32) -> bool {
+    (0..2).all(|k| lo[k] + far < p[k] && p[k] < hi[k] - far)
+}
+
+/// Whether what is beyond a wall across k is another one of the halls.
+fn leads(halls: &[[V3; 2]], mut at: V3, k: usize, out: f32) -> bool {
+    at[k] += out * CELL;
+    k < 2 && halls.iter().any(|hall| covers(hall, at, 0.))
+}
+
+/// For each place the closest one on its level that lies in a hall, and not in the wall
+/// between two of them.
+fn homes(places: &[V3], halls: &[[V3; 2]]) -> Vec<usize> {
+    let within = |p: V3| halls.iter().any(|hall| covers(hall, p, CELL));
+    let level = PLACES[0] * PLACES[1];
+    let home = |i: usize| {
+        if within(places[i]) {
+            return i;
+        }
+        let far = |j: &usize| {
+            (places[*j][0] - places[i][0]).powi(2) + (places[*j][1] - places[i][1]).powi(2)
+        };
+        let all = i / level * level..(i / level + 1) * level;
+        let all = all.filter(|&j| within(places[j]));
+        all.min_by(|a, b| far(a).total_cmp(&far(b))).unwrap_or(i)
+    };
+    (0..places.len()).map(home).collect()
+}
+
+/// Where light gets in through the walls and the roofs of halls, but not from one to another.
+/// What their ceilings are higher than their walls is told by `gable`.
+fn openings(dark: &Dark, halls: &[[V3; 2]], gable: impl Fn([V3; 2]) -> f32) -> Vec<Opening> {
     let mut all = Vec::new();
-    for (k, out) in [(0, -1.), (0, 1.), (1, -1.), (1, 1.), (2, 1.)] {
+    let sides = [(0, -1.), (0, 1.), (1, -1.), (1, 1.), (2, 1.)];
+    for (&[lo, hi], (k, out)) in halls.iter().flat_map(|h| sides.map(|side| (h, side))) {
         let [i, j] = [(k + 1) % 3, (k + 2) % 3];
         let count = |k: usize| ((hi[k] - lo[k]) / STEP).round().max(1.);
         let (n, m) = (count(i), count(j));
@@ -698,7 +756,10 @@ fn openings(dark: &Dark, [lo, hi]: [V3; 2], gable: f32) -> Vec<Opening> {
             let mut at = [if out > 0. { hi[k] } else { lo[k] }; 3];
             at[i] = lo[i] + (hi[i] - lo[i]) * ((s % n as usize) as f32 + 0.5) / n;
             at[j] = lo[j] + (hi[j] - lo[j]) * ((s / n as usize) as f32 + 0.5) / m;
-            let thick = if k == 2 { gable + WALL } else { WALL };
+            if leads(halls, at, k, out) {
+                continue;
+            }
+            let thick = if k == 2 { gable([lo, hi]) + WALL } else { WALL };
             let open = dark.through(at, k, out * thick);
             if open > 0.05 {
                 let mut normal = [0.; 3];
@@ -815,6 +876,54 @@ mod tests {
         for i in shut {
             let part = light.light[i][0] / mean(&light);
             assert!(part > 0.15, "place {i}: {part}");
+        }
+    }
+
+    #[test]
+    fn a_room_in_front_is_lit_by_its_own_windows() {
+        let ahead = |h: &House| h.ahead && !h.mirrored;
+        let house = House::shapes()
+            .into_iter()
+            .find(ahead)
+            .expect("one of them");
+        let plan = Building::House(house).plan(5, Frame::level([0.; 3]));
+        let dawn = Dawn::new(&plan, &plan.built().pieces, &plan.halls[0]);
+        let [main, room] = dawn.halls[..] else {
+            panic!("it has two");
+        };
+        // None comes from the house through the way in, as if that led outside.
+        let inner = |(at, out, _): &&Opening| out[1] < 0. && at[1] > room[1][1] - CELL;
+        let inner: Vec<_> = dawn.openings.iter().filter(inner).collect();
+        assert!(
+            !inner.is_empty()
+                && inner
+                    .iter()
+                    .all(|(at, ..)| !covers(&room, [at[0], room[0][1] + 1., 0.], 0.))
+        );
+        let street = dawn
+            .openings
+            .iter()
+            .filter(|(at, ..)| at[1] < room[0][1] + CELL);
+        assert!(street.count() > 5);
+        let (places, home) = (dawn.places.clone(), dawn.home.clone());
+        let light = { dawn }.advance(ALL).expect("all of it");
+        let own = (0..ALL).filter(|&i| home[i] == i && covers(&room, places[i], 0.));
+        let own: Vec<_> = own.collect();
+        assert!(own.len() >= 4 * PLACES[2], "{}", own.len());
+        for i in own {
+            assert!(
+                light.light[i][0] > 0.01,
+                "{:?} {:?}",
+                places[i],
+                light.light[i]
+            );
+        }
+        // Beside it, before the front, the light is that of the closest place within.
+        let beside: Vec<_> = (0..ALL).filter(|&i| home[i] != i).collect();
+        assert!(beside.len() > PLACES[2]);
+        for i in beside {
+            assert!(!covers(&main, places[i], CELL) && home[home[i]] == home[i]);
+            assert_eq!(light.light[i], light.light[home[i]]);
         }
     }
 

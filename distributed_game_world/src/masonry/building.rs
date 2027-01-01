@@ -34,7 +34,7 @@ pub enum Building {
 
 impl Building {
     /// Those that stand alone.
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 12] = [
         Self::Wall,
         Self::Cottage,
         Self::House(House::PLAIN),
@@ -46,6 +46,11 @@ impl Building {
         Self::House(House {
             fenced: false,
             ..House::PLAIN.higher()
+        }),
+        Self::House(House::angled()),
+        Self::House(House {
+            fenced: false,
+            ..House::angled()
         }),
         Self::Shop,
         Self::Temple,

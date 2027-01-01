@@ -144,16 +144,24 @@ pub struct Hall {
     /// What parts its two storeys, if it has those: from the ceiling of the lower one to the
     /// floor of the upper one.
     pub between: Option<[i16; 2]>,
+    /// A second room in front of it, as corners along x and y. It is as high, and its ceiling
+    /// rises from its sides.
+    pub ahead: Option<[[i16; 2]; 2]>,
 }
 
 impl Hall {
     /// Whether a place is in it (m).
     pub fn holds(&self, p: V3) -> bool {
-        let [from, to] = [self.from, self.to].map(|v| v.map(|v| f32::from(v) * 1e-3));
-        let within = |k: usize| (p[k] - from[k]).min(to[k] - p[k]);
-        let k = usize::from(to[0] - from[0] > to[1] - from[1]);
-        let rise = self.pitch * within(k);
-        within(0) > 0. && within(1) > 0. && (from[2] - 0.1..to[2] + rise).contains(&p[2])
+        let p = p.map(|v| v * 1e3);
+        let [low, high] = [self.from, self.to].map(|v| f32::from(v[2]));
+        let holds = |[from, to]: [[i16; 2]; 2], k: usize| {
+            let within = |k: usize| (p[k] - f32::from(from[k])).min(f32::from(to[k]) - p[k]);
+            let rise = self.pitch * within(k);
+            within(0) > 0. && within(1) > 0. && (low - 100. ..high + rise).contains(&p[2])
+        };
+        let [[x, y, _], [to, far, _]] = [self.from, self.to];
+        holds([[x, y], [to, far]], usize::from(to - x > far - y))
+            || self.ahead.is_some_and(|area| holds(area, 0))
     }
 }
 
@@ -190,10 +198,17 @@ impl Plan {
         }));
     }
 
-    /// Where a hall begins and ends in the room (m).
-    pub fn ends(&self, hall: &Hall) -> [V3; 2] {
+    /// From where to where a hall is in the room, and another one in front of it (m).
+    pub fn ends(&self, hall: &Hall) -> impl Iterator<Item = [V3; 2]> + '_ {
         let on = &self.frames[usize::from(hall.frame)];
-        [hall.from, hall.to].map(|p| on.place(p.map(|v| f32::from(v) * 1e-3)))
+        let ([_, _, low], [_, _, high]) = (hall.from, hall.to);
+        let ahead = hall
+            .ahead
+            .map(|[[x, y], [to, far]]| [[x, y, low], [to, far, high]]);
+        [[hall.from, hall.to]].into_iter().chain(ahead).map(|ends| {
+            let [p, q] = ends.map(|p| on.place(p.map(|v| f32::from(v) * 1e-3)));
+            [f32::min, f32::max].map(|end| std::array::from_fn(|k| end(p[k], q[k])))
+        })
     }
 
     /// The heights of what parts its two storeys (m).
@@ -228,6 +243,9 @@ impl Plan {
         }
         for hall in &mut self.halls {
             (hall.from[0], hall.to[0]) = (wide - hall.to[0], wide - hall.from[0]);
+            if let Some([from, to]) = &mut hall.ahead {
+                (from[0], to[0]) = (wide - to[0], wide - from[0]);
+            }
         }
     }
 

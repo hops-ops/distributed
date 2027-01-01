@@ -124,7 +124,8 @@ pub fn trimmed(mut seat: Seat, keep: impl Fn(V3) -> bool) -> Option<Seat> {
 /// Plywood around a wall, from the sill to its plates or to the roof. The joists
 /// behind its lower edge are high enough to carry what hangs on it.
 pub fn sheathing(house: &House, wall: &Wall, openings: &[Opening]) -> Vec<Seat> {
-    let holes: Vec<_> = openings.iter().map(Opening::hole).collect();
+    let mut holes: Vec<_> = openings.iter().map(Opening::hole).collect();
+    holes.extend(house.ahead_of(wall, 0));
     let gable = house.is_gabled(wall);
     // That of two storeys parts where one stands on the other.
     let foot = if wall.up > 0 {
@@ -141,7 +142,8 @@ pub fn sheathing(house: &House, wall: &Wall, openings: &[Opening]) -> Vec<Seat> 
         // It is nailed to the plates, but clear of the rafters.
         TOP - 55
     };
-    let area = [[-out, foot], [wall.long + out, high]];
+    let [from, to] = house.span(wall, -out, THIN);
+    let area = [[from, foot], [to, high]];
     let on = wall.frame();
     // It covers the sides of the last rafters, but does not reach their tops
     // with any of its voxels.
@@ -180,7 +182,7 @@ pub fn siding(house: &House, wall: &Wall, openings: &[Opening]) -> Vec<Seat> {
         (true, true) => brick::ROW,
         _ => 0,
     };
-    let holes: Vec<Sheet> = openings
+    let mut holes: Vec<Sheet> = openings
         .iter()
         .map(|o| {
             let [[from, low], [to, high]] = o.grown(joinery::BESIDE, joinery::ABOVE);
@@ -188,14 +190,16 @@ pub fn siding(house: &House, wall: &Wall, openings: &[Opening]) -> Vec<Seat> {
             [[from, low], [to, high - FIRST]]
         })
         .collect();
+    holes.extend(house.ahead_of(wall, THIN + ell::CORNER));
     let end = if wall.is_side() {
         FOUR - THIN
     } else {
         FOUR - TRIM - THIN
     };
+    let [from, to] = house.span(wall, end, THIN + ell::CORNER);
     let area = [
-        [end, first * SIDING.shows],
-        [wall.long - end, rows(house, wall) * SIDING.shows],
+        [from, first * SIDING.shows],
+        [to, rows(house, wall) * SIDING.shows],
     ];
     let boards = SIDING.lay(area, STOCK, 1430, &holes);
     let under_roof = |[lo, hi]: Sheet| {
@@ -252,16 +256,27 @@ pub fn corners(house: &House, wall: &Wall) -> Vec<Seat> {
     };
     let board = |[lo, hi]: Sheet| upright(wall, [lo, hi], d, thick, Pine).paint(WHITE);
     let mut out = Vec::new();
+    let all = house.span(wall, from, THIN);
     if !house.is_brick(wall) {
-        let ends = [from, wall.long - from - FOUR];
-        out.extend(ends.map(|a| board([[a, FIRST], [a + FOUR, top]])));
+        out.extend([(2, all[0], 0), (0, all[1], 1)].map(|(turn, end, back)| {
+            // Between two houses it fills the corner.
+            let [wide, thick] = if house.joins && wall.turn == turn {
+                [ell::CORNER; 2]
+            } else {
+                [FOUR, TRIM]
+            };
+            let a = end - back * wide;
+            let area = [[a, FIRST], [a + wide, top]];
+            upright(wall, area, -THIN - thick, thick, Pine).paint(WHITE)
+        }));
     }
     if !gable {
-        let all = [from, wall.long - from];
-        out.extend(
-            carpentry::parts(all, carpentry::stock(all))
-                .map(|[a, long]| board([[a, row(rows)], [a + long, row(rows + 1)]])),
-        );
+        for all in house.beside(wall, all, THIN + TRIM) {
+            out.extend(
+                carpentry::parts(all, carpentry::stock(all))
+                    .map(|[a, long]| board([[a, row(rows)], [a + long, row(rows + 1)]])),
+            );
+        }
     }
     out
 }
@@ -271,16 +286,22 @@ pub fn eaves(house: &House, wall: &Wall) -> Vec<Seat> {
     // The upper corner of a rafter's end is as far out as this.
     let out_to = TAIL + SIX * 3 / 5;
     let foot = row(22) + 1;
-    let all = [-RAKE, wall.long + RAKE];
-    let count = carpentry::stock(all);
-    let mut out: Vec<_> = carpentry::parts(all, count)
+    let ends = house.span(wall, -RAKE, out_to + 20);
+    let all = house.beside(wall, ends, out_to);
+    let stock = |all: &[i16; 2]| carpentry::stock(*all);
+    let mut out: Vec<_> = all
+        .iter()
+        .flat_map(|all| carpentry::parts(*all, stock(all)))
         .map(|[a, long]| {
             let at = [a, -out_to - 20, foot - 12];
             wall.seat(at, [long, 20, SIX], Pine).paint(WHITE)
         })
         .collect();
-    let within = [all[0] + TWO, all[1] - TWO];
-    out.extend(carpentry::parts(within, count + 1).map(|[a, long]| {
+    let within = house.span(wall, TWO - RAKE, out_to);
+    let soffits = house.beside(wall, within, THIN);
+    let soffits = soffits.into_iter().zip(&all);
+    let soffits = soffits.flat_map(|(part, all)| carpentry::parts(part, stock(all) + 1));
+    out.extend(soffits.map(|[a, long]| {
         let size = [long, out_to - THIN, 9];
         wall.seat([a, -out_to, foot], size, Plywood).paint(WHITE)
     }));
@@ -290,12 +311,16 @@ pub fn eaves(house: &House, wall: &Wall) -> Vec<Seat> {
         let [_, d, z] = on.find(p).map(|v| v * 1e3);
         (z - house.under(0) - RISE * d) * 0.8 < 60.
     };
-    for a in [all[0] + 10, all[1] - 10 - 25] {
+    // There are none where another house begins.
+    let is_free = |turn| !(house.joins && wall.turn == turn);
+    let free = [is_free(2), is_free(0)];
+    let both = |at: [i16; 2]| at.into_iter().zip(free).filter(|(_, free)| *free);
+    for (a, _) in both([ends[0] + 10, ends[1] - 10 - 25]) {
         let seat = wall.seat([a, -out_to, foot], [25, out_to - THIN, 200], Pine);
         out.extend(trimmed(seat, below).map(|s| s.paint(WHITE)));
     }
     let short = RAKE - TWO - THIN;
-    for a in [within[0], wall.long + THIN] {
+    for (a, _) in both([within[0], wall.long + THIN]) {
         let at = [a, -THIN - TRIM, foot + 9];
         out.push(wall.seat(at, [short, TRIM, 215], Pine).paint(WHITE));
     }
@@ -303,9 +328,15 @@ pub fn eaves(house: &House, wall: &Wall) -> Vec<Seat> {
 }
 
 /// Plywood on the rafters of one half of the roof, on its lattice.
-pub fn deck(house: &House, holes: &[Sheet]) -> Vec<Seat> {
+pub fn deck(house: &House, wall: &Wall, holes: &[Sheet]) -> Vec<Seat> {
     let ridge = house.slope() + (RISE * f32::from(SIX)) as i16;
-    let ([from, to], foot) = ([-RAKE, house.long + RAKE], -TAIL * 5 / 4 - 40);
+    let foot = -TAIL * 5 / 4 - 40;
+    let [from, to] = house.span(wall, -RAKE, ell::OUT);
+    // Before the front it makes way for the roof of a room there.
+    let ahead = house.ahead_of(wall, ell::OUT);
+    let ahead = ahead.map(|[[a, _], [b, _]]| [[a, foot], [b, 0]]);
+    let holes: Vec<_> = holes.iter().copied().chain(ahead).collect();
+    let holes = &holes[..];
     // It begins with half a sheet where only a strip would be left at the ridge.
     let [long, wide] = SHEET;
     let first = if (ridge - foot) % wide < wide / 4 {
@@ -325,6 +356,7 @@ pub fn deck(house: &House, holes: &[Sheet]) -> Vec<Seat> {
         wide,
         holes,
     ));
+    all.extend(house.strips(wall, [foot, ridge]));
     all.into_iter()
         .map(|[lo, hi]| {
             let size = [hi[0] - lo[0], hi[1] - lo[1], THIN];
@@ -363,4 +395,39 @@ pub fn shingles([from, to]: [i16; 2], [drip, ridge]: [i16; 2], holes: &[Sheet]) 
         }));
     }
     out
+}
+
+/// The lattice of siding on a wall, over that of its house.
+pub fn lapped(wall: &Wall) -> Frame {
+    let face = Frame {
+        at: [0., -1e-3 * f32::from(THIN), 1e-3 * f32::from(FIRST)],
+        turn: about(0, std::f32::consts::FRAC_PI_2),
+    };
+    SIDING.frame(&face.on(&wall.frame()), 0, 0)
+}
+
+/// The lattice of the rafters over a wall.
+pub fn slope(wall: &Wall) -> Frame {
+    Frame {
+        at: [0., 0., 1e-3 * FEET],
+        turn: about(0, PITCH),
+    }
+    .on(&wall.frame())
+}
+
+/// Half of a roof around some holes: what is on the rafters' lattice, and the shingles.
+pub fn half(house: &House, wall: &Wall, holes: &[Sheet]) -> [(Frame, Vec<Seat>); 2] {
+    let slope = slope(wall);
+    let mut timbers = carpentry::rafters(house, wall);
+    timbers.extend(deck(house, wall, holes));
+    let over = SIX + THIN;
+    let up = [DRIP, house.slope() + (over + 8) * 3 / 4];
+    let mut holes = holes.to_vec();
+    holes.extend(house.valleys(wall, DRIP, SHINGLES.shows, over + SHINGLES.thick));
+    let paint = |s: Seat| s.paint(house.roof);
+    let all = shingles(house.roofed(wall, RAKE + 15), up, &holes).into_iter();
+    [
+        (slope, timbers),
+        (SHINGLES.frame(&slope, DRIP, over), all.map(paint).collect()),
+    ]
 }

@@ -633,6 +633,7 @@ fn room(site: &mut Site) {
         to: [x1 - WALL, y1 - WALL, top],
         pitch: PITCH,
         between: None,
+        ahead: None,
     });
 }
 

@@ -118,6 +118,7 @@ pub fn hall(yard: &mut Yard, village: Village) {
         to: [long - POST, deep - POST, roof.level(wall) as i16],
         pitch: roof.rise,
         between: None,
+        ahead: None,
     });
 }
 

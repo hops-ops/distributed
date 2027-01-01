@@ -190,6 +190,7 @@ pub fn house(yard: &mut Yard, village: Village) {
         ],
         pitch: rise,
         between: None,
+        ahead: None,
     });
 }
 

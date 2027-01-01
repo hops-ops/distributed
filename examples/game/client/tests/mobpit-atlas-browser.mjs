@@ -7,7 +7,7 @@ import { AIRFIELD_ZONE, PIT_WORLD, createMobpitPures } from '#mobpit';
 import { atlasName } from '../src/mobpit/map-topography.ts';
 import { startBrowserPit } from './helpers/webgpu-browser.mjs';
 
-test('world atlas discovers rooms without admission and carries real bearings into play', { timeout: 100_000 }, async () => {
+test('world atlas discovers rooms without admission and carries real bearings into play', { timeout: 180_000 }, async () => {
 	const h = await startBrowserPit();
 	try {
 		const page = await h.browser.newPage({ viewport: { width: 1280, height: 750 } });
@@ -105,8 +105,10 @@ test('world atlas discovers rooms without admission and carries real bearings in
 			const name = await dialog.locator('.journey-head strong').textContent();
 			assert.equal(name, site === 'deep' ? 'Shoreline' : 'Ember Foundry');
 			await launch.click();
+			// The driver translates every shader anew for a fresh browser: 4 to
+			// 19 seconds for the same place, by how busy the machine is.
 			await page.waitForFunction(zone => window.mobpit?.pit?.room() === zone &&
-				window.mobpit.pit.arrival.snapshot()?.status === 'playable', zone, { timeout: 22_000 });
+				window.mobpit.pit.arrival.snapshot()?.status === 'playable', zone, { timeout: 60_000 });
 			await page.locator('.habitat-heading h1').filter({ hasText: name }).waitFor();
 			// A real tornado temporarily takes priority over the bearing.
 			await page.locator('.field-bearing').filter({ hasText: bearing }).waitFor({ state: 'attached' });

@@ -67,6 +67,7 @@ pub fn cottage(key: u32, on: Frame) -> Plan {
             to: [LONG - THICK, DEEP - THICK, LEVELS[4] + 10].map(|v| v * 70),
             pitch: 1.,
             between: None,
+            ahead: None,
         }],
     };
     let [under, sill, head, lintel, top] = LEVELS;

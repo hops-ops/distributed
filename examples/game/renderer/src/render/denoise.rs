@@ -20,7 +20,7 @@ use std::{cell::Cell, rc::Rc};
 #[derive(Default, Clone, Copy)]
 struct Light {
     sun: [f32; 4],
-    house: [[f32; 4]; 2],
+    house: [[f32; 4]; 3],
     cut: bool,
     first_person: bool,
     mode: u8,
@@ -63,11 +63,11 @@ impl Controls {
             ..self.0.get()
         });
     }
-    /// The house is that of climate.wgsl: where its walls are, and its roof.
+    /// The house is that of climate.wgsl: where its walls are, its roof, and a room before it.
     pub fn update(
         &self,
         sun: Vector3,
-        house: [[f32; 4]; 2],
+        house: [[f32; 4]; 3],
         first_person: bool,
         route: ReflectionRoute,
     ) {
@@ -239,7 +239,7 @@ impl Rays {
             combine,
             params: device.create_buffer(&BufferDescriptor {
                 label,
-                size: 17 * 16,
+                size: 18 * 16,
                 usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             }),
@@ -317,7 +317,7 @@ impl PhotoPass for Rays {
         let previous = old.unwrap_or(current);
         let prev_projection = previous.projection;
         let prev_view = previous.world.inverse();
-        let mut params = [[0f32; 4]; 17];
+        let mut params = [[0f32; 4]; 18];
         for (dst, m) in params.as_chunks_mut::<4>().0.iter_mut().zip([
             clip,
             clip.inverse(),

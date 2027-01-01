@@ -597,7 +597,7 @@ impl Ruin {
             // ends of their rooms. They keep the way around them free.
             let halls = plan.halls.iter().filter(|hall| hall.frame == on);
             let ends = halls.flat_map(|hall| plan.ends(hall));
-            let lived = ends.map(|[x, y, _]| [[x, y]; 2]).reduce(around);
+            let lived = ends.map(|ends| ends.map(|[x, y, _]| [x, y])).reduce(around);
             let yard = if lived.is_some() { YARD } else { 0. };
             let all = stones.map(|b| b.map(|[x, y, _]| [x, y])).chain(lived);
             ground.extend(all.map(|[lo, hi]| [lo.map(|v| v - yard), hi.map(|v| v + yard)]));
@@ -832,19 +832,25 @@ impl Ruin {
     }
 
     /// The hall closest to the middle of a room that lies so far away, and its
-    /// walls for climate.wgsl.
-    pub fn hall(&self, away: [f32; 2]) -> Option<(usize, [[f32; 4]; 3])> {
+    /// walls for climate.wgsl, with those of a room in front of it.
+    pub fn hall(&self, away: [f32; 2]) -> Option<(usize, [[f32; 4]; 4])> {
         let halls = self.plan.halls.iter().zip(&self.dry).enumerate();
         let halls = halls.map(|(i, (hall, dry))| {
-            let [from, to] = self.plan.ends(hall);
-            let x = [from[0] + away[0], to[0] + away[0]];
-            let z = [away[1] - from[1], away[1] - to[1]];
-            let [w, e] = [x[0].min(x[1]), x[0].max(x[1])];
-            let [n, s] = [z[0].min(z[1]), z[0].max(z[1])];
+            let walls = |[from, to]: [V3; 2]| {
+                let [w, e] = [from[0], to[0]].map(|x| x + away[0]);
+                let [n, s] = [to[1], from[1]].map(|y| away[1] - y);
+                [w, n, e, s]
+            };
+            let mut ends = self.plan.ends(hall);
+            let main = ends.next().expect("its own");
+            let [[_, _, low], [_, _, high]] = main;
+            let (main, ahead) = (walls(main), ends.next().map(walls));
+            let [w, n, e, s] = main;
             let far = w.max(-e).max(0.).hypot(n.max(-s).max(0.));
-            let roof = [to[2], *dry, from[2], hall.pitch];
+            let roof = [high, *dry, low, hall.pitch];
             let [end, begin] = self.plan.between(hall).unwrap_or_default();
-            (far, (i, [[w, n, e, s], roof, [end, begin, 0., 0.]]))
+            let between = [end, begin, 0., 0.];
+            (far, (i, [main, roof, between, ahead.unwrap_or(main)]))
         });
         halls.min_by(|a, b| a.0.total_cmp(&b.0)).map(|h| h.1)
     }
@@ -1114,12 +1120,11 @@ fn holds([lo, hi]: &Area, at: [f32; 2], radius: f32) -> bool {
 /// For each hall how much is left of what was built above its ceiling.
 fn dry(plan: &Plan, standing: &[Piece]) -> Vec<f32> {
     let share = |hall: &Hall| {
-        let ends = plan.ends(hall);
+        let ends: Vec<_> = plan.ends(hall).collect();
         let above = |p: &Piece| {
             let [lo, hi] = plan.box_of(p.seat(plan));
-            let over =
-                |k: usize| lo[k] < ends[0][k].max(ends[1][k]) && hi[k] > ends[0][k].min(ends[1][k]);
-            hi[2] > ends[1][2] && over(0) && over(1)
+            ends.iter()
+                .any(|[from, to]| hi[2] > to[2] && (0..2).all(|k| lo[k] < to[k] && hi[k] > from[k]))
         };
         let left = standing.iter().filter(|p| above(p));
         let left: f32 = left.map(|p| p.mass(plan)).sum();

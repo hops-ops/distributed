@@ -48,16 +48,21 @@ fn walled(from_:vec2<f32>,way:vec2<f32>,level:i32,k:i32)->f32{
     }
     return 1.e6;
 }
+// The one of both halls where a place is.
+fn room_around(at:vec3<f32>)->vec4<f32>{
+    let ahead=climate.house[3]; let wall=min(at.xz-ahead.xy,ahead.zw-at.xz);
+    return select(climate.house[0],ahead,min(wall.x,wall.y)>0.);
+}
 // How far a ray goes in a hall before it is at a wall in x, at the ceiling or the
 // floor in y, and at a wall in z.
 fn ends(at:vec3<f32>,ray:vec3<f32>)->vec3<f32>{
-    let up=storey(at.y);
-    let lo=vec3(climate.house[0].x,up.x,climate.house[0].y);
-    let hi=vec3(climate.house[0].z,up.y,climate.house[0].w);
+    let up=storey(at.y); let own=room_around(at); let all=grounds();
+    let lo=vec3(own.x,up.x,own.y);
+    let hi=vec3(own.z,up.y,own.w);
     let way=select(ray,vec3(1.e-4),abs(ray)<vec3(1.e-4));
     let far=(mix(lo,hi,step(vec3(0.),way))-at)/way;
-    let places=10./(climate.house[0].zy-climate.house[0].xw);
-    let from_=(at.xz-climate.house[0].xw)*places-.5;
+    let places=10./(all.zy-all.xw);
+    let from_=(at.xz-all.xw)*places-.5;
     let level=i32(height(at.y)+.5);
     return min(far,vec3(walled(from_,way.xz*places,level,0),far.y,walled(from_,way.xz*places,level,1)));
 }
@@ -65,16 +70,17 @@ fn ends(at:vec3<f32>,ray:vec3<f32>)->vec3<f32>{
 // bright, or what is outside of a window, a door or a hole. What is not polished
 // draws those out, the more the further away they are.
 fn hall(at:vec3<f32>,ray:vec3<f32>,walls:vec3<f32>,dull:f32)->vec3<f32>{
-    let lo=vec3(climate.house[0].x,climate.house[1].z,climate.house[0].y);
-    let hi=vec3(climate.house[0].z,ceiling(),climate.house[0].w);
+    let own=room_around(at);
+    let lo=vec3(own.x,climate.house[1].z,own.y);
+    let hi=vec3(own.z,ceiling(),own.w);
     let way=select(ray,vec3(1.e-4),abs(ray)<vec3(1.e-4));
     let far=ends(at,ray);
     if far.y<min(far.x,far.z) {return walls*select(vec3(.45,.30,.18),vec3(1.),way.y>0.);}
     let there=(at+way*min(far.x,far.z)-lo)/(hi-lo);
     let west=far.x<far.z;
-    // An inner wall has no windows.
+    // An inner wall has no windows, and of those of a room in front nothing is known.
     let edge=select(there.z,there.x,west);
-    if min(edge,1.-edge)>.01 {return walls;}
+    if min(edge,1.-edge)>.01 || any(own!=climate.house[0]) {return walls;}
     let side=select(select(3,2,way.z>0.),select(0,1,way.x>0.),west);
     let on=vec2(select(there.x,1.-there.z,west),there.y);
     var open=wall_open(side,on);

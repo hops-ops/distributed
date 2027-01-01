@@ -373,7 +373,7 @@ pub fn outer(house: &House, wall: &Wall, openings: &[Opening]) -> Vec<Seat> {
     let top = if side {
         [0, wall.long]
     } else {
-        [SIX, wall.long - SIX]
+        house.span(wall, SIX, 0)
     };
     // To hold plasterboard in the corners, and where the inner walls begin.
     let mut more = Vec::new();
@@ -442,35 +442,54 @@ pub fn ridge(house: &House, front: &Wall) -> Vec<Seat> {
     let at = [half - TWO / 2, ridge_at(house)];
     // That of a high house ends at the last rafters: those stand on solid corners, and the
     // others sink more.
-    let end = if house.lift() > 0 { TWO } else { 0 };
-    let all = [end, house.long - end];
+    let end = if house.lift() > 0 || house.ahead {
+        TWO
+    } else {
+        0
+    };
+    // One of a room in front goes on until it lies on the other roof.
+    let over = f32::from(ridge_at(house)) - FEET - 1.25 * f32::from(SIX + THIN);
+    let over = if house.joins { (over / RISE) as i16 } else { 0 };
+    let all = [end, house.long - end + over];
     let mut out: Vec<_> = parts(all, stock(all))
         .map(|[a, long]| front.seat([a, at[0], at[1]], [long, TWO, EIGHT], Pine))
         .collect();
     let z = TOP + 1500;
     let from = (0..half).find(|&d| house.under(d) + f32::from(SIX) * 1.25 > f32::from(z + FOUR));
-    let from = from.unwrap_or(0);
-    out.extend(
-        beside(house.long)
-            .skip(3)
-            .step_by(3)
-            .map(|a| front.seat([a, from, z], [TWO, 2 * (half - from), FOUR], Pine)),
-    );
+    // A low roof has none.
+    if let Some(from) = from {
+        let ties = beside(house.long).skip(3).step_by(3);
+        out.extend(ties.map(|a| front.seat([a, from, z], [TWO, 2 * (half - from), FOUR], Pine)));
+    }
     out
 }
 
 /// Rafters of one half of the roof, and what carries it beyond the gables, on
 /// the lattice of that half.
-pub fn rafters(house: &House) -> Vec<Seat> {
+pub fn rafters(house: &House, wall: &Wall) -> Vec<Seat> {
     let (end, slope) = (house.long, house.slope());
     let tail = TAIL * 5 / 4;
     let lumber = |at: [i16; 3], size: [i16; 3]| Seat::new(at, size, Pine);
     let mut out: Vec<_> = spaced(end)
-        .map(|a| lumber([a, -tail, 0], [TWO, tail + slope, SIX]))
+        .map(|a| {
+            let tail = if house.is_cut(wall, a) { 0 } else { tail };
+            lumber([a, -tail, 0], [TWO, tail + slope, SIX])
+        })
         .collect();
+    // Shorter ones stand on the roof that it joins.
+    if house.joins {
+        for d in [400, 800] {
+            let foot = RISE * f32::from(d + TWO) + 1.25 * f32::from(SIX + THIN);
+            let foot = (foot / 0.6) as i16;
+            let a = [end + d, -d - TWO][usize::from(wall.turn / 2)];
+            out.push(lumber([a, foot, 0], [TWO, slope - foot, SIX]));
+        }
+    }
     // Those of the two halves meet in one plane. One of them stands back a
     // little, so that both can go past the middle.
-    for (from, back) in [(-RAKE, 0), (end, 3)] {
+    let gables = [(-RAKE, 0), (end, 3)].into_iter();
+    let is_free = |&(from, _): &(i16, i16)| !house.joins || (from < 0) == (wall.turn == 0);
+    for (from, back) in gables.filter(is_free) {
         let out_at = |a: i16| if from < 0 { a } else { end - a - back };
         let board = |a: i16, thick: i16, u: [i16; 2], w: i16, wide: i16, material| {
             let a = if from < 0 { a } else { out_at(a) - thick };

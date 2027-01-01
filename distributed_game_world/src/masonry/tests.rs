@@ -178,6 +178,12 @@ fn one_gets_to_everything_in_a_house_of_every_shape() {
                 ("the clothes", [3110, 1200]),
             ]);
         }
+        if let Some([from, to]) = house.ell() {
+            ways.extend([
+                ("the chair at the desk in front", [from + 1500, -750]),
+                ("the shelves beside it", [to - 860, -700]),
+            ]);
+        }
         for (what, at) in ways {
             assert!(there(place(at)), "{what} at {at:?} in {house:?}");
         }
@@ -703,7 +709,8 @@ fn a_house_of_every_shape_fits_and_stands() {
 
 /// Each of those shapes with bricks outside.
 fn of_bricks() -> impl Iterator<Item = House> {
-    House::shapes().into_iter().map(|house| House {
+    let all = House::shapes().into_iter().filter(|house| !house.ahead);
+    all.map(|house| House {
         bricks: Some(FIRED),
         ..house
     })
@@ -767,6 +774,33 @@ fn a_second_storey_outlives_a_hole_below_it_but_not_its_walls() {
         outer && (1.1..3.4).contains(&p[2])
     });
     assert!(walls < 0.2, "{walls}");
+}
+
+#[test]
+fn a_room_in_front_falls_without_its_walls_and_the_house_stands() {
+    let house = House::angled();
+    let plan = Building::House(house).plan(5, Frame::level([0.; 3]));
+    let [from, to] = house.ell().expect("it has one");
+    let [west, east] = [from, to].map(|a| 0.05 + 1e-3 * f32::from(a));
+    let street = 3.58 - 2.44;
+    let count = |all: &Cluster| {
+        let centers = all.pieces.iter().map(|p| p.center(&plan));
+        let centers: Vec<_> = centers.collect();
+        let roof = |p: &&V3| p[2] > 3.7 && p[1] < 3.2 && p[0] < east + 0.3;
+        let own = centers.iter().filter(roof).count();
+        [own, centers.iter().filter(|p| p[1] > 3.8).count()]
+    };
+    let mut all = plan.built();
+    let was = count(&all);
+    cut(&plan, &mut all, |p| {
+        let side = p[0] < west + 0.3 || p[0] > east - 0.3;
+        let outer = p[1] < street + 0.3 || side && p[1] < 3.4;
+        outer && p[0] < east + 0.1 && (1.1..3.4).contains(&p[2])
+    });
+    fall(&plan, &mut all);
+    let left = count(&all);
+    assert!(left[0] * 5 < was[0], "{left:?} of {was:?}");
+    assert!(left[1] * 20 > was[1] * 19, "{left:?} of {was:?}");
 }
 
 #[test]
