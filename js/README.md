@@ -917,7 +917,7 @@ layout that provides the client:
 The effect that opens the store must not read its state, as `offline?.unconfirmed`:
 each change of it would end the store and open another one, and the copy would come
 and go. (What is asked of the server would stay on the schedule below, which outlives
-the store.)
+the store, but each store that opens begins every live query anew, on a new socket.)
 
 There is no default for any of the three. What they mean:
 
@@ -994,11 +994,12 @@ at once, as ever, and a live query is also read over HTTP each time its stream o
 again after it was lost.
 
 While its stream goes on being answered, a live query costs what it does without a
-store, but for a request and a new stream in half a lifetime that renew its date. If a
-request for it is lost after the last frame, it is asked for on the schedule too, so
-soon about once a minute, for as long as its stream has nothing to say. And if the
-server answers the request for the date with nothing that can be stored, or not at
-all, that one is repeated on the schedule, without another new stream.
+store, but for a new stream as a store opens, and a request and a new stream in half a
+lifetime that renew its date. If a request for it is lost after the last frame, it is
+asked for on the schedule too, so soon about once a minute, for as long as its stream
+has nothing to say. And if the server answers the request for the date with nothing
+that can be stored, or not at all, that one is repeated on the schedule, without
+another new stream.
 
 **What the store cannot tell.** These are limits, not settings:
 
@@ -1038,9 +1039,9 @@ all, that one is repeated on the schedule, without another new stream.
   schedule stays for five minutes more: a page that shows the query again by then asks
   for it at once, and if that is lost too, goes on with the longer pauses.
 - A store that is opened in place of another at once, as an effect does that runs again,
-  goes on showing the copy. If it is opened later than that, be it a moment, the page was
-  one without a store meanwhile, and a query that was lost before shows the copy after
-  its next turn, so up to a minute later, or after `refresh()`.
+  goes on showing the copy. If it is opened later than that, be it a moment, the page
+  was one without a store meanwhile, and a query that was lost before shows the copy
+  after its next turn, so up to a minute later, or after `refresh()`.
 - A query that was lost once, and then gets a 503 or an answer of no use, is still
   asked for once a minute. One that was never lost is asked for only as without a
   store: when the page shows it anew, or when rows that it reads change. They do when

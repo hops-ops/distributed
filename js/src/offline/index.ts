@@ -43,9 +43,9 @@
  *   got one is asked for again as without a store: once it is shown anew, or its rows
  *   change. They do when the copy of another query comes or goes, and how often that
  *   is, the schedule of the other one bounds.)
- * - The store begins a live stream anew only to renew the date of the copy, which
- *   counts from when the stream was opened, so once in half a lifetime, also if the
- *   frames may not be stored: the first that may then has the new date.
+ * - Once it is open the store begins a live stream anew only to renew the date of the
+ *   copy, which counts from when the stream was opened, so once in half a lifetime, also
+ *   if the frames may not be stored: the first that may then has the new date.
  * - A request that ends without an answer in any other way, as by a timeout of the
  *   application's own `fetch`, neither shows the copy nor takes it away. Nor does
  *   one that is lost within 30 seconds after the page began to be left: WebKit
