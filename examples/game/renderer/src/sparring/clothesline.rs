@@ -132,7 +132,7 @@ fn flinch(rig: &Body<'_>, pose: &mut Pose, near: usize, age: f64) {
             let tuck = brace * smooth((4. - age) / 3.);
             (0.06 * tuck, 0.04 * tuck, 0.76 * tuck)
         } else {
-            (0.20 * brace, 0.19 * brace + 0.58 * hit, 0.94 * brace)
+            (0.14 * brace, 0.19 * brace + 0.66 * hit, 0.90 * brace)
         };
         let up = Q::from_rotation_z(side * spread) * Q::from_rotation_x(lift);
         let q = &mut pose.frame.q[7 + i * 4..];

@@ -75,6 +75,9 @@ impl Sweep {
         let mid = arm.elbow.lerp(arm.hand, along.clamp(0., 1.2));
         let tilt = ((goal.y - mid.y) / (mid.x - arm.socket.x).abs().max(0.2)).clamp(-0.44, 0.44);
         let lift = Q::from_rotation_z(-side * tilt);
+        // The inner forearm has a fixed collision radius. On a
+        // narrower build there is less tissue outside it to compress.
+        let compression = (0.007 + 0.04 * (scales[0].z - 1.).min(0.)).max(0.);
         let mut yaw = 0.;
         // First swing clears the garment. Refine once with the shorter
         // lateral reach of the rotated arm (notably thick hoods from behind).
@@ -93,7 +96,7 @@ impl Sweep {
                 let radius = 0.046 - 0.013 * along;
                 let depth = radius * radius - (p - axis).with_z(0.).length_squared();
                 if depth > 0. {
-                    let overlap = axis.z + depth.sqrt() - p.z - 0.007;
+                    let overlap = axis.z + depth.sqrt() - p.z - compression;
                     delta = delta.max(overlap.atan2((axis.x - arm.socket.x).abs()));
                 }
             }
@@ -105,7 +108,7 @@ impl Sweep {
         Self {
             turn: Q::from_rotation_y(-side * yaw) * lift,
             // A broad, short runner needs extra space on the way out.
-            follow: 0.20 + 1.4 * (scales[0].x - scales[0].y).max(0.),
+            follow: 0.20 + 1.5 * (scales[0].x - scales[0].y).max(0.),
         }
     }
 
@@ -251,6 +254,8 @@ mod tests {
                         for run in [pass, pass.rear()] {
                             for build in [
                                 V::ONE,
+                                V::new(1.154, 1.088, 1.13),
+                                V::new(0.8845, 0.934, 0.9025),
                                 V::new(1.154, 0.934, 1.13),
                                 V::new(0.8845, 1.088, 0.9025),
                             ] {

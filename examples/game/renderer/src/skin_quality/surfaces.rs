@@ -1,11 +1,12 @@
 //! Sparse replay checks on the default outfit. Use actual skinned surfaces
 //! to check the support solver independently from its collision proxies.
-use super::{SkinQuality, Vertex};
+use super::{Accessor, SkinQuality, Vertex};
 use glam::{DQuat, DVec3, Vec3};
 use serde_json::Value;
 
 pub(crate) struct Surfaces {
     shirt: Vec<Vertex>,
+    sleeves: [Vec<Vec3>; 2],
     shoes: [Vec<Vertex>; 2],
     face: Vec<Vertex>,
     shorts: Vec<Vertex>,
@@ -45,7 +46,7 @@ impl Surfaces {
         let bytes = std::fs::read(format!("vesper/{name}.glb")).unwrap();
         let size = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
         let doc: Value = serde_json::from_slice(&bytes[20..20 + size]).unwrap();
-        let mesh = |name: &str| {
+        let primitives = |name: &str| {
             let node = doc["nodes"]
                 .as_array()
                 .unwrap()
@@ -54,14 +55,26 @@ impl Surfaces {
                 .unwrap();
             assert_eq!(node["skin"], 0);
             let m = &doc["meshes"][node["mesh"].as_u64().unwrap() as usize];
-            m["primitives"]
-                .as_array()
-                .unwrap()
+            m["primitives"].as_array().unwrap()
+        };
+        let bin = &bytes[28 + size..];
+        let mesh = |name: &str| {
+            primitives(name)
                 .iter()
-                .flat_map(|p| Vertex::read(&doc, &bytes[28 + size..], &p["attributes"]))
+                .flat_map(|p| Vertex::read(&doc, bin, &p["attributes"]))
                 .collect::<Vec<_>>()
         };
-        let mut shirt = mesh("Crew neck T-shirt");
+        let tee = "Crew neck T-shirt";
+        let mut shirt = mesh(tee);
+        let sleeves = [0, 1].map(|side| {
+            primitives(tee)
+                .iter()
+                .flat_map(|p| {
+                    let key = Accessor::new(&doc, bin, &p["targets"][side]["POSITION"]);
+                    (0..key.count).map(move |i| Vec3::from_array(key.floats(i)))
+                })
+                .collect()
+        });
         if name == "lyra" {
             for v in &mut shirt {
                 let mut ids = v.skin.map(|i| i as u16);
@@ -71,6 +84,7 @@ impl Surfaces {
         }
         Self {
             shirt,
+            sleeves,
             scale: scale as f32,
             shoes: ["Sneakers · right", "Sneakers · left"].map(mesh),
             face: mesh("Face"),
@@ -126,6 +140,7 @@ impl Surfaces {
         rig: &SkinQuality,
         hips: DVec3,
         rotation: impl Fn(&str) -> Option<DQuat>,
+        lift: [f32; 2],
     ) -> Contacts {
         let (_, transforms) = rig.skeleton(rotation);
         let point = |v: &Vertex| v.posed(&transforms).0 + hips.as_vec3();
@@ -144,8 +159,13 @@ impl Surfaces {
             .min(sole[1]);
         let mut back = Vec::new();
         let mut front = Vec::new();
-        for v in &self.shirt {
-            let p = point(v);
+        for (i, v) in self.shirt.iter().enumerate() {
+            // Vesper's shoulder keys move the cloth in bind space, before skinning.
+            let mut draped = *v;
+            for (key, weight) in self.sleeves.iter().zip(lift) {
+                draped.position += key[i] * weight;
+            }
+            let p = point(&draped);
             lowest = lowest.min(p.y);
             // Exclude sleeves and side seams. A hand touching the chest
             // cannot substitute for supporting the receiver on the back.

@@ -425,9 +425,10 @@ pub(super) fn bridge(cast: &mut [Pose; 2], rigs: &[Body<'_>; 2], lead: usize, t:
         h
     });
     let shared = sink[0].min(sink[1]).max(0.) * weight;
-    // Move both roots together. Allow at most 14 mm more movement for
-    // the bottom fighter while the foot is taking the load.
-    let mut drop = shared + (sink[lead].max(0.) * weight - shared).min(0.014) * plant;
+    // While the foot takes the load, allow up to 14 mm of relative
+    // travel and 4 mm of give where the raised sleeve meets the mat.
+    let travel = (sink[lead].max(0.) * weight - shared).min(0.014);
+    let mut drop = shared + (travel + 0.004) * plant;
     let p = &mut cast[lead];
     let rig = &rigs[lead];
     // Begin tucking the chin when the head pivot reaches 154 mm.
@@ -495,12 +496,13 @@ pub(super) fn carry_on_back(cast: &mut [Pose; 2], rigs: &[Body<'_>; 2], lead: us
     ];
     // Project the smallest gap onto the direction of travel. Bound the
     // correction for glancing contacts, then release as the hips roll over.
+    // The two shirts flatten by about 6 mm across the loaded shoulders.
     let mut gap: f64 = 0.10;
     for (x, r) in supports {
         for (y, u) in load {
             let d = x - y;
             let cosine = d.normalize_or(normal).dot(normal);
-            gap = gap.min((d.length() - r - u + 0.001) / cosine.max(0.63));
+            gap = gap.min((d.length() - r - u + 0.006) / cosine.max(0.63));
         }
     }
     let pull = smooth((28.5 - t) / 1.5);

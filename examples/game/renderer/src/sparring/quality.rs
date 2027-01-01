@@ -774,7 +774,14 @@ fn the_shoulders_carry_weight_through_a_throw_and_a_bridge() {
                     let id = order[i];
                     let p = poses[i];
                     let pose = cast.avatars[id].baked(&p.frame, p.hands, time / f64::from(HZ));
-                    skins[id].project(&cast.skins[id], p.frame.hips, |n| pose.get(n))
+                    // The shirt's left key comes first. The rig stores the right arm first.
+                    let lift = [1, 0].map(|side| {
+                        let j = 6 + 4 * side;
+                        let upper =
+                            p.frame.q[j] * p.frame.q[j + 1] * rigs[i].arms.upper[side].normalize();
+                        crate::shirt_fit::lifted(-upper.y as f32) as f32
+                    });
+                    skins[id].project(&cast.skins[id], p.frame.hips, |n| pose.get(n), lift)
                 });
                 let name = RIGS[order[0]];
                 if bridge {
@@ -793,13 +800,13 @@ fn the_shoulders_carry_weight_through_a_throw_and_a_bridge() {
                         );
                     }
                 } else {
-                    assert!(
-                        a.back.iter().any(|p| b
-                            .front
-                            .iter()
-                            .any(|q| p.distance_squared(*q) < 0.020 * 0.020)),
-                        "{name} lost shirt contact at {time}"
-                    );
+                    let gap = a
+                        .back
+                        .iter()
+                        .flat_map(|p| b.front.iter().map(move |q| p.distance_squared(*q)))
+                        .fold(f32::INFINITY, f32::min)
+                        .sqrt();
+                    assert!(gap < 0.020, "{name} lost shirt contact at {time}: {gap} m");
                 }
             }
         }

@@ -392,7 +392,7 @@ impl PoseDetails {
             // Two shape keys lift its arms, and what is sewn on goes with it.
             // Far away it only follows the joints.
             for (weight, arm) in weights.iter_mut().zip(&self.sleeves) {
-                *weight = self.reach * travel::lifted(arm[3]);
+                *weight = self.reach * crate::shirt_fit::lifted(arm[3]);
             }
         }
     }

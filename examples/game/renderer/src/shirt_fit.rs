@@ -13,6 +13,13 @@ const SPINE: usize = 3;
 const SHOULDERS: [usize; 2] = [8, 32];
 const JOINTS: usize = 88;
 
+/// How far an arm is on its way from hanging to straight ahead, 0 to 1, by how far it
+/// points down (`Travel::sleeves`). Those are the two poses in which vesper/tee.mjs hangs
+/// the T-shirt, the arm turning at an even pace between them.
+pub(crate) fn lifted(down: f32) -> f64 {
+    ((f64::from(down).clamp(-1., 1.).acos() - 0.36) / 1.01).clamp(0., 1.)
+}
+
 fn fade(distance: f32, full: f32, radius: f32) -> f32 {
     let t = ((distance - full) / (radius - full)).clamp(0., 1.);
     1. - t * t * (3. - 2. * t)
