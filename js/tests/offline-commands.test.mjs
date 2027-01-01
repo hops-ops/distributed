@@ -885,6 +885,24 @@ test('another credential ends what was prepared for the one before, until a serv
 	world.service.fails = () => undefined;
 	await world.advance(MINUTE);
 	converged(world, page);
+
+	// So it is over a copy, where the old credential was nothing but the copy's word.
+	world.online = false;
+	page.issue('todo.rename', { id: '1', title: 'again' });
+	await world.advance(SAVED);
+	await page.close();
+	const later = opened(world, { session });
+	await world.advance(SAVED);
+	assert.deepEqual(titles(later), ['again', 'TWO']);
+	token = 'and again';
+	changed();
+	await world.advance(SAVED);
+	world.online = true;
+	later.tab.dispatch('online');
+	await world.settle();
+	assert.deepEqual(titles(later), ['again', 'TWO']);
+	assert.equal(world.service.ran.length, 3);
+	reports();
 });
 
 test('signing out deletes the commands of the user, and says so for each', async () => {
@@ -947,6 +965,52 @@ test('a command of a page that has not heard of the sign-out is not kept', async
 	assert.equal(page.state.reason, 'replaced');
 	// It was sent as without a store.
 	assert.deepEqual([...page.outcomes.values()], ['REPLICA_COMMAND_TRANSPORT_AMBIGUOUS']);
+});
+
+test('a sign-out that fails leaves the commands, and one tells once of what was refused', async () => {
+	const { world, page } = await disconnected();
+	page.issue('todo.rename', ONE);
+	await world.advance(SAVED);
+	world.profile.fail.put = new DOMException('disk full', 'QuotaExceededError');
+	await assert.rejects(page.offline.signOut(), world.profile.fail.put);
+	world.profile.fail.put = undefined;
+	await world.settle();
+	assert.deepEqual([...page.outcomes.values()], ['REPLICA_COMMAND_OUTCOME_PENDING']);
+	assert.equal(kept(world).length, 1);
+	await page.close();
+
+	world.online = true;
+	world.service.fails = () => 'BAD_REQUEST';
+	const later = opened(world);
+	await world.advance(SAVED);
+	assert.deepEqual(reports(), ['REPLICA_COMMAND_TRANSPORT_AMBIGUOUS']);
+	await later.offline.signOut();
+	assert.deepEqual([kept(world), reports()], [[], []]);
+});
+
+test('without the copy there is no word for whose commands these are', async () => {
+	// The store has ended, or the copy is another's now.
+	for (const end of ['destroy', 'bob']) {
+		const { world } = await left(['todo.rename', ONE]);
+		const page = opened(world);
+		await world.advance(SAVED);
+		assert.deepEqual(titles(page), ['ONE', OLD[1]]);
+		if (end === 'destroy') page.offline.destroy();
+		else {
+			world.online = true;
+			world.session = 'bob';
+			opened(world);
+			while (world.copy?.user !== 'bob') await macrotask();
+			world.online = false;
+		}
+		await world.settle();
+		assert.doesNotMatch(JSON.stringify(page.shown('tasks')), /ada|ONE/);
+		await assert.rejects(page.issue('todo.rename', TWO), {
+			code: 'REPLICA_COMMAND_AUTHORITY_UNAVAILABLE'
+		});
+		assert.equal(kept(world).length, 1, end);
+		assert.deepEqual(reports(), []);
+	}
 });
 
 test('who signs out without a name signs out whoever has the copy', async () => {
