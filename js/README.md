@@ -1009,20 +1009,20 @@ does without a store, but for the request in half a lifetime that renews its dat
   counts as a missing network.
 - If HTTP requests are lost while a live query goes on being answered, the copy is
   shown from the first loss to the next message, and later only while the stream is
-  silent for more than a minute or so. Each query is asked for once a minute
-  all the while.
+  silent for more than a minute or so. Each query that is not live is asked for
+  once a minute all the while.
 - When a server that was down is back, the browser does not say so. A query is then
   asked for up to a minute later, and shows its error from the first answer to
-  another query until its own. So does a list that is not `complete` any more because
-  another query brought a new row of it. To ask for each of them as soon as something
-  is answered would ask without end where some requests are lost and others answered:
-  call `refresh()` if your application knows that the server is back.
+  another query until its own. A list that was lost, and that a new row in the answer
+  to another query has made incomplete since, stays so until then as well. To ask for
+  all of them as soon as something is answered would be to ask without end where some
+  requests are lost and others answered. Call `refresh()` if your application knows
+  that the server is back.
 - What the store knows of a query that the page has left stays until the query's next
-  turn, so for a minute at most, and `unconfirmed` may be true for as long though
-  nothing on the screen is of the copy any more. A page that shows the query again
-  before that waits for the turn too. After 30 seconds the replica has forgotten why
-  the query failed, and its status is `loading` until then, if the copy does not have
-  it.
+  turn, so for a minute at most. For as long `unconfirmed` may be true though nothing
+  on the screen is of the copy any more, and a page that shows the query again waits
+  for that turn, as if it had never left. Only its error is forgotten after 30 seconds:
+  then the status is `loading` until the turn, unless the copy has the query.
 - A query that was lost once, and then gets a 503 or an answer of no use, is still
   asked for once a minute. One that was never lost is not asked for again.
 - The store asks as often on a hidden page as on a visible one, and each `online`
