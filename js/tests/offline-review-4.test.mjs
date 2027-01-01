@@ -391,18 +391,19 @@ test('a user whom the service refuses with every token the provider gives them k
 	const page = clientPage(world, () => Response.json({ error: 'blocked' }, { status: 401 }), {
 		getAuth: () => ({ accessToken: `ada-${token}` }),
 		renew: async () => {
-			// It would go on for ever, also without an offline store: it is stopped here.
-			if (token === 50) return new Promise(() => undefined);
 			token += 1;
 		}
 	});
 	page.openOffline('ada');
 	page.render('all');
 	await arrive();
-	await arrive();
+	for (let second = 0; second < 60; second += 1) {
+		await world.advance(1_000);
+		assert.equal(json(page.shown('all').data), '{}', `she does not see it after ${second} s`);
+	}
 	assert.ok(token > 3, 'she was refused again and again');
+	assert.ok(token < 10, `with pauses in between: ${token} tokens`);
 	assert.deepEqual([world.copy?.user, world.stored.length], ['ada', 1]);
-	assert.equal(json(page.shown('all').data), '{}', 'but does not see it');
 });
 
 test('a session cookie that is renewed after a 401 looks like the one that was refused', async () => {

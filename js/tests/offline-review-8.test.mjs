@@ -151,7 +151,7 @@ test('a stream that is lost again and again has a query read as often as without
 		counts.push(requests.length);
 	}
 	const [without, within] = counts;
-	assert.ok(without > 20, 'the control: it is read each time');
+	assert.ok(without > 12, 'the control: both are read after each loss');
 	assert.ok(within <= without + 2 * 7, `${within} requests, and ${without} without a store`);
 });
 

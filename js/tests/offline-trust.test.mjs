@@ -1663,12 +1663,12 @@ for (const [name, refusal] of [
 
 /** The client of an application with tokens, of which `ada-1` has just expired. */
 /** A page of ada's over a copy, its client given `session` and answered by `fetch`. */
-function clientPage(world, session, fetch) {
+function clientPage(world, session, fetch, onAuthError = () => undefined) {
 	const page = world.open({ offline: false });
 	const { setTimeout, clearTimeout } = page.tab;
 	const client = createDistributedClient({
 		url: 'http://service/graphql',
-		onAuthError: () => undefined,
+		onAuthError,
 		session,
 		fetch: bounded(fetch),
 		replica: {
@@ -1713,6 +1713,55 @@ test('a token that is renewed after a 401 leaves the copy alone', async () => {
 		assert.equal(world.stored.length, 1);
 		assert.equal(json(page.shown('all').data), seen.all);
 	}
+});
+
+test('nor does the wait for the third renewal delete it, but nothing of it is shown', async () => {
+	const { world, seen } = await visited();
+	let token = 1;
+	let last = Infinity;
+	const { page } = clientPage(
+		world,
+		{ getAuth: () => ({ accessToken: `ada-${token}` }), renew: async () => void (token += 1) },
+		async (_, { headers }) => {
+			if (!world.online) throw new TypeError('Failed to fetch');
+			return Number(new Headers(headers).get('authorization').split('-')[1]) >= last
+				? Response.json(world.service.answer('ada', 'all'))
+				: EXPIRED();
+		}
+	);
+	world.online = true;
+	for (let turn = 0; turn < 10; turn += 1) await world.settle();
+	assert.equal(token, 3, 'the control: the next renewal waits');
+	world.online = false;
+	// Shown again, as by another view, while there is no network either.
+	page.render('count');
+	await world.settle();
+	for (const query of ['all', 'count']) assertUnavailable(page, query);
+	assert.equal(page.state.status, 'on');
+	assert.deepEqual([world.copy.user, world.stored.length], ['ada', 1]);
+	world.online = true;
+	last = 4;
+	await world.advance(1_000);
+	assert.equal(json(page.shown('all').data), seen.all);
+});
+
+test('a renewal that fails deletes the copy, also if the application begins another session for it', async () => {
+	const { world } = await visited();
+	const { page, client } = clientPage(
+		world,
+		{
+			getAuth: () => ({ accessToken: 'ada-1' }),
+			renew: async () => {
+				throw new Error('the session is over');
+			}
+		},
+		async () => EXPIRED(),
+		() => client.invalidateAuthorization()
+	);
+	world.online = true;
+	await world.advance(ASKED);
+	assert.equal(page.state.reason, 'refused');
+	assert.deepEqual([world.copy, world.stored], [undefined, []]);
 });
 
 test('a renewal that fails is no refusal of a token that somebody else renewed meanwhile', async () => {

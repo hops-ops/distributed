@@ -41,6 +41,30 @@ export function backoffDelay(attempt: number, options: BackoffOptions): number {
 	return exponential * (1 - jitter * (options.random ?? Math.random)());
 }
 
+/** Delays that follow one another: how many there were, and when the last one is over. */
+export type Pace = { delays: number; due: number };
+
+export const newPace = (): Pace => ({ delays: 0, due: -Infinity });
+
+/**
+ * Begin the next delay of a pace, `now`. Each is longer than the one before, up to
+ * `maxMs`. Once the last one has been over for three times `maxMs` they begin again, at
+ * the `first`: 1 is the one of `baseMs`, and 0 is none at all. Any sooner, and what fails
+ * a few times in a row, now and then, would be tried more often than what always fails. That something went well for a moment
+ * does not count, or what goes wrong right after it each time would know no pause.
+ */
+export function nextDelay(
+	pace: Pace,
+	now: number,
+	options: BackoffOptions,
+	first = 1
+): number {
+	pace.delays = now - pace.due >= 3 * options.maxMs ? first : pace.delays + 1;
+	const ms = pace.delays === 0 ? 0 : backoffDelay(pace.delays, options);
+	pace.due = now + ms;
+	return ms;
+}
+
 /**
  * Mark a housekeeping timer so that, where the runtime has the notion
  * (Node), it does not keep the process alive.

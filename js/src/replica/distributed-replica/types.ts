@@ -1,4 +1,5 @@
 import type { GqlError, GraphqlVariables } from '../../types.js';
+import type { Pace } from '../../lib/backoff.js';
 import type {
 	CacheEngineSnapshot,
 	CacheValue,
@@ -24,6 +25,17 @@ export type QueryState = {
 	fetching: boolean;
 	errors: readonly GqlError[];
 	live: ReplicaLiveState;
+	/** Between the streams of this operation that were lost or failed. */
+	streams: Pace;
+	/**
+	 * An answer or a frame had errors beside its data, or could not be taken in. Only an
+	 * answer without any ends this: the next one may fail whatever the frames say.
+	 */
+	flawed?: boolean;
+	/** Between the requests that the page makes by itself meanwhile. */
+	requests: Pace;
+	/** The next of them waits for its delay. */
+	waits?: boolean;
 	/** Differences that did not fit since one did: at 2, no more are asked for. */
 	misfits?: number;
 };
@@ -36,8 +48,6 @@ export type LiveEntry = {
 	/** Local fence for taking over query snapshots that preceded this stream. */
 	startRevision: string;
 	operationGeneration?: number;
-	/** Consecutive failed live executions; drives the reopen backoff. */
-	failures?: number;
 	/** Pending reopen of this inactive entry after a failed stream. */
 	retry?: unknown;
 	/**
@@ -45,6 +55,11 @@ export type LiveEntry = {
 	 * frame. Another operation rewriting one of them reopens this stream.
 	 */
 	fencedIndexKeys?: ReadonlySet<string>;
+	/**
+	 * The server refused this stream for good, or it could not be opened. It stays
+	 * registered, so that only a request for the same query begins it anew.
+	 */
+	refused?: boolean;
 };
 
 export type ProtocolGeneration = {
@@ -198,7 +213,7 @@ export type SharedIndexDisposition = {
 	readonly compared: boolean;
 	readonly disposition?: 'equal' | 'higher' | 'lower';
 	readonly indexRevision?: string;
-	readonly restartAfterRetirement?: boolean;
+	readonly restartAfterOwner?: boolean;
 	/**
 	 * Incoming indexes owned by an independent live stream or later query
 	 * owner. A snapshot frame may be admitted without writing them when its

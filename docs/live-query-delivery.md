@@ -14,7 +14,16 @@ Every live response declares `extensions.distributed.live.mode`:
 
 A failed execution has no result and therefore no `live` metadata. It is sent
 as the terminal failure frame described below. A result in which a field failed
-has both: `errors` as a query would say them, and the live query goes on.
+has both: `errors` as a query would say them, and the live query goes on. The
+client shows that data with its errors and asks over HTTP for what is missing,
+since the failure may be over without another commit. It waits before it asks: 2,
+4, 8, 16 and then 30s, each less up to half at random. The answer takes the query
+over, and the subscription is reopened. So while little is committed, a part that
+always fails costs up to 47 requests and as many subscriptions in ten minutes. Each
+other query of the same list may lack something after either of them and ask as
+well: up to 103 requests, the most measured in 25,000 random pages of two to four
+queries. A frame that the client cannot take in counts the same. `refresh()` asks
+at once.
 
 ## Shared execution at the origin
 
@@ -399,10 +408,12 @@ failed stream. After a bounded backoff (1s, doubling to at most 30s, each
 delay shortened by a random share of up to half so that clients do not reopen
 in step), it refreshes the operation over HTTP and opens a fresh subscription
 for the operation's current watches. That subscription resumes from the last
-admitted cursors, if there are any. The backoff resets when an admitted frame
-arrives, and that frame also replaces the errors. This is how a live query
-recovers after its storage comes back, without a page reload. Disposing the
-last watch or ending the authorization generation cancels a pending reopen.
+admitted cursors, if there are any, and the first frame it admits replaces the
+errors. The backoff does not reset with that frame, but once 90s have gone by since
+its last delay, so a query is reopened at most 45 times in ten minutes, however
+long its streams last. This is how a live query recovers after its storage comes
+back, without a page reload. Disposing the last watch or ending the
+authorization generation cancels a pending reopen.
 
 The subscribers of a shared read get its failure at the same moment, however
 many they are, and nothing at the server spreads their return. The client's
@@ -419,13 +430,18 @@ connection keeps its own backoff, so the queries of one page cause one dial
 per attempt. A close that reconnecting cannot fix is not retried: a protocol
 violation (1002) and the 4400-4499 codes except 4408 and 4401. An `error`
 message for one subscription is retried only when it is `LIVE_RESET_REQUIRED`
-or `FRESHNESS_SCOPE_CHANGED`.
+or `FRESHNESS_SCOPE_CHANGED`. A stream that is not retried leaves its query with
+`live: 'error'` and the data it had, whatever arrives for other queries. A
+`refresh()` of that query begins it anew, and so does another session.
 
 4401 is a refused or expired credential (`unauthorized` at `connection_init`,
 `token expired` later). The client asks the session source's `renew()` for a
 fresh credential, once for every request and socket refused while it runs,
 and reports nothing meanwhile. With a new credential the subscriptions reopen
-on it; without one they end with the 4401 error and are not retried. An HTTP
+on it; without one they end with the 4401 error and are not retried. If the
+server refuses each new credential too, the renewals after the second wait for
+growing delays of up to 30s, while nothing is shown or sent (see "A session source
+that fails" in `js/README.md`). An HTTP
 request refused 401 is sent once more after a renewal that changed the
 credential. Ending a session that cannot be renewed (sending the user to sign
 in) is the application's, in its `renew()`. A read still refused ends with
@@ -482,6 +498,10 @@ including SSR seeds from a layout or another island. This lets an initially
 empty result acquire rows without waiting for another page load. It does not
 override an independently active live stream or query ownership acquired after
 the subscription started; those results have no safe cross-stream ordering.
+If it is a query that stands in the way, the subscription is reopened at once:
+the query may never be asked for again, and a subscription that starts after its
+answer takes the list over. So a live query beside one that is not live opens
+one subscription for each change to the list they share, at most.
 
 Independent streams often share an index without disagreeing about it. A
 layout and a page may both select
@@ -496,8 +516,9 @@ is fabricated and no cross-stream order is assumed.
 
 The whole frame is rejected if any shared membership differs or
 cannot be established. That includes GraphQL errors, operation-local embedded
-rows and rows without record evidence. The subscription is then reopened after
-another operation next writes one of those shared indexes. The fresh result is
+rows and rows without record evidence. If a live stream owns them, the
+subscription is reopened after another operation next writes one of those shared
+indexes. The fresh result is
 checked against the owner's new membership, so a stream whose frame arrived
 before the owner caught up does not wait for its own next server change.
 

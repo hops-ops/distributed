@@ -120,7 +120,7 @@ export class ReplicaWatchState<TData, TVariables extends GraphqlVariables>
 		this.#autoFetchScheduled = true;
 		queueMicrotask(() => {
 			this.#autoFetchScheduled = false;
-			if (!this.#destroyed) void this.#owner._fetch(this, false);
+			if (!this.#destroyed) this.#owner._fetchLacking(this);
 		});
 	}
 }

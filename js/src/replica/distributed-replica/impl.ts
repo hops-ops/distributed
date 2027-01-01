@@ -60,6 +60,7 @@ import {
 import {
 	replicaOffline,
 	replicaRefused,
+	replicaSession,
 	type ReplicaOfflineHost,
 	type ReplicaOfflineObserver,
 	type ReplicaOfflineTurn
@@ -415,6 +416,11 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 			onAnswer: (answered) => this.#live.onAnswer(answered)
 		};
 	};
+
+	[replicaSession](): void {
+		for (const turn of this.#offlineTurns.values()) turn.pause = 1;
+		this.#live.resetPaces();
+	}
 
 	[replicaRefused](): void {
 		this.#offline?.failed(new GraphqlHttpError(401));
@@ -1183,6 +1189,8 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 		const state = this.#live.state(key);
 		const previousErrors = state.errors;
 		state.errors = stableErrors(previousErrors, envelope.errors ?? []);
+		if (state.errors.length > 0) state.flawed = true;
+		else if (source === 'network') state.flawed = false;
 		let summary: ReturnType<typeof normalizeReplicaResult>;
 		try {
 			const update = (writer: BaseCacheWriter) => {
@@ -1248,7 +1256,9 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 		if (source === 'live') {
 			this.#operations.advance(key);
 		}
-		if (source !== 'live' && sourceSwitched) {
+		// Frames may be queued behind this answer. One that is over has none, and begins
+		// anew after its delay, or not at all.
+		if (source !== 'live' && sourceSwitched && this.#live.open(key)) {
 			this.#live.restartLive(key);
 		}
 		if (source === 'live') {
@@ -1268,10 +1278,11 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 				)
 			);
 		}
-		if (source === 'live' && sharedDisposition.restartAfterRetirement) {
-			// This receiver began before a shared owner retired. Its buffered
-			// frame stays fenced, but a fresh receiver starts after that boundary
-			// and can obtain an authoritative replacement without polling.
+		if (source === 'live' && sharedDisposition.restartAfterOwner) {
+			// This receiver began before a shared owner retired, or before a query
+			// was answered. Its buffered frame stays fenced, but a fresh receiver
+			// starts after that boundary and can obtain an authoritative replacement
+			// without polling.
 			this.#live.restartLive(key);
 		}
 		this.#authority.commit(staged);
@@ -1821,6 +1832,13 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 		force: boolean
 	): Promise<void> {
 		return this.#live.fetch(watch, force);
+	}
+
+	/** Package-internal: the cache changed under a watched operation. */
+	_fetchLacking<TData, TVariables extends GraphqlVariables>(
+		watch: ReplicaWatchState<TData, TVariables>
+	): void {
+		this.#live.fetchLacking(watch as ReplicaWatchState<unknown, GraphqlVariables>);
 	}
 
 	_reportObserverErrors(errors: unknown[]): void {

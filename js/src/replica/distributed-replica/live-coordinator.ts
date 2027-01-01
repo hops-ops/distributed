@@ -1,6 +1,6 @@
 import type { GqlError, GraphqlVariables } from '../../types.js';
 import type { DistributedProtocolEnvelope } from '../../protocol.js';
-import { backoffDelay, type Scheduler } from '../../lib/backoff.js';
+import { newPace, nextDelay, unrefTimer, type Pace, type Scheduler } from '../../lib/backoff.js';
 import { GraphqlHttpError, GraphqlNetworkError } from '../../request.js';
 import type {
 	ReplicaOperationArtifact,
@@ -191,7 +191,13 @@ export class LiveCoordinator {
 	state(key: string): QueryState {
 		let state = this.#queryStates.get(key);
 		if (!state) {
-			state = { fetching: false, errors: EMPTY_ERRORS, live: 'off' };
+			state = {
+				fetching: false,
+				errors: EMPTY_ERRORS,
+				live: 'off',
+				streams: newPace(),
+				requests: newPace()
+			};
 			this.#queryStates.set(key, state);
 		}
 		return state;
@@ -202,14 +208,29 @@ export class LiveCoordinator {
 		return this.#queryStates.get(key)?.live === 'active';
 	}
 
+	/** Whether an operation has a live stream that is not over. */
+	open(key: string): boolean {
+		return this.#lives.get(key)?.active === true;
+	}
+
 	/** The query state an operation has, if anything created one. */
 	peekState(key: string): QueryState | undefined {
 		return this.#queryStates.get(key);
 	}
 
+	/** To another credential these are other queries, but what fails may do so again. */
 	clearStates(): void {
-		this.#queryStates.clear();
+		for (const [key, { streams, requests }] of [...this.#queryStates]) {
+			this.#queryStates.delete(key);
+			if (this.#watches.has(key)) Object.assign(this.state(key), { streams, requests });
+		}
 		this.#noteConnection();
+	}
+
+	resetPaces(): void {
+		for (const state of this.#queryStates.values()) {
+			Object.assign(state, { streams: newPace(), requests: newPace() });
+		}
 	}
 
 	/** Tell an operation's watches its state changed. */
@@ -287,6 +308,43 @@ export class LiveCoordinator {
 		this.#transport?.disconnect?.();
 	}
 
+	#delay(pace: Pace, first = 1): number {
+		const options = {
+			baseMs: LIVE_FAILURE_RETRY_BASE_MS,
+			maxMs: LIVE_FAILURE_RETRY_MAX_MS,
+			jitter: LIVE_FAILURE_RETRY_JITTER,
+			random: this.#random
+		};
+		return nextDelay(pace, this.#scheduler.now(), options, first);
+	}
+
+	/**
+	 * What the cache has of an operation changed: ask for what it lacks now.
+	 *
+	 * A part of this very operation may have failed, and the next answer may say the same.
+	 * Each takes over the lists that the operation shares with others, and the operation
+	 * itself from its stream, which then begins anew. So it can be what has somebody ask
+	 * again, and is asked for after growing delays. The request that failed counts as the
+	 * first after which there is one.
+	 */
+	fetchLacking(watch: Watch): void {
+		const { key } = watch;
+		const state = this.state(key);
+		const { complete, stale } = watch.materialized;
+		if (!state.flawed || (complete && !stale) || this.#inFlight.has(key)) {
+			void this.fetch(watch, false);
+			return;
+		}
+		if (state.waits) return;
+		state.waits = true;
+		const timer = this.#scheduler.setTimeout(() => {
+			state.waits = false;
+			const [next] = this.#watches.get(key) ?? [];
+			if (next !== undefined && this.#queryStates.get(key) === state) void this.fetch(next, false);
+		}, this.#delay(state.requests, 2));
+		unrefTimer(timer);
+	}
+
 	/**
 	 * Ask for an operation over HTTP, unless it is up to date or being asked for.
 	 * A `quiet` request is no business of the page: its state does not tell of
@@ -312,6 +370,9 @@ export class LiveCoordinator {
 			return Promise.resolve();
 		}
 		if (!force && this.#offline()?.waits(watch.key)) return Promise.resolve();
+		const live = this.#lives.get(watch.key);
+		/** Somebody asks for the query after its stream was refused: then for that too. */
+		const streamToo = force && !quiet && live?.refused;
 		const state = this.state(watch.key);
 		const existing = this.#inFlight.get(watch.key);
 		if (existing) {
@@ -443,6 +504,7 @@ export class LiveCoordinator {
 					projectionGeneration,
 					asked
 				);
+				if (streamToo && this.#lives.get(watch.key) === live) this.restartLive(watch.key);
 			}, (error: unknown) => {
 				cut = error instanceof GraphqlHttpError || refused(error) ? undefined : error;
 				throw error;
@@ -613,11 +675,11 @@ export class LiveCoordinator {
 							}
 							entry.operationGeneration =
 								this.#operations.generation(watch.key);
-							entry.failures = undefined;
 							if (reconnected) this.emit(watch.key, false);
 						} catch (error) {
 							this.#offline()?.failed(error);
 							state.live = 'error';
+							state.flawed = true;
 							state.errors = stableErrors(state.errors, [graphqlError(error)]);
 							this.emit(watch.key, false);
 						}
@@ -644,7 +706,7 @@ export class LiveCoordinator {
 						this.#offline()?.failed(error);
 						this.#operations.retireLive(watch.key);
 						entry.active = false;
-						this.#lives.delete(watch.key);
+						entry.refused = true;
 						const unsub = entry.unsubscribe;
 						entry.unsubscribe = () => undefined;
 						try {
@@ -676,7 +738,7 @@ export class LiveCoordinator {
 		} catch (error) {
 			this.#operations.retireLive(watch.key);
 			entry.active = false;
-			this.#lives.delete(watch.key);
+			entry.refused = true;
 			state.live = 'error';
 			state.errors = stableErrors(state.errors, [graphqlError(error)]);
 		}
@@ -848,14 +910,8 @@ export class LiveCoordinator {
 		} catch {
 			// The failed stream is fenced; transport cleanup is best effort.
 		}
-		const failures = (entry.failures ?? 0) + 1;
-		entry.failures = failures;
-		const delay = backoffDelay(failures, {
-			baseMs: LIVE_FAILURE_RETRY_BASE_MS,
-			maxMs: LIVE_FAILURE_RETRY_MAX_MS,
-			jitter: LIVE_FAILURE_RETRY_JITTER,
-			random: this.#random
-		});
+		const state = this.state(key);
+		const delay = this.#delay(state.streams);
 		entry.retry = this.#scheduler.setTimeout(() => {
 			entry.retry = undefined;
 			if (
@@ -867,12 +923,7 @@ export class LiveCoordinator {
 			}
 			this.#refreshLiveWatch(key);
 			this.restartLive(key);
-			const replacement = this.#lives.get(key);
-			if (replacement !== undefined && replacement !== entry) {
-				replacement.failures = failures;
-			}
 		}, delay);
-		const state = this.state(key);
 		if (errors === undefined) {
 			state.live = 'reconnecting';
 		} else {

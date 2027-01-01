@@ -416,10 +416,15 @@ export class OfflineStore implements OfflineCopy {
 	/** Until a server answers, nobody knows whose the new credential is. */
 	#purged(): void {
 		this.#nobody = true;
-		// To another session these are other questions.
-		const turns = [...this.#turns];
-		this.#turns.clear();
-		for (const [key, turn] of turns) this.#endTurn(key, turn);
+		// To another credential these are other questions, and each is asked at once. What
+		// is lost again waits no less than before, unless another session began: one
+		// credential may be renewed again and again while the network comes and goes.
+		for (const [key, turn] of [...this.#turns]) {
+			this.#endTurn(key, turn);
+			if (this.#host.rendered.has(key)) {
+				Object.assign(turn, { missed: false, due: undefined, lost: false });
+			} else this.#turns.delete(key);
+		}
 		this.#forget();
 	}
 

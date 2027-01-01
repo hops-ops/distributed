@@ -2,8 +2,9 @@
 import { wsConnectionInitPayload } from './auth-headers.js';
 import { sameAuthCredential } from './identity.js';
 import {
-	backoffDelay,
 	defaultScheduler,
+	newPace,
+	nextDelay,
 	unrefTimer,
 	type Scheduler
 } from './lib/backoff.js';
@@ -226,7 +227,7 @@ type Link = {
  * subscription made with them under its own operation id. A socket that is
  * lost ends all of its subscriptions with a retryable {@link GraphqlWsError};
  * however many of them subscribe again, the endpoint is redialed once, after
- * a jittered exponential delay that resets when a result arrives.
+ * a jittered exponential delay that begins again 90 s after the last one.
  */
 export function createGraphqlWsConnection(
 	options: GraphqlWsConnectionOptions = {}
@@ -236,8 +237,7 @@ export function createGraphqlWsConnection(
 	let nextId = 0;
 	/** Counts `newConnection()`: no socket from before it is shared any more. */
 	let round = 0;
-	let failures = 0;
-	let redialAt = 0;
+	const redial = newPace();
 	const renewAuth =
 		options.renewAuth ??
 		(async (refused: GqlAuth): Promise<boolean> =>
@@ -305,15 +305,12 @@ export function createGraphqlWsConnection(
 		return ended;
 	};
 
-	/** The same for one that is gone or unusable: the next dial waits. */
+	/** The same for one that is lost or unusable: the next dial waits. */
 	const endFailed = (link: Link): Subscription[] => {
-		failures += 1;
-		redialAt =
-			scheduler.now() +
-			backoffDelay(failures, {
-				...REDIAL,
-				...(options.random === undefined ? {} : { random: options.random })
-			});
+		nextDelay(redial, scheduler.now(), {
+			...REDIAL,
+			...(options.random === undefined ? {} : { random: options.random })
+		});
 		return end(link);
 	};
 
@@ -327,10 +324,11 @@ export function createGraphqlWsConnection(
 	 * the credential has been renewed, or could not be: retryable only in the
 	 * first case, so a credential is renewed at most once per refusal and a
 	 * session that is over ends them instead of reconnecting forever. Owners
-	 * that unsubscribe meanwhile hear nothing.
+	 * that unsubscribe meanwhile hear nothing. The next dial does not wait: it
+	 * has another credential, and how often there is one is up to `renewAuth`.
 	 */
 	const refuse = (link: Link, event: { code?: number; reason?: string }): void => {
-		const ended = endFailed(link);
+		const ended = end(link);
 		void renewAuth(link.auth)
 			.catch(() => false)
 			.then((renewed) => fail(ended, closeError(event, renewed)));
@@ -403,7 +401,6 @@ export function createGraphqlWsConnection(
 					subscription.handlers.onError?.(error);
 					return;
 				}
-				failures = 0;
 				subscription.handlers.onNext(result);
 				return;
 			}
@@ -426,7 +423,7 @@ export function createGraphqlWsConnection(
 
 	const open = (link: Link): void => {
 		if (link.socket !== undefined || link.dial !== undefined) return;
-		const wait = redialAt - scheduler.now();
+		const wait = redial.due - scheduler.now();
 		if (wait > 0) {
 			link.dial = scheduler.setTimeout(() => {
 				link.dial = undefined;

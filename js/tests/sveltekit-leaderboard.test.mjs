@@ -171,7 +171,7 @@ test('a lost leaderboard stream reopens after a backoff and shows the new board'
 	assert.equal(streams[1].closed, true);
 });
 
-test('consecutive leaderboard losses back off with jitter; a frame resets the backoff', async () => {
+test('consecutive leaderboard losses back off with jitter; a stream that lasts resets the backoff', async () => {
 	let random = 0;
 	const { scheduler, streams, unsubscribe } = scriptedStore({
 		initial: board('ana'),
@@ -193,8 +193,14 @@ test('consecutive leaderboard losses back off with jitter; a frame resets the ba
 	random = 0;
 	streams[4].observer.next({ data: board('bob') });
 	streams[4].observer.error(lost());
-	await scheduler.advance(1000);
+	await scheduler.advance(15_999);
+	assert.equal(streams.length, 5, 'a frame alone does not');
+	await scheduler.advance(1);
 	assert.equal(streams.length, 6);
+	await scheduler.advance(90_000);
+	streams[5].observer.error(lost());
+	await scheduler.advance(1000);
+	assert.equal(streams.length, 7);
 	unsubscribe();
 });
 

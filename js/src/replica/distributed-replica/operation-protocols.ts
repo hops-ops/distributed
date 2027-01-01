@@ -199,7 +199,7 @@ export class OperationProtocols {
 		let lower = false;
 		let higher = false;
 		let incomparable = false;
-		let restartAfterRetirement = false;
+		let restartAfterOwner = false;
 		const fencedIndexKeys = new Set<string>();
 		let equalRevision: string | undefined;
 		let latestOwnerRevision: string | undefined;
@@ -235,7 +235,7 @@ export class OperationProtocols {
 					// Reopen at most once per observed retirement boundary: the
 					// replacement's allocated start is strictly newer. Active
 					// siblings never trigger this recovery and remain fenced.
-					restartAfterRetirement = true;
+					restartAfterOwner = true;
 				}
 				latestOwnerRevision =
 					latestOwnerRevision === undefined ||
@@ -269,10 +269,11 @@ export class OperationProtocols {
 					// A registered stream starts after the query seeds already in
 					// this replica. It can take over those seeds, but not another
 					// live stream or query ownership acquired after it started.
-					if (
-						liveStart !== undefined && state === group.query &&
-						compareDistributedDecimal(liveStart, state.indexRevision) > 0
-					) continue;
+					if (liveStart !== undefined && state === group.query) {
+						if (compareDistributedDecimal(liveStart, state.indexRevision) > 0) continue;
+						// Nor will that query ever write what this stream says now.
+						restartAfterOwner = true;
+					}
 					incomparable = true;
 					for (const indexKey of ownedIncomingKeys) fencedIndexKeys.add(indexKey);
 					continue;
@@ -311,7 +312,7 @@ export class OperationProtocols {
 				return {
 					compared: true,
 					disposition: 'lower',
-					...(restartAfterRetirement ? { restartAfterRetirement: true } : {}),
+					...(restartAfterOwner ? { restartAfterOwner: true } : {}),
 					...(!snapshot.indexesComparable ? { fencedIndexKeys } : {})
 				};
 			}

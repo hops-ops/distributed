@@ -557,8 +557,36 @@ socket closes. Bearer tokens need neither: a new token is a new credential.
 When `getAuth` rejects, the client drops what is on screen, tells `onAuthError`,
 and fails requests with that error. It asks again after a delay that grows from
 1 s to 30 s, and at once when the source notifies its subscribers or you call
-`client.invalidateAuthorization()`. When it rejects while a refused request (401)
-is being renewed, that request fails with `UNAUTHENTICATED`.
+`client.invalidateAuthorization()`. You may do so each time `onAuthError` is told: it is
+told once after each delay, and not when such a call has the source asked in vain.
+When `getAuth` rejects while a refused request (401) is being renewed, that request
+fails with `UNAUTHENTICATED`.
+
+`getAuth` has to settle. It is called for each request, and another credential than the
+last one is another session: what is on screen is dropped and asked for again, with a
+call of `getAuth` each. So a source that mints a token on each call would have the page
+ask without end. When a third credential in a row comes less than 10 s after the one
+before it, and no renewal or notification brought it, the client treats that as a
+`getAuth` that rejects, with the error "getAuth gives another credential each time it is
+asked, and each is taken for another session". The same delays follow. In ten minutes
+that is at most 138 requests for a query. Once the source gives the same credential
+again, the page works after the next delay. Keep a token until it is about to expire.
+
+The same delays apply between the calls of `renew` when the service refuses each
+credential that it obtains. The first two are made at once, and the next ones after
+pauses of 1, 2, 4, 8, 16 and then 30 s, each shorter by a random share of up to half.
+Only the call waits. What was on screen goes with the refusal, and until the next
+credential is there every request fails with `UNAUTHENTICATED`, without being sent. The
+pauses begin again when 90 s have gone by after the last one without a renewal. So
+however long the credentials between those that are refused live, that is at most 46
+requests for a query in ten minutes. If its streams are lost as well, each that begins
+again costs one more, which adds another 46 at most. A renewal whose credential is
+accepted costs no pause, unless credentials live for less than 30 s.
+
+The pauses are of one session. A credential that no renewal gave, as after a sign-in or
+from another tab, is used at once and renewed without a pause. Nor does
+`client.invalidateAuthorization()` wait for one: everything is asked for again at once,
+unless you call it again and again. `refresh()` does not end a pause, and fails.
 
 Use a separate generated surface and replica for elevated routes. A normal
 client cannot import or mix admin artifacts. Configure it as a separate virtual
@@ -985,7 +1013,9 @@ to tell of answers (`onAnswer`), or `openOffline` throws.
 own: it is asked for after pauses of 2, 4, 8, 16 and 32 seconds, and then of a minute.
 Each pause is shorter by up to a half, at random, so that pages that lost the server
 together do not all come back at once. The schedule ends with the answer to this very
-query, and begins again when the browser says that the network is back (`online`).
+query, and begins again when the browser says that the network is back (`online`), or
+when somebody signs in. A credential that was only renewed has the query asked for at
+once, and if that is lost, the pauses go on.
 Nothing else has the query asked for sooner: not that the copy came or went, that its
 rows changed, that another query was lost or answered, that the page left it and
 shows it again, as where it has another view for `unconfirmed`, or that `openOffline`
