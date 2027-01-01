@@ -381,9 +381,19 @@ impl Leg {
 /// Unit directions for a two-segment limb with a preferred bend direction.
 pub fn bend(a: f64, b: f64, reach: Vector3, pole: Vector3) -> (Vector3, Vector3) {
     let axis = reach.normalize_or(Vector3::Z);
-    let distance = reach.length().clamp((a - b).abs() + 0.001, a + b - 0.001);
+    // A physical hinge cannot fold both bones back onto each other.
+    // Leave room at extension too, so the pole continues to define a plane.
+    let span = |angle: f64| (a * a + b * b + 2. * a * b * angle.cos()).sqrt();
+    let distance = reach
+        .length()
+        .clamp(span(2.44), (a + b - 0.001).max(span(2.44)));
     let along = (a * a - b * b + distance * distance) / (2. * distance);
-    let bend = (pole - axis * pole.dot(axis)).normalize_or(Vector3::X);
+    let perpendicular = pole - axis * pole.dot(axis);
+    let bend = if perpendicular.length_squared() < 1e-12 {
+        axis.any_orthonormal_vector()
+    } else {
+        perpendicular.normalize()
+    };
     let joint = axis * along + bend * (a * a - along * along).max(0.).sqrt();
     (joint.normalize(), (axis * distance - joint).normalize())
 }
@@ -417,6 +427,17 @@ mod tests {
         assert_eq!(motion.landed, None);
         motion.advance(sample(false, false), 1. / 60., 0.85);
         assert_eq!(motion.landed, None);
+    }
+
+    #[test]
+    fn a_parallel_pole_does_not_collapse_the_hinge() {
+        for axis in [Vector3::X, Vector3::new(1., 2., 3.).normalize()] {
+            for pole in [axis, -axis, Vector3::ZERO] {
+                let (a, b) = bend(0.31, 0.27, axis * 0.33, pole);
+                assert!((a * 0.31 + b * 0.27).distance(axis * 0.33) < 1e-8);
+                assert!(a.cross(b).length() > 0.5);
+            }
+        }
     }
 
     fn sample(distance: f64) -> Sample {

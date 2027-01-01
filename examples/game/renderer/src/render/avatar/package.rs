@@ -2,7 +2,7 @@
 //! The GLB header already describes the size of each model. A shared
 //! frame allows the second model to reference common images in the first.
 use super::super::{PitRenderer, Rc, Texture};
-use super::{bundle::glb_length, document, error, images, validate, Features, Models};
+use super::{bundle::glb_length, document, error, images, validate, Features, Model, Models};
 use distributed_game_three::three_rs_wasm::gltf::import_animated_decoded;
 use js_sys::{Array, Promise, Uint8Array};
 use ruzstd::{BlockDecodingStrategy, FrameDecoder};
@@ -58,6 +58,7 @@ pub async fn prepare_expanded_avatars(mut data: Vec<u8>) -> Result<AvatarLibrary
     let b = validate(
         import_animated_decoded(&lyra, std::slice::from_ref(&data), &textures[cut..])
             .map_err(error)?,
+        Model::Lyra,
         Features::new(&lyra)?,
     )?;
     drop(lyra);
@@ -68,6 +69,7 @@ pub async fn prepare_expanded_avatars(mut data: Vec<u8>) -> Result<AvatarLibrary
     }
     let a = validate(
         import_animated_decoded(&kael, &[data], &textures[..cut]).map_err(error)?,
+        Model::Kael,
         Features::new(&kael)?,
     )?;
     Ok(AvatarLibrary(Rc::new(Models([a, b]))))

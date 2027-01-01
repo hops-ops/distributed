@@ -33,9 +33,9 @@ struct Binding {
 
 struct Grip {
     right: Object3D,
-    left: Option<Object3D>,
+    left: Object3D,
     hilt: Quaternion,
-    fist: Quaternion,
+    fists: [Quaternion; 2],
 }
 
 pub(super) struct Bank {
@@ -77,7 +77,7 @@ impl Bank {
                 let action = if glance { EYES } else { slot };
                 if name == "Combo"
                     && property == Property::Rotation
-                    && node.name.starts_with("right_hand_")
+                    && (node.name.starts_with("right_hand_") || node.name.starts_with("left_hand_"))
                 {
                     fists.insert(
                         target,
@@ -93,13 +93,14 @@ impl Bank {
                     let mirror = nodes
                         .iter()
                         .copied()
-                        .find(|&id| scene.get(id).is_ok_and(|n| n.name == left));
+                        .find(|&id| scene.get(id).is_ok_and(|n| n.name == left))
+                        .ok_or_else(|| format!("missing finger {left}"))?;
                     let hilt = Quaternion::from_slice(&track.sample(0.).map_err(error)?);
                     bank.grip.push(Grip {
                         right: target,
                         left: mirror,
                         hilt,
-                        fist: hilt,
+                        fists: [Quaternion::IDENTITY; 2],
                     });
                 }
                 let index = *indices.entry((target, property)).or_insert_with(|| {
@@ -148,10 +149,18 @@ impl Bank {
                 bank.bindings[index].layers.push((timeline, keys));
             }
         }
+        // Every finger is required on both bundled rigs. Do not quietly
+        // drop the off hand if its mirrored joint or fist clip is missing.
+        if bank.grip.len() != 15 {
+            return Err("Vesper weapon grip requires 15 finger rotations per hand".into());
+        }
         for grip in &mut bank.grip {
-            if let Some(&fist) = fists.get(&grip.right) {
-                grip.fist = fist;
-            }
+            grip.fists = [
+                *fists
+                    .get(&grip.right)
+                    .ok_or("missing right fist rotation")?,
+                *fists.get(&grip.left).ok_or("missing left fist rotation")?,
+            ];
         }
         Ok(bank)
     }
@@ -176,7 +185,7 @@ impl Bank {
                 .iter()
                 .map(|g| Grip {
                     right: nodes[&g.right],
-                    left: g.left.map(|m| nodes[&m]),
+                    left: nodes[&g.left],
                     ..*g
                 })
                 .collect(),
@@ -280,7 +289,12 @@ impl Mixer {
             match binding.property {
                 Property::Position => node.position = Vector3::from_slice(result),
                 Property::Scale => node.scale = Vector3::from_slice(result),
-                Property::Rotation => node.quaternion = rotation.normalize(),
+                Property::Rotation => {
+                    node.quaternion = rotation.normalize();
+                    if node.name.contains("_hand_") {
+                        node.quaternion = crate::anatomy::finger(&node.name, node.quaternion);
+                    }
+                }
                 Property::Weights => result.clone_into(&mut node.morph_weights),
             }
             node.matrix_auto_update = true;
@@ -291,19 +305,18 @@ impl Mixer {
                 right: id,
                 left: mirror,
                 hilt: rot,
-                fist,
+                fists,
             } in &self.grip
             {
                 let node = scene.get_mut(id).map_err(error)?;
                 node.quaternion = hold.map_or(rot, |[right, _]| {
-                    right.finger(&node.name, node.quaternion, rot, fist)
+                    right.finger(&node.name, node.quaternion, rot, fists[0])
                 });
                 node.matrix_world_needs_update = true;
-                if let (Some(hand), Some([_, amount])) = (mirror, hold) {
-                    let other = scene.get_mut(hand).map_err(error)?;
-                    let reflect = |q: Quaternion| Quaternion::from_xyzw(q.x, -q.y, -q.z, q.w);
-                    other.quaternion =
-                        amount.finger(&other.name, other.quaternion, reflect(rot), reflect(fist));
+                if let Some([_, amount]) = hold {
+                    let other = scene.get_mut(mirror).map_err(error)?;
+                    let hilt = crate::sparring::Hand::mirror_finger(rot);
+                    other.quaternion = amount.finger(&other.name, other.quaternion, hilt, fists[1]);
                     other.matrix_world_needs_update = true;
                 }
             }

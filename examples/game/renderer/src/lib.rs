@@ -31,6 +31,10 @@ mod companion_clock;
 mod greeting;
 #[cfg(test)]
 mod rig_fixture;
+#[cfg(any(target_arch = "wasm32", test))]
+mod shirt_fit;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod skin_quality;
 
 #[cfg(any(target_arch = "wasm32", test))]
 mod charm;
@@ -165,6 +169,8 @@ mod tumble;
 
 #[cfg(any(target_arch = "wasm32", test))]
 mod actors;
+#[cfg(any(target_arch = "wasm32", test))]
+mod anatomy;
 #[cfg(any(target_arch = "wasm32", test))]
 mod architecture;
 #[cfg(any(target_arch = "wasm32", test))]

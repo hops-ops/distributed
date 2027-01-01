@@ -4,15 +4,25 @@
 mod armed;
 mod bank;
 mod contact;
+mod leg_grip;
+mod shield;
+mod spacing;
 mod support;
+mod trajectory;
+pub(crate) use armed::sword_mount;
 pub use contact::Hand;
+pub(crate) use shield::{fit_straps, shield_mount};
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod quality;
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+use crate::motion_bank::Clip;
 use crate::{
     locomotion::{smooth, Leg},
     melee::Rig,
-    motion_bank::{Clip, Frame},
+    motion_bank::Frame,
 };
 pub use bank::Bank;
 use bank::Take;
@@ -22,6 +32,7 @@ use game_sim::mobpit::sparring::{Action, Bout, Equipment, Exchange, Fighter, GRI
 #[cfg(not(target_arch = "wasm32"))]
 use glam::{DQuat as Q, DVec3 as V};
 use std::f64::consts::PI;
+use support::Footwork;
 
 pub struct Body<'a> {
     pub rest: V,
@@ -29,6 +40,15 @@ pub struct Body<'a> {
     pub legs: [&'a Leg; 2],
     pub neck: V,
     pub head: V,
+}
+
+// Fit authored heights and contact patches to the bind pelvis height.
+const REFERENCE_HIP_HEIGHT: f64 = 0.965_150_535;
+
+impl Body<'_> {
+    fn scale(&self) -> f64 {
+        self.rest.y / REFERENCE_HIP_HEIGHT
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -83,14 +103,30 @@ impl Pose {
 #[derive(Default)]
 pub struct Director {
     entry: [Option<Pose>; 2],
+    feet: [Footwork; 2],
+    entering_stance: [bool; 2],
+    trajectory: Option<Box<trajectory::Trajectory>>,
     pins: [[Option<support::Pin>; 2]; 2],
     previous: Option<Exchange>,
-    moving: [f64; 2],
-    travel: [i32; 2],
+    contact: [Option<Pose>; 2],
 }
 
 impl Director {
     pub fn sample(&self, bank: &Bank, bout: &Bout, rigs: &[Body<'_>; 2], alpha: f64) -> [Pose; 2] {
+        match &self.trajectory {
+            Some(path) => path.sample(rigs, alpha),
+            None => self.solve(bank, bout, rigs, alpha, None),
+        }
+    }
+
+    fn solve(
+        &self,
+        bank: &Bank,
+        bout: &Bout,
+        rigs: &[Body<'_>; 2],
+        alpha: f64,
+        prior: Option<&[Pose; 2]>,
+    ) -> [Pose; 2] {
         let mut cast = self.raw(bank, bout, rigs, alpha);
         if bout.exchange.is_some() {
             for (i, pose) in cast.iter_mut().enumerate() {
@@ -98,6 +134,76 @@ impl Director {
                 rigs[i].supports(pose, &mut pins, false);
                 rigs[i].floor(pose);
             }
+        }
+        for (pose, rig) in cast.iter_mut().zip(rigs) {
+            crate::anatomy::constrain(&mut pose.frame, rig.arms, rig.legs);
+            rig.floor(pose);
+        }
+        if bout.exchange.is_some() || bout.players.iter().any(|p| p.action == Action::Shoot) {
+            // Planting and constraining the torso can close the gap again.
+            // Remove the residual before refitting the hands.
+            contact::separate(&mut cast, rigs);
+            for (pose, rig) in cast.iter_mut().zip(rigs) {
+                rig.floor(pose);
+            }
+        }
+        if let Some(pair) = bout.exchange.filter(|p| p.action == Action::Shoulder) {
+            support::carry_on_back(&mut cast, rigs, pair.lead, f64::from(pair.age) + alpha);
+        }
+        if !bout.armed {
+            spacing::resolve(&mut cast, rigs, bout, prior, alpha);
+        }
+        if let Some(pair) = bout
+            .exchange
+            .filter(|p| matches!(p.action, Action::Hip | Action::Shoulder))
+        {
+            // Fit the grips to the receiving arm after its own limits move
+            // the sleeve. No subsequent lower-body pass should undo them.
+            contact::hold_throw(&mut cast, rigs, pair, f64::from(pair.age) + alpha);
+            let i = pair.lead;
+            for side in 0..2 {
+                let k = 7 + 4 * side;
+                let rig = rigs[i].arms;
+                crate::anatomy::Limb::arm(rig.upper[side], rig.fore[side])
+                    .constrain(&mut cast[i].frame.q[k..]);
+            }
+        }
+        if !bout.armed {
+            contact::clearance(&mut cast, rigs, bout);
+        }
+        for (i, (pose, rig)) in cast.iter_mut().zip(rigs).enumerate() {
+            if let Some(last) = prior {
+                crate::anatomy::follow(&mut pose.frame, &last[i].frame, rig.arms, rig.legs);
+                for (hand, previous) in pose.hands.iter_mut().zip(last[i].hands) {
+                    hand.follow(previous);
+                }
+            }
+            rig.floor(pose);
+        }
+        if bout.armed {
+            armed::intercept(&mut cast, rigs, bout);
+        } else {
+            spacing::resolve(&mut cast, rigs, bout, prior, alpha);
+            contact::clearance(&mut cast, rigs, bout);
+            contact::sleeve(&mut cast, rigs, bout, alpha);
+            for (i, (pose, rig)) in cast.iter_mut().zip(rigs).enumerate() {
+                // A free reach can lift the upper arm again during
+                // partner clearance. Return excess collar rotation to
+                // the humerus before filtering that motion over time.
+                if bout.exchange.is_none() {
+                    for side in [0, 1] {
+                        crate::anatomy::clavicle(&mut pose.frame.q, rig.arms, side);
+                    }
+                }
+                if let Some(last) = prior {
+                    crate::anatomy::follow(&mut pose.frame, &last[i].frame, rig.arms, rig.legs);
+                }
+                rig.floor(pose);
+            }
+            spacing::finish(&mut cast, rigs, bout, alpha, 1.);
+        }
+        if let Some(pair) = bout.exchange.filter(|p| p.action == Action::Bridge) {
+            support::bridge(&mut cast, rigs, pair.lead, f64::from(pair.age) + alpha);
         }
         cast
     }
@@ -108,17 +214,18 @@ impl Director {
             let age = f64::from(p.age) + alpha;
             let facing = f64::from(bout.facing(i));
             let mut pose = if bout.armed {
-                armed::standing(bout, &rigs[i], i, age, self.moving[i])
+                armed::standing(bout, &rigs[i], i, age)
             } else if let Some(pair) = bout.exchange {
                 paired(bank, pair, i, age)
             } else if p.action == Action::Rise {
                 rise(bank, self.previous, i, &p, facing, age)
             } else {
-                standing(bank, &p, facing, age, self.moving[i])
+                standing(bank, &p, facing, age)
             };
+            pose.frame.hips += self.feet[i].drift(alpha);
             // Only vertical displacement follows stature. Scaling the shared
             // horizontal coordinates independently would separate the grips.
-            pose.frame.hips.y *= rigs[i].rest.y / 0.965150535;
+            pose.frame.hips.y *= rigs[i].scale();
             if let Some(source) = self.entry[i] {
                 let duration = match p.action {
                     Action::Rise => 12.,
@@ -131,6 +238,7 @@ impl Director {
                     | Action::Slam
                     | Action::Knee => 6.,
                     Action::Control => 10.,
+                    Action::Hit | Action::Fold if self.entering_stance[i] => 4.5,
                     Action::Fold | Action::Ground => 3.,
                     Action::Hit | Action::Cover | Action::Kick => 2.,
                     _ => 4.,
@@ -139,64 +247,78 @@ impl Director {
             }
             pose
         });
+        let stances: [_; 2] = std::array::from_fn(|i| {
+            let p = bout.players[i];
+            let t = f64::from(p.age) + alpha;
+            rigs[i].stance(
+                f64::from(p.x) / 1000.,
+                f64::from(bout.facing(i)),
+                self.feet[i].steps(p.action, p.age, alpha),
+                support::push_off(p.action, t),
+            )
+        });
         for (i, (pose, rig)) in cast.iter_mut().zip(rigs).enumerate() {
             rig.floor(pose);
+            // Seat near-ground source poses once, before IK. Repeating
+            // this on an interpolated lift can pull it back to the mat.
+            let lift = pose.soles[0].y.min(pose.soles[1].y);
+            let standing = smooth((rig.rest.y + pose.frame.hips.y - 0.7) / 0.12);
+            let drop = standing * lift * (1. - smooth((lift - 0.018) / 0.060));
+            pose.frame.hips.y -= drop;
+            for sole in &mut pose.soles {
+                sole.y -= drop;
+            }
             let p = bout.players[i];
-            if matches!(p.action, Action::Ready | Action::Cover) {
+            if Footwork::grounded(p.action) {
                 let t = f64::from(p.age) + alpha;
-                let fade = if self.entry[i].is_some() {
+                let fade = if self.entering_stance[i] {
                     smooth(t / 4.)
                 } else {
                     1.
                 };
-                rig.settle(
-                    pose,
-                    f64::from(p.x) / 1000.,
-                    f64::from(bout.facing(i)),
-                    (1. - self.moving[i]) * fade,
-                );
+                rig.settle(pose, &stances[i], fade);
             }
         }
         if bout.armed {
-            armed::meet(&mut cast, rigs, bout, alpha);
+            armed::meet(&mut cast, rigs, bout, &self.contact, &self.entry, alpha);
         } else {
-            contact::meet(&mut cast, rigs, bout, alpha);
+            spacing::approach(&mut cast, rigs, bout);
+            contact::meet(&mut cast, rigs, bout, alpha, &stances);
+            spacing::approach(&mut cast, rigs, bout);
         }
         for (i, (pose, rig)) in cast.iter_mut().zip(rigs).enumerate() {
             let p = bout.players[i];
             let t = f64::from(p.age) + alpha;
             let weight = match p.action {
-                Action::Ready
-                | Action::Cover
-                | Action::Hit
-                | Action::BodyShot
-                | Action::Fold
-                | Action::Jab
-                | Action::Cross
-                | Action::Hook
-                | Action::Uppercut
-                | Action::Slash
-                | Action::Cleave
-                | Action::Bash => 1. - self.moving[i],
+                action if Footwork::grounded(action) => 1.,
                 Action::Rise => smooth((t - 26.) / 8.),
                 Action::Reach | Action::Lift | Action::Shoot => 1. - smooth(t / 5.),
                 _ => 0.,
             };
-            let fade = if self.entry[i].is_some() {
+            let fade = if self.entering_stance[i] {
                 smooth(t / 4.)
             } else {
                 1.
             };
             if weight > 0. {
-                rig.plant(
-                    pose,
-                    f64::from(p.x) / 1000.,
-                    f64::from(bout.facing(i)),
-                    weight * fade,
-                );
+                rig.plant(pose, &stances[i], weight * fade);
                 rig.floor(pose);
             }
             if p.action == Action::Rise {
+                if self
+                    .previous
+                    .is_some_and(|e| e.action == Action::Bridge && e.lead != i)
+                {
+                    let fold = smooth(t / 4.) * smooth((13. - t) / 5.);
+                    let q = &mut pose.frame.q;
+                    for (j, leg) in rig.legs.iter().enumerate() {
+                        let k = 14 + 4 * j;
+                        let span = q[0] * q[k] * (leg.thigh + q[k + 1] * leg.shin);
+                        let draw = span.with_x(span.x * (1. - 0.86 * fold));
+                        let turn = Q::from_rotation_arc(span.normalize(), draw.normalize());
+                        q[k] = q[0].inverse() * turn * q[0] * q[k];
+                    }
+                }
                 rig.brace(pose);
             }
         }
@@ -209,23 +331,40 @@ impl Director {
     /// Capture the outgoing pose exactly at the transition, independent of
     /// frame rate. Seeking a demo only has to replay the controller inputs.
     pub fn step(&mut self, bank: &Bank, bout: &mut Bout, rigs: &[Body<'_>; 2], inputs: [u16; 2]) {
+        if bout.winner.is_some() {
+            return;
+        }
         let before = bout.clone();
         bout.step(inputs);
         if before.armed && before.hit_stop > 0 && bout.hit_stop > 0 {
             return;
         }
+
         let outgoing_alpha = if before.armed && before.hit_stop > 0 {
             0.
         } else {
             1.
         };
-        let mut outgoing = None;
+        let mut start = self.sample(bank, &before, rigs, outgoing_alpha);
         for i in 0..2 {
             let p = bout.players[i];
-            if p.action != before.players[i].action || p.age < before.players[i].age {
-                let poses = outgoing
-                    .get_or_insert_with(|| self.sample(bank, &before, rigs, outgoing_alpha));
-                self.entry[i] = Some(poses[i]);
+            let change = p.action != before.players[i].action || p.age < before.players[i].age;
+            if change {
+                self.entry[i] = Some(start[i]);
+                self.entering_stance[i] = !Footwork::grounded(before.players[i].action);
+                self.contact[i] = None;
+            } else if before.hit_stop > 0 && p.action == Action::Bash {
+                // The victim may drop their guard on this very tick. Release
+                // from the frozen contact instead of chasing the new chest.
+                self.contact[i] = Some(start[i]);
+            }
+        }
+        // Capture the entire outgoing pair before advancing either foot.
+        for (i, p) in bout.players.iter().enumerate() {
+            let old = &before.players[i];
+            let change = old.action != p.action || p.age < old.age;
+            if before.hit_stop == 0 || change {
+                self.feet[i].advance(old, p, bout.facing(i), change, outgoing_alpha);
             }
         }
         if let Some(pair) = bout.exchange {
@@ -237,11 +376,26 @@ impl Director {
         } else {
             self.pins = Default::default();
         }
-        for (i, p) in bout.players.iter().enumerate() {
-            let walk = p.travel != self.travel[i];
-            self.travel[i] = p.travel;
-            self.moving[i] = (self.moving[i] + if walk { 0.23 } else { -0.19 }).clamp(0., 1.);
+        // Finish a segment once. A new guard, capture or release changes
+        // the next half-tick goal, never the endpoint already being drawn.
+        // Effects and decisions still start on the exact simulation tick.
+        if bout.armed {
+            for (i, p) in start.iter_mut().enumerate() {
+                let fx = armed::standing(bout, &rigs[i], i, f64::from(bout.players[i].age));
+                p.sweep = fx.sweep;
+                p.shield_impact = fx.shield_impact;
+            }
         }
+        // Reuse the second half of the previous tick as the history for
+        // the next one, even if the browser skipped a draw.
+        let mut path = self
+            .trajectory
+            .take()
+            .unwrap_or_else(|| Box::new(trajectory::Trajectory::new(start)));
+        path.advance(start, rigs, bout, |t, prior| {
+            self.solve(bank, bout, rigs, t, Some(prior))
+        });
+        self.trajectory = Some(path);
     }
 }
 
@@ -255,7 +409,7 @@ fn guard(bank: &Bank, t: f64) -> Pose {
     pose
 }
 
-fn standing(bank: &Bank, p: &Fighter, sign: f64, t: f64, walk: f64) -> Pose {
+fn standing(bank: &Bank, p: &Fighter, sign: f64, t: f64) -> Pose {
     let mut pose = guard(bank, t);
     let phase = (t / f64::from(p.action.duration().max(1))).min(1.);
     match p.action {
@@ -263,18 +417,6 @@ fn standing(bank: &Bank, p: &Fighter, sign: f64, t: f64, walk: f64) -> Pose {
             if p.action == Action::Cover {
                 pose =
                     Pose::striking(bank.sample(Take::Cover, false, 0.47 + 0.35 * (t * 0.14).sin()));
-            }
-            if walk > 0. {
-                let gait = Clip::Walk.sample(f64::from(p.travel) * sign / 1420.);
-                let original = pose.frame.q[0];
-                for i in [0, 14, 15, 16, 17, 18, 19, 20, 21] {
-                    pose.frame.q[i] = pose.frame.q[i].slerp(gait.q[i], walk);
-                }
-                // Retain the high guard while moving the hips out of a
-                // bladed boxing stance into the distance-indexed walk.
-                let compensate = gait.q[0].inverse() * original;
-                pose.frame.q[1] = pose.frame.q[1].slerp(compensate * pose.frame.q[1], walk);
-                pose.frame.hips = pose.frame.hips.lerp(gait.hips, walk);
             }
         }
         Action::Jab | Action::Cross | Action::Hook | Action::Uppercut => {
@@ -299,7 +441,10 @@ fn standing(bank: &Bank, p: &Fighter, sign: f64, t: f64, walk: f64) -> Pose {
             let contact = f64::from(p.action.contact().unwrap_or(1));
             let reach = (t / contact).min(1.);
             let recover = ((t - contact) / f64::from(Action::Fold.duration())).clamp(0., 1.);
-            let point = (39. * reach + 45. * recover) / 84.;
+            // Lead with the trunk, leaving the fist time to catch up to
+            // the shoulder when the torso turns through the last 45°.
+            let turn = reach * (1. + 0.7 * (1. - reach));
+            let point = (39. * turn + 45. * recover) / 84.;
             pose = Pose::striking(bank.sample(Take::BodyShot, false, point));
             pose.frame.hips.z += 0.42 - 0.09 * (smooth(reach) + smooth(recover));
             pose.strain = (phase * PI).sin();

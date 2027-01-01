@@ -40,7 +40,7 @@ pub(super) fn lifted(down: f32) -> f64 {
 pub(super) struct Travel {
     rest: Vector3,
     controls: [Object3D; NAMES.len()],
-    hips: Object3D,
+    pub(super) hips: Object3D,
     pub(super) spine: [Object3D; 3],
     pub(super) neck: Object3D,
     pub(super) head: Object3D,
@@ -53,6 +53,7 @@ pub(super) struct Travel {
     pub support: Support,
     pub firearm: Option<crate::firearms::carry::Carry>,
     rig: crate::melee::Rig,
+    sword_socket: Option<Object3D>,
     pub(super) visit: crate::greeting::Visit,
     pub(super) sidewalk: crate::sidewalk::Social,
     /// How talk and mood turn the head, nod it down and tilt it, in radians.
@@ -144,6 +145,7 @@ impl Travel {
             sidewalk: Default::default(),
             bearing: [0.; 3],
             rig,
+            sword_socket: find(super::template::SWORD_SOCKET).ok(),
         })
     }
 
@@ -166,6 +168,22 @@ impl Travel {
             let target = Quaternion::from_rotation_arc(Vector3::Z, way);
             eye.quaternion = eye.quaternion.slerp(target, much);
             eye.matrix_world_needs_update = true;
+        }
+        Ok(())
+    }
+
+    pub(super) fn mount_sword(&self, scene: &mut Scene, practice: bool) -> Result<(), String> {
+        let id = self.sword_socket.ok_or("missing sword socket")?;
+        let (position, rotation) = if practice {
+            crate::sparring::sword_mount(&self.rig)
+        } else {
+            (Vector3::ZERO, Quaternion::IDENTITY)
+        };
+        let socket = scene.get_mut(id).map_err(super::error)?;
+        if socket.position != position || socket.quaternion != rotation {
+            socket.position = position;
+            socket.quaternion = rotation;
+            socket.matrix_world_needs_update = true;
         }
         Ok(())
     }
@@ -280,6 +298,25 @@ impl Travel {
             node.matrix_world_needs_update = true;
         }
         Ok(())
+    }
+
+    // Apply the same local limits after the last vehicle or prop IK pass.
+    // Twist helpers are baked exactly once from the resulting controls.
+    pub(super) fn constrain(&self, scene: &mut Scene) -> Result<(), String> {
+        let hips = scene.get(self.hips).map_err(super::error)?.position;
+        let mut frame = Frame {
+            hips,
+            q: [Quaternion::IDENTITY; NAMES.len()],
+        };
+        for (q, id) in frame.q.iter_mut().zip(self.controls) {
+            *q = scene.get(id).map_err(super::error)?.quaternion;
+        }
+        crate::anatomy::constrain(
+            &mut frame,
+            &self.rig,
+            [&self.sides[1].bind, &self.sides[0].bind],
+        );
+        self.place(scene, hips, &frame)
     }
 
     pub(super) fn animate(

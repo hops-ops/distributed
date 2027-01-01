@@ -355,6 +355,14 @@ drag to orbit or scrub through contact. **T** toggles half speed, **Esc**
 pauses, **,** and **.** step through a demo, and **R** restarts it. Try
 [a shoulder throw](http://localhost:5173/mobpit/sparring/?move=shoulder)
 or [a sprawl](http://localhost:5173/mobpit/sparring/?move=sprawl).
+
+To inspect a pose, open [the right elbow after a cleave](http://localhost:5173/mobpit/sparring/?kit=sword&move=cleave&tick=28&player=1&joint=right_elbow).
+With **Joints** on, tap a pivot or choose a player and joint by name.
+Focus the timeline and use the arrow keys for eighths of a tick.
+The [joint review guide](vesper/README.md#inspecting-a-joint) explains
+how to replay an input recording, measure skin deformation and render
+the same frame from several angles.
+
 The [client](../client/src/mobpit/sparring/moves.ts) replays commands
 through the [simulation](../server/sim/src/mobpit/sparring.rs). The
 [renderer](src/sparring.rs) fits the two poses to the resolved action.

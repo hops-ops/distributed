@@ -121,3 +121,181 @@ impl Skin {
         turned / all
     }
 }
+
+// Sample the same finger tracks and fitted rotations that the live mixer
+// applies. The last joint in each chain is the terminal fingertip.
+struct FingerTrack {
+    idle_times: Vec<f64>,
+    idle_rotations: Vec<Q>,
+    hilt: Q,
+    fist: Q,
+}
+
+pub struct FingerDigit {
+    pub side: usize,
+    pub names: [String; 4],
+    pub offsets: [V; 4],
+    tracks: [FingerTrack; 3],
+    duration: f64,
+    tip: Q,
+}
+
+impl FingerDigit {
+    pub fn rotations(&self, hand: crate::sparring::Hand, clock: f64) -> [Q; 4] {
+        let mut rotations = std::array::from_fn(|i| {
+            if i == 3 {
+                return self.tip;
+            }
+            let track = &self.tracks[i];
+            let time = clock.rem_euclid(self.duration);
+            let upper = track.idle_times.partition_point(|&t| t <= time);
+            let left = upper.saturating_sub(1);
+            let right = upper.min(track.idle_times.len() - 1);
+            let idle = if left == right {
+                track.idle_rotations[left]
+            } else {
+                let factor = (time - track.idle_times[left])
+                    / (track.idle_times[right] - track.idle_times[left]);
+                track.idle_rotations[left].slerp(track.idle_rotations[right], factor)
+            };
+            hand.finger(&self.names[i], idle, track.hilt, track.fist)
+        });
+        for q in &mut rotations {
+            *q = q.normalize();
+        }
+        rotations
+    }
+}
+
+pub fn finger_digits(name: &str) -> [FingerDigit; 10] {
+    use serde_json::Value;
+    let bytes = std::fs::read(format!("vesper/{name}.glb")).unwrap();
+    let size = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
+    let data: Value = serde_json::from_slice(&bytes[20..20 + size]).unwrap();
+    let bin = &bytes[28 + size..];
+    let nodes = data["nodes"].as_array().unwrap();
+    let index = |value: &Value| value.as_u64().unwrap() as usize;
+    let read = |accessor: &Value, width: usize| -> Vec<f64> {
+        let a = &data["accessors"][index(accessor)];
+        assert_eq!(a["componentType"], 5126);
+        let v = &data["bufferViews"][index(&a["bufferView"])];
+        let start = v["byteOffset"].as_u64().unwrap_or(0) as usize
+            + a["byteOffset"].as_u64().unwrap_or(0) as usize;
+        let stride = v["byteStride"].as_u64().unwrap_or((4 * width) as u64) as usize;
+        (0..index(&a["count"]))
+            .flat_map(|i| {
+                (0..width).map(move |j| {
+                    let k = start + stride * i + 4 * j;
+                    f64::from(f32::from_le_bytes(bin[k..k + 4].try_into().unwrap()))
+                })
+            })
+            .collect()
+    };
+    let animation = |name: &str| {
+        data["animations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["name"] == name)
+            .unwrap()
+    };
+    let node = |name: &str| nodes.iter().position(|n| n["name"] == name).unwrap();
+    let sample = |animation: &Value, name: &str| {
+        let target = node(name);
+        let channel =
+            animation["channels"].as_array().unwrap().iter().find(|c| {
+                index(&c["target"]["node"]) == target && c["target"]["path"] == "rotation"
+            });
+        let Some(channel) = channel else {
+            assert_eq!(animation["name"], "Idle", "missing rotation for {name}");
+            let q = nodes[target]["rotation"]
+                .as_array()
+                .map_or(Q::IDENTITY, |q| {
+                    Q::from_xyzw(
+                        q[0].as_f64().unwrap(),
+                        q[1].as_f64().unwrap(),
+                        q[2].as_f64().unwrap(),
+                        q[3].as_f64().unwrap(),
+                    )
+                });
+            return (vec![0.], vec![q]);
+        };
+        let sampler = &animation["samplers"][index(&channel["sampler"])];
+        assert_eq!(sampler["interpolation"], "LINEAR");
+        let times = read(&sampler["input"], 1);
+        let values = read(&sampler["output"], 4);
+        let (keys, remainder) = values.as_chunks::<4>();
+        assert!(remainder.is_empty());
+        let rotations: Vec<_> = keys
+            .iter()
+            .map(|&[x, y, z, w]| Q::from_xyzw(x, y, z, w).normalize())
+            .collect();
+        assert_eq!(times.len(), rotations.len());
+        (times, rotations)
+    };
+    let idle = animation("Idle");
+    let duration = idle["samplers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| {
+            data["accessors"][index(&s["input"])]["max"][0]
+                .as_f64()
+                .unwrap()
+        })
+        .fold(0., f64::max);
+    let slash = animation("Slash");
+    let combo = animation("Combo");
+    const DIGITS: [&str; 5] = ["thumb", "index", "middle", "ring", "pinky"];
+    std::array::from_fn(|digit| {
+        let side = digit / 5;
+        let prefix = ["right", "left"][side];
+        let names =
+            std::array::from_fn(|i| format!("{prefix}_hand_{}_{n}", DIGITS[digit % 5], n = i + 1));
+        let offsets = names.each_ref().map(|name| {
+            let n = &nodes[node(name)];
+            V::from_array(std::array::from_fn(|i| {
+                n["translation"][i].as_f64().unwrap()
+            }))
+        });
+        let tip = nodes[node(&names[3])]["rotation"]
+            .as_array()
+            .map_or(Q::IDENTITY, |q| {
+                Q::from_xyzw(
+                    q[0].as_f64().unwrap(),
+                    q[1].as_f64().unwrap(),
+                    q[2].as_f64().unwrap(),
+                    q[3].as_f64().unwrap(),
+                )
+            });
+        let tracks = std::array::from_fn(|i| {
+            let (idle_times, idle_rotations) = sample(idle, &names[i]);
+            let right = names[i].replacen("left_", "right_", 1);
+            let hilt = sample(slash, &right).1[0];
+            let hilt = if side == 0 {
+                hilt
+            } else {
+                crate::sparring::Hand::mirror_finger(hilt)
+            };
+            FingerTrack {
+                idle_times,
+                idle_rotations,
+                hilt,
+                fist: sample(combo, &names[i]).1[0],
+            }
+        });
+        FingerDigit {
+            side,
+            names,
+            offsets,
+            tracks,
+            duration,
+            tip,
+        }
+    })
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod gameplay;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub mod skin_pose;

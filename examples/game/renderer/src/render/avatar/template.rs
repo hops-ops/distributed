@@ -19,6 +19,8 @@ use std::{
     rc::Rc,
 };
 
+pub(super) const SWORD_SOCKET: &str = "Socket_practiceSword";
+
 pub(super) struct Template {
     scene: Scene,
     nodes: Vec<Object3D>,
@@ -40,9 +42,39 @@ pub(super) struct Template {
 impl Template {
     pub fn new(
         mut scene: Scene,
-        instance: GltfInstance,
+        mut instance: GltfInstance,
+        model: super::Model,
         features: Features,
     ) -> Result<Rc<Self>, String> {
+        // All six shield parts are rigidly fitted to the left elbow in
+        // the source GLB. Give them a distinct, coincident bind joint under
+        // the elbow so pronation follows the full forearm roll without
+        // inheriting the wrist's bend. Identity bind keeps every original
+        // shield inverse bind matrix unchanged, including the zero-weight
+        // secondary indices. No other mesh changes its joint mapping.
+        let elbow = instance
+            .nodes
+            .iter()
+            .copied()
+            .find(|&id| scene.get(id).is_ok_and(|n| n.name == "left_elbow"))
+            .ok_or("missing Vesper left elbow")?;
+        let shield_socket = scene.insert(NodeKind::Group);
+        scene.get_mut(shield_socket).map_err(error)?.name = crate::twist::SHIELD_TWIST_JOINT.into();
+        scene.add(elbow, shield_socket).map_err(error)?;
+        instance.nodes.push(shield_socket);
+        // The starter sword is also rigidly weighted to one joint. A
+        // coincident socket lets practice fit the grip without changing
+        // the game sword's authored bind pose or the finger skeleton.
+        let hand = instance
+            .nodes
+            .iter()
+            .copied()
+            .find(|&id| scene.get(id).is_ok_and(|n| n.name == "right_hand"))
+            .ok_or("missing Vesper right hand")?;
+        let sword_socket = scene.insert(NodeKind::Group);
+        scene.get_mut(sword_socket).map_err(error)?.name = SWORD_SOCKET.into();
+        scene.add(hand, sword_socket).map_err(error)?;
+        instance.nodes.push(sword_socket);
         let mut required: HashSet<_> = instance
             .clips
             .iter()
@@ -51,6 +83,9 @@ impl Template {
         let mut lit_face = Arc::default();
         for &id in &instance.meshes {
             let part = scene.get_mut(id).map_err(error)?;
+            if matches!(model, super::Model::Lyra) {
+                crate::shirt_fit::fit_part(part)?;
+            }
             compact_skin(part)?;
             if let NodeKind::Mesh(mesh) = &mut part.kind {
                 relief(&part.name, &mut mesh.geometry)?;
@@ -58,7 +93,31 @@ impl Template {
             if part.name == "Face" {
                 lit_face = carry_shape(part)?;
             }
-            if let Some(skin) = &part.skin {
+            if let Some(skin) = &mut part.skin {
+                if matches!(
+                    part.name.as_str(),
+                    "Shield_Metal"
+                        | "Shield_Leather"
+                        | "shield_2_Metal"
+                        | "shield_2_Leather"
+                        | "shield_3_Metal"
+                        | "shield_3_Leather"
+                ) {
+                    let joint = skin
+                        .joints
+                        .iter_mut()
+                        .find(|j| **j == elbow)
+                        .ok_or("shield skin missing left elbow bind")?;
+                    *joint = shield_socket;
+                }
+                if matches!(part.name.as_str(), "Blade_Metal" | "Blade_Leather") {
+                    let joint = skin
+                        .joints
+                        .iter_mut()
+                        .find(|j| **j == hand)
+                        .ok_or("sword skin missing right hand bind")?;
+                    *joint = sword_socket;
+                }
                 required.extend(&skin.joints);
             }
         }

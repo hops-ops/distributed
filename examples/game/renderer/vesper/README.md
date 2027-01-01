@@ -1024,6 +1024,70 @@ per frame. A separate CC0 motion brings a fallen player to their feet.
 Keep the [data credits](THIRD_PARTY_LICENSES.md#open-mat-practice) with
 the bank. The live room uses the existing movement library.
 
+#### Inspecting a joint
+
+On Open Mat, pause a drill and enable **Joints** to see the projected
+skeleton on both players. Tap a joint to follow it through the motion.
+For overlapping fingers, twist helpers or joints behind a shield, choose
+**P1** or **P2** and pick the joint by name. Drag to orbit. Choose **All
+joints** to remove the ring. Step through contact and recovery with comma
+and period. Focus the slider and use the arrow keys for eighths of a tick.
+For a repeatable sweep, run these commands from the game client
+directory after building the renderer and installing the client dependencies.
+
+```bash
+node scripts/audit-mat.mjs --out /tmp/open-mat.json
+node scripts/judge-mat.mjs --ticks cleave:16,cleave:28,sword-parry:14.625
+```
+
+Open the HTML file next to the JSON report. **Inspect** on a joint shows
+the drill, player, cast and fractional tick for each peak. If the standalone
+`Open-Mat.html` is in the output folder when the report is generated, **View
+pose** opens that frame with a ring around the selected pivot. Append
+`#kael/right_elbow` or `#lyra/left_knee` to a report URL to open that
+joint directly. The second command captures the rendered skin and projected
+joints at selected ticks from multiple angles. It needs a browser with
+WebGPU. To render only flagged drill samples use `--failures /tmp/open-mat.json`.
+
+For a freeplay recording, pass the same JSON file to both commands.
+Each entry is `[id, armed, [[p1, p2], ...]]`, with one pair of unsigned
+16-bit input masks per 30 Hz tick. The mask constants are in
+[the sparring simulation](../../server/sim/src/mobpit/sparring.rs).
+Here the first player starts a heavy cut and cancels into a dodge.
+
+```bash
+echo '[["feint",true,[[32,0],[0,0],[0,0],[256,0],[0,0],[0,0],[0,0]]]]' > /tmp/feint.json
+node scripts/audit-mat.mjs --programs /tmp/feint.json --out /tmp/feint-audit.json
+node scripts/judge-mat.mjs --programs /tmp/feint.json --ticks feint:3.875,feint:5
+```
+
+Custom reports save a copy of the input programs beside the HTML and
+include the replay command for each peak. They omit the built-in drill
+links because a recording may reuse a drill name with different inputs.
+
+The native audit plays the client input programs in both cast orders at
+240 Hz. It measures local rotation, change over a 60 Hz frame, pivot
+speed and skin deformation after contact fitting and twist distribution.
+All 88 transforms are covered. Ten terminal fingertips have no skin
+weights, and section measurements need a closed material ring. Motion
+bank and embedded GLB clips have their own tables. Raw GLB findings
+describe the input before conditioning. Distances use inner body volumes,
+sole points and equipment geometry. Standing actions need one supporting
+shoe throughout a step and two in a settled guard. After a block the blade
+must clear the defender’s head by a further 25 mm as the shield drops.
+The neutral skin check excludes clothing, hair and facial morphs.
+Separate regressions check the surface of the head against a missed jab
+and a deflected slash. They also measure support on the default shirts,
+sneakers and face through a shoulder throw and bridge. In a double-leg
+and slam, the hand check follows the thumb and fingers past the wrist.
+It measures contact with the skinned shorts, the direction of the palm
+under load and the wrist angle on release in both cast orders.
+
+Run the contact tests in the renderer directory with
+`cargo test --lib sparring::quality`. To inspect a grip or release,
+run `node scripts/judge-mat.mjs --ticks shot:22,slam:63,slam:74.125,slam:78`
+in the game client directory.
+
 ## Rebuild animation data
 
 The [source record](motion/sources.json) pins filenames, original hashes,

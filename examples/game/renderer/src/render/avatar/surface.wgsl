@@ -243,6 +243,15 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
     }
     // The relief that is finer than a millimetre.
     var fine=m.normal-normal;
+    // Across a sharply folded elbow or sleeve, the blended normal can
+    // point through its own triangle. Keep the authored shading on all
+    // well-aligned faces and recover the visible side on reversed ones.
+    if kind==3. || kind==8. || kind==11. {
+        let face=cross(dpdy(s.view_position),dpdx(s.view_position));
+        let plane=face*inverseSqrt(max(1.e-24,dot(face,face)));
+        let aligned=smoothstep(.05,.68,dot(plane,m.normal));
+        m.normal=normalize(mix(plane,m.normal,aligned));
+    }
     let fres=1.-clamp(dot(m.normal,view),0.,1.);
     let color=vesper_film.color;
     var through=vec3(0.);

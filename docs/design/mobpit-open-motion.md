@@ -94,10 +94,25 @@ aim fists, stabilize the opening grip and plant the shoes. In the shoulder
 and hip throws the pulling hand follows the partner’s forearm through the
 lift. The hip throw releases its waist grip before the sleeve. On the way
 up the elbow clears the mat without moving the planted wrist. Only the
-simulation awards a hit. The current checks cover sampled joints and
-support points, including double-legs at both edges of the mat. They
-cannot rule out mesh intersections or drift in every frame, outfit and
-viewing angle.
+simulation awards a hit.
+
+A [thigh grip](../../examples/game/renderer/src/sparring/leg_grip.rs)
+uses the direction and spacing of the thighs to turn the palm
+inward and curl the fingers around the outside. The hand can slide along
+the thigh during a double-leg. During a slam it opens before the legs
+cross on the way down. The [joint limits](../../examples/game/renderer/src/anatomy.rs)
+keep flexion at the elbows and knees separate from rotation around the
+arm or leg. The [twist helpers](../../examples/game/renderer/src/twist.rs)
+spread that rotation over the skin.
+
+Both fighters follow one [trajectory](../../examples/game/renderer/src/sparring/trajectory.rs)
+with eight samples per simulation tick. This keeps contact and hit-stop
+in sync while the renderer checks intermediate poses for fast turns and
+crossings. The [native audit](../../examples/game/renderer/src/sparring/quality.rs)
+checks both cast orders, including all 88 local transforms per character,
+support, equipment clearance and deformation of the neutral skin.
+Separate tests inspect selected poses wearing the default outfit. The
+collision volumes cannot rule out clipping on every frame or outfit.
 
 ## Sword and shield in Open Mat
 
@@ -207,7 +222,14 @@ With the client dependencies and Playwright Chromium installed, run from the rep
 (cd examples/game/server && cargo test --locked -p game_sim --lib mobpit::sparring)
 (cd examples/game/renderer && cargo test --locked --lib sparring)
 (cd examples/game/client && node --test tests/mobpit-sparring-browser.mjs)
+(cd examples/game/client && node scripts/audit-mat.mjs --out /tmp/open-mat.json)
+(cd examples/game/client && node scripts/judge-mat.mjs --ticks cleave:28,shot:22,slam:74.125)
 ```
+
+Open the HTML report beside the audit JSON to locate the worst samples
+for a joint. The [review guide](../../examples/game/renderer/vesper/README.md#inspecting-a-joint)
+covers frame selection, replaying inputs from freeplay and interpreting
+the separate findings on unprocessed motion.
 
 The browser test starts a local Vite server and needs no game services.
 Set `MOBPIT_WEBGPU_SWIFTSHADER=1` for software WebGPU. Scrub the demo

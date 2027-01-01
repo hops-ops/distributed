@@ -250,11 +250,19 @@ impl Programs {
 
 pub(super) struct Models([Rc<Template>; 2]);
 
+enum Model {
+    Kael,
+    Lyra,
+}
+
 impl Models {
     pub fn load(kael: Vec<u8>, lyra: Vec<u8>) -> Result<Self, String> {
         // The color atlases use JPEG. Normal and packed data stay lossless.
         distributed_game_three::three_rs_wasm::material::install_image_codecs();
-        Ok(Self([decode(kael)?, decode(lyra)?]))
+        Ok(Self([
+            decode(kael, Model::Kael)?,
+            decode(lyra, Model::Lyra)?,
+        ]))
     }
 
     /// Something to ask for every program with that either body can take.
@@ -300,6 +308,7 @@ impl Models {
         Ok(Avatar {
             arm_span: -arm.x,
             hair_span: None,
+            practice_straps: false,
             mount,
             model,
             outfit: None,
@@ -336,7 +345,7 @@ fn error(e: impl std::fmt::Display) -> String {
 
 // Resolve images by image index, not by the order of their buffer views.
 // Only the two bundled, self-contained GLBs are accepted.
-fn decode(bytes: Vec<u8>) -> Result<Rc<Template>, String> {
+fn decode(bytes: Vec<u8>, model: Model) -> Result<Rc<Template>, String> {
     let asset = document(&bytes, 0..bytes.len())?;
     let images = images(&asset, &bytes)?
         .into_iter()
@@ -345,6 +354,7 @@ fn decode(bytes: Vec<u8>) -> Result<Rc<Template>, String> {
     let features = Features::new(&asset)?;
     validate(
         import_animated(&asset, &[bytes], &images).map_err(error)?,
+        model,
         features,
     )
 }
@@ -374,7 +384,7 @@ fn images<'a>(asset: &gltf::Gltf, bin: &'a [u8]) -> Result<Vec<&'a [u8]>, String
         .collect()
 }
 
-fn validate(data: AnimatedGltf, features: Features) -> Result<Rc<Template>, String> {
+fn validate(data: AnimatedGltf, model: Model, features: Features) -> Result<Rc<Template>, String> {
     // Track validation runs at instantiation. Reject a bad pack before it
     // can interrupt a live sync or replace the existing player models.
     let mut scene = Scene::new();
@@ -411,7 +421,7 @@ fn validate(data: AnimatedGltf, features: Features) -> Result<Rc<Template>, Stri
     crate::twist::Rig::new(&scene, &instance.nodes)?;
     let root = *instance.roots.first().ok_or("missing player root")?;
     trail::Trail::new(&scene, root, &instance.nodes)?;
-    Template::new(scene, instance, features)
+    Template::new(scene, instance, model, features)
 }
 
 pub(super) struct Avatar {
@@ -419,6 +429,7 @@ pub(super) struct Avatar {
     model: Object3D,
     arm_span: f64,
     hair_span: Option<f64>,
+    practice_straps: bool,
     outfit: Option<Outfit>,
     wardrobe: Wardrobe,
     next_bound: usize,
@@ -1030,9 +1041,11 @@ impl Avatar {
         } else if let Some(reach) = entity.reach {
             self.travel.pull(scene, reach)?;
         }
+        self.travel.constrain(scene)?;
         let sleeves = self.travel.sleeves(scene)?;
         let reach = 1. - super::flight::ramp(7., 9., camera_distance);
-        self.twist.apply(scene)?;
+        self.twist.apply(scene, None)?;
+        self.travel.mount_sword(scene, false)?;
         self.trail
             .lift(scene, if reduced { 0. } else { flying }, self.lean, clock)?;
         self.trail
@@ -1161,6 +1174,22 @@ impl Avatar {
         self.travel.body(scene)
     }
 
+    /// The renderer compacts each mesh to its own bone palette. Walk the
+    /// entire skeleton for review, even when an outfit hides part of it.
+    pub(super) fn practice_joints(&self, scene: &Scene) -> Result<Vec<Object3D>, String> {
+        let mut joints = vec![self.travel.hips];
+        let mut index = 0;
+        while let Some(&id) = joints.get(index) {
+            for &child in scene.get(id).map_err(error)?.children() {
+                if !scene.get(child).map_err(error)?.name.starts_with("Socket_") {
+                    joints.push(child);
+                }
+            }
+            index += 1;
+        }
+        Ok(joints)
+    }
+
     /// Both bodies live under a common, fixed training mount. Use the same
     /// visible outfit, face channels, finger grips and twist bones as play.
     pub(super) fn practice(
@@ -1203,9 +1232,33 @@ impl Avatar {
             Some(pose.hands),
         )?;
         self.twist.decode(scene)?;
-        let hips = self.travel.body(scene)?.rest + pose.frame.hips;
+        let body = self.travel.body(scene)?;
+        if armed && !self.practice_straps {
+            // Wardrobe nodes are retained across changes of kit. Fit the
+            // practice instance once and keep the shared room mesh intact.
+            for &id in &self.wardrobe.shown {
+                let node = scene.get_mut(id).map_err(error)?;
+                if node.name != "shield_2_Leather" {
+                    continue;
+                }
+                let NodeKind::Mesh(mesh) = &mut node.kind else {
+                    continue;
+                };
+                let geometry = Arc::make_mut(&mut mesh.geometry);
+                let Some(super::Attribute::F32(p)) = geometry.attributes.get_mut("position") else {
+                    return Err("missing practice shield brackets".into());
+                };
+                crate::sparring::fit_straps(&body, p.array_mut());
+                geometry.bounding_box = None;
+                geometry.bounding_sphere = None;
+                self.practice_straps = true;
+            }
+        }
+        let hips = body.rest + pose.frame.hips;
+        let shield = armed.then(|| crate::sparring::shield_mount(body.arms));
         self.travel.place(scene, hips, &pose.frame)?;
-        self.twist.apply(scene)?;
+        self.twist.apply(scene, shield)?;
+        self.travel.mount_sword(scene, armed)?;
         for id in &self.wardrobe.shown {
             let node = scene.get_mut(*id).map_err(error)?;
             if node.skin.is_some() {

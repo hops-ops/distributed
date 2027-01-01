@@ -386,7 +386,7 @@ function anchors(T, rig, side) {
 
 // Fit a supporting arm or leg with a two-link solve. Preserve the bend
 // plane and the hand or shoe orientation. Ignore unreachable contacts.
-function support(T, rig, side, contact, target, weight, leg = false) {
+function support(T, rig, side, contact, target, weight, leg = false, reach = 0.25) {
   const start = (leg ? 14 : 7) + side * 4
   const [base, hinge, tip] = rig.bones.slice(start, start + 3)
   const point = (node) => node.getWorldPosition(new T.Vector3())
@@ -394,10 +394,10 @@ function support(T, rig, side, contact, target, weight, leg = false) {
   const turn = (node, q) => node.quaternion.copy(world(node.parent).invert().multiply(q))
   const [a, b, c] = [base, hinge, tip].map(point)
   const offset = target.clone().sub(contact)
-  if (offset.length() > 0.25 || weight <= 0) return
+  if (offset.length() > reach || weight <= 0) return
   const goal = c
     .clone()
-    .addScaledVector(offset, weight * (1 - T.MathUtils.smoothstep(offset.length(), 0.13, 0.25)))
+    .addScaledVector(offset, weight * (1 - T.MathUtils.smoothstep(offset.length(), reach * 0.52, reach)))
   const x = a.distanceTo(b),
     y = b.distanceTo(c)
   const axis = goal.clone().sub(a).normalize()
@@ -412,6 +412,59 @@ function support(T, rig, side, contact, target, weight, leg = false) {
   rotate(base, b.sub(a), bend.clone())
   rotate(hinge, point(tip).sub(point(hinge)), axis.multiplyScalar(d).sub(bend))
   turn(tip, saved)
+}
+
+// Convex support of Vesper's ankle-weighted sneaker soles, calibrated
+// against both shipping skins. Use the actual bind ankle height and toe
+// length for each leg, including Lyra's smaller feet.
+const sole = [
+  [-0.928, -0.989, 1.915], [0.102, -0.929, 2.474],
+  [-0.584, -0.997, -0.291], [-0.674, -0.922, 2.411],
+  [0.379, -0.955, -0.867], [0.622, -0.995, -0.251],
+  [-0.179, -0.959, -0.918], [0.421, -1, 2.048]
+]
+
+function soleShape(T, rig, side) {
+  const [hip, knee, ankle, toe] = rig.bones.slice(14 + side * 4, 18 + side * 4)
+  const height = rig.hips.y + hip.position.y + knee.position.y + ankle.position.y
+  const scale = toe.position.length() / 1.9
+  return sole.map(([x, y, z]) => new T.Vector3(x * scale * (side ? -1 : 1), y * height, z * scale))
+}
+
+function lowest(points) {
+  return points.reduce((a, b) => a.y < b.y ? a : b)
+}
+
+// Intersect the convex footprint with a vertical contact plane. Any
+// segment between footprint vertices lies inside the hull, so taking
+// the lowest crossing includes its true lower boundary.
+function planeContact(points, axis, value) {
+  const crossings = []
+  for (const [i, a] of points.entries()) {
+    for (const b of points.slice(i + 1)) {
+      const d = b[axis] - a[axis]
+      if (!d) continue
+      const t = (value - a[axis]) / d
+      if (t >= 0 && t <= 1) crossings.push(a.clone().lerp(b, t))
+    }
+  }
+  return crossings.length ? lowest(crossings) : null
+}
+
+function nearestPoint(points, axis, value) {
+  return points.reduce((a, b) =>
+    Math.abs(a[axis] - value) < Math.abs(b[axis] - value) ? a : b
+  )
+}
+
+function beamContact(points) {
+  const halfWidth = 0.077
+  const within = points.filter(p => Math.abs(p.x) <= halfWidth)
+  for (const edge of [-halfWidth, halfWidth]) {
+    const point = planeContact(points, 'x', edge)
+    if (point) within.push(point)
+  }
+  return within.length ? lowest(within) : nearestPoint(points, 'x', 0)
 }
 
 const releaseClips = new Set(['grenade-throw', 'throw-ball', 'knife-throw', 'spear-throw', 'overhandthrow'])
@@ -489,19 +542,64 @@ export function mountProps(T, scene, row, rig, pose) {
   }
   const held = (obj, hand) => seat(obj, hand.at, hand.edge, hand.aim)
   const smooth = T.MathUtils.smoothstep
-  function update(t, show = true) {
+  const footprints = ['Ladder', 'Balance beam'].includes(kind)
+    ? [soleShape(T, rig, 0), soleShape(T, rig, 1)]
+    : null
+  const worldSole = side => footprints[side].map(point =>
+    rig.bones[16 + side * 4].localToWorld(point.clone())
+  )
+  const ladderZ = (id === 'ladder-idle' ? 0.194 : 0.238) * scale
+  const rungY = (y, radius = 0) =>
+    (T.MathUtils.clamp(Math.round(((y - radius) / scale - 0.09) / 0.3), 0, 13) * 0.3 + 0.09) * scale + radius
+  function update(t, show = true, after = false) {
     root.visible = show
     // Three alternating climb cycles advance six rungs. The source
     // stores no root travel, so reconstruct it from absolute clip time.
-    rig.base.position.y = show
+    if (!after) rig.base.position.y = show
       ? kind === 'Balance beam'
         ? 0.366
         : id === 'climb-ladder'
           ? 1.8 * t * scale
           : 0
       : 0
-    rig.base.position.z = show && kind === 'Balance beam' ? (t - 0.5) * 1.48 * scale : 0
+    if (!after) rig.base.position.z = show && kind === 'Balance beam' ? (t - 0.5) * 1.48 * scale : 0
     if (!show) return
+    if (id === 'ladder-idle') {
+      // The idle is a static stance imported without vertical root
+      // travel. Seat its lower bearing shoe on the actual rung.
+      const contacts = [0, 1].map(side => {
+        const points = worldSole(side)
+        return planeContact(points, 'z', ladderZ) ?? nearestPoint(points, 'z', ladderZ)
+      }).filter(point => Math.abs(point.z - ladderZ) <= 0.022)
+      if (contacts.length) {
+        const at = lowest(contacts)
+        const radius = Math.sqrt(Math.max(0, 0.022 ** 2 - (at.z - ladderZ) ** 2))
+        const lift = rungY(at.y, radius) - at.y
+        if (Math.abs(lift) < 0.08) rig.base.position.y += lift
+      }
+    }
+    if (!after && kind === 'Pistol' && !id.includes('reload')) {
+      // Importers with a strongly raised collar move the whole shoulder
+      // socket when anatomical limits are applied. Fit a compact firing
+      // posture before targeting the support palm.
+      for (const side of [0, 1]) {
+        const [collar, upper, elbow, wrist] = rig.bones.slice(6 + side * 4, 10 + side * 4)
+        const neutral = new T.Quaternion()
+        const raised = smooth(collar.quaternion.angleTo(neutral), 0.22, 0.34)
+        const combined = collar.quaternion.clone().multiply(upper.quaternion)
+        collar.quaternion.slerp(neutral, raised)
+        upper.quaternion.copy(collar.quaternion.clone().invert().multiply(combined))
+        const axis = elbow.position.clone().normalize()
+        const direction = axis.clone().applyQuaternion(upper.quaternion)
+        const angle = direction.angleTo(axis)
+        if (angle > 2.2) {
+          const previous = upper.quaternion.clone().multiply(elbow.quaternion).multiply(wrist.quaternion)
+          const correction = neutral.setFromUnitVectors(direction, axis)
+          upper.quaternion.premultiply(new T.Quaternion().slerp(correction, 1 - 2.2 / angle))
+          wrist.quaternion.copy(upper.quaternion.clone().multiply(elbow.quaternion).invert().multiply(previous))
+        }
+      }
+    }
     const r = anchors(T, rig, 0),
       l = anchors(T, rig, 1)
     let right = 1,
@@ -524,7 +622,7 @@ export function mountProps(T, scene, row, rig, pose) {
     if (cue && releaseClips.has(id)) right = 1 - smooth(t, cue.t - 0.03, cue.t + 0.035)
     const mid = r.at.clone().lerp(l.at, 0.5)
     const line = l.at.clone().sub(r.at)
-    if (!row.digits)
+    if (!after && !row.digits)
       rig.digits.forEach((digit, i) => {
         const trigger = i >= 3 && i < 6 && ['Pistol', 'Rifle'].includes(kind)
         // Mirror Vesper's hilt curl across the two hands, keeping the
@@ -556,17 +654,24 @@ export function mountProps(T, scene, row, rig, pose) {
         break
       case 'Pistol': {
         seat(g, r.at, r.edge, r.aim)
-        if (!id.includes('reload'))
-          support(T, rig, 1, l.at, vec(0.039, -0.025, 0.016).applyQuaternion(g.quaternion).add(r.at), 1)
+        if (!after && !id.includes('reload'))
+          support(T, rig, 1, l.at, vec(0.039, -0.025, 0.016).applyQuaternion(g.quaternion).add(r.at), 1, false, 0.4)
         break
       }
       case 'Rifle': {
         // Keep the stock behind the firing hand, using the off hand for
         // elevation while the receiver stays seated against the grip.
-        const barrel = line.clone().addScaledVector(up, 0.072).normalize()
-        const y = up.clone().projectOnPlane(barrel).normalize()
-        seat(g, r.at, y, barrel)
-        if (!id.includes('reload'))
+        // Place the support palm beneath the fore-end, accounting
+        // for the actual grip separation (including after conditioning).
+        const direction = line.clone().normalize()
+        const rise = up.clone().projectOnPlane(direction).normalize()
+        const pitch = Math.asin(T.MathUtils.clamp(0.025 / Math.max(line.length(), 0.001), 0, 0.9))
+        const barrel = direction.multiplyScalar(Math.cos(pitch)).addScaledVector(rise, -Math.sin(pitch))
+        if (barrel.lengthSq() < 0.01) barrel.copy(r.aim)
+        const y = up.clone().projectOnPlane(barrel)
+        if (y.lengthSq() < 1e-5) y.copy(r.edge).projectOnPlane(barrel)
+        seat(g, r.at, y.normalize(), barrel)
+        if (!after && !id.includes('reload'))
           support(
             T,
             rig,
@@ -576,7 +681,7 @@ export function mountProps(T, scene, row, rig, pose) {
               .clone()
               .addScaledVector(barrel, T.MathUtils.clamp(line.length(), 0.225, 0.403))
               .addScaledVector(y, 0.025),
-            1
+            1, false, 0.4
           )
         break
       }
@@ -607,37 +712,37 @@ export function mountProps(T, scene, row, rig, pose) {
         break
       }
       case 'Ladder':
-        g.position.set(0, 0, 0.238 * scale)
+        g.position.set(0, 0, ladderZ)
         g.quaternion.identity()
-        for (const [i, h] of [r, l].entries()) {
-          if (i === 1 && id === 'ladder-idle') continue
-          const y = (Math.round((h.at.y / scale - 0.09) / 0.3) * 0.3 + 0.09) * scale
-          const contact = 1 - smooth(Math.abs(y - h.at.y), 0.065, 0.142 * scale)
-          support(T, rig, i, h.at, vec(h.at.x, y, g.position.z), contact)
-        }
-        for (const side of [0, 1]) {
-          const ankle = rig.bones[16 + side * 4]
-          const at = ankle.localToWorld(vec(0, -0.083, 0.124))
-          const rung = (Math.round(((at.y - 0.022) / scale - 0.09) / 0.3) * 0.3 + 0.09) * scale + 0.022
-          const contact =
-            (1 - smooth(Math.abs(at.y - rung), 0.064, 0.135)) *
-            (1 - smooth(Math.abs(at.z - g.position.z), 0.07, 0.19))
-          support(T, rig, side, at, vec(at.x, rung, g.position.z), contact, true)
+        if (after) break
+        {
+          const rungX = x => T.MathUtils.clamp(x, -0.33, 0.33)
+          for (const [i, h] of [r, l].entries()) {
+            if (i === 1 && id === 'ladder-idle') continue
+            const y = rungY(h.at.y)
+            const contact = 1 - smooth(Math.abs(y - h.at.y), 0.065, 0.142 * scale)
+            support(T, rig, i, h.at, vec(rungX(h.at.x), y, g.position.z), contact)
+          }
+          for (const side of [0, 1]) {
+            const points = worldSole(side)
+            const at = planeContact(points, 'z', g.position.z) ?? nearestPoint(points, 'z', g.position.z)
+            const rung = rungY(at.y, 0.022)
+            const contact =
+              (1 - smooth(Math.abs(at.y - rung), 0.064, 0.135)) *
+              (1 - smooth(Math.abs(at.z - g.position.z), 0.07, 0.19))
+            support(T, rig, side, at, vec(rungX(at.x), rung, g.position.z), contact, true)
+          }
         }
         break
       case 'Balance beam': {
         g.position.set(0, 0, 0)
         g.quaternion.identity()
-        const soles = [16, 20].map((i) => {
-          const ankle = rig.bones[i]
-          const a = ankle.localToWorld(vec(0, -0.082, -0.074)),
-            b = ankle.localToWorld(vec(0, -0.082, 0.197))
-          return a.y < b.y ? a : b
-        })
-        const lowest = Math.min(...soles.map((v) => v.y))
-        rig.base.position.y += 0.366 - lowest
+        const soles = [0, 1].map(side => beamContact(worldSole(side)))
+        const lift = 0.366 - Math.min(...soles.map(v => v.y))
+        rig.base.position.y += lift
+        if (after) break
         for (const [i, at] of soles.entries()) {
-          at.y += 0.366 - lowest
+          at.y += lift
           support(
             T,
             rig,
@@ -732,6 +837,7 @@ export function mountProps(T, scene, row, rig, pose) {
   return {
     root,
     update,
+    realign(t, show = true) { update(t, show, true) },
     dispose() {
       root.removeFromParent()
       rig.base.position.set(0, 0, 0)

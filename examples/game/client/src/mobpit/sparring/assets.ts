@@ -4,6 +4,8 @@ export interface Mat {
 	readonly hz: number;
 	step(player: number, partner: number): void;
 	status(): string;
+	/** Project the joints from the last rendered pose, for opt-in visual review. */
+	joints(): string;
 	reset(mode: number, swap: boolean, armed?: boolean): void;
 	draw(alpha: number, elapsedMs: number, reduced: boolean, yaw: number): void;
 	free(): void;

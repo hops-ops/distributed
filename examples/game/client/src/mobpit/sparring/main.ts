@@ -1,11 +1,17 @@
 import { mount, type Mat } from './assets.ts';
 import { Inputs } from './controls.ts';
+import { digitColors, drawSkeleton, jointOptions, pickJoint, projected, type JointProjection } from './joints.ts';
 import { cue, labels, moves, sample, type Status, type Technique } from './moves.ts';
 import { weaponCue, weaponMoves } from './weapons.ts';
 
 const find = <T extends Element = HTMLElement>(selector: string) => document.querySelector<T>(selector)!;
 const button = (selector: string) => find<HTMLButtonElement>(selector);
-const canvas = find<HTMLCanvasElement>('canvas');
+const canvas = find<HTMLCanvasElement>('#mat-canvas');
+const jointCanvas = find<HTMLCanvasElement>('#joint-overlay');
+const jointsButton = button('#joints');
+const jointLegend = find('#joint-legend');
+const jointName = find<HTMLSelectElement>('#joint-name');
+const players = Array.from(document.querySelectorAll<HTMLButtonElement>('#joint-picker button'));
 const dialog = find<HTMLDialogElement>('dialog');
 const reduced = matchMedia('(prefers-reduced-motion: reduce)');
 const modes = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-mode]'));
@@ -23,6 +29,9 @@ const timeline = find<HTMLInputElement>('#timeline');
 const beat = find('#beat');
 let mat: Mat, state: Status, demo: Technique | undefined;
 let armed = false;
+let showJoints = false, jointDpr = 0;
+let focusJoint = { name: '', player: 0 };
+let projection: JointProjection | undefined;
 let mode = 0, swap = false, paused = false, slow = false, loaded = false;
 let last = 0, phase = 0, yaw = 0.14, refresh = true, demoTick = 0;
 const inputs = new Inputs(() => {
@@ -43,8 +52,15 @@ function setOverlay(title: string, description: string, action = '') {
 function pause(value: boolean) {
 	if (!loaded || state.winner !== null) return;
 	inputs.clear();
+	const stoppingDemo = value && !paused && demo;
 	paused = value;
 	last = 0;
+	if (stoppingDemo) {
+		// Freeze both the rendered pose and slider on the audit's sample grid.
+		phase = demoTick === stoppingDemo.duration ? 0 : Math.floor(phase * 8) / 8;
+		sync();
+		refresh = true;
+	}
 	button('#pause').setAttribute('aria-label', paused ? 'Resume' : 'Pause');
 	find('#pause-shape').setAttribute('d', paused ? 'M6 4l10 6-10 6Z' : 'M5 3v14M15 3v14');
 	label('#scene-note', paused ? 'Paused · period to step' : 'Drag to rotate');
@@ -54,6 +70,7 @@ function pause(value: boolean) {
 function reset(next?: Technique) {
 	if (!loaded) return;
 	inputs.clear();
+	if (next !== demo) inspectJoint(0, '');
 	demo = next;
 	demoTick = 0;
 	phase = 0;
@@ -86,6 +103,12 @@ function reset(next?: Technique) {
 	sync();
 }
 
+// Replay links and the review slider share the audit's 240 Hz sample grid.
+// Keep the controller on whole ticks and draw the requested fraction once.
+function reviewTick() {
+	return demoTick + (paused ? Math.floor(phase * 8) / 8 : 0);
+}
+
 function sync() {
 	for (const [i, id] of ['#p1', '#p2'].entries()) {
 		const hp = demo ? 100 : state.health[i];
@@ -93,8 +116,8 @@ function sync() {
 		find(id + ' i').style.transform = 'scaleX(' + hp / 100 + ')';
 	}
 	if (demo) {
-		timeline.value = String(demoTick);
-		label('#time', demoTick + ' / ' + demo.duration);
+		timeline.value = String(reviewTick());
+		label('#time', timeline.value + ' / ' + demo.duration);
 	}
 	const [tag, prompt, amount] = demo
 		? [demo.name, demo.tip, undefined] as const
@@ -149,13 +172,74 @@ function step() {
 function seek(tick: number) {
 	if (!demo) return;
 	pause(true);
-	phase = 0;
+	const frame = Math.round(Math.max(0, Math.min(demo.duration, tick)) * 8) / 8;
+	demoTick = Math.floor(frame);
+	phase = frame - demoTick;
 	mat.reset(3, swap, armed);
-	demoTick = Math.max(0, Math.min(demo.duration, tick));
 	for (let i = 0; i < demoTick; i++) mat.step(...sample(demo, i));
 	state = JSON.parse(mat.status());
 	sync();
 	refresh = true;
+}
+
+function inspectJoint(player: number, name: string) {
+	focusJoint = { player, name };
+	for (const [i, button] of players.entries()) button.setAttribute('aria-pressed', String(i === player));
+	jointName.value = name;
+	find('#inspected-joint').hidden = !name;
+	label('#inspected-joint', name ? '◎ P' + (player + 1) + ' · ' + name.replaceAll('_', ' ') : '');
+	refresh = true;
+}
+
+function setJoints(value: boolean) {
+	showJoints = value;
+	jointsButton.setAttribute('aria-pressed', String(value));
+	jointCanvas.hidden = jointLegend.hidden = !value;
+	if (!value) {
+		jointCanvas.width = jointCanvas.height = 1;
+		projection = undefined;
+	}
+	refresh = true;
+}
+
+function paintJoints() {
+	// Use the last rendered pose, after interpolation and camera projection.
+	// The GPU surface may have a different backing resolution from the overlay.
+	const data: JointProjection = JSON.parse(mat.joints());
+	projection = data;
+	if (jointName.options.length === 1) {
+		jointOptions(jointName, data.players[0]);
+		// Only now can a report link be validated against the rendered rig.
+		const { player, name } = focusJoint;
+		if (name) inspectJoint(player, data.players[player].joints.some(j => j.name === name) ? name : '');
+	}
+	const { width, height } = canvas.getBoundingClientRect();
+	if (!width || !height) return;
+	jointDpr = devicePixelRatio;
+	const w = Math.max(1, Math.round(width * jointDpr));
+	const h = Math.max(1, Math.round(height * jointDpr));
+	if (jointCanvas.width !== w) jointCanvas.width = w;
+	if (jointCanvas.height !== h) jointCanvas.height = h;
+	const ctx = jointCanvas.getContext('2d');
+	if (!ctx) throw Error('Joint overlay needs a 2D canvas.');
+	ctx.setTransform(w / width, 0, 0, h / height, 0, 0);
+	ctx.clearRect(0, 0, width, height);
+	const colors = ['#ffbd6d', '#83cbff'];
+	data.players.forEach((player, i) => drawSkeleton(ctx, player, colors[i ^ Number(swap)], {
+		scaleX: width / data.width, scaleY: height / data.height, colorDigits: true
+	}));
+	const { player, name } = focusJoint;
+	const point = name && data.players[player].joints.find(j => j.name === name);
+	if (point && projected(point)) {
+		ctx.beginPath();
+		ctx.arc(point.x * width / data.width, point.y * height / data.height, 11, 0, 2 * Math.PI);
+		ctx.lineWidth = 5;
+		ctx.strokeStyle = '#091214';
+		ctx.stroke();
+		ctx.lineWidth = 2.5;
+		ctx.strokeStyle = '#fff';
+		ctx.stroke();
+	}
 }
 
 function render(time: number) {
@@ -169,6 +253,7 @@ function render(time: number) {
 		}
 		refresh = true;
 	}
+	if (showJoints && jointDpr !== devicePixelRatio) refresh = true;
 	if (refresh) {
 		refresh = false;
 		try {
@@ -176,6 +261,17 @@ function render(time: number) {
 		} catch (error) {
 			failure(error);
 			return;
+		}
+		if (showJoints) {
+			try {
+				paintJoints();
+			} catch (error) {
+				// An unavailable inspection feature must leave gameplay usable.
+				console.warn('Joint overlay unavailable', error);
+				setJoints(false);
+				jointsButton.disabled = true;
+				jointsButton.title = 'Joint overlay unavailable';
+			}
 		}
 	}
 	requestAnimationFrame(render);
@@ -197,16 +293,22 @@ for (const [i, el] of modes.entries()) el.onclick = () => { mode = i; reset(); }
 button('#swap').onclick = () => {
 	swap = !swap;
 	if (demo) {
-		const frame = demoTick, stop = paused;
+		const frame = reviewTick(), stop = paused;
 		reset(demo);
 		seek(frame);
 		if (!stop) pause(false);
 	} else reset();
 };
 timeline.oninput = () => seek(timeline.valueAsNumber);
-button('#prev').onclick = () => seek(demoTick - 1);
-button('#next').onclick = () => seek(demoTick + 1);
+button('#prev').onclick = () => seek(reviewTick() - 1);
+button('#next').onclick = () => seek(reviewTick() + 1);
 button('#speed').onclick = speed;
+jointsButton.onclick = () => setJoints(!showJoints);
+jointName.onchange = () => inspectJoint(focusJoint.player, jointName.value);
+for (const [i, button] of players.entries()) button.onclick = () => inspectJoint(i, focusJoint.name);
+for (const [digit, color] of Object.entries(digitColors)) {
+	find(`[data-digit="${digit}"]`).style.color = color;
+}
 button('#reset').onclick = () => reset(demo);
 button('#finish').onclick = () => reset();
 button('#pause').onclick = () => paused ? begin() : pause(true);
@@ -268,6 +370,8 @@ for (const el of kits) el.onclick = () => {
 	else url.searchParams.delete('kit');
 	url.searchParams.delete('move');
 	url.searchParams.delete('tick');
+	url.searchParams.delete('joint');
+	url.searchParams.delete('player');
 	// The standalone file can be opened with a kit query, but file://
 	// browsing contexts cannot safely rewrite their query through History.
 	if (url.protocol !== 'file:') history.replaceState(null, '', url);
@@ -284,29 +388,37 @@ for (const [id, credits] of [['#guide', false], ['#licenses', true]] as const) {
 }
 dialog.onclose = () => { last = 0; };
 window.addEventListener('keydown', e => {
-	if (!loaded || dialog.open || e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
+	if (!loaded || dialog.open || e.target instanceof HTMLSelectElement || e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
 	if (e.code === 'Escape') paused ? begin() : pause(true);
 	if (e.code === 'KeyR') reset(demo);
 	if (e.code === 'KeyT') speed();
 	if (demo && (e.code === 'Comma' || e.code === 'Period')) {
-		seek(demoTick + (e.code === 'Period' ? 1 : -1));
+		seek(reviewTick() + (e.code === 'Period' ? 1 : -1));
 	} else if (e.code === 'Period' && paused && overlay.hidden) {
 		phase = 0;
 		step();
 	}
 });
 
-let drag: { start: number; angle: number } | undefined;
+let drag: { id: number; x: number; y: number; angle: number; moved: boolean } | undefined;
 canvas.onpointerdown = e => {
-	drag = { start: e.clientX, angle: yaw };
+	if (drag || e.button !== 0) return;
+	drag = { id: e.pointerId, x: e.clientX, y: e.clientY, angle: yaw, moved: false };
 	canvas.setPointerCapture(e.pointerId);
 };
 canvas.onpointermove = e => {
-	if (!drag) return;
-	yaw = Math.max(-0.67, Math.min(0.67, drag.angle + (e.clientX - drag.start) * 0.005));
+	if (drag?.id !== e.pointerId) return;
+	if (showJoints && !drag.moved && Math.hypot(e.clientX - drag.x, e.clientY - drag.y) < 5) return;
+	drag.moved = true;
+	yaw = Math.max(-0.67, Math.min(0.67, drag.angle + (e.clientX - drag.x) * 0.005));
 	refresh = true;
 };
-canvas.onlostpointercapture = () => { drag = undefined; };
+canvas.onpointerup = e => {
+	if (drag?.id !== e.pointerId || drag.moved || !projection) return;
+	const pick = pickJoint(projection, canvas.getBoundingClientRect(), e);
+	if (pick) inspectJoint(pick.player, pick.name);
+};
+canvas.onlostpointercapture = e => { if (drag?.id === e.pointerId) drag = undefined; };
 canvas.ondblclick = () => { yaw = 0; refresh = true; };
 window.addEventListener('blur', () => {
 	inputs.clear();
@@ -325,6 +437,8 @@ new ResizeObserver(() => { refresh = true; }).observe(canvas);
 function failure(error: unknown) {
 	console.error(error);
 	loaded = false;
+	setJoints(false);
+	jointsButton.disabled = true;
 	setOverlay('Unable to open the mat', String(error), 'Retry');
 	resume.onclick = () => location.reload();
 }
@@ -332,6 +446,8 @@ function failure(error: unknown) {
 async function boot() {
 	mat = await mount(canvas, text => label('#detail', text));
 	loaded = true;
+	jointsButton.disabled = typeof mat.joints !== 'function';
+	if (jointsButton.disabled) jointsButton.title = 'Update the renderer for joint inspection';
 	const query = new URLSearchParams(location.search);
 	const requested = [...moves, ...weaponMoves].find(m => m.id === query.get('move'));
 	armed = requested ? weaponMoves.includes(requested) : query.get('kit') === 'sword';
@@ -340,7 +456,12 @@ async function boot() {
 	reset(requested);
 	// Review links replay the drill up to a simulation tick, just like the slider.
 	const tick = query.get('tick');
-	if (requested && tick && /^\d+$/.test(tick)) seek(Number(tick));
+	if (requested && tick && /^\d+(?:\.\d+)?$/.test(tick)) seek(Number(tick));
+	const joint = query.get('joint');
+	if (requested && joint && !jointsButton.disabled) {
+		focusJoint = { name: joint, player: query.get('player') === '2' ? 1 : 0 };
+		setJoints(true);
+	}
 	requestAnimationFrame(render);
 }
 void boot().catch(failure);

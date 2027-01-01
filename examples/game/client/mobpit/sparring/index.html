@@ -30,9 +30,25 @@
 					<button data-kit="unarmed" aria-pressed="true">Unarmed</button>
 					<button data-kit="sword" aria-pressed="false">Sword &amp; shield</button>
 				</div>
+				<button id="joints" aria-pressed="false" aria-controls="joint-overlay joint-legend" title="Show projected joints, including joints hidden by the mesh" disabled>
+					<svg width="16" height="16" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="3.5" r="2"/><path d="M10 5.5V12M3 9l7-2 7 2M6 17l4-5 4 5"/></svg>Joints
+				</button>
 			</section>
+			<div id="joint-legend" role="group" aria-label="Joint overlay legend" hidden>
+				<div id="joint-picker" role="group" aria-label="Inspect a joint">
+					<button class="joint-p1" aria-pressed="true" title="Inspect Player 1">P1</button>
+					<button class="joint-p2" aria-pressed="false" title="Inspect Player 2">P2</button>
+					<select id="joint-name" aria-label="Joint to inspect" title="Pick from the list or tap a joint on the mat">
+						<option value="">All joints · tap to focus</option>
+					</select>
+					<output id="inspected-joint" for="joint-name" hidden></output>
+				</div>
+				<div><span><i class="bend-symbol"></i>Bend joints</span><span><i class="twist-symbol"></i>Twist helpers</span></div>
+				<div role="group" aria-label="Finger colors"><span>Fingers</span><span data-digit="thumb">Thumb</span><span data-digit="index">Index</span><span data-digit="middle">Middle</span><span data-digit="ring">Ring</span><span data-digit="pinky">Pinky</span></div>
+			</div>
 			<section id="stage" aria-label="Sparring">
-				<canvas aria-label="Kael and Lyra on the practice mat. Drag to turn the camera."></canvas>
+				<canvas id="mat-canvas" aria-label="Kael and Lyra on the practice mat. Drag to turn the camera."></canvas>
+				<canvas id="joint-overlay" aria-hidden="true" hidden></canvas>
 				<div class="hud">
 					<section id="p1">
 						<div><span>01</span><h2>Kael</h2><small>You</small><output>100</output></div>
@@ -60,7 +76,7 @@
 				<div id="scene-note">Drag to rotate</div>
 				<div id="review" hidden>
 					<button id="prev" aria-label="Previous frame" title="Previous frame (comma)">‹</button>
-					<input id="timeline" type="range" min="0" step="1" value="0" aria-label="Demo frame">
+					<input id="timeline" type="range" min="0" step="0.125" value="0" aria-label="Demo frame" title="Focus the timeline and use the arrow keys to step by ⅛ tick">
 					<button id="next" aria-label="Next frame" title="Next frame (period)">›</button>
 					<output id="time" for="timeline" aria-live="off"></output>
 				</div>
@@ -122,7 +138,7 @@
 				<p>During the first part of a wind-up, press Shift to cancel into guard or E to dodge. Once the swing commits, you have to finish it. Both fighters pause briefly on impact.</p>
 				<p>Hold Shift to block a sword strike. Tap Shift just before an attack connects to parry and stagger the attacker. Release guard and press slash to riposte. Press E to dodge.</p>
 			</div>
-			<p>Esc pauses or resumes. R resets and T toggles half speed. Drag the stage to orbit. In a demo, scrub the slider or use comma and period to step backward and forward. Press an attack key to try it yourself. Use a fresh press just before a strike lands to parry it. Holding guard reduces damage.</p>
+			<p>Esc pauses or resumes. R resets and T toggles half speed. Drag the stage to orbit. Turn on Joints and tap a joint to track it, or pick a player and a joint from the list. In a demo, scrub the slider or use comma and period to step backward and forward. Press an attack key to try it yourself. Use a fresh press just before a strike lands to parry it. Holding guard reduces damage.</p>
 		</div>
 		<div id="notices" hidden>
 			<p>Motions and muscle data: Booca All Sports, <a href="https://booca.org">booca.org</a>, <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>. Copyright 2026 Booca, Inc. The practice bank trims, retargets, centers and quantizes reconstructed takes and adjusts wrists and floor contact.</p>

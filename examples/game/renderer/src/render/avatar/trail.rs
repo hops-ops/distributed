@@ -24,6 +24,7 @@ struct Edge {
 pub(super) struct Trail {
     model: Object3D,
     hand: Object3D,
+    practice_sword: Object3D,
     grip: Vector3,
     side: Vector3,
     direction: Vector3,
@@ -56,16 +57,18 @@ impl Trail {
         let shield = {
             let arm = offset("left_elbow")?;
             let fore = offset("left_hand")?;
-            (
-                find("left_elbow")?,
-                fore * 0.58 + fore.cross(arm).normalize() * 0.24,
-            )
+            // The raw GLB is validated before the template installs its
+            // coincident shield socket. In a spawned avatar the spark
+            // origin follows the exact same pronation as the shield skin.
+            let joint = find(crate::twist::SHIELD_TWIST_JOINT).or_else(|_| find("left_elbow"))?;
+            (joint, fore * 0.57 + fore.cross(arm).normalize() * 0.207)
         };
         Ok(Self {
             shield,
             sparks: None,
             model,
             hand,
+            practice_sword: find(super::template::SWORD_SOCKET).unwrap_or(hand),
             grip: palm,
             side: grip,
             direction,
@@ -412,9 +415,11 @@ impl super::Avatar {
             }
             return Ok(());
         };
-        // Standard Vesper sword. Direction is sampled after the hand solve.
+        // The bind-space point follows the same practice socket as the
+        // blade skin, including the fitted hilt tilt.
         let point = trail.grip + trail.direction * 0.913;
-        let (tip, direction) = trail.transform(scene, trail.hand, point, trail.direction)?;
+        let (tip, direction) =
+            trail.transform(scene, trail.practice_sword, point, trail.direction)?;
         trail
             .samples
             .retain(|s| s.age < age && age - s.age <= 0.085);

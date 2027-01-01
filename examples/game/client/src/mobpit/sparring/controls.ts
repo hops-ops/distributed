@@ -30,7 +30,8 @@ export class Inputs {
 			this.taps[code[0]] |= code[1];
 		};
 		window.addEventListener('keydown', e => {
-			if (!(e.code in keys) || (e.target instanceof HTMLInputElement && e.code.startsWith('Arrow'))
+			if (!(e.code in keys) || e.target instanceof HTMLSelectElement
+				|| (e.target instanceof HTMLInputElement && e.code.startsWith('Arrow'))
 				|| e.ctrlKey || e.metaKey || e.altKey || document.querySelector('dialog[open]')) return;
 			const key = !versus() && e.code === 'ShiftRight' ? keys.ShiftLeft : keys[e.code];
 			if (key[0] === 1 && !versus()) return;

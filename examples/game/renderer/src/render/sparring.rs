@@ -179,6 +179,39 @@ impl OpenMat {
         }).to_string()
     }
 
+    /// Project the rendered bones for offline review. Coordinates use drawing
+    /// buffer pixels. Visibility means inside the frustum, including occluded joints.
+    pub fn joints(&self) -> Result<String, JsValue> {
+        let (width, height) = self.gpu.size();
+        let projection = super::clip::View::new(&self.gpu).map_err(js)?.projection;
+        let scene = self.gpu.scene();
+        let mut players = Vec::with_capacity(2);
+        for i in 0..2 {
+            let fighter = &self.fighters[i ^ usize::from(self.swap)];
+            let skin = fighter.practice_joints(scene).map_err(js)?;
+            let mut joints = Vec::with_capacity(skin.len());
+            for &id in &skin {
+                let joint = scene.get(id).map_err(js)?;
+                let parent = joint
+                    .parent()
+                    .filter(|id| skin.contains(id))
+                    .map(|id| scene.get(id).map(|p| &p.name))
+                    .transpose()
+                    .map_err(js)?;
+                let clip = projection * joint.matrix_world.w_axis;
+                let ndc = clip.truncate() / clip.w.max(1e-7);
+                joints.push(serde_json::json!({
+                    "name": joint.name, "parent": parent,
+                    "x": (ndc.x + 1.) * 0.5 * f64::from(width),
+                    "y": (1. - ndc.y) * 0.5 * f64::from(height),
+                    "visible": clip.w > 0. && ndc.abs().max_element() <= 1.
+                }));
+            }
+            players.push(serde_json::json!({ "joints": joints }));
+        }
+        Ok(serde_json::json!({ "width": width, "height": height, "players": players }).to_string())
+    }
+
     pub fn draw(
         &mut self,
         fraction: f64,
@@ -279,7 +312,8 @@ impl OpenMat {
         let margin = if self.bout.armed { 0.82 } else { 0.38 };
         let required = (hi - self.focus).max(self.focus - lo) + margin;
         self.distance = self.distance.max(required / (0.26 * aspect.max(0.15)));
-        let yaw = view.clamp(-0.67, 0.67);
+        // The drag control limits its orbit. Review cameras can inspect the far side.
+        let yaw = view;
         let center = Vector3::new(self.focus, if self.bout.armed { 1.24 } else { 0.88 }, 0.);
         scene.get_mut(camera).map_err(js)?.position =
             center + Vector3::new(yaw.sin(), 0.135, yaw.cos()) * self.distance;

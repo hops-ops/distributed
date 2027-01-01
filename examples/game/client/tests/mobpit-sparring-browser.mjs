@@ -9,7 +9,7 @@ import { webGpuArgs } from './helpers/webgpu-launch.mjs';
 
 // The local mat needs neither a room nor a prediction guest. Serve the real
 // page with its compiled renderer and allow the bank next to that renderer.
-async function openMat(t, query) {
+async function openMat(t, query, deviceScaleFactor = 1) {
 	const root = fileURLToPath(new URL('../', import.meta.url));
 	const server = await createServer({
 		root, configFile: false, logLevel: 'warn',
@@ -26,7 +26,7 @@ async function openMat(t, query) {
 		args: webGpuArgs(process.env.MOBPIT_WEBGPU_SWIFTSHADER === '1')
 	});
 	t.after(() => browser.close());
-	const page = await browser.newPage({ viewport: { width: 1200, height: 780 }, hasTouch: true });
+	const page = await browser.newPage({ viewport: { width: 1200, height: 780 }, hasTouch: true, deviceScaleFactor });
 	page.setDefaultTimeout(30_000);
 	const errors = [];
 	page.on('pageerror', error => errors.push(error.message));
@@ -194,5 +194,190 @@ test('Sword and shield resolves each drill and returns to unarmed play', { timeo
 	assert.equal(await page.locator('#moves button').count(), moves.length);
 	await page.locator('[data-key="64"]').tap();
 	await page.waitForFunction(() => document.querySelector('#stage').dataset.action === 'Clinch');
+	assert.deepEqual(errors, []);
+});
+
+test('A joint report opens the sampled player and fraction without advancing the controller', { timeout: 60_000 }, async t => {
+	const { page, stage, time, errors } = await openMat(t, 'move=sword-parry&tick=14.625&swap=1&joint=left_elbow&player=2');
+	const label = page.locator('#inspected-joint');
+	await label.waitFor({ state: 'visible' });
+	assert.equal(await label.textContent(), '◎ P2 · left elbow');
+	assert.equal(await page.locator('#joint-name').inputValue(), 'left_elbow');
+	assert.equal(await page.locator('.joint-p2').getAttribute('aria-pressed'), 'true');
+	assert.equal(await page.locator('#joints').getAttribute('aria-pressed'), 'true');
+	assert.equal(await time.inputValue(), '14.625');
+	assert.equal(await stage.getAttribute('data-hit-stop'), '0');
+	await time.press('ArrowRight');
+	assert.equal(await time.inputValue(), '14.75');
+	await page.locator('#swap').click();
+	assert.equal(await time.inputValue(), '14.75');
+	await page.locator('#next').click();
+	assert.equal(await time.inputValue(), '15.75');
+	await page.locator('#prev').click();
+	assert.equal(await time.inputValue(), '14.75');
+
+	// Stop during a fractional playback frame. Observe the real draw
+	// argument so the regression does not depend on browser timer jitter.
+	await page.evaluate(async () => {
+		const { OpenMat } = await import('/mobpit-renderer/mobpit_renderer.js');
+		const draw = OpenMat.prototype.draw;
+		window.pauseSample = null;
+		const start = Math.floor(Number(document.querySelector('#timeline').value));
+		OpenMat.prototype.draw = function (fraction, ...args) {
+			draw.call(this, fraction, ...args);
+			window.lastDrawFraction = fraction;
+			const pause = document.querySelector('#pause');
+			const tick = Math.floor(Number(document.querySelector('#timeline').value));
+			if (!window.pauseSample && pause.getAttribute('aria-label') === 'Pause' && tick > start && fraction >= .25 && fraction < .875) {
+				window.pauseSample = { tick, fraction };
+				pause.click();
+			}
+		};
+	});
+	await page.locator('#pause').click();
+	await page.waitForFunction(() => !!window.pauseSample);
+	await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+	const { pauseSample, lastDrawFraction } = await page.evaluate(() => ({ pauseSample: window.pauseSample, lastDrawFraction: window.lastDrawFraction }));
+	const frame = pauseSample.tick + Math.floor(pauseSample.fraction * 8) / 8;
+	assert.equal(Number(await time.inputValue()), frame);
+	assert.equal(lastDrawFraction, frame % 1);
+	assert.equal(await page.locator('#time').textContent(), frame + ' / ' + weaponMoves.find(m => m.id === 'sword-parry').duration);
+	await time.press('ArrowRight');
+	assert.equal(Number(await time.inputValue()), frame + .125);
+	await page.locator('#finish').click();
+	await label.waitFor({ state: 'hidden' });
+	assert.deepEqual(errors, []);
+});
+
+test('Joint inspection follows the rendered pose and camera and stays opt-in', { timeout: 90_000 }, async t => {
+	const { page, time, errors } = await openMat(t, 'move=cleave&tick=28', 2);
+	const toggle = page.getByRole('button', { name: 'Joints' });
+	const canvas = page.locator('#mat-canvas');
+	const skeleton = page.locator('#joint-overlay');
+	const legend = page.locator('#joint-legend');
+	assert.equal(await toggle.getAttribute('aria-pressed'), 'false');
+	assert.ok(await skeleton.isHidden());
+	assert.ok(await legend.isHidden());
+	// Observe calls at the actual Wasm boundary without adding a debug hook to gameplay.
+	await page.evaluate(async () => {
+		const { OpenMat } = await import('/mobpit-renderer/mobpit_renderer.js');
+		const joints = OpenMat.prototype.joints;
+		window.inspection = { calls: 0, projection: null };
+		OpenMat.prototype.joints = function () {
+			const data = joints.call(this);
+			window.inspection.calls++;
+			window.inspection.projection = JSON.parse(data);
+			return data;
+		};
+	});
+	const calls = () => page.evaluate(() => window.inspection.calls);
+	const afterDraw = async (action) => {
+		const before = await calls();
+		await action();
+		await page.waitForFunction(n => window.inspection.calls > n, before);
+	};
+	// Run an actual draw with inspection off. No joint data should be requested.
+	await time.fill('26');
+	await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+	assert.equal(await calls(), 0);
+	await afterDraw(() => toggle.press('Space'));
+	assert.equal(await toggle.getAttribute('aria-pressed'), 'true');
+	assert.ok(await legend.isVisible());
+	assert.ok(await skeleton.isVisible());
+	assert.equal(await skeleton.evaluate(el => getComputedStyle(el).pointerEvents), 'none');
+	const inspect = () => skeleton.evaluate(el => {
+		const source = document.querySelector('#mat-canvas');
+		const { projection } = window.inspection;
+		const ctx = el.getContext('2d');
+		const body = projection.players.map(player => {
+			const targets = player.joints.filter(j => j.visible && /^(hips|head|right_hand_thumb_2|left_toe_base|right_elbow_twist_1)$/.test(j.name));
+			return {
+				joints: player.joints.length,
+				targets: targets.length,
+				painted: targets.every(j => {
+					const x = Math.round(j.x * el.width / projection.width);
+					const y = Math.round(j.y * el.height / projection.height);
+					return ctx.getImageData(x - 2, y - 2, 5, 5).data.some((v, i) => i % 4 === 3 && v > 0);
+				})
+			};
+		});
+		const bounds = c => { const r = c.getBoundingClientRect(); return [r.x, r.y, r.width, r.height]; };
+		return {
+			body,
+			aligned: JSON.stringify(bounds(el)) === JSON.stringify(bounds(source)),
+			crisp: el.width === Math.round(el.getBoundingClientRect().width * devicePixelRatio),
+			transparent: ctx.getImageData(0, 0, 1, 1).data[3] === 0,
+			image: el.toDataURL()
+		};
+	});
+	const frame = await inspect();
+	assert.deepEqual(frame.body, [{ joints: 88, targets: 5, painted: true }, { joints: 88, targets: 5, painted: true }]);
+	assert.ok(frame.aligned && frame.crisp && frame.transparent);
+	const menu = page.locator('#joint-name');
+	const badge = page.locator('#inspected-joint');
+	const rig = await page.evaluate(() => window.inspection.projection.players[0].joints.map(j => j.name));
+	const choices = await menu.evaluate(select => Array.from(select.options, o => o.value));
+	assert.deepEqual(choices.sort(), ['', ...rig].sort());
+	const tapPoint = (index, name) => canvas.evaluate((el, [i, joint]) => {
+		const data = window.inspection.projection;
+		const point = data.players[i].joints.find(j => j.name === joint);
+		const bounds = el.getBoundingClientRect();
+		return { x: point.x * bounds.width / data.width, y: point.y * bounds.height / data.height };
+	}, [index, name]);
+	const head = await tapPoint(1, 'head');
+	await afterDraw(() => canvas.tap({ position: head }));
+	assert.equal(await menu.inputValue(), 'head');
+	assert.equal(await badge.textContent(), '◎ P2 · head');
+	assert.notEqual((await inspect()).image, frame.image);
+	await afterDraw(() => page.locator('.joint-p1').click());
+	assert.equal(await badge.textContent(), '◎ P1 · head');
+	await afterDraw(() => menu.selectOption('right_hand_thumb_4'));
+	// Native select typeahead must not reset the drill or trigger an attack.
+	await menu.press('r');
+	await menu.press('j');
+	assert.equal(await time.inputValue(), '26');
+	await afterDraw(() => menu.selectOption('left_knee_twist_1'));
+	assert.equal(await badge.textContent(), '◎ P1 · left knee twist 1');
+	await afterDraw(() => time.fill('8'));
+	const windup = await inspect();
+	assert.notEqual(windup.image, frame.image);
+	assert.ok(windup.body.every(p => p.painted));
+	await afterDraw(() => page.locator('#swap').click());
+	assert.notEqual((await inspect()).image, windup.image);
+	assert.equal(await time.inputValue(), '8');
+	const box = await canvas.boundingBox();
+	const beforeOrbit = (await inspect()).image;
+	await afterDraw(async () => {
+		await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+		await page.mouse.down();
+		await page.mouse.move(box.x + box.width / 2 + 70, box.y + box.height / 2, { steps: 3 });
+		await page.mouse.up();
+	});
+	assert.notEqual((await inspect()).image, beforeOrbit);
+	assert.equal(await menu.inputValue(), 'left_knee_twist_1');
+	assert.equal(await time.inputValue(), '8');
+	await afterDraw(() => page.setViewportSize({ width: 393, height: 852 }));
+	const mobile = await inspect();
+	assert.ok(mobile.aligned && mobile.crisp && mobile.body.every(p => p.painted));
+	assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 393);
+	const knee = await tapPoint(0, 'left_knee');
+	await afterDraw(() => canvas.tap({ position: knee }));
+	assert.equal(await menu.inputValue(), 'left_knee');
+	await afterDraw(() => menu.selectOption(''));
+	assert.ok(await badge.isHidden());
+	await afterDraw(() => page.locator('#pause').click());
+	await page.waitForFunction(() => Number(document.querySelector('#timeline').value) > 8);
+	await afterDraw(() => page.locator('#pause').click());
+	const pausedCalls = await calls();
+	await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+	assert.equal(await calls(), pausedCalls);
+	await toggle.tap();
+	assert.ok(await skeleton.isHidden());
+	assert.ok(await legend.isHidden());
+	assert.equal(await toggle.getAttribute('aria-pressed'), 'false');
+	const off = await calls();
+	await time.fill('20');
+	await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+	assert.equal(await calls(), off);
 	assert.deepEqual(errors, []);
 });

@@ -29,7 +29,7 @@ button{
 }
 button:hover:enabled{background:#263434}
 button:disabled{cursor:default}
-button:focus-visible,a:focus-visible{outline:2px solid var(--signal);outline-offset:3px}
+button:focus-visible,a:focus-visible,select:focus-visible{outline:2px solid var(--signal);outline-offset:3px}
 button svg{fill:none;stroke:currentColor;stroke-linejoin:round;stroke-linecap:round;stroke-width:1.75}
 header,footer,#transport,.brand,.hud,.hud section>div,#pad,.panel-title{display:flex;align-items:center}
 header{min-height:94px;justify-content:space-between;gap:20px}
@@ -51,9 +51,28 @@ main{display:grid;grid-template-columns:minmax(0,1fr) clamp(272px,23.8vw,356px);
 #kits{display:flex;gap:3px;background:#101819;border:1px solid #334040;border-radius:6px;padding:2px}
 #kits button{transition:none;padding:5px 13px;border-radius:4px;font-size:12px;font-weight:650;color:var(--muted);white-space:nowrap}
 #kits button[aria-pressed=true]{color:var(--ink);background:var(--signal)}
+#joints{margin-left:auto;color:var(--muted);border:1px solid var(--line);border-radius:5px;padding:5px 10px;font-size:12px;font-weight:650;white-space:nowrap}
+#joints:disabled{opacity:.5}
+#joints[aria-pressed=true]{color:var(--signal);background:#294439;border-color:#618d71}
+#joint-legend{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:5px 15px;padding:7px 15px;background:#172021;border-bottom:1px solid var(--line);color:var(--muted);font-size:11px;font-weight:550}
+#joint-legend>div{display:flex;align-items:center;flex-wrap:wrap;gap:4px 12px}
+#joint-legend span{display:inline-flex;align-items:center;gap:4px;white-space:nowrap}
+#joint-legend i{width:17px;border-top:2px solid currentColor}
+#joint-legend #joint-picker{gap:4px;flex-wrap:nowrap;min-width:0}
+#joint-picker button,#joint-name{font:600 12px system-ui;border:1px solid #3d5050;background:#101819;border-radius:4px;height:32px;cursor:pointer}
+#joint-picker button{color:var(--player);padding:0 9px}
+#joint-picker .joint-p1{--player:var(--one)}
+#joint-picker .joint-p2{--player:var(--two)}
+#joint-picker button[aria-pressed=true]{color:var(--ink);background:var(--player);border-color:var(--player)}
+#joint-name{padding:0 6px;min-width:0;width:188px;color:var(--paper)}
+/* Announce direct picks on the canvas, including the owning player. */
+#inspected-joint{position:absolute;clip-path:inset(50%);white-space:nowrap;overflow:hidden;width:1px;height:1px}
+#joint-legend .bend-symbol{width:9px;height:9px;border:1.5px solid currentColor;border-radius:50%}
+#joint-legend .twist-symbol{border-top:2px dotted currentColor}
 #stage{flex:auto;position:relative;min-height:clamp(410px,calc(100svh - 328px),950px);overflow:hidden;isolation:isolate}
 canvas{position:absolute;width:100%;height:100%;display:block;touch-action:none;cursor:grab;outline:none}
 canvas:active{cursor:grabbing}
+#joint-overlay{inset:0;pointer-events:none;z-index:1}
 #stage:after{content:"";position:absolute;inset:0;background:linear-gradient(#091515cc,transparent 23%,transparent 74%,#071415b0 100%);pointer-events:none}
 .hud{position:absolute;inset:22px 3.4% auto;gap:4%;z-index:2;pointer-events:none}
 .hud section{flex:1;min-width:0}
@@ -200,10 +219,17 @@ td,th{border-bottom:1px solid var(--line);padding:6px 4px}
 	#message{bottom:3%}
 	footer{font-size:10px;gap:3px;flex-wrap:wrap}
 	dialog table{font-size:12px}
-	#equipment{padding:6px 10px}
+	#equipment{padding:6px 10px;gap:6px}
+	#joints{padding:5px 7px;gap:4px}
+	#joint-legend{padding:5px 10px;gap:4px 10px}
+	#joint-legend>div{gap:4px 8px}
 	#kits{flex:1}
 	#kits button{flex:1}
 	.armed #pad .directions{grid-column:1/-1}
+}
+@media (max-width:380px){
+	#equipment .kit-label{display:none}
+	#kits button{padding:5px 8px}
 }
 @media (max-height:540px) and (orientation:landscape){
 	header{min-height:56px;padding:5px 0}
