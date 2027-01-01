@@ -27,7 +27,7 @@ users, queries and commits. What a burst is coalesced into depends on timing.
 | option | |
 | --- | --- |
 | `--size` | `tiny` (one table, one policy), `normal`, `large`, or a published application: `slack`, `todo` (see `checker/src/fixed.rs` for their source) |
-| `--database postgres --container NAME` | a database per seed in that container of `postgres:18` (password `postgres`), which is reached at its own address |
+| `--database postgres --container NAME` | a database per seed in that container of `postgres:18` (password `postgres`), which is reached at its own address. Start it with `-c jit=off`: PostgreSQL otherwise compiles a deeply nested statement for seconds, which ends reads of both versions by their timeout |
 | `--commits N`, `--seeds N`, `--strict yes` | how much, and whether to stop at the first finding |
 | `--patience S`, `--quiet MS` | how long a subscriber may take (20 s), and how long nothing may arrive before a commit counts as settled (300 ms) |
 | `--projected yes` | let a projector write the tables: each commit is an external fact on a bus. Rows then have revisions, by which a difference changes a row in place (`patched` counts them), and most keys are text, as rows with a whole number in their key get no revision in an answer |
