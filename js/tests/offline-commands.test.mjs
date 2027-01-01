@@ -1439,7 +1439,10 @@ test('whenever that is, the next one goes on', async () => {
 			}
 			for (let turn = 0; turn < turns; turn += 1) await macrotask();
 			gives.abort();
-			await world.advance(5_000);
+			// The shortest pause is longer, and begins only after a request in vain.
+			await world.advance(900);
+			assert.ok(page.sent.length > 0 || kept(world)[0].sent, `it paused after ${turns}`);
+			await world.advance(4_100);
 			const [one, two] = [...page.outcomes.values()].map((outcome) => outcome.title ?? outcome);
 			assert.equal(two, 'TWO', `given up after ${turns}`);
 			const ran = one === 'ONE' || one === 'REPLICA_COMMAND_OUTCOME_PENDING';
@@ -1523,14 +1526,14 @@ test('who gives up as the store is closed is told whether the command stays', as
 
 test('who gives up just before a sign-out is told what has become of it', async () => {
 	const met = new Set();
-	for (let turns = 0; turns < 12; turns += 1) {
+	for (let turns = 0; turns < 60; turns += 1) {
 		const { world, page } = await disconnected();
 		page.issue('todo.rename', TWO);
 		const gives = new AbortController();
 		page.issue('todo.rename', ONE, { signal: gives.signal });
 		await world.advance(SAVED);
 		gives.abort();
-		for (let turn = 0; turn < turns; turn += 1) await macrotask();
+		for (let turn = 0; turn < turns; turn += 1) await (turn < 50 ? undefined : macrotask());
 		await page.offline.signOut();
 		await world.settle();
 		const [two, one] = page.outcomes.values();
@@ -1540,7 +1543,7 @@ test('who gives up just before a sign-out is told what has become of it', async 
 		assert.deepEqual(reports(), told, `${one} after ${turns}`);
 		met.add(one);
 	}
-	assert.ok(met.has('REPLICA_COMMAND_ABORTED'));
+	assert.equal(met.size, 2);
 });
 
 test('a store that is closed tells its callers that the outcome is open', async () => {

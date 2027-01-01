@@ -146,6 +146,7 @@ await withOrigin(async (world) => {
 		for (const user of ['ada', 'ada', 'bob']) walkers.push(await newClient(`${user}-${seed}`));
 		for (const client of walkers) {
 			client.trouble = 0;
+			client.givenUp = new Set();
 			client.loses = () => dice.chance(client.trouble);
 			await open(client);
 		}
@@ -182,9 +183,12 @@ await withOrigin(async (world) => {
 			open: async (client) => void (client.pages.length < 2 && (await open(client))),
 			expire: (client) => signIn(client, false),
 			signIn: (client) => signIn(client, true),
+			async giveUp(client, page) {
+				client.givenUp.add(await page?.evaluate(() => giveUp()));
+			},
 			sleep: () => wait(dice.pick([50, 500, 2_500]))
 		};
-		const often = { edit: 12, sleep: 3, connect: 3, disconnect: 3, trouble: 2, reload: 2, signIn: 2, open: 1, close: 1, expire: 1 };
+		const often = { edit: 12, sleep: 3, connect: 3, disconnect: 3, trouble: 2, reload: 2, signIn: 2, giveUp: 2, open: 1, close: 1, expire: 1 };
 		const bag = Object.entries(often).flatMap(([name, weight]) => Array(weight).fill(name));
 		for (let step = 0; step < STEPS; step += 1) {
 			const client = dice.pick(walkers);
@@ -204,11 +208,15 @@ await withOrigin(async (world) => {
 		const waiting = [];
 		for (const client of walkers) {
 			client.trouble = 0;
-			client.signedIn = true;
-			for (const page of client.pages) await close(client, page);
 			await connect(client, true);
-			const page = await open(client);
+			await signIn(client, true);
+			// The pages that are there send all there is, and then another one shows the same.
+			const [page = await open(client)] = client.pages;
 			waiting.push((await kept(page)).length);
+			await until('nothing waits', async () =>
+				(await kept(page)).every(({ refused }) => refused !== undefined), 2 * MINUTE);
+			for (const page of client.pages) await close(client, page);
+			await open(client);
 		}
 		for (const client of walkers) await settled(client, client.pages[0]);
 
@@ -226,7 +234,9 @@ await withOrigin(async (world) => {
 				counts.issued += 1;
 				if (['rejected', 'unknown'].includes(state)) {
 					counts.rejected += 1;
-					assert.ok(heard.some((code) => TOLD.includes(code)), `nobody heard of ${name} ${commandId}, ${state}: ${heard}`);
+					// Who gives up, and leaves the page, has nobody to tell.
+					const gone = state === 'unknown' && client.givenUp.has(commandId);
+					assert.ok(gone || heard.some((code) => TOLD.includes(code)), `nobody heard of ${name} ${commandId}, ${state}: ${heard}`);
 				} else {
 					ran.set(commandId, state);
 					counts.ran += 1;

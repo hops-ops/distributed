@@ -44,15 +44,25 @@ window.start = ({ user, token, renews = false, live = true }) => {
 	for (const watch of Object.values(watches)) watch.subscribe(() => seen.push(shown()));
 
 	/** Issues a command as an application does, and `note`s what becomes of it. */
+	/** The callers that wait, by the command. */
+	const waiting = new Map();
 	window.issue = (name, input) => {
 		const [model, verb] = name.split('.');
-		const call = client.commands[model][verb](input);
+		const gives = new AbortController();
+		const call = client.commands[model][verb](input, { signal: gives.signal });
 		const { commandId } = call;
 		note({ commandId, name, input: call.input });
+		waiting.set(commandId, gives);
 		call.then(
 			() => note({ commandId, outcome: 'succeeded' }),
 			(error) => note({ commandId, outcome: error.code ?? String(error) })
-		);
+		).finally(() => waiting.delete(commandId));
+	};
+	/** The caller of the last one that waits does so no longer. */
+	window.giveUp = () => {
+		const [commandId, gives] = [...waiting].at(-1) ?? [];
+		gives?.abort();
+		return commandId;
 	};
 	addEventListener('error', ({ error }) => {
 		note({ commandId: error?.commandId, outcome: error?.code ?? String(error) });
