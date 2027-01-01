@@ -195,9 +195,26 @@ impl World {
         })
     }
 
-    /// The value as GraphQL answers it.
-    pub fn output(&self, cell: &Cell) -> Value {
+    /// The value as GraphQL answers it. The `old` version spelled three values
+    /// otherwise, which the new one changed on purpose ("BREAKING CHANGE" in
+    /// its history): on SQLite a boolean was a number and no bytes were empty
+    /// bytes, and on PostgreSQL long base64 had line breaks.
+    pub fn output(&self, ty: Ty, cell: &Cell, old: bool) -> Value {
         use base64::Engine as _;
+        match (cell, self.dialect) {
+            (Cell::Bool(value), Dialect::Sqlite) if old => return json!(u8::from(*value)),
+            (Cell::Null, Dialect::Sqlite) if old && ty == Ty::Bytes => return json!(""),
+            (Cell::Bytes(value), Dialect::Postgres) if old => {
+                let text = base64::engine::general_purpose::STANDARD.encode(value);
+                let lines: Vec<&str> = text
+                    .as_bytes()
+                    .chunks(76)
+                    .map(|line| std::str::from_utf8(line).expect("ASCII"))
+                    .collect();
+                return json!(lines.join("\n"));
+            }
+            _ => {}
+        }
         match cell {
             Cell::Null => Value::Null,
             Cell::Bool(value) => json!(value),
@@ -312,6 +329,8 @@ pub struct Viewer<'a> {
     pub world: &'a World,
     pub role: &'a str,
     pub claims: &'a Claims,
+    /// Whether the old version answers.
+    pub old: bool,
     /// The rows that took part in the last answer.
     pub shown: RefCell<BTreeSet<(usize, String)>>,
 }
@@ -322,6 +341,7 @@ impl<'a> Viewer<'a> {
             world,
             role,
             claims,
+            old: false,
             shown: RefCell::default(),
         }
     }
@@ -652,7 +672,8 @@ impl<'a> Viewer<'a> {
                     object.insert("__typename".into(), json!(of.model));
                 }
                 Field::Column(alias, name) => {
-                    object.insert(alias.clone(), self.world.output(&row[name]));
+                    let value = self.world.output(of.column(name).ty, &row[name], self.old);
+                    object.insert(alias.clone(), value);
                 }
                 Field::One(alias, field, fields) => {
                     let rel = of.rel(field);

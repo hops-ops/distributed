@@ -49,10 +49,29 @@ struct Subscriber {
     /// Which state of the current window it has reached.
     state: usize,
     ended: Option<String>,
+    /// It did not get there in time once, and is not waited for again.
+    late: bool,
 }
 
-/// What a user should be answered, and the rows it is made of.
-type Expected = (Result<Value, Stop>, BTreeSet<(usize, String)>);
+type Answer = Result<Value, Stop>;
+
+/// What a user should be answered.
+struct Expected {
+    new: Answer,
+    /// The same with the spelling of the old version.
+    old: Answer,
+    /// The rows that it is made of.
+    shown: BTreeSet<(usize, String)>,
+}
+
+impl Expected {
+    fn of(&self, place: Place) -> &Answer {
+        match place {
+            Place::Old => &self.old,
+            _ => &self.new,
+        }
+    }
+}
 
 /// One moment of the data, with what follows for everybody.
 struct State {
@@ -73,6 +92,9 @@ pub struct Counts {
     pub differences: u64,
     /// Settled states compared, per subscriber and commit.
     pub compared: u64,
+    /// Those of the old version whose answer has a value that it spells
+    /// otherwise (`World::output`).
+    pub respelled: u64,
     pub unknown: u64,
     pub refused: u64,
     pub fresh: u64,
@@ -85,6 +107,8 @@ pub struct Counts {
     pub hidden_column_pairs: u64,
     /// Frames with the answer that was already held.
     pub repeats: BTreeMap<String, u64>,
+    /// Those of them for which no row of the answer was written either.
+    pub needless: BTreeMap<String, u64>,
     pub marks_checked: u64,
     pub shared: String,
 }
@@ -119,6 +143,8 @@ struct Run {
 }
 
 pub async fn run(options: Options) -> Result<Report, Failure> {
+    // What an interrupted run of the same seed left.
+    let _ = std::fs::remove_dir_all(&options.folder);
     std::fs::create_dir_all(&options.folder)?;
     let name = format!("s{}", options.seed);
     let report = drive(&options, &name).await;
@@ -249,6 +275,7 @@ async fn drive(options: &Options, name: &str) -> Result<Report, Failure> {
                         held: Held::default(),
                         state: 0,
                         ended: None,
+                        late: false,
                     });
                     *run.counts
                         .subscribers
@@ -330,9 +357,12 @@ impl Run {
         for (place, user) in self.users.iter().enumerate() {
             for (query, (role, page, _)) in self.queries.iter().enumerate() {
                 if *role == user.role {
-                    let viewer = Viewer::new(world, role, &user.claims);
-                    let answer = viewer.answer(page);
-                    answers.insert((place, query), (answer, viewer.shown.into_inner()));
+                    let mut viewer = Viewer::new(world, role, &user.claims);
+                    let new = viewer.answer(page);
+                    viewer.old = true;
+                    let old = viewer.answer(page);
+                    let shown = viewer.shown.into_inner();
+                    answers.insert((place, query), Expected { new, old, shown });
                 }
             }
             let sight = Viewer::new(world, &user.role, &user.claims).sight();
@@ -361,14 +391,16 @@ impl Run {
             detail,
         };
         if self.findings.len() < 50 {
+            let who = &finding.detail["who"];
+            let short = |value: &Value| value.to_string().chars().take(300).collect::<String>();
             println!(
-                "FINDING seed={} {}",
+                "FINDING seed={} commit={} {place} {kind}: {} {} {} ms={}",
                 self.options.seed,
-                serde_json::to_string(&finding)
-                    .expect("JSON")
-                    .chars()
-                    .take(1500)
-                    .collect::<String>()
+                self.step,
+                short(&who["user"]),
+                short(&who["text"]),
+                short(&finding.detail["marks"]),
+                finding.detail["ms"],
             );
             self.findings.push(finding);
         }
@@ -410,7 +442,8 @@ impl Run {
         let frames: Vec<u64> = self.subscribers.iter().map(|s| s.held.frames).collect();
         let mut quiet = Instant::now() + self.options.quiet;
         loop {
-            let waiting = (0..self.subscribers.len()).any(|s| !self.arrived(s, last));
+            let waiting = (0..self.subscribers.len())
+                .any(|s| !self.subscribers[s].late && !self.arrived(s, last));
             let now = Instant::now();
             if (!waiting && now >= quiet) || now >= deadline {
                 break;
@@ -426,6 +459,7 @@ impl Run {
             }
         }
         for place in 0..self.subscribers.len() {
+            self.subscribers[place].late = !self.arrived(place, last);
             self.judge(
                 place,
                 last,
@@ -443,7 +477,7 @@ impl Run {
 
     fn arrived(&self, place: usize, last: usize) -> bool {
         let subscriber = &self.subscribers[place];
-        match &self.window[last].answers[&(subscriber.user, subscriber.query)].0 {
+        match self.window[last].answers[&(subscriber.user, subscriber.query)].of(subscriber.place) {
             Err(Stop::Refused) => subscriber.ended.is_some(),
             Err(Stop::Unknown(_)) => subscriber.held.data.is_some() || subscriber.ended.is_some(),
             Ok(expected) => {
@@ -510,15 +544,14 @@ impl Run {
         // It must be the answer of one moment of this window, not before the
         // one that the subscriber has already seen.
         let first = subscriber.state;
-        let answers = self
+        let at = self.subscribers[arrival.subscriber].place;
+        let answers: Vec<&Answer> = self
             .window
             .iter()
-            .map(|state| &state.answers[&(user, query)].0);
-        let answers: Vec<&Result<Value, Stop>> = answers.collect();
+            .map(|state| state.answers[&(user, query)].of(at))
+            .collect();
         let known = answers.iter().all(|answer| answer.is_ok());
-        let meets = |answer: &&Result<Value, Stop>| {
-            answer.as_ref().is_ok_and(|answer| same_json(answer, &data))
-        };
+        let meets = |answer: &&Answer| answer.as_ref().is_ok_and(|answer| same_json(answer, &data));
         if known {
             let found = answers.iter().skip(first).position(&meets);
             let back = answers.iter().take(first).any(&meets);
@@ -551,7 +584,18 @@ impl Run {
             Some(false) => *self.counts.hidden_column_frames.entry(place).or_default() += 1,
             None => {
                 if before.is_some_and(|before| same_json(&before, &data)) {
-                    *self.counts.repeats.entry(place).or_default() += 1;
+                    // A row of the answer may have a new revision; otherwise
+                    // the frame says nothing.
+                    let shown = |row: &(usize, String)| {
+                        let mut states = self.window.iter();
+                        states.any(|state| state.answers[&(user, query)].shown.contains(row))
+                    };
+                    let revised = self.touched.iter().flatten().any(shown);
+                    let counts = match revised {
+                        true => &mut self.counts.repeats,
+                        false => &mut self.counts.needless,
+                    };
+                    *counts.entry(place).or_default() += 1;
                 }
             }
         }
@@ -561,7 +605,9 @@ impl Run {
     fn judge(&mut self, place: usize, last: usize, frames: u64) {
         let subscriber = &self.subscribers[place];
         let at = label(subscriber.place, subscriber.differences);
-        let expected = &self.window[last].answers[&(subscriber.user, subscriber.query)].0;
+        let expected = &self.window[last].answers[&(subscriber.user, subscriber.query)];
+        let respelled = expected.new != expected.old;
+        let expected = expected.of(subscriber.place);
         match expected {
             Err(Stop::Refused) => {
                 self.counts.refused += 1;
@@ -574,6 +620,7 @@ impl Run {
             Err(Stop::Unknown(_)) => self.counts.unknown += 1,
             Ok(_) if self.arrived(place, last) && subscriber.ended.is_none() => {
                 self.counts.compared += 1;
+                self.counts.respelled += u64::from(respelled && subscriber.place == Place::Old);
                 if !self.touched.is_empty() && self.denied(subscriber.user) == Some(true) {
                     self.counts.denied_only_subscribers += u64::from(frames == 0);
                 }
@@ -596,7 +643,8 @@ impl Run {
                 let token = &self.tokens[user];
                 let answer = fresh(http, address, token, &text.query, &text.variables).await;
                 self.counts.fresh += 1;
-                let place = format!("fresh {}", label(*place, false));
+                let at = *place;
+                let place = format!("fresh {}", label(at, false));
                 let who = json!({ "user": self.users[user].name, "claims": self.users[user].claims,
                     "text": text.query, "variables": text.variables });
                 let answer = match answer {
@@ -613,7 +661,7 @@ impl Run {
                     let detail = json!({ "who": who, "marks": strange, "answer": answer });
                     self.find("leak", &place, detail);
                 }
-                match &self.window[last].answers[&(user, query)].0 {
+                match self.window[last].answers[&(user, query)].of(at) {
                     Ok(expected) if !same_json(&answer["data"], expected) => {
                         let detail = json!({ "who": who, "answer": answer, "expected": expected });
                         self.find("fresh answer", &place, detail);

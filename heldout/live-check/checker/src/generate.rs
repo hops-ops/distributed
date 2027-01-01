@@ -589,7 +589,7 @@ impl Generator {
                 Cell::Text(format!("{} {}", self.mark(), "ab ü".repeat(length / 5)))
             }
             Purpose::Blob => {
-                let length = self.rng.gen_range(0..20);
+                let length = *self.pick(&[0, 3, 7, 16, 57, 58, 130]);
                 Cell::Bytes((0..length).map(|_| self.rng.gen()).collect())
             }
             Purpose::Doc => {
