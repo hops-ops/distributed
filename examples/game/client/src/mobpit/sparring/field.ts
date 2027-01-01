@@ -7,7 +7,7 @@ import { bank } from './assets.ts';
 import { FieldInput, MODIFIER } from './field-input.ts';
 import { fieldHud, type Device } from './field-hud.ts';
 import { DOWN, EVADE, GRAB, GUARD, HEAVY, LEFT, LIGHT, RIGHT, UP, type Status } from './moves.ts';
-import { angle, approachBlocked, approachLimit, attemptDisposition, choosePerson, contactInput, cyclePerson, entryDistance, gripCorrection, landedThrow, pairedOrbitRate, redirectStrike, refuseAttempt, runningToward, shoulderAngle, throwHeading, type Attempt, type Pedestrian, type Point } from './street-focus.ts';
+import { angle, approachBlocked, approachLimit, attemptDisposition, choosePerson, contactInput, cyclePerson, entryStrength, gripCorrection, landedThrow, pairedOrbitRate, redirectStrike, refuseAttempt, runningToward, shoulderAngle, throwHeading, type Attempt, type Pedestrian, type Point } from './street-focus.ts';
 
 export interface FightRenderer {
 	setFightMotions(data: Uint8Array): void;
@@ -406,14 +406,13 @@ export function streetFights(options: Options) {
 				return;
 			}
 			const gap = Math.hypot(body.x - p.x, body.y - p.y);
-			const range = entryDistance(attempt, p, { x: dx, y: dy }, !!(attempt.keys & MODIFIER));
-			if (gap > range && attempt.keys & STRIKE) {
+			const strength = entryStrength(attempt, p, { x: dx, y: dy }, gap);
+			if (strength && attempt.keys & STRIKE) {
 				if (approachBlocked(attempt, body, now)) {
 					abandon();
 					hud.message('Path blocked. Move around the obstacle.');
 					return walk();
 				}
-				const strength = attempt.running ? 127 : Math.min(127, 74 + 100 * (gap - range));
 				return { ...idle, mx: Math.round(dx * strength), my: Math.round(dy * strength), buttons: idle.buttons | BUTTON.aim, yaw };
 			}
 			if (installed !== options.view()) return idle;
@@ -519,7 +518,7 @@ export function streetFights(options: Options) {
 			const available = !!walkers[i + 8] && hp > 0 && (!row?.owner || hostile) && Math.abs(me.z - z) <= 0.4;
 			const visible = distance <= 5 && view.project(me.rx * PIT_WORLD.roomSize + x, z + 1.25, me.ry * PIT_WORLD.roomSize + y).length === 2;
 			const p = { id, x, y, z, distance, hp, hostile, available, visible,
-				running: row?.running, stumble: row?.stumble, knockdown: row?.knockdown, vx: walkers[i + 6], vy: walkers[i + 7] };
+				running: row?.running, stumble: row?.stumble, knockdown: row?.knockdown, vx: row?.vx ?? walkers[i + 6], vy: row?.vy ?? walkers[i + 7] };
 			people.push(p);
 			if (hostile && available && !p.stumble && !p.knockdown && !p.running && distance < (threat?.distance ?? 5)) threat = p;
 		}

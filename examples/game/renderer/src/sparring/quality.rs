@@ -1066,7 +1066,7 @@ fn interrupted_steps_and_contested_entries_preserve_every_joint() {
 
 #[test]
 fn street_combinations_and_mounts_preserve_every_joint() {
-    use game_sim::mobpit::sparring::{DOWN, GRAB, HEAVY, LIGHT, UP, WRESTLE};
+    use game_sim::mobpit::sparring::{DOWN, GRAB, HEAVY, LIGHT, MODIFIER, UP, WRESTLE};
     let cast = Cast::load();
     let mut mat = [Audit::default(), Audit::default()];
     let street = || Bout::street(930, None, Default::default(), None);
@@ -1077,18 +1077,37 @@ fn street_combinations_and_mounts_preserve_every_joint() {
     cast.replay_from(&mut mat, "street combination", &punches, street(), |t| {
         t >= 8.
     });
-    for (dir, drill, action) in [
-        (UP, "street slam to mount", Action::Slam),
-        (DOWN, "street reap to mount", Action::Reap),
+    for (choice, drill, action, exit) in [
+        (
+            UP | HEAVY,
+            "street slam to mount",
+            Action::Slam,
+            Action::Mount,
+        ),
+        (
+            DOWN | HEAVY,
+            "street reap to mount",
+            Action::Reap,
+            Action::Ground,
+        ),
+        (
+            MODIFIER | LIGHT,
+            "street double-leg",
+            Action::Double,
+            Action::Double,
+        ),
     ] {
         let mut b = street();
         let mut inputs = Vec::new();
         let mut cue = None;
-        for i in 0..130 {
-            let press = match (i, b.mount_choice()) {
+        for i in 0..170 {
+            let press = match (i, b.players[0].action) {
                 (0, _) => GRAB,
-                (3, _) => dir | HEAVY,
-                (_, Some(false)) => GRAB,
+                (3, _) => choice,
+                _ if b.mount_choice() == Some(false) => GRAB,
+                (_, Action::Control) if exit == Action::Ground => LIGHT,
+                (_, Action::Control | Action::Ground) => DOWN,
+                (_, Action::Double) => DOWN,
                 _ => 0,
             };
             let keys = [WRESTLE | press, 0];
@@ -1097,11 +1116,13 @@ fn street_combinations_and_mounts_preserve_every_joint() {
             if b.feedback.action == action && b.feedback.tick == b.tick {
                 cue = Some(f64::from(b.tick));
             }
-            if b.players[0].action == Action::Control {
+            if b.players[0].action == Action::Rise && b.street_can_move() {
                 break;
             }
         }
-        assert_eq!(b.players[0].action, Action::Control);
+        assert_eq!(b.players[0].action, Action::Rise);
+        assert_eq!(b.feedback.action, exit);
+        assert!(b.street_can_move());
         let landing = cue.unwrap();
         cast.replay_from(&mut mat, drill, &inputs, street(), |t| {
             (9.0..=22.).contains(&t) || t >= landing - 1.

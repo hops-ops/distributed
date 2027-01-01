@@ -1,5 +1,5 @@
 import { DOWN, EVADE, GRAB, GUARD, HEAVY, LEFT, LIGHT, RIGHT, UP, type Status } from './moves.ts';
-import type { FieldInput } from './field-input.ts';
+import { MODIFIER, type FieldInput } from './field-input.ts';
 
 export interface Pedestrian {
 	id: number;
@@ -161,14 +161,19 @@ export type Attempt = { id: number; keys: number; running: boolean; until: numbe
 	opener?: number;
 	queued?: { keys: number; yaw: number } };
 
-// Take the last half step against someone walking away. Reserve about
-// three ticks of their travel before the room samples the actual gap.
-// Don't extend strike reach or chase someone who's already accelerating away.
-export function entryDistance(a: Attempt, p: Pedestrian, heading: Point, modified: boolean) {
-	if (a.running) return 1.48;
-	const gap = a.retried ? 0.87 : a.keys & GRAB ? (modified ? 1.2 : 1.01) : 0.95;
+// Reserve up to three ticks of travel for a departing walker. Zero
+// hands the command to the room, which checks the actual position.
+export function entryStrength(a: Attempt, p: Pedestrian, heading: Point, gap: number) {
+	if (a.running) return gap > 1.48 ? 127 : 0;
+	const reach = a.retried ? 0.87 : a.keys & GRAB ? (a.keys & MODIFIER ? 1.2 : 1.01) : 0.95;
 	const retreat = p.vx * heading.x + p.vy * heading.y;
-	return Math.max(0.8, gap - Math.min(0.15, Math.max(0, retreat * 0.1)));
+	const range = Math.max(0.8, reach - Math.min(0.15, Math.max(0, retreat * 0.1)));
+	if (gap <= range) return 0;
+	// Brake relative to the pedestrian. The usual minimum drive (74)
+	// alone matches the 2.9 m/s step away from a fight. Leave 1.5 m/s
+	// to close on them, up to the normal motor's 5 m/s at full stick.
+	const catchUp = (retreat + 1.5) * 127 / 5;
+	return Math.min(127, Math.max(catchUp, 74 + 100 * (gap - range)));
 }
 
 /** A car can roll into an otherwise clear approach. Give control back

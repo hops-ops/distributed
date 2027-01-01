@@ -3,7 +3,7 @@
 //! and recovery as the simulation. No player controls a position or damage.
 use super::*;
 use game_sim::mobpit::{
-    fight::Playback,
+    fight::{released_knockdown, Playback},
     sparring::{Bout, ResultKind, DOWN, GUARD, LEFT, RIGHT, UP},
 };
 use std::{
@@ -388,7 +388,7 @@ impl Motion {
             };
             r.face = wrap(self.yaw + facing);
             r.knockdown = Some(Knockdown {
-                age: 17,
+                age: released_knockdown(&b.players[1], r.hp == 0),
                 forward: false,
             });
         } else if r.hp == 0 {

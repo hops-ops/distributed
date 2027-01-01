@@ -975,6 +975,10 @@ fn holding_a_direction_gives_back_the_motor_on_follow_through() {
         assert_eq!(released.action, 0, "{expected:?} still holding the player");
         assert_eq!(released.hp, hit.hp);
         assert_eq!(released.knockdown > 0, expected.ends_grounded());
+        assert_eq!(
+            released.knockdown > game_sim::mobpit::fight::FALL_STAND_START,
+            expected == Action::Double
+        );
         let start = street.position(&p);
         for _ in 0..6 {
             street.send(
@@ -1046,12 +1050,14 @@ fn a_fresh_stick_input_cuts_a_slam_but_a_queued_mount_keeps_the_grip() {
                 }
             }
             assert!(held);
-            // No bridge or attack selected. Backing off pops up from
-            // top control without playing the receiver's get-up clip.
+            // Backing off during top control frees the player partway
+            // through the receiver's get-up. The solo clock continues it.
             for _ in 0..10 {
                 street.play(&mut p, id, DOWN);
             }
-            assert!(street.view(slot).unwrap().knockdown > 0);
+            assert!(
+                street.view(slot).unwrap().knockdown > game_sim::mobpit::fight::FALL_STAND_START
+            );
         } else {
             assert_eq!(v.action, 0);
             assert!(v.knockdown > 0);

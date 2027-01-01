@@ -3,7 +3,10 @@
 //! pedestrian alone with the same pose and local origin.
 use super::{guard, knockout, smooth, Bank, Body, Hand, Pose, Take, PI, Q, V};
 use crate::motion_bank::Clip;
-use game_sim::mobpit::{fight::KNOCKDOWN_TICKS, sparring::Clothesline};
+use game_sim::mobpit::{
+    fight::{FALL_STAND_START, KNOCKDOWN_TICKS},
+    sparring::Clothesline,
+};
 
 pub(crate) fn recovery(bank: &Bank, rig: &Body<'_>, age: f64) -> Pose {
     let idle = Clip::Idle.sample(0.23);
@@ -24,7 +27,13 @@ pub(crate) fn recovery(bank: &Bank, rig: &Body<'_>, age: f64) -> Pose {
     pose.mix(&fall, smooth(age / 7.));
     if age > 0. {
         let mut stand = Pose::new(
-            bank.sample(Take::Stand, false, ((age - 23.) / 30.).clamp(0., 1.)),
+            bank.sample(
+                Take::Stand,
+                false,
+                ((age - f64::from(FALL_STAND_START))
+                    / f64::from(KNOCKDOWN_TICKS - FALL_STAND_START))
+                .clamp(0., 1.),
+            ),
             0.18,
         );
         stand.frame.hips.z *= 0.25;

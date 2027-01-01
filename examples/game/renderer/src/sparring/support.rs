@@ -5,6 +5,22 @@ use super::{smooth, Action, Body, Fighter, Pose, Q, V};
 use crate::locomotion::bend;
 use game_sim::mobpit::sparring::Movement;
 
+// The fighter on top needs a fixed pivot while pushing to their feet.
+// The street motor can take over at tick nine. For a full recovery on
+// the mat, transfer to the other foot and step back into the guard.
+pub(super) fn post_weight(bout: &super::Bout, i: usize, t: f64) -> f64 {
+    if bout.feedback.who == i
+        && matches!(
+            bout.feedback.action,
+            Action::Double | Action::Ground | Action::Mount
+        )
+    {
+        1. - smooth((t - 9.) / 6.)
+    } else {
+        0.
+    }
+}
+
 /// Roll and turn the rear shoe around the ball of the foot as the hips
 /// uncoil. The heel comes up last, then settles as the fighter recovers.
 pub(super) fn push_off(action: Action, t: f64) -> f64 {
@@ -240,16 +256,21 @@ impl Body<'_> {
         ankle + turn * point
     }
 
+    // Hip socket, ankle and shoe orientation in stage space.
+    pub(super) fn shoe_pose(&self, pose: &Pose, i: usize) -> (V, V, Q) {
+        let leg = self.legs[i];
+        let q = &pose.frame.q;
+        let k = 14 + i * 4;
+        let socket = self.rest + pose.frame.hips + q[0] * leg.socket;
+        let thigh = q[0] * q[k];
+        let shin = thigh * q[k + 1];
+        let ankle = socket + thigh * leg.thigh + shin * leg.shin;
+        (socket, ankle, shin * q[k + 2])
+    }
+
     pub(super) fn supports(&self, pose: &mut Pose, pins: &mut [Option<Pin>; 2], capture: bool) {
-        let hips = self.rest + pose.frame.hips;
-        for (i, (leg, slot)) in self.legs.iter().zip(pins).enumerate() {
-            let k = 14 + 4 * i;
-            let q = &mut pose.frame.q;
-            let socket = hips + q[0] * leg.socket;
-            let thigh = q[0] * q[k];
-            let shin = thigh * q[k + 1];
-            let shoe = shin * q[k + 2];
-            let ankle = socket + thigh * leg.thigh + shin * leg.shin;
+        for (i, slot) in pins.iter_mut().enumerate() {
+            let (socket, ankle, shoe) = self.shoe_pose(pose, i);
             if capture {
                 *slot = match *slot {
                     Some(pin) if pin.strength(ankle + shoe * pin.local) > 0. => Some(Pin {
@@ -331,6 +352,32 @@ impl Body<'_> {
             low = low.min(knee.y - 0.066);
         }
         low
+    }
+
+    /// When the player pushes away from a takedown the toes are tucked
+    /// behind the knees. Roll the supporting shoe down around its planted tip
+    /// instead of sliding that foot forward with the straightening shin.
+    pub(super) fn stand_from_top(&self, p: &mut Pose, from: &Pose, t: f64, weight: f64) {
+        // Prefer the front (right) foot if both are already down. The
+        // outer reap can roll a performer onto just the left shoe.
+        let i = usize::from(from.soles[1].y <= from.soles[0].y + 0.01);
+        if weight <= 0. || from.soles[i].y > 0.04 {
+            return;
+        }
+        // Set the other foot down under a bent knee before releasing
+        // the planted toes. Leave clearance for the hips to extend.
+        let load = smooth((t - 2.) / 5.) * weight;
+        let drop = 0.057 * load;
+        p.frame.hips.y -= drop;
+        self.post_foot(p, 1 - i, (drop - p.soles[1 - i].y) * load);
+
+        let (_, start, shoe) = self.shoe_pose(from, i);
+        let mark = shoe.inverse() * (from.soles[i] - start);
+        let (socket, ankle, turn) = self.shoe_pose(p, i);
+        let pivot = ankle + turn * mark;
+        let offset = (from.soles[i] - pivot).with_y(-self.sole(i, ankle, turn).y);
+        let lift = 0.055 * 4. * weight * (1. - weight);
+        self.set_ankle(p, i, ankle - socket + offset * weight + V::Y * lift);
     }
 
     /// A kneeling entry transfers support from toes to knees. Blending

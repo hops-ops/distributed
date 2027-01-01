@@ -2,7 +2,7 @@
 //! A bounded history of *accepted* commands lets a late viewer reproduce the
 //! paired poses between updates, including pauses and the lead changing hands.
 use super::{
-    sparring::{Bout, Mode, FINISH, INPUT_MASK, WRESTLE},
+    sparring::{Action, Bout, Fighter, Mode, FINISH, INPUT_MASK, WRESTLE},
     PitInput,
 };
 
@@ -11,6 +11,24 @@ use super::{
 pub const WHIP_RELEASE: u16 = 26;
 pub const STUMBLE_TICKS: u8 = 46;
 pub const KNOCKDOWN_TICKS: u8 = 53;
+
+/// The two tracks play the same get-up after different lead-ins.
+pub const PAIRED_STAND_START: u16 = 4;
+pub const FALL_STAND_START: u8 = 23;
+
+/// A standing throw releases on the pavement. After a double-leg or
+/// ground punch the receiver may already have lifted their shoulders
+/// while the player was pushing off. Carry those frames into the solo
+/// track instead of dropping the receiver back onto the pavement.
+pub fn released_knockdown(receiver: &Fighter, knocked_out: bool) -> u8 {
+    let elapsed = receiver.age.saturating_sub(PAIRED_STAND_START);
+    if knocked_out || receiver.action != Action::Rise || elapsed == 0 {
+        return 17;
+    }
+    u16::from(FALL_STAND_START)
+        .saturating_add(elapsed)
+        .min(u16::from(KNOCKDOWN_TICKS - 1)) as u8
+}
 
 /// A swept circle in the thrower's local [left, forward] plane, in
 /// metres from the middle of the grip. The two roots alone miss the

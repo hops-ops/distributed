@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { LEFT, RIGHT, UP, DOWN, LIGHT, HEAVY, GRAB, GUARD, EVADE } from '../src/mobpit/sparring/moves.ts';
-import { approachBlocked, approachLimit, attemptDisposition, choosePerson, contactInput, cyclePerson, entryDistance, gripCorrection, pairedOrbitRate, redirectStrike, refuseAttempt, runningToward, shoulderAngle, throwHeading } from '../src/mobpit/sparring/street-focus.ts';
+import { approachBlocked, approachLimit, attemptDisposition, choosePerson, contactInput, cyclePerson, entryStrength, gripCorrection, pairedOrbitRate, redirectStrike, refuseAttempt, runningToward, shoulderAngle, throwHeading } from '../src/mobpit/sparring/street-focus.ts';
 import { fightChoice } from '../src/mobpit/sparring/destination.ts';
 import { FieldInput, WRESTLE, MODIFIER } from '../src/mobpit/sparring/field-input.ts';
 
@@ -389,9 +389,13 @@ test('a running strike needs prior speed, a nearby target and continued forward 
 test('an approach closes the gap on a departing walker and stays cancellable by a dodge', () => {
 	const a = { keys: LIGHT, running: false };
 	for (const [vx, expected] of [[-2, .95], [0, .95], [1.2, .83], [4.3, .8]]) {
-		assert.equal(entryDistance(a, person(1, 1, 0, { vx, vy: -3 }), ahead, false), expected);
+		const p = person(1, 1, 0, { vx, vy: -3 });
+		assert.equal(entryStrength(a, p, ahead, expected), 0);
+		assert.ok(entryStrength(a, p, ahead, expected + 0.01) > 0);
 	}
-	assert.equal(entryDistance({ ...a, running: true }, person(1, 1, 0), ahead, false), 1.48);
+	const run = { ...a, running: true };
+	assert.equal(entryStrength(run, person(1, 1, 0), ahead, 1.48), 0);
+	assert.equal(entryStrength(run, person(1, 1, 0), ahead, 1.49), 127);
 	const input = new FieldInput();
 	tap(input, 'KeyL');
 	assert.ok(!input.evading);
@@ -400,6 +404,25 @@ test('an approach closes the gap on a departing walker and stays cancellable by 
 	input.discardActions();
 	assert.ok(!input.evading);
 	assert.equal(input.read(false, false), WRESTLE);
+});
+
+test('switching after a hit closes the last step on a pedestrian making room', () => {
+	const a = { keys: LIGHT, running: false };
+	// stand_clear walks at 2.9 m/s. The old brake settled at the same
+	// speed. Start at the final quarter metre of the approach.
+	const p = person(1, 1, 0, { vx: 2.9, vy: 0 });
+	let gap = 1.05;
+	for (let i = 0; i < 6; ++i) {
+		const drive = entryStrength(a, p, ahead, gap);
+		if (!drive) break;
+		assert.ok(drive <= 127);
+		gap -= (Math.round(drive) * 5 / 127 - p.vx) / 30;
+	}
+	assert.equal(entryStrength(a, p, ahead, gap), 0);
+	assert.ok(gap > .7);
+	// A lateral step or a person coming toward us should still brake.
+	assert.equal(entryStrength(a, { ...p, vx: 0, vy: 2.9 }, ahead, 1), 79);
+	assert.equal(entryStrength(a, { ...p, vx: -2.9 }, ahead, 1), 79);
 });
 
 test('a pause between approach samples is not time spent walking into a wall', () => {

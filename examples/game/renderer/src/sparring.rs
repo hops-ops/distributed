@@ -35,7 +35,10 @@ pub use bank::Bank;
 use bank::Take;
 #[cfg(target_arch = "wasm32")]
 use distributed_game_three::three_rs_wasm::math::{Quaternion as Q, Vector3 as V};
-use game_sim::mobpit::sparring::{Action, Bout, Equipment, Exchange, Fighter, GRIP_OPEN};
+use game_sim::mobpit::{
+    fight::PAIRED_STAND_START,
+    sparring::{Action, Bout, Equipment, Exchange, Fighter, GRIP_OPEN},
+};
 #[cfg(not(target_arch = "wasm32"))]
 use glam::{DQuat as Q, DVec3 as V};
 use std::f64::consts::PI;
@@ -406,6 +409,9 @@ impl Director {
                         let turn = Q::from_rotation_arc(span.normalize(), draw.normalize());
                         q[k] = q[0].inverse() * turn * q[0] * q[k];
                     }
+                }
+                if let Some(entry) = self.entry[i].as_ref() {
+                    rig.stand_from_top(pose, entry, t, support::post_weight(bout, i, t));
                 }
                 rig.brace(pose);
             }
@@ -779,7 +785,11 @@ fn rise(
         };
         angle += reverse * (1. - smooth((t - 11.) / 19.));
         let mut getup = Pose::new(
-            bank.sample(Take::Stand, false, ((t - 4.) / 29.).clamp(0., 1.)),
+            bank.sample(
+                Take::Stand,
+                false,
+                ((t - f64::from(PAIRED_STAND_START)) / 29.).clamp(0., 1.),
+            ),
             0.22,
         );
         getup.mix(&pose, smooth((t - 25.) / 10.));

@@ -312,6 +312,12 @@ fn mobility(current: &mut [Hull; 2], poses: &[Pose; 2], bout: &Bout, alpha: f64)
             if p.action != Action::Rise {
                 parts[2].mobility = 0.;
                 parts[3].mobility = 0.;
+            } else {
+                // Move an unweighted leg first while a toe is planted.
+                let weight = super::support::post_weight(bout, i, f64::from(p.age) + alpha);
+                for (part, sole) in parts[2..4].iter_mut().zip(poses[i].soles) {
+                    part.mobility *= 1. - 0.93 * weight * super::smooth((0.045 - sole.y) / 0.035);
+                }
             }
             let hitting = match p.action {
                 Action::Jab | Action::Hook | Action::BodyShot => Some(1),

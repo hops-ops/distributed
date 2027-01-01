@@ -1585,6 +1585,84 @@ fn a_mount_carries_weight_from_shoes_to_knees_in_both_directions() {
 }
 
 #[test]
+fn pushing_off_a_takedown_keeps_support_and_continues_the_receivers_get_up() {
+    use game_sim::mobpit::{
+        fight::released_knockdown,
+        sparring::{MODIFIER, WRESTLE},
+    };
+    let bank =
+        Bank::parse(include_bytes!("../../vesper/motion/sparring/poses.bin").to_vec()).unwrap();
+    let k = player("kael");
+    let l = player("lyra");
+    for swap in [false, true] {
+        let mut rigs = [rig("kael", &k), rig("lyra", &l)];
+        if swap {
+            rigs.swap(0, 1);
+        }
+        for (choice, ground_punch, expected) in [
+            (MODIFIER | LIGHT, false, Action::Double),
+            (MODIFIER | LIGHT, true, Action::Ground),
+            (UP | HEAVY, false, Action::Mount),
+            (UP | HEAVY, true, Action::Ground),
+            (DOWN | HEAVY, false, Action::Mount),
+            (DOWN | HEAVY, true, Action::Ground),
+        ] {
+            let mut director = Director::default();
+            let mut b = Bout::street(940, None, Default::default(), None);
+            for tick in 0..180 {
+                let press = match (tick, b.players[0].action) {
+                    (0, _) => GRAB,
+                    (3, _) => choice,
+                    _ if b.mount_choice() == Some(false) => GRAB,
+                    (_, Action::Control) if ground_punch => LIGHT,
+                    (_, Action::Control | Action::Ground) => DOWN,
+                    (_, Action::Double) if !ground_punch => DOWN,
+                    _ => 0,
+                };
+                director.step(&bank, &mut b, &rigs, [WRESTLE | press, 0]);
+                if b.players[0].action != Action::Rise {
+                    continue;
+                }
+                let entry = director.entry[0].as_ref().unwrap();
+                // Track a material point, so a rolling sole cannot fake
+                // a good plant by changing which corner is touching.
+                let side = usize::from(entry.soles[1].y < 0.01);
+                let (lead, at) = (&rigs[0], entry.soles[side]);
+                assert!(at.y < 0.012);
+                let (_, start, shoe) = lead.shoe_pose(entry, side);
+                let mark = shoe.inverse() * (at - start);
+                for j in 0..8 {
+                    let p = &director.sample(&bank, &b, &rigs, f64::from(j) / 8.)[0];
+                    let (_, ankle, turn) = lead.shoe_pose(p, side);
+                    let drift = (ankle + turn * mark - at).with_y(0.).length();
+                    assert!(drift < 0.012, "post slid {drift} m at {}", b.players[0].age);
+                    assert!(p.soles[0].y.min(p.soles[1].y) < 0.012);
+                    if b.street_can_move() {
+                        assert!(p.soles[1 - side].y < 0.012, "other foot still in the air");
+                        break;
+                    }
+                }
+                if b.street_can_move() {
+                    break;
+                }
+            }
+            assert_eq!(b.feedback.action, expected);
+            assert_eq!(b.players[1].action, Action::Rise);
+            assert!(b.street_can_move());
+            let rig = &rigs[1];
+            let last = director.sample(&bank, &b, &rigs, 0.);
+            let head = rig.head_point(&last[1]).y;
+            let age = f64::from(released_knockdown(&b.players[1], false));
+            let next = rig.head_point(&clothesline::recovery(&bank, rig, age)).y;
+            assert!(
+                (next - head).abs() < 0.035,
+                "swap={swap} punch={ground_punch}: {head} -> {next}"
+            );
+        }
+    }
+}
+
+#[test]
 fn street_landings_reserve_space_for_the_whole_body_on_both_casts() {
     use game_sim::mobpit::{
         fight::throw_space,
