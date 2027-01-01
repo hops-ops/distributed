@@ -10,7 +10,7 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 if (!process.argv[2]) throw Error('Pass the path to a prepared gnm-studio checkout');
 const root = resolve(process.argv[2]);
@@ -20,6 +20,9 @@ const { chromium } = require('playwright');
 const validator = require('gltf-validator');
 const { createServer } = await import(pathToFileURL(require.resolve('vite')));
 const collection = JSON.parse(await readFile(new URL('collection.json', import.meta.url)));
+// What the faces do in place of the studio's twelve expressions (expressions.py).
+const face = JSON.parse(await readFile(new URL('expressions.json', import.meta.url)));
+face.rows = await readFile(new URL('expressions.bin', import.meta.url), 'base64');
 const bakers = new Map(
 	[
 		'wardrobe',
@@ -27,6 +30,7 @@ const bakers = new Map(
 		'eyes',
 		'fibre',
 		'strands',
+		'mouth',
 		'textiles',
 		'occlusion',
 		'haircuts',
@@ -74,6 +78,8 @@ const server = await createServer({
 		}
 	],
 	server: { host: '127.0.0.1', hmr: false },
+	// Nothing of this goes into the studio's folder.
+	cacheDir: fileURLToPath(new URL('../target/studio', import.meta.url)),
 	logLevel: 'error'
 });
 const browser = await chromium.launch({ headless: true });
@@ -248,12 +254,22 @@ try {
 		const path = new URL(`shape/${name.toLowerCase()}.bin`, import.meta.url);
 		const fit = !rest && existsSync(path) ? await readFile(path, 'base64') : null;
 		const { brow } = JSON.parse(await readFile(new URL(`skin/${name.toLowerCase()}/bake.json`, import.meta.url)));
-		const encoded = await page.evaluate(async ({ name, fit, brow, rest }) => {
+		const encoded = await page.evaluate(async ({ name, fit, brow, rest, face }) => {
 			const { loadData } = await import('/src/character.js');
 			const { assemble, Attribute } = await import('/wardrobe.mjs');
 			const { exportGLB } = await import('/src/export.js');
 			const data = await loadData('/');
 			data.photographedBrow = brow;
+			data.expressions = face.moves.map(({ name }) => name);
+			// Rows of a vertex and how many steps it moves.
+			const vertices = new Uint16Array(Uint8Array.fromBase64(face.rows).buffer);
+			const steps = new Int16Array(vertices.buffer);
+			let row = 0;
+			for (const { name, vertices: count } of face.moves) {
+				const delta = (data[name] = new Float32Array(data.template.length));
+				for (const end = row + 4 * count; row < end; row += 4)
+					for (let a = 0; a < 3; a++) delta[3 * vertices[row] + a] = face.step * steps[row + 1 + a];
+			}
 			if (fit) {
 				// Rows of a vertex, or a joint after the last vertex, and how far it moves in micrometres.
 				const rows = new Uint16Array(Uint8Array.fromBase64(fit).buffer);
@@ -277,6 +293,8 @@ try {
 			const snap = (a, n) => {
 				for (let i = 0; i < a.length; i++) a[i] = Math.round(a[i] * n) / n;
 			};
+			// The exporter would write a weight for each movement, and a part has only some.
+			ctx.morphMeshes.length = 0;
 			for (const mesh of ctx.group.children) {
 				if (!mesh.visible || !mesh.isSkinnedMesh) continue;
 				const geometry = mesh.geometry;
@@ -309,6 +327,14 @@ try {
 						['normal', hung ? 128 : 1024]
 					])
 						for (const target of geometry.morphAttributes[key]) snap(target.array, n);
+				else if (geometry.morphAttributes.position) {
+					// Lashes do nothing when a jaw drops: a part of the face has the movements that
+					// take it further than a twentieth of a millimetre.
+					const keys = geometry.morphAttributes.position.filter(({ array }) => array.some((x) => Math.abs(x) > 5e-5));
+					for (const { array } of keys) snap(array, 65536);
+					geometry.morphAttributes.position = keys;
+					mesh.updateMorphTargets();
+				}
 				// Core glTF supports byte joint IDs, UNORM8 colors and UNORM16 weights.
 				geometry.setAttribute(
 					'color',
@@ -334,7 +360,7 @@ try {
 			const bytes = await exportGLB(ctx);
 			ctx.dispose();
 			return new Uint8Array(bytes).toBase64();
-		}, { name, fit, brow, rest: !!rest });
+		}, { name, fit, brow, rest: !!rest, face });
 		if (rest) {
 			await writeFile(resolve(rest, name.toLowerCase() + '.f32'), Buffer.from(encoded, 'base64'));
 			continue;
@@ -352,15 +378,18 @@ try {
 		assert.equal(doc.nodes.filter((n) => n.name?.startsWith('Socket_')).length, 15);
 		assert.equal(doc.scenes[0].extras.level, 'gameplay');
 		assert.equal(doc.scenes[0].extras.source, '8d61589a34a9d2edbaf29a36bf280421f3aab632');
-		assert.equal(doc.meshes[0].extras.targetNames.length, 14);
 		// These channels also have game-specific uses that the glTF validator
 		// cannot check. Losing one can leave a valid but incorrectly shaded rig.
 		const part = (name) => doc.meshes[doc.nodes.find((n) => n.name === name).mesh].primitives[0];
-		const face = part('Face');
-		assert.ok('TEXCOORD_2' in face.attributes);
-		assert.equal(doc.materials[face.material].occlusionTexture.strength, 0);
+		const skin = part('Face');
+		assert.ok('TEXCOORD_2' in skin.attributes);
+		assert.equal(doc.materials[skin.material].occlusionTexture.strength, 0);
 		for (const key of ['TANGENT', 'TEXCOORD_1']) assert.ok(key in part('Eyes').attributes);
-		assert.equal(part('Beard').targets.length, face.targets.length);
+		const keys = (name) => doc.meshes[doc.nodes.find((n) => n.name === name).mesh].extras.targetNames;
+		const all = face.moves.map(({ name }) => name).filter((name) => !name.startsWith('tongue'));
+		assert.deepEqual(keys('Face'), [...all, 'Jaw contour', 'Nose length']);
+		for (const [name, ...moves] of [['Mouth', 'jaw_drop', 'tongue_up', 'tongue_out'], ['Lash', 'eyes_closed'], ['Brow_strands', 'brow_lowerer'], ['Beard', 'jaw_drop', 'Jaw contour']])
+			for (const move of moves) assert.ok(keys(name).includes(move), name + ' without ' + move);
 		// Left arm, right arm (src/render/avatar/patterns.rs).
 		for (const grain of ['', '_fine'])
 			for (const shirt of ['Crew neck T-shirt' + grain.replace('_', ' '), ...['4_Front$_Textile', '4_Front$_Steel', '5_Front$_Textile'].map((s) => 'shirt_' + s.replace('$', grain))])

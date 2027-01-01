@@ -8,8 +8,8 @@ use distributed_game_three::three_rs_wasm::{
 };
 use std::collections::HashMap;
 
-const FACE: usize = CLIPS.len();
-const ACTIONS: usize = FACE + 1;
+const EYES: usize = CLIPS.len();
+const ACTIONS: usize = EYES + 1;
 
 struct Timeline {
     action: usize,
@@ -61,13 +61,12 @@ impl Bank {
                 let target = track.target;
                 let property = track.property;
                 let node = scene.get(target).map_err(error)?;
-                // Give eyes and morphs the Idle expression on an independent clock.
-                let expression = property == Property::Weights
-                    || matches!(node.name.as_str(), "left_eye" | "right_eye");
-                if expression && name != "Idle" {
+                // Give eyes the glances of Idle on an independent clock.
+                let glance = matches!(node.name.as_str(), "left_eye" | "right_eye");
+                if glance && name != "Idle" {
                     continue;
                 }
-                let action = if expression { FACE } else { slot };
+                let action = if glance { EYES } else { slot };
                 if name == "Slash"
                     && property == Property::Rotation
                     && node.name.starts_with("right_hand_")

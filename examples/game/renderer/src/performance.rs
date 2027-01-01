@@ -203,6 +203,12 @@ impl Performance {
         [self.air > 0.1, self.dash > 0.1, self.recoil > 0.1]
     }
 
+    /// Whether nothing of a fight has happened for a while.
+    #[cfg(target_arch = "wasm32")]
+    pub fn calm(&self) -> bool {
+        self.combat == 0.
+    }
+
     pub fn pain(&self) -> f64 {
         smooth(self.flinch)
     }

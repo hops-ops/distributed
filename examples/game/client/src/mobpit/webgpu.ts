@@ -524,6 +524,8 @@ function unpackStep(next: Float64Array): Record<string, FieldValue> {
 type Drawn = {
 	k: string;
 	speaking?: boolean;
+	/** In the one frame in which it begins to say this. */
+	say?: string;
 	tie?: 'mate' | 'foe' | 'apart';
 	kind: 'player' | 'mob' | 'ghost' | 'resident' | 'aircraft';
 	slot?: number;
@@ -1505,6 +1507,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount, soil }:
 	let lastStats = -Infinity;
 	const drawn: Drawn[] = [];
 	let speaker: string | undefined;
+	const lines = new Map<string, string>();
 	const audible: Drawn[] = [];
 	// `?wildlife=0` leaves the animals out. `?wildlife=horse,cow` shows those species everywhere.
 	const animals = params.get('wildlife') ?? '';
@@ -1905,6 +1908,11 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount, soil }:
 			const index = drawn.findIndex(row => row.k === speaker);
 			if (index >= 0) drawn[index] = { ...drawn[index], speaking: true };
 		}
+		for (const [index, row] of lines.size ? drawn.entries() : []) {
+			const say = lines.get(row.k);
+			if (say) drawn[index] = { ...row, say };
+		}
+		lines.clear();
 		view.sync(JSON.stringify(drawn), elapsedMs);
 		if (fauna) {
 			// Animals notice the players and mobs of their own room, also behind the camera.
@@ -2228,6 +2236,8 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount, soil }:
 		cameraState: () => remounting ? [...remounting.camera] : Array.from(view.cameraState()),
 		setCamera: (alpha: number, beta: number, radius: number) => activeView?.setCamera(alpha, beta, radius),
 		setConversationFocus: (key?: string) => { speaker = key; },
+		/** Have somebody say a line with their face: text, or sounds by name as in [H EY]. */
+		say: (key: string, text: string) => { lines.set(key, text); },
 		setCameraPreset: (preset: string) => {
 			if (!habitats || !['exploration', 'combat', 'overview'].includes(preset)) return;
 			chooseCamera(preset);

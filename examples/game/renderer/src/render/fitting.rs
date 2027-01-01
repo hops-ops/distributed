@@ -6,7 +6,7 @@ use super::{
     JsValue, Light, Material, Matrix4, Mesh, NodeKind, Object3D, PitRenderer, Quaternion,
     RendererConfig, ShaderProgram, Vector3,
 };
-use crate::{pose, wardrobe::Outfit};
+use crate::{face::Mood, pose, speech::Line, wardrobe::Outfit};
 use distributed_game_three::three_rs_wasm::material::MeshStandardMaterial;
 use game_sim::{
     mobpit::living,
@@ -146,7 +146,7 @@ const WHOLE: f64 = 44.785;
 const FACE: f64 = 85.;
 
 /// All that a draw is asked for. The same again is one more frame of the same picture.
-type Asked = ([u32; 6], [u64; 2], [u8; 3]);
+type Asked = ([u32; 6], [u64; 4], [u8; 3]);
 
 #[wasm_bindgen]
 pub struct FittingRoom {
@@ -162,6 +162,10 @@ pub struct FittingRoom {
     still: still::Still,
     software: bool,
     asked: Option<Asked>,
+    /// A place on the pad of moods.
+    mood: [f64; 2],
+    /// What the figure is about to say.
+    line: Option<Line>,
     alone: f64,
     /// How many pixels a frame may have while the figure moves.
     budget: u32,
@@ -314,6 +318,8 @@ impl PitRenderer {
             still,
             software,
             asked: None,
+            mood: [0.; 2],
+            line: None,
             alone: 0.,
             budget: u32::MAX,
             plain: false,
@@ -441,6 +447,18 @@ impl FittingRoom {
         self.budget = pixels.max(1);
     }
 
+    /// Which face to make: a place on a round pad with six moods around it, calm in the middle.
+    pub fn feel(&mut self, x: f64, y: f64) {
+        if x.is_finite() && y.is_finite() {
+            self.mood = [x, y];
+        }
+    }
+
+    /// Read a line of text aloud, without a voice.
+    pub fn say(&mut self, text: &str) {
+        self.line = Some(Line::read(text));
+    }
+
     /// The same slots and actions as a live player. Previewing a locked item
     /// never causes a network command, and grants no movement or damage.
     /// True while the figure moves.
@@ -482,11 +500,22 @@ impl FittingRoom {
         };
         let asked = (
             [look, gear, condition, wear, equipped, physique],
-            [angle, zoom].map(f64::to_bits),
+            [angle, zoom, self.mood[0], self.mood[1]].map(f64::to_bits),
             [action, sky, demo],
         );
+        let face = &mut self.actors[index].face;
+        if let Some(line) = self.line.take() {
+            face.say(line);
+        }
+        for (mood, strength) in Mood::at(self.mood[0], self.mood[1]) {
+            if strength > 0. {
+                face.feel(mood, strength, 0.1);
+            }
+        }
+        let settled = face.settled();
         let same = self.asked.replace(asked) == Some(asked)
             && self.attack_hold == 0.
+            && settled
             && self.actors[index].settled();
         self.alone = if same { self.alone + dt } else { 0. };
         // Someone who breathes is never still. Left alone, they slow down and hold their
@@ -498,7 +527,7 @@ impl FittingRoom {
         };
         if self.software {
             pace = 1.;
-        } else if pace < 0.3 && self.actors[index].blinks(self.gpu.scene()) {
+        } else if pace < 0.3 && self.actors[index].face.blink > 0.02 {
             pace = 0.3;
         }
         let dt = dt * pace;

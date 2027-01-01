@@ -60,3 +60,64 @@ pub fn hand(rig: &Rig, side: usize, body: &Frame, hips: V) -> (V, Q) {
     }
     (at, turn * body.q[base + 3])
 }
+
+/// The face of a model we ship, with its shape keys.
+pub struct Skin {
+    pub points: Vec<V>,
+    pub index: Vec<u32>,
+    pub names: Vec<String>,
+    pub moves: Vec<Vec<V>>,
+}
+
+pub fn face(name: &str) -> Skin {
+    let bytes = std::fs::read(format!("vesper/{name}.glb")).unwrap();
+    let asset = gltf::Gltf::from_slice(&bytes).unwrap();
+    let mut nodes = asset.nodes();
+    let mesh = nodes.find(|n| n.name() == Some("Face")).unwrap().mesh();
+    let mesh = mesh.unwrap();
+    let extras = mesh.extras().as_ref().unwrap().get();
+    let extras: serde_json::Value = serde_json::from_str(extras).unwrap();
+    let names = serde_json::from_value(extras["targetNames"].clone()).unwrap();
+    let skin = mesh.primitives().next().unwrap();
+    let reader = skin.reader(|_| asset.blob.as_deref());
+    let place = |p: [f32; 3]| V::from_array(p.map(f64::from));
+    let moves = reader.read_morph_targets();
+    let moves = moves.map(|(places, ..)| places.unwrap().map(place).collect());
+    Skin {
+        points: reader.read_positions().unwrap().map(place).collect(),
+        index: reader.read_indices().unwrap().into_u32().collect(),
+        names,
+        moves: moves.collect(),
+    }
+}
+
+impl Skin {
+    /// How far a movement takes each point, if it is one of the skin.
+    pub fn key(&self, name: &str) -> Option<&Vec<V>> {
+        let key = self.names.iter().position(|n| n == name);
+        key.map(|key| &self.moves[key])
+    }
+
+    /// The share of the skin that these movements at full strength turn inside out.
+    pub fn inside_out(&self, moves: &[&str]) -> f64 {
+        let mut points = self.points.clone();
+        for by in moves.iter().filter_map(|name| self.key(name)) {
+            for (p, by) in points.iter_mut().zip(by) {
+                *p += *by;
+            }
+        }
+        let across = |of: &[V], t: &[u32; 3]| {
+            let [a, b, c] = t.map(|i| of[i as usize]);
+            (b - a).cross(c - a)
+        };
+        let (mut all, mut turned) = (0., 0.);
+        for t in self.index.as_chunks::<3>().0 {
+            let (rest, now) = (across(&self.points, t), across(&points, t));
+            all += rest.length();
+            if rest.dot(now) < 0. {
+                turned += rest.length();
+            }
+        }
+        turned / all
+    }
+}

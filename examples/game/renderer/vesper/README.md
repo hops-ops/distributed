@@ -2,7 +2,7 @@
 
 These self-contained gameplay models use metres, +Y up, +Z forward
 and a ground plane at Y = 0. Each GLB contains an 88-joint skin,
-15 attachment nodes, 12 animated facial controls and two additive
+15 attachment nodes, [25 movements of the face](#faces-that-move) and two additive
 rest-shape controls for the jaw and nose. The 27 scenes share meshes,
 rig and clips. A viewer opens Everyday. Scene extras include the gear,
 haircut and beard settings needed to reproduce the visible pieces.
@@ -10,12 +10,12 @@ Each file embeds `Idle`, `Walk`, `Combo`, `Flight` and `Slash`.
 
 | Model | Everyday triangles | Rider triangles | Sentinel triangles | All triangles in file | Bytes |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| `kael.glb` | 96,289 | 77,441 | 96,293 | 537,026 | 44,338,996 |
-| `lyra.glb` | 95,473 | 68,076 | 86,761 | 540,797 | 44,156,528 |
+| `kael.glb` | 101,509 | 82,661 | 101,513 | 542,246 | 47,983,920 |
+| `lyra.glb` | 100,696 | 73,299 | 91,984 | 546,020 | 47,664,332 |
 
 The last two columns include alternate outfits, hairstyles and hidden
 body regions. `Everyday in the pit` wears the coarser of the two drapes of its
-T-shirt: 77,073 triangles for Kael and 67,469 for Lyra. Mob Pit draws the
+T-shirt: 82,293 triangles for Kael and 72,692 for Lyra. Mob Pit draws the
 selected layers and adapts close details to camera distance.
 
 ## Loading in WebGPU
@@ -26,7 +26,7 @@ groups the byte lanes of successive vertices and stores their differences.
 Images, JSON and padding stay verbatim. The build runs the actual Wasm
 decoder and compares both GLBs byte for byte before publishing. Serve
 the file as binary data without a Zstandard HTTP content encoding.
-The browser downloads about 27.2 MB once per page, 3.0 MB of it the photographed skin
+The browser downloads about 24.6 MB once per page, 3.0 MB of it the photographed skin
 and hair of both faces and 70 kB the wear of photographed denim. The checked-in
 GLBs are the sources of the bundle and serve the asset tools. The build does
 not publish them.
@@ -415,9 +415,8 @@ the cornea and finds it again on the iris 2.6 mm behind, opens the pupil in the
 dark, draws a dark ring where the iris ends, shades the ball under the lids and
 lays a line of tears on the lower one.
 Its lengths are those of `eyes.mjs`: change both together. `LIDS` in
-[avatar.rs](../src/render/avatar.rs) holds how far each expression moves the
-lids, so their shade follows a blink, and stays with them when the eyes look
-around: measure it again if the face changes. Beyond ten metres only the map and
+[face.rs](../src/face.rs) holds how far each movement takes the lids, so their shade follows a
+blink, and stays with them when the eyes look around: measure it again if the face changes. Beyond ten metres only the map and
 the shade of the lids remain.
 
 What makes eyes stare is not how wide they are open. Ours were as open as in the
@@ -615,6 +614,58 @@ Head and shoulder collision is approximate. The exported GLBs have the
 rest shapes and skinned animation. The guide simulation and light response
 run in Mob Pit and are not baked into the five portable animation clips.
 
+## Faces that move
+
+GNM v4 has [68 movements with a name](https://huggingface.co/google/gnm-v4), one for each thing
+a headset can see a face do. [expressions.py](expressions.py) makes 25 of them, and takes them
+over vertex by vertex. They take the place of the studio's twelve expressions, which are written
+in the 383 shapes that all heads of GNM have in common: there a pair of funneled lips is up to
+9 mm off.
+
+| Movements | For |
+| --- | --- |
+| `jaw_drop` `lips_toward` | Every sound, and lips that are shut while the jaw is not: the second takes back what the first does to the lips |
+| `lip_pucker` `lip_funneler` `lip_stretcher` `lip_pressor` `lower_lip_suck` `lower_lip_depressor` | u and w, sh and o, e and s, p, f, and the lower teeth |
+| `tongue_up` `tongue_out` | t and l, th |
+| `upper_lip_raiser` `lip_corner_puller` `outer_brow_raiser`, left and right | What shows when it is uneven |
+| `lip_corner_depressor` `chin_raiser` `cheek_raiser` `nose_wrinkler` `eyes_closed` `lid_tightener` `upper_lid_raiser` `brow_lowerer` `inner_brow_raiser` | The rest of six moods |
+
+The other 43 are the other sides of these, or looks that no mood here has: puffed cheeks,
+dimples, a jaw to the side. One more costs about 30 kB of the download for each model and no
+time of a frame unless it is used. Two thirds of that is hair: beard and brows repeat what the
+skin below them does. In all the movements take 1.5 MB of the download and 19 MB of graphics
+memory for each model, however many people wear it. Steps of 1/65,536 m keep them small: the
+twelve before them, which had none, took more of both.
+
+- **By name.** A GLB says what each of its keys is called, and a part has only those that move
+  it by 0.05 mm or more. [`Features`](../src/render/avatar/features.rs) finds them when a model
+  loads, and refuses one that lacks a movement or has one that nobody knows.
+- **Light on skin that moved.** An importer that finds no normals for a key leaves those of the
+  face at rest, and then a smile has no folds. They would be another 190 to 220 kB of the
+  download for each model, about as much as the movements of the skin. So
+  [relief.rs](../src/relief.rs) works them out of the mesh when it loads. Hairs need none.
+- **Teeth** are blocks of twenty points in GNM. [mouth.mjs](mouth.mjs) rounds them off.
+- **Moods** come, hold and go in [face.rs](../src/face.rs): joy, surprise, fear, anger, pain and
+  effort. The eyes lead and the mouth follows. One side does more, the other one in the next
+  person, and nothing holds quite still. They stand in a ring, so that what lies between two
+  neighbours is a face too. That ring is the pad of the creator, after
+  [Russell's circumplex](https://doi.org/10.1037/h0077714) of 1980. Blinks go on below all of it.
+- **Speech** begins with text, and no sound is played. [speech.rs](../src/speech.rs) knows the
+  words that English spells badly, reads the others by rules for letters, and takes sounds as
+  they are in brackets: `[K EY L]`. It has 23 of them, as far as they can be seen: p, b and m
+  are one. It owns the mouth: a mood keeps its brows, lids and cheeks, and under a third of
+  what it does with the lips. Each sound says what it needs of jaw, lips and tongue. They go
+  from one sound that needs them to the next one that does, 0.17 seconds ahead at most, so
+  "too" has round lips before its t. On p, b and m the lips meet whatever the mood is: a test
+  measures that on both models. Stressed syllables move the brows and the head.
+- **Who says what** is not decided here. `window.mobpit.say(key, text)` gives a line to anybody
+  in sight, and chat, a script or a microphone could do the same. Residents greet a player who
+  comes by, and players talk to an animal that they pet.
+- **In the pit** a face answers what the game already knows: a hit hurts, and who did not expect
+  it is startled first. A blow is an effort, and so are a dash and a climb. Who guards, or winds
+  up for a blow, is angry. A long fall is frightening, and someone with little health left does
+  not look well. It fades between 12 and 16 metres, where nobody sees it.
+
 ## Character creator
 
 Open `/mobpit/webgpu/?world=habitats&camera=close&creator=1` through the
@@ -638,7 +689,9 @@ The relaxed standing pose allows extra space for wide builds and pouches.
 the layers, footwear, eyewear, accessories, armor, weapons and dyes.
 **Face** and **Feet** move in for a close-up. **Strike** chains attacks.
 **Guard** and **Fly** toggle poses. **Escape** discards the draft.
-The private stage uses the game's WebGPU skinning, materials, facial
+The pad below the name is for the face: pick one of six moods around it, or drag for
+anything in between and for less of it. **Say** has the character speak the line beside it.
+Neither is saved. The private stage uses the game's WebGPU skinning, materials, facial
 animation and equipment rules. Other players see changes only after a
 confirmed save. The world keeps running during a fitting.
 
@@ -976,8 +1029,8 @@ Vesper 1.2.0 derives its body and facial data from
 [Google GNM v4](https://huggingface.co/google/gnm-v4/tree/8d61589a34a9d2edbaf29a36bf280421f3aab632/v4_0).
 Vesper adjusts proportions and anatomy, simplifies the mesh, fits clothing
 and weapons, and adds materials and animation. This game export adds
-two sculpt targets, modular outfits, alternate hair and shared scenes. It packs vertex
-colors and joint IDs into bytes and weights into normalized 8-bit or 16-bit values.
+the movements of the face, two sculpt targets, modular outfits, alternate hair
+and shared scenes. It packs vertex colors and joint IDs into bytes and weights into normalized 8-bit or 16-bit values.
 Each GLB records its source revision, parameters, modifications and GNM notices.
 
 Keep [GNM-LICENSE.txt](GNM-LICENSE.txt) (Apache 2.0 and the MIT notice for
@@ -1003,6 +1056,16 @@ node generate.mjs /path/to/gnm-studio
 The script uses the studio's dependencies, checks the rig and clips, runs
 the Khronos glTF validator and rewrites the models and notices in this directory.
 A character with a `shape/<name>.bin` gets [that face](#a-face-from-portraits).
+
+What the faces can do is in `expressions.json` and `expressions.bin`. To take other movements
+out of GNM change `MOVES` in [expressions.py](expressions.py) and in
+[face.rs](../src/face.rs), and run the script with three files of
+[GNM v4](https://huggingface.co/google/gnm-v4) at the revision it names: `gnm_body.npz`,
+`gnm_head.npz` and `gnm_openxr_head.npz`, 166 MB together. Then make the models again.
+
+```sh
+uv run expressions.py /path/to/gnm
+```
 
 Picker thumbnails are checked-in WebP sheets. After changing models or
 the catalog, rebuild the renderer and run the following from this directory

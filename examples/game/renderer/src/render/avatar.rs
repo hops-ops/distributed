@@ -2,6 +2,7 @@
 //! and mixer for each player, then sample it from distance travelled.
 use super::{Arc, Color, NodeKind, Object3D, Quaternion, ShaderProgram};
 use crate::raptor::talons::Perch;
+use crate::speech::Line;
 use crate::wardrobe::Outfit;
 use distributed_game_three::three_rs_wasm::{
     geometry::DrawRange,
@@ -22,6 +23,7 @@ mod bundle;
 mod compact;
 mod dynamics;
 mod ears;
+mod features;
 mod keys;
 mod package;
 mod patterns;
@@ -31,6 +33,7 @@ mod template;
 mod trail;
 mod travel;
 
+use features::Features;
 use template::{Template, Wardrobe};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -308,6 +311,7 @@ impl Models {
             twist,
             trail: trail::Trail::new(scene, model, &nodes)?,
             performance: Default::default(),
+            face: Default::default(),
             motion: Default::default(),
             dynamics: dynamics::Dynamics::new(scene, model, &travel, index)?,
             travel,
@@ -318,16 +322,9 @@ impl Models {
     }
 }
 
-/// How far Vesper's expressions move the edge of the upper and of the lower lid
-/// above the middle of the eye. Millimetres up, by morph target.
-const LIDS: [(usize, f32, f32); 6] = [
-    (1, -9.6, 0.),  // Blink
-    (2, -0.5, 0.9), // Frown
-    (4, 1.7, 0.),   // Surprise
-    (5, -0.9, 3.),  // Squint
-    (12, 0.5, 0.5), // Jaw contour
-    (13, 0.2, 1.),  // Nose length
-];
+/// What they say to a player who comes by, and to an animal that they pet.
+const HELLO: [&str; 4] = ["Hey.", "Hello there.", "How are you?", "Good to see you."];
+const GOOD: &str = "Hey, buddy. Who's a good one?";
 
 const TEE: &str = "Crew neck T-shirt";
 
@@ -345,7 +342,11 @@ fn decode(bytes: Vec<u8>) -> Result<Rc<Template>, String> {
         .into_iter()
         .map(<[u8]>::to_vec)
         .collect::<Vec<_>>();
-    validate(import_animated(&asset, &[bytes], &images).map_err(error)?)
+    let features = Features::new(&asset)?;
+    validate(
+        import_animated(&asset, &[bytes], &images).map_err(error)?,
+        features,
+    )
 }
 
 fn document(bytes: &[u8], range: std::ops::Range<usize>) -> Result<gltf::Gltf, String> {
@@ -373,7 +374,7 @@ fn images<'a>(asset: &gltf::Gltf, bin: &'a [u8]) -> Result<Vec<&'a [u8]>, String
         .collect()
 }
 
-fn validate(data: AnimatedGltf) -> Result<Rc<Template>, String> {
+fn validate(data: AnimatedGltf, features: Features) -> Result<Rc<Template>, String> {
     // Track validation runs at instantiation. Reject a bad pack before it
     // can interrupt a live sync or replace the existing player models.
     let mut scene = Scene::new();
@@ -410,7 +411,7 @@ fn validate(data: AnimatedGltf) -> Result<Rc<Template>, String> {
     crate::twist::Rig::new(&scene, &instance.nodes)?;
     let root = *instance.roots.first().ok_or("missing player root")?;
     trail::Trail::new(&scene, root, &instance.nodes)?;
-    Template::new(scene, instance)
+    Template::new(scene, instance, features)
 }
 
 pub(super) struct Avatar {
@@ -426,6 +427,7 @@ pub(super) struct Avatar {
     twist: crate::twist::Rig,
     trail: trail::Trail,
     performance: crate::performance::Performance,
+    pub(super) face: crate::face::Face,
     mixer: playback::Mixer,
     motion: crate::locomotion::Motion,
     travel: travel::Travel,
@@ -553,13 +555,6 @@ impl Avatar {
 
     pub(super) fn settled(&self) -> bool {
         self.travel.melee.settled()
-    }
-
-    /// Whether the lids are in a blink.
-    pub(super) fn blinks(&self, scene: &Scene) -> bool {
-        let face = |id: &Object3D| scene.get(*id).ok().map(|mesh| &mesh.morph_weights);
-        let mut faces = self.wardrobe.shown.iter().filter_map(face);
-        faces.any(|weights| weights.len() == 14 && weights[1] > 0.02)
     }
 
     /// Have every hair, which only the creator can pay for, and not the ribbons of the pit.
@@ -770,6 +765,7 @@ impl Avatar {
         {
             self.travel.visit = Default::default();
         } else {
+            let before = self.travel.visit.hands_busy();
             let stamp = if entity.vx.hypot(entity.vy) < 0.12 {
                 game_sim::mobpit::companion::greeting(entity.pet_status)
             } else {
@@ -782,6 +778,9 @@ impl Avatar {
                 if entity.held { 0. } else { dt },
                 reduced,
             );
+            if self.travel.visit.hands_busy() && !before {
+                self.face.say(Line::read(GOOD));
+            }
         }
         let outfit = Outfit {
             look: entity
@@ -867,6 +866,7 @@ impl Avatar {
                 let feet = trail::origin(entity);
                 self.travel.before(solid, feet, self.motion.heading)
             });
+            let calm = self.performance.calm();
             self.performance.advance(
                 crate::performance::Events {
                     hp: entity.hp,
@@ -879,6 +879,26 @@ impl Avatar {
                 dt,
                 attack,
             );
+            self.face.answer(&crate::face::Events {
+                hurt: self.performance.pain() == 1.,
+                startled: calm,
+                strikes: attack > 0.2,
+                guards: entity.defense > 0,
+                threat: match entity.raider {
+                    Some(_) if entity.state == 2 => 0.2 + entity.tele / 320.,
+                    Some(_) => 0.2,
+                    None => 0.,
+                },
+                strains: entity.dash > 0 || entity.reach.is_some(),
+                plunges: entity.airborne && !flying && entity.vz < -11.,
+                weak: entity.kind == super::ActorKind::Player && entity.hp < 25.,
+                greets: self.travel.visit.hands_busy() || self.travel.sidewalk.greets().is_some(),
+            });
+            if let Some(text) = &entity.say {
+                self.face.say(Line::read(text));
+            }
+            self.face
+                .advance(dt, phase, self.performance.falling(), reduced);
         }
         let sidewalk = entity.sidewalk.filter(|_| {
             !reduced
@@ -901,6 +921,7 @@ impl Avatar {
         if reduced {
             self.travel.sidewalk.reset();
         } else {
+            let before = self.travel.sidewalk.greets();
             self.travel.sidewalk.advance(
                 sidewalk,
                 self.motion.heading,
@@ -908,6 +929,12 @@ impl Avatar {
                 entity.held,
                 1. - super::flight::ramp(12., 18., camera_distance),
             );
+            if let (None, Some(true), Some(who)) =
+                (before, self.travel.sidewalk.greets(), entity.sidewalk)
+            {
+                let line = HELLO[who.key as usize % HELLO.len()];
+                self.face.say(Line::read(line));
+            }
         }
         self.performance.idle_advance(
             crate::performance::IdleCue {
@@ -937,9 +964,9 @@ impl Avatar {
             },
             dt,
         );
-        let [idle, gait, slash, combo, flight, face] = &mut self.mixer.actions;
+        let [idle, gait, slash, combo, flight, eyes] = &mut self.mixer.actions;
         idle.time = clock + phase / TAU * idle.duration;
-        face.time = idle.time;
+        eyes.time = idle.time;
         flight.weight = self.flight * (1. - dead) * (1. - attack);
         // Sample the authored hover when stationary, then the lift and
         // bank keys as horizontal speed increases. The room supplies Z.
@@ -962,6 +989,7 @@ impl Avatar {
             entity.pilot.map(|ride| ride.path().fingers(ride.ignition)),
         )?;
         self.twist.decode(scene)?;
+        self.travel.bearing = self.face.head;
         self.travel.animate(
             scene,
             &self.motion,
@@ -1036,14 +1064,27 @@ impl Avatar {
         // is in the centre. Draw nearby players' skins as a unit through
         // hand contact and release. Residents keep their own culling budget.
         let reaching = outfit.close && self.travel.visit.hands_busy();
-        // The shade of the lids stays with them while the eyes look around and the
-        // face, which comes before them, blinks. The ball measures 14.6 mm.
+        // From farther away nobody sees what a face does, and it costs the time of every key.
+        let near = 1. - super::flight::ramp(12., 16., camera_distance);
+        let face = self.face.weights.map(|w| w * near);
+        let build = [vesper::FACE, vesper::NOSE].map(|field| outfit.amount(field));
+        // The shade of the lids stays with them while the eyes look around and the face
+        // blinks. The ball measures 14.6 mm.
         if let Some((point, much)) = viewer {
             self.travel.regard(scene, point, much)?;
         }
         let [eye, _] = self.travel.eyes;
         let gaze = scene.get(eye).map_err(error)?.quaternion * super::Vector3::Z;
-        let mut lids = [0., 0., 14.6 * gaze.y as f32, 14.6 * gaze.x as f32];
+        let [upper, lower] = crate::face::lids(&face);
+        // A lowered brow comes before the lid, and is as good as a lower one.
+        let brow = 2. * face[crate::face::Move::brow_lowerer as usize];
+        let lids = [
+            upper - brow + 0.5 * build[0] + 0.2 * build[1],
+            lower + 0.5 * build[0] + build[1],
+            14.6 * gaze.y,
+            14.6 * gaze.x,
+        ]
+        .map(|v| v as f32);
         for &id in &self.wardrobe.shown {
             let mesh = scene.get_mut(id).map_err(error)?;
             if entity.kind != super::ActorKind::Resident {
@@ -1053,37 +1094,8 @@ impl Avatar {
                 // It has no keys of its own (`Wardrobe::whiskers`).
                 mesh.morph_weights.clear();
             }
-            let count = mesh.morph_weights.len();
-            if count == 14
-                || (count == 2 && matches!(mesh.name.as_str(), "Mouth" | "Beard" | "Face"))
-            {
-                mesh.morph_weights[count - 2] = outfit.amount(vesper::FACE);
-                mesh.morph_weights[count - 1] = outfit.amount(vesper::NOSE);
-            }
-            if count == 14 {
-                // Vesper's Blink, JawOpen, Squint and Snarl. Preserve the
-                // natural and player-authored expressions beneath the overlay.
-                let pain = self.performance.pain();
-                let fallen = self.performance.falling();
-                for (index, value) in [
-                    (1, fallen),
-                    (3, 0.45 * pain),
-                    (
-                        5,
-                        0.5 * pain + 0.25 * attack + 0.15 * self.travel.melee.brace(),
-                    ),
-                    (8, 0.38 * attack),
-                ] {
-                    let weight = &mut mesh.morph_weights[index];
-                    *weight += (1. - *weight) * value;
-                }
-                if mesh.name == "Face" {
-                    for (index, upper, lower) in LIDS {
-                        lids[0] += mesh.morph_weights[index] as f32 * upper;
-                        lids[1] += mesh.morph_weights[index] as f32 * lower;
-                    }
-                }
-            }
+            let features = &self.wardrobe.template.features;
+            features.pose(&mesh.name, &mut mesh.morph_weights, &face, build);
             if mesh.name.starts_with(TEE)
                 || mesh.name.contains("_Front_")
                 || mesh.name.starts_with("coat_")

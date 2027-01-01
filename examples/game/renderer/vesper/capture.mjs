@@ -276,7 +276,8 @@ async function film({ shoot, parts, fabric }) {
 	camera.updateProjectionMatrix();
 
 	const face = meshes.find((o) => o.name === 'Face');
-	const controls = Object.keys(face.morphTargetDictionary).slice(0, 12);
+	// All but the two that are of the shape.
+	const controls = Object.keys(face.morphTargetDictionary).slice(0, -2);
 	const poses = shoot.poses ? ['Rest', ...controls] : ['Rest'];
 	const target = new T.WebGLRenderTarget(width, height, { type: T.FloatType, format: T.RGBAFormat });
 	const pixels = new Float32Array(width * height * 4);

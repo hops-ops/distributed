@@ -1,0 +1,106 @@
+{
+	"source": "8d61589a34a9d2edbaf29a36bf280421f3aab632",
+	"step": 3.814697265625e-06,
+	"moves": [
+		{
+			"name": "jaw_drop",
+			"vertices": 7029
+		},
+		{
+			"name": "lips_toward",
+			"vertices": 2173
+		},
+		{
+			"name": "lip_pucker",
+			"vertices": 3157
+		},
+		{
+			"name": "lip_funneler",
+			"vertices": 4245
+		},
+		{
+			"name": "lip_stretcher",
+			"vertices": 5148
+		},
+		{
+			"name": "lip_pressor",
+			"vertices": 3216
+		},
+		{
+			"name": "lower_lip_suck",
+			"vertices": 2409
+		},
+		{
+			"name": "lower_lip_depressor",
+			"vertices": 2115
+		},
+		{
+			"name": "upper_lip_raiser_l",
+			"vertices": 2332
+		},
+		{
+			"name": "upper_lip_raiser_r",
+			"vertices": 2219
+		},
+		{
+			"name": "lip_corner_puller_l",
+			"vertices": 3372
+		},
+		{
+			"name": "lip_corner_puller_r",
+			"vertices": 3244
+		},
+		{
+			"name": "lip_corner_depressor",
+			"vertices": 4704
+		},
+		{
+			"name": "chin_raiser",
+			"vertices": 2894
+		},
+		{
+			"name": "tongue_up",
+			"vertices": 358
+		},
+		{
+			"name": "tongue_out",
+			"vertices": 756
+		},
+		{
+			"name": "cheek_raiser",
+			"vertices": 2524
+		},
+		{
+			"name": "nose_wrinkler",
+			"vertices": 3893
+		},
+		{
+			"name": "eyes_closed",
+			"vertices": 1706
+		},
+		{
+			"name": "lid_tightener",
+			"vertices": 3744
+		},
+		{
+			"name": "upper_lid_raiser",
+			"vertices": 862
+		},
+		{
+			"name": "brow_lowerer",
+			"vertices": 3995
+		},
+		{
+			"name": "inner_brow_raiser",
+			"vertices": 1245
+		},
+		{
+			"name": "outer_brow_raiser_l",
+			"vertices": 1306
+		},
+		{
+			"name": "outer_brow_raiser_r",
+			"vertices": 1266
+		}
+	]
+}

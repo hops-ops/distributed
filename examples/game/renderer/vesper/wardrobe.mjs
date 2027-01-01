@@ -11,6 +11,7 @@ import { eyes } from '/eyes.mjs';
 import { hairOcclusion } from '/occlusion.mjs';
 import { hairMaterials, hairDensity, guides, middle, far, styles } from '/fibre.mjs';
 import { features } from '/strands.mjs';
+import { mouth } from '/mouth.mjs';
 import { fitRest } from '/proportions.mjs';
 import { patternBook, subset } from '/patterns.mjs';
 import { equipment } from '/equipment.mjs';
@@ -358,20 +359,10 @@ function regions(ctx, mesh) {
 	mesh.removeFromParent();
 }
 
-// Preserve the twelve live expressions. Add two rest-shape controls sampled
-// from GNM itself. Transfer the jaw displacement to the beard and teeth as
-// well, so blinking, smiling and opening the mouth remain additive.
+// Add two rest-shape controls sampled from GNM itself to the movements of the face. Transfer
+// the jaw displacement to the beard and teeth as well, so they remain additive.
 function sculpt(ctx) {
 	const nearest = nearestIndex(ctx.positions);
-	// The clean-shaven donor doesn't author beard keyframes. The imported
-	// bristles have the same 12 GNM expressions as the skin beneath them.
-	for (const clip of ctx.clips) {
-		const source = clip.tracks.find((t) => t.name === 'Face.morphTargetInfluences');
-		if (!source) continue;
-		const track = source.clone();
-		track.name = 'Beard.morphTargetInfluences';
-		clip.tracks.push(track);
-	}
 	const shapes = [
 		[
 			'Jaw contour',
@@ -401,15 +392,6 @@ function sculpt(ctx) {
 			targets.push(target);
 		}
 		mesh.updateMorphTargets();
-		for (const clip of ctx.clips)
-			for (const track of clip.tracks) {
-				if (track.name !== name + '.morphTargetInfluences') continue;
-				const width = track.getValueSize();
-				const padded = new Float32Array(track.times.length * targets.length);
-				for (let i = 0; i < track.times.length; i++)
-					padded.set(track.values.subarray(i * width, i * width + width), i * targets.length);
-				track.values = padded;
-			}
 	}
 }
 
@@ -450,9 +432,12 @@ export function assemble(data, name) {
 	);
 	borrow(knit(make({ ...baseLayer, shorts: true }, 'swept')), /^Training_shorts/);
 	borrow(make({ ...baseLayer, jeans: true, boots: true }, 'swept'), /^Jeans/, () => 'Tucked_jeans');
+	// The game moves the faces (src/face.rs). What the studio has for them is of its own names.
+	for (const clip of ctx.clips) clip.tracks = clip.tracks.filter(({ name }) => !name.endsWith('.morphTargetInfluences'));
 	regions(ctx, ctx.group.getObjectByName('Body'));
 	features(ctx);
 	sculpt(ctx);
+	mouth(ctx);
 	complexion(ctx, name);
 	eyes(ctx, name);
 	styles(ctx, name);

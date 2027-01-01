@@ -401,6 +401,10 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
         m.thickness_color=vec3(.047,.032,.015)*sqrt(color);
         m.thickness=vec4(.2,.01,.7,3.);
         m.thickness_scale=1.;
+    } else if kind==16. {
+        // Teeth are wet. How dark the back of a mouth is comes with its color, and what no light
+        // reaches must not shine either.
+        m.roughness=mix(1.,.34,smoothstep(.02,.2,vesper_luma(color)));
     } else if kind>=8. && kind<=14. {
         if kind==14. {
             let plane=normalize(cross(dpdy(s.view_position),dpdx(s.view_position)));

@@ -1,11 +1,13 @@
 // Fitting-room pictures of Vesper characters, to judge a change of look by eye:
 // one PNG per shot and model set, and a sheet with one column per set.
-//   SHOTS='[[outfit, figure, angle, zoom, body, action, frames, light], ...]' \
+//   SHOTS='[[outfit, figure, angle, zoom, body, action, frames, light, mood, line], ...]' \
 //   node tests/vesper-portrait.mjs <out dir> <label>=<kael.glb>,<lyra.glb> ...
 // outfit is a preset of the wardrobe, with slots and features changed after a
 // plus ("Everyday+coat=4+cut=7+beard=1"); cut is one of the haircuts of
 // collection.json; body 0 is Kael and 1 Lyra; zoom runs from 0, the whole
 // figure, to 1, the face; light is one of the room's four (0 to 3).
+// mood is a place on the creator's pad ([1, 0] is joy) and line is [text, seconds], a face
+// that long after it began to say something.
 // The room refines what holds still: STILL draws are added to each shot, 80 for the
 // finished picture unless said otherwise, 0 for what a player sees while turning it.
 // A swing (action 1 to 3) is a matter of its frames, and never holds still.
@@ -99,7 +101,7 @@ try {
 	const feature = key => catalog.features.find(field => field.key === key);
 	const frame = feature('frame');
 	const labels = [];
-	for (const [n, [spec, figure, angle, zoom, body = 0, action = 0, frames = 4, sky = 0]] of shots.entries()) {
+	for (const [n, [spec, figure, angle, zoom, body = 0, action = 0, frames = 4, sky = 0, mood = [0, 0], line]] of shots.entries()) {
 		const [preset, ...changes] = spec.split('+');
 		let gear = gears[preset];
 		let look = ((catalog.starters[body] & ~(frame.mask << frame.shift)) | (body << frame.shift)) >>> 0;
@@ -116,19 +118,24 @@ try {
 		if (fresh && n) await page.evaluate(async () => {
 			for (const stage of Object.values(window.stages)) await stage.open();
 		});
-		const pictures = await page.evaluate(({ columns, look, gear, angle, zoom, action, frames, sky, physique, size, still }) => columns.map(name => {
+		const pictures = await page.evaluate(({ columns, look, gear, angle, zoom, action, frames, sky, physique, size, still, mood, line }) => columns.map(name => {
 			const { view, room } = window.stages[name];
 			const swing = action >= 1 && action <= 3;
+			room.feel?.(...mood);
 			for (let i = 0; i < 4; i++) room.draw(look, gear, angle, zoom, 0, 16, sky, 4, 0, 0, 0, physique);
 			for (let i = 0; i < (action ? frames : 0); i++) room.draw(look, gear, angle, zoom, action, 33, sky, 4, 0, 0, 0, physique);
 			for (let i = 0; i < (swing ? 0 : still); i++) room.draw(look, gear, angle, zoom, action, 33, sky, 4, 0, 0, 0, physique);
+			if (line) {
+				room.say(line[0]);
+				for (let t = 0; t < line[1]; t += 1 / 60) room.draw(look, gear, angle, zoom, action, 1000 / 60, sky, 4, 0, 0, 0, physique);
+			}
 			const tile = Object.assign(document.createElement('canvas'), { width: size, height: size });
 			const ctx = tile.getContext('2d', { alpha: false });
 			ctx.imageSmoothingQuality = 'high';
 			ctx.drawImage(view, 0, 0, view.width, view.height, 0, 0, size, size);
 			(window.tiles ??= []).push(tile);
 			return tile.toDataURL('image/png');
-		}), { columns, look, gear, angle, zoom, action, frames, sky, physique: builds[figure].physique, size, still });
+		}), { columns, look, gear, angle, zoom, action, frames, sky, physique: builds[figure].physique, size, still, mood, line });
 		for (const [i, picture] of pictures.entries())
 			await writeFile(resolve(out, `${n}-${columns[i]}.png`), Buffer.from(picture.split(',')[1], 'base64'));
 		labels.push(`${spec} ${figure} ${['Kael', 'Lyra'][body]} ${angle}`);

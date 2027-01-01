@@ -190,6 +190,12 @@ impl Social {
         *self = Self::default();
     }
 
+    /// Whether they nod to somebody, and whether that is the player who looks on.
+    #[cfg(target_arch = "wasm32")]
+    pub fn greets(&self) -> Option<bool> {
+        self.focus.filter(|f| f.nod).map(|f| f.visitor)
+    }
+
     /// Time is in seconds. An absent cue is a non-pedestrian, interrupted
     /// or reactive pose. Release the gesture promptly while the reactive
     /// animation takes over. Reduced motion uses `reset` immediately.

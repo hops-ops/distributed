@@ -131,6 +131,8 @@ mod lens;
 mod portrait;
 #[cfg(any(target_arch = "wasm32", test))]
 mod region;
+#[cfg(any(target_arch = "wasm32", test))]
+mod relief;
 #[cfg(target_arch = "wasm32")]
 mod render;
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -181,6 +183,8 @@ mod country;
 #[cfg(any(target_arch = "wasm32", test))]
 mod facade_uv;
 #[cfg(any(target_arch = "wasm32", test))]
+mod face;
+#[cfg(any(target_arch = "wasm32", test))]
 mod fissure;
 #[cfg(any(target_arch = "wasm32", test))]
 mod flight_camera;
@@ -213,6 +217,8 @@ mod secondary;
 mod sidewalk;
 #[cfg(any(target_arch = "wasm32", test))]
 mod sky_model;
+#[cfg(any(target_arch = "wasm32", test))]
+mod speech;
 #[cfg(any(target_arch = "wasm32", test))]
 mod traffic;
 #[cfg(any(target_arch = "wasm32", test))]

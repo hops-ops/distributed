@@ -29,7 +29,7 @@ bytemuck = { version = "1", features = ["derive"] }
 [dev-dependencies]
 naga = { version = "26", features = ["wgsl-in"] }
 distributed_game_three = { path = "../../../distributed_game_three" }
-gltf = { version = "1.4", default-features = false }
+gltf = { version = "1.4", default-features = false, features = ["extras", "names", "utils"] }
 distributed_game_world = { path = "../../../distributed_game_world" }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
@@ -41,7 +41,7 @@ distributed_game = { path = "../../../distributed_game" }
 distributed_game_world = { path = "../../../distributed_game_world" }
 distributed_game_three = { path = "../../../distributed_game_three" }
 futures-util = { version = "0.3", default-features = false, features = ["async-await-macro"] }
-gltf = { version = "1.4", default-features = false }
+gltf = { version = "1.4", default-features = false, features = ["extras", "names"] }
 ruzstd = { version = "0.7.3", default-features = false, features = ["std"] }
 js-sys = "0.3"
 wasm-bindgen = "0.2"

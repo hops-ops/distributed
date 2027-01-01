@@ -15,6 +15,9 @@ export type FittingRoom = {
 		light: number, sample: number, condition: number, wear: number, equipped: number, physique: number
 	): boolean;
 	setMovingPixels(pixels: number): void;
+	/** A place on a round pad of moods, calm in the middle. */
+	feel(x: number, y: number): void;
+	say(text: string): void;
 	free(): void;
 };
 
@@ -26,6 +29,9 @@ type Options = {
 	blocked: () => boolean;
 	start: 'create' | 'open' | 'play';
 };
+
+// As they go around the pad (renderer/src/face.rs), counterclockwise from the right.
+const moods = ['Joy', 'Surprise', 'Fear', 'Anger', 'Pain', 'Effort'];
 
 const lines: Record<string, string> = {
 	person: 'M8 3l4-1 4 1 1 5-2 5-3 2-3-2-2-5z M9 14l-6 3-1 5h20l-1-5-6-3',
@@ -133,6 +139,16 @@ export function wardrobe({ pit, catalog, preview, signal, blocked, start }: Opti
 					<option value="3">Ash</option>
 				</select>
 			</div>
+			<div class="vr-face">
+				<div class="vr-mood" role="group" aria-label="Preview expression" title="Preview expression. Drag for anything in between.">
+					${moods.map((mood, i) => `<button type="button" data-mood="${i}" aria-pressed="false" style="--turn:${i / moods.length}turn">${mood}</button>`).join('')}
+					<i></i>
+				</div>
+				<form class="vr-say">
+					<input name="line" maxlength="80" value="Hey, over here. Watch my back." aria-label="A line to say" autocomplete="off">
+					<button>Say</button>
+				</form>
+			</div>
 			<div class="vr-pose">
 				<button type="button" data-op="zoom">${icon('person')}Face</button>
 				<button type="button" data-op="boots">${icon('feet')}Feet</button>
@@ -206,6 +222,7 @@ export function wardrobe({ pit, catalog, preview, signal, blocked, start }: Opti
 	const canvas = by<HTMLCanvasElement>('canvas');
 	const light = by<HTMLSelectElement>('[name="light"]');
 	const sample = by<HTMLSelectElement>('[name="sample"]');
+	const pad = by('.vr-mood');
 	const name = by('h2');
 	const status = by('.vr-status');
 	const loading = by('.vr-loading');
@@ -222,6 +239,7 @@ export function wardrobe({ pit, catalog, preview, signal, blocked, start }: Opti
 	const pacing = new FramePacing();
 	let lastDraw = 0;
 	let target = 0, zoom = 0, angle = -0.18, action = 0, hit = 0, hitAt = 0;
+	let mood = [0, 0];
 	let pointer: { x: number; initial: number } | undefined;
 	let frames: ReturnType<typeof fittingFrames> = [];
 	let saving = false, queued = false, sentAt = 0;
@@ -347,6 +365,18 @@ export function wardrobe({ pit, catalog, preview, signal, blocked, start }: Opti
 				: 'All equipment unlocked'));
 	}
 
+	/** Right and up from the middle of the pad. The names of the moods are 1 away. */
+	function feel(x: number, y: number) {
+		const far = Math.max(1, Math.hypot(x, y));
+		mood = [x / far, y / far];
+		pad.style.setProperty('--x', String(mood[0]));
+		pad.style.setProperty('--y', String(mood[1]));
+		for (const [i, b] of pad.querySelectorAll('button').entries()) {
+			const turn = 2 * Math.PI * i / moods.length;
+			b.setAttribute('aria-pressed', String(Math.hypot(mood[0] - Math.cos(turn), mood[1] - Math.sin(turn)) < 0.1));
+		}
+	}
+
 	function tab(kit: boolean) {
 		equipment = kit;
 		scroll.scrollTop = 0;
@@ -389,6 +419,7 @@ export function wardrobe({ pit, catalog, preview, signal, blocked, start }: Opti
 		angle = -0.18;
 		zoom = action = hit = 0;
 		sample.value = light.value = '0';
+		feel(0, 0);
 		setView(0);
 		panel.showModal();
 		tab(kit);
@@ -487,6 +518,7 @@ export function wardrobe({ pit, catalog, preview, signal, blocked, start }: Opti
 	}, { signal });
 	panel.addEventListener('keydown', event => {
 		event.stopPropagation();
+		if (event.target instanceof HTMLInputElement && event.target.name === 'line') return;
 		if (event.code === 'KeyU' && !event.repeat) cancel();
 		if (event.target !== canvas) return;
 		if (event.key === 'ArrowRight') angle += 0.18;
@@ -506,6 +538,25 @@ export function wardrobe({ pit, catalog, preview, signal, blocked, start }: Opti
 		event.preventDefault();
 		setView(Number(event.deltaY < 0));
 	}, { passive: false });
+	const drag = (event: PointerEvent) => {
+		const { left, top, width, height } = pad.getBoundingClientRect();
+		// The dot goes 27% of the pad from its middle, to where the names begin.
+		feel(((event.clientX - left) / width - 0.5) / 0.27, (0.5 - (event.clientY - top) / height) / 0.27);
+	};
+	pad.addEventListener('pointerdown', event => {
+		if (event.target instanceof Element && event.target.closest('button')) return;
+		pad.setPointerCapture(event.pointerId);
+		setView(1);
+		drag(event);
+	});
+	pad.addEventListener('pointermove', event => {
+		if (pad.hasPointerCapture(event.pointerId)) drag(event);
+	});
+	by('.vr-say').addEventListener('submit', event => {
+		event.preventDefault();
+		setView(1);
+		fitting?.say(by<HTMLInputElement>('[name="line"]').value);
+	});
 	panel.addEventListener('input', event => {
 		if (!(event.target instanceof HTMLInputElement)) return;
 		const key = event.target.closest<HTMLElement>('[data-field]')?.dataset.field;
@@ -514,8 +565,14 @@ export function wardrobe({ pit, catalog, preview, signal, blocked, start }: Opti
 	panel.addEventListener('click', event => {
 		const button = event.target instanceof Element ? event.target.closest('button') : null;
 		if (!button || button.disabled) return;
-		const { value, preset, op, jump, figure, clear } = button.dataset;
+		const { value, preset, op, jump, figure, clear, mood } = button.dataset;
 		if (clear) return edit(body[clear], 0);
+		if (mood) {
+			const turn = 2 * Math.PI * Number(mood) / moods.length;
+			const calm = button.getAttribute('aria-pressed') === 'true';
+			setView(1);
+			return calm ? feel(0, 0) : feel(Math.cos(turn), Math.sin(turn));
+		}
 		if (jump) {
 			const region = by(`[data-group="${jump}"]`);
 			scroll.scrollTop += region.getBoundingClientRect().top - scroll.getBoundingClientRect().top - button.parentElement!.offsetHeight;
@@ -669,6 +726,7 @@ export function wardrobe({ pit, catalog, preview, signal, blocked, start }: Opti
 				const me = pit.me();
 				const live = me && playerFields(me);
 				fitting.setMovingPixels(pacing.pixels);
+				fitting.feel(mood[0], mood[1]);
 				const moving = fitting.draw(
 					selected.look, selected.gear, angle, zoom, action, elapsed,
 					Number(light.value), Number(sample.value),
