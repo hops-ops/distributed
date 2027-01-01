@@ -605,6 +605,23 @@ test('a list has the rows of the answer that was left to a stream, once that has
 	}
 });
 
+test('also if that said the same rows once more before it ended', async () => {
+	const page = sharedLists(QUERIES, { latency: (which) => (which === 'frame' ? 200 : 10) });
+	page.rows = rows('1', '2');
+	page.show('titles');
+	page.show('states', false);
+	await page.scheduler.advance(SECOND);
+	page.commit(edit('1', { title: 'new' }));
+	await page.scheduler.advance(50);
+	page.commit(remove('2'));
+	void page.watches.states.refresh();
+	await page.scheduler.advance(165);
+	assert.deepEqual(page.shown('titles').rows, [{ id: '1', title: 'new' }, { id: '2', title: 'title of 2' }]);
+	page.watches.titles.destroy();
+	await flush();
+	right(page, 'states');
+});
+
 test('but not what a stream said that ended before', async () => {
 	const page = sharedLists(QUERIES, {
 		latency: (which, name) => (which === 'frame' && name === 'states' ? 200 : 10)
@@ -755,6 +772,16 @@ test('but not for the next user', async () => {
 		await page.scheduler.advance(SECOND);
 		assert.ok(!JSON.stringify(page.replica.dehydrate()).includes('TodoView:['));
 	}
+});
+
+test('also if the page of that one is there at once, with lists of the same revisions', async () => {
+	const page = await silent(remove('2'));
+	const next = structuredClone(page.replica.dehydrate());
+	next.scope = { ...next.scope, authorizationGeneration: 'auth-2', cacheScope: 'cache:b' };
+	page.replica.invalidateAuthorization();
+	assert.equal(page.replica.hydrate(next, next.scope), true);
+	await flush();
+	assert.equal(page.ids('titles'), '1,2');
 });
 
 test('streams that are lost together put no rows back of each other', async () => {
