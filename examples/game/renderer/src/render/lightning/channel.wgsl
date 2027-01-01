@@ -84,5 +84,5 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let profile=(core+inner+halo)*(1.-smoothstep(.75,1.,x));
     let color=mix(vec3(.37,.57,1.05),vec3(1.8,2.1,2.45),clamp(core*1.35+flash*.27,0.,1.));
     let intensity=ion*(.88+.38*flash)*visible*extinction;
-    return vec4(color,clamp(profile*intensity,0.,.98));
+    return palette_output(vec4(color,clamp(profile*intensity,0.,.98)));
 }

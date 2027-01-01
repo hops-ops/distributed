@@ -201,28 +201,28 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     if s.color.r<0. && puff_flies(SPARKS) {
         // It glows, and cools off.
         let heat=exp(-6.*age)*(1.-abs(c.y))*(.55+.45*c.x);
-        return vec4(mix(vec3(1.5,.26,.03),vec3(5.,2.3,.62),heat*heat)*heat*2.,0.);
+        return palette_premultiplied(vec4(mix(vec3(1.5,.26,.03),vec3(5.,2.3,.62),heat*heat)*heat*2.,0.));
     }
     if s.color.r<0. && puff_flies(SPLINTERS) {
-        return vec4(bits*(.6+.7*s.color.g)*light,1.);
+        return palette_premultiplied(vec4(bits*(.6+.7*s.color.g)*light,1.));
     }
     if s.color.r<0. && puff_flies(TUFTS) {
         let fray=puff_noise(c*3.+s.color.gb*17.);
         let a=smoothstep(.15,.6,1.-length(c)*(.75+.7*fray));
-        return vec4(bits*light*a,a)*.9;
+        return palette_premultiplied(vec4(bits*light*a,a)*.9);
     }
     if s.color.r<0. && puff_flies(SHARDS) {
         // Three corners. It flashes when it turns to the light.
         if c.y<-.6 || abs(c.x)*1.7>.95-c.y*(.9+.5*s.color.g) {discard;}
         let flash=pow(abs(sin(age*(9.+14.*s.color.g)+6.28*s.color.b)),24.);
         let a=.30+.5*flash;
-        return vec4(bits*light*a+sun*flash*1.6+sky*flash*.5,a);
+        return palette_premultiplied(vec4(bits*light*a+sun*flash*1.6+sky*flash*.5,a));
     }
     if s.color.r<0. {
         if puff_flies(SPRAY) {
             if dot(c,c)>.7 {discard;}
             let glint=smoothstep(.1,.7,c.y);
-            return vec4((vec3(.45,.74,.78)+glint)*(sky+.64*sun)*.73,.76);
+            return palette_premultiplied(vec4((vec3(.45,.74,.78)+glint)*(sky+.64*sun)*.73,.76));
         }
         // Clods crumble: their outline is not as straight as that of stone.
         let soft=select(.08,.24,puff_flies(EARTH));
@@ -234,7 +234,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         let stuff=select(mix(bits,u.custom[2].rgb,step(.6,s.color.g)),bits*mix(.22,1.,s.color.g),puff_flies(EARTH));
         let lit=sky*(.9+.3*n.y)+sun*(1.1*max(dot(n,climate.sun.xyz),0.)+.4);
         let ember=vec3f(1.3,.42,.05)*exp(-7.5*age)*smoothstep(.13,.81,-c.y);
-        return vec4(stuff*face.w*(.8+.4*grain)*lit+select(vec3f(0.),ember,puff_flies(EARTH)),1.);
+        return palette_premultiplied(vec4(stuff*face.w*(.8+.4*grain)*lit+select(vec3f(0.),ember,puff_flies(EARTH)),1.));
     }
     let thick=u.custom[2].w;
     if thick<=0. {discard;}
@@ -249,7 +249,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     if puff_flies(SPRAY) {
         let spray=mix(vec3(.43,.67,.71),vec3(.91,.97,1.),wisp);
         let mist=alpha*(1.-smoothstep(.28,1.4,age));
-        return vec4(spray*(sky+.51*sun)*mist,mist);
+        return palette_premultiplied(vec4(spray*(sky+.51*sun)*mist,mist));
     }
     if puff_flies(EARTH) {
         let heat=exp(-6.4*age);
@@ -257,8 +257,8 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         let dust=u.custom[2].rgb*mix(.19,1.11,wisp);
         let light=mix(vec3(1.45,.34,.046),vec3(2.7,1.32,.48),heat*wisp);
         let opacity=min(.92,alpha*(1.08+.64*smoothstep(.12,.45,age)));
-        return vec4(dust*(sky+.44*sun)*opacity+light*flash,opacity);
+        return palette_premultiplied(vec4(dust*(sky+.44*sun)*opacity+light*flash,opacity));
     }
     let color=u.custom[2].rgb*(sky+.40*sun);
-    return vec4(color*alpha,alpha);
+    return palette_premultiplied(vec4(color*alpha,alpha));
 }

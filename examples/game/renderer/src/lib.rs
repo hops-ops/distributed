@@ -163,6 +163,8 @@ mod carve;
 #[path = "render/cascade/model.rs"]
 mod cascade_model;
 #[cfg(any(target_arch = "wasm32", test))]
+mod cinematic_camera;
+#[cfg(any(target_arch = "wasm32", test))]
 mod climbers;
 #[cfg(any(target_arch = "wasm32", test))]
 mod concept;
@@ -199,6 +201,8 @@ mod raider;
 mod reef_model;
 #[cfg(any(target_arch = "wasm32", test))]
 mod secondary;
+#[cfg(any(target_arch = "wasm32", test))]
+mod sidewalk;
 #[cfg(any(target_arch = "wasm32", test))]
 mod sky_model;
 #[cfg(any(target_arch = "wasm32", test))]

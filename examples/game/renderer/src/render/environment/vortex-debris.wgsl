@@ -24,5 +24,5 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let dirt=mix(vec3(.20,.15,.10),vec3(.61,.45,.27),pick);
     let tone=mix(dirt,mix(vec3(.46,.70,.79),vec3(.88,.96,.99),pick),spray);
     let light=.31+.69*climate.sun.w+.7*climate.optics.x;
-    return vec4(tone*face*light,alpha);
+    return palette_output(vec4(tone*face*light,alpha));
 }

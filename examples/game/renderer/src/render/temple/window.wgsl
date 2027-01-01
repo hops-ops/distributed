@@ -44,6 +44,6 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let t=climate.field.x;
     let swirl=fbm3(vec3(across*1.7,t*.22),3)+.5*noise3(vec3(across*5.+swirl_at(across,t),t*.4));
     let edge=exp(-inside*5.5)+.35*exp(-inside*1.6)*smoothstep(.45,.8,swirl);
-    return vec4(c+u.custom[3].rgb*edge*(1.+.25*sin(t*1.7)),1.);
+    return palette_output(vec4(c+u.custom[3].rgb*edge*(1.+.25*sin(t*1.7)),1.));
 }
 fn swirl_at(p:vec2<f32>,t:f32)->vec2<f32>{return vec2(sin(p.y*2.+t),cos(p.x*2.-t))*.4;}

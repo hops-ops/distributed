@@ -69,6 +69,14 @@ export function liveRenderStyle(query: URLSearchParams, saved?: string | null): 
 	return renderStyle(controls);
 }
 
+/** Only the live Habitats view negotiates sampling with the acquired GPU.
+ * Leave explicit comparisons and the replay format device-independent. */
+export function liveSampling(query: URLSearchParams, style: RenderStyle, habitats: boolean) {
+	if (!habitats || style.quality === 'legacy' || style.quality === 'low' || style.motion ||
+		temporalModes.some(mode => mode === query.get('temporal'))) return style.temporal;
+	return 'auto';
+}
+
 export function initialTier(style: RenderStyle, software = false) {
 	if (style.quality === 'legacy') return undefined;
 	return style.quality === 'auto' ? (software ? 0 : 2) : tierNames.indexOf(style.quality);
@@ -114,7 +122,7 @@ export function costsForBudget(frame: GpuFrameSample) {
 		if (/shadow depth|shadow map/i.test(pass.name)) shadow += ms;
 		else if (/local light cluster/i.test(pass.name)) light += ms;
 		else if (pass.name === 'World / scene') scene += ms;
-		else if (/^(Rays|Surface|Depth hierarchy|Indirect|Reflection|Atmosphere|Reconstruct|Bloom|Obscurance|Exposure|Develop)\b/.test(pass.name)) screen += ms;
+		else if (/^(Rays|Surface|Depth hierarchy|Indirect|Reflection|Atmosphere|Reconstruct|Temporal|Bloom|Obscurance|Exposure|Develop)\b/.test(pass.name)) screen += ms;
 	}
 	return [frame.passMs, shadow, light, screen, scene];
 }

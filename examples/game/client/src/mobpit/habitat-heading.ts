@@ -39,9 +39,18 @@ export function habitatHeading(signal: AbortSignal, fallback = false, hasClock =
 	const guide = document.createElement('div');
 	guide.className = 'habitat-guide';
 	guide.classList.add('with-charges');
-	const melee = fallback ? '<kbd>Space</kbd> Strike' : '<kbd>Space</kbd> Combo <kbd>Shift</kbd> Guard';
-	const ranged = '<kbd>R</kbd> Laser <kbd>Z</kbd> Blast <span class="dig-hint"><kbd>Shift+X</kbd> Tunnel</span>';
-	guide.innerHTML = `<kbd>WASD</kbd> Move ${melee} ${ranged} <kbd>E</kbd> ${fallback ? 'Dash' : 'Dodge'} <kbd>Q</kbd> <span class="jump-hint">Jump</span> ${fallback ? '' : '<kbd>F</kbd> Use <kbd>L</kbd> Find '}<kbd>V</kbd> View ${fallback ? '<kbd>O</kbd> Debug' : '<kbd>B</kbd> World'} <kbd>M</kbd> Map <kbd>H</kbd> Hide`;
+	const movement = '<kbd>WASD</kbd> Move';
+	const ranged = '<kbd>R</kbd> Laser <kbd>Z</kbd> Blast';
+	const jumpKey = '<kbd>Q</kbd> <span class="jump-hint">Jump</span>';
+	const tunnel = '<span class="dig-hint"><kbd>Shift+X</kbd> Tunnel</span>';
+	const map = '<kbd>M</kbd> Map <kbd>H</kbd> Hide';
+	if (fallback) {
+		guide.innerHTML = `${movement} <kbd>Space</kbd> Strike ${ranged} ${tunnel} <kbd>E</kbd> Dash ${jumpKey} <kbd>V</kbd> View <kbd>O</kbd> Debug ${map}`;
+	} else {
+		guide.classList.add('shoulder-guide');
+		guide.innerHTML = `<span>${movement} ${jumpKey} <kbd>E</kbd> Dodge <kbd>Space</kbd> Combo <kbd>Shift</kbd> Guard ${ranged}</span>
+			<span>${tunnel} <kbd>F</kbd> Use <kbd>L</kbd> Find <kbd>V</kbd> View <kbd>B</kbd> World ${map}</span>`;
+	}
 	const jump = guide.querySelector('.jump-hint')!;
 	document.body.append(header, guide);
 	signal.addEventListener('abort', () => {

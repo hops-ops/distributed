@@ -16,6 +16,9 @@ fn effect(uv:vec2<f32>)->vec4<f32> {
     // A sky pixel still sees scattered light. It cannot receive bounce
     // or specular light from a surface in a neighbouring sample.
     let receiver=dot(s.xyz,s.xyz)>.5 && s.w<params[11].w;
+    let material=dg_material(source.a);
+    let wet_floor=source.a==1. && params[2].w>0. && world_vector(s.xyz).y>.7;
+    let reflective=receiver && params[10].y>0. && (dg_gloss(material)>.002 || wet_floor);
     let size=ceil(params[1].xy/params[10].w);
     let u=uv*size-.5;
     let base=vec2<i32>(floor(u));
@@ -37,9 +40,13 @@ fn effect(uv:vec2<f32>)->vec4<f32> {
             let d=textureLoad(bounce_map,at,0);
             diffuse+=weight*d.rgb*d.a;
         }
-        if receiver && params[10].y>0. {
+        if reflective {
+            let a=textureLoad(input_texture,pixel((vec2<f32>(at)+.5)/size),0).a;
+            let finish=dg_material(a);
+            let match_finish=(1.-smoothstep(.08,.30,abs(finish.x-material.x)))*
+                (1.-abs(dg_transport_weight(a)-dg_transport_weight(source.a)));
             let r=textureLoad(gloss_map,at,0);
-            reflected+=weight*vec4(r.rgb*r.w,r.w);
+            reflected+=weight*match_finish*vec4(r.rgb*r.w,r.w);
         }
         if params[10].z>0. {air+=weight*textureLoad(air_map,at,0);}
     }
@@ -47,15 +54,17 @@ fn effect(uv:vec2<f32>)->vec4<f32> {
     diffuse*=confidence;
     reflected*=confidence;
     air*=confidence;
-    // Alpha above one encodes fibre scatter in the scene. Preserve it for
-    // the photographic pass and keep glossy wetness off those surfaces.
-    let scatter=clamp(source.a-1.,0.,1.);
+    // Preserve the optical guide in alpha for the next photographic pass.
+    // Fibre scatter still softens the reflection and contact response.
+    let scatter=dg_scatter(source.a);
     if inspect==3 || inspect==6 {return vec4(diffuse*2.,1.);}
     if inspect==4 {return vec4(reflected.rgb*(1.-scatter)*4.,1.);}
     // Map the large range of in-scattering from night mist to moon shafts.
     if inspect==5 {return vec4(sqrt(max(air.rgb*9.,vec3(0.))),1.);}
     let tint=min(vec3(1.),sqrt(max(source.rgb,vec3(0.))));
-    let indirect=diffuse*(.043+.19*tint);
+    let indirect=diffuse*(.050+.24*tint)*(1.-material.y);
+    // Replace the reflected fraction of the existing light. Shaders with
+    // their own local environment approximation retain a single reflection.
     let reflection=(reflected.rgb-source.rgb*reflected.w)*(1.-scatter);
     var lit=max(vec3(0.),source.rgb+indirect+reflection);
     // Apply contacts to the surface before the light along the view ray.

@@ -9,8 +9,14 @@ fn effect(uv:vec2<f32>)->vec4<f32> {
     let n=s.xyz;
     let world_n=world_vector(n);
     let probes=irradiance(params[2].xyz+world_vector(q)+world_n*.45);
-    let sky=environment(world_n)*(.16*max(0.,world_n.y+.22)*probes.w);
-    let distant=sky+min(probes.rgb,vec3(1.6))*.14;
+    // Diffuse irradiance integrates the upper hemisphere. Light reflected
+    // from sunlit ground also reaches vertical walls and shadowed slopes.
+    // Both off-screen terms lose strength under overhead geometry.
+    let hemisphere=.5+.5*world_n.y;
+    let sky=mix(params[11].rgb,params[6].rgb,.52)*(.28*hemisphere*probes.w);
+    let solar=params[8].rgb*max(0.,params[7].w)*max(0.,params[7].y);
+    let ground_bounce=solar*mix(.38,.14,hemisphere)*probes.w;
+    let distant=sky+ground_bounce+min(probes.rgb,vec3(2.4))*.20;
     if i32(params[4].w)==6 {return vec4(distant,1.);}
     let reach=min(1.95,s.w*.55);
     let radius=min(110.,reach*params[1].y/(2.*s.w*params[0].y));
@@ -39,5 +45,5 @@ fn effect(uv:vec2<f32>)->vec4<f32> {
             }
         }
     }
-    return vec4(min(distant+energy*(2.15/f32(count)),vec3(1.)),fade);
+    return vec4(min(distant+energy*(3.2/f32(count)),vec3(1.8)),fade);
 }

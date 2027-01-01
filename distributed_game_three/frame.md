@@ -74,24 +74,30 @@ pyramid and final colour have separate owners.
 | Surface | Camera-space normals and linear depth reconstructed at scene resolution |
 | Tiles and Spans | Minimum and maximum depth over 4×4 and 16×16 footprints |
 | Indirect | Short screen-space gather, sky and light from the world probe grid |
-| Reflection | Hierarchical screen-space trace on wet upward-facing surfaces, with sky and probe fallback |
+| Reflection | Material-dependent screen-space trace or supplied denoised hits, with sky and probe fallback |
 | Air | Single scattering along the view ray with directional shadow visibility and probe lighting |
 | Combine | Bilateral reconstruction using depth and normals, preserving the fibre scattering channel |
-| Temporal | Motion, coverage and history at output resolution when enabled |
+| Temporal | Motion, coverage, clean history at output resolution and an optional presentation lens |
 | Bloom, Obscurance | Highlight diffusion and depth contacts. Contacts shade the surface before air and temporal accumulation |
 | Meter, Guide, Region | Local luminance and two edge-aware filters |
 | Develop | Exposure, optional resolved detail, tone mapping and transfer to the display |
 
-Set the atmosphere from the **same** linear lighting as the scene.
-Supply linear HDR from materials and leave the display transfer to the
-final output. The passes consume the values written by each shader as-is.
-Custom materials that transfer colour early (for example, Mob Pit’s
-[leaf shader](../examples/game/renderer/src/render/grass/shade.wgsl) on
-its unorm canvas) retain that curve in the radiance view. Transport and
-exposure in that case are approximations in the game’s palette.
+Supply the same linear HDR lighting to materials and the atmosphere.
+On a non-sRGB canvas, `set_cinematic_exposure(Some(gain))` selects the
+filmic curve, display transfer and colour grade. A gain of one is neutral.
+The application can use `EyeExposure` to adapt the gain to sky access and
+daylight. The alternative `None` preserves the original finish for
+materials that already write their display palette.
 
-`Film::reflections`, `indirect` and `shafts` allow the caller to omit work,
-for example when the ground dries. An inspection view can request the
+An opaque surface can pack its effective roughness and metalness with
+[`dg_pack_material`](src/gpu/optics/material.wgsl) in the spare HDR alpha
+range above the fibre guide. Ordinary alpha defaults to a matte surface.
+Transparent draws retain their opacity. A `PhotoPass` can provide an
+aligned `ReflectionFrame` to reuse denoised lighting in the reflection
+stage. This skips a second trace and its depth hierarchy draws.
+
+`Film::reflections`, `indirect` and `shafts` allow the caller to omit work.
+An inspection view can request the
 individual stage independently. The optics use the current perspective
 projection, including lens zoom and off-centre projection. They approximate
 a single bounce. A screen-space ray cannot see the back of an occluder or
@@ -100,8 +106,8 @@ detail outside the frame.
 ### Memory per camera
 
 The following figures come from `Film::compile` and
-`Shot::scratch_bytes` for a 1280×720 photograph. Reflections run when
-wet at High and Ultra. **Upscale** uses a 960×540 scene. The pool covers
+`Shot::scratch_bytes` for a 1280×720 photograph. High and Ultra can
+reflect glossy materials in dry weather. **Upscale** uses a 960×540 scene. The pool covers
 transient normals, depth ranges, transport, contact and meter images.
 Separate allocations include the scene, MSAA, sun shadows, motion,
 temporal history, bloom pyramid and final image.
@@ -110,9 +116,9 @@ temporal history, bloom pyramid and final image.
 |---|---:|---:|---:|---:|
 | Low | 5 | 2 / 3 | 0.06 MiB | 0.06 MiB |
 | Medium | 11 | 7 / 8 | 18.51 MiB | 10.44 MiB |
-| High, dry | 11 | 7 / 8 | 19.20 MiB | 10.82 MiB |
-| High, wet | 14 | 10 / 11 | 20.21 MiB | 11.39 MiB |
-| Ultra, wet | 14 | 10 / 11 | 23.14 MiB | 13.04 MiB |
+| High, reflections off | 11 | 7 / 8 | 19.20 MiB | 10.82 MiB |
+| High, reflections on | 14 | 10 / 11 | 20.21 MiB | 11.39 MiB |
+| Ultra, reflections on | 14 | 10 / 11 | 23.14 MiB | 13.04 MiB |
 
 For example, estimate the pool before changing tiers on a second camera.
 
@@ -186,9 +192,10 @@ current view.
 
 Each refresh sends 9,464 bytes of linear RGBA16F. Two filtered texture
 reads and a blend across slices interpolate diffuse energy and visibility.
-The atmosphere falls back to open sky outside the measured region. Wet
-reflections fade near the edge of a surveyed field, where the renderer
-cannot tell whether a roof keeps the receiving surface dry.
+The atmosphere falls back to open sky outside the measured region.
+On ordinary opaque surfaces the rain film fades near the edge of a
+surveyed field. Materials that supply a roughness guide include their
+own weather and shelter response.
 
 For a city use `refresh_occluded` and supply solid walls, partitions and
 decks for the requested world box. The CPU tests segments against their
@@ -269,6 +276,13 @@ and DOM stay at output resolution.
   the resolution, resets, pose matches, geometry and submission counts.
   For a screenshot, use `read_presented` on the retained image. A readback
   is asynchronous and should stay outside normal frame submission.
+
+Use `set_temporal_lens` for a depth-aware shutter or selective focus
+before development. Supply the fraction of a frame covered by the shutter,
+axial focus distance and defocus radius at infinity for a 1080p display.
+The lens reuses the retired history target. Only the sharp resolve becomes
+the next frame's input. A camera cut suppresses motion blur and a zeroed
+`temporal::Lens` skips the entire pass.
 
 Use `present_resized_with_motion` for an effect that needs the resolved
 colour and the original depth, such as the [Kestrel shutter](../examples/game/renderer/src/render/flight/shutter.rs).

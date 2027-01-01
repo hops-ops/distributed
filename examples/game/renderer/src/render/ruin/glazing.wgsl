@@ -25,7 +25,8 @@ fn mirrored(ray:vec3<f32>,day:f32)->vec3<f32>{
     let ground=mix(wood,grass,smoothstep(-.02,-.10,slope))*light+climate.haze.rgb*.10;
     let over=smoothstep(-.012,.012,slope-.03-.24*crowns);
     if over<=0. {return ground;}
-    let sky=sea_sky(ray,climate.sun.xyz,climate.moon.xyz,climate.sun.w,climate.moon.w);
+    let radiance=sea_sky(ray,climate.sun.xyz,climate.moon.xyz,climate.sun.w,climate.moon.w);
+    let sky=select(radiance,shown(radiance),cinematic());
     return mix(ground,min(sky,vec3(1.6)),over);
 }
 // What burns behind the pane of a stove, at `p` from its middle. One looks past
@@ -93,7 +94,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         let r=length(s.uv-1000.)/s.uv2.x;
         let rim=max(1.-r*r,0.);
         let much=.022/(r*r+.020)+.10*exp(-7.*r*r);
-        return vec4(vec3(1.,.60,.28)*evening()*much*rim*rim*(.40+.8*climate.field.z+min(murk(),1.))*clear,0.);
+        return vec4(palette_radiance(vec3(1.,.60,.28))*evening()*much*rim*rim*(.40+.8*climate.field.z+min(murk(),1.))*clear,0.);
     }
 
     let eye=normalize((vec4(s.view_position,0.)*u.view).xyz);
@@ -228,5 +229,5 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         color=mix(dye*(.62*lit+.10),through,evening())*ribs*(.86+.28*film.y);
         cover=1.;
     }
-    return vec4(color,clamp(cover,0.,1.))*clear;
+    return vec4(palette_radiance(color),clamp(cover,0.,1.))*clear;
 }

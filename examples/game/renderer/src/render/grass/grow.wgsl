@@ -150,10 +150,20 @@ fn grow(id:u32, batch:u32) -> Blade {
     let mown = is_mown(room,xy);
     let crowd = select(1.,1.+3./(1.+distance*distance/16.),mown);
     let count = 6.25 * curve.x * growth * rate * crowd;
-    let rank = (f32(index)+.5)/max(count,.01);
+    var rank = (f32(index)+.5)/max(count,.01);
     if rank>=1. { return Blade(); }
     let bunch = grass_noise(world,2048u);
     let tuft = grass_noise(world,5304u);
+    // The existing CPU budget is still the upper bound. Each stable root
+    // samples its colony and thins the prefix, never spawning extra work.
+    // Lawns retain their density and short, regularly mown silhouette.
+    let wild_style = cinematic() && !mown;
+    var pattern = GrassPattern(1.,1.,.5);
+    if wild_style {
+        pattern = grass_pattern(world,bunch,tuft,ground-water);
+        rank /= pattern.cover;
+        if rank>=1. {return Blade();}
+    }
     let vigor = mix(smoothstep(.07,.93,bunch*.63+tuft*.37),.6,select(0.,.7,mown));
     // Break up the edge of lanes. A dense central stand keeps its full
     // length while the occasional short blade strays into the verge.
@@ -207,6 +217,13 @@ fn grow(id:u32, batch:u32) -> Blade {
     var length_m = scale * traits.y * select(.70+.49*r.x+tall,select(1.49+.32*r.x,1.36+.3*r.x,bloom),stalk) * (.62+.58*vigor+.20*clump) * (.53+.47*verge)
         * (1.-min(.34,.70*canopy.litter)) * turf.contact.w * mix(.44,1.,sqrt(live)) * mix(1.,.36+.51*smoothstep(.27,.84,tuft),shoulder);
     if mown {length_m=LAWN*(.8+.3*r.x)*turf.contact.w*mix(.44,1.,sqrt(live));}
+    if wild_style {
+        // Short shoots fill the margins of a tall colony. Flowering culms
+        // keep their height so the petals still stand above living leaves.
+        let individual = .76+.24*smoothstep(.08,.93,r.x);
+        let stand_height = mix(.56,1.,pattern.stature);
+        length_m *= select(individual*stand_height,mix(.80,1.,pattern.stature),stalk);
+    }
     let turns = fract(r.y+.0035*v.y);
     let angle = turns*6.2831853;
     let away = vec2(cos(angle),sin(angle));
@@ -252,7 +269,8 @@ fn grow(id:u32, batch:u32) -> Blade {
         }
     }
     let breadth = select(select(1.,.69,fine),1.34,oat);
-    let leaf = (.0073+.010*v.x)*breadth*mix(.79,1.19,clump)*(1.-.21*shoulder)*(1.-.14*dry);
+    let fine_edge = select(1.,mix(.67,1.,v.y),wild_style);
+    let leaf = (.0073+.010*v.x)*breadth*mix(.79,1.19,clump)*(1.-.21*shoulder)*(1.-.14*dry)*fine_edge;
     // Negative width identifies a flowering stem to both draw batches.
     let width = select(leaf*select(1.,.32,mown),-.0029,stalk)
         * min(5.6,inverseSqrt(rate*select(1.,.25*crowd,mown))) * sqrt(live);
@@ -260,6 +278,15 @@ fn grow(id:u32, batch:u32) -> Blade {
     let foot = root-vec3(0.,.013,0.);
     if !stalk && outside(foot,offset3,width) {return Blade();}
     var tint = grass_green(stand.y,vigor,.72*r.w+.28*clump);
+    if wild_style {
+        // Linear reflectances of young cool green leaves and older olive
+        // leaves, with shared hues within a colony and mixed siblings.
+        let age = .60*r.w+.27*(1.-pattern.tone)+.13*clump;
+        let green_leaf = mix(vec3(.058,.128,.022),vec3(.198,.306,.052),age);
+        let shaded = mix(green_leaf,vec3(.046,.108,.026),stand.y*.74);
+        tint = shaded*mix(vec3(.77,.83,.75),vec3(1.13,1.09,.96),vigor);
+        tint *= mix(1.,.84,pattern.cover);
+    }
     tint *= mix(vec3(.66,.76,.72),vec3(1.21,1.10,1.0),clump);
     if fine { tint = mix(tint,tint*vec3(.95,.98,1.)+vec3(.020,.020,.016),1.-stand.x*.75); }
     if oat { tint *= vec3(.80,.94,.96); }
@@ -271,7 +298,7 @@ fn grow(id:u32, batch:u32) -> Blade {
     tint = regional_color(tint,climate.region_canopy.xyz,.72);
     // A canopy dye or the blue cast of woodland oats must never turn
     // bleached stems green again. Wet straw still darkens in the rain.
-    let fibre = grass_straw(r.w,.76*clump+.24*tuft);
+    let fibre = grass_straw(r.w,.76*clump+.24*tuft)*select(vec3(1.),vec3(.68,.73,.85),wild_style);
     tint = mix(tint,fibre,grass_straw_tint(dry));
     if stalk && !bloom { tint = mix(tint,fibre,.68); }
     tint *= (1.-dew.y*.23)*(1.-.78*fire)*(.79+.36*v.y);

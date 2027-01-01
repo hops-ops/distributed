@@ -2,6 +2,48 @@
 //! needs both submitted poses, including wind, wheel and joint uniforms.
 use super::*;
 
+impl Inner {
+    pub(super) fn frame_lens(&mut self, dt_ms: f64, camera: &clip::View, target: Vector3) {
+        use distributed_game_three::{render::quality::Tier, temporal::Lens};
+        let screen = self.gpu.shot().and_then(|shot| shot.film.tier);
+        let lens = if self.gpu.cinematic()
+            && matches!(screen, Some(Tier::High | Tier::Ultra))
+            && !self.clock.reduced
+            && !self.first_person
+            && !self.flight_camera.active()
+        {
+            // A wall shortening the boom and the ordinary walk camera
+            // are never focus cues. Intentional close-ups can use the lens.
+            let (subject, portrait) = if self.pet_camera.is_some() {
+                (target, 1.)
+            } else if let Some(pair) = self.pair {
+                (target, pair.amount)
+            } else if let Some(face) = self
+                .speaker
+                .filter(|&p| project_point(&camera.projection, p).is_some())
+            {
+                (face, 1.)
+            } else {
+                (target, self.framing.portrait_zoom(self.distance))
+            };
+            Lens {
+                // Five milliseconds at most. Keep at least 65% of each
+                // frame sharp at high refresh rates and skip stalls.
+                shutter: if dt_ms > 0. && dt_ms <= 80. {
+                    (5. / dt_ms).min(0.35) as f32
+                } else {
+                    0.
+                },
+                focus: (subject - camera.eye).dot(camera.ahead) as f32,
+                aperture: (5. * portrait) as f32,
+            }
+        } else {
+            Lens::default()
+        };
+        self.gpu.set_temporal_lens(lens);
+    }
+}
+
 fn program(material: &Material) -> Result<&Arc<ShaderProgram>, String> {
     material
         .properties()

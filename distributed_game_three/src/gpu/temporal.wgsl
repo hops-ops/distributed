@@ -7,6 +7,8 @@ struct Region {
 struct CameraMotion {
     current_from_previous: mat4x4f,
     depth_offset: vec4f,
+    lens: vec4f,
+    inverse_clip: vec4f,
     previous_from_clip: mat4x4<f32>,
     local_from_clip: mat4x4<f32>,
     // Offset applied to NDC, history valid, count of edited regions.

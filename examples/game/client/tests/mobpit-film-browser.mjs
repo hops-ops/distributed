@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { PIT_WORLD } from '../src/generated/mobpit/constants.ts';
 import { stages } from '../src/mobpit/render-quality.ts';
-import { evaluateRenderer } from './helpers/renderer-fixture.mjs';
+import { evaluateRenderer, wardrobe } from './helpers/renderer-fixture.mjs';
 
 const output = process.env.MOBPIT_RENDER_REPORT;
 const options = { timeout: 420_000 };
@@ -386,12 +386,12 @@ test('dry streets and delayed wall replacements agree with probe and temporal hi
 					sources: film[8], lit: film[9], mask: film[13] };
 			};
 			for (let i = 0; i < 32; i++) await draw(50);
-			// Debugging can schedule an omitted stage. It must not make a
-			// dry street wet, or illuminate floors under a standing roof.
+			// A dry finish still reflects local lamps and the surrounding sky.
+			// The stage remains available without rain or an exposed floor.
 			r.inspectFilm(4, 7);
 			const inspection = await draw(0);
 			const data = (await r.readback()).subarray(8);
-			const dry = !data.some((v, i) => i % 4 !== 3 && v > 0);
+			const dryReflection = data.some((v, i) => i % 4 !== 3 && v > 0);
 			r.inspectFilm(0, 7);
 			const night = await draw(0);
 			// The author can scrub solar time with animation paused. Keep
@@ -437,7 +437,7 @@ test('dry streets and delayed wall replacements agree with probe and temporal hi
 				if (!r.setFire('brazier', 'auto', lit)) throw Error('fire preset unavailable');
 				fire.push((await draw(0)).resets - baseline);
 			}
-			return { dry, inspection, night, noon, back, frames, door: swung, beams, fire };
+			return { dryReflection, inspection, night, noon, back, frames, door: swung, beams, fire };
 		} finally {
 			r.free();
 			device.destroy();
@@ -445,7 +445,7 @@ test('dry streets and delayed wall replacements agree with probe and temporal hi
 	}, PIT_WORLD);
 	console.log('city replacements', result);
 	assert.equal(result.inspection.mask, 2);
-	assert.ok(result.dry, 'reflection inspection must respect the actual weather');
+	assert.ok(result.dryReflection, 'dry polished materials reflect their surroundings');
 	const [before, hall, east, settled] = result.frames;
 	const { night, noon, back } = result;
 	assert.ok(night.sources > noon.sources && night.lit > noon.lit, 'noon removes lamp bounce on paused views');
@@ -454,7 +454,7 @@ test('dry streets and delayed wall replacements agree with probe and temporal hi
 		'only changes to the sun discard temporal lighting');
 	assert.deepEqual([noon.probes, back.probes, before.probes].map(n => n - night.probes), [1, 2, 2]);
 	assert.equal(noon.rebuilt + back.rebuilt, 0, 'relighting reuses the shelter survey');
-	assert.equal(before.mask & 2, 0);
+	assert.equal(before.mask & 2, 2);
 	assert.deepEqual(result.frames.map(f => f.edits), [0, 1, 1, 0], 'invalidate each wall on its own mesh swap');
 	assert.deepEqual(result.frames.map(f => f.probes - before.probes), [0, 1, 2, 2]);
 	assert.ok(hall.rebuilt > 0 && east.rebuilt > 0);
@@ -464,6 +464,85 @@ test('dry streets and delayed wall replacements agree with probe and temporal hi
 	assert.equal(result.beams[0][1] - result.beams[1][1], 2, 'both headlamps leave the direct list');
 	assert.deepEqual(result.fire, [0, 1, 1, 2], 'discard earlier illumination only on a hearth switch');
 	assert.equal(settled.resets, before.resets, 'local changes retain the rest of the view');
+});
+
+test('Play frames the same walker across displays and lights cotton in street shade and sun', options, async () => {
+	const readings = await evaluateRenderer(640, 360, async ({ defaultSeed: seed, roomSize, wardrobe }) => {
+		const { default: init, PitRenderer, prepareAvatars } = await import('/mobpit_renderer.js');
+		await init();
+		const canvas = document.querySelector('canvas');
+		const r = await PitRenderer.mount(canvas, true, 0, false, undefined, undefined, 'native', 'high');
+		const { device } = canvas.getContext('webgpu').getConfiguration();
+		try {
+			const library = await prepareAvatars(new Uint8Array(await (await fetch('/' + wardrobe)).arrayBuffer()));
+			try { library.install(r); } finally { library.free(); }
+			const rx = 20, ry = -60, x = 0, y = -6;
+			const person = JSON.stringify([{ k: 'hero', kind: 'player', mine: true, avatar: 1, rx, ry, x, y, z: 0,
+				hp: 100, look: 818113699, gear: 26, face: Math.PI / 2 }]);
+			r.setFocus(seed, rx, ry);
+			r.worldMode(0, false, true);
+			r.setDetailShadows(true);
+			r.setWeather(3);
+			r.setCameraBearing(-Math.PI / 2);
+			r.setReducedMotion(true);
+			r.setCameraPreset('exploration');
+			r.setReducedMotion(false);
+			r.setFollow(rx * roomSize + x, 1.2, ry * roomSize + y, 5000);
+			const frame = async dt => {
+				r.sync(person, dt);
+				r.render(dt);
+				await device.queue.onSubmittedWorkDone();
+			};
+			// Let the block and its shadow casters arrive. Hold the pose
+			// and weather fixed while the two lighting histories settle.
+			r.setDaylight(15.6, .25, 0, false);
+			for (let i = 0; i < 36; i++) await frame(33);
+			const measure = async hour => {
+				r.setDaylight(hour, .25, 0, false);
+				for (let i = 0; i < 14; i++) await frame(0);
+				const [cx, cy] = r.project(rx * roomSize + x, 1.18, ry * roomSize + y);
+				const image = await r.readback();
+				const width = new DataView(image.buffer, image.byteOffset).getUint32(0, true);
+				const rgba = image.subarray(8);
+				// The final frame includes sky behind every cutout. A replay
+				// saved as PNG must not expose the hair's coverage mask.
+				let transparent = 0;
+				for (let i = 3; i < rgba.length; i += 4) if (rgba[i] !== 255) transparent++;
+				const samples = [];
+				for (let j = -20; j < 20; j++) for (let i = -12; i < 12; i++) {
+					const k = 4 * ((Math.round(cy) + j) * width + Math.round(cx) + i);
+					samples.push(.2126 * rgba[k] + .7152 * rgba[k + 1] + .0722 * rgba[k + 2]);
+				}
+				samples.sort((a, b) => a - b);
+				return { median: samples[480], range: samples[912] - samples[48], transparent };
+			};
+			const shade = await measure(15.6), sun = await measure(12.5);
+			// At constant height the native camera reveals more world on
+			// each side without changing the shoulder shift in pixels.
+			const views = [];
+			for (const width of [640, 480, 840]) {
+				canvas.style.width = width + 'px';
+				await frame(0);
+				const [footX, feet] = r.project(rx * roomSize + x, 0, ry * roomSize + y);
+				const [, head] = r.project(rx * roomSize + x, 1.8, ry * roomSize + y);
+				views.push({ width, span: (feet - head) / canvas.clientHeight, offset: width / 2 - footX });
+			}
+			return { shade, sun, views, fallback: r.filmStats()[14] };
+		} finally {
+			r.free();
+			device.destroy();
+		}
+	}, { ...PIT_WORLD, wardrobe });
+	console.log('Play cotton', readings);
+	assert.equal(readings.fallback, 0);
+	assert.equal(readings.shade.transparent + readings.sun.transparent, 0, 'developed frames are opaque');
+	assert.ok(readings.shade.median > 95 && readings.shade.median < 195, 'cotton retains detail in open shade');
+	assert.ok(readings.sun.median > readings.shade.median + 12, 'the hemisphere cannot wash out the sun');
+	assert.ok(readings.sun.range > 16, 'the sun resolves the drape across the back');
+	for (const { width, span, offset } of readings.views) {
+		assert.ok(Math.abs(span - .596) < .004, `walker height at ${width}px`);
+		assert.ok(Math.abs(offset - 41) < 2, `shoulder shift at ${width}px`);
+	}
 });
 
 test('compact Auto defers transport until an upgrade and tolerates a resize while compiling', options, async () => {

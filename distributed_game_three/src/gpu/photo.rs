@@ -131,6 +131,7 @@ pub(super) struct Exposure<'a> {
     pub early_contacts: bool,
     pub scene: &'a RenderTarget,
     pub depth_jitter: [f32; 2],
+    pub cinematic_exposure: Option<f32>,
 }
 
 impl Photo {
@@ -358,6 +359,8 @@ impl Stages {
                         }),
                     ];
                     self.develop.parameters[1][..2].copy_from_slice(&view.depth_jitter);
+                    self.develop.parameters[1][2] = f32::from(view.cinematic_exposure.is_some());
+                    self.develop.parameters[1][3] = view.cinematic_exposure.unwrap_or(1.);
                     // A resolved frame already includes its contacts. Reuse
                     // that binding for the confidence of the current sample.
                     let field = coverage.unwrap_or_else(|| image(Image::Open));

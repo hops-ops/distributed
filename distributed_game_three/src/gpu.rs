@@ -109,12 +109,28 @@ pub enum CanvasOutput {
     Retained,
 }
 
+/// Optional half-resolution reflection samples, aligned to even scene pixels.
+/// The transport reconstructs them together with its sky and probe fallback.
+pub struct ReflectionFrame<'a> {
+    /// Denoised (or explicitly raw) scene-linear radiance.
+    pub radiance: &'a wgpu::Texture,
+    /// Current unfiltered radiance with screen-hit confidence in alpha.
+    pub raw: &'a wgpu::Texture,
+    /// World-space normal and linear depth of each receiving surface.
+    pub surface: &'a wgpu::Texture,
+}
+
 /// Optional lighting pass on resolved HDR colour and scene depth, before
 /// exposure and bloom. The matrix is the camera's world transform.
 pub trait PhotoPass {
     /// Offset of the drawn depth sample in UV space, relative to the
     /// unjittered camera passed to `apply`. Zero for non-temporal draws.
     fn set_depth_jitter(&mut self, _offset: [f32; 2]) {}
+
+    /// When supplied, transport samples these rays instead of tracing its own.
+    fn reflection_frame(&self) -> Option<ReflectionFrame<'_>> {
+        None
+    }
 
     /// # Errors
     ///
@@ -139,6 +155,7 @@ pub struct GpuApp {
     configuration: wgpu::SurfaceConfiguration,
     target: RenderTarget,
     photo: Option<photo::Photo>,
+    cinematic_exposure: Option<f32>,
     lighting_pass: Option<Box<dyn PhotoPass>>,
     shot: crate::film::Shot,
     transport: Option<optics::Transport>,
@@ -221,6 +238,23 @@ impl GpuApp {
         max_pixels: Option<u32>,
         compact_photo: impl FnOnce() -> bool,
     ) -> Result<Self, GpuError> {
+        let mode = config.temporal;
+        Self::mount_with_sampling(canvas, config, max_pixels, || (compact_photo(), mode)).await
+    }
+
+    /// Select compact photography and temporal sampling on the actual device,
+    /// after configuring the canvas but before allocating scene attachments.
+    /// The returned sampling mode overrides [`RendererConfig::temporal`].
+    ///
+    /// # Errors
+    ///
+    /// See [`Self::mount`].
+    pub async fn mount_with_sampling(
+        canvas: HtmlCanvasElement,
+        mut config: RendererConfig,
+        max_pixels: Option<u32>,
+        sampling: impl FnOnce() -> (bool, crate::TemporalMode),
+    ) -> Result<Self, GpuError> {
         config.validate().map_err(|err| GpuError(err.to_string()))?;
         console_error_panic_hook::set_once();
         let (css_size, (width, height)) = canvas_size(&canvas, max_pixels);
@@ -256,7 +290,8 @@ impl GpuApp {
             configuration.format
         };
         surface.configure(&renderer.device, &configuration);
-        let compact = compact_photo();
+        let (compact, mode) = sampling();
+        config.temporal = mode;
         let temporal = config.temporal != crate::TemporalMode::Off;
         let [scene_width, scene_height] = config.temporal.scene_size([width, height]);
         let mut target = RenderTarget::with_options(
@@ -353,6 +388,7 @@ impl GpuApp {
             configuration,
             target,
             photo,
+            cinematic_exposure: None,
             lighting_pass: None,
             transport: None,
             shot: crate::film::Film::default().compile_for_adapter(temporal.is_some(), compact),
@@ -802,6 +838,19 @@ impl GpuApp {
         self.lighting_pass = pass;
     }
 
+    /// Select the scene-linear cinematic finish and its current eye gain.
+    /// Scene materials write linear radiance to the photographic target.
+    /// The composed scene fills the canvas and develops to opaque RGBA.
+    /// `None` retains the original display-palette finish.
+    pub fn set_cinematic_exposure(&mut self, gain: Option<f32>) {
+        self.cinematic_exposure = gain.filter(|_| self.photo.is_some());
+    }
+
+    /// Whether the scene is authored for a single scene-linear display transform.
+    pub fn cinematic(&self) -> bool {
+        self.cinematic_exposure.is_some()
+    }
+
     fn draw(&mut self, present: bool) -> Result<(), GpuError> {
         let size = [self.target.width, self.target.height];
         let output = [self.configuration.width, self.configuration.height];
@@ -850,6 +899,7 @@ impl GpuApp {
                 labels: &self.labels,
                 scene: &self.target,
                 depth_jitter,
+                cinematic_exposure: self.cinematic_exposure,
                 early_contacts,
             })
         } else {
@@ -867,6 +917,10 @@ impl GpuApp {
                 lens,
                 jitter: depth_jitter,
                 early_contacts,
+                external: self
+                    .lighting_pass
+                    .as_ref()
+                    .and_then(|pass| pass.reflection_frame()),
                 camera: self.camera_node,
                 sun: self.sun,
                 target: &self.target,

@@ -33,5 +33,5 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let lamp=mix(vec3(1.,.42,.12),vec3(1.,.62,.32),fract(s.uv1.y*37.))*s.uv1.y*(.45+.75*clamp(s.uv.y,0.,1.));
     lit+=lamp*night*glass;
     let end=land_end(ray);
-    return vec4(mix(lit,end,lost(length(ray),s.position.y)),there);
+    return vec4(mix(palette_radiance(lit),palette_radiance(end),lost(length(ray),s.position.y)),there);
 }

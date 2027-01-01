@@ -111,11 +111,16 @@ impl Finishes {
                 include_str!("glaze.wgsl")
             ),
         );
+        let (shader, surface) = if software {
+            (graphics::guide_surface(&shader), String::new())
+        } else {
+            (shader, graphics::guide_surface(&surface))
+        };
         let program = ShaderProgram::with_surface_texture_types(
             gpu.renderer(),
             &shader,
-            if software { "" } else { &surface },
-            room_air(software),
+            &surface,
+            &graphics::guide_output(room_air(software)),
             &[lit[0], molten, &growth.cells, lit[1]],
             &[
                 (&pigment.view, &pigment.sampler),

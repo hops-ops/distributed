@@ -260,10 +260,16 @@ impl PitRenderer {
                     .map_err(js)?,
             )
         };
-        let mut programs =
-            avatar::Programs::new(&gpu, true, around, &[&stage, &whiskers], scatter.as_ref())
-                .await
-                .map_err(js)?;
+        let mut programs = avatar::Programs::new(
+            &gpu,
+            true,
+            false,
+            around,
+            &[&stage, &whiskers],
+            scatter.as_ref(),
+        )
+        .await
+        .map_err(js)?;
         if software {
             programs.standard();
         }

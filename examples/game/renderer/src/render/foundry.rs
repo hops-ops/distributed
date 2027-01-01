@@ -152,7 +152,7 @@ pub(super) struct FoundryFx {
 impl FoundryFx {
     pub async fn new(gpu: &GpuApp) -> Result<Self, String> {
         let shader = Arc::new(
-            ShaderProgram::new(gpu.renderer(), include_str!("foundry-volume.wgsl"), &[])
+            palette_shader(gpu, include_str!("foundry-volume.wgsl"), &[])
                 .await
                 .map_err(|e| e.to_string())?,
         );

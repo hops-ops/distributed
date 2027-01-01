@@ -7,6 +7,10 @@
 /// to evaluate a local light with the world directions to the eye and source.
 pub const SURFACE_WGSL: &str = include_str!("surface.wgsl");
 
+/// Pack opaque reflection guides into the scene's HDR alpha channel.
+/// Shared by material writers and transport consumers.
+pub const MATERIAL_GUIDE_WGSL: &str = include_str!("gpu/optics/material.wgsl");
+
 /// A matte MeshStandardMaterial, matching the Mob Pit look.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MaterialDesc {

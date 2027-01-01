@@ -41,7 +41,7 @@ fn beyond(from_:vec3<f32>,d:vec3<f32>)->vec3<f32>{
     let p=(u.view*vec4(from_,1.)).xyz;
     let ray=(u.view*vec4(d,0.)).xyz;
     let ground=climate.haze.rgb*.45;
-    let sky=mix(ground,sea_sky(d,climate.sun.xyz,climate.moon.xyz,climate.sun.w,climate.moon.w),smoothstep(-.04,.03,d.y));
+    let sky=mix(palette_radiance(ground),sea_sky(d,climate.sun.xyz,climate.moon.xyz,climate.sun.w,climate.moon.w),smoothstep(-.04,.03,d.y));
     var near=0.;
     var far=.4;
     if ray.z>-.02 {return sky;}
@@ -117,7 +117,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
             let hit=mix(p,next,p.y/(p.y-next.y));
             let gas_=disk(hit,normalize(d));
             let shown=gas_.a*smoothstep(-.4,.1,wall-(dot(hit,first)-from_));
-            light+=clear*shown*gas_.rgb;
+            light+=clear*shown*palette_radiance(gas_.rgb);
             clear*=1.-shown;
         }
         p=next;

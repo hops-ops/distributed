@@ -372,16 +372,41 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
             blades=mix(tufts,.5,smoothstep(.02,.05,pixel));
         }
         if pixel<.006 {blades=mix(sward(p),blades,smoothstep(.002,.006,pixel));}
-        let green=regional_color(dot(s.color.rgb,vec3(.213,.715,.072))*vec3(.75,1.14,.30),climate.region_canopy.rgb,.72);
-        // Near the eye the ground lies in the shade of its blades, also where they leave a gap.
-        let shadow=mix(.42,1.,smoothstep(6.,26.,length(s.view_position)));
-        inland=mix(inland,green*shadow*(.35+1.3*blades)*relief*(1.+.1*mottling)*(1.-.33*damp_variation),.8*turf);
-        let canopy=grass_canopy(s.uv1/32.,clamp(s.uv2,vec2(0.),vec2(1.)),height,settled.y,climate.grass,.5);
+        let phase=s.uv1/32.;
+        let canopy=grass_canopy(phase,clamp(s.uv2,vec2(0.),vec2(1.)),height,settled.y,climate.grass,.5);
         let straw=mix(canopy.cured,1.,grass_straw_tint(grass_bleaching(canopy,.5)));
         let dry=mix(straw,1.,canopy.litter);
+        let beyond=smoothstep(6.,26.,length(s.view_position));
+        var straw_cover=1.;
+        if cinematic() {
+            // Continue the live blade distribution into the soil, using the
+            // same absolute world phase. Fade fine clump detail at distance
+            // before its edges can flicker at subpixel scale.
+            var bunch=.5;
+            var tuft=.5;
+            if pixel<.14 {bunch=mix(grass_noise(phase,2048u),.5,smoothstep(.055,.14,pixel));}
+            if pixel<.055 {tuft=mix(grass_noise(phase,5304u),.5,smoothstep(.020,.055,pixel));}
+            let pattern=grass_pattern(phase,bunch,tuft,height);
+            let gaps=1.-smoothstep(.07,.45,pattern.cover);
+            let exposed=regional_color(mix(exposed_earth,earth,.22),climate.region_earth.rgb,.60);
+            inland=mix(inland,exposed*relief*(1.-.34*damp_variation),.90*turf*gaps);
+            let green=regional_color(dot(s.color.rgb,vec3(.213,.715,.072))*vec3(.61,1.01,.39),climate.region_canopy.rgb,.72);
+            let roots=mix(.84,.36,pattern.cover);
+            let shadow=mix(roots,1.,beyond);
+            let growth=mix(.13,.86,smoothstep(.08,.85,pattern.cover));
+            inland=mix(inland,green*shadow*(.35+1.3*blades)*relief*(1.+.1*mottling)*(1.-.33*damp_variation),growth*turf);
+            // Up close the gaps show soil. As the blades fade, the turf
+            // carries the colour of the whole stand, including dry stems.
+            straw_cover=mix(growth,1.,beyond);
+        } else {
+            let green=regional_color(dot(s.color.rgb,vec3(.213,.715,.072))*vec3(.75,1.14,.30),climate.region_canopy.rgb,.72);
+            // Near the eye the ground lies in the shade of its blades, also where they leave a gap.
+            let shadow=mix(.42,1.,beyond);
+            inland=mix(inland,green*shadow*(.35+1.3*blades)*relief*(1.+.1*mottling)*(1.-.33*damp_variation),.8*turf);
+        }
         let light=dot(inland,vec3(.24,.68,.08));
         let thatch=light*mix(vec3(1.32,.85,.35),vec3(1.66,1.15,.54),canopy.clump);
-        inland=mix(inland,thatch,turf*dry*(1.-.22*detail));
+        inland=mix(inland,thatch,turf*dry*straw_cover*(1.-.22*detail));
     }
     // Dunes: ripples combed by the prevailing wind, and grains that flash as
     // the eye passes.

@@ -12,5 +12,5 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let ray=s.position-u.camera.xyz;
     let d=normalize(ray)*vec3(1.,1.,-1.);
     let p=(s.local_position+u.custom[0].xyz)*.1;
-    return vec4(temple(p,d,length(ray)*.1,u.custom[1].xy,contact(s)),1.);
+    return palette_output(vec4(temple(p,d,length(ray)*.1,u.custom[1].xy,contact(s)),1.));
 }

@@ -11,10 +11,18 @@ const FLAME: f32 = 4.;
 /// cells on each row so the street cannot bridge an excavated triangle.
 pub(super) fn pave(
     m: &mut Architecture,
+    ctx: &PitRoomContext,
     cuts: &game_sim::mobpit::earth::Excavation,
 ) -> Option<Range<usize>> {
     use game_sim::{arena::HALF, mobpit::TERRAIN_CELL};
-    let color = [0.5, 0.465, 0.415];
+    // A barely perceptible aggregate tint carries the block's fixed chart
+    // phase, so repairs and weathered grain do not move on a room handoff.
+    // The phase wraps every 32 blocks, as decoded by city.wgsl.
+    let color = [
+        0.4921875 + ctx.x.rem_euclid(32) as f32 / 2048.,
+        0.45703125 + ctx.y.rem_euclid(32) as f32 / 2048.,
+        0.415,
+    ];
     if cuts.is_empty() {
         let start = m.indices.len();
         m.top(&ring([0., 0.012, 0.], HALF, HALF), color);

@@ -55,10 +55,10 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     // On the outline of a thing before the wave even its own pixel can be nearer.
     if gap<=0. {gap=max(0.,viewport_read_depth(screen)+s.view_position.z);}
     let through=exp(-gap*away/max(.1,-s.view_position.z)*vec3(3.48,1.49,1.08));
-    let scatter=mix(vec3(.0125,.2675,.392),vec3(.021,.46,.50),.7*thin);
+    let scatter=palette_radiance(mix(vec3(.0125,.2675,.392),vec3(.021,.46,.50),.7*thin));
     let cavity=1.-.45*w.stage.y*smoothstep(.56,.695,v)*(1.-smoothstep(.73,.84,v));
     let body=(viewport_read_color(at)*through+scatter*(1.-through)*light*(1.+.5*back))*cavity;
-    let sky=mix(climate.haze.rgb,vec3(.30,.54,.82)*light,smoothstep(-.10,.65,reflected.y));
+    let sky=palette_radiance(mix(climate.haze.rgb,vec3(.30,.54,.82)*light,smoothstep(-.10,.65,reflected.y)));
     let mirrored=mix(scatter*light,sky,smoothstep(-.25,.05,reflected.y));
     let nh=max(0.,dot(normal,normalize(eye+sun)));
     let rough=.075+.11*(1.-detail);
@@ -79,12 +79,12 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let air=max(w.stage.z*max(lip*.95,churn*.9),trail)*crest_end(across*.85);
     let foam=smoothstep(.93-air*.90,1.05-air*.80,texture+.10)*smoothstep(.0,.12,air);
     let white=mix(vec3(.72,.84,.85),vec3(.93,.98,.97),smoothstep(.25,.75,froth*.3+pores*.4+bubbles*.3))*mix(.20,1.,climate.field.w);
-    let color=mix(glass,white,foam*.95)+vec3(.3,.47,.57)*climate.optics.x;
+    let color=mix(glass,palette_radiance(white),foam*.95)+vec3(.3,.47,.57)*climate.optics.x;
     // The rim of the lip is torn.
     let torn=smoothstep(.0,.05,abs(v-.60)-.055*smoothstep(.50,.72,texture+.1*roll)*w.stage.y);
     // What is behind it is in its color already.
     let raised=smoothstep(.015,.16,elevation)*smoothstep(.045,.22,w.shore.w);
     let edge=smoothstep(.01,.24,v)*(1.-smoothstep(.74,.98,v+offset*.3))*(1.-smoothstep(.80,.99,abs(across)));
     let alpha=edge*w.life.x*max(raised,foam*.95)*mix(1.,torn,.8);
-    return thinned(vec4(color,alpha*smoothstep(w.center.y-.05,w.center.y+.04,u.camera.y)),s);
+    return thinned_linear(vec4(color,alpha*smoothstep(w.center.y-.05,w.center.y+.04,u.camera.y)),s);
 }

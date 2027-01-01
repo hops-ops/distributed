@@ -219,5 +219,5 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     // A narrow trunk parcel can overlap the player's projected guard
     // while its emitting bark is entirely behind the player.
     let visible=select(clearance,.48+.52*clearance,wood);
-    return vec4(lit/alpha,alpha*fade*visible);
+    return palette_output(vec4(lit/alpha,alpha*fade*visible));
 }

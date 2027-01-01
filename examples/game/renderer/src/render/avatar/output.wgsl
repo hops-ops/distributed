@@ -37,22 +37,22 @@ fn transform_output(value:vec4<f32>)->vec4<f32>{
     // The fitting room adds up light instead, and develops the picture as a
     // whole (develop.wgsl).
     let peak=max(linear.r,max(linear.g,linear.b));
-    if !STAGE && peak>.64 {
+    if !STAGE && !cinematic() && peak>.64 {
         linear*=(1.-.36/(1.+(peak-.64)/.36))/peak;
     }
     let base=srgb_output(max(linear,vec3(0.)));
     let pigment=u.custom[6];
-    var color=select(base,max(linear,vec3(0.)),STAGE);
+    var color=select(base,max(linear,vec3(0.)),STAGE || cinematic());
     if pigment.w==4. {
         // Luminous piping on the lift weave.
         let glow=vec3(.05,.62,.77)*smoothstep(.29,.53,base.b);
-        color+=select(glow,glow*glow,STAGE);
+        color+=select(palette_radiance(glow),glow*glow,STAGE);
     }
-    let immersed=mix(color,vec3(.11,.45,.45),.21*wet);
-    let hit=mix(immersed,vec3(.99,.82,.57),.75*u.custom[3].x);
+    let immersed=mix(color,palette_radiance(vec3(.11,.45,.45)),.21*wet);
+    let hit=mix(immersed,palette_radiance(vec3(.99,.82,.57)),.75*u.custom[3].x);
     var coverage=value.a;
     if kind==5. || kind==6. {coverage=vesper_quarters(vesper_coverage);}
     if kind==4. {coverage=vesper_coverage;}
     if kind==7. {coverage=.62;}
-    return of_room(vec4(mix(hit,u.fog_color.rgb,fog),coverage));
+    return of_room_linear(vec4(mix(hit,u.fog_color.rgb,fog),coverage));
 }

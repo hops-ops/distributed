@@ -406,7 +406,8 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
             let plane=normalize(cross(dpdy(s.view_position),dpdx(s.view_position)));
             m.normal=normalize(mix(m.normal,plane,.64));
         }
-        m.normal=vesper_relief(s,m.normal,vesper_weave.height*near+vesper_weave.fold);
+        let height=vesper_weave.height*near+vesper_weave.fold;
+        m.normal=vesper_tilt(s,m.normal,vec2(dpdx(height),dpdy(height))+vesper_weave.rise);
         m.roughness=clamp(m.roughness+vesper_weave.rough,.185,.94);
         if kind<=11. || kind==14. {
             let nap=fres*fres*(.26+.14*near);
@@ -445,7 +446,7 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
             m.emissive+=incident*reflectance*(1.-.71*m.roughness)*max(leather,max(coat,m.metalness));
         }
     }
-    m=without_sky(outside,m,.48);
+    m=vesper_air(outside,m);
     if portrait {
         // Of the light from all around, some goes from hair to hair: the darkest is not black.
         let around=(sky+m.light_map)/3.14159265;

@@ -407,8 +407,8 @@ impl Environment {
                         return ShaderProgram::with_surface(
                             gpu.renderer(),
                             &bank,
-                            "fn transform_surface(s:VertexOut,m:LitSurface)->LitSurface{return cut_light(s,m,-s.uv2.x);}",
-                            room_air(software),
+                            &graphics::guide_surface("fn transform_surface(s:VertexOut,m:LitSurface)->LitSurface{var lit=m; let damp=deposition(s.position).y; lit.roughness=mix(m.roughness,min(m.roughness,.38),damp); return cut_light(s,lit,-s.uv2.x);}"),
+                            &graphics::guide_output(room_air(software)),
                             &buffers,
                             &[],
                         )
@@ -417,8 +417,8 @@ impl Environment {
                     ShaderProgram::with_surface_texture_types(
                         gpu.renderer(),
                         &bank,
-                        &local_lights::surface(4, include_str!("sediment.wgsl")),
-                        concat!(include_str!("air.wgsl"), include_str!("vista_near.wgsl")),
+                        &graphics::guide_surface(&local_lights::surface(4, include_str!("sediment.wgsl"))),
+                        &graphics::guide_output(concat!(include_str!("air.wgsl"), include_str!("vista_near.wgsl"))),
                         &[
                             &field,
                             &water.shore_buffer,
@@ -445,15 +445,15 @@ impl Environment {
                     ShaderProgram::with_surface(
                         gpu.renderer(),
                         &shader,
-                        &local_lights::surface(1, include_str!("armor-surface.wgsl")),
-                        AIR,
+                        &graphics::guide_surface(&local_lights::surface(1, include_str!("armor-surface.wgsl"))),
+                        &graphics::guide_output(AIR),
                         &lit,
                         &[],
                     )
                     .await
                 },
                 ShadowProgram::new(gpu.renderer(), &depth),
-                ShaderProgram::new(gpu.renderer(), include_str!("warning.wgsl"), &[]),
+                palette_shader(gpu, include_str!("warning.wgsl"), &[]),
                 ShaderProgram::new(gpu.renderer(), stroke, &bindings),
             )
             .map_err(|e| e.to_string())?;
@@ -839,7 +839,10 @@ impl Environment {
         let mut tail = [0; FIELD_BYTES - AFTER_HOUSE];
         // The compute pass fills the cloud maps just beyond this CPU span.
         let (weather, clouded) = tail.split_at_mut(FIELD_BYTES - AFTER_HOUSE - OVERCAST_BYTES);
-        let overcast = overcast::corners(eye).into_iter().chain([eye.x, eye.z]);
+        let overcast =
+            overcast::corners(eye)
+                .into_iter()
+                .chain([eye.x, eye.z, f64::from(gpu.cinematic())]);
         for (v, dst) in overcast.zip(clouded.as_chunks_mut::<4>().0) {
             *dst = (v as f32).to_le_bytes();
         }

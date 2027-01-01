@@ -36,6 +36,76 @@ impl Default for Atmosphere {
     }
 }
 
+/// Exposure adaptation in photographic stops. The eye takes longer to
+/// become sensitive to darkness than to adjust to direct sunlight.
+#[derive(Default, Debug)]
+pub struct EyeExposure {
+    stops: Option<f32>,
+}
+
+impl EyeExposure {
+    /// Forget the previous view on an explicit camera cut.
+    pub fn reset(&mut self) {
+        self.stops = None;
+    }
+
+    /// Advance from wall-clock seconds, not simulation time. Sky access is
+    /// zero under solid shelter and one in the open. The limited gain keeps
+    /// night and its contrast intact. Reduced motion is a fixed exposure.
+    pub fn advance(&mut self, sky_access: f32, daylight: f32, dt: f32, reduced: bool) -> f32 {
+        let target = (1. - sky_access.clamp(0., 1.)) * (0.32 + 0.78 * daylight.clamp(0., 1.));
+        let current = self.stops.unwrap_or(target);
+        let duration = if target > current { 1.6 } else { 0.75 };
+        let blend = 1. - (-dt.clamp(0., 0.25) / duration).exp();
+        let next = if reduced {
+            0.
+        } else {
+            current + (target - current) * blend
+        };
+        self.stops = Some(next);
+        next.exp2()
+    }
+}
+
+#[cfg(test)]
+mod exposure_tests {
+    use super::EyeExposure;
+
+    #[test]
+    fn eye_adjusts_by_elapsed_time_without_cut_or_pause_pumping() {
+        let mut eye = EyeExposure::default();
+        assert_eq!(eye.advance(1., 1., 0., false), 1.);
+        let entering = eye.advance(0., 1., 0.1, false);
+        assert!(entering > 1. && entering < 1.1);
+        assert_eq!(eye.advance(0., 1., 0., false), entering);
+        for _ in 0..100 {
+            eye.advance(0., 1., 0.1, false);
+        }
+        let familiar = eye.advance(0., 1., 0., false);
+        assert!(familiar > 2. && familiar < 2.2);
+        let leaving = eye.advance(1., 1., 0.1, false);
+        assert!(leaving < familiar && leaving > 1.);
+        eye.reset();
+        assert_eq!(eye.advance(1., 1., 0., false), 1.);
+        assert_eq!(eye.advance(0., 1., 0.1, true), 1.);
+        eye.reset();
+        assert!(eye.advance(0., 0., 0., false) < 1.3);
+    }
+
+    #[test]
+    fn adaptation_matches_at_different_frame_rates() {
+        let after_one_second = |frames: u32| {
+            let mut eye = EyeExposure::default();
+            eye.advance(1., 1., 0., false);
+            for _ in 0..frames {
+                eye.advance(0., 1., 1. / frames as f32, false);
+            }
+            eye.advance(0., 1., 0., false)
+        };
+        assert!((after_one_second(10) - after_one_second(60)).abs() < 0.0001);
+    }
+}
+
 /// Visualize a pass at its actual resolution. Changing the view invalidates history.
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -533,11 +603,13 @@ pub(crate) mod shaders {
     );
     pub const RANGE: &str = include_str!("gpu/optics/range.wgsl");
     pub const INDIRECT: &str = concat!(
+        include_str!("gpu/optics/material.wgsl"),
         include_str!("gpu/optics/view.wgsl"),
         include_str!("gpu/optics/field.wgsl"),
         include_str!("gpu/optics/indirect.wgsl")
     );
     pub const REFLECTION: &str = concat!(
+        include_str!("gpu/optics/material.wgsl"),
         include_str!("gpu/optics/view.wgsl"),
         include_str!("gpu/optics/field.wgsl"),
         include_str!("gpu/optics/reflection.wgsl")
@@ -548,21 +620,25 @@ pub(crate) mod shaders {
         include_str!("gpu/optics/air.wgsl")
     );
     pub const COMBINE: &str = concat!(
+        include_str!("gpu/optics/material.wgsl"),
         include_str!("gpu/contacts.wgsl"),
         include_str!("gpu/optics/view.wgsl"),
         include_str!("gpu/optics/combine.wgsl")
     );
 
     pub const SHADE: &str = concat!(
+        include_str!("gpu/optics/material.wgsl"),
         include_str!("gpu/contacts.wgsl"),
         include_str!("gpu/shade.wgsl")
     );
     pub const LOCAL: &str = concat!(
+        include_str!("gpu/optics/material.wgsl"),
         include_str!("gpu/contacts.wgsl"),
         include_str!("gpu/local.wgsl"),
         include_str!("gpu/develop.wgsl")
     );
     pub const DEVELOP: &str = concat!(
+        include_str!("gpu/optics/material.wgsl"),
         include_str!("gpu/contacts.wgsl"),
         include_str!("gpu/exposure.wgsl"),
         include_str!("gpu/develop.wgsl")

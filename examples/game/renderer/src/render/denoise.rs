@@ -6,7 +6,7 @@ use distributed_game_denoiser::{
     ShadowDenoiser, ShadowInputs, ShadowOptions, Size,
 };
 use distributed_game_three::{
-    gpu::{GpuApp, GpuError, PhotoPass},
+    gpu::{GpuApp, GpuError, PhotoPass, ReflectionFrame},
     three_rs_wasm::{
         camera::PerspectiveCamera,
         math::{Matrix4, Vector3},
@@ -24,6 +24,18 @@ struct Light {
     cut: bool,
     first_person: bool,
     mode: u8,
+    route: ReflectionRoute,
+}
+
+/// The planned film owns the reflected contribution when its stage reaches
+/// the final image. Legacy photography has its own standalone composite.
+#[derive(Clone, Copy, Default, PartialEq)]
+#[repr(u8)]
+pub(super) enum ReflectionRoute {
+    #[default]
+    Disabled,
+    Standalone,
+    Transport,
 }
 
 #[derive(Default)]
@@ -52,11 +64,18 @@ impl Controls {
         });
     }
     /// The house is that of climate.wgsl: where its walls are, and its roof.
-    pub fn update(&self, sun: Vector3, wet: f32, house: [[f32; 4]; 2], first_person: bool) {
+    pub fn update(
+        &self,
+        sun: Vector3,
+        house: [[f32; 4]; 2],
+        first_person: bool,
+        route: ReflectionRoute,
+    ) {
         let mut light = self.0.get();
         light.house = house;
-        light.sun = [sun.x as f32, sun.y as f32, sun.z as f32, wet.clamp(0., 1.)];
-        light.cut |= light.first_person != first_person;
+        light.sun = [sun.x as f32, sun.y as f32, sun.z as f32, 0.];
+        light.cut |= light.first_person != first_person || light.route != route;
+        light.route = route;
         light.first_person = first_person;
         self.0.set(light);
     }
@@ -139,7 +158,11 @@ impl Rays {
         let renderer = gpu.renderer();
         let device = &renderer.device;
         // Both forms of textureLoad use index zero (mip or MSAA sample).
-        let source = include_str!("denoise.wgsl");
+        let source = format!(
+            "{}\n{}",
+            distributed_game_three::material::MATERIAL_GUIDE_WGSL,
+            include_str!("denoise.wgsl")
+        );
         let shader = if gpu.depth_samples() == 1 {
             source
                 .replace("texture_depth_multisampled_2d", "texture_depth_2d")
@@ -229,6 +252,23 @@ impl PhotoPass for Rays {
         self.jitter = offset;
     }
 
+    fn reflection_frame(&self) -> Option<ReflectionFrame<'_>> {
+        let light = self.light.get();
+        if light.route != ReflectionRoute::Transport {
+            return None;
+        }
+        let images = self.images.as_ref()?;
+        Some(ReflectionFrame {
+            radiance: if light.mode == 2 {
+                &images.radiance
+            } else {
+                self.reflection.output()?
+            },
+            raw: &images.radiance,
+            surface: &images.normal,
+        })
+    }
+
     fn apply(
         &mut self,
         r: &Renderer,
@@ -288,7 +328,12 @@ impl PhotoPass for Rays {
         params[12] = world.w_axis.as_vec4().to_array();
         params[12][3] = (self.frame % 1024) as f32;
         params[13] = light.sun;
-        params[14] = [camera.near as f32, camera.far as f32, 0., 0.];
+        params[14] = [
+            camera.near as f32,
+            camera.far as f32,
+            light.route as u8 as f32,
+            0.,
+        ];
         params[15..].copy_from_slice(&light.house);
         r.queue
             .write_buffer(&self.params, 0, bytemuck::cast_slice(&params));
@@ -359,6 +404,7 @@ impl PhotoPass for Rays {
                     (8, &images.depth),
                     (9, &images.motion),
                     (10, &images.rough),
+                    (13, &images.visibility),
                 ],
             );
             // trace emits full visibility and combine applies zero shadow
@@ -380,22 +426,34 @@ impl PhotoPass for Rays {
                 self.shadow.reset_history();
                 &images.visibility
             };
-            self.reflection
-                .encode(
-                    &mut encoder,
-                    ReflectionInputs {
-                        radiance: &images.radiance,
-                        hit_distance: &images.hit,
-                    },
-                    images.guides(),
-                    camera,
-                )
-                .map_err(fail)?;
-            (shadow, self.reflection.output().expect("encoded"))
+            let reflection = if light.route != ReflectionRoute::Disabled {
+                self.reflection
+                    .encode(
+                        &mut encoder,
+                        ReflectionInputs {
+                            radiance: &images.radiance,
+                            hit_distance: &images.hit,
+                        },
+                        images.guides(),
+                        camera,
+                    )
+                    .map_err(fail)?;
+                self.reflection.output().expect("encoded")
+            } else {
+                self.reflection.reset_history();
+                &images.radiance
+            };
+            (shadow, reflection)
         };
         let group = bind(
             &self.combine.get_bind_group_layout(0),
-            &[(7, &images.normal), (11, shadow), (12, reflection)],
+            &[
+                (7, &images.normal),
+                (11, shadow),
+                (12, reflection),
+                (13, &images.visibility),
+                (14, &images.radiance),
+            ],
         );
         {
             let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {

@@ -1,6 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { QualitySamples, costsForBudget, denoiseOverride, filmName, initialTier, liveDenoising, liveRenderStyle, renderStyle } from '../src/mobpit/render-quality.ts';
+import { QualitySamples, costsForBudget, denoiseOverride, filmName, initialTier, liveDenoising, liveRenderStyle, liveSampling, renderStyle } from '../src/mobpit/render-quality.ts';
+
+test('only live tiered Habitats negotiates TAA, preserving explicit sampling and low settings', () => {
+	for (const [params, habitats, saved, expected] of [
+		['', true, null, 'auto'], ['', false, null, 'off'], ['', true, 'low', 'off'],
+		['temporal=typo', true, 'high', 'auto'], ['quality=legacy', true, null, 'off'],
+		['temporal=off', true, 'ultra', 'off'], ['temporal=upscale', true, null, 'upscale'],
+		['temporal=native', true, 'low', 'native'], ['inspect=motion', true, null, 'native']
+	]) {
+		const query = new URLSearchParams(params);
+		assert.equal(liveSampling(query, liveRenderStyle(query, saved), habitats), expected);
+	}
+	assert.equal(renderStyle(new URLSearchParams()).temporal, 'off');
+});
 
 test('ray filters follow the screen budget and queue until explicitly overridden', () => {
 	for (const [query, tier, software, busy, expected] of [

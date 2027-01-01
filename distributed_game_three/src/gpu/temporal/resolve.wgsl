@@ -2,11 +2,14 @@
 // the moving reconstruction kernel follow Three.js r187 TRAA/TAAU and
 // three-rs-wasm e66d38c. See the MIT notice at the end of this file.
 //
-// The resolve and camera pass share the first two fields of CameraMotion.
+// Prefix of CameraMotion shared by reconstruction and the presentation lens.
 struct ResolveView {
     current_from_previous: mat4x4f,
     // UV offsets to the jittered depth buffers, current then previous.
     depth_offset: vec4f,
+    // Shutter fraction, focal distance, aperture at 1080p, output scale.
+    lens: vec4f,
+    inverse_clip: vec4f,
 }
 @group(0) @binding(0) var<uniform> view: ResolveView;
 @group(0) @binding(1) var color: texture_2d<f32>;
@@ -129,6 +132,52 @@ fn response(c: vec3f) -> f32 {
     let a = amount * response(sample_color.rgb);
     let b = (1. - amount) * response(retained.rgb);
     return (a * sample_color + b * retained) / (a + b);
+}
+
+// The lens reads the clean result through the history binding. Its output
+// is presented once, so neither the aperture nor the shutter can feed back.
+fn inverse_distance(p: vec2i) -> f32 {
+    return mix(view.inverse_clip.x, view.inverse_clip.y, textureLoad(depth, p, 0));
+}
+
+@fragment fn photograph(@builtin(position) pixel: vec4f) -> @location(0) vec4f {
+    let size = vec2f(textureDimensions(history));
+    let scene = vec2f(textureDimensions(depth));
+    let last = vec2i(scene) - 1;
+    let uv = pixel.xy / size;
+    let sample_uv = uv + view.depth_offset.xy;
+    let p = clamp(vec2i(sample_uv * scene), vec2i(0), last);
+    let center = textureLoad(history, vec2i(pixel.xy), 0);
+    let velocity = textureLoad(motion, p, 0);
+    // Unjittered NDC displacement, with hard rejections at cuts and reveals.
+    let trail = velocity.xy * vec2f(.5, -.5) * size * view.lens.x;
+    let travel = length(trail);
+    let scale = view.lens.w;
+    let shutter = select(vec2f(0.), trail * min(1., 6. * scale / max(travel, .001)),
+                         velocity.z >= .5 && travel > .8);
+    if view.lens.z == 0. && dot(shutter, shutter) < .64 { return center; }
+    let z = inverse_distance(p);
+    // The focal band covers both speakers and the subject's face and hands.
+    let defocus = abs(1. - z * view.lens.y);
+    let radius = view.lens.z * scale * clamp((defocus - .16) / .84, 0., 1.);
+    if radius < .5 && dot(shutter, shutter) < .64 { return center; }
+    var total = center.rgb;
+    var weight = 1.;
+    // Stratify the exposure along the velocity. The disc adds a second
+    // dimension only during portraits. Reject unrelated depth layers.
+    const disc = array<vec2f, 8>(
+        vec2f(.19, .11), vec2f(-.39, .25), vec2f(.13, -.53), vec2f(.31, .62),
+        vec2f(-.71, -.29), vec2f(.82, -.21), vec2f(-.48, .79), vec2f(-.19, -.95));
+    for (var i = 0; i < 8; i++) {
+        let delta = (disc[i] * radius + (f32(i) / 7. - .5) * shutter) / size;
+        let q = clamp(vec2i((sample_uv + delta) * scene), vec2i(0), last);
+        let tap = inverse_distance(q);
+        let difference = abs(tap - z) / max(max(tap, z), .02);
+        let w = 1. - smoothstep(.06, .18, difference);
+        total += textureSampleLevel(history, linear_sampler, uv + delta, 0.).rgb * w;
+        weight += w;
+    }
+    return vec4f(total / weight, center.a);
 }
 
 // MIT License

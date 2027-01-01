@@ -122,9 +122,9 @@ async fn lit(
     };
     let program = ShaderProgram::with_surface(
         gpu.renderer(),
-        &source,
+        &graphics::guide_surface(&source),
         surface,
-        room_air(software),
+        &graphics::guide_output(room_air(software)),
         &lights,
         &[],
     )

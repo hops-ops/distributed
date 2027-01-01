@@ -1309,9 +1309,9 @@ pub(super) async fn looks(
     let program = async |made: &str, facade: bool| {
         ShaderProgram::with_surface(
             gpu.renderer(),
-            &format!("const FACADE:bool={facade};\n{source}{made}"),
+            &graphics::guide_surface(&format!("const FACADE:bool={facade};\n{source}{made}")),
             &surface,
-            AIR,
+            &graphics::guide_output(AIR),
             &lit,
             &[],
         )

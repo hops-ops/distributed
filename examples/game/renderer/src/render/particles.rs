@@ -59,8 +59,8 @@ pub(super) struct Particles {
 impl Particles {
     pub async fn new(gpu: &GpuApp) -> Result<Self, String> {
         let (program, light) = futures_util::try_join!(
-            ShaderProgram::new(gpu.renderer(), include_str!("particles.wgsl"), &[]),
-            ShaderProgram::new(gpu.renderer(), include_str!("bolt.wgsl"), &[]),
+            palette_shader(gpu, include_str!("particles.wgsl"), &[]),
+            palette_shader(gpu, include_str!("bolt.wgsl"), &[]),
         )
         .map_err(|e| e.to_string())?;
         Ok(Self {

@@ -6,5 +6,5 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let edge=smoothstep(mix(.93,.72,left),.97,s.uv.y)*(1.-smoothstep(.975,1.,s.uv.y));
     let ends=1.-smoothstep(.45,1.,abs(2.*s.uv.x-1.));
     let day=clamp(climate.sun.w+climate.optics.w*.40,.12,1.);
-    return vec4(vec3(.78,.86,.90)*day,.38*left*edge*ends);
+    return palette_output(vec4(vec3(.78,.86,.90)*day,.38*left*edge*ends));
 }

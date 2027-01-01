@@ -98,6 +98,60 @@ passes once while the room keeps running. The selector becomes available
 again when preparation finishes. A recording that switches to a higher
 screen budget prepares the passes before playback.
 
+### On-foot camera
+
+Select **B → Play & sound → Camera** to change the framing. Share a view
+by copying its URL. The vertical field of view stays at 0.93 radians
+(53.3°) on foot. A wider viewport reveals more of the street on both
+sides. The table gives the projection of an upright character on level
+ground at the camera's follow point, with a clear view.
+
+| Camera | Boom | Eye height | Downward pitch | Right offset | Height of a 1.8 m character |
+|---|---:|---:|---:|---:|---:|
+| `camera=exploration` (default), standing or walking | 2.85 m | 1.79 m | 7.7° | 35 cm | 59.6% |
+| Exploration, sustained run | 3.10 m | 1.83 m | 7.7° | 38 cm | 55.0% |
+| `camera=combat` | 5.6 m | 2.26 m | 10.3° | 38 cm | 30.8% |
+| `camera=overview` | 12.8 m | 4.35 m | 16.3° | centred | 13.5% |
+
+The camera eases between presets. Exploration responds to the player's
+speed in metres per second. Its boom stays at 2.85 m through a 2.5 m/s
+walk, then eases to 3.10 m at full running speed (5 m/s). Follow
+smoothing and movement anticipation leave the player about 10 cm ahead
+of the follow point on a straight run away from the camera. In a 30 fps
+run this puts a 1.8 m subject at 53.3% of screen height. Dragging
+controls the orbit angle. Wheel zoom takes ownership of the radius until
+a preset is selected again. Zooming inward allows deliberate close-ups
+as near as 1.95 m in Exploration, with gradual depth of field below 2.78 m.
+The ordinary walking and running camera keeps scenery in focus. The
+shoulder camera leads movement by up to 28 cm and pulls in beside
+standing walls. Reduced motion snaps to a stable preset radius and
+removes the lead. The low, centred `camera=close` framing remains
+available for terrain demos. Replays store the framing and zoom state
+with the orbit and accept both eight-value and historical fifteen-value
+camera samples.
+
+### Light and movement at street level
+
+In cinematic Habitats, Vesper skin and clothing receive a cooler sky and
+less light from the ground. Four samples around the feet in the wide
+shadow map pick up reflected sunlight from exposed pavement. The room
+and canopy masks attenuate this outdoor contribution. Folds on the
+game shirt follow its sewn pattern and arm motion. The fitting room
+keeps its studio lights and fine mesh.
+
+Coppercross streets use a common pattern for wear, roughness and water.
+Rain gathers in low patches beside the kerb and drains at the grates.
+In meadows the blades and the ground share a density pattern so gaps
+reveal soil. Check both with the game clock held steady when comparing
+changes to materials.
+
+On foot, nearby sidewalk residents can turn toward a passerby, nod or
+check the road while waiting. Only the closest twelve retained residents
+and the local player take part. These poses leave routes, collisions and
+the network state unchanged. Reduced motion disables them.
+
+### Rendering options
+
 [Inspect the meadow](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.2.-7&grass=lush&camera=close&profile=gpu&record=1)
 or add the following query parameters to a WebGPU view. Use the same
 rendering options on the offline viewer.
@@ -107,12 +161,12 @@ rendering options on the offline viewer.
 | `quality=auto` | Live default. Starts at High on hardware or Low on software. Adjusts geometry, local lights, shadows and screen effects independently. A replay follows the captured budget decisions. Reference clips hold the starting tier. |
 | `quality=low` | Up to 64 local lights. Wide 1024 shadow map, exposure and tone mapping. Skips bloom, contacts and secondary light transport. |
 | `quality=medium` | Up to 192 lights. Wide 2048 shadow map, contacts, bloom, diffuse bounce and air sampled at one quarter of each scene dimension. |
-| `quality=high` | Up to 512 lights. Adds detailed shadows and wet reflections. Lighting samples at one third of each dimension. |
+| `quality=high` | Up to 512 lights. Adds detailed shadows, material reflections and lens effects with temporal sampling. Lighting samples at one third of each dimension. |
 | `quality=ultra` | Up to 4096 lights. Longer reflection traces. Lighting samples at half of each dimension. |
 | `denoise=on`, `off` or `raw` | Force filtered contact and reflection rays, skip them or show noisy rays. Live Habitats enables filtering on unconstrained hardware at High or Ultra screen quality. Replay follows recorded switches. Synthetic clips start with it off unless requested. |
 | `quality=legacy` | Original photographic finish in the current build. Geometry and local lighting still use the new implementation. Use an actual earlier build for a performance baseline. |
-| `temporal=off` | Default 4× spatial MSAA. |
-| `temporal=native` | Jittered temporal antialiasing at the budgeted output resolution. |
+| `temporal=off` | 4× spatial MSAA. Default for software, Low or legacy starts, Grid and the airfield. |
+| `temporal=native` | Jittered temporal antialiasing at the budgeted output resolution. Default for live Habitats on hardware at Auto, Medium, High and Ultra. |
 | `temporal=upscale` | Jittered scene at 75% on each axis, resolved to the full budgeted output. |
 | `inspect=motion` | Motion vectors. Selects native temporal sampling if disabled. |
 | `inspect=depth`, `normals`, `indirect`, `reflection`, `air`, `probes`, `obscurance`, `bloom`, `exposure`, `radiance` | Isolate one photographic stage in Habitats. `inspect=final` restores the photograph. |
@@ -134,17 +188,35 @@ budget before sacrificing shadow detail. Without timestamps it tries reducing
 screen effects first and then checks whether the scene is still overloaded.
 Fixed tiers never use this controller.
 
-Mob Pit keeps its existing colour palette. Some materials such as
-[grass](../src/render/grass/shade.wgsl) apply a display curve before the
-photographic passes. Treat the radiance inspector as the actual source
-colours. It can include those curves alongside linear light.
+Tiered Habitats on hardware combines scene-linear HDR, then applies a
+filmic curve, sRGB conversion and a subtle colour grade at display time.
+Grass, characters and sky preserve their linear lighting. Procedural
+materials authored in display colours decode their palette at the
+material boundary. The radiance inspector shows the input to development.
+The lighting passes use alpha for strand coverage and material properties.
+Development writes an opaque frame so a saved replay shows the same hair
+and fine detail as the WebGPU canvas.
+Sky access at the camera drives gradual eye adaptation under cover. A
+camera cut resets the exposure and reduced motion uses fixed gain.
 
-The photographic passes apply to Habitats. Grid and the airfield have
-their own lighting. A dry day omits wet reflections. The reflection
-inspection shows the wet contribution at four times brightness. It stays
-black on dry or fully sheltered ground. The submerged and
-temple views keep their original lighting. Roof access limits wetness in
-interiors. Wet reflections fade at the edge of the local probe grid.
+Roughness and metalness guide both the reflection filter and the mix with
+probe and sky light. Polished surfaces reflect on dry days. Shelter
+limits additional wetness. Reflection inspection shows the contribution
+at four times brightness. When filtered rays are active, the lighting pass
+uses the denoised hits instead of tracing a second set.
+
+Sampling is selected when the device opens. Live recordings store the
+resolved mode and replays honour it. At High and Ultra, the temporal
+resolve leaves a clean history and uses the retired colour target for a
+depth-aware lens pass. The shutter covers up to 5 ms of motion, bounded
+to six pixels at 1080p. Deliberate close zoom, companion portraits and
+two-subject greetings bring the background out of focus. A dialogue host
+can call `window.mobpit.setConversationFocus(entityKey)` to follow the
+speaker's face and call it without an argument to release focus. The cue
+travels with the pose in a recording. A wall shortening
+the boom alone never triggers this. First person, reduced motion and
+diagnostic views bypass the lens. The airfield retains its own shutter.
+
 On software adapters, the final pass gathers exposure and glow directly
 from the resolved image. It skips the intermediate brightness and bloom
 textures. A compact view at Low also skips compiling the extra lighting

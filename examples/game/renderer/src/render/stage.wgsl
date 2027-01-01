@@ -22,6 +22,9 @@ fn grain_turn()->f32{return stage.turn.x;}
 fn whisker(hair:u32)->vec3<f32>{return whiskers[hair].xyz;}
 fn evening()->f32{return 0.;}
 fn indoors(p:vec3<f32>)->f32{return 0.;}
+fn cinematic()->bool {return false;}
+fn palette_radiance(c:vec3<f32>)->vec3<f32>{return c;}
+fn of_room_linear(c:vec4<f32>)->vec4<f32>{return c;}
 fn of_room(c:vec4<f32>)->vec4<f32>{return c;}
 fn vanished(p:vec3<f32>)->bool{return false;}
 // A lamp two metres away gives the feet less than the face, and the paper behind less again:

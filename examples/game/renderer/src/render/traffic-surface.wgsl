@@ -73,6 +73,7 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
             let street=2.2*across(normalize(way+vec3(bent,0.,bent)),1.)*(1.-.45*near*smoothstep(.36,.5,abs(bent)));
             m.emissive=mix(m.emissive,street,indoors(s.position-.15*way));
             m.roughness=.10;
+            material_reflection_owned=true;
             return m;
         }
         return without_sky(s,m,.48);
@@ -139,6 +140,7 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
         var inside=vec3(0.);
         if u.custom[11].z<.5 { inside=cabin(panel,way,truck); }
         m.emissive=(inside*shade+environment*sheen(facing,2.3)+sun*.37)*seal;
+        material_reflection_owned=true;
         // Rear demister filaments fade before they become subpixel noise.
         if !truck && panel.x<-.91 && abs(panel.z)<.566 {
             let wire=1.-smoothstep(.022,.076,abs(fract(10.*h)-.5));

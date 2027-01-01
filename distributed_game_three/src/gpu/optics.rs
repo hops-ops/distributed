@@ -5,7 +5,8 @@ use std::rc::Rc;
 
 use super::{
     photo::{flat, gpu_error, Pool, FORMAT},
-    GpuApp, GpuError, GpuNode, Light, NodeKind, PassLabels, RenderTarget, Renderer, Scene, Vector3,
+    GpuApp, GpuError, GpuNode, Light, NodeKind, PassLabels, ReflectionFrame, RenderTarget,
+    Renderer, Scene, Vector3,
 };
 use crate::{
     film::{shaders, Atmosphere, Film, Image, Pass, Shot},
@@ -173,6 +174,7 @@ pub(super) struct Transport {
     shadow: Option<wgpu::Texture>,
     revision: u64,
     bindings: [Option<usize>; 6],
+    external: Option<[wgpu::Texture; 3]>,
 }
 
 pub(super) struct View<'a> {
@@ -182,6 +184,7 @@ pub(super) struct View<'a> {
     pub lens: &'a PerspectiveCamera,
     pub jitter: [f32; 2],
     pub early_contacts: bool,
+    pub external: Option<ReflectionFrame<'a>>,
     pub renderer: &'a Renderer,
     pub target: &'a RenderTarget,
     pub pool: &'a Pool,
@@ -251,7 +254,7 @@ impl Transport {
                 renderer,
                 FORMAT,
                 shaders::REFLECTION,
-                &[field, none, none],
+                &[field, none, none, none, none, none],
             )
             .await
             .map_err(gpu_error)?,
@@ -276,6 +279,7 @@ impl Transport {
             sampler,
             revision: 0,
             bindings: [None; 6],
+            external: None,
         })
     }
 
@@ -319,7 +323,15 @@ impl Transport {
         // when the graph includes contact shading during reconstruction.
         let needed = |name| name != Image::Open || (view.early_contacts && shot.has(Pass::Surface));
         let bindings = names.map(|name| shot.plan.slot(name).filter(|_| needed(name)));
-        if self.revision != pool.revision() || self.bindings != bindings {
+        let external = view.external.as_ref().map(|frame| {
+            [
+                frame.radiance.clone(),
+                frame.raw.clone(),
+                frame.surface.clone(),
+            ]
+        });
+        let pool_changed = self.revision != pool.revision() || self.bindings != bindings;
+        if pool_changed || self.external != external {
             let [tiles, spans, bounce, gloss, air, contacts] = names.map(|name| {
                 let target = if needed(name) {
                     pool.get(shot, name)
@@ -328,14 +340,27 @@ impl Transport {
                 };
                 (&target.view, &self.sampler)
             });
+            let external_views = external.as_ref().map(|textures| {
+                textures
+                    .each_ref()
+                    .map(|texture| texture.create_view(&Default::default()))
+            });
+            let [filtered, raw, surface] = external_views
+                .as_ref()
+                .map_or([(&pool.empty.view, &self.sampler); 3], |views| {
+                    views.each_ref().map(|texture| (texture, &self.sampler))
+                });
             self.reflection
-                .set_textures(renderer, &[field, tiles, spans])
+                .set_textures(renderer, &[field, tiles, spans, filtered, raw, surface])
                 .map_err(gpu_error)?;
-            self.combine
-                .set_textures(renderer, &[bounce, gloss, air, contacts])
-                .map_err(gpu_error)?;
+            if pool_changed {
+                self.combine
+                    .set_textures(renderer, &[bounce, gloss, air, contacts])
+                    .map_err(gpu_error)?;
+            }
             self.revision = pool.revision();
             self.bindings = bindings;
+            self.external = external;
         }
         Ok(())
     }
@@ -426,7 +451,13 @@ impl Transport {
         rows[9] = self.first;
         rows[10] = [
             f32::from(shot.has(Pass::Indirect)),
-            f32::from(shot.has(Pass::Reflection)),
+            if !shot.has(Pass::Reflection) {
+                0.
+            } else if view.external.is_some() {
+                2.
+            } else {
+                1.
+            },
             f32::from(shot.has(Pass::Air)),
             shot.film.reduction() as f32,
         ];
@@ -460,6 +491,7 @@ impl Transport {
             return Ok(());
         }
         let params = self.parameters(&view)?;
+        let external = view.external.is_some();
         let View {
             shot,
             target,
@@ -472,6 +504,9 @@ impl Transport {
             let (label, pass) = match step.pass {
                 Pass::Surface => ("Surface", &mut self.surface),
                 Pass::Tiles | Pass::Spans => {
+                    if external {
+                        continue;
+                    }
                     labels.mark("Depth hierarchy");
                     self.ranges.parameters[0][0] = f32::from(step.pass == Pass::Tiles);
                     self.ranges
