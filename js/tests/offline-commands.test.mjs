@@ -214,6 +214,19 @@ test('a page that has just begun knows nobody, and its command is refused as wit
 	assert.deepEqual(kept(world).map(({ input }) => input.title), ['ONE', 'TWO']);
 });
 
+test('so does one that shows a copy, once its credential is another', async () => {
+	const { world } = await left(['todo.rename', ONE]);
+	const page = opened(world);
+	await world.advance(SAVED);
+	assert.deepEqual(titles(page), ['ONE', OLD[1]]);
+	page.replica.invalidateAuthorization();
+	page.issue('todo.rename', TWO);
+	await world.advance(SAVED);
+	assert.deepEqual([...page.outcomes.values()], ['REPLICA_COMMAND_AUTHORITY_UNAVAILABLE']);
+	assert.doesNotMatch(JSON.stringify(page.shown('tasks')), /ada|ONE/);
+	assert.deepEqual(kept(world).map(({ input }) => input.title), ['ONE']);
+});
+
 test('a page that reads the disk as the answer comes does not show the prediction again', async () => {
 	// Rejected, which is recorded, and refused, which leaves it to its user.
 	for (const fails of [undefined, () => 'FORBIDDEN']) {
