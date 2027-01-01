@@ -274,6 +274,31 @@ async fn a_folder_of_ben_wakes_no_page_of_ann() {
     }
 }
 
+/// However fast her own rows change.
+#[tokio::test(start_paused = true)]
+async fn a_read_is_answered_at_once_every_25_ms_at_most() {
+    let scene = of_folders(&Scene::new(Vec::new()));
+    let log = Log::default();
+    let Work::Real(real) = scene.real("owner", "ann", "{ folders { name } }", Duration::ZERO)
+    else {
+        unreachable!("it is a real one");
+    };
+    let real = Real {
+        log: Arc::clone(&log),
+        ..real
+    };
+    let mut ann = scene.follow("ann", Work::Real(real));
+    ann.next().await.unwrap().unwrap();
+    tokio::spawn(async move { while ann.next().await.is_some() {} });
+    lock(&log).clear();
+    for number in 0..500 {
+        scene.commit(vec![folder("a1", "ann", &number.to_string())]);
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    let executed = lock(&log).len();
+    assert!((18..=21).contains(&executed), "{executed} in 500 ms");
+}
+
 /// Ann asks for folders by a column of their papers that has no index. Ben's
 /// papers are denied to her by themselves, and each commit to one wakes her read.
 const BY_TITLE: &str = r#"{ folders(where: { _and: [ALWAYS], _or: [{ name: { _neq: "" } }, { papers: { title: { _eq: "x" } } }] }) { name } }"#;
