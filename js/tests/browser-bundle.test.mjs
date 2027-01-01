@@ -88,6 +88,7 @@ test('only an application that opts in pays for offline use', async () => {
 	// with the order across stores, a bound on the disk's answers and one on the commands,
 	// and 31,816 once the same user in another organization was another session. 33,512
 	// since a command stays in the session it was issued in whatever it waits for, in the
-	// order of issue, and a page knows which rows it has left on the disk.
+	// order of issue, and a page knows which rows it has left on the disk. 33,261 since the
+	// command runtime, and not the store, keeps that order.
 	assert.ok(opted - without < 33_550, `offline use adds ${opted - without} bytes`);
 });

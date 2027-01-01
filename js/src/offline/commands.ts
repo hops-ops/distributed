@@ -134,10 +134,6 @@ class Entry {
  * The commands that are kept until the server has recorded an answer to them.
  * `index.ts` states the rules.
  *
- * Each is on the disk before it is sent, and sent when it is the first there. The
- * ledger of the server runs a command id once, and repeats its answer, so to send
- * one again is always safe, and the way to learn what became of it.
- *
  * While a command waits, the command runtime holds it as one that it is about to
  * send (`keep`). If its preparation ends before it is answered, for the authority
  * ended under which it was prepared, it is prepared again (`prepare`), from the call

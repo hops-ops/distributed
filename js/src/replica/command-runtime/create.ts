@@ -1344,10 +1344,9 @@ export function createReplicaCommandRuntime<
 		};
 		const failed = (
 			code: ReplicaCommandRuntimeErrorCode,
-			cause?: unknown,
-			recovery?: ReplicaCommandRecoveryReceipt<TOutput>
+			more?: ConstructorParameters<typeof ReplicaCommandRuntimeError>[1]
 		): ReplicaCommandRuntimeError =>
-			new ReplicaCommandRuntimeError(code, { commandId: prepared.commandId, cause, recovery });
+			new ReplicaCommandRuntimeError(code, { ...more, commandId: prepared.commandId });
 		command.input = prepared.input;
 		command.rows = preparedDispatchKeys(prepared);
 		const before = command.sent;
@@ -1381,12 +1380,17 @@ export function createReplicaCommandRuntime<
 		} catch (error) {
 			const current = !disposed && stillCurrent(authority);
 			if (current && attempts > 0) {
-				throw failed('REPLICA_COMMAND_TRANSPORT_AMBIGUOUS', error, recoveryForRetainedLayer(true));
+				throw failed('REPLICA_COMMAND_TRANSPORT_AMBIGUOUS', {
+					cause: error,
+					recovery: recoveryForRetainedLayer(true)
+				});
 			}
 			rejectUnmanagedLayer(prepared.commandId);
-			if (disposed) throw failed('REPLICA_COMMAND_DISPOSED', error);
+			if (disposed) throw failed('REPLICA_COMMAND_DISPOSED', { cause: error });
 			if (attempts === 0 && error instanceof ReplicaCommandRuntimeError) throw error;
-			throw failed(current ? 'REPLICA_COMMAND_ABORTED' : 'REPLICA_COMMAND_SCOPE_INVALIDATED', error);
+			throw failed(current ? 'REPLICA_COMMAND_ABORTED' : 'REPLICA_COMMAND_SCOPE_INVALIDATED', {
+				cause: error
+			});
 		} finally {
 			requestSignals.dispose();
 		}
@@ -1414,7 +1418,7 @@ export function createReplicaCommandRuntime<
 				: undefined;
 			const foreign = session !== undefined && replica[replicaCommandSession]?.(session) === false;
 			if (command.sent > 0) {
-				throw failed('REPLICA_COMMAND_TRANSPORT_AMBIGUOUS', undefined, recoveryForRetainedLayer(true));
+				throw failed('REPLICA_COMMAND_TRANSPORT_AMBIGUOUS', { recovery: recoveryForRetainedLayer(true) });
 			}
 			// It did not run, so there is nothing to ask for either.
 			if (foreign) throw failed('REPLICA_COMMAND_PROTOCOL_INVALID');
@@ -1438,20 +1442,13 @@ export function createReplicaCommandRuntime<
 				);
 			} catch (error) {
 				revalidateInBackground(prepared, authority);
-				throw new ReplicaCommandRuntimeError(
-					'REPLICA_COMMAND_PROTOCOL_INVALID',
-					{
-						commandId: prepared.commandId,
-						cause: error,
-						recovery: recoveryForRetainedLayer()
-					}
-				);
+				throw failed('REPLICA_COMMAND_PROTOCOL_INVALID', {
+					cause: error,
+					recovery: recoveryForRetainedLayer()
+				});
 			}
 			rejectUnmanagedLayer(prepared.commandId);
-			throw new ReplicaCommandRuntimeError('REPLICA_COMMAND_REJECTED', {
-				commandId: prepared.commandId,
-				cause: new Error(rejection.message)
-			});
+			throw failed('REPLICA_COMMAND_REJECTED', { cause: new Error(rejection.message) });
 		}
 
 		let distributed: DistributedProtocolEnvelope;
@@ -1463,59 +1460,39 @@ export function createReplicaCommandRuntime<
 			);
 		} catch (error) {
 			revalidateInBackground(prepared, authority);
-			throw new ReplicaCommandRuntimeError(
-				'REPLICA_COMMAND_PROTOCOL_INVALID',
-				{
-					commandId: prepared.commandId,
-					cause: error,
-					recovery: recoveryForRetainedLayer()
-				}
-			);
+			throw failed('REPLICA_COMMAND_PROTOCOL_INVALID', {
+				cause: error,
+				recovery: recoveryForRetainedLayer()
+			});
 		}
 
 		const metadata = distributed.command!;
 		if (metadata.state === 'rejected') {
 			rejectUnmanagedLayer(prepared.commandId);
-			throw new ReplicaCommandRuntimeError('REPLICA_COMMAND_REJECTED', {
-				commandId: prepared.commandId,
-				state: metadata.state
-			});
+			throw failed('REPLICA_COMMAND_REJECTED', { state: metadata.state });
 		}
 		if (metadata.state === 'expired') {
 			rejectUnmanagedLayer(prepared.commandId);
 			revalidateInBackground(prepared, authority);
-			throw new ReplicaCommandRuntimeError(
-				'REPLICA_COMMAND_PROJECTION_FAILED',
-				{ commandId: prepared.commandId, state: metadata.state }
-			);
+			throw failed('REPLICA_COMMAND_PROJECTION_FAILED', { state: metadata.state });
 		}
 		if (metadata.state === 'unknown' || metadata.state === 'in_progress') {
 			statusTracker.state = metadata.state;
 			statusTracker.metadata = metadata;
-			throw new ReplicaCommandRuntimeError(
-				'REPLICA_COMMAND_OUTCOME_PENDING',
-				{
-					commandId: prepared.commandId,
-					state: metadata.state,
-					recovery: recoveryForRetainedLayer(true)
-				}
-			);
+			throw failed('REPLICA_COMMAND_OUTCOME_PENDING', {
+				state: metadata.state,
+				recovery: recoveryForRetainedLayer(true)
+			});
 		}
 		if (metadata.state === 'projection_failed') {
 			rejectUnmanagedLayer(prepared.commandId);
 			revalidateInBackground(prepared, authority);
-			throw new ReplicaCommandRuntimeError(
-				'REPLICA_COMMAND_PROJECTION_FAILED',
-				{ commandId: prepared.commandId, state: metadata.state }
-			);
+			throw failed('REPLICA_COMMAND_PROJECTION_FAILED', { state: metadata.state });
 		}
 		if ((result.errors?.length ?? 0) > 0) {
 			rejectUnmanagedLayer(prepared.commandId);
 			revalidateInBackground(prepared, authority);
-			throw new ReplicaCommandRuntimeError(
-				'REPLICA_COMMAND_PROTOCOL_INVALID',
-				{ commandId: prepared.commandId }
-			);
+			throw failed('REPLICA_COMMAND_PROTOCOL_INVALID');
 		}
 
 		let output: TOutput;
@@ -1528,14 +1505,10 @@ export function createReplicaCommandRuntime<
 		} catch (error) {
 			rejectUnmanagedLayer(prepared.commandId);
 			revalidateInBackground(prepared, authority);
-			throw new ReplicaCommandRuntimeError(
-				'REPLICA_COMMAND_PROTOCOL_INVALID',
-				{
-					commandId: prepared.commandId,
-					cause: error,
-					...(statusArtifact === undefined ? {} : { recovery })
-				}
-			);
+			throw failed('REPLICA_COMMAND_PROTOCOL_INVALID', {
+				cause: error,
+				recovery: statusArtifact && recovery
+			});
 		}
 		/*
 		 * Ship contract: Atomic seals from the atomic GraphQL row +
@@ -1555,14 +1528,10 @@ export function createReplicaCommandRuntime<
 			} catch (error) {
 				rejectUnmanagedLayer(prepared.commandId);
 				revalidateInBackground(prepared, authority);
-				throw new ReplicaCommandRuntimeError(
-					'REPLICA_COMMAND_PROTOCOL_INVALID',
-					{
-						commandId: prepared.commandId,
-						cause: error,
-						...(statusArtifact === undefined ? {} : { recovery })
-					}
-				);
+				throw failed('REPLICA_COMMAND_PROTOCOL_INVALID', {
+					cause: error,
+					recovery: statusArtifact && recovery
+				});
 			}
 		}
 		let projected:
@@ -1572,14 +1541,10 @@ export function createReplicaCommandRuntime<
 			if (metadata.state !== 'atomic') {
 				statusTracker.state = metadata.state;
 				statusTracker.metadata = metadata;
-				throw new ReplicaCommandRuntimeError(
-					'REPLICA_COMMAND_OUTCOME_PENDING',
-					{
-						commandId: prepared.commandId,
-						state: metadata.state,
-						recovery: recoveryForRetainedLayer(true)
-					}
-				);
+				throw failed('REPLICA_COMMAND_OUTCOME_PENDING', {
+					state: metadata.state,
+					recovery: recoveryForRetainedLayer(true)
+				});
 			}
 			try {
 				confirmDirectProjection(replica, prepared, output, metadata);
@@ -1587,14 +1552,10 @@ export function createReplicaCommandRuntime<
 			} catch (error) {
 				rejectUnmanagedLayer(prepared.commandId);
 				revalidateInBackground(prepared, authority);
-				throw new ReplicaCommandRuntimeError(
-					'REPLICA_COMMAND_PROTOCOL_INVALID',
-					{
-						commandId: prepared.commandId,
-						cause: error,
-						...(statusArtifact === undefined ? {} : { recovery })
-					}
-				);
+				throw failed('REPLICA_COMMAND_PROTOCOL_INVALID', {
+					cause: error,
+					recovery: statusArtifact && recovery
+				});
 			}
 			statusTracker.state = metadata.state;
 			statusTracker.metadata = metadata;
