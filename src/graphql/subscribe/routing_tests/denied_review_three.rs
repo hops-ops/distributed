@@ -404,6 +404,34 @@ async fn a_page_from_an_offset_up_to_4096_does_not_wake_for_denied_rows() {
     assert!(woken.is_empty(), "{woken:?}");
 }
 
+/// A read holds 4,096 rows, those of the page and those before it together. Up to
+/// there a denied row does not wake it, and from there on each row of the table does.
+#[tokio::test]
+async fn a_page_wakes_for_denied_rows_once_it_ends_below_the_4096th_row() {
+    let (store, engine) = rooms_on_sqlite().await;
+    let mut heard = store.read_model_changes();
+    let own = (0..4_200).map(|number| room(&format!("r{number:04}"), "ann"));
+    write_to(&store, own.collect()).await;
+    write_to(&store, vec![room("x", "ben")]).await;
+    let _hers = heard.recv().await.unwrap();
+    let denied = heard.recv().await.unwrap();
+    for (offset, limit, wakes) in [
+        (4_000, 96, false),
+        (4_000, 97, true),
+        (4_095, 1, false),
+        (4_095, 2, true),
+        (4_096, 1, true),
+    ] {
+        let selection = leak(format!(
+            "{{ rooms(offset: {offset}, limit: {limit}) {{ room_id }} }}"
+        ));
+        let read = read_of(&engine, "own", "ann", selection).await;
+        let (_, held) = routed(&read.read).await;
+        let woken = read.read.touched_by(&held, &denied);
+        assert_eq!(woken, wakes, "{selection}");
+    }
+}
+
 /// A condition on related rows, as a client may write one.
 fn a_condition(dice: &mut Dice, of_room: bool, depth: u64) -> String {
     let inner = |dice: &mut Dice| match depth {
