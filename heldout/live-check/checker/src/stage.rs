@@ -1274,7 +1274,13 @@ impl Stage {
 
     async fn next(&mut self) -> Option<Arrival> {
         let wait = tokio::time::timeout(Duration::from_secs(30), self.arrivals.recv());
-        wait.await.ok()?
+        let mut arrival = wait.await.ok()??;
+        // The last frame of a read that the server ends says why.
+        if let Some(errors) = arrival.payload.get("errors") {
+            arrival.text = errors.to_string();
+            arrival.kind = "errors".into();
+        }
+        Some(arrival)
     }
 
     /// Wait for a frame, whatever it says.
