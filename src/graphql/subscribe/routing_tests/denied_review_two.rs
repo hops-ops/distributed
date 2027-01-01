@@ -286,25 +286,72 @@ async fn a_clients_condition_on_a_relationship_does_not_wake_for_denied_rows() {
     assert_eq!(executed, [0; 4], "{selection}");
 }
 
-/// Ann asks for so many lists that there is no room for one of the rows that the
-/// page skips.
+/// Ann asks for 14 lists with a count below each. By the sum of `SqlPlan::reads_from`
+/// that is above `MOST_READ_FROM`, so no row routes the read: each commit to its
+/// tables wakes it. Before #668 both databases routed this one by row, and
+/// PostgreSQL any number.
 fn with_many_lists() -> String {
-    let lists = (0..65).map(|number| {
+    let lists = (0..14).map(|number| {
         format!("p{number}: papers(limit: 1) {{ folder {{ papers_aggregate {{ aggregate {{ count }} }} }} }}")
     });
     let lists: Vec<_> = lists.collect();
     format!(
-        "{{ folders(offset: 1, limit: 1, where: {{ _and: [ALWAYS] }}) {{ name {} }} }}",
+        "{{ folders(where: {{ _and: [ALWAYS] }}) {{ name {} }} }}",
         lists.join(" ")
     )
 }
 
 #[tokio::test(start_paused = true)]
-#[ignore = "review finding B: a client that uses up its budget is woken by each denied row"]
-async fn a_client_cannot_ask_for_so_much_that_denied_rows_wake_its_read() {
+#[ignore = "review finding B: a read of 14 lists is woken by each denied row"]
+async fn a_read_of_many_lists_does_not_wake_for_denied_rows() {
     let selection = with_name(&with_many_lists(), "folder_id", 0);
     let executed = executions_for(selection, &of_ben()).await;
-    assert_eq!(executed, [0; 4], "65 lists below a page");
+    assert_eq!(executed, [0; 4], "14 lists");
+}
+
+/// PostgreSQL has no such limit as the one that SQLite has.
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "review finding B: a read of 14 lists is woken by each denied row"]
+async fn a_read_of_many_lists_does_not_wake_for_denied_rows_on_postgres() {
+    let Some((_schema, here, _, engine)) = folders_on_postgres("live_many_lists").await else {
+        return;
+    };
+    let mut changes = here.read_model_changes();
+    let selection = with_name(&with_many_lists(), "folder_id", 0);
+    let reader = Reader::open(&engine, session("owner", "ann", 0), selection).await;
+    let read = compiled(&engine, reader);
+    let reads = [(&read.read, RequestedLiveResume::Absent)];
+    let (mut answers, _) = PlanRead::execute(&reads).await.unwrap();
+    let (_, held) = answers.remove(0);
+    for denied in of_ben() {
+        write_to(&here, vec![denied]).await;
+        let mut change = changes.recv().await.unwrap();
+        while change.rows.is_empty() {
+            change = changes.recv().await.unwrap();
+        }
+        assert!(!read.read.touched_by(&held, &change), "{change:?}");
+    }
+}
+
+/// A page below 64 conditions on related rows. Each has a list of what it found, so
+/// that there is no room for the rows before the page, and the table wakes it.
+fn with_many_conditions() -> String {
+    let conditions =
+        (0..64).map(|number| format!(r#"{{ papers: {{ folder_id: {{ _eq: "{number}" }} }} }}"#));
+    let conditions: Vec<_> = conditions.collect();
+    format!(
+        r#"{{ folders(offset: 1, limit: 1, where: {{ _and: [ALWAYS], _or: [{{ name: {{ _neq: "" }} }}, {}] }}) {{ folder_id }} }}"#,
+        conditions.join(", ")
+    )
+}
+
+#[tokio::test(start_paused = true)]
+#[ignore = "review finding D: a client that uses up the lists of its read is woken by each denied row"]
+async fn a_page_with_many_conditions_does_not_wake_for_denied_rows() {
+    let selection = with_name(&with_many_conditions(), "folder_id", 0);
+    let executed = executions_for(selection, &of_ben()).await;
+    assert_eq!(executed, [0; 4], "64 conditions");
 }
 
 /// The rows before a page are those that the client's condition admits, and they
@@ -315,7 +362,7 @@ async fn whichever_row_before_a_page_goes_the_page_moves() {
     let named = r#"{ folders(offset: 1, where: { name: { _eq: "second" } }) { name } }"#;
     for (selection, goes) in [
         (named, "a2"),
-        (with_name(&with_many_lists(), "folder_id", 0), "a1"),
+        (with_name(&with_many_conditions(), "folder_id", 0), "a1"),
     ] {
         let scene = of_folders(&Scene::new(Vec::new()));
         scene.commit(vec![folder("a3", "ann", "second")]);
@@ -391,11 +438,12 @@ fn page_of_folders() -> Aim {
     by_folder("a page", page.to_string())
 }
 
-fn aims() -> [Aim; 3] {
+fn aims() -> [Aim; 4] {
     [
         page_of_folders(),
         by_folder("a condition on a relationship", BY_TITLE.to_string()),
-        by_folder("65 lists", with_many_lists()),
+        by_folder("14 lists", with_many_lists()),
+        by_folder("64 conditions", with_many_conditions()),
     ]
 }
 
@@ -445,7 +493,7 @@ async fn told_on_the_paused_clock(aim: &Aim, rounds: usize) -> [usize; 2] {
 }
 
 #[tokio::test(start_paused = true)]
-#[ignore = "review findings A and B: such a client learns of most denied commits"]
+#[ignore = "review findings A, B and D: such a client learns of most denied commits"]
 async fn whoever_aims_with_a_query_of_their_choice_learns_nothing_of_a_denied_row() {
     let mut all = Vec::new();
     for aim in aims() {
@@ -604,15 +652,20 @@ async fn what_one_who_aims_learns_from_a_real_engine_on_sqlite() {
     aim_at(folder_engine(here.pool().clone(), changes), &there).await;
 }
 
+/// The folders in PostgreSQL, as two processes see them, and the engine of the
+/// first.
 #[cfg(feature = "postgres")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "a measurement"]
-async fn what_one_who_aims_learns_from_a_real_engine_on_postgres() {
+async fn folders_on_postgres(
+    name: &str,
+) -> Option<(
+    impl Drop,
+    crate::PostgresRepository,
+    crate::PostgresRepository,
+    GraphqlEngine,
+)> {
     use crate::sqlx_repo::postgres_test_schema::postgres_test_schema;
-    let schema = postgres_test_schema("DISTRIBUTED_TEST_POSTGRES_URL", "a review", "live_aim");
-    let Some((_schema, url)) = schema.await else {
-        return;
-    };
+    let schema = postgres_test_schema("DISTRIBUTED_TEST_POSTGRES_URL", "a review", name);
+    let (schema, url) = schema.await?;
     let connect = || {
         sqlx::postgres::PgPoolOptions::new()
             .max_connections(20)
@@ -629,7 +682,16 @@ async fn what_one_who_aims_learns_from_a_real_engine_on_postgres() {
         .unwrap();
     write_to(&here, folders()).await;
     let changes = from_here(here.read_model_changes()).await;
-    aim_at(folder_engine(pool, changes), &there).await;
+    Some((schema, here, there, folder_engine(pool, changes)))
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "a measurement"]
+async fn what_one_who_aims_learns_from_a_real_engine_on_postgres() {
+    if let Some((_schema, _here, there, engine)) = folders_on_postgres("live_aim").await {
+        aim_at(engine, &there).await;
+    }
 }
 
 // ---- What it costs ------------------------------------------------------------
