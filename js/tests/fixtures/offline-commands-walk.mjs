@@ -516,7 +516,9 @@ async function walkIn(worlds, seed, steps, reported, seen, trace) {
 		if (waiting.has(commandId)) assert.ok(heard, `nobody heard that ${commandId} waits`);
 		// Without a store who gives up may hear that before it is known.
 		if (ran.has(commandId) && saved.has(commandId)) {
-			const wrong = (retried.has(commandId) ? [outcome] : told.get(commandId)).find((code) => DID_NOT_RUN.includes(code));
+			// That the id is taken says nothing of the one before, which has it.
+			const codes = retried.has(commandId) ? [outcome].filter((code) => code !== 'REPLICA_COMMAND_ID_IN_USE') : told.get(commandId);
+			const wrong = codes.find((code) => DID_NOT_RUN.includes(code));
 			assert.equal(wrong, undefined, `${commandId} did run`);
 		}
 		met(ran.has(commandId) ? 'ran' : 'did not run');
