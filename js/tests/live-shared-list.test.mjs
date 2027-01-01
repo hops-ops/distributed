@@ -383,6 +383,20 @@ test('also if both are live, and no stream is taken for lost for the rows of the
 	assert.equal(page.streams, 2);
 });
 
+test('and they are stale from a command on until it has been asked for them', async () => {
+	const page = boards();
+	page.show('done', true);
+	await page.settle();
+	page.show('title');
+	await page.settle();
+	const shown = [];
+	page.watches.title.subscribe(({ status }) => shown.push(status));
+	page.rows = ['z', 'y'];
+	await page.replica.revalidate(COMMAND);
+	assert.deepEqual([...new Set(shown)], ['ready', 'stale']);
+	page.right('title', 'done');
+});
+
 test('and rows that were gone do not come back with those of the other', async () => {
 	const page = boards();
 	for (const name of ['title', 'done']) {
