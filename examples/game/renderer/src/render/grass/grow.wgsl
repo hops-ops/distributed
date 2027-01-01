@@ -298,7 +298,8 @@ fn grow(id:u32, batch:u32) -> Blade {
     tint = regional_color(tint,climate.region_canopy.xyz,.72);
     // A canopy dye or the blue cast of woodland oats must never turn
     // bleached stems green again. Wet straw still darkens in the rain.
-    let fibre = grass_straw(r.w,.76*clump+.24*tuft)*select(vec3(1.),vec3(.68,.73,.85),wild_style);
+    // Keep the warm fibre colour under diffuse skylight as well as direct sun.
+    let fibre = grass_straw(r.w,.76*clump+.24*tuft)*select(vec3(1.),vec3(.77,.70,.82),wild_style);
     tint = mix(tint,fibre,grass_straw_tint(dry));
     if stalk && !bloom { tint = mix(tint,fibre,.68); }
     tint *= (1.-dew.y*.23)*(1.-.78*fire)*(.79+.36*v.y);

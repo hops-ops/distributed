@@ -103,7 +103,7 @@ fn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32> {
     let dry = finish.y;
     let bleaching = smoothstep(.68,1.39,t+dry*.78)*dry;
     let value = dot(blade.pigment,vec3(.39,.51,.10));
-    let paper = value*vec3(1.68,1.29,.72);
+    let paper = value*vec3(1.90,1.23,.66);
     let sheath = mix(vec3(1.),vec3(.84,.54,.39),dry*(1.-t)*(1.-t));
     let pigment = mix(blade.pigment*sheath,paper,bleaching*.85);
     blade_tint = vec4(pigment,1.-smoothstep(3.,14.,reach));
