@@ -4,6 +4,9 @@
 use super::*;
 use crate::graphql::execute::execute_plan;
 
+#[path = "denied_audience.rs"]
+mod audience;
+
 #[derive(Clone, Serialize, Deserialize, ReadModel)]
 #[table("rooms")]
 struct Room {
