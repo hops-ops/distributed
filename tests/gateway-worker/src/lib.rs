@@ -24,15 +24,27 @@ fn delivery_options(env: &Env) -> WorkerDeliveryOptions {
             response_bytes: 256 * 1024,
             ..Default::default()
         }),
-        live: (mode == "all" || mode == "live").then(|| LiveLimits {
-            groups: 4,
-            consumers: 128,
-            frame_bytes: 64 * 1024,
-            ..Default::default()
-        }),
+        live: (mode == "all" || mode == "live").then(|| live_limits(env)),
     }
 }
-/// `AUTH=bearer` (load runs) hands the caller's bearer to the origin, which
+/// `LIVE_LIMITS` are those of a run that has its own, as JSON.
+fn live_limits(env: &Env) -> LiveLimits {
+    let limits: serde_json::Value = env
+        .var("LIVE_LIMITS")
+        .map(|limits| serde_json::from_str(&limits.to_string()).expect("fixture live limits"))
+        .unwrap_or_default();
+    let limit = |name: &str, usual: usize| limits[name].as_u64().map_or(usual, |n| n as usize);
+    let usual = LiveLimits::default();
+    LiveLimits {
+        groups: limit("groups", 4),
+        consumers: limit("consumers", 128),
+        queue_frames: limit("queueFrames", usual.queue_frames),
+        frame_bytes: limit("frameBytes", 64 * 1024),
+        history_frames: limit("historyFrames", usual.history_frames),
+        ..usual
+    }
+}
+/// `AUTH=bearer` (load and review runs) hands the caller's bearer to the origin, which
 /// verifies it. Every other run admits anonymous callers only.
 fn auth(env: &Env) -> WorkerAuth {
     if env.var("AUTH").map(|v| v.to_string()).ok().as_deref() != Some("bearer") {

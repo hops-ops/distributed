@@ -3659,6 +3659,7 @@ on_each_dialect! {
         an_upstream_that_never_fits_is_not_opened_for_ever,
         what_a_difference_says_of_itself_is_checked_as_in_a_complete_frame,
         an_upstream_opened_again_says_nothing_to_a_client_that_knows,
+        an_origin_that_ends_an_expired_upstream_resets_nobody_else,
         a_read_above_the_limit_is_still_answered,
     }
     difference_review::{

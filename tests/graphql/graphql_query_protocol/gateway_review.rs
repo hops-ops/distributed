@@ -1,22 +1,25 @@
-//! A review of the difference frames that the native gateway relays: what each
-//! client holds, next to what the same document answers as a query through the
-//! same gateway, while upstreams are harmed, credentials expire, and clients
-//! come, leave and use an id again.
+//! A review of the difference frames that a gateway relays: what each client
+//! holds, next to what the same document answers as a query through the same
+//! gateway, while upstreams are harmed, credentials expire, and clients come,
+//! leave and use an id again. [`behind`] says which gateway.
 use super::*;
 use crate::graphql_live_oracle::Rng;
 use axum::extract::Request as HttpRequest;
 use axum::middleware::{from_fn, Next};
 use base64::engine::general_purpose::URL_SAFE;
-use distributed::gateway::{delivery::LiveLimits, native::*};
+use distributed::gateway::delivery::LiveLimits;
 use distributed::graphql::{claim, delivery::GatewayVersionStore};
 use distributed::read_model::RelationalReadModel;
 use futures_util::stream::SplitSink;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::Ordering;
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
 
+mod behind;
 pub(crate) mod relay;
-use relay::{difference, number, Harm, Relay};
+use behind::{limits, Counts, Gateway};
+use relay::{difference, number, unix_time, Harm, Relay};
 
 const TENANTS: [&str; 2] = ["tenant-a", "tenant-b"];
 
@@ -78,9 +81,8 @@ struct Rig {
     commits: u64,
     notes: BTreeSet<String>,
     engine: Arc<GraphqlEngine>,
-    delivery: Arc<NativeDelivery>,
     relay: Relay,
-    gateway: Server,
+    gateway: Gateway,
     origin: Server,
 }
 
@@ -163,18 +165,13 @@ impl Rig {
             distributed::graphql::http::graphql_router_composed(engine.clone(), None, None);
         let origin = serve(router.layer(from_fn(authenticate))).await;
         let relay = Relay::before(&origin).await;
-        let live = NativeDeliveryOptions {
-            live: Some(limits),
-            ..Default::default()
-        };
-        let (gateway, delivery) = tenants::gateway(&relay.server, live).await;
+        let gateway = Gateway::before(&relay.server, limits).await;
         let mut rig = Self {
             db,
             bus: InMemoryBus::new(),
             commits: 0,
             notes: BTreeSet::new(),
             engine,
-            delivery,
             relay,
             gateway,
             origin,
@@ -268,9 +265,25 @@ impl Rig {
         answer
     }
 
-    /// Groups, clients, upstreams, resets, frames, equal frames, hand-offs.
-    fn counts(&self) -> (usize, usize, u64, u64, u64, u64, u64) {
-        self.delivery.live_counts()
+    async fn counts(&self) -> Counts {
+        self.gateway.counts().await
+    }
+
+    /// Wait until `read` gives `expected`.
+    async fn reaches<T>(&self, what: &str, read: impl Fn(Counts) -> T, expected: T)
+    where
+        T: PartialEq + std::fmt::Debug,
+    {
+        let end = tokio::time::Instant::now() + HUNG;
+        loop {
+            let now = read(self.counts().await);
+            if now == expected {
+                return;
+            }
+            let hung = tokio::time::Instant::now() > end;
+            assert!(!hung, "{what}: {now:?}, not {expected:?}");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
     }
 }
 
@@ -471,6 +484,11 @@ impl Peer {
         let id = message["id"].as_str().unwrap_or_default().to_owned();
         match message["type"].as_str().unwrap() {
             "pong" => self.left.clear(),
+            // A Worker asks for more frames so.
+            "ping" => {
+                let pong = json!({"type": "pong", "payload": message["payload"]});
+                self.say(pong).await;
+            }
             "next" => {
                 let Some(read) = self.reads.get_mut(&id) else {
                     assert!(self.left.contains(&id), "of a read that is over: {message}");
@@ -522,10 +540,21 @@ impl Peer {
         }
     }
 
+    /// The next message that is not about the connection.
+    async fn message(&mut self) -> Value {
+        loop {
+            let message = tokio::time::timeout(HUNG, self.messages.recv());
+            let message = message.await.expect("a message").unwrap();
+            if message["type"] != "ping" {
+                return message;
+            }
+            self.hear(message).await;
+        }
+    }
+
     /// The payload of the next frame of the only read.
     async fn next(&mut self) -> Value {
-        let message = tokio::time::timeout(HUNG, self.messages.recv());
-        let message = message.await.expect("a frame").unwrap();
+        let message = self.message().await;
         assert_eq!(message["type"], "next", "{message}");
         self.hear(message.clone()).await;
         message["payload"].clone()
@@ -608,7 +637,7 @@ async fn settle(rig: &Rig, peers: &mut [Peer], what: &str) {
         assert!(
             tokio::time::Instant::now() < end,
             "{what}: {behind}\n{:?}",
-            rig.counts()
+            rig.counts().await
         );
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
@@ -630,14 +659,14 @@ pub async fn every_client_holds_what_a_query_says(db: Db) {
     // be open, or shared by few, the others read alone.
     let alone = rng.chance(25);
     // Some answers are above the smaller limit, and those are read alone too.
-    let frame_bytes = *Rng::new(seed ^ 3).pick(&[1 << 20, 1 << 20, 3_000]);
-    let small = frame_bytes == 3_000;
+    let small = *Rng::new(seed ^ 3).pick(&[false, false, true]);
+    let usual = limits();
     let limits = LiveLimits {
-        frame_bytes,
+        frame_bytes: if small { 3_000 } else { usual.frame_bytes },
         history_frames: *rng.pick(&[1, 2, 8]),
-        groups: if alone { 2 } else { 256 },
-        consumers: if alone { 2 } else { 1024 },
-        ..Default::default()
+        groups: if alone { 2 } else { usual.groups },
+        consumers: if alone { 2 } else { usual.consumers },
+        ..usual
     };
     let mut rig = Rig::new(db, limits).await;
     let mut harms = Rng::new(seed ^ 1);
@@ -810,11 +839,11 @@ pub async fn every_client_holds_what_a_query_says(db: Db) {
         rig.relay.opened(),
         rig.relay.harmed(),
         ended,
-        rig.counts(),
+        rig.counts().await,
     );
     if harm == 0 && expire == 0 {
         assert!(
-            rig.counts().3 == 0 || small,
+            rig.counts().await.3 == 0 || small,
             "seed {seed}: a reset, and nothing was harmed"
         );
         assert_eq!(left.nothing_new, 0, "seed {seed}");
@@ -824,7 +853,7 @@ pub async fn every_client_holds_what_a_query_says(db: Db) {
 /// What three clients of one read are sent when one difference of its upstream
 /// is harmed: nothing that does not follow, and what they miss at once.
 pub async fn what_does_not_fit_is_seen_by_nobody(db: Db) {
-    let mut rig = Rig::new(db, LiveLimits::default()).await;
+    let mut rig = Rig::new(db, limits()).await;
     rig.note("n0", TENANTS[0], "first", "s0").await;
     let mut peers = Vec::new();
     for (claims, differences) in [
@@ -846,7 +875,7 @@ pub async fn what_does_not_fit_is_seen_by_nobody(db: Db) {
         Harm::PassThenMisfit,
     ] {
         let before: Vec<_> = peers.iter().map(|peer| peer.seen.frames).collect();
-        let (opened, resets) = (rig.relay.opened(), rig.counts().3);
+        let (opened, resets) = (rig.relay.opened(), rig.counts().await.3);
         // One difference of each of the two upstreams.
         let mut left = 2;
         let once = harm.clone();
@@ -866,7 +895,7 @@ pub async fn what_does_not_fit_is_seen_by_nobody(db: Db) {
             .map(|(peer, before)| peer.seen.frames - before)
             .collect();
         println!("{harm:?}: frames {frames:?}");
-        assert_eq!(rig.counts().3, resets, "{harm:?} resets a client");
+        assert_eq!(rig.counts().await.3, resets, "{harm:?} resets a client");
         // And the next one is a difference again.
         rig.note("n0", TENANTS[0], &format!("after {harm:?}"), "s0")
             .await;
@@ -886,7 +915,7 @@ pub async fn what_does_not_fit_is_seen_by_nobody(db: Db) {
 /// A client whose queue filled up is told to subscribe again. What it reads
 /// before that, everything that the gateway had already sent it, follows.
 pub async fn a_slow_client_reads_what_it_was_sent_and_then_starts_again(db: Db) {
-    let mut rig = Rig::new(db, LiveLimits::default()).await;
+    let mut rig = Rig::new(db, limits()).await;
     let mut steady = Peer::connect(&rig.gateway.origin, reader()).await;
     steady.subscribe(NOTES, true).await;
     steady.subscribe(NOTES, false).await;
@@ -901,11 +930,11 @@ pub async fn a_slow_client_reads_what_it_was_sent_and_then_starts_again(db: Db) 
     for peer in &slow {
         peer.reads_on.send_replace(false);
     }
-    let large = "x".repeat(150_000);
+    let large = "x".repeat(limits().frame_bytes / 7);
     let mut commits = 0;
-    while rig.counts().3 < 3 {
+    while rig.counts().await.3 < 3 {
         commits += 1;
-        assert!(commits < 200, "nobody is reset: {:?}", rig.counts());
+        assert!(commits < 200, "nobody is reset: {:?}", rig.counts().await);
         rig.note("n0", TENANTS[0], &format!("{commits} {large}"), "s0")
             .await;
         settle(&rig, std::slice::from_mut(&mut steady), "steady").await;
@@ -936,7 +965,7 @@ pub async fn a_slow_client_reads_what_it_was_sent_and_then_starts_again(db: Db) 
 /// so that a live query goes on. A gateway that opens the upstream again each
 /// time does so for as long as anybody reads.
 pub async fn an_upstream_that_never_fits_is_not_opened_for_ever(db: Db) {
-    let mut rig = Rig::new(db, LiveLimits::default()).await;
+    let mut rig = Rig::new(db, limits()).await;
     // Every difference is wrong: each commit then opens the upstream again.
     rig.relay.choose(|payload| match difference(payload) {
         Some(_) => Harm::Misplace,
@@ -951,7 +980,7 @@ pub async fn an_upstream_that_never_fits_is_not_opened_for_ever(db: Db) {
     }
     println!("{} upstreams for 5 commits", rig.relay.opened());
     drop(peers);
-    reaches("nobody reads", || rig.counts().0, 0).await;
+    rig.reaches("nobody reads", |counts| counts.0, 0).await;
     let before = rig.relay.opened();
     // One comes right after each first frame of an upstream that was asked for
     // differences, which numbers its frames.
@@ -986,7 +1015,7 @@ pub async fn what_a_difference_says_of_itself_is_checked_as_in_a_complete_frame(
         ("/extensions/distributed/protocolVersion", json!(2)),
         ("/errors", json!([{"message": "failed"}])),
     ];
-    let mut rig = Rig::new(db, LiveLimits::default()).await;
+    let mut rig = Rig::new(db, limits()).await;
     // So that the next commit is sent as a difference.
     rig.note("n0", TENANTS[0], "first", "s0").await;
     let mut passed = Vec::new();
@@ -1014,8 +1043,7 @@ pub async fn what_a_difference_says_of_itself_is_checked_as_in_a_complete_frame(
             });
             let text = format!("{as_difference} {member}", member = place);
             rig.note("n0", TENANTS[0], &text, "s0").await;
-            let message = tokio::time::timeout(HUNG, peer.messages.recv());
-            let message = message.await.unwrap().unwrap();
+            let message = peer.message().await;
             println!("difference: {as_difference}, {place}: {}", message["type"]);
             if message["payload"]
                 .pointer(place)
@@ -1031,7 +1059,7 @@ pub async fn what_a_difference_says_of_itself_is_checked_as_in_a_complete_frame(
             }
             drop(peer);
             rig.relay.choose(|_| Harm::Pass);
-            reaches("nobody reads", || rig.counts().0, 0).await;
+            rig.reaches("nobody reads", |counts| counts.0, 0).await;
         }
     }
     assert!(passed.is_empty(), "sent on to a client: {passed:#?}");
@@ -1043,7 +1071,7 @@ pub async fn what_a_difference_says_of_itself_is_checked_as_in_a_complete_frame(
 pub async fn a_read_above_the_limit_is_still_answered(db: Db) {
     let limits = LiveLimits {
         frame_bytes: 20_000,
-        ..Default::default()
+        ..limits()
     };
     let mut rig = Rig::new(db, limits).await;
     let mut peers = Vec::new();
@@ -1053,13 +1081,13 @@ pub async fn a_read_above_the_limit_is_still_answered(db: Db) {
         peers.push(peer);
     }
     settle(&rig, &mut peers, "small").await;
-    assert_eq!((rig.counts().0, rig.relay.opened()), (1, 1));
+    assert_eq!((rig.counts().await.0, rig.relay.opened()), (1, 1));
     let large = "x".repeat(20_000);
     rig.note("n0", TENANTS[0], &large, "s0").await;
     settle(&rig, &mut peers, "large").await;
     // Nothing is shared, and nobody is reset for reading on.
-    let alone = || (rig.counts().0, rig.engine.live_subscriber_count());
-    reaches("each reads alone", alone, (0, 3)).await;
+    let alone = |counts: Counts| (counts.0, rig.engine.live_subscriber_count());
+    rig.reaches("each reads alone", alone, (0, 3)).await;
     for n in 0..3 {
         rig.note("n0", TENANTS[0], &format!("{n} {large}"), "s0")
             .await;
@@ -1071,7 +1099,7 @@ pub async fn a_read_above_the_limit_is_still_answered(db: Db) {
         let asked = peer.reads.values().all(|read| read.differences);
         assert_eq!(peer.seen.differences > 0, asked);
     }
-    assert_eq!(rig.counts().3, 3);
+    assert_eq!(rig.counts().await.3, 3);
     // Whoever subscribes when it is small again shares it.
     rig.note("n0", TENANTS[0], "small", "s0").await;
     settle(&rig, &mut peers, "small again").await;
@@ -1079,14 +1107,14 @@ pub async fn a_read_above_the_limit_is_still_answered(db: Db) {
         peer.connect_again().await;
     }
     settle(&rig, &mut peers, "shared again").await;
-    let shared = || (rig.counts().0, rig.counts().1);
-    reaches("one upstream for all", shared, (1, 3)).await;
+    let shared = |counts: Counts| (counts.0, counts.1);
+    rig.reaches("one upstream for all", shared, (1, 3)).await;
 }
 
 /// What a client that does not ask is sent, next to what the origin sends one.
 /// Rows with one shelf, which each of them shows.
 pub async fn a_client_that_does_not_ask_is_sent_what_the_origin_sends(db: Db) {
-    let mut rig = Rig::new(db, LiveLimits::default()).await;
+    let mut rig = Rig::new(db, limits()).await;
     for n in 0..12 {
         let tenant = TENANTS[usize::from(n > 9)];
         rig.note(&format!("n{n}"), tenant, "first", "s0").await;
@@ -1132,7 +1160,7 @@ pub async fn a_client_that_does_not_ask_is_sent_what_the_origin_sends(db: Db) {
 /// The first client's credential ends while nothing happens. The other keeps
 /// the read, whose upstream is opened again and says what it already shows.
 pub async fn an_upstream_opened_again_says_nothing_to_a_client_that_knows(db: Db) {
-    let mut rig = Rig::new(db, LiveLimits::default()).await;
+    let mut rig = Rig::new(db, limits()).await;
     for n in 0..4 {
         rig.note(&format!("n{n}"), TENANTS[0], "first", "s0").await;
     }
@@ -1147,7 +1175,7 @@ pub async fn an_upstream_opened_again_says_nothing_to_a_client_that_knows(db: Db
         long.subscribe(NOTES, false).await;
         long.next().await;
         let opened = rig.relay.opened();
-        println!("{:?} before", rig.counts());
+        println!("{:?} before", rig.counts().await);
         rig.shelf("s0", &format!("renamed {}", claims["x-roles"]))
             .await;
         long.next().await;
@@ -1163,11 +1191,11 @@ pub async fn an_upstream_opened_again_says_nothing_to_a_client_that_knows(db: Db
             "{:?}: {} frames that said nothing new, {:?}",
             claims["x-roles"],
             long.seen.nothing_new,
-            rig.counts()
+            rig.counts().await
         );
         nothing_new.push((claims["x-roles"].clone(), long.seen.nothing_new));
         drop((short, long));
-        reaches("nobody reads", || rig.counts().0, 0).await;
+        rig.reaches("nobody reads", |counts| counts.0, 0).await;
     }
     assert!(
         nothing_new.iter().all(|(_, frames)| *frames == 0),
@@ -1175,12 +1203,39 @@ pub async fn an_upstream_opened_again_says_nothing_to_a_client_that_knows(db: Db
     );
 }
 
+/// The credential that opened the upstream ends, and the origin, whose clock
+/// this is, ends the upstream before the gateway does. That is no failure: who
+/// is still admitted reads on.
+pub async fn an_origin_that_ends_an_expired_upstream_resets_nobody_else(db: Db) {
+    let mut rig = Rig::new(db, limits()).await;
+    let mut lives = [Some(3), Some(1000)].into_iter();
+    rig.relay.admit_for(move || lives.next().flatten());
+    let mut peers = Vec::new();
+    let mut ends = Vec::new();
+    for differences in [false, true] {
+        let mut peer = Peer::connect(&rig.gateway.origin, reader()).await;
+        peer.subscribe(NOTES, differences).await;
+        peer.next().await;
+        ends.push(rig.relay.acts.admitted_until.load(Ordering::SeqCst));
+        peers.push(peer);
+    }
+    assert_eq!(rig.relay.opened(), 1);
+    while unix_time() < ends[0] {
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    rig.relay.acts.cut.notify_waiters();
+    rig.note("n0", TENANTS[0], "after", "s0").await;
+    settle(&rig, &mut peers[1..], "after").await;
+    assert!(peers[1].seen.ended.is_empty(), "{:?}", peers[1].seen);
+    assert_eq!(rig.relay.opened(), 2);
+}
+
 /// `complete` and `subscribe` in one breath, with the id that was just used,
 /// while frames are on their way. A frame of the read before can still come,
 /// as with any server; the first of the new one is complete, and all after it
 /// follow.
 pub async fn an_id_used_again_at_once_starts_complete(db: Db) {
-    let mut rig = Rig::new(db, LiveLimits::default()).await;
+    let mut rig = Rig::new(db, limits()).await;
     rig.note("n0", TENANTS[0], "first", "s0").await;
     let mut peer = Peer::connect(&rig.gateway.origin, reader()).await;
     peer.subscribe_as("one".into(), NOTES, true).await;
@@ -1196,8 +1251,7 @@ pub async fn an_id_used_again_at_once_starts_complete(db: Db) {
         peer.say(complete).await;
         peer.subscribe_as("one".into(), NOTES, true).await;
         loop {
-            let message = tokio::time::timeout(HUNG, peer.messages.recv());
-            let message = message.await.unwrap().unwrap();
+            let message = peer.message().await;
             let payload = &message["payload"];
             if number(payload) == Some(1) && difference(payload).is_none() {
                 peer.hear(message).await;

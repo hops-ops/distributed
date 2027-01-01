@@ -8,8 +8,9 @@ use axum::extract::State;
 use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Mutex;
+use tokio::sync::Notify;
 use tokio::time::Instant;
 
 /// What becomes of one frame of an upstream. After each but `Pass`, `Late` and
@@ -49,6 +50,10 @@ pub(crate) struct Acts {
     choose: Mutex<Choose>,
     /// For how many seconds the next client is admitted.
     admitted_for: Mutex<Box<dyn FnMut() -> Option<u64> + Send>>,
+    /// The first second at which the last one of those is not any more.
+    pub(crate) admitted_until: AtomicU64,
+    /// Cut every upstream that is open.
+    pub(crate) cut: Notify,
     /// Upstream subscriptions that the gateway opened.
     pub(crate) opened: AtomicUsize,
     pub(crate) harmed: AtomicUsize,
@@ -78,6 +83,8 @@ impl Relay {
             http: reqwest::Client::new(),
             choose: Mutex::new(Box::new(|_| Harm::Pass)),
             admitted_for: Mutex::new(Box::new(|| None)),
+            admitted_until: AtomicU64::new(u64::MAX),
+            cut: Notify::new(),
             opened: AtomicUsize::new(0),
             harmed: AtomicUsize::new(0),
         });
@@ -108,6 +115,12 @@ impl Relay {
     }
 }
 
+/// In seconds, as the gateway and the origin count it.
+pub(crate) fn unix_time() -> u64 {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    now.unwrap().as_secs()
+}
+
 async fn answer(State(acts): State<Arc<Acts>>, headers: HeaderMap, body: Bytes) -> Response {
     let mut request = acts.http.post(format!("{}/graphql", acts.far)).body(body);
     for (name, value) in &headers {
@@ -121,9 +134,10 @@ async fn answer(State(acts): State<Arc<Acts>>, headers: HeaderMap, body: Bytes) 
     let status = answer.status();
     let mut answer: Value = answer.json().await.unwrap();
     if let Some(expiry) = answer.pointer_mut("/extensions/gatewayDelivery/admission/expiresAt") {
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
         let seconds = (acts.admitted_for.lock().unwrap())();
-        *expiry = json!(seconds.map_or(u64::MAX, |seconds| now.unwrap().as_secs() + seconds));
+        let until = seconds.map_or(u64::MAX, |seconds| unix_time() + seconds);
+        acts.admitted_until.store(until, Ordering::SeqCst);
+        *expiry = json!(until);
     }
     (status, axum::Json(answer)).into_response()
 }
@@ -158,6 +172,7 @@ async fn carry(acts: &Acts, mut near: WebSocket, mut far: Socket) -> Option<()> 
         let due = late.as_ref().map(|(_, due)| *due);
         let mut say = Vec::new();
         tokio::select! {
+            () = acts.cut.notified() => return None,
             said = near.recv() => {
                 if let Near::Text(text) = said?.ok()? {
                     let message: Value = serde_json::from_str(&text).unwrap();
