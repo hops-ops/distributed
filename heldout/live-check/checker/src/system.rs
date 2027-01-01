@@ -47,7 +47,9 @@ impl Process {
     }
 
     async fn reply(&mut self) -> Result<Reply, Failure> {
-        let line = tokio::time::timeout(Duration::from_secs(60), self.lines.next_line()).await??;
+        // Long: a start makes hundreds of round trips to the database, and the
+        // way into a container can take a third of a second each on a busy host.
+        let line = tokio::time::timeout(Duration::from_secs(300), self.lines.next_line()).await??;
         Ok(serde_json::from_str(&line.ok_or("the process ended")?)?)
     }
 
