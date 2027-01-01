@@ -455,11 +455,13 @@ async fn whom_a_change_wakes(
             let (role, user, ways) = &reads[*of];
             let now = talks_in(&plainly(&ways[0].read).await);
             let then = talks_in(&before[0].0);
-            // One more reason for what they see already is nothing to them.
-            let theirs = now != then
-                || was.has_to_do_with(&write, user, &then)
-                || key_of(&write).0 == "talks" && world.has_to_do_with(&write, user, &now);
+            let theirs = now != then || was.has_to_do_with(&write, user, &then);
+            let is_now = world.has_to_do_with(&write, user, &now);
             for ((read, (shown, held)), selection) in ways.iter().zip(before).zip(TALKS) {
+                // One more reason to see a talk is nothing to whoever has it. A page
+                // does not have those after it.
+                let may_be_new = key_of(&write).0 == "talks" || selection != TALKS[0];
+                let theirs = theirs || is_now && may_be_new;
                 let wakes = offers
                     .iter()
                     .any(|offer| read.read.touched_by(&held, offer));

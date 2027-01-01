@@ -330,8 +330,10 @@ nothing executes and nothing waits. It does not matter whether the row's own col
 and the reader's claims deny it (`owner_id = claim`) or [the
 database](#what-the-database-is-asked) does, by a `like` or by the related rows
 that the policy asks for. The same goes for a related row that leads to nothing the
-reader may see, or only to what they see already: a membership in a group without
-posts, or a second way to the same post. It holds for any order, for any `limit` and
+reader may see, or only to rows that the result has already: a membership in a group
+without posts, or a second way to the same post. (A second way to a post that comes
+after the page is one to a post that the reader may see and the engine does not know
+of, and does wake the read.) It holds for any order, for any `limit` and
 `offset` as long as the page and the rows before it are within the 4,096 that a read
 holds in all, and for a `where` on the columns of the rows that the query shows or
 of related ones.
