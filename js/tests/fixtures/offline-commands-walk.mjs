@@ -11,7 +11,8 @@
  *   issue, and each in the session of its user;
  * - of each command that had no effect somebody was told: who issued it, or whoever
  *   hears of an error that nobody waited for. Or it is still there, and refused. (One
- *   whose page ended before the disk had it is gone with the page.)
+ *   whose page ended before the disk had it is gone with the page, and so may be one
+ *   that was given up just before.)
  *
  * While it goes on no page shows a row of another user's than the one the server names
  * to it, or the one it names itself while the server has not.
@@ -136,9 +137,17 @@ export async function walk(seed, steps, reported, seen = {}, trace = () => undef
 			]);
 			if (name === 'todo.rename' && page.contract > 2) return;
 			const commandId = commandIdOf(number);
-			page.issue(name, input, { commandId });
-			issued.set(commandId, { client, page, user: page.user, number, quiet, name });
+			const gives = new AbortController();
+			page.issue(name, input, { commandId, signal: gives.signal });
+			issued.set(commandId, { client, page, user: page.user, number, quiet, name, gives });
 			met(client.world.online ? 'issued' : 'issued offline');
+		},
+		/** Who waits for a command does so no longer. */
+		giveUp(client, page) {
+			const waits = [...(page?.outcomes ?? [])].filter(([, outcome]) => outcome === 'pending');
+			if (waits.length === 0) return;
+			issued.get(dice.pick(waits)[0]).gives.abort();
+			met('given up');
 		},
 		disconnect: (client) => connect(client, false),
 		connect: (client) => connect(client, true),
@@ -183,7 +192,7 @@ export async function walk(seed, steps, reported, seen = {}, trace = () => undef
 			met('a month');
 		}
 	};
-	const often = { edit: 14, sleep: 6, connect: 3, disconnect: 3, trouble: 2, reload: 2, reopen: 2 };
+	const often = { edit: 14, sleep: 6, connect: 3, disconnect: 3, trouble: 2, reload: 2, reopen: 2, giveUp: 2 };
 	const rarely = { open: 1, close: 1, expire: 1, signIn: 2, handOver: 0.4, signOut: 0.2, deploy: 0.3, month: 0.2 };
 	const bag = Object.entries({ ...often, ...rarely }).flatMap(([name, weight]) =>
 		Array.from({ length: weight * 5 }, () => name)
@@ -266,14 +275,15 @@ export async function walk(seed, steps, reported, seen = {}, trace = () => undef
 			met('needs its user');
 		}
 	}
-	for (const [commandId, { page, name, number: which }] of issued) {
+	for (const [commandId, { page, name, number: which, gives }] of issued) {
 		const outcome = page.outcomes.get(commandId);
 		const answered = typeof outcome === 'object';
 		// Without a store it is as it always was: the promise says what is known.
 		const heard = told
 			.get(commandId)
 			.some((code) => (saved.has(commandId) ? FINAL.includes(code) : code !== 'pending'));
-		if (!saved.has(commandId) && !page.tab.alive && outcome === 'pending') {
+		const unsaved = !saved.has(commandId) || (gives.signal.aborted && !ran.has(commandId));
+		if (unsaved && !page.tab.alive && outcome === 'pending') {
 			met('gone with its page');
 			continue;
 		}

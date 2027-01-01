@@ -213,11 +213,12 @@ export class CommandWorld extends World {
 /**
  * A page of the real client with the commands of the service. `sent` is every command
  * and every question for one that left it. `issue` runs one and notes its `outcomes`:
- * the value, or the code of the error.
+ * the value, or the code of the error. With `late` the page has no commands until it
+ * calls what that is given.
  */
 export function commandPage(
 	world,
-	{ user = world.session, offline = {}, session, random, missing, build, lifecycle } = {}
+	{ user = world.session, offline = {}, session, random, missing, build, lifecycle, late } = {}
 ) {
 	const { service } = world;
 	const { contract } = service;
@@ -231,8 +232,8 @@ export function commandPage(
 		session,
 		random,
 		missing,
-		createCommands: (replica, transport, options) =>
-			createLazyReplicaCommandRuntime(
+		createCommands: (replica, transport, options) => {
+			const create = () => createLazyReplicaCommandRuntime(
 				replica,
 				transport,
 				{
@@ -255,7 +256,9 @@ export function commandPage(
 				},
 				async () => (world.loads() ? { entries: artifacts } : lost()),
 				{ ...options, pureFunctions, ...(lifecycle === undefined ? {} : { lifecycle }) }
-			),
+			);
+			return late === undefined ? create() : void late(create);
+		},
 		answer: (query, { variables }) => {
 			const name = names.find((known) => query === `Client_${known.replace('.', '_')}`);
 			const { page } = made;

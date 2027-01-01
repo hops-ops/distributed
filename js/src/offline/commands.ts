@@ -348,23 +348,27 @@ export class CommandQueue implements ReplicaCommandQueue {
 	async #stopped(entry: Entry, error: unknown): Promise<void> {
 		entry.wire = undefined;
 		const kept = await entry.kept;
-		const aborted = entry.caller?.signal?.aborted === true;
+		const { caller } = entry;
+		const aborted = caller?.signal?.aborted === true;
+		// Who gives up is told here, also if the store ends meanwhile.
+		if (aborted) entry.caller = undefined;
 		const ended = entry.round !== this.#round;
-		entry.round = undefined;
-		if (
+		const over =
 			!kept ||
 			entry.over ||
 			this.#closed ||
 			errorCode(error) === 'REPLICA_COMMAND_DISPOSED' ||
-			(aborted && (await this.#host.settle(entry.id, 'unsent')))
-		) {
-			if (entry.caller !== undefined) entry.caller.reject(error);
+			(aborted && (await this.#host.settle(entry.id, 'unsent')));
+		// Not before: nothing prepares it again until this is known.
+		entry.round = undefined;
+		if (over) {
+			if (caller !== undefined) caller.reject(error);
 			else if (entry.over && !entry.heard) reportUnhandledError(error);
 			return this.#end(entry);
 		}
 		if (aborted) {
 			// The server may have it, so it stays, and nobody waits for it.
-			entry.caller!.reject(pending(entry.id));
+			caller!.reject(pending(entry.id));
 			this.#restore({ commandId: entry.id, name: entry.name!, input: entry.input, sent: true });
 		} else if (errorCode(error) === 'REPLICA_COMMAND_INPUT_INVALID') {
 			// There is no such command any more, or it takes another input.
@@ -381,6 +385,8 @@ export class CommandQueue implements ReplicaCommandQueue {
 		this.#entries.delete(entry.id);
 		if (entry.refetch !== undefined) this.#host.refetch(entry.refetch);
 		this.prepare();
+		// The queue may have stopped at this one, for it was being prepared.
+		if (this.#entries.size > 0) this.wake();
 	}
 
 	/** Leave it to its user. */

@@ -326,8 +326,8 @@ export class OfflineDatabase {
 
 	/**
 	 * Delete a command, for its answer is known; if only one that is `unsent`, unless the
-	 * server may have it; or leave it to its user, for it was `refused`. Yields whether
-	 * that is done.
+	 * server may have it, also if another page has deleted it; or leave it to its user,
+	 * for it was `refused`. Yields whether that is done.
 	 */
 	settle(
 		user: string,
@@ -339,8 +339,7 @@ export class OfflineDatabase {
 			const command = (await readCommands(store, user)).find(
 				(held) => held.commandId === commandId
 			);
-			if (command === undefined) return true;
-			if (how === 'unsent' && command.sent) return false;
+			if (command === undefined || (how === 'unsent' && command.sent)) return how !== 'unsent';
 			if (typeof how === 'string') store.delete(command.order);
 			else store.put({ ...command, ...how });
 			return true;

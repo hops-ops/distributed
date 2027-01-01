@@ -564,7 +564,6 @@ export class OfflineStore implements OfflineCopy {
 			this.#askAllLater();
 		}
 		this.#commands!.adopt(commands);
-		if (commands.length > 0) this.#commands!.wake();
 	}
 
 	readonly #look = (): void => this.#run((database) => this.#see(database));

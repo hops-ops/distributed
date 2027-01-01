@@ -114,7 +114,6 @@ export class ReplicaAuthority {
 	 * changes nothing for those commands, and one under another scope purges them.
 	 */
 	lend(lent: ReplicaLentAuthority | undefined): void {
-		if (this.#scope !== undefined || this.#lent === lent) return;
 		this.#lent = lent;
 		this.#abort.abort();
 		this.#abort = new AbortController();
