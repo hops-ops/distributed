@@ -181,9 +181,11 @@ export class OperationProtocols {
 		return true;
 	}
 
-	/** Whether positions say which of two streams has the later result. */
+	/** Whether positions say if the stream of an operation or another one has the later result. */
 	ordered(key: string, other: string): boolean {
-		const [left, right] = [key, other].map((of) => this.#groups.get(of)?.live);
+		const left = this.#groups.get(key)?.live;
+		const { query, live } = this.#groups.get(other) ?? {};
+		const right = live?.snapshotScope === undefined ? query : live;
 		return (
 			left?.snapshotScope !== undefined &&
 			right?.snapshotScope !== undefined &&

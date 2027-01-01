@@ -538,6 +538,28 @@ test('a stream that dies after a frame from before another one is found out', as
 	assert.ok(page.cost().streams <= 4);
 });
 
+test('and so is one of which two frames come from before that, also with positions', async () => {
+	for (const reads of [undefined, () => ['todos']]) {
+		const page = sharedLists(
+			{ titles: { ...QUERIES.titles, reads }, states: { ...QUERIES.states, reads } },
+			{ latency: (which, name) => (which === 'frame' && name === 'states' ? 200 : 10) }
+		);
+		page.rows = rows('1', '2');
+		page.show('titles');
+		await page.scheduler.advance(SECOND);
+		page.show('states');
+		await page.scheduler.advance(20);
+		page.commit(add('3'));
+		await page.scheduler.advance(30);
+		page.commit(remove('3'));
+		await page.scheduler.advance(190);
+		assert.equal(page.ids('titles'), '1,2,3');
+		page.streams.at(-1).open = false;
+		await page.scheduler.advance(6 * SECOND);
+		right(page, 'titles', 'states');
+	}
+});
+
 test('the silent stream that a list is given back to is asked whether it is alive', async () => {
 	const page = sharedLists(QUERIES);
 	page.rows = rows('1', '2');

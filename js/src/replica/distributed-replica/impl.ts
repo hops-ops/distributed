@@ -1208,12 +1208,12 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 		}
 		if (source === 'live') {
 			this.#operations.advance(key);
-			this.#live.heard(key, shared.unordered, memberships);
+			this.#live.heard(key, memberships);
 		} else {
 			if (sourceSwitched) this.#live.restartLive(key);
 			if (overtaken.size > 0) this.#live.overtaken(key);
-			const written = [...shared.unordered].filter((indexKey) => !overtaken.has(indexKey));
-			this.#live.answered(key, written, memberships);
+			for (const indexKey of overtaken) memberships.delete(indexKey);
+			this.#live.answered(key, memberships);
 		}
 		this.#authority.commit(staged);
 		this.#live.resumeLive();

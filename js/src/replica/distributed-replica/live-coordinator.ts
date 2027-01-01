@@ -266,11 +266,7 @@ export class LiveCoordinator {
 	}
 
 	/** An operation's stream has sent a frame, which has been written. */
-	heard(
-		key: string,
-		indexKeys: ReadonlySet<string>,
-		said: ReplicaIndexMemberships
-	): void {
+	heard(key: string, said: ReplicaIndexMemberships): void {
 		const entry = this.#lives.get(key);
 		if (entry === undefined) return;
 		this.#say(key, entry, said);
@@ -285,9 +281,7 @@ export class LiveCoordinator {
 			// A stream that began anew for that: whether they still differ an answer says.
 			else if (before === undefined && doubts?.has(about)) this.#refresh(by);
 		}
-		for (const [other, stream] of this.#lives) {
-			if (other !== key) this.#compare(other, stream, key, indexKeys, said);
-		}
+		this.answered(key, said);
 	}
 
 	/**
@@ -354,39 +348,25 @@ export class LiveCoordinator {
 		lists!.set(indexKey, this.#operations.rewrite(lists!.get(indexKey)!));
 	}
 
-	/** What an answer for the operation `by` says of indexes that open streams bring. */
-	answered(
-		by: string,
-		indexKeys: Iterable<string>,
-		memberships: ReplicaIndexMemberships
-	): void {
-		for (const [key, entry] of this.#lives) {
-			this.#compare(key, entry, by, indexKeys, memberships);
-		}
-	}
-
 	/**
-	 * Compare what a stream last said with a result of the operation `by`. If that is
-	 * something else, the stream says so itself soon, or `by` has a stream that does.
+	 * Compare a result of the operation `by` with what the open streams said last. If
+	 * that is something else, and no position says which of them is later, the stream
+	 * says so itself soon, or `by` has a stream that does.
 	 */
-	#compare(
-		key: string,
-		entry: LiveEntry,
-		by: string,
-		indexKeys: Iterable<string>,
-		memberships: ReplicaIndexMemberships
-	): void {
-		if (!entry.active) return;
-		for (const indexKey of indexKeys) {
-			const said = entry.said?.get(indexKey);
-			const other = memberships.get(indexKey);
-			// Of a stream that has said nothing yet, the first frame may agree.
-			if (!other || (!said && entry.said !== undefined)) continue;
-			if (deepEqual(said, other)) {
-				entry.others.delete(indexKey);
-				this.state(key).doubts?.delete(JSON.stringify([by, indexKey]));
-			} else {
-				this.#doubt(key, entry, indexKey, by, other);
+	answered(by: string, memberships: ReplicaIndexMemberships): void {
+		for (const [key, entry] of this.#lives) {
+			if (!entry.active || entry.said === memberships) continue;
+			if (this.#operations.ordered(key, by)) continue;
+			for (const [indexKey, other] of memberships) {
+				const said = entry.said?.get(indexKey);
+				// Of a stream that has said nothing yet, the first frame may agree.
+				if (!other || (!said && entry.said !== undefined)) continue;
+				if (deepEqual(said, other)) {
+					entry.others.delete(indexKey);
+					this.state(key).doubts?.delete(JSON.stringify([by, indexKey]));
+				} else {
+					this.#doubt(key, entry, indexKey, by, other);
+				}
 			}
 		}
 	}
