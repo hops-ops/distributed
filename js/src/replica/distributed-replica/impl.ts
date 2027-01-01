@@ -336,15 +336,15 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 		const scope = this.#authority.scope;
 		const protocolHash = artifact.protocol.protocolHash ?? this.#authority.protocolHash;
 		if (scope === undefined || protocolHash === undefined) return undefined;
-		const pending: unknown[] = [];
+		let pending: Set<string> | undefined;
 		for (const plan of this.#optimistic.pendingFreshness(this.#authority.sequence)) {
 			if (!createReplicaRevalidationMatcher(plan)(artifact)) continue;
 			// Overlap already uses full generated list/filter/count/relationship
 			// dependencies. An overlapping request must use primary even when an
 			// incomplete producer only supplied an opaque dependency name.
-			pending.push({ complete: false, models: [...plan.models], relationships: [] });
+			pending = new Set([...(pending ?? []), ...plan.models]);
 		}
-		const minimum: unknown[] = [];
+		let minimum: unknown[] = [];
 		// Retained clocks live independently of pending layer state. Index scopes
 		// belong to this query/live plan; never compare a different query's clock.
 		const group = this.#operations.group(key);
@@ -361,8 +361,21 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 			if (model === undefined || !createReplicaRevalidationMatcher({ dependencies: [], models: [model], relationships: [] })(artifact)) continue;
 			minimum.push({ kind: 'record', model, scopeToken: clock.scopeToken, incarnation: clock.incarnation, revision: clock.revision });
 		}
-		if (pending.length + minimum.length > 256) throw new Error('causal delivery context exceeds bounded evidence budget');
-		return Object.freeze({ version: 1, schemaHash: scope.schemaHash, protocolHash, authorizationGeneration: scope.authorizationGeneration, cacheScope: scope.cacheScope, pending, minimum });
+		// A gateway takes 256 of these at most (`MAX_FRESHNESS_ITEMS`). With more it is to
+		// use primary, which needs none of them.
+		if (minimum.length > 255) {
+			pending ??= new Set();
+			minimum = [];
+		}
+		return Object.freeze({
+			version: 1,
+			schemaHash: scope.schemaHash,
+			protocolHash,
+			authorizationGeneration: scope.authorizationGeneration,
+			cacheScope: scope.cacheScope,
+			pending: pending === undefined ? [] : [{ complete: false, models: [...pending], relationships: [] }],
+			minimum
+		});
 	}
 
 	[replicaCommandAwaitsFetch](

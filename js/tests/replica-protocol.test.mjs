@@ -3524,6 +3524,38 @@ test('issuing-user freshness keeps pending effects separate from confirmed floor
 	watch.destroy();
 });
 
+test('whatever is pending or retained, a request stays within the bound of a gateway', async () => {
+	const artifact = commandSchema(Todos);
+	const scoped = { schemaHash: COMMAND_SCHEMA_HASH, position: '1', rows: [] };
+	const requests = [];
+	const replica = createDistributedReplica({ transport: { async fetch(request) { requests.push(request); return wireFrame(scoped); } } });
+	write(replica, scoped, 'network', artifact);
+	const watch = replica.watch(artifact, {});
+	const context = async () => {
+		await watch.refresh();
+		return requests.at(-1).extensions.gatewayFreshness;
+	};
+	const { run, runtime } = commandRuntime(replica, commandArtifact({ model: Todo }));
+	const calls = Array.from({ length: 300 }, (_, n) => run({ id: `n${n}`, title: 'pending' }, { commandId: commandId(n + 1) }));
+	for (const call of calls) call.catch(() => undefined);
+	assert.deepEqual((await context()).pending, [{ complete: false, models: ['TodoView'], relationships: [] }]);
+	runtime.dispose();
+	await Promise.allSettled(calls);
+	assert.deepEqual((await context()).pending, []);
+	const atomic = commandRuntime(replica, commandArtifact({ model: Todo, atomic: true }), (request) =>
+		atomicResponse(request, COMMAND_SCOPE, { model: Todo, scopeToken: `record:${request.variables.input.id}`, revision: '2' }));
+	for (let n = 1; n <= 300; n += 1) {
+		await atomic.run({ id: `s${n}`, title: 'committed' }, { commandId: commandId(1_000 + n) });
+		if (n < 250 || (n > 256 && n < 300)) continue;
+		const { pending, minimum } = await context();
+		// The index has one too. Instead of more it is to use primary, whatever that covers.
+		if (n < 255) assert.deepEqual([pending.length, minimum.length], [0, n + 1]);
+		else assert.deepEqual([pending, minimum], [[{ complete: false, models: [], relationships: [] }], []]);
+	}
+	atomic.runtime.dispose();
+	watch.destroy();
+});
+
 test('Atomic installs a retained outgoing floor without an automatic fetch', async () => {
 	const artifact = commandSchema(Todos);
 	const requests = [];
