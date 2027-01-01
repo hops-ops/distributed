@@ -182,11 +182,12 @@ These reads execute for each change to a table, not to a row:
 change that writes a row of the read's own: one that the last result holds, or
 that meets the row policy for certain, and that no crowd wakes for.
 
-**At its next tick** for every other change that wakes it. Ticks are 100ms
-apart, at instants that no change moves, so such a change is answered after 0
-to 100ms, 50ms on average, and however many come, a read executes for them once
-a tick at most. Reads with the same SQL have the same ticks, to execute
-together; others have others. They are the changes
+**At its next tick** for every other change that wakes it. Ticks are 100 to
+200ms apart, 150ms on average, at instants that no change moves and nobody can
+foretell. So such a change is answered after 0 to 200ms: 76ms on average, or
+150ms if it is made as soon as the last one is answered. However many come, a
+read executes for them at most once every 100ms. Reads with the same SQL have
+the same ticks, to execute together; others have others. They are the changes
 
 - that no claim value singles reads out for, so that every read under the
   policy wakes: the role has no row policy, the policy admits the row to
@@ -215,11 +216,15 @@ server did work:
   such a commit waits for the end of that, so never longer than it takes: some
   milliseconds as a rule, and four `statement_timeout`s if every attempt runs
   out of time. One that is answered at a tick is late only if the end is after
-  the tick.
-- An execution shows what was committed until it starts, and it starts after
-  its tick: about 1ms, or as long as the read waits for its turn among the
-  `live_concurrency`. A change between the two is answered by it, up to 100ms
-  sooner than at the next tick.
+  that tick, and then until the next one.
+- An execution shows what is committed when its statement begins, a little
+  after the tick: once the read has its turn among the `live_concurrency` and a
+  connection. A change that is committed by then, but that the engine hears of
+  after the tick, would else wait for the next one. An execution for such a
+  commit shows it, up to 200ms sooner. That can happen to a change in the few
+  milliseconds around a tick, or in the 25ms before it if another process
+  commits it. Whoever tries to bring it about must guess the tick: it comes at
+  any instant of 50ms.
 - Executions of other reads, and the turns of a crowd of more than 4,096, take
   time from everybody's.
 
@@ -227,7 +232,7 @@ This is about rows. A commit to a row that the subscriber does see, which
 changes only a column that they may not read or nothing at all, still counts as
 one to a row of their own. It sends no frame (unless the row's revision is sent,
 which says so), but the read executes at once for it. So the next change is
-answered up to 25ms later, and one that waits for a tick up to 100ms sooner.
+answered up to 25ms later, and one that waits for a tick up to 200ms sooner.
 
 ### How a commit reaches the engine
 

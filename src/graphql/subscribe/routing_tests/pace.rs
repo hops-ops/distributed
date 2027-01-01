@@ -106,10 +106,12 @@ impl Pages {
     }
 }
 
-/// How often 50 reads of `live_notes`, each under `policy` with an `x-org` of
-/// its own, execute while a `change` is published every 10ms for a second.
+const READS: usize = 50;
+
+/// How often [`READS`] reads of `live_notes`, each under `policy` with an
+/// `x-org` of its own, execute while a `change` is published every 10ms for a
+/// second.
 async fn executions(policy: Option<FilterExpr>, change: ReadModelChange) -> usize {
-    const READS: usize = 50;
     let pages = Pages::new(policy, 8, Duration::ZERO);
     let _streams = pages.open(1..READS + 1).await;
     assert_eq!(pages.executions.swap(0, Ordering::SeqCst), READS);
@@ -143,7 +145,11 @@ async fn a_change_that_wakes_every_read_of_a_table_is_debounced() {
     let row = || written(write("n", None, 0, true, "body"));
     let no_policy = executions(None, row()).await;
     let threshold = executions(Some(col("org").lt(claim("x-org"))), row()).await;
-    assert_eq!([no_policy, threshold], [debounced; 2]);
+    // Ticks are 100 to 200ms apart. One may come after the last change.
+    for executions in [no_policy, threshold, debounced] {
+        let ticks = executions / READS;
+        assert!((5..=11).contains(&ticks), "{ticks}");
+    }
 }
 
 const EXECUTION: Duration = Duration::from_millis(10);
@@ -167,7 +173,7 @@ async fn a_read_that_waits_with_all_the_others_goes_first_once_a_change_singles_
     let mut streams = pages.open(0..READS).await;
 
     pages.hub.publish(ReadModelChange::default());
-    tokio::time::sleep(DEBOUNCE + EXECUTION * 10).await;
+    tokio::time::sleep(DEBOUNCE + SPREAD * 2 + EXECUTION * 10).await;
     let last = READS - 1;
     pages.hub.publish(note_of(last));
     let committed = Instant::now();

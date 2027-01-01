@@ -6,6 +6,7 @@
 //! histories can be compared to the millisecond: one with the denied commits
 //! and one without.
 
+use std::hash::RandomState;
 use std::sync::atomic::AtomicU64;
 
 use super::*;
@@ -316,7 +317,7 @@ impl LiveRead for Answers {
     }
 }
 
-/// A commit, and how many milliseconds after a tick it is published: one of
+/// A commit, and when it is published, in milliseconds after [`QUIET`]: one of
 /// the [`Form`]'s that Ann sees, one that she may not see, or both in one.
 #[derive(Clone, Copy, Debug)]
 struct Commit {
@@ -341,12 +342,17 @@ fn denied(at: u64, number: usize) -> Commit {
     }
 }
 
+/// How long a read is open before the first commit.
+const QUIET: Duration = Duration::from_secs(1);
+
 /// A live read of Ann's, compiled.
 struct Compiled {
     form: Form,
     engine: GraphqlEngine,
     read: Arc<Shared<PlanRead>>,
     held: Arc<Option<HeldRows>>,
+    /// Each time the read is followed, its ticks come at the same times.
+    ticks: RandomState,
 }
 
 fn published<'m>(mutations: impl Iterator<Item = &'m TableMutation>) -> ReadModelChange {
@@ -419,6 +425,7 @@ impl Compiled {
             engine,
             read,
             held: Arc::new(held),
+            ticks: RandomState::new(),
         }
     }
 
@@ -431,31 +438,49 @@ impl Compiled {
         all
     }
 
-    /// Publish `commits`, which are in order, after a quiet spell. The frames
-    /// that Ann is sent while the read `takes` so long to execute: when each
-    /// comes, in milliseconds after the tick, and how many commits it shows.
-    async fn frames(&self, commits: &[Commit], takes: Duration) -> Vec<(u128, u64)> {
-        let registry = LiveRegistry::new(Arc::new(Semaphore::new(1)));
-        let committed = Arc::new(AtomicU64::new(0));
-        let read = Answers {
+    fn registry(&self) -> LiveRegistry<(), Answers> {
+        let mut registry = LiveRegistry::new(Arc::new(Semaphore::new(1)));
+        Arc::get_mut(&mut registry.queue).unwrap().ticks = self.ticks.clone();
+        registry
+    }
+
+    fn answers(&self, takes: Duration) -> Answers {
+        Answers {
             read: Arc::clone(&self.read),
             held: Arc::clone(&self.held),
-            committed: Arc::clone(&committed),
+            committed: Arc::default(),
             takes,
-        };
+        }
+    }
+
+    /// The first ticks after [`QUIET`], in milliseconds.
+    fn ticks(&self) -> Vec<u64> {
+        let (queue, read) = (self.registry().queue, self.answers(Duration::ZERO));
+        let quiet = queue.opened + QUIET;
+        let next = |tick: &Instant| Some(queue.tick(&read, *tick));
+        let ticks = std::iter::successors(Some(queue.tick(&read, quiet)), next);
+        let ticks = ticks.map(|tick| (tick - quiet).as_millis() as u64);
+        ticks.take(10).collect()
+    }
+
+    /// Publish `commits`, which are in order. The frames that Ann is sent
+    /// while the read `takes` so long to execute: when each comes, in
+    /// milliseconds after [`QUIET`], and how many commits it shows.
+    async fn frames(&self, commits: &[Commit], takes: Duration) -> Vec<(u128, u64)> {
+        let registry = self.registry();
+        let read = self.answers(takes);
+        let committed = Arc::clone(&read.committed);
         let record = Box::new(|_: &(), _| Ok(()));
         let hub = self.engine.change_hub();
         let mut stream =
             registry.subscribe(hub, (), None, RequestedLiveResume::Absent, || read, record);
         stream.next().await.unwrap().unwrap();
-        tokio::time::sleep(Duration::from_secs(1)).await;
-        let shared = lock(&registry.entries)[&()].shared.upgrade().unwrap();
-        sleep_until(registry.queue.tick(&shared.read)).await;
+        let quiet = registry.queue.opened + QUIET;
+        sleep_until(quiet).await;
 
-        let tick = Instant::now();
         let publish = async {
             for commit in commits {
-                sleep_until(tick + Duration::from_millis(commit.at)).await;
+                sleep_until(quiet + Duration::from_millis(commit.at)).await;
                 let own = commit.own.map(|number| &self.form.own[number]);
                 let denied = commit.denied.map(|number| &self.form.denied[number]);
                 if own.is_some() {
@@ -471,7 +496,7 @@ impl Compiled {
                 let Value::Number(shows) = frame.unwrap() else {
                     unreachable!("it answers a number");
                 };
-                frames.push((tick.elapsed().as_millis(), shows.as_u64().unwrap()));
+                frames.push((quiet.elapsed().as_millis(), shows.as_u64().unwrap()));
             }
         };
         tokio::select! {
@@ -496,20 +521,44 @@ impl Compiled {
     }
 }
 
-/// How long before Ann's commit the other one is. A tick is between the two
-/// when hers is sooner after it, and the end of [`ROUTED_INTERVAL`] can be.
+/// Whether a commit at `at` is not just after one of `ticks`. The clock is late
+/// by up to a millisecond, and an execution shows what is committed until then.
+fn clear(ticks: &[u64], at: u64) -> bool {
+    !ticks.iter().any(|tick| (*tick..tick + 3).contains(&at))
+}
+
+/// A read executes at most once every [`DEBOUNCE`] for changes that wait for
+/// its ticks, and no such change waits for long.
+#[tokio::test]
+async fn ticks_are_a_debounce_apart_or_more() {
+    let read = Compiled::new(forms().remove(0)).await;
+    let (queue, read) = (read.registry().queue, read.answers(Duration::ZERO));
+    let mut last = queue.tick(&read, queue.opened);
+    for _ in 0..10_000 {
+        let next = queue.tick(&read, last);
+        assert!((DEBOUNCE..=DEBOUNCE + SPREAD * 2).contains(&(next - last)));
+        // It is the next one until it has come.
+        assert_eq!(queue.tick(&read, next - Duration::from_nanos(1)), next);
+        last = next;
+    }
+}
+
+/// How long before Ann's commit the other one is. The end of
+/// [`ROUTED_INTERVAL`] can be between the two, and so can a tick.
 const GAPS: [u64; 8] = [0, 10, 24, 26, 40, 90, 110, 130];
 
 #[tokio::test]
 async fn a_change_is_answered_as_if_no_denied_commit_came_before_it() {
     for read in Compiled::all().await {
+        let ticks = read.ticks();
         for seen in 0..read.form.own.len() {
             for unseen in 0..read.form.denied.len() {
                 for gap in GAPS {
-                    for after_a_tick in [3, 12, 31, 57, 88, 97] {
-                        let at = 200 + after_a_tick;
-                        let commits = [denied(at - gap, unseen), own(at, seen)];
-                        read.hides(&commits).await;
+                    for after_a_tick in [3, 12, 31, 57, 88, 97, 140] {
+                        let at = ticks[1] + after_a_tick;
+                        if clear(&ticks, at) {
+                            read.hides(&[denied(at - gap, unseen), own(at, seen)]).await;
+                        }
                     }
                 }
             }
@@ -525,14 +574,17 @@ async fn no_history_of_denied_commits_shows_in_when_the_others_are_answered() {
         rows: BTreeSet::new(),
     };
     for read in Compiled::all().await {
+        let ticks = read.ticks();
         for _ in 0..300 {
-            // No commit at a tick, nor a number of intervals after another: a
-            // timer is late by a millisecond, and what is first then is chance.
+            // No commit comes a number of intervals after another: which of two
+            // things that happen at one instant is first would be chance.
             let mut after = (3..24).step_by(3).collect::<Vec<u64>>();
             let mut commits = Vec::new();
             for _ in 0..2 + dice.below(6) {
                 let after = after.swap_remove(dice.below(after.len() as u64) as usize);
-                let at = after + 25 * dice.below(16);
+                let mut at = || after + 25 * dice.below(16);
+                let at = std::iter::repeat_with(&mut at).find(|at| clear(&ticks, *at));
+                let at = at.unwrap();
                 commits.push(match dice.below(2) {
                     0 => denied(at, dice.below(read.form.denied.len() as u64) as usize),
                     _ => own(at, dice.below(read.form.own.len() as u64) as usize),
@@ -545,21 +597,27 @@ async fn no_history_of_denied_commits_shows_in_when_the_others_are_answered() {
 }
 
 /// What is left: an execution for a denied commit takes its time, and a
-/// change that comes meanwhile waits for it to end.
+/// change that comes meanwhile waits for it to end. If that is after the tick
+/// at which it would be answered, it waits for the next one.
 #[tokio::test]
-async fn a_denied_commit_delays_a_change_for_no_longer_than_it_executes() {
+async fn a_denied_commit_delays_a_change_by_its_execution_and_a_tick_at_most() {
     for read in Compiled::all().await {
+        let ticks = read.ticks();
+        let first = denied(ticks[1] - 40, 0);
         for takes in [10, 70, 130, 250].map(Duration::from_millis) {
             for seen in 0..read.form.own.len() {
-                for after_a_tick in (4..400).step_by(13) {
-                    let own = own(100 + after_a_tick, seen);
-                    let [with] = read.frames(&[denied(60, 0), own], takes).await[..] else {
+                for after in (4..400).step_by(13) {
+                    let own = own(first.at + after, seen);
+                    if !clear(&ticks, own.at) {
+                        continue;
+                    }
+                    let [with] = read.frames(&[first, own], takes).await[..] else {
                         unreachable!("one commit is for Ann");
                     };
                     let [without] = read.frames(&[own], takes).await[..] else {
                         unreachable!("one commit is for Ann");
                     };
-                    let most = without.0 + takes.as_millis();
+                    let most = without.0 + (takes + SPREAD * 2).as_millis();
                     assert!(
                         (without.0..=most).contains(&with.0),
                         "{}: {} and not {}, {takes:?} each",

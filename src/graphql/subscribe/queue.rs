@@ -23,7 +23,7 @@
 
 use std::collections::BTreeMap;
 use std::future::poll_fn;
-use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
+use std::hash::{BuildHasher, RandomState};
 use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -61,7 +61,9 @@ pub(super) struct Queue<R: LiveRead> {
     permits: Arc<Semaphore>,
     most_workers: usize,
     /// Where the [`tick`](Self::tick)s are counted from.
-    opened: Instant,
+    pub(super) opened: Instant,
+    /// What decides when each of them comes.
+    pub(super) ticks: RandomState,
 }
 
 struct Waiting<R: LiveRead> {
@@ -123,20 +125,28 @@ impl<R: LiveRead> Queue<R> {
             most_workers: permits.available_permits(),
             permits,
             opened: Instant::now(),
+            ticks: RandomState::new(),
         }
     }
 
-    /// When `read` executes next for a change that it does not answer at once:
-    /// every [`DEBOUNCE`], at instants that no change moves. Reads of one
-    /// statement have the same ones, to execute together, and others have
-    /// others.
-    pub(super) fn tick(&self, read: &R) -> Instant {
+    /// When `read` executes next, after `from`, for a change that it does not
+    /// answer at once: at instants that no change moves and nobody can foretell,
+    /// [`DEBOUNCE`] apart or more. Reads of one statement have the same ones, to
+    /// execute together, and others have others.
+    pub(super) fn tick(&self, read: &R, from: Instant) -> Instant {
         let (statement, _) = read.statement(&RequestedLiveResume::Absent);
-        let phase = BuildHasherDefault::<DefaultHasher>::default().hash_one(statement);
-        let every = DEBOUNCE.as_nanos();
-        let now = Instant::now();
-        let passed = (now - self.opened).as_nanos() + u128::from(phase) % every;
-        now + Duration::from_nanos((every - passed % every) as u64)
+        let every = DEBOUNCE + SPREAD;
+        let tick = |number: u32| {
+            let late = self.ticks.hash_one((number, statement)) % SPREAD.as_nanos() as u64;
+            self.opened + every * number + Duration::from_nanos(late)
+        };
+        let number = ((from - self.opened).as_nanos() / every.as_nanos()) as u32;
+        let next = tick(number);
+        if next > from {
+            next
+        } else {
+            tick(number + 1)
+        }
     }
 
     /// Queue one execution of `shared`'s read, replaying from `resume`.

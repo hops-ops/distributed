@@ -82,11 +82,17 @@ use scopes::Scopes;
 /// [`GraphqlEngineBuilder::live_concurrency`]: super::GraphqlEngineBuilder::live_concurrency
 pub const DEFAULT_LIVE_CONCURRENCY: usize = 8;
 
-/// The time between two [ticks](Queue::tick), at which a read executes for the
-/// changes that wake every read of its table or its row policy. One of them may
-/// be to a row that its reader may not see. Did the read wait this long from
-/// the first change, the next one would be answered early after such a one.
+/// The least time between two [ticks](Queue::tick), at which a read executes
+/// for the changes that wake every read of its table or its row policy. One of
+/// them may be to a row that its reader may not see. Did the read wait this long
+/// from the first change, the next one would be answered early after such a one.
 const DEBOUNCE: Duration = Duration::from_millis(100);
+
+/// How much longer it is on average. An execution also shows what is committed
+/// just after its tick, which would else wait for the next one. So somebody who
+/// knew when a tick comes could commit just after it and see by the answer
+/// whether the read had to execute, and so whether a change came before.
+const SPREAD: Duration = Duration::from_millis(50);
 
 /// The least time between two executions of a read that is woken for its own
 /// rows. The first change after a quiet spell executes at once; a burst
@@ -530,7 +536,7 @@ where
                         };
                         tokio::select! {
                             biased;
-                            () = sleep_until(shared.queue.tick(&shared.read)) => {
+                            () = sleep_until(shared.queue.tick(&shared.read, Instant::now())) => {
                                 return Reason::Other;
                             }
                             Some(()) = sooner => {}
