@@ -11,8 +11,9 @@
 //!    subscriber is that subscriber's own and ends nobody else when it fails.
 //! 2. The producer waits in the [`ChangeHub`], which wakes it only for a
 //!    change that can alter its last result (`super::live_engine`). It then
-//!    executes once, for a row of its own at once and else at its next
-//!    [tick](Queue::tick), and publishes the frame to every subscriber.
+//!    executes once, at once for a row that its reader certainly sees and else
+//!    at its next [tick](Queue::tick), and publishes the frame to every
+//!    subscriber.
 //! 3. Each subscriber keeps its own hash gate and protocol envelope. A frame
 //!    says nothing of who asked, and each subscriber records its evidence in
 //!    the tokens of its scope ([`ProtocolEvidence::record`]), issued once for
@@ -82,10 +83,11 @@ use scopes::Scopes;
 /// [`GraphqlEngineBuilder::live_concurrency`]: super::GraphqlEngineBuilder::live_concurrency
 pub const DEFAULT_LIVE_CONCURRENCY: usize = 8;
 
-/// The least time between two [ticks](Queue::tick), at which a read executes
-/// for the changes that wake every read of its table or its row policy. One of
-/// them may be to a row that its reader may not see. Did the read wait this long
-/// from the first change, the next one would be answered early after such a one.
+/// The least time between two executions of a read for changes that it does not
+/// answer at once: those that wake every read of its table or its row policy,
+/// and those to rows that its reader may not see. They come at
+/// [ticks](Queue::tick). Did the read wait this long from the first change, the
+/// next one would be answered early after one that its reader may not know of.
 const DEBOUNCE: Duration = Duration::from_millis(100);
 
 /// How much longer it is on average. An execution also shows what is committed
@@ -93,6 +95,10 @@ const DEBOUNCE: Duration = Duration::from_millis(100);
 /// knew when a tick comes could commit just after it and see by the answer
 /// whether the read had to execute, and so whether a change came before.
 const SPREAD: Duration = Duration::from_millis(50);
+
+/// How late an execution may begin after its tick and leave the next one where
+/// it is.
+const SLACK: Duration = Duration::from_millis(10);
 
 /// The least time between two executions of a read that is woken for its own
 /// rows. The first change after a quiet spell executes at once; a burst
@@ -203,31 +209,38 @@ impl Changes {
     /// what `interest` asks for. `None` once the hub is gone.
     async fn next(&self, interest: &Interest) -> Option<Arc<Offer>> {
         loop {
-            match self.poll(interest, LiveEngine::wait)? {
-                Ok(offer) => return Some(offer),
-                Err(woken) => woken.await.ok()?,
-            }
+            let woken = {
+                let engine = self.engine.upgrade()?;
+                let mut engine = lock(&engine);
+                if let Some(offer) = engine.next(self.read) {
+                    return Some(offer);
+                }
+                let (handle, woken) = oneshot::channel();
+                let others = engine.wait(self.read, interest, handle);
+                drop(engine);
+                wake(others);
+                woken
+            };
+            woken.await.ok()?;
         }
     }
 
-    /// The next change the read has not seen, or else what wakes when there
-    /// may be one, and until then it waits as `wait` says. `None` once the
-    /// hub is gone.
-    fn poll(
-        &self,
-        interest: &Interest,
-        wait: impl FnOnce(&mut LiveEngine<Wake>, ReadId, &Interest, Wake) -> Vec<Wake>,
-    ) -> Option<Result<Arc<Offer>, oneshot::Receiver<()>>> {
-        let engine = self.engine.upgrade()?;
-        let mut engine = lock(&engine);
-        if let Some(offer) = engine.next(self.read) {
-            return Some(Ok(offer));
+    /// The same from `looked` on, for a read that is about to execute or does
+    /// ([`LiveEngine::ahead`]). Waits for a change to a row that is sure.
+    async fn ahead(&self, interest: &Interest, looked: &mut u64) -> Option<Arc<Offer>> {
+        loop {
+            let woken = {
+                let engine = self.engine.upgrade()?;
+                let mut engine = lock(&engine);
+                if let Some(offer) = engine.ahead(self.read, looked) {
+                    return Some(offer);
+                }
+                let (handle, woken) = oneshot::channel();
+                engine.listen(self.read, interest, handle);
+                woken
+            };
+            woken.await.ok()?;
         }
-        let (handle, woken) = oneshot::channel();
-        let others = wait(&mut engine, self.read, interest, handle);
-        drop(engine);
-        wake(others);
-        Some(Err(woken))
     }
 
     /// An execution that starts now sees every change published so far.
@@ -316,9 +329,9 @@ pub(crate) trait LiveRead: Send + Sync + 'static {
     }
 
     /// Whether the read executes at once for `offer`, and not at its next
-    /// [`tick`](Queue::tick).
-    fn at_once(&self, held: &Self::Held, interest: &Interest, offer: &Offer) -> bool {
-        offer.singles_out(interest) && self.touched_by(held, &offer.change)
+    /// [`tick`](Queue::tick). Only for a row that its reader certainly sees.
+    fn at_once(&self, _held: &Self::Held, _interest: &Interest, _offer: &Offer) -> bool {
+        false
     }
 }
 
@@ -501,18 +514,25 @@ where
     async fn run(self, changes: Arc<Changes>) {
         let shared = Arc::clone(&self.shared);
         let mut resume = RequestedLiveResume::Absent;
-        // The last execution for a row of its own. Another may have been for one
-        // that its reader may not see, so it delays nothing.
+        // When the last execution for a change that is answered at once began,
+        // and from when on the next tick may come. An execution at a tick may be
+        // for a row that the reader may not see, so it delays no other kind.
         let mut refreshed = Instant::now();
+        let mut rested = refreshed;
         let mut last: Option<R::Held> = None;
         loop {
-            let mut reason = Reason::Other;
-            let mut interest = None;
-            if let Some(held) = &last {
+            // Boxed so that a waiting producer does not carry the space its
+            // execution needs.
+            let execute = |reason, due| {
+                let (resume, changes) = (resume.clone(), Some(&changes));
+                let queued = shared.queue.execute(reason, due, &shared, resume, changes);
+                Box::pin(queued.finish())
+            };
+            let execution = if let Some(held) = &last {
                 // Wait for a change to what the last frame read.
-                let interest = interest.insert(shared.read.interest(held));
+                let mut interest = shared.read.interest(held);
                 let offer = loop {
-                    let Some(offer) = self.while_watched(changes.next(interest)).await else {
+                    let Some(offer) = self.while_watched(changes.next(&interest)).await else {
                         return;
                     };
                     match offer {
@@ -521,47 +541,56 @@ where
                         None => return self.retire(None),
                     }
                 };
-                let at_once = |offer: &Offer| shared.read.at_once(held, interest, offer);
-                let due = async {
-                    if !at_once(&offer) {
-                        // A change to a row of its own may come before the tick.
-                        let sooner = async {
-                            loop {
-                                match changes.poll(interest, LiveEngine::stand_by)? {
-                                    Ok(offer) if at_once(&offer) => return Some(()),
-                                    Ok(_) => continue,
-                                    Err(news) => news.await.ok()?,
-                                }
-                            }
-                        };
-                        tokio::select! {
-                            biased;
-                            () = sleep_until(shared.queue.tick(&shared.read, Instant::now())) => {
-                                return Reason::Other;
-                            }
-                            Some(()) = sooner => {}
+                // Until it has executed, for this change or a later one that it
+                // answers at once.
+                let sure = async {
+                    let (mut offer, mut looked) = (Some(offer), 0);
+                    while let Some(next) = offer {
+                        if shared.read.at_once(held, &interest, &next) {
+                            return;
                         }
+                        interest.wait_with(&next);
+                        if interest.is_stale() {
+                            break;
+                        }
+                        offer = changes.ahead(&interest, &mut looked).await;
                     }
-                    sleep_until(refreshed + ROUTED_INTERVAL).await;
-                    Reason::Refresh
+                    std::future::pending().await
                 };
-                let Some(why) = self.while_watched(due).await else {
+                let tick = async {
+                    let tick = shared.queue.tick(&shared.read, Instant::now().max(rested));
+                    sleep_until(tick).await;
+                    execute(Reason::Tick, tick).await
+                };
+                let answer = async {
+                    tokio::select! {
+                        biased;
+                        () = sure => {}
+                        execution = tick => return (Reason::Tick, execution),
+                    }
+                    // An execution for its tick has ended unfinished, so it
+                    // delays this one by nothing.
+                    sleep_until(refreshed + ROUTED_INTERVAL).await;
+                    (
+                        Reason::Refresh,
+                        execute(Reason::Refresh, Instant::now()).await,
+                    )
+                };
+                let Some((reason, execution)) = self.while_watched(answer).await else {
                     return;
                 };
-                reason = why;
-            }
-            let queued = shared
-                .queue
-                .execute(reason, &shared, resume.clone(), Some(&changes));
-            // Boxed so that a waiting producer does not carry the space its
-            // execution needs.
-            let execution = Box::pin(queued.finish(interest.as_ref().zip(last.as_ref())));
-            let Some(execution) = self.while_watched(execution).await else {
-                return;
+                match reason {
+                    Reason::Refresh => refreshed = execution.started,
+                    _ => rested = execution.started + DEBOUNCE,
+                }
+                execution
+            } else {
+                let first = execute(Reason::Other, Instant::now());
+                let Some(execution) = self.while_watched(first).await else {
+                    return;
+                };
+                execution
             };
-            if execution.reason == Reason::Refresh {
-                refreshed = execution.started;
-            }
             let (frame, held) = match execution.result {
                 Ok(answer) => answer,
                 Err(error) => return self.retire(Some(error)),
@@ -717,11 +746,12 @@ impl<R: LiveRead> Subscriber<R> {
     /// Execute from this subscriber's own cursors.
     async fn execute_own(&mut self, reason: Reason) -> LiveResult<LiveFrame<R::Meta>> {
         let shared = &self.shared;
-        let queued = shared
-            .queue
-            .execute(reason, shared, self.resume.clone(), None);
+        let queued =
+            shared
+                .queue
+                .execute(reason, Instant::now(), shared, self.resume.clone(), None);
         // Boxed for the same reason as the producer's.
-        let execution = Box::pin(queued.finish(None)).await;
+        let execution = Box::pin(queued.finish()).await;
         self.own = execution.span;
         let (frame, _held) = execution.result?;
         Ok(frame)

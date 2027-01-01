@@ -160,6 +160,16 @@ impl<'a> Reads<'a> {
             self.any_row_of(&schema.table_name);
             return Ok(());
         }
+        // As [`Scan::rests_on`].
+        let unseen = self.read.unseen.contains(&scan);
+        let mut decides =
+            std::iter::once(&condition.policy).chain(unseen.then_some(&condition.client));
+        if !decides.all(|filter| is_decided(filter, &related)) {
+            self.read.unsure.insert(scan);
+        }
+        for link in within.iter().chain(related.iter().map(|(_, link)| link)) {
+            self.lead(scan, link);
+        }
         let mut claims = Vec::new();
         let mut claim = |name: &str| claims.push(name.to_string());
         condition.policy.visit_claims(&mut claim);
@@ -202,6 +212,49 @@ impl<'a> Reads<'a> {
         Ok(related)
     }
 
+    /// Nothing known ties the rows of `scan` to those that they are shown below.
+    pub(super) fn cut_off(&mut self, scan: usize) {
+        self.read.unsure.insert(scan);
+    }
+
+    /// A row that is not shown leads to the rows of `scan` that `link` ties to
+    /// it.
+    fn lead(&mut self, scan: usize, link: &Link) {
+        let Source { scan: from, values } = &self.read.sources[link.source];
+        if !self.read.unseen.contains(from) {
+            return;
+        }
+        let types = values.iter().map(|(_, column_type)| column_type.clone());
+        let types: Vec<_> = types.collect();
+        let source = self.source(scan, link.columns.iter().zip(types));
+        let leads = (link.source, source);
+        if !self.read.leads.contains(&leads) {
+            self.read.leads.push(leads);
+        }
+    }
+
+    /// These columns of the rows of `scan`, which show them.
+    fn source<'c>(
+        &mut self,
+        scan: usize,
+        columns: impl Iterator<Item = (&'c String, ColumnType)>,
+    ) -> Source {
+        let shown = &mut self.opened[scan].columns;
+        let place = |column: &String| {
+            let known = shown.iter().position(|known| known == column);
+            known.unwrap_or_else(|| {
+                shown.push(column.to_string());
+                shown.len() - 1
+            })
+        };
+        let (columns, types): (Vec<_>, Vec<_>) = columns.unzip();
+        let places = columns.into_iter().map(place);
+        Source {
+            scan,
+            values: places.zip(types).collect(),
+        }
+    }
+
     /// Tie rows of `schema` to those of `scan`: `ours` equal `theirs`. `None`
     /// when a written row does not tell whether they do, or when the rows of
     /// `scan` are not known.
@@ -212,7 +265,7 @@ impl<'a> Reads<'a> {
         schema: &TableSchema,
         ours: &[&String],
     ) -> Option<Link> {
-        let opened = &mut self.opened[scan];
+        let opened = &self.opened[scan];
         if !self.routed || opened.place.is_none() && !has_identity(opened.schema) {
             return None;
         }
@@ -220,24 +273,13 @@ impl<'a> Reads<'a> {
             .iter()
             .zip(ours)
             .map(|(theirs, ours)| {
-                column_type(opened.schema, theirs).filter(|theirs| {
+                let theirs = column_type(opened.schema, theirs).filter(|theirs| {
                     identifies(theirs) && column_type(schema, ours) == Some(*theirs)
-                })
+                });
+                theirs.cloned()
             })
             .collect::<Option<Vec<_>>>()?;
-        let values = theirs
-            .iter()
-            .zip(types)
-            .map(|(column, column_type)| {
-                let known = opened.columns.iter().position(|known| known == *column);
-                let place = known.unwrap_or_else(|| {
-                    opened.columns.push(column.to_string());
-                    opened.columns.len() - 1
-                });
-                (place, column_type.clone())
-            })
-            .collect();
-        let source = Source { scan, values };
+        let source = self.source(scan, theirs.iter().copied().zip(types));
         let sources = &mut self.read.sources;
         let known = sources.iter().position(|known| *known == source);
         Some(Link {
@@ -263,11 +305,11 @@ impl<'a> Reads<'a> {
         for join in joins {
             // The join table's rows, whether or not they lead to a target the
             // read may see.
-            self.read.unseen.insert(join.schema.table_name.clone());
             let link = self.link(from, &join.from(), join.schema, &join.to());
             let Some(joined) = self.hold(join.schema, Condition::default(), link)? else {
                 return Ok(None);
             };
+            self.read.unseen.insert(joined);
             from = joined;
         }
         Ok(self.link(from, &target.from(), target.schema, &target.to()))
@@ -381,12 +423,12 @@ impl<'a> Reads<'a> {
         let mut sought = Some(sought);
         let mut within = None;
         for (index, hop) in hops.iter().enumerate().rev() {
-            self.read.unseen.insert(hop.schema.table_name.clone());
             if sought.is_none() && within.is_none() {
                 self.any_row_of(&hop.schema.table_name);
                 continue;
             }
             let scan = self.open_at(hop.schema, None);
+            self.read.unseen.insert(scan);
             self.route(scan, sought.take().unwrap_or_default(), within)?;
             let before = index
                 .checked_sub(1)
@@ -635,17 +677,17 @@ impl<'a> Reads<'a> {
                 read.tables.insert(table);
             }
         }
-        // Any change to these wakes the read: nothing is left to tell apart.
-        let whole = &read.tables;
-        read.scans
-            .retain(|scan| !whole.contains(&scan.schema.table_name));
-        if read.scans.is_empty() {
+        // Any change to these wakes the read. Which rows of them it holds only
+        // says what is sure of the others.
+        let whole = |scan: &Scan| read.tables.contains(&scan.schema.table_name);
+        if read.scans.iter().all(whole) {
             return None;
         }
         self.inner.change_hub.watch(&mut read);
         // There is one for each subscriber who waits: no room to grow.
         read.scans.shrink_to_fit();
         read.sources.shrink_to_fit();
+        read.leads.shrink_to_fit();
         for scan in &mut read.scans {
             scan.claims.shrink_to_fit();
             scan.found_by.shrink_to_fit();
@@ -694,6 +736,19 @@ fn either(one: FilterExpr, other: FilterExpr) -> FilterExpr {
         any.push(other);
     }
     FilterExpr::Or(any)
+}
+
+/// Whether each relationship in `filter` has a link that decides it, by a row
+/// being there and not by none being there.
+fn is_decided(filter: &FilterExpr, related: &[(FilterExpr, Link)]) -> bool {
+    match filter {
+        FilterExpr::And(all) | FilterExpr::Or(all) => {
+            all.iter().all(|filter| is_decided(filter, related))
+        }
+        FilterExpr::Not(filter) => relationships(filter).is_empty(),
+        FilterExpr::Rel { .. } => related.iter().any(|(decided, _)| decided == filter),
+        _ => true,
+    }
 }
 
 /// What a filter is the conjunction of.

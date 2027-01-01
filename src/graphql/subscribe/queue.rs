@@ -2,9 +2,10 @@
 //!
 //! A read that a change singled out has somebody waiting for a row of its own,
 //! so it goes first. Everything else waits behind it, however much there is:
-//! first reads after every client connected again, and the reads that run
-//! again because anything may have changed. Among equals, whoever has waited
-//! longest is next.
+//! first reads after every client connected again, and the reads that execute
+//! at their ticks because anything may have changed. These two take turns, so
+//! neither waits for all of the other. Among equals, whoever has waited longest
+//! is next.
 //!
 //! Workers execute what waits. Reads that differ only in their binds execute
 //! together, as many as wait up to a limit, so a crowd costs a fraction of
@@ -31,8 +32,8 @@ use futures_util::FutureExt;
 
 use super::*;
 
-/// Every so many executions the longest waiting of the others goes first, so
-/// that refreshes never lock out a first read.
+/// Every so many executions the others go first, so that refreshes never lock
+/// them out.
 const OTHERS_TURN: u64 = 8;
 
 /// How far into the queue a worker looks for reads to execute together.
@@ -46,12 +47,17 @@ const SLOW: Duration = Duration::from_millis(500);
 pub(super) enum Reason {
     /// A change singled it out.
     Refresh,
-    /// It is new, or anything may have changed.
+    /// It waited for its tick.
+    Tick,
+    /// It is new.
     Other,
 }
 
-/// A read's place: why it executes, and how many were queued before it.
-type Place = (Reason, u64);
+/// A read's place: why it executes, since when it is due, counted from
+/// [`Queue::opened`], and how many were queued before it. Before that, which read
+/// it is, if a tick is due: reads that share one so have an order that no change
+/// decides, and tell nothing by it.
+type Place = (Reason, Duration, Option<ReadId>, u64);
 
 /// The reads of one registry that wait to execute.
 pub(super) struct Queue<R: LiveRead> {
@@ -88,9 +94,6 @@ struct Job<R: LiveRead> {
 }
 
 pub(super) struct Execution<R: LiveRead> {
-    /// Why it ran in the end: a change may have singled the read out while it
-    /// waited.
-    pub(super) reason: Reason,
     pub(super) started: Instant,
     pub(super) span: Span,
     pub(super) result: LiveResult<Answer<R>>,
@@ -130,14 +133,15 @@ impl<R: LiveRead> Queue<R> {
     }
 
     /// When `read` executes next, after `from`, for a change that it does not
-    /// answer at once: at instants that no change moves and nobody can foretell,
-    /// [`DEBOUNCE`] apart or more. Reads of one statement have the same ones, to
+    /// answer at once: at instants that no change moves, one in each
+    /// `DEBOUNCE + SPREAD`. Nobody can foretell when in the first [`SPREAD`] of
+    /// it, but for the [`SLACK`]. Reads of one statement have the same ones, to
     /// execute together, and others have others.
     pub(super) fn tick(&self, read: &R, from: Instant) -> Instant {
         let (statement, _) = read.statement(&RequestedLiveResume::Absent);
-        let every = DEBOUNCE + SPREAD;
+        let (every, latest) = (DEBOUNCE + SPREAD, SPREAD - SLACK);
         let tick = |number: u32| {
-            let late = self.ticks.hash_one((number, statement)) % SPREAD.as_nanos() as u64;
+            let late = self.ticks.hash_one((number, statement)) % latest.as_nanos() as u64;
             self.opened + every * number + Duration::from_nanos(late)
         };
         let number = ((from - self.opened).as_nanos() / every.as_nanos()) as u32;
@@ -149,19 +153,27 @@ impl<R: LiveRead> Queue<R> {
         }
     }
 
-    /// Queue one execution of `shared`'s read, replaying from `resume`.
+    /// Queue one execution of `shared`'s read, which is due since `due`,
+    /// replaying from `resume`.
     pub(super) fn execute(
         &self,
         reason: Reason,
+        due: Instant,
         shared: &Arc<Shared<R>>,
         resume: RequestedLiveResume,
         changes: Option<&Arc<Changes>>,
     ) -> Queued<R> {
+        let at_a_tick = changes.filter(|_| reason == Reason::Tick);
         let mut queued = Queued {
             shared: Arc::clone(shared),
             resume,
             changes: changes.cloned(),
-            place: (reason, self.queued.fetch_add(1, Ordering::Relaxed)),
+            place: (
+                reason,
+                due - self.opened,
+                at_a_tick.map(|changes| changes.read),
+                self.queued.fetch_add(1, Ordering::Relaxed),
+            ),
             again: false,
             execution: oneshot::channel().1,
         };
@@ -193,10 +205,10 @@ impl<R: LiveRead> Worker<R> {
     async fn work(mut self) {
         let queue = Arc::clone(&self.queue);
         while let Ok(_permit) = queue.permits.acquire().await {
-            let (began, reason, jobs) = {
+            let (began, jobs) = {
                 let mut waiting = lock(&queue.waiting);
                 let taken = waiting.take();
-                if taken.2.is_empty() {
+                if taken.1.is_empty() {
                     // Before the lock goes: a read that enters next must not
                     // count on this worker.
                     waiting.workers -= 1;
@@ -261,7 +273,6 @@ impl<R: LiveRead> Worker<R> {
             };
             for (done, result) in done.into_iter().zip(results) {
                 let _ = done.send(Execution {
-                    reason,
                     started,
                     span,
                     result,
@@ -308,18 +319,27 @@ async fn all_left<T>(done: &mut [oneshot::Sender<T>]) {
 }
 
 impl<R: LiveRead> Waiting<R> {
-    /// The read whose turn it is and those that execute with it, which
-    /// execution this is and why it is made.
-    fn take(&mut self) -> (u64, Reason, Vec<Job<R>>) {
+    /// The read whose turn it is and those that execute with it, and which
+    /// execution this is.
+    fn take(&mut self) -> (u64, Vec<Job<R>>) {
         self.begun += 1;
-        let others = match self.begun.is_multiple_of(OTHERS_TURN) {
-            true => self.jobs.range((Reason::Other, 0)..).next(),
-            false => None,
+        let longest = |reason| {
+            let mut jobs = self.jobs.range((reason, Duration::ZERO, None, 0)..);
+            jobs.next().filter(|((of, ..), _)| *of == reason)
         };
-        let Some((first, job)) = others.or_else(|| self.jobs.first_key_value()) else {
-            return (self.begun, Reason::Other, Vec::new());
+        let mut others = [Reason::Tick, Reason::Other];
+        // So that which of them is first when refreshes wait changes, too.
+        if (self.begun + self.begun / OTHERS_TURN).is_multiple_of(2) {
+            others.reverse();
+        }
+        let others = || others.into_iter().find_map(longest);
+        let next = match self.begun.is_multiple_of(OTHERS_TURN) {
+            true => others().or_else(|| longest(Reason::Refresh)),
+            false => longest(Reason::Refresh).or_else(others),
         };
-        let reason = first.0;
+        let Some((first, job)) = next else {
+            return (self.begun, Vec::new());
+        };
         let (statement, most) = job.statement();
         let mut places = vec![*first];
         if most > 1 {
@@ -340,7 +360,7 @@ impl<R: LiveRead> Waiting<R> {
             places.truncate(1 << places.len().ilog2());
         }
         let jobs = places.iter().filter_map(|place| self.jobs.remove(place));
-        (self.begun, reason, jobs.collect())
+        (self.begun, jobs.collect())
     }
 
     /// Whether one of its reads is to blame for the time an execution `took`,
@@ -404,20 +424,9 @@ impl<R: LiveRead> Queued<R> {
         }
     }
 
-    /// The execution. `last` is what the read's last frame held and which
-    /// changes may alter it: one that does, while the read waits behind the
-    /// refreshes, moves it among them.
-    pub(super) async fn finish(mut self, last: Option<(&Interest, &R::Held)>) -> Execution<R> {
+    pub(super) async fn finish(mut self) -> Execution<R> {
         loop {
-            let news = last.and_then(|(interest, held)| self.hurry(interest, held));
-            let execution = match news {
-                Some(news) => tokio::select! {
-                    execution = &mut self.execution => execution,
-                    _ = news => continue,
-                },
-                None => (&mut self.execution).await,
-            };
-            match execution {
+            match (&mut self.execution).await {
                 Ok(execution) => return execution,
                 // It failed, or its worker went away with a runtime.
                 Err(_) => {
@@ -426,28 +435,6 @@ impl<R: LiveRead> Queued<R> {
                 }
             }
         }
-    }
-
-    /// Go among the refreshes if a change has singled the read out, or else
-    /// return what wakes when one may have.
-    fn hurry(&mut self, interest: &Interest, held: &R::Held) -> Option<oneshot::Receiver<()>> {
-        let changes = self.changes.as_ref()?;
-        // Held throughout, so before a worker takes the read and skips what
-        // was published until then: a later change is not taken here, where
-        // it would be lost.
-        let mut waiting = lock(&self.shared.queue.waiting);
-        while self.place.0 == Reason::Other && waiting.jobs.contains_key(&self.place) {
-            let offer = match changes.poll(interest, LiveEngine::stand_by)? {
-                Ok(offer) => offer,
-                Err(news) => return Some(news),
-            };
-            if self.shared.read.at_once(held, interest, &offer) {
-                let job = waiting.jobs.remove(&self.place)?;
-                self.place.0 = Reason::Refresh;
-                waiting.jobs.insert(self.place, job);
-            }
-        }
-        None
     }
 }
 

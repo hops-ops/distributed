@@ -40,6 +40,17 @@
 //! once. The rest it asks for with many others ([`Interest`]): such a change
 //! wakes a crowd, as does one that names no table, after which anything may
 //! have changed. A crowd takes turns, whoever has waited longest first.
+//!
+//! # What is sure
+//!
+//! A reader must not learn from when a read executes that a row was written
+//! which they may not see. So the read tells the changes to rows that they
+//! certainly see ([`RowRead::shows`]) from all others, by its last result. A row
+//! is sure that the result shows, and so is one that is not shown but leads to
+//! such a row: a membership by which the reader sees it, a row of a join table.
+//! A new row is sure if its own columns and sure rows say that the reader sees
+//! it. Nothing is, once the read waits with a change that wrote a sure row, and
+//! may have taken it from the reader ([`Interest::wait_with`]).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -99,30 +110,49 @@ impl From<Subject<'_>> for Topic {
 /// The topics a waiting read asks for, sorted.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Interest {
-    /// Those that wake it for its own rows.
+    /// Those that wake it for its own rows, of rows that are
+    /// [sure](self#what-is-sure) or may come to be.
+    sure: Vec<Topic>,
+    /// The others that wake it for its own rows.
     own: Vec<Topic>,
     /// Those that wake many reads at once: every read of a table or of a
     /// lookup.
     wholesale: Vec<Topic>,
+    /// Whether nothing is sure until the read has executed.
+    stale: bool,
 }
 
 impl Interest {
-    fn new(wholesale: BTreeSet<Topic>, own: BTreeSet<Topic>) -> Self {
-        Self {
-            own: sorted(own),
-            wholesale: sorted(wholesale),
-        }
-    }
-
     pub(crate) fn any_change() -> Self {
-        Self::new(BTreeSet::from([Subject::AnyChange.into()]), BTreeSet::new())
+        Self {
+            wholesale: vec![Subject::AnyChange.into()],
+            ..Self::default()
+        }
     }
 
     pub(crate) fn tables(tables: impl IntoIterator<Item = impl AsRef<str>>) -> Self {
         let tables = tables
             .into_iter()
             .map(|table| Subject::Table(table.as_ref()).into());
-        Self::new(tables.collect(), BTreeSet::new())
+        Self {
+            wholesale: sorted(tables.collect()),
+            ..Self::default()
+        }
+    }
+
+    /// The read does not execute for `offer` at once. Until it does, nothing is
+    /// sure if that wrote a sure row, and so may have taken it from the reader.
+    ///
+    /// A change that does not say which rows it wrote leaves them sure. It may
+    /// have written none that the reader sees, and would tell them of itself if
+    /// it made their own next change wait.
+    pub(crate) fn wait_with(&mut self, offer: &Offer) {
+        let is_sure = |topic| self.sure.binary_search(topic).is_ok();
+        self.stale |= offer.wrote.iter().any(is_sure);
+    }
+
+    pub(crate) fn is_stale(&self) -> bool {
+        self.stale
     }
 
     /// Whether a change that offers `topic` wakes many reads at once.
@@ -140,15 +170,8 @@ fn sorted(topics: BTreeSet<Topic>) -> Vec<Topic> {
 pub(crate) struct Offer {
     pub(crate) change: ReadModelChange,
     topics: BTreeSet<Topic>,
-}
-
-impl Offer {
-    /// Whether the change wakes a read for its own rows, and not every read
-    /// of its tables or its lookups with it.
-    pub(crate) fn singles_out(&self, interest: &Interest) -> bool {
-        let wholesale = &interest.wholesale;
-        !self.change.is_empty() && !wholesale.iter().any(|topic| self.topics.contains(topic))
-    }
+    /// Those of the rows it wrote.
+    wrote: BTreeSet<Topic>,
 }
 
 /// Which rows of a table are read: those that meet a row policy and what the
@@ -369,6 +392,16 @@ impl Scan {
         Some(way)
     }
 
+    /// What ties its rows to those of other scans by which the reader sees them.
+    /// What the client asks of a shown row does not decide that. Of one that is
+    /// `unseen`, it has the row policy in it.
+    fn rests_on(&self, unseen: bool) -> impl Iterator<Item = &Link> {
+        let policy = relationships(&self.condition.policy);
+        let decides = move |filter| unseen || policy.contains(&filter);
+        let related = self.related.iter().filter(move |(of, _)| decides(of));
+        self.within.iter().chain(related.map(|(_, link)| link))
+    }
+
     /// The link that decides a relationship of the condition.
     fn related(&self, relationship: &FilterExpr) -> Option<&Link> {
         let known = |(related, _): &&(FilterExpr, Link)| related == relationship;
@@ -380,50 +413,59 @@ impl Scan {
             && change.rows.get(self.table()).is_none_or(|rows| {
                 rows.iter().any(|change| {
                     let row = change.row.as_ref();
-                    self.holds(held, change) != Some(false)
+                    self.holds(held, change, Truth::True) != Truth::False
                         || row.is_some_and(|row| self.may_admit(held, row))
                 })
             })
     }
 
-    /// Whether the reader certainly sees the row that `change` wrote, or saw
-    /// it, and the row wakes no crowd.
-    fn shows(&self, held: &HeldRows, interest: &Interest, change: &RowChange) -> bool {
-        let row = change.row.as_ref();
-        let admits = |row| {
-            self.may_admit(held, row) && self.meets(held, &self.condition.policy, row) == Some(true)
-        };
-        let wakes_a_crowd = |row| {
-            let mut offered = self.found_by.iter().filter_map(|by| by.lookup.offer(row));
-            offered.any(|topic| interest.is_wholesale(&topic))
-        };
-        (self.holds(held, change) == Some(true) || row.is_some_and(admits))
-            && !row.is_some_and(wakes_a_crowd)
+    /// Whether what is [sure](self#what-is-sure) says that the scan has `row`.
+    fn admits(&self, held: &HeldRows, row: &RowValues) -> bool {
+        let tied = |link: &Link| self.tied(held, link, row, Truth::Unknown);
+        self.within
+            .as_ref()
+            .is_none_or(|link| tied(link) == Truth::True)
+            && self.meets(&self.condition.policy, row, &tied) == Some(true)
+            && self.meets(&self.condition.client, row, &tied) != Some(false)
+    }
+
+    /// Whether a change to `row` wakes many reads at once.
+    fn wakes_a_crowd(&self, interest: &Interest, row: &RowValues) -> bool {
+        let mut offered = self.found_by.iter().filter_map(|by| by.lookup.offer(row));
+        offered.any(|topic| interest.is_wholesale(&topic))
     }
 
     /// Whether the last result was made from the row that `change` wrote.
-    /// `None`: it cannot be told which row that is.
-    fn holds(&self, held: &HeldRows, change: &RowChange) -> Option<bool> {
-        let row = written_row(&self.schema, change)?;
-        Some(held.rows.binary_search(&row).is_ok())
+    /// `other`: what to say if the row is not sure.
+    fn holds(&self, held: &HeldRows, change: &RowChange, other: Truth) -> Truth {
+        let row = written_row(&self.schema, change);
+        row.map_or(Truth::Unknown, |row| held.rows.has(&row, other))
     }
 
     fn may_admit(&self, held: &HeldRows, row: &RowValues) -> bool {
-        let within = self.within.as_ref();
-        within.map(|link| self.tied(held, link, row)) != Some(Truth::False)
-            && self.meets(held, &self.condition.policy, row) != Some(false)
-            && self.meets(held, &self.condition.client, row) != Some(false)
+        let tied = |link: &Link| self.tied(held, link, row, Truth::True);
+        self.within.as_ref().map(tied) != Some(Truth::False)
+            && self.meets(&self.condition.policy, row, &tied) != Some(false)
+            && self.meets(&self.condition.client, row, &tied) != Some(false)
     }
 
-    fn tied(&self, held: &HeldRows, link: &Link, row: &RowValues) -> Truth {
+    /// Whether `row` is tied to one that the last result was made from. `other`:
+    /// what to say if that one is not sure.
+    fn tied(&self, held: &HeldRows, link: &Link, row: &RowValues, other: Truth) -> Truth {
         match values(&self.schema, &link.columns, row) {
             None => Truth::Unknown,
-            Some(key) => held.has(link.source, key),
+            Some(key) => held.has(link.source, key, other),
         }
     }
 
-    /// Whether `row` meets `filter`. `None`: only the database can tell.
-    fn meets(&self, held: &HeldRows, filter: &FilterExpr, row: &RowValues) -> Option<bool> {
+    /// Whether `row` meets `filter`, where `tied` decides the relationships.
+    /// `None`: only the database can tell.
+    fn meets(
+        &self,
+        filter: &FilterExpr,
+        row: &RowValues,
+        tied: &impl Fn(&Link) -> Truth,
+    ) -> Option<bool> {
         let claims = |claim: &ClaimRef, column_type: &ColumnType| {
             Some(match self.claim(claim, column_type)? {
                 BindValue::Text(value) => LitValue::String(value),
@@ -433,10 +475,8 @@ impl Scan {
                 _ => return None,
             })
         };
-        let related = |relationship: &FilterExpr| {
-            let link = self.related(relationship);
-            link.map_or(Truth::Unknown, |link| self.tied(held, link, row))
-        };
+        let related =
+            |relationship: &FilterExpr| self.related(relationship).map_or(Truth::Unknown, tied);
         filter.met_by(&self.schema, row, &claims, &related)
     }
 }
@@ -473,14 +513,21 @@ impl Lookup {
         self.columns.is_empty() && self.link.is_empty()
     }
 
-    /// The topics `change` offers the reads that are found by this lookup.
-    fn offers(&self, change: &ReadModelChange, topics: &mut BTreeSet<Topic>) {
+    /// The topics `change` offers the reads that are found by this lookup, and
+    /// those of them that are [`Offer::wrote`].
+    fn offers(
+        &self,
+        change: &ReadModelChange,
+        topics: &mut BTreeSet<Topic>,
+        wrote: &mut BTreeSet<Topic>,
+    ) {
         let Some(rows) = change.rows.get(&self.schema.table_name) else {
             topics.insert(self.everyone());
             return;
         };
         for change in rows {
             let row = written_row(&self.schema, change);
+            wrote.extend(row);
             topics.insert(row.unwrap_or_else(|| self.everyone()));
             topics.extend(change.row.as_ref().and_then(|row| self.offer(row)));
         }
@@ -604,6 +651,21 @@ pub(crate) fn relationships(filter: &FilterExpr) -> Vec<&FilterExpr> {
     }
 }
 
+/// Whether a written row can meet `filter` for certain. What is left to the
+/// database never is.
+fn is_decidable(filter: &FilterExpr) -> bool {
+    match filter {
+        FilterExpr::And(all) => all.iter().all(is_decidable),
+        FilterExpr::Or(any) => any.iter().any(is_decidable),
+        FilterExpr::Not(filter) => is_decidable(filter),
+        FilterExpr::Cmp { op, .. } => !matches!(
+            op,
+            CmpOp::Like | CmpOp::Ilike | CmpOp::Contains | CmpOp::ContainedIn | CmpOp::HasKey
+        ),
+        _ => true,
+    }
+}
+
 /// A condition that every row meets.
 pub(crate) fn all_rows() -> FilterExpr {
     FilterExpr::And(Vec::new())
@@ -618,41 +680,78 @@ pub(crate) struct RowRead {
     /// The tables it also reads in a way that no scan describes: any change
     /// to them may alter it.
     pub(crate) tables: BTreeSet<String>,
-    /// The tables it looks in to tell what its reader may see: join tables, and
-    /// where a relationship condition looks. Their rows are not shown.
-    pub(crate) unseen: BTreeSet<String>,
+    /// The scans whose rows are not shown but decide what is: join tables, and
+    /// where a relationship condition looks.
+    pub(crate) unseen: BTreeSet<usize>,
+    /// What ties a row of these to one that is shown, or that leads to one: the
+    /// values of a place in `sources` are those that the other row has here.
+    /// Whatever leads on comes later.
+    pub(crate) leads: Vec<(usize, Source)>,
+    /// The scans of which no row is ever [sure](self#what-is-sure): a row can
+    /// stop to meet the condition, or to be tied to what it is below, and no row
+    /// that the read holds says so.
+    pub(crate) unsure: BTreeSet<usize>,
 }
 
 /// What a read knows of the rows its last result was made from. What it does
 /// not know widens what wakes it, table by table.
 #[derive(Debug)]
 pub(crate) struct HeldRows {
-    /// The [`Subject::Row`] of each, sorted.
-    rows: Vec<Topic>,
-    /// For each of [`RowRead::sources`], the [`Subject::Key`]s it holds,
-    /// sorted. `None` when they are not all known.
-    keys: Vec<Option<Vec<Topic>>>,
+    /// The [`Subject::Row`] of each.
+    rows: Known,
+    /// For each of [`RowRead::sources`], the [`Subject::Key`]s it holds. `None`
+    /// when they are not all known.
+    keys: Vec<Option<Known>>,
     /// The tables any change to which may alter the read.
     pub(crate) tables: BTreeSet<String>,
 }
 
 impl HeldRows {
     /// Whether a row with this `key` is tied to one that `source` holds.
-    fn has(&self, source: usize, key: Option<Vec<BindValue>>) -> Truth {
+    fn has(&self, source: usize, key: Option<Vec<BindValue>>, other: Truth) -> Truth {
         // A NULL ties nothing.
         let Some(key) = key else {
             return Truth::False;
         };
-        match &self.keys[source] {
-            None => Truth::Unknown,
-            Some(keys) => {
-                let found = keys.binary_search(&Subject::Key(&key).into()).is_ok();
-                if found {
-                    Truth::True
-                } else {
-                    Truth::False
-                }
-            }
+        let keys = self.keys[source].as_ref();
+        keys.map_or(Truth::Unknown, |keys| {
+            keys.has(&Subject::Key(&key).into(), other)
+        })
+    }
+}
+
+/// Topics of held rows, sorted: those of rows that are
+/// [sure](self#what-is-sure), and the others.
+#[derive(Debug)]
+struct Known {
+    sure: Vec<Topic>,
+    other: Vec<Topic>,
+}
+
+impl Known {
+    /// Of each topic, whether it is that of a sure row.
+    fn new(topics: impl Iterator<Item = (Topic, bool)> + Clone) -> Self {
+        let of = |wanted: bool| {
+            let topics = topics.clone().filter(move |(_, sure)| *sure == wanted);
+            topics.map(|(topic, _)| topic).collect::<BTreeSet<_>>()
+        };
+        let (sure, mut other) = (of(true), of(false));
+        other.retain(|topic| !sure.contains(topic));
+        Self {
+            sure: sorted(sure),
+            other: sorted(other),
+        }
+    }
+
+    /// Whether `topic` is that of a held row. `other`: what to say if that is
+    /// not sure.
+    fn has(&self, topic: &Topic, other: Truth) -> Truth {
+        if self.sure.binary_search(topic).is_ok() {
+            Truth::True
+        } else if self.other.binary_search(topic).is_ok() {
+            other
+        } else {
+            Truth::False
         }
     }
 }
@@ -671,62 +770,104 @@ impl RowRead {
     /// The rows one execution's result was made from.
     pub(crate) fn hold(&self, result: &Scanned) -> HeldRows {
         let scan = |id: usize| self.scans.iter().find(|scan| scan.id == id);
-        let mut rows = BTreeSet::new();
-        let mut keys = vec![Some(BTreeSet::new()); self.sources.len()];
         let mut tables = self.tables.clone();
-        for row in &result.rows {
-            if let Some(scan) = scan(row.scan) {
-                let mut key = row.values.iter();
-                let row = row_topic(&scan.schema, |_, column_type| {
-                    scanned(column_type, key.next()?)
-                });
-                if row.is_none() {
-                    tables.insert(scan.table().to_string());
-                }
-                rows.extend(row);
-            }
-            for (source, keys) in self.sources.iter().zip(&mut keys) {
-                if source.scan == row.scan {
-                    match source.key(&row.values) {
-                        Some(key) => keys.iter_mut().for_each(|keys| keys.extend(key)),
-                        None => *keys = None,
-                    }
-                }
-            }
-        }
+        let mut unsure = self.unsure.clone();
         for untold in &result.untold {
             tables.extend(scan(*untold).map(|scan| scan.table().to_string()));
-            for (source, keys) in self.sources.iter().zip(&mut keys) {
-                if source.scan == *untold {
-                    *keys = None;
+            unsure.insert(*untold);
+        }
+        let mut rows = Vec::with_capacity(result.rows.len());
+        for row in &result.rows {
+            let topic = scan(row.scan).and_then(|scan| {
+                let mut key = row.values.iter();
+                let topic = row_topic(&scan.schema, |_, column_type| {
+                    scanned(column_type, key.next()?)
+                });
+                if topic.is_none() {
+                    tables.insert(scan.table().to_string());
+                    unsure.insert(scan.id);
                 }
+                topic
+            });
+            rows.push(topic);
+        }
+        let of_scan = |scan: usize| {
+            let rows = result.rows.iter().enumerate();
+            rows.filter(move |(_, row)| row.scan == scan)
+        };
+        // With the place of each key's row.
+        let keys = self.sources.iter().map(|source| {
+            let keys = of_scan(source.scan).map(|(at, row)| Some((at, source.key(&row.values)?)));
+            let told = !result.untold.contains(&source.scan);
+            told.then(|| keys.collect::<Option<Vec<_>>>()).flatten()
+        });
+        let keys: Vec<_> = keys.collect();
+
+        // What is not sure of a scan is not of those whose rows are tied to it.
+        let is_unsure = |unsure: &BTreeSet<usize>, link: &Link| {
+            let source = self.sources[link.source].scan;
+            keys[link.source].is_none() || unsure.contains(&source) || scan(source).is_none()
+        };
+        while let Some(scan) = self.scans.iter().find(|scan| {
+            let mut links = scan.rests_on(self.unseen.contains(&scan.id));
+            !unsure.contains(&scan.id) && links.any(|link| is_unsure(&unsure, link))
+        }) {
+            unsure.insert(scan.id);
+        }
+        let is_shown = |scan| !unsure.contains(&scan) && !self.unseen.contains(&scan);
+        let mut sure: Vec<_> = result.rows.iter().map(|row| is_shown(row.scan)).collect();
+        for (source, leads_to) in self.leads.iter().rev() {
+            let to = of_scan(leads_to.scan).filter(|(at, _)| sure[*at]);
+            let to: BTreeSet<_> = to
+                .filter_map(|(_, row)| leads_to.key(&row.values)?)
+                .collect();
+            for (at, key) in keys[*source].iter().flatten() {
+                sure[*at] |= key.is_some_and(|key| to.contains(&key));
             }
         }
+
+        let rows = rows.iter().zip(&sure);
+        let known = |keys: &Vec<(usize, Option<Topic>)>| {
+            let keys = keys.iter();
+            Known::new(keys.filter_map(|(at, key)| Some(((*key)?, sure[*at]))))
+        };
         HeldRows {
-            rows: sorted(rows),
-            keys: keys.into_iter().map(|keys| keys.map(sorted)).collect(),
+            rows: Known::new(rows.filter_map(|(row, sure)| Some(((*row)?, *sure)))),
+            keys: keys.iter().map(|keys| keys.as_ref().map(known)).collect(),
             tables,
         }
+    }
+
+    /// Whether a row of `scan` that the last result does not hold can be sure.
+    fn may_admit(&self, scan: &Scan) -> bool {
+        !self.unseen.contains(&scan.id) && !self.unsure.contains(&scan.id)
     }
 
     pub(crate) fn interest(&self, held: &HeldRows) -> Interest {
         let whole = |table: &str| Topic::from(Subject::Table(table));
         let mut wholesale: BTreeSet<_> = held.tables.iter().map(|table| whole(table)).collect();
-        let mut own: BTreeSet<_> = held.rows.iter().copied().collect();
+        let mut sure: BTreeSet<_> = held.rows.sure.iter().copied().collect();
+        let mut own: BTreeSet<_> = held.rows.other.iter().copied().collect();
         let in_doubt = |scan: &&Scan| !held.tables.contains(scan.table());
         for scan in self.scans.iter().filter(in_doubt) {
+            let admits = self.may_admit(scan) && is_decidable(&scan.condition.policy);
             for found in &scan.found_by {
                 let admitted = |key| found.lookup.admitted(&found.values, key);
+                let asked = sure.len() + own.len();
+                let of_sure = if admits { &mut sure } else { &mut own };
                 wholesale.insert(found.lookup.everyone());
                 match found.source.map(|source| &held.keys[source]) {
                     None if found.shared => {
                         wholesale.insert(admitted(None));
                     }
                     None => {
-                        own.insert(admitted(None));
+                        of_sure.insert(admitted(None));
                     }
-                    Some(Some(keys)) if own.len() + keys.len() <= MAX_TOPICS => {
-                        own.extend(keys.iter().map(|key| admitted(Some(*key))));
+                    Some(Some(keys))
+                        if asked + keys.sure.len() + keys.other.len() <= MAX_TOPICS =>
+                    {
+                        of_sure.extend(keys.sure.iter().map(|key| admitted(Some(*key))));
+                        own.extend(keys.other.iter().map(|key| admitted(Some(*key))));
                     }
                     Some(_) => {
                         wholesale.insert(whole(scan.table()));
@@ -734,7 +875,12 @@ impl RowRead {
                 }
             }
         }
-        Interest::new(wholesale, own)
+        Interest {
+            sure: sorted(sure),
+            own: sorted(own),
+            wholesale: sorted(wholesale),
+            stale: false,
+        }
     }
 
     /// Whether `change` can alter the read whose last result holds `held`.
@@ -744,22 +890,37 @@ impl RowRead {
             || self.scans.iter().any(|scan| scan.touched_by(held, change))
     }
 
-    /// Whether `change` alters the read by a row that its reader certainly sees,
-    /// or saw, and that wakes no crowd. Of any other row they must not learn
-    /// that it was written, or it concerns too many to execute at once.
+    /// Whether `change` alters the read by a row that is
+    /// [sure](self#what-is-sure) and wakes no crowd. Of any other row the reader
+    /// must not learn that it was written, or it concerns too many to execute at
+    /// once.
     pub(crate) fn shows(
         &self,
         held: &HeldRows,
         interest: &Interest,
         change: &ReadModelChange,
     ) -> bool {
-        self.scans.iter().any(|scan| {
-            let table = scan.table();
-            let rows = change.rows.get(table);
-            !self.unseen.contains(table)
-                && !interest.is_wholesale(&Subject::Table(table).into())
-                && rows.is_some_and(|rows| rows.iter().any(|row| scan.shows(held, interest, row)))
-        })
+        let mut shows = false;
+        for (table, rows) in &change.rows {
+            let scans = || self.scans.iter().filter(|scan| scan.table() == table);
+            let whole = interest.is_wholesale(&Subject::Table(table).into());
+            for change in rows {
+                let row = change.row.as_ref();
+                let was =
+                    scans().any(|scan| scan.holds(held, change, Truth::Unknown) == Truth::True);
+                let admits = |scan: &Scan, row| self.may_admit(scan) && scan.admits(held, row);
+                let is = row.is_some_and(|row| scans().any(|scan| admits(scan, row)));
+                let waits = |row| scans().any(|scan| scan.wakes_a_crowd(interest, row));
+                let waits = whole || row.is_some_and(waits);
+                // Several commits can be one change. This one may have taken the
+                // row from the reader, and the others be to what it led to.
+                if was && !is && waits {
+                    return false;
+                }
+                shows |= (was || is) && !waits;
+            }
+        }
+        shows && !interest.stale
     }
 }
 
@@ -773,7 +934,9 @@ pub(crate) struct LiveEngine<W> {
     /// The lookups that lead to a read, by table.
     lookups: HashMap<String, Vec<Arc<Lookup>>>,
     reads: HashMap<ReadId, Read<W>>,
-    /// Who asks for a topic for its own rows, and who with many others.
+    /// Who asks for a topic for its own rows, of which some are sure, and who
+    /// with many others.
+    sure: Index,
     own: Index,
     wholesale: Index,
     /// The newest changes, from the first one that some read has yet to see.
@@ -828,6 +991,8 @@ struct Read<W> {
     /// behind, so a read whose interest did not change waits again for free.
     interest: Interest,
     state: State<W>,
+    /// Wakes it for a change to a sure row while it is behind.
+    sooner: Option<W>,
     turn: Turn,
 }
 
@@ -863,6 +1028,7 @@ impl<W> Default for LiveEngine<W> {
         Self {
             lookups: HashMap::new(),
             reads: HashMap::new(),
+            sure: Index::default(),
             own: Index::default(),
             wholesale: Index::default(),
             changes: VecDeque::new(),
@@ -931,8 +1097,7 @@ impl<W> LiveEngine<W> {
     /// How many changes were published, once every read has seen them all.
     #[cfg(test)]
     pub(crate) fn settled(&self) -> Option<u64> {
-        let all_wait = self.behind.is_empty() && self.crowd.is_empty() && self.awake == 0;
-        all_wait.then_some(self.published)
+        (self.behind.is_empty() && self.crowd.is_empty()).then_some(self.published)
     }
 
     /// How many lookups a row written to `table` is held against.
@@ -950,6 +1115,7 @@ impl<W> LiveEngine<W> {
             Read {
                 interest: Interest::default(),
                 state: State::Behind(self.published),
+                sooner: None,
                 turn: Turn::Over,
             },
         );
@@ -961,6 +1127,7 @@ impl<W> LiveEngine<W> {
         let Some(closed) = self.reads.remove(&read) else {
             return Vec::new();
         };
+        self.sure.replace(read, &closed.interest.sure, &[]);
         self.own.replace(read, &closed.interest.own, &[]);
         self.wholesale
             .replace(read, &closed.interest.wholesale, &[]);
@@ -986,58 +1153,88 @@ impl<W> LiveEngine<W> {
     /// The next change `read` has yet to see, whatever it touches. `None`
     /// when there is none: the read may wait.
     pub(crate) fn next(&mut self, read: ReadId) -> Option<Arc<Offer>> {
-        let position = self.position(read)?;
+        let (offer, after) = self.change(self.position(read)?)?;
+        self.move_to(read, after);
+        Some(offer)
+    }
+
+    /// As [`next`](Self::next), from `looked` on, for a read that is about to
+    /// execute or does. It stays behind, because what comes of that is held
+    /// against all that is published after it begins.
+    ///
+    /// Changes that are no longer kept it passes over: one to a sure row would
+    /// have [woken](Self::listen) it.
+    pub(crate) fn ahead(&self, read: ReadId, looked: &mut u64) -> Option<Arc<Offer>> {
+        let kept = self.published - self.changes.len() as u64;
+        let (offer, after) = self.change(self.position(read)?.max(*looked).max(kept))?;
+        *looked = after;
+        Some(offer)
+    }
+
+    /// The change at `position`, and the position after it. `None`: it is yet to
+    /// come.
+    fn change(&self, position: u64) -> Option<(Arc<Offer>, u64)> {
         let missing = usize::try_from(self.published - position).unwrap_or(usize::MAX);
         if missing == 0 {
             return None;
         }
-        let Some(index) = self.changes.len().checked_sub(missing) else {
-            self.move_to(read, self.published);
-            return Some(Arc::default());
-        };
-        let change = Arc::clone(&self.changes[index]);
-        self.move_to(read, position + 1);
-        Some(change)
+        Some(match self.changes.len().checked_sub(missing) {
+            Some(index) => (Arc::clone(&self.changes[index]), position + 1),
+            None => (Arc::default(), self.published),
+        })
     }
 
     /// `read` has seen every change (see [`next`](Self::next)) and need not
     /// execute: it waits for a change that offers a topic of `interest`.
     /// Returns the wake handles of the reads whose turn it is now.
     pub(crate) fn wait(&mut self, read: ReadId, interest: &Interest, wake: W) -> Vec<W> {
-        self.stand_by(read, interest, wake);
-        let turn = match self.reads.get_mut(&read) {
-            Some(waiting) if matches!(waiting.turn, Turn::Now) => std::mem::take(&mut waiting.turn),
-            // One whose turn has yet to come woke for a later change only.
-            _ => Turn::Over,
-        };
-        self.over(read, turn)
-    }
-
-    /// As [`wait`](Self::wait), but `read` is about to execute, so it has its
-    /// turn: nobody else wakes, nor does it for a change that wakes a crowd.
-    pub(crate) fn stand_by(&mut self, read: ReadId, interest: &Interest, wake: W) -> Vec<W> {
+        self.ask(read, interest);
         let Some(waiting) = self.reads.get_mut(&read) else {
             return Vec::new();
         };
-        if let Turn::Over = waiting.turn {
-            waiting.turn = Turn::Now;
-            self.awake += 1;
-        }
-        let last = &mut waiting.interest;
-        if last.own != interest.own {
-            self.own.replace(read, &last.own, &interest.own);
-            last.own = interest.own.clone();
-        }
-        if last.wholesale != interest.wholesale {
-            self.wholesale
-                .replace(read, &last.wholesale, &interest.wholesale);
-            last.wholesale = interest.wholesale.clone();
-        }
         let was = std::mem::replace(&mut waiting.state, State::Waiting(wake));
+        let turn = match waiting.turn {
+            Turn::Now => std::mem::take(&mut waiting.turn),
+            // One whose turn has yet to come woke for a later change only.
+            _ => Turn::Over,
+        };
         if let State::Behind(position) = was {
             self.leave(position);
         }
-        Vec::new()
+        self.over(read, turn)
+    }
+
+    /// `read`, which is about to execute or does, has looked
+    /// [ahead](Self::ahead) at every change: `wake` it for the next that offers
+    /// a topic of `interest` for a sure row. No other change, however many come,
+    /// has it do anything before it has executed.
+    pub(crate) fn listen(&mut self, read: ReadId, interest: &Interest, wake: W) {
+        self.ask(read, interest);
+        if let Some(read) = self.reads.get_mut(&read) {
+            read.sooner = Some(wake);
+        }
+    }
+
+    /// Index `read` under the topics of `interest`.
+    fn ask(&mut self, read: ReadId, interest: &Interest) {
+        let Some(asks) = self.reads.get_mut(&read) else {
+            return;
+        };
+        let last = &mut asks.interest;
+        for (index, last, now) in [
+            (&mut self.sure, &mut last.sure, &interest.sure),
+            (&mut self.own, &mut last.own, &interest.own),
+            (
+                &mut self.wholesale,
+                &mut last.wholesale,
+                &interest.wholesale,
+            ),
+        ] {
+            if last != now {
+                index.replace(read, last, now);
+                last.clone_from(now);
+            }
+        }
     }
 
     /// The first change `read` has yet to see, unless it waits.
@@ -1113,17 +1310,22 @@ impl<W> LiveEngine<W> {
     /// Publish `change`; returns the wake handles of the waiting reads it may
     /// alter and whose turn it is.
     pub(crate) fn publish(&mut self, change: ReadModelChange) -> Vec<W> {
-        let topics = self.offers(&change);
+        let offer = self.offer(change);
         let position = self.published;
         let mut woken = Vec::new();
-        for read in self.own.reads(&topics) {
+        let sure = self.sure.reads(&offer.topics);
+        for read in &sure {
+            let read = self.reads.get_mut(read);
+            woken.extend(read.and_then(|read| read.sooner.take()));
+        }
+        for read in sure.into_iter().chain(self.own.reads(&offer.topics)) {
             if self.reads.get(&read).is_some_and(Read::waits) {
                 woken.extend(self.move_to(read, position));
             }
         }
-        let crowd = match change.is_empty() {
+        let crowd = match offer.change.is_empty() {
             true => self.reads.keys().copied().collect(),
-            false => self.wholesale.reads(&topics),
+            false => self.wholesale.reads(&offer.topics),
         };
         for id in crowd {
             // One that does not wait sees the change when it is done, and one
@@ -1141,13 +1343,14 @@ impl<W> LiveEngine<W> {
             if self.changes.len() == MAX_CHANGES {
                 self.changes.pop_front();
             }
-            self.changes.push_back(Arc::new(Offer { change, topics }));
+            self.changes.push_back(Arc::new(offer));
         }
         woken
     }
 
-    fn offers(&mut self, change: &ReadModelChange) -> BTreeSet<Topic> {
+    fn offer(&mut self, change: ReadModelChange) -> Offer {
         let mut topics = BTreeSet::from([Subject::AnyChange.into()]);
+        let mut wrote = BTreeSet::new();
         for table in &change.tables {
             topics.insert(Subject::Table(table).into());
             let Some(lookups) = self.lookups.get_mut(table) else {
@@ -1155,10 +1358,14 @@ impl<W> LiveEngine<W> {
             };
             lookups.retain(is_read);
             for lookup in lookups {
-                lookup.offers(change, &mut topics);
+                lookup.offers(&change, &mut topics, &mut wrote);
             }
         }
-        topics
+        Offer {
+            change,
+            topics,
+            wrote,
+        }
     }
 }
 

@@ -164,9 +164,9 @@ impl Reader {
         engine.wait(self.id, &self.read.interest(&held), name)
     }
 
-    fn stand_by<W>(&self, engine: &mut LiveEngine<W>, name: W) -> Vec<W> {
-        let held = self.read.hold(&page(&[]));
-        engine.stand_by(self.id, &self.read.interest(&held), name)
+    fn listen<W>(&self, engine: &mut LiveEngine<W>, name: W, ids: &[&str]) {
+        let held = self.read.hold(&page(ids));
+        engine.listen(self.id, &self.read.interest(&held), name);
     }
 
     /// The changes this read has yet to see that can alter it.
@@ -292,24 +292,23 @@ fn json_written_to_a_text_column_is_not_the_value_it_spells() {
 
 /// Under "public or mine" a private row concerns a few reads, a public one all.
 #[test]
-fn a_change_singles_reads_out_unless_it_wakes_every_read_of_a_policy() {
+fn a_change_shows_unless_it_wakes_every_read_of_a_policy() {
     let mut engine = Named::default();
     let policy = col("public").eq(true).or(by_owner());
     let alice = reader(&mut engine, Some(&policy), &[("x-user-id", "alice")]);
     let held = alice.read.hold(&page(&["a1"]));
     let interest = alice.read.interest(&held);
     let public = row("p", &[("public", RowValue::Bool(true))]);
-    for (change, singled_out) in [
+    for (change, shows) in [
         (change([owned("a1", "alice")]), true),
         (change([deleted("a1")]), true),
         (change([public.clone()]), false),
-        (change([owned("a1", "alice"), public]), false),
+        (change([owned("a1", "alice"), public]), true),
         (ReadModelChange::new(["notes"]), false),
         (ReadModelChange::default(), false),
     ] {
-        engine.publish(change);
-        let offer = engine.next(alice.id).unwrap();
-        assert_eq!(offer.singles_out(&interest), singled_out, "{offer:?}");
+        let shown = alice.read.shows(&held, &interest, &change);
+        assert_eq!(shown, shows, "{change:?}");
     }
 }
 
@@ -479,7 +478,7 @@ fn a_crowd_takes_turns() {
         assert_eq!(readers[2].wait(&mut engine, 2, &[]), [AWAKE + 2]);
         // One that is about to execute still has its turn.
         engine.next(readers[3].id);
-        assert_eq!(readers[3].stand_by(&mut engine, 3), [0; 0]);
+        readers[3].listen(&mut engine, 3, &[]);
         assert_eq!(engine.settled(), None, "one has yet to learn of it");
         assert_eq!(engine.close(readers[AWAKE + 3].id), [0; 0]);
         assert_eq!(engine.skip(readers[3].id), [0; 0], "nobody is left");
@@ -558,7 +557,8 @@ fn nothing_is_kept_for_reads_that_wait_or_left() {
     assert!(engine.changes.is_empty());
     engine.close(bob.id);
     assert_eq!(engine.len(), 0);
-    assert_eq!((engine.own.0.len(), engine.wholesale.0.len()), (0, 0));
+    let indexes = [&engine.sure, &engine.own, &engine.wholesale];
+    assert_eq!(indexes.map(|index| index.0.len()), [0; 3]);
     assert_eq!(woken(&mut engine, ReadModelChange::default()), [""; 0]);
 }
 

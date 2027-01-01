@@ -44,6 +44,10 @@ impl LiveRead for Page {
     fn interest(&self, held: &HeldRows) -> Interest {
         self.read.interest(held)
     }
+
+    fn at_once(&self, held: &HeldRows, interest: &Interest, offer: &Offer) -> bool {
+        self.read.shows(held, interest, &offer.change)
+    }
 }
 
 /// Pages under one policy, each with an `x-org` of its own.
@@ -187,6 +191,24 @@ async fn a_read_that_waits_with_all_the_others_goes_first_once_a_change_singles_
     }
     assert!(committed.elapsed() <= EXECUTION * READS as u32);
     assert_eq!(pages.executions.load(Ordering::SeqCst), 2 * READS);
+}
+
+/// The same, but the row does not tell whether its reader sees it. If their read
+/// went first, they would know that somebody wrote it.
+#[tokio::test(start_paused = true)]
+async fn a_read_that_waits_with_all_the_others_keeps_its_place_when_a_row_may_be_denied() {
+    const READS: usize = 200;
+    let policy = col("org").eq(claim("x-org")).and(col("body").like("b%"));
+    let pages = Pages::new(Some(policy), 1, EXECUTION);
+    let mut streams = pages.open(0..READS).await;
+
+    pages.hub.publish(ReadModelChange::default());
+    tokio::time::sleep(DEBOUNCE + SPREAD * 2 + EXECUTION * 10).await;
+    let last = READS - 1;
+    pages.hub.publish(note_of(last));
+    let committed = Instant::now();
+    streams[last].next().await.unwrap().unwrap();
+    assert!(committed.elapsed() > EXECUTION * (READS - 50) as u32);
 }
 
 /// A crowd waits for first frames, and among them somebody who opens a read

@@ -440,7 +440,8 @@ fn compile_statement(
         RootKind::ByPk => {
             // Binds are positional: the projection's (nested LIMIT/OFFSET)
             // come first in the statement text, then the key, then the WHERE.
-            let row = reads.open(scan.schema, "", false);
+            let client_where = selection.args.get("where");
+            let (row, condition) = scan.show("", false, &root, client_where, &mut reads, 0)?;
             let (projection, evidence, nested) = compile_object_projection(
                 scan,
                 row,
@@ -472,15 +473,7 @@ fn compile_statement(
                 on: format!("({})", key.join(" AND ")),
                 ..ScanLink::default()
             };
-            let rows = scan.visible_rows(
-                Some(row),
-                alias,
-                &one_row,
-                selection.args.get("where"),
-                &mut binds,
-                &mut reads,
-                0,
-            )?;
+            let rows = scan.visible_rows(alias, &one_row, condition, &mut binds, &mut reads, 0)?;
             (
                 format!("SELECT {projection} {rows} LIMIT 1"),
                 QueryEvidenceNode::Object(evidence),
@@ -605,7 +598,8 @@ pub(super) fn compile_page<'a>(
     let dialect = scan.inner.dialect;
     let ops = dialect.ops();
     let order_sql = scan.order_by(args.get("order_by"), alias)?;
-    let page = reads.open(scan.schema, path_prefix, true);
+    let client_where = args.get("where");
+    let (page, condition) = scan.show(path_prefix, true, link, client_where, reads, depth)?;
     let (projection, evidence, nested) = compile_object_projection(
         scan,
         page,
@@ -617,8 +611,7 @@ pub(super) fn compile_page<'a>(
         path_prefix,
         depth,
     )?;
-    let client_where = args.get("where");
-    let rows = scan.visible_rows(Some(page), alias, link, client_where, binds, reads, depth)?;
+    let rows = scan.visible_rows(alias, link, condition, binds, reads, depth)?;
     if page_offset(args) > 0 {
         // A row before the page shifts it by leaving, and is not held.
         reads.any_row_of(&scan.schema.table_name);
@@ -675,15 +668,10 @@ pub(super) fn compile_aggregate<'a>(
                         "__typename" => {}
                         "count" => {
                             validate_response_key(&metric.response_key)?;
-                            let rows = scan.visible_rows(
-                                None,
-                                alias,
-                                link,
-                                selection.args.get("where"),
-                                binds,
-                                reads,
-                                depth,
-                            )?;
+                            let condition = scan.condition(selection.args.get("where"), depth)?;
+                            reads.hold(scan.schema, condition.clone(), link.linked.clone())?;
+                            let rows =
+                                scan.visible_rows(alias, link, condition, binds, reads, depth)?;
                             metrics.push((
                                 metric.response_key.clone(),
                                 format!("(SELECT count(*) {rows})"),

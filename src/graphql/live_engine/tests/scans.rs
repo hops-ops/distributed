@@ -73,10 +73,12 @@ fn may_read() -> FilterExpr {
     by_owner().or(by_membership())
 }
 
+fn by_author() -> FilterExpr {
+    col("author").eq(claim("x-user-id"))
+}
+
 fn is_shown() -> FilterExpr {
-    col("state")
-        .eq("public")
-        .or(col("author").eq(claim("x-user-id")))
+    col("state").eq("public").or(by_author())
 }
 
 /// The scans of one statement, by their number.
@@ -118,6 +120,8 @@ fn note_read<W>(engine: &mut LiveEngine<W>, user: &str) -> RowRead {
             scan(TAGS, col("state").eq("public"), Some(link("id", tag))),
         ],
         sources: vec![source(NOTES, 0), source(MEMBERS, 1), source(TAGGED, 1)],
+        unseen: BTreeSet::from([MEMBERS, TAGGED]),
+        leads: vec![(membership, source(NOTES, 0)), (tag, source(TAGS, 0))],
         ..RowRead::default()
     };
     watched(engine, read)
@@ -216,6 +220,276 @@ fn a_row_admitted_by_a_relationship_wakes_who_holds_the_related_row() {
     assert_eq!(wakes([gone(&members(), "m")]), ["bob"]);
 }
 
+/// A last result of Ann's: her note `a` with a comment, a tag that she may see
+/// and one that she may not, and Cat's note `b`, of which she is a member. She
+/// is one of note `z` too, which her query does not ask for.
+fn of_ann() -> Scanned {
+    rows(&[
+        (NOTES, &["a"]),
+        (NOTES, &["b"]),
+        (COMMENTS, &["c"]),
+        (MEMBERS, &["mb", "b"]),
+        (MEMBERS, &["mz", "z"]),
+        (TAGGED, &["at", "t"]),
+        (TAGGED, &["au", "u"]),
+        (TAGS, &["t"]),
+    ])
+}
+
+fn note(id: &str, owner: &str) -> (String, RowChange) {
+    ("notes".into(), owned(id, owner))
+}
+
+/// What is not sure, the reader must not learn of.
+#[test]
+fn a_change_shows_by_rows_that_the_reader_surely_sees() {
+    let mut engine = Named::default();
+    let read = note_read(&mut engine, "ann");
+    let held = read.hold(&of_ann());
+    let interest = read.interest(&held);
+    let shows = |row| read.shows(&held, &interest, &commit([row]));
+    let wrote = |table: TableSchema, cells: &[&str]| shows(written(&table, cells));
+
+    assert!(shows(note("a", "ann")) && shows(note("b", "cat")));
+    assert!(shows(note("a", "cat")) && shows(gone(&notes(), "b")));
+    assert!(shows(note("n", "ann")));
+    assert!(!shows(note("n", "cat")));
+    assert!(!shows(note("z", "cat")), "why it is not shown is not known");
+
+    assert!(wrote(comments(), &["n", "b", "cat", "public"]));
+    assert!(wrote(comments(), &["c", "a", "cat", "draft"]));
+    assert!(!wrote(comments(), &["n", "b", "cat", "draft"]));
+    assert!(!wrote(comments(), &["n", "z", "cat", "public"]));
+
+    // What leads to something that is shown, and what does not.
+    assert!(shows(gone(&members(), "mb")) && shows(gone(&tagged(), "at")));
+    assert!(!shows(gone(&members(), "mz")) && !shows(gone(&tagged(), "au")));
+    assert!(!wrote(members(), &["n", "other", "ann"]));
+    assert!(!wrote(tagged(), &["n", "a", "u"]));
+    assert!(wrote(tags(), &["t", "draft"]));
+    assert!(!wrote(tags(), &["u", "public"]), "no sure row leads to it");
+}
+
+/// The last result says nothing of a scan for certain when it cannot tell why a
+/// row is in it, nor of the rows that are tied to those.
+#[test]
+fn nothing_is_sure_below_a_scan_of_which_nothing_is() {
+    for (unsure, untold) in [
+        (Some(NOTES), None),
+        (Some(MEMBERS), None),
+        (None, Some(NOTES)),
+        (None, Some(MEMBERS)),
+    ] {
+        let mut engine = Named::default();
+        let mut read = note_read(&mut engine, "ann");
+        read.unsure.extend(unsure);
+        let held = read.hold(&Scanned {
+            untold: untold.into_iter().collect(),
+            ..of_ann()
+        });
+        let interest = read.interest(&held);
+        // Her own note is by her claim, unless any note wakes the read.
+        let own = commit([note("n", "ann")]);
+        let by_claim = unsure == Some(MEMBERS);
+        assert_eq!(read.shows(&held, &interest, &own), by_claim);
+        for row in [
+            note("b", "cat"),
+            gone(&members(), "mb"),
+            written(&comments(), &["c", "a", "cat", "public"]),
+            written(&tags(), &["t", "public"]),
+        ] {
+            let change = commit([row]);
+            assert!(read.touched_by(&held, &change), "{change:?}");
+            assert!(!read.shows(&held, &interest, &change), "{change:?}");
+        }
+    }
+}
+
+/// What a client asks of a row does not decide whether they may see it.
+#[test]
+fn a_row_is_sure_whatever_the_client_asks_beside_the_policy() {
+    for (of_client, sure) in [(true, true), (false, false)] {
+        let mut engine = Named::default();
+        let mut read = note_read(&mut engine, "ann");
+        // Nothing is known of the comments that this looks for.
+        let asked = rel("comments", col("state").eq("new"));
+        let link = Link {
+            columns: vec!["id".into()],
+            source: read.sources.len(),
+        };
+        read.sources.push(Source {
+            scan: 9,
+            values: vec![(0, ColumnType::Text)],
+        });
+        let notes = &mut read.scans[NOTES];
+        notes.related.push((asked.clone(), link));
+        match of_client {
+            true => notes.condition.client = asked,
+            false => notes.condition.policy = may_read().and(asked),
+        }
+        let held = read.hold(&of_ann());
+        let interest = read.interest(&held);
+        let change = commit([written(&comments(), &["c", "a", "cat", "public"])]);
+        assert_eq!(read.shows(&held, &interest, &change), sure);
+    }
+}
+
+/// "Not where I am a member": a row that is not sure is held all the same, so it
+/// keeps what it decides from waking the read.
+#[test]
+fn a_row_that_hides_others_is_held() {
+    let mut engine = Named::default();
+    let mut read = note_read(&mut engine, "ann");
+    read.scans[NOTES].condition.policy = FilterExpr::Not(Box::new(by_membership()));
+    read.unsure.insert(NOTES);
+    let held = read.hold(&rows(&[(NOTES, &["a"]), (MEMBERS, &["mz", "z"])]));
+    let interest = read.interest(&held);
+    for (row, touches) in [
+        (note("z", "cat"), false),
+        (note("n", "cat"), true),
+        (note("a", "cat"), true),
+        (gone(&members(), "mz"), true),
+    ] {
+        let change = commit([row]);
+        assert_eq!(read.touched_by(&held, &change), touches, "{change:?}");
+        assert!(!read.shows(&held, &interest, &change), "{change:?}");
+    }
+}
+
+/// While the read waits with a change that wrote a row which is sure, that may
+/// no longer be so.
+#[test]
+fn nothing_is_sure_once_a_change_to_a_sure_row_waits() {
+    let mut engine = Named::default();
+    let read = note_read(&mut engine, "ann");
+    let held = read.hold(&of_ann());
+    for (waits, stale) in [
+        (commit([note("b", "cat")]), true),
+        (commit([note("n", "cat"), gone(&members(), "mb")]), true),
+        (commit([gone(&tags(), "t")]), true),
+        (commit([note("z", "cat")]), false),
+        (commit([gone(&members(), "mz"), note("n", "cat")]), false),
+        (commit([gone(&tagged(), "au")]), false),
+        (
+            commit([written(&comments(), &["n", "b", "cat", "x"])]),
+            false,
+        ),
+        (ReadModelChange::new(["notes", "members"]), false),
+        (ReadModelChange::default(), false),
+    ] {
+        let mut interest = read.interest(&held);
+        let offer = engine.offer(waits);
+        interest.wait_with(&offer);
+        assert_eq!(interest.is_stale(), stale, "{offer:?}");
+        let comment = commit([written(&comments(), &["n", "b", "cat", "public"])]);
+        assert_eq!(read.shows(&held, &interest, &comment), !stale);
+        interest.wait_with(&engine.offer(comment));
+        assert_eq!(interest.is_stale(), stale, "one before it stays");
+    }
+}
+
+/// Commits of another process can come as one change. What is sure by a row
+/// that one of them took away is not, whichever was first.
+#[test]
+fn nothing_in_a_change_is_sure_by_a_row_that_it_may_take_away() {
+    let mut engine = Named::default();
+    let mut read = note_read(&mut engine, "ann");
+    // As if the list of notes had an offset.
+    read.tables.insert("notes".into());
+    let held = read.hold(&of_ann());
+    let interest = read.interest(&held);
+    let shows = |rows: &[(String, RowChange)]| {
+        let change = commit(rows.iter().cloned());
+        read.shows(&held, &interest, &change)
+    };
+    let comment = |note| written(&comments(), &["n", note, "cat", "public"]);
+    assert!(!shows(&[note("a", "ann")]) && shows(&[comment("a")]));
+    assert!(shows(&[note("a", "ann"), comment("a")]));
+    assert!(!shows(&[note("a", "cat"), comment("a")]));
+    assert!(!shows(&[comment("b"), gone(&notes(), "b")]));
+    // Ann is answered at once for this alone, so with what Cat wrote then, too.
+    let removed = gone(&members(), "mb");
+    assert!(shows(&[removed.clone()]) && shows(&[removed, note("b", "cat")]));
+}
+
+/// A read wants nothing at once of a row that its `where` leaves out.
+#[test]
+fn a_row_that_the_client_does_not_ask_for_does_not_show() {
+    let mut engine = Named::default();
+    let mut scan = scan(0, comments(), by_author(), &[("x-user-id", "ann")]);
+    scan.condition.client = col("state").neq("done");
+    let read = one_scan(&mut engine, scan);
+    let held = read.hold(&page(&["held"]));
+    let interest = read.interest(&held);
+    for (cells, shows) in [
+        (["n", "a", "ann", "open"], true),
+        (["n", "a", "ann", "done"], false),
+        (["held", "a", "ann", "done"], true),
+    ] {
+        let change = commit([written(&comments(), &cells)]);
+        assert_eq!(read.shows(&held, &interest, &change), shows, "{cells:?}");
+    }
+}
+
+/// However many changes come, a read that is about to execute wakes for those
+/// alone that it may have to execute for at once.
+#[test]
+fn a_read_that_is_about_to_execute_wakes_for_sure_rows_alone() {
+    let mut engine = Named::default();
+    let read = note_read(&mut engine, "ann");
+    let held = read.hold(&of_ann());
+    let interest = read.interest(&held);
+    let id = engine.open();
+    engine.wait(id, &interest, "waits");
+    let first = commit([gone(&members(), "mz")]);
+    assert_eq!(woken(&mut engine, first.clone()), ["waits"]);
+    assert_eq!(engine.next(id).unwrap().change, first);
+
+    let mut looked = 0;
+    assert!(engine.ahead(id, &mut looked).is_none());
+    engine.listen(id, &interest, "sure");
+    let others = [
+        commit([note("z", "cat")]),
+        commit([written(&members(), &["n", "other", "ann"])]),
+        commit([gone(&tagged(), "au")]),
+        ReadModelChange::new(["notes"]),
+        ReadModelChange::default(),
+    ];
+    for change in others.clone() {
+        assert_eq!(woken(&mut engine, change), NOBODY);
+    }
+    let sure = commit([written(&comments(), &["n", "b", "cat", "public"])]);
+    assert_eq!(woken(&mut engine, sure.clone()), ["sure"]);
+    assert_eq!(woken(&mut engine, sure.clone()), NOBODY, "once");
+
+    // It sees all of them, and may still have to execute for them later.
+    let all: Vec<_> = others.into_iter().chain([sure.clone(), sure]).collect();
+    let ahead = std::iter::from_fn(|| engine.ahead(id, &mut looked));
+    let ahead: Vec<_> = ahead.map(|offer| offer.change.clone()).collect();
+    assert_eq!(ahead, all);
+    let next = std::iter::from_fn(|| engine.next(id));
+    let next: Vec<_> = next.map(|offer| offer.change.clone()).collect();
+    assert_eq!(next, all);
+}
+
+#[test]
+fn a_read_that_is_about_to_execute_finds_a_sure_row_after_any_number_of_others() {
+    let mut engine = Named::default();
+    let read = note_read(&mut engine, "ann");
+    let interest = read.interest(&read.hold(&of_ann()));
+    let id = engine.open();
+    let mut looked = 0;
+    engine.listen(id, &interest, "sure");
+    for _ in 0..MAX_CHANGES * 2 {
+        assert_eq!(woken(&mut engine, commit([note("n", "cat")])), NOBODY);
+    }
+    let sure = commit([note("a", "ann")]);
+    assert_eq!(woken(&mut engine, sure.clone()), ["sure"]);
+    let ahead = std::iter::from_fn(|| engine.ahead(id, &mut looked));
+    assert_eq!(ahead.last().unwrap().change, sure);
+    assert!(engine.next(id).unwrap().change.is_empty(), "it is behind");
+}
+
 #[test]
 fn a_row_that_does_not_tell_its_link_wakes_every_read_of_its_lookup() {
     let (table, mut comment) = written(&comments(), &["n", "other", "cat", "public"]);
@@ -236,21 +510,16 @@ fn a_table_that_no_scan_describes_wakes_its_reads_as_a_whole() {
     read.tables.insert("tags".into());
     let held = read.hold(&Scanned::default());
     let interest = read.interest(&held);
-    for (rows, wakes, singled_out) in [
-        (gone(&tags(), "u"), &["ann"][..], false),
-        (gone(&comments(), "u"), &[], true),
+    for (rows, wakes) in [
+        (gone(&tags(), "u"), &["ann"][..]),
+        (gone(&comments(), "u"), &[]),
     ] {
         let id = engine.open();
         engine.wait(id, &interest, "ann");
         let change = commit([rows]);
         assert_eq!(read.touched_by(&held, &change), !wakes.is_empty());
-        assert_eq!(woken(&mut engine, change.clone()), wakes);
-        engine.skip(id);
-        engine.publish(change);
-        // A read that is behind sees every change.
-        if let Some(offer) = engine.next(id) {
-            assert_eq!(offer.singles_out(&interest), singled_out);
-        }
+        assert!(!read.shows(&held, &interest, &change));
+        assert_eq!(woken(&mut engine, change), wakes);
         engine.close(id);
     }
 }
@@ -325,7 +594,10 @@ fn a_read_that_holds_many_rows_waits_on_a_bounded_number_of_topics() {
         let holds: Vec<_> = holds.iter().map(|id| (NOTES, &id[..])).collect();
         let held = read.hold(&rows(&holds));
         let interest = read.interest(&held);
-        assert!(interest.own.len() <= MAX_TOPICS + 20, "{notes}");
+        assert!(
+            interest.sure.len() + interest.own.len() <= MAX_TOPICS + 20,
+            "{notes}"
+        );
         for (note, table) in [("n0", comments()), (&ids[notes - 1], tagged())] {
             while engine.next(id).is_some() {}
             engine.wait(id, &interest, "ann");
@@ -380,15 +652,15 @@ fn a_value_the_client_asks_for_is_looked_up() {
     let (open, held, interest) = &reads[0];
     let mut wakes = |id: &str, state: &str| {
         let change = commit([written(&tags(), &[id, state])]);
-        let topics = engine.offers(&change);
         let accepts = open.touched_by(held, &change);
-        let wakes = entries(&engine, &topics);
-        let singled_out = Offer { topics, change }.singles_out(interest);
-        (wakes, accepts, singled_out)
+        let shows = open.shows(held, interest, &change);
+        let offer = engine.offer(change);
+        let wakes = entries(&engine, &offer.topics);
+        (wakes, accepts, shows)
     };
     // Whoever asks for the same state wakes with it.
     assert_eq!(wakes("n", "open"), (1, true, false));
-    assert_eq!(wakes("n", "other"), (0, false, true));
+    assert_eq!(wakes("n", "other"), (0, false, false));
     assert_eq!(wakes("held", "other"), (2, true, true), "both hold it");
     // What the client asks beside it, only the read knows.
     assert_eq!(wakes("x", "open"), (1, false, false));
@@ -597,9 +869,9 @@ fn a_commit_costs_the_same_however_many_reads_wait() {
                 .collect();
             let mut found = 0;
             let mut times = Vec::with_capacity(COMMITS);
-            for change in &changes {
+            for change in changes {
                 let started = Instant::now();
-                let topics = engine.offers(change);
+                let topics = engine.offer(change).topics;
                 found += entries(&engine, &topics);
                 times.push(started.elapsed());
             }
@@ -639,5 +911,6 @@ fn a_commit_costs_the_same_however_many_reads_wait() {
 
 /// How many index entries a change that offers `topics` finds.
 fn entries<W>(engine: &LiveEngine<W>, topics: &BTreeSet<Topic>) -> usize {
-    engine.own.reads(topics).len() + engine.wholesale.reads(topics).len()
+    let asked = [&engine.sure, &engine.own, &engine.wholesale];
+    asked.map(|index| index.reads(topics).len()).iter().sum()
 }
