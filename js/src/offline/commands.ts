@@ -281,8 +281,12 @@ export class CommandQueue implements ReplicaCommandQueue {
 				if (entry.failure !== undefined || (keeps && !this.#free)) throw aborted(commandId);
 				const doubts = this.#doubts;
 				await send.ready;
-				// It has waited for one that is kept: whose session is it now?
-				if (send.behind && doubts !== this.#doubts) throw aborted(commandId);
+				if (send.behind) {
+					// It has waited for one that is kept: whose session is it now? And if the store of
+					// that one has ended, it is on the disk, which the next store has not read yet.
+					if (doubts !== this.#doubts) throw aborted(commandId);
+					this.#passes(commandId, send);
+				}
 				onWire?.('sending');
 				return send.dispatch(request, onWire);
 			}

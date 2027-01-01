@@ -3843,6 +3843,39 @@ test('what waits for its turn as its store ends goes before what the next one is
 	assert.deepEqual(first(world), ['ONE', 'last']);
 });
 
+test('nor does one that is not kept overtake what an earlier store of its page has left', async () => {
+	// When the store is replaced: before the other one is issued, or after. And how long the
+	// disk says nothing from then on, if it is silent at all, or ever speaks again.
+	for (const earlier of [true, false]) {
+		for (const silent of ['never', 0, 50, 150, 20_000, 29_950, 30_050, 'ever']) {
+			const world = new CommandWorld();
+			const page = opened(world);
+			await world.advance(SAVED);
+			page.tab.told = () => silent === 'never';
+			page.issue('todo.rename', ONE);
+			if (silent !== 'never') await world.settle();
+			if (earlier) page.openOffline('ada');
+			const { commandId } = page.issue('secret.write', { id: '1', title: 'later' });
+			if (silent !== 'never') await world.settle();
+			if (!earlier) page.openOffline('ada');
+			if (typeof silent === 'number') {
+				await world.advance(silent);
+				page.tab.told = () => true;
+				page.tab.dispatch('online');
+			}
+			await world.advance(3 * MINUTE);
+			const what = `${earlier}, ${silent}`;
+			await page.close();
+			const next = opened(world);
+			await world.advance(MINUTE);
+			const outcome = page.outcomes.get(commandId);
+			assert.deepEqual(first(world), outcome === ABORTED ? ['ONE'] : ['ONE', 'later'], `${what}: ${outcome}`);
+			converged(world, next);
+		}
+	}
+	reports();
+});
+
 test('and behind one that could not be prepared until then', async () => {
 	const { world } = await left(['todo.rename', ONE]);
 	let loads = false;
