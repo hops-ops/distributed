@@ -1,0 +1,2 @@
+# Nested crates opt in to a tracked lockfile.
+!Cargo.lock

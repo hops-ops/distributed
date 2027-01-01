@@ -1,0 +1,14 @@
+# The application under test. It is built twice from the same bytes: against
+# the version beside it, and against the old one (see ../README.md).
+[package]
+name = "subject"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+spec = { path = "../spec" }
+distributed = { path = "../../..", features = ["sqlite", "postgres", "graphql", "gateway-graphql-native"] }
+axum = "0.8"
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "sync", "io-std", "io-util"] }

@@ -1,0 +1,664 @@
+//! One seed: the same application, data, users, queries and commits on the old
+//! version and on the new one, judged after each commit.
+
+use crate::client::{Arrival, Connection, Failure, Held};
+use crate::generate::{Generator, Size, User, MARK};
+use crate::query::{document, Document};
+use crate::system::{database, drop_database, fresh, Issuer, Process, ISSUER};
+use crate::world::{same_json, Dialect, Page, Sight, Stop, Viewer, World};
+use rand::{rngs::StdRng, Rng, SeedableRng};
+use serde_json::{json, Value};
+use spec::Commit;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tokio::sync::mpsc;
+
+#[derive(Clone, Debug)]
+pub struct Options {
+    pub seed: u64,
+    pub size: Size,
+    pub dialect: Dialect,
+    pub commits: usize,
+    pub old: Option<String>,
+    pub new: String,
+    pub container: String,
+    pub folder: PathBuf,
+    /// How long nothing may arrive before a commit counts as settled.
+    pub quiet: Duration,
+    /// How long a subscriber may take to hold what it should.
+    pub patience: Duration,
+    /// Stop at the first finding.
+    pub strict: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Place {
+    Old,
+    Direct,
+    Gateway,
+}
+
+struct Subscriber {
+    user: usize,
+    query: usize,
+    place: Place,
+    differences: bool,
+    held: Held,
+    /// Which state of the current window it has reached.
+    state: usize,
+    ended: Option<String>,
+}
+
+/// What a user should be answered, and the rows it is made of.
+type Expected = (Result<Value, Stop>, BTreeSet<(usize, String)>);
+
+/// One moment of the data, with what follows for everybody.
+struct State {
+    /// By user and query.
+    answers: BTreeMap<(usize, usize), Expected>,
+    /// By user.
+    sights: Vec<Result<Sight, Stop>>,
+    marks: Vec<BTreeSet<String>>,
+}
+
+#[derive(Clone, Debug, Default, serde::Serialize)]
+pub struct Counts {
+    pub commits: u64,
+    pub other_process: u64,
+    pub bursts: u64,
+    pub subscribers: BTreeMap<String, u64>,
+    pub frames: BTreeMap<String, u64>,
+    pub differences: u64,
+    /// Settled states compared, per subscriber and commit.
+    pub compared: u64,
+    pub unknown: u64,
+    pub refused: u64,
+    pub fresh: u64,
+    /// Pairs of a commit and a user who may see nothing of it.
+    pub denied_only: u64,
+    /// Subscribers of those pairs, each of which was sent nothing.
+    pub denied_only_subscribers: u64,
+    /// Frames after a write that changed only hidden columns of a visible row.
+    pub hidden_column_frames: BTreeMap<String, u64>,
+    pub hidden_column_pairs: u64,
+    /// Frames with the answer that was already held.
+    pub repeats: BTreeMap<String, u64>,
+    pub marks_checked: u64,
+    pub shared: String,
+}
+
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct Finding {
+    pub kind: String,
+    pub place: String,
+    pub commit: usize,
+    pub detail: Value,
+}
+
+pub struct Report {
+    pub counts: Counts,
+    pub findings: Vec<Finding>,
+}
+
+struct Run {
+    options: Options,
+    users: Vec<User>,
+    tokens: Vec<String>,
+    /// Each query with the role that asks it.
+    queries: Vec<(String, Page, Document)>,
+    subscribers: Vec<Subscriber>,
+    window: Vec<State>,
+    /// The rows each commit of the window wrote.
+    touched: Vec<BTreeSet<(usize, String)>>,
+    began: Instant,
+    step: usize,
+    counts: Counts,
+    findings: Vec<Finding>,
+}
+
+pub async fn run(options: Options) -> Result<Report, Failure> {
+    std::fs::create_dir_all(&options.folder)?;
+    let name = format!("s{}", options.seed);
+    let report = drive(&options, &name).await;
+    drop_database(options.dialect, &options.container, &format!("{name}_old")).await;
+    drop_database(options.dialect, &options.container, &format!("{name}_new")).await;
+    report
+}
+
+async fn drive(options: &Options, name: &str) -> Result<Report, Failure> {
+    let folder = &options.folder;
+    let mut make = Generator::new(StdRng::seed_from_u64(options.seed), options.size);
+    let issuer = Issuer::new()?;
+    let app = Arc::new(make.app("livecheck", ISSUER, issuer.jwks.clone(), true));
+    let users = make.users(&app);
+    let app_file = folder.join("app.json");
+    std::fs::write(&app_file, serde_json::to_vec_pretty(&*app)?)?;
+    let app_file = app_file.display().to_string();
+    let mut world = World::new(app.clone(), options.dialect);
+    let first = make.first(&mut world);
+
+    // The processes.
+    let new_database = database(
+        options.dialect,
+        &options.container,
+        folder,
+        &format!("{name}_new"),
+    )
+    .await?;
+    let local = "127.0.0.1:0";
+    let mut origin = Process::start(
+        &options.new,
+        &["origin", &app_file, &new_database, local, "versions"],
+        &folder.join("new.log"),
+    )
+    .await?;
+    let mut writer = Process::start(
+        &options.new,
+        &["writer", &app_file, &new_database],
+        &folder.join("writer.log"),
+    )
+    .await?;
+    let mut gateway = Process::start(
+        &options.new,
+        &["gateway", &app_file, &origin.address.clone(), local],
+        &folder.join("gateway.log"),
+    )
+    .await?;
+    let mut old = match &options.old {
+        None => None,
+        Some(binary) => {
+            let url = database(
+                options.dialect,
+                &options.container,
+                folder,
+                &format!("{name}_old"),
+            )
+            .await?;
+            let args = ["origin", &app_file, &url, local];
+            Some(Process::start(binary, &args, &folder.join("old.log")).await?)
+        }
+    };
+    if !first.writes.is_empty() {
+        origin.commit(&first).await?;
+        if let Some(old) = &mut old {
+            old.commit(&first).await?;
+        }
+    }
+    let mut history = vec![first];
+
+    // The queries of each role, which all of its users ask.
+    let mut queries = Vec::new();
+    for role in &app.roles {
+        for page in make.queries(&world, role) {
+            let text = document(&app, &page);
+            queries.push((role.clone(), page, text));
+        }
+    }
+    let tokens = users.iter().map(|user| issuer.token(user));
+    let mut run = Run {
+        options: options.clone(),
+        tokens: tokens.collect::<Result<_, _>>()?,
+        users,
+        queries,
+        subscribers: Vec::new(),
+        window: Vec::new(),
+        touched: Vec::new(),
+        began: Instant::now(),
+        step: 0,
+        counts: Counts::default(),
+        findings: Vec::new(),
+    };
+    let state = run.state(&world);
+    run.window = vec![state];
+
+    // The clients: each user has a connection to each place.
+    let (sender, mut arrivals) = mpsc::unbounded_channel();
+    let mut connections = Vec::new();
+    let mut places = vec![
+        (Place::Direct, origin.address.clone()),
+        (Place::Gateway, gateway.address.clone()),
+    ];
+    if let Some(old) = &old {
+        places.push((Place::Old, old.address.clone()));
+    }
+    for user in 0..run.users.len() {
+        for (place, address) in &places {
+            let connection = Connection::open(address, &run.tokens[user], sender.clone()).await?;
+            for (query, (role, _, text)) in run.queries.iter().enumerate() {
+                if *role != run.users[user].role {
+                    continue;
+                }
+                let kinds: &[bool] = match place {
+                    Place::Old => &[false],
+                    _ => &[false, true],
+                };
+                for differences in kinds {
+                    connection.subscribe(
+                        run.subscribers.len(),
+                        &text.subscription,
+                        &text.variables,
+                        *differences,
+                    );
+                    run.subscribers.push(Subscriber {
+                        user,
+                        query,
+                        place: *place,
+                        differences: *differences,
+                        held: Held::default(),
+                        state: 0,
+                        ended: None,
+                    });
+                    *run.counts
+                        .subscribers
+                        .entry(label(*place, *differences))
+                        .or_default() += 1;
+                }
+            }
+            connections.push(connection);
+        }
+    }
+    let http = reqwest::Client::new();
+    run.settle(&mut arrivals).await;
+    run.ask_all(&http, &places).await;
+
+    while run.step < options.commits && !(options.strict && !run.findings.is_empty()) {
+        // One commit, or some without waiting in between.
+        let burst = if make.rng.gen_bool(0.12) {
+            make.rng.gen_range(2..7)
+        } else {
+            1
+        };
+        run.counts.bursts += u64::from(burst > 1);
+        run.window.drain(..run.window.len() - 1);
+        run.touched.clear();
+        for subscriber in &mut run.subscribers {
+            subscriber.state = 0;
+        }
+        run.began = Instant::now();
+        for _ in 0..burst {
+            let commit = make.commit(&world);
+            if commit.writes.is_empty() {
+                continue;
+            }
+            run.touched.push(world.apply(&commit));
+            let state = run.state(&world);
+            run.window.push(state);
+            run.step += 1;
+            run.counts.commits += 1;
+            let other = make.rng.gen_bool(0.25);
+            run.counts.other_process += u64::from(other);
+            let process = if other { &mut writer } else { &mut origin };
+            let new = process.commit(&commit);
+            let refused = match &mut old {
+                Some(old) => tokio::try_join!(new, old.commit(&commit)).err(),
+                None => new.await.err(),
+            };
+            history.push(commit);
+            if let Some(error) = refused {
+                run.find("commit", "", json!(error.to_string()));
+                return Ok(run.finish(&history, &app_file));
+            }
+        }
+        run.settle(&mut arrivals).await;
+        if run.step % 5 == 0 {
+            run.ask_all(&http, &places).await;
+        }
+    }
+    // What is still to come would be late by now.
+    let quiet = std::mem::replace(&mut run.options.quiet, Duration::from_millis(1500));
+    run.settle(&mut arrivals).await;
+    run.options.quiet = quiet;
+    run.ask_all(&http, &places).await;
+    if let Ok(spec::Reply::Ready(counts)) = gateway.ask(String::new()).await {
+        run.counts.shared = counts;
+    }
+    Ok(run.finish(&history, &app_file))
+}
+
+pub fn label(place: Place, differences: bool) -> String {
+    let differences = if differences { "+differences" } else { "" };
+    format!("{place:?}{differences}").to_lowercase()
+}
+
+impl Run {
+    fn state(&self, world: &World) -> State {
+        let mut answers = BTreeMap::new();
+        let mut sights = Vec::new();
+        let mut marks = Vec::new();
+        for (place, user) in self.users.iter().enumerate() {
+            for (query, (role, page, _)) in self.queries.iter().enumerate() {
+                if *role == user.role {
+                    let viewer = Viewer::new(world, role, &user.claims);
+                    let answer = viewer.answer(page);
+                    answers.insert((place, query), (answer, viewer.shown.into_inner()));
+                }
+            }
+            let sight = Viewer::new(world, &user.role, &user.claims).sight();
+            let mut seen = BTreeSet::new();
+            if let Ok(sight) = &sight {
+                for row in sight.rows.values() {
+                    let text = serde_json::to_string(row).expect("JSON");
+                    seen.extend(marks_of(&text).map(str::to_owned));
+                }
+            }
+            sights.push(sight);
+            marks.push(seen);
+        }
+        State {
+            answers,
+            sights,
+            marks,
+        }
+    }
+
+    fn find(&mut self, kind: &str, place: &str, detail: Value) {
+        let finding = Finding {
+            kind: kind.to_owned(),
+            place: place.to_owned(),
+            commit: self.step,
+            detail,
+        };
+        if self.findings.len() < 50 {
+            println!(
+                "FINDING seed={} {}",
+                self.options.seed,
+                serde_json::to_string(&finding)
+                    .expect("JSON")
+                    .chars()
+                    .take(1500)
+                    .collect::<String>()
+            );
+            self.findings.push(finding);
+        }
+    }
+
+    /// Who a subscriber is and what it asks, for a finding.
+    fn name(&self, subscriber: &Subscriber) -> Value {
+        let user = &self.users[subscriber.user];
+        json!({ "user": user.name, "claims": user.claims, "query": subscriber.query,
+            "text": self.queries[subscriber.query].2.subscription,
+            "variables": self.queries[subscriber.query].2.variables })
+    }
+
+    /// Whether `user` may see nothing at all of what the window wrote:
+    /// `Some(true)`, or only that a row of theirs was written: `Some(false)`.
+    fn denied(&self, user: usize) -> Option<bool> {
+        let mut nothing = true;
+        for (place, touched) in self.touched.iter().enumerate() {
+            let (Ok(before), Ok(after)) = (
+                &self.window[place].sights[user],
+                &self.window[place + 1].sights[user],
+            ) else {
+                return None;
+            };
+            if before != after {
+                return None;
+            }
+            nothing &= touched
+                .iter()
+                .all(|row| !before.rows.contains_key(row) && !before.edges.contains(row));
+        }
+        Some(nothing)
+    }
+
+    /// Wait until everybody holds what they should and nothing more arrives.
+    async fn settle(&mut self, arrivals: &mut mpsc::UnboundedReceiver<Arrival>) {
+        let last = self.window.len() - 1;
+        let deadline = Instant::now() + self.options.patience;
+        let frames: Vec<u64> = self.subscribers.iter().map(|s| s.held.frames).collect();
+        let mut quiet = Instant::now() + self.options.quiet;
+        loop {
+            let waiting = (0..self.subscribers.len()).any(|s| !self.arrived(s, last));
+            let now = Instant::now();
+            if (!waiting && now >= quiet) || now >= deadline {
+                break;
+            }
+            let until = if waiting { deadline } else { quiet };
+            match tokio::time::timeout(until - now, arrivals.recv()).await {
+                Ok(Some(arrival)) => {
+                    quiet = Instant::now() + self.options.quiet;
+                    self.take(arrival);
+                }
+                Ok(None) => break,
+                Err(_) => {}
+            }
+        }
+        for place in 0..self.subscribers.len() {
+            self.judge(
+                place,
+                last,
+                self.subscribers[place].held.frames - frames[place],
+            );
+        }
+        let users = (0..self.users.len()).map(|user| self.denied(user));
+        for denied in users.collect::<Vec<_>>() {
+            if !self.touched.is_empty() {
+                self.counts.denied_only += u64::from(denied == Some(true));
+                self.counts.hidden_column_pairs += u64::from(denied == Some(false));
+            }
+        }
+    }
+
+    fn arrived(&self, place: usize, last: usize) -> bool {
+        let subscriber = &self.subscribers[place];
+        match &self.window[last].answers[&(subscriber.user, subscriber.query)].0 {
+            Err(Stop::Refused) => subscriber.ended.is_some(),
+            Err(Stop::Unknown(_)) => subscriber.held.data.is_some() || subscriber.ended.is_some(),
+            Ok(expected) => {
+                subscriber.ended.is_some()
+                    || subscriber
+                        .held
+                        .data
+                        .as_ref()
+                        .is_some_and(|data| same_json(data, expected))
+            }
+        }
+    }
+
+    /// Judge one message as it arrives.
+    fn take(&mut self, arrival: Arrival) {
+        let since = arrival.at.saturating_duration_since(self.began).as_millis();
+        let Some(subscriber) = self.subscribers.get(arrival.subscriber) else {
+            self.find("connection", "", json!([arrival.kind, arrival.text]));
+            return;
+        };
+        let (user, query) = (subscriber.user, subscriber.query);
+        let place = label(subscriber.place, subscriber.differences);
+        let who = self.name(subscriber);
+        if arrival.kind != "next" {
+            self.subscribers[arrival.subscriber]
+                .ended
+                .get_or_insert(arrival.text);
+            return;
+        }
+        *self.counts.frames.entry(place.clone()).or_default() += 1;
+        // No value of a cell that this user may not see, anywhere in the frame.
+        let own = self.queries[query].2.variables.to_string();
+        let mut strange = BTreeSet::new();
+        for mark in marks_of(&arrival.text) {
+            self.counts.marks_checked += 1;
+            if !self
+                .window
+                .iter()
+                .any(|state| state.marks[user].contains(mark))
+            {
+                strange.insert(mark.to_owned());
+            }
+        }
+        if !strange.is_empty() {
+            let detail = json!({ "who": who, "marks": strange, "in its own variables":
+                strange.iter().all(|mark| own.contains(mark)), "frame": arrival.text });
+            self.find("leak", &place, detail);
+        }
+        let asked = self.subscribers[arrival.subscriber].differences;
+        let subscriber = &mut self.subscribers[arrival.subscriber];
+        let before = subscriber.held.data.clone();
+        if let Some(errors) = arrival.payload.get("errors") {
+            subscriber.ended.get_or_insert(errors.to_string());
+            return;
+        }
+        if let Err(error) = subscriber.held.take(&arrival.payload, asked) {
+            let detail = json!({ "who": who, "error": error, "frame": arrival.text });
+            self.find("protocol", &place, detail);
+            return;
+        }
+        self.counts.differences += subscriber.held.differences;
+        subscriber.held.differences = 0;
+        let data = subscriber.held.data.clone().unwrap_or_default();
+        // It must be the answer of one moment of this window, not before the
+        // one that the subscriber has already seen.
+        let first = subscriber.state;
+        let answers = self
+            .window
+            .iter()
+            .map(|state| &state.answers[&(user, query)].0);
+        let answers: Vec<&Result<Value, Stop>> = answers.collect();
+        let known = answers.iter().all(|answer| answer.is_ok());
+        let meets = |answer: &&Result<Value, Stop>| {
+            answer.as_ref().is_ok_and(|answer| same_json(answer, &data))
+        };
+        if known {
+            let found = answers.iter().skip(first).position(&meets);
+            let back = answers.iter().take(first).any(&meets);
+            match found {
+                Some(found) => self.subscribers[arrival.subscriber].state = first + found,
+                None => {
+                    let detail = json!({ "who": who, "ms": since, "frame": data,
+                        "moments": answers.iter().skip(first).map(|a| a.as_ref().ok()).collect::<Vec<_>>() });
+                    self.find(
+                        if back { "went back" } else { "wrong frame" },
+                        &place,
+                        detail,
+                    );
+                }
+            }
+        }
+        let denied = match self.touched.is_empty() {
+            true => None,
+            false => self.denied(user),
+        };
+        match denied {
+            Some(true) => {
+                let detail = json!({ "who": who, "ms": since, "frame": arrival.text });
+                self.find(
+                    "frame after a commit that the user may not see",
+                    &place,
+                    detail,
+                );
+            }
+            Some(false) => *self.counts.hidden_column_frames.entry(place).or_default() += 1,
+            None => {
+                if before.is_some_and(|before| same_json(&before, &data)) {
+                    *self.counts.repeats.entry(place).or_default() += 1;
+                }
+            }
+        }
+    }
+
+    /// Judge what a subscriber holds once the window has settled.
+    fn judge(&mut self, place: usize, last: usize, frames: u64) {
+        let subscriber = &self.subscribers[place];
+        let at = label(subscriber.place, subscriber.differences);
+        let expected = &self.window[last].answers[&(subscriber.user, subscriber.query)].0;
+        match expected {
+            Err(Stop::Refused) => {
+                self.counts.refused += 1;
+                if subscriber.ended.is_none() || subscriber.held.data.is_some() {
+                    let detail =
+                        json!({ "who": self.name(subscriber), "held": subscriber.held.data });
+                    self.find("answered without a claim", &at, detail);
+                }
+            }
+            Err(Stop::Unknown(_)) => self.counts.unknown += 1,
+            Ok(_) if self.arrived(place, last) && subscriber.ended.is_none() => {
+                self.counts.compared += 1;
+                if !self.touched.is_empty() && self.denied(subscriber.user) == Some(true) {
+                    self.counts.denied_only_subscribers += u64::from(frames == 0);
+                }
+            }
+            Ok(expected) => {
+                let detail = json!({ "who": self.name(subscriber), "held": subscriber.held.data,
+                    "expected": expected, "ended": subscriber.ended, "frames": frames });
+                self.find("not what it should hold", &at, detail);
+            }
+        }
+    }
+
+    /// Ask every query anew, and compare it with the evaluation.
+    async fn ask_all(&mut self, http: &reqwest::Client, places: &[(Place, String)]) {
+        let last = self.window.len() - 1;
+        let keys: Vec<(usize, usize)> = self.window[last].answers.keys().copied().collect();
+        for (user, query) in keys {
+            for (place, address) in places {
+                let text = &self.queries[query].2;
+                let token = &self.tokens[user];
+                let answer = fresh(http, address, token, &text.query, &text.variables).await;
+                self.counts.fresh += 1;
+                let place = format!("fresh {}", label(*place, false));
+                let who = json!({ "user": self.users[user].name, "claims": self.users[user].claims,
+                    "text": text.query, "variables": text.variables });
+                let answer = match answer {
+                    Ok(answer) => answer,
+                    Err(error) => {
+                        self.find("no answer", &place, json!([who, error.to_string()]));
+                        continue;
+                    }
+                };
+                let seen = &self.window[last].marks[user];
+                let body = answer.to_string();
+                let strange: Vec<&str> = marks_of(&body).filter(|m| !seen.contains(*m)).collect();
+                if !strange.is_empty() {
+                    let detail = json!({ "who": who, "marks": strange, "answer": answer });
+                    self.find("leak", &place, detail);
+                }
+                match &self.window[last].answers[&(user, query)].0 {
+                    Ok(expected) if !same_json(&answer["data"], expected) => {
+                        let detail = json!({ "who": who, "answer": answer, "expected": expected });
+                        self.find("fresh answer", &place, detail);
+                    }
+                    Err(Stop::Refused) if answer.get("errors").is_none() => {
+                        let detail = json!({ "who": who, "answer": answer });
+                        self.find("answered without a claim", &place, detail);
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    fn finish(self, history: &[Commit], app_file: &str) -> Report {
+        if !self.findings.is_empty() {
+            let queries = self.queries.iter().map(|(role, _, text)| {
+                json!({ "role": role, "query": text.query, "variables": text.variables })
+            });
+            let users = self
+                .users
+                .iter()
+                .map(|user| json!([user.name, user.role, user.claims]));
+            let story = json!({
+                "seed": self.options.seed,
+                "app": app_file,
+                "users": users.collect::<Vec<_>>(),
+                "queries": queries.collect::<Vec<_>>(),
+                "findings": self.findings,
+                "commits": history,
+            });
+            let file = self.options.folder.join("story.json");
+            let _ = std::fs::write(file, serde_json::to_vec_pretty(&story).expect("JSON"));
+        }
+        Report {
+            counts: self.counts,
+            findings: self.findings,
+        }
+    }
+}
+
+/// The unique values that `text` shows.
+pub fn marks_of(text: &str) -> impl Iterator<Item = &str> {
+    text.match_indices(MARK).filter_map(|(at, _)| {
+        let mark = text.get(at..at + MARK.len() + 7)?;
+        mark.ends_with('q').then_some(mark)
+    })
+}

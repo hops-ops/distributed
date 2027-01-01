@@ -1,0 +1,104 @@
+//! The held-out check. See ../README.md.
+
+mod client;
+mod generate;
+mod query;
+mod run;
+mod system;
+mod world;
+
+use client::Failure;
+use generate::Size;
+use run::{Counts, Options};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::time::Duration;
+use world::Dialect;
+
+fn main() -> Result<(), Failure> {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(4)
+        .enable_all()
+        .build()?;
+    runtime.block_on(start())
+}
+
+async fn start() -> Result<(), Failure> {
+    let mut options: BTreeMap<String, String> = BTreeMap::new();
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        let name = arg.strip_prefix("--").ok_or("options are `--name value`")?;
+        options.insert(
+            name.to_owned(),
+            args.next().ok_or("an option without a value")?,
+        );
+    }
+    let get = |name: &str, default: &str| {
+        options
+            .get(name)
+            .cloned()
+            .unwrap_or_else(|| default.to_owned())
+    };
+    let clock = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?;
+    let first: u64 = match options.get("seed") {
+        Some(seed) => seed.parse()?,
+        None => clock.as_micros() as u64,
+    };
+    let seeds: u64 = get("seeds", "1").parse()?;
+    let dialect = match get("database", "sqlite").as_str() {
+        "postgres" => Dialect::Postgres,
+        _ => Dialect::Sqlite,
+    };
+    let size = match get("size", "normal").as_str() {
+        "tiny" => Size::Tiny,
+        "large" => Size::Large,
+        _ => Size::Normal,
+    };
+    let old = get("old", "");
+    let runs = PathBuf::from(get("runs", "target/heldout-runs"));
+    let mut failed = 0;
+    for seed in (first..).take(seeds as usize) {
+        let options = Options {
+            seed,
+            size,
+            dialect,
+            commits: get("commits", "30").parse()?,
+            old: (!old.is_empty()).then(|| old.clone()),
+            new: get("new", ""),
+            container: get("container", ""),
+            folder: runs.join(seed.to_string()),
+            quiet: Duration::from_millis(get("quiet", "300").parse()?),
+            patience: Duration::from_secs(get("patience", "20").parse()?),
+            strict: get("strict", "no") == "yes",
+        };
+        let began = std::time::Instant::now();
+        println!("seed {seed} {dialect:?} {size:?} begins");
+        match run::run(options.clone()).await {
+            Ok(report) => {
+                failed += usize::from(!report.findings.is_empty());
+                summary(seed, &report.counts, report.findings.len(), began);
+                if report.findings.is_empty() {
+                    let _ = std::fs::remove_dir_all(&options.folder);
+                }
+            }
+            Err(error) => {
+                failed += 1;
+                println!("seed {seed} could not run: {error}");
+            }
+        }
+    }
+    println!("{failed} of {seeds} seeds with findings");
+    if failed > 0 {
+        std::process::exit(1);
+    }
+    Ok(())
+}
+
+fn summary(seed: u64, counts: &Counts, findings: usize, began: std::time::Instant) {
+    println!(
+        "seed {seed} {} in {:.1}s: {findings} findings {}",
+        if findings == 0 { "holds" } else { "FAILS" },
+        began.elapsed().as_secs_f64(),
+        serde_json::to_string(counts).expect("JSON")
+    );
+}

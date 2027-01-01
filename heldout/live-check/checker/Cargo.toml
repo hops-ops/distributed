@@ -1,0 +1,21 @@
+# Generates applications, queries and commits, drives both versions of the
+# application under test over real sockets, and judges every frame by its own
+# evaluation. It does not depend on the framework.
+[package]
+name = "checker"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+spec = { path = "../spec" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "sync", "process", "io-util"] }
+tokio-tungstenite = "0.30"
+futures-util = "0.3"
+reqwest = { version = "0.13", default-features = false, features = ["json"] }
+jsonwebtoken = "9"
+p256 = { version = "0.13", features = ["pkcs8", "pem", "ecdsa"] }
+rand = "0.8"
+base64 = "0.22"
