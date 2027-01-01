@@ -60,6 +60,13 @@ later commits changed on purpose: on SQLite a Boolean was `1` or `0` and a null
 `Bytea` was `""`; on PostgreSQL base64 had a line break after each 76 letters,
 and a list of timestamps in a `where` failed.
 
+Not generated, because the versions are known to differ there: a JSON `null` in a
+required `Json` column. GraphQL then has no value for a field that must have one.
+The old version's live frames leave the field out without an error, the new
+origin's leave it out with one, and behind a new native gateway the live read ends
+with `LIVE_RESET_REQUIRED` at each subscription while the user can see such a row.
+Infinite and NaN floats are not generated either; both versions answer them alike.
+
 Not compared: the evidence beside the data (`records`, revisions, cursors), so
 neither live mode `resumable`, which needs projectors; command and external
 roots; what an old client library does with a frame.
