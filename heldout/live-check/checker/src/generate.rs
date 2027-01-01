@@ -52,6 +52,8 @@ pub struct Generator {
     nonce: u32,
     /// What `x-email` holds in this application.
     third: Purpose,
+    /// Whether teams are text in this application, or numbers.
+    named_teams: bool,
 }
 
 const WORDS: [&str; 12] = [
@@ -103,6 +105,7 @@ impl Generator {
             purposes: BTreeMap::new(),
             nonce: 0,
             third: Purpose::State,
+            named_teams: false,
         }
     }
 
@@ -122,6 +125,7 @@ impl Generator {
     // ---- the application ------------------------------------------------
 
     pub fn app(&mut self, name: &str, issuer: &str, jwks: String, protocol: bool) -> App {
+        self.named_teams = self.chance(0.25);
         let tables = if self.size == Size::Tiny {
             self.tiny()
         } else {
@@ -180,7 +184,9 @@ impl Generator {
         let ty = match &purpose {
             Purpose::Key | Purpose::Link(..) => unreachable!("typed by the key"),
             Purpose::Owner | Purpose::State | Purpose::Note | Purpose::Long => Ty::Text,
-            Purpose::Team => *self.pick(&[Ty::Int, Ty::Uint, Ty::Text]),
+            // One claim is one kind of value for a role, so all teams are.
+            Purpose::Team if self.named_teams => Ty::Text,
+            Purpose::Team => *self.pick(&[Ty::Int, Ty::Uint]),
             Purpose::Level => *self.pick(&[Ty::Int, Ty::Uint]),
             Purpose::Flag => Ty::Bool,
             Purpose::Score => Ty::Float,
@@ -517,6 +523,7 @@ impl Generator {
     fn claim_for(&self, column: &Column, purpose: &Purpose) -> Option<String> {
         match purpose {
             Purpose::Owner => Some("x-user-id".into()),
+            Purpose::Level if self.named_teams => None,
             Purpose::Team | Purpose::Level => Some("x-org-id".into()),
             other if *other == self.third && column.ty != Ty::Json => Some("x-email".into()),
             _ => None,

@@ -51,6 +51,8 @@ struct Subscriber {
     ended: Option<String>,
     /// It did not get there in time once, and is not waited for again.
     late: bool,
+    /// Its connection was closed.
+    gone: bool,
 }
 
 type Answer = Result<Value, Stop>;
@@ -87,6 +89,7 @@ pub struct Counts {
     pub commits: u64,
     pub other_process: u64,
     pub bursts: u64,
+    pub rejoined: u64,
     pub subscribers: BTreeMap<String, u64>,
     pub frames: BTreeMap<String, u64>,
     pub differences: u64,
@@ -97,6 +100,8 @@ pub struct Counts {
     pub respelled: u64,
     pub unknown: u64,
     pub refused: u64,
+    /// Settled states that the old version could not answer (`Stop::OldFails`).
+    pub old_fails: u64,
     pub fresh: u64,
     /// Queries that both versions refuse for the rows they could answer.
     pub over_budget: u64,
@@ -279,39 +284,8 @@ async fn drive(options: &Options, name: &str) -> Result<Report, Failure> {
     }
     for user in 0..run.users.len() {
         for (place, address) in &places {
-            let connection = Connection::open(address, &run.tokens[user], sender.clone()).await?;
-            for (query, (role, _, text)) in run.queries.iter().enumerate() {
-                if *role != run.users[user].role {
-                    continue;
-                }
-                let kinds: &[bool] = match place {
-                    Place::Old => &[false],
-                    _ => &[false, true],
-                };
-                for differences in kinds {
-                    connection.subscribe(
-                        run.subscribers.len(),
-                        &text.subscription,
-                        &text.variables,
-                        *differences,
-                    );
-                    run.subscribers.push(Subscriber {
-                        user,
-                        query,
-                        place: *place,
-                        differences: *differences,
-                        held: Held::default(),
-                        state: 0,
-                        ended: None,
-                        late: false,
-                    });
-                    *run.counts
-                        .subscribers
-                        .entry(label(*place, *differences))
-                        .or_default() += 1;
-                }
-            }
-            connections.push(connection);
+            let connection = run.join(user, *place, address, &sender).await?;
+            connections.push((user, *place, address.clone(), connection));
         }
     }
     run.settle(&mut arrivals).await;
@@ -331,6 +305,19 @@ async fn drive(options: &Options, name: &str) -> Result<Report, Failure> {
             subscriber.state = 0;
         }
         run.began = Instant::now();
+        // Somebody leaves, or loses the connection, and is back at once with
+        // new subscriptions, while the next commits come.
+        if make.rng.gen_bool(0.2) {
+            let at = make.rng.gen_range(0..connections.len());
+            let (user, place, address, connection) = connections.swap_remove(at);
+            drop(connection);
+            run.counts.rejoined += 1;
+            for subscriber in &mut run.subscribers {
+                subscriber.gone |= subscriber.user == user && subscriber.place == place;
+            }
+            let connection = run.join(user, place, &address, &sender).await?;
+            connections.push((user, place, address, connection));
+        }
         for _ in 0..burst {
             let commit = make.commit(&world);
             if commit.writes.is_empty() {
@@ -381,6 +368,44 @@ pub fn label(place: Place, differences: bool) -> String {
 }
 
 impl Run {
+    /// Connect `user` to `place` and ask all the queries of their role there.
+    async fn join(
+        &mut self,
+        user: usize,
+        place: Place,
+        address: &str,
+        sender: &mpsc::UnboundedSender<Arrival>,
+    ) -> Result<Connection, Failure> {
+        let connection = Connection::open(address, &self.tokens[user], sender.clone()).await?;
+        for (query, (role, _, text)) in self.queries.iter().enumerate() {
+            if *role != self.users[user].role {
+                continue;
+            }
+            let kinds: &[bool] = match place {
+                Place::Old => &[false],
+                _ => &[false, true],
+            };
+            for differences in kinds {
+                let id = self.subscribers.len();
+                connection.subscribe(id, &text.subscription, &text.variables, *differences);
+                self.subscribers.push(Subscriber {
+                    user,
+                    query,
+                    place,
+                    differences: *differences,
+                    held: Held::default(),
+                    state: 0,
+                    ended: None,
+                    late: false,
+                    gone: false,
+                });
+                let label = label(place, *differences);
+                *self.counts.subscribers.entry(label).or_default() += 1;
+            }
+        }
+        Ok(connection)
+    }
+
     fn state(&self, world: &World) -> State {
         let mut answers = BTreeMap::new();
         let mut sights = Vec::new();
@@ -470,11 +495,18 @@ impl Run {
     async fn settle(&mut self, arrivals: &mut mpsc::UnboundedReceiver<Arrival>) {
         let last = self.window.len() - 1;
         let deadline = Instant::now() + self.options.patience;
-        let frames: Vec<u64> = self.subscribers.iter().map(|s| s.held.frames).collect();
+        // A new subscriber's first frame does not come from a commit.
+        let frames: Vec<u64> = self
+            .subscribers
+            .iter()
+            .map(|subscriber| subscriber.held.frames.max(1))
+            .collect();
         let mut quiet = Instant::now() + self.options.quiet;
         loop {
-            let waiting = (0..self.subscribers.len())
-                .any(|s| !self.subscribers[s].late && !self.arrived(s, last));
+            let waiting = (0..self.subscribers.len()).any(|s| {
+                let subscriber = &self.subscribers[s];
+                !subscriber.gone && !subscriber.late && !self.arrived(s, last)
+            });
             let now = Instant::now();
             if (!waiting && now >= quiet) || now >= deadline {
                 break;
@@ -490,6 +522,9 @@ impl Run {
             }
         }
         for place in 0..self.subscribers.len() {
+            if self.subscribers[place].gone {
+                continue;
+            }
             self.subscribers[place].late = !self.arrived(place, last);
             self.judge(
                 place,
@@ -509,7 +544,7 @@ impl Run {
     fn arrived(&self, place: usize, last: usize) -> bool {
         let subscriber = &self.subscribers[place];
         match self.window[last].answers[&(subscriber.user, subscriber.query)].of(subscriber.place) {
-            Err(Stop::Refused) => subscriber.ended.is_some(),
+            Err(Stop::Refused | Stop::OldFails) => subscriber.ended.is_some(),
             Err(Stop::Unknown(_)) => subscriber.held.data.is_some() || subscriber.ended.is_some(),
             Ok(expected) => {
                 subscriber.ended.is_some()
@@ -529,6 +564,10 @@ impl Run {
             self.find("connection", "", json!([arrival.kind, arrival.text]));
             return;
         };
+        if subscriber.gone {
+            return;
+        }
+        let first_frame = subscriber.held.frames == 0;
         let (user, query) = (subscriber.user, subscriber.query);
         let place = label(subscriber.place, subscriber.differences);
         let who = self.name(subscriber);
@@ -581,7 +620,7 @@ impl Run {
             .iter()
             .map(|state| state.answers[&(user, query)].of(at))
             .collect();
-        let known = answers.iter().all(|answer| answer.is_ok());
+        let known = !matches!(answers[0], Err(Stop::Unknown(_)));
         let meets = |answer: &&Answer| answer.as_ref().is_ok_and(|answer| same_json(answer, &data));
         if known {
             let found = answers.iter().skip(first).position(&meets);
@@ -599,7 +638,7 @@ impl Run {
                 }
             }
         }
-        let denied = match self.touched.is_empty() {
+        let denied = match self.touched.is_empty() || first_frame {
             true => None,
             false => self.denied(user),
         };
@@ -647,6 +686,11 @@ impl Run {
                         json!({ "who": self.name(subscriber), "held": subscriber.held.data });
                     self.find("answered without a claim", &at, detail);
                 }
+            }
+            Err(Stop::OldFails) if subscriber.ended.is_some() => self.counts.old_fails += 1,
+            Err(Stop::OldFails) => {
+                let detail = json!({ "who": self.name(subscriber), "held": subscriber.held.data });
+                self.find("the old version does not fail", &at, detail);
             }
             Err(Stop::Unknown(_)) => self.counts.unknown += 1,
             Ok(_) if self.arrived(place, last) && subscriber.ended.is_none() => {

@@ -21,6 +21,9 @@ pub enum Dialect {
 pub enum Stop {
     /// The query is refused: this user has no usable claim for a policy.
     Refused,
+    /// The old version fails on it, and the new one does not: a list of
+    /// timestamps on PostgreSQL.
+    OldFails,
     /// This evaluator does not model the comparison; only the versions and the
     /// fresh query can be compared.
     Unknown(&'static str),
@@ -438,6 +441,13 @@ impl<'a> Viewer<'a> {
                 let target = self.world.app.tables[table].rel(rel).target;
                 self.admit(target)?;
                 self.admit_filter(target, item)
+            }
+            Filter::In(column, ..)
+                if self.old
+                    && self.world.dialect == Dialect::Postgres
+                    && self.world.app.tables[table].column(column).ty == Ty::Time =>
+            {
+                Err(Stop::OldFails)
             }
             _ => Ok(()),
         }
