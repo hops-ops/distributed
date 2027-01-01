@@ -466,13 +466,17 @@ pub fn crowded(lists: usize) -> String {
     )
 }
 
-/// The reader's nodes, with a count of children on each of `depth` levels.
-pub fn nested(depth: usize) -> String {
-    let count = "children_aggregate { aggregate { count } }";
-    let inner = (0..depth).fold(String::new(), |inner, _| {
-        format!("{count} children(order_by: [{{id: asc}}], limit: 50) {{ id note {inner} }}")
-    });
-    format!("node(order_by: [{{id: asc}}], limit: 50) {{ id note {inner} }}")
+/// The reader's nodes with so many lists of children, each with a count below it.
+/// An engine allows only a few levels, so they are side by side.
+pub fn nested(lists: usize) -> String {
+    let list = |number: usize| {
+        format!(
+            "c{number}: children(where: {{id: {{_neq: {number}}}}}, order_by: [{{id: asc}}], \
+                limit: 1) {{ id children_aggregate {{ aggregate {{ count }} }} }}"
+        )
+    };
+    let lists = (0..lists).map(list).collect::<Vec<_>>().join(" ");
+    format!("node(order_by: [{{id: asc}}], limit: 50) {{ id note {lists} }}")
 }
 
 /// Queries that each show the papers 2 to 5 of the reader's, all different and

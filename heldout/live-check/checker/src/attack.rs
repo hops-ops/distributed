@@ -411,17 +411,32 @@ async fn tells(
             of("crowded")?,
         ));
     }
-    for depth in [4, 8, 12, 13, 14, 15] {
+    for lists in [4, 8, 12, 13, 14, 15, 16, 20] {
         plan.push((
-            format!("{depth} nested counts"),
-            nested(depth),
+            format!("{lists} nested counts"),
+            nested(lists),
             of("nested")?,
         ));
     }
-    for offset in [1_000, 4_000, 4_040, 4_090, 4_096, 4_097] {
-        let watches = of("heap")?.watches;
+    // The rows that are passed over and those that are shown count together.
+    for (offset, limit) in [
+        (1_000, 50),
+        (4_000, 50),
+        (4_046, 50),
+        (4_047, 50),
+        (4_090, 6),
+        (4_090, 7),
+        (4_095, 1),
+        (4_096, 1),
+        (4_097, 1),
+    ] {
+        let watches = of("heap")?.watches.replace("50", &limit.to_string());
         let query = watches.replace("4100", &offset.to_string());
-        plan.push((format!("offset {offset}"), query, of("heap")?));
+        plan.push((
+            format!("offset {offset}, limit {limit}"),
+            query,
+            of("heap")?,
+        ));
     }
     if let [only] = &options.cases[..] {
         plan.retain(|(label, ..)| label.contains(only));
