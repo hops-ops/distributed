@@ -171,7 +171,8 @@ export function sharedLists(
 			...(live && {
 				live: {
 					mode: delivery,
-					reset: true,
+					// As the origin: a stream that begins anew goes on from its cursor.
+					reset: delivery === 'snapshot',
 					cursors: indexes?.map(({ resume }) => resume)
 				}
 			})

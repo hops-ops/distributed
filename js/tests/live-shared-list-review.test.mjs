@@ -712,3 +712,57 @@ test('a live query with too many projections to resume shows a new row after ref
 	await page.scheduler.advance(10 * MINUTE);
 	assert.equal(page.ids('titles'), '1,2,3,4');
 });
+
+/*
+ * Round six: on 5b6877c18. Each name says what the version before the change, 05464d5f4,
+ * does with the same page. `REVIEW=1 npm test` runs them.
+ */
+const finding = (name) => ({ skip: process.env.REVIEW ? false : name });
+
+/*
+ * 15 (new). What an ended stream said last is written over what a healthy one said since.
+ * The open stream of `titles` is begun anew 5 seconds after `states` is closed, and the
+ * old one leaves the list to nobody, so the last words of `states` are written. The first
+ * frame of the new stream has the position of what it is to repair, so it is not written.
+ */
+
+/** Two rows come, `gap` ms apart, and `states`, of which the frames are slow, is closed. */
+async function closedBehind({ gap, end, how }) {
+	const page = sharedLists(
+		{
+			titles: { fields: ['title'], reads: () => ['todos'] },
+			states: { fields: ['done'], reads: () => ['todos'] }
+		},
+		{
+			latency: (which, name) =>
+				which === 'frame' ? { titles: 20, states: 150 }[name] : which === 'wake' ? 5 : 10
+		}
+	);
+	page.rows = rows('1', '2');
+	page.show('titles');
+	await page.scheduler.advance(SECOND);
+	page.show('states');
+	await page.scheduler.advance(SECOND);
+	page.commit(add('3'));
+	await page.scheduler.advance(gap);
+	page.commit(add('4'));
+	await page.scheduler.advance(end);
+	if (how === 'closed') page.watches.states.destroy();
+	else page.streams.findLast(({ name }) => name === 'states').observer.complete();
+	return page;
+}
+
+for (const [how, gap, end] of [
+	['closed', 80, 140],
+	['completed', 160, 60]
+]) {
+	test(
+		`a resumable live query keeps its rows after another live one of its list was ${how}`,
+		finding('15: new, and for good'),
+		async () => {
+			const page = await closedBehind({ gap, end, how });
+			await page.scheduler.advance(10 * MINUTE);
+			right(page, 'titles');
+		}
+	);
+}
