@@ -16,8 +16,8 @@
 //! [`Away`]); the room it crossed into holds it as a *visitor* ([`Visit`])
 //! while its lease holds. The visitor beats every 2/3 s
 //! ([`PitMessage::MobBeat`]); the home room answers with a renewal
-//! ([`PitMessage::MobLease`]) or a recall. A visitor not renewed for 2 s
-//! is dropped; an away slot with no beat for 4 s comes back home. The
+//! ([`PitMessage::MobLease`]) or a recall. A visitor not renewed for 6 s
+//! is dropped; an away slot with no beat for 10 s comes back home. The
 //! visitor always lapses first, so the mob is never live in two rooms; a
 //! lost message or a crashed or sleeping room costs it at most the grace,
 //! never the mob. A visitor that loses its target walks back to where it came in
@@ -40,10 +40,10 @@ use super::{
     BOSS_TIER, BOUNCES, RANGED_DAMAGE, RESPAWN_TICKS,
 };
 
-/// A visitor beats every 2/3 s and stays 2 s past its last renewal (one
-/// lost beat or a short restart of its home does not drop it); an away
-/// slot comes back 4 s after its last beat (ticks).
-pub(super) const LEASE: LeaseTimings = LeaseTimings::new(20, 60, 120);
+/// A visitor beats every 2/3 s and stays 6 s past its last renewal; an away
+/// slot comes back 10 s after its last beat (ticks). celld holds back what a
+/// room sends until what it stored is written, which takes seconds on a busy disk.
+pub(super) const LEASE: LeaseTimings = LeaseTimings::new(20, 180, 300);
 /// A mob follows a player who left at most this long (ticks, 5 s).
 const FOLLOW_TICKS: u64 = 150;
 /// ... and only if it was this close to where the player crossed (m).
