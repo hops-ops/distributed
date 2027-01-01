@@ -110,15 +110,17 @@ A commit publishes the rows it wrote (`ReadModelChange::rows`: each row's key
 and its columns after the commit, or its deletion), and the engine wakes only
 the reads those rows can alter. A read is a set of *scans*: its root list, each
 nested relationship, each set it counts, the join table of a many-to-many
-relationship, and the rows a relationship condition looks for. A row can alter
-a read in two ways: a scan of the last result holds it, or its new version
-meets that scan's condition and links. The condition is the row policy of the
-row's own table and the client's `where`, for the read's claims and arguments.
-The link is the relationship: a comment enters only a read that holds its post.
+relationship, the rows that a list with an `offset` skips, and the rows a
+relationship condition looks for. A row can alter a read in two ways: a scan of
+the last result holds it, or its new version meets that scan's condition and
+links. The condition is the row policy of the row's own table and the client's
+`where`, for the read's claims and arguments. The link is the relationship: a
+comment enters only a read that holds its post.
 
 | form | a changed row wakes the read when |
 | --- | --- |
 | root list | the read holds the row, or it meets policy and `where` |
+| the same with an `offset` | the same, and the read holds the rows before the page too: whichever of them goes moves it |
 | has-many, belongs-to | the same, and the row's link names a row the read holds |
 | many-to-many | the same for the target row; a join row wakes who holds its source |
 | `<relationship>_aggregate` | the row is in a counted set, or enters one |
@@ -148,7 +150,7 @@ read more often:
 
 | a live read | at most | past it |
 | --- | --- | --- |
-| rows it holds, shown, counted, joined or found | 4,096 | each change to the tables of the scans that did not fit wakes it |
+| rows it holds, shown, skipped, counted, joined or found | 4,096 | each change to the tables of the scans that did not fit wakes it |
 | rows its statement returns beside the result | 4,096 a scan, 16,384 in all | the same; the database stops there and returns none of that scan's |
 | rows looked at to find what a relationship condition looks for | 1,024 a condition | the same |
 | scans it has beside the result | 64 | the same |
@@ -156,7 +158,9 @@ read more often:
 
 When the database refuses the statement with what routing adds, or does not
 finish it in time, the read executes the query alone and wakes for the next
-change to its tables. It then tries the whole statement again.
+change to its tables. It then tries the whole statement again. A read whose
+statement would read from more than 900 tables and results, which SQLite refuses
+at 1,000, always executes the query alone.
 
 These reads execute for each change to a table, not to a row:
 
@@ -169,10 +173,9 @@ These reads execute for each change to a table, not to a row:
   `user_id`. Without it the read executes for each change to the two tables,
   and never [at once](#when-a-live-read-executes), not even for a row that it
   shows.
-- A root list with an `offset`, for its own table: a row before the page moves
-  it. Its nested relationships are still routed by row.
-- A scan past the budget above, for its own table. The read's other scans are
-  still routed by row, and this one is again when its rows fit.
+- A scan past the budget above, for its own table: a list with an `offset` above
+  4,096, for one. The read's other scans are still routed by row, and this one is
+  again when its rows fit.
 - A table whose primary key is neither text nor an integer.
 - A read whose live mode is `resumable`: its frames carry the positions of its
   projections, which each commit to them moves.
@@ -191,22 +194,22 @@ the last result, that is
 - a new row that meets its table's row policy for certain and, below another
   row, is tied to one of these.
 
-**At its next tick** for every other change that wakes it. There is one tick in
-every 150ms, 110 to 190ms after the last, and no change moves it. So such a
-change is answered after 0 to 190ms: 76ms on average, or 150ms if it is made as
-soon as the last one is answered. However many come, the executions for them
-begin 100ms apart or more (but for one that ends unfinished, see below); when a
-busy engine begins one late, the read may pass over its next tick for that.
-Reads with the same SQL have the same ticks, to execute together; others have
-others. The changes that wait for one are those
+**At its next tick** for every other change that wakes it. There is one tick
+every 102ms, and no change moves it. So such a change is answered after 0 to
+102ms: 51ms on average, or 102ms if it is made as soon as the last one is
+answered. However many come, the executions for them begin 100ms apart or more
+(but for one that ends unfinished, see below). When a busy engine begins one more
+than 2ms after its tick, the next one is late by the rest. Reads with the same SQL
+have the same ticks, to execute together; others have others. The changes that
+wait for one are those
 
 - that no claim value singles reads out for, so that every read under the
   policy wakes: the role has no row policy, the policy admits the row to
   everyone or compares claims other than with `=`, or the change does not say
   which rows it wrote. Of the reads woken under a policy such as
   `level <= claim`, only those whose claims admit the row execute;
-- to a table that wakes the read [as a whole](#which-commits-execute-a-live-read):
-  a root list with an `offset`, a relationship condition without an index;
+- to a table that wakes the read [as a whole](#which-commits-execute-a-live-read),
+  as a relationship condition without an index does;
 - to a row of which the engine cannot tell whether the reader may see it: the
   policy has a condition that is left to the database, such as `like`, or asks
   that a related row is *not* there;
@@ -222,52 +225,70 @@ change waits with it.
 
 #### What the time of a frame tells
 
-A subscriber must not learn that a row was written that they may not see. Such
-a commit sends them no frame, and it does not move the next one: ticks stay
-where they are, a change that is answered at once waits for no execution that
-another one caused, and the 25ms count from the last execution for a row that
-the reader certainly sees. What is left is that the server did work:
+A commit that changes nothing a subscriber may see sends them no frame. Whether
+the time of their other frames can tell of it depends on what rejects the row.
 
-- An execution shows what is committed when its statement begins. That is a
-  little after the tick, once the read has its turn among the
-  `live_concurrency` and a connection. A change that waits for ticks and is
-  committed in between would else be answered at the next one. If a hidden
-  commit came since the last tick, the read executes, and shows it up to 190ms
-  sooner. The same goes for the 25ms before a tick if another process commits
-  the change, since the engine may not have heard of it.
+**Nothing tells of a row that its policy denies by itself.** The row's own
+columns and the reader's claims decide the policy, by `=`, `in`, a comparison or
+`IS NULL`, and they deny it before the commit and after: somebody else's row under
+`owner_id = claim`, for one. Such a row does not wake the read, whatever the
+query's `where`, order, `limit` and `offset`, so nothing executes and nothing
+waits. The same goes for a row below a parent that the read does not hold, and,
+where an index finds the related rows that a policy asks for, for a row that none
+of those the read holds leads to: a post that the reader is no member of. A
+condition that the database decides beside such a comparison (`owner_id = claim
+AND title LIKE 'public%'`) leaves this so for the rows that the comparison denies.
+A row that changes hands concerns both: who had it in their result, and who may
+see it now.
 
-  A client can try to bring that about with a change of its own. It can learn
-  from its frames when each 150ms begin, and so that the tick comes in the first
-  40ms of them. It cannot learn when in these 40ms: that is drawn by a secret of
-  the process. So if the statement begins 2ms after the tick, one try in twenty
-  tells whether there was a hidden commit in the last 190ms, and the others
-  tell nothing. Each subscription with other SQL has other ticks, and so is
-  another try at the same commit: what hides it is that a try costs a
-  subscription, not that it cannot succeed.
-- An execution for a hidden commit that begins more than 10ms after its tick, or
-  takes more than 100ms, can make the read pass over its next tick. A change that
-  waits for that one is then answered one tick later, or as soon after the
-  execution as its ticks allow.
-- A database goes on with a statement for a moment after its execution has
-  ended unfinished. Until then its connection is taken, which matters to the next
-  one if the pool has no other.
-- Executions of other reads, and the turns of a crowd of more than 4,096, take
-  time from everybody's. Two frames of one client that are due at the same
-  moment come in the order in which their reads were opened, but how far apart
-  depends on what else the server does, and with more than one thread so may
-  their order.
-- A change that does not say which rows it wrote, such as a rebuild, or a
-  receiver that lagged, may have taken a row from the reader too. It leaves the
-  rest certain all the same: else every rebuild would show in when the reader's
-  own changes are answered. So if it did take one, a write to that row before the
-  next tick is answered at once.
+**Other denied rows do wake a read**, for it is the database that denies them. The
+commit sends no frame and moves no tick, and a change that is answered at once is
+answered as if it had not been. Somebody who only waits for changes of others
+learns nothing from that. Somebody who makes changes of their own can. The
+execution at the next tick shows whatever is committed by then: also a change that
+another process made in the last 25ms and that this one has not heard of, or one
+made between the tick and the moment the statement begins. That change comes early
+then, and so something else woke the read. Ticks come every 102ms, so their times
+are soon learnt from such frames, and each subscription with other SQL has other
+ticks and is another try at the same commit. Count on it that a client can find
+out that such a row was written, for
 
-This is about rows. A commit to a row that the subscriber does see, which
-changes only a column that they may not read or nothing at all, still counts as
-one to a row that they see. So does one to a membership of theirs. It sends no
-frame (unless the row's revision is sent, which says so), but the read executes
-at once for it. So the next change is answered up to 25ms later, and one that
-waits for a tick up to 190ms sooner.
+- a policy that asks for related rows without [an index](#which-commits-execute-a-live-read)
+  to find them by: each commit to its tables wakes the read. An index ends that;
+- a policy that compares with `like`, JSON operators or [ambiguous
+  timestamps](#which-commits-execute-a-live-read), and the rows that the rest of
+  it does not deny. Give the row a column that says it, such as `is_public`. To
+  other processes a value above 1,024 bytes is not told, so it counts as one that
+  the database has to compare;
+- a policy that asks that a related row is *not* there;
+- a row of a membership or join table that names the reader, or something they
+  see, but leads to nothing that they may see;
+- a table whose key is neither text nor an integer, a scan past its
+  [budget](#which-commits-execute-a-live-read), and a `resumable` read: each
+  commit to the tables wakes them;
+- a commit that does not say which rows it wrote, such as a rebuild. Nor is it
+  known which rows that took from the reader, so until the next tick a write to one
+  of them is answered at once.
+
+In the measurement `how_often_one_who_aims`, a client has 32 subscriptions that
+differ in their `where` alone and makes one change through another process. That
+told them of 83 to 95 in 100 such commits in the 95ms before it, and of none in
+100 to a row that its policy denies by itself.
+
+**A write to a row that the reader does see is no secret**, even if it changes
+only a column that they may not read, or nothing. The engine does not know which
+columns a commit changed. The read executes at once, which the time of the next
+frame can tell, and if the frames carry [revisions](#differences), a frame comes
+with the new one.
+
+**Work takes time from everybody.** Executions for others take turns among the
+`live_concurrency`, connections and the processor, and a crowd of more than 4,096
+that wakes for one change takes turns too. So the time of a frame says something of
+how busy the server is, as that of any other answer does, but not with what. Two
+frames of one client that are due at the same moment come in the order in which
+their reads were opened, unless more than one thread executes them. A database goes
+on with a statement for a moment after its execution has ended unfinished, and its
+connection is taken until then.
 
 ### How a commit reaches the engine
 
