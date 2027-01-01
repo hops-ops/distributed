@@ -50,17 +50,21 @@ const notes = {
 	selection: stored('NoteView', [scalar('text')])
 };
 
-const operation = (name, { list, fields }) => ({
+/** The lists of a query, by the name that each has in an answer. */
+const listsOf = ({ list = 'all', and }) => ({ todos: list, ...(and && { others: and }) });
+
+const operation = (name, query) => ({
 	...Todos,
 	id: `query:${name}`,
 	protocol: { ...Todos.protocol, operation: `query:${name}` },
 	live: { ...Todos.live, id: `live:${name}` },
-	roots: Todos.roots.map((root) => ({
-		...root,
+	roots: Object.entries(listsOf(query)).map(([responseKey, list]) => ({
+		...Todos.roots[0],
+		responseKey,
 		arguments: { list: { kind: 'literal', value: list } },
 		selection: stored(
 			'TodoView',
-			fields.map((field) => (field === 'notes' ? notes : scalar(field)))
+			query.fields.map((field) => (field === 'notes' ? notes : scalar(field)))
 		)
 	}))
 });
@@ -78,8 +82,9 @@ const evidence = (model, { id, revision }, path) => ({
 });
 
 /**
- * `queries`: `{ [name]: { fields, list, members } }`. A list has the rows of which
- * `members(row)` holds: what `lists` says of it, unless a query has its own.
+ * `queries`: `{ [name]: { fields, list, members, and } }`. A list has the rows of which
+ * `members(row)` holds: what `lists` says of it, unless a query has its own. With `and`,
+ * the name of another list, an answer has that one too, as `others`.
  * `latency` has some of {@link LATENCY}, or is a function of which and whose it is. With
  * `again` each stream repeats its first frame after so long. A page that sends more than
  * `most` requests or streams is answered no more, so that a test of it ends.
@@ -109,25 +114,29 @@ export function sharedLists(
 
 	/** What the service says now to who asks for `name`. */
 	const read = (name, how, live) => {
-		const { list = 'all', fields, members = lists[list] ?? (() => true) } = queries[name];
+		const { fields, members } = queries[name];
 		const behind = how === 'behind';
-		const listed = (behind ? page.before : page.rows).filter(members);
 		const records = [];
-		const rows = listed.map((row, at) => {
-			const path = ['todos', String(at)];
-			records.push(evidence('TodoView', row, path));
-			const values = { id: row.id };
-			for (const field of fields) values[field] = row[field] ?? `${field} of ${row.id}`;
-			if (fields.includes('notes')) {
-				const note = { id: `note-${row.id}`, text: `of ${row.id}` };
-				values.notes = [note];
-				records.push(evidence('NoteView', { ...note, revision: 1 }, [...path, 'notes', '0']));
-			}
-			if (how === 'partly' && at === 0) values[fields.at(-1)] = null;
-			return values;
-		});
+		const data = {};
+		for (const [key, list] of Object.entries(listsOf(queries[name]))) {
+			const listed = (behind ? page.before : page.rows).filter(
+				members ?? lists[list] ?? (() => true)
+			);
+			data[key] = listed.map((row, at) => {
+				const path = [key, String(at)];
+				records.push(evidence('TodoView', row, path));
+				const values = { id: row.id };
+				for (const field of fields) values[field] = row[field] ?? `${field} of ${row.id}`;
+				if (fields.includes('notes')) {
+					const note = { id: `note-${row.id}`, text: `of ${row.id}` };
+					values.notes = [note];
+					records.push(evidence('NoteView', { ...note, revision: 1 }, [...path, 'notes', '0']));
+				}
+				if (how === 'partly' && key === 'todos' && at === 0) values[fields.at(-1)] = null;
+				return values;
+			});
+		}
 		const payload = wireFrame({
-			rows,
 			records,
 			position: String(behind ? position - 1 : position),
 			operation: `${live ? 'live' : 'query'}:${name}`,
@@ -135,13 +144,16 @@ export function sharedLists(
 			indexesComparable: mode === 'resumable',
 			...(live ? { live: { mode, reset: true } } : {})
 		});
+		payload.data = data;
 		if (how === 'partly') {
 			payload.errors = [{ message: 'it failed', path: ['todos', 0, fields.at(-1)] }];
 		}
 		if (how === 'failed') {
-			payload.data.todos = null;
+			data.todos = null;
 			payload.errors = [{ message: 'it failed', path: ['todos'] }];
-			payload.extensions.distributed.snapshot.records = [];
+			payload.extensions.distributed.snapshot.records = records.filter(
+				({ path }) => path[0] !== 'todos'
+			);
 		}
 		return payload;
 	};
@@ -197,8 +209,7 @@ export function sharedLists(
 		}
 	});
 	page.show = (name, live = true) => {
-		const { list = 'all', fields } = queries[name];
-		const watch = page.replica.watch(operation(name, { list, fields }), {}, { live });
+		const watch = page.replica.watch(operation(name, queries[name]), {}, { live });
 		watch.subscribe(() => undefined);
 		page.watches[name] = watch;
 		return watch;
@@ -215,15 +226,12 @@ export function sharedLists(
 	/** What `name` shows and how it is, and what it would show if it were asked for now. */
 	page.shown = (name) => {
 		const { data, status, complete, stale, fetching } = page.watches[name].get();
-		return { rows: data.todos, status, complete, stale, fetching };
+		return { rows: data.todos, others: data.others, status, complete, stale, fetching };
 	};
-	page.fresh = (name) => ({
-		rows: read(name, 'whole', false).data.todos,
-		status: 'ready',
-		complete: true,
-		stale: false,
-		fetching: false
-	});
+	page.fresh = (name) => {
+		const { todos: rows, others } = read(name, 'whole', false).data;
+		return { rows, others, status: 'ready', complete: true, stale: false, fetching: false };
+	};
 	page.ids = (name) => page.watches[name].get().data.todos?.map(({ id }) => id).join();
 	page.cost = () => ({ requests: page.requests.length, streams: page.streams.length });
 	return page;

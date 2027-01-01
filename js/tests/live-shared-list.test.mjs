@@ -12,6 +12,8 @@ import test from 'node:test';
 
 import { GraphqlWsError } from '../dist/index.js';
 import { random as randomFrom } from './fixtures/cache-engine-random.mjs';
+import { liveFrame } from './fixtures/offline-client.mjs';
+import { World } from './fixtures/offline-world.mjs';
 import { add, edit, remove, sharedLists } from './fixtures/shared-lists.mjs';
 
 const SECOND = 1_000;
@@ -227,6 +229,38 @@ test('and it waits with one timer, whatever comes meanwhile', async () => {
 	assert.equal(page.scheduler.waiting, timers);
 });
 
+test('a live query shows what changed after a frame that failed in part, once another writes the list', async () => {
+	const page = sharedLists(QUERIES);
+	page.rows = rows('1', '2');
+	page.show('titles');
+	await page.scheduler.advance(SECOND);
+	const other = page.show('states', false);
+	await page.scheduler.advance(SECOND);
+	// It has the rows of the list, and no title of row 1.
+	page.stream = () => 'partly';
+	page.commit(edit('1', { title: 'new' }));
+	await page.scheduler.advance(SECOND);
+	page.stream = () => 'whole';
+	void other.refresh();
+	await page.scheduler.advance(SECOND);
+	right(page, 'titles', 'states');
+});
+
+test('a live query shows a new row after another one that brought the list was closed', async () => {
+	const page = sharedLists(QUERIES);
+	page.rows = rows('1', '2');
+	page.show('titles');
+	page.show('states');
+	await page.scheduler.advance(SECOND);
+	page.commit(add('3'));
+	await page.scheduler.advance(SECOND);
+	page.watches.titles.destroy();
+	page.commit(add('4'));
+	// Long before what `titles` left is collected.
+	await page.scheduler.advance(SECOND);
+	right(page, 'states');
+});
+
 /* A query that is asked for because of what others wrote. */
 
 test('a query gets the lists in the rows that a live one brings', async () => {
@@ -240,6 +274,108 @@ test('a query gets the lists in the rows that a live one brings', async () => {
 		await page.scheduler.advance(SECOND);
 		right(page, 'titles', 'notes');
 	}
+});
+
+/** `done` of a row says whether the list `open` has it. */
+const OPEN = { lists: { open: ({ done }) => done !== 'yes' } };
+
+test('a live query with more than one list is right again, whatever becomes of one of them', async () => {
+	const shapes = { ...QUERIES, notes: { fields: ['notes'] } };
+	const beside = Object.keys(shapes).flatMap((one) => [
+		[one],
+		...Object.keys(shapes).map((two) => [one, two])
+	]);
+	for (const live of [{ fields: ['notes', 'title'] }, { fields: ['title'], and: 'open' }]) {
+		for (const names of [[], ...beside]) {
+			const others = names.map((name, at) => [`${name} ${at}`, shapes[name]]);
+			const each = (what) => others.map(([name]) => [what, name]);
+			for (const [what, whose] of [
+				['partly'], ['failed'], ['stale'], ...each('closed'), ...each('silent')
+			]) {
+				const page = sharedLists({ ...Object.fromEntries(others), live }, OPEN);
+				page.rows = rows('1', '2');
+				for (const [name] of others) {
+					page.show(name, false);
+					await page.scheduler.advance(SECOND);
+				}
+				page.show('live');
+				await page.scheduler.advance(SECOND);
+				page.requests.length = 0;
+				if (what === 'stale') {
+					page.replica.markIndexStale({ field: 'todos', arguments: { list: 'all' } }, 'by hand');
+				} else {
+					if (what !== 'closed') page.stream = () => what;
+					page.commit(add('3'));
+					if (what === 'silent') void page.watches[whose].refresh();
+					await page.scheduler.advance(SECOND / 10);
+				}
+				if (what === 'closed') page.watches[whose].destroy();
+				else if (what !== 'silent') page.stream = () => 'whole';
+				await page.scheduler.advance(MINUTE);
+				const [shown, fresh] = [page.shown('live'), page.fresh('live')];
+				// Nobody has told it of its other list, if it lacked nothing to ask for.
+				if (what === 'silent' && !page.requests.includes('live')) fresh.others = shown.others;
+				assert.deepEqual(
+					shown,
+					fresh,
+					`${live.fields} ${live.and ?? ''} beside ${names}: ${what} ${whose ?? ''}`
+				);
+			}
+		}
+	}
+});
+
+test('an answer that fails takes no rows away that a stream brings', async () => {
+	const page = sharedLists({ titles: { ...QUERIES.titles, and: 'open' }, states: QUERIES.states }, OPEN);
+	page.rows = rows('1', '2');
+	const live = page.show('titles');
+	const other = page.show('states', false);
+	await page.scheduler.advance(SECOND);
+	const shown = new Set();
+	live.subscribe(({ data }) => shown.add(data.todos?.length));
+	page.http = (name) => (name === 'titles' ? 'failed' : 'whole');
+	page.commit(add('3'));
+	void other.refresh();
+	await page.scheduler.advance(MINUTE);
+	assert.deepEqual([...shown], [2, 3]);
+	right(page, 'titles', 'states');
+});
+
+test('a stored copy is not dated by an answer of which it does not have the rows', async () => {
+	const world = new World();
+	const { service } = world;
+	const answer = service.answer.bind(service);
+	service.answer = (...asked) => {
+		const said = answer(...asked);
+		Object.assign(said.extensions.distributed.snapshot, { indexesComparable: false, indexes: [] });
+		return said;
+	};
+	const copy = () => {
+		const { confirmedAt, cache } = world.stored.find(({ key }) => key.includes('query:states'));
+		return { confirmedAt, rows: cache.indexes[0].records.length };
+	};
+	const page = world.open();
+	let number = 0;
+	const frame = () => page.live.next(liveFrame(service.answer('ada', 'all'), (number += 1)));
+	page.render('all', { live: true });
+	await world.advance(SECOND);
+	frame();
+	page.render('states');
+	await world.advance(SECOND);
+	const before = copy();
+	assert.equal(before.rows, 2);
+	service.write('ada', 'todos', '3');
+	frame(); // It differs, so the stream begins anew.
+	await world.settle();
+	frame();
+	// The stream has not said so when `states` is asked for, for what it lacks of row 3.
+	service.write('ada', 'todos', '4');
+	await world.advance(SECOND);
+	assert.deepEqual(page.requests.map(({ artifact }) => artifact.id.slice(6)), ['all', 'all', 'states', 'all', 'states']);
+	assert.deepEqual(copy(), { rows: 3, confirmedAt: before.confirmedAt });
+	frame();
+	await world.advance(SECOND);
+	assert.equal(copy().rows, 4);
 });
 
 for (const [what, mode, live] of [
