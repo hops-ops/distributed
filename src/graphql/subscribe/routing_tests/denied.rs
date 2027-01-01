@@ -6,6 +6,7 @@
 //! histories can be compared to the millisecond: one with the denied commits
 //! and one without.
 
+use std::collections::BTreeMap;
 use std::hash::RandomState;
 use std::sync::atomic::AtomicU64;
 
@@ -550,29 +551,25 @@ async fn ticks_are_an_interval_apart() {
 }
 
 /// Whoever knows when the reads of one statement execute, or those of another
-/// server, does not know it of others.
+/// server, does not know it of others. Two of them have the same ticks once in 102
+/// times, so no pair says anything. Of 200 servers about two agree, and 30 by
+/// chance once in 10^23 runs.
 #[tokio::test]
 async fn ticks_are_those_of_a_statement_on_a_server() {
     let [read, other] = [0, 1].map(|form| Compiled::new(forms().remove(form)));
     let [read, other] = [read.await, other.await].map(|read| read.answers(Duration::ZERO));
-    let servers: [LiveRegistry<(), Answers>; 2] =
-        std::array::from_fn(|_| LiveRegistry::new(Arc::new(Semaphore::new(1))));
-    let ticks = |server: &LiveRegistry<(), Answers>, read: &Answers| {
+    let mut servers = BTreeMap::<Duration, usize>::new();
+    let mut of_both = 0;
+    for _ in 0..200 {
+        let server = LiveRegistry::<(), Answers>::new(Arc::new(Semaphore::new(1)));
         let opened = server.queue.opened;
-        let next = |tick: &Duration| Some(server.queue.tick(read, opened + *tick) - opened);
-        let ticks = std::iter::successors(next(&Duration::ZERO), next);
-        ticks.take(10).collect::<Vec<_>>()
-    };
-    let [one, two] = &servers;
-    let known = ticks(one, &read);
-    assert_eq!(ticks(one, &read), known);
-    for others in [ticks(one, &other), ticks(two, &read)] {
-        let same = known
-            .iter()
-            .zip(&others)
-            .filter(|(tick, other)| tick == other);
-        assert_eq!(same.count(), 0);
+        let tick = |read| server.queue.tick(read, opened) - opened;
+        assert_eq!(tick(&read), tick(&read));
+        *servers.entry(tick(&read)).or_default() += 1;
+        of_both += usize::from(tick(&read) == tick(&other));
     }
+    assert!(servers.values().all(|agree| *agree < 30), "{servers:?}");
+    assert!(of_both < 30, "{of_both} servers have one tick for both");
 }
 
 /// How long before Ann's commit the other one is. The end of
