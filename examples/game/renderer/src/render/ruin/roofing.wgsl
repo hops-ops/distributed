@@ -2,6 +2,7 @@
 // where water hangs.
 fn roofing(c:Cut,kind:i32)->Finish{
     if kind==15 {return shingle(c);}
+    if kind==13 && c.paint==1 {return honed(c);}
     let q=c.own;
     let slow=grains(q,.10);
     let spot=detail(c,q,.021);
@@ -47,6 +48,20 @@ fn roofing(c:Cut,kind:i32)->Finish{
     return weathered(c,look,slow,spot,grit);
 }
 // Moss at the lower edge and in the joints, and a fresh break.
+// A floor of slate: sawn, honed and oiled, no slab from the same bed as the next, with pale
+// mortar between them.
+fn honed(c:Cut)->Finish{
+    let slow=grains(c.own,.16);
+    let vein=grains(vec3(c.own.x*.25,c.own.yz),.021);
+    let k=vec3(fract(c.tone*5.3),fract(c.tone*17.9),fract(c.tone*41.3));
+    var color=mix(vec3(.112,.124,.134),vec3(.200,.212,.218),k.x);
+    color=mix(color,vec3(.132,.160,.138),.8*step(.80,k.z));
+    color=mix(color,vec3(.215,.150,.105),step(.70,k.y)*smoothstep(.45,.80,slow.y+.25*(vein.y-.5)));
+    color*=.82+.22*slow.x+.14*vein.x;
+    let mortar=covers(c,c.edge,.0032)*(1.-c.fresh);
+    color=mix(color,vec3(.385,.365,.330)*(.85+.30*slow.z),mortar);
+    return Finish(color,.0005*vein.x*fine(c,.01)-.0012*mortar,vec3(0.),mix(.34+.10*slow.z,.92,max(mortar,c.fresh)),0.);
+}
 fn weathered(c:Cut,dry:Finish,slow:vec3<f32>,spot:vec3<f32>,grit:vec3<f32>)->Finish{
     var look=dry;
     let damp=1.-smoothstep(.0,.050,min(c.low,2.2*c.edge));

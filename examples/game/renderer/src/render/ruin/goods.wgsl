@@ -90,7 +90,10 @@ fn attic(c:Cut,clay:vec3<f32>)->vec4<f32>{
 }
 fn ceramic(c:Cut)->Finish{
     let q=c.own;
-    let slow=grains(q,.045);
+    let kind=c.paint%8;
+    // China that is white all through, and as even as it came out of its mould.
+    let white=kind==7;
+    let slow=select(grains(q,.045),vec3(.5),white);
     let grit=detail(c,q,.0012);
     let bare=mix(vec3(.420,.215,.125),vec3(.600,.410,.270),.6*fract(c.tone*5.3)+.4*slow.y)*(.86+.28*grit.x);
     if c.face==4 {
@@ -99,13 +102,10 @@ fn ceramic(c:Cut)->Finish{
         let crumb=strewn(q,.0085);
         return Finish(vec3(.060,.042,.030)*(.5+1.1*crumb.y),.004*crumb.y*fine(c,.008),vec3(0.),.96,0.);
     }
-    let kind=c.paint%8;
     var glaze=vec3(.730,.690,.590);
     if kind==2 {glaze=vec3(.040,.085,.200);}
     if kind==3 {glaze=vec3(.215,.315,.235);}
     if kind==4 {glaze=vec3(.440,.420,.375);}
-    // China that is white all through.
-    let white=kind==7;
     if white {glaze=vec3(.800,.795,.770);}
     let speck=strewn(q,.0075);
     glaze*=.92+.14*slow.x;
@@ -130,13 +130,13 @@ fn bright(c:Cut)->Finish{
     let lines=grains(vec3(up*1.,(c.own-up*c.rise).xy*.02),.0011);
     let hand=grains(c.own,.052);
     let near=fine(c,.0022);
-    brush=2.*mix(.5,lines.z,near)-1.;
+    let brushed=step(f32(c.paint),3.5);
+    brush=brushed*(2.*mix(.5,lines.z,near)-1.);
     var color=vec3(.480,.478,.470);
     var rub=.32;
     if c.paint==4 {color=vec3(.870,.875,.880); rub=.04+.03*hand.x;}
     if c.paint==5 {color=vec3(.690,.545,.300); rub=.20+.03*hand.x;}
     if c.paint==6 {color=vec3(.790,.430,.280); rub=.18+.03*hand.x;}
-    let brushed=step(f32(c.paint),3.5);
     color*=1.-.14*brushed*(lines.x-.5)*near;
     // Brass and copper go dull and brown where nobody rubs them.
     let old=step(4.5,f32(c.paint));

@@ -125,6 +125,8 @@ pub const PAINTED: u8 = 64;
 pub const BRONZE: u8 = 65;
 /// Iron out of the forge that stood in the rain. What is hollow is full of coals.
 pub const COALS: u8 = 72;
+/// Of slate: sawn and honed for a floor, with mortar around it.
+pub const HONED: u8 = 1;
 /// Leaf of gold, on the letters over a shop.
 pub const GILT: u8 = 66;
 /// Of tin, bent out of sheets with a white coat: a pipe for the rain, and a gutter, which

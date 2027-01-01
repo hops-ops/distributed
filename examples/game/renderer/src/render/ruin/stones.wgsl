@@ -387,12 +387,14 @@ fn transform_surface(surface:VertexOut,input:LitSurface)->LitSurface{
     let pit=ditch.fill*ditch.deep/max(ditch.deep+4.*ditch.wide,1.e-5);
     result.emissive-=.85*max(hollow,pit)*(sky+result.emissive-input.emissive);
     if metal>.4 {
+        // It mirrors the room or the street here, and not once more what is behind the eye.
+        material_reflection_owned=true;
         // The rougher it is, the more a brush draws out what it mirrors.
         let smear=1.1*rough*rough*(u.view*vec4(0.,1.,0.,0.)).xyz;
         // And the more of it is only the light that comes from everywhere.
         let blurred=.6*smoothstep(.10,.32,rough);
         let n=(vec4(result.normal,0.)*u.view).xyz;
-        let about=mix(outdoors(up),room_light(s.position,n,outdoors(.6)),indoors(s.position));
+        let about=mix(outdoors(up),room_light(s.position,n),indoors(s.position));
         for(var k=-3;k<4;k++) {result.emissive+=.143*metal*(1.-blurred)*mirrored(s,normalize(result.normal+(f32(k)+brush)*smear));}
         // Where dust lies on it that much less of it is metal.
         result.emissive+=metal*blurred*tint*.31830989*about;
@@ -412,7 +414,7 @@ fn transform_surface(surface:VertexOut,input:LitSurface)->LitSurface{
 // day, with the shadows of its bars, and from the street a lamp in the room.
 fn through_cloth(p:vec3<f32>,n:vec3<f32>)->vec3<f32>{
     let at=p-.03*n;
-    let sky=mix(outdoors(.5),room_light(at,-n,outdoors(.6)),indoors(at-.12*n));
+    let sky=mix(outdoors(.5),room_light(at,-n),indoors(at-.12*n));
     let sun=climate.solar.rgb*climate.solar.w*max(-dot(n,climate.sun.xyz),0.);
     return fragment_diffuse.rgb*(.31830989*sky+sunlit(at,-n)*sun);
 }
@@ -435,7 +437,7 @@ fn mirrored(s:VertexOut,normal:vec3<f32>)->vec3<f32>{
     // White walls, and a ceiling that is bright over a lamp.
     let far=ends(s.position,ray);
     let long=min(far.x,min(far.y,far.z));
-    let walls=vec3(.26,.24,.21)*room_light(s.position+.97*long*ray,-sign(ray)*step(far,vec3(long)),outdoors(.6));
+    let walls=vec3(.26,.24,.21)*room_light(s.position+.97*long*ray,-sign(ray)*step(far,vec3(long)));
     return much*mix(around,hall(s.position,ray,walls,dull),inside);
 }
 // How wet rain makes a face that looks this far up, and how much water stands on

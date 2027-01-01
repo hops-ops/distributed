@@ -1,7 +1,7 @@
 //! A chimney of bricks, and the stove that heats the house.
 use super::*;
 use crate::masonry::{
-    material::{FIRESIDE, VESSEL},
+    material::{FIRESIDE, HONED, VESSEL},
     Form, DRUM,
 };
 use Material::{Brick, Glass, Iron, Slate, Tile};
@@ -158,6 +158,7 @@ pub fn stove(house: &House, front: &Wall) -> Vec<Seat> {
         let paint = match material {
             Iron => CLEAN,
             Glass => FIRESIDE,
+            Slate => HONED,
             _ => 0,
         };
         out.push(front.seat(at, size, material).paint(paint));
