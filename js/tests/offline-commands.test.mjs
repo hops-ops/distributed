@@ -132,6 +132,19 @@ test('predictions stay in the order of issue, also as more of the copy is shown'
 	converged(world, page);
 });
 
+test('a prediction that is computed from a row is there as soon as the row is', async () => {
+	const { world } = await left(['todo.cheer', { id: '1', title: `${OLD[0]}!` }]);
+	const page = commandPage(world);
+	page.render('secrets');
+	await world.advance(SAVED);
+	assert.equal(page.shown('secrets').complete, false, 'it is not stored');
+	page.render('tasks');
+	await world.advance(SAVED);
+	assert.deepEqual(titles(page), [`${OLD[0]}!`, OLD[1]]);
+	await connected(world, page);
+	converged(world, page);
+});
+
 test('a page that was opened without a network takes commands as soon as one request was lost', async () => {
 	const { world } = await left();
 	const page = opened(world);
@@ -682,6 +695,24 @@ test('a session that became another\'s while there was no network gets none of t
 	}
 });
 
+test('where there is a network the copy does not say whose session it is', async () => {
+	const { world } = await left(['todo.rename', ONE]);
+	world.session = 'bob';
+	world.online = true;
+	world.transit = () => 200;
+	const page = opened(world, { user: 'ada' });
+	for (let turns = 0; turns < 100; turns += 1) await macrotask();
+	// The server has not answered yet.
+	await assert.rejects(page.issue('todo.rename', TWO), {
+		code: 'REPLICA_COMMAND_AUTHORITY_UNAVAILABLE'
+	});
+	assert.doesNotMatch(JSON.stringify(page.shown('tasks')), /ONE/);
+	await world.advance(SAVED);
+	assert.equal(page.state.reason, 'user-mismatch');
+	assert.deepEqual([kept(world).length, world.service.ran], [1, []]);
+	assert.deepEqual(page.sent, []);
+});
+
 test('a page that learns from the queue whose session it is shows nothing of hers', async () => {
 	const { world, page } = await disconnected();
 	page.issue('todo.rename', ONE);
@@ -746,6 +777,29 @@ test('nor one that waits while somebody else signs in, in another tab', async ()
 		assert.deepEqual(world.service.ran.map(({ user }) => user), ran);
 		assert.equal(kept(world).filter(({ user }) => user === 'ada').length, 2 - ran.length);
 	}
+});
+
+test('nor one that awaits its turn while somebody else signs in', async () => {
+	const world = new CommandWorld();
+	const page = opened(world);
+	await world.advance(SAVED);
+	// Another tab sends, which takes its time, and then this one hears nothing.
+	const { promise, resolve } = Promise.withResolvers();
+	const [name] = world.profile.databases.keys();
+	world.session = 'bob';
+	const bob = commandPage(world, { offline: false });
+	void bob.tab.navigator.locks.request(name, () => promise);
+	page.issue('todo.rename', ONE);
+	await world.settle();
+	assert.deepEqual([kept(world).length, page.sent], [1, []]);
+	page.tab.hears = () => false;
+	bob.openOffline('bob', {});
+	bob.render('tasks');
+	await world.advance(SAVED);
+	resolve();
+	await world.advance(SAVED);
+	assert.deepEqual(world.service.ran, []);
+	assert.deepEqual(kept(world).map(({ user }) => user), ['ada']);
 });
 
 test('nor one that is issued over nothing but a copy of hers', async () => {
@@ -893,6 +947,15 @@ test('a command of a page that has not heard of the sign-out is not kept', async
 	assert.equal(page.state.reason, 'replaced');
 	// It was sent as without a store.
 	assert.deepEqual([...page.outcomes.values()], ['REPLICA_COMMAND_TRANSPORT_AMBIGUOUS']);
+});
+
+test('who signs out without a name signs out whoever has the copy', async () => {
+	const { world } = await left(['todo.rename', ONE]);
+	const page = opened(world, { user: null });
+	assert.equal(page.state.reason, 'no-user');
+	await page.offline.signOut();
+	assert.deepEqual(kept(world), []);
+	assert.deepEqual(reports(), ['REPLICA_COMMAND_TRANSPORT_AMBIGUOUS']);
 });
 
 test('a refusal deletes the copy, and keeps the commands for who signs in again', async () => {

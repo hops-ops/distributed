@@ -46,9 +46,22 @@ function commandsOf(contract, build = '') {
 		}),
 		...(contract < 3 ? { 'todo.rename': upsert('todo.rename', 'title') } : {}),
 		'todo.finish': upsert('todo.finish', 'done', { more: contract < 3 ? [] : ['title'] }),
-		'secret.write': upsert('secret.write', 'title', { dependencies: ['secrets'] })
+		'todo.cheer': cheering(upsert('todo.cheer', 'title')),
+		'secret.write': upsert('secret.write', 'title', { dependencies: ['todos', 'secrets'] })
 	};
 }
+
+/** Its prediction is computed from the row that is shown, and not from its input. */
+function cheering(artifact) {
+	const { preview, ...projection } = artifact.projection;
+	const [{ mutation, ...of }] = preview.operations;
+	const reduce = { ...of, fn: 'cheer', scope: mutation.scope, args: [], assign: ['title'] };
+	return Object.freeze({
+		...artifact,
+		projection: { ...projection, preview: { ...preview, operations: [] }, pureReduces: [reduce] }
+	});
+}
+const pureFunctions = { cheer: ({ title }) => ({ title: `${title}!` }) };
 
 export class CommandService extends Service {
 	schema = COMMAND_SCHEMA_HASH;
@@ -241,7 +254,7 @@ export function commandPage(
 					}
 				},
 				async () => (world.loads() ? { entries: artifacts } : lost()),
-				{ ...options, ...(lifecycle === undefined ? {} : { lifecycle }) }
+				{ ...options, pureFunctions, ...(lifecycle === undefined ? {} : { lifecycle }) }
 			),
 		answer: (query, { variables }) => {
 			const name = names.find((known) => query === `Client_${known.replace('.', '_')}`);

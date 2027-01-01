@@ -263,7 +263,7 @@ export class OfflineStore implements OfflineCopy {
 
 	/** The server has named this user to this page, or, while it cannot be reached, once. */
 	get #authorized(): boolean {
-		return !this.#nobody && (this.#lent || this.#replica.scope?.user === this.#options.user);
+		return this.#lent || this.#replica.scope?.user === this.#options.user;
 	}
 
 	get(): OfflineState {
