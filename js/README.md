@@ -557,8 +557,10 @@ socket closes. Bearer tokens need neither: a new token is a new credential.
 When `getAuth` rejects, the client drops what is on screen, tells `onAuthError`,
 and fails requests with that error. It asks again after a delay that grows from
 1 s to 30 s, and at once when the source notifies its subscribers or you call
-`client.invalidateAuthorization()`. When it rejects while a refused request (401)
-is being renewed, that request fails with `UNAUTHENTICATED`.
+`client.invalidateAuthorization()`. You may do so each time `onAuthError` is told: it is
+told once after each delay, and not when such a call has the source asked in vain.
+When `getAuth` rejects while a refused request (401) is being renewed, that request
+fails with `UNAUTHENTICATED`.
 
 The same delays apply when the service refuses each credential that `renew`
 obtains. The first two renewals are made at once, and the next ones after pauses of

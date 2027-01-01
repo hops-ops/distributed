@@ -1,4 +1,4 @@
-import { backoffDelay, defaultScheduler, unrefTimer } from './lib/backoff.js';
+import { defaultScheduler, newPace, nextDelay, unrefTimer, type Pace } from './lib/backoff.js';
 import {
 	createAuthRenewal,
 	sameAuthCredential,
@@ -46,7 +46,8 @@ export type DistributedSessionSource = Readonly<{
 	 *
 	 * When it rejects, what is on screen is dropped, `onAuthError` is told, and
 	 * requests fail with its error. It is asked again after a delay that grows
-	 * from 1 s to 30 s, on a notification, or on `invalidateAuthorization()`.
+	 * from 1 s to 30 s, and at once on a notification or `invalidateAuthorization()`.
+	 * `onAuthError` is told once after each delay, not when one of these has it asked.
 	 */
 	getAuth(): GqlAuth | Promise<GqlAuth>;
 	/**
@@ -369,37 +370,47 @@ function createAuthorizationFence(
 	const seenAuthorities = new WeakSet<DistributedHydrationAuthority>();
 	let queue = Promise.resolve();
 	let disposed = false;
-	/** Delays in a row, and when the last of them is over. */
-	let failures = 0;
-	let due = -Infinity;
+	/** Between the questions to a source that rejects, and between renewals. */
+	const pace = newPace();
+	/** Between the delays of a source that rejects that are cut short, as it answers again. */
+	const cuts = newPace();
 	/** The session whose credential was renewed last. */
 	let renewedIn: number | undefined;
 	/** While set, the source rejected with `refusal` and is not asked. */
 	let retry: unknown;
 	let refusal: unknown;
-	/**
-	 * Begin the next delay. They grow from 1 s to 30 s. 30 s after the last one is over
-	 * they begin again, at the `first`: 1, or 0 for none before the one of 1 s.
-	 */
-	const delay = (first: 0 | 1): number => {
-		const now = scheduler.now();
-		failures = now - due >= LIVE_FAILURE_RETRY_MAX_MS ? first : failures + 1;
-		const ms =
-			failures === 0
-				? 0
-				: backoffDelay(failures, {
-						baseMs: LIVE_FAILURE_RETRY_BASE_MS,
-						maxMs: LIVE_FAILURE_RETRY_MAX_MS,
-						jitter: LIVE_FAILURE_RETRY_JITTER,
-						...(random === undefined ? {} : { random })
-					});
-		due = now + ms;
-		return ms;
-	};
+	const delay = (of: Pace, first: 0 | 1): number =>
+		nextDelay(
+			of,
+			scheduler.now(),
+			{
+				baseMs: LIVE_FAILURE_RETRY_BASE_MS,
+				maxMs: LIVE_FAILURE_RETRY_MAX_MS,
+				jitter: LIVE_FAILURE_RETRY_JITTER,
+				...(random === undefined ? {} : { random })
+			},
+			first
+		);
 	const restart = (): void => {
 		scheduler.clearTimeout(retry);
 		retry = undefined;
 		invalidate();
+	};
+	/**
+	 * Somebody says that the source that rejected may answer now. If it does not,
+	 * `onAuthError` is not told: it may be what says so, each time it is told. Nor is
+	 * it if the source rejects every other time, so that does not end each delay.
+	 */
+	const askNow = (): void => {
+		invalidate();
+		ask().then(
+			() => {
+				if (retry === undefined || disposed || scheduler.now() < cuts.due) return;
+				delay(cuts, 1);
+				restart();
+			},
+			() => undefined
+		);
 	};
 	const ask = (): Promise<GqlAuth> => {
 		const candidate = (async () => {
@@ -447,10 +458,10 @@ function createAuthorizationFence(
 			current = undefined;
 			if (retry === undefined && !disposed) {
 				refusal = error;
-				retry = scheduler.setTimeout(restart, delay(1));
+				retry = scheduler.setTimeout(restart, delay(pace, 1));
 				unrefTimer(retry);
 				// Else nothing was shown since the round before.
-				if (answered || failures === 1) invalidate();
+				if (answered || pace.delays === 1) invalidate();
 				onAuthError?.(error);
 			}
 			throw error;
@@ -467,7 +478,7 @@ function createAuthorizationFence(
 					renewedIn = session;
 					// What it gives may be refused too, and be renewed at once: that tells
 					// whether the session is over. The one after that waits (see below).
-					delay(0);
+					delay(pace, 0);
 					try {
 						await source.renew!();
 					} catch (error) {
@@ -480,7 +491,7 @@ function createAuthorizationFence(
 	);
 	const unsubscribe = source.subscribe?.(() => {
 		if (disposed) return;
-		if (retry !== undefined) restart();
+		if (retry !== undefined) askNow();
 		else read().catch(() => undefined);
 	});
 	// Snapshot the bind-time credential so a later first request can fence a
@@ -489,7 +500,7 @@ function createAuthorizationFence(
 	return Object.freeze({
 		read,
 		async renew(credential) {
-			const wait = due - scheduler.now();
+			const wait = pace.due - scheduler.now();
 			// What the last renewal gave is refused as well. (If it gave nothing new, this
 			// one is not likely to, and the request fails.)
 			if (wait > 0 && session !== renewedIn && sessions.get(credential) === session) {
@@ -503,7 +514,8 @@ function createAuthorizationFence(
 		},
 		restart(): void {
 			session += 1;
-			restart();
+			if (retry !== undefined) askNow();
+			else invalidate();
 		},
 		dispose(): void {
 			if (disposed) return;

@@ -247,16 +247,19 @@ function refusing(limit) {
 }
 
 /** A page whose session source answers with `getAuth`; `told` is what the application hears. */
-function refusedPage(getAuth, session = {}, status = 200) {
+function refusedPage(getAuth, { onAuthError, random = () => 0, ...session } = {}, status = 200) {
 	const scheduler = new FakeScheduler();
 	const told = [];
 	const client = createDistributedClient({
 		url: 'http://service/graphql',
-		onAuthError: ({ message }) => told.push(message),
+		onAuthError: (error) => {
+			told.push(error.message);
+			onAuthError?.(client);
+		},
 		session: { getAuth, ...session },
 		fetch: async () =>
 			status === 200 ? Response.json(answerFor('ada')) : Response.json({ error: 'revoked' }, { status }),
-		replica: { scheduler, random: () => 0 }
+		replica: { scheduler, random }
 	});
 	const watch = client.replica.watch(Todos, {}, { live: false });
 	watch.subscribe(() => undefined);
@@ -405,6 +408,167 @@ test('a source that rejects drops what is on screen, and a destroyed client asks
 	const before = asked;
 	await scheduler.advance(120_000);
 	assert.equal(asked, before);
+});
+
+/*
+ * An application that says the session may be another one each time it is told that the
+ * source rejects. The source is asked at once for that, and after its own growing
+ * delays: at most twice for each of them.
+ */
+const MOST_TOLD = 46;
+const ANSWERS_TO_A_REJECTION = {
+	'`onAuthError` calls `invalidateAuthorization`': () => ({
+		onAuthError: (client) => client.invalidateAuthorization()
+	}),
+	'it does so once it has signed out': () => ({
+		onAuthError: async (client) => {
+			await new Promise((resolve) => setImmediate(resolve));
+			client.invalidateAuthorization();
+		}
+	}),
+	'the source notifies its subscribers': () => {
+		let notify;
+		return {
+			onAuthError: () => setImmediate(() => notify()),
+			subscribe: (listener) => ((notify = listener), () => undefined)
+		};
+	}
+};
+
+/** Sources of the jitter: none, as much as there can be, and both in turn. */
+const JITTERS = {
+	no: () => () => 0,
+	full: () => () => 1 - Number.EPSILON,
+	uneven: () => {
+		let turn = 0;
+		return () => ((turn += 1) % 2) * (1 - Number.EPSILON);
+	}
+};
+
+for (const [what, session] of Object.entries(ANSWERS_TO_A_REJECTION)) {
+	for (const [jitter, random] of Object.entries(JITTERS)) {
+		test(`a source that rejects is not asked without end if ${what}, ${jitter} jitter`, async () => {
+			let asked = 0;
+			let answers = false;
+			const { scheduler, told, watch } = refusedPage(
+				async () => {
+					asked += 1;
+					// A page that asks without end is stopped here.
+					if (asked > 2_000) return new Promise(() => undefined);
+					if (!answers) throw new Error('signed out');
+					return {};
+				},
+				{ ...session(), random: random() }
+			);
+			await arrive();
+			await arrive();
+			assert.ok(asked <= 6, `asked ${asked} times while no time passed`);
+			await scheduler.advance(20_000);
+			// What the page is shown: nothing of the session, and why.
+			assert.equal(watch.get().data.todos, undefined);
+			assert.equal(watch.get().errors[0].message, 'signed out');
+			await scheduler.advance(10 * MINUTE - 20_000);
+			assert.ok(told.length <= MOST_TOLD, `told ${told.length} times`);
+			assert.ok(asked <= 2 * MOST_TOLD, `asked ${asked} times`);
+			assert.ok(told.length >= 20, 'the control: it goes on being asked');
+			answers = true;
+			await scheduler.advance(30_000);
+			assert.equal(watch.get().data.todos[0].title, 'ada/todo');
+		});
+
+		test(`nor one that rejects every other time, if ${what}, ${jitter} jitter`, async () => {
+			let asked = 0;
+			const { client, scheduler, told } = refusedPage(
+				async () => {
+					asked += 1;
+					if (asked > 2_000) return new Promise(() => undefined);
+					if (asked % 2 === 1) return {};
+					throw new Error('flaky');
+				},
+				{ ...session(), random: random() }
+			);
+			client.replica.watch(Other, {}, { live: false }).subscribe(() => undefined);
+			await scheduler.advance(10 * MINUTE);
+			assert.ok(told.length <= 2 * MOST_TOLD, `told ${told.length} times`);
+			assert.ok(told.length >= 20, 'the control: it goes on being asked');
+			assert.ok(asked <= 8 * MOST_TOLD, `asked ${asked} times`);
+		});
+	}
+
+	test(`and who signs in is not made to wait, if ${what}`, async () => {
+		let notify;
+		let answers = false;
+		const answer = session();
+		const { scheduler, watch } = refusedPage(
+			async () => {
+				if (!answers) throw new Error('signed out');
+				return {};
+			},
+			{ ...answer, subscribe: (listener) => ((notify = listener), answer.subscribe?.(listener)) }
+		);
+		await scheduler.advance(95_000);
+		answers = true;
+		notify();
+		await arrive();
+		assert.equal(watch.get().data.todos[0].title, 'ada/todo');
+	});
+}
+
+test('a user who tries again is not made to wait, however often they do', async () => {
+	let asked = 0;
+	let answers = false;
+	const { client, scheduler, told, watch } = refusedPage(async () => {
+		asked += 1;
+		if (!answers) throw new Error('signed out');
+		return {};
+	});
+	// By now the source itself is asked every 30 seconds.
+	await scheduler.advance(3 * MINUTE);
+	const before = [asked, told.length];
+	for (let turn = 1; turn <= 10; turn += 1) {
+		client.invalidateAuthorization();
+		await arrive();
+		assert.deepEqual([asked, told.length], [before[0] + turn, before[1]]);
+	}
+	// Nor does it put off the next turn of the source, which is 181 s after the first.
+	await scheduler.advance(2_000);
+	assert.equal(told.length, before[1] + 1);
+	answers = true;
+	client.invalidateAuthorization();
+	await arrive();
+	assert.equal(watch.get().data.todos[0].title, 'ada/todo');
+});
+
+test('and what the page was given since then goes at once', async () => {
+	const { client, watch } = refusedPage(async () => {
+		throw new Error('signed out');
+	});
+	await arrive();
+	for (let turn = 0; turn < 4; turn += 1) {
+		client.replica.writeResult(Todos, {}, answerFor('ada'), 'network');
+		assert.equal(watch.get().data.todos[0].title, 'ada/todo');
+		client.invalidateAuthorization();
+		assert.equal(watch.get().data.todos, undefined);
+		await arrive();
+	}
+});
+
+test('nor is a token renewed without end if each refusal ends the session', async () => {
+	let renewed = 0;
+	const { scheduler } = refusedPage(
+		() => ({ accessToken: 'ada-1' }),
+		{
+			onAuthError: (client) => client.invalidateAuthorization(),
+			renew: async () => {
+				renewed += 1;
+				if (renewed > 2_000) return new Promise(() => undefined);
+				throw new Error('the session is over');
+			}
+		},
+		401
+	);
+	await scheduler.advance(10 * MINUTE);
+	assert.ok(renewed >= 20 && renewed <= MOST_REFUSED, `renewed ${renewed} times`);
 });
 
 /*
