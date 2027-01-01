@@ -1232,8 +1232,8 @@ try {
   loaded anew: the store has done so already.
 - **At most 256 wait**, those of all tabs together, for a user in one organization. The
   next one ends with `REPLICA_COMMAND_QUEUE_FULL` and was never kept. Its prediction is
-  shown for a moment if this page did not know how many the others have. One that its
-  user has to decide on does not count.
+  shown for a moment, until the disk has said so. One that its user has to decide on does
+  not count.
 - **If the server cannot say what became of one** it is not sent again. It ends with
   `REPLICA_COMMAND_TRANSPORT_AMBIGUOUS`, which is meant as it says: it may have run. The
   queries on its tables are asked for again. If it was sent more than 30 days ago, what
@@ -1312,7 +1312,8 @@ Limits:
   whose session it would be sent in, and it ends with `REPLICA_COMMAND_ABORTED`.
 - A page that has just begun knows nobody. Until its first request is answered, or is
   lost and the copy shown, a command ends with `REPLICA_COMMAND_AUTHORITY_UNAVAILABLE`,
-  as without a store. So does a page whose credential has changed (another token) until
+  as without a store. (While the store is still opening it waits for that first, and the
+  answer may be there by then.) So does a page whose credential has changed (another token) until
   it has an answer under the new one: it shows nothing of the copy and takes no command,
   for only the server can say whose the new one is. What it had kept stays on the disk.
   Its queries ask for that answer, on their schedule also after a 503. A page that

@@ -267,13 +267,7 @@ export class CommandQueue implements ReplicaCommandQueue {
 			Object.assign(entry, { name, input, ...(user === undefined ? {} : { session: { user, tenant } }) });
 		}
 		if (keeps) {
-			if (entry.kept === undefined) {
-				const kept = [...this.#entries.values()].filter((other) => other.kept !== undefined);
-				if (kept.length >= MAX_KEPT) {
-					throw full(commandId);
-				}
-				entry.kept = this.#store(entry);
-			}
+			entry.kept ??= this.#store(entry);
 			send.kept();
 		}
 		return async (request, onWire) => {
@@ -317,7 +311,6 @@ export class CommandQueue implements ReplicaCommandQueue {
 	/** All commands of the session that are on the disk. */
 	adopt(commands: readonly KeptCommand[]): void {
 		if (this.#closed) return;
-		this.#host.left.commands = [];
 		const there = new Map(commands.map((command) => [command.commandId, command]));
 		for (const command of commands) {
 			const { commandId, order, sent, refused } = command;
@@ -384,7 +377,7 @@ export class CommandQueue implements ReplicaCommandQueue {
 		const entries = [...this.#entries.values()].filter(({ over }) => !over);
 		const older = ({ round }: Entry): boolean => round !== undefined && round !== this.#round;
 		// The preparations of an earlier round are about to end.
-		if (!this.#closed && entries.some(older)) return;
+		if (entries.some(older)) return;
 		const waiting = entries.filter(({ round }) => round === undefined);
 		const authorized = !this.#closed && this.#host.authorized();
 		// One that is not kept, or not yet, is not to wait, and comes after what came before it.
@@ -444,8 +437,6 @@ export class CommandQueue implements ReplicaCommandQueue {
 			entry.caller = undefined;
 			entry.wire?.reject(pending(id));
 		}
-		// What has waited for its turn goes as without a store.
-		this.prepare();
 		return waiting;
 	}
 
@@ -527,7 +518,6 @@ export class CommandQueue implements ReplicaCommandQueue {
 
 	#attempt(entry: Entry): void {
 		entry.round = this.#round;
-		entry.rests = false;
 		entry.run(entry.input, entry.stop.signal, entry.session).then(
 			(receipt) => {
 				entry.caller?.resolve(receipt as never);
@@ -572,10 +562,8 @@ export class CommandQueue implements ReplicaCommandQueue {
 			else if (entry.over && !entry.heard) reportUnhandledError(failure);
 			return this.#end(entry);
 		}
-		if (!ended) {
-			entry.rests = true;
-			this.#rest();
-		}
+		entry.rests = !ended;
+		if (!ended) this.#rest();
 		this.prepare();
 	}
 

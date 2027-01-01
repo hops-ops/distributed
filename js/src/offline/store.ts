@@ -318,7 +318,7 @@ export class OfflineStore implements OfflineCopy {
 	}
 
 	/** Whether this is whose session the store is for, or may be, as long as that is open. */
-	readonly #mine = (of: OfflineSession): boolean =>
+	readonly #mine = (of: Partial<OfflineSession>): boolean =>
 		sameSession(of, this.#session ?? { user: this.#options.user!, tenant: of.tenant });
 
 	/** So it is the session of the store from now on, unless that is for another one. */
@@ -335,10 +335,15 @@ export class OfflineStore implements OfflineCopy {
 	#adopt(): void {
 		const commands = this.#kept?.filter(this.#mine);
 		if (commands === undefined) return;
+		// It has read what was left here of this session, and not what somebody else has left.
+		const rest = left.get(this.#replica)!;
+		rest.commands = rest.commands.filter(({ session }) => !this.#mine(session));
 		if (this.#session !== undefined) return this.#commands!.adopt(commands);
-		left.get(this.#replica)!.commands = commands
-			.filter(({ refused }) => refused === undefined)
-			.map((session) => ({ session, rows: undefined }));
+		rest.commands.push(
+			...commands
+				.filter(({ refused }) => refused === undefined)
+				.map((session) => ({ session, rows: undefined }))
+		);
 	}
 
 	get(): OfflineState {
