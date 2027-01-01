@@ -55,6 +55,7 @@ mod live;
 mod model;
 
 use std::collections::HashMap;
+use std::future::Future;
 use std::ops::AddAssign;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -104,6 +105,21 @@ const STEPS: usize = 8;
 /// How long a subscriber may take to catch up before the seed fails. Only a
 /// failing seed waits this long.
 const SETTLE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How long a seed waits for one answer of its database or of a server: one
+/// commit, one query. Six times what a read may take, since a loaded machine
+/// makes a commit of many statements slow. It ends the wait for a database that
+/// is gone, which nothing else may ever do: a connection on which the server
+/// has yet to answer shows no sign of that.
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(180);
+
+/// The answer, unless it does not come: then the seed fails and says what it
+/// was waiting for. Whatever a seed asks a database or a server goes through
+/// here, except for frames, whose deadline is [`SETTLE_TIMEOUT`].
+async fn within<T>(what: &str, answer: impl Future<Output = T>) -> T {
+    let answer = tokio::time::timeout(ANSWER_TIMEOUT, answer).await;
+    answer.unwrap_or_else(|_| panic!("no answer in {ANSWER_TIMEOUT:?}: waited for {what}"))
+}
 
 /// How long to listen, after every subscriber has caught up, for a frame that
 /// should not come. The engine executes a change 100 ms after it (the
@@ -275,14 +291,16 @@ async fn check_seed(seed: u64, db: Db, front: Front) -> Coverage {
         }
     }
     let mut changes = db.read_model_changes();
-    let start = changes.recv().await.expect("the feed is followed");
+    let start = within("the change feed to be followed", changes.recv()).await;
+    let start = start.expect("the feed is followed");
     assert_eq!(start, ReadModelChange::default());
     let engine = engine(&db, changes, writes, &state, &roles);
-    let elsewhere = db.elsewhere().await;
+    let elsewhere = within("a second pool to open", db.elsewhere()).await;
 
-    db.create_tables(state.tables.iter().map(|table| table.schema))
-        .await;
-    let connection = connect(front, engine, &db, &state).await;
+    let schemas = state.tables.iter().map(|table| table.schema);
+    within("the tables to be created", db.create_tables(schemas)).await;
+    let connection = connect(front, engine, &db, &state);
+    let connection = within("the engine and its gateway to start", connection).await;
     // Behind a gateway, whose clients share what they read.
     let clients = if front == Front::Engine { 1 } else { 3 };
     let first = generate::first_commit(&mut rng, &state);
@@ -292,8 +310,8 @@ async fn check_seed(seed: u64, db: Db, front: Front) -> Coverage {
     // of rows, and then compiles (JIT) a nested read for seconds.
     if db.is_postgres() {
         for table in &state.tables {
-            db.execute(format!("ANALYZE {}", table.schema.table_name))
-                .await;
+            let analyze = format!("ANALYZE {}", table.schema.table_name);
+            within(&analyze, db.execute(&analyze)).await;
         }
     }
 
@@ -509,7 +527,7 @@ fn seeds() -> (Vec<u64>, bool) {
 /// Run every seed on its own database from `open`; `None` skips the service.
 async fn check<F>(front: Front, dialect: &str, setup: &str, features: &str, open: impl Fn() -> F)
 where
-    F: std::future::Future<Output = Option<Db>> + Send + 'static,
+    F: Future<Output = Option<Db>>,
 {
     let (seeds, default) = seeds();
     let parallel = if crowd() && front != Front::Engine {
@@ -520,18 +538,24 @@ where
     let mut results = stream::iter(seeds)
         .map(|seed| {
             let open = open();
-            // Its own task, so one seed's panic does not stop the others.
-            let run = tokio::spawn(async move { Some(check_seed(seed, open.await?, front).await) });
-            async move { (seed, run.await) }
+            async move {
+                // Without a database the other seeds cannot run either, so this
+                // may end the test.
+                let db = within("a database to open", open).await?;
+                // Its own task, so one seed's panic does not stop the others.
+                Some((seed, tokio::spawn(check_seed(seed, db, front)).await))
+            }
         })
         .buffer_unordered(parallel);
 
     let mut coverage = Coverage::default();
     let (mut passed, mut failed) = (0, Vec::new());
-    while let Some((seed, result)) = results.next().await {
+    while let Some(result) = results.next().await {
+        let Some((seed, result)) = result else {
+            return;
+        };
         match result {
-            Ok(None) => return,
-            Ok(Some(seen)) => {
+            Ok(seen) => {
                 passed += 1;
                 coverage += seen;
             }

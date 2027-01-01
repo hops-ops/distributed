@@ -22,7 +22,7 @@ use tokio_stream::StreamMap;
 
 use super::causal::Projector;
 use super::model::{only_key, Selection, State, Viewer};
-use super::{Coverage, Rng, SETTLE_TIMEOUT};
+use super::{within, Coverage, Rng, SETTLE_TIMEOUT};
 
 /// What a response says of one state of the database.
 #[derive(Clone, Debug, PartialEq)]
@@ -289,7 +289,8 @@ impl Live<'_> {
         for view in &mut self.views {
             let request = json!({ "query": format!("query {}", view.document) });
             let mut response = (self.operate)(&view.session, view.person, request);
-            let response = response.next().await.expect("a query is answered");
+            let response = within(&format!("the query {}", view.document), response.next()).await;
+            let response = response.expect("a query is answered");
             let (answer, _) = Answer::of(response).unwrap_or_else(|errors| {
                 panic!(
                     "the one-shot query failed: {errors}\n{}",
@@ -593,17 +594,20 @@ pub async fn write(
     for mutation in mutations {
         after.apply(mutation);
     }
-    match projector {
-        Some(projector) => {
-            let changes = mutations.iter().map(|mutation| after.change(mutation));
-            projector.commit(db, changes.collect()).await;
+    let commit = async {
+        match projector {
+            Some(projector) => {
+                let changes = mutations.iter().map(|mutation| after.change(mutation));
+                projector.commit(db, changes.collect()).await;
+            }
+            None => {
+                let plan = TableWritePlan::new(mutations.to_vec());
+                with_repository!(db, repository => repository.commit_write_plan(plan).await)
+                    .expect("a generated commit is valid");
+            }
         }
-        None => {
-            let plan = TableWritePlan::new(mutations.to_vec());
-            with_repository!(db, repository => repository.commit_write_plan(plan).await)
-                .expect("a generated commit is valid");
-        }
-    }
+    };
+    within(&format!("the commit of {}", changes(mutations)), commit).await;
     after
 }
 
@@ -617,8 +621,7 @@ fn describe(view: &View, commits: &[Vec<TableMutation>]) -> String {
     let mut history: Vec<String> = Vec::new();
     for (at, answer) in view.answers.iter().enumerate().skip(from) {
         if at > from {
-            let changes: Vec<String> = commits[at - 1].iter().map(change).collect();
-            history.push(format!("  commit {}", changes.join("; ")));
+            history.push(format!("  commit {}", changes(&commits[at - 1])));
         }
         history.push(format!("  answer {answer}"));
     }
@@ -629,6 +632,11 @@ fn describe(view: &View, commits: &[Vec<TableMutation>]) -> String {
         grants.join("\n"),
         history.join("\n")
     )
+}
+
+fn changes(commit: &[TableMutation]) -> String {
+    let changes: Vec<String> = commit.iter().map(change).collect();
+    changes.join("; ")
 }
 
 fn change(mutation: &TableMutation) -> String {
