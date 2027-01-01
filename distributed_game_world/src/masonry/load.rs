@@ -204,9 +204,10 @@ impl Level {
     /// Add how each set would move alone under these forces, and all above it.
     fn add(levels: &[Self], rest: &[Six], out: &mut [Six]) {
         for ((out, own), rest) in out.iter_mut().zip(&levels[0].own).zip(rest) {
-            for k in 0..6 {
-                out[k] += (0..6).map(|i| own[k][i] * rest[i]).sum::<f64>();
-            }
+            let [a, b, c, d, e, f] = own;
+            let [a, b, c] = [times(a, rest), times(b, rest), times(c, rest)];
+            let [d, e, f] = [times(d, rest), times(e, rest), times(f, rest)];
+            *out = plus(out, 1., &[a, b, c, d, e, f]);
         }
         if let Some(above) = levels.get(1) {
             let mut sum = vec![[0.; 6]; above.own.len()];
@@ -233,25 +234,18 @@ fn alone(springs: &[Spring], bodies: usize) -> Vec<[Six; 6]> {
 
 /// Forces on some things, felt by the sets that they are in.
 fn gather(of: &[usize], arm: &[Three], rest: &[Six], out: &mut [Six]) {
-    for ((&g, arm), rest) in of.iter().zip(arm).zip(rest) {
-        let [force, moment] = halves(*rest);
-        let turn = cross(*arm, force);
-        for k in 0..3 {
-            out[g][k] += force[k];
-            out[g][3 + k] += moment[k] + turn[k];
-        }
+    for ((&g, arm), &[a, b, c, d, e, f]) in of.iter().zip(arm).zip(rest) {
+        let [x, y, z] = cross(*arm, [a, b, c]);
+        out[g] = plus(&out[g], 1., &[a, b, c, d + x, e + y, f + z]);
     }
 }
 
 /// How things move with the sets that they are in.
 fn spread(of: &[usize], arm: &[Three], moved: &[Six], out: &mut [Six]) {
     for ((&g, arm), out) in of.iter().zip(arm).zip(out) {
-        let [moved, turn] = halves(moved[g]);
-        let turned = cross(turn, *arm);
-        for k in 0..3 {
-            out[k] += moved[k] + turned[k];
-            out[3 + k] += turn[k];
-        }
+        let [a, b, c, d, e, f] = moved[g];
+        let [x, y, z] = cross([d, e, f], *arm);
+        *out = plus(out, 1., &[a + x, b + y, c + z, d, e, f]);
     }
 }
 
@@ -291,20 +285,33 @@ struct Spring {
     turn: [Three; 3],
 }
 
-fn cross(a: Three, b: Three) -> Three {
-    std::array::from_fn(|k| {
-        let (i, j) = ((k + 1) % 3, (k + 2) % 3);
-        a[i] * b[j] - a[j] * b[i]
-    })
+fn cross([a, b, c]: Three, [x, y, z]: Three) -> Three {
+    [b * z - c * y, c * x - a * z, a * y - b * x]
 }
 
 fn along(a: Three, b: Three) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
+fn times(a: &Six, b: &Six) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3] + a[4] * b[4] + a[5] * b[5]
+}
+
 fn dot(a: &[Six], b: &[Six]) -> f64 {
-    let one = |(a, b): (&Six, &Six)| (0..6).map(|k| a[k] * b[k]).sum::<f64>();
-    a.iter().zip(b).map(one).sum()
+    a.iter().zip(b).map(|(a, b)| times(a, b)).sum()
+}
+
+/// The first and some of the second. Searches spend their time here and in what is
+/// above, so there is no loop in it: one is slow where coverage is measured.
+fn plus(a: &Six, part: f64, b: &Six) -> Six {
+    [
+        a[0] + part * b[0],
+        a[1] + part * b[1],
+        a[2] + part * b[2],
+        a[3] + part * b[3],
+        a[4] + part * b[4],
+        a[5] + part * b[5],
+    ]
 }
 
 /// The two halves of a [`Six`].
@@ -369,23 +376,22 @@ impl Spring {
     /// the joint, where both move like this.
     fn pull(&self, x: &[Six]) -> Six {
         let end = |i: usize| {
-            x.get(self.of[i]).map_or([[0.; 3]; 2], |x| {
-                let [moved, turn] = halves(*x);
-                let turned = cross(turn, self.arm[i]);
-                [std::array::from_fn(|k| moved[k] + turned[k]), turn]
+            x.get(self.of[i]).map_or([0.; 6], |&[a, b, c, d, e, f]| {
+                let [x, y, z] = cross([d, e, f], self.arm[i]);
+                [a + x, b + y, c + z, d, e, f]
             })
         };
-        let ([a, s], [b, t]) = (end(0), end(1));
-        let moved: Three = std::array::from_fn(|k| b[k] - a[k]);
-        let turn: Three = std::array::from_fn(|k| t[k] - s[k]);
+        let [moved, turn] = halves(plus(&end(1), -1., &end(0)));
         let more = (self.push - self.slide) * along(moved, self.across);
-        std::array::from_fn(|k| {
-            if k < 3 {
-                self.slide * moved[k] + more * self.across[k]
-            } else {
-                along(self.turn[k - 3], turn)
-            }
-        })
+        let [u, v, w] = self.turn;
+        [
+            self.slide * moved[0] + more * self.across[0],
+            self.slide * moved[1] + more * self.across[1],
+            self.slide * moved[2] + more * self.across[2],
+            along(u, turn),
+            along(v, turn),
+            along(w, turn),
+        ]
     }
 
     /// Add what a body feels at the end of this arm when it moves along each axis,
@@ -408,14 +414,11 @@ impl Spring {
     }
 
     fn add(&self, pull: Six, out: &mut [Six]) {
-        let [force, moment] = halves(pull);
+        let [a, b, c, d, e, f] = pull;
         for (i, sign) in [(0, -1.), (1, 1.)] {
             if let Some(out) = out.get_mut(self.of[i]) {
-                let turn = cross(self.arm[i], force);
-                for k in 0..3 {
-                    out[k] += sign * force[k];
-                    out[3 + k] += sign * (moment[k] + turn[k]);
-                }
+                let [x, y, z] = cross(self.arm[i], [a, b, c]);
+                *out = plus(out, sign, &[a, b, c, d + x, e + y, f + z]);
             }
         }
     }
@@ -607,18 +610,16 @@ impl Search {
                 spring.add(spring.pull(&self.way), &mut held);
             }
             let step = self.size / dot(&self.way, &held);
-            for (i, held) in held.iter().enumerate() {
-                for k in 0..6 {
-                    self.x[i][k] += step * self.way[i][k];
-                    self.rest[i][k] -= step * held[k];
-                }
+            for (x, way) in self.x.iter_mut().zip(&self.way) {
+                *x = plus(x, step, way);
+            }
+            for (rest, held) in self.rest.iter_mut().zip(&held) {
+                *rest = plus(rest, -step, held);
             }
             let z = self.led();
             let next = dot(&self.rest, &z);
             for (way, z) in self.way.iter_mut().zip(&z) {
-                for k in 0..6 {
-                    way[k] = z[k] + next / self.size * way[k];
-                }
+                *way = plus(z, next / self.size, way);
             }
             self.size = next;
         }
