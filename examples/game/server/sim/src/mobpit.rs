@@ -704,12 +704,20 @@ impl RoomMovement {
             {
                 return false;
             }
-            // Low stones it steps over, and it ducks under high ones.
+            // Low stones it steps on, and it ducks under high ones.
             let z = if feet.is_finite() { z.max(feet) } else { z };
-            let body = [z + 0.5, z + 1.5];
-            !self
-                .ground
-                .stops(from, [x, y], 0.8 * r, body, STREET_SOLIDS)
+            let stops = |z: f32| {
+                let body = [z + MOB_STEP, z + 1.5];
+                self.ground
+                    .stops(from, [x, y], 0.8 * r, body, STREET_SOLIDS)
+            };
+            // On stairs its feet are higher there than here.
+            let up = || {
+                self.ground
+                    .ground_below([x, y], z + MOB_STEP, STREET_SOLIDS)
+                    .map(|step| step.height)
+            };
+            !(stops(z) && up().is_none_or(|up| up <= z || stops(up)))
                 && [(0., 0.), (r, 0.), (-r, 0.), (0., r), (0., -r)]
                     .into_iter()
                     .filter_map(|(dx, dy)| Some((bed([x + dx, y + dy])?, dx.abs() + dy.abs())))
@@ -1022,6 +1030,8 @@ const SLIM: f32 = 0.34;
 const TALL: f32 = 1.7;
 /// How high a player steps from stone to stone (m): a course of a wall.
 pub const STONE_STEP: f32 = 0.36;
+/// The same for a mob, which has more legs or longer ones.
+pub const MOB_STEP: f32 = 0.5;
 
 /// Whether a stone is in the way from one point to another, with the feet at
 /// `z`. A player whom one has caught gets out, but no deeper into it. Nobody

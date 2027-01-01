@@ -138,11 +138,7 @@ impl MobPit {
     pub(super) fn refresh_ground(&mut self, ctx: &mut Ctx<'_, Self>) {
         ctx.set_colliders(self.movement.colliders());
         self.landscape.dry = self.movement.dry_cuts().clone();
-        for mob in &mut self.mobs {
-            mob.contact = None;
-        }
-        self.refresh_mob_supports();
-        self.refresh_companion_supports(ctx.colliders());
+        self.refresh_supports(ctx.colliders());
     }
 
     pub(super) fn detonate(&mut self, ctx: &mut Ctx<'_, Self>, charge: Charge) {

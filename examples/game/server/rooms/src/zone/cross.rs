@@ -81,7 +81,7 @@ pub(super) struct Departed {
 pub(super) struct Follow {
     step: (i32, i32),
     /// The exit point, inside the room.
-    exit: (f32, f32),
+    pub exit: (f32, f32),
     principal: String,
     until: u64,
 }
@@ -571,6 +571,7 @@ impl MobPit {
                 m.face = (-y).atan2(-x);
                 m.state = MobState::Chase;
                 m.target = target;
+                m.way = Default::default();
                 m.timer = 0;
                 m.visit = Some(Visit {
                     held: LEASE.hold(from.zone.clone(), transfer, tick),
@@ -895,7 +896,7 @@ fn guest_slot(id: EntityId) -> Mob {
         visit: None,
         away: None,
         follow: None,
-        round: 0.,
+        way: Default::default(),
     }
 }
 
