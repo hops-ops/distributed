@@ -101,8 +101,13 @@ const REJECTED = {
 			{ scopeToken: 'record:detached', incarnation: '1', revision: '1', tombstone: false }
 		]);
 	},
-	'a retirement past the index checkpoint': (state) => {
-		state.payload.operations[0].live.retiredAtRevision = '999';
+	'an index that no operation has': (state) => {
+		for (const group of state.payload.operations) {
+			for (const source of [group.query, group.live]) if (source) source.indexKeys = [];
+		}
+	},
+	'an index past the checkpoint': (state) => {
+		state.payload.cache.indexes[0].revision = '999';
 	},
 	'a modeled record without its incarnation': (state) => {
 		const record = state.payload.cache.records[0];

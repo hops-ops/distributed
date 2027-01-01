@@ -258,6 +258,18 @@ test('rows without a key are of the query itself: its own answer writes them, an
 	fetches.at(-1).resolve(says('query:other', 'w'));
 	await flush();
 	assert.equal(shown(), 'z,y');
+	// A frame of which a row failed brings none.
+	subscriptions[0].observer.next({
+		...says('live:live', null, 'y'),
+		errors: [{ message: 'it failed', path: ['board', 0, 'title'] }]
+	});
+	void other.refresh();
+	await flush();
+	fetches
+		.findLast(({ request }) => request.artifact.id === 'query:other')
+		.resolve(says('query:other', 'w'));
+	await flush();
+	assert.equal(shown(), 'w');
 	live.destroy();
 	other.destroy();
 });
@@ -399,12 +411,108 @@ test('nor a second time if it is lost meanwhile', async () => {
 	assert.equal(page.streams.length, 2);
 });
 
-test('and it waits with one timer', async () => {
+test('nor if an answer after that says what it has', async () => {
+	const page = sharedLists(QUERIES);
+	page.rows = rows('1', '2');
+	page.show('titles');
+	const other = page.show('states', false);
+	await page.scheduler.advance(SECOND);
+	void other.refresh();
+	page.commit(add('3'));
+	await page.scheduler.advance(15);
+	// Before the stream reads: to it nothing has changed.
+	page.commit(remove('3'));
+	await page.scheduler.advance(SECOND);
+	void other.refresh();
+	await page.scheduler.advance(MINUTE);
+	right(page, 'titles', 'states');
+	assert.deepEqual(page.cost(), { requests: 4, streams: 1 });
+});
+
+test('nor for an answer from before what it says', async () => {
+	const page = sharedLists(QUERIES, { latency: { back: 100 } });
+	page.rows = rows('1', '2');
+	page.show('titles');
+	const other = page.show('states', false);
+	await page.scheduler.advance(SECOND);
+	void other.refresh();
+	await page.scheduler.advance(20);
+	page.commit(remove('2'));
+	await page.scheduler.advance(MINUTE);
+	right(page, 'titles', 'states');
+	assert.deepEqual(page.cost(), { requests: 3, streams: 1 });
+});
+
+test('but again for other rows', async () => {
+	const page = await silent();
+	page.stream = () => 'whole';
+	await page.scheduler.advance(2 * SECOND);
+	page.stream = () => 'silent';
+	page.commit(add('4'));
+	void page.watches.states.refresh();
+	await page.scheduler.advance(6 * SECOND);
+	right(page, 'titles', 'states');
+	assert.equal(page.streams.length, 3);
+});
+
+test('and it waits with one timer, if it has to', async () => {
 	const page = await silent();
 	const timers = page.scheduler.waiting;
 	void page.watches.states.refresh();
 	await page.scheduler.advance(100);
 	assert.equal(page.scheduler.waiting, timers);
+	await page.scheduler.advance(2 * SECOND);
+	void page.watches.states.refresh();
+	await page.scheduler.advance(100);
+	assert.equal(page.scheduler.waiting, timers - 1, 'the new stream has said nothing yet');
+});
+
+test('a command begins no stream anew that waits to begin again, and one with positions once', async () => {
+	const command = { dependencies: ['todos'], models: [], relationships: [] };
+	// With positions it is the answer that has the stream begin after it.
+	for (const [mode, streams] of Object.entries({ resumable: 2, snapshot: 1 })) {
+		// The answer comes first: a stream that began with the request would begin twice.
+		const page = sharedLists(QUERIES, { mode, latency: { frame: 30 } });
+		page.rows = rows('1', '2');
+		page.show('titles');
+		await page.scheduler.advance(SECOND);
+		if (mode === 'snapshot') {
+			page.streams[0].open = false;
+			page.streams[0].observer.error(new GraphqlWsError('the socket is lost', true));
+		}
+		await Promise.all([page.replica.revalidate(command), page.scheduler.advance(80)]);
+		right(page, 'titles');
+		assert.equal(page.streams.length, streams, mode);
+	}
+});
+
+test('a live query is asked for again if a frame that failed in part came before its answer', async () => {
+	const page = sharedLists(QUERIES, { latency: { back: 100 } });
+	page.rows = rows('1', '2');
+	page.stream = () => 'partly';
+	page.show('titles');
+	await page.scheduler.advance(MINUTE);
+	right(page, 'titles');
+	assert.deepEqual(page.cost(), { requests: 2, streams: 1 });
+});
+
+test('an answer that fails leaves the live query beside it as it is', async () => {
+	for (const how of ['partly', 'failed']) {
+		const page = sharedLists(QUERIES);
+		page.rows = rows('1', '2');
+		const live = page.show('titles');
+		const other = page.show('states', false);
+		await page.scheduler.advance(SECOND);
+		const shown = [];
+		live.subscribe(({ status, stale, complete }) => shown.push({ status, stale, complete }));
+		shown.length = 0;
+		page.http = () => how;
+		void other.refresh();
+		await page.scheduler.advance(SECOND);
+		right(page, 'titles');
+		assert.deepEqual(shown, [], how);
+		assert.equal(page.requests.filter((name) => name === 'titles').length, 1, how);
+	}
 });
 
 test('a live query shows what changed after a frame that failed in part, once another writes the list', async () => {

@@ -1856,6 +1856,55 @@ test('a result that the application writes leaves an index that an open snapshot
 	assert.deepEqual(ids(), ['todo-2']);
 });
 
+test('an index that an answer leaves to a stream keeps its window, its null, and its rows that are not removed', () => {
+	const windowed = (artifact) => ({
+		...artifact,
+		roots: [{ ...artifact.roots[0], nullable: true, coverage: {
+			kind: 'offset', limitArgument: 'limit', offsetArgument: 'offset', defaultLimit: 25, maxLimit: 100
+		} }]
+	});
+	let observer;
+	const replica = createDistributedReplica({ transport: {
+		fetch: () => new Promise(() => undefined),
+		subscribe(_request, next) { observer = next; return () => {}; }
+	} });
+	const watch = replica.watch(windowed(Todos), {}, { live: true });
+	const rows = (...ids) => ids.map((id) => ({ id: `todo-${id}`, title: `of ${id}` }));
+	const frame = (listed) => {
+		const sent = wireFrame({
+			operation: Todos.live.id, rows: listed ?? [], indexesComparable: false,
+			live: { mode: 'snapshot', reset: true }
+		});
+		observer.next({ ...sent, data: { todos: listed } });
+	};
+	const answer = (listed, removed = []) => {
+		const sent = wireFrame({
+			operation: TodosOtherOperation.id, rows: listed ?? [], indexesComparable: false
+		});
+		sent.extensions.distributed.snapshot.records.push(...removed.map((id) => ({
+			model: 'TodoView', scopeToken: `record:todo-${id}`,
+			incarnation: '1', revision: '2', tombstone: true
+		})));
+		replica.writeResult(windowed(TodosOtherOperation), {}, { ...sent, data: { todos: listed } }, 'ssr');
+	};
+	const shown = () => {
+		const { records, coverage, complete, nullValue } = replica.inspectIndex({
+			field: 'todos', arguments: { limit: 25, offset: 0 }
+		});
+		return [records.length, coverage.returned, complete, nullValue, watch.get().data.todos?.length];
+	};
+	frame(rows('1', '2'));
+	answer(rows('1'));
+	assert.deepEqual(shown(), [2, 2, true, false, 2]);
+	answer(null);
+	assert.deepEqual(shown(), [2, 2, true, false, 2]);
+	answer(rows('1'), ['2']);
+	assert.deepEqual(shown(), [1, 2, true, false, 1]);
+	frame(null);
+	answer(rows('1'));
+	assert.deepEqual(shown(), [0, 0, true, true, undefined]);
+});
+
 test('of two snapshot streams with a shared index each frame has it, and none begins anew', () => {
 	const { replica, subscriptions, latest } = sharedGamesHarness();
 	const layout = replica.watch(GamesRootLive, {}, { live: true });
