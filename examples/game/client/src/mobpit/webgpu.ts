@@ -21,9 +21,9 @@ import { viewSoil } from './render-recording.ts';
 import './render-inspector.css';
 import { FramePacing, InputPacer, softwareAdapter, type EntityFields, type FieldValue, type RenderedEntity } from '@hops-ops/distributed/game';
 
-import { arenaFights, type FightRenderer } from './sparring/field.ts';
+import { streetFights, type FightRenderer } from './sparring/field.ts';
 import { fightChoice } from './sparring/destination.ts';
-import { guestCityTravel } from './coppercross.ts';
+import { COPPERCROSS, guestCityTravel } from './coppercross.ts';
 import { guestAirfield } from './flight/navigation.ts';
 import { flightPointer } from './flight/pointer.ts';
 import { flightControls } from './flight/controls.ts';
@@ -45,6 +45,7 @@ import {
 	isPit,
 	isFight,
 	fightFields,
+	type FightFields,
 	isPlayer,
 	isHands,
 	handsFields,
@@ -207,7 +208,7 @@ let style = renderStyle(params);
 const capture = params.get('record') === '1';
 let inspector: ReturnType<typeof inspectRenderer> | undefined;
 const fightStart = fightChoice(params);
-const forcedZone = host?.zone ?? trainingZone(params) ?? params.get('zone') ?? (fightStart ? ARENA.nearest : undefined);
+const forcedZone = host?.zone ?? trainingZone(params) ?? params.get('zone') ?? (fightStart ? COPPERCROSS : undefined);
 const airfield = forcedZone === AIRFIELD_ZONE;
 const practiceIndex = { field: 0, yard: 1, range: 2 }[destination(forcedZone)];
 const training = practiceIndex !== 0;
@@ -482,7 +483,14 @@ function unpackStep(next: Float64Array): Record<string, FieldValue> {
 }
 
 export type Drawn = {
-	fight?: [string, number, boolean];
+	fight?: { key: string; side: 0 | 1; yaw: number };
+	walker?: number;
+	street_facing?: boolean;
+	street_target?: number;
+	street_free?: boolean;
+	street_ready?: boolean;
+	stumble?: number;
+	knockdown?: number;
 	k: string;
 	speaking?: boolean;
 	/** In the one frame in which it begins to say this. */
@@ -1077,9 +1085,8 @@ function start({ view: initial, glue, loadAvatars, terrain, mount, soil }: Await
 	const signal = inputEvents.signal;
 	const catalog: Catalog = JSON.parse(view.wardrobeCatalog());
 	const sword = catalog.slots.find(field => field.key === 'sword')!;
-	const shield = catalog.slots.find(field => field.key === 'shield')!;
 	const baseLayer = catalog.slots.find(field => field.key === 'base')!;
-	let fights: ReturnType<typeof arenaFights> | undefined;
+	let fights: ReturnType<typeof streetFights> | undefined;
 	const character = wardrobe({
 		pit, signal, catalog,
 		preview: async canvas => {
@@ -1093,7 +1100,7 @@ function start({ view: initial, glue, loadAvatars, terrain, mount, soil }: Await
 		start: params.get('creator') === '1' ? 'open' : airfield || training || (!host && (params.has('name') || !!fightStart)) ? 'play' : 'create'
 	});
 	const menuOpen = () => !!remounting || !!waitingForAvatars || !!host?.paused() || character.open();
-	const paused = () => menuOpen() || !!fights?.busy();
+	const paused = menuOpen;
 	const seated = (motor: number) => {
 		const phase = (motor >> 4) & 15;
 		return !paused() && (phase === 2 || phase === 3);
@@ -1149,6 +1156,7 @@ function start({ view: initial, glue, loadAvatars, terrain, mount, soil }: Await
 	let riding = false;
 	const sound = field?.sound ?? new HabitatSound(signal);
 	const arms = fieldArms({
+		defending: () => !!fights?.defending(),
 		pit, canvas, signal, params: airfield ? new URLSearchParams() : params,
 		practice: training,
 		debris(zone, at, strength) {
@@ -1160,14 +1168,12 @@ function start({ view: initial, glue, loadAvatars, terrain, mount, soil }: Await
 		},
 		travel: !airfield && (!host || !!host.training), view: () => view, effect, playersReady,
 		sound,
-		audio: field?.audio, paused: (): boolean => airfield || riding || paused() || !!living?.browsing() || companions.open(),
+		audio: field?.audio, paused: (): boolean => airfield || riding || !!fights?.busy() || paused() || !!living?.browsing() || companions.open(),
 		reduced: () => reduceMotion.matches
 	});
-	if (!airfield && !training) fights = arenaFights({
-		pit, signal, catalog, start: fightStart, travel: !host,
-		sound, audio: field?.audio, pulse: arms.pulse,
-		view: () => view, playerName: () => host?.name ?? api.last?.name ?? name ?? 'You',
-		sword: gear => !!read(gear, sword) && !!read(gear, shield),
+	if (habitats) fights = streetFights({
+		pit, signal, start: fightStart && !params.has('toward'),
+		sound, pulse: arms.pulse, view: () => view,
 		blocked: () => menuOpen() || arms.active || arms.pending || arms.modal || riding || !!living?.browsing() ||
 			companions.open() || !!field?.controlsOpen() || !!document.querySelector('.pit-rooms.chart-open')
 	});
@@ -1189,7 +1195,7 @@ function start({ view: initial, glue, loadAvatars, terrain, mount, soil }: Await
 	const readFieldPad = () => {
 		const pad = activeGamepad();
 		fights?.pad(pad, document.hidden || !document.hasFocus());
-		const blocked = airfield || arms.active || arms.pending || arms.modal || paused() || !!living?.browsing() ||
+		const blocked = airfield || arms.active || arms.pending || arms.modal || !!fights?.busy() || paused() || !!living?.browsing() ||
 			document.hidden || !document.hasFocus();
 		const action = fieldPad.read(pad, blocked, companions.open());
 		const charge = padCharge(action, pad);
@@ -1261,7 +1267,8 @@ function start({ view: initial, glue, loadAvatars, terrain, mount, soil }: Await
 		if (waitsForRoom(body, pit.room(), client.pendingInputCount)) return sampler.keep();
 		if (!riding) drivePacing.reset();
 		if (riding && arms.active) arms.stow();
-		const sample = sampler.sample(body.drive ? 'drive' : 'move');
+		const raw = sampler.sample(body.drive ? 'drive' : 'move');
+		const sample = !riding && fights ? fights.sample(raw) : raw;
 		const use = living?.sample();
 		// Resolve the chord against the latest rendered seats. The slower
 		// expedition HUD can still be showing a passenger's last frame.
@@ -1270,7 +1277,7 @@ function start({ view: initial, glue, loadAvatars, terrain, mount, soil }: Await
 		if (sample.fire && !sample.interact) fireQueued = true;
 		// Drivers send steering and pedal axes in chassis space. Rotating
 		// the camera to check a cross street must leave the tyres alone.
-		const move = body.drive ? sample : cameraRelative(sample, { x: view.forwardX(), y: view.forwardY() });
+		const move = body.drive ? sample : cameraRelative(sample, fights?.movement(body) ?? { x: view.forwardX(), y: view.forwardY() });
 		let input: PitInput = {
 			mx: toAxis(move.x),
 			my: toAxis(move.y),
@@ -1296,8 +1303,9 @@ function start({ view: initial, glue, loadAvatars, terrain, mount, soil }: Await
 			pit.noteArrivalInput(client.sendInput(controls.command(sample, move, body.motor, flight.destination())));
 			return;
 		}
-		const combat = fights?.command();
-		if (combat) {
+		const combat = !riding && fights?.command(input, body);
+		if (combat) input = combat;
+		if (combat && fights?.busy()) {
 			chargeQueued = fireQueued = false;
 			clickFrom = undefined;
 			pit.noteArrivalInput(client.sendInput(combat));
@@ -1563,7 +1571,7 @@ function start({ view: initial, glue, loadAvatars, terrain, mount, soil }: Await
 		last = now;
 		arms.pad(dt);
 		const stick = rightStick();
-		if (!arms.active && !character.open() && !fights?.busy() && (stick.x !== 0 || stick.y !== 0)) {
+		if (!arms.active && !character.open() && !fights?.cycling() && (stick.x !== 0 || stick.y !== 0)) {
 			if (view.view() === 'first') {
 				view.look((stick.x * STICK_YAW * dt) / LOOK_PX.first, (-stick.y * STICK_PITCH * dt) / LOOK_PX.first);
 			} else {
@@ -1621,6 +1629,7 @@ function start({ view: initial, glue, loadAvatars, terrain, mount, soil }: Await
 		const cabins = new Map<string, Map<number, { pulling: number; locals: number }>>();
 		const waves = new Map<string, { depth: number; wave: number }>();
 		const paired = new Set<string>();
+		const otherStreets = new Map<string, FightFields[]>();
 		for (const entity of rendered) {
 			if (entity.stale) continue;
 			if (entity.predicted) predicting = true;
@@ -1633,8 +1642,12 @@ function start({ view: initial, glue, loadAvatars, terrain, mount, soil }: Await
 			}
 			if (isFight(entity)) {
 				const fight = fightFields(entity);
-				paired.add(entity.zoneId + ':' + fight.owner);
-				if (fight.rival) paired.add(entity.zoneId + ':' + fight.rival);
+				if (fight.action) paired.add(entity.zoneId + ':' + fight.owner);
+				if (entity.zoneId !== here) {
+					const people = otherStreets.get(entity.zoneId) ?? [];
+					people.push(fight);
+					otherStreets.set(entity.zoneId, people);
+				}
 				continue;
 			}
 			if (!isPit(entity)) continue;
@@ -1863,6 +1876,7 @@ function start({ view: initial, glue, loadAvatars, terrain, mount, soil }: Await
 			greetingOrbit = Array.from(view.cameraState());
 		}
 		if (me) me.pet_view = greetingOrbit ?? undefined;
+		if (fights) me = fights.update(drawn, me, otherStreets, now, dt);
 		if (me) terrain?.forecast(me, ROOM_SIZE);
 		// The exponential follow uses the same elapsed time as the player.
 		// Capping it like a physics step leaves the camera behind after a hitch.
@@ -1891,7 +1905,6 @@ function start({ view: initial, glue, loadAvatars, terrain, mount, soil }: Await
 		}
 		const statsEntity = rendered.find((e) => isPit(e) && e.zoneId === here);
 		const stats = statsEntity === undefined ? undefined : pitFields(statsEntity);
-		fights?.update(drawn, me, stats, now);
 		for (const [index, row] of lines.size ? drawn.entries() : []) {
 			const say = lines.get(row.k);
 			if (say) drawn[index] = { ...row, say };

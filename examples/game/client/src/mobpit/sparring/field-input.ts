@@ -63,6 +63,14 @@ export class FieldInput {
 
 	private get shift() { return this.keys.has('ShiftLeft') || this.keys.has('ShiftRight'); }
 
+	get direction() { return this.directionMask(); }
+
+	/** A modified Y belongs to the body shot from the physical edge
+	 * through its outgoing tick, even if the trigger is released first. */
+	get modifiedY() {
+		return !!this.held.get('pad-3')?.modified || this.pending.some(p => p.control === 'y' && p.modified);
+	}
+
 	private directionMask() {
 		let bits = this.padDirections;
 		for (const directions of this.pointers.values()) bits |= directions;
@@ -133,12 +141,19 @@ export class FieldInput {
 		if (pointer !== undefined) this.held.set('touch-' + pointer, press);
 	}
 
+	/** Cancel the follow-up with its original target. A physically held
+	 * direction still belongs to the player after releasing focus. */
+	discardActions() {
+		this.held.clear();
+		this.pending.length = 0;
+		this.directionalTaps = this.lastActions = this.grabFollowup = 0;
+	}
+
 	clear() {
 		this.keys.clear();
 		this.pointers.clear();
-		this.held.clear();
-		this.pending.length = 0;
-		this.directionalTaps = this.padDirections = this.lastActions = this.grabFollowup = 0;
+		this.discardActions();
+		this.padDirections = 0;
 		this.rightTrigger = false;
 		// Keep the last physical pad button state. A button held across a
 		// focus change must be released before it can create a new press.

@@ -1057,6 +1057,20 @@ fn stones_block(stones: &Colliders, from: (f32, f32), to: (f32, f32), z: f32) ->
         || up > head && stones.overlaps(there, 0.001, [head, up], STREET_SOLIDS)
 }
 
+/// Both axis slides can point through the same round post. Use the
+/// contact normal to keep the tangential part of a glancing step.
+/// The ordinary sweep still checks the result against every obstacle.
+fn fixture_normal(ramps: &Colliders, s: &PitState, next: MoveState) -> Option<[f32; 3]> {
+    let at = [next.x, next.y].map(|v| arena::snap(POS, v));
+    let body = [s.z + STONE_STEP + TOUCH, s.z + TALL];
+    if !ramps.stops([s.x, s.y], at, SLIM, body, LAYER_FIXTURE) {
+        return None;
+    }
+    let [x, y] = ramps.push_out(at, SLIM, LAYER_FIXTURE);
+    let (dx, dy) = (x - at[0], y - at[1]);
+    (dx * dx + dy * dy > 1e-12).then_some([dx, dy, 0.])
+}
+
 /// Whether the move from `(x0, y0)` to `(x1, y1)` with feet at `z` hits
 /// ground it can't climb anywhere along the way, not just at the end, so a
 /// fast move (a dash plus a slide) can't tunnel through geometry between
@@ -1187,6 +1201,13 @@ pub fn step_among(
         // Rock is uneven: where it runs further out than it leans, keep clear.
         let turned = barrier(ramps, next.x, next.y, s.z)
             .filter(|&slope| !collide::walkable(slope))
+            .or_else(|| {
+                if on_floor && !aboard && s.dash == 0 && next.dash == 0 {
+                    fixture_normal(ramps, &s, next)
+                } else {
+                    None
+                }
+            })
             .and_then(|slope| {
                 [0.1, 0.4, 1.0, 3.0]
                     .into_iter()

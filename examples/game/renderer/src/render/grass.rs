@@ -351,19 +351,11 @@ impl Grass {
         // Always uncover the authority's damage warning, even if the player
         // disabled footprints. This leaves the original draped ring and its
         // height/ice reachability mask in sole control of what gets painted.
-        // The fight is centred at the lane anchor. Clear the full length
-        // once for both athletes so ground holds remain visible.
-        let fight = matches!(entity.fight, Some((_, 0, _)));
-        if fight || (entity.kind == ActorKind::Mob && entity.state == 2 && entity.tele_radius > 0.)
-        {
+        if entity.kind == ActorKind::Mob && entity.state == 2 && entity.tele_radius > 0. {
             let warning = Warning {
                 id,
                 center: [position.x as f32, position.z as f32],
-                radius: if fight {
-                    3.8
-                } else {
-                    entity.tele_radius as f32 + 0.30
-                },
+                radius: entity.tele_radius as f32 + 0.30,
                 strength: 1.,
                 active: true,
             };

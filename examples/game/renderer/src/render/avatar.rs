@@ -29,6 +29,7 @@ mod package;
 mod patterns;
 mod playback;
 pub(super) mod scatter;
+mod street;
 mod template;
 mod trail;
 mod travel;
@@ -324,6 +325,7 @@ impl Models {
             motion: Default::default(),
             dynamics: dynamics::Dynamics::new(scene, model, &travel, index)?,
             paired_dynamics: None,
+            street: Default::default(),
             travel,
             solid: None,
             index,
@@ -447,6 +449,7 @@ pub(super) struct Avatar {
     solid: Option<crate::melee::Solid>,
     dynamics: dynamics::Dynamics,
     paired_dynamics: Option<PairedDynamics>,
+    street: street::Street,
     index: usize,
     pub visible: bool,
 }
@@ -605,6 +608,21 @@ impl Avatar {
             }
         }
         Ok(())
+    }
+
+    /// The walker can be bent over, upside down or flat on the ground.
+    /// Stay over their torso, clear of the head, back and lifted boots.
+    pub(super) fn marker(&self, scene: &Scene) -> Result<super::Vector3, String> {
+        let joint = |id| dynamics::anchor(scene, id, None, super::Vector3::ZERO).map(|a| a.0);
+        let head = self.focus(scene)?;
+        let hips = joint(self.travel.hips)?;
+        let chest = joint(self.travel.spine[2])?;
+        let mut p = chest.lerp(hips, 0.27);
+        p.y = (head.y + 0.32).max(hips.y.max(chest.y) + 0.37);
+        for id in self.travel.feet() {
+            p.y = p.y.max(joint(id)?.y + 0.23);
+        }
+        Ok(p)
     }
 
     fn dress(&mut self, scene: &mut Scene, outfit: Outfit) -> Result<(), String> {
@@ -772,9 +790,30 @@ impl Avatar {
             contact,
             viewer,
         } = tick;
+        let fighting = (entity.fight.is_some() && !entity.street_free)
+            || entity.stumble > 0
+            || entity.knockdown > 0;
+        let switching = fighting != self.street.active;
+        if switching {
+            let from = self
+                .outfit
+                .is_some()
+                .then(|| street::Transition::capture(self, scene, fighting))
+                .transpose()?;
+            self.street.begin(fighting, from);
+            if !fighting {
+                self.street.restore_shield(scene)?;
+            }
+            self.travel.support = Default::default();
+            self.trail
+                .update(scene, entity, &self.motion, &self.travel.melee, true)?;
+        }
+        self.street
+            .advance(dt, entity.stumble.max(entity.knockdown));
         let on_foot =
             !entity.airborne && !entity.dead && entity.travel & game_sim::mobpit::living::MODE == 0;
         let stepping = on_foot
+            && !fighting
             && entity.dash == 0
             && entity.drive == 0
             && entity.pilot.is_none()
@@ -808,12 +847,12 @@ impl Avatar {
                 .unwrap_or_else(|| vesper::starter(if self.index == 0 { "Kael" } else { "Lyra" })),
             kit: {
                 let gear = entity.gear.unwrap_or(vesper::EVERYDAY);
-                if let Some((_, _, armed)) = entity.fight {
-                    // Training lends the standard sword and strapped shield.
-                    // Keep the character's face, physique, hair and clothing.
-                    let weapon = u32::from(armed);
-                    Kit(vesper::SHIELD.set(SWORD.set(gear, weapon), 2 * weapon))
-                } else if self.travel.firearm.is_some() || self.travel.visit.hands_busy() {
+                // Street actions use bare hands without changing saved gear.
+                if entity.fight.is_some()
+                    || entity.street_ready
+                    || self.travel.firearm.is_some()
+                    || self.travel.visit.hands_busy()
+                {
                     Kit(vesper::SHIELD.set(SWORD.set(gear, 0), 0))
                 } else {
                     Kit(gear)
@@ -846,6 +885,8 @@ impl Avatar {
                 // Aiming independently of the movement stick also applies to
                 // the controlled player's guard and directional dodge.
                 replica: !entity.mine
+                    || entity.street_facing
+                    || fighting
                     || entity.defense > 0
                     || entity.dash > 0
                     || self.travel.melee.evading(),
@@ -1025,15 +1066,30 @@ impl Avatar {
         // A pilot grips each control independently. On foot both free hands
         // curl loosely as the elbows drive into a run.
         let curl = 0.54 * self.motion.run() * walk * (1. - self.travel.melee.brace());
+        let fists = self.travel.melee.square_up(
+            on_foot
+                && entity.street_ready
+                && !armed
+                && entity.drive == 0
+                && self.travel.free_hands(),
+            dt,
+        );
         let hold = entity
             .pilot
-            .map(|ride| ride.path().fingers(ride.ignition))
-            .or_else(|| (curl > 0.001 && self.travel.free_hands()).then_some([curl; 2]));
+            .map(|ride| {
+                ride.path()
+                    .fingers(ride.ignition)
+                    .map(crate::sparring::Hand::new)
+            })
+            .or_else(|| {
+                ((curl.max(fists) > 0.001) && self.travel.free_hands())
+                    .then_some([crate::sparring::Hand::ready(curl, fists); 2])
+            });
         self.mixer.update(
             &self.wardrobe.template.playback,
             scene,
             armed || self.travel.firearm.is_some(),
-            hold.map(|hands| hands.map(crate::sparring::Hand::new)),
+            hold,
         )?;
         self.twist.decode(scene)?;
         self.travel.bearing = self.face.head;
@@ -1063,9 +1119,12 @@ impl Avatar {
         let reach = 1. - super::flight::ramp(7., 9., camera_distance);
         self.twist.apply(scene, None)?;
         self.travel.mount_sword(scene, false)?;
+        if !fighting {
+            self.street.joints(scene)?;
+        }
         self.trail
             .lift(scene, if reduced { 0. } else { flying }, self.lean, clock)?;
-        if entity.fight.is_none() {
+        if !fighting {
             self.trail
                 .update(scene, entity, &self.motion, &self.travel.melee, reduced)?;
         }
@@ -1103,7 +1162,7 @@ impl Avatar {
         };
         let scarf = outfit.kit.get(vesper::NECK) == 1;
         let flash = pose[3][0];
-        let shape = if entity.fight.is_some() {
+        let shape = if fighting {
             self.paired_dynamics = Some(PairedDynamics {
                 input,
                 flash,
@@ -1200,6 +1259,9 @@ impl Avatar {
                 }
             }
         }
+        if !fighting {
+            self.street.face(scene)?;
+        }
         Ok(())
     }
 }
@@ -1271,6 +1333,51 @@ impl Avatar {
         pose: &crate::sparring::Pose,
         clock: f64,
     ) -> Result<(), String> {
+        self.place_pair(scene, pose, clock, false)
+    }
+
+    pub(super) fn street_fall(
+        &mut self,
+        scene: &mut Scene,
+        bank: &crate::sparring::Bank,
+        entity: &super::Drawn,
+        reduced: bool,
+    ) -> Result<(), String> {
+        let t = self.street.time;
+        let rig = self.measurements(scene)?;
+        let pose = if entity.knockdown != 0 {
+            crate::sparring::clothesline::recovery(bank, &rig, t)
+        } else {
+            crate::sparring::stumble::sample(bank, &rig, t)
+        };
+        let yaw = f64::from(entity.face);
+        let clock = t / f64::from(game_sim::mobpit::sparring::HZ);
+        self.street_pose(scene, &pose, clock, super::Vector3::ZERO, yaw)?;
+        self.practice_effects(scene, &pose, reduced)
+    }
+
+    pub(super) fn street_pose(
+        &mut self,
+        scene: &mut Scene,
+        pose: &crate::sparring::Pose,
+        clock: f64,
+        mount_position: super::Vector3,
+        mount_yaw: f64,
+    ) -> Result<(), String> {
+        let mount = scene.get_mut(self.mount).map_err(error)?;
+        mount.position = mount_position;
+        mount.quaternion = Quaternion::from_rotation_y(mount_yaw);
+        mount.matrix_world_needs_update = true;
+        self.place_pair(scene, pose, clock, true)
+    }
+
+    fn place_pair(
+        &mut self,
+        scene: &mut Scene,
+        pose: &crate::sparring::Pose,
+        clock: f64,
+        street: bool,
+    ) -> Result<(), String> {
         let armed = pose.equipment == game_sim::mobpit::sparring::Equipment::SwordShield;
         for (slot, action) in self.mixer.actions.iter_mut().enumerate() {
             action.time = clock;
@@ -1284,7 +1391,9 @@ impl Avatar {
         )?;
         self.twist.decode(scene)?;
         let body = self.travel.body(scene)?;
-        if armed && !self.practice_straps {
+        if armed && street {
+            self.street.fit_shield(scene, &self.wardrobe.shown, &body)?;
+        } else if armed && !self.practice_straps {
             // Wardrobe nodes are retained across changes of kit. Fit the
             // practice instance once and keep the shared room mesh intact.
             for &id in &self.wardrobe.shown {
@@ -1316,6 +1425,9 @@ impl Avatar {
         self.travel.place(scene, hips, &pose.frame)?;
         self.twist.apply(scene, shield)?;
         self.travel.mount_sword(scene, armed)?;
+        if street {
+            self.street.joints(scene)?;
+        }
         let guides = if let Some(frame) = self.paired_dynamics.take() {
             let guides = self.dynamics.update(
                 scene,
@@ -1353,6 +1465,9 @@ impl Avatar {
                     *value += (1. - *value) * pose.strain * w;
                 }
             }
+        }
+        if street {
+            self.street.face(scene)?;
         }
         Ok(())
     }

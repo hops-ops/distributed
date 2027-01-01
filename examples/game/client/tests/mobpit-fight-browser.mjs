@@ -1,18 +1,46 @@
-// Real zone, actual accepted combat inputs, both Vesper actors on WebGPU.
+// The normal Coppercross room with real traffic, city positions and controls.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { ARENA, isFight } from '#mobpit';
-import { delayRoomAdmission, openPit, startBrowserPit } from './helpers/webgpu-browser.mjs';
+import { openPit, startBrowserPit } from './helpers/webgpu-browser.mjs';
+import { market } from './helpers/coppercross.mjs';
 
-const arena = ARENA.nearest;
-const match = (page, mode) => page.waitForFunction(m => window.mobpit.fight()?.mode === m, mode);
-const action = (page, move) => page.waitForFunction(name => window.mobpit.fight()?.action[0] === name, move);
-const keys = async (page, chord) => {
-	for (const code of chord) await page.keyboard.down(code);
-	for (const code of chord.toReversed()) await page.keyboard.up(code);
-};
-const button = (page, name) => page.locator('.fight-options [data-action=' + name + ']').click();
-const waitForExit = page => page.waitForFunction(() => !window.mobpit.fight() && !document.body.classList.contains('in-fight'));
+const city = { world: 'habitats', weather: 'clear', hour: '16', season: 'summer' };
+const street = page => page.evaluate(() => window.mobpit.fight());
+const playable = page => page.waitForFunction(() => {
+	const m = window.mobpit, s = m?.fight?.();
+	return s?.loaded && s.people.length && m.pit.arrival.snapshot()?.status === 'playable';
+}, null, { timeout: 45_000 });
+const action = (page, move) => page.waitForFunction(
+	name => window.mobpit.fight()?.status?.action[0] === name, move, { timeout: 10_000 });
+const position = page => page.evaluate(() => {
+	const p = window.mobpit.client.predictor.authoritative();
+	return [p.x, p.y];
+});
+
+// Use the street clock, never a mocked position. Choose someone close to the
+// market corner and turn the camera, just as a player would with the stick.
+async function look(page, distance = 3.7, setup = 'walk') {
+	await page.waitForFunction(([max, setup]) => {
+		const { renderer, pit, fight } = window.mobpit, s = fight();
+		const me = pit.me().fields;
+		// For the full slam and mount, meet someone arriving at the
+		// open crossing. The narrow sidewalk beside the parked cars can
+		// legitimately leave room for a grip but no room for a lift.
+		const nearby = s.people.filter(p => p.available && p.distance <= max);
+		if ((setup === 'switch' || setup === 'handoff') && nearby.length < 2) return false;
+		// Choose a close grip while a second person is still in cycling range.
+		if (setup === 'handoff') {
+			nearby.sort((a, b) => a.distance - b.distance);
+			if (nearby[0].distance > 1.55) return false;
+		}
+		const p = nearby.find(p => setup !== 'throw' ||
+			Math.max(Math.abs(p.x), Math.abs(p.y)) < 5 &&
+			(p.x - me.x) * p.vx + (p.y - me.y) * p.vy <= 0);
+		if (!p) return false;
+		renderer.setCamera(Math.atan2(me.y - p.y, me.x - p.x) + 0.42, 1.31, 4.6);
+		return s.near === p.id;
+	}, [distance, setup], { timeout: setup === 'handoff' ? 52_000 : 30_000 });
+}
 
 function addController(page) {
 	return page.addInitScript(() => {
@@ -20,7 +48,11 @@ function addController(page) {
 		const pad = { vibrationActuator: { playEffect: async (kind, effect) => window.contacts.push([kind, effect.duration]) },
 			id: 'Xbox test pad', index: 0, mapping: 'standard', connected: true, axes: [0, 0, 0, 0],
 			buttons: Array.from({ length: 17 }, () => ({ value: 0, pressed: false, touched: false })) };
-		Object.defineProperty(navigator, 'getGamepads', { value: () => [pad] });
+		window.padReads = 0;
+		Object.defineProperty(navigator, 'getGamepads', { value: () => {
+			window.padReads++;
+			return [pad];
+		} });
 		window.setController = (buttons, y, right = 0) => {
 			pad.axes[1] = y;
 			pad.axes[2] = right;
@@ -33,182 +65,222 @@ function addController(page) {
 
 // Span an actual display read, even on the software adapter.
 const press = (page, buttons, y = 0, right = 0) => page.evaluate(async ([buttons, y, right]) => {
+	const sampled = async () => {
+		const prior = window.padReads;
+		do { await new Promise(resolve => requestAnimationFrame(resolve)); }
+		while (window.padReads === prior);
+	};
 	window.setController(buttons, y, right);
-	await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+	await sampled();
 	window.setController([], 0);
-	await new Promise(resolve => requestAnimationFrame(resolve));
+	await sampled();
 }, [buttons, y, right]);
 
-test('in-room wrestling takes keyboard and standard pad presses, survives a spectator join and hands control back', { timeout: 150_000 }, async t => {
+test('a walk-up grapple, slam and mount keep both players in the same live street', { timeout: 155_000 }, async t => {
 	const h = await startBrowserPit();
 	t.after(() => h.stop());
-	const downloads = [];
-	const { page, errors } = await openPit(h, 'webgpu', 'Kael', arena, { fight: 'spar', world: 'grid' }, async p => {
-		p.on('request', r => { if (r.url().includes('sparring/poses.bin')) downloads.push(r.url()); });
-		await addController(p);
-		await delayRoomAdmission(p, arena, 640, { onDemand: true });
-	});
-	await match(page, 2);
-	assert.deepEqual(await page.evaluate(() => Array.from(window.mobpit.renderer.avatarStats().slice(0, 3))), [2, 1, 1]);
-	assert.equal(await page.evaluate(() => window.mobpit.fight().tick), 0);
-	await page.keyboard.press('l');
-	await keys(page, ['w', 'k']);
-	await action(page, 'Slam');
-	await page.waitForFunction(() => window.mobpit.fight()?.event.kind === 'Landed');
-	assert.deepEqual(await page.evaluate(() => window.mobpit.fight().health), [100, 72]);
-	await page.keyboard.press('l');
-	await action(page, 'Mount');
-	await page.keyboard.press('j');
-	await action(page, 'Ground');
-	await page.waitForFunction(() => window.mobpit.fight()?.event.action === 'Ground');
-	assert.equal(await page.evaluate(() => window.mobpit.pit.me().fields.hp), 100);
-
-	// Browse the options without feeding a camera toggle or a movement
-	// button into the next session. A held flick must move exactly once.
-	await press(page, [], 0, 1);
-	assert.equal(await page.locator('.pad-focus').getAttribute('data-action'), 'practice');
-	await press(page, [11]);
-	await match(page, 0);
+	const page = await h.browser.newPage({ viewport: { width: 1280, height: 800 } });
+	const errors = [], downloads = [];
+	page.on('pageerror', e => errors.push(e.message));
+	page.on('request', r => { if (r.url().includes('sparring/poses.bin')) downloads.push(r.url()); });
+	// The direct play link works without a name, explicit zone or mode picker.
+	await page.goto(h.url + '/mobpit/webgpu/?fight=street&weather=clear&hour=16');
+	await playable(page);
+	assert.equal((await street(page)).zone, market);
+	assert.equal((await street(page)).locked, 0);
+	assert.equal((await street(page)).status, undefined);
 	assert.equal(await page.evaluate(() => window.mobpit.renderer.view()), 'third');
-	await button(page, 'sound');
-	await page.waitForFunction(() => window.mobpit.firearms().audio);
-	const originalCues = await page.evaluate(() => window.mobpit.firearms().cues);
-	// Batch the updates around hand contact. Receiving the first closed
-	// grip several ticks late still produces one click and a light pulse.
-	await page.evaluate(() => window.holdRoomUpdates());
-	await press(page, [1]); // B
-	await action(page, 'Clinch');
-	await press(page, [0], -1); // Up + A
+	assert.equal(await page.locator('.fight-options, .fight-enter, .in-fight').count(), 0);
+	const other = await openPit(await h.newBrowser(), 'webgpu', 'Witness', market, city);
+	await playable(other.page);
+	await page.bringToFront();
+	await look(page, 3.5, 'throw');
+	await page.keyboard.press('Tab');
+	const focus = (await street(page)).locked;
+	assert.ok(focus > 0);
+	await page.locator('#street-fight-target[data-locked=true]').waitFor();
+	assert.equal((await street(page)).status, undefined);
+	const initial = await position(page);
+	await page.keyboard.press('l');
+	await page.keyboard.down('w');
+	await page.keyboard.press('k');
+	await page.keyboard.up('w');
 	await action(page, 'Slam');
-	await page.waitForFunction(() => window.mobpit.fight()?.event.kind === 'Landed');
-	await action(page, 'Rise');
-	// One grip, one landing, no extra cues while replaying recent ticks.
-	assert.deepEqual(await page.evaluate(() => window.contacts), [['dual-rumble', 70], ['dual-rumble', 160]]);
-	assert.equal(await page.evaluate(() => window.mobpit.firearms().cues), originalCues + 2);
-	await button(page, 'sound');
-	await page.keyboard.press('r');
-	await page.waitForFunction(() => window.mobpit.fight()?.tick === 0);
-	await press(page, [1]);
-	await press(page, [1]);
-	await action(page, 'Whip');
-	await page.keyboard.press('r');
-	await page.waitForFunction(() => window.mobpit.fight()?.tick === 0);
-	await keys(page, ['s', 'l']);
-	await action(page, 'Control');
+	assert.equal((await street(page)).target, focus);
+	// A spectator on another corner can be beyond local targeting range.
+	// Check the live playback carried by the room for that viewer.
+	const seen = other.page.waitForFunction(id => {
+		const m = window.mobpit;
+		return !m.fight().status && m.client.authority.replica.entities()
+			.some(e => e.kind === 12 && e.fields.rival === id && e.fields.owner && e.fields.action &&
+				e.fields.playback.length && e.fields.hp === 72);
+	}, focus, { timeout: 10_000 });
+	await Promise.all([seen, (async () => {
+		await page.waitForFunction(() => window.mobpit.fight().status?.mount === false, null, { timeout: 4500 });
+		await page.keyboard.press('l');
+		await action(page, 'Control');
+	})()]);
 	await page.keyboard.press('j');
 	await action(page, 'Ground');
-
-	await page.keyboard.press('r');
-	await page.waitForFunction(() => window.mobpit.fight()?.tick === 0);
-	const guard = page.locator('.fight-keys button').filter({ hasText: 'Reverse' });
-	const point = await guard.boundingBox();
-	await page.mouse.move(point.x + 4, point.y + 4);
-	await page.mouse.down();
-	await action(page, 'Slip');
-	await page.mouse.up();
-
-	await button(page, 'counter');
-	await match(page, 1);
-	await page.waitForFunction(() => document.querySelector('.fight-prompt')?.innerText === 'Reverse now');
-	await page.keyboard.press('u');
-	await page.waitForFunction(() => window.mobpit.fight()?.event.kind === 'Parried');
-	await page.keyboard.press('g');
-	await page.waitForFunction(() => window.mobpit.fight()?.armed);
-	await page.keyboard.press('k');
-	await action(page, 'Cleave');
-	await page.keyboard.down('u');
-	await action(page, 'Cover');
-	await page.keyboard.up('u');
-	await action(page, 'Ready');
-	assert.equal(await page.evaluate(() => window.mobpit.fight().event.serial), 0);
-	await press(page, [7, 2]); // RT + X
-	await page.waitForFunction(() => window.mobpit.fight()?.event.kind === 'Landed');
-	assert.equal(await page.evaluate(() => window.mobpit.fight().event.action), 'Cleave');
-	assert.equal(downloads.length, 1);
-
-	// A newcomer sees the same room pair without taking either role.
-	const other = await openPit(h, 'webgpu', 'Lyra', arena, { world: 'grid', cull: '0' });
-	await other.page.waitForFunction(() => window.mobpit.renderer.avatarStats()[0] === 3);
-	assert.equal(await other.page.evaluate(() => window.mobpit.fight()), undefined);
-	const kinds = await other.page.evaluate(() => window.mobpit.client.authority.replica.entities().map(e => ({ kind: e.kind })));
-	assert.equal(kinds.filter(isFight).length, 1);
-	await page.bringToFront();
+	await page.waitForFunction(() => window.mobpit.fight()?.status?.event.action === 'Ground');
+	assert.equal((await street(page)).status.health[0], 100);
+	assert.ok((await street(page)).status.health[1] < 72);
+	await page.waitForFunction(() => !window.mobpit.fight().status);
+	const here = await position(page);
+	assert.ok(Math.hypot(here[0] - initial[0], here[1] - initial[1]) < 5);
 	await page.keyboard.press('Tab');
-	await waitForExit(page);
-	await other.page.waitForFunction(() => window.mobpit.renderer.avatarStats()[0] === 2);
-	const start = await page.evaluate(() => window.mobpit.pit.me().fields.x);
-	await page.keyboard.down('d');
-	await page.waitForFunction(x => Math.abs(window.mobpit.pit.me().fields.x - x) > 0.1, start);
-	await page.keyboard.up('d');
+	await page.waitForFunction(() => !window.mobpit.fight().locked);
+	assert.equal((await street(page)).threat, focus);
+	assert.equal((await street(page)).zone, market);
+	assert.equal(downloads.length, 1);
 	assert.deepEqual([...errors, ...other.errors], []);
 });
 
-test('a failed motion download gives first person back and a retry starts a clean round', { timeout: 90_000 }, async t => {
+test('the normal market takes a pad grab and lets the player back out of a counterattack', { timeout: 110_000 }, async t => {
 	const h = await startBrowserPit();
 	t.after(() => h.stop());
-	const { page, errors } = await openPit(h, 'webgpu', 'Kael', arena, { world: 'grid' }, p =>
-		p.route('**/sparring/poses.bin*', route => route.fulfill({ status: 503 }), { times: 1 }));
-	await page.locator('button.fight-enter').waitFor();
-	await page.keyboard.press('v');
-	const view = () => page.evaluate(() => window.mobpit.renderer.view());
-	assert.equal(await view(), 'first');
-	await page.keyboard.press('Tab');
-	await page.locator('.fight-note').filter({ hasText: 'Could not load' }).waitFor();
-	assert.equal(await view(), 'first');
-	await page.keyboard.press('Tab');
-	await match(page, 2);
-	assert.equal(await view(), 'third');
-	assert.equal(await page.evaluate(() => window.mobpit.fight().tick), 0);
-	await page.keyboard.press('Escape');
-	await waitForExit(page);
-	assert.equal(await view(), 'first');
+	const { page, errors } = await openPit(h, 'webgpu', 'Kael', market, city, addController);
+	await playable(page);
+	await look(page, 3.5, 'throw');
+	await press(page, [6]); // Tap LT to focus.
+	await page.waitForFunction(() => window.mobpit.fight().locked, null, { timeout: 3500 });
+	const id = (await street(page)).locked;
+	await press(page, [1]); // B grabs, then left stick up and A chooses a slam.
+	await press(page, [0], -1);
+	await action(page, 'Slam');
+	await page.waitForFunction(() => window.mobpit.fight()?.status?.event.kind === 'Landed');
+	assert.equal((await street(page)).target, id);
+	assert.deepEqual((await street(page)).status.health, [100, 72]);
+	assert.deepEqual(await page.evaluate(() => window.contacts), [['dual-rumble', 70], ['dual-rumble', 160]]);
+	await page.waitForFunction(() => window.mobpit.fight()?.mobile, null, { timeout: 10_000 });
+	const start = await position(page);
+	await page.evaluate(() => window.setController([], 1));
+	try {
+		await page.waitForFunction(() => window.mobpit.fight()?.status?.event.kind === 'Missed', null, { timeout: 3000 });
+		await page.waitForFunction(([x, y]) => {
+			const p = window.mobpit.client.predictor.authoritative();
+			return Math.hypot(x - p.x, y - p.y) > 1;
+		}, start);
+	} finally {
+		await page.evaluate(() => window.setController([], 0));
+	}
+	assert.equal(await page.evaluate(() => window.mobpit.pit.me().fields.hp), 100);
+	await press(page, [6]);
+	assert.equal((await street(page)).locked, 0);
 	assert.deepEqual(errors, []);
 });
 
-test('a live wave uses the same fists and records a room kill before the next focus', { timeout: 120_000 }, async t => {
+test('a failed motion fetch leaves city controls usable and an unfocused strike works after retry', { timeout: 110_000 }, async t => {
 	const h = await startBrowserPit();
 	t.after(() => h.stop());
-	const { page, errors } = await openPit(h, 'webgpu', 'Lyra', arena, { fight: 'spar', world: 'habitats', weather: 'clear', hour: '16' });
-	await match(page, 2);
-	await page.keyboard.press('Enter');
-	await match(page, 4);
-	// The room closes the last few metres and must remember the throw
-	// chosen during the approach, before the grapple makes contact.
-	await page.waitForFunction(() => window.mobpit.fight()?.gap < 4150);
-	await page.keyboard.press('l');
-	await keys(page, ['w', 'k']);
-	await action(page, 'Slam');
-	const statuses = await page.evaluate(async () => {
-		const seen = new Set();
-		const until = performance.now() + 25_000;
-		while (performance.now() < until) {
-			const state = window.mobpit.fight();
-			if (state?.mode === 4) {
-				seen.add(state.action[0]);
-				if (state.action[0] === 'Ready') {
-					for (const type of ['keydown', 'keyup']) document.body.dispatchEvent(new KeyboardEvent(type, { key: 'k', code: 'KeyK', bubbles: true }));
-				}
-				if (state.winner === 0 && !state.health[1]) break;
-			}
-			await new Promise(resolve => setTimeout(resolve, 65));
-		}
-		return { actions: [...seen], winner: window.mobpit.fight()?.winner, kills: window.mobpit.client.authority.replica.entities().find(e => e.fields.run !== undefined)?.fields.kills };
-	});
-	assert.ok(statuses.actions.includes('Uppercut'), JSON.stringify(statuses));
-	assert.equal(statuses.winner, 0);
-	assert.equal(statuses.kills, 1);
-	// The first frame after the room releases the defeated raider may
-	// still be waiting on the next claim. Keep the close camera and HUD.
-	const transition = await page.waitForFunction(() => {
-		if (window.mobpit.fight()?.winner === 0) return;
-		return { focused: document.body.classList.contains('in-fight') };
-	});
-	assert.equal((await transition.jsonValue()).focused, true);
-	await page.waitForFunction(() => {
+	const { page, errors } = await openPit(h, 'webgpu', 'Lyra', market, city,
+		p => p.route('**/sparring/poses.bin*', route => route.fulfill({ status: 503 }), { times: 1 }));
+	await page.locator('.street-fight-note').filter({ hasText: 'Retrying' }).waitFor();
+	await page.keyboard.press('v');
+	assert.equal(await page.evaluate(() => window.mobpit.renderer.view()), 'first');
+	await playable(page);
+	assert.equal(await page.evaluate(() => window.mobpit.renderer.view()), 'first');
+	await page.keyboard.press('v');
+	await look(page, 1.9);
+	await page.keyboard.press('j');
+	await page.waitForFunction(() => window.mobpit.fight()?.status?.event.kind === 'Landed', null, { timeout: 5000 });
+	const hit = await street(page);
+	assert.ok(hit.status.health[1] < 100);
+	assert.equal(hit.locked, 0);
+	assert.equal(hit.target, hit.threat);
+	assert.equal(hit.zone, market);
+	assert.deepEqual(errors, []);
+});
+
+async function observeWhip(page, id) {
+	await action(page, 'Whip');
+	await page.waitForFunction(id => {
 		const s = window.mobpit.fight();
-		return s?.mode === 4 && s.winner === null && s.health[1] > 0;
+		return !s.status && s.people.some(p => p.id === id && p.hostile && (p.running || p.stumble));
+	}, id, { timeout: 4000 });
+	const released = await street(page);
+	assert.equal(released.zone, market);
+	assert.deepEqual(released.people.filter(p => p.hostile).map(p => p.id), [id]);
+	assert.equal(await page.evaluate(() => window.mobpit.renderer.view()), 'third');
+	return released;
+}
+
+test('a stick flick changes which passerby you grab and the whip releases you into a moving crowd', { timeout: 110_000 }, async t => {
+	const h = await startBrowserPit();
+	t.after(() => h.stop());
+	const { page, errors } = await openPit(h, 'webgpu', 'OnFoot', market, city, addController);
+	await playable(page);
+	// Start the gesture while both targets are nearby. Waiting for a
+	// second passerby after focusing can let the first walk out of range.
+	await look(page, 4.1, 'switch');
+	await press(page, [6]);
+	await page.waitForFunction(() => window.mobpit.fight().locked, null, { timeout: 3500 });
+	const first = (await street(page)).locked;
+	assert.ok(first);
+	// A focus tap and a held LT both leave everyone on ordinary routes.
+	await page.evaluate(async () => {
+		window.setController([6], 0);
+		await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
 	});
-	await page.keyboard.press('Escape');
-	await waitForExit(page);
+	await page.evaluate(() => window.setController([6], 0, 1));
+	await page.waitForFunction(id => {
+		const { locked } = window.mobpit.fight();
+		return locked && locked !== id;
+	}, first, { timeout: 2500 });
+	await page.evaluate(() => window.setController([], 0));
+	const focused = await street(page);
+	assert.equal(focused.people.some(p => p.hostile), false);
+	const id = focused.locked;
+	await press(page, [1]);
+	await action(page, 'Clinch');
+	assert.equal((await street(page)).target, id);
+	await press(page, [1]);
+	await observeWhip(page, id);
+	assert.deepEqual(errors, []);
+});
+
+test('cycling in the grip marks the next pedestrian and whips only the one in hand', { timeout: 110_000 }, async t => {
+	const h = await startBrowserPit();
+	t.after(() => h.stop());
+	const { page, errors } = await openPit(h, 'webgpu', 'Relay', market, city);
+	await playable(page);
+	await look(page, 3.25, 'handoff');
+	await page.keyboard.press('KeyL');
+	// Read the controls and the selected id on the same display frame.
+	// A separate locator lookup can outlast the grip on a software adapter.
+	const first = await page.waitForFunction(() => {
+		const { target, locked, status } = window.mobpit.fight();
+		const cycle = document.querySelector('.street-fight-cycle');
+		return !locked && status?.action[0] === 'Clinch' && cycle && !cycle.hidden && target;
+	}, null, { timeout: 10_000 });
+	await page.keyboard.press('BracketRight');
+	const next = await page.waitForFunction(first => {
+		const { target, locked, status } = window.mobpit.fight();
+		const controls = document.querySelector('#street-fight-controls');
+		return target === first && locked !== first && status?.action[0] === 'Clinch' &&
+			controls?.querySelector('[data-action=focus]')?.getAttribute('aria-pressed') === 'true' &&
+			!controls.querySelector('.street-fight-cycle').hidden && locked;
+	}, first, { timeout: 2000 });
+	await page.keyboard.press('KeyL');
+	const released = await observeWhip(page, await first.jsonValue());
+	assert.equal(released.locked, await next.jsonValue());
+	assert.deepEqual(errors, []);
+});
+
+test('RT and Y throw a body shot without drawing a weapon or focusing first', { timeout: 100_000 }, async t => {
+	const h = await startBrowserPit();
+	t.after(() => h.stop());
+	const { page, errors } = await openPit(h, 'webgpu', 'Rook', market, city, addController);
+	await playable(page);
+	await look(page, 1.9);
+	await press(page, [7, 3]);
+	await action(page, 'BodyShot');
+	await page.waitForFunction(() => window.mobpit.fight()?.status?.event.kind === 'Landed', null, { timeout: 5000 });
+	const hit = await street(page);
+	assert.equal(hit.zone, market);
+	assert.equal(hit.locked, 0);
+	assert.equal(hit.target, hit.threat);
+	assert.ok(hit.status.health[1] < 100);
+	assert.equal(await page.evaluate(() => !!window.mobpit.firearms().id), false);
 	assert.deepEqual(errors, []);
 });

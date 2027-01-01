@@ -1022,8 +1022,8 @@ sports takes have partners. The compiler centers each pair once, preserving
 their relative spacing, and writes 22 joint rotations and a hip translation
 per frame. A separate CC0 motion brings a fallen player to their feet.
 Keep the [data credits](THIRD_PARTY_LICENSES.md#open-mat-practice) with
-the bank. [Arena wrestling](../../README.md#arena-wrestling) loads the
-same bank on demand for fighters and spectators. Ordinary movement
+the bank. [Street combat](../../README.md#street-combat) loads the
+same bank when nearby pedestrians or a live exchange enter view. Ordinary movement
 continues to use the existing locomotion library.
 
 #### Inspecting a joint

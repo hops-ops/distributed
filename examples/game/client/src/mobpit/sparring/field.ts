@@ -1,89 +1,88 @@
-import { BUTTON, RUN_PHASES, fightFields, isFight, type FightFields, type PitFields, type PitInput } from '#mobpit';
-import { PAD } from '../../shared/input.ts';
+import { BUTTON, PIT_WORLD, fightFields, isFight, type FightFields, type PitInput } from '#mobpit';
+import type { Sample } from '../../shared/input.ts';
 import type { HabitatSound } from '../habitat-sound.ts';
 import type { MobPitClient } from '../client.ts';
-import { choose, read, type Catalog } from '../outfit.ts';
-import { readyFrame } from '../encounter.ts';
 import type { Drawn } from '../webgpu.ts';
 import { bank } from './assets.ts';
-import type { FightStart } from './destination.ts';
-import { FieldInput } from './field-input.ts';
-import { fieldHud, type ArenaStatus, type Device } from './field-hud.ts';
+import { FieldInput, MODIFIER } from './field-input.ts';
+import { fieldHud, type Device } from './field-hud.ts';
+import { DOWN, EVADE, GRAB, GUARD, HEAVY, LEFT, LIGHT, RIGHT, UP, type Status } from './moves.ts';
+import { angle, approachBlocked, approachLimit, attemptDisposition, choosePerson, contactInput, cyclePerson, gripCorrection, pairedOrbitRate, refuseAttempt, runningToward, shoulderAngle, throwHeading, type Attempt, type Pedestrian, type Point } from './street-focus.ts';
 
 export interface FightRenderer {
 	setFightMotions(data: Uint8Array): void;
 	fightFrame(key: string, frame: Uint8Array): string;
+	streetPeople(seconds: number): Float32Array;
+	streetMarker(rx: number, ry: number, walker: number): Float64Array;
 	view(): string;
-	setView(mode: string): void;
 	forwardX(): number;
 	forwardY(): number;
+	project(x: number, up: number, y: number): Float64Array;
+	cameraState(): Float64Array;
+	setCamera(yaw: number, pitch: number, distance: number): void;
 }
 
 type Options = {
 	pit: MobPitClient;
 	signal: AbortSignal;
-	catalog: Catalog;
-	start: FightStart | undefined;
+	start: boolean;
 	blocked(): boolean;
 	view(): FightRenderer;
-	sword(gear: number): boolean;
-	playerName(): string;
-	travel: boolean;
 	sound: HabitatSound;
-	audio?: HTMLInputElement;
 	pulse(heavy: boolean): void;
 };
-type Round = { view: FightFields; state: ArenaStatus; rival?: Drawn };
-type Start = { slot: number; target: number; armed: boolean; sent?: number };
+type Contact = { row: FightFields; state: Status };
 
-const LIVE = 1, SPAR = 2, PRACTICE = 3, COUNTER = 4, LEAVE = 5;
-const refusal = ['', 'Finish your current action first.', 'Get within 5 m on the same level.',
-	'Move onto clear, level ground for throws.', 'That space or opponent is taken.', 'Equip a sword and shield for an armed wave fight.'];
+const PURSUIT = 7;
+const STRIKE = LIGHT | HEAVY | GRAB, ACTIONS = STRIKE | GUARD | EVADE;
+const refusal = ['', 'Finish your current action first.', 'Get closer on the same level.',
+	'There’s no room for that move here.', 'Someone else has that grip.',
+	'No room to throw. Try a knee or an Irish whip.'];
 
-// One exclusive PitInput. The room owns both positions, all timing and damage.
-export function fightCommand(slot: number, id: number, keys = 0, armed = false): PitInput {
+/** Only the instant of commitment and the animation ticks use the
+ * exclusive frame. Walking, circling and letting go use normal PitInput. */
+export function fightCommand(playing: boolean, id: number, keys: number, yaw: number, running = false): PitInput {
 	return {
 		buttons: BUTTON.bedOne | BUTTON.bedTwo | BUTTON.noComp | BUTTON.aim,
-		mx: slot, my: Number(armed), shot: keys, delayMs: id, yaw: 0, pitch: 0
+		mx: running ? 2 : Number(playing), my: 0, shot: running ? LIGHT : keys, delayMs: id, yaw, pitch: 0
 	};
 }
 
-export function arenaFights(options: Options) {
-	const { pit, signal, catalog } = options;
+export function streetFights(options: Options) {
+	const { pit, signal } = options;
 	const input = new FieldInput();
-	const held = new Set<string>();
-	const dye = catalog.features.find(field => field.key === 'dye')!;
-	const shorts = choose(catalog.everyday, catalog.slots.find(field => field.key === 'legs')!, 1);
-	let round: Round | undefined, pending: Start | undefined;
-	let leaving = false, waves = false, autoFocus = false;
-	let firstView: string | undefined;
-	let knockout: { pair: Drawn[]; until: number } | undefined;
-	let device: Device = 'keys';
-	let intro = options.start;
-	let phase = 'none', zone = '', target = 0, wielding = false;
-	let ltDown: number | undefined, previousPad = 0, padPaused = false, stickReady = false;
-	let install: Promise<void> | undefined, installed: FightRenderer | undefined;
-	let disabled = false, retryAt = 0;
-	const cache = new Map<string, Round>();
-	const busy = () => !!round || !!pending;
-	const live = () => phase === 'active';
-	const ready = () => ['idle', 'victory', 'wipe'].includes(phase);
-	const hud = fieldHud(signal, action => {
-		if (action === 'sound') {
-			if (options.audio) options.audio.click();
-			else if (options.sound.running) options.sound.stop();
-			else void options.sound.start().catch(() => hud.message('Sound unavailable on this device.'));
-		} else if (action === 'leave') exit();
-		else if (action === 'waves') exit(true);
-		else if (action === 'focus') focus();
-		else if (action === 'kit') restart(!round?.state.armed);
-		else if (action === 'rematch') restart();
-		else start(action === 'practice' ? PRACTICE : action === 'counter' ? COUNTER : SPAR, 0, !!round?.state.armed);
-	}, (bits, pointer) => input.touch(bits, pointer), options.travel);
+	const cache = new Map<string, Contact>();
+	let me: Drawn | undefined, people: Pedestrian[] = [], zone = '';
+	let contact: Contact | undefined, attempt: Attempt | undefined, guardAction: number | undefined;
+	let tightGrip: number | undefined;
+	let locked = 0, near: Pedestrian | undefined, threat: Pedestrian | undefined;
+	let device: Device = 'keys', intro = options.start;
+	let ltDown = false, previousPad = 0, stickReady = false, cycled = false;
+	let install: Promise<void> | undefined, installed: FightRenderer | undefined, retry = 0;
+	let manualUntil = 0, shoulder = 1;
+	// Choose the side that keeps the camera over the roadway and out of
+	// the shopfronts at the four market corners.
+	function shoulderSide(p: Pedestrian, me: Point) {
+		const back = Math.atan2(me.y - p.y, me.x - p.x);
+		const clearance = (angle: number) => Math.min(Math.abs(me.x + 4 * Math.cos(angle)), Math.abs(me.y + 4 * Math.sin(angle)));
+		return clearance(back + 0.54) <= clearance(back - 0.54) ? 1 : -1;
+	}
+	function movement(body: Point) {
+		const target = selected();
+		if (me && target && !options.blocked()) return { x: target.x - body.x, y: target.y - body.y };
+	}
+	const busy = () => !!contact || !!attempt;
+	const active = () => !!me && !!(near || locked || busy() || threat ||
+		people.some(p => p.available && p.distance <= 3.5 && !p.knockdown && !p.stumble));
+	const selected = () => people.find(p => p.id === locked);
+	const forward = () => ({ x: options.view().forwardX(), y: options.view().forwardY() });
+	const hud = fieldHud(signal, (bits, pointer) => {
+		if (!bits || !options.blocked()) input.touch(bits, pointer);
+	}, focus, () => cycle(1));
 
 	// Use exactly one confirmed contact, independent of drawing frequency.
 	// A reconnect must not play a whole history of old hits.
-	function impact(s: Round['state']) {
+	function impact(s: Status) {
 		const e = s.event;
 		// A batch of snapshots can arrive after the hands close but before
 		// the throw selection opens. The grip is still current throughout
@@ -105,8 +104,8 @@ export function arenaFights(options: Options) {
 	}
 
 	function prepare() {
-		if (installed === options.view() || install || disabled) return;
 		const view = options.view();
+		if (installed === view || install || performance.now() < retry) return;
 		install = fetch(bank, { signal }).then(async res => {
 			if (!res.ok) throw Error('Unavailable motions');
 			const data = new Uint8Array(await res.arrayBuffer());
@@ -116,309 +115,409 @@ export function arenaFights(options: Options) {
 			cache.clear();
 		}).catch(() => {
 			if (signal.aborted || view !== options.view()) return;
-			// A failed download must release the controls and original
-			// camera. Only an explicit new start should retry the request.
-			disabled = true;
-			autoFocus = false;
-			if (busy()) finish();
-			hud.message('Could not load wrestling moves. Choose Spar or Engage to retry.');
+			retry = performance.now() + 5000;
+			abandon();
+			hud.message('Wrestling moves are still loading. Retrying shortly.');
 		}).finally(() => { install = undefined; });
 	}
 
-	function start(slot: number, rival: number, armed: boolean) {
-		if (options.blocked() || pending || !zone || (rival ? !live() : !ready())) return;
-		disabled = false;
-		prepare();
-		input.clear();
-		// S+grab and Shift+strike also work as the opening move from play.
-		for (const key of held) input.keyDown(key);
-		leaving = false;
-		pending = { slot, target: rival, armed };
-		firstView ??= options.view().view();
-		if (options.view().view() === 'first') {
-			if (document.pointerLockElement) document.exitPointerLock();
-			options.view().setView('third');
-		}
-	}
-
-	function restart(armed = !!round?.state.armed) {
-		if (!round || round.view.rival) return;
-		start([PRACTICE, COUNTER, SPAR][round.state.mode] ?? SPAR, 0, armed);
-	}
-
-	function finish() {
-		round = pending = knockout = undefined;
-		stickReady = false;
-		leaving = false;
-		input.clear();
-		if (firstView === 'first') options.view().setView(firstView);
-		firstView = undefined;
-		hud.close();
-	}
-
-	function exit(fightWaves = false) {
-		if (fightWaves && !ready()) return;
-		waves = fightWaves;
-		autoFocus = fightWaves;
-		input.clear();
-		if (round || pending?.sent !== undefined) leaving = true;
-		else finish();
+	function abandon() {
+		if (!attempt) return;
+		input.discardActions();
+		attempt = undefined;
 	}
 
 	function focus() {
-		if (busy()) exit();
-		else if (live()) {
-			if (target) start(LIVE, target, wielding);
-			else hud.message('Face an unclaimed raider within 5 m.');
-		} else if (ready()) start(SPAR, 0, false);
+		if (!me || options.blocked()) return;
+		if (locked) {
+			locked = 0;
+			abandon();
+			return;
+		}
+		locked = near?.id ?? 0;
+		if (!locked) hud.message('Look toward someone within 5 m.');
+		else if (near) shoulder = shoulderSide(near, me);
+		manualUntil = 0;
+	}
+
+	function cycle(direction: number) {
+		if (!me || options.blocked()) return;
+		// Grabbing someone without a lock still gives "next" a starting point.
+		const from = locked || (contact && !contact.row.mobile && contact.row.rival);
+		if (!from) return focus();
+		const p = cyclePerson(people, me, from, direction);
+		if (!p || p.id === from) {
+			hud.message('No other pedestrian in reach. Move within 5 m.');
+			return;
+		}
+		locked = p.id;
+		shoulder = shoulderSide(p, me);
+		if (attempt && attempt.id !== locked) abandon();
+		manualUntil = 0;
 	}
 
 	const off = pit.on('fightRefused', ({ reason }, inZone) => {
-		if (zone !== inZone || !pending) return;
-		pending = undefined;
-		retryAt = performance.now() + 850;
-		if (!round) finish();
-		hud.message(refusal[reason] || 'Cannot start here.');
+		if (zone !== inZone || !me) return;
+		attempt = refuseAttempt(reason, attempt, performance.now(), input);
+		if (attempt) return;
+		// The feet still fit. Keep this hint tied to the same grip and
+		// clear it as soon as the next choice starts.
+		if (reason === 5 && contact) {
+			tightGrip = contact.row.action;
+			return;
+		}
+		hud.message(refusal[reason] ?? 'Move closer.');
 	});
-	signal.addEventListener('abort', () => { off(); input.clear(); }, { once: true });
+	signal.addEventListener('abort', off, { once: true });
 
-	// Capture before the gear, shooting and movement shortcuts. Releases
-	// still reach their owners, so holding a key through a transition is safe.
+	// Observe direction and modifier edges without taking them away from
+	// walking. Own combat shortcuts only when they apply in this world.
 	window.addEventListener('keydown', e => {
 		if (e.ctrlKey || e.metaKey || e.altKey || options.blocked() ||
 			e.target instanceof HTMLElement && e.target.closest('input, select, textarea, [contenteditable=true], dialog')) return;
-		if (!busy() && !(ready() || live())) return;
 		const key = e.code;
-		if (['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowLeft', 'ArrowDown', 'ArrowRight', 'ShiftLeft', 'ShiftRight'].includes(key)) held.add(key);
-		if (key === 'Tab' && (e.target === document.body || e.target instanceof HTMLCanvasElement)) {
-			if (!e.repeat && !e.shiftKey) focus();
-			else if (e.shiftKey) return;
-		} else if (!busy() && live() && target && ['KeyJ', 'KeyK', 'KeyL'].includes(key) && !e.repeat) {
-			focus();
-			input.keyDown(key);
-		} else if (!busy()) return;
-		else if (key === 'Escape') { if (!e.repeat) exit(); }
-		else if (key === 'KeyR') { if (!e.repeat) restart(); }
-		else if (key === 'KeyG') { if (!e.repeat) restart(!round?.state.armed); }
-		else if (key === 'Enter' && !(e.target instanceof HTMLButtonElement)) { if (!e.repeat) exit(true); }
-		else if (key === 'Tab' || (e.target instanceof HTMLButtonElement && ['Enter', 'Space'].includes(key))) return;
-		else if (!e.repeat) input.keyDown(key);
+		if (['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowLeft', 'ArrowDown', 'ArrowRight', 'ShiftLeft', 'ShiftRight'].includes(key)) {
+			if (!e.repeat) input.keyDown(key);
+			return;
+		}
+		if (!me || !active()) return;
+		if (key === 'Tab' && !e.shiftKey && (e.target === document.body || e.target instanceof HTMLCanvasElement)) {
+			if (!e.repeat) focus();
+		} else if (key === 'BracketLeft' || key === 'BracketRight') {
+			if (!e.repeat) cycle(key === 'BracketLeft' ? -1 : 1);
+		} else if (key === 'Escape' && (locked || attempt)) {
+			locked = 0;
+			abandon();
+		} else if (key === 'Space' && !(e.target instanceof HTMLButtonElement) && (busy() || locked)) {
+			if (!e.repeat) input.touch(LIGHT);
+		} else if (['KeyJ', 'KeyK', 'KeyL'].includes(key) ||
+			((locked || busy() || threat) && (key === 'KeyU' || key === 'KeyE'))) {
+			if (!e.repeat) input.keyDown(key);
+		} else return;
 		e.preventDefault();
 		e.stopImmediatePropagation();
 		device = 'keys';
 	}, { capture: true, signal });
-	window.addEventListener('keyup', e => { held.delete(e.code); input.keyUp(e.code); }, { capture: true, signal });
-	const suspendInput = () => { held.clear(); input.clear(); ltDown = undefined; padPaused = true; hud.clearChoice(); };
-	window.addEventListener('blur', suspendInput, { signal });
-	document.addEventListener('visibilitychange', () => { if (document.hidden) suspendInput(); }, { signal });
+	window.addEventListener('keyup', e => input.keyUp(e.code), { capture: true, signal });
+
+	function suspend() {
+		input.clear();
+		ltDown = false;
+		stickReady = false;
+		if (!attempt?.sent) attempt = undefined;
+	}
+	window.addEventListener('blur', suspend, { signal });
+	document.addEventListener('visibilitychange', () => { if (document.hidden) suspend(); }, { signal });
+	const manual = () => { manualUntil = performance.now() + 1500; };
+	window.addEventListener('wheel', manual, { passive: true, signal });
+	window.addEventListener('pointermove', event => { if (event.buttons) manual(); }, { signal });
 
 	function pad(devicePad: Gamepad | undefined, blocked: boolean) {
 		const pad = devicePad?.mapping === 'standard' ? devicePad : undefined;
 		const buttons = pad?.buttons.reduce((bits, btn, i) => btn.pressed ? bits | (1 << i) : bits, 0) ?? 0;
-		const paused = blocked || options.blocked();
-		if (!pad || paused || padPaused) {
-			if (!pad) device = 'keys';
-			stickReady = false;
-			hud.clearChoice();
-			ltDown = undefined;
-			previousPad = buttons;
-			padPaused = paused;
-			input.pad(pad, false);
-			if (paused) input.clear();
-			return;
-		}
 		const edge = buttons & ~previousPad;
 		previousPad = buttons;
-		if (!busy() && !live() && !ready()) {
+		if (!pad || blocked || !active() || options.blocked()) {
+			if (!pad) device = 'keys';
+			ltDown = false;
 			input.pad(pad, false);
 			return;
 		}
 		if (edge || pad.axes.some(v => Math.abs(v) > 0.38)) device = /playstation|dualsense|dualshock|054c/i.test(pad.id) ? 'ps' : 'pad';
-		if (edge & 64) ltDown = performance.now();
-		if (!(buttons & 64) && ltDown !== undefined) {
-			if (performance.now() - ltDown < 200) focus();
-			ltDown = undefined;
+		if (edge & 64) {
+			ltDown = true;
+			cycled = false;
+			stickReady = Math.abs(pad.axes[2] ?? 0) < 0.28;
 		}
-		if (!busy() && live() && target && (edge & 6)) focus();
-		if (busy()) {
-			// One step per right-stick flick. Never arm an option with a
-			// camera input held through the transition into the fight.
+		if (ltDown) {
 			const x = pad.axes[2] ?? 0;
-			if (Math.abs(x) < 0.28) stickReady = !!round && !pending;
-			else if (stickReady && Math.abs(x) > 0.65 && round && !pending) {
-				hud.browse(Math.sign(x));
+			// LT + L3 digs. Otherwise, distinguish a tap from a cycle by
+			// actual stick use, even if a streaming frame took over 200 ms.
+			if (buttons & (1 << 10)) cycled = true;
+			if (!(buttons & 64)) {
+				if (!cycled) focus();
+				ltDown = false;
+			} else if (Math.abs(x) < 0.28) stickReady = true;
+			else if (stickReady && Math.abs(x) > 0.65) {
+				cycle(Math.sign(x));
 				stickReady = false;
+				cycled = true;
 			}
-			if (edge & (1 << PAD.menu)) restart();
-			else if (edge & (1 << PAD.r3) && round && !pending) hud.choose();
-			input.pad(pad);
-		} else input.pad(pad, false);
+		} else if (Math.hypot(pad.axes[2] ?? 0, pad.axes[3] ?? 0) > 0.25) manual();
+		input.pad(pad);
 	}
 
-	function command(): PitInput | undefined {
-		if (pending) {
-			if (pending.sent === undefined && installed === options.view()) {
-				pending.sent = performance.now();
-				return fightCommand(pending.slot, pending.target, input.read(pending.armed, false), pending.armed);
-			}
-			if (pending.sent && performance.now() - pending.sent > 2400) {
-				pending = undefined;
-				if (!round) finish();
-				hud.message('No confirmation from the arena. Try again.');
-			}
-			// Do not replay an opening grab while the room answers. Keep
-			// presses made during the wait for the first confirmed tick.
-			return fightCommand(0, round?.view.round ?? 0);
-		}
-		if (round) {
-			if (leaving) return fightCommand(LEAVE, round.view.round);
-			const s = round.state;
-			const grip = s.lead !== null || s.action[0] === 'Reach' || s.approachingGrip;
+	/** Let the world keep its movement and vehicle actions. Y interacts
+	 * until the player actually has somebody to defend against. */
+	const ownsY = () => !!me && !!(threat || locked || busy() || input.modifiedY);
+
+	function sample(s: Sample): Sample {
+		if (!active() || options.blocked() || device === 'keys') return s;
+		return { ...s, action: false, fire: false, guard: false, alt: false,
+			interact: !ownsY() && s.interact, jump: !busy() && s.jump };
+	}
+
+	function command(raw: PitInput, body: Point & { vx: number; vy: number }): PitInput | undefined {
+		if (!me || zone !== pit.room()) return;
+		const blocked = options.blocked();
+		const target = selected();
+		const aim = (p: Pedestrian) => Math.atan2(p.y - body.y, p.x - body.x);
+		const walk = () => {
+			if (blocked || raw.buttons & (BUTTON.jump | BUTTON.interact)) return raw;
+			const { mx, my } = approachLimit(body, people, locked, raw.mx, raw.my);
+			if (target) return { ...raw, mx, my, buttons: raw.buttons | BUTTON.aim, yaw: aim(target) };
+			return raw.mx === mx && raw.my === my ? raw : { ...raw, mx, my };
+		};
+		const now = performance.now();
+		if (attempt && now > attempt.until) abandon();
+		let directed: number | undefined;
+		if (contact) {
+			const s = contact.state;
+			const grip = s.lead !== null || s.action[0] === 'Reach';
 			const until = (s.cue[1] ?? -Infinity) - s.age[1];
-			const reversing = !s.armed && !s.hitStop && s.parryReady[0] && (s.action[0] === 'Ready' || s.canCancel[0]) &&
+			const reversing = !s.hitStop && s.parryReady[0] && (s.action[0] === 'Ready' || s.canCancel[0]) &&
 				until > 0 && until <= s.reversalTicks && s.gap <= s.reach[1];
-			return fightCommand(0, round.view.round, options.blocked() ? 0 : input.read(s.armed, grip, reversing));
+			const keys = blocked || attempt ? 0 : input.read(false, grip, reversing);
+			const mode = contactInput(contact.row, attempt, locked, keys, guardAction);
+			if (mode === 'approach') {
+				// An unsent approach can continue even if its own target
+				// starts a windup. Another incoming swing must not redirect it.
+				directed = keys;
+			} else if (mode === 'walk') {
+				return walk();
+			} else {
+				guardAction = keys & GUARD ? contact.row.action : undefined;
+				return fightCommand(true, contact.row.action, keys, throwHeading(keys, forward()));
+			}
 		}
-		if (waves) {
-			waves = false;
-			return readyFrame(false);
-		}
-	}
-
-	function update(drawn: Drawn[], me: Drawn | undefined, stats: PitFields | undefined, now: number) {
-		const run = stats?.run ?? 0;
-		const here = pit.room() ?? '';
-		if (zone !== here) {
-			if (busy()) finish();
-			held.clear();
-			zone = here;
-			cache.clear();
-			waves = autoFocus = false;
-			target = 0;
-		}
-		phase = RUN_PHASES[run] ?? 'none';
-		const playable = pit.arrival.snapshot()?.status === 'playable' && me && !me.dead && !me.drive && !me.airborne;
-		if (!playable || !run || !me) {
-			if (busy() && (me?.dead || !zone || me?.drive || me?.airborne)) finish();
-			hud.available(playable && !run && !options.blocked() ? 'travel' : 'none', false);
+		if (blocked) {
+			suspend();
 			return;
 		}
-		wielding = options.sword(me.gear ?? catalog.everyday);
-		const authority = pit.client.authority;
-		// Use the latest authoritative checkpoint. Interpolated room entities
-		// are deliberately behind it and would shorten reversal windows.
-		const active = authority?.replica.entities().filter(isFight).map(fightFields) ?? [];
-		let own: Round | undefined;
-		const view = options.view();
-		if (active.length || pending) prepare();
-		const seen = new Set<string>();
-		const mine = pit.hello()?.entity;
-		const claimed = new Set<number>();
-		const rows = new Map(drawn.map(d => [d.k, d]));
-		for (const f of active) {
-			claimed.add(f.rival);
-			if (installed !== view) continue;
-			const owner = rows.get(zone + ':' + f.owner);
-			const key = zone + ':' + f.owner + '/' + f.round;
-			let match = cache.get(key);
-			let rival = f.rival ? rows.get(zone + ':' + f.rival) : undefined;
-			if (!owner || owner.dead) continue;
-			// A final contact can arrive after removal of the mob row. Use
-			// its last outfit until the room releases the contact pause.
-			if (!rival && f.knockout && match?.rival) {
-				rival = match.rival;
-				drawn.push(rival);
-			}
-			if (f.rival && !rival) continue;
-			seen.add(key);
-			if (match?.view.playback !== f.playback) {
-				match = { view: f, state: JSON.parse(view.fightFrame(key, f.playback)), rival };
-				cache.set(key, match);
-			} else match.view = f;
-			const { state } = match;
-			state.approachingGrip = f.approachingGrip;
-			const trainer = 1 - (owner.avatar ?? 0);
-			const opponent: Drawn = rival ?? {
-				k: key + '/trainer', kind: 'player', avatar: trainer, look: choose(catalog.starters[trainer], dye,
-					read(owner.look ?? 0, dye) === 2 ? 5 : 2),
-				gear: shorts, tier: 0, dead: false, mine: false, hp: 100,
-				rx: owner.rx, ry: owner.ry, x: f.x, y: f.y, z: f.z, face: f.yaw
-			};
-			if (!rival) drawn.push(opponent);
-			if (f.owner === mine) {
-				if (rival) {
-					state.health = [owner.hp, f.knockout ? 0 : rival.hp];
-					if (f.knockout) state.winner = 0;
-				}
-				if (round?.view.round !== f.round || round.state.event.serial !== state.event.serial) impact(state);
-				own = match;
-				if (pending?.sent !== undefined && f.round !== round?.view.round) pending = undefined;
-				round = match;
-				hud.draw(state, device, options.playerName(), trainer ? 'Lyra' : 'Kael',
-					rival ? stats?.wave : undefined, leaving, options.sound.running);
-			}
-			const pair: Drawn[] = [owner, opponent].map((d, i) => {
-				// Clone the displayed row. The original also belongs to the
-				// damage and handoff histories and must stay in world space.
-				return { ...d, dead: false, fight: [key, i, state.armed], x: f.x, y: f.y, z: f.z, face: f.yaw,
-					swing: 0, vx: 0, vy: 0, combo: 0, shot: 0, defense: 0, dash: 0, tele: 0, state: 0, interest: 0, arms: 0, held: false };
-			});
-			drawn[drawn.indexOf(owner)] = pair[0];
-			drawn[drawn.indexOf(opponent)] = pair[1];
-			if (f.owner === mine) knockout = f.knockout && autoFocus ? { pair, until: now + 300 } : undefined;
-		}
-		for (const key of cache.keys()) if (!seen.has(key)) cache.delete(key);
-		if (!own && round && !active.some(f => f.owner === mine)) {
-			if (knockout && autoFocus && live()) round = undefined;
-			else finish();
-		}
-		target = 0;
-		if (live() && !busy()) {
-			let best = -Infinity;
-			for (const d of drawn) {
-				if (d.kind !== 'mob' || d.raider === undefined || d.dead || !d.k.startsWith(here + ':')) continue;
-				const id = Number(d.k.slice(here.length + 1));
-				if (claimed.has(id)) continue;
-				const dx = d.x - me.x, dy = d.y - me.y;
-				const gap = Math.hypot(dx, dy);
-				if (gap > 5 || Math.abs(d.z - me.z) > 0.2) continue;
-				const score = (dx * view.forwardX() + dy * view.forwardY()) / Math.max(0.1, gap) - gap * 0.16;
-				if (score > best) { best = score; target = id; }
-			}
-			if (autoFocus && target && now >= retryAt && !options.blocked()) focus();
-		}
-		// Keep just the last confirmed poses and camera across the round trip
-		// to claim the next raider. The old round cannot send any more input.
-		if (knockout && !round) {
-			if (!pending) finish();
-			else if (!autoFocus || !live() || now > knockout.until || installed !== view) {
-				knockout = undefined;
-				hud.close();
-			} else {
-				for (const actor of knockout.pair) {
-					const index = drawn.findIndex(d => d.k === actor.k);
-					if (index < 0) drawn.push(actor);
-					else drawn[index] = actor;
+		if (!attempt) {
+			const keys = directed ?? input.read(false, false);
+			if (keys & ACTIONS) {
+				const moving = Math.hypot(raw.mx, raw.my) > 20;
+				const toward = moving ? { x: raw.mx, y: raw.my } : forward();
+				const reach = keys & GRAB ? 3.5 : 2.5;
+				const person = keys & STRIKE
+					? target ?? choosePerson(people, body, toward, reach, true)
+					: threat;
+				if ((person?.stumble || person?.knockdown) && keys & STRIKE) {
+					hud.message('Wait for them to get up or switch focus.');
+				} else if (person && person.available && person.distance <= (keys & STRIKE ? target ? PURSUIT : reach : 1.28)) {
+					if (!target) shoulder = shoulderSide(person, me);
+					const running = !target && (keys & (STRIKE | MODIFIER)) === LIGHT && runningToward(body, person, toward);
+					attempt = { id: person.id, keys, running, until: now + 2400 };
+				} else if (keys & STRIKE) {
+					hud.message('Move closer and face someone to attack.');
+				} else if (keys & EVADE) {
+					return { ...raw, buttons: raw.buttons | BUTTON.dash | BUTTON.aim };
 				}
 			}
 		}
-		if (intro && (ready() || live()) && !busy() && !options.blocked()) {
-			if (intro === 'waves') {
-				intro = undefined;
-				if (live()) autoFocus = true;
-				else exit(true);
-			} else if (ready()) {
-				const choice = intro;
-				intro = undefined;
-				start(choice === 'practice' ? PRACTICE : choice === 'counter' ? COUNTER : SPAR, 0, choice === 'sword');
-			} else {
-				// An invitation to train must never engage a live opponent.
-				intro = undefined;
-				hud.message('A wave is underway. Choose Spar when the arena is idle.');
+		if (attempt) {
+			// Leave the remainder of the input queue intact during the
+			// approach. A fast grab and throw is two distinct presses.
+			const p = people.find(p => p.id === attempt?.id);
+			const idle = { ...raw, mx: 0, my: 0, buttons: raw.buttons & BUTTON.explore };
+			if (attempt.sent !== undefined) return idle;
+			if (!p?.available || p.stumble || p.knockdown || p.distance > (attempt.retried ? 2.65 : PURSUIT + 0.4) ||
+				raw.buttons & (BUTTON.jump | BUTTON.interact)) {
+				abandon();
+				return;
 			}
+			const yaw = aim(p), dx = Math.cos(yaw), dy = Math.sin(yaw);
+			if (!(attempt.keys & GRAB) && raw.mx * dx + raw.my * dy < -62) {
+				abandon();
+				return;
+			}
+			const gap = Math.hypot(body.x - p.x, body.y - p.y);
+			const range = attempt.running ? 1.48 : attempt.retried ? 0.87 :
+				attempt.keys & GRAB ? (attempt.keys & MODIFIER ? 1.2 : 1.01) : 0.95;
+			if (gap > range && attempt.keys & STRIKE) {
+				if (approachBlocked(attempt, body, now)) {
+					abandon();
+					hud.message('Path blocked. Move around the obstacle.');
+					return walk();
+				}
+				const strength = attempt.running ? 127 : Math.min(127, 74 + 100 * (gap - range));
+				return { ...idle, mx: Math.round(dx * strength), my: Math.round(dy * strength), buttons: idle.buttons | BUTTON.aim, yaw };
+			}
+			if (installed !== options.view()) return idle;
+			attempt.sent = now;
+			attempt.until = now + 1300;
+			return fightCommand(false, p.id, attempt.keys, yaw, attempt.running);
 		}
-		hud.available(busy() || options.blocked() ? 'none' : phase, !!target);
+		const moving = walk();
+		if (moving !== raw) return moving;
 	}
 
-	return { busy, update, command, pad, state: () => round?.state };
+	function renderContact(row: FightFields, block: string, drawn: Drawn[], view: FightRenderer, seen: Set<string>) {
+		const parts = block.split('.');
+		const resident: Drawn = {
+			k: 'street/' + parts[1] + '/' + parts[2] + '/' + (row.rival - 1), kind: 'resident', walker: row.rival,
+			rx: Number(parts[1]), ry: Number(parts[2]), tier: 0,
+			x: row.x, y: row.y, z: row.z, face: row.face, vx: row.vx, vy: row.vy,
+			hp: row.hp, dead: !row.hp && !row.action && !row.knockdown && !row.stumble, mine: false, street_facing: !!row.owner,
+			stumble: installed === view ? row.stumble : 0, knockdown: installed === view ? row.knockdown : 0
+		};
+		drawn.push(resident);
+		if (!row.owner) return;
+		const index = drawn.findIndex(d => d.k === block + ':' + row.owner);
+		const owner = drawn[index];
+		if (!owner || owner.dead || owner.drive) return;
+		const dx = row.x - owner.x, dy = row.y - owner.y;
+		const gap = Math.hypot(dx, dy);
+		resident.street_ready = !row.running && !row.stumble && !row.knockdown && gap < 3.8 && row.hp > 0;
+		if (gap < 3.4 && row.hp && !owner.swing && !owner.shot && !owner.arms &&
+			(dx * Math.cos(owner.face) + dy * Math.sin(owner.face)) > 0.12 * gap) owner.street_ready = true;
+		if (!row.action || installed !== view || !row.playback.length) return;
+		const key = block + '/' + row.action;
+		seen.add(key);
+		let current = cache.get(key);
+		if (current?.row.playback !== row.playback) {
+			const state: Status = JSON.parse(view.fightFrame(key, row.playback));
+			state.health = [owner.hp, row.hp];
+			current = { row, state };
+			cache.set(key, current);
+		}
+		// Two real roots in city space. Leave prediction and the ordinary
+		// player history alone, including when someone else is watching.
+		const fight = { key, side: 0 as const, yaw: row.yaw };
+		drawn[index] = row.mobile ? { ...owner, street_free: true, fight }
+			: { ...owner, fight, x: row.px, y: row.py, z: row.pz,
+			swing: 0, vx: 0, vy: 0, combo: 0, shot: 0, defense: 0, dash: 0, arms: 0, held: false };
+		resident.fight = { key, side: 1, yaw: row.yaw };
+		if (owner.mine && block === zone) return current;
+	}
+
+	function update(drawn: Drawn[], local: Drawn | undefined, other: Map<string, FightFields[]>, now: number, dt: number) {
+		const here = pit.room() ?? '';
+		if (zone !== here) {
+			suspend();
+			locked = 0;
+			cache.clear();
+			attempt = contact = guardAction = undefined;
+			zone = here;
+		}
+		const view = options.view();
+		const clock = pit.streetSeconds();
+		const walkers = view.streetPeople(clock);
+		const rows = pit.client.authority?.replica.entities().filter(isFight).map(fightFields) ?? [];
+		if (walkers.length || rows.length || other.size) prepare();
+		const seen = new Set<string>();
+		let own: Contact | undefined;
+		for (const row of rows) own = renderContact(row, zone, drawn, view, seen) ?? own;
+		for (const [block, records] of other) {
+			for (const row of records) renderContact(row, block, drawn, view, seen);
+		}
+		for (const key of cache.keys()) if (!seen.has(key)) cache.delete(key);
+		if (own) {
+			if (contact?.row.action !== own.row.action || contact.state.event.serial !== own.state.event.serial) impact(own.state);
+			local = drawn.find(row => row.mine && row.kind === 'player') ?? local;
+			const disposition = attemptDisposition(attempt, own.row);
+			if (disposition === 'accepted') attempt = undefined;
+			else if (disposition === 'abandon') abandon();
+		}
+		if (contact?.row.action !== own?.row.action) guardAction = undefined;
+		contact = own;
+		if (tightGrip !== own?.row.action || own?.state.action[0] !== 'Clinch') tightGrip = undefined;
+		people = [];
+		near = threat = undefined;
+		me = local;
+		if (!me || me.drive || me.dead || me.airborne || pit.arrival.snapshot()?.status !== 'playable') {
+			locked = 0;
+			if (me) input.clear();
+			me = attempt = undefined;
+			hud.close();
+			return local;
+		}
+
+		for (let i = 0; i + 8 < walkers.length; i += 9) {
+			if (walkers[i] !== me.rx || walkers[i + 1] !== me.ry) continue;
+			const id = walkers[i + 2];
+			const row = rows.find(r => r.rival === id);
+			const x = row?.x ?? walkers[i + 3], y = row?.y ?? walkers[i + 4], z = row?.z ?? walkers[i + 5];
+			const hp = row?.hp ?? 100;
+			const distance = Math.hypot(x - me.x, y - me.y);
+			const hostile = !!row?.owner && row.owner === pit.hello()?.entity;
+			const available = !!walkers[i + 8] && hp > 0 && (!row?.owner || hostile) && Math.abs(me.z - z) <= 0.4;
+			const visible = distance <= 5 && view.project(me.rx * PIT_WORLD.roomSize + x, z + 1.25, me.ry * PIT_WORLD.roomSize + y).length === 2;
+			const p = { id, x, y, z, distance, hp, hostile, available, visible,
+				running: row?.running, stumble: row?.stumble, knockdown: row?.knockdown, vx: walkers[i + 6], vy: walkers[i + 7] };
+			people.push(p);
+			if (hostile && available && !p.stumble && !p.knockdown && !p.running && distance < (threat?.distance ?? 5)) threat = p;
+		}
+		if (intro && walkers.length && clock && people.length && view.view() === 'third') {
+			// The direct street link arrives at the ordinary market spawn.
+			// Face down an inhabited street once, then leave the orbit alone.
+			// Prefer someone approaching the corner over someone who is
+			// about to leave it while the last city meshes stream in.
+			const cost = (p: Pedestrian) => Math.hypot(p.x + 1.15 * p.vx - me!.x, p.y + 1.15 * p.vy - me!.y);
+			const p = people.filter(p => p.available).sort((a, b) => cost(a) - cost(b))[0];
+			if (p) {
+				shoulder = shoulderSide(p, me);
+				const offset = shoulderAngle(0.52, p.distance, 4.5, innerWidth / innerHeight);
+				view.setCamera(Math.atan2(me.y - p.y, me.x - p.x) + shoulder * offset, 1.315, 4.5);
+				intro = false;
+			}
+		}
+		near = choosePerson(people, me, forward());
+		const lock = selected();
+		if (!lock?.available || lock.distance > 10) locked = 0;
+		const target = selected();
+		const follow = target ?? (!attempt?.running && people.find(p => p.id === attempt?.id));
+		const tracking = follow && (!own || own.row.mobile) ? follow : undefined;
+		if (tracking) {
+			me.street_facing = true;
+			if (tracking.hostile && tracking.distance < 3.4 && !me.swing && !me.shot && !me.arms) me.street_ready = true;
+			me.face = Math.atan2(tracking.y - me.y, tracking.x - me.x);
+		}
+		const orbit = own && !own.row.mobile ? pairedOrbitRate(own.state.action[0], own.state.age[0]) : 0;
+		const grip = orbit ? own?.row : undefined;
+		const gap = grip ? Math.hypot(grip.x - me.x, grip.y - me.y) : tracking?.distance ?? 0;
+		if ((grip || gap > 0.4) && view.view() === 'third' && !options.blocked() && now >= manualUntil) {
+			const [yaw, pitch, zoom] = view.cameraState();
+			const offset = shoulderAngle(grip ? 0.84 : Math.min(0.72, 1.75 / gap), gap, zoom, innerWidth / innerHeight);
+			const error = grip ? gripCorrection(yaw, grip.yaw, shoulder, offset) : angle(me.face - Math.PI + shoulder * offset - yaw);
+			if (Math.abs(error) > 0.015) {
+				const limit = (grip ? orbit : 4.5) * dt;
+				const delta = Math.sign(error) * Math.min(limit, Math.abs(error) * (1 - Math.exp(-10 * dt)));
+				view.setCamera(yaw + delta, pitch, zoom);
+			}
+		}
+		const current = (own?.row.mobile && target ? target : people.find(p => p.id === (own?.row.rival ?? attempt?.id)))
+			?? target ?? threat ?? near;
+		if (!current || options.blocked()) {
+			hud.close();
+			return local;
+		}
+		if (locked || busy() || current.hostile) me.street_target = current.id;
+		// Cycling in a grip selects the next person without changing the
+		// current throw. Keep its prompts and health on the actual pair.
+		const { rx, ry } = me;
+		const marker = (person: Pedestrian): [number, number] | undefined => {
+			const point = view.streetMarker(rx, ry, person.id);
+			return point.length === 2 ? [point[0], point[1]] : undefined;
+		};
+		hud.draw({
+			device, locked: !!target, paired: !!own && !own.row.mobile,
+			hostile: current.hostile, hp: current.hp, playerHp: me.hp,
+			next: target && target !== current ? { point: marker(target), hostile: target.hostile } : undefined,
+			distance: current.distance, point: marker(current),
+			status: own?.state, armed: false, closing: !!attempt, tightGrip: tightGrip !== undefined, stumble: current.stumble, knockdown: current.knockdown,
+			running: !locked && runningToward(me, current),
+			approachingGrip: !!attempt && !!(attempt.keys & GRAB) && !(attempt.keys & MODIFIER),
+			direction: input.direction & (UP | DOWN | LEFT | RIGHT)
+		});
+		return local;
+	}
+
+	return {
+		update, command, pad, sample, movement, busy, cycling: () => ltDown,
+		defending: ownsY,
+		state: () => ({ zone, locked, near: near?.id, threat: threat?.id, approaching: attempt?.id,
+			loaded: installed === options.view(), people, mobile: contact?.row.mobile, status: contact?.state, target: contact?.row.rival })
+	};
 }

@@ -1574,3 +1574,62 @@ fn a_mount_carries_weight_from_shoes_to_knees_in_both_directions() {
         }
     }
 }
+
+#[test]
+fn street_landings_reserve_space_for_the_whole_body_on_both_casts() {
+    use game_sim::mobpit::{
+        fight::throw_space,
+        sparring::{MODIFIER, WRESTLE},
+    };
+    let bank =
+        Bank::parse(include_bytes!("../../vesper/motion/sparring/poses.bin").to_vec()).unwrap();
+    let k = player("kael");
+    let l = player("lyra");
+    for swap in [false, true] {
+        let mut rigs = [rig("kael", &k), rig("lyra", &l)];
+        if swap {
+            rigs.swap(0, 1);
+        }
+        for (keys, action) in [
+            (HEAVY, Action::Shoulder),
+            (LIGHT | UP, Action::Hip),
+            (HEAVY | UP, Action::Slam),
+            (HEAVY | DOWN, Action::Reap),
+            (LIGHT | MODIFIER, Action::Double),
+        ] {
+            let mut director = Director::default();
+            let mut bout = Bout::street(940, None, Default::default(), None);
+            let mut frames = 0;
+            for t in 0..140 {
+                let press = match t {
+                    0 => GRAB,
+                    30 => keys,
+                    _ => 0,
+                };
+                director.step(&bank, &mut bout, &rigs, [WRESTLE | press, 0]);
+                let Some(pair) = bout.exchange.filter(|e| e.action == action) else {
+                    if frames != 0 {
+                        break;
+                    }
+                    continue;
+                };
+                let center = V::Z * (f64::from(pair.center) * 0.001);
+                let local = |[x, z]: [f32; 2]| center + V::new(f64::from(x), 0., f64::from(z));
+                let poses = director.sample(&bank, &bout, &rigs, 0.);
+                for i in 0..2 {
+                    for limb in spacing::inner(&rigs[i], &poses[i]).into_iter().flatten() {
+                        for point in [limb.a, limb.point(0.5), limb.b] {
+                            let p = point.with_y(0.);
+                            assert!(throw_space(action).iter().any(|s| {
+                                let line = spacing::Capsule { a:local(s.a), b:local(s.b), radius:f64::from(s.radius) };
+                                line.closest(p).distance(p) + limb.radius <= line.radius
+                            }), "{action:?} age {} actor {i} reaches {p:?} beyond the street clearance", pair.age);
+                        }
+                    }
+                }
+                frames += 1;
+            }
+            assert!(frames > 20, "missing {action:?} samples");
+        }
+    }
+}

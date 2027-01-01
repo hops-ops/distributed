@@ -15,7 +15,7 @@ type Options = {
 	signal: AbortSignal;
 	options(): Readonly<ArmsOptions>;
 	paused(): boolean;
-	rideNearby(): boolean;
+	interactOnY(): boolean;
 	modal(): boolean;
 	current(): GunId | undefined;
 	primary(): GunId;
@@ -265,8 +265,8 @@ export function controls(o: Options) {
 			if (edge || Math.hypot(x, y) > 0.18)
 				device = /DualShock|DualSense|PlayStation|054c/i.test(pad.id) ? 'playstation' : 'xbox';
 			if (edge) o.gesture();
-			// Y boards when standing next to a ride with empty hands.
-			if (!o.modal() && pressed(3) && (o.current() || !o.rideNearby())) cycle(1);
+			// With empty hands Y can board a ride or reverse a street attack.
+			if (!o.modal() && pressed(3) && (o.current() || !o.interactOnY())) cycle(1);
 			if (!o.current()) return;
 			if (o.modal() || pressed(8) || pressed(9)) {
 				if (pressed(8) || pressed(9)) o.panel(pressed(8) ? 'bench' : 'controls');

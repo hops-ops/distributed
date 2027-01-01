@@ -323,9 +323,14 @@ sparks and sword trails.
 
 ### Open Mat
 
-For live play, follow the [arena controls](../README.md#arena-wrestling).
+For live play, follow the [street controls](../README.md#street-combat).
 The [room renderer](src/render/fight.rs) replays confirmed inputs through
 the same pose director using the actual fighters' body proportions.
+[Street transitions](src/render/avatar/street.rs) blend the full displayed
+pose, including hands, between walking and a paired action. Each actor
+keeps their city position and appearance. The [hip transition](src/locomotion/transition.rs)
+combines the actor’s heading with the pelvis rotation before interpolating.
+That keeps a sidestep from turning into a spin as another player passes.
 
 [Open Mat](http://localhost:5173/mobpit/sparring/) is a local, side-on
 practice mode for two Vesper bodies. It runs without a room or account.

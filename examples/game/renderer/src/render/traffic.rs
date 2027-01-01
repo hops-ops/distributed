@@ -151,6 +151,8 @@ pub(super) struct Street {
     models: HashMap<Key, Model>,
     suspension: HashMap<Key, Suspension>,
     pub telemetry: [f64; 32],
+    pub targets: Vec<f32>,
+    pub seconds: f64,
     seats: seats::Seating,
     pub widen: f64,
     bank: Option<Quaternion>,
@@ -189,6 +191,16 @@ impl Street {
                 .map(|lamp| lamp.cast((rx, ry), blocks.clone())),
         );
         &self.beams
+    }
+
+    // The normal weather clock observes only whole seconds. Use the room
+    // connection's subsecond clock for an approaching person or a vehicle.
+    pub(super) fn time(&self, fallback: f64) -> f64 {
+        if self.seconds.is_finite() && self.seconds > 0. {
+            self.seconds
+        } else {
+            fallback
+        }
     }
 
     pub(super) fn audio(&self, right: Vector3, packet: &mut [f32]) {
@@ -431,6 +443,11 @@ impl Inner {
         drawn: &mut Vec<Drawn>,
         elapsed_ms: f64,
     ) -> Result<(), String> {
+        self.street.targets.clear();
+        let street_time = self.street.time(self.clock.seconds);
+        // Take the authoritative exceptions out of the replication list.
+        // Rejoin them to their original appearance, route and render key.
+        let mut diverted: Vec<_> = drawn.extract_if(.., |e| e.walker != 0).collect();
         let Some((seed, rx, ry)) = self.focus else {
             return Ok(());
         };
@@ -668,11 +685,7 @@ impl Inner {
                         }
                     }
                 }
-                for &hit in room
-                    .incidents
-                    .iter()
-                    .filter(|i| i.age(self.clock.seconds) < 0.51)
-                {
+                for &hit in room.incidents.iter().filter(|i| i.age(street_time) < 0.51) {
                     let [a, b, z] = hit.at.map(f64::from);
                     self.street.acoustic.hit(
                         hit,
@@ -755,16 +768,28 @@ impl Inner {
                     continue;
                 }
                 for (i, citizen) in room.residents.iter_mut().enumerate() {
-                    let time = self.clock.seconds;
+                    let time = street_time;
                     let fall = room
                         .incidents
                         .iter()
                         .find(|hit| hit.resident(i) && time - hit.time < incident::LIFE);
+                    let slot = i as u16 + 1;
+                    let mut row = diverted
+                        .iter()
+                        .position(|e| e.walker == slot && (x, y) == (e.rx, e.ry))
+                        .map(|index| diverted.swap_remove(index));
                     let mut walk = citizen.step(
                         time,
                         &traffic,
-                        fall.is_some_and(|e| time - e.time < incident::REST),
+                        row.is_some() || fall.is_some_and(|e| time - e.time < incident::REST),
                     );
+                    if let Some(r) = &row {
+                        walk.x = r.x;
+                        walk.y = r.y;
+                        walk.vx = r.vx;
+                        walk.vy = r.vy;
+                        walk.yaw = r.face;
+                    }
                     let (mut lift, mut tumble, mut tilt) = (0., 0., None);
                     if let Some(hit) = fall {
                         let ([px, py, z], roll) = hit.tumble(time, [walk.x, walk.y]);
@@ -795,9 +820,23 @@ impl Inner {
                         continue;
                     }
                     crowd.push((
-                        distance - if known { 3. } else { 0. },
+                        distance
+                            - if row.is_some() {
+                                12.
+                            } else if known {
+                                3.
+                            } else {
+                                0.
+                            },
                         Drawn {
                             k: key,
+                            walker: if fall.is_none() { slot } else { 0 },
+                            street_facing: row.as_ref().is_some_and(|r| r.street_facing),
+                            street_ready: row.as_ref().is_some_and(|r| r.street_ready),
+                            stumble: row.as_ref().map_or(0, |r| r.stumble),
+                            knockdown: row.as_ref().map_or(0, |r| r.knockdown),
+                            fight: row.as_mut().and_then(|r| r.fight.take()),
+                            dead: row.as_ref().is_some_and(|r| r.dead),
                             kind: ActorKind::Resident,
                             avatar: (citizen.look & 1) as u8,
                             look: Some(citizen.look),
@@ -807,14 +846,14 @@ impl Inner {
                             ry: y,
                             x: walk.x,
                             y: walk.y,
-                            z: 0.018 + lift + 0.12 * tumble,
+                            z: 0.018 + row.as_ref().map_or(0., |r| r.z) + lift + 0.12 * tumble,
                             tilt,
                             tumble,
                             face: walk.yaw,
                             vx: walk.vx,
                             vy: walk.vy,
-                            hp: 100.,
-                            sidewalk: fall.is_none().then(|| {
+                            hp: row.as_ref().map_or(100., |r| r.hp),
+                            sidewalk: (row.is_none() && fall.is_none()).then(|| {
                                 let block = game_sim::grid::mix(seed, 0x51de, x, y);
                                 sidewalk::Cue::new(
                                     game_sim::grid::hash32(block ^ i as u32),
@@ -959,6 +998,78 @@ impl Inner {
                 .collect::<HashSet<_>>()
                 .len() as u32,
         ];
+        if let Some(me) = drawn
+            .iter()
+            .find(|e| e.mine && e.kind == ActorKind::Player && !e.dead && e.drive == 0)
+        {
+            // Only soften a bystander actually between the third-person
+            // camera and one of its subjects. Their shadow, traffic and
+            // interactions remain intact. Never cut away the opponent.
+            if !self.first_person && me.street_target != 0 {
+                if let Some((_, opponent)) = crowd
+                    .iter()
+                    .find(|(_, e)| (e.rx, e.ry, e.walker) == (me.rx, me.ry, me.street_target))
+                {
+                    let eye = self
+                        .gpu
+                        .scene_mut()
+                        .get(self.camera)
+                        .map_err(|e| e.to_string())?
+                        .position;
+                    let point = |r: &Drawn| {
+                        self.world(
+                            f64::from(r.rx) * f64::from(ROOM_SIZE) + f64::from(r.x),
+                            f64::from(r.z),
+                            f64::from(r.ry) * f64::from(ROOM_SIZE) + f64::from(r.y),
+                        )
+                        .to_array()
+                    };
+                    let subjects = [point(me), point(opponent)];
+                    for (_, bystander) in &mut crowd {
+                        if (bystander.rx, bystander.ry, bystander.walker)
+                            != (me.rx, me.ry, me.street_target)
+                            && bystander.fight.is_none()
+                            && !bystander.street_ready
+                        {
+                            bystander.cutaway = crate::traffic::presentation::bystander_cutaway(
+                                eye.to_array(),
+                                subjects,
+                                point(bystander),
+                            );
+                        }
+                    }
+                }
+            }
+            let from = [me.x, me.y, me.z + 1.18];
+            for (_, r) in &crowd {
+                if r.walker == 0
+                    || (r.rx, r.ry) != (me.rx, me.ry)
+                    || (me.x - r.x).hypot(me.y - r.y) > 11.
+                {
+                    continue;
+                }
+                let clear = game_sim::mobpit::fight::in_sight(
+                    PitRoomContext {
+                        seed,
+                        x: r.rx,
+                        y: r.ry,
+                    },
+                    from,
+                    [r.x, r.y, r.z + 1.18],
+                );
+                self.street.targets.extend_from_slice(&[
+                    r.rx as f32,
+                    r.ry as f32,
+                    f32::from(r.walker),
+                    r.x,
+                    r.y,
+                    r.z,
+                    r.vx,
+                    r.vy,
+                    f32::from(clear),
+                ]);
+            }
+        }
         drawn.extend(crowd.into_iter().map(|(_, e)| e));
         if let Some(env) = &mut self.environment {
             env.contacts = if active || !self.street.rubber.is_empty() {

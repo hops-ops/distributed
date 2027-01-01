@@ -139,12 +139,17 @@ test('a car crosses a live boundary and a second driver takes the parked car', {
 		// All selected residents are within 26 m, well inside the avatar
 		// detail range even from this offset camera. Check every frame across
 		// the origin change, including the first few metres in the new block.
-		await page.waitForFunction(room => {
+		const origin = await page.evaluate(() => window.mobpit.pit.streetSeconds() * 1000 - performance.now());
+		await page.waitForFunction(({ room, origin }) => {
 			const { pit, renderer } = window.mobpit;
+			// The two connections have different monotonic clocks. The
+			// pedestrian should keep walking while the new Hello is in flight.
+			const drift = pit.streetSeconds() * 1000 - performance.now() - origin;
+			if (Math.abs(drift) > 250) throw Error(`Street clock jumped by ${drift} ms at the boundary`);
 			const [, , people, , , , dressed] = renderer.streetStats();
 			if (dressed !== people) throw Error(`Lost resident rigs during a handoff (${dressed}/${people})`);
 			return pit.room() === room && pit.me()?.fields.y > -17;
-		}, north);
+		}, { room: north, origin });
 		const parked = await stopAndPark(page);
 		assert.ok(Math.abs(parked.x - 2.06) < 0.05 && parked.y < 0 && parked.y > -18);
 		assert.equal(await page.evaluate(() => window.mobpit.client.predictor.active), true);

@@ -14,6 +14,7 @@ pub struct Traffic {
     axis: [f32; 2],
     size: [f32; 2],
     motion: [f32; 2],
+    stopped_taxi: bool,
 }
 
 impl Traffic {
@@ -24,6 +25,7 @@ impl Traffic {
             axis: v.drive.axis(),
             size: [shape.half + 0.32, shape.width + 0.32],
             motion: [vx, vy],
+            stopped_taxi: v.taxi.is_some() && vx == 0. && vy == 0.,
         }
     }
 
@@ -103,7 +105,9 @@ pub fn passenger(seed: u32, handle: u16) -> Person {
 
 pub fn population(ctx: &PitRoomContext) -> Vec<Person> {
     let district = grid::mix(ctx.seed, 0xcc53, ctx.x, ctx.y);
-    let count = 10 + district % 3;
+    // Two pavement routes on each side plus all four crossings. Each
+    // route owns one of the stable pedestrian slots in the incident log.
+    let count = u32::from(super::incident::RESIDENTS);
     (0..count)
         .map(|slot| Person::new(grid::hash32(district ^ slot), slot))
         .collect()
@@ -233,6 +237,16 @@ impl Person {
         }
         if traffic.iter().any(|v| v.blocks(w, 0., ahead)) {
             1.55
+        } else if self.slot >= 8
+            && !verge
+            && traffic
+                .iter()
+                .any(|v| v.stopped_taxi && v.blocks(w, recover, 1.))
+            && !traffic.iter().any(|v| v.blocks(w, -0.85, 0.4))
+        {
+            // Step back from a cab that has stopped for us part-way
+            // through its turn, but only with a clear path behind us.
+            -0.85
         } else {
             0.
         }
@@ -350,7 +364,7 @@ mod tests {
         };
         let people = population(&ctx);
         assert_eq!(people, population(&ctx));
-        assert!(people.len() >= 10);
+        assert_eq!(people.len(), 12);
         let mut outfits = std::collections::HashSet::new();
         for p in people {
             assert!(allowed(p.look, p.gear, 0));

@@ -1,7 +1,9 @@
-//! Paired combat for the arena and Open Mat at 30 Hz. All distances are in millimetres.
+//! Paired combat for the street and Open Mat at 30 Hz. All distances are in millimetres.
 //! Inputs describe intent. The simulation owns reach, interruptions, damage
 //! and who gets up on which side. No render frame or animation file can hit.
+mod clothesline;
 mod opponent;
+pub use clothesline::Clothesline;
 mod positions;
 mod specs;
 pub use specs::{ActionSpec, Animation, Effect, Equipment, GuardEffect, HandPose, Ik, Movement};
@@ -88,6 +90,7 @@ pub enum Action {
     Bash,
     Whip,
     Mount,
+    Clothesline,
 }
 
 impl Action {
@@ -490,6 +493,14 @@ impl Exchange {
     }
 }
 
+/// Only the resident remembers repeated techniques. The player can move
+/// on to someone new without the whole street knowing their last move.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct StreetMemory {
+    pub responses: u16,
+    last_throw: Option<(Action, u8)>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, bitcode::Encode, bitcode::Decode)]
 pub struct Bout {
     pub mode: Mode,
@@ -497,6 +508,7 @@ pub struct Bout {
     pub tick: u32,
     pub players: [Fighter; 2],
     pub exchange: Option<Exchange>,
+    pub run: Option<Clothesline>,
     pub feedback: Feedback,
     pub winner: Option<usize>,
     /// Whole simulation ticks remaining in the contact pause.
@@ -510,6 +522,7 @@ impl Bout {
     /// Reject out-of-domain positions, roles and clocks before indexing.
     pub(super) fn valid_checkpoint(&self) -> bool {
         self.mode != Mode::Versus
+            && self.run.is_none_or(Clothesline::valid)
             && self.feedback.who < 2
             && self.feedback.tick <= self.tick
             && self.winner.is_none_or(|who| who < 2)
@@ -535,6 +548,7 @@ impl Bout {
                 ..Fighter::default()
             }),
             exchange: None,
+            run: None,
             feedback: Feedback::default(),
             winner: None,
             hit_stop: 0,
@@ -551,13 +565,95 @@ impl Bout {
         bout
     }
 
+    /// Start one close contact in the street. Free movement between
+    /// contacts belongs to the world. Preserve the time left on a combo
+    /// and defensive cooldowns across a step away or a change of target.
+    pub fn street(
+        gap: i32,
+        reply: Option<Action>,
+        memory: StreetMemory,
+        recent: Option<(Fighter, u8)>,
+    ) -> Self {
+        let mut b = Self::new(Mode::Arena);
+        let half = (gap / 2).clamp(SPACE / 2, EDGE);
+        b.players[0].x = -half;
+        b.players[1].x = half;
+        b.opponent.street = true;
+        b.opponent.plan = usize::from(memory.responses.wrapping_add(u16::from(reply.is_some())));
+        b.opponent.last_throw = memory.last_throw;
+        if let Some((prev, elapsed)) = recent {
+            let me = &mut b.players[0];
+            me.expiry = prev.expiry.saturating_sub(elapsed);
+            if me.expiry > 0 {
+                me.chain = prev.chain;
+            }
+            me.cooldown = prev.cooldown.saturating_sub(elapsed);
+            me.slip_delay = prev.slip_delay.saturating_sub(elapsed);
+        }
+        if let Some(a) = reply {
+            b.players[1].start(a);
+        }
+        b
+    }
+
+    /// The city has checked the approach, velocity and landing space.
+    pub fn running_strike(&mut self, pass: Clothesline) {
+        self.run = Some(pass);
+        self.players[0].start(Action::Clothesline);
+    }
+
+    /// A throw can be legal in a grip but have no safe landing on this
+    /// street. Refuse it before the first lift. Keep the expired button
+    /// edge and the original clock so the same input cannot retry forever.
+    pub fn retain_street_grip(&mut self, previous: Option<Exchange>) -> bool {
+        let (Some(mut grip), Some(next)) = (previous, self.exchange) else {
+            return false;
+        };
+        if !self.opponent.street
+            || grip.lead != 0
+            || grip.action != Action::Clinch
+            || next.age != 0
+            || !matches!(
+                next.action,
+                Action::Shoulder | Action::Hip | Action::Double | Action::Slam | Action::Reap
+            )
+        {
+            return false;
+        }
+        // enter() has already consumed and cleared the queued choice.
+        grip.age += 1;
+        for p in &mut self.players {
+            p.action = Action::Clinch;
+            p.age = grip.age;
+        }
+        self.exchange = Some(grip);
+        true
+    }
+
+    pub fn street_memory(&self) -> StreetMemory {
+        StreetMemory {
+            responses: self.opponent.plan as u16,
+            last_throw: self.opponent.last_throw,
+        }
+    }
+
+    /// The player moved clear during the street windup. Keep the attack
+    /// and its recovery visible, but never collide with the old position.
+    pub fn missed_in_world(&mut self) {
+        let incoming = self.players[1].action;
+        if self.opponent.street && !self.players[1].resolved && incoming.contact().is_some() {
+            self.players[1].resolved = true;
+            self.report(1, ResultKind::Missed, incoming, 0);
+        }
+    }
+
     /// Give a live-room challenger time for their initial approach.
     pub fn delay_partner(&mut self, ticks: u16) {
         self.opponent.delay = ticks;
     }
 
     /// Extent of the current pair, including their landing during a
-    /// throw. Room collision uses this to keep other raiders off the mat.
+    /// throw. Street bystanders use this to keep clear of the landing.
     pub fn occupied(&self) -> [i32; 2] {
         let [a, b] = self.players.map(|p| p.x);
         let mut span = [a.min(b), a.max(b)];
@@ -712,8 +808,8 @@ impl Bout {
             .then_some(top.grapple_queue & GRAB != 0)
     }
 
-    /// Sparring deducts health inside the bout. A wave instead uses the
-    /// actual raider's health in the room, which confirms its own knockout.
+    /// Practice tracks health inside the bout. In the city the room
+    /// owns the pedestrian's health and confirms the knockout.
     pub fn spar_loser(&self) -> Option<usize> {
         if self.mode == Mode::Spar {
             self.players.iter().position(|p| p.health == 0)

@@ -3,6 +3,7 @@
 //! cross the receiver without a 180-degree flip halfway through the clip.
 mod armed;
 mod bank;
+pub(crate) mod clothesline;
 mod contact;
 mod knockout;
 mod leg_grip;
@@ -10,6 +11,7 @@ mod outfit;
 use outfit::fit_outfits;
 mod shield;
 mod spacing;
+pub(crate) mod stumble;
 mod support;
 mod trajectory;
 mod whip;

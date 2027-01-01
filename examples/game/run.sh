@@ -41,7 +41,7 @@ SVELTEKIT="$HERE/sveltekit"
 BIN="$SERVER/target/debug/game-demos"
 SERVICE_BIN="$SERVER/target/debug/mobpit-service"
 CELLS="$HERE/cells"
-DEMOS=(mobpit leaderboard sparring)
+DEMOS=(mobpit leaderboard street sparring)
 export MOBPIT_DATA_DIR="${MOBPIT_DATA_DIR:-$HERE/.data/mobpit}"
 # Game surfaces with a generated client (`game_demos::<surface>::game_surface`);
 # the leaderboard page uses Mob Pit's.
@@ -219,9 +219,9 @@ wasm_for() {
 		--out "$CLIENT/src/generated/$2" >/dev/null
 }
 
-# The ordinary demos can run without the WebGPU renderer. Sparring uses
+# The ordinary demos can run without the WebGPU renderer. Street combat uses
 # both the paired director and the shared simulation compiled into it.
-ensure_arena_renderer() {
+ensure_street_renderer() {
 	local renderer="$HERE/renderer" built="$CLIENT/public/mobpit-renderer"
 	local wasm="$built/mobpit_renderer_bg.wasm"
 	if [[ ! -s "$wasm" || ! -s "$built/mobpit_renderer.js" || ! -s "$built/vesper/vesper-v3.zst" ||
@@ -259,9 +259,9 @@ run_leaderboard() {
 	local client_port="${GAME_DEMOS_CLIENT_PORT:-5173}" page="$demo/"
 	ensure_sdk
 	ensure_client
-	if [[ "$demo" == sparring ]]; then
-		ensure_arena_renderer
-		page='mobpit/webgpu/?fight=spar&world=habitats&weather=clear&hour=16'
+	if [[ "$demo" == street || "$demo" == sparring ]]; then
+		ensure_street_renderer
+		page='mobpit/webgpu/?fight=street&world=habitats&weather=clear&hour=16'
 	fi
 	ensure_server
 	ensure_generated

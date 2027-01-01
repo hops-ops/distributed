@@ -6,26 +6,82 @@ use super::{
     PitInput,
 };
 
-pub const LIVE: i8 = 1;
-pub const SPAR: i8 = 2;
-pub const PRACTICE: i8 = 3;
-pub const COUNTER: i8 = 4;
-pub const LEAVE: i8 = 5;
+/// After a street whip the lead is free once the wrist opens. The
+/// receiver takes several more strides before bracing on the pavement.
+pub const WHIP_RELEASE: u16 = 26;
+pub const STUMBLE_TICKS: u8 = 46;
+pub const KNOCKDOWN_TICKS: u8 = 53;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// A swept circle in the thrower's local [left, forward] plane, in
+/// metres from the middle of the grip. The two roots alone miss the
+/// receiver's feet rotating sideways in a slam and behind in a toss.
+pub struct Clearance {
+    pub a: [f32; 2],
+    pub b: [f32; 2],
+    pub radius: f32,
+}
+
+const fn sweep(a: [f32; 2], b: [f32; 2], radius: f32) -> Clearance {
+    Clearance { a, b, radius }
+}
+
+/// Fitted to the swept Vesper limbs on both casts. The renderer test
+/// checks these bounds against the motion bank whenever a pose changes.
+pub fn throw_space(action: super::sparring::Action) -> &'static [Clearance] {
+    use super::sparring::Action::*;
+    const TOSS: [Clearance; 2] = [
+        sweep([0.03, -0.38], [0.03, 0.68], 0.63),
+        sweep([-0.26, -1.35], [-0.21, -0.56], 0.74),
+    ];
+    const SLAM: [Clearance; 2] = [
+        sweep([0.03, -0.20], [0., 0.58], 0.76),
+        sweep([-0.92, 0.], [-0.82, 0.38], 0.58),
+    ];
+    const REAP: [Clearance; 1] = [sweep([0.04, -0.13], [0.06, 0.80], 0.85)];
+    const DOUBLE: [Clearance; 2] = [
+        sweep([0., -0.35], [0., 0.98], 0.64),
+        sweep([0., 1.35], [0., 1.99], 0.83),
+    ];
+    match action {
+        Shoulder | Hip => &TOSS,
+        Slam => &SLAM,
+        Reap => &REAP,
+        Double => &DOUBLE,
+        _ => &[],
+    }
+}
+
+/// Client focus must respect the same walls, parked cars and shops as
+/// walking. The authority checks the complete path again on contact.
+pub fn in_sight(context: super::PitRoomContext, from: [f32; 3], to: [f32; 3]) -> bool {
+    let delta = std::array::from_fn(|i| to[i] - from[i]);
+    let distance = delta.iter().map(|v| v * v).sum::<f32>().sqrt();
+    distance < 0.01
+        || super::among_solids(context, |solids| {
+            let mask = super::LAYER_SOLID
+                | super::LAYER_PIECE
+                | super::LAYER_FIXTURE
+                | super::LAYER_PARKED
+                | super::LAYER_SOIL;
+            solids
+                .raycast(&super::Ray::new(from, delta, distance).mask(mask))
+                .is_none()
+        })
+}
+
+/// Only an attempt names a pedestrian. Subsequent input names the
+/// short-lived action, so a delayed throw cannot affect a new target.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Command {
-    Start {
+    Attempt {
         target: u16,
-        mode: Mode,
-        armed: bool,
         keys: u16,
+        running: bool,
     },
     Play {
-        round: u16,
+        action: u16,
         keys: u16,
-    },
-    Leave {
-        round: u16,
+        yaw: f32,
     },
 }
 
@@ -37,28 +93,35 @@ impl PitInput {
     }
 
     pub fn fight(self) -> Option<Command> {
+        use super::sparring::{EVADE, GRAB, GUARD, HEAVY, LIGHT};
         let keys = self.shot;
         let id = self.delay_ms;
-        if !self.fight_frame() || keys & !INPUT_MASK != 0 || !matches!(self.my, 0 | 1) {
+        if !self.fight_frame()
+            || self.my != 0
+            || id == 0
+            || keys & !INPUT_MASK != 0
+            || !self.yaw.is_finite()
+        {
             return None;
         }
-        let mode = match self.mx {
-            0 if id != 0 && self.my == 0 => return Some(Command::Play { round: id, keys }),
-            LEAVE if id != 0 && keys == 0 && self.my == 0 => {
-                return Some(Command::Leave { round: id })
-            }
-            LIVE if id != 0 => Mode::Arena,
-            SPAR if id == 0 => Mode::Spar,
-            PRACTICE if id == 0 => Mode::Practice,
-            COUNTER if id == 0 => Mode::Counter,
-            _ => return None,
-        };
-        Some(Command::Start {
-            target: id,
-            mode,
-            armed: self.my == 1,
-            keys,
-        })
+        match self.mx {
+            0 if keys & (LIGHT | HEAVY | GRAB | GUARD | EVADE) != 0 => Some(Command::Attempt {
+                target: id,
+                keys,
+                running: false,
+            }),
+            2 if keys == LIGHT => Some(Command::Attempt {
+                target: id,
+                keys,
+                running: true,
+            }),
+            1 => Some(Command::Play {
+                action: id,
+                keys,
+                yaw: self.yaw,
+            }),
+            _ => None,
+        }
     }
 }
 
@@ -151,25 +214,28 @@ mod tests {
     fn exclusively_claims_fight_frames_even_when_malformed() {
         let frame = PitInput {
             buttons: PitInput::BED_ONE | PitInput::BED_TWO | PitInput::AIM | PitInput::NO_COMP,
-            mx: LIVE,
+            mx: 0,
             delay_ms: 21,
             shot: LIGHT,
             ..Default::default()
         };
         assert_eq!(
             frame.fight(),
-            Some(Command::Start {
+            Some(Command::Attempt {
                 target: 21,
-                mode: Mode::Arena,
-                armed: false,
-                keys: LIGHT
+                keys: LIGHT,
+                running: false
             })
         );
         assert!(!frame.ready() && frame.companion().is_none() && frame.fitting().is_none());
         assert!(frame.firearm().is_none() && frame.sowing().is_none() && !frame.guard());
         for other in [
             PitInput { mx: 8, ..frame },
-            PitInput { mx: SPAR, ..frame },
+            PitInput { shot: UP, ..frame },
+            PitInput {
+                yaw: f32::NAN,
+                ..frame
+            },
             PitInput { my: -1, ..frame },
             PitInput {
                 shot: 1 << 14,

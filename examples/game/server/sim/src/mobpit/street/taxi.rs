@@ -504,6 +504,72 @@ mod tests {
     }
 
     #[test]
+    fn a_turning_taxi_and_a_walker_do_not_wait_for_one_another_forever() {
+        use crate::mobpit::street::crowd::{population, Traffic};
+        let mut room = block(0, 0);
+        assert!(room.start_taxi());
+        let motors: Vec<_> = room
+            .parking
+            .0
+            .iter()
+            .copied()
+            .filter(|v| v.taxi.is_none())
+            .collect();
+        // Phase the full market crowd so people reach the front, side
+        // and tail of the cab during the turn on different laps.
+        for offset in [0, 1, 18, 20, 21, 23, 27] {
+            let mut people = population(&PitRoomContext {
+                x: 20,
+                y: -60,
+                seed: DEFAULT_SEED,
+            });
+            let mut car = cab(&room);
+            let mut stops = 0;
+            let mut waiting = 0;
+            for tick in 1..=1650 {
+                let traffic: Vec<_> = motors
+                    .iter()
+                    .chain([&car])
+                    .map(|&v| {
+                        let [vx, vy] = v.road_velocity();
+                        Traffic::new(v, vx, vy)
+                    })
+                    .collect();
+                let now = 1_798_792_300.0 + 3.37 * f64::from(offset) + f64::from(tick) / 30.;
+                let walkers: Vec<_> = people
+                    .iter_mut()
+                    .map(|person| {
+                        let w = person.walk(now, &traffic);
+                        Walker {
+                            at: [w.x, w.y],
+                            velocity: [w.vx, w.vy],
+                        }
+                    })
+                    .collect();
+                if tick % 3 != 0 {
+                    continue;
+                }
+                let taxi = car.taxi.unwrap();
+                let next = taxi.next(car, &walkers, &motors, false);
+                if next.dwell > 20 && taxi.dwell == 0 {
+                    stops += 1;
+                }
+                waiting = if next.along == taxi.along {
+                    waiting + 1
+                } else {
+                    0
+                };
+                assert!(
+                    waiting < 100,
+                    "cab stuck at {taxi:?}, clock offset {offset}"
+                );
+                car = next.pose(car);
+            }
+            assert!(stops >= 3, "only {stops} stops, clock offset {offset}");
+        }
+    }
+
+    #[test]
     fn taxi_yields_to_a_pedestrian_and_keeps_the_door_clear() {
         let mut room = block(0, 0);
         assert!(room.start_taxi());

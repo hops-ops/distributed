@@ -180,10 +180,6 @@ impl Encounter {
         }
     }
 
-    pub fn practice_open(&self) -> bool {
-        self.arena && !self.run.running()
-    }
-
     /// A wave is in the room: its mobs come for anyone, anywhere in it.
     pub fn hunting(&self) -> bool {
         self.arena && self.run.phase == Phase::Active
@@ -337,9 +333,7 @@ impl MobPit {
         let mut stood = BTreeMap::new();
         for (id, x, y) in &fighters {
             let before = self.encounter.rune.get(id).copied().unwrap_or(0);
-            let ticks = if self.fights.engaged(*id) {
-                SPENT
-            } else if dist((*x, *y), rules::RUNE) <= rules::RUNE_RADIUS {
+            let ticks = if dist((*x, *y), rules::RUNE) <= rules::RUNE_RADIUS {
                 before.saturating_add(1)
             } else {
                 0

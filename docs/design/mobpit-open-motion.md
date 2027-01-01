@@ -1,60 +1,94 @@
 # Open motion for Mob Pit
 
-[Arena wrestling](../../examples/game/README.md#arena-wrestling) uses
-paired Vesper motion in a Mob Pit room. For repeatable input drills,
+[Street combat](../../examples/game/README.md#street-combat) uses
+paired Vesper motion with pedestrians in Coppercross. For repeatable input drills,
 open [Open Mat](../../examples/game/renderer/README.md#open-mat). Start with a [double-leg](http://localhost:5173/mobpit/sparring/?move=shot),
 then try the [sprawl](http://localhost:5173/mobpit/sparring/?move=sprawl)
 and [bridge](http://localhost:5173/mobpit/sparring/?move=bridge) from
 the other side. All three start from the same attack. Changing the
 defender's input changes the outcome.
 
-## Arena combat
+## Street combat
 
-[Enter the arena](http://localhost:5173/mobpit/webgpu/?fight=spar) for
-a CPU bout using the character, outfit and world of the WebGPU game.
-The signed-in destination is `/pit?fight=spar`. A practice partner never
-awards XP. In a wave the opponent is a living raider, and other threats
-remain active. Human opponents are local to Open Mat.
+[Visit Coppercross](http://localhost:5173/mobpit/webgpu/?fight=street) or
+use the city link from the game map. The signed-in destination is
+`/pit?fight=street`. Focus, movement and combat are independent. The
+camera follows your character while you walk, fight and leave. The
+standalone lab below has its own camera and practice partners.
 
-- The [input adapter](../../examples/game/client/src/mobpit/sparring/field-input.ts)
-  follows Meridian's street wrestling controls. A grab opens the move
-  choices, including directional throws, a second grab to whip and a
-  modified attack to take the fight to the ground. The first follow-up
-  keeps its direction across the approach and grip. On a body slam or
-  outer reap, a fresh grab on landing continues into top control. The
-  defender can bridge before a queued punch lands. Each unarmed strike
-  requires a fresh press. No commercial clips are required.
+- Each [resident](../../examples/game/server/sim/src/mobpit/street/crowd.rs)
+  has a stable route, clothes and build. A server clock origin keeps
+  moving targets aligned with the room between weather reports.
+  When crossing blocks, the [client](../../examples/game/client/src/mobpit/client.ts)
+  advances the last confirmed clock until it has both a greeting and
+  a timing sample from the new room.
+  [Traffic](../../examples/game/renderer/src/render/traffic.rs) supplies
+  the visible actors and checks line of sight. A resident who leaves a
+  route for a fight keeps the same skeleton. Their usual route waits.
+- [Focus](../../examples/game/client/src/mobpit/sparring/street-focus.ts)
+  picks someone within 5 m and releases past 10 m. It also works during
+  pursuit. [Street input](../../examples/game/client/src/mobpit/sparring/field.ts)
+  turns an unfocused strike or grab toward the stick or camera. Closing
+  distance uses ordinary movement. A fresh follow-up keeps its original
+  direction across the approach. Releasing focus cancels a pending
+  approach and its queued throw. For a whip or sideways throw, the
+  client sends a heading and the room chooses a clear landing.
+  If a turn hides the other person behind the player, the third-person
+  camera eases toward the nearer shoulder once the pair finishes turning.
+  Moving the camera by hand takes priority. Cycling during a grip
+  [marks the next person](../../examples/game/client/src/mobpit/sparring/field-hud.ts)
+  while the current opponent keeps their health bar through release.
 - The [room](../../examples/game/server/rooms/src/zone/fight.rs) checks
-  ground, clearance, distance, equipment and ownership before admitting
-  the pair. It advances at 30 Hz. Only the room applies damage, through
-  normal player and mob health. A stale command cannot drive a rematch.
-  If the connection goes quiet, held input expires before the claim does.
-  One unclaimed raider can attack the flank. The others keep their
-  distance. A throw prevents new wind-ups until the fighters recover,
-  without cancelling swings that the player already saw.
-- The [input history](../../examples/game/server/sim/src/mobpit/fight.rs)
-  carries a checkpoint plus up to ten accepted commands. It travels with
-  the two identities, their origin, heading and round. A late viewer can
-  replay both roles from one row. The [client](../../examples/game/client/src/mobpit/sparring/field.ts)
-  uses the latest confirmed timing for prompts.
-- The [room renderer](../../examples/game/renderer/src/render/fight.rs)
-  feeds the pair into the same Vesper director as Open Mat, including
-  grips, foot plants, joint limits and the [Irish whip](../../examples/game/renderer/src/sparring/whip.rs).
-  A standing reversal has nine ticks. An unarmed hit holds both poses
-  for one to four ticks according to damage. The simulation keeps a
-  tapped input through impact and scores contact once. The CPU can
-  reverse a third identical throw after seeing its wind-up. Practice
-  stays passive.
-- The [outfit pass](../../examples/game/renderer/src/sparring/outfit.rs)
-  compensates for height and build when aligning knuckles and planted
-  feet. It uses a separate path at 240 Hz so fitting never changes the
-  reference pose for the next action. The room marks a lethal contact
-  once. A standing raider falls after the pause. A raider who has
-  already landed in a throw stays down through the next target change.
-  When another target is available, the client keeps the final pair in
-  view for up to 300 ms while the room confirms the new claim. In a
-  scored spar either fighter can lose. At zero health, attacks stop and
-  the fall and recovery play out before the result freezes.
+  reach, [footing](../../examples/game/server/rooms/src/zone/fight/footing.rs)
+  and ownership, then runs the [action](../../examples/game/server/rooms/src/zone/fight/motion.rs)
+  at 30 Hz. A player can move clear of a windup. A timely press reverses
+  it. During a grip both fighters move on the same clock. A swept check
+  covers their feet, the lifted body, vehicles and the landing. Players
+  who throw on the same tick reserve space in turn, including the path
+  of the lifted body. A blocked throw can pivot to a clear angle. If
+  the landing is obstructed but the grip is safe, its clock keeps running
+  for a second choice. A fresh checkpoint prevents observers from seeing
+  a rejected lift. Nearby [bystanders](../../examples/game/server/rooms/src/zone/fight/crowd.rs)
+  step out of the way. Traffic still sees the people who left their route.
+  A walker also makes room for a player moving along the sidewalk.
+- Both grapple buttons take neutral, forward, back, left and right input.
+  A sideways throw pivots the grip around the pair before the landing.
+  A [whipped pedestrian](../../examples/game/server/rooms/src/zone/fight/runout.rs)
+  leaves the grip, runs about six metres in open space, then
+  [catches the fall](../../examples/game/renderer/src/sparring/stumble.rs).
+  The room checks braking distance against walls and traffic on every step.
+- An unfocused running light strike can become a
+  [clothesline](../../examples/game/server/sim/src/mobpit/sparring/clothesline.rs).
+  The room checks incoming velocity, passing space and fall clearance.
+  The [running pose](../../examples/game/renderer/src/sparring/clothesline.rs)
+  follows the same curved path on both sides. Someone coming toward the
+  runner falls on their back. An overtaken walker keeps facing down the
+  street and catches the fall on their hands. The player can run through
+  while the pedestrian falls and gets up independently.
+- The [history](../../examples/game/server/sim/src/mobpit/fight.rs) sends
+  one checkpoint plus up to ten accepted inputs for the current action.
+  A viewer joining mid-throw can reconstruct both poses. An old input
+  cannot take over another action. A standing reversal has nine ticks.
+  Impact pauses both poses for one to four ticks and retains fresh input.
+- The [renderer](../../examples/game/renderer/src/render/fight.rs) fits
+  the poses to actual city roots through the same Vesper director as
+  Open Mat, including grips, foot plants, joint limits and the
+  [Irish whip](../../examples/game/renderer/src/sparring/whip.rs).
+  [Transitions](../../examples/game/renderer/src/render/avatar/street.rs)
+  blend from the displayed pose, including the fingers and twist bones.
+  The [pelvis](../../examples/game/renderer/src/locomotion/transition.rs)
+  turns from its last displayed orientation each frame. A pedestrian
+  facing away gets up to 225 ms to turn into a grip. A small adjustment
+  still takes 110 ms. The focus marker follows the rendered torso during
+  a fall.
+  The [outfit pass](../../examples/game/renderer/src/sparring/outfit.rs)
+  handles differences in build and height.
+- A person can chase you after you release focus or pick a new target.
+  The room applies damage to your normal health and tracks each
+  pedestrian separately. Each remembers repeated throws and can counter
+  the third attempt. Downed pedestrians recover. A disengaged
+  pedestrian walks back to their route. No wave kills, XP or drops are
+  awarded. Street wrestling is unarmed and only targets NPCs.
 
 ## Open Mat controls
 
@@ -62,7 +96,7 @@ The mat is flat. Movement is along one axis. The fighters face each
 other and can switch sides during an exchange. The [rules](../../examples/game/server/sim/src/mobpit/sparring.rs)
 run at 30 Hz in the browser. Practice and counter drills never deplete
 health. CPU and same-device bouts score damage and end the round.
-Outside a focused arena exchange, [room melee](../../examples/game/renderer/README.md#melee-combat)
+Outside a street action, [room melee](../../examples/game/renderer/README.md#melee-combat)
 uses its own free movement and controls.
 
 Move with **A / D**. High and low are **W** and **S**. A plus means
@@ -104,7 +138,7 @@ inputs from the start. **Swap** preserves the selected tick.
 
 The [packer](../../examples/game/renderer/vesper/motion/sparring/pack.mjs)
 reads pinned public inputs and writes a separate motion bank. Open Mat
-and the game load it on demand for a bout. The [input digests](../../examples/game/renderer/vesper/motion/sparring/inputs.json)
+and the game load it on demand. The [input digests](../../examples/game/renderer/vesper/motion/sparring/inputs.json)
 and [clip list](../../examples/game/renderer/vesper/motion/sparring/sources.json)
 record revision, roles, frame cuts, rates, terms and output hash. One
 take can serve several techniques. A demo replays controller inputs,
@@ -194,7 +228,7 @@ The simulation measures fighter separation. The
 hilt and blade together, fits the wrist and elbow, and limits the blade's
 travel against the raised shield and approximate body surfaces. These checks
 do not cover every triangle of clothing and gear. Equipment comes from Vesper.
-The same weapon solver runs for armed arena exchanges.
+Armed drills stay in the lab. Street wrestling uses the unarmed set.
 
 ## Preview equipment
 
@@ -244,7 +278,7 @@ and explicit permission for any newly commissioned work.
    halfway into a grip. A jump cut into a submission breaks the defender's
    ability to read the move.
 2. **Extend room play to consenting players.** The current room pairs
-   one player with a partner or a raider. Before supporting two players,
+   a player with one pedestrian at a time. Before supporting two players,
    require mutual acceptance, arbitrate simultaneous grabs and supply
    independent inputs from both connections. Test death, disconnect,
    departure and replay from each seat.
@@ -266,7 +300,7 @@ With the client dependencies and Playwright Chromium installed, run from the rep
 
 ```sh
 (cd examples/game/server && cargo test --locked -p game_sim --lib mobpit)
-(cd examples/game/server && cargo test --locked -p mobpit_rooms --test encounter wrestling)
+(cd examples/game/server && cargo test --locked -p mobpit_rooms --test street)
 (cd examples/game/client && node --test tests/mobpit-fight-input.test.mjs)
 (cd examples/game/renderer && cargo test --locked --lib sparring)
 (cd examples/game/client && node --test tests/mobpit-sparring-browser.mjs)
@@ -275,7 +309,7 @@ With the client dependencies and Playwright Chromium installed, run from the rep
 (cd examples/game/client && node scripts/judge-mat.mjs --ticks cleave:28,shot:22,slam:74.125)
 ```
 
-The audit replays [the arena key sequences](../../examples/game/client/scripts/arena-programs.mjs)
+The audit replays [the wrestling key sequences](../../examples/game/client/scripts/arena-programs.mjs)
 through the game controller. It covers both directions of the whip, early
 throw choices, both mount entries, a reversal, a contested bridge, striking and a feint.
 Open the HTML report beside the audit JSON to locate the worst samples
@@ -284,10 +318,11 @@ covers frame selection, replaying inputs from freeplay and interpreting
 the separate findings on unprocessed motion.
 
 The Open Mat browser test starts Vite and needs no game services.
-For an actual arena bout, follow the [browser setup](../../examples/game/README.md#signed-in-rendering)
+For a live street fight, follow the [browser setup](../../examples/game/README.md#signed-in-rendering)
 and run `node --test tests/mobpit-fight-browser.mjs` in the game client
 with `CELLD_BIN`, `GAME_DEMOS_BIN` and `CELLD_ESBUILD` set. This exercises
-the room, a late spectator, a standard gamepad mapping and a wave kill.
+the room, a second player, keyboard and pad input, recovery from a failed
+load, a target switch, a whip and evasion by moving out of range.
 Set `MOBPIT_WEBGPU_SWIFTSHADER=1` for software WebGPU. Scrub the demo
 timelines across the impact, switch bodies, then play the same sequence
 manually. Confirm that a miss, block or reversal changes both the

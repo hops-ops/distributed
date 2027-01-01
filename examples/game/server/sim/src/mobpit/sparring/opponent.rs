@@ -6,11 +6,14 @@ use super::{
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, bitcode::Encode, bitcode::Decode)]
 pub(super) struct Opponent {
-    plan: usize,
+    pub(super) plan: usize,
+    /// Pursuit and initiation are owned by the city, even when the gap
+    /// would ordinarily prompt the sparring AI to step forward.
+    pub(super) street: bool,
     pub(super) delay: u16,
     active: u16,
     held: u16,
-    last_throw: Option<(Action, u8)>,
+    pub(super) last_throw: Option<(Action, u8)>,
 }
 
 impl Opponent {
@@ -70,6 +73,9 @@ impl Opponent {
                     self.last_throw = wrestling.then_some((p.action, count));
                 }
             }
+            return 0;
+        }
+        if self.street {
             return 0;
         }
         let [them, me] = players;

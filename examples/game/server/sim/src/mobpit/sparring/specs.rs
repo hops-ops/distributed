@@ -207,6 +207,13 @@ pub(super) fn for_action(action: Action, armed: bool) -> ActionSpec {
         Jab => ActionSpec::attack(14, 7, 1190, 7, Hit),
         Cross => ActionSpec::attack(15, 8, 1190, 9, Hit),
         Hook => ActionSpec::attack(20, 9, 1100, 13, Hit),
+        Clothesline => ActionSpec::attack(
+            super::Clothesline::RELEASE + 1,
+            super::Clothesline::CONTACT,
+            i32::from(super::Clothesline::MAX_GAP),
+            18,
+            Stagger,
+        ),
         Uppercut => ActionSpec::attack(26, 14, 1060, 16, Hit),
         BodyShot => ActionSpec::attack(25, 11, 1060, 11, Fold),
         Fold => ActionSpec {

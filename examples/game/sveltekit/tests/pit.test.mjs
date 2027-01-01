@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
 import { chromium } from 'playwright';
-import { AIRFIELD_ZONE, ARENA, KIND } from '../src/lib/generated/mobpit/index.ts';
+import { AIRFIELD_ZONE, KIND } from '../src/lib/generated/mobpit/index.ts';
 
 import { RANGE_ZONE } from '../../client/src/mobpit/arms/yard-site.ts';
 import { webGpuArgs } from '../../client/tests/helpers/webgpu-launch.mjs';
@@ -251,6 +251,9 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 			await probe.waitForURL(`${ORIGIN}/${query}`);
 			assert.equal(await probe.locator('input[name=redirectTo]').first().inputValue(), '/pit' + query);
 		}
+		await probe.goto(`${ORIGIN}/pit?fight=street&zone=pit.9.9&name=guest`);
+		await probe.waitForURL(`${ORIGIN}/?city=1`);
+		assert.equal(await probe.locator('input[name=redirectTo]').first().inputValue(), '/pit?city=1');
 		await probe.getByText('Game files ready').waitFor();
 		await probe.fill('#name', 'River');
 		await deploy(probe, false);
@@ -609,16 +612,44 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 					arm.training.place === 'field' && arm.weapon === weapon && (arm.arms & 15) !== 0;
 			}, primary, { ...tick, timeout: 90_000 });
 
-			// A named sparring visit uses the authenticated character. Neither
-			// a guest identity nor an arbitrary room can be smuggled into it.
-			await bob.goto(`${ORIGIN}/pit?fight=practice&zone=pit.9.9&name=guest`, { waitUntil: 'commit' });
-			await bob.waitForFunction(() => window.mobpit?.fight?.()?.mode === 0, null, { ...tick, timeout: 90_000 });
-			assert.equal(await bob.evaluate(() => window.mobpit.pit.room()), ARENA.nearest);
+			// A street visit is a trip to the city as the authenticated
+			// character. A guest name and an arbitrary zone cannot override it.
+			await bob.goto(`${ORIGIN}/pit?fight=street&zone=pit.9.9&name=guest`, { waitUntil: 'commit' });
+			await bob.waitForFunction(() => {
+				const s = window.mobpit?.fight?.();
+				return s?.loaded && s.people.length && window.mobpit.pit.arrival.snapshot()?.status === 'playable';
+			}, null, { ...tick, timeout: 90_000 });
+			assert.equal(await bob.evaluate(() => window.mobpit.pit.room()), 'pit.20.-60');
 			assert.equal(await bob.evaluate(() => window.mobpit.api.last), undefined);
 			assert.equal(await bob.textContent('[data-testid=user]'), 'bob');
-			await bob.keyboard.press('l');
-			await bob.keyboard.press('k');
-			await bob.waitForFunction(() => window.mobpit.fight()?.action[0] === 'Shoulder', null, tick);
+			assert.equal(await bob.evaluate(() => window.mobpit.fight().locked), 0);
+			assert.equal(await bob.evaluate(() => window.mobpit.fight().status), undefined);
+			const start = await bob.evaluate(() => window.mobpit.pit.me().fields);
+			await bob.keyboard.down('w');
+			try {
+				await bob.waitForFunction(({ x, y }) => {
+					const p = window.mobpit.pit.me().fields;
+					return Math.hypot(x - p.x, y - p.y) > 0.2;
+				}, { x: start.x, y: start.y }, tick);
+			} finally {
+				await bob.keyboard.up('w');
+			}
+			// The previous destination equipped a firearm. Make sure the
+			// signed street visit really accepts hand-to-hand inputs.
+			await bob.waitForFunction(() => {
+				const m = window.mobpit, s = m.fight(), me = m.pit.me().fields;
+				const p = s.people.find(p => p.available && p.distance < 2.5);
+				if (!p) return false;
+				m.renderer.setCamera(Math.atan2(me.y - p.y, me.x - p.x) + 0.42, 1.31, 4.6);
+				return s.near === p.id;
+			}, null, ready);
+			await bob.keyboard.press('Tab');
+			await bob.keyboard.press('j');
+			await bob.waitForFunction(() => {
+				const s = window.mobpit.fight();
+				return s.people.some(p => p.id === s.locked && p.hostile && p.hp < 100);
+			}, null, ready);
+			assert.equal(await bob.textContent('[data-testid=user]'), 'bob');
 		}
 		await deploy(bob, true);
 		await waitForGame(bob);

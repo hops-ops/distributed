@@ -1,8 +1,6 @@
-/** Only named combat destinations may override the signed-in room. */
-const choices = ['spar', 'practice', 'counter', 'sword', 'waves'] as const;
-export type FightStart = typeof choices[number];
+/** Keep old bookmarks in the city. The animation lab is a separate tool. */
+const visits = new Set(['street', 'spar', 'practice', 'counter', 'sword', 'waves']);
 
-export function fightChoice(params: URLSearchParams): FightStart | undefined {
-	const key = params.get('fight');
-	return choices.find(choice => choice === key);
+export function fightChoice(params: URLSearchParams) {
+	return visits.has(params.get('fight') ?? '');
 }

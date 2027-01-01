@@ -70,6 +70,7 @@ type Actor = {
 };
 type Options = {
 	travel: boolean;
+	defending(): boolean;
 	pit: MobPitClient;
 	view(): View;
 	signal: AbortSignal;
@@ -391,7 +392,7 @@ export function fieldArms(o: Options) {
 		equip,
 		stow,
 		paused: busy,
-	rideNearby: () => !!o.view().streetRide(),
+		interactOnY: () => o.defending() || !!o.view().streetRide(),
 		modal: () => hud.modal,
 		current: () => id,
 		primary: () => kit.primary,

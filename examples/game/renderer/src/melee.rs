@@ -110,6 +110,7 @@ pub struct Melee {
     since_cut: f64,
     lead: u8,
     stance: f64,
+    fists: f64,
     guard: f64,
     contact: Option<(u8, f64)>,
     dash: Option<(f64, f64)>,
@@ -155,6 +156,14 @@ impl Melee {
             (self.ready - dt / 2.1).max(0.)
         };
         self.stance += (smooth(self.ready / 0.32) - self.stance) * (1. - (-dt * 18.).exp());
+    }
+
+    /// This pose has no defense value. Locomotion still owns the feet.
+    #[cfg(target_arch = "wasm32")]
+    pub fn square_up(&mut self, ready: bool, dt: f64) -> f64 {
+        self.fists +=
+            (f64::from(ready) - self.fists) * (1. - (-dt * if ready { 22. } else { 12. }).exp());
+        self.fists
     }
 
     pub fn cut(&self) -> u8 {
@@ -920,7 +929,8 @@ impl Rig {
     }
 
     pub fn apply(&self, melee: &Melee, motion: &Motion, body: &mut Frame) -> Footwork {
-        let ready = melee.stance;
+        let fists = if self.sword { 0. } else { melee.fists };
+        let ready = melee.stance.max(fists);
         if !self.sword {
             melee.free_grip.set(None);
         }
@@ -967,7 +977,8 @@ impl Rig {
             _ => ready_pose,
         };
         let mut pose = self.pose(ready_pose);
-        let mut weight = ready * (1. - 0.69 * motion.moving);
+        let mut weight =
+            (ready * (1. - 0.69 * motion.moving)).max(fists * (1. - 0.30 * motion.moving));
         if melee.guard > 0.001 {
             pose.blend(self.guard(melee), melee.guard);
             weight = weight.max(melee.guard);

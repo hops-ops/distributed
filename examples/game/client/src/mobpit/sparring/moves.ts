@@ -58,7 +58,7 @@ export function sample(move: Technique, tick: number): [number, number] {
 }
 
 export const labels: Record<string, string> = {
-	Ready: 'Ready', Jab: 'Jab', Cross: 'Cross', Hook: 'Hook', Uppercut: 'Uppercut',
+	Ready: 'Ready', Clothesline: 'Clothesline', Jab: 'Jab', Cross: 'Cross', Hook: 'Hook', Uppercut: 'Uppercut',
 	BodyShot: 'Body shot', Fold: 'Body hit', Hip: 'Hip throw', Ground: 'Ground punch',
 	Cover: 'Guard', Slip: 'Dodge', Hit: 'Hit', Stagger: 'Stagger', Reach: 'Grab',
 	Shoot: 'Double-leg', Lift: 'Push kick', Clinch: 'Clinch', Knee: 'Clinch knee',

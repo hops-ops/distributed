@@ -227,7 +227,7 @@ impl Body<'_> {
         }
     }
 
-    fn reach(&self, pose: &mut Pose, i: usize, target: V, weight: f64, punch: bool) {
+    pub(super) fn reach(&self, pose: &mut Pose, i: usize, target: V, weight: f64, punch: bool) {
         if weight <= 0. {
             return;
         }
@@ -643,6 +643,14 @@ impl Hand {
             axis: V::X,
             curvature: 0.,
             wide: 0.,
+        }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn ready(curl: f64, fist: f64) -> Self {
+        Self {
+            fist,
+            ..Self::new(curl * (1. - fist))
         }
     }
 

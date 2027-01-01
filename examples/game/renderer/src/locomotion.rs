@@ -7,6 +7,7 @@ use glam::{DQuat as Quaternion, DVec3 as Vector3};
 use std::f64::consts::{PI, TAU};
 
 mod support;
+pub(crate) mod transition;
 pub(crate) use support::Support;
 
 pub fn smooth(t: f64) -> f64 {

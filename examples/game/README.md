@@ -153,66 +153,81 @@ Drag to orbit. The sphere uses object motion while the walls use camera
 motion. The [rendering guide](../../distributed_game_three/frame.md)
 explains the stage graph, budgets and lifetime of the two histories.
 
-### Arena wrestling
+### Street combat
 
-Run `examples/game/run.sh sparring` from the repository root. It builds
-the WebGPU renderer as needed, starts the usual Mob Pit services and
-prints the arena link. If Mob Pit and its renderer are already running,
-[enter sparring](http://localhost:5173/mobpit/webgpu/?fight=spar&weather=clear&hour=16)
-in a WebGPU browser. From the signed-in game choose **Player stats → Spar
-in the arena** or open `/pit?fight=spar`. The room puts your character
-opposite a CPU partner. You make the first move.
+Run `examples/game/run.sh street` from the repository root. It builds the
+WebGPU renderer if needed, starts Mob Pit and prints the
+[Coppercross link](http://localhost:5173/mobpit/webgpu/?fight=street&weather=clear&hour=16).
+The same controls work when you travel to Coppercross on the usual
+habitats map. Signed-in players can visit `/pit?city=1` or `/pit?fight=street`.
+The older `./run.sh sparring` shortcut also goes to the market.
 
-Press **L**, then hold **W** and tap **K** for a body slam. You can
-choose the follow-up while reaching for the grip. On a stick, pushing
-toward the opponent and pressing **A** also slams. Pulling back and
-pressing **A** selects the outer reap. As the opponent lands, tap **L**
-on the keyboard or **B** on a pad to mount, then **J** or **X** to punch.
-Press **R** for another go.
-Use [Training](http://localhost:5173/mobpit/webgpu/?fight=practice) to
-rehearse against a passive partner or
-[Counters](http://localhost:5173/mobpit/webgpu/?fight=counter) to practice
-reversals. Tap **U** as the first uppercut winds up, then hit back.
+Walk up to a pedestrian. Point the movement stick toward them or face
+them with the camera. Tap **J** to strike or **L** to grab. To keep
+someone in view, tap **Tab** within 5 m. Focus lets you circle them with
+**A / D** and back away with **S**. It never starts a fight. People keep
+walking, cars keep moving, and the camera stays under your control.
+
+For a first throw, tap **L**, then hold **W** and tap **K**. You can
+queue that choice while closing the distance. Tap **L** as the slam
+lands to mount, then **J** to punch. On an Xbox controller the same
+sequence is **B**, **↑ + A**, **B**, **X**. Tap **Tab** again and
+walk away. Someone you've hit can pursue you even if you focus on
+another person. You can move out of a punch or grab during its windup.
+
+For two people in reach, grab the first and tap **]** during the grip.
+The **Next** arrow marks your new focus. Tap **L** again to whip the person
+in your hands, then tap **J** to strike the second person. On a controller,
+hold **LT** and flick the right stick to switch, then press **B**, **X**.
 
 | Action | Keyboard | Standard pad (Xbox labels) |
 |---|---|---|
-| Move along the line of the fight | A / D | Stick or D-pad left / right |
+| Move, look | WASD, mouse | Left stick, right stick |
+| Focus or release | Tab, Esc to release | Tap LT |
+| Change focus | [ or ] | Hold LT and flick right stick |
 | Strike, heavy, grab | J, K, L | X, RT + X, B |
+| Running clothesline | Run toward someone without focus and tap J | Run toward someone without focus and tap X |
 | Body shot, push kick, double-leg | Shift + J, Shift + K, Shift + L | RT + Y, RT + RB, RT + B |
 | Knee or shoulder throw from a grip | J or K | X or A |
-| Hip toss, slam, outer reap from a grip | W + J, W + K, S + K | ↑ + X, ↑ + A, ↓ + A |
+| Hip toss or slam from a grip | W + J or W + K | ↑ + X or ↑ + A |
+| Double-leg or outer reap from a grip | S + J or S + K | ↓ + X or ↓ + A |
+| Turn a hip toss to the left or right | A + J or D + J | ← + X or → + X |
+| Reap left or slam right | A + K or D + K | ← + A or → + A |
 | Irish whip from a grip | Tap L again, optionally with a direction | Tap B again, optionally with a direction |
 | Takedown from a grip | Shift + J or Shift + K | RT + X or RT + A |
 | Mount after a body slam or outer reap | Tap L on landing | Tap B on landing |
 | Ground punch or let up from the top | J or L | X or B |
 | Break their grip or bridge from below | L when prompted | B when prompted |
 | Reverse, dodge | Tap U, hold U or press E to dodge | Tap Y, hold Y or press LB to dodge |
-| Engage or leave | Tab, Esc to leave | Tap LT |
-| Restart a practice bout | R | Start |
-| Choose a drill, change kit or start waves | Click a button | Flick right stick left or right, then click it |
 
-Tap **J** for each link of a jab, cross and hook. **S + L** also shoots
-for the legs. A timed reversal takes priority over a held dodge. Feint
-a heavy early with **U** or **E**. Follow the changing prompts for each
-position. The move buttons also accept touch. In sparring, using the
-same throw three times in a row gives the partner a reversal. Switch
-throws or use Training to repeat one move without resistance.
+Tap **J** for each link of a jab, cross and hook. Feint a heavy early
+with **U** or **E**. Time a reversal to the incoming strike. The prompts
+change during grips, throws and ground control. The move buttons also
+accept touch. Repeated throws become easier for a pedestrian to reverse.
 
-Press **G** to borrow a [sword and shield](http://localhost:5173/mobpit/webgpu/?fight=sword)
-in training. **J**, **K** and **L** now slash, cleave and bash. Hold
-**U** or **Shift** to guard, or tap just before impact to parry.
-Training keeps your world health, equipment and rewards separate.
+**No room to throw** means a wall, vehicle or another player blocks
+the lift or landing. If the grip is still safe, you have the rest of
+its original time to choose another move. Release the direction and
+tap **J / X** for a knee, or tap **L / B** for an Irish whip.
 
-Press **Enter** in practice to [start arena waves](http://localhost:5173/mobpit/webgpu/?fight=waves).
-The first nearby raider is selected automatically. During a wave, use
-**Tab** or attack with **J**, **K** or **L** near a free raider within
-5 m on level ground. Equip both a sword and a shield to fight
-armed. Watch for the red wind-up circles. One more raider can press in
-on the flank. Raiders give a throw room, but a swing already in progress
-can still hit you. Damage, kills, XP and drops count in the room.
-Leave the exchange to resume normal movement and
-[free melee](renderer/README.md#melee-combat). For two human players on
-one device, use Open Mat below.
+For a directional whip, point the stick or hold a movement key relative
+to the camera and tap grab again. In the open, the pedestrian runs about
+six metres and trips. Cars and walls shorten the run. You can move as
+soon as you let go. Try changing focus to someone else while they recover.
+
+For a clothesline, release focus and run straight at someone. Tap strike
+one or two strides away. Keep holding forward to run past as they fall.
+Someone coming toward you falls backward. Catch someone from behind and
+they fall forward onto their hands. You need clear space beside them.
+In a tight spot you get a jab instead.
+
+Street combat is unarmed and targets pedestrians. Other players can see
+the fight. The room applies damage to your character and to the same
+person you approached. A knocked-out pedestrian recovers and returns
+to their route. They give no XP, loot or wave kills. Get away from
+pursuers to end the chase. Regular [free melee](renderer/README.md#melee-combat)
+and arena waves keep their own controls. For repeatable drills, armed
+practice or two players on one device, use Open Mat.
 
 ### Open Mat practice
 

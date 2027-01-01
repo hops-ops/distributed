@@ -1,251 +1,246 @@
-import { ARENA } from '#mobpit';
 import { DOWN, EVADE, GRAB, GUARD, HEAVY, LEFT, LIGHT, RIGHT, UP, labels, type Status } from './moves.ts';
 import { MODIFIER } from './field-input.ts';
 import './field.css';
 
 export type Device = 'keys' | 'pad' | 'ps';
-type Action = 'sound' | 'leave' | 'waves' | 'focus' | 'kit' | 'rematch' | 'spar' | 'practice' | 'counter';
-type Hint = [number, string, string];
+export type StreetHud = {
+	device: Device;
+	locked: boolean;
+	paired: boolean;
+	hostile: boolean;
+	hp: number;
+	playerHp: number;
+	stumble?: number;
+	knockdown?: number;
+	running?: boolean;
+	distance: number;
+	point?: [number, number];
+	next?: { point?: [number, number]; hostile: boolean };
+	status?: Status;
+	approachingGrip: boolean;
+	tightGrip: boolean;
+	closing: boolean;
+	direction: number;
+	armed: boolean;
+};
+
+type Hint = [bits: number, key: string, action: string];
+type Guidance = {
+	context: 'standing' | 'approach' | 'grapple' | 'defense' | 'ground' | 'action' | 'down';
+	title: string;
+	hints: Hint[];
+	detail?: string;
+	urgent?: boolean;
+	fraction?: number;
+	directional?: boolean;
+};
 
 const devices = {
-	keys: ['J', 'K', 'L', 'U', 'E', 'W', 'S', 'Shift', 'A', 'D'],
-	pad: ['X', 'A', 'B', 'Y', 'LB', '↑', '↓', 'RT', '←', '→'],
-	ps: ['□', '✕', '○', '△', 'L1', '↑', '↓', 'R2', '←', '→']
+	keys: { light: 'J', heavy: 'K', grab: 'L', guard: 'U', evade: 'E', modifier: 'Shift', focus: 'Tab', directions: ['W', 'S', 'A', 'D'] },
+	pad: { light: 'X', heavy: 'A', grab: 'B', guard: 'Y', evade: 'LB', modifier: 'RT', focus: 'LT', directions: ['↑', '↓', '←', '→'] },
+	ps: { light: '□', heavy: '✕', grab: '○', guard: '△', evade: 'L1', modifier: 'R2', focus: 'L2', directions: ['↑', '↓', '←', '→'] }
 };
-const names = ['Training', 'Counters', 'Sparring', 'Versus', 'Arena wave'];
 
-export type ArenaStatus = Status & { mode: number; approachingGrip: boolean };
-
-export function guidance(s: ArenaStatus, device: Device): { title: string; hints: Hint[]; urgent?: boolean; fraction?: number } {
-	const [x, a, b, y, evade, up, down, rt, left, right] = devices[device];
-	const heavy = device === 'keys' ? a : rt + '+' + x;
-	const [me, them] = s.action;
-	const age = s.age[1];
-	const foe = s.lead === 1;
-	const pair = s.lead !== null;
-	const window = s.window;
-	const progress = window && age >= window[0] && age <= window[1] ? (window[1] - age + 1) / (window[1] - window[0] + 1) : undefined;
-	const reverse: Hint = [GUARD, y, s.armed ? 'Parry' : 'Reverse'];
+/** Describe the available actions, including the throw chosen by the current
+ * direction. No state is changed by evaluating the prompt. */
+export function guidance(info: StreetHud): Guidance {
+	const { status: s, device, armed } = info;
+	const { light, heavy, grab, guard, evade, modifier, directions } = devices[device];
+	const mod = (key: string) => modifier + '+' + key;
 	const dodge: Hint = [EVADE, evade, 'Dodge'];
-	const neutral: Hint[] = [[LEFT, left, 'Left'], [RIGHT, right, 'Right']];
-	const event = s.event;
-	const recent = event.serial && s.tick - event.tick <= 20;
-	const results: Record<string, string> = { Missed: 'Out of reach', Blocked: 'Blocked', Parried: 'Parried',
-		Evaded: 'Dodged', Escaped: 'Grip broken', Reversed: 'Reversed', Gripped: 'Grip secured', Held: 'Top control' };
-	const result = event.kind === 'Landed'
-		? (event.who ? 'Taken · ' : '') + labels[event.action] + (event.points && s.mode === 2 ? '  −' + event.points : '')
-		: results[event.kind];
-	if (s.winner !== null) return { title: s.mode === 4 ? 'Raider down' : s.winner === 0 ? 'You won' : 'Partner wins', hints: [] };
-	if (s.mode === 2 && s.health.includes(0)) return { title: result || 'Knockdown', hints: [] };
-	if (!s.armed && (me === 'Clinch' || me === 'Reach' || s.approachingGrip) && !foe) {
-		return { title: me === 'Clinch' ? 'Front grapple' : 'Choose a follow-up', fraction: progress,
-			hints: [[LIGHT, x, 'Knee'], [HEAVY, a, 'Throw'], [UP | LIGHT, up+'+'+x, 'Hip toss'],
-				[UP | HEAVY, up+'+'+a, 'Slam'], [DOWN | HEAVY, down+'+'+a, 'Reap'],
-				[MODIFIER | LIGHT, rt+'+'+x, 'Takedown'], [GRAB, b, 'Irish whip']] };
+	const reverse: Hint = [GUARD, guard, armed ? 'Parry' : 'Reverse'];
+	const me = s?.action[0] ?? 'Ready', them = s?.action[1] ?? 'Ready';
+	const age = s?.age[1] ?? 0;
+	const foe = s?.lead === 1, pair = s?.lead != null;
+	const window = s?.window;
+	const progress = window && age >= window[0] && age <= window[1]
+		? (window[1] - age + 1) / (window[1] - window[0] + 1) : undefined;
+	if (info.playerHp <= 0 || info.hp <= 0) return { context: 'down', title: '', hints: [] };
+
+	if (info.knockdown) return { context: 'down', title: info.knockdown < 24 ? 'Knocked down' : 'Getting up', hints: [] };
+	if (me === 'Clothesline') return { context: 'action', title: 'Clothesline', hints: [] };
+	if (info.stumble) return { context: 'down', title: info.stumble < 23 ? 'Stumbled' : 'Getting up', hints: [] };
+	if (!armed && !foe && (me === 'Clinch' || me === 'Reach' || info.approachingGrip)) {
+		const dir = info.direction & (UP | DOWN | LEFT | RIGHT);
+		const side = Number(!!(dir & RIGHT)) - Number(!!(dir & LEFT));
+		const lightName = dir & UP || side ? 'Hip throw' : dir & DOWN ? 'Double-leg' : 'Knee';
+		const heavyName = dir & UP || (side && side === (s?.face ?? 1)) ? 'Slam' : dir & DOWN || side ? 'Reap' : 'Shoulder';
+		const aim = [UP, DOWN, LEFT, RIGHT].map((bit, i) => dir & bit ? directions[i] : '').filter(Boolean).join('+');
+		const directed = (key: string) => aim ? aim + '+' + key : key;
+		const detail = info.tightGrip ? (dir ? 'Go neutral for a knee' : 'Try a knee or whip')
+			: device === 'keys' ? 'WASD changes throw' : 'Left stick changes throw';
+		return {
+			context: 'grapple', title: info.tightGrip ? 'No room to throw' : me === 'Clinch' ? 'Grapple' : 'Choose a follow-up',
+			detail, directional: true, fraction: progress,
+			hints: [[dir | LIGHT, directed(light), lightName], [dir | HEAVY, directed(heavy), heavyName],
+				[MODIFIER | LIGHT, mod(light), 'Takedown'], [dir | GRAB, directed(grab), 'Irish whip']]
+		};
 	}
-	if (foe && me === 'Clinch') return { title: age < 3 ? 'Caught' : 'Break their grip', urgent: age >= 3, fraction: progress, hints: [[GRAB, b, 'Escape']] };
-	if (!foe && s.mount != null) return s.mount
-		? { title: 'Following to the mat', hints: [] }
-		: { title: result || labels[me], hints: [[GRAB, b, 'Mount']] };
+	if (foe && me === 'Clinch') return { context: 'grapple', title: age < 4 ? 'Caught' : 'Break the grip', urgent: age >= 4, fraction: progress, hints: [[GRAB, grab, 'Escape']] };
+	if (!foe && s?.mount != null) return s.mount
+		? { context: 'ground', title: 'Following down', hints: [] }
+		: { context: 'ground', title: 'Opponent down', hints: [[GRAB, grab, 'Mount']] };
 	if (me === 'Mount') return foe
-		? { title: 'Prepare to bridge', hints: [] }
-		: { title: 'Taking control', hints: [[LIGHT, x, 'Ground punch']] };
+		? { context: 'ground', title: 'Prepare to bridge', hints: [] }
+		: { context: 'ground', title: 'Mounting', hints: [[LIGHT, light, 'Ground punch']] };
 	if (me === 'Control') return foe
-		? { title: 'Underneath', urgent: progress !== undefined, fraction: progress, hints: [[GRAB, b, 'Bridge'], [GUARD, y, 'Hold to cover']] }
-		: { title: 'On top', fraction: progress, hints: [[LIGHT, x, 'Ground punch'], [GRAB, b, 'Let up']] };
-	if (foe && me === 'Ground') return { title: 'Ground punch', hints: [[GUARD, y, 'Cover']], urgent: !!progress, fraction: progress };
-	const until = (s.cue[1] ?? -100) - age;
-	const warning = s.reversalTicks + 4;
-	const incoming = !pair && !s.hitStop && (me === 'Ready' || me === 'Cover' || s.canCancel[0]) &&
-		until > 0 && until <= warning && s.gap <= s.reach[1] + 180;
-	if (foe && progress !== undefined) return { title: 'Reverse now', urgent: true, fraction: progress, hints: [reverse] };
-	if (incoming) {
-		const now = until <= s.reversalTicks && s.gap <= s.reach[1];
-		const title = s.parry[0] > 0 ? (s.armed ? 'Parrying' : 'Reversing') :
-			!s.parryReady[0] || !now ? labels[them] + ' incoming' : s.armed ? 'Parry now' : 'Reverse now';
-		const hints = s.parryReady[0] ? [reverse] : [];
-		if (!s.slip[0]) hints.push(dodge);
-		return { title, urgent: now && !s.parry[0], fraction: until / warning, hints };
+		? { context: 'ground', title: 'Underneath', urgent: progress !== undefined, fraction: progress, hints: [[GRAB, grab, 'Bridge'], [GUARD, guard, 'Hold cover']] }
+		: { context: 'ground', title: 'Top control', fraction: progress, hints: [[LIGHT, light, 'Ground punch'], [GRAB, grab, 'Let up']] };
+	if (foe && me === 'Ground') return { context: 'ground', title: 'Ground punch', hints: [[GUARD, guard, 'Hold cover']] };
+	if (foe && progress !== undefined) return { context: 'defense', title: armed ? 'Parry now' : 'Reverse now', urgent: true, fraction: progress, hints: [reverse] };
+	if (s) {
+		const until = (s.cue[1] ?? -100) - age;
+		const warning = s.reversalTicks + 4;
+		const incoming = !pair && !s.hitStop && (me === 'Ready' || me === 'Cover' || s.canCancel[0]) &&
+			until > 0 && until <= warning && s.gap <= s.reach[1] + 180;
+		if (incoming) {
+			const now = until <= s.reversalTicks && s.gap <= s.reach[1] && s.parryReady[0];
+			const title = s.parry[0] ? armed ? 'Parrying' : 'Reversing' : now ? armed ? 'Parry now' : 'Reverse now' : (labels[them] ?? them) + ' incoming';
+			return { context: 'defense', title, urgent: now && !s.parry[0], fraction: until / warning,
+				hints: [...(s.parryReady[0] ? [reverse] : []), ...(!s.slip[0] ? [dodge] : [])] };
+		}
+		if (s.canCancel[0]) return { context: 'action', title: labels[me] ?? me, hints: [[GUARD, guard, armed ? 'Cancel to guard' : 'Feint'], [EVADE, evade, 'Cancel to dodge']] };
+		if (pair) return { context: 'action', title: labels[me] ?? me, hints: foe && window && age < window[0] ? [reverse] : [] };
 	}
-	if (s.mode === 1 && !event.serial && me === 'Ready' && them === 'Ready') {
-		return { title: 'Watch for the wind-up', hints: [reverse, dodge] };
-	}
-	if (s.canCancel[0]) return { title: labels[me], hints: [[GUARD, y, s.armed ? 'Cancel to guard' : 'Feint'], [EVADE, evade, 'Cancel to dodge']] };
-	if (pair) return { title: recent && result || (foe ? 'Defend · ' : '') + labels[me], hints: foe ? [reverse] : [] };
-	const title = recent && result || (me !== 'Ready' ? labels[me] :
-		s.gap > (s.armed ? 1500 : 1250) ? 'Close the distance' :
-		!s.tick ? s.armed ? 'Strike to begin' : 'Grab, then choose a throw' : 'In range');
-	if (s.armed) return { title, hints: [...neutral, [LIGHT, x, 'Slash'], [HEAVY, heavy, 'Cleave'],
-		[GRAB, b, 'Bash'], [GUARD, y, 'Guard / parry'], dodge] };
-	return { title, hints: [...neutral, [LIGHT, x, 'Strike'], [HEAVY, heavy, 'Heavy'], [GRAB, b, 'Grab'],
-		[DOWN | GRAB, down+'+'+b, 'Double-leg'],
-		[MODIFIER | LIGHT, rt+'+'+(device === 'keys' ? x : y), 'Body shot'],
-		[MODIFIER | HEAVY, rt+'+'+(device === 'keys' ? a : device === 'ps' ? 'R1' : 'RB'), 'Kick'],
-		[GUARD, y, 'Reverse · hold to dodge']] };
+	const title = info.closing ? 'Closing distance' : me !== 'Ready' ? labels[me] ?? me : info.locked && info.distance > (armed ? 1.5 : 1.25) ? 'Approach' : '';
+	const heavyKey = device === 'keys' ? heavy : mod(light);
+	const hints: Hint[] = armed
+		? [[LIGHT, light, 'Slash'], [HEAVY, heavyKey, 'Cleave'], [GRAB, grab, 'Bash'], [GUARD, guard, 'Guard'], dodge]
+		: [[LIGHT, light, info.running ? 'Clothesline' : 'Strike'], [HEAVY, heavyKey, 'Heavy'], [GRAB, grab, 'Grab'], [MODIFIER | GRAB, mod(grab), 'Double-leg']];
+	if (!armed && (info.hostile || s)) hints.push([GUARD, guard, 'Reverse / dodge']);
+	return { context: info.closing || title === 'Approach' ? 'approach' : 'standing', title, hints };
 }
 
-const emblem = '<svg viewBox="0 0 42 42" width="42" height="42" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M21 1 39 11v20L21 41 3 31V11Z"/><path d="m11 12 19 19M31 12 12 31M10 12l5 1 13 13-3 2-13-13ZM32 12l-5 1-13 13 3 2 13-13Z" fill="currentColor"/><path d="m10 25 7 7m15-7-7 7"/></svg>';
-
-function write(node: HTMLElement, text: string) {
-	if (node.textContent !== text) node.textContent = text;
+function write(node: HTMLElement, value: string) {
+	if (node.textContent !== value) node.textContent = value;
 }
 
-export function fieldHud(signal: AbortSignal, run: (action: Action) => void, press: (bits: number, pointer?: number) => void, travel: boolean) {
+function healthValue(value: number) { return Math.max(0, Math.min(100, value)); }
+
+export function fieldHud(signal: AbortSignal, press: (bits: number, pointer?: number) => void, focus: () => void, next: () => void) {
 	const root = document.createElement('div');
-	root.className = 'fight-ui';
+	root.className = 'street-fight-ui';
 	root.innerHTML = `
-		<button type="button" class="fight-enter" data-action="focus" hidden>${emblem}<span>Spar</span> <kbd>Tab</kbd></button>
-		<div role="status" class="fight-note" hidden></div>
-		<section class="fight-session" hidden aria-label="Arena combat">
-			<div class="fight-score">
-				<div class="fight-player"><div><strong></strong><span></span></div><div class="fight-vital"><i></i></div><small></small></div>
-				<div class="fight-mark">${emblem}<b></b></div>
-				<div class="fight-player opponent"><div><strong></strong><span></span></div><div class="fight-vital"><i></i></div><small></small></div>
-			</div>
-			<div class="fight-bottom">
-				<div class="fight-guide"><div class="fight-prompt" role="status"></div><i></i></div>
-				<div class="fight-keys"></div>
-				<nav class="fight-options" aria-label="Bout controls">
-					<span class="fight-stick" hidden></span>
-					<div class="fight-modes">
-						<button type="button" data-action="spar">Spar</button>
-						<button type="button" data-action="practice">Practice</button>
-						<button type="button" data-action="counter">Counters</button>
-					</div>
-					<button type="button" data-action="kit"><span></span> <kbd>G</kbd></button>
-					<button type="button" data-action="rematch">Restart <kbd>R</kbd></button>
-					<button type="button" data-action="waves">Fight waves <kbd>↵</kbd></button>
-					<button type="button" data-action="sound" aria-pressed="false">Sound off</button>
-					<button type="button" data-action="leave">Leave <kbd>Tab</kbd></button>
-				</nav>
-			</div>
-		</section>`;
-	const get = (selector: string) => root.querySelector<HTMLElement>(selector)!;
-	const enter = get('.fight-enter'), notice = get('.fight-note'), session = get('.fight-session');
-	const mode = get('.fight-mark b'), guide = get('.fight-guide'), prompt = get('.fight-prompt'), bar = get('.fight-guide i');
-	const keyRow = get('.fight-keys'), kit = get('[data-action=kit] span');
-	const audio = get('[data-action=sound]');
-	// A prompt can be replaced between pointerdown and pointerup, so
-	// match releases at the window even after the button disappears.
+		<div id="street-fight-target" class="street-fight-marker" aria-label="Pedestrian" hidden>
+			<div class="street-fight-health" role="progressbar" aria-label="Pedestrian health" aria-valuemin="0" aria-valuemax="100" hidden><i></i></div>
+			<i class="street-fight-chevron" aria-hidden="true"></i>
+		</div>
+		<div class="street-fight-marker street-fight-next" aria-hidden="true" hidden>
+			<span>Next</span><i class="street-fight-chevron"></i>
+		</div>
+		<div class="street-fight-panel">
+			<div class="street-fight-note" role="status" hidden></div>
+			<section id="street-fight-controls" aria-label="Street combat" hidden>
+				<div class="street-fight-context" hidden>
+					<strong class="street-fight-prompt" role="status"></strong>
+					<small class="street-fight-detail" hidden></small>
+				</div>
+				<div class="street-fight-keys" role="group" aria-label="Combat actions"></div>
+				<div class="street-fight-focus">
+					<button type="button" class="street-fight-cycle" aria-label="Next pedestrian" hidden></button>
+					<button type="button" data-action="focus" aria-pressed="false"><kbd></kbd><span>Focus</span></button>
+				</div>
+				<div class="street-fight-directions" role="group" aria-label="Throw direction" hidden></div>
+				<i class="street-fight-window" aria-hidden="true" hidden></i>
+			</section>
+		</div>`;
+	const get = <T extends HTMLElement = HTMLElement>(selector: string) => root.querySelector<T>(selector)!;
+	const marker = get('#street-fight-target'), chevron = get('.street-fight-chevron');
+	const nextMarker = get('.street-fight-next');
+	const health = get('.street-fight-health'), healthFill = get('.street-fight-health i');
+	const controls = get('#street-fight-controls'), context = get('.street-fight-context');
+	const prompt = get('.street-fight-prompt'), detail = get('.street-fight-detail'), keyRow = get('.street-fight-keys');
+	const directional = get('.street-fight-directions'), reversal = get('.street-fight-window'), notice = get('.street-fight-note');
+	const focusButton = get<HTMLButtonElement>('[data-action=focus]'), focusKey = get('[data-action=focus] kbd'), focusLabel = get('[data-action=focus] span');
+	const cycle = get<HTMLButtonElement>('.street-fight-cycle');
+	cycle.onclick = e => { if (e.detail) cycle.blur(); next(); };
+	const coarse = matchMedia('(pointer: coarse)');
+	focusButton.onclick = e => { if (e.detail) focusButton.blur(); focus(); };
+
 	const release = (e: PointerEvent) => press(0, e.pointerId);
 	window.addEventListener('pointerup', release, { signal, capture: true });
 	window.addEventListener('pointercancel', release, { signal, capture: true });
-	const players = Array.from(root.querySelectorAll<HTMLElement>('.fight-player')).map(p => ({
-		name: p.querySelector('strong')!, hp: p.querySelector('span')!, fill: p.querySelector('i')!, move: p.querySelector('small')!
-	}));
-	const modes = Array.from(root.querySelectorAll('.fight-modes button'));
-	const options = Array.from(root.querySelectorAll<HTMLButtonElement>('.fight-options button'));
-	const stick = get('.fight-stick');
-	let selected: HTMLButtonElement | undefined;
-	function select(button?: HTMLButtonElement) {
-		selected?.classList.remove('pad-focus');
-		selected = button;
-		selected?.classList.add('pad-focus');
+	function actionButton(bits: number, key: string, action: string, direction = false) {
+		const button = document.createElement('button');
+		button.type = 'button';
+		button.dataset.bits = String(bits);
+		const cap = document.createElement('kbd');
+		cap.textContent = key;
+		button.append(cap);
+		if (direction) button.setAttribute('aria-label', action);
+		else button.append(action);
+		button.onpointerdown = e => {
+			if (e.button !== 0) return;
+			e.preventDefault();
+			press(bits, e.pointerId);
+		};
+		button.onclick = e => { if (e.detail === 0) press(bits); };
+		return button;
 	}
-	for (const button of root.querySelectorAll<HTMLButtonElement>('[data-action]')) button.onclick = () => {
-		button.blur();
-		select();
-		run(button.dataset.action as Action);
-	};
-	const link = document.createElement('a');
-	if (travel) {
-		const url = new URL(location.href);
-		for (const k of ['city', 'toward', 'creator', 'fps', 'yard', 'range', 'warden']) url.searchParams.delete(k);
-		url.searchParams.set('zone', ARENA.nearest);
-		url.searchParams.set('fight', 'spar');
-		link.href = url.href;
-		link.innerHTML = emblem + ' Sparring';
-		link.className = 'fight-enter';
-		link.hidden = true;
-		root.append(link);
+	for (const [bits, key, text] of [[UP, '↑', 'Forward'], [DOWN, '↓', 'Back'], [LEFT, '←', 'Left'], [RIGHT, '→', 'Right']] as Hint[]) {
+		directional.append(actionButton(bits, key, text, true));
 	}
+
 	document.body.append(root);
-	let timer = 0, last = '', entry = '';
-	const entryName = get('.fight-enter span');
-	signal.addEventListener('abort', () => { close(); root.remove(); clearTimeout(timer); }, { once: true });
-	function close() {
-		select();
-		session.hidden = true;
-		document.body.classList.remove('in-fight');
+	let timer = 0, last = '';
+	function place(node: HTMLElement, point: StreetHud['point'], hostile: boolean) {
+		if (!point || !point.every(Number.isFinite) || point[0] < 0 || point[0] > innerWidth || point[1] < 0 || point[1] > innerHeight) {
+			node.hidden = true;
+			return;
+		}
+		node.style.transform = `translate(${point[0]}px, ${point[1]}px) translate(-50%, -100%)`;
+		node.dataset.hostile = String(hostile);
+		node.hidden = false;
 	}
+	function close() {
+		marker.hidden = nextMarker.hidden = controls.hidden = true;
+	}
+	signal.addEventListener('abort', () => { root.remove(); clearTimeout(timer); }, { once: true });
 	return {
 		close,
-		clearChoice: () => select(),
-		browse(direction: number) {
-			const choices = options.filter(b => b.getClientRects().length);
-			if (!choices.length) return;
-			const active = choices.find(b => b.matches('.fight-modes [aria-pressed=true]'));
-			const from = selected ?? active ?? (direction < 0 ? choices[0] : choices.at(-1)!);
-			select(choices[(choices.indexOf(from) + direction + choices.length) % choices.length]);
-		},
-		choose() {
-			selected?.click();
-		},
 		message(text: string) {
-			notice.hidden = false;
 			write(notice, text);
+			notice.hidden = false;
 			clearTimeout(timer);
-			timer = window.setTimeout(() => { notice.hidden = true; }, 2600);
+			timer = window.setTimeout(() => { notice.hidden = true; }, 2400);
 		},
-		available(phase: string, target: boolean) {
-			const key = phase + Number(target);
-			if (entry === key) return;
-			entry = key;
-			const warmup = ['idle', 'victory', 'wipe'].includes(phase);
-			enter.hidden = !(warmup || phase === 'active');
-			link.hidden = phase !== 'travel';
-			write(entryName, warmup ? 'Spar' : target ? 'Engage' : 'Focus');
-		},
-		draw(s: ArenaStatus, device: Device, name: string, partner: string, wave: number | undefined, leaving: boolean, sound: boolean) {
-			const live = wave !== undefined;
-			const hp = s.health;
-			if (session.hidden) {
-				document.body.classList.add('in-fight');
-				session.hidden = false;
-				notice.hidden = true;
+		draw(info: StreetHud) {
+			const { device, point, hostile, locked, next } = info;
+			const hp = healthValue(info.hp), focused = locked && !next;
+			place(nextMarker, next?.point, !!next?.hostile);
+			place(marker, focused || hostile || hp < 100 ? point : undefined, hostile);
+			if (!marker.hidden) {
+				marker.dataset.locked = String(focused);
+				chevron.hidden = !focused;
+				health.hidden = !hostile && hp >= 100;
+				health.setAttribute('aria-valuenow', String(hp));
+				healthFill.style.transform = `scaleX(${hp / 100})`;
 			}
-			if (live !== session.classList.contains('live') || device === 'keys' && selected) select();
-			session.classList.toggle('live', live);
-			if (session.dataset.device !== device) {
-				session.dataset.device = device;
-				stick.hidden = device === 'keys';
-				write(stick, device === 'ps' ? 'Right stick ↔ · R3 select' : 'Right stick ↔ · Click to select');
-			}
-			if (audio.getAttribute('aria-pressed') !== String(sound)) {
-				audio.setAttribute('aria-pressed', String(sound));
-				write(audio, sound ? 'Sound on' : 'Sound off');
-			}
-			write(mode, live ? 'Wave ' + wave : names[s.mode]);
-			write(kit, s.armed ? 'Unarmed' : 'Sword & shield');
-			modes.forEach((btn,i) => {
-				const active = String([2,0,1][i] === s.mode);
-				if (btn.getAttribute('aria-pressed') !== active) btn.setAttribute('aria-pressed', active);
-			});
-			players.forEach((p,i) => {
-				write(p.name, i === 0 ? name : live ? 'Raider' : partner);
-				write(p.hp, String(hp[i]));
-				p.fill.style.transform = 'scaleX(' + Math.min(100,hp[i])/100 + ')';
-				write(p.move, hp[i] === 0 ? 'Down' : labels[s.action[i]]);
-			});
-			const g = guidance(s, device);
-			write(prompt, leaving ? 'Disengaging' : g.title);
-			guide.classList.toggle('urgent', !!g.urgent);
-			bar.hidden = g.fraction === undefined;
-			bar.style.transform = 'scaleX(' + (g.fraction ?? 1) + ')';
+			const g = guidance(info);
+			controls.hidden = !locked && !g.hints.length && !g.title;
+			controls.dataset.device = device;
+			controls.dataset.locked = String(locked);
+			controls.dataset.context = g.context;
+			controls.classList.toggle('urgent', !!g.urgent);
+			context.hidden = !g.title && !g.detail;
+			write(prompt, g.title);
+			detail.hidden = !g.detail;
+			write(detail, g.directional && coarse.matches && device === 'keys' && !info.tightGrip ? 'Hold a direction' : g.detail ?? '');
+			directional.hidden = !g.directional;
+			reversal.hidden = g.fraction === undefined;
+			reversal.style.transform = `scaleX(${Math.max(0, Math.min(1, g.fraction ?? 0))})`;
+			focusButton.setAttribute('aria-pressed', String(locked));
+			write(focusKey, devices[device].focus);
+			write(focusLabel, locked ? 'Release' : 'Focus');
+			cycle.hidden = !locked && !info.paired;
+			write(cycle, coarse.matches && device === 'keys' ? 'Next' : device === 'keys' ? '[ ] Target' : `Hold ${devices[device].focus} + right stick`);
+			focusButton.title = device === 'keys' ? 'Focus or release · [ and ] cycle pedestrians' : `Tap ${devices[device].focus} to focus or release. Hold it and flick the right stick to cycle.`;
 			const hint = g.hints.map(h => h.join('/')).join(' ');
-			if (hint === last) return;
-			last = hint;
-			keyRow.replaceChildren();
-			for (const [bits, key, label] of g.hints) {
-				const button = document.createElement('button');
-				button.type = 'button';
-				const cap = document.createElement('kbd');
-				cap.textContent = key;
-				button.append(cap, label);
-				button.onpointerdown = e => { e.preventDefault(); press(bits, e.pointerId); };
-				button.onclick = e => { if (e.detail === 0) press(bits); button.blur(); };
-				keyRow.append(button);
+			if (hint !== last) {
+				last = hint;
+				keyRow.replaceChildren(...g.hints.map(([bits, key, action]) => actionButton(bits, key, action)));
 			}
+			keyRow.hidden = !g.hints.length;
 		}
 	};
 }

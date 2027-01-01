@@ -494,7 +494,7 @@ pub struct ArmsHit {
 /// Mob Pit's events.
 #[derive(Debug, Clone, PartialEq, GameEvent)]
 pub enum PitEvent {
-    /// Only the requesting player sees why an engagement did not begin.
+    /// Only the requesting player sees why a move could not go ahead.
     #[game_event(id = 26)]
     FightRefused { reason: u8 },
     /// Scores and round clock are independent of a player's PvE health.
@@ -654,6 +654,9 @@ pub enum PitEvent {
         room_y: i32,
         /// World seed of the rooms.
         seed: u32,
+        /// Convert this connection's monotonic server clock to the world
+        /// clock used by moving pedestrians without sending a time each tick.
+        clock_origin_ms: u64,
         /// This activation of the room restored a hibernated snapshot.
         restored: bool,
         /// Mobs killed in this room so far.
@@ -2311,11 +2314,14 @@ impl MobPit {
                 let client_tick = input.client_tick;
                 let input = input.input;
                 if let Some(cmd) = input.fight() {
-                    self.fights.request(*id, cmd, tick);
+                    // Sample velocity before stripping the exclusive frame.
+                    // A batch may contain several idle frames after the press.
+                    self.fights
+                        .request(*id, cmd, tick, [p.state.vx, p.state.vy]);
                 }
                 // A confirmed pair uses its own movement clock. Consume the
                 // ordinary pacer credits even while both actors are planted.
-                if self.fights.engaged(*id) {
+                if self.fights.planted(*id) {
                     continue;
                 }
                 if let Some(part) = input.fitting() {
@@ -2565,7 +2571,7 @@ impl MobPit {
             p.regen = p.regen.wrapping_add(1);
             // A blessing (the borough's world event) heals five times as fast.
             let every = if blessing { 3 } else { 15 };
-            if p.regen % every == 0 && p.hp < PLAYER_HP {
+            if p.regen % every == 0 && p.hp < PLAYER_HP && !self.fights.hostile(*id) {
                 p.hp += 1;
             }
             if tick.is_multiple_of(15) {
@@ -3080,11 +3086,10 @@ impl MobPit {
         // Mobs whose target just left through a side follow it; visitors
         // find the player they came after (it crosses at the same time).
         self.pick_follows(tick, &living);
-        let flankers = self.fights.flankers(&self.mobs);
         let mut crossing_now = Vec::new();
         let mut home_now = Vec::new();
         for i in 0..self.mobs.len() {
-            if self.mobs[i].away.is_some() || self.fights.claimed(i) {
+            if self.mobs[i].away.is_some() {
                 continue;
             }
             let tier = self.mobs[i].tier;
@@ -3171,16 +3176,7 @@ impl MobPit {
                 MobState::Chase => match target_pos(m.target) {
                     Some([tx, ty, tz]) if dist(m.home, (m.x, m.y)) < leash => {
                         let reach = radius + PLAYER_RADIUS + 0.6;
-                        let distance = dist((m.x, m.y), (tx, ty));
-                        if m.target
-                            .and_then(|id| flankers.get(&id))
-                            .is_some_and(|next| *next != Some(i))
-                        {
-                            // Approach or backstep at walking speed while
-                            // facing the exchange. Preserve the clear lane.
-                            let step = (distance - reach - 0.9).clamp(-stride, stride);
-                            m.face = step_toward(&mut m.x, &mut m.y, tx, ty, step);
-                        } else if distance <= reach
+                        if dist((m.x, m.y), (tx, ty)) <= reach
                             && m.within_slam_height(tz)
                             && !walled(ground, m.centre(), [tx, ty, tz + rooms::STRIKE_HEIGHT])
                         {
@@ -3287,9 +3283,6 @@ impl MobPit {
                 if a.state == MobState::Dead || b.state == MobState::Dead || !a.minds(b) {
                     continue;
                 }
-                if self.fights.claimed(i) || self.fights.claimed(j) {
-                    continue;
-                }
                 let min = tier_stats(a.tier).3 + tier_stats(b.tier).3;
                 let (dx, dy) = (b.x - a.x, b.y - a.y);
                 let d = (dx * dx + dy * dy).sqrt();
@@ -3306,9 +3299,6 @@ impl MobPit {
                     separated = true;
                 }
             }
-        }
-        for (i, mob) in self.mobs.iter_mut().enumerate() {
-            separated |= self.fights.separate(i, mob);
         }
         // Separation can push a mob through a retaining wall or out of its
         // room. Restore collision clearance before sampling vertical support.
@@ -3466,6 +3456,7 @@ impl MobPit {
                 room_x: self.room.room.0,
                 room_y: self.room.room.1,
                 seed: self.room.seed,
+                clock_origin_ms: ctx.unix_ms().saturating_sub(ctx.now().as_millis() as u64),
                 restored: self.restored,
                 room_kills: self.kills,
                 view_radius: self.interest_radius(),
@@ -3697,11 +3688,11 @@ impl Zone for MobPit {
                     std::f32::consts::FRAC_PI_2,
                 )
             } else {
-                (
-                    spawn_state(player, self.movement.ground(), self.room.room),
-                    PLAYER_HP,
-                    0.0,
-                )
+                // A fresh visitor can share a preferred entrance with an
+                // earlier arrival. Keep them clear of other players and
+                // committed throws. A saved position still wins above.
+                let state = self.fights.arrival(self, player, ctx.colliders());
+                (state, PLAYER_HP, 0.0)
             }
         });
         self.admit(ctx, player, state, PlayerCombat::fresh(hp, face));
@@ -3743,7 +3734,7 @@ impl Zone for MobPit {
         // A doorway bounce can replace an existing slot during reconnect
         // grace. Never inherit a balance from its previous stay here.
         self.credits.remove(player);
-        self.fights.remove(player, &mut self.mobs);
+        self.fights.remove(player);
         let transfer::Arrival {
             transfer: (state, credits, combat, approach, fractures, melee),
             outfit: ticket,
@@ -3844,7 +3835,7 @@ impl Zone for MobPit {
 
     fn on_leave(&mut self, ctx: &mut Ctx<'_, Self>, player: PlayerId, reason: LeaveReason) {
         self.credits.remove(player);
-        self.fights.remove(player, &mut self.mobs);
+        self.fights.remove(player);
         if let Some(g) = self.practice.duel.as_deref_mut() {
             g.leave(player);
         }
@@ -3987,7 +3978,6 @@ impl Zone for MobPit {
         self.step_companions(ctx);
         self.advance_ruin(ctx);
         self.step_encounter(ctx);
-        self.fights.after_wave_change(&self.encounter);
         self.step_mobs(ctx);
         for (id, p) in &mut self.players {
             if !p.leaving {
