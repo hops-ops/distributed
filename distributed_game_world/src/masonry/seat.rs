@@ -2,7 +2,7 @@
 //! that it is made of.
 use super::{
     goods,
-    material::{COALS, LATHED, LIT, SHADE},
+    material::{COALS, COATED, LATHED, LIT, SHADE},
     Breaks, Material, Relief, BARK, BURNING, CELL, MOST, V3, VESSEL,
 };
 
@@ -506,7 +506,8 @@ impl Seat {
     pub fn is_loose(&self) -> bool {
         match self.material {
             Material::Ceramic | Material::Food => true,
-            Material::Tin => self.paint != SHADE,
+            // Neither a lamp nor a gutter.
+            Material::Tin => self.paint != SHADE && !COATED.contains(&self.paint),
             // A picture and a board hang on their wall, and a note sticks to a door.
             Material::Paper => ![goods::PRINT, goods::CHALK, goods::NOTE].contains(&self.paint),
             // A bottle, but neither a pane nor a lamp.

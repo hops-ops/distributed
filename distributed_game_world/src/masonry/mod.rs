@@ -37,7 +37,8 @@ pub use contact::Joint;
 pub use house::House;
 pub use load::Load;
 pub use material::{
-    Bond, Breaks, Material, Traits, BARK, BURNING, CLAD, COAT, FIRED, LATHED, MORTAR, VESSEL,
+    Bond, Breaks, Material, Traits, BARK, BURNING, CLAD, COAT, COATED, FIRED, LATHED, MORTAR,
+    VESSEL,
 };
 pub use relief::{Relief, AROUND, UP};
 pub use seat::{Cells, Form, Seat, DRUM, FLUTE};
@@ -72,14 +73,14 @@ impl Frame {
     }
 
     pub fn place(&self, p: V3) -> V3 {
-        let p = turned(self.turn, p);
-        std::array::from_fn(|k| self.at[k] + p[k])
+        let ([a, b, c], [x, y, z]) = (self.at, turned(self.turn, p));
+        [a + x, b + y, c + z]
     }
 
     /// Where [`Frame::place`] took a point from.
     pub fn find(&self, p: V3) -> V3 {
-        let [x, y, z, w] = self.turn;
-        turned([-x, -y, -z, w], std::array::from_fn(|k| p[k] - self.at[k]))
+        let ([x, y, z, w], [a, b, c]) = (self.turn, self.at);
+        turned([-x, -y, -z, w], [p[0] - a, p[1] - b, p[2] - c])
     }
 
     /// This one, carried along by another.
@@ -116,6 +117,34 @@ fn about(axis: usize, by: f32) -> [f32; 4] {
     let mut turn = [0., 0., 0., (0.5 * by).cos()];
     turn[axis] = (0.5 * by).sin();
     turn
+}
+
+/// The turn that brings the z of a lattice to one direction and its y to another
+/// one, which is square to it.
+fn facing(y: V3, z: V3) -> [f32; 4] {
+    let x = cross(y, z);
+    // As a rotation matrix with these for its columns.
+    let trace = x[0] + y[1] + z[2];
+    let [a, b, c, d] = [
+        1. + x[0] - y[1] - z[2],
+        1. - x[0] + y[1] - z[2],
+        1. - x[0] - y[1] + z[2],
+        1. + trace,
+    ];
+    let most = a.max(b).max(c).max(d);
+    let [p, q, r] = [y[2] - z[1], z[0] - x[2], x[1] - y[0]];
+    let [u, v, w] = [y[0] + x[1], z[0] + x[2], z[1] + y[2]];
+    let turn = if most == d {
+        [p, q, r, d]
+    } else if most == a {
+        [a, u, v, p]
+    } else if most == b {
+        [u, b, w, q]
+    } else {
+        [v, w, c, r]
+    };
+    let long = 2. * most.sqrt();
+    turn.map(|v| v / long)
 }
 
 /// What is built, before anything happened to it.
@@ -917,22 +946,23 @@ impl Cluster {
 }
 
 fn dot(a: V3, b: V3) -> f32 {
-    (0..3).map(|k| a[k] * b[k]).sum()
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
-pub fn cross(a: V3, b: V3) -> V3 {
-    std::array::from_fn(|k| {
-        let (i, j) = ((k + 1) % 3, (k + 2) % 3);
-        a[i] * b[j] - a[j] * b[i]
-    })
+pub fn cross([a, b, c]: V3, [x, y, z]: V3) -> V3 {
+    [b * z - c * y, c * x - a * z, a * y - b * x]
 }
 
 /// Turn a vector by a unit quaternion, given as x, y, z, w.
-pub fn turned(q: [f32; 4], v: V3) -> V3 {
-    let u = [q[0], q[1], q[2]];
-    let t = cross(u, v).map(|v| 2. * v);
-    let w = cross(u, t);
-    std::array::from_fn(|k| v[k] + q[3] * t[k] + w[k])
+pub fn turned([x, y, z, w]: [f32; 4], v: V3) -> V3 {
+    let [a, b, c] = cross([x, y, z], v);
+    let t = [2. * a, 2. * b, 2. * c];
+    let [a, b, c] = cross([x, y, z], t);
+    [
+        v[0] + w * t[0] + a,
+        v[1] + w * t[1] + b,
+        v[2] + w * t[2] + c,
+    ]
 }
 
 /// Pieces that lie somewhere else than they were built.

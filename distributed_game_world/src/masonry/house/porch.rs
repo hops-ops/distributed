@@ -20,6 +20,8 @@ const BEAMS: i16 = row(22) - 18;
 /// The underside of its rafters over the outer faces of its beams.
 const FOOT: i16 = BEAMS - NOTCH * 5 / 4;
 const TAIL: i16 = 135;
+/// How far its roof goes beside the door.
+pub const BESIDE: i16 = ASIDE + 230;
 /// Boards on its rafters.
 const BOARD: [i16; 2] = [140, 19];
 /// How high the shingles of the house are over the undersides of its rafters.

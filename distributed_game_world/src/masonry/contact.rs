@@ -91,10 +91,13 @@ pub(super) fn between(
             let end = over(one);
             std::array::from_fn(|k| end[k] - zero[k])
         });
-        let there = |p: V3| {
-            let p = std::array::from_fn(|k| {
-                zero[k] + p[0] * axes[0][k] + p[1] * axes[1][k] + p[2] * axes[2][k]
-            });
+        let [a, b, c] = axes;
+        let there = |[x, y, z]: V3| {
+            let p = [
+                zero[0] + x * a[0] + y * b[0] + z * c[0],
+                zero[1] + x * a[1] + y * b[1] + z * c[1],
+                zero[2] + x * a[2] + y * b[2] + z * c[2],
+            ];
             seat.find(p).is_some_and(|i| to.cells.has(i))
         };
         // The box around the other one, as the first one sees it.
@@ -358,7 +361,8 @@ fn feel(
         size,
     } in spots.iter().filter(close)
     {
-        let probe = |far: f32| there(std::array::from_fn(|k| at[k] + far * out[k]));
+        let ([x, y, z], [a, b, c]) = (at, out);
+        let probe = |far: f32| there([x + far * a, y + far * b, z + far * c]);
         if behind.into_iter().any(probe) {
             let area = size[(axis + 1) % 3] * size[(axis + 2) % 3];
             let (all, more, normal, faces) = &mut found[axis];

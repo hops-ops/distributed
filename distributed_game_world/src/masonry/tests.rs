@@ -190,6 +190,41 @@ fn one_gets_to_everything_in_a_house_of_every_shape() {
     }
 }
 
+/// Lattices of their own are not in the check for pieces in the same place.
+#[test]
+fn nothing_stands_in_a_gutter_or_its_pipe() {
+    let clad = of_bricks().step_by(3);
+    for house in House::shapes().into_iter().chain(clad) {
+        let plan = Building::House(house).plan(5, Frame::level([0.; 3]));
+        let is_one = |s: &&Seat| s.material == Material::Tin && COATED.contains(&s.paint);
+        let (sheets, others): (Vec<_>, Vec<_>) = plan.seats.iter().partition(is_one);
+        let others: Vec<_> = others.into_iter().map(|s| (s, plan.box_of(s))).collect();
+        for sheet in sheets {
+            let frame = &plan.frames[usize::from(sheet.frame)];
+            let [lo, hi] = plan.box_of(sheet);
+            let meets = |b: &[V3; 2]| (0..3).all(|k| b[0][k] < hi[k] && lo[k] < b[1][k]);
+            let near: Vec<_> = others.iter().filter(|(_, b)| meets(b)).collect();
+            let steps = sheet.size.map(|size| size / 20 + 1);
+            for i in 0..steps.iter().product() {
+                let step = [
+                    i % steps[0],
+                    i / steps[0] % steps[1],
+                    i / steps[0] / steps[1],
+                ];
+                // So far from its faces it may touch something.
+                let p = frame.place(std::array::from_fn(|k| {
+                    let along = (f32::from(step[k]) + 0.5) / f32::from(steps[k]);
+                    let wide = f32::from(sheet.size[k]);
+                    1e-3 * (f32::from(sheet.at[k]) + along * wide)
+                }));
+                let inside = |s: &Seat| s.find(plan.frames[usize::from(s.frame)].find(p));
+                let hit = near.iter().find(|(s, _)| inside(s).is_some());
+                assert!(hit.is_none(), "{p:?} of {sheet:?} in {hit:?} of {house:?}");
+            }
+        }
+    }
+}
+
 /// From nothing, which takes a shop of thousands of bricks many calls.
 fn strains(plan: &Plan, all: &Cluster) -> Vec<f64> {
     let mut load = Load::default();
@@ -699,12 +734,27 @@ fn every_building_fits_and_stands() {
     }
 }
 
-#[test]
-fn a_house_of_every_shape_fits_and_stands() {
-    // And some that a world has.
-    for house in House::shapes().into_iter().chain((0..12).map(House::new)) {
+/// Those with one storey or with two. All of them take minutes where coverage is
+/// measured, and no test may take five.
+fn fit_and_stand(houses: impl Iterator<Item = House>, high: bool) {
+    for house in houses.filter(|house| (house.lift() > 0) == high) {
         building_fits_and_stands(Building::House(house), 5);
     }
+}
+
+/// And some that a world has.
+fn of_wood() -> impl Iterator<Item = House> {
+    House::shapes().into_iter().chain((0..12).map(House::new))
+}
+
+#[test]
+fn a_house_of_every_shape_fits_and_stands() {
+    fit_and_stand(of_wood(), false);
+}
+
+#[test]
+fn a_house_of_every_shape_with_two_storeys_fits_and_stands() {
+    fit_and_stand(of_wood(), true);
 }
 
 /// Each of those shapes with bricks outside.
@@ -718,9 +768,12 @@ fn of_bricks() -> impl Iterator<Item = House> {
 
 #[test]
 fn a_house_of_bricks_of_every_shape_fits_and_stands() {
-    for house in of_bricks() {
-        building_fits_and_stands(Building::House(house), 5);
-    }
+    fit_and_stand(of_bricks(), false);
+}
+
+#[test]
+fn a_house_of_bricks_of_every_shape_with_two_storeys_fits_and_stands() {
+    fit_and_stand(of_bricks(), true);
 }
 
 #[test]
@@ -922,7 +975,7 @@ fn fits_and_stands(what: &str, begin: Instant, plan: Plan, lot: ([f32; 2], f32, 
     let fires = plan.fires(&plan.seats).len();
     assert!(fires <= 16, "{what}: {fires} fires");
     let mut all = plan.built();
-    let (pieces, joints) = (all.pieces.len(), all.joints.len());
+    let (pieces, joints, mass) = (all.pieces.len(), all.joints.len(), all.mass(&plan) * 1e-3);
     let built = begin.elapsed();
     let floats: Vec<_> = all.shed(true).into_iter().flat_map(|c| c.pieces).collect();
     let seats = floats.iter().map(|p| p.seat(&plan));
@@ -937,7 +990,6 @@ fn fits_and_stands(what: &str, begin: Instant, plan: Plan, lot: ([f32; 2], f32, 
         let s = piece.seat(&plan);
         Some((s.frame, s.material, s.at, s.size))
     });
-    let mass = plan.built().mass(&plan) * 1e-3;
     println!(
         "{what}: {pieces} pieces, {joints} joints, {mass:.0} t, worst {worst:.2}, {built:?} {:?}",
         begin.elapsed()

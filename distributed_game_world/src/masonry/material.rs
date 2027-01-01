@@ -127,6 +127,9 @@ pub const BRONZE: u8 = 65;
 pub const COALS: u8 = 72;
 /// Leaf of gold, on the letters over a shop.
 pub const GILT: u8 = 66;
+/// Of tin, bent out of sheets with a white coat: a pipe for the rain, and a gutter, which
+/// got dirty.
+pub const COATED: [u8; 2] = [64, 65];
 /// Of tin: the shade of a lamp, which hangs, and from the last one on drums that
 /// had different colours once.
 pub const SHADE: u8 = 12;
@@ -303,9 +306,11 @@ pub static HOOK: Bond = Bond {
     ..bond(14e3, 26e3, 0.5, 2e6, 14.)
 };
 /// The same nails in a thin board, which gives more than a batten does. On a steep
-/// roof the upper rows would pull themselves off otherwise.
+/// roof the upper rows would pull themselves off otherwise. Each shingle has four, and
+/// tar below its edge, so that a blast does not clear a whole roof.
 pub static TACKS: Bond = Bond {
     stiff: 0.05,
+    toughness: 60.,
     ..HOOK
 };
 /// Old plaster on its laths.
@@ -331,8 +336,8 @@ pub static BOLTS: Bond = bond(900e3, 900e3, 0.3, 20e6, 2500.);
 pub static CAST: Bond = bond(20e6, 20e6, 0.8, 60e6, 9e3);
 /// Rivets through two members of steel.
 pub static RIVETS: Bond = bond(60e6, 60e6, 0.3, 250e6, 16e3);
-/// Hooks around a purlin, with a washer on the sheet. They shift, so that a sheet
-/// carries only itself.
+/// Hooks around a purlin, with a washer on the sheet, or what a gutter hangs in. They shift,
+/// so that a sheet carries only itself.
 pub static CLIPS: Bond = Bond {
     stiff: 1e-3,
     ..bond(90e3, 90e3, 0.3, 20e6, 900.)
@@ -360,12 +365,15 @@ impl Bond {
         // A spoon or an apple in its pot or bowl.
         let within = |a: &Seat, b: &Seat| a.paint & VESSEL != 0 && b.form.is_round();
         let ware = both(|m| m == Ceramic) || both(|m| m == Tin);
+        let coated = |s: &Seat| s.material == Tin && COATED.contains(&s.paint);
         Some(if both(|m| m == Leaf) {
             return None;
         } else if any(Leaf) {
             &PEGS
         } else if any(Glasswool) {
             &WEDGED
+        } else if coated(a) || coated(b) {
+            &CLIPS
         } else if ware && !on_top {
             // A handle or a spout is one with what it is on.
             &BOLTS
