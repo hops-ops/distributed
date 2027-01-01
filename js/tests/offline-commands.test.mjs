@@ -1496,6 +1496,26 @@ test('who waits on a page that missed the answer gets it, and is never told that
 	}
 });
 
+test('nor as its user signs out while it is being put back', async () => {
+	for (let turns = 0; turns < 40; turns += 1) {
+		const { world, page } = await disconnected();
+		const other = opened(world);
+		await world.advance(SAVED);
+		const { commandId } = page.issue('todo.rename', ONE);
+		await world.advance(SAVED);
+		page.tab.hears = () => false;
+		await connected(world, other);
+		assert.deepEqual([world.service.ran.length, kept(world), page.outcomes.get(commandId)], [1, [], 'pending']);
+		page.tab.dispatch('online');
+		for (let turn = 0; turn < turns; turn += 1) await macrotask();
+		await page.offline.signOut();
+		await world.settle();
+		const outcome = page.outcomes.get(commandId);
+		assert.ok(typeof outcome === 'object' || outcome === 'REPLICA_COMMAND_TRANSPORT_AMBIGUOUS', `${turns}: ${outcome}`);
+		reports();
+	}
+});
+
 test('an answer to what another page has sent may be an old one', async () => {
 	const { world, page } = await disconnected();
 	page.issue('todo.rename', ONE);
@@ -3010,6 +3030,8 @@ test('the live queries of a page go on in the session that a command was answere
 	await world.advance(SAVED);
 	const [before] = page.sockets;
 	world.service.role = 'owner';
+	// Nor does it take an answer to one of them.
+	world.loses = (query) => query === 'private';
 	page.issue('todo.rename', ONE);
 	await world.advance(SAVED);
 	assert.equal(page.outcomes.values().next().value.title, 'ONE');
@@ -3818,6 +3840,29 @@ test('also if another one waits between them, and gives up its turn', async () =
 			converged(world, page);
 		}
 	}
+});
+
+test('but one that waits for no kept one goes as without a store, whatever the queue does', async () => {
+	const { promise, resolve } = Promise.withResolvers();
+	const world = new CommandWorld();
+	const page = opened(world, {
+		through: (transport) => ({
+			...transport,
+			dispatch: async (...of) => {
+				await promise;
+				return transport.dispatch(...of);
+			}
+		})
+	});
+	await world.advance(SAVED);
+	const issued = ['ONE', 'then'].map((title) => page.issue('secret.write', { id: '1', title }));
+	await world.settle();
+	page.tab.dispatch('online');
+	await world.settle();
+	resolve();
+	await world.advance(SAVED);
+	assert.deepEqual(issued.map(({ commandId }) => page.outcomes.get(commandId).title), ['ONE', 'then']);
+	assert.deepEqual(first(world), ['ONE', 'then']);
 });
 
 test('what waits for its turn as its store ends goes before what the next one is given', async () => {
