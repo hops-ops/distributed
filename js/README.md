@@ -1081,8 +1081,8 @@ told before `signOut()` brings the copy back, however slow that page is, but an
 answer to a later request of a page that opens a store does, for the user is then
 signed in as far as the server knows. That goes for a bearer token too: one that
 the server still accepts after `signOut()` is a signed-in user, so revoke it at
-sign-out, or stop handing it out in `getAuth`. A copy that this version of the
-application cannot open, because a later one has saved it, is deleted too.
+sign-out, or stop handing it out in `getAuth`. A copy that a later version of the
+application has saved is deleted too, and so are the user's commands in there.
 `signOut()` rejects if the copy
 could not be deleted, for example because the disk is full. Then all of it is still
 there: say so, and try again. Under several `name`s each copy is signed out of by
@@ -1109,8 +1109,10 @@ While `unconfirmed` is true no server has confirmed the copy. A query that shows
 anything of the copy, be it one column, is `complete` and `stale`, and its
 `status` is `error` once the request failed, so show data by `complete`, not by
 `status`. A query that was never loaded, or is not stored, is not `complete`; do
-not show its list as empty. A command's prediction is computed from what is shown,
-so from the copy too where there is nothing else, and is itself never stored.
+not show its list as empty. A command's prediction may be computed from a row of the
+copy until the server has answered to the page. Then it is computed from what the
+server said: of a row that only the copy has such a command shows nothing any more
+until it is answered. A prediction is itself never stored.
 
 The first answer under the same scope confirms the copy, and takes it off the
 screen as any answer does. When the server
@@ -1222,13 +1224,19 @@ to the page, or under whom it has the copy.
 - *Another user* neither sees nor sends it. It waits on the disk until its own user
   opens the store again. Before a command is sent that has waited, the page asks the
   server in whose session it is, for a browser sends its cookie by itself; if it is
-  another one the command stays, and the page begins anew.
+  another one the command stays, and the page begins anew. And should the cookie change
+  while it is on its way, the server refuses it: every command names the session it is
+  for (see [Protocol and security boundaries](#protocol-and-security-boundaries)).
 - *A refusal* of the session deletes the copy and keeps the commands, for the same
   user may sign in again.
 - *`signOut()`* deletes the commands of the user whom the store names, and reports each:
   `REPLICA_COMMAND_ABORTED` if it was never sent, `REPLICA_COMMAND_TRANSPORT_AMBIGUOUS`
-  if it may have arrived. To warn of that is up to the application: it knows which of
-  its commands still wait.
+  if it may have arrived. Who waits for one on this page gets that as its outcome; on
+  another page it is always the latter. To warn of that is up to the application: it
+  knows which of its commands still wait.
+- *A store that has ended*, by any of these, by `copy.destroy()` or because another one
+  was opened, sends nothing any more. A command that was not on the disk yet ends with
+  `REPLICA_COMMAND_ABORTED`: it did not run.
 
 **Several tabs.** One tab sends at a time, by a lock of the browser
 (`navigator.locks`), and tells the others. Where there are no locks (a page that is not
@@ -1248,9 +1256,13 @@ Limits:
   as without a store.
 - `lifetimeMs` is that of rows. Commands of a user who never comes back stay on the
   disk, as readable there as the copy is.
-- A page that has just heard from the server sends a command at once. If the cookie
-  became another user's since, and nothing told the page, it runs as that user's, as
-  without a store.
+- While a long queue is sent, a query that an answer leaves in doubt is asked for once a
+  minute, and once more at the end.
+- If all pages end within the moment in which an answer arrives, the next visit without a
+  network may show the command as still pending, never the old value without it. But the
+  copy of a query has the effect of a command only once a page that shows this query has
+  seen it. If no page does, or the pages end before the server has projected a command
+  that it projects later than it answers (`Eventual`), the next such visit shows neither.
 - A command that the server answers with an error of its own (a 500) for ever holds up
   those after it. Nothing but `signOut()` discards one.
 - After a deployment a page of the version before keeps its commands until a page of
@@ -1537,8 +1549,9 @@ confirmation. Independently valid record clocks remain usable.
 Every command names the cache scope it was prepared under
 (`extensions.distributed.cacheScope` of the request). A server that receives it in
 another session, for the cookie is another user's by now, refuses it with
-`SESSION_CHANGED` before it runs. The call then rejects with
-`REPLICA_COMMAND_SCOPE_INVALIDATED`, and its prediction is removed.
+`SESSION_CHANGED` before it runs or repeats anything. The call then rejects with
+`REPLICA_COMMAND_SCOPE_INVALIDATED`, and its prediction is removed; a command that an
+offline store keeps stays there for its user.
 
 OIDC credentials authorize transport requests; decoded client claims never
 create cache authority, and neither does a stored [offline copy](#offline-use).
