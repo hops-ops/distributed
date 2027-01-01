@@ -914,6 +914,11 @@ layout that provides the client:
 {/if}
 ```
 
+The effect that opens the store must not read its state, as `offline?.unconfirmed`:
+each change of it would end the store and open another one, and the copy would come
+and go. (What is asked of the server would stay on the schedule below, which outlives
+the store.)
+
 There is no default for any of the three. What they mean:
 
 - **Models.** A query is stored only if every table it reads, at any depth, is
@@ -982,11 +987,18 @@ Each pause is shorter by up to a half, at random, so that pages that lost the se
 together do not all come back at once. The schedule ends with the answer to this very
 query, and begins again when the browser says that the network is back (`online`).
 Nothing else has the query asked for sooner: not that the copy came or went, that its
-rows changed, that another query was lost or answered, or that the page left it and
-shows it again, as where it has another view for `unconfirmed`. Only `refresh()` asks
+rows changed, that another query was lost or answered, that the page left it and
+shows it again, as where it has another view for `unconfirmed`, or that `openOffline`
+was called again for the same credential. Only `refresh()` asks
 at once, as ever, and a live query is also read over HTTP each time its stream opens
-again after it was lost. While its stream is answered, a live query costs what it
-does without a store, but for the request in half a lifetime that renews its date.
+again after it was lost.
+
+While its stream goes on being answered, a live query costs what it does without a
+store, but for a request and a new stream in half a lifetime that renew its date. If a
+request for it is lost after the last frame, it is asked for on the schedule too, so
+soon about once a minute, for as long as its stream has nothing to say. And if the
+server answers the request for the date with nothing that can be stored, or not at
+all, that one is repeated on the schedule, without another new stream.
 
 **What the store cannot tell.** These are limits, not settings:
 
@@ -1022,7 +1034,13 @@ does without a store, but for the request in half a lifetime that renews its dat
   turn, so for a minute at most. For as long `unconfirmed` may be true though nothing
   on the screen is of the copy any more, and a page that shows the query again waits
   for that turn, as if it had never left. Only its error is forgotten after 30 seconds:
-  then the status is `loading` until the turn, unless the copy has the query.
+  then the status is `loading` until the turn, unless the copy has the query. The
+  schedule stays for five minutes more: a page that shows the query again by then asks
+  for it at once, and if that is lost too, goes on with the longer pauses.
+- A store that is opened in place of another at once, as an effect does that runs again,
+  goes on showing the copy. If it is opened later than that, be it a moment, the page was
+  one without a store meanwhile, and a query that was lost before shows the copy after
+  its next turn, so up to a minute later, or after `refresh()`.
 - A query that was lost once, and then gets a 503 or an answer of no use, is still
   asked for once a minute. One that was never lost is asked for only as without a
   store: when the page shows it anew, or when rows that it reads change. They do when
@@ -1091,8 +1109,11 @@ from what the server has answered to this page, never from the copy.
 
 The first answer under the same scope confirms the copy, and takes it off the
 screen as any answer does. When the server
-refuses the credential (401, 403) or the user its role (the code `FORBIDDEN`), at
-any time, the copy is deleted and `offline` is off. An expired token that is
+refuses the credential (401 or 403, and 4401 or 4403 as the code with which it closes
+a WebSocket) or the user its role (the code `FORBIDDEN`), at
+any time, the copy is deleted and `offline` is off. A transport of your own says so by
+rejecting with a `GraphqlHttpError` or a `GraphqlWsError` (one that is `retryable` is no
+refusal: the credential was renewed meanwhile). An expired token that is
 renewed is no refusal; one that cannot be renewed is, also if the identity
 provider could not be reached, and whatever was sent with it: a query, a live
 query or a command. It counts only while that credential is in use. A 403 for a
@@ -1113,7 +1134,7 @@ after it had looked at the disk, so its first requests wait for that, at most a
 tenth of a second. What is on the screen without such an answer, because the
 server rendered it, its rows came with other queries, the disk was slow, or
 `openOffline` was called later, is asked for once more after some two seconds
-(and at once if its request had been lost before):
+(and at once if its request had been lost before there was a store):
 nobody could say how old it is, for the page may itself come from a cache. The
 page hears nothing of that request, not even if it fails; it is then sent again,
 on the schedule above. Where the browser cannot
