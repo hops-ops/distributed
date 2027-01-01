@@ -804,3 +804,38 @@ for (const [when, ask] of Object.entries(asks)) {
 		);
 	}
 }
+
+/*
+ * 17 (new). Rows without a key, or without evidence, beside a live query whose stream is
+ * dead. The silence rule leaves out lists of such rows, and an answer that says what the
+ * dead stream does not is left: so refresh() shows what is wrong as `ready`, each time.
+ */
+
+for (const key of [false, true]) {
+	test(
+		`refresh() of a live query shows its rows ${key ? 'without evidence' : 'without a key'} beside one that is dead`,
+		finding('17: new, and for good'),
+		async () => {
+			const page = unidentified({ key });
+			page.show('fewer', true);
+			await page.scheduler.advance(SECOND);
+			page.show('more', true);
+			await page.scheduler.advance(SECOND);
+			const [fewer, more] = page.streams;
+			// Row 3 comes and goes. What `more` says of the first arrives last, and it is its last.
+			page.rows = ['1', '2', '3'];
+			fewer();
+			page.rows = ['1', '2'];
+			fewer();
+			page.rows = ['1', '2', '3'];
+			more();
+			page.rows = ['1', '2'];
+			await page.scheduler.advance(MINUTE);
+			for (let times = 0; times < 3; times += 1) {
+				void page.watches.fewer.refresh();
+				await page.scheduler.advance(MINUTE);
+			}
+			assert.deepEqual(page.shows('fewer'), { status: 'ready', rows: page.expected('fewer') });
+		}
+	);
+}
