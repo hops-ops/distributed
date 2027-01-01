@@ -222,7 +222,9 @@ await withOrigin(async (world) => {
 			for (const page of client.pages) await close(client, page);
 			await open(client);
 		}
-		for (const client of walkers) await settled(client, client.pages[0]);
+		// What one has issued all see, maybe later than that one: after the first round
+		// nothing is under way any more.
+		for (const client of [...walkers, ...walkers]) await settled(client, client.pages[0]);
 
 		const counts = { issued: 0, ran: 0, didNotRun: 0 };
 		const told = {};

@@ -1547,6 +1547,21 @@ test('a caller who gives up takes back what was never sent, and nothing else', a
 	assert.deepEqual(reports(), []);
 });
 
+test('what is taken back is gone from every page', async () => {
+	const { world, page } = await disconnected();
+	const gives = new AbortController();
+	page.issue('todo.rename', TWO);
+	page.issue('todo.rename', ONE, { signal: gives.signal });
+	await world.advance(SAVED);
+	const other = opened(world);
+	await world.advance(SAVED);
+	assert.deepEqual(titles(other), ['ONE', 'TWO']);
+	gives.abort();
+	await world.settle();
+	assert.deepEqual([...page.outcomes.values()], ['pending', 'REPLICA_COMMAND_ABORTED']);
+	assert.deepEqual(titles(other), [OLD[0], 'TWO']);
+});
+
 test('whenever that is, the next one goes on', async () => {
 	const met = new Set();
 	for (const anew of [false, true]) {
@@ -1911,6 +1926,35 @@ test('nor one that waited for a credential, or for a command that is not kept', 
 			);
 		}
 	}
+});
+
+test('what comes to the disk after the next store has read it is sent all the same', async () => {
+	const world = new CommandWorld();
+	const page = opened(world);
+	await world.advance(SAVED);
+	// The store has much to do with the disk as it is replaced.
+	for (let looks = 0; looks < 50; looks += 1) page.tab.dispatch('visibilitychange');
+	page.issue('todo.rename', ONE);
+	page.openOffline('ada');
+	await world.advance(SAVED);
+	assert.deepEqual(world.service.ran.map(({ input }) => input.title), ['ONE']);
+	converged(world, page);
+});
+
+test('a store whose disk fails as a command is refused says nothing more', async () => {
+	const { world, page } = await disconnected();
+	page.issue('todo.rename', ONE);
+	await world.advance(SAVED);
+	world.service.fails = (name) => {
+		if (name === undefined) return undefined;
+		world.profile.fail.put = new DOMException('disk full', 'QuotaExceededError');
+		return 'BAD_REQUEST';
+	};
+	// An error that nobody handles fails the test.
+	await connected(world, page);
+	assert.deepEqual([page.state.reason, page.state.error], ['storage-failed', world.profile.fail.put]);
+	assert.deepEqual([...page.outcomes.values()], ['REPLICA_COMMAND_TRANSPORT_AMBIGUOUS']);
+	assert.deepEqual(kept(world).map(({ refused }) => refused), [undefined], 'for the next store');
 });
 
 test('nor for one that another tab has ended, which this page has not heard of', async () => {
