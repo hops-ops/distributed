@@ -53,7 +53,7 @@ function isOfSession(
 }
 
 /**
- * Whether one that has ended so is prepared once more, as it is not kept: if its user has
+ * Whether one that has failed is prepared once more, as it is not kept: if its user has
  * other rights by now. The server decides by these, and runs its id once, whatever became
  * of it before.
  */
@@ -62,11 +62,7 @@ export function mayRepeat(
 	error: unknown,
 	authority: () => ReplicaCommandAuthoritySnapshot
 ): boolean {
-	const { code } = error as Partial<ReplicaCommandRuntimeError>;
-	return (
-		!kept &&
-		(code === 'REPLICA_COMMAND_SCOPE_INVALIDATED' || code === 'REPLICA_COMMAND_TRANSPORT_AMBIGUOUS') &&
-		generation !== authority().generation &&
-		isOfSession(session, authority())
-	);
+	// A runtime that is disposed has no authority either.
+	if (kept || (error as { code?: unknown } | undefined)?.code === 'REPLICA_COMMAND_DISPOSED') return false;
+	return generation !== authority().generation && isOfSession(session, authority());
 }

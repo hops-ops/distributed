@@ -1426,7 +1426,7 @@ export function createReplicaCommandRuntime<
 			throw failed(elsewhere ? 'REPLICA_COMMAND_SCOPE_INVALIDATED' : 'REPLICA_COMMAND_RELOADING');
 		}
 
-		// It has its answer. So the next one on its rows need not wait for what its caller does.
+		// It has its answer. The next one on its rows does not wait for `onSucceeded` too.
 		order.leave((one) => one === command);
 		const rejection = graphqlCommandRejection(result);
 		if (rejection !== undefined) {

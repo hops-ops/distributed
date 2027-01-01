@@ -149,7 +149,7 @@ const DID_NOT_RUN = new Set<unknown>([
  * has said of each that it did not.
  */
 export function commandFailure({ commandId, sent }: PageCommand, error: unknown): unknown {
-	const { code, recovery } = error as Partial<ReplicaCommandRuntimeError>;
+	const { code, recovery } = (error ?? {}) as Partial<ReplicaCommandRuntimeError>;
 	if (sent === 0 || !(DID_NOT_RUN.has(code) || error instanceof ReplicaCommandContractError)) {
 		return error;
 	}

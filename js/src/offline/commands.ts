@@ -219,7 +219,6 @@ export class CommandQueue implements ReplicaCommandQueue {
 			// Without a question for it nobody could tell whose session it would be sent in.
 			const tables = send.status === undefined ? [] : plan.dependencies;
 			if (!this.#host.keeps(tables) || this.#failed) return this.#frees(entry);
-			if (!this.open) throw aborted(commandId);
 			entry.name = name;
 			entry.kept = this.#store(entry);
 		}
@@ -233,14 +232,13 @@ export class CommandQueue implements ReplicaCommandQueue {
 	): Promise<ReplicaCommandTransport['dispatch'] | undefined> {
 		const { commandId } = entry.command;
 		if (!(await entry.kept)) {
-			if (this.#failed && entry.failure === undefined) return this.#frees(entry);
+			if (this.#failed) return this.#frees(entry);
 			throw entry.failure ?? aborted(commandId);
 		}
 		return async (request, onWire) => {
 			// Until it is answered the prediction can be taken back.
 			onWire?.('waiting');
 			if (!this.open || entry.over) throw pending(commandId);
-			request.signal?.throwIfAborted();
 			return new Promise((resolve, reject) => {
 				entry.wire = { send: send as Wire['send'], request, plan, resolve, reject };
 				this.wake();
@@ -345,7 +343,7 @@ export class CommandQueue implements ReplicaCommandQueue {
 		const entries = mine.flatMap(({ commandId }) => this.#entries.get(commandId) ?? []);
 		// The preparations of an earlier round are about to end.
 		const older = ({ round }: Entry): boolean => round !== undefined && round !== this.#round;
-		if (this.open && entries.some(older)) return;
+		if (entries.some(older)) return;
 		const waiting = entries.filter(({ round, over }) => round === undefined && !over);
 		const authorized = this.open && this.#host.authorized();
 		// One that is not kept, or not yet, is not to wait, and comes after what came before it.
@@ -430,7 +428,6 @@ export class CommandQueue implements ReplicaCommandQueue {
 		const entry = new Entry(command, (signal) =>
 			this.#host.caller()!.call(kept.name, input, { commandId, signal, [replicaCommandIssued]: command })
 		);
-		command.sent = Number(kept.sent);
 		entry.name = kept.name;
 		entry.kept = Promise.resolve(true);
 		this.#enter(entry);

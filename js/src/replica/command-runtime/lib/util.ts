@@ -147,7 +147,8 @@ export function waitForCommandOperation<T>(
 				)
 			);
 		};
-		signal.addEventListener('abort', onAbort, { once: true });
+		if (signal.aborted) onAbort();
+		else signal.addEventListener('abort', onAbort, { once: true });
 		void result.then(
 			(value) => finish(() => resolve(value)),
 			(error: unknown) => finish(() => reject(error))
