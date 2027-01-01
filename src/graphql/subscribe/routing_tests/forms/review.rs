@@ -124,7 +124,7 @@ async fn subscribe(engine: &GraphqlEngine, session: &Session, root: &SelectionNo
 }
 
 /// `posts` posts with `comments` comments each.
-fn busy_posts(posts: usize, comments: usize) -> Vec<TableMutation> {
+pub(super) fn busy_posts(posts: usize, comments: usize) -> Vec<TableMutation> {
     (0..posts)
         .flat_map(|p| {
             let id = format!("p{p:04}");
@@ -382,7 +382,7 @@ async fn a_read_that_resumes_executes_its_query_alone() {
     let read = PlanRead {
         inner: Arc::clone(&engine.inner),
         plan,
-        protocol: None,
+        role_surface: None,
     };
     let (routed, query) = (&*read.plan.sql, &*read.plan.query().sql);
     assert_ne!(routed, query);

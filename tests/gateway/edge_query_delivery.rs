@@ -389,10 +389,33 @@ fn live_scope_replay_and_proof_sensitive_frames() {
     .is_err());
     let mut payload: serde_json::Value = serde_json::from_slice(&snapshot(&admitted).body).unwrap();
     payload["extensions"]["distributed"]["live"] = json!({"mode":"resumable","cursors":[{"projection":"todos","position":"2","token":"cursor"}]});
+    let mut query_answer = payload.clone();
+    query_answer["extensions"]["distributed"]
+        .as_object_mut()
+        .unwrap()
+        .remove("live");
+    assert_eq!(
+        LiveFrame::from_origin(&admitted, query_answer, None, 4096).unwrap_err(),
+        DeliveryError::Ineligible
+    );
     let first = LiveFrame::from_origin(&admitted, payload.clone(), None, 4096).unwrap();
     assert!(
         first.same_frame(&LiveFrame::from_origin(&admitted, payload.clone(), None, 4096).unwrap())
     );
+    // In which order the records are, and which frame of its upstream this is,
+    // says nothing.
+    let records = [1, 2].map(|row| json!({"path":["todos",row.to_string()],"model":"Todo","scopeToken":"scope","incarnation":"1","revision":"1"}));
+    let ordered = |frame: u64, records: Vec<&serde_json::Value>| {
+        let mut payload = payload.clone();
+        payload["extensions"]["distributed"]["snapshot"]["records"] = json!(records);
+        payload["extensions"]["distributed"]["live"]["frame"] = json!(frame);
+        LiveFrame::from_origin(&admitted, payload, None, 4096).unwrap()
+    };
+    let [one, two] = &records;
+    let both = ordered(1, vec![one, two]);
+    assert!(both.same_frame(&ordered(2, vec![two, one])));
+    assert!(!both.same_frame(&ordered(1, vec![one])));
+    assert!(!both.same_frame(&ordered(1, vec![one, one])));
     payload["extensions"]["distributed"]["observations"] = json!([{"commandId":"confirmed"}]);
     let proof = LiveFrame::from_origin(&admitted, payload.clone(), None, 4096).unwrap();
     assert!(
@@ -412,4 +435,12 @@ fn live_scope_replay_and_proof_sensitive_frames() {
     let mut stronger = context();
     stronger.observe([index("scope", "3")]).unwrap();
     assert!(!first.satisfies(&admitted, Some(&stronger)));
+    // Nor is it for anyone of another scope or policy, however they got here.
+    assert!(first.satisfies(&admitted, None));
+    let [mut subject, mut policy] = [admitted.clone(), admitted.clone()];
+    subject.identity.cache_scope = "bob".into();
+    policy.identity.authorization_generation = "policy-2".into();
+    for other in [subject, policy] {
+        assert!(!first.satisfies(&other, None));
+    }
 }

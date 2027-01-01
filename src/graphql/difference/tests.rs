@@ -492,6 +492,26 @@ fn a_reader_follows_frames_in_order_only() {
     }
 }
 
+/// A gateway checks the frame that `follow` makes, whose envelope is that of
+/// the last one, and sends the difference on as it is.
+#[test]
+fn a_difference_that_says_more_than_what_changed_is_refused() {
+    let first = follow(None, complete(Some(1), "a")).unwrap();
+    assert!(follow(Some(&first), retitled(2, "b")).is_some());
+    for (place, member, value) in [
+        ("", "errors", json!([])),
+        ("", "data", json!({ "rows": [] })),
+        ("/extensions/distributed", "cacheScope", json!(token(0))),
+        ("/extensions/distributed", "receipt", json!({})),
+        ("/extensions/distributed", "protocolVersion", json!(2)),
+        ("/extensions/distributed/difference", "live", json!({})),
+    ] {
+        let mut more = retitled(2, "b");
+        more.pointer_mut(place).unwrap()[member] = value;
+        assert_eq!(follow(Some(&first), more), None, "{place}/{member}");
+    }
+}
+
 /// The frame of a subscription that asked, for a response with `errors`.
 fn next(followed: &mut Followed, frame: Json, errors: &[&str]) -> (u64, bool) {
     let data = Value::from_json(frame["data"].clone()).unwrap();

@@ -110,8 +110,8 @@ fn todos(rows: &[Row]) -> serde_json::Value {
     })
 }
 
-/// Resumable evidence for `rows` at `position`, as `wire_query_snapshot` and
-/// `prepare_live_metadata` assemble it for one projector partition.
+/// Resumable evidence for `rows` at `position`, as `ProtocolEvidence::record`
+/// assembles it for one projector partition.
 fn snapshot(
     accumulator: &ProtocolResponseAccumulator,
     rows: &[Row],

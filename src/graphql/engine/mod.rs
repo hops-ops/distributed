@@ -35,7 +35,7 @@ use super::permissions::{read, ModelPermissions, ReadPermission};
 use super::protocol::{
     DistributedEnvelopeV1, DistributedLiveCursor, DistributedTrustedPreset, OpaqueProtocolToken,
     ProtocolResponseAccumulator, ProtocolTokenCodec, ProtocolTokenPurpose, RequestedLiveResume,
-    MAX_LIVE_RESUME_CURSORS,
+    TokenScope, MAX_LIVE_RESUME_CURSORS,
 };
 use super::query_protocol::QueryProtocolRuntime;
 use super::schema as dyn_schema;

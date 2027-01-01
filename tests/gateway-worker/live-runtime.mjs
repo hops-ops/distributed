@@ -28,8 +28,9 @@ try{
   await until(async()=>{const c=await counts();return c[0]===1&&c[1]===100;},'100 consumers sharing one group');
   assert.equal((await metrics()).producers,1);assert.equal((await metrics()).resultExecutions,1);assert.equal((await metrics()).validations,100);
   const initial=group[0].frames[0];for(const consumer of group)assert.deepEqual(consumer.frames[0],initial);
-  const other=await connect('bob',bob);assert.notEqual(other.frames[0].extensions.distributed.cacheScope,initial.extensions.distributed.cacheScope);assert.equal((await metrics()).producers,2);other.cancel();
-  await until(async()=>(await metrics()).producers===1,'Bob cancellation');
+  const other=await connect('bob',bob);assert.notEqual(other.frames[0].extensions.distributed.cacheScope,initial.extensions.distributed.cacheScope);
+  const both=await metrics();assert.equal(both.subscribers,2,'an upstream for each subject');assert.equal(both.producers,1,'which share the origin read');other.cancel();
+  await until(async()=>(await metrics()).subscribers===1,'Bob cancellation');
   await fetch(apiOrigin+'/__commit',{method:'POST'});
   await until(()=>group.every(c=>c.frames.some(f=>f.data?.causal_query_views?.[0]?.title==='worker committed')),'100 committed fanout');
   const resumed=await connect('resumed',alice,{resume:initial.extensions.distributed.live.cursors});

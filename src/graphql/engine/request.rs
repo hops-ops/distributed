@@ -449,8 +449,9 @@ impl GraphqlEngine {
                 .bind_projection_request(projection_request)
                 .map_err(|_| ())?;
         }
+        let scope = accumulator.token_scope().map_err(|_| ())?;
         accumulator
-            .set_requested_live_resume(parse_requested_live_resume(request))
+            .set_requested_live_resume(parse_requested_live_resume(request, scope))
             .map_err(|_| ())?;
         if asks_for_differences(request) {
             accumulator.ask_for_differences().map_err(|_| ())?;

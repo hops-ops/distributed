@@ -15,7 +15,11 @@ pub(crate) fn asks_for_differences(request: &Request) -> bool {
 
 /// Parse the private request extension used by generated live operations.
 /// Invalid input is a conservative reset signal, never trusted cursor state.
-pub(crate) fn parse_requested_live_resume(request: &Request) -> RequestedLiveResume {
+/// Cursors are kept with the `scope` of the request, to be verified under it.
+pub(crate) fn parse_requested_live_resume(
+    request: &Request,
+    scope: TokenScope,
+) -> RequestedLiveResume {
     let Some(distributed) = request.extensions.get("distributed") else {
         return RequestedLiveResume::Absent;
     };
@@ -71,7 +75,7 @@ pub(crate) fn parse_requested_live_resume(request: &Request) -> RequestedLiveRes
             token,
         });
     }
-    RequestedLiveResume::Cursors(parsed)
+    RequestedLiveResume::Cursors(parsed, Arc::new(scope))
 }
 
 #[cfg(test)]
@@ -86,6 +90,16 @@ mod live_resume_request_tests {
         .expect("GraphQL request")
     }
 
+    fn parse(request: &Request) -> RequestedLiveResume {
+        let codec = ProtocolTokenCodec::new([9; 32]);
+        let cache_scope = codec
+            .issue(ProtocolTokenPurpose::CacheScope, &"reader")
+            .unwrap();
+        let envelope = DistributedEnvelopeV1::new("schema", "", cache_scope, None);
+        let accumulator = ProtocolResponseAccumulator::new(envelope, codec);
+        parse_requested_live_resume(request, accumulator.token_scope().unwrap())
+    }
+
     #[test]
     fn live_resume_request_is_bounded_and_canonical() {
         let token = ProtocolTokenCodec::new([9; 32])
@@ -98,7 +112,7 @@ mod live_resume_request_tests {
                 "token": token.as_str()
             }]
         }));
-        let RequestedLiveResume::Cursors(cursors) = parse_requested_live_resume(&request) else {
+        let RequestedLiveResume::Cursors(cursors, _) = parse(&request) else {
             panic!("valid cursor must parse")
         };
         assert_eq!(cursors.len(), 1);
@@ -115,7 +129,7 @@ mod live_resume_request_tests {
             serde_json::json!({"cursors": "not-an-array"}),
         ] {
             assert_eq!(
-                parse_requested_live_resume(&request_with_resume(invalid)),
+                parse(&request_with_resume(invalid)),
                 RequestedLiveResume::Invalid
             );
         }
@@ -129,7 +143,7 @@ mod live_resume_request_tests {
             MAX_LIVE_RESUME_CURSORS + 1
         ];
         assert_eq!(
-            parse_requested_live_resume(&request_with_resume(
+            parse(&request_with_resume(
                 serde_json::json!({"cursors": too_many})
             )),
             RequestedLiveResume::Invalid
@@ -143,9 +157,6 @@ mod live_resume_request_tests {
             "extensions": { "distributed": {} }
         }))
         .unwrap();
-        assert_eq!(
-            parse_requested_live_resume(&request),
-            RequestedLiveResume::Absent
-        );
+        assert_eq!(parse(&request), RequestedLiveResume::Absent);
     }
 }

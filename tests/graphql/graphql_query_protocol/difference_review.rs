@@ -2,7 +2,6 @@
 //! applying one, next to what the same document answers as a query.
 
 use super::*;
-use distributed::graphql::follow;
 
 /// A document of any JSON, and `null` is one.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ReadModel)]
