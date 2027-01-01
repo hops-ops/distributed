@@ -59,7 +59,8 @@ export type FollowedFrame = Readonly<{
  * The complete frame after `last`: `payload` itself, or `last` with the
  * changes `payload` has. `undefined` when it is not the next one, because a
  * frame was lost, repeated or overtaken, or does not fit, or when it says
- * anything besides what changed.
+ * anything besides what changed, or when `last` has errors, of which a
+ * difference cannot say what became.
  */
 export function follow(
 	last: FollowedFrame | undefined,
@@ -99,6 +100,7 @@ export function follow(
 		return undefined;
 	}
 	const before = last.payload as Payload;
+	if (before.errors !== undefined) return undefined;
 	const envelope = before.extensions?.distributed;
 	// A subscription has one root field.
 	const [root] = Object.entries(before.data ?? {});

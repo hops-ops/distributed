@@ -20,7 +20,7 @@ Groups bind the exact document, variables, origin subject/cache scope, policy,
 schema and protocol. Each consumer keeps its own transport ID, expiry, queue and
 freshness requirements. Different resume cursors start independent replay. Handoff
 requires the same operation plus an exact resumable, comparable cursor vector and
-matching data; the consumer's replay frames remain queued before future shared
+matching data and errors; the consumer's replay frames remain queued before future shared
 frames. Unknown cursors keep independent streams. Equal data alone never proves
 cursor equality. Duplicate suppression compares the whole data and protocol envelope,
 so new confirmation evidence is delivered even when values are unchanged.
@@ -41,7 +41,9 @@ If a slow consumer cannot preserve all evidence within its queue, it receives
 latest-value replacement silently discards confirmation proof. Group deadline,
 upstream loss and incomplete/invalid origin envelopes also require recovery.
 An origin failure frame (an error-only live execution result) carries no evidence
-and is not fanned out; the group's consumers receive `LIVE_RESET_REQUIRED`.
+and is not fanned out; the group's consumers receive `LIVE_RESET_REQUIRED`. An answer
+in which a field failed has data as well: every consumer gets it with its `errors`, and
+the live query goes on. It is never a snapshot or a coalesced answer to a query.
 
 An answer above `LiveLimits::frame_bytes` is not shared. If the first answer of a
 group is, the gateway gives each of its clients an upstream of its own, as it does
@@ -61,7 +63,8 @@ the complete answer that they make. Per frame it sends a client
 - the origin's difference, if the last frame that the client was sent is the one
   before it in this shared read;
 - all of the answer otherwise: its first frame, the first one after it moved here
-  from a replay of its own, and one that the origin itself sent complete.
+  from a replay of its own, and one that the origin itself sent complete, as it does
+  an answer with errors and the one after it.
 
 The gateway finds no differences itself, and skips no frame: a client whose queue
 is full is reset, as above, and starts with a complete frame when it subscribes

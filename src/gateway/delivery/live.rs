@@ -356,9 +356,8 @@ impl LiveFrame {
     /// Adapters must also compare LiveKey::same_operation and preserve queued
     /// frames before moving the consumer to the target's future stream.
     pub fn same_cursor(&self, other: &Self) -> bool {
-        self.cursor.is_some()
-            && self.cursor == other.cursor
-            && self.payload["data"] == other.payload["data"]
+        let same = |member: &str| self.payload.get(member) == other.payload.get(member);
+        self.cursor.is_some() && self.cursor == other.cursor && same("data") && same("errors")
     }
 }
 

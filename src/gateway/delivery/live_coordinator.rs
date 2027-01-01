@@ -946,6 +946,59 @@ mod tests {
         }
     }
 
+    /// Nothing says what became of errors, so the origin sends the answer after
+    /// them complete too. Were it to send a difference, that would not fit.
+    #[test]
+    fn an_answer_with_errors_is_handed_on_complete_and_so_is_the_next() {
+        let errors = serde_json::json!([{"message":"a field has no value"}]);
+        let mut failed = numbered(2, 2);
+        failed["errors"] = errors.clone();
+        let frames = [numbered(1, 1), failed, numbered(3, 3), difference(4, 4)];
+        let mut h = Harness::new(LiveLimits::default());
+        let group = h.join("a").generation;
+        let mut upstream = h.open(group).unwrap();
+        for frame in &frames {
+            assert!(h.hear(&mut upstream, Some(Ok(frame.clone()))));
+        }
+        for differences in [false, true] {
+            let mut sent = LiveSent::new(differences);
+            let history = h.live.groups[&group].history.iter();
+            let sent = history.map(|frame| sent.text(frame.clone()));
+            for (at, sent) in sent.enumerate() {
+                let sent: serde_json::Value = serde_json::from_str(&sent).unwrap();
+                let mut whole = numbered(at as u64 + 1, at as u64 + 1);
+                if !differences {
+                    let live = &mut whole["extensions"]["distributed"]["live"];
+                    live.as_object_mut().unwrap().remove("frame");
+                }
+                if at == 1 {
+                    whole["errors"] = errors.clone();
+                }
+                let changed = differences && at == 3;
+                assert_eq!(sent, if changed { difference(4, 4) } else { whole });
+            }
+        }
+
+        for last in [difference(3, 3), {
+            let mut nothing = numbered(3, 3);
+            nothing["data"].take();
+            nothing["errors"] = errors.clone();
+            nothing
+        }] {
+            let mut h = Harness::new(LiveLimits::default());
+            let group = h.join("a").generation;
+            let mut upstream = h.open(group).unwrap();
+            for frame in &frames[..2] {
+                assert!(h.hear(&mut upstream, Some(Ok(frame.clone()))));
+            }
+            let nothing = last.get("errors").is_some();
+            assert!(!h.hear(&mut upstream, Some(Ok(last))));
+            assert_eq!(h.queued("a").len(), 2);
+            let end = nothing.then_some(LiveEnd::ResetRequired);
+            assert_eq!(h.ended("a"), end, "a misfit opens another upstream");
+        }
+    }
+
     #[test]
     fn after_two_misfits_an_upstream_is_asked_for_complete_frames() {
         let asks = |upstream: &LiveUpstream<&str>| {

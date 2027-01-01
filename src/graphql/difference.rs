@@ -224,8 +224,9 @@ fn apply(
 /// `frame` itself when it is complete, or `last`, the complete frame before
 /// it, with what `frame` says changed. `None` when `frame` is not the one
 /// after `last`, because one was lost, repeated or overtaken, or its change is
-/// none of `last`, or it says anything besides what changed: the reader has to
-/// subscribe again, and the first frame of a subscription is complete.
+/// none of `last`, or it says anything besides what changed, or `last` has
+/// errors, of which it cannot say what became: the reader has to subscribe
+/// again, and the first frame of a subscription is complete.
 pub fn follow(
     last: Option<&serde_json::Value>,
     frame: serde_json::Value,
@@ -249,7 +250,8 @@ pub fn follow(
     // envelope of `last`. So what the difference has of one must be nothing.
     let bare = frame["data"].is_null() && frame.get("errors").is_none();
     let follows = difference.frame == expected;
-    if !bare || protocol_version != DISTRIBUTED_CLIENT_PROTOCOL_VERSION || !follows {
+    let failed = last?.get("errors").is_some();
+    if !bare || protocol_version != DISTRIBUTED_CLIENT_PROTOCOL_VERSION || !follows || failed {
         return None;
     }
     let mut envelope = before?.as_object()?.clone();

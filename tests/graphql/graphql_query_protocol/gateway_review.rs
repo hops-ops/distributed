@@ -1051,10 +1051,12 @@ pub async fn what_a_difference_says_of_itself_is_checked_as_in_a_complete_frame(
             rig.note("n0", TENANTS[0], &text, "s0").await;
             let message = peer.message().await;
             println!("difference: {as_difference}, {place}: {}", message["type"]);
-            if message["payload"]
-                .pointer(place)
-                .is_some_and(|said| said == &foreign_value)
-            {
+            let handed_on = message["payload"].pointer(place) == Some(&foreign_value);
+            if *place == "/errors" && !as_difference {
+                // An answer in which a field failed is one all the same.
+                assert!(handed_on, "{message}");
+                assert!(difference(&message["payload"]).is_none(), "{message}");
+            } else if handed_on {
                 passed.push((as_difference, *place, message["payload"].to_string()));
             } else if as_difference {
                 peer.hear(message).await;
@@ -1583,7 +1585,6 @@ mod threads {
         an_origin_that_ends_an_expired_upstream_resets_nobody_else,
         a_read_above_the_limit_is_still_answered,
         clients_that_come_to_a_quiet_read_are_not_reset,
-        #[ignore = "review finding 4"]
         an_answer_with_errors_is_handed_on,
         #[ignore = "review finding 3"]
         a_finished_operation_says_nothing_to_the_next_one,

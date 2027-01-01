@@ -652,6 +652,12 @@ fn the_corpus_for_the_browser_is_current() {
             corpus.push(json!({ "read": says, "sent": sent, "shows": shows }).to_string());
         }
     }
+    let mut failed = complete(Some(1), "a");
+    failed["errors"] = json!([{ "message": "a field has no value" }]);
+    for (sent, shows) in [(&failed, Some(&failed)), (&retitled(2, "b"), None)] {
+        let read = "after an answer with errors";
+        corpus.push(json!({ "read": read, "sent": sent, "shows": shows }).to_string());
+    }
     let actual = format!("[\n{}\n]\n", corpus.join(",\n"));
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(CORPUS);
     if std::env::var_os("UPDATE_GOLDEN").is_some() {

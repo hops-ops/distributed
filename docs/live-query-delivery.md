@@ -318,7 +318,8 @@ fit its last result, shows nothing of it: a place the list does not have or that
 was taken already, a member the object does not have, a change of another kind of
 value. Nor does a difference fit that says anything besides what changed:
 `errors`, `data`, another `protocolVersion`, or in `extensions.distributed` a
-member that is not in the table above. The browser and the gateways refuse
+member that is not in the table above. And none fits an answer with errors, since it
+cannot say what became of them. The browser and the gateways refuse
 the same ones (`tests/fixtures/live-difference-corpus.json`), so a server that
 gives a difference a new member needs clients that know it.
 
