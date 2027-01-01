@@ -238,3 +238,37 @@ test(
 		assert.deepEqual(ran(world, '2'), ['not for the disk']);
 	}
 );
+
+/*
+ * I7. A store for nobody (`user: null`) has no queue, and takes that of the store before
+ * away, so nothing looks at what was left. With a store for another user between them, or
+ * with none, the second edit ends with `REPLICA_COMMAND_ABORTED`.
+ */
+for (const name of ['todo.rename', 'secret.write']) {
+	test(
+		`an edit (${name}) does not run before the one that a store has left on its row, while a store for nobody is open`,
+		finding('I7: what a store has left is overtaken while `user` is null'),
+		async () => {
+			const world = new CommandWorld();
+			const page = commandPage(world, { user: 'ada' });
+			page.render('tasks');
+			await world.advance(SAVED);
+			world.online = false;
+			page.issue('todo.rename', { id: '1', title: 'the older' });
+			await world.advance(SAVED);
+			world.online = true;
+			page.openOffline(null);
+			await world.advance(1_000);
+			const { commandId } = page.issue(name, { id: '1', title: 'the newer' });
+			await world.advance(5_000);
+			page.openOffline('ada');
+			await world.advance(30_000);
+			assert.deepEqual(kept(world), []);
+			const told = page.outcomes.get(commandId);
+			assert.ok(
+				title(world) === 'the newer' || told === 'REPLICA_COMMAND_ABORTED',
+				`they ran as: ${ran(world)}, and its caller was told ${typeof told === 'string' ? told : 'that it succeeded'}`
+			);
+		}
+	);
+}
