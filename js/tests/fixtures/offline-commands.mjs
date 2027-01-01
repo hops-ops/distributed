@@ -296,13 +296,16 @@ export function commandPage(
 	const lost = () => {
 		throw new TypeError('Failed to fetch');
 	};
+	let runtime;
+	/** The commands that a page of the next version is to ask about. */
+	const pending = () => runtime.pendingCommandIds();
 	const made = clientPage(world, {
 		session,
 		random,
 		missing,
 		enough,
 		createCommands: (replica, transport, options) => {
-			const create = () => createLazyReplicaCommandRuntime(
+			const create = () => (runtime = createLazyReplicaCommandRuntime(
 				replica,
 				through(transport),
 				{
@@ -325,7 +328,7 @@ export function commandPage(
 				},
 				async () => ((await world.loads()) ? { entries: artifacts } : lost()),
 				{ ...options, pureFunctions, ...(lifecycle === undefined ? {} : { lifecycle }) }
-			);
+			));
 			return late === undefined ? create() : void late(create);
 		},
 		answer: (query, { variables, extensions }) => {
@@ -378,7 +381,7 @@ export function commandPage(
 		);
 		return call;
 	};
-	Object.assign(page, { user, contract, client, sent, issue, outcomes, sockets: made.sockets });
+	Object.assign(page, { user, contract, client, sent, issue, outcomes, pending, sockets: made.sockets });
 	if (offline !== false) page.openOffline(user, offline);
 	return page;
 }

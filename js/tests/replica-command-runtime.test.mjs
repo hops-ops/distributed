@@ -3260,7 +3260,7 @@ test('pre-abort and disposal cancel work without leaking optimistic layers', asy
 	);
 	assert.equal(harness.layer(COMMAND_B), 'optimistic');
 	runtime.dispose();
-	await assert.rejects(inFlight, { code: 'REPLICA_COMMAND_DISPOSED' });
+	await assert.rejects(inFlight, { code: 'REPLICA_COMMAND_DISPOSED', commandId: COMMAND_B });
 	assert.equal(harness.layer(COMMAND_B), undefined);
 });
 

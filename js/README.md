@@ -886,7 +886,7 @@ attempt of it was sent, or the server has refused each before it ran:
 may have reached the server ends with its answer, or with
 `REPLICA_COMMAND_TRANSPORT_AMBIGUOUS`: nobody can tell whether it ran. That is so too if
 it was on its way when its signal aborted, the user's rights changed or somebody else
-signed in.
+signed in. (`REPLICA_COMMAND_DISPOSED`, for the end of the runtime, says neither.)
 
 **In which order they run.** A command waits for every command that this page issued
 before it, that has not ended, and that changes a row which it changes too. That holds for
