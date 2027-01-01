@@ -30,7 +30,8 @@ try {
 		});
 		if (['mobpit_renderer.js', 'mobpit_renderer_bg.wasm', 'vesper/kael.glb', 'vesper/lyra.glb'].includes(key)) {
 			const type = key.endsWith('.js') ? 'application/javascript' : key.endsWith('.glb') ? 'model/gltf-binary' : 'application/wasm';
-			return route.fulfill({ path: resolve(build, key), contentType: type });
+			const path = key.endsWith('.glb') ? fileURLToPath(new URL(key, import.meta.url)) : resolve(build, key);
+			return route.fulfill({ path, contentType: type });
 		}
 		return route.fulfill({ status: 404 });
 	});

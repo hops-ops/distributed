@@ -6,16 +6,16 @@ import { chromium } from 'playwright';
 import { webGpuArgs } from './webgpu-launch.mjs';
 
 const assets = new URL('../../public/mobpit-renderer/', import.meta.url);
+// The build publishes the models packed. The fixtures read the plain sources.
+const sources = new URL('../../../renderer/', import.meta.url);
 
 /** Pin renderer tests to the same candidate as perf:replay. Models stay local. */
 export function rendererAsset(name) {
 	const build = process.env.MOBPIT_RENDERER;
 	if (name === 'mobpit_renderer.js' || name === 'mobpit_renderer_bg.wasm') {
-		if (build) return resolve(build, name);
-	} else if (name !== 'vesper/kael.glb' && name !== 'vesper/lyra.glb') {
-		return undefined;
+		return build ? resolve(build, name) : fileURLToPath(new URL(name, assets));
 	}
-	return fileURLToPath(new URL(name, assets));
+	if (name === 'vesper/kael.glb' || name === 'vesper/lyra.glb') return fileURLToPath(new URL(name, sources));
 }
 
 export async function evaluateRenderer(width, height, render, inputs) {

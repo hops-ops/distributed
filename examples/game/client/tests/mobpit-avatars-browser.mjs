@@ -10,7 +10,7 @@ async function expectPlayers(page, kael, lyra) {
 	}, [kael, lyra]);
 }
 
-test('WebGPU waits for Vesper before joining and retries failed model downloads in place', { timeout: 90_000 }, async () => {
+test('WebGPU waits for Vesper before joining and retries a failed or damaged download in place', { timeout: 90_000 }, async () => {
 	const h = await startBrowserPit();
 	const pending = Promise.withResolvers();
 	try {
@@ -23,13 +23,13 @@ test('WebGPU waits for Vesper before joining and retries failed model downloads 
 			const path = new URL(socket.url()).pathname;
 			if (path.startsWith('/zones/')) zones.push(path);
 		});
-		let unavailable = true;
+		let broken = { status: 503, body: 'Offline' };
 		await page.route('**/mobpit-renderer/vesper/*', async route => {
 			const asset = new URL(route.request().url()).pathname.split('/').pop();
 			downloads.push(asset);
-			if (!unavailable) return route.continue();
+			if (!broken) return route.continue();
 			await pending.promise;
-			await route.fulfill({ status: 503, body: 'Offline' });
+			await route.fulfill(broken);
 		});
 		await page.goto(h.url + '/mobpit/webgpu/?name=Kael&zone=pit.0.0', { waitUntil: 'domcontentloaded' });
 		await page.getByText('Loading your character…').waitFor();
@@ -39,15 +39,19 @@ test('WebGPU waits for Vesper before joining and retries failed model downloads 
 		await retry.waitFor();
 		assert.deepEqual(zones, []);
 		assert.equal(await page.evaluate(() => !!window.mobpit?.pit), false);
-		assert.deepEqual(downloads.sort(), ['kael.glb', 'lyra.glb', 'vesper-v3.zst']);
-		unavailable = false;
+		assert.deepEqual(downloads, ['vesper-v3.zst']);
+		broken = { status: 200, body: 'Not a bundle' };
+		await Promise.all([page.waitForRequest('**/vesper-v3.zst'), retry.click()]);
+		await retry.waitFor();
+		assert.deepEqual(zones, []);
+		broken = undefined;
 		await retry.click();
 		await page.waitForFunction(() => window.mobpit?.pit.arrival.snapshot()?.status === 'playable');
 		await expectPlayers(page, 1, 0);
 		assert.equal(new URL(page.url()).pathname, '/mobpit/webgpu/');
 		assert.ok(zones.includes('/zones/pit.0.0'));
 		assert.equal(await retry.count(), 0);
-		assert.equal(downloads.at(-1), 'vesper-v3.zst');
+		assert.deepEqual(downloads, Array(3).fill('vesper-v3.zst'));
 		assert.deepEqual(errors, []);
 	} finally {
 		pending.resolve();

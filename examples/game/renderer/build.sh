@@ -33,8 +33,8 @@ mkdir -p "$dest"
 cp ../client/public/mobpit-renderer/mobpit_renderer{.js,_bg.wasm} "$dest/"
 
 # Node ships the encoder. Neither the studio nor a texture baker is needed.
-# A model wears its photographed skin and fabric sets in the bundle. The
-# GLBs published beside it stay classic, for `?skin=classic` and asset tools.
+# A model wears its photographed skin and fabric sets in the bundle, the only
+# form that is published. The checked-in GLBs are its sources.
 models=()
 for name in kael lyra; do
 	model=vesper/$name.glb
@@ -60,7 +60,8 @@ for dir in ../client/public/mobpit-renderer "$dest"; do
 	cp "$packs/garden.png" "$dir/"
 	mkdir -p "$dir/materials" "$dir/vesper"
 	cp target/vesper-v3.zst "$dir/vesper/"
-	cp vesper/{kael.glb,lyra.glb,VESPER-LICENSE.txt,GNM-LICENSE.txt,MESHOPT-LICENSE.txt,THIRD_PARTY_LICENSES.md,README.md} "$dir/vesper/"
+	rm -f "$dir"/vesper/{kael,lyra}.glb # published by earlier builds
+	cp vesper/{VESPER-LICENSE.txt,GNM-LICENSE.txt,MESHOPT-LICENSE.txt,THIRD_PARTY_LICENSES.md,README.md} "$dir/vesper/"
 	mkdir -p "$dir/vesper/motion"
 	cp vesper/motion/sources.json "$dir/vesper/motion/"
 	cp "$packs"/{*.rgba,manifest.json} "$dir/materials/"
