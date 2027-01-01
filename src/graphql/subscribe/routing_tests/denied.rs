@@ -550,6 +550,32 @@ async fn ticks_are_a_debounce_apart_or_more() {
     assert!(distances.len() > 9_000);
 }
 
+/// Whoever knows when the reads of one statement execute, or those of another
+/// server, does not know it of others.
+#[tokio::test]
+async fn ticks_are_those_of_a_statement_on_a_server() {
+    let [read, other] = [0, 1].map(|form| Compiled::new(forms().remove(form)));
+    let [read, other] = [read.await, other.await].map(|read| read.answers(Duration::ZERO));
+    let servers: [LiveRegistry<(), Answers>; 2] =
+        std::array::from_fn(|_| LiveRegistry::new(Arc::new(Semaphore::new(1))));
+    let ticks = |server: &LiveRegistry<(), Answers>, read: &Answers| {
+        let opened = server.queue.opened;
+        let next = |tick: &Duration| Some(server.queue.tick(read, opened + *tick) - opened);
+        let ticks = std::iter::successors(next(&Duration::ZERO), next);
+        ticks.take(10).collect::<Vec<_>>()
+    };
+    let [one, two] = &servers;
+    let known = ticks(one, &read);
+    assert_eq!(ticks(one, &read), known);
+    for others in [ticks(one, &other), ticks(two, &read)] {
+        let same = known
+            .iter()
+            .zip(&others)
+            .filter(|(tick, other)| tick == other);
+        assert_eq!(same.count(), 0);
+    }
+}
+
 /// How long before Ann's commit the other one is. The end of
 /// [`ROUTED_INTERVAL`] can be between the two, and so can a tick.
 const GAPS: [u64; 8] = [0, 10, 24, 26, 40, 90, 110, 130];

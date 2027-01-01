@@ -8,6 +8,9 @@
 use super::*;
 use crate::graphql::live_engine::{Condition, RowRead, Scan};
 
+#[path = "denied_taken.rs"]
+mod taken;
+
 type Log = Arc<Mutex<Vec<(u128, Value)>>>;
 
 /// A database and its engine, on a runtime of their own.
@@ -657,7 +660,6 @@ fn micros(since: Instant) -> u64 {
 /// `a_busy_engine_on_postgres_does_not_tell_a_denied_commit` tries it with real
 /// ones, where it told nothing.
 #[tokio::test(start_paused = true)]
-#[ignore = "review finding 1"]
 async fn who_keeps_the_engine_busy_cannot_tell_a_denied_commit_from_none() {
     let mut dice = dice(seed());
     let seeded = vec![
@@ -745,7 +747,6 @@ fn just_after_a_tick(scene: &Scene, work: &Work, from: u64) -> u64 {
 /// it waits for a tick. Meanwhile Ben writes to the post, which she may not see
 /// any more. The time of the frame that takes the post from her must not say so.
 #[tokio::test(start_paused = true)]
-#[ignore = "review finding 2"]
 async fn a_write_to_a_post_that_ann_was_just_removed_from_does_not_move_her_frame() {
     let seeded = vec![
         post("b1", "ben", "draft"),
@@ -774,7 +775,6 @@ async fn a_write_to_a_post_that_ann_was_just_removed_from_does_not_move_her_fram
 /// Ann gives a post away. Her list has an offset, so that waits for a tick.
 /// Meanwhile its new owner comments on it.
 #[tokio::test(start_paused = true)]
-#[ignore = "review finding 2"]
 async fn a_comment_on_a_post_that_ann_just_gave_away_does_not_move_her_frame() {
     let seeded = vec![
         post("a1", "ann", "first"),
@@ -870,9 +870,6 @@ impl World {
 #[tokio::test(start_paused = true)]
 async fn no_random_denied_commit_shows_in_the_times_of_the_frames() {
     let first_seed = seed();
-    // Set to leave out what finding 2 shows: writes to rows that Ann's last
-    // frame was made from.
-    let known = std::env::var_os("REVIEW_ALL").is_none();
     let (mut compared, mut told) = (0, Vec::new());
     for round in 0..rounds(60) as u64 {
         let seed = first_seed.wrapping_add(round);
@@ -896,8 +893,7 @@ async fn no_random_denied_commit_shows_in_the_times_of_the_frames() {
             times.push(at.unwrap());
         }
         times.sort_unstable();
-        let (mut open, mut denied) = (Vec::new(), Vec::new());
-        let mut worlds = vec![(0, world.clone())];
+        let (mut open, mut denied) = (Vec::new(), Vec::<(u64, Vec<TableMutation>)>::new());
         for at in times {
             let rows: Vec<_> = world.0.values().cloned().collect();
             let hidden = rows
@@ -910,22 +906,12 @@ async fn no_random_denied_commit_shows_in_the_times_of_the_frames() {
             } else {
                 let mutation = any_mutation(&mut dice);
                 world.apply(&mutation);
-                worlds.push((at, world.clone()));
                 open.push((at, vec![mutation]));
             }
         }
         let scene = template.again(seeded.clone());
         let work = scene.real(role, "ann", selection, Duration::ZERO);
         let without = scene.frames(work, &open).await;
-        if known {
-            // Whether Ann's last frame by then was made from the row.
-            denied.retain(|(at, row)| {
-                let last = without.iter().rfind(|(came, _)| *came <= u128::from(*at));
-                let last = last.map_or(0, |(came, _)| *came as u64);
-                let world = worlds.iter().rfind(|(made, _)| *made <= last).unwrap();
-                world.1.sees(role, &row[0]) == Some(false)
-            });
-        }
         if denied.is_empty() {
             continue;
         }
@@ -1145,7 +1131,6 @@ async fn answered_beside(members: usize, every: Duration, takes: Duration) -> Du
 /// Thousands of one org wait for their ticks all the time. Reads that a whole
 /// table wakes take turns with one another, and must not with those.
 #[tokio::test(start_paused = true)]
-#[ignore = "review finding 3"]
 async fn an_org_that_writes_all_the_time_does_not_shut_out_the_reads_of_other_tables() {
     let takes = Duration::from_millis(5);
     let mut slowest = Duration::ZERO;
@@ -1223,7 +1208,6 @@ async fn how_long_a_crowd_takes() {
 /// tick is when the read queues, not when it executes. On a busy engine the one
 /// execution is late and the next is not.
 #[tokio::test(start_paused = true)]
-#[ignore = "review finding 6"]
 async fn a_busy_engine_executes_a_read_at_most_once_in_100_ms() {
     let scene = Scene::new(seeded());
     let log = Log::default();
@@ -1273,7 +1257,6 @@ const ONE_POST: [&str; 2] = [
 /// ticks. She comments on both in one commit. Which frame comes first must not
 /// say that somebody wrote a comment on one of them that she may not read.
 #[tokio::test(start_paused = true)]
-#[ignore = "review finding 4"]
 async fn the_order_of_two_frames_does_not_tell_which_post_got_a_hidden_comment() {
     let seeded = vec![post("a1", "ann", "first"), post("a2", "ann", "second")];
     let template = Scene::new(seeded.clone());
@@ -1463,7 +1446,6 @@ async fn told_by_one_change_a_period(takes: u64, seed: u64) -> [usize; 3] {
 }
 
 #[tokio::test(start_paused = true)]
-#[ignore = "review finding 1"]
 async fn a_change_made_when_the_tick_must_be_over_is_not_late_for_a_denied_commit() {
     let seed = seed();
     let mut most = 0;
@@ -1657,7 +1639,6 @@ async fn how_long_each_kind_of_change_waits() {
 /// it wakes: 1,000 commits in a second, none of which its reader may see, must
 /// not cost 1,000 wakes for each of those who wait for a tick.
 #[tokio::test(start_paused = true)]
-#[ignore = "review finding 5"]
 async fn a_read_that_waits_for_its_tick_does_not_wake_for_each_commit() {
     let hall = Hall::new(Duration::ZERO);
     let (mut stream, executed) = hall.follow("one".into(), hall.of_an_org());
@@ -2155,7 +2136,6 @@ async fn guesses_after_a_removal(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "review finding 2"]
 async fn a_removed_member_on_sqlite_cannot_tell_a_later_write_to_the_post() {
     let (store, engine) = sqlite().await;
     let (right, of) = guesses_after_a_removal(&store, &engine).await;
@@ -2164,7 +2144,6 @@ async fn a_removed_member_on_sqlite_cannot_tell_a_later_write_to_the_post() {
 
 #[cfg(feature = "postgres")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "review finding 2"]
 async fn a_removed_member_on_postgres_cannot_tell_a_later_write_to_the_post() {
     let (_schema, store, engine) = postgres("live_review_removal").await;
     let (right, of) = guesses_after_a_removal(&store, &engine).await;
