@@ -145,9 +145,10 @@ itself and chooses their reads and the moment of their own commit accordingly
 | `edge`, `dear`, `yoke`, `pending` | one read and its tick; a dear read; reads with the same ticks; a new row that waits |
 | `weight` | a commit of `--weight` denied rows, each of which the engine holds against each of `--reads` reads |
 | `order` | which of two reads is first, after a hidden row below the one or the other |
+| `validates` | no clock and no live read: what an origin with `gateway_versions` tells somebody who asks as a gateway does |
 | `tells` | no clock: how many denied commits made the read execute, for each case and for queries at the edge of each budget. With `--keeper no` |
 
-`--others second` has the denied commits come from another process too, and
+`--gap 0,6` sets how long after it the user commits, in ms. `--others second` has the denied commits come from another process too, and
 `--happenings announced,elsewhere` compares plain SQL that names only its table.
 
 `guess.py label=trials.jsonl ...` says how well that user can do: by the signal of

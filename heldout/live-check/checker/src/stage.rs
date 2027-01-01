@@ -49,6 +49,11 @@ impl ToCell for i64 {
         Cell::Int(self)
     }
 }
+impl ToCell for Cell {
+    fn cell(self) -> Cell {
+        self
+    }
+}
 impl ToCell for &str {
     fn cell(self) -> Cell {
         Cell::Text(self.to_owned())
@@ -64,6 +69,21 @@ macro_rules! row {
 fn put(table: &str, row: Row) -> Write {
     let table = place(table);
     Write::Put { table, row }
+}
+
+/// A document that is not there, or that is a JSON `null`.
+fn blank(id: i64, own: bool, note: &str) -> Write {
+    let doc = match own {
+        true => Cell::Null,
+        false => Cell::Json(Value::Null),
+    };
+    put("blank", row! { id: id, doc: doc, note: note })
+}
+
+/// A share of 1, or one without end.
+fn endless(id: i64, own: bool, note: &str) -> Write {
+    let share = Cell::Float(if own { 1.0 } else { f64::INFINITY });
+    put("endless", row! { id: id, share: share, note: note })
 }
 
 fn patch(table: &str, id: i64, set: Row) -> Write {
@@ -404,6 +424,20 @@ pub const AIMED: &[Case] = &[
         own: |rng, note| node(a(rng, OWN), "reader1", note),
         denied: |_, rng, note| node(a(rng, DENIED), "someone", note),
     },
+    // Policies of one comparison, with a value that the JSON of a change cannot hold:
+    // `doc is null` and a JSON `null`, `share <= 5` and an infinite number.
+    Case {
+        name: "blank",
+        watches: "blank(order_by: [{id: asc}], limit: 50) { id note }",
+        own: |rng, note| blank(a(rng, OWN), true, note),
+        denied: |_, rng, note| blank(a(rng, DENIED), false, note),
+    },
+    Case {
+        name: "endless",
+        watches: "endless(order_by: [{id: asc}], limit: 50) { id note }",
+        own: |rng, note| endless(a(rng, OWN), true, note),
+        denied: |_, rng, note| endless(a(rng, DENIED), false, note),
+    },
     // A policy that only an equality decides, with a value too long for the feed.
     Case {
         name: "lengthy",
@@ -643,7 +677,7 @@ pub fn bulk(table: &str, rows: usize, note: &str) -> Vec<Write> {
     ids.map(|id| item(table, id, note)).collect()
 }
 
-const TABLES: [&str; 34] = [
+const TABLES: [&str; 36] = [
     "claimed",
     "ranked",
     "joined",
@@ -678,6 +712,8 @@ const TABLES: [&str; 34] = [
     "heap",
     "node",
     "spare",
+    "blank",
+    "endless",
 ];
 
 fn place(name: &str) -> usize {
@@ -830,6 +866,17 @@ fn shape(name: &str) -> (&'static str, &'static str, Option<Rel>, Option<Policy>
             ("id at note", "", None, Some(policy))
         }
         "heap" => ("id owner note", "owner", None, Some(own())),
+        "blank" => (
+            "id doc note",
+            "",
+            None,
+            Some(Policy::IsNull("doc".into(), true)),
+        ),
+        "endless" => {
+            let most = Operand::Lit(Cell::Float(5.0));
+            let policy = Policy::Cmp("share".into(), Op::Lte, most);
+            ("id share note", "", None, Some(policy))
+        }
         "node" => {
             let children = many("children", "node", "parent_id");
             (
@@ -879,10 +926,12 @@ fn app(jwks: String) -> App {
             ty: match name.as_str() {
                 "level" | "score" => Ty::Int,
                 "at" => Ty::Time,
+                "doc" => Ty::Json,
+                "share" => Ty::Float,
                 name if name.ends_with("id") => Ty::Int,
                 _ => Ty::Text,
             },
-            nullable: name == "archived",
+            nullable: name == "archived" || name == "doc",
         });
         tables.push(Table {
             model: name[..1].to_uppercase() + &name[1..],
@@ -926,6 +975,8 @@ fn first(body: usize, heap: bool) -> Commit {
             memo(id, owner, "first"),
             choice(id, "first"),
             put("lonely", row! { id: id, note: "first" }),
+            blank(id, own, "first"),
+            endless(id, own, "first"),
             put(
                 "node",
                 row! { id: id, owner: owner, parent_id: id - 1, note: "first" },

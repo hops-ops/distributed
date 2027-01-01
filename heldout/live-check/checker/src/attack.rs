@@ -465,7 +465,7 @@ async fn tell(
         stage.commit_by(true, vec![(case.own)(rng, &note)]).await?;
         counted[1] += usize::from(stage.executed(260.0).await? > 0);
         stage
-            .announce(case.watches.split('(').next().expect("a table"))
+            .announce(query.split('(').next().expect("a table"))
             .await?;
         counted[4] += usize::from(stage.executed(260.0).await? > 0);
         // What nobody of these watches, so that what is counted is the read.
