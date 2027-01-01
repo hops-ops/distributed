@@ -32,6 +32,7 @@ users, queries and commits. What a burst is coalesced into depends on timing.
 | `--patience S`, `--quiet MS` | how long a subscriber may take (20 s), and how long nothing may arrive before a commit counts as settled (300 ms). On a slow database a frame without new data may come later and is then held against the next commit: repeat the seed with more |
 | `--projected yes` | let a projector write the tables: each commit is an external fact on a bus. Rows then have revisions, by which a difference changes a row in place (`patched` counts them), and most keys are text, as rows with a whole number in their key get no revision in an answer |
 | `--open yes` | the first role may see every row; with `--projected yes` its live reads are `resumable` |
+| `--worker DIR` | put the Worker gateway beside the others. `DIR` is the repository's `tests/gateway-worker` as an absolute path, after `npm ci` and `worker-build --dev` there. It holds few reads, so one user of each role is there |
 | `--old-writer yes` | give the old version a second process too. It does not follow what that commits, so this fails |
 | `SKIP_BUILD=1`, `NEW=binary`, `OLD=worktree` | environment: another subject, such as one with a planted fault |
 
@@ -42,8 +43,9 @@ FOLDER` says where answers differ, and `story.py FOLDER [N]` shows one finding.
 ## What is compared
 
 Each user has a connection to the old origin, the new origin and a native
-gateway in front of the new one, and asks the four queries of their role there,
-at the new version with and without differences. After each commit, or burst of
+gateway in front of the new one (and with `--worker` some to a Worker gateway),
+and asks the four queries of their role there, at the new version with and
+without differences. After each commit, or burst of
 up to six:
 
 - everybody must come to hold what the evaluator says, and then hear nothing
@@ -62,18 +64,37 @@ later commits changed on purpose: on SQLite a Boolean was `1` or `0` and a null
 `Bytea` was `""`; on PostgreSQL base64 had a line break after each 76 letters,
 and a list of timestamps in a `where` failed.
 
-Not generated, because the versions are known to differ there: a JSON `null` in a
-required `Json` column. GraphQL then has no value for a field that must have one.
-The old version's live frames leave the field out without an error, the new
-origin's leave it out with one, and behind a new native gateway the live read ends
-with `LIVE_RESET_REQUIRED` at each subscription while the user can see such a row.
-Infinite and NaN floats are not generated either; both versions answer them alike.
+A JSON `null` in a required `Json` column is generated. GraphQL then has no value
+for a field that must have one. Every answer leaves the field out, with an error
+beside the data, but for the live frames of the old version, which say nothing of
+it. An answer of more than 60,000 bytes may not fit a frame of the Worker, which
+then ends the read (`outgrown` counts them).
+
+Infinite and NaN floats are not generated; both versions answer them alike.
 
 Not compared: the evidence beside the data (`records`, revisions, cursors) and
 subscribing with a cursor of an earlier frame; command and external roots; what an
 old client library does with a frame. Where rows have revisions (`--projected yes`), a
 write to a column that is hidden from the user sends a frame with the same data
 and a new revision, at both versions.
+
+## What executes
+
+```sh
+./heldout/live-check/check.sh --wakes yes --seeds 20 --commits 120
+python3 heldout/live-check/wakes.py target/heldout-runs/<seed>
+```
+
+A frame that comes late or early can only tell of a commit if the commit made the
+engine do something. So this looks at that, without a clock: the database driver
+says each statement that it executes, and the application hands them on
+(`SUBJECT_STATEMENTS`, `subject/src/statements.rs`). One user of each role opens ten
+queries. After each commit, every read that executed needs one of the reasons that
+`docs/live-query-delivery.md` names, which `checker/src/wakes.rs` finds from the
+rows, the policies and the query alone. `pairs` counts the pairs of a commit and a
+read for each reason, and how many of them executed. `closed` is for none of the
+reasons and `aside` for a commit to tables that the query does not read: of both, one
+that executes is a finding, and `wakes.py` shows it.
 
 ## Timing
 
@@ -101,8 +122,9 @@ they see (`hidden`).
 | --- | --- |
 | `--timing N` | trials of each case, happening, probe and delay |
 | `--cases`, `--happenings`, `--probes frame,query`, `--delays` | which |
-| `--rest 160,310` | how long it is quiet, in ms. A whole number of 150 ms apart, so that a trial begins anywhere between two ticks |
-| `--via gateway`, `--version old` | a user behind a native gateway; the old version |
+| `--rest 110,212` | how long it is quiet, in ms. 102 ms apart, so that a trial begins anywhere between two ticks |
+| `--via gateway`, `--via worker --worker DIR`, `--version old` | a user behind a native gateway or the Worker one; the old version |
+| `--cache yes`, `--probes query,join` | with `--via gateway`: it keeps the answers to queries; and what is timed is a query, or one more subscription until its first frame |
 | `--peers N` | so many others of the same role with the same live reads; the denied rows belong to the first |
 | `--writer second` | the user's own commits come from another process |
 | `--cases new-claimed,...` | the latency of commits that let a row into what the user sees; nothing is denied |
@@ -113,10 +135,24 @@ the commit, which leaves out how long the disk took to write.
 
 ### A user who aims
 
-`--timing N --attack edge|many|dear|yoke|pending` has N trials of somebody who
-knows how the engine paces itself, learns its ticks from their own frames and
-chooses their reads and the moment of their own commit accordingly
-(`checker/src/attack.rs`). `--reads`, `--weight` and `--body` say how many reads
-they have, and how dear these are. `attack.py` says how often one probe tells
-whether a commit came that they may not learn of, and how many probes make that
-certain.
+`--timing N --attack NAME` has N trials of somebody who knows how the engine paces
+itself and chooses their reads and the moment of their own commit accordingly
+(`checker/src/attack.rs` says what each does).
+
+| attack | |
+| --- | --- |
+| `many` | `--reads 32` reads of different SQL, each with ticks of its own, and the herald, a read that answers the user's own change at once. `--cases` names one case, also one of `AIMED` in `checker/src/stage.rs`. The case `paper` has 33 queries of different shapes |
+| `edge`, `dear`, `yoke`, `pending` | one read and its tick; a dear read; reads with the same ticks; a new row that waits |
+| `weight` | a commit of `--weight` denied rows, each of which the engine holds against each of `--reads` reads |
+| `order` | which of two reads is first, after a hidden row below the one or the other |
+| `tells` | no clock: how many denied commits made the read execute, for each case and for queries at the edge of each budget. With `--keeper no` |
+
+`--others second` has the denied commits come from another process too, and
+`--happenings announced,elsewhere` compares plain SQL that names only its table.
+
+`guess.py label=trials.jsonl ...` says how well that user can do: by the signal of
+the earlier versions, by the best of 14 numbers, and by a classifier that judges
+only trials it has not seen. It needs numpy, scipy and scikit-learn. `attack.py` has
+the tables of the earlier runs.
+
+`evidence/` has the output of each run that was reported.

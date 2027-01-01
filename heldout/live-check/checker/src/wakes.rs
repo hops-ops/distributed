@@ -10,7 +10,7 @@
 //! - `seen`: a written row that the user may see, before the commit or after;
 //! - `database`: a row that its policy denies, but by a comparison that is left to
 //!   the database (`like`, timestamps whose text is ordered otherwise, a text above
-//!   1,024 bytes from another process);
+//!   1,024 bytes from another process, a JSON `null` that is tested for null);
 //! - `no index`: a table that a relationship condition reads without an index;
 //! - `absent`: a policy or `where` that asks that a related row is not there;
 //! - `leads on`: a row of a table that a relationship condition or a join reads,
@@ -553,6 +553,9 @@ impl<'a> Reader<'a> {
                     found
                 }
             }
+            // A JSON `null` is not SQL's, and the feed of changes cannot tell them
+            // apart.
+            Policy::IsNull(column, _) if row[column] == Cell::Json(Value::Null) => OPEN,
             Policy::IsNull(column, is_null) if !self.is_left_out(&row[column]) => {
                 known(Some(matches!(row[column], Cell::Null) == *is_null))
             }
