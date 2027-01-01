@@ -12,7 +12,7 @@ import test from 'node:test';
 import { createDistributedReplica } from '../dist/replica/index.js';
 import { FakeScheduler } from './fixtures/game-harness.mjs';
 import { add, remove, sharedLists } from './fixtures/shared-lists.mjs';
-import { Todos, wireFrame } from './fixtures/replica-todos.mjs';
+import { scripted, Todos, wireFrame } from './fixtures/replica-todos.mjs';
 
 const SECOND = 1_000;
 const MINUTE = 60 * SECOND;
@@ -497,11 +497,10 @@ test('a live query shows what there is beside one of which the list fails from t
  * Two queries of a list of which the rows have no key, or of which the service has no
  * evidence, as it says of every root that is another service's.
  */
-function unidentified({ key }) {
+function unidentified({ key, fields = { more: ['title', 'done'], fewer: ['title'] } }) {
 	const scheduler = new FakeScheduler(async () => {
 		for (let turn = 0; turn < 3; turn += 1) await new Promise((resolve) => setImmediate(resolve));
 	});
-	const fields = { more: ['title', 'done'], fewer: ['title'] };
 	const page = { scheduler, rows: ['1', '2'], watches: {}, streams: [] };
 	const scalar = (field) => ({ ...Todos.roots[0].selection.members[1], responseKey: field, field });
 	const selection = (name) => ({
@@ -543,18 +542,24 @@ function unidentified({ key }) {
 			}
 		}
 	});
+	const artifact = (name) => ({
+		...Todos,
+		id: `query:${name}`,
+		protocol: { ...Todos.protocol, operation: `query:${name}` },
+		live: { ...Todos.live, id: `live:${name}` },
+		roots: [{ ...Todos.roots[0], selection: selection(name) }]
+	});
+	/** What a server renders now for a page of these queries. */
+	page.render = (...names) => {
+		const server = createDistributedReplica();
+		for (const name of names) {
+			server.writeResult(artifact(name), {}, read(name, false), 'ssr');
+			server.retainOperation(artifact(name), {});
+		}
+		return server.dehydrate();
+	};
 	page.show = (name, live) => {
-		const watch = page.replica.watch(
-			{
-				...Todos,
-				id: `query:${name}`,
-				protocol: { ...Todos.protocol, operation: `query:${name}` },
-				live: { ...Todos.live, id: `live:${name}` },
-				roots: [{ ...Todos.roots[0], selection: selection(name) }]
-			},
-			{},
-			{ live }
-		);
+		const watch = page.replica.watch(artifact(name), {}, { live });
 		watch.subscribe(() => undefined);
 		page.watches[name] = watch;
 	};
@@ -712,3 +717,226 @@ test('a live query with too many projections to resume shows a new row after ref
 	await page.scheduler.advance(10 * MINUTE);
 	assert.equal(page.ids('titles'), '1,2,3,4');
 });
+
+/*
+ * Round six: on 5b6877c18 and dd095ba20. Each name says what the version before the change, 05464d5f4,
+ * does with the same page. `REVIEW=1 npm test` runs them.
+ */
+const finding = (name) => ({ skip: process.env.REVIEW ? false : name });
+
+/*
+ * 15 (new). What an ended stream said last is written over what a healthy one said since.
+ * The open stream of `titles` is begun anew 5 seconds after `states` is closed, and the
+ * old one leaves the list to nobody, so the last words of `states` are written. The first
+ * frame of the new stream has the position of what it is to repair, so it is not written.
+ */
+
+/** Two rows come, `gap` ms apart, and `states`, of which the frames are slow, is closed. */
+async function closedBehind({ gap, end, how }) {
+	const page = sharedLists(
+		{
+			titles: { fields: ['title'], reads: () => ['todos'] },
+			states: { fields: ['done'], reads: () => ['todos'] }
+		},
+		{
+			latency: (which, name) =>
+				which === 'frame' ? { titles: 20, states: 150 }[name] : which === 'wake' ? 5 : 10
+		}
+	);
+	page.rows = rows('1', '2');
+	page.show('titles');
+	await page.scheduler.advance(SECOND);
+	page.show('states');
+	await page.scheduler.advance(SECOND);
+	page.commit(add('3'));
+	await page.scheduler.advance(gap);
+	page.commit(add('4'));
+	await page.scheduler.advance(end);
+	if (how === 'closed') page.watches.states.destroy();
+	else page.streams.findLast(({ name }) => name === 'states').observer.complete();
+	return page;
+}
+
+for (const [how, gap, end] of [
+	['closed', 80, 140],
+	['completed', 160, 60]
+]) {
+	test(
+		`a resumable live query keeps its rows after another live one of its list was ${how}`,
+		finding('15: new, and for good'),
+		async () => {
+			const page = await closedBehind({ gap, end, how });
+			await page.scheduler.advance(10 * MINUTE);
+			right(page, 'titles');
+		}
+	);
+}
+
+/*
+ * So too for two queries of the same SQL, of which the positions compare. What the second
+ * differs in from the first is forgotten only if no position orders them, so the stream of
+ * `first` is begun anew although the two have agreed for seconds.
+ */
+test(
+	'two resumable live queries of the same rows keep them after one of them was closed',
+	finding('15: new, and for good'),
+	async () => {
+		const query = { fields: ['title'], reads: () => ['todos'] };
+		const page = sharedLists(
+			{ first: query, second: query },
+			{
+				comparable: true,
+				latency: (which, name) =>
+					which === 'frame' ? { first: 20, second: 150 }[name] : which === 'wake' ? 5 : 10
+			}
+		);
+		page.rows = rows('1', '2');
+		page.show('first');
+		await page.scheduler.advance(SECOND);
+		// It has its rows, so it is not asked for: its stream alone says where it is.
+		page.show('second');
+		await page.scheduler.advance(50);
+		page.commit(add('3'));
+		await page.scheduler.advance(SECOND);
+		right(page, 'first', 'second');
+		page.watches.second.destroy();
+		await page.scheduler.advance(10 * MINUTE);
+		right(page, 'first');
+	}
+);
+
+/*
+ * 16 (new). One answer that failed leaves a live query failed. Its stream is healthy and
+ * has said all there is, so nothing comes that makes it right: 05464d5f4 began its stream
+ * anew, which is no longer done.
+ */
+
+const asks = {
+	'after refresh()': ({ watches }) => void watches.titles.refresh(),
+	'after a command': ({ replica }) =>
+		void replica
+			.revalidate({ dependencies: ['todos'], models: [], relationships: [] })
+			.catch(() => undefined)
+};
+
+for (const [when, ask] of Object.entries(asks)) {
+	for (const [how, what] of [
+		['partly', 'in part'],
+		['failed', 'whole']
+	]) {
+		test(
+			`a live query is ready again after one answer failed ${what} ${when}`,
+			finding('16: new, and until the list changes'),
+			async () => {
+				const page = sharedLists({ titles: { fields: ['title', 'done'] } });
+				page.rows = rows('1', '2');
+				page.show('titles');
+				await page.scheduler.advance(SECOND);
+				page.http = () => how;
+				ask(page);
+				await page.scheduler.advance(SECOND / 10);
+				page.http = () => 'whole';
+				await page.scheduler.advance(10 * MINUTE);
+				right(page, 'titles');
+			}
+		);
+	}
+}
+
+/*
+ * 17 (new). Rows without a key, or without evidence, beside a live query whose stream is
+ * dead. The silence rule leaves out lists of such rows, and an answer that says what the
+ * dead stream does not is left: so refresh() shows what is wrong as `ready`, each time.
+ */
+
+for (const key of [false, true]) {
+	test(
+		`refresh() of a live query shows its rows ${key ? 'without evidence' : 'without a key'} beside one that is dead`,
+		finding('17: new, and for good'),
+		async () => {
+			const page = unidentified({ key });
+			page.show('fewer', true);
+			await page.scheduler.advance(SECOND);
+			page.show('more', true);
+			await page.scheduler.advance(SECOND);
+			const [fewer, more] = page.streams;
+			// Row 3 comes and goes. What `more` says of the first arrives last, and it is its last.
+			page.rows = ['1', '2', '3'];
+			fewer();
+			page.rows = ['1', '2'];
+			fewer();
+			page.rows = ['1', '2', '3'];
+			more();
+			page.rows = ['1', '2'];
+			await page.scheduler.advance(MINUTE);
+			for (let times = 0; times < 3; times += 1) {
+				void page.watches.fewer.refresh();
+				await page.scheduler.advance(MINUTE);
+			}
+			assert.deepEqual(page.shows('fewer'), { status: 'ready', rows: page.expected('fewer') });
+		}
+	);
+}
+
+/*
+ * 18 (new where the state has both queries; with this query alone 05464d5f4 does it too).
+ * Hydration leaves the lists that a stream brings, but not their rows without a key. So a
+ * page that is gone to in the running application takes rows away from a live query.
+ */
+
+test(
+	'a live query keeps its rows without a key when an older server state is taken in',
+	finding('18: new where the state has both queries, and for good'),
+	async () => {
+		const fields = { titles: ['name', 'title'], states: ['name', 'done'] };
+		const page = unidentified({ key: false, fields });
+		page.show('titles', true);
+		await page.scheduler.advance(SECOND);
+		const state = page.render('titles', 'states');
+		page.rows = ['2', '3'];
+		page.streams[0]();
+		await page.scheduler.advance(SECOND);
+		assert.equal(page.replica.hydrate(state, { protocolVersion: 1, ...state.scope }), true);
+		await page.scheduler.advance(10 * MINUTE);
+		assert.deepEqual(page.shows('titles'), { status: 'ready', rows: page.expected('titles') });
+	}
+);
+
+/*
+ * 19 (before, also on 05464d5f4). An answer that says that the user is another one now is
+ * dropped unread if a frame came after its request, so the rows of the earlier user stay.
+ * It is rarer there beside another live query, whose stream was then begun anew.
+ */
+
+test(
+	'a live query does not show the rows of a user whom an answer says is gone',
+	finding('19: before, and until the next result'),
+	async () => {
+		const { replica, scheduler, fetches, subscriptions } = scripted();
+		const turn = () => new Promise((resolve) => setImmediate(resolve));
+		const says = (revision, user, live) =>
+			wireFrame({
+				rows: [{ id: `of ${user}`, title: `title ${revision}` }],
+				revision,
+				indexesComparable: false,
+				cacheScope: user,
+				...(live && { operation: 'live:todos', live: { mode: 'snapshot', reset: true } })
+			});
+		const watch = replica.watch(Todos, {}, { live: true });
+		watch.subscribe(() => undefined);
+		await turn();
+		fetches.shift().resolve(says('1', 'ada', false));
+		await turn();
+		subscriptions.at(-1).observer.next(says('1', 'ada', true));
+		await scheduler.advance(SECOND);
+		// Another window signs in as bob. The page asks with the new cookie, and a frame that
+		// was on its way for ada arrives before the answer.
+		void watch.refresh();
+		await turn();
+		subscriptions.at(-1).observer.next(says('2', 'ada', true));
+		await turn();
+		fetches.shift().resolve(says('1', 'bob', false));
+		await scheduler.advance(MINUTE);
+		assert.ok(!JSON.stringify(watch.get().data).includes('of ada'));
+	}
+);
