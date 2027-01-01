@@ -13,8 +13,10 @@ fn leave_tile(p:vec2<f32>,reciprocal:vec2<f32>,moving:vec2<bool>,forward:vec2<f3
     let dt=select(vec2(1.e4),(next-p)*reciprocal,moving);
     return max(.05,min(dt.x,dt.y)+.05);
 }
-fn overlaps(ray:vec2<f32>,bin:vec2<f32>,thickness:f32)->bool {
-    return max(ray.x,ray.y)>=bin.x && min(ray.x,ray.y)<=bin.y+thickness;
+// Whether the ray is within or close behind what lies between these depths, on this part of it.
+fn crosses(from_:f32,to:f32,inverse:vec2<f32>,bin:vec2<f32>)->bool {
+    let z=z_at(from_,inverse); let next=z_at(to,inverse);
+    return max(z,next)>=bin.x && min(z,next)<=bin.y+min(.48,.055+z*.018);
 }
 fn trace(start:vec3<f32>,r:vec3<f32>,roughness:f32)->vec4<f32> {
     let near=params[0].z;
@@ -33,41 +35,49 @@ fn trace(start:vec3<f32>,r:vec3<f32>,roughness:f32)->vec4<f32> {
     let forward=select(vec2(0.),vec2(1.),direction>vec2(0.));
     let inverse=vec2(1./start.z,(1./last.z-1./start.z)/extent);
     var s=1.5;
-    let limit=i32(select(24.,44.,params[3].w>=3.));
-    for (var i=0;i<limit;i++) {
+    // So many places it may look at. Each tile is read once for all of the way through it,
+    // and only where the ray comes close to what is in there its parts are.
+    var left=i32(select(72.,132.,params[3].w>=3.));
+    while s<=extent && left>0 {
         let at=a+s*direction;
-        if s>extent || any(at<vec2(0.)) || any(at>=params[1].xy){break;}
-        let z=z_at(s,inverse);
-        let thickness=min(.48,.055+z*.018);
-        let p=vec2<i32>(at);
-        let wide=min(extent-s+.05,leave_tile(at,reciprocal,moving,forward,16.));
-        let chunk=textureLoad(spans,p/16,0).xy;
-        if !overlaps(vec2(z,z_at(s+wide,inverse)),chunk,thickness) {
-            s+=wide; continue;
+        if any(at<vec2(0.)) || any(at>=params[1].xy) {break;}
+        let wide=s+min(extent-s+.05,leave_tile(at,reciprocal,moving,forward,16.));
+        let chunk=textureLoad(spans,vec2<i32>(at)/16,0).xy;
+        left-=1;
+        if !crosses(s,wide,inverse,chunk) {s=wide; continue;}
+        while s<wide && left>0 {
+            let at=a+s*direction;
+            let narrow=min(wide,s+leave_tile(at,reciprocal,moving,forward,4.));
+            let cell=textureLoad(tiles,vec2<i32>(at)/4,0).xy;
+            left-=1;
+            if !crosses(s,narrow,inverse,cell) {s=narrow; continue;}
+            while s<narrow && left>0 {
+                let at=a+s*direction;
+                let p=vec2<i32>(at);
+                let surface=textureLoad(history_texture,p,0);
+                left-=1;
+                let next=s+leave_tile(at,reciprocal,moving,forward,1.);
+                let side=dot(surface.xyz,-r);
+                if side>.04 && crosses(s,next,inverse,surface.ww) {
+                    let h=center_of(p);
+                    let confidence=edge_weight(h)*smoothstep(1.,7.,s)*
+                        (1.-smoothstep(.7,1.,s/extent))*smoothstep(.04,.38,side)*
+                        smoothstep(0.,24.,f32(left));
+                    // A rough surface spreads what it mirrors, the more the farther away that is.
+                    // What would spread wider than these taps reach fades into the environment.
+                    let blur=roughness*roughness*s;
+                    let spread=(.5+min(blur,14.))/params[1].xy;
+                    var c=textureSampleLevel(input_texture,input_sampler,h,0.).rgb;
+                    for(var k=0;k<8;k++) {
+                        let turn=2.399963*f32(k);
+                        let tap=sqrt((f32(k)+.5)/8.)*vec2(cos(turn),sin(turn));
+                        c+=textureSampleLevel(input_texture,input_sampler,h+tap*spread,0.).rgb;
+                    }
+                    return vec4(min(c/9.,vec3(4.)),confidence*(1.-smoothstep(14.,40.,blur)));
+                }
+                s=next;
+            }
         }
-        let narrow=min(extent-s+.05,leave_tile(at,reciprocal,moving,forward,4.));
-        let cell=textureLoad(tiles,p/4,0).xy;
-        if !overlaps(vec2(z,z_at(s+narrow,inverse)),cell,thickness) {
-            s+=narrow; continue;
-        }
-        let surface=textureLoad(history_texture,p,0);
-        let step=leave_tile(at,reciprocal,moving,forward,1.);
-        let next=z_at(s+step,inverse);
-        let side=dot(surface.xyz,-r);
-        if overlaps(vec2(z,next),surface.ww,thickness) && side>.04 {
-            let h=center_of(p);
-            let confidence=edge_weight(h)*smoothstep(1.,7.,s)*
-                (1.-smoothstep(.7,1.,s/extent))*smoothstep(.04,.38,side);
-            // Subpixel roughness at a hit. Confine the footprint to the
-            // reflector's neighbourhood rather than smearing the whole image.
-            let c=textureSampleLevel(input_texture,input_sampler,h,0.).rgb;
-            let footprint=.5+min(8.,roughness*roughness*(2.+.10*s));
-            let spread=vec2(footprint)/params[1].xy;
-            let nearby=textureSampleLevel(input_texture,input_sampler,h+spread,0.).rgb
-                +textureSampleLevel(input_texture,input_sampler,h-spread,0.).rgb;
-            return vec4(min(c*.5+nearby*.25,vec3(4.)),confidence);
-        }
-        s+=min(step,narrow);
     }
     return vec4(0.);
 }

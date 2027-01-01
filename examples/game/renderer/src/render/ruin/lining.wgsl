@@ -19,6 +19,8 @@ fn lining(c:Cut,kind:i32)->Finish{
         let nap=detail(c,q,.0046);
         look.color=select(vec3(.375,.440,.325),vec3(.770,.735,.650),c.paint!=2);
         if c.paint>4 {look.color=ROLLED[min(c.paint,8)-5];}
+        // A ceiling is whiter than any wall.
+        if c.paint==1 && abs(c.rise.z)>.5 {look.color=vec3(.800,.790,.765);}
         look.color*=.975+.05*slow.x+.035*(nap.x-.5);
         // Shoes, chairs and hands.
         if c.high<1.4 {
@@ -206,7 +208,7 @@ fn woven(c:Cut)->Finish{
     let near=fine(c,.0034);
     let high=round_*(.55+.45*over*over);
     let hair=detail(c,q*vec3(.3,1.,1.),.0008);
-    var color=select(select(vec3(.060,.088,.165),vec3(.640,.560,.425),c.paint==2),vec3(.335,.058,.044),c.paint==1);
+    var color=select(select(vec3(.110,.155,.250),vec3(.640,.560,.425),c.paint==2),vec3(.335,.058,.044),c.paint==1);
     if c.paint==4 {
         // Linen with some blue stripes near its ends.
         let line=abs(c.half.x-abs(c.q.x)-.045);

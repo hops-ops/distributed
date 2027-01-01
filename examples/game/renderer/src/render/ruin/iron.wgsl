@@ -98,7 +98,7 @@ fn railing(c:Cut)->Finish{
 fn enamel(c:Cut)->Finish{
     let wipe=grains(vec3(c.own.x*.25,c.own.yz),.045);
     let rub=(1.-smoothstep(.0,.0016,c.edge))*fine(c,.002);
-    var color=select(vec3(.016,.017,.019)*(.85+.30*wipe.x),vec3(.740,.745,.735)*(.97+.05*wipe.x),c.paint==2);
+    var color=select(vec3(.058,.059,.063)*(.85+.30*wipe.x),vec3(.740,.745,.735)*(.97+.05*wipe.x),c.paint==2);
     color=mix(color,vec3(.060,.060,.062),.6*rub*wipe.y);
     color=mix(color,vec3(.330,.330,.335),.8*c.fresh);
     return Finish(color,eased(c,.0024),vec3(0.),.14+.14*wipe.x+.4*c.fresh,.2*c.fresh);

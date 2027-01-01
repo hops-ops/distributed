@@ -2,7 +2,7 @@
 //! hall at the back leads from the stairs past two bedrooms to a bathroom.
 use super::{goods::*, rooms::FACE, *};
 use crate::masonry::{
-    material::{CHROME, VESSEL},
+    material::{CHROME, HONED, VESSEL},
     Form,
 };
 use Material::{Ceramic, Glasswool, Iron, Slate, Tin};
@@ -385,8 +385,11 @@ fn floors(house: &House, front: &Wall) -> Vec<Seat> {
     let [across, along] = [0, 1].map(|k| carpentry::parts([bath[0][k], bath[1][k]], 7));
     let along: Vec<_> = along.collect();
     let slabs = across.flat_map(|[a, long]| {
-        let slab =
-            move |&[d, deep]: &[i16; 2]| front.seat([a, d, DECK], [long, deep, thick], Slate);
+        let slab = move |&[d, deep]: &[i16; 2]| {
+            front
+                .seat([a, d, DECK], [long, deep, thick], Slate)
+                .paint(HONED)
+        };
         along.iter().map(slab).collect::<Vec<_>>()
     });
     boards.chain(slabs).collect()

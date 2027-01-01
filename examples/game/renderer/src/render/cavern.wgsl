@@ -12,7 +12,9 @@ fn floor_contact(p:vec3<f32>)->f32 {
     let part=(p.xz-bounds.xy)/(bounds.zw-bounds.xy);
     let base=storey(p.y).x;
     let h=p.y-base;
-    let close=smoothstep(-.16,-.025,h)*(1.-smoothstep(.035,.48,h));
+    // Rugs and mats too, but not the top of a skirting board or of a stool, which would be
+    // in the shade of itself.
+    let close=smoothstep(-.16,-.025,h)*(1.-smoothstep(.03,.10,h));
     if close<=0. {return 1.;}
     let q=clamp(vec2(part.x,1.-part.y)*vec2(72.,64.)-.5,vec2(0.),vec2(70.999,62.999));
     let i=vec2<i32>(q); let f=q-floor(q);
@@ -64,7 +66,10 @@ fn used_to()->f32 {
 }
 // The photographic camera adapts once, after illumination. The compatibility
 // path still approximates adaptation in the material.
-fn room_light(p:vec3<f32>,n:vec3<f32>,outside:vec3<f32>)->vec3<f32> {
+fn room_light(p:vec3<f32>,n:vec3<f32>)->vec3<f32> {
+    // Grass and sky color what comes in, and an eye takes white paint for white all the same.
+    let sky_=outdoors(.6);
+    let outside=mix(vec3(dot(sky_,vec3(.2126,.7152,.0722))),sky_,.3);
     let used=select(used_to(),1.,cinematic());
     // A flat-roof city building surveys one storey. Other storeys must
     // not repeat its lamps. Pitched houses have a split probe grid.
@@ -86,7 +91,11 @@ fn room_light(p:vec3<f32>,n:vec3<f32>,outside:vec3<f32>)->vec3<f32> {
     let tint=mix(vec3(1.,1.,.98),warm,sunny/max(sky+sunny,1.e-4));
     let diffuse=select(1.35*day/(1.+.5*day),1.12*day/(1.+.44*day),cinematic());
     var light=diffuse*dull*(1.-.6*on)*tint*outside;
-    if on>0. {light+=on*pow(falls(p,n,500),.8)*LAMP;}
+    if on>0. {
+        // As by day, a small room with white walls is not that much brighter.
+        let lit=pow(falls(p,n,500),.8);
+        light+=on*1.15*lit/(1.+.5*lit)*LAMP;
+    }
     return light;
 }
 // What the sky and the ground outside throw on a face, all of the sky if it looks
@@ -212,7 +221,7 @@ fn receive_sky(s:VertexOut,input:LitSurface,keep:f32,thin:f32,outside_fill:vec3<
     if house>0. {
         // Exposure is already adapted in the photographic pass. Extra gain
         // here would clip a sunlit floor and its timber grain a second time.
-        var indirect=room_light(s.position,n,outdoors(.6));
+        var indirect=room_light(s.position,n);
         // Supports occlude the ambient light near the floor. Direct light
         // already has the chair or counter in the shadow map.
         if n.y>.25 {
