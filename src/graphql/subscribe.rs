@@ -515,12 +515,10 @@ where
         let mut rested = refreshed;
         let mut last: Option<R::Held> = None;
         loop {
-            // Boxed so that a waiting producer does not carry the space its
-            // execution needs.
             let execute = |reason, due| {
                 let (resume, changes) = (resume.clone(), Some(&changes));
                 let queued = shared.queue.execute(reason, due, &shared, resume, changes);
-                Box::pin(queued.finish())
+                queued.finish()
             };
             let execution = if let Some(held) = &last {
                 // Wait for a change to what the last frame read.
@@ -572,7 +570,10 @@ where
                         execute(Reason::Refresh, Instant::now()).await,
                     )
                 };
-                let Some((reason, execution)) = self.while_watched(answer).await else {
+                // Boxed so that a producer that waits for a change does not
+                // carry the space that answering it needs.
+                let answer = self.while_watched(Box::pin(answer)).await;
+                let Some((reason, execution)) = answer else {
                     return;
                 };
                 match reason {
@@ -581,7 +582,7 @@ where
                 }
                 execution
             } else {
-                let first = execute(Reason::Other, Instant::now());
+                let first = Box::pin(execute(Reason::Other, Instant::now()));
                 let Some(execution) = self.while_watched(first).await else {
                     return;
                 };
