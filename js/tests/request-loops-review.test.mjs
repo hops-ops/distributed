@@ -1,11 +1,6 @@
 /**
  * What the review of PR #664 (two request loops) found. Each test states the rule it
- * expects, and is skipped with the name of its finding; `REVIEW=1` runs them all:
- *
- *     REVIEW=1 node --experimental-websocket --test tests/request-loops-review.test.mjs
- *
- * Findings that say "new" or "wider" fail with the pull request (c1a954bce) and pass on
- * the commit it is based on (534c44d78). The others fail on both.
+ * expects.
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -22,8 +17,6 @@ import {
 	commandId
 } from './fixtures/replica-commands.mjs';
 import { Todo, Todos, wireFrame } from './fixtures/replica-todos.mjs';
-
-const finding = (name) => ({ skip: process.env.REVIEW ? false : name });
 
 /** Let everything arrive that does not wait for a timer of the page. */
 async function arrive() {
@@ -102,7 +95,6 @@ const AT_SIGN_IN = 95_000;
 
 test(
 	'who signs in with a token that is refused, where there is no renewal, is told at once',
-	finding('new: the delays of getAuth hold up a renewal that does not exist'),
 	async () => {
 		const source = signedOut();
 		const page = bearerPage(source.session, () => undefined);
@@ -117,7 +109,6 @@ test(
 
 test(
 	'the first renewal after a sign-in is made at once',
-	finding('new: the delays of getAuth hold up the first renewal'),
 	async () => {
 		const source = signedOut((own) => void (own.token = 'ada-2'));
 		const page = bearerPage(source.session, (token) => (token === 'ada-2' ? 'ada' : undefined));
@@ -131,7 +122,6 @@ test(
 
 test(
 	'nor does the next user of a page wait for the renewals of the one before',
-	finding('new: the delays outlive the user they are about'),
 	async () => {
 		const source = signedOut((own) => {
 			const [user, number] = own.token.split('-');
@@ -149,7 +139,6 @@ test(
 
 test(
 	'a command does not wait for a renewal once there is a good token',
-	finding('new: a token from elsewhere does not end the wait'),
 	async () => {
 		const source = signedOut((own) => void (own.token = 'ada-2'));
 		const page = bearerPage(source.session, (token) => (token === 'ada-1' ? undefined : 'ada'));
@@ -170,7 +159,6 @@ test(
 for (const act of ['refresh()', 'invalidateAuthorization()']) {
 	test(
 		`${act} asks at once, also while a renewal waits`,
-		finding('new: nothing that the application or the user does ends the wait'),
 		async () => {
 			const source = signedOut((own) => void (own.token = 'ada-2'));
 			const page = bearerPage(source.session, (token) => (token === 'ada-2' ? 'ada' : undefined));
@@ -188,7 +176,6 @@ for (const act of ['refresh()', 'invalidateAuthorization()']) {
 
 test(
 	'a client that is destroyed while a renewal waits leaves no command open',
-	finding('new: what waits is settled up to 30 s after destroy()'),
 	async () => {
 		const source = signedOut((own) => void (own.token = 'ada-2'));
 		const page = bearerPage(source.session, () => undefined);
@@ -207,7 +194,6 @@ test(
 
 test(
 	'a command that is refused is not shown as done for as long as a renewal waits',
-	finding('new: a command that fails in the end is on the screen for up to 30 s'),
 	async () => {
 		const source = signedOut((own) => void (own.token = 'ada-2'));
 		const scheduler = new FakeScheduler(arrive);
@@ -251,7 +237,6 @@ test(
 
 test(
 	'a command of the user before is not run as the next one',
-	finding('wider with this: what waited is sent with whatever token there is; on the base while renew() runs'),
 	async () => {
 		const source = signedOut((own) => void (own.token = 'ada-2'));
 		const page = bearerPage(source.session, (token) =>
@@ -271,7 +256,6 @@ test(
 
 test(
 	'the rows of a user whom the service refuses go at once, not after the wait',
-	finding('new: what a refused credential showed stays for up to 30 s'),
 	async () => {
 		let blocked = false;
 		const source = signedOut((own) => void (own.token = `ada-${Number(own.token.slice(4)) + 1}`));
@@ -323,7 +307,6 @@ async function refusedWithCopy() {
 
 test(
 	'the copy of a user who is refused, and has no other token, is deleted at once',
-	finding('new: a refusal deletes the copy up to 30 s late'),
 	async () => {
 		const { world, page } = await refusedWithCopy();
 		assert.deepEqual([world.copy, world.stored.length], [undefined, 0]);
@@ -333,7 +316,6 @@ test(
 
 test(
 	'nor is it there for the next visit if the page is closed meanwhile',
-	finding('new: a page that is closed in the wait never deletes the copy'),
 	async () => {
 		const { world, page } = await refusedWithCopy();
 		await page.close();
@@ -347,7 +329,6 @@ test(
 
 test(
 	'nor does it come on the screen after the refusal, when the network goes',
-	finding('new: the copy is shown to a refused user during the wait'),
 	async () => {
 		const { world, page } = await refusedWithCopy();
 		world.online = false;
@@ -465,7 +446,6 @@ function listPage(mode = 'snapshot') {
 
 test(
 	'a row whose frame partly failed for a moment does not stay as it was before',
-	finding('new: a momentary failure of a frame leaves an old value on the screen'),
 	async () => {
 		const page = listPage('resumable');
 		const watch = page.show('titles');
@@ -482,7 +462,6 @@ test(
 
 test(
 	'rows that come after a partial failure are shown, beside another query of the list',
-	finding('new: a live query misses every later row, and says it is ready'),
 	async () => {
 		const page = listPage('snapshot');
 		page.stream = () => 'partly';
@@ -505,7 +484,6 @@ test(
 
 test(
 	'a query whose stream has gone silent is asked for when another shows that it lacks a row',
-	finding('new: a flawed frame has its query trust a stream that is dead'),
 	async () => {
 		const page = listPage('resumable');
 		page.stream = () => 'partly';
@@ -526,7 +504,6 @@ test(
 
 test(
 	'a live query shows a new row beside another query of the list that was shown later',
-	finding('on the base too: a live query misses every later row, and says it is ready'),
 	async () => {
 		const page = listPage('snapshot');
 		const live = page.show('titles');
@@ -544,7 +521,6 @@ for (const live of [false, true]) {
 	test(
 		'two queries of a list of which one partly fails are not asked for without end ' +
 			(live ? '(live, and no socket is answered)' : '(not live)'),
-		finding('on the base too: a partial answer to one query has the other ask, and so on'),
 		async () => {
 			const page = listPage('snapshot');
 			page.stream = () => 'silent';
@@ -560,11 +536,6 @@ for (const first of ['partly', 'whole']) {
 	test(
 		`a stream of which the first frame is ${first === 'whole' ? 'whole' : 'partly failed'} ` +
 			'and the second invalid does not begin without end',
-		finding(
-			first === 'whole'
-				? 'on the base too: only a first frame that is invalid is told apart'
-				: 'on the base too, and not fixed: an invalid frame clears what a partly failed one set'
-		),
 		async () => {
 			const page = listPage('resumable');
 			page.latency = { request: 10, stream: 100 };
@@ -578,7 +549,6 @@ for (const first of ['partly', 'whole']) {
 
 test(
 	'a query is asked for 46 times in ten minutes at most, whatever the service refuses',
-	finding('the stated bound: 76 requests if tokens are accepted for 37 s and then five are refused'),
 	async () => {
 		const scheduler = new FakeScheduler(arrive);
 		const frame = wireFrame({ operation: 'live:todos', live: { mode: 'resumable', reset: true } });
@@ -651,7 +621,6 @@ test(
 
 test(
 	'with an offline store too a query is asked for 46 times in ten minutes at most',
-	finding('on the base too, without a bound there: each renewal begins the schedule of the store anew'),
 	async () => {
 		const world = new World();
 		const now = () => world.profile.clock.time;
