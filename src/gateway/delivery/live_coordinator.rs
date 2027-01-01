@@ -795,8 +795,11 @@ mod tests {
         assert_eq!(h.queued("late"), vec![payload(1, "a"), payload(2, "b")]);
         h.emit(first.generation, frame(3, "c"));
         // History lost frame 1, so an exact initial join can no longer share it,
-        // and the rest of it is of no use.
-        assert_eq!(h.live.groups[&first.generation].history.len(), 1);
+        // and the rest of it is of no use. Nor is what comes after that.
+        for (position, proof) in [(4, "d"), (5, "e")] {
+            assert_eq!(h.live.groups[&first.generation].history.len(), 1);
+            h.emit(first.generation, frame(position, proof));
+        }
         let fresh = h.join("fresh");
         assert!(fresh.start);
         assert_ne!(fresh.generation, first.generation);
@@ -857,15 +860,55 @@ mod tests {
     }
 
     #[test]
-    fn different_data_at_the_same_cursor_does_not_hand_off() {
+    fn another_operation_at_the_same_cursor_does_not_hand_off() {
         let mut h = Harness::new(LiveLimits::default());
         let existing = h.join("existing");
         h.emit(existing.generation, frame(1, "existing"));
-        let replay = h.join_as("replay", resume(0), NOW + 30, 16).unwrap();
-        let mut other = payload(1, "x");
-        other["data"]["rows"][0]["title"] = "changed".into();
-        assert!(h.emit(replay.generation, shared(other)));
+        let mut other = request();
+        other["query"] = "subscription Other { rows { title } }".into();
+        let other = h.join_as("other", other, NOW + 30, 16).unwrap();
+        assert!(h.emit(other.generation, frame(1, "other")));
         assert_eq!((h.live.counts().groups, h.live.counts().handoffs), (2, 0));
+    }
+
+    /// Who is one too many has an upstream of another group, and stays there.
+    #[test]
+    fn a_group_has_no_more_consumers_than_it_may() {
+        let mut h = Harness::new(LiveLimits {
+            consumers: 2,
+            ..Default::default()
+        });
+        let full = h.join("a").generation;
+        assert_eq!(h.join("b").generation, full);
+        let other = h.join("c");
+        assert!(other.start);
+        for generation in [full, other.generation] {
+            assert!(h.emit(generation, frame(1, "x")));
+        }
+        let counts = h.live.counts();
+        assert_eq!(
+            (counts.groups, counts.consumers, counts.handoffs),
+            (2, 3, 0)
+        );
+    }
+
+    /// Nor does an answer that failed in part, which is no more what it was when
+    /// the same read no longer fails.
+    #[test]
+    fn another_answer_at_the_same_cursor_does_not_hand_off() {
+        for (member, value) in [
+            ("data", serde_json::json!({"rows":[{"title":"changed"}]})),
+            ("errors", serde_json::json!([{"message":"failed"}])),
+        ] {
+            let mut h = Harness::new(LiveLimits::default());
+            let existing = h.join("existing");
+            h.emit(existing.generation, frame(1, "existing"));
+            let replay = h.join_as("replay", resume(0), NOW + 30, 16).unwrap();
+            let mut other = payload(1, "x");
+            other[member] = value;
+            assert!(h.emit(replay.generation, shared(other)));
+            assert_eq!((h.live.counts().groups, h.live.counts().handoffs), (2, 0));
+        }
     }
 
     #[test]
@@ -1132,14 +1175,16 @@ mod tests {
             let upstream = h.live.upstream(early.generation, now).unwrap();
             assert_eq!(upstream.input.source, "later");
         }
+        h.emit(early.generation, frame(1, "before"));
         assert!(h.live.emit(early.generation, frame(2, "after"), 0, NOW + 1));
         assert_eq!(h.ended("early"), Some(LiveEnd::AuthExpired));
-        assert_eq!(h.queued("later"), vec![payload(2, "after")]);
+        let both = vec![payload(1, "before"), payload(2, "after")];
+        assert_eq!(h.queued("later"), both);
         let resumed = h.live.upstream(later.generation, NOW + 1).unwrap();
         assert_eq!(
             resumed.input.request["extensions"]["distributed"]["resume"]["cursors"],
             payload(2, "after")["extensions"]["distributed"]["live"]["cursors"],
-            "a reconnect resumes at the last retained cursor"
+            "a reconnect resumes at the newest cursor, not at the first one"
         );
         assert!(h.live.upstream(later.generation, NOW + 30).is_none());
         assert_eq!(h.ended("later"), Some(LiveEnd::AuthExpired));

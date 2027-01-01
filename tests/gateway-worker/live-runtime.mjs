@@ -57,11 +57,11 @@ try{
   console.log('PASS slow consumer explicit reset; proof-only updates reach healthy consumer');
   const again=await connect('again',alice,{ack:false});await until(()=>again.credits.length===1,'a credit asked for');
   again.cancel();again.subscribe();await until(()=>again.credits.length===2,'another one for the same id');
-  again.credit(again.credits[0]);again.credit(again.credits[1]);
+  for(const credit of [0,1,1])again.credit(again.credits[credit]);
   await fetch(apiOrigin+'/__next/24',{method:'POST'});await until(()=>again.frames.length===3||again.errors.length||again.closed(),'a frame after both credits');
-  assert.equal(again.frames.length,3,'a late credit is not for the next operation: '+JSON.stringify(again.errors));
+  assert.equal(again.frames.length,3,'a late credit is not for the next operation, and one given twice counts once: '+JSON.stringify(again.errors));
   again.cancel();await until(async()=>(await metrics()).producers===0,'teardown of an id used again');
-  console.log('PASS a late credit does not reset the next operation with its id');
+  console.log('PASS neither a late credit nor one given twice resets an operation');
   const gap=await connect('gap',alice,{resume:initial.extensions.distributed.live.cursors});
   assert.equal(gap.frames[0].extensions.distributed.live.reset,true,'expired replay retention requires origin reset');
   gap.cancel();await until(async()=>(await metrics()).producers===0,'gap teardown');

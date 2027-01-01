@@ -1558,6 +1558,46 @@ pub async fn a_frame_that_nobody_acknowledges_is_held_once(db: Db) {
     );
 }
 
+/// The frames that wait for a client may not fill a Worker either, where all of
+/// them together have 16 MiB here: a payload, that as text and what changed. When
+/// there is no room for another one, also a client that read each at once is reset.
+/// The queue of the one that gives no credit is not full by then.
+pub async fn a_worker_holds_no_more_frames_than_it_has_room_for(db: Db) {
+    if !is_worker() {
+        return;
+    }
+    const QUEUE: usize = 28;
+    let limits = LiveLimits {
+        groups: 1,
+        queue_frames: QUEUE,
+        frame_bytes: 256 << 10,
+        ..limits()
+    };
+    let mut rig = Rig::new(db, limits).await;
+    let text = "x".repeat(220_000);
+    let fit = (16 << 20) / (3 * text.len());
+    rig.note("n0", TENANTS[0], &text, "s0").await;
+    let mut slow = Peer::connect(&rig.gateway.origin, reader()).await;
+    slow.subscribe(NOTES, false).await;
+    let mut steady = Peer::connect(&rig.gateway.origin, reader()).await;
+    steady.subscribe(NOTES, true).await;
+    rig.reaches("they share a read", |counts| (counts.0, counts.1), (1, 2))
+        .await;
+    let mut frames = 0;
+    loop {
+        settle(&rig, std::slice::from_mut(&mut steady), "steady").await;
+        if !steady.seen.ended.is_empty() {
+            break;
+        }
+        frames += 1;
+        assert!(frames < QUEUE, "{frames} frames of {} bytes", text.len());
+        rig.note("n0", TENANTS[0], &format!("{frames} {text}"), "s0")
+            .await;
+    }
+    println!("{frames} frames, and there is room for {fit}");
+    assert!(frames + 3 > fit, "reset after {frames} of {fit} frames");
+}
+
 /// The same where the gateway has more than one thread, as it does when it is
 /// deployed: what it does for an upstream, for each of its clients and for
 /// their sockets then really happens at once.
