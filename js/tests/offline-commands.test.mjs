@@ -4,6 +4,7 @@
  * any order of events, and `browser/offline-commands.mjs` against the Rust origin.
  */
 import assert from 'node:assert/strict';
+import { getEventListeners } from 'node:events';
 import { test } from 'node:test';
 import { CommandWorld, REPLAYS_MS, commandPage, kept, schemaHash } from './fixtures/offline-commands.mjs';
 import { commandCaller } from '../dist/replica/command-runtime/lib/sent.js';
@@ -1583,6 +1584,68 @@ test('one that is given up and stays goes on as it was, and keeps its place', as
 	await world.advance(900);
 	assert.deepEqual(commands(page).map(({ input }) => input.title), ['ONE', 'later'], 'once each, without a pause');
 	converged(world, page);
+	assert.deepEqual(reports(), []);
+});
+
+test('who gives up one that is not kept, or not yet, hears as without a store', async () => {
+	for (const [name, before, ran] of [
+		['todo.rename', true, 0],
+		['todo.rename', false, 0],
+		['secret.write', true, 0],
+		['secret.write', false, 1]
+	]) {
+		for (const offline of [{}, false]) {
+			const world = new CommandWorld();
+			const { promise, resolve: loaded } = Promise.withResolvers();
+			// The one is given up as its code is loaded, the other as the server has run it.
+			if (name === 'todo.rename') world.loads = () => promise;
+			const page = opened(world, { offline });
+			await world.advance(SAVED);
+			world.transit = (way) => (way === 'back' ? 900 : 0);
+			const gives = new AbortController();
+			if (before) gives.abort();
+			page.issue(name, ONE, { signal: gives.signal });
+			for (let turn = 0; turn < 300; turn += 1) await macrotask();
+			const outcome = () => [...page.outcomes.values()];
+			assert.deepEqual(outcome(), [before ? 'REPLICA_COMMAND_ABORTED' : 'pending']);
+			gives.abort();
+			loaded(true);
+			await world.advance(SAVED);
+			assert.deepEqual(outcome(), ['REPLICA_COMMAND_ABORTED'], `${name}, ${before}`);
+			assert.deepEqual([kept(world), world.service.ran.length], [[], ran]);
+			assert.deepEqual(getEventListeners(gives.signal, 'abort'), []);
+		}
+	}
+});
+
+test('who gives up one as its answer comes is not told that it did not run', async () => {
+	const seen = [];
+	for (let steps = 0; steps < 40; steps += 1) {
+		const { world } = await left();
+		const gives = new AbortController();
+		const giveUp = async () => {
+			for (let step = 0; step < steps; step += 1) await undefined;
+			gives.abort();
+		};
+		world.online = true;
+		const page = opened(world, {
+			through: (transport) => ({
+				...transport,
+				dispatch: async (...request) => {
+					const answer = await transport.dispatch(...request);
+					void giveUp();
+					return answer;
+				}
+			})
+		});
+		await world.advance(SAVED);
+		page.issue('todo.rename', ONE, { signal: gives.signal });
+		await world.advance(SAVED);
+		const [outcome] = page.outcomes.values();
+		seen.push(outcome.title ?? outcome);
+		converged(world, page);
+	}
+	assert.deepEqual([...new Set(seen)], ['REPLICA_COMMAND_OUTCOME_PENDING', 'ONE']);
 	assert.deepEqual(reports(), []);
 });
 
