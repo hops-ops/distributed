@@ -141,6 +141,13 @@ async fn modern(
     let (out, mut outgoing) = mpsc::channel::<serde_json::Value>(32);
     let mut operations = Operations::<Operation>::default();
     let protocol = WsProtocol::TransportWs;
+    // No frame of a finished operation, and no credit that it asked for, may be
+    // taken for the next one's with its id. A message of the client is an event of
+    // its own, before which every task that is ready has run: so this loop has sent
+    // all that was said by then, and an aborted task says no more. This is so only
+    // while the loop awaits nothing but these two, which
+    // `gateway_review::ids_used_again_all_the_time_mix_nothing_up` checks when it
+    // runs with `GATEWAY_REVIEW=worker`.
     loop {
         enum Event {
             Client(std::result::Result<serde_json::Value, String>),
