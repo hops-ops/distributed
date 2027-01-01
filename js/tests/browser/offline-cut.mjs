@@ -5,8 +5,9 @@
  * - every request is lost while a WebSocket goes on answering a live query?
  *
  * With 2, 5 and 50 queries on the page, with and without a store. It fails if
- * a query is asked for more often than its schedule says, five times in a minute,
- * or if the copy comes more than once. Not part of `npm test`.
+ * a query is asked for more often than its schedule says, six times in a minute
+ * with the most jitter, or the live query more than twice, or if the copy comes
+ * more than once. Not part of `npm test`.
  *
  *   npm run build && PLAYWRIGHT=<directory with node_modules/playwright-core> \
  *     [BROWSER=webkit] [HOW_LONG=<seconds>] node tests/browser/offline-cut.mjs
@@ -19,7 +20,8 @@ import { liveFrame } from '../fixtures/offline-client.mjs';
 import { Service } from '../fixtures/offline-world.mjs';
 
 const SECONDS = Number(process.env.HOW_LONG ?? 60);
-const ALLOWED = [0, 2, 6, 14, 30, 62].filter((at) => at <= SECONDS).length;
+/** When a query that is lost is asked for, if jitter takes from each pause all it can. */
+const ALLOWED = [0, 1, 3, 7, 15, 31, 61].filter((at) => at <= SECONDS).length;
 /** What the address of the page ends in whose requests are lost. */
 const LOST = '?lost';
 const kind = process.env.BROWSER ?? 'chromium';
@@ -43,6 +45,8 @@ async function visit(browser, { live, many, offline }) {
 	const queries = Array.from({ length: many }, (_, at) => `open${at + 1}`);
 	const service = new Service();
 	let requests = 0;
+	/** For the live query. */
+	let besides = 0;
 	const server = await startGraphqlServer({
 		get: ({ url }) =>
 			url === '/page.js'
@@ -55,7 +59,8 @@ async function visit(browser, { live, many, offline }) {
 			const answer = service.answer('ada', name);
 			// The page before this one may still ask as it is closed: that is not counted.
 			if (!response.req.headers.referer.endsWith(LOST)) return answer;
-			if (name !== 'count') requests += 1;
+			if (name === 'count') besides += 1;
+			else requests += 1;
 			if (live) throw new Error('lost');
 			const text = JSON.stringify(answer);
 			response.writeHead(200, { 'content-length': Buffer.byteLength(text) });
@@ -67,24 +72,29 @@ async function visit(browser, { live, many, offline }) {
 	});
 	// Elsewhere, for WebKit loses a socket that is opening with every request that is
 	// lost on the way to the same server.
+	let number = 0;
+	const push = (socket, { id, payload }) => {
+		const next = liveFrame(service.answer('ada', named(payload.query)), (number += 1));
+		socket.send({ type: 'next', id, payload: next });
+	};
 	const streams = await startGraphqlServer({
 		notify: () => {
 			for (const socket of streams?.sockets ?? []) {
-				if (socket.acknowledged || socket.received.length === 0) continue;
-				socket.acknowledged = true;
-				socket.send({ type: 'connection_ack' });
+				if (socket.closed || socket.received.length === 0) continue;
+				if (socket.begun === undefined) socket.send({ type: 'connection_ack' });
+				socket.begun ??= new Set();
+				// Each stream begins with a frame, at once.
+				for (const one of socket.subscriptions) {
+					if (socket.begun.has(one.id)) continue;
+					socket.begun.add(one.id);
+					push(socket, one);
+				}
 			}
 		}
 	});
-	let number = 0;
 	const frames = setInterval(() => {
-		number += 1;
 		for (const socket of streams.sockets) {
-			if (socket.closed) continue;
-			for (const { id, payload } of socket.subscriptions) {
-				const next = liveFrame(service.answer('ada', named(payload.query)), number);
-				socket.send({ type: 'next', id, payload: next });
-			}
+			if (!socket.closed) for (const one of socket.subscriptions) push(socket, one);
 		}
 	}, 1_000);
 	const context = await browser.newContext();
@@ -117,7 +127,7 @@ async function visit(browser, { live, many, offline }) {
 			changes: window.changes,
 			answered: window.count?.get().complete
 		}));
-		return { requests, changes, answered };
+		return { requests, besides, changes, answered };
 	} finally {
 		clearInterval(frames);
 		await context.close();
@@ -134,17 +144,18 @@ try {
 	await Promise.all(
 		cases.map(async (each) => {
 			const { live, many, offline } = each;
-			const { requests, changes, answered } = await visit(browser, each);
+			const { requests, besides, changes, answered } = await visit(browser, each);
 			const network = live ? 'requests lost, a socket answers' : 'every answer cut off';
 			const fine =
 				requests >= many &&
 				requests <= many * (offline ? ALLOWED : 1) &&
+				besides <= (offline ? 2 : 1) &&
 				changes <= 2 &&
 				(!live || answered === true);
 			if (!fine) process.exitCode = 1;
 			console.log(
 				`${fine ? 'ok    ' : 'FAILED'} ${network}, ${many} queries, ${offline ? 'with' : 'without'} a store: ` +
-					`${requests} requests in ${SECONDS} s, the copy came or went ${changes} times`
+					`${requests} requests${live ? ` and ${besides} for the live query` : ''} in ${SECONDS} s, the copy came or went ${changes} times`
 			);
 		})
 	);

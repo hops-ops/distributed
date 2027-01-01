@@ -3,8 +3,11 @@ import { openOffline } from '../../dist/offline/index.js';
 import { createDistributedReplica, createReplicaGraphqlTransport } from '../../dist/replica/index.js';
 import { Service, artifact } from '../fixtures/offline-world.mjs';
 
-/** `swaps`: the page shows another view while `unconfirmed`, each with a watch of its own. */
-window.start = (queries, { offline = true, live = false, swaps = false, socketPort } = {}) => {
+/**
+ * `swaps`: the page shows another view while `unconfirmed`, with watches of its own on
+ * the `same` queries, or with none (`away`).
+ */
+window.start = (queries, { offline = true, live = false, swaps = 'none', socketPort } = {}) => {
 	const replica = createDistributedReplica({
 		transport: createReplicaGraphqlTransport({
 			getUrl: () => '/graphql',
@@ -34,12 +37,12 @@ window.start = (queries, { offline = true, live = false, swaps = false, socketPo
 	let was = false;
 	store.subscribe(({ unconfirmed }) => {
 		window.copied ||= unconfirmed;
-		if (!swaps || unconfirmed === was) return;
+		if (swaps === 'none' || unconfirmed === was) return;
 		was = unconfirmed;
 		// The effects of the old view end before those of the new one begin.
 		queueMicrotask(() => {
 			end();
-			end = view();
+			end = swaps === 'away' && unconfirmed ? () => undefined : view();
 		});
 	});
 };

@@ -5,7 +5,7 @@
  *   some time after that (finding 1 of `offline-review-8.test.mjs`), or
  * - there is no network, and the page shows another view while `unconfirmed` (finding 2)?
  *
- * It fails for now. Not part of `npm test`.
+ * It did in round eight: every two seconds, and without a pause. Not part of `npm test`.
  *
  *   npm run build && PLAYWRIGHT=<directory with node_modules/playwright-core> \
  *     [BROWSER=webkit] [HOW_LONG=<seconds>] node tests/browser/offline-review-8.mjs
@@ -17,10 +17,11 @@ import { startGraphqlServer } from '../fixtures/graphql-ws-server.mjs';
 import { liveFrame } from '../fixtures/offline-client.mjs';
 import { Service } from '../fixtures/offline-world.mjs';
 
-const SECONDS = Number(process.env.HOW_LONG ?? 30);
-const ALLOWED = [0, 2, 6, 14, 30, 62].filter((at) => at <= SECONDS).length;
+const SECONDS = Number(process.env.HOW_LONG ?? 60);
+/** When a query that is lost is asked for, if jitter takes from each pause all it can. */
+const ALLOWED = [0, 1, 3, 7, 15, 31, 61].filter((at) => at <= SECONDS).length;
 /** How long a request is on its way before it is lost. */
-const LATE = 150;
+const LATE = [150, 1_000, 10_000, 30_000];
 const QUERIES = ['all', 'notes', 'count'];
 const kind = process.env.BROWSER ?? 'chromium';
 const { [kind]: type } = createRequire(`${process.env.PLAYWRIGHT}/package.json`)('playwright-core');
@@ -47,11 +48,11 @@ const report = (fine, what) => {
 	console.log(fine ? 'ok    ' : 'FAILED', what);
 };
 
-async function streams(browser, offline) {
+async function streams(browser, late, offline) {
 	const server = await startGraphqlServer({
 		get,
 		http: async () => {
-			await wait(LATE);
+			await wait(late);
 			throw new Error('lost');
 		}
 	});
@@ -83,12 +84,21 @@ async function streams(browser, offline) {
 	const asked = await page.evaluate(() => window.asked);
 	await context.close();
 	await Promise.all([server.stop(), live.stop()]);
+	// Once more, if the first frame was later than the first turn.
+	const most = QUERIES.length * (offline ? 2 : 1);
 	report(
-		asked <= QUERIES.length * (offline ? ALLOWED : 1) && subscriptions >= QUERIES.length,
-		`${QUERIES.length} live queries, requests lost after ${LATE} ms, ${offline ? 'with' : 'without'} a store: ` +
+		asked <= most && subscriptions >= QUERIES.length && subscriptions <= most,
+		`${QUERIES.length} live queries, requests lost after ${late} ms, ${offline ? 'with' : 'without'} a store: ` +
 			`${asked} requests and ${subscriptions} subscriptions in ${SECONDS} s`
 	);
 }
+
+/** What the page shows while `unconfirmed`. */
+const VIEWS = {
+	none: 'one view',
+	same: 'another view of the same queries beside the copy',
+	away: 'a view without a query beside the copy'
+};
 
 async function views(browser, swaps) {
 	const server = await startGraphqlServer({
@@ -120,16 +130,17 @@ async function views(browser, swaps) {
 	await server.stop();
 	report(
 		asked <= QUERIES.length * ALLOWED && copied,
-		`no network, ${swaps ? 'another view while `unconfirmed`' : 'one view'}: ${asked} requests in ${SECONDS} s`
+		`no network, ${VIEWS[swaps]}: ${asked} requests in ${SECONDS} s`
 	);
 }
 
 const browser = await type.launch();
 console.log(kind, browser.version());
 try {
-	await Promise.all([streams(browser, false), streams(browser, true), views(browser, false)]);
-	// By itself: it takes all the time that the browser has.
-	await views(browser, true);
+	await Promise.all([
+		...LATE.flatMap((late) => [false, true].map((offline) => streams(browser, late, offline))),
+		...Object.keys(VIEWS).map((swaps) => views(browser, swaps))
+	]);
 } finally {
 	await browser.close();
 }
