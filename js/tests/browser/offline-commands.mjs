@@ -1,0 +1,264 @@
+/**
+ * Commands that are issued without a network, in a real browser against the real Rust
+ * origin, whose start `origin.mjs` explains. First what another version of the
+ * application leaves on the disk, then random sequences as in
+ * `../fixtures/offline-commands-walk.mjs`, with what a model of the server may have
+ * wrong: numbers and times as the server spells them, projections that come after the
+ * answer, its own ledger, and the locks, databases and tabs of a browser.
+ *
+ *   SEEDS=1,2,3 STEPS=40 node tests/browser/offline-commands.mjs
+ *
+ * A seed fixes what is done, and not how the time of it falls.
+ */
+import assert from 'node:assert/strict';
+import { random } from '../fixtures/offline-commands-walk.mjs';
+import { until, wait, withOrigin } from './origin.mjs';
+
+const SEEDS = (process.env.SEEDS ?? '1,2,3').split(',').map(Number);
+const STEPS = Number(process.env.STEPS ?? 40);
+const MINUTE = 60_000;
+/** They had no effect. */
+const DID_NOT_RUN = ['REPLICA_COMMAND_REJECTED', 'REPLICA_COMMAND_ABORTED'];
+const TOLD = [...DID_NOT_RUN, 'REPLICA_COMMAND_TRANSPORT_AMBIGUOUS', 'REPLICA_COMMAND_AUTHORITY_UNAVAILABLE'];
+
+await withOrigin(async (world) => {
+	const { browser, tokenOf, url } = world;
+	const clients = [];
+	const of = ({ headers }) => clients[Number(/client=(\d+)/.exec(headers.cookie)?.[1])];
+	world.cuts = (request) => of(request)?.online === false;
+	world.loses = (request) => of(request)?.loses() === true;
+
+	/** One browser with its own disk. */
+	const newClient = async (user) => {
+		const client = {
+			user, online: true, signedIn: true, pages: [], loses: () => false,
+			/** What was issued, by id, and all that was heard of each. */
+			issued: new Map(), heard: new Map()
+		};
+		client.context = await browser.newContext();
+		await client.context.addCookies([{ name: 'client', value: `${clients.push(client) - 1}`, url }]);
+		await client.context.exposeBinding('note', ({ page }, { commandId, outcome, ...command }) => {
+			if (outcome === undefined) {
+				client.issued.set(commandId, { ...command, page, at: client.issued.size });
+			} else client.heard.set(commandId, [...(client.heard.get(commandId) ?? []), outcome]);
+		});
+		return client;
+	};
+	const start = (client, page) => page.evaluate((given) => start(given), {
+		user: client.user, token: tokenOf(client.user, client.signedIn ? 3600 : -4000)
+	});
+	const open = async (client) => {
+		const page = await client.context.newPage();
+		await page.goto(url);
+		client.pages.push(page);
+		await start(client, page);
+		return page;
+	};
+	const close = async (client, page) => {
+		client.pages = client.pages.filter((other) => other !== page);
+		await page.close();
+	};
+	const connect = async (client, online) => {
+		client.online = online;
+		if (!online) return world.drop();
+		for (const page of client.pages) await page.evaluate(() => void dispatchEvent(new Event('online')));
+	};
+	const signIn = async (client, signedIn) => {
+		client.signedIn = signedIn;
+		const token = tokenOf(client.user, signedIn ? 3600 : -4000);
+		for (const page of client.pages) {
+			await page.evaluate(([given, user]) => {
+				window.token = given;
+				// As an application does for whoever has signed in again.
+				if (user !== undefined && offline.get().status === 'off') open_(user);
+			}, [token, signedIn ? client.user : undefined]);
+		}
+	};
+	const kept = async (page) => (await page.evaluate(() => disk())).commands ?? [];
+	/** Change what is on the disk of a client that has no page open. */
+	const rewrite = async (client, change) => {
+		const page = await client.context.newPage();
+		await page.goto(url);
+		await page.evaluate(async (changed) => {
+			const [{ name }] = await indexedDB.databases();
+			const settled = (request) => new Promise((done) => (request.onsuccess = () => done(request.result)));
+			const database = await settled(indexedDB.open(name));
+			const store = database.transaction('commands', 'readwrite').objectStore('commands');
+			const [command] = await settled(store.getAll());
+			await settled(store.put({ ...command, ...changed }));
+			database.close();
+		}, change);
+		await page.close();
+	};
+	const settled = (client, page) => until('nothing is kept, predicted or different', async () => {
+		if ((await kept(page)).some(({ refused }) => refused === undefined)) return false;
+		if ((await page.evaluate((ids) => predicted(ids), [...client.issued.keys()])).length > 0) return false;
+		const [shown, fresh] = await page.evaluate(async () => [canonical(), await window.fresh()]);
+		return JSON.stringify(shown) === JSON.stringify(fresh);
+	}, 2 * MINUTE).catch(async (error) => {
+		console.error(client.user, await kept(page), await page.evaluate(async () => [canonical(), await window.fresh(), state()]));
+		throw error;
+	});
+
+	/* What another version left. */
+
+	const ada = await newClient('ada');
+	let page = await open(ada);
+	await until('the server names her', async () => (await page.evaluate(() => state())).user === 'ada');
+	await page.evaluate(() => issue('todo.create', { title: 'of before' }));
+	await until('it is done', () => ada.heard.size === 1);
+	const [[done, { input }]] = ada.issued;
+	for (const [change, refused] of [[{ name: 'todo.retitle' }, true], [{ commandId: done }, false]]) {
+		await settled(ada, page);
+		await connect(ada, false);
+		await page.evaluate((todo_id) => issue('todo.rename', { todo_id, title: 'never' }), input.todo_id);
+		await until('it is kept', async () => (await kept(page)).some((command) => command.refused === undefined));
+		await close(ada, page);
+		await rewrite(ada, change);
+		ada.heard.clear();
+		await connect(ada, true);
+		page = await open(ada);
+		await until('the page tells of it', () => ada.heard.size > 0);
+		assert.deepEqual([...ada.heard.values()], [['REPLICA_COMMAND_TRANSPORT_AMBIGUOUS']]);
+		const left = await kept(page);
+		assert.equal(left.length, Number(refused), JSON.stringify(left));
+		// The user decides: here, to forget it.
+		if (refused) {
+			await close(ada, page);
+			await rewrite(ada, { name: 'todo.rename', refused: undefined, commandId: done, input });
+			page = await open(ada);
+			await until('it has left', async () => (await kept(page)).length === 0);
+		}
+	}
+	await settled(ada, page);
+	assert.doesNotMatch(JSON.stringify(await page.evaluate(() => canonical())), /never/);
+	await ada.context.close();
+	console.log('a command that is gone stays for its user; an id that was used for another leaves, and is told of');
+
+	/* Anything, in any order. */
+
+	for (const seed of SEEDS) {
+		const begun = Date.now();
+		const dice = random(seed);
+		const met = {};
+		// Each seed has users of its own.
+		const walkers = [];
+		for (const user of ['ada', 'ada', 'bob']) walkers.push(await newClient(`${user}-${seed}`));
+		for (const client of walkers) {
+			client.trouble = 0;
+			client.loses = () => dice.chance(client.trouble);
+			await open(client);
+		}
+		let number = 0;
+		const does = {
+			async edit(client, page) {
+				if (page === undefined) return;
+				number += 1;
+				const text = `${client.user}:${number}`;
+				const rows = JSON.parse((await page.evaluate(() => canonical()))[0])?.todos ?? [];
+				const todo_id = rows.length > 0 ? dice.pick(rows).todo_id : undefined;
+				const [name, input] = dice.pick([
+					['todo.create', { title: text }],
+					['chat.post', { room_id: 'lobby', body: text }],
+					...(todo_id === undefined ? [] : [
+						['todo.rename', { todo_id, title: text }],
+						// The second time it is rejected.
+						['todo.complete', { todo_id }]
+					])
+				]);
+				await page.evaluate(([command, given]) => issue(command, given), [name, input]);
+			},
+			disconnect: (client) => connect(client, false),
+			connect: (client) => connect(client, true),
+			trouble: async (client) => void (client.trouble = client.trouble > 0 ? 0 : 0.3),
+			async reload(client, page) {
+				if (page === undefined) return void (await open(client));
+				await page.reload();
+				await start(client, page);
+			},
+			async close(client, page) {
+				if (page !== undefined) await close(client, page);
+			},
+			open: async (client) => void (client.pages.length < 2 && (await open(client))),
+			expire: (client) => signIn(client, false),
+			signIn: (client) => signIn(client, true),
+			sleep: () => wait(dice.pick([50, 500, 2_500]))
+		};
+		const often = { edit: 12, sleep: 3, connect: 3, disconnect: 3, trouble: 2, reload: 2, signIn: 2, open: 1, close: 1, expire: 1 };
+		const bag = Object.entries(often).flatMap(([name, weight]) => Array(weight).fill(name));
+		for (let step = 0; step < STEPS; step += 1) {
+			const client = dice.pick(walkers);
+			const what = dice.pick(bag);
+			met[what] = (met[what] ?? 0) + 1;
+			await does[what](client, client.pages.length > 0 ? dice.pick(client.pages) : undefined);
+			if (dice.chance(0.3)) await wait(dice.below(300));
+			for (const { user, pages } of walkers) {
+				for (const page of pages) {
+					// The lobby is everybody's.
+					const [todos] = await page.evaluate(() => canonical());
+					for (const { owner_id } of JSON.parse(todos)?.todos ?? []) assert.equal(owner_id, user);
+				}
+			}
+		}
+		// How many await their answer as the end begins.
+		const waiting = [];
+		for (const client of walkers) {
+			client.trouble = 0;
+			client.signedIn = true;
+			for (const page of client.pages) await close(client, page);
+			await connect(client, true);
+			const page = await open(client);
+			waiting.push((await kept(page)).length);
+		}
+		for (const client of walkers) await settled(client, client.pages[0]);
+
+		const counts = { issued: 0, ran: 0, rejected: 0 };
+		for (const client of walkers) {
+			const [page] = client.pages;
+			const ran = new Map();
+			for (const [commandId, { name }] of client.issued) {
+				const { data, errors } = await page.evaluate((id) => ask(
+					'query Of($commandId: ID!) { commandStatus(commandId: $commandId) { state } }', { commandId: id }
+				), commandId);
+				assert.equal(errors, undefined, JSON.stringify(errors));
+				const state = data.commandStatus.state.toLowerCase();
+				const heard = client.heard.get(commandId) ?? [];
+				counts.issued += 1;
+				if (['rejected', 'unknown'].includes(state)) {
+					counts.rejected += 1;
+					assert.ok(heard.some((code) => TOLD.includes(code)), `nobody heard of ${name} ${commandId}, ${state}: ${heard}`);
+				} else {
+					ran.set(commandId, state);
+					counts.ran += 1;
+					assert.ok(!heard.some((code) => DID_NOT_RUN.includes(code)), `${name} ${commandId} did run: ${heard}`);
+				}
+			}
+			// The server gives a message its time as it runs the command, so they tell the order.
+			const messages = (await page.evaluate(() => ask(
+				'query All { chat_messages(where: { room_id: { _eq: "lobby" } }, limit: 200) { message_id body created_at } }', {}
+			))).data.chat_messages;
+			assert.equal(new Set(messages.map(({ body }) => body)).size, messages.length, 'once each');
+			const posts = [...client.issued]
+				.filter(([commandId, { name }]) => name === 'chat.post' && ran.has(commandId))
+				.map(([, { input, at, page: issuer }]) => ({
+					at, issuer, time: BigInt(messages.find(({ message_id }) => message_id === input.message_id).created_at)
+				}));
+			for (const one of posts) {
+				for (const other of posts) {
+					if (one.issuer === other.issuer && one.at < other.at) assert.ok(one.time <= other.time, 'in order');
+				}
+			}
+			// The same from the disk.
+			const answer = await page.evaluate(() => canonical());
+			await until('it is stored', async () => JSON.stringify(await page.evaluate(() => disk())).includes('"queries"'));
+			await wait(1_500);
+			await close(client, page);
+			await connect(client, false);
+			const copy = await open(client);
+			await until('the copy is shown', async () => (await copy.evaluate(() => state())).unconfirmed);
+			assert.deepEqual(await copy.evaluate(() => canonical()), answer);
+			await client.context.close();
+		}
+		console.log(`seed ${seed}:`, counts, `waiting at the end: ${waiting}`, met, `${Date.now() - begun} ms`);
+	}
+});
