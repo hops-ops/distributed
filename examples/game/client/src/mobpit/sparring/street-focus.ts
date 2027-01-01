@@ -35,14 +35,23 @@ export function shoulderAngle(desired: number, gap: number, zoom: number, aspect
 /** Allow the landing to turn clear of obstacles before adjusting the
  * view. A full quarter-turn takes just under half a second. Ground
  * exchanges need a slower adjustment than the initial approach. */
-export function pairedOrbitRate(action: string, age: number) {
+export function pairedOrbitRate(action: string, age: number, focused = false) {
 	switch (action) {
+		// Keep the last few degrees of a focus turn as a punch starts.
+		// The camera is also the aim for a free strike, so leave it alone.
+		case 'Jab': case 'Cross': case 'Hook': case 'Uppercut':
+		case 'BodyShot': case 'Knee': case 'Kick': return focused ? 3.2 : 0;
 		case 'Reach': case 'Shoot': case 'Clinch': return 2.2;
 		case 'Slam': case 'Reap': case 'Hip': case 'Shoulder': case 'Double':
 			return age >= 15 ? 1.3 : 0;
 		case 'Mount': case 'Control': case 'Ground': case 'Bridge': return 1.3;
 		default: return 0;
 	}
+}
+
+export function orbitStep(error: number, rate: number, dt: number) {
+	if (Math.abs(error) <= 0.015) return 0;
+	return Math.sign(error) * Math.min(rate * dt, Math.abs(error) * (1 - Math.exp(-10 * dt)));
 }
 
 /** A clean grip can turn into an end-on view when the pair pivots

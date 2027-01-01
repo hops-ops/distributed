@@ -1245,6 +1245,12 @@ impl Avatar {
                 let u = &mut Arc::make_mut(&mut m.materials[0])
                     .properties_mut()
                     .vertex_uniforms;
+                // Keep skin and clothing readable through a street hit.
+                // Only limit the tint. Hair and fabric still get the full
+                // impulse from the damage sample above.
+                if fighting {
+                    u[3][0] = flash.min(0.055);
+                }
                 u[7][2] = wet;
                 u[7][3] = body.strength(SWEAT);
                 u[1] = bruises;

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { LEFT, RIGHT, UP, DOWN, LIGHT, HEAVY, GRAB, GUARD, EVADE } from '../src/mobpit/sparring/moves.ts';
-import { approachBlocked, approachLimit, attemptDisposition, choosePerson, contactInput, cyclePerson, entryStrength, gripCorrection, pairedOrbitRate, redirectStrike, refuseAttempt, runningToward, shoulderAngle, throwHeading } from '../src/mobpit/sparring/street-focus.ts';
+import { approachBlocked, approachLimit, attemptDisposition, choosePerson, contactInput, cyclePerson, entryStrength, gripCorrection, orbitStep, pairedOrbitRate, redirectStrike, refuseAttempt, runningToward, shoulderAngle, throwHeading } from '../src/mobpit/sparring/street-focus.ts';
 import { fightChoice } from '../src/mobpit/sparring/destination.ts';
 import { FieldInput, WRESTLE, MODIFIER } from '../src/mobpit/sparring/field-input.ts';
 
@@ -309,7 +309,7 @@ test('focus cycles in both directions around the player and keeps the current di
 test('portrait focus keeps a walker inside the frame while the wide camera still clears the shoulder', () => {
 	for (const aspect of [320 / 620, 410 / 844, 3 / 4, 16 / 10]) {
 		for (const distance of [0.85, 1.25, 2.7, 3.77, 5, 7, 9.5]) {
-			const desired = Math.min(0.72, 1.75 / distance);
+			const desired = Math.min(0.84, 1.75 / distance);
 			const offset = shoulderAngle(desired, distance, 4.5, aspect);
 			const depth = Math.cos(0.26) * (4.5 + distance * Math.cos(offset));
 			const fraction = distance * Math.sin(offset) / (depth * Math.tan(0.4) * aspect);
@@ -331,6 +331,27 @@ test('grip framing clears the nearer shoulder and preserves a clear view across 
 		assert.ok(gripCorrection(back - 0.3, heading, 1) < 0);
 		assert.equal(gripCorrection(back + 1, heading, -1), 0);
 	}
+});
+
+test('focused punches clear the shoulder by the jab without steering an unfocused strike', () => {
+	for (const action of ['Jab', 'Cross', 'Hook', 'Uppercut', 'BodyShot', 'Knee', 'Kick']) {
+		assert.equal(pairedOrbitRate(action, 0, false), 0);
+		const rate = pairedOrbitRate(action, 0, true);
+		assert.ok(rate > 0 && rate < 4.5);
+		// A target change after a slam put the next punch five degrees
+		// off axis. The jab has seven 30 Hz ticks before impact.
+		for (const side of [-1, 1]) {
+			let yaw = Math.PI + 0.087 * side;
+			const offset = shoulderAngle(0.84, 0.885, 4.5, 16 / 10);
+			for (let i = 0; i < 12; i++) {
+				const step = orbitStep(gripCorrection(yaw, 0, side, offset), rate, 1 / 60);
+				assert.ok(step * side >= 0 && Math.abs(step) <= 0.06);
+				yaw += step;
+			}
+			assert.ok(0.885 * Math.abs(Math.sin(yaw)) > 0.50);
+		}
+	}
+	assert.equal(orbitStep(gripCorrection(1.2, 0, 1), 3, 1 / 60), 0);
 });
 
 test('a turned landing keeps the person underneath visible from either end without following the pivot', () => {

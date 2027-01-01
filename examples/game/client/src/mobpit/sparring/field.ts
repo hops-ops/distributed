@@ -7,7 +7,7 @@ import { bank } from './assets.ts';
 import { FieldInput, MODIFIER } from './field-input.ts';
 import { fieldHud, type Device } from './field-hud.ts';
 import { DOWN, EVADE, GRAB, GUARD, HEAVY, LEFT, LIGHT, RIGHT, UP, type Status } from './moves.ts';
-import { angle, approachBlocked, approachLimit, attemptDisposition, choosePerson, contactInput, cyclePerson, entryStrength, gripCorrection, landedThrow, pairedOrbitRate, redirectStrike, refuseAttempt, runningToward, shoulderAngle, throwHeading, type Attempt, type Pedestrian, type Point } from './street-focus.ts';
+import { angle, approachBlocked, approachLimit, attemptDisposition, choosePerson, contactInput, cyclePerson, entryStrength, gripCorrection, landedThrow, orbitStep, pairedOrbitRate, redirectStrike, refuseAttempt, runningToward, shoulderAngle, throwHeading, type Attempt, type Pedestrian, type Point } from './street-focus.ts';
 
 export interface FightRenderer {
 	setFightMotions(data: Uint8Array): void;
@@ -590,18 +590,18 @@ export function streetFights(options: Options) {
 			if ((closing || tracking.hostile && tracking.distance < 3.4) && !me.swing && !me.shot && !me.arms) me.street_ready = true;
 			me.face = Math.atan2(tracking.y - me.y, tracking.x - me.x);
 		}
-		const orbit = own && !own.row.mobile ? pairedOrbitRate(own.state.action[0], own.state.age[0]) : 0;
-		const grip = orbit ? own?.row : undefined;
-		const gap = grip ? Math.hypot(grip.x - me.x, grip.y - me.y) : tracking?.distance ?? 0;
-		if ((grip || gap > 0.4) && view.view() === 'third' && !options.blocked() && now >= manualUntil) {
+		const orbit = own && !own.row.mobile ? pairedOrbitRate(own.state.action[0], own.state.age[0], locked === own.row.rival) : 0;
+		const pair = orbit ? own?.row : undefined;
+		const gap = pair ? Math.hypot(pair.x - me.x, pair.y - me.y) : tracking?.distance ?? 0;
+		if ((pair || gap > 0.4) && view.view() === 'third' && !options.blocked() && now >= manualUntil) {
 			const [yaw, pitch, zoom] = view.cameraState();
-			const offset = shoulderAngle(grip ? 0.84 : Math.min(0.72, 1.75 / gap), gap, zoom, innerWidth / innerHeight);
-			const error = grip ? gripCorrection(yaw, grip.yaw, shoulder, offset) : angle(me.face - Math.PI + shoulder * offset - yaw);
-			if (Math.abs(error) > 0.015) {
-				const limit = (grip ? orbit : 4.5) * dt;
-				const delta = Math.sign(error) * Math.min(limit, Math.abs(error) * (1 - Math.exp(-10 * dt)));
-				view.setCamera(yaw + delta, pitch, zoom);
-			}
+			// Hold the same shoulder between punches so the camera
+			// does not swing back seven degrees on every release.
+			const reveal = pair || target?.hostile ? 0.84 : 0.72;
+			const offset = shoulderAngle(pair ? reveal : Math.min(reveal, 1.75 / gap), gap, zoom, innerWidth / innerHeight);
+			const error = pair ? gripCorrection(yaw, pair.yaw, shoulder, offset) : angle(me.face - Math.PI + shoulder * offset - yaw);
+			const delta = orbitStep(error, pair ? orbit : 4.5, dt);
+			if (delta) view.setCamera(yaw + delta, pitch, zoom);
 		}
 		const current = (own?.row.mobile && target ? target : people.find(p => p.id === (own?.row.rival ?? attempt?.id)))
 			?? target ?? threat ?? near;
