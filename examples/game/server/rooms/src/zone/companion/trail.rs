@@ -3,7 +3,6 @@
 //! known walkable points so the animal can take the same doorway.
 use super::*;
 use rooms::living::{MobSupport, SWIM};
-use std::collections::VecDeque;
 
 type Point = [f32; 2];
 
@@ -21,7 +20,7 @@ pub(super) struct Trail {
     reach: f32,
     support: MobSupport,
     contact: Option<landscape::MobContact>,
-    steps: VecDeque<Point>,
+    steps: footsteps::Footsteps,
 }
 
 #[derive(Clone, Copy)]
@@ -72,11 +71,9 @@ fn stations(s: MoveState, face: f32, heel: f32) -> [Point; 3] {
     ]
 }
 
-/// What paws stand on. Unlike a mob an animal gets up on stones, as its owner does.
+/// What paws stand on. An animal gets up on stones, as its owner does.
 fn paw_floor(ground: &Colliders, at: Point, feet: f32) -> Option<f32> {
-    let stone = ground.ground_below(at, feet + rooms::STONE_STEP, rooms::STREET_SOLIDS);
-    let floor = rooms::floor_from(ground, at, feet)?;
-    Some(stone.map_or(floor, |stone| floor.max(stone.height)))
+    stand(ground, at, feet, rooms::STONE_STEP)
 }
 
 fn footing(ground: &Colliders, at: Point, feet: f32) -> f32 {
@@ -214,8 +211,9 @@ impl Trail {
                 ..Default::default()
             },
             contact: None,
-            steps: VecDeque::from([home]),
+            steps: Default::default(),
         };
+        trail.steps.leave([s.x, s.y, s.z]);
         trail.settle(field);
         trail
     }
@@ -257,12 +255,7 @@ impl Trail {
             *self = Self::start(field, s, face, kind);
             return false;
         }
-        if self.steps.back().is_none_or(|&p| distance(p, home) > 0.28) {
-            if self.steps.len() == 36 {
-                self.steps.pop_front();
-            }
-            self.steps.push_back(home);
-        }
+        self.steps.leave([s.x, s.y, s.z]);
         true
     }
 
@@ -381,12 +374,10 @@ impl Trail {
         } else if open(home) {
             toward(self.at, home, (1. - 0.82 / d.max(0.01)).max(0.))
         } else {
-            self.steps
-                .iter()
-                .rev()
-                .copied()
-                .find(|&p| open(p))
-                .unwrap_or(home)
+            let latest = self.steps.latest(None, |[x, y, _]| open([x, y]));
+            latest
+                .and_then(|n| self.steps.at(n))
+                .map_or(home, |[x, y, _]| [x, y])
         };
         let d = distance(self.at, target);
         // The return path after a hit often starts almost straight

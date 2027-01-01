@@ -1162,7 +1162,8 @@ impl Landscape {
     /// if the player has just taken off from a plate and is now airborne.
     pub(super) fn low_for_slam(&self, ground: &Colliders, state: MoveState) -> bool {
         let bed = floor_from(ground, [state.x, state.y], state.z);
-        if state.z - bed < SLAM_CLEARANCE {
+        let floor = stand(ground, [state.x, state.y], state.z, 0.).unwrap_or(0.);
+        if state.z - floor < SLAM_CLEARANCE {
             return true;
         }
         let point = [state.x, state.y];

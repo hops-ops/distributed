@@ -1349,7 +1349,7 @@ fn floor_at(ground: &Colliders, x: f32, y: f32) -> f32 {
 }
 
 // Older snapshots only distinguished the top from the bed. Keep the
-// actual foot height in a gallery so a middle deck survives hibernation.
+// actual foot height in a gallery or in a house so a middle deck survives hibernation.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 enum SavedFloor {
@@ -1363,7 +1363,7 @@ fn standing_floor(
     underground: Option<SavedFloor>,
 ) -> Option<f32> {
     let mask = match underground {
-        Some(SavedFloor::Height(z)) => return rooms::floor_from(ground, at, z),
+        Some(SavedFloor::Height(z)) => return stand(ground, at, z, rooms::STONE_STEP),
         Some(SavedFloor::Legacy(true)) => GROUND_MASK,
         _ => GROUND_MASK | rooms::LAYER_SOIL,
     };
@@ -1372,6 +1372,27 @@ fn standing_floor(
 
 fn floor_from(ground: &Colliders, point: [f32; 2], feet: f32) -> f32 {
     rooms::floor_from(ground, point, feet).unwrap_or(0.)
+}
+
+/// What feet stand on: the ground, or a stone or a board up to one step above them.
+fn stand(ground: &Colliders, at: [f32; 2], feet: f32, step: f32) -> Option<f32> {
+    let stone = ground.ground_below(at, feet + step, rooms::STREET_SOLIDS);
+    let floor = rooms::floor_from(ground, at, feet)?;
+    Some(stone.map_or(floor, |stone| floor.max(stone.height)))
+}
+
+fn mob_floor(ground: &Colliders, at: [f32; 2], feet: f32) -> f32 {
+    stand(ground, at, feet, rooms::MOB_STEP).unwrap_or(0.)
+}
+
+/// Whether a wall is between two places.
+fn walled(ground: &Colliders, from: [f32; 3], to: [f32; 3]) -> bool {
+    let way: [f32; 3] = std::array::from_fn(|k| to[k] - from[k]);
+    let far = way[0].hypot(way[1]).hypot(way[2]);
+    far > 0.01
+        && ground
+            .raycast(&Ray::new(from, way, far).mask(rooms::STREET_SOLIDS))
+            .is_some()
 }
 
 /// What a page needs to draw an arena (generated `ARENA`).
@@ -1490,9 +1511,7 @@ struct Mob {
     away: Option<cross::Away>,
     /// Following a player who left through a side ([`cross`]).
     follow: Option<cross::Follow>,
-    /// To which side it walks around what stands in its way: 1 is left, and 0 if it
-    /// goes straight on.
-    round: f32,
+    way: detour::Way,
 }
 
 impl Mob {
@@ -1500,7 +1519,7 @@ impl Mob {
         let (at, feet) = ([self.x, self.y], self.support.z);
         self.support = landscape.mob_support_from(
             at,
-            || floor_from(ground, at, feet),
+            || mob_floor(ground, at, feet),
             mob_height(self.tier),
             &mut self.contact,
         );
@@ -1709,6 +1728,7 @@ struct Player {
     fire_cd: u8,
     shot_anim: u8,
     approach: Approach,
+    steps: footsteps::Footsteps,
     /// Whether it has moved since it came in. Before that it may still wait for the
     /// first picture, and the ice below it waits too.
     moved: bool,
@@ -2015,14 +2035,11 @@ impl MobPit {
             .map(|(id, _)| *id)
     }
 
-    fn underground(&self, x: f32, y: f32, z: f32) -> Option<SavedFloor> {
-        (self.movement.cuts().has_gallery()
-            && self
-                .movement
-                .ground()
-                .ground_at([x, y], rooms::LAYER_SOIL)
-                .is_some_and(|cap| z + PLAYER_HEIGHT * 0.5 < cap.height))
-        .then_some(SavedFloor::Height(z))
+    /// The height of feet that do not stand on the ground there, but above or below it.
+    fn off_ground(&self, x: f32, y: f32, z: f32) -> Option<SavedFloor> {
+        let ground = standing_floor(self.movement.ground(), [x, y], None);
+        let on_it = ground.is_some_and(|ground| (ground - z).abs() < 0.05);
+        (!on_it).then_some(SavedFloor::Height(z))
     }
 
     /// Where `player` stands now, unless it is dead or handed off.
@@ -2035,7 +2052,7 @@ impl MobPit {
                 principal: player.principal.clone(),
                 x: player.state.x,
                 y: player.state.y,
-                underground: self.underground(player.state.x, player.state.y, player.state.z),
+                underground: self.off_ground(player.state.x, player.state.y, player.state.z),
                 face: player.face,
                 hp: player.hp,
             })
@@ -3002,6 +3019,9 @@ impl MobPit {
     fn step_mobs(&mut self, ctx: &mut Ctx<'_, Self>) {
         let dt = ctx.dt_secs();
         let tick = ctx.tick();
+        for p in self.players.values_mut().filter(|p| p.state.air == 0) {
+            p.steps.leave([p.state.x, p.state.y, p.state.z]);
+        }
         let living: Vec<(PlayerId, f32, f32)> = self
             .players
             .iter()
@@ -3070,7 +3090,12 @@ impl MobPit {
                 // smoke against bodies still active in this room.
                 t.and_then(|t| living.iter().find(|(id, _, _)| *id == t))
                     .filter(|(id, _, _)| visible(id))
-                    .map(|(_, x, y)| (*x, *y))
+                    .map(|(id, x, y)| [*x, *y, self.players[id].state.z])
+            };
+            let ground = self.movement.ground();
+            let noticed = |id: &PlayerId| {
+                let s = self.players[id].state;
+                visible(id) && !walled(ground, eye, [s.x, s.y, s.z + EYE_HEIGHT])
             };
             let m = &mut self.mobs[i];
             let from = [m.x, m.y];
@@ -3079,7 +3104,12 @@ impl MobPit {
             } else {
                 (aggro, LEASH)
             };
-            let stride = speed * pace * m.support.pace * dt;
+            let hurry = if m.state == MobState::Return {
+                1.3
+            } else {
+                pace
+            };
+            let stride = speed * hurry * m.support.pace * dt;
             m.difficulty = difficulty;
             m.hp_pct = self.pack.mob_hp_pct;
             match m.state {
@@ -3106,7 +3136,7 @@ impl MobPit {
                     let nearest = living
                         .iter()
                         .map(|(id, x, y)| (*id, dist((m.x, m.y), (*x, *y))))
-                        .filter(|(id, d)| *d < aggro && visible(id))
+                        .filter(|(id, d)| *d < aggro && (hunting || noticed(id)))
                         .min_by(|a, b| a.1.total_cmp(&b.1));
                     if let Some((id, _)) = nearest {
                         m.state = MobState::Chase;
@@ -3122,9 +3152,12 @@ impl MobPit {
                     }
                 }
                 MobState::Chase => match target_pos(m.target) {
-                    Some((tx, ty)) if dist(m.home, (m.x, m.y)) < leash => {
+                    Some([tx, ty, tz]) if dist(m.home, (m.x, m.y)) < leash => {
                         let reach = radius + PLAYER_RADIUS + 0.6;
-                        if dist((m.x, m.y), (tx, ty)) <= reach {
+                        if dist((m.x, m.y), (tx, ty)) <= reach
+                            && m.within_slam_height(tz)
+                            && !walled(ground, m.centre(), [tx, ty, tz + rooms::STRIKE_HEIGHT])
+                        {
                             m.state = MobState::Windup;
                             m.timer = WINDUP_TICKS;
                             m.face = (ty - m.y).atan2(tx - m.x);
@@ -3148,12 +3181,11 @@ impl MobPit {
                         for (id, x, y) in &living {
                             if dist((m.x, m.y), (*x, *y)) <= tele + PLAYER_RADIUS * 0.5
                                 && low.iter().any(|(player, z)| {
-                                    player == id
-                                        && m.within_slam_height(*z)
-                                        && !self.movement.screened_by_earth(
-                                            m.centre(),
-                                            [*x, *y, *z + rooms::STRIKE_HEIGHT],
-                                        )
+                                    player == id && m.within_slam_height(*z) && {
+                                        let at = [*x, *y, *z + rooms::STRIKE_HEIGHT];
+                                        !self.movement.screened_by_earth(m.centre(), at)
+                                            && !walled(ground, m.centre(), at)
+                                    }
                                 })
                             {
                                 let p = self.players.get_mut(id).expect("living player");
@@ -3180,13 +3212,7 @@ impl MobPit {
                 }
                 MobState::Return => {
                     let (hx, hy) = m.home;
-                    m.face = step_toward(
-                        &mut m.x,
-                        &mut m.y,
-                        hx,
-                        hy,
-                        speed * 1.3 * m.support.pace * dt,
-                    );
+                    m.face = step_toward(&mut m.x, &mut m.y, hx, hy, stride);
                     if m.tier != BOSS_TIER {
                         m.hp = (m.hp + 1).min(max_hp);
                     }
@@ -3200,7 +3226,29 @@ impl MobPit {
                     }
                 }
             }
-            self.mobs[i].tread(&self.movement, from, radius);
+            let m = &self.mobs[i];
+            let goal = match m.state {
+                MobState::Chase => match (&m.follow, m.target) {
+                    (Some(f), _) => Some(([f.exit.0, f.exit.1, m.support.z], None)),
+                    (None, Some(t)) if living.iter().any(|(id, ..)| *id == t) => {
+                        let p = &self.players[&t];
+                        Some(([p.state.x, p.state.y, p.state.z], Some(&p.steps)))
+                    }
+                    _ => None,
+                },
+                MobState::Return => {
+                    let (x, y) = m.home;
+                    Some(([x, y, floor_at(self.movement.ground(), x, y)], None))
+                }
+                _ => None,
+            };
+            let goal = goal.map(|(place, steps)| detour::Goal {
+                place,
+                steps,
+                stride,
+                tick,
+            });
+            self.mobs[i].tread(&self.movement, from, goal);
             // Mobs stay in their room (open sides have no wall to stop them).
             self.mobs[i].settle_horizontal(ctx.colliders(), radius);
         }
@@ -3210,7 +3258,7 @@ impl MobPit {
         for i in 0..self.mobs.len() {
             for j in (i + 1)..self.mobs.len() {
                 let (a, b) = (&self.mobs[i], &self.mobs[j]);
-                if a.state == MobState::Dead || b.state == MobState::Dead {
+                if a.state == MobState::Dead || b.state == MobState::Dead || !a.minds(b) {
                     continue;
                 }
                 let min = tier_stats(a.tier).3 + tier_stats(b.tier).3;
@@ -3356,6 +3404,7 @@ impl MobPit {
                 fire_cd: combat.fire_cd,
                 shot_anim: combat.shot_anim,
                 approach: Approach::default(),
+                steps: Default::default(),
                 moved: false,
                 leaving: false,
                 told_stale: false,
@@ -3412,6 +3461,7 @@ mod cross;
 mod detour;
 mod encounter;
 mod fence;
+mod footsteps;
 mod landscape;
 mod melee;
 #[cfg(test)]
@@ -3534,7 +3584,7 @@ impl Zone for MobPit {
                     visit: None,
                     away: None,
                     follow: None,
-                    round: 0.,
+                    way: Default::default(),
                 };
                 mob.refresh_support(&landscape, movement.ground());
                 mob
@@ -4251,7 +4301,7 @@ impl Zone for MobPit {
                     id: m.id.get(),
                     x: m.x,
                     y: m.y,
-                    underground: self.underground(m.x, m.y, m.support.z),
+                    underground: self.off_ground(m.x, m.y, m.support.z),
                     face: m.face,
                     hp: m.hp,
                     dead: m.state == MobState::Dead,
@@ -4273,7 +4323,7 @@ impl Zone for MobPit {
                         let walk = self.movement.leave_vehicle(player.state)?;
                         pos.x = walk.x;
                         pos.y = walk.y;
-                        pos.underground = self.underground(walk.x, walk.y, walk.z);
+                        pos.underground = self.off_ground(walk.x, walk.y, walk.z);
                     }
                     Some(pos)
                 }) {
@@ -4345,12 +4395,19 @@ impl Zone for MobPit {
                 m.hp = 0;
                 m.respawn_at = tick.saturating_add(saved.respawn_in);
             } else {
-                // Back home-side where it stood, calm again.
-                m.x = saved.x;
-                m.y = saved.y;
+                // Back home-side where it stood, calm again. One in a building has lost
+                // its way out of that.
+                let ground = self.movement.ground();
+                let at = [saved.x, saved.y];
+                let z = standing_floor(ground, at, saved.underground).unwrap_or(0.);
+                let inside = z > floor_from(ground, at, z) + 0.05;
+                (m.x, m.y) = if inside { m.home } else { at.into() };
                 m.contact = None;
-                m.support.z = standing_floor(self.movement.ground(), [m.x, m.y], saved.underground)
-                    .unwrap_or(0.);
+                m.support.z = if inside {
+                    floor_at(ground, m.x, m.y)
+                } else {
+                    z
+                };
                 m.hp = saved
                     .hp
                     .clamp(1, pack_hp(m.tier, mobpit_tiers::MAX_TIER, &self.pack));
@@ -4580,8 +4637,17 @@ impl MobPit {
             report.parking = self.movement.parking_bytes();
             self.movement.tell(&report);
             ctx.set_colliders(self.movement.colliders());
-            self.refresh_companion_supports(ctx.colliders());
+            self.refresh_supports(ctx.colliders());
         }
+    }
+
+    /// Whatever anybody stood on may be gone.
+    fn refresh_supports(&mut self, solids: &Colliders) {
+        for mob in &mut self.mobs {
+            mob.contact = None;
+        }
+        self.refresh_mob_supports();
+        self.refresh_companion_supports(solids);
     }
 
     fn refresh_mob_supports(&mut self) {
