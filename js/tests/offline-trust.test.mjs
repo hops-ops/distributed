@@ -516,7 +516,21 @@ test('signing out deletes the copy of a later version, which this one cannot ope
 	assert.match(world.profile.rawText(), /ada/);
 	await page.offline.signOut();
 	assert.doesNotMatch(world.profile.rawText(), /ada/);
-	assert.equal(later.connections.size, 0, 'whoever has it open lets go of it');
+	assert.equal(world.profile.databases.get(DATABASE).version, 99, 'it is that version\'s still');
+});
+
+test('one that no version can use is deleted, once whoever has it open lets go of it', async () => {
+	const { world } = await visited();
+	const later = world.profile.tab();
+	const upgrade = later.indexedDB.open(DATABASE, 99);
+	await world.settle();
+	upgrade.result.onversionchange = () => upgrade.result.close();
+	world.profile.databases.get(DATABASE).stores.delete('copy');
+	const page = await reopened(world);
+	assert.match(world.profile.rawText(), /ada/);
+	await page.offline.signOut();
+	assert.doesNotMatch(world.profile.rawText(), /ada/);
+	assert.equal(later.connections.size, 0);
 });
 
 test('a refusal does not, for nobody can say whose that copy is', async () => {

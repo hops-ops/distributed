@@ -1121,8 +1121,8 @@ test('a command of a page that has not heard of the sign-out is not kept', async
 	await world.advance(SAVED);
 	assert.deepEqual(kept(world), []);
 	assert.equal(page.state.reason, 'replaced');
-	// It was sent as without a store.
-	assert.deepEqual([...page.outcomes.values()], ['REPLICA_COMMAND_TRANSPORT_AMBIGUOUS']);
+	assert.deepEqual(page.sent, [], 'nothing is sent for a store that has ended');
+	assert.deepEqual([...page.outcomes.values()], ['REPLICA_COMMAND_ABORTED']);
 });
 
 test('a sign-out that fails leaves the commands, and one tells once of what was refused', async () => {
@@ -1574,20 +1574,18 @@ test('who gives up as the store is closed is told whether the command stays', as
 		for (let turn = 0; turn < turns; turn += 1) await macrotask();
 		gives.abort();
 		for (let turn = 0; turn < 12; turn += 1) {
-			if (turn === turns % 4) page.offline.destroy();
+			if (turn === turns) page.offline.destroy();
 			await undefined;
 		}
 		await world.settle();
 		const [outcome] = page.outcomes.values();
-		const stays = outcome === 'REPLICA_COMMAND_OUTCOME_PENDING';
-		assert.equal(kept(world).length, stays ? 1 : 0, `${outcome} after ${turns}`);
-		met.add(stays);
+		assert.equal(kept(world).length, outcome === 'REPLICA_COMMAND_OUTCOME_PENDING' ? 1 : 0, `${outcome} after ${turns}`);
+		met.add(outcome);
 	}
-	assert.equal(met.size, 2);
+	assert.deepEqual([...met].sort(), ['REPLICA_COMMAND_ABORTED', 'REPLICA_COMMAND_OUTCOME_PENDING']);
 });
 
 test('who gives up just before a sign-out is told what has become of it', async () => {
-	const met = new Set();
 	for (let turns = 0; turns < 60; turns += 1) {
 		const { world, page } = await disconnected();
 		page.issue('todo.rename', TWO);
@@ -1598,14 +1596,14 @@ test('who gives up just before a sign-out is told what has become of it', async 
 		for (let turn = 0; turn < turns; turn += 1) await (turn < 50 ? undefined : macrotask());
 		await page.offline.signOut();
 		await world.settle();
-		const [two, one] = page.outcomes.values();
-		assert.equal(two, 'REPLICA_COMMAND_TRANSPORT_AMBIGUOUS');
-		// Either it was taken back, or the sign-out has found it.
-		const told = one === 'REPLICA_COMMAND_ABORTED' ? [] : ['REPLICA_COMMAND_ABORTED'];
-		assert.deepEqual(reports(), told, `${one} after ${turns}`);
-		met.add(one);
+		// Either it was taken back, or the sign-out has found it: it is told once.
+		assert.deepEqual(
+			[...page.outcomes.values()],
+			['REPLICA_COMMAND_TRANSPORT_AMBIGUOUS', 'REPLICA_COMMAND_ABORTED'],
+			`after ${turns}`
+		);
+		assert.deepEqual(reports(), [], `after ${turns}`);
 	}
-	assert.equal(met.size, 2);
 });
 
 test('a store that is closed tells its callers that the outcome is open', async () => {

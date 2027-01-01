@@ -29,7 +29,8 @@ import type { ReplicaAuthoritativeScope } from '../replica/types.js';
  * The version changes with the stored format, that of {@link CacheEngineSnapshot}
  * included. A new one deletes the rows it finds, which can be loaded again, and
  * turns offline use off where a tab of an earlier version blocks it. Version 1 had
- * no commands; one after this has to carry them over.
+ * no commands. One after this carries them over, and keeps the three stores and the
+ * head: a page of an earlier version may sign its user out, and does so in there.
  */
 const VERSION = 2;
 const COPY = 'copy';
@@ -137,16 +138,18 @@ export class OfflineDatabase {
 
 	/**
 	 * `lost` runs when the browser takes the database away, or a page with a later
-	 * version waits for it: then it is to be closed.
+	 * version waits for it: then it is to be closed. `any`: as it is, also if a later
+	 * version has made it.
 	 */
 	static open(
 		browser: OfflineBrowser,
 		name: string,
 		lifetimeMs: number,
-		lost: () => void
+		lost: () => void,
+		any = false
 	): Promise<OfflineDatabase> {
 		return new Promise((resolve, reject) => {
-			const request = browser.indexedDB.open(name, VERSION);
+			const request = browser.indexedDB.open(name, any ? undefined : VERSION);
 			request.onupgradeneeded = () => {
 				const database = request.result;
 				for (const store of [...database.objectStoreNames]) database.deleteObjectStore(store);
@@ -159,6 +162,11 @@ export class OfflineDatabase {
 			request.onerror = () => reject(request.error);
 			request.onsuccess = () => {
 				const database = request.result;
+				const stores = [...database.objectStoreNames];
+				if (![COPY, QUERIES, COMMANDS].every((store) => stores.includes(store))) {
+					database.close();
+					return reject(new Error('the offline copy is not of this application'));
+				}
 				database.onversionchange = lost;
 				database.onclose = lost;
 				resolve(new OfflineDatabase(browser, database, lifetimeMs));
@@ -307,20 +315,20 @@ export class OfflineDatabase {
 
 	/**
 	 * The commands of a user, in order, or `undefined` if the epoch is another. The
-	 * first that is to be sent is marked as `sent` if `sends` it says: so whoever
+	 * first that is to be sent is marked as `sent` if `sends` says so: so whoever
 	 * sends it has compared the epoch just before.
 	 */
 	commands(
 		epoch: OfflineHead,
 		user: string,
-		sends: (commandId: string) => boolean = () => false
+		sends: (command: KeptCommand) => boolean
 	): Promise<readonly KeptCommand[] | undefined> {
 		return this.#transact('readwrite', async (transaction) => {
 			if (!sameEpoch(await readHead(transaction), epoch)) return undefined;
 			const store = transaction.objectStore(COMMANDS);
 			const commands = await readCommands(store, user);
 			const first = commands.find(({ refused }) => refused === undefined);
-			if (first !== undefined && sends(first.commandId) && !first.sent) {
+			if (first !== undefined && sends(first) && !first.sent) {
 				store.put({ ...first, sent: true });
 			}
 			return commands;
@@ -333,17 +341,14 @@ export class OfflineDatabase {
 	 * for it was `refused`. Yields whether that is done.
 	 */
 	settle(
-		user: string,
-		commandId: string,
+		order: number,
 		how: 'answered' | 'unsent' | Required<Pick<KeptCommand, 'refused' | 'sent'>>
 	): Promise<boolean> {
 		return this.#transact('readwrite', async (transaction) => {
 			const store = transaction.objectStore(COMMANDS);
-			const command = (await readCommands(store, user)).find(
-				(held) => held.commandId === commandId
-			);
+			const command: KeptCommand | undefined = await settled(store.get(order));
 			if (command === undefined || (how === 'unsent' && command.sent)) return how !== 'unsent';
-			if (typeof how === 'string') store.delete(command.order);
+			if (typeof how === 'string') store.delete(order);
 			else store.put({ ...command, ...how });
 			return true;
 		});

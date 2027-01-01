@@ -181,7 +181,7 @@ export class FakeTab {
 		};
 		this.indexedDB = {
 			open: (name, version) => openDatabase(profile, tab, name, version),
-			deleteDatabase: (name) => openDatabase(profile, tab, name)
+			deleteDatabase: (name) => openDatabase(profile, tab, name, 'none')
 		};
 		this.BroadcastChannel = class {
 			onmessage = null;
@@ -287,8 +287,8 @@ export class FakeTab {
 
 /* IndexedDB. */
 
-/** Without a `version` it is deleted instead. */
-function openDatabase(profile, tab, name, version) {
+/** With `none` for a version it is deleted instead. */
+function openDatabase(profile, tab, name, asked) {
 	const request = newRequest();
 	if (!profile.databases.has(name)) {
 		profile.databases.set(name, {
@@ -305,6 +305,7 @@ function openDatabase(profile, tab, name, version) {
 	const open = async () => {
 		await macrotask();
 		if (profile.fail.open !== undefined) return failRequest(request, profile.fail.open);
+		const version = asked === 'none' ? undefined : (asked ?? Math.max(database.version, 1));
 		if (version < database.version) return failRequest(request, failure('VersionError'));
 		if (version === undefined || version > database.version) {
 			for (const connection of [...database.connections]) connection.onversionchange?.({});
