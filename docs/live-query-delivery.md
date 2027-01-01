@@ -489,17 +489,23 @@ over. If it differs, either of the two may be the newer one, so the frame is
 rejected and the subscription is reopened: the first frame of the new one was
 read after that answer, and takes the relationship over.
 
-An operation also asks again when a row that another one wrote lacks a field that
-it selects. While a stream with that relationship is open, its own or that of
-another operation, such an answer completes the row and leaves the relationship to
-the stream, which brings any later row. Otherwise two operations to which the
-server gives different rows would take it from each other without end. If the
-operation has a stream itself and the answer differs from what is there, the
-subscription is reopened. The first answer to a query, and one to `refresh()` or
-a revalidation, does take the relationship over. If it was written while the query
-was being asked for, the answer comes too late for it, and the query asks again if
-it still lacks something. So a change costs at most one request for each query
-beside the subscription.
+An operation also asks again when it lacks something: a field of a row that
+another one wrote, or a relationship that is missing or stale. Its answer completes
+the rows, and each relationship is decided by itself:
+
+- One that no open stream has, or that is missing or stale, is written.
+- One that the open stream of another operation has is left to it. That stream brings
+  any later row, and two operations to which the server gives different rows would
+  otherwise take it from each other without end.
+- One that only the operation's own stream has is written if the answer differs and
+  the subscription may be reopened at once, which it then is. Otherwise it is left.
+
+If a relationship that is left differs from the answer, the operation's own
+subscription, if it has one, is reopened. The first answer to a query, and one to
+`refresh()` or a revalidation, takes all of them over. If a relationship was written
+while the query was being asked for, the answer comes too late for it, and the query
+asks again if it still lacks something. So a change costs at most one request for
+each query of the page, the live one included.
 
 Independent streams often share an index without disagreeing about it. A
 layout and a page may both select
@@ -520,8 +526,17 @@ checked against the owner's new membership, so a stream whose frame arrived
 before the owner caught up does not wait for its own next server change.
 
 A subscription is reopened for a rejected frame at once, but not twice within a
-second, whatever changes and however often the queries beside it are asked for:
-at most 601 times in ten minutes.
+second, whatever changes and however often the queries beside it are asked for. If a
+frame is rejected within that second, its rows are shown when the next subscription
+has begun: up to a second later, and the time that it takes to begin. Two
+subscriptions to which the server gives different rows for the same relationship
+share it, so one of them shows the rows of the other, and its own ones later still or
+not at all.
+
+A rejected frame that failed in part does not reopen its subscription, whose next
+frame may fail as well. If the operation lacks nothing, the page then shows the error
+with the rows that it has, until the next frame or until another operation writes the
+relationship.
 
 When the last watch for a live operation is disposed, its local ownership is
 retired at a monotonically increasing local boundary. A later live subscription
