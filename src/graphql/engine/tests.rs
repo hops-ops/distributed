@@ -1395,6 +1395,92 @@ mod client_surface_parity_tests {
         );
     }
 
+    /// A handler may go by any of it, so a command that somebody has prepared in one
+    /// organization is not for their session in another.
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn the_cache_scope_has_all_that_a_token_puts_into_a_session() {
+        let token = serde_json::json!({
+            "sub": "ada", "roles": ["user"], "email": "ada@one.example", "org_id": "one"
+        });
+        let session = crate::graphql::map_claims_to_session(&token, &Default::default()).unwrap();
+        let engine = protocol_engine("public/graphql");
+        let scope = async |session: &Session| {
+            let response = engine
+                .execute(session, Request::new("{ __typename }"))
+                .await;
+            distributed_extension(&response)["cacheScope"].clone()
+        };
+        let here = scope(&session).await;
+        let (_, of_an_application) = role_authorization_info_for_roles(
+            "application",
+            &["user".to_string()],
+            &BTreeMap::new(),
+            &[],
+        )
+        .unwrap();
+        let names = session.variables().keys().collect::<BTreeSet<_>>();
+        assert_eq!(names.len(), 4, "{names:?}");
+        // The roles have a place of their own in it.
+        for name in names.into_iter().filter(|name| *name != ROLE_KEY) {
+            let mut elsewhere = session.clone();
+            elsewhere.set(name, "other");
+            assert_ne!(scope(&elsewhere).await, here, "{name}");
+            assert!(of_an_application.contains(name), "{name}");
+        }
+    }
+
+    /// What a request is answered that was prepared in some other session.
+    #[cfg(feature = "sqlite")]
+    async fn refusal_of_another_session(engine: &GraphqlEngine, document: &str) -> Response {
+        let mut session = Session::new();
+        session.set("x-roles", "user");
+        session.set("x-user-id", "ada");
+        let mut request = Request::new(document);
+        request.extensions.insert(
+            "distributed".into(),
+            async_graphql::value!({ "cacheScope": "v1.cache-scope.of-somebody-else" }),
+        );
+        let mut answers = engine.execute_stream(&session, request);
+        let refused = answers.next().await.expect("an answer");
+        assert!(answers.next().await.is_none());
+        let error = serde_json::to_value(&refused.errors[0]).unwrap();
+        assert_eq!(error["extensions"]["code"], "SESSION_CHANGED");
+        refused
+    }
+
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn a_subscription_for_another_session_is_refused_too() {
+        let engine = protocol_engine("public/graphql");
+        for document in [
+            "subscription { orders { order_id } }",
+            "query { orders { order_id } }",
+        ] {
+            let refused = refusal_of_another_session(&engine, document).await;
+            assert!(distributed_extension(&refused)["cacheScope"].is_string());
+        }
+    }
+
+    /// It has no scopes, so the one that the request names is not that of its session.
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn an_engine_that_cannot_tell_whose_session_it_is_refuses_a_request_that_names_one() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .connect_lazy("sqlite::memory:")
+            .unwrap();
+        let project = ReadModelCatalog::new("orders-service").table_schema(orders());
+        let engine = GraphqlEngine::from_schema_catalog(&project, pool)
+            .unwrap()
+            .identity(crate::graphql::IdentityConfig::dev_headers())
+            .roles(&["user"])
+            .grant_all("user")
+            .build()
+            .unwrap();
+        let refused = refusal_of_another_session(&engine, "query { orders { order_id } }").await;
+        assert!(!refused.extensions.contains_key("distributed"));
+    }
+
     /// What two tenants are answered under one policy: the rows, and the scope
     /// that the gateway's answer cache, its shared requests and the clients'
     /// stored copies tell them apart by.

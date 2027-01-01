@@ -32,10 +32,9 @@ fn token_in(keys: &TestKeys, organization: &str) -> String {
 }
 
 /// The same user may be signed in for another organization by now. `org_id` is in every
-/// session (`map_claims_to_session`), and a handler may go by it, but the scope has it
-/// only if a read policy or a preset names it, or `principal_tenant_claims` does.
+/// session (`map_claims_to_session`), and a handler may go by it, whether or not a read
+/// policy, a preset or `principal_tenant_claims` names it.
 #[tokio::test]
-#[ignore = "G6 of the second review of #666: the scope has no claim that only a command reads"]
 async fn a_command_that_was_prepared_in_another_organization_is_refused() {
     let routes: Routes<AggregateRepository<InMemoryRepository, TransportAggregate>> = Routes::new()
         .with_repo(AggregateRepository::new(InMemoryRepository::new()))

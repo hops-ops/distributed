@@ -4,6 +4,12 @@ use serde_json::Value;
 
 use crate::microsvc::{Session, USER_ID_KEY};
 
+const EMAIL_KEY: &str = "x-email";
+const ORG_ID_KEY: &str = "x-org-id";
+/// What a token puts into a session beside the user and their roles. Every command
+/// handler is given these, so each is in the cache scope: see `engine/auth.rs`.
+pub(crate) const PROFILE_KEYS: [&str; 2] = [EMAIL_KEY, ORG_ID_KEY];
+
 /// Configuration for claim → Session mapping.
 #[derive(Debug, Clone)]
 pub struct ClaimMapConfig {
@@ -96,14 +102,14 @@ pub(crate) fn map_claims_to_session_with_provenance(
 
     // Optional standard mappings when present.
     if let Some(email) = claims.get("email").and_then(|v| v.as_str()) {
-        session.set("x-email", email);
+        session.set(EMAIL_KEY, email);
     }
     if let Some(org) = claims
         .get("org_id")
         .and_then(|v| v.as_str())
         .or_else(|| claims.get("orgId").and_then(|v| v.as_str()))
     {
-        session.set("x-org-id", org);
+        session.set(ORG_ID_KEY, org);
     }
 
     Ok(MappedClaims {

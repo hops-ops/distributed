@@ -7,6 +7,7 @@ mod claims;
 mod oidc;
 mod resolve;
 
+pub(crate) use claims::PROFILE_KEYS;
 pub use claims::{map_claims_to_session, ClaimMapConfig};
 pub use oidc::{OidcConfig, OidcValidator, ValidationError};
 pub(crate) use resolve::ResolvedIdentity;

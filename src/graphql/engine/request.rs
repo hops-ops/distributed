@@ -43,8 +43,8 @@ fn refusal(code: &'static str, message: &'static str) -> Response {
 /// A client cannot know whose session that is, for a browser adds its cookie by
 /// itself. So it may say which one it means, by the `cacheScope` it has from an
 /// answer, in the same place: `extensions.distributed.cacheScope`. The scope
-/// covers the user, their roles and the surface. One that does not read as a
-/// scope is no session's.
+/// covers the user, their roles and organization, and the surface. One that does
+/// not read as a scope is no session's.
 fn is_for_another_session(
     request: &Request,
     accumulator: Option<&ProtocolResponseAccumulator>,
@@ -421,9 +421,10 @@ impl GraphqlEngine {
             trusted_presets: &'a [DistributedTrustedPreset],
         }
 
-        // Only session values that can affect authorization enter the HMAC:
-        // privilege pack, asserted roles, user, and claim keys from privilege
-        // policies. Ambient headers must not churn caches.
+        // Only session values that can affect authorization, or what a command does,
+        // enter the HMAC: privilege pack, asserted roles, user, what the identity
+        // gives every handler, and claim keys from privilege policies. Ambient headers
+        // must not churn caches.
         let material = CacheScopeMaterial {
             domain: "distributed.graphql.cache-scope",
             version: 2,

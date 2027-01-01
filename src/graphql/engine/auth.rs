@@ -1,4 +1,16 @@
 use super::*;
+use crate::graphql::identity::PROFILE_KEYS;
+
+/// The session variables that tell apart what this service answers, or does: who it is,
+/// and what every command handler may go by. To these the claims of the row policies are
+/// added. Not every variable is one: behind a gateway they are the request's headers, and
+/// some of those are new each time.
+fn claims_of_everyone() -> BTreeSet<String> {
+    std::iter::once(USER_ID_KEY)
+        .chain(PROFILE_KEYS)
+        .map(str::to_string)
+        .collect()
+}
 
 /// External read source grants of `roles`, as fingerprint material, plus the
 /// claims their reads depend on. Empty when no source is granted, so
@@ -49,7 +61,8 @@ pub(crate) fn role_authorization_info(
         external: Vec<serde_json::Value>,
     }
 
-    let mut claim_keys = BTreeSet::from([ROLE_KEY.to_string(), USER_ID_KEY.to_string()]);
+    let mut claim_keys = claims_of_everyone();
+    claim_keys.insert(ROLE_KEY.to_string());
     let mut role_permissions = Vec::new();
     for (model, permission) in permissions.get(role).into_iter().flatten() {
         if let Some(filter) = &permission.row_filter {
@@ -106,7 +119,7 @@ pub(crate) fn role_authorization_info_for_roles(
         #[serde(skip_serializing_if = "Vec::is_empty")]
         external: Vec<serde_json::Value>,
     }
-    let mut claim_keys = BTreeSet::from([USER_ID_KEY.to_string()]);
+    let mut claim_keys = claims_of_everyone();
     let mut models = BTreeSet::new();
     for (model, permission) in schema_roles
         .iter()
