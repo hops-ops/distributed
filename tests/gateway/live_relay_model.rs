@@ -515,8 +515,13 @@ impl World {
                 open.way.push_back(Some(Ok(frame)));
             }
             5 => {
+                // A failure, or a difference that says more than it may. An
+                // answer with errors is none of these (finding 4).
                 let mut frame = frame;
                 frame["errors"] = json!([{"message": "failed"}]);
+                if whole {
+                    frame["data"] = serde_json::Value::Null;
+                }
                 open.way.push_back(Some(Ok(frame)));
             }
             // A change of what was there two frames before.
