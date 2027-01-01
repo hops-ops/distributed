@@ -175,29 +175,58 @@ async fn the_pages_of_a_list_have_one_statement() {
     assert_eq!(one.read.plan.sql, two.read.plan.sql);
 }
 
+/// A client may ask for related rows by a column without an index. What finds them
+/// is then the index of the column that their policy compares.
+#[tokio::test(start_paused = true)]
+async fn an_index_for_the_policy_of_related_rows_serves_any_condition_on_them() {
+    let selection = r#"{ papers(where: { folder: { name: { _eq: "x" } } }) { title } }"#;
+    let executed = two::executions_for(selection, &two::of_ben()).await;
+    assert_eq!(executed, [0; 4]);
+}
+
+/// Folders with so many lists that have a count below each, and so many plain ones.
+fn lists(counts: usize, plain: usize) -> &'static str {
+    let count = "papers(limit: 1) { folder { papers_aggregate { aggregate { count } } } }";
+    let counts = (0..counts).map(|number| format!("c{number}: {count}"));
+    let plain = (0..plain).map(|number| format!("p{number}: papers(limit: 1) {{ title }}"));
+    let fields: Vec<_> = counts.chain(plain).collect();
+    format!("{{ folders(offset: 1) {{ {} }} }}", fields.join(" ")).leak()
+}
+
 /// SQLite refuses to read from the result of a query in a statement that has read
 /// from 1,000 things before. The compiler knows which ones: every other statement is
 /// executed with what routes its read by row, and none is refused.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn no_read_asks_sqlite_for_what_it_refuses() {
     let scene = two::of_folders(&Scene::new(Vec::new()));
-    for (counts, lists, routed) in [
-        (14, 0, true),
-        (12, 14, true),  // 999
-        (11, 20, false), // 1,004
-        (15, 0, false),
+    for (selection, routed) in [
+        (lists(14, 0), true),
+        (lists(12, 14), true),  // 999
+        (lists(11, 20), false), // 1,004
+        (lists(15, 0), false),
     ] {
-        let count = "papers(limit: 1) { folder { papers_aggregate { aggregate { count } } } }";
-        let counts = (0..counts).map(|number| format!("c{number}: {count}"));
-        let lists = (0..lists).map(|number| format!("l{number}: papers(limit: 1) {{ title }}"));
-        let fields: Vec<_> = counts.chain(lists).collect();
-        let selection = format!("{{ folders(offset: 1) {{ {} }} }}", fields.join(" "));
-        let read = scene.database.compile("owner", "ann", selection.leak());
+        let read = scene.database.compile("owner", "ann", selection);
         let (inner, plan) = (&read.read.inner, &read.read.plan);
-        assert_eq!(plan.routed.is_some(), routed, "{}", fields.len());
+        assert_eq!(plan.routed.is_some(), routed, "{selection}");
         let execution = execute_plan(inner, &inner.pool, true, plan, None);
         run(scene.database.runtime, execution).unwrap();
     }
+}
+
+/// And PostgreSQL refuses none.
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn postgres_routes_by_row_what_sqlite_refuses() {
+    let Some((_schema, _, _, engine)) = two::folders_on_postgres("live_lists").await else {
+        return;
+    };
+    let reader = Reader::open(&engine, session("owner", "ann", 0), lists(20, 0)).await;
+    let read = two::compiled(&engine, reader);
+    let (inner, plan) = (&read.read.inner, &read.read.plan);
+    assert!(plan.routed.is_some());
+    execute_plan(inner, &inner.pool, true, plan, None)
+        .await
+        .unwrap();
 }
 
 /// How Ann aims: 32 reads of hers each have ticks of their own, and the one of

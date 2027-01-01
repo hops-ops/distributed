@@ -183,7 +183,10 @@ pub(super) fn of_folders(template: &Scene) -> Scene {
 }
 
 /// How often Ann's read executes for each of `denied`, which are not hers.
-async fn executions_for(selection: &'static str, denied: &[TableMutation]) -> Vec<usize> {
+pub(super) async fn executions_for(
+    selection: &'static str,
+    denied: &[TableMutation],
+) -> Vec<usize> {
     let scene = of_folders(&Scene::new(Vec::new()));
     executions_of(&scene, "owner", "ann", selection, denied).await
 }
@@ -216,7 +219,7 @@ async fn executions_of(
 }
 
 /// Ben's work with his folders and papers.
-fn of_ben() -> Vec<TableMutation> {
+pub(super) fn of_ben() -> Vec<TableMutation> {
     vec![
         folder("b1", "ben", "edited"),
         paper("pb", "b1", "ben", "edited"),
@@ -675,7 +678,7 @@ async fn what_one_who_aims_learns_from_a_real_engine_on_sqlite() {
 /// The folders in PostgreSQL, as two processes see them, and the engine of the
 /// first.
 #[cfg(feature = "postgres")]
-async fn folders_on_postgres(
+pub(super) async fn folders_on_postgres(
     name: &str,
 ) -> Option<(
     impl Drop,
@@ -716,7 +719,7 @@ async fn what_one_who_aims_learns_from_a_real_engine_on_postgres() {
 
 // ---- What it costs ------------------------------------------------------------
 
-fn compiled(engine: &GraphqlEngine, reader: Reader) -> Arc<Shared<PlanRead>> {
+pub(super) fn compiled(engine: &GraphqlEngine, reader: Reader) -> Arc<Shared<PlanRead>> {
     let [read] = <[_; 1]>::try_from(open_reads(engine)).ok().unwrap();
     drop(reader);
     read

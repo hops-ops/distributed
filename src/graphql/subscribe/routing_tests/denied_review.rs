@@ -1459,6 +1459,8 @@ async fn told_by_one_change_a_period(takes: u64, seed: u64) -> [usize; 3] {
     [bens, caught, wrong]
 }
 
+/// Her comment is on a post that she sees, so it is answered at once. This fails if
+/// it waits for the tick, where the execution for Ben's commit would hold it up.
 #[tokio::test(start_paused = true)]
 async fn a_change_made_when_the_tick_must_be_over_is_not_late_for_a_denied_commit() {
     let seed = seed();
@@ -1822,7 +1824,8 @@ async fn real_latencies_on_postgres() {
 /// What the paused clock shows of two subscriptions, over a real engine and
 /// with real threads: how often each frame is the first. It leans on the hidden
 /// comment there. In 530 rounds it was a1's in 54 of 100 with one on a1, and in
-/// 65 with one on a2, so 50 rounds may well find them 20 apart.
+/// 65 with one on a2; another measurement found 44 and 64. Both were on a busy
+/// machine. So 50 rounds may well find them 20 apart.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "a measurement"]
 async fn the_order_of_real_frames_does_not_tell_which_post_got_a_hidden_comment() {
