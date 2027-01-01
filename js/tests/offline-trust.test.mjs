@@ -1973,6 +1973,7 @@ test('one answer ends the copy, and the rest of it is asked for in its turn', as
 });
 
 test('an unconfirmed copy is no authority', async () => {
+	// Commands that cannot ask the server for one of them are not kept.
 	const world = new World();
 	world.service.schema = COMMAND_SCHEMA_HASH;
 	const before = world.open();

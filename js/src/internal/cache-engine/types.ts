@@ -228,8 +228,9 @@ export type DerivedIndexMutation =
  * Rebuild the complete derived-index overlay from confirmed state and the
  * ordered semantic contexts of every surviving optimistic layer.
  *
- * `confirmed` reads the authoritative base graph by key and is valid only
- * during the call: the reconciler pays for what it reads, not for the cache.
+ * `confirmed` reads the authoritative base graph, over what `setUnderlay` fills
+ * in, by key and is valid only during the call: the reconciler pays for what it
+ * reads, not for the cache.
  */
 export type DerivedIndexReconciler = (
 	confirmed: CacheReader,
@@ -290,6 +291,8 @@ export interface CacheEngine {
 	): T;
 	rejectOptimisticLayer(id: string): boolean;
 	optimisticLayerState(id: string): OptimisticLayerState | undefined;
+	/** Another object after every change of the optimistic layers. */
+	readonly predictions: object;
 	/** Whether this layer shows a record the base does not hold yet. */
 	optimisticLayerProvisional(id: string): boolean;
 	extract(): CacheEngineSnapshot;

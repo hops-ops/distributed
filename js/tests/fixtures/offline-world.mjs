@@ -101,7 +101,7 @@ const ROOTS = {
 			...(number && { limit: { kind: 'literal', value: number } })
 		}),
 	/** Two lists that the client keeps up to date itself: what a command predicts shows. */
-	board: () => kept(),
+	tasks: () => kept(),
 	undone: () =>
 		kept({
 			arguments: { where: literal({ done: { _eq: 'no' } }) },
@@ -310,7 +310,7 @@ export class Service {
 			all: () => ({ todos: todos(all, ['id', 'title']) }),
 			states: () => ({ todos: todos(all, ['id', 'title', 'done']) }),
 			open: () => ({ todos: todos((row) => row.done === 'no', ['id', 'title', 'done']) }),
-			board: () => data.states(),
+			tasks: () => data.states(),
 			undone: () => data.open(),
 			notes: () => ({
 				todos: todos(all, ['id', 'title'], (todo, path) => ({
@@ -341,7 +341,7 @@ export class Service {
 	answer(user, query) {
 		const { data, records } = this.resolve(user, query);
 		const position = String(this.rows(user).version);
-		const projection = `projector:${/^(open|count|external|board|undone)/.test(query) ? query : 'lists'}`;
+		const projection = `projector:${/^(open|count|external|tasks|undone)/.test(query) ? query : 'lists'}`;
 		return {
 			data,
 			extensions: {

@@ -6,6 +6,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { CommandWorld, REPLAYS_MS, commandPage, kept, schemaHash } from './fixtures/offline-commands.mjs';
+import { macrotask } from './fixtures/fake-browser.mjs';
 import { ASKED, HOUR, SAVED } from './fixtures/offline-world.mjs';
 
 const MINUTE = 60_000;
@@ -19,7 +20,7 @@ globalThis.reportError = (error) => reported.push(error);
 /** What was reported since this was called last, as its codes. */
 const reports = () => reported.splice(0).map(({ code, message }) => code ?? message);
 
-const titles = (page, query = 'board') =>
+const titles = (page, query = 'tasks') =>
 	page.shown(query).data?.todos.map(({ title }) => title);
 const ids = (commands) => commands.map((command) => command.commandId);
 /** The commands that left a page, without the questions for one. */
@@ -27,11 +28,11 @@ const commands = ({ sent }) => sent.filter(({ name }) => name !== 'status');
 
 function opened(world, options) {
 	const page = commandPage(world, options);
-	page.render('board');
+	page.render('tasks');
 	return page;
 }
 
-/** The world after ada has seen the board, and her page on it, without a network. */
+/** The world after ada has seen her tasks, and her page, without a network. */
 async function disconnected(world = new CommandWorld()) {
 	const page = opened(world);
 	page.render('undone');
@@ -100,7 +101,7 @@ test('a page that is loaded again shows it, and sends it under its own id', asyn
 		const page = opened(world);
 		await world.advance(SAVED);
 		assert.deepEqual(titles(page), ['new', 'ONE', OLD[1]]);
-		assert.equal(page.shown('board').data.todos[0].id, calls[1].input.id);
+		assert.equal(page.shown('tasks').data.todos[0].id, calls[1].input.id);
 		assert.equal(page.state.unconfirmed, true);
 		assert.equal(page.replica.scope, undefined, 'the copy is no authority');
 		await page.close();
@@ -195,7 +196,7 @@ test('commands are sent one at a time, in the order of issue', async () => {
 		most = Math.max(most, under);
 		return 3;
 	};
-	page.leave('board');
+	page.leave('tasks');
 	await connected(world, page);
 	assert.deepEqual(world.service.ran.map(({ input }) => input.title), ['ONE', 'TWO', 'three']);
 	assert.equal(most, 1);
@@ -279,7 +280,7 @@ for (const [what, begin, end] of [
 
 test('a page asks for a command after pauses, twice in each at most, however long it is', async () => {
 	const { world, page } = await disconnected();
-	page.leave('board');
+	page.leave('tasks');
 	await world.advance(10 * MINUTE);
 	const asked = () => page.requests.filter((query) => /Client|Status/.test(query)).length;
 	for (let issued = 0; issued < 5; issued += 1) {
@@ -303,6 +304,25 @@ test('a page asks for a command after pauses, twice in each at most, however lon
 	await connected(world, page);
 	assert.equal(world.service.ran.length, 6);
 	assert.deepEqual(kept(world), []);
+});
+
+test('a page does not ask without end for what only a prediction leaves open', async () => {
+	const { world } = await left(['todo.finish', { id: '1', done: 'yes' }]);
+	// Another device has deleted the row, and the server takes no command at the moment.
+	world.service.delete('ada', 'todos', '1');
+	world.service.fails = () => 'COMMAND_IN_PROGRESS';
+	world.online = true;
+	const page = commandPage(world);
+	page.render('tasks', { live: true });
+	await world.advance(SAVED);
+	// The row is in the list again, without its title, which nobody has.
+	assert.equal(page.shown('tasks').complete, false);
+	await world.advance(MINUTE);
+	const { length } = page.requests.filter((query) => query === 'tasks');
+	assert.ok(length <= 2, `${length} requests in a minute`);
+	world.service.fails = () => undefined;
+	await world.advance(2 * MINUTE);
+	converged(world, page);
 });
 
 test('a rejected command loses its prediction, its caller is told, and the next goes on', async () => {
@@ -387,7 +407,10 @@ test('a command that a new contract refuses stays, is told of, and holds nobody 
 	const page = opened(world);
 	await world.advance(SAVED);
 	assert.deepEqual(ids(world.service.ran), [calls[2].commandId]);
-	assert.deepEqual(reports(), ['REPLICA_COMMAND_INPUT_INVALID', 'REPLICA_COMMAND_INPUT_INVALID']);
+	assert.deepEqual(ids(reported).sort(), ids(calls.slice(0, 2)).sort());
+	// The first was sent without a network, and nobody knows that it did not arrive.
+	const codes = ['REPLICA_COMMAND_REJECTED', 'REPLICA_COMMAND_TRANSPORT_AMBIGUOUS'];
+	assert.deepEqual(reports().sort(), codes);
 	assert.deepEqual(titles(page), [...OLD, 'new'], 'it is not shown any more');
 	assert.deepEqual(
 		kept(world).map(({ commandId, refused }) => [commandId, typeof refused]),
@@ -401,7 +424,7 @@ test('a command that a new contract refuses stays, is told of, and holds nobody 
 	// The next page says so again.
 	const later = opened(world);
 	await world.advance(SAVED);
-	assert.deepEqual(reports(), ['REPLICA_COMMAND_REJECTED', 'REPLICA_COMMAND_REJECTED']);
+	assert.deepEqual(reports().sort(), codes);
 	// Its user decides: the same command, with what it lacks.
 	later.issue(
 		'todo.finish',
@@ -416,7 +439,7 @@ test('a command that a new contract refuses stays, is told of, and holds nobody 
 test('so does one that the server refuses before it runs, for its input or its role', async () => {
 	for (const code of ['BAD_REQUEST', 'NOT_FOUND', 'FORBIDDEN']) {
 		const { world, page } = await disconnected();
-		world.service.fails = (_, { id }) => (id === '1' ? code : undefined);
+		world.service.fails = (_, { id }) => (id === '2' ? code : undefined);
 		const other = opened(world);
 		await world.advance(SAVED);
 		page.issue('todo.rename', ONE);
@@ -424,9 +447,9 @@ test('so does one that the server refuses before it runs, for its input or its r
 		await world.advance(SAVED);
 		assert.deepEqual(titles(other), ['ONE', 'TWO']);
 		await connected(world, page, other);
-		assert.equal([...page.outcomes.values()][0], 'REPLICA_COMMAND_REJECTED');
+		assert.equal([...page.outcomes.values()][1], 'REPLICA_COMMAND_REJECTED');
 		assert.deepEqual(kept(world).map(({ refused }) => refused), [code]);
-		for (const shown of [page, other]) assert.deepEqual(titles(shown), [OLD[0], 'TWO']);
+		for (const shown of [page, other]) assert.deepEqual(titles(shown), ['ONE', OLD[1]]);
 		assert.deepEqual(reports(), [], 'told by the page that waited for it');
 	}
 });
@@ -468,7 +491,7 @@ test('nobody else sees or sends the commands of a user, who finds them again', a
 	// Bob signs in on the same computer, without a network at first.
 	const early = opened(world, { user: 'bob' });
 	await world.advance(SAVED);
-	assert.doesNotMatch(JSON.stringify(early.shown('board')), /ONE/);
+	assert.doesNotMatch(JSON.stringify(early.shown('tasks')), /ONE/);
 	await early.close();
 	world.session = 'bob';
 	world.online = true;
@@ -505,21 +528,74 @@ test('a session that became another\'s while there was no network gets none of t
 			assert.deepEqual(titles(shown), ['ONE', OLD[1]]);
 		}
 		// Nothing but the queue asks.
-		shown.leave('board');
+		shown.leave('tasks');
 		world.session = 'bob';
 		world.online = true;
 		await world.advance(10 * MINUTE);
 		assert.deepEqual(commands(shown), []);
 		assert.deepEqual(world.service.ran, []);
 		assert.equal(kept(world).length, 1);
-		shown.render('board');
+		shown.render('tasks');
 		await world.advance(SAVED);
 		assert.equal(shown.state.reason, 'user-mismatch');
-		assert.doesNotMatch(JSON.stringify(shown.shown('board')), /ONE/);
+		assert.doesNotMatch(JSON.stringify(shown.shown('tasks')), /ONE/);
 		if (!reload) {
 			assert.deepEqual([...page.outcomes.values()], ['REPLICA_COMMAND_OUTCOME_PENDING']);
 		}
 	}
+});
+
+test('nor does it get one that was issued while the page paused', async () => {
+	const { world, page } = await disconnected();
+	const other = opened(world);
+	page.issue('todo.rename', ONE);
+	await world.settle();
+	// The other page sends the first one, and ends; this one still pauses.
+	world.online = true;
+	other.tab.dispatch('online');
+	await world.settle();
+	assert.deepEqual(world.service.ran.map(({ user }) => user), ['ada']);
+	await other.close();
+	page.issue('todo.rename', TWO);
+	await world.settle();
+	page.leave('tasks');
+	world.session = 'bob';
+	await world.advance(MINUTE);
+	assert.deepEqual(world.service.ran.map(({ user }) => user), ['ada']);
+	assert.equal(kept(world).length, 1);
+});
+
+test('nor one that waits while somebody else signs in, in another tab', async () => {
+	const { world } = await left(['todo.rename', ONE], ['todo.rename', TWO]);
+	let bob;
+	world.silences = (query) => {
+		if (query === 'Client_todo_rename' && bob === undefined) {
+			// The answer to the first one is on its way for as long as that takes.
+			world.transit = () => {
+				world.transit = () => 0;
+				return 1_000;
+			};
+			world.session = 'bob';
+			bob = opened(world);
+			void (async () => {
+				for (let turns = 0; turns < 300; turns += 1) await macrotask();
+				bob.tab.dispatch('visibilitychange');
+			})();
+		}
+		return false;
+	};
+	// A server has named her to this page, which has never written to the disk.
+	world.online = true;
+	world.loses = (query) => query === 'Status';
+	const page = commandPage(world);
+	page.render('secrets');
+	await world.advance(100);
+	assert.equal(page.replica.scope.user, 'ada');
+	page.leave('secrets');
+	world.loses = () => false;
+	await connected(world, page);
+	assert.deepEqual(world.service.ran.map(({ user }) => user), ['ada']);
+	assert.deepEqual(kept(world).map(({ user }) => user), ['ada']);
 });
 
 test('another credential ends what was prepared for the one before, until a server names its user', async () => {
@@ -538,7 +614,7 @@ test('another credential ends what was prepared for the one before, until a serv
 	token = 'of somebody';
 	changed();
 	await world.advance(MINUTE);
-	assert.doesNotMatch(JSON.stringify(page.shown('board')), /ONE/);
+	assert.doesNotMatch(JSON.stringify(page.shown('tasks')), /ONE/);
 	assert.equal(kept(world).length, 1);
 	await assert.rejects(page.issue('todo.rename', TWO), {
 		code: 'REPLICA_COMMAND_AUTHORITY_UNAVAILABLE'
@@ -570,7 +646,7 @@ test('signing out deletes the commands of the user, and says so for each', async
 	assert.doesNotMatch(world.profile.rawText(), /ONE|TWO/);
 	assert.equal(other.state.reason, 'replaced');
 	for (const shown of [page, other]) {
-		assert.doesNotMatch(JSON.stringify(shown.shown('board')), /ONE|TWO/);
+		assert.doesNotMatch(JSON.stringify(shown.shown('tasks')), /ONE|TWO/);
 	}
 	world.silences = () => false;
 	await world.advance(MINUTE);
@@ -588,13 +664,14 @@ test('signing out deletes the commands of the user, and says so for each', async
 	await second.world.advance(SAVED);
 	await bob.offline.signOut();
 	await second.world.settle();
-	assert.deepEqual([...bob.outcomes.values()], ['REPLICA_COMMAND_ABORTED']);
+	// It was sent without a network, and nobody knows that it did not arrive.
+	assert.deepEqual([...bob.outcomes.values()], ['REPLICA_COMMAND_TRANSPORT_AMBIGUOUS']);
 	assert.deepEqual(kept(second.world).map(({ user }) => user), ['ada']);
 	await bob.close();
 	const ada = opened(second.world, { user: 'ada' });
 	await ada.offline.signOut();
 	assert.deepEqual(kept(second.world), []);
-	assert.deepEqual(reports(), ['REPLICA_COMMAND_ABORTED']);
+	assert.deepEqual(reports(), ['REPLICA_COMMAND_TRANSPORT_AMBIGUOUS']);
 });
 
 test('a refusal deletes the copy, and keeps the commands for who signs in again', async () => {
@@ -608,12 +685,12 @@ test('a refusal deletes the copy, and keeps the commands for who signs in again'
 	assert.deepEqual([world.copy, world.stored], [undefined, []]);
 	assert.deepEqual([...page.outcomes.values()], ['REPLICA_COMMAND_OUTCOME_PENDING']);
 	assert.equal(kept(world).length, 1);
-	assert.doesNotMatch(JSON.stringify(page.shown('board')), /ONE/);
+	assert.doesNotMatch(JSON.stringify(page.shown('tasks')), /ONE/);
 	// Without the copy there is nobody to show it to.
 	world.online = false;
 	const early = opened(world, { user: 'ada' });
 	await world.advance(SAVED);
-	assert.equal(early.shown('board').complete, false);
+	assert.equal(early.shown('tasks').complete, false);
 	await early.close();
 
 	world.session = 'ada';
@@ -640,9 +717,9 @@ test('a credential that is renewed sends them on', async () => {
 	page.issue('todo.rename', ONE);
 	await world.advance(SAVED);
 	world.session = null;
-	page.leave('board');
+	page.leave('tasks');
 	await connected(world, page);
-	page.render('board');
+	page.render('tasks');
 	await world.advance(MINUTE);
 	assert.equal(page.state.status, 'on');
 	assert.equal(world.service.ran.length, 1);
@@ -671,7 +748,7 @@ test('of several pages one sends, and all of them show what it was told', async 
 	for (const missing of [[], ['navigator']]) {
 		const { world, page } = await disconnected();
 		const pages = [page, commandPage(world, { missing }), commandPage(world, { missing })];
-		for (const other of pages.slice(1)) other.render('board');
+		for (const other of pages.slice(1)) other.render('tasks');
 		await world.advance(SAVED);
 		for (const [at, { issue }] of pages.entries()) {
 			issue('todo.rename', { id: '1', title: `of ${at}` });

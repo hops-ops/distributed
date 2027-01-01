@@ -429,6 +429,10 @@ export class PurposeBuiltCacheEngine implements CacheEngine {
 		);
 	}
 
+	get predictions(): object {
+		return this.#layers;
+	}
+
 	optimisticLayerState(id: string): OptimisticLayerState | undefined {
 		return this.#layers.find((layer) => layer.id === id)?.state;
 	}

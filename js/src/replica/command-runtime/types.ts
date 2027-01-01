@@ -120,8 +120,8 @@ export type ReplicaCommandSend = Readonly<{
 	/** Resolves once what was dispatched before for the same rows has settled. */
 	ready: Promise<void>;
 	dispatch: ReplicaCommandTransport['dispatch'];
-	/** The answer to a generated status read for this command. */
-	status(): Promise<ReplicaCommandTransportResult>;
+	/** The answer to a generated status read for this command, if there is one. */
+	status?(): Promise<ReplicaCommandTransportResult>;
 	assertDispatchOpen(): void;
 	updateRequired(): void;
 }>;

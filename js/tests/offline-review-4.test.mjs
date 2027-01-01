@@ -112,7 +112,8 @@ for (const [who, stored, now] of [
 		await arrive();
 		await arrive();
 		assert.equal(page.shown('all').status, 'ready');
-		assert.equal(page.shown('count').status, 'error');
+		// Other rights than the copy had begin everything anew, this request too.
+		assert.equal(page.shown('count').complete, false);
 	}
 	assert.deepEqual(seen, []);
 });

@@ -279,7 +279,7 @@ export function commandPage(
 		);
 		return call;
 	};
-	Object.assign(page, { client, sent, issue, outcomes, sockets: made.sockets });
+	Object.assign(page, { user, contract, client, sent, issue, outcomes, sockets: made.sockets });
 	if (offline !== false) page.openOffline(user, offline);
 	return page;
 }

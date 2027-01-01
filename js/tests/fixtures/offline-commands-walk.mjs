@@ -1,0 +1,325 @@
+/**
+ * Random sequences of what happens to clients that issue commands with an offline
+ * store open. Each client is one browser with up to two pages. A walk ends with a
+ * network, everybody signed in and every page of the latest version, and then:
+ *
+ * - the clients have converged: no command is kept but those that wait for their user,
+ *   no prediction is left, and every query of every page is, in canonical JSON, what
+ *   the server answers now, and so is the copy, once the page is closed and opened
+ *   without a network;
+ * - each command took effect at most once, those of one client in the order of their
+ *   issue, and each in the session of its user;
+ * - of each command that had no effect somebody was told: who issued it, or whoever
+ *   hears of an error that nobody waited for. Or it is still there, and refused. (One
+ *   whose page ended before the disk had it is gone with the page.)
+ *
+ * While it goes on no page shows a row of another user's than the one the server names
+ * to it, or the one it names itself while the server has not.
+ */
+import assert from 'node:assert/strict';
+import { canonicalJson } from '../../dist/lib/canonical-json.js';
+import { replicaCommandLayerHeld } from '../../dist/replica/command-runtime/symbols.js';
+import { macrotask } from './fake-browser.mjs';
+import { CommandService, CommandWorld, REPLAYS_MS, commandPage, kept } from './offline-commands.mjs';
+import { commandId as commandIdOf } from './replica-commands.mjs';
+import { SAVED } from './offline-world.mjs';
+
+const MINUTE = 60_000;
+const MAX_PAGES = 2;
+const QUERIES = ['tasks', 'undone'];
+/** What tells that a command has had no effect; the last, that it was never taken. */
+const DID_NOT_RUN = [
+	'REPLICA_COMMAND_REJECTED',
+	'REPLICA_COMMAND_ABORTED',
+	'REPLICA_COMMAND_INPUT_INVALID',
+	'REPLICA_COMMAND_AUTHORITY_UNAVAILABLE'
+];
+/** And what tells that nothing will come of it any more, or that its user has to act. */
+const FINAL = [...DID_NOT_RUN, 'REPLICA_COMMAND_TRANSPORT_AMBIGUOUS'];
+
+export function random(seed) {
+	let state = seed >>> 0;
+	const next = () => {
+		state = (state + 0x6d2b79f5) >>> 0;
+		let value = Math.imul(state ^ (state >>> 15), 1 | state);
+		value = (value + Math.imul(value ^ (value >>> 7), 61 | value)) ^ value;
+		return ((value ^ (value >>> 14)) >>> 0) / 2 ** 32;
+	};
+	return {
+		below: (limit) => Math.floor(next() * limit),
+		chance: (probability) => next() < probability,
+		pick: (values) => values[Math.floor(next() * values.length)]
+	};
+}
+
+/** `seen` counts what the walks have met, so that a test can tell that they do. */
+export async function walk(seed, steps, reported, seen = {}, trace = () => undefined) {
+	// The copies that the last walk opened have told once more of what waits for its user.
+	reported.length = 0;
+	const dice = random(seed);
+	const met = (what) => (seen[what] = (seen[what] ?? 0) + 1);
+	/** Every command that was issued, by its id, and those that the disk has had. */
+	const issued = new Map();
+	const saved = new Set();
+	let skew = 0;
+	let number = 0;
+	/** Raised whenever all that was going on has ended: what was issued before came first. */
+	let quiet = 0;
+
+	const clients = ['ada', 'ada', 'bob'].map((user) => {
+		const world = new CommandWorld();
+		world.session = user;
+		return { world, user, trouble: 0, pages: [] };
+	});
+	const [{ world: first }] = clients;
+	const service = new CommandService(() => first.profile.now() + skew);
+	const write = service.write.bind(service);
+	service.write = (...change) => {
+		write(...change);
+		for (const { pages } of clients) {
+			for (const { sockets } of pages) {
+				for (const socket of sockets) if (!socket.closed) socket.push();
+			}
+		}
+	};
+	for (const client of clients) {
+		const { world } = client;
+		world.service = service;
+		world.loses = () => dice.chance(client.trouble);
+		world.silences = () => dice.chance(client.trouble);
+		world.transit = () => dice.below(3);
+		world.profile.latency = () => 1 + dice.below(3);
+		world.profile.committed = () => {
+			for (const { commandId } of kept(world)) saved.add(commandId);
+		};
+	}
+
+	const settle = async () => {
+		for (const { world } of clients) await world.settle();
+		quiet += 1;
+	};
+	const open = (client, user = client.world.session ?? client.user) => {
+		const page = commandPage(client.world, { user });
+		for (const query of QUERIES) page.render(query, { live: dice.chance(0.5) });
+		client.pages.push(page);
+		return page;
+	};
+	const end = async (client, page, how) => {
+		client.pages = client.pages.filter((other) => other !== page);
+		for (const socket of page.sockets) socket.close();
+		await page[how]();
+	};
+	const connect = (client, online) => {
+		client.world.online = online;
+		for (const page of client.pages) {
+			if (online) page.tab.dispatch('online');
+			else for (const socket of page.sockets) if (!socket.closed) socket.onclose?.({ code: 1006 });
+		}
+	};
+	const signedIn = async (client, user) => {
+		await settle();
+		client.world.session = user;
+	};
+
+	const does = {
+		edit(client, page) {
+			// Who sits there sees rows, and whose they are.
+			const rows = page?.shown('tasks').data?.todos ?? [];
+			if (rows.length === 0 || page.state.status === 'off') return;
+			if (client.world.session !== null && client.world.session !== page.user) return;
+			const { id } = dice.pick(rows);
+			const title = `${page.user}:${dice.pick(['', '', '', '', 'refuse ', 'unfit '])}${(number += 1)}`;
+			const [name, input] = dice.pick([
+				['todo.rename', { id, title }],
+				['todo.finish', { id, done: dice.pick(['yes', 'no']), ...(service.contract < 3 ? {} : { title }) }],
+				['todo.create', { id: `n${number}`, title, done: 'no' }]
+			]);
+			if (name === 'todo.rename' && page.contract > 2) return;
+			const commandId = commandIdOf(number);
+			page.issue(name, input, { commandId });
+			issued.set(commandId, { client, page, user: page.user, number, quiet, name });
+			met(client.world.online ? 'issued' : 'issued offline');
+		},
+		disconnect: (client) => connect(client, false),
+		connect: (client) => connect(client, true),
+		trouble: (client) => void (client.trouble = client.trouble > 0 ? 0 : 0.3),
+		async reload(client, page) {
+			if (page !== undefined) await end(client, page, dice.pick(['close', 'kill']));
+			open(client);
+		},
+		async close(client, page) {
+			if (page !== undefined) await end(client, page, dice.pick(['close', 'kill']));
+		},
+		open: (client) => void (client.pages.length < MAX_PAGES && open(client)),
+		/** The application notices that its store is off, and opens one for who is signed in. */
+		reopen(client, page) {
+			if (page?.state.status === 'off') page.openOffline((page.user = client.world.session ?? page.user));
+		},
+		async expire(client) {
+			await signedIn(client, null);
+			met('expired');
+		},
+		signIn: (client) => signedIn(client, client.user),
+		/** Somebody else signs in, and no page is told: the browser sends the cookie. */
+		async handOver(client) {
+			await signedIn(client, client.user === 'ada' ? 'bob' : 'ada');
+			met('handed over');
+		},
+		async signOut(client, page) {
+			if (page === undefined) return;
+			await page.offline.signOut();
+			met('signed out');
+		},
+		async sleep(client) {
+			await client.world.advance(dice.pick([100, 3_000, MINUTE]));
+		},
+		deploy() {
+			if (service.contract === 3) return;
+			service.deploy(service.contract + 1);
+			met('deployed');
+		},
+		async month() {
+			skew += REPLAYS_MS + 1;
+			met('a month');
+		}
+	};
+	const often = { edit: 14, sleep: 6, connect: 3, disconnect: 3, trouble: 2, reload: 2, reopen: 2 };
+	const rarely = { open: 1, close: 1, expire: 1, signIn: 2, handOver: 0.4, signOut: 0.2, deploy: 0.3, month: 0.2 };
+	const bag = Object.entries({ ...often, ...rarely }).flatMap(([name, weight]) =>
+		Array.from({ length: weight * 5 }, () => name)
+	);
+
+	/** What a page shows is of the user that the server names, or else of the one it named itself. */
+	const strangers = () => {
+		for (const page of clients.flatMap(({ pages }) => pages)) {
+			const user = page.replica.scope?.user ?? page.user;
+			const other = user === 'ada' ? 'bob' : 'ada';
+			for (const query of QUERIES) {
+				const rows = JSON.stringify(page.shown(query).data ?? null);
+				assert.ok(!rows.includes(other), `a page of ${user} shows a row of ${other}: ${rows}`);
+			}
+		}
+	};
+
+	for (const client of clients) open(client);
+	await settle();
+	for (let step = 0; step < steps; step += 1) {
+		const client = dice.pick(clients);
+		const what = dice.pick(bag);
+		const page = client.pages.length > 0 ? dice.pick(client.pages) : undefined;
+		await does[what](client, page);
+		trace(step, clients.indexOf(client), what, page?.user, page?.state, client.world.session, number);
+		if (dice.chance(0.5)) await settle();
+		else for (let turns = dice.below(6); turns > 0; turns -= 1) await macrotask();
+		// A page that heard just now that somebody else is signed in names them next.
+		for (const page of clients.flatMap(({ pages }) => pages)) {
+			if (page.state.reason === 'user-mismatch') page.user = page.replica.scope?.user ?? page.user;
+		}
+		strangers();
+	}
+
+	/* The end. */
+	const calm = async (client, user) => {
+		for (const page of [...client.pages]) await end(client, page, 'close');
+		client.trouble = 0;
+		client.world.transit = () => 1;
+		client.world.session = user;
+		client.world.online = true;
+		const page = open(client, user);
+		await client.world.advance(3 * MINUTE);
+		return page;
+	};
+	for (const client of clients) {
+		for (const user of [client.user === 'ada' ? 'bob' : 'ada', client.user]) {
+			if (user !== client.user && !kept(client.world).some((command) => command.user === user)) continue;
+			await calm(client, user);
+		}
+	}
+	// What the later ones changed the earlier ones hear of by themselves, if they are live.
+	for (const { world, pages } of clients) {
+		await world.advance(SAVED);
+		for (const page of pages) for (const query of QUERIES) void page.refresh(query);
+		await world.advance(SAVED);
+	}
+
+	const told = new Map();
+	const tell = (commandId, code) => told.set(commandId, [...(told.get(commandId) ?? []), code]);
+	for (const error of reported.splice(0)) {
+		assert.ok(issued.has(error.commandId), `an unexpected error: ${error.stack ?? error}`);
+		tell(error.commandId, error.code);
+	}
+	for (const [commandId, { page }] of issued) tell(commandId, page.outcomes.get(commandId));
+	const ran = new Map();
+	for (const { user, commandId, input } of service.ran) {
+		assert.ok(!ran.has(commandId), `${commandId} took effect twice`);
+		ran.set(commandId, ran.size);
+		assert.equal(user, issued.get(commandId).user, 'of its own user');
+		if (input.title !== undefined) assert.ok(input.title.startsWith(user));
+	}
+	const waiting = new Set();
+	for (const { world } of clients) {
+		for (const { commandId, refused } of kept(world)) {
+			assert.equal(typeof refused, 'string', `${commandId} is still kept`);
+			waiting.add(commandId);
+			met('needs its user');
+		}
+	}
+	for (const [commandId, { page, name, number: which }] of issued) {
+		const outcome = page.outcomes.get(commandId);
+		const answered = typeof outcome === 'object';
+		// Without a store it is as it always was: the promise says what is known.
+		const heard = told
+			.get(commandId)
+			.some((code) => (saved.has(commandId) ? FINAL.includes(code) : code !== 'pending'));
+		if (!saved.has(commandId) && !page.tab.alive && outcome === 'pending') {
+			met('gone with its page');
+			continue;
+		}
+		if (answered) assert.ok(ran.has(commandId), `${commandId} succeeded and did not run`);
+		assert.ok(
+			ran.has(commandId) || heard,
+			`nobody heard of ${name} ${which} (${commandId}): ${told.get(commandId)}`
+		);
+		if (waiting.has(commandId)) assert.ok(heard, `nobody heard that ${commandId} waits`);
+		if (ran.has(commandId)) {
+			const wrong = told.get(commandId).find((code) => DID_NOT_RUN.includes(code));
+			assert.equal(wrong, undefined, `${commandId} did run`);
+		}
+		met(ran.has(commandId) ? 'ran' : 'did not run');
+	}
+	for (const client of clients) {
+		const order = [...issued]
+			.filter(([commandId, command]) => command.client === client && ran.has(commandId))
+			.map(([commandId, command]) => ({ ...command, at: ran.get(commandId) }));
+		for (const one of order) {
+			for (const other of order) {
+				const before =
+					one.user === other.user &&
+					one.number < other.number &&
+					(one.page === other.page || one.quiet < other.quiet);
+				if (before) assert.ok(one.at < other.at, `${other.number} ran before ${one.number}`);
+			}
+		}
+	}
+
+	const fresh = (user, query) => canonicalJson(service.resolve(user, query).data);
+	for (const client of clients) {
+		const [page] = client.pages;
+		for (const query of QUERIES) {
+			const { data, complete, stale } = page.shown(query);
+			assert.deepEqual([complete, stale], [true, false], query);
+			assert.equal(canonicalJson(data), fresh(page.user, query), 'after the walk');
+		}
+		for (const commandId of issued.keys()) {
+			assert.ok(!page.replica[replicaCommandLayerHeld](commandId), 'a prediction is left');
+		}
+		await end(client, page, 'close');
+		client.world.online = false;
+		const copy = open(client, page.user);
+		await client.world.advance(SAVED);
+		for (const query of QUERIES) {
+			assert.equal(canonicalJson(copy.shown(query).data ?? null), fresh(page.user, query), 'the copy');
+		}
+		await end(client, copy, 'close');
+	}
+}

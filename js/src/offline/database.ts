@@ -86,8 +86,8 @@ export type KeptCommand = Readonly<{
 	name: string;
 	/** With everything that was generated for it; absent if the command has none. */
 	input?: unknown;
-	/** It was given to the network at least once, so the server may have it. */
-	sent?: true;
+	/** It was given to the network at least once, so the server may have run it. */
+	sent?: boolean;
 	/** Why it is not sent any more: its user has to decide. */
 	refused?: string;
 }>;
@@ -323,14 +323,14 @@ export class OfflineDatabase {
 	}
 
 	/**
-	 * Delete a command, for its answer is known. One that is `unsent` only: unless the
-	 * server may have it. One that was `refused` is left to its user instead, with the
-	 * reason. Yields whether it is done.
+	 * Delete a command, for its answer is known; if only one that is `unsent`, unless the
+	 * server may have it; or leave it to its user, for it was `refused`. Yields whether
+	 * that is done.
 	 */
 	settle(
 		user: string,
 		commandId: string,
-		{ unsent, refused }: Readonly<{ unsent?: boolean; refused?: string }> = {}
+		how: 'answered' | 'unsent' | Required<Pick<KeptCommand, 'refused' | 'sent'>>
 	): Promise<boolean> {
 		return this.#transact('readwrite', async (transaction) => {
 			const store = transaction.objectStore(COMMANDS);
@@ -338,9 +338,9 @@ export class OfflineDatabase {
 				(held) => held.commandId === commandId
 			);
 			if (command === undefined) return true;
-			if (unsent && command.sent) return false;
-			if (refused === undefined) store.delete(command.order);
-			else store.put({ ...command, refused });
+			if (how === 'unsent' && command.sent) return false;
+			if (typeof how === 'string') store.delete(command.order);
+			else store.put({ ...command, ...how });
 			return true;
 		});
 	}

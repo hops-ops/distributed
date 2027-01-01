@@ -642,18 +642,7 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 					 * policy cannot be evaluated locally; the command runtime
 					 * retires that layer only after this proof succeeds.
 					 */
-					const confirmed = this.#engine.readConfirmed((reader) =>
-						materializeReplicaOperation(
-							reader,
-							watch.artifact,
-							watch.variables
-						)
-					);
-					return (
-						state.errors.length > 0 ||
-						!confirmed.complete ||
-						confirmed.stale
-					);
+					return state.errors.length > 0 || !this.#confirmed(watch);
 				});
 				if (failed) {
 					throw new Error(
@@ -1833,7 +1822,26 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 		watch: ReplicaWatchState<TData, TVariables>,
 		force: boolean
 	): Promise<void> {
+		const { complete, stale } = watch.materialized;
+		if (!force && (stale || !complete) && this.#confirmed(watch)) {
+			// Only predictions leave it open, and maybe no answer closes it. So one
+			// request for the same ones, or there is no end before their commands have one.
+			const { predictions } = this.#engine;
+			if (watch.askedOver === predictions) return Promise.resolve();
+			watch.askedOver = predictions;
+		}
 		return this.#live.fetch(watch, force);
+	}
+
+	/** Whether the last answer to it is all that there is to know of it. */
+	#confirmed<TData, TVariables extends GraphqlVariables>({
+		artifact,
+		variables
+	}: ReplicaWatchState<TData, TVariables>): boolean {
+		const { complete, stale } = this.#engine.readConfirmed((reader) =>
+			materializeReplicaOperation(reader, artifact, variables)
+		);
+		return complete && !stale;
 	}
 
 	_reportObserverErrors(errors: unknown[]): void {

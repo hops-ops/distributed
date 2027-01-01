@@ -1376,7 +1376,9 @@ export function createReplicaCommandRuntime<
 				scope: authority.scope,
 				ready: dispatchReservation.wait,
 				dispatch: (sent, onWire) => transport.dispatch(sent, onWire),
-				status: async () => (await fetchStatus(prepared.commandId, authority)).result,
+				...(statusArtifact === undefined
+					? {}
+					: { status: async () => (await fetchStatus(prepared.commandId, authority)).result }),
 				assertDispatchOpen,
 				updateRequired: () => options.lifecycle?.updateRequired?.()
 			});

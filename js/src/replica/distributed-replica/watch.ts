@@ -18,6 +18,8 @@ export class ReplicaWatchState<TData, TVariables extends GraphqlVariables>
 	readonly variables: TVariables;
 	readonly liveRequested: boolean;
 	materialized: MaterializedReplicaResult<TData>;
+	/** The predictions it was last asked for because of. */
+	askedOver: object | undefined;
 	readonly #owner: DistributedReplicaImpl;
 	readonly #listeners = new Set<(snapshot: ReplicaSnapshot<TData>) => void>();
 	#snapshot: ReplicaSnapshot<TData>;
