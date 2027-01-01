@@ -37,7 +37,8 @@ pub use contact::Joint;
 pub use house::House;
 pub use load::Load;
 pub use material::{
-    Bond, Breaks, Material, Traits, BARK, BURNING, CLAD, COAT, FIRED, LATHED, MORTAR, VESSEL,
+    Bond, Breaks, Material, Traits, BARK, BURNING, CLAD, COAT, COATED, FIRED, LATHED, MORTAR,
+    VESSEL,
 };
 pub use relief::{Relief, AROUND, UP};
 pub use seat::{Cells, Form, Seat, DRUM, FLUTE};
@@ -116,6 +117,34 @@ fn about(axis: usize, by: f32) -> [f32; 4] {
     let mut turn = [0., 0., 0., (0.5 * by).cos()];
     turn[axis] = (0.5 * by).sin();
     turn
+}
+
+/// The turn that brings the z of a lattice to one direction and its y to another
+/// one, which is square to it.
+fn facing(y: V3, z: V3) -> [f32; 4] {
+    let x = cross(y, z);
+    // As a rotation matrix with these for its columns.
+    let trace = x[0] + y[1] + z[2];
+    let [a, b, c, d] = [
+        1. + x[0] - y[1] - z[2],
+        1. - x[0] + y[1] - z[2],
+        1. - x[0] - y[1] + z[2],
+        1. + trace,
+    ];
+    let most = a.max(b).max(c).max(d);
+    let [p, q, r] = [y[2] - z[1], z[0] - x[2], x[1] - y[0]];
+    let [u, v, w] = [y[0] + x[1], z[0] + x[2], z[1] + y[2]];
+    let turn = if most == d {
+        [p, q, r, d]
+    } else if most == a {
+        [a, u, v, p]
+    } else if most == b {
+        [u, b, w, q]
+    } else {
+        [v, w, c, r]
+    };
+    let long = 2. * most.sqrt();
+    turn.map(|v| v / long)
 }
 
 /// What is built, before anything happened to it.

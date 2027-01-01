@@ -2,7 +2,7 @@
 //! place, and five pictures of it: from above, and from its four sides.
 use distributed_game_world::{
     architecture::{Color, Point},
-    masonry::{Building, Frame, House, Material, Plan, Seat, BURNING, CLAD, COAT, FIRED},
+    masonry::{Building, Frame, House, Material, Plan, Seat, BURNING, CLAD, COAT, COATED, FIRED},
 };
 use game_sim::grid;
 
@@ -119,6 +119,7 @@ pub(crate) fn look(material: Material, paint: u8) -> Color {
         (Shingle, _) => [0.148, 0.12, 0.092],
         (Iron, _) => [0.10, 0.09, 0.08],
         (Steel, _) => [0.45, 0.44, 0.40],
+        (Tin, paint) if COATED.contains(&paint) => [0.66, 0.655, 0.63],
         (Leaf, _) => [0.10, 0.16, 0.05],
         _ => [0.40, 0.34, 0.27],
     }

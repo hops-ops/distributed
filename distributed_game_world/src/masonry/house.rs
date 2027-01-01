@@ -5,7 +5,7 @@
 //!
 //! Its pieces have the sizes that lumber and sheets are sold in. They are cut
 //! to length around openings, and nailed.
-use super::{about, goods, goods::Spot, Frame, Hall, Material, Plan, Seat, V3};
+use super::{about, goods, goods::Spot, Form, Frame, Hall, Material, Plan, Seat, V3};
 
 mod brick;
 pub(super) mod carpentry;
@@ -13,6 +13,7 @@ pub(super) mod chimney;
 mod cladding;
 mod design;
 mod ell;
+mod gutters;
 mod joinery;
 mod porch;
 mod rooms;
@@ -254,7 +255,7 @@ pub fn build(house: &House, key: u32, on: Frame) -> Plan {
             lay(frame, seats);
         }
     }
-    ell::build(&mut plan, house, key, front);
+    let ahead = ell::build(&mut plan, house, key, front);
     rooms::kitchen(&mut plan, house, right);
     things::kitchen(&mut plan, house, &walls, &openings[1][0]);
     things::living(&mut plan, house, &walls);
@@ -266,6 +267,13 @@ pub fn build(house: &House, key: u32, on: Frame) -> Plan {
     things::entrance(&mut plan, house, front, door);
     if house.lift() > 0 {
         upstairs::build(&mut plan, house, &walls, &storeys[1].1);
+    }
+    for side in [0, 2] {
+        gutters::hang(&mut plan, house, &top[side], 0);
+        if let Some(on) = ahead {
+            let small = house.small();
+            gutters::hang(&mut plan, &small, &small.walls()[side], on);
+        }
     }
     if house.mirrored {
         plan.mirror(FROM[0] * 2 + house.long);

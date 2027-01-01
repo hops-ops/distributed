@@ -1763,7 +1763,7 @@ mod tests {
     use distributed_game_world::masonry::{
         cottage::{cottage, LATTICES},
         wall::wall,
-        Building, Cells, House, Seat, Village,
+        Building, Cells, House, Material, Seat, Village,
     };
     use game_sim::mobpit::boundary::Side;
     use std::{
@@ -3240,5 +3240,30 @@ mod tests {
                 assert!(through.is_some(), "{at:?} {jumps}: never through");
             }
         }
+    }
+
+    /// The pressure of a blast reaches a whole house. What is nailed down stays on
+    /// beyond some metres.
+    #[test]
+    fn a_big_bomb_takes_the_shingles_near_it_and_not_the_whole_roof() {
+        let plan = Building::House(House::PLAIN).plan(5, Frame::level([0.; 3]));
+        let mut ruin = alone(&plan);
+        while !ruin.settled {
+            ruin.advance(&flat(), &[]);
+        }
+        let at = [4.3, -1.2, 0.3];
+        let shingles = |ruin: &Ruin, [lo, hi]: [f32; 2]| {
+            let all = ruin.standing.pieces.iter();
+            let far = |p: &&Piece| (lo..hi).contains(&apart(p.center(&plan), at));
+            let is = |p: &&Piece| p.seat(&plan).material == Material::Shingle;
+            all.filter(is).filter(far).count()
+        };
+        let (near, far) = ([0., 6.], [9., 99.]);
+        let whole = shingles(&ruin, far);
+        assert!(shingles(&ruin, near) > 50 && whole > 300);
+        ruin.blast(Killer::Nobody, at, 40.);
+        ruin.shed();
+        assert_eq!(shingles(&ruin, near), 0);
+        assert_eq!(shingles(&ruin, far), whole);
     }
 }

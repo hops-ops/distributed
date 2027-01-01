@@ -234,8 +234,25 @@ fn lacquer(c:Cut)->Finish{
     color=mix(color,vec3(.42,.41,.39),.6*worn);
     return Finish(color,eased(c,.0012),vec3(0.),mix(.17+.12*hand.x,.55,print),.0);
 }
+// A gutter or its pipe: a sheet with a white coat. Rain that ran over the edge of a gutter
+// left thin grey streaks down it, and what it washed off the roof lies on the bottom.
+fn guttering(c:Cut)->Finish{
+    let front=f32(c.paint==65)*step(c.low,9.)*(1.-smoothstep(.2,.6,c.up));
+    let slow=grains(c.own,.27);
+    let run=c.own*vec3(1.,.03,.03);
+    let broad=detail(c,run,.040);
+    let narrow=detail(c,run,.0065);
+    let grit=detail(c,c.own,.0042);
+    let dirt=.45*smoothstep(.45,.80,.35*broad.x+.45*narrow.x+.20*slow.x)*front;
+    let silt=.85*smoothstep(.60,.90,c.up)*smoothstep(.22,.55,.8*slow.y+.2*grit.y);
+    var color=mix(vec3(.700,.695,.670)*(.97+.05*slow.z),vec3(.215,.210,.195),dirt);
+    color=mix(color,vec3(.085,.066,.044)*(.5+grit.z),silt);
+    color=mix(color,vec3(.560,.565,.570),.9*c.fresh);
+    return Finish(color,.0012*silt*grit.y+eased(c,.0012),vec3(0.),mix(.36+.25*dirt,.95,silt),.7*c.fresh*(1.-silt));
+}
 fn tin(c:Cut)->Finish{
     if c.paint==7 {return dial(c);}
+    if c.paint==64 || c.paint==65 {return guttering(c);}
     if c.paint>11 {return barrel(c);}
     if c.paint>7 {return lacquer(c);}
     if c.paint>2 {return bright(c);}

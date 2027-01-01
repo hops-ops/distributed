@@ -30,7 +30,7 @@ impl House {
     }
 
     /// That room as a house of its own.
-    fn small(&self) -> Self {
+    pub fn small(&self) -> Self {
         Self {
             long: DEEP,
             deep: WIDE,
@@ -129,11 +129,9 @@ impl House {
     }
 }
 
-/// All of it, on a lattice of its own.
-pub fn build(plan: &mut Plan, house: &House, key: u32, front: &Wall) {
-    let Some([from, to]) = house.ell() else {
-        return;
-    };
+/// All of it, on a lattice of its own: the number of that.
+pub fn build(plan: &mut Plan, house: &House, key: u32, front: &Wall) -> Option<u16> {
+    let [from, to] = house.ell()?;
     let small = &house.small();
     let on = Frame {
         at: [FROM[0] + to + FROM[1], FROM[1] - DEEP - FROM[0], 0].map(|v| 1e-3 * f32::from(v)),
@@ -241,6 +239,7 @@ pub fn build(plan: &mut Plan, house: &House, key: u32, front: &Wall) {
     let middle = [(from + to) / 2, -DEEP / 2];
     plan.seats.extend(rooms::hanging(front, middle));
     things::study(plan, key, [from, to], front);
+    Some(number)
 }
 
 /// Concrete below three sides, and joists from one side to the other.

@@ -1,7 +1,7 @@
 //! What came from the rolling mill: trusses of angles with plates riveted between
 //! them, purlins, sheets, the door on its rail, stairs, and a hoist under a beam.
 use super::*;
-use crate::masonry::{cross, V3};
+use crate::masonry::{cross, facing};
 
 /// The roof rises by one where it goes in by two.
 pub(super) const PITCH: f32 = 0.5;
@@ -91,34 +91,6 @@ static SHEET: [[f32; 3]; STRIPS * WAVES + 1] = {
     }
     all
 };
-
-/// The turn that brings the z of a lattice to one direction and its y to another
-/// one, which is square to it.
-fn facing(y: V3, z: V3) -> [f32; 4] {
-    let x = cross(y, z);
-    // As a rotation matrix with these for its columns.
-    let trace = x[0] + y[1] + z[2];
-    let [a, b, c, d] = [
-        1. + x[0] - y[1] - z[2],
-        1. - x[0] + y[1] - z[2],
-        1. - x[0] - y[1] + z[2],
-        1. + trace,
-    ];
-    let most = a.max(b).max(c).max(d);
-    let [p, q, r] = [y[2] - z[1], z[0] - x[2], x[1] - y[0]];
-    let [u, v, w] = [y[0] + x[1], z[0] + x[2], z[1] + y[2]];
-    let turn = if most == d {
-        [p, q, r, d]
-    } else if most == a {
-        [a, u, v, p]
-    } else if most == b {
-        [u, b, w, q]
-    } else {
-        [v, w, c, r]
-    };
-    let long = 2. * most.sqrt();
-    turn.map(|v| v / long)
-}
 
 /// How high the undersides of the sheets are so far in.
 pub(super) fn under(deep: i16) -> i16 {
