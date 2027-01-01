@@ -31,6 +31,72 @@ struct Paper {
     folder: Option<Box<Folder>>,
 }
 
+/// A row that comparisons with a number decide, and whether it is closed.
+#[derive(Clone, Serialize, Deserialize, ReadModel)]
+#[table("docs")]
+struct Doc {
+    #[id("doc_id")]
+    doc_id: String,
+    level: i64,
+    closed: Option<String>,
+}
+
+fn doc(id: &str, level: i64, closed: bool) -> TableMutation {
+    let mut doc = put::<Doc>(1, &[("doc_id", id)]);
+    let TableMutation::UpsertRow(row) = &mut doc else {
+        unreachable!("it puts a row");
+    };
+    row.values.insert("level", RowValue::I64(level));
+    let closed = match closed {
+        true => RowValue::String("yes".into()),
+        false => RowValue::Null,
+    };
+    row.values.insert("closed", closed);
+    doc
+}
+
+/// A policy on [`Doc`], and the rows that it admits to a user who is called 5.
+type Decided = (&'static str, fn() -> FilterExpr, fn(i64, bool) -> bool);
+
+/// Every way in which a row and the claims alone decide a policy.
+const DECIDED: [Decided; 11] = [
+    ("is", || level().eq(five()), |level, _| level == 5),
+    ("is_not", || level().neq(five()), |level, _| level != 5),
+    ("above", || level().gt(five()), |level, _| level > 5),
+    ("from", || level().gte(five()), |level, _| level >= 5),
+    ("below", || level().lt(five()), |level, _| level < 5),
+    ("up_to", || level().lte(five()), |level, _| level <= 5),
+    (
+        "among",
+        || level().is_in([five(), 7.into()]),
+        |level, _| level == 5 || level == 7,
+    ),
+    (
+        "not_among",
+        || level().not_in([five(), 7.into()]),
+        |level, _| level != 5 && level != 7,
+    ),
+    ("open", || col("closed").is_null(true), |_, closed| !closed),
+    (
+        "open_from",
+        || level().gte(five()).and(col("closed").is_null(true)),
+        |level, closed| level >= 5 && !closed,
+    ),
+    (
+        "not_is_or_open",
+        || level().eq(five()).or(col("closed").is_null(true)).not(),
+        |level, closed| level != 5 && closed,
+    ),
+];
+
+fn level() -> crate::graphql::filter::ColRef {
+    col("level")
+}
+
+fn five() -> crate::graphql::filter::Operand {
+    claim("x-user-id").into()
+}
+
 fn folder(id: &str, owner: &str, name: &str) -> TableMutation {
     put::<Folder>(1, &[("folder_id", id), ("owner_id", owner), ("name", name)])
 }
@@ -66,9 +132,19 @@ fn folder_engine(
         let own = col(column).eq(claim("x-user-id"));
         read().all_columns().aggregations().rows(own)
     };
+    let roles: Vec<_> = DECIDED
+        .iter()
+        .map(|(role, ..)| *role)
+        .chain(["owner"])
+        .collect();
+    let docs = DECIDED.into_iter();
+    let docs = docs.fold(ModelPermissions::new(), |docs, (role, policy, _)| {
+        docs.grant(role, read().all_columns().rows(policy()))
+    });
     GraphqlEngine::builder(pool.into())
         .identity(IdentityConfig::dev_headers())
-        .roles(&["owner"])
+        .roles(&roles)
+        .model::<Doc>(docs)
         .model::<Folder>(ModelPermissions::new().grant("owner", of("owner_id")))
         .model::<Paper>(ModelPermissions::new().grant("owner", of("author_id")))
         .statement_timeout(PATIENCE)
@@ -86,6 +162,7 @@ fn of_folders(template: &Scene) -> Scene {
         let mut registry = TableSchemaRegistry::new();
         registry.register_schema(Folder::schema().clone()).unwrap();
         registry.register_schema(Paper::schema().clone()).unwrap();
+        registry.register_schema(Doc::schema().clone()).unwrap();
         let store = &database.store;
         store
             .bootstrap_table_schema_for_dev(&registry)
@@ -108,8 +185,18 @@ fn of_folders(template: &Scene) -> Scene {
 /// How often Ann's read executes for each of `denied`, which are not hers.
 async fn executions_for(selection: &'static str, denied: &[TableMutation]) -> Vec<usize> {
     let scene = of_folders(&Scene::new(Vec::new()));
+    executions_of(&scene, "owner", "ann", selection, denied).await
+}
+
+async fn executions_of(
+    scene: &Scene,
+    role: &str,
+    user: &str,
+    selection: &'static str,
+    denied: &[TableMutation],
+) -> Vec<usize> {
     let log = Log::default();
-    let Work::Real(real) = scene.real("owner", "ann", selection, Duration::ZERO) else {
+    let Work::Real(real) = scene.real(role, user, selection, Duration::ZERO) else {
         unreachable!("it is a real one");
     };
     let real = Real {
@@ -136,6 +223,41 @@ fn of_ben() -> Vec<TableMutation> {
         folder("b2", "ben", "new"),
         delete_row::<Paper>(&[("paper_id", "pb")]),
     ]
+}
+
+/// Whatever comparison denies a row: it wakes the reader if and only if they may see
+/// it, before the change or after.
+#[tokio::test(start_paused = true)]
+async fn a_row_wakes_whom_its_policy_admits_and_nobody_else() {
+    let rows = [
+        (4, false),
+        (5, false),
+        (6, false),
+        (7, true),
+        (5, true),
+        (8, true),
+        (4, true),
+    ];
+    for (role, _, admits) in DECIDED {
+        let scene = of_folders(&Scene::new(Vec::new()));
+        scene.commit(vec![
+            doc("d0", 5, false),
+            doc("d1", 6, true),
+            doc("d2", 4, true),
+        ]);
+        let writes = rows.map(|(level, closed)| doc("d3", level, closed));
+        let selection = "{ docs(offset: 1) { doc_id level } }";
+        let executed = executions_of(&scene, role, "5", selection, &writes).await;
+        let sees = rows.map(|(level, closed)| admits(level, closed));
+        let before = [false].into_iter().chain(sees);
+        let wakes: Vec<_> = sees
+            .iter()
+            .zip(before)
+            .map(|(now, before)| *now || before)
+            .collect();
+        let woken: Vec<_> = executed.iter().map(|executions| *executions > 0).collect();
+        assert_eq!(woken, wakes, "{role}: {rows:?}");
+    }
 }
 
 /// The shapes that the change was made for: none of them executes.
@@ -185,18 +307,26 @@ async fn a_client_cannot_ask_for_so_much_that_denied_rows_wake_its_read() {
     assert_eq!(executed, [0; 4], "65 lists below a page");
 }
 
-/// Nor may it miss a row before its page that goes: nothing else notices if it does.
+/// The rows before a page are those that the client's condition admits, and they
+/// move it also when there is no room to hold them. No other test notices if the
+/// condition is left out, or the table not watched instead.
 #[tokio::test(start_paused = true)]
-async fn a_page_without_room_for_the_rows_before_it_still_moves() {
-    let selection = with_name(&with_many_lists(), "folder_id", 0);
-    let scene = of_folders(&Scene::new(Vec::new()));
-    let work = scene.real("owner", "ann", selection, Duration::ZERO);
-    let mut ann = scene.follow("ann", work);
-    ann.next().await.unwrap().unwrap();
-    scene.commit(vec![delete_row::<Folder>(&[("folder_id", "a1")])]);
-    let frame = tokio::time::timeout(DEBOUNCE * 3, ann.next()).await;
-    let frame = frame.expect("the page moved").unwrap().unwrap();
-    assert_eq!(frame, Value::List(Vec::new()));
+async fn whichever_row_before_a_page_goes_the_page_moves() {
+    let named = r#"{ folders(offset: 1, where: { name: { _eq: "second" } }) { name } }"#;
+    for (selection, goes) in [
+        (named, "a2"),
+        (with_name(&with_many_lists(), "folder_id", 0), "a1"),
+    ] {
+        let scene = of_folders(&Scene::new(Vec::new()));
+        scene.commit(vec![folder("a3", "ann", "second")]);
+        let work = scene.real("owner", "ann", selection, Duration::ZERO);
+        let mut ann = scene.follow("ann", work);
+        let first = ann.next().await.unwrap().unwrap();
+        scene.commit(vec![delete_row::<Folder>(&[("folder_id", goes)])]);
+        let frame = tokio::time::timeout(DEBOUNCE * 3, ann.next()).await;
+        let frame = frame.unwrap_or_else(|_| panic!("the page without {goes} did not move"));
+        assert_ne!(frame.unwrap().unwrap(), first);
+    }
 }
 
 /// `text` with conditions that alter nothing where it says `ALWAYS`, so that each
@@ -445,6 +575,7 @@ fn folder_registry() -> TableSchemaRegistry {
     registry.register_schema(Folder::schema().clone()).unwrap();
     registry.register_schema(Paper::schema().clone()).unwrap();
     registry.register_schema(Nobodys::schema().clone()).unwrap();
+    registry.register_schema(Doc::schema().clone()).unwrap();
     registry
 }
 
