@@ -1,8 +1,9 @@
 /**
  * Random sequences of what happens to clients that issue commands with an offline
- * store open. Each client is one browser with up to two pages. At the end there is a
- * network, and everybody is signed in. Some minutes later nothing waits on a page that
- * can send it. Then every page is opened anew, of the latest version, and:
+ * store open. Each client is one browser with up to two pages, maybe one without locks.
+ * The server loses attempts, and projects some commands later than it answers. At the end
+ * there is a network, and everybody is signed in. Some minutes later nothing waits on a
+ * page that can send it. Then every page is opened anew, of the latest version, and:
  *
  * - the clients have converged: no command is kept but those that wait for their user,
  *   no prediction is left, and every query of every page is, in canonical JSON, what
@@ -21,7 +22,7 @@
 import assert from 'node:assert/strict';
 import { canonicalJson } from '../../dist/lib/canonical-json.js';
 import { replicaCommandLayerHeld } from '../../dist/replica/command-runtime/symbols.js';
-import { macrotask } from './fake-browser.mjs';
+import { DAYS, macrotask } from './fake-browser.mjs';
 import { CommandService, CommandWorld, REPLAYS_MS, commandPage, kept } from './offline-commands.mjs';
 import { commandId as commandIdOf } from './replica-commands.mjs';
 import { SAVED } from './offline-world.mjs';
@@ -54,8 +55,28 @@ export function random(seed) {
 	};
 }
 
+/**
+ * Runs with the timers of the command runtime, which watches over what the server projects
+ * later, on the clock of `profile`.
+ */
+async function timed(profile, run) {
+	const { setTimeout, clearTimeout } = globalThis;
+	globalThis.setTimeout = (callback, ms) => profile.clock.setTimeout(callback, ms);
+	globalThis.clearTimeout = (id) => profile.clock.clearTimeout(id);
+	try {
+		await run();
+	} finally {
+		Object.assign(globalThis, { setTimeout, clearTimeout });
+	}
+}
+
 /** `seen` counts what the walks have met, so that a test can tell that they do. */
 export async function walk(seed, steps, reported, seen = {}, trace = () => undefined) {
+	const worlds = Array.from({ length: 3 }, () => new CommandWorld());
+	await timed(worlds[0].profile, () => walkIn(worlds, seed, steps, reported, seen, trace));
+}
+
+async function walkIn(worlds, seed, steps, reported, seen, trace) {
 	// The copies that the last walk opened have told once more of what waits for its user.
 	reported.length = 0;
 	const dice = random(seed);
@@ -68,21 +89,40 @@ export async function walk(seed, steps, reported, seen = {}, trace = () => undef
 	/** Raised whenever all that was going on has ended: what was issued before came first. */
 	let quiet = 0;
 
-	const clients = ['ada', 'ada', 'bob'].map((user) => {
-		const world = new CommandWorld();
+	const clients = ['ada', 'ada', 'bob'].map((user, at) => {
+		const world = worlds[at];
 		world.session = user;
-		return { world, user, trouble: 0, pages: [] };
+		// Some browsers have no locks: each of their pages sends what comes first.
+		const missing = dice.chance(0.2) ? ['navigator'] : [];
+		if (missing.length > 0) met('without locks');
+		return { world, user, trouble: 0, pages: [], missing };
 	});
 	const [{ world: first }] = clients;
 	const service = new CommandService(() => first.profile.now() + skew);
 	const write = service.write.bind(service);
 	service.write = (...change) => {
 		write(...change);
+		push();
+	};
+	const push = () => {
 		for (const { pages } of clients) {
 			for (const { sockets } of pages) {
 				for (const socket of sockets) if (!socket.closed) socket.push();
 			}
 		}
+	};
+	/** How often an attempt of a command ends without one of its answers. */
+	let unwell = 0;
+	service.fails = () => {
+		if (!dice.chance(unwell)) return undefined;
+		met('ended without an answer');
+		return dice.pick(['INTERNAL', 'INTERNAL', 'crash']);
+	};
+	service.lags = true;
+	const project = () => {
+		if (service.backlog.length > 0) met('projected later');
+		service.project();
+		push();
 	};
 	for (const client of clients) {
 		const { world } = client;
@@ -101,7 +141,7 @@ export async function walk(seed, steps, reported, seen = {}, trace = () => undef
 		quiet += 1;
 	};
 	const open = (client, user = client.world.session ?? client.user) => {
-		const page = commandPage(client.world, { user });
+		const page = commandPage(client.world, { user, missing: client.missing, enough: DAYS });
 		for (const query of QUERIES) page.render(query, { live: dice.chance(0.5) });
 		client.pages.push(page);
 		return page;
@@ -118,9 +158,32 @@ export async function walk(seed, steps, reported, seen = {}, trace = () => undef
 			else for (const socket of page.sockets) if (!socket.closed) socket.onclose?.({ code: 1006 });
 		}
 	};
+	/** Whatever is on its way then arrives in the session of `user`. */
 	const signedIn = async (client, user) => {
-		await settle();
+		if (dice.chance(0.5)) await settle();
 		client.world.session = user;
+	};
+	/** An id that was issued before, of a command that did not run, or that its user has to decide on. */
+	const again = (client, page) => {
+		const refused = new Set(kept(client.world).filter((one) => one.refused !== undefined).map(({ commandId }) => commandId));
+		const free = [...issued].filter(
+			([commandId, { client: by, page: on, user, name }]) =>
+				by === client &&
+				user === page.user &&
+				name !== 'secret.write' &&
+				// Whoever issues it again does not wait for it.
+				!(on.tab.alive && on.outcomes.get(commandId) === 'pending') &&
+				(refused.has(commandId) || on.outcomes.get(commandId) === 'REPLICA_COMMAND_ABORTED')
+		);
+		if (free.length === 0) return undefined;
+		const [commandId] = dice.pick(free);
+		// What was told of it then was of the one before.
+		for (let at = reported.length - 1; at >= 0; at -= 1) {
+			if (reported[at].commandId === commandId) reported.splice(at, 1);
+		}
+		saved.delete(commandId);
+		met('issued again');
+		return commandId;
 	};
 
 	const does = {
@@ -135,14 +198,15 @@ export async function walk(seed, steps, reported, seen = {}, trace = () => undef
 				['todo.rename', { id, title }],
 				['todo.finish', { id, done: dice.pick(['yes', 'no']), ...(service.contract < 3 ? {} : { title }) }],
 				['todo.create', { id: `n${number}`, title, done: 'no' }],
+				['todo.add', { id: `n${number}`, title, done: 'no' }],
 				// It is not kept, and waits for what is, if that is of the same row.
 				...(dice.chance(0.3) ? [['secret.write', { id, title }]] : [])
 			]);
 			if (name === 'todo.rename' && page.contract > 2) return;
-			const commandId = commandIdOf(number);
+			const commandId = (name !== 'secret.write' && dice.chance(0.2) ? again(client, page) : undefined) ?? commandIdOf(number);
 			const gives = new AbortController();
 			page.issue(name, input, { commandId, signal: gives.signal });
-			issued.set(commandId, { client, page, user: page.user, number, quiet, name, gives });
+			issued.set(commandId, { client, page, user: page.user, number, quiet, name, input, gives });
 			met(client.world.online ? 'issued' : 'issued offline');
 		},
 		/** Who waits for a command does so no longer. */
@@ -167,6 +231,14 @@ export async function walk(seed, steps, reported, seen = {}, trace = () => undef
 		reopen(client, page) {
 			if (page?.state.status === 'off') page.openOffline((page.user = client.world.session ?? page.user));
 		},
+		/** Or an effect runs again, and opens another one in its place. */
+		replace(client, page) {
+			if (page === undefined || page.state.status === 'off') return;
+			page.openOffline(page.user);
+			met('replaced');
+		},
+		project,
+		unwell: () => void (unwell = unwell > 0 ? 0 : 0.4),
 		async expire(client) {
 			await signedIn(client, null);
 			met('expired');
@@ -195,8 +267,8 @@ export async function walk(seed, steps, reported, seen = {}, trace = () => undef
 			met('a month');
 		}
 	};
-	const often = { edit: 14, sleep: 6, connect: 3, disconnect: 3, trouble: 2, reload: 2, reopen: 2, giveUp: 2 };
-	const rarely = { open: 1, close: 1, expire: 1, signIn: 2, handOver: 0.4, signOut: 0.2, deploy: 0.3, month: 0.2 };
+	const often = { edit: 14, sleep: 6, connect: 3, disconnect: 3, trouble: 2, reload: 2, reopen: 2, giveUp: 2, project: 2 };
+	const rarely = { open: 1, close: 1, expire: 1, signIn: 2, handOver: 1, signOut: 0.6, deploy: 0.4, month: 0.2, replace: 2, unwell: 1 };
 	const bag = Object.entries({ ...often, ...rarely }).flatMap(([name, weight]) =>
 		Array.from({ length: weight * 5 }, () => name)
 	);
@@ -221,8 +293,8 @@ export async function walk(seed, steps, reported, seen = {}, trace = () => undef
 		const page = client.pages.length > 0 ? dice.pick(client.pages) : undefined;
 		await does[what](client, page);
 		trace(step, clients.indexOf(client), what, page?.user, page?.state, client.world.session, number);
-		if (dice.chance(0.5)) await settle();
-		else for (let turns = dice.below(6); turns > 0; turns -= 1) await macrotask();
+		if (dice.chance(0.3)) await settle();
+		else for (let turns = dice.below(12); turns > 0; turns -= 1) await macrotask();
 		// A page that heard just now that somebody else is signed in names them next.
 		for (const page of clients.flatMap(({ pages }) => pages)) {
 			if (page.state.reason === 'user-mismatch') page.user = page.replica.scope?.user ?? page.user;
@@ -231,6 +303,9 @@ export async function walk(seed, steps, reported, seen = {}, trace = () => undef
 	}
 
 	/* The end. */
+	unwell = 0;
+	service.lags = false;
+	project();
 	const calm = async (client, user) => {
 		for (const page of [...client.pages]) await end(client, page, 'close');
 		client.trouble = 0;
@@ -242,11 +317,13 @@ export async function walk(seed, steps, reported, seen = {}, trace = () => undef
 		return page;
 	};
 	for (const client of clients) {
-		const { world, user } = client;
 		client.trouble = 0;
-		world.transit = () => 1;
-		world.session = user;
+		client.world.transit = () => 1;
+		client.world.session = client.user;
 		connect(client, true);
+	}
+	for (const client of clients) {
+		const { world, user } = client;
 		// The last command may be on its way to the disk.
 		await world.advance(3 * MINUTE);
 		// While one of an older version is open, what its callers wait for stays.
@@ -284,7 +361,7 @@ export async function walk(seed, steps, reported, seen = {}, trace = () => undef
 	const ran = new Map();
 	for (const { user, commandId, input } of service.ran) {
 		assert.ok(!ran.has(commandId), `${commandId} took effect twice`);
-		ran.set(commandId, ran.size);
+		ran.set(commandId, { at: ran.size, input: canonicalJson(input) });
 		assert.equal(user, issued.get(commandId).user, `${issued.get(commandId).name} ${issued.get(commandId).number} of its own user`);
 		if (input.title !== undefined) assert.ok(input.title.startsWith(user));
 	}
@@ -308,7 +385,7 @@ export async function walk(seed, steps, reported, seen = {}, trace = () => undef
 			met('gone with its page');
 			continue;
 		}
-		if (answered) assert.ok(ran.has(commandId), `${commandId} succeeded and did not run`);
+		if (answered) assert.ok(ran.has(commandId), `${commandId} succeeded and did not run: ${outcome.stack ?? ''}`);
 		assert.ok(
 			ran.has(commandId) || heard,
 			`nobody heard of ${name} ${which} (${commandId}): ${told.get(commandId)}`
@@ -323,8 +400,8 @@ export async function walk(seed, steps, reported, seen = {}, trace = () => undef
 	}
 	for (const client of clients) {
 		const order = [...issued]
-			.filter(([commandId, command]) => command.client === client && ran.has(commandId))
-			.map(([commandId, command]) => ({ ...command, at: ran.get(commandId) }));
+			.filter(([commandId, command]) => command.client === client && ran.get(commandId)?.input === canonicalJson(command.input))
+			.map(([commandId, command]) => ({ ...command, at: ran.get(commandId).at }));
 		for (const one of order) {
 			for (const other of order) {
 				const before =

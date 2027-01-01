@@ -1,8 +1,9 @@
 /**
  * The world of the offline tests with commands: a service that runs them under a
- * ledger, as `execute_typed_command` does (`src/microsvc/service/routes/execute.rs`),
- * and pages of the real client that issue them. A title is what a command made
- * it, so a row says whose command it came from.
+ * ledger, as `execute_typed_command` does (`src/microsvc/service/routes/execute.rs`)
+ * by `classify_reservation` (`src/command_ledger/record.rs`), and pages of the real
+ * client that issue them. A title is what a command made it, so a row says whose
+ * command it came from.
  */
 import { createHash } from 'node:crypto';
 import { canonicalJson } from '../../dist/lib/canonical-json.js';
@@ -10,10 +11,17 @@ import { createLazyReplicaCommandRuntime } from '../../dist/replica/lazy.js';
 import { macrotask } from './fake-browser.mjs';
 import { clientPage } from './offline-client.mjs';
 import { HOUR, Service, World } from './offline-world.mjs';
-import { COMMAND_SCHEMA_HASH, commandArtifact } from './replica-commands.mjs';
+import {
+	COMMAND_SCHEMA_HASH,
+	commandArtifact,
+	eventualResponse,
+	projectionObservation
+} from './replica-commands.mjs';
 
 /** How long the ledger repeats an answer (`erased.rs`). */
 export const REPLAYS_MS = 30 * 24 * HOUR;
+/** How long it takes an attempt that it has heard nothing of for one that still runs. */
+const LEASE_MS = 30_000;
 const TODO = Object.freeze({ id: 'Todo', identityFields: Object.freeze(['id']) });
 const hash = (text) => `sha256:${createHash('sha256').update(text).digest('hex')}`;
 export const schemaHash = (contract) => (contract === 1 ? COMMAND_SCHEMA_HASH : hash(`${contract}`));
@@ -47,6 +55,8 @@ function commandsOf(contract, build = '') {
 		...(contract < 3 ? { 'todo.rename': upsert('todo.rename', 'title') } : {}),
 		'todo.finish': upsert('todo.finish', 'done', { more: contract < 3 ? [] : ['title'] }),
 		'todo.cheer': cheering(upsert('todo.cheer', 'title')),
+		// The server projects it later than it answers.
+		'todo.add': upsert('todo.add', 'title', { atomic: false, more: ['done'] }),
 		'secret.write': upsert('secret.write', 'title', { dependencies: ['todos', 'secrets'] })
 	};
 }
@@ -71,8 +81,16 @@ export class CommandService extends Service {
 	ledger = new Map();
 	/** Every command that took effect, in order. */
 	ran = [];
-	/** What a command is answered with, and nothing is recorded, unless this is `undefined`. */
+	/**
+	 * The code a command is answered with, unless this is `undefined`. With `INTERNAL` its
+	 * attempt is given up, and with `crash` it ends without an answer, and holds its lease.
+	 * Nothing is recorded of another.
+	 */
 	fails = () => undefined;
+	/** What its projector has not done yet, and what it has, as the answers say it. */
+	backlog = [];
+	observed = [];
+	lags = false;
 	#now;
 
 	constructor(now) {
@@ -88,6 +106,25 @@ export class CommandService extends Service {
 
 	text(user, table, row) {
 		return row.title;
+	}
+
+	/** Its tokens are such as a projection can name. */
+	scope(user) {
+		const { cacheScope, ...scope } = super.scope(user);
+		const token = createHash('sha256').update(cacheScope).digest('base64url');
+		return { ...scope, cacheScope: `v1.cache-scope.${token}` };
+	}
+
+	answer(user, query) {
+		const answer = super.answer(user, query);
+		answer.extensions.distributed.snapshot.observations = this.observed
+			.filter((one) => one.user === user)
+			.map((one) => projectionObservation(one, TODO));
+		return answer;
+	}
+
+	project() {
+		for (const step of this.backlog.splice(0)) step();
 	}
 
 	write(user, table, id, change) {
@@ -117,14 +154,18 @@ export class CommandService extends Service {
 	}
 
 	status(user, commandId) {
-		const state = this.#recorded(user, commandId)?.state ?? 'unknown';
-		const known = { commandId, causationId: `cause:${commandId}`, consistency: 'atomic', expects: [] };
+		const { state = 'unknown', consistency, answer } = this.#recorded(user, commandId) ?? {};
+		const known = { commandId, causationId: `cause:${commandId}`, consistency, expects: [], state };
 		return {
 			data: { commandStatus: { state } },
 			...this.envelope(
 				user,
 				STATUS,
-				['unknown', 'expired'].includes(state) ? undefined : { ...known, state }
+				['unknown', 'expired'].includes(state)
+					? undefined
+					: consistency === 'eventual' && answer !== undefined
+						? answer(STATUS).extensions.distributed.command
+						: known
 			)
 		};
 	}
@@ -148,22 +189,24 @@ export class CommandService extends Service {
 		const fields = artifact.input.definition.fields.map((field) => field.name);
 		if (fields.some((field) => input[field] === undefined)) return refuse('BAD_REQUEST');
 		const failure = this.fails(name, input);
-		if (failure !== undefined) return refuse(failure);
+		const attempted = failure === 'INTERNAL' || failure === 'crash';
+		if (failure !== undefined && !attempted) return refuse(failure);
+		const asked = canonicalJson([name, this.contract, input]);
 		const held = this.ledger.get(`${user}/${commandId}`);
 		if (held !== undefined) {
-			const same = held.contract === this.contract && held.input === canonicalJson(input);
-			if (!same) return refuse('COMMAND_ID_REUSE');
-			return this.#recorded(user, commandId).answer?.(operation) ?? refuse('COMMAND_EXPIRED');
+			if (this.#now() - held.at > REPLAYS_MS) return refuse('COMMAND_EXPIRED');
+			if (held.asked !== asked) return refuse('COMMAND_ID_REUSE');
+			if (held.answer !== undefined) return held.answer(operation);
+			if (held.lease > this.#now()) return refuse('COMMAND_IN_PROGRESS');
 		}
+		const consistency = artifact.consistency;
+		const entry = { state: 'in_progress', consistency, asked, contract: this.contract, at: this.#now(), lease: 0 };
+		this.ledger.set(`${user}/${commandId}`, entry);
+		if (failure === 'crash') return void (entry.lease = this.#now() + LEASE_MS);
+		if (attempted) return refuse(failure);
 		// Repeated in the envelope of whoever asks again.
 		const record = (state, answer) => {
-			this.ledger.set(`${user}/${commandId}`, {
-				state,
-				answer,
-				contract: this.contract,
-				input: canonicalJson(input),
-				at: this.#now()
-			});
+			Object.assign(entry, { state, answer });
 			return answer(operation);
 		};
 		const { id, ...change } = input;
@@ -172,7 +215,28 @@ export class CommandService extends Service {
 		if (/refuse/.test(change.title)) return reject('REJECTED', 'not this one');
 		const own = /unfit: (\w+)/.exec(change.title);
 		if (own !== null) return reject(own[1], 'unfit');
-		const table = name === 'secret.write' ? 'secrets' : 'todos';
+		if (consistency === 'eventual') {
+			this.ran.push({ user, commandId, name, input });
+			this.backlog.push(() => {
+				// A row that has been made since stays as it is.
+				if (!this.rows(user).todos.has(id)) this.write(user, 'todos', id, change);
+				this.observed.push({ user, commandId });
+				entry.state = 'atomic';
+			});
+			if (!this.lags) this.project();
+			const { mutationField } = artifact;
+			return record(entry.state === 'atomic' ? 'atomic' : 'succeeded_pending_projection', (operationHash) => {
+				const request = { commandId, mutationField, operationHash, variables: { input } };
+				const { data, extensions } = eventualResponse(request, this.scope(user), { model: TODO, fields: change });
+				Object.assign(extensions.distributed, this.scope(user));
+				Object.assign(extensions.distributed.command, {
+					state: entry.state,
+					observations: entry.state === 'atomic' ? [projectionObservation(request, TODO)] : []
+				});
+				return { data, extensions };
+			});
+		}
+		const table = this.rows(user).secrets.has(id) ? 'secrets' : 'todos';
 		this.write(user, table, id, change);
 		this.ran.push({ user, commandId, name, input });
 		const { incarnation, revision } = this.rows(user)[table].get(id);
@@ -205,7 +269,7 @@ export class CommandWorld extends World {
 	answers = () => undefined;
 	/** With which status a command is answered. */
 	status = 200;
-	/** Whether the code of the commands can be loaded. */
+	/** Whether the code of the commands can be loaded, now or later. */
 	loads = () => true;
 
 	constructor() {
@@ -218,11 +282,11 @@ export class CommandWorld extends World {
  * A page of the real client with the commands of the service. `sent` is every command
  * and every question for one that left it. `issue` runs one and notes its `outcomes`:
  * the value, or the code of the error. With `late` the page has no commands until it
- * calls what that is given.
+ * calls what that is given, and its commands go `through` a transport of its own.
  */
 export function commandPage(
 	world,
-	{ user = world.session, offline = {}, session, random, missing, build, lifecycle, late } = {}
+	{ user = world.session, offline = {}, session, random, missing, build, lifecycle, late, enough, through = (transport) => transport } = {}
 ) {
 	const { service } = world;
 	const { contract } = service;
@@ -236,10 +300,11 @@ export function commandPage(
 		session,
 		random,
 		missing,
+		enough,
 		createCommands: (replica, transport, options) => {
 			const create = () => createLazyReplicaCommandRuntime(
 				replica,
-				transport,
+				through(transport),
 				{
 					commands: Object.fromEntries(
 						names.map((name) => [
@@ -258,7 +323,7 @@ export function commandPage(
 						protocol: { ...artifacts['todo.create'].protocol, operation: STATUS }
 					}
 				},
-				async () => (world.loads() ? { entries: artifacts } : lost()),
+				async () => ((await world.loads()) ? { entries: artifacts } : lost()),
 				{ ...options, pureFunctions, ...(lifecycle === undefined ? {} : { lifecycle }) }
 			);
 			return late === undefined ? create() : void late(create);
@@ -289,6 +354,7 @@ export function commandPage(
 					const { operationHash } = artifacts[name];
 					const expected = extensions?.distributed?.cacheScope;
 					const answered = service.command(world.session, name, variables, operationHash, expected);
+					if (answered === undefined) lost();
 					return Response.json(answered, { status: world.status });
 				};
 				const response = answer();

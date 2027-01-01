@@ -28,7 +28,7 @@ test('whatever happens to them, clients converge, and no command is lost', async
 	}
 	if (process.env.OFFLINE_SEEDS !== undefined || one !== undefined) console.log(seen);
 	if (one === undefined) {
-		for (const what of ['issued offline', 'given up', 'expired', 'handed over', 'signed out', 'deployed', 'a month', 'needs its user', 'goes on', 'ran', 'did not run']) {
+		for (const what of ['issued offline', 'issued again', 'given up', 'expired', 'handed over', 'signed out', 'deployed', 'replaced', 'a month', 'without locks', 'projected later', 'ended without an answer', 'needs its user', 'goes on', 'ran', 'did not run']) {
 			assert.ok(seen[what] > 0, `no walk has met: ${what}`);
 		}
 	}

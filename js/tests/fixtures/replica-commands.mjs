@@ -275,8 +275,8 @@ export function atomicResponse(
 
 /**
  * The Eventual receipt: accepted, pending projection, with the server's
- * actual delta upserting `field` = `value` and one projection obligation
- * (`expectation`) that a later frame observation proves.
+ * actual delta upserting `fields` (`field` = `value`) and one projection
+ * obligation (`expectation`) that a later frame observation proves.
  */
 export function eventualResponse(
 	request,
@@ -285,6 +285,7 @@ export function eventualResponse(
 		model,
 		field = 'title',
 		value = request.variables.input[field],
+		fields = { [field]: value },
 		expectation = EXPECTATION,
 		surface = USER,
 		protocolHash = COMMAND_PROTOCOL_HASH
@@ -343,8 +344,10 @@ export function eventualResponse(
 									type: 'string',
 									value: request.variables.input.id
 								}),
-								fields: [{ field, value: { type: 'string', value } }],
-								replace: [field]
+								fields: Object.entries(fields)
+									.sort(([one], [other]) => (one < other ? -1 : 1))
+									.map(([field, value]) => ({ field, value: { type: 'string', value } })),
+								replace: Object.keys(fields).sort()
 							}
 						}
 					]
@@ -356,7 +359,7 @@ export function eventualResponse(
 				revalidate: false
 			}
 		},
-		{ id: request.variables.input.id, [field]: value }
+		{ id: request.variables.input.id, ...fields }
 	);
 }
 

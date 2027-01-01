@@ -20,7 +20,7 @@ export const redirect = (location, status = 302) =>
  * redirect is followed as a browser does, to the service or elsewhere. Without
  * `differences` the server is one that sends complete frames only. A socket that
  * is made without a network does not open. With `random` pauses are as long as they
- * can be, unless a test says otherwise.
+ * can be, unless a test says otherwise. `enough`: as of `bounded`.
  */
 export function clientPage(
 	world,
@@ -31,7 +31,8 @@ export function clientPage(
 		session = { getAuth: () => ({}) },
 		random = () => 0,
 		createCommands,
-		missing
+		missing,
+		enough
 	} = {}
 ) {
 	const page = world.open({ offline: false, missing });
@@ -84,6 +85,8 @@ export function clientPage(
 		onAuthError: () => undefined,
 		session,
 		fetch: bounded(async (_, { body, redirect: mode }) => {
+			// A page that has ended asks for nothing.
+			if (!page.tab.alive) return new Promise(() => undefined);
 			const asked = JSON.parse(body);
 			const query = named(asked.query);
 			page.requests.push(query);
@@ -102,7 +105,7 @@ export function clientPage(
 			if (own !== undefined && !location) return own;
 			if (world.session === null) return Response.json({ error: 'signed out' }, { status: 401 });
 			return Response.json(world.service.answer(world.session, query));
-		}),
+		}, enough),
 		webSocket: CookieSocket,
 		...(createCommands === undefined ? {} : { createCommands }),
 		replica: {
