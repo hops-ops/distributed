@@ -125,6 +125,8 @@ export class PurposeBuiltCacheEngine implements CacheEngine {
 		index: (key) => this.#indexes.get(key),
 		indexKeys: () => this.#indexes.keys()
 	};
+	/** What readers see of the base: more than it holds under {@link setUnderlay}. */
+	#shown = this.#base;
 	readonly #reportWatcherError: (error: AggregateError) => void;
 
 	constructor(options: CacheEngineOptions = {}) {
@@ -139,6 +141,10 @@ export class PurposeBuiltCacheEngine implements CacheEngine {
 	readConfirmed<T>(selector: CacheSelector<T>): T {
 		if (typeof selector !== 'function') throw new TypeError('cache selector must be a function');
 		return selector(graphReader(this.#base));
+	}
+
+	readPredicted<T>(selector: CacheSelector<T>): T {
+		return selector(graphReader(this.#predicted()));
 	}
 
 	confirmedIndexFences(
@@ -157,6 +163,15 @@ export class PurposeBuiltCacheEngine implements CacheEngine {
 			fences.set(key, revisionString(fence));
 		}
 		return fences;
+	}
+
+	setUnderlay(under: ((base: CacheGraph) => CacheGraph) | undefined): void {
+		this.#transaction(() => {
+			this.#shown = under === undefined ? this.#base : under(this.#base);
+			this.#overlay = undefined;
+			this.#changedDependencies.add('*');
+			this.#dirty = true;
+		});
 	}
 
 	watch<T>(
@@ -424,7 +439,7 @@ export class PurposeBuiltCacheEngine implements CacheEngine {
 	optimisticLayerProvisional(id: string): boolean {
 		const layer = this.#layers.find((candidate) => candidate.id === id);
 		if (layer === undefined) return false;
-		const view = this.#view();
+		const view = this.#predicted();
 		return layer.operations.some(
 			(operation) =>
 				operation.kind === 'write-record' &&
@@ -600,7 +615,7 @@ export class PurposeBuiltCacheEngine implements CacheEngine {
 	/** The graph selectors see: the base, under the overlay when there is one. */
 	#view(): CacheGraph {
 		if (this.#layers.length === 0 && this.#derivedIndexOperations.length === 0) {
-			return this.#base;
+			return this.#shown;
 		}
 		const overlay = this.#overlay;
 		if (
@@ -611,12 +626,21 @@ export class PurposeBuiltCacheEngine implements CacheEngine {
 		) {
 			return overlay;
 		}
-		return (this.#overlay = new Overlay(
-			this.#base,
+		return (this.#overlay = this.#overlayOver(this.#shown));
+	}
+
+	/** The optimistic layers over the base alone, whatever {@link setUnderlay} fills in. */
+	#predicted(): CacheGraph {
+		return this.#shown === this.#base ? this.#view() : this.#overlayOver(this.#base);
+	}
+
+	#overlayOver(base: CacheGraph): Overlay {
+		return new Overlay(
+			base,
 			this.#layers,
 			this.#derivedIndexOperations,
 			this.#confirmedFloors
-		));
+		);
 	}
 
 	#select<T>(selector: CacheSelector<T>): { value: T; dependencies: Set<string> } {

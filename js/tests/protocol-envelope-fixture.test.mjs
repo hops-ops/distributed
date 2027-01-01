@@ -46,6 +46,7 @@ const KNOWN = {
 		'schemaHash',
 		'authorizationGeneration',
 		'cacheScope',
+		'user',
 		'generation',
 		'operation',
 		'command',
@@ -137,7 +138,7 @@ test('every server response parses, and carries nothing the client does not read
 			},
 			name
 		);
-		for (const member of ['protocolVersion', 'schemaHash', 'authorizationGeneration', 'cacheScope']) {
+		for (const member of ['protocolVersion', 'schemaHash', 'authorizationGeneration', 'cacheScope', 'user']) {
 			assert.equal(parsed[member], scope[member], `${name}.${member}`);
 		}
 	}
@@ -162,7 +163,10 @@ test('query and live frames are admitted through the replica in server order', a
 	await flush();
 	assert.deepEqual(watch.get().data, fixture.query.data);
 	assert.equal(watch.get().complete, true);
-	assert.deepEqual(replica.dehydrate().scope, scope);
+	assert.deepEqual(replica.scope, scope);
+	// A client of the version before knows no other member in a state.
+	const { user: _, ...rights } = scope;
+	assert.deepEqual(replica.dehydrate().scope, rights);
 
 	const observer = subscriptions[0].observer;
 	for (const name of ['opening', 'delta', 'reset']) {

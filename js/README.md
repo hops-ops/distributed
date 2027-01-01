@@ -336,7 +336,11 @@ with a `GraphqlHttpError` whose `status` is the HTTP status and `code` its
 class (`UNAUTHENTICATED` 401, `FORBIDDEN` 403, `RATE_LIMITED` 429,
 `UNAVAILABLE` 5xx, `HTTP_ERROR` otherwise). A replica query reports it with
 that `extensions.code` and the `extensions.status`; a WebSocket closed 4401 or
-4403 reports the same codes.
+4403 reports the same codes. A request that got no answer at all, because `fetch`
+itself rejected with a `TypeError`, rejects with a `GraphqlNetworkError`, whose
+`cause` is that error. Anything else that a `fetch` of your own throws arrives as
+it was thrown. Redirects are followed, except while an
+[offline store](#offline-use) is open.
 
 When the API refuses the request's credential (401), `load` renews it if you
 pass `renew(event)`, the server-side counterpart of the browser session
@@ -874,9 +878,293 @@ Before acceptance the signal cancels dispatch. After finite acceptance it
 rejects only that caller's `receipt.projected` wait; the optimistic layer and
 internal causal tracking remain active, and `receipt.status()` stays available.
 
-## Diagnostics
+## Offline use
 
-The replica is memory-only: nothing is written to browser storage.
+The replica is memory-only: nothing is written to browser storage. An
+application can opt in to keep a copy, so that a page that was open before can
+be opened again without a network and shows what its user last saw. In the
+layout that provides the client:
+
+```svelte
+<script lang="ts">
+  import { openOffline, type OfflineState } from '@hops-ops/distributed/offline';
+
+  const client = provideDistributed({ /* as before */ });
+  // The id the server knows. Without a network the page has no session, so your
+  // sign-in puts the id here, and your sign-out removes it.
+  const user = $derived(data.session?.user.id ?? localStorage.getItem('signed-in'));
+  let offline = $state.raw<OfflineState>();
+
+  $effect(() => {
+    const copy = openOffline(client.replica, {
+      user,                                  // who may see it; null: nobody
+      models: ['todos'],                     // the tables that may be stored
+      lifetimeMs: 7 * 24 * 60 * 60 * 1000    // how long after the last answer
+    });
+    const stop = copy.subscribe((state) => (offline = state));
+    return () => {
+      stop();
+      copy.destroy();
+    };
+  });
+</script>
+
+{#if offline?.unconfirmed}
+  <p role="status">You are seeing a copy from your last visit.</p>
+{/if}
+```
+
+The effect that opens the store must not read its state, as `offline?.unconfirmed`:
+each change of it would end the store and open another one, and the copy would come
+and go. (What is asked of the server would stay on the schedule below, which outlives
+the store, but each store that opens begins every live query anew, on a new socket.)
+
+There is no default for any of the three. What they mean:
+
+- **Models.** A query is stored only if every table it reads, at any depth, is
+  listed (by its name in `#[table("…")]`). One nested relation to another table
+  keeps the whole query off the disk. A filter or a row policy that looks at
+  another table does not count as reading it: only the rows the query shows are
+  stored, with the variables it was called with. Access that lives in rows, such
+  as a membership table, is not part of the rights the copy is kept under: rows
+  the server has since withdrawn stay in other stored queries until those are
+  answered again or the lifetime ends, so choose `models` and `lifetimeMs` with
+  that in mind.
+- **User.** Name the user by the id the server knows: the session's `x-user-id`,
+  with OIDC the access token's `sub` or configured claim. (`replica.scope?.user`
+  shows it; the id an authentication library hands out may be another one.) What
+  you name decides one thing: this page may show the copy only if it is that
+  user's. Whose it is, only the server decides: every answer names the user of
+  its session. If that is another one than `user`, the store of the page turns
+  off (`user-mismatch`), and the copy is the other user's from then on, without
+  the rows it had (but not by an answer the page asked for before the store had
+  looked at the disk). An answer that names nobody is shown and not stored. The
+  id must be one person's among all who can sign in at this origin. If it is
+  unique only within a tenant, put the tenant into `name`: each name has a copy
+  of its own. With `null` the store of the page is off (`no-user`), and the copy
+  stays where it is: only `signOut()` deletes it.
+- **Lifetime.** Each query is shown until `lifetimeMs` after the last request for
+  that very query that the server answered was sent, and then deleted. A live
+  query counts from when its stream was opened, and is asked for again after
+  half a lifetime. Neither reading it offline nor an answer to another query
+  extends this. The time is that of the device's clock: whoever sets it back
+  keeps the copy that much longer.
+
+**The GraphQL URL has to answer by itself, without a redirect.** While the store is
+open no redirect is followed. One counts as a refusal (401): nothing of the copy is
+shown, the copy is deleted, the store is off, and the error says that the URL
+redirected. The reason is that a proxy may answer an ended session with a redirect
+to the sign-in page of another origin, and a browser reports a request that
+followed one there just as if there were no network, which would put the copy on the
+screen. Nor does it say where a redirect leads, so a harmless one counts too (http
+to https, a trailing slash, a 307 or 308 of a load balancer): configure the URL that
+it leads to. Without a store, and once it is closed, redirects are followed as by
+any `fetch`.
+
+**When the copy is on the screen.** A query shows it once a request for it was
+lost for want of a network (a `GraphqlNetworkError`), and until the server answers
+anything at all to this page: a query, a frame of a live query, a command, also
+with an error such as a 503, or with a 401 after which a token is renewed. As soon
+as the status arrives nothing of the copy stays on the screen. A query that it was
+shown for shows its error until its own answer is there. It shows the copy again
+once it was lost twice in a row with nothing answered in between, so the copy does
+not come and go where some requests are lost and others answered. As long as the
+first request for a query is on its
+way, however slow the network is, nothing of the copy is shown for it. Queries
+share rows, so a row of the copy that is there for one query shows in every other
+that reads it, as `stale`. "To this page" means to this client object: an answer to
+another client on the same page does not take this client's copy off the screen.
+
+A missing network is a `TypeError` with which `fetch` rejects, or with which the
+body of an answer breaks off. A request that ends in any other way without an
+answer, as by a timeout of your own `fetch`, says nothing about the network: the
+copy is neither shown for it nor taken off the screen. A transport of your own has
+to tell of answers (`onAnswer`), or `openOffline` throws.
+
+**When the page asks again.** Each query that got no answer has a schedule of its
+own: it is asked for after pauses of 2, 4, 8, 16 and 32 seconds, and then of a minute.
+Each pause is shorter by up to a half, at random, so that pages that lost the server
+together do not all come back at once. The schedule ends with the answer to this very
+query, and begins again when the browser says that the network is back (`online`).
+Nothing else has the query asked for sooner: not that the copy came or went, that its
+rows changed, that another query was lost or answered, that the page left it and
+shows it again, as where it has another view for `unconfirmed`, or that `openOffline`
+was called again for the same credential. Only `refresh()` asks
+at once, as ever, and a live query is also read over HTTP each time its stream opens
+again after it was lost.
+
+While its stream goes on being answered, a live query costs what it does without a
+store, but for a new stream as a store opens, and a request and a new stream in half a
+lifetime that renew its date. If a request for it is lost after the last frame, it is
+asked for on the schedule too, so soon about once a minute, for as long as its stream
+has nothing to say. And if the server answers the request for the date with nothing
+that can be stored, or not at all, that one is repeated on the schedule, without
+another new stream.
+
+**What the store cannot tell.** These are limits, not settings:
+
+- A server that sends a status and then never ends the body has answered, so the page
+  shows nothing, not the copy either, for as long as your `fetch` lets the request run.
+- A `TypeError` of `fetch` that has nothing to do with the network, as for a header
+  value that cannot be sent, shows the copy.
+- When somebody stops the loading of the page (the stop button, `window.stop()`), the
+  browser rejects what is under way as if there were no network, and tells the page
+  nothing else: the user's own copy is on the screen, marked `unconfirmed`, until the
+  next answer, which is some two seconds and as long as one request takes.
+- WebKit rejects every request while the page is being left, so for 30 seconds from
+  `beforeunload` on a missing network is not believed, in any browser. If the network
+  goes just then and the page stays, as after a download, the copy comes up to about
+  a minute late; and if the next page takes longer than 30 seconds in WebKit, the
+  user's own copy is on the screen, marked `unconfirmed`, until it is there.
+  A store that is opened after `beforeunload` does not know that the page is being
+  left, so in WebKit it may show that copy at once.
+- A body that the server ends early on purpose, or whose compression is corrupt,
+  counts as a missing network.
+- If HTTP requests are lost while a live query goes on being answered, the copy is
+  shown from the first loss to the next message, and later only while the stream is
+  silent for more than a minute or so. Each query that is not live is asked for
+  once a minute all the while.
+- When a server that was down is back, the browser does not say so. A query is then
+  asked for up to a minute later, and shows its error from the first answer to
+  another query until its own. A list that was lost, and that a new row in the answer
+  to another query has made incomplete since, stays so until then as well. To ask for
+  all of them as soon as something is answered would be to ask without end where some
+  requests are lost and others answered. Call `refresh()` if your application knows
+  that the server is back.
+- What the store knows of a query that the page has left stays until the query's next
+  turn, so for a minute at most. For as long `unconfirmed` may be true though nothing
+  on the screen is of the copy any more, and a page that shows the query again waits
+  for that turn, as if it had never left. Only its error is forgotten after 30 seconds:
+  then the status is `loading` until the turn, unless the copy has the query. The
+  schedule stays for five minutes more: a page that shows the query again by then asks
+  for it at once, and if that is lost too, goes on with the longer pauses.
+- A store that is opened in place of another at once, as an effect does that runs again,
+  goes on showing the copy. If it is opened later than that, be it a moment, the page
+  was one without a store meanwhile, and a query that was lost before shows the copy
+  after its next turn, so up to a minute later, or after `refresh()`.
+- A query that was lost once, and then gets a 503 or an answer of no use, is still
+  asked for once a minute. One that was never lost is asked for only as without a
+  store: when the page shows it anew, or when rows that it reads change. They do when
+  the copy of another query comes or goes, and how often that is, the schedule of the
+  other query bounds.
+- The store asks as often on a hidden page as on a visible one, and each `online`
+  event has every query without an answer asked for at once. With 50 of them that is
+  at most 300 requests in the first minute, and from 50 to 100 a minute after that.
+- A WebSocket that is refused with a 401 as it opens looks like a lost one, and is no
+  answer until the next HTTP request; and what a service worker, a proxy or the
+  sign-in page of a wireless network answers counts as the word of the server.
+- As the store opens, queries that ended in a server error (a 503), or that read
+  tables which are not listed, are asked for again too; and whoever listens on
+  `transport.onAnswer`, an offline store or not, has redirects refused.
+- Queries share lists too: a stored query is not `complete` beside a newer one whose
+  list has a row that the older one knows nothing of.
+- After a token has changed on a page, nothing of the copy is shown there until the
+  server has answered to the new one, for only the server knows whose that is.
+
+**What you have to be trusted with.** Without a network your word is all there
+is. Nobody checks that `user` is the person who sits there: if you name ada, the
+page shows ada's copy, whoever signed in last. So remember the user's id only for
+as long as they are signed in, and forget it when they sign out. And a browser does
+not say why a request got no answer: a dead server, a blocker or a missing CORS
+header look like a missing network, and the page then shows the copy of the user
+you named. If your application cannot vouch for its user without the server, do not
+use this.
+
+**Signing out.** `copy.signOut()` deletes the copy, whoever's it is, and ends the
+store in every open page, for good: a page stores again only once it calls
+`openOffline` again. End the session at the server first: nothing that a page was
+told before `signOut()` brings the copy back, however slow that page is, but an
+answer to a later request of a page that opens a store does, for the user is then
+signed in as far as the server knows. That goes for a bearer token too: one that
+the server still accepts after `signOut()` is a signed-in user, so revoke it at
+sign-out, or stop handing it out in `getAuth`. A copy that this version of the
+application cannot open, because a later one has saved it, is deleted too.
+`signOut()` rejects if the copy
+could not be deleted, for example because the disk is full. Then all of it is still
+there: say so, and try again. Under several `name`s each copy is signed out of by
+itself.
+
+**Another user.** If the user can change without a page load, call `openOffline`
+again when requests carry the new credential. With a session cookie the client
+cannot see that change: tell it, as [Cookie sessions](#cookie-sessions) says, by
+the user in the page data or by `client.invalidateAuthorization()` once the
+cookie has changed. That ends the session of the user before on this page, and
+closes its live WebSockets. A page that is not told keeps its socket, for the
+server does not close one when the cookie's session ends, and goes on showing
+the rows of the user before. The store saves nothing of such rows as the next
+user's: the server names whose they are, and the store turns off
+(`user-mismatch`). Nor does an old socket count for the store: when it opens, and
+when it finds that the copy has become another's, the live queries of the page
+begin anew on a new socket, in the session as it is then.
+
+**Several applications on one origin** need a `name` each. Under one name the
+one that saved last has the copy, and the other's store is off (`replaced`).
+
+While `unconfirmed` is true no server has confirmed the copy. A query that shows
+anything of the copy, be it one column, is `complete` and `stale`, and its
+`status` is `error` once the request failed, so show data by `complete`, not by
+`status`. A query that was never loaded, or is not stored, is not `complete`; do
+not show its list as empty. Commands are refused, as they are before any first
+answer. Also when they are allowed again, a command's prediction is computed
+from what the server has answered to this page, never from the copy.
+
+The first answer under the same scope confirms the copy, and takes it off the
+screen as any answer does. When the server
+refuses the credential (401 or 403, and 4401 or 4403 as the code with which it closes
+a WebSocket) or the user its role (the code `FORBIDDEN`), at
+any time, the copy is deleted and `offline` is off. A transport of your own says so by
+rejecting with a `GraphqlHttpError` or a `GraphqlWsError` (one that is `retryable` is no
+refusal: the credential was renewed meanwhile). An expired token that is
+renewed is no refusal; one that cannot be renewed is, also if the identity
+provider could not be reached, and whatever was sent with it: a query, a live
+query or a command. It counts only while that credential is in use. A 403 for a
+single command is no refusal. A 403 of a proxy on the way looks like one, and so
+does a redirect to a sign-in page. A provider that keeps renewing a token which the
+service keeps refusing never comes to a refusal: the copy stays on the disk, but
+each 401 takes it off the screen as it arrives. A renewed cookie that looks the same to the
+client as the one before is not seen as new: the refusal of the old one deletes the
+copy. An answer under other rights of the same user (`scope-changed`),
+another schema (`schema-changed`) or fewer `models` (`models-changed`) deletes the
+copy too, and a new one begins. Until that answer comes nothing is shown of a copy
+of another schema, or of a table that is not listed any more.
+
+Only confirmed rows are stored, never a command's prediction. Every tab saves
+what it sees; of two that save one query the last one stays, and of all queries
+the 100 that were saved last. A page stores the answers to requests that it sent
+after it had looked at the disk, so its first requests wait for that, at most a
+tenth of a second. What is on the screen without such an answer, because the
+server rendered it, its rows came with other queries, the disk was slow, or
+`openOffline` was called later, is asked for once more after some two seconds
+(and at once if its request had been lost before there was a store):
+nobody could say how old it is, for the page may itself come from a cache. The
+page hears nothing of that request, not even if it fails; it is then sent again,
+on the schedule above. Where the browser cannot
+store (no IndexedDB or BroadcastChannel, a private window, a full disk),
+`offline.status` is `off`, `reason` and `error` say why, and the application goes
+on without. What was stored before stays there until its lifetime ends.
+
+What the application has to bring:
+
+- a service worker that serves the page itself without a network. Let it cache
+  the scripts and a shell without user data. A server-rendered page holds rows,
+  which in a service worker's cache are outside all of these rules. It must let
+  the requests of the client fail: one that it answers by itself, with a 503 for
+  example, looks like a server that was reached;
+- the user's id without a network, for example remembered at sign-in and
+  forgotten at sign-out;
+- a `getAuth` that resolves without a network. One that rejects closes the
+  authorization, and with it the copy on the screen.
+
+**The copy is not encrypted.** Everyone who can use the browser profile or read
+its files can read it, and so can every script of the same origin, which can
+change it as well: the change is shown, as `unconfirmed`, until the server
+answers. The copy of a user who never comes back stays on the disk until a page
+of the application opens there again. Deleting is not erasing: the browser may
+keep deleted rows in its files until it compacts them. A row the server deleted
+while the page was closed is shown, `stale`, until an answer says so. Do not list
+tables that must never be found on a shared computer.
+
+## Diagnostics
 
 Diagnostics are opt-in:
 
@@ -1141,15 +1429,20 @@ records it serves (e.g. a content pack over HTTP) get generated
 Every accepted artifact and response is protocol v1 and carries an exact
 schema/client-surface binding. Every response is also bound to a server-issued
 cache scope, operation ID, and trusted-preset inventory; any supplied record
-clocks or index vector are bound to that same scope. Missing, malformed,
+clocks or index vector are bound to that same scope. It also names the user the
+scope was issued to (`extensions.distributed.user`, in the client
+`replica.scope?.user`): the session's own `x-user-id`, unhashed, to that session
+only, and so in the page a server renders for it; absent when nobody is signed
+in. Missing, malformed,
 stale-schema, or cross-surface evidence fails closed. An exact authorized
 payload without a safely comparable index vector may render, but it cannot
 advance index clocks/vectors, observations, live resume, or optimistic
 confirmation. Independently valid record clocks remain usable.
 
 OIDC credentials authorize transport requests; decoded client claims never
-create cache authority. GraphQL remains the API and command proxy layer, while
-the service's SQL read models remain authoritative.
+create cache authority, and neither does a stored [offline copy](#offline-use).
+GraphQL remains the API and command proxy layer, while the service's SQL read
+models remain authoritative.
 
 Normative architecture and API decisions live in the Distributed GitKB,
 including `specs/query-layer/v1/cache-engine`. They are intentionally not
@@ -1164,6 +1457,8 @@ duplicated as decision documents in this package.
 - `@hops-ops/distributed/replica/lazy` — `createLazyReplicaCommandRuntime`
   only, so a client that loads commands on demand (the generated lazy
   `commands.ts`) keeps eager command exports out of its first import graph.
+- `@hops-ops/distributed/offline` — `openOffline`, the opt-in stored copy for
+  [offline use](#offline-use).
 - `@hops-ops/distributed/diagnostics` — redacted support snapshots and artifact
   inspection.
 - `@hops-ops/distributed/sveltekit` — Svelte stores, island SSR composition,

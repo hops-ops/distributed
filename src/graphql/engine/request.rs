@@ -246,12 +246,8 @@ impl GraphqlEngine {
         mut request: Request,
         mode: Mode,
     ) -> Result<Prepared, Response> {
-        let authority = resolve_execution_authority(&self.inner, session, &request).map_err(|()| {
-            Response::from_errors(vec![ServerError::new(
-                "GraphQL execution requires a named application surface for multi-role principals, a membership-checked role surface, or an anonymous session",
-                None,
-            )])
-        })?;
+        let authority = resolve_execution_authority(&self.inner, session, &request)
+            .map_err(AuthorityRefusal::into_response)?;
         let privilege = authority.privilege_role.clone();
         let stream = matches!(mode, Mode::Stream);
         #[cfg(any(feature = "sqlite", feature = "postgres"))]
@@ -418,6 +414,7 @@ impl GraphqlEngine {
             // identity/drift fence without claiming APQ negotiation.
             Some(operation_fingerprint(&request.query)),
         )
+        .with_user(session.user_id())
         .with_trusted_presets(trusted_presets.clone());
         let accumulator = ProtocolResponseAccumulator::new(envelope, runtime.codec.clone());
         if let Some(principal_scope) = projection_principal {

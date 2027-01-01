@@ -95,11 +95,18 @@ export type CacheIndex = {
 
 export type CachePresence<T> =
 	| { readonly present: false }
-	| { readonly present: true; readonly value: T };
+	| {
+			readonly present: true;
+			readonly value: T;
+			/** Not the server's word: a stored copy filled it in (`setUnderlay`). */
+			readonly stale?: boolean;
+	  };
 
 export type SparseRecordMeta = {
 	readonly key: RecordKey;
 	readonly incarnation: string;
+	/** An underlay holds this row too, so what is not known of it may exist. */
+	readonly copied?: boolean;
 };
 
 export type BaseRecordClock = {
@@ -237,12 +244,26 @@ export interface CacheEngine {
 	 */
 	readConfirmed<T>(selector: CacheSelector<T>): T;
 	/**
+	 * Read the base and the optimistic records over it, without what
+	 * {@link setUnderlay} fills in: all that a prediction may be computed from.
+	 */
+	readPredicted<T>(selector: CacheSelector<T>): T;
+	/**
 	 * Return the authoritative write fence for requested base indexes.
 	 * Deleted sentinels remain visible here even though CacheReader hides them.
 	 */
 	confirmedIndexFences(
 		keys: readonly IndexKey[]
 	): ReadonlyMap<IndexKey, string>;
+	/**
+	 * Show readers `under(base)` in place of the base: what the base lacks,
+	 * filled in from somewhere else. The base itself does not change, so
+	 * everything that reads or writes confirmed state (comparisons, index
+	 * maintenance, `readConfirmed`, `extract`) or computes from it
+	 * (`readPredicted`) never meets what was filled in.
+	 * `undefined` ends it.
+	 */
+	setUnderlay(under: ((base: CacheGraph) => CacheGraph) | undefined): void;
 	watch<T>(
 		selector: CacheSelector<T>,
 		listener: CacheListener<T>,
@@ -351,6 +372,8 @@ export type VisibleRecord = {
 	readonly tombstoned: boolean;
 	readonly fields: ReadonlyMap<string, CacheValue>;
 	readonly links: ReadonlyMap<string, RecordLink>;
+	/** Of a row that an underlay holds: the fields it filled in, maybe none. */
+	readonly stale?: ReadonlySet<string>;
 };
 
 /** A stored index is already in its visible shape. */

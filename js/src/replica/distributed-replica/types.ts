@@ -52,6 +52,7 @@ export type ProtocolGeneration = {
 	cacheScope: DistributedOpaqueString;
 	schemaHash: string;
 	authorizationGeneration: string;
+	user?: string;
 };
 
 export type RenderedOperation = {

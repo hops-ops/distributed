@@ -113,6 +113,39 @@ async fn post_graphql_with_role_returns_data() {
     );
 }
 
+/// Refused as a GraphQL answer, not as an HTTP status: the code is all that
+/// tells a client that keeps rows of this user from a broken server.
+#[tokio::test]
+async fn post_graphql_without_the_role_is_forbidden() {
+    let app = router(service_with_graphiql(false).await);
+    let res = app
+        .oneshot(
+            axum::http::Request::builder()
+                .method("POST")
+                .uri("/graphql")
+                .header("content-type", "application/json")
+                .header("x-user-id", "ada")
+                .header("x-roles", "guest")
+                .body(axum::body::Body::from(
+                    r#"{"query":"{ http_items { id name } }"}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), axum::http::StatusCode::OK);
+    let bytes = axum::body::to_bytes(res.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        body["errors"][0]["extensions"]["code"], "FORBIDDEN",
+        "response: {body}"
+    );
+    assert!(body["data"].is_null(), "response: {body}");
+    assert!(body.get("extensions").is_none(), "response: {body}");
+}
+
 /// harden-11: production-like env policy disables GraphiQL on the real HTTP path.
 ///
 /// Drives shipped `graphiql_enabled_from_env_vars` (same function scaffold calls via

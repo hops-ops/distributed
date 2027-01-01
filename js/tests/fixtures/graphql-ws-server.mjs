@@ -105,15 +105,22 @@ class ServerSocket {
 }
 
 /**
- * Start the endpoint. `http(body)` answers one POST (it may return a
- * promise the test resolves later); WebSockets are accepted and left to the
- * test, which reads `sockets[n].received` and calls `send`.
+ * Start the endpoint. `http(body, response)` answers one POST (it may return a
+ * promise the test resolves later, and drops the connection if it throws), and
+ * `get(request)` one GET, by its type and text; WebSockets are accepted and left
+ * to the test, which reads `sockets[n].received` and calls `send`.
  */
-export async function startGraphqlServer({ port = 0, http, notify = () => undefined }) {
+export async function startGraphqlServer({ port = 0, get, http, notify = () => undefined }) {
 	const sockets = [];
 	const connections = new Set();
 	const requests = [];
 	const server = createServer((request, response) => {
+		if (request.method === 'GET' && get !== undefined) {
+			const [type, text] = get(request);
+			response.writeHead(200, { 'content-type': type, connection: 'close' });
+			response.end(text);
+			return;
+		}
 		const chunks = [];
 		request.on('data', (chunk) => chunks.push(chunk));
 		request.on('end', async () => {
@@ -122,7 +129,7 @@ export async function startGraphqlServer({ port = 0, http, notify = () => undefi
 			notify();
 			let result;
 			try {
-				result = await http(body);
+				result = await http(body, response);
 			} catch {
 				response.destroy();
 				return;

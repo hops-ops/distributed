@@ -5,6 +5,7 @@ import {
 	createDistributedReplica,
 	createReplicaGraphqlTransport
 } from '../dist/replica/index.js';
+import { bounded } from './fixtures/fake-browser.mjs';
 import { FakeScheduler, flush } from './fixtures/game-harness.mjs';
 import { createWaiter, startGraphqlServer } from './fixtures/graphql-ws-server.mjs';
 import { scripted, Todos, wireFrame } from './fixtures/replica-todos.mjs';
@@ -196,6 +197,7 @@ test('a server restart resumes live updates over a real WebSocket without a manu
 	const transport = createReplicaGraphqlTransport({
 		getUrl: () => `http://127.0.0.1:${port}/graphql`,
 		getAuth: () => ({ userId: 'alice', role: 'user' }),
+		fetch: bounded(fetch),
 		scheduler,
 		random: () => 0
 	});

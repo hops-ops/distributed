@@ -1,12 +1,14 @@
 import type { GqlError, GraphqlVariables } from '../../types.js';
 import type { DistributedProtocolEnvelope } from '../../protocol.js';
 import { backoffDelay, type Scheduler } from '../../lib/backoff.js';
+import { GraphqlHttpError, GraphqlNetworkError } from '../../request.js';
 import type {
 	ReplicaOperationArtifact,
 	ReplicaResultEnvelope,
 	ReplicaTransport,
 	ReplicaWriteSource
 } from '../types.js';
+import type { ReplicaOfflineObserver } from '../offline-hook.js';
 import {
 	EMPTY_ERRORS,
 	LIVE_FAILURE_RETRY_BASE_MS,
@@ -16,6 +18,7 @@ import {
 import {
 	graphqlError,
 	isGraphqlFailurePayload,
+	refused,
 	replicaClientRequestExtensions,
 	stableErrors
 } from './helpers.js';
@@ -43,6 +46,14 @@ function liveErrorIsRetryable(error: unknown): boolean {
 
 type Watch = ReplicaWatchState<unknown, GraphqlVariables>;
 
+/** A request that is under way. */
+type Flight = {
+	readonly done: Promise<void>;
+	readonly controller: AbortController;
+	/** Nobody on the page asked for it: see {@link LiveCoordinator.fetch}. */
+	quiet: boolean;
+};
+
 /** Admit one transport result into the replica; returns its envelope. */
 type WriteResult = <TData, TVariables extends GraphqlVariables>(
 	artifact: ReplicaOperationArtifact<TData, TVariables>,
@@ -50,7 +61,8 @@ type WriteResult = <TData, TVariables extends GraphqlVariables>(
 	envelope: ReplicaResultEnvelope<TData>,
 	source: ReplicaWriteSource,
 	requestRevision?: string,
-	responseProjectionGeneration?: number
+	responseProjectionGeneration?: number,
+	asked?: unknown
 ) => DistributedProtocolEnvelope;
 
 /**
@@ -65,7 +77,7 @@ type WriteResult = <TData, TVariables extends GraphqlVariables>(
 export class LiveCoordinator {
 	readonly #transport: ReplicaTransport | undefined;
 	readonly #scheduler: Scheduler;
-	readonly #random: (() => number) | undefined;
+	readonly #random: () => number;
 	readonly #authority: ReplicaAuthority;
 	readonly #operations: OperationProtocols;
 	readonly #clocks: RecordClocks;
@@ -75,10 +87,10 @@ export class LiveCoordinator {
 		artifact: ReplicaOperationArtifact<unknown, GraphqlVariables>,
 		key: string
 	) => Readonly<Record<string, unknown>> | undefined;
+	readonly #offline: () => ReplicaOfflineObserver | undefined;
 	readonly #watches = new Map<string, Set<Watch>>();
 	readonly #queryStates = new Map<string, QueryState>();
-	readonly #inFlight = new Map<string, Promise<void>>();
-	readonly #inFlightAborts = new Map<string, AbortController>();
+	readonly #inFlight = new Map<string, Flight>();
 	readonly #lives = new Map<string, LiveEntry>();
 	readonly #connectionListeners = new Set<
 		(connection: ReplicaLiveConnection) => void
@@ -88,7 +100,7 @@ export class LiveCoordinator {
 	constructor(options: {
 		transport: ReplicaTransport | undefined;
 		scheduler: Scheduler;
-		random: (() => number) | undefined;
+		random: () => number;
 		authority: ReplicaAuthority;
 		operations: OperationProtocols;
 		clocks: RecordClocks;
@@ -99,6 +111,8 @@ export class LiveCoordinator {
 			artifact: ReplicaOperationArtifact<unknown, GraphqlVariables>,
 			key: string
 		) => Readonly<Record<string, unknown>> | undefined;
+		/** The offline store, if there is one. */
+		offline: () => ReplicaOfflineObserver | undefined;
 	}) {
 		this.#transport = options.transport;
 		this.#scheduler = options.scheduler;
@@ -109,6 +123,7 @@ export class LiveCoordinator {
 		this.#diagnostics = options.diagnostics;
 		this.#write = options.write;
 		this.#freshness = options.freshness;
+		this.#offline = options.offline;
 	}
 
 	addWatch(watch: Watch): void {
@@ -169,7 +184,7 @@ export class LiveCoordinator {
 	}
 
 	request(key: string): Promise<void> | undefined {
-		return this.#inFlight.get(key);
+		return this.#inFlight.get(key)?.done;
 	}
 
 	/** An operation's query state, created on first use. */
@@ -212,10 +227,9 @@ export class LiveCoordinator {
 
 	/** Abandon a collected operation: its request and its query state. */
 	forget(key: string): void {
-		const controller = this.#inFlightAborts.get(key);
+		const flight = this.#inFlight.get(key);
 		this.#inFlight.delete(key);
-		this.#inFlightAborts.delete(key);
-		controller?.abort();
+		flight?.controller.abort();
 		this.#queryStates.delete(key);
 		this.#noteConnection();
 	}
@@ -254,8 +268,7 @@ export class LiveCoordinator {
 	}
 
 	closeTransports(): void {
-		for (const controller of this.#inFlightAborts.values()) controller.abort();
-		this.#inFlightAborts.clear();
+		for (const { controller } of this.#inFlight.values()) controller.abort();
 		for (const [key, entry] of this.#lives) {
 			this.#operations.retireLive(key);
 			entry.active = false;
@@ -274,9 +287,15 @@ export class LiveCoordinator {
 		this.#transport?.disconnect?.();
 	}
 
+	/**
+	 * Ask for an operation over HTTP, unless it is up to date or being asked for.
+	 * A `quiet` request is no business of the page: its state does not tell of
+	 * it, and only an answer without errors changes anything.
+	 */
 	fetch<TData, TVariables extends GraphqlVariables>(
 		watch: ReplicaWatchState<TData, TVariables>,
-		force: boolean
+		force: boolean,
+		quiet = false
 	): Promise<void> {
 		if (!this.#transport) return Promise.resolve();
 		if (!force && watch.materialized.complete && !watch.materialized.stale) {
@@ -292,8 +311,15 @@ export class LiveCoordinator {
 			}
 			return Promise.resolve();
 		}
+		if (!force && this.#offline()?.waits(watch.key)) return Promise.resolve();
+		const state = this.state(watch.key);
 		const existing = this.#inFlight.get(watch.key);
 		if (existing) {
+			if (existing.quiet && !quiet) {
+				existing.quiet = false;
+				state.fetching = true;
+				this.emit(watch.key, false);
+			}
 			if (this.#diagnostics.enabled) {
 				this.#diagnostics.event(
 					Object.freeze({
@@ -308,10 +334,9 @@ export class LiveCoordinator {
 					})
 				);
 			}
-			return existing;
+			return existing.done;
 		}
 
-		const state = this.state(watch.key);
 		if (this.#diagnostics.enabled) {
 			this.#diagnostics.event(
 				Object.freeze({
@@ -326,8 +351,10 @@ export class LiveCoordinator {
 				})
 			);
 		}
-		state.fetching = true;
-		this.emit(watch.key, false);
+		if (!quiet) {
+			state.fetching = true;
+			this.emit(watch.key, false);
+		}
 		const operationGeneration = this.#operations.generation(watch.key);
 		const authorizationGeneration = this.#authority.sequence;
 		const projectionGeneration = this.#clocks.projectionGeneration;
@@ -340,6 +367,8 @@ export class LiveCoordinator {
 		 */
 		const requestRevision = this.#operations.allocateIndexRevision();
 		const controller = new AbortController();
+		/** Why the server has not answered, or not all of it. */
+		let cut: unknown;
 		const request = Object.freeze({
 			operation: 'query' as const,
 			operationId: watch.artifact.id,
@@ -347,11 +376,17 @@ export class LiveCoordinator {
 			variables: watch.variables,
 			artifact: watch.artifact,
 			extensions: this.#requestExtensions(watch.artifact, watch.key),
-			signal: controller.signal
+			signal: controller.signal,
+			onCut: (error: unknown) => void (cut = error)
 		});
-		let flight: Promise<void>;
-		flight = Promise.resolve()
-			.then(() => this.#transport!.fetch(request))
+		let seenBy: ReplicaOfflineObserver | undefined;
+		let asked: unknown;
+		const done = Promise.resolve(this.#offline()?.opened)
+			.then(() => {
+				seenBy = this.#offline();
+				asked = seenBy?.asked();
+				return this.#transport!.fetch(request);
+			})
 			.then((result) => {
 				if (this.#authority.sequence !== authorizationGeneration) {
 					if (this.#diagnostics.enabled) {
@@ -392,18 +427,46 @@ export class LiveCoordinator {
 					}
 					return;
 				}
+				if (
+					flight.quiet &&
+					result.extensions?.distributed !== undefined &&
+					result.errors?.length
+				) {
+					return;
+				}
 				this.#write(
 					watch.artifact,
 					watch.variables,
 					result,
 					'network',
 					requestRevision,
-					projectionGeneration
+					projectionGeneration,
+					asked
 				);
+			}, (error: unknown) => {
+				cut = error instanceof GraphqlHttpError || refused(error) ? undefined : error;
+				throw error;
 			})
 			.catch((error: unknown) => {
 				if (this.#inFlight.get(watch.key) !== flight) return;
 				if (controller.signal.aborted) return;
+				const offline = this.#offline();
+				// The store hears why there is no answer. The page is shown what it got.
+				if (cut === undefined) offline?.failed(error, watch.key);
+				// Unless the live stream has answered meanwhile, which would fence it.
+				else if (this.#operations.generation(watch.key) === operationGeneration) {
+					// It left before this store was open, and may have followed a redirect to
+					// a sign-in page, which looks the same. So it is sent once more, in its
+					// turn if it waits for one.
+					const unseen = offline !== seenBy && cut instanceof GraphqlNetworkError;
+					const again = unseen && !offline?.waits(watch.key);
+					offline?.unanswered(unseen ? undefined : cut, watch.key);
+					if (again) {
+						this.#inFlight.delete(watch.key);
+						return this.fetch(watch, true, flight.quiet);
+					}
+				}
+				if (flight.quiet) return;
 				// The reopen owns recovery: it refreshes again once it is back.
 				if (state.live === 'reconnecting') return;
 				state.errors = stableErrors(state.errors, [graphqlError(error)]);
@@ -411,13 +474,12 @@ export class LiveCoordinator {
 			.finally(() => {
 				if (this.#inFlight.get(watch.key) !== flight) return;
 				this.#inFlight.delete(watch.key);
-				this.#inFlightAborts.delete(watch.key);
 				state.fetching = false;
 				this.emit(watch.key, false);
 			});
+		const flight: Flight = { done, controller, quiet };
 		this.#inFlight.set(watch.key, flight);
-		this.#inFlightAborts.set(watch.key, controller);
-		return flight;
+		return done;
 	}
 
 	retainLive<TData, TVariables extends GraphqlVariables>(
@@ -441,6 +503,20 @@ export class LiveCoordinator {
 			startRevision: this.#operations.allocateIndexRevision()
 		};
 		this.#lives.set(watch.key, entry);
+		const offline = this.#offline();
+		if (offline === undefined) return this.#openLive(watch, entry);
+		void offline.opened.then(() => {
+			if (entry.active) this.#openLive(watch, entry);
+		});
+	}
+
+	#openLive<TData, TVariables extends GraphqlVariables>(
+		watch: ReplicaWatchState<TData, TVariables>,
+		entry: LiveEntry
+	): void {
+		if (!watch.artifact.live || !this.#transport?.subscribe) return;
+		const state = this.state(watch.key);
+		const asked = this.#offline()?.asked();
 		const resume = this.#operations.resumeCursors(watch.key);
 		try {
 			const unsubscribe = this.#transport.subscribe(
@@ -517,7 +593,8 @@ export class LiveCoordinator {
 								result,
 								'live',
 								undefined,
-								projectionGeneration
+								projectionGeneration,
+								asked
 							);
 							// Accepted without a snapshot, an error-only frame is the
 							// receipt-only failure frame: it admitted nothing.
@@ -539,6 +616,7 @@ export class LiveCoordinator {
 							entry.failures = undefined;
 							if (reconnected) this.emit(watch.key, false);
 						} catch (error) {
+							this.#offline()?.failed(error);
 							state.live = 'error';
 							state.errors = stableErrors(state.errors, [graphqlError(error)]);
 							this.emit(watch.key, false);
@@ -563,6 +641,7 @@ export class LiveCoordinator {
 							this.#failLive(watch, entry, undefined);
 							return;
 						}
+						this.#offline()?.failed(error);
 						this.#operations.retireLive(watch.key);
 						entry.active = false;
 						this.#lives.delete(watch.key);
@@ -629,7 +708,7 @@ export class LiveCoordinator {
 		const supersededFlight =
 			entry.operationGeneration === undefined
 				? undefined
-				: this.#inFlight.get(watch.key);
+				: this.request(watch.key);
 		const refresh = (): void => {
 			if (
 				this.#authority.sequence !== authorizationGeneration ||
@@ -656,6 +735,30 @@ export class LiveCoordinator {
 		} else {
 			void supersededFlight.then(refresh, refresh);
 		}
+	}
+
+	/**
+	 * Have an operation answered to a request that is sent now, quietly. Its live
+	 * stream begins anew too: the one before would go on answering to the request
+	 * that opened it, and overtake this one with every frame.
+	 */
+	askAnew(watch: Watch): void {
+		void this.fetch(watch, true, true);
+		if (this.streaming(watch.key)) this.restartLive(watch.key);
+	}
+
+	/** Begin every live stream anew, on a connection that begins after this call. */
+	reconnect(): void {
+		this.#transport?.newConnection?.();
+		for (const [key, { active }] of [...this.#lives]) if (active) this.restartLive(key);
+	}
+
+	onAnswer(answered: () => void): () => void {
+		if (this.#transport === undefined) return () => undefined;
+		if (this.#transport.onAnswer === undefined) {
+			throw new TypeError('openOffline requires a transport with onAnswer');
+		}
+		return this.#transport.onAnswer(answered);
 	}
 
 	restartLive(key: string): void {
@@ -751,7 +854,7 @@ export class LiveCoordinator {
 			baseMs: LIVE_FAILURE_RETRY_BASE_MS,
 			maxMs: LIVE_FAILURE_RETRY_MAX_MS,
 			jitter: LIVE_FAILURE_RETRY_JITTER,
-			...(this.#random === undefined ? {} : { random: this.#random })
+			random: this.#random
 		});
 		entry.retry = this.#scheduler.setTimeout(() => {
 			entry.retry = undefined;
@@ -793,7 +896,7 @@ export class LiveCoordinator {
 			);
 			if (watch !== undefined) void this.fetch(watch, true);
 		};
-		const running = this.#inFlight.get(key);
+		const running = this.request(key);
 		if (running === undefined) {
 			refresh();
 		} else {

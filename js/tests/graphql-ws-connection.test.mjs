@@ -403,3 +403,85 @@ test('without a renewal hook a refusal is outlived only when the credential sour
 	await flush();
 	assert.equal(first.events[0].error.retryable, true);
 });
+
+test('who subscribes after `newConnection` gets a new socket, and who has one keeps it', async () => {
+	const { connection, scheduler, sockets, subscribe } = harness();
+	const before = subscribe('subscription A { a }');
+	await flush();
+	sockets[0].accept();
+	connection.newConnection();
+	const [after, beside] = [subscribe('subscription B { b }'), subscribe('subscription C { c }')];
+	await flush();
+	assert.equal(sockets.length, 2);
+	sockets[1].accept();
+	assert.deepEqual(
+		sockets.map((socket) => socket.subscribed().map(({ payload }) => payload.query[13])),
+		[['A'], ['B', 'C']]
+	);
+	sockets[0].message({ type: 'next', id: '1', payload: { data: { a: 1 } } });
+	assert.deepEqual(before.events, [{ next: { data: { a: 1 } } }]);
+	// The one before closes with its last subscription, and all with the session.
+	before.stop();
+	await scheduler.advance(1_000);
+	assert.deepEqual(sockets.map(({ closeCount }) => closeCount), [1, 0]);
+	subscribe('subscription D { d }');
+	await flush();
+	assert.equal(sockets.length, 2);
+	connection.newConnection();
+	const last = subscribe('subscription E { e }');
+	await flush();
+	sockets[2].accept();
+	connection.disconnect();
+	await flush();
+	assert.deepEqual(sockets.map(({ closeCount }) => closeCount), [1, 1, 1]);
+	for (const { events } of [after, beside, last]) assert.equal(events[0].error.retryable, true);
+});
+
+test('one whose credential is still being read then gets the new socket too', async () => {
+	const credential = Promise.withResolvers();
+	const { connection, sockets, subscribe } = harness({ getAuth: () => credential.promise });
+	subscribe('subscription A { a }');
+	await flush();
+	connection.newConnection();
+	credential.resolve({});
+	await flush();
+	subscribe('subscription B { b }');
+	await flush();
+	assert.equal(sockets.length, 1);
+	sockets[0].accept();
+	assert.equal(sockets[0].subscribed().length, 2);
+});
+
+test('the server has answered when its message or close arrives, before anything is done about it', async () => {
+	const heardOf = async (happens, accepted = true) => {
+		let heard = 0;
+		const { sockets, subscribe } = harness({
+			onAnswer: () => (heard += 1),
+			// Somebody is to sign in again.
+			renewAuth: () => new Promise(() => undefined)
+		});
+		subscribe();
+		await flush();
+		assert.equal(heard, 0, 'it has only been dialled');
+		if (accepted) sockets[0].accept();
+		const before = heard;
+		happens(sockets[0]);
+		return heard - before;
+	};
+	assert.equal(await heardOf((socket) => socket.accept(), false), 1, 'the acknowledgement');
+	for (const message of [
+		{ type: 'next', id: '1', payload: { data: { a: 1 } } },
+		{ type: 'error', id: '1', payload: [{ message: 'no', extensions: { code: 'LIVE_RESET_REQUIRED' } }] },
+		{ type: 'error', id: '1', payload: [{ message: 'no' }] },
+		{ type: 'connection_error', payload: { message: 'no' } }
+	]) {
+		assert.equal(await heardOf((socket) => socket.message(message)), 1, JSON.stringify(message));
+	}
+	for (const code of [1000, 1001, 1005, 1011, 1013, 4401, 4403, 4408]) {
+		assert.equal(await heardOf((socket) => socket.drop(code)), 1, `${code}`);
+	}
+	assert.equal(await heardOf((socket) => socket.drop(4401), false), 1, 'instead of opening');
+	assert.equal(await heardOf((socket) => socket.drop(1006)), 0, 'the network was lost');
+	assert.equal(await heardOf((socket) => socket.drop(1006), false), 0, 'there was none');
+	assert.equal(await heardOf((socket) => socket.onclose({}), false), 0, 'and a double that says nothing');
+});

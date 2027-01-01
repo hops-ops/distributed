@@ -36,12 +36,13 @@ envelope.
 So a row that a thousand signed-in users watch costs one execution, unless a
 policy compares it with a claim in which they differ. What they share is the
 result and what the store says of it: revisions, positions and the replay. No
-token leaves its cache scope. Each subscriber's envelope has the tokens of its
-own scope, issued once per frame for all who have that scope (one person in two
-tabs, or anonymous clients with the same claims) and kept only until each of
-these has come for the frame, passed it over or left, and the cursors that a client
-presents are verified under the cache scope of that client, in the read it opens
-with. Cursors of somebody else reset the one who presents them and move nobody.
+token leaves its cache scope. Each subscriber's envelope names its own user, if
+the session has one, and has the tokens of its own scope, issued once per frame
+for all who have that scope (one person in two tabs, or anonymous clients with
+the same claims) and kept only until each of these has come for the frame,
+passed it over or left, and the cursors that a client presents are verified
+under the cache scope of that client, in the read it opens with. Cursors of
+somebody else reset the one who presents them and move nobody.
 
 A subscriber whose cursors are not where a frame replays from (it joined
 between frames, or skipped one while slow) catches up with one read of its
@@ -274,8 +275,9 @@ its `extensions.distributed` has only `protocolVersion` and `difference`:
 | `change` | what changed in the value of the root field, and in the revisions of its rows; absent when only the members below did |
 | `records`, `indexes`, `observations` | those of the complete frame: the records without a `path`, the positions, and the commands whose effects the frame includes; absent when empty |
 
-Everything else is as in the last complete frame, except that `live.cursors`
-is the `resume` of each index and `live.reset` is `false` in `resumable` mode.
+Everything else, the `user` too, is as in the last complete frame, except that
+`live.cursors` is the `resume` of each index and `live.reset` is `false` in
+`resumable` mode.
 
 A change is one of three:
 
@@ -383,9 +385,9 @@ metadata to the failure frame. A failure frame has:
 - a nonempty `errors` array, where each entry is an object with a string
   `message`;
 - a valid base `extensions.distributed` envelope (`protocolVersion`,
-  `schemaHash`, `authorizationGeneration`, `cacheScope`, `operation`, and
-  `trustedPresets` when the surface has any), with no `snapshot`, `live` or
-  `command`.
+  `schemaHash`, `authorizationGeneration`, `cacheScope`, `operation`, `user`
+  when the session names one, and `trustedPresets` when the surface has any),
+  with no `snapshot`, `live` or `command`.
 
 The client checks the envelope's binding, schema, operation and authorization
 generation in the same way as for any other response. The failure frame then
@@ -429,7 +431,9 @@ credential. Ending a session that cannot be renewed (sending the user to sign
 in) is the application's, in its `renew()`. A read still refused ends with
 `extensions.code` `UNAUTHENTICATED`, as a socket closed 4401 does (`FORBIDDEN`
 for 403 and 4403): a non-2xx HTTP answer is classified by its status and never
-read as a protocol envelope. A SvelteKit server render renews the same way
+read as a protocol envelope. A session without the role the client's surface
+asks for is answered 200 with the code `FORBIDDEN` and no envelope, over HTTP
+and in a live frame; the client takes that for a 403. A SvelteKit server render renews the same way
 through `createDistributedSvelteKitServer`'s `renew(event)`, per request, and
 rejects its `load` with a 401 `GraphqlHttpError` when that fails (see
 `js/README.md`).
