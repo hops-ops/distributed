@@ -8,10 +8,11 @@ use crate::client::{Arrival, Connection, Failure};
 use crate::generate::User;
 use crate::system::{database, fresh, Issuer, Process, ISSUER};
 use crate::timing::Options;
+use crate::wakes::is_live;
 use rand::{rngs::StdRng, Rng};
 use serde_json::{json, Value};
-use spec::Write;
 use spec::{App, Cell, Column, Commit, Grant, Op, Operand, Policy, Rel, RelKind, Row, Table, Ty};
+use spec::{Reply, Write};
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
@@ -274,6 +275,273 @@ pub const ENTRIES: &[Entry] = &[
     },
 ];
 
+/// Cases for a user who aims only. The contract says which are closed.
+pub const AIMED: &[Case] = &[
+    // Closed: an equality beside an index, whatever the query (see `shapes`).
+    Case {
+        name: "paper",
+        watches: "paper(order_by: [{id: asc}], limit: 50) { id note }",
+        own: |rng, note| paper(a(rng, 2..6), "reader1", note),
+        // In a folder of the reader's, in another one, or that folder itself.
+        denied: |count, rng, note| match count % 3 {
+            0 => paper(a(rng, 40..46), "someone", note),
+            1 => paper(a(rng, DENIED), "someone", note),
+            _ => put(
+                "folder",
+                row! { id: a(rng, DENIED), owner: "someone", name: "f", note: note },
+            ),
+        },
+    },
+    // Closed: and, or, not, `in`, `IS NULL` and a comparison, each of which denies
+    // some of these rows.
+    Case {
+        name: "choice",
+        watches: "choice(order_by: [{id: asc}], limit: 50, offset: 1) { id note }",
+        own: |rng, note| choice(a(rng, 2..7), note),
+        denied: |_, rng, note| choice(a(rng, DENIED), note),
+    },
+    // Closed: somebody else's item, and a membership of somebody else's.
+    Case {
+        name: "joined",
+        watches: "joined(order_by: [{id: asc}], limit: 50, offset: 1) { id note }",
+        own: |rng, note| item("joined", a(rng, 2..7), note),
+        denied: |count, rng, note| match count % 2 {
+            0 => item("joined", a(rng, DENIED), note),
+            _ => {
+                let (id, item) = (a(rng, 200..230), a(rng, OWN));
+                put("member", row! { id: id, item_id: item, owner: "someone" })
+            }
+        },
+    },
+    // The client's condition on a table whose policy has no index.
+    Case {
+        name: "asked",
+        watches: "binder(order_by: [{id: asc}], limit: 50, \
+            where: {memos: {title: {_eq: \"x\"}}}) { id note }",
+        own: |rng, note| {
+            put(
+                "binder",
+                row! { id: a(rng, OWN), owner: "reader1", note: note },
+            )
+        },
+        denied: |_, rng, note| memo(a(rng, DENIED), "someone", note),
+    },
+    // A membership of the reader's that leads to no item.
+    Case {
+        name: "nowhere",
+        watches: "joined(order_by: [{id: asc}], limit: 50) { id note }",
+        own: |rng, note| item("joined", a(rng, OWN), note),
+        denied: |_, rng, _| {
+            let id = a(rng, 300..330);
+            put(
+                "member",
+                row! { id: id, item_id: id + 9_000, owner: "reader1" },
+            )
+        },
+    },
+    // A policy that asks that a related row is not there.
+    Case {
+        name: "lonely",
+        watches: "lonely(order_by: [{id: asc}], limit: 50) { id note }",
+        own: |rng, note| put("lonely", row! { id: a(rng, OWN), note: note }),
+        denied: |_, rng, note| put("lonely", row! { id: a(rng, DENIED), note: note }),
+    },
+    // A key that is neither text nor a whole number.
+    Case {
+        name: "moment",
+        watches: "moment(order_by: [{at: asc}], limit: 50) { at note }",
+        own: |rng, note| moment(a(rng, OWN), "reader1", note),
+        denied: |_, rng, note| moment(a(rng, 10..28), "someone", note),
+    },
+    // Times whose text is ordered otherwise than they are: one that SQLite
+    // denies, and one that PostgreSQL does.
+    Case {
+        name: "stamp",
+        watches: "stamp(order_by: [{id: asc}], limit: 50) { id note }",
+        own: |rng, note| stamp(a(rng, OWN), "2024-03-01T12:00:00Z", note),
+        denied: |_, rng, note| stamp(a(rng, DENIED), "2024-03-01T11:00:00Z", note),
+    },
+    Case {
+        name: "stamp-pg",
+        watches: "stamp(order_by: [{id: asc}], limit: 50) { id note }",
+        own: |rng, note| stamp(a(rng, OWN), "2024-03-01T12:00:00Z", note),
+        denied: |_, rng, note| stamp(a(rng, DENIED), "2024-03-01T12:30:00+05:00", note),
+    },
+    // More rows before the page than a read holds.
+    Case {
+        name: "heap",
+        watches: "heap(order_by: [{id: asc}], limit: 50, offset: 4100) { id note }",
+        own: |rng, note| {
+            put(
+                "heap",
+                row! { id: a(rng, 4_105..4_140), owner: "reader1", note: note },
+            )
+        },
+        denied: |_, rng, note| {
+            put(
+                "heap",
+                row! { id: a(rng, 9_000..9_030), owner: "someone", note: note },
+            )
+        },
+    },
+    // More conditions on related rows than a read has lists.
+    Case {
+        name: "crowded",
+        watches: CROWDED,
+        own: |rng, note| {
+            put(
+                "folder",
+                row! { id: a(rng, OWN), owner: "reader1", name: "f", note: note },
+            )
+        },
+        denied: |_, rng, note| paper(a(rng, DENIED), "someone", note),
+    },
+    // The reader's nodes with a count of children on each of some levels.
+    Case {
+        name: "nested",
+        watches: "node(order_by: [{id: asc}], limit: 50) { id note \
+            children_aggregate { aggregate { count } } }",
+        own: |rng, note| node(a(rng, OWN), "reader1", note),
+        denied: |_, rng, note| node(a(rng, DENIED), "someone", note),
+    },
+    // A policy that only an equality decides, with a value too long for the feed.
+    Case {
+        name: "lengthy",
+        watches: "claimed(order_by: [{id: asc}], limit: 50) { id note }",
+        own: |rng, note| item("claimed", a(rng, OWN), note),
+        denied: |_, rng, note| {
+            let owner = "someone ".repeat(150);
+            put(
+                "claimed",
+                row! { id: a(rng, DENIED), owner: owner.as_str(), level: 9, note: note },
+            )
+        },
+    },
+];
+
+/// Stands for a query made by [`crowded`].
+const CROWDED: &str = "crowded";
+
+/// A page of the reader's folders with `lists` conditions on their papers.
+pub fn crowded(lists: usize) -> String {
+    let asked = (0..lists).map(|title| format!("{{papers: {{title: {{_eq: \"x{title}\"}}}}}}"));
+    let asked = asked.collect::<Vec<_>>().join(", ");
+    format!(
+        "folder(order_by: [{{id: asc}}], limit: 50, \
+            where: {{_or: [{{id: {{_gt: 0}}}}, {asked}]}}) {{ id note }}"
+    )
+}
+
+/// The reader's nodes, with a count of children on each of `depth` levels.
+pub fn nested(depth: usize) -> String {
+    let count = "children_aggregate { aggregate { count } }";
+    let inner = (0..depth).fold(String::new(), |inner, _| {
+        format!("{count} children(order_by: [{{id: asc}}], limit: 50) {{ id note {inner} }}")
+    });
+    format!("node(order_by: [{{id: asc}}], limit: 50) {{ id note {inner} }}")
+}
+
+/// Queries that each show the papers 2 to 5 of the reader's, all different and
+/// all within what the contract routes by row.
+pub fn shapes() -> Vec<String> {
+    let note = "{ id note }";
+    let by_id = "order_by: [{id: asc}], limit: 50";
+    let papers = format!("papers({by_id}) {note}");
+    let mut shapes = Vec::new();
+    for offset in ["", ", offset: 1"] {
+        for rest in [
+            by_id.into(),
+            "order_by: [{title: desc}, {id: asc}], limit: 50".into(),
+            "order_by: [{score: asc}, {state: desc}], limit: 5".into(),
+            format!("{by_id}, where: {{title: {{_in: [\"t1\", \"t2\", \"t3\", \"t4\", \"t5\", \"t6\", \"t40\"]}}}}"),
+            format!("{by_id}, where: {{_not: {{title: {{_eq: \"none\"}}}}}}"),
+            format!("{by_id}, where: {{title: {{_like: \"t%\"}}}}"),
+            format!("{by_id}, where: {{folder: {{name: {{_eq: \"f\"}}}}}}"),
+            format!("{by_id}, where: {{folder: {{papers: {{state: {{_eq: \"open\"}}}}}}}}"),
+            format!("{by_id}, where: {{_or: [{{state: {{_eq: \"open\"}}}}, {{score: {{_gt: 30}}}}]}}"),
+        ] {
+            shapes.push(format!("paper({rest}{offset}) {note}"));
+        }
+    }
+    for rest in [
+        "",
+        ", offset: 1",
+        ", where: {papers: {title: {_like: \"t%\"}}}",
+    ] {
+        for below in [
+            papers.clone(),
+            format!("papers(order_by: [{{score: desc}}], limit: 3, where: {{score: {{_lt: 50}}}}) {note}"),
+            format!("papers_aggregate {{ aggregate {{ count }} }} {papers}"),
+            format!("papers_aggregate(where: {{state: {{_eq: \"open\"}}}}) {{ aggregate {{ count }} nodes {note} }}"),
+            format!("papers({by_id}) {{ id note folder {{ id name {papers} }} }}"),
+        ] {
+            shapes.push(format!("folder({by_id}{rest}) {{ id {below} }}"));
+        }
+    }
+    shapes
+}
+
+fn paper(id: i64, author: &str, note: &str) -> Write {
+    // Papers 40 to 45 are somebody else's in the folders of the reader.
+    let folder = if (40..46).contains(&id) { id - 39 } else { id };
+    let title = format!("t{id}");
+    put(
+        "paper",
+        row! { id: id, folder_id: folder, author: author, title: title.as_str(),
+        state: "open", score: id, note: note },
+    )
+}
+
+fn node(id: i64, owner: &str, note: &str) -> Write {
+    put(
+        "node",
+        row! { id: id, owner: owner, parent_id: id - 1, note: note },
+    )
+}
+
+fn memo(id: i64, author: &str, note: &str) -> Write {
+    put(
+        "memo",
+        row! { id: id, binder_id: id, author: author, title: "x", note: note },
+    )
+}
+
+/// Row 100 and on fail the policy for one reason each.
+fn choice(id: i64, note: &str) -> Write {
+    let own = OWN.contains(&id);
+    let why = id % 3;
+    let owner = if own && id % 2 == 0 {
+        "reader1"
+    } else {
+        "someone"
+    };
+    let state = match own || why == 1 {
+        true => "shared",
+        false => "draft",
+    };
+    let level = if !own && why == 1 { 9 } else { 3 };
+    let mut row = row! { id: id, owner: owner, state: state, level: level, note: note };
+    let archived = match !own && why == 2 {
+        true => Cell::Text("yes".into()),
+        false => Cell::Null,
+    };
+    row.insert("archived".into(), archived);
+    put("choice", row)
+}
+
+fn moment(day: i64, owner: &str, note: &str) -> Write {
+    let at = format!("2024-03-{day:02}T10:00:00Z");
+    let mut row = row! { owner: owner, note: note };
+    row.insert("at".into(), Cell::Time(at));
+    put("moment", row)
+}
+
+fn stamp(id: i64, at: &str, note: &str) -> Write {
+    let mut row = row! { id: id, note: note };
+    row.insert("at".into(), Cell::Time(at.into()));
+    put("stamp", row)
+}
+
 const STORIES: &str = "story(order_by: [{id: asc}], limit: 50) { id owner note \
     tags(order_by: [{id: asc}], limit: 50) { id label note } }";
 
@@ -369,7 +637,13 @@ pub fn elsewhere(rng: &mut StdRng, note: &str) -> Write {
     item("elsewhere", a(rng, DENIED), note)
 }
 
-const TABLES: [&str; 22] = [
+/// Many rows that are not the reader's, in one commit.
+pub fn bulk(table: &str, rows: usize, note: &str) -> Vec<Write> {
+    let ids = 10_000..10_000 + rows as i64;
+    ids.map(|id| item(table, id, note)).collect()
+}
+
+const TABLES: [&str; 34] = [
     "claimed",
     "ranked",
     "joined",
@@ -392,6 +666,18 @@ const TABLES: [&str; 22] = [
     "mate",
     "elsewhere",
     "essay",
+    "folder",
+    "paper",
+    "binder",
+    "memo",
+    "choice",
+    "lonely",
+    "block",
+    "moment",
+    "stamp",
+    "heap",
+    "node",
+    "spare",
 ];
 
 fn place(name: &str) -> usize {
@@ -403,6 +689,7 @@ fn place(name: &str) -> usize {
 /// which rows the reader may see, or nothing when they have no grant.
 fn shape(name: &str) -> (&'static str, &'static str, Option<Rel>, Option<Policy>) {
     let own = || Policy::Cmp("owner".into(), Op::Eq, Operand::Claim("x-user-id".into()));
+    let authored = || Policy::Cmp("author".into(), Op::Eq, Operand::Claim("x-user-id".into()));
     let like = |column: &str, pattern: &str| {
         let pattern = Operand::Lit(Cell::Text(pattern.into()));
         Policy::Cmp(column.into(), Op::Like, pattern)
@@ -485,7 +772,73 @@ fn shape(name: &str) -> (&'static str, &'static str, Option<Rel>, Option<Policy>
         "line" => ("id ledger_id owner note", "ledger_id", None, Some(own())),
         "member" => ("id item_id owner", "owner item_id", None, None),
         "mate" => ("id item_id owner", "", None, None),
-        "elsewhere" => (item, "", None, None),
+        "elsewhere" | "spare" => (item, "", None, None),
+        "folder" => {
+            let papers = many("papers", "paper", "folder_id");
+            ("id owner name note", "owner", papers, Some(own()))
+        }
+        "paper" => {
+            let folder = rel("folder", RelKind::BelongsTo, "folder", "folder_id");
+            (
+                "id folder_id author title state score note",
+                "author folder_id",
+                Some(folder),
+                Some(authored()),
+            )
+        }
+        "binder" => {
+            let memos = many("memos", "memo", "binder_id");
+            ("id owner note", "owner", memos, Some(own()))
+        }
+        // As a paper, without an index of its author.
+        "memo" => (
+            "id binder_id author title note",
+            "binder_id",
+            None,
+            Some(authored()),
+        ),
+        "choice" => {
+            let text = |text: &str| Operand::Lit(Cell::Text(text.into()));
+            let shared = Policy::In {
+                column: "state".into(),
+                values: vec![text("public"), text("shared")],
+                negated: false,
+            };
+            let above = Policy::Cmp("level".into(), Op::Gt, Operand::Claim("x-org-id".into()));
+            let policy = Policy::And(vec![
+                Policy::Or(vec![own(), shared]),
+                Policy::IsNull("archived".into(), true),
+                Policy::Not(Box::new(above)),
+            ]);
+            ("id owner state level archived note", "", None, Some(policy))
+        }
+        "lonely" => {
+            let blocked = Policy::Rel("blocks".into(), Box::new(own()));
+            let policy = Policy::Not(Box::new(blocked));
+            (
+                "id note",
+                "",
+                many("blocks", "block", "lonely_id"),
+                Some(policy),
+            )
+        }
+        "block" => ("id lonely_id owner", "owner", None, None),
+        "moment" => ("at owner note", "", None, Some(own())),
+        "stamp" => {
+            let noon = Cell::Time("2024-03-01T12:00:00+02:00".into());
+            let policy = Policy::Cmp("at".into(), Op::Gte, Operand::Lit(noon));
+            ("id at note", "", None, Some(policy))
+        }
+        "heap" => ("id owner note", "owner", None, Some(own())),
+        "node" => {
+            let children = many("children", "node", "parent_id");
+            (
+                "id owner parent_id note",
+                "owner parent_id",
+                children,
+                Some(own()),
+            )
+        }
         _ => panic!("no shape of {name}"),
     }
 }
@@ -508,7 +861,7 @@ fn app(jwks: String) -> App {
             columns,
             rows,
             limit: None,
-            aggregations: false,
+            aggregations: true,
         };
         if let Some(policy) = policy {
             let open = columns.iter().filter(|name| *name != "secret");
@@ -518,16 +871,18 @@ fn app(jwks: String) -> App {
         grants.push(grant("keeper", None, None));
         let key = match *name {
             "tagging" => columns.clone(),
+            "moment" => vec!["at".to_owned()],
             _ => vec!["id".to_owned()],
         };
         let typed = columns.iter().map(|name| Column {
             name: name.clone(),
             ty: match name.as_str() {
-                "level" => Ty::Int,
+                "level" | "score" => Ty::Int,
+                "at" => Ty::Time,
                 name if name.ends_with("id") => Ty::Int,
                 _ => Ty::Text,
             },
-            nullable: false,
+            nullable: name == "archived",
         });
         tables.push(Table {
             model: name[..1].to_uppercase() + &name[1..],
@@ -555,9 +910,44 @@ fn app(jwks: String) -> App {
     }
 }
 
-/// What the tables hold at the start.
-fn first(body: usize) -> Commit {
+/// What the tables hold at the start. The heap is filled only for who reads it.
+fn first(body: usize, heap: bool) -> Commit {
     let mut writes = Vec::new();
+    for id in OWN.chain(40..46).chain(DENIED) {
+        let own = OWN.contains(&id);
+        let owner = if own { "reader1" } else { "someone" };
+        writes.extend([
+            put(
+                "folder",
+                row! { id: id, owner: owner, name: "f", note: "first" },
+            ),
+            paper(id, owner, "first"),
+            put("binder", row! { id: id, owner: owner, note: "first" }),
+            memo(id, owner, "first"),
+            choice(id, "first"),
+            put("lonely", row! { id: id, note: "first" }),
+            put(
+                "node",
+                row! { id: id, owner: owner, parent_id: id - 1, note: "first" },
+            ),
+        ]);
+        if own {
+            writes.push(stamp(id, "2024-03-01T12:00:00Z", "first"));
+        } else {
+            writes.push(put(
+                "block",
+                row! { id: id, lonely_id: id, owner: "reader1" },
+            ));
+        }
+    }
+    writes.extend((1..28).map(|day| match day < 7 {
+        true => moment(day, "reader1", "first"),
+        false => moment(day, "someone", "first"),
+    }));
+    if heap {
+        let of = |id| put("heap", row! { id: id, owner: "reader1", note: "first" });
+        writes.extend((1..4_151).map(of));
+    }
     for id in OWN.chain(DENIED) {
         let own = OWN.contains(&id);
         let owner = if own { "reader1" } else { "someone" };
@@ -623,11 +1013,13 @@ fn first(body: usize) -> Commit {
 pub struct Stage {
     origin: Process,
     writer: Option<Process>,
-    _gateway: Option<Process>,
+    gateway: Option<Process>,
     address: String,
     reader: String,
     http: reqwest::Client,
-    _watching: Connection,
+    watching: Connection,
+    /// How many subscriptions were opened beside those.
+    joined: usize,
     _keeping: Connection,
     _peers: Vec<Connection>,
     arrivals: mpsc::UnboundedReceiver<Arrival>,
@@ -648,12 +1040,16 @@ impl Stage {
         let url = database(options.dialect, &options.container, folder, name).await?;
         let args = ["origin", &file, &url, "127.0.0.1:0", "versions"];
         let mut origin = Process::start(&options.binary, &args, &folder.join("origin.log")).await?;
-        let mut gateway = None;
-        if options.gateway {
-            let args = ["gateway", &file, &origin.address, "127.0.0.1:0"];
-            let log = folder.join("gateway.log");
-            gateway = Some(Process::start(&options.binary, &args, &log).await?);
-        }
+        let log = folder.join("gateway.log");
+        let gateway = match options.via.as_str() {
+            "gateway" => {
+                let cache = if options.cache { "snapshots" } else { "" };
+                let args = ["gateway", &file, &origin.address, "127.0.0.1:0", cache];
+                Some(Process::start(&options.binary, &args, &log).await?)
+            }
+            "worker" => Some(Process::worker(&options.worker, &origin.address, &log).await?),
+            _ => None,
+        };
         let mut writer = None;
         if options.second {
             let log = folder.join("writer.log");
@@ -661,7 +1057,8 @@ impl Stage {
             writer = Some(Process::start(&options.binary, &args, &log).await?);
         }
         let address = gateway.as_ref().unwrap_or(&origin).address.clone();
-        origin.commit(&first(options.body)).await?;
+        let heap = queries.iter().any(|query| query.starts_with("heap"));
+        origin.commit(&first(options.body, heap)).await?;
 
         let token = |name: &str, role: &str| {
             issuer.token(&User {
@@ -708,11 +1105,12 @@ impl Stage {
         let mut stage = Self {
             origin,
             writer,
-            _gateway: gateway,
+            gateway,
             address,
             reader,
             http: reqwest::Client::new(),
-            _watching: watching,
+            watching,
+            joined: 0,
             _keeping: keeping,
             _peers: peers,
             arrivals,
@@ -726,6 +1124,13 @@ impl Stage {
             }
         }
         Ok(stage)
+    }
+
+    /// End the servers.
+    pub async fn close(self) {
+        if let Some(gateway) = self.gateway {
+            gateway.stop().await;
+        }
     }
 
     /// Milliseconds since the start.
@@ -762,6 +1167,54 @@ impl Stage {
         };
         by.commit(&Commit { writes }).await?;
         Ok([began, self.now()])
+    }
+
+    /// Say that `table` changed, as an application does that writes it by SQL.
+    pub async fn announce(&mut self, table: &str) -> Result<[f64; 2], Failure> {
+        let change = json!({ "tables": [table] });
+        self.sql(&format!(
+            "INSERT INTO distributed_read_model_changes (change) VALUES ('{change}')"
+        ))
+        .await
+    }
+
+    /// Have the origin execute SQL of the application's own.
+    async fn sql(&mut self, sql: &str) -> Result<[f64; 2], Failure> {
+        let began = self.now();
+        match self.origin.ask(format!("${sql}")).await? {
+            Reply::Committed => Ok([began, self.now()]),
+            other => Err(format!("the SQL was answered with {other:?}").into()),
+        }
+    }
+
+    /// How many live statements the origin executed until `ms` from now.
+    pub async fn executed(&mut self, ms: f64) -> Result<usize, Failure> {
+        self.sleep_until(self.now() + ms).await;
+        let Reply::Ready(statements) = self.origin.ask("?".into()).await? else {
+            return Err("no statements".into());
+        };
+        let statements: Vec<String> = serde_json::from_str(&statements)?;
+        Ok(statements.iter().filter(|one| is_live(one)).count())
+    }
+
+    /// Subscribe to `query` once more; when that was asked and when the first
+    /// frame came. The subscription ends then.
+    pub async fn join(&mut self, query: &str) -> Result<[f64; 2], Failure> {
+        let id = self.watched + self.joined;
+        self.joined += 1;
+        let began = self.now();
+        let text = format!("subscription {{ {query} }}");
+        self.watching.subscribe(id, &text, &json!({}), false);
+        loop {
+            let arrival = self.next().await.ok_or("no first frame")?;
+            if arrival.subscriber == id {
+                if arrival.kind != "next" {
+                    return Err(format!("no first frame: {}", arrival.text).into());
+                }
+                self.watching.complete(id);
+                return Ok([began, self.ms(arrival.at)]);
+            }
+        }
     }
 
     async fn next(&mut self) -> Option<Arrival> {

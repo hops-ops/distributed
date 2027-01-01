@@ -5,20 +5,24 @@
 //! - `subject origin <app.json> <database> <address> [versions]` serves GraphQL;
 //! - `subject writer <app.json> <database>` only commits, as a second process
 //!   of the same application;
-//! - `subject gateway <app.json> <origin url> <address>` is a native gateway in
-//!   front;
+//! - `subject gateway <app.json> <origin url> <address> [snapshots]` is a native
+//!   gateway in front, which may keep the answers to queries;
 //! - `subject sdl <app.json> <database>` prints each role's schema.
 //!
 //! The first two take commits from stdin, a JSON line each, and answer on
-//! stdout. Every one of them ends with its stdin, so none outlives the checker.
+//! stdout. A line that starts with `$` is SQL for the database, and `?` asks for
+//! the statements that this process had it execute since it was last asked (see
+//! [`statements`]). Every process ends with its stdin, so none outlives the
+//! checker.
 
 mod gateway;
 mod models;
 mod projector;
+mod statements;
 
 use distributed::bus::InMemoryBus;
 use distributed::graphql::delivery::GatewayVersionStore;
-use distributed::graphql::{GraphqlEngine, IdentityConfig, OidcConfig};
+use distributed::graphql::{GraphqlEngine, GraphqlPool, IdentityConfig, OidcConfig};
 use distributed::microsvc::{router, PostgresStores, Service, SqlStores, SqliteStores};
 use distributed::ReadModelWritePlanStore;
 use spec::{App, Commit, Reply};
@@ -30,12 +34,13 @@ pub type Failure = Box<dyn std::error::Error + Send + Sync>;
 
 #[tokio::main]
 async fn main() -> Result<(), Failure> {
+    statements::listen();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     match args[..] {
-        ["gateway", app, origin, address] => {
+        ["gateway", app, origin, address, ref rest @ ..] => {
             let app: App = serde_json::from_slice(&std::fs::read(app)?)?;
-            gateway::serve(&app, origin, address).await
+            gateway::serve(&app, origin, address, rest.contains(&"snapshots")).await
         }
         [role @ ("origin" | "writer" | "sdl"), app, database, ref rest @ ..] => {
             let app: App = serde_json::from_slice(&std::fs::read(app)?)?;
@@ -119,6 +124,21 @@ async fn commits<St: SqlStores>(stores: &St, app: &App) -> Result<(), Failure> {
     let bus = InMemoryBus::new();
     let mut lines = BufReader::with_capacity(1 << 20, tokio::io::stdin()).lines();
     while let Some(line) = lines.next_line().await? {
+        if line == "?" {
+            reply(&Reply::Ready(serde_json::to_string(&statements::take())?));
+            continue;
+        }
+        if let Some(sql) = line.strip_prefix('$') {
+            let done = match stores.graphql_pool().pool() {
+                GraphqlPool::Sqlite(pool) => execute(pool, sql).await,
+                GraphqlPool::Postgres(pool) => execute(pool, sql).await,
+            };
+            reply(&match done {
+                Ok(()) => Reply::Committed,
+                Err(error) => Reply::Refused(error.to_string()),
+            });
+            continue;
+        }
         let commit: Commit = serde_json::from_str(&line)?;
         let committed = if app.projected {
             projector::commit(stores, app, &bus, &commit).await
@@ -132,6 +152,16 @@ async fn commits<St: SqlStores>(stores: &St, app: &App) -> Result<(), Failure> {
             Err(error) => Reply::Refused(error.to_string()),
         });
     }
+    Ok(())
+}
+
+async fn execute<DB: sqlx::Database>(pool: &sqlx::Pool<DB>, sql: &str) -> Result<(), sqlx::Error>
+where
+    for<'c> &'c sqlx::Pool<DB>: sqlx::Executor<'c, Database = DB>,
+{
+    sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+        .execute(pool)
+        .await?;
     Ok(())
 }
 

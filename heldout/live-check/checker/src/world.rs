@@ -339,6 +339,9 @@ pub struct Viewer<'a> {
     pub old: bool,
     /// The rows that took part in the last answer.
     pub shown: RefCell<BTreeSet<(usize, String)>>,
+    /// Whether that answer has an error: a JSON `null` in a column that GraphQL
+    /// promises a value of. Its field is then missing, and the rest is there.
+    pub erred: std::cell::Cell<bool>,
 }
 
 impl<'a> Viewer<'a> {
@@ -349,6 +352,7 @@ impl<'a> Viewer<'a> {
             claims,
             old: false,
             shown: RefCell::default(),
+            erred: std::cell::Cell::default(),
         }
     }
 
@@ -472,8 +476,9 @@ impl<'a> Viewer<'a> {
         let parsed = match ty {
             Ty::Text => Some(Cell::Text(raw.clone())),
             Ty::Time => Some(Cell::Time(raw.clone())),
-            Ty::Int => raw.parse().ok().map(Cell::Int),
-            Ty::Uint => raw.parse().ok().map(Cell::Uint),
+            // Also below zero for a column that is not: nothing equals that, and
+            // every row is above it.
+            Ty::Int | Ty::Uint => raw.parse().ok().map(Cell::Int),
             Ty::Float => raw.parse().ok().map(Cell::Float),
             Ty::Bool => match raw.as_str() {
                 "true" | "TRUE" | "1" => Some(Cell::Bool(true)),
@@ -520,6 +525,11 @@ impl<'a> Viewer<'a> {
                 )
             }
         }
+    }
+
+    /// Whether `row` meets one policy.
+    pub fn meets(&self, table: usize, row: &Row, policy: &Policy) -> Result<bool, Stop> {
+        Ok(self.policy(table, row, policy)? == Some(true))
     }
 
     fn filter(&self, table: usize, row: &Row, filter: &Filter) -> Result<Truth, Stop> {
@@ -695,7 +705,12 @@ impl<'a> Viewer<'a> {
                     object.insert("__typename".into(), json!(of.model));
                 }
                 Field::Column(alias, name) => {
-                    let value = self.world.output(of.column(name).ty, &row[name], self.old);
+                    let column = of.column(name);
+                    let value = self.world.output(column.ty, &row[name], self.old);
+                    if value.is_null() && !column.nullable {
+                        self.erred.set(true);
+                        continue;
+                    }
                     object.insert(alias.clone(), value);
                 }
                 Field::One(alias, field, fields) => {

@@ -110,7 +110,12 @@ impl Connection {
                 let message: Value = serde_json::from_str(&text).unwrap_or_default();
                 let kind = message["type"].as_str().unwrap_or("?").to_owned();
                 if kind == "ping" {
-                    let _ = pong.send(Message::text(r#"{"type":"pong"}"#));
+                    // A Worker gateway counts what comes back with each.
+                    let mut answer = json!({ "type": "pong" });
+                    if let Some(payload) = message.get("payload") {
+                        answer["payload"] = payload.clone();
+                    }
+                    let _ = pong.send(Message::text(answer.to_string()));
                     continue;
                 }
                 let id = message["id"].as_str().and_then(|id| id.parse().ok());
@@ -136,6 +141,14 @@ impl Connection {
         }
         let id = subscriber.to_string();
         let message = json!({ "id": id, "type": "subscribe", "payload": payload });
+        let _ = self.send.send(Message::text(message.to_string()));
+    }
+}
+
+impl Connection {
+    /// End a subscription.
+    pub fn complete(&self, subscriber: usize) {
+        let message = json!({ "id": subscriber.to_string(), "type": "complete" });
         let _ = self.send.send(Message::text(message.to_string()));
     }
 }

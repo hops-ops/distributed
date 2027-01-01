@@ -10,7 +10,7 @@
 
 use crate::attack;
 use crate::client::Failure;
-use crate::stage::{elsewhere, load, Case, Stage, CASES, ENTRIES};
+use crate::stage::{elsewhere, load, Case, Stage, AIMED, CASES, ENTRIES};
 use crate::system::drop_database;
 use crate::world::Dialect;
 use rand::{rngs::StdRng, seq::SliceRandom, Rng, SeedableRng};
@@ -35,8 +35,13 @@ pub struct Options {
     pub delays: Vec<u64>,
     /// How long nothing happens before a trial, in milliseconds.
     pub quiet: (f64, f64),
-    /// Put a native gateway between the watched user and the application.
-    pub gateway: bool,
+    /// What is between the watched user and the application: `origin` for
+    /// nothing, `gateway` for a native one, `worker` for the Worker one.
+    pub via: String,
+    /// The folder of the Worker gateway.
+    pub worker: String,
+    /// Whether the native gateway keeps the answers to queries.
+    pub cache: bool,
     /// Whether another user watches the same tables and may see every row.
     pub kept: bool,
     /// Others of the reader's role with the same live reads.
@@ -101,7 +106,7 @@ async fn entries(options: &Options, name: &str) -> Result<(), Failure> {
 }
 
 pub fn case(name: &str) -> Result<&'static Case, Failure> {
-    let known = CASES.iter().find(|case| case.name == name);
+    let known = CASES.iter().chain(AIMED).find(|case| case.name == name);
     known.ok_or_else(|| format!("no case `{name}`").into())
 }
 
@@ -150,8 +155,11 @@ async fn trials(options: &Options, name: &str) -> Result<(), Failure> {
         stage.sleep_until(happened[1] + delay as f64).await;
         // A frame that only the denied commit can have caused.
         let mut told = stage.strays();
-        let (own, seen) = if probe == "query" {
-            let [began, ended] = stage.query(case.watches).await?;
+        let (own, seen) = if probe == "query" || probe == "join" {
+            let [began, ended] = match probe {
+                "query" => stage.query(case.watches).await?,
+                _ => stage.join(case.watches).await?,
+            };
             ([began, began], ended)
         } else {
             let write = (case.own)(&mut rng, &note);

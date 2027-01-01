@@ -4,7 +4,7 @@
 use crate::client::{Arrival, Connection, Failure, Held};
 use crate::generate::{Generator, Size, User, MARK, ODD_NUMBERS};
 use crate::query::{document, Document};
-use crate::system::{database, drop_database, fresh, whole, Issuer, Process, ISSUER};
+use crate::system::{database, drop_database, fresh, whole, Issuer, Process, ISSUER, WORKER_FRAME};
 use crate::world::{same_json, Dialect, Page, Sight, Stop, Viewer, World};
 use rand::{rngs::StdRng, Rng, SeedableRng};
 use serde_json::{json, Value};
@@ -39,6 +39,8 @@ pub struct Options {
     /// The first role may see every row of every table. With a projector its
     /// live reads are `resumable`.
     pub open: bool,
+    /// The folder of the Worker gateway, if one is to be there as well.
+    pub worker: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -46,6 +48,9 @@ pub enum Place {
     Old,
     Direct,
     Gateway,
+    /// The Worker gateway, in workerd. It holds few reads, so one user of each
+    /// role is there.
+    Worker,
 }
 
 struct Subscriber {
@@ -61,6 +66,8 @@ struct Subscriber {
     late: bool,
     /// Its connection was closed.
     gone: bool,
+    /// At some moment its answer was too large for a frame of the Worker.
+    outgrown: bool,
 }
 
 type Answer = Result<Value, Stop>;
@@ -72,6 +79,8 @@ struct Expected {
     old: Answer,
     /// The rows that it is made of.
     shown: BTreeSet<(usize, String)>,
+    /// Whether it comes with an error, in the new version and in any query.
+    erred: bool,
 }
 
 impl Expected {
@@ -110,6 +119,8 @@ pub struct Counts {
     /// Those of the old version whose answer has a value that it spells
     /// otherwise (`World::output`).
     pub respelled: u64,
+    /// Frames with data and an error.
+    pub erred: u64,
     pub unknown: u64,
     pub refused: u64,
     /// States that no place answered, all for the same reason: a claim that
@@ -120,6 +131,8 @@ pub struct Counts {
     pub still: u64,
     /// Settled states that the old version could not answer (`Stop::OldFails`).
     pub old_fails: u64,
+    /// Those of reads that the Worker gateway ended for the size of an answer.
+    pub outgrown: u64,
     pub fresh: u64,
     /// Queries that both versions refuse for the rows they could answer.
     pub over_budget: u64,
@@ -341,8 +354,32 @@ async fn drive(options: &Options, name: &str) -> Result<Report, Failure> {
     if let Some(old) = &old {
         places.push((Place::Old, old.address.clone()));
     }
+    let worker = match &options.worker {
+        None => None,
+        Some(tree) => {
+            let log = folder.join("worker.log");
+            Some(Process::worker(tree, &origin.address, &log).await?)
+        }
+    };
+    if let Some(worker) = &worker {
+        places.push((Place::Worker, worker.address.clone()));
+    }
+    let at_the_worker: BTreeSet<usize> = app
+        .roles
+        .iter()
+        .filter_map(|role| {
+            let users = (0..run.users.len()).filter(|user| run.users[*user].role == *role);
+            let users: Vec<usize> = users.collect();
+            users
+                .get(options.seed as usize % users.len().max(1))
+                .copied()
+        })
+        .collect();
     for user in 0..run.users.len() {
         for (place, address) in &places {
+            if *place == Place::Worker && !at_the_worker.contains(&user) {
+                continue;
+            }
             let connection = run.join(user, *place, address, &sender).await?;
             connections.push((user, *place, address.clone(), connection));
         }
@@ -438,6 +475,10 @@ async fn drive(options: &Options, name: &str) -> Result<Report, Failure> {
     if let Ok(spec::Reply::Ready(counts)) = gateway.ask(String::new()).await {
         run.counts.shared = counts;
     }
+    if let Some(worker) = worker {
+        drop(connections);
+        worker.stop().await;
+    }
     Ok(run.finish(&history, &app_file))
 }
 
@@ -509,6 +550,7 @@ impl Run {
                     ended: None,
                     late: false,
                     gone: false,
+                    outgrown: false,
                 });
                 let label = label(place, *differences);
                 *self.counts.subscribers.entry(label).or_default() += 1;
@@ -529,7 +571,14 @@ impl Run {
                     viewer.old = true;
                     let old = viewer.answer(page);
                     let shown = viewer.shown.into_inner();
-                    answers.insert((place, query), Expected { new, old, shown });
+                    let erred = viewer.erred.get();
+                    let expected = Expected {
+                        new,
+                        old,
+                        shown,
+                        erred,
+                    };
+                    answers.insert((place, query), expected);
                 }
             }
             let sight = Viewer::new(world, &user.role, &user.claims).sight();
@@ -636,6 +685,14 @@ impl Run {
             if self.subscribers[place].gone {
                 continue;
             }
+            if self.subscribers[place].place == Place::Worker {
+                let of = (self.subscribers[place].user, self.subscribers[place].query);
+                let large = |state: &State| {
+                    let answer = state.answers[&of].new.as_ref();
+                    answer.is_ok_and(|answer| answer.to_string().len() > WORKER_FRAME)
+                };
+                self.subscribers[place].outgrown |= self.window.iter().any(large);
+            }
             self.subscribers[place].late = !self.arrived(place, last);
             self.judge(
                 place,
@@ -715,10 +772,12 @@ impl Run {
         let asked = self.subscribers[arrival.subscriber].differences && self.protocol;
         let subscriber = &mut self.subscribers[arrival.subscriber];
         let before = subscriber.held.data.clone();
-        if let Some(errors) = arrival.payload.get("errors") {
+        let erred = arrival.payload.get("errors");
+        if let Some(errors) = erred.filter(|_| arrival.payload["data"].is_null()) {
             subscriber.ended.get_or_insert(errors.to_string());
             return;
         }
+        let erred = erred.is_some();
         if let Err(error) = subscriber.held.take(&arrival.payload, asked) {
             let detail = json!({ "who": who, "error": error, "frame": arrival.text });
             self.find("protocol", &place, detail);
@@ -740,15 +799,25 @@ impl Run {
             .iter()
             .map(|state| state.answers[&(user, query)].of(at))
             .collect();
+        // The live frames of the old version leave the field out and say nothing.
+        let errs = |state: &State| at != Place::Old && state.answers[&(user, query)].erred;
+        if erred {
+            self.counts.erred += 1;
+        }
         let known = !matches!(answers[0], Err(Stop::Unknown(_)));
-        let meets = |answer: &&Answer| answer.as_ref().is_ok_and(|answer| same_json(answer, &data));
+        let errs: Vec<bool> = self.window.iter().map(errs).collect();
+        let meets = |(moment, answer): (usize, &&Answer)| {
+            let same = |answer| same_json(answer, &data) && erred == errs[moment];
+            answer.as_ref().is_ok_and(same)
+        };
         if known {
-            let found = answers.iter().skip(first).position(&meets);
-            let back = answers.iter().take(first).any(&meets);
+            let found = answers.iter().enumerate().skip(first).find(|at| meets(*at));
+            let found = found.map(|(moment, _)| moment);
+            let back = answers.iter().enumerate().take(first).any(&meets);
             match found {
-                Some(found) => self.subscribers[arrival.subscriber].state = first + found,
+                Some(found) => self.subscribers[arrival.subscriber].state = found,
                 None => {
-                    let detail = json!({ "who": who, "ms": since, "frame": data,
+                    let detail = json!({ "who": who, "ms": since, "frame": data, "erred": erred,
                         "moments": answers.iter().skip(first).map(|a| a.as_ref().ok()).collect::<Vec<_>>() });
                     self.find(
                         if back { "went back" } else { "wrong frame" },
@@ -820,6 +889,9 @@ impl Run {
                     self.counts.denied_only_subscribers += u64::from(frames == 0);
                 }
             }
+            Ok(_) if subscriber.outgrown && subscriber.ended.is_some() => {
+                self.counts.outgrown += 1;
+            }
             Ok(_) if self.may_refuse(subscriber.user, refusal(subscriber.ended.as_deref())) => {
                 self.counts.refused_alike += 1;
             }
@@ -890,7 +962,11 @@ impl Run {
                 wanting.push(refusal(errors.as_deref()));
                 match self.window[last].answers[&(user, query)].of(at) {
                     Ok(_) if self.may_refuse(user, wanting.last().copied().flatten()) => {}
-                    Ok(expected) if !same_json(&answer["data"], expected) => {
+                    Ok(expected)
+                        if !same_json(&answer["data"], expected)
+                            || errors.is_some()
+                                != self.window[last].answers[&(user, query)].erred =>
+                    {
                         let detail = json!({ "who": who, "answer": answer, "expected": expected });
                         self.find("fresh answer", &place, detail);
                     }

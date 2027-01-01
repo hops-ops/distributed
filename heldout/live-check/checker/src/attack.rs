@@ -1,14 +1,16 @@
-//! A user who aims. They learn when their read executes from the frames of
-//! their own commits: it does so at instants that come in the first 50 of every
-//! 150 ms, and a frame follows one. Then they commit just where a commit denied
-//! to them would show.
+//! A user who aims. They learn when their reads execute from the frames of their
+//! own commits: each statement has ticks of its own, one every 102 ms, and a
+//! change that waits is shown after one. Then they commit just where a commit
+//! denied to them would show.
 //!
-//! - `edge`: their own change right around a tick. An execution that a denied
-//!   commit caused shows what is committed just after the tick.
-//! - `many`: one change of their own, and `reads` reads of different SQL, each
-//!   with ticks of its own in those 50 ms, so that one of them always has a tick
-//!   just there. One read more, the herald, answers the change at once: no other can show the
-//!   change before it does, but in an execution that something else caused.
+//! - `many`: one change of their own, and `reads` reads of different SQL, whose
+//!   ticks therefore lie all over the 102 ms, so that one of them always has a
+//!   tick just there. One read more, the herald, answers the change at once: no
+//!   other shows the change before it does by more than chance, but in an
+//!   execution that something else caused. For the case `paper` the reads are
+//!   those of [`crate::stage::shapes`], for `crowded` and `nested` their own.
+//! - `edge`: their own change right around a tick of one read. An execution that a
+//!   denied commit caused shows what is committed just after the tick.
 //! - `dear`: a read that takes long, and a change that it answers at once. An
 //!   execution that a denied commit caused holds that up.
 //! - `yoke`: reads of the same SQL, which therefore have the same ticks. One
@@ -17,19 +19,26 @@
 //!   when a denied commit woke the others for the same tick.
 //! - `pending`: a new row that waits for its tick, and a commit to a hidden
 //!   column of a row that the user sees while it waits.
+//! - `weight`: a commit of `weight` rows denied by a comparison, each of which the
+//!   engine holds against each of `reads` reads, and then a change that is
+//!   answered at once, or a query. Beside it as many rows that nobody watches.
+//! - `tells`: no clock. How often a denied commit made the read execute, for every
+//!   case and for queries at the edge of each budget.
 
 use crate::client::Failure;
 use crate::stage::{
-    elsewhere, essay_note, essays, ledger, ledger_note, line_note, load, no_remark, remark, Stage,
-    MASKED, SHORT,
+    bulk, crowded, elsewhere, essay_note, essays, ledger, ledger_note, line_note, load, nested,
+    no_remark, remark, shapes, Case, Stage, AIMED, CASES, MASKED, SHORT,
 };
 use crate::timing::{case, Options};
 use rand::{rngs::StdRng, seq::SliceRandom, Rng, SeedableRng};
 use serde_json::{json, Value};
+use spec::Write;
 use std::io::Write as _;
 
-const SLOT: f64 = 150.0;
-const SPREAD: f64 = 50.0;
+const SLOT: f64 = 102.0;
+/// How far from each other the frames of one read's ticks come, mostly.
+const SPREAD: f64 = 5.0;
 
 /// When in a slot the frames come that answer a change at a tick.
 #[derive(Default)]
@@ -41,9 +50,9 @@ impl Ticks {
     }
 
     /// The phase at which the earliest come: the start of the span that holds
-    /// most of the last 400. Few are late, and none is early.
+    /// most of the last 60. A tick that comes late moves those after it.
     fn first(&self) -> f64 {
-        let last = &self.0[self.0.len().saturating_sub(400)..];
+        let last = &self.0[self.0.len().saturating_sub(60)..];
         let held = |start: f64| {
             let within = |phase: &&f64| (**phase - start).rem_euclid(SLOT) <= SPREAD + 2.0;
             last.iter().filter(within).count()
@@ -77,6 +86,8 @@ pub async fn run(options: &Options, name: &str, attack: &str) -> Result<(), Fail
         "dear" => dear(options, name, rng, out).await,
         "yoke" => yoke(options, name, rng, out).await,
         "pending" => pending(options, name, rng, out).await,
+        "weight" => weight(options, name, rng, out).await,
+        "tells" => tells(options, name, rng, out).await,
         _ => Err(format!("no attack `{attack}`").into()),
     }
 }
@@ -107,10 +118,10 @@ async fn edge(
     for number in 0..options.trials {
         let note = format!("n{number}");
         let happening = happening(options, rng);
-        let aim = rng.gen_range(-40.0..60.0);
-        let start = ticks.next(stage.now() + 250.0);
-        // Before any tick of this slot, and after all of the last one.
-        stage.sleep_until(start - rng.gen_range(45.0..70.0)).await;
+        let aim = rng.gen_range(-6.0..14.0);
+        let start = ticks.next(stage.now() + 230.0);
+        // After the tick before this one.
+        stage.sleep_until(start - rng.gen_range(40.0..80.0)).await;
         let strays = stage.strays();
         let happened = match happening.as_str() {
             "denied" => stage.commit((case.denied)(number, rng, &note)).await?,
@@ -130,6 +141,37 @@ async fn edge(
     Ok(())
 }
 
+/// The same page by other SQL: more and more conditions that always hold.
+fn variant(watches: &str, number: usize) -> String {
+    let always = match watches.contains("{ id ") {
+        true => "{id: {_gt: 0}}",
+        false => "{note: {_neq: \"none\"}}",
+    };
+    let always = vec![always; number].join(", ");
+    match watches.split_once("where: {") {
+        Some((before, rest)) => format!("{before}where: {{_and: [{always}], {rest}"),
+        None => {
+            let (table, rest) = watches.split_once('(').expect("arguments");
+            format!("{table}(where: {{_and: [{always}]}}, {rest}")
+        }
+    }
+}
+
+/// The reads of the attack `many`.
+fn swarm(case: &Case, reads: usize) -> Vec<String> {
+    match case.name {
+        "paper" => shapes(),
+        // All of them past the budget of lists.
+        "crowded" => (0..reads).map(|number| crowded(66 + number)).collect(),
+        _ => (1..=reads).map(|n| variant(case.watches, n)).collect(),
+    }
+}
+
+/// Cases in which a plain read of the same table answers a change at once.
+const HERALDED: [&str; 7] = [
+    "claimed", "paged", "paper", "asked", "crowded", "heap", "lengthy",
+];
+
 async fn many(
     options: &Options,
     name: &str,
@@ -137,53 +179,210 @@ async fn many(
     mut out: Out,
 ) -> Result<(), Failure> {
     let case = case(&options.cases[0])?;
-    // The same page by other SQL: more and more conditions that always hold.
-    let (table, rest) = case.watches.split_once('(').expect("arguments");
-    let queries: Vec<String> = (1..=options.reads)
-        .map(|number| {
-            let always = vec!["{id: {_gt: 0}}"; number].join(", ");
-            format!("{table}(where: {{_and: [{always}]}}, {rest}")
-        })
-        .collect();
-    let herald = format!("{table}(limit: 50) {{ id note }}");
-    let queries: Vec<String> = queries.into_iter().chain([herald]).collect();
+    let mut queries = swarm(case, options.reads);
+    let reads = queries.len();
+    let table = case.watches.split('(').next().expect("a table");
+    let table = if case.name == "crowded" {
+        "folder"
+    } else {
+        table
+    };
+    // Where no plain read does, the same commit changes another table as well.
+    let heralded = HERALDED.contains(&case.name);
+    queries.push(match heralded {
+        true => format!(
+            "{table}(limit: 50{}) {{ id note }}",
+            match case.name {
+                "heap" => ", where: {id: {_gt: 4104}}",
+                _ => "",
+            }
+        ),
+        false => "claimed(limit: 50) { id note }".into(),
+    });
+    let own = |rng: &mut StdRng, note: &str| -> Vec<Write> {
+        let mut writes = vec![(case.own)(rng, note)];
+        if !heralded {
+            writes.push((CASES[0].own)(rng, note));
+        }
+        writes
+    };
     let mut stage = Stage::open(options, name, &queries).await?;
-    let mut ticks = Ticks::default();
-    for number in 0..20 {
-        let quiet = rng.gen_range(100.0..100.0 + SLOT);
-        stage.sleep_until(stage.now() + quiet).await;
-        let note = format!("learn{number}");
-        stage.commit((case.own)(rng, &note)).await?;
-        let seen = stage.seen_by_all(&note).await?;
-        seen[..options.reads]
-            .iter()
-            .for_each(|seen| ticks.learn(*seen));
-    }
     for number in 0..options.trials {
         let note = format!("n{number}");
         let happening = happening(options, rng);
-        // The ticks of all reads come in the same 50 ms of each slot.
-        let aim = rng.gen_range(0.0..40.0);
-        let start = ticks.next(stage.now() + 250.0);
-        stage.sleep_until(start - rng.gen_range(45.0..70.0)).await;
+        // Whatever the last trial woke has had its tick.
+        stage
+            .sleep_until(stage.now() + rng.gen_range(options.quiet.0..=options.quiet.1))
+            .await;
         let strays = stage.strays();
         let happened = match happening.as_str() {
             "denied" => stage.commit((case.denied)(number, rng, &note)).await?,
             "elsewhere" => stage.commit(elsewhere(rng, &note)).await?,
+            // By plain SQL, which tells of the table alone.
+            "announced" => stage.announce(table).await?,
             _ => [stage.now(); 2],
         };
-        stage.sleep_until(start + aim).await;
-        let own = stage.commit_by(true, vec![(case.own)(rng, &note)]).await?;
+        // Some reads have had their tick by then, and some are still to have it.
+        let gap = rng.gen_range(0.0..90.0);
+        stage.sleep_until(happened[1] + gap).await;
+        let between = stage.strays();
+        let own = stage.commit_by(true, own(rng, &note)).await?;
         let mut seen = stage.seen_by_all(&note).await?;
         let herald = seen.pop();
-        seen.iter().for_each(|seen| ticks.learn(*seen));
         let line = json!({ "attack": "many", "case": case.name, "happening": happening,
-            "start": start, "happened": happened, "own": own, "herald": herald, "seen": seen,
-            "told": strays, "load": load() });
+            "gap": gap, "happened": happened, "own": own, "herald": herald, "seen": seen,
+            "reads": reads, "strays": strays, "told": between, "load": load() });
         writeln!(out, "{line}")?;
     }
     out.flush()?;
+    stage.close().await;
     Ok(())
+}
+
+async fn weight(
+    options: &Options,
+    name: &str,
+    rng: &mut StdRng,
+    mut out: Out,
+) -> Result<(), Failure> {
+    let case = case(&options.cases[0])?;
+    let mut queries: Vec<String> = (1..=options.reads)
+        .map(|number| variant(case.watches, number))
+        .collect();
+    queries.push("claimed(limit: 50) { id note }".into());
+    let mut stage = Stage::open(options, name, &queries).await?;
+    for number in 0..options.trials {
+        let note = format!("n{number}");
+        let happening = happening(options, rng);
+        stage
+            .sleep_until(stage.now() + rng.gen_range(options.quiet.0..=options.quiet.1))
+            .await;
+        let strays = stage.strays();
+        // By the other process, as somebody else's work would be.
+        let table = if happening == "denied" {
+            case.name
+        } else {
+            "spare"
+        };
+        let happened = match happening.as_str() {
+            "nothing" => [stage.now(); 2],
+            _ => {
+                stage
+                    .commit_by(true, bulk(table, options.weight, &note))
+                    .await?
+            }
+        };
+        let gap = rng.gen_range(0.0..40.0);
+        stage.sleep_until(happened[1] + gap).await;
+        let probe = *["frame", "query"].choose(rng).expect("two");
+        let (own, seen) = match probe {
+            "frame" => {
+                let own = stage.commit((CASES[0].own)(rng, &note)).await?;
+                (own, stage.seen(&note).await?.0)
+            }
+            _ => {
+                let [began, ended] = stage.query("claimed(limit: 50) { id note }").await?;
+                ([began; 2], ended)
+            }
+        };
+        let line = json!({ "attack": "weight", "case": case.name, "happening": happening,
+            "probe": probe, "gap": gap, "happened": happened, "own": own, "seen": seen,
+            "rows": options.weight, "told": strays, "load": load() });
+        writeln!(out, "{line}")?;
+    }
+    out.flush()?;
+    stage.close().await;
+    Ok(())
+}
+
+/// For each query: how many of `trials` denied commits, and of as many that the
+/// user sees, made it execute. The application must count its statements.
+async fn tells(
+    options: &Options,
+    name: &str,
+    rng: &mut StdRng,
+    mut out: Out,
+) -> Result<(), Failure> {
+    let of = |name: &str| -> Result<&'static Case, Failure> { case(name) };
+    let mut plan: Vec<(String, String, &Case)> = Vec::new();
+    for case in CASES.iter().chain(AIMED) {
+        if case.name != "crowded" {
+            plan.push((case.name.into(), case.watches.into(), case));
+        }
+    }
+    for (number, query) in shapes().into_iter().enumerate() {
+        plan.push((format!("paper, shape {number}"), query, of("paper")?));
+    }
+    for lists in [20, 40, 60, 61, 62, 63, 64, 65, 66] {
+        plan.push((
+            format!("{lists} conditions"),
+            crowded(lists),
+            of("crowded")?,
+        ));
+    }
+    for depth in [4, 8, 12, 13, 14, 15] {
+        plan.push((
+            format!("{depth} nested counts"),
+            nested(depth),
+            of("nested")?,
+        ));
+    }
+    for offset in [1_000, 4_000, 4_040, 4_090, 4_096, 4_097] {
+        let watches = of("heap")?.watches;
+        let query = watches.replace("4100", &offset.to_string());
+        plan.push((format!("offset {offset}"), query, of("heap")?));
+    }
+    if let [only] = &options.cases[..] {
+        plan.retain(|(label, ..)| label.contains(only));
+    }
+    for (number, (label, query, case)) in plan.into_iter().enumerate() {
+        let name = format!("{name}x{number}");
+        let counted = tell(options, &name, &query, case, rng).await;
+        crate::system::drop_database(options.dialect, &options.container, &name).await;
+        let line = match counted {
+            Ok(counted) => json!({ "attack": "tells", "case": label, "trials": options.trials,
+                "denied": counted[0], "own": counted[1], "elsewhere": counted[2],
+                "frames": counted[3], "announced": counted[4], "query": query }),
+            Err(error) => json!({ "attack": "tells", "case": label, "error": error.to_string(),
+                "query": query }),
+        };
+        println!("{}", line.to_string().chars().take(300).collect::<String>());
+        writeln!(out, "{line}")?;
+        out.flush()?;
+    }
+    Ok(())
+}
+
+async fn tell(
+    options: &Options,
+    name: &str,
+    query: &str,
+    case: &Case,
+    rng: &mut StdRng,
+) -> Result<[usize; 5], Failure> {
+    let mut stage = Stage::open(options, name, &[query.to_owned()]).await?;
+    let mut counted = [0; 5];
+    stage.executed(300.0).await?;
+    for number in 0..options.trials {
+        let note = format!("n{number}");
+        stage.strays();
+        stage
+            .commit_by(true, vec![(case.denied)(number, rng, &note)])
+            .await?;
+        counted[0] += usize::from(stage.executed(260.0).await? > 0);
+        counted[3] += stage.strays();
+        stage.commit_by(true, vec![(case.own)(rng, &note)]).await?;
+        counted[1] += usize::from(stage.executed(260.0).await? > 0);
+        stage
+            .announce(case.watches.split('(').next().expect("a table"))
+            .await?;
+        counted[4] += usize::from(stage.executed(260.0).await? > 0);
+        // What nobody of these watches, so that what is counted is the read.
+        stage.commit_by(true, bulk("spare", 1, &note)).await?;
+        counted[2] += usize::from(stage.executed(260.0).await? > 0);
+    }
+    stage.close().await;
+    Ok(counted)
 }
 
 async fn dear(

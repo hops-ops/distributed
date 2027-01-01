@@ -68,6 +68,9 @@ pub struct Generator {
     /// Only keys of text. An answer carries no revision of a row with a whole
     /// number in its key, which is a `BigInt` in GraphQL.
     pub text_keys: bool,
+    /// For [`crate::wakes`]: more queries, more of them with an offset, and more
+    /// rows to skip.
+    pub searching: bool,
 }
 
 const WORDS: [&str; 12] = [
@@ -130,6 +133,7 @@ impl Generator {
             third: Purpose::State,
             named_teams: false,
             text_keys: false,
+            searching: false,
         }
     }
 
@@ -334,7 +338,9 @@ impl Generator {
         for table in &mut tables {
             for column in table.columns.clone() {
                 let indexable = !matches!(column.ty, Ty::Json | Ty::Bytes);
-                if indexable && !table.key.contains(&column.name) && self.chance(0.3) {
+                // With an index a relationship in a policy is routed by row.
+                let often = if self.searching { 0.9 } else { 0.3 };
+                if indexable && !table.key.contains(&column.name) && self.chance(often) {
                     table.indexes.push(vec![column.name]);
                 }
             }
@@ -600,6 +606,8 @@ impl Generator {
                     let mut team = self.rng.gen_range(1..=4).to_string();
                     if self.chance(0.05) {
                         team = self.pick(&ODD_NUMBERS).to_string();
+                    } else if self.chance(0.05) {
+                        team = "-3".into();
                     }
                     claims.insert("x-org-id".into(), team);
                 }
@@ -673,10 +681,8 @@ impl Generator {
                     1 => json!(mark),
                     2 => json!({ "mark": mark, "n": 1.5, "deep": { "x": [1, 2, { "y": false }] } }),
                     3 => json!({ "mark": mark, "items": [1, 2, 3], "value": { "records": [] } }),
-                    // Not in a required column: GraphQL then has no value for it,
-                    // and the versions say so in different ways (README).
-                    4 if column.nullable => self.pick(&[json!(7), json!(null)]).clone(),
-                    4 => json!(7.5),
+                    // Also in a required column, where GraphQL has no value for it.
+                    4 => self.pick(&[json!(7), json!(7.5), json!(null)]).clone(),
                     _ => json!({ "mark": mark }),
                 })
             }
@@ -796,7 +802,7 @@ impl Generator {
         let granted: Vec<usize> = (0..app.tables.len())
             .filter(|table| app.grant(role, *table).is_some())
             .collect();
-        (0..4)
+        (0..if self.searching { 10 } else { 4 })
             .map(|_| {
                 let table = *self.pick(&granted);
                 self.page(world, role, table, 3, true)
@@ -836,7 +842,11 @@ impl Generator {
         }
         let limit = self.chance(0.45).then(|| self.rng.gen_range(0..8));
         let offset = self
-            .chance(if root { 0.15 } else { 0.08 })
+            .chance(match (root, self.searching) {
+                (true, true) => 0.4,
+                (true, false) => 0.15,
+                (false, _) => 0.08,
+            })
             .then(|| self.rng.gen_range(0..4));
         Page {
             table,
@@ -995,6 +1005,7 @@ impl Generator {
     pub fn first(&mut self, world: &mut World) -> Commit {
         let rows = match self.size {
             Size::Tiny => 6,
+            Size::Normal if self.searching => *self.pick(&[6, 15, 30]),
             Size::Normal => *self.pick(&[0, 8, 20]),
             Size::Large => 150,
             Size::Slack | Size::Todo => 12,

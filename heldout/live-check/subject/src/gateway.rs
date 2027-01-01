@@ -1,10 +1,11 @@
-//! A native gateway that shares live reads in front of a remote origin.
+//! A native gateway that shares live reads in front of a remote origin, and may
+//! keep the answers to queries.
 
 use crate::{reply, Failure};
-use distributed::gateway::delivery::LiveLimits;
+use distributed::gateway::delivery::{LiveLimits, SnapshotLimits};
 use distributed::gateway::native::{
-    GraphqlBinding, NativeAuth, NativeBinding, NativeDelivery, NativeGateway, NativeOptions,
-    RemoteGraphql,
+    GraphqlBinding, NativeAuth, NativeBinding, NativeDelivery, NativeDeliveryOptions,
+    NativeGateway, NativeOptions, RemoteGraphql,
 };
 use distributed::gateway::{
     AuthProvider, Binding, BindingKind, DeliveryCapabilities, GatewayConfig, GraphqlCapabilities,
@@ -15,7 +16,7 @@ use spec::{App, Reply};
 use std::sync::Arc;
 use tokio::io::{AsyncBufReadExt, BufReader};
 
-pub async fn serve(app: &App, origin: &str, address: &str) -> Result<(), Failure> {
+pub async fn serve(app: &App, origin: &str, address: &str, snapshots: bool) -> Result<(), Failure> {
     let gateway = GatewayConfig {
         bindings: vec![Binding::new(
             "graphql",
@@ -30,6 +31,7 @@ pub async fn serve(app: &App, origin: &str, address: &str) -> Result<(), Failure
                 },
                 delivery: DeliveryCapabilities {
                     live_sharing: true,
+                    snapshots,
                     ..Default::default()
                 },
                 schema_extensions: vec![],
@@ -38,7 +40,11 @@ pub async fn serve(app: &App, origin: &str, address: &str) -> Result<(), Failure
         routes: vec![Route::new("api", RoutePath::prefix("/graphql"), "graphql")],
     }
     .build()?;
-    let delivery = Arc::new(NativeDelivery::live(LiveLimits::default())?);
+    let delivery = Arc::new(NativeDelivery::new(NativeDeliveryOptions {
+        live: Some(LiveLimits::default()),
+        snapshots: snapshots.then(SnapshotLimits::default),
+        ..Default::default()
+    })?);
     let remote = GraphqlBinding::Remote(RemoteGraphql::default());
     let binding = NativeBinding::GraphqlWithDelivery(remote, delivery.clone());
     // The one provider of every route: it lets the same tokens in as the origin.

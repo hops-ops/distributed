@@ -13,29 +13,22 @@ use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 
 /// One process of the application under test. It ends when this is dropped.
 pub struct Process {
-    _child: Child,
+    child: Child,
     stdin: ChildStdin,
     lines: Lines<BufReader<ChildStdout>>,
     pub address: String,
 }
 
+/// What the Worker is asked to hold: in each of its four shards `groups` reads
+/// that differ, each with frames up to `frameBytes`.
+const WORKER_LIMITS: &str = r#"{"groups":8,"queueFrames":12,"frameBytes":65536}"#;
+/// An answer that may not fit a frame of the Worker, by its JSON.
+pub const WORKER_FRAME: usize = 60_000;
+
 impl Process {
     pub async fn start(binary: &str, args: &[&str], log: &Path) -> Result<Self, Failure> {
-        let mut child = Command::new(binary)
-            .args(args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(std::fs::File::create(log)?)
-            .kill_on_drop(true)
-            .spawn()?;
-        let stdin = child.stdin.take().expect("piped");
-        let lines = BufReader::new(child.stdout.take().expect("piped")).lines();
-        let mut process = Self {
-            _child: child,
-            stdin,
-            lines,
-            address: String::new(),
-        };
+        let mut command = Command::new(binary);
+        let mut process = Self::spawn(command.args(args), log)?;
         match process.reply().await {
             Ok(Reply::Ready(address)) => process.address = address,
             other => {
@@ -44,6 +37,52 @@ impl Process {
             }
         }
         Ok(process)
+    }
+
+    /// The framework's own Worker gateway in workerd, as its tests start it
+    /// (`folder` is their `tests/gateway-worker`, built). Its first line is where
+    /// it listens. The limits are the most that its memory allows of groups.
+    pub async fn worker(folder: &str, origin: &str, log: &Path) -> Result<Self, Failure> {
+        let mut command = Command::new("node");
+        command
+            .arg("serve.mjs")
+            .current_dir(folder)
+            .env("GATEWAY_ORIGIN", origin)
+            .env("GATEWAY_WORKER_BUILT", "yes")
+            .env("LIVE_LIMITS", WORKER_LIMITS);
+        let mut process = Self::spawn(&mut command, log)?;
+        let line = tokio::time::timeout(Duration::from_secs(120), process.lines.next_line());
+        process.address = line.await??.ok_or_else(|| {
+            let log = std::fs::read_to_string(log).unwrap_or_default();
+            format!("the Worker did not start:\n{log}")
+        })?;
+        Ok(process)
+    }
+
+    /// End it by the end of its input, which also ends what it started.
+    pub async fn stop(self) {
+        let Self {
+            mut child, stdin, ..
+        } = self;
+        drop(stdin);
+        let _ = tokio::time::timeout(Duration::from_secs(20), child.wait()).await;
+    }
+
+    fn spawn(command: &mut Command, log: &Path) -> Result<Self, Failure> {
+        let mut child = command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(std::fs::File::create(log)?)
+            .kill_on_drop(true)
+            .spawn()?;
+        let stdin = child.stdin.take().expect("piped");
+        let lines = BufReader::new(child.stdout.take().expect("piped")).lines();
+        Ok(Self {
+            child,
+            stdin,
+            lines,
+            address: String::new(),
+        })
     }
 
     async fn reply(&mut self) -> Result<Reply, Failure> {

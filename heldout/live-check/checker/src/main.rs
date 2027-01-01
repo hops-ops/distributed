@@ -8,6 +8,7 @@ mod run;
 mod stage;
 mod system;
 mod timing;
+mod wakes;
 mod world;
 
 use client::Failure;
@@ -60,6 +61,7 @@ async fn start() -> Result<(), Failure> {
         _ => Size::Normal,
     };
     let old = get("old", "");
+    let folder = |name: &str| options.get(name).cloned();
     let runs = PathBuf::from(get("runs", "target/heldout-runs"));
     if let Some(trials) = options.get("timing") {
         let list = |name: &str, default: &str| -> Vec<String> {
@@ -72,6 +74,10 @@ async fn start() -> Result<(), Failure> {
             .collect();
         let quiet = list("rest", "160,310");
         let attack = options.get("attack").cloned();
+        if attack.as_deref() == Some("tells") {
+            // The application inherits it.
+            std::env::set_var("SUBJECT_STATEMENTS", "yes");
+        }
         let options = timing::Options {
             seed: first,
             dialect,
@@ -87,7 +93,9 @@ async fn start() -> Result<(), Failure> {
             probes: list("probes", "frame"),
             delays: delays?,
             quiet: (quiet[0].parse()?, quiet[quiet.len() - 1].parse()?),
-            gateway: get("via", "origin") == "gateway",
+            via: get("via", "origin"),
+            worker: get("worker", ""),
+            cache: get("cache", "no") == "yes",
             kept: get("keeper", "yes") == "yes",
             peers: get("peers", "0").parse()?,
             second: get("writer", "origin") == "second",
@@ -97,6 +105,11 @@ async fn start() -> Result<(), Failure> {
             body: get("body", "20").parse()?,
         };
         return timing::run(&options).await;
+    }
+    let options_wakes = get("wakes", "no") == "yes";
+    if options_wakes {
+        // The application inherits it.
+        std::env::set_var("SUBJECT_STATEMENTS", "yes");
     }
     let mut failed = 0;
     for seed in (first..).take(seeds as usize) {
@@ -115,9 +128,36 @@ async fn start() -> Result<(), Failure> {
             old_writer: get("old-writer", "no") == "yes",
             projected: get("projected", "no") == "yes",
             open: get("open", "no") == "yes",
+            worker: folder("worker"),
         };
         let began = std::time::Instant::now();
         println!("seed {seed} {dialect:?} {size:?} begins");
+        if options_wakes {
+            match wakes::run(&options).await {
+                Ok((counts, findings)) => {
+                    failed += usize::from(!findings.is_empty());
+                    println!(
+                        "seed {seed} {} in {:.1}s: {} findings {}",
+                        if findings.is_empty() {
+                            "holds"
+                        } else {
+                            "FAILS"
+                        },
+                        began.elapsed().as_secs_f64(),
+                        findings.len(),
+                        serde_json::to_string(&counts)?
+                    );
+                    if findings.is_empty() {
+                        let _ = std::fs::remove_dir_all(&options.folder);
+                    }
+                }
+                Err(error) => {
+                    failed += 1;
+                    println!("seed {seed} could not run: {error}");
+                }
+            }
+            continue;
+        }
         match run::run(options.clone()).await {
             Ok(report) => {
                 failed += usize::from(!report.findings.is_empty());
