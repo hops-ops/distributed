@@ -287,7 +287,7 @@ test('RT and Y throw a body shot without drawing a weapon or focusing first', { 
 	assert.deepEqual(errors, []);
 });
 
-test('a combo tap reaches the room while a slow presentation withholds display callbacks', { timeout: 100_000 }, async t => {
+test('quick combo taps reach the room while a slow presentation withholds display callbacks', { timeout: 100_000 }, async t => {
 	const h = await startBrowserPit();
 	t.after(() => h.stop());
 	const { page, errors } = await openPit(h, 'webgpu', 'Walker', market, city, page => page.addInitScript(() => {
@@ -312,15 +312,16 @@ test('a combo tap reaches the room while a slow presentation withholds display c
 			return true;
 		}, null, { polling: 10, timeout: 10_000 });
 		await page.keyboard.press('j');
-		// The renderer may still be showing the first jab. Check both
+		await page.keyboard.press('j');
+		// The renderer may still be showing the jab. Check all three
 		// hits in the replica before allowing display callbacks again.
 		await page.waitForFunction(id => window.mobpit.client.authority.replica.entities().some(
-			e => e.kind === 12 && e.fields.rival === id && e.fields.hp === 84
+			e => e.kind === 12 && e.fields.rival === id && e.fields.hp === 71
 		), id, { polling: 20, timeout: 2000 });
 	} finally {
 		await page.evaluate(() => { window.holdingDisplay = false; });
 	}
-	await page.waitForFunction(id => window.mobpit.fight().people.some(p => p.id === id && p.hp === 84), id);
+	await page.waitForFunction(id => window.mobpit.fight().people.some(p => p.id === id && p.hp === 71), id);
 	assert.deepEqual(errors, []);
 });
 

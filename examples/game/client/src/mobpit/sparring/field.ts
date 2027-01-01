@@ -277,7 +277,14 @@ export function streetFights(options: Options) {
 		if (frame.mx === 0 && frame.delayMs === attempt.id && attempt.keys & STRIKE) {
 			if (seq === undefined) attempt.sent = undefined;
 			else attempt.opener = seq % 65535 + 1;
-		} else if (frame.mx === 3 && seq !== undefined) attempt.opener = undefined;
+		} else if (frame.mx === 3) {
+			if (seq === undefined) {
+				// A reply can still arrive before we try again. Keep this
+				// press available to either the grip or the tagged retry.
+				input.restoreAttack(frame.shot);
+				attempt.queued = undefined;
+			} else attempt.opener = undefined;
+		}
 	}
 
 	function command(raw: PitInput, body: Point & { vx: number; vy: number }): PitInput | undefined {
@@ -335,10 +342,11 @@ export function streetFights(options: Options) {
 				leaving = contact.row.action;
 				return walk();
 			} else {
-				// The touch movement stick supplies world axes separately
-				// from the wrestling buttons. On top, it also means get up.
-				if (moving && !(keys & ACTIONS) && s.lead === 0 &&
-					['Double', 'Control', 'Ground'].includes(s.action[0])) keys |= UP;
+				// Touch movement arrives as world axes. Tell the room to push
+				// off on top, or to drop an early hook when leaving this target.
+				const pushOff = moving && s.lead === 0 && ['Double', 'Control', 'Ground'].includes(s.action[0]);
+				const endCombo = (moving || follow) && (s.action[0] === 'Jab' || s.action[0] === 'Cross');
+				if ((pushOff || endCombo) && !(keys & (ACTIONS | UP | DOWN | LEFT | RIGHT))) keys |= UP;
 				guardAction = keys & GUARD ? contact.row.action : undefined;
 				return fightCommand(true, contact.row.action, keys, throwHeading(keys, forward()));
 			}

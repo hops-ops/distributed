@@ -1067,6 +1067,52 @@ fn a_fresh_stick_input_cuts_a_slam_but_a_queued_mount_keeps_the_grip() {
 }
 
 #[test]
+fn three_light_taps_during_entry_can_finish_the_chain_or_step_out_after_two() {
+    use game_sim::mobpit::sparring::{DOWN, EVADE};
+
+    // Several taps made on the way into range can reach the room during
+    // the jab, including its hit-stop. Hold and repeat are different.
+    for (taps, held, change, hp) in [
+        (&[2, 4][..], false, 0, 71),
+        (&[2, 7], false, 0, 71),
+        (&[2, 8], false, 0, 71),
+        (&[2, 9], false, 0, 71),
+        (&[2, 10], false, 0, 71),
+        (&[2, 4, 6], false, 0, 71),
+        (&[2, 4], false, DOWN, 84),
+        (&[2, 4], false, GUARD, 84),
+        (&[2, 4], false, EVADE, 84),
+        (&[2, 4], false, HEAVY, 68),
+        (&[2], false, 0, 84),
+        (&[], true, 0, 93),
+    ] {
+        let mut street = Street::new();
+        let mut p = street.join("rapid");
+        street.tick();
+        let (slot, _) = street.neighbour(&p);
+        street.attempt(&mut p, slot, LIGHT);
+        for tick in 1..60 {
+            let view = street.view(slot).unwrap();
+            if view.action == 0 {
+                break;
+            }
+            let me = motion(&view).players[0];
+            let keys = if held || taps.contains(&tick) {
+                LIGHT
+            } else if me.action == Action::Cross && me.age == 2 {
+                change
+            } else {
+                0
+            };
+            street.play(&mut p, view.action, keys);
+        }
+        let end = street.view(slot).unwrap();
+        assert_eq!(end.action, 0);
+        assert_eq!(end.hp, hp, "{taps:?}, held={held}, change={change}");
+    }
+}
+
+#[test]
 fn a_combo_tap_just_after_release_rechecks_the_same_opponent_once() {
     for delay in [1, 5, 7] {
         let mut street = Street::new();

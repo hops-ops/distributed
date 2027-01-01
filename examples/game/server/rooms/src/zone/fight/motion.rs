@@ -4,7 +4,7 @@
 use super::*;
 use game_sim::mobpit::{
     fight::{released_knockdown, Playback},
-    sparring::{Bout, ResultKind, DOWN, GUARD, LEFT, RIGHT, UP},
+    sparring::{Bout, ResultKind, DOWN, EVADE, GUARD, LEFT, RIGHT, UP},
 };
 use std::{
     collections::VecDeque,
@@ -73,6 +73,7 @@ pub(super) struct Motion {
     pub opener: Option<u16>,
     pressed: u16,
     held: u16,
+    pending_hook: bool,
     inputs: VecDeque<(u16, f32)>,
 }
 
@@ -100,6 +101,7 @@ impl Motion {
             opener: None,
             pressed: keys,
             held: 0,
+            pending_hook: false,
             inputs: if keys == 0 {
                 VecDeque::new()
             } else {
@@ -121,7 +123,7 @@ impl Motion {
         // A network gap or a synthetic release in the animation cannot
         // turn a physically held button into a second press.
         let previous = std::mem::replace(&mut self.pressed, keys);
-        let keys = keys & !(previous & (ATTACK | game_sim::mobpit::sparring::EVADE));
+        let keys = keys & !(previous & (ATTACK | EVADE));
         if self.inputs.back().is_some_and(|&(last, _)| last == keys) {
             return;
         }
@@ -129,6 +131,29 @@ impl Motion {
             self.inputs.pop_front();
         }
         self.inputs.push_back((keys, yaw));
+    }
+
+    // Three rapid taps can all arrive while closing the distance. Keep at
+    // most one extra light until the cross connects. Movement, defense or
+    // any replacement attack wins. Only the actual press enters playback.
+    fn punches(&mut self, keys: u16) -> u16 {
+        let me = &self.bout.players[0];
+        if keys & (ATTACK | MODIFIER | GUARD | EVADE) == LIGHT && me.cross_queued() {
+            self.pending_hook = true;
+            return keys & !LIGHT;
+        }
+        if self.pending_hook {
+            if !matches!(me.action, Action::Jab | Action::Cross)
+                || keys & (ATTACK | GUARD | EVADE) != 0
+                || self.pressed & (LEFT | RIGHT | UP | DOWN) != 0
+            {
+                self.pending_hook = false;
+            } else if me.action == Action::Cross && me.resolved() && self.bout.hit_stop == 0 {
+                self.pending_hook = false;
+                return LIGHT;
+            }
+        }
+        keys
     }
 
     fn next(&mut self, tick: u64) -> u16 {
@@ -282,7 +307,7 @@ impl Motion {
     fn windup(&mut self, floor: &Footing<'_>, p: &mut Player, r: &Resident, keys: u16) {
         let enemy = self.bout.players[1];
         let contact = !enemy.resolved() && enemy.action.contact() == Some(enemy.age + 1);
-        let responding = keys & (ATTACK | GUARD | game_sim::mobpit::sparring::EVADE) != 0;
+        let responding = keys & (ATTACK | GUARD | EVADE) != 0;
         if !contact && !responding {
             return;
         }
@@ -430,7 +455,7 @@ impl Motion {
         let keys = if self.mobile || self.bout.run.is_some() {
             0
         } else {
-            keys
+            self.punches(keys)
         };
         let before = self.bout.exchange;
         self.playback.record(&mut self.bout, keys);

@@ -581,11 +581,34 @@ test('an unconfirmed entry forwards a fresh throw or combo but preserves defense
 	tap(input, 'KeyJ');
 	tap(input, 'KeyJ');
 	assert.equal(input.read(false, false), WRESTLE | LIGHT);
-	assert.equal(input.followUp(false), 0); // The release frame.
 	assert.equal(input.followUp(false), WRESTLE | LIGHT);
+	assert.equal(input.followUp(false), 0);
 	tap(input, 'KeyU');
 	assert.equal(input.followUp(false), 0);
 	assert.equal(input.read(false, false), WRESTLE | GUARD);
+});
+
+test('a reply between the opener and repeated taps never loses a release on the wire', () => {
+	for (const [key, button] of [['KeyJ', LIGHT], ['KeyL', GRAB], ['KeyK', HEAVY]]) {
+		for (const delay of [0, 1, 2, 3]) {
+			const input = new FieldInput();
+			for (let i = 0; i < 3; i++) tap(input, key);
+			const grip = button === GRAB;
+			const received = [input.read(false, false)];
+			for (let i = 0; i < delay; i++) {
+				const second = input.followUp(grip);
+				if (second) {
+					// A tagged Follow inserts a release in the room. An idle
+					// movement packet before acknowledgement sends no fight keys.
+					received.push(WRESTLE, second);
+					break;
+				}
+			}
+			for (let i = 0; i < 6; i++) received.push(input.read(false, grip));
+			const edges = received.filter((x, i) => (x & button) && !(received[i - 1] & button));
+			assert.equal(edges.length, 3, key + ' delay ' + delay + ' received ' + received);
+		}
+	}
 });
 
 test('a continued stride clears a grounded opponent on either side', () => {

@@ -181,8 +181,10 @@ pursue you once they're back up, even if you focus on another person.
 During a pedestrian's windup you can sidestep their punch or grab.
 
 With focus off, turn toward another person within 2.5 m as your punch
-or standing throw lands and tap **J** or **K**. A straight punch series
-stays on the same person. Tap **Tab** to keep attacking a specific person.
+or standing throw lands and tap **J** or **K**. Three light taps chain
+a jab, cross and hook on the same person. If you tapped early while
+closing in, move during the cross to skip the hook. Tap **Tab** to keep
+attacking a specific person.
 Tap **E** or **LB** to dodge out of a reach or let go before the throw.
 After a combo, watch for the pedestrian to cover up. Grab through
 their guard or take a step back to let them swing and miss.

@@ -1,6 +1,6 @@
 //! Street timing. World movement can take over on the follow-through.
 //! The same predicates drive the room, local controls and spectator replay.
-use super::{Action, Bout, Fighter, ATTACK, DOWN, GRIP_OPEN, LEFT, RIGHT, UP};
+use super::{Action, Bout, Fighter, ATTACK, DOWN, GRIP_OPEN, LEFT, LIGHT, MODIFIER, RIGHT, UP};
 
 const DIRECTION: u16 = LEFT | RIGHT | UP | DOWN;
 
@@ -18,6 +18,13 @@ impl Fighter {
             _ => return None,
         };
         self.action.contact().map(|cue| cue + ticks)
+    }
+
+    /// A third light press can arrive before the jab has linked to its cross.
+    pub fn cross_queued(&self) -> bool {
+        self.action == Action::Jab
+            && self.buffer != 0
+            && self.queue & (ATTACK | MODIFIER | DOWN) == LIGHT
     }
 
     pub(super) fn street_link(&mut self, edge: u16) {

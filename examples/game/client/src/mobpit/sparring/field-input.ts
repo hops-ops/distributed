@@ -172,6 +172,10 @@ export class FieldInput {
 	followUp(grappling: boolean): number {
 		const next = this.pending.find(p => resolve(p, false, grappling, false) !== 0);
 		if (!next || !(resolve(next, false, grappling, false) & ATTACKS)) return 0;
+		// A tagged Follow inserts its own release in the room. Waiting a
+		// sample here would consume the release in a plain movement packet
+		// if the opener is acknowledged before the next sample.
+		this.lastActions &= ~ATTACKS;
 		const keys = this.read(false, grappling);
 		return keys & ATTACKS ? keys & ~GUARD : 0;
 	}
