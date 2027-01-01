@@ -340,12 +340,13 @@ export class PurposeBuiltCacheEngine implements CacheEngine {
 	}
 
 	markOptimisticLayerAccepted(id: string): boolean {
-		if (!this.#layers.some((candidate) => candidate.id === id)) return false;
+		const state = this.optimisticLayerState(id);
+		if (state === undefined) return false;
+		// Every answer says it again, and `predictions` are other ones only if they change.
+		if (state === 'accepted') return true;
 		this.#transaction(() => {
 			this.#layers = this.#layers.map((layer) =>
-				layer.id === id && layer.state !== 'accepted'
-					? { ...layer, state: 'accepted' }
-					: layer
+				layer.id === id ? { ...layer, state: 'accepted' } : layer
 			);
 			this.#reconcileDerivedIndexes();
 		});

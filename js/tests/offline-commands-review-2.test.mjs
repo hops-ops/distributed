@@ -21,7 +21,6 @@ const titles = (world) => kept(world).map(({ input }) => input.title);
 
 for (const query of ['tasks', 'undone']) {
 	test(`a page asks for its live query "${query}" in turn while one command waits and another is not projected yet`,
-		finding('G1: an accepted command makes a new list of predictions of every answer'),
 		async () => {
 			const world = new CommandWorld();
 			const page = commandPage(world);

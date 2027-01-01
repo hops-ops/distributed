@@ -590,6 +590,27 @@ test('a page does not ask without end for what only a prediction leaves open', a
 	converged(world, page);
 });
 
+test('nor while one command is not projected yet, and another has no answer, without a store either', async () => {
+	const world = new CommandWorld();
+	const page = commandPage(world, { offline: false });
+	page.render('tasks', { live: true });
+	await world.advance(SAVED);
+	world.service.lags = true;
+	page.issue('todo.add', { id: 'n', title: 'new', done: 'no' });
+	await world.advance(SAVED);
+	// The next request is the command, and takes as long to arrive as hundreds of others.
+	world.transit = () => {
+		world.transit = () => 0;
+		return 900;
+	};
+	const asked = () => page.requests.filter((query) => query === 'tasks').length;
+	const before = asked();
+	page.issue('todo.rename', { id: 'gone', title: 'edited' });
+	await world.advance(SAVED);
+	assert.equal(commands(page).length, 2);
+	assert.ok(asked() - before <= 5, `${asked() - before} requests`);
+});
+
 test('a rejected command loses its prediction, its caller is told, and the next goes on', async () => {
 	const { world, page } = await disconnected();
 	page.issue('todo.rename', { id: '1', title: 'refuse' });
