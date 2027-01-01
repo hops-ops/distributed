@@ -24,7 +24,7 @@ export type ReplicaOfflineObserver = Readonly<{
 	asked(): unknown;
 	/** A watch or retained handle of an operation began (one of maybe several). */
 	rendered(key: string, operation: RenderedOperation): void;
-	/** The last watch or retained handle of an operation ended. */
+	/** The last watch or retained handle of an operation ends. */
 	released(key: string): void;
 	/**
 	 * The scope and user that an answer names, before any of its rows is shown.
@@ -33,16 +33,23 @@ export type ReplicaOfflineObserver = Readonly<{
 	scoped(scope: ReplicaAuthoritativeScope, asked?: unknown): void;
 	/** It is a complete answer to this very operation. */
 	answered(key: string): void;
-	/** It was admitted under the replica's scope; `key`: as an answer to this. */
-	admitted(key?: string): void;
 	/**
-	 * A request (for `key`) failed: refused or `answered` with something of no use,
-	 * or without an answer, or not all of it. A `GraphqlNetworkError` is only told of
-	 * one that this store saw leave. If the server said anything, `onAnswer` was told
-	 * as it arrived.
+	 * It was admitted under the replica's scope; `key`: as an answer to this, and
+	 * `live`: as a frame of its stream, not as the answer to a request.
 	 */
-	failed(error: unknown, key?: string, answered?: boolean): void;
-	/** The store asks for this in its time, so a change on the page does not. */
+	admitted(key?: string, live?: boolean): void;
+	/**
+	 * The server refused, or answered (a request for `key`) with something of no use.
+	 * `onAnswer` was told as that arrived.
+	 */
+	failed(error: unknown, key?: string): void;
+	/**
+	 * A request for `key` ended without an answer, or not all of it came, and nor has
+	 * its live stream answered since. Of one that found no network
+	 * (`GraphqlNetworkError`) only the store is told that saw it leave.
+	 */
+	unanswered(error: unknown, key: string): void;
+	/** The store asks for this in its time, so neither a change nor a new watch does. */
 	waits(key: string): boolean;
 	/** The credential or its rights changed: the cache is about to be emptied. */
 	purged(): void;
@@ -55,11 +62,14 @@ export type ReplicaOfflineHost = {
 	[replicaOffline](observer: ReplicaOfflineObserver | undefined): Readonly<{
 		engine: CacheEngine;
 		rendered: ReadonlyMap<string, RenderedOperation>;
+		/** Uniform in [0, 1): spreads what many pages would do at once. */
+		random: () => number;
 		/**
-		 * Ask the server again for this watched operation, if `quietly` without a word
-		 * of it on the page, or without `key` for all that are incomplete or stale.
+		 * Ask the server again for this watched operation, or without `key` for all
+		 * that are incomplete or stale. `quietly`: the page hears nothing of it.
+		 * `anew`: nor that its live stream, if it has one, begins again.
 		 */
-		ask(key?: string, quietly?: boolean): void;
+		ask(key?: string, how?: 'quietly' | 'anew'): void;
 		/**
 		 * Begin every live stream anew, on a connection that begins from now on: so
 		 * nothing that is asked from now on is answered in a session from before.

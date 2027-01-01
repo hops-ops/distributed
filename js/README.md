@@ -977,12 +977,16 @@ copy is neither shown for it nor taken off the screen. A transport of your own h
 to tell of answers (`onAnswer`), or `openOffline` throws.
 
 **When the page asks again.** Each query that got no answer has a schedule of its
-own: it is asked for 2, 6, 14, 30 and 62 seconds after it was lost, then once a
-minute, and when the browser says that the network is back (`online`). That ends
-with the answer to this very query. Nothing else has it asked for sooner: not that
-the copy came or went, that its rows changed, or that another query was lost or
-answered. Only `refresh()` asks at once, as ever, and a live query is also read over
-HTTP each time its stream opens again.
+own: it is asked for after pauses of 2, 4, 8, 16 and 32 seconds, and then of a minute.
+Each pause is shorter by up to a half, at random, so that pages that lost the server
+together do not all come back at once. The schedule ends with the answer to this very
+query, and begins again when the browser says that the network is back (`online`).
+Nothing else has the query asked for sooner: not that the copy came or went, that its
+rows changed, that another query was lost or answered, or that the page left it and
+shows it again, as where it has another view for `unconfirmed`. Only `refresh()` asks
+at once, as ever, and a live query is also read over HTTP each time its stream opens
+again after it was lost. While its stream is answered, a live query costs what it
+does without a store, but for the request in half a lifetime that renews its date.
 
 **What the store cannot tell.** These are limits, not settings:
 
@@ -1009,12 +1013,21 @@ HTTP each time its stream opens again.
   all the while.
 - When a server that was down is back, the browser does not say so. A query is then
   asked for up to a minute later, and shows its error from the first answer to
-  another query until its own.
+  another query until its own. So does a list that is not `complete` any more because
+  another query brought a new row of it. To ask for each of them as soon as something
+  is answered would ask without end where some requests are lost and others answered:
+  call `refresh()` if your application knows that the server is back.
+- What the store knows of a query that the page has left stays until the query's next
+  turn, so for a minute at most, and `unconfirmed` may be true for as long though
+  nothing on the screen is of the copy any more. A page that shows the query again
+  before that waits for the turn too. After 30 seconds the replica has forgotten why
+  the query failed, and its status is `loading` until then, if the copy does not have
+  it.
 - A query that was lost once, and then gets a 503 or an answer of no use, is still
   asked for once a minute. One that was never lost is not asked for again.
 - The store asks as often on a hidden page as on a visible one, and each `online`
-  event has every query without an answer asked for once more. With 50 of them that
-  is 250 requests in the first minute, and 50 a minute after that.
+  event has every query without an answer asked for at once. With 50 of them that is
+  at most 300 requests in the first minute, and from 50 to 100 a minute after that.
 - A WebSocket that is refused with a 401 as it opens looks like a lost one, and is no
   answer until the next HTTP request; and what a service worker, a proxy or the
   sign-in page of a wireless network answers counts as the word of the server.

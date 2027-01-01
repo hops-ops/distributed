@@ -968,14 +968,14 @@ test('a credential that changes while the disk is read keeps the copy away', asy
 	assert.fail('the disk was never read');
 });
 
-test('a query that is left takes its copy along, also while the disk is read', async () => {
+test('a query that is left takes its copy along with its next turn, also while the disk is read', async () => {
 	const { world } = await visited();
 	for (let tasks = 0; tasks < 20; tasks += 1) {
 		const page = await reopened(world, []);
 		page.render('all');
 		for (let task = 0; task < tasks; task += 1) await macrotask();
 		page.leave('all');
-		await world.settle();
+		await world.advance(ASKED);
 		assert.deepEqual(page.state, { status: 'on', unconfirmed: false }, `left after ${tasks}`);
 		await page.close();
 	}

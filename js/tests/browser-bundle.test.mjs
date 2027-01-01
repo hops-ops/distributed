@@ -81,6 +81,7 @@ test('only an application that opts in pays for offline use', async () => {
 		`export * from './src/sveltekit/index.ts'; export * from './src/offline/index.ts';`
 	);
 	// Minified, beside the SvelteKit entry it shares the cache with. 14,000 until each
-	// query had a schedule of its own, which bounds what a page asks for.
-	assert.ok(opted - without < 14_400, `offline use adds ${opted - without} bytes`);
+	// query had a schedule of its own, which bounds what a page asks for, and 14,400
+	// until that outlived the view of the query.
+	assert.ok(opted - without < 14_800, `offline use adds ${opted - without} bytes`);
 });

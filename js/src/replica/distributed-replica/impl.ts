@@ -166,6 +166,7 @@ import { RecordClocks } from './record-clocks.js';
 export class DistributedReplicaImpl implements DistributedReplicaApi {
 	readonly #engine: CacheEngine;
 	readonly #scheduler: Scheduler;
+	readonly #random: () => number;
 	readonly #retentionGraceMs: number;
 	readonly #reportObserverError: (error: AggregateError) => void;
 	readonly #authority: ReplicaAuthority;
@@ -202,6 +203,7 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 
 	constructor(options: DistributedReplicaOptions = {}) {
 		this.#scheduler = options.scheduler ?? defaultScheduler;
+		this.#random = options.random ?? Math.random;
 		this.#retentionGraceMs =
 			options.retentionGraceMs ?? OPERATION_RETENTION_GRACE_MS;
 		this.#reportObserverError = options.onObserverError ?? reportUnhandledObserverError;
@@ -235,7 +237,7 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 		this.#live = new LiveCoordinator({
 			transport: options.transport,
 			scheduler: this.#scheduler,
-			random: options.random,
+			random: this.#random,
 			authority: this.#authority,
 			operations: this.#operations,
 			clocks: this.#clocks,
@@ -399,11 +401,12 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 		return {
 			engine: this.#engine,
 			rendered: this.#renderedOperations,
-			ask: (key, quietly) => {
+			random: this.#random,
+			ask: (key, how) => {
 				for (const watch of this.#live.watchedOperations()) {
 					if (key !== undefined && key !== watch.key) continue;
-					if (quietly) this.#live.askAnew(watch);
-					else void this._fetch(watch, key !== undefined);
+					if (how === 'anew') this.#live.askAnew(watch);
+					else void this.#live.fetch(watch, key !== undefined, how === 'quietly');
 				}
 			},
 			reconnect: () => this.#live.reconnect(),
@@ -873,7 +876,7 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 			responseProjectionGeneration,
 			asked
 		);
-		this.#offline?.admitted(key);
+		this.#offline?.admitted(key, source === 'live');
 		if (accepted) this.#notifyResultObservers(parsedEnvelope);
 		return distributed;
 	}
@@ -1557,8 +1560,8 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 		}
 		this.#renderCounts.delete(key);
 		const rendered = this.#renderedOperations.get(key);
-		this.#renderedOperations.delete(key);
 		this.#offline?.released(key);
+		this.#renderedOperations.delete(key);
 		this.#disposeIndexPlan(key);
 		if (rendered !== undefined) this.#retireOperation(key, rendered);
 	}

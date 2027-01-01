@@ -15,14 +15,22 @@ export const redirect = (location, status = 302) =>
 	new Response(null, { status, headers: { location } });
 
 /**
- * `answer(query)` answers a request, if it is not the service that does. A
+ * `answer(query)` answers a request, if it is not the service that does, and
+ * `begins(push, query)` has a stream begin with its first frame, now or later. A
  * redirect is followed as a browser does, to the service or elsewhere. Without
  * `differences` the server is one that sends complete frames only. A socket that
- * is made without a network does not open.
+ * is made without a network does not open. With `random` pauses are as long as they
+ * can be, unless a test says otherwise.
  */
 export function clientPage(
 	world,
-	{ answer, differences = false, session = { getAuth: () => ({}) } } = {}
+	{
+		answer,
+		begins = (push) => push(),
+		differences = false,
+		session = { getAuth: () => ({}) },
+		random = () => 0
+	} = {}
 ) {
 	const page = world.open({ offline: false });
 	const { setTimeout, clearTimeout } = page.tab;
@@ -45,13 +53,15 @@ export function clientPage(
 			if (type === 'complete') this.subscriptions.delete(id);
 			if (type !== 'subscribe') return;
 			const asked = payload.extensions?.distributed?.differences === true;
-			this.subscriptions.set(id, { query: named(payload.query), asked, number: 0 });
-			this.push([id]);
+			const query = named(payload.query);
+			this.subscriptions.set(id, { query, asked, number: 0 });
+			begins(() => this.push([id]), query);
 		}
 		/** The next frame of everything that is subscribed to. */
 		push(ids = [...this.subscriptions.keys()]) {
 			for (const id of ids) {
 				const last = this.subscriptions.get(id);
+				if (last === undefined) continue;
 				if (last.query === 'board') {
 					this.reply({ type: 'next', id, payload: { data: { board: (last.number += 1) } } });
 					continue;
@@ -93,7 +103,7 @@ export function clientPage(
 		webSocket: CookieSocket,
 		replica: {
 			scheduler: { now: () => world.profile.clock.now(), setTimeout, clearTimeout },
-			random: () => 0
+			random
 		}
 	});
 	page.replica = client.replica;

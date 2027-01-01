@@ -28,9 +28,16 @@
  *   same rows shows too, as stale.)
  * - Nothing but time, and the browser that says there is a network again, has a
  *   query without an answer asked for once more, whether the copy has it or not:
- *   after 2, 6, 14, 30 and 62 seconds, and then once a minute, until the server
- *   answers that very query. So a page never asks without a pause, whatever is on
- *   its screen and whatever becomes of its other queries.
+ *   after pauses of 2, 4, 8, 16 and 32 seconds, and then of a minute, each of them
+ *   shorter by up to a half at random, until the server answers that very query.
+ *   The pauses begin again with `online` and with the answer to a request, not
+ *   with a frame of a live query, for its stream may be answered while every
+ *   request is lost. Nor does a page that leaves a query begin them again: what the
+ *   store knows of it, the copy too, stays until its next turn, and the schedule for
+ *   one more pause. So a page never asks without a pause, whatever is on its screen,
+ *   what it shows instead, and whatever becomes of its other queries.
+ * - The store begins a live stream anew only to renew the date of the copy, which
+ *   counts from when the stream was opened, and then in the turns of its query.
  * - A request that ends without an answer in any other way, as by a timeout of the
  *   application's own `fetch`, neither shows the copy nor takes it away. Nor does
  *   one that is lost within 30 seconds after the page began to be left: WebKit

@@ -1,5 +1,6 @@
 import { backoffDelay } from '../lib/backoff.js';
 import { reportUnhandledError } from '../lib/report.js';
+import { LIVE_FAILURE_RETRY_JITTER } from '../replica/distributed-replica/constants.js';
 import { graphqlError } from '../replica/distributed-replica/helpers.js';
 import { reachableConfirmedState, sameScope } from '../replica/distributed-replica/hydration.js';
 import type { RenderedOperation } from '../replica/distributed-replica/types.js';
@@ -30,7 +31,7 @@ const SAVE_EVERY_MS = 500;
 /** How often lifetimes are looked at: timers stand still while a device sleeps. */
 const CHECK_EVERY_MS = 60_000;
 /** When the store asks for a query that has no answer that counts. */
-const ASK_AGAIN = { baseMs: 2_000, maxMs: 60_000 };
+const ASK_AGAIN = { baseMs: 2_000, maxMs: 60_000, jitter: LIVE_FAILURE_RETRY_JITTER };
 /** How long a navigation may take. A browser does not say that one came to nothing. */
 const LEAVING_MS = 30_000;
 
@@ -76,8 +77,8 @@ type Watched = {
 type Turn = {
 	/** A request for it ended without an answer, and none was admitted since. */
 	missed: boolean;
-	/** How often the store has asked in vain: the turns become rarer. */
-	count: number;
+	/** Which pause it waits for or has next, from 1: they become longer. */
+	pause: number;
 	timer: ReturnType<typeof setTimeout> | undefined;
 };
 
@@ -108,9 +109,9 @@ export class OfflineStore implements OfflineCopy {
 	#seen: Seen | undefined;
 	/** What the replica is taking in at this moment. */
 	#source: Source | undefined;
-	/** The rendered queries that may be stored. */
+	/** The rendered queries that may be stored, and those that wait for their turn. */
 	readonly #watched = new Map<string, Watched>();
-	/** Of the rendered queries, whether they may be stored or not. */
+	/** Of the same queries, and of those that were lost and may not be stored. */
 	readonly #turns = new Map<string, Turn>();
 	/**
 	 * The last answer to each query that may be stored: when it was asked for, and
@@ -174,8 +175,9 @@ export class OfflineStore implements OfflineCopy {
 			released: (key) => this.#released(key),
 			scoped: (scope, asked) => this.#scoped(scope, asked as Asked | undefined),
 			answered: (key) => this.#answered(key),
-			admitted: (key) => this.#admitted(key),
-			failed: (error, key, answered) => this.#failed(error, key, answered),
+			admitted: (key, live) => this.#admitted(key, live),
+			failed: (error, key) => this.#failed(error, key),
+			unanswered: (error, key) => this.#unanswered(error, key),
 			waits: (key) => this.#turns.get(key)?.missed === true,
 			purged: () => this.#purged(),
 			replaced: () => this.#close('replaced')
@@ -198,8 +200,8 @@ export class OfflineStore implements OfflineCopy {
 			return this.#close('user-mismatch');
 		}
 		this.#browser.addEventListener('visibilitychange', this.#visibilityChanged);
-		this.#browser.addEventListener('online', this.#askNow);
-		this.#browser.addEventListener('beforeunload', this.#leave);
+		this.#browser.addEventListener('online', this.#online);
+		this.#browser.addEventListener('beforeunload', this.#unload);
 		this.#work = this.#open().catch((error: unknown) => this.#storageFailed(error));
 		for (const [key, operation] of this.#host.rendered) this.#rendered(key, operation);
 		// What was lost before there was a store is sent once more too.
@@ -248,8 +250,10 @@ export class OfflineStore implements OfflineCopy {
 	/* What the replica reports. */
 
 	#rendered(key: string, operation: RenderedOperation): void {
-		if (this.#closed || this.#watched.has(key)) return;
-		if (!mayStore(operation, this.#models)) return;
+		if (this.#closed || !mayStore(operation, this.#models)) return;
+		this.#saveSoon();
+		this.#askLater(key);
+		if (this.#watched.has(key)) return;
 		const { artifact, variables } = operation;
 		const stop = this.#host.engine.watch(
 			(visible) => {
@@ -274,20 +278,22 @@ export class OfflineStore implements OfflineCopy {
 			asked: false
 		};
 		this.#watched.set(key, watched);
-		this.#saveSoon();
+	}
+
+	/**
+	 * What the store knows of it stays until its next turn, for the page may show it
+	 * again at once: in another view, and maybe because of what the store says.
+	 */
+	#released(key: string): void {
+		if (this.#closed) return;
+		const watched = this.#watched.get(key);
+		if (watched !== undefined && this.#unsaved(key, watched)) this.#save();
 		this.#askLater(key);
 	}
 
-	#released(key: string): void {
-		const turn = this.#turns.get(key);
-		if (turn !== undefined) this.#endTurn(turn);
-		this.#turns.delete(key);
-		const watched = this.#watched.get(key);
-		if (watched === undefined) return;
-		if (this.#unsaved(key, watched)) this.#save();
-		watched.stop();
-		this.#watched.delete(key);
-		this.#prune();
+	#leave(key: string): void {
+		this.#watched.get(key)?.stop();
+		if (this.#watched.delete(key)) this.#prune();
 	}
 
 	/**
@@ -328,7 +334,7 @@ export class OfflineStore implements OfflineCopy {
 	}
 
 	/** The replica holds what the server said. */
-	#admitted(key: string | undefined): void {
+	#admitted(key?: string, live?: boolean): void {
 		const source = this.#source;
 		this.#source = undefined;
 		const { scope } = this.#replica;
@@ -342,7 +348,9 @@ export class OfflineStore implements OfflineCopy {
 		const turn = key === undefined ? undefined : this.#turns.get(key);
 		if (turn !== undefined) {
 			turn.missed = false;
-			if (!this.#owed(key!)) turn.count = 0;
+			// A stream may answer while every request is lost, and an answer that does
+			// not count has the store ask once more.
+			if (!live && !this.#owed(key!)) turn.pause = 1;
 		}
 		if (source.kind === 'answer') {
 			this.#nobody = false;
@@ -370,14 +378,23 @@ export class OfflineStore implements OfflineCopy {
 	 * takes it back, says nothing of the server or the network: what is on the
 	 * screen stays as it is.
 	 */
-	#failed(error: unknown, key?: string, answered?: boolean): void {
+	#unanswered(error: unknown, key: string): void {
 		if (this.#closed) return;
-		if (key !== undefined) this.#askLater(key, !answered);
+		this.#askLater(key, true);
+		const watched = this.#watched.get(key);
+		if (watched === undefined) return;
+		watched.asked = false;
+		if (!(error instanceof GraphqlNetworkError) || this.#leaving !== undefined) return;
+		watched.lost += 1;
+		this.#fill();
+	}
+
+	#failed(error: unknown, key?: string): void {
+		if (this.#closed) return;
 		const watched = key === undefined ? undefined : this.#watched.get(key);
-		if (watched !== undefined) watched.asked = false;
-		if (error instanceof GraphqlNetworkError && this.#leaving === undefined) {
-			if (watched !== undefined) watched.lost += 1;
-			return this.#fill();
+		if (watched !== undefined) {
+			watched.asked = false;
+			this.#askLater(key!);
 		}
 		const code = graphqlError(error).extensions?.code;
 		if (code === 'UNAUTHENTICATED' || code === 'FORBIDDEN') {
@@ -579,9 +596,10 @@ export class OfflineStore implements OfflineCopy {
 
 	/* From the screen to disk. */
 
+	/** What changes once the page has left a query, its user has not seen. */
 	#unsaved(key: string, { changed }: Watched): boolean {
 		const answer = this.#answers.get(key);
-		return answer !== undefined && (changed || !answer.given);
+		return this.#host.rendered.has(key) && answer !== undefined && (changed || !answer.given);
 	}
 
 	#saveSoon(): void {
@@ -635,25 +653,47 @@ export class OfflineStore implements OfflineCopy {
 	 * A navigation begins. WebKit rejects every request from now on as if there were
 	 * no network, new ones too, until the next page is there or none comes.
 	 */
-	readonly #leave = (): void => {
+	readonly #unload = (): void => {
 		this.#browser.clearTimeout(this.#leaving);
 		this.#leaving = this.#browser.setTimeout(() => (this.#leaving = undefined), LEAVING_MS);
 	};
 
 	/**
 	 * Ask for a query, if it got no answer, whether the copy has it or not, or if
-	 * one is `#owed`: only live queries ask again by themselves.
+	 * one is `#owed`: only live queries ask again by themselves. After a turn with
+	 * nothing to ask for, and no answer to come, the next schedule begins anew.
 	 */
-	#ask(key: string): void {
-		const turn = this.#turns.get(key)!;
+	#take(key: string, turn: Turn): void {
 		this.#endTurn(turn);
-		if (!turn.missed) {
-			if (!this.#owed(key)) return;
-			this.#watched.get(key)!.asked = true;
+		const { rendered, ask } = this.#host;
+		const operation = rendered.get(key);
+		if (operation === undefined) return this.#pass(key, turn);
+		const watched = this.#watched.get(key);
+		const owed = this.#owed(key);
+		if (!owed && !turn.missed) {
+			if (!watched?.asked) turn.pause = 1;
+			return;
 		}
-		turn.count += 1;
+		if (owed) watched!.asked = true;
+		turn.pause += 1;
 		if (turn.missed) this.#askLater(key);
-		this.#host.ask(key, this.#whole(this.#host.rendered.get(key)!));
+		// A stream goes on answering to the request that opened it, so only another
+		// one renews the date of the copy.
+		ask(key, owed ? 'anew' : this.#whole(operation) ? 'quietly' : undefined);
+	}
+
+	/**
+	 * The page has left this query, so its turn is for whoever shows it next. That
+	 * may be because the copy goes now, so the schedule stays for one more pause: a
+	 * page that comes and goes with the copy asks no more often than one that stays.
+	 */
+	#pass(key: string, turn: Turn): void {
+		if (turn.missed) {
+			turn.missed = false;
+			turn.pause += 1;
+			this.#askLater(key);
+		} else this.#turns.delete(key);
+		this.#leave(key);
 	}
 
 	/**
@@ -675,27 +715,32 @@ export class OfflineStore implements OfflineCopy {
 		);
 	}
 
-	readonly #askNow = (): void => {
-		for (const key of this.#turns.keys()) this.#ask(key);
+	/** Every schedule begins again, with a turn now: the network may take a moment. */
+	readonly #online = (): void => {
+		for (const [key, turn] of [...this.#turns]) {
+			turn.pause = 0;
+			this.#take(key, turn);
+		}
 	};
 
 	/**
-	 * Give a rendered query its next turn, if it waits for none. A `missed` one is
-	 * asked for in its turns, and at no other time (`waits`), until the server has
-	 * answered this very query: whatever else is answered or lost, and whatever is
-	 * on the screen.
+	 * Give a query its next turn, if it waits for none. A `missed` one is asked for
+	 * in its turns, and at no other time (`waits`), until the server has answered
+	 * this very query: whatever else is answered or lost, and whatever is on the
+	 * screen.
 	 */
 	#askLater(key: string, missed = false): void {
-		if (!this.#host.rendered.has(key)) return;
-		const turn = this.#turns.get(key) ?? { missed: false, count: 0, timer: undefined };
-		this.#turns.set(key, turn);
+		let turn = this.#turns.get(key);
+		if (turn === undefined) {
+			this.#turns.set(key, (turn = { missed: false, pause: 1, timer: undefined }));
+		}
 		if (missed && !turn.missed) {
 			this.#endTurn(turn);
 			turn.missed = true;
 		}
 		turn.timer ??= this.#browser.setTimeout(
-			() => this.#ask(key),
-			backoffDelay(turn.count + 1, ASK_AGAIN)
+			() => this.#take(key, turn),
+			backoffDelay(turn.pause, { ...ASK_AGAIN, random: this.#host.random })
 		);
 	}
 
@@ -735,8 +780,8 @@ export class OfflineStore implements OfflineCopy {
 		this.#browser.clearTimeout(this.#leaving);
 		this.#endTurns();
 		this.#browser.removeEventListener?.('visibilitychange', this.#visibilityChanged);
-		this.#browser.removeEventListener?.('online', this.#askNow);
-		this.#browser.removeEventListener?.('beforeunload', this.#leave);
+		this.#browser.removeEventListener?.('online', this.#online);
+		this.#browser.removeEventListener?.('beforeunload', this.#unload);
 		for (const { stop } of this.#watched.values()) stop();
 		this.#watched.clear();
 		this.#drop();

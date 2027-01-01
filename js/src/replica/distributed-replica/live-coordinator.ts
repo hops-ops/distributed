@@ -76,7 +76,7 @@ type WriteResult = <TData, TVariables extends GraphqlVariables>(
 export class LiveCoordinator {
 	readonly #transport: ReplicaTransport | undefined;
 	readonly #scheduler: Scheduler;
-	readonly #random: (() => number) | undefined;
+	readonly #random: () => number;
 	readonly #authority: ReplicaAuthority;
 	readonly #operations: OperationProtocols;
 	readonly #clocks: RecordClocks;
@@ -99,7 +99,7 @@ export class LiveCoordinator {
 	constructor(options: {
 		transport: ReplicaTransport | undefined;
 		scheduler: Scheduler;
-		random: (() => number) | undefined;
+		random: () => number;
 		authority: ReplicaAuthority;
 		operations: OperationProtocols;
 		clocks: RecordClocks;
@@ -366,8 +366,8 @@ export class LiveCoordinator {
 		 */
 		const requestRevision = this.#operations.allocateIndexRevision();
 		const controller = new AbortController();
+		/** Why the server has not answered, or not all of it. */
 		let cut: unknown;
-		let answered = false;
 		const request = Object.freeze({
 			operation: 'query' as const,
 			operationId: watch.artifact.id,
@@ -387,7 +387,6 @@ export class LiveCoordinator {
 				return this.#transport!.fetch(request);
 			})
 			.then((result) => {
-				answered = cut === undefined;
 				if (this.#authority.sequence !== authorizationGeneration) {
 					if (this.#diagnostics.enabled) {
 						this.#diagnostics.event(
@@ -443,20 +442,26 @@ export class LiveCoordinator {
 					projectionGeneration,
 					asked
 				);
+			}, (error: unknown) => {
+				if (!(error instanceof GraphqlHttpError)) cut = error;
+				throw error;
 			})
 			.catch((error: unknown) => {
 				if (this.#inFlight.get(watch.key) !== flight) return;
 				if (controller.signal.aborted) return;
 				const offline = this.#offline();
-				// The store hears why there is no answer. The page is shown what it got.
-				const why = cut ?? error;
-				if (offline !== seenBy && why instanceof GraphqlNetworkError) {
+				if (offline !== seenBy && cut instanceof GraphqlNetworkError) {
 					// It left before this store was open, and may have followed a redirect
 					// to a sign-in page, which looks the same. So it is sent once more.
 					this.#inFlight.delete(watch.key);
 					return this.fetch(watch, true, flight.quiet);
 				}
-				offline?.failed(why, watch.key, answered || why instanceof GraphqlHttpError);
+				// The store hears why there is no answer. The page is shown what it got.
+				if (cut === undefined) offline?.failed(error, watch.key);
+				// Unless the live stream has answered meanwhile, which would fence it.
+				else if (this.#operations.generation(watch.key) === operationGeneration) {
+					offline?.unanswered(cut, watch.key);
+				}
 				if (flight.quiet) return;
 				// The reopen owns recovery: it refreshes again once it is back.
 				if (state.live === 'reconnecting') return;
@@ -845,7 +850,7 @@ export class LiveCoordinator {
 			baseMs: LIVE_FAILURE_RETRY_BASE_MS,
 			maxMs: LIVE_FAILURE_RETRY_MAX_MS,
 			jitter: LIVE_FAILURE_RETRY_JITTER,
-			...(this.#random === undefined ? {} : { random: this.#random })
+			random: this.#random
 		});
 		entry.retry = this.#scheduler.setTimeout(() => {
 			entry.retry = undefined;

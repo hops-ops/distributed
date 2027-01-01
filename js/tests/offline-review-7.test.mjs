@@ -175,10 +175,14 @@ test('nor does an answer that may not be stored begin the schedule again', async
 	assert.equal(page.shown('all').complete, true, 'the control: it keeps what it had');
 	const { length } = page.requests;
 	assert.ok(length >= 5 && length <= 14, `${length} requests in ten minutes`);
-	// One that may be stored does, at once.
+	// Once one could be stored the answer to a request does.
 	world.service.answer = whole;
 	for (const socket of sockets) if (!socket.closed) socket.push();
 	await arrive(5);
+	answer = () => undefined;
+	await page.refresh('all');
+	await arrive();
+	answer = lost;
 	page.requests.length = 0;
 	await page.refresh('all');
 	await world.advance(2.1 * SECOND);
