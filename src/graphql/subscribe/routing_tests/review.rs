@@ -1249,9 +1249,8 @@ mod postgres {
             .push(TableColumn::new("score", "score", ColumnType::Float));
         table.primary_key = PrimaryKey::new(["id"]);
         let schema: &'static TableSchema = Box::leak(Box::new(table));
-        let pool = sqlx::postgres::PgPoolOptions::new()
-            .max_connections(1)
-            .connect(&url)
+        let one = sqlx::postgres::PgPoolOptions::new().max_connections(1);
+        let pool = common::postgres::connect(one, url.parse().unwrap())
             .await
             .unwrap();
         crate::PostgresRepository::migrate_pool(&pool)
