@@ -284,11 +284,8 @@ async fn unique_key_join_postgres_authorization_and_manifest() {
         .get_database()
         .unwrap_or("")
         .starts_with("distributed_unique_key_test"));
-    let pool = sqlx::postgres::PgPoolOptions::new()
-        .max_connections(1)
-        .connect_with(options)
-        .await
-        .unwrap();
+    let one = sqlx::postgres::PgPoolOptions::new().max_connections(1);
+    let pool = common::postgres::connect(one, options).await.unwrap();
     unique_key_join_fixture(pool.into()).await;
 }
 

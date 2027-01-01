@@ -245,7 +245,7 @@ mod postgres {
         // Another process, whose statements are not counted.
         let database = pool.connect_options().as_ref().clone();
         let database = database.disable_statement_logging();
-        let there = pool.options().clone().connect_with(database).await;
+        let there = common::postgres::connect(pool.options().clone(), database).await;
         let there = PostgresRepository::new(there.unwrap());
         for (mutation, affected) in [
             (owned("n", "ann", "first"), 2),

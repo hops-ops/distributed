@@ -140,10 +140,10 @@ async fn readers_come_and_go_while_writers_commit<S>(
         open.push(reader.await.unwrap());
     }
     // Every commit is published before it returns, but not each as a change of
-    // its own: those that the follower finds together are one.
-    let changes = published.len() as u64;
+    // its own: those that the follower finds together are one. And it may say
+    // at any time that anything may have changed.
     let quiet = async {
-        while settled(&engine) != Some(changes) {
+        while settled(&engine) != Some(published.len() as u64) {
             tokio::time::sleep(Duration::from_millis(2)).await;
         }
     };

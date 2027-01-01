@@ -183,9 +183,9 @@ async fn a_document_that_takes_too_long_on_postgres() {
     made.unwrap();
     let changes = from_here(store.read_model_changes()).await;
     // As many connections as a server has; the statements of each are counted.
-    let options = pool.connect_options();
+    let database = pool.connect_options().as_ref().clone();
     let many = sqlx::postgres::PgPoolOptions::new().max_connections(16);
-    let many = many.connect_with((*options).clone()).await.unwrap();
+    let many = common::postgres::connect(many, database).await.unwrap();
     let engine = engine(many.clone(), changes, TIMEOUT);
     let mut lock = many.begin().await.unwrap();
     let locked = sqlx::raw_sql("LOCK TABLE posts IN ACCESS EXCLUSIVE MODE").execute(&mut *lock);

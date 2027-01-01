@@ -829,8 +829,8 @@ async fn postgres() {
     };
     // Ten readers wait in line for the one connection.
     let patient = pool.options().clone().acquire_timeout(PATIENCE);
-    let connect = pool.connect_options().as_ref().clone();
-    let pool = patient.connect_with(connect).await.unwrap();
+    let database = pool.connect_options().as_ref().clone();
+    let pool = common::postgres::connect(patient, database).await.unwrap();
     let store = crate::PostgresRepository::new(pool.clone());
     store
         .bootstrap_table_schema_for_dev(&registry())

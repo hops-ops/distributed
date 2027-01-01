@@ -71,16 +71,14 @@ async fn wait_replayed(pool: &sqlx::PgPool, title: &str) {
 #[tokio::test]
 #[ignore = "requires owned primary and paused standby; run tests/gateway-postgres/run.py"]
 async fn paused_replica_never_certifies_freshness() {
-    let primary = sqlx::postgres::PgPoolOptions::new()
-        .acquire_timeout(Duration::from_secs(3))
-        .connect(
-            &std::env::var("GATEWAY_TEST_PRIMARY_URL").expect("run tests/gateway-postgres/run.py"),
-        )
+    let options = sqlx::postgres::PgPoolOptions::new().acquire_timeout(Duration::from_secs(3));
+    let primary =
+        std::env::var("GATEWAY_TEST_PRIMARY_URL").expect("run tests/gateway-postgres/run.py");
+    let primary = common::postgres::connect(options.clone(), primary.parse().unwrap())
         .await
         .unwrap();
-    let replica = sqlx::postgres::PgPoolOptions::new()
-        .acquire_timeout(Duration::from_secs(3))
-        .connect(&std::env::var("GATEWAY_TEST_REPLICA_URL").expect("owned standby URL"))
+    let replica = std::env::var("GATEWAY_TEST_REPLICA_URL").expect("owned standby URL");
+    let replica = common::postgres::connect(options, replica.parse().unwrap())
         .await
         .unwrap();
     sqlx::query("CREATE TABLE gateway_replica_views (id text PRIMARY KEY, title text NOT NULL)")

@@ -95,9 +95,8 @@ async fn backend_termination_mid_commit_rolls_back_and_nothing_persists() {
         return;
     };
     let database_url = std::env::var("DATABASE_URL").expect("repository() checked DATABASE_URL");
-    let admin = sqlx::postgres::PgPoolOptions::new()
-        .max_connections(2)
-        .connect(&database_url)
+    let two = sqlx::postgres::PgPoolOptions::new().max_connections(2);
+    let admin = common::postgres::connect(two, database_url.parse().unwrap())
         .await
         .expect("admin pool connects");
 

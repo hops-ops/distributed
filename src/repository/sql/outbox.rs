@@ -911,9 +911,8 @@ mod tests {
         else {
             return;
         };
-        let pool = sqlx::postgres::PgPoolOptions::new()
-            .max_connections(4)
-            .connect(&url)
+        let four = sqlx::postgres::PgPoolOptions::new().max_connections(4);
+        let pool = common::postgres::connect(four, url.parse().unwrap())
             .await
             .unwrap();
         PostgresRepository::migrate_pool(&pool).await.unwrap();
