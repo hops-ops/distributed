@@ -39,7 +39,8 @@ use super::projection::key_expr;
 use super::scan::{hops, Hop, ScanLink};
 use super::CompileError;
 
-/// Lists one statement returns beside its result at most.
+/// Lists one statement returns beside its result at most, but for the one of the
+/// rows that the root list skips: no condition takes its place.
 const MAX_SETS: usize = 64;
 /// Rows all of them may have together.
 const MAX_HIDDEN_ROWS: usize = 4 * MAX_SCANNED_ROWS;
@@ -375,8 +376,8 @@ impl<'a> Reads<'a> {
         if !link.on.is_empty() {
             return self.hold(schema, condition, link.linked.clone()).map(drop);
         }
-        if !self.has_room(1) {
-            self.related(schema, &condition)?;
+        // The database would look at as many as a list may have for nothing.
+        if offset > MAX_SCANNED_ROWS as u64 {
             self.any_row_of(&schema.table_name);
             return Ok(());
         }

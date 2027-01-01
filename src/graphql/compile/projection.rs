@@ -24,9 +24,9 @@ use super::relationship::{compile_relationship_aggregate_subquery, compile_relat
 use super::scan::{value_as_u64, ModelScan, ScanLink};
 use super::CompileError;
 
-/// The most that one statement may come to of [`SqlPlan::reads_from`]. SQLite
-/// refuses a `WITH` after 1,000.
-pub(crate) const MOST_READ_FROM: usize = 900;
+/// SQLite refuses to read from a `WITH` in a statement that has read from so many
+/// things before. PostgreSQL has no such limit.
+const SQLITE_READ_BEFORE: usize = 1_000;
 
 #[derive(Clone, Debug)]
 pub struct SqlPlan {
@@ -394,7 +394,7 @@ pub fn compile_root(
         let (alone, _) = compile_statement(scan, kind, selection, false)?;
         query = Some(alone).filter(|query| query.sql != plan.sql);
     }
-    let Some(rows) = rows.filter(|_| plan.reads_from <= MOST_READ_FROM) else {
+    let Some(rows) = rows else {
         return Ok(query.unwrap_or(plan));
     };
     if let Some(query) = &query {
@@ -406,7 +406,8 @@ pub fn compile_root(
 }
 
 /// The statement for a root field. If it is `routed`, it also shows which
-/// rows it scans, and returns how commits are routed to them.
+/// rows it scans, and returns how commits are routed to them: by table if the
+/// database would refuse it.
 fn compile_statement(
     scan: ModelScan<'_>,
     kind: RootKind,
@@ -512,6 +513,7 @@ fn compile_statement(
         sources.iter().sum::<usize>()
     };
     let mut from = reads_from(&sql);
+    let mut refused = false;
     let sql = if sets.is_empty() {
         sql
     } else {
@@ -523,7 +525,10 @@ fn compile_statement(
         let mut members = vec![(QUERY_RESULT_KEY.to_string(), result)];
         members.extend(sets.iter().map(|set| set.hidden_key.clone()).zip(beside));
         let shown = chunked_json_object(inner.dialect, &members);
-        from = reads_from(&shown) + from * shown.matches("FROM q").count();
+        // All but what the last `FROM q` reads from.
+        let before = reads_from(&shown) + from * (shown.matches("FROM q").count() - 1);
+        refused = inner.dialect == SqlDialect::Sqlite && before >= SQLITE_READ_BEFORE;
+        from += before;
         format!("WITH q AS MATERIALIZED (SELECT ({sql}) AS result) SELECT {shown}")
     };
     let evidence = QueryEvidencePlan::new(selection.response_key.clone(), evidence_root, sets)
@@ -537,7 +542,7 @@ fn compile_statement(
         evidence,
         routed: None,
     };
-    Ok((plan, reads.finish()))
+    Ok((plan, reads.finish().filter(|_| !refused)))
 }
 
 /// The most model rows one evaluation of a compiled expression can produce:

@@ -154,7 +154,7 @@ fn folder_engine(
 }
 
 /// A scene of folders, with the ticks of `template`.
-fn of_folders(template: &Scene) -> Scene {
+pub(super) fn of_folders(template: &Scene) -> Scene {
     let mut scene = template.again(Vec::new());
     let database = &scene.database;
     let (silent, changes) = broadcast::channel(1);
@@ -304,17 +304,15 @@ async fn a_read_is_answered_at_once_every_25_ms_at_most() {
 const BY_TITLE: &str = r#"{ folders(where: { _and: [ALWAYS], _or: [{ name: { _neq: "" } }, { papers: { title: { _eq: "x" } } }] }) { name } }"#;
 
 #[tokio::test(start_paused = true)]
-#[ignore = "review finding A: a condition of the client on a relationship without an index wakes for each denied row"]
+#[ignore = "review finding A, for the follow-up that routes by an inverted statement: a condition of the client on a relationship without an index wakes for each denied row"]
 async fn a_clients_condition_on_a_relationship_does_not_wake_for_denied_rows() {
     let selection = with_name(BY_TITLE, "folder_id", 0);
     let executed = executions_for(selection, &of_ben()).await;
     assert_eq!(executed, [0; 4], "{selection}");
 }
 
-/// Ann asks for 14 lists with a count below each. By the sum of `SqlPlan::reads_from`
-/// that is above `MOST_READ_FROM`, so no row routes the read: each commit to its
-/// tables wakes it. Before #668 both databases routed this one by row, and
-/// PostgreSQL any number.
+/// Ann asks for 14 lists with a count below each, the most for which SQLite executes
+/// the statement that routes the read by row.
 fn with_many_lists() -> String {
     let lists = (0..14).map(|number| {
         format!("p{number}: papers(limit: 1) {{ folder {{ papers_aggregate {{ aggregate {{ count }} }} }} }}")
@@ -327,7 +325,6 @@ fn with_many_lists() -> String {
 }
 
 #[tokio::test(start_paused = true)]
-#[ignore = "review finding B: a read of 14 lists is woken by each denied row"]
 async fn a_read_of_many_lists_does_not_wake_for_denied_rows() {
     let selection = with_name(&with_many_lists(), "folder_id", 0);
     let executed = executions_for(selection, &of_ben()).await;
@@ -337,7 +334,6 @@ async fn a_read_of_many_lists_does_not_wake_for_denied_rows() {
 /// PostgreSQL has no such limit as the one that SQLite has.
 #[cfg(feature = "postgres")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "review finding B: a read of 14 lists is woken by each denied row"]
 async fn a_read_of_many_lists_does_not_wake_for_denied_rows_on_postgres() {
     let Some((_schema, here, _, engine)) = folders_on_postgres("live_many_lists").await else {
         return;
@@ -360,7 +356,7 @@ async fn a_read_of_many_lists_does_not_wake_for_denied_rows_on_postgres() {
 }
 
 /// A page below 64 conditions on related rows. Each has a list of what it found, so
-/// that there is no room for the rows before the page, and the table wakes it.
+/// the rows before the page need a place of their own.
 fn with_many_conditions() -> String {
     let conditions =
         (0..64).map(|number| format!(r#"{{ papers: {{ folder_id: {{ _eq: "{number}" }} }} }}"#));
@@ -372,7 +368,6 @@ fn with_many_conditions() -> String {
 }
 
 #[tokio::test(start_paused = true)]
-#[ignore = "review finding D: a client that uses up the lists of its read is woken by each denied row"]
 async fn a_page_with_many_conditions_does_not_wake_for_denied_rows() {
     let selection = with_name(&with_many_conditions(), "folder_id", 0);
     let executed = executions_for(selection, &of_ben()).await;
@@ -380,8 +375,8 @@ async fn a_page_with_many_conditions_does_not_wake_for_denied_rows() {
 }
 
 /// The rows before a page are those that the client's condition admits, and they
-/// move it also when there is no room to hold them. No other test notices if the
-/// condition is left out, or the table not watched instead.
+/// move it also when 64 conditions have lists beside the result. No other test
+/// notices if the condition is left out.
 #[tokio::test(start_paused = true)]
 async fn whichever_row_before_a_page_goes_the_page_moves() {
     let named = r#"{ folders(offset: 1, where: { name: { _eq: "second" } }) { name } }"#;
@@ -518,7 +513,7 @@ async fn told_on_the_paused_clock(aim: &Aim, rounds: usize) -> [usize; 2] {
 }
 
 #[tokio::test(start_paused = true)]
-#[ignore = "review findings A, B and D: such a client learns of most denied commits"]
+#[ignore = "review finding A, for the follow-up that routes by an inverted statement: such a client learns of most denied commits"]
 async fn whoever_aims_with_a_query_of_their_choice_learns_nothing_of_a_denied_row() {
     let mut all = Vec::new();
     for aim in aims() {

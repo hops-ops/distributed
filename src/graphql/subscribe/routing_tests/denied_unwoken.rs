@@ -175,6 +175,31 @@ async fn the_pages_of_a_list_have_one_statement() {
     assert_eq!(one.read.plan.sql, two.read.plan.sql);
 }
 
+/// SQLite refuses to read from the result of a query in a statement that has read
+/// from 1,000 things before. The compiler knows which ones: every other statement is
+/// executed with what routes its read by row, and none is refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_read_asks_sqlite_for_what_it_refuses() {
+    let scene = two::of_folders(&Scene::new(Vec::new()));
+    for (counts, lists, routed) in [
+        (14, 0, true),
+        (12, 14, true),  // 999
+        (11, 20, false), // 1,004
+        (15, 0, false),
+    ] {
+        let count = "papers(limit: 1) { folder { papers_aggregate { aggregate { count } } } }";
+        let counts = (0..counts).map(|number| format!("c{number}: {count}"));
+        let lists = (0..lists).map(|number| format!("l{number}: papers(limit: 1) {{ title }}"));
+        let fields: Vec<_> = counts.chain(lists).collect();
+        let selection = format!("{{ folders(offset: 1) {{ {} }} }}", fields.join(" "));
+        let read = scene.database.compile("owner", "ann", selection.leak());
+        let (inner, plan) = (&read.read.inner, &read.read.plan);
+        assert_eq!(plan.routed.is_some(), routed, "{}", fields.len());
+        let execution = execute_plan(inner, &inner.pool, true, plan, None);
+        run(scene.database.runtime, execution).unwrap();
+    }
+}
+
 /// How Ann aims: 32 reads of hers each have ticks of their own, and the one of
 /// `plain` answers her own change at once.
 struct Aim {
