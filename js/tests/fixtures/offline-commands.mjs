@@ -136,9 +136,13 @@ export class CommandService extends Service {
 		return this.#now() - entry.at > REPLAYS_MS ? { state: 'expired' } : entry;
 	}
 
-	command(user, name, { commandId, input }, operation) {
+	/** `expected`: in which session it was prepared. */
+	command(user, name, { commandId, input }, operation, expected) {
 		const refuse = (code, message) => this.error(user, operation, code, message);
 		const artifact = commandsOf(this.contract)[name];
+		if (expected !== undefined && expected !== this.scope(user).cacheScope) {
+			return refuse('SESSION_CHANGED');
+		}
 		if (artifact === undefined) return this.error();
 		if (this.role === 'guest') return refuse('FORBIDDEN');
 		const fields = artifact.input.definition.fields.map((field) => field.name);
@@ -259,7 +263,7 @@ export function commandPage(
 			);
 			return late === undefined ? create() : void late(create);
 		},
-		answer: (query, { variables }) => {
+		answer: (query, { variables, extensions }) => {
 			const name = names.find((known) => query === `Client_${known.replace('.', '_')}`);
 			const { page } = made;
 			const command = name !== undefined || query === 'Status';
@@ -283,7 +287,8 @@ export function commandPage(
 						return Response.json(service.status(world.session, variables.commandId));
 					}
 					const { operationHash } = artifacts[name];
-					const answered = service.command(world.session, name, variables, operationHash);
+					const expected = extensions?.distributed?.cacheScope;
+					const answered = service.command(world.session, name, variables, operationHash, expected);
 					return Response.json(answered, { status: world.status });
 				};
 				const response = answer();

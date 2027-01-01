@@ -1306,7 +1306,12 @@ export function createReplicaCommandRuntime<
 			callOptions.signal,
 			runtimeAbort.signal
 		]);
-		const request = commandTransportRequest(prepared, requestSignals.signal, contractId);
+		const request = commandTransportRequest(
+			prepared,
+			requestSignals.signal,
+			authority.scope.cacheScope,
+			contractId
+		);
 		if (request.signal?.aborted) {
 			requestSignals.dispose();
 			throw new ReplicaCommandRuntimeError(
@@ -1444,10 +1449,12 @@ export function createReplicaCommandRuntime<
 
 		// The HTTP lifecycle gate rejects before dispatch and before a receipt
 		// exists. Classify only its exact failure shape, never a success/receipt.
+		// So does the engine, if the command has arrived in another session.
 		const code = result.errors?.length === 1 ? result.errors[0].extensions?.code : undefined;
 		const stale = result.status === 409 && code === 'CLIENT_UPDATE_REQUIRED';
-		if (result.data == null && result.extensions === undefined &&
-			(stale || (result.status === 503 && code === 'APPLICATION_RELOADING'))) {
+		const elsewhere = code === 'SESSION_CHANGED';
+		if (result.data == null && (elsewhere || (result.extensions === undefined &&
+			(stale || (result.status === 503 && code === 'APPLICATION_RELOADING'))))) {
 			if (attempts <= 1) rejectUnmanagedLayer(prepared.commandId);
 			if (stale) options.lifecycle?.updateRequired?.();
 			if (attempts > 1) {
@@ -1457,9 +1464,10 @@ export function createReplicaCommandRuntime<
 				});
 			}
 			revalidateInBackground(prepared, authority);
-			throw new ReplicaCommandRuntimeError('REPLICA_COMMAND_RELOADING', {
-				commandId: prepared.commandId
-			});
+			throw new ReplicaCommandRuntimeError(
+				elsewhere ? 'REPLICA_COMMAND_SCOPE_INVALIDATED' : 'REPLICA_COMMAND_RELOADING',
+				{ commandId: prepared.commandId }
+			);
 		}
 
 		const rejection = graphqlCommandRejection(result);
