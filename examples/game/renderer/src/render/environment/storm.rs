@@ -18,6 +18,8 @@ const VECTORS: usize = 14 + storm_contact::PACKED;
 pub(crate) struct StormFrame {
     pub front: [f64; 2],
     pub heading: [f64; 2],
+    /// Local air velocity bearing in degrees, including vortex circulation.
+    pub wind_direction: f64,
     pub width: f32,
     pub strength: f32,
     pub rain: f32,

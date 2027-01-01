@@ -44,7 +44,7 @@ export function flightDisplay(canvas: HTMLCanvasElement, signal: AbortSignal, ho
 				</svg>
 			</button>
 			<button class="ks-guide" title="Show or hide instruments" type="button" aria-pressed="true"><kbd>H</kbd> HUD</button>
-			<a class="ks-atlas" href="${host ? '/pit?airfield=0' : '/'}">Leave field <span>↗</span></a>
+			<a class="ks-atlas" href="${host ? '/pit?airfield=0' : '/'}" data-sveltekit-reload>Leave field <span>↗</span></a>
 		</nav>
 		<div class="ks-compass" hidden><div class="ks-tape"></div><b></b></div>
 		<div class="ks-nav" hidden><i aria-hidden="true"></i><span></span></div>

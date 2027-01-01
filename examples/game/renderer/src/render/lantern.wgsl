@@ -22,6 +22,12 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let ray=normalize(place);
     let far=viewport_read_depth(at)*length(place);
     var sum=vec3(0.);
+    // Use the local layer of the same atmosphere that veils the street.
+    // Over a lamp's range its density changes little with height.
+    var extinction=0.;
+    if cinematic() {
+        extinction=dot(optical_depth(1.,climate.land.w,climate.land.w),vec3(.25,.60,.15));
+    }
     // One two-dimensional tile covers every depth along the ray. Test
     // against the finite segment to opaque depth even on overflow.
     let clip=dg_lights.view_projection*vec4(pane(s.uv),1.);
@@ -36,14 +42,18 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         let middle=dot(to,ray);
         let miss=dot(to,to)-middle*middle;
         let radius2=lamp.air_range*lamp.air_range;
-        let past=ray*clamp(middle,0.,far)-to;
+        let along=clamp(middle,0.,far);
+        let past=ray*along-to;
         let nearest=dot(past,past);
         if nearest>=radius2 {continue;}
+        // Estimate transmission on both legs at the point of closest
+        // approach, where the inverse-square integral is concentrated.
+        let power=lamp.power*exp(-extinction*(along+sqrt(nearest)));
         let side=vec4(lamp.direction.xz,lamp.custom);
         if side.w<0. {
             let past=ray*middle-to; let off=sqrt(max(miss,0.)+.02);
             let much=crossed(side,ray,past,off,atan(-middle/off),atan((far-middle)/off));
-            sum+=lamp.power*much/off*(1.-smoothstep(.7*radius2,radius2,nearest));
+            sum+=power*much/off*(1.-smoothstep(.7*radius2,radius2,nearest));
             continue;
         }
         // As in `streetlight`: what the side of the lamp that the ray passes sends out.
@@ -61,10 +71,15 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         let edge=1.-nearest/radius2;
         // It drifts in thin clouds.
         let drift=.7+.6*veil_noise((u.camera.xyz+past+to).xz*.35+vec2(climate.field.x*.12,.5*lamp.at.y));
-        sum+=lamp.power*much*edge*edge*seen/off*drift;
+        sum+=power*much*edge*edge*seen/off*drift;
     }
+    if cinematic() {
+        // Single, isotropic scattering sends 1/(4π) of the scattered
+        // power per steradian toward the eye. Keep this in linear HDR.
+        return vec4(evening()*extinction/(4.*3.14159265)*sum,0.);
+    }
+    // The ungraded pass adds on top of already encoded surfaces.
     let drops=.0012+.010*climate.field.z+.020*climate.air.y;
     let light=evening()*drops*sum;
-    // It adds, on what is already encoded.
-    return vec4(select(light/(1.+light),light,cinematic()),0.);
+    return vec4(light/(1.+light),0.);
 }

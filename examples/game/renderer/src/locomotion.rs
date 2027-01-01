@@ -20,6 +20,8 @@ pub fn within_a_turn(angle: f64) -> f64 {
 pub struct Motion {
     pub heading: f64,
     pub phase: f64,
+    /// The heel strike reached by this update, in left/right rig order.
+    pub landed: Option<usize>,
     pub moving: f64,
     direction: f64,
     speed: f64,
@@ -41,6 +43,7 @@ pub struct Sample {
 
 impl Motion {
     pub fn advance(&mut self, s: Sample, dt: f64, length: f64) {
+        self.landed = None;
         if !self.initialized {
             self.heading = s.face;
             self.initialized = true;
@@ -82,7 +85,9 @@ impl Motion {
             let stride = self.gait(length).stride;
             let step = (distance + self.pending).min(1.95 * stride * dt);
             self.pending = (distance + self.pending - step).min(0.05);
-            self.phase = (self.phase + step / stride).fract();
+            let next = self.phase + step / stride;
+            self.landed = heel_strike(self.phase, next);
+            self.phase = next.fract();
         } else {
             self.pending = 0.;
         }
@@ -122,6 +127,18 @@ impl Motion {
             duty: contact * (1. - 0.23 * side) / stride,
             lean: 0.18 * run + 0.21 * smooth((self.speed - 5.) / 7.),
         }
+    }
+}
+
+/// The gait starts at the right heel and reaches the left halfway through
+/// the cycle. An update can cross at most one strike at the normal pose rate.
+fn heel_strike(previous: f64, next: f64) -> Option<usize> {
+    if previous < 0.5 && next >= 0.5 {
+        Some(0)
+    } else if next >= 1. {
+        Some(1)
+    } else {
+        None
     }
 }
 
@@ -247,6 +264,33 @@ pub fn bend(a: f64, b: f64, reach: Vector3, pole: Vector3) -> (Vector3, Vector3)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn heel_strike_matches_gait_phase_and_respects_held_motion() {
+        assert_eq!(heel_strike(0.49, 0.5), Some(0));
+        assert_eq!(heel_strike(0.99, 1.02), Some(1));
+        assert_eq!(heel_strike(0.5, 0.5), None);
+        let mut motion = Motion {
+            phase: 0.49,
+            ..Motion::default()
+        };
+        let sample = |held, grounded| Sample {
+            distance: 0.06,
+            velocity: [2., 0.],
+            face: 0.,
+            held,
+            grounded,
+            attacking: false,
+            replica: false,
+            strike: false,
+        };
+        motion.advance(sample(false, true), 1. / 60., 0.85);
+        assert_eq!(motion.landed, Some(0));
+        motion.advance(sample(true, true), 1. / 60., 0.85);
+        assert_eq!(motion.landed, None);
+        motion.advance(sample(false, false), 1. / 60., 0.85);
+        assert_eq!(motion.landed, None);
+    }
 
     fn sample(distance: f64) -> Sample {
         Sample {

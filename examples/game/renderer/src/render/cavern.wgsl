@@ -1,3 +1,29 @@
+// Cached floor visibility shares the two high bytes of each wall-opening
+// lane. A two-storey cottage splits each byte between its floors.
+fn floor_pixel(i:vec2<i32>,shift:u32,mask:u32)->f32 {
+    let k=i.x+72*i.y;
+    let lane=k/2;
+    let packed=u32(climate.light[1144+lane/4][lane%4]);
+    return f32((packed>>(u32(8+8*(k%2))+shift))&mask)/f32(mask);
+}
+fn floor_contact(p:vec3<f32>)->f32 {
+    if climate.house[1].y<=0. || off_grounds(p.xz)>0. {return 1.;}
+    let bounds=grounds();
+    let part=(p.xz-bounds.xy)/(bounds.zw-bounds.xy);
+    let base=storey(p.y).x;
+    let h=p.y-base;
+    let close=smoothstep(-.16,-.025,h)*(1.-smoothstep(.035,.48,h));
+    if close<=0. {return 1.;}
+    let q=clamp(vec2(part.x,1.-part.y)*vec2(72.,64.)-.5,vec2(0.),vec2(70.999,62.999));
+    let i=vec2<i32>(q); let f=q-floor(q);
+    let split=climate.house[2].x!=climate.house[2].y;
+    let shift=select(0u,4u,split && base>climate.house[1].z);
+    let mask=select(255u,15u,split);
+    let visibility=mix(mix(floor_pixel(i,shift,mask),floor_pixel(i+vec2(1,0),shift,mask),f.x),
+        mix(floor_pixel(i+vec2(0,1),shift,mask),floor_pixel(i+vec2(1),shift,mask),f.x),f.y);
+    return mix(1.,visibility,close);
+}
+
 // How much of the light on the way between two places in a room is that of the
 // second one. If a wall stands between them, it is all of the one on this side.
 fn past(at:f32,wall:i32)->f32 {
@@ -36,24 +62,30 @@ fn used_to()->f32 {
     let hero=vec3(climate.wonder.z,climate.house[1].x-1.,climate.wonder.w);
     return max(indoors(eye),indoors(hero));
 }
-// All light in a house, from this much outside. An eye in there is used to it, and
-// sees more in the corners than a picture would. From outside it is dark by day,
-// and where lamps are on the night is darker than it was.
+// The photographic camera adapts once, after illumination. The compatibility
+// path still approximates adaptation in the material.
 fn room_light(p:vec3<f32>,n:vec3<f32>,outside:vec3<f32>)->vec3<f32> {
-    let used=used_to();
+    let used=select(used_to(),1.,cinematic());
+    // A flat-roof city building surveys one storey. Other storeys must
+    // not repeat its lamps. Pitched houses have a split probe grid.
+    let room=climate.house[1];
+    let sample_y=p.y+.12*n.y;
+    if sample_y<room.z-.04 || (room.w<0. && sample_y>ceiling()+.04) {
+        return outside*.085;
+    }
     let on=evening();
     // Clouds spread the light of the sun over the ground outside. Less of that comes
     // in, and least of all from under a storm.
     let dull=(1.-.25*climate.air.x)*(1.-mix(.6,.3,used)*climate.air.z);
     // Right at a door it is not that much brighter, or a picture would burn out there.
     let sky=falls(p,n,0);
-    // A patch of sun on boards throws warm light on. White walls take some of its color,
-    // and an eye gets used to most of the rest.
+    // White walls pick up the colour of a sunlit patch of floor.
     let sunny=.5*climate.solar.w*falls(p,n,1970);
-    let day=mix(.62,1.85,used)*pow(sky+sunny,.65);
+    let day=select(mix(.62,1.85,used)*pow(sky+sunny,.65),1.26*pow(sky+sunny,.73),cinematic());
     let warm=vec3(1.13,1.,.84)*mix(vec3(1.),climate.solar.rgb,.35);
     let tint=mix(vec3(1.,1.,.98),warm,sunny/max(sky+sunny,1.e-4));
-    var light=1.35*day/(1.+.5*day)*dull*(1.-.6*on)*tint*outside;
+    let diffuse=select(1.35*day/(1.+.5*day),1.12*day/(1.+.44*day),cinematic());
+    var light=diffuse*dull*(1.-.6*on)*tint*outside;
     if on>0. {light+=on*pow(falls(p,n,500),.8)*LAMP;}
     return light;
 }
@@ -178,8 +210,15 @@ fn receive_sky(s:VertexOut,input:LitSurface,keep:f32,thin:f32,outside_fill:vec3<
     let sky=outdoors(n.y*.5+.5);
     let color=fragment_diffuse.rgb*(1.-result.metalness)*.31830989;
     if house>0. {
-        dazzle*=mix(1.,2.6,house*used_to()*climate.sun.w);
-        result.emissive+=house*color*(room_light(s.position,n,outdoors(.6))-sky);
+        // Exposure is already adapted in the photographic pass. Extra gain
+        // here would clip a sunlit floor and its timber grain a second time.
+        var indirect=room_light(s.position,n,outdoors(.6));
+        // Supports occlude the ambient light near the floor. Direct light
+        // already has the chair or counter in the shadow map.
+        if n.y>.25 {
+            indirect*=mix(1.,floor_contact(s.position),smoothstep(.25,.92,n.y));
+        }
+        result.emissive+=house*color*(indirect-sky);
         return result;
     }
     // Light that the crystals and the lamps throw from wall to wall, or that

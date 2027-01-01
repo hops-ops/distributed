@@ -298,7 +298,9 @@ fn lumber(c:Cut,kind:i32)->Finish{
             let worn=smoothstep(.45,.75,g.streak.z);
             let scratch=smoothstep(.80,.86,detail(c,vec3(c.own.x*.10+c.own.y*.02,c.own.yz),.0016).z);
             board=mix(board,board*1.10+.012,.5*worn+.5*scratch);
-            look=Finish(board,.4*wood.a,vec3(0.),.20+.16*worn+.05*g.fibre.x+.15*scratch,0.);
+            // Foot traffic scuffs the oil even between the visible scratches.
+            // Keep the broad reflection of the sky without a mirror of the sun.
+            look=Finish(board,.4*wood.a,vec3(0.),.465+.115*worn+.05*g.fibre.x+.12*scratch,0.);
         }
         case 7: {
             // A split log: bark at its back, and else as the axe left it.

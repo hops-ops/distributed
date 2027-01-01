@@ -190,6 +190,7 @@ mod shader_tests {
     #[test]
     fn ground_contacts_fit_between_traffic_and_lamps() {
         use super::{Contacts, Footing, GroundContact};
+        use crate::grounding::{HOUSE_HEADER, LIGHT_ROWS};
         use naga::TypeInner;
         use std::mem::offset_of;
 
@@ -216,9 +217,30 @@ mod shader_tests {
                 .unwrap()
                 .offset as usize
         };
+        // Environment uploads three house bounds rows, followed by the
+        // daylight fields and the packed wall and floor information. A
+        // mismatch here would shift every later environmental field.
+        let row = size_of::<[f32; 4]>();
+        assert_eq!(
+            offset("light") - offset("house"),
+            HOUSE_HEADER * row,
+            "house bounds"
+        );
+        assert_eq!(
+            offset("woods") - offset("light"),
+            LIGHT_ROWS * row,
+            "daylight fields"
+        );
+        assert_eq!(offset("contacts") - offset("woods"), row, "woods header");
+        assert_eq!(
+            offset("companions") - offset("contacts"),
+            size_of::<crate::traffic::ground::Contacts>(),
+            "vehicle, person and tread contact rows"
+        );
         assert_eq!(
             offset("lamps") - offset("companions"),
-            size_of::<Contacts>()
+            size_of::<Contacts>(),
+            "companion contact rows"
         );
         let (animal, stride) = layout("Footing");
         assert_eq!(stride, size_of::<Footing>());

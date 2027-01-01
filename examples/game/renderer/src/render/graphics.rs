@@ -3,7 +3,7 @@
 use super::*;
 use distributed_game_three::{
     cluster::{LocalLight, Shape, MAX_LIGHTS},
-    film::{Atmosphere, EyeExposure, Film, Inspection, Pass},
+    film::{Atmosphere, EyeExposure, Film, Inspection, Pass, SunlitRoom},
     render::{
         probes::{Access, Emitter, Field},
         quality::{Controller, FrameCost, PassCost, Quality, Tier},
@@ -269,11 +269,9 @@ impl Graphics {
             self.adaptation_eye = Some(at);
             let access = if scene.env.below {
                 0.
-            } else if scene.env.indoors(scene.eye) {
-                // The light in a house (`room_light` in cavern.wgsl) is already what an eye
-                // sees that is used to it.
-                1.
             } else {
+                // The cinematic room material is linear. Adapt here for
+                // houses just as for other shelter, once per camera.
                 match Self::access(scene.rooms, &scene.env.rain, at.to_array()) {
                     Access::Solid => 0.,
                     Access::Sky(access) => access,
@@ -354,6 +352,32 @@ impl Graphics {
             wetness: wet,
             reach: 52.,
         });
+        // Trace only the occupied storey. Cottage eaves and flat city
+        // ceilings have different encodings in the daylight field.
+        let [main, [_, cover, _, pitch], front] = env.house();
+        let [west, north, east, south] = main;
+        let [floor, ceiling] = env.storey(eye, subject);
+        gpu.set_sunlit_room(
+            if above && sun.sun.y > 0. && cover > 0. && gpu.cinematic() {
+                SunlitRoom {
+                    min: [west, floor, north],
+                    max: [east, ceiling, south],
+                    extension_xz: (front != main).then_some(front),
+                    density: 0.009 * cover * (1. - 0.65 * wet),
+                    // Only the open-plan ground floor has a continuous
+                    // reflecting surface. Rely on the screen gather for
+                    // upper decks with stairwells and partitions. Cottages
+                    // have their own visibility-tested bounce field.
+                    floor_albedo: if pitch < 0. && floor == 0. {
+                        [0.40, 0.24, 0.12]
+                    } else {
+                        [0.; 3]
+                    },
+                }
+            } else {
+                SunlitRoom::default()
+            },
+        );
         if !gpu.shot().is_some_and(|shot| shot.needs_probes()) {
             return;
         }

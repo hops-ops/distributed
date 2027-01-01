@@ -390,6 +390,7 @@ impl Walker {
         &self,
         local: bool,
         pet: &Drawn,
+        at: Vector3,
         rooms: &HashMap<(i32, i32), RoomChunk>,
         env: &mut Environment,
     ) {
@@ -420,7 +421,8 @@ impl Walker {
             let Some(room) = rooms.get(&key) else {
                 continue;
             };
-            let printed = env.tracks.companion(pet, room, point, i, &env.air);
+            let air = env.surface_air(at + Vector3::new(delta.x.into(), 0., -f64::from(delta.y)));
+            let printed = env.tracks.companion(pet, room, point, i, &air);
             let force = self.gait.step_force(i);
             if local && force > 0. {
                 let surface =

@@ -27,6 +27,8 @@ pub(crate) struct Frame {
     pub shoulders: V,
     pub body: Q,
     pub floor: f64,
+    // Post-skin attachment points: waist, left/right sleeve, left/right ankle.
+    pub cloth_points: [V; 5],
 }
 
 impl Frame {
@@ -37,6 +39,9 @@ impl Frame {
             shoulders: self.shoulders.lerp(end.shoulders, t),
             body: self.body.slerp(end.body, t),
             floor: self.floor + t * (end.floor - self.floor),
+            cloth_points: std::array::from_fn(|i| {
+                self.cloth_points[i].lerp(end.cloth_points[i], t)
+            }),
         }
     }
 
@@ -73,6 +78,7 @@ pub(crate) struct Drivers {
     pub style: u32,
     pub held: bool,
     pub enabled: bool,
+    pub detail: bool,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -80,6 +86,8 @@ pub(crate) struct Shape {
     pub hair: V,
     pub cloth: V,
     pub knots: [V; 6],
+    pub locks: [V; 3],
+    pub fabric: [V; 5],
 }
 
 impl Shape {
@@ -121,6 +129,8 @@ pub(crate) struct Secondary {
     velocity: [V; 7],
     wisps: Spring,
     hem: Spring,
+    locks: [Spring; 3],
+    fabric: [Spring; 5],
     shape: Shape,
 }
 
@@ -137,6 +147,7 @@ impl Secondary {
         let before = self.last.replace(now);
         let Some(prev) = before.filter(|old| {
             old.style == now.style
+                && old.detail == now.detail
                 && old.frame.tie.distance(frame.tie) < 0.8
                 && old.frame.body.dot(frame.body).abs() > 0.76
                 && dt <= 0.101
@@ -161,6 +172,31 @@ impl Secondary {
         let impulse = now.impact.clamp_length_max(1.);
         self.wisps.v += impulse * 1.77;
         self.hem.v += impulse * 0.59;
+        // Each region of the hair follows a different point on the moving
+        // head. Turning the head draws one side through the air, while the
+        // opposite side catches up after the turn. Cloth uses the actual
+        // joint positions, so a swinging cuff and a planted leg can settle
+        // independently even when the character's velocity is constant.
+        let lock_flow: [V; 3] = std::array::from_fn(|i| {
+            let arm = [
+                V::new(0., -0.055, 0.15),
+                V::new(0.105, -0.13, 0.07),
+                V::new(-0.105, -0.13, 0.07),
+            ][i];
+            let swivel = (frame.head * arm - prev.frame.head * arm) / dt;
+            (flow - swivel.clamp_length_max(6.) * 2.4).clamp_length_max(15.)
+        });
+        let fabric_flow: [V; 5] = std::array::from_fn(|i| {
+            let joint = (frame.cloth_points[i] - prev.frame.cloth_points[i]) / dt;
+            let relative = (joint - now.velocity).clamp_length_max(7.);
+            (air - relative * 1.45 - acceleration * 0.115).clamp_length_max(15.)
+        });
+        for spring in &mut self.locks {
+            spring.v += impulse * 0.8;
+        }
+        for spring in &mut self.fabric {
+            spring.v += impulse * 0.42;
+        }
         let wet_drag = 1. - 0.53 * wet;
         for step in 1..=count {
             let tuft = flow * wet_drag * 0.0032 + V::NEG_Y * wet * 0.009;
@@ -172,6 +208,25 @@ impl Secondary {
                 10. + 8. * wet,
                 0.047,
             );
+            if now.detail && now.style != 4 {
+                for (i, (spring, air)) in self.locks.iter_mut().zip(lock_flow).enumerate() {
+                    let target = air * wet_drag * 0.0048 + V::NEG_Y * wet * 0.012;
+                    spring.step(h, target, [270., 172., 148.][i], 9. + 13. * wet, 0.081);
+                }
+            }
+            if now.detail {
+                for (i, (spring, air)) in self.fabric.iter_mut().zip(fabric_flow).enumerate() {
+                    let softness = [0.0058, 0.0047, 0.0047, 0.0029, 0.0029][i];
+                    let target = air * wet_drag * softness;
+                    spring.step(
+                        h,
+                        target,
+                        [115., 180., 180., 260., 260.][i],
+                        9. + wet * 13.,
+                        [0.068, 0.047, 0.047, 0.028, 0.028][i],
+                    );
+                }
+            }
             if now.style == 4 {
                 self.swing(
                     prev.frame.between(frame, step as f64 / count as f64),
@@ -184,6 +239,8 @@ impl Secondary {
         let local = frame.body.inverse();
         self.shape.hair = local * self.wisps.x;
         self.shape.cloth = local * self.hem.x;
+        self.shape.locks = std::array::from_fn(|i| local * self.locks[i].x);
+        self.shape.fabric = std::array::from_fn(|i| local * self.fabric[i].x);
         if now.style == 4 {
             self.shape.knots =
                 std::array::from_fn(|i| local * (self.points[i + 1] - frame.guide(i + 1)));
@@ -253,6 +310,7 @@ mod tests {
                 body: turn,
                 shoulders: tie + turn * V::new(0., -0.39, 0.06),
                 floor: 0.,
+                ..Frame::default()
             },
             style: 4,
             enabled: true,
@@ -296,6 +354,47 @@ mod tests {
         }
         let cut = stationary(Q::from_rotation_y(2.6));
         assert_eq!(sim.sample(cut, 0.016).knots, [V::ZERO; 6]);
+    }
+
+    #[test]
+    fn independently_attached_locks_and_cuffs_lag_and_settle() {
+        let mut now = stationary(Q::IDENTITY);
+        now.style = 2;
+        now.detail = true;
+        let mut sim = settle(now, 60);
+        let still = sim.shape;
+        // Swing the left arm backwards and turn the head on a still body.
+        // The other cuff, both trouser legs, and waist must stay at rest.
+        for i in 1..=30 {
+            now.frame.cloth_points[1].z = -0.004 * f64::from(i);
+            now.frame.head = Q::from_rotation_y(0.027 * f64::from(i));
+            sim.sample(now, 1. / 60.);
+        }
+        let moving = sim.shape;
+        assert!(moving.fabric[1].z > 0.001);
+        assert_eq!(moving.fabric[0], still.fabric[0]);
+        assert_eq!(moving.fabric[2..], still.fabric[2..]);
+        assert!(moving.locks[1].distance(moving.locks[2]) > 0.002);
+        now.held = true;
+        assert_eq!(sim.sample(now, 0.1).fabric, moving.fabric);
+        now.held = false;
+        for _ in 0..180 {
+            sim.sample(now, 1. / 60.);
+        }
+        assert!(sim.shape.fabric[1].length() < 0.0001);
+        assert!(sim.shape.locks.iter().all(|p| p.length() < 0.0001));
+        now.wind = V::new(4., 0., -2.);
+        let dry = settle(now, 60).shape;
+        now.wet = 1.;
+        let wet = settle(now, 60).shape;
+        assert!(dry.fabric[0].length() > wet.fabric[0].length());
+        assert!(dry.fabric[0].length() > dry.fabric[3].length());
+        now.frame.tie += V::X * 15.;
+        let cut = sim.sample(now, 0.016);
+        assert_eq!(cut.locks, [V::ZERO; 3]);
+        assert_eq!(cut.fabric, [V::ZERO; 5]);
+        now.enabled = false;
+        assert_eq!(sim.sample(now, 0.016).fabric, [V::ZERO; 5]);
     }
 
     #[test]

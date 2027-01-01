@@ -146,6 +146,19 @@ impl Survey {
         self.upload = Some(page);
     }
 
+    /// Coarse local ground cover, as sampled for the blade budget.
+    pub(crate) fn cover_at(&self, point: [f32; 2]) -> f32 {
+        if point.iter().any(|v| !(-HALF..HALF).contains(v)) {
+            return 0.;
+        }
+        let [x, y] = point.map(|v| ((v + HALF) / WIDTH) as usize);
+        let index = (y * TILES + x) as u8;
+        self.tiles
+            .binary_search_by_key(&index, |tile| tile.index)
+            .ok()
+            .map_or(0., |i| self.tiles[i].cover)
+    }
+
     fn tiles(bytes: &[u8], lawn: Option<[[f32; 2]; 2]>) -> Vec<Tile> {
         let mut tiles = Vec::with_capacity(TILES * TILES);
         for index in 0..TILES * TILES {
@@ -276,6 +289,11 @@ mod tests {
         let fields = FieldPlan::survey(&ctx, &layout, &bed, &sites, &settlement.roads, None);
         let coast = drainage::coast(ctx.seed, (ctx.x, ctx.y));
         let mut page = Survey::new(&ctx, &layout, &bed, &settlement, &sites, &fields, &coast);
+        assert!(!page.tiles.is_empty());
+        for tile in &page.tiles {
+            assert_eq!(page.cover_at(tile.center()), tile.cover);
+        }
+        assert_eq!(page.cover_at([HALF, 0.]), 0.);
         let before = page.upload.take().unwrap();
         let position = |i: usize| [i % SIDE, i / SIDE].map(|n| n as f32 * TERRAIN_CELL - HALF);
         let mut room = game_sim::mobpit::RoomMovement::new(ctx);

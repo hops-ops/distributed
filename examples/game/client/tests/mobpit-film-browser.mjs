@@ -12,15 +12,16 @@ const options = { timeout: 420_000 };
 
 // Exercise the production WGSL with analytically known inputs. A fixed
 // plane through the near clip has a depth of zero in conventional WebGPU.
-test('near surfaces retain unit normals and filtered probes conserve linear light', options, async () => {
+test('the film resolves near normals, linear probes and light paths through adjoining rooms', options, async () => {
 	const shader = file => readFile(new URL('../../../../distributed_game_three/src/gpu/optics/' + file + '.wgsl', import.meta.url), 'utf8');
 	const source = (await shader('view')) + (await shader('field')) + (await shader('surface'))
-		.replace('@binding(0)', '@binding(2)').replace('depth_multisampled_2d', 'depth_2d');
+		.replace('@binding(0)', '@binding(2)').replace('depth_multisampled_2d', 'depth_2d')
+		+ (await shader('air')).split('fn effect(')[0];
 	const results = await evaluateRenderer(4, 4, async source => {
 		const device = await (await navigator.gpu.requestAdapter()).requestDevice();
 		const gpu = GPUBufferUsage;
 		const tex = GPUTextureUsage;
-		const bytes = 9 * 16;
+		const bytes = 11 * 16;
 		const output = device.createBuffer({ size: bytes, usage: gpu.STORAGE | gpu.COPY_SRC });
 		const read = device.createBuffer({ size: bytes, usage: gpu.MAP_READ | gpu.COPY_DST });
 		const depth = device.createTexture({ size: [1920, 1080], format: 'depth32float',
@@ -32,8 +33,18 @@ test('near surfaces retain unit normals and filtered probes conserve linear ligh
 			new Uint16Array([0x3c00, 0x3800, 0x3400, 0x3c00]), {}, [1, 1]);
 		const sampler = device.createSampler({ minFilter: 'linear', magFilter: 'linear' });
 		const module = device.createShaderModule({ code: source + `
-			@group(0) @binding(0) var<storage, read_write> output: array<vec4f,9>;
+			@group(0) @binding(0) var<storage, read_write> output: array<vec4f,11>;
 			var<private> params:array<vec4f,16>;
+			// Both rooms are sunlit. A sample in the outdoor notch would
+			// be dark, even if the total length happened to be correct.
+			fn sunlight(p:vec4f,soft:f32)->f32 {
+				return select(1.,0.,p.x>2. && p.z<4.);
+			}
+			fn through(p:vec3f,d:vec3f,limit:f32)->f32 {
+				let shadow=mat4x4f(vec4(1.,0.,0.,0.),vec4(0.,1.,0.,0.),
+					vec4(0.,0.,1.,0.),vec4(0.,0.,0.,1.));
+				return local_scattering(p,normalize(d),limit,shadow,vec2(.5));
+			}
 			@compute @workgroup_size(1)
 			fn run() {
 				let distances=array(.2,1.,3.);
@@ -49,6 +60,20 @@ test('near surfaces retain unit normals and filtered probes conserve linear ligh
 				output[7]=irradiance(lit+vec3(1.5,1.,1.5));
 				output[8]=vec4(rain_exposure(lit), rain_exposure(lit+vec3(3.,0.,0.)),
 					rain_exposure(far),irradiance(far).w);
+				params[0]=vec4(0.,0.,0.,3.);
+				params[2].w=.15;
+				params[10]=vec4(0.,0.,2.,6.);
+				params[5].w=2.;
+				params[6]=vec4(4.,4.,6.,0.);
+				let start=vec3(0.,1.,1.);
+				let diagonal=vec3(1.,0.,1.);
+				let east=vec3(1.,0.,0.);
+				output[9]=vec4(through(start,diagonal,7.),
+					through(vec3(4.,1.,5.),-diagonal,7.),
+					through(start,diagonal,3.5),through(vec3(1.,1.,5.),east,8.));
+				output[10]=vec4(through(vec3(2.25,1.,5.),east,.875),
+					through(vec3(2.25,1.,2.),east,8.),
+					through(vec3(1.,4.,5.),east,8.),through(start,east,1.25));
 			}
 		` });
 		const pipeline = await device.createComputePipelineAsync({ layout: 'auto', compute: { module, entryPoint: 'run' } });
@@ -74,7 +99,9 @@ test('near surfaces retain unit normals and filtered probes conserve linear ligh
 	}, source);
 	const expected = [
 		...[.2, 1, 3, .2, 1, 3].flatMap(z => [0, 0, -1, z]),
-		.5, .25, .125, .5, .125, .0625, .03125, .125, 1, 0, 0, 1
+		.5, .25, .125, .5, .125, .0625, .03125, .125, 1, 0, 0, 1,
+		...[3 * Math.SQRT2, 3 * Math.SQRT2, 2 * Math.SQRT2, 3, .875, 0, 0, 1.25]
+			.map(metres => 1 - Math.exp(-.15 * metres))
 	];
 	results.forEach((v, i) => assert.ok(Math.abs(v - expected[i]) < .002, 'word ' + i + ' = ' + v));
 });
@@ -154,10 +181,12 @@ test('the rainy HDR pipeline changes live inputs, retires scratch textures and r
 				const header = new DataView(data.buffer, data.byteOffset);
 				const width = header.getUint32(0, true), height = header.getUint32(4, true);
 				const pixels = data.subarray(8);
-				let min = 255, max = 0, sum = 0;
+				let min = 255, max = 0, sum = 0, dark = 0, bright = 0;
 				for (let i = 0; i < pixels.length; i += 4) {
 					const v = (pixels[i] + 2 * pixels[i + 1] + pixels[i + 2]) / 4;
 					sum += v;
+					if (v < 64) dark++;
+					if (v > 205) bright++;
 					min = Math.min(min, v);
 					max = Math.max(max, v);
 				}
@@ -170,7 +199,9 @@ test('the rainy HDR pipeline changes live inputs, retires scratch textures and r
 					ctx.putImageData(new ImageData(new Uint8ClampedArray(pixels), width, height), 0, 0);
 					png = image.toDataURL().split(',')[1];
 				}
-				return { stage, width, height, mean: sum / (width * height), range: max - min, png, fullscreen,
+				const area = width * height;
+				return { stage, width, height, mean: sum / area, range: max - min, png, fullscreen,
+					dark: dark / area, bright: bright / area,
 					temporal: [...r.temporalStats()], film: [...r.filmStats()] };
 			};
 			const views = [await read(0)];
@@ -336,6 +367,10 @@ test('the rainy HDR pipeline changes live inputs, retires scratch textures and r
 	assert.deepEqual(result.residentShadows, [[[2048, 2]], [[1024, 1]], [[2048, 2]]],
 		'only the current atlas remains allocated after manual and adaptive shadow changes');
 	const initial = views[0];
+	// A washed-out intersection can still have black pixels and white lamps.
+	// Measure the area they cover in this fixed 20:30 view through the rain.
+	assert.ok(initial.dark > .2, 'wet asphalt and unlit façades stay dark between pools of light');
+	assert.ok(initial.bright > .001 && initial.bright < .06, 'lamps remain bright and local in mist');
 	assert.deepEqual(initial.temporal.slice(0, 5), [2, 384, 216, 512, 288]);
 	assert.equal(initial.film[13], 7);
 	assert.ok(initial.film[4] > initial.film[5] && initial.film[6] > 0);
@@ -464,6 +499,82 @@ test('dry streets and delayed wall replacements agree with probe and temporal hi
 	assert.equal(result.beams[0][1] - result.beams[1][1], 2, 'both headlamps leave the direct list');
 	assert.deepEqual(result.fire, [0, 1, 1, 2], 'discard earlier illumination only on a hearth switch');
 	assert.equal(settled.resets, before.resets, 'local changes retain the rest of the view');
+});
+
+test('Guild Hall window bars, swinging doors and a wall breach change the developed image locally', options, async () => {
+	const light = await evaluateRenderer(640, 360, async ({ defaultSeed: seed, roomSize, wardrobe }) => {
+		const { default: init, PitRenderer, prepareAvatars } = await import('/mobpit_renderer.js');
+		await init();
+		const canvas = document.querySelector('canvas');
+		const r = await PitRenderer.mount(canvas, true, 0, false, undefined, undefined, 'native', 'high');
+		const { device } = canvas.getContext('webgpu').getConfiguration();
+		try {
+			const library = await prepareAvatars(new Uint8Array(await (await fetch('/' + wardrobe)).arrayBuffer()));
+			try { library.install(r); } finally { library.free(); }
+			const rx = 20, ry = -60;
+			r.setFocus(seed, rx, ry);
+			r.worldMode(0, false, true);
+			r.setDetailShadows(true);
+			r.setWeather(3);
+			r.setDaylight(8.7, .25, 0, false);
+			const aim = (x, y, eye, bearing, pitch) => {
+				r.setCamera(bearing - Math.PI / 2, Math.PI / 2 - pitch, 3.5);
+				r.setFollow(rx * roomSize + x, eye, ry * roomSize + y, 5000);
+			};
+			const expose = async (count, visitors = []) => {
+				const packet = JSON.stringify(visitors);
+				for (let i = 0; i < count + 5; i++) {
+					const ms = i < count ? 33 : 0;
+					r.sync(packet, ms);
+					r.render(ms);
+					await device.queue.onSubmittedWorkDone();
+				}
+				const image = await r.readback();
+				const size = new DataView(image.buffer, image.byteOffset);
+				const w = size.getUint32(0, true), h = size.getUint32(4, true);
+				// Use broad regions of the 16:9 frame to allow for subpixel
+				// differences in shadow filtering and temporal jitter.
+				return (x0, y0, x1, y1) => {
+					const values = [];
+					for (let y = Math.round(y0 * h); y < y1 * h; y++) {
+						for (let x = Math.round(x0 * w); x < x1 * w; x++) {
+							const k = 8 + 4 * (y * w + x);
+							values.push(.2126 * image[k] + .7152 * image[k + 1] + .0722 * image[k + 2]);
+						}
+					}
+					values.sort((a, b) => a - b);
+					const n = values.length;
+					return { mean: values.reduce((a, b) => a + b, 0) / n,
+						range: values[Math.floor(.95 * n)] - values[Math.floor(.05 * n)],
+						white: values.filter(v => v > 243).length / n };
+				};
+			};
+			aim(10.9, 7.45, .79, 3.14, .23);
+			const rug = sample => sample(.44, .49, .57, .56).mean;
+			const shadow = sample => sample(.444, .694, .544, .83).mean;
+			const closed = await expose(48);
+			const open = await expose(34, [{ k: 'guest', kind: 'mob', rx, ry, x: 10.3, y: 4.23, hp: 100 }]);
+			aim(9.1, 6.1, .62, 3.48, .32);
+			const boards = sample => sample(.462, .62, .693, .918);
+			const intact = boards(await expose(32));
+			const city = Array(506).fill(0);
+			city[128] = 3 << 2; // south bay
+			city[505] = 3; // neighbouring section
+			r.observePieces(JSON.stringify([{ rx, ry, city, loose: [], damage: [] }]));
+			const broken = boards(await expose(35));
+			return { rug: rug(open) - rug(closed), shadow: shadow(open) - shadow(closed),
+				window: closed(.18, .555, .305, .702), intact, broken, fallback: r.filmStats()[14] };
+		} finally {
+			r.free();
+			device.destroy();
+		}
+	}, { ...PIT_WORLD, wardrobe });
+	console.log('Guild Hall sunlight', light);
+	assert.equal(light.fallback, 0);
+	assert.ok(light.window.range > 35, 'mullions separate bright patches on the floor');
+	assert.ok(light.rug > 35 && Math.abs(light.shadow) < 18, 'opening the doors lights only the near end of the rug');
+	assert.ok(light.broken.mean > light.intact.mean + 6, 'removing the wall admits direct light');
+	assert.ok(Math.max(light.intact.white, light.broken.white) < .15, 'the sunlit boards retain their finish');
 });
 
 test('Play frames the same walker across displays and lights cotton in street shade and sun', options, async () => {

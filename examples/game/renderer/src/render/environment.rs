@@ -10,7 +10,6 @@ use distributed_game_three::three_rs_wasm::math::Vector2;
 use distributed_game_three::three_rs_wasm::shadow::ShadowProgram;
 use distributed_game_three::wgpu;
 use distributed_game_world::architecture::Surface;
-use distributed_game_world::masonry::daylight;
 use distributed_game_world::{combustion::Hearth, surface, weather::Atmosphere};
 use game_sim::{grid, mobpit::meadow::Clearings};
 
@@ -34,9 +33,9 @@ const FIELD_BYTES: usize = AFTER_HOUSE
     + SHELTER_BYTES
     + OVERCAST_BYTES;
 // What a browser has to allow for one block of uniforms, and most allow no more.
-const _: () = assert!(FIELD_BYTES <= 65_536);
+const _: () = assert!(FIELD_BYTES + overcast::BYTES <= 65_536);
 const SHELTER_BYTES: usize = 16 + rain::Shelter::SIDE * rain::Shelter::SIDE;
-const OVERCAST_BYTES: usize = size_of::<[[f32; 4]; 2]>();
+const OVERCAST_BYTES: usize = size_of::<[[f32; 4]; 4]>();
 
 mod verge;
 use verge::{verge_page, VergeAddress, ROAD_BYTES, ROAD_HEADER, ROAD_PAGE, ROAD_SLOTS};
@@ -48,12 +47,7 @@ pub(super) type Present = [[f32; 4]; 7];
 pub(super) type Caves = [[f32; 4]; 8];
 /// The house closest to the hero and the light in it, as climate.wgsl reads them.
 pub(super) type House = [[f32; 4]; HOUSE];
-const HOUSE: usize = 4
-    + 2 * daylight::ALL
-    + daylight::GLOW * daylight::GLOW / 4
-    + daylight::WALLS[0] * daylight::WALLS[1]
-    + daylight::ALL / 2
-    + daylight::ALL;
+const HOUSE: usize = crate::grounding::HOUSE_HEADER + crate::grounding::LIGHT_ROWS;
 
 mod deposits;
 mod storm;
@@ -347,6 +341,7 @@ impl Environment {
             include_str!("fire_ground.wgsl"),
             include_str!("grass/verge.wgsl"),
             include_str!("soil_detail.wgsl"),
+            include_str!("tread_shape.wgsl"),
             include_str!("cut_light.wgsl"),
             if software {
                 include_str!("compact/soil.wgsl")
@@ -644,8 +639,15 @@ impl Environment {
         Ok(())
     }
 
+    /// Use the same floor and ceiling as storey() in climate.wgsl. On a
+    /// cutaway view the camera may be above or outside the occupied room.
+    pub(super) fn storey(&self, eye: Vector3, subject: Vector3) -> [f32; 2] {
+        let at = if self.indoors(eye) { eye } else { subject };
+        crate::grounding::storey(self.house[1], self.house[2], at.y as f32)
+    }
+
     /// Whether a place lies in that house, as `indoors` in climate.wgsl has it.
-    pub fn indoors(&self, at: Vector3) -> bool {
+    fn indoors(&self, at: Vector3) -> bool {
         let [main, [eaves, dry, floor, pitch], ahead] = self.house();
         let [x, y, z] = at.as_vec3().to_array();
         let long = usize::from(main[2] - main[0] > main[3] - main[1]);
@@ -668,10 +670,21 @@ impl Environment {
             .update(ctx.zip(frame.filter(|f| f.live_temperature).map(|f| f.elapsed)));
         if self.storm.is_some() && frame.is_none() {
             self.cycle.mode = u8::MAX;
-            self.cycle.weather.direction = 249.;
         }
         self.storm = frame;
         self.rain.set_storm(frame);
+    }
+
+    /// Sample the same retained snow and moisture as the terrain shader.
+    /// The vehicle or walker may be on the other side of a weather front
+    /// from the camera. Deposits use north-positive coordinates.
+    pub(super) fn surface_air(&self, at: Vector3) -> Atmosphere {
+        let mut air = self.air;
+        if let Some([snow, wet]) = self.deposits.at([at.x, -at.z]) {
+            air.frost = snow;
+            air.wetness = wet;
+        }
+        air
     }
 
     /// How much snow lies in the open, 0 to 1.
@@ -684,6 +697,59 @@ impl Environment {
 
     pub fn set_underwater(&mut self, frame: Option<UnderwaterFrame>) {
         self.submerged = frame;
+    }
+
+    /// Resolve one sun for the disk, shadow maps and daylight probes before
+    /// any of them sample this frame. Cloud advection follows the front.
+    pub fn update_sky(&mut self, dt_ms: f64, observer: Vector3, year: Option<f32>) {
+        let position = [observer.x, observer.z];
+        let dt = dt_ms.clamp(0., 100.) as f32 * 0.001;
+        if let Some(year) = year {
+            self.cycle.season = year;
+            self.cycle.weather.clock.season = (year * 4.) as u8 % 4;
+            self.cycle.weather.clock.day = crate::solar::date(year) as u32;
+        }
+        // Clouds follow the front. Wind near the ground can turn around
+        // the core, so both local drift and instantaneous gusts use its bearing.
+        self.cycle.weather.direction = self.storm.as_ref().map_or_else(
+            || crate::solar::prevailing(position, self.cycle.season),
+            |storm| storm.wind_direction,
+        );
+        let conditions = self.storm.as_ref().map(|storm| {
+            let rain = f64::from(storm.rain_at(position));
+            let proximity = storm.proximity(position);
+            let strength = f64::from(storm.strength) * proximity;
+            distributed_game_world::weather::forecast::Conditions {
+                clouds: 0.42 + 0.52 * strength,
+                rain: rain * (1. - f64::from(self.cold)),
+                snow: rain * f64::from(self.cold),
+                // Front::at already includes the prevailing wind, local
+                // gusts and distance to the band. Only the tour supplies
+                // an amplitude for the whole storm instead of a sample.
+                speed: if storm.live_temperature {
+                    f64::from(storm.wind)
+                } else {
+                    3.5 + f64::from(storm.wind) * proximity
+                },
+                fog: 0.015 + 0.10 * rain + 0.035 * strength,
+                storm: strength,
+            }
+        });
+        self.cycle.step_weather(self.weather, dt, conditions);
+        if let Some(storm) = &self.storm {
+            let weather = &mut self.cycle.weather;
+            weather.stroke = if weather.flashes {
+                storm
+                    .strike
+                    .map_or(Default::default(), |strike| strike.at(storm.elapsed))
+            } else {
+                Default::default()
+            };
+        }
+        let weather = &self.cycle.weather;
+        let day = year.map_or(f64::from(weather.clock.day), crate::solar::date);
+        let sun = weather.clock.light_on(weather.conditions, day);
+        self.cycle.sun = crate::solar::transmitted(sun, observer.y);
     }
 
     #[expect(
@@ -716,34 +782,6 @@ impl Environment {
         }
         let dt = dt_ms.clamp(0., 100.) as f32 * 0.001;
         self.time += dt;
-        self.cycle.step(self.weather, dt);
-        if let Some(storm) = &self.storm {
-            let position = [listener.x + origin.x, listener.z + origin.z];
-            let rain = f64::from(storm.rain_at(position));
-            let proximity = storm.proximity(position);
-            let strength = f64::from(storm.strength) * proximity;
-            let weather = &mut self.cycle.weather;
-            weather.direction = storm.heading[0].atan2(-storm.heading[1]).to_degrees();
-            weather.customize(
-                distributed_game_world::weather::forecast::Conditions {
-                    clouds: 0.42 + 0.52 * strength,
-                    rain: rain * (1. - f64::from(self.cold)),
-                    snow: rain * f64::from(self.cold),
-                    speed: 3.5 + f64::from(storm.wind) * proximity,
-                    fog: 0.015 + 0.10 * rain + 0.035 * strength,
-                    storm: strength,
-                },
-                true,
-            );
-            weather.stroke = if weather.flashes {
-                storm
-                    .strike
-                    .map_or(Default::default(), |strike| strike.at(storm.elapsed))
-            } else {
-                Default::default()
-            };
-            self.cycle.sun = weather.clock.light(weather.conditions);
-        }
         self.cycle.scene_sky(sky, boss_distance, dt);
         let c = self.cycle.weather.conditions;
         let instant = c.rain as f32;
@@ -751,10 +789,7 @@ impl Environment {
         self.air.rain = instant;
         self.air.snow = c.snow as f32;
         // In a climate snow lies long after it fell, and may fall where none stays.
-        if let Some([snow, wet]) = self.deposits.at([listener.x, -listener.z]) {
-            self.air.frost = snow;
-            self.air.wetness = wet;
-        }
+        self.air = self.surface_air(listener);
         self.cycle.frost = self.air.frost;
         let wind = (c.speed as f32 / 13.5).clamp(0.1, 1.);
         let wave_speed = 0.24 + 0.60 * wind;
@@ -854,10 +889,11 @@ impl Environment {
         let mut tail = [0; FIELD_BYTES - AFTER_HOUSE];
         // The compute pass fills the cloud maps just beyond this CPU span.
         let (weather, clouded) = tail.split_at_mut(FIELD_BYTES - AFTER_HOUSE - OVERCAST_BYTES);
-        let overcast =
-            overcast::corners(eye)
-                .into_iter()
-                .chain([eye.x, eye.z, f64::from(gpu.cinematic())]);
+        let views = self.clouds.views();
+        let overcast = overcast::corners(eye)
+            .into_iter()
+            .chain([eye.x, eye.z, f64::from(gpu.cinematic()), 0.])
+            .chain(views.into_iter().flatten().map(f64::from));
         for (v, dst) in overcast.zip(clouded.as_chunks_mut::<4>().0) {
             *dst = (v as f32).to_le_bytes();
         }
@@ -903,8 +939,7 @@ impl Environment {
         self.field
             .write(gpu.renderer(), AFTER_HOUSE as u64, &tail)
             .map_err(|e| e.to_string())?;
-        self.clouds
-            .cast(gpu, &self.cycle, eye, origin, values[12])?;
+        self.clouds.cast(gpu, &self.cycle, eye, values[12], views)?;
         // As `evening` in climate.wgsl.
         let sun = values[5][3] * (1. - 0.65 * values[8][2]);
         let dim = ((0.6 - sun) / 0.4).clamp(0., 1.);

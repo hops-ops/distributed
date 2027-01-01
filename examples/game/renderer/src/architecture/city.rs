@@ -518,10 +518,10 @@ mod tests {
         let source = concat!(
             r#"
 struct Uniforms {custom:array<vec4<f32>,16>};
-struct Climate {field:vec4<f32>,sun:vec4<f32>,contacts:array<vec4<f32>,145>};
 @group(0) @binding(0) var<uniform> u:Uniforms;
-@group(1) @binding(0) var<uniform> climate:Climate;
 "#,
+            include_str!("../render/climate.wgsl"),
+            "\n",
             include_str!("../render/magma-state.wgsl"),
             "\n",
             include_str!("../render/city.wgsl"),

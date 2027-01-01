@@ -3,7 +3,7 @@
 use super::*;
 use distributed_game_three::three_rs_wasm::math::Vector4;
 use distributed_game_world::grass::Season as GrassSeason;
-use distributed_game_world::weather::forecast::{Light as Sunlight, Preset, Weather};
+use distributed_game_world::weather::forecast::{Conditions, Light as Sunlight, Preset, Weather};
 
 pub(super) const VECTORS: usize = 19;
 pub(super) type Snapshot = [[f32; 4]; VECTORS];
@@ -72,7 +72,12 @@ impl FallbackSky {
             return Err("Invalid sky frame".into());
         }
         self.cycle.weather.flashes = flashes;
-        self.cycle.step(mode, dt.clamp(0., 0.1));
+        self.cycle.step_weather(mode, dt.clamp(0., 0.1), None);
+        self.cycle.sun = self
+            .cycle
+            .weather
+            .clock
+            .light(self.cycle.weather.conditions);
         let s = self.cycle.sun;
         let c = self.cycle.weather.conditions;
         let haze = self.cycle.air().haze;
@@ -209,7 +214,7 @@ impl SkyCycle {
         self.weather.clock.time_scale = scale.clamp(0., 3600.);
         self.weather.flashes = flashes;
     }
-    pub fn step(&mut self, mode: u8, dt: f32) {
+    pub fn step_weather(&mut self, mode: u8, dt: f32, front: Option<Conditions>) {
         let preset = match mode {
             0 => Preset::Storm,
             1 => Preset::Rain,
@@ -226,8 +231,12 @@ impl SkyCycle {
             self.weather.set(preset, self.mode == u8::MAX);
             self.mode = mode;
         }
+        // Flow is integrated here. Use this frame's local wind even on
+        // the first frame after joining a room or changing the sky mode.
+        if let Some(conditions) = front {
+            self.weather.customize(conditions, true);
+        }
         self.weather.advance(f64::from(dt), [0., 0.].into());
-        self.sun = self.weather.clock.light(self.weather.conditions);
         self.rainbow += (f32::from(mode == 2) - self.rainbow) * (1. - (-dt * 1.5).exp());
     }
     /// How much of the sky is behind clouds, rain, snow or fog.
@@ -348,23 +357,22 @@ impl SkyCycle {
         let key = gpu.sun_node();
         let fill = gpu.hemi_node();
         let node = gpu.scene_mut().get_mut(key).map_err(|e| e.to_string())?;
-        let dir = if s.night > 0.55 { s.moon } else { s.sun };
-        node.position = Vector3::new(dir.x, dir.y.max(0.22), dir.z).normalize() * 82.;
+        node.position = crate::solar::key(s) * 82.;
         let sunset = s.sunset * (1. - c.rain);
-        let cloud = (1. - s.sunlight) * (1. - s.night);
+        let cloud = self.closed() * (1. - s.night);
         if let NodeKind::Light(Light::Directional {
             color, intensity, ..
         }) = &mut node.kind
         {
-            let direct = Vector3::new(s.tint.x, s.tint.y, s.tint.z);
-            *color = Color(
-                direct
-                    .lerp(Vector3::new(1., 0.57, 0.29), 0.48 * sunset)
-                    .lerp(palette(0x96caff).0, s.night),
-            );
-            *intensity = std::f64::consts::PI
-                * (1.30 * s.sunlight + 0.41 * cloud + 0.48 * s.moonlight + 0.56 * self.flash())
-                * light.max(0.83);
+            // Cloud-scattered light belongs in the hemisphere. A sun below
+            // the horizon cannot project a second set of warm window bars.
+            let (tint, strength) = if s.sun.y > 0. {
+                (s.tint, 4.4 * s.sunlight)
+            } else {
+                (palette(0x96caff).0, 1.5 * s.moonlight)
+            };
+            *color = Color(tint.lerp(Vector3::ONE, self.flash()));
+            *intensity = (strength + 1.76 * self.flash()) * light.max(0.83);
         }
         if let NodeKind::Light(Light::Hemisphere {
             sky: color,
@@ -392,7 +400,7 @@ impl SkyCycle {
             *intensity = std::f64::consts::PI
                 * (0.24
                     + 1.44 * s.ambient
-                    + 0.42 * cloud
+                    + 0.62 * cloud
                     + 0.3 * blue_hour(s.sun.y)
                     + 0.55 * self.flash());
         }

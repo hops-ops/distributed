@@ -9,6 +9,7 @@ use crate::audio_layout as sound;
 use crate::sidewalk::{self, Nearby};
 use crate::traffic::{
     boarding::ease,
+    ground,
     headlights::Headlight,
     neighbours::Traffic,
     presentation::{street_clearance, Sample, Suspension},
@@ -134,6 +135,7 @@ struct Frame {
     loose: bool,
     depth: f32,
     marks: bool,
+    surface: tyres::Surface,
     drive: Drive,
     at: Vector3,
     driver: bool,
@@ -157,6 +159,7 @@ pub(super) struct Street {
     fountain: Option<Vector3>,
     /// Vehicle poses survive repeated draws and adjacent room handoffs.
     pub headlights: Vec<Headlight>,
+    pub(super) people: Vec<u64>,
     beams: Vec<Lamp>,
     pub current: Drive,
     pub name: Option<&'static str>,
@@ -459,7 +462,15 @@ impl Inner {
             // An excavated room can have two walkable levels even when
             // there are no streets, parked cars or tyre marks nearby.
             if let Some(env) = &mut self.environment {
-                env.contacts = contacts(&mut [], drawn, rx, ry, self.follow);
+                env.contacts = contacts(
+                    &mut [],
+                    drawn,
+                    rx,
+                    ry,
+                    self.follow,
+                    &self.rooms,
+                    &mut self.street.people,
+                );
             }
             self.street.name = None;
             self.street.stats = [0; 6];
@@ -549,7 +560,12 @@ impl Inner {
             let ice = water.solid && e.z < level + 0.03;
             let marks = !e.airborne && !ice && !wet;
             let loose = marks
-                && room.is_some_and(|r| r.layout.city.is_empty() || r.cuts.disturbed(e.x, e.y));
+                && room.is_some_and(|r| {
+                    !tracks::paved_at(r, [e.x, e.y])
+                        && r.terrain
+                            .surface(e.x, e.y)
+                            .is_some_and(|(h, _)| (e.z - h).abs() < 0.32)
+                });
             let depth = if wet { (level - e.z).min(1.) } else { 0. };
             if mine {
                 self.street.telemetry[14] = f64::from(depth);
@@ -566,6 +582,11 @@ impl Inner {
                 loose,
                 depth,
                 marks,
+                surface: self
+                    .environment
+                    .as_ref()
+                    .map(|env| tyres::Surface::new(env.surface_air(at)))
+                    .unwrap_or_default(),
                 drive,
                 at,
                 driver,
@@ -946,16 +967,20 @@ impl Inner {
                 self.street.rubber.update(
                     seed,
                     dt as f32,
-                    frames
-                        .iter()
-                        .filter(|f| f.driver && f.marks)
-                        .map(|f| tyres::Contact {
+                    frames.iter().filter(|f| f.driver && f.marks).map(|f| {
+                        use std::hash::{Hash, Hasher};
+                        let mut key = std::hash::DefaultHasher::new();
+                        f.key.hash(&mut key);
+                        tyres::Contact {
+                            key: key.finish(),
                             drive: f.drive,
                             x: x + f.at.x,
                             z: z + f.at.z,
                             loose: f.loose,
+                            wet: f.surface.water > 0.,
                             hand: f.hand,
-                        }),
+                        }
+                    }),
                 );
                 let eye = [self.follow.x as f32, self.follow.z as f32];
                 for (&(i, j), room) in &self.rooms {
@@ -967,22 +992,49 @@ impl Inner {
                         );
                     }
                 }
-                let mut rows = contacts(&mut frames, drawn, rx, ry, self.follow);
-                rows[0][2] = self.street.rubber.write(&mut rows[CONTACTS..], x, z);
-                rows[0][3] = f32::from(rows[CONTACTS..].iter().step_by(3).any(|v| v[3] < 0.));
+                let mut rows = contacts(
+                    &mut frames,
+                    drawn,
+                    rx,
+                    ry,
+                    self.follow,
+                    &self.rooms,
+                    &mut self.street.people,
+                );
+                rows[0][2] = self.street.rubber.write(
+                    &mut rows[ground::TREAD_START..ground::TREAD_END],
+                    x,
+                    z,
+                );
+                rows[0][3] = f32::from(
+                    rows[ground::TREAD_START..ground::TREAD_END]
+                        .iter()
+                        .step_by(3)
+                        .any(|v| v[3] < 0.),
+                );
                 self.street.telemetry[13] = f64::from(rows[0][2]);
                 rows
             } else {
                 self.street.rubber = tyres::Marks::default();
-                contacts(&mut [], drawn, rx, ry, self.follow)
+                contacts(
+                    &mut [],
+                    drawn,
+                    rx,
+                    ry,
+                    self.follow,
+                    &self.rooms,
+                    &mut self.street.people,
+                )
             };
             env.trails.update(
                 &mut self.gpu,
                 &self.street,
                 &frames,
                 (seed, rx, ry),
-                dt as f32,
-                self.clock.reduced,
+                trails::Step {
+                    dt: dt as f32,
+                    reduced: self.clock.reduced,
+                },
             )?;
         }
         self.street
@@ -1170,13 +1222,17 @@ impl Inner {
 // The material uses only the nearest contact patches. The sun shadow
 // still uses the full geometry. Coordinates share the terrain's floating
 // origin so there is no discontinuity when a car changes rooms.
-const VEHICLES: usize = 16;
-const PEOPLE: usize = 16;
-const CONTACTS: usize = 1 + 2 * VEHICLES + PEOPLE;
-pub(super) type Contacts = [[f32; 4]; CONTACTS + tyres::ROWS];
-pub(super) const EMPTY: Contacts = [[0.; 4]; CONTACTS + tyres::ROWS];
+pub(super) use ground::{Contacts, EMPTY};
 
-fn contacts(frames: &mut [Frame], drawn: &[Drawn], rx: i32, ry: i32, eye: Vector3) -> Contacts {
+fn contacts(
+    frames: &mut [Frame],
+    drawn: &[Drawn],
+    rx: i32,
+    ry: i32,
+    eye: Vector3,
+    rooms: &HashMap<(i32, i32), RoomChunk>,
+    people: &mut Vec<u64>,
+) -> Contacts {
     let mut rows = EMPTY;
     frames.sort_by(|a, b| {
         b.driver.cmp(&a.driver).then_with(|| {
@@ -1184,7 +1240,7 @@ fn contacts(frames: &mut [Frame], drawn: &[Drawn], rx: i32, ry: i32, eye: Vector
                 .total_cmp(&b.at.distance_squared(eye))
         })
     });
-    for (i, f) in frames.iter().take(VEHICLES).enumerate() {
+    for (i, f) in frames.iter().take(ground::VEHICLES).enumerate() {
         let kind = f.drive.kind().unwrap();
         let shape = kind.chassis();
         let [dx, dy] = f.drive.axis();
@@ -1205,34 +1261,89 @@ fn contacts(frames: &mut [Frame], drawn: &[Drawn], rx: i32, ry: i32, eye: Vector
             shape.axles * 0.5,
             if f.drive.braking() { -lamps } else { lamps },
         ];
+        let rotation = Quaternion::from_rotation_y(f64::from(f.drive.yaw())) * f.tilt;
+        let flat = game_sim::mobpit::street::Panels(f.dents)
+            .tyres()
+            .map(|v| 0.067 * v);
+        let wheels = ground::wheel_points(kind, f.at, rotation, f.travel, flat);
+        ground::vehicle(&mut rows, i, wheels, |point| {
+            let x = point.x;
+            let y = -point.z;
+            let i = (x / 40.).round() as i32;
+            let j = (y / 40.).round() as i32;
+            let room = rooms.get(&(rx + i, ry + j))?;
+            let x = (x - f64::from(i) * 40.) as f32;
+            let y = (y - f64::from(j) * 40.) as f32;
+            let raised = kind.enclosed()
+                && !room.layout.city.is_empty()
+                && !room.cuts.disturbed(x, y)
+                && f.at.y.abs() < 0.3;
+            let terrain = room.living.support(&room.terrain, x, y).map(|bed| {
+                if raised {
+                    bed + crate::traffic::springs::kerb(x, y)
+                } else {
+                    bed - room.cuts.ruts.depth(x, y)
+                }
+            });
+            let stone = room
+                .ruin
+                .as_ref()
+                .and_then(|r| r.tread([x, y], point.y as f32 + game_sim::mobpit::STONE_STEP));
+            let surface = terrain
+                .into_iter()
+                .chain(stone)
+                .filter(|h| f64::from(*h) <= point.y + 0.1)
+                .reduce(f32::max)?;
+            Some(f64::from(surface))
+        });
     }
-    rows[0][0] = frames.len().min(VEHICLES) as f32;
-    let mut count = 0;
-    for actors in [true, false] {
-        for e in drawn
-            .iter()
-            .filter(|e| (e.kind != ActorKind::Mob) == actors && !e.dead && e.drive == 0)
-        {
-            if count == PEOPLE {
-                break;
-            }
-            let at = Vector3::new(
-                (e.rx - rx) as f64 * 40. + f64::from(e.x),
-                0.,
-                -((e.ry - ry) as f64 * 40. + f64::from(e.y)),
-            );
-            if at.distance_squared(eye) > 26. * 26. {
-                continue;
-            }
-            let radius = if actors {
-                0.334
-            } else {
-                0.429 + 0.103 * f32::from(e.tier)
-            };
-            rows[1 + 2 * VEHICLES + count] = [at.x as f32, at.z as f32, radius, e.z];
-            count += 1;
+    rows[0][0] = frames.len().min(ground::VEHICLES) as f32;
+    people.clear();
+    let mut nearest = ground::Nearest::default();
+    for e in drawn.iter().filter(|e| {
+        matches!(
+            e.kind,
+            ActorKind::Player | ActorKind::Resident | ActorKind::Mob
+        ) && !e.dead
+            && e.drive == 0
+            && e.travel & game_sim::mobpit::living::MODE == 0
+    }) {
+        let at = Vector3::new(
+            (e.rx - rx) as f64 * 40. + f64::from(e.x),
+            f64::from(e.z),
+            -((e.ry - ry) as f64 * 40. + f64::from(e.y)),
+        );
+        let distance = at.distance_squared(eye);
+        if !distance.is_finite() || distance > 26. * 26. {
+            continue;
         }
+        let creature = e.kind == ActorKind::Mob && e.raider.is_none();
+        let key = if e.mine && e.kind == ActorKind::Player {
+            "controlled"
+        } else {
+            &e.k
+        };
+        let identity = ground::identity(key);
+        let radius = if creature {
+            0.429 + 0.103 * f32::from(e.tier)
+        } else {
+            0.334
+        };
+        nearest.insert(
+            ground::Rank {
+                mine: e.mine,
+                creature,
+                distance,
+                identity,
+            },
+            [at.x as f32, at.z as f32, radius, e.z],
+        );
     }
+    for (i, (rank, row)) in nearest.into_iter().enumerate() {
+        rows[ground::PERSON_START + i] = row;
+        people.push(rank.identity);
+    }
+    let count = people.len();
     rows[0][1] = count as f32;
     rows
 }

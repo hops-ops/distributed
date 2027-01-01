@@ -13,14 +13,16 @@ const TUFTS:f32=4.;
 // A charge throws up soil, or water where it goes off below a surface.
 const EARTH:f32=5.;
 const SPRAY:f32=6.;
+const FOOT_DUST:f32=7.;
 // How long it hangs in the air (s): `Blow::lasts`.
 fn puff_lasts()->f32{
+    if u.custom[3].w>6.5 {return .68+u.custom[0].y;}
     let limit=select(6.,select(3.65,2.35,u.custom[3].w>5.5),u.custom[3].w>4.5);
     return min(1.9+2.4*u.custom[0].y,limit);
 }
 fn puff_age()->f32{return climate.field.x-u.custom[0].x;}
 fn puff_flies(kind:f32)->bool{return abs(u.custom[3].w-kind)<.5;}
-fn impact_charge()->bool{return u.custom[3].w>4.5;}
+fn impact_charge()->bool{return u.custom[3].w>4.5 && u.custom[3].w<6.5;}
 // Sparks and splinters fly along their length. Where one is, and that length as
 // the camera sees it.
 struct Streak {at:vec3<f32>,along:vec2<f32>,wide:f32}
@@ -50,6 +52,7 @@ fn streak(k:vec3<f32>,turn:f32,age:f32)->Streak{
 fn puff_card(r:vec3<f32>)->vec3<f32>{return fract(r*vec3(1.,7.13,3.71)+u.custom[0].w*vec3(1.7,.61,2.3));}
 fn deform(r:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32>{
     let age=max(puff_age(),0.);
+    if r.x>=.6 && puff_flies(FOOT_DUST) {return vec3(0.);}
     let size=u.custom[0].y;
     let k=puff_card(r);
     let clearance=u.custom[4].x;
@@ -63,10 +66,16 @@ fn deform(r:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32>{
         at=size*(out*(.18+.75*k.y)*spread+vec3(0.,(k.z-.35)*.7*spread,0.));
         // It drifts off and sinks, and runs out over the ground.
         let sinks=.10*age-.05*age*age;
-        at+=vec3(.10*climate.field.y*age,max(sinks,-.35*size),0.);
+        at+=vec3(select(.10*climate.field.y*age,0.,puff_flies(FOOT_DUST)),max(sinks,-.35*size),0.);
         at+=vec3(0.,u.custom[1].w*age*(.5+k.y)/(1.+.35*age),0.);
         wide=size*(.16+.62*spread*(.6+.6*k.z)+.10*age);
         at+=.16*size*age*out;
+        if puff_flies(FOOT_DUST) {
+            // Fine dust hangs around ankle height, then drifts on the same
+            // local wind vector that bends the grass. The room root flips Z.
+            at.y=.12*size+.33*size*spread*k.z;
+            at+=vec3(climate.wind.x,0.,-climate.wind.y)*.035*age;
+        }
         spin+=(k.y-.5)*age;
         if impact_charge() {
             // The fine fraction skims radially along the lip, ahead of
@@ -198,6 +207,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     // A card's own numbers, as `cards` rolled them.
     let light=.6*sky+.55*sun;
     let bits=u.custom[3].rgb;
+    if s.color.r<0. && puff_flies(FOOT_DUST) {discard;}
     if s.color.r<0. && puff_flies(SPARKS) {
         // It glows, and cools off.
         let heat=exp(-6.*age)*(1.-abs(c.y))*(.55+.45*c.x);
@@ -246,6 +256,10 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let body=max(1.-dot(c,c),0.);
     let near=smoothstep(.25,1.1,length(s.view_position));
     let alpha=min(near*smoothstep(0.,.05,age)*pow(1.-age/puff_lasts(),1.7)*.50*thick*smoothstep(.08,.32,u.custom[0].y)*body*smoothstep(.22,.80,wisp*(.45+.8*body)),.95);
+    if puff_flies(FOOT_DUST) {
+        let drifting=alpha*1.55;
+        return palette_premultiplied(vec4(u.custom[2].rgb*(sky+.40*sun)*drifting,drifting));
+    }
     if puff_flies(SPRAY) {
         let spray=mix(vec3(.43,.67,.71),vec3(.91,.97,1.),wisp);
         let mist=alpha*(1.-smoothstep(.28,1.4,age));

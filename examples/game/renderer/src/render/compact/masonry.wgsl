@@ -31,8 +31,8 @@ fn shade(vertex:VertexOut,unpainted:vec4f)->vec4f {
             let slant=look.xz*vec2f(1.,sign(u.model[2].z))/max(-look.y,.05*length(look.xz)+.01);
             street_finish=street(p.xz,pixel,color,slant,s.color.rgb,deposits.y);
             color=street_finish.color;
+            road_light=street_contacts(s.position);
             if abs(s.position.y)<.18 {
-                road_light=street_contacts(s.position.xz);
                 if climate.contacts[0].z>.5 {
                     color*=1.-.63*street_rubber(s.position.xz,pixel);
                 }
@@ -49,12 +49,24 @@ fn shade(vertex:VertexOut,unpainted:vec4f)->vec4f {
         }
     }
     let up=smoothstep(.2,.92,s.local_normal.y);
-    if paved || fresh {road_light.w=max(road_light.w,foot_contact(s.position)*up);}
+    if up>.35 && length(s.view_position)<34. {
+        var shadow=foot_contact(s.position);
+        if !city || !paved {shadow=max(shadow,vehicle_shadow(s.position));}
+        road_light.w=max(road_light.w,shadow*up);
+    }
     film.x=deposits.y;
     var rain=film.x*(.08+.18*up);
     if city && paved {
         film=street_finish.film*up*(1.-deposits.x);
         rain=.32*film.x+.25*film.y;
+    }
+    if paved && !city && climate.contacts[0].z>.5 && up>.35 && length(s.view_position)<40. {
+        color*=1.-.63*street_rubber(s.position.xz,pixel)*up;
+    }
+    if paved && up>.35 && length(s.view_position)<24. {
+        let sole=tread_mask(s.position,max(pixel.x,pixel.y),true)*up*(1.-film.y);
+        color*=1.-.45*sole;
+        film.x=max(film.x,.92*sole);
     }
     color=mix(color*(1.-rain),vec3f(.84,.89,.93),up*deposits.x);
     return vec4f(color*(1.-road_light.w),1.);

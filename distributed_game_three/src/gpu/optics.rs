@@ -9,7 +9,7 @@ use super::{
     Renderer, Scene, Vector3,
 };
 use crate::{
-    film::{shaders, Atmosphere, Film, Image, Pass, Shot},
+    film::{shaders, Atmosphere, Film, Image, Pass, Shot, SunlitRoom},
     render::probes::{Field, DIMENSIONS},
 };
 use three_rs_wasm::{
@@ -125,6 +125,14 @@ impl GpuApp {
         }
     }
 
+    /// Set the local medium and reflecting floor. Pass the default when
+    /// leaving the room or rebasing outside the scene.
+    pub fn set_sunlit_room(&mut self, volume: SunlitRoom) {
+        if let Some(transport) = &mut self.transport {
+            transport.volume = volume;
+        }
+    }
+
     /// Upload the bounded probe grid once per lighting refresh. Supplying
     /// the current origin in f64 keeps the grid fixed through handoffs.
     pub fn upload_probes(&mut self, field: &Field, origin: [f64; 3]) {
@@ -168,6 +176,7 @@ pub(super) struct Transport {
     probe_pixels: Vec<u16>,
     first: [f32; 4],
     atmosphere: Atmosphere,
+    volume: SunlitRoom,
     sampler: wgpu::Sampler,
     depth: wgpu::Texture,
     fallback: wgpu::TextureView,
@@ -247,9 +256,15 @@ impl Transport {
             ranges: Effect::new(renderer, wgpu::TextureFormat::Rg16Float, shaders::RANGE)
                 .await
                 .map_err(gpu_error)?,
-            indirect: Effect::with_textures(renderer, FORMAT, shaders::INDIRECT, &[field])
-                .await
-                .map_err(gpu_error)?,
+            indirect: Effect::with_depth_and_textures(
+                renderer,
+                FORMAT,
+                shaders::INDIRECT,
+                &fallback,
+                &[field],
+            )
+            .await
+            .map_err(gpu_error)?,
             reflection: Effect::with_textures(
                 renderer,
                 FORMAT,
@@ -273,6 +288,7 @@ impl Transport {
             probes,
             probe_pixels: vec![0; 4 * DIMENSIONS.iter().product::<usize>()],
             atmosphere: Atmosphere::default(),
+            volume: SunlitRoom::default(),
             first: [0.; 4],
             fallback,
             shadow: None,
@@ -302,13 +318,14 @@ impl Transport {
         let field = (&self.probes.view, &self.sampler);
         if self.shadow != shadow {
             let layer = shadow.as_ref().map(depth_layer);
-            self.air
-                .set_depth_and_textures(
+            for pass in [&mut self.indirect, &mut self.air] {
+                pass.set_depth_and_textures(
                     renderer,
                     layer.as_ref().unwrap_or(&self.fallback),
                     &[field],
                 )
                 .map_err(gpu_error)?;
+            }
             self.shadow = shadow;
         }
         let names = [
@@ -474,7 +491,8 @@ impl Transport {
     pub fn compose(&mut self, view: View<'_>) -> Result<(), GpuError> {
         let renderer = view.renderer;
         let sun = view.scene.get(view.sun).map_err(gpu_error)?;
-        let shadow = if view.shot.has(Pass::Air) && sun.cast_shadow && !sun.shadow.reversed_depth {
+        let needs_sun = view.shot.has(Pass::Air) || view.shot.has(Pass::Indirect);
+        let shadow = if needs_sun && sun.cast_shadow && !sun.shadow.reversed_depth {
             renderer.shadow_atlas().filter(|map| {
                 // The mounted sun is inserted before every game-owned light.
                 // Its atlas layer is zero. Later layers can include a close map.
@@ -527,6 +545,9 @@ impl Transport {
             };
             labels.mark(label);
             pass.parameters = params;
+            if matches!(step.pass, Pass::Air | Pass::Indirect) {
+                self.volume.write(&mut pass.parameters, step.pass);
+            }
             let guide = (step.pass != Pass::Surface).then(|| image(Image::Surface));
             let output = image(step.writes[0].0);
             pass.apply(renderer, target, guide, output)

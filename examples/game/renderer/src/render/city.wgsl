@@ -322,7 +322,7 @@ fn street_rubber(p:vec2<f32>,apron:vec2<f32>)->f32 {
     return scuff*(1.-smoothstep(.071,.21,aa));
 }
 
-fn street_contacts(p:vec2<f32>)->vec4<f32> {
+fn street_contacts(p:vec3<f32>)->vec4<f32> {
     let count=u32(climate.contacts[0].x);
     var dark=0.;
     var beam=vec3(0.);
@@ -330,25 +330,22 @@ fn street_contacts(p:vec2<f32>)->vec4<f32> {
     for(var i=0u;i<count;i++) {
         let v=climate.contacts[1u+2u*i];
         let dims=climate.contacts[2u+2u*i];
-        let d=p-v.xy;
+        let d=p.xz-v.xy;
         let dist2=dot(d,d);
         if dist2>16. && (dims.w==0. || dist2>64.) {continue;}
         let x=dot(d,v.zw);
-        let z=abs(dot(d,vec2(-v.w,v.z)));
-        let wide=step(.71,dims.y);
-        let track=wide*(dims.y-.124);
+        let z=dot(d,vec2(-v.w,v.z));
+        let local=vec2(x,z);
+        let track=vehicle_track(dims);
         if dist2<16. {
-            let axle=abs(x)-dims.z;
-            let tyre=vec2(axle,z-track)*vec2(5.18,mix(9.2,6.65,wide));
-            let body=vec2(max(0.,axle),max(0.,z-.61*dims.y))/(vec2(.11)+.58*dims.xy*vec2(.56,1.));
-            let under=exp(-1.65*dot(body,body))*mix(.41,.79,wide);
-            let tread=exp(-1.09*dot(tyre,tyre))*.83;
-            dark=max(dark,max(under,tread));
+            dark=max(dark,vehicle_contact(p,local,dims,i));
         }
         if dims.w!=0. {
-            let tail=vec2((x+dims.x+.56)*1.25,(z-.91*track)*2.14);
+            let bed=vehicle_bed(local,dims,track,climate.contacts[145u+2u*i]);
+            let layer=1.-smoothstep(.12,.46,abs(p.y-bed));
+            let tail=vec2((x+dims.x+.56)*1.25,(abs(z)-.91*track)*2.14);
             let brake=mix(.034,.47,step(dims.w,0.));
-            beam+=vec3(1.,.021,.005)*exp(-dot(tail,tail))*brake*abs(dims.w)*(.15+.85*night);
+            beam+=vec3(1.,.021,.005)*exp(-dot(tail,tail))*brake*abs(dims.w)*(.15+.85*night)*layer;
         }
     }
     return vec4(beam,dark);

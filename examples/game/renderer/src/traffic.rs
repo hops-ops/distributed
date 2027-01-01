@@ -13,6 +13,7 @@ mod cabin;
 mod coachwork;
 mod cycles;
 mod fascia;
+pub(crate) mod ground;
 pub(crate) mod headlights;
 pub(crate) mod hinges;
 #[cfg(target_arch = "wasm32")]

@@ -22,12 +22,16 @@ pub(super) struct Clouds {
     current: u32,
     target: u32,
     clock: f32,
+    blend_steps: u32,
     ready: bool,
     capture: [[f32; 4]; CAPTURE_VECTORS],
     art: u8,
     profile: Option<CloudProfile>,
     page_art: [f32; 3],
     seed: u32,
+    flow: Vector3,
+    observer: Vector3,
+    mode: u8,
     /// Where the eye was in the moving air when each page was begun.
     seen_from: [Vector3; 3],
     overcast: overcast::Overcast,
@@ -79,12 +83,16 @@ impl Clouds {
             current: 0,
             target: 0,
             clock: 0.,
+            blend_steps: 0,
             ready: false,
             capture: Default::default(),
             art: 0,
             profile: None,
             page_art: [0.; 3],
             seed: game_sim::mobpit::DEFAULT_SEED,
+            flow: Vector3::ZERO,
+            observer: Vector3::ZERO,
+            mode: 0,
             seen_from: Default::default(),
             overcast: overcast::Overcast::new(gpu, pages, field).await?,
         })
@@ -93,6 +101,7 @@ impl Clouds {
     pub fn set_art(&mut self, index: u8) {
         let next = if index <= 4 { index } else { 0 };
         if next != self.art {
+            self.stripe = 0;
             self.art = next;
             self.profile = None;
         }
@@ -105,12 +114,19 @@ impl Clouds {
     }
 
     pub fn set_profile(&mut self, input: &[f32]) -> Result<(), String> {
-        self.profile = CloudProfile::read(self.art, input)?;
+        let profile = CloudProfile::read(self.art, input)?;
+        if self.profile != profile {
+            self.stripe = 0;
+            self.profile = profile;
+        }
         Ok(())
     }
 
     pub fn set_seed(&mut self, seed: u32) {
-        self.seed = seed;
+        if self.seed != seed {
+            self.stripe = 0;
+            self.seed = seed;
+        }
     }
 
     pub fn advance(
@@ -123,10 +139,35 @@ impl Clouds {
     ) -> Result<[f32; 4], String> {
         self.clock += dt;
         let w = &sky.weather;
+        let flow = storm.filter(|f| f.live_temperature).map_or(w.flow, |f| {
+            Vector3::from_array(crate::sky_model::live_flow(f.heading, f.elapsed))
+        });
+        let mode = storm.map_or(0, |f| if f.live_temperature { 1 } else { 2 });
+        if mode != self.mode {
+            self.stripe = 0;
+            self.mode = mode;
+        }
+        // A seek, a teleport or entering live weather can displace the
+        // camera's position in the moving air by more than a cloud octave in
+        // one frame. Preserve complete pages at their previous apparent
+        // positions while restarting the unpublished target in the new air.
+        let shift = (flow - self.flow) * crate::sky_model::CELL_DRIFT + (observer - self.observer);
+        let shortest = crate::sky_model::PERIODS
+            .into_iter()
+            .fold(f64::INFINITY, f64::min);
+        if self.ready && shift.length_squared() > shortest * shortest {
+            self.stripe = 0;
+            for at in &mut self.seen_from {
+                *at += shift;
+            }
+        }
+        self.flow = flow;
+        self.observer = observer;
         if self.clock >= SECONDS || !self.ready {
             self.clock = (self.clock - SECONDS).clamp(0., SECONDS);
             if self.stripe == 0 {
-                self.seen_from[self.target as usize] = aloft(sky, observer);
+                self.seen_from[self.target as usize] =
+                    observer + flow * crate::sky_model::CELL_DRIFT;
                 self.capture[0] = [
                     w.conditions.clouds as f32,
                     w.conditions.rain as f32,
@@ -137,7 +178,7 @@ impl Clouds {
                 self.capture[3..].fill([0.; 4]);
                 self.capture[11..PROFILE].copy_from_slice(&crate::sky_model::drift(
                     observer.to_array(),
-                    w.flow.to_array(),
+                    flow.to_array(),
                     self.seed,
                 ));
                 self.capture[PROFILE] = [1., 478., 1. / 478., 0.];
@@ -189,8 +230,8 @@ impl Clouds {
                     if let Some(profile) = self.profile {
                         self.capture[PROFILE] = profile.apply(&mut spec);
                     }
-                    if let Some(c) = Cloudscape::new(spec, w.flow) {
-                        let horizontal = [observer.x + w.flow.x, observer.z + w.flow.z];
+                    if let Some(c) = Cloudscape::new(spec, flow) {
+                        let horizontal = [observer.x + flow.x, observer.z + flow.z];
                         // Project in f64 before wrapping each lane. The macro
                         // grid and noise repeat over 64 cells in that basis.
                         let across = horizontal[0] * c.axis.x + horizontal[1] * c.axis.y;
@@ -209,7 +250,11 @@ impl Clouds {
                             (across / c.spacing).rem_euclid(64.) as f32,
                             (along / c.spacing).rem_euclid(64.) as f32,
                             seed,
-                            w.elapsed.rem_euclid(4096.) as f32,
+                            crate::sky_model::authored_clock(
+                                storm
+                                    .filter(|f| f.live_temperature)
+                                    .map_or(w.elapsed, |f| f.elapsed),
+                            ),
                         ];
                         self.capture[9] = [
                             c.development as f32,
@@ -221,6 +266,9 @@ impl Clouds {
                             .copy_from_slice(&[c.ripples as f32, c.stratus as f32]);
                     }
                 }
+                // Keep the compute cost and compatibility skyline on Low;
+                // the photographic sky uses the finer optical response.
+                self.capture[PROFILE][3] = f32::from(gpu.cinematic());
             }
             self.capture[2] = [
                 (self.stripe * WIDTH / STRIPS) as f32,
@@ -245,8 +293,10 @@ impl Clouds {
                 .dispatch(gpu.renderer(), [width / 8, HEIGHT / 8, 1])
                 .map_err(|e| e.to_string())?;
             self.stripe += 1;
+            self.blend_steps = (self.blend_steps + 1).min(STRIPS);
             if self.stripe == STRIPS || !self.ready {
                 self.stripe = 0;
+                self.blend_steps = 0;
                 self.previous = self.current;
                 self.current = self.target;
                 self.page_art[self.current as usize] = self.capture[7][0];
@@ -254,7 +304,8 @@ impl Clouds {
                 self.ready = true;
             }
         }
-        let blend = (self.stripe as f32 + self.clock / SECONDS) / STRIPS as f32;
+        // Capture may restart without reverting the blend of completed pages.
+        let blend = ((self.blend_steps as f32 + self.clock / SECONDS) / STRIPS as f32).min(1.);
         Ok([
             (self.previous * PIXELS) as f32,
             (self.current * PIXELS) as f32,
@@ -265,26 +316,28 @@ impl Clouds {
         ])
     }
 
+    /// The two visible pages use the same relative capture origins for the
+    /// dome, its reflections and the shadows that the clouds cast.
+    pub fn views(&self) -> [[f32; 4]; 2] {
+        let now = self.observer + self.flow * crate::sky_model::CELL_DRIFT;
+        [self.previous, self.current].map(|page| {
+            crate::sky_model::cloud_view(
+                now.to_array(),
+                self.seen_from[page as usize].to_array(),
+                self.observer.y,
+            )
+        })
+    }
+
     /// Their shadows on the ground, once the climate of this frame is written.
     pub fn cast(
         &self,
         gpu: &GpuApp,
         sky: &atmosphere::SkyCycle,
         eye: Vector3,
-        origin: Vector3,
         pages: [f32; 4],
+        views: [[f32; 4]; 2],
     ) -> Result<(), String> {
-        let now = aloft(sky, origin + eye);
-        let seen = [self.previous, self.current].map(|page| {
-            let way = now - self.seen_from[page as usize];
-            // The air sinks too, but its clouds stay as high as they are.
-            Vector3::new(way.x, (origin + eye).y - way.y, way.z)
-        });
-        self.overcast.cast(gpu, sky, eye, pages, seen)
+        self.overcast.cast(gpu, sky, eye, pages, views)
     }
-}
-
-/// A place in the air that carries the clouds (`sky_model::drift`).
-fn aloft(sky: &atmosphere::SkyCycle, at: Vector3) -> Vector3 {
-    at + 1.05 * sky.weather.flow
 }

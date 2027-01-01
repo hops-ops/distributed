@@ -418,7 +418,7 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
     if give>.05 && length(s.view_position)<30. {
         let sinks=max(max(.055*settled.x,.030*dune),.026*mud);
         let crumbs=.6*stone_noise(vec3(p.x,4.,p.y),700.)+.4*stone_noise(vec3(p.x,8.,p.y),2100.);
-        pressed=tread(s.position.xz,s.position-u.camera.xyz,s.local_normal,sinks,crumbs,1.-smoothstep(.004,.014,pixel));
+        pressed=tread(s.position,s.position-u.camera.xyz,s.local_normal,sinks,crumbs,1.-smoothstep(.004,.014,pixel));
         loose_slope=vec3(pressed.slope,give);
     }
     var crust=0.;
@@ -771,8 +771,7 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
         // A sealed crater can be damp from rain without being a riverbed.
         let damp=mix(wet,rain_soaked,smoothstep(.0,.36,-s.uv2.y));
         let grain_light=clamp(1.+detail*(mix(grains,grit,.37)-.85)*1.7,.68,1.24);
-        let contact=1.-foot_contact(s.position)*smoothstep(.26,.76,axis.y);
-        shaded=mix(shaded,face*grain_light*cavity*contact*(1.-.33*damp),margin);
+        shaded=mix(shaded,face*grain_light*cavity*(1.-.33*damp),margin);
         soil_weather=mix(soil_weather,vec2(0.,damp),margin);
         road_surface*=1.-margin;
         cinders*=1.-margin;
@@ -786,6 +785,9 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
         let turned=mix(shaded*.52,soil*(.79+.32*grain),.52);
         shaded=mix(shaded,turned,ruts.z)+.17*ruts.w*soil;
         tyre_slope=ruts.xyz;
+    }
+    if give<=.05 && length(s.view_position)<24. && cut<.10 {
+        shaded*=1.-.55*tread_mask(s.position,footprint,true)*smoothstep(.3,.8,s.local_normal.y);
     }
     if pressed.turned>0. {
         // Less of the sky reaches the bottom, and in snow only its blue. Water seeps into mud.
@@ -806,6 +808,9 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
         if climate.region_stone.w>0. {murky=regional_color(murky,climate.region_earth.rgb,.5);}
         shaded=mix(shaded*mix(1.,.72,smoothstep(0.,.003,deep)),murky,.9*(1.-exp(-60.*max(deep,0.)))*(1.-frost));
         pool=vec3(smoothstep(0.,.004,deep)*(1.-frost),dripped(s.position.xz,pixel));
+    }
+    if length(s.view_position)<34. && s.local_normal.y>.26 {
+        shaded*=1.-ground_contact(s.position)*smoothstep(.26,.76,s.local_normal.y);
     }
     let burnt=burn(s.position,s.position);
     cinders=max(cinders,burnt);

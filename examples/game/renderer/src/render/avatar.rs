@@ -531,6 +531,18 @@ impl Avatar {
         self.wardrobe.whiskers(scene)
     }
 
+    pub(super) fn soles(
+        &self,
+        scene: &Scene,
+        root: Object3D,
+    ) -> Result<[[super::Vector3; 2]; 2], String> {
+        self.travel.soles(scene, root)
+    }
+
+    pub(super) fn landed(&self) -> Option<usize> {
+        self.motion.landed
+    }
+
     pub(super) fn focus(&self, scene: &Scene) -> Result<super::Vector3, String> {
         self.dynamics.focus(scene)
     }
@@ -897,6 +909,34 @@ impl Avatar {
                 1. - super::flight::ramp(12., 18., camera_distance),
             );
         }
+        self.performance.idle_advance(
+            crate::performance::IdleCue {
+                enabled: !reduced
+                    && !self.wardrobe.portrait
+                    && outfit.close
+                    && on_foot
+                    && !armed
+                    && !outfit.kit.has(vesper::SHIELD)
+                    && entity.tumble == 0.
+                    && entity.drive == 0
+                    && entity.pilot.is_none()
+                    && entity.passage.is_none()
+                    && entity.reach.is_none()
+                    && entity.dash == 0
+                    && entity.swing == 0
+                    && entity.shot == 0
+                    && entity.defense == 0
+                    && attack < 0.001
+                    && self.travel.firearm.is_none()
+                    && !self.travel.visit.hands_busy(),
+                held: entity.held,
+                moving: moving.max(f64::from(entity.vx.hypot(entity.vy)) / 0.85),
+                seconds: clock,
+                phase,
+                social: sidewalk.is_some(),
+            },
+            dt,
+        );
         let [idle, gait, slash, combo, flight, face] = &mut self.mixer.actions;
         idle.time = clock + phase / TAU * idle.duration;
         face.time = idle.time;
@@ -977,6 +1017,7 @@ impl Avatar {
             impact: super::Vector3::new(0.81 * side, 0.1, 0.59 * forward),
             style: outfit.kit.haircut(outfit.look),
             enabled: !reduced && outfit.close,
+            detail: !self.wardrobe.portrait,
             held: entity.held,
             wet: wet.into(),
             ..Default::default()

@@ -55,9 +55,10 @@ struct Climate {
     light: array<vec4<f32>,2470>,
     woods: vec4<f32>, // which of 5x5 rooms are old wood: 15 bits, then 10, and how high the hero's feet are
     // Road contacts in camera-relative room coordinates. Counts, then
-    // two vectors per vehicle and one per person, then 32 paired tyre paths
-    // with a midpoint and freshness followed by the two wheel paths.
-    contacts: array<vec4<f32>,145>,
+    // two vectors per vehicle and one per person, then 32 paired tyre paths.
+    // The extension stores the four road heights and gaps per car, then
+    // the heel/toe coordinates and heights per posed person.
+    contacts: array<vec4<f32>,225>,
     companions: array<Footing,4>,
     // Town flag and solar hour. Local light records live in a separate
     // storage buffer shared by the surfaces and the air.
@@ -77,6 +78,7 @@ struct Climate {
     roofs: array<vec4<u32>,256>, // 64×64 heights, half a metre apart (rain::Shelter)
     overcast: vec4<f32>, // where the next two maps begin XZ
     beholder: vec4<f32>, // eye XZ, scene-linear photographic mode, spare
+    cloud_views: array<vec4<f32>,2>, // page capture displacement XYZ, layer height above eye
     // How much of the sun the clouds take at 64×64 places 5 m apart, and at as many
     // 40 m apart (overcast.wgsl).
     shades: array<vec4<u32>,512>,
@@ -94,6 +96,14 @@ fn palette_radiance(color:vec3<f32>)->vec3<f32> {
     let unit=min(c,vec3(1.));
     return select(unit/12.92,pow((unit+.055)/1.055,vec3(2.4)),unit>vec3(.04045))
         +max(c-1.,vec3(0.))*(2.4/1.055);
+}
+// Inverse transfer for the existing distant-land palette functions, whose
+// outputs are decoded by their receiving material.
+fn radiance_palette(light:vec3<f32>)->vec3<f32> {
+    let c=max(light,vec3(0.));
+    let unit=min(c,vec3(1.));
+    return select(12.92*unit,1.055*pow(unit,vec3(1./2.4))-.055,unit>vec3(.0031308))
+        +max(c-1.,vec3(0.))*(1.055/2.4);
 }
 fn palette_output(c:vec4<f32>)->vec4<f32> {return vec4(palette_radiance(c.rgb),c.a);}
 // Blended volumes authored premultiplied RGB must recover straight colour
@@ -151,6 +161,7 @@ fn below_clouds(at:vec3<f32>)->f32 {
     var shade=0.;
     if wide<1. {shade=(1.-wide)*shade_at(p,0u);}
     if wide>0. {shade+=wide*shade_at((at.xz-climate.overcast.zw)/40.,4096u);}
+    if cinematic() {shade*=1.-smoothstep(307.,640.,at.y);}
     return 1.-shade;
 }
 // The same for a place as far away as `way` is long.
@@ -189,9 +200,57 @@ fn sky_noise(p:vec2<f32>)->f32 {
     return mix(mix(sky_rand(i),sky_rand(i+vec2(1.,0.)),h.x),
                mix(sky_rand(i+vec2(0.,1.)),sky_rand(i+vec2(1.)),h.x),h.y);
 }
+// Mean density along a straight ray through an exponential layer, symmetric
+// in its endpoints and well defined at grazing incidence. Below the plain the
+// atmosphere retains sea-level density instead of growing without bound.
+fn layer_density(start:f32,end:f32,height:f32)->f32 {
+    let low=max(0.,min(start,end));
+    let span=abs(max(0.,start)-max(0.,end))/height;
+    let mean=select((1.-exp(-span))/max(span,.0001),1.-.5*span,span<.01);
+    return exp(-low/height)*mean;
+}
+// A high, blue molecular layer and a shallow layer of aerosol and suspended
+// droplets. Lengths are in metres throughout, from a room to the far ranges.
+fn optical_depth(away:f32,start:f32,end:f32)->vec3<f32> {
+    let molecular=layer_density(start,end,4600.);
+    let aerosol=layer_density(start,end,110.);
+    let fog=layer_density(start,end,32.);
+    let wet=clamp(climate.field.z*1.3+climate.air.z+climate.heat.x,0.,1.);
+    // Most of the extinction that separates neighbouring streets is in
+    // the bottom 32 m. Applying it at altitude erases even the near ridges.
+    return max(away,0.)*(molecular*vec3(.000012,.000024,.000052)
+        +aerosol*(vec3(.00022,.00025,.00029)+.0065*wet)
+        +fog*(.00068+.085*climate.air.y*climate.air.y));
+}
+// The horizon uniform was stored with the sky model's original transfer curve.
+// Scattered radiance must be recovered using that curve, just like the dome.
+fn horizon_radiance(ray:vec3<f32>)->vec3<f32> {
+    return linear(max(hazy(ray),vec3(0.)));
+}
+fn aerial_scatter(ray:vec3<f32>,optical:vec3<f32>)->vec3<f32> {
+    let path=dot(optical,vec3(.25,.60,.15));
+    // Short paths scatter blue; multiple scattering whitens the far horizon.
+    // Water droplets scatter all wavelengths. Along the sun's low ray, the
+    // light entering the layer has already been reddened.
+    let wet=clamp(climate.field.z+climate.heat.x+climate.air.y+climate.air.z,0.,1.);
+    let angle=max(0.,dot(normalize(ray+vec3(.00001)),climate.sun.xyz));
+    let low=climate.air.w*pow(angle,4.);
+    let short=mix(vec3(.48,.62,.79),vec3(.82,.91,1.),wet);
+    let tint=mix(mix(short,vec3(.96,.75,.60),low*(1.-wet)),vec3(1.),smoothstep(.85,3.2,path));
+    return horizon_radiance(ray)*tint;
+}
+fn aerial_perspective(lit:vec3<f32>,ray:vec3<f32>,away:f32,start:f32,end:f32,open:f32)->vec3<f32> {
+    let depth=optical_depth(away,start,end)*open;
+    let transmit=exp(-depth);
+    return lit*transmit+aerial_scatter(ray,depth)*(1.-transmit);
+}
 // How much of what is so far off is lost in the air. Fog lies on the ground, and
 // what stands `rise` high in the distance is seen mostly over it.
 fn lost(away:f32,rise:f32)->f32 {
+    if cinematic() {
+        let depth=optical_depth(away,climate.land.w,rise);
+        return 1.-exp(-dot(depth,vec3(.25,.60,.15)));
+    }
     let wet=clamp(climate.field.z*1.3+climate.air.z+climate.heat.x,0.,1.);
     return 1.-exp(-away*(.0007+.0075*wet+.07*climate.air.y*climate.air.y*min(1.,9./max(rise,1.))));
 }
@@ -240,7 +299,16 @@ fn plain(ray:vec3<f32>,away:f32)->vec3<f32> {
     return mix(daylit(base,vec3(0.,1.,0.),away*way),land_end(ray),lost(away,0.));
 }
 // What the haze ends in that way.
-fn land_end(ray:vec3<f32>)->vec3<f32> {return climate.land.rgb+mix(.08,.3,climate.sun.w)*sunward(ray);}
+fn land_end(ray:vec3<f32>)->vec3<f32> {
+    let land=climate.land.rgb+mix(.08,.3,climate.sun.w)*sunward(ray);
+    // Ground that disappears along a grazing sightline merges into its own
+    // horizon; retain some dark ground where the eye looks down from flight.
+    if cinematic() {
+        let grazing=.86*(1.-smoothstep(.02,.36,-normalize(ray+vec3(.00001)).y));
+        return radiance_palette(mix(palette_radiance(land),horizon_radiance(ray),grazing));
+    }
+    return land;
+}
 // What the ground fades into, and from the end of the map to the mountains paler and
 // darker meadows, and rows of trees, each twice as near as the last one.
 fn far_land(ray:vec3<f32>)->vec3<f32> {
@@ -282,6 +350,12 @@ fn snow_line()->f32 {return mix(1.3+.8*cos(6.2831853*(climate.optics.z-.32)),0.,
 // the plain. It takes the blue out of what comes through, and shines in the
 // colour of the sky behind it.
 fn through_air(lit:vec3<f32>,r:f32,high:f32,ray:vec3<f32>)->vec3<f32> {
+    if cinematic() {
+        let start=climate.land.w;
+        let end=high*1000.;
+        let away=length(vec2(r*1000.,end-start));
+        return aerial_perspective(lit,ray,away,start,end,1.);
+    }
     let thick=vec3(.026,.036,.053)+murk();
     let h=max(high,.004);
     let path=r*(thick*1.9*(1.-exp(-h/1.9))+(.08+murk())*.08*(1.-exp(-h/.08)))/h;
@@ -308,7 +382,9 @@ fn slopes(ray:vec3<f32>)->vec3<f32> {
     let beam=climate.solar.rgb*climate.solar.w*1.5*max(0.,dot(n,climate.sun.xyz));
     let above=climate.gain.w*mix(vec3(.55,.80,1.55),mix(vec3(1.),vec3(.72,.95,1.45),climate.solar.w),climate.sun.w);
     let moon=vec3(.09,.13,.21)*climate.optics.w*max(0.,dot(n,climate.moon.xyz));
-    return shown(through_air(ground*(beam+.75*above+moon),r,high,ray));
+    let light=through_air(ground*(beam+.75*above+moon),r,high,ray);
+    if cinematic() {return radiance_palette(light);}
+    return shown(light);
 }
 // What a thing fades into that is far off: the plain, over the horizon the
 // mountains until the weather hides them, and then the sky.
@@ -339,8 +415,14 @@ fn hidden(ray:vec3<f32>)->f32 {
 fn distant(base:vec3<f32>,face:vec3<f32>,rise:f32,ray:vec3<f32>)->vec4<f32> {
     if rise<=1. {return vec4(0.,0.,0.,1.);}
     let away=length(ray);
+    let lit=daylit(base,face,ray);
+    let coverage=1.-smoothstep(1.,17.,rise);
+    if cinematic() {
+        let scattered=aerial_perspective(palette_radiance(lit),ray,away,climate.land.w,rise,1.);
+        return vec4(radiance_palette(scattered),coverage);
+    }
     let air=heaven(ray/away)+sunward(ray);
-    return vec4(mix(daylit(base,face,ray),air,lost(away,rise)),1.-smoothstep(1.,17.,rise));
+    return vec4(mix(lit,air,lost(away,rise)),coverage);
 }
 // A mountain behind a thing, without its details: grass and woods, rock higher
 // up, and the snow of the season.
@@ -380,20 +462,98 @@ fn rest_load(at:vec2<f32>,ground:vec4<f32>)->f32 {
     return max(load,brush_weight(0u,at,ground.xy,vec2(.012,.083)));
 }
 
-// The same XZ can have a person on a bridge and another beneath it.
-// Fade with distance to their feet, including the lift during a jump.
-fn foot_contact(p:vec3<f32>)->f32 {
+// Keep the shadow on the receiving surface nearest the support, so a
+// bridge cannot cast its contacts onto a lower floor at the same XZ.
+fn ground_layer(gap:f32)->f32 {
+    return (1.-smoothstep(.025,.17,gap))*smoothstep(-.085,-.015,gap);
+}
+fn shoe_contact(p:vec3f,line:vec4f,heights:vec2f)->f32 {
+    let axis=line.zw-line.xy;
+    let d=p.xz-line.xy;
+    let t=clamp(dot(d,axis)/max(dot(axis,axis),.00001),0.,1.);
+    let offset=d-t*axis;
+    let slip=mix(heights.x,heights.y,t)-p.y;
+    let heel=exp(-dot(d,d)/.0054)*ground_layer(heights.x-p.y);
+    let toe=d-axis;
+    let ball=exp(-dot(toe,toe)/.0064)*ground_layer(heights.y-p.y);
+    let sole=exp(-dot(offset,offset)/.0069)*ground_layer(slip);
+    return max(.72*max(heel,ball),.62*sole);
+}
+fn foot_contact(p:vec3f)->f32 {
     var dark=0.;
     for(var i=0u;i<u32(climate.contacts[0].y);i++) {
         let person=climate.contacts[33u+i];
         let d=p.xz-person.xy;
         let rr=dot(d,d);
-        if rr<1.8 {
-            let weight=max(0.,1.-2.*abs(p.y-person.w));
-            dark=max(dark,weight*.69*exp(-.87*rr/(person.z*person.z)));
+        if rr>1.8 {continue;}
+        let gap=person.w-p.y;
+        if person.z>0. {
+            let weight=ground_layer(gap);
+            dark=max(dark,weight*.55*exp(-.87*rr/(person.z*person.z)));
+            continue;
         }
+        // Light can reach the ground between the feet. The low broad
+        // occlusion of the body is supplemented by the two sole shapes.
+        let broad=.21*ground_layer(gap)*exp(-.87*rr/(person.z*person.z));
+        let at=177u+3u*i;
+        let height=climate.contacts[at+2u];
+        let left=shoe_contact(p,climate.contacts[at],height.xy);
+        let right=shoe_contact(p,climate.contacts[at+1u],height.zw);
+        dark=max(dark,broad+(1.-broad)*max(left,right));
     }
     return dark;
+}
+
+fn vehicle_track(dims:vec4f)->f32 {
+    // Half-track of the car or truck; single-track vehicles share the two
+    // side slots at the wheel centre (traffic::ground::wheel_points).
+    return select(0.,select(.772,.808,dims.y>.92),dims.y>.71);
+}
+fn vehicle_bed(p:vec2f,dims:vec4f,track:f32,heights:vec4f)->f32 {
+    let f=clamp(.5+.5*p/vec2(max(dims.z,.01),max(track,.01)),vec2(-.25),vec2(1.25));
+    return mix(mix(heights.z,heights.w,f.y),mix(heights.x,heights.y,f.y),f.x);
+}
+fn vehicle_contact(p:vec3f,local:vec2f,dims:vec4f,i:u32)->f32 {
+    let at=145u+2u*i;
+    let heights=climate.contacts[at];
+    let gaps=climate.contacts[at+1u];
+    let track=vehicle_track(dims);
+    let wide=step(.71,dims.y);
+    let edge=abs(local);
+    // Broad occlusion drops out as the chassis leaves the ground.
+    let h=vehicle_bed(local,dims,track,heights);
+    let gap=vehicle_bed(local,dims,track,min(vec4(.72),gaps));
+    let layer=1.-smoothstep(.035,.23,abs(p.y-h));
+    let body=vec2(max(0.,edge.x-.92*dims.z),max(0.,edge.y-.61*dims.y))
+        /(vec2(.11)+.58*dims.xy*vec2(.56,1.));
+    let under=exp(-1.65*dot(body,body))*mix(.29,.64,wide)
+        *layer*(1.-smoothstep(.03,.5,gap));
+    // Four small dark cores, each at the height and load of its own tyre.
+    // Each vanishes when its wheel is airborne, even if the other three
+    // stay on the road. The raised lip or rut is sampled on the CPU.
+    let k=select(2u,0u,local.x>=0.)+select(0u,1u,local.y>=0.);
+    let lift=gaps[k];
+    let wheel=vec2(edge.x-dims.z,edge.y-track);
+    let size=vec2(.13,mix(.052,.09,wide))+.1*min(.13,lift);
+    let q=wheel/size;
+    let tread=.86*exp(-1.2*dot(q,q))*(1.-smoothstep(.018,.16,lift))
+        *(1.-smoothstep(.018,.13,abs(p.y-heights[k])));
+    return max(under,tread);
+}
+fn vehicle_shadow(p:vec3f)->f32 {
+    var dark=0.;
+    for(var i=0u;i<u32(climate.contacts[0].x);i++) {
+        let v=climate.contacts[1u+2u*i];
+        let d=p.xz-v.xy;
+        if dot(d,d)>16. {continue;}
+        let dims=climate.contacts[2u+2u*i];
+        let local=vec2(dot(d,v.zw),dot(d,vec2(-v.w,v.z)));
+        dark=max(dark,vehicle_contact(p,local,dims,i));
+    }
+    return dark;
+}
+fn ground_contact(p:vec3f)->f32 {
+    return max(foot_contact(p),vehicle_shadow(p));
 }
 
 // The broad shadow under the ribcage softens with lift. Pads, haunches

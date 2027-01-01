@@ -5,6 +5,10 @@ use distributed_game_world::ecology::{
 };
 use game_sim::mobpit::{living, PitRoomContext, ROOM_SIZE};
 
+/// The rotating core can exceed the range of vegetation and particle motion.
+/// The same limit applies at the observer and at each separate emitter.
+pub(crate) const WIND_LIMIT: f32 = 18.;
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Sample {
     pub rain: f32,
@@ -49,7 +53,7 @@ impl Source {
                 let f = Front::at(ctx.seed, point, seconds);
                 let snow = f.rain * living::cold(ctx.seed, point, seconds);
                 let [x, y] = f.wind;
-                let scale = SCALE * (18. / x.hypot(y).max(18.));
+                let scale = SCALE * (WIND_LIMIT / x.hypot(y).max(WIND_LIMIT));
                 Sample {
                     rain: f.rain - snow,
                     snow,

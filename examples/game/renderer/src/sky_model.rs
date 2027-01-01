@@ -6,6 +6,10 @@ use distributed_game_world::weather::clouds::CloudscapeSpec;
 /// After how many metres the noise of the clouds repeats itself: regions of
 /// moist air, heaps, their billows, curls and frays, and the ice far above.
 pub(crate) const PERIODS: [f64; 6] = [7400., 1730., 1010., 370., 110., 12_000.];
+/// The second noise octave carries the main cloud cells and their shadows.
+pub(crate) const CELL_DRIFT: f64 = 1.05;
+/// The effective height of the main cloud cells for panorama reprojection.
+const CLOUD_REFERENCE_HEIGHT: f64 = 370.;
 const SEED_RANGE: f64 = 52_428.8;
 // The storm grain wavelengths are 168, 62 and 15 metres. This is their
 // least common multiple, allowing one continuous wrapped advection phase.
@@ -39,7 +43,7 @@ pub(crate) fn cloudscape(index: u8, seed: u32) -> Option<(CloudscapeSpec, f32)> 
 
 /// The authoring controls edit an entire formation at a time. Upload the
 /// new parameters only at a panorama boundary, including the optical terms.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct CloudProfile([f32; 5]);
 
 impl CloudProfile {
@@ -83,6 +87,30 @@ fn seeded_offset(seed: u32, salt: u32) -> f64 {
     (fraction(seed) - fraction(game_sim::mobpit::DEFAULT_SEED)) * SEED_RANGE
 }
 
+/// Translate the main cloud cells at the live front's speed. A player joining
+/// later samples the same column of air. Keep the epoch-sized displacement in
+/// f64 until each octave has been wrapped or two shadow origins subtracted.
+pub(crate) fn live_flow([x, z]: [f64; 2], seconds: f64) -> [f64; 3] {
+    let travel = -distributed_game_world::ecology::SPEED * seconds / CELL_DRIFT;
+    [travel * x, travel * 0.008, travel * z]
+}
+
+/// The camera-relative displacement of a complete page's capture, in metres.
+/// Subtract the epoch-sized positions in f64 before encoding the shader view.
+pub(crate) fn cloud_view(now: [f64; 3], captured: [f64; 3], eye_height: f64) -> [f32; 4] {
+    [
+        (now[0] - captured[0]) as f32,
+        (now[1] - captured[1]) as f32,
+        (now[2] - captured[2]) as f32,
+        (CLOUD_REFERENCE_HEIGHT - eye_height).max(1.) as f32,
+    ]
+}
+
+/// Authored spiral rotation repeats exactly every 4096 seconds (49 turns).
+pub(crate) fn authored_clock(seconds: f64) -> f32 {
+    seconds.rem_euclid(4096.) as f32
+}
+
 /// Where the observer stands in the noise of each period, in cycles, and what
 /// part of a cycle a metre is. The finer ones drift faster, so that the clouds
 /// change while they pass. Each is wrapped here, where a world far from its
@@ -94,7 +122,7 @@ pub(crate) fn drift(observer: [f64; 3], flow: [f64; 3], seed: u32) -> [[f32; 4];
         seeded_offset(seed, 0x17fd_08a9),
     ];
     std::array::from_fn(|i| {
-        let faster = 1. + 0.05 * i as f64;
+        let faster = 1. + (CELL_DRIFT - 1.) * i as f64;
         let at = |k: usize| {
             let along = observer[k] + flow[k] * faster + start[k];
             (along / PERIODS[i]).rem_euclid(1.) as f32
@@ -155,6 +183,132 @@ pub(crate) fn visibility(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn atmospheric_shaders_validate_in_both_sky_paths() {
+        // The renderer supplies the vertex hook interface and panorama buffer
+        // layout. The shader bodies here are the actual production sources.
+        let hooks = r#"
+struct Uniforms {camera:vec4<f32>,view:mat4x4<f32>};
+struct VertexOut {
+    local_position:vec3<f32>, position:vec3<f32>, normal:vec3<f32>,
+    view_position:vec3<f32>, clip:vec4<f32>
+};
+@group(0) @binding(0) var<uniform> u:Uniforms;
+var<private> fragment_surface:VertexOut;
+@group(1) @binding(1) var<storage,read> sky_pages:array<u32>;
+const CLOUD_SIZE=vec2(2048,384);
+const AIR_START=2359296u;
+const RIDGE_START=2388096u;
+const RIDGE_SIZE=vec2(4096,320);
+const RIDGE_TOP=.34;
+const SUN_SIDES=vec4(-1.92,-.64,.64,1.92);
+"#;
+        let sky = [
+            hooks,
+            include_str!("render/climate.wgsl"),
+            include_str!("render/country.wgsl"),
+            include_str!("render/aurora.wgsl"),
+            include_str!("render/cloud_page.wgsl"),
+            include_str!("render/panorama.wgsl"),
+            include_str!("render/ranges.wgsl"),
+        ]
+        .join("\n");
+        let native = [
+            sky.as_str(),
+            include_str!("render/sky.wgsl"),
+            include_str!("render/air.wgsl"),
+            include_str!("render/water/sky.wgsl"),
+        ]
+        .join("\n");
+        let compact = [
+            sky.as_str(),
+            include_str!("render/compact/sky.wgsl"),
+            include_str!("render/compact/air.wgsl"),
+        ]
+        .join("\n");
+        let shadows = [
+            r#"
+const OVERCAST_SIDE=64u;
+const OVERCAST_STEPS=vec2<f32>(5.,40.);
+const OVERCAST_START=0u;
+const CLOUD_SIZE=vec2(2048,384);
+"#,
+            include_str!("render/cloud_page.wgsl"),
+            include_str!("render/overcast.wgsl"),
+        ]
+        .join("\n");
+        for source in [
+            native.as_str(),
+            compact.as_str(),
+            shadows.as_str(),
+            include_str!("render/cumulus.wgsl"),
+        ] {
+            let module = naga::front::wgsl::parse_str(source)
+                .unwrap_or_else(|err| panic!("{}", err.emit_to_string(source)));
+            naga::valid::Validator::new(
+                naga::valid::ValidationFlags::all(),
+                naga::valid::Capabilities::empty(),
+            )
+            .validate(&module)
+            .unwrap_or_else(|err| panic!("{}", err.emit_to_string(source)));
+            if let Some((_, climate)) = module
+                .types
+                .iter()
+                .find(|(_, t)| t.name.as_deref() == Some("Climate"))
+            {
+                let naga::TypeInner::Struct { members, span } = &climate.inner else {
+                    panic!("Climate layout")
+                };
+                let offset = |name| {
+                    members
+                        .iter()
+                        .find(|m| m.name.as_deref() == Some(name))
+                        .unwrap()
+                        .offset
+                };
+                // Environment's final CPU upload is overcast, beholder and
+                // two page views. The compute shader appends the shadow maps.
+                assert_eq!(offset("shades") - offset("overcast"), 4 * 16);
+                assert_eq!(*span - offset("shades"), 8192);
+                assert!(*span <= 65_536);
+            };
+        }
+    }
+
+    #[test]
+    fn cloud_views_retain_submetre_motion_and_share_a_reference_layer() {
+        use glam::DVec3;
+        let epoch = 1_798_011_000.;
+        let flow = |seconds| DVec3::from_array(live_flow([0.8, -0.6], seconds)) * CELL_DRIFT;
+        let camera = DVec3::new(-40_000_000., 12., 40_000_000.);
+        let captured = camera + flow(epoch);
+        let moved = DVec3::new(0.125, 0.25, -0.5);
+        let now = camera + moved + flow(epoch + 0.25);
+        let view = cloud_view(now.to_array(), captured.to_array(), camera.y + moved.y);
+        let expected =
+            moved - DVec3::new(0.8, 0.008, -0.6) * distributed_game_world::ecology::SPEED * 0.25;
+        for (actual, expected) in view[..3].iter().zip(expected.to_array()) {
+            assert!((f64::from(*actual) - expected).abs() < 1e-5);
+        }
+        assert_eq!(
+            view[3],
+            (CLOUD_REFERENCE_HEIGHT - camera.y - moved.y) as f32
+        );
+        // Moving the coordinate origin changes neither the projected sky page
+        // nor the shadow map. A flow shock rebases captured views identically.
+        let rebase = DVec3::new(800., 0., -450.);
+        assert_eq!(
+            view,
+            cloud_view(
+                (now + rebase).to_array(),
+                (captured + rebase).to_array(),
+                camera.y + moved.y
+            )
+        );
+        assert_eq!(authored_clock(epoch), authored_clock(epoch + 4096.));
+        assert!((authored_clock(epoch + 0.25) - authored_clock(epoch) - 0.25).abs() < 1e-4);
+    }
 
     #[test]
     fn authored_clouds_preserve_seeded_families_and_validate_complete_profiles() {
@@ -232,6 +386,27 @@ mod tests {
         assert!(difference(f64::from(a[1]) + across, f64::from(b[1]), STORM_PERIOD) < 0.003);
         let past = storm_noise_origin(next, heading, epoch - 0.25);
         assert!(difference(f64::from(b[1]) + 0.9, f64::from(past[1]), STORM_PERIOD) < 0.003);
+    }
+
+    #[test]
+    fn a_cloud_cell_moves_with_the_live_front_even_across_the_world_clock_wrap() {
+        use distributed_game_world::ecology::{PERIOD, SPEED};
+        let epoch = 9_500_000. * PERIOD - 0.125;
+        let heading = [-0.8, 0.6];
+        let observer = [13047., 3., -18765.];
+        let dt = 0.25;
+        let flow = live_flow(heading, epoch);
+        let next = live_flow(heading, epoch + dt);
+        let mut moved = observer;
+        for (axis, v) in [0, 2].into_iter().zip(heading) {
+            moved[axis] += v * SPEED * dt;
+            let shadow = (next[axis] - flow[axis]) * CELL_DRIFT;
+            assert!((shadow + v * SPEED * dt).abs() < 1e-5);
+            let a = drift(observer, flow, 7)[1][axis];
+            let b = drift(moved, next, 7)[1][axis];
+            assert!((a - b).abs() < 1e-6);
+        }
+        assert_ne!(drift(observer, flow, 7), drift(observer, next, 7));
     }
 
     #[test]

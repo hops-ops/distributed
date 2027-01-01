@@ -16,7 +16,7 @@ struct SkyFrame {
     strata:vec4<f32>, // development, alignment, shelf, cirrus
     aloft:vec4<f32>, // ripples, stratus, live storm along/across grain phase
     drift:array<vec4<f32>,6>, // where the observer stands in the noise of each period (sky_model.rs), cycles in a metre
-    volume:vec4<f32>, // optical density, depth (m), reciprocal depth, spare
+    volume:vec4<f32>, // optical density, depth (m), reciprocal depth, cinematic
 }
 @group(0) @binding(0) var<uniform> sky:SkyFrame;
 @group(0) @binding(1) var<storage,read_write> panorama:array<u32>;
@@ -192,7 +192,12 @@ fn density(p:vec3<f32>,h:f32,fine:bool)->f32 {
         mass+=.36*curl.x+.20*fray.x;
         low+=(.06+.28*front)*curl.y+(.03+.16*front)*fray.x;
     }
-    return smoothstep(0.,.11,mass)*smoothstep(-.02,.035,low);
+    // Preserve a soft, eroded condensation boundary in the photographic
+    // sky. Existing advected curl and fray define its detail; no extra noise
+    // lookups are needed and the opaque core keeps its silhouette.
+    let cinematic=sky.volume.w>.5;
+    return smoothstep(select(0.,-.025,cinematic),select(.11,.17,cinematic),mass)
+        *smoothstep(select(-.02,-.035,cinematic),select(.035,.052,cinematic),low);
 }
 // Ice far above, drawn out into fibres. `lean` is where the wind blows there.
 fn fibres(at:vec2<f32>,lean:f32,slice:f32)->f32 {
@@ -211,7 +216,9 @@ fn fibres(at:vec2<f32>,lean:f32,slice:f32)->f32 {
 }
 // Two heights of it, each with a wind of its own.
 fn cirrus(ray:vec3<f32>)->f32 {
-    let p=ray*range(ray.y,2600.-sky.observer.x);
+    let above=2600.-sky.observer.x;
+    if above<=0. {return 0.;}
+    let p=ray*range(ray.y,above);
     let at=p.xz*sky.drift[5].w+sky.drift[5].xz;
     let clear=(1.-fibres(at,.4,.31))*(1.-.7*fibres(at+.37,-.2,.83));
     return (1.-clear)*smoothstep(.02,.2,ray.y)*.75;
@@ -310,7 +317,8 @@ fn trace(ray:vec3<f32>,offset:f32)->vec4<f32>{
     let span=range(ray.y,max(2.,307.+sky.volume.y-observer_height))-start;
     let steps=i32(select(clamp(24.+.009*span,28.,52.),clamp(39.+.009*span,40.,68.),sky.art.x>.5));
     let delta=span/f32(steps);
-    let sun=normalize(vec3(sky.sun.x,max(.16,sky.sun.y),sky.sun.z));
+    let cinematic=sky.volume.w>.5;
+    let sun=normalize(vec3(sky.sun.x,max(select(.16,.035,cinematic),sky.sun.y),sky.sun.z));
     let sigma=select(.045,.034*sky.volume.x,sky.art.x>.5)*(1.+.21*smoothstep(.43,.93,cloud));
     var trans=1.;
     var brightness=.0;
@@ -371,8 +379,11 @@ fn trace(ray:vec3<f32>,offset:f32)->vec4<f32>{
             let light=.62*exp(-tau)+.27*exp(-.32*tau)+.11*exp(-.08*tau);
             let weight=trans*absorb;
             brightness+=weight*light;
-            height+=weight*smoothstep(-.04,.36,h);
-            rim+=weight*(1.-rho)*exp(-tau);
+            // The volume-weighted height distinguishes a shaded base from
+            // sunlit lobes. The rim is transport through loose condensate.
+            height+=weight*smoothstep(-.04,select(.36,.82,cinematic),h);
+            if cinematic {rim+=weight*sqrt(max(0.,1.-rho))*exp(-.62*tau);}
+            else {rim+=weight*(1.-rho)*exp(-tau);}
             trans*=1.-absorb;
         }
     }
