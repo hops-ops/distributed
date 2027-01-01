@@ -139,8 +139,7 @@ impl House {
             house.bricks = Some(FIRED * (1 + paints as u8));
             [house.siding, house.accent, house.roof] = BRICKED[paints];
         }
-        // Bricks do not go around such a corner yet.
-        house.ahead = wing > 0 && house.bricks.is_none() && roll(3) < 2;
+        house.ahead = wing > 0 && roll(3) < 2;
         house
     }
 

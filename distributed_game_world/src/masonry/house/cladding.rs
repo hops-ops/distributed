@@ -256,7 +256,12 @@ pub fn corners(house: &House, wall: &Wall) -> Vec<Seat> {
     };
     let board = |[lo, hi]: Sheet| upright(wall, [lo, hi], d, thick, Pine).paint(WHITE);
     let mut out = Vec::new();
-    let all = house.span(wall, from, THIN);
+    let other = if house.is_brick(wall) {
+        -brick::BACK
+    } else {
+        THIN
+    };
+    let all = house.span(wall, from, other);
     if !house.is_brick(wall) {
         out.extend([(2, all[0], 0), (0, all[1], 1)].map(|(turn, end, back)| {
             // Between two houses it fills the corner.
@@ -271,7 +276,7 @@ pub fn corners(house: &House, wall: &Wall) -> Vec<Seat> {
         }));
     }
     if !gable {
-        for all in house.beside(wall, all, THIN + TRIM) {
+        for all in house.beside(wall, all, -house.face(wall)) {
             out.extend(
                 carpentry::parts(all, carpentry::stock(all))
                     .map(|[a, long]| board([[a, row(rows)], [a + long, row(rows + 1)]])),

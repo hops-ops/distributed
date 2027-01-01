@@ -12,7 +12,7 @@ const TALL: i16 = 76;
 const LEAST: i16 = 76;
 /// Their outer face, from that of the studs, and how far what lies over some comes out.
 pub const FACE: i16 = BACK - DEEP;
-const BACK: i16 = -2 * THIN;
+pub const BACK: i16 = -2 * THIN;
 const NOSE: i16 = 10;
 
 /// Top of the concrete that they stand on, a little over the grass.
@@ -115,19 +115,19 @@ fn bricks([from, to]: [i16; 2], joints: &[i16]) -> Vec<[i16; 2]> {
     all.windows(2).map(|w| [w[0], w[1]]).collect()
 }
 
-/// From where to where a course of a wall reaches, and how long its first brick is. At a
-/// corner of two such walls they take turns in going through.
-fn course(house: &House, wall: &Wall, n: i16) -> ([i16; 2], i16) {
+/// How far beyond its studs a course of a wall reaches, and how long its first brick is. At
+/// a corner of two such walls they take turns in going through, and where a room in front
+/// meets the house they do so too: that one ends as far before the studs there.
+fn course(house: &House, wall: &Wall, n: i16) -> (i16, i16) {
     let odd = n % 2 == 1;
-    let (beyond, first) = if house.lift() > 0 {
+    if house.lift() > 0 {
         // The trim of the corner is behind them.
         (TRIM + THIN + NOSE, if odd { LONG / 2 } else { LONG })
     } else if odd == wall.is_side() {
         (-FACE, LONG)
     } else {
         (-BACK, LONG)
-    };
-    ([-beyond, wall.long + beyond], first)
+    }
 }
 
 /// All of it on one side of the house, around what is open in any of its storeys: those from
@@ -144,6 +144,10 @@ pub fn skin(house: &House, storeys: &[(&Wall, &[Opening])], paint: u8) -> Vec<Se
     let raised = |(wall, all): &(&Wall, &[Opening])| {
         let up = wall.up;
         let all = all.iter().filter(move |o| !gable || o.up[0] < TOP);
+        // The way to a room in front is within.
+        let ahead = house.ahead_of(wall, 0);
+        let all =
+            all.filter(move |o| ahead.is_none_or(|[a, b]| !(a[0]..b[0]).contains(&o.along[0])));
         all.map(move |o| Opening {
             up: o.up.map(|z| z + up),
             ..*o
@@ -158,30 +162,30 @@ pub fn skin(house: &House, storeys: &[(&Wall, &[Opening])], paint: u8) -> Vec<Se
 
     let mut all = behind(house, wall, &openings, &gaps);
     // What they stand on sinks with them, and not with the house.
-    let ends = if gable {
-        [0, wall.long]
-    } else {
-        course(house, wall, 0).0
+    let reach = |beyond: i16| {
+        let all = house.span(wall, -beyond, beyond);
+        house.beside(wall, all, -FACE - BACK - beyond)
     };
-    let count = (ends[1] - ends[0]) / 2100;
+    let below = reach(if gable { 0 } else { course(house, wall, 0).0 });
+    let below = below
+        .into_iter()
+        .flat_map(|[from, to]| carpentry::parts([from, to], ((to - from) / 2100).max(1)));
     all.extend(
-        carpentry::parts(ends, count)
-            .map(|[a, long]| wall.seat([a, FACE, 0], [long, -FACE - CLEAR, LEDGE], Concrete)),
+        below.map(|[a, long]| wall.seat([a, FACE, 0], [long, -FACE - CLEAR, LEDGE], Concrete)),
     );
     for n in 0..(top - LEDGE) / TALL {
         let [z, end] = [n, n + 1].map(|n| LEDGE + n * TALL);
-        let (ends, first) = course(house, wall, n);
-        let joints = joints(ends, first, n);
-        let mut from = ends[0];
+        let (mut beyond, first) = course(house, wall, n);
+        let joints = joints(house.span(wall, -beyond, beyond), first, n);
         if gable && end > FRIEZE {
             // They end below the roof, and beside what is under the eaves.
-            from = (((f32::from(end) - 12. - house.under(0)) / RISE) as i16).max(-THIN);
+            beyond = -(((f32::from(end) - 12. - house.under(0)) / RISE) as i16).max(-THIN);
         }
         let here: Vec<_> = gaps
             .iter()
             .filter(|g| g.up[0] <= z && z < g.up[1])
             .collect();
-        let mut free = vec![[from, wall.long - from]];
+        let mut free = reach(beyond);
         for [a, b] in here.iter().map(|g| g.along) {
             free = free
                 .into_iter()
@@ -200,7 +204,6 @@ pub fn skin(house: &House, storeys: &[(&Wall, &[Opening])], paint: u8) -> Vec<Se
             let low = z + if bears { FLAT } else { 0 };
             let high = end - if end == top { CLEAR } else { 0 };
             if bears {
-                let (a, b) = (a.max(from), b.min(wall.long - from));
                 all.push(lay([a, b], -4, [z, z + FLAT], Steel));
             }
             all.push(lay([a, b], 0, [low, high], Brick).paint(paint));
@@ -247,9 +250,10 @@ fn behind(house: &House, wall: &Wall, openings: &[Opening], gaps: &[Gap]) -> Vec
         let [from, to] = g.along;
         [[from, o.up[0]], [to, o.up[1] - HEAD + OVER]]
     });
-    let holes: Vec<_> = holes.collect();
+    let holes: Vec<_> = holes.chain(house.ahead_of(wall, THIN)).collect();
 
-    let mut seams = vec![-side];
+    let [start, last] = house.span(wall, -side, -BACK);
+    let mut seams = vec![start];
     let mut taken: Vec<_> = gaps.iter().map(|g| g.along).collect();
     taken.sort_unstable();
     let mut end = None;
@@ -257,7 +261,7 @@ fn behind(house: &House, wall: &Wall, openings: &[Opening], gaps: &[Gap]) -> Vec
         seams.extend(end.filter(|&end| end < from).map(|end| (end + from) / 2));
         end = end.max(Some(to));
     }
-    seams.push(wall.long + side);
+    seams.push(last);
     let mut rows = vec![LEDGE, DECK];
     rows.extend((LEDGE..high).step_by(SHEET[0] as usize).skip(1));
     rows.push(high);
