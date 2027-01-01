@@ -773,6 +773,39 @@ for (const [how, gap, end] of [
 }
 
 /*
+ * So too for two queries of the same SQL, of which the positions compare. What the second
+ * differs in from the first is forgotten only if no position orders them, so the stream of
+ * `first` is begun anew although the two have agreed for seconds.
+ */
+test(
+	'two resumable live queries of the same rows keep them after one of them was closed',
+	finding('15: new, and for good'),
+	async () => {
+		const query = { fields: ['title'], reads: () => ['todos'] };
+		const page = sharedLists(
+			{ first: query, second: query },
+			{
+				comparable: true,
+				latency: (which, name) =>
+					which === 'frame' ? { first: 20, second: 150 }[name] : which === 'wake' ? 5 : 10
+			}
+		);
+		page.rows = rows('1', '2');
+		page.show('first');
+		await page.scheduler.advance(SECOND);
+		// It has its rows, so it is not asked for: its stream alone says where it is.
+		page.show('second');
+		await page.scheduler.advance(50);
+		page.commit(add('3'));
+		await page.scheduler.advance(SECOND);
+		right(page, 'first', 'second');
+		page.watches.second.destroy();
+		await page.scheduler.advance(10 * MINUTE);
+		right(page, 'first');
+	}
+);
+
+/*
  * 16 (new). One answer that failed leaves a live query failed. Its stream is healthy and
  * has said all there is, so nothing comes that makes it right: 05464d5f4 began its stream
  * anew, which is no longer done.
