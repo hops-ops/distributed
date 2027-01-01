@@ -564,12 +564,11 @@ export class CommandQueue implements ReplicaCommandQueue {
 		return undefined;
 	}
 
-	/** Of an answer to the session that the command was prepared for. */
+	/** Of an answer, which a failed request has none of, to the session it was prepared for. */
 	#envelope(
-		{ status, extensions }: ReplicaCommandTransportResult,
+		{ extensions }: ReplicaCommandTransportResult,
 		{ scope }: ReplicaCommandSend
 	): DistributedProtocolEnvelope | undefined {
-		if (!(status >= 200 && status < 300)) return undefined;
 		const distributed = parseGraphqlResponseExtensions(extensions)?.distributed;
 		if (distributed === undefined || sameScope(distributed, scope)) return distributed;
 		this.#host.outdated();

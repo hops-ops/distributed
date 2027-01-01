@@ -264,15 +264,15 @@ test('while an application reloads nothing is sent, and it is told of a newer ve
 	world.online = true;
 	reloading = false;
 	const page = opened(world, { lifecycle });
-	world.transit = (way) => {
+	world.silences = (query) => {
 		// Between the question and the command.
-		if (way === 'back') reloading = true;
-		return 1;
+		if (query === 'Status') reloading = true;
+		return false;
 	};
 	await world.advance(SAVED);
 	assert.deepEqual([commands(page).length, kept(world).length], [0, 1]);
 	reloading = false;
-	world.transit = () => 1;
+	world.silences = () => false;
 	const code = 'CLIENT_UPDATE_REQUIRED';
 	const required = { errors: [{ message: code, extensions: { code } }] };
 	world.answers = (query) =>
