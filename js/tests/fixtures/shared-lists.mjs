@@ -1,0 +1,236 @@
+/**
+ * A page of several queries at a service in `snapshot` mode: nothing in an answer or a
+ * frame says which of two is the later one. Queries with the same `list` have the same
+ * arguments, so they share its rows, and each selects `fields` of its own.
+ *
+ * The service reads when a request arrives there, and a stream when it begins and, a while
+ * after a commit, again. As the origin does, it sends a frame only if that says something
+ * that the last one of the stream did not.
+ */
+import { createDistributedReplica } from '../../dist/replica/index.js';
+import { FakeScheduler } from './game-harness.mjs';
+import { Todos, wireFrame } from './replica-todos.mjs';
+
+/** Let everything arrive that does not wait for a timer. */
+async function arrive() {
+	for (let turn = 0; turn < 3; turn += 1) await new Promise((resolve) => setImmediate(resolve));
+}
+
+const scalar = (field) => ({
+	kind: 'scalar',
+	responseKey: field,
+	field,
+	codec: field === 'id' ? 'ID' : 'String',
+	nullable: false
+});
+
+const stored = (typename, members) => ({
+	typename,
+	storage: { kind: 'normalized', model: typename, identityFields: ['id'] },
+	members: [scalar('id'), ...members]
+});
+
+/** A list of its own in each row. */
+const notes = {
+	kind: 'branch',
+	semantic: 'relationship',
+	responseKey: 'notes',
+	field: 'notes',
+	cardinality: 'many',
+	nullable: false,
+	dependencies: ['todos', 'notes'],
+	relationship: {
+		field: 'notes',
+		targetModel: 'NoteView',
+		kind: 'has_many',
+		keyMapping: { kind: 'direct', local: ['id'], remote: ['todo_id'] },
+		maintenance: 'revalidate',
+		dependencies: ['todos', 'notes']
+	},
+	selection: stored('NoteView', [scalar('text')])
+};
+
+const operation = (name, { list, fields }) => ({
+	...Todos,
+	id: `query:${name}`,
+	protocol: { ...Todos.protocol, operation: `query:${name}` },
+	live: { ...Todos.live, id: `live:${name}` },
+	roots: Todos.roots.map((root) => ({
+		...root,
+		arguments: { list: { kind: 'literal', value: list } },
+		selection: stored(
+			'TodoView',
+			fields.map((field) => (field === 'notes' ? notes : scalar(field)))
+		)
+	}))
+});
+
+/** In milliseconds: a request and its answer, a stream and its frames, and from a commit to the read. */
+const LATENCY = { there: 10, back: 10, begin: 10, frame: 10, wake: 25 };
+
+const evidence = (model, { id, revision }, path) => ({
+	path,
+	model,
+	scopeToken: `record:${model}:${id}`,
+	incarnation: '1',
+	revision: String(revision),
+	tombstone: false
+});
+
+/**
+ * `queries`: `{ [name]: { fields, list, members } }`. A list has the rows of which
+ * `members(row)` holds: what `lists` says of it, unless a query has its own.
+ * `latency` has some of {@link LATENCY}, or is a function of which and whose it is. With
+ * `again` each stream repeats its first frame after so long. A page that sends more than
+ * `most` requests or streams is answered no more, so that a test of it ends.
+ */
+export function sharedLists(
+	queries,
+	{ lists = {}, latency = {}, mode = 'snapshot', again, most = 20_000 } = {}
+) {
+	const takes =
+		typeof latency === 'function' ? latency : (which) => latency[which] ?? LATENCY[which];
+	const scheduler = new FakeScheduler(arrive);
+	const page = {
+		scheduler,
+		rows: [],
+		requests: [],
+		streams: [],
+		watches: {},
+		/**
+		 * `whole`; `partly`: the last field of the first row fails; `failed`: the list does;
+		 * `behind`: as it was before the last commit. A stream may be `silent`.
+		 */
+		http: () => 'whole',
+		stream: () => 'whole'
+	};
+	let position = 1;
+	const after = (which, name, run) => scheduler.setTimeout(run, takes(which, name));
+
+	/** What the service says now to who asks for `name`. */
+	const read = (name, how, live) => {
+		const { list = 'all', fields, members = lists[list] ?? (() => true) } = queries[name];
+		const behind = how === 'behind';
+		const listed = (behind ? page.before : page.rows).filter(members);
+		const records = [];
+		const rows = listed.map((row, at) => {
+			const path = ['todos', String(at)];
+			records.push(evidence('TodoView', row, path));
+			const values = { id: row.id };
+			for (const field of fields) values[field] = row[field] ?? `${field} of ${row.id}`;
+			if (fields.includes('notes')) {
+				const note = { id: `note-${row.id}`, text: `of ${row.id}` };
+				values.notes = [note];
+				records.push(evidence('NoteView', { ...note, revision: 1 }, [...path, 'notes', '0']));
+			}
+			if (how === 'partly' && at === 0) values[fields.at(-1)] = null;
+			return values;
+		});
+		const payload = wireFrame({
+			rows,
+			records,
+			position: String(behind ? position - 1 : position),
+			operation: `${live ? 'live' : 'query'}:${name}`,
+			snapshotScope: `snapshot:${name}`,
+			indexesComparable: mode === 'resumable',
+			...(live ? { live: { mode, reset: true } } : {})
+		});
+		if (how === 'partly') {
+			payload.errors = [{ message: 'it failed', path: ['todos', 0, fields.at(-1)] }];
+		}
+		if (how === 'failed') {
+			payload.data.todos = null;
+			payload.errors = [{ message: 'it failed', path: ['todos'] }];
+			payload.extensions.distributed.snapshot.records = [];
+		}
+		return payload;
+	};
+
+	page.replica = createDistributedReplica({
+		scheduler,
+		random: () => 0,
+		transport: {
+			fetch({ artifact: { id } }) {
+				const name = id.slice('query:'.length);
+				page.requests.push(name);
+				return new Promise((resolve) => {
+					if (page.requests.length > most) return;
+					after('there', name, () => {
+						const answer = read(name, page.http(name), false);
+						after('back', name, () => resolve(answer));
+					});
+				});
+			},
+			subscribe({ operationId }, observer) {
+				const name = operationId.slice('live:'.length);
+				const stream = { name, observer, open: true, said: undefined, waking: false };
+				page.streams.push(stream);
+				let arrives = 0;
+				const send = (frame) => {
+					// Frames of one stream stay in order.
+					arrives = Math.max(arrives, scheduler.time + takes('frame', name));
+					scheduler.setTimeout(
+						() => stream.open && observer.next(frame),
+						arrives - scheduler.time
+					);
+				};
+				const look = () => {
+					stream.waking = false;
+					if (!stream.open || page.stream(name) === 'silent') return;
+					const frame = read(name, page.stream(name), true);
+					const said = JSON.stringify(frame);
+					if (said === stream.said) return;
+					if (stream.said === undefined && again !== undefined) {
+						scheduler.setTimeout(() => stream.open && send(frame), again);
+					}
+					stream.said = said;
+					send(frame);
+				};
+				stream.wake = () => {
+					if (!stream.open || stream.said === undefined || stream.waking) return;
+					stream.waking = true;
+					after('wake', name, look);
+				};
+				if (page.streams.length <= most) after('begin', name, look);
+				return () => (stream.open = false);
+			}
+		}
+	});
+	page.show = (name, live = true) => {
+		const { list = 'all', fields } = queries[name];
+		const watch = page.replica.watch(operation(name, { list, fields }), {}, { live });
+		watch.subscribe(() => undefined);
+		page.watches[name] = watch;
+		return watch;
+	};
+	/** `change(rows)` returns the rows as they are from now on; those it made have a new revision. */
+	page.commit = (change) => {
+		position += 1;
+		page.before = page.rows;
+		page.rows = change(page.rows).map((row) =>
+			page.before.includes(row) ? row : { ...row, revision: position }
+		);
+		for (const stream of page.streams) stream.wake();
+	};
+	/** What `name` shows and how it is, and what it would show if it were asked for now. */
+	page.shown = (name) => {
+		const { data, status, complete, stale, fetching } = page.watches[name].get();
+		return { rows: data.todos, status, complete, stale, fetching };
+	};
+	page.fresh = (name) => ({
+		rows: read(name, 'whole', false).data.todos,
+		status: 'ready',
+		complete: true,
+		stale: false,
+		fetching: false
+	});
+	page.ids = (name) => page.watches[name].get().data.todos?.map(({ id }) => id).join();
+	page.cost = () => ({ requests: page.requests.length, streams: page.streams.length });
+	return page;
+}
+
+/** Commits that add, edit and remove the row with an id. */
+export const add = (id, fields = {}) => (rows) => [...rows, { id, ...fields }];
+export const edit = (id, fields) => (rows) =>
+	rows.map((row) => (row.id === id ? { ...row, ...fields } : row));
+export const remove = (id) => (rows) => rows.filter((row) => row.id !== id);

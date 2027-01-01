@@ -44,6 +44,11 @@ export class FakeScheduler {
 
 	now = () => this.time;
 
+	/** How many timers wait. */
+	get waiting() {
+		return this.#timers.size;
+	}
+
 	setTimeout = (callback, ms) => {
 		const id = this.#next++;
 		this.#timers.set(id, { at: this.time + Math.max(0, ms), callback, id });
