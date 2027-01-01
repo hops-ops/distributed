@@ -145,6 +145,13 @@ In meadows the blades and the ground share a density pattern so gaps
 reveal soil. Check both with the game clock held steady when comparing
 changes to materials.
 
+At [20:30 in the rain](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.20.-60&weather=rain&hour=20.5&quality=high)
+look across the junction. Streetlamps and headlights scatter in the same
+layer of air that softens the distant buildings. The cinematic pass
+estimates transmission from each light to the closest point on the view
+ray and back to the eye. Only a fraction of the light scattered there
+reaches the eye. The wet asphalt keeps its dark patches between reflections.
+
 On foot, nearby sidewalk residents can turn toward a passerby, nod or
 check the road while waiting. Only the closest twelve retained residents
 and the local player take part. These poses leave routes, collisions and

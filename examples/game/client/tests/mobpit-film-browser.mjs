@@ -154,10 +154,12 @@ test('the rainy HDR pipeline changes live inputs, retires scratch textures and r
 				const header = new DataView(data.buffer, data.byteOffset);
 				const width = header.getUint32(0, true), height = header.getUint32(4, true);
 				const pixels = data.subarray(8);
-				let min = 255, max = 0, sum = 0;
+				let min = 255, max = 0, sum = 0, dark = 0, bright = 0;
 				for (let i = 0; i < pixels.length; i += 4) {
 					const v = (pixels[i] + 2 * pixels[i + 1] + pixels[i + 2]) / 4;
 					sum += v;
+					if (v < 64) dark++;
+					if (v > 205) bright++;
 					min = Math.min(min, v);
 					max = Math.max(max, v);
 				}
@@ -170,7 +172,9 @@ test('the rainy HDR pipeline changes live inputs, retires scratch textures and r
 					ctx.putImageData(new ImageData(new Uint8ClampedArray(pixels), width, height), 0, 0);
 					png = image.toDataURL().split(',')[1];
 				}
-				return { stage, width, height, mean: sum / (width * height), range: max - min, png, fullscreen,
+				const area = width * height;
+				return { stage, width, height, mean: sum / area, range: max - min, png, fullscreen,
+					dark: dark / area, bright: bright / area,
 					temporal: [...r.temporalStats()], film: [...r.filmStats()] };
 			};
 			const views = [await read(0)];
@@ -336,6 +340,10 @@ test('the rainy HDR pipeline changes live inputs, retires scratch textures and r
 	assert.deepEqual(result.residentShadows, [[[2048, 2]], [[1024, 1]], [[2048, 2]]],
 		'only the current atlas remains allocated after manual and adaptive shadow changes');
 	const initial = views[0];
+	// A washed-out intersection can still have black pixels and white lamps.
+	// Measure the area they cover in this fixed 20:30 view through the rain.
+	assert.ok(initial.dark > .2, 'wet asphalt and unlit façades stay dark between pools of light');
+	assert.ok(initial.bright > .001 && initial.bright < .06, 'lamps remain bright and local in mist');
 	assert.deepEqual(initial.temporal.slice(0, 5), [2, 384, 216, 512, 288]);
 	assert.equal(initial.film[13], 7);
 	assert.ok(initial.film[4] > initial.film[5] && initial.film[6] > 0);
