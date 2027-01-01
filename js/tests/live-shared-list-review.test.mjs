@@ -497,11 +497,10 @@ test('a live query shows what there is beside one of which the list fails from t
  * Two queries of a list of which the rows have no key, or of which the service has no
  * evidence, as it says of every root that is another service's.
  */
-function unidentified({ key }) {
+function unidentified({ key, fields = { more: ['title', 'done'], fewer: ['title'] } }) {
 	const scheduler = new FakeScheduler(async () => {
 		for (let turn = 0; turn < 3; turn += 1) await new Promise((resolve) => setImmediate(resolve));
 	});
-	const fields = { more: ['title', 'done'], fewer: ['title'] };
 	const page = { scheduler, rows: ['1', '2'], watches: {}, streams: [] };
 	const scalar = (field) => ({ ...Todos.roots[0].selection.members[1], responseKey: field, field });
 	const selection = (name) => ({
@@ -543,18 +542,24 @@ function unidentified({ key }) {
 			}
 		}
 	});
+	const artifact = (name) => ({
+		...Todos,
+		id: `query:${name}`,
+		protocol: { ...Todos.protocol, operation: `query:${name}` },
+		live: { ...Todos.live, id: `live:${name}` },
+		roots: [{ ...Todos.roots[0], selection: selection(name) }]
+	});
+	/** What a server renders now for a page of these queries. */
+	page.render = (...names) => {
+		const server = createDistributedReplica();
+		for (const name of names) {
+			server.writeResult(artifact(name), {}, read(name, false), 'ssr');
+			server.retainOperation(artifact(name), {});
+		}
+		return server.dehydrate();
+	};
 	page.show = (name, live) => {
-		const watch = page.replica.watch(
-			{
-				...Todos,
-				id: `query:${name}`,
-				protocol: { ...Todos.protocol, operation: `query:${name}` },
-				live: { ...Todos.live, id: `live:${name}` },
-				roots: [{ ...Todos.roots[0], selection: selection(name) }]
-			},
-			{},
-			{ live }
-		);
+		const watch = page.replica.watch(artifact(name), {}, { live });
 		watch.subscribe(() => undefined);
 		page.watches[name] = watch;
 	};
@@ -839,3 +844,27 @@ for (const key of [false, true]) {
 		}
 	);
 }
+
+/*
+ * 18 (new where the state has both queries; with this query alone 05464d5f4 does it too).
+ * Hydration leaves the lists that a stream brings, but not their rows without a key. So a
+ * page that is gone to in the running application takes rows away from a live query.
+ */
+
+test(
+	'a live query keeps its rows without a key when an older server state is taken in',
+	finding('18: new where the state has both queries, and for good'),
+	async () => {
+		const fields = { titles: ['name', 'title'], states: ['name', 'done'] };
+		const page = unidentified({ key: false, fields });
+		page.show('titles', true);
+		await page.scheduler.advance(SECOND);
+		const state = page.render('titles', 'states');
+		page.rows = ['2', '3'];
+		page.streams[0]();
+		await page.scheduler.advance(SECOND);
+		assert.equal(page.replica.hydrate(state, { protocolVersion: 1, ...state.scope }), true);
+		await page.scheduler.advance(10 * MINUTE);
+		assert.deepEqual(page.shows('titles'), { status: 'ready', rows: page.expected('titles') });
+	}
+);
