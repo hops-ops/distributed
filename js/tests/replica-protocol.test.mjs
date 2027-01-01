@@ -2686,8 +2686,10 @@ test('live failure frames surface the GraphQL error, admit nothing, and reopen w
 	]);
 
 	subscriptions[2].observer.next(liveFailureFrame());
-	t.mock.timers.tick(1000);
-	assert.equal(subscriptions.length, 4, 'an admitted frame resets the backoff');
+	t.mock.timers.tick(3999);
+	assert.equal(subscriptions.length, 3, 'an admitted frame does not reset the backoff');
+	t.mock.timers.tick(1);
+	assert.equal(subscriptions.length, 4);
 
 	subscriptions[3].observer.next(liveFailureFrame());
 	watch.destroy();

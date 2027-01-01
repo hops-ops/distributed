@@ -207,12 +207,22 @@ test('a lost socket ends every subscription once and is redialed once however ma
 		['7', '8']
 	);
 
-	// A result proves the endpoint healthy: the next loss waits 1 s again.
+	// A result alone does not prove the endpoint healthy: the delay doubles again.
 	sockets[2].message({ type: 'next', id: '7', payload: { data: { a: 1 } } });
 	sockets[2].drop(1006);
 	subscribe();
-	await scheduler.advance(1000);
+	await scheduler.advance(3999);
+	assert.equal(sockets.length, 3);
+	await scheduler.advance(1);
 	assert.equal(sockets.length, 4);
+
+	// That it lasts for 30 s does: the next loss waits 1 s again.
+	sockets[3].accept();
+	await scheduler.advance(30_000);
+	sockets[3].drop(1006);
+	subscribe();
+	await scheduler.advance(1000);
+	assert.equal(sockets.length, 5);
 	for (const { stop } of third) stop();
 });
 

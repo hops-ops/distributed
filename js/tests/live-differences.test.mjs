@@ -313,7 +313,8 @@ test('a difference that fits forgets the one that did not', async () => {
 		receive(wire[0]);
 		receive(wire[1]);
 		receive(misfit(3));
-		await scheduler.advance(1_000);
+		// The longest of the growing delays before it is begun anew.
+		await scheduler.advance(4_000);
 	}
 	assert.deepEqual(asked(), [true, true, true, true]);
 	watch.destroy();

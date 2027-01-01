@@ -72,10 +72,16 @@ test('a lost live stream reopens with its cursors and an HTTP refresh, without t
 	assert.deepEqual(connection, ['reconnecting', 'online']);
 	stopConnection();
 
-	// The admitted frame reset the backoff.
+	// An admitted frame does not reset the backoff; a stream that lasts does.
 	subscriptions[1].observer.error(lost());
-	await scheduler.advance(1000);
+	await scheduler.advance(1999);
+	assert.equal(subscriptions.length, 2);
+	await scheduler.advance(1);
 	assert.equal(subscriptions.length, 3);
+	await scheduler.advance(30_000);
+	subscriptions[2].observer.error(lost());
+	await scheduler.advance(1000);
+	assert.equal(subscriptions.length, 4);
 	watch.destroy();
 });
 

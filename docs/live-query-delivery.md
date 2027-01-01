@@ -402,10 +402,12 @@ failed stream. After a bounded backoff (1s, doubling to at most 30s, each
 delay shortened by a random share of up to half so that clients do not reopen
 in step), it refreshes the operation over HTTP and opens a fresh subscription
 for the operation's current watches. That subscription resumes from the last
-admitted cursors, if there are any. The backoff resets when an admitted frame
-arrives, and that frame also replaces the errors. This is how a live query
-recovers after its storage comes back, without a page reload. Disposing the
-last watch or ending the authorization generation cancels a pending reopen.
+admitted cursors, if there are any, and the first frame it admits replaces the
+errors. The backoff does not reset with that frame, but once a stream has lasted
+for 30s: one that ends right after its first frame each time is reopened at most
+43 times in ten minutes. This is how a live query recovers after its storage comes
+back, without a page reload. Disposing the last watch or ending the
+authorization generation cancels a pending reopen.
 
 The subscribers of a shared read get its failure at the same moment, however
 many they are, and nothing at the server spreads their return. The client's

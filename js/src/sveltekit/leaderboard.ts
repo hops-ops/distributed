@@ -1,6 +1,7 @@
 import {
-	backoffDelay,
 	defaultScheduler,
+	newPace,
+	nextDelay,
 	unrefTimer,
 	type Scheduler
 } from '../lib/backoff.js';
@@ -124,8 +125,9 @@ export async function loadDistributedLeaderboard<
  * subscription over the client's WebSocket; every push replaces the whole
  * result (server-ranked rows are never merged into the replica). A stream
  * that loses its connection is reopened after a jittered backoff (1 s,
- * doubling to 30 s); its first frame is the current board. When the session
- * ends, so does the board: it may hold rows of the member who was signed in.
+ * doubling to 30 s, and 1 s again once a stream has lasted for 30 s); its first
+ * frame is the current board. When the session ends, so does the board: it may
+ * hold rows of the member who was signed in.
  */
 export function useDistributedLeaderboard<
 	TData,
@@ -170,7 +172,7 @@ export function createDistributedLeaderboardStore<
 		const scheduler = options.scheduler ?? defaultScheduler;
 		let close = (): void => undefined;
 		let retry: unknown;
-		let failures = 0;
+		const pace = newPace();
 		// Results carry no version. A live frame is always newer than the
 		// initial query, which was sent before the first stream opened.
 		let liveDelivered = false;
@@ -208,7 +210,6 @@ export function createDistributedLeaderboardStore<
 						update({ error, live: error === null ? current.live : 'error' });
 						return;
 					}
-					failures = 0;
 					liveDelivered = true;
 					update({ data: result.data, error, live: 'active' });
 				},
@@ -217,13 +218,12 @@ export function createDistributedLeaderboardStore<
 					update({ error: String(error), live: 'error' });
 					if ((error as { retryable?: unknown } | null)?.retryable !== true) return;
 					close();
-					failures += 1;
 					retry = scheduler.setTimeout(
 						() => {
 							retry = undefined;
 							open();
 						},
-						backoffDelay(failures, {
+						nextDelay(pace, scheduler.now(), {
 							baseMs: LIVE_FAILURE_RETRY_BASE_MS,
 							maxMs: LIVE_FAILURE_RETRY_MAX_MS,
 							jitter: LIVE_FAILURE_RETRY_JITTER,

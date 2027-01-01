@@ -692,7 +692,7 @@ export function operationKey<TData, TVariables extends GraphqlVariables>(
 
 export function snapshotFrom<TData>(
 	materialized: MaterializedReplicaResult<TData>,
-	state: QueryState
+	state: Omit<QueryState, 'pace'>
 ): ReplicaSnapshot<TData> {
 	const status: ReplicaStatus =
 		state.errors.length > 0

@@ -1248,7 +1248,9 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 		if (source === 'live') {
 			this.#operations.advance(key);
 		}
-		if (source !== 'live' && sourceSwitched) {
+		// Frames may be queued behind this answer. One that is over has none, and begins
+		// anew after its delay, or not at all.
+		if (source !== 'live' && sourceSwitched && this.#live.open(key)) {
 			this.#live.restartLive(key);
 		}
 		if (source === 'live') {

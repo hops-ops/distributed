@@ -1,4 +1,5 @@
 import type { GqlError, GraphqlVariables } from '../../types.js';
+import type { Pace } from '../../lib/backoff.js';
 import type {
 	CacheEngineSnapshot,
 	CacheValue,
@@ -24,6 +25,8 @@ export type QueryState = {
 	fetching: boolean;
 	errors: readonly GqlError[];
 	live: ReplicaLiveState;
+	/** Between the streams of this operation that were lost or failed. */
+	pace: Pace;
 	/** Differences that did not fit since one did: at 2, no more are asked for. */
 	misfits?: number;
 };
@@ -36,8 +39,6 @@ export type LiveEntry = {
 	/** Local fence for taking over query snapshots that preceded this stream. */
 	startRevision: string;
 	operationGeneration?: number;
-	/** Consecutive failed live executions; drives the reopen backoff. */
-	failures?: number;
 	/** Pending reopen of this inactive entry after a failed stream. */
 	retry?: unknown;
 	/**
