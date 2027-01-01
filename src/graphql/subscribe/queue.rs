@@ -23,6 +23,7 @@
 
 use std::collections::BTreeMap;
 use std::future::poll_fn;
+use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
 use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -59,6 +60,8 @@ pub(super) struct Queue<R: LiveRead> {
     /// Shared by every queue of the engine.
     permits: Arc<Semaphore>,
     most_workers: usize,
+    /// Where the [`tick`](Self::tick)s are counted from.
+    opened: Instant,
 }
 
 struct Waiting<R: LiveRead> {
@@ -83,6 +86,9 @@ struct Job<R: LiveRead> {
 }
 
 pub(super) struct Execution<R: LiveRead> {
+    /// Why it ran in the end: a change may have singled the read out while it
+    /// waited.
+    pub(super) reason: Reason,
     pub(super) started: Instant,
     pub(super) span: Span,
     pub(super) result: LiveResult<Answer<R>>,
@@ -116,7 +122,21 @@ impl<R: LiveRead> Queue<R> {
             queued: AtomicU64::new(0),
             most_workers: permits.available_permits(),
             permits,
+            opened: Instant::now(),
         }
+    }
+
+    /// When `read` executes next for a change that it does not answer at once:
+    /// every [`DEBOUNCE`], at instants that no change moves. Reads of one
+    /// statement have the same ones, to execute together, and others have
+    /// others.
+    pub(super) fn tick(&self, read: &R) -> Instant {
+        let (statement, _) = read.statement(&RequestedLiveResume::Absent);
+        let phase = BuildHasherDefault::<DefaultHasher>::default().hash_one(statement);
+        let every = DEBOUNCE.as_nanos();
+        let now = Instant::now();
+        let passed = (now - self.opened).as_nanos() + u128::from(phase) % every;
+        now + Duration::from_nanos((every - passed % every) as u64)
     }
 
     /// Queue one execution of `shared`'s read, replaying from `resume`.
@@ -163,10 +183,10 @@ impl<R: LiveRead> Worker<R> {
     async fn work(mut self) {
         let queue = Arc::clone(&self.queue);
         while let Ok(_permit) = queue.permits.acquire().await {
-            let (began, jobs) = {
+            let (began, reason, jobs) = {
                 let mut waiting = lock(&queue.waiting);
                 let taken = waiting.take();
-                if taken.1.is_empty() {
+                if taken.2.is_empty() {
                     // Before the lock goes: a read that enters next must not
                     // count on this worker.
                     waiting.workers -= 1;
@@ -231,6 +251,7 @@ impl<R: LiveRead> Worker<R> {
             };
             for (done, result) in done.into_iter().zip(results) {
                 let _ = done.send(Execution {
+                    reason,
                     started,
                     span,
                     result,
@@ -277,17 +298,18 @@ async fn all_left<T>(done: &mut [oneshot::Sender<T>]) {
 }
 
 impl<R: LiveRead> Waiting<R> {
-    /// The read whose turn it is and those that execute with it, and which
-    /// execution this is.
-    fn take(&mut self) -> (u64, Vec<Job<R>>) {
+    /// The read whose turn it is and those that execute with it, which
+    /// execution this is and why it is made.
+    fn take(&mut self) -> (u64, Reason, Vec<Job<R>>) {
         self.begun += 1;
         let others = match self.begun.is_multiple_of(OTHERS_TURN) {
             true => self.jobs.range((Reason::Other, 0)..).next(),
             false => None,
         };
         let Some((first, job)) = others.or_else(|| self.jobs.first_key_value()) else {
-            return (self.begun, Vec::new());
+            return (self.begun, Reason::Other, Vec::new());
         };
+        let reason = first.0;
         let (statement, most) = job.statement();
         let mut places = vec![*first];
         if most > 1 {
@@ -308,7 +330,7 @@ impl<R: LiveRead> Waiting<R> {
             places.truncate(1 << places.len().ilog2());
         }
         let jobs = places.iter().filter_map(|place| self.jobs.remove(place));
-        (self.begun, jobs.collect())
+        (self.begun, reason, jobs.collect())
     }
 
     /// Whether one of its reads is to blame for the time an execution `took`,
@@ -409,7 +431,7 @@ impl<R: LiveRead> Queued<R> {
                 Ok(offer) => offer,
                 Err(news) => return Some(news),
             };
-            if offer.singles_out(interest) && self.shared.read.touched_by(held, &offer.change) {
+            if self.shared.read.at_once(held, interest, &offer) {
                 let job = waiting.jobs.remove(&self.place)?;
                 self.place.0 = Reason::Refresh;
                 waiting.jobs.insert(self.place, job);

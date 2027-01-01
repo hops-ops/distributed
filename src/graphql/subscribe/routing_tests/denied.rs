@@ -1,0 +1,464 @@
+//! When a change is answered says nothing of the commits before it that its
+//! reader may not see.
+//!
+//! Each read is compiled for a real query. Then it executes in no time, on a
+//! clock that stands still while anything runs, so the frames of two
+//! histories can be compared to the millisecond: one with the denied commits
+//! and one without.
+
+use std::sync::atomic::AtomicU64;
+
+use super::*;
+use crate::graphql::rel;
+
+#[derive(Clone, Serialize, Deserialize, ReadModel)]
+#[table("posts")]
+struct Post {
+    #[id("post_id")]
+    post_id: String,
+    #[index]
+    owner_id: String,
+    title: String,
+    #[readmodel(has_many = "Comment", foreign_key = "post_id")]
+    comments: Vec<Comment>,
+    #[readmodel(has_many = "Reading", foreign_key = "post_id")]
+    readings: Vec<Reading>,
+}
+
+#[derive(Clone, Serialize, Deserialize, ReadModel)]
+#[table("comments")]
+struct Comment {
+    #[id("comment_id")]
+    comment_id: String,
+    #[index]
+    post_id: String,
+    body: String,
+}
+
+/// Who may read a post. No index finds the posts of a user.
+#[derive(Clone, Serialize, Deserialize, ReadModel)]
+#[table("readings")]
+struct Reading {
+    #[id("reading_id")]
+    reading_id: String,
+    post_id: String,
+    user_id: String,
+}
+
+/// `cells` of a row that `M` has, the first of them its key.
+fn put<M: RelationalReadModel>(cells: &[(&'static str, &str)]) -> TableMutation {
+    let cells = || {
+        let cells = cells.iter();
+        cells.map(|(column, value)| (*column, RowValue::String(value.to_string())))
+    };
+    let mut values = RowValues::new();
+    for (column, value) in cells() {
+        values.insert(column, value);
+    }
+    TableMutation::UpsertRow(TableRowMutation {
+        schema: M::schema(),
+        key: RowKey::new(cells().take(1)),
+        values,
+        expected_version: ExpectedVersion::Any,
+        mode: RowWriteMode::Upsert,
+    })
+}
+
+fn post(id: &str, owner: &str, title: &str) -> TableMutation {
+    put::<Post>(&[("post_id", id), ("owner_id", owner), ("title", title)])
+}
+
+fn comment(id: &str, post: &str, body: &str) -> TableMutation {
+    put::<Comment>(&[("comment_id", id), ("post_id", post), ("body", body)])
+}
+
+fn reading(id: &str, post: &str, user: &str) -> TableMutation {
+    put::<Reading>(&[("reading_id", id), ("post_id", post), ("user_id", user)])
+}
+
+/// What Ann reads, with commits that change it and commits that she may not
+/// see.
+struct Form {
+    name: &'static str,
+    role: &'static str,
+    selection: &'static str,
+    own: Vec<TableMutation>,
+    denied: Vec<TableMutation>,
+}
+
+fn forms() -> Vec<Form> {
+    vec![
+        Form {
+            name: "offset",
+            role: "owner",
+            selection: "{ posts(offset: 1) { title } }",
+            own: vec![post("a2", "ann", "public, edited")],
+            denied: vec![post("b1", "ben", "edited")],
+        },
+        Form {
+            name: "relationship without an index",
+            role: "reader",
+            selection: "{ posts { title } }",
+            own: vec![post("a1", "ann", "edited"), reading("r1", "a1", "ben")],
+            denied: vec![post("b1", "ben", "edited"), reading("r9", "b1", "cat")],
+        },
+        Form {
+            name: "like",
+            role: "public",
+            selection: "{ posts { title } }",
+            own: vec![post("a1", "ann", "public, edited")],
+            denied: vec![post("b1", "ben", "edited")],
+        },
+        Form {
+            name: "its own rows",
+            role: "owner",
+            selection: "{ posts { title } }",
+            own: vec![post("a1", "ann", "edited")],
+            denied: vec![post("b1", "ben", "edited")],
+        },
+        Form {
+            name: "offset, and rows of its own below",
+            role: "owner",
+            selection: "{ posts(offset: 1) { title comments { body } } }",
+            own: vec![
+                post("a2", "ann", "public, edited"),
+                comment("c1", "a2", "edited"),
+            ],
+            denied: vec![post("b1", "ben", "edited")],
+        },
+    ]
+}
+
+fn registry() -> TableSchemaRegistry {
+    let mut registry = TableSchemaRegistry::new();
+    for schema in [Post::schema(), Comment::schema(), Reading::schema()] {
+        registry.register_schema(schema.clone()).unwrap();
+    }
+    registry
+}
+
+fn engine(store: &crate::SqliteRepository) -> GraphqlEngine {
+    const ROLES: [&str; 3] = ["owner", "reader", "public"];
+    let all = || read().all_columns();
+    fn open<M>() -> ModelPermissions<M> {
+        ROLES.iter().fold(ModelPermissions::new(), |granted, role| {
+            granted.grant(role, read().all_columns())
+        })
+    }
+    let user = |column: &str| col(column).eq(claim("x-user-id"));
+    GraphqlEngine::builder(GraphqlPool::from(store.pool().clone()))
+        .identity(IdentityConfig::dev_headers())
+        .roles(&ROLES)
+        .model::<Post>(
+            ModelPermissions::new()
+                .grant("owner", all().rows(user("owner_id")))
+                .grant("reader", all().rows(rel("readings", user("user_id"))))
+                .grant("public", all().rows(col("title").like("public%"))),
+        )
+        .model::<Comment>(open())
+        .model::<Reading>(open())
+        .statement_timeout(PATIENCE)
+        .change_stream(store.read_model_changes())
+        .build()
+        .unwrap()
+}
+
+/// A read that answers how many of the commits that change it it has seen.
+struct Answers {
+    read: Arc<Shared<PlanRead>>,
+    held: Arc<Option<HeldRows>>,
+    committed: Arc<AtomicU64>,
+    takes: Duration,
+}
+
+impl LiveRead for Answers {
+    type Meta = ();
+    type Issued = ();
+    type Held = Arc<Option<HeldRows>>;
+
+    async fn execute(
+        reads: &[(&Self, RequestedLiveResume)],
+    ) -> LiveResult<(Vec<Answer<Self>>, Duration)> {
+        let [(read, _)] = reads else {
+            unreachable!("it executes alone");
+        };
+        let committed = read.committed.load(Ordering::SeqCst);
+        tokio::time::sleep(read.takes).await;
+        let frame = LiveFrame {
+            value: Value::from(committed),
+            hash: committed,
+            next: RequestedLiveResume::Absent,
+            meta: (),
+        };
+        Ok((vec![(frame, Arc::clone(&read.held))], read.takes))
+    }
+
+    fn statement(&self, resume: &RequestedLiveResume) -> (&str, usize) {
+        (self.read.read.statement(resume).0, 1)
+    }
+
+    fn touched_by(&self, held: &Self::Held, change: &ReadModelChange) -> bool {
+        self.read.read.touched_by(held, change)
+    }
+
+    fn interest(&self, held: &Self::Held) -> Interest {
+        self.read.read.interest(held)
+    }
+
+    fn at_once(&self, held: &Self::Held, interest: &Interest, offer: &Offer) -> bool {
+        self.read.read.at_once(held, interest, offer)
+    }
+}
+
+/// A commit, and how many milliseconds after a tick it is published: one of
+/// the [`Form`]'s that Ann sees, one that she may not see, or both in one.
+#[derive(Clone, Copy, Debug)]
+struct Commit {
+    at: u64,
+    own: Option<usize>,
+    denied: Option<usize>,
+}
+
+fn own(at: u64, number: usize) -> Commit {
+    Commit {
+        at,
+        own: Some(number),
+        denied: None,
+    }
+}
+
+fn denied(at: u64, number: usize) -> Commit {
+    Commit {
+        at,
+        own: None,
+        denied: Some(number),
+    }
+}
+
+/// A live read of Ann's, compiled.
+struct Compiled {
+    form: Form,
+    engine: GraphqlEngine,
+    read: Arc<Shared<PlanRead>>,
+    held: Arc<Option<HeldRows>>,
+}
+
+fn published<'m>(mutations: impl Iterator<Item = &'m TableMutation>) -> ReadModelChange {
+    let mut change = ReadModelChange::default();
+    for mutation in mutations {
+        let TableMutation::UpsertRow(write) = mutation else {
+            unreachable!("every commit upserts");
+        };
+        let table = write.schema.table_name.clone();
+        change.tables.insert(table.clone());
+        change.rows.entry(table).or_default().push(RowChange {
+            key: write.key.clone(),
+            row: Some(write.values.clone()),
+        });
+    }
+    change
+}
+
+impl Compiled {
+    async fn new(form: Form) -> Self {
+        let store = crate::SqliteRepository::connect_and_migrate("sqlite::memory:")
+            .await
+            .unwrap();
+        store
+            .bootstrap_table_schema_for_dev(&registry())
+            .await
+            .unwrap();
+        let commit = async |mutations: &[TableMutation]| {
+            let plan = TableWritePlan::new(mutations.to_vec());
+            store.commit_write_plan(plan).await.unwrap();
+        };
+        commit(&[
+            post("a1", "ann", "public, first"),
+            post("a2", "ann", "public, second"),
+            post("b1", "ben", "draft"),
+            comment("c1", "a2", "public, first"),
+            reading("r1", "a1", "ann"),
+            reading("r2", "a2", "ann"),
+        ])
+        .await;
+        let engine = engine(&store);
+        let ann = session(form.role, "ann", 0);
+        let reader = Reader::open(&engine, ann, form.selection).await;
+        let [read] = <[_; 1]>::try_from(open_reads(&engine)).ok().unwrap();
+        let reads = [(&read.read, RequestedLiveResume::Absent)];
+        let (_, held) = PlanRead::execute(&reads).await.unwrap().0.remove(0);
+
+        // What the forms say of the commits is so.
+        let mut shows = reader.query(&engine).await;
+        for denied in &form.denied {
+            commit(std::slice::from_ref(denied)).await;
+            assert_eq!(reader.query(&engine).await, shows, "{}", form.name);
+        }
+        for own in &form.own {
+            commit(std::slice::from_ref(own)).await;
+            let now = reader.query(&engine).await;
+            assert_ne!(now, shows, "{}", form.name);
+            shows = now;
+        }
+        drop(reader);
+        while engine.live_producer_count() > 0 {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        Self {
+            form,
+            engine,
+            read,
+            held: Arc::new(held),
+        }
+    }
+
+    async fn all() -> Vec<Self> {
+        let mut all = Vec::new();
+        for form in forms() {
+            all.push(Self::new(form).await);
+        }
+        tokio::time::pause();
+        all
+    }
+
+    /// Publish `commits`, which are in order, after a quiet spell. The frames
+    /// that Ann is sent while the read `takes` so long to execute: when each
+    /// comes, in milliseconds after the tick, and how many commits it shows.
+    async fn frames(&self, commits: &[Commit], takes: Duration) -> Vec<(u128, u64)> {
+        let registry = LiveRegistry::new(Arc::new(Semaphore::new(1)));
+        let committed = Arc::new(AtomicU64::new(0));
+        let read = Answers {
+            read: Arc::clone(&self.read),
+            held: Arc::clone(&self.held),
+            committed: Arc::clone(&committed),
+            takes,
+        };
+        let record = Box::new(|_: &(), _| Ok(()));
+        let hub = self.engine.change_hub();
+        let mut stream =
+            registry.subscribe(hub, (), None, RequestedLiveResume::Absent, || read, record);
+        stream.next().await.unwrap().unwrap();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let shared = lock(&registry.entries)[&()].shared.upgrade().unwrap();
+        sleep_until(registry.queue.tick(&shared.read)).await;
+
+        let tick = Instant::now();
+        let publish = async {
+            for commit in commits {
+                sleep_until(tick + Duration::from_millis(commit.at)).await;
+                let own = commit.own.map(|number| &self.form.own[number]);
+                let denied = commit.denied.map(|number| &self.form.denied[number]);
+                if own.is_some() {
+                    committed.fetch_add(1, Ordering::SeqCst);
+                }
+                hub.publish(published(own.into_iter().chain(denied)));
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        };
+        let mut frames = Vec::new();
+        let receive = async {
+            while let Some(frame) = stream.next().await {
+                let Value::Number(shows) = frame.unwrap() else {
+                    unreachable!("it answers a number");
+                };
+                frames.push((tick.elapsed().as_millis(), shows.as_u64().unwrap()));
+            }
+        };
+        tokio::select! {
+            () = publish => {}
+            () = receive => unreachable!("the subscription goes on"),
+        }
+        let own = commits.iter().filter_map(|commit| commit.own).count();
+        let last = frames.last().map_or(0, |(_, shows)| *shows);
+        assert_eq!(last, own as u64, "a commit is missed: {commits:?}");
+        frames
+    }
+
+    /// The same frames come at the same times as if nothing in `commits` were
+    /// denied to Ann.
+    async fn hides(&self, commits: &[Commit]) {
+        let seen = commits
+            .iter()
+            .filter_map(|commit| Some(own(commit.at, commit.own?)));
+        let without = self.frames(&seen.collect::<Vec<_>>(), Duration::ZERO).await;
+        let with = self.frames(commits, Duration::ZERO).await;
+        assert_eq!(with, without, "{}: {commits:?}", self.form.name);
+    }
+}
+
+/// How long before Ann's commit the other one is. A tick is between the two
+/// when hers is sooner after it, and the end of [`ROUTED_INTERVAL`] can be.
+const GAPS: [u64; 8] = [0, 10, 24, 26, 40, 90, 110, 130];
+
+#[tokio::test]
+async fn a_change_is_answered_as_if_no_denied_commit_came_before_it() {
+    for read in Compiled::all().await {
+        for seen in 0..read.form.own.len() {
+            for unseen in 0..read.form.denied.len() {
+                for gap in GAPS {
+                    for after_a_tick in [3, 12, 31, 57, 88, 97] {
+                        let at = 200 + after_a_tick;
+                        let commits = [denied(at - gap, unseen), own(at, seen)];
+                        read.hides(&commits).await;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Any number of commits, at any times.
+#[tokio::test]
+async fn no_history_of_denied_commits_shows_in_when_the_others_are_answered() {
+    let mut dice = Dice {
+        state: 0x9e37_79b9_7f4a_7c15,
+        rows: BTreeSet::new(),
+    };
+    for read in Compiled::all().await {
+        for _ in 0..300 {
+            // No commit at a tick, nor a number of intervals after another: a
+            // timer is late by a millisecond, and what is first then is chance.
+            let mut after = (3..24).step_by(3).collect::<Vec<u64>>();
+            let mut commits = Vec::new();
+            for _ in 0..2 + dice.below(6) {
+                let after = after.swap_remove(dice.below(after.len() as u64) as usize);
+                let at = after + 25 * dice.below(16);
+                commits.push(match dice.below(2) {
+                    0 => denied(at, dice.below(read.form.denied.len() as u64) as usize),
+                    _ => own(at, dice.below(read.form.own.len() as u64) as usize),
+                });
+            }
+            commits.sort_by_key(|commit| commit.at);
+            read.hides(&commits).await;
+        }
+    }
+}
+
+/// What is left: an execution for a denied commit takes its time, and a
+/// change that comes meanwhile waits for it to end.
+#[tokio::test]
+async fn a_denied_commit_delays_a_change_for_no_longer_than_it_executes() {
+    for read in Compiled::all().await {
+        for takes in [10, 70, 130, 250].map(Duration::from_millis) {
+            for seen in 0..read.form.own.len() {
+                for after_a_tick in (4..400).step_by(13) {
+                    let own = own(100 + after_a_tick, seen);
+                    let [with] = read.frames(&[denied(60, 0), own], takes).await[..] else {
+                        unreachable!("one commit is for Ann");
+                    };
+                    let [without] = read.frames(&[own], takes).await[..] else {
+                        unreachable!("one commit is for Ann");
+                    };
+                    let most = without.0 + takes.as_millis();
+                    assert!(
+                        (without.0..=most).contains(&with.0),
+                        "{}: {} and not {}, {takes:?} each",
+                        read.form.name,
+                        with.0,
+                        without.0,
+                    );
+                }
+            }
+        }
+    }
+}

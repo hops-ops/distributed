@@ -876,7 +876,8 @@ impl<W> LiveEngine<W> {
     /// How many changes were published, once every read has seen them all.
     #[cfg(test)]
     pub(crate) fn settled(&self) -> Option<u64> {
-        (self.behind.is_empty() && self.crowd.is_empty()).then_some(self.published)
+        let all_wait = self.behind.is_empty() && self.crowd.is_empty() && self.awake == 0;
+        all_wait.then_some(self.published)
     }
 
     /// How many lookups a row written to `table` is held against.
@@ -957,12 +958,16 @@ impl<W> LiveEngine<W> {
         self.over(read, turn)
     }
 
-    /// As [`wait`](Self::wait), but `read` is about to execute, so it still
-    /// has its turn if it had: nobody else wakes.
+    /// As [`wait`](Self::wait), but `read` is about to execute, so it has its
+    /// turn: nobody else wakes, nor does it for a change that wakes a crowd.
     pub(crate) fn stand_by(&mut self, read: ReadId, interest: &Interest, wake: W) -> Vec<W> {
         let Some(waiting) = self.reads.get_mut(&read) else {
             return Vec::new();
         };
+        if let Turn::Over = waiting.turn {
+            waiting.turn = Turn::Now;
+            self.awake += 1;
+        }
         let last = &mut waiting.interest;
         if last.own != interest.own {
             self.own.replace(read, &last.own, &interest.own);

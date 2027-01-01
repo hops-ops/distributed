@@ -11,7 +11,8 @@
 //!    subscriber is that subscriber's own and ends nobody else when it fails.
 //! 2. The producer waits in the [`ChangeHub`], which wakes it only for a
 //!    change that can alter its last result (`super::live_engine`). It then
-//!    executes once and publishes the frame to every subscriber.
+//!    executes once, for a row of its own at once and else at its next
+//!    [tick](Queue::tick), and publishes the frame to every subscriber.
 //! 3. Each subscriber keeps its own hash gate and protocol envelope. A frame
 //!    says nothing of who asked, and each subscriber records its evidence in
 //!    the tokens of its scope ([`ProtocolEvidence::record`]), issued once for
@@ -54,7 +55,7 @@ use async_graphql::Value;
 use futures_util::stream::BoxStream;
 use futures_util::Stream;
 use tokio::sync::{broadcast, oneshot, watch, Semaphore};
-use tokio::time::Instant;
+use tokio::time::{sleep_until, Instant};
 
 use crate::read_model::ReadModelChange;
 
@@ -81,8 +82,10 @@ use scopes::Scopes;
 /// [`GraphqlEngineBuilder::live_concurrency`]: super::GraphqlEngineBuilder::live_concurrency
 pub const DEFAULT_LIVE_CONCURRENCY: usize = 8;
 
-/// How long a read waits for more changes to coalesce when every read of its
-/// table or its row policy wakes with it.
+/// The time between two [ticks](Queue::tick), at which a read executes for the
+/// changes that wake every read of its table or its row policy. One of them may
+/// be to a row that its reader may not see. Did the read wait this long from
+/// the first change, the next one would be answered early after such a one.
 const DEBOUNCE: Duration = Duration::from_millis(100);
 
 /// The least time between two executions of a read that is woken for its own
@@ -305,6 +308,12 @@ pub(crate) trait LiveRead: Send + Sync + 'static {
     fn interest(&self, _held: &Self::Held) -> Interest {
         Interest::any_change()
     }
+
+    /// Whether the read executes at once for `offer`, and not at its next
+    /// [`tick`](Queue::tick).
+    fn at_once(&self, held: &Self::Held, interest: &Interest, offer: &Offer) -> bool {
+        offer.singles_out(interest) && self.touched_by(held, &offer.change)
+    }
 }
 
 /// Records a frame's metadata into one subscriber's response envelope, issued
@@ -486,7 +495,9 @@ where
     async fn run(self, changes: Arc<Changes>) {
         let shared = Arc::clone(&self.shared);
         let mut resume = RequestedLiveResume::Absent;
-        let mut started = Instant::now();
+        // The last execution for a row of its own. Another may have been for one
+        // that its reader may not see, so it delays nothing.
+        let mut refreshed = Instant::now();
         let mut last: Option<R::Held> = None;
         loop {
             let mut reason = Reason::Other;
@@ -504,19 +515,34 @@ where
                         None => return self.retire(None),
                     }
                 };
-                let settled = if offer.singles_out(interest) {
-                    reason = Reason::Refresh;
-                    started + ROUTED_INTERVAL
-                } else {
-                    Instant::now() + DEBOUNCE
+                let at_once = |offer: &Offer| shared.read.at_once(held, interest, offer);
+                let due = async {
+                    if !at_once(&offer) {
+                        // A change to a row of its own may come before the tick.
+                        let sooner = async {
+                            loop {
+                                match changes.poll(interest, LiveEngine::stand_by)? {
+                                    Ok(offer) if at_once(&offer) => return Some(()),
+                                    Ok(_) => continue,
+                                    Err(news) => news.await.ok()?,
+                                }
+                            }
+                        };
+                        tokio::select! {
+                            biased;
+                            () = sleep_until(shared.queue.tick(&shared.read)) => {
+                                return Reason::Other;
+                            }
+                            Some(()) = sooner => {}
+                        }
+                    }
+                    sleep_until(refreshed + ROUTED_INTERVAL).await;
+                    Reason::Refresh
                 };
-                if self
-                    .while_watched(tokio::time::sleep_until(settled))
-                    .await
-                    .is_none()
-                {
+                let Some(why) = self.while_watched(due).await else {
                     return;
-                }
+                };
+                reason = why;
             }
             let queued = shared
                 .queue
@@ -527,7 +553,9 @@ where
             let Some(execution) = self.while_watched(execution).await else {
                 return;
             };
-            started = execution.started;
+            if execution.reason == Reason::Refresh {
+                refreshed = execution.started;
+            }
             let (frame, held) = match execution.result {
                 Ok(answer) => answer,
                 Err(error) => return self.retire(Some(error)),
