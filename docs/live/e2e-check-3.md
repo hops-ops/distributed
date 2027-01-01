@@ -1,4 +1,4 @@
-# Application and gateway check, at `05464d5f4`
+# Application and gateway check, at `05464d5f4` and `84826d8c7`
 
 The check of [2026-12-30](e2e-check.md) and [2026-12-31](e2e-check-2.md) a third
 time, on 2027-01-01. Since the second one the branch gained gateways that relay
@@ -8,19 +8,123 @@ in the JS client. So this time the gateway suites were run as well, and the
 application was also put behind a real Worker gateway. Applications and tests
 are meant to need no change: none was made.
 
+While it ran, the branch moved from `05464d5f4` to `84826d8c7`, which changes
+which commits wake a live read and when it answers. Nothing changed in the
+gateways, in `js/` or in `tests/e2e-ui`. The browser suite and the two-user
+checks were run again there. The two are reported apart.
+
 ## Result
 
-Partly passed. Every gateway suite passed. The browser suite passed 21 of 21 in
-each delivery mode on a database in memory, but not on the first try everywhere:
+Partly passed, at both. No failure was traced to the branch, but the machine
+was so loaded that a clean full run was the exception.
 
-- On the suite's own Postgres container the new tip has **no clean full run**:
-  16 of 21, then 20 of 21.
+| | `05464d5f4` | `84826d8c7` |
+|---|---|---|
+| Browser suite, Postgres, default delivery | 21 of 21 in memory; 16 and 20 of 21 on the suite's container | **no clean full run**: at best 18 of 21 |
+| Browser suite, Postgres, `GATEWAY_DELIVERY=all` | 21 of 21 in memory | 21 of 21 on the suite's container, after a run that failed at sign-in |
+| Two-user checks, direct | 198 of 198 | 198 of 198, after a run with one failure |
+| Two-user checks, native gateway | 198 of 198 | 198 of 198 |
+| Gateway suites | all passed | not run |
+
+Clients behind either gateway now get difference frames: 1,635 to 1,641 bytes
+for one lobby message, where `13703f12` sent 20,008 to 20,022.
+
+## At `84826d8c7`
+
+### Browser suite, no retries
+
+Each run that failed was repeated once. The repeats waited up to 20 minutes, or
+later 5, for the load average to fall below 50.
+
+| Database | Delivery | First run (load at its start) | Repeat |
+|---|---|---|---|
+| the suite's Postgres 16 | default | 5 passed, 4 failed, 12 did not run (109) | 16 passed, 5 failed (90) |
+| the suite's Postgres 16 | `all` | 7 passed, 2 failed, 12 did not run (146) | **21 of 21** (41) |
+| Postgres 18, data in memory | default | 11 passed, 10 failed (100) | 18 passed, 2 failed, 1 did not run (48) |
+| Postgres 18, data in memory | `all` | 6 passed, 3 failed, 12 did not run (86) | 9 passed, 1 failed, 11 did not run (51) |
+| the same, Alice's and the admin's tests with a saved session (`--no-deps`) | `all` | 12 of 12 (45) | |
+
+With default delivery every test passed in at least one of these runs but one,
+`blob.user.spec.ts:182`, and that one passed 24 of 24 alone (below).
+
+The 27 failures are of three kinds:
+
+- **Eleven could not sign in.** In each trace the login `POST` was answered 400
+  after 12.0 to 12.8 s, the application's limit for Zitadel, or the start of the
+  sign-in was answered 503, which from the code it does when Zitadel does not
+  answer within 2.5 s. One synced write of 8 kB in Zitadel's database container took 0.9 to
+  1.7 s.
+- **Two got an empty page from the server.** `unauth.anon.spec.ts:28` and
+  `chat.user.spec.ts:18`: "complete SSR hydration must avoid a mount fetch",
+  expected 0, received 1. The page took 5,029 and 5,060 ms to render and came
+  without rows, so the client fetched them. A query may take 5 s. The second
+  report found the same and that it is not new.
+- **Fourteen waited too long for an answer.** In the run with ten failures
+  single requests took 2 to 26 s, and connections were waited for 2,779 times.
+  Three of these tests, `chat.user.spec.ts:102` and `todos.user.spec.ts:124` and
+  `:199`, fail in the same way at `13703f12` (below).
+
+### One test looked like a regression
+
+`blob.user.spec.ts:182`, "new game replaces a selected game", passed in all
+seven runs that reached it at `05464d5f4`, and failed in the first three at
+`84826d8c7`; it passed in the two after those. In two of the failures the new
+board was not there within the second that the test allows: its query had no
+answer yet. So both versions ran this test alone, 12 times in a row, in turns,
+with a saved session on the Postgres in memory:
+
+| In order | Passed | Load at the start | `SelectedBlobGame`, median | longest |
+|---|---|---|---|---|
+| `05464d5f4` | **10 of 12** | 77 | 44 ms | 1,018 ms |
+| `84826d8c7` | 12 of 12 | 45 | 41 ms | 289 ms |
+| `84826d8c7` | 12 of 12 | 40 | 28 ms | 268 ms |
+| `05464d5f4` | **9 of 12** | 30 | 51 ms | 5,027 ms |
+
+Three of the five failures at `05464d5f4` have the same line and message. So the
+test fails without the new commits too. It was not run alone at `13703f12`.
+
+### Two users, a guest and the admin
+
+The committed scripts, unchanged, on the Postgres in memory:
+
+| Setup | `two-users.mjs` | `frames.mjs` |
+|---|---|---|
+| direct (default delivery) | 34 of 34 | first 51 passed, 1 failed, then it gave up; repeated: 164 of 164 |
+| native gateway (`all`) | 34 of 34 | 164 of 164 |
+
+Before that, `two-users.mjs` stopped once and `frames.mjs` twice at the sign-in,
+without a check. In the complete runs a private change reached its owner only,
+the other user's socket and the guest's got no frame, and every page equalled a
+fresh load.
+
+In the run that gave up:
+
+- "guest /chat shows what a fresh load shows" failed. The live page had its 25
+  rows; the fresh load beside it was the empty one. Connections were waited for
+  up to 27 s.
+- "never: alice's todo is completed" was no lost frame. The command was in the
+  ledger, `in_progress`, 56 s after it came, and the todo in the database was
+  still open. In that minute `SELECT now()` took up to 5 s, and Zitadel, which
+  has a database of its own, missed its deadlines too.
+
+Frames, direct: a lobby message is a difference of 1,635 to 1,641 bytes,
+complete 20,015 to 20,029 (the guest's 19,901 to 19,915). Behind the native
+gateway 1,632 to 1,638; the lobby there had fewer than 25 rows, so its complete
+frames, 4,345 to 5,755 bytes, do not compare.
+
+## At `05464d5f4`
+
+Every gateway suite passed. The browser suite passed 21 of 21 in each delivery
+mode on a database in memory, but not on the first try everywhere:
+
+- On the suite's own Postgres container it has no clean full run: 16 of 21, then
+  20 of 21.
 - On SQLite with `GATEWAY_DELIVERY=all` the first run failed at sign-in; the one
   run after it passed 21 of 21.
 
-No failure was traced to the branch. Three of the eight were reproduced at
-`13703f12` with the same error text, and three are a 12-second limit that both
-versions have. The other two were not seen at `13703f12`.
+Three of the eight failures were reproduced at `13703f12` with the same error
+text, and three are a 12-second limit that both versions have. The other two
+were not seen at `13703f12`.
 
 ### Browser suite, `npm run test:browser`, no retries
 
@@ -72,9 +176,9 @@ versions have. The other two were not seen at `13703f12`.
 | `tests/gateway-worker`: Wasm check, clippy, `check_dependencies.py`, `proxy-runtime.mjs`, `run.mjs` | passed |
 | `python3 tests/gateway-postgres/run.py` | passed, in 5 min 29 s |
 
-## The failures
+### The failures
 
-Eight tests failed at the new tip, in three runs.
+Eight tests failed at `05464d5f4`, in three runs.
 
 **Five waited too long for a command, on the suite's Postgres.**
 
@@ -123,7 +227,7 @@ sign-in is then refused: "Bearer rejected (audience/issuer/expiry)". CI never ha
 the file there. `13703f12` fails in the same way with it. The likely reason is
 `OIDC_JWKS_URI`, which the file sets and the fixture does not.
 
-## Two users, a guest and the admin
+### Two users, a guest and the admin
 
 [`two-users.mjs`](e2e-check/two-users.mjs) and
 [`frames.mjs`](e2e-check/frames.mjs), each user in a browser session of their
@@ -158,7 +262,7 @@ native gateway the unchanged script therefore counted the move before its frame
 came. The record of all frames shows it: 718 bytes to Alice at 86.5 s, and the
 last frame of the other two before that.
 
-## What the frames are behind a gateway
+### What the frames are behind a gateway
 
 **Differences.** A client behind either gateway now gets one complete frame and
 then differences, as it does directly. On 2026-12-31 every frame behind
@@ -174,7 +278,7 @@ One lobby message, 25 rows shown, bytes for each client:
 | `13703f12`, native gateway (`all`) | **complete** | 20,008 to 20,022 | 20,015 to 20,029 |
 
 The guest's complete frames are 86 to 114 bytes smaller. The last row was
-measured on SQLite, where the new tip's differences have the same sizes.
+measured on SQLite, where the differences of `05464d5f4` have the same sizes.
 
 Private changes, to their owner only:
 
@@ -187,7 +291,7 @@ Private changes, to their owner only:
 
 Complete, they were 4,930 to 14,220 bytes, and grew with the list.
 
-## The application behind a Worker gateway
+### The application behind a Worker gateway
 
 The Worker shares live reads only with an origin that speaks its delivery
 control protocol. The application's own gateway removes that from public
@@ -212,27 +316,29 @@ any run with `all`.
 
 ## Not checked
 
-- What came after `05464d5f4`. While this check ran, `feat/incremental-live` moved
-  to `84826d8c7`, which changes when a live read executes. None of it ran here.
+- At `84826d8c7`: the gateway suites, the Worker gateway, SQLite, `js/` and the
+  other suites of `e2e-ui`.
+- At `13703f12`: the tests that failed only at `84826d8c7`.
+- A clean full run with default delivery at `84826d8c7`. It needs a quiet machine.
 - Kubernetes, and the whole set in CI. Node was 26, CI has 24.
 - The offline store in a browser. The application does not turn it on; only the
   tests in `js/` ran.
 - Whether two signed-in users of this application share one execution. The
   gateway suites test sharing; here only the Worker's counters were read.
-- The two command failures not seen at `13703f12`. What slowed the second
+- The two command failures at `05464d5f4` that were not seen at `13703f12`. What slowed the second
   delayed run of `13703f12` was not found either.
 - A quiet page, and a frame that does not fit, which the second report covered.
 - From `integration-gateway.yaml`: `rustfmt`, clippy and the Wasm check of
   `gateway-portable`, and `distributed_cli client_compiler`.
-- Speed. The load average was 25 to 87. A lobby message took 0.2 to 1.9 s to
-  reach the others. Times from this check say nothing about the branch.
+- Speed. The load average was 25 to 87 at `05464d5f4` and 26 to 175 at
+  `84826d8c7`; the one time I looked, most of it came from other programs. Times
+  from this check say nothing about the branch.
 
 ## Run it again
 
 As in [the first report](e2e-check.md#run-it-again). Move `e2e-ui.env` away
 before the gateway fixture with `GATEWAY_DEV=1`. No product or test file was
-changed for this check:
-`git diff --stat 05464d5f4 -- tests js src` is empty. The
+changed for this check: `git diff --stat 84826d8c7 -- tests js src` is empty. The
 environment set was `COMPOSE_PROJECT_NAME`, `DOCKER_HOST`, `DATABASE_URL`,
 `GATEWAY_DELIVERY`, `CARGO_BUILD_JOBS=4`, `CARGO_INCREMENTAL=0`, the variables
 of the CI job, and `--trace retain-on-failure` for the browser suite.
