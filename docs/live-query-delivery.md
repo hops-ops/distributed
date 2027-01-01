@@ -90,8 +90,10 @@ stays its own all the same:
 - after any other statement each of its reads may share the next with twice as
   many. A read that was alone and is quick again has company after five.
 
-PostgreSQL's JIT is off for a shared statement. It would compile one whose
-plans are together expensive, which costs more than many cheap plans take.
+PostgreSQL's JIT is off for each statement by which the engine reads, of a query
+as of a live read, shared or not. It compiles a statement above an estimated cost.
+Deeply nested reads, and many cheap ones together, are far above it, and it would
+take seconds for what runs in milliseconds.
 
 A change that singles no read out wakes a crowd: every read of a table or of
 a row policy, or all there are when anything may have changed (a receiver
