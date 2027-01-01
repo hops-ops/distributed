@@ -5,7 +5,8 @@ import { Service, artifact } from '../fixtures/offline-world.mjs';
 
 /**
  * `swaps`: the page shows another view while `unconfirmed`, with watches of its own on
- * the `same` queries, or with none (`away`).
+ * the `same` queries, or with none (`away`). Or it opens the store `anew`, as an effect
+ * does that reads `unconfirmed` too.
  */
 window.start = (queries, { offline = true, live = false, swaps = 'none', socketPort } = {}) => {
 	const replica = createDistributedReplica({
@@ -26,12 +27,39 @@ window.start = (queries, { offline = true, live = false, swaps = 'none', socketP
 	};
 	const send = window.fetch.bind(window);
 	window.asked = 0;
+	/** How often each query was asked for. */
+	window.each = {};
+	window.stores = 0;
 	window.fetch = (...given) => {
 		window.asked += 1;
+		const [, query] = /^\w+ (\w+)/.exec(JSON.parse(given[1].body).query);
+		window.each[query] = (window.each[query] ?? 0) + 1;
 		return send(...given);
 	};
-	const store =
-		offline && openOffline(replica, { user: 'ada', models: ['notes', 'todos'], lifetimeMs: 3_600_000 });
+	const open = () => {
+		window.stores += 1;
+		return openOffline(replica, { user: 'ada', models: ['notes', 'todos'], lifetimeMs: 3_600_000 });
+	};
+	const effect = () => {
+		const store = open();
+		const { unconfirmed: seen } = store.get();
+		let again = false;
+		const stop = store.subscribe(({ unconfirmed }) => {
+			window.copied ||= unconfirmed;
+			if (unconfirmed === seen || again) return;
+			again = true;
+			queueMicrotask(() => {
+				stop();
+				store.destroy();
+				effect();
+			});
+		});
+	};
+	if (swaps === 'anew') {
+		view();
+		return effect();
+	}
+	const store = offline && open();
 	let end = view();
 	if (!offline) return;
 	let was = false;
