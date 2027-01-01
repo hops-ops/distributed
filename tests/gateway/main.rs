@@ -29,3 +29,5 @@ mod gateway_graphql_operation;
 mod gateway_routing;
 #[cfg(feature = "gateway-native")]
 mod gateway_ui;
+#[cfg(feature = "gateway")]
+mod live_relay_model;

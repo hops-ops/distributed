@@ -159,6 +159,13 @@ fn gateway(env: &Env) -> Result<WorkerGateway> {
     )
     .map_err(|error| ::worker::Error::RustError(error.to_string()))
 }
+/// What this isolate took so far; WebAssembly gives no memory back.
+fn memory() -> usize {
+    #[cfg(target_arch = "wasm32")]
+    return core::arch::wasm32::memory_size(0) * 65536;
+    #[cfg(not(target_arch = "wasm32"))]
+    0
+}
 #[durable_object]
 pub struct DeliveryCoordinator {
     env: Env,
@@ -176,7 +183,7 @@ impl DurableObject for DeliveryCoordinator {
         match request.path().as_str() {
             "/__metrics" => {
                 return Response::from_json(
-                    &serde_json::json!({"query":self.coordinator.counts(),"live":self.coordinator.live_counts(),"metrics":self.coordinator.metrics()}),
+                    &serde_json::json!({"query":self.coordinator.counts(),"live":self.coordinator.live_counts(),"metrics":self.coordinator.metrics(),"memory":memory()}),
                 )
             }
             "/__reset" => {

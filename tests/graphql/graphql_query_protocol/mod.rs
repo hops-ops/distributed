@@ -3661,6 +3661,12 @@ on_each_dialect! {
         an_upstream_opened_again_says_nothing_to_a_client_that_knows,
         an_origin_that_ends_an_expired_upstream_resets_nobody_else,
         a_read_above_the_limit_is_still_answered,
+        a_finished_operation_says_nothing_to_the_next_one,
+        ids_used_again_all_the_time_mix_nothing_up,
+        #[ignore = "review finding 2, with GATEWAY_REVIEW=worker"]
+        a_frame_that_nobody_acknowledges_is_held_once,
+        #[ignore = "review finding 1, with GATEWAY_REVIEW=worker"]
+        clients_that_come_to_a_quiet_read_are_not_reset,
     }
     difference_review::{
         a_root_alias_keeps_its_own_record_paths,

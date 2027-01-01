@@ -13,6 +13,11 @@ pub(super) type Counts = (usize, usize, u64, u64, u64, u64, u64);
 
 const WORKER: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/gateway-worker");
 
+/// Another build of the fixture, for a review that changes the product.
+fn fixture() -> String {
+    std::env::var("GATEWAY_REVIEW_FIXTURE").unwrap_or(WORKER.into())
+}
+
 pub(super) struct Gateway {
     pub(super) origin: String,
     runs: Runs,
@@ -27,7 +32,7 @@ enum Runs {
     Worker { _process: Child },
 }
 
-fn is_worker() -> bool {
+pub(super) fn is_worker() -> bool {
     std::env::var("GATEWAY_REVIEW").is_ok_and(|gateway| gateway == "worker")
 }
 
@@ -69,7 +74,7 @@ impl Gateway {
         static BUILT: OnceCell<()> = OnceCell::const_new();
         let build = || async {
             let mut build = Command::new("worker-build");
-            let build = build.arg("--dev").current_dir(WORKER).output().await;
+            let build = build.arg("--dev").current_dir(fixture()).output().await;
             let build = build.expect("worker-build");
             let said = String::from_utf8_lossy(&build.stderr);
             assert!(build.status.success(), "{said}");
@@ -84,7 +89,7 @@ impl Gateway {
         });
         let mut process = Command::new("node")
             .arg("serve.mjs")
-            .current_dir(WORKER)
+            .current_dir(fixture())
             .env("GATEWAY_WORKER_BUILT", "yes")
             .env("GATEWAY_ORIGIN", &origin.origin)
             .env("LIVE_LIMITS", limits.to_string())
@@ -98,6 +103,16 @@ impl Gateway {
             origin,
             runs: Runs::Worker { _process: process },
         }
+    }
+
+    /// What a Worker's isolate took so far, in bytes.
+    pub(super) async fn memory(&self) -> u64 {
+        let all = reqwest::get(format!("{}/__coordinators", self.origin));
+        let all: Vec<Value> = all.await.unwrap().json().await.unwrap();
+        all.iter()
+            .map(|one| one["memory"].as_u64().unwrap())
+            .max()
+            .unwrap()
     }
 
     pub(super) async fn counts(&self) -> Counts {

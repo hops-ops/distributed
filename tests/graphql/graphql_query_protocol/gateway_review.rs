@@ -18,7 +18,7 @@ use tokio::task::JoinSet;
 
 mod behind;
 pub(crate) mod relay;
-use behind::{limits, Counts, Gateway};
+use behind::{is_worker, limits, Counts, Gateway};
 use relay::{difference, number, unix_time, Harm, Relay};
 
 const TENANTS: [&str; 2] = ["tenant-a", "tenant-b"];
@@ -1269,4 +1269,317 @@ pub async fn an_id_used_again_at_once_starts_complete(db: Db) {
     }
     println!("{stale} frames of the read before, {stale_differences} of them differences");
     assert_eq!(rig.engine.live_subscriber_count(), 1);
+}
+
+/// An id is free when the gateway answered a ping that came after its
+/// `complete`. Whatever is said of it from then on is of the operation that
+/// uses it next, which here is one of another document.
+pub async fn a_finished_operation_says_nothing_to_the_next_one(db: Db) {
+    const ROUNDS: u64 = 30;
+    const READS: usize = 20;
+    let mut rig = Rig::new(db, limits()).await;
+    // It takes a while to write this as JSON.
+    let large = "x".repeat(limits().frame_bytes / 4);
+    rig.note("n0", TENANTS[0], &large, "s0").await;
+    let mut peer = Peer::connect(&rig.gateway.origin, reader()).await;
+    let ids: Vec<_> = (0..READS).map(|n| format!("read {n}")).collect();
+    let (passed, mut passes) = watch::channel(());
+    rig.relay.choose(move |payload| {
+        if difference(payload).is_some() {
+            passed.send_replace(());
+        }
+        Harm::Pass
+    });
+    async fn left(peer: &mut Peer) {
+        while !peer.left.is_empty() {
+            let message = tokio::time::timeout(HUNG, peer.messages.recv()).await;
+            peer.hear(message.expect("a pong").unwrap()).await;
+        }
+    }
+    let mut wrong = Vec::new();
+    for round in 0..ROUNDS {
+        for id in &ids {
+            peer.subscribe_as(id.clone(), NOTES, false).await;
+        }
+        settle(&rig, std::slice::from_mut(&mut peer), "at first").await;
+        passes.mark_unchanged();
+        rig.note("n0", TENANTS[0], &format!("{round} {large}"), "s0")
+            .await;
+        // At the moment at which its frame may be anywhere in the gateway.
+        let passing = tokio::time::timeout(HUNG, passes.changed()).await;
+        passing.expect("a difference").unwrap();
+        tokio::time::sleep(Duration::from_millis(round)).await;
+        for id in &ids {
+            peer.reads.remove(id).unwrap();
+            peer.say(json!({"id": id, "type": "complete"})).await;
+        }
+        peer.left.extend(ids.iter().cloned());
+        peer.say(json!({"type": "ping"})).await;
+        left(&mut peer).await;
+        let shelves = json!({"query": format!("subscription {}", DOCUMENTS[2])});
+        for id in &ids {
+            peer.say(json!({"id": id, "type": "subscribe", "payload": shelves}))
+                .await;
+        }
+        let mut waits: BTreeSet<_> = ids.iter().cloned().collect();
+        while !waits.is_empty() {
+            let message = peer.message().await;
+            let data = message["payload"]["data"].as_object();
+            if !data.is_some_and(|data| data.contains_key("shelves")) {
+                let fields = data.map(|data| data.keys().cloned().collect::<Vec<_>>());
+                wrong.push((round, message["type"].clone(), fields));
+            }
+            waits.remove(message["id"].as_str().unwrap());
+        }
+        for id in &ids {
+            peer.say(json!({"id": id, "type": "complete"})).await;
+        }
+        peer.left.extend(ids.iter().cloned());
+        peer.say(json!({"type": "ping"})).await;
+        left(&mut peer).await;
+    }
+    assert!(
+        wrong.is_empty(),
+        "of {} reads, {} were sent what another operation reads: {wrong:?}",
+        ROUNDS * READS as u64,
+        wrong.len()
+    );
+}
+
+/// Sixteen ids that are left and used again all the time, mostly in one breath,
+/// while frames and credits are on their way. What each answer is called says
+/// which use of its id it is for.
+pub async fn ids_used_again_all_the_time_mix_nothing_up(db: Db) {
+    let seed = std::env::var("GATEWAY_REVIEW_SEED").map(|seed| seed.parse().unwrap());
+    let seed = seed.unwrap_or(unix_time() * 1000 + u64::from(std::process::id()) % 1000);
+    eprintln!("GATEWAY_REVIEW_SEED={seed}");
+    let steps = std::env::var("GATEWAY_REVIEW_STEPS").map_or(600, |steps| steps.parse().unwrap());
+    let mut rng = Rng::new(seed);
+    let mut rig = Rig::new(db, limits()).await;
+    let large = "x".repeat(limits().frame_bytes / 8);
+    rig.note("n0", TENANTS[0], &large, "s0").await;
+    let mut peer = Peer::connect(&rig.gateway.origin, reader()).await;
+    // Of each id: the use that is open, whether that was answered, and the
+    // last one that is over as the gateway has confirmed.
+    let mut uses = [(0_u64, false, 0_u64); 16];
+    let (mut frames, mut late, mut wrong) = (0, 0, Vec::new());
+    let mut hear = async |peer: &mut Peer, uses: &mut [(u64, bool, u64); 16], message: Value| {
+        let at = message["id"]
+            .as_str()
+            .map(|id| id.parse::<usize>().unwrap());
+        match message["type"].as_str().unwrap() {
+            "ping" => {
+                let pong = json!({"type": "pong", "payload": message["payload"]});
+                peer.say(pong).await;
+            }
+            "pong" => {
+                let over = message["payload"]["over"].as_array().unwrap();
+                let over = [0, 1].map(|at| over[at].as_u64().unwrap());
+                uses[over[0] as usize].2 = over[1];
+            }
+            "next" => {
+                let data = message["payload"]["data"].as_object().unwrap();
+                let of: u64 = data.keys().next().unwrap()[1..].parse().unwrap();
+                let (open, answered, over) = &mut uses[at.unwrap()];
+                frames += 1;
+                late += usize::from(of < *open);
+                *answered |= of == *open;
+                if of <= *over {
+                    wrong.push((at, of, *over));
+                }
+            }
+            _ => wrong.push((at, 0, 0)),
+        }
+    };
+    for step in 0..steps {
+        let at = rng.below(uses.len());
+        let (open, answered, _) = &mut uses[at];
+        if *open > 0 {
+            peer.say(json!({"id": at.to_string(), "type": "complete"}))
+                .await;
+            peer.say(json!({"type": "ping", "payload": {"over": [at, *open]}}))
+                .await;
+        }
+        (*open, *answered) = (*open + 1, false);
+        let query = format!("subscription {{ u{open}: notes {{ id text }} }}");
+        let payload = json!({"query": query});
+        peer.say(json!({"id": at.to_string(), "type": "subscribe", "payload": payload}))
+            .await;
+        if step % 10 == 0 {
+            rig.note("n0", TENANTS[0], &format!("{step} {large}"), "s0")
+                .await;
+        }
+        tokio::time::sleep(Duration::from_micros(rng.below(12_000) as u64)).await;
+        while let Ok(message) = peer.messages.try_recv() {
+            hear(&mut peer, &mut uses, message).await;
+        }
+    }
+    while uses
+        .iter()
+        .any(|(open, answered, _)| *open > 0 && !answered)
+    {
+        let message = tokio::time::timeout(HUNG, peer.messages.recv()).await;
+        let message = message.unwrap_or_else(|_| panic!("seed {seed}: not answered: {uses:?}"));
+        hear(&mut peer, &mut uses, message.unwrap()).await;
+    }
+    println!("{frames} frames, {late} of them of the use before, {wrong:?}");
+    assert!(wrong.is_empty(), "seed {seed}: {wrong:?}");
+}
+
+/// A live query of 55 KB that was open for a while, and then clients that come
+/// one after the other while nothing changes. Each has read all that it was
+/// sent, and they share one upstream: the next commit reaches them all.
+pub async fn clients_that_come_to_a_quiet_read_are_not_reset(db: Db) {
+    const CLIENTS: usize = 200;
+    let limits = LiveLimits {
+        groups: 4,
+        consumers: 1024,
+        frame_bytes: 64 << 10,
+        ..limits()
+    };
+    let mut rig = Rig::new(db, limits).await;
+    let text = "x".repeat(55_000);
+    let mut steady = Peer::connect(&rig.gateway.origin, reader()).await;
+    steady.subscribe(NOTES, false).await;
+    for n in 0..12 {
+        rig.note("n0", TENANTS[0], &format!("{n} {text}"), "s0")
+            .await;
+        settle(&rig, std::slice::from_mut(&mut steady), "steady").await;
+    }
+    // The next frame of each read of a client, or what it is told instead.
+    async fn next(peer: &mut Peer, reads: usize) -> BTreeMap<String, usize> {
+        let mut said = BTreeMap::new();
+        while said.values().sum::<usize>() < reads {
+            let message = tokio::time::timeout(HUNG, peer.messages.recv()).await;
+            let message = message.expect("a message").unwrap();
+            if message["type"] == "ping" {
+                peer.say(json!({"type": "pong", "payload": message["payload"]}))
+                    .await;
+            } else {
+                *said.entry(message["type"].to_string()).or_default() += 1;
+            }
+        }
+        said
+    }
+    let mut peers = Vec::new();
+    for _ in 0..CLIENTS / 50 {
+        let mut peer = Peer::connect(&rig.gateway.origin, reader()).await;
+        for n in 0..50 {
+            let differences = json!({"distributed": {"differences": true}});
+            let query = format!("subscription {NOTES}");
+            let payload = json!({"query": query, "extensions": differences});
+            peer.say(json!({"id": n.to_string(), "type": "subscribe", "payload": payload}))
+                .await;
+            next(&mut peer, 1).await;
+        }
+        peers.push(peer);
+    }
+    // And the last of them gave its credit.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let counts = rig.counts().await;
+    println!("{counts:?} before the commit");
+    rig.note("n0", TENANTS[0], &format!("last {text}"), "s0")
+        .await;
+    let mut said: BTreeMap<String, usize> = BTreeMap::new();
+    for peer in &mut peers {
+        for (kind, times) in next(peer, 50).await {
+            *said.entry(kind).or_default() += times;
+        }
+    }
+    let after = rig.counts().await;
+    println!("{said:?}, {after:?} after it");
+    assert_eq!(
+        (counts.0, counts.1),
+        (1, CLIENTS + 1),
+        "who shares one read"
+    );
+    assert_eq!(after.3, 0, "resets");
+}
+
+/// A Worker has 128 MiB for everything, and the configuration is refused when
+/// what live sharing holds can be above 16. A client that does not give the
+/// credit for its frame is waited for, and all of them for the same one.
+pub async fn a_frame_that_nobody_acknowledges_is_held_once(db: Db) {
+    if !is_worker() {
+        return;
+    }
+    const CLIENTS: u64 = 600;
+    let limits = LiveLimits {
+        groups: 4,
+        consumers: 1024,
+        frame_bytes: 64 << 10,
+        ..limits()
+    };
+    let mut rig = Rig::new(db, limits).await;
+    let text = "x".repeat(55_000);
+    rig.note("n0", TENANTS[0], &text, "s0").await;
+    let mut took = Vec::new();
+    for gives_credit in [true, false] {
+        let before = rig.gateway.memory().await;
+        let mut peers = Vec::new();
+        for _ in 0..CLIENTS / 50 {
+            let mut peer = Peer::connect(&rig.gateway.origin, reader()).await;
+            for _ in 0..50 {
+                peer.subscribe(NOTES, false).await;
+                // One frame at a time, or its socket holds too many.
+                let message = tokio::time::timeout(HUNG, peer.messages.recv()).await;
+                assert_eq!(message.expect("a frame").unwrap()["type"], "next");
+                let message = tokio::time::timeout(HUNG, peer.messages.recv()).await;
+                let ping = message.expect("a ping").unwrap();
+                assert_eq!(ping["type"], "ping");
+                if gives_credit {
+                    peer.hear(ping).await;
+                }
+            }
+            peers.push(peer);
+        }
+        let counts = rig.counts().await;
+        assert_eq!((counts.0, counts.1), (1, CLIENTS as usize));
+        let after = rig.gateway.memory().await;
+        println!("credit {gives_credit}: {before} bytes before, {after} after");
+        took.push(after - before);
+        drop(peers);
+        rig.reaches("nobody reads", |counts| counts.0, 0).await;
+    }
+    let budget = 16 << 20;
+    assert!(
+        took[1] < took[0] + budget,
+        "{CLIENTS} clients of one frame of {} bytes that give no credit took {} bytes",
+        text.len(),
+        took[1]
+    );
+}
+
+/// The same where the gateway has more than one thread, as it does when it is
+/// deployed: what it does for an upstream, for each of its clients and for
+/// their sockets then really happens at once.
+mod threads {
+    use super::*;
+
+    macro_rules! on_threads {
+        ($($(#[$meta:meta])* $case:ident),* $(,)?) => {
+            $($(#[$meta])*
+            #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+            async fn $case() {
+                super::$case(Db::sqlite().await).await;
+            })*
+        };
+    }
+    on_threads! {
+        every_client_holds_what_a_query_says,
+        what_does_not_fit_is_seen_by_nobody,
+        a_slow_client_reads_what_it_was_sent_and_then_starts_again,
+        a_client_that_does_not_ask_is_sent_what_the_origin_sends,
+        an_id_used_again_at_once_starts_complete,
+        an_upstream_that_never_fits_is_not_opened_for_ever,
+        what_a_difference_says_of_itself_is_checked_as_in_a_complete_frame,
+        an_upstream_opened_again_says_nothing_to_a_client_that_knows,
+        an_origin_that_ends_an_expired_upstream_resets_nobody_else,
+        a_read_above_the_limit_is_still_answered,
+        clients_that_come_to_a_quiet_read_are_not_reset,
+        #[ignore = "review finding 3"]
+        a_finished_operation_says_nothing_to_the_next_one,
+        #[ignore = "review finding 3"]
+        ids_used_again_all_the_time_mix_nothing_up,
+    }
 }
