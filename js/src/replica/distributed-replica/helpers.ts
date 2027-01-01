@@ -511,11 +511,7 @@ export function keepMemberships(
 	kept: ReadonlyMap<string, CacheIndex>
 ): BaseCacheWriter {
 	return {
-		recordClock: (key) => writer.recordClock(key),
-		writeRecord: (write) => writer.writeRecord(write),
-		tombstoneRecord: (key, revision, incarnation) =>
-			writer.tombstoneRecord(key, revision, incarnation),
-		discardRecord: (key) => writer.discardRecord(key),
+		...writer,
 		writeIndex: (write) => {
 			const index = kept.get(write.key);
 			if (index === undefined) return writer.writeIndex(write);
@@ -535,9 +531,7 @@ export function keepMemberships(
 			);
 		},
 		markIndexStale: (key, reason, revision) =>
-			!kept.has(key) && writer.markIndexStale(key, reason, revision),
-		deleteIndex: (key, revision) =>
-			!kept.has(key) && writer.deleteIndex(key, revision)
+			!kept.has(key) && writer.markIndexStale(key, reason, revision)
 	};
 }
 

@@ -317,13 +317,13 @@ class RecordEvidence {
 			tombstone: evidence.tombstone
 		};
 		const pending = this.#pendingClocks.get(recordKey);
-		if (pending !== undefined) {
-			if (!sameRecordClock(pending, incoming)) {
-				protocolInvalid('extensions.distributed.snapshot.records');
-			}
-			return true;
-		}
 		let current = this.#clocks.get(recordKey);
+		if (pending !== undefined) {
+			if (sameRecordClock(pending, incoming)) return true;
+			// A record that the result has twice, and older than the one that is there.
+			if (pending === current) return false;
+			protocolInvalid('extensions.distributed.snapshot.records');
+		}
 		const anonymous =
 			this.#pendingAnonymous.get(evidence.scopeToken) ??
 			this.#anonymous.get(evidence.scopeToken);

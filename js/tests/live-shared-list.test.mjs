@@ -38,6 +38,9 @@ const NEVER = {
 	states: { ...QUERIES.states, members: ({ id }) => !id.endsWith('2') }
 };
 
+/** `done` of a row says whether the list `open` has it. */
+const OPEN = { lists: { open: ({ done }) => done !== 'yes' } };
+
 /* What the review of #664 (js/tests/request-loops-review*.test.mjs there) expects. */
 
 test('a live query shows a new row beside another query of the list that was shown later', async () => {
@@ -186,6 +189,23 @@ test('an answer makes a list good again that was stale, with the rows of the str
 	assert.equal(page.ids('titles'), '1,2');
 	await page.scheduler.advance(MINUTE);
 	right(page, 'titles', 'states');
+});
+
+test('an answer is taken that has a row twice, and older than a frame had it', async () => {
+	const page = sharedLists(
+		{ titles: QUERIES.titles, both: { fields: ['done'], and: 'open' } },
+		{ ...OPEN, latency: (which, name) => (name === 'both' && which === 'back' ? 200 : 10) }
+	);
+	page.rows = rows('1', '2');
+	page.show('titles');
+	const both = page.show('both', false);
+	await page.scheduler.advance(SECOND);
+	void both.refresh();
+	await page.scheduler.advance(50);
+	page.commit(edit('1', { title: 'new' }));
+	await page.scheduler.advance(MINUTE);
+	assert.deepEqual(both.get().errors, []);
+	right(page, 'titles', 'both');
 });
 
 test('two live queries change a list no more often than their streams say something', async () => {
@@ -358,9 +378,6 @@ test('a query gets the lists in the rows that a live one brings', async () => {
 		right(page, 'titles', 'notes');
 	}
 });
-
-/** `done` of a row says whether the list `open` has it. */
-const OPEN = { lists: { open: ({ done }) => done !== 'yes' } };
 
 test('a live query with more than one list is right again, whatever becomes of one of them', async () => {
 	const shapes = { ...QUERIES, notes: { fields: ['notes'] } };
