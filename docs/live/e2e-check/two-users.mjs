@@ -3,6 +3,8 @@
 import { createRequire } from 'node:module';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { loginAs } from '../../../tests/e2e-ui/e2e/helpers/login.ts';
+// The client's own code for differences: `npm run build` in js/ makes it.
+import { follow } from '../../../js/dist/difference.js';
 const require = createRequire(new URL('../../../tests/e2e-ui/package.json', import.meta.url));
 const { chromium } = require('@playwright/test');
 
@@ -24,14 +26,18 @@ async function user(name) {
 	const u = { name, context, page, inits: [], chatNext: [], navigations: [], chatFetches: 0 };
 	page.on('websocket', (ws) => {
 		if (!ws.url().includes('/graphql')) return;
+		// What the page holds of each live query once it has a frame.
+		const held = new Map();
 		ws.on('framesent', ({ payload }) => {
 			try { const f = JSON.parse(payload); if (f.type === 'connection_init') u.inits.push(f.payload); } catch {}
 		});
 		ws.on('framereceived', ({ payload }) => {
 			try {
 				const f = JSON.parse(payload);
-				if (f.type === 'next' && f.payload?.data?.chat_messages)
-					u.chatNext.push({ ms: Date.now() - started, bodies: f.payload.data.chat_messages.map((m) => m.body) });
+				if (f.type !== 'next') return;
+				held.set(f.id, follow(held.get(f.id), f.payload));
+				const messages = held.get(f.id)?.payload.data?.chat_messages;
+				if (messages) u.chatNext.push({ ms: Date.now() - started, bodies: messages.map((m) => m.body) });
 			} catch {}
 		});
 	});
@@ -93,7 +99,7 @@ async function post(from, to) {
 		const seen = Date.now() - at;
 		check(u.navigations.length === before[i].nav, `${u.name} saw ${from.name}'s message live after ${seen} ms, no navigation`);
 		check(u.chatFetches === before[i].fetch, `${u.name} got it from the socket (HTTP chat queries ${before[i].fetch} -> ${u.chatFetches})`);
-		check(u.chatNext.some((f) => f.bodies.includes(body)), `${u.name}'s live frame carries the message`);
+		check(u.chatNext.some((f) => f.bodies.includes(body)), `${u.name}'s live query holds the message after a frame`);
 	}
 	await from.page.locator('.ch-msg-block', { has: from.page.locator('.ch-msg', { hasText: body }) })
 		.locator('.ch-status-footer').filter({ hasText: 'Delivered' }).waitFor({ timeout: 60_000 });

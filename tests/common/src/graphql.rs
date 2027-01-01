@@ -114,23 +114,39 @@ impl Db {
         Some(Db::Postgres(repository, std::sync::Arc::new(schema)))
     }
 
-    /// The same database as another process has it open: what is committed
-    /// there is not published here.
+    /// The same database as another process has it open, which does one thing at
+    /// a time: what is committed there is not published here.
     pub async fn elsewhere(&self) -> Self {
-        async fn reopened<DB: sqlx::Database>(pool: &sqlx::Pool<DB>) -> sqlx::Pool<DB> {
-            let database = pool.connect_options().as_ref().clone();
-            let pool = pool.options().clone().connect_with(database);
-            pool.await.expect("a second pool")
-        }
         match self {
             Db::Sqlite(repository) => {
-                Db::Sqlite(SqliteRepository::new(reopened(repository.pool()).await))
+                let pool = repository.pool();
+                let database = pool.connect_options().as_ref().clone();
+                let pool = pool.options().clone().connect_with(database).await;
+                Db::Sqlite(SqliteRepository::new(pool.expect("a second pool")))
             }
             #[cfg(feature = "postgres")]
-            Db::Postgres(repository, schema) => Db::Postgres(
-                distributed::PostgresRepository::new(reopened(repository.pool()).await),
-                schema.clone(),
-            ),
+            Db::Postgres(repository, schema) => {
+                let pool = repository.pool();
+                let database = pool.connect_options().as_ref().clone();
+                let options = pool.options().clone().max_connections(1);
+                let pool = crate::postgres::connect(options, database).await;
+                let pool = pool.expect("a second pool");
+                Db::Postgres(distributed::PostgresRepository::new(pool), schema.clone())
+            }
+        }
+    }
+
+    /// The same database with all connections open (see `postgres::opened`).
+    /// SQLite has none that a network could lose.
+    pub async fn opened(self) -> Self {
+        match self {
+            #[cfg(feature = "postgres")]
+            Db::Postgres(repository, schema) => {
+                let pool = crate::postgres::opened(repository.pool()).await;
+                let pool = pool.expect("all connections of a pool");
+                Db::Postgres(distributed::PostgresRepository::new(pool), schema)
+            }
+            sqlite => sqlite,
         }
     }
 

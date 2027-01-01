@@ -137,9 +137,8 @@ async fn postgres_literal_text() {
         return;
     };
     // Session-local table and a single connection: no retained tables changed.
-    let pool = sqlx::postgres::PgPoolOptions::new()
-        .max_connections(1)
-        .connect(&url)
+    let one = sqlx::postgres::PgPoolOptions::new().max_connections(1);
+    let pool = common::postgres::connect(one, url.parse().unwrap())
         .await
         .unwrap();
     sqlx::query(DDL).execute(&pool).await.unwrap();

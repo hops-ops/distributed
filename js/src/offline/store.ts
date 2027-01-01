@@ -1,0 +1,905 @@
+import { backoffDelay } from '../lib/backoff.js';
+import { reportUnhandledError } from '../lib/report.js';
+import { LIVE_FAILURE_RETRY_JITTER } from '../replica/distributed-replica/constants.js';
+import { refused } from '../replica/distributed-replica/helpers.js';
+import { reachableConfirmedState, sameScope } from '../replica/distributed-replica/hydration.js';
+import type { RenderedOperation } from '../replica/distributed-replica/types.js';
+import { materializeReplicaOperation } from '../replica/materialize.js';
+import {
+	replicaOffline,
+	type ReplicaOfflineHost,
+	type ReplicaOfflineTurn as Turn
+} from '../replica/offline-hook.js';
+import { runtimeRoot, type RuntimeObjectSelection } from '../replica/selection.js';
+import type { DistributedReplica, ReplicaAuthoritativeScope } from '../replica/types.js';
+import { GraphqlNetworkError } from '../request.js';
+import {
+	OfflineDatabase,
+	randomName,
+	sameEpoch,
+	sameOwner,
+	type OfflineBrowser,
+	type OfflineHead,
+	type OfflineOwner,
+	type StoredQuery
+} from './database.js';
+import { copyUnder } from './graph.js';
+import type { OfflineCopy, OfflineOffReason, OfflineOptions, OfflineState } from './index.js';
+
+/** How long the first requests of a page wait for the epoch, at most. */
+const OPENING_MS = 100;
+/** How long after a change it is saved: soon, for the page may be left. */
+const SAVE_DELAY_MS = 50;
+/** How often at most, so that a stream of changes is not written one by one. */
+const SAVE_EVERY_MS = 500;
+/** How often lifetimes are looked at: timers stand still while a device sleeps. */
+const CHECK_EVERY_MS = 60_000;
+/** When the store asks for a query that has no answer that counts. */
+const ASK_AGAIN = { baseMs: 2_000, maxMs: 60_000, jitter: LIVE_FAILURE_RETRY_JITTER };
+/**
+ * How long a turn stays that came while the page did not show its query. After that a
+ * schedule that begins anew asks no more often in all than one that had gone on.
+ */
+const TURN_KEPT_MS = 5 * ASK_AGAIN.maxMs;
+/** How long a navigation may take. A browser does not say that one came to nothing. */
+const LEAVING_MS = 30_000;
+
+/**
+ * What the disk said to this page last, and it writes as long as that is so.
+ * Only a transaction that is done changes this: it never says what will be.
+ */
+type Seen = {
+	head: OfflineHead;
+	/** This page has written. */
+	held: boolean;
+};
+
+/**
+ * When this page asked for something, and what it had seen of the disk then. The
+ * session that answers began later than that (`#see`).
+ */
+type Asked = Readonly<{ seen: Seen | undefined; at: number }>;
+
+/** Where the state that the replica is taking in comes from. */
+type Source =
+	/** An answer that names its user, to a request sent after the epoch was read. */
+	| Readonly<{ kind: 'answer'; at: number }>
+	/** One to an earlier request, or before there was a store: it may be older than a sign-out. */
+	| Readonly<{ kind: 'early' }>
+	/** It does not say whose rows it brings, as a page that the server rendered. */
+	| Readonly<{ kind: 'nameless' }>;
+
+type Watched = {
+	readonly operation: RenderedOperation;
+	readonly stop: () => void;
+	/** Its confirmed rows changed since they were saved. */
+	changed: boolean;
+	/** How many requests for it found no network since anything was answered. */
+	lost: number;
+	/** It was shown from the copy, until something else was answered. */
+	withdrawn: boolean;
+	/** The store has asked for it, and there is no use in asking again. */
+	asked: boolean;
+	/** When the store began its live stream anew, for the date of the copy. */
+	begun: number;
+};
+
+/**
+ * Keeps the copy on disk up to date, and shows it while there is no network.
+ * `index.ts` states the rules.
+ *
+ * The copy never enters the replica. It is shown under the server's rows
+ * (`graph.ts`), each field and list of it marked stale, while `replica.scope`
+ * stays what the server said. So commands wait for the server, and nothing of
+ * the copy is compared, dehydrated, saved again or sent.
+ */
+export class OfflineStore implements OfflineCopy {
+	readonly #replica: DistributedReplica;
+	readonly #browser: OfflineBrowser;
+	readonly #options: OfflineOptions;
+	readonly #name: string;
+	readonly #page = randomName();
+	readonly #models: readonly string[];
+	#host!: ReturnType<ReplicaOfflineHost[typeof replicaOffline]>;
+	#state: OfflineState = { status: 'opening', unconfirmed: false };
+	readonly #listeners = new Set<Readonly<{ run: (state: OfflineState) => void }>>();
+
+	/** The credential changed, and no server has said yet whose it is now. */
+	#nobody = false;
+	#closed = false;
+
+	#seen: Seen | undefined;
+	/** What the replica is taking in at this moment. */
+	#source: Source | undefined;
+	/** The rendered queries that may be stored, and those that wait for their turn. */
+	readonly #watched = new Map<string, Watched>();
+	/** Of the same queries, and of those that were lost, here or in a store before this. */
+	#turns = new Map<string, Turn>();
+	/**
+	 * The last answer to each query that may be stored: when it was asked for, and
+	 * whether it was given to the disk. It stays when the page leaves the query: if
+	 * it comes back soon, the replica still has the rows.
+	 */
+	readonly #answers = new Map<string, { readonly at: number; given: boolean }>();
+	/** What is shown under the server's rows, and the rights that the disk had it under. */
+	readonly #copy = new Map<
+		string,
+		Readonly<{ query: StoredQuery; rights: ReplicaAuthoritativeScope }>
+	>();
+	/** The latest time this page knows of: its clock does not go back. */
+	#now = 0;
+
+	#database: OfflineDatabase | undefined;
+	#channel: BroadcastChannel | undefined;
+	/** Database work, one after the other. */
+	#work: Promise<void> = Promise.resolve();
+	/** Lets the requests go that wait for the epoch. */
+	#opened: () => void = () => undefined;
+	/** Hear of no more answers; redirects are followed again. */
+	#unhear: () => void = () => undefined;
+	#filling = false;
+	#saveTimer: ReturnType<typeof setTimeout> | undefined;
+	#checkTimer: ReturnType<typeof setTimeout> | undefined;
+	/** Runs while the page is about to be left. */
+	#leaving: ReturnType<typeof setTimeout> | undefined;
+
+	constructor(
+		replica: DistributedReplica,
+		options: OfflineOptions,
+		browser: OfflineBrowser = globalThis
+	) {
+		this.#replica = replica;
+		this.#browser = browser;
+		this.#options = options;
+		this.#name = `distributed-offline:${options.name ?? ''}`;
+		this.#models = [...new Set(options.models)].sort();
+		if (!supported(browser)) {
+			this.#close('unsupported');
+			return;
+		}
+		const host = (replica as Partial<ReplicaOfflineHost>)[replicaOffline];
+		if (host === undefined) throw new TypeError('openOffline requires a distributed replica');
+		if (options.user === null) {
+			host(undefined).before?.replaced();
+			this.#close('no-user');
+			return;
+		}
+		this.#host = host({
+			opened: new Promise((resolve) => {
+				const waiting = browser.setTimeout(resolve, OPENING_MS);
+				this.#opened = () => {
+					browser.clearTimeout(waiting);
+					resolve();
+				};
+			}),
+			asked: (): Asked => ({ seen: this.#seen, at: this.#browser.Date.now() }),
+			rendered: (key, operation) => this.#rendered(key, operation),
+			released: (key) => this.#released(key),
+			scoped: (scope, asked) => this.#scoped(scope, asked as Asked | undefined),
+			answered: (key) => this.#answered(key),
+			admitted: (key, live) => this.#admitted(key, live),
+			failed: (error, key) => this.#failed(error, key),
+			unanswered: (error, key) => this.#unanswered(error, key),
+			waits: (key) => !this.#closed && this.#turns.get(key)?.missed === true,
+			purged: () => this.#purged(),
+			replaced: () => this.#close('replaced')
+		});
+		this.#turns = this.#host.turns;
+		this.#host.before?.replaced();
+		// Whoever heard of that may have opened a third.
+		if (this.#closed) return;
+		try {
+			this.#start();
+		} catch (error) {
+			this.#close('closed');
+			throw error;
+		}
+	}
+
+	#start(): void {
+		this.#unhear = this.#host.onAnswer(() => this.#reached());
+		// This page may have rows already: whose are they?
+		const named = this.#replica.scope?.user;
+		if (named !== undefined && named !== this.#options.user) {
+			return this.#close('user-mismatch');
+		}
+		this.#browser.addEventListener('visibilitychange', this.#visibilityChanged);
+		this.#browser.addEventListener('online', this.#online);
+		this.#browser.addEventListener('beforeunload', this.#unload);
+		this.#work = this.#open().catch((error: unknown) => this.#storageFailed(error));
+		for (const [key, operation] of this.#host.rendered) this.#rendered(key, operation);
+		// What was lost before there was a store is sent once more too.
+		this.#host.ask();
+	}
+
+	get(): OfflineState {
+		return this.#state;
+	}
+
+	subscribe(run: (state: OfflineState) => void): () => void {
+		const listener = { run };
+		this.#listeners.add(listener);
+		run(this.#state);
+		return () => {
+			this.#listeners.delete(listener);
+		};
+	}
+
+	async signOut(): Promise<void> {
+		this.#close('signed-out');
+		if (supported(this.#browser)) await this.#erase();
+	}
+
+	destroy(): void {
+		this.#save();
+		this.#close('closed');
+	}
+
+	async #open(): Promise<void> {
+		const database = await OfflineDatabase.open(
+			this.#browser,
+			this.#name,
+			this.#options.lifetimeMs,
+			() => this.#close('replaced')
+		);
+		this.#database = database;
+		if (this.#closed) return;
+		this.#channel = new this.#browser.BroadcastChannel(this.#name);
+		this.#channel.onmessage = this.#look;
+		await this.#see(database);
+		this.#opened();
+		this.#update({ status: 'on' });
+	}
+
+	/* What the replica reports. */
+
+	#rendered(key: string, operation: RenderedOperation): void {
+		if (this.#closed) return;
+		const stored = mayStore(operation, this.#models);
+		if (stored || this.#turns.has(key)) this.#askLater(key);
+		if (!stored) return;
+		this.#saveSoon();
+		if (this.#watched.has(key)) return;
+		const { artifact, variables } = operation;
+		const stop = this.#host.engine.watch(
+			(visible) => {
+				// Reading the visible rows subscribes to every row and list of the
+				// query; only what the server confirmed counts as a change.
+				materializeReplicaOperation(visible, artifact, variables);
+				const { complete, data } = this.#confirmed(operation);
+				return { complete, data };
+			},
+			() => {
+				watched.changed = true;
+				// What may not be stored is not stored with another answer either.
+				if (this.#tainted) this.#answers.delete(key);
+			}
+		);
+		const watched: Watched = {
+			operation,
+			stop,
+			changed: true,
+			lost: Number(this.#turns.get(key)!.lost),
+			withdrawn: false,
+			asked: false,
+			begun: -Infinity
+		};
+		this.#watched.set(key, watched);
+	}
+
+	/**
+	 * What the store knows of it stays until its next turn, for the page may show it
+	 * again at once: in another view, and maybe because of what the store says.
+	 */
+	#released(key: string): void {
+		if (this.#closed) return;
+		const watched = this.#watched.get(key);
+		if (watched !== undefined && this.#unsaved(key, watched)) this.#save();
+		this.#askLater(key);
+	}
+
+	#leave(key: string): void {
+		this.#watched.get(key)?.stop();
+		if (this.#watched.delete(key)) this.#prune();
+	}
+
+	/**
+	 * Only the server says whose rows these are, and whose the copy is. If that is
+	 * somebody else than the application says, the copy becomes theirs, empty,
+	 * and this page has none.
+	 */
+	#scoped(scope: ReplicaAuthoritativeScope, asked: Asked | undefined): void {
+		if (this.#closed) return;
+		const { user } = scope;
+		const counts = asked?.seen !== undefined && asked.seen === this.#seen;
+		if (user === undefined) this.#source = { kind: 'nameless' };
+		else if (counts) this.#source = { kind: 'answer', at: asked.at };
+		else this.#source = { kind: 'early' };
+		if (user !== undefined && user !== this.#options.user) {
+			if (this.#source.kind === 'answer') this.#write(this.#owner(user, scope), []);
+			return this.#close('user-mismatch');
+		}
+		if (this.#tainted) {
+			// Nobody would notice that it changes a query that is not on the screen.
+			for (const key of this.#answers.keys()) {
+				if (!this.#watched.has(key)) this.#answers.delete(key);
+			}
+		}
+		// The same user under other rights: the copy's rows may not be theirs any more.
+		this.#prune(scope);
+	}
+
+	/** Whether the replica is taking in rows that may not be stored. */
+	get #tainted(): boolean {
+		return this.#source !== undefined && this.#source.kind !== 'answer';
+	}
+
+	#answered(key: string): void {
+		if (this.#source?.kind === 'answer') {
+			this.#answers.set(key, { at: this.#source.at, given: false });
+		}
+	}
+
+	/** The replica holds what the server said. */
+	#admitted(key?: string, live?: boolean): void {
+		const source = this.#source;
+		this.#source = undefined;
+		// No store is open, but the next one need not wait for this query.
+		if (this.#closed && key !== undefined && !live) this.#turns.delete(key);
+		const { scope } = this.#replica;
+		if (this.#closed || source === undefined || scope === undefined) return;
+		const watched = key === undefined ? undefined : this.#watched.get(key);
+		if (watched !== undefined) {
+			watched.withdrawn = false;
+			// A server that names nobody would not do so if it were asked once more.
+			watched.asked = source.kind === 'nameless';
+		}
+		const turn = key === undefined ? undefined : this.#turns.get(key);
+		if (turn !== undefined) {
+			turn.missed = false;
+			// A stream may answer while every request is lost, and an answer that does
+			// not count has the store ask once more.
+			if (!live && !this.#owed(key!)) turn.pause = 1;
+		}
+		if (source.kind === 'answer') {
+			this.#nobody = false;
+			this.#write(this.#owner(this.#options.user!, scope), []);
+		}
+		this.#update({ unconfirmed: false });
+		this.#saveSoon();
+		this.#askAllLater();
+	}
+
+	/**
+	 * There is a network. So nothing of the copy stays on the screen, not even for
+	 * the queries that have no answer yet: each of them is asked for in its turn.
+	 */
+	#reached(): void {
+		if (this.#closed) return;
+		for (const watched of this.#watched.values()) watched.lost = 0;
+		for (const turn of this.#turns.values()) turn.lost = false;
+		for (const key of this.#copy.keys()) this.#watched.get(key)!.withdrawn = true;
+		this.#drop();
+	}
+
+	/**
+	 * Not reaching the server says nothing about the copy; being refused does. And
+	 * what is neither, as when the application gives up on a request, or the browser
+	 * takes it back, says nothing of the server or the network: what is on the
+	 * screen stays as it is.
+	 */
+	#unanswered(error: unknown, key: string): void {
+		if (this.#closed) return;
+		this.#askLater(key, true);
+		const watched = this.#watched.get(key);
+		if (watched === undefined) return;
+		watched.asked = false;
+		if (!(error instanceof GraphqlNetworkError) || this.#leaving !== undefined) return;
+		watched.lost += 1;
+		this.#turns.get(key)!.lost = watched.lost > Number(watched.withdrawn);
+		this.#fill();
+	}
+
+	#failed(error: unknown, key?: string): void {
+		if (this.#closed) return;
+		const watched = key === undefined ? undefined : this.#watched.get(key);
+		if (watched !== undefined) {
+			watched.asked = false;
+			this.#askLater(key!);
+		}
+		if (!refused(error)) return;
+		this.#close('refused');
+		// A failure is in the state.
+		this.#erase(this.#options.user!).catch(() => undefined);
+	}
+
+	/** Until a server answers, nobody knows whose the new credential is. */
+	#purged(): void {
+		this.#nobody = true;
+		// To another session these are other questions.
+		const turns = [...this.#turns];
+		this.#turns.clear();
+		for (const [key, turn] of turns) this.#endTurn(key, turn);
+		this.#forget();
+	}
+
+	/** Nothing that this page was told so far counts any more. */
+	#forget(): void {
+		this.#answers.clear();
+		this.#drop();
+	}
+
+	/* What is on the disk. */
+
+	#owner(user: string, scope: ReplicaAuthoritativeScope): OfflineOwner {
+		// Of an answer only what makes the scope, and not its rows.
+		const { protocolVersion, schemaHash, authorizationGeneration, cacheScope } = scope;
+		return {
+			user,
+			models: this.#models,
+			scope: { protocolVersion, schemaHash, authorizationGeneration, cacheScope }
+		};
+	}
+
+	/**
+	 * Read the epoch. If it is another than this page knows, somebody signed out,
+	 * and then this page ends here, or the copy changed hands. Then too, if it had
+	 * written; else it begins anew, and its next answer decides.
+	 *
+	 * Only a session that begins after this may do so. A request is of the one that
+	 * there is when it is sent, but a socket stays the one it was opened in.
+	 */
+	async #see(database: OfflineDatabase): Promise<void> {
+		const { head, expired } = await database.look();
+		if (this.#closed) return;
+		if (expired && head.owner?.user === this.#options.user) this.#update({ reason: 'expired' });
+		if (this.#seen !== undefined) {
+			const { head: known, held } = this.#seen;
+			if (sameEpoch(head, known)) return;
+			if (held || head.id !== known.id || head.erased > known.count) return this.#close('replaced');
+		}
+		this.#seen = { head, held: false };
+		this.#forget();
+		this.#host.reconnect();
+		this.#fill();
+		this.#askAllLater();
+	}
+
+	readonly #look = (): void => this.#run((database) => this.#see(database));
+
+	/** Save queries, or none, in the copy, which is `owner`'s from then on. */
+	#write(owner: OfflineOwner, entries: Parameters<OfflineDatabase['write']>[2]): void {
+		const seen = this.#seen!;
+		this.#run(async (database) => {
+			const held = seen.head.owner;
+			if (entries.length === 0 && held !== undefined && sameOwner(held, owner)) return;
+			const written = await database.write(seen.head, owner, entries);
+			if (written === undefined) return this.#see(database);
+			const { head, dropped } = written;
+			if (!sameEpoch(head, seen.head)) this.#channel?.postMessage('look');
+			seen.head = head;
+			seen.held = true;
+			if (dropped !== undefined) this.#update({ reason: dropped });
+		});
+	}
+
+	/* From disk to the screen. */
+
+	/**
+	 * Show what is stored of the queries that lack it, if the copy is this user's.
+	 * That is what the transaction that read the rows says, and what the page knows
+	 * once it has them: nothing that either was before decides.
+	 */
+	#fill(): void {
+		if (this.#filling) return;
+		this.#filling = true;
+		this.#run(async (database) => {
+			this.#filling = false;
+			const wanted = [...this.#watched].filter(
+				([key, watched]) => !this.#copy.has(key) && this.#lacks(watched)
+			);
+			if (wanted.length === 0) return;
+			const { head, queries } = await database.read(wanted.map(([key]) => key));
+			if (this.#closed) return;
+			if (!sameEpoch(head, this.#seen!.head)) return this.#see(database);
+			const owner = head!.owner;
+			// Without an answer it is the application's word who this user is.
+			if (owner?.user !== this.#options.user) return;
+			const { schemaHash } = wanted[0]![1].operation.artifact.protocol;
+			if (owner!.scope.schemaHash !== schemaHash) {
+				// A deployment changed the schema, and with it what every stored row
+				// and list means: nothing is shown under a contract it was not
+				// stored for.
+				return this.#update({ reason: 'schema-changed' });
+			}
+			const shown = this.#copy.size;
+			for (const query of queries) {
+				const watched = this.#watched.get(query.key);
+				if (watched === undefined || !this.#mayShow(watched, owner!.scope)) continue;
+				this.#copy.set(query.key, { query, rights: owner!.scope });
+			}
+			this.#expire(this.#copy.size > shown);
+		});
+	}
+
+	/**
+	 * Whether there is nothing better than the copy: no network, and not all of the
+	 * query from before. Never after the credential changed, until an answer that
+	 * counts has named its user.
+	 *
+	 * Whether there is a network each query finds out for itself. One whose copy an
+	 * answer took away has to be lost twice in a row, with no answer in between, or
+	 * the copy would come and go where some requests are lost and others answered.
+	 */
+	#lacks({ operation, lost, withdrawn }: Watched): boolean {
+		return lost > Number(withdrawn) && !this.#nobody && !this.#whole(operation);
+	}
+
+	/** Once a server has told the rights of this user, only what was stored under them. */
+	#mayShow(watched: Watched, rights: ReplicaAuthoritativeScope, told = this.#replica.scope): boolean {
+		return this.#lacks(watched) && (told === undefined || sameScope(told, rights));
+	}
+
+	/** Whether the server has given this page all of it: nothing of the copy is needed. */
+	#whole(operation: RenderedOperation): boolean {
+		return this.#confirmed(operation).complete;
+	}
+
+	/** What the server itself has given this page of a query. */
+	#confirmed({ artifact, variables }: RenderedOperation) {
+		return this.#host.engine.readConfirmed((reader) =>
+			materializeReplicaOperation(reader, artifact, variables)
+		);
+	}
+
+	/** Show `#copy`, all of it and nothing else. */
+	#show(): void {
+		const { engine } = this.#host;
+		// The rows are marked before they are shown, and until they are gone.
+		if (this.#copy.size === 0) {
+			this.#browser.clearTimeout(this.#checkTimer);
+			engine.setUnderlay(undefined);
+			return this.#update({ unconfirmed: false });
+		}
+		this.#update({ unconfirmed: this.#replica.scope === undefined });
+		engine.setUnderlay(copyUnder([...this.#copy.values()].map(({ query }) => query)));
+	}
+
+	#drop(): void {
+		if (this.#copy.size === 0) return;
+		this.#copy.clear();
+		this.#show();
+	}
+
+	/** Take off the screen what may not be shown any more, now that a server `told` this. */
+	#prune(told = this.#replica.scope): void {
+		const shown = this.#copy.size;
+		for (const [key, { rights }] of this.#copy) {
+			const watched = this.#watched.get(key);
+			if (watched === undefined || !this.#mayShow(watched, rights, told)) this.#copy.delete(key);
+		}
+		if (this.#copy.size < shown) this.#show();
+	}
+
+	/** Take what is past its lifetime off the screen, and look again in time. */
+	#expire(added = false): void {
+		this.#browser.clearTimeout(this.#checkTimer);
+		this.#now = Math.max(this.#now, this.#browser.Date.now());
+		let ended = false;
+		let due = this.#now + CHECK_EVERY_MS;
+		for (const [key, { query }] of this.#copy) {
+			const ends = query.confirmedAt + this.#options.lifetimeMs;
+			if (ends <= this.#now) ended = this.#copy.delete(key);
+			else due = Math.min(due, ends);
+		}
+		if (added || ended) this.#show();
+		if (ended) {
+			this.#update({ reason: 'expired' });
+			this.#look();
+		}
+		if (this.#copy.size === 0) return;
+		this.#checkTimer = this.#browser.setTimeout(() => {
+			// So much time has passed, also if the clock was set back meanwhile.
+			this.#now = Math.max(this.#now, due);
+			this.#expire();
+		}, due - this.#now);
+	}
+
+	/* From the screen to disk. */
+
+	/** What changes once the page has left a query, its user has not seen. */
+	#unsaved(key: string, { changed }: Watched): boolean {
+		const answer = this.#answers.get(key);
+		return this.#host.rendered.has(key) && answer !== undefined && (changed || !answer.given);
+	}
+
+	#saveSoon(): void {
+		if (this.#closed) return;
+		this.#saveTimer ??= this.#browser.setTimeout(this.#save, SAVE_DELAY_MS);
+	}
+
+	/**
+	 * Save the queries whose own answer this page got, dated by that answer. A row
+	 * of theirs that another answer or a command changed is saved too, and leaves
+	 * the date as it is.
+	 */
+	readonly #save = (): void => {
+		this.#browser.clearTimeout(this.#saveTimer);
+		this.#saveTimer = undefined;
+		const unsaved = [...this.#watched].filter(([key, watched]) => this.#unsaved(key, watched));
+		const { scope } = this.#replica;
+		if (unsaved.length === 0 || scope === undefined) return;
+		this.#saveTimer = this.#browser.setTimeout(this.#save, SAVE_EVERY_MS);
+		const cache = this.#host.engine.extract();
+		const entries = [];
+		for (const [key, watched] of unsaved) {
+			const answer = this.#answers.get(key)!;
+			const fresh = !answer.given;
+			watched.changed = false;
+			answer.given = true;
+			if (!this.#whole(watched.operation)) continue;
+			const query = {
+				key,
+				page: this.#page,
+				confirmedAt: answer.at,
+				cache: reachableConfirmedState(cache, new Map([[key, watched.operation]]), () => undefined)
+					.cache
+			};
+			entries.push({ query, fresh });
+		}
+		if (entries.length > 0) this.#write(this.#owner(this.#options.user!, scope), entries);
+	};
+
+	/* The page and its end. */
+
+	readonly #visibilityChanged = (): void => {
+		// A page may end without another event than this one.
+		this.#save();
+		// One that was frozen heard nothing, and its timers stood still.
+		this.#expire();
+		this.#look();
+	};
+
+	/**
+	 * A navigation begins. WebKit rejects every request from now on as if there were
+	 * no network, new ones too, until the next page is there or none comes.
+	 */
+	readonly #unload = (): void => {
+		this.#browser.clearTimeout(this.#leaving);
+		this.#leaving = this.#browser.setTimeout(() => (this.#leaving = undefined), LEAVING_MS);
+	};
+
+	/**
+	 * Ask for a query, if it got no answer, whether the copy has it or not, or if
+	 * one is `#owed`: only live queries ask again by themselves. `pause` is the one that
+	 * follows. After a turn with nothing to ask for, and no answer to come, the next
+	 * schedule begins anew.
+	 *
+	 * If the page has left the query, the turn is for when it shows it again, and that
+	 * may be soon, because the copy goes now: so a page that comes and goes with the
+	 * copy asks no more often than one that stays.
+	 */
+	#take(key: string, turn: Turn, pause = turn.pause + 1): void {
+		const { rendered, ask } = this.#host;
+		const operation = rendered.get(key);
+		this.#endTurn(key, turn);
+		if (operation === undefined) return this.#forgetTurns();
+		turn.due = undefined;
+		const watched = this.#watched.get(key);
+		const owed = this.#owed(key);
+		if (!owed && !turn.missed) {
+			if (!watched?.asked) turn.pause = 1;
+			return;
+		}
+		turn.pause = pause;
+		if (turn.missed) this.#askLater(key);
+		// A stream goes on answering to the request that opened it, so only another
+		// one renews the date of the copy. Once is enough, whatever becomes of its frames.
+		const anew = owed && watched!.begun <= this.#recent;
+		if (owed) watched!.asked = true;
+		if (anew) watched!.begun = this.#browser.Date.now();
+		ask(key, anew ? 'anew' : this.#whole(operation) ? 'quietly' : undefined);
+	}
+
+	/** Of the queries that the page has left, what has waited for it long enough. */
+	#forgetTurns(): void {
+		const now = this.#browser.Date.now();
+		for (const [key, { missed, due, timer }] of this.#turns) {
+			if (timer !== undefined || this.#host.rendered.has(key)) continue;
+			if (!missed || due! + TURN_KEPT_MS <= now) this.#turns.delete(key);
+		}
+	}
+
+	/**
+	 * Whether a query is on the screen without an answer that may be stored: the
+	 * server rendered it, its rows came with other queries, or the store was opened
+	 * later. So too if that answer was asked for half a lifetime ago, as on a page
+	 * with a live query that is open for days. The page itself needs none of these,
+	 * so it does not hear of them.
+	 */
+	#owed(key: string): boolean {
+		const watched = this.#watched.get(key);
+		return (
+			watched !== undefined &&
+			!watched.asked &&
+			this.#seen !== undefined &&
+			(this.#answers.get(key)?.at ?? -Infinity) <= this.#recent &&
+			this.#whole(watched.operation)
+		);
+	}
+
+	/** What was asked for up to then has to be asked for again. */
+	get #recent(): number {
+		return this.#browser.Date.now() - this.#options.lifetimeMs / 2;
+	}
+
+	/** Every schedule begins again, with a turn now: the network may take a moment. */
+	readonly #online = (): void => {
+		for (const [key, turn] of [...this.#turns]) {
+			this.#take(key, turn, 1);
+			if (!this.#host.rendered.has(key)) this.#turns.delete(key);
+		}
+	};
+
+	/**
+	 * Give a query its next turn, if it waits for none. A `missed` one is asked for
+	 * in its turns, and at no other time (`waits`), until the server has answered
+	 * this very query: whatever else is answered or lost, and whatever is on the
+	 * screen.
+	 */
+	#askLater(key: string, missed = false): void {
+		let turn = this.#turns.get(key);
+		if (turn === undefined) {
+			turn = { missed: false, pause: 1, due: undefined, timer: undefined, lost: false };
+			this.#turns.set(key, turn);
+		}
+		if (missed && !turn.missed) {
+			this.#browser.clearTimeout(turn.timer);
+			Object.assign(turn, { missed, due: undefined, timer: undefined });
+		}
+		if (turn.timer !== undefined) return;
+		const now = this.#browser.Date.now();
+		turn.due ??= now + backoffDelay(turn.pause, { ...ASK_AGAIN, random: this.#host.random });
+		// No longer than the longest pause, should the clock have been set back.
+		const pause = Math.min(Math.max(turn.due - now, 0), ASK_AGAIN.maxMs);
+		turn.timer = this.#browser.setTimeout(() => this.#take(key, turn), pause);
+	}
+
+	#askAllLater(): void {
+		for (const key of this.#watched.keys()) this.#askLater(key);
+	}
+
+	/** What is known of a query that the page has left waits for its turn, and ends with it. */
+	#endTurn(key: string, turn: Turn): void {
+		this.#browser.clearTimeout(turn.timer);
+		turn.timer = undefined;
+		if (!this.#host.rendered.has(key)) this.#leave(key);
+	}
+
+	/** Queue database work; nothing runs if the database could not be opened. */
+	#run(work: (database: OfflineDatabase) => Promise<void>): void {
+		this.#work = this.#work
+			.then(() => (this.#database === undefined ? undefined : work(this.#database)))
+			.catch((error: unknown) => this.#storageFailed(error));
+	}
+
+	/** The copy stays as it is, until its lifetime ends. */
+	#storageFailed(error: unknown): void {
+		this.#close('storage-failed', error);
+	}
+
+	/** Stop for good: nothing of the copy stays on the screen. */
+	#close(reason: OfflineOffReason, error?: unknown): void {
+		if (this.#closed) return;
+		this.#closed = true;
+		this.#unhear();
+		this.#opened();
+		this.#browser.clearTimeout(this.#saveTimer);
+		this.#browser.clearTimeout(this.#leaving);
+		const ended = reason === 'signed-out' || reason === 'refused' || reason === 'user-mismatch';
+		for (const [key, turn] of this.#turns) {
+			this.#browser.clearTimeout(turn.timer);
+			turn.timer = undefined;
+			// To another session these are other questions.
+			if (ended || !turn.missed) this.#turns.delete(key);
+		}
+		// A store that is opened now, and not later, shows the copy where this one did.
+		queueMicrotask(() => {
+			for (const turn of this.#turns.values()) turn.lost = false;
+		});
+		this.#browser.removeEventListener?.('visibilitychange', this.#visibilityChanged);
+		this.#browser.removeEventListener?.('online', this.#online);
+		this.#browser.removeEventListener?.('beforeunload', this.#unload);
+		for (const { stop } of this.#watched.values()) stop();
+		this.#watched.clear();
+		this.#drop();
+		this.#state = { status: 'off', unconfirmed: false, reason, ...(error === undefined ? {} : { error }) };
+		this.#notify();
+		this.#work = this.#work.then(() => {
+			this.#channel?.close();
+			this.#database?.close();
+		});
+	}
+
+	/**
+	 * Delete the copy (`OfflineDatabase.erase`) and tell the other tabs. What
+	 * this store still has under way finds another epoch. If the database does not
+	 * open, for a later version of the application has it, all of it is deleted,
+	 * but not for a `user`: nobody can say whose the copy is.
+	 */
+	async #erase(user?: string): Promise<void> {
+		try {
+			const database = await OfflineDatabase.open(
+				this.#browser,
+				this.#name,
+				this.#options.lifetimeMs,
+				() => undefined
+			).catch((error: unknown) => {
+				if (user !== undefined) throw error;
+				return OfflineDatabase.delete(this.#browser, this.#name);
+			});
+			try {
+				await database?.erase(user);
+			} finally {
+				database?.close();
+			}
+			const channel = new this.#browser.BroadcastChannel(this.#name);
+			channel.postMessage('look');
+			channel.close();
+		} catch (error) {
+			// The copy may still be there: the application must know.
+			this.#state = { ...this.#state, error };
+			this.#notify();
+			throw error;
+		}
+	}
+
+	#update(change: Partial<OfflineState>): void {
+		if (this.#closed) return;
+		const next = { ...this.#state, ...change };
+		if (
+			next.status === this.#state.status &&
+			next.unconfirmed === this.#state.unconfirmed &&
+			next.reason === this.#state.reason
+		) return;
+		this.#state = next;
+		this.#notify();
+	}
+
+	#notify(): void {
+		for (const { run } of [...this.#listeners]) {
+			try {
+				run(this.#state);
+			} catch (error) {
+				reportUnhandledError(new AggregateError([error], 'offline state observer failed'));
+			}
+		}
+	}
+}
+
+function supported(browser: OfflineBrowser): boolean {
+	try {
+		return (
+			browser.indexedDB !== undefined &&
+			browser.indexedDB !== null &&
+			browser.BroadcastChannel !== undefined
+		);
+	} catch {
+		// Reading `indexedDB` throws where the browser denies storage.
+		return false;
+	}
+}
+
+/**
+ * A query is stored only when every table it reads, at any depth, is opted in.
+ * Leaving out a nested part instead would later show it as empty.
+ */
+function mayStore({ artifact }: RenderedOperation, models: readonly string[]): boolean {
+	const allowed = (dependencies: readonly string[], selection: RuntimeObjectSelection): boolean =>
+		dependencies.length > 0 &&
+		dependencies.every((table) => models.includes(table)) &&
+		selection.members.every(
+			(member) => member.kind === 'scalar' || allowed(member.dependencies, member.selection)
+		);
+	return artifact.roots.map(runtimeRoot).every((root) => allowed(root.dependencies, root.selection));
+}

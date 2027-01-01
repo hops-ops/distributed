@@ -573,7 +573,7 @@ fn now() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gateway::{Binding, GatewayConfig, Route, RoutePath};
+    use crate::gateway::{delivery::LiveLimits, Binding, GatewayConfig, Route, RoutePath};
 
     fn zones(origin: &str) -> Gateway {
         GatewayConfig {
@@ -604,5 +604,37 @@ mod tests {
             mount(zones("https://app.test/")).is_err(),
             "a zone host cannot be the gateway itself"
         );
+    }
+
+    /// Of a group `queue_frames` and 4 more can be there at once, each of them
+    /// twice. The numbers are those of `docs/gateway/worker.md`.
+    #[test]
+    fn live_sharing_reserves_all_that_its_frames_can_hold() {
+        for (frame_bytes, queue_frames, most) in [
+            (64 << 10, 12, 8),
+            (64 << 10, 16, 6),
+            (1 << 20, 4, 1),
+            (1 << 20, 8, 0),
+        ] {
+            let validate = |groups| {
+                let live = LiveLimits {
+                    groups,
+                    queue_frames,
+                    history_frames: 4,
+                    frame_bytes,
+                    ..Default::default()
+                };
+                let options = WorkerDeliveryOptions {
+                    live: Some(live),
+                    ..Default::default()
+                };
+                options.validate()
+            };
+            assert!(most == 0 || validate(most).is_ok());
+            let refused = validate(most + 1).unwrap_err().to_string();
+            for setting in ["groups", "queue_frames", "frame_bytes"] {
+                assert!(refused.contains(setting), "{refused}");
+            }
+        }
     }
 }

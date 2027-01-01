@@ -106,7 +106,7 @@ struct Shared {
     gateway: Server,
     /// Between the gateway and a remote origin.
     link: Option<Link>,
-    _origin: Server,
+    origin: Server,
 }
 
 impl Shared {
@@ -210,7 +210,7 @@ impl Shared {
             delivery,
             gateway,
             link,
-            _origin: origin,
+            origin,
         }
     }
 
@@ -497,7 +497,11 @@ struct Reader {
 
 impl Reader {
     async fn join(shared: &Shared, differences: bool) -> Self {
-        let mut client = Client::connect(&shared.gateway.origin).await;
+        Self::at(&shared.gateway, differences).await
+    }
+
+    async fn at(server: &Server, differences: bool) -> Self {
+        let mut client = Client::connect(&server.origin).await;
         client.send(subscription("read", differences)).await;
         Self {
             client,
@@ -572,6 +576,45 @@ async fn clients_with_and_without_differences_share_one_upstream(db: Db, remote:
         assert!(held.iter().all(|shown| *shown == held[0]), "{held:?}");
     }
     assert_eq!(shared.delivery.live_counts().3, 0, "nobody was reset");
+}
+
+pub async fn a_difference_names_nobody_and_what_it_makes_names_the_user_embedded(db: Db) {
+    a_difference_names_nobody_and_what_it_makes_names_the_user(db, false).await;
+}
+
+pub async fn a_difference_names_nobody_and_what_it_makes_names_the_user_remote(db: Db) {
+    a_difference_names_nobody_and_what_it_makes_names_the_user(db, true).await;
+}
+
+/// A client that keeps rows has to know whose each frame is, and refuses a
+/// difference that says more than what changed. Everybody on a subscription is
+/// whom its first frame, which is complete, names.
+async fn a_difference_names_nobody_and_what_it_makes_names_the_user(db: Db, remote: bool) {
+    let shared = Shared::new(db, remote).await;
+    let mut readers = vec![
+        Reader::at(&shared.origin, true).await,
+        Reader::join(&shared, true).await,
+        Reader::join(&shared, false).await,
+    ];
+    for reader in &mut readers {
+        let sent = reader.next("causal row").await;
+        assert_eq!(distributed_envelope(&sent)["user"], "alice", "{sent}");
+    }
+    for sequence in 2..=5 {
+        let title = format!("row {sequence}");
+        shared.commit(sequence, &title).await;
+        for reader in &mut readers {
+            let sent = reader.next(&title).await;
+            if reader.differences {
+                let says = distributed_envelope(&sent).as_object().unwrap();
+                assert_eq!(says.len(), 2, "{sent}");
+                assert!(says.contains_key("protocolVersion") && says.contains_key("difference"));
+            }
+            let shown = reader.shown.as_ref().unwrap();
+            assert_eq!(distributed_envelope(shown)["user"], "alice", "{shown}");
+        }
+    }
+    shared.assert_never_reset();
 }
 
 /// A client that stops reading fills its queue. Its shared read goes on for

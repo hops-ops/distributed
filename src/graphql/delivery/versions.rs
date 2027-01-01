@@ -619,11 +619,9 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires owned gateway-postgres primary; run tests/gateway-postgres/run.py"]
     async fn postgres_transactional_coverage_and_snapshot_race() {
-        let pool = sqlx::postgres::PgPoolOptions::new()
-            .max_connections(3)
-            .connect(
-                &std::env::var("GATEWAY_TEST_PRIMARY_URL").expect("run gateway-postgres fixture"),
-            )
+        let url = std::env::var("GATEWAY_TEST_PRIMARY_URL").expect("run gateway-postgres fixture");
+        let three = sqlx::postgres::PgPoolOptions::new().max_connections(3);
+        let pool = common::postgres::connect(three, url.parse().unwrap())
             .await
             .unwrap();
         let (adapter, store, tables) = exercise!(

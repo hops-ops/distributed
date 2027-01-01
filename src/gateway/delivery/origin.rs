@@ -84,6 +84,14 @@ pub fn verdict(
     }
 }
 
+/// The origin's own answer to a live query that it refused. `None` is no answer
+/// of the origin's: it is gone, perhaps for a moment, and its client is to come
+/// back.
+pub fn refusal(status: u16, body: &[u8]) -> Option<Value> {
+    let answer: Value = serde_json::from_slice(body).ok()?;
+    (status < 500 && answer["errors"].is_array()).then_some(answer)
+}
+
 impl OriginAdmission {
     /// A fill's revalidation must answer for the same scope and operation
     /// as the admission it started under.
@@ -118,6 +126,23 @@ mod tests {
         let mut bare = json!({"query":"{a}"});
         mark(&mut bare, "validate");
         assert_eq!(bare["extensions"]["gatewayDelivery"]["action"], "validate");
+    }
+
+    #[test]
+    fn only_an_answer_of_the_origin_refuses_a_live_query() {
+        let refused = r#"{"errors":[{"message":"unauthorized"}]}"#;
+        for status in [200, 401] {
+            let answer = refusal(status, refused.as_bytes());
+            assert_eq!(answer, serde_json::from_str(refused).unwrap());
+        }
+        for (status, body) in [
+            (502, "<html>"),
+            (504, ""),
+            (503, refused),
+            (429, r#"{"message":"later"}"#),
+        ] {
+            assert_eq!(refusal(status, body.as_bytes()), None, "{status} {body}");
+        }
     }
 
     #[test]

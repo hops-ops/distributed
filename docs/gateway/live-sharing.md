@@ -16,11 +16,17 @@ acknowledgement. It owns no subscription and closes before operation coordinatio
 Thus 100 clients incur 100 admissions and handshake costs but can share one steady
 upstream subscription and producer. HTTP control requests do not execute result SQL.
 
+Sharing needs more than an answer does: the origin reads the versions of the tables
+that the read depends on. When it cannot, as when it loses its connection to the
+database in that moment, the consumer is not refused: it has an upstream of its own
+until it subscribes again, and gets what it would get without sharing. The origin
+logs the error.
+
 Groups bind the exact document, variables, origin subject/cache scope, policy,
 schema and protocol. Each consumer keeps its own transport ID, expiry, queue and
 freshness requirements. Different resume cursors start independent replay. Handoff
 requires the same operation plus an exact resumable, comparable cursor vector and
-matching data; the consumer's replay frames remain queued before future shared
+matching data and errors; the consumer's replay frames remain queued before future shared
 frames. Unknown cursors keep independent streams. Equal data alone never proves
 cursor equality. Duplicate suppression compares the whole data and protocol envelope,
 so new confirmation evidence is delivered even when values are unchanged.
@@ -41,26 +47,30 @@ If a slow consumer cannot preserve all evidence within its queue, it receives
 latest-value replacement silently discards confirmation proof. Group deadline,
 upstream loss and incomplete/invalid origin envelopes also require recovery.
 An origin failure frame (an error-only live execution result) carries no evidence
-and is not fanned out; the group's consumers receive `LIVE_RESET_REQUIRED`.
+and is not fanned out; the group's consumers receive `LIVE_RESET_REQUIRED`. An answer
+in which a field failed has data as well: every consumer gets it with its `errors`, and
+the live query goes on. It is never a snapshot or a coalesced answer to a query.
 
 An answer above `LiveLimits::frame_bytes` is not shared. If the first answer of a
-group is, the native gateway gives each of its clients an upstream of its own, as it
-does when it has no room for another group. If the answer grows above the limit
-later, the clients receive `LIVE_RESET_REQUIRED` once, and have their own upstreams
-when they subscribe again. The Worker gateway resets them each time.
+group is, the gateway gives each of its clients an upstream of its own, as it does
+when it has no room for another group. If the answer grows above the limit later, the
+clients receive `LIVE_RESET_REQUIRED` once, and have their own upstreams when they
+subscribe again. The same happens to an answer that the Worker gateway has
+[no room](worker.md#optional-coordination) for.
 
 ## Differences
 
 A client that asked for [differences](../live-query-delivery.md#differences) shares
 one upstream with those that did not: what it asked for is not part of what it
-reads. The native gateway asks the origin for differences whoever joins, and holds
+reads. The gateway asks the origin for differences whoever joins, and holds
 the complete answer that they make. Per frame it sends a client
 
 - all of the answer, if the client did not ask for differences;
 - the origin's difference, if the last frame that the client was sent is the one
   before it in this shared read;
 - all of the answer otherwise: its first frame, the first one after it moved here
-  from a replay of its own, and one that the origin itself sent complete.
+  from a replay of its own, and one that the origin itself sent complete, as it does
+  an answer with errors and the one after it.
 
 The gateway finds no differences itself, and skips no frame: a client whose queue
 is full is reset, as above, and starts with a complete frame when it subscribes
@@ -83,9 +93,6 @@ clients receive `LIVE_RESET_REQUIRED`.
 What an upstream that was opened again says first is no news to a client that holds
 it already, and is not sent.
 
-The Worker gateway asks the origin for complete frames and sends those to everyone,
-without a number.
-
 ## Quiet and lost connections
 
 A quiet group stays open however long it is quiet. The gateway pings each client
@@ -104,6 +111,9 @@ What a consumer is told when its shared read ends:
 | completes | `complete` | stop: the read is over |
 | cannot be reached when the consumer subscribes | `error` `LIVE_RESET_REQUIRED` | subscribe again |
 | refuses the operation | the origin's answer, then `complete` | show the refusal |
+
+A refusal is an answer below status 500 with GraphQL `errors`. Any other, such as the
+502 page of a load balancer, means that the origin cannot be reached.
 
 The gateway opens an upstream again by itself only after a difference that does not
 fit, as above, and when the credential that it was opened with expires. An upstream

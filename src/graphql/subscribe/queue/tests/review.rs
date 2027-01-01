@@ -75,11 +75,11 @@ async fn reads_that_time_out_hold_the_workers_twice_as_long() {
     const STATEMENTS: [&str; 8] = ["a", "b", "c", "d", "e", "f", "g", "h"];
     let doomed = (1..).zip(STATEMENTS);
     let doomed = doomed.map(|(number, statement)| setup.queue(Reason::Other, number, statement));
-    let doomed: Vec<_> = doomed.map(|read| tokio::spawn(read.finish(None))).collect();
+    let doomed: Vec<_> = doomed.map(|read| tokio::spawn(read.finish())).collect();
     setup.taken().await;
     let started = Instant::now();
     let refresh = setup.queue(Reason::Refresh, 100, "refresh");
-    assert!(refresh.finish(None).await.result.is_ok());
+    assert!(refresh.finish().await.result.is_ok());
     let waited = started.elapsed();
     for doomed in doomed {
         let doomed = tokio::time::timeout(TIMEOUT * 100, doomed).await;

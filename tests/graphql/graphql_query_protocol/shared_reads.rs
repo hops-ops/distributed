@@ -85,6 +85,38 @@ pub async fn a_shared_read_gives_everyone_tokens_of_their_own(db: Db) {
     }
 }
 
+/// A client that keeps rows (`js/src/offline`) stores them for the user whom the
+/// answer names, so a shared one names to each subscriber nobody but themselves.
+pub async fn a_shared_read_names_to_everyone_only_themselves(db: Db) {
+    let ProtocolFixture {
+        repository,
+        bus,
+        engine,
+    } = &protocol_fixture_with_retention(db, 10).await;
+    let mut streams = Vec::new();
+    for user in [Some("ada"), None, Some("bob"), Some("ada")] {
+        let mut session = user_session();
+        if let Some(user) = user {
+            session.set("x-user-id", user);
+        }
+        let mut stream = engine.execute_stream(&session, Request::new(LIVE_SUBSCRIPTION));
+        let frame = next_wire_frame(&mut stream).await;
+        assert_eq!(named(&frame), user, "{frame}");
+        streams.push((user, stream));
+    }
+    assert_eq!(engine.live_producer_count(), 1, "one read for all");
+    project_item(repository, bus, 2, "causal row 2").await;
+    for (user, stream) in &mut streams {
+        let frame = next_wire_frame(stream).await;
+        assert_live_frame(&frame, "causal_query_views", "causal row 2", "2", false);
+        assert_eq!(named(&frame), *user, "{frame}");
+    }
+}
+
+fn named(frame: &Value) -> Option<&str> {
+    distributed_envelope(frame).get("user")?.as_str()
+}
+
 /// Where one resumes from moves nobody else, and from then on they share.
 pub async fn everyone_resumes_a_shared_read_from_their_own_cursors(db: Db) {
     let fixture = protocol_fixture_with_retention(db, 10).await;

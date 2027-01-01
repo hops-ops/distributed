@@ -211,6 +211,8 @@ export type DistributedProtocolEnvelope = Readonly<
 		schemaHash: string;
 		authorizationGeneration: string;
 		cacheScope: DistributedOpaqueString;
+		/** The session's user, as the server knows them; absent when it names nobody. */
+		user?: string;
 		generation?: DistributedGenerationEnvelope;
 		operation?: string;
 		command?: DistributedCommandMetadata;
@@ -333,6 +335,10 @@ export function parseDistributedProtocolEnvelope(
 		envelope.cacheScope,
 		'extensions.distributed.cacheScope'
 	);
+	const user =
+		envelope.user === undefined
+			? undefined
+			: opaqueString(envelope.user, 'extensions.distributed.user');
 	const generation =
 		envelope.generation === undefined
 			? undefined
@@ -370,6 +376,7 @@ export function parseDistributedProtocolEnvelope(
 		schemaHash,
 		authorizationGeneration,
 		cacheScope,
+		...(user === undefined ? {} : { user }),
 		...(generation === undefined ? {} : { generation }),
 		...(operation === undefined ? {} : { operation }),
 		...(command === undefined ? {} : { command }),

@@ -1,43 +1,28 @@
 use crate::gateway::delivery::*;
 use futures_channel::{mpsc, oneshot};
 use futures_util::future::{select, AbortHandle, Abortable, Either};
-use futures_util::{future::LocalBoxFuture, stream::LocalBoxStream, StreamExt};
+use futures_util::{future::LocalBoxFuture, stream::LocalBoxStream, StreamExt, TryFutureExt};
 use std::{
-    cell::{Cell, RefCell},
+    cell::RefCell,
+    pin::pin,
     rc::{Rc, Weak},
+    sync::Arc,
     time::Duration,
 };
 
-/// The charge follows the shared frame through queues, history and handoff.
-pub(super) struct WorkerFrame {
-    frame: LiveFrame,
-    bytes: usize,
-    used: Rc<Cell<usize>>,
-}
-impl std::ops::Deref for WorkerFrame {
-    type Target = LiveFrame;
-    fn deref(&self) -> &LiveFrame {
-        &self.frame
-    }
-}
-impl Drop for WorkerFrame {
-    fn drop(&mut self) {
-        self.used.set(self.used.get().saturating_sub(self.bytes));
-    }
-}
 pub(super) type LiveSource = LocalBoxStream<'static, Result<serde_json::Value, String>>;
 pub(super) type LiveSourceFactory =
     Rc<dyn Fn(serde_json::Value) -> LocalBoxFuture<'static, Result<LiveSource, String>>>;
 
-/// Local channels, charged Rc frames and an abortable local task for the
-/// portable live state machine.
+/// Local channels and an abortable local task for the portable live state
+/// machine.
 pub(super) struct Worker;
 pub(super) struct Outlet {
-    frames: mpsc::Sender<Rc<WorkerFrame>>,
+    frames: mpsc::Sender<Arc<LiveFrame>>,
     end: oneshot::Sender<LiveEnd>,
 }
-impl LiveOutlet<Rc<WorkerFrame>> for Outlet {
-    fn offer(&mut self, frame: Rc<WorkerFrame>) -> bool {
+impl LiveOutlet for Outlet {
+    fn offer(&mut self, frame: Arc<LiveFrame>) -> bool {
         self.frames.try_send(frame).is_ok()
     }
     fn close(self, end: LiveEnd) {
@@ -51,13 +36,9 @@ impl Drop for Driver {
     }
 }
 impl LiveRuntime for Worker {
-    type Frame = Rc<WorkerFrame>;
     type Outlet = Outlet;
     type Source = LiveSourceFactory;
     type Driver = Driver;
-    fn frame(frame: &Rc<WorkerFrame>) -> &LiveFrame {
-        &frame.frame
-    }
 }
 
 /// Local stream drivers are owned by their groups; removing the last consumer
@@ -65,17 +46,16 @@ impl LiveRuntime for Worker {
 pub(super) struct WorkerLive {
     state: RefCell<LiveCoordinator<Worker>>,
     limits: LiveLimits,
-    payload_limit: usize,
-    payload_used: Rc<Cell<usize>>,
     started: u64,
 }
 pub(super) struct LiveLease {
     id: u64,
     owner: Rc<WorkerLive>,
-    frames: mpsc::Receiver<Rc<WorkerFrame>>,
+    frames: mpsc::Receiver<Arc<LiveFrame>>,
     end: oneshot::Receiver<LiveEnd>,
     expiry: u64,
     terminal: Option<LiveEnd>,
+    sent: LiveSent,
 }
 impl Drop for LiveLease {
     fn drop(&mut self) {
@@ -85,7 +65,7 @@ impl Drop for LiveLease {
     }
 }
 impl LiveLease {
-    pub(super) async fn next(&mut self) -> Result<Option<Rc<WorkerFrame>>, LiveEnd> {
+    pub(super) async fn next(&mut self) -> Result<Option<Arc<LiveFrame>>, LiveEnd> {
         loop {
             let remaining = Duration::from_secs(self.expiry.saturating_sub(super::now()));
             if remaining.is_zero() {
@@ -100,7 +80,7 @@ impl LiveLease {
             }
             enum Event {
                 End(LiveEnd),
-                Frame(Option<Rc<WorkerFrame>>),
+                Frame(Option<Arc<LiveFrame>>),
             }
             let next = async {
                 match select(Box::pin(&mut self.end), Box::pin(self.frames.next())).await {
@@ -114,6 +94,10 @@ impl LiveLease {
                 Ok(Event::Frame(frame)) => return self.unexpired(frame),
             }
         }
+    }
+    /// What the consumer is sent for `frame`, the next one.
+    pub(super) fn text(&mut self, frame: Arc<LiveFrame>) -> String {
+        self.sent.text(frame)
     }
     fn unexpired<T>(&self, frame: T) -> Result<T, LiveEnd> {
         if super::now() >= self.expiry {
@@ -145,17 +129,16 @@ impl LiveLease {
 }
 
 impl WorkerLive {
+    /// Its frames hold at most `bytes`.
     pub(super) fn new(
         limits: LiveLimits,
-        payload_limit: usize,
+        bytes: usize,
     ) -> Result<Rc<Self>, crate::gateway::GatewayError> {
-        let state = LiveCoordinator::new(limits)
+        let state = LiveCoordinator::new(limits, bytes)
             .map_err(|_| crate::gateway::GatewayError("invalid live limits"))?;
         Ok(Rc::new(Self {
             state: RefCell::new(state),
             limits,
-            payload_limit,
-            payload_used: Rc::new(Cell::new(0)),
             started: worker::Date::now().as_millis(),
         }))
     }
@@ -167,10 +150,13 @@ impl WorkerLive {
             .try_borrow()
             .map_or_else(|_| LiveCounts::default(), |state| state.counts())
     }
+    /// Join the shared read that `request` asks for. Whether this consumer
+    /// wants `differences` is its own business and not part of `request`.
     pub(super) fn join(
         self: &Rc<Self>,
         admission: OriginAdmission,
         request: serde_json::Value,
+        differences: bool,
         freshness: Option<FreshnessContext>,
         source: LiveSourceFactory,
     ) -> Result<LiveLease, DeliveryError> {
@@ -197,12 +183,10 @@ impl WorkerLive {
             // the coordinator can be dropped cleanly.
             worker::wasm_bindgen_futures::spawn_local(async move {
                 let task = async move {
-                    let end = super::timer::deadline(lifetime, drive(weak.clone(), generation))
-                        .await
-                        .unwrap_or(LiveEnd::ResetRequired);
+                    let _ = super::timer::deadline(lifetime, drive(&weak, generation)).await;
                     if let Some(owner) = weak.upgrade() {
                         if let Ok(mut state) = owner.state.try_borrow_mut() {
-                            state.end(generation, end);
+                            state.end(generation, LiveEnd::ResetRequired);
                         }
                     }
                 };
@@ -220,68 +204,36 @@ impl WorkerLive {
             end: end_receiver,
             expiry,
             terminal: None,
+            sent: LiveSent::new(differences),
         })
     }
-    fn upstream(&self, generation: u64) -> Option<LiveInput<LiveSourceFactory>> {
-        self.state
-            .try_borrow_mut()
-            .ok()?
-            // It cannot follow differences.
-            .upstream(generation, false, super::now())
+    fn upstream(&self, generation: u64) -> Option<LiveUpstream<LiveSourceFactory>> {
+        let mut state = self.state.try_borrow_mut().ok()?;
+        state.upstream(generation, super::now())
     }
-    /// Charge a frame against the retained payload budget; None when over it.
-    fn charge(&self, frame: LiveFrame) -> Option<Rc<WorkerFrame>> {
-        let bytes = frame.bytes();
-        let used = self.payload_used.get().saturating_add(bytes);
-        if used > self.payload_limit {
-            return None;
-        }
-        self.payload_used.set(used);
-        Some(Rc::new(WorkerFrame {
-            frame,
-            bytes,
-            used: self.payload_used.clone(),
-        }))
-    }
-    fn emit(
-        &self,
-        generation: u64,
-        input: &LiveInput<LiveSourceFactory>,
-        payload: serde_json::Value,
-    ) -> bool {
-        let frame =
-            LiveFrame::from_origin(&input.admission, payload, None, self.limits.frame_bytes)
-                .ok()
-                .and_then(|frame| self.charge(frame));
-        let now_ms = self.now_ms();
-        self.state
-            .try_borrow_mut()
-            .is_ok_and(|mut state| state.emit(generation, frame, now_ms, super::now()))
+    fn hear(&self, upstream: &mut LiveUpstream<LiveSourceFactory>, said: LiveSaid) -> bool {
+        let state = self.state.try_borrow_mut();
+        state.is_ok_and(|mut state| state.hear(upstream, said, self.now_ms(), super::now()))
     }
 }
-async fn drive(owner: Weak<WorkerLive>, generation: u64) -> LiveEnd {
-    loop {
-        let Some(input) = owner.upgrade().and_then(|owner| owner.upstream(generation)) else {
-            return LiveEnd::AuthExpired;
-        };
+/// Read each upstream of a group for as long as the coordinator says so and its
+/// credential lasts.
+async fn drive(owner: &Weak<WorkerLive>, generation: u64) {
+    let next = || owner.upgrade()?.upstream(generation);
+    while let Some(mut upstream) = next() {
+        let input = &upstream.input;
         let expiry = Duration::from_secs(input.admission.expires_at.saturating_sub(super::now()));
-        let run = async {
-            let mut stream = (input.source)(input.request.clone()).await?;
-            while let Some(frame) = stream.next().await {
-                let frame = frame?;
-                if !owner
-                    .upgrade()
-                    .is_some_and(|owner| owner.emit(generation, &input, frame))
-                {
-                    return Err("upstream no longer owned".to_owned());
+        let sent = (input.source)(input.request.clone()).try_flatten_stream();
+        let read = async {
+            let mut sent = pin!(sent);
+            loop {
+                let said = upstream.read(sent.next().await);
+                let owner = owner.upgrade();
+                if !owner.is_some_and(|owner| owner.hear(&mut upstream, said)) {
+                    return;
                 }
             }
-            Ok::<(), String>(())
         };
-        match super::timer::deadline(expiry, run).await {
-            Ok(Ok(())) => return LiveEnd::Complete,
-            Ok(Err(_)) => return LiveEnd::ResetRequired,
-            Err(_) => continue, // Reauthenticate with a remaining unexpired consumer.
-        }
+        let _ = super::timer::deadline(expiry, read).await;
     }
 }

@@ -73,7 +73,7 @@ async fn transaction_latency() {
     user.set(ROLE_KEY, "reader");
     user.set(USER_ID_KEY, "alice");
     for workers in [1, 8] {
-        let pool = sqlx::postgres::PgPoolOptions::new()
+        let options = sqlx::postgres::PgPoolOptions::new()
             .max_connections(workers)
             .min_connections(workers)
             .after_connect(|conn, _| {
@@ -85,8 +85,8 @@ async fn transaction_latency() {
                     ).await?;
                     Ok(())
                 })
-            })
-            .connect(&url)
+            });
+        let pool = common::postgres::connect(options, url.parse().unwrap())
             .await
             .unwrap();
         let engine = Arc::new(engine(pool.clone()));

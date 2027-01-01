@@ -22,6 +22,7 @@ import {
 	trustedPresetInventoryFingerprint,
 	validatedCommandAuthorityContract
 } from './helpers.js';
+import { sameScope } from './hydration.js';
 import type {
 	ProtocolGeneration,
 	RegisteredCommandAuthorityContract,
@@ -89,7 +90,8 @@ export class ReplicaAuthority {
 					protocolVersion: scope.protocolVersion,
 					schemaHash: scope.schemaHash,
 					authorizationGeneration: scope.authorizationGeneration,
-					cacheScope: scope.cacheScope
+					cacheScope: scope.cacheScope,
+					...(scope.user === undefined ? {} : { user: scope.user })
 				});
 	}
 
@@ -354,7 +356,7 @@ export class ReplicaAuthority {
 	): void {
 		const binding = this.#binding;
 		this.#trustedPresets = trustedPresets;
-		this.#scope = scope;
+		this.#scope = this.#named(scope);
 		this.#binding = Object.freeze({
 			version: 1,
 			schemaHash: scope.schemaHash,
@@ -372,19 +374,18 @@ export class ReplicaAuthority {
 			protocolVersion: 1,
 			cacheScope: envelope.cacheScope,
 			schemaHash: envelope.schemaHash,
-			authorizationGeneration: envelope.authorizationGeneration
+			authorizationGeneration: envelope.authorizationGeneration,
+			...(envelope.user === undefined ? {} : { user: envelope.user })
 		};
+		if (this.#scope !== undefined && !sameScope(this.#scope, next)) this.#purge();
+		return this.#named(next);
+	}
+
+	/** `next`, unless it is the scope in force and adds no name to it. */
+	#named(next: ProtocolGeneration): ProtocolGeneration {
 		const current = this.#scope;
-		if (current === undefined) return next;
-		if (
-			current.cacheScope === next.cacheScope &&
-			current.schemaHash === next.schemaHash &&
-			current.authorizationGeneration === next.authorizationGeneration
-		) {
-			return current;
-		}
-		this.#purge();
-		return next;
+		if (current === undefined || !sameScope(current, next)) return next;
+		return current.user === undefined && next.user !== undefined ? next : current;
 	}
 
 	#stageTrustedPresets<TData, TVariables extends GraphqlVariables>(
@@ -407,7 +408,7 @@ export class ReplicaAuthority {
 				);
 			}
 			matchReplicaTrustedPresetInventory(operationDescriptors, presets);
-			if (this.#scope !== nextScope) return presets;
+			if (this.#scope === undefined || !sameScope(this.#scope, nextScope)) return presets;
 			if (
 				trustedPresetInventoryFingerprint(this.#trustedPresets) !==
 				trustedPresetInventoryFingerprint(presets)

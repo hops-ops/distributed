@@ -37,6 +37,11 @@ export class FakeScheduler {
 	#timers = new Map();
 	#next = 1;
 
+	/** @param settle Lets everything finish that is under way before a timer fires. */
+	constructor(settle = flush) {
+		this.settle = settle;
+	}
+
 	now = () => this.time;
 
 	setTimeout = (callback, ms) => {
@@ -53,7 +58,7 @@ export class FakeScheduler {
 	async advance(ms) {
 		const end = this.time + ms;
 		for (;;) {
-			await flush();
+			await this.settle();
 			let due;
 			for (const timer of this.#timers.values()) {
 				if (timer.at <= end && (due === undefined || timer.at < due.at || (timer.at === due.at && timer.id < due.id))) {
@@ -66,7 +71,7 @@ export class FakeScheduler {
 			due.callback();
 		}
 		this.time = end;
-		await flush();
+		await this.settle();
 	}
 }
 

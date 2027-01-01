@@ -17,6 +17,7 @@ cargo check --manifest-path tests/gateway-worker/Cargo.toml --locked --target wa
 node tests/gateway-worker/proxy-runtime.mjs
 node tests/gateway-worker/run.mjs
 cargo test --no-default-features --features gateway-graphql-native,sqlite --test graphql graphql_query_protocol::worker_ -- --ignored --nocapture --test-threads=1
+GATEWAY_REVIEW=worker cargo test --no-default-features --features gateway-graphql-native,sqlite --test graphql sqlite::gateway_review::
 ```
 
 Run these runtime commands sequentially: worker-build writes one generated
@@ -35,6 +36,11 @@ what it gets with delivery off. Live tests cover 100 real JWT-authenticated sock
 subject isolation, projection commit fanout, proof-only updates, bounded slow
 consumers, old-cursor handoff, retention gaps, expiry/reconnect, last-leave
 teardown, two ingress isolates and coordinator restart.
+
+`GATEWAY_REVIEW=worker` puts this Worker (`serve.mjs`) where the review of the
+relayed differences has the native gateway otherwise, which every run of the
+`graphql` tests has: clients of both kinds, an origin whose frames are harmed on
+the way, credentials that expire, and after each step what a query says.
 
 The proxy runner uses actual HTTP streams and text/binary WebSockets. The auth
 runner reuses the production SvelteKit/Auth.js browser lifecycle fixture and

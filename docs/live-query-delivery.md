@@ -36,12 +36,13 @@ envelope.
 So a row that a thousand signed-in users watch costs one execution, unless a
 policy compares it with a claim in which they differ. What they share is the
 result and what the store says of it: revisions, positions and the replay. No
-token leaves its cache scope. Each subscriber's envelope has the tokens of its
-own scope, issued once per frame for all who have that scope (one person in two
-tabs, or anonymous clients with the same claims) and kept only until each of
-these has come for the frame, passed it over or left, and the cursors that a client
-presents are verified under the cache scope of that client, in the read it opens
-with. Cursors of somebody else reset the one who presents them and move nobody.
+token leaves its cache scope. Each subscriber's envelope names its own user, if
+the session has one, and has the tokens of its own scope, issued once per frame
+for all who have that scope (one person in two tabs, or anonymous clients with
+the same claims) and kept only until each of these has come for the frame,
+passed it over or left, and the cursors that a client presents are verified
+under the cache scope of that client, in the read it opens with. Cursors of
+somebody else reset the one who presents them and move nobody.
 
 A subscriber whose cursors are not where a frame replays from (it joined
 between frames, or skipped one while slow) catches up with one read of its
@@ -59,10 +60,11 @@ reads the same positions again, replays nothing and is silent.
 
 At most `GraphqlEngineBuilder::live_concurrency` live executions (default
 8) run at once per engine: first reads, refreshes and catch-ups together.
-Reads that a change singled out go first. First reads, and reads that run
-again because anything may have changed, wait behind them; every eighth
-execution is one of theirs, so they always advance. Within each of the two,
-whoever has waited longest is next.
+Reads that answer a change [at once](#when-a-live-read-executes) go first.
+First reads, and those that execute at a tick, wait behind them; every eighth
+execution is one of theirs, so they always advance. These two take turns, so a
+crowd of new clients holds up no read that is open, and the other way round.
+Within each of the three, whoever has waited longest is next.
 
 Of the reads that wait, up to 32 with the same SQL execute as one statement,
 each with its own binds and a result column of its own, in one snapshot. Large
@@ -108,15 +110,17 @@ A commit publishes the rows it wrote (`ReadModelChange::rows`: each row's key
 and its columns after the commit, or its deletion), and the engine wakes only
 the reads those rows can alter. A read is a set of *scans*: its root list, each
 nested relationship, each set it counts, the join table of a many-to-many
-relationship, and the rows a relationship condition looks for. A row can alter
-a read in two ways: a scan of the last result holds it, or its new version
-meets that scan's condition and links. The condition is the row policy of the
-row's own table and the client's `where`, for the read's claims and arguments.
-The link is the relationship: a comment enters only a read that holds its post.
+relationship, the rows that a list with an `offset` skips, and the rows a
+relationship condition looks for. A row can alter a read in two ways: a scan of
+the last result holds it, or its new version meets that scan's condition and
+links. The condition is the row policy of the row's own table and the client's
+`where`, for the read's claims and arguments. The link is the relationship: a
+comment enters only a read that holds its post.
 
 | form | a changed row wakes the read when |
 | --- | --- |
 | root list | the read holds the row, or it meets policy and `where` |
+| the same with an `offset` | the same, and the read holds the rows before the page too: whichever of them goes moves it |
 | has-many, belongs-to | the same, and the row's link names a row the read holds |
 | many-to-many | the same for the target row; a join row wakes who holds its source |
 | `<relationship>_aggregate` | the row is in a counted set, or enters one |
@@ -146,15 +150,29 @@ read more often:
 
 | a live read | at most | past it |
 | --- | --- | --- |
-| rows it holds, shown, counted, joined or found | 4,096 | each change to the tables of the scans that did not fit wakes it |
+| rows it holds, shown, skipped, counted, joined or found | 4,096 | each change to the tables of the scans that did not fit wakes it |
 | rows its statement returns beside the result | 4,096 a scan, 16,384 in all | the same; the database stops there and returns none of that scan's |
 | rows looked at to find what a relationship condition looks for | 1,024 a condition | the same |
-| scans it has beside the result | 64 | the same |
+| scans it has beside the result | 64, and that of the rows its root list skips | the same |
 | rows and keys it waits for | 8,192 | each change to the table wakes it |
 
 When the database refuses the statement with what routing adds, or does not
 finish it in time, the read executes the query alone and wakes for the next
 change to its tables. It then tries the whole statement again.
+
+SQLite refuses a statement that goes back to its own result after it has read from
+1,000 tables and results. The engine knows from the text which ones would, so it
+does not try: such a read always executes the query alone, and wakes for each
+change to its tables. It takes many nested lists to get there. With a count below
+each, 14 are routed by row and 15 are not. PostgreSQL has no such limit.
+
+The rows before a page have a price. The statement of a root list with an `offset`
+looks for them once more. If no index serves the order, that about doubles what it
+takes, from an `offset` of 1 on: on PostgreSQL with 20,000 rows, 18.5ms against
+10.2. And each read holds their keys for itself, also when others have the same
+SQL: about 50 bytes for each, which makes 215KB for a page of one row at an
+`offset` of 4,000, and 15.6KB at 0. Above 4,096 neither is paid, for these rows are
+not asked for.
 
 These reads execute for each change to a table, not to a row:
 
@@ -164,24 +182,151 @@ These reads execute for each change to a table, not to a row:
   a declared index (`#[index]`), and, through a join table, when one leads with
   the join table's target column. **Declare that index** for a policy such as
   `rel("members", col("user_id").eq(claim("x-user-id")))`: `#[index]` on
-  `user_id`. Without it the read executes for each change to the two tables.
-- A root list with an `offset`, for its own table: a row before the page moves
-  it. Its nested relationships are still routed by row.
+  `user_id`. Without it the read executes for each change to the two tables,
+  and never [at once](#when-a-live-read-executes), not even for a row that it
+  shows.
 - A scan past the budget above, for its own table. The read's other scans are
   still routed by row, and this one is again when its rows fit.
+- A root list with an `offset` above 4,096, for its own table.
 - A table whose primary key is neither text nor an integer.
 - A read whose live mode is `resumable`: its frames carry the positions of its
   projections, which each commit to them moves.
 - Any read, when the change does not say which rows it wrote: a projection
   rebuild, or changes missed by a receiver that lagged.
 
-A read woken for its own rows executes at once, then at most every 25ms while
-changes keep coming. A change that no claim value singles reads out for wakes
-every read under the policy, and is debounced for 100ms first: the role has no
-row policy, the policy admits the row to everyone or compares claims other
-than with `=`, or the change does not say which rows it wrote. Of the reads
-woken under a policy such as `level <= claim`, only those whose claims admit
-the row execute.
+### When a live read executes
+
+**At once**, and then at most every 25ms while such changes keep coming, for a
+change to a row that the reader certainly sees, unless a crowd wakes for it. By
+the last result, that is
+
+- a row that it shows or counts, whatever became of it;
+- a row that it does not show but that leads to one of these: the membership by
+  which the reader sees a post, or the row of a join table;
+- a new row that meets its table's row policy for certain and, below another
+  row, is tied to one of these.
+
+**At its next tick** for every other change that wakes it. There is one tick
+every 102ms, and no change moves it. So such a change is answered after 0 to
+102ms: 51ms on average, or 102ms if it is made as soon as the last one is
+answered. However many come, the executions for them begin 100ms apart or more
+(but for one that ends unfinished, see below). When a busy engine begins one more
+than 2ms after its tick, the next one is late by the rest. Reads with the same SQL
+have the same ticks, to execute together; others have others. The changes that
+wait for one are those
+
+- that no claim value singles reads out for, so that every read under the
+  policy wakes: the role has no row policy, the policy admits the row to
+  everyone or compares claims other than with `=`, or the change does not say
+  which rows it wrote. Of the reads woken under a policy such as
+  `level <= claim`, only those whose claims admit the row execute;
+- to a table that wakes the read [as a whole](#which-commits-execute-a-live-read),
+  as a relationship condition without an index does;
+- to a row of which the engine cannot tell whether the reader may see it: the
+  policy has a condition that is left to the database, such as `like`, or asks
+  that a related row is *not* there;
+- to a row that leads to nothing that the last result shows. So a new
+  membership, or a new row of a join table, shows what it leads to after a tick.
+
+While the read waits for its tick, or executes at it, a change that is answered
+at once still is, with all that was committed before it. The execution for the
+tick then ends unfinished. There is one exception: a change that waits may have
+taken a row from the reader that the last result shows, or that led to one.
+Until it is answered the last result says nothing for certain, and every later
+change waits with it.
+
+#### What the time of a frame tells
+
+A commit that changes nothing a subscriber may see sends them no frame. Whether
+the time of their other frames can tell of it depends on what rejects the row.
+
+**Nothing tells of a row that its policy denies by itself, if its table is routed
+by row.** The row's own columns and the reader's claims decide the policy, by `=`,
+`in`, a comparison or `IS NULL`, and they deny it before the commit and after:
+somebody else's row under `owner_id = claim`, for one. Such a row does not wake the
+read, so nothing executes and nothing waits. That holds for any order, `limit` and
+`offset` up to 4,096, and for a `where` on the columns of the rows that the query
+shows. It does not hold for every query: one that makes the engine [watch the
+table](#which-commits-execute-a-live-read) is woken by each of its rows, and it is
+the client who writes the query. The list below says how.
+
+The same goes for a row below a parent that the read does not hold, and,
+where an index finds the related rows that a policy asks for, for a row that none
+of those the read holds leads to: a post that the reader is no member of. A
+condition that the database decides beside such a comparison (`owner_id = claim
+AND title LIKE 'public%'`) leaves this so for the rows that the comparison denies.
+A row that changes hands concerns both: who had it in their result, and who may
+see it now.
+
+**Other denied rows do wake a read**, for it is the database that denies them, or
+the engine watches their table. The commit sends no frame and moves no tick, and a
+change that is answered at once is answered as if it had not been. But the
+execution at the next tick shows whatever is committed by then: also a change that
+another process made in the last 25ms and that this one has not heard of, or one
+made between the tick and the moment the statement begins. Such a change comes
+early, and so something else woke the read. For somebody who waits for the changes
+of others that is a rare accident. Somebody who makes changes of their own can
+bring it about: ticks come every 102ms, so their times are soon learnt from such
+frames, and each subscription with other SQL has other ticks and is another try at
+the same commit. Count on it that a client can find out that such a row was
+written, for
+
+- a policy that asks for related rows without [an index](#which-commits-execute-a-live-read)
+  to find them by: each commit to its tables wakes the read. An index ends that;
+- a `where` that asks for related rows without an index to find them by, whatever
+  their policy is. **The client chooses this.** With a policy `author_id = claim` on
+  `papers` and no index of `author_id`, `folders(where: { papers: { title: { _eq:
+  "x" } } })` is woken by each commit to `papers`, and so tells of everybody's. What
+  the condition looks for includes the policy, so `#[index]` on the column that
+  the policy compares ends that, for as long as the reader's own rows are within
+  the budget. Give one to each table that others lead to;
+- a policy that compares with `like`, JSON operators or [ambiguous
+  timestamps](#which-commits-execute-a-live-read), and the rows that the rest of
+  it does not deny. Give the row a column that says it, such as `is_public`. To
+  other processes a value above 1,024 bytes is not told, so it counts as one that
+  the database has to compare;
+- a policy that asks that a related row is *not* there;
+- a row of a membership or join table that names the reader, or something they
+  see, but leads to nothing that they may see;
+- a table whose key is neither text nor an integer, and a `resumable` read: each
+  commit to the tables wakes them;
+- a read or a scan past its [budget](#which-commits-execute-a-live-read), which
+  each commit to its tables wakes. The client chooses this as well: by an `offset`
+  above 4,096 on a list with as many rows of their own, by more than 64 counts and
+  conditions on related rows, by a statement that does not end in time or, on
+  SQLite, by 15 nested counts;
+- a commit that does not say which rows it wrote, such as a rebuild. Nor is it
+  known which rows that took from the reader, so until the next tick a write to one
+  of them is answered at once.
+
+In the measurement `how_often_one_who_aims`, a client has 32 subscriptions that
+differ in their `where` alone and makes one change through another process. That
+told them of 83 to 95 in 100 such commits in the 95ms before it, and of none in
+100 to a row that its policy denies by itself when they used lists with an `offset`.
+When they asked for folders by the title of a paper, as above, it was 18 in 40
+(`whoever_aims_with_a_query_of_their_choice`).
+
+The order of two frames hints at these other rows as well. Two reads of one client
+that wait for the same tick execute in the order in which they were opened, if both
+are in the queue when a thread is free. With more than one thread the first to come
+there begins, and that leans on which of them was woken first. In
+`the_order_of_real_frames` a comment that `like` hides, below one post or below the
+other, moved the share of the first frames that were the first post's from 54 to 65
+in 100, and in a second measurement from 44 to 64, both on a machine that was busy
+with other work: a hint for a single commit, and more for many.
+
+**A write to a row that the reader does see is no secret**, even if it changes
+only a column that they may not read, or nothing. The engine does not know which
+columns a commit changed. The read executes at once, which the time of the next
+frame can tell, and if the frames carry [revisions](#differences), a frame comes
+with the new one.
+
+**Work takes time from everybody.** Executions for others take turns among the
+`live_concurrency`, connections and the processor, and a crowd of more than 4,096
+that wakes for one change takes turns too. So the time of a frame says something of
+how busy the server is, as that of any other answer does, but not with what. A
+database goes on with a statement for a moment after its execution has ended
+unfinished, and its connection is taken until then.
 
 ### How a commit reaches the engine
 
@@ -274,8 +419,9 @@ its `extensions.distributed` has only `protocolVersion` and `difference`:
 | `change` | what changed in the value of the root field, and in the revisions of its rows; absent when only the members below did |
 | `records`, `indexes`, `observations` | those of the complete frame: the records without a `path`, the positions, and the commands whose effects the frame includes; absent when empty |
 
-Everything else is as in the last complete frame, except that `live.cursors`
-is the `resume` of each index and `live.reset` is `false` in `resumable` mode.
+Everything else, the `user` too, is as in the last complete frame, except that
+`live.cursors` is the `resume` of each index and `live.reset` is `false` in
+`resumable` mode.
 
 A change is one of three:
 
@@ -314,7 +460,14 @@ the difference between the last one it was sent and the newest.
 A client that gets a number other than the next, or a difference that does not
 fit its last result, shows nothing of it: a place the list does not have or that
 was taken already, a member the object does not have, a change of another kind of
-value. It ends the subscription and opens it again as after a lost connection
+value. Nor does a difference fit that says anything besides what changed:
+`errors`, `data`, another `protocolVersion`, or in `extensions.distributed` a
+member that is not in the table above. And none fits an answer with errors, since it
+cannot say what became of them. The browser and the gateways refuse
+the same ones (`tests/fixtures/live-difference-corpus.json`), so a server that
+gives a difference a new member needs clients that know it.
+
+The client then ends the subscription and opens it again as after a lost connection
 (below), which starts with a complete frame. If a difference does not fit then
 either, the replica asks for complete frames for as long as the query is live,
 and reports it once as the diagnostic event `differences-refused`. One that fits
@@ -332,15 +485,11 @@ each process, so nobody can look for such values, and by chance it happens, in a
 result of a thousand values, to one change in 10^16. The next change of that
 value repairs it, and so does any complete frame, as after a reconnect.
 
-The native gateway, which [shares a live read](gateway/live-sharing.md) among its
-clients, asks its origin for differences and passes them on to the clients that
-asked. It finds none itself. To the origin it is a reader like any other: it opens
-its upstream again after a difference that does not fit, and asks for complete
-frames after the second one. Because others read what it passes on, a difference
-does not fit either if it says anything besides what changed: `errors`, `data`, or
-in `extensions.distributed` a member that is not in the table above or another
-`protocolVersion`. The Worker gateway asks its origin for complete frames, and gives
-every client those.
+A gateway that [shares a live read](gateway/live-sharing.md) among its clients,
+native or Worker, asks its origin for differences and passes them on to the clients
+that asked. It finds none itself. To the origin it is a reader like any other: it
+opens its upstream again after a difference that does not fit, and asks for complete
+frames after the second one.
 
 ## Failed live executions
 
@@ -380,9 +529,9 @@ metadata to the failure frame. A failure frame has:
 - a nonempty `errors` array, where each entry is an object with a string
   `message`;
 - a valid base `extensions.distributed` envelope (`protocolVersion`,
-  `schemaHash`, `authorizationGeneration`, `cacheScope`, `operation`, and
-  `trustedPresets` when the surface has any), with no `snapshot`, `live` or
-  `command`.
+  `schemaHash`, `authorizationGeneration`, `cacheScope`, `operation`, `user`
+  when the session names one, and `trustedPresets` when the surface has any),
+  with no `snapshot`, `live` or `command`.
 
 The client checks the envelope's binding, schema, operation and authorization
 generation in the same way as for any other response. The failure frame then
@@ -426,7 +575,9 @@ credential. Ending a session that cannot be renewed (sending the user to sign
 in) is the application's, in its `renew()`. A read still refused ends with
 `extensions.code` `UNAUTHENTICATED`, as a socket closed 4401 does (`FORBIDDEN`
 for 403 and 4403): a non-2xx HTTP answer is classified by its status and never
-read as a protocol envelope. A SvelteKit server render renews the same way
+read as a protocol envelope. A session without the role the client's surface
+asks for is answered 200 with the code `FORBIDDEN` and no envelope, over HTTP
+and in a live frame; the client takes that for a 403. A SvelteKit server render renews the same way
 through `createDistributedSvelteKitServer`'s `renew(event)`, per request, and
 rejects its `load` with a 401 `GraphqlHttpError` when that fails (see
 `js/README.md`).

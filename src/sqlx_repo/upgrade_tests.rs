@@ -699,9 +699,8 @@ mod postgres {
             return;
         };
         let schema = format!("timestamp_upgrade_{}", uuid::Uuid::now_v7().simple());
-        let admin = PgPoolOptions::new()
-            .max_connections(1)
-            .connect(&url)
+        let one = PgPoolOptions::new().max_connections(1);
+        let admin = common::postgres::connect(one.clone(), url.parse().unwrap())
             .await
             .unwrap();
         sqlx::query(sqlx::AssertSqlSafe(format!("CREATE SCHEMA {schema}")))
@@ -713,11 +712,7 @@ mod postgres {
             .options([("search_path", schema.as_str())]);
         // Run in a task so the schema is dropped even when an assertion fails.
         let upgrade = tokio::spawn(async move {
-            let pool = PgPoolOptions::new()
-                .max_connections(1)
-                .connect_with(options)
-                .await
-                .unwrap();
+            let pool = common::postgres::connect(one, options).await.unwrap();
             apply_before_0016(&pool, POSTGRES_MIGRATIONS).await;
             sqlx::raw_sql(V15_ROWS).execute(&pool).await.unwrap();
             crate::PostgresRepository::migrate_pool(&pool)
@@ -750,9 +745,8 @@ mod postgres {
         else {
             return;
         };
-        let pool = PgPoolOptions::new()
-            .max_connections(1)
-            .connect(&url)
+        let one = PgPoolOptions::new().max_connections(1);
+        let pool = common::postgres::connect(one, url.parse().unwrap())
             .await
             .unwrap();
         apply_through_0018(&pool, POSTGRES_MIGRATIONS).await;
@@ -783,9 +777,8 @@ mod postgres {
         else {
             return;
         };
-        let pool = PgPoolOptions::new()
-            .max_connections(1)
-            .connect(&url)
+        let one = PgPoolOptions::new().max_connections(1);
+        let pool = common::postgres::connect(one, url.parse().unwrap())
             .await
             .unwrap();
         apply_through_0019(&pool, POSTGRES_MIGRATIONS).await;

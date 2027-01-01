@@ -36,11 +36,11 @@ mod postgres_tests {
         ) else {
             return;
         };
-        let pool = <sqlx::Postgres as crate::sqlx_repo::repo::SqlxRepoBackend>::pool_options(&url)
-        .max_connections(1)
-        .connect(&url)
-        .await
-        .unwrap();
+        let one = <sqlx::Postgres as crate::sqlx_repo::repo::SqlxRepoBackend>::pool_options(&url)
+            .max_connections(1);
+        let pool = common::postgres::connect(one, url.parse().unwrap())
+            .await
+            .unwrap();
         for micros in (0..3000).step_by(10) {
             let cancelled = std::time::Duration::from_micros(micros);
             let _ = tokio::time::timeout(cancelled, pool.begin()).await;

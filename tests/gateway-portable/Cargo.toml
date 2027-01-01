@@ -36,3 +36,6 @@ path = "../gateway/gateway_graphql_operation.rs"
 name = "edge_query_delivery"
 path = "../gateway/edge_query_delivery.rs"
 
+[[test]]
+name = "live_relay_model"
+path = "../gateway/live_relay_model.rs"

@@ -117,6 +117,8 @@ pub(super) async fn upgrade(
 }
 struct Operation {
     abort: AbortHandle,
+    /// The credit that the client was asked for last, until it gives it.
+    credit: Option<serde_json::Value>,
     ack: mpsc::Sender<serde_json::Value>,
 }
 impl Drop for Operation {
@@ -139,6 +141,13 @@ async fn modern(
     let (out, mut outgoing) = mpsc::channel::<serde_json::Value>(32);
     let mut operations = Operations::<Operation>::default();
     let protocol = WsProtocol::TransportWs;
+    // No frame of a finished operation, and no credit that it asked for, may be
+    // taken for the next one's with its id. A message of the client is an event of
+    // its own, before which every task that is ready has run: so this loop has sent
+    // all that was said by then, and an aborted task says no more. This is so only
+    // while the loop awaits nothing but these two, which
+    // `gateway_review::ids_used_again_all_the_time_mix_nothing_up` checks when it
+    // runs with `GATEWAY_REVIEW=worker`.
     loop {
         enum Event {
             Client(std::result::Result<serde_json::Value, String>),
@@ -153,6 +162,10 @@ async fn modern(
             Event::Output(Some(value)) => {
                 if client.send(&value).is_err() {
                     break;
+                }
+                let asks = value["payload"]["gatewayOperation"].as_str();
+                if let Some(operation) = asks.and_then(|id| operations.get_mut(id)) {
+                    operation.credit = Some(value["payload"].clone());
                 }
                 if let Some(id) = ws::ended_operation(&value) {
                     operations.close(id);
@@ -176,7 +189,12 @@ async fn modern(
                 }
                 let (abort, registration) = AbortHandle::new_pair();
                 let (ack, acks) = mpsc::channel(1);
-                let _ = operations.open(id.clone(), Operation { abort, ack });
+                let opened = Operation {
+                    abort,
+                    credit: None,
+                    ack,
+                };
+                let _ = operations.open(id.clone(), opened);
                 let gateway = gateway.clone();
                 let env = env.clone();
                 let input = input.clone();
@@ -213,17 +231,14 @@ async fn modern(
                     break;
                 }
             }
-            // A delivery credit the gateway asked for on an operation's behalf.
-            Ok(ClientFrame::Pong(mut payload)) => {
-                let Some(id) = payload["gatewayOperation"].as_str().map(str::to_owned) else {
-                    continue;
-                };
-                if let Some(operation) = operations.get_mut(&id) {
-                    if let Some(payload) = payload.as_object_mut() {
-                        payload.remove("gatewayOperation");
-                    }
-                    if operation.ack.try_send(ws::pong(payload)).is_err() {
-                        break;
+            // A delivery credit the gateway asked for on an operation's behalf, or
+            // on that of one before it with the same id.
+            Ok(ClientFrame::Pong(payload)) => {
+                let id = payload["gatewayOperation"].as_str();
+                if let Some(operation) = id.and_then(|id| operations.get_mut(id)) {
+                    if operation.credit.as_ref() == Some(&payload) {
+                        operation.credit = None;
+                        let _ = operation.ack.try_send(ws::pong(payload));
                     }
                 }
             }

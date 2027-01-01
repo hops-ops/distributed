@@ -3,9 +3,10 @@ use std::fmt;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use hmac::{Hmac, Mac};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use sha2::Sha256;
 
+use super::OpaqueProtocolToken;
 use crate::graphql::client_manifest::DISTRIBUTED_CLIENT_PROTOCOL_VERSION;
 
 const TOKEN_FORMAT_VERSION: &str = "v1";
@@ -24,16 +25,7 @@ pub(crate) const MAX_OPAQUE_TOKEN_BYTES: usize = 4 * 1024;
 /// never emits a cursor set that a conforming client must reject.
 pub(crate) const MAX_LIVE_RESUME_CURSORS: usize = 64;
 
-/// One server-owned token. Its string contents have no public structure.
-#[derive(Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(transparent)]
-pub(crate) struct OpaqueProtocolToken(pub(super) String);
-
 impl OpaqueProtocolToken {
-    pub(crate) fn as_str(&self) -> &str {
-        &self.0
-    }
-
     /// Parse one bounded framework token supplied back by a client.
     ///
     /// This validates only the canonical outer representation. Callers must
@@ -59,12 +51,6 @@ impl OpaqueProtocolToken {
             return Err(ProtocolTokenError::Malformed);
         }
         Ok(Self(value.to_string()))
-    }
-}
-
-impl fmt::Debug for OpaqueProtocolToken {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("OpaqueProtocolToken([redacted])")
     }
 }
 

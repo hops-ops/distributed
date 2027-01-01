@@ -564,13 +564,9 @@ pub(crate) async fn counted_postgres_pool(
         prefix,
     )
     .await?;
-    let pool = sqlx::Postgres::pool_options(&url)
-        .max_connections(1)
-        .connect_with(counted(
-            sqlx::postgres::PgConnectOptions::from_str(&url).unwrap(),
-        ))
-        .await
-        .unwrap();
+    let options = sqlx::Postgres::pool_options(&url).max_connections(1);
+    let database = counted(sqlx::postgres::PgConnectOptions::from_str(&url).unwrap());
+    let pool = common::postgres::connect(options, database).await.unwrap();
     crate::PostgresRepository::migrate_pool(&pool)
         .await
         .unwrap();

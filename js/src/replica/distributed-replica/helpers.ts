@@ -814,6 +814,18 @@ function transportErrorCode(error: unknown): string {
 	return 'REPLICA_TRANSPORT';
 }
 
+/**
+ * Whether the server refused the credential in use, or its user, by whatever road it
+ * says so. A socket that can be opened again was refused an older credential.
+ */
+export function refused(error: unknown): boolean {
+	const code = transportErrorCode(error);
+	return (
+		(code === 'UNAUTHENTICATED' || code === 'FORBIDDEN') &&
+		!(error instanceof GraphqlWsError && error.retryable)
+	);
+}
+
 export function assertWriteSource(source: ReplicaWriteSource): void {
 	if (!['network', 'live', 'ssr', 'restore', 'atomic'].includes(source)) {
 		throw new TypeError(`unsupported replica write source: ${source}`);

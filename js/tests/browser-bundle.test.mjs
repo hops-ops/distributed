@@ -7,7 +7,7 @@ import test from 'node:test';
 
 import { build } from 'esbuild';
 
-const bundle = (entry) =>
+const bundle = (entry, options) =>
 	build({
 		entryPoints: [entry],
 		bundle: true,
@@ -15,11 +15,12 @@ const bundle = (entry) =>
 		platform: 'browser',
 		metafile: true,
 		write: false,
-		logLevel: 'silent'
+		logLevel: 'silent',
+		...options
 	});
 
 test('browser entry points carry no Node, compiler or GraphQL printer code', async () => {
-	for (const entry of ['src/index.ts', 'src/query/index.ts', 'src/sveltekit/query-load.ts', 'src/replica/index.ts', 'src/sveltekit/index.ts']) {
+	for (const entry of ['src/index.ts', 'src/query/index.ts', 'src/sveltekit/query-load.ts', 'src/replica/index.ts', 'src/offline/index.ts', 'src/sveltekit/index.ts']) {
 		const inputs = Object.keys((await bundle(entry)).metafile.inputs);
 		assert.deepEqual(
 			inputs.filter(
@@ -60,4 +61,27 @@ test('the SvelteKit browser bundle stays within its budget', async () => {
 		outputFiles[0].contents.byteLength < 725_000,
 		`SvelteKit browser bundle is ${outputFiles[0].contents.byteLength} bytes`
 	);
+});
+
+test('only an application that opts in pays for offline use', async () => {
+	for (const entry of ['src/index.ts', 'src/query/index.ts', 'src/replica/index.ts', 'src/sveltekit/index.ts']) {
+		const inputs = Object.keys((await bundle(entry)).metafile.inputs);
+		assert.deepEqual(inputs.filter((path) => path.includes('src/offline/')), [], entry);
+	}
+	const size = async (contents) => {
+		const { outputFiles } = await bundle(undefined, {
+			entryPoints: undefined,
+			stdin: { contents, resolveDir: '.' },
+			minify: true
+		});
+		return outputFiles[0].contents.byteLength;
+	};
+	const without = await size(`export * from './src/sveltekit/index.ts';`);
+	const opted = await size(
+		`export * from './src/sveltekit/index.ts'; export * from './src/offline/index.ts';`
+	);
+	// Minified, beside the SvelteKit entry it shares the cache with. 14,000 until each
+	// query had a schedule of its own, which bounds what a page asks for, 14,400 until
+	// that outlived the view of the query, and 14,800 until it outlived the store.
+	assert.ok(opted - without < 15_600, `offline use adds ${opted - without} bytes`);
 });

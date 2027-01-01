@@ -44,6 +44,8 @@ const TABLE: &str = "live_notes";
 /// machine keeps up.
 const PATIENCE: Duration = Duration::from_secs(120);
 
+#[cfg(feature = "sqlite")]
+mod denied;
 mod feed;
 mod forms;
 mod pace;

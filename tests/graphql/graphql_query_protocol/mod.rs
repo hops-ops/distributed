@@ -3607,6 +3607,7 @@ async fn worker_live_coordinator_uses_actual_oidc_origin() {
 on_each_dialect! {
     shared_reads::{
         a_shared_read_gives_everyone_tokens_of_their_own,
+        a_shared_read_names_to_everyone_only_themselves,
         everyone_resumes_a_shared_read_from_their_own_cursors,
     }
     shared_reads_review::{
@@ -3648,10 +3649,15 @@ on_each_dialect! {
         a_vanished_client_releases_its_shared_read,
         clients_with_and_without_differences_share_one_upstream_embedded,
         clients_with_and_without_differences_share_one_upstream_remote,
+        a_difference_names_nobody_and_what_it_makes_names_the_user_embedded,
+        a_difference_names_nobody_and_what_it_makes_names_the_user_remote,
         a_client_too_slow_for_its_shared_read_recovers_with_a_complete_frame,
     }
     gateway_review::{
         every_client_holds_what_a_query_says,
+        every_client_holds_what_a_query_says_when_fields_fail,
+        an_answer_that_failed_for_a_moment_is_shown_again,
+        a_refused_operation_says_nothing_of_the_next_one,
         what_does_not_fit_is_seen_by_nobody,
         a_slow_client_reads_what_it_was_sent_and_then_starts_again,
         a_client_that_does_not_ask_is_sent_what_the_origin_sends,
@@ -3659,7 +3665,16 @@ on_each_dialect! {
         an_upstream_that_never_fits_is_not_opened_for_ever,
         what_a_difference_says_of_itself_is_checked_as_in_a_complete_frame,
         an_upstream_opened_again_says_nothing_to_a_client_that_knows,
+        an_origin_that_ends_an_expired_upstream_resets_nobody_else,
         a_read_above_the_limit_is_still_answered,
+        a_finished_operation_says_nothing_to_the_next_one,
+        ids_used_again_all_the_time_mix_nothing_up,
+        a_frame_that_nobody_acknowledges_is_held_once,
+        a_worker_holds_no_more_frames_than_it_has_room_for,
+        clients_that_come_to_a_quiet_read_are_not_reset,
+        an_answer_with_errors_is_handed_on,
+        a_read_whose_versions_cannot_be_read_is_not_shared,
+        an_origin_that_is_gone_refuses_nobody,
     }
     difference_review::{
         a_root_alias_keeps_its_own_record_paths,
