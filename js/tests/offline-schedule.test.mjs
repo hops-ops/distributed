@@ -93,6 +93,20 @@ test('`online` has the schedule of a query begin again, with a turn at once', as
 	assert.deepEqual(times().slice(before), turns(1, MINUTE).map((at) => at + 5 * MINUTE));
 });
 
+test('and that of a query that the page has left, for when it shows it again', async () => {
+	const world = await visited();
+	const { page, times } = asking(world);
+	page.render('all');
+	await pass(world, 20);
+	page.leave('all');
+	page.tab.dispatch('online');
+	assert.equal(page.state.unconfirmed, false);
+	await pass(world, 1);
+	page.render('all');
+	await pass(world, 10);
+	assert.deepEqual(times(), [0, 2, 6, 14, 21, 23, 27]);
+});
+
 test('a list that another query made incomplete waits for its turn too', async () => {
 	const world = await visited();
 	let network = lost;
@@ -561,6 +575,21 @@ test('a page that shows a query again at the moment that its copy goes asks for 
 	assert.deepEqual(times(), turns(1, 10 * MINUTE));
 });
 
+test('nor does it keep a schedule from before if the credential changes at that moment', async () => {
+	const world = await visited();
+	const { page, client, times } = asking(world);
+	page.render('all');
+	await pass(world, 15);
+	page.leave('all');
+	page.offline.subscribe(({ unconfirmed }) => {
+		if (!unconfirmed) page.render('all');
+	});
+	client.invalidateAuthorization();
+	await pass(world, 20);
+	// One that the change gave up at once is no request in a browser.
+	assert.deepEqual([...new Set(times())], [0, 2, 6, 14, 15, 17, 21, 29]);
+});
+
 test('a query that is shown again within its pause is as it was left', async () => {
 	const world = await visited();
 	const { page, times } = asking(world);
@@ -671,7 +700,11 @@ for (const query of ['all', 'secrets']) {
 		await pass(world, 11);
 		assert.equal(page.state.unconfirmed, false);
 		// Its turn came while it was away, so it is asked for as it is there again.
-		await pass(world, 4 * MINUTE);
+		await pass(world, 3 * MINUTE);
+		page.render('count');
+		page.leave('count');
+		await pass(world, MINUTE);
+		assert.deepEqual(known(), [query, 'count']);
 		assert.equal(page.tab.timerCount(), 0);
 		assert.deepEqual(times(query), [0, 2, 6, 14]);
 		page.render(query);

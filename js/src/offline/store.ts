@@ -275,17 +275,15 @@ export class OfflineStore implements OfflineCopy {
 				if (this.#tainted) this.#answers.delete(key);
 			}
 		);
-		const turn = this.#turns.get(key)!;
 		const watched: Watched = {
 			operation,
 			stop,
 			changed: true,
-			lost: Number(turn.lost),
+			lost: Number(this.#turns.get(key)!.lost),
 			withdrawn: false,
 			asked: false,
 			begun: -Infinity
 		};
-		turn.lost = false;
 		this.#watched.set(key, watched);
 	}
 
@@ -300,8 +298,7 @@ export class OfflineStore implements OfflineCopy {
 		this.#askLater(key);
 	}
 
-	#leave(key: string, turn: Turn): void {
-		turn.lost = false;
+	#leave(key: string): void {
 		this.#watched.get(key)?.stop();
 		if (this.#watched.delete(key)) this.#prune();
 	}
@@ -776,7 +773,7 @@ export class OfflineStore implements OfflineCopy {
 	#endTurn(key: string, turn: Turn): void {
 		this.#browser.clearTimeout(turn.timer);
 		turn.timer = undefined;
-		if (!this.#host.rendered.has(key)) this.#leave(key, turn);
+		if (!this.#host.rendered.has(key)) this.#leave(key);
 	}
 
 	/** Queue database work; nothing runs if the database could not be opened. */
