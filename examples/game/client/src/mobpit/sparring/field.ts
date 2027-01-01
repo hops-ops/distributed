@@ -32,7 +32,7 @@ type Options = {
 	pulse(heavy: boolean): void;
 	onPress(): void;
 };
-type Contact = { row: FightFields; state: Status };
+type Contact = { row: FightFields; state: Status; stepAt: number };
 
 const PURSUIT = 7;
 const STRIKE = LIGHT | HEAVY | GRAB, ACTIONS = STRIKE | GUARD | EVADE;
@@ -295,7 +295,11 @@ export function streetFights(options: Options) {
 		let target = selected();
 		// Keep deliberate focus while watching a fall. Once we leave, the
 		// camera and stick belong to the street again, even after a side swap.
-		const landing = contact?.state.canMove && landedThrow(contact.state) ? contact.row.rival : undefined;
+		const now = performance.now();
+		// A late room update must not extend a confirmed recovery. Only
+		// predict walking. A new move still needs the actual release.
+		const step = contact && (contact.state.canMove || moving && !follow && now >= contact.stepAt) ? contact : undefined;
+		const landing = step && landedThrow(step.state) ? step.row.rival : undefined;
 		if (stepping && (target?.knockdown || target?.stumble || landing === locked)) {
 			locked = 0;
 			target = undefined;
@@ -307,7 +311,6 @@ export function streetFights(options: Options) {
 			if (target) return { ...raw, mx, my, buttons: raw.buttons | BUTTON.aim, yaw: aim(target) };
 			return raw.mx === mx && raw.my === my ? raw : { ...raw, mx, my };
 		};
-		const now = performance.now();
 		if (attempt && now > attempt.until) abandon();
 		if (follow && (follow.lock !== locked || now > follow.until || blocked)) follow = undefined;
 		let directed: number | undefined;
@@ -318,6 +321,9 @@ export function streetFights(options: Options) {
 			const reversing = !s.hitStop && s.parryReady[0] && (s.action[0] === 'Ready' || s.canCancel[0]) &&
 				until > 0 && until <= s.reversalTicks && s.gap <= s.reach[1];
 			let keys = blocked || attempt ? 0 : input.read(false, grip, reversing);
+			// A fresh combo or mount command supersedes this recovery,
+			// including when the reply to that press is still in flight.
+			if (keys & ACTIONS) contact.stepAt = Infinity;
 			const changing = locked && locked !== contact.row.rival;
 			const choosing = grip && (s.action[0] === 'Reach' || s.action[0] === 'Clinch' ||
 				s.action[0] === 'Control' || s.action[0] === 'Mount' || s.mount != null && !!(keys & GRAB));
@@ -338,7 +344,7 @@ export function streetFights(options: Options) {
 				return walk();
 			} else if (s.canMove && follow) {
 				leaving = contact.row.action;
-			} else if (s.canMove && stepping && !(keys & ACTIONS)) {
+			} else if (step && stepping && !follow && !(keys & ACTIONS)) {
 				leaving = contact.row.action;
 				return walk();
 			} else {
@@ -458,13 +464,22 @@ export function streetFights(options: Options) {
 		if (current?.row.playback !== row.playback) {
 			const state: Status = JSON.parse(view.fightFrame(key, row.playback));
 			state.health = [owner.hp, row.hp];
-			current = { row, state };
+			// Keep one deadline per recovery. Repeated snapshots and late
+			// delivery of earlier ticks cannot restart its countdown.
+			let stepAt = Infinity;
+			if (state.moveInMs != null) {
+				stepAt = current && current.state.moveInMs != null &&
+					current.state.event.serial === state.event.serial && current.state.action[0] === state.action[0]
+					? current.stepAt : performance.now() + state.moveInMs;
+			}
+			current = { row, state, stepAt };
 			cache.set(key, current);
 		}
 		// Two real roots in city space. Leave prediction and the ordinary
 		// player history alone, including when someone else is watching.
 		const fight = { key, side: 0 as const, yaw: row.yaw };
-		const stepped = owner.mine && block === zone && leaving === row.action && current.state.canMove;
+		const stepped = owner.mine && block === zone && leaving === row.action &&
+			(current.state.canMove || performance.now() >= current.stepAt);
 		drawn[index] = row.mobile || stepped ? { ...owner, street_free: true, fight }
 			: { ...owner, fight, x: row.px, y: row.py, z: row.pz,
 			swing: 0, vx: 0, vy: 0, combo: 0, shot: 0, defense: 0, dash: 0, arms: 0, held: false };

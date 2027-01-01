@@ -1,7 +1,7 @@
 // The normal Coppercross room with real traffic, city positions and controls.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { openPit, startBrowserPit } from './helpers/webgpu-browser.mjs';
+import { delayRoomAdmission, openPit, startBrowserPit } from './helpers/webgpu-browser.mjs';
 import { market } from './helpers/coppercross.mjs';
 
 const city = { world: 'habitats', weather: 'clear', hour: '16', season: 'summer' };
@@ -322,6 +322,52 @@ test('quick combo taps reach the room while a slow presentation withholds displa
 		await page.evaluate(() => { window.holdingDisplay = false; });
 	}
 	await page.waitForFunction(id => window.mobpit.fight().people.some(p => p.id === id && p.hp === 71), id);
+	assert.deepEqual(errors, []);
+});
+
+test('a confirmed landing frees the player even if the next room updates are late', { timeout: 100_000 }, async t => {
+	const h = await startBrowserPit();
+	t.after(() => h.stop());
+	const { page, errors } = await openPit(h, 'webgpu', 'Walker', market, city,
+		page => delayRoomAdmission(page, market, 1250, { onDemand: true }));
+	await playable(page);
+	await look(page, 2, 'throw');
+	await page.keyboard.press('Tab');
+	const id = (await street(page)).locked;
+	assert.ok(id);
+	await page.keyboard.press('l');
+	await page.keyboard.down('w');
+	await page.keyboard.press('k');
+	await page.keyboard.up('w');
+	const landing = await page.waitForFunction(() => {
+		const { fight, client } = window.mobpit;
+		const s = fight().status;
+		if (s?.event.kind !== 'Landed' || s.event.action !== 'Slam') return;
+		window.holdRoomUpdates();
+		const p = client.predictor.authoritative();
+		return { x: p.x, y: p.y, locked: !s.canMove };
+	}, null, { polling: 10, timeout: 10_000 });
+	const at = await landing.jsonValue();
+	assert.ok(at.locked, 'the release must still be pending when the delay begins');
+	await page.keyboard.down('s');
+	try {
+		// The room has shown a landing. It has not sent us the end of
+		// the follow-through yet. The camera and stride should be ours.
+		await page.waitForFunction(({ at, id }) => {
+			const { client, pit, fight } = window.mobpit;
+			const me = pit.me().fields, s = fight();
+			return !s.locked && !s.status && Math.hypot(me.x - at.x, me.y - at.y) > 0.35 &&
+				client.authority.replica.entities().some(e => e.kind === 12 && e.fields.rival === id &&
+					e.fields.action && e.fields.hp === 72);
+		}, { at, id }, { timeout: 1000 });
+	} finally {
+		await page.keyboard.up('s');
+	}
+	// Once the delayed frames drain, the real room must agree.
+	await page.waitForFunction(at => {
+		const p = window.mobpit.client.predictor.authoritative();
+		return Math.hypot(p.x - at.x, p.y - at.y) > 0.35;
+	}, at, { timeout: 3500 });
 	assert.deepEqual(errors, []);
 });
 

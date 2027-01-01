@@ -1078,6 +1078,39 @@ fn field_heavies_can_feint_but_a_committed_attack_cannot() {
 }
 
 #[test]
+fn a_confirmed_street_hit_counts_down_to_the_first_legal_step() {
+    for (first, follow, action, delay) in [
+        (LIGHT, 0, Action::Jab, 3),
+        (HEAVY, 0, Action::Uppercut, 6),
+        (GRAB, LIGHT, Action::Knee, 5),
+        (GRAB, UP | LIGHT, Action::Hip, 6),
+        (GRAB, HEAVY, Action::Shoulder, 6),
+        (GRAB, DOWN | HEAVY, Action::Reap, 7),
+        (GRAB, UP | HEAVY, Action::Slam, 7),
+    ] {
+        let mut b = Bout::street(930, None, Default::default(), None);
+        for tick in 0..110 {
+            let keys = match tick {
+                0 => first,
+                3 => follow,
+                _ => 0,
+            };
+            b.step([WRESTLE | keys, 0]);
+            if b.feedback.kind == ResultKind::Landed {
+                break;
+            }
+            assert_eq!(b.street_move_in(), None, "{action:?} before contact");
+        }
+        assert_eq!(b.feedback.action, action);
+        for remaining in (0..=delay).rev() {
+            assert_eq!(b.street_move_in(), Some(remaining), "{action:?}");
+            assert_eq!(b.street_can_move(), remaining == 0);
+            b.step([WRESTLE, 0]);
+        }
+    }
+}
+
+#[test]
 fn street_chains_accept_one_fresh_press_before_during_or_after_impact() {
     for second in [None, Some(2), Some(7), Some(8), Some(10), Some(13)] {
         let mut b = Bout::street(950, None, Default::default(), None);
@@ -1089,6 +1122,9 @@ fn street_chains_accept_one_fresh_press_before_during_or_after_impact() {
             if b.feedback.serial != previous {
                 hits.push((b.feedback.action, tick));
                 assert!(!b.street_can_move());
+            }
+            if second.is_some_and(|press| press <= tick) && b.players[0].action == Action::Jab {
+                assert_eq!(b.street_move_in(), None, "the cross owns the next move");
             }
         }
         assert_eq!(hits[0], (Action::Jab, 7));
@@ -1160,6 +1196,9 @@ fn a_street_mount_follows_the_actual_landing_without_standing_up_or_jumping_root
                 if b.feedback.action == action && b.feedback.tick == b.tick {
                     down = Some(i + 1);
                 }
+                if b.mount_choice() == Some(true) {
+                    assert_eq!(b.street_move_in(), None);
+                }
                 if b.players[0].action == Action::Mount {
                     let tick = *entry.get_or_insert(i);
                     if i == tick {
@@ -1219,7 +1258,7 @@ fn a_street_defender_cannot_walk_out_of_a_throw_or_their_own_rise() {
         if b.exchange.is_some() || b.players[0].action == Action::Rise {
             thrown |= b.exchange.is_some_and(|p| p.action.ends_grounded());
             rising |= b.players[0].action == Action::Rise;
-            assert!(!b.street_can_move());
+            assert_eq!(b.street_move_in(), None);
         }
         if rising && b.players[0].action == Action::Ready {
             assert!(b.street_can_move());

@@ -296,6 +296,7 @@ impl OpenMat {
 /// One source of timing and control cues for room matches and drills.
 pub(super) fn status(b: &Bout) -> String {
     let feedback = b.feedback;
+    let movement = b.street_move_in();
     let actions = b.players.map(|p| p.action.spec(b.armed));
     let pair = b.exchange;
     let window = pair.and_then(|p| match p.action {
@@ -306,7 +307,9 @@ pub(super) fn status(b: &Bout) -> String {
         _ => None,
     });
     serde_json::json!({
-        "canMove":b.street_can_move(), "hitStop": b.hit_stop, "canCancel": b.players.map(|p| p.can_cancel()),
+        "canMove": movement == Some(0),
+        "moveInMs": movement.map(|ticks| (u32::from(ticks) * 1000).div_ceil(u32::from(rules::HZ))),
+        "hitStop": b.hit_stop, "canCancel": b.players.map(|p| p.can_cancel()),
         "mode": b.mode as u8, "tick": b.tick, "winner": b.winner,
         "health":b.players.map(|p|p.health), "gap":b.gap(), "face":b.facing(0),
         "action":b.players.map(|p|format!("{:?}",p.action)),

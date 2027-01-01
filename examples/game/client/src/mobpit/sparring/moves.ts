@@ -74,6 +74,8 @@ export interface Status {
 	hitStop: number;
 	/** A follow-through that the world motor can take over. */
 	canMove: boolean;
+	/** Remaining time in a confirmed recovery, including hit-stop. */
+	moveInMs: number | null;
 	canCancel: boolean[];
 	tick: number;
 	winner: number | null;

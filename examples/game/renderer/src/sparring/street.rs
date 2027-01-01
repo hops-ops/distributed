@@ -19,7 +19,16 @@ pub(crate) struct Stream {
 // motion. The last sample is the approach to the next cue. Scoring,
 // reversals, mount choices and hit-stop always need confirmation.
 fn lookahead(b: &Bout) -> u16 {
-    if b.hit_stop != 0 || b.winner.is_some() || b.run.is_some() {
+    if b.winner.is_some() || b.run.is_some() {
+        return 0;
+    }
+    // Once the hit is real, spend exactly its remaining stop ticks,
+    // then play the recovery up to the first possible step. Never
+    // stretch the stop to fill a gap in room delivery.
+    if let Some(ticks) = b.street_move_in().filter(|&t| t > 0) {
+        return ticks - 1;
+    }
+    if b.hit_stop != 0 {
         return 0;
     }
     let remaining = if let Some(p) = b.exchange {
@@ -209,7 +218,22 @@ mod tests {
                 stream.draw(&bank, &rigs, [V::ONE; 2], 1000. / 60.);
                 assert_eq!(stream.bout, bout);
                 assert!(bout.hit_stop > 0);
-                assert_eq!(lookahead(&bout), 0);
+                // With the landing confirmed, only the remaining hit-stop
+                // should be still. Then follow through to the release.
+                let mut at_rest = None;
+                let (_, stopped) = stream.draw(&bank, &rigs, [V::ONE; 2], 0.);
+                for _ in 0..36 {
+                    at_rest = Some(stream.draw(&bank, &rigs, [V::ONE; 2], 1000. / 60.));
+                }
+                let (rest, elapsed) = at_rest.unwrap();
+                assert!(elapsed > stopped);
+                let shown = &stream.preview.as_ref().unwrap().1;
+                assert_eq!(shown.hit_stop, 0);
+                assert_eq!(shown.street_move_in(), Some(1));
+                assert_eq!(shown.feedback, bout.feedback);
+                let (held, _) = stream.draw(&bank, &rigs, [V::ONE; 2], 1000. / 60.);
+                assert_eq!(rest[0].frame.hips, held[0].frame.hips);
+                assert_eq!(stream.bout, bout);
                 break;
             }
         }
