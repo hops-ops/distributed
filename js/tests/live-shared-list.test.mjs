@@ -291,15 +291,23 @@ test('rows without a key are of the query itself: its own answer writes them, an
 	other.destroy();
 });
 
-/** Queries of `board`, a list of rows without a key, each with one field of its own. */
-function boards() {
+/**
+ * Queries of `board`, a list of rows without a key, each with one field of its own. If
+ * `nested`, they are in a row that has one.
+ */
+function boards({ nested = false } = {}) {
 	const scheduler = new FakeScheduler(flush);
 	const page = { rows: ['x', 'y'], requests: 0, streams: 0, watches: {} };
-	const says = (name) => page.rows.map((row) => ({ [name]: `${name} of ${row}` }));
+	const says = (name) => {
+		const rows = page.rows.map((row) => ({ [name]: `${name} of ${row}` }));
+		return nested ? [{ id: '1', entries: rows }] : rows;
+	};
+	const [id, title] = Todos.roots[0].selection.members;
+	const evidence = { model: 'TodoView', scopeToken: 'record:1', incarnation: '1', revision: '1' };
 	const result = (operation, name, live) => ({
 		...wireFrame({
 			operation,
-			records: [],
+			records: nested ? [{ path: ['board', '0'], tombstone: false, ...evidence }] : [],
 			recordsComplete: false,
 			indexesComparable: false,
 			...(live && { live: { mode: 'snapshot', reset: true } })
@@ -325,6 +333,21 @@ function boards() {
 		}
 	});
 	page.show = (name, live = false) => {
+		const entries = {
+			typename: 'Entry',
+			storage: { kind: 'embedded' },
+			members: [{ ...title, responseKey: name, field: name }]
+		};
+		const branch = {
+			kind: 'branch',
+			semantic: 'relationship',
+			responseKey: 'entries',
+			field: 'entries',
+			cardinality: 'many',
+			nullable: false,
+			dependencies: ['todos'],
+			selection: entries
+		};
 		const artifact = {
 			...Todos,
 			id: `query:${name}`,
@@ -335,11 +358,9 @@ function boards() {
 					...Todos.roots[0],
 					responseKey: 'board',
 					field: 'board',
-					selection: {
-						typename: 'Entry',
-						storage: { kind: 'embedded' },
-						members: [{ ...Todos.roots[0].selection.members[1], responseKey: name, field: name }]
-					}
+					selection: nested
+						? { ...Todos.roots[0].selection, members: [id, branch] }
+						: entries
 				}
 			]
 		};
@@ -372,6 +393,16 @@ test('queries with other fields of rows without a key each have their own, and c
 	await page.settle();
 	page.right('title', 'done');
 	assert.ok(page.requests <= 5, `${page.requests} requests`);
+});
+
+test('so do those with other fields of such rows in a row that has a key', async () => {
+	const page = boards({ nested: true });
+	for (const name of ['title', 'done']) {
+		page.show(name);
+		await page.settle();
+	}
+	page.right('title', 'done');
+	assert.equal(page.requests, 2);
 });
 
 test('also if both are live, and no stream is taken for lost for the rows of the other', async () => {
