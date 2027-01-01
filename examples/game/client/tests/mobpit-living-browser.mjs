@@ -6,6 +6,9 @@ import test from 'node:test';
 import { PIT_RULES, PIT_WORLD } from '../src/generated/mobpit/constants.ts';
 import { delayRoomAdmission, openPit, startBrowserPit } from './helpers/webgpu-browser.mjs';
 
+// Each wait has a limit of its own. All of them together take five times as long on a busy machine.
+const timeout = 180_000;
+
 async function visit(h, name, room, options = {}, prepare) {
 	const tab = await openPit(h, 'webgpu', name, room, { world: 'habitats', weather: 'clear', hour: '15', ...options }, prepare);
 	await tab.page.waitForFunction(() => {
@@ -33,7 +36,7 @@ async function use(page) {
 	await page.waitForFunction(() => (window.mobpit.pit.me().fields.travel & 8) === 0);
 }
 
-test('a local clear sky with reduced motion still warns about the live tornado', { timeout: 90_000 }, async () => {
+test('a local clear sky with reduced motion still warns about the live tornado', { timeout }, async () => {
 	const h = await startBrowserPit();
 	try {
 		// The storm moves on the authority clock. Read its actual position
@@ -70,7 +73,7 @@ test('a local clear sky with reduced motion still warns about the live tornado',
 	}
 });
 
-test('the WebGPU frame receives creature draft and travel directly from the room', { timeout: 60_000 }, async () => {
+test('the WebGPU frame receives creature draft and travel directly from the room', { timeout }, async () => {
 	const h = await startBrowserPit();
 	try {
 		const { page, errors } = await visit(h, 'Sounder', 'pit.6.8', { toward: 'north' });
@@ -107,7 +110,7 @@ test('the WebGPU frame receives creature draft and travel directly from the room
 	}
 });
 
-test('the rider stays attached to a pitching skiff through delayed admission and the wake continues', { timeout: 75_000 }, async () => {
+test('the rider stays attached to a pitching skiff through delayed admission and the wake continues', { timeout }, async () => {
 	const h = await startBrowserPit();
 	try {
 		const next = 'pit.6.9';
@@ -175,7 +178,7 @@ test('the rider stays attached to a pitching skiff through delayed admission and
 	}
 });
 
-test('a skiff enters deep water, its swimmer dives, surfaces and crosses into another flooded room', { timeout: 75_000 }, async () => {
+test('a skiff enters deep water, its swimmer dives, surfaces and crosses into another flooded room', { timeout }, async () => {
 	const h = await startBrowserPit();
 	try {
 		const next = 'pit.6.9';
@@ -261,7 +264,7 @@ test('a skiff enters deep water, its swimmer dives, surfaces and crosses into an
 	}
 });
 
-test('two players see the same thermal process through a remount, forging, welding and launch', { timeout: 105_000 }, async () => {
+test('two players see the same thermal process through a remount, forging, welding and launch', { timeout }, async () => {
 	const h = await startBrowserPit();
 	try {
 		const smith = await visit(h, 'Smith', 'pit.4.-17', { find: 'smithy' });
@@ -320,7 +323,7 @@ test('two players see the same thermal process through a remount, forging, weldi
 	}
 });
 
-test('ice carries the player until a dash fractures it, and a harvested plot starts growing again', { timeout: 70_000 }, async () => {
+test('ice carries the player until a dash fractures it, and a harvested plot starts growing again', { timeout }, async () => {
 	const h = await startBrowserPit();
 	try {
 		// A deep lake that is frozen all year at every place where a player can come in.

@@ -6,8 +6,9 @@ use super::{
     *,
 };
 use crate::architecture::city::far;
-use crate::landmark::{Album, Shape, KINDS, SHEET};
+use crate::landmark::{tints, Album, Shape, KINDS, SHEET};
 use distributed_game_three::three_rs_wasm::material::MeshBasicMaterial;
+use distributed_game_world::masonry::{Building, House};
 use game_sim::mobpit::{city::Damage, ruin};
 use std::f64::consts::FRAC_PI_2;
 
@@ -68,9 +69,39 @@ fn block_mesh(block: far::Far) -> Result<BufferGeometry, String> {
 fn looks([shadow, own]: [&MeshBasicMaterial; 2], row: f32, reach: f32, tall: f32) -> Looks {
     [own, shadow].map(|mat| {
         let mut mat = mat.clone();
-        mat.properties.vertex_uniforms[0] = [row, reach, tall, 0.];
+        mat.properties.vertex_uniforms[..3].copy_from_slice(&[
+            [row, reach, tall, 0.],
+            [1.; 4],
+            [1.; 4],
+        ]);
         Arc::new(Material::Basic(mat))
     })
+}
+
+/// The same in the colours of a house.
+fn painted(looks: &Looks, house: &House) -> Looks {
+    let [own, shadow] = looks;
+    let mut own = Material::clone(own);
+    if let Material::Basic(mat) = &mut own {
+        for (to, [r, g, b]) in mat.properties.vertex_uniforms[1..]
+            .iter_mut()
+            .zip(tints(house))
+        {
+            *to = [r, g, b, 1.];
+        }
+    }
+    [Arc::new(own), Arc::clone(shadow)]
+}
+
+/// How much larger a house is than the one in the pictures. One that is built the other way
+/// round is its mirror image.
+fn scale(house: &House) -> Vector3 {
+    let [own, plain] = [house, &House::PLAIN].map(|h| {
+        let [long, deep] = h.size();
+        [long, h.tall(), deep].map(f64::from)
+    });
+    let [x, up, y] = std::array::from_fn(|k| own[k] / plain[k]);
+    Vector3::new(if house.mirrored { -x } else { x }, up, y)
 }
 
 impl Landmarks {
@@ -263,14 +294,29 @@ const ALBUM=vec2<f32>({}.,{}.);
         let block = far::block(self.seed, room, damage.unwrap_or(&Damage::default()));
         if let (Some(block), Some(looks)) = (block, &self.block) {
             let block = Arc::new(block_mesh(block)?);
-            items.extend(self.place(gpu, room, ([0.; 2], 0), &block, looks)?);
+            let still = Vector3::new(1., 1., 1.);
+            items.extend(self.place(gpu, room, ([0.; 2], 0, still), &block, looks)?);
         }
         let site = ruin::building(self.seed, room);
         let site = site.filter(|_| !self.fallen.contains(&(self.seed, room)));
         if let Some(site) = site {
-            let kind = KINDS.iter().position(|&kind| kind == site.what);
+            // All houses are in the pictures of two, with a fence and without.
+            let house = match site.what {
+                Building::House(house) => Some(house),
+                _ => None,
+            };
+            let what = house.map_or(site.what, |house| {
+                Building::House(House {
+                    fenced: house.fenced,
+                    ..House::PLAIN
+                })
+            });
+            let kind = KINDS.iter().position(|&kind| kind == what);
             if let Some((shape, looks)) = kind.map(|kind| &self.kinds[kind]) {
-                items.extend(self.place(gpu, room, (site.at, site.turn), shape, looks)?);
+                let own = house.map(|house| painted(looks, &house));
+                let scale = house.map_or(Vector3::new(1., 1., 1.), |house| scale(&house));
+                let looks = own.as_ref().unwrap_or(looks);
+                items.extend(self.place(gpu, room, (site.at, site.turn, scale), shape, looks)?);
             }
         }
         Ok(items)
@@ -281,7 +327,7 @@ const ALBUM=vec2<f32>({}.,{}.);
         &self,
         gpu: &mut GpuApp,
         room: Room,
-        ([x, y], turn): ([f32; 2], u8),
+        ([x, y], turn, scale): ([f32; 2], u8, Vector3),
         shape: &Arc<BufferGeometry>,
         looks: &Looks,
     ) -> Result<[Object3D; 2], String> {
@@ -299,6 +345,7 @@ const ALBUM=vec2<f32>({}.,{}.);
                 -f64::from(room.1) * ROOM - f64::from(y),
             );
             node.quaternion = Quaternion::from_rotation_y(f64::from(turn) * FRAC_PI_2);
+            node.scale = scale;
             node.cast_shadow = false;
             node.receive_shadow = false;
         }

@@ -7,7 +7,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let p=s.local_normal;
     let ray=s.position-u.camera.xyz;
     var own=normalize(cross(dpdx(p),dpdy(p)));
-    own*=-sign(dot(turned()*own,ray));
+    own*=-sign(dot(outward(own),ray));
     if there<=0. {discard;}
 
     // The picture that looks at this side of it.
@@ -27,8 +27,10 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     if seen.a<.25 {discard;}
 
     let load=clamp(climate.ground.x*1.4,0.,1.)*smoothstep(.25,.6,own.y);
-    let color=mix(seen.rgb*seen.rgb,SNOW,load);
-    var lit=daylit(color,turned()*own,ray);
+    var color=seen.rgb*seen.rgb*mix(vec3(1.),u.custom[1].rgb,clamp((.5-seen.a)*8.,0.,1.));
+    if view<.5 {color*=u.custom[2].rgb;}
+    color=mix(color,SNOW,load);
+    var lit=daylit(color,outward(own),ray);
     // Somebody is at home.
     let night=1.-smoothstep(.07,.67,climate.sun.w);
     lit+=vec3(1.,.52,.20)*.8*night*max(0.,2.*seen.a-1.);

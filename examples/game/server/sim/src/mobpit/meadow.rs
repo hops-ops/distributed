@@ -217,7 +217,7 @@ const MOWN: f32 = 1.2;
 pub fn lawn(site: super::ruin::Site) -> Option<[[f32; 2]; 2]> {
     let [min, max] = site.area();
     let mown = [min.map(|v| v - MOWN), max.map(|v| v + MOWN)];
-    (site.what == Building::House).then_some(mown)
+    matches!(site.what, Building::House(_)).then_some(mown)
 }
 
 const MARGIN: f32 = 0.36;

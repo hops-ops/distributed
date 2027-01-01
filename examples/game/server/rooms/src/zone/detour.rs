@@ -90,10 +90,10 @@ mod tests {
 
     #[test]
     fn a_mob_walks_around_a_building() {
-        // Straight across a market stall, and across the red house.
+        // Straight across a market stall, and across a house with its yard.
         for (zone, from, to) in [
             ("pit.1.3", [-10.5, -2.], [-7.5, -2.]),
-            ("pit.1.2", [10., -14.5], [10., -1.5]),
+            ("pit.1.2", [10., -17.], [10., -1.5]),
         ] {
             for id in [1, 2] {
                 let ticks = hunt(zone, id, from, to);

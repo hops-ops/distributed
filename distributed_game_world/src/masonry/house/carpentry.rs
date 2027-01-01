@@ -103,19 +103,20 @@ pub fn parts([from, to]: [i16; 2], count: i16) -> impl Iterator<Item = [i16; 2]>
 }
 
 /// So many that none is longer than what one buys.
-fn stock([from, to]: [i16; 2]) -> i16 {
+pub fn stock([from, to]: [i16; 2]) -> i16 {
     (to - from) / STOCK + 1
 }
 
 /// Where the lumber stands that is 16 inches apart, from one end of a wall to
-/// the other.
+/// the other. It is as long as some whole sheets.
 pub fn spaced(long: i16) -> impl Iterator<Item = i16> {
-    let middle = |i: i16| i * SHEET[1] / 3 - TWO / 2;
-    (0..=long * 3 / SHEET[1]).map(move |i| middle(i).clamp(0, long - TWO))
+    let middle = |i: i16| i / 3 * SHEET[1] + i % 3 * SHEET[1] / 3 - TWO / 2;
+    (0..=long / SHEET[1] * 3).map(move |i| middle(i).clamp(0, long - TWO))
 }
 
 /// Concrete with a platform of joists on it.
-pub fn platform(walls: &[Wall; 4]) -> Vec<Seat> {
+pub fn platform(house: &House, walls: &[Wall; 4]) -> Vec<Seat> {
+    let [long, half] = [house.long, house.deep / 2];
     let mut out = Vec::new();
     let front = &walls[0];
     let joists = BASE + TWO;
@@ -144,30 +145,53 @@ pub fn platform(walls: &[Wall; 4]) -> Vec<Seat> {
         );
     }
     // Joists from either side lie next to each other on a beam in the middle.
-    for a in spaced(LONG).filter(|&a| a > 0 && a < LONG - TWO) {
-        let reach = DEEP / 2 + 150 - TWO;
+    for a in spaced(long).filter(|&a| a > 0 && a < long - TWO) {
+        let reach = half + 150 - TWO;
         out.push(front.seat([a, TWO, joists], [TWO, reach, EIGHT], Pine));
-        out.push(walls[2].seat([LONG - a - 2 * TWO, TWO, joists], [TWO, reach, EIGHT], Pine));
+        out.push(walls[2].seat([long - a - 2 * TWO, TWO, joists], [TWO, reach, EIGHT], Pine));
     }
-    let beam = [200, LONG - 200];
-    for (i, count) in [4, 3, 4].into_iter().enumerate() {
-        let d = DEEP / 2 - 57 + TWO * i as i16;
-        out.extend(
-            parts(beam, count)
-                .map(|[a, long]| front.seat([a, d, joists - SIX], [long, TWO, SIX], Pine)),
-        );
-    }
-    for i in 0..5 {
-        let a = beam[0] + i * ((beam[1] - beam[0] - 300) / 4);
-        let d = DEEP / 2 - 150;
-        out.push(front.seat([a, d, 0], [300, 300, joists - SIX], Concrete));
+    // Longer ones would sway without another beam halfway to each wall.
+    let beams = if house.deep > House::PLAIN.deep {
+        &[0, -1, 1][..]
+    } else {
+        &[0]
+    };
+    let beam = [200, long - 200];
+    let piers = (beam[1] - beam[0]) / 2000;
+    let [[foot, _], [end, _]] = chimney::footing(house);
+    for middle in beams.iter().map(|n| half + n * half / 2) {
+        for (i, more) in [1, 0, 1].into_iter().enumerate() {
+            let (d, count) = (middle - 57 + TWO * i as i16, stock(beam) + more);
+            out.extend(
+                parts(beam, count)
+                    .map(|[a, long]| front.seat([a, d, joists - SIX], [long, TWO, SIX], Pine)),
+            );
+        }
+        for i in 0..=piers {
+            let a = beam[0] + i * ((beam[1] - beam[0] - 300) / piers);
+            // Next to that of the chimney.
+            let a = if middle == half && (foot - 300..end).contains(&a) {
+                foot - 300
+            } else {
+                a
+            };
+            out.push(front.seat([a, middle - 150, 0], [300, 300, joists - SIX], Concrete));
+        }
     }
     let deck = joists + EIGHT;
-    // They end on joists, and nowhere next to the chimney.
-    const STEP: i16 = 4 * SHEET[1] / 3 + 1;
+    // They end on joists, and none leaves a sliver next to the chimney.
+    let shaft = chimney::shaft(house);
+    let [[_, d], [end, _]] = shaft.map(|at| at.map(i32::from));
+    let row = d / i32::from(SHEET[1]);
+    let whole = |step: &i16| {
+        let long = i32::from(SHEET[0]);
+        (end + row * i32::from(*step)) % long < long - 100
+    };
+    let steps = [4, 5].map(|n| n * SHEET[1] / 3 + 1);
+    let step = steps.into_iter().find(whole).unwrap_or(steps[0]);
+    let all = sheets([[0, 0], [long, house.deep]], SHEET, step, &[shaft]);
     out.extend(
-        sheets([[0, 0], [LONG, DEEP]], SHEET, STEP, &[chimney::shaft()])
-            .into_iter()
+        all.into_iter()
             .map(|s| flat(front, s, deck, DECK - deck, Plywood)),
     );
     out
@@ -288,7 +312,7 @@ fn plates(wall: &Wall, top: [i16; 2], openings: &[Opening]) -> Vec<Seat> {
 
 /// An outer wall, and the gable above it. The last two of its openings may lie
 /// there.
-pub fn outer(wall: &Wall, openings: &[Opening]) -> Vec<Seat> {
+pub fn outer(house: &House, wall: &Wall, openings: &[Opening]) -> Vec<Seat> {
     let gable = wall.gabled();
     let (below, above): (Vec<_>, Vec<_>) = openings.iter().partition(|o| o.up[0] < TOP);
     // The upper plates cover the corners the other way round.
@@ -297,13 +321,20 @@ pub fn outer(wall: &Wall, openings: &[Opening]) -> Vec<Seat> {
     } else {
         [SIX, wall.long - SIX]
     };
-    // To hold plasterboard in the corners, and where the inner wall begins.
+    // To hold plasterboard in the corners, and where the inner walls begin.
     let mut more = Vec::new();
     if !gable {
-        let tee = [INNER - FOUR - TWO, INNER];
-        let tee = tee.map(|a| if wall.turn == 0 { a } else { LONG - a - TWO });
         more.extend([SIX, wall.long - SIX - TWO]);
-        more.extend(tee);
+        for at in house.partitions() {
+            let tee = [at - FOUR - TWO, at];
+            more.extend(tee.map(|a| {
+                if wall.turn == 0 {
+                    a
+                } else {
+                    wall.long - a - TWO
+                }
+            }));
+        }
     }
     let mut out = plates(wall, top, &below);
     out.extend(studs(wall, DECK + TWO, |_| TOP - 2 * TWO, &more, &below));
@@ -312,7 +343,12 @@ pub fn outer(wall: &Wall, openings: &[Opening]) -> Vec<Seat> {
             deep: FOUR,
             ..*wall
         };
-        let up = |a: i16| under(a + TWO / 2) as i16;
+        // One in the middle carries the ridge.
+        let up = |a: i16| {
+            let middle = (a + TWO / 2 - house.deep / 2).abs() < TWO;
+            let top = house.under(a + TWO / 2) as i16;
+            top.min(if middle { ridge_at(house) } else { top })
+        };
         out.extend(studs(&slim, TOP, up, &[], &above));
     }
     out
@@ -327,60 +363,66 @@ pub fn inner(wall: &Wall, doorway: &Opening) -> Vec<Seat> {
 }
 
 /// Joists over the rooms. Each ties the feet of two rafters together.
-pub fn ceiling(front: &Wall) -> Vec<Seat> {
+pub fn ceiling(house: &House, front: &Wall) -> Vec<Seat> {
     // At its ends a rafter is not as high as they are.
     const SHORT: i16 = 60;
-    beside()
-        .map(|a| front.seat([a, SHORT, TOP], [TWO, DEEP - 2 * SHORT, EIGHT], Pine))
+    beside(house.long)
+        .map(|a| front.seat([a, SHORT, TOP], [TWO, house.deep - 2 * SHORT, EIGHT], Pine))
         .collect()
 }
 
 /// What is nailed to the side of a pair of rafters. At the ends the studs of the
 /// gables are in between.
-fn beside() -> impl Iterator<Item = i16> {
-    spaced(LONG).map(|a| (a + TWO).clamp(FOUR, LONG - FOUR - TWO))
+fn beside(long: i16) -> impl Iterator<Item = i16> {
+    spaced(long).map(move |a| (a + TWO).clamp(FOUR, long - FOUR - TWO))
+}
+
+/// The lower edge of the ridge. Its upper ones end where the rafters do.
+fn ridge_at(house: &House) -> i16 {
+    let top = house.under(house.deep / 2) + f32::from(SIX) * 1.25 - RISE * f32::from(TWO / 2);
+    top as i16 - EIGHT
 }
 
 /// The ridge, and ties high up between the rafters.
-pub fn ridge(front: &Wall) -> Vec<Seat> {
-    // Its edges end where the rafters do.
-    let top = under(DEEP / 2) + f32::from(SIX) * 1.25 - RISE * f32::from(TWO / 2);
-    let at = [DEEP / 2 - TWO / 2, top as i16 - EIGHT];
-    let mut out: Vec<_> = parts([0, LONG], 3)
+pub fn ridge(house: &House, front: &Wall) -> Vec<Seat> {
+    let half = house.deep / 2;
+    let at = [half - TWO / 2, ridge_at(house)];
+    let mut out: Vec<_> = parts([0, house.long], stock([0, house.long]))
         .map(|[a, long]| front.seat([a, at[0], at[1]], [long, TWO, EIGHT], Pine))
         .collect();
     let z = TOP + 1500;
-    let from = (0..DEEP / 2).find(|&d| under(d) + f32::from(SIX) * 1.25 > f32::from(z + FOUR));
+    let from = (0..half).find(|&d| house.under(d) + f32::from(SIX) * 1.25 > f32::from(z + FOUR));
     let from = from.unwrap_or(0);
     out.extend(
-        beside()
+        beside(house.long)
             .skip(3)
             .step_by(3)
-            .map(|a| front.seat([a, from, z], [TWO, DEEP - 2 * from, FOUR], Pine)),
+            .map(|a| front.seat([a, from, z], [TWO, 2 * (half - from), FOUR], Pine)),
     );
     out
 }
 
 /// Rafters of one half of the roof, and what carries it beyond the gables, on
 /// the lattice of that half.
-pub fn rafters() -> Vec<Seat> {
+pub fn rafters(house: &House) -> Vec<Seat> {
+    let (end, slope) = (house.long, house.slope());
     let tail = TAIL * 5 / 4;
     let lumber = |at: [i16; 3], size: [i16; 3]| Seat::new(at, size, Pine);
-    let mut out: Vec<_> = spaced(LONG)
-        .map(|a| lumber([a, -tail, 0], [TWO, tail + SLOPE, SIX]))
+    let mut out: Vec<_> = spaced(end)
+        .map(|a| lumber([a, -tail, 0], [TWO, tail + slope, SIX]))
         .collect();
     // Those of the two halves meet in one plane. One of them stands back a
     // little, so that both can go past the middle.
-    for (from, back) in [(-RAKE, 0), (LONG, 3)] {
-        let out_at = |a: i16| if from < 0 { a } else { LONG - a - back };
+    for (from, back) in [(-RAKE, 0), (end, 3)] {
+        let out_at = |a: i16| if from < 0 { a } else { end - a - back };
         let board = |a: i16, thick: i16, u: [i16; 2], w: i16, wide: i16, material| {
             let a = if from < 0 { a } else { out_at(a) - thick };
             Seat::new([a, u[0], w], [thick, u[1] - u[0], wide], material).paint(WHITE)
         };
-        let past = |w: i16| SLOPE + (RISE * f32::from(w)) as i16;
+        let past = |w: i16| slope + (RISE * f32::from(w)) as i16;
         out.push(board(-RAKE, TWO, [-tail, past(SIX)], 0, SIX, Pine));
         let short = RAKE - TWO - THIN;
-        for u in (0..=3).map(|i| i * SHEET[1]) {
+        for u in (0..=slope / SHEET[1]).map(|i| i * SHEET[1]) {
             out.push(board(-RAKE + TWO, short, [u, u + TWO], SIX - FOUR, FOUR, Pine).paint(0));
         }
         let soffit = SIX - FOUR - 10;

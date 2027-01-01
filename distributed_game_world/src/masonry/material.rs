@@ -92,6 +92,10 @@ pub const LIT: u8 = 1;
 pub const BARK: u8 = 8;
 pub const BURNING: u8 = 9;
 pub const AGED: u8 = 10;
+/// The first paint of boards that lap on a house, and of its doors, shutters and
+/// cabinets, in eight colours each.
+pub const CLAD: u8 = 32;
+pub const COAT: u8 = 40;
 /// Paints of marble: white without veins, for a statue, and one that has a spiral
 /// cut into its ends. What is fluted and has none has the number of its flutes.
 pub const STATUARY: u8 = 1;

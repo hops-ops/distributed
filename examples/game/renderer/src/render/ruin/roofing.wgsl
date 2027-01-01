@@ -84,6 +84,9 @@ fn shingle(c:Cut)->Finish{
     color*=mix(vec3(1.),vec3(1.16,1.,.84),tab.y);
     let print=smoothstep(.35,.75,grains(vec3(q.x*.5,q.yz),.032).x);
     color*=.86+.22*print;
+    // Black or red ones.
+    if c.paint==1 {color*=vec3(.60,.72,.90);}
+    if c.paint==2 {color*=vec3(1.30,.74,.58);}
     // Where it has lost its grains the asphalt shows.
     let bald=smoothstep(.72,.95,.5*slow.y+.5*grain.y)*.6;
     color=mix(color,vec3(.028,.027,.027),bald);

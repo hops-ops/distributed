@@ -5,9 +5,8 @@ use crate::masonry::Form;
 use Material::Iron;
 
 /// The fence stands this far from the edge of the lot, and ends as far from the
-/// house. It is open here, in front of the door.
+/// house.
 const LINE: i16 = 60;
-const GATE: [i16; 2] = [2900, 4100];
 /// Undersides of its two rails.
 const RAILS: [i16; 2] = [GROUND + 170, GROUND + 640];
 /// Voxels of a picket: the last one is its point.
@@ -18,16 +17,50 @@ const APART: i16 = 126;
 /// The middle of rails and posts, behind the faces of the pickets.
 const MIDDLE: i16 = PICKET[1] + TWO / 2;
 
-/// Hedges to both sides of the steps hide the concrete, and end below the
-/// windows.
-pub const HEDGES: [[[f32; 2]; 2]; 2] = [[[0.45, 3.1], [1.9, 3.1]], [[5.1, 3.1], [8.2, 3.1]]];
+impl House {
+    /// Where the fence is open, in front of the door.
+    fn gate(&self) -> [i16; 2] {
+        let [from, to] = self.door().along;
+        [FROM[0] + from - 70, FROM[0] + to + 70]
+    }
 
-/// The house itself, its steps, and the slabs up to them (m).
-pub const COVERS: [[[f32; 2]; 2]; 3] = [
-    [[0., 3.53], SIZE],
-    [[2.2, 2.43], [4.7, 3.53]],
-    [[2.7, 0.], [4.2, 2.43]],
-];
+    /// Hedges to both sides of the steps hide the concrete, and end below the
+    /// windows (m).
+    pub fn hedges(&self) -> Vec<[[f32; 2]; 2]> {
+        const Y: f32 = 3.1;
+        let [from, to] = self.door().along.map(|a| 1e-3 * f32::from(a));
+        let long = 1e-3 * f32::from(self.long);
+        let all = vec![
+            [[0.45, Y], [from - 1.02, Y]],
+            [[to + 1.12, Y], [long - 0.34, Y]],
+        ];
+        if self.hedged {
+            self.seen(all)
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// The house itself, its steps, and the slabs up to them (m).
+    pub fn covers(&self) -> Vec<[[f32; 2]; 2]> {
+        let [from, to] = self.door().along.map(|a| 1e-3 * f32::from(a));
+        self.seen(vec![
+            [[0., 3.53], self.size()],
+            [[from - 0.72, 2.43], [to + 0.72, 3.53]],
+            [[from - 0.22, 0.], [to + 0.22, 2.43]],
+        ])
+    }
+
+    /// Lines or areas on its lot as they are if it is mirrored.
+    fn seen(&self, mut all: Vec<[[f32; 2]; 2]>) -> Vec<[[f32; 2]; 2]> {
+        if self.mirrored {
+            for [from, to] in &mut all {
+                (from[0], to[0]) = (self.size()[0] - to[0], self.size()[0] - from[0]);
+            }
+        }
+        all
+    }
+}
 
 /// One on the level of the footings, with a cap of two boards.
 fn post(wall: &Wall, a: i16, wide: i16) -> [Seat; 3] {
@@ -53,7 +86,8 @@ fn panel([from, to]: [i16; 2]) -> impl Iterator<Item = Seat> {
 
 /// The fence from one corner of the house to the other: its posts, and what is
 /// nailed to them on lattices of its own.
-pub fn fence(front: &Wall) -> (Vec<Seat>, Vec<(Frame, Vec<Seat>)>) {
+pub fn fence(house: &House, front: &Wall) -> (Vec<Seat>, Vec<(Frame, Vec<Seat>)>) {
+    let gate = house.gate();
     let wide = front.long + 2 * front.corner[0];
     let deep = front.corner[1] - THIN - TRIM - 2 * LINE;
     let line = &Wall::new([0, LINE], 0, wide, FOUR);
@@ -63,26 +97,31 @@ pub fn fence(front: &Wall) -> (Vec<Seat>, Vec<(Frame, Vec<Seat>)>) {
     for (wall, a, wide) in [
         (line, 0, FOUR),
         (line, wide - FOUR, FOUR),
-        (line, GATE[0] - SIX, SIX),
-        (line, GATE[1], SIX),
+        (line, gate[0] - SIX, SIX),
+        (line, gate[1], SIX),
         (right, deep - FOUR, FOUR),
         (left, 0, FOUR),
     ] {
         posts.extend(post(wall, a, wide));
     }
-    // Between two of those there is one more. The sides begin behind the corner.
+    // Between those there are more. The sides begin behind the corner.
     let corner = MIDDLE + FOUR / 2 + 1;
     let mut side = |wall: &Wall, spans: &[[i16; 2]]| {
         let mut panels = Vec::new();
         for &[from, to] in spans {
-            let middle = (from + to - FOUR) / 2;
-            posts.extend(post(wall, middle, FOUR));
-            panels.extend(panel([from, middle]).chain(panel([middle + FOUR, to])));
+            let count = (to - from) / 1900 + 1;
+            for [a, long] in carpentry::parts([from, to + FOUR], count) {
+                let end = a + long - FOUR;
+                panels.extend(panel([a, end]));
+                if end < to {
+                    posts.extend(post(wall, end, FOUR));
+                }
+            }
         }
         (wall.frame(), panels)
     };
     let mut out = vec![
-        side(line, &[[FOUR, GATE[0] - SIX], [GATE[1] + SIX, wide - FOUR]]),
+        side(line, &[[FOUR, gate[0] - SIX], [gate[1] + SIX, wide - FOUR]]),
         side(right, &[[corner, deep - FOUR]]),
         side(left, &[[FOUR, deep - corner]]),
     ];
@@ -92,21 +131,22 @@ pub fn fence(front: &Wall) -> (Vec<Seat>, Vec<(Frame, Vec<Seat>)>) {
         let size = [STRAP, TWO, 60];
         Seat::new([-STRAP, PICKET[1], z + 15], size, Iron).paint(CLEAN)
     });
-    let hinge = [GATE[0] - 10, LINE + MIDDLE + SIX / 2 + STRAP - 2];
+    let hinge = [gate[0] - 10, LINE + MIDDLE + SIX / 2 + STRAP - 2];
     let open = Frame {
         turn: about(2, 1.45),
         ..Wall::new(hinge, 0, 0, FOUR).frame()
     };
-    let gate = panel([0, GATE[1] - GATE[0] - 20]).chain(straps);
-    out.push((open, gate.collect()));
+    let leaf = panel([0, gate[1] - gate[0] - 20]).chain(straps);
+    out.push((open, leaf.collect()));
     (posts, out)
 }
 
 /// Slabs up to the steps. The first ones hold the posts of the gate, which pulls
 /// at them.
-pub fn path(front: &Wall) -> Vec<Seat> {
-    let area = [[GATE[0], 0], [GATE[1], front.corner[1] - porch::REACH]];
-    let slabs = cladding::sheets(area, [(GATE[1] - GATE[0]) / 2, 430], 0, &[]);
+pub fn path(house: &House, front: &Wall) -> Vec<Seat> {
+    let [from, to] = house.gate();
+    let area = [[from, 0], [to, front.corner[1] - porch::REACH]];
+    let slabs = cladding::sheets(area, [(to - from) / 2, 430], 0, &[]);
     let flat = |[lo, hi]: Sheet| {
         let size = [hi[0] - lo[0], hi[1] - lo[1] - 8, GROUND + 15];
         Seat::new([lo[0], lo[1], 0], size, Concrete)

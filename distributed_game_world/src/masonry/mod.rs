@@ -34,8 +34,11 @@ mod workshop;
 pub use building::Building;
 pub use burst::Burst;
 pub use contact::Joint;
+pub use house::House;
 pub use load::Load;
-pub use material::{Bond, Breaks, Material, Traits, BARK, BURNING, LATHED, MORTAR, VESSEL};
+pub use material::{
+    Bond, Breaks, Material, Traits, BARK, BURNING, CLAD, COAT, LATHED, MORTAR, VESSEL,
+};
 pub use relief::{Relief, AROUND, UP};
 pub use seat::{Cells, Form, Seat, DRUM, FLUTE};
 pub use strike::{closest, Blow};
@@ -200,6 +203,30 @@ impl Plan {
     /// Whether a seat lies on the ground.
     pub fn is_lowest(&self, seat: &Seat) -> bool {
         seat.at[2] <= 0 && self.ground.contains(&seat.frame)
+    }
+
+    /// Build it the other way round on its lot, which is `wide` along x (mm). Its lattices are
+    /// no mirrors, but what is on them changes sides, so what is written can still be read.
+    fn mirror(&mut self, wide: i16) {
+        for frame in &mut self.frames[1..] {
+            let ([x, _, _], [_, y, z, _]) = (&mut frame.at, &mut frame.turn);
+            (*x, *y, *z) = (1e-3 * f32::from(wide) - *x, -*y, -*z);
+        }
+        for seat in &mut self.seats {
+            let wide = if seat.frame == 0 { wide } else { 0 };
+            *seat = seat.mirrored(wide);
+        }
+        for hall in &mut self.halls {
+            (hall.from[0], hall.to[0]) = (wide - hall.to[0], wide - hall.from[0]);
+        }
+    }
+
+    /// All of it, carried along by a lattice.
+    fn moved(mut self, on: &Frame) -> Self {
+        for frame in &mut self.frames {
+            *frame = frame.on(on);
+        }
+        self
     }
 
     /// Another lattice, on the first one: its number.

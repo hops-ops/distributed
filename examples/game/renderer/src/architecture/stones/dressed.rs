@@ -944,7 +944,9 @@ fn bare(plan: &Plan, seat: &Seat, order: [usize; 3], near: &[u16]) -> [[[f32; 2]
     let near = near.filter(|it| it.frame == seat.frame);
     let near: Vec<_> = near.map(|it| it.ends().map(|p| p.map(i32::from))).collect();
     let edge = |axis: usize, side: usize, along: usize, end: usize| {
-        let inner = ends[side][axis] + [FLUSH, -FLUSH][side];
+        // Never through a thin one.
+        let deep = FLUSH.min((ends[1][axis] - ends[0][axis]) / 2);
+        let inner = ends[side][axis] + [deep, -deep][side];
         let third = 3 - axis - along;
         near.iter().all(|it| {
             (it[1 - end][along] - ends[end][along]).abs() > TOUCH

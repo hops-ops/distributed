@@ -2,11 +2,11 @@
 //! place, and five pictures of it: from above, and from its four sides.
 use distributed_game_world::{
     architecture::{Color, Point},
-    masonry::{Building, Frame, Material, Plan, Seat, BURNING},
+    masonry::{Building, Frame, House, Material, Plan, Seat, BURNING, CLAD, COAT},
 };
 use game_sim::grid;
 
-pub(crate) const KINDS: [Building; 7] = Building::ALL;
+pub(crate) const KINDS: [Building; 8] = Building::ALL;
 /// From above, from the front, and on around it.
 const VIEWS: usize = 5;
 /// Pixels along a picture.
@@ -26,7 +26,8 @@ pub(crate) struct Shape {
 }
 
 /// Pictures of all of them, a row for each. A pixel is what a building has there: the square
-/// roots of its colour, and 1 for glass, 0 where one sees through it, or else a half.
+/// roots of its colour, and 1 for glass, 0 where one sees through it, or else a half. The
+/// boards of a house are grey there and have [`BOARDS`], for each house paints its own.
 pub(crate) struct Album {
     pub pixels: Vec<u8>,
     pub shapes: Vec<Shape>,
@@ -43,15 +44,42 @@ impl Default for Album {
     }
 }
 
-/// What the shaders in render/ruin make of a material, on average, and whether it is glass.
-pub(crate) fn look(seat: &Seat) -> (Color, bool) {
+/// Eight paints of houses, as in render/ruin/lumber.wgsl.
+const COATS: [Color; 8] = [
+    [0.64, 0.56, 0.40],
+    [0.62, 0.43, 0.15],
+    [0.30, 0.355, 0.245],
+    [0.125, 0.185, 0.245],
+    [0.42, 0.42, 0.405],
+    [0.06, 0.063, 0.068],
+    [0.045, 0.10, 0.062],
+    [0.23, 0.04, 0.03],
+];
+
+/// What the boards of a house have for a colour and besides it.
+const BOARDS: (Color, f32) = ([0.5; 3], 0.375);
+
+/// How the boards and the shingles of a house differ from those in the pictures.
+pub(crate) fn tints(house: &House) -> [Color; 2] {
+    let boards = look(Material::Pine, house.siding);
+    let [shingles, plain] = [house.roof, 0].map(|paint| look(Material::Shingle, paint));
+    [(boards, BOARDS.0), (shingles, plain)].map(|(a, b)| std::array::from_fn(|k| a[k] / b[k]))
+}
+
+/// What the shaders in render/ruin make of a material, on average.
+pub(crate) fn look(material: Material, paint: u8) -> Color {
     use Material::*;
-    let color = match (seat.material, seat.paint) {
+    match (material, paint) {
         (Sandstone, paint) if paint & 8 != 0 => [0.58, 0.47, 0.35],
         (Sandstone, _) => [0.49, 0.39, 0.30],
         (Granite, _) => [0.33, 0.31, 0.28],
         (Limestone, _) => [0.48, 0.455, 0.39],
         (Marble, _) => [0.61, 0.52, 0.43],
+        (Plasterboard, 2) => [0.375, 0.44, 0.325],
+        (Plasterboard, 5) => [0.77, 0.68, 0.50],
+        (Plasterboard, 6) => [0.50, 0.555, 0.575],
+        (Plasterboard, 7) => [0.56, 0.405, 0.31],
+        (Plasterboard, 8) => [0.52, 0.52, 0.50],
         (Plasterboard, _) => [0.68, 0.64, 0.57],
         (Brick, paint) if paint > 7 => [0.39, 0.23, 0.16],
         (Brick, _) => [0.30, 0.205, 0.16],
@@ -60,17 +88,19 @@ pub(crate) fn look(seat: &Seat) -> (Color, bool) {
         (Pine, 2) => [0.30, 0.08, 0.05],
         (Pine, 3) => [0.08, 0.13, 0.17],
         (Pine, BURNING) => [0.07, 0.065, 0.06],
+        (Pine, CLAD..) if paint < COAT + 8 => COATS[usize::from(paint % 8)],
         (Pine | Oak, _) => [0.29, 0.25, 0.20],
         (Glass, _) => [0.05, 0.065, 0.07],
         (Slate, _) => [0.125, 0.135, 0.145],
         (Tile, _) => [0.36, 0.20, 0.13],
+        (Shingle, 1) => [0.089, 0.086, 0.083],
+        (Shingle, 2) => [0.192, 0.089, 0.053],
         (Shingle, _) => [0.148, 0.12, 0.092],
         (Iron, _) => [0.10, 0.09, 0.08],
         (Steel, _) => [0.45, 0.44, 0.40],
         (Leaf, _) => [0.10, 0.16, 0.05],
         _ => [0.40, 0.34, 0.27],
-    };
-    (color, seat.material == Glass)
+    }
 }
 
 /// Rain runs down old walls in streaks, and leaves soot on them, most of all high up.
@@ -91,13 +121,14 @@ fn soot([x, y, up]: Point, tall: f32) -> f32 {
 struct Spot {
     near: f32,
     color: Color,
-    glass: bool,
+    /// What a pixel has besides its colour.
+    what: f32,
 }
 
 const NOTHING: Spot = Spot {
     near: f32::MIN,
     color: [0.; 3],
-    glass: false,
+    what: 0.5,
 };
 
 /// Each voxel at the outside of a stone, as points that lie no farther apart than `apart` (m).
@@ -123,6 +154,7 @@ fn points(seat: &Seat, on: &Frame, apart: f32, mut put: impl FnMut(Point)) {
 
 /// One that is being painted.
 struct Sitter {
+    what: Building,
     plan: Plan,
     /// How many of its stones are in the pictures, and how many of those are finished.
     done: usize,
@@ -149,6 +181,7 @@ impl Sitter {
             // The outermost cells stay empty, so that its walls close.
             reach: wide * CELLS as f32 / (CELLS - 2) as f32,
             tall,
+            what,
             plan,
             done: 0,
             finished: 0,
@@ -167,7 +200,11 @@ impl Sitter {
         let half = 0.5 * apart / tall * SIDE as f32;
         let mut count = 0;
         while let Some(seat) = self.plan.seats.get(self.done).filter(|_| count < PACE) {
-            let (color, glass) = look(seat);
+            let (color, what) = match (seat.material, self.what) {
+                (Pine, Building::House(house)) if seat.paint == house.siding => BOARDS,
+                (Glass, _) => (look(Glass, seat.paint), 1.),
+                (material, _) => (look(material, seat.paint), 0.5),
+            };
             let tone = 0.80 + 0.40 * grid::unit(grid::hash32(self.done as u32));
             let color = color.map(|v| v * tone);
             let old = matches!(
@@ -188,7 +225,7 @@ impl Sitter {
                     for v in low..=high {
                         let spot = &mut self.views[u + SIDE * (v + SIDE * view)];
                         if near > spot.near {
-                            *spot = Spot { near, color, glass };
+                            *spot = Spot { near, color, what };
                         }
                     }
                 };
@@ -256,11 +293,7 @@ impl Album {
             for (i, (spot, open)) in spots.iter().zip(open).enumerate() {
                 let to = 4 * (view * SIDE + i % SIDE + SHEET[0] * (row * SIDE + i / SIDE));
                 let [r, g, b] = spot.color.map(f32::sqrt);
-                let what = match (open, spot.glass) {
-                    (true, _) => 0.,
-                    (_, true) => 1.,
-                    _ => 0.5,
-                };
+                let what = if open { 0. } else { spot.what };
                 for (to, v) in self.pixels[to..].iter_mut().zip([r, g, b, what]) {
                     *to = (255. * v).round() as u8;
                 }
@@ -495,20 +528,18 @@ mod tests {
         let through = castle.as_chunks::<4>().0.iter().filter(|p| p[3] == 0);
         let through = through.count();
         assert!((100..6000).contains(&through), "{through}");
-        // The house is painted red, and one can see that it has windows.
-        let row = KINDS
-            .iter()
-            .position(|&kind| kind == Building::House)
-            .unwrap();
+        // The boards of the house can be painted, and one can see that it has windows.
+        let house = KINDS.iter().position(|it| matches!(it, Building::House(_)));
+        let row = house.unwrap();
         let side = (0..SIDE * SIDE).map(|i| {
             let at = 4 * (2 * SIDE + i % SIDE + SHEET[0] * (row * SIDE + i / SIDE));
             &album.pixels[at..at + 4]
         });
-        let (mut red, mut glass) = (0, 0);
+        let (mut boards, mut glass) = (0, 0);
         for pixel in side {
-            red += usize::from(pixel[0] > 120 && pixel[1] < 100);
+            boards += usize::from(pixel[3] == 96 && pixel[0] == pixel[2]);
             glass += usize::from(pixel[3] == 255);
         }
-        assert!(red > 3000 && glass > 60, "{red} {glass}");
+        assert!(boards > 3000 && glass > 60, "{boards} {glass}");
     }
 }

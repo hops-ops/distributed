@@ -900,7 +900,7 @@ impl Ruin {
             let [x, y, _] = self.plan.frames[0].place([x, y, 0.]);
             [x, y]
         };
-        what.hedges().iter().map(move |line| line.map(place))
+        what.hedges().into_iter().map(move |line| line.map(place))
     }
 
     /// Whether something this wide would grow into the wall as it was built.

@@ -3,6 +3,7 @@
 //! the lattice's y, is where one looks at it from.
 use super::{
     about,
+    house::carpentry::parts,
     material::{BRASS, CHROME, CLEAN, DIAL, ENAMEL, LACQUER, LIT, STEEL, VESSEL},
     pillow, Form, Frame, Material, Plan, Seat,
 };
@@ -740,20 +741,24 @@ pub fn till(plan: &mut Plan, spot: Spot) {
 
 /// A bed, whose head is at its spot, with a cover that hangs over its sides.
 pub fn bed(plan: &mut Plan, spot: Spot, cover: u8) {
-    const WIDE: i16 = 960;
+    wide_bed(plan, spot, 960, cover);
+}
+
+/// The same for two, with a pillow for each.
+pub fn wide_bed(plan: &mut Plan, spot: Spot, wide: i16, cover: u8) {
     const LONG: i16 = 2000;
     let mut on = Thing::new(plan, spot);
-    for x in [-WIDE / 2, WIDE / 2 - 60] {
+    for x in [-wide / 2, wide / 2 - 60] {
         for (y, tall) in [(0, 980), (LONG - 60, 560)] {
             on.block([x, y, 0], [60, 60, tall], Pine, 5);
         }
         on.block([x + 15, 60, 230], [30, LONG - 120, 130], Pine, 5);
     }
     for (y, up) in [(15, [330, 900]), (LONG - 45, [230, 500])] {
-        let size = [WIDE - 120, 30, up[1] - up[0]];
-        on.block([60 - WIDE / 2, y, up[0]], size, Pine, 5);
+        let size = [wide - 120, 30, up[1] - up[0]];
+        on.block([60 - wide / 2, y, up[0]], size, Pine, 5);
     }
-    let within = [WIDE - 90, LONG - 120];
+    let within = [wide - 90, LONG - 120];
     on.block(
         [-within[0] / 2, 60, 345],
         [within[0], within[1], 15],
@@ -767,23 +772,25 @@ pub fn bed(plan: &mut Plan, spot: Spot, cover: u8) {
         2,
     );
     on.block(
-        [-WIDE / 2 - 25, 640, 530],
-        [WIDE + 50, LONG - 720, 60],
+        [-wide / 2 - 25, 640, 530],
+        [wide + 50, LONG - 720, 60],
         Glasswool,
         cover,
     );
-    for x in [-WIDE / 2 - 25, WIDE / 2 + 1] {
+    for x in [-wide / 2 - 25, wide / 2 + 1] {
         on.block([x, 640, 330], [24, LONG - 720, 200], Glasswool, cover);
     }
     // The sheet, turned back over it, and a pillow.
     on.block(
-        [-WIDE / 2 - 20, 520, 530],
-        [WIDE + 40, 118, 66],
+        [-wide / 2 - 20, 520, 530],
+        [wide + 40, 118, 66],
         Glasswool,
         LINEN,
     );
-    on.block([-320, 95, 530], [640, 400, 120], Glasswool, LINEN)
-        .form = pillow::lying();
+    for [x, long] in parts([-wide / 2, wide / 2], wide / 700) {
+        let at = [x + (long - 640) / 2, 95, 530];
+        on.block(at, [640, 400, 120], Glasswool, LINEN).form = pillow::lying();
+    }
 }
 
 /// A small round table on one foot.

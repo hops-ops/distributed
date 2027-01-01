@@ -55,7 +55,7 @@ pub(super) fn habit(what: Building) -> Option<Habit> {
         Building::Workshop => Some((2, 2600, 0.04, 4.)),
         Building::Cottage => Some((1, 2200, 0.12, 4.)),
         // These are looked after, and walls between rooms and steps have their own.
-        Building::House
+        Building::House(_)
         | Building::Shop
         | Building::Temple
         | Building::Village(_)
