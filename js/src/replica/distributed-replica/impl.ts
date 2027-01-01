@@ -987,9 +987,12 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 		}
 		const writeIndexes = isComparableHandoffDisposition(disposition);
 		const rejectedHandoff = handoff && !writeIndexes;
+		// At the position of the stream an answer is no later result: it goes on.
+		const level = handoff && source !== 'live' && activeDisposition === 'equal';
 		const sourceSwitched =
 			writeIndexes &&
 			indexesComparable &&
+			!level &&
 			this.#operations.activate(
 				key,
 				operationSource,
@@ -1044,7 +1047,7 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 		// projection clocks. Requests have theirs since they began, so what was
 		// written meanwhile stays.
 		const indexRevision =
-			sourceSwitched || (writeIndexes && shared.disposition === 'higher')
+			sourceSwitched || level || (writeIndexes && shared.disposition === 'higher')
 				? this.#operations.allocateIndexRevision()
 				: writeIndexes && shared.indexRevision !== undefined
 					? shared.indexRevision
@@ -1183,6 +1186,7 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 					artifact,
 					stableVariables
 				);
+				if (source === 'live') this.#operations.releaseLiveOwnership(key);
 			}
 			this.#live.emit(key, false);
 			throw error;

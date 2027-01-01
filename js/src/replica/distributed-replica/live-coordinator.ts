@@ -802,8 +802,6 @@ export class LiveCoordinator {
 							if (state.misfits === 1 && entry.operationGeneration !== undefined) {
 								state.misfits = 0;
 							}
-							entry.operationGeneration =
-								this.#operations.generation(watch.key);
 							entry.failures = undefined;
 							if (reconnected) this.emit(watch.key, false);
 						} catch (error) {
@@ -813,6 +811,7 @@ export class LiveCoordinator {
 							state.errors = stableErrors(state.errors, [graphqlError(error)]);
 							this.emit(watch.key, false);
 						}
+						entry.operationGeneration = this.#operations.generation(watch.key);
 					},
 					error: (error) => {
 						if (!entry.active || this.#lives.get(watch.key) !== entry) return;

@@ -421,7 +421,7 @@ export class OperationProtocols {
 		}
 	}
 
-	/** A completed stream no longer owns the result; a query may take it. */
+	/** A completed stream, or an invalid frame, no longer owns the result; a query may take it. */
 	releaseLiveOwnership(key: string): void {
 		const group = this.#groups.get(key);
 		if (group?.active === 'live') group.active = undefined;
