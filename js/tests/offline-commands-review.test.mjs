@@ -1,7 +1,6 @@
 /**
  * What the review of the offline command queue (#666) found. Each test states a rule
- * of `src/offline/index.ts` or of the README that the product does not keep, and is
- * skipped with its finding. `OFFLINE_REVIEW=1` runs them all.
+ * of `src/offline/index.ts` or of the README that the product did not keep then.
  */
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
@@ -11,18 +10,6 @@ import { macrotask } from './fixtures/fake-browser.mjs';
 import { SAVED } from './fixtures/offline-world.mjs';
 
 const MINUTE = 60_000;
-const finding = (text) => ({ skip: process.env.OFFLINE_REVIEW === undefined && text });
-const WAITED = finding('F1: what waited behind another command is sent without asking whose session it is');
-const ENDED = finding('F2: a command is sent after its store has ended, in the session of whoever is signed in');
-const STUCK = finding('F3: a command that is on the disk again after its answer stops the queue of a page for good');
-const SWAPPED = finding('F4: of two edits of a row the older one wins if the store ends before the newer one is on the disk');
-const MANY = finding('F5: 256 kept commands end every request for a query, also once all of them have run');
-const TAKEN = finding('F6: what was taken back is sent by another page, in place of what was issued instead');
-const ASKED = finding('F7: a query is asked for once for each kept command that was sent twice');
-const MISTOLD = finding('F8: who waits for a command is told that it stays, and signing out has deleted it');
-const LATER = finding('F9: signing out on a page that cannot open the database deletes the commands of everybody');
-const COPIED = finding('F10: a value of the copy stays on the screen, as confirmed, in a prediction');
-const LOST = finding('F11: a page that ends right after an answer leaves neither the command nor its effect');
 
 const reported = [];
 globalThis.reportError = (error) => reported.push(error);
@@ -62,11 +49,11 @@ async function hasRun(world, title) {
 
 /* F1. A page is not told that the cookie is another user's now. */
 
-for (const [store, offline, skip] of [
-	['with a store', {}, WAITED],
-	['without a store', false, {}]
+for (const [store, offline] of [
+	['with a store', {}],
+	['without a store', false]
 ]) {
-	test(`of two commands issued at once the second runs as its user too, ${store}`, skip, async () => {
+	test(`of two commands issued at once the second runs as its user too, ${store}`, async () => {
 		const world = new CommandWorld();
 		const page = opened(world, { offline });
 		await world.advance(SAVED);
@@ -79,7 +66,7 @@ for (const [store, offline, skip] of [
 		assert.deepEqual(ran(world).filter((one) => one.startsWith('bob')), []);
 	});
 
-	test(`so does one that is issued while another page waits for an answer, ${store}`, skip, async () => {
+	test(`so does one that is issued while another page waits for an answer, ${store}`, async () => {
 		const world = new CommandWorld();
 		const page = opened(world, { offline });
 		const other = opened(world, { offline });
@@ -95,7 +82,7 @@ for (const [store, offline, skip] of [
 	});
 }
 
-test('one question does not do for all commands that have waited on the disk', WAITED, async () => {
+test('one question does not do for all commands that have waited on the disk', async () => {
 	const world = new CommandWorld();
 	const before = opened(world);
 	await world.advance(SAVED);
@@ -121,7 +108,7 @@ for (const [how, ends] of [
 	['her store was closed', (page) => page.offline.destroy()],
 	['somebody else has opened one', (_page, world) => void opened(world, { user: 'bob' })]
 ]) {
-	test(`nothing that waited for a command that is not kept is sent once ${how}`, ENDED, async () => {
+	test(`nothing that waited for a command that is not kept is sent once ${how}`, async () => {
 		const world = new CommandWorld();
 		world.service.write('ada', 'secrets', '1', {});
 		const page = opened(world);
@@ -139,7 +126,7 @@ for (const [how, ends] of [
 	});
 }
 
-test('nor one that waited for a credential once she has signed out', ENDED, async () => {
+test('nor one that waited for a credential once she has signed out', async () => {
 	const world = new CommandWorld();
 	let credential;
 	const page = opened(world, {
@@ -171,7 +158,7 @@ async function goesOn(world, page) {
 	assert.deepEqual(ran(world), ['ada: first', 'ada: later']);
 }
 
-test('the queue goes on after a page of another build put its command back and was closed', STUCK, async () => {
+test('the queue goes on after a page of another build put its command back and was closed', async () => {
 	const world = new CommandWorld();
 	const old = opened(world);
 	const page = opened(world, { build: 'another' });
@@ -197,7 +184,7 @@ test('the queue goes on after a page of another build put its command back and w
 	await goesOn(world, page);
 });
 
-test('the queue goes on after a page crashed between telling an answer and deleting the command', STUCK, async () => {
+test('the queue goes on after a page crashed between telling an answer and deleting the command', async () => {
 	const world = new CommandWorld();
 	const page = opened(world);
 	const other = opened(world);
@@ -218,7 +205,7 @@ test('the queue goes on after a page crashed between telling an answer and delet
 	await goesOn(world, page);
 });
 
-test('the author\'s model converges with seed 1346658959: the old page of a deployment puts three back', STUCK, async () => {
+test('the author\'s model converges with seed 1346658959: the old page of a deployment puts three back', async () => {
 	// Two pages, a deployment while there is no network, and the old page is closed.
 	await walk(1346658959, 60, reported);
 });
@@ -242,7 +229,7 @@ async function noting(run) {
 }
 
 for (const many of [255, 256]) {
-	test(`a page asks for its queries after ${many} kept commands have run`, many > 255 ? MANY : {}, async () => {
+	test(`a page asks for its queries after ${many} kept commands have run`, async () => {
 		const world = new CommandWorld();
 		const page = opened(world);
 		await world.advance(SAVED);
@@ -266,7 +253,7 @@ for (const many of [255, 256]) {
 	});
 }
 
-test('who issues one command too many for a page is told by a code', MANY, async () => {
+test('who issues one command too many for a page is told by a code', async () => {
 	const world = new CommandWorld();
 	const page = opened(world);
 	await world.advance(SAVED);
@@ -297,7 +284,7 @@ for (const code of ['COMMAND_EXPIRED', 'COMMAND_ID_REUSE']) {
 
 /* F6. Two pages have a command, and its caller takes it back in one. */
 
-test('a command that was taken back is not sent, and what replaces it is', TAKEN, async () => {
+test('a command that was taken back is not sent, and what replaces it is', async () => {
 	const world = new CommandWorld();
 	const other = opened(world);
 	const page = opened(world);
@@ -326,7 +313,7 @@ test('a command that was taken back is not sent, and what replaces it is', TAKEN
 
 /* F7. Requests. */
 
-test('a query is asked for at most 24 times in ten minutes while a long queue is sent', ASKED, async () => {
+test('a query is asked for at most 24 times in ten minutes while a long queue is sent', async () => {
 	const world = new CommandWorld();
 	const page = opened(world);
 	await world.advance(SAVED);
@@ -348,7 +335,7 @@ test('a query is asked for at most 24 times in ten minutes while a long queue is
 
 /* F10. Predictions over the copy. */
 
-test('nothing of the copy is left once the server has answered, in a prediction either', COPIED, async () => {
+test('nothing of the copy is left once the server has answered, in a prediction either', async () => {
 	const world = new CommandWorld();
 	const before = opened(world);
 	await world.advance(SAVED);
@@ -381,7 +368,7 @@ for (const [how, ends] of [
 		opened(world);
 	}]
 ]) {
-	test(`the last of two edits is what stays if ${how} right after them`, SWAPPED, async () => {
+	test(`the last of two edits is what stays if ${how} right after them`, async () => {
 		const world = new CommandWorld();
 		const page = opened(world);
 		await world.advance(SAVED);
@@ -396,7 +383,7 @@ for (const [how, ends] of [
 	});
 }
 
-test('who waits for a command that was never sent hears so as she signs out', MISTOLD, async () => {
+test('who waits for a command that was never sent hears so as she signs out', async () => {
 	const world = new CommandWorld();
 	const page = opened(world);
 	await world.advance(SAVED);
@@ -411,7 +398,7 @@ test('who waits for a command that was never sent hears so as she signs out', MI
 
 /* F11. Between the answer and the copy. */
 
-test('a command that was shown and has run is not gone from the copy of the next visit', LOST, async () => {
+test('a command that was shown and has run is not gone from the copy of the next visit', async () => {
 	const world = new CommandWorld();
 	const page = opened(world);
 	await world.advance(SAVED);
@@ -428,7 +415,7 @@ test('a command that was shown and has run is not gone from the copy of the next
 
 /* F9. A page of an earlier version signs out. */
 
-test('signing out deletes the commands of one user, and reports them, whatever version has them', LATER, async () => {
+test('signing out deletes the commands of one user, and reports them, whatever version has them', async () => {
 	const world = new CommandWorld();
 	const ada = opened(world);
 	await world.advance(SAVED);

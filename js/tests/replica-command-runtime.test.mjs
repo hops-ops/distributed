@@ -1636,6 +1636,35 @@ test('HTTP reload gate rolls back optimism and reports a reload, not an invalid 
 	}
 });
 
+test('a command names the session it is for, and another one refuses it', async () => {
+	const elsewhere = {
+		status: 200,
+		data: null,
+		errors: [{ message: 'the session has changed', extensions: { code: 'SESSION_CHANGED' } }]
+	};
+	for (const lost of [0, 1]) {
+		const harness = commandReplica();
+		const sent = [];
+		const runtime = createReplicaCommandRuntime(harness.replica, {
+			dispatch(request) {
+				sent.push(request.extensions.distributed.cacheScope);
+				if (sent.length <= lost) throw new Error('lost');
+				const { extensions } = envelope(request, { cacheScope: token('cache-scope', 9) });
+				return { ...elsewhere, extensions };
+			},
+			status: async () => assert.fail('unexpected status')
+		}, { change: artifact() }, { status: STATUS });
+		await assert.rejects(
+			runtime.commands.change({ id: 'todo-1', title: 'hers' }, { commandId: COMMAND_A, transportRetries: lost }),
+			// It did not run, unless the send that was lost has.
+			{ code: lost === 0 ? 'REPLICA_COMMAND_SCOPE_INVALIDATED' : 'REPLICA_COMMAND_TRANSPORT_AMBIGUOUS' }
+		);
+		assert.deepEqual(sent, Array(lost + 1).fill(harness.replica.scope.cacheScope));
+		assert.deepEqual(runtime.pendingCommandIds(), lost === 0 ? [] : [COMMAND_A]);
+		runtime.dispose();
+	}
+});
+
 test('activation during credential lookup or renewal prevents the next HTTP send', async () => {
 	for (const renew of [false, true]) {
 		const harness = commandReplica();

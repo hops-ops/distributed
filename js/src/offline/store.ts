@@ -254,7 +254,7 @@ export class OfflineStore implements OfflineCopy {
 				if (!listed && this.#lent !== undefined) {
 					throw new ReplicaCommandRuntimeError('REPLICA_COMMAND_AUTHORITY_UNAVAILABLE');
 				}
-				return listed && (this.#closed || this.#authorized);
+				return listed && this.#authorized;
 			},
 			named: () => replica.scope?.user === user,
 			authorized: () => this.#host.caller() !== undefined && this.#authorized,
@@ -322,7 +322,6 @@ export class OfflineStore implements OfflineCopy {
 					{ commandId, cause: new Error('the user signed out') }
 				);
 				(waiting.get(commandId)?.reject ?? reportUnhandledError)(error);
-				waiting.delete(commandId);
 			}
 			abandon(waiting, deleted && []);
 		}
@@ -647,10 +646,8 @@ export class OfflineStore implements OfflineCopy {
 				if (watched === undefined || !this.#mayShow(watched, owner!.scope)) continue;
 				this.#copy.set(query.key, { query, rights: owner!.scope });
 			}
-			const more = this.#copy.size > shown;
-			this.#expire(more);
-			// A prediction may be computed from a row, so after each that comes.
-			if (unable && (more || this.#lent === undefined)) this.#lend(owner);
+			this.#expire(this.#copy.size > shown);
+			if (unable && this.#lent === undefined) this.#lend(owner);
 		});
 	}
 

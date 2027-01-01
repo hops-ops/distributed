@@ -103,7 +103,8 @@
  *   name and input, and whose it is. Its prediction is shown from the call on, over
  *   the copy too, and after a reload, for it is prepared again under its own id. Until
  *   the server has answered to the page that is done under what the copy says that the
- *   server last said to this user; an answer under anything else ends it.
+ *   server last said to this user; an answer under anything else ends it. Only that long
+ *   is a prediction computed from the copy: after an answer nothing of it is left in one.
  * - One is sent at a time, the first on the disk, each page in its turn by a lock of
  *   the browser; where there is none each page sends the first. The ledger of the
  *   server runs an id once and repeats its answer, so a command that may have arrived is
@@ -118,8 +119,20 @@
  *   `online` and a recorded answer begin that anew. What has waited, or was issued on
  *   another page, or before the session may have become another's, is sent only once the
  *   server has confirmed, in this turn, that the session is the one it was prepared for.
+ * - Whose session it is as a command arrives only the server can tell. Each names the one
+ *   it is for (`extensions.distributed.cacheScope`), and the server refuses it in another
+ *   (`SESSION_CHANGED`) before it runs or repeats anything. It stays for its user then.
  * - Nobody but its user sees or sends a command. Another user and a refusal leave it on
  *   the disk, `signOut()` deletes those of its user and has each reported.
+ * - Nothing is sent for a store that has ended. A command that was on its way to the disk
+ *   is there then, for the next store, or its caller hears that it did not run: so none
+ *   overtakes an earlier one. If the disk fails before it has any command of this page,
+ *   and only then, they are sent as without a store.
+ * - A command is known by its place on the disk: if that is empty, or another one has its
+ *   id, somebody took it back or has its answer.
+ * - What an answer leaves in doubt (it may be an old one) is asked for again at once, and
+ *   while more commands wait, each of which may leave the same, once a minute.
+ * - Before a command is deleted the page that had its answer saves what it did.
  *
  * **What this asks you to trust.** Without a network the application's word is
  * all there is: it shows the copy of the user it names to whoever sits there.
