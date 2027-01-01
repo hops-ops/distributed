@@ -200,8 +200,8 @@ together; others have others. They are the changes
 - to a row that only decides what the reader sees: of a join table, or of a
   table that a relationship condition looks in, such as a membership.
 
-A change of the first kind that comes while the read waits for its tick is
-still answered at once, with all that was committed before it.
+While the read waits for its tick, a change to a row of its own is still
+answered at once, with all that was committed before it.
 
 #### What the time of a frame tells
 
