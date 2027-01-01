@@ -150,3 +150,67 @@ for (const [what, change] of [
 		}
 	);
 }
+
+/*
+ * I4. One that is not kept is prepared once more if its user's rights change while it is on
+ * its way. If the store ends just then, `#passes` refuses the second attempt for the newer
+ * edit that was left on its row, and the first attempt, which has arrived, is forgotten.
+ * `REPLICA_COMMAND_ABORTED` is documented as "it did not run".
+ */
+for (const [how, ends] of [
+	['ends', ({ offline }) => offline.destroy()],
+	['is signed out of', ({ offline }) => void offline.signOut()]
+]) {
+	test(
+		`a command that ran is not told as one that did not, if its user's rights change and the store ${how} before the answer is there`,
+		finding('I4: a command that ran ends with REPLICA_COMMAND_ABORTED'),
+		async () => {
+			const world = new CommandWorld();
+			const page = commandPage(world, { user: 'ada' });
+			page.render('tasks');
+			await world.advance(SAVED);
+			let back = 40;
+			world.transit = (way) => (way === 'back' ? back : 0);
+			const { commandId } = page.issue('secret.write', { id: '1', title: 'not kept' });
+			page.issue('todo.rename', { id: '1', title: 'kept' });
+			while (world.service.ran.length === 0) await turns(1);
+			back = 0;
+			world.service.role = 'owner';
+			void page.refresh('tasks').catch(() => undefined);
+			await turns(3);
+			ends(page);
+			await world.advance(30_000);
+			assert.deepEqual(ran(world), ['not kept']);
+			assert.notEqual(page.outcomes.get(commandId), 'REPLICA_COMMAND_ABORTED');
+		}
+	);
+}
+
+/*
+ * I5. What the store before has left is adopted before the store begins with what was
+ * issued meanwhile. That one is prepared for the second time, so it was issued before.
+ */
+for (const what of ['rights change', 'token is renewed']) {
+	test(
+		`an edit that is not kept does not run after a newer one on its row, if its user's ${what} and another store is opened`,
+		finding('I5: an older edit that is prepared once more runs over a newer one'),
+		async () => {
+			const world = new CommandWorld();
+			const page = commandPage(world, { user: 'ada' });
+			page.render('tasks');
+			await world.advance(SAVED);
+			world.transit = () => 0;
+			page.issue('secret.write', { id: '1', title: 'the older' });
+			page.issue('todo.rename', { id: '1', title: 'the newer' });
+			if (what === 'rights change') world.service.role = 'owner';
+			else page.client.invalidateAuthorization();
+			void page.refresh('tasks').catch(() => undefined);
+			await turns(4);
+			page.openOffline('ada');
+			await world.advance(30_000);
+			assert.deepEqual(kept(world), []);
+			assert.equal(ran(world).at(-1), 'the newer', `they ran as: ${ran(world)}`);
+			assert.equal(title(world), 'the newer');
+		}
+	);
+}
