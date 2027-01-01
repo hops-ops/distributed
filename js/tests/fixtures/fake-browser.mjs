@@ -77,6 +77,8 @@ export class FakeProfile {
 	/** What a transaction that writes waits for, before the disk has any of it. */
 	writes = () => undefined;
 	busy = 0;
+	/** Nothing that is begun from now on is answered. */
+	stopped = false;
 
 	constructor(start = Date.UTC(2026, 0, 1)) {
 		this.clock.time = start;
@@ -91,11 +93,16 @@ export class FakeProfile {
 		return new FakeTab(this, missing);
 	}
 
-	/** Let every pending request, message and promise finish; no time passes. */
+	/**
+	 * Let every pending request, message and promise finish; no time passes. What goes on
+	 * without a pause would never finish: then it is stopped, and the test fails.
+	 */
 	async settle() {
-		for (let quiet = 0; quiet < 4; quiet += 1) {
+		for (let quiet = 0, turns = 0; quiet < 4; quiet += 1, turns += 1) {
 			await macrotask();
 			if (this.busy > 0) quiet = -1;
+			// The longest that is sound has less than 10,000.
+			if ((this.stopped ||= turns > 100_000)) throw new Error('it goes on without a pause');
 		}
 	}
 
@@ -150,6 +157,7 @@ export class FakeProfile {
 	}
 
 	async work(run) {
+		if (this.stopped) return new Promise(() => undefined);
 		this.busy += 1;
 		try {
 			return await run();
