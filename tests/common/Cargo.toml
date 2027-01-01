@@ -38,7 +38,7 @@ jsonwebtoken = "9"
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
 rand = "0.8"
 rdkafka = { version = "0.39", optional = true }
-rsa = "0.9"
+rsa = "0.10"
 serde = { version = "1.0.210", features = ["derive"] }
 serde_json = "1.0.128"
 bitcode = { version = "0.6.9", features = ["serde"] }
