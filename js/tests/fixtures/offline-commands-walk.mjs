@@ -32,7 +32,7 @@ import assert from 'node:assert/strict';
 import { canonicalJson } from '../../dist/lib/canonical-json.js';
 import { replicaCommandLayerHeld } from '../../dist/replica/command-runtime/symbols.js';
 import { DAYS, macrotask } from './fake-browser.mjs';
-import { CommandService, CommandWorld, REPLAYS_MS, commandPage, kept } from './offline-commands.mjs';
+import { CommandService, CommandWorld, REPLAYS_MS, commandPage, kept, slowly } from './offline-commands.mjs';
 import { commandId as commandIdOf } from './replica-commands.mjs';
 import { SAVED, sessionOf, userOf } from './offline-world.mjs';
 
@@ -107,8 +107,6 @@ async function walkIn(worlds, seed, steps, reported, seen, trace) {
 	const retried = new Set();
 	let skew = 0;
 	let number = 0;
-	/** Raised whenever all that was going on has ended: what was issued before came first. */
-	let quiet = 0;
 
 	const clients = ['ada', 'ada', 'bob'].map((user, at) => {
 		const world = worlds[at];
@@ -169,7 +167,6 @@ async function walkIn(worlds, seed, steps, reported, seen, trace) {
 
 	const settle = async () => {
 		for (const { world } of clients) await world.settle();
-		quiet += 1;
 	};
 	const open = (client, user = userOf(client.world.session) ?? client.user, late = false) => {
 		const build = dice.pick(['', '', 'other']);
@@ -256,7 +253,9 @@ async function walkIn(worlds, seed, steps, reported, seen, trace) {
 			const commandId = (repeats ? again(client, page, session) : undefined) ?? commandIdOf(number);
 			const gives = new AbortController();
 			const call = page.issue(name, input, { commandId, signal: gives.signal });
-			issued.set(commandId, { client, page, session, number, quiet, name, input, gives, alone: off(page) });
+			// What the disk has by now comes before it, whichever page had it written.
+			const had = new Set(saved);
+			issued.set(commandId, { client, page, session, number, had, name, input, gives, alone: off(page) });
 			// Some applications load the page anew as they hear that something has failed.
 			if (dice.chance(0.2)) {
 				call.catch(() => {
@@ -268,11 +267,17 @@ async function walkIn(worlds, seed, steps, reported, seen, trace) {
 			met(client.world.online ? 'issued' : 'issued offline');
 		},
 		/** Who waits for a command does so no longer. */
-		giveUp(client, page) {
+		async giveUp(_client, page) {
 			const waits = [...(page?.outcomes ?? [])].filter(([, outcome]) => outcome === 'pending');
 			if (waits.length === 0) return;
-			issued.get(dice.pick(waits)[0]).gives.abort();
+			const [commandId] = dice.pick(waits);
+			issued.get(commandId).gives.abort();
 			met('given up');
+			if (dice.chance(0.5)) return;
+			await settle();
+			// Whether the disk is there or not: who waits for it is told, unless that has it.
+			const told = page.outcomes.get(commandId) !== 'pending' || saved.has(commandId);
+			assert.ok(told || !page.tab.alive, 'who gives up what the disk never had still waits');
 		},
 		disconnect: (client) => connect(client, false),
 		connect: (client) => connect(client, true),
@@ -296,11 +301,27 @@ async function walkIn(worlds, seed, steps, reported, seen, trace) {
 			page.tab.told = () => true;
 			page.openOffline((page.user = userOf(client.world.session) ?? page.user));
 		},
-		/** Or an effect runs again, and opens another one in its place. */
+		/** Or an effect runs again, and opens another one in its place, whose disk may be slow. */
 		replace(client, page) {
 			if (page === undefined || off(page)) return;
+			if (page.slow === undefined) slowly(page, client.world.profile.clock);
+			page.slow = dice.pick([0, 0, 50, 150, 5_000]);
+			if (page.slow > 100) met('a disk that is slow to open');
 			page.openOffline(page.user);
 			met('replaced');
+		},
+		/** The application does not know who is signed in, for a while. */
+		nobody(_client, page) {
+			if (page === undefined || off(page)) return;
+			page.openOffline(null);
+			met('a store for nobody');
+		},
+		/** The application has another token for the same session. */
+		renew(_client, page) {
+			if (page === undefined) return;
+			page.client.invalidateAuthorization();
+			if (dice.chance(0.5)) void page.refresh('tasks').catch(() => undefined);
+			met('another token');
 		},
 		project,
 		unwell: () => void (unwell = unwell > 0 ? 0 : 0.4),
@@ -359,10 +380,15 @@ async function walkIn(worlds, seed, steps, reported, seen, trace) {
 		},
 		async signOut(client, page) {
 			if (page?.offline === undefined || !page.tab.told()) return;
-			let ended = false;
-			page.offline.signOut().then(() => (ended = true));
+			let ended;
+			page.offline.signOut().then(() => (ended = 'done'), (error) => (ended = error));
 			// Who hears that a command is deleted may leave before the sign-out is done.
-			while (!ended && page.tab.alive) await macrotask();
+			for (let turns = 1; ended === undefined && page.tab.alive; turns += 1) {
+				await macrotask();
+				// Its disk may be slow to open.
+				if (turns % 200 === 0) await client.world.advance(1_000);
+			}
+			if (page.tab.alive) assert.equal(ended, 'done');
 			met('signed out');
 		},
 		async sleep(client) {
@@ -380,7 +406,7 @@ async function walkIn(worlds, seed, steps, reported, seen, trace) {
 	};
 	const often = { edit: 14, sleep: 6, connect: 3, disconnect: 3, trouble: 2, reload: 2, reopen: 2, giveUp: 2, project: 2 };
 	const rarely = {
-		open: 2, close: 1, expire: 1, signIn: 2, handOver: 1, move: 1, overtake: 2, signOut: 0.6, deploy: 0.4, month: 0.2, replace: 2,
+		open: 2, close: 1, expire: 1, signIn: 2, handOver: 1, move: 1, overtake: 2, signOut: 0.6, deploy: 0.4, month: 0.2, replace: 2, nobody: 1, renew: 1,
 		unwell: 1, strict: 1, rights: 1, failing: 1, deaf: 1, hang: 0.2
 	};
 	const bag = Object.entries({ ...often, ...rarely }).flatMap(([name, weight]) =>
@@ -514,8 +540,7 @@ async function walkIn(worlds, seed, steps, reported, seen, trace) {
 			`nobody heard of ${name} ${which} (${commandId}): ${told.get(commandId)}`
 		);
 		if (waiting.has(commandId)) assert.ok(heard, `nobody heard that ${commandId} waits`);
-		// Without a store who gives up may hear that before it is known.
-		if (ran.has(commandId) && saved.has(commandId)) {
+		if (ran.has(commandId)) {
 			// That the id is taken says nothing of the one before, which has it.
 			const codes = retried.has(commandId) ? [outcome].filter((code) => code !== 'REPLICA_COMMAND_ID_IN_USE') : told.get(commandId);
 			const wrong = codes.find((code) => DID_NOT_RUN.includes(code));
@@ -537,11 +562,11 @@ async function walkIn(worlds, seed, steps, reported, seen, trace) {
 					// Without a store only what changes the same row waits for each other.
 					!one.alone && !other.alone &&
 					one.number < other.number &&
-					// What no disk has had goes as without one, if that fails; and then no page
-					// knows of what another has there.
+					// What no disk has had goes as without one, if that fails, in the order of its
+					// rows only; and then no page knows of what another has there.
 					(one.page === other.page
-						? saved.has(one.id) || saved.has(other.id) || !client.hung
-						: one.quiet < other.quiet && !client.hung);
+						? (saved.has(one.id) && saved.has(other.id)) || !client.hung
+						: other.had.has(one.id) && !client.hung);
 				if (before) assert.ok(one.at < other.at, `${other.number} ran before ${one.number}`);
 				// Whatever has become of the stores of a page, its user has the last word on a row.
 				const undone =

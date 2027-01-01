@@ -385,3 +385,27 @@ export function commandPage(
 
 /** The commands on the disk, as they are there. */
 export const kept = (world) => world.profile.raw('distributed-offline:', 'commands');
+
+/** The databases that a page opens from now on are there `page.slow` ms after they were opened. */
+export function slowly(page, clock) {
+	const { indexedDB } = page.tab;
+	page.tab.indexedDB = {
+		...indexedDB,
+		open: (...of) => {
+			const request = indexedDB.open(...of);
+			const late = {
+				get result() {
+					return request.result;
+				},
+				get error() {
+					return request.error;
+				}
+			};
+			const { slow } = page;
+			request.onupgradeneeded = () => late.onupgradeneeded?.();
+			request.onerror = () => late.onerror?.();
+			request.onsuccess = () => void (slow > 0 ? clock.setTimeout(() => late.onsuccess(), slow) : late.onsuccess());
+			return late;
+		}
+	};
+}

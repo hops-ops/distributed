@@ -1,7 +1,7 @@
 /**
  * The fourth review of the offline command queue (pull request 666). Each test is named
- * for what it proves, and fails as long as its finding is open. They are left out of
- * `npm test`: run them with `OFFLINE_REVIEW=1`.
+ * for what it proves. That of I2 is a limit which the README states, and is left out of
+ * `npm test`: run it with `OFFLINE_REVIEW=1`, and it fails.
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -9,7 +9,6 @@ import { macrotask } from './fixtures/fake-browser.mjs';
 import { CommandWorld, commandPage, kept } from './fixtures/offline-commands.mjs';
 import { SAVED } from './fixtures/offline-world.mjs';
 
-const finding = (text) => ({ skip: process.env.OFFLINE_REVIEW === undefined && text });
 const turns = async (count) => {
 	for (let turn = 0; turn < count; turn += 1) await macrotask();
 };
@@ -52,7 +51,6 @@ function slowToOpen({ tab }) {
 for (const how of ['in the place of the first', 'after the first has ended']) {
 	test(
 		`an edit that is not kept does not run before an older one on its row, if the next store is opened ${how} and its disk takes 150 ms`,
-		finding('I1: what a store has left is overtaken while the next one waits for its disk'),
 		async () => {
 			const world = new CommandWorld();
 			const page = commandPage(world, { user: 'ada' });
@@ -87,7 +85,11 @@ for (const how of ['in the place of the first', 'after the first has ended']) {
  */
 test(
 	'another tab does not send an edit before an older one on its row that is on its way and not kept',
-	finding('I2: another tab sends a kept command before an older one that is not kept'),
+	{
+		skip:
+			process.env.OFFLINE_REVIEW === undefined &&
+			'I2: no other tab knows of a command that is not kept, as without a store: a stated limit'
+	},
 	async () => {
 		const world = new CommandWorld();
 		const [page, other] = [0, 1].map(() => commandPage(world, { user: 'ada' }));
@@ -127,7 +129,6 @@ for (const [what, change] of [
 ]) {
 	test(
 		`a signal ends at once what a disk that does not answer was never given, also if ${what} meanwhile`,
-		finding('I3: a signal is heard only after 30 seconds'),
 		async () => {
 			const world = new CommandWorld();
 			const page = commandPage(world, { user: 'ada' });
@@ -163,7 +164,6 @@ for (const [how, ends] of [
 ]) {
 	test(
 		`a command that ran is not told as one that did not, if its user's rights change and the store ${how} before the answer is there`,
-		finding('I4: a command that ran ends with REPLICA_COMMAND_ABORTED'),
 		async () => {
 			const world = new CommandWorld();
 			const page = commandPage(world, { user: 'ada' });
@@ -193,7 +193,6 @@ for (const [how, ends] of [
 for (const what of ['rights change', 'token is renewed']) {
 	test(
 		`an edit that is not kept does not run after a newer one on its row, if its user's ${what} and another store is opened`,
-		finding('I5: an older edit that is prepared once more runs over a newer one'),
 		async () => {
 			const world = new CommandWorld();
 			const page = commandPage(world, { user: 'ada' });
@@ -221,7 +220,6 @@ for (const what of ['rights change', 'token is renewed']) {
  */
 test(
 	'a command that is not kept does not wait for a disk that does not answer because its user\'s token was renewed',
-	finding('I6: a command that is not kept, on another row, waits 30 seconds for the disk'),
 	async () => {
 		const world = new CommandWorld();
 		const page = commandPage(world, { user: 'ada' });
@@ -247,7 +245,6 @@ test(
 for (const name of ['todo.rename', 'secret.write']) {
 	test(
 		`an edit (${name}) does not run before the one that a store has left on its row, while a store for nobody is open`,
-		finding('I7: what a store has left is overtaken while `user` is null'),
 		async () => {
 			const world = new CommandWorld();
 			const page = commandPage(world, { user: 'ada' });

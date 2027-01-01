@@ -6,9 +6,11 @@
 import assert from 'node:assert/strict';
 import { getEventListeners } from 'node:events';
 import { test } from 'node:test';
-import { CommandWorld, REPLAYS_MS, commandPage, kept, schemaHash } from './fixtures/offline-commands.mjs';
+import { CommandWorld, REPLAYS_MS, commandPage, kept, schemaHash, slowly } from './fixtures/offline-commands.mjs';
 import { commandCaller } from '../dist/replica/command-runtime/lib/sent.js';
-import { PageCommand } from '../dist/replica/command-runtime/lib/order.js';
+import { PageCommand, PageOrder, commandFailure } from '../dist/replica/command-runtime/lib/order.js';
+import { ReplicaCommandContractError } from '../dist/replica/commands/errors.js';
+import { ReplicaCommandRuntimeError } from '../dist/replica/command-runtime/errors.js';
 import { assertCommandSession, commandSession } from '../dist/replica/command-runtime/lib/session.js';
 import { macrotask } from './fixtures/fake-browser.mjs';
 import { ASKED, DATABASE, HOUR, SAVED, sessionOf } from './fixtures/offline-world.mjs';
@@ -4089,4 +4091,239 @@ test('and it stays theirs once they are named, also under other rights', async (
 		assert.deepEqual(ids(commands(page)), [commandId, commandId]);
 		assert.equal(world.service.ran.length, 1);
 	}
+});
+
+test('whose command it is was known as it was issued, and for another session it did not run', () => {
+	const issued = { user: 'ada', tenant: 'north' };
+	const prepared = (session, scope, generation = 2) =>
+		assertCommandSession(new PageCommand('id', session), { generation, scope });
+	prepared(issued, issued);
+	// Nobody was named then, nor since.
+	prepared({ generation: 2 }, {});
+	for (const scope of [{ user: 'bob', tenant: 'north' }, { user: 'ada', tenant: 'south' }, { user: 'ada' }, {}, undefined]) {
+		assert.throws(() => prepared(issued, scope), { code: 'REPLICA_COMMAND_SCOPE_INVALIDATED', commandId: 'id' });
+	}
+	assert.throws(() => prepared({ generation: 1 }, {}), { code: 'REPLICA_COMMAND_SCOPE_INVALIDATED' });
+});
+
+/* 21. The order of a page's commands on one row, and what their callers hear. */
+
+test('each waits for all before it that change a row of its own, in one session', () => {
+	const order = new PageOrder();
+	const issue = (commandId, rows, session = { user: 'ada' }) => {
+		const command = order.enter(new PageCommand(commandId, session));
+		command.rows = rows;
+		return command;
+	};
+	const [a, b, c, bobs, both] = [
+		issue('a', ['1']),
+		issue('b', ['2']),
+		issue('c', ['1']),
+		issue('bobs', ['2'], { user: 'bob' }),
+		issue('both', ['1', '2'])
+	];
+	const ahead = (command) => order.ahead(command)?.commandId;
+	assert.deepEqual([a, b, c, bobs, both].map(ahead), [undefined, undefined, 'a', undefined, 'a']);
+	order.leave((one) => one === a);
+	assert.deepEqual([b, c, bobs, both].map(ahead), [undefined, undefined, undefined, 'b']);
+	// It may be any row as long as it is not prepared, and anybody's as long as nobody was named.
+	b.rows = undefined;
+	assert.equal(ahead(c), 'b');
+	b.rows = ['3'];
+	bobs.session = { generation: 1 };
+	assert.equal(ahead(both), 'c');
+	order.leave((one) => one === c);
+	assert.equal(ahead(both), 'bobs');
+	assert.equal(ahead(c), undefined, 'it has ended');
+});
+
+test('what is found on the disk comes before all that the page has issued, in the order it has there', () => {
+	const order = new PageOrder();
+	const issue = (commandId) => order.enter(new PageCommand(commandId, { user: 'ada' }));
+	const places = () => order.filter(() => true).map(({ commandId }) => commandId);
+	const found = (commandId, place) => order.find({ commandId, order: place, user: 'ada' });
+	const [first, last] = [issue('first'), issue('last')];
+	const second = found('second', 2);
+	found('fourth', 4);
+	found('third', 3);
+	assert.deepEqual(places(), ['second', 'third', 'fourth', 'first', 'last']);
+	assert.equal(found('second', 2), second, 'it is known');
+	// What comes to the disk stays where it is, unless it was there before another.
+	order.place(last, 5);
+	assert.deepEqual(places(), ['second', 'third', 'fourth', 'first', 'last']);
+	order.place(first, 6);
+	assert.deepEqual(places(), ['second', 'third', 'fourth', 'last', 'first']);
+	// Another one may have its id, in another place.
+	assert.notEqual(found('second', 7), second);
+	assert.deepEqual(places(), ['second', 'third', 'fourth', 'last', 'first', 'second']);
+});
+
+test('what the disk has from before goes first, but for what was sent by then', async () => {
+	const { world } = await left(['todo.rename', ONE]);
+	world.online = true;
+	const page = opened(world, { offline: false });
+	await world.advance(SAVED);
+	// It takes longer than a command waits for a store to open.
+	slowly(page, world.profile.clock);
+	page.slow = 150;
+	page.openOffline('ada');
+	world.transit = (way) => (way === 'there' ? 30 : 1);
+	page.issue('secret.write', { id: '1', title: 'sent before' });
+	page.issue('secret.write', { id: '2', title: 'elsewhere' });
+	await world.advance(100);
+	assert.deepEqual(commands(page).map(({ input }) => input.title), ['sent before', 'elsewhere']);
+	assert.deepEqual(first(world), ['sent before']);
+	world.transit = () => 1;
+	world.online = false;
+	await world.advance(100);
+	page.issue('secret.write', { id: '1', title: 'issued after' });
+	await world.advance(SAVED);
+	await connected(world, page);
+	await world.advance(MINUTE);
+	assert.deepEqual(first(world), ['sent before', 'ONE', 'issued after']);
+	converged(world, page);
+});
+
+test('a kept one waits for an older one that is not, whatever becomes of its store', async () => {
+	const ways = {
+		'nothing': () => undefined,
+		'another store': (page) => page.openOffline('ada'),
+		'a store for nobody, and another': (page) => {
+			page.openOffline(null);
+			page.openOffline('ada');
+		},
+		'other rights': (page, world) => {
+			world.service.role = 'owner';
+			void page.refresh('tasks');
+		}
+	};
+	for (const [kind, happens] of Object.entries(ways)) {
+		const world = new CommandWorld();
+		const page = opened(world);
+		await world.advance(SAVED);
+		let sent = 0;
+		world.transit = (way) => (way === 'there' && (sent += 1) === 1 ? 60 : 1);
+		page.issue('secret.write', { id: '1', title: 'older' });
+		await macrotask();
+		const { commandId } = page.issue('todo.rename', { id: '1', title: 'newer' });
+		for (let turn = 0; turn < 10; turn += 1) await macrotask();
+		assert.deepEqual([first(world), kept(world).map((one) => one.commandId)], [[], [commandId]], kind);
+		happens(page, world);
+		await world.advance(MINUTE);
+		assert.deepEqual(first(world), ['older', 'newer'], kind);
+		converged(world, page);
+	}
+	reports();
+});
+
+test('only who issued a command of which nothing was sent hears that it did not run', () => {
+	const command = new PageCommand('id', { user: 'ada' });
+	const recovery = { commandId: 'id' };
+	const failure = (code) => new ReplicaCommandRuntimeError(code, { commandId: 'id', recovery });
+	const none = ['ABORTED', 'AUTHORITY_UNAVAILABLE', 'ID_IN_USE', 'RELOADING', 'SCOPE_INVALIDATED'].map(
+		(code) => failure(`REPLICA_COMMAND_${code}`)
+	);
+	none.push(new ReplicaCommandContractError('REPLICA_COMMAND_INPUT_INVALID', 'input'));
+	const some = ['REJECTED', 'OUTCOME_PENDING', 'PROTOCOL_INVALID', 'DISPOSED', 'TRANSPORT_AMBIGUOUS'].map(
+		(code) => failure(`REPLICA_COMMAND_${code}`)
+	);
+	for (const error of [...none, ...some]) assert.equal(commandFailure(command, error), error);
+	command.sent = 1;
+	for (const error of some) assert.equal(commandFailure(command, error), error);
+	for (const error of none) {
+		const told = commandFailure(command, error);
+		assert.deepEqual([told.code, told.commandId, told.cause], ['REPLICA_COMMAND_TRANSPORT_AMBIGUOUS', 'id', error]);
+		assert.equal(told.recovery, error.recovery);
+	}
+});
+
+test('a signal after the rights of its user have changed does not tell of one that ran that it did not', async () => {
+	for (const offline of [{}, false]) {
+		for (let turns = 0; turns < 25; turns += 1) {
+			const world = new CommandWorld();
+			const page = opened(world, { offline });
+			await world.advance(SAVED);
+			world.transit = (way) => (way === 'there' ? 1 : 12);
+			const gives = new AbortController();
+			const { commandId } = page.issue('secret.write', ONE, { signal: gives.signal });
+			while (world.service.ran.length === 0) await macrotask();
+			world.transit = () => 1;
+			world.service.role = 'owner';
+			void page.refresh('tasks');
+			for (let turn = 0; turn < turns; turn += 1) await macrotask();
+			gives.abort();
+			await world.advance(MINUTE);
+			const outcome = page.outcomes.get(commandId);
+			const told = outcome.title ?? outcome;
+			assert.ok(['ONE', 'REPLICA_COMMAND_TRANSPORT_AMBIGUOUS'].includes(told), `after ${turns} turns: ${told}`);
+			assert.equal(world.service.ran.length, 1);
+		}
+	}
+});
+
+test('what is not kept waits for no disk, whatever has happened', async () => {
+	const ways = {
+		'nothing': () => undefined,
+		'other rights': async (world, page) => {
+			world.service.role = 'owner';
+			await page.refresh('tasks');
+		},
+		'another token': async (_world, page) => {
+			page.client.invalidateAuthorization();
+			await page.refresh('tasks');
+		},
+		'its store ends': (_world, page) => page.offline.destroy(),
+		'another store, once it has waited for that to open': async (world, page) => {
+			page.openOffline('ada');
+			await world.advance(100);
+		}
+	};
+	for (const [kind, happens] of Object.entries(ways)) {
+		for (const before of [true, false]) {
+			const world = new CommandWorld();
+			const page = opened(world);
+			await world.advance(SAVED);
+			page.tab.told = () => false;
+			page.issue('todo.rename', ONE);
+			const issue = () => page.issue('secret.write', TWO).commandId;
+			await world.settle();
+			// On its way as it happens, or issued after that.
+			world.transit = (way) => (way === 'there' && before ? 10 : 1);
+			let commandId = before && issue();
+			await macrotask();
+			await happens(world, page);
+			commandId ||= issue();
+			await world.advance(150);
+			const outcome = page.outcomes.get(commandId);
+			// Nobody is signed in for a moment, so what was on its way then is over.
+			const over = before && kind === 'another token';
+			assert.equal(outcome.title ?? outcome, over ? 'REPLICA_COMMAND_TRANSPORT_AMBIGUOUS' : 'TWO', `${kind}, ${before}`);
+		}
+	}
+	reports();
+});
+
+test('a page tells how many commands its user has in another organization', async () => {
+	const { world, page } = await north();
+	assert.equal(page.state.elsewhere, undefined);
+	await page.close();
+	world.session = SOUTH;
+	world.online = true;
+	const next = opened(world);
+	const states = [];
+	next.offline.subscribe(({ elsewhere }) => states.push(elsewhere));
+	await world.advance(SAVED);
+	assert.deepEqual([next.state.status, next.state.elsewhere], ['on', 1]);
+	// Nothing of another user counts, nor does what is kept here.
+	next.issue('todo.rename', TWO);
+	await world.advance(SAVED);
+	assert.equal(next.state.elsewhere, 1);
+	assert.deepEqual([...new Set(states)], [undefined, 1]);
+	await next.close();
+	world.session = 'bob@south';
+	const his = commandPage(world, { user: 'bob' });
+	his.render('tasks');
+	await world.advance(SAVED);
+	assert.deepEqual([his.state.status, his.state.elsewhere, kept(world).length], ['on', undefined, 1]);
+	reports();
 });
