@@ -264,12 +264,12 @@ change that is answered at once is answered as if it had not been. But the
 execution at the next tick shows whatever is committed by then: also a change that
 another process made in the last 25ms and that this one has not heard of, or one
 made between the tick and the moment the statement begins. Such a change comes
-early, and so something else woke the read.
-For somebody who waits for the changes of others that is a rare accident. Somebody
-who makes changes of their own can bring it about: ticks come every 102ms, so
-their times are soon learnt from such frames, and each subscription with other SQL
-has other ticks and is another try at the same commit. Count on it that a client
-can find out that such a row was written, for
+early, and so something else woke the read. For somebody who waits for the changes
+of others that is a rare accident. Somebody who makes changes of their own can
+bring it about: ticks come every 102ms, so their times are soon learnt from such
+frames, and each subscription with other SQL has other ticks and is another try at
+the same commit. Count on it that a client can find out that such a row was
+written, for
 
 - a policy that asks for related rows without [an index](#which-commits-execute-a-live-read)
   to find them by: each commit to its tables wakes the read. An index ends that;
@@ -303,6 +303,8 @@ In the measurement `how_often_one_who_aims`, a client has 32 subscriptions that
 differ in their `where` alone and makes one change through another process. That
 told them of 83 to 95 in 100 such commits in the 95ms before it, and of none in
 100 to a row that its policy denies by itself when they used lists with an `offset`.
+When they asked for folders by the title of a paper, as above, it was 18 in 40
+(`whoever_aims_with_a_query_of_their_choice`).
 
 The order of two frames hints at these other rows as well. Two reads of one client
 that wait for the same tick execute in the order in which they were opened, if both
