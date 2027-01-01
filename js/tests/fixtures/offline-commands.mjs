@@ -186,6 +186,8 @@ export class CommandWorld extends World {
 	silences = () => false;
 	/** What something before the service answers in place of it. */
 	answers = () => undefined;
+	/** With which status a command is answered. */
+	status = 200;
 	/** Whether the code of the commands can be loaded. */
 	loads = () => true;
 
@@ -265,7 +267,8 @@ export function commandPage(
 						return Response.json(service.status(world.session, variables.commandId));
 					}
 					const { operationHash } = artifacts[name];
-					return Response.json(service.command(world.session, name, variables, operationHash));
+					const answered = service.command(world.session, name, variables, operationHash);
+					return Response.json(answered, { status: world.status });
 				};
 				const response = answer();
 				const silenced = world.silences(query, variables);

@@ -180,10 +180,12 @@ test('with a network a command is sent at once, and leaves nothing on the disk',
 	const world = new CommandWorld();
 	const page = opened(world);
 	await world.advance(SAVED);
+	const { length } = page.requests;
 	page.issue('todo.rename', ONE);
-	await world.settle();
+	await world.advance(MINUTE);
 	assert.equal([...page.outcomes.values()][0].title, 'ONE');
-	assert.deepEqual(page.sent.map(({ name }) => name), ['todo.rename'], 'and asks nothing before');
+	// It asks nothing before, and no query after.
+	assert.deepEqual(page.requests.slice(length), ['Client_todo_rename']);
 	converged(world, page);
 });
 
@@ -303,7 +305,7 @@ test('so does one whose page was gone before the answer came', async () => {
 	assert.equal(world.service.ran.length, 1);
 	assert.deepEqual(titles(later), ['other', OLD[1]], 'and its old answer is not the last word');
 	converged(world, later);
-	assert.deepEqual(reports(), ['REPLICA_COMMAND_OUTCOME_PENDING'].slice(1));
+	assert.deepEqual(reports(), []);
 });
 
 /* 3. It leaves only for an answer that the server recorded. */
@@ -322,7 +324,20 @@ for (const [what, begin, end] of [
 		'an answer without the envelope of the session',
 		({ service }) => (service.envelope = () => ({})),
 		({ service }) => delete service.envelope
-	]
+	],
+	['a recorded answer as a failure', (world) => (world.status = 500), (world) => (world.status = 200)],
+	...Object.entries({
+		'an answer to another command': { commandId: '01a2cfb1-afc7-7b98-adc7-9620522bd452' },
+		'an answer that it is still being run': { state: 'in_progress' }
+	}).map(([what, says]) => [
+		what,
+		({ service }) => {
+			const { envelope } = service;
+			service.envelope = (user, operation, command) =>
+				envelope.call(service, user, operation, command && { ...command, ...says });
+		},
+		({ service }) => delete service.envelope
+	])
 ]) {
 	test(`${what} pauses the queue, and drops nothing`, async () => {
 		const { world, page } = await disconnected();
@@ -551,6 +566,14 @@ test('a command that a new contract refuses stays, is told of, and holds nobody 
 
 test('so does one that the server refuses before it runs, for its input or its role', async () => {
 	for (const code of ['BAD_REQUEST', 'NOT_FOUND', 'FORBIDDEN']) {
+		// The first one was sent in vain, and may have arrived.
+		const { world: once, page: first } = await disconnected();
+		once.service.fails = () => code;
+		first.issue('todo.rename', ONE);
+		await once.advance(SAVED);
+		await connected(once, first);
+		assert.deepEqual([...first.outcomes.values()], ['REPLICA_COMMAND_TRANSPORT_AMBIGUOUS']);
+
 		const { world, page } = await disconnected();
 		world.service.fails = (_, { id }) => (id === '2' ? code : undefined);
 		const other = opened(world);
@@ -657,6 +680,17 @@ test('a session that became another\'s while there was no network gets none of t
 			assert.deepEqual([...page.outcomes.values()], ['REPLICA_COMMAND_OUTCOME_PENDING']);
 		}
 	}
+});
+
+test('a page that learns from the queue whose session it is shows nothing of hers', async () => {
+	const { world, page } = await disconnected();
+	page.issue('todo.rename', ONE);
+	await world.advance(SAVED);
+	world.session = 'bob';
+	await connected(world, page);
+	assert.equal(page.state.reason, 'user-mismatch');
+	assert.doesNotMatch(JSON.stringify(page.shown('tasks')), /ada|ONE/);
+	assert.deepEqual(world.service.ran, []);
 });
 
 test('nor does it get one that was issued while the page paused', async () => {
@@ -845,6 +879,20 @@ test('signing out deletes the commands of the user, and says so for each', async
 	await ada.offline.signOut();
 	assert.deepEqual(kept(second.world), []);
 	assert.deepEqual(reports(), ['REPLICA_COMMAND_TRANSPORT_AMBIGUOUS']);
+});
+
+test('a command of a page that has not heard of the sign-out is not kept', async () => {
+	const { world, page } = await disconnected();
+	const other = opened(world);
+	await world.advance(SAVED);
+	page.tab.hears = () => false;
+	await other.offline.signOut();
+	page.issue('todo.rename', ONE);
+	await world.advance(SAVED);
+	assert.deepEqual(kept(world), []);
+	assert.equal(page.state.reason, 'replaced');
+	// It was sent as without a store.
+	assert.deepEqual([...page.outcomes.values()], ['REPLICA_COMMAND_TRANSPORT_AMBIGUOUS']);
 });
 
 test('a refusal deletes the copy, and keeps the commands for who signs in again', async () => {
