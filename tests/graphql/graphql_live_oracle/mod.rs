@@ -107,11 +107,12 @@ const STEPS: usize = 8;
 const SETTLE_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// How long a seed waits for one answer of its database or of a server: one
-/// commit, one query. Six times what a read may take, since a loaded machine
-/// makes a commit of many statements slow. It ends the wait for a database that
-/// is gone, which nothing else may ever do: a connection on which the server
-/// has yet to answer shows no sign of that.
-const ANSWER_TIMEOUT: Duration = Duration::from_secs(180);
+/// commit, one query, or a database to open. That last one can take minutes on a
+/// loaded machine, because the migrations of all schemas wait for each other.
+///
+/// It is there for a database that is gone. Nothing else may ever end that wait:
+/// a connection on which the server has yet to answer shows no sign of it.
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(600);
 
 /// The answer, unless it does not come: then the seed fails and says what it
 /// was waiting for. Whatever a seed asks a database or a server goes through
