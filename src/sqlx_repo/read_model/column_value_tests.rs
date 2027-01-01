@@ -335,9 +335,8 @@ async fn postgres_keeps_what_the_column_stores() {
     else {
         return;
     };
-    let pool = sqlx::postgres::PgPoolOptions::new()
-        .max_connections(1)
-        .connect(&url)
+    let one = sqlx::postgres::PgPoolOptions::new().max_connections(1);
+    let pool = common::postgres::connect(one, url.parse().unwrap())
         .await
         .unwrap();
     // A timestamp reads back as text in the session's time zone.

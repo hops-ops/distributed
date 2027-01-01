@@ -1,15 +1,67 @@
 //! A throwaway Postgres schema per test.
 
 use distributed::PostgresRepository;
-use sqlx::postgres::PgPoolOptions;
-use sqlx::Executor;
-use std::time::Duration;
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+use sqlx::{Executor, PgPool};
+use std::io;
+use std::time::{Duration, Instant};
 
 use crate::env as env_support;
 
 /// How long a test waits for a connection. A starved machine makes the wait
 /// longer, never wrong. It is under the 300 s at which nextest kills a test.
 const ACQUIRE_TIMEOUT: Duration = Duration::from_secs(200);
+
+/// How long a test that is over waits for its schema to go.
+const DROP_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// How often [`connect`] tries.
+const ATTEMPTS: u32 = 5;
+
+/// Open a pool of the test's own on `database`.
+///
+/// While many connections are opened at once, the network between macOS and a
+/// database in a container resets one now and then, or lets it time out. sqlx
+/// opens the first connection of a pool again only when it was refused, so this
+/// does when it was lost. A database that stays away still fails the test.
+///
+/// It is for connections that no product code opens. What the product connects,
+/// also through the pool returned here, gets no second attempt from a test: that
+/// would hide a defect.
+pub async fn connect(
+    options: PgPoolOptions,
+    database: PgConnectOptions,
+) -> Result<PgPool, sqlx::Error> {
+    let started = Instant::now();
+    let mut attempt = 1;
+    loop {
+        let error = match options.clone().connect_with(database.clone()).await {
+            Err(error) if is_lost(&error) => error,
+            opened => return opened,
+        };
+        // A reset comes at once, but a timeout takes macOS 75 s.
+        if attempt == ATTEMPTS || started.elapsed() >= ACQUIRE_TIMEOUT {
+            let error = format!("{error} (attempts: {attempt})");
+            return Err(sqlx::Error::Io(io::Error::other(error)));
+        }
+        tokio::time::sleep(Duration::from_millis(100) * attempt).await;
+        attempt += 1;
+    }
+}
+
+/// Whether the network lost the connection that was to be opened.
+fn is_lost(error: &sqlx::Error) -> bool {
+    use io::ErrorKind::{BrokenPipe, ConnectionReset, TimedOut};
+    match error {
+        // To a write, macOS reports an earlier reset as a broken pipe.
+        sqlx::Error::Io(error) => {
+            matches!(error.kind(), ConnectionReset | BrokenPipe | TimedOut)
+        }
+        // The pool gave up before the system did.
+        sqlx::Error::PoolTimedOut => true,
+        _ => false,
+    }
+}
 
 /// A fresh schema of `DATABASE_URL`, dropped (with everything in it) when this
 /// value is dropped — including when the test panics.
@@ -36,11 +88,10 @@ impl PostgresTestSchema {
 
     pub async fn create(database_url: &str, prefix: &str) -> Result<Self, sqlx::Error> {
         let schema_name = unique_schema_name(prefix);
-        let admin_pool = PgPoolOptions::new()
+        let admin = PgPoolOptions::new()
             .acquire_timeout(ACQUIRE_TIMEOUT)
-            .max_connections(1)
-            .connect(database_url)
-            .await?;
+            .max_connections(1);
+        let admin_pool = connect(admin, database_url.parse()?).await?;
         sqlx::query(audited_schema_sql(format!(
             "CREATE SCHEMA {}",
             quote_identifier(&schema_name)
@@ -68,22 +119,23 @@ impl PostgresTestSchema {
     }
 
     pub async fn repository_unmigrated(&self) -> PostgresRepository {
+        let options = PgPoolOptions::new()
+            .acquire_timeout(ACQUIRE_TIMEOUT)
+            .max_connections(crate::POOL_CONNECTIONS)
+            .after_connect({
+                let schema_name = self.schema_name.clone();
+                move |connection, _metadata| {
+                    let search_path =
+                        format!("SET search_path TO {}", quote_identifier(&schema_name));
+                    Box::pin(async move {
+                        connection.execute(audited_schema_sql(search_path)).await?;
+                        Ok(())
+                    })
+                }
+            });
+        let database = self.database_url.parse().expect("a Postgres URL");
         PostgresRepository::new(
-            PgPoolOptions::new()
-                .acquire_timeout(ACQUIRE_TIMEOUT)
-                .max_connections(crate::POOL_CONNECTIONS)
-                .after_connect({
-                    let schema_name = self.schema_name.clone();
-                    move |connection, _metadata| {
-                        let search_path =
-                            format!("SET search_path TO {}", quote_identifier(&schema_name));
-                        Box::pin(async move {
-                            connection.execute(audited_schema_sql(search_path)).await?;
-                            Ok(())
-                        })
-                    }
-                })
-                .connect(&self.database_url)
+            connect(options, database)
                 .await
                 .expect("Postgres test repository should connect"),
         )
@@ -94,8 +146,9 @@ impl Drop for PostgresTestSchema {
     /// `Drop` cannot await, and the test's runtime may be the current thread,
     /// so the drop runs on a short-lived thread with its own runtime. A
     /// connection that still holds a lock in the schema (a transaction left
-    /// open by a panic) makes the drop give up after `lock_timeout` instead of
-    /// hanging the test; the schema is then left behind, as before.
+    /// open by a panic) makes the drop give up after `lock_timeout`, and a
+    /// database that is gone after [`DROP_TIMEOUT`], instead of hanging the
+    /// test; the schema is then left behind, as before.
     fn drop(&mut self) {
         let database_url = self.database_url.clone();
         let drop_schema = format!(
@@ -107,25 +160,20 @@ impl Drop for PostgresTestSchema {
                 .enable_all()
                 .build()
                 .map_err(|error| error.to_string())?;
-            runtime.block_on(async move {
-                let pool = PgPoolOptions::new()
-                    .max_connections(1)
-                    .connect(&database_url)
-                    .await
-                    .map_err(|error| error.to_string())?;
-                let mut connection = pool.acquire().await.map_err(|error| error.to_string())?;
-                connection
-                    .execute("SET lock_timeout = '5s'")
-                    .await
-                    .map_err(|error| error.to_string())?;
-                connection
-                    .execute(audited_schema_sql(drop_schema))
-                    .await
-                    .map_err(|error| error.to_string())?;
+            let dropped = async move {
+                let options = PgPoolOptions::new().max_connections(1);
+                let pool = connect(options, database_url.parse()?).await?;
+                let mut connection = pool.acquire().await?;
+                connection.execute("SET lock_timeout = '5s'").await?;
+                connection.execute(audited_schema_sql(drop_schema)).await?;
                 drop(connection);
                 pool.close().await;
-                Ok::<_, String>(())
-            })
+                Ok(())
+            };
+            runtime
+                .block_on(async { tokio::time::timeout(DROP_TIMEOUT, dropped).await })
+                .map_err(|_| format!("the database did not answer in {DROP_TIMEOUT:?}"))?
+                .map_err(|error: sqlx::Error| error.to_string())
         })
         .join();
         let error = match dropped {
@@ -183,4 +231,84 @@ fn audited_schema_sql(statement: String) -> sqlx::AssertSqlSafe<String> {
     // Test schema names are generated locally, sanitized, and quoted as identifiers
     // before they are interpolated into schema-management statements.
     sqlx::AssertSqlSafe(statement)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
+    use std::sync::Arc;
+
+    use sqlx::ConnectOptions;
+    use tokio::net::{TcpListener, TcpStream};
+
+    use super::*;
+
+    /// The test database behind an address that resets as many of the next
+    /// connections as the number says.
+    async fn resetting() -> Option<(String, Arc<AtomicU32>)> {
+        let url = env_support::require_service("DATABASE_URL", "connections that are reset")?;
+        let database: PgConnectOptions = url.parse().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let resets = Arc::new(AtomicU32::new(0));
+        let (left, there) = (resets.clone(), database.clone());
+        tokio::spawn(async move {
+            loop {
+                let (mut client, _) = listener.accept().await.unwrap();
+                // So a connection that is dropped here is reset, also one that
+                // was itself reset on its way to the database.
+                client.set_zero_linger().unwrap();
+                let _ = client.peek(&mut [0]).await;
+                if left.load(SeqCst) > 0 {
+                    left.fetch_sub(1, SeqCst);
+                    continue;
+                }
+                let there = (there.get_host().to_owned(), there.get_port());
+                tokio::spawn(async move {
+                    if let Ok(mut server) = TcpStream::connect(there).await {
+                        let _ = tokio::io::copy_bidirectional(&mut client, &mut server).await;
+                    }
+                });
+            }
+        });
+        let here = database.host("127.0.0.1").port(port).to_url_lossy();
+        Some((here.into(), resets))
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_connection_that_is_reset_is_opened_again() {
+        let Some((url, resets)) = resetting().await else {
+            return;
+        };
+        let twice = || resets.store(2, SeqCst);
+        twice();
+        let schema = PostgresTestSchema::create(&url, "resets").await.unwrap();
+        assert_eq!(resets.load(SeqCst), 0);
+        twice();
+        let repository = schema.repository_unmigrated().await;
+        assert_eq!(resets.load(SeqCst), 0);
+
+        let name = schema.schema_name().to_owned();
+        let exists = async || {
+            let exists = "SELECT EXISTS (SELECT FROM pg_namespace WHERE nspname = $1)";
+            let exists = sqlx::query_scalar::<_, bool>(exists).bind(&name);
+            exists.fetch_one(repository.pool()).await.unwrap()
+        };
+        assert!(exists().await);
+        twice();
+        drop(schema);
+        assert!(!exists().await, "its last connection was reset twice");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_database_that_resets_every_connection_fails_the_test() {
+        let Some((url, resets)) = resetting().await else {
+            return;
+        };
+        resets.store(u32::MAX, SeqCst);
+        let refused = PostgresTestSchema::create(&url, "resets").await;
+        let error = refused.err().expect("no connection was let through");
+        assert_eq!(u32::MAX - resets.load(SeqCst), ATTEMPTS);
+        assert!(error.to_string().contains("(attempts: 5)"), "{error}");
+    }
 }

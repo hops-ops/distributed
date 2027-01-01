@@ -89,10 +89,9 @@ async fn postgres_ownership() {
     let Some(url) = common::env::require_service("DATABASE_URL", "postgres_ownership") else {
         return;
     };
+    let one = sqlx::postgres::PgPoolOptions::new().max_connections(1);
     ownership!(
-        sqlx::postgres::PgPoolOptions::new()
-            .max_connections(1)
-            .connect(&url)
+        common::postgres::connect(one, url.parse().unwrap())
             .await
             .unwrap(),
         true
