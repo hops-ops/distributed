@@ -270,8 +270,10 @@ mod tests {
         assert_eq!(heel_strike(0.49, 0.5), Some(0));
         assert_eq!(heel_strike(0.99, 1.02), Some(1));
         assert_eq!(heel_strike(0.5, 0.5), None);
-        let mut motion = Motion::default();
-        motion.phase = 0.49;
+        let mut motion = Motion {
+            phase: 0.49,
+            ..Motion::default()
+        };
         let sample = |held, grounded| Sample {
             distance: 0.06,
             velocity: [2., 0.],

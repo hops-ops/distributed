@@ -179,6 +179,7 @@ mod tests {
         );
         assert!(wheels[0].y > wheels[3].y);
         assert!(wheels[1].y > wheels[0].y);
+        let lowered_floor = wheels[2].y - 0.018 - 0.30;
         let mut rows = EMPTY;
         vehicle(&mut rows, 0, wheels, |p| {
             if p == wheels[0] {
@@ -186,7 +187,7 @@ mod tests {
             } else if p == wheels[1] {
                 Some(p.y - 0.018)
             } else if p == wheels[2] {
-                Some(p.y - 0.318)
+                Some(lowered_floor)
             } else {
                 None
             }
@@ -196,7 +197,7 @@ mod tests {
             .zip([2., 0., 0.3, 2.])
             .all(|(a, b)| (*a - b).abs() < 1e-6));
         assert_eq!(rows[VEHICLE_START][1], (wheels[1].y - 0.018) as f32);
-        assert_eq!(rows[VEHICLE_START][2], (wheels[2].y - 0.318) as f32);
+        assert_eq!(rows[VEHICLE_START][2], lowered_floor as f32);
         assert!(rows[TREAD_START..TREAD_END].iter().all(|r| *r == [0.; 4]));
     }
 
