@@ -13,29 +13,46 @@ use super::scan::{hops, relationship_link, ModelScan, ScanLink};
 use super::CompileError;
 
 impl<'a> ModelScan<'a> {
+    /// Start a scan of the rows that `link` ties to the one above and
+    /// `client_where` asks for, which the result shows at `path`: one of them,
+    /// or `many`. Returns how `reads` knows it, and the
+    /// [condition](Self::visible_rows) of its rows.
+    ///
+    /// Call it before the rows are projected: they show what `reads` needs of
+    /// them.
+    pub(super) fn show(
+        &self,
+        path: &str,
+        many: bool,
+        link: &ScanLink,
+        client_where: Option<&Value>,
+        reads: &mut Reads<'a>,
+        depth: usize,
+    ) -> Result<(usize, Condition), CompileError> {
+        let scan = reads.open(self.schema, path, many);
+        let condition = self.condition(client_where, depth)?;
+        reads.route(scan, condition.clone(), link.linked.clone())?;
+        if link.linked.is_none() && !link.on.is_empty() {
+            reads.cut_off(scan);
+        }
+        Ok((scan, condition))
+    }
+
     /// `FROM "table" alias [JOIN …] WHERE [link AND] (row policy AND where)`:
-    /// the rows of the scan `reads` knows as `scan`, or that the result only
-    /// counts.
+    /// the rows of a scan, which meet `condition`.
     ///
     /// Every `SELECT` over a model is built from this, so the row policy is
     /// applied on every access path. Binds are pushed here: call it where the
     /// clause appears in the statement text.
     pub(super) fn visible_rows(
         &self,
-        scan: Option<usize>,
         alias: &str,
         link: &ScanLink,
-        client_where: Option<&Value>,
+        condition: Condition,
         binds: &mut Vec<BindValue>,
         reads: &mut Reads<'a>,
         depth: usize,
     ) -> Result<String, CompileError> {
-        let condition = self.condition(client_where, depth)?;
-        let linked = link.linked.clone();
-        match scan {
-            Some(scan) => reads.route(scan, condition.clone(), linked)?,
-            None => drop(reads.hold(self.schema, condition.clone(), linked)?),
-        }
         let visible = compile_filter_expr(
             self.inner,
             self.session,
@@ -59,7 +76,7 @@ impl<'a> ModelScan<'a> {
 
     /// The rows the privilege may read that the client asks for: those that
     /// meet the row policy and `client_where`.
-    fn condition(
+    pub(super) fn condition(
         &self,
         client_where: Option<&Value>,
         depth: usize,

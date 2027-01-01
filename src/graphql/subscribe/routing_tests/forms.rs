@@ -718,7 +718,7 @@ fn forms() -> Vec<Form> {
                     "a second post",
                     vec![post("q3", &user(3), "first")],
                     vec![3],
-                    USERS,
+                    1,
                 ),
                 (
                     "a comment on it",
@@ -730,7 +730,7 @@ fn forms() -> Vec<Form> {
                     "the first post goes",
                     vec![delete(post("p3", "", ""))],
                     vec![3],
-                    USERS,
+                    1,
                 ),
             ],
         },

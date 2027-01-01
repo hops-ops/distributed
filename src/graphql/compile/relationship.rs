@@ -74,7 +74,9 @@ pub(super) fn compile_relationship_subquery<'a>(
         reads,
     )?;
     if matches!(rel.kind, RelationshipKind::BelongsTo) {
-        let row = reads.open(target.schema, path_prefix, false);
+        let client_where = selection.args.get("where");
+        let (row, condition) =
+            target.show(path_prefix, false, &link, client_where, reads, depth)?;
         let (projection, evidence, nested) = compile_object_projection(
             target,
             row,
@@ -86,15 +88,7 @@ pub(super) fn compile_relationship_subquery<'a>(
             path_prefix,
             depth,
         )?;
-        let rows = target.visible_rows(
-            Some(row),
-            &alias,
-            &link,
-            selection.args.get("where"),
-            binds,
-            reads,
-            depth,
-        )?;
+        let rows = target.visible_rows(&alias, &link, condition, binds, reads, depth)?;
         return Ok((
             format!("(SELECT {projection} {rows} LIMIT 1)"),
             QueryEvidenceNode::Object(evidence),

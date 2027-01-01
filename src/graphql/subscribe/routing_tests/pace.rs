@@ -44,12 +44,17 @@ impl LiveRead for Page {
     fn interest(&self, held: &HeldRows) -> Interest {
         self.read.interest(held)
     }
+
+    fn at_once(&self, held: &HeldRows, interest: &Interest, offer: &Offer) -> bool {
+        self.read.shows(held, interest, &offer.change)
+    }
 }
 
 /// Pages under one policy, each with an `x-org` of its own.
 struct Pages {
     hub: ChangeHub,
     registry: LiveRegistry<usize, Page>,
+    permits: Arc<Semaphore>,
     policy: Option<FilterExpr>,
     executions: Arc<AtomicUsize>,
     takes: Duration,
@@ -57,9 +62,11 @@ struct Pages {
 
 impl Pages {
     fn new(policy: Option<FilterExpr>, concurrency: usize, takes: Duration) -> Self {
+        let permits = Arc::new(Semaphore::new(concurrency));
         Self {
             hub: ChangeHub::new(),
-            registry: LiveRegistry::new(Arc::new(Semaphore::new(concurrency))),
+            registry: LiveRegistry::new(Arc::clone(&permits)),
+            permits,
             policy,
             executions: Arc::default(),
             takes,
@@ -106,10 +113,12 @@ impl Pages {
     }
 }
 
-/// How often 50 reads of `live_notes`, each under `policy` with an `x-org` of
-/// its own, execute while a `change` is published every 10ms for a second.
+const READS: usize = 50;
+
+/// How often [`READS`] reads of `live_notes`, each under `policy` with an
+/// `x-org` of its own, execute while a `change` is published every 10ms for a
+/// second.
 async fn executions(policy: Option<FilterExpr>, change: ReadModelChange) -> usize {
-    const READS: usize = 50;
     let pages = Pages::new(policy, 8, Duration::ZERO);
     let _streams = pages.open(1..READS + 1).await;
     assert_eq!(pages.executions.swap(0, Ordering::SeqCst), READS);
@@ -143,7 +152,30 @@ async fn a_change_that_wakes_every_read_of_a_table_is_debounced() {
     let row = || written(write("n", None, 0, true, "body"));
     let no_policy = executions(None, row()).await;
     let threshold = executions(Some(col("org").lt(claim("x-org"))), row()).await;
-    assert_eq!([no_policy, threshold], [debounced; 2]);
+    // One may come after the last change.
+    for executions in [no_policy, threshold, debounced] {
+        let ticks = executions / READS;
+        assert!((9..=11).contains(&ticks), "{ticks}");
+    }
+}
+
+/// The engine is busy, so an execution begins some time after its tick. It is
+/// from then that the next one keeps its distance.
+#[tokio::test(start_paused = true)]
+async fn the_execution_after_a_late_one_is_a_debounce_later_or_more() {
+    let pages = Pages::new(None, 1, Duration::ZERO);
+    let mut page = pages.open(0..1).await.remove(0);
+    for late in (0..100).step_by(5) {
+        let busy = pages.permits.acquire().await.unwrap();
+        pages.hub.publish(ReadModelChange::new([TABLE]));
+        tokio::time::sleep(TICK_INTERVAL + Duration::from_millis(late)).await;
+        drop(busy);
+        let began = Instant::now();
+        page.next().await.unwrap().unwrap();
+        pages.hub.publish(ReadModelChange::new([TABLE]));
+        page.next().await.unwrap().unwrap();
+        assert!(began.elapsed() >= DEBOUNCE, "{:?}", began.elapsed());
+    }
 }
 
 const EXECUTION: Duration = Duration::from_millis(10);
@@ -167,7 +199,7 @@ async fn a_read_that_waits_with_all_the_others_goes_first_once_a_change_singles_
     let mut streams = pages.open(0..READS).await;
 
     pages.hub.publish(ReadModelChange::default());
-    tokio::time::sleep(DEBOUNCE + EXECUTION * 10).await;
+    tokio::time::sleep(TICK_INTERVAL + EXECUTION * 10).await;
     let last = READS - 1;
     pages.hub.publish(note_of(last));
     let committed = Instant::now();
@@ -181,6 +213,24 @@ async fn a_read_that_waits_with_all_the_others_goes_first_once_a_change_singles_
     }
     assert!(committed.elapsed() <= EXECUTION * READS as u32);
     assert_eq!(pages.executions.load(Ordering::SeqCst), 2 * READS);
+}
+
+/// The same, but the row does not tell whether its reader sees it. If their read
+/// went first, they would know that somebody wrote it.
+#[tokio::test(start_paused = true)]
+async fn a_read_that_waits_with_all_the_others_keeps_its_place_when_a_row_may_be_denied() {
+    const READS: usize = 200;
+    let policy = col("org").eq(claim("x-org")).and(col("body").like("b%"));
+    let pages = Pages::new(Some(policy), 1, EXECUTION);
+    let mut streams = pages.open(0..READS).await;
+
+    pages.hub.publish(ReadModelChange::default());
+    tokio::time::sleep(TICK_INTERVAL + EXECUTION * 10).await;
+    let last = READS - 1;
+    pages.hub.publish(note_of(last));
+    let committed = Instant::now();
+    streams[last].next().await.unwrap().unwrap();
+    assert!(committed.elapsed() > EXECUTION * (READS - 50) as u32);
 }
 
 /// A crowd waits for first frames, and among them somebody who opens a read

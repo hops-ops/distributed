@@ -41,6 +41,8 @@ commits to the read, with their policy and claims.
 
 Measured as the test does, with short rows: one more row held costs 80 bytes
 (553 before), one more live query on the same connection 12 KB (23 KB before).
+A list with an `offset` also holds the keys of the rows before its page, each read
+for itself: about 50 bytes for each, at most 4,096 of them.
 
 A subscriber that asks for [differences](../live-query-delivery.md#differences)
 holds 19,626 bytes in the test, one that does not 19,472. The 154 bytes are the
