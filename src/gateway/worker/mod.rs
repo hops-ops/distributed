@@ -606,25 +606,35 @@ mod tests {
         );
     }
 
-    /// Of a group 12 + 4 frames can be there at once, each of them twice: that
-    /// is 2 MiB, and there are 16.
+    /// Of a group `queue_frames` and 4 more can be there at once, each of them
+    /// twice. The numbers are those of `docs/gateway/worker.md`.
     #[test]
     fn live_sharing_reserves_all_that_its_frames_can_hold() {
-        let valid = |groups| {
-            let live = LiveLimits {
-                groups,
-                queue_frames: 12,
-                history_frames: 4,
-                frame_bytes: 64 << 10,
-                ..Default::default()
+        for (frame_bytes, queue_frames, most) in [
+            (64 << 10, 12, 8),
+            (64 << 10, 16, 6),
+            (1 << 20, 4, 1),
+            (1 << 20, 8, 0),
+        ] {
+            let validate = |groups| {
+                let live = LiveLimits {
+                    groups,
+                    queue_frames,
+                    history_frames: 4,
+                    frame_bytes,
+                    ..Default::default()
+                };
+                let options = WorkerDeliveryOptions {
+                    live: Some(live),
+                    ..Default::default()
+                };
+                options.validate()
             };
-            let options = WorkerDeliveryOptions {
-                live: Some(live),
-                ..Default::default()
-            };
-            options.validate().is_ok()
-        };
-        assert!(valid(8));
-        assert!(!valid(9));
+            assert!(most == 0 || validate(most).is_ok());
+            let refused = validate(most + 1).unwrap_err().to_string();
+            for setting in ["groups", "queue_frames", "frame_bytes"] {
+                assert!(refused.contains(setting), "{refused}");
+            }
+        }
     }
 }

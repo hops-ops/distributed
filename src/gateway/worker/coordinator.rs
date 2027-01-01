@@ -63,7 +63,9 @@ impl WorkerDeliveryOptions {
         });
         if snapshots.saturating_add(flights).saturating_add(live) > 16 * 1024 * 1024 {
             return Err(GatewayError(
-                "Worker coordinator retained payload budget exceeds 16 MiB",
+                "Worker delivery reserves more than 16 MiB: lower the groups, queue_frames or \
+                 frame_bytes of LiveLimits, the groups or response_bytes of FlightLimits, or the \
+                 bytes of SnapshotLimits",
             ));
         }
         Ok(())

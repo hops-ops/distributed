@@ -54,11 +54,26 @@ Use Worker-sized limits, for example the explicit limits in
 [`tests/gateway-worker/src/lib.rs`](../../tests/gateway-worker/src/lib.rs).
 Native defaults intentionally do not fit the Worker retained-payload budget.
 The adapter rejects selected configurations exceeding 16 MiB of reserved cache,
-flight and live payload. Live sharing reserves
+flight and live payload, and names the limits to lower. Live sharing reserves
 `groups * (queue_frames + 4) * 2 * frame_bytes`: a frame counts twice, as it is held
-both parsed and, once a client is sent all of it, as text. Live-frame charges follow
+both parsed and, once a client is sent all of it, as text. With nothing else selected
+that leaves room for
+
+| `frame_bytes` | `queue_frames` | `groups` at most |
+| ---: | ---: | ---: |
+| 64 KiB | 12 | 8 |
+| 64 KiB | 16 | 6 |
+| 1 MiB | 4 | 1 |
+| 1 MiB | 8 | none |
+
+That is fewer than before clients could be sent differences, when a frame counted
+once: 9 groups of 64 KiB with a queue of 16 and a history of 8, and one of 1 MiB with
+a queue of 8 and a history of 4. Those are refused at the start.
+
+Live-frame charges follow
 actual shared ownership, including consumer queues retained across handoff, and
-include what the origin said changed in a frame. If the budget is exhausted, a read
+include what the origin said changed in a frame. What a client was sent is not kept for
+it, whether it gave its credit or not. If the budget is exhausted, a read
 that nobody was sent anything of is no longer shared, and any other is reset
 explicitly. This bounds wire payload, not the entire runtime heap: parsed JSON's own
 overhead, credentials, active requests, sockets and the application's own
