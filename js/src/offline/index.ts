@@ -112,8 +112,11 @@
  *   server last said to this user; an answer under anything else ends it. Only that long
  *   is a prediction computed from the copy: after an answer nothing of it is left in one.
  * - They come to the disk in the order of issue, also if another store is opened among
- *   them: a store does nothing before the last one has written all it had to. They are
- *   prepared in that order too, each time, with those among them that are not kept.
+ *   them: a store does nothing before the last one has written all it had to.
+ * - What a command waits for is decided in one place, with a store and without one
+ *   (`replica/command-runtime/lib/order.ts`): each attempt to send it for all that this page
+ *   issued before it, kept or not, and that change a row which it changes. What is found on
+ *   the disk comes before all that was not sent by then. What is not kept waits for no disk.
  * - 256 of a session may wait, for the cost of their predictions grows faster than their
  *   number. The disk counts them, for the tabs do not know of each other's in time. The
  *   next one is refused, by a code, and so is another one under an id that still waits.
@@ -146,14 +149,12 @@
  *   issued it in. Another user and a refusal leave it on the disk, `signOut()` deletes
  *   those of its user, in every tenant, and has each reported.
  * - Nothing is sent for a store that has ended. A command that was on its way to the disk
- *   is there then, for the next store, or its caller hears that it did not run: so none
- *   overtakes an earlier one. If the disk fails before it has any command of this page,
- *   and only then, they are sent as without a store. It has failed too if it says nothing
- *   for 30 seconds. Nobody waits longer for it, and what it may have is told as pending.
- * - What is issued after a store has ended goes as without one. What the page knows to be
- *   on the disk it does not overtake: if both change a row it is refused, until a store
- *   has read the disk. What an earlier visit has left on a disk that cannot be read nobody
- *   knows, so that may run later, over what was issued since.
+ *   is there then, for the next store, or its caller hears that it did not run. What a disk
+ *   that has failed does not have is sent as without a store. It has failed too if it says
+ *   nothing for 30 seconds: what it may have is told as pending.
+ * - Who hears that a command did not run can rely on that: no attempt of it was sent, or the
+ *   server has said so of each (`commandFailure`). A signal ends one of which none was sent
+ *   at once, unless the disk was given it.
  * - A store that ends, and a page that leaves, tell the other pages once they have
  *   nothing more to write. A page that hears an answer to a command it does not know
  *   looks at the disk once the other one is done, for that may end before it deletes it.
@@ -251,6 +252,8 @@ export type OfflineState = Readonly<{
 	reason?: OfflineOffReason | OfflineDropReason;
 	/** What failed: storing, or deleting a copy, which then may still be there. */
 	error?: unknown;
+	/** How many commands of `user` are kept in another organization, or what was one. */
+	elsewhere?: number;
 }>;
 
 /** A Svelte store of {@link OfflineState}, usable without Svelte too. */

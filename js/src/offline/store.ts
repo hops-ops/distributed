@@ -334,8 +334,10 @@ export class OfflineStore implements OfflineCopy {
 		if (this.#kept === undefined || this.#host.caller() === undefined) return;
 		const commands = this.#kept.filter(this.#mine);
 		if (this.#session === undefined) return this.#commands!.found(commands);
+		const elsewhere = this.#kept.length - commands.length;
 		this.#kept = undefined;
 		this.#commands!.adopt(commands);
+		this.#update({ elsewhere });
 	}
 
 	get(): OfflineState {
@@ -1115,7 +1117,8 @@ export class OfflineStore implements OfflineCopy {
 		if (
 			next.status === this.#state.status &&
 			next.unconfirmed === this.#state.unconfirmed &&
-			next.reason === this.#state.reason
+			next.reason === this.#state.reason &&
+			(next.elsewhere ?? 0) === (this.#state.elsewhere ?? 0)
 		) return;
 		this.#state = next;
 		this.#notify();
