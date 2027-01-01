@@ -1903,6 +1903,12 @@ test('an index that an answer leaves to a stream keeps its window, its null, and
 	frame(null);
 	answer(rows('1'));
 	assert.deepEqual(shown(), [0, 0, true, true, undefined]);
+	watch.destroy();
+	const listed = () => replica.read(windowed(Todos), {}).data.todos;
+	answer([]);
+	assert.deepEqual(listed(), []);
+	answer(null);
+	assert.equal(listed(), null);
 });
 
 test('of two snapshot streams with a shared index each frame has it, and none begins anew', () => {
