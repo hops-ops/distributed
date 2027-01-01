@@ -2709,20 +2709,30 @@ test('without locks a refusal is not told as one that did not run, for another p
 });
 
 test('a sign-out tells of a refused one that the page had no time to tell of', async () => {
-	const { world, page } = await disconnected();
-	page.issue('todo.rename', ONE);
-	await world.advance(SAVED);
+	const { world } = await left(['todo.rename', ONE]);
 	world.service.fails = (name) => (name === undefined ? undefined : 'FORBIDDEN');
+	const page = opened(world);
 	let signsOut;
 	world.profile.committed = () => {
 		if (kept(world)[0]?.refused !== undefined) signsOut ??= page.offline.signOut();
 	};
 	await connected(world, page);
+	await world.advance(MINUTE);
 	await signsOut;
 	assert.deepEqual(kept(world), []);
 	// It was sent before, without a network.
-	assert.deepEqual([...page.outcomes.values()], ['REPLICA_COMMAND_TRANSPORT_AMBIGUOUS']);
-	assert.deepEqual(reports(), []);
+	assert.deepEqual(reports(), ['REPLICA_COMMAND_TRANSPORT_AMBIGUOUS']);
+});
+
+test('what is issued once the store has ended goes as without one', async () => {
+	const world = new CommandWorld();
+	const page = opened(world);
+	await world.advance(SAVED);
+	page.offline.destroy();
+	page.issue('todo.rename', ONE);
+	await world.advance(SAVED);
+	assert.deepEqual([...page.outcomes.values()].map(({ title }) => title), ['ONE']);
+	assert.deepEqual(kept(world), []);
 });
 
 test('who waits for a store that ends is told by what the disk was given, once that is known', async () => {
@@ -2753,6 +2763,27 @@ test('what waits for a store that fails does not go before what the last store h
 	await world.advance(MINUTE);
 	assert.deepEqual(world.service.ran.map(({ input }) => input.title), ['1']);
 	converged(world, page);
+	// Since a store has read the disk nothing is left that could come first.
+	page.tab.indexedDB = { open: () => assert.fail('no') };
+	page.openOffline('ada');
+	page.issue('todo.rename', { id: '1', title: '3' });
+	await world.advance(SAVED);
+	assert.deepEqual(world.service.ran.map(({ input }) => input.title), ['1', '3']);
+});
+
+test('a store that ends tells the other pages after all that it still had to write', async () => {
+	const world = new CommandWorld();
+	const page = opened(world);
+	const other = opened(world);
+	await world.advance(SAVED);
+	// It has more to write than the command.
+	page.tab.dispatch('visibilitychange');
+	page.issue('todo.rename', ONE);
+	page.offline.destroy();
+	await world.advance(5_000);
+	assert.deepEqual([...page.outcomes.values()], [PENDING]);
+	assert.equal(world.service.ran.length, 1);
+	converged(world, other);
 });
 
 test('a page that hears an answer to what it does not know looks once the other page is done', async () => {
@@ -2772,6 +2803,21 @@ test('a page that hears an answer to what it does not know looks once the other 
 	await world.advance(MINUTE);
 	assert.equal(world.service.ran.length, 1);
 	converged(world, other);
+});
+
+test('a page whose credential has changed asks on after a 503, and sends what it keeps', async () => {
+	const { world, page } = await disconnected();
+	page.issue('todo.rename', ONE);
+	await world.advance(SAVED);
+	world.failing = true;
+	await connected(world, page);
+	page.replica.invalidateAuthorization();
+	await world.advance(5 * MINUTE);
+	assert.equal(page.replica.scope, undefined);
+	world.failing = false;
+	await world.advance(MINUTE + SAVED);
+	assert.deepEqual(world.service.ran.map(({ input }) => input.title), ['ONE']);
+	converged(world, page);
 });
 
 /* 12. Other rights, and another user, that only a command hears of. */
@@ -2866,6 +2912,35 @@ test('nor a third time, should two servers disagree', async () => {
 	for (const title of ['1', '2', '3']) page.issue('todo.rename', { id: '1', title });
 	await world.advance(MINUTE);
 	assert.ok(commands(page).length <= 6, `${commands(page).length} sent`);
+});
+
+test('it is sent once more as it was issued, whatever its caller has made of the input since', async () => {
+	const { world, page } = await elsewhere();
+	world.service.role = 'owner';
+	const input = { ...ONE };
+	page.issue('todo.rename', input);
+	input.title = 'later';
+	await world.settle();
+	assert.deepEqual(world.service.ran.map(({ input }) => input.title), ['ONE']);
+});
+
+test('a page that shows no query takes the session from the answer to a kept command too', async () => {
+	for (const session of ['ada', 'bob']) {
+		const { world, page } = await elsewhere({});
+		page.leave('external');
+		await world.advance(MINUTE);
+		world.service.role = 'owner';
+		world.session = session;
+		page.issue('todo.rename', ONE);
+		await world.advance(MINUTE);
+		if (session === 'ada') {
+			assert.deepEqual([...page.outcomes.values()].map(({ title }) => title), ['ONE']);
+			assert.deepEqual([page.state.status, kept(world)], ['on', []]);
+		} else {
+			assert.deepEqual([...page.outcomes.values()], [PENDING]);
+			assert.deepEqual([page.state.reason, kept(world).length, world.service.ran], ['user-mismatch', 1, []]);
+		}
+	}
 });
 
 test('a page that only the queue hears of it prepares its commands again, and sends them', async () => {
