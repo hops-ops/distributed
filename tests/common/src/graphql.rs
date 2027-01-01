@@ -136,13 +136,17 @@ impl Db {
         }
     }
 
-    /// Leave the product no connection to open (see `postgres::open_all`).
+    /// The same database with all connections open (see `postgres::opened`).
     /// SQLite has none that a network could lose.
-    pub async fn open_all(&self) {
-        #[cfg(feature = "postgres")]
-        if let Db::Postgres(repository, _) = self {
-            let opened = crate::postgres::open_all(repository.pool()).await;
-            opened.expect("all connections of a pool");
+    pub async fn opened(self) -> Self {
+        match self {
+            #[cfg(feature = "postgres")]
+            Db::Postgres(repository, schema) => {
+                let pool = crate::postgres::opened(repository.pool()).await;
+                let pool = pool.expect("all connections of a pool");
+                Db::Postgres(distributed::PostgresRepository::new(pool), schema)
+            }
+            sqlite => sqlite,
         }
     }
 

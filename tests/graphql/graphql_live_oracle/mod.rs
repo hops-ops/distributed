@@ -291,10 +291,10 @@ async fn check_seed(seed: u64, db: Db, front: Front) -> Coverage {
                 .for_each(|grant| grant.rows = None);
         }
     }
-    let elsewhere = within("a second pool to open", db.elsewhere()).await;
     // A read that loses a connection fails, or is not shared, and may. What
     // these check is how a read is answered that does not.
-    within("all connections to open", db.open_all()).await;
+    let db = within("all connections to open", db.opened()).await;
+    let elsewhere = within("a second pool to open", db.elsewhere()).await;
     let mut changes = db.read_model_changes();
     let start = within("the change feed to be followed", changes.recv()).await;
     let start = start.expect("the feed is followed");

@@ -31,15 +31,21 @@ pub async fn connect(
     persist(|| options.clone().connect_with(database.clone())).await
 }
 
-/// Open every connection that `pool` may have, and none is left for the product
-/// to open. It is for a test that checks only what the product answers, and
-/// whose product may rightly answer otherwise once it has lost one.
-pub async fn open_all(pool: &PgPool) -> Result<(), sqlx::Error> {
+/// A pool to use instead of `pool`, with all of its connections open, so that
+/// none is left for the product to open. It is for a test that checks only what
+/// the product answers, which may rightly be something else when it loses one.
+pub async fn opened(pool: &PgPool) -> Result<PgPool, sqlx::Error> {
+    // A read that is cancelled while sqlx tests its connection closes that one,
+    // and somebody has to open another.
+    let options = pool.options().clone().test_before_acquire(false);
+    let database = pool.connect_options().as_ref().clone();
+    pool.close().await;
+    let pool = options.connect_lazy_with(database);
     let mut opened = Vec::new();
     for _ in 0..pool.options().get_max_connections() {
         opened.push(persist(|| pool.acquire()).await?);
     }
-    Ok(())
+    Ok(pool)
 }
 
 /// What `open` opens, also when the network loses it a few times.
@@ -309,19 +315,19 @@ mod tests {
         assert_eq!(resets.load(SeqCst), 0);
 
         let name = schema.schema_name().to_owned();
-        let exists = async || {
+        let exists = async |pool: &PgPool| {
             let exists = "SELECT EXISTS (SELECT FROM pg_namespace WHERE nspname = $1)";
             let exists = sqlx::query_scalar::<_, bool>(exists).bind(&name);
-            exists.fetch_one(repository.pool()).await.unwrap()
+            exists.fetch_one(pool).await.unwrap()
         };
-        assert!(exists().await);
+        assert!(exists(repository.pool()).await);
         twice();
-        open_all(repository.pool()).await.unwrap();
+        let pool = opened(repository.pool()).await.unwrap();
         assert_eq!(resets.load(SeqCst), 0);
-        assert_eq!(repository.pool().size(), crate::POOL_CONNECTIONS);
+        assert_eq!(pool.size(), crate::POOL_CONNECTIONS);
         twice();
         drop(schema);
-        assert!(!exists().await, "its last connection was reset twice");
+        assert!(!exists(&pool).await, "its last connection was reset twice");
     }
 
     #[tokio::test(flavor = "multi_thread")]
