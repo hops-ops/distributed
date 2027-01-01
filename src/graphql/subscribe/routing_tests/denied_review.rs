@@ -1818,9 +1818,9 @@ async fn real_latencies_on_postgres() {
 }
 
 /// What the paused clock shows of two subscriptions, over a real engine and
-/// with real threads: how often each frame is the first. That is no certain
-/// sign there: 129 of 180 times a1's without a hidden comment, 91 with one on
-/// a1, 113 with one on a2.
+/// with real threads: how often each frame is the first. It leans on the hidden
+/// comment there. In 530 rounds it was a1's in 54 of 100 with one on a1, and in
+/// 65 with one on a2, so 50 rounds may well find them 20 apart.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "a measurement"]
 async fn the_order_of_real_frames_does_not_tell_which_post_got_a_hidden_comment() {

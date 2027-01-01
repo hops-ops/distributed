@@ -275,6 +275,14 @@ differ in their `where` alone and makes one change through another process. That
 told them of 83 to 95 in 100 such commits in the 95ms before it, and of none in
 100 to a row that its policy denies by itself.
 
+The order of two frames hints at these other rows as well. Two reads of one client
+that wait for the same tick execute in the order in which they were opened, if both
+are in the queue when a thread is free. With more than one thread the first to come
+there begins, and that leans on which of them was woken first. In
+`the_order_of_real_frames` a comment that `like` hides, below one post or below the
+other, moved the share of the first frames that were the first post's from 54 to 65
+in 100: no more than a hint for a single commit.
+
 **A write to a row that the reader does see is no secret**, even if it changes
 only a column that they may not read, or nothing. The engine does not know which
 columns a commit changed. The read executes at once, which the time of the next
@@ -284,11 +292,9 @@ with the new one.
 **Work takes time from everybody.** Executions for others take turns among the
 `live_concurrency`, connections and the processor, and a crowd of more than 4,096
 that wakes for one change takes turns too. So the time of a frame says something of
-how busy the server is, as that of any other answer does, but not with what. Two
-frames of one client that are due at the same moment come in the order in which
-their reads were opened, unless more than one thread executes them. A database goes
-on with a statement for a moment after its execution has ended unfinished, and its
-connection is taken until then.
+how busy the server is, as that of any other answer does, but not with what. A
+database goes on with a statement for a moment after its execution has ended
+unfinished, and its connection is taken until then.
 
 ### How a commit reaches the engine
 

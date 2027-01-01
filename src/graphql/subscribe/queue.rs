@@ -55,8 +55,8 @@ pub(super) enum Reason {
 
 /// A read's place: why it executes, since when it is due, counted from
 /// [`Queue::opened`], and how many were queued before it. Before that, which read
-/// it is, if a tick is due: reads that share one so have an order that no change
-/// decides, and tell nothing by it.
+/// it is, if a tick is due: of those that wait here for one tick, no change
+/// decides the order. It may decide who is here first, where a worker is free.
 type Place = (Reason, Duration, Option<ReadId>, u64);
 
 /// The reads of one registry that wait to execute.
