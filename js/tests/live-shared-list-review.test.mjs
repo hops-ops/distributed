@@ -12,7 +12,7 @@ import test from 'node:test';
 import { createDistributedReplica } from '../dist/replica/index.js';
 import { FakeScheduler } from './fixtures/game-harness.mjs';
 import { add, remove, sharedLists } from './fixtures/shared-lists.mjs';
-import { Todos, wireFrame } from './fixtures/replica-todos.mjs';
+import { scripted, Todos, wireFrame } from './fixtures/replica-todos.mjs';
 
 const SECOND = 1_000;
 const MINUTE = 60 * SECOND;
@@ -866,5 +866,44 @@ test(
 		assert.equal(page.replica.hydrate(state, { protocolVersion: 1, ...state.scope }), true);
 		await page.scheduler.advance(10 * MINUTE);
 		assert.deepEqual(page.shows('titles'), { status: 'ready', rows: page.expected('titles') });
+	}
+);
+
+/*
+ * 19 (before, also on 05464d5f4). An answer that says that the user is another one now is
+ * dropped unread if a frame came after its request, so the rows of the earlier user stay.
+ * It is rarer there beside another live query, whose stream was then begun anew.
+ */
+
+test(
+	'a live query does not show the rows of a user whom an answer says is gone',
+	finding('19: before, and until the next result'),
+	async () => {
+		const { replica, scheduler, fetches, subscriptions } = scripted();
+		const turn = () => new Promise((resolve) => setImmediate(resolve));
+		const says = (revision, user, live) =>
+			wireFrame({
+				rows: [{ id: `of ${user}`, title: `title ${revision}` }],
+				revision,
+				indexesComparable: false,
+				cacheScope: user,
+				...(live && { operation: 'live:todos', live: { mode: 'snapshot', reset: true } })
+			});
+		const watch = replica.watch(Todos, {}, { live: true });
+		watch.subscribe(() => undefined);
+		await turn();
+		fetches.shift().resolve(says('1', 'ada', false));
+		await turn();
+		subscriptions.at(-1).observer.next(says('1', 'ada', true));
+		await scheduler.advance(SECOND);
+		// Another window signs in as bob. The page asks with the new cookie, and a frame that
+		// was on its way for ada arrives before the answer.
+		void watch.refresh();
+		await turn();
+		subscriptions.at(-1).observer.next(says('2', 'ada', true));
+		await turn();
+		fetches.shift().resolve(says('1', 'bob', false));
+		await scheduler.advance(MINUTE);
+		assert.ok(!JSON.stringify(watch.get().data).includes('of ada'));
 	}
 );
