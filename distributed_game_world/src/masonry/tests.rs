@@ -759,8 +759,7 @@ fn a_house_of_every_shape_with_two_storeys_fits_and_stands() {
 
 /// Each of those shapes with bricks outside.
 fn of_bricks() -> impl Iterator<Item = House> {
-    let all = House::shapes().into_iter().filter(|house| !house.ahead);
-    all.map(|house| House {
+    House::shapes().into_iter().map(|house| House {
         bricks: Some(FIRED),
         ..house
     })

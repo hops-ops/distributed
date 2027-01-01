@@ -153,6 +153,9 @@ pub fn build(plan: &mut Plan, house: &House, key: u32, front: &Wall) -> Option<u
     ];
     let mut seats = platform(small, &walls);
     for (wall, openings) in &openings {
+        if let Some(paint) = house.bricks {
+            seats.extend(brick::skin(small, &[(*wall, &openings[..])], paint));
+        }
         seats.extend(carpentry::outer(small, wall, openings));
         seats.extend(cladding::sheathing(small, wall, openings));
         seats.extend(cladding::corners(small, wall));
@@ -210,8 +213,10 @@ pub fn build(plan: &mut Plan, house: &House, key: u32, front: &Wall) -> Option<u
     };
     for (wall, openings) in &openings {
         let boards = cladding::siding(small, wall, openings).into_iter();
-        let boards = boards.map(|s| s.paint(house.siding)).collect();
-        lay(cladding::lapped(wall).on(&on), boards);
+        let boards: Vec<_> = boards.map(|s| s.paint(house.siding)).collect();
+        if !boards.is_empty() {
+            lay(cladding::lapped(wall).on(&on), boards);
+        }
     }
     for wall in [right, left] {
         for (frame, seats) in cladding::half(small, wall, &[]) {
