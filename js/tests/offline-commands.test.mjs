@@ -198,23 +198,52 @@ test('a page that has just begun knows nobody, and its command is refused as wit
 	assert.deepEqual(kept(world).map(({ input }) => input.title), ['ONE', 'TWO']);
 });
 
-test('a page that reads the disk as another has the answer does not show the prediction again', async () => {
-	for (let turns = 0; turns < 60; turns += 1) {
-		const { world, page } = await disconnected();
-		page.issue('todo.rename', { id: '1', title: 'unfit: FORBIDDEN' });
-		const other = opened(world);
-		await world.advance(SAVED);
-		const seen = [];
-		other.watch('tasks').subscribe(() => seen.push(titles(other)?.[0]));
-		world.online = true;
-		page.tab.dispatch('online');
-		for (let turn = 0; turn < turns; turn += 1) await macrotask();
-		other.tab.dispatch('visibilitychange');
-		await world.advance(SAVED);
-		const shown = seen.filter((title, at) => title !== seen[at - 1]);
-		assert.deepEqual(shown, ['unfit: FORBIDDEN', OLD[0]], `read after ${turns}`);
-		reports();
+test('a page that reads the disk as the answer comes does not show the prediction again', async () => {
+	// Rejected, which is recorded, and refused, which leaves it to its user.
+	for (const fails of [undefined, () => 'FORBIDDEN']) {
+		for (let turns = 0; turns < 60; turns += 1) {
+			const { world, page } = await disconnected();
+			const title = fails === undefined ? 'refuse' : 'ONE';
+			page.issue('todo.rename', { id: '1', title });
+			const pages = [page, opened(world)];
+			await world.advance(SAVED);
+			const seen = pages.map((each) => {
+				const shown = [];
+				each.watch('tasks').subscribe(() => shown.push(titles(each)?.[0]));
+				return shown;
+			});
+			if (fails !== undefined) world.service.fails = fails;
+			world.online = true;
+			page.tab.dispatch('online');
+			for (let turn = 0; turn < turns; turn += 1) await macrotask();
+			for (const { tab } of pages) tab.dispatch('visibilitychange');
+			await world.advance(SAVED);
+			for (const shown of seen) {
+				const changes = shown.filter((each, at) => each !== shown[at - 1]);
+				assert.deepEqual(changes, [title, OLD[0]], `read after ${turns}`);
+			}
+			assert.equal(pages.flatMap(commands).length, 1, 'nor send it again');
+			reports();
+		}
 	}
+});
+
+test('one that another page has kept stays where it is, whoever issues it again', async () => {
+	const { world, page } = await disconnected();
+	const other = opened(world);
+	await world.advance(SAVED);
+	// The other page has not heard of it.
+	other.tab.hears = () => false;
+	const { commandId } = page.issue('todo.rename', ONE);
+	page.issue('todo.rename', TWO);
+	await world.advance(SAVED);
+	other.issue('todo.rename', ONE, { commandId });
+	await world.advance(SAVED);
+	assert.deepEqual(kept(world).map(({ input }) => input.title), ['ONE', 'TWO']);
+	await connected(world, page, other);
+	assert.deepEqual(world.service.ran.map(({ input }) => input.title), ['ONE', 'TWO']);
+	assert.deepEqual([...other.outcomes.values()].map(({ title }) => title), ['ONE']);
+	converged(world, page, other);
 });
 
 test('only a command on tables that may be stored is kept', async () => {
