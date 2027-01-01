@@ -1,9 +1,11 @@
 //! The held-out check. See ../README.md.
 
+mod attack;
 mod client;
 mod generate;
 mod query;
 mod run;
+mod stage;
 mod system;
 mod timing;
 mod world;
@@ -60,7 +62,16 @@ async fn start() -> Result<(), Failure> {
     let old = get("old", "");
     let runs = PathBuf::from(get("runs", "target/heldout-runs"));
     if let Some(trials) = options.get("timing") {
-        let policies = get("policies", &timing::POLICIES.join(","));
+        let list = |name: &str, default: &str| -> Vec<String> {
+            get(name, default).split(',').map(str::to_owned).collect()
+        };
+        let cases: Vec<&str> = stage::CASES.iter().map(|case| case.name).collect();
+        let delays: Result<_, _> = list("delays", "0,10,40,110")
+            .iter()
+            .map(|delay| delay.parse())
+            .collect();
+        let quiet = list("rest", "160,310");
+        let attack = options.get("attack").cloned();
         let options = timing::Options {
             seed: first,
             dialect,
@@ -71,8 +82,17 @@ async fn start() -> Result<(), Failure> {
             },
             folder: runs.join(format!("timing-{first}")),
             trials: trials.parse()?,
-            policies: policies.split(',').map(str::to_owned).collect(),
+            cases: list("cases", &cases.join(",")),
+            happenings: list("happenings", "nothing,elsewhere,denied"),
+            probes: list("probes", "frame"),
+            delays: delays?,
+            quiet: (quiet[0].parse()?, quiet[quiet.len() - 1].parse()?),
             gateway: get("via", "origin") == "gateway",
+            kept: get("keeper", "yes") == "yes",
+            second: get("writer", "origin") == "second",
+            attack,
+            weight: get("weight", "32").parse()?,
+            body: get("body", "20").parse()?,
         };
         return timing::run(&options).await;
     }

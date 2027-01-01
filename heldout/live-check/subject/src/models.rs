@@ -38,7 +38,7 @@ impl<const TABLE: usize> Slot<TABLE> {
 /// `$body` with `$slot` as the read model of a table known by its place.
 macro_rules! slot {
     ($table:expr, $slot:ident => $body:expr) => {
-        $crate::models::slot!(@ $table, $slot, $body, 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15)
+        $crate::models::slot!(@ $table, $slot, $body, 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23)
     };
     (@ $table:expr, $slot:ident, $body:expr, $($place:literal)*) => {
         match $table {
@@ -133,7 +133,7 @@ pub fn expose(mut engine: GraphqlEngineBuilder, app: &App) -> GraphqlEngineBuild
                 }
             };
         }
-        engine = slots!(0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15);
+        engine = slots!(0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23);
     }
     engine
 }
