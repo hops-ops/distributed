@@ -26,10 +26,10 @@ use relay::{difference, number, unix_time, Harm, Relay};
 const TENANTS: [&str; 2] = ["tenant-a", "tenant-b"];
 
 /// The bodies of the documents, each a query and a live query.
-const NOTES: &str = "{ notes(order_by: [{ id: asc }]) { id text shelf { id name } } }";
+const NOTES: &str = "{ notes(order_by: [{ id: asc }]) { id text mood shelf { id name } } }";
 const DOCUMENTS: [&str; 3] = [
     NOTES,
-    "{ notes(order_by: [{ text: asc }], limit: 3) { id text } }",
+    "{ notes(order_by: [{ text: asc }], limit: 3) { id text mood } }",
     "{ shelves(order_by: [{ id: asc }]) { id name } }",
 ];
 
@@ -39,6 +39,9 @@ struct Note {
     id: String,
     tenant: String,
     text: String,
+    /// JSON `null` in it is an error in every answer that has the row.
+    #[readmodel(jsonb)]
+    mood: Value,
     shelf_id: String,
     #[readmodel(belongs_to = "Shelf", foreign_key = "shelf_id")]
     shelf: Option<Shelf>,
@@ -152,7 +155,7 @@ impl Rig {
                 ModelPermissions::new().grant("reader", everything()).grant(
                     "member",
                     read()
-                        .columns(["id", "text", "shelf_id"])
+                        .columns(["id", "text", "mood", "shelf_id"])
                         // No HTTP header keeps these capitals.
                         .rows(col("tenant").eq(claim("X-Tenant"))),
                 ),
@@ -202,7 +205,9 @@ impl Rig {
                     if let Some(name) = fact.shelf {
                         project(&context, &Shelf { id, name }).await?;
                     } else if let Some([tenant, text, shelf_id]) = fact.note {
-                        project(&context, &Note { id, tenant, text, shelf_id, shelf: None }).await?;
+                        let mood = json!(0);
+                        let note = Note { id, tenant, text, mood, shelf_id, shelf: None };
+                        project(&context, &note).await?;
                     } else {
                         let key = distributed::table::RowKey::new([(
                             "id",
@@ -247,6 +252,18 @@ impl Rig {
         .await;
     }
 
+    /// Another writer gives a note a mood, which no projector knows of: what
+    /// proves the row stays as it was.
+    async fn mood(&self, id: &str, mood: &str) {
+        self.db
+            .execute(format!(
+                "UPDATE notes SET mood = '{mood}' WHERE id = '{id}'"
+            ))
+            .await;
+        let change = distributed::read_model::ReadModelChange::new(["notes"]);
+        self.db.publish_read_model_change(change);
+    }
+
     async fn remove(&mut self, id: &str) {
         if self.notes.remove(id) {
             let id = id.into();
@@ -266,9 +283,7 @@ impl Rig {
             .send()
             .await
             .unwrap();
-        let answer: Value = answer.json().await.unwrap();
-        assert!(answer.get("errors").is_none(), "{answer}");
-        answer
+        answer.json().await.unwrap()
     }
 
     async fn counts(&self) -> Counts {
@@ -293,18 +308,25 @@ impl Rig {
     }
 }
 
-/// What an answer says of the rows: its data and the evidence of each row in
-/// it, in whichever order. Positions and what was replayed are left out.
-fn says(answer: &Value) -> (Value, Value, Vec<String>) {
+/// What an answer says of the rows: its data, its errors but for where in the
+/// document, and the evidence of each row in it, in whichever order. Positions
+/// and what was replayed are left out.
+fn says(answer: &Value) -> (Value, Value, Vec<String>, Vec<String>) {
     let protocol = &answer["extensions"]["distributed"];
     let records = protocol["snapshot"]["records"].as_array().unwrap();
     let shown = records.iter().filter(|record| record.get("path").is_some());
     let mut records: Vec<_> = shown.map(Value::to_string).collect();
     records.sort();
+    let errors = answer["errors"].as_array().into_iter().flatten();
+    let mut errors: Vec<_> = errors
+        .map(|error| format!("{} {}", error["path"], error["message"]))
+        .collect();
+    errors.sort();
     (
         answer["data"].clone(),
         protocol["cacheScope"].clone(),
         records,
+        errors,
     )
 }
 
@@ -329,6 +351,8 @@ struct Seen {
     /// A frame that says what the client was already shown, though it did not
     /// subscribe again.
     nothing_new: usize,
+    /// Answers in which a field failed.
+    failed: usize,
 }
 
 /// A socket and the live queries on it.
@@ -569,7 +593,11 @@ impl Peer {
 
 impl Read {
     fn hear(&mut self, payload: &Value, claims: &Claims, seen: &mut Seen) {
-        assert!(payload.get("errors").is_none(), "{payload}");
+        let failed = |frame: &Value| frame.get("errors").is_some();
+        let complete = difference(payload).is_none();
+        assert!(complete || !failed(payload), "{payload}");
+        assert!(complete || !self.shown.as_ref().is_some_and(failed));
+        seen.failed += usize::from(failed(payload));
         if let Some(tenant) = claims.get("x-tenant") {
             let other = TENANTS.iter().find(|other| **other != tenant).unwrap();
             let sent = payload.to_string();
@@ -654,6 +682,17 @@ async fn settle(rig: &Rig, peers: &mut [Peer], what: &str) {
 /// one of them holds what a query says, and nobody was sent what does not
 /// follow, or anything of another tenant.
 pub async fn every_client_holds_what_a_query_says(db: Db) {
+    walk(db, false).await;
+}
+
+/// The same while a value of a row, now and then, is one that no answer can
+/// show: then an answer has errors for as long as that stays so, and often says
+/// afterwards what it said before.
+pub async fn every_client_holds_what_a_query_says_when_fields_fail(db: Db) {
+    walk(db, true).await;
+}
+
+async fn walk(db: Db, fails: bool) {
     let seeds = std::env::var("GATEWAY_REVIEW_SEED").map(|seed| vec![seed.parse().unwrap()]);
     let first = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
     let first = first.unwrap().as_micros() as u64;
@@ -737,6 +776,14 @@ pub async fn every_client_holds_what_a_query_says(db: Db) {
     let mut left = Seen::default();
     for step in 0..steps {
         let mut did = Vec::new();
+        if fails && rng.chance(60) {
+            for _ in 0..1 + rng.below(2) {
+                let id = format!("n{}", rng.below(8));
+                let mood = *rng.pick(&["null", "null", "0", "1"]);
+                rig.mood(&id, mood).await;
+                did.push(format!("{id} is {mood}"));
+            }
+        }
         for _ in 0..1 + rng.below(4) {
             match rng.below(14) {
                 0..=2 if peers.len() < 8 => {
@@ -785,6 +832,7 @@ pub async fn every_client_holds_what_a_query_says(db: Db) {
                     left.differences += peer.seen.differences;
                     left.nothing_new += peer.seen.nothing_new;
                     left.resumed += peer.seen.resumed;
+                    left.failed += peer.seen.failed;
                     did.push("one is gone".into());
                 }
                 6 if !peers.is_empty() => {
@@ -830,6 +878,7 @@ pub async fn every_client_holds_what_a_query_says(db: Db) {
         left.frames += peer.seen.frames;
         left.differences += peer.seen.differences;
         left.nothing_new += peer.seen.nothing_new;
+        left.failed += peer.seen.failed;
         lost += peer.seen.lost_sockets;
         resumed += peer.seen.resumed;
         for (code, count) in &peer.seen.ended {
@@ -837,10 +886,11 @@ pub async fn every_client_holds_what_a_query_says(db: Db) {
         }
     }
     println!(
-        "seed {seed}: harm {harm}% expiry {expire}% alone {alone} small {small}: {} frames, {} differences, {} said nothing new, \
+        "seed {seed}: harm {harm}% expiry {expire}% alone {alone} small {small}: {} frames, {} differences, {} with errors, {} said nothing new, \
          {} upstreams, {} harmed, {:?} ended, {resumed} resumed, {lost} sockets lost, counts {:?}",
         left.frames,
         left.differences,
+        left.failed,
         left.nothing_new,
         rig.relay.opened(),
         rig.relay.harmed(),
@@ -1434,11 +1484,128 @@ pub async fn ids_used_again_all_the_time_mix_nothing_up(db: Db) {
     assert!(wrong.is_empty(), "seed {seed}: {wrong:?}");
 }
 
+/// A client sends all of this at once: of each id a live query that is refused,
+/// that it is done with it, and one that is not refused. What the gateway says of
+/// the first is not said of the second, which is answered, and goes on.
+pub async fn a_refused_operation_says_nothing_of_the_next_one(db: Db) {
+    // A Worker takes no more messages at once than its queue holds.
+    let ids = if is_worker() { 10 } else { 100 };
+    let mut rig = Rig::new(db, limits()).await;
+    rig.note("n0", TENANTS[0], "first", "s0").await;
+    let mut wrong = Vec::new();
+    for round in 0..5 {
+        let mut peer = Peer::connect(&rig.gateway.origin, reader()).await;
+        for id in 0..ids {
+            let id = id.to_string();
+            let good = json!({"query": format!("subscription {NOTES}")});
+            for message in [
+                json!({"id": id, "type": "subscribe", "payload": {"query": "subscription {"}}),
+                json!({"id": id, "type": "complete"}),
+                json!({"id": id, "type": "subscribe", "payload": good}),
+            ] {
+                peer.sink.feed(text(message)).await.unwrap();
+            }
+        }
+        peer.sink.flush().await.unwrap();
+        let mut answered = BTreeSet::new();
+        // Of each id, whether what it is told now is of the one not refused.
+        let mut refused = BTreeMap::new();
+        while answered.len() < ids {
+            let message = tokio::time::timeout(Duration::from_secs(10), peer.messages.recv());
+            let Ok(message) = message.await else { break };
+            let message = message.unwrap();
+            let id = message["id"].as_str().unwrap_or_default().to_owned();
+            match message["type"].as_str().unwrap() {
+                "ping" => {
+                    let pong = json!({"type": "pong", "payload": message["payload"]});
+                    peer.say(pong).await;
+                }
+                "next" if message["payload"]["data"].is_object() => {
+                    answered.insert(id);
+                }
+                "next" | "error" | "complete" => *refused.entry(id).or_insert(0) += 1,
+                _ => panic!("{message}"),
+            }
+        }
+        let silent = ids - answered.len();
+        println!(
+            "round {round}: {silent} of {ids} are not answered, {} were told of a refusal",
+            refused.len()
+        );
+        if silent > 0 {
+            wrong.push((round, silent));
+        }
+    }
+    assert!(wrong.is_empty(), "round, never answered: {wrong:?}");
+}
+
+/// An answer that fails for a moment, and is then what it was before: nobody
+/// goes on showing the failure, or is told of somebody else's. Who comes while it
+/// lasts, or comes back to where it was, sees it end as well.
+pub async fn an_answer_that_failed_for_a_moment_is_shown_again(db: Db) {
+    let mut rig = Rig::new(db, limits()).await;
+    for (id, tenant) in [("n0", 0), ("n1", 1)] {
+        rig.note(id, TENANTS[tenant], "first", "s0").await;
+    }
+    let mut peers = Vec::new();
+    for claims in [reader(), member(TENANTS[0]), member(TENANTS[1])] {
+        for differences in [true, false] {
+            let mut peer = Peer::connect(&rig.gateway.origin, claims.clone()).await;
+            peer.subscribe(NOTES, differences).await;
+            peers.push(peer);
+        }
+    }
+    settle(&rig, &mut peers, "at first").await;
+    for round in 0..3 {
+        let before: Vec<_> = peers.iter().map(|peer| peer.seen.failed).collect();
+        rig.mood("n0", "null").await;
+        settle(&rig, &mut peers, "one fails").await;
+        for (peer, before) in peers.iter().zip(before) {
+            let other = peer
+                .claims
+                .get("x-tenant")
+                .is_some_and(|it| it == TENANTS[1]);
+            let more = usize::from(!other);
+            assert_eq!(peer.seen.failed - before, more, "{:?}", peer.claims);
+        }
+        // Two come now, one of them from before the failure.
+        for differences in [true, false] {
+            let mut peer = Peer::connect(&rig.gateway.origin, reader()).await;
+            let id = peer.subscribe(NOTES, differences).await;
+            peers.push(peer);
+            settle(&rig, &mut peers, "one came").await;
+            let peer = peers.last_mut().unwrap();
+            let read = peer.leave(&id).await;
+            peer.again("again".into(), read, differences).await;
+        }
+        settle(&rig, &mut peers, "two came").await;
+        rig.mood("n0", "0").await;
+        settle(&rig, &mut peers, "it is well again").await;
+        let differences = |peer: &Peer| peer.seen.differences;
+        let before: Vec<_> = peers.iter().map(differences).collect();
+        rig.note("n0", TENANTS[0], &format!("{round}"), "s0").await;
+        settle(&rig, &mut peers, "a commit").await;
+        for (peer, before) in peers.iter().zip(before) {
+            let follows = peer.reads.values().all(|read| read.differences);
+            let other = peer
+                .claims
+                .get("x-tenant")
+                .is_some_and(|it| it == TENANTS[1]);
+            let more = differences(peer) - before;
+            assert_eq!(more, usize::from(follows && !other), "{:?}", peer.claims);
+        }
+    }
+    assert!(peers.iter().all(|peer| peer.seen.ended.is_empty()));
+    assert_eq!(rig.counts().await.3, 0, "resets");
+}
+
 /// A live query of 55 KB that was open for a while, and then clients that come
 /// one after the other while nothing changes. Each has read all that it was
 /// sent, and they share one upstream: the next commit reaches them all.
+/// `GATEWAY_REVIEW_CLIENTS` says how many come.
 pub async fn clients_that_come_to_a_quiet_read_are_not_reset(db: Db) {
-    const CLIENTS: usize = 200;
+    let clients =
+        std::env::var("GATEWAY_REVIEW_CLIENTS").map_or(200, |clients| clients.parse().unwrap());
     let limits = LiveLimits {
         groups: 4,
         consumers: 1024,
@@ -1470,7 +1637,7 @@ pub async fn clients_that_come_to_a_quiet_read_are_not_reset(db: Db) {
         said
     }
     let mut peers = Vec::new();
-    for _ in 0..CLIENTS / 50 {
+    for _ in 0..clients / 50 {
         let mut peer = Peer::connect(&rig.gateway.origin, reader()).await;
         for n in 0..50 {
             let differences = json!({"distributed": {"differences": true}});
@@ -1498,7 +1665,7 @@ pub async fn clients_that_come_to_a_quiet_read_are_not_reset(db: Db) {
     println!("{said:?}, {after:?} after it");
     assert_eq!(
         (counts.0, counts.1),
-        (1, CLIENTS + 1),
+        (1, clients + 1),
         "who shares one read"
     );
     assert_eq!(after.3, 0, "resets");
@@ -1615,6 +1782,9 @@ mod threads {
     }
     on_threads! {
         every_client_holds_what_a_query_says,
+        every_client_holds_what_a_query_says_when_fields_fail,
+        an_answer_that_failed_for_a_moment_is_shown_again,
+        a_refused_operation_says_nothing_of_the_next_one,
         what_does_not_fit_is_seen_by_nobody,
         a_slow_client_reads_what_it_was_sent_and_then_starts_again,
         a_client_that_does_not_ask_is_sent_what_the_origin_sends,

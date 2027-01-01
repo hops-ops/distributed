@@ -3655,6 +3655,9 @@ on_each_dialect! {
     }
     gateway_review::{
         every_client_holds_what_a_query_says,
+        every_client_holds_what_a_query_says_when_fields_fail,
+        an_answer_that_failed_for_a_moment_is_shown_again,
+        a_refused_operation_says_nothing_of_the_next_one,
         what_does_not_fit_is_seen_by_nobody,
         a_slow_client_reads_what_it_was_sent_and_then_starts_again,
         a_client_that_does_not_ask_is_sent_what_the_origin_sends,

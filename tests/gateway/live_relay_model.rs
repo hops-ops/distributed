@@ -120,6 +120,16 @@ fn difference(what: What, old: &[Row], new: (usize, &[Row]), number: u64) -> Val
     }
     json!({"data": null, "extensions": {"distributed": {"protocolVersion": 1, "difference": difference}}})
 }
+/// `answer` where a field of row `which` failed: that row lacks it. Past the
+/// rows it is a field that may be null, and was, so that the data is as it was.
+fn failed(what: What, mut answer: Value, which: usize) -> Value {
+    if let Some(row) = answer["data"]["rows"].get_mut(which) {
+        row.as_object_mut().unwrap().remove("title");
+    }
+    let message = format!("{} has no value here", what.0);
+    answer["errors"] = json!([{"message": message, "path": ["rows", which, "title"]}]);
+    answer
+}
 /// An answer without its number and the order of its records.
 fn says(frame: &Value) -> Value {
     let mut frame = frame.clone();
@@ -176,6 +186,8 @@ struct Open {
     asked: bool,
     frames: u64,
     at: Option<usize>,
+    /// Its last answer had errors. What comes after that is complete.
+    failed: bool,
     way: VecDeque<Option<Result<Value, String>>>,
     /// Read, and not yet heard.
     said: Option<LiveSaid>,
@@ -208,6 +220,7 @@ struct Seen {
     upstreams: usize,
     handoffs: u64,
     deduplicated: u64,
+    failed: usize,
 }
 
 struct World {
@@ -222,6 +235,9 @@ struct World {
     all: Rc<RefCell<Vec<Weak<LiveFrame>>>>,
     names: u64,
     harm: usize,
+    /// How many of a hundred answers have errors. An upstream's next one may say
+    /// the same without them, and another upstream's never had them.
+    fails: usize,
     seen: Seen,
     log: Log,
 }
@@ -264,6 +280,7 @@ impl World {
         }
         Self {
             harm: [0, 10, 30][rng.below(3)],
+            fails: [0, 15, 50][rng.below(3)],
             rng,
             live: LiveCoordinator::new(limits, bytes).unwrap(),
             limits,
@@ -426,6 +443,7 @@ impl World {
                 asked,
                 frames: 0,
                 at: None,
+                failed: false,
                 way: VecDeque::new(),
                 said: None,
             });
@@ -467,18 +485,19 @@ impl World {
         };
         let answers = &self.answers[&open.what];
         let latest = answers.len() - 1;
-        if open.at == Some(latest) {
+        if open.at == Some(latest) && !open.failed {
             return;
         }
         // Commits close together are one frame.
         let position = match open.at {
-            Some(at) if !harmless => at + 1 + self.rng.below(latest - at),
+            Some(at) if !harmless && at < latest => at + 1 + self.rng.below(latest - at),
             _ => latest,
         };
         let rows = &answers[position];
         open.frames += 1;
         let number = open.asked.then_some(open.frames);
-        let whole = !open.asked || open.at.is_none() || self.rng.chance(10);
+        let fails = !harmless && self.rng.chance(self.fails);
+        let whole = !open.asked || open.at.is_none() || open.failed || fails || self.rng.chance(10);
         let turn = self.rng.below(7);
         let frame = match open.at {
             Some(at) if !whole => {
@@ -486,7 +505,12 @@ impl World {
             }
             _ => complete(open.what, position, rows, number, turn),
         };
+        let frame = match fails {
+            true => failed(open.what, frame, self.rng.below(rows.len() + 1)),
+            false => frame,
+        };
         open.at = Some(position);
+        open.failed = fails;
         if harmless || !self.rng.chance(self.harm) {
             open.way.push_back(Some(Ok(frame)));
             return;
@@ -619,15 +643,16 @@ impl World {
         // It is an answer that the origin gave, and none before the last.
         let holds = says(&shown);
         let answers = &self.answers[&client.what];
+        let failure = shown.get("errors").is_some();
+        self.seen.failed += usize::from(failure);
         let held = (client.at..answers.len()).find(|position| {
-            holds
-                == says(&complete(
-                    client.what,
-                    *position,
-                    &answers[*position],
-                    None,
-                    0,
-                ))
+            let rows = &answers[*position];
+            let answer = complete(client.what, *position, rows, None, 0);
+            match failure {
+                true => (0..=rows.len())
+                    .any(|which| holds == says(&failed(client.what, answer.clone(), which))),
+                false => holds == says(&answer),
+            }
         });
         let Some(held) = held else {
             panic!(
@@ -685,9 +710,12 @@ impl World {
         }
         self.weigh();
     }
-    /// Nothing is harmed any more. Each client then has the newest answer.
+    /// Nothing is harmed any more, and nothing fails. Each client then has the
+    /// newest answer, and needs no commit for it unless something was lost.
     fn settle(&mut self) {
-        self.commit();
+        if self.harm > 0 || self.rng.chance(50) {
+            self.commit();
+        }
         for round in 0.. {
             assert!(round < 1000, "it never settles");
             let mut did = false;
@@ -711,7 +739,7 @@ impl World {
                 if behind.is_empty() {
                     break;
                 }
-                assert!(round < 900, "behind: {behind:?}");
+                assert!(round < 900 && self.harm > 0, "behind: {behind:?}");
                 self.commit();
             }
             self.weigh();
@@ -810,6 +838,7 @@ fn every_client_of_a_shared_read_holds_an_answer_of_its_own() {
         all.upstreams += seen.upstreams;
         all.handoffs += seen.handoffs;
         all.deduplicated += seen.deduplicated;
+        all.failed += seen.failed;
     }
     println!("seeds {}..={}: {all:?}", seeds[0], seeds[seeds.len() - 1]);
 }
@@ -820,7 +849,7 @@ fn every_client_of_a_shared_read_holds_an_answer_of_its_own() {
 /// and the one client of somebody else's read.
 fn clients_that_come_to_a_quiet_read(asks: bool) -> (usize, u64) {
     let mut world = World::new(1);
-    (world.harm, world.bytes) = (0, 16 << 20);
+    (world.harm, world.fails, world.bytes) = (0, 0, 16 << 20);
     world.limits = LiveLimits {
         groups: 4,
         consumers: 1024,
