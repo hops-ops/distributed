@@ -141,6 +141,7 @@ pub fn workshop(key: u32, on: Frame) -> Plan {
         from: [COLUMN, COLUMN, FLOOR],
         to: [LONG - COLUMN, DEEP - COLUMN, steel::under(COLUMN)],
         pitch: steel::PITCH,
+        between: None,
     });
     plan
 }

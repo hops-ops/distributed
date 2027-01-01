@@ -1115,12 +1115,15 @@ mod tests {
                     Form::Rolled(_) => it.form.fills(),
                     _ => 1.,
                 };
-                let holds = |i: usize| {
-                    let middle = it.voxel(i).map(|v| f32::from(v) + 0.5);
+                // What is turned is not as thick at the middle of one as on average.
+                const SLICES: usize = 8;
+                let slice = |i: usize, n: usize| {
+                    let mut middle = it.voxel(i).map(|v| f32::from(v) + 0.5);
+                    middle[2] += (n as f32 + 0.5) / SLICES as f32 - 0.5;
                     let [a, b, c] = [0, 1, 2].map(|k| {
                         let [p, q] = [-0.5, 0.5].map(|by| {
                             let mut at = middle;
-                            at[k] += by;
+                            at[k] += if k == 2 { by / SLICES as f32 } else { by };
                             it.point(at)
                         });
                         V3::from(std::array::from_fn(|i| q[i] - p[i]))
@@ -1129,8 +1132,8 @@ mod tests {
                         + a[1] * (b[2] * c[0] - b[0] * c[2])
                         + a[2] * (b[0] * c[1] - b[1] * c[0]))
                         .abs()
-                        * steel
                 };
+                let holds = |i: usize| (0..SLICES).map(|n| slice(i, n)).sum::<f32>() * steel;
                 let mut before = f32::MAX;
                 for round in 0..3 {
                     let skin = Skin::cluster(&plan, &[piece]);

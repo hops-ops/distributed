@@ -5485,7 +5485,7 @@ impl Inner {
                 let sun = [sun.x, -sun.z, sun.y].map(|v| v as f32);
                 if let Some((walls, light)) = shop {
                     lighting[..2].copy_from_slice(&walls);
-                    lighting[2..].copy_from_slice(light);
+                    lighting[3..].copy_from_slice(light);
                 } else if let Some((ruin, hall, walls, room)) = self
                     .rooms
                     .iter_mut()
@@ -5495,7 +5495,7 @@ impl Inner {
                         let (hall, walls) = ruin.hall(away)?;
                         Some((ruin, hall, walls, ((x, y), away)))
                     })
-                    .min_by_key(|(_, _, [[x0, z0, x1, z1], _], _)| {
+                    .min_by_key(|(_, _, [[x0, z0, x1, z1], ..], _)| {
                         let x = 0.5 * f64::from(x0 + x1) - self.follow.x;
                         let z = 0.5 * f64::from(z0 + z1) - self.follow.z;
                         x.hypot(z) as u32

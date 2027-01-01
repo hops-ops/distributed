@@ -632,6 +632,7 @@ fn room(site: &mut Site) {
         from: [x0 + WALL, DOOR + WALL / 2, FLOOR],
         to: [x1 - WALL, y1 - WALL, top],
         pitch: PITCH,
+        between: None,
     });
 }
 

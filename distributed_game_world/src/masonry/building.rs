@@ -34,13 +34,18 @@ pub enum Building {
 
 impl Building {
     /// Those that stand alone.
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 10] = [
         Self::Wall,
         Self::Cottage,
         Self::House(House::PLAIN),
         Self::House(House {
             fenced: false,
             ..House::PLAIN
+        }),
+        Self::House(House::PLAIN.higher()),
+        Self::House(House {
+            fenced: false,
+            ..House::PLAIN.higher()
         }),
         Self::Shop,
         Self::Temple,

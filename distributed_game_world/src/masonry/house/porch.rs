@@ -25,10 +25,11 @@ const BOARD: [i16; 2] = [140, 19];
 /// How high the shingles of the house are over the undersides of its rafters.
 const OVER: i16 = (SIX + THIN + 16) * 5 / 4;
 
-/// A landing and three steps, of which the ground may hide some.
-pub fn steps(front: &Wall, door: &Opening) -> Vec<Seat> {
+/// A landing and three steps, of which the ground may hide some. They do not sink with a house
+/// that is heavy.
+pub fn steps(house: &House, front: &Wall, door: &Opening) -> Vec<Seat> {
     let beside = |far: i16| [door.along[0] - far, door.along[1] + far];
-    let mut d = -THIN - TRIM;
+    let mut d = -THIN - TRIM - house.clear(front);
     let mut out = Vec::new();
     let mut step = |deep: i16, along: [i16; 2], tall: i16| {
         d -= deep;
@@ -45,7 +46,8 @@ pub fn steps(front: &Wall, door: &Opening) -> Vec<Seat> {
 }
 
 /// Posts, a rail to each side, and if there is a roof its beams and its ridge.
-pub fn frame(front: &Wall, door: &Opening, roof: bool) -> Vec<Seat> {
+pub fn frame(house: &House, front: &Wall, door: &Opening) -> Vec<Seat> {
+    let roof = house.porch;
     let sides = [door.along[0] - ASIDE, door.along[1] + ASIDE];
     let mut out = Vec::new();
     let mut add = |at: [i16; 3], size| out.push(front.seat(at, size, Pine).paint(WHITE));
@@ -87,25 +89,33 @@ pub fn frame(front: &Wall, door: &Opening, roof: bool) -> Vec<Seat> {
         [middle - FOUR / 2, post + 25, BEAMS],
         [FOUR, TWO, top - SIX - BEAMS],
     );
-    let end = inside(top - SIX);
+    let end = inside(house, top - SIX);
     add([middle - TWO / 2, -OUT, top - SIX], [TWO, OUT + end, SIX]);
     out
 }
 
 /// How far in from the front of the studs the roof of the house is as high as
-/// this. What is lower ends at its eaves.
-fn inside(z: i16) -> i16 {
+/// this. What is lower ends at its eaves, and below a second storey all at the wall.
+fn inside(house: &House, z: i16) -> i16 {
+    if house.lift() > 0 {
+        return -THIN - TRIM;
+    }
     let over = f32::from(z - OVER) - FEET;
     ((over / RISE) as i16).max(-super::TAIL - SIX * 3 / 5 - 22)
 }
 
 /// One half of its roof: two lattices with what is on each.
-pub fn roof(front: &Wall, door: &Opening, left: bool) -> [(Frame, Vec<Seat>); 2] {
+pub fn roof(house: &House, front: &Wall, door: &Opening, left: bool) -> [(Frame, Vec<Seat>); 2] {
     let [x, y] = front.corner;
     let sides = [door.along[0] - ASIDE, door.along[1] + ASIDE];
-    let long = OUT + IN;
+    let reach = if house.lift() > 0 {
+        inside(house, 0)
+    } else {
+        IN
+    };
+    let long = OUT + reach;
     let side = if left {
-        Wall::new([x + sides[0], y + IN], 3, long, FOUR)
+        Wall::new([x + sides[0], y + reach], 3, long, FOUR)
     } else {
         Wall::new([x + sides[1], y - OUT], 1, long, FOUR)
     };
@@ -131,7 +141,7 @@ pub fn roof(front: &Wall, door: &Opening, left: bool) -> [(Frame, Vec<Seat>); 2]
             .take_while(|&u| u < end(w))
             .map(|u| {
                 let z = FOOT + (u + tall / 2) * 3 / 5 + w * 4 / 5;
-                let [a, b] = along([OUT + inside(z), long + 50]);
+                let [a, b] = along([OUT + inside(house, z), long + 50]);
                 [[a, u], [b, u + tall]]
             })
             .collect()
@@ -145,12 +155,16 @@ pub fn roof(front: &Wall, door: &Opening, left: bool) -> [(Frame, Vec<Seat>); 2]
     for o in [410, 820] {
         rafter(o, [-TAIL, end(0)], 0, FOUR, 0);
     }
-    // Two more stand on the other roof.
-    for d in [0, 400] {
-        let foot = FEET + RISE * f32::from(d + TWO) + f32::from(OVER - FOOT);
-        rafter(OUT + d, [(foot / 0.6) as i16, end(0)], 0, FOUR, 0);
+    if house.lift() > 0 {
+        rafter(long - TWO, [-TAIL, end(0)], 0, FOUR, 0);
+    } else {
+        // Two more stand on the other roof.
+        for d in [0, 400] {
+            let foot = FEET + RISE * f32::from(d + TWO) + f32::from(OVER - FOOT);
+            rafter(OUT + d, [(foot / 0.6) as i16, end(0)], 0, FOUR, 0);
+        }
     }
-    let [a, b] = along([0, OUT + inside(0)]);
+    let [a, b] = along([0, OUT + inside(house, 0)]);
     timbers.push(Seat::new([a, -TAIL - 19, 0], [b - a, 19, FOUR], Pine).paint(WHITE));
     let [wide, thick] = BOARD;
     let top = FOUR + thick;

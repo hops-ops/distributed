@@ -7,12 +7,11 @@ fn past(at:f32,wall:i32)->f32 {
 // How much light falls on a face in a house (masonry::daylight::falls), from the
 // day or, further on in the list, from its lamps.
 fn falls(p:vec3<f32>,n:vec3<f32>,first:i32)->f32 {
-    let ground=climate.house[0]; let roof=climate.house[1];
-    let lo=vec3(ground.x,ground.w,roof.z);
-    let size=vec3(ground.z,ground.y,ceiling())-lo;
-    let most=vec3(10.,10.,5.);
+    let ground=climate.house[0];
     // Of the air before it, so that it is on the right side of its wall.
-    let q=clamp((p.xzy+.12*n.xzy-lo)/size*most-.5,vec3(0.),most-1.001);
+    let air=p+.12*n;
+    let level=clamp((air.xz-ground.xw)/(ground.zy-ground.xw)*10.-.5,vec2(0.),vec2(8.999));
+    let q=vec3(level,height(air.y));
     let i=vec3<i32>(q); let f=q-vec3<f32>(i);
     var light=vec4(0.);
     for(var k=0;k<2;k++) {
@@ -54,7 +53,7 @@ fn room_light(p:vec3<f32>,n:vec3<f32>,outside:vec3<f32>)->vec3<f32> {
     let day=mix(.62,1.85,used)*pow(sky+sunny,.65);
     let warm=vec3(1.13,1.,.84)*mix(vec3(1.),climate.solar.rgb,.35);
     let tint=mix(vec3(1.,1.,.98),warm,sunny/max(sky+sunny,1.e-4));
-    var light=1.25*day/(1.+.35*day)*dull*(1.-.6*on)*tint*outside;
+    var light=1.35*day/(1.+.5*day)*dull*(1.-.6*on)*tint*outside;
     if on>0. {light+=on*pow(falls(p,n,500),.8)*LAMP;}
     return light;
 }

@@ -51,6 +51,8 @@ pub enum Corner {
     Work,
     Bed,
     Desk,
+    /// Stairs, for there is another storey.
+    Stairs,
 }
 
 impl House {
@@ -91,7 +93,7 @@ impl House {
         let corners = [Corner::Work, Corner::Bed, Corner::Desk];
         let (paints, rooms, cloth) = (roll(OUTSIDE.len()), roll(WITHIN.len()), roll(CLOTH.len()));
         let ([siding, accent, roof], (walls, units)) = (OUTSIDE[paints], WITHIN[rooms]);
-        Self {
+        let house = Self {
             long: Self::PLAIN.long + wing + more,
             deep: Self::PLAIN.deep + roll(2) as i16 * SHEET[1],
             wing,
@@ -116,7 +118,48 @@ impl House {
             walls,
             units,
             cloth: CLOTH[cloth],
+        };
+        if wing == 0 && roll(3) < 2 {
+            house.higher()
+        } else {
+            house
         }
+    }
+
+    /// The same one with a second storey. Its stairs are where the large table was.
+    pub const fn higher(self) -> Self {
+        Self {
+            corner: Corner::Stairs,
+            dines: true,
+            ..self
+        }
+    }
+
+    /// How much higher than a house with one storey it is.
+    pub fn lift(&self) -> i16 {
+        if self.corner == Corner::Stairs {
+            STOREY
+        } else {
+            0
+        }
+    }
+
+    /// Whether the roof stands on this one of its outer walls.
+    pub fn is_top(&self, wall: &Wall) -> bool {
+        wall.up == self.lift()
+    }
+
+    /// How much shorter than its place trim on this wall is.
+    pub fn clear(&self, wall: &Wall) -> i16 {
+        if self.is_top(wall) {
+            0
+        } else {
+            CLEAR
+        }
+    }
+
+    pub fn is_gabled(&self, wall: &Wall) -> bool {
+        self.is_top(wall) && wall.is_side()
     }
 
     /// Length and depth, with the yard in front (m).
@@ -126,7 +169,7 @@ impl House {
 
     /// How high its ridge is over the grass (m).
     pub fn tall(&self) -> f32 {
-        1e-3 * self.under(self.deep / 2) - DEPTH
+        1e-3 * (self.under(self.deep / 2) + f32::from(self.lift())) - DEPTH
     }
 
     /// Half of it along a slope of its roof, from the outer face of the studs.
@@ -134,7 +177,8 @@ impl House {
         (self.deep / 2) * 5 / 4
     }
 
-    /// How high the underside of the rafters is over a place along a gable.
+    /// How high the underside of the rafters is over a place along a gable, from the foot of
+    /// the storey below it.
     pub fn under(&self, a: i16) -> f32 {
         FEET + RISE * f32::from(a.min(self.deep - a))
     }
@@ -146,13 +190,28 @@ impl House {
 
     /// The four outer walls, from the front one on.
     pub fn walls(&self) -> [Wall; 4] {
-        let ([x, y], long, deep) = (FROM, self.long, self.deep);
-        [
-            Wall::new([x, y], 0, long, SIX),
-            Wall::new([x + long, y], 1, deep, SIX),
-            Wall::new([x + long, y + deep], 2, long, SIX),
-            Wall::new([x, y + deep], 3, deep, SIX),
-        ]
+        let [x, y] = FROM;
+        Wall::around([FROM, [x + self.long, y + self.deep]], SIX)
+    }
+
+    /// Where more studs stand in an outer wall, two beside each inner one that meets it.
+    pub fn tees(&self, wall: &Wall) -> Vec<[i16; 2]> {
+        let all: Vec<i16> = match (wall.up > 0, wall.turn) {
+            (false, 0 | 2) => self.partitions().collect(),
+            (true, turn) => vec![self.meets(turn)],
+            _ => Vec::new(),
+        };
+        let beside = |at: i16| [at - FOUR - TWO, at];
+        let from_right = |a: i16| wall.long - a - TWO;
+        let all = all.into_iter().map(beside);
+        all.map(|at| {
+            if wall.turn < 2 {
+                at
+            } else {
+                at.map(from_right)
+            }
+        })
+        .collect()
     }
 
     /// Where the walls between the rooms are along the front, from their right sides, that
@@ -204,19 +263,10 @@ impl House {
         }
     }
 
-    /// All that is open in the outer walls. The first one in each is below its ceiling.
+    /// All that is open in the outer walls below the first ceiling.
     pub fn openings(&self) -> [Vec<Opening>; 4] {
-        let window = |middle: i16, wide: i16, low: i16, lights| Opening {
-            along: [middle - wide / 2, middle + wide / 2],
-            up: [row(low), HEAD],
-            lights: Some(lights),
-        };
+        let window = |middle, wide, low, lights| self.window(middle, wide, low, lights);
         let common = |middle: i16| window(middle, 1000, 9, self.panes);
-        // Below the gables.
-        let small = || Opening {
-            up: [row(28), row(36) - 95],
-            ..window(self.deep / 2, 600, 28, [2, 2])
-        };
         let more = self.inner - self.wing - Self::PLAIN.inner;
         // A longer living room has a wide one.
         let wide = Opening {
@@ -241,10 +291,57 @@ impl House {
         let sink = window(self.sink(), 1200, 12, [self.panes[0] + 1, self.panes[1]]);
         [
             front,
-            vec![sink, small()],
+            vec![sink],
             back,
-            vec![common(self.deep - 1900), small()],
+            vec![if self.lift() > 0 {
+                // Before the foot of the stairs.
+                window(self.deep - 780, 600, 9, [2, self.panes[1]])
+            } else {
+                common(self.deep - 1900)
+            }],
         ]
+    }
+
+    /// The same of the second storey. They are above those of the first where they can.
+    pub fn above(&self) -> [Vec<Opening>; 4] {
+        let common = |middle: i16| self.window(middle, 1000, 9, self.panes);
+        let more = self.inner - Self::PLAIN.inner;
+        let from_right = |a: i16| self.long - a;
+        let mut back = vec![
+            common(from_right(self.inner - 2509)),
+            self.window(from_right(self.bath()[0] + 1660), 600, 14, [2, 1]),
+        ];
+        if more > 0 {
+            back.push(common(from_right(2170)));
+        }
+        [
+            vec![
+                common(if more > 0 { 1700 } else { 1200 }),
+                common(self.inner - 1509),
+                common(self.inner + 2031),
+            ],
+            // Over the tub, and over the sink below.
+            vec![common(1900), self.window(self.deep - 1500, 600, 14, [2, 1])],
+            back,
+            // Somebody on the stairs looks out of it.
+            vec![common(self.deep - self.landing() + 900)],
+        ]
+    }
+
+    /// A small window below each gable.
+    pub fn gable(&self) -> Opening {
+        Opening {
+            up: [row(28), row(36) - 95],
+            ..self.window(self.deep / 2, 600, 28, [2, 2])
+        }
+    }
+
+    fn window(&self, middle: i16, wide: i16, low: i16, lights: [i16; 2]) -> Opening {
+        Opening {
+            along: [middle - wide / 2, middle + wide / 2],
+            up: [row(low), HEAD],
+            lights: Some(lights),
+        }
     }
 
     /// The middle of the sink along the kitchen's wall.
@@ -260,7 +357,8 @@ impl House {
     /// Where a table begins in the living room, below its front window.
     pub fn table(&self) -> [i16; 2] {
         let more = self.inner - self.wing - Self::PLAIN.inner;
-        [self.wing + 700 + more / 3, 1050]
+        let stairs = if self.lift() > 0 { 900 } else { 0 };
+        [self.wing + 700 + more / 3 + stairs, 1050]
     }
 
     /// The middle of the kitchen, where a lamp hangs over an island or a table.
@@ -352,6 +450,8 @@ impl House {
             (0, 1, Corner::Bed),
             (0, 1, Corner::Desk),
             (3, 0, Corner::Desk),
+            (0, 0, Corner::Stairs),
+            (0, 1, Corner::Stairs),
         ] {
             for i in 0..8 {
                 let [wing, more] = [wing, more].map(|n| n * SHEET[1]);
@@ -364,7 +464,7 @@ impl House {
                     inner: Self::PLAIN.inner + wing + more,
                     mirrored: turn % 2 == 0,
                     behind: bit(2),
-                    dines: bit(4),
+                    dines: bit(4) || corner == Corner::Stairs,
                     corner,
                     porch: turn % 3 > 0,
                     fenced: turn % 4 > 0,

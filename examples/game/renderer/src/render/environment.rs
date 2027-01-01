@@ -48,7 +48,7 @@ pub(super) type Present = [[f32; 4]; 7];
 pub(super) type Caves = [[f32; 4]; 8];
 /// The house closest to the hero and the light in it, as climate.wgsl reads them.
 pub(super) type House = [[f32; 4]; HOUSE];
-const HOUSE: usize = 2
+const HOUSE: usize = 3
     + 2 * daylight::ALL
     + daylight::GLOW * daylight::GLOW / 4
     + daylight::WALLS[0] * daylight::WALLS[1]
@@ -642,6 +642,16 @@ impl Environment {
             self.house.copy_from_slice(next);
         }
         Ok(())
+    }
+
+    /// Whether a place lies in that house, as `indoors` in climate.wgsl has it.
+    pub fn indoors(&self, at: Vector3) -> bool {
+        let [[x0, z0, x1, z1], [eaves, dry, floor, pitch], ..] = self.house;
+        let [x, y, z] = at.as_vec3().to_array();
+        let sides = [(x - x0).min(x1 - x), (z - z0).min(z1 - z)];
+        let across = sides[usize::from(x1 - x0 > z1 - z0)];
+        let top = eaves + pitch.max(0.) * across;
+        dry > 0.5 && sides[0].min(sides[1]) > 0. && (floor - 0.5..top).contains(&y)
     }
 
     pub fn set_storm(

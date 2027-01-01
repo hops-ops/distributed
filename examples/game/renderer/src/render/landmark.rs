@@ -95,10 +95,23 @@ fn painted(looks: &Looks, house: &House) -> Looks {
     [Arc::new(own), Arc::clone(shadow)]
 }
 
+/// The house in the pictures that stands for this one: with its fence and its storeys.
+fn like(house: &House) -> House {
+    let plain = if house.lift() > 0 {
+        House::PLAIN.higher()
+    } else {
+        House::PLAIN
+    };
+    House {
+        fenced: house.fenced,
+        ..plain
+    }
+}
+
 /// How much larger a house is than the one in the pictures. One that is built the other way
 /// round is its mirror image.
 fn scale(house: &House) -> Vector3 {
-    let [own, plain] = [house, &House::PLAIN].map(|h| {
+    let [own, plain] = [house, &like(house)].map(|h| {
         let [long, deep] = h.size();
         [long, h.tall(), deep].map(f64::from)
     });
@@ -302,17 +315,11 @@ const ALBUM=vec2<f32>({}.,{}.);
         let site = ruin::building(self.seed, room);
         let site = site.filter(|_| !self.fallen.contains(&(self.seed, room)));
         if let Some(site) = site {
-            // All houses are in the pictures of two, with a fence and without.
             let house = match site.what {
                 Building::House(house) => Some(house),
                 _ => None,
             };
-            let what = house.map_or(site.what, |house| {
-                Building::House(House {
-                    fenced: house.fenced,
-                    ..House::PLAIN
-                })
-            });
+            let what = house.map_or(site.what, |house| Building::House(like(&house)));
             let kind = KINDS.iter().position(|&kind| kind == what);
             if let Some((shape, looks)) = kind.map(|kind| &self.kinds[kind]) {
                 let own = house.map(|house| painted(looks, &house));

@@ -833,7 +833,7 @@ impl Ruin {
 
     /// The hall closest to the middle of a room that lies so far away, and its
     /// walls for climate.wgsl.
-    pub fn hall(&self, away: [f32; 2]) -> Option<(usize, [[f32; 4]; 2])> {
+    pub fn hall(&self, away: [f32; 2]) -> Option<(usize, [[f32; 4]; 3])> {
         let halls = self.plan.halls.iter().zip(&self.dry).enumerate();
         let halls = halls.map(|(i, (hall, dry))| {
             let [from, to] = self.plan.ends(hall);
@@ -842,7 +842,9 @@ impl Ruin {
             let [w, e] = [x[0].min(x[1]), x[0].max(x[1])];
             let [n, s] = [z[0].min(z[1]), z[0].max(z[1])];
             let far = w.max(-e).max(0.).hypot(n.max(-s).max(0.));
-            (far, (i, [[w, n, e, s], [to[2], *dry, from[2], hall.pitch]]))
+            let roof = [to[2], *dry, from[2], hall.pitch];
+            let [end, begin] = self.plan.between(hall).unwrap_or_default();
+            (far, (i, [[w, n, e, s], roof, [end, begin, 0., 0.]]))
         });
         halls.min_by(|a, b| a.0.total_cmp(&b.0)).map(|h| h.1)
     }

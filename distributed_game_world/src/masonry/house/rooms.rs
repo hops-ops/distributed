@@ -28,7 +28,8 @@ pub fn lining(
 ) -> Vec<Seat> {
     let (long, deep, undone) = (house.long, house.deep, house.corner == Corner::Work);
     // Two of them end just above the lowest plate, so they hang on the studs.
-    let up = [DECK + TWO + 2, CEILING];
+    let clear = house.clear(&walls[0]);
+    let up = [DECK + TWO + 2, CEILING - clear];
     let size = [SHEET[0], (up[1] - up[0] + 1) / 2];
     let area = |[from, to]: [i16; 2]| [[from, up[0]], [to, up[1]]];
     let mut out = Vec::new();
@@ -47,7 +48,8 @@ pub fn lining(
         let near = |r: &&([i16; 2], u8)| (r.0[0] - THIN..=r.0[1] + THIN).contains(&a);
         rooms.iter().find(near).map_or(WHITE, |r| r.1)
     };
-    let tees: Vec<_> = house.partitions().map(|at| [at - FOUR, at]).collect();
+    let tee = |at| [at - FOUR - clear, at + clear];
+    let tees: Vec<_> = house.partitions().map(tee).collect();
     let front: Vec<_> = holes(0).chain(tees.iter().map(|&tee| whole(tee))).collect();
     hang(&walls[0], [SIX, long - SIX], SIX, &front, &paint);
     // Around the corner that is not done the boards are not painted yet.
@@ -89,7 +91,9 @@ pub fn lining(
         let area = [[from - THIN, SIX], [to + THIN, deep - SIX]];
         // Over the corner that is not done one sees up to the roof.
         let open = undone.then_some([[0, deep + SIX - SHEET[1]], [SHEET[1] + TWO, deep]]);
-        let holes: Vec<_> = [chimney::shaft(house)].into_iter().chain(open).collect();
+        let well = (house.lift() > 0).then(|| house.well());
+        let holes = [chimney::shaft(house)].into_iter().chain(open);
+        let holes: Vec<_> = holes.chain(well).collect();
         let all = sheets(area, SHEET, SHEET[1], &holes);
         out.extend(
             all.into_iter()
@@ -121,7 +125,8 @@ pub fn floor(
         );
     }
     let mut skirt = |wall: &Wall, along: [i16; 2], d: i16, doors: &[Sheet]| {
-        let strip = [[along[0], LEVEL], [along[1], LEVEL + 120]];
+        let low = LEVEL + house.clear(wall);
+        let strip = [[along[0], low], [along[1], LEVEL + 120]];
         for s in sheets(strip, [STOCK, 120], 0, doors) {
             out.push(cladding::upright(wall, s, d, CASING, Pine).paint(WHITE));
         }
@@ -145,7 +150,8 @@ pub fn floor(
     } else {
         side[0]
     };
-    skirt(left, [from, side[1]], FACE, &[]);
+    let stairs = (house.lift() > 0).then(|| house.beside_stairs(left));
+    skirt(left, [from, side[1]], FACE, stairs.as_slice());
     // It ends at the chimney, which stands a hair off this wall.
     let [[_, d], [_, e]] = chimney::shaft(house);
     for (i, (wall, way)) in within.iter().enumerate() {
@@ -448,12 +454,12 @@ fn island(plan: &mut Plan, house: &House, right: &Wall) {
 }
 
 /// Where the cupboard for clothes begins along the front of the bedroom.
-const WARDROBE: i16 = 2560;
+pub const WARDROBE: i16 = 2560;
 
-/// That cupboard, with two doors.
-pub fn wardrobe(plan: &mut Plan, wall: &Wall, paint: u8) {
+/// A cupboard for clothes that begins here along a wall, with two doors.
+pub fn wardrobe(plan: &mut Plan, wall: &Wall, from: i16, paint: u8) {
     let mut all = Kitchen { wall, paint, plan };
-    let (ends, up) = ([WARDROBE, WARDROBE + 1100], [LEVEL, LEVEL + 1950]);
+    let (ends, up) = ([from, from + 1100], [LEVEL, LEVEL + 1950]);
     all.carcass(ends, up, 560, &[LEVEL + 80, LEVEL + 1600, up[1] - SIDE]);
     for (low, high) in [(LEVEL + 98, LEVEL + 1600), (LEVEL + 1618, up[1] - SIDE)] {
         let within = [ends[1] - ends[0] - 2 * SIDE, 6, high - low];
@@ -462,37 +468,54 @@ pub fn wardrobe(plan: &mut Plan, wall: &Wall, paint: u8) {
     all.doors(ends, [LEVEL + 80, up[1]], FACE + 560, 2, LEVEL + 1000);
 }
 
-/// Lamps over the table and in the middle of the kitchen, in a bedroom, and one that stands
-/// between the sofa and the wall: each is a rod, a shade, and a bulb below that.
-pub fn lamps(house: &House, front: &Wall) -> Vec<Seat> {
-    const RODS: i16 = 450;
-    const SHADES: i16 = 160;
-    const BULBS: i16 = 50;
-    let mut out = Vec::new();
-    let mut add = |[a, d]: [i16; 2], wide: i16, [z, top]: [i16; 2], material| {
+/// Parts of a lamp: how wide each is, from where to where it goes up, and of what it is.
+type Lamp = [(i16, [i16; 2], Material); 4];
+const SHADES: i16 = 160;
+const BULBS: i16 = 50;
+
+fn lamp(front: &Wall, [a, d]: [i16; 2], parts: Lamp) -> impl Iterator<Item = Seat> + '_ {
+    parts.into_iter().map(move |(wide, [z, top], material)| {
         let at = [a - wide / 2, d - wide / 2, z];
         let seat = front.seat(at, [wide, wide, top - z], material);
-        out.push(match material {
+        match material {
             Iron => seat.paint(CLEAN),
             Glass => seat.paint(LIT).form(GLOBE),
             _ => seat.paint(WHITE).form(chimney::SHADE),
-        });
-    };
+        }
+    })
+}
+
+/// One that hangs from the ceiling on a rod, with a bulb below its shade.
+pub fn hanging(front: &Wall, at: [i16; 2]) -> impl Iterator<Item = Seat> + '_ {
+    const ROD: i16 = CEILING - 25 - 450;
+    let parts = [
+        (120, [CEILING - 25, CEILING], Iron),
+        (14, [ROD, CEILING - 25], Iron),
+        (360, [ROD - SHADES, ROD], Pine),
+        (100, [ROD - SHADES - BULBS, ROD - SHADES], Glass),
+    ];
+    lamp(front, at, parts)
+}
+
+/// Lamps over the table and in the middle of the kitchen, in a bedroom, and one that stands
+/// between the sofa and the wall.
+pub fn lamps(house: &House, front: &Wall) -> Vec<Seat> {
+    const ROD: i16 = LEVEL + 1400;
     let [a, d] = house.table();
-    let hang = [[a + 850, d + 425], house.middle(), [design::BEDROOM, 2400]];
-    for &at in &hang[..if house.wing > 0 { 3 } else { 2 }] {
-        let rod = CEILING - 25 - RODS;
-        add(at, 120, [CEILING - 25, CEILING], Iron);
-        add(at, 14, [rod, CEILING - 25], Iron);
-        add(at, 360, [rod - SHADES, rod], Pine);
-        add(at, 100, [rod - SHADES - BULBS, rod - SHADES], Glass);
-    }
-    let (at, rod) = ([house.inner - 554, house.deep - 330], LEVEL + 1400);
-    add(at, 260, [LEVEL, LEVEL + 20], Iron);
-    add(at, 20, [LEVEL + 20, rod], Iron);
-    add(at, 100, [rod, rod + BULBS], Glass);
-    add(at, 290, [rod + BULBS, rod + BULBS + SHADES], Pine);
-    out
+    let bedroom = (house.wing > 0).then_some([design::BEDROOM, 2400]);
+    let hang = [[a + 850, d + 425], house.middle()]
+        .into_iter()
+        .chain(bedroom);
+    let parts = [
+        (260, [LEVEL, LEVEL + 20], Iron),
+        (20, [LEVEL + 20, ROD], Iron),
+        (100, [ROD, ROD + BULBS], Glass),
+        (290, [ROD + BULBS, ROD + BULBS + SHADES], Pine),
+    ];
+    let stands = lamp(front, [house.inner - 554, house.deep - 330], parts);
+    hang.flat_map(|at| hanging(front, at))
+        .chain(stands)
+        .collect()
 }
 
 /// How high each of the shelves for books is, and how far in from the wall they begin.

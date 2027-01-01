@@ -154,6 +154,7 @@ pub fn shop(key: u32, on: Frame) -> Plan {
         from: [inside, inside, FLOOR],
         to: [LONG - inside, DEEP - inside, roof::level(inside)],
         pitch: roof::PITCH,
+        between: None,
     });
     plan
 }

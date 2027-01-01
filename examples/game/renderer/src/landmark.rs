@@ -6,7 +6,7 @@ use distributed_game_world::{
 };
 use game_sim::grid;
 
-pub(crate) const KINDS: [Building; 8] = Building::ALL;
+pub(crate) const KINDS: [Building; Building::ALL.len()] = Building::ALL;
 /// From above, from the front, and on around it.
 const VIEWS: usize = 5;
 /// Pixels along a picture.

@@ -22,6 +22,8 @@ pub const STONE: u8 = 4;
 pub const CLAY: u8 = 5;
 /// Black, with a red band around it that has a key pattern.
 pub const ATTIC: u8 = 6;
+/// White without a speck, for a basin.
+pub const CHINA: u8 = 7;
 const TEA: u8 = 8;
 const SOIL: u8 = 16;
 /// Of pine: something carved and oiled, and a log. Both lie about.

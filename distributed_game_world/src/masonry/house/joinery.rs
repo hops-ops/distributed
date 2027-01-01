@@ -47,26 +47,26 @@ fn cased(wall: &Wall, o: &Opening, low: i16, [near, far]: [i16; 2], sides: &[Sid
     out
 }
 
-/// A window with two sashes, or with one if it is small. On the long walls the
+/// A window with two sashes, or with one if it is small. Below the eaves the
 /// frieze goes over it.
-pub fn window(wall: &Wall, o: &Opening, lights: [i16; 2]) -> Vec<Seat> {
+pub fn window(house: &House, wall: &Wall, o: &Opening, lights: [i16; 2]) -> Vec<Seat> {
     let ([a, b], [low, high]) = (o.along, o.up);
     let small = high - low < 1000;
     let lined = low < TOP;
     let deep = if lined { SIX + THIN } else { FOUR };
-    let foot = low + SILL;
+    let (foot, clear) = (low + SILL, house.clear(wall));
     let board = |at, size| wall.seat(at, size, Pine).paint(WHITE);
     let mut sides = vec![Side {
         d: -THIN - TRIM,
         thick: TRIM,
-        low: foot,
-        head: wall.gabled().then_some(ABOVE + JAMB),
+        low: foot + clear,
+        head: above(house, wall),
     }];
     if lined {
         sides.push(Side {
             d: deep,
             thick: CASING,
-            low: foot,
+            low: foot + clear,
             head: Some(WIDE),
         });
     }
@@ -98,6 +98,12 @@ pub fn window(wall: &Wall, o: &Opening, lights: [i16; 2]) -> Vec<Seat> {
         out.extend(sash(wall, within, [from, middle + 20], 30 + THICK, lights));
     }
     out
+}
+
+/// How high the trim above an opening is, where no frieze takes its place.
+fn above(house: &House, wall: &Wall) -> Option<i16> {
+    let frieze = house.is_top(wall) && !wall.is_side();
+    (!frieze).then_some(ABOVE + JAMB)
 }
 
 /// A pair of shutters that nobody closes any more, nailed to the siding.
@@ -244,8 +250,8 @@ fn panes([from, to]: [i16; 2], count: i16) -> Vec<[i16; 2]> {
 }
 
 /// The front door. It stands open.
-pub fn door(wall: &Wall, o: &Opening, paint: u8) -> Vec<Seat> {
-    let ([a, b], deep) = (o.along, SIX + THIN);
+pub fn door(house: &House, wall: &Wall, o: &Opening) -> Vec<Seat> {
+    let ([a, b], deep, clear) = (o.along, SIX + THIN, house.clear(wall));
     let board = |at, size| wall.seat(at, size, Pine).paint(WHITE);
     let mut out = cased(
         wall,
@@ -256,13 +262,13 @@ pub fn door(wall: &Wall, o: &Opening, paint: u8) -> Vec<Seat> {
             Side {
                 d: -THIN - TRIM,
                 thick: TRIM,
-                low: DECK,
-                head: None,
+                low: DECK + clear,
+                head: above(house, wall),
             },
             Side {
                 d: deep,
                 thick: CASING,
-                low: LEVEL,
+                low: LEVEL + clear,
                 head: Some(WIDE),
             },
         ],
@@ -277,7 +283,7 @@ pub fn door(wall: &Wall, o: &Opening, paint: u8) -> Vec<Seat> {
     let leaf = |[p, q]: [i16; 2], [low, high]: [i16; 2], thick: i16, material| {
         let at = [a + JAMB - 22 - thick / 2, hinge + p, LEVEL + 6 + low];
         let seat = wall.seat(at, [thick, q - p, high - low], material);
-        seat.paint(if material == Pine { paint } else { 0 })
+        seat.paint(if material == Pine { house.accent } else { 0 })
     };
     let (wide, tall, thick, stile) = (b - a - 2 * JAMB - 6, HEAD - JAMB - LEVEL - 10, 44, 115);
     let within = [stile, wide - stile];
