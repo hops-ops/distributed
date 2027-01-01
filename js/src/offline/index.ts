@@ -1,8 +1,8 @@
 /**
  * Offline use: a page that was open before can be opened again without a
- * network and shows what its user last saw.
+ * network, shows what its user last saw, and keeps the commands that are issued.
  *
- * The rules (each has a test in `tests/offline-trust.test.mjs`, and
+ * The rules of the copy (each has a test in `tests/offline-trust.test.mjs`, and
  * `tests/offline-model.test.mjs` checks them in any order of events):
  *
  * - Nothing is stored unless the application calls {@link openOffline}, and
@@ -86,8 +86,7 @@
  *   query, nor a page the server rendered extends that. The time is that of the
  *   device's clock: setting it back keeps the copy that much longer.
  * - A copy is no authority. What it fills in is marked stale, field by field,
- *   and `unconfirmed` until the server has answered; commands are refused till
- *   then, as without a copy, and never compute from it. A refusal (401 or 403, 4401
+ *   and `unconfirmed` until the server has answered. A refusal (401 or 403, 4401
  *   or 4403 of a socket, or an answer with the code `FORBIDDEN`) deletes the copy of
  *   the user the application named, at any time.
  * - Only what the server confirmed is stored, never a prediction, and never
@@ -96,6 +95,31 @@
  * - Where the browser cannot store (no IndexedDB or BroadcastChannel, a private
  *   window, a full disk), offline use is off, the state says why, and nothing
  *   else changes.
+ *
+ * The rules of the commands (each has a test in `tests/offline-commands.test.mjs`, and
+ * `tests/offline-commands-model.test.mjs` checks them in any order of events):
+ *
+ * - A command on nothing but listed tables is on the disk before it is sent: its id,
+ *   name and input, and whose it is. Its prediction is shown from the call on, over
+ *   the copy too, and after a reload, for it is prepared again under its own id. Until
+ *   the server has answered to the page that is done under what the copy says that the
+ *   server last said to this user; an answer under anything else ends it.
+ * - One is sent at a time, the first on the disk, each page in its turn by a lock of
+ *   the browser; where there is none each page sends the first. The ledger of the
+ *   server runs an id once and repeats its answer, so a command that may have arrived is
+ *   sent again, and that is how the page learns what became of it.
+ * - It leaves the queue only for what the server has recorded: that it ran, that it was
+ *   rejected, or that there is one under its id of which it tells nothing any more.
+ *   Whoever issued it is told as ever; what nobody waits for, and failed, is reported as
+ *   an unhandled error, by one page.
+ * - One that the server refuses to run, or that there is no artifact for any more, stays
+ *   for its user to decide. Its prediction goes, and the next ones are sent.
+ * - Anything else pauses the queue, on the schedule of a query without an answer; only
+ *   `online` and a recorded answer begin that anew. What has waited, or was issued on
+ *   another page, or before the session may have become another's, is sent only once the
+ *   server has confirmed, in this turn, that the session is the one it was prepared for.
+ * - Nobody but its user sees or sends a command. Another user and a refusal leave it on
+ *   the disk, `signOut()` deletes those of its user and has each reported.
  *
  * **What this asks you to trust.** Without a network the application's word is
  * all there is: it shows the copy of the user it names to whoever sits there.
@@ -191,7 +215,8 @@ export type OfflineCopy = Readonly<{
 	/** Calls `run` now and after every change; returns how to stop. */
 	subscribe(run: (state: OfflineState) => void): () => void;
 	/**
-	 * Delete the copy (of this `name`), whoever's it is, and turn the store off in
+	 * Delete the copy (of this `name`), whoever's it is, and the commands of `user` that
+	 * were not answered, each of which is reported, and turn the store off in
 	 * every open page, until it opens one again. Nothing that a page was told before
 	 * brings the copy back, but an answer to a later request does. So end the
 	 * session at the server first, and revoke a bearer token: as long as the server
@@ -200,7 +225,7 @@ export type OfflineCopy = Readonly<{
 	 * done do not tell the person that it is.
 	 */
 	signOut(): Promise<void>;
-	/** Stop storing. The copy stays for the next visit. */
+	/** Stop storing. The copy and the commands stay for the next visit. */
 	destroy(): void;
 }>;
 

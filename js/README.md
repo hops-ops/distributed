@@ -878,11 +878,15 @@ Before acceptance the signal cancels dispatch. After finite acceptance it
 rejects only that caller's `receipt.projected` wait; the optimistic layer and
 internal causal tracking remain active, and `receipt.status()` stays available.
 
+While an [offline store](#offline-use) is open a command that finds no network is
+kept and sent later: see [Commands without a network](#commands-without-a-network).
+
 ## Offline use
 
 The replica is memory-only: nothing is written to browser storage. An
 application can opt in to keep a copy, so that a page that was open before can
-be opened again without a network and shows what its user last saw. In the
+be opened again without a network and shows what its user last saw, and to keep
+the [commands](#commands-without-a-network) that are issued meanwhile. In the
 layout that provides the client:
 
 ```svelte
@@ -1082,7 +1086,8 @@ application cannot open, because a later one has saved it, is deleted too.
 `signOut()` rejects if the copy
 could not be deleted, for example because the disk is full. Then all of it is still
 there: say so, and try again. Under several `name`s each copy is signed out of by
-itself.
+itself. The commands that the user issued and that were not answered yet are deleted
+with the copy, and each of them is [reported](#commands-without-a-network).
 
 **Another user.** If the user can change without a page load, call `openOffline`
 again when requests carry the new credential. With a session cookie the client
@@ -1104,9 +1109,8 @@ While `unconfirmed` is true no server has confirmed the copy. A query that shows
 anything of the copy, be it one column, is `complete` and `stale`, and its
 `status` is `error` once the request failed, so show data by `complete`, not by
 `status`. A query that was never loaded, or is not stored, is not `complete`; do
-not show its list as empty. Commands are refused, as they are before any first
-answer. Also when they are allowed again, a command's prediction is computed
-from what the server has answered to this page, never from the copy.
+not show its list as empty. A command's prediction is computed from what is shown,
+so from the copy too where there is nothing else, and is itself never stored.
 
 The first answer under the same scope confirms the copy, and takes it off the
 screen as any answer does. When the server
@@ -1163,6 +1167,88 @@ of the application opens there again. Deleting is not erasing: the browser may
 keep deleted rows in its files until it compacts them. A row the server deleted
 while the page was closed is shown, `stale`, until an answer says so. Do not list
 tables that must never be found on a shared computer.
+
+### Commands without a network
+
+While the store is open an application issues commands, and reads their outcome, as
+ever. A command whose projections touch only listed `models` is written to the
+store's database before it is sent: its id, its name, and its input with everything
+that was generated for it, not the request. It stays there until the server has
+recorded an answer.
+
+```ts
+try {
+  // Without a network the prediction is on the screen, and this waits.
+  await commands.todo.create({ title: 'Ship it' });
+} catch (error) {
+  // The server has rejected it, or nobody will learn what became of it.
+}
+```
+
+- **The prediction stays on the screen**, also after the page was loaded again: each
+  kept command is prepared anew, from its input, under its own id. Its caller is gone
+  then, so a failure that nobody waits for is reported as an unhandled error
+  (`reportError`, the `error` event of the window): a `ReplicaCommandRuntimeError`
+  with the `commandId` and the code that the caller would have got.
+- **They are sent one at a time, in the order of issue**, all tabs together. The
+  server runs a command id once and repeats its answer, so one whose answer was lost
+  is sent again and takes effect once.
+- **Only an answer that the server has recorded ends one.** No network, a 401, a 503,
+  a command that is still being run and anything the client does not recognise pause
+  the queue: 2, 4, 8, 16 and 32 seconds, and then a minute, each shorter by up to a
+  half at random. Only `online` and a recorded answer begin the pauses again. Between
+  two of them a page sends at most one command in vain, and two questions about it.
+- **A rejected command** loses its prediction, and its caller gets
+  `REPLICA_COMMAND_REJECTED`, as with a network.
+- **A command that the server will not take stays, for its user to decide**: its input
+  does not fit the contract of a new version, there is no such command any more, or
+  the user lacks the role. Its prediction is removed, the others go past it, and its
+  caller gets `REPLICA_COMMAND_REJECTED`, or `REPLICA_COMMAND_TRANSPORT_AMBIGUOUS` if
+  an earlier attempt may have reached the server. The same is reported each time a
+  page opens the store. To issue a command with its `commandId` replaces it.
+- **If the server cannot say what became of one** (it was sent more than 30 days ago,
+  or under an earlier contract of the same command) it is not run again. It ends with
+  `REPLICA_COMMAND_TRANSPORT_AMBIGUOUS`, and the queries on its tables are asked for
+  again: what they show is what happened.
+- **A signal** (`AbortSignal.timeout(5_000)`) takes back a command that was never
+  sent. One that may have reached the server goes on, and its caller gets
+  `REPLICA_COMMAND_OUTCOME_PENDING`. So does a caller whose store ends first
+  (`copy.destroy()`): the command stays for the next store.
+
+**Whose commands these are.** A command belongs to the user that the server had named
+to the page, or under whom it has the copy.
+
+- *Another user* neither sees nor sends it. It waits on the disk until its own user
+  opens the store again. Before a command is sent that has waited, the page asks the
+  server in whose session it is, for a browser sends its cookie by itself; if it is
+  another one the command stays, and the page begins anew.
+- *A refusal* of the session deletes the copy and keeps the commands, for the same
+  user may sign in again.
+- *`signOut()`* deletes the commands of the user whom the store names, and reports each:
+  `REPLICA_COMMAND_ABORTED` if it was never sent, `REPLICA_COMMAND_TRANSPORT_AMBIGUOUS`
+  if it may have arrived. To warn of that is up to the application: it knows which of
+  its commands still wait.
+
+**Several tabs.** One tab sends at a time, by a lock of the browser
+(`navigator.locks`), and tells the others. Where there are no locks (a page that is not
+a secure context) every tab sends the first command of the queue. The server still
+runs each once and in order; it is only asked more often.
+
+Limits:
+
+- A command on a table that is not listed, or whose generated client has no status
+  query, is sent as without a store, and refused
+  (`REPLICA_COMMAND_AUTHORITY_UNAVAILABLE`) before the server has answered to this
+  page. So are all commands if the server names no user.
+- `lifetimeMs` is that of rows. Commands of a user who never comes back stay on the
+  disk, as readable there as the copy is.
+- A page that has just heard from the server sends a command at once. If the cookie
+  became another user's since, and nothing told the page, it runs as that user's, as
+  without a store.
+- A command that the server answers with an error of its own (a 500) for ever holds up
+  those after it. Nothing but `signOut()` discards one.
+- After a deployment a page of the version before keeps its commands until a page of
+  the new version is open.
 
 ## Diagnostics
 
@@ -1457,8 +1543,8 @@ duplicated as decision documents in this package.
 - `@hops-ops/distributed/replica/lazy` — `createLazyReplicaCommandRuntime`
   only, so a client that loads commands on demand (the generated lazy
   `commands.ts`) keeps eager command exports out of its first import graph.
-- `@hops-ops/distributed/offline` — `openOffline`, the opt-in stored copy for
-  [offline use](#offline-use).
+- `@hops-ops/distributed/offline` — `openOffline`, the opt-in stored copy and
+  kept commands for [offline use](#offline-use).
 - `@hops-ops/distributed/diagnostics` — redacted support snapshots and artifact
   inspection.
 - `@hops-ops/distributed/sveltekit` — Svelte stores, island SSR composition,
