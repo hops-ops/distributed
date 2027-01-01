@@ -219,6 +219,57 @@ test('commands are sent one at a time, in the order of issue', async () => {
 	assert.deepEqual(kept(world), []);
 });
 
+test('one on the same row that was sent before there was a store goes first', async () => {
+	const world = new CommandWorld();
+	const page = opened(world, { offline: false });
+	await world.advance(SAVED);
+	world.transit = () => {
+		world.transit = () => 0;
+		return 500;
+	};
+	page.issue('todo.rename', ONE);
+	while (page.sent.length === 0) await macrotask();
+	page.openOffline('ada', {});
+	page.issue('todo.rename', { id: '1', title: 'later' });
+	await world.advance(SAVED);
+	assert.deepEqual(world.service.ran.map(({ input }) => input.title), ['ONE', 'later']);
+	converged(world, page);
+});
+
+test('while an application reloads nothing is sent, and it is told of a newer version', async () => {
+	let reloading = true;
+	let updates = 0;
+	const lifecycle = {
+		assertDispatchOpen() {
+			if (reloading) throw new Error('reloading');
+		},
+		updateRequired: () => (updates += 1)
+	};
+	const { world } = await left(['todo.rename', ONE]);
+	world.online = true;
+	reloading = false;
+	const page = opened(world, { lifecycle });
+	world.transit = (way) => {
+		// Between the question and the command.
+		if (way === 'back') reloading = true;
+		return 1;
+	};
+	await world.advance(SAVED);
+	assert.deepEqual([commands(page).length, kept(world).length], [0, 1]);
+	reloading = false;
+	world.transit = () => 1;
+	const code = 'CLIENT_UPDATE_REQUIRED';
+	const required = { errors: [{ message: code, extensions: { code } }] };
+	world.answers = (query) =>
+		query === 'Client_todo_rename' ? Response.json(required, { status: 409 }) : undefined;
+	await world.advance(MINUTE);
+	assert.ok(updates > 0);
+	assert.equal(kept(world).length, 1);
+	world.answers = () => undefined;
+	await world.advance(2 * MINUTE);
+	converged(world, page);
+});
+
 test('a command that ran, but whose answer was lost, takes effect once', async () => {
 	const { world, page } = await disconnected();
 	world.online = true;
@@ -327,6 +378,12 @@ test('a page asks for a command after pauses, twice in each at most, however lon
 	world.service.fails = () => 'INTERNAL';
 	await world.advance(HOUR);
 	assert.equal(asked(), 85 + 2 * 60);
+	// A recorded answer begins the pauses again as well: the first one has its own now.
+	world.service.fails = (_, { title }) => (title === '0' ? undefined : 'INTERNAL');
+	await world.advance(2 * MINUTE);
+	assert.equal(world.service.ran.length, 1);
+	const more = asked() - (85 + 2 * 60);
+	assert.ok(more >= 3 + 2 * 4, `${more} requests, and not 2 each minute`);
 	world.service.fails = () => undefined;
 	await connected(world, page);
 	assert.equal(world.service.ran.length, 6);
@@ -623,36 +680,84 @@ test('nor does it get one that was issued while the page paused', async () => {
 });
 
 test('nor one that waits while somebody else signs in, in another tab', async () => {
-	const { world } = await left(['todo.rename', ONE], ['todo.rename', TWO]);
-	let bob;
-	world.silences = (query) => {
-		if (query === 'Client_todo_rename' && bob === undefined) {
-			// The answer to the first one is on its way for as long as that takes.
-			world.transit = () => {
-				world.transit = () => 0;
-				return 1_000;
-			};
-			world.session = 'bob';
-			bob = opened(world);
-			void (async () => {
-				for (let turns = 0; turns < 300; turns += 1) await macrotask();
-				bob.tab.dispatch('visibilitychange');
-			})();
-		}
-		return false;
-	};
-	// A server has named her to this page, which has never written to the disk.
+	for (const [asked, ran] of [['Client_todo_rename', ['ada']], ['Status', []]]) {
+		const { world } = await left(['todo.rename', ONE], ['todo.rename', TWO]);
+		let bob;
+		world.silences = (query) => {
+			if (query === asked && bob === undefined) {
+				// The answer to her is on its way for as long as that takes.
+				world.transit = () => {
+					world.transit = () => 0;
+					return 1_000;
+				};
+				world.session = 'bob';
+				bob = opened(world);
+				void (async () => {
+					for (let turns = 0; turns < 300; turns += 1) await macrotask();
+					bob.tab.dispatch('visibilitychange');
+				})();
+			}
+			return false;
+		};
+		// A server has named her to this page, which has never written to the disk.
+		world.online = true;
+		world.loses = (query) => query === 'Status';
+		const page = commandPage(world);
+		page.render('secrets');
+		await world.advance(100);
+		assert.equal(page.replica.scope.user, 'ada');
+		page.leave('secrets');
+		world.loses = () => false;
+		await connected(world, page);
+		assert.deepEqual(world.service.ran.map(({ user }) => user), ran);
+		assert.equal(kept(world).filter(({ user }) => user === 'ada').length, 2 - ran.length);
+	}
+});
+
+test('nor one that is issued over nothing but a copy of hers', async () => {
+	const { world, page } = await disconnected();
+	await page.close();
+	const again = opened(world);
+	await world.advance(SAVED);
+	assert.deepEqual(titles(again), OLD);
+	world.session = 'bob';
 	world.online = true;
-	world.loses = (query) => query === 'Status';
-	const page = commandPage(world);
-	page.render('secrets');
-	await world.advance(100);
-	assert.equal(page.replica.scope.user, 'ada');
-	page.leave('secrets');
-	world.loses = () => false;
-	await connected(world, page);
-	assert.deepEqual(world.service.ran.map(({ user }) => user), ['ada']);
+	// Something on the way answers the question, and does not say whose session it is.
+	world.answers = (query) => (query === 'Status' ? Response.json({}) : undefined);
+	again.issue('todo.rename', ONE);
+	await world.settle();
+	assert.deepEqual(world.service.ran, []);
+	world.answers = () => undefined;
+	again.tab.dispatch('online');
+	await world.settle();
+	assert.deepEqual(world.service.ran, []);
 	assert.deepEqual(kept(world).map(({ user }) => user), ['ada']);
+});
+
+test('nor one that is refused for its credential, and the next one is another user\'s', async () => {
+	let changed;
+	let token = 'of ada';
+	const world = new CommandWorld();
+	const session = {
+		getAuth: () => ({ accessToken: token }),
+		subscribe: (run) => ((changed = run), () => undefined),
+		renew: async () => {
+			world.session = 'bob';
+			token = 'of bob';
+			changed();
+		}
+	};
+	const page = opened(world, { session });
+	await world.advance(SAVED);
+	page.issue('todo.rename', ONE);
+	// It is on its way, and her sign-in ends.
+	while (page.sent.length === 0) await macrotask();
+	world.session = null;
+	await world.advance(SAVED);
+	assert.equal(page.state.reason, 'user-mismatch');
+	assert.deepEqual(world.service.ran, []);
+	assert.deepEqual(kept(world).map(({ user }) => user), ['ada']);
+	assert.deepEqual([...page.outcomes.values()], ['REPLICA_COMMAND_OUTCOME_PENDING']);
 });
 
 test('another credential ends what was prepared for the one before, until a server names its user', async () => {
@@ -823,13 +928,16 @@ test('of several pages one sends, and all of them show what it was told', async 
 			await world.settle();
 		}
 		for (const shown of pages) assert.deepEqual(titles(shown), ['of 2', OLD[1]]);
+		// An answer takes its time, so that all would have sent the first one meanwhile.
+		world.transit = () => 5;
 		await connected(world, ...pages);
 		await world.advance(MINUTE);
 		assert.deepEqual(world.service.ran.map(({ input }) => input.title), ['of 0', 'of 1', 'of 2']);
 		pages.forEach(({ outcomes }, at) =>
 			assert.deepEqual([...outcomes.values()].map(({ title }) => title), [`of ${at}`])
 		);
-		if (missing.length === 0) assert.equal(pages.flatMap(commands).length, 3);
+		const sent = pages.flatMap(commands).length;
+		assert.ok(missing.length === 0 ? sent === 3 : sent > 3, `${sent} were sent`);
 		converged(world, ...pages);
 	}
 });
@@ -871,6 +979,25 @@ test('who waits on a page that missed the answer gets it, and is never told that
 		assert.equal(world.service.ran.length, 1);
 		assert.deepEqual(reports(), []);
 	}
+});
+
+test('an answer to what another page has sent may be an old one', async () => {
+	const { world, page } = await disconnected();
+	page.issue('todo.rename', ONE);
+	await world.settle();
+	// This page pauses, and has not sent the second one.
+	page.issue('todo.rename', TWO);
+	const other = opened(world);
+	world.silences = (_, variables) => variables?.input?.id === '2';
+	await connected(world, other);
+	assert.equal(world.service.ran.length, 2);
+	other.kill();
+	world.service.write('ada', 'todos', '2', { title: 'newer' });
+	world.silences = () => false;
+	await connected(world, page);
+	assert.equal(world.service.ran.length, 2);
+	assert.deepEqual(titles(page), ['ONE', 'newer']);
+	converged(world, page);
 });
 
 test('a page that hears nothing finds out, and asks for what has changed', async () => {

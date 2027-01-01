@@ -116,10 +116,10 @@ export class CommandService extends Service {
 		};
 	}
 
-	/** With another contract the ledger does not say what it has. */
+	/** With another contract, or without the role, the ledger does not say what it has. */
 	#recorded(user, commandId) {
 		const entry = this.ledger.get(`${user}/${commandId}`);
-		if (entry === undefined || entry.contract !== this.contract) return undefined;
+		if (entry?.contract !== this.contract || this.role === 'guest') return undefined;
 		return this.#now() - entry.at > REPLAYS_MS ? { state: 'expired' } : entry;
 	}
 
@@ -184,6 +184,8 @@ export class CommandService extends Service {
 export class CommandWorld extends World {
 	/** Whether the answer to this request is lost, after the server did what it asks. */
 	silences = () => false;
+	/** What something before the service answers in place of it. */
+	answers = () => undefined;
 	/** Whether the code of the commands can be loaded. */
 	loads = () => true;
 
@@ -200,7 +202,7 @@ export class CommandWorld extends World {
  */
 export function commandPage(
 	world,
-	{ user = world.session, offline = {}, session, random, missing, build } = {}
+	{ user = world.session, offline = {}, session, random, missing, build, lifecycle } = {}
 ) {
 	const { service } = world;
 	const { contract } = service;
@@ -237,7 +239,7 @@ export function commandPage(
 					}
 				},
 				async () => (world.loads() ? { entries: artifacts } : lost()),
-				options
+				{ ...options, ...(lifecycle === undefined ? {} : { lifecycle }) }
 			),
 		answer: (query, { variables }) => {
 			const name = names.find((known) => query === `Client_${known.replace('.', '_')}`);
@@ -253,6 +255,8 @@ export function commandPage(
 				const answer = () => {
 					if (world.session === null) return undefined;
 					if (world.failing) return new Response('{}', { status: 503 });
+					const instead = world.answers(query);
+					if (instead !== undefined) return instead;
 					if (page.schema !== service.schema) {
 						return Response.json({ errors: [{ message: 'of another version' }] });
 					}

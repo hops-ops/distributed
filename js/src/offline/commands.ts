@@ -75,7 +75,7 @@ type Entry = {
 	input: unknown;
 	/** Prepares it, and settles once it was answered or can wait no longer. */
 	run: (input: unknown) => Promise<unknown>;
-	/** The server may have run it, for all that is known here. */
+	/** Another attempt than the one under way, if one is, may have reached the server. */
 	sent: boolean;
 	/** Who issued it on this page, and waits. */
 	caller:
@@ -431,7 +431,7 @@ export class CommandQueue implements ReplicaCommandQueue {
 		// The `#doubts` there were when the server has confirmed whose session this is.
 		let confirmed: number | undefined;
 		const fresh = ({ since }: Entry): boolean => since === this.#doubts && this.#host.named();
-		while (!this.#closed && this.#timer === undefined) {
+		while (!this.#closed) {
 			this.#woken = false;
 			let taken: Wire | undefined;
 			const commands = await this.#host.take((id) => {
@@ -501,10 +501,7 @@ export class CommandQueue implements ReplicaCommandQueue {
 		} catch {
 			// It got no answer, and nobody knows whether it has arrived.
 		}
-		if (outcome === undefined || this.#closed) {
-			entry.sent = true;
-			return false;
-		}
+		if (outcome === undefined || this.#closed) return false;
 		this.#pause = 1;
 		if (entry.sent || !('result' in outcome)) entry.refetch = wire.plan;
 		if ('refused' in outcome && outcome.refused) {
