@@ -12,6 +12,9 @@ use std::sync::atomic::AtomicU64;
 use super::*;
 use crate::graphql::rel;
 
+#[path = "denied_review.rs"]
+mod review;
+
 #[derive(Clone, Serialize, Deserialize, ReadModel)]
 #[table("posts")]
 struct Post {
