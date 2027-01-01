@@ -22,8 +22,10 @@ import {
 	refused,
 	replicaClientRequestExtensions,
 	stableErrors,
+	type ReplicaIndexMembership,
 	type ReplicaIndexMemberships
 } from './helpers.js';
+import { compareDistributedDecimal } from '../../protocol.js';
 import { deepEqual } from './clocks.js';
 import type { ReplicaAuthority } from './authority.js';
 import type { DiagnosticsReporter } from './diagnostics.js';
@@ -57,6 +59,8 @@ type Flight = {
 	quiet: boolean;
 	/** One of its lists was written meanwhile, so its answer may lack something. */
 	overtaken: boolean;
+	/** A command asked for it, or joined: see {@link LiveCoordinator.brings}. */
+	command: boolean;
 };
 
 /** Admit one transport result into the replica; returns its envelope. */
@@ -241,9 +245,13 @@ export class LiveCoordinator {
 
 	/**
 	 * Whether an open stream brings an index, so that an answer for the operation
-	 * `key` leaves it. Embedded rows only the operation's own answer can replace.
+	 * `key` leaves it, unless it is what was said last. Embedded rows only the
+	 * operation's own answer can replace. An answer that a command asked for leaves
+	 * none: the frame may be from before that.
 	 */
-	brings(indexKey: string, key: string): boolean {
+	brings(indexKey: string, key: string, answer: ReplicaIndexMembership): boolean {
+		if (this.#inFlight.get(key)?.command) return false;
+		if (deepEqual(this.#lastOf(indexKey)?.[1].said!.get(indexKey), answer)) return false;
 		for (const [streamKey, { active, said }] of this.#lives) {
 			const membership = active ? said?.get(indexKey) : undefined;
 			if (membership && !(membership.embedded && streamKey === key)) return true;
@@ -251,66 +259,199 @@ export class LiveCoordinator {
 		return false;
 	}
 
-	/** An operation's stream has sent a frame. */
-	heard(key: string, said: ReplicaIndexMemberships): void {
+	/** The request that an operation waits for was sent after a command. */
+	askedByCommand(key: string): void {
+		const flight = this.#inFlight.get(key);
+		if (flight !== undefined) flight.command = true;
+	}
+
+	/** An operation's stream has sent a frame, which has been written. */
+	heard(
+		key: string,
+		indexKeys: ReadonlySet<string>,
+		said: ReplicaIndexMemberships
+	): void {
 		const entry = this.#lives.get(key);
 		if (entry === undefined) return;
-		entry.said = said;
+		this.#say(key, entry, said);
 		entry.heardAt = this.#scheduler.now();
-		for (const [indexKey, { before }] of entry.others) {
-			if (!deepEqual(said.get(indexKey), before)) entry.others.delete(indexKey);
+		const doubts = this.state(key).doubts;
+		for (const [indexKey, { by, other, before }] of [...entry.others]) {
+			const now = said.get(indexKey);
+			if (before !== undefined && deepEqual(now, before)) continue;
+			entry.others.delete(indexKey);
+			const about = JSON.stringify([by, indexKey]);
+			if (deepEqual(now, other)) doubts?.delete(about);
+			// A stream that began anew for that: whether they still differ an answer says.
+			else if (before === undefined && doubts?.has(about)) this.#refresh(by);
+		}
+		for (const [other, stream] of this.#lives) {
+			if (other !== key) this.#compare(other, stream, key, indexKeys, said);
 		}
 	}
 
 	/**
-	 * What an answer for the operation `by` says of indexes that open streams bring.
-	 * If it is not what a stream last said, the stream says so itself soon.
+	 * Note what a stream says from now on: nothing, once it has ended. What it wrote
+	 * last of an index that it brings no more may be from before what an open stream
+	 * said, which says nothing more unless that changes. So the index is written again
+	 * as the last of those said it. If there is none, answers write it, and so does now
+	 * the one that was left to this stream last.
 	 */
+	#say(key: string, entry: LiveEntry, said?: ReplicaIndexMemberships): void {
+		const before = entry.said;
+		const { lists, others } = entry;
+		entry.said = said;
+		entry.lists = this.#operations.lists(said);
+		const gone = [...(before ?? [])].filter(
+			([indexKey, membership]) => membership && !said?.get(indexKey)
+		);
+		if (gone.length === 0) return;
+		const last = this.#operations.group(key)?.live?.indexRevision;
+		const authorizationGeneration = this.#authority.sequence;
+		// Streams that share a connection end together, one after the other.
+		queueMicrotask(() => {
+			if (this.#authority.sequence !== authorizationGeneration) return;
+			for (const [indexKey, membership] of gone) {
+				const wrote = [lists!.get(indexKey)?.revision, last];
+				const fence = this.#operations.fence(indexKey);
+				const isLast = fence === undefined || wrote.includes(fence);
+				const other = this.#lastOf(indexKey);
+				if (other === undefined) {
+					const left = others.get(indexKey)?.other;
+					const list = lists!.get(indexKey);
+					if (isLast && left && list) this.#operations.rewrite(list, left);
+					continue;
+				}
+				const [streamKey, stream] = other;
+				if (!deepEqual(stream.said!.get(indexKey), membership)) {
+					this.#doubt(streamKey, stream, indexKey, key, membership!);
+				}
+				if (isLast && !this.#operations.ordered(key, streamKey)) {
+					this.#restore(indexKey, stream);
+				}
+			}
+		});
+	}
+
+	/** The open stream that was the last one to say something of an index. */
+	#lastOf(indexKey: string): readonly [string, LiveEntry] | undefined {
+		let last: readonly [string, LiveEntry] | undefined;
+		for (const [key, entry] of this.#lives) {
+			const list = entry.active ? entry.lists?.get(indexKey) : undefined;
+			const other = last?.[1].lists!.get(indexKey);
+			if (
+				list !== undefined &&
+				(other === undefined ||
+					compareDistributedDecimal(list.revision, other.revision) > 0)
+			) {
+				last = [key, entry];
+			}
+		}
+		return last;
+	}
+
+	/** Write an index again as an open stream said it. */
+	#restore(indexKey: string, { lists }: LiveEntry): void {
+		lists!.set(indexKey, this.#operations.rewrite(lists!.get(indexKey)!));
+	}
+
+	/** What an answer for the operation `by` says of indexes that open streams bring. */
 	answered(
 		by: string,
-		indexKeys: ReadonlySet<string>,
+		indexKeys: Iterable<string>,
 		memberships: ReplicaIndexMemberships
 	): void {
 		for (const [key, entry] of this.#lives) {
-			if (!entry.active) continue;
-			for (const indexKey of indexKeys) {
-				const said = entry.said?.get(indexKey);
-				const other = memberships.get(indexKey);
-				if (!said || !other) continue;
-				if (deepEqual(said, other)) entry.others.delete(indexKey);
-				else entry.others.set(indexKey, { by, other, before: said });
-			}
-			if (entry.others.size > 0 && entry.look === undefined) {
-				this.#lookAfter(LIVE_SILENCE_MS, key, entry);
-			}
+			this.#compare(key, entry, by, indexKeys, memberships);
 		}
 	}
 
 	/**
-	 * Take a stream for lost that has said nothing for so long while an answer says
-	 * other rows. It may be right: the rows have come and gone, or the service gives
-	 * the two operations other ones. So this is done once for what the two say.
+	 * Compare what a stream last said with a result of the operation `by`. If that is
+	 * something else, the stream says so itself soon, or `by` has a stream that does.
+	 */
+	#compare(
+		key: string,
+		entry: LiveEntry,
+		by: string,
+		indexKeys: Iterable<string>,
+		memberships: ReplicaIndexMemberships
+	): void {
+		if (!entry.active) return;
+		for (const indexKey of indexKeys) {
+			const said = entry.said?.get(indexKey);
+			const other = memberships.get(indexKey);
+			// Of a stream that has said nothing yet, the first frame may agree.
+			if (!other || (!said && entry.said !== undefined)) continue;
+			if (deepEqual(said, other)) {
+				entry.others.delete(indexKey);
+				this.state(key).doubts?.delete(JSON.stringify([by, indexKey]));
+			} else {
+				this.#doubt(key, entry, indexKey, by, other);
+			}
+		}
+	}
+
+	/** A result of `by` said something else than this stream last did. */
+	#doubt(
+		key: string,
+		entry: LiveEntry,
+		indexKey: string,
+		by: string,
+		other: ReplicaIndexMembership
+	): void {
+		const before = entry.said?.get(indexKey);
+		// Embedded rows of two operations do not compare.
+		if (by !== key && other.embedded && (!before || before.embedded)) return;
+		entry.others.set(indexKey, { by, other, before });
+		if (entry.said !== undefined && entry.look === undefined) {
+			this.#lookAfter(LIVE_SILENCE_MS, key, entry);
+		}
+	}
+
+	/**
+	 * Take a stream for lost that has said nothing for so long while a result of an
+	 * operation has other rows. It may be right: the rows have come and gone, or the
+	 * service gives the two operations other ones. So this is done once for what the two
+	 * say, until they agree, and from then on what the stream says stays.
 	 */
 	#lookAfter(wait: number, key: string, entry: LiveEntry): void {
 		entry.look = this.#scheduler.setTimeout(() => {
 			entry.look = undefined;
-			if (!entry.active || this.#lives.get(key) !== entry) return;
+			if (entry.others.size === 0) return;
 			const rest = entry.heardAt + LIVE_SILENCE_MS - this.#scheduler.now();
 			if (rest > 0) return this.#lookAfter(rest, key, entry);
-			const doubts = (this.state(key).doubts ??= new Map());
-			let lost = false;
-			for (const [indexKey, { by, other, before }] of entry.others) {
-				const about = JSON.stringify([by, indexKey]);
-				const doubt = JSON.stringify([before, other]);
-				lost ||= doubts.get(about) !== doubt;
-				doubts.set(about, doubt);
+			if (this.#beginAnew(key, entry)) return;
+			for (const indexKey of entry.others.keys()) {
+				const last = this.#lastOf(indexKey);
+				if (last !== undefined) this.#restore(indexKey, last[1]);
 			}
 			entry.others.clear();
-			if (!lost) return;
-			this.#refreshLiveWatch(key);
-			this.restartLive(key);
 		}, wait);
 		unrefTimer(entry.look);
+	}
+
+	/**
+	 * Begin a stream anew for what differs from it, unless it was for just that. Its
+	 * first frame is compared with that.
+	 */
+	#beginAnew(key: string, entry: LiveEntry): boolean {
+		const doubts = (this.state(key).doubts ??= new Map());
+		let lost = false;
+		for (const [indexKey, { by, other, before }] of entry.others) {
+			const about = JSON.stringify([by, indexKey]);
+			const doubt = JSON.stringify([before, other]);
+			lost ||= doubts.get(about) !== doubt;
+			// Without a watch it cannot be asked whether they still differ.
+			if (this.#watches.has(by)) doubts.set(about, doubt);
+		}
+		if (!lost) return false;
+		this.restartLive(key);
+		const replacement = this.#lives.get(key);
+		for (const [indexKey, { by, other }] of entry.others) {
+			replacement?.others.set(indexKey, { by, other, before: undefined });
+		}
+		return true;
 	}
 
 	/** One of an operation's lists was written since it was asked for. */
@@ -321,15 +462,7 @@ export class LiveCoordinator {
 
 	closeTransports(): void {
 		for (const { controller } of this.#inFlight.values()) controller.abort();
-		for (const entry of this.#lives.values()) {
-			entry.active = false;
-			this.#cancelRetry(entry);
-			try {
-				entry.unsubscribe();
-			} catch {
-				// The generation fence is already closed; transport cleanup is best effort.
-			}
-		}
+		for (const [key, entry] of this.#lives) this.#close(key, entry);
 		this.#lives.clear();
 		this.#inFlight.clear();
 	}
@@ -533,7 +666,8 @@ export class LiveCoordinator {
 			done,
 			controller,
 			quiet,
-			overtaken: false
+			overtaken: false,
+			command: false
 		};
 		this.#inFlight.set(watch.key, flight);
 		return done;
@@ -643,7 +777,6 @@ export class LiveCoordinator {
 							}
 							return;
 						}
-						entry.said = undefined;
 						try {
 							const distributed = this.#write(
 								watch.artifact,
@@ -674,6 +807,7 @@ export class LiveCoordinator {
 							entry.failures = undefined;
 							if (reconnected) this.emit(watch.key, false);
 						} catch (error) {
+							this.#say(watch.key, entry);
 							this.#offline()?.failed(error);
 							state.live = 'error';
 							state.errors = stableErrors(state.errors, [graphqlError(error)]);
@@ -700,15 +834,8 @@ export class LiveCoordinator {
 							return;
 						}
 						this.#offline()?.failed(error);
-						entry.active = false;
 						this.#lives.delete(watch.key);
-						const unsub = entry.unsubscribe;
-						entry.unsubscribe = () => undefined;
-						try {
-							unsub();
-						} catch {
-							// The terminal stream is fenced; cleanup is best effort.
-						}
+						this.#close(watch.key, entry);
 						state.live = 'error';
 						state.errors = stableErrors(state.errors, [graphqlError(error)]);
 						this.emit(watch.key, false);
@@ -731,8 +858,8 @@ export class LiveCoordinator {
 			}
 			if (state.live !== 'reconnecting') state.live = 'active';
 		} catch (error) {
-			entry.active = false;
 			this.#lives.delete(watch.key);
+			this.#close(watch.key, entry);
 			state.live = 'error';
 			state.errors = stableErrors(state.errors, [graphqlError(error)]);
 		}
@@ -748,14 +875,7 @@ export class LiveCoordinator {
 			return;
 		}
 		this.#operations.releaseLiveOwnership(watch.key);
-		entry.active = false;
-		const unsubscribe = entry.unsubscribe;
-		entry.unsubscribe = () => undefined;
-		try {
-			unsubscribe();
-		} catch {
-			// The inactive stream is fenced; transport cleanup is best effort.
-		}
+		this.#close(watch.key, entry);
 		const state = this.state(watch.key);
 		state.live = 'off';
 		this.emit(watch.key, false);
@@ -820,14 +940,8 @@ export class LiveCoordinator {
 		const previous = this.#lives.get(key);
 		if (previous === undefined) return;
 		const count = previous.count;
-		previous.active = false;
-		this.#cancelRetry(previous);
 		this.#lives.delete(key);
-		try {
-			previous.unsubscribe();
-		} catch {
-			// The old generation is already fenced; cleanup is best effort.
-		}
+		this.#close(key, previous);
 		const watch = [...(this.#watches.get(key) ?? [])].find(
 			(candidate) => candidate.liveRequested
 		);
@@ -861,10 +975,8 @@ export class LiveCoordinator {
 		if (!entry) return;
 		entry.count -= 1;
 		if (entry.count > 0) return;
-		entry.active = false;
-		this.#cancelRetry(entry);
 		this.#lives.delete(key);
-		entry.unsubscribe();
+		this.#close(key, entry);
 		this.state(key).live = 'off';
 		this.emit(key, false);
 	}
@@ -892,15 +1004,7 @@ export class LiveCoordinator {
 	): void {
 		if (!entry.active || this.#lives.get(watch.key) !== entry) return;
 		const key = watch.key;
-		entry.active = false;
-		this.#cancelRetry(entry);
-		const unsubscribe = entry.unsubscribe;
-		entry.unsubscribe = () => undefined;
-		try {
-			unsubscribe();
-		} catch {
-			// The failed stream is fenced; transport cleanup is best effort.
-		}
+		this.#close(key, entry);
 		const failures = (entry.failures ?? 0) + 1;
 		entry.failures = failures;
 		const delay = backoffDelay(failures, {
@@ -918,7 +1022,7 @@ export class LiveCoordinator {
 			) {
 				return;
 			}
-			this.#refreshLiveWatch(key);
+			this.#refresh(key);
 			this.restartLive(key);
 			const replacement = this.#lives.get(key);
 			if (replacement !== undefined && replacement !== entry) {
@@ -936,17 +1040,15 @@ export class LiveCoordinator {
 	}
 
 	/**
-	 * Read a live operation over HTTP for its current watches. A request that is
+	 * Read an operation over HTTP for its current watches. A request that is
 	 * already running may predate an admitted live frame, which fences its
 	 * response, so the authoritative read starts once that request has settled.
 	 */
-	#refreshLiveWatch(key: string): void {
+	#refresh(key: string): void {
 		const authorizationGeneration = this.#authority.sequence;
 		const refresh = (): void => {
 			if (this.#authority.sequence !== authorizationGeneration) return;
-			const watch = [...(this.#watches.get(key) ?? [])].find(
-				(candidate) => candidate.liveRequested
-			);
+			const watch = this.#watches.get(key)?.values().next().value;
 			if (watch !== undefined) void this.fetch(watch, true);
 		};
 		const running = this.request(key);
@@ -957,10 +1059,21 @@ export class LiveCoordinator {
 		}
 	}
 
-	#cancelRetry(entry: LiveEntry): void {
-		if (entry.retry === undefined) return;
-		this.#scheduler.clearTimeout(entry.retry);
-		entry.retry = undefined;
+	/** End a stream, whatever the reason is. It is fenced before its transport is told. */
+	#close(key: string, entry: LiveEntry): void {
+		entry.active = false;
+		for (const timer of ['retry', 'look'] as const) {
+			if (entry[timer] !== undefined) this.#scheduler.clearTimeout(entry[timer]);
+			entry[timer] = undefined;
+		}
+		const unsubscribe = entry.unsubscribe;
+		entry.unsubscribe = () => undefined;
+		try {
+			unsubscribe();
+		} catch {
+			// Nothing of it is heard any more; transport cleanup is best effort.
+		}
+		this.#say(key, entry);
 	}
 
 	#requestExtensions(

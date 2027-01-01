@@ -1,6 +1,7 @@
 import type { GqlError, GraphqlVariables } from '../../types.js';
 import type {
 	CacheEngineSnapshot,
+	CacheIndex,
 	CacheValue,
 	OptimisticIndexWrite,
 	OptimisticRecordWrite
@@ -27,7 +28,7 @@ export type QueryState = {
 	live: ReplicaLiveState;
 	/** Differences that did not fit since one did: at 2, no more are asked for. */
 	misfits?: number;
-	/** The other answers for which its stream was taken for lost. */
+	/** For which differences its stream was begun anew: what the two said, by whose. */
 	doubts?: Map<string, string>;
 };
 
@@ -46,16 +47,18 @@ export type LiveEntry = {
 	 * until the first frame.
 	 */
 	said?: ReplicaIndexMemberships;
+	/** Those indexes as it wrote them. */
+	lists?: Map<string, CacheIndex>;
 	/** When its stream sent the last frame. */
 	heardAt: number;
-	/** What answers say otherwise of these indexes, and for which operation. */
+	/** What other results say of these indexes, and of which operation. */
 	readonly others: Map<
 		string,
 		{
 			readonly by: string;
 			readonly other: ReplicaIndexMembership;
-			/** What its stream had said. */
-			readonly before: ReplicaIndexMembership;
+			/** What its stream had said; nothing before the first frame. */
+			readonly before: ReplicaIndexMembership | null | undefined;
 		}
 	>;
 	/** Pending look at whether its stream has said the same meanwhile. */

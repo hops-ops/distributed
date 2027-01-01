@@ -510,28 +510,44 @@ export function hasMembers(
 }
 
 /**
- * A writer for an answer that takes the rows of the `kept` indexes from what is
- * there, as open streams said it. An answer without such an index changes nothing
- * of it.
+ * A writer for an answer that leaves the `kept` indexes as they are, good or stale,
+ * and at their revision. One that the answer has whole with the same rows it does
+ * write, and that is kept no more.
  */
 export function keepMemberships(
 	writer: BaseCacheWriter,
-	kept: ReadonlyMap<string, CacheIndex>
+	kept: Map<string, CacheIndex>,
+	now: (indexKey: string) => CacheIndex | undefined
 ): BaseCacheWriter {
 	return {
 		...writer,
 		writeIndex: (write) => {
 			const index = kept.get(write.key);
-			if (index === undefined) return writer.writeIndex(write);
+			const { staleReason: _, ...metadata } = write.metadata!;
+			if (
+				index === undefined ||
+				(write.complete === true &&
+					hasMembers(index, {
+						records: write.records,
+						nullValue: metadata.nullValue === true
+					}))
+			) {
+				kept.delete(write.key);
+				return writer.writeIndex(write);
+			}
+			// A row that the answer has as gone, or as another one, has made it stale.
 			return (
-				write.complete === true &&
+				index.metadata!.staleReason === undefined &&
+				now(write.key)?.metadata?.staleReason !== undefined &&
 				writer.writeIndex({
 					...write,
+					revision: index.revision,
 					records: index.records.filter(
 						(record) => writer.recordClock(record)?.tombstoned !== true
 					),
+					complete: true,
 					metadata: {
-						...write.metadata!,
+						...metadata,
 						coverage: index.metadata!.coverage,
 						nullValue: index.metadata!.nullValue === true
 					}

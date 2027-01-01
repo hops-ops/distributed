@@ -610,18 +610,7 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 				// existing fetch coordinator owns deduplication and response fences.
 				return [...active.values()].map((watch) => {
 					const asked = this._fetch(watch, true);
-					/*
-					 * Without positions nothing else says whether a frame, or none,
-					 * has the command (docs/live-query-delivery.md).
-					 */
-					const stream = this.#operations.group(watch.key)?.live;
-					if (
-						stream !== undefined &&
-						stream.snapshotScope === undefined &&
-						this.#live.streaming(watch.key)
-					) {
-						this.#live.restartLive(watch.key);
-					}
+					this.#live.askedByCommand(watch.key);
 					return asked.then(() => watch);
 				});
 			})
@@ -1030,18 +1019,21 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 		/*
 		 * Nothing tells whether an answer or the last frame of a stream is the newer
 		 * one. The stream says what changes after its frame, so an index that it
-		 * brings is left to it (docs/live-query-delivery.md). So is one that has the
-		 * same rows: an answer of which a field failed does not make it worse.
+		 * brings is left to it (docs/live-query-delivery.md). An answer that has the
+		 * same rows is written, unless a field of it failed, which would make it worse.
+		 * One that has not got the list says nothing of it.
 		 */
 		const kept = new Map<string, CacheIndex>();
 		if (source !== 'live') {
 			this.#engine.readConfirmed((reader) => {
 				for (const indexKey of shared.unordered) {
 					const index = reader.index(indexKey);
+					const membership = memberships.get(indexKey);
 					if (
 						index !== undefined &&
-						(this.#live.brings(indexKey, key) ||
-							hasMembers(index, memberships.get(indexKey)))
+						(!membership ||
+							this.#live.brings(indexKey, key, membership) ||
+							hasMembers(index, membership))
 					) {
 						kept.set(indexKey, index);
 					}
@@ -1056,14 +1048,20 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 				? this.#operations.allocateIndexRevision()
 				: writeIndexes && shared.indexRevision !== undefined
 					? shared.indexRevision
-					: disposition === 'equal' && operationState.indexRevision !== undefined
+					: disposition === 'equal' &&
+						  operationState.indexRevision !== undefined &&
+						  shared.unordered.size === 0
 						? operationState.indexRevision
 						: (requestRevision ?? this.#operations.allocateIndexRevision());
-		const overtaken =
-			requestRevision !== undefined &&
-			[...this.#engine.confirmedIndexFences([...memberships.keys()]).values()].some(
-				(revision) => compareDistributedDecimal(revision, requestRevision) > 0
-			);
+		const overtaken = new Set(
+			[...this.#engine.confirmedIndexFences([...memberships.keys()])].flatMap(
+				([indexKey, revision]) =>
+					requestRevision !== undefined &&
+					compareDistributedDecimal(revision, requestRevision) > 0
+						? [indexKey]
+						: []
+			)
+		);
 		const recordEvidence = prepareRecordEvidence(
 			snapshot,
 			distributed.command?.records ?? Object.freeze([])
@@ -1139,7 +1137,12 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 		let summary: ReturnType<typeof normalizeReplicaResult>;
 		try {
 			const update = (writer: BaseCacheWriter) => {
-				const guarded = kept.size > 0 ? keepMemberships(writer, kept) : writer;
+				const guarded =
+					kept.size > 0
+						? keepMemberships(writer, kept, (indexKey) =>
+								this.#engine.readConfirmed((reader) => reader.index(indexKey))
+							)
+						: writer;
 				admitted.tombstones(
 					guarded,
 					recordEvidence.tombstones,
@@ -1196,28 +1199,24 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 			live
 		});
 		// An index that was left to a stream is as old as its last frame.
-		if (
-			writeIndexes &&
-			!overtaken &&
-			!summary.partial &&
-			[...kept].every(([indexKey, index]) => hasMembers(index, memberships.get(indexKey)))
-		) {
+		if (writeIndexes && overtaken.size === 0 && !summary.partial && kept.size === 0) {
 			this.#offline?.answered(key);
 		}
 		if (source === 'live') {
 			this.#operations.advance(key);
-			this.#live.heard(key, memberships);
+			this.#live.heard(key, shared.unordered, memberships);
 		} else {
 			if (sourceSwitched) this.#live.restartLive(key);
-			if (overtaken) this.#live.overtaken(key);
-			else this.#live.answered(key, shared.unordered, memberships);
+			if (overtaken.size > 0) this.#live.overtaken(key);
+			const written = [...shared.unordered].filter((indexKey) => !overtaken.has(indexKey));
+			this.#live.answered(key, written, memberships);
 		}
 		this.#authority.commit(staged);
 		this.#live.resumeLive();
 		this.#live.emit(key, false);
 		this.#optimistic.retireHeld();
 		this.#optimistic.settleMemberships(
-			writeIndexes ? summary.indexKeys : [],
+			writeIndexes ? summary.indexKeys.filter((indexKey) => !kept.has(indexKey)) : [],
 			observationsAdmissible ? snapshot.observations : []
 		);
 		if (this.#diagnostics.enabled) {

@@ -1,4 +1,4 @@
-import type { CacheEngine } from '../../internal/cache-engine.js';
+import type { CacheEngine, CacheIndex } from '../../internal/cache-engine.js';
 import type { GraphqlVariables } from '../../types.js';
 import {
 	compareDistributedDecimal,
@@ -16,6 +16,7 @@ import {
 	latestCursors,
 	protocolInvalid
 } from './clocks.js';
+import { hasMembers, type ReplicaIndexMemberships } from './helpers.js';
 import { serializeOperationProtocolGroup } from './hydration.js';
 import type {
 	OperationProtocolGroup,
@@ -175,8 +176,83 @@ export class OperationProtocols {
 			this.#engine.discardIndexes(ownedKeys);
 		}
 		group.active = source;
+		if (previous === undefined) return false;
 		this.advance(key);
-		return previous !== undefined;
+		return true;
+	}
+
+	/** Whether positions say which of two streams has the later result. */
+	ordered(key: string, other: string): boolean {
+		const [left, right] = [key, other].map((of) => this.#groups.get(of)?.live);
+		return (
+			left?.snapshotScope !== undefined &&
+			right?.snapshotScope !== undefined &&
+			compareIndexVector(
+				left.indexClocks,
+				[...right.indexClocks].map(([projection, clock]) => ({ projection, ...clock }))
+			) !== 'incomparable'
+		);
+	}
+
+	/** The indexes that a result has written, as they are now. */
+	lists(said: ReplicaIndexMemberships | undefined): Map<string, CacheIndex> | undefined {
+		if (said === undefined) return undefined;
+		return this.#engine.readConfirmed((reader) => {
+			const lists = new Map<string, CacheIndex>();
+			for (const [indexKey, membership] of said) {
+				const index = membership && reader.index(indexKey);
+				if (index) lists.set(indexKey, index);
+			}
+			return lists;
+		});
+	}
+
+	/** The local revision at which an index was written last. */
+	fence(indexKey: string): string | undefined {
+		return this.#engine.confirmedIndexFences([indexKey]).get(indexKey);
+	}
+
+	/**
+	 * Write an index as it was before, or with the rows that `said` has, and without
+	 * those that are gone for good.
+	 */
+	rewrite(
+		list: CacheIndex,
+		{ records, nullValue } = {
+			records: list.records,
+			nullValue: list.metadata?.nullValue === true
+		}
+	): CacheIndex {
+		const now = () => this.#engine.readConfirmed((reader) => reader.index(list.key));
+		const current = now();
+		const { parentRevision: _, parentIncarnation: __, ...metadata } = list.metadata!;
+		const { coverage } = metadata;
+		if (
+			current?.complete &&
+			current.metadata?.staleReason === undefined &&
+			hasMembers(current, { records, nullValue })
+		) {
+			return current;
+		}
+		this.#engine.batch((writer) =>
+			writer.writeIndex({
+				key: list.key,
+				revision: this.allocateIndexRevision(),
+				records: records.filter(
+					(record) => writer.recordClock(record)?.tombstoned !== true
+				),
+				complete: list.complete,
+				metadata: {
+					...metadata,
+					coverage:
+						coverage.kind === 'offset'
+							? { ...coverage, returned: records.length }
+							: coverage,
+					nullValue
+				}
+			})
+		);
+		return now() ?? list;
 	}
 
 	/**
@@ -197,11 +273,12 @@ export class OperationProtocols {
 		// An owner wrote one of the incoming indexes last, at its own revision.
 		const ownerRevisions = new Set(confirmedRevisions.values());
 		for (const [key, group] of this.#groups) {
-			if (key === currentKey) continue;
 			for (const state of [group.query, group.live]) {
 				const revision = state?.indexRevision;
 				if (state === undefined || revision === undefined) continue;
 				if (!ownerRevisions.has(revision)) continue;
+				// What its own positions say is known. Its stream may have none.
+				if (key === currentKey && state.snapshotScope !== undefined) continue;
 				const owned = incoming.filter(
 					(indexKey) =>
 						confirmedRevisions.get(indexKey) === revision &&
