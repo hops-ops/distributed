@@ -878,6 +878,22 @@ Before acceptance the signal cancels dispatch. After finite acceptance it
 rejects only that caller's `receipt.projected` wait; the optimistic layer and
 internal causal tracking remain active, and `receipt.status()` stays available.
 
+**What the code of a failure says.** These say that the command did not run, for no
+attempt of it was sent, or the server has refused each before it ran:
+`REPLICA_COMMAND_ABORTED`, `REPLICA_COMMAND_SCOPE_INVALIDATED`,
+`REPLICA_COMMAND_AUTHORITY_UNAVAILABLE`, `REPLICA_COMMAND_RELOADING`,
+`REPLICA_COMMAND_ID_IN_USE` and `REPLICA_COMMAND_INPUT_INVALID`. One of which an attempt
+may have reached the server ends with its answer, or with
+`REPLICA_COMMAND_TRANSPORT_AMBIGUOUS`: nobody can tell whether it ran. That is so too if
+it was on its way when its signal aborted, the user's rights changed or somebody else
+signed in.
+
+**In which order they run.** A command waits for every command that this page issued
+before it, that has not ended, and that changes a row which it changes too. That holds for
+each attempt to send it, with an offline store or without one. Once a command has ended
+with `REPLICA_COMMAND_TRANSPORT_AMBIGUOUS` nothing waits for it any more, and if its
+request still arrives it may run after the next one.
+
 While an [offline store](#offline-use) is open a command that finds no network is
 kept and sent later: see [Commands without a network](#commands-without-a-network).
 
@@ -1210,6 +1226,12 @@ try {
   have an order between them once the disk has the first command.) The server runs a
   command id once and repeats its answer, so one whose answer was lost is sent again
   and takes effect once.
+- **A page's commands on one row run in the order of issue**, kept or not. Whether a
+  store is being opened, is replaced, has ended or has a slow disk changes where a command
+  is written, never its place in that order. What a store finds on the disk from before,
+  of an earlier visit or another tab, goes in front of all that the page has issued on
+  that row, as soon as the page has read it. The one exception is a command that was sent
+  before that: what was on the disk may run after it.
 - **Only an answer that the server has recorded ends one.** No network, a 401, a 503,
   a command that is still being run and anything the client does not recognise pause
   the queue: 2, 4, 8, 16 and 32 seconds, and then a minute, each shorter by up to a
@@ -1241,9 +1263,11 @@ try {
   (`COMMAND_ID_REUSE`: it was sent under an earlier contract) it does not say whether
   that is over, and it may still run after that.
 - **A signal** (`AbortSignal.timeout(5_000)`) takes back a command that was never
-  sent: at once, as long as the disk was not given it. One that may have reached the
-  server goes on, and its caller gets `REPLICA_COMMAND_OUTCOME_PENDING`. So does a
-  caller whose store ends first (`copy.destroy()`): the command stays for the next store.
+  sent: at once, as long as the disk was not given it, whatever has become of the rights,
+  the token or the store meanwhile. It ends with `REPLICA_COMMAND_ABORTED`. One that is
+  kept, and may have reached the server, goes on, and its caller gets
+  `REPLICA_COMMAND_OUTCOME_PENDING`. So does a caller whose store ends first
+  (`copy.destroy()`): the command stays for the next store.
 - **A disk that says nothing for 30 seconds has failed**: the store is off
   (`storage-failed`), and whoever waits is told, also after a signal or `destroy()`.
   The code is `REPLICA_COMMAND_OUTCOME_PENDING` if the disk may have the command. A store
@@ -1251,9 +1275,11 @@ try {
 - **If the disk fails, or cannot be opened, what it holds from before may run after what
   is issued now**, and undo it. Commands are not refused because a disk has failed: they
   are sent as without a store. What the disk has is sent on a later visit, when it can be
-  read again. Only what this page knows that it has left there is not overtaken by it: a
-  command on the same row ends with `REPLICA_COMMAND_ABORTED`, until a store of the page
-  has read the disk again, or the page is loaded anew.
+  read again. Only what this page knows to be there is not overtaken: as long as no store
+  of the page sends that, a command on the same row ends with `REPLICA_COMMAND_ABORTED`.
+  A store that is being opened may find it, so there it waits.
+- **A command that is not kept never waits for the disk**, but for a kept one before it on
+  its row.
 
 **Whose commands these are.** A command belongs to the session it was issued in: to the
 user that the server had named to the page, or under whom it has the copy, and to the
@@ -1262,7 +1288,14 @@ store was opened for, in the organization that the first answer names. That is n
 the call, and holds whatever the command waits for: the store, the disk, a credential,
 another attempt or its turn. It is never sent in another session: there one that is not
 on the disk ends as it does without a store, with `REPLICA_COMMAND_SCOPE_INVALIDATED`, or
-with `REPLICA_COMMAND_AUTHORITY_UNAVAILABLE` if nobody had been named.
+with `REPLICA_COMMAND_AUTHORITY_UNAVAILABLE` if nobody had been named, or with
+`REPLICA_COMMAND_TRANSPORT_AMBIGUOUS` if it was sent before.
+
+**Declare what tells your organizations apart.** To the client an organization is what
+`x-org-id` and `OidcConfig::principal_tenant_claims` name, and nothing else. One that only
+a row policy or a preset goes by it takes for one of the user's rights. **A command that
+was kept in such an organization does run in the next one**, unless
+`principal_tenant_claims` declares its claim.
 
 - *Another user* neither sees nor sends it. It waits on the disk until its own user
   opens the store again. Before a command is sent that has waited, the page asks the
@@ -1277,8 +1310,10 @@ with `REPLICA_COMMAND_AUTHORITY_UNAVAILABLE` if nobody had been named.
   handler whose effect depends on the role may do more than they meant: one that deletes
   a member's own rows, and for an owner everybody's, should take what it is to delete as
   input.
-- *A deployment* leaves commands as they are. Should a later version of the server refuse
-  one for its contract, a command that is not kept ends with
+- *A deployment* leaves commands as they are, unless it changes
+  `DISTRIBUTED_CLIENT_PROTOCOL_VERSION`. That is part of what an organization is known by,
+  so those that were kept in one are stranded then (see the limits). Should a later version
+  of the server refuse one for its contract, a command that is not kept ends with
   `REPLICA_COMMAND_PROTOCOL_INVALID`, and the page goes on showing its rows.
 - *The same user in another organization* is as another user: what was issued in one is
   neither shown nor sent in the other, and goes on once they are back.
@@ -1292,10 +1327,9 @@ with `REPLICA_COMMAND_AUTHORITY_UNAVAILABLE` if nobody had been named.
   is up to the application: it knows which of its commands still wait.
 - *A store that has ended*, by any of these, by `copy.destroy()` or because another one
   was opened, sends nothing any more. A command that was not on the disk yet ends with
-  `REPLICA_COMMAND_ABORTED`: it did not run. Only if the disk fails before a store of
-  this page has put any command there, those that wait are sent as without a store. So is
-  what is issued after that, unless it changes a row that a command which was left there
-  changes too.
+  `REPLICA_COMMAND_ABORTED`: it did not run. But if the disk has failed, what it does not
+  have is sent as without a store. So is what is issued after the end of a store, and while
+  `user` is `null`, unless it changes a row that a command which was left there changes too.
 
 **Several tabs.** One tab sends at a time, by a lock of the browser
 (`navigator.locks`), and tells the others. Where there are no locks (a page that is not
@@ -1308,14 +1342,17 @@ Limits:
   query, is sent as without a store, and refused
   (`REPLICA_COMMAND_AUTHORITY_UNAVAILABLE`) before the server has answered to this
   page. So are all commands if the server names no user. Behind a kept command on the
-  same row it waits, but not for a network: once the queue has paused nobody knows
-  whose session it would be sent in, and it ends with `REPLICA_COMMAND_ABORTED`. So it
-  does if the store ends first, for the kept one is then still to be sent.
+  same row it waits for as long as that does, also for a network. If the store ends first
+  it ends with `REPLICA_COMMAND_ABORTED`, for the kept one is then still to be sent. It is
+  not on the disk, so it goes with its page.
+- Nor do other tabs know of it. If a page issues one that is not kept, and then one on the
+  same row that is, another tab may find the latter on the disk and send it first. Two tabs
+  without a store race in the same way.
 - A page that has just begun knows nobody. Until its first request is answered, or is
   lost and the copy shown, a command ends with `REPLICA_COMMAND_AUTHORITY_UNAVAILABLE`,
   as without a store. (While the store is still opening it waits for that first, and the
-  answer may be there by then.) So does a page whose credential has changed (another token) until
-  it has an answer under the new one: it shows nothing of the copy and takes no command,
+  answer may be there by then.) So does a page whose credential has changed (another token)
+  until it has an answer under the new one: it shows nothing of the copy and takes no command,
   for only the server can say whose the new one is. What it had kept stays on the disk.
   Its queries ask for that answer, on their schedule also after a 503. A page that
   shows no query asks nobody.
@@ -1326,13 +1363,17 @@ Limits:
 - A server from before commands named their session ignores that. Then a cookie that
   changes while a command is on its way still has it run for another user. So deploy the
   server first.
-- An organization is what `x-org-id` and `OidcConfig::principal_tenant_claims` name, and
-  nothing else. A tenant that only a row policy or a preset goes by is one of the user's
-  rights, so a command that was kept in one is sent in the next. What else a handler goes
-  by may have changed since the command was issued, and nobody notices.
-- Another `protocol_token_key`, or other `principal_tenant_claims`, make every session
-  that has an organization another one. Its copy is fetched again, but the commands that
-  were kept before stay on the disk until `signOut()`, neither shown nor sent.
+- What else a handler goes by than the user and the organization may have changed since
+  the command was issued, and nobody notices.
+- Another `protocol_token_key`, other `principal_tenant_claims`, or another
+  `DISTRIBUTED_CLIENT_PROTOCOL_VERSION`, make every session that has an organization another
+  one. Its copy is fetched again, but the commands that were kept before are stranded: they
+  stay on the disk until `signOut()`, neither shown nor sent. The application can tell:
+  `elsewhere` in the state of the store counts the commands of its `user` that are kept in
+  another organization, or in what was one before such a change.
+- If only the refusal of a command tells the page that its user has other rights, the copy
+  on the disk keeps the rows of the earlier ones until a query is answered. A visit without
+  a network before that shows them, marked `unconfirmed`.
 - `lifetimeMs` is that of rows. Commands of a user who never comes back stay on the
   disk, as readable there as the copy is.
 - While a long queue is sent, a query that an answer leaves in doubt is asked for once a
@@ -1637,7 +1678,8 @@ another session, for the cookie is another user's by now, refuses it with
 the answer names, and lets go of what it had under the one before. If that is the same
 user in the same tenant, with other rights, the command is prepared again, and sent once
 more under its id: the server decides by the rights that are there. In any other case the
-call rejects with `REPLICA_COMMAND_SCOPE_INVALIDATED`, and its prediction is removed; a
+call rejects with `REPLICA_COMMAND_SCOPE_INVALIDATED`, or, if an earlier attempt may have
+arrived, with `REPLICA_COMMAND_TRANSPORT_AMBIGUOUS`, and its prediction is removed; a
 command that an offline store keeps stays there for its user in that tenant.
 
 OIDC credentials authorize transport requests; decoded client claims never
