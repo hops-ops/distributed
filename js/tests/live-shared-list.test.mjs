@@ -287,32 +287,40 @@ test('rows without a key are of the query itself: its own answer writes them, an
 /** Queries of `board`, a list of rows without a key, each with one field of its own. */
 function boards() {
 	const scheduler = new FakeScheduler(flush);
-	const page = { rows: ['x', 'y'], requests: 0, watches: {} };
+	const page = { rows: ['x', 'y'], requests: 0, streams: 0, watches: {} };
 	const says = (name) => page.rows.map((row) => ({ [name]: `${name} of ${row}` }));
+	const result = (operation, name, live) => ({
+		...wireFrame({
+			operation,
+			records: [],
+			recordsComplete: false,
+			indexesComparable: false,
+			...(live && { live: { mode: 'snapshot', reset: true } })
+		}),
+		data: { board: says(name) }
+	});
 	page.replica = createDistributedReplica({
 		scheduler,
 		random: () => 0,
 		transport: {
 			fetch: async ({ operationId }) => {
 				page.requests += 1;
-				return {
-					...wireFrame({
-						operation: operationId,
-						records: [],
-						recordsComplete: false,
-						indexesComparable: false
-					}),
-					data: { board: says(operationId.slice('query:'.length)) }
-				};
+				return result(operationId, operationId.slice('query:'.length));
 			},
-			subscribe: () => () => undefined
+			subscribe({ operationId }, observer) {
+				page.streams += 1;
+				const name = operationId.slice('live:'.length);
+				scheduler.setTimeout(() => observer.next(result(operationId, name, true)), 10);
+				return () => undefined;
+			}
 		}
 	});
-	page.show = (name) => {
+	page.show = (name, live = false) => {
 		const artifact = {
 			...Todos,
 			id: `query:${name}`,
 			protocol: { ...Todos.protocol, operation: `query:${name}` },
+			live: { ...Todos.live, id: `live:${name}` },
 			roots: [
 				{
 					...Todos.roots[0],
@@ -326,7 +334,7 @@ function boards() {
 				}
 			]
 		};
-		page.watches[name] = page.replica.watch(artifact, {});
+		page.watches[name] = page.replica.watch(artifact, {}, { live });
 		page.watches[name].subscribe(() => undefined);
 	};
 	page.settle = () => scheduler.advance(MINUTE);
@@ -355,6 +363,17 @@ test('queries with other fields of rows without a key each have their own, and c
 	await page.settle();
 	page.right('title', 'done');
 	assert.ok(page.requests <= 5, `${page.requests} requests`);
+});
+
+test('also if both are live, and no stream is taken for lost for the rows of the other', async () => {
+	const page = boards();
+	for (const name of ['title', 'done']) {
+		page.show(name, true);
+		await page.settle();
+	}
+	page.right('title', 'done');
+	assert.equal(page.requests, 2);
+	assert.equal(page.streams, 2);
 });
 
 test('and rows that were gone do not come back with those of the other', async () => {
@@ -1072,6 +1091,54 @@ test('and it waits with one timer, if it has to', async () => {
 	void page.watches.states.refresh();
 	await page.scheduler.advance(100);
 	assert.equal(page.scheduler.waiting, timers - 1, 'the new stream has said nothing yet');
+});
+
+test('and no longer if the two agree', async () => {
+	const page = await silent();
+	const timers = page.scheduler.waiting;
+	page.stream = () => 'whole';
+	for (let change = 0; change < 10; change += 1) {
+		page.commit(edit('1', { title: `new ${change}` }));
+		await page.scheduler.advance(SECOND);
+	}
+	right(page, 'titles', 'states');
+	assert.equal(page.scheduler.waiting, timers - 1);
+});
+
+test('and for another answer, if the two did not agree before', async () => {
+	const page = sharedLists({
+		titles: { ...QUERIES.titles, members: ({ id }) => id !== '3' },
+		states: QUERIES.states
+	});
+	page.rows = rows('1', '2', '3');
+	page.show('titles');
+	await page.scheduler.advance(SECOND);
+	page.show('states', false);
+	await page.scheduler.advance(MINUTE);
+	assert.equal(page.streams.length, 2);
+	page.streams.at(-1).open = false;
+	page.commit(remove('2'));
+	void page.watches.states.refresh();
+	await page.scheduler.advance(MINUTE);
+	assert.equal(page.ids('titles'), '1');
+	// Once for the answer, and once for what the new stream says of it.
+	assert.equal(page.streams.length, 4);
+});
+
+test('and for the same one, if its query was closed before it could be asked again', async () => {
+	const page = await silent();
+	page.watches.states.destroy();
+	page.stream = () => 'whole';
+	page.commit(remove('3'));
+	page.streams.at(-1).open = false;
+	await page.scheduler.advance(MINUTE);
+	assert.equal(page.streams.length, 2);
+	page.streams.at(-1).open = false;
+	page.commit(add('3'));
+	void page.show('states', false).refresh();
+	await page.scheduler.advance(MINUTE);
+	right(page, 'titles', 'states');
+	assert.equal(page.streams.length, 3);
 });
 
 test('a command begins no stream anew that waits to begin again, and one with positions once', async () => {

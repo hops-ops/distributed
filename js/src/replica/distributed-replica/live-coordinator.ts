@@ -384,7 +384,7 @@ export class LiveCoordinator {
 	): void {
 		const before = entry.said?.get(indexKey);
 		// Embedded rows of two operations do not compare.
-		if (by !== key && other.embedded && (!before || before.embedded)) return;
+		if (by !== key && other.embedded && before?.embedded) return;
 		entry.others.set(indexKey, { by, other, before, left });
 		if (entry.look === undefined) {
 			this.#lookAfter(LIVE_SILENCE_MS, key, entry);
@@ -395,20 +395,15 @@ export class LiveCoordinator {
 	 * Take a stream for lost that has said nothing for so long while a result of an
 	 * operation has other rows. It may be right: the rows have come and gone, or the
 	 * service gives the two operations other ones. So this is done once for what the two
-	 * say, until they agree, and from then on what the stream says stays.
+	 * say, until they agree.
 	 */
 	#lookAfter(wait: number, key: string, entry: LiveEntry): void {
 		entry.look = this.#scheduler.setTimeout(() => {
 			entry.look = undefined;
 			if (entry.others.size === 0) return;
 			const rest = entry.heardAt + LIVE_SILENCE_MS - this.#scheduler.now();
-			if (rest > 0) return this.#lookAfter(rest, key, entry);
-			if (this.#beginAnew(key, entry)) return;
-			for (const indexKey of entry.others.keys()) {
-				const last = this.#lastOf(indexKey);
-				if (last !== undefined) this.#restore(indexKey, last[1]);
-			}
-			entry.others.clear();
+			if (rest > 0) this.#lookAfter(rest, key, entry);
+			else this.#beginAnew(key, entry);
 		}, wait);
 		unrefTimer(entry.look);
 	}
@@ -417,7 +412,7 @@ export class LiveCoordinator {
 	 * Begin a stream anew for what differs from it, unless it was for just that. Its
 	 * first frame is compared with that.
 	 */
-	#beginAnew(key: string, entry: LiveEntry): boolean {
+	#beginAnew(key: string, entry: LiveEntry): void {
 		const doubts = (this.state(key).doubts ??= new Map());
 		let lost = false;
 		for (const [indexKey, { by, other, before }] of entry.others) {
@@ -427,13 +422,12 @@ export class LiveCoordinator {
 			// Without a watch it cannot be asked whether they still differ.
 			if (this.#watches.has(by)) doubts.set(about, doubt);
 		}
-		if (!lost) return false;
+		if (!lost) return;
 		this.restartLive(key);
 		const replacement = this.#lives.get(key);
 		for (const [indexKey, doubt] of entry.others) {
 			replacement?.others.set(indexKey, { ...doubt, before: undefined });
 		}
-		return true;
 	}
 
 	/** One of an operation's lists was written since it was asked for. */
