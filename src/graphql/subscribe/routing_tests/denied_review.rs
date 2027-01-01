@@ -1755,7 +1755,9 @@ fn middle(mut waits: Vec<f64>) -> String {
 /// From the start of a commit until its frame.
 async fn latencies(store: &impl ReadModelWritePlanStore, engine: &GraphqlEngine) {
     let mut dice = dice(seed());
-    for (name, role, selection, commits) in kinds() {
+    let only = std::env::var("REVIEW_KIND").unwrap_or_default();
+    let kinds = kinds().into_iter().filter(|kind| kind.0.contains(&only));
+    for (name, role, selection, commits) in kinds {
         let mut ann = Reader::open(engine, session(role, "ann", 0), selection).await;
         let mut waits = [vec![], vec![]];
         for number in 0..2 * rounds(30) {
