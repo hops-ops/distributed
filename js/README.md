@@ -1249,6 +1249,8 @@ Limits:
   those after it. Nothing but `signOut()` discards one.
 - After a deployment a page of the version before keeps its commands until a page of
   the new version is open.
+- A tab that is closed leaves its commands to another open one. A tab that crashes tells
+  nobody: the other sends them once it is shown again, issues one itself or is loaded.
 
 ## Diagnostics
 

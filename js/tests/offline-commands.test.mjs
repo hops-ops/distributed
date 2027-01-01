@@ -116,6 +116,22 @@ test('a page that is loaded again shows it, and sends it under its own id', asyn
 	assert.deepEqual(reports(), []);
 });
 
+test('predictions stay in the order of issue, also as more of the copy is shown', async () => {
+	const { world } = await left(['todo.rename', ONE], ['todo.rename', TWO]);
+	const page = opened(world);
+	await world.advance(SAVED);
+	page.issue('todo.rename', { id: '1', title: 'later' });
+	await world.advance(SAVED);
+	assert.deepEqual(titles(page), ['later', 'TWO']);
+	// Each row of the copy may change a prediction, so all are prepared again.
+	page.render('undone');
+	await world.advance(SAVED);
+	for (const query of ['tasks', 'undone']) assert.deepEqual(titles(page, query), ['later', 'TWO']);
+	await connected(world, page);
+	assert.deepEqual(world.service.ran.map(({ input }) => input.title), ['ONE', 'TWO', 'later']);
+	converged(world, page);
+});
+
 test('a page that was opened without a network takes commands as soon as one request was lost', async () => {
 	const { world } = await left();
 	const page = opened(world);
@@ -295,15 +311,46 @@ test('a page asks for a command after pauses, twice in each at most, however lon
 	page.issue('todo.rename', { id: '1', title: 'more' });
 	await world.advance(MINUTE);
 	assert.equal(asked(), 66);
+	// Only the browser does, as it says that there is a network, and however often it does:
+	// once for each time, after 2, 4, 8 and 16 seconds, 32 more, and then each minute.
+	for (let time = 0; time < 5; time += 1) {
+		page.tab.dispatch('online');
+		await world.settle();
+	}
+	assert.equal(asked(), 71);
+	await world.advance(MINUTE);
+	assert.equal(asked(), 75);
+	await world.advance(10 * MINUTE);
+	assert.equal(asked(), 85);
 	// A server that fails is asked whose session it is, and then sent the command.
 	world.online = true;
 	world.service.fails = () => 'INTERNAL';
 	await world.advance(HOUR);
-	assert.equal(asked(), 66 + 2 * 60);
+	assert.equal(asked(), 85 + 2 * 60);
 	world.service.fails = () => undefined;
 	await connected(world, page);
 	assert.equal(world.service.ran.length, 6);
 	assert.deepEqual(kept(world), []);
+});
+
+test('a command whose code cannot be loaded is kept, and tried again after pauses', async () => {
+	const { world } = await left(['todo.rename', ONE]);
+	let tried = 0;
+	world.loads = () => {
+		tried += 1;
+		return false;
+	};
+	world.online = true;
+	const page = opened(world);
+	await world.advance(10 * MINUTE);
+	assert.ok(tried > 10 && tried < 20, `${tried} times in ten minutes`);
+	assert.equal(kept(world).length, 1);
+	assert.deepEqual(titles(page), OLD);
+	world.loads = () => true;
+	await world.advance(MINUTE);
+	assert.equal(world.service.ran.length, 1);
+	converged(world, page);
+	assert.deepEqual(reports(), []);
 });
 
 test('a page does not ask without end for what only a prediction leaves open', async () => {
@@ -455,7 +502,8 @@ test('so does one that the server refuses before it runs, for its input or its r
 		page.issue('todo.rename', TWO);
 		await world.advance(SAVED);
 		assert.deepEqual(titles(other), ['ONE', 'TWO']);
-		await connected(world, page, other);
+		// Only one of them knows yet that there is a network.
+		await connected(world, page);
 		assert.equal([...page.outcomes.values()][1], 'REPLICA_COMMAND_REJECTED');
 		assert.deepEqual(kept(world).map(({ refused }) => refused), [code]);
 		for (const shown of [page, other]) assert.deepEqual(titles(shown), ['ONE', OLD[1]]);
@@ -632,6 +680,17 @@ test('another credential ends what was prepared for the one before, until a serv
 	await connected(world, page);
 	assert.deepEqual(world.service.ran.map(({ input }) => input.title), ['ONE']);
 	assert.equal([...page.outcomes.values()][0].title, 'ONE', 'who waited is told');
+	converged(world, page);
+	// With a network the name is there at once, and the prediction does not wait for more.
+	world.service.fails = () => 'COMMAND_IN_PROGRESS';
+	page.issue('todo.rename', TWO);
+	await world.settle();
+	token = 'hers again';
+	changed();
+	await world.settle();
+	assert.deepEqual(titles(page), ['ONE', 'TWO']);
+	world.service.fails = () => undefined;
+	await world.advance(MINUTE);
 	converged(world, page);
 });
 
@@ -814,19 +873,53 @@ test('who waits on a page that missed the answer gets it, and is never told that
 	}
 });
 
+test('a page that hears nothing finds out, and asks for what has changed', async () => {
+	const { world, page } = await disconnected();
+	page.issue('todo.rename', ONE);
+	await world.advance(SAVED);
+	const other = opened(world);
+	await world.advance(SAVED);
+	assert.deepEqual(titles(other), ['ONE', OLD[1]]);
+	// The browser has frozen it.
+	other.tab.hears = () => false;
+	await connected(world, page);
+	assert.equal(world.service.ran.length, 1);
+	other.tab.dispatch('visibilitychange');
+	await world.advance(SAVED);
+	converged(world, page, other);
+	assert.deepEqual(reports(), [], 'it did not fail');
+});
+
+test('an answer that a page cannot read for its own it gets from the server', async () => {
+	const { world, page } = await disconnected();
+	const other = opened(world, { build: 'another' });
+	await world.advance(SAVED);
+	page.issue('todo.rename', ONE);
+	await world.settle();
+	other.issue('todo.rename', TWO);
+	await world.advance(SAVED);
+	await connected(world, page, other);
+	await world.advance(MINUTE);
+	assert.equal([...other.outcomes.values()][0].title, 'TWO');
+	assert.equal(world.service.ran.length, 2);
+	converged(world, page, other);
+	assert.deepEqual(reports(), []);
+});
+
 test('a page that ends leaves its commands to another that is open', async () => {
 	for (const end of ['close', 'kill']) {
 		const { world, page } = await disconnected();
 		const other = opened(world);
 		await world.advance(SAVED);
 		world.online = true;
-		// Its request never arrives, and no answer does.
-		world.loses = (query) => query === 'Client_todo_rename';
 		page.issue('todo.rename', ONE);
-		await world.settle();
+		while (page.sent.length === 0) await macrotask();
+		// Its request is under way.
 		page[end]();
-		world.loses = () => false;
-		await world.advance(MINUTE);
+		// One that crashes tells nobody: the other looks when it is shown.
+		if (end === 'kill') other.tab.dispatch('visibilitychange');
+		await world.advance(SAVED);
+		assert.equal(commands(other).length, 1, end);
 		assert.equal(world.service.ran.length, 1, end);
 		converged(world, other);
 		reports();

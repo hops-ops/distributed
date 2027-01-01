@@ -21,9 +21,10 @@ const STATUS = hash('status');
 
 /**
  * The commands as a page has them that was built for `contract`. From the third one
- * on `todo.finish` takes one more value, and there is no `todo.rename`.
+ * on `todo.finish` takes one more value, and there is no `todo.rename`. Another
+ * `build` for the same contract asks for the answers in other words.
  */
-function commandsOf(contract) {
+function commandsOf(contract, build = '') {
 	const upsert = (name, field, options) => {
 		const artifact = commandArtifact({
 			model: TODO,
@@ -34,7 +35,7 @@ function commandsOf(contract) {
 			schemaHash: schemaHash(contract),
 			...options
 		});
-		const operationHash = hash(name);
+		const operationHash = hash(name + build);
 		const protocol = { ...artifact.protocol, operation: operationHash };
 		return Object.freeze({ ...artifact, operationHash, protocol });
 	};
@@ -122,8 +123,7 @@ export class CommandService extends Service {
 		return this.#now() - entry.at > REPLAYS_MS ? { state: 'expired' } : entry;
 	}
 
-	command(user, name, { commandId, input }) {
-		const operation = hash(name);
+	command(user, name, { commandId, input }, operation) {
 		const refuse = (code, message) => this.error(user, operation, code, message);
 		const artifact = commandsOf(this.contract)[name];
 		if (artifact === undefined) return this.error();
@@ -136,7 +136,7 @@ export class CommandService extends Service {
 		if (held !== undefined) {
 			const same = held.contract === this.contract && held.input === canonicalJson(input);
 			if (!same) return refuse('COMMAND_ID_REUSE');
-			return this.#recorded(user, commandId).answer?.() ?? refuse('COMMAND_EXPIRED');
+			return this.#recorded(user, commandId).answer?.(operation) ?? refuse('COMMAND_EXPIRED');
 		}
 		// Repeated in the envelope of whoever asks again.
 		const record = (state, answer) => {
@@ -147,10 +147,11 @@ export class CommandService extends Service {
 				input: canonicalJson(input),
 				at: this.#now()
 			});
-			return answer();
+			return answer(operation);
 		};
 		const { id, ...change } = input;
-		const reject = (code, message) => record('rejected', () => refuse(code, message));
+		const reject = (code, message) =>
+			record('rejected', (asked) => this.error(user, asked, code, message));
 		if (/refuse/.test(change.title)) return reject('REJECTED', 'not this one');
 		const own = /unfit: (\w+)/.exec(change.title);
 		if (own !== null) return reject(own[1], 'unfit');
@@ -158,9 +159,9 @@ export class CommandService extends Service {
 		this.write(user, table, id, change);
 		this.ran.push({ user, commandId, name, input });
 		const { incarnation, revision } = this.rows(user)[table].get(id);
-		return record('atomic', () => ({
+		return record('atomic', (asked) => ({
 			data: { [artifact.mutationField]: input },
-			...this.envelope(user, operation, {
+			...this.envelope(user, asked, {
 				commandId,
 				causationId: `cause:${commandId}`,
 				state: 'atomic',
@@ -183,6 +184,8 @@ export class CommandService extends Service {
 export class CommandWorld extends World {
 	/** Whether the answer to this request is lost, after the server did what it asks. */
 	silences = () => false;
+	/** Whether the code of the commands can be loaded. */
+	loads = () => true;
 
 	constructor() {
 		super();
@@ -197,11 +200,11 @@ export class CommandWorld extends World {
  */
 export function commandPage(
 	world,
-	{ user = world.session, offline = {}, session, random, missing } = {}
+	{ user = world.session, offline = {}, session, random, missing, build } = {}
 ) {
 	const { service } = world;
 	const { contract } = service;
-	const artifacts = commandsOf(contract);
+	const artifacts = commandsOf(contract, build);
 	const names = Object.keys(artifacts);
 	const sent = [];
 	const lost = () => {
@@ -233,7 +236,7 @@ export function commandPage(
 						protocol: { ...artifacts['todo.create'].protocol, operation: STATUS }
 					}
 				},
-				async () => ({ entries: artifacts }),
+				async () => (world.loads() ? { entries: artifacts } : lost()),
 				options
 			),
 		answer: (query, { variables }) => {
@@ -257,7 +260,8 @@ export function commandPage(
 					if (name === undefined) {
 						return Response.json(service.status(world.session, variables.commandId));
 					}
-					return Response.json(service.command(world.session, name, variables));
+					const { operationHash } = artifacts[name];
+					return Response.json(service.command(world.session, name, variables, operationHash));
 				};
 				const response = answer();
 				const silenced = world.silences(query, variables);
