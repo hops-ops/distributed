@@ -188,12 +188,11 @@ The WebGPU client loads [two gameplay GLBs](vesper/README.md) in a shared
 Zstandard download from `/mobpit-renderer/vesper/`. A short-lived worker
 uses the already compiled renderer module to expand the bundle during GPU
 startup. If the browser blocks the worker, the page expands it in small
-steps. If the bundle fails, the client requests the same two GLBs individually.
-It joins the room only after installing Vesper. If installation fails, **Retry**
-repeats the load on the same renderer. A remount reuses the imported models.
-Run `./build.sh` with
+steps. The client joins the room only after installing Vesper. If the download
+or installation fails, **Retry** repeats the load on the same renderer. A
+remount reuses the imported models. Run `./build.sh` with
 the client's Node version (22.18 or newer) to bundle the models and copy
-them and the notices to both browser hosts. New characters wear a T-shirt, jeans and
+the bundle and the notices to both browser hosts. New characters wear a T-shirt, jeans and
 sneakers. Press **U** or click **Character** to change the body, face, hair,
 colors, independent body proportions and twelve equipment slots. See the [character creator](vesper/README.md#character-creator)
 for progression and the save protocol. Names seed only the first preset.

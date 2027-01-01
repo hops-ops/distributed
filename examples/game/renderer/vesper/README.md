@@ -27,8 +27,9 @@ Images, JSON and padding stay verbatim. The build runs the actual Wasm
 decoder and compares both GLBs byte for byte before publishing. Serve
 the file as binary data without a Zstandard HTTP content encoding.
 The browser downloads about 27.0 MB once per page, 3.0 MB of it the photographed skin
-and hair of both faces and 70 kB the wear of photographed denim. The ordinary GLBs
-remain available individually for asset tools and as a recovery path.
+and hair of both faces and 70 kB the wear of photographed denim. The checked-in
+GLBs are the sources of the bundle and serve the asset tools. The build does
+not publish them.
 
 The [loader](../src/render/avatar/package.rs) yields between decompression
 steps, checks the GLB lengths and decodes distinct images through the
@@ -64,9 +65,9 @@ thickness and folds. The photograph fills the emissive slot as well, which is
 how the shader knows the skin is photographed. It then skips the beard shadow,
 the shaved scalp tint, blush, freckles and mottling, and the painted roughness.
 
-`?skin=classic` on the game page loads the painted models instead. From
-`examples/game/client`, `node tests/mobpit-skin-compare.mjs` renders both in
-the fitting room and saves a sheet of close-ups.
+From `examples/game/client`, `node tests/mobpit-skin-compare.mjs` renders the
+painted and the photographed Kael in the fitting room and saves a sheet of
+close-ups.
 
 ### Making a skin set
 

@@ -11,7 +11,6 @@ interface View extends InstrumentedView {
 	cameraState(): Float64Array;
 	aimYaw(): number;
 	aimPitch(): number;
-	setAvatars(kael: Uint8Array, lyra: Uint8Array): void;
 	restoreCamera(sample: Float64Array): void;
 	setRecordedDisplay?(width: number, height: number, density: number): void;
 	readback(): Promise<Uint8Array>;

@@ -115,7 +115,6 @@ type PitView = HabitatRenderer & PiecesView & EarthView & FaunaView & Instrument
 	firearmFlash(): boolean;
 	wardrobeCatalog(): string;
 	fittingRoom(canvas: HTMLCanvasElement, reduced: boolean): Promise<FittingRoom>;
-	setAvatars(kael: Uint8Array, lyra: Uint8Array): void;
 	observeLife(packet: string): void;
 	worldInfo(): string;
 	gardenSeeds(): string;
@@ -417,8 +416,7 @@ async function loadRenderer() {
 		const start = parseRoom(forcedZone ?? DEFAULT_ZONE);
 		if (start) terrain?.prime({ seed: PIT_WORLD.defaultSeed, x: start[0], y: start[1] });
 		const soil = capture && glue.pitStepEarth ? viewSoil(glue) : undefined;
-		// Only the bundle has photographed skins. The single GLBs are classic.
-		const prepare = params.get('skin') === 'classic' ? undefined : avatarPreparation(glue, gluePath, inputEvents.signal);
+		const prepare = avatarPreparation(glue, gluePath, inputEvents.signal);
 		const loader = () => avatarLoader(inputEvents.signal, () => activeView, prepare, cover.progress);
 		let library = deferAvatars ? undefined : loader();
 		const loadAvatars = async (view: PitView) => {
