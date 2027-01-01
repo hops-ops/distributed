@@ -42,7 +42,7 @@ pub use permissions::{read, AuthorizedReadModel, ModelPermissions, ReadModels, R
 
 #[cfg(feature = "graphql")]
 mod compile;
-#[cfg(feature = "graphql")]
+#[cfg(any(feature = "graphql", feature = "gateway"))]
 mod difference;
 #[cfg(feature = "graphql")]
 mod engine;
@@ -56,7 +56,7 @@ pub mod http;
 pub(crate) mod identity;
 #[cfg(feature = "graphql")]
 mod live_engine;
-#[cfg(feature = "graphql")]
+#[cfg(any(feature = "graphql", feature = "gateway"))]
 pub mod protocol;
 #[cfg(feature = "graphql")]
 pub(crate) mod query_protocol;
@@ -66,7 +66,7 @@ pub(crate) mod read_store;
 mod schema;
 #[cfg(feature = "graphql")]
 pub mod subscribe;
-#[cfg(feature = "graphql")]
+#[cfg(any(feature = "graphql", feature = "gateway"))]
 pub use difference::follow;
 #[cfg(all(feature = "graphql", any(feature = "sqlite", feature = "postgres")))]
 pub use engine::GraphqlTransaction;

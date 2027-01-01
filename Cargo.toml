@@ -60,7 +60,7 @@ default = []
 runtime-tokio = ["dep:tokio"]
 # Portable gateway declarations, dispatch, whole-operation GraphQL selection
 # and the delivery identity/freshness contracts; runtime adapters are separate.
-gateway = ["dep:url", "dep:async-graphql-parser"]
+gateway = ["dep:url", "dep:async-graphql-parser", "dep:async-graphql-value"]
 # Native HTTP adapter remains independent of GraphQL and SQL.
 gateway-native = ["gateway", "http", "reqwest/stream", "dep:hyper", "dep:hyper-util", "dep:tower", "tokio/io-util"]
 # workers-rs ingress and delivery contracts, without native executors.
@@ -87,13 +87,14 @@ redis-streams = ["dep:redis", "runtime-tokio"]
 # host's Durable Object storage and outbox, and the celld Queue publisher.
 cloudflare-workers = ["dep:worker"]
 otel = ["dep:opentelemetry", "dep:opentelemetry_sdk", "dep:tracing-opentelemetry"]
-graphql = ["common/graphql", "dep:async-graphql", "dep:async-graphql-axum", "dep:futures-channel", "dep:hmac", "dep:jsonwebtoken", "dep:subtle", "futures-util/sink", "http", "axum?/ws"]
+graphql = ["common/graphql", "dep:async-graphql", "dep:async-graphql-axum", "dep:async-graphql-value", "dep:futures-channel", "dep:hmac", "dep:jsonwebtoken", "dep:subtle", "futures-util/sink", "http", "axum?/ws"]
 
 [dependencies]
 async-nats = { version = "0.50", optional = true }
 async-trait = "0.1"
 async-graphql = { version = "7", optional = true }
 async-graphql-parser = { version = "7", optional = true }
+async-graphql-value = { version = "7", optional = true }
 tokio-tungstenite = { version = "0.30", optional = true }
 async-graphql-axum = { version = "7", optional = true }
 axum = { version = "0.8", optional = true }

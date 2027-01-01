@@ -180,6 +180,7 @@ name = "distributed"
 version = "0.1.0"
 dependencies = [
  "async-graphql-parser",
+ "async-graphql-value",
  "async-trait",
  "base64",
  "bitcode",

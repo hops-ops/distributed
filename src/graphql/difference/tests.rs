@@ -4,8 +4,11 @@ use proptest::prelude::*;
 use proptest::strategy::ValueTree;
 use serde_json::{json, Value as Json};
 
+use super::find::{difference, Nested};
 use super::*;
+use crate::graphql::compile::SelectionNode;
 use crate::graphql::protocol::{ProtocolTokenCodec, ProtocolTokenPurpose};
+use async_graphql::Response;
 
 /// One row of a generated result, which every read below selects alike. Ids
 /// and values come from small sets, so two results have much in common.
