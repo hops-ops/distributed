@@ -252,8 +252,8 @@ export class LiveCoordinator {
 	brings(indexKey: string, key: string, answer: ReplicaIndexMembership): boolean {
 		if (this.#inFlight.get(key)?.command) return false;
 		if (deepEqual(this.#lastOf(indexKey)?.[1].said!.get(indexKey), answer)) return false;
-		for (const [streamKey, { active, said }] of this.#lives) {
-			const membership = active ? said?.get(indexKey) : undefined;
+		for (const [streamKey, { said }] of this.#lives) {
+			const membership = said?.get(indexKey);
 			if (membership && !(membership.embedded && streamKey === key)) return true;
 		}
 		return false;
@@ -310,14 +310,15 @@ export class LiveCoordinator {
 				const isLast = fence === undefined || wrote.includes(fence);
 				const other = this.#lastOf(indexKey);
 				if (other === undefined) {
-					const left = others.get(indexKey)?.other;
+					const left = others.get(indexKey)?.left;
 					const list = lists!.get(indexKey);
 					if (isLast && left && list) this.#operations.rewrite(list, left);
 					continue;
 				}
 				const [streamKey, stream] = other;
 				if (!deepEqual(stream.said!.get(indexKey), membership)) {
-					this.#doubt(streamKey, stream, indexKey, key, membership!);
+					const left = stream.others.get(indexKey)?.left;
+					this.#doubt(streamKey, stream, indexKey, key, membership!, left);
 				}
 				if (isLast && !this.#operations.ordered(key, streamKey)) {
 					this.#restore(indexKey, stream);
@@ -330,7 +331,7 @@ export class LiveCoordinator {
 	#lastOf(indexKey: string): readonly [string, LiveEntry] | undefined {
 		let last: readonly [string, LiveEntry] | undefined;
 		for (const [key, entry] of this.#lives) {
-			const list = entry.active ? entry.lists?.get(indexKey) : undefined;
+			const list = entry.lists?.get(indexKey);
 			const other = last?.[1].lists!.get(indexKey);
 			if (
 				list !== undefined &&
@@ -355,17 +356,15 @@ export class LiveCoordinator {
 	 */
 	answered(by: string, memberships: ReplicaIndexMemberships): void {
 		for (const [key, entry] of this.#lives) {
-			if (!entry.active || entry.said === memberships) continue;
-			if (this.#operations.ordered(key, by)) continue;
+			if (entry.said === memberships || this.#operations.ordered(key, by)) continue;
 			for (const [indexKey, other] of memberships) {
 				const said = entry.said?.get(indexKey);
-				// Of a stream that has said nothing yet, the first frame may agree.
-				if (!other || (!said && entry.said !== undefined)) continue;
+				if (!other || !said) continue;
 				if (deepEqual(said, other)) {
 					entry.others.delete(indexKey);
 					this.state(key).doubts?.delete(JSON.stringify([by, indexKey]));
 				} else {
-					this.#doubt(key, entry, indexKey, by, other);
+					this.#doubt(key, entry, indexKey, by, other, other);
 				}
 			}
 		}
@@ -377,13 +376,14 @@ export class LiveCoordinator {
 		entry: LiveEntry,
 		indexKey: string,
 		by: string,
-		other: ReplicaIndexMembership
+		other: ReplicaIndexMembership,
+		left: ReplicaIndexMembership | undefined
 	): void {
 		const before = entry.said?.get(indexKey);
 		// Embedded rows of two operations do not compare.
 		if (by !== key && other.embedded && (!before || before.embedded)) return;
-		entry.others.set(indexKey, { by, other, before });
-		if (entry.said !== undefined && entry.look === undefined) {
+		entry.others.set(indexKey, { by, other, before, left });
+		if (entry.look === undefined) {
 			this.#lookAfter(LIVE_SILENCE_MS, key, entry);
 		}
 	}
@@ -427,8 +427,8 @@ export class LiveCoordinator {
 		if (!lost) return false;
 		this.restartLive(key);
 		const replacement = this.#lives.get(key);
-		for (const [indexKey, { by, other }] of entry.others) {
-			replacement?.others.set(indexKey, { by, other, before: undefined });
+		for (const [indexKey, doubt] of entry.others) {
+			replacement?.others.set(indexKey, { ...doubt, before: undefined });
 		}
 		return true;
 	}

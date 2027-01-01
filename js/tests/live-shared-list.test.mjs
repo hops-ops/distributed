@@ -46,6 +46,9 @@ const NEVER = {
 /** `done` of a row says whether the list `open` has it. */
 const OPEN = { lists: { open: ({ done }) => done !== 'yes' } };
 
+/** What a command asks for of which the client does not know the effect. */
+const COMMAND = { dependencies: ['todos'], models: [], relationships: [] };
+
 /* What the review of #664 (js/tests/request-loops-review*.test.mjs there) expects. */
 
 test('a live query shows a new row beside another query of the list that was shown later', async () => {
@@ -466,13 +469,28 @@ for (const [how, end] of Object.entries(ENDS)) {
 	});
 }
 
-test('and also if its frames bring the list no more', async () => {
-	const page = await behind();
-	page.stream = (name) => (name === 'states' ? 'failed' : 'whole');
-	page.commit(edit('1', { title: 'new' }));
-	await page.scheduler.advance(MINUTE);
-	right(page, 'titles');
-});
+for (const how of ['failed', 'invalid']) {
+	test(`and also if its frames bring the list no more: ${how}`, async () => {
+		for (const reads of [undefined, () => ['todos']]) {
+			const page = sharedLists(
+				{ titles: { ...QUERIES.titles, reads }, states: { ...QUERIES.states, reads } },
+				{ latency: (which, name) => (which === 'frame' && name === 'states' ? 200 : 10) }
+			);
+			page.rows = rows('1', '2');
+			page.show('titles');
+			page.show('states');
+			await page.scheduler.advance(SECOND);
+			const shown = [];
+			page.stream = (name) => (name === 'states' ? how : 'whole');
+			page.commit(remove('2'));
+			await page.scheduler.advance(50);
+			page.watches.titles.subscribe(() => shown.push(page.ids('titles')));
+			await page.scheduler.advance(MINUTE);
+			right(page, 'titles');
+			assert.ok(!shown.includes('1,2'));
+		}
+	});
+}
 
 test('a list has the rows of the answer that was left to a stream, once that has ended', async () => {
 	for (const end of [({ watches }) => watches.titles.destroy(), LOST]) {
@@ -483,6 +501,24 @@ test('a list has the rows of the answer that was left to a stream, once that has
 		right(page, 'states');
 		assert.equal(page.cost().requests, requests);
 	}
+});
+
+test('but not what a stream said that ended before', async () => {
+	const page = sharedLists(QUERIES, {
+		latency: (which, name) => (which === 'frame' && name === 'states' ? 200 : 10)
+	});
+	page.rows = rows('1', '2');
+	page.show('titles');
+	page.show('states');
+	page.show('dates', false);
+	await page.scheduler.advance(SECOND);
+	page.commit(remove('2'));
+	await page.scheduler.advance(50);
+	page.watches.states.destroy();
+	await flush();
+	page.watches.titles.destroy();
+	await flush();
+	right(page, 'dates');
 });
 
 test('and if none was left, the next answer writes it', async () => {
@@ -520,14 +556,39 @@ test('but not for the next user', async () => {
 });
 
 test('streams that are lost together put no rows back of each other', async () => {
-	const page = await behind();
+	const page = sharedLists(QUERIES, {
+		latency: (which, name) => (which === 'frame' && name === 'titles' ? 200 : 10)
+	});
+	page.rows = rows('1', '2');
+	page.show('titles');
+	page.show('states');
+	await page.scheduler.advance(SECOND);
+	page.commit(remove('2'));
+	await page.scheduler.advance(50);
+	right(page, 'titles', 'states');
 	const shown = [];
 	page.watches.titles.subscribe(() => shown.push(page.ids('titles')));
-	for (const stream of page.streams) LOST(page, stream);
+	// The one that says what there is first, as the socket of both closes.
+	for (const stream of [...page.streams].reverse()) LOST(page, stream);
 	await page.scheduler.advance(TEN_MINUTES);
 	right(page, 'titles', 'states');
-	assert.deepEqual([...new Set(shown)], ['1,2', '1']);
+	assert.deepEqual([...new Set(shown)], ['1']);
 	assert.equal(page.cost().streams, 4);
+});
+
+test('what a command was answered stays when a stream ends before its frame', async () => {
+	const page = sharedLists(QUERIES, { latency: { frame: 200 } });
+	page.rows = rows('1', '2');
+	page.show('titles');
+	page.show('states');
+	await page.scheduler.advance(SECOND);
+	page.commit(remove('2'));
+	page.replica.revalidate(COMMAND).catch(() => undefined);
+	await page.scheduler.advance(50);
+	right(page, 'titles');
+	page.watches.states.destroy();
+	await flush();
+	right(page, 'titles');
 });
 
 test('a stream that dies after a frame from before another one is found out', async () => {
@@ -575,9 +636,6 @@ test('the silent stream that a list is given back to is asked whether it is aliv
 	await page.scheduler.advance(6 * SECOND);
 	right(page, 'titles');
 });
-
-/** What a command asks for of which the client does not know the effect. */
-const COMMAND = { dependencies: ['todos'], models: [], relationships: [] };
 
 test('a command that asks for a list shows what it was answered, whatever the stream says', async () => {
 	const page = sharedLists(QUERIES);
@@ -627,12 +685,16 @@ test('nor if another live query has brought the lists in its rows meanwhile', as
 	page.show('all');
 	page.show('open');
 	await page.scheduler.advance(MINUTE);
+	// The stream of `open` reads when the row is gone again, so it has nothing to say.
+	page.stream = (name) => (name === 'open' ? 'silent' : 'whole');
 	page.commit(add('3'));
 	page.replica.revalidate(COMMAND).catch(() => undefined);
-	page.streams.find(({ name }) => name === 'open').waking = true;
 	await page.scheduler.advance(15);
 	page.commit(edit('3', { done: 'yes' }));
-	await page.scheduler.advance(MINUTE);
+	await page.scheduler.advance(150);
+	assert.equal(page.ids('open'), '1,2,3');
+	page.stream = () => 'whole';
+	await page.scheduler.advance(6 * SECOND);
 	right(page, 'all', 'open');
 });
 

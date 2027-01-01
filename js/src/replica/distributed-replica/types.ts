@@ -59,6 +59,8 @@ export type LiveEntry = {
 			readonly other: ReplicaIndexMembership;
 			/** What its stream had said; nothing before the first frame. */
 			readonly before: ReplicaIndexMembership | null | undefined;
+			/** The last one that came after what its stream said. */
+			readonly left: ReplicaIndexMembership | undefined;
 		}
 	>;
 	/** Pending look at whether its stream has said the same meanwhile. */
