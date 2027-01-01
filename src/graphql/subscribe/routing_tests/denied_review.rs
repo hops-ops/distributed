@@ -10,6 +10,8 @@ use crate::graphql::live_engine::{Condition, RowRead, Scan};
 
 #[path = "denied_taken.rs"]
 mod taken;
+#[path = "denied_unwoken.rs"]
+mod unwoken;
 
 type Log = Arc<Mutex<Vec<(u128, Value)>>>;
 

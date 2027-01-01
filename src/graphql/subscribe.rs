@@ -60,7 +60,7 @@ use tokio::time::{sleep_until, Instant};
 
 use crate::read_model::ReadModelChange;
 
-use super::compile::{BindValue, QueryPlan, SelectionNode, SqlPlan};
+use super::compile::{BindValue, QueryPlan, SelectionNode, SqlPlan, MOST_READ_FROM};
 use super::engine::EngineInner;
 use super::execute::{execute_plans, ExecuteError, Executed, ProtocolRead};
 use super::external_roots::{ExternalKey, ExternalRead};
@@ -101,13 +101,11 @@ const TICK_INTERVAL: Duration = Duration::from_millis(102);
 /// costs one execution per interval and no frame waits longer than it.
 const ROUTED_INTERVAL: Duration = Duration::from_millis(25);
 
-/// The most plans one statement executes, and the most binds, bytes of SQL and
-/// [`SqlPlan::reads_from`] it may come to. SQLite refuses 32,767 binds, and a
-/// `WITH` after 1,000 of what it reads from; PostgreSQL 65,536 binds.
+/// The most plans one statement executes, and the most binds and bytes of SQL it
+/// may come to. SQLite refuses 32,767 binds and PostgreSQL 65,536.
 const MOST_TOGETHER: usize = 32;
 const MOST_BINDS_TOGETHER: usize = 16_384;
 const MOST_SQL_TOGETHER: usize = 256 << 10;
-const MOST_READ_TOGETHER: usize = 900;
 
 /// Wakes a producer that waits for a change.
 type Wake = oneshot::Sender<()>;
@@ -859,7 +857,7 @@ fn most_together(sql: usize, binds: usize, from: usize) -> usize {
     MOST_TOGETHER
         .min(MOST_SQL_TOGETHER / sql.max(1))
         .min(MOST_BINDS_TOGETHER / binds.max(1))
-        .min(MOST_READ_TOGETHER / from.max(1))
+        .min(MOST_READ_FROM / from.max(1))
 }
 
 impl PlanRead {

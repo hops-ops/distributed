@@ -36,4 +36,4 @@ pub(crate) use binds::parse_claim;
 #[cfg(test)]
 pub(crate) use evidence::ScannedRow;
 pub(crate) use evidence::{ExtractedQueryEvidence, QueryResponsePathSegment, Scanned};
-pub(crate) use projection::cell_row_matches;
+pub(crate) use projection::{cell_row_matches, MOST_READ_FROM};

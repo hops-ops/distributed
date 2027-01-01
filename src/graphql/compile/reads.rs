@@ -5,9 +5,10 @@
 //! (`crate::graphql::live_engine`). Each object carries its row's key and the
 //! columns other scans link to. The rows that decide the result without being
 //! in it come beside it, a list for each scan that has them: the join table's
-//! rows of a many-to-many relationship, the rows of a count, and the rows a
-//! relationship condition looks for, whichever row they are related to. A row
-//! then meets the condition exactly when it links to one of them.
+//! rows of a many-to-many relationship, the rows of a count, those that a page
+//! with an `offset` comes after, and the rows a relationship condition looks for,
+//! whichever row they are related to. A row then meets the condition exactly when
+//! it links to one of them.
 //!
 //! # What the lists may cost
 //!
@@ -34,7 +35,7 @@ use super::evidence::{
 };
 use super::filter::compile_filter_expr;
 use super::projection::key_expr;
-use super::scan::{hops, Hop};
+use super::scan::{hops, Hop, ScanLink};
 use super::CompileError;
 
 /// Lists one statement returns beside its result at most.
@@ -67,6 +68,9 @@ struct Opened<'a> {
     columns: Vec<String>,
     /// Where the result shows the rows. `None`: in a list beside it.
     place: Option<Place>,
+    /// The scan has the rows that the root list skips: how they are ordered, and
+    /// how many they are at most.
+    skipped: Option<(String, u64)>,
 }
 
 struct Place {
@@ -109,6 +113,7 @@ impl<'a> Reads<'a> {
             schema,
             columns: columns.unwrap_or_default(),
             place,
+            skipped: None,
         });
         self.opened.len() - 1
     }
@@ -352,6 +357,33 @@ impl<'a> Reads<'a> {
         Ok(Some(scan))
     }
 
+    /// Hold the rows that a page of those that meet `condition` skips: of the root
+    /// the first `offset`, as `order` puts the rows of an alias; below another row
+    /// all that are tied to it.
+    pub(super) fn hold_skipped(
+        &mut self,
+        schema: &'a TableSchema,
+        condition: Condition,
+        link: &ScanLink,
+        offset: u64,
+        order: impl FnOnce(&str) -> Result<String, CompileError>,
+    ) -> Result<(), CompileError> {
+        if !self.routed {
+            return Ok(());
+        }
+        if !link.on.is_empty() {
+            return self.hold(schema, condition, link.linked.clone()).map(drop);
+        }
+        if !self.has_room(1) {
+            self.related(schema, &condition)?;
+            self.any_row_of(&schema.table_name);
+            return Ok(());
+        }
+        let scan = self.open_at(schema, None);
+        self.opened[scan].skipped = Some((order(&alias(scan))?, offset));
+        self.route(scan, condition, None)
+    }
+
     /// Whether `more` lists fit beside the result.
     fn has_room(&self, more: usize) -> bool {
         let beside = self.opened.iter().filter(|scan| scan.place.is_none());
@@ -522,7 +554,7 @@ impl<'a> Reads<'a> {
                 session,
                 schema,
                 filter,
-                &alias(scan),
+                &alias(scan.id),
                 binds,
                 &mut tables,
                 0,
@@ -534,7 +566,9 @@ impl<'a> Reads<'a> {
         let mut met = Vec::new();
         let mut rows = Vec::new();
         let mut limit = limit;
-        if last.within.is_some() {
+        let skipped = self.opened[last.id].skipped.as_ref();
+        let (order, most) = skipped.map_or(("", u64::MAX), |(order, most)| (order, *most));
+        if last.within.is_some() || skipped.is_some() {
             rows.push(compile(last, &whole(last))?);
         } else {
             limit = limit.min(MAX_SOUGHT_ROWS);
@@ -550,7 +584,7 @@ impl<'a> Reads<'a> {
             }
             rows.push(compile(last, &found)?);
         }
-        let mut from = format!("\"{}\" {}", last.schema.table_name, alias(last));
+        let mut from = format!("\"{}\" {}", last.schema.table_name, alias(last.id));
         for pair in chain.windows(2).rev() {
             let [scan, on] = pair else { continue };
             let equal = self.tied(scan, on);
@@ -567,13 +601,15 @@ impl<'a> Reads<'a> {
                 met.extend(equal.iter().map(|(ours, _)| format!("{ours} IS NOT NULL")));
                 "LEFT JOIN"
             };
-            let (table, alias) = (&scan.schema.table_name, alias(scan));
+            let (table, alias) = (&scan.schema.table_name, alias(scan.id));
             from = format!("{from} {join} \"{table}\" {alias} ON {on}");
         }
         self.tables = tables;
         if let Some(link) = &last.within {
             let ours = link.columns.iter();
-            let ours: Vec<_> = ours.map(|c| format!("{}.\"{c}\"", alias(last))).collect();
+            let ours: Vec<_> = ours
+                .map(|c| format!("{}.\"{c}\"", alias(last.id)))
+                .collect();
             let shown = self.shown(&self.read.sources[link.source])?;
             rows.push(format!("({}) IN ({shown})", ours.join(", ")));
         }
@@ -582,7 +618,7 @@ impl<'a> Reads<'a> {
             .columns
             .iter()
             .filter_map(|name| scan.schema.columns.iter().find(|c| c.column_name == *name))
-            .map(|column| key_expr(self.inner.dialect, &alias(scan), column))
+            .map(|column| key_expr(self.inner.dialect, &alias(scan.id), column))
             .collect();
         let row = match ops.json_cast_fn {
             None => "r".to_string(),
@@ -595,20 +631,20 @@ impl<'a> Reads<'a> {
             (format!(", ({met}) AS met"), " FILTER (WHERE met)")
         };
         let set = format!(
-            "(SELECT CASE WHEN count(*) <= {limit} THEN coalesce({}({row}){only}, {}) END FROM (SELECT {}({}) AS r{flag} FROM {from} WHERE {} LIMIT {}) held)",
+            "(SELECT CASE WHEN count(*) <= {limit} THEN coalesce({}({row}){only}, {}) END FROM (SELECT {}({}) AS r{flag} FROM {from} WHERE {} {order} LIMIT {}) held)",
             ops.json_agg,
             ops.empty_array,
             ops.build_array,
             columns.join(", "),
             rows.join(" AND "),
-            limit + 1
+            most.min(limit as u64 + 1)
         );
         Ok(ops.nested_json(set))
     }
 
     /// The columns that tie a row of `scan` to one of `on`, pair by pair.
     fn tied(&self, scan: &Scan, on: &Scan) -> Vec<(String, String)> {
-        let column = |scan: &Scan, column: &String| format!("{}.\"{column}\"", alias(scan));
+        let column = |scan: &Scan, column: &String| format!("{}.\"{column}\"", alias(scan.id));
         let Some(link) = &scan.within else {
             return Vec::new();
         };
@@ -697,8 +733,8 @@ impl<'a> Reads<'a> {
 }
 
 /// A scan's alias in the lists beside the result.
-fn alias(scan: &Scan) -> String {
-    format!("s{}", scan.id)
+fn alias(scan: usize) -> String {
+    format!("s{scan}")
 }
 
 /// The response keys that lead from the object at `outer` to the one at

@@ -24,6 +24,10 @@ use super::relationship::{compile_relationship_aggregate_subquery, compile_relat
 use super::scan::{value_as_u64, ModelScan, ScanLink};
 use super::CompileError;
 
+/// The most that one statement may come to of [`SqlPlan::reads_from`]. SQLite
+/// refuses a `WITH` after 1,000.
+pub(crate) const MOST_READ_FROM: usize = 900;
+
 #[derive(Clone, Debug)]
 pub struct SqlPlan {
     /// Shared with every execution, so running the plan copies no SQL.
@@ -390,7 +394,7 @@ pub fn compile_root(
         let (alone, _) = compile_statement(scan, kind, selection, false)?;
         query = Some(alone).filter(|query| query.sql != plan.sql);
     }
-    let Some(rows) = rows else {
+    let Some(rows) = rows.filter(|_| plan.reads_from <= MOST_READ_FROM) else {
         return Ok(query.unwrap_or(plan));
     };
     if let Some(query) = &query {
@@ -611,11 +615,13 @@ pub(super) fn compile_page<'a>(
         path_prefix,
         depth,
     )?;
-    let rows = scan.visible_rows(alias, link, condition, binds, reads, depth)?;
     if page_offset(args) > 0 {
-        // A row before the page shifts it by leaving, and is not held.
-        reads.any_row_of(&scan.schema.table_name);
+        // A row before the page shifts it by leaving.
+        let order = |alias: &str| scan.order_by(args.get("order_by"), alias);
+        let (skipped, offset) = (condition.clone(), page_offset(args));
+        reads.hold_skipped(scan.schema, skipped, link, offset, order)?;
     }
+    let rows = scan.visible_rows(alias, link, condition, binds, reads, depth)?;
     let limit = scan.limit(args.get("limit"));
     binds.push(BindValue::I64(i64::try_from(limit).unwrap_or(i64::MAX)));
     let limit_ph = placeholder(dialect, binds.len());
