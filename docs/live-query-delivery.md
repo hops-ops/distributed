@@ -486,7 +486,8 @@ the same members in it, whatever fields they select:
 - An answer completes rows, and leaves the members of each relationship that the last
   frame of an open subscription had, also if the page asked with `refresh()`. A row that
   is new in the answer is kept, and shown when a frame has it. An answer writes the other
-  relationships, and makes one good again that was stale or that failed.
+  relationships, and makes one good again that was stale or that failed. One that has the
+  same members already is as good as before if a field of the answer failed.
 - An answer does not write a relationship that was written after it was asked for. If
   its query still lacks something, it is asked for once more.
 

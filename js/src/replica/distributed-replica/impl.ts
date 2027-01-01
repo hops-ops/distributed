@@ -113,7 +113,6 @@ import type {
 import {
 	compareRecordClock,
 	compareSnapshotToOperationState,
-	deepEqual,
 	isComparableHandoffDisposition,
 	protocolInvalid,
 	modelFromRecordKey,
@@ -121,6 +120,7 @@ import {
 } from './clocks.js';
 import {
 	assertWriteSource,
+	hasMembers,
 	indexKeyFromTarget,
 	indexMaintenanceSnapshot,
 	indexSemanticLayer,
@@ -1031,16 +1031,21 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 		/*
 		 * Nothing tells whether an answer or the last frame of a stream is the newer
 		 * one. The stream says what changes after its frame, so an index that it
-		 * brings is left to it (docs/live-query-delivery.md).
+		 * brings is left to it (docs/live-query-delivery.md). So is one that has the
+		 * same rows: an answer of which a field failed does not make it worse.
 		 */
 		const kept = new Map<string, CacheIndex>();
 		if (source !== 'live') {
 			this.#engine.readConfirmed((reader) => {
 				for (const indexKey of shared.unordered) {
-					const index = this.#live.brings(indexKey, key)
-						? reader.index(indexKey)
-						: undefined;
-					if (index !== undefined) kept.set(indexKey, index);
+					const index = reader.index(indexKey);
+					if (
+						index !== undefined &&
+						(this.#live.brings(indexKey, key) ||
+							hasMembers(index, memberships.get(indexKey)))
+					) {
+						kept.set(indexKey, index);
+					}
 				}
 			});
 		}
@@ -1196,12 +1201,7 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 			writeIndexes &&
 			!overtaken &&
 			!summary.partial &&
-			[...kept].every(([indexKey, { records, metadata }]) =>
-				deepEqual(memberships.get(indexKey), {
-					records,
-					nullValue: metadata?.nullValue === true
-				})
-			)
+			[...kept].every(([indexKey, index]) => hasMembers(index, memberships.get(indexKey)))
 		) {
 			this.#offline?.answered(key);
 		}

@@ -501,6 +501,14 @@ export function indexSemanticLayer(
 	});
 }
 
+/** Whether an index has the rows that a result says, and no other ones. */
+export function hasMembers(
+	{ records, metadata }: CacheIndex,
+	said: ReplicaIndexMembership | null | undefined
+): boolean {
+	return deepEqual(said, { records, nullValue: metadata?.nullValue === true });
+}
+
 /**
  * A writer for an answer that takes the rows of the `kept` indexes from what is
  * there, as open streams said it. An answer without such an index changes nothing

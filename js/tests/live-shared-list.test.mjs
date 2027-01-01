@@ -657,6 +657,29 @@ test('an answer that fails takes no rows away that a stream brings, and is asked
 	assert.equal(page.cost().requests, 4, 'two first ones, the refresh, and `done` of row 3');
 });
 
+test('a query that always fails in part does not ask without end for another one of its list', async () => {
+	// Until a stream says something, and for queries that have none.
+	for (const live of [true, false]) {
+		const page = sharedLists(QUERIES);
+		page.rows = rows('1', '2');
+		page.stream = () => 'silent';
+		page.http = (name) => (name === 'states' ? 'partly' : 'whole');
+		page.show('titles', live);
+		page.show('states', live);
+		await page.scheduler.advance(MINUTE);
+		right(page, 'titles');
+		assert.equal(page.requests.length, 2);
+		// A new row in its answer is shown in both.
+		page.commit(add('3'));
+		void page.watches.states.refresh();
+		await page.scheduler.advance(TEN_MINUTES);
+		right(page, 'titles');
+		assert.equal(page.ids('states'), '2,3', 'of row 1 it has no `done`');
+		// The refresh, and for the new row each query once.
+		assert.equal(page.requests.length, 5);
+	}
+});
+
 test('a stored copy is not dated by an answer of which it does not have the rows', async () => {
 	const world = new World();
 	const { service } = world;
