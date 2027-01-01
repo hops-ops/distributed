@@ -435,6 +435,26 @@ replay free: it reads the recorded answer and commits nothing, not even an
 alarm. A rejection writes its answer once. Only a commit that writes outbox
 or alarm rows arms the cell's alarm.
 
+#### Naming the session a command is for
+
+A GraphQL client cannot know whose session its request arrives in: a browser adds
+the cookie by itself, and another tab may have signed somebody else in. So a request
+may name the session it was prepared for, by the `cacheScope` of any answer of it, in
+the same place as in the answer:
+
+```json
+{ "extensions": { "distributed": { "cacheScope": "v1.cache-scope.…" } } }
+```
+
+The scope covers the user, their roles, the client surface and the schema. If the
+session that arrives has another one the engine refuses the request with the code
+`SESSION_CHANGED` (HTTP status 200, as every GraphQL error). It does so before any
+resolver runs, so the command neither runs nor is its recorded answer repeated, and
+its ID stays as it was. The answer carries the `extensions.distributed` of the session
+that did arrive. A value that is no scope is refused too. A request that names none is
+executed in the session it arrives in. The TypeScript client names it with every
+command.
+
 Internal (5xx) errors are **masked** before being returned to clients — the
 response body carries a generic `"internal error"` so SQL text, driver
 detail, or internal paths never leak. The original error is logged

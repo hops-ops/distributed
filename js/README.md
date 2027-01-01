@@ -1534,6 +1534,12 @@ payload without a safely comparable index vector may render, but it cannot
 advance index clocks/vectors, observations, live resume, or optimistic
 confirmation. Independently valid record clocks remain usable.
 
+Every command names the cache scope it was prepared under
+(`extensions.distributed.cacheScope` of the request). A server that receives it in
+another session, for the cookie is another user's by now, refuses it with
+`SESSION_CHANGED` before it runs. The call then rejects with
+`REPLICA_COMMAND_SCOPE_INVALIDATED`, and its prediction is removed.
+
 OIDC credentials authorize transport requests; decoded client claims never
 create cache authority, and neither does a stored [offline copy](#offline-use).
 GraphQL remains the API and command proxy layer, while the service's SQL read

@@ -86,7 +86,7 @@ struct LiveResumeTokenMaterial<'a> {
 /// codec issue identical query and live tokens.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct TokenScope {
-    cache_scope: OpaqueProtocolToken,
+    pub(crate) cache_scope: OpaqueProtocolToken,
     schema_hash: String,
 }
 

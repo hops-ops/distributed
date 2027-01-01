@@ -191,7 +191,8 @@ pub async fn graphql_for_application(
     .await
 }
 
-async fn graphql_request(
+/// Post a whole GraphQL request, extensions included.
+pub async fn graphql_request(
     base: &str,
     body: Value,
     user_id: &str,

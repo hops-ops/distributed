@@ -27,11 +27,41 @@ impl ProtocolPreparationError {
 }
 
 pub(super) fn bad_request(message: &'static str) -> Response {
+    refusal("BAD_REQUEST", message)
+}
+
+fn refusal(code: &'static str, message: &'static str) -> Response {
     let mut error = ServerError::new(message, None);
     let mut extensions = async_graphql::ErrorExtensionValues::default();
-    extensions.set("code", "BAD_REQUEST");
+    extensions.set("code", code);
     error.extensions = Some(extensions);
     Response::from_errors(vec![error])
+}
+
+/// Whether the request was prepared in another session than it arrives in.
+///
+/// A client cannot know whose session that is, for a browser adds its cookie by
+/// itself. So it may say which one it means, by the `cacheScope` it has from an
+/// answer, in the same place: `extensions.distributed.cacheScope`. The scope
+/// covers the user, their roles and the surface. One that does not read as a
+/// scope is no session's.
+fn is_for_another_session(
+    request: &Request,
+    accumulator: Option<&ProtocolResponseAccumulator>,
+) -> bool {
+    use async_graphql::Value;
+
+    let Some(Value::Object(distributed)) = request.extensions.get("distributed") else {
+        return false;
+    };
+    let Some(expected) = distributed.get("cacheScope") else {
+        return false;
+    };
+    let arrived = accumulator.and_then(|accumulator| accumulator.token_scope().ok());
+    !matches!(
+        (expected, arrived),
+        (Value::String(expected), Some(arrived)) if arrived.cache_scope.as_str() == expected
+    )
 }
 
 pub(super) enum Mode {
@@ -281,6 +311,15 @@ impl GraphqlEngine {
         let accumulator = self
             .protocol_accumulator(&authority, session, &request)
             .map_err(ProtocolPreparationError::into_response)?;
+        if is_for_another_session(&request, accumulator.as_ref()) {
+            // Before any resolver, so a command neither runs nor is repeated. The
+            // envelope tells the client whose session it is now.
+            let refusal = refusal(
+                "SESSION_CHANGED",
+                "the request was prepared in another session, and nothing was executed",
+            );
+            return Err(attach_protocol_response(refusal, accumulator.as_ref()));
+        }
         if let Some(accumulator) = &accumulator {
             let opened = if stream {
                 accumulator.begin_stream().map_err(drop)

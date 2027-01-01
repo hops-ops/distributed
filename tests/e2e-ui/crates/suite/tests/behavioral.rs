@@ -14,8 +14,9 @@ use e2e_service::{
 };
 use e2e_suite::{
     assert_http_commands_disabled, cases, graphql, graphql_for_application, graphql_raw,
-    new_command_id, offline_bearer, offline_oidc_identity, todos_archive, todos_complete,
-    todos_create, todos_force_archive, todos_purge, todos_rename, todos_reopen, wait_ready,
+    graphql_request, new_command_id, offline_bearer, offline_oidc_identity, todos_archive,
+    todos_complete, todos_create, todos_force_archive, todos_purge, todos_rename, todos_reopen,
+    wait_ready,
 };
 
 async fn ensure_target() -> String {
@@ -222,6 +223,72 @@ async fn t1a_application_surface_returns_actual_todo_upsert_and_causal_obligatio
         command["expects"].as_array().map(Vec::len),
         Some(1),
         "client confirmation must expose the same finite obligation: {response}"
+    );
+}
+
+/// An Eventual command that was prepared in the session of another user neither runs
+/// nor has its recorded answer repeated.
+#[tokio::test]
+async fn t1b_an_eventual_command_for_another_session_is_refused() {
+    let base = ensure_target().await;
+    let tid = id("tsession");
+    let command_id = new_command_id();
+    let create = |scope: &serde_json::Value| {
+        serde_json::json!({
+            "query": format!(
+                r#"mutation {{
+                  todos_create(commandId: "{command_id}", input: {{
+                    todo_id: "{tid}", title: "Of alice"
+                  }}) {{ todo_id owner_id }}
+                }}"#
+            ),
+            "extensions": { "distributed": { "cacheScope": scope } }
+        })
+    };
+    let scope = async |user: &str| {
+        let todos = serde_json::json!({ "query": "{ todos { todo_id } }" });
+        let answer = graphql_request(&base, todos, user, "user").await.unwrap();
+        answer["extensions"]["distributed"]["cacheScope"].clone()
+    };
+    let (alice, bob) = (scope("alice").await, scope("bob").await);
+
+    let refused = graphql_request(&base, create(&alice), "bob", "user")
+        .await
+        .unwrap();
+    assert_eq!(
+        refused["errors"][0]["extensions"]["code"], "SESSION_CHANGED",
+        "{refused}"
+    );
+    assert_eq!(refused["extensions"]["distributed"]["cacheScope"], bob);
+
+    let ran = graphql_request(&base, create(&alice), "alice", "user")
+        .await
+        .unwrap();
+    assert_eq!(ran["data"]["todos_create"]["owner_id"], "alice", "{ran}");
+    let receipt = &ran["extensions"]["distributed"]["command"];
+    assert_eq!(receipt["consistency"], "eventual", "{ran}");
+
+    for (scope, user) in [(&alice, "bob"), (&bob, "alice")] {
+        let refused = graphql_request(&base, create(scope), user, "user")
+            .await
+            .unwrap();
+        assert_eq!(
+            refused["errors"][0]["extensions"]["code"], "SESSION_CHANGED",
+            "{refused}"
+        );
+        assert!(
+            refused["extensions"]["distributed"]
+                .get("command")
+                .is_none(),
+            "{refused}"
+        );
+    }
+    let replay = graphql_request(&base, create(&alice), "alice", "user")
+        .await
+        .unwrap();
+    assert_eq!(
+        &replay["extensions"]["distributed"]["command"]["causationId"],
+        &receipt["causationId"]
     );
 }
 

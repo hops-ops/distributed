@@ -565,6 +565,101 @@ async fn check_client_contract(mode: GatewayMode) {
     assert_eq!(matched["data"]["todo_create"]["id"], "todo-1", "{matched}");
 }
 
+/// A command says in which session it was prepared, and one that arrives in another
+/// is refused before the ledger runs it, or repeats what it has.
+#[tokio::test]
+async fn a_command_for_another_session_is_neither_run_nor_repeated() {
+    check_expected_session(GatewayMode::Direct).await;
+    #[cfg(feature = "gateway-graphql-native")]
+    {
+        check_expected_session(GatewayMode::Embedded).await;
+        check_expected_session(GatewayMode::Remote).await;
+    }
+}
+
+async fn check_expected_session(mode: GatewayMode) {
+    let service = causal_service();
+    let (keys, builder) = causal_engine(&service);
+    let engine = builder.build().unwrap();
+    let server = spawn_server_mode(Arc::new(service.try_with_graphql(engine).unwrap()), mode).await;
+    let ada = keys.token("subject-a", "writer");
+    let command = |scope: Option<&Value>| {
+        let mut extensions = json!({ "distributed": {} });
+        if let Some(scope) = scope {
+            extensions["distributed"]["cacheScope"] = scope.clone();
+        }
+        json!({
+            "query": MUTATION,
+            "variables": { "commandId": TARGET_COMMAND_ID },
+            "extensions": extensions,
+        })
+    };
+    let state = async |token: &str| {
+        let (status, _) = assert_http_ws_status_pair(&server, token, TARGET_COMMAND_ID).await;
+        let scope = distributed_envelope(&status)["cacheScope"].clone();
+        (status["data"]["commandStatus"]["state"].clone(), scope)
+    };
+    let answers = async |token: &str, scope: Option<&Value>| {
+        let http = reqwest::Client::new()
+            .post(&server.http_url)
+            .bearer_auth(token)
+            .json(&command(scope));
+        let http: Value = http.send().await.unwrap().json().await.unwrap();
+        [
+            http,
+            ws_operation(&server, bearer_init(token), command(scope)).await,
+        ]
+    };
+    let (_, scope) = state(&ada).await;
+    let refused = |answers: [Value; 2], arrived: &Value| {
+        for answer in answers {
+            assert_eq!(
+                answer["errors"][0]["extensions"]["code"], "SESSION_CHANGED",
+                "{answer}"
+            );
+            assert!(answer["data"].is_null());
+            // Whose session it is now.
+            assert_eq!(&distributed_envelope(&answer)["cacheScope"], arrived);
+            assert!(distributed_envelope(&answer).get("command").is_none());
+        }
+    };
+
+    // Another user, the same one of another tenant, and the same one in another role.
+    for other in [
+        keys.token("subject-b", "writer"),
+        keys.token_for_tenant("subject-a", "writer", "tenant-b"),
+        keys.token("subject-a", "reader"),
+    ] {
+        let (_, arrived) = state(&other).await;
+        refused(answers(&other, Some(&scope)).await, &arrived);
+        assert_eq!(state(&other).await.0, "unknown", "nothing was recorded");
+    }
+    for no_scope in [Value::Null, json!(1), json!("")] {
+        refused(answers(&ada, Some(&no_scope)).await, &scope);
+    }
+    assert_eq!(state(&ada).await.0, "unknown");
+
+    // In its own session it runs, once, whether it says which one that is or not.
+    for answer in answers(&ada, Some(&scope))
+        .await
+        .into_iter()
+        .chain(answers(&ada, None).await)
+    {
+        assert_eq!(answer["data"]["todo_create"]["id"], "todo-1", "{answer}");
+    }
+    assert_eq!(state(&ada).await.0, "succeeded");
+
+    // Nor is the recorded answer repeated to a session it was not asked for.
+    let bob = keys.token("subject-b", "writer");
+    let (_, other) = state(&bob).await;
+    refused(answers(&ada, Some(&other)).await, &scope);
+    refused(answers(&bob, Some(&scope)).await, &other);
+    // One that does not say which session it means runs in the one it arrives in.
+    for answer in answers(&bob, None).await {
+        assert_eq!(answer["data"]["todo_create"]["id"], "todo-1", "{answer}");
+    }
+}
+
 async fn exercise_causal_transport(mode: GatewayMode) {
     let service = causal_service();
     let (keys, builder) = causal_engine(&service);
