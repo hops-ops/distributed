@@ -14,7 +14,7 @@ fn another(text: &str, number: usize) -> &'static str {
 
 /// Every shape of a page, for a role that reads the posts it owns and all that is
 /// below them.
-const SHAPES: [&str; 9] = [
+const SHAPES: [&str; 10] = [
     "{ posts { title } }",
     "{ posts(offset: 1) { title } }",
     "{ posts(offset: 1, limit: 1) { title comments { body } } }",
@@ -23,6 +23,7 @@ const SHAPES: [&str; 9] = [
     r#"{ posts(offset: 1, where: { title: { _ilike: "%i%" } }) { title } }"#,
     "{ posts { comments(offset: 1) { body } } }",
     "{ posts(offset: 1) { comments(offset: 1, limit: 1) { body } } }",
+    "{ posts { comments(offset: 1, order_by: [{ comment_id: desc }]) { body } } }",
     "{ posts { title comments_aggregate { aggregate { count } } } }",
 ];
 
@@ -32,7 +33,9 @@ fn of_two() -> Vec<TableMutation> {
     for (owner, posts) in [("ann", ["a1", "a2", "a3"]), ("ben", ["A0", "a22", "b1"])] {
         for id in posts {
             rows.push(post(id, owner, &format!("title of {id}")));
-            rows.extend([1, 2].map(|number| comment(&format!("{id}{number}"), id, "first")));
+            rows.extend(
+                [1, 2].map(|number| comment(&format!("{id}{number}"), id, &number.to_string())),
+            );
         }
     }
     rows
@@ -83,6 +86,36 @@ async fn a_read_does_not_execute_for_a_row_that_its_policy_denies() {
             scene.commit(vec![post("a1", owner, whose)]);
             tokio::time::sleep(DEBOUNCE * 2).await;
             assert_eq!(executions(&log), 1, "{selection}: {whose}");
+        }
+    }
+}
+
+/// Every row of Ann's goes and comes back: one before a page, on it and after it.
+#[tokio::test(start_paused = true)]
+async fn a_read_shows_its_page_whichever_of_its_rows_go() {
+    let ids = ["a1", "a2", "a3"];
+    let posts = ids.map(|id| [post(id, "ben", "a title"), post(id, "ann", "its title")]);
+    let comments = ids.iter().flat_map(|id| {
+        ["1", "2"].map(|number| {
+            let key = format!("{id}{number}");
+            let gone = delete_row::<Comment>(&[("comment_id", &key)]);
+            [gone, comment(&key, id, "again")]
+        })
+    });
+    let changes: Vec<_> = posts.into_iter().chain(comments).flatten().collect();
+    for selection in SHAPES {
+        let scene = Scene::new(of_two());
+        let (work, log) = logged(&scene, "blogger", selection);
+        let mut ann = scene.follow("ann", work);
+        let mut shown = ann.next().await.unwrap().unwrap();
+        let read = scene.database.compile("blogger", "ann", selection);
+        for change in &changes {
+            scene.commit(vec![change.clone()]);
+            tokio::time::sleep(DEBOUNCE * 2).await;
+            let last = lock(&log).drain(..).last();
+            shown = last.map_or(shown, |(_, shown)| shown);
+            let now = scene.database.answer(&read.read);
+            assert_eq!(shown, now, "{selection}: {change:?}");
         }
     }
 }

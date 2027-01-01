@@ -263,7 +263,7 @@ can find out that such a row was written, for
 - a policy that asks that a related row is *not* there;
 - a row of a membership or join table that names the reader, or something they
   see, but leads to nothing that they may see;
-- a table whose key is neither text nor an integer, a scan past its
+- a table whose key is neither text nor an integer, a read or a scan past its
   [budget](#which-commits-execute-a-live-read), and a `resumable` read: each
   commit to the tables wakes them;
 - a commit that does not say which rows it wrote, such as a rebuild. Nor is it
