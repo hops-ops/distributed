@@ -214,3 +214,27 @@ for (const what of ['rights change', 'token is renewed']) {
 		}
 	);
 }
+
+/*
+ * I6. Until the preparations of an earlier round have ended nothing is prepared, not even
+ * what is not kept and is on another row, and that of the first one waits for the disk.
+ */
+test(
+	'a command that is not kept does not wait for a disk that does not answer because its user\'s token was renewed',
+	finding('I6: a command that is not kept, on another row, waits 30 seconds for the disk'),
+	async () => {
+		const world = new CommandWorld();
+		const page = commandPage(world, { user: 'ada' });
+		page.render('tasks');
+		await world.advance(SAVED);
+		page.tab.told = () => false;
+		page.issue('todo.rename', { id: '1', title: 'given to the disk' });
+		await turns(3);
+		page.client.invalidateAuthorization();
+		void page.refresh('tasks').catch(() => undefined);
+		await turns(12);
+		page.issue('secret.write', { id: '2', title: 'not for the disk' });
+		await world.advance(5_000);
+		assert.deepEqual(ran(world, '2'), ['not for the disk']);
+	}
+);
