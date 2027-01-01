@@ -65,6 +65,9 @@ pub struct Generator {
     third: Purpose,
     /// Whether teams are text in this application, or numbers.
     named_teams: bool,
+    /// Only keys of text. An answer carries no revision of a row with a whole
+    /// number in its key, which is a `BigInt` in GraphQL.
+    pub text_keys: bool,
 }
 
 const WORDS: [&str; 12] = [
@@ -126,6 +129,7 @@ impl Generator {
             nonce: 0,
             third: Purpose::State,
             named_teams: false,
+            text_keys: false,
         }
     }
 
@@ -233,6 +237,7 @@ impl Generator {
 
     fn key_column(&mut self, table: usize, name: &str) -> Column {
         let ty = match self.rng.gen_range(0..10) {
+            _ if self.text_keys => Ty::Text,
             0..=4 => Ty::Text,
             5..=7 => Ty::Int,
             _ => Ty::Uint,

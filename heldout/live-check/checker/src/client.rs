@@ -159,6 +159,8 @@ pub struct Held {
     pub differences: u64,
     /// Rows that differences changed in place.
     pub patched: u64,
+    /// The live mode of the last frame, if it named one.
+    pub mode: Option<String>,
 }
 
 impl Held {
@@ -167,6 +169,7 @@ impl Held {
     pub fn take(&mut self, payload: &Value, asked: bool) -> Result<(), String> {
         self.frames += 1;
         let envelope = &payload["extensions"]["distributed"];
+        self.mode = envelope["live"]["mode"].as_str().map(str::to_owned);
         let Some(difference) = envelope.get("difference") else {
             if asked {
                 let number = envelope["live"]["frame"].as_u64();

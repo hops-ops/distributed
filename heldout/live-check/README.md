@@ -30,6 +30,8 @@ users, queries and commits. What a burst is coalesced into depends on timing.
 | `--database postgres --container NAME` | a database per seed in that container of `postgres:18` (password `postgres`), which is reached at its own address |
 | `--commits N`, `--seeds N`, `--strict yes` | how much, and whether to stop at the first finding |
 | `--patience S`, `--quiet MS` | how long a subscriber may take (20 s), and how long nothing may arrive before a commit counts as settled (300 ms) |
+| `--projected yes` | let a projector write the tables: each commit is an external fact on a bus. Rows then have revisions, by which a difference changes a row in place (`patched` counts them), and most keys are text, as rows with a whole number in their key get no revision in an answer |
+| `--open yes` | the first role may see every row; with `--projected yes` its live reads are `resumable` |
 | `--old-writer yes` | give the old version a second process too. It does not follow what that commits, so this fails |
 | `SKIP_BUILD=1`, `NEW=binary`, `OLD=worktree` | environment: another subject, such as one with a planted fault |
 
@@ -67,9 +69,10 @@ origin's leave it out with one, and behind a new native gateway the live read en
 with `LIVE_RESET_REQUIRED` at each subscription while the user can see such a row.
 Infinite and NaN floats are not generated either; both versions answer them alike.
 
-Not compared: the evidence beside the data (`records`, revisions, cursors), so
-neither live mode `resumable`, which needs projectors; command and external
-roots; what an old client library does with a frame.
+Not compared: the evidence beside the data (`records`, revisions, cursors) and
+subscribing with a cursor of an earlier frame; command and external roots; what an
+old client library does with a frame. In the `resumable` mode a write to a column
+that is hidden from the user sends a frame with the same data, at both versions.
 
 ## Timing
 

@@ -8,7 +8,7 @@ use crate::system::{database, drop_database, fresh, whole, Issuer, Process, ISSU
 use crate::world::{same_json, Dialect, Page, Sight, Stop, Viewer, World};
 use rand::{rngs::StdRng, Rng, SeedableRng};
 use serde_json::{json, Value};
-use spec::Commit;
+use spec::{App, Commit, Grant};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -36,6 +36,9 @@ pub struct Options {
     pub old_writer: bool,
     /// A projector writes the tables, so rows have revisions.
     pub projected: bool,
+    /// The first role may see every row of every table. With a projector its
+    /// live reads are `resumable`.
+    pub open: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -100,6 +103,8 @@ pub struct Counts {
     pub differences: u64,
     /// Rows of a list that a difference changed in place.
     pub patched: u64,
+    /// Complete frames by their live mode.
+    pub modes: BTreeMap<String, u64>,
     /// Settled states compared, per subscriber and commit.
     pub compared: u64,
     /// Those of the old version whose answer has a value that it spells
@@ -180,12 +185,16 @@ pub async fn run(options: Options) -> Result<Report, Failure> {
 async fn drive(options: &Options, name: &str) -> Result<Report, Failure> {
     let folder = &options.folder;
     let mut make = Generator::new(StdRng::seed_from_u64(options.seed), options.size);
+    make.text_keys = options.projected && options.seed % 4 != 0;
     let issuer = Issuer::new()?;
     let protocol = StdRng::seed_from_u64(!options.seed).gen_bool(0.85);
     // Revisions are shown by the protocol, so rows that have them need it.
     let protocol = protocol || options.projected;
     let mut app = make.app("livecheck", ISSUER, issuer.jwks.clone(), protocol);
     app.projected = options.projected;
+    if options.open {
+        open(&mut app);
+    }
     let app = Arc::new(app);
     let users = make.users(&app);
     let app_file = folder.join("app.json");
@@ -442,6 +451,26 @@ fn over_first(over: &[bool]) -> bool {
     over.first().copied().unwrap_or(false)
 }
 
+/// Let the first role read every row of every table.
+fn open(app: &mut App) {
+    let role = app.roles[0].clone();
+    for table in 0..app.tables.len() {
+        app.tables[table].exposed = true;
+        let mut grants = app.grants.iter_mut();
+        match grants.find(|grant| grant.role == role && grant.table == table) {
+            Some(grant) => grant.rows = None,
+            None => app.grants.push(Grant {
+                role: role.clone(),
+                table,
+                columns: None,
+                rows: None,
+                limit: None,
+                aggregations: true,
+            }),
+        }
+    }
+}
+
 pub fn label(place: Place, differences: bool) -> String {
     let differences = if differences { "+differences" } else { "" };
     format!("{place:?}{differences}").to_lowercase()
@@ -695,6 +724,9 @@ impl Run {
         self.counts.differences += subscriber.held.differences;
         subscriber.held.differences = 0;
         self.counts.patched += std::mem::take(&mut subscriber.held.patched);
+        if let Some(mode) = subscriber.held.mode.take() {
+            *self.counts.modes.entry(mode).or_default() += 1;
+        }
         let data = subscriber.held.data.clone().unwrap_or_default();
         // It must be the answer of one moment of this window, not before the
         // one that the subscriber has already seen.
