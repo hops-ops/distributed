@@ -103,13 +103,48 @@ pub fn passenger(seed: u32, handle: u16) -> Person {
     Person::new(key, u32::from(handle))
 }
 
+// Bits for the four corners a route visits. The two pavements run
+// along opposite axes. Each crosswalk meets two corners.
+const CORNERS: [u8; super::incident::RESIDENTS as usize] =
+    [1, 2, 4, 8, 1, 4, 2, 8, 1 | 4, 2 | 8, 1 | 2, 4 | 8];
+
+// Keep the main layer distinguishable when a turn changes targets.
+// Index jacket swatches by their closest shirt colour in the Vesper
+// palette. The brown jacket takes the spare navy slot.
+const COAT_TONES: [usize; 8] = [6, 5, 2, 3, 4, 7, 0, 1];
+
 pub fn population(ctx: &PitRoomContext) -> Vec<Person> {
     let district = grid::mix(ctx.seed, 0xcc53, ctx.x, ctx.y);
-    // Two pavement routes on each side plus all four crossings. Each
-    // route owns one of the stable pedestrian slots in the incident log.
-    let count = u32::from(super::incident::RESIDENTS);
-    (0..count)
-        .map(|slot| Person::new(grid::hash32(district ^ slot), slot))
+    let mut worn = [0u8; 8];
+    CORNERS
+        .iter()
+        .enumerate()
+        .map(|(slot, &corners)| {
+            let mut p = Person::new(grid::hash32(district ^ slot as u32), slot as u32);
+            let coat = Kit(p.gear).has(COAT);
+            let (word, field) = if coat {
+                (&mut p.gear, SHELL)
+            } else {
+                (&mut p.look, DYE)
+            };
+            // A crossing meets at most four pavement walkers and
+            // three earlier crossings. There is always a free tone.
+            let preferred = field.read(*word);
+            for i in 0..8 {
+                let tint = (preferred + i) % 8;
+                let tone = if coat {
+                    COAT_TONES[tint as usize]
+                } else {
+                    tint as usize
+                };
+                if worn[tone] & corners == 0 {
+                    worn[tone] |= corners;
+                    *word = field.set(*word, tint);
+                    break;
+                }
+            }
+            p
+        })
         .collect()
 }
 
@@ -353,6 +388,38 @@ mod tests {
             walker.walk(8. + f64::from(i) / 30., &[]);
         }
         assert!(walker.walk(13., &[]).y > 1.);
+    }
+
+    #[test]
+    fn each_corner_has_four_distinct_targets_without_changing_their_paths() {
+        for seed in [crate::mobpit::DEFAULT_SEED, 0, 1, 7, 31, 83] {
+            let ctx = PitRoomContext {
+                seed,
+                x: 20,
+                y: -60,
+            };
+            let district = grid::mix(seed, 0xcc53, ctx.x, ctx.y);
+            let people = population(&ctx);
+            for routes in [[0, 4, 8, 10], [1, 6, 9, 10], [2, 5, 8, 11], [3, 7, 9, 11]] {
+                let mut tones = std::collections::HashSet::new();
+                for i in routes {
+                    let p = people[i];
+                    let mut original = Person::new(grid::hash32(district ^ p.slot), p.slot);
+                    let tone = if Kit(p.gear).has(COAT) {
+                        original.gear = SHELL.set(original.gear, SHELL.read(p.gear));
+                        COAT_TONES[SHELL.read(p.gear) as usize]
+                    } else {
+                        original.look = DYE.set(original.look, DYE.read(p.look));
+                        DYE.read(p.look) as usize
+                    };
+                    assert_eq!(p, original);
+                    assert!(
+                        tones.insert(tone),
+                        "two targets share a colour at {routes:?}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
