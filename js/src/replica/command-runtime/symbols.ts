@@ -52,6 +52,16 @@ export const replicaCommandReadRecord = Symbol(
  */
 export const replicaCommandQueue = Symbol('distributed.replica.command-queue');
 
+/**
+ * Package-private: a command was answered in another session than the replica is of, for
+ * the user has other rights now, or is another. As with any other answer the replica is
+ * of that session from then on, and empty. Of a session with another contract it is not,
+ * and waits for what a query is answered.
+ *
+ * @internal
+ */
+export const replicaCommandSession = Symbol('distributed.replica.command-session');
+
 /** @internal Registers the {@link ReplicaCommandCaller} of a command runtime. */
 export const replicaCommandCaller = Symbol('distributed.replica.command-caller');
 

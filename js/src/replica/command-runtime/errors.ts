@@ -14,12 +14,16 @@ export function commandRuntimeErrorMessage(
 			return 'Command dispatch requires a current authoritative replica scope';
 		case 'REPLICA_COMMAND_DISPOSED':
 			return 'Command runtime is disposed';
+		case 'REPLICA_COMMAND_ID_IN_USE':
+			return 'A command with this ID is pending on this page';
 		case 'REPLICA_COMMAND_OUTCOME_PENDING':
 			return 'Command outcome remains pending';
 		case 'REPLICA_COMMAND_PROJECTION_FAILED':
 			return 'Command projection failed';
 		case 'REPLICA_COMMAND_PROTOCOL_INVALID':
 			return 'Command response violated the generated protocol contract';
+		case 'REPLICA_COMMAND_QUEUE_FULL':
+			return 'Too many commands wait for the network';
 		case 'REPLICA_COMMAND_REJECTED':
 			return 'Command was rejected';
 		case 'REPLICA_COMMAND_RELOADING':

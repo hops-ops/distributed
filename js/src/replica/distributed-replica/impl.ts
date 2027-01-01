@@ -35,6 +35,7 @@ import {
 	replicaCommandProjectionDelta,
 	replicaCommandQueue,
 	replicaCommandReadRecord,
+	replicaCommandSession,
 	replicaResultObservation
 } from '../command-runtime/symbols.js';
 import type {
@@ -398,6 +399,22 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 
 	get [replicaCommandQueue](): ReplicaCommandQueue | undefined {
 		return this.#offline?.commands;
+	}
+
+	[replicaCommandSession](envelope: DistributedProtocolEnvelope): void {
+		const previous = this.#authority.scope;
+		try {
+			const staged = this.#authority.stageSession(envelope);
+			this.#offline?.scoped(envelope);
+			this.#authority.commit(staged);
+		} catch {
+			// It is of another contract. The replica is empty now, and asks.
+			return;
+		}
+		this.#live.resumeLive();
+		this.#diagnostics.scopeTransition(previous, this.#authority.scope!);
+		this.#diagnostics.sync();
+		this.#offline?.admitted();
 	}
 
 	[replicaCommandCaller](caller: ReplicaCommandCaller): void {

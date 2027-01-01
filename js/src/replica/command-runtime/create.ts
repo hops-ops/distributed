@@ -11,6 +11,7 @@ import { createReplicaIndexMaintenanceRegistry } from '../index-maintenance/regi
 import { verifyReplicaCommandReceipt } from '../commands/receipt.js';
 import { validateUuidV7 } from '../commands/util.js';
 import type {
+	DeepReadonly,
 	ReplicaCommandArtifact,
 	ReplicaCommandRevalidationPlan,
 	ReplicaPreparedCommand
@@ -66,7 +67,8 @@ import {
 	replicaCommandReadRecord,
 	replicaResultObservation,
 	replicaCommandAwaitsFetch,
-	replicaCommandLayerHeld
+	replicaCommandLayerHeld,
+	replicaCommandSession
 } from './symbols.js';
 import type {
 	CapturedAuthority,
@@ -439,6 +441,9 @@ function actualProjectionRevalidation(
 	});
 }
 
+/** What is sent of a command that the offline store does not keep. */
+type Unkept<TInput> = Readonly<{ input: DeepReadonly<TInput>; authority: CapturedAuthority }>;
+
 export function createReplicaCommandRuntime<
 	const TEntries extends Readonly<Record<string, CommandEntry>>
 >(
@@ -795,6 +800,7 @@ export function createReplicaCommandRuntime<
 		);
 		return Object.freeze({
 			generation: snapshot.generation,
+			user: scope.user,
 			scope: cloneScope(scope),
 			trustedPresets: matched.values,
 			...(snapshot.signal === undefined ? {} : { signal: snapshot.signal })
@@ -1277,17 +1283,44 @@ export function createReplicaCommandRuntime<
 		input: TInput,
 		callOptions: ReplicaCommandCallOptions<TOutput>
 	): Promise<ReplicaCommandReceipt<TOutput>> => {
+		let unkept: Unkept<TInput> | undefined;
 		try {
-			return await dispatchCommand(artifact, input, callOptions);
+			return await dispatchCommand(artifact, input, callOptions, (sent) => (unkept = sent));
+		} catch (error) {
+			/*
+			 * Its user has other rights now. So it is prepared under these, and the server
+			 * decides by them. It has the same id, so it runs once, whatever became of it
+			 * before. Not for another user, and not a third time.
+			 */
+			if (
+				disposed ||
+				unkept === undefined ||
+				!(error instanceof ReplicaCommandRuntimeError) ||
+				(error.code !== 'REPLICA_COMMAND_SCOPE_INVALIDATED' &&
+					error.code !== 'REPLICA_COMMAND_TRANSPORT_AMBIGUOUS')
+			) {
+				throw error;
+			}
+			const { generation, scope } = authoritySnapshot();
+			if (
+				generation === unkept.authority.generation ||
+				scope?.user === undefined ||
+				scope.user !== unkept.authority.user
+			) {
+				throw error;
+			}
+			return await dispatchCommand(artifact, unkept.input as TInput, callOptions);
 		} finally {
 			sweep();
 		}
 	};
 
+	/** `unkept` is given what is sent, or `undefined` once the offline store sees to that. */
 	const dispatchCommand = async <TInput, TOutput>(
 		artifact: ReplicaCommandArtifact<TInput, TOutput>,
 		input: TInput,
-		callOptions: ReplicaCommandCallOptions<TOutput>
+		callOptions: ReplicaCommandCallOptions<TOutput>,
+		unkept?: (sent: Unkept<TInput> | undefined) => void
 	): Promise<ReplicaCommandReceipt<TOutput>> => {
 		assertDispatchOpen();
 		const authority = currentAuthority();
@@ -1323,6 +1356,11 @@ export function createReplicaCommandRuntime<
 		}
 		try {
 			assertDispatchOpen();
+			if (replica[replicaCommandLayerHeld]?.(prepared.commandId)) {
+				throw new ReplicaCommandRuntimeError('REPLICA_COMMAND_ID_IN_USE', {
+					commandId: prepared.commandId
+				});
+			}
 			const pureHost = {
 				readRecord: replica[replicaCommandReadRecord]?.bind(replica),
 				pureFunctions: options.pureFunctions
@@ -1372,12 +1410,16 @@ export function createReplicaCommandRuntime<
 		const dispatchReservation = reserveDispatch(prepared);
 		let result: ReplicaCommandTransportResult;
 		let attempts = 0;
+		unkept?.({ input: prepared.input, authority });
 		try {
 			const keptDispatch = replica[replicaCommandQueue]?.keep(prepared, {
 				scope: authority.scope,
 				ready: dispatchReservation.wait,
 				unkept: dispatchReservation.unkept,
-				kept: dispatchReservation.kept,
+				kept: () => {
+					dispatchReservation.kept();
+					unkept?.(undefined);
+				},
 				dispatch: (sent, onWire) => transport.dispatch(sent, onWire),
 				...(statusArtifact === undefined
 					? {}
@@ -1457,6 +1499,11 @@ export function createReplicaCommandRuntime<
 			(stale || (result.status === 503 && code === 'APPLICATION_RELOADING'))))) {
 			if (attempts <= 1) rejectUnmanagedLayer(prepared.commandId);
 			if (stale) options.lifecycle?.updateRequired?.();
+			// It says which one that is, as every answer does.
+			const session = elsewhere
+				? parseGraphqlResponseExtensions(result.extensions)?.distributed
+				: undefined;
+			if (session !== undefined) replica[replicaCommandSession]?.(session);
 			if (attempts > 1) {
 				// A refusal on retry leaves the original send uncertain.
 				throw new ReplicaCommandRuntimeError('REPLICA_COMMAND_TRANSPORT_AMBIGUOUS', {

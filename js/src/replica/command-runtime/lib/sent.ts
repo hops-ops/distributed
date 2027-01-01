@@ -27,12 +27,12 @@ export function commandCaller(
 	preload: () => Promise<void>
 ): ReplicaCommandCaller {
 	return Object.freeze({
-		async call(name: string, input: unknown, commandId: string) {
+		async call(name, input, options) {
 			const command = commands.get(name);
 			if (command === undefined || command.hasInput !== (input !== undefined)) {
 				throw new ReplicaCommandContractError('REPLICA_COMMAND_INPUT_INVALID', name);
 			}
-			return command.send(input, { commandId });
+			return command.send(input, options);
 		},
 		preload
 	});

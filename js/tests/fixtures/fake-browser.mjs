@@ -168,6 +168,8 @@ export class FakeTab {
 	alive = true;
 	/** Which messages arrive; a page the browser froze hears none. */
 	hears = () => true;
+	/** Whether it hears that a transaction has ended; a disk may hang, and nobody says so. */
+	told = () => true;
 	/** How far the clock is ahead of the profile's, as this tab reads it. */
 	shifted = 0;
 
@@ -490,6 +492,7 @@ class FakeTransaction {
 			this.#profile.committed(this.#tab);
 		}
 		// The next transaction does not wait until this tab has heard.
+		if (!this.#tab.told()) return;
 		void this.#tell(() => (this.#aborted ? this.onabort : this.oncomplete)?.({}));
 	}
 

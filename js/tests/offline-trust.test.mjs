@@ -432,7 +432,7 @@ test('a page that looked at the disk very late asks again then', async () => {
 	const opened = slowToOpen(page.tab);
 	page.openOffline('ada');
 	page.render('all');
-	await world.advance(60_000);
+	await world.advance(20_000);
 	assert.deepEqual([page.shown('all').status, page.requests.length], ['ready', 1]);
 	opened();
 	await world.advance(ASKED + SAVED);
@@ -1957,9 +1957,11 @@ test('an unconfirmed copy asks until the server answers, and no longer', async (
 	assert.equal(page.tab.timerCount(), 0, 'it still works for a copy that has served');
 });
 
-test('a page that shows nothing of a copy asks no more than one without offline use', async () => {
+test('a page that shows nothing of a copy, once it was answered, asks no more than one without offline use', async () => {
 	const world = new World();
 	const page = world.open();
+	page.render('count');
+	await world.advance(SAVED);
 	world.service.answer = () => {
 		throw new GraphqlHttpError(503);
 	};

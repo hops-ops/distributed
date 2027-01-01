@@ -1,7 +1,7 @@
 import { backoffDelay } from '../lib/backoff.js';
 import { reportUnhandledError } from '../lib/report.js';
 import { ReplicaCommandRuntimeError } from '../replica/command-runtime/errors.js';
-import { replicaCommandQueue } from '../replica/command-runtime/symbols.js';
+import { replicaCommandQueue, replicaCommandSession } from '../replica/command-runtime/symbols.js';
 import type { ReplicaCommandAuthorityHost } from '../replica/command-runtime/types.js';
 import { refused } from '../replica/distributed-replica/helpers.js';
 import { reachableConfirmedState, sameScope } from '../replica/distributed-replica/hydration.js';
@@ -46,6 +46,14 @@ const CHECK_EVERY_MS = 60_000;
 const TURN_KEPT_MS = 5 * ASK_AGAIN.maxMs;
 /** How long a navigation may take. A browser does not say that one came to nothing. */
 const LEAVING_MS = 30_000;
+
+/**
+ * The database work of each replica, one after the other, whichever store it is for: so
+ * what one has still to write is there when the next one reads.
+ */
+const works = new WeakMap<DistributedReplica, Promise<void>>();
+/** Whether the last store of a replica has left commands that none has read since. */
+const left = new WeakMap<DistributedReplica, { value: boolean }>();
 
 /**
  * What the disk said to this page last, and it writes as long as that is so.
@@ -141,8 +149,6 @@ export class OfflineStore implements OfflineCopy {
 
 	#database: OfflineDatabase | undefined;
 	#channel: BroadcastChannel | undefined;
-	/** Database work, one after the other. */
-	#work: Promise<void> = Promise.resolve();
 	/** Lets the requests go that wait for the epoch. */
 	#opened: () => void = () => undefined;
 	/** Hear of no more answers; redirects are followed again. */
@@ -201,7 +207,11 @@ export class OfflineStore implements OfflineCopy {
 			unanswered: (error, key) => this.#unanswered(error, key),
 			waits: (key) => !this.#closed && this.#turns.get(key)?.missed === true,
 			purged: () => this.#purged(),
-			replaced: () => this.#close('replaced')
+			replaced: () => {
+				this.#close('replaced');
+				// At once: what the next store is given from now on was issued later.
+				commands.begin();
+			}
 		});
 		this.#turns = this.#host.turns;
 		this.#host.before?.replaced();
@@ -225,7 +235,7 @@ export class OfflineStore implements OfflineCopy {
 		this.#browser.addEventListener('visibilitychange', this.#visibilityChanged);
 		this.#browser.addEventListener('online', this.#online);
 		this.#browser.addEventListener('beforeunload', this.#unload);
-		this.#work = this.#open().catch((error: unknown) => this.#storageFailed(error));
+		this.#follow(() => this.#open());
 		for (const [key, operation] of this.#host.rendered) this.#rendered(key, operation);
 		// What was lost before there was a store is sent once more too.
 		this.#host.ask();
@@ -242,12 +252,13 @@ export class OfflineStore implements OfflineCopy {
 	#queue(opened: Promise<void>): CommandQueue {
 		const user = this.#options.user!;
 		const replica = this.#replica;
+		if (!left.has(replica)) left.set(replica, { value: false });
 		return new CommandQueue({
+			left: left.get(replica)!,
 			browser: this.#browser,
 			name: this.#name,
 			opened,
 			random: () => this.#host.random(),
-			isOpen: () => this.#seen !== undefined,
 			current: () => (replica as Partial<ReplicaCommandAuthorityHost>)[replicaCommandQueue],
 			keeps: (tables) => {
 				const listed = tables.length > 0 && tables.every((table) => this.#models.includes(table));
@@ -259,7 +270,8 @@ export class OfflineStore implements OfflineCopy {
 			named: () => replica.scope?.user === user,
 			authorized: () => this.#host.caller() !== undefined && this.#authorized,
 			caller: () => this.#host.caller(),
-			outdated: () => replica.invalidateAuthorization(),
+			moved: (envelope) =>
+				(replica as Partial<ReplicaCommandAuthorityHost>)[replicaCommandSession]?.(envelope),
 			refetch: (plan) => void replica.revalidate(plan).catch(() => undefined),
 			save: () =>
 				this.#ask(async (database) => {
@@ -269,12 +281,7 @@ export class OfflineStore implements OfflineCopy {
 					return true;
 				}),
 			keep: (command) =>
-				this.#ask(async (database, head) => {
-					const order = await database.keep(head, { ...command, user });
-					// It is for another store to send now.
-					if (order !== undefined && this.#closed) this.#channel?.postMessage('look');
-					return order;
-				}),
+				this.#ask((database, head) => database.keep(head, { ...command, user })),
 			take: (sends) => this.#ask((database, head) => database.commands(head, user, sends)),
 			settle: (order, how) =>
 				this.#ask(async (database) => {
@@ -315,15 +322,14 @@ export class OfflineStore implements OfflineCopy {
 			deleted = supported(this.#browser) ? await this.#erase(this.#options.user, false) : [];
 		} finally {
 			for (const { commandId, sent, refused } of deleted ?? []) {
-				// What was refused was told of.
-				if (refused !== undefined) continue;
+				if (refused !== undefined && this.#commands?.tells(commandId)) continue;
 				const error = new ReplicaCommandRuntimeError(
 					sent ? 'REPLICA_COMMAND_TRANSPORT_AMBIGUOUS' : 'REPLICA_COMMAND_ABORTED',
 					{ commandId, cause: new Error('the user signed out') }
 				);
 				(waiting.get(commandId)?.reject ?? reportUnhandledError)(error);
 			}
-			abandon(waiting, deleted && []);
+			void abandon(waiting, deleted && []);
 		}
 	}
 
@@ -517,10 +523,11 @@ export class OfflineStore implements OfflineCopy {
 	#failed(error: unknown, key?: string): void {
 		if (this.#closed) return;
 		const watched = key === undefined ? undefined : this.#watched.get(key);
-		if (watched !== undefined) {
-			watched.asked = false;
-			this.#askLater(key!);
-		}
+		if (watched !== undefined) watched.asked = false;
+		// A page that no server has told anything yet has nothing else that asks again, and
+		// without an answer no command can be prepared.
+		const first = this.#replica.scope === undefined;
+		if (key !== undefined && (first || watched !== undefined)) this.#askLater(key, first);
 		if (!refused(error)) return;
 		this.#close('refused');
 		// A failure is in the state.
@@ -591,12 +598,12 @@ export class OfflineStore implements OfflineCopy {
 		this.#commands!.adopt(commands);
 	}
 
-	readonly #look = (): void => this.#run((database) => this.#see(database));
+	readonly #look = (): void => void this.#run((database) => this.#see(database));
 
 	/** Save queries, or none, in the copy, which is `owner`'s from then on. */
 	#write(owner: OfflineOwner, entries: Parameters<OfflineDatabase['write']>[2]): void {
 		const seen = this.#seen!;
-		this.#run(async (database) => {
+		void this.#run(async (database) => {
 			const held = seen.head.owner;
 			if (entries.length === 0 && held !== undefined && sameOwner(held, owner)) return;
 			const written = await database.write(seen.head, owner, entries);
@@ -619,7 +626,7 @@ export class OfflineStore implements OfflineCopy {
 	#fill(): void {
 		if (this.#filling) return;
 		this.#filling = true;
-		this.#run(async (database) => {
+		void this.#run(async (database) => {
 			this.#filling = false;
 			const wanted = [...this.#watched].filter(
 				([key, watched]) => !this.#copy.has(key) && this.#lacks(watched)
@@ -925,10 +932,17 @@ export class OfflineStore implements OfflineCopy {
 	}
 
 	/** Queue database work; nothing runs if the database could not be opened. */
-	#run(work: (database: OfflineDatabase) => Promise<void>): void {
-		this.#work = this.#work
-			.then(() => (this.#database === undefined ? undefined : work(this.#database)))
+	#run(work: (database: OfflineDatabase) => Promise<void>): Promise<void> {
+		return this.#follow(() => (this.#database === undefined ? undefined : work(this.#database)));
+	}
+
+	/** Yields when it is done, which it is in any case. */
+	#follow(work: () => Promise<void> | undefined): Promise<void> {
+		const done = (works.get(this.#replica) ?? Promise.resolve())
+			.then(work)
 			.catch((error: unknown) => this.#storageFailed(error));
+		works.set(this.#replica, done);
+		return done;
 	}
 
 	/**
@@ -939,15 +953,14 @@ export class OfflineStore implements OfflineCopy {
 		work: (database: OfflineDatabase, head: OfflineHead) => Promise<T | undefined>
 	): Promise<T | undefined> {
 		return new Promise((resolve) => {
-			this.#run(async (database) => {
+			void this.#run(async (database) => {
 				while (this.#seen !== undefined) {
 					const done = await work(database, this.#seen.head);
 					if (done !== undefined) return resolve(done);
 					if (this.#closed) return;
 					await this.#see(database);
 				}
-			});
-			void this.#work.then(() => resolve(undefined));
+			}).then(() => resolve(undefined));
 		});
 	}
 
@@ -991,7 +1004,9 @@ export class OfflineStore implements OfflineCopy {
 		}
 		this.#state = { status: 'off', unconfirmed: false, reason, ...(error === undefined ? {} : { error }) };
 		this.#notify();
-		this.#work = this.#work.then(() => {
+		void this.#follow(async () => {
+			// Whatever it has still written is for another page to send.
+			this.#channel?.postMessage('look');
 			this.#channel?.close();
 			this.#database?.close();
 		});
@@ -1060,11 +1075,15 @@ export class OfflineStore implements OfflineCopy {
 }
 
 /** Who waits for these commands hears that they stay on the disk, or what has become of them. */
-function abandon(waiting: Waiting, there: readonly KeptCommand[] | undefined): void {
+async function abandon(
+	waiting: Waiting,
+	there: readonly KeptCommand[] | undefined
+): Promise<void> {
 	for (const [commandId, { reject, kept }] of waiting) {
-		const stays = there?.some((command) => command.commandId === commandId) ?? kept;
+		const had = await kept;
+		const stays = there?.some((command) => command.commandId === commandId) ?? had;
 		// Another page has deleted it, and knows more, or the disk never had it.
-		const gone = kept ? 'REPLICA_COMMAND_TRANSPORT_AMBIGUOUS' : 'REPLICA_COMMAND_ABORTED';
+		const gone = had ? 'REPLICA_COMMAND_TRANSPORT_AMBIGUOUS' : 'REPLICA_COMMAND_ABORTED';
 		reject(
 			new ReplicaCommandRuntimeError(stays ? 'REPLICA_COMMAND_OUTCOME_PENDING' : gone, { commandId })
 		);

@@ -41,6 +41,8 @@ const CONFIRMED_AT = 'confirmedAt';
 const SAVED = 'saved';
 /** Queries with free text as a variable would otherwise pile up without end. */
 const MAX_QUERIES = 100;
+/** How long the disk may take. One that hangs never says so, and somebody waits for it. */
+const ANSWERS_MS = 30_000;
 
 /** Whose rows a copy holds, and under which rights and schema: the server's word. */
 export type OfflineOwner = Readonly<{
@@ -148,7 +150,8 @@ export class OfflineDatabase {
 		lost: () => void,
 		any = false
 	): Promise<OfflineDatabase> {
-		return new Promise((resolve, reject) => {
+		let late = false;
+		const opening = new Promise<OfflineDatabase>((resolve, reject) => {
 			const request = browser.indexedDB.open(name, any ? undefined : VERSION);
 			request.onupgradeneeded = () => {
 				const database = request.result;
@@ -163,7 +166,7 @@ export class OfflineDatabase {
 			request.onsuccess = () => {
 				const database = request.result;
 				const stores = [...database.objectStoreNames];
-				if (![COPY, QUERIES, COMMANDS].every((store) => stores.includes(store))) {
+				if (late || ![COPY, QUERIES, COMMANDS].every((store) => stores.includes(store))) {
 					database.close();
 					return reject(new Error('the offline copy is not of this application'));
 				}
@@ -172,11 +175,16 @@ export class OfflineDatabase {
 				resolve(new OfflineDatabase(browser, database, lifetimeMs));
 			};
 		});
+		return inTime(browser, opening, () => {
+			late = true;
+			return new SilentError();
+		});
 	}
 
 	/** Delete a database of any version, once every page has let go of it. */
 	static async delete(browser: OfflineBrowser, name: string): Promise<void> {
-		await settled(browser.indexedDB.deleteDatabase(name));
+		const deleted = settled(browser.indexedDB.deleteDatabase(name));
+		await inTime(browser, deleted, () => new SilentError());
 	}
 
 	close(): void {
@@ -300,16 +308,22 @@ export class OfflineDatabase {
 		epoch: OfflineHead,
 		command: Omit<KeptCommand, 'order'> & Partial<Pick<KeptCommand, 'order'>>
 	): Promise<number | undefined> {
-		return this.#transact('readwrite', async (transaction) => {
+		let order: number | undefined;
+		const keeping = this.#transact('readwrite', async (transaction) => {
 			if (!sameEpoch(await readHead(transaction), epoch)) return undefined;
 			const store = transaction.objectStore(COMMANDS);
 			const held = (await readCommands(store, command.user)).find(
 				({ commandId }) => commandId === command.commandId
 			);
-			if (held === undefined) return (await settled(store.put(command))) as number;
-			if (held.refused === undefined) return held.order;
-			store.delete(held.order);
-			return (await settled(store.put({ ...command, sent: held.sent }))) as number;
+			if (held !== undefined && held.refused === undefined) return held.order;
+			if (held !== undefined) store.delete(held.order);
+			const kept = held === undefined ? command : { ...command, sent: held.sent };
+			return (order = (await settled(store.put(kept))) as number);
+		});
+		return keeping.catch((error: unknown) => {
+			// Maybe it is there, and is sent some day: nobody may hear that it is not.
+			if (error instanceof SilentError && error.unsure && order !== undefined) return order;
+			throw error;
 		});
 	}
 
@@ -337,8 +351,8 @@ export class OfflineDatabase {
 
 	/**
 	 * Delete a command, for its answer is known; if only one that is `unsent`, unless the
-	 * server may have it, also if another page has deleted it; or leave it to its user,
-	 * for it was `refused`. Yields whether that is done.
+	 * server may have it; or leave it to its user, for it was `refused`. Yields whether
+	 * that is done: of one that another page has deleted only the first is.
 	 */
 	settle(
 		order: number,
@@ -347,7 +361,8 @@ export class OfflineDatabase {
 		return this.#transact('readwrite', async (transaction) => {
 			const store = transaction.objectStore(COMMANDS);
 			const command: KeptCommand | undefined = await settled(store.get(order));
-			if (command === undefined || (how === 'unsent' && command.sent)) return how !== 'unsent';
+			if (command === undefined) return how === 'answered';
+			if (how === 'unsent' && command.sent) return false;
 			if (typeof how === 'string') store.delete(order);
 			else store.put({ ...command, ...how });
 			return true;
@@ -375,14 +390,17 @@ export class OfflineDatabase {
 		return ended.size > 0;
 	}
 
-	/** Run `work` in one transaction: all of it is on disk, or none. */
-	#transact<T>(
+	/**
+	 * Run `work` in one transaction: all of it is on disk, or none. If the disk takes too
+	 * long, this connection ends, and with it all that is asked of it from then on.
+	 */
+	async #transact<T>(
 		mode: IDBTransactionMode,
 		work: (transaction: IDBTransaction) => Promise<T>,
 		durability: IDBTransactionDurability = 'default'
 	): Promise<T> {
-		return new Promise((resolve, reject) => {
-			const transaction = this.#database.transaction([COPY, QUERIES, COMMANDS], mode, { durability });
+		const transaction = this.#database.transaction([COPY, QUERIES, COMMANDS], mode, { durability });
+		const done = new Promise<T>((resolve, reject) => {
 			let result: T;
 			transaction.oncomplete = () => resolve(result);
 			transaction.onabort = () =>
@@ -390,7 +408,33 @@ export class OfflineDatabase {
 			// A request that fails ends the transaction, and nothing of it stays.
 			work(transaction).then((value) => (result = value), reject);
 		});
+		return inTime(this.#browser, done, () => {
+			this.#database.close();
+			try {
+				transaction.abort();
+				return new SilentError();
+			} catch {
+				// The browser is about to keep it, and cannot be stopped.
+				return new SilentError(true);
+			}
+		});
 	}
+}
+
+/** The disk does not answer. `unsure`: what it was given may be there all the same. */
+class SilentError extends Error {
+	constructor(readonly unsure = false) {
+		super('the disk does not answer');
+	}
+}
+
+/** What `done` yields, or a rejection with what `late` yields if that takes too long. */
+function inTime<T>(browser: OfflineBrowser, done: Promise<T>, late: () => Error): Promise<T> {
+	return new Promise((resolve, reject) => {
+		const waiting = browser.setTimeout(() => reject(late()), ANSWERS_MS);
+		const ended = (): void => browser.clearTimeout(waiting);
+		done.then(resolve, reject).finally(ended);
+	});
 }
 
 function settled<T>(request: IDBRequest<T>): Promise<T> {

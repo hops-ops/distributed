@@ -290,6 +290,20 @@ export class ReplicaAuthority {
 		};
 	}
 
+	/** The same for an answer that only says which session it came from. */
+	stageSession(envelope: DistributedProtocolEnvelope): StagedAuthority {
+		const contract = this.#commandContract!;
+		if (contract.schemaHash !== envelope.schemaHash) {
+			this.#purge();
+			protocolInvalid('extensions.distributed.schemaHash');
+		}
+		const scope = this.#stageScope(envelope);
+		return {
+			scope,
+			trustedPresets: this.#stageTrustedPresets(envelope.trustedPresets, scope)
+		};
+	}
+
 	commit(staged: StagedAuthority): void {
 		this.#lent = undefined;
 		this.#trustedPresets = staged.trustedPresets;
@@ -410,13 +424,15 @@ export class ReplicaAuthority {
 	#stageTrustedPresets<TData, TVariables extends GraphqlVariables>(
 		incoming: readonly DistributedTrustedPreset[],
 		nextScope: ProtocolGeneration,
-		artifact: ReplicaOperationArtifact<TData, TVariables>
+		artifact?: ReplicaOperationArtifact<TData, TVariables>
 	): readonly DistributedTrustedPreset[] {
 		const presets = canonicalTrustedPresets(incoming);
 		try {
-			const operationDescriptors =
-				validateReplicaOperationBinding(artifact).trustedPresets;
 			const commandDescriptors = this.#commandContract?.trustedPresets;
+			const operationDescriptors =
+				artifact === undefined
+					? commandDescriptors!
+					: validateReplicaOperationBinding(artifact).trustedPresets;
 			if (
 				commandDescriptors !== undefined &&
 				trustedPresetDescriptorFingerprint(operationDescriptors) !==

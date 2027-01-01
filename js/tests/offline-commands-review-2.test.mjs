@@ -1,8 +1,6 @@
 /**
  * What the second review of the offline command queue (#666) found. Each test states a
- * rule of `src/offline/index.ts` or of the README that the product does not keep yet, and
- * is skipped with its finding: `OFFLINE_REVIEW=1 node --test
- * tests/offline-commands-review-2.test.mjs` runs them.
+ * rule of `src/offline/index.ts` or of the README that the product did not keep then.
  */
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
@@ -14,7 +12,6 @@ const MINUTE = 60_000;
 
 globalThis.reportError = () => undefined;
 
-const finding = (text) => ({ skip: process.env.OFFLINE_REVIEW === undefined && text });
 const titles = (world) => kept(world).map(({ input }) => input.title);
 
 /* G1. One request after the other, without a pause, as long as both commands wait. */
@@ -49,7 +46,6 @@ for (const [how, ends] of [
 	['the store is closed and opened again', (page) => page.offline.destroy()]
 ]) {
 	test(`the last of five edits of a row is what stays if ${how} before it`,
-		finding('G2: a store does not wait for what the one before has still to write'),
 		async () => {
 			const world = new CommandWorld();
 			const page = commandPage(world);
@@ -77,7 +73,6 @@ for (const [store, offline, name, more] of [
 	['with a store, if it is not one to keep', {}, 'secret.write', {}]
 ]) {
 	test(`a page whose user has other rights now is not refused for ever, ${store}`,
-		finding('G3: of SESSION_CHANGED only the queries on the same tables hear'),
 		async () => {
 			const world = new CommandWorld();
 			const page = commandPage(world, { offline });
@@ -97,7 +92,6 @@ for (const [store, offline, name, more] of [
 /* G4. A page that began while the server was not well. */
 
 test('the commands of the visit before are sent, though the first request was answered with a 503',
-	finding('G4: a page whose first request got a 503 never asks again, and prepares nothing'),
 	async () => {
 		const world = new CommandWorld();
 		const before = commandPage(world);
@@ -132,7 +126,6 @@ for (const [what, gives] of [
 	['whose store is closed', (page) => page.offline.destroy()]
 ]) {
 	test(`a command ${what} does not wait for a disk that does not answer`,
-		finding('G5: nothing bounds the wait for the disk, as it does when the store opens'),
 		async () => {
 			const world = new CommandWorld();
 			const page = commandPage(world);
@@ -152,7 +145,6 @@ for (const [what, gives] of [
 /* G7. A store that ends, and nobody else hears what it leaves. */
 
 test('the other tab sends what a store that ends has on the disk, at whatever moment that is',
-	finding('G7: a store that ends with a command on the disk does not tell the other tabs'),
 	async () => {
 		const left = [];
 		for (let moment = 0; moment < 40; moment += 1) {
@@ -175,7 +167,6 @@ test('the other tab sends what a store that ends has on the disk, at whatever mo
 /* G8. The caller hears of a refusal before the disk does. */
 
 test('a command that was told as refused is not sent again unless its user issues it again',
-	finding('G8: a refusal is told before it is on the disk'),
 	async () => {
 		const world = new CommandWorld();
 		world.service.role = 'guest';

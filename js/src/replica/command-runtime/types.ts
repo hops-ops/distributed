@@ -1,6 +1,7 @@
 import type {
 	DistributedCommandMetadata,
 	DistributedCommandState,
+	DistributedProtocolEnvelope,
 	DistributedRecordRevision,
 	DistributedTrustedPreset
 } from '../../protocol.js';
@@ -38,6 +39,7 @@ import {
 	replicaCommandProjectionDelta,
 	replicaCommandQueue,
 	replicaCommandReadRecord,
+	replicaCommandSession,
 	replicaResultObservation
 } from './symbols.js';
 
@@ -104,12 +106,17 @@ export type ReplicaCommandAuthorityHost = DistributedReplica & {
 	readonly [replicaCommandLayerHeld]?: (commandId: string) => boolean;
 	readonly [replicaCommandCaller]?: (caller: ReplicaCommandCaller) => void;
 	readonly [replicaCommandQueue]?: ReplicaCommandQueue | undefined;
+	readonly [replicaCommandSession]?: (envelope: DistributedProtocolEnvelope) => void;
 };
 
 /** Issues a command by its name, as the application did before the page was loaded again. */
 export type ReplicaCommandCaller = Readonly<{
 	/** Rejects with `REPLICA_COMMAND_INPUT_INVALID` if there is no such command any more. */
-	call(name: string, input: unknown, commandId: string): Promise<unknown>;
+	call(
+		name: string,
+		input: unknown,
+		options: Required<Pick<ReplicaCommandCallOptions<unknown>, 'commandId' | 'signal'>>
+	): Promise<unknown>;
 	preload(): Promise<void>;
 }>;
 
@@ -281,9 +288,11 @@ export type ReplicaCommandRuntimeErrorCode =
 	| 'REPLICA_COMMAND_ABORTED'
 	| 'REPLICA_COMMAND_AUTHORITY_UNAVAILABLE'
 	| 'REPLICA_COMMAND_DISPOSED'
+	| 'REPLICA_COMMAND_ID_IN_USE'
 	| 'REPLICA_COMMAND_OUTCOME_PENDING'
 	| 'REPLICA_COMMAND_PROJECTION_FAILED'
 	| 'REPLICA_COMMAND_PROTOCOL_INVALID'
+	| 'REPLICA_COMMAND_QUEUE_FULL'
 	| 'REPLICA_COMMAND_REJECTED'
 	| 'REPLICA_COMMAND_RELOADING'
 	| 'REPLICA_COMMAND_SCOPE_INVALIDATED'
@@ -434,6 +443,7 @@ export interface ReplicaCommandRuntime<
 
 export type CapturedAuthority = Readonly<{
 	generation: number;
+	user: string | undefined;
 	scope: ReplicaAuthoritativeScope;
 	trustedPresets: readonly DistributedTrustedPreset[];
 	signal?: AbortSignal;

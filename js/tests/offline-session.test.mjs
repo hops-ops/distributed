@@ -557,19 +557,30 @@ test('a request that the application gives up on shows no copy, and takes none a
 	assert.match(json(page.shown('all').data), /ada\//);
 });
 
-test('what got no answer is asked for again, and what got one of no use is not', async () => {
-	const requests = async (answer) => {
+test('what got no answer is asked for again, and what got one of no use as long as there is no other', async () => {
+	const requests = async (answer, answered = false) => {
 		const world = await visited();
-		const { page } = clientPage(world, { answer });
+		const { page } = clientPage(world, {
+			answer: (query) => (query === 'all' ? answer() : undefined)
+		});
 		page.openOffline('ada');
+		if (answered) page.render('secrets');
+		await world.advance(SAVED);
 		page.render('all');
 		await world.advance(10 * MINUTE);
 		assert.equal(json(page.shown('all').data), '{}');
-		return page.requests.length;
+		return page.requests.filter((query) => query === 'all').length;
 	};
-	assert.equal(await requests(() => new Response('', { status: 503 })), 1);
-	assert.equal(await requests(() => new Response('<html>')), 1);
-	assert.equal(await requests(() => Response.json({ errors: [{ message: 'no' }] })), 1);
+	for (const answer of [
+		() => new Response('', { status: 503 }),
+		() => new Response('<html>'),
+		() => Response.json({ errors: [{ message: 'no' }] })
+	]) {
+		assert.equal(await requests(answer, true), 1);
+		// Nobody has told this page whose it is, and nothing else would ask.
+		const asked = await requests(answer);
+		assert.ok(asked > 5 && asked < 20, `${asked} requests in ten minutes`);
+	}
 	assert.ok((await requests(late)) > 5);
 	assert.ok((await requests(() => cut(new DOMException('it takes too long', 'TimeoutError')))) > 5);
 	// A stated limit: one that was lost before is asked for until it is answered.
