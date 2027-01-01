@@ -1,7 +1,8 @@
 /**
  * What a review of "live queries beside other queries of their list" found
  * (docs/live-query-delivery.md, js/tests/live-shared-list.test.mjs). Each test fails on
- * the version that was reviewed: 1 to 4 on 63e18a834, and 5 to 8 on ac1335cc6. "New" is
+ * the version that was reviewed: 1 to 4 on 63e18a834, 5 to 8 on ac1335cc6, and 9 to 14 on
+ * ca492c8d5. "New" is
  * what 05464d5f4, which those versions are made from, does right, and "before" what it
  * does wrong too.
  */
@@ -420,15 +421,9 @@ test('a live query has its rows after one frame of each query failed', async () 
 	assert.deepEqual([page.ids('notes'), page.shown('notes').complete], ['1,2,3', true]);
 });
 
-/*
- * Round five, on ca492c8d5: streams write what they bring, and answers complete it. What
- * the version before and 05464d5f4 do is said with each. `REVIEW=1` runs them.
- */
-const finding = (name) => ({ skip: process.env.REVIEW ? false : name });
+/* Round five, on ca492c8d5: streams write what they bring, and answers complete it. */
 
 /* 9 (new). The last frame of a live query that is closed then may be the older one. */
-
-const CLOSED = '9: an older frame of a closed live query stays, also after refresh()';
 
 /**
  * `titles` is told of `change` before a frame of `states` arrives that was read before it.
@@ -460,20 +455,20 @@ for (const [what, end] of [
 	['was completed by the service', (_, { observer }) => observer.complete()],
 	['was refused', (_, { observer }) => observer.error(new Error('not any more'))]
 ]) {
-	test(`a live query shows a new row after another live one of its list ${what}`, finding(CLOSED), async () => {
+	test(`a live query shows a new row after another live one of its list ${what}`, async () => {
 		const page = await endedBehind(add('3'), end);
 		await page.scheduler.advance(10 * MINUTE);
 		right(page, 'titles');
 	});
 }
 
-test('a live query does not show a removed row for good after another live one was closed', finding(CLOSED), async () => {
+test('a live query does not show a removed row for good after another live one was closed', async () => {
 	const page = await endedBehind(remove('2'), ({ watches }) => watches.states.destroy());
 	await page.scheduler.advance(10 * MINUTE);
 	right(page, 'titles');
 });
 
-test('refresh() shows what there is after another live query was closed', finding(CLOSED), async () => {
+test('refresh() shows what there is after another live query was closed', async () => {
 	const page = await endedBehind(remove('2'), ({ watches }) => watches.states.destroy());
 	await page.scheduler.advance(MINUTE);
 	void page.watches.titles.refresh();
@@ -481,7 +476,7 @@ test('refresh() shows what there is after another live query was closed', findin
 	right(page, 'titles');
 });
 
-test('and so does a query that is shown for the first time after that', finding(CLOSED), async () => {
+test('and so does a query that is shown for the first time after that', async () => {
 	const page = await endedBehind(remove('2'), ({ watches }) => watches.states.destroy());
 	await page.scheduler.advance(MINUTE);
 	page.show('dates', false);
@@ -489,7 +484,7 @@ test('and so does a query that is shown for the first time after that', finding(
 	right(page, 'dates');
 });
 
-test('a live query shows what there is beside one of which the list fails from then on', finding(CLOSED), async () => {
+test('a live query shows what there is beside one of which the list fails from then on', async () => {
 	const next = (name) => (name === 'states' ? 'failed' : 'whole');
 	const page = await endedBehind(remove('2'), () => undefined, next);
 	await page.scheduler.advance(10 * MINUTE);
@@ -497,8 +492,6 @@ test('a live query shows what there is beside one of which the list fails from t
 });
 
 /* 10 (new). Rows without a key: the query that selects more loses them. */
-
-const KEYLESS = '10: rows without a key of a query with more fields are lost to one with fewer';
 
 /**
  * Two queries of a list of which the rows have no key, or of which the service has no
@@ -574,7 +567,7 @@ function unidentified({ key }) {
 
 for (const key of [false, true]) {
 	const what = key ? 'without evidence' : 'without a key';
-	test(`a live query keeps its rows ${what} when a live one with fewer fields is shown`, finding(KEYLESS), async () => {
+	test(`a live query keeps its rows ${what} when a live one with fewer fields is shown`, async () => {
 		const page = unidentified({ key });
 		page.show('more', true);
 		await page.scheduler.advance(SECOND);
@@ -584,7 +577,7 @@ for (const key of [false, true]) {
 			assert.deepEqual(page.shows(name), { status: 'ready', rows: page.expected(name) }, name);
 		}
 	});
-	test(`a query shows its rows ${what} beside a live one with fewer fields`, finding(KEYLESS), async () => {
+	test(`a query shows its rows ${what} beside a live one with fewer fields`, async () => {
 		const page = unidentified({ key });
 		page.show('fewer', true);
 		await page.scheduler.advance(SECOND);
@@ -600,10 +593,8 @@ for (const key of [false, true]) {
 
 /* 11 (new). A dead stream is not taken for lost if it was once, for the same two results. */
 
-const DOUBTED = '11: a dead stream is never noticed if the same two results differed once before';
-
 for (const name of ['titles', 'states']) {
-	test(`refresh() of ${name === 'titles' ? 'a live query' : 'the query beside it'} shows a row although its stream is dead, also for the second time`, finding(DOUBTED), async () => {
+	test(`refresh() of ${name === 'titles' ? 'a live query' : 'the query beside it'} shows a row although its stream is dead, also for the second time`, async () => {
 		const page = sharedLists(
 			{ titles: { fields: ['title'] }, states: { fields: ['done'] } },
 			{ latency: { wake: 100 } }
@@ -634,7 +625,7 @@ for (const name of ['titles', 'states']) {
 
 /* 12 (new, a matter of cost). Commands that wait for one request begin a stream each. */
 
-test('commands that share a request begin the stream of a live query once', finding('12: commands that share a request begin a stream each'), async () => {
+test('commands that share a request begin the stream of a live query once', async () => {
 	const page = sharedLists(
 		{ titles: { fields: ['title'] } },
 		{ latency: { there: 100, back: 100, begin: 200 } }
@@ -660,11 +651,9 @@ test('commands that share a request begin the stream of a live query once', find
 
 /* 13 (new). An answer that leaves a list to a stream is noted as one that has written it. */
 
-const CLAIMED = '13: the frame after an answer that left its list is refused as a conflict';
-
 const THREE = { titles: 'title', states: 'done', dates: 'date' };
 
-test('a resumable live query never fails because two others were asked for before its frame', finding(CLAIMED), async () => {
+test('a resumable live query never fails because two others were asked for before its frame', async () => {
 	const page = service({
 		fields: THREE,
 		// `titles` and `dates` read what another projector writes too.
@@ -682,7 +671,7 @@ test('a resumable live query never fails because two others were asked for befor
 	assert.deepEqual(errors, []);
 });
 
-test('a query shows its rows after a resumable live one was closed before its frame', finding(CLAIMED), async () => {
+test('a query shows its rows after a resumable live one was closed before its frame', async () => {
 	const page = service({
 		fields: THREE,
 		// `dates` and `states` read what another projector writes too.
@@ -711,9 +700,7 @@ test('a query shows its rows after a resumable live one was closed before its fr
  * cursors for (MAX_LIVE_RESUME_CURSORS, 64) with positions, and its stream without.
  */
 
-const MORE = '14: an answer with positions ends what a stream without them shows';
-
-test('a live query with too many projections to resume shows a new row after refresh()', finding(MORE), async () => {
+test('a live query with too many projections to resume shows a new row after refresh()', async () => {
 	const projections = Array.from({ length: 65 }, (_, at) => `projection ${at}`);
 	const page = service({ index: (_, live) => (live ? undefined : projections), slow: 50 });
 	const live = page.show('titles', true);

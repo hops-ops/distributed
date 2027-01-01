@@ -25,6 +25,7 @@ import {
 	eventualResponse,
 	projectionObservation
 } from './fixtures/replica-commands.mjs';
+import { FakeScheduler } from './fixtures/game-harness.mjs';
 import { World } from './fixtures/offline-world.mjs';
 import { NoVariables, Todo, Todos, wireFrame } from './fixtures/replica-todos.mjs';
 
@@ -1528,7 +1529,9 @@ test('snapshot live stays attached and fences overlapping HTTP membership', asyn
 	const fetches = [];
 	const subscriptions = [];
 	let unsubscribeCount = 0;
+	const scheduler = new FakeScheduler();
 	const replica = createDistributedReplica({
+		scheduler,
 		transport: {
 			fetch(request) {
 				let resolve;
@@ -1605,6 +1608,8 @@ test('snapshot live stays attached and fences overlapping HTTP membership', asyn
 	assert.deepEqual(replica.read(Todos, {}).data.todos, [
 		{ id: 'todo-revalidated', title: 'revalidated membership' }
 	]);
+	// A stream that does not say so itself may be dead.
+	await scheduler.advance(5_000);
 	assert.equal(subscriptions.length, 2, 'refresh restarts the snapshot stream');
 	assert.equal(subscriptions[1].request.resume, undefined);
 	subscriptions[0].observer.next(wireFrame({
@@ -2019,7 +2024,7 @@ test('snapshot live takes over a nested graph from a disposed page subscription'
 	current.destroy();
 });
 
-test('a snapshot stream brings a shared index whichever of the others is open, and a closed one does not', () => {
+test('a snapshot stream brings a shared index whichever of the others is open, and has it again when they are closed', async () => {
 	const observers = [];
 	const previousPage = {
 		...FeaturedGamesWithOwner,
@@ -2047,7 +2052,8 @@ test('a snapshot stream brings a shared index whichever of the others is open, a
 	assert.equal(owner(), 'previous page again', 'one of its two watches is left');
 	second.destroy();
 	observers[0].next(frame(previousPage, 'featuredGames', '5', 'user-1', 'late disposed callback'));
-	assert.equal(owner(), 'previous page again');
+	await Promise.resolve();
+	assert.equal(owner(), 'beside an open stream', 'as the stream that is left said it');
 	observers[1].next(frame(GamesWithOwnerLiveOperation, 'games', '6', 'user-2', 'beside a closed stream'));
 	assert.equal(owner(), 'beside a closed stream');
 	assert.equal(observers.length, 2);

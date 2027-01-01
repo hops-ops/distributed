@@ -1,7 +1,8 @@
 /**
- * A page of several queries at a service in `snapshot` mode: nothing in an answer or a
- * frame says which of two is the later one. Queries with the same `list` have the same
- * arguments, so they share its rows, and each selects `fields` of its own.
+ * A page of several queries at a service in `snapshot` mode, unless a query says what it
+ * `reads`: nothing in an answer or a frame says which of two is the later one. Queries with
+ * the same `list` have the same arguments, so they share its rows, and each selects `fields`
+ * of its own.
  *
  * The service reads when a request arrives there, and a stream when it begins and, a while
  * after a commit, again. As the origin does, it sends a frame only if that says something
@@ -82,9 +83,10 @@ const evidence = (model, { id, revision }, path) => ({
 });
 
 /**
- * `queries`: `{ [name]: { fields, list, members, and } }`. A list has the rows of which
- * `members(row)` holds: what `lists` says of it, unless a query has its own. With `and`,
- * the name of another list, an answer has that one too, as `others`.
+ * `queries`: `{ [name]: { fields, list, members, and, reads } }`. A list has the rows of
+ * which `members(row)` holds: what `lists` says of it, unless a query has its own. With
+ * `and`, the name of another list, an answer has that one too, as `others`. `reads(live)`
+ * names the projections whose positions an answer and a frame of it have, or none.
  * A row has a note of its own, and those that its `noted` names.
  * `latency` has some of {@link LATENCY}, or is a function of which and whose it is. With
  * `again` each stream repeats its first frame after so long. A page that sends more than
@@ -105,7 +107,8 @@ export function sharedLists(
 		watches: {},
 		/**
 		 * `whole`; `partly`: the last field of the first row fails; `failed`: the list does;
-		 * `behind`: as it was before the last commit. A stream may be `silent`.
+		 * `behind`: as it was before the last commit; `invalid`: without its evidence. A
+		 * stream may be `silent`.
 		 */
 		http: () => 'whole',
 		stream: () => 'whole'
@@ -115,8 +118,17 @@ export function sharedLists(
 
 	/** What the service says now to who asks for `name`. */
 	const read = (name, how, live) => {
-		const { fields, members } = queries[name];
+		const { fields, members, reads } = queries[name];
 		const behind = how === 'behind';
+		const at = String(behind ? position - 1 : position);
+		const indexes = reads?.(live)?.map((projection) => ({
+			projection,
+			// Positions of two queries do not compare at the origin.
+			scopeToken: `index:${name}:${projection}`,
+			position: at,
+			resume: { projection, position: at, token: `resume:${at}` }
+		}));
+		const delivery = indexes === undefined ? mode : 'resumable';
 		const records = [];
 		const data = {};
 		for (const [key, list] of Object.entries(listsOf(queries[name]))) {
@@ -143,23 +155,30 @@ export function sharedLists(
 		}
 		const payload = wireFrame({
 			records,
-			position: String(behind ? position - 1 : position),
+			position: at,
+			indexes,
 			operation: `${live ? 'live' : 'query'}:${name}`,
 			snapshotScope: `snapshot:${name}`,
-			indexesComparable: mode === 'resumable',
-			...(live ? { live: { mode, reset: true } } : {})
+			indexesComparable: delivery === 'resumable',
+			...(live && {
+				live: {
+					mode: delivery,
+					reset: true,
+					cursors: indexes?.map(({ resume }) => resume)
+				}
+			})
 		});
 		payload.data = data;
-		if (how === 'partly') {
-			payload.errors = [{ message: 'it failed', path: ['todos', 0, fields.at(-1)] }];
-		}
-		if (how === 'failed') {
-			data.todos = null;
-			payload.errors = [{ message: 'it failed', path: ['todos'] }];
+		const path = { partly: ['todos', 0, fields.at(-1)], failed: ['todos'] }[how];
+		if (path !== undefined) {
+			if (how === 'failed') data.todos = null;
+			payload.errors = [{ message: 'it failed', path }];
+			// Nor is there evidence of what is not there.
 			payload.extensions.distributed.snapshot.records = records.filter(
-				({ path }) => path[0] !== 'todos'
+				(record) => !path.every((step, at) => record.path[at] === String(step))
 			);
 		}
+		if (how === 'invalid') payload.extensions.distributed.snapshot.records = [];
 		return payload;
 	};
 
