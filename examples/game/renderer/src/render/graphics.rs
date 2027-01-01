@@ -269,6 +269,10 @@ impl Graphics {
             self.adaptation_eye = Some(at);
             let access = if scene.env.below {
                 0.
+            } else if scene.env.indoors(scene.eye) {
+                // The light in a house (`room_light` in cavern.wgsl) is already what an eye
+                // sees that is used to it.
+                1.
             } else {
                 match Self::access(scene.rooms, &scene.env.rain, at.to_array()) {
                     Access::Solid => 0.,

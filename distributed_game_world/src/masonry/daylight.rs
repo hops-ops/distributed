@@ -96,7 +96,12 @@ struct Seen {
     meets: [Option<usize>; RAYS],
     /// Those close by, and how much each counts here.
     beside: Vec<(usize, f32)>,
+    /// Whether it is in a cupboard or a chimney: most that is seen from there is near.
+    shut: bool,
 }
+
+/// How far one sees on average in the free air of a room, at least (m).
+const AIR: f32 = 0.7;
 
 /// What keeps light out: for each cell which part of a ray along x, y and z
 /// ends there.
@@ -298,7 +303,12 @@ impl Dawn {
         let places: Vec<V3> = Self::places([lo, hi], between).collect();
         Self {
             openings: openings(&dark, [lo, hi], gable),
-            apart: apart(&dark, &places, between.is_some()),
+            apart: apart(
+                &dark,
+                &places,
+                between.unwrap_or([hi[2]; 2]),
+                [lo[2], hi[2]],
+            ),
             dark,
             ends: [lo, hi],
             between,
@@ -381,9 +391,32 @@ impl Dawn {
         self.thrown(first.collect())
     }
 
+    /// A wall behind a cupboard takes its light from places in that. They have as much as the
+    /// air around it.
+    fn aired(&self, mut light: Vec<[f32; 4]>) -> Vec<[f32; 4]> {
+        let [width, depth, _] = PLACES;
+        for i in (0..ALL).filter(|&i| self.seen[i].shut) {
+            let [x, y, _] = Self::coordinates(i);
+            // Each place beside it, and where it is known whether a wall is between them.
+            let beside = [
+                (x > 0).then(|| (i - 1, i - 1)),
+                (x + 1 < width).then(|| (i + 1, i)),
+                (y > 0).then(|| (i - width, ALL + i - width)),
+                (y + 1 < depth).then(|| (i + width, ALL + i)),
+            ];
+            let open = |&(j, wall): &(usize, usize)| !self.seen[j].shut && self.apart[wall] == OPEN;
+            let around: Vec<_> = beside.into_iter().flatten().filter(open).collect();
+            if !around.is_empty() {
+                let sum = |k: usize| around.iter().map(|&(j, _)| light[j][k]).sum::<f32>();
+                light[i] = std::array::from_fn(|k| sum(k) / around.len() as f32);
+            }
+        }
+        light
+    }
+
     /// With what walls, floor and ceiling throw on, a few times.
     fn thrown(&self, first: Vec<[f32; 4]>) -> Vec<[f32; 4]> {
-        let mut all = first.clone();
+        let mut all = self.aired(first.clone());
         for _ in 0..3 {
             let last = std::mem::replace(&mut all, first.clone());
             for (light, seen) in all.iter_mut().zip(&self.seen) {
@@ -394,6 +427,7 @@ impl Dawn {
                     }
                 }
             }
+            all = self.aired(all);
         }
         let smooth = self.seen.iter().map(|Seen { beside, .. }| {
             let whole: f32 = beside.iter().map(|b| b.1).sum();
@@ -439,9 +473,11 @@ impl Dawn {
         let size = self.size();
         let far = size.iter().map(|v| v * v).sum::<f32>().sqrt();
         let mut meets = [None; RAYS];
+        let mut sees = 0.;
         for (meets, ray) in meets.iter_mut().zip(DIRECTIONS.iter()) {
             let way = ray.map(|v| v * far);
             let (left, gone) = dark.follow(place, way);
+            sees += far * gone / RAYS as f32;
             let there = std::array::from_fn(|k| place[k] + way[k] * gone);
             *meets = (left == 0.).then(|| self.closest(there));
         }
@@ -456,6 +492,7 @@ impl Dawn {
             first: [day, evening],
             meets,
             beside: Self::nearby(i).filter_map(much).collect(),
+            shut: sees < AIR,
         }
     }
 
@@ -613,19 +650,30 @@ static DIRECTIONS: LazyLock<[V3; RAYS]> = LazyLock::new(|| {
 });
 
 /// Where walls stand between places of [`Daylight::apart`]. Those reach up to the
-/// ceiling, of each storey if there are `two`, and furniture does not.
-fn apart(dark: &Dark, places: &[V3], two: bool) -> Vec<f32> {
-    let floor = PLACES[0] * PLACES[1];
-    let highest = |i: usize| match two && i < LOWER * floor {
-        true => (LOWER - 1) * floor + i % floor,
-        false => ALL - floor + i % floor,
+/// ceiling of their storey, and furniture does not.
+fn apart(
+    dark: &Dark,
+    places: &[V3],
+    [end, from]: [f32; 2],
+    [floor, ceiling]: [f32; 2],
+) -> Vec<f32> {
+    let below = |lo: f32, hi: f32| lo + 0.9 * (hi - lo);
+    let highest = |p: V3| {
+        if p[2] < end {
+            below(floor, end)
+        } else {
+            below(from, ceiling)
+        }
     };
-    let wall = |i: usize, k: usize| {
+    let wall = |i: usize, k: usize, high: bool| {
         let next = [1, PLACES[0]][k];
         if i / next % PLACES[k] + 1 == PLACES[k] {
             return OPEN;
         }
-        let [a, b] = [places[i], places[i + next]];
+        let [a, b] = [places[i], places[i + next]].map(|p| {
+            let z = if high { highest(p) } else { p[2] };
+            [p[0], p[1], z]
+        });
         let way: V3 = std::array::from_fn(|k| b[k] - a[k]);
         let (left, gone) = dark.follow(a, way);
         if left > 0. {
@@ -633,7 +681,8 @@ fn apart(dark: &Dark, places: &[V3], two: bool) -> Vec<f32> {
         }
         0.5 * (gone + 1. - dark.follow(b, way.map(|v| -v)).1)
     };
-    let all = (0..2).flat_map(|k| (0..ALL).map(move |i| wall(highest(i), k).max(wall(i, k))));
+    let both = |i, k| wall(i, k, true).max(wall(i, k, false));
+    let all = (0..2).flat_map(|k| (0..ALL).map(move |i| both(i, k)));
     all.collect()
 }
 
@@ -740,6 +789,32 @@ mod tests {
                     assert!((0.01..0.3).contains(&open), "side {side}: {open}");
                 }
             }
+        }
+    }
+
+    /// Or the wall behind it would be black.
+    #[test]
+    fn a_cupboard_has_the_light_of_the_air_around_it() {
+        let house = House {
+            long: 9760,
+            deep: 7320,
+            inner: 6179,
+            ..House::PLAIN.higher()
+        };
+        let plan = Building::House(house).plan(5, Frame::level([0.; 3]));
+        let mut dawn = Dawn::new(&plan, &plan.built().pieces, &plan.halls[0]);
+        let light = dawn.advance(ALL).unwrap();
+        // Two of them are in the wardrobe upstairs, whose doors are shut.
+        let shut: Vec<_> = (0..ALL).filter(|&i| dawn.seen[i].shut).collect();
+        assert!(
+            shut.iter()
+                .filter(|&&i| i >= LOWER * PLACES[0] * PLACES[1])
+                .count()
+                >= 2
+        );
+        for i in shut {
+            let part = light.light[i][0] / mean(&light);
+            assert!(part > 0.15, "place {i}: {part}");
         }
     }
 

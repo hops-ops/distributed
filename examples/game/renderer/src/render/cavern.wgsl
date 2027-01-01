@@ -53,7 +53,7 @@ fn room_light(p:vec3<f32>,n:vec3<f32>,outside:vec3<f32>)->vec3<f32> {
     let day=mix(.62,1.85,used)*pow(sky+sunny,.65);
     let warm=vec3(1.13,1.,.84)*mix(vec3(1.),climate.solar.rgb,.35);
     let tint=mix(vec3(1.,1.,.98),warm,sunny/max(sky+sunny,1.e-4));
-    var light=1.25*day/(1.+.35*day)*dull*(1.-.6*on)*tint*outside;
+    var light=1.35*day/(1.+.5*day)*dull*(1.-.6*on)*tint*outside;
     if on>0. {light+=on*pow(falls(p,n,500),.8)*LAMP;}
     return light;
 }
