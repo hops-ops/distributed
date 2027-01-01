@@ -13,6 +13,7 @@ pub(super) fn hook(
     rigs: &[Body<'_>; 2],
     actor: usize,
     side: usize,
+    action: Action,
     weight: f64,
 ) {
     if weight <= 0. {
@@ -22,9 +23,16 @@ pub(super) fn hook(
     let other = 1 - actor;
     let sections = Section::fit(&rigs[other], &poses[other]);
     let thigh = sections[1 - side];
-    let center = thigh.capture();
+    // A single arm has to carry the thigh past the head in a slam.
+    // Hook nearer the knee so the elbow can stay outside the ear and
+    // the armpit stays open. A double leg still cups both legs higher.
+    let center = if action == Action::Slam {
+        thigh.start + thigh.span * (2. / 3.)
+    } else {
+        thigh.capture()
+    };
     let along = thigh.span.normalize();
-    let span = center - sections[side].capture();
+    let span = thigh.capture() - sections[side].capture();
     let outside = (span - along * span.dot(along)).normalize_or(V::X);
     let sign = if side == 0 { 1. } else { -1. };
     let front = along.cross(outside) * sign;

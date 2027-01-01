@@ -1024,6 +1024,7 @@ fn grapple(poses: &mut [Pose; 2], rigs: &[Body<'_>; 2], p: Exchange, t: f64) {
                 rigs,
                 actor,
                 side,
+                p.action,
                 smooth(t / 6.) * smooth((end - t) / 8.),
             );
             continue;

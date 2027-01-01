@@ -828,7 +828,9 @@ fn hands_cup_the_thigh_and_clear_the_shorts_on_release() {
             (false, &[8.5, 9., 22., 24., 28., 35., 37., 41., 54.][..]),
             (
                 true,
-                &[40., 48., 54.5, 62., 65., 72., 74.125, 76.5, 78.][..],
+                &[
+                    40., 48., 54.5, 62., 64.875, 65., 68., 70., 72., 74.125, 76.5, 78.,
+                ][..],
             ),
         ] {
             let mut bout = Bout::new(Mode::Versus);
@@ -850,6 +852,15 @@ fn hands_cup_the_thigh_and_clear_the_shorts_on_release() {
                     let p = poses[i];
                     cast.avatars[order[i]].baked(&p.frame, p.hands, time / f64::from(HZ))
                 });
+                // A hand can keep perfect contact while the loaded shoulder folds.
+                if slam {
+                    let arm = cast.skins[lead]
+                        .evaluate(|key| local[0].get(key))
+                        .into_iter()
+                        .find(|m| m.joint == "right_arm")
+                        .unwrap();
+                    assert!(!arm.fails(), "{} at {time}: {arm:?}", RIGS[lead]);
+                }
                 let f = &poses[1].frame;
                 for (side, hand) in ["right_hand", "left_hand"].into_iter().enumerate() {
                     if slam && side == 1 {
