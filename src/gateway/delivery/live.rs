@@ -327,9 +327,10 @@ impl LiveFrame {
     /// What changed since `last`, the frame its consumer was sent before, as
     /// the text of its `number`th. `None` when that is not known: `last` is of
     /// another group, or the upstream sent this frame complete.
-    pub fn difference(&self, last: &Arc<LiveFrame>, number: u64) -> Option<String> {
+    pub fn difference(&self, last: &Weak<LiveFrame>, number: u64) -> Option<String> {
         let (before, changes) = self.since.as_ref()?;
-        std::ptr::eq(before.as_ptr(), Arc::as_ptr(last))
+        before
+            .ptr_eq(last)
             .then(|| format!("{DIFFERENCE}\"frame\":{number}{changes}"))
     }
     /// Suppress only fully identical data plus protocol, never data alone. Of
@@ -367,14 +368,18 @@ impl LiveFrame {
 pub struct LiveSent {
     /// How many frames, for a consumer that asked for differences.
     frames: Option<u64>,
-    last: Option<Arc<LiveFrame>>,
+    /// Which frame was the last one. It is not kept for that: its consumer has
+    /// it, and may hear nothing new for long. No other frame can be taken for it
+    /// when it is gone, as its place in memory stays taken for as long as this is
+    /// here.
+    last: Weak<LiveFrame>,
 }
 impl LiveSent {
     /// Nothing yet.
     pub fn new(differences: bool) -> Self {
         Self {
             frames: differences.then_some(0),
-            last: None,
+            last: Weak::new(),
         }
     }
     /// What the consumer is sent for `frame`, the next one: what changed since
@@ -385,8 +390,9 @@ impl LiveSent {
             return frame.complete(None);
         };
         *frames += 1;
-        let last = self.last.replace(frame.clone());
-        last.and_then(|last| frame.difference(&last, *frames))
+        let last = std::mem::replace(&mut self.last, Arc::downgrade(&frame));
+        frame
+            .difference(&last, *frames)
             .unwrap_or_else(|| frame.complete(Some(*frames)))
     }
 }
@@ -428,8 +434,13 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_frame_is_held_as_text_only_once_somebody_is_sent_all_of_it() {
+    fn payload() -> serde_json::Value {
+        json!({"data":{"rows":[]},"extensions":{"distributed":{
+            "protocolVersion":1,"schemaHash":"schema","authorizationGeneration":"policy",
+            "cacheScope":"alice","operation":"operation","live":{"mode":"snapshot"},
+        }}})
+    }
+    fn shared(payload: serde_json::Value, limit: usize) -> Result<LiveFrame, DeliveryError> {
         let identity = identity();
         let admission = OriginAdmission {
             key: OperationKey::from_origin(&identity, &json!({"query":"{ rows }"})).unwrap(),
@@ -440,19 +451,42 @@ mod tests {
             expires_at: 1,
             policy: SnapshotPolicy::Current,
         };
-        let payload = json!({"data":{"rows":[]},"extensions":{"distributed":{
-            "protocolVersion":1,"schemaHash":"schema","authorizationGeneration":"policy",
-            "cacheScope":"alice","operation":"operation","live":{"mode":"snapshot"},
-        }}});
-        let length = payload.to_string().len();
-        let shared = |limit| LiveFrame::from_origin(&admission, payload.clone(), None, limit);
-        assert_eq!(shared(length - 1).unwrap_err(), DeliveryError::Unavailable);
-        let last = Arc::new(shared(length).unwrap());
-        let frame = shared(length).unwrap().follows(&last, "}}}".into());
+        LiveFrame::from_origin(&admission, payload, None, limit)
+    }
+    fn frame() -> LiveFrame {
+        shared(payload(), 1 << 20).unwrap()
+    }
+
+    #[test]
+    fn a_frame_is_held_as_text_only_once_somebody_is_sent_all_of_it() {
+        let length = payload().to_string().len();
+        let above = shared(payload(), length - 1).unwrap_err();
+        assert_eq!(above, DeliveryError::Unavailable);
+        let last = Arc::new(shared(payload(), length).unwrap());
+        let frame = frame().follows(&last, "}}}".into());
         assert!(frame.same_frame(&last));
-        assert!(frame.difference(&last, 2).is_some());
+        assert!(frame.difference(&Arc::downgrade(&last), 2).is_some());
         assert!(frame.text.get().is_none());
         assert_eq!(frame.complete(None).len(), length);
         assert!(frame.text.get().is_some());
+    }
+
+    /// Who was sent a frame has it, and is sent what changed since then also
+    /// when it is there no more. No later one is taken for it, though it would
+    /// get its place in memory.
+    #[test]
+    fn a_frame_that_was_sent_is_not_kept() {
+        let mut sent = LiveSent::new(true);
+        sent.text(Arc::new(frame()));
+        for _ in 0..1000 {
+            let other = Arc::new(frame());
+            let next = frame().follows(&other, "}}}".into());
+            assert_eq!(next.difference(&sent.last, 2), None);
+        }
+        let last = Arc::new(frame());
+        let next = frame().follows(&last, "}}}".into());
+        sent.text(last);
+        assert!(sent.last.upgrade().is_none());
+        assert!(next.difference(&sent.last, 3).is_some());
     }
 }

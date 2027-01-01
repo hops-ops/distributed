@@ -882,7 +882,6 @@ fn clients_that_read_all_of_a_quiet_read_leave_room() {
 }
 
 #[test]
-#[ignore = "review finding 1"]
 fn clients_that_follow_all_of_a_quiet_read_leave_room() {
     let (alone, resets) = clients_that_come_to_a_quiet_read(true);
     assert_eq!((alone, resets), (0, 0), "who reads alone, and resets");
