@@ -1,5 +1,8 @@
 //! Applications, users, queries and commits from a seed.
 
+#[path = "fixed.rs"]
+mod fixed;
+
 use crate::world::{Claims, Dir, Field, Filter, Page, Test, World};
 use rand::{rngs::StdRng, seq::SliceRandom, Rng};
 use serde_json::json;
@@ -16,6 +19,9 @@ pub enum Size {
     Normal,
     /// More rows and commits, fewer kinds of them.
     Large,
+    /// The published applications of `fixed.rs`.
+    Slack,
+    Todo,
 }
 
 /// What the values of a column are drawn from. Few values make conditions
@@ -23,6 +29,8 @@ pub enum Size {
 #[derive(Clone, Debug, PartialEq)]
 enum Purpose {
     Key,
+    /// The key of a user, who signs in by it.
+    Person,
     /// A reference to the column of another table's key.
     Link(usize, String),
     Owner,
@@ -46,6 +54,7 @@ pub struct User {
 }
 
 pub struct Generator {
+    people: u32,
     /// Rows that were deleted, as they were.
     graves: Vec<(usize, Row)>,
     pub rng: StdRng,
@@ -103,6 +112,7 @@ impl Generator {
     pub fn new(rng: StdRng, size: Size) -> Self {
         Self {
             graves: Vec::new(),
+            people: 0,
             rng,
             size,
             purposes: BTreeMap::new(),
@@ -129,13 +139,15 @@ impl Generator {
 
     pub fn app(&mut self, name: &str, issuer: &str, jwks: String, protocol: bool) -> App {
         self.named_teams = self.chance(0.25);
-        let tables = if self.size == Size::Tiny {
-            self.tiny()
-        } else {
-            self.tables()
+        let (tables, grants) = match self.size {
+            Size::Tiny => (self.tiny(), Vec::new()),
+            Size::Slack => self.slack(),
+            Size::Todo => self.todo(),
+            _ => (self.tables(), Vec::new()),
         };
         let roles: Vec<String> = match self.size {
             Size::Tiny => vec!["member".into()],
+            Size::Slack | Size::Todo => vec!["user".into()],
             _ => ["member", "auditor", "guest"][..self.rng.gen_range(1..=3)]
                 .iter()
                 .map(|role| (*role).to_owned())
@@ -148,7 +160,7 @@ impl Generator {
             name: name.to_owned(),
             tables,
             roles,
-            grants: Vec::new(),
+            grants,
             issuer: issuer.to_owned(),
             audience: "live-check".into(),
             jwks,
@@ -169,6 +181,9 @@ impl Generator {
             });
             return app;
         }
+        if !app.grants.is_empty() {
+            return app;
+        }
         for role in app.roles.clone() {
             let mut granted = false;
             for table in 0..app.tables.len() {
@@ -185,7 +200,9 @@ impl Generator {
 
     fn column(&mut self, table: usize, name: &str, purpose: Purpose, nullable: bool) -> Column {
         let ty = match &purpose {
-            Purpose::Key | Purpose::Link(..) => unreachable!("typed by the key"),
+            Purpose::Key | Purpose::Person | Purpose::Link(..) => {
+                unreachable!("typed by the key")
+            }
             Purpose::Owner | Purpose::State | Purpose::Note | Purpose::Long => Ty::Text,
             // One claim is one kind of value for a role, so all teams are.
             Purpose::Team if self.named_teams => Ty::Text,
@@ -579,7 +596,9 @@ impl Generator {
     /// A value of this column's purpose, never null.
     fn value(&mut self, column: &Column, purpose: &Purpose) -> Cell {
         match purpose {
-            Purpose::Key | Purpose::Link(..) => unreachable!("keys are made with their rows"),
+            Purpose::Key | Purpose::Person | Purpose::Link(..) => {
+                unreachable!("keys are made with their rows")
+            }
             Purpose::Owner => Cell::Text(self.pick(&OWNERS).to_string()),
             Purpose::State => Cell::Text(self.pick(&STATES).to_string()),
             Purpose::Team | Purpose::Level => {
@@ -642,6 +661,10 @@ impl Generator {
             let purpose = self.purposes[&(table, column.name.clone())].clone();
             let cell = match purpose {
                 Purpose::Key => self.key_cell(column.ty),
+                Purpose::Person => {
+                    self.people += 1;
+                    Cell::Text(format!("u{}", self.people))
+                }
                 Purpose::Link(..) => continue,
                 purpose => self.cell(column, &purpose),
             };
@@ -716,6 +739,11 @@ impl Generator {
                     Field::Column("note".into(), "note".into()),
                 ],
             }];
+        }
+        match self.size {
+            Size::Slack => return fixed::slack_queries(),
+            Size::Todo => return fixed::todo_queries(),
+            _ => {}
         }
         let granted: Vec<usize> = (0..app.tables.len())
             .filter(|table| app.grant(role, *table).is_some())
@@ -919,6 +947,7 @@ impl Generator {
             Size::Tiny => 6,
             Size::Normal => *self.pick(&[0, 8, 20]),
             Size::Large => 150,
+            Size::Slack | Size::Todo => 12,
         };
         let mut writes = Vec::new();
         for table in 0..world.app.tables.len() {

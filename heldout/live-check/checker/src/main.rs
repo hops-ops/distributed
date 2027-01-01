@@ -53,6 +53,8 @@ async fn start() -> Result<(), Failure> {
     let size = match get("size", "normal").as_str() {
         "tiny" => Size::Tiny,
         "large" => Size::Large,
+        "slack" => Size::Slack,
+        "todo" => Size::Todo,
         _ => Size::Normal,
     };
     let old = get("old", "");

@@ -262,6 +262,9 @@ async fn drive(options: &Options, name: &str) -> Result<Report, Failure> {
             }
             if over_first(&over) {
                 counts.over_budget += 1;
+                if counts.over_budget > 200 {
+                    return Err(format!("no query fits the budget: {}", text.query).into());
+                }
                 wanted.extend(make.queries(&world, role).pop());
                 continue;
             }
