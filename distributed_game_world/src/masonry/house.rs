@@ -7,6 +7,7 @@
 //! to length around openings, and nailed.
 use super::{about, goods, goods::Spot, Frame, Hall, Material, Plan, Seat, V3};
 
+mod brick;
 pub(super) mod carpentry;
 pub(super) mod chimney;
 mod cladding;
@@ -138,13 +139,24 @@ pub fn build(house: &House, key: u32, on: Frame) -> Plan {
         Default::default()
     };
     seats.extend(posts);
+    if let Some(paint) = house.bricks {
+        for side in 0..4 {
+            let side: Vec<_> = storeys
+                .iter()
+                .map(|(w, o)| (&w[side], &o[side][..]))
+                .collect();
+            if house.is_brick(side[0].0) {
+                seats.extend(brick::skin(house, &side, paint));
+            }
+        }
+    }
     for &(wall, openings) in &outer {
         seats.extend(carpentry::outer(house, wall, openings));
         seats.extend(cladding::sheathing(house, wall, openings));
         seats.extend(cladding::corners(house, wall));
         if house.shutters && wall.corner == front.corner {
             let windows = openings.iter().filter(|o| o.lights.is_some());
-            seats.extend(windows.flat_map(|o| joinery::shutters(wall, o, house.accent)));
+            seats.extend(windows.flat_map(|o| joinery::shutters(house, wall, o)));
         }
         if house.is_gabled(wall) {
             seats.extend(joinery::vent(house, wall));
@@ -205,8 +217,10 @@ pub fn build(house: &House, key: u32, on: Frame) -> Plan {
         }
         .on(&wall.frame());
         let boards = cladding::siding(house, wall, openings).into_iter();
-        let boards = boards.map(|s| s.paint(house.siding)).collect();
-        lay(SIDING.frame(&face, 0, 0), boards);
+        let boards: Vec<_> = boards.map(|s| s.paint(house.siding)).collect();
+        if !boards.is_empty() {
+            lay(SIDING.frame(&face, 0, 0), boards);
+        }
     }
     lay(lying, vec![other]);
     for (frame, seats) in panels {

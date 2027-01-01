@@ -56,6 +56,7 @@ pub fn window(house: &House, wall: &Wall, o: &Opening, lights: [i16; 2]) -> Vec<
     let deep = if lined { SIX + THIN } else { FOUR };
     let (foot, clear) = (low + SILL, house.clear(wall));
     let board = |at, size| wall.seat(at, size, Pine).paint(WHITE);
+    let brick = house.is_brick(wall) && lined;
     let mut sides = vec![Side {
         d: -THIN - TRIM,
         thick: TRIM,
@@ -74,10 +75,15 @@ pub fn window(house: &House, wall: &Wall, o: &Opening, lights: [i16; 2]) -> Vec<
     // The sill, with a nose outside. Within there is a shelf on a board.
     let long = b - a + 2 * BESIDE;
     out.push(board([a, -THIN, low], [b - a, deep + THIN, SILL]));
-    let nose = 62;
+    // Between bricks it is not wider than what is above it.
+    let (nose, beside) = if brick {
+        (-THIN - brick::FACE - 2, 0)
+    } else {
+        (62, 20)
+    };
     out.push(board(
-        [a - BESIDE - 20, -THIN - nose, low],
-        [long + 40, nose, SILL],
+        [a - BESIDE - beside, -THIN - nose, low],
+        [long + 2 * beside, nose, SILL],
     ));
     if lined {
         let shelf = foot - 25;
@@ -103,20 +109,30 @@ pub fn window(house: &House, wall: &Wall, o: &Opening, lights: [i16; 2]) -> Vec<
 /// How high the trim above an opening is, where no frieze takes its place.
 fn above(house: &House, wall: &Wall) -> Option<i16> {
     let frieze = house.is_top(wall) && !wall.is_side();
-    (!frieze).then_some(ABOVE + JAMB)
+    let high = if house.is_brick(wall) {
+        brick::OVER - HEAD
+    } else {
+        ABOVE
+    };
+    (!frieze).then_some(high + JAMB)
 }
 
-/// A pair of shutters that nobody closes any more, nailed to the siding.
-pub fn shutters(wall: &Wall, o: &Opening, paint: u8) -> Vec<Seat> {
+/// A pair of shutters that nobody closes any more, nailed to the siding or to bricks.
+pub fn shutters(house: &House, wall: &Wall, o: &Opening) -> Vec<Seat> {
     const LEAF: [i16; 2] = [380, 28];
     const RAIL: i16 = 60;
     let ([a, b], [low, high]) = (o.along, [o.up[0], o.up[1] - JAMB - 4]);
-    let out_at = -THIN - 36;
+    let out_at = if house.is_brick(wall) {
+        house.face(wall)
+    } else {
+        -THIN - 36
+    };
     let mut out = Vec::new();
     for a in [a - BESIDE - 25 - LEAF[0], b + BESIDE + 25] {
         let mut board = |[p, q]: [i16; 2], [low, high]: [i16; 2], thick: i16| {
             let at = [a + p, out_at - thick, low];
-            out.push(wall.seat(at, [q - p, thick, high - low], Pine).paint(paint));
+            let size = [q - p, thick, high - low];
+            out.push(wall.seat(at, size, Pine).paint(house.accent));
         };
         for p in [0, LEAF[0] - RAIL] {
             board([p, p + RAIL], [low, high], LEAF[1]);
@@ -276,8 +292,10 @@ pub fn door(house: &House, wall: &Wall, o: &Opening) -> Vec<Seat> {
     // What one steps on, and a board below that.
     let sill = [b - a - 2 * JAMB, deep + THIN, LEVEL - DECK + 3];
     out.push(wall.seat([a + JAMB, -THIN, DECK], sill, Pine).paint(STAIN));
-    let kick = [b - a + 2 * BESIDE, TRIM, DECK - row(2)];
-    out.push(board([a - BESIDE, -THIN - TRIM, row(2)], kick));
+    if !house.is_brick(wall) {
+        let kick = [b - a + 2 * BESIDE, TRIM, DECK - row(2)];
+        out.push(board([a - BESIDE, -THIN - TRIM, row(2)], kick));
+    }
     // The door itself is hung on the trim, a quarter turn open.
     let hinge = deep + CASING;
     let leaf = |[p, q]: [i16; 2], [low, high]: [i16; 2], thick: i16, material| {

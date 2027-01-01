@@ -70,11 +70,12 @@ fn looks([shadow, own]: [&MeshBasicMaterial; 2], row: f32, reach: f32, tall: f32
     [own, shadow].map(|mat| {
         let mut mat = mat.clone();
         let [r, g, b] = DOORS;
-        mat.properties.vertex_uniforms[..4].copy_from_slice(&[
+        mat.properties.vertex_uniforms[..5].copy_from_slice(&[
             [row, reach, tall, 0.],
             [1.; 4],
             [1.; 4],
             [r, g, b, 1.],
+            [0.; 4],
         ]);
         Arc::new(Material::Basic(mat))
     })
@@ -85,12 +86,7 @@ fn painted(looks: &Looks, house: &House) -> Looks {
     let [own, shadow] = looks;
     let mut own = Material::clone(own);
     if let Material::Basic(mat) = &mut own {
-        for (to, [r, g, b]) in mat.properties.vertex_uniforms[1..]
-            .iter_mut()
-            .zip(tints(house))
-        {
-            *to = [r, g, b, 1.];
-        }
+        mat.properties.vertex_uniforms[1..5].copy_from_slice(&tints(house));
     }
     [Arc::new(own), Arc::clone(shadow)]
 }

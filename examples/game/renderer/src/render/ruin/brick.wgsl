@@ -1,10 +1,26 @@
 // Bricks that were thrown into a mould by hand and fired in a clamp, and
 // concrete. Half of each joint belongs to the brick on either side. An odd paint
 // is one that lay close to the fire. Half of it, up to 3, is how much black rain
-// ran over it. From 8 on they are of the red clay that villages burnt.
+// ran over it. 8 more is the red clay that villages burnt. From 16 on they came out of a
+// factory, in five colours, and were laid with care in grey mortar.
+fn fired(kind:i32,r:vec4<f32>)->vec3<f32>{
+    switch kind {
+        case 1: {
+            let warm=mix(vec3(.300,.135,.082),vec3(.165,.080,.056),r.y);
+            return mix(mix(warm,vec3(.360,.225,.140),.85*step(.80,r.z)),vec3(.070,.050,.044),.85*step(.78,r.w));
+        }
+        case 2: {return mix(mix(vec3(.365,.128,.086),vec3(.255,.086,.062),r.y),vec3(.145,.062,.050),.75*step(.88,r.w));}
+        case 3: {return mix(mix(vec3(.150,.130,.122),vec3(.092,.080,.078),r.y),vec3(.205,.145,.112),.65*step(.80,r.w));}
+        case 4: {return mix(mix(vec3(.545,.430,.290),vec3(.450,.335,.215),r.y),vec3(.330,.220,.140),.55*step(.86,r.w));}
+        default: {return mix(vec3(.700,.685,.640),vec3(.665,.648,.602),r.y);}
+    }
+}
 fn brick(c:Cut)->Finish{
     let q=c.own;
     let old=1.-c.fresh;
+    let kind=c.paint>>4;
+    let made=select(0.,1.,kind>0);
+    let coat=select(0.,1.,kind>4);
     let r=fract(c.tone*vec4(5.3,9.7,13.1,29.3));
     let wall=grains(c.place,1.3);
     let lump=grains(q,.040);
@@ -12,30 +28,31 @@ fn brick(c:Cut)->Finish{
     let grit=detail(c,q.zxy,.0038);
     let sand=detail(c,q.yxz,.0014);
     // Its edges wore off, more on soft ones, and here and there one broke.
-    let chip=.009*smoothstep(.66,.86,detail(c,q.zyx,.021).x)*r.z;
-    let ragged=.0060*(lump.x-.5)+.0024*(dent.x-.5)+.0016*(grit.x-.5);
-    let joint=mortar(c,.0050+ragged+chip,mix(.0012,.0070,wall.x*wall.x*1.6),mix(.004,.012,r.x));
+    let chip=mix(.009,.004,made)*smoothstep(.66,.86,detail(c,q.zyx,.021).x)*r.z;
+    let ragged=(1.-.66*made)*(.0060*(lump.x-.5)+.0024*(dent.x-.5)+.0016*(grit.x-.5));
+    let joint=mortar(c,.0050+ragged+chip,mix(mix(.0012,.0070,wall.x*wall.x*1.6),.0045,made),mix(mix(.004,.012,r.x),.0035,made));
 
     // From orange over red to brown, as the kiln had it.
     var color=mix(vec3(.372,.250,.192),vec3(.300,.198,.162),r.y);
     color=mix(color,vec3(.430,.290,.190),.8*step(.90,r.z));
     color=mix(color,vec3(.215,.145,.125),.8*step(.86,r.w));
     color*=mix(.78,1.20,r.x);
-    if c.paint>7 {color*=vec3(1.30,1.06,.92);}
+    if (c.paint&8)!=0 {color*=vec3(1.30,1.06,.92);}
+    if kind>0 {color=fired(kind,r)*(1.+mix(.28,.07,coat)*(r.x-.5));}
     // One end lay closer to the fire.
     let scorch=smoothstep(.35,1.1,r.w*c.on.x/max(c.half.x,.01)+.8*(lump.y-.3));
-    color=mix(color,vec3(.150,.115,.105),.45*scorch);
+    color=mix(color,vec3(.150,.115,.105),mix(.45,.14,made)*(1.-coat)*scorch);
     // Folds where the clay did not fill the mould, and pits where a straw burnt.
     let fold=detail(c,vec3(q.x*.22,q.y,q.z)+.010*(lump-.5),.0095);
     let crease=smoothstep(.62,.84,fold.x)*smoothstep(.52,.80,lump.z+.40*(r.y-.5));
     let pit=pocks(c,q,.017,.35+.6*r.z);
-    color*=(.76+.48*lump.y)*(.90+.20*dent.y);
-    color*=1.+.62*(sand.x-.5)+.50*(grit.y-.5)+.36*(dent.z-.5);
+    color*=mix((.76+.48*lump.y)*(.90+.20*dent.y),.94+.12*lump.y,made);
+    color*=1.+mix(1.,.55-.35*coat,made)*(.62*(sand.x-.5)+.50*(grit.y-.5)+.36*(dent.z-.5));
     // Grains of the sand that kept it from sticking to the mould.
-    color=mix(color,vec3(.500,.400,.300),.38*smoothstep(.60,.80,sand.z*.6+grit.z*.4));
-    color*=1.-.38*crease;
-    color*=1.-min(.5,170.*pit);
-    var relief=.0040*lump.x+.0019*dent.z+.0012*grit.y+.0005*sand.x-.0024*crease-pit;
+    color=mix(color,vec3(.500,.400,.300),mix(.38,.10*(1.-coat),made)*smoothstep(.60,.80,sand.z*.6+grit.z*.4));
+    color*=1.-.38*(1.-.7*made)*crease;
+    color*=1.-min(.5,170.*pit)*(1.-.5*made);
+    var relief=(1.-.5*made)*(.0040*lump.x+.0019*dent.z+.0012*grit.y+.0005*sand.x-.0024*crease-pit);
     var rough=.93;
     if (c.paint&1)==1 {
         // Ash melted on it and ran, and cracked when it cooled.
@@ -47,25 +64,28 @@ fn brick(c:Cut)->Finish{
 
     // Lime with sharp sand. More of it stuck to the bricks than was needed.
     var lime=mix(vec3(.480,.435,.355),vec3(.680,.625,.520),.5*wall.y+.5*lump.z);
+    lime=mix(lime,mix(vec3(.390,.372,.340),vec3(.500,.480,.440),.5*wall.y+.5*lump.z),made);
+    lime=mix(lime,color*.94,coat);
     lime*=1.+.60*(grit.x-.5)+.60*(sand.y-.5);
     let smear=(1.-joint.fill)*(1.-smoothstep(.0,.005,joint.edge+.016*(dent.x-.30)+.010*(lump.x-.5)))*fine(c,.006);
-    color=mix(color,lime,max(joint.fill,.65*smear)*old);
+    color=mix(color,lime,max(joint.fill,mix(.65,.22,made)*smear)*old);
     relief=relief*(1.-joint.fill)+joint.relief*old+(.0007*grit.x+.0005*sand.y)*joint.fill;
 
     // Salt that came out white, soot, and lichen.
-    color=mix(color,vec3(.560,.535,.490),.42*smoothstep(.50,.80,wall.z*.7+.3*lump.x)*(.4+.6*grit.z)*old*(1.-c.inside));
-    color*=(1.-.55*soot(c)*(.6+.4*dent.y)*old)*(.84+.32*smoothstep(.25,.75,grains(c.place,3.1).x));
+    color=mix(color,vec3(.560,.535,.490),mix(.42,.10,made)*smoothstep(.50,.80,wall.z*.7+.3*lump.x)*(.4+.6*grit.z)*old*(1.-c.inside));
+    color*=(1.-mix(.55,.16,made)*soot(c)*(.6+.4*dent.y)*old)*mix(.84+.32*smoothstep(.25,.75,grains(c.place,3.1).x),1.,.6*made);
     // Under a sill or at the foot of a wall more ran down, in streaks.
     let ran=grains(vec3(c.place.x+c.place.z,.10*c.high,0.),.085);
     let black=f32((c.paint/2)&3)/3.*smoothstep(.30,.68,.60*ran.x+.40*wall.x);
     color*=1.-.58*black*old*(1.-c.inside);
-    let grown=lichen(c,q,.55*smoothstep(.50,.75,.7*wall.y+.3*r.y+.2*c.up));
+    let grown=lichen(c,q,.55*(1.-made)*smoothstep(.50,.75,.7*wall.y+.3*r.y+.2*c.up));
     color=mix(color,grown.rgb,grown.a);
 
     // Inside it is raw and red, and full of grit.
     let crumb=mix(vec3(.440,.245,.170),vec3(.530,.335,.235),dent.x)*(.62+.45*sand.x+.35*grit.x);
-    let core=mix(crumb,vec3(.590,.500,.400),.55*smoothstep(.66,.80,grit.y));
-    var tilt=(r.xyz-.5)*.07*old;
+    var core=mix(crumb,vec3(.590,.500,.400),.55*smoothstep(.66,.80,grit.y));
+    if kind>0 && kind!=2 && kind<5 {core=mix(core,1.25*fired(kind,vec4(.5)),.75);}
+    var tilt=(r.xyz-.5)*mix(.07,.03,made)*old;
     if c.fresh>0. {
         let scar=scars(c,q+.012*(lump-.5),.034);
         color=mix(color,core*(.76+.24*scar.ridge+.24*scar.tone),.92*c.fresh);
