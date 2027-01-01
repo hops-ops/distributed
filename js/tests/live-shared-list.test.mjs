@@ -195,6 +195,18 @@ test('nor if the page no longer shows its query', async () => {
 	assert.equal(page.streams.length, 2);
 });
 
+test('nor if the service has ended it for good', async () => {
+	for (const end of [
+		(observer) => observer.error(new GraphqlWsError('FORBIDDEN', false)),
+		(observer) => observer.complete()
+	]) {
+		const page = await waiting();
+		end(page.streams.at(-1).observer);
+		await page.scheduler.advance(MINUTE);
+		assert.equal(page.streams.length, 2);
+	}
+});
+
 test('nor before its time if it is lost meanwhile', async () => {
 	const page = await waiting();
 	page.streams.at(-1).observer.error(new GraphqlWsError('the socket is lost', true));
