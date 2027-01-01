@@ -540,16 +540,22 @@ test('a user who tries again is not made to wait, however often they do', async 
 });
 
 test('and what the page was given since then goes at once', async () => {
-	const { client, watch } = refusedPage(async () => {
-		throw new Error('signed out');
-	});
+	let notify;
+	const { client, watch } = refusedPage(
+		async () => {
+			throw new Error('signed out');
+		},
+		{ subscribe: (listener) => ((notify = listener), () => undefined) }
+	);
 	await arrive();
-	for (let turn = 0; turn < 4; turn += 1) {
-		client.replica.writeResult(Todos, {}, answerFor('ada'), 'network');
-		assert.equal(watch.get().data.todos[0].title, 'ada/todo');
-		client.invalidateAuthorization();
-		assert.equal(watch.get().data.todos, undefined);
-		await arrive();
+	for (const act of [() => client.invalidateAuthorization(), () => notify()]) {
+		for (let turn = 0; turn < 4; turn += 1) {
+			client.replica.writeResult(Todos, {}, answerFor('ada'), 'network');
+			assert.equal(watch.get().data.todos[0].title, 'ada/todo');
+			act();
+			assert.equal(watch.get().data.todos, undefined);
+			await arrive();
+		}
 	}
 });
 

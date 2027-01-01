@@ -476,6 +476,7 @@ function createAuthorizationFence(
 	};
 	/** Somebody says that there may be a credential to send again. */
 	const askNow = (): void => {
+		if (rejects()) invalidate();
 		asked = read(true).catch(() => undefined);
 	};
 	const read = async (now = false): Promise<GqlAuth> => {
@@ -569,11 +570,11 @@ function createAuthorizationFence(
 		renew,
 		restart(): void {
 			session += 1;
-			if (waiting?.refused !== undefined && mayCut()) {
+			if (rejects()) askNow();
+			else if (waiting !== undefined && mayCut()) {
 				renewals.due = scheduler.now();
 				endWait();
 			} else invalidate();
-			if (rejects()) askNow();
 		},
 		dispose(): void {
 			if (disposed) return;
