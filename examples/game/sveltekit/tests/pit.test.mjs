@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
 import { chromium } from 'playwright';
-import { AIRFIELD_ZONE, KIND } from '../src/lib/generated/mobpit/index.ts';
+import { AIRFIELD_ZONE, ARENA, KIND } from '../src/lib/generated/mobpit/index.ts';
 
 import { RANGE_ZONE } from '../../client/src/mobpit/arms/yard-site.ts';
 import { webGpuArgs } from '../../client/tests/helpers/webgpu-launch.mjs';
@@ -608,6 +608,17 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 				return renderer.habitatRooms() > 0 && renderer.firearmStats()[3] > 1 &&
 					arm.training.place === 'field' && arm.weapon === weapon && (arm.arms & 15) !== 0;
 			}, primary, { ...tick, timeout: 90_000 });
+
+			// A named sparring visit uses the authenticated character. Neither
+			// a guest identity nor an arbitrary room can be smuggled into it.
+			await bob.goto(`${ORIGIN}/pit?fight=practice&zone=pit.9.9&name=guest`, { waitUntil: 'commit' });
+			await bob.waitForFunction(() => window.mobpit?.fight?.()?.mode === 0, null, { ...tick, timeout: 90_000 });
+			assert.equal(await bob.evaluate(() => window.mobpit.pit.room()), ARENA.nearest);
+			assert.equal(await bob.evaluate(() => window.mobpit.api.last), undefined);
+			assert.equal(await bob.textContent('[data-testid=user]'), 'bob');
+			await bob.keyboard.press('l');
+			await bob.keyboard.press('k');
+			await bob.waitForFunction(() => window.mobpit.fight()?.action[0] === 'Shoulder', null, tick);
 		}
 		await deploy(bob, true);
 		await waitForGame(bob);

@@ -21,7 +21,7 @@ interface Glue {
 	prepareAvatars(bytes: Uint8Array): Promise<Library>;
 }
 
-const bank = new URL('../../../../renderer/vesper/motion/sparring/poses.bin', import.meta.url);
+export const bank = new URL('../../../../renderer/vesper/motion/sparring/poses.bin', import.meta.url);
 
 async function load(path: string | URL): Promise<Uint8Array> {
 	const res = await fetch(path);

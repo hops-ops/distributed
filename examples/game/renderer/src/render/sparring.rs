@@ -148,35 +148,7 @@ impl OpenMat {
 
     /// The HUD observes resolved state. Keep timing windows in the Rust rules.
     pub fn status(&self) -> String {
-        let b = &self.bout;
-        let feedback = b.feedback;
-        let actions = b.players.map(|p| p.action.spec(b.armed));
-        let pair = b.exchange;
-        let window = pair.and_then(|p| match p.action {
-            Action::Clinch => Some((GRIP_OPEN, GRIP_END - 1)),
-            Action::Control => Some((BRIDGE_OPEN, BRIDGE_END)),
-            Action::Ground => p.action.impact().map(|end| (0, end - 1)),
-            a if a.reversible() && !p.counter => Some((REVERSE_OPEN, REVERSE_END)),
-            _ => None,
-        });
-        serde_json::json!({
-            "hitStop": b.hit_stop, "canCancel": b.players.map(|p| p.can_cancel()),
-            "tick": b.tick, "winner": b.winner,
-            "health":b.players.map(|p|p.health), "gap":b.gap(), "face":b.facing(0),
-            "action":b.players.map(|p|format!("{:?}",p.action)),
-            "age":b.players.map(|p|p.age),
-            "armed": b.armed,
-            "cue": actions.map(|a| a.contact),
-            "active": actions.map(|a| a.active),
-            "reach": actions.map(|a| a.reach),
-            "maxReach": ([Action::Slash,Action::Cleave,Action::Bash].map(|a|a.spec(true).reach).into_iter().max()),
-            "parry":b.players.map(|p|p.parry),
-            "slip":b.players.map(|p|p.slip_delay),
-            "lead":pair.map(|p|p.lead),
-            "window":window,
-            "event":{"serial":feedback.serial,"tick":feedback.tick,"who":feedback.who,
-                "kind":format!("{:?}",feedback.kind),"action":format!("{:?}",feedback.action),"points":feedback.points}
-        }).to_string()
+        status(&self.bout)
     }
 
     /// Project the rendered bones for offline review. Coordinates use drawing
@@ -320,4 +292,39 @@ impl OpenMat {
         scene.look_at(camera, center).map_err(js)?;
         self.gpu.present_resized(CanvasOutput::Direct).map_err(js)
     }
+}
+
+/// One source of timing and control cues for room matches and drills.
+pub(super) fn status(b: &Bout) -> String {
+    let feedback = b.feedback;
+    let actions = b.players.map(|p| p.action.spec(b.armed));
+    let pair = b.exchange;
+    let window = pair.and_then(|p| match p.action {
+        Action::Clinch => Some((GRIP_OPEN, GRIP_END - 1)),
+        Action::Control => Some((BRIDGE_OPEN, BRIDGE_END)),
+        Action::Ground => p.action.impact().map(|end| (0, end - 1)),
+        a if a.reversible() && !p.counter => Some((REVERSE_OPEN, REVERSE_END)),
+        _ => None,
+    });
+    serde_json::json!({
+        "hitStop": b.hit_stop, "canCancel": b.players.map(|p| p.can_cancel()),
+        "mode": b.mode as u8, "tick": b.tick, "winner": b.winner,
+        "health":b.players.map(|p|p.health), "gap":b.gap(), "face":b.facing(0),
+        "action":b.players.map(|p|format!("{:?}",p.action)),
+        "age":b.players.map(|p|p.age),
+        "armed": b.armed,
+        "cue": actions.map(|a| a.contact),
+        "active": actions.map(|a| a.active),
+        "reach": actions.map(|a| a.reach),
+        "maxReach": ([Action::Slash,Action::Cleave,Action::Bash].map(|a|a.spec(true).reach).into_iter().max()),
+        "parry":b.players.map(|p|p.parry),
+        "parryReady": b.players.map(|p|p.parry_ready()),
+        "reversalTicks": if b.armed {rules::PARRY_TICKS} else {rules::WRESTLE_REVERSAL},
+        "slip":b.players.map(|p|p.slip_delay),
+        "lead":pair.map(|p|p.lead),
+        "mount":b.mount_choice(),
+        "window":window,
+        "event":{"serial":feedback.serial,"tick":feedback.tick,"who":feedback.who,
+            "kind":format!("{:?}",feedback.kind),"action":format!("{:?}",feedback.action),"points":feedback.points}
+    }).to_string()
 }

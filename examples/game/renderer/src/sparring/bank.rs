@@ -1,5 +1,5 @@
-//! This bank belongs to the optional sparring page. Never link it into
-//! regular gameplay. Validate the complete layout once before any sampling.
+//! Optional bank shared by Open Mat and in-room bouts. Load on demand
+//! and validate the complete layout once before sampling.
 use crate::motion_bank::{Frame, SIZE};
 
 #[derive(Clone, Copy)]

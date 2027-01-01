@@ -930,6 +930,9 @@ export function fieldArms(o: Options) {
 		perf,
 		burst: fx.burst,
 		reduceFlashes,
+		pulse(heavy: boolean) {
+			rumble.play(activeGamepad(), heavy ? 'hit' : 'fire');
+		},
 		peer: practice.peer,
 		get pending() {
 			return practice.pending;

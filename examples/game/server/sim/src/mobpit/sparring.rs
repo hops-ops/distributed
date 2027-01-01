@@ -1,14 +1,15 @@
-//! Two-person, 30 Hz mat practice. All distances are in millimetres.
+//! Paired combat for the arena and Open Mat at 30 Hz. All distances are in millimetres.
 //! Inputs describe intent. The simulation owns reach, interruptions, damage
 //! and who gets up on which side. No render frame or animation file can hit.
 mod opponent;
+mod positions;
 mod specs;
 pub use specs::{ActionSpec, Animation, Effect, Equipment, GuardEffect, HandPose, Ik, Movement};
 #[cfg(test)]
 mod tests;
 
 pub const HZ: u16 = 30;
-const EDGE: i32 = 2750;
+pub const EDGE: i32 = 2750;
 const SPACE: i32 = 885;
 const ARMED_SPACE: i32 = 1100;
 pub const GRIP_OPEN: u16 = 12;
@@ -27,19 +28,31 @@ pub const HEAVY: u16 = 32;
 pub const GRAB: u16 = 64;
 pub const GUARD: u16 = 128;
 pub const EVADE: u16 = 256;
+pub const WRESTLE: u16 = 512;
+pub const MODIFIER: u16 = 1024;
+pub const INPUT_MASK: u16 = (MODIFIER << 1) - 1;
+/// Internal replay marker. Never accepted from a player's command.
+pub(super) const FINISH: u16 = INPUT_MASK + 1;
+pub const DODGE_HOLD: u8 = 6;
+pub const PARRY_TICKS: u8 = 5;
+/// Nine ticks to react to a standing attack, as in street wrestling.
+/// Throw escapes use their own window on entry, never on landing.
+pub const WRESTLE_REVERSAL: u8 = 9;
 const ATTACK: u16 = LIGHT | HEAVY | GRAB;
 
 #[repr(u8)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, bitcode::Encode, bitcode::Decode)]
 pub enum Mode {
     Practice,
     Counter,
     Spar,
     Versus,
+    /// Live room owns health and stats; use the sparring partner's AI.
+    Arena,
 }
 
 #[repr(u8)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, bitcode::Encode, bitcode::Decode)]
 pub enum Action {
     #[default]
     Ready,
@@ -73,11 +86,36 @@ pub enum Action {
     Slash,
     Cleave,
     Bash,
+    Whip,
+    Mount,
 }
 
 impl Action {
     pub fn spec(self, armed: bool) -> ActionSpec {
         specs::for_action(self, armed)
+    }
+
+    /// The field controller gives contact a short shared pause. Lab
+    /// programs recorded before it existed retain their original timing.
+    fn combat_spec(self, armed: bool, wrestling: bool) -> ActionSpec {
+        let mut spec = self.spec(armed);
+        if wrestling && !armed {
+            spec.hit_stop = match spec.damage {
+                0 => 0,
+                1..=8 => 1,
+                9..=14 => 2,
+                15..=22 => 3,
+                _ => 4,
+            };
+            spec.parry_stop = 3;
+            spec.block_stop = 2;
+            spec.cancel_before = match self {
+                Self::Uppercut | Self::Lift => 5,
+                Self::BodyShot | Self::Hook => 3,
+                _ => 0,
+            };
+        }
+        spec
     }
 
     /// The first tick on which contact is possible.
@@ -93,10 +131,26 @@ impl Action {
         self.spec(false).reach
     }
 
+    /// A grounded release sends both actors through the get-up clock.
+    pub fn ends_grounded(self) -> bool {
+        matches!(
+            self,
+            Action::Shoulder
+                | Action::Hip
+                | Action::Ground
+                | Action::Reap
+                | Action::Slam
+                | Action::Double
+                | Action::Control
+                | Action::Sprawl
+                | Action::Bridge
+        )
+    }
+
     pub fn reversible(self) -> bool {
         matches!(
             self,
-            Self::Shoulder | Self::Hip | Self::Reap | Self::Slam | Self::Knee
+            Self::Shoulder | Self::Hip | Self::Reap | Self::Slam | Self::Knee | Self::Whip
         )
     }
 
@@ -108,7 +162,7 @@ impl Action {
 }
 
 #[repr(u8)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, bitcode::Encode, bitcode::Decode)]
 pub enum ResultKind {
     #[default]
     None,
@@ -124,7 +178,7 @@ pub enum ResultKind {
 }
 
 /// Sequence distinguishes consecutive identical results, including in replays.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, bitcode::Encode, bitcode::Decode)]
 pub struct Feedback {
     pub serial: u32,
     pub tick: u32,
@@ -134,7 +188,7 @@ pub struct Feedback {
     pub points: u8,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, bitcode::Encode, bitcode::Decode)]
 pub struct Fighter {
     pub x: i32,
     pub health: u8,
@@ -152,6 +206,8 @@ pub struct Fighter {
     resolved: bool,
     stopped_edges: u16,
     suppress_light: bool,
+    grapple_queue: u16,
+    guard_hold: u8,
 }
 
 impl Fighter {
@@ -163,8 +219,20 @@ impl Fighter {
         self.resolved
     }
 
+    /// Cooldowns advance before the next command is evaluated.
+    pub fn parry_ready(&self) -> bool {
+        self.cooldown <= 1 && self.action != Action::Cover
+    }
+
+    fn cancel_window(&self) -> u16 {
+        // Weapon actions and wrestling actions are disjoint. The flag
+        // only opts unarmed actions in to the arena timing rules.
+        let wrestling = self.previous & WRESTLE != 0;
+        self.action.combat_spec(!wrestling, wrestling).cancel_before
+    }
+
     pub fn can_cancel(&self) -> bool {
-        self.age < self.action.spec(true).cancel_before
+        self.age < self.cancel_window()
     }
 
     // Keep edge-triggered controls pressed during a pause, even if they
@@ -178,6 +246,12 @@ impl Fighter {
     }
 
     fn start(&mut self, action: Action) {
+        if !matches!(
+            (self.action, action),
+            (Action::Reach, Action::Clinch) | (Action::Mount, Action::Control)
+        ) {
+            self.grapple_queue = 0;
+        }
         self.action = action;
         self.age = 0;
         self.resolved = false;
@@ -208,21 +282,61 @@ impl Fighter {
         edge
     }
 
-    fn command(&mut self, edge: u16, sign: i32, armed: bool) -> i32 {
-        let keys = self.previous | edge;
+    // Capture exactly one fresh follow-up, with the directions that accompanied
+    // the press, across the entry and the settling period of a clinch.
+    fn queue_grapple(&mut self, edge: u16) {
+        if self.grapple_queue == 0 && edge & ATTACK != 0 {
+            self.grapple_queue = self.previous | edge;
+        }
+    }
+
+    // A short defensive press is a reversal; an uninterrupted hold is a
+    // dodge. When the reversal window is already open, resolve immediately.
+    fn defense_edge(&mut self, edge: u16, immediate: bool) -> u16 {
+        let mut result = edge & !GUARD;
+        if edge & GUARD != 0 {
+            self.guard_hold = 1;
+            if immediate || self.previous & GUARD == 0 {
+                result |= GUARD;
+                self.guard_hold = DODGE_HOLD + 1;
+            }
+        } else if self.previous & GUARD == 0 {
+            if (1..DODGE_HOLD).contains(&self.guard_hold) {
+                result |= GUARD;
+            }
+            self.guard_hold = 0;
+        } else if (1..DODGE_HOLD).contains(&self.guard_hold) {
+            self.guard_hold += 1;
+            if self.guard_hold == DODGE_HOLD {
+                result |= EVADE;
+                self.guard_hold += 1;
+            }
+        }
+        result
+    }
+
+    fn command(&mut self, edge: u16, sign: i32, armed: bool, human: bool) -> i32 {
+        let wrestling = !armed && self.previous & WRESTLE != 0;
+        let keys = if wrestling && human {
+            (self.previous & !GUARD) | edge
+        } else {
+            self.previous | edge
+        };
         let end = self.action.duration();
         if end != 0 && self.age >= end {
             self.start(Action::Ready);
         }
-        if edge & ATTACK != 0 {
+        if wrestling && self.action == Action::Reach {
+            self.queue_grapple(edge);
+        } else if edge & ATTACK != 0 {
             self.queue = keys;
             self.buffer = 8;
         }
         let mobile = matches!(self.action, Action::Ready | Action::Cover);
         // command runs after advance, so compare the age at which the
         // input was received (the preceding tick).
-        let cancel_before = self.action.spec(armed).cancel_before;
-        let can_cancel = armed && cancel_before > 0 && self.age <= cancel_before;
+        let cancel_before = self.action.combat_spec(armed, wrestling).cancel_before;
+        let can_cancel = cancel_before > 0 && self.age <= cancel_before;
         if (mobile || can_cancel) && edge & EVADE != 0 && self.slip_delay == 0 {
             if can_cancel {
                 self.suppress_light = keys & LIGHT != 0;
@@ -240,7 +354,11 @@ impl Fighter {
                 }
                 self.start(Action::Cover);
                 if edge & GUARD != 0 && self.cooldown == 0 {
-                    self.parry = 5;
+                    self.parry = if wrestling && human {
+                        WRESTLE_REVERSAL
+                    } else {
+                        PARRY_TICKS
+                    };
                     self.cooldown = 19;
                 }
             }
@@ -252,7 +370,7 @@ impl Fighter {
             // new press so the canceled attack does not restart on release of guard.
             let request = if self.buffer > 0 {
                 self.queue
-            } else if armed && self.suppress_light {
+            } else if (armed && self.suppress_light) || (wrestling && human) {
                 0
             } else {
                 keys & (LIGHT | DOWN)
@@ -266,19 +384,23 @@ impl Fighter {
                     self.start(Action::Slash);
                 }
             } else if request & GRAB != 0 {
-                self.start(if request & DOWN != 0 {
-                    Action::Shoot
-                } else {
-                    Action::Reach
-                });
+                self.start(
+                    if request & DOWN != 0 || wrestling && request & MODIFIER != 0 {
+                        Action::Shoot
+                    } else {
+                        Action::Reach
+                    },
+                );
             } else if request & HEAVY != 0 {
-                self.start(if request & DOWN != 0 {
-                    Action::Lift
-                } else {
-                    Action::Uppercut
-                });
+                self.start(
+                    if request & DOWN != 0 || wrestling && request & MODIFIER != 0 {
+                        Action::Lift
+                    } else {
+                        Action::Uppercut
+                    },
+                );
             } else if request & LIGHT != 0 {
-                let attack = if request & DOWN != 0 {
+                let attack = if request & DOWN != 0 || wrestling && request & MODIFIER != 0 {
                     Action::BodyShot
                 } else {
                     [Action::Jab, Action::Cross, Action::Hook][usize::from(self.chain)]
@@ -301,7 +423,7 @@ impl Fighter {
 }
 
 /// During a two-body action both roles are bound to this one clock.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, bitcode::Encode, bitcode::Decode)]
 pub struct Exchange {
     pub lead: usize,
     pub action: Action,
@@ -309,14 +431,23 @@ pub struct Exchange {
     pub center: i32,
     pub sign: i32,
     pub counter: bool,
+    /// Direction of a whip along the mat, independent of the entry facing.
+    pub whip_direction: i32,
 }
 
 /// Exit positions and the displacement that keeps the pair inside the mat.
 /// All three values are in the same millimetres as the fighters' positions.
+#[derive(Clone, Copy)]
 pub struct Landing {
     lead: i32,
     other: i32,
     pub adjustment: i32,
+}
+
+impl Landing {
+    pub fn midpoint(self) -> i32 {
+        (self.lead + self.other) / 2
+    }
 }
 
 impl Exchange {
@@ -325,19 +456,27 @@ impl Exchange {
             action,
             center,
             sign,
+            whip_direction,
             ..
         } = self;
+        let whip_direction = if whip_direction == 0 {
+            sign
+        } else {
+            whip_direction
+        };
         // Place the next pair of foot sockets away from the fallen body.
         // Shoulder throws turn both people, a bridge changes top control.
         let (advance, face, width) = match action {
             Action::Shoulder | Action::Hip => (-595, -sign, 1340),
-            Action::Double | Action::Control | Action::Ground => (1480, sign, 1400),
+            Action::Double => (1480, sign, 1400),
+            Action::Mount | Action::Control | Action::Ground => (0, sign, 1400),
             Action::Sprawl => (-120, sign, 1340),
-            Action::Bridge => (-1480, -sign, 1400),
+            Action::Bridge => (0, -sign, 1400),
             Action::Slam => (60, sign, 1400),
             Action::Reap => (520, sign, 1400),
             Action::Kick => (185, sign, 1770),
             Action::Break => (0, sign, 1340),
+            Action::Whip => (600 * sign * whip_direction, whip_direction, 2000),
             _ => (0, sign, 1050),
         };
         let limit = EDGE - width / 2;
@@ -351,7 +490,7 @@ impl Exchange {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, bitcode::Encode, bitcode::Decode)]
 pub struct Bout {
     pub mode: Mode,
     pub armed: bool,
@@ -367,6 +506,24 @@ pub struct Bout {
 }
 
 impl Bout {
+    /// A room checkpoint can be decoded from the wire before replay.
+    /// Reject out-of-domain positions, roles and clocks before indexing.
+    pub(super) fn valid_checkpoint(&self) -> bool {
+        self.mode != Mode::Versus
+            && self.feedback.who < 2
+            && self.feedback.tick <= self.tick
+            && self.winner.is_none_or(|who| who < 2)
+            && self.after_stop.is_none_or(|(who, _)| who < 2)
+            && self.players.iter().all(|p| (-EDGE..=EDGE).contains(&p.x))
+            && self.exchange.is_none_or(|p| {
+                p.lead < 2
+                    && matches!(p.sign, -1 | 1)
+                    && (-EDGE..=EDGE).contains(&p.center)
+                    && (-1..=1).contains(&p.whip_direction)
+                    && p.age < p.action.duration()
+            })
+    }
+
     pub fn new(mode: Mode) -> Self {
         Self {
             mode,
@@ -392,6 +549,24 @@ impl Bout {
         bout.players[0].x = -750;
         bout.players[1].x = 750;
         bout
+    }
+
+    /// Give a live-room challenger time for their initial approach.
+    pub fn delay_partner(&mut self, ticks: u16) {
+        self.opponent.delay = ticks;
+    }
+
+    /// Extent of the current pair, including their landing during a
+    /// throw. Room collision uses this to keep other raiders off the mat.
+    pub fn occupied(&self) -> [i32; 2] {
+        let [a, b] = self.players.map(|p| p.x);
+        let mut span = [a.min(b), a.max(b)];
+        if let Some(pair) = self.exchange {
+            let end = pair.landing();
+            span[0] = span[0].min(end.lead).min(end.other);
+            span[1] = span[1].max(end.lead).max(end.other);
+        }
+        span
     }
 
     pub fn gap(&self) -> i32 {
@@ -458,6 +633,7 @@ impl Bout {
             center,
             sign,
             counter,
+            whip_direction: 0,
         });
     }
 
@@ -465,7 +641,7 @@ impl Bout {
         let other = 1 - who;
         let attack = self.players[who].action;
         let target = self.players[other];
-        let spec = attack.spec(self.armed);
+        let spec = attack.combat_spec(self.armed, self.players[who].previous & WRESTLE != 0);
         let Some([first, last]) = spec.active.filter(|_| spec.contact.is_some()) else {
             return;
         };
@@ -523,7 +699,40 @@ impl Bout {
         }
     }
 
-    fn paired_step(&mut self, mut pair: Exchange, edge: [u16; 2]) {
+    /// A reap or body slam leaves the legs in front of the thrower.
+    /// Another grab after impact follows them down. A shoulder or hip throw
+    /// lands behind the thrower and needs a different entry.
+    pub fn mount_choice(&self) -> Option<bool> {
+        let pair = self.exchange?;
+        let top = self.players[pair.lead];
+        (top.previous & WRESTLE != 0
+            && matches!(pair.action, Action::Reap | Action::Slam)
+            && pair.action.impact().is_some_and(|tick| pair.age >= tick)
+            && self.players[1 - pair.lead].health > 0)
+            .then_some(top.grapple_queue & GRAB != 0)
+    }
+
+    /// Sparring deducts health inside the bout. A wave instead uses the
+    /// actual raider's health in the room, which confirms its own knockout.
+    pub fn spar_loser(&self) -> Option<usize> {
+        if self.mode == Mode::Spar {
+            self.players.iter().position(|p| p.health == 0)
+        } else {
+            None
+        }
+    }
+
+    /// Keep a real kill visible through contact, the rest of a throw
+    /// and a short settle. A standing fall needs the full 24 ticks.
+    pub fn knockout_ticks(&self) -> u16 {
+        let landing = self
+            .exchange
+            .filter(|p| p.action.ends_grounded())
+            .map_or(0, |p| p.action.duration().saturating_sub(p.age));
+        u16::from(self.hit_stop) + 24.max(landing + 17)
+    }
+
+    fn paired_step(&mut self, mut pair: Exchange, edge: [u16; 2], finished: bool) {
         pair.age += 1;
         self.exchange = Some(pair);
         let Exchange {
@@ -533,6 +742,7 @@ impl Bout {
             sign,
             age,
             counter,
+            ..
         } = pair;
         let other = 1 - lead;
         if action == Action::Clinch {
@@ -543,29 +753,56 @@ impl Bout {
                 self.enter(lead, Action::Break, center, sign, false);
             } else if age >= GRIP_END {
                 self.enter(lead, Action::Break, center, sign, false);
-            } else if age >= GRIP_OPEN {
-                let request = edge[lead];
-                let keys = self.players[lead].previous;
-                let chosen = if request & HEAVY != 0 {
-                    if keys & UP != 0 {
-                        Action::Slam
-                    } else if keys & DOWN != 0 {
-                        Action::Reap
-                    } else {
-                        Action::Shoulder
-                    }
-                } else if request & LIGHT != 0 {
-                    if keys & UP != 0 {
-                        Action::Hip
-                    } else {
-                        Action::Knee
-                    }
-                } else if request & GRAB != 0 {
-                    Action::Break
+            } else {
+                let wrestling = self.players[lead].previous & WRESTLE != 0;
+                let request = if wrestling {
+                    self.players[lead].queue_grapple(edge[lead]);
+                    self.players[lead].grapple_queue
                 } else {
-                    return;
+                    edge[lead] & ATTACK | self.players[lead].previous & (UP | DOWN)
                 };
+                if age < GRIP_OPEN {
+                    return;
+                }
+                let direction = if request & (LEFT | RIGHT) != 0 {
+                    i32::from(request & RIGHT != 0) - i32::from(request & LEFT != 0)
+                } else if request & DOWN != 0 {
+                    -sign
+                } else {
+                    sign
+                };
+                let horizontal = wrestling && request & (LEFT | RIGHT) != 0 && direction != 0;
+                let chosen =
+                    if wrestling && request & MODIFIER != 0 && request & (LIGHT | HEAVY) != 0 {
+                        Action::Double
+                    } else if request & HEAVY != 0 {
+                        if request & UP != 0 || (horizontal && direction == sign) {
+                            Action::Slam
+                        } else if request & DOWN != 0 || horizontal {
+                            Action::Reap
+                        } else {
+                            Action::Shoulder
+                        }
+                    } else if request & LIGHT != 0 {
+                        if request & UP != 0 || horizontal {
+                            Action::Hip
+                        } else {
+                            Action::Knee
+                        }
+                    } else if request & GRAB != 0 {
+                        if wrestling {
+                            Action::Whip
+                        } else {
+                            Action::Break
+                        }
+                    } else {
+                        return;
+                    };
                 self.enter(lead, chosen, center, sign, false);
+                if chosen == Action::Whip {
+                    self.exchange.as_mut().unwrap().whip_direction =
+                        if direction == 0 { sign } else { direction };
+                }
             }
             return;
         }
@@ -578,7 +815,25 @@ impl Bout {
             self.enter(other, Action::Reap, center, -sign, true);
             return;
         }
+        // Keep one new command made while settling into top control.
+        // A button held from the shot is not a new press. The bottom
+        // fighter must still time their bridge, which wins on a tie.
+        let wrestling = self.players[lead].previous & WRESTLE != 0;
+        if edge[lead] & GRAB != 0 && self.mount_choice().is_some() {
+            self.players[lead].grapple_queue = GRAB;
+        }
+        if wrestling && action == Action::Mount {
+            self.players[lead].queue_grapple(edge[lead] & (LIGHT | HEAVY));
+        }
+        if wrestling && action == Action::Control && age <= BRIDGE_END {
+            self.players[lead].queue_grapple(edge[lead]);
+        }
         let control = action == Action::Control && (BRIDGE_OPEN..=BRIDGE_END).contains(&age);
+        let top = if wrestling {
+            self.players[lead].grapple_queue
+        } else {
+            edge[lead]
+        };
         if control {
             // A bridge beats a simultaneous follow-up. A fresh strike commits
             // to a single exchange, with enough time for the bottom to cover.
@@ -587,7 +842,8 @@ impl Bout {
                 self.enter(other, Action::Bridge, center, -sign, true);
                 return;
             }
-            if edge[lead] & LIGHT != 0 {
+            let attacks = if wrestling { LIGHT | HEAVY } else { LIGHT };
+            if top & attacks != 0 {
                 self.enter(lead, Action::Ground, center, sign, false);
                 return;
             }
@@ -595,32 +851,42 @@ impl Bout {
         if action.impact() == Some(age) {
             let guarded = action == Action::Ground && self.players[other].guarding();
             self.hit(lead, action, guarded);
+            let spec = action.combat_spec(self.armed, wrestling);
+            self.stop_at_contact(
+                if guarded {
+                    spec.block_stop
+                } else {
+                    spec.hit_stop
+                },
+                None,
+            );
         }
-        let release = control && edge[lead] & GRAB != 0;
+        let release = control && top & GRAB != 0;
         if !release && age < action.duration() {
             return;
         }
-        if action == Action::Double && self.players[other].health != 0 {
-            self.enter(lead, Action::Control, center, sign, false);
+        let landing = pair.landing();
+        // Ground work starts at the actual landing, including when a
+        // takedown's forward travel was shortened at the edge of the mat.
+        let midpoint = landing.midpoint();
+        if !finished
+            && matches!(action, Action::Double | Action::Mount)
+            && self.players[other].health != 0
+        {
+            self.enter(lead, Action::Control, midpoint, sign, false);
             self.report(lead, ResultKind::Held, action, 0);
             return;
         }
-        let landing = pair.landing();
+        if self.mount_choice() == Some(true) {
+            self.players[lead].x = landing.lead;
+            self.players[other].x = landing.other;
+            self.enter(lead, Action::Mount, midpoint, sign, false);
+            return;
+        }
         self.players[lead].x = landing.lead;
         self.players[other].x = landing.other;
         self.exchange = None;
-        let fall = matches!(
-            action,
-            Action::Shoulder
-                | Action::Hip
-                | Action::Ground
-                | Action::Reap
-                | Action::Slam
-                | Action::Double
-                | Action::Control
-                | Action::Sprawl
-                | Action::Bridge
-        );
+        let fall = action.ends_grounded();
         self.players[other].start(if fall { Action::Rise } else { Action::Ready });
         self.players[lead].start(if fall { Action::Rise } else { Action::Ready });
     }
@@ -629,7 +895,9 @@ impl Bout {
         let sign = self.facing(0);
         let old = self.players.map(|p| p.x);
         for (i, key) in edge.into_iter().enumerate() {
-            let delta = self.players[i].command(key, if i == 0 { sign } else { -sign }, self.armed);
+            let human = i == 0 || self.mode == Mode::Versus;
+            let delta =
+                self.players[i].command(key, if i == 0 { sign } else { -sign }, self.armed, human);
             self.players[i].x = (self.players[i].x + delta).clamp(-EDGE, EDGE);
         }
         let space = if self.armed { ARMED_SPACE } else { SPACE };
@@ -657,6 +925,20 @@ impl Bout {
         if self.winner.is_some() {
             return;
         }
+        let finished =
+            self.spar_loser().is_some() || (self.mode == Mode::Arena && inputs[0] & FINISH != 0);
+        inputs = inputs.map(|input| input & INPUT_MASK);
+        if finished {
+            // A final pose may continue through impact and recovery. Neither
+            // a buffered strike nor a new AI plan can start after the kill.
+            inputs = [inputs[0] & WRESTLE, 0];
+            for p in &mut self.players {
+                p.guard_hold = 0;
+                p.buffer = 0;
+                p.grapple_queue = 0;
+                p.stopped_edges = 0;
+            }
+        }
         self.tick = self.tick.wrapping_add(1);
         if self.hit_stop > 0 {
             self.players[0].observe_stopped(inputs[0]);
@@ -672,17 +954,50 @@ impl Bout {
             }
             return;
         }
-        if self.mode != Mode::Versus {
-            inputs[1] = self
-                .opponent
-                .command(self.mode, self.players, self.exchange, self.armed);
+        if finished {
+            inputs[1] = inputs[0] & WRESTLE;
+        } else if self.mode != Mode::Versus {
+            inputs[1] = self.opponent.command(
+                self.mode,
+                self.players,
+                self.exchange,
+                self.armed,
+                inputs[0] & WRESTLE != 0,
+            );
+            if !self.armed {
+                inputs[1] |= inputs[0] & WRESTLE;
+            }
         }
-        let edge = [
+        let mut edge = [
             self.players[0].advance(inputs[0]),
             self.players[1].advance(inputs[1]),
         ];
+        for i in 0..2 {
+            if self.armed || inputs[i] & WRESTLE == 0 || (i == 1 && self.mode != Mode::Versus) {
+                self.players[i].guard_hold = 0;
+                continue;
+            }
+            let immediate = if let Some(pair) = self.exchange {
+                pair.lead != i
+                    && !pair.counter
+                    && pair.action.reversible()
+                    && (REVERSE_OPEN..=REVERSE_END).contains(&(pair.age + 1))
+            } else {
+                let incoming = self.players[1 - i];
+                // Age already advanced. The last cancellable frame
+                // and contact itself still accept a defensive press.
+                self.players[i].age <= self.players[i].cancel_window()
+                    || !incoming.resolved
+                        && incoming
+                            .action
+                            .contact()
+                            .and_then(|cue| cue.checked_sub(incoming.age))
+                            .is_some_and(|left| left < u16::from(WRESTLE_REVERSAL))
+            };
+            edge[i] = self.players[i].defense_edge(edge[i], immediate);
+        }
         if let Some(pair) = self.exchange {
-            self.paired_step(pair, edge);
+            self.paired_step(pair, edge, finished);
         } else if self.players[0].action != Action::Rise
             || self.players[0].age >= Action::Rise.duration()
         {
@@ -694,6 +1009,18 @@ impl Bout {
     }
 
     fn check_winner(&mut self) {
+        // Stopping the clock on a decisive hit leaves a fist or sword
+        // extended indefinitely. Keep both tracks running until the fall
+        // has settled and the winner has blended back to a standing guard.
+        if self.mode == Mode::Spar
+            && (self.tick.saturating_sub(self.feedback.tick) < 30
+                || self
+                    .players
+                    .iter()
+                    .any(|p| p.action != Action::Ready || p.age < 8))
+        {
+            return;
+        }
         if self.exchange.is_none() && self.hit_stop == 0 {
             self.winner = self
                 .players

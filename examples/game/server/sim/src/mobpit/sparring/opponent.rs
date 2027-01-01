@@ -1,15 +1,16 @@
 //! The partner acts on the preceding tick. It can't see today's player input.
 use super::{
     Action, Exchange, Fighter, Mode, DOWN, EVADE, GRAB, GRIP_OPEN, GUARD, HEAVY, LEFT, LIGHT,
-    RIGHT, UP,
+    MODIFIER, RIGHT, UP,
 };
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, bitcode::Encode, bitcode::Decode)]
 pub(super) struct Opponent {
     plan: usize,
-    delay: u16,
+    pub(super) delay: u16,
     active: u16,
     held: u16,
+    last_throw: Option<(Action, u8)>,
 }
 
 impl Opponent {
@@ -19,6 +20,7 @@ impl Opponent {
         players: [Fighter; 2],
         pair: Option<Exchange>,
         armed: bool,
+        wrestling: bool,
     ) -> u16 {
         if mode == Mode::Practice {
             return 0;
@@ -27,21 +29,45 @@ impl Opponent {
             self.delay = 18;
             self.active = 0;
             if p.lead == 1 && p.action == Action::Clinch && p.age == GRIP_OPEN + 14 {
-                return [HEAVY, LIGHT, HEAVY | DOWN, HEAVY | UP, LIGHT | UP][(self.plan / 3) % 5];
+                let moves: &[u16] = if wrestling && !armed {
+                    &[
+                        HEAVY,
+                        LIGHT,
+                        HEAVY | DOWN,
+                        HEAVY | UP,
+                        LIGHT | UP,
+                        GRAB,
+                        MODIFIER | LIGHT,
+                    ]
+                } else {
+                    &[HEAVY, LIGHT, HEAVY | DOWN, HEAVY | UP, LIGHT | UP]
+                };
+                return moves[(self.plan / 3) % moves.len()];
             }
             if p.lead == 1 && p.action == Action::Control && p.age == 22 {
                 return LIGHT;
             }
-            if p.lead == 0 && mode == Mode::Spar {
+            if p.lead == 0 && matches!(mode, Mode::Spar | Mode::Arena) {
                 if p.action == Action::Ground && p.age >= 10 && self.plan.is_multiple_of(3) {
                     return GUARD;
                 }
                 if p.action == Action::Control && p.age == 16 && self.plan % 2 == 1 {
                     return GRAB;
                 }
-                if p.action.reversible() && !p.counter && p.age == 7 && self.plan % 5 == 2 {
-                    self.plan += 1;
-                    return GUARD;
+                if p.action.reversible() && !p.counter && p.age == 7 {
+                    // A quick re-grab can keep the CPU from ever starting
+                    // another plan. Read the visible throw after seven ticks
+                    // and counter the third identical throw even under that pressure.
+                    let count = match self.last_throw {
+                        Some((action, count)) if action == p.action => count.saturating_add(1),
+                        _ => 1,
+                    };
+                    if self.plan % 5 == 2 || (wrestling && count >= 3) {
+                        self.last_throw = None;
+                        self.plan = self.plan.wrapping_add(1);
+                        return GUARD;
+                    }
+                    self.last_throw = wrestling.then_some((p.action, count));
                 }
             }
             return 0;
@@ -54,14 +80,18 @@ impl Opponent {
             self.active -= 1;
             return self.held;
         }
-        self.delay = self.delay.saturating_sub(1);
+        let gap = (them.x - me.x).abs();
+        let far = gap > if armed { 1180 } else { 1060 };
+        // Approaching a raider should not spend its entire reaction
+        // delay. Otherwise the first jab always beats a requested grab.
+        if !(mode == Mode::Arena && self.plan == 0 && far) {
+            self.delay = self.delay.saturating_sub(1);
+        }
         if !matches!(me.action, Action::Ready | Action::Cover) {
             return 0;
         }
-        let gap = (them.x - me.x).abs();
-        let approach = if them.x > me.x { RIGHT } else { LEFT };
-        if gap > if armed { 1180 } else { 1060 } {
-            return approach;
+        if far {
+            return if them.x > me.x { RIGHT } else { LEFT };
         }
         if self.delay > 0 {
             return 0;

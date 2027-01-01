@@ -153,6 +153,67 @@ Drag to orbit. The sphere uses object motion while the walls use camera
 motion. The [rendering guide](../../distributed_game_three/frame.md)
 explains the stage graph, budgets and lifetime of the two histories.
 
+### Arena wrestling
+
+Run `examples/game/run.sh sparring` from the repository root. It builds
+the WebGPU renderer as needed, starts the usual Mob Pit services and
+prints the arena link. If Mob Pit and its renderer are already running,
+[enter sparring](http://localhost:5173/mobpit/webgpu/?fight=spar&weather=clear&hour=16)
+in a WebGPU browser. From the signed-in game choose **Player stats → Spar
+in the arena** or open `/pit?fight=spar`. The room puts your character
+opposite a CPU partner. You make the first move.
+
+Press **L**, then hold **W** and tap **K** for a body slam. You can
+choose the follow-up while reaching for the grip. On a stick, pushing
+toward the opponent and pressing **A** also slams. Pulling back and
+pressing **A** selects the outer reap. As the opponent lands, tap **L**
+on the keyboard or **B** on a pad to mount, then **J** or **X** to punch.
+Press **R** for another go.
+Use [Training](http://localhost:5173/mobpit/webgpu/?fight=practice) to
+rehearse against a passive partner or
+[Counters](http://localhost:5173/mobpit/webgpu/?fight=counter) to practice
+reversals. Tap **U** as the first uppercut winds up, then hit back.
+
+| Action | Keyboard | Standard pad (Xbox labels) |
+|---|---|---|
+| Move along the line of the fight | A / D | Stick or D-pad left / right |
+| Strike, heavy, grab | J, K, L | X, RT + X, B |
+| Body shot, push kick, double-leg | Shift + J, Shift + K, Shift + L | RT + Y, RT + RB, RT + B |
+| Knee or shoulder throw from a grip | J or K | X or A |
+| Hip toss, slam, outer reap from a grip | W + J, W + K, S + K | ↑ + X, ↑ + A, ↓ + A |
+| Irish whip from a grip | Tap L again, optionally with a direction | Tap B again, optionally with a direction |
+| Takedown from a grip | Shift + J or Shift + K | RT + X or RT + A |
+| Mount after a body slam or outer reap | Tap L on landing | Tap B on landing |
+| Ground punch or let up from the top | J or L | X or B |
+| Break their grip or bridge from below | L when prompted | B when prompted |
+| Reverse, dodge | Tap U, hold U or press E to dodge | Tap Y, hold Y or press LB to dodge |
+| Engage or leave | Tab, Esc to leave | Tap LT |
+| Restart a practice bout | R | Start |
+| Choose a drill, change kit or start waves | Click a button | Flick right stick left or right, then click it |
+
+Tap **J** for each link of a jab, cross and hook. **S + L** also shoots
+for the legs. A timed reversal takes priority over a held dodge. Feint
+a heavy early with **U** or **E**. Follow the changing prompts for each
+position. The move buttons also accept touch. In sparring, using the
+same throw three times in a row gives the partner a reversal. Switch
+throws or use Training to repeat one move without resistance.
+
+Press **G** to borrow a [sword and shield](http://localhost:5173/mobpit/webgpu/?fight=sword)
+in training. **J**, **K** and **L** now slash, cleave and bash. Hold
+**U** or **Shift** to guard, or tap just before impact to parry.
+Training keeps your world health, equipment and rewards separate.
+
+Press **Enter** in practice to [start arena waves](http://localhost:5173/mobpit/webgpu/?fight=waves).
+The first nearby raider is selected automatically. During a wave, use
+**Tab** or attack with **J**, **K** or **L** near a free raider within
+5 m on level ground. Equip both a sword and a shield to fight
+armed. Watch for the red wind-up circles. One more raider can press in
+on the flank. Raiders give a throw room, but a swing already in progress
+can still hit you. Damage, kills, XP and drops count in the room.
+Leave the exchange to resume normal movement and
+[free melee](renderer/README.md#melee-combat). For two human players on
+one device, use Open Mat below.
+
 ### Open Mat practice
 
 [Open Mat](http://localhost:5173/mobpit/sparring/) runs a local practice

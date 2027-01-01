@@ -277,7 +277,7 @@ impl Body<'_> {
 
     /// Refit the knee in the current bend plane. Leave the shoe facing
     /// the same way in stage space until the joint limits run.
-    fn set_ankle(&self, pose: &mut Pose, i: usize, goal: V) {
+    pub(super) fn set_ankle(&self, pose: &mut Pose, i: usize, goal: V) {
         let leg = self.legs[i];
         let k = 14 + 4 * i;
         let q = &mut pose.frame.q;
@@ -331,6 +331,18 @@ impl Body<'_> {
         }
         low
     }
+
+    /// A kneeling entry transfers support from toes to knees. Blending
+    /// standing and kneeling rotations alone can lift both above the mat.
+    pub(super) fn kneel(&self, pose: &mut Pose) {
+        let gap = self
+            .back_height(pose)
+            .min(pose.soles[0].y)
+            .min(pose.soles[1].y);
+        pose.frame.hips.y -= gap.clamp(0., 0.055);
+        self.floor(pose);
+    }
+
     fn post_foot(&self, p: &mut Pose, i: usize, dy: f64) {
         if dy.abs() < 1e-7 {
             return;

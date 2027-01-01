@@ -982,3 +982,595 @@ fn unarmed_fists_wrap_the_thumb_across_both_vesper_hands() {
         }
     }
 }
+
+#[test]
+fn whip_carries_the_wrist_and_releases_into_runout() {
+    use game_sim::mobpit::sparring::WRESTLE;
+    let bank =
+        Bank::parse(include_bytes!("../../vesper/motion/sparring/poses.bin").to_vec()).unwrap();
+    let k = player("kael");
+    let l = player("lyra");
+    for swap in [false, true] {
+        let mut rigs = [rig("kael", &k), rig("lyra", &l)];
+        if swap {
+            rigs.swap(0, 1);
+        }
+        for lead in 0..2 {
+            for backwards in [false, true] {
+                let mut d = Director::default();
+                let mut b = Bout::new(Mode::Versus);
+                let mut seen = false;
+                let mut exit_checked = false;
+                let mut last = None::<[[spacing::Capsule; 15]; 2]>;
+                let mut maximum = 0_f64;
+                let mut grip_error = 0_f64;
+                let mut radial_error = 0_f64;
+                let mut support_height = 0_f64;
+                let mut min_along = 1_f64;
+                let mut release = None::<f64>;
+                let mut receiver_end = 0.;
+                let mut grip_frames = 0;
+                for tick in 0..75 {
+                    let mut keys = [WRESTLE; 2];
+                    keys[lead] |= match tick {
+                        0 => GRAB,
+                        30 => GRAB | if backwards { DOWN } else { UP },
+                        _ => 0,
+                    };
+                    d.step(&bank, &mut b, &rigs, keys);
+                    let other = 1 - lead;
+                    for step in 0..8 {
+                        let alpha = f64::from(step) / 8.;
+                        let poses = d.sample(&bank, &b, &rigs, alpha);
+                        let hull = [0, 1].map(|i| {
+                            let chains = spacing::inner(&rigs[i], &poses[i]);
+                            std::array::from_fn(|k| chains[k / 3][k % 3])
+                        });
+                        if let Some(previous) = last {
+                            for (now, past) in hull.iter().flatten().zip(previous.iter().flatten())
+                            {
+                                maximum = maximum
+                                    .max(now.a.distance(past.a).max(now.b.distance(past.b)) * 240.);
+                            }
+                        }
+                        last = Some(hull);
+                        let Some(pair) = b.exchange.filter(|p| p.action == Action::Whip) else {
+                            if seen && !exit_checked {
+                                for (i, pose) in poses.iter().enumerate() {
+                                    assert!(
+                                        (pose.frame.hips.z - f64::from(b.players[i].x) / 1000.)
+                                            .abs()
+                                            < 0.08
+                                    );
+                                }
+                                exit_checked = true;
+                            }
+                            continue;
+                        };
+                        seen = true;
+                        let age = f64::from(pair.age) + alpha;
+                        let sign = f64::from(pair.whip_direction);
+                        for pose in &poses {
+                            assert!(pose.frame.q.iter().all(|q| q.is_normalized()));
+                            assert!(pose.soles.iter().all(|v| v.y >= -0.002));
+                            if age >= 4. {
+                                support_height =
+                                    support_height.max(pose.soles[0].y.min(pose.soles[1].y));
+                            }
+                        }
+                        if (8. ..=18.).contains(&age) {
+                            let arm = rigs[other].arm(&poses[other], 0);
+                            let grip = arm_points(&rigs[lead], &poses[lead], 1)[2];
+                            let target = arm.elbow.lerp(arm.hand, 0.84);
+                            grip_error = grip_error.max(grip.distance(target));
+                            let axis = arm.hand - arm.elbow;
+                            let along = ((grip - arm.elbow).dot(axis) / axis.length_squared())
+                                .clamp(0., 1.);
+                            radial_error =
+                                radial_error.max(grip.distance(arm.elbow.lerp(arm.hand, along)));
+                            min_along = min_along.min(along);
+                            grip_frames += usize::from(poses[lead].hands[1].wrap > 0.75);
+                        }
+                        if pair.age == 22 && step == 0 {
+                            release = Some(poses[other].frame.hips.z * sign);
+                            assert!(poses[lead].hands[1].wrap < 0.15, "wrist did not release");
+                            assert!((poses[other].frame.q[0] * V::Z).z * sign > 0.5);
+                        }
+                        if age > 35. {
+                            receiver_end = poses[other].frame.hips.z * sign;
+                        }
+                    }
+                }
+                assert!(seen, "second grab never entered Whip");
+                assert!(b.exchange.is_none());
+                assert!(exit_checked);
+                assert!(maximum < 19., "whip pivot speed {maximum:.3} m/s");
+                assert!(
+                    support_height < 0.012,
+                    "whip support foot lifted {support_height:.3}m"
+                );
+                assert!(
+                    grip_frames >= 75,
+                    "wrist was held for only {grip_frames} samples"
+                );
+                assert!(min_along > 0.40, "grip slid off the lower arm");
+                assert!(
+                    radial_error < 0.11 && grip_error < 0.135,
+                    "grip separation {radial_error:.3}m, wrist target {grip_error:.3}m"
+                );
+                let travel = receiver_end - release.unwrap();
+                assert!(travel > 0.95 && travel < 1.10, "runout {travel:.3}m");
+            }
+        }
+    }
+}
+
+#[test]
+fn confirmed_arena_knockout_freezes_contact_then_stays_on_the_ground() {
+    use game_sim::mobpit::sparring::{ResultKind, INPUT_MASK, WRESTLE};
+    let bank =
+        Bank::parse(include_bytes!("../../vesper/motion/sparring/poses.bin").to_vec()).unwrap();
+    let k = player("kael");
+    let l = player("lyra");
+    for swap in [false, true] {
+        let mut rigs = [rig("kael", &k), rig("lyra", &l)];
+        if swap {
+            rigs.swap(0, 1);
+        }
+        for (armed, paired) in [
+            (false, None),
+            (true, None),
+            (false, Some(Action::Slam)),
+            (false, Some(Action::Knee)),
+            (false, Some(Action::Shoulder)),
+            (false, Some(Action::Hip)),
+            (false, Some(Action::Reap)),
+            (false, Some(Action::Double)),
+            (false, Some(Action::Ground)),
+        ] {
+            let mut d = Director::default();
+            let mut b = if armed {
+                Bout::armed(Mode::Arena)
+            } else {
+                Bout::new(Mode::Arena)
+            };
+            b.delay_partner(300);
+            if paired.is_none() {
+                let half = if armed { 650 } else { 440 };
+                b.players[0].x = -half;
+                b.players[1].x = half;
+            }
+            let mut contact = None::<Pose>;
+            let mut tail = 0;
+            let mut quiet = 0;
+            let mut last = None::<[[spacing::Capsule; 15]; 2]>;
+            let mut speed = 0_f64;
+            let mut lowest_head = f64::INFINITY;
+            let mut down_head = None;
+            let mut down_root = None::<V>;
+            for tick in 0..140 {
+                let input = if contact.is_some() {
+                    (INPUT_MASK + 1) | if armed { 0 } else { WRESTLE }
+                } else if armed {
+                    if tick == 0 {
+                        LIGHT
+                    } else {
+                        0
+                    }
+                } else if let Some(action) = paired {
+                    WRESTLE
+                        | match (tick, action) {
+                            (0, Action::Double | Action::Ground) => DOWN | GRAB,
+                            (0, _) => GRAB,
+                            (30, Action::Slam) => UP | HEAVY,
+                            (30, Action::Shoulder) => HEAVY,
+                            (30, Action::Hip) => UP | LIGHT,
+                            (30, Action::Reap) => DOWN | HEAVY,
+                            (30, Action::Knee) | (63, Action::Ground) => LIGHT,
+                            _ => 0,
+                        }
+                } else {
+                    WRESTLE | if tick == 0 { HEAVY } else { 0 }
+                };
+                d.step(&bank, &mut b, &rigs, [input, 0]);
+                if contact.is_none()
+                    && b.feedback.who == 0
+                    && matches!(b.feedback.kind, ResultKind::Landed | ResultKind::Blocked)
+                    && b.feedback.points > 0
+                    && !(paired == Some(Action::Ground) && b.feedback.action == Action::Double)
+                {
+                    tail = b.knockout_ticks() - u16::from(b.hit_stop);
+                    if let Some(action) = paired {
+                        assert_eq!(b.feedback.action, action);
+                    }
+                    contact = Some(d.sample(&bank, &b, &rigs, 0.)[1]);
+                    d.confirm_knockout(Some(b.feedback.tick));
+                }
+                if contact.is_some() && b.hit_stop == 0 {
+                    quiet += 1;
+                }
+                for frame in 0..8 {
+                    let alpha = f64::from(frame) / 8.;
+                    let poses = d.sample(&bank, &b, &rigs, alpha);
+                    for pose in &poses {
+                        assert!(pose.frame.q.iter().all(|q| q.is_normalized()));
+                        assert!(pose.soles.iter().all(|p| p.y >= -0.002));
+                    }
+                    let hull = [0, 1].map(|i| {
+                        let chains = spacing::inner(&rigs[i], &poses[i]);
+                        std::array::from_fn(|k| chains[k / 3][k % 3])
+                    });
+                    if let Some(previous) = last {
+                        for (now, past) in hull.iter().flatten().zip(previous.iter().flatten()) {
+                            speed = speed
+                                .max(now.a.distance(past.a).max(now.b.distance(past.b)) * 240.);
+                        }
+                    }
+                    last = Some(hull);
+                    if let Some(frozen) = contact.filter(|_| quiet == 0 && b.hit_stop > 0) {
+                        assert_eq!(poses[1].frame.hips, frozen.frame.hips);
+                        assert_eq!(poses[1].frame.q, frozen.frame.q);
+                    }
+                    if quiet > 0 {
+                        lowest_head = lowest_head.min(rigs[1].head_point(&poses[1]).y);
+                    }
+                    if poses[1].knocked_out && armed {
+                        let a = rigs[1].arm(&poses[1], 0);
+                        let (_, edge, hilt) = armed::blade(&rigs[1]);
+                        let hilt = a.hand + a.wrist * hilt;
+                        let edge = a.wrist * edge;
+                        // Don't roll out to the wrist limit and back to level the sword.
+                        let roll = crate::anatomy::roll(
+                            poses[1].frame.q[9],
+                            rigs[1].arms.fore[0].normalize(),
+                        );
+                        assert!(roll.abs() < 1.2, "grip roll {roll} at {quiet}");
+                        let panel = shield::panel(&rigs[1], &poses[1]);
+                        assert!((hilt + edge * armed::BLADE_LENGTH).y >= -0.008);
+                        assert!((hilt - edge * 0.174).y >= -0.008);
+                        assert!(panel.center.y - panel.support(-V::Y) >= -0.008);
+                    }
+                    if tail > 0 && quiet >= tail {
+                        // Drop a raised guard and unwrap the legs before the
+                        // room hands the body off to the world renderer.
+                        let wrist = [0, 1].map(|i| rigs[1].arm(&poses[1], i).hand.y);
+                        let shoe = poses[1].soles.map(|s| s.y);
+                        assert!(
+                            wrist.iter().all(|y| *y < 0.10),
+                            "{paired:?} wrists {wrist:?}"
+                        );
+                        assert!(
+                            shoe.iter().all(|y| *y < 0.055) && shoe.iter().any(|y| *y < 0.01),
+                            "{paired:?} soles {shoe:?}"
+                        );
+                        let head = rigs[1].head_point(&poses[1]).y;
+                        if let Some(root) = down_root {
+                            assert!(
+                                poses[1].frame.hips.distance(root) < 0.06,
+                                "settled corpse moved"
+                            );
+                        } else {
+                            down_root = Some(poses[1].frame.hips);
+                        }
+                        down_head = Some(head);
+                        if paired.is_some_and(Action::ends_grounded) {
+                            assert!(head < 0.24, "{paired:?} head {head}");
+                            assert!(b.exchange.is_none());
+                        }
+                        // No standing fall or get-up after a paired landing.
+                        assert!(
+                            head < 0.65,
+                            "KO still upright: armed={armed}, paired={paired:?}, head={head:.3}"
+                        );
+                        assert!(poses[1].frame.hips.y + rigs[1].rest.y < 0.55);
+                        assert!(poses[1].sweep.is_none());
+                        assert!(poses[1].knocked_out);
+                        assert!((poses[1].frame.q[0] * V::Y).y < 0.75);
+                    }
+                }
+                if tail > 0 && quiet >= tail + 2 {
+                    break;
+                }
+            }
+            assert!(contact.is_some(), "expected confirmed contact");
+            assert!(down_head.is_some(), "KO visual tail did not finish");
+            assert!(speed < 19., "KO pivot speed {speed:.2} m/s");
+            assert!(lowest_head < 0.35);
+        }
+    }
+}
+
+#[test]
+fn spar_knockout_finishes_standing_hits_and_throws_on_either_side_even_for_late_viewers() {
+    use game_sim::mobpit::sparring::WRESTLE;
+    let bank =
+        Bank::parse(include_bytes!("../../vesper/motion/sparring/poses.bin").to_vec()).unwrap();
+    let k = player("kael");
+    let l = player("lyra");
+    let rigs = [rig("kael", &k), rig("lyra", &l)];
+    for down in [0, 1] {
+        let up = 1 - down;
+        for action in [Action::Slam, Action::Uppercut, Action::Cleave] {
+            // Put either actor into the same attack before the decisive
+            // frame, without relying on the CPU's choice of opener.
+            let armed = action == Action::Cleave;
+            let mut bout = if armed {
+                Bout::armed(Mode::Versus)
+            } else {
+                Bout::new(Mode::Versus)
+            };
+            let mut director = Director::default();
+            bout.players[down].health = 1;
+            let mut history = Vec::new();
+            for tick in 0..155 {
+                let mut keys = [if armed { 0 } else { WRESTLE }; 2];
+                keys[up] |= match (tick, action) {
+                    (0, Action::Slam) => GRAB,
+                    (3, Action::Slam) => UP | HEAVY,
+                    (0, _) => HEAVY,
+                    _ => 0,
+                };
+                if bout.players[up].action == action {
+                    bout.mode = Mode::Spar;
+                    bout.delay_partner(100);
+                }
+                history.push((bout.clone(), keys));
+                director.step(&bank, &mut bout, &rigs, keys);
+                if bout.winner.is_some() {
+                    break;
+                }
+            }
+            assert_eq!(bout.winner, Some(up), "{action:?}, down {down}");
+            let check = |poses: [Pose; 2]| {
+                let head = rigs[down].head_point(&poses[down]);
+                assert!(poses[down].soles.iter().all(|p| p.y.abs() < 0.005));
+                for side in 0..2 {
+                    assert!(rigs[down].arm(&poses[down], side).hand.y < 0.10);
+                }
+                if armed {
+                    let arm = rigs[down].arm(&poses[down], 0);
+                    let (_, edge, hilt) = armed::blade(&rigs[down]);
+                    let tip = arm.hand + arm.wrist * (hilt + edge * armed::BLADE_LENGTH);
+                    assert!((0.0..0.035).contains(&tip.y), "blade tip {tip:?}");
+                }
+                assert!(poses[down].knocked_out && !poses[up].knocked_out);
+                assert!(head.y < 0.45, "{action:?}, down {down}, head {head:?}");
+                assert!(rigs[up].head_point(&poses[up]).y > 1.25);
+                head
+            };
+            let live = check(director.sample(&bank, &bout, &rigs, 0.));
+            let last = &history[history.len() - 10..];
+            let mut late = Director::default();
+            let mut replay = last[0].0.clone();
+            for &(_, keys) in last {
+                late.step(&bank, &mut replay, &rigs, keys);
+            }
+            let recovered = check(late.sample(&bank, &replay, &rigs, 0.));
+            assert!(
+                live.distance(recovered) < 0.25,
+                "{action:?}, down {down}, live {live:?}, late {recovered:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn late_arena_knockout_checkpoint_keeps_the_landed_victim_down() {
+    use game_sim::mobpit::sparring::{ResultKind, INPUT_MASK, WRESTLE};
+    let bank =
+        Bank::parse(include_bytes!("../../vesper/motion/sparring/poses.bin").to_vec()).unwrap();
+    let k = player("kael");
+    let l = player("lyra");
+    let rigs = [rig("kael", &k), rig("lyra", &l)];
+    for slam in [false, true] {
+        let mut bout = Bout::new(Mode::Arena);
+        bout.delay_partner(300);
+        if !slam {
+            bout.players[0].x = -440;
+            bout.players[1].x = 440;
+        }
+        let mut lethal = None;
+        let mut tail = 0;
+        // A late view has the accepted Bout checkpoint, but no pose
+        // trajectory from the original impact or paired landing.
+        for tick in 0..140 {
+            let keys = WRESTLE
+                | if lethal.is_some() {
+                    INPUT_MASK + 1
+                } else if slam {
+                    match tick {
+                        0 => GRAB,
+                        30 => UP | HEAVY,
+                        _ => 0,
+                    }
+                } else if tick == 0 {
+                    HEAVY
+                } else {
+                    0
+                };
+            bout.step([keys, 0]);
+            if lethal.is_none()
+                && bout.feedback.kind == ResultKind::Landed
+                && bout.feedback.who == 0
+                && bout.feedback.points > 0
+            {
+                lethal = Some(bout.feedback.tick);
+            }
+            if lethal.is_some() && bout.hit_stop == 0 {
+                tail += 1;
+            }
+            if tail >= 23 && bout.exchange.is_none() {
+                break;
+            }
+        }
+        let mut director = Director::default();
+        director.confirm_knockout(lethal);
+        director.step(&bank, &mut bout, &rigs, [WRESTLE | (INPUT_MASK + 1), 0]);
+        let poses = director.sample(&bank, &bout, &rigs, 0.);
+        assert!(lethal.is_some());
+        assert!(poses[1].knocked_out);
+        assert!(rigs[1].head_point(&poses[1]).y < 0.65);
+        assert!(poses[1].frame.hips.y + rigs[1].rest.y < 0.55);
+    }
+}
+
+#[test]
+fn wardrobe_extremes_keep_gripping_hands_and_supports_on_their_marks() {
+    use crate::wardrobe::Outfit;
+    use game_sim::vesper::{Kit, BUILD, HEIGHT};
+    let bank =
+        Bank::parse(include_bytes!("../../vesper/motion/sparring/poses.bin").to_vec()).unwrap();
+    let a = player("kael");
+    let b = player("lyra");
+    let rigs = [rig("kael", &a), rig("lyra", &b)];
+    let scale = |setting| {
+        V::from_array(
+            Outfit {
+                look: HEIGHT.set(BUILD.set(0, setting), setting),
+                physique: 0,
+                kit: Kit(0),
+                stowed: false,
+                fine: false,
+                close: true,
+            }
+            .scale(),
+        )
+    };
+    for scales in [[scale(7), scale(0)], [scale(0), scale(7)]] {
+        let mut d = Director::default();
+        let mut bout = Bout::new(Mode::Practice);
+        d.set_outfits(scales);
+        let mut grip_error = 0.;
+        let mut sole_error = 0.;
+        let mut grips = 0;
+        let mut plants = 0;
+        let mut previous: Option<[Pose; 2]> = None;
+        for tick in 0..150 {
+            let key = match tick {
+                8 => GRAB,
+                42 => UP | HEAVY,
+                _ => 0,
+            };
+            d.step(&bank, &mut bout, &rigs, [key, 0]);
+            for step in 0..8 {
+                let alpha = f64::from(step) / 8.;
+                let raw = d.original(&bank, &bout, &rigs, alpha);
+                let posed = d.sample(&bank, &bout, &rigs, alpha);
+                if let Some(last) = previous {
+                    for i in 0..2 {
+                        for (k, q) in posed[i].frame.q.iter().enumerate() {
+                            let turn = last[i].frame.q[k].angle_between(*q);
+                            assert!(
+                                turn < 0.225,
+                                "tick {tick}.{step}, actor {i} joint {k} rotated {turn}"
+                            );
+                        }
+                    }
+                }
+                previous = Some(posed);
+                let world = |j: usize, p: &Pose, pt: V| {
+                    let pivot = (rigs[j].rest + p.frame.hips).with_y(0.);
+                    pivot + scales[j] * (pt - pivot)
+                };
+                for i in 0..2 {
+                    let other = 1 - i;
+                    let rig = &rigs[i];
+                    let parts = spacing::inner(&rigs[other], &raw[other]);
+                    for side in 0..2 {
+                        let grip = arm_points(rig, &raw[i], side)[2];
+                        let on_skin = parts
+                            .iter()
+                            .flatten()
+                            .any(|c| c.closest(grip).distance(grip) < c.radius + 0.06);
+                        if on_skin {
+                            grips += 1;
+                            let mark = world(other, &raw[other], grip);
+                            grip_error += world(i, &posed[i], arm_points(rig, &posed[i], side)[2])
+                                .distance(mark);
+                        }
+                        let foot = raw[i].soles[side];
+                        if foot.y < 0.015 {
+                            plants += 1;
+                            sole_error += world(i, &posed[i], posed[i].soles[side]).distance(foot);
+                        }
+                        assert!(posed[i].soles[side].y >= -1e-6);
+                    }
+                }
+            }
+        }
+        // Mean displacement of the original contact marks in metres.
+        assert!(grips > 500 && plants > 900);
+        assert!(
+            grip_error / f64::from(grips) < 0.03,
+            "{grip_error} for {grips} grips"
+        );
+        assert!(
+            sole_error / f64::from(plants) < 0.018,
+            "{sole_error} for {plants} plants"
+        );
+    }
+}
+
+#[test]
+fn a_mount_carries_weight_from_shoes_to_knees_in_both_directions() {
+    use game_sim::mobpit::sparring::WRESTLE;
+    let bank =
+        Bank::parse(include_bytes!("../../vesper/motion/sparring/poses.bin").to_vec()).unwrap();
+    let a = player("kael");
+    let b = player("lyra");
+    let rigs = [rig("kael", &a), rig("lyra", &b)];
+    for lead in [0, 1] {
+        for direction in [UP, DOWN] {
+            let mut d = Director::default();
+            let mut bout = Bout::new(Mode::Versus);
+            let mut count = 0;
+            for tick in 0..148 {
+                let mut keys = [WRESTLE; 2];
+                keys[lead] |= match tick {
+                    0 => GRAB,
+                    3 => direction | HEAVY,
+                    62 if direction == DOWN => GRAB,
+                    85 if direction == UP => GRAB,
+                    _ => 0,
+                };
+                d.step(&bank, &mut bout, &rigs, keys);
+                let Some(pair) = bout.exchange else { continue };
+                if pair.action != Action::Mount {
+                    continue;
+                }
+                let attacker = &rigs[lead];
+                let defender = &rigs[1 - lead];
+                for step in 0..8 {
+                    let actors = d.sample(&bank, &bout, &rigs, f64::from(step) / 8.);
+                    let p = &actors[lead];
+                    let q = &p.frame.q;
+                    let mut support = f64::INFINITY;
+                    for (i, leg) in attacker.legs.iter().enumerate() {
+                        let knee = attacker.rest
+                            + p.frame.hips
+                            + q[0] * (leg.socket + q[14 + i * 4] * leg.thigh);
+                        support = support.min(p.soles[i].y).min(knee.y - 0.066);
+                    }
+                    let second = &actors[1 - lead];
+                    let pelvis = (defender.rest + second.frame.hips).y;
+                    assert!(support.abs() <= 0.001, "air gap {support} at {}", pair.age);
+                    assert!(pelvis < 0.14, "hip height {pelvis} at {}", pair.age);
+                    // A spectator can join during the transition itself.
+                    if step == 0 && (pair.age == 7 || pair.age == 16) {
+                        let resumed = Director::default().sample(&bank, &bout, &rigs, 0.);
+                        for i in 0..2 {
+                            let diff = actors[i].frame.hips.distance(resumed[i].frame.hips);
+                            assert!(
+                                diff < 0.10,
+                                "cold mount {i} at {} differs by {diff}",
+                                pair.age
+                            );
+                        }
+                    }
+                    count += 1;
+                }
+            }
+            assert_eq!(count, Action::Mount.duration() * 8);
+        }
+    }
+}

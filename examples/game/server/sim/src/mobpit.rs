@@ -31,6 +31,7 @@ pub mod drainage;
 pub mod earth;
 pub mod encounter;
 mod field_guide;
+pub mod fight;
 pub mod sparring;
 pub mod street;
 pub use field_guide::{
@@ -191,9 +192,13 @@ impl PitInput {
             .then_some(self.shot)
     }
 
-    /// Strip the fitting payload before any movement or game action reads it.
+    /// Strip exclusive command payloads before movement or any game action reads them.
     pub fn controls(self) -> Self {
-        if self.fitting().is_some() || self.ready() || self.companion().is_some() {
+        if self.fitting().is_some()
+            || self.ready()
+            || self.companion().is_some()
+            || self.fight_frame()
+        {
             Self {
                 buttons: self.buttons & Self::EXPLORE,
                 ..Self::default()

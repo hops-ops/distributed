@@ -4,11 +4,15 @@
 mod armed;
 mod bank;
 mod contact;
+mod knockout;
 mod leg_grip;
+mod outfit;
+use outfit::fit_outfits;
 mod shield;
 mod spacing;
 mod support;
 mod trajectory;
+mod whip;
 pub(crate) use armed::sword_mount;
 pub use contact::Hand;
 pub(crate) use shield::{fit_straps, shield_mount};
@@ -60,6 +64,7 @@ pub struct Pose {
     pub sweep: Option<(f64, bool)>,
     pub shield_impact: Option<(f64, bool)>,
     pub soles: [V; 2],
+    pub knocked_out: bool,
 }
 
 impl Pose {
@@ -72,6 +77,7 @@ impl Pose {
             sweep: None,
             shield_impact: None,
             soles: [V::ZERO; 2],
+            knocked_out: false,
         }
     }
 
@@ -97,6 +103,7 @@ impl Pose {
             a.blend(b, t);
         }
         self.strain += (other.strain - self.strain) * t;
+        self.knocked_out |= other.knocked_out;
     }
 }
 
@@ -106,13 +113,45 @@ pub struct Director {
     feet: [Footwork; 2],
     entering_stance: [bool; 2],
     trajectory: Option<Box<trajectory::Trajectory>>,
+    outfit_scale: Option<[V; 2]>,
+    outfitted: Option<Box<trajectory::Trajectory>>,
     pins: [[Option<support::Pin>; 2]; 2],
-    previous: Option<Exchange>,
     contact: [Option<Pose>; 2],
+    knockout: Option<knockout::Knockout>,
 }
 
 impl Director {
+    /// Fitting happens once per accepted movement, before interpolation.
+    /// Always keep the source path for the next action's unscaled entry.
+    pub(crate) fn set_outfits(&mut self, scales: [V; 2]) {
+        let scales = (scales != [V::ONE; 2]).then_some(scales);
+        if self.outfit_scale != scales {
+            self.outfit_scale = scales;
+            self.outfitted = None;
+        }
+    }
+
+    /// Live waves supply the room's lethal contact tick. A scored spar
+    /// has both fighters' health and contact history in the bout itself.
+    pub fn confirm_knockout(&mut self, tick: Option<u32>) {
+        if let Some(tick) = tick {
+            self.knockout
+                .get_or_insert(knockout::Knockout { tick, fall: None });
+        }
+    }
+
     pub fn sample(&self, bank: &Bank, bout: &Bout, rigs: &[Body<'_>; 2], alpha: f64) -> [Pose; 2] {
+        if let Some(path) = &self.outfitted {
+            return path.sample(rigs, alpha);
+        }
+        let mut poses = self.original(bank, bout, rigs, alpha);
+        if let Some(scales) = self.outfit_scale {
+            fit_outfits(rigs, &mut poses, scales);
+        }
+        poses
+    }
+
+    fn original(&self, bank: &Bank, bout: &Bout, rigs: &[Body<'_>; 2], alpha: f64) -> [Pose; 2] {
         match &self.trajectory {
             Some(path) => path.sample(rigs, alpha),
             None => self.solve(bank, bout, rigs, alpha, None),
@@ -128,6 +167,23 @@ impl Director {
         prior: Option<&[Pose; 2]>,
     ) -> [Pose; 2] {
         let mut cast = self.raw(bank, bout, rigs, alpha);
+        if let Some(fall) = self.knockout.as_ref().and_then(|ko| ko.fall.as_ref()) {
+            let down = fall.receiver;
+            let up = 1 - down;
+            cast[down] = fall.pose(&rigs[down], bout.tick, alpha);
+            crate::anatomy::constrain(&mut cast[up].frame, rigs[up].arms, rigs[up].legs);
+            for (i, (pose, rig)) in cast.iter_mut().zip(rigs).enumerate() {
+                if let Some(last) = prior {
+                    crate::anatomy::follow(&mut pose.frame, &last[i].frame, rig.arms, rig.legs);
+                    for (hand, previous) in pose.hands.iter_mut().zip(last[i].hands) {
+                        hand.follow(previous);
+                    }
+                }
+                rig.floor(pose);
+            }
+            knockout::clearance(&mut cast, rigs, bout, prior, alpha, fall);
+            return cast;
+        }
         if bout.exchange.is_some() {
             for (i, pose) in cast.iter_mut().enumerate() {
                 let mut pins = self.pins[i];
@@ -202,6 +258,9 @@ impl Director {
             }
             spacing::finish(&mut cast, rigs, bout, alpha, 1.);
         }
+        if let Some(pair) = bout.exchange.filter(|p| p.action == Action::Mount) {
+            rigs[pair.lead].kneel(&mut cast[pair.lead]);
+        }
         if let Some(pair) = bout.exchange.filter(|p| p.action == Action::Bridge) {
             support::bridge(&mut cast, rigs, pair.lead, f64::from(pair.age) + alpha);
         }
@@ -218,7 +277,7 @@ impl Director {
             } else if let Some(pair) = bout.exchange {
                 paired(bank, pair, i, age)
             } else if p.action == Action::Rise {
-                rise(bank, self.previous, i, &p, facing, age)
+                rise(bank, bout.feedback, i, &p, facing, age)
             } else {
                 standing(bank, &p, facing, age)
             };
@@ -226,7 +285,26 @@ impl Director {
             // Only vertical displacement follows stature. Scaling the shared
             // horizontal coordinates independently would separate the grips.
             pose.frame.hips.y *= rigs[i].scale();
-            if let Some(source) = self.entry[i] {
+            let entry = self.entry[i].or_else(|| {
+                // The checkpoint can begin midway through a mount. Its
+                // latest hit identifies the throw and the midpoint gives
+                // its final displacement, even at a clamped mat edge.
+                let pair = bout.exchange?;
+                if pair.action != Action::Mount
+                    || !matches!(bout.feedback.action, Action::Reap | Action::Slam)
+                {
+                    return None;
+                }
+                Some(landing_pose(
+                    bank,
+                    &rigs[i],
+                    bout.feedback,
+                    pair.sign,
+                    pair.center,
+                    i,
+                ))
+            });
+            if let Some(source) = entry {
                 let duration = match p.action {
                     Action::Rise => 12.,
                     Action::Clinch
@@ -236,7 +314,9 @@ impl Director {
                     | Action::Hip
                     | Action::Reap
                     | Action::Slam
+                    | Action::Whip
                     | Action::Knee => 6.,
+                    Action::Mount => f64::from(Action::Mount.duration()),
                     Action::Control => 10.,
                     Action::Hit | Action::Fold if self.entering_stance[i] => 4.5,
                     Action::Fold | Action::Ground => 3.,
@@ -269,7 +349,9 @@ impl Director {
                 sole.y -= drop;
             }
             let p = bout.players[i];
-            if Footwork::grounded(p.action) {
+            if let Some(pair) = bout.exchange.filter(|p| p.action == Action::Whip) {
+                whip::plant(bank, pair, i, rig, pose, f64::from(pair.age) + alpha);
+            } else if Footwork::grounded(p.action) {
                 let t = f64::from(p.age) + alpha;
                 let fade = if self.entering_stance[i] {
                     smooth(t / 4.)
@@ -305,10 +387,7 @@ impl Director {
                 rig.floor(pose);
             }
             if p.action == Action::Rise {
-                if self
-                    .previous
-                    .is_some_and(|e| e.action == Action::Bridge && e.lead != i)
-                {
+                if bout.feedback.action == Action::Bridge && bout.feedback.who != i {
                     let fold = smooth(t / 4.) * smooth((13. - t) / 5.);
                     let q = &mut pose.frame.q;
                     for (j, leg) in rig.legs.iter().enumerate() {
@@ -336,16 +415,64 @@ impl Director {
         }
         let before = bout.clone();
         bout.step(inputs);
-        if before.armed && before.hit_stop > 0 && bout.hit_stop > 0 {
+        if before.hit_stop > 0 && bout.hit_stop > 0 {
             return;
         }
 
-        let outgoing_alpha = if before.armed && before.hit_stop > 0 {
-            0.
+        let outgoing_alpha = if before.hit_stop > 0 { 0. } else { 1. };
+        let mut start = self.original(bank, &before, rigs, outgoing_alpha);
+        let down = if let Some(loser) = bout.spar_loser() {
+            self.confirm_knockout(Some(bout.feedback.tick));
+            loser
         } else {
-            1.
+            // In a wave, only the raider can enter a confirmed KO hold.
+            1
         };
-        let mut start = self.sample(bank, &before, rigs, outgoing_alpha);
+        if let Some(ko) = &mut self.knockout {
+            // Keep a paired throw on its admitted path. Standing knee
+            // and kick attacks can release into the fall at impact.
+            let standing = bout
+                .exchange
+                .is_none_or(|pair| matches!(pair.action, Action::Knee | Action::Kick));
+            if ko.fall.is_none() && bout.tick >= ko.tick && bout.hit_stop == 0 && standing {
+                let cold = self.trajectory.is_none();
+                let receiver = bout.players[down];
+                let elapsed = if cold
+                    && matches!(receiver.action, Action::Rise | Action::Ready)
+                    && bout.feedback.action.ends_grounded()
+                {
+                    // Rejoin after the throw. The checkpoint now contains
+                    // the get-up clock, not the earlier paired animation.
+                    let midpoint = (bout.players[1 - down].x + receiver.x) / 2;
+                    let sign = if matches!(
+                        bout.feedback.action,
+                        Action::Shoulder | Action::Hip | Action::Bridge
+                    ) {
+                        -bout.facing(1 - down)
+                    } else {
+                        bout.facing(1 - down)
+                    };
+                    start[down] =
+                        landing_pose(bank, &rigs[down], bout.feedback, sign, midpoint, down);
+                    u32::from(receiver.age)
+                        + if receiver.action == Action::Ready {
+                            u32::from(Action::Rise.duration())
+                        } else {
+                            0
+                        }
+                } else if cold {
+                    bout.tick.saturating_sub(ko.tick).saturating_sub(6)
+                } else {
+                    0
+                };
+                let fall =
+                    knockout::Fall::begin(bank, &rigs[down], down, start[down], bout.tick, elapsed);
+                if cold && (elapsed > 0 || receiver.action == Action::Rise) {
+                    start[down] = fall.pose(&rigs[down], bout.tick, 0.);
+                }
+                ko.fall = Some(fall);
+            }
+        }
         for i in 0..2 {
             let p = bout.players[i];
             let change = p.action != before.players[i].action || p.age < before.players[i].age;
@@ -367,8 +494,7 @@ impl Director {
                 self.feet[i].advance(old, p, bout.facing(i), change, outgoing_alpha);
             }
         }
-        if let Some(pair) = bout.exchange {
-            self.previous = Some(pair);
+        if bout.exchange.is_some() {
             let mut poses = self.raw(bank, bout, rigs, 0.);
             for (i, pose) in poses.iter_mut().enumerate() {
                 rigs[i].supports(pose, &mut self.pins[i], true);
@@ -382,8 +508,13 @@ impl Director {
         if bout.armed {
             for (i, p) in start.iter_mut().enumerate() {
                 let fx = armed::standing(bout, &rigs[i], i, f64::from(bout.players[i].age));
-                p.sweep = fx.sweep;
-                p.shield_impact = fx.shield_impact;
+                if i != down || self.knockout.as_ref().is_none_or(|ko| bout.tick < ko.tick) {
+                    p.sweep = fx.sweep;
+                    p.shield_impact = fx.shield_impact;
+                } else {
+                    p.sweep = None;
+                    p.shield_impact = None;
+                }
             }
         }
         // Reuse the second half of the previous tick as the history for
@@ -392,9 +523,18 @@ impl Director {
             .trajectory
             .take()
             .unwrap_or_else(|| Box::new(trajectory::Trajectory::new(start)));
-        path.advance(start, rigs, bout, |t, prior| {
+        let fall = self.knockout.as_ref().and_then(|ko| ko.fall.as_ref());
+        path.advance(start, rigs, bout, fall, |t, prior| {
             self.solve(bank, bout, rigs, t, Some(prior))
         });
+        if let Some(scales) = self.outfit_scale {
+            let fitted = self.outfitted.get_or_insert_with(|| {
+                let mut initial = start;
+                fit_outfits(rigs, &mut initial, scales);
+                Box::new(trajectory::Trajectory::new(initial))
+            });
+            fitted.fit(&path, rigs, bout, scales);
+        }
         self.trajectory = Some(path);
     }
 }
@@ -503,6 +643,9 @@ fn standing(bank: &Bank, p: &Fighter, sign: f64, t: f64) -> Pose {
 }
 
 fn paired(bank: &Bank, p: Exchange, who: usize, t: f64) -> Pose {
+    if p.action == Action::Whip {
+        return whip::pose(bank, p, who, t);
+    }
     let phase = (t / f64::from(p.action.duration())).min(1.);
     let (take, point) = match p.action {
         Action::Clinch => (
@@ -518,6 +661,7 @@ fn paired(bank: &Bank, p: Exchange, who: usize, t: f64) -> Pose {
         Action::Hip => (Take::Hip, phase),
         Action::Reap => (Take::Reap, phase),
         Action::Double => (Take::Shot, 0.11 + 0.89 * phase),
+        Action::Mount => (Take::Ground, 0.),
         Action::Control => (Take::Ground, 0.08 * phase),
         Action::Ground => (Take::Ground, 0.08 + 0.92 * phase),
         Action::Bridge => (Take::Bridge, phase),
@@ -540,12 +684,12 @@ fn paired(bank: &Bank, p: Exchange, who: usize, t: f64) -> Pose {
         _ => Pose::new(frame, 0.32),
     };
     if p.action == Action::Bridge {
-        pose.frame.hips.z -= 1.59;
-    } else if matches!(p.action, Action::Control | Action::Ground) {
-        // This take starts facing back along the mat. Keep the bottom
-        // partner's hips where the double-leg put them, facing the lead.
+        pose.frame.hips.z -= 0.11;
+    } else if matches!(p.action, Action::Mount | Action::Control | Action::Ground) {
+        // Ground clips start facing back along the mat. Offset them
+        // from the landing midpoint shared by all three entries.
         pose.turn(PI);
-        pose.frame.hips.z += 1.60;
+        pose.frame.hips.z += 0.12;
     }
     if p.sign < 0 {
         pose.turn(PI);
@@ -560,7 +704,7 @@ fn paired(bank: &Bank, p: Exchange, who: usize, t: f64) -> Pose {
         Action::Double => {
             ((t + 2.) / (f64::from(p.action.impact().unwrap_or_default()) + 2.)).min(1.)
         }
-        Action::Control | Action::Ground | Action::Bridge => 1.,
+        Action::Mount | Action::Control | Action::Ground | Action::Bridge => 1.,
         _ => smooth(phase),
     };
     pose.frame.hips.z += (f64::from(p.center) + travel * f64::from(p.landing().adjustment)) / 1000.;
@@ -572,9 +716,34 @@ fn paired(bank: &Bank, p: Exchange, who: usize, t: f64) -> Pose {
     pose
 }
 
+/// Reconstruct a release from the clamped landing midpoint. A checkpoint
+/// may no longer include the entry or the preceding throw's trajectory.
+fn landing_pose(
+    bank: &Bank,
+    rig: &Body<'_>,
+    hit: game_sim::mobpit::sparring::Feedback,
+    sign: i32,
+    midpoint: i32,
+    who: usize,
+) -> Pose {
+    let mut pair = Exchange {
+        action: hit.action,
+        lead: hit.who,
+        sign,
+        age: hit.action.duration(),
+        center: 0,
+        counter: false,
+        whip_direction: 0,
+    };
+    pair.center = midpoint - pair.landing().midpoint();
+    let mut pose = paired(bank, pair, who, f64::from(pair.age));
+    pose.frame.hips.y *= rig.scale();
+    pose
+}
+
 fn rise(
     bank: &Bank,
-    previous: Option<Exchange>,
+    landing: game_sim::mobpit::sparring::Feedback,
     who: usize,
     p: &Fighter,
     sign: f64,
@@ -582,33 +751,31 @@ fn rise(
 ) -> Pose {
     let mut pose = guard(bank, t);
     let mut angle = if sign < 0. { PI } else { 0. };
-    if let Some(pair) = previous {
-        if pair.action == Action::Sprawl {
-            // Both fighters push back through a low stance. The shooter
-            // starts on hands and knees, so a supine get-up would flip them.
-            let second = pair.lead != who;
-            let mut low = Pose::new(bank.sample(Take::Sprawl, second, 0.), 0.34);
-            if second {
-                low.turn(PI);
-            }
-            low.frame.hips.z += 0.61;
-            pose.mix(&low, 1. - smooth((t - 7.) / 18.));
-        } else if pair.lead != who {
-            // A shoulder throw lands with the feet away from the thrower,
-            // a slam across the mat. Turn through the crouch on the way up.
-            let reverse = match pair.action {
-                Action::Shoulder | Action::Hip => PI,
-                Action::Slam => PI * 0.5,
-                _ => 0.,
-            };
-            angle += reverse * (1. - smooth((t - 11.) / 19.));
-            let mut getup = Pose::new(
-                bank.sample(Take::Stand, false, ((t - 4.) / 29.).clamp(0., 1.)),
-                0.22,
-            );
-            getup.mix(&pose, smooth((t - 25.) / 10.));
-            pose = getup;
+    if landing.action == Action::Sprawl {
+        // Both fighters push back through a low stance. The shooter
+        // starts on hands and knees, so a supine get-up would flip them.
+        let second = landing.who != who;
+        let mut low = Pose::new(bank.sample(Take::Sprawl, second, 0.), 0.34);
+        if second {
+            low.turn(PI);
         }
+        low.frame.hips.z += 0.61;
+        pose.mix(&low, 1. - smooth((t - 7.) / 18.));
+    } else if landing.who != who {
+        // A shoulder throw lands with the feet away from the thrower,
+        // a slam across the mat. Turn through the crouch on the way up.
+        let reverse = match landing.action {
+            Action::Shoulder | Action::Hip => PI,
+            Action::Slam => PI * 0.5,
+            _ => 0.,
+        };
+        angle += reverse * (1. - smooth((t - 11.) / 19.));
+        let mut getup = Pose::new(
+            bank.sample(Take::Stand, false, ((t - 4.) / 29.).clamp(0., 1.)),
+            0.22,
+        );
+        getup.mix(&pose, smooth((t - 25.) / 10.));
+        pose = getup;
     }
     pose.turn(angle);
     pose.frame.hips.z += f64::from(p.x) / 1000.;

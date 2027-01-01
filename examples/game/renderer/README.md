@@ -323,6 +323,10 @@ sparks and sword trails.
 
 ### Open Mat
 
+For live play, follow the [arena controls](../README.md#arena-wrestling).
+The [room renderer](src/render/fight.rs) replays confirmed inputs through
+the same pose director using the actual fighters' body proportions.
+
 [Open Mat](http://localhost:5173/mobpit/sparring/) is a local, side-on
 practice mode for two Vesper bodies. It runs without a room or account.
 After building the renderer, start `npm run dev` in the game client and
@@ -367,7 +371,7 @@ The [client](../client/src/mobpit/sparring/moves.ts) replays commands
 through the [simulation](../server/sim/src/mobpit/sparring.rs). The
 [renderer](src/sparring.rs) fits the two poses to the resolved action.
 See the [motion plan](../../../docs/design/mobpit-open-motion.md) for
-source terms, contact caveats, tests and the path to room play.
+source terms, contact caveats, tests and room synchronization.
 
 <a id="habitats-experiment"></a>
 

@@ -15,7 +15,7 @@ impl Capsule {
         self.a.lerp(self.b, t)
     }
 
-    fn closest(self, point: V) -> V {
+    pub(super) fn closest(self, point: V) -> V {
         let direction = self.b - self.a;
         self.point(((point - self.a).dot(direction) / direction.length_squared()).clamp(0., 1.))
     }
@@ -336,6 +336,11 @@ fn mobility(current: &mut [Hull; 2], poses: &[Pose; 2], bout: &Bout, alpha: f64)
             }
         }
     }
+    if let Some(pair) = bout.exchange.filter(|p| p.action == Action::Whip) {
+        let free = 1. - super::whip::grip_weight(f64::from(pair.age) + alpha);
+        current[pair.lead][1].mobility *= free.max(0.15);
+        current[1 - pair.lead][0].mobility *= free.max(0.05);
+    }
     if let Some(pair) = bout
         .exchange
         .filter(|p| matches!(p.action, Action::Shoulder | Action::Hip))
@@ -618,6 +623,14 @@ pub(super) fn finish(
         shift.apply(poses, 0.035, weight);
         rigs[0].floor(&mut poses[0]);
         rigs[1].floor(&mut poses[1]);
+        if bout
+            .exchange
+            .is_some_and(|pair| pair.action == Action::Whip)
+        {
+            for (rig, pose) in rigs.iter().zip(poses) {
+                super::whip::ground(rig, pose);
+            }
+        }
     }
 }
 

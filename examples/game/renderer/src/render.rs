@@ -55,6 +55,7 @@ mod drifts;
 mod environment;
 mod excavation;
 mod fauna;
+mod fight;
 mod finishes;
 mod fire;
 mod firearms;
@@ -368,6 +369,23 @@ impl PitRenderer {
     /// sees one response per gesture.
     pub fn dispose(&mut self) {
         self.listeners.take();
+    }
+
+    /// Loaded on first use. A regular visit never downloads the fight bank.
+    #[wasm_bindgen(js_name = setFightMotions)]
+    pub fn set_fight_motions(&self, bytes: Vec<u8>) -> Result<(), JsValue> {
+        self.with(|inner| inner.fights.install(bytes))
+    }
+
+    /// Both actors use this checkpoint. The client can read the resolved
+    /// timing windows but cannot decide when contact scores.
+    #[wasm_bindgen(js_name = fightFrame)]
+    pub fn fight_frame(&self, key: &str, bytes: &[u8]) -> Result<String, JsValue> {
+        self.inner
+            .borrow_mut()
+            .fights
+            .observe(key, bytes)
+            .map_err(|e| JsValue::from_str(&e))
     }
 
     /// Install the shared player models atomically. Existing bodies pick
@@ -1889,7 +1907,7 @@ impl Vegetation {
             position.x as f32,
             position.y as f32,
             position.z as f32,
-            0.65,
+            if entity.fight.is_some() { 3.8 } else { 0.65 },
         ];
     }
 
@@ -2711,6 +2729,8 @@ struct Body {
     lod_level: Option<usize>,
     /// A guardian that fell apart: its stones are in its room now.
     fell: bool,
+    /// A confirmed arena knockout has already animated this raider's fall.
+    down_in_fight: bool,
     slam: Option<SlamArea>,
     raider: crate::raider::Raider,
 }
@@ -2805,6 +2825,7 @@ struct Inner {
     terrain_cache: TerrainCache,
     room_meshes: MeshCache,
     bodies: HashMap<String, Body>,
+    fights: fight::Fights,
     avatars: Option<Rc<avatar::Models>>,
     /// Whether nobody was seen yet with these models.
     avatars_due: bool,
@@ -2972,7 +2993,7 @@ impl Inner {
         let inputs = environment.as_ref().map(|e| [&e.field, e.local.buffer()]);
         let climate = inputs.as_ref();
         let surroundings = around(climate);
-        let (avatar_program, flock, herd, pet_signals) = futures_util::try_join!(
+        let (avatar_program, flock, herd, pet_signals, fights) = futures_util::try_join!(
             avatar::Programs::new(
                 &gpu,
                 habitats || airfield,
@@ -2984,6 +3005,7 @@ impl Inner {
             raptor::Flock::new(&gpu, climate),
             quadruped::Herd::new(&gpu, climate),
             companion_cues::Ribbons::new(&gpu),
+            fight::Fights::new(&gpu),
         )?;
         if temporal != TemporalMode::Off {
             temporal::motion_shaders(
@@ -3063,6 +3085,7 @@ impl Inner {
             terrain_cache: TerrainCache::default(),
             room_meshes: MeshCache::new(48 * 1024 * 1024),
             bodies: HashMap::new(),
+            fights,
             avatars: None,
             avatars_due: false,
             focus: None,
@@ -3176,6 +3199,14 @@ impl Inner {
                 self.sync_effects("[]")?;
             } else {
                 self.rebase_lights(offset)?;
+            }
+            // A fallen fighter keeps its final mount until corpse expiry.
+            for body in self.bodies.values().filter(|b| b.down_in_fight) {
+                self.gpu
+                    .scene_mut()
+                    .get_mut(body.root)
+                    .map_err(|err| err.to_string())?
+                    .position += offset;
             }
             // Actor sync selects rigs from the previous eye before this
             // frame places the camera. Rebase that eye along with the
@@ -3935,8 +3966,17 @@ impl Inner {
             if matches!(entity.kind, ActorKind::Other | ActorKind::Aircraft) {
                 continue;
             }
+            if let Some((key, side, _)) = &entity.fight {
+                self.fights.bind(key, *side, &entity);
+            }
             self.upsert(entity, elapsed_ms)?;
         }
+        self.fights.draw(
+            &mut self.gpu,
+            &mut self.bodies,
+            elapsed_ms,
+            self.clock.reduced,
+        )?;
         for (_, body) in self.bodies.extract_if(|_, body| !body.seen) {
             self.gpu
                 .scene_mut()
@@ -4201,6 +4241,7 @@ impl Inner {
                     hp_shown: entity.hp / 100.0,
                     lod_level: (creature && (detailed || entity.tier >= 3)).then_some(0),
                     fell: false,
+                    down_in_fight: false,
                     slam: None,
                     raider: crate::raider::Raider::default(),
                     strike: crate::strike::Strike::default(),
@@ -4238,6 +4279,13 @@ impl Inner {
             .ok_or_else(|| format!("missing body {}", entity.k))?;
         let driving = game_sim::mobpit::street::Drive(entity.drive).kind();
         body.seen = true;
+        // The ordinary corpse row outlives the fight row. Keep the final
+        // mount, kit and skinned pose through this interval. Restarting the
+        // world's death clip here would stand the raider up a second time.
+        if body.down_in_fight && entity.dead {
+            return Ok(());
+        }
+        body.down_in_fight = false;
         if mob && person {
             let shown = body.raider.drive(
                 crate::raider::Seen {
@@ -5003,6 +5051,7 @@ impl Inner {
             }
             // A fallen raider has no health left to show.
             node.visible = !hide
+                && entity.fight.is_none()
                 && (self.training.is_none()
                     || (!entity.dead
                         && target < 0.999
@@ -6235,7 +6284,9 @@ impl Inner {
             .kind
         {
             camera.aspect = aspect;
-            camera.fov = if armed {
+            camera.fov = if self.fights.camera.is_some() {
+                0.58
+            } else if armed {
                 f64::from(frame.fov.clamp(0.04, 2.5))
             } else if self.first_person {
                 1.2_f64
@@ -6249,6 +6300,18 @@ impl Inner {
                 0.8_f64
             }
             .to_degrees();
+        }
+        if let Some(camera) = self.fights.camera {
+            let (eye, target) = camera.view(aspect);
+            let scene = self.gpu.scene_mut();
+            scene
+                .get_mut(self.camera)
+                .map_err(|err| err.to_string())?
+                .position = eye;
+            scene
+                .look_at(self.camera, target)
+                .map_err(|err| err.to_string())?;
+            return Ok(target);
         }
         // Keep the tunnel fitter's waist-height reference on excavated ground.
         let gallery = self
@@ -6936,6 +6999,9 @@ struct Drawn {
     pilot: Option<flight::Ride>,
     k: String,
     kind: ActorKind,
+    /// Stable room match, side and temporary equipment.
+    #[serde(default)]
+    fight: Option<(String, usize, bool)>,
     #[serde(default)]
     avatar: u8,
     #[serde(default)]

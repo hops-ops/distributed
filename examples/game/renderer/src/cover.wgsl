@@ -83,6 +83,14 @@ fn deform(position: vec3<f32>, normal: vec3<f32>, uv: vec2<f32>) -> vec3<f32> {
     let direction = delta / max(distance, 0.08);
     var shove = direction * push * 0.87;
     var lower = push * 0.51;
+    // Flatten only the low understory while a local bout occupies the
+    // clearing. Tall trees, rocks and the wetland layer stay intact.
+    if radius>3. && !wet {
+        let h=world.y-center.y;
+        let load=(1.-smoothstep(radius-.35,radius+.45,length(world.xz-center.xz)))*
+            (1.-smoothstep(1.1,1.55,h));
+        lower=max(lower,load*clamp(h+.012,0.,1.2));
+    }
     let guide = climate.companions[0].guide;
     if guide.z<0. && flex>0. && !wet {
         // Part soft leaves around the moving shoulders. The foliage

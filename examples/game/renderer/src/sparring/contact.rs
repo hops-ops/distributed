@@ -4,9 +4,9 @@ use super::{Action, Body, Bout, Exchange, Pose, Q, V};
 use crate::locomotion::{bend, smooth};
 
 pub(super) struct Stance {
-    base: Q,
-    ankles: [V; 2],
-    shoes: [Q; 2],
+    pub(super) base: Q,
+    pub(super) ankles: [V; 2],
+    pub(super) shoes: [Q; 2],
 }
 
 pub(super) struct Arm {
@@ -332,24 +332,32 @@ pub(super) fn hold_throw(poses: &mut [Pose; 2], rigs: &[Body<'_>; 2], p: Exchang
 pub(super) fn sleeve(poses: &mut [Pose; 2], rigs: &[Body<'_>; 2], bout: &Bout, alpha: f64) {
     let Some(pair) = bout
         .exchange
-        .filter(|p| matches!(p.action, Action::Shoulder | Action::Hip))
+        .filter(|p| matches!(p.action, Action::Shoulder | Action::Hip | Action::Whip))
     else {
         return;
     };
     let i = pair.lead;
     let t = f64::from(pair.age) + alpha;
-    let strength =
-        smooth((t - 5.) / 8.) * smooth((f64::from(pair.action.impact().unwrap()) - 3. - t) / 8.);
-    let strength = strength * poses[i].hands[1].wrap;
+    let strength = if pair.action == Action::Whip {
+        super::whip::grip_weight(t)
+    } else {
+        smooth((t - 5.) / 8.) * smooth((f64::from(pair.action.impact().unwrap()) - 3. - t) / 8.)
+    };
+    let whip = pair.action == Action::Whip;
+    let strength = if whip {
+        strength
+    } else {
+        strength * poses[i].hands[1].wrap
+    };
     if strength <= 0. {
         return;
     }
     let other = 1 - i;
     let b = rigs[other].arm(&poses[other], 0);
-    let at = b.elbow.lerp(b.hand, 0.7);
+    let at = b.elbow.lerp(b.hand, if whip { 0.84 } else { 0.7 });
     let a = rigs[i].arm(&poses[i], 1);
     let gap = a.hand + a.wrist * a.grip - at;
-    let radius = 0.04 * rigs[other].scale() + 0.016;
+    let radius = if whip { 0.032 } else { 0.04 } * rigs[other].scale() + 0.016;
     let desired = at + radius * gap.normalize_or(V::Y);
     let wrist = desired - a.wrist * a.grip;
     let upper = a.elbow - a.socket;
@@ -364,6 +372,12 @@ pub(super) fn sleeve(poses: &mut [Pose; 2], rigs: &[Body<'_>; 2], bout: &Bout, a
     q[2] = q[2].slerp(lower.inverse() * a.wrist, amount);
     let rig = rigs[i].arms;
     crate::anatomy::Limb::arm(rig.upper[1], rig.fore[1]).constrain(&mut poses[i].frame.q[11..]);
+    if whip {
+        let arm = rigs[i].arm(&poses[i], 1);
+        let miss = ((arm.hand + arm.wrist * arm.grip).distance(at) - radius).abs();
+        let wrap = strength * (1. - smooth((miss - 0.025) / 0.065));
+        poses[i].hands[1].wrap = poses[i].hands[1].wrap.max(wrap);
+    }
 }
 
 // Match the simulation's range and evasion window when choosing a
@@ -383,6 +397,10 @@ pub(super) fn meet(
 ) {
     separate(poses, rigs);
     if let Some(p) = bout.exchange {
+        if p.action == Action::Whip {
+            whip_grip(poses, rigs, p, f64::from(p.age) + alpha);
+            return;
+        }
         grapple(poses, rigs, p, f64::from(p.age) + alpha);
         if p.action == Action::Ground {
             let bottom = 1 - p.lead;
@@ -878,6 +896,87 @@ impl Body<'_> {
         hand.curvature = (1. - parallel * parallel).clamp(0., 1.) / (s.radius + 0.011);
         hand.wrap = weight;
     }
+}
+
+// A pulled forearm is relaxed rather than preserving the world-space
+// orientation of a guard hand. Fit its hinge directly to the wrist path.
+fn dragged_wrist(rig: &Body<'_>, pose: &mut Pose, target: V, weight: f64) {
+    if weight <= 0. {
+        return;
+    }
+    let arm = rig.arm(pose, 0);
+    let upper = rig.arms.upper[0];
+    let fore = rig.arms.fore[0];
+    let reach = target - arm.socket;
+    let forward = pose.frame.q[0] * V::Z;
+    let outside = pose.frame.q[0] * -V::X;
+    let pole = -V::Y + outside * 0.65 + forward * 0.22;
+    let (above, below) = bend(upper.length(), fore.length(), reach, pole);
+    let turn = crate::melee::align(upper, fore, above, below);
+    let mut goal = [
+        arm.parent.inverse() * turn,
+        Q::from_rotation_arc(fore.normalize(), turn.inverse() * below),
+        Q::IDENTITY,
+    ];
+    let limb = crate::anatomy::Limb::arm(upper, fore);
+    limb.constrain(&mut goal);
+    let q = limb.between(&pose.frame.q[7..10], &goal, weight);
+    pose.frame.q[7..10].copy_from_slice(&q);
+}
+
+// Carry the receiving wrist as the pair pivots. Use the real forearm
+// surface for the grip instead of an unattached midpoint between bodies.
+fn whip_grip(poses: &mut [Pose; 2], rigs: &[Body<'_>; 2], p: Exchange, t: f64) {
+    let i = p.lead;
+    let j = 1 - i;
+    let pull = smooth((t - 1.) / 4.) * smooth((25. - t) / 4.);
+    let b = rigs[j].arm(&poses[j], 0);
+    let a = rigs[i].arm(&poses[i], 1);
+    // Aim a shared contact between the two shoulders, below the collar.
+    // Keeping the receiver's wrist on this path leaves bend in both
+    // elbows through the turn and keeps the grip out of the torso.
+    let outside = (poses[i].frame.q[0] * V::X).with_y(0.).normalize_or(V::X);
+    let wrist = a.socket.lerp(b.socket, 0.52) - V::Y * 0.13 + outside * 0.13;
+    dragged_wrist(&rigs[j], &mut poses[j], wrist, pull);
+
+    let b = rigs[j].arm(&poses[j], 0);
+    let sleeve = b.elbow.lerp(b.hand, 0.84);
+    let along = (b.hand - b.elbow).normalize_or(V::Z);
+    let a = rigs[i].arm(&poses[i], 1);
+    let approach = a.elbow - sleeve;
+    let normal = (approach - along * approach.dot(along)).normalize_or(V::Y);
+    let weight = super::whip::grip_weight(t);
+    rigs[i].grasp(
+        &mut poses[i],
+        1,
+        Surface {
+            center: sleeve,
+            along,
+            outward: normal,
+            radius: 0.032 * rigs[j].scale(),
+        },
+        weight,
+    );
+
+    // The other hand guides the shoulder until the receiver turns;
+    // it opens first to avoid trapping the receiving arm under the grip.
+    let guide = smooth(t / 3.) * smooth((12. - t) / 6.);
+    let b = rigs[j].arm(&poses[j], 1);
+    let a = rigs[i].arm(&poses[i], 0);
+    let sleeve = b.socket.lerp(b.elbow, 0.42);
+    let axis = (b.elbow - b.socket).normalize_or(V::Y);
+    let outward = (a.hand - sleeve).normalize_or(V::X);
+    rigs[i].grasp(
+        &mut poses[i],
+        0,
+        Surface {
+            center: sleeve,
+            along: axis,
+            outward,
+            radius: 0.051 * rigs[j].scale(),
+        },
+        guide,
+    );
 }
 
 fn grapple(poses: &mut [Pose; 2], rigs: &[Body<'_>; 2], p: Exchange, t: f64) {

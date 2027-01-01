@@ -838,3 +838,34 @@ pub(super) fn weapons(
         }
     }
 }
+
+/// During a fall carry the gripped sword outward, aligned above the mat,
+/// instead of letting the unarmed death clip sweep it through the torso.
+pub(super) fn resting(rig: &Body<'_>, pose: &mut Pose, weight: f64) {
+    if weight <= 0. {
+        return;
+    }
+    let arm = rig.arm(pose, 0);
+    let torso = rig.torso(pose).1;
+    let side = torso * -V::X;
+    let down = torso * -V::Y;
+    let out = side.with_y(0.).normalize_or(-V::X);
+    let along = (torso * V::Y).with_y(0.).normalize_or(V::Z);
+    let edge = (out * 0.92 + along * 0.25 + V::Y * 0.08).normalize();
+    let old = fitted_sword(rig, pose);
+    let fist = (old.fist - edge * old.fist.dot(edge)).normalize_or(V::Y);
+    let (bind_grip, bind_edge, bind_hilt) = blade(rig);
+    let orientation = align(bind_edge, bind_grip, edge, fist);
+    let target = arm.socket + side * 0.37 + down * 0.10;
+    let hilt = target.with_y(target.y.max(0.17));
+    let upper = rig.arms.upper[0];
+    let fore = rig.arms.fore[0];
+    let reach = hilt - orientation * bind_hilt - arm.socket;
+    let (above, below) = bend(upper.length(), fore.length(), reach, side * 0.65 + down);
+    let limb = crate::anatomy::Limb::arm(upper, fore);
+    let mut goal = limb.grip(arm.parent, above, below, reach, orientation, 36.);
+    limb.constrain(&mut goal);
+    let old_q = [pose.frame.q[7], pose.frame.q[8], pose.frame.q[9]];
+    let q = limb.between(&old_q, &goal, weight);
+    pose.frame.q[7..10].copy_from_slice(&q);
+}

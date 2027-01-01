@@ -367,7 +367,16 @@ test('Joint inspection follows the rendered pose and camera and stays opt-in', {
 	assert.ok(await badge.isHidden());
 	await afterDraw(() => page.locator('#pause').click());
 	await page.waitForFunction(() => Number(document.querySelector('#timeline').value) > 8);
-	await afterDraw(() => page.locator('#pause').click());
+	// While the demo is playing, a normal draw can sneak in between the
+	// Playwright request and the click. Count from the click itself and
+	// wait for the last draw that snaps the paused pose to the audit grid.
+	const pause = page.locator('#pause');
+	await pause.evaluate(button => button.addEventListener('click', () => {
+		window.inspection.atPause = window.inspection.calls;
+	}, { once: true }));
+	await pause.click();
+	assert.equal(await pause.getAttribute('aria-label'), 'Resume');
+	await page.waitForFunction(() => window.inspection.calls > window.inspection.atPause);
 	const pausedCalls = await calls();
 	await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
 	assert.equal(await calls(), pausedCalls);

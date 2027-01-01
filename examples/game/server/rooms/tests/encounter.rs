@@ -258,19 +258,15 @@ fn a_run_is_three_growing_waves_then_victory_with_a_drop_from_each() {
     );
 }
 
-#[test]
-fn a_drop_is_owned_once_its_crawler_says_so_and_can_then_be_worn() {
-    let clock = ManualClock::new();
-    let (mut room, script) = arena(&clock);
-    let who = join(&mut room, "ana");
+fn load_ana(room: &mut Room, gear: u32, kills: u32) {
     room.deliver(ZoneInbound::Message(PitMessage::Loaded {
         principal: "ana".into(),
         xp: 0,
         level: 1,
-        kills: 0,
-        revision: 0,
+        kills,
+        revision: 1,
         look: vesper::starter("ana"),
-        gear: vesper::EVERYDAY,
+        gear,
         physique: 0,
         companion: 0,
         companion_stamp: 0,
@@ -284,6 +280,14 @@ fn a_drop_is_owned_once_its_crawler_says_so_and_can_then_be_worn() {
         pieces: Default::default(),
         loot: 0,
     }));
+}
+
+#[test]
+fn a_drop_is_owned_once_its_crawler_says_so_and_can_then_be_worn() {
+    let clock = ManualClock::new();
+    let (mut room, script) = arena(&clock);
+    let who = join(&mut room, "ana");
+    load_ana(&mut room, vesper::EVERYDAY, 0);
     let mut seq = 0;
     win(&mut room, &clock, who, &mut seq);
     room.take_emitted_facts();
@@ -650,4 +654,375 @@ fn a_room_that_is_not_an_arena_has_no_run() {
     assert_eq!(room.zone().run(), None);
     assert_eq!(room.zone().stats().mobs_alive, mobs);
     assert!(room.zone().drops().is_empty());
+}
+
+mod wrestling {
+    use super::*;
+    use game_sim::mobpit::{
+        fight::{Playback, COUNTER, LEAVE, LIVE, PRACTICE, SPAR},
+        sparring::{Action, Bout, EVADE, GRAB, GUARD, HEAVY, LEFT, LIGHT, UP},
+    };
+    use mobpit_rooms::FightView;
+
+    fn command(mx: i8, id: u16, keys: u16) -> Vec<u8> {
+        frame(mx, id, keys).to_payload()
+    }
+    fn frame(mx: i8, id: u16, keys: u16) -> PitInput {
+        PitInput {
+            buttons: PitInput::BED_ONE | PitInput::BED_TWO | PitInput::AIM | PitInput::NO_COMP,
+            mx,
+            shot: keys,
+            delay_ms: id,
+            ..Default::default()
+        }
+    }
+    fn decoded(view: &FightView) -> Bout {
+        let tape = Playback::decode(&view.playback).unwrap();
+        let mut b = tape.base.clone();
+        for &mask in tape.inputs() {
+            b.step([mask, 0]);
+        }
+        b
+    }
+    fn play(
+        room: &mut Room,
+        clock: &ManualClock,
+        who: (ClientId, PlayerId),
+        seq: u32,
+        code: i8,
+        id: u16,
+        keys: u16,
+    ) -> Vec<PitEvent> {
+        room.push_input(who.0, seq, seq, &command(code, id, keys));
+        tick(room, clock)
+    }
+
+    #[test]
+    fn sparring_keeps_world_health_and_progress_and_discards_stale_buttons() {
+        let clock = ManualClock::new();
+        let (mut room, _) = arena(&clock);
+        let who = join(&mut room, "jules");
+        let events = play(&mut room, &clock, who, 1, SPAR, 0, GRAB);
+        let row = room.zone().fight_view(who.1).unwrap_or_else(|| {
+            panic!(
+                "refused {events:?} at {:?}",
+                room.zone().player_position(who.1)
+            )
+        });
+        assert_eq!(row.rival, 0);
+        let mut seen = false;
+        for i in 2..=90 {
+            play(
+                &mut room,
+                &clock,
+                who,
+                i,
+                0,
+                row.round,
+                if i == 6 { UP | HEAVY } else { 0 },
+            );
+            let b = decoded(&room.zone().fight_view(who.1).unwrap());
+            seen |= b.players[0].action == Action::Slam && b.players[1].health < 100;
+        }
+        assert!(seen);
+        assert_eq!(phase(&room).0, Phase::Idle);
+        assert_eq!(room.zone().player_state(who.1).unwrap().1, 100);
+        assert_eq!(room.zone().stats().kills, 0);
+        play(&mut room, &clock, who, 91, PRACTICE, 0, 0);
+        let next = room.zone().fight_view(who.1).unwrap();
+        assert_ne!(next.round, row.round);
+        for i in 92..99 {
+            play(&mut room, &clock, who, i, 0, row.round, LIGHT);
+        }
+        assert_eq!(decoded(&room.zone().fight_view(who.1).unwrap()).tick, 0);
+        play(&mut room, &clock, who, 99, LEAVE, next.round, 0);
+        assert!(room.zone().fight_view(who.1).is_none());
+        let pos = room.zone().player_position(who.1).unwrap();
+        for i in 100..112 {
+            room.push_input(
+                who.0,
+                i,
+                i,
+                &PitInput {
+                    my: 127,
+                    ..Default::default()
+                }
+                .to_payload(),
+            );
+            tick(&mut room, &clock);
+        }
+        assert_ne!(room.zone().player_position(who.1).unwrap(), pos);
+    }
+
+    #[test]
+    fn one_owner_claims_a_wave_raider_and_lands_one_real_kill() {
+        let clock = ManualClock::new();
+        let (mut room, _) = arena(&clock);
+        let who = join(&mut room, "kael");
+        let other = join(&mut room, "lyra");
+        step_on_the_rune(&mut room, &clock, who.1);
+        for _ in 0..TELEGRAPH_TICKS {
+            tick(&mut room, &clock);
+        }
+        let mob = room
+            .zone()
+            .mob_positions()
+            .into_iter()
+            .find(|m| m.3)
+            .unwrap()
+            .0;
+        room.zone_mut().place_player(who.1, 4.5, -4.5);
+        room.zone_mut().place_player(other.1, 4.5, -3.0);
+        room.zone_mut().place_mob(mob, 5.58, -4.5);
+        let blocked = play(&mut room, &clock, who, 1, LIVE, mob as u16, GRAB);
+        assert!(blocked
+            .iter()
+            .any(|e| matches!(e, PitEvent::FightRefused { reason: 3 })));
+        room.zone_mut().place_player(who.1, -0.54, 0.);
+        room.zone_mut().place_player(other.1, -0.54, 2.);
+        room.zone_mut().place_mob(mob, 0.54, 0.);
+        let events = play(&mut room, &clock, who, 2, LIVE, mob as u16, GRAB);
+        let row = room.zone().fight_view(who.1).unwrap_or_else(|| {
+            panic!(
+                "refused {events:?} at {:?}",
+                room.zone().player_position(who.1)
+            )
+        });
+        assert_eq!(row.rival, mob);
+        room.push_input(other.0, 1, 1, &command(LIVE, mob as u16, HEAVY));
+        let mut kills = 0;
+        let mut threw = false;
+        for i in 3..=240 {
+            let keys = if i == 7 {
+                UP | HEAVY
+            } else if i > 119 && i % 9 == 0 {
+                LIGHT
+            } else {
+                0
+            };
+            let events = play(&mut room, &clock, who, i, 0, row.round, keys);
+            assert!(room.zone().fight_view(other.1).is_none());
+            if let Some(v) = room.zone().fight_view(who.1) {
+                let b = decoded(&v);
+                threw |= b.players[0].action == Action::Slam;
+            }
+            kills += events.iter().filter(|e|matches!(e,PitEvent::Kill{mob:dead,killer,..} if *dead==mob && *killer==row.owner)).count();
+            if kills > 0 {
+                break;
+            }
+        }
+        assert!(threw);
+        assert_eq!(room.zone().stats().kills, 1);
+        // The room emits one kill and broadcasts it to both players.
+        assert_eq!(kills, 2);
+        assert!(room.zone().fight_view(who.1).unwrap().knockout);
+        for _ in 0..31 {
+            assert!(!tick(&mut room, &clock)
+                .iter()
+                .any(|e| matches!(e, PitEvent::Kill { .. })));
+        }
+        assert!(room.zone().fight_view(who.1).is_none());
+    }
+
+    #[test]
+    fn only_a_full_live_kit_gets_a_sword_and_a_functional_shield() {
+        let sword = vesper::SWORD.set(vesper::EVERYDAY, 1);
+        for (gear, armed) in [(sword, false), (vesper::SHIELD.set(sword, 2), true)] {
+            let clock = ManualClock::new();
+            let (mut room, _) = arena(&clock);
+            let who = join(&mut room, "ana");
+            load_ana(&mut room, gear, 2);
+            step_on_the_rune(&mut room, &clock, who.1);
+            for _ in 0..TELEGRAPH_TICKS {
+                tick(&mut room, &clock);
+            }
+            assert_eq!(room.zone().player_view(who.1).unwrap().gear, gear);
+            let mob = room
+                .zone()
+                .mob_positions()
+                .into_iter()
+                .find(|m| m.3)
+                .unwrap()
+                .0;
+            room.zone_mut().place_player(who.1, -0.72, 0.);
+            room.zone_mut().place_mob(mob, 0.72, 0.);
+            let input = PitInput {
+                my: 1,
+                ..frame(LIVE, mob as u16, HEAVY)
+            };
+            room.push_input(who.0, 1, 1, &input.to_payload());
+            let events = tick(&mut room, &clock);
+            let first = room.zone().fight_view(who.1);
+            if !armed {
+                assert!(first.is_none());
+                assert!(events
+                    .iter()
+                    .any(|e| matches!(e, PitEvent::FightRefused { reason: 5 })));
+                continue;
+            }
+            let first = first.unwrap();
+            let b = decoded(&first);
+            assert!(b.armed);
+            assert_eq!(b.players[0].action, Action::Cleave);
+            for seq in 2..=18 {
+                play(&mut room, &clock, who, seq, 0, first.round, 0);
+            }
+            let now = decoded(&room.zone().fight_view(who.1).unwrap());
+            assert_eq!(now.feedback.action, Action::Cleave);
+            assert!(now.hit_stop > 0);
+        }
+    }
+
+    #[test]
+    fn flankers_respect_a_throw_but_an_announced_swing_still_lands() {
+        let clock = ManualClock::new();
+        let (mut room, _) = arena(&clock);
+        let who = join(&mut room, "casey");
+        step_on_the_rune(&mut room, &clock, who.1);
+        for _ in 0..TELEGRAPH_TICKS {
+            tick(&mut room, &clock);
+        }
+        let live: Vec<_> = room
+            .zone()
+            .mob_positions()
+            .into_iter()
+            .filter(|m| m.3)
+            .map(|m| m.0)
+            .collect();
+        room.zone_mut().place_player(who.1, -0.54, 0.);
+        room.zone_mut().place_mob(live[0], 0.54, 0.);
+        room.zone_mut().place_mob(live[1], -0.54, 1.15);
+        room.zone_mut().place_mob(live[2], -0.54, -1.15);
+
+        play(&mut room, &clock, who, 1, LIVE, live[0] as u16, GRAB);
+        let first = room.zone().fight_view(who.1).unwrap();
+        let mut announced = false;
+        let mut hit = false;
+        let mut recovered = false;
+        for seq in 2..=195 {
+            let keys = if seq == 5 { UP | HEAVY } else { 0 };
+            play(&mut room, &clock, who, seq, 0, first.round, keys);
+            let pose = decoded(&room.zone().fight_view(who.1).unwrap()).players[0].action;
+            let swings = room.zone().mob_windups();
+            assert!(swings.len() <= 1, "simultaneous flankers at {seq}");
+            if !swings.is_empty() && !announced {
+                assert_eq!(pose, Action::Reach);
+                announced = true;
+            }
+            if room.zone().player_state(who.1).unwrap().1 < 100 {
+                hit = true;
+            }
+            if hit && matches!(pose, Action::Slam | Action::Rise) {
+                assert!(swings.is_empty(), "new flanker at {seq}");
+                recovered |= pose == Action::Rise;
+            }
+            if recovered && !swings.is_empty() {
+                return;
+            }
+        }
+        panic!("flank pressure did not resume after recovery ({announced}, {hit}, {recovered})");
+    }
+
+    #[test]
+    fn grip_choice_survives_a_long_live_approach() {
+        // The stick can lead the button by several frames. Back selects
+        // a reap or whip, while an explicit defensive action cancels.
+        for (direction, press, expected) in [
+            (UP, HEAVY, Action::Slam),
+            (LEFT, HEAVY, Action::Reap),
+            (LEFT, GRAB, Action::Whip),
+            (0, EVADE, Action::Slip),
+            (0, GUARD, Action::Cover),
+        ] {
+            let clock = ManualClock::new();
+            let (mut room, _) = arena(&clock);
+            let who = join(&mut room, "casey");
+            step_on_the_rune(&mut room, &clock, who.1);
+            for _ in 0..TELEGRAPH_TICKS {
+                tick(&mut room, &clock);
+            }
+            let mob = room
+                .zone()
+                .mob_positions()
+                .into_iter()
+                .find(|m| m.3)
+                .unwrap()
+                .0;
+            room.zone_mut().place_player(who.1, -2.4, 0.);
+            room.zone_mut().place_mob(mob, 2.4, 0.);
+            play(&mut room, &clock, who, 1, LIVE, mob as u16, GRAB);
+            let first = room.zone().fight_view(who.1).unwrap();
+            assert!(first.approaching_grip);
+            let mut reached = false;
+            for seq in 2..=64 {
+                let input = match seq {
+                    22..=25 | 27..=29 => direction,
+                    26 => direction | press,
+                    _ => 0,
+                };
+                play(&mut room, &clock, who, seq, 0, first.round, input);
+                let v = room.zone().fight_view(who.1).unwrap();
+                if seq == 25 {
+                    assert!(v.approaching_grip, "lost approach before {expected:?}");
+                }
+                if decoded(&v).players[0].action == expected {
+                    assert!(!v.approaching_grip);
+                    reached = true;
+                    break;
+                }
+            }
+            assert!(reached, "expected {expected:?} after approach");
+        }
+    }
+
+    #[test]
+    fn counter_waits_for_an_acknowledged_round_and_grab_needs_a_fresh_press() {
+        let clock = ManualClock::new();
+        let (mut room, _) = arena(&clock);
+        let who = join(&mut room, "lee");
+        play(&mut room, &clock, who, 1, COUNTER, 0, 0);
+        let first = room.zone().fight_view(who.1).unwrap();
+        for _ in 0..17 {
+            tick(&mut room, &clock);
+        }
+        assert_eq!(decoded(&room.zone().fight_view(who.1).unwrap()).tick, 0);
+        play(&mut room, &clock, who, 2, 0, first.round, 0);
+        assert_eq!(decoded(&room.zone().fight_view(who.1).unwrap()).tick, 1);
+
+        play(&mut room, &clock, who, 3, PRACTICE, 0, GRAB);
+        let second = room.zone().fight_view(who.1).unwrap();
+        for i in 4..35 {
+            play(&mut room, &clock, who, i, 0, second.round, GRAB);
+        }
+        assert_eq!(
+            decoded(&room.zone().fight_view(who.1).unwrap()).players[0].action,
+            Action::Clinch
+        );
+        play(&mut room, &clock, who, 35, 0, second.round, 0);
+        play(&mut room, &clock, who, 36, 0, second.round, GRAB);
+        assert_eq!(
+            decoded(&room.zone().fight_view(who.1).unwrap()).players[0].action,
+            Action::Whip
+        );
+    }
+
+    #[test]
+    fn no_remote_claim_or_infinite_guard_after_losing_input() {
+        let clock = ManualClock::new();
+        let (mut room, _) = arena(&clock);
+        let who = join(&mut room, "ana");
+        play(&mut room, &clock, who, 1, LIVE, 1, GRAB);
+        assert!(room.zone().fight_view(who.1).is_none());
+        play(&mut room, &clock, who, 2, PRACTICE, 0, 0);
+        assert!(room.zone().fight_view(who.1).is_some());
+        for _ in 0..48 {
+            tick(&mut room, &clock);
+        }
+        assert!(room.zone().fight_view(who.1).is_none());
+        play(&mut room, &clock, who, 3, PRACTICE, 0, 0);
+        assert!(room.zone().fight_view(who.1).is_some());
+        room.disconnect(who.0, true);
+        tick(&mut room, &clock);
+        assert!(room.zone().fight_view(who.1).is_none());
+    }
 }

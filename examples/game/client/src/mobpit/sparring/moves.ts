@@ -63,13 +63,14 @@ export const labels: Record<string, string> = {
 	Cover: 'Guard', Slip: 'Dodge', Hit: 'Hit', Stagger: 'Stagger', Reach: 'Grab',
 	Shoot: 'Double-leg', Lift: 'Push kick', Clinch: 'Clinch', Knee: 'Clinch knee',
 	Shoulder: 'Shoulder throw', Reap: 'Outer reap', Double: 'Double-leg', Sprawl: 'Sprawl', Control: 'Top control',
-	Bridge: 'Bridge escape', Slam: 'Body slam', Kick: 'Push kick', Break: 'Break', Rise: 'Recovery',
+	Bridge: 'Bridge escape', Slam: 'Body slam', Kick: 'Push kick', Break: 'Break', Rise: 'Recovery', Whip: 'Irish whip', Mount: 'Mount',
 	Slash: 'Slash', Cleave: 'Cleave', Bash: 'Shield bash'
 };
 
 export const PARRY_TICKS = 5;
 
 export interface Status {
+	mount: boolean | null;
 	hitStop: number;
 	canCancel: boolean[];
 	tick: number;
@@ -86,6 +87,8 @@ export interface Status {
 	reach: number[];
 	maxReach: number;
 	parry: number[];
+	parryReady: boolean[];
+	reversalTicks: number;
 	slip: number[];
 	lead: number | null;
 	window: [number, number] | null;

@@ -21,6 +21,8 @@ import { viewSoil } from './render-recording.ts';
 import './render-inspector.css';
 import { FramePacing, InputPacer, softwareAdapter, type EntityFields, type FieldValue, type RenderedEntity } from '@hops-ops/distributed/game';
 
+import { arenaFights, type FightRenderer } from './sparring/field.ts';
+import { fightChoice } from './sparring/destination.ts';
 import { guestCityTravel } from './coppercross.ts';
 import { guestAirfield } from './flight/navigation.ts';
 import { flightPointer } from './flight/pointer.ts';
@@ -41,6 +43,8 @@ import {
 	isMob,
 	isPillar,
 	isPit,
+	isFight,
+	fightFields,
 	isPlayer,
 	isHands,
 	handsFields,
@@ -105,7 +109,7 @@ const STICK_YAW = 2.6;
 const STICK_PITCH = 1.6;
 const CLICK_SLOP_PX = 5;
 
-type PitView = HabitatRenderer & PiecesView & EarthView & FaunaView & InstrumentedView & {
+type PitView = FightRenderer & HabitatRenderer & PiecesView & EarthView & FaunaView & InstrumentedView & {
 	setGeometryBudget(tier: number): void;
 	setLightBudget(count: number): void;
 	setLightMode(mode: number): void;
@@ -202,7 +206,8 @@ const profileGpu = params.get('profile') === 'gpu';
 let style = renderStyle(params);
 const capture = params.get('record') === '1';
 let inspector: ReturnType<typeof inspectRenderer> | undefined;
-const forcedZone = host?.zone ?? trainingZone(params) ?? params.get('zone') ?? undefined;
+const fightStart = fightChoice(params);
+const forcedZone = host?.zone ?? trainingZone(params) ?? params.get('zone') ?? (fightStart ? ARENA.nearest : undefined);
 const airfield = forcedZone === AIRFIELD_ZONE;
 const practiceIndex = { field: 0, yard: 1, range: 2 }[destination(forcedZone)];
 const training = practiceIndex !== 0;
@@ -476,7 +481,8 @@ function unpackStep(next: Float64Array): Record<string, FieldValue> {
 	};
 }
 
-type Drawn = {
+export type Drawn = {
+	fight?: [string, number, boolean];
 	k: string;
 	speaking?: boolean;
 	/** In the one frame in which it begins to say this. */
@@ -1071,7 +1077,9 @@ function start({ view: initial, glue, loadAvatars, terrain, mount, soil }: Await
 	const signal = inputEvents.signal;
 	const catalog: Catalog = JSON.parse(view.wardrobeCatalog());
 	const sword = catalog.slots.find(field => field.key === 'sword')!;
+	const shield = catalog.slots.find(field => field.key === 'shield')!;
 	const baseLayer = catalog.slots.find(field => field.key === 'base')!;
+	let fights: ReturnType<typeof arenaFights> | undefined;
 	const character = wardrobe({
 		pit, signal, catalog,
 		preview: async canvas => {
@@ -1079,12 +1087,13 @@ function start({ view: initial, glue, loadAvatars, terrain, mount, soil }: Await
 			if (!avatarsInstalled && !await installPlayers()) throw new Error('Characters are unavailable');
 			return view.fittingRoom(canvas, reduceMotion.matches);
 		},
-		blocked: () => !!remounting || !!waitingForAvatars || !!host?.paused() || (airfield && !!(Number((client.predicted() ?? pit.me()?.fields)?.motor) & 15)),
+		blocked: () => !!fights?.busy() || !!remounting || !!waitingForAvatars || !!host?.paused() || (airfield && !!(Number((client.predicted() ?? pit.me()?.fields)?.motor) & 15)),
 		// Named demo links go straight to play. Account creation and the
 		// normal standalone entry offer a first-time creator.
-		start: params.get('creator') === '1' ? 'open' : airfield || training || (!host && params.has('name')) ? 'play' : 'create'
+		start: params.get('creator') === '1' ? 'open' : airfield || training || (!host && (params.has('name') || !!fightStart)) ? 'play' : 'create'
 	});
-	const paused = () => !!remounting || !!waitingForAvatars || !!host?.paused() || character.open();
+	const menuOpen = () => !!remounting || !!waitingForAvatars || !!host?.paused() || character.open();
+	const paused = () => menuOpen() || !!fights?.busy();
 	const seated = (motor: number) => {
 		const phase = (motor >> 4) & 15;
 		return !paused() && (phase === 2 || phase === 3);
@@ -1138,6 +1147,7 @@ function start({ view: initial, glue, loadAvatars, terrain, mount, soil }: Await
 	};
 	const lootSeen = new Map<string, number>();
 	let riding = false;
+	const sound = field?.sound ?? new HabitatSound(signal);
 	const arms = fieldArms({
 		pit, canvas, signal, params: airfield ? new URLSearchParams() : params,
 		practice: training,
@@ -1149,9 +1159,17 @@ function start({ view: initial, glue, loadAvatars, terrain, mount, soil }: Await
 			if (room && !remounting && !stopped) return view.blast(...room, ...at, strength);
 		},
 		travel: !airfield && (!host || !!host.training), view: () => view, effect, playersReady,
-		sound: field?.sound ?? new HabitatSound(signal),
+		sound,
 		audio: field?.audio, paused: (): boolean => airfield || riding || paused() || !!living?.browsing() || companions.open(),
 		reduced: () => reduceMotion.matches
+	});
+	if (!airfield && !training) fights = arenaFights({
+		pit, signal, catalog, start: fightStart, travel: !host,
+		sound, audio: field?.audio, pulse: arms.pulse,
+		view: () => view, playerName: () => host?.name ?? api.last?.name ?? name ?? 'You',
+		sword: gear => !!read(gear, sword) && !!read(gear, shield),
+		blocked: () => menuOpen() || arms.active || arms.pending || arms.modal || riding || !!living?.browsing() ||
+			companions.open() || !!field?.controlsOpen() || !!document.querySelector('.pit-rooms.chart-open')
 	});
 	const sampler = new InputSampler(window, () => paused() || arms.modal || !!living?.browsing() || companions.open() || fieldPad.consumed, 'melee');
 	activeSampler = sampler;
@@ -1170,6 +1188,7 @@ function start({ view: initial, glue, loadAvatars, terrain, mount, soil }: Await
 	// between two presses. Both clocks share the same edge detector.
 	const readFieldPad = () => {
 		const pad = activeGamepad();
+		fights?.pad(pad, document.hidden || !document.hasFocus());
 		const blocked = airfield || arms.active || arms.pending || arms.modal || paused() || !!living?.browsing() ||
 			document.hidden || !document.hasFocus();
 		const action = fieldPad.read(pad, blocked, companions.open());
@@ -1275,6 +1294,13 @@ function start({ view: initial, glue, loadAvatars, terrain, mount, soil }: Await
 			if (!seated(body.motor)) mouse?.release();
 			chargeQueued = fireQueued = false;
 			pit.noteArrivalInput(client.sendInput(controls.command(sample, move, body.motor, flight.destination())));
+			return;
+		}
+		const combat = fights?.command();
+		if (combat) {
+			chargeQueued = fireQueued = false;
+			clickFrom = undefined;
+			pit.noteArrivalInput(client.sendInput(combat));
 			return;
 		}
 		// Fittings, arena readiness and companion orders each own one input frame.
@@ -1537,7 +1563,7 @@ function start({ view: initial, glue, loadAvatars, terrain, mount, soil }: Await
 		last = now;
 		arms.pad(dt);
 		const stick = rightStick();
-		if (!arms.active && !character.open() && (stick.x !== 0 || stick.y !== 0)) {
+		if (!arms.active && !character.open() && !fights?.busy() && (stick.x !== 0 || stick.y !== 0)) {
 			if (view.view() === 'first') {
 				view.look((stick.x * STICK_YAW * dt) / LOOK_PX.first, (-stick.y * STICK_PITCH * dt) / LOOK_PX.first);
 			} else {
@@ -1594,6 +1620,7 @@ function start({ view: initial, glue, loadAvatars, terrain, mount, soil }: Await
 		const equipment = new Map<string, Map<number, ReturnType<typeof handsFields>>>();
 		const cabins = new Map<string, Map<number, { pulling: number; locals: number }>>();
 		const waves = new Map<string, { depth: number; wave: number }>();
+		const paired = new Set<string>();
 		for (const entity of rendered) {
 			if (entity.stale) continue;
 			if (entity.predicted) predicting = true;
@@ -1602,6 +1629,12 @@ function start({ view: initial, glue, loadAvatars, terrain, mount, soil }: Await
 				let zone = equipment.get(entity.zoneId);
 				if (!zone) equipment.set(entity.zoneId, zone = new Map());
 				zone.set(hands.owner, hands);
+				continue;
+			}
+			if (isFight(entity)) {
+				const fight = fightFields(entity);
+				paired.add(entity.zoneId + ':' + fight.owner);
+				if (fight.rival) paired.add(entity.zoneId + ':' + fight.rival);
 				continue;
 			}
 			if (!isPit(entity)) continue;
@@ -1688,7 +1721,7 @@ function start({ view: initial, glue, loadAvatars, terrain, mount, soil }: Await
 			// Footsteps, grenade anchors and assist need the replicated bodies
 			// even when a player turns the camera away.
 			audible.push(displayed);
-			if (!airfield && cullOn && !mine && !needsActor(view, displayed)) {
+			if (!airfield && cullOn && !mine && !paired.has(row.k) && !needsActor(view, displayed)) {
 				culled += 1;
 				continue;
 			}
@@ -1856,6 +1889,9 @@ function start({ view: initial, glue, loadAvatars, terrain, mount, soil }: Await
 			const index = drawn.findIndex(row => row.k === speaker);
 			if (index >= 0) drawn[index] = { ...drawn[index], speaking: true };
 		}
+		const statsEntity = rendered.find((e) => isPit(e) && e.zoneId === here);
+		const stats = statsEntity === undefined ? undefined : pitFields(statsEntity);
+		fights?.update(drawn, me, stats, now);
 		for (const [index, row] of lines.size ? drawn.entries() : []) {
 			const say = lines.get(row.k);
 			if (say) drawn[index] = { ...row, say };
@@ -1877,8 +1913,6 @@ function start({ view: initial, glue, loadAvatars, terrain, mount, soil }: Await
 		const slow = airfield ? 0 : arms.frame(now, dt, me, audible, elapsedMs / 1000);
 		living?.refresh(view, rendered, me, now, sampler.usingPad);
 		stones.refresh(view, rendered, now, here, seed);
-		const statsEntity = rendered.find((e) => isPit(e) && e.zoneId === here);
-		const stats = statsEntity === undefined ? undefined : pitFields(statsEntity);
 		arena.update(stats, me?.dead ?? false);
 		// The arena in the world: its rune, the announced wave's portals and
 		// what its waves left on the floor.
@@ -2030,7 +2064,7 @@ function start({ view: initial, glue, loadAvatars, terrain, mount, soil }: Await
 		}
 		activeLabels.clear();
 		for (const row of drawn) {
-			if (row.kind !== 'player' || row.tie === 'foe' || (row.mine && first) || arms.hiddenBySmoke(row)) continue;
+			if (row.fight || row.kind !== 'player' || row.tie === 'foe' || (row.mine && first) || arms.hiddenBySmoke(row)) continue;
 			label(row.k, row.rx * ROOM_SIZE + row.x, row.ry * ROOM_SIZE + row.y, row.z + 2.3, names.get(row.k) ?? '', row.mine ? 'me' : '');
 		}
 		if (at !== undefined)
@@ -2073,7 +2107,7 @@ function start({ view: initial, glue, loadAvatars, terrain, mount, soil }: Await
 				labelNodes.delete(key);
 			}
 		crosshair.style.display = first && !arms.active ? '' : 'none';
-		if (!character.open()) hud.frame({ entities: rendered.length });
+		if (!character.open()) hud.frame({ entities: rendered.length, padBlocked: fights?.busy() });
 		panels.update(now, rendered, me, first);
 		showCombat(me, !!read(me?.gear ?? catalog.everyday, sword));
 		field?.flight(!!read(me?.gear ?? catalog.everyday, baseLayer));
@@ -2174,6 +2208,7 @@ function start({ view: initial, glue, loadAvatars, terrain, mount, soil }: Await
 		graphics: () => inspector?.stats(),
 		recording: () => inspector?.recording?.snapshot(),
 		firearms: arms.diagnostics,
+		fight: () => fights?.state(),
 		firearmTiming(reset = false) {
 			const sample = arms.perf.snapshot();
 			if (reset) arms.perf.reset();

@@ -41,7 +41,7 @@ SVELTEKIT="$HERE/sveltekit"
 BIN="$SERVER/target/debug/game-demos"
 SERVICE_BIN="$SERVER/target/debug/mobpit-service"
 CELLS="$HERE/cells"
-DEMOS=(mobpit leaderboard)
+DEMOS=(mobpit leaderboard sparring)
 export MOBPIT_DATA_DIR="${MOBPIT_DATA_DIR:-$HERE/.data/mobpit}"
 # Game surfaces with a generated client (`game_demos::<surface>::game_surface`);
 # the leaderboard page uses Mob Pit's.
@@ -219,6 +219,20 @@ wasm_for() {
 		--out "$CLIENT/src/generated/$2" >/dev/null
 }
 
+# The ordinary demos can run without the WebGPU renderer. Sparring uses
+# both the paired director and the shared simulation compiled into it.
+ensure_arena_renderer() {
+	local renderer="$HERE/renderer" built="$CLIENT/public/mobpit-renderer"
+	local wasm="$built/mobpit_renderer_bg.wasm"
+	if [[ ! -s "$wasm" || ! -s "$built/mobpit_renderer.js" || ! -s "$built/vesper/vesper-v3.zst" ||
+		! -s "$built/materials/manifest.json" || ! -s "$built/mobpit_audio.wasm" ]] ||
+		[[ -n "$(find "$renderer" "$SERVER/sim" "$REPO/distributed_game_world/src" "$REPO/distributed_game_three/src" \
+			-name target -prune -o -type f -newer "$wasm" -print -quit)" ]]; then
+		log "building the WebGPU renderer and Vesper characters"
+		"$renderer/build.sh"
+	fi
+}
+
 # ensure_generated: the typed game clients and every WASM module the pages
 # load, from the Rust surfaces (build outputs; the stamps make this quick when
 # nothing changed).
@@ -242,9 +256,13 @@ dev_secret() {
 
 run_leaderboard() {
 	local port="${GAME_DEMOS_PORT:-2567}"
-	local client_port="${GAME_DEMOS_CLIENT_PORT:-5173}"
+	local client_port="${GAME_DEMOS_CLIENT_PORT:-5173}" page="$demo/"
 	ensure_sdk
 	ensure_client
+	if [[ "$demo" == sparring ]]; then
+		ensure_arena_renderer
+		page='mobpit/webgpu/?fight=spar&world=habitats&weather=clear&hour=16'
+	fi
 	ensure_server
 	ensure_generated
 	local secret

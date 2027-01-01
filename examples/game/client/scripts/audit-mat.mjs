@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import { arenaPrograms } from './arena-programs.mjs';
 import { matPrograms, loadPrograms } from './mat-programs.mjs';
 export { matPrograms } from './mat-programs.mjs';
 import { writeAuditSummary, metricLabel, metricValue, findingValue } from './mat-audit-summary.mjs';
@@ -158,15 +159,16 @@ async function selfTest() {
 }
 
 async function main() {
-	const { values } = parseArgs({ options: { programs: { type: 'string' }, out: { type: 'string' }, 'self-test': { type: 'boolean' }, help: { type: 'boolean', short: 'h' } } });
+	const { values } = parseArgs({ options: { arena: { type: 'boolean' }, programs: { type: 'string' }, out: { type: 'string' }, 'self-test': { type: 'boolean' }, help: { type: 'boolean', short: 'h' } } });
 	if (values.help) {
-		console.log('Usage: node scripts/audit-mat.mjs [--programs input.json] [--out report.json] [--self-test]\n\nRuns the full-body native Open Mat audit. By default, audits the built-in drills. Use --programs with [id, armed, [[p1Mask,p2Mask],...]] input programs; a portable replay file is saved beside the JSON and HTML summary. The generated JSON can be passed to scripts/judge-mat.mjs --failures. Use --self-test to check reporting without running Cargo.');
+		console.log('Usage: node scripts/audit-mat.mjs [--arena | --programs input.json] [--out report.json] [--self-test]\n\nRuns the full-body native Open Mat audit. By default, audits the built-in drills. Use --arena for the in-game wrestling controls or --programs with [id, armed, [[p1Mask,p2Mask],...]] input programs; a portable replay file is saved beside the JSON and HTML summary. The generated JSON can be passed to scripts/judge-mat.mjs --failures. Use --self-test to check reporting without running Cargo.');
 		return;
 	}
 	if (values['self-test']) await selfTest();
 	else {
 		if (values.programs && values.out && resolve(values.programs) === resolve(values.out)) throw new Error('The report and input program file must have different paths');
-		const custom = await loadPrograms(values.programs);
+		if (values.arena && values.programs) throw new Error('Choose --arena or --programs');
+		const custom = values.arena ? arenaPrograms() : await loadPrograms(values.programs);
 		process.exitCode = await audit(values.out, spawnSync, console.log, custom);
 	}
 }

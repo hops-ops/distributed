@@ -275,6 +275,89 @@ fn a_decisive_throw_finishes_before_the_round_freezes() {
 }
 
 #[test]
+fn third_identical_throw_can_be_read_in_sparring_but_training_stays_passive() {
+    for mode in [Mode::Practice, Mode::Spar, Mode::Arena] {
+        for choices in [[UP, UP, UP], [UP, UP, DOWN]] {
+            let mut bout = Bout::new(mode);
+            bout.delay_partner(40);
+            let mut outcomes = vec![];
+            let mut serial = 0;
+            for _ in 0..600 {
+                let me = bout.players[0];
+                let choice = match me.action {
+                    Action::Ready => GRAB,
+                    Action::Reach if me.age == 3 => HEAVY | choices[outcomes.len()],
+                    _ => 0,
+                };
+                bout.step([WRESTLE | choice, 0]);
+                let e = bout.feedback;
+                if e.serial == serial {
+                    continue;
+                }
+                serial = e.serial;
+                if e.action.reversible() {
+                    outcomes.push(e.kind);
+                    if outcomes.len() == 3 {
+                        break;
+                    }
+                }
+            }
+            let counter = mode != Mode::Practice && choices[2] == UP;
+            let last = if counter {
+                ResultKind::Reversed
+            } else {
+                ResultKind::Landed
+            };
+            assert_eq!(
+                outcomes,
+                [ResultKind::Landed, ResultKind::Landed, last],
+                "{mode:?} {choices:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn sparring_allows_one_final_contact_then_finishes_the_recovery_without_another_attack() {
+    for (armed, attack) in [(false, HEAVY), (false, GRAB), (true, HEAVY)] {
+        let mut bout = if armed {
+            Bout::armed(Mode::Spar)
+        } else {
+            Bout::new(Mode::Spar)
+        };
+        bout.delay_partner(90);
+        bout.players[1].health = 1;
+        for tick in 0..95 {
+            let keys = match tick {
+                0 => attack,
+                3 if attack == GRAB => UP | HEAVY,
+                _ => 0,
+            };
+            bout.step([WRESTLE | keys, 0]);
+            if bout.spar_loser().is_some() {
+                break;
+            }
+        }
+        assert_eq!(bout.spar_loser(), Some(1));
+        let contact = bout.feedback;
+        for _ in 0..100 {
+            bout.step([WRESTLE | GRAB | HEAVY | LIGHT | RIGHT | GUARD, LIGHT]);
+            assert_eq!(bout.feedback, contact);
+            if bout.winner.is_some() {
+                break;
+            }
+        }
+        assert_eq!(bout.winner, Some(0));
+        assert!(bout.tick - contact.tick >= 30);
+        assert!(bout.players.iter().all(|p| p.action == Action::Ready));
+        assert_eq!(bout.players[0].health, 100);
+        let end = bout.clone();
+        bout.step([LIGHT, GRAB]);
+        assert_eq!(bout, end);
+    }
+}
+
+#[test]
 fn practice_is_safe_and_the_sparring_partner_can_finish_a_round() {
     for mode in [Mode::Practice, Mode::Counter, Mode::Spar] {
         let mut b = Bout::new(mode);
@@ -573,4 +656,423 @@ fn armed_spacing_and_expired_guard_contacts() {
     wait(&mut bout, u16::from(remaining) + 2);
     assert_eq!(bout.players[1].health, health);
     assert_eq!(bout.players[1].action, Action::Hit);
+}
+
+fn wrestle_step(b: &mut Bout, lead: usize, command: u16, defense: u16) {
+    let mut inputs = [WRESTLE; 2];
+    inputs[lead] |= command;
+    inputs[1 - lead] |= defense;
+    b.step(inputs);
+}
+
+fn wrestle_wait(b: &mut Bout, ticks: u16) {
+    for _ in 0..ticks {
+        b.step([WRESTLE; 2]);
+    }
+}
+
+fn wrestle_duration(action: Action) -> u16 {
+    action.duration() + u16::from(action.combat_spec(false, true).hit_stop)
+}
+
+fn wrestle_clinch(lead: usize) -> Bout {
+    let mut b = Bout::new(Mode::Versus);
+    wrestle_step(&mut b, lead, GRAB, 0);
+    wrestle_wait(&mut b, Action::Reach.contact().unwrap() + GRIP_OPEN - 1);
+    assert_eq!(b.exchange.unwrap().action, Action::Clinch);
+    b
+}
+
+#[test]
+fn wrestling_keeps_the_first_early_followup_and_its_directions() {
+    for lead in 0..2 {
+        for press_age in [2, 10, 11, 18, 21, 22] {
+            let mut b = Bout::new(Mode::Versus);
+            wrestle_step(&mut b, lead, GRAB, 0);
+            let open = Action::Reach.contact().unwrap() + GRIP_OPEN;
+            for age in 1..=open {
+                let input = if age == press_age {
+                    UP | HEAVY
+                } else if age == press_age + 2 {
+                    DOWN | LIGHT
+                } else {
+                    0
+                };
+                wrestle_step(&mut b, lead, input, 0);
+            }
+            assert_eq!(
+                b.exchange.unwrap().action,
+                Action::Slam,
+                "press age {press_age}"
+            );
+            assert_eq!(b.exchange.unwrap().lead, lead);
+            assert_eq!(b.players[lead].grapple_queue, 0);
+            wrestle_wait(
+                &mut b,
+                wrestle_duration(Action::Slam) + Action::Rise.duration(),
+            );
+            assert_eq!(b.players[lead].action, Action::Ready);
+        }
+    }
+    let mut b = Bout::new(Mode::Versus);
+    b.players[0].x = -1800;
+    b.players[1].x = 1800;
+    wrestle_step(&mut b, 0, GRAB, 0);
+    wrestle_wait(&mut b, 3);
+    wrestle_step(&mut b, 0, UP | HEAVY, 0);
+    wrestle_wait(&mut b, 40);
+    assert_eq!(b.feedback.kind, ResultKind::Missed);
+    assert_eq!(b.players[0].action, Action::Ready);
+    assert_eq!(b.players[0].grapple_queue, 0);
+}
+
+#[test]
+fn wrestling_standing_modifiers_and_directional_clinch_choices() {
+    for (key, expected) in [
+        (LIGHT, Action::Jab),
+        (HEAVY, Action::Uppercut),
+        (GRAB, Action::Reach),
+        (LIGHT | MODIFIER, Action::BodyShot),
+        (HEAVY | MODIFIER, Action::Lift),
+        (GRAB | MODIFIER, Action::Shoot),
+    ] {
+        let mut b = Bout::new(Mode::Versus);
+        wrestle_step(&mut b, 0, key, 0);
+        assert_eq!(b.players[0].action, expected);
+    }
+    for lead in 0..2 {
+        let forward = if lead == 0 { RIGHT } else { LEFT };
+        let backward = if lead == 0 { LEFT } else { RIGHT };
+        for (key, expected) in [
+            (LIGHT, Action::Knee),
+            (UP | LIGHT, Action::Hip),
+            (forward | LIGHT, Action::Hip),
+            (backward | LIGHT, Action::Hip),
+            (HEAVY, Action::Shoulder),
+            (UP | HEAVY, Action::Slam),
+            (DOWN | HEAVY, Action::Reap),
+            (forward | HEAVY, Action::Slam),
+            (backward | HEAVY, Action::Reap),
+            (MODIFIER | LIGHT, Action::Double),
+            (MODIFIER | HEAVY, Action::Double),
+        ] {
+            let mut b = wrestle_clinch(lead);
+            wrestle_step(&mut b, lead, key, 0);
+            assert_eq!(b.exchange.unwrap().action, expected);
+            if expected == Action::Double {
+                wrestle_wait(&mut b, wrestle_duration(Action::Double) + BRIDGE_OPEN - 1);
+                assert_eq!(b.exchange.unwrap().action, Action::Control);
+                wrestle_step(&mut b, lead, HEAVY, 0);
+                assert_eq!(b.exchange.unwrap().action, Action::Ground);
+            }
+        }
+    }
+}
+
+#[test]
+fn wrestling_whips_require_a_second_press_and_release_in_the_requested_direction() {
+    for lead in 0..2 {
+        let mut held = Bout::new(Mode::Versus);
+        for _ in 0..50 {
+            wrestle_step(&mut held, lead, GRAB, 0);
+        }
+        assert_eq!(held.exchange.unwrap().action, Action::Clinch);
+        wrestle_wait(&mut held, 1);
+        wrestle_step(&mut held, lead, GRAB, 0);
+        assert_eq!(held.exchange.unwrap().action, Action::Whip);
+
+        let sign = held.exchange.unwrap().sign;
+        for (direction, expected) in [(0, sign), (UP, sign), (DOWN, -sign), (LEFT, -1), (RIGHT, 1)]
+        {
+            let mut b = wrestle_clinch(lead);
+            wrestle_step(&mut b, lead, GRAB | direction, 0);
+            let whip = b.exchange.unwrap();
+            assert_eq!((whip.action, whip.whip_direction), (Action::Whip, expected));
+            let cue = Action::Whip.impact().unwrap();
+            wrestle_wait(&mut b, cue - 1);
+            assert_eq!(b.feedback.kind, ResultKind::Gripped);
+            wrestle_wait(&mut b, 1);
+            assert_eq!(
+                (b.feedback.kind, b.feedback.action, b.feedback.points),
+                (ResultKind::Landed, Action::Whip, 0)
+            );
+            wrestle_wait(&mut b, Action::Whip.duration() - cue);
+            assert_eq!(b.players.map(|p| p.health), [100; 2]);
+            assert_eq!(b.facing(lead), expected);
+            assert_eq!(b.gap(), 2000);
+            assert!(b.exchange.is_none());
+            assert!(b.players.iter().all(|p| p.action == Action::Ready));
+
+            // Edge-constrained landing keeps the same release direction and
+            // preserves separation, even when running toward the mat edge.
+            let edge_pair = Exchange {
+                center: EDGE * expected,
+                ..whip
+            };
+            let landing = edge_pair.landing();
+            assert_eq!(landing.other, EDGE * expected);
+            assert_eq!(landing.other - landing.lead, expected * 2000);
+        }
+        let mut reversed = wrestle_clinch(lead);
+        wrestle_step(&mut reversed, lead, GRAB | DOWN, 0);
+        wrestle_wait(&mut reversed, REVERSE_OPEN - 1);
+        wrestle_step(&mut reversed, lead, 0, GUARD);
+        assert_eq!(reversed.feedback.kind, ResultKind::Reversed);
+        assert_eq!(reversed.feedback.action, Action::Whip);
+        assert_eq!(reversed.exchange.unwrap().lead, 1 - lead);
+        assert!(reversed.exchange.unwrap().counter);
+    }
+}
+
+#[test]
+fn wrestling_defense_uses_tap_reversal_or_one_dodge_after_a_hold() {
+    let mut tap = Bout::new(Mode::Versus);
+    wrestle_step(&mut tap, 0, GUARD, 0);
+    assert_eq!(tap.players[0].action, Action::Ready);
+    wrestle_wait(&mut tap, 1);
+    assert_eq!(tap.players[0].action, Action::Cover);
+    assert_eq!(tap.players[0].parry, WRESTLE_REVERSAL);
+
+    let mut hold = Bout::new(Mode::Versus);
+    for _ in 0..DODGE_HOLD - 1 {
+        wrestle_step(&mut hold, 0, GUARD, 0);
+        assert_eq!(hold.players[0].action, Action::Ready);
+    }
+    wrestle_step(&mut hold, 0, GUARD, 0);
+    assert_eq!(hold.players[0].action, Action::Slip);
+    for _ in 0..48 {
+        wrestle_step(&mut hold, 0, GUARD, 0);
+    }
+    assert_eq!(hold.players[0].action, Action::Ready);
+    wrestle_wait(&mut hold, 1);
+    assert_eq!(hold.players[0].action, Action::Ready);
+
+    for lead in 0..2 {
+        let mut b = Bout::new(Mode::Versus);
+        wrestle_step(&mut b, lead, HEAVY, 0);
+        wrestle_wait(&mut b, Action::Uppercut.contact().unwrap() - 1);
+        wrestle_step(&mut b, lead, 0, GUARD);
+        assert_eq!(b.feedback.kind, ResultKind::Parried);
+        assert_eq!(b.feedback.who, 1 - lead);
+    }
+    let mut armed = Bout::armed(Mode::Versus);
+    wrestle_step(&mut armed, 0, GUARD, 0);
+    assert_eq!(armed.players[0].action, Action::Cover);
+    for _ in 0..8 {
+        wrestle_step(&mut armed, 0, GUARD, 0);
+        assert_eq!(armed.players[0].action, Action::Cover);
+    }
+}
+
+#[test]
+fn wrestling_counter_across_the_full_telegraph_including_the_last_tick() {
+    let contact = Action::Uppercut.contact().unwrap();
+    for left in 1..=9 {
+        let mut b = Bout::new(Mode::Versus);
+        wrestle_step(&mut b, 0, HEAVY, 0);
+        wrestle_wait(&mut b, contact - left);
+        wrestle_step(&mut b, 0, 0, GUARD);
+        if left > 1 {
+            assert_eq!(b.players[1].parry, 9);
+            assert!(!b.players[1].parry_ready());
+            wrestle_wait(&mut b, left - 1);
+        }
+        assert_eq!(
+            b.feedback.kind,
+            ResultKind::Parried,
+            "{left} ticks before contact"
+        );
+        assert_eq!(b.players[1].health, 100);
+    }
+    let mut b = Bout::new(Mode::Versus);
+    wrestle_step(&mut b, 0, HEAVY, 0);
+    wrestle_wait(&mut b, contact);
+    wrestle_step(&mut b, 0, 0, GUARD);
+    assert_eq!(b.feedback.kind, ResultKind::Landed);
+}
+
+#[test]
+fn wrestling_state_roundtrips_with_pending_input_and_whip_direction() {
+    let mut b = Bout::new(Mode::Versus);
+    wrestle_step(&mut b, 0, GRAB, 0);
+    wrestle_wait(&mut b, 3);
+    wrestle_step(&mut b, 0, GRAB | LEFT, 0);
+    let mut replay: Bout = bitcode::decode(&bitcode::encode(&b)).unwrap();
+    assert_eq!(replay, b);
+    wrestle_wait(&mut b, 18);
+    wrestle_wait(&mut replay, 18);
+    assert_eq!(b, replay);
+    assert_eq!(b.exchange.unwrap().whip_direction, -1);
+    let replay: Bout = bitcode::decode(&bitcode::encode(&b)).unwrap();
+    assert_eq!(replay, b);
+}
+
+#[test]
+fn arena_tracks_sparring_outcomes_without_owning_health() {
+    let mut spar = Bout::new(Mode::Spar);
+    let mut arena = Bout::new(Mode::Arena);
+    // The room with no confirmed kill continues fighting, while a
+    // second replay that confirms the same hit must match the spar
+    // through the last tick of its dismount.
+    let mut confirmed: Option<Bout> = None;
+    for _ in 0..2200 {
+        let playing = spar.winner.is_none();
+        spar.step([WRESTLE, 0]);
+        arena.step([WRESTLE, 0]);
+        if playing {
+            if let Some(end) = &mut confirmed {
+                end.step([WRESTLE | FINISH, 0]);
+            } else if spar.spar_loser().is_some() {
+                confirmed = Some(arena.clone());
+            }
+            let matching = confirmed.as_ref().unwrap_or(&arena);
+            assert_eq!(matching.feedback, spar.feedback);
+            assert_eq!(matching.exchange, spar.exchange);
+            assert_eq!(
+                matching.players.map(|mut p| {
+                    p.health = 100;
+                    p
+                }),
+                spar.players.map(|mut p| {
+                    p.health = 100;
+                    p
+                })
+            );
+        }
+        assert_eq!(arena.players.map(|p| p.health), [100; 2]);
+        assert!(arena.winner.is_none());
+    }
+    assert_eq!(spar.winner, Some(1));
+    assert!(arena.feedback.serial > spar.feedback.serial);
+}
+
+#[test]
+fn top_control_buffers_one_fresh_choice_but_still_loses_to_a_bridge() {
+    for lead in 0..2 {
+        for (attack, defense, expected) in [
+            (LIGHT, 0, Some(Action::Ground)),
+            (HEAVY, 0, Some(Action::Ground)),
+            (GRAB, 0, None),
+            (HEAVY, GRAB, Some(Action::Bridge)),
+            (0, 0, Some(Action::Control)),
+        ] {
+            let mut b = wrestle_clinch(lead);
+            wrestle_step(&mut b, lead, MODIFIER | HEAVY, 0);
+            wrestle_wait(&mut b, wrestle_duration(Action::Double));
+            wrestle_step(&mut b, lead, attack, 0);
+            wrestle_wait(&mut b, BRIDGE_OPEN - 2);
+            assert_eq!(b.exchange.unwrap().action, Action::Control);
+            wrestle_step(&mut b, lead, 0, defense);
+            assert_eq!(b.exchange.map(|p| p.action), expected);
+        }
+    }
+}
+
+#[test]
+fn a_fresh_grab_after_landing_mounts_without_replaying_the_impact() {
+    for lead in 0..2 {
+        for (key, throw) in [(UP | HEAVY, Action::Slam), (DOWN | HEAVY, Action::Reap)] {
+            let mut b = wrestle_clinch(lead);
+            wrestle_step(&mut b, lead, key, 0);
+            assert_eq!(b.mount_choice(), None);
+            // Tapping twice before contact must not buy the continuation.
+            wrestle_step(&mut b, lead, GRAB, 0);
+            wrestle_wait(&mut b, throw.impact().unwrap() - 1);
+            assert!(b.hit_stop > 0);
+            assert_eq!(b.mount_choice(), Some(false));
+            let hp = b.players[1 - lead].health;
+            let mut normal = b.clone();
+            let left = wrestle_duration(throw) - throw.impact().unwrap();
+            wrestle_wait(&mut normal, left);
+            assert_eq!(normal.players[lead].action, Action::Rise);
+            // A fresh tap in the contact pause counts, in either role.
+            wrestle_step(&mut b, lead, GRAB, 0);
+            wrestle_wait(&mut b, left - 1);
+            assert_eq!(b.players[lead].action, Action::Mount);
+            assert_eq!(normal.room_positions(), b.room_positions());
+            wrestle_step(&mut b, lead, LIGHT, 0);
+            wrestle_wait(&mut b, Action::Mount.duration() - 1);
+            assert_eq!(b.players[lead].action, Action::Control);
+            assert_eq!(b.players[1 - lead].health, hp);
+            wrestle_wait(&mut b, BRIDGE_OPEN - 1);
+            let mut escape = b.clone();
+            wrestle_step(&mut escape, lead, 0, GRAB);
+            assert_eq!(escape.players[lead].action, Action::Bridge);
+            wrestle_step(&mut b, lead, 0, 0);
+            assert_eq!(b.players[lead].action, Action::Ground);
+            wrestle_wait(&mut b, Action::Ground.impact().unwrap());
+            assert_eq!(
+                b.players[1 - lead].health,
+                hp - Action::Ground.spec(false).damage
+            );
+        }
+    }
+}
+
+#[test]
+fn live_partner_delay_allows_the_first_grapple() {
+    let mut b = Bout::new(Mode::Arena);
+    b.delay_partner(40);
+    b.step([WRESTLE | GRAB, 0]);
+    for _ in 0..Action::Reach.contact().unwrap() {
+        assert_eq!(b.players[1].action, Action::Ready);
+        b.step([WRESTLE, 0]);
+    }
+    let pair = b.exchange.unwrap();
+    assert_eq!((pair.lead, pair.action), (0, Action::Clinch));
+}
+
+#[test]
+fn wrestling_stops_both_clocks_on_contact_and_keeps_a_tap_during_hit_stop() {
+    for (input, action, hold) in [
+        (LIGHT, Action::Jab, 1),
+        (MODIFIER | LIGHT, Action::BodyShot, 2),
+        (HEAVY, Action::Uppercut, 3),
+    ] {
+        let mut b = Bout::new(Mode::Versus);
+        wrestle_step(&mut b, 0, input, 0);
+        wrestle_wait(&mut b, action.contact().unwrap());
+        assert_eq!(b.feedback.action, action);
+        assert_eq!(b.hit_stop, hold);
+        let positions = b.players.map(|p| (p.action, p.x, p.age));
+        let scored = b.feedback;
+        for _ in 0..hold {
+            assert_eq!(b.players.map(|p| (p.action, p.x, p.age)), positions);
+            wrestle_step(&mut b, 0, 0, GRAB);
+            assert_eq!(b.feedback, scored);
+        }
+        assert_ne!(b.players[1].stopped_edges & GRAB, 0);
+        wrestle_step(&mut b, 0, 0, 0);
+        assert_eq!(b.players[1].stopped_edges, 0);
+        assert_eq!(b.feedback, scored);
+    }
+    let mut pair = wrestle_clinch(0);
+    wrestle_step(&mut pair, 0, UP | HEAVY, 0);
+    wrestle_wait(&mut pair, Action::Slam.impact().unwrap());
+    assert_eq!(pair.hit_stop, 4);
+    let scored = pair.clone();
+    wrestle_wait(&mut pair, 4);
+    assert_eq!(pair.exchange, scored.exchange);
+    assert_eq!(pair.feedback, scored.feedback);
+    assert_eq!(pair.players[1].health, 72);
+}
+
+#[test]
+fn field_heavies_can_feint_but_a_committed_attack_cannot() {
+    for (age, input, expected) in [
+        (2, GUARD, Action::Cover),
+        (4, EVADE, Action::Slip),
+        (4, GUARD, Action::Cover),
+        (5, GUARD, Action::Uppercut),
+        (6, EVADE, Action::Uppercut),
+    ] {
+        let mut b = Bout::new(Mode::Versus);
+        wrestle_step(&mut b, 0, HEAVY, 0);
+        wrestle_wait(&mut b, age);
+        assert_eq!(b.players[0].can_cancel(), age < 5);
+        wrestle_step(&mut b, 0, input, 0);
+        assert_eq!(b.players[0].action, expected);
+        wrestle_wait(&mut b, 16);
+        assert_eq!(b.feedback.points > 0, age >= 5);
+    }
 }

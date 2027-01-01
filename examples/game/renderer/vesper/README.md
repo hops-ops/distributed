@@ -1022,7 +1022,9 @@ sports takes have partners. The compiler centers each pair once, preserving
 their relative spacing, and writes 22 joint rotations and a hip translation
 per frame. A separate CC0 motion brings a fallen player to their feet.
 Keep the [data credits](THIRD_PARTY_LICENSES.md#open-mat-practice) with
-the bank. The live room uses the existing movement library.
+the bank. [Arena wrestling](../../README.md#arena-wrestling) loads the
+same bank on demand for fighters and spectators. Ordinary movement
+continues to use the existing locomotion library.
 
 #### Inspecting a joint
 
@@ -1037,6 +1039,7 @@ directory after building the renderer and installing the client dependencies.
 
 ```bash
 node scripts/audit-mat.mjs --out /tmp/open-mat.json
+node scripts/audit-mat.mjs --arena --out /tmp/arena.json
 node scripts/judge-mat.mjs --ticks cleave:16,cleave:28,sword-parry:14.625
 ```
 

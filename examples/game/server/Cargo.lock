@@ -1202,6 +1202,7 @@ dependencies = [
 name = "game_sim"
 version = "0.1.0"
 dependencies = [
+ "bitcode",
  "distributed_game",
  "distributed_game_world",
  "libm",

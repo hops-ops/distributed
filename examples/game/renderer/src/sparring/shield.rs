@@ -238,7 +238,7 @@ impl Panel {
         wide * super::smooth(1. - high / radius)
     }
 
-    fn support(self, direction: V) -> f64 {
+    pub(super) fn support(self, direction: V) -> f64 {
         let side = self.axis.cross(self.normal);
         let depth = direction.dot(self.normal).abs();
         let plate = OUTLINE
@@ -559,4 +559,23 @@ pub(super) fn bash(
     let retract = (0.49 - forward).clamp(0., 0.15);
     rig.drive(pose, 1, facing * ((short - retract) * weight));
     fit(rig, pose, target, sign, limit, weight);
+}
+
+/// Set the strapped plate face-up beside a falling body, keeping its
+/// forearm and hand attached. The upper arm reaches outward from the rib cage.
+pub(super) fn resting(rig: &Body<'_>, pose: &mut Pose, weight: f64) {
+    if weight <= 0. {
+        return;
+    }
+    let turn = rig.torso(pose).1;
+    let out = turn * V::X;
+    let down = turn * -V::Y;
+    let forward = turn * V::Z;
+    let upper = (out * 0.82 + down * 0.56).normalize();
+    let axis = -(out * 0.90 + down * 0.18 + forward * 0.32).normalize();
+    let normal = (V::Y - axis * axis.y).normalize_or(-forward);
+    let goal = joints(rig, pose, upper, axis, normal);
+    let limb = Limb::arm(rig.arms.upper[1], rig.arms.fore[1]);
+    let q = limb.between(&pose.frame.q[11..14], &goal, weight);
+    pose.frame.q[11..14].copy_from_slice(&q);
 }

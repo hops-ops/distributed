@@ -323,6 +323,7 @@ impl Models {
             face: Default::default(),
             motion: Default::default(),
             dynamics: dynamics::Dynamics::new(scene, model, &travel, index)?,
+            paired_dynamics: None,
             travel,
             solid: None,
             index,
@@ -445,8 +446,19 @@ pub(super) struct Avatar {
     /// What the last strike met, in the world.
     solid: Option<crate::melee::Solid>,
     dynamics: dynamics::Dynamics,
+    paired_dynamics: Option<PairedDynamics>,
     index: usize,
     pub visible: bool,
+}
+
+// Room animation sets up materials before both partners have been bound.
+// Sample dynamic anchors only once, after the director places the head.
+struct PairedDynamics {
+    input: crate::secondary::Drivers,
+    flash: f32,
+    dt: f64,
+    scarf: bool,
+    clock: f64,
 }
 
 pub(super) struct Tick<'a> {
@@ -796,7 +808,12 @@ impl Avatar {
                 .unwrap_or_else(|| vesper::starter(if self.index == 0 { "Kael" } else { "Lyra" })),
             kit: {
                 let gear = entity.gear.unwrap_or(vesper::EVERYDAY);
-                if self.travel.firearm.is_some() || self.travel.visit.hands_busy() {
+                if let Some((_, _, armed)) = entity.fight {
+                    // Training lends the standard sword and strapped shield.
+                    // Keep the character's face, physique, hair and clothing.
+                    let weapon = u32::from(armed);
+                    Kit(vesper::SHIELD.set(SWORD.set(gear, weapon), 2 * weapon))
+                } else if self.travel.firearm.is_some() || self.travel.visit.hands_busy() {
                     Kit(vesper::SHIELD.set(SWORD.set(gear, 0), 0))
                 } else {
                     Kit(gear)
@@ -1048,8 +1065,10 @@ impl Avatar {
         self.travel.mount_sword(scene, false)?;
         self.trail
             .lift(scene, if reduced { 0. } else { flying }, self.lean, clock)?;
-        self.trail
-            .update(scene, entity, &self.motion, &self.travel.melee, reduced)?;
+        if entity.fight.is_none() {
+            self.trail
+                .update(scene, entity, &self.motion, &self.travel.melee, reduced)?;
+        }
         use vesper::condition::{Body, SOIL, SOOT, SWEAT, WATER};
         let body = Body(entity.condition);
         let bruises: [f32; 4] = std::array::from_fn(|i| body.strength(i));
@@ -1082,14 +1101,28 @@ impl Avatar {
             wet: wet.into(),
             ..Default::default()
         };
-        let shape = self.dynamics.update(
-            scene,
-            self.model,
-            input,
-            pose[3][0],
-            dt,
-            (outfit.kit.get(vesper::NECK) == 1).then_some(clock),
-        )?;
+        let scarf = outfit.kit.get(vesper::NECK) == 1;
+        let flash = pose[3][0];
+        let shape = if entity.fight.is_some() {
+            self.paired_dynamics = Some(PairedDynamics {
+                input,
+                flash,
+                dt,
+                scarf,
+                clock,
+            });
+            None
+        } else {
+            self.paired_dynamics = None;
+            Some(self.dynamics.update(
+                scene,
+                self.model,
+                input,
+                flash,
+                dt,
+                scarf.then_some(clock),
+            )?)
+        };
         let time = if input.enabled { clock as f32 } else { 0. };
         // A skinned part's cached bounds come from its first pose. The
         // standing head can be outside the frame while the kneeling head
@@ -1159,7 +1192,9 @@ impl Avatar {
                 if u[7][0] == 2. {
                     u[10] = lids;
                 }
-                dynamics::uniforms(&shape, u, time);
+                if let Some(guides) = &shape {
+                    dynamics::uniforms(guides, u, time);
+                }
                 if u[8][3] == 32. {
                     u[10..12].copy_from_slice(&sleeves);
                 }
@@ -1170,6 +1205,12 @@ impl Avatar {
 }
 
 impl Avatar {
+    pub(super) fn outfit_scale(&self) -> super::Vector3 {
+        self.outfit.map_or(super::Vector3::ONE, |o| {
+            super::Vector3::from_array(o.scale())
+        })
+    }
+
     pub(super) fn measurements(&self, scene: &Scene) -> Result<crate::sparring::Body<'_>, String> {
         self.travel.body(scene)
     }
@@ -1221,6 +1262,16 @@ impl Avatar {
                 stowed: false,
             },
         )?;
+        self.paired_pose(scene, pose, clock)
+    }
+
+    pub(super) fn paired_pose(
+        &mut self,
+        scene: &mut Scene,
+        pose: &crate::sparring::Pose,
+        clock: f64,
+    ) -> Result<(), String> {
+        let armed = pose.equipment == game_sim::mobpit::sparring::Equipment::SwordShield;
         for (slot, action) in self.mixer.actions.iter_mut().enumerate() {
             action.time = clock;
             action.weight = f64::from(slot == 0 || slot == CLIPS.len());
@@ -1254,15 +1305,47 @@ impl Avatar {
                 self.practice_straps = true;
             }
         }
-        let hips = body.rest + pose.frame.hips;
+        // The director owns the shared, horizontal coordinates in metres.
+        // Cancel only the wardrobe's root displacement scaling so differences
+        // in build cannot move the partners apart on the mat.
+        let scale = scene.get(self.model).map_err(error)?.scale;
+        let mut hips = body.rest + pose.frame.hips;
+        hips.x /= scale.x;
+        hips.z /= scale.z;
         let shield = armed.then(|| crate::sparring::shield_mount(body.arms));
         self.travel.place(scene, hips, &pose.frame)?;
         self.twist.apply(scene, shield)?;
         self.travel.mount_sword(scene, armed)?;
+        let guides = if let Some(frame) = self.paired_dynamics.take() {
+            let guides = self.dynamics.update(
+                scene,
+                self.model,
+                frame.input,
+                frame.flash,
+                frame.dt,
+                frame.scarf.then_some(frame.clock),
+            )?;
+            Some((
+                guides,
+                if frame.input.enabled {
+                    frame.clock as f32
+                } else {
+                    0.
+                },
+            ))
+        } else {
+            None
+        };
         for id in &self.wardrobe.shown {
             let node = scene.get_mut(*id).map_err(error)?;
             if node.skin.is_some() {
                 node.frustum_culled = false;
+            }
+            if let (Some((shape, time)), NodeKind::Mesh(mesh)) = (&guides, &mut node.kind) {
+                let uniforms = &mut Arc::make_mut(&mut mesh.materials[0])
+                    .properties_mut()
+                    .vertex_uniforms;
+                dynamics::uniforms(shape, uniforms, *time);
             }
             if node.morph_weights.len() == 14 {
                 for (j, w) in [(1, 0.13), (2, 0.27), (8, 0.31)] {

@@ -1,8 +1,8 @@
 //! Fit two 60 Hz endpoints per simulation tick. Refine their midpoints
 //! twice, then test the finished path for fast pivots and crossings. The
 //! draw call samples that path without advancing IK or collision history.
-use super::{armed, spacing, Body, Bout, Pose, Q};
-use game_sim::mobpit::sparring::HZ;
+use super::{armed, knockout, spacing, Body, Bout, Pose, Q};
+use game_sim::mobpit::sparring::{Action, HZ};
 
 type Pair = [Pose; 2];
 const HALF: usize = 4;
@@ -30,6 +30,7 @@ impl Trajectory {
         start: Pair,
         rigs: &[Body<'_>; 2],
         bout: &Bout,
+        fall: Option<&knockout::Fall>,
         solve: impl Fn(f64, &Pair) -> Pair,
     ) {
         let frames = &mut self.0;
@@ -51,7 +52,9 @@ impl Trajectory {
                     0.5,
                     2. * span as f64 * DT,
                 );
-                if bout.armed {
+                if let Some(fall) = fall {
+                    knockout::clearance(&mut center, rigs, bout, None, i as f64 * DT, fall);
+                } else if bout.armed {
                     armed::clearance(&mut center, rigs, bout);
                 } else {
                     spacing::finish(&mut center, rigs, bout, i as f64 * DT, weight);
@@ -66,12 +69,54 @@ impl Trajectory {
                 let mut next = frames[i];
                 for _ in 0..6 {
                     Self::pace(older, last, &mut next, rigs);
-                    if bout.armed || !spacing::residual(&mut next, last, rigs) {
+                    if let Some(fall) = fall {
+                        if !spacing::residual(&mut next, last, rigs) {
+                            break;
+                        }
+                        if bout.armed {
+                            armed::clearance(&mut next, rigs, bout);
+                        }
+                        knockout::ground(
+                            &rigs[fall.receiver],
+                            &mut next[fall.receiver],
+                            fall.settled(bout.tick, i as f64 * DT),
+                        );
+                    } else if bout.armed || !spacing::residual(&mut next, last, rigs) {
                         break;
                     }
                 }
+                if let Some(pair) = bout.exchange.filter(|p| p.action == Action::Mount) {
+                    rigs[pair.lead].kneel(&mut next[pair.lead]);
+                }
                 frames[i] = next;
             }
+        }
+    }
+
+    /// The final contact pass can add elbow or ankle rotation, especially
+    /// on a short rig meeting a tall one. Pace the actual outfit on the same
+    /// 240 Hz path as the reference rig, never from the last display frame.
+    pub(super) fn fit(
+        &mut self,
+        source: &Self,
+        rigs: &[Body<'_>; 2],
+        bout: &Bout,
+        scales: [super::V; 2],
+    ) {
+        let last = self.0[STEPS];
+        if bout.hit_stop > 0 || bout.winner.is_some() {
+            self.0.fill(last);
+            return;
+        }
+        self.0[0] = last;
+        for i in 1..=STEPS {
+            let mut next = source.0[i];
+            super::fit_outfits(rigs, &mut next, scales);
+            Self::pace(&self.0[(i + HALF) % STEPS], &self.0[i - 1], &mut next, rigs);
+            if let Some(pair) = bout.exchange.filter(|p| p.action == Action::Mount) {
+                rigs[pair.lead].kneel(&mut next[pair.lead]);
+            }
+            self.0[i] = next;
         }
     }
 

@@ -248,6 +248,7 @@ impl Audit {
         let i = at.player;
         let j = 1 - i;
         let (body, pose) = (&rigs[i], &poses[i]);
+        let stationary = stationary && !pose.knocked_out;
         assert!(pose.frame.hips.is_finite());
         let hips = body.rest + pose.frame.hips;
         let head = body.head_point(pose);
@@ -333,7 +334,7 @@ impl Audit {
             }
         }
         let action = bout.players[i].action;
-        if Footwork::grounded(action) {
+        if Footwork::grounded(action) && !pose.knocked_out {
             // Walking and evasion may lift either shoe. They should
             // transfer weight to the other foot before it leaves the mat.
             let side = usize::from(pose.soles[1].y < pose.soles[0].y);

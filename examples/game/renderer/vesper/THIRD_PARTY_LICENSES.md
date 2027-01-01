@@ -214,11 +214,14 @@ Copyright 2026 Booca, Inc. · [Website](https://booca.org) ·
 [Data license](https://github.com/marcohildebrandmh-ops/booca-all-sports/blob/cc7cbb06bbf3ae15de3834ac2d9be50521ec8110/LICENSE-DATA) ·
 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)
 
-The optional sparring bank adapts fifteen reconstructed motions, including
-both partners in twelve exchanges. We sampled sections of the original data,
+The optional sparring bank shared by Open Mat and the Mob Pit arena
+adapts fifteen reconstructed motions, including both partners in twelve
+exchanges. We sampled sections of the original data,
 retargeted rotations and root displacement to Vesper, aligned partners and
 wrists and quantized the result. Gameplay adjusts timing, stance, contacts
-and transitions. These adaptations remain under CC BY 4.0. Retain credit,
+and transitions. The arena fits contacts to each character's proportions
+and blends body slam and reap landings into the ground exchange.
+These adaptations remain under CC BY 4.0. Retain credit,
 the license and notice links, and indicate further changes when sharing.
 There is no endorsement by the authors. No upstream software, models,
 branding, film or audio is bundled.

@@ -111,7 +111,7 @@
 
 <style>
  .player-data { position: fixed; bottom: 12px; right: 12px; z-index: 10; padding: 8px 12px; background: var(--panel); border-radius: 6px; }
- :global(.habitat-hidden) .player-data:not([open]) { display: none; }
+ :global(.in-fight) .player-data:not([open]), :global(.habitat-hidden) .player-data:not([open]) { display: none; }
  @media (min-width: 1121px) {
   :global(.habitat-play) .player-data { bottom: 64px; right: 30px; }
  }

@@ -3,7 +3,8 @@ import { trainingZone } from '$arena/mobpit/arms/yard-site.ts';
 import { redirect } from '@sveltejs/kit';
 import { loadDistributedLeaderboard } from '@hops-ops/distributed/sveltekit';
 import { XpLeaderboardLeaderboard, type XpLeaderboardData } from '$distributed';
-import { AIRFIELD_ZONE } from '#mobpit';
+import { AIRFIELD_ZONE, ARENA } from '#mobpit';
+import { fightChoice } from '$arena/mobpit/sparring/destination.ts';
 import { ENTRANCE, liveContent, parseRoom, roomsUrls, tickets } from '$lib/server/game';
 import { graphqlUrl } from '$lib/server/distributed';
 
@@ -15,6 +16,7 @@ function arrive(params: URLSearchParams, saved: string) {
 	const airfield = params.get('airfield');
 	if (airfield === '1') return AIRFIELD_ZONE;
 	if (airfield === '0' && saved === AIRFIELD_ZONE) return ENTRANCE;
+	if (fightChoice(params)) return ARENA.nearest;
 	if (params.get('city') === '1') return COPPERCROSS;
 	if (params.get('city') === '0') return ENTRANCE;
 	return saved;
