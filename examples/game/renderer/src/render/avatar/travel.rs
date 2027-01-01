@@ -44,8 +44,8 @@ pub(super) struct Travel {
     pub(super) spine: [Object3D; 3],
     pub(super) neck: Object3D,
     pub(super) head: Object3D,
-    /// Both look the same way.
-    pub(super) eye: Object3D,
+    /// The left one and the right one. In every clip both look the same way.
+    pub(super) eyes: [Object3D; 2],
     sides: [Side; 2],
     stature: [f64; 3],
     arm_clearance: f64,
@@ -129,7 +129,7 @@ impl Travel {
             spine,
             neck: find("neck")?,
             head: find("head")?,
-            eye: find("left_eye")?,
+            eyes: [find("left_eye")?, find("right_eye")?],
             sides,
             stature: [1.; 3],
             arm_clearance: 0.,
@@ -138,6 +138,29 @@ impl Travel {
             visit: Default::default(),
             rig,
         })
+    }
+
+    /// Both eyes turn to one point, as far as `much`, unless it is far beside the face: then
+    /// they go on looking where the clip has them look.
+    pub(super) fn regard(
+        &self,
+        scene: &mut Scene,
+        point: Vector3,
+        much: f64,
+    ) -> Result<(), String> {
+        use super::super::flight::ramp;
+        for id in self.eyes {
+            let socket = scene.get(id).map_err(super::error)?.position;
+            let (at, head) = super::dynamics::anchor(scene, self.head, None, socket)?;
+            let way = (head.inverse() * (point - at)).normalize();
+            // From 24 degrees beside it to 12.
+            let much = much * ramp(0.914, 0.978, way.z);
+            let eye = scene.get_mut(id).map_err(super::error)?;
+            let target = Quaternion::from_rotation_arc(Vector3::Z, way);
+            eye.quaternion = eye.quaternion.slerp(target, much);
+            eye.matrix_world_needs_update = true;
+        }
+        Ok(())
     }
 
     pub(super) fn equip(&mut self, outfit: Outfit) {

@@ -9,9 +9,8 @@ struct Softbox {
     along:vec4<f32>,
 }
 struct Stage {
-    // In the order of the lights: the key, and the rim behind the figure. Then the reflector
-    // that stands for the fill in a mirror.
-    lamps:array<Softbox,3>,
+    // In the order of the lights: the key, and the rim behind the figure.
+    lamps:array<Softbox,2>,
     // Turns the grain of the soft edges, another way in each frame of a still picture.
     turn:vec4<f32>,
 }
@@ -37,15 +36,17 @@ fn below_clouds(p:vec3<f32>)->f32{
 }
 // A lamp along a ray from a place: a hot middle over the bulb, and nothing beside it.
 // Times the colour of its light it is what a mirror shows there. A mirror that is not quite
-// smooth blurs it, by `rough` metres for each metre to the lamp, across and up. In the pit
-// it is nothing.
+// smooth blurs it, by `rough` metres for each metre to the lamp, across and up. Only an eye is
+// such a mirror. As large as they are, our lamps cover half of a pupil there, with a pale disc:
+// it sees them from further away. Much smaller they are pinpoints. In the pit it is nothing.
 fn softbox(lamp:u32,at:vec3<f32>,ray:vec3<f32>,rough:vec2<f32>)->f32{
     let box=stage.lamps[lamp];
     let front=cross(box.across.xyz,box.along.xyz);
     let facing=dot(front,ray);
     if facing>=0. {return 0.;}
-    let far=dot(front,box.middle.xyz-at)/facing;
-    let hit=at+ray*far-box.middle.xyz;
+    let back=1.15*(at-box.middle.xyz);
+    let far=-dot(front,back)/facing;
+    let hit=back+ray*far;
     let size=vec2(length(box.across.xyz),length(box.along.xyz));
     let p=vec2(dot(hit,box.across.xyz),dot(hit,box.along.xyz))/(size*size);
     let edge=rough*far/size;
@@ -53,7 +54,7 @@ fn softbox(lamp:u32,at:vec3<f32>,ray:vec3<f32>,rough:vec2<f32>)->f32{
     let round=box.across.w==1.;
     let inside=(1.-smoothstep(1.-edge,1.+edge,select(abs(p),vec2(length(p),0.),round)))/max(edge,vec2(1.));
     let area=select(4.,3.14,round)*size.x*size.y;
-    return inside.x*inside.y*(.83+.56*exp(-2.5*dot(p,p)))*box.middle.w/area;
+    return .95*inside.x*inside.y*(.83+.56*exp(-2.5*dot(p,p)))*box.middle.w/area;
 }
 // The sky and the floor light from everywhere, and a chin, a collar or an arm keeps some of
 // that off. Black lamps around the figure (fitting.rs) have only their shadows: how many of

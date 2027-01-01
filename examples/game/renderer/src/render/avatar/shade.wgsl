@@ -119,6 +119,19 @@ var<private> vesper_glow:vec3<f32>;
 // And the share of what fell a quarter of a millimetre away: closer than a texel of that.
 var<private> vesper_soft:vec3<f32>;
 
+// The light on the cheek, for the side of the nose that faces it.
+var<private> vesper_beside:vec3<f32>;
+
+// The fold behind the wing of the nose, which the mesh is too coarse for. It goes down behind
+// the wing and round under it, crisp to the cheek and soft to the wing. In the atlas, mm from
+// the middle of the face and down: there the side of the wing lies flat.
+fn vesper_fold(uv:vec2<f32>)->f32 {
+    let at=800.*vec2(abs(uv.x-.2497),.765-uv.y);
+    let past=length(max(at-vec2(15.,0.),vec2(0.)))-4.9;
+    let line=exp(-.5*vesper_sq(past/select(.45,1.3,past<0.)));
+    return line*smoothstep(10.,19.,at.x)*smoothstep(-13.,-5.,at.y);
+}
+
 fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let kind=u.custom[7].x;
     let grown=STAGE && kind==5. && u.custom[7].y>=2.;
@@ -137,7 +150,11 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         let start=.13*vesper_noise(vec2(s.uv.x*61.,3.));
         let mask=smoothstep(.12,.75,base.a)*smoothstep(start,start+.05,s.uv.y);
         vesper_coverage=select(mask,hair,single);
-        if kind==6. && u.custom[8].w==1. {vesper_coverage=mix(select(.25,0.,STAGE),1.,smoothstep(.0003,.0015,pixel));}
+        if kind==6. && u.custom[8].w==1. {
+            // A strip in the tone of the hairs over it. In a portrait it is a black bar.
+            if STAGE {discard;}
+            vesper_coverage=mix(.25,1.,smoothstep(.0003,.0015,pixel));
+        }
     }
     var hairs=vec2(0.);
     if grown {
@@ -153,6 +170,11 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     // Its linear .5 is the chosen tone. It replaces the paint skipped below.
     let photo=(kind==1. || kind==3.) && vesper_photographed();
     if photo {color*=2.;}
+    if STAGE && kind==1. {
+        // What light there is in a nostril has been through flesh.
+        color*=mix(vec3(1.6,.78,.62),vec3(1.),smoothstep(.08,.3,s.color.r));
+        color*=mix(vec3(1.),vec3(.52,.38,.34),vesper_fold(s.uv));
+    }
     if kind==1. {
         let uv=s.uv1*vec2(180.,240.);
         let strand=vesper_noise(vec2(abs(uv.x-90.)+.25*uv.y,uv.y*.38)*1.6);
@@ -171,12 +193,16 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
             var stubble=grown.r;
             // In the creator the hair along the hairline grows (src/hair), but not on a shaved
             // head. The photographed skin is lighter there, so what is left of the paint is its
-            // tone, without clouds.
+            // tone, without clouds. All that is painted from 18 mm below the line on is a brow.
             if STAGE && u.custom[8].w!=3. && u.custom[8].w!=5. {
                 let even=textureSampleLevel(emissive_map,emissive_sampler,vec2(2.*s.uv.x,2.*s.uv.y-1.),5.).r;
-                stubble=mix(stubble,even,smoothstep(-30.,-20.,s.uv2.y)*(1.-smoothstep(14.,36.,s.uv2.y)));
+                stubble=mix(stubble,even,smoothstep(-18.,-10.,s.uv2.y)*(1.-smoothstep(14.,36.,s.uv2.y)));
             }
             vesper_growth=fair*pow(max(stubble,grown.g*f32(pigment.w==6.)),1.+2.*pale);
+            // Between the single hairs of a brow the skin is darker than a photograph resolves.
+            if STAGE && s.uv2.y<0. && stubble>grown.g {
+                vesper_growth+=vesper_growth*vesper_growth*(1.-vesper_growth);
+            }
             color=mix(color,2.6*fair*grown.b*dye,vesper_growth);
             if STAGE && pigment.w==9. {
                 // So does the beard. Little light gets down to the skin between its hairs. From
@@ -285,7 +311,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         } else if u.custom[8].w==2. {
             // Lashes are nearly black, whatever the color of the hair, and brown where they
             // are thin.
-            color=mix(vec3(.018,.012,.009)+.04*tint,vec3(.045,.027,.017)+.08*tint,s.uv.y);
+            color=mix(vec3(.018,.012,.009)+.04*tint,vec3(.045,.027,.017)+.08*tint,s.uv.y)*select(1.,.45,STAGE);
         } else if (kind==7. || pigment.w==5.) && !single {
             let edge=smoothstep(.12,.78,s.color.r);
             color=mix(tint*clamp(shade,.25,.78),srgb_input(u.custom[8].rgb)*.67,edge);

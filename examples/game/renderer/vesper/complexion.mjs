@@ -169,7 +169,8 @@ function portrait(kael) {
 			const lines =
 				foldScale * (0.42 * forehead + 0.78 * fold + 0.54 * brow + 0.12 * crow) + 0.65 * bag;
 			const grooves =
-				lips * (Math.sin(5.7 * a + 0.23 * y + undertone) + 0.4 * Math.cos(10.4 * a - 0.59 * y));
+				// Creases from the edge of a lip to where they meet, no two alike.
+				lips * 1.6 * noise(1.1 * a + 0.6 * blood, 0.16 * y) + 0.8 * lips * noise(2.6 * a + grain, 0.4 * y);
 			const pigment =
 				7 * patch +
 				5 * undertone +

@@ -13,6 +13,9 @@ fn vesper_scatter(uv:vec2<f32>) {
     if near.a<=0. {return;}
     let wide=textureSampleLevel(skin_light,skin_sampler,at,1.);
     let far=textureSampleLevel(skin_light,skin_sampler,at,2.);
+    // The cheek is 12 mm out from the side of the nose.
+    let beside=textureSampleLevel(skin_light,skin_sampler,at+vec2(.015*sign(uv.x-.2497),0.),2.);
+    vesper_beside=beside.rgb/max(beside.a,1.e-6);
     vesper_own=vec3(.127,.337,.423);
     vesper_soft=vec3(.281,.473,.495);
     vesper_glow=vec3(.259,.169,.073)*near.rgb/near.a

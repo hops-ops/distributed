@@ -429,6 +429,8 @@ pub(super) struct Tick<'a> {
     /// What a strike that begins now will meet, in the world.
     pub solid: Option<crate::melee::Solid>,
     pub contact: Option<crate::greeting::Contact>,
+    /// Who looks at them, and how much they look back.
+    pub viewer: Option<(super::Vector3, f64)>,
 }
 
 impl Avatar {
@@ -721,6 +723,7 @@ impl Avatar {
             wind,
             solid,
             contact,
+            viewer,
         } = tick;
         let on_foot =
             !entity.airborne && !entity.dead && entity.travel & game_sim::mobpit::living::MODE == 0;
@@ -948,7 +951,11 @@ impl Avatar {
         let reaching = outfit.close && self.travel.visit.hands_busy();
         // The shade of the lids stays with them while the eyes look around and the
         // face, which comes before them, blinks. The ball measures 14.6 mm.
-        let gaze = scene.get(self.travel.eye).map_err(error)?.quaternion * super::Vector3::Z;
+        if let Some((point, much)) = viewer {
+            self.travel.regard(scene, point, much)?;
+        }
+        let [eye, _] = self.travel.eyes;
+        let gaze = scene.get(eye).map_err(error)?.quaternion * super::Vector3::Z;
         let mut lids = [0., 0., 14.6 * gaze.y as f32, 14.6 * gaze.x as f32];
         for &id in &self.wardrobe.shown {
             let mesh = scene.get_mut(id).map_err(error)?;

@@ -10,12 +10,12 @@ Each file embeds `Idle`, `Walk`, `Combo`, `Flight` and `Slash`.
 
 | Model | Everyday triangles | Rider triangles | Sentinel triangles | All triangles in file | Bytes |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| `kael.glb` | 91,817 | 72,969 | 91,821 | 532,554 | 43,199,112 |
-| `lyra.glb` | 90,881 | 63,484 | 82,169 | 536,205 | 42,985,428 |
+| `kael.glb` | 96,289 | 77,441 | 96,293 | 537,026 | 44,338,996 |
+| `lyra.glb` | 95,473 | 68,076 | 86,761 | 540,797 | 44,156,528 |
 
 The last two columns include alternate outfits, hairstyles and hidden
 body regions. `Everyday in the pit` wears the coarser of the two drapes of its
-T-shirt: 72,601 triangles for Kael and 62,877 for Lyra. Mob Pit draws the
+T-shirt: 77,073 triangles for Kael and 67,469 for Lyra. Mob Pit draws the
 selected layers and adapts close details to camera distance.
 
 ## Loading in WebGPU
@@ -26,7 +26,7 @@ groups the byte lanes of successive vertices and stores their differences.
 Images, JSON and padding stay verbatim. The build runs the actual Wasm
 decoder and compares both GLBs byte for byte before publishing. Serve
 the file as binary data without a Zstandard HTTP content encoding.
-The browser downloads about 27.0 MB once per page, 3.0 MB of it the photographed skin
+The browser downloads about 27.2 MB once per page, 3.0 MB of it the photographed skin
 and hair of both faces and 70 kB the wear of photographed denim. The checked-in
 GLBs are the sources of the bundle and serve the asset tools. The build does
 not publish them.
@@ -217,7 +217,9 @@ take both folders `head` out of it, the passes and what was painted on them.
 Both models have one atlas, so Lyra gets Kael's beard, for whoever wants one, and her brows
 are her own. `brow` in `bake.json` is the ridge of each brow as photographed: across, up and
 half its width, in the head's quarter of the atlas. [The strands](strands.mjs) grow along
-it, so generate the models again after every bake or the brows are double.
+it, so generate the models again after every bake or the brows are double. The colour painted
+under them shows between the hairs. `bare` in `eyes.json` is how much of it goes at the inner
+and at the outer end, for a brow that would have a dark block there.
 
 - [`shoot.py`](footage/shoot.py) is `paint.py` for what has no atlas. A view starts
   from what earlier views saw of the same places, found by depth.
@@ -228,18 +230,24 @@ it, so generate the models again after every bake or the brows are double.
   tones. So no seam shows where one view ends just as the next begins, as beside the nose.
 - [`grow.py`](footage/grow.py) parts a head into skin and hair. A pixel's colour lies
   between the two, and how far along is how much hair there is. It also takes out most
-  of the shade that the photograph has in the sockets and beside the nose, and the shine
-  on the lower lip, where the game's own light puts them again.
+  of the shade that the photograph has in the sockets and beside the nose, and gives both
+  lips one colour with their creases left, where the game's own light puts shade and shine
+  again. The light that the edge of a lip and the corners of a mouth catch goes too.
 - **A painter's eye is not where the mesh has it**: Lyra's was 3 to 4 mm too low and the inner
   ends of the brows as much, so the painted lid with its lashes lay on the cheek as a red
   strip. `skin/<model>/eyes.json` pairs places on the lids and brows of the front picture with
   the same places on the mesh, both read off by eye. `grow.py` takes that region from this one
-  picture, bent so that they meet, and nothing of the eyeball. The crease of the upper lid and
-  the lower lashes are the photograph's. The upper lashes are not: the painted lid is half as
-  high as ours, and their roots would be drawn out over all of it. Nor is the black line that
-  they make on the edge of that lid: on the mesh the edge is a flat rim, and has the colour of
-  flesh in the shade. What is behind it no picture shows, and it is flesh too. Mark the eyes
-  again after a new shoot or a new fit.
+  picture, bent so that they meet, and nothing of the eyeball. The crease of the upper lid
+  is the photograph's. Its lashes are not. The painted upper lid is half as high as ours,
+  and the roots would be drawn out over all of it; the lower ones lay across those that grow
+  there, and judges saw specks. Nor is the black line that they make on the edge of that
+  lid: on the mesh the edge is a flat rim, and has the colour of flesh in the shade. What is
+  behind it no picture shows, and it is flesh too. Outside the outer corner the picture has
+  the tips of its lashes, and ours has bare skin.
+- **Nor its mouth**: painted lips that reach past those of the mesh are stripes on the skin
+  above it. The `mouth` of `eyes.json` pairs both edges of both lips in the same way, and says
+  for the rest of `grow.py` where the lips are. What a closed mouth hides has their colour.
+  Mark eyes and mouth again after a new shoot or a new fit.
 
 The `views` in each `bake.json` are those it was baked from, and
 [`kael.json`](footage/kael.json) records how the dressed ones were painted.
@@ -420,9 +428,12 @@ it is. All are duller than their names: an iris returns a third of the light tha
 white beside it does. The lids get no painted shade. The studio darkens them by how little
 sky they see, down to a tenth, and `lighten` takes that away: the brow shades them enough.
 Beside a photograph two hollows were still more than a stop too dark, between the nose and
-the brow and beside the outer corner, and it gives them light that no lamp of ours does. The
-white of the eye on the far side of the nose was half a stop too bright: in the creator
-`vesper_across` takes a third of the light from an eye whose lamp hangs across the nose.
+the brow and beside the outer corner, and it gives them light that no lamp of ours does.
+
+A white is not a hard ball: light spreads in it. Lit as one, it was more than a stop too dark
+on the side of the nose, which looks like grey paint. In the creator it is almost flat to the
+lamps, and what darkens it are the upper lid and, at the outer corner of the eye whose lamp
+hangs across the nose, `vesper_across`.
 
 All of that is for the lamps of the creator. Under the sun of the pit it made two dim smudges
 of the eyes at 3 m: lids without their shade are bands of orange, and a white that is as grey
@@ -432,14 +443,26 @@ that one ([template.rs](../src/render/avatar/template.rs)). And `EYE_TONE` in th
 the light from the ball in the creator only. Look at any change to a face in the pit as well,
 from 3 m and in daylight.
 
+Under the eye the pit does without the studio's shade too. The sun and the sky leave that
+skin darker than the cheek by themselves, and with the shade on top there was a dark ring:
+half as bright as the cheek under Kael's eye, where the portraits have 0.67 to 0.83. So
+`lighten` takes it out of red, green and blue as well, up to the middle of the eye, and
+leaves it above, where the brow is.
+
 An eye shows every lamp once. In the fitting room the film of tears mirrors the
 [lamps](#the-fitting-rooms-light-and-camera) themselves, so a glint moves with the
 lamp, the head and the gaze, and a lamp that hangs high goes behind the upper lid.
-A photographer's lamp is nearer to the lens than ours, and in the portraits the glint touches
-the pupil. Ours lay at the edge of the iris, so the film sees each lamp 40% closer to the lens.
-A reflector below the face adds a faint, wide glint low in the iris, which is what is
-left when the head turns away from the key. What lies behind the film has no
-highlight of its own. In the pit the sun's is that of the renderer.
+Its size matters. As large as our lamps are, it is a pale disc over half of the pupil, and
+people see a grey pupil. Much smaller and white, it is a pinpoint, and they see glass. That
+of the photographs is two thirds of a pupil wide and no brighter than paper. So the film
+sees each lamp from 1.15 times as far away and lower than it hangs. And the film is uneven,
+or both eyes have the same round dot at the same place, which judges called a rendered eye.
+What lies behind the film has no highlight of its own. In the pit the sun's is that of the
+renderer.
+
+In the fitting room someone who comes to rest looks at the camera, if it is before their face,
+and both eyes turn to that one point (`regard` in [travel.rs](../src/render/avatar/travel.rs)).
+Until then the clip has them look around.
 
 A character shades itself. In the pit the sun's two shadow maps do it; in the
 [fitting room](#the-fitting-rooms-light-and-camera) every lamp has a map of its
@@ -464,12 +487,31 @@ so no atlas stretches them. They fade before a pixel is too large for them.
 The loader measures how thick the ears are, and a light behind one shines
 through, red.
 
+A nose needs four things more in the creator:
+
+- The studio's shade is black under a nose, with nothing below to throw light up. `underNose`
+  in [eyes.mjs](eyes.mjs) takes it out of alpha there and leaves it in the holes.
+- A nostril is a hole that lets a little light through flesh. It has no shine of its own, which
+  was grey, and is a dark red.
+  From the side one looks into Lyra's. `underNose` keeps it a hole only from the rim up, or it
+  is a notch twice as high as that of her portrait. Kael's rim is lower, and his does not need it.
+- The cheek lights the side of the nose that faces it. That side had a third to a half of the
+  light it has in the portraits. The skin there reads the widest of the three blurs 12 mm further
+  out (`vesper_beside`).
+- The mesh is too coarse for the fold behind the wing. `vesper_fold` draws it in the atlas,
+  because in the chart the side of the wing has hardly any width and the line smears over it.
+  [`grow.py`](footage/grow.py) takes out the painter's own where it is a hard line, or there are
+  two side by side.
+
+The tip has fewer pores than the cheeks, not more, and more gloss.
+
 [Hair](fibre.mjs) is made of opaque locks with a masked ribbon on each, and of
 hairs drawn [one by one](strands.mjs): the brows, the lashes and the short beard.
 Such a hair is a ribbon three times as wide as itself, marked by a `u` below
 zero. The shader works out how much of each pixel the hair in the middle covers,
 so it gets faint instead of flickering, and it is gone where a pixel is wider
-than 2 mm. Locks fray by their height above the skin.
+than 2 mm. The lower lashes hang: when they pointed at whoever stands there, they were a row
+of dots. Locks fray by their height above the skin.
 
 In the creator the ribbons on the locks are only guides. The renderer [grows a
 full head of hair](../src/hair.rs) along them the first time it shows a haircut, and
@@ -554,8 +596,8 @@ and the shaved style bypasses the map. Ordinary glTF viewers see zero
 occlusion strength because they cannot select a channel by style.
 The short beard, brows and lashes follow the facial expressions. Close
 detail enters below 8 m and leaves above 10 m with game LOD enabled: all single
-hairs and masked ribbons are part of it, 18,900 triangles for Kael in everyday
-clothes and 11,600 for Lyra. From further away brows and beard are painted, and
+hairs and masked ribbons are part of it, 23,300 triangles for Kael in everyday
+clothes and 16,100 for Lyra. From further away brows and beard are painted, and
 hair is its locks.
 
 With the first figure in the pit the renderer asks for the programs of all that both
@@ -650,8 +692,7 @@ dark: look at Kael's eyes after you move one.
   maps of the fill as well, and with half as many hairs. A still never goes without.
 
 A shader that mirrors the lamps can ask `softbox(lamp, place, ray, rough)`: 0 is the
-key, 1 the rim and 2 a reflector of 110 × 70 cm across from the key, below the face,
-which only mirrors see and which stands for the fill. Place and ray are in world
+key and 1 the rim, both from 1.15 times as far away as they hang. Place and ray are in world
 space. Times the colour of the lamp it is what a mirror shows that way: a rectangle
 with a hot middle, and the wider and fainter the rougher the mirror. It is 0 in the
 pit, and `STAGE` is false there, so that the pit compiles none of this. A software
@@ -712,12 +753,27 @@ uv run vesper/swap/judge.py score <out> --set into-held             # reads <out
   top and lobe by eye, in `<shots>/held/ears.json`.
 - **A change** of one part is judged against the part as it was. Mix the new pictures with
   `--base <shots>/mixed/into-held` of the earlier round, or the photographs get the tones
-  of the new skin. `mix.py` stops if such a picture differs from its base away from the
-  part: a few stray pixels at the outline of a head once counted as eye, and left smudges
-  beside it that the judges found before they looked at the eyes. Put `<n>-untouched.png`
-  and each version of the part, by any name, in one folder. The photographs were painted
-  over the mesh of their day: after a new fit of the head a part no longer lies exactly
-  where they have it, and that counts against the new one.
+  of the new skin. Mix the old ones again with `--place <new shots>`: a part goes where
+  its greys fit best, so lips of another colour moved a whole jaw by up to two pixels, and
+  one of the two pictures had a streak at its border. `mix.py` stops if such a picture
+  differs from its base away from the part: a few stray pixels at the outline of a head
+  once counted as eye, and left smudges beside it that the judges found before they looked
+  at the eyes. Put `<n>-untouched.png` and each version of the part, by any name, in one
+  folder. The photographs were painted over the mesh of their day: after a new fit of the
+  head a part no longer lies exactly where they have it, and that counts against the new
+  one.
+- **The outline** of a head is the photograph's. Hair and clothes bring their own; every
+  other part stays 3 mm inside both heads, and `mix.py` stops if one pixel of the backdrop
+  has changed. This would cut through the far eye of a head turned 60 degrees: there our
+  side of the face is moved row by row to where the photograph's ends, and both eyes are
+  ours. Half of one eye on half of another, and then one of each, were what judges named
+  first. Up to the fifth round parts went 8 mm out: turned mouths had a haze beside the lip,
+  and a third of the answers named that and hardly one the lips. The mouth is the lips and
+  the skin around them, and ends well above the edge of the jaw. With the jaw in it, judges
+  saw a mask laid on the neck, for our jaw came without its shadow. To match
+  its light to the neck would paint over what they are to judge. So jaw and beard are only
+  in `face`. Look at whole pictures with a brightened backdrop, and not only at the part,
+  before you ask anybody.
 - **The border** of a part is bent to meet the photograph, and an eyeball is not. Up to the
   fourth round it was: irises had a straight side and the lamp in them was slanted, and
   judges named both. A part is not blurred to match. At the edge of a lid ours was clearly

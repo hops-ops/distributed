@@ -273,7 +273,7 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
             through=vec3(.22,.085,.06)*exp(-vec3(.32,.95,1.05)*max(mm,1.5))*(1.-smoothstep(5.,7.,mm));
             translucent=through.r>0.;
             let large=.4*vesper_gauss(xy,vec2(40.,1577.),vec2(30.,24.))
-                     +.6*vesper_gauss(xy,vec2(0.,1568.),vec2(19.,16.));
+                     -.45*vesper_gauss(xy,vec2(0.,1568.),vec2(19.,16.));
             pores=(1.-lips)*smoothstep(13.,24.,distance(xy,vec2(31.,1600.)))*(.75+large);
             m.roughness=mix(m.roughness,.20,tear*.88);
             if !photo {m.roughness=clamp(m.roughness+.073*grain*near,.235,.72);}
@@ -281,6 +281,16 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
             if STAGE && photo && near>0. {m.normal=vesper_relief(s,m.normal,.0005*vesper_growth*near);}
             pores*=1.-vesper_growth;
             if STAGE {m.roughness=mix(m.roughness,1.,vesper_scalp);}
+            // A nostril is a hole, as a pupil is. The shine of its skin would be all there is to
+            // see in it, and grey.
+            if STAGE {
+                m.metalness=1.-smoothstep(.1,.24,s.color.r);
+                m.roughness=mix(m.roughness,.32,.8*vesper_gauss(xy,vec2(0.,1570.),vec2(7.,9.)));
+                // The cheek lights the side of the nose, most of all on the side away from the lamp.
+                let out=(u.view*vec4(normalize(u.model[0].xyz)*sign(s.uv1.x-.5),0.)).xyz;
+                let wall=(1.-smoothstep(14.,24.,xy.x))*smoothstep(1555.,1566.,xy.y)*(1.-smoothstep(1596.,1612.,xy.y));
+                m.emissive+=.6*wall*max(dot(normal,out),0.)*vesper_luma(color)*color*vesper_beside;
+            }
         } else if !photo {
             m.roughness=.55;
         }

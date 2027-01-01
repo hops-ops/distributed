@@ -21,8 +21,8 @@ const WHITE = [0.62, 0.59, 0.55];
 // fourth colour in the menu stands for both (../src/wardrobe.rs).
 const TONES = {
 	at: [0.41, 0.52, 0.64, 0.76, 0.87],
-	Kael: [[0.215, 0.157, 0.04], [0.28, 0.216, 0.057], [0.22, 0.193, 0.071], [0.178, 0.156, 0.088], [0.155, 0.133, 0.09]],
-	Lyra: [[0.3, 0.235, 0.08], [0.354, 0.307, 0.115], [0.3, 0.267, 0.142], [0.213, 0.182, 0.137], [0.118, 0.092, 0.073]]
+	Kael: [[0.2, 0.157, 0.062], [0.28, 0.216, 0.088], [0.227, 0.193, 0.103], [0.19, 0.156, 0.11], [0.165, 0.133, 0.1]],
+	Lyra: [[0.28, 0.235, 0.108], [0.354, 0.307, 0.155], [0.309, 0.267, 0.175], [0.228, 0.182, 0.15], [0.126, 0.092, 0.08]]
 };
 // In the portraits the eyes look this much further up between the lids than GNM's.
 const UP = (2.5 * Math.PI) / 180;
@@ -152,7 +152,8 @@ function iris(rand, tones, W = 1024, H = 128) {
 		far = blur(height, W, H, 9, 6);
 	const luma = (k) => 0.3 * color[k] + 0.6 * color[k + 1] + 0.1 * color[k + 2];
 	const wide = around(rand, 7, 1),
-		narrow = around(rand, 38, 3);
+		narrow = around(rand, 38, 3),
+		rays = around(rand, 26, 2);
 	for (let j = 0, k = 0; j < H; j++) {
 		const light = Float32Array.from({ length: W }, (_, i) => {
 			const open = 1 - 7 * Math.max(0, near[k + i] - height[k + i]) - 5 * Math.max(0, far[k + i] - height[k + i]);
@@ -167,8 +168,9 @@ function iris(rand, tones, W = 1024, H = 128) {
 			const m = Math.max(0, TONES.at.findLastIndex((v) => v <= at)),
 				next = Math.min(m + 1, TONES.at.length - 1);
 			const part = next > m ? clamp((at - TONES.at[m]) / (TONES.at[next] - TONES.at[m])) : 0;
-			// A cornea and a wet front leave less than half of the contrast of dry fibres.
-			const value = (light[i] / mean) ** 0.5;
+			// What is left of it from half a metre away are the wide ones: every seventh of a turn
+			// or so a lighter ray. A cornea and a wet front leave half of the contrast of the rest.
+			const value = (light[i] / mean) ** 0.6 * (1 + 0.22 * rays(t + 0.05 * narrow(t, out), out));
 			for (let c = 0; c < 3; c++) color[3 * k + c] = WHITE[c] * mix(tones[m][c], tones[next][c], part) * value;
 		}
 	}
@@ -343,6 +345,8 @@ function lids(face, middle, outward) {
 // tenth. But a ball that is nearly white lies against them, and light goes through them:
 // what shades a lid is the brow, and the renderer knows that. This is for the lamps of the
 // creator, and in alpha: the sun of the pit makes orange bands of lids without their shade.
+// Under the eye there is no brow. There the pit has no need of that shade either: on top of
+// what the sun and the sky do it is a dark ring.
 function lighten({ position, color }, middle, outward, deep) {
 	const p = new T.Vector3(),
 		near = [];
@@ -355,8 +359,31 @@ function lighten({ position, color }, middle, outward, deep) {
 		// Two hollows get light from the skin around them, which no lamp of ours gives: beside
 		// the outer corner, and between the nose and the brow, the deeper the more.
 		const spot = (at, up, wide, high) => Math.exp(-sq((x - at) / wide) - sq((y - up) / high));
-		const more = mix(1, open / color.getW(i), 0.85 * (1 - step(10, 24, away))) * (1 + 0.6 * spot(20, -1, 10, 10) + deep * spot(-17, 9, 11, 8));
-		color.setW(i, color.getW(i) * more);
+		const share = 0.85 * (1 - step(10, 24, away));
+		const more = mix(1, open / color.getW(i), share) * (1 + 0.6 * spot(20, -1, 10, 10) + deep * spot(-17, 9, 11, 8));
+		const under = mix(1, open / color.getX(i), share * (1 - step(0, 6, y)));
+		color.setXYZW(i, color.getX(i) * under, color.getY(i) * under, color.getZ(i) * under, color.getW(i) * more);
+	}
+}
+
+// The studio has no floor, shirt or lips to throw light up, and makes a black bar of the
+// underside of the nose. Only the holes in it are dark, and these are the darkest there.
+// Into Lyra's one looks from the side as well: they are holes from the rim up, with the wall
+// between them, and turn softly into skin below it. Flesh lets light into them, so none is
+// black. `sill` is where, in metres below the eyes.
+function underNose({ position, color }, { y }, sill) {
+	const near = [];
+	for (let i = 0; i < position.count; i++) {
+		const far = 1000 * Math.hypot(position.getX(i), 2 * (position.getY(i) - y + 0.042));
+		if (far < 34 && position.getZ(i) > 0.1) near.push([i, far]);
+	}
+	const open = Math.max(...near.map(([i]) => color.getW(i)));
+	for (const [i, far] of near) {
+		const lit = color.getW(i) / open,
+			hole = sill ? step(-sill, 0.003 - sill, position.getY(i) - y) : 1,
+			skin = step(mix(0.1, 0.4, hole), mix(0.8, 0.65, hole), lit),
+			wall = sill ? 0.4 * hole * (1 - step(0.4, 0.6, lit)) : 0;
+		color.setW(i, open * Math.max(mix(lit, 1, 0.9 * skin * (1 - step(22, 34, far))) * (1 - wall), sill ? 0.1 * hole : 0));
 	}
 }
 
@@ -378,7 +405,9 @@ export function eyes(ctx, name) {
 	const tone = new T.Float32BufferAttribute(new Float32Array(4 * color.count), 4);
 	for (let i = 0; i < color.count; i++) tone.setXYZW(i, color.getX(i), color.getY(i), color.getZ(i), color.getX(i));
 	face.setAttribute('color', tone);
-	for (const { middle, outward } of sides) lighten(face.attributes, middle, outward, ctx.options.frame === 'female' ? 0.2 : 0.7);
+	const lyra = ctx.options.frame === 'female';
+	for (const { middle, outward } of sides) lighten(face.attributes, middle, outward, lyra ? 0.2 : 0.7);
+	underNose(face.attributes, sides[0].middle, lyra && 0.041);
 	const up = new T.Quaternion().setFromAxisAngle(new T.Vector3(1, 0, 0), -UP);
 	for (const { tracks } of ctx.clips)
 		for (const { name, values } of tracks)
