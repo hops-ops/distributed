@@ -13,9 +13,10 @@ if [ -z "${SKIP_BUILD:-}" ]; then
         rm -rf "$old/heldout/live-check/$part"
         cp -R "$here/$part" "$old/heldout/live-check/$part"
     done
-    (cd "$here" && CARGO_TARGET_DIR="$root/target/heldout" cargo build -q)
+    (cd "$here" && CARGO_TARGET_DIR="$root/target/heldout" cargo build -q 2>"$root/target/build.log" || { cat "$root/target/build.log"; exit 1; })
     (cd "$old/heldout/live-check" &&
-        CARGO_TARGET_DIR="$root/target/heldout-old" cargo build -q -p subject)
+        CARGO_TARGET_DIR="$root/target/heldout-old" cargo build -q -p subject 2>"$root/target/build.log" ||
+            { cat "$root/target/build.log"; exit 1; })
 fi
 cd "$root"
 exec "$root/target/heldout/debug/checker" \

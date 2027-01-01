@@ -98,6 +98,8 @@ pub struct Counts {
     pub unknown: u64,
     pub refused: u64,
     pub fresh: u64,
+    /// Queries that both versions refuse for the rows they could answer.
+    pub over_budget: u64,
     /// Pairs of a commit and a user who may see nothing of it.
     pub denied_only: u64,
     /// Subscribers of those pairs, each of which was sent nothing.
@@ -214,18 +216,41 @@ async fn drive(options: &Options, name: &str) -> Result<Report, Failure> {
     }
     let mut history = vec![first];
 
-    // The queries of each role, which all of its users ask.
+    // The queries of each role, which all of its users ask. One that could
+    // answer more rows than an engine allows is refused, by both versions, and
+    // another is made in its place.
+    let tokens = users.iter().map(|user| issuer.token(user));
+    let tokens: Vec<String> = tokens.collect::<Result<_, _>>()?;
+    let http = reqwest::Client::new();
+    let mut counts = Counts::default();
+    let mut findings = Vec::new();
     let mut queries = Vec::new();
     for role in &app.roles {
-        for page in make.queries(&world, role) {
+        let asker = users.iter().position(|user| user.role == *role);
+        let token = &tokens[asker.expect("each role has users")];
+        let mut wanted = make.queries(&world, role);
+        while let Some(page) = wanted.pop() {
             let text = document(&app, &page);
+            let mut over = Vec::new();
+            for process in [Some(&origin), old.as_ref()].into_iter().flatten() {
+                let (query, variables) = (&text.query, &text.variables);
+                let answer = fresh(&http, &process.address, token, query, variables).await?;
+                over.push(answer["errors"].to_string().contains("row budget exceeded"));
+            }
+            if over.iter().any(|one| *one != over_first(&over)) {
+                findings.push(json!({ "query": text.query, "over the budget": over }));
+            }
+            if over_first(&over) {
+                counts.over_budget += 1;
+                wanted.extend(make.queries(&world, role).pop());
+                continue;
+            }
             queries.push((role.clone(), page, text));
         }
     }
-    let tokens = users.iter().map(|user| issuer.token(user));
     let mut run = Run {
         options: options.clone(),
-        tokens: tokens.collect::<Result<_, _>>()?,
+        tokens,
         users,
         queries,
         subscribers: Vec::new(),
@@ -233,9 +258,12 @@ async fn drive(options: &Options, name: &str) -> Result<Report, Failure> {
         touched: Vec::new(),
         began: Instant::now(),
         step: 0,
-        counts: Counts::default(),
+        counts,
         findings: Vec::new(),
     };
+    for finding in findings {
+        run.find("only one version refuses", "", finding);
+    }
     let state = run.state(&world);
     run.window = vec![state];
 
@@ -286,7 +314,6 @@ async fn drive(options: &Options, name: &str) -> Result<Report, Failure> {
             connections.push(connection);
         }
     }
-    let http = reqwest::Client::new();
     run.settle(&mut arrivals).await;
     run.ask_all(&http, &places).await;
 
@@ -342,6 +369,10 @@ async fn drive(options: &Options, name: &str) -> Result<Report, Failure> {
         run.counts.shared = counts;
     }
     Ok(run.finish(&history, &app_file))
+}
+
+fn over_first(over: &[bool]) -> bool {
+    over.first().copied().unwrap_or(false)
 }
 
 pub fn label(place: Place, differences: bool) -> String {

@@ -206,12 +206,15 @@ impl World {
             (Cell::Null, Dialect::Sqlite) if old && ty == Ty::Bytes => return json!(""),
             (Cell::Bytes(value), Dialect::Postgres) if old => {
                 let text = base64::engine::general_purpose::STANDARD.encode(value);
-                let lines: Vec<&str> = text
-                    .as_bytes()
-                    .chunks(76)
-                    .map(|line| std::str::from_utf8(line).expect("ASCII"))
-                    .collect();
-                return json!(lines.join("\n"));
+                // A break follows each full line, also the last one.
+                let mut lines = String::new();
+                for (place, letter) in text.chars().enumerate() {
+                    lines.push(letter);
+                    if place % 76 == 75 {
+                        lines.push('\n');
+                    }
+                }
+                return json!(lines);
             }
             _ => {}
         }
@@ -746,7 +749,10 @@ impl<'a> Viewer<'a> {
             let Some(grant) = app.grant(self.role, table) else {
                 continue;
             };
-            self.admit(table)?;
+            // Without the claims for its policy this user reads none of it.
+            if self.admit(table).is_err() {
+                continue;
+            }
             for (key, row) in &self.world.tables[table] {
                 if !self.visible(table, row)? {
                     continue;
@@ -761,7 +767,8 @@ impl<'a> Viewer<'a> {
                     .map(|name| (name.clone(), row[name].clone()));
                 sight.rows.insert((table, key.clone()), cells.collect());
                 for rel in of.rels.iter().filter(|rel| rel.kind == RelKind::ManyToMany) {
-                    if app.grant(self.role, rel.target).is_none() {
+                    if app.grant(self.role, rel.target).is_none() || self.admit(rel.target).is_err()
+                    {
                         continue;
                     }
                     for (_, other, edge) in self.world.related(rel, table, row) {
