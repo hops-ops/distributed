@@ -118,7 +118,7 @@ the first. It did not repeat. Whether it did so before was not checked.
   `data: null`. In the same run the pages showed the message without a
   navigation or an HTTP query. With delivery `all`, where frames are complete,
   the checks pass. `frames.mjs` applies the differences with the client's own
-  code instead.
+  code instead. `two-users.mjs` has done the same since, and was not run again.
 - **New: a gateway log line.** With delivery `all`, each fresh load of the lobby
   beside an open one logged
   `WARN shared live upstream failed reason="upstream no longer owned"`, nine
