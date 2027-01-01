@@ -1,7 +1,8 @@
 /**
  * Commands that are issued without a network, in a real browser against the real Rust
  * origin, whose start `origin.mjs` explains. First what another version of the
- * application leaves on the disk, then random sequences as in
+ * application leaves on the disk, and a user who changes the organization, then random
+ * sequences as in
  * `../fixtures/offline-commands-walk.mjs`, with what a model of the server may have
  * wrong: numbers and times as the server spells them, projections that come after the
  * answer, its own ledger, and the locks, databases and tabs of a browser.
@@ -45,7 +46,7 @@ await withOrigin(async (world) => {
 		return client;
 	};
 	const start = (client, page) => page.evaluate((given) => start(given), {
-		user: client.user, token: tokenOf(client.user, client.signedIn ? 3600 : -4000)
+		user: client.user, token: tokenOf(client.user, client.signedIn ? 3600 : -4000, client.organization)
 	});
 	const open = async (client) => {
 		const page = await client.context.newPage();
@@ -145,6 +146,41 @@ await withOrigin(async (world) => {
 	assert.doesNotMatch(JSON.stringify(await page.evaluate(() => canonical())), /never/);
 	await ada.context.close();
 	console.log('a command that is gone stays for its user; an id that was used for another leaves, and is told of');
+
+	/* The same user in another organization. */
+
+	const eve = Object.assign(await newClient('eve'), { organization: 'north' });
+	page = await open(eve);
+	await until('the server names her', async () => (await page.evaluate(() => state())).user === 'eve');
+	await page.evaluate(() => issue('todo.create', { title: 'of before' }));
+	await until('it is done', () => eve.heard.size === 1);
+	await settled(eve, page);
+	await stored(page);
+	await connect(eve, false);
+	const [[, { input: { todo_id } }]] = eve.issued;
+	await page.evaluate((todo_id) => issue('todo.rename', { todo_id, title: 'of the north' }), todo_id);
+	await until('it is kept', async () => (await kept(page)).length === 1);
+	const [{ commandId: northern, tenant: north }] = await kept(page);
+	assert.match(north, /^v1\.tenant\./);
+	await close(eve, page);
+	await connect(eve, true);
+	eve.organization = 'south';
+	page = await open(eve);
+	// What she issues here is sent, and so the queue has passed the other one.
+	await until('the server names her', async () => (await page.evaluate(() => state())).user === 'eve');
+	await page.evaluate(() => issue('todo.create', { title: 'of the south' }));
+	await until('it is done', () => eve.heard.size === 2 && [...eve.heard.values()].every(([one]) => !TOLD.includes(one)));
+	await until('only the other is kept', async () => (await kept(page)).length === 1);
+	assert.deepEqual((await kept(page)).map(({ commandId, tenant }) => [commandId, tenant]), [[northern, north]]);
+	assert.equal(await stateOf(page, northern), 'unknown');
+	assert.doesNotMatch(JSON.stringify(await page.evaluate(() => canonical())), /of the north/);
+	await close(eve, page);
+	eve.organization = 'north';
+	page = await open(eve);
+	await settled(eve, page);
+	assert.match(JSON.stringify(await page.evaluate(() => canonical())), /of the north/);
+	await eve.context.close();
+	console.log('what was issued in one organization waits there for its user');
 
 	/* Anything, in any order. */
 

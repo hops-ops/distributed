@@ -3256,6 +3256,21 @@ test('other rights and a deployment leave a command in its organization, and it 
 	}
 });
 
+test('where a server names nobody, other rights may be those of somebody else', async () => {
+	for (const offline of [false, {}]) {
+		const world = new CommandWorld();
+		world.service.names = () => false;
+		const page = commandPage(world, { offline });
+		page.render('external');
+		await world.advance(SAVED);
+		world.service.role = 'owner';
+		page.issue('secret.write', ONE);
+		await world.advance(MINUTE);
+		assert.deepEqual([...page.outcomes.values()], ['REPLICA_COMMAND_SCOPE_INVALIDATED']);
+		assert.deepEqual([ran(world), commands(page).length], [[], 1]);
+	}
+});
+
 test('one that was refused is told of in its organization, and in no other', async () => {
 	const { world, page } = await north();
 	world.service.fails = () => 'FORBIDDEN';

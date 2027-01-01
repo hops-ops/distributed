@@ -55,10 +55,10 @@ export async function withOrigin(script) {
 	// The issuer.
 	const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
 	const base64 = (value) => Buffer.from(JSON.stringify(value)).toString('base64url');
-	const tokenOf = (sub, seconds = 3600) => {
+	const tokenOf = (sub, seconds = 3600, org_id = undefined) => {
 		const now = Math.floor(Date.now() / 1000);
 		const signed = `${base64({ alg: 'RS256', typ: 'JWT', kid: 'one' })}.${base64({
-			iss: issuer, aud: 'offline', sub, iat: now - 100, exp: now + seconds, groups: ['user']
+			iss: issuer, aud: 'offline', sub, iat: now - 100, exp: now + seconds, groups: ['user'], org_id
 		})}`;
 		return `${signed}.${createSign('RSA-SHA256').update(signed).sign(privateKey, 'base64url')}`;
 	};
