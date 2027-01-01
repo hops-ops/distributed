@@ -534,13 +534,17 @@ async fn ticks_are_a_debounce_apart_or_more() {
     let read = Compiled::new(forms().remove(0)).await;
     let (queue, read) = (read.registry().queue, read.answers(Duration::ZERO));
     let mut last = queue.tick(&read, queue.opened);
+    let mut distances = BTreeSet::new();
     for _ in 0..10_000 {
         let next = queue.tick(&read, last);
         assert!((DEBOUNCE..=DEBOUNCE + SPREAD * 2).contains(&(next - last)));
         // It is the next one until it has come.
         assert_eq!(queue.tick(&read, next - Duration::from_nanos(1)), next);
+        distances.insert(next - last);
         last = next;
     }
+    // Who knows the last one does not know the next.
+    assert!(distances.len() > 9_000);
 }
 
 /// How long before Ann's commit the other one is. The end of
