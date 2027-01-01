@@ -18,7 +18,14 @@ import { random as randomFrom } from './fixtures/cache-engine-random.mjs';
 import { FakeScheduler, flush } from './fixtures/game-harness.mjs';
 import { liveFrame } from './fixtures/offline-client.mjs';
 import { World } from './fixtures/offline-world.mjs';
-import { scripted, Todos, wireFrame } from './fixtures/replica-todos.mjs';
+import {
+	commandArtifact,
+	commandRuntime,
+	eventualResponse,
+	projectionObservation
+} from './fixtures/replica-commands.mjs';
+import { Ascending, listed, listFrame, SCOPE, writeTodo } from './fixtures/replica-lists.mjs';
+import { scripted, Todo, Todos, wireFrame } from './fixtures/replica-todos.mjs';
 import { add, edit, remove, sharedLists } from './fixtures/shared-lists.mjs';
 
 const SECOND = 1_000;
@@ -1449,6 +1456,58 @@ test('such an answer may have other rows, of a table that no position tells of',
 		await page.scheduler.advance(SECOND);
 		right(page, 'titles');
 	}
+});
+
+test('and so may one at the position of the last, with what another query has written since', async () => {
+	const reads = () => ['todos'];
+	const page = sharedLists({
+		titles: { ...QUERIES.titles, reads },
+		states: { ...QUERIES.states, reads }
+	});
+	page.rows = rows('1', '2');
+	page.show('titles', false);
+	page.show('states', false);
+	await page.scheduler.advance(SECOND);
+	for (const [name, ...ids] of [['states', '1', '2', '3'], ['titles', '1', '2']]) {
+		page.rows = rows(...ids);
+		void page.watches[name].refresh();
+		await page.scheduler.advance(SECOND);
+		right(page, 'titles', 'states');
+	}
+});
+
+test('a row that a command made stays, if it is in an answer that is left to a stream', async () => {
+	const { replica, subscriptions } = scripted();
+	const live = replica.watch(Ascending, {}, { live: true });
+	live.subscribe(() => undefined);
+	await flush();
+	const [{ observer }] = subscriptions;
+	observer.next(listFrame(Ascending, { position: '1', ids: ['todo-1'], live: true }));
+	const { run, runtime } = commandRuntime(replica, commandArtifact({ model: Todo }), (request) =>
+		eventualResponse(request, SCOPE, { model: Todo })
+	);
+	const receipt = await run({ id: 'todo-2', title: 'posted' });
+	const observations = [projectionObservation(receipt.metadata, Todo)];
+	writeTodo(replica, { position: '2', observations });
+	await receipt.projected;
+	assert.deepEqual(listed(replica, Ascending), ['todo-1', 'todo-2']);
+	const all = { position: '2', ids: ['todo-1', 'todo-2'], observations };
+	const answer = listFrame(Ascending, all);
+	const { distributed } = answer.extensions;
+	distributed.operation = 'query:other';
+	distributed.snapshot.scopeToken = 'snapshot:other';
+	distributed.snapshot.indexes[0].scopeToken = 'index:other';
+	const other = {
+		...Ascending,
+		id: 'query:other',
+		protocol: { ...Ascending.protocol, operation: 'query:other' }
+	};
+	replica.writeResult(other, {}, answer, 'network');
+	assert.deepEqual(listed(replica, Ascending), ['todo-1', 'todo-2']);
+	observer.next(listFrame(Ascending, { ...all, live: true }));
+	assert.deepEqual(listed(replica, Ascending), ['todo-1', 'todo-2']);
+	live.destroy();
+	runtime.dispose();
 });
 
 test('a stream with positions is heard after a frame that was none', async () => {
