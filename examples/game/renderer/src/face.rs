@@ -308,6 +308,11 @@ impl Face {
     /// `who` is from 0 to TAU and makes one face not do the same as the next one. Nobody who
     /// is `down` does anything but lie there.
     pub fn advance(&mut self, dt: f64, who: f64, down: f64, still: bool) {
+        // Once in 2 to 6 seconds. Nobody begins with a blink.
+        let wait = -4. - 2. * drift(2.3 * self.blinks + who);
+        if self.clock == 0. {
+            self.lid = wait;
+        }
         self.clock += dt;
         let t = self.clock + 7. * who;
         for (level, mood) in self.moods.iter_mut().zip(Mood::ALL) {
@@ -331,15 +336,11 @@ impl Face {
         if !still {
             let [fall, rise] = BLINK;
             self.blink = smooth(self.lid / fall) * smooth((fall + rise - self.lid) / rise);
-            self.lid += dt
-                * if self.talks() && self.lid < 0. {
-                    1.6
-                } else {
-                    1.
-                };
+            // They come more often while talking.
+            let hurry = self.talks() && self.lid < 0.;
+            self.lid += if hurry { 1.6 * dt } else { dt };
             if self.lid > fall + rise {
-                // Once in 2 to 6 seconds, and more often while talking.
-                self.lid = -4. - 2. * drift(2.3 * self.blinks + who);
+                self.lid = wait;
                 self.blinks += 1.;
             }
         }
@@ -508,8 +509,9 @@ mod tests {
             let mut face = Face::default();
             face.feel(mood, 1., 60.);
             let mut shut = 0;
-            for _ in 0..60 * 20 {
+            for frame in 0..60 * 20 {
                 face.advance(1. / 60., 1., 0., false);
+                assert!(frame > 90 || face.blink == 0., "{mood:?} begins with one");
                 if face.blink > 0.98 {
                     shut += 1;
                     let [upper, lower] = lids(&face.weights);
