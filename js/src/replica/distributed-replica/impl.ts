@@ -27,18 +27,22 @@ import { GraphqlHttpError } from '../../request.js';
 import {
 	replicaCommandAuthority,
 	replicaCommandAwaitsFetch,
+	replicaCommandCaller,
 	replicaCommandDirectProjection,
 	replicaCommandFreshness,
 	replicaCommandIndexMaintenance,
 	replicaCommandLayerHeld,
 	replicaCommandProjectionDelta,
+	replicaCommandQueue,
 	replicaCommandReadRecord,
 	replicaResultObservation
 } from '../command-runtime/symbols.js';
 import type {
 	ReplicaCommandAuthorityRegistration,
 	ReplicaCommandAuthoritySnapshot,
+	ReplicaCommandCaller,
 	ReplicaCommandDirectProjection,
+	ReplicaCommandQueue,
 	ReplicaCommandSurfaceContract,
 	ReplicaResultObservationRegistration
 } from '../command-runtime/types.js';
@@ -187,6 +191,7 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 	>();
 	#offline: ReplicaOfflineObserver | undefined;
 	readonly #offlineTurns = new Map<string, ReplicaOfflineTurn>();
+	#commandCaller: ReplicaCommandCaller | undefined;
 	/** The list rules, once something that can start a layer brought them. */
 	#indexMaintenance: ReplicaIndexMaintenanceRegistry | undefined;
 	readonly #indexPlanRegistrations = new Map<
@@ -378,6 +383,15 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 		return this.#engine.optimisticLayerState(commandId) !== undefined;
 	}
 
+	get [replicaCommandQueue](): ReplicaCommandQueue | undefined {
+		return this.#offline?.commands;
+	}
+
+	[replicaCommandCaller](caller: ReplicaCommandCaller): void {
+		this.#commandCaller = caller;
+		this.#offline?.callable();
+	}
+
 	[replicaResultObservation](
 		observer: (envelope: ReplicaResultEnvelope<unknown>) => void
 	): ReplicaResultObservationRegistration {
@@ -412,6 +426,9 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 				}
 			},
 			reconnect: () => this.#live.reconnect(),
+			lend: (lent) => this.#authority.lend(lent),
+			trustedPresets: () => this.#authority.trustedPresets,
+			caller: () => this.#commandCaller,
 			onAnswer: (answered) => this.#live.onAnswer(answered)
 		};
 	};
@@ -1468,17 +1485,13 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 		});
 	}
 
-	/**
-	 * Package-private live fields for pure-reduce optimism. Of a stored copy on
-	 * the screen it knows nothing, as before any first answer.
-	 * @internal
-	 */
+	/** Package-private live fields for pure-reduce optimism. @internal */
 	[replicaCommandReadRecord](
 		model: ReplicaModelArtifact,
 		identity: ReplicaIdentity
 	): Readonly<Record<string, ReplicaValue>> | undefined {
 		const key = replicaRecordKey(model, identity);
-		return this.#engine.readPredicted((reader) => {
+		return this.#engine.read((reader) => {
 			const record = reader.record(key);
 			if (!record) return undefined;
 			return Object.freeze({ ...record.fields });

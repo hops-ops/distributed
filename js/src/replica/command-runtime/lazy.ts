@@ -3,7 +3,7 @@ import { sameScope } from '../distributed-replica/hydration.js';
 import { SHA256 } from './constants.js';
 import { ReplicaCommandRuntimeError } from './errors.js';
 import { defineBoundCommand, freezeCommandTree } from './lib/binding.js';
-import { sendCommand } from './lib/sent.js';
+import { commandCaller, sendCommand, type SendCommands } from './lib/sent.js';
 import {
 	commandStatusArtifact,
 	commandSurfaceContract,
@@ -15,7 +15,11 @@ import {
 	linkAbortSignals,
 	sameSurface
 } from './lib/util.js';
-import { replicaCommandAuthority } from './symbols.js';
+import {
+	replicaCommandAuthority,
+	replicaCommandCaller,
+	replicaCommandQueue
+} from './symbols.js';
 import type { ReplicaResultEnvelope } from '../types.js';
 import type { ReplicaCommandInputDefault } from '../commands/types.js';
 import type {
@@ -96,6 +100,7 @@ export function createLazyReplicaCommandRuntime<
 		)
 	);
 	const commands = Object.create(null) as Record<string, unknown>;
+	const sends: SendCommands = new Map();
 	if (Object.keys(hashes).length === 0)
 		throw new TypeError('lazy command inventory must not be empty');
 	for (const [name, descriptor] of Object.entries(hashes)) {
@@ -128,8 +133,10 @@ export function createLazyReplicaCommandRuntime<
 				descriptor.hasInput,
 				input,
 				callOptions,
+				replica[replicaCommandQueue],
 				(sent, options) => invoke(name, sent, options)
 			);
+		sends.set(name, { hasInput: descriptor.hasInput, send });
 		defineBoundCommand(
 			commands,
 			name,
@@ -332,6 +339,8 @@ export function createLazyReplicaCommandRuntime<
 			signals.dispose();
 		}
 	}
+
+	replica[replicaCommandCaller]?.(commandCaller(sends, preload));
 
 	return Object.freeze({
 		commands: commands as ReplicaBoundCommands<TEntries>,

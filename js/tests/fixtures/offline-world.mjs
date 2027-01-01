@@ -69,6 +69,26 @@ const list = (field, table, selection, args) => ({
 	selection
 });
 
+const literal = (value) => ({ kind: 'literal', value });
+const column = (field) => ({ field, scalar: 'String', codec: 'string', nullable: false });
+const kept = ({ arguments: where = {}, ...rules } = {}) => {
+	const selection = normalized('Todo', [scalar('id'), scalar('title'), scalar('done')]);
+	const order_by = literal([{ id: 'asc' }]);
+	return {
+		...list('todos', 'todos', selection, { order_by, ...where }),
+		coverage: { kind: 'complete' },
+		order: { input: order_by, fields: [column('id')], tieBreakers: [column('id')] },
+		pagination: {
+			kind: 'complete',
+			insert: 'local',
+			delete: 'local',
+			reorder: 'local',
+			stableUpdate: 'local'
+		},
+		...rules
+	};
+};
+
 const ROOTS = {
 	/** Shares its list with `states`, `notes` and `private`. */
 	all: () => list('todos', 'todos', normalized('Todo', [scalar('id'), scalar('title')])),
@@ -79,6 +99,18 @@ const ROOTS = {
 		list('todos', 'todos', normalized('Todo', [scalar('id'), scalar('title'), scalar('done')]), {
 			where: { kind: 'literal', value: { done: 'no' } },
 			...(number && { limit: { kind: 'literal', value: number } })
+		}),
+	/** Two lists that the client keeps up to date itself: what a command predicts shows. */
+	board: () => kept(),
+	undone: () =>
+		kept({
+			arguments: { where: literal({ done: { _eq: 'no' } }) },
+			filter: {
+				input: literal({ done: { _eq: 'no' } }),
+				fields: [{ ...column('done'), operators: ['_eq'] }],
+				relationships: [],
+				rowPolicy: { kind: 'unrestricted' }
+			}
 		}),
 	/** A nested list and a nested row that may be absent. */
 	notes: () =>
@@ -174,6 +206,8 @@ export function artifact(query, schema) {
 export class Service {
 	schema = 'schema-1';
 	role = 'member';
+	/** Rows come in the order of their ids, and not as they were created. */
+	sorted = false;
 	/** Whether the server that answers is one that names the user. */
 	names = () => true;
 	#users = new Map();
@@ -237,7 +271,9 @@ export class Service {
 		const rows = this.rows(user);
 		const records = [];
 		const live = (table, matches = () => true) =>
-			[...rows[table].values()].filter((row) => row.live && matches(row));
+			[...rows[table].values()]
+				.filter((row) => row.live && matches(row))
+				.sort(this.sorted ? (one, other) => (one.id < other.id ? -1 : 1) : () => 0);
 		const expose = (table, model, row, path, fields) => {
 			records.push({
 				path,
@@ -274,6 +310,8 @@ export class Service {
 			all: () => ({ todos: todos(all, ['id', 'title']) }),
 			states: () => ({ todos: todos(all, ['id', 'title', 'done']) }),
 			open: () => ({ todos: todos((row) => row.done === 'no', ['id', 'title', 'done']) }),
+			board: () => data.states(),
+			undone: () => data.open(),
 			notes: () => ({
 				todos: todos(all, ['id', 'title'], (todo, path) => ({
 					notes: nested('notes', 'Note', todo, [...path, 'notes']),
@@ -303,7 +341,7 @@ export class Service {
 	answer(user, query) {
 		const { data, records } = this.resolve(user, query);
 		const position = String(this.rows(user).version);
-		const projection = `projector:${/^(open|count|external)/.test(query) ? query : 'lists'}`;
+		const projection = `projector:${/^(open|count|external|board|undone)/.test(query) ? query : 'lists'}`;
 		return {
 			data,
 			extensions: {

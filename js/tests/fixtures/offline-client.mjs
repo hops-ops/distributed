@@ -15,7 +15,7 @@ export const redirect = (location, status = 302) =>
 	new Response(null, { status, headers: { location } });
 
 /**
- * `answer(query)` answers a request, if it is not the service that does, and
+ * `answer(query, body)` answers a request, if it is not the service that does, and
  * `begins(push, query)` has a stream begin with its first frame, now or later. A
  * redirect is followed as a browser does, to the service or elsewhere. Without
  * `differences` the server is one that sends complete frames only. A socket that
@@ -29,10 +29,12 @@ export function clientPage(
 		begins = (push) => push(),
 		differences = false,
 		session = { getAuth: () => ({}) },
-		random = () => 0
+		random = () => 0,
+		createCommands,
+		missing
 	} = {}
 ) {
-	const page = world.open({ offline: false });
+	const page = world.open({ offline: false, missing });
 	const { setTimeout, clearTimeout } = page.tab;
 	const sockets = [];
 	class CookieSocket {
@@ -82,11 +84,12 @@ export function clientPage(
 		onAuthError: () => undefined,
 		session,
 		fetch: bounded(async (_, { body, redirect: mode }) => {
-			const query = named(JSON.parse(body).query);
+			const asked = JSON.parse(body);
+			const query = named(asked.query);
 			page.requests.push(query);
 			await macrotask();
 			if (!world.online) throw new TypeError('Failed to fetch');
-			const own = await answer?.(query);
+			const own = await answer?.(query, asked);
 			const location = own?.headers?.get('location');
 			if (location && mode === 'manual') {
 				// All that a browser tells of it.
@@ -101,6 +104,7 @@ export function clientPage(
 			return Response.json(world.service.answer(world.session, query));
 		}),
 		webSocket: CookieSocket,
+		...(createCommands === undefined ? {} : { createCommands }),
 		replica: {
 			scheduler: { now: () => world.profile.clock.now(), setTimeout, clearTimeout },
 			random

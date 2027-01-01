@@ -521,7 +521,7 @@ test('signing out deletes the copy of a later version, which this one cannot ope
 
 test('a refusal does not, for nobody can say whose that copy is', async () => {
 	const { world } = await visited();
-	const holder = world.profile.tab().indexedDB.open(DATABASE, 1);
+	const holder = world.profile.tab().indexedDB.open(DATABASE, 2);
 	await world.settle();
 	world.profile.tab().indexedDB.open(DATABASE, 99);
 	await world.settle();

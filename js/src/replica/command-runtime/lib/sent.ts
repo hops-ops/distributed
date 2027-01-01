@@ -2,12 +2,46 @@ import { isPlainRecord } from '../../../lib/is-plain-record.js';
 import { createReplicaCommandId } from '../../command-id.js';
 import { generateDefault } from '../../commands/clone.js';
 import type { ReplicaCommandInputDefault } from '../../commands/types.js';
-import type { ReplicaCommandCall, ReplicaCommandCallOptions } from '../types.js';
+import { ReplicaCommandContractError } from '../../commands/errors.js';
+import type {
+	ReplicaCommandCall,
+	ReplicaCommandCallOptions,
+	ReplicaCommandCaller,
+	ReplicaCommandQueue
+} from '../types.js';
+
+/** The bound commands of a runtime, by name. */
+export type SendCommands = Map<
+	string,
+	Readonly<{
+		hasInput: boolean;
+		send(
+			input: unknown,
+			callOptions: ReplicaCommandCallOptions<unknown>
+		): ReplicaCommandCall<unknown, unknown>;
+	}>
+>;
+
+export function commandCaller(
+	commands: SendCommands,
+	preload: () => Promise<void>
+): ReplicaCommandCaller {
+	return Object.freeze({
+		async call(name: string, input: unknown, commandId: string) {
+			const command = commands.get(name);
+			if (command === undefined || command.hasInput !== (input !== undefined)) {
+				throw new ReplicaCommandContractError('REPLICA_COMMAND_INPUT_INVALID', name);
+			}
+			return command.send(input, { commandId });
+		},
+		preload
+	});
+}
 
 /**
  * Start one command call: fix its command id and generate its declared
  * input defaults now, so the caller holds both synchronously, then dispatch
- * with exactly those values.
+ * with exactly those values, or have the offline store do so in time.
  *
  * Only absent top-level defaults are generated here; the dispatch validates
  * the whole input as before and rejects the returned promise when it is
@@ -18,6 +52,7 @@ export function sendCommand(
 	hasInput: boolean,
 	input: unknown,
 	callOptions: ReplicaCommandCallOptions<unknown>,
+	queue: ReplicaCommandQueue | undefined,
 	dispatch: (
 		input: unknown,
 		callOptions: ReplicaCommandCallOptions<unknown>
@@ -38,7 +73,11 @@ export function sendCommand(
 			})
 		) as ReplicaCommandCall<unknown, unknown>;
 	}
-	const promise = dispatch(sentInput, { ...callOptions, commandId });
+	const options = { ...callOptions, commandId };
+	const promise =
+		queue === undefined
+			? dispatch(sentInput, options)
+			: queue.issue(options, sentInput, (input) => dispatch(input, options));
 	return Object.freeze(
 		Object.assign(promise, { commandId, input: sentInput })
 	) as ReplicaCommandCall<unknown, unknown>;

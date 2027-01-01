@@ -30,11 +30,13 @@ import type { ReplicaPureFunction } from '../projection-delta/types.js';
 import {
 	replicaCommandAuthority,
 	replicaCommandAwaitsFetch,
+	replicaCommandCaller,
 	replicaCommandFreshness,
 	replicaCommandIndexMaintenance,
 	replicaCommandDirectProjection,
 	replicaCommandLayerHeld,
 	replicaCommandProjectionDelta,
+	replicaCommandQueue,
 	replicaCommandReadRecord,
 	replicaResultObservation
 } from './symbols.js';
@@ -100,7 +102,52 @@ export type ReplicaCommandAuthorityHost = DistributedReplica & {
 		plan: import('../types.js').ReplicaRevalidationPlan
 	) => boolean;
 	readonly [replicaCommandLayerHeld]?: (commandId: string) => boolean;
+	readonly [replicaCommandCaller]?: (caller: ReplicaCommandCaller) => void;
+	readonly [replicaCommandQueue]?: ReplicaCommandQueue | undefined;
 };
+
+/** Issues a command by its name, as the application did before the page was loaded again. */
+export type ReplicaCommandCaller = Readonly<{
+	/** Rejects with `REPLICA_COMMAND_INPUT_INVALID` if there is no such command any more. */
+	call(name: string, input: unknown, commandId: string): Promise<unknown>;
+	preload(): Promise<void>;
+}>;
+
+/** How one prepared command is sent, when its turn has come. */
+export type ReplicaCommandSend = Readonly<{
+	/** What it was prepared under. */
+	scope: ReplicaAuthoritativeScope;
+	/** Resolves once what was dispatched before for the same rows has settled. */
+	ready: Promise<void>;
+	dispatch: ReplicaCommandTransport['dispatch'];
+	/** The answer to a generated status read for this command. */
+	status(): Promise<ReplicaCommandTransportResult>;
+	assertDispatchOpen(): void;
+	updateRequired(): void;
+}>;
+
+/** What the offline store does with the commands that are issued while it is open. */
+export type ReplicaCommandQueue = Readonly<{
+	/**
+	 * Settles as `run` does. But while a command is kept, and its preparation ends
+	 * because the authority for it does, it is run again in time, with the input
+	 * that was kept.
+	 */
+	issue<T>(
+		options: Readonly<{ commandId: string; signal?: AbortSignal }>,
+		input: unknown,
+		run: (input: unknown) => Promise<T>
+	): Promise<T>;
+	/**
+	 * Keep a prepared command, whose prediction is shown. What this returns sends it
+	 * in its turn, and answers only with what settles it. `undefined`: it is not one
+	 * to keep.
+	 */
+	keep(
+		prepared: ReplicaPreparedCommand<unknown, unknown>,
+		send: ReplicaCommandSend
+	): ReplicaCommandTransport['dispatch'] | undefined;
+}>;
 
 export type ReplicaCommandTransportRequest = Readonly<{
 	operation: 'mutation';

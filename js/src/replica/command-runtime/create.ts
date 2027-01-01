@@ -53,14 +53,16 @@ import {
 	requireCommandRejectionEnvelope
 } from './lib/transport.js';
 import { defineBoundCommand, freezeCommandTree } from './lib/binding.js';
-import { sendCommand } from './lib/sent.js';
+import { commandCaller, sendCommand, type SendCommands } from './lib/sent.js';
 import { requireStatusEnvelope, validateStatusProgression } from './lib/status.js';
 import { ReplicaCommandRuntimeError } from './errors.js';
 import {
 	replicaCommandAuthority,
+	replicaCommandCaller,
 	replicaCommandFreshness,
 	replicaCommandIndexMaintenance,
 	replicaCommandProjectionDelta,
+	replicaCommandQueue,
 	replicaCommandReadRecord,
 	replicaResultObservation,
 	replicaCommandAwaitsFetch,
@@ -1370,9 +1372,18 @@ export function createReplicaCommandRuntime<
 		let result: ReplicaCommandTransportResult;
 		let attempts = 0;
 		try {
-			await dispatchReservation.wait;
+			const keptDispatch = replica[replicaCommandQueue]?.keep(prepared, {
+				scope: authority.scope,
+				ready: dispatchReservation.wait,
+				dispatch: (sent, onWire) => transport.dispatch(sent, onWire),
+				status: async () => (await fetchStatus(prepared.commandId, authority)).result,
+				assertDispatchOpen,
+				updateRequired: () => options.lifecycle?.updateRequired?.()
+			});
+			// A kept one waits on the disk, in the order of issue.
+			if (keptDispatch === undefined) await dispatchReservation.wait;
 			result = await dispatchPrepared(
-				transport,
+				keptDispatch === undefined ? transport : { dispatch: keptDispatch },
 				request,
 				transportRetries,
 				assertDispatchOpen,
@@ -1731,6 +1742,7 @@ export function createReplicaCommandRuntime<
 		string,
 		unknown
 	>;
+	const sends: SendCommands = new Map();
 	for (const { key, artifact } of inventory) {
 		const defaults = artifact.inputDefaults?.defaults;
 		const send = (
@@ -1742,8 +1754,10 @@ export function createReplicaCommandRuntime<
 				artifact.input.kind !== 'none',
 				input,
 				callOptions,
+				replica[replicaCommandQueue],
 				(sent, options) => invoke(artifact, sent, options)
 			);
+		sends.set(artifact.name, { hasInput: artifact.input.kind !== 'none', send });
 		defineBoundCommand(
 			commands,
 			key,
@@ -1757,6 +1771,7 @@ export function createReplicaCommandRuntime<
 		);
 	}
 	freezeCommandTree(commands);
+	replica[replicaCommandCaller]?.(commandCaller(sends, async () => undefined));
 
 	const observeResult = (envelope: ReplicaResultEnvelope<unknown>): void => {
 		if (disposed) return;

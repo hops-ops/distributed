@@ -1,6 +1,6 @@
 import { backoffDelay } from '../lib/backoff.js';
 import { reportUnhandledError } from '../lib/report.js';
-import { LIVE_FAILURE_RETRY_JITTER } from '../replica/distributed-replica/constants.js';
+import { ReplicaCommandRuntimeError } from '../replica/command-runtime/errors.js';
 import { refused } from '../replica/distributed-replica/helpers.js';
 import { reachableConfirmedState, sameScope } from '../replica/distributed-replica/hydration.js';
 import type { RenderedOperation } from '../replica/distributed-replica/types.js';
@@ -8,17 +8,20 @@ import { materializeReplicaOperation } from '../replica/materialize.js';
 import {
 	replicaOffline,
 	type ReplicaOfflineHost,
+	type ReplicaOfflineObserver,
 	type ReplicaOfflineTurn as Turn
 } from '../replica/offline-hook.js';
 import { runtimeRoot, type RuntimeObjectSelection } from '../replica/selection.js';
 import type { DistributedReplica, ReplicaAuthoritativeScope } from '../replica/types.js';
 import { GraphqlNetworkError } from '../request.js';
+import { ASK_AGAIN, CommandQueue } from './commands.js';
 import {
 	OfflineDatabase,
 	randomName,
 	sameEpoch,
 	sameOwner,
 	type OfflineBrowser,
+	type KeptCommand,
 	type OfflineHead,
 	type OfflineOwner,
 	type StoredQuery
@@ -34,8 +37,6 @@ const SAVE_DELAY_MS = 50;
 const SAVE_EVERY_MS = 500;
 /** How often lifetimes are looked at: timers stand still while a device sleeps. */
 const CHECK_EVERY_MS = 60_000;
-/** When the store asks for a query that has no answer that counts. */
-const ASK_AGAIN = { baseMs: 2_000, maxMs: 60_000, jitter: LIVE_FAILURE_RETRY_JITTER };
 /**
  * How long a turn stays that came while the page did not show its query. After that a
  * schedule that begins anew asks no more often in all than one that had gone on.
@@ -90,8 +91,8 @@ type Watched = {
  *
  * The copy never enters the replica. It is shown under the server's rows
  * (`graph.ts`), each field and list of it marked stale, while `replica.scope`
- * stays what the server said. So commands wait for the server, and nothing of
- * the copy is compared, dehydrated, saved again or sent.
+ * stays what the server said, so nothing of the copy is compared, dehydrated or
+ * saved again. Commands are kept beside it (`commands.ts`), and predicted over it.
  */
 export class OfflineStore implements OfflineCopy {
 	readonly #replica: DistributedReplica;
@@ -106,6 +107,11 @@ export class OfflineStore implements OfflineCopy {
 
 	/** The credential changed, and no server has said yet whose it is now. */
 	#nobody = false;
+	/** A request found no network, and nothing was answered since. */
+	#offline = false;
+	/** Commands are prepared under what the copy says of this user (`#lend`). */
+	#lent = false;
+	#commands: CommandQueue | undefined;
 	#closed = false;
 
 	#seen: Seen | undefined;
@@ -164,14 +170,19 @@ export class OfflineStore implements OfflineCopy {
 			this.#close('no-user');
 			return;
 		}
+		const opened = new Promise<void>((resolve) => {
+			const waiting = browser.setTimeout(resolve, OPENING_MS);
+			this.#opened = () => {
+				browser.clearTimeout(waiting);
+				resolve();
+			};
+		});
+		const commands = this.#queue(opened);
+		this.#commands = commands;
 		this.#host = host({
-			opened: new Promise((resolve) => {
-				const waiting = browser.setTimeout(resolve, OPENING_MS);
-				this.#opened = () => {
-					browser.clearTimeout(waiting);
-					resolve();
-				};
-			}),
+			opened,
+			commands,
+			callable: () => this.#callable(),
 			asked: (): Asked => ({ seen: this.#seen, at: this.#browser.Date.now() }),
 			rendered: (key, operation) => this.#rendered(key, operation),
 			released: (key) => this.#released(key),
@@ -210,6 +221,49 @@ export class OfflineStore implements OfflineCopy {
 		for (const [key, operation] of this.#host.rendered) this.#rendered(key, operation);
 		// What was lost before there was a store is sent once more too.
 		this.#host.ask();
+		this.#callable();
+	}
+
+	/** The code of the commands has to be there before the network is gone. */
+	#callable(): void {
+		if (this.#closed) return;
+		this.#host.caller()?.preload().catch(() => undefined);
+		this.#commands!.prepare();
+	}
+
+	#queue(opened: Promise<void>): CommandQueue {
+		const user = this.#options.user!;
+		const replica = this.#replica;
+		return new CommandQueue({
+			browser: this.#browser,
+			name: this.#name,
+			opened,
+			random: () => this.#host.random(),
+			isOpen: () => this.#seen !== undefined,
+			keeps: (tables) => {
+				const listed = tables.length > 0 && tables.every((table) => this.#models.includes(table));
+				if (!listed && this.#lent) {
+					throw new ReplicaCommandRuntimeError('REPLICA_COMMAND_AUTHORITY_UNAVAILABLE');
+				}
+				return listed && this.#authorized;
+			},
+			named: () => replica.scope?.user === user,
+			authorized: () => this.#host.caller() !== undefined && this.#authorized,
+			caller: () => this.#host.caller(),
+			outdated: () => replica.invalidateAuthorization(),
+			refetch: (plan) => void replica.revalidate(plan).catch(() => undefined),
+			keep: (command) =>
+				this.#ask((database, head) => database.keep(head, { ...command, user })),
+			take: (sends) => this.#ask((database, head) => database.commands(head, user, sends)),
+			settle: (commandId, how) =>
+				this.#ask((database) => database.settle(user, commandId, how)),
+			tell: (message) => this.#channel?.postMessage(message)
+		});
+	}
+
+	/** The server has named this user to this page, or, while it cannot be reached, once. */
+	get #authorized(): boolean {
+		return !this.#nobody && (this.#lent || this.#replica.scope?.user === this.#options.user);
 	}
 
 	get(): OfflineState {
@@ -226,8 +280,31 @@ export class OfflineStore implements OfflineCopy {
 	}
 
 	async signOut(): Promise<void> {
+		const waiting = this.#commands?.close() ?? new Map<string, (error: unknown) => void>();
 		this.#close('signed-out');
-		if (supported(this.#browser)) await this.#erase();
+		let deleted: readonly KeptCommand[] = [];
+		try {
+			if (supported(this.#browser)) deleted = await this.#erase(this.#options.user, false);
+		} finally {
+			for (const { commandId, sent, refused } of deleted) {
+				// What was refused was told of.
+				if (refused !== undefined) continue;
+				const error = new ReplicaCommandRuntimeError(
+					sent ? 'REPLICA_COMMAND_TRANSPORT_AMBIGUOUS' : 'REPLICA_COMMAND_ABORTED',
+					{ commandId, cause: new Error('the user signed out') }
+				);
+				(waiting.get(commandId) ?? reportUnhandledError)(error);
+				waiting.delete(commandId);
+			}
+			this.#abandon(waiting);
+		}
+	}
+
+	/** These commands stay on the disk, and nobody here hears of them any more. */
+	#abandon(waiting: ReadonlyMap<string, (error: unknown) => void>): void {
+		for (const [commandId, reject] of waiting) {
+			reject(new ReplicaCommandRuntimeError('REPLICA_COMMAND_OUTCOME_PENDING', { commandId }));
+		}
 	}
 
 	destroy(): void {
@@ -245,7 +322,10 @@ export class OfflineStore implements OfflineCopy {
 		this.#database = database;
 		if (this.#closed) return;
 		this.#channel = new this.#browser.BroadcastChannel(this.#name);
-		this.#channel.onmessage = this.#look;
+		this.#channel.onmessage = ({ data }: MessageEvent) => {
+			if (data === 'look') this.#look();
+			else this.#commands!.heard(data);
+		};
 		await this.#see(database);
 		this.#opened();
 		this.#update({ status: 'on' });
@@ -308,7 +388,10 @@ export class OfflineStore implements OfflineCopy {
 	 * somebody else than the application says, the copy becomes theirs, empty,
 	 * and this page has none.
 	 */
-	#scoped(scope: ReplicaAuthoritativeScope, asked: Asked | undefined): void {
+	#scoped(
+		scope: Parameters<ReplicaOfflineObserver['scoped']>[0],
+		asked: Asked | undefined
+	): void {
 		if (this.#closed) return;
 		const { user } = scope;
 		const counts = asked?.seen !== undefined && asked.seen === this.#seen;
@@ -316,7 +399,9 @@ export class OfflineStore implements OfflineCopy {
 		else if (counts) this.#source = { kind: 'answer', at: asked.at };
 		else this.#source = { kind: 'early' };
 		if (user !== undefined && user !== this.#options.user) {
-			if (this.#source.kind === 'answer') this.#write(this.#owner(user, scope), []);
+			if (this.#source.kind === 'answer') {
+				this.#write(this.#owner(user, scope, scope.trustedPresets), []);
+			}
 			return this.#close('user-mismatch');
 		}
 		if (this.#tainted) {
@@ -348,6 +433,7 @@ export class OfflineStore implements OfflineCopy {
 		if (this.#closed && key !== undefined && !live) this.#turns.delete(key);
 		const { scope } = this.#replica;
 		if (this.#closed || source === undefined || scope === undefined) return;
+		this.#lent = false;
 		const watched = key === undefined ? undefined : this.#watched.get(key);
 		if (watched !== undefined) {
 			watched.withdrawn = false;
@@ -364,6 +450,7 @@ export class OfflineStore implements OfflineCopy {
 		if (source.kind === 'answer') {
 			this.#nobody = false;
 			this.#write(this.#owner(this.#options.user!, scope), []);
+			this.#commands!.prepare();
 		}
 		this.#update({ unconfirmed: false });
 		this.#saveSoon();
@@ -376,6 +463,7 @@ export class OfflineStore implements OfflineCopy {
 	 */
 	#reached(): void {
 		if (this.#closed) return;
+		this.#offline = false;
 		for (const watched of this.#watched.values()) watched.lost = 0;
 		for (const turn of this.#turns.values()) turn.lost = false;
 		for (const key of this.#copy.keys()) this.#watched.get(key)!.withdrawn = true;
@@ -392,11 +480,13 @@ export class OfflineStore implements OfflineCopy {
 		if (this.#closed) return;
 		this.#askLater(key, true);
 		const watched = this.#watched.get(key);
-		if (watched === undefined) return;
-		watched.asked = false;
+		if (watched !== undefined) watched.asked = false;
 		if (!(error instanceof GraphqlNetworkError) || this.#leaving !== undefined) return;
-		watched.lost += 1;
-		this.#turns.get(key)!.lost = watched.lost > Number(watched.withdrawn);
+		this.#offline = true;
+		if (watched !== undefined) {
+			watched.lost += 1;
+			this.#turns.get(key)!.lost = watched.lost > Number(watched.withdrawn);
+		}
 		this.#fill();
 	}
 
@@ -410,12 +500,14 @@ export class OfflineStore implements OfflineCopy {
 		if (!refused(error)) return;
 		this.#close('refused');
 		// A failure is in the state.
-		this.#erase(this.#options.user!).catch(() => undefined);
+		this.#erase(this.#options.user, true).catch(() => undefined);
 	}
 
 	/** Until a server answers, nobody knows whose the new credential is. */
 	#purged(): void {
 		this.#nobody = true;
+		this.#lent = false;
+		this.#commands!.restart();
 		// To another session these are other questions.
 		const turns = [...this.#turns];
 		this.#turns.clear();
@@ -427,17 +519,23 @@ export class OfflineStore implements OfflineCopy {
 	#forget(): void {
 		this.#answers.clear();
 		this.#drop();
+		this.#commands!.doubt();
 	}
 
 	/* What is on the disk. */
 
-	#owner(user: string, scope: ReplicaAuthoritativeScope): OfflineOwner {
+	#owner(
+		user: string,
+		scope: ReplicaAuthoritativeScope,
+		trustedPresets = this.#host.trustedPresets()
+	): OfflineOwner {
 		// Of an answer only what makes the scope, and not its rows.
 		const { protocolVersion, schemaHash, authorizationGeneration, cacheScope } = scope;
 		return {
 			user,
 			models: this.#models,
-			scope: { protocolVersion, schemaHash, authorizationGeneration, cacheScope }
+			scope: { protocolVersion, schemaHash, authorizationGeneration, cacheScope },
+			trustedPresets
 		};
 	}
 
@@ -450,19 +548,23 @@ export class OfflineStore implements OfflineCopy {
 	 * there is when it is sent, but a socket stays the one it was opened in.
 	 */
 	async #see(database: OfflineDatabase): Promise<void> {
-		const { head, expired } = await database.look();
+		const { head, expired, commands } = await database.look(this.#options.user!);
 		if (this.#closed) return;
 		if (expired && head.owner?.user === this.#options.user) this.#update({ reason: 'expired' });
-		if (this.#seen !== undefined) {
-			const { head: known, held } = this.#seen;
-			if (sameEpoch(head, known)) return;
-			if (held || head.id !== known.id || head.erased > known.count) return this.#close('replaced');
+		if (this.#seen === undefined || !sameEpoch(head, this.#seen.head)) {
+			if (this.#seen !== undefined) {
+				const { head: known, held } = this.#seen;
+				if (held || head.id !== known.id || head.erased > known.count) return this.#close('replaced');
+			}
+			this.#seen = { head, held: false };
+			this.#forget();
+			this.#lend(undefined);
+			this.#host.reconnect();
+			this.#fill();
+			this.#askAllLater();
 		}
-		this.#seen = { head, held: false };
-		this.#forget();
-		this.#host.reconnect();
-		this.#fill();
-		this.#askAllLater();
+		this.#commands!.adopt(commands);
+		if (commands.length > 0) this.#commands!.wake();
 	}
 
 	readonly #look = (): void => this.#run((database) => this.#see(database));
@@ -498,15 +600,17 @@ export class OfflineStore implements OfflineCopy {
 			const wanted = [...this.#watched].filter(
 				([key, watched]) => !this.#copy.has(key) && this.#lacks(watched)
 			);
-			if (wanted.length === 0) return;
+			const unable = this.#offline && !this.#nobody && this.#replica.scope === undefined;
+			if (wanted.length === 0 && !(unable && !this.#lent)) return;
 			const { head, queries } = await database.read(wanted.map(([key]) => key));
 			if (this.#closed) return;
 			if (!sameEpoch(head, this.#seen!.head)) return this.#see(database);
 			const owner = head!.owner;
 			// Without an answer it is the application's word who this user is.
 			if (owner?.user !== this.#options.user) return;
-			const { schemaHash } = wanted[0]![1].operation.artifact.protocol;
-			if (owner!.scope.schemaHash !== schemaHash) {
+			const [rendered] = this.#host.rendered.values();
+			if (rendered === undefined) return;
+			if (owner!.scope.schemaHash !== rendered.artifact.protocol.schemaHash) {
 				// A deployment changed the schema, and with it what every stored row
 				// and list means: nothing is shown under a contract it was not
 				// stored for.
@@ -518,8 +622,23 @@ export class OfflineStore implements OfflineCopy {
 				if (watched === undefined || !this.#mayShow(watched, owner!.scope)) continue;
 				this.#copy.set(query.key, { query, rights: owner!.scope });
 			}
-			this.#expire(this.#copy.size > shown);
+			const more = this.#copy.size > shown;
+			this.#expire(more);
+			// A prediction may be computed from a row, so after each that comes.
+			if (unable && (more || !this.#lent)) this.#lend(owner);
 		});
+	}
+
+	/**
+	 * Before the server has answered, commands are prepared under what it last said
+	 * to this user: for it cannot be reached, and the copy is shown on the same word.
+	 */
+	#lend(owner: OfflineOwner | undefined): void {
+		if (this.#replica.scope !== undefined || (owner === undefined && !this.#lent)) return;
+		this.#lent = owner !== undefined;
+		this.#commands!.restart();
+		this.#host.lend(owner);
+		this.#commands!.prepare();
 	}
 
 	/**
@@ -655,6 +774,7 @@ export class OfflineStore implements OfflineCopy {
 	readonly #visibilityChanged = (): void => {
 		// A page may end without another event than this one.
 		this.#save();
+		this.#commands!.leave();
 		// One that was frozen heard nothing, and its timers stood still.
 		this.#expire();
 		this.#look();
@@ -735,6 +855,7 @@ export class OfflineStore implements OfflineCopy {
 
 	/** Every schedule begins again, with a turn now: the network may take a moment. */
 	readonly #online = (): void => {
+		this.#commands!.online();
 		for (const [key, turn] of [...this.#turns]) {
 			this.#take(key, turn, 1);
 			if (!this.#host.rendered.has(key)) this.#turns.delete(key);
@@ -783,6 +904,25 @@ export class OfflineStore implements OfflineCopy {
 			.catch((error: unknown) => this.#storageFailed(error));
 	}
 
+	/**
+	 * The same for work that compares the epoch, and yields `undefined` if it is
+	 * another: then it is done under that one, unless the store ends with it.
+	 */
+	#ask<T>(
+		work: (database: OfflineDatabase, head: OfflineHead) => Promise<T | undefined>
+	): Promise<T | undefined> {
+		return new Promise((resolve) => {
+			this.#run(async (database) => {
+				while (!this.#closed) {
+					const done = await work(database, this.#seen!.head);
+					if (done !== undefined) return resolve(done);
+					await this.#see(database);
+				}
+			});
+			void this.#work.then(() => resolve(undefined));
+		});
+	}
+
 	/** The copy stays as it is, until its lifetime ends. */
 	#storageFailed(error: unknown): void {
 		this.#close('storage-failed', error);
@@ -792,6 +932,7 @@ export class OfflineStore implements OfflineCopy {
 	#close(reason: OfflineOffReason, error?: unknown): void {
 		if (this.#closed) return;
 		this.#closed = true;
+		const waiting = this.#commands?.close();
 		this.#unhear();
 		this.#opened();
 		this.#browser.clearTimeout(this.#saveTimer);
@@ -813,6 +954,8 @@ export class OfflineStore implements OfflineCopy {
 		for (const { stop } of this.#watched.values()) stop();
 		this.#watched.clear();
 		this.#drop();
+		if (this.#lent) this.#host.lend(undefined);
+		if (waiting !== undefined) this.#abandon(waiting);
 		this.#state = { status: 'off', unconfirmed: false, reason, ...(error === undefined ? {} : { error }) };
 		this.#notify();
 		this.#work = this.#work.then(() => {
@@ -825,9 +968,9 @@ export class OfflineStore implements OfflineCopy {
 	 * Delete the copy (`OfflineDatabase.erase`) and tell the other tabs. What
 	 * this store still has under way finds another epoch. If the database does not
 	 * open, for a later version of the application has it, all of it is deleted,
-	 * but not for a `user`: nobody can say whose the copy is.
+	 * commands too, but not for a refusal: nobody can say whose the copy is.
 	 */
-	async #erase(user?: string): Promise<void> {
+	async #erase(user: string | null, refused: boolean): Promise<readonly KeptCommand[]> {
 		try {
 			const database = await OfflineDatabase.open(
 				this.#browser,
@@ -835,17 +978,19 @@ export class OfflineStore implements OfflineCopy {
 				this.#options.lifetimeMs,
 				() => undefined
 			).catch((error: unknown) => {
-				if (user !== undefined) throw error;
+				if (refused) throw error;
 				return OfflineDatabase.delete(this.#browser, this.#name);
 			});
+			let commands: readonly KeptCommand[] = [];
 			try {
-				await database?.erase(user);
+				commands = (await database?.erase(user, refused)) ?? commands;
 			} finally {
 				database?.close();
 			}
 			const channel = new this.#browser.BroadcastChannel(this.#name);
 			channel.postMessage('look');
 			channel.close();
+			return commands;
 		} catch (error) {
 			// The copy may still be there: the application must know.
 			this.#state = { ...this.#state, error };

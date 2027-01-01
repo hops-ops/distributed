@@ -104,8 +104,8 @@ export async function dispatchPrepared(
 			);
 		} catch (candidate) {
 			error = candidate;
-			if (request.signal?.aborted || (candidate instanceof ReplicaCommandRuntimeError &&
-				candidate.code === 'REPLICA_COMMAND_RELOADING')) {
+			// One of the runtime's own says what became of it.
+			if (request.signal?.aborted || candidate instanceof ReplicaCommandRuntimeError) {
 				throw candidate;
 			}
 		}

@@ -1,6 +1,6 @@
 /**
- * One browser profile and its tabs: IndexedDB, BroadcastChannel, page events,
- * timers and the wall clock, as far as offline use needs them.
+ * One browser profile and its tabs: IndexedDB, BroadcastChannel, Web Locks, page
+ * events, timers and the wall clock, as far as offline use needs them.
  *
  * What is modelled is what goes wrong in a real browser: a transaction ends as
  * soon as no request of it is pending, all of it is undone when it aborts, a
@@ -68,6 +68,8 @@ export class FakeProfile {
 	latency = () => 1;
 	databases = new Map();
 	channels = new Set();
+	/** Who holds each lock, and behind them who waits for it. */
+	locks = new Map();
 	/** What each transaction asked for, in order. */
 	durabilities = [];
 	/** Runs after a transaction of a tab has changed the disk, before anybody hears of it. */
@@ -137,6 +139,14 @@ export class FakeProfile {
 		return line.last;
 	}
 
+	/** A tab asks for a lock, or has done with it: the first in line has it. */
+	line(name, change) {
+		const before = this.locks.get(name) ?? [];
+		const after = change(before);
+		this.locks.set(name, after);
+		if (after[0] !== before[0]) after[0]?.grant();
+	}
+
 	async work(run) {
 		this.busy += 1;
 		try {
@@ -201,6 +211,23 @@ export class FakeTab {
 				profile.channels.delete(this);
 			}
 		};
+		this.navigator = {
+			locks: {
+				request: (name, run) => {
+					const { promise, resolve, reject } = Promise.withResolvers();
+					const lock = {
+						tab,
+						grant: () =>
+							void macrotask()
+								.then(run)
+								.then(resolve, reject)
+								.finally(() => profile.line(name, (all) => all.filter((one) => one !== lock)))
+					};
+					profile.line(name, (all) => [...all, lock]);
+					return promise;
+				}
+			}
+		};
 		for (const name of missing) this[name] = undefined;
 	}
 
@@ -249,6 +276,9 @@ export class FakeTab {
 		for (const connection of [...this.connections]) connection.die();
 		for (const channel of [...this.#profile.channels]) {
 			if (channel.tab === this) this.#profile.channels.delete(channel);
+		}
+		for (const name of [...this.#profile.locks.keys()]) {
+			this.#profile.line(name, (all) => all.filter(({ tab }) => tab !== this));
 		}
 	}
 }
@@ -334,9 +364,10 @@ class FakeConnection {
 		return [...this.#database.stores.keys()];
 	}
 
-	createObjectStore(name, { keyPath } = {}) {
+	createObjectStore(name, { keyPath, autoIncrement = false } = {}) {
 		if (this.#database.stores.has(name)) throw failure('ConstraintError');
-		const store = { keyPath, indexes: new Map(), rows: new Map(), gets: [], puts: [] };
+		const last = autoIncrement ? 0 : undefined;
+		const store = { keyPath, last, indexes: new Map(), rows: new Map(), gets: [], puts: [] };
 		this.#database.stores.set(name, store);
 		return { createIndex: (index, path) => store.indexes.set(index, path) };
 	}
@@ -483,14 +514,22 @@ class FakeTransaction {
 				const copy = structuredClone(value);
 				this.#added = true;
 				return ask(() => {
+					if (store.last !== undefined) copy[store.keyPath] ??= store.last + 1;
 					const at = store.keyPath === undefined ? key : copy[store.keyPath];
 					if (at === undefined) throw failure('DataError');
 					if (this.#profile.fail.full !== undefined && !this.#freed) throw this.#profile.fail.full;
+					if (store.last !== undefined) store.last = Math.max(store.last, at);
 					store.puts.push(at);
 					store.rows.set(at, copy);
 					return at;
 				}, true);
 			},
+			getAll: () =>
+				ask(() =>
+					[...store.rows]
+						.sort(([left], [right]) => (left < right ? -1 : 1))
+						.map(([, row]) => structuredClone(row))
+				),
 			delete: (key) => ask(() => void store.rows.delete(key), true),
 			clear: () =>
 				ask(() => {

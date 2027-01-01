@@ -143,10 +143,6 @@ export class PurposeBuiltCacheEngine implements CacheEngine {
 		return selector(graphReader(this.#base));
 	}
 
-	readPredicted<T>(selector: CacheSelector<T>): T {
-		return selector(graphReader(this.#predicted()));
-	}
-
 	confirmedIndexFences(
 		keys: readonly IndexKey[]
 	): ReadonlyMap<IndexKey, string> {
@@ -171,6 +167,7 @@ export class PurposeBuiltCacheEngine implements CacheEngine {
 			this.#overlay = undefined;
 			this.#changedDependencies.add('*');
 			this.#dirty = true;
+			this.#reconcileDerivedIndexes();
 		});
 	}
 
@@ -271,7 +268,7 @@ export class PurposeBuiltCacheEngine implements CacheEngine {
 			const before = this.#view();
 			const prefixLayers = this.#layers.slice(0, targetIndex);
 			const prefix = new Overlay(
-				this.#base,
+				this.#shown,
 				prefixLayers,
 				this.#deriveIndexOperations(prefixLayers),
 				this.#confirmedFloors
@@ -439,11 +436,12 @@ export class PurposeBuiltCacheEngine implements CacheEngine {
 	optimisticLayerProvisional(id: string): boolean {
 		const layer = this.#layers.find((candidate) => candidate.id === id);
 		if (layer === undefined) return false;
-		const view = this.#predicted();
+		// A row that only the underlay has is one that the base lacks.
 		return layer.operations.some(
 			(operation) =>
 				operation.kind === 'write-record' &&
-				view.provisional?.(operation.write.key) === true
+				isVisibleRecordLive(this.#view().record(operation.write.key)) &&
+				!isVisibleRecordLive(this.#base.record(operation.write.key))
 		);
 	}
 
@@ -626,21 +624,12 @@ export class PurposeBuiltCacheEngine implements CacheEngine {
 		) {
 			return overlay;
 		}
-		return (this.#overlay = this.#overlayOver(this.#shown));
-	}
-
-	/** The optimistic layers over the base alone, whatever {@link setUnderlay} fills in. */
-	#predicted(): CacheGraph {
-		return this.#shown === this.#base ? this.#view() : this.#overlayOver(this.#base);
-	}
-
-	#overlayOver(base: CacheGraph): Overlay {
-		return new Overlay(
-			base,
+		return (this.#overlay = new Overlay(
+			this.#shown,
 			this.#layers,
 			this.#derivedIndexOperations,
 			this.#confirmedFloors
-		);
+		));
 	}
 
 	#select<T>(selector: CacheSelector<T>): { value: T; dependencies: Set<string> } {
@@ -790,7 +779,7 @@ export class PurposeBuiltCacheEngine implements CacheEngine {
 			return cloneDerivedIndexOperations(
 				runDerivedIndexReconciler(
 					reconciler,
-					graphReader(this.#base),
+					graphReader(this.#shown),
 					layers.map((layer) =>
 						Object.freeze({
 							id: layer.id,

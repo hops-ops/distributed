@@ -44,6 +44,17 @@ export const replicaCommandReadRecord = Symbol(
 	'distributed.replica.command-read-record'
 );
 
+/**
+ * Package-private: the {@link ReplicaCommandQueue} of the open offline store, if
+ * there is one. Without it commands are dispatched as they are issued.
+ *
+ * @internal
+ */
+export const replicaCommandQueue = Symbol('distributed.replica.command-queue');
+
+/** @internal Registers the {@link ReplicaCommandCaller} of a command runtime. */
+export const replicaCommandCaller = Symbol('distributed.replica.command-caller');
+
 /** @internal Generated dependency registration before dispatch/optimism. */
 export const replicaCommandFreshness = Symbol('distributed.replica.command-freshness');
 

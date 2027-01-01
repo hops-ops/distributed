@@ -3,15 +3,21 @@ import {
 	parseAuthoritativeScope,
 	sameScope
 } from '../replica/distributed-replica/hydration.js';
+import {
+	parseDistributedTrustedPresetInventory,
+	type DistributedTrustedPreset
+} from '../protocol.js';
 import type { ReplicaAuthoritativeScope } from '../replica/types.js';
 
 /**
  * The copy on disk: one IndexedDB database per application, holding the rows
- * of **one** user at a time.
+ * of **one** user at a time, and the commands that await their answer, of any.
  *
  * - `copy`: one record, the {@link OfflineHead}: the epoch, and whose rows
  *   these are.
  * - `queries`: what each opted-in query last showed, confirmed rows only.
+ * - `commands`: one {@link KeptCommand} each, in the order of issue. They outlive
+ *   the copy, for nothing can bring them back; only `erase` deletes them with it.
  *
  * No clock and no message says which of two pages is behind, but the epoch
  * does: every deletion and every change of the owner raises it in its own
@@ -21,14 +27,15 @@ import type { ReplicaAuthoritativeScope } from '../replica/types.js';
  * copy, nor add to it, nor begin a deleted one again.
  *
  * The version changes with the stored format, that of {@link CacheEngineSnapshot}
- * included. This is the first. A later one deletes the rows it finds, which can
- * be loaded again, and turns offline use off where a tab of an earlier version
- * blocks it. What cannot be loaded again (the command queue) it carries over.
+ * included. A new one deletes the rows it finds, which can be loaded again, and
+ * turns offline use off where a tab of an earlier version blocks it. Version 1 had
+ * no commands; one after this has to carry them over.
  */
-const VERSION = 1;
+const VERSION = 2;
 const COPY = 'copy';
 const HEAD = 'head';
 const QUERIES = 'queries';
+const COMMANDS = 'commands';
 const CONFIRMED_AT = 'confirmedAt';
 const SAVED = 'saved';
 /** Queries with free text as a variable would otherwise pile up without end. */
@@ -40,6 +47,8 @@ export type OfflineOwner = Readonly<{
 	/** Sorted names of the tables that may be stored. */
 	models: readonly string[];
 	scope: ReplicaAuthoritativeScope;
+	/** What the server told of this user for predictions, under this scope. */
+	trustedPresets: readonly DistributedTrustedPreset[];
 }>;
 
 export type OfflineHead = Readonly<{
@@ -67,6 +76,22 @@ export type StoredQuery = Readonly<{
 	cache: CacheEngineSnapshot;
 }>;
 
+/** A command that no recorded answer is known to. */
+export type KeptCommand = Readonly<{
+	/** Given by the database: the order of issue, also among several pages. */
+	order: number;
+	commandId: string;
+	/** Who issued it. It is for nobody else to see or to send. */
+	user: string;
+	name: string;
+	/** With everything that was generated for it; absent if the command has none. */
+	input?: unknown;
+	/** It was given to the network at least once, so the server may have it. */
+	sent?: true;
+	/** Why it is not sent any more: its user has to decide. */
+	refused?: string;
+}>;
+
 /** Why an earlier copy, or part of it, is not shown or was deleted. */
 export type OfflineDropReason =
 	/** It was another user's. */
@@ -90,7 +115,10 @@ export type OfflineBrowser = Pick<
 	| 'setTimeout'
 	| 'clearTimeout'
 > &
-	Readonly<{ Date: Pick<DateConstructor, 'now'> }>;
+	Readonly<{
+		Date: Pick<DateConstructor, 'now'>;
+		navigator?: Readonly<{ locks?: Pick<LockManager, 'request'> }>;
+	}>;
 
 export class OfflineDatabase {
 	readonly #browser: OfflineBrowser;
@@ -121,7 +149,9 @@ export class OfflineDatabase {
 			const request = browser.indexedDB.open(name, VERSION);
 			request.onupgradeneeded = () => {
 				const database = request.result;
+				for (const store of [...database.objectStoreNames]) database.deleteObjectStore(store);
 				database.createObjectStore(COPY);
+				database.createObjectStore(COMMANDS, { keyPath: 'order', autoIncrement: true });
 				const queries = database.createObjectStore(QUERIES, { keyPath: 'key' });
 				queries.createIndex(CONFIRMED_AT, CONFIRMED_AT);
 				queries.createIndex(SAVED, SAVED);
@@ -146,11 +176,13 @@ export class OfflineDatabase {
 	}
 
 	/**
-	 * What is on the disk now, and whether anything was past its lifetime, which
-	 * is deleted. Adds nothing but the first epoch: a copy can be read while the
-	 * disk is full.
+	 * What is on the disk now, with the commands of `user`, and whether anything was
+	 * past its lifetime, which is deleted. Adds nothing but the first epoch: a copy
+	 * can be read while the disk is full.
 	 */
-	look(): Promise<Readonly<{ head: OfflineHead; expired: boolean }>> {
+	look(
+		user: string
+	): Promise<Readonly<{ head: OfflineHead; expired: boolean; commands: readonly KeptCommand[] }>> {
 		return this.#transact('readwrite', async (transaction) => {
 			const queries = transaction.objectStore(QUERIES);
 			let head = await readHead(transaction);
@@ -158,7 +190,11 @@ export class OfflineDatabase {
 				head = newEpoch();
 				transaction.objectStore(COPY).put(head, HEAD);
 			}
-			return { head, expired: await this.#sweep(queries, this.#browser.Date.now()) };
+			return {
+				head,
+				expired: await this.#sweep(queries, this.#browser.Date.now()),
+				commands: await readCommands(transaction.objectStore(COMMANDS), user)
+			};
 		});
 	}
 
@@ -222,22 +258,91 @@ export class OfflineDatabase {
 	}
 
 	/**
-	 * Delete the copy and end the epoch: all of it or, rejecting, nothing. With a
-	 * `user` nothing is done to a copy that is another user's.
+	 * Delete the copy and end the epoch: all of it or, rejecting, nothing. If `user`
+	 * was `refused`, nothing is done to a copy that is another user's, and the
+	 * commands stay. If they signed out, whoever's copy it is goes, and with it the
+	 * commands of `user`, or else of the owner: those are returned.
 	 */
-	erase(user?: string): Promise<void> {
+	erase(user: string | null, refused: boolean): Promise<readonly KeptCommand[]> {
 		return this.#transact(
 			'readwrite',
 			async (transaction) => {
 				const { owner, ...head } = (await readHead(transaction)) ?? newEpoch();
-				if (user !== undefined && owner !== undefined && owner.user !== user) return;
+				if (refused && owner !== undefined && owner.user !== user) return [];
 				const count = head.count + 1;
 				// In this order: a full disk has room again for the number.
 				transaction.objectStore(QUERIES).clear();
+				const store = transaction.objectStore(COMMANDS);
+				const commands = refused ? [] : await readCommands(store, user ?? owner?.user);
+				for (const { order } of commands) store.delete(order);
 				transaction.objectStore(COPY).put({ ...head, count, erased: count }, HEAD);
+				return commands;
 			},
 			'strict'
 		);
+	}
+
+	/**
+	 * Keep a command, after all there are, or do nothing and yield `undefined` if the
+	 * epoch is another: its user may have signed out. One that is there stays as it is,
+	 * but for one that was refused: this is its user's decision.
+	 */
+	keep(epoch: OfflineHead, command: Omit<KeptCommand, 'order'>): Promise<true | undefined> {
+		return this.#transact('readwrite', async (transaction) => {
+			if (!sameEpoch(await readHead(transaction), epoch)) return undefined;
+			const store = transaction.objectStore(COMMANDS);
+			const held = (await readCommands(store, command.user)).find(
+				({ commandId }) => commandId === command.commandId
+			);
+			if (held === undefined) store.put(command);
+			else if (held.refused !== undefined) store.put({ ...command, order: held.order });
+			return true;
+		});
+	}
+
+	/**
+	 * The commands of a user, in order, or `undefined` if the epoch is another. The
+	 * first that is to be sent is marked as `sent` if `sends` it says: so whoever
+	 * sends it has compared the epoch just before.
+	 */
+	commands(
+		epoch: OfflineHead,
+		user: string,
+		sends: (commandId: string) => boolean = () => false
+	): Promise<readonly KeptCommand[] | undefined> {
+		return this.#transact('readwrite', async (transaction) => {
+			if (!sameEpoch(await readHead(transaction), epoch)) return undefined;
+			const store = transaction.objectStore(COMMANDS);
+			const commands = await readCommands(store, user);
+			const first = commands.find(({ refused }) => refused === undefined);
+			if (first !== undefined && sends(first.commandId) && !first.sent) {
+				store.put({ ...first, sent: true });
+			}
+			return commands;
+		});
+	}
+
+	/**
+	 * Delete a command, for its answer is known. One that is `unsent` only: unless the
+	 * server may have it. One that was `refused` is left to its user instead, with the
+	 * reason. Yields whether it is done.
+	 */
+	settle(
+		user: string,
+		commandId: string,
+		{ unsent, refused }: Readonly<{ unsent?: boolean; refused?: string }> = {}
+	): Promise<boolean> {
+		return this.#transact('readwrite', async (transaction) => {
+			const store = transaction.objectStore(COMMANDS);
+			const command = (await readCommands(store, user)).find(
+				(held) => held.commandId === commandId
+			);
+			if (command === undefined) return true;
+			if (unsent && command.sent) return false;
+			if (refused === undefined) store.delete(command.order);
+			else store.put({ ...command, refused });
+			return true;
+		});
 	}
 
 	/**
@@ -268,7 +373,7 @@ export class OfflineDatabase {
 		durability: IDBTransactionDurability = 'default'
 	): Promise<T> {
 		return new Promise((resolve, reject) => {
-			const transaction = this.#database.transaction([COPY, QUERIES], mode, { durability });
+			const transaction = this.#database.transaction([COPY, QUERIES, COMMANDS], mode, { durability });
 			let result: T;
 			transaction.oncomplete = () => resolve(result);
 			transaction.onabort = () =>
@@ -302,13 +407,29 @@ async function readHead(transaction: IDBTransaction): Promise<OfflineHead | unde
 		return undefined;
 	}
 	const epoch = { id, count: count!, saves: saves!, erased: erased! };
-	const { user, models, scope } = (owner ?? {}) as Partial<OfflineOwner>;
+	const { user, models, scope, trustedPresets } = (owner ?? {}) as Partial<OfflineOwner>;
 	if (typeof user !== 'string' || !Array.isArray(models)) return epoch;
 	try {
-		return { ...epoch, owner: { user, models, scope: parseAuthoritativeScope(scope) } };
+		return {
+			...epoch,
+			owner: {
+				user,
+				models,
+				scope: parseAuthoritativeScope(scope),
+				trustedPresets: parseDistributedTrustedPresetInventory(trustedPresets, 'owner')
+			}
+		};
 	} catch {
 		return epoch;
 	}
+}
+
+async function readCommands(
+	store: IDBObjectStore,
+	user: string | undefined
+): Promise<readonly KeptCommand[]> {
+	const commands: KeptCommand[] = await settled(store.getAll());
+	return commands.filter((command) => command.user === user);
 }
 
 export function sameEpoch(held: OfflineHead | undefined, known: OfflineHead): boolean {
