@@ -75,7 +75,7 @@ impl Gateway {
     pub fn operate(&self) -> Operate {
         let address = self.address.clone();
         let client = reqwest::Client::new();
-        Box::new(move |session, request| {
+        Box::new(move |session, _person, request| {
             let query = request["query"].as_str().expect("a document");
             if query.starts_with("subscription") {
                 return on_a_socket(&address, session, request);

@@ -3182,8 +3182,8 @@ kHmPRiazukxPLb6ilpRAewjW8nihRANCAATDskChT+Altkm9X7MI69T3IUmrQU0L
         );
         assert_eq!(
             (delivery.live_counts().0, engine.live_producer_count()),
-            (2, 2),
-            "identical roles/data must not cross subject scopes"
+            (2, 1),
+            "each subject has an upstream of its own; at the origin they share the read"
         );
         bob_socket
             .send(WsMessage::Text(
@@ -3208,13 +3208,14 @@ kHmPRiazukxPLb6ilpRAewjW8nihRANCAATDskChT+Altkm9X7MI69T3IUmrQU0L
         let replay = next(&mut resumed, "legacy-resume", "committed-live", None).await;
         assert_eq!(replay["extensions"]["distributed"]["live"]["reset"], false);
         // Consumers cut off (`.3`) stay 0: losing an upstream empties the
-        // registry as well, and must not pass for the last leave.
+        // registry as well, and must not pass for the last leave. The replay
+        // shares its producer at the origin, but not its upstream.
         let live = || {
             let counts = delivery.live_counts();
-            (counts.0, engine.live_producer_count(), counts.3)
+            (counts.0, engine.live_subscriber_count(), counts.3)
         };
         reaches(
-            "independent replay handed off and released its origin producer",
+            "independent replay handed off and released its upstream",
             live,
             (1, 1, 0),
         )
@@ -3238,7 +3239,7 @@ kHmPRiazukxPLb6ilpRAewjW8nihRANCAATDskChT+Altkm9X7MI69T3IUmrQU0L
         )
         .await;
         assert_eq!(
-            engine.live_producer_count(),
+            engine.live_subscriber_count(),
             1,
             "remaining resumed client retains upstream ownership"
         );
@@ -3252,7 +3253,7 @@ kHmPRiazukxPLb6ilpRAewjW8nihRANCAATDskChT+Altkm9X7MI69T3IUmrQU0L
             .unwrap();
         let _ = resumed.close(None).await;
         reaches(
-            "last leave tears down gateway and origin live producers",
+            "last leave tears down gateway and origin live reads",
             live,
             (0, 0, 0),
         )
@@ -3604,6 +3605,27 @@ async fn worker_live_coordinator_uses_actual_oidc_origin() {
 
 #[cfg(feature = "gateway-graphql-native")]
 on_each_dialect! {
+    shared_reads::{
+        a_shared_read_gives_everyone_tokens_of_their_own,
+        everyone_resumes_a_shared_read_from_their_own_cursors,
+    }
+    shared_reads_review::{
+        the_history_one_person_resumes_from_ends_nobody_else,
+        one_timeout_does_not_end_everyone_who_watches,
+        cursors_of_somebody_else_are_refused_however_one_comes,
+        tokens_are_equal_for_the_same_person_only,
+        everyone_is_told_what_their_own_surface_shows,
+        everyone_starts_over_in_another_epoch,
+        everyone_is_told_of_a_new_revision_alone,
+        everyone_is_answered_by_their_own_document,
+        a_claim_spelled_in_another_way_is_the_same_read,
+        #[ignore = "measurement: PEOPLE watch a list of ROWS rows"]
+        what_a_frame_costs_a_crowd,
+    }
+    shared_reads_review_2::{
+        tokens_are_those_of_ones_own_scope,
+        whoever_takes_a_frame_in_whatever_order_gets_their_own,
+    }
     tenants::{
         an_answer_kept_for_one_tenant_is_not_given_to_another,
         two_tenants_who_ask_at_once_do_not_share_the_answer,
@@ -3701,5 +3723,8 @@ on_each_dialect! {
 mod difference_review;
 pub(crate) mod gateway_review;
 mod load;
+mod shared_reads;
+mod shared_reads_review;
+mod shared_reads_review_2;
 pub(crate) mod tenants;
 mod upstream;

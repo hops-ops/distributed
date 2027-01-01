@@ -126,7 +126,7 @@ async function modeRun(host,mode,runtime){
     const fanoutMs=performance.now()-commitStart;
     const liveReport={logicalSubscriptions:100,upstreamSubscriptions:upstreamCount,originProducers:producerCount,origin:difference(await metrics(),liveBefore),wire:difference(snapshots(),liveBytes),clientFrameBytes:receivedBytes,initialLatencyMs:latency(consumers.map(consumer=>consumer.ms)),commitFanoutMs:fanoutMs};
     const bob=await connect('bob','bob');assert.notEqual(bob.frames[0].extensions.distributed.cacheScope,initial.extensions.distributed.cacheScope);
-    const withBob=await metrics();assert.equal(withBob.subscribers,upstreamCount+1);assert.equal(withBob.producers,producerCount+1);bob.cancel();
+    const withBob=await metrics();assert.equal(withBob.subscribers,upstreamCount+1);assert.equal(withBob.producers,producerCount);bob.cancel();
     await until(async()=>(await metrics()).subscribers===upstreamCount,'subject control teardown');
     for(const consumer of consumers)consumer.cancel();
     await until(async()=>{const m=await metrics();return m.subscribers===0&&m.producers===0;},'last subscriber teardown');

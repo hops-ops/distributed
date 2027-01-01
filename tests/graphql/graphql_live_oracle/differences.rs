@@ -84,7 +84,7 @@ impl Table {
         let mut session = session("role0", "u0");
         session.set(TENANT_CLAIM, TENANTS[0]);
         Subscriber {
-            frames: (self.connection.operate)(&session, request),
+            frames: (self.connection.operate)(&session, None, request),
             shown: None,
         }
     }

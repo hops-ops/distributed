@@ -16,7 +16,7 @@ mod types;
 
 pub(crate) use accumulator::issue_projection_obligation_token;
 pub use accumulator::ProtocolResponseAccumulator;
-pub(crate) use accumulator::TokenScope;
+pub(crate) use accumulator::{ProtocolAccumulatorError, TokenScope};
 pub(crate) use projection_metadata::{
     CommandProjectionLifecycleProofV1, CommandProjectionMetadataError, CommandProjectionMetadataV1,
     CommandProjectionObligationV1, MAX_COMMAND_PROJECTION_OBLIGATIONS,
@@ -31,5 +31,5 @@ pub(crate) use types::{
     DistributedIndexRevision, DistributedLiveCursor, DistributedLiveMetadata, DistributedLiveMode,
     DistributedObservedRecord, DistributedProjectionDisposition, DistributedProjectionExpectation,
     DistributedProjectionObservation, DistributedQuerySnapshot, DistributedRecordRevision,
-    DistributedTrustedPreset, RequestedLiveResume,
+    DistributedTrustedPreset, LivePositions, RequestedLiveResume,
 };

@@ -7,6 +7,7 @@ use super::*;
 use crate::graphql::rel;
 use crate::table::TableSchema;
 
+mod doomed;
 mod review;
 
 #[derive(Clone, Serialize, Deserialize, ReadModel)]

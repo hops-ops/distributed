@@ -19,20 +19,36 @@ has both: `errors` as a query would say them, and the live query goes on.
 ## Shared execution at the origin
 
 A subscription has one root field; one with more is refused. Subscribers whose
-live roots are the same read share one producer. A catalog root is the same read
-when its role, response key, compiled SQL and every bind (row policies and claim
-values included) match and, with the causal protocol on, its cache scope does
-too; an external root when its role, root, arguments and session
-match. The first subscriber's frame is the producer's first execution; a later
-one opens with its own read, which honours its own resume cursors. After that,
-each change that can alter the read executes it once, and the frame goes to
-every subscriber, each with its own hash gate and envelope.
+live roots are the same read share one producer, whoever they are. A catalog
+root is the same read when its role, response key, compiled SQL and every bind
+(row policies and claim values included) match; an external root when its role,
+root, arguments and session match. The first subscriber's frame is the
+producer's first execution. A later one opens with a read of its own, and so
+does everyone who presents resume cursors, the first subscriber too: what is
+executed with something of one client is that client's alone, and so is its
+failure. The producer starts from nothing that a client presented. So whoever
+comes back with cursors to a read that nobody follows costs two executions, and
+a third if something is committed between them, since neither then replays from
+where the other ended. After that, each change that can alter the read executes
+it once, and the frame goes to every subscriber, each with its own hash gate and
+envelope.
+
+So a row that a thousand signed-in users watch costs one execution, unless a
+policy compares it with a claim in which they differ. What they share is the
+result and what the store says of it: revisions, positions and the replay. No
+token leaves its cache scope. Each subscriber's envelope has the tokens of its
+own scope, issued once per frame for all who have that scope (one person in two
+tabs, or anonymous clients with the same claims) and kept only until each of
+these has come for the frame, passed it over or left, and the cursors that a client
+presents are verified under the cache scope of that client, in the read it opens
+with. Cursors of somebody else reset the one who presents them and move nobody.
+
 A subscriber whose cursors are not where a frame replays from (it joined
 between frames, or skipped one while slow) catches up with one read of its
 own, so replay stays exact. It also does when a frame's execution overlapped
-its own last one, since either may be the newer. The producer keeps only the
-latest frame and waits for no subscriber, so a slow one never holds the others
-back.
+its own last one, since either may be the newer, unless both show the same. The
+producer keeps only the latest frame and waits for no subscriber, so a slow one
+never holds the others back.
 
 The gate sends a frame only when it shows something its subscriber's last one
 did not: other data, another revision of a row in it, or another position of
@@ -56,9 +72,8 @@ stays its own all the same:
 
 - an execution ends when every subscriber that waits for it has left;
 - a shared statement gets one `statement_timeout`, not one for each read;
-- when it fails, for whatever reason, its reads go back to where they stood
-  in the queue and each executes alone, so a failure ends only the read that
-  caused it;
+- when it fails, each of its reads executes once more, alone (see [Failed live
+  executions](#failed-live-executions));
 - when the database takes more than 500ms for a statement (the wait for a
   connection does not count), one of its reads may be the reason. Half as many
   of them execute together the next time, and half of those after that, so a
@@ -330,11 +345,36 @@ every client those.
 ## Failed live executions
 
 A live execution that fails (for example a storage error or statement timeout)
-has no result. The server sends exactly one **failure frame** and then completes
-the operation. The failure ends that subscription: the server sends no more
-frames for it and never attaches a later execution's metadata to the failure
-frame. A failed shared execution ends every subscription that shares it. A
-failure frame has:
+is made once more: its reads, one or many, go back to where they stood in the
+queue, before all that came after them and still wait, and each executes alone. So no read ends for what another one did, nor for
+one timeout. The second failure is the read's, and it ends every subscription
+that waited for that execution: one, if the execution was its own (the read it
+opens with, or a catch-up), and all that share the read, if it was the
+producer's. An external read that its executor refuses (`BAD_REQUEST`,
+`FORBIDDEN`) is not tried again, since it asks the same each time. Everything
+else is: an error that a moment cures, such as no free connection, looks like
+one that stays.
+
+A read that always fails therefore costs the database more than one statement.
+The producer executes it twice. Whoever presents cursors, valid or not, also has
+an opening execution of their own, which is made twice too, while the producer
+is at work. And a read that asks for the rows it is routed by with a statement
+of their own tries its query without them each time that fails. What one
+subscription to such a read costs:
+
+| it presents | plain read: most measured / possible | routed by a statement of its own: most measured / possible |
+| --- | ---: | ---: |
+| no cursors | 2 / 2 | 4 / 4 |
+| what is no cursor | 3 / 4 | 5 / 8 |
+| a cursor of somebody else | 3 / 4 | 3 / 6 |
+
+It is less than possible when the first two executions are one statement, or
+when the client, told of its own failure, has left before the producer is done.
+
+A read that has failed has no result. The server sends exactly one **failure
+frame** and then completes the operation. The failure ends that subscription:
+the server sends no more frames for it and never attaches a later execution's
+metadata to the failure frame. A failure frame has:
 
 - `data` that is `null` or absent;
 - a nonempty `errors` array, where each entry is an object with a string
@@ -358,6 +398,12 @@ admitted cursors, if there are any. The backoff resets when an admitted frame
 arrives, and that frame also replaces the errors. This is how a live query
 recovers after its storage comes back, without a page reload. Disposing the
 last watch or ending the authorization generation cancels a pending reopen.
+
+The subscribers of a shared read get its failure at the same moment, however
+many they are, and nothing at the server spreads their return. The client's
+random share does: they come back over the half second from 0.5s to 1s after it,
+each with one HTTP query and one subscription. If the read fails again the next
+return is spread over one second, then two, up to 15.
 
 A lost connection takes the same path. The client keeps one WebSocket per
 endpoint and credential and runs every live query over it as a separate

@@ -14,7 +14,9 @@
 //!   commit order; a frame no commit explains is torn or stale.
 //! - **Permission:** every frame holds only rows and columns that
 //!   [`model`], which shares no code with the engine, lets that role see.
-//!   This is the trust boundary the file exists for.
+//!   This is the trust boundary the file exists for. Every subscriber is a
+//!   person of its own, also where several share one read, and no frame has a
+//!   token that another person was sent.
 //! - **Silence:** a commit that leaves a subscriber's answer as it was sends
 //!   that subscriber nothing.
 //!
@@ -52,6 +54,7 @@ mod generate;
 mod live;
 mod model;
 
+use std::collections::HashMap;
 use std::ops::AddAssign;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -60,6 +63,7 @@ use std::time::Duration;
 
 use async_graphql::Request;
 use common::graphql::{session, Db};
+use distributed::command_dispatch::VerifiedPrincipal;
 use distributed::graphql::{read, GraphqlEngine, GraphqlEngineBuilder, IdentityConfig};
 use distributed::microsvc::USER_ID_KEY;
 use distributed::read_model::ReadModelChange;
@@ -71,6 +75,7 @@ use tokio_stream::StreamMap;
 
 use causal::{Projector, Row};
 pub use generate::Rng;
+use generate::Subscriber;
 use live::{Answer, Live, Operate, View};
 use model::{Grant, State, Viewer, RENAMED};
 
@@ -87,9 +92,10 @@ const SEEDS: std::ops::RangeInclusive<u64> = 1..=24;
 const PARALLEL: usize = 6;
 
 /// The same for a crowd behind a gateway. Its seed opens about 230 connections
-/// in 5 s or more, and the system keeps the port of each for 30 s after its
-/// end. Six at once on both databases could need more ports than macOS gives
-/// out (16,384); two need a third of them, however many seeds follow.
+/// in 5 s or more, and a few for each subscriber that comes back to a place of
+/// a frame. The system keeps the port of each for 30 s after its end. Six at
+/// once on both databases could need more ports than macOS gives out (16,384);
+/// two need about a third of them, however many seeds follow.
 const PARALLEL_CROWDS: usize = 2;
 
 /// Steps per seed: each is a burst of commits, then a settled comparison.
@@ -125,6 +131,16 @@ struct Coverage {
     hidden: usize,
     revealed: usize,
     rejoins: usize,
+    /// Rejoins from a place that some commits had passed.
+    replays: usize,
+    /// Rejoins from what is no place of the subscriber's own.
+    refused: usize,
+    /// Subscribers whose frames another one's read makes, though each person
+    /// has tokens apart.
+    sharing: usize,
+    /// Subscribers who take the tokens of another one: the same person, or
+    /// neither of them anybody in particular.
+    alike: usize,
     /// Every document and row policy, to look for the forms they use.
     forms: String,
 }
@@ -138,6 +154,10 @@ impl AddAssign for Coverage {
         self.hidden += other.hidden;
         self.revealed += other.revealed;
         self.rejoins += other.rejoins;
+        self.replays += other.replays;
+        self.refused += other.refused;
+        self.sharing += other.sharing;
+        self.alike += other.alike;
         self.forms += &other.forms;
     }
 }
@@ -241,8 +261,19 @@ async fn check_seed(seed: u64, db: Db, front: Front) -> Coverage {
         Writes::Projector => causal::SCHEMAS.clone(),
         _ => generate::schemas(&mut rng),
     });
-    let roles = generate::roles(&mut rng, &state);
+    let mut roles = generate::roles(&mut rng, &state);
     let subscribers = generate::subscribers(&mut rng, &state, &roles);
+    // What is not of the documents has numbers of its own, so that a seed makes
+    // the documents it always made.
+    let mut again = Rng::new(!seed);
+    for role in &mut roles {
+        // Whom no row policy restricts has a position to resume from.
+        if writes == Writes::Projector && again.chance(50) {
+            role.iter_mut()
+                .flatten()
+                .for_each(|grant| grant.rows = None);
+        }
+    }
     let mut changes = db.read_model_changes();
     let start = changes.recv().await.expect("the feed is followed");
     assert_eq!(start, ReadModelChange::default());
@@ -264,6 +295,26 @@ async fn check_seed(seed: u64, db: Db, front: Front) -> Coverage {
             db.execute(format!("ANALYZE {}", table.schema.table_name))
                 .await;
         }
+    }
+
+    // One of these in four has not signed in, and one is an earlier one again, in
+    // another tab. Of those who read what an earlier one does half are.
+    let mut people: Vec<Option<usize>> = Vec::new();
+    for (index, subscriber) in subscribers.iter().enumerate() {
+        let read = |earlier: &Subscriber| earlier.read.render() == subscriber.read.render();
+        let same = subscribers[..index].iter().rposition(read);
+        people.push(match (again.below(4), same) {
+            (0, _) => None,
+            (1 | 2, Some(same)) => people[same],
+            (1, None) if index > 0 => *again.pick(&people),
+            _ => Some(index),
+        });
+    }
+    if front != Front::Engine {
+        let who =
+            |subscriber: &Subscriber| (subscriber.role, subscriber.claims[USER_ID_KEY].clone());
+        let same = |one| subscribers.iter().position(|other| who(other) == who(one));
+        people = subscribers.iter().map(same).collect();
     }
 
     let views: Vec<View> = subscribers
@@ -289,6 +340,7 @@ async fn check_seed(seed: u64, db: Db, front: Front) -> Coverage {
                 },
                 read: &subscriber.read,
                 session,
+                person: people[index / clients],
                 document: match subscriber.renamed {
                     true => format!(
                         "{{ {RENAMED}{}: {} }}",
@@ -304,6 +356,8 @@ async fn check_seed(seed: u64, db: Db, front: Front) -> Coverage {
                 last: None,
                 next: 0,
                 frames: 0,
+                places: Vec::new(),
+                resumed: None,
             }
         })
         .collect();
@@ -323,13 +377,22 @@ async fn check_seed(seed: u64, db: Db, front: Front) -> Coverage {
         },
         views,
         frames: StreamMap::new(),
+        tokens: HashMap::new(),
     };
 
     live.ask().await;
     for index in 0..live.views.len() {
-        live.subscribe(index);
+        live.subscribe(index, None);
     }
     live.settle().await;
+    if writes != Writes::Plan {
+        live.coverage.sharing += live.views.len() - connection.engine.live_producer_count();
+        let earlier = |(index, view): &(usize, &View)| {
+            let mut earlier = live.views[..*index].iter();
+            earlier.any(|earlier| view.alike(earlier))
+        };
+        live.coverage.alike += live.views.iter().enumerate().filter(earlier).count();
+    }
     #[cfg(feature = "gateway-graphql-native")]
     if let Some(gateway) = &connection.gateway {
         gateway.assert_same_on_a_socket(&live.views[0]).await;
@@ -343,8 +406,13 @@ async fn check_seed(seed: u64, db: Db, front: Front) -> Coverage {
         // may be running, or starts one.
         if rng.chance(25) {
             let index = rng.below(live.views.len());
-            live.subscribe(index);
+            live.subscribe(index, None);
             live.coverage.rejoins += 1;
+        }
+        // Come back from any place one was at, or say to have been where
+        // somebody else was.
+        while writes != Writes::Plan && again.chance(60) {
+            live.come_back(&mut again);
         }
         let commits = live.commits.len();
         let frames: Vec<usize> = live.views.iter().map(|view| view.frames).collect();
@@ -355,6 +423,9 @@ async fn check_seed(seed: u64, db: Db, front: Front) -> Coverage {
             let mutations = generate::commit(&mut rng, state);
             let writer = *rng.pick(&[&db, &elsewhere]);
             live.commit(writer, mutations).await;
+            if writes != Writes::Plan && again.chance(30) {
+                live.come_back(&mut again);
+            }
             let pause = *rng.pick(&[0, 0, 50, 150]);
             live.listen(Duration::from_millis(pause)).await;
         }
@@ -371,6 +442,7 @@ async fn check_seed(seed: u64, db: Db, front: Front) -> Coverage {
 /// How subscribers reach the origin.
 struct Connection {
     operate: Operate,
+    engine: Arc<GraphqlEngine>,
     #[cfg(feature = "gateway-graphql-native")]
     gateway: Option<gateway::Gateway>,
 }
@@ -383,22 +455,28 @@ async fn connect(front: Front, engine: GraphqlEngineBuilder, db: &Db, state: &St
         let gateway = gateway::Gateway::before(engine.build().expect("engine")).await;
         return Connection {
             operate: gateway.operate(),
+            engine: gateway.engine.clone(),
             gateway: Some(gateway),
         };
     }
     let _ = (front, db, state);
+    let engine = Arc::new(engine.build().expect("the generated engine is valid"));
     Connection {
-        operate: operate(engine.build().expect("the generated engine is valid")),
+        operate: operate(engine.clone()),
+        engine,
         #[cfg(feature = "gateway-graphql-native")]
         gateway: None,
     }
 }
 
 /// Run operations at `engine` itself.
-fn operate(engine: GraphqlEngine) -> Operate {
-    let engine = Arc::new(engine);
-    Box::new(move |session, request| {
-        let request: Request = serde_json::from_value(request).expect("a request");
+fn operate(engine: Arc<GraphqlEngine>) -> Operate {
+    Box::new(move |session, person, request| {
+        let mut request: Request = serde_json::from_value(request).expect("a request");
+        if let Some(person) = person {
+            let person = VerifiedPrincipal::internal(&format!("person-{person}"));
+            request = request.data(person.expect("a name"));
+        }
         if request.query.starts_with("subscription") {
             let frames = engine.execute_stream(session, request);
             return frames.map(|frame| json!(frame)).boxed();
@@ -475,14 +553,19 @@ where
     );
     println!(
         "{passed} seeds passed on {dialect}: {} frames, {} of them differences, {} silences, \
-         {} evidence-only frames, {} rows hidden, {} revealed, {} rejoins",
+         {} evidence-only frames, {} rows hidden, {} revealed, {} rejoins, \
+         {} replays, {} refused, {} sharing the read of somebody else, {} their tokens",
         coverage.frames,
         coverage.differences,
         coverage.silences,
         coverage.evidence_only,
         coverage.hidden,
         coverage.revealed,
-        coverage.rejoins
+        coverage.rejoins,
+        coverage.replays,
+        coverage.refused,
+        coverage.sharing,
+        coverage.alike
     );
     if default {
         coverage.assert_broad();
@@ -499,6 +582,10 @@ impl Coverage {
             hidden,
             revealed,
             rejoins,
+            replays,
+            refused,
+            sharing,
+            alike,
             forms,
         } = self;
         for (count, what) in [
@@ -509,6 +596,10 @@ impl Coverage {
             (hidden, "rows hidden by an update"),
             (revealed, "rows revealed by an update"),
             (rejoins, "rejoins"),
+            (replays, "replays"),
+            (refused, "refused places"),
+            (sharing, "subscribers to the read of somebody else"),
+            (alike, "subscribers with the tokens of another"),
         ] {
             assert!(*count > 10, "the default seeds made only {count} {what}");
         }

@@ -4,17 +4,23 @@
 //! Subscribers whose reads have the same key share one entry of a
 //! `LiveRegistry` and its one producer loop:
 //!
-//! 1. The first subscriber creates the entry; the producer's first execution
-//!    is that subscriber's first frame. A later subscriber opens with its own
-//!    execution (it may resume from its own cursors), then follows the entry.
+//! 1. The first subscriber creates the entry, and the producer's first
+//!    execution is that subscriber's first frame. A later subscriber opens with
+//!    its own execution, then follows the entry. So does whoever presents
+//!    cursors, the first one too: an execution made with anything of one
+//!    subscriber is that subscriber's own and ends nobody else when it fails.
 //! 2. The producer waits in the [`ChangeHub`], which wakes it only for a
 //!    change that can alter its last result (`super::live_engine`). It then
 //!    executes once and publishes the frame to every subscriber.
 //! 3. Each subscriber keeps its own hash gate and protocol envelope. A frame
-//!    whose replay starts where the subscriber's last frame ended, and whose
-//!    execution began after the subscriber's own last one, is taken as is;
-//!    otherwise (the subscriber joined between frames, or skipped one while it
-//!    was slow) the subscriber executes once from its own cursors.
+//!    says nothing of who asked, and each subscriber records its evidence in
+//!    the tokens of its scope ([`ProtocolEvidence::record`]), issued once for
+//!    all who have the same. A frame whose replay
+//!    starts where the subscriber's last frame ended, and whose execution began
+//!    after the subscriber's own last one, is taken as is, and one that is
+//!    older or shows what the subscriber shows is passed over; otherwise (the
+//!    subscriber joined between frames, or skipped one while it was slow) the
+//!    subscriber executes once from where its last frame ended.
 //!
 //! Neither executing nor publishing waits on a subscriber: the entry holds
 //! only the latest frame, so a slow subscriber skips frames instead of
@@ -24,9 +30,12 @@
 //! and catch-ups) run at once per engine, those of reads that a change singled
 //! out first, and reads of one statement together ([`queue`]).
 //!
-//! A failed execution is terminal (`docs/live-query-delivery.md`): a failed
-//! shared execution ends every subscriber of the entry with that one error,
-//! and the entry is gone before anyone else can join it. Protocol frame
+//! An execution that fails is made once more ([`queue`]), and the second failure
+//! is terminal (`docs/live-query-delivery.md`). That of a subscriber's own
+//! execution ends that subscriber; that of the producer ends every subscriber of
+//! the entry with one error, and the entry is gone before anyone else can join
+//! it. The producer executes from the start and then from where its last frame
+//! ended, never from what a client presented. Protocol frame
 //! metadata is a FIFO consumed by each emitted response, so it is recorded
 //! only at the moment its value is yielded. When the last subscriber leaves,
 //! the producer stops and the entry is removed.
@@ -37,7 +46,7 @@ use std::future::Future;
 use std::hash::Hash;
 use std::pin::Pin;
 use std::sync::atomic::AtomicUsize;
-use std::sync::{Arc, LazyLock, Mutex, Weak};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock, Weak};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -51,15 +60,20 @@ use crate::read_model::ReadModelChange;
 
 use super::compile::{BindValue, QueryPlan, SelectionNode, SqlPlan};
 use super::engine::EngineInner;
-use super::execute::{execute_plans, ExecuteError, Executed, ProtocolEvidence, ProtocolRead};
+use super::execute::{execute_plans, ExecuteError, Executed, ProtocolRead};
 use super::external_roots::{ExternalKey, ExternalRead};
 use super::live_engine::{HeldRows, Interest, LiveEngine, Offer, ReadId, RowRead, Scan};
-use super::protocol::{ProtocolResponseAccumulator, RequestedLiveResume, TokenScope};
+use super::protocol::{
+    DistributedLiveMode, OpaqueProtocolToken, ProtocolResponseAccumulator, RequestedLiveResume,
+};
+use super::query_protocol::{IssuedEvidence, ProtocolEvidence};
 use super::schema::client_error;
 use super::surface::Surface;
 
 mod queue;
+mod scopes;
 use queue::{Queue, Reason, Span};
+use scopes::Scopes;
 
 /// Live executions (first reads, refreshes, catch-ups) one engine runs at
 /// once unless [`GraphqlEngineBuilder::live_concurrency`] says otherwise.
@@ -262,6 +276,8 @@ type Answer<R> = (LiveFrame<<R as LiveRead>::Meta>, <R as LiveRead>::Held);
 pub(crate) trait LiveRead: Send + Sync + 'static {
     /// What each subscriber records with a frame.
     type Meta: Send + Sync + 'static;
+    /// That in the tokens of one scope.
+    type Issued: Send + Sync + 'static;
     /// What decides which changes alter a frame: all that a producer keeps of
     /// it while it waits.
     type Held: Send + Sync + 'static;
@@ -291,8 +307,15 @@ pub(crate) trait LiveRead: Send + Sync + 'static {
     }
 }
 
-/// Records a frame's metadata into one subscriber's response envelope.
-pub(crate) type Record<M> = Box<dyn FnMut(&M) -> Result<(), async_graphql::Error> + Send>;
+/// Records a frame's metadata into one subscriber's response envelope, issued
+/// where all who have its token scope find it.
+pub(crate) type Record<R> = Box<
+    dyn FnMut(
+            &<R as LiveRead>::Meta,
+            Arc<OnceLock<<R as LiveRead>::Issued>>,
+        ) -> Result<(), async_graphql::Error>
+        + Send,
+>;
 
 /// The live registries of one engine, sharing one execution bound.
 pub(crate) struct LiveRegistries {
@@ -329,6 +352,7 @@ struct Entry<R: LiveRead> {
 }
 
 struct Published<M> {
+    number: u64,
     /// Where and when this execution ran.
     resumed: RequestedLiveResume,
     span: Span,
@@ -341,6 +365,7 @@ struct Shared<R: LiveRead> {
     /// How many reads the next execution may be of, this one included: one
     /// after a failure, half after one of them was slow, else twice as many.
     company: AtomicUsize,
+    scopes: Mutex<Scopes<R::Issued>>,
     queue: Arc<Queue<R>>,
 }
 
@@ -357,14 +382,17 @@ where
     }
 
     /// Follow the live read `key`, creating it from `read` when nobody does
-    /// yet. `resume` is where this subscriber's first frame replays from.
+    /// yet. `resume` is where this subscriber's first frame replays from, and
+    /// `scope` what the tokens it is issued are bound to, if they are worth
+    /// issuing once for all who have the same.
     pub(crate) fn subscribe(
         &self,
         hub: &ChangeHub,
         key: K,
+        scope: Option<Arc<OpaqueProtocolToken>>,
         resume: RequestedLiveResume,
         read: impl FnOnce() -> R,
-        record: Record<R::Meta>,
+        record: Record<R>,
     ) -> LiveQueryStream {
         let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
         let existing = entries
@@ -379,6 +407,7 @@ where
                 let shared = Arc::new(Shared {
                     read: read(),
                     company: AtomicUsize::new(usize::MAX),
+                    scopes: Mutex::default(),
                     queue: Arc::clone(&self.queue),
                 });
                 entries.insert(
@@ -395,18 +424,22 @@ where
                     shared: Arc::clone(&shared),
                 };
                 // Listen before the first read so no change slips between.
-                tokio::spawn(producer.run(Arc::new(hub.changes()), resume.clone()));
+                tokio::spawn(producer.run(Arc::new(hub.changes())));
                 (frames, shared, false)
             }
         };
         drop(entries);
+        let join = |scope| lock(&shared.scopes).join(scope);
+        let seen = scope.as_ref().map(join).unwrap_or_default();
         let subscriber = Subscriber {
             shared,
             frames,
+            own_first: joined || resume != RequestedLiveResume::Absent,
             resume,
-            own_first: joined,
             own: Span::default(),
             last_hash: None,
+            scope,
+            seen,
             record,
             done: false,
         };
@@ -450,9 +483,9 @@ where
     K: Eq + Hash + Send + Sync + 'static,
     R: LiveRead,
 {
-    async fn run(self, changes: Arc<Changes>, first: RequestedLiveResume) {
+    async fn run(self, changes: Arc<Changes>) {
         let shared = Arc::clone(&self.shared);
-        let mut resume = first;
+        let mut resume = RequestedLiveResume::Absent;
         let mut started = Instant::now();
         let mut last: Option<R::Held> = None;
         loop {
@@ -500,11 +533,7 @@ where
                 Err(error) => return self.retire(Some(error)),
             };
             let resumed = std::mem::replace(&mut resume, frame.next.clone());
-            self.publish(Published {
-                resumed,
-                span: execution.span,
-                result: Ok(frame),
-            });
+            self.publish(resumed, execution.span, Ok(frame));
             last = Some(held);
         }
     }
@@ -527,9 +556,21 @@ where
         }
     }
 
-    fn publish(&self, published: Published<R::Meta>) {
+    fn publish(
+        &self,
+        resumed: RequestedLiveResume,
+        span: Span,
+        result: LiveResult<LiveFrame<R::Meta>>,
+    ) {
+        // Before anyone has it, and before anyone joins who does not get it.
+        let number = lock(&self.shared.scopes).publish();
         // Fails only when nobody is left to see it.
-        let _ = self.frames.send(Arc::new(published));
+        let _ = self.frames.send(Arc::new(Published {
+            number,
+            resumed,
+            span,
+            result,
+        }));
     }
 
     /// Stop for good, publishing a `failure` to every subscriber first.
@@ -537,11 +578,7 @@ where
     fn retire(self, failure: Option<async_graphql::Error>) {
         let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(error) = failure {
-            self.publish(Published {
-                resumed: RequestedLiveResume::Absent,
-                span: Span::default(),
-                result: Err(error),
-            });
+            self.publish(RequestedLiveResume::Absent, Span::default(), Err(error));
         }
         self.remove(&mut entries);
         // Dropping the sender ends every subscriber that has nothing left.
@@ -563,12 +600,16 @@ struct Subscriber<R: LiveRead> {
     frames: broadcast::Receiver<Arc<Published<R::Meta>>>,
     /// Where this subscriber's next frame must replay from.
     resume: RequestedLiveResume,
-    /// Joined an existing entry: the first frame is its own execution.
+    /// The first frame is its own execution: it joined an existing entry, or
+    /// presented cursors.
     own_first: bool,
     /// When its last own execution ran.
     own: Span,
     last_hash: Option<u64>,
-    record: Record<R::Meta>,
+    scope: Option<Arc<OpaqueProtocolToken>>,
+    /// The last published frame that it does not come for any more.
+    seen: u64,
+    record: Record<R>,
     done: bool,
 }
 
@@ -580,9 +621,10 @@ impl<R: LiveRead> Subscriber<R> {
         loop {
             let own;
             let published;
-            let result = if std::mem::take(&mut self.own_first) {
+            let (result, issued) = if std::mem::take(&mut self.own_first) {
                 own = self.execute_own(Reason::Other).await;
-                &own
+                // Nobody else records it.
+                (&own, Arc::default())
             } else {
                 published = match self.frames.recv().await {
                     Ok(latest) => latest,
@@ -591,16 +633,18 @@ impl<R: LiveRead> Subscriber<R> {
                     // The producer is gone with nothing new: the stream ends.
                     Err(broadcast::error::RecvError::Closed) => return None,
                 };
+                let issued = self.come_for(published.number);
                 let newer = self.own.before(published.span);
                 if published.result.is_err() || newer && published.resumed == self.resume {
-                    &published.result
-                } else if published.span.before(self.own) {
+                    (&published.result, issued)
+                } else if published.span.before(self.own) || self.shows(&published.result) {
                     continue;
                 } else {
                     // Joined between frames or skipped one, or there is no
                     // telling which of two executions is newer: catch up.
+                    drop(issued);
                     own = self.execute_own(Reason::Refresh).await;
-                    &own
+                    (&own, Arc::default())
                 }
             };
             let frame = match result {
@@ -612,16 +656,28 @@ impl<R: LiveRead> Subscriber<R> {
             };
             // Advance the replay cursor even when the frame is hash-gated.
             self.resume = frame.next.clone();
-            if self.last_hash == Some(frame.hash) {
+            if self.shows(result) {
                 continue;
             }
-            if let Err(error) = (self.record)(&frame.meta) {
+            if let Err(error) = (self.record)(&frame.meta, issued) {
                 self.done = true;
                 return Some(Err(error));
             }
             self.last_hash = Some(frame.hash);
             return Some(Ok(frame.value.clone()));
         }
+    }
+
+    /// It has published frame `number`: where that is issued to its token scope.
+    fn come_for(&mut self, number: u64) -> Arc<OnceLock<R::Issued>> {
+        let seen = std::mem::replace(&mut self.seen, number);
+        let come = |scope| lock(&self.shared.scopes).come(scope, seen, number);
+        self.scope.as_ref().map(come).unwrap_or_default()
+    }
+
+    /// Whether the last frame it was given shows the same as this one.
+    fn shows(&self, result: &LiveResult<LiveFrame<R::Meta>>) -> bool {
+        matches!(result, Ok(frame) if self.last_hash == Some(frame.hash))
     }
 
     /// Execute from this subscriber's own cursors.
@@ -638,13 +694,24 @@ impl<R: LiveRead> Subscriber<R> {
     }
 }
 
-/// What makes two catalog live subscriptions one read.
+impl<R: LiveRead> Drop for Subscriber<R> {
+    fn drop(&mut self) {
+        if let Some(scope) = &self.scope {
+            lock(&self.shared.scopes).leave(scope, self.seen);
+        }
+    }
+}
+
+/// What makes two catalog live subscriptions one read, whoever asks.
 ///
 /// The plan's SQL and binds carry every row policy and claim value; the
-/// role selects the surface its evidence is read under; protocol tokens are
-/// MACs over the cache scope (privilege, asserted roles, principal partition
-/// and every claim a policy reads) and schema hash. Live subscriptions never
-/// carry a gateway capture (`enable_delivery_capture` admits queries only).
+/// role selects the surface its evidence is read under. Nothing else of a
+/// session reaches an execution, and nothing an execution gives is bound to
+/// one: protocol tokens, which are MACs over the cache scope (privilege,
+/// asserted roles, principal partition and every claim a policy reads) and
+/// schema hash, are issued as each subscriber records a frame. Live
+/// subscriptions never carry a gateway capture (`enable_delivery_capture`
+/// admits queries only).
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub(crate) struct PlanKey {
     role: String,
@@ -655,20 +722,19 @@ pub(crate) struct PlanKey {
     binds: Vec<BindValue>,
     tables: Vec<String>,
     bytes_hex_paths: Vec<String>,
-    protocol: Option<Arc<TokenScope>>,
 }
 
 /// A compiled catalog plan, re-executed live.
 pub(crate) struct PlanRead {
     inner: Arc<EngineInner>,
     plan: Arc<SqlPlan>,
-    /// The role surface and what its tokens are bound to, under the causal
-    /// protocol.
-    protocol: Option<(Arc<Surface>, Arc<TokenScope>)>,
+    /// Under the causal protocol, what the role may see.
+    role_surface: Option<Arc<Surface>>,
 }
 
 impl LiveRead for PlanRead {
     type Meta = Option<ProtocolEvidence>;
+    type Issued = IssuedEvidence;
     /// The rows the frame was made from, when they decide which commits alter
     /// it.
     type Held = Option<HeldRows>;
@@ -734,7 +800,9 @@ impl PlanRead {
     /// not ask for them.
     fn form(&self, resume: &RequestedLiveResume) -> &SqlPlan {
         match resume {
-            RequestedLiveResume::Cursors(_) => self.plan.query(),
+            RequestedLiveResume::Cursors(..) | RequestedLiveResume::Positions(_) => {
+                self.plan.query()
+            }
             RequestedLiveResume::Absent | RequestedLiveResume::Invalid => &self.plan,
         }
     }
@@ -756,11 +824,17 @@ impl PlanRead {
     }
 
     fn protocol_read(&self, resume: RequestedLiveResume) -> Option<ProtocolRead> {
-        let ((role_surface, scope), runtime) =
-            self.protocol.as_ref().zip(self.inner.protocol.as_ref())?;
+        let runtime = self.inner.protocol.as_ref()?;
+        let accumulator = match &resume {
+            RequestedLiveResume::Cursors(_, scope) => Some(ProtocolResponseAccumulator::issuer(
+                scope,
+                runtime.codec.clone(),
+            )),
+            _ => None,
+        };
         Some(ProtocolRead {
-            role_surface: Arc::clone(role_surface),
-            accumulator: ProtocolResponseAccumulator::issuer(scope, runtime.codec.clone()),
+            role_surface: Arc::clone(self.role_surface.as_ref()?),
+            accumulator,
             live_resume: Some(resume),
         })
     }
@@ -782,20 +856,24 @@ fn frame(executed: Executed) -> (LiveFrame<Option<ProtocolEvidence>>, Option<Hel
     // could, says how the subscriber got there from its last frame. The next
     // read at those positions replays nothing, and the subscriber has been told
     // everything it says.
-    let snapshot = &evidence.snapshot;
-    let rows = snapshot.records.iter().filter(|row| row.path.is_some());
+    let shown = evidence.records.iter().filter(|row| !row.paths.is_empty());
+    let shown = shown.map(|row| {
+        let (scope, tombstone) = (row.revision.scope(), row.tombstone);
+        let clock = (row.revision.incarnation(), row.revision.revision());
+        (&row.paths, scope, clock, tombstone)
+    });
     let hash = hash_json(&(
         &executed.value,
-        snapshot.records_complete,
-        rows.collect::<Vec<_>>(),
-        evidence.live.as_ref().map(|live| &live.cursors),
+        evidence.records_complete,
+        shown.collect::<Vec<_>>(),
+        &*evidence.positions,
     ));
-    let next = evidence
-        .live
-        .as_ref()
-        .filter(|live| live.mode == super::protocol::DistributedLiveMode::Resumable)
-        .map(|live| RequestedLiveResume::Cursors(live.cursors.clone()))
-        .unwrap_or(RequestedLiveResume::Absent);
+    let next = match evidence.live {
+        Some((DistributedLiveMode::Resumable, _)) => {
+            RequestedLiveResume::Positions(Arc::clone(&evidence.positions))
+        }
+        _ => RequestedLiveResume::Absent,
+    };
     // See [`PlanRead::form`].
     let held = executed
         .held
@@ -829,20 +907,19 @@ pub(crate) fn live_query_stream(
         .transpose()
         .map_err(|_| client_error("BAD_REQUEST", "invalid live resume"))?
         .unwrap_or(RequestedLiveResume::Absent);
-    let shared_protocol = match &protocol {
-        None => None,
+    let (role_surface, scope) = match &protocol {
+        None => (None, None),
         Some(accumulator) => {
             // Matching compiler plans share one comparable snapshot scope, so
             // a lagging refresh is never authoritative over a newer frame.
-            accumulator
+            let scope = accumulator
                 .bind_query_snapshot_scope(&plan.snapshot_scope())
                 .map_err(|_| evidence_failed())?;
+            accumulator.show(selection).map_err(|_| evidence_failed())?;
             let role_surface = inner.role_surfaces.get(&role).cloned().ok_or_else(|| {
                 client_error("INTERNAL", "authorized GraphQL role surface is unavailable")
             })?;
-            let scope = accumulator.token_scope().map_err(|_| evidence_failed())?;
-            accumulator.show(selection).map_err(|_| evidence_failed())?;
-            Some((role_surface, Arc::new(scope)))
+            (Some(role_surface), Some(Arc::new(scope)))
         }
     };
     let key = PlanKey {
@@ -852,26 +929,24 @@ pub(crate) fn live_query_stream(
         binds: plan.binds.clone(),
         tables: plan.tables_touched.clone(),
         bytes_hex_paths: plan.bytes_hex_paths.clone(),
-        protocol: shared_protocol.as_ref().map(|(_, scope)| Arc::clone(scope)),
     };
-    let record: Record<Option<ProtocolEvidence>> = Box::new(move |evidence| {
+    let record: Record<PlanRead> = Box::new(move |evidence, issued| {
         let Some(protocol) = &protocol else {
             return Ok(());
         };
         let evidence = evidence.as_ref().ok_or_else(evidence_failed)?;
-        protocol
-            .record_query_metadata(evidence.snapshot.clone(), evidence.live.clone())
-            .map_err(|_| evidence_failed())
+        let recorded = evidence.record(protocol, issued);
+        recorded.map_err(|_| evidence_failed())
     });
     let read = || PlanRead {
         inner: Arc::clone(inner),
         plan: Arc::clone(&plan),
-        protocol: shared_protocol,
+        role_surface,
     };
     Ok(inner
         .live
         .plans
-        .subscribe(&inner.change_hub, key, resume, read, record))
+        .subscribe(&inner.change_hub, key, scope, resume, read, record))
 }
 
 pub(super) fn evidence_failed() -> async_graphql::Error {

@@ -16,6 +16,7 @@ struct Page {
 
 impl LiveRead for Page {
     type Meta = ();
+    type Issued = ();
     type Held = HeldRows;
 
     async fn execute(
@@ -89,8 +90,9 @@ impl Pages {
             takes: self.takes,
         };
         let resume = RequestedLiveResume::Absent;
+        let record = Box::new(|_: &(), _| Ok(()));
         self.registry
-            .subscribe(&self.hub, org, resume, || page, Box::new(|_| Ok(())))
+            .subscribe(&self.hub, org, None, resume, || page, record)
     }
 
     /// Follow the pages of `orgs`, each of which has its first frame.

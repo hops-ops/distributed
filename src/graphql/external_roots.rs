@@ -294,11 +294,12 @@ impl Request {
             arguments: self.arguments.clone(),
             session: self.session.clone(),
         };
-        let record: Record<serde_json::Value> =
-            Box::new(move |scope| self.record_protocol(scope, true));
+        let record: Record<ExternalRead> =
+            Box::new(move |scope, _| self.record_protocol(scope, true));
         Ok(inner.live.external.subscribe(
             &inner.change_hub,
             key,
+            None,
             RequestedLiveResume::Absent,
             || read,
             record,
@@ -328,6 +329,8 @@ pub(crate) struct ExternalRead {
 impl LiveRead for ExternalRead {
     /// What was read (bound into the protocol scope token).
     type Meta = serde_json::Value;
+    /// Its one token costs less than to look for it.
+    type Issued = ();
     /// The change keys after which the read re-executes.
     type Held = Vec<String>;
 

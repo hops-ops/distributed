@@ -802,7 +802,7 @@ async fn resolve_root(
                     role_surface: inner.role_surfaces.get(&role).cloned().ok_or_else(|| {
                         client_error("INTERNAL", "authorized GraphQL role surface is unavailable")
                     })?,
-                    accumulator: accumulator.clone(),
+                    accumulator: Some(accumulator.clone()),
                     live_resume: None,
                 }),
             };
@@ -810,8 +810,8 @@ async fn resolve_root(
                 .await
                 .map_err(|error| error.client_error())?;
             if let (Some(accumulator), Some(evidence)) = (protocol, executed.protocol) {
-                accumulator
-                    .record_query_metadata(evidence.snapshot, None)
+                evidence
+                    .record(accumulator, Arc::default())
                     .map_err(|_| client_error("INTERNAL", "query evidence encoding failed"))?;
             }
             executed.value

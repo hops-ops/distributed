@@ -27,16 +27,20 @@ struct Takes {
     reads: BTreeMap<u32, Duration>,
     /// It fails when that comes to more.
     timeout: Option<Duration>,
+    /// So many of the next executions fail, whatever they read.
+    failing: usize,
 }
 
-/// These always fail, panic or never end, and so does every execution they are
-/// part of.
+/// These always fail, are refused, panic or never end, and so does every
+/// execution they are part of.
 const BROKEN: u32 = 1_013;
 const PANICS: u32 = 1_014;
+const REFUSED: u32 = 1_015;
 const HANGS: u32 = 1_016;
 
 impl LiveRead for Numbered {
     type Meta = ();
+    type Issued = ();
     type Held = ();
 
     /// Each answers its number and, as where to go on from, where it began.
@@ -50,8 +54,15 @@ impl LiveRead for Numbered {
         if numbers.contains(&BROKEN) {
             return Err(client_error("INTERNAL", "broken"));
         }
+        if numbers.contains(&REFUSED) {
+            return Err(client_error("FORBIDDEN", "not yours"));
+        }
         let (connection, took, timeout) = {
-            let takes = lock(&reads[0].0.takes);
+            let mut takes = lock(&reads[0].0.takes);
+            if takes.failing > 0 {
+                takes.failing -= 1;
+                return Err(client_error("TIMEOUT", "statement timeout"));
+            }
             let reads = numbers.iter().filter_map(|read| takes.reads.get(read));
             let took = takes.statement + reads.sum::<Duration>();
             (takes.connection, took, takes.timeout.unwrap_or(took))
@@ -79,7 +90,7 @@ impl LiveRead for Numbered {
 
     fn statement(&self, resume: &RequestedLiveResume) -> (&str, usize) {
         match resume {
-            RequestedLiveResume::Cursors(_) => (self.statement, MOST_TOGETHER),
+            RequestedLiveResume::Positions(_) => (self.statement, MOST_TOGETHER),
             _ => ("from the start", MOST_TOGETHER),
         }
     }
@@ -116,8 +127,13 @@ impl Setup {
 
     /// Until a worker has taken everything that waits.
     async fn taken(&self) {
+        self.taken_but(0).await;
+    }
+
+    /// Until no more than `left` reads wait.
+    async fn taken_but(&self, left: usize) {
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
-        while self.queue.len() > 0 {
+        while self.queue.len() > left {
             assert!(std::time::Instant::now() < deadline, "no worker is free");
             tokio::task::yield_now().await;
         }
@@ -137,6 +153,7 @@ impl Setup {
                 takes: Arc::clone(&self.takes),
             },
             company: AtomicUsize::new(usize::MAX),
+            scopes: Mutex::default(),
             queue: Arc::clone(&self.queue),
         })
     }
@@ -151,7 +168,10 @@ impl Setup {
     /// the one that held the worker.
     async fn finish(self, queued: Vec<Queued<Numbered>>) -> (Vec<Option<Value>>, Vec<Vec<u32>>) {
         self.gate.add_permits(1_000);
-        let answers = join_all(queued.into_iter().map(|queued| queued.finish(None))).await;
+        let answers = join_all(queued.into_iter().map(|queued| queued.finish(None)));
+        // A read that executes for ever is stopped by the gate, and by this.
+        let answers = tokio::time::timeout(Duration::from_secs(10), answers).await;
+        let answers = answers.expect("every read has an answer");
         let answers = answers.into_iter().map(|execution| {
             let (frame, ()) = execution.result.ok()?;
             let Value::Number(number) = &frame.value else {
@@ -254,6 +274,96 @@ async fn a_read_that_fails_or_panics_does_so_alone() {
         // Back in their places, so in order; "b" need not wait for them.
         batches.retain(|batch| *batch != [5]);
         assert_eq!(batches, [[1], [2], [culprit], [4]]);
+    }
+}
+
+/// A read that fails without others gets the one further attempt that a read
+/// of a crowd gets, and no more.
+#[tokio::test]
+async fn an_execution_that_fails_is_made_once_more() {
+    for (failing, executions) in [(0, 1), (1, 2), (2, 2)] {
+        let (setup, first) = Setup::new().await;
+        setup.gate.add_permits(1);
+        assert!(first.finish(None).await.result.is_ok());
+        lock(&setup.takes).failing = failing;
+        let read = setup.queue(Reason::Other, 1, "a");
+        let (answers, batches) = setup.finish(vec![read]).await;
+        assert_eq!(batches, vec![[1]; executions]);
+        assert_eq!(
+            answers[0].is_some(),
+            failing < 2,
+            "after {failing} failures"
+        );
+    }
+}
+
+/// Who may not have what they ask for may not have it a moment later either.
+#[tokio::test]
+async fn a_read_that_is_refused_is_not_executed_again() {
+    let (setup, first) = Setup::new().await;
+    let refused = setup.queue(Reason::Other, REFUSED, "a");
+    let (answers, batches) = setup.finish(vec![first, refused]).await;
+    assert_eq!(batches, [[REFUSED]]);
+    assert_eq!(answers, [Some(Value::from(0_u32)), None]);
+}
+
+/// Two reads fail together. Before each executes once more, others of the same
+/// two do well, which gives both company. It is not for that attempt: a second
+/// failure must be the read's own.
+#[tokio::test]
+async fn the_further_attempt_is_made_alone() {
+    let (setup, first) = Setup::new().await;
+    let reads = [1, 2].map(|number| setup.read(number, "a"));
+    let together = reads
+        .each_ref()
+        .map(|read| setup.again(Reason::Other, read));
+    setup.gate.add_permits(1);
+    assert!(first.finish(None).await.result.is_ok());
+    setup.taken().await;
+    lock(&setup.takes).failing = 1;
+    let others = reads.map(|read| {
+        let start = RequestedLiveResume::Absent;
+        let other = setup.queue.execute(Reason::Refresh, &read, start, None);
+        tokio::spawn(other.finish(None))
+    });
+    let (answers, batches) = setup.finish(together.into()).await;
+    assert_eq!(batches, [vec![1, 2], vec![1], vec![2], vec![1], vec![2]]);
+    assert!(answers.iter().all(Option::is_some));
+    assert!(join_all(others).await.iter().all(Result::is_ok));
+}
+
+/// The reads of an execution that failed, one or two, stand where they stood:
+/// before all that came after them and still wait. Only what the worker took at
+/// once, while they went back, is before them.
+#[tokio::test(start_paused = true)]
+async fn the_further_attempt_has_the_place_of_the_first() {
+    for reason in [Reason::Refresh, Reason::Other] {
+        for (statements, order) in [
+            (
+                ["a", "b", "c", "d"],
+                [vec![1], vec![2], vec![1], vec![3], vec![4]],
+            ),
+            (
+                ["a", "a", "b", "c"],
+                [vec![1, 2], vec![3], vec![1], vec![2], vec![4]],
+            ),
+        ] {
+            let (setup, first) = Setup::new().await;
+            let reads = (1..).zip(statements);
+            let reads = reads.map(|(number, statement)| setup.queue(reason, number, statement));
+            let reads = reads.collect();
+            setup.gate.add_permits(1);
+            assert!(first.finish(None).await.result.is_ok());
+            setup.taken_but(4 - order[0].len()).await;
+            {
+                let mut takes = lock(&setup.takes);
+                takes.failing = 1;
+                takes.statement = Duration::from_millis(1);
+            }
+            let (answers, batches) = setup.finish(reads).await;
+            assert_eq!(batches, order, "{reason:?}");
+            assert!(answers.iter().all(Option::is_some));
+        }
     }
 }
 
@@ -459,6 +569,25 @@ async fn a_read_that_is_quick_again_has_company_again() {
     assert_eq!(had, [1, 1, 1, 1, 1, 32, 32]);
 }
 
+/// A read executes for each subscriber that joins it, and these executions make
+/// one statement as those of different reads do. How many join says nothing
+/// about how slow the read is.
+#[tokio::test(start_paused = true)]
+async fn many_subscribers_give_a_read_no_more_company() {
+    let rounds = Rounds::new(1, 1);
+    let read = &rounds.reads[0];
+    let joining = vec![Arc::clone(read); 4];
+    let company = || read.company.load(Ordering::Relaxed);
+    read.company.store(4, Ordering::Relaxed);
+    for then in [8, 16] {
+        assert_eq!(rounds.of(&joining).await, [[0; 4]]);
+        assert_eq!(company(), then);
+    }
+    rounds.take(|takes| takes.reads = [(0, SLOW)].into());
+    assert_eq!(rounds.of(&joining).await, [[0; 4]]);
+    assert_eq!(company(), 2);
+}
+
 /// Each read is quick alone, and 32 together take longer than an execution
 /// may. They fail once, and not again each time that all of them execute.
 #[tokio::test(start_paused = true)]
@@ -544,3 +673,5 @@ async fn a_worker_that_ends_leaves_no_read_behind() {
         assert!(quick.is_ok(), "it waits for the busy worker");
     }
 }
+
+mod review;

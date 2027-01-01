@@ -5,27 +5,31 @@
 //! while resumable index scopes are limited to Unit/Constant projectors whose
 //! partition exists even for an empty query result.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::Arc;
+use std::cmp::Ordering;
+use std::collections::hash_map::Entry;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::{Arc, OnceLock};
 
 #[cfg(any(feature = "sqlite", feature = "postgres"))]
 use sqlx::{Encode, Executor, IntoArguments, Type};
 
 use super::compile::{ExtractedQueryEvidence, QueryResponsePathSegment, SqlPlan};
 #[cfg(any(feature = "sqlite", feature = "postgres"))]
-use super::execute::{ProtocolEvidence, ProtocolRead};
+use super::execute::ProtocolRead;
 use super::protocol::{
     DistributedIndexRevision, DistributedLiveMetadata, DistributedLiveMode,
-    DistributedQuerySnapshot, DistributedRecordRevision, ProtocolResponseAccumulator,
-    RequestedLiveResume, MAX_LIVE_RESUME_CURSORS,
+    DistributedProjectionObservation, DistributedQuerySnapshot, DistributedRecordRevision,
+    LivePositions, ProtocolAccumulatorError, ProtocolResponseAccumulator, RequestedLiveResume,
+    MAX_LIVE_RESUME_CURSORS,
 };
 use super::surface::{Surface, SurfaceProjectionOwner, SurfaceRowPolicy};
 use crate::projection::placement::ProjectionBindingState;
 use crate::projection_protocol::{
-    CompiledProjectionTopology, PartitionId, ProjectionChangeCursor, ProjectionChangeRead,
-    ProjectionLiveRecordBatchRequest, ProjectionLiveRecordRequest, ProjectionPartitionSnapshot,
+    CompiledProjectionTopology, PartitionId, ProjectionChange, ProjectionChangeCursor,
+    ProjectionChangeKind, ProjectionChangeRead, ProjectionLiveRecordBatchRequest,
+    ProjectionLiveRecordRequest, ProjectionObservationKind, ProjectionPartitionSnapshot,
     ProjectionPartitionSpec, ProjectionProtocolError, ProjectionRecordMetadata,
-    ProjectionScopeCodec, ProjectorTopologyId,
+    ProjectionRecordScope, ProjectionScopeCodec, ProjectorTopologyId, RecordRevision,
 };
 #[cfg(any(feature = "sqlite", feature = "postgres"))]
 use crate::sqlx_repo::projection_protocol::{
@@ -54,6 +58,12 @@ pub(crate) struct QueryProjectorRuntime {
 impl QueryProjectorRuntime {
     pub(crate) fn supports_resume(&self) -> bool {
         self.static_partition.is_some()
+    }
+
+    /// The one partition of a projector that an index plan names.
+    fn partition(&self) -> &PartitionId {
+        let partition = self.static_partition.as_ref();
+        partition.expect("comparable index plans retain a static partition")
     }
 
     pub(crate) fn public_projection_for_model(&self, model: &str) -> Option<&str> {
@@ -518,22 +528,158 @@ struct PreparedQueryEvidence {
 /// client in `tests/fixtures/protocol-envelope-v1.json`.
 pub(crate) const MAX_PROTOCOL_EVIDENCE_ITEMS: usize = 4_096;
 
-struct PreparedLiveChange {
-    /// Physical owner used for change-log routing and opaque scope tokens.
-    projection: String,
-    /// Versioned semantic identity used in public causal observations.
-    public_projection: Option<String>,
-    change: crate::projection_protocol::ProjectionChange,
+/// What the store says of one result: the revisions of its rows, where its
+/// projections are and, for a live query, what happened since the positions it
+/// resumed from. It is the same for everybody whose query has this result and
+/// says nothing of who asks. Whoever gets it [records](Self::record) it in the
+/// tokens of their own scope, which nobody of another can use.
+pub(crate) struct ProtocolEvidence {
+    pub(crate) records_complete: bool,
+    pub(crate) records: Vec<RecordEvidence>,
+    indexes_comparable: bool,
+    indexes: Vec<Arc<QueryProjectorRuntime>>,
+    /// Where each of `indexes` is.
+    pub(crate) positions: LivePositions,
+    observations: Vec<ObservationEvidence>,
+    /// For a live query, how it goes on from here and whether it starts over.
+    pub(crate) live: Option<(DistributedLiveMode, bool)>,
 }
 
-struct PreparedLiveMetadata {
-    metadata: DistributedLiveMetadata,
-    changes: Vec<PreparedLiveChange>,
+/// The evidence in the tokens of one scope.
+pub(crate) type IssuedEvidence =
+    Result<(DistributedQuerySnapshot, Option<DistributedLiveMetadata>), ProtocolAccumulatorError>;
+
+pub(crate) struct RecordEvidence {
+    pub(crate) revision: RecordRevision,
+    pub(crate) tombstone: bool,
+    /// Where the result shows the record. Nowhere, when what was replayed
+    /// wrote it and the result does not have it.
+    pub(crate) paths: Vec<Vec<String>>,
+}
+
+impl RecordEvidence {
+    fn key(&self) -> (&str, &[u8]) {
+        let scope = self.revision.scope();
+        (scope.model(), scope.canonical_key_bytes())
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct ObservationEvidence {
+    causation_id: String,
+    /// Versioned semantic identity used in public causal observations.
+    public_projection: String,
+    /// Physical owner, which only the opaque scope token names.
+    projection: String,
+    kind: ProjectionObservationKind,
+    scope: ProjectionRecordScope,
+}
+
+impl ProtocolEvidence {
+    /// Record the evidence with the response of `accumulator`, in the tokens of
+    /// whom that response is for: `issued`, or else they are issued there. Only
+    /// responses whose snapshot has the same scope may have that in common. The
+    /// scope is a MAC over the cache scope and the schema hash, which are all that
+    /// a token says of whom it is for.
+    pub(crate) fn record(
+        &self,
+        accumulator: &ProtocolResponseAccumulator,
+        issued: Arc<OnceLock<IssuedEvidence>>,
+    ) -> Result<(), ProtocolAccumulatorError> {
+        issued.get_or_init(|| self.issue(accumulator));
+        let issued = Arc::unwrap_or_clone(issued).into_inner();
+        let (snapshot, live) = issued.expect("issued above")?;
+        accumulator.record_query_metadata(snapshot, live)
+    }
+
+    fn issue(&self, accumulator: &ProtocolResponseAccumulator) -> IssuedEvidence {
+        let snapshot_scope = accumulator.query_snapshot_scope()?;
+        let mut records = Vec::with_capacity(self.records.len());
+        for record in &self.records {
+            let scope = record.revision.scope();
+            let scope_token = accumulator.issue_record_scope(scope)?;
+            let at = |path| DistributedRecordRevision {
+                path,
+                model: scope.model().to_string(),
+                scope_token: scope_token.clone(),
+                incarnation: record.revision.incarnation().to_string(),
+                revision: record.revision.revision().to_string(),
+                tombstone: record.tombstone,
+            };
+            if record.paths.is_empty() {
+                records.push(at(None));
+            }
+            records.extend(record.paths.iter().cloned().map(Some).map(at));
+        }
+
+        let resumable = live_resume_cursor_budget_allows(self.indexes.len());
+        let mut indexes = Vec::with_capacity(self.indexes.len());
+        for (projector, (epoch, position)) in self.indexes.iter().zip(self.positions.iter()) {
+            let (topology, partition) = (projector.codec.topology(), projector.partition());
+            let resume = resumable.then(|| {
+                accumulator.issue_live_resume_position(
+                    &projector.name,
+                    &snapshot_scope,
+                    topology,
+                    partition,
+                    epoch.as_ref(),
+                    *position,
+                )
+            });
+            indexes.push(DistributedIndexRevision {
+                projection: projector.name.clone(),
+                scope_token: accumulator.issue_index_scope_parts(
+                    &snapshot_scope,
+                    topology,
+                    partition,
+                )?,
+                position: position.to_string(),
+                resume: resume.transpose()?,
+            });
+        }
+
+        let observations = self.observations.iter().map(|observation| {
+            let scope = &observation.scope;
+            Ok(DistributedProjectionObservation {
+                causation_id: observation.causation_id.clone(),
+                projection: observation.public_projection.clone(),
+                model: scope.model().to_string(),
+                scope_token: accumulator.issue_projection_obligation_scope(
+                    &observation.causation_id,
+                    &observation.projection,
+                    scope.model(),
+                    observation.kind,
+                    scope,
+                )?,
+                // The frame's own record evidence carries the row clock.
+                record: None,
+            })
+        });
+        let observations = observations.collect::<Result<_, ProtocolAccumulatorError>>()?;
+
+        let live = self.live.map(|(mode, reset)| DistributedLiveMetadata {
+            mode,
+            reset,
+            cursors: indexes
+                .iter()
+                .filter_map(|index| index.resume.clone())
+                .collect(),
+            frame: None,
+        });
+        let snapshot = DistributedQuerySnapshot {
+            scope_token: snapshot_scope,
+            records_complete: self.records_complete,
+            indexes_comparable: self.indexes_comparable,
+            records,
+            indexes,
+            observations,
+        };
+        Ok((snapshot, live))
+    }
 }
 
 /// Read every record/index evidence row the results of `queries` need, inside
-/// the results' own snapshot (`connection`), and assemble the wire metadata of
-/// each.
+/// the results' own snapshot (`connection`), and assemble the evidence of each.
 #[cfg(any(feature = "sqlite", feature = "postgres"))]
 pub(crate) async fn finish_protocol_queries<DB>(
     connection: &mut DB::Connection,
@@ -587,8 +733,10 @@ where
     let mut finished = Vec::with_capacity(prepared.len());
     for (read, evidence, records) in prepared {
         let own = records.into_iter().map(|at| record_metadata[at].clone());
-        finished
-            .push(finish_protocol_query::<DB>(connection, read, evidence, own.collect()).await?);
+        let (reader, resume) = (read.accumulator.as_ref(), read.live_resume.as_ref());
+        let evidence =
+            finish_protocol_query::<DB>(connection, reader, resume, evidence, own.collect());
+        finished.push(evidence.await?);
     }
     Ok(finished)
 }
@@ -596,7 +744,8 @@ where
 #[cfg(any(feature = "sqlite", feature = "postgres"))]
 async fn finish_protocol_query<DB>(
     connection: &mut DB::Connection,
-    read: &ProtocolRead,
+    reader: Option<&ProtocolResponseAccumulator>,
+    live_resume: Option<&RequestedLiveResume>,
     prepared: PreparedQueryEvidence,
     record_metadata: Vec<Option<ProjectionRecordMetadata>>,
 ) -> Result<ProtocolEvidence, ProjectionProtocolError>
@@ -611,55 +760,52 @@ where
     for<'q> &'q [u8]: Encode<'q, DB> + Type<DB>,
     for<'r> &'r str: sqlx::ColumnIndex<DB::Row>,
 {
-    let accumulator = &read.accumulator;
-    let mut partitions = Vec::with_capacity(prepared.indexes.projectors.len());
-    for projector in &prepared.indexes.projectors {
-        let partition = projector
-            .static_partition
-            .as_ref()
-            .expect("comparable index plans retain a static partition");
+    let projectors = &prepared.indexes.projectors;
+    let mut partitions = Vec::with_capacity(projectors.len());
+    for projector in projectors {
+        let topology = projector.codec.topology();
         partitions.push(
             read_projection_partition_snapshot_in_executor::<DB>(
                 connection,
-                projector.codec.topology(),
-                partition,
+                topology,
+                projector.partition(),
             )
             .await?,
         );
     }
+    let positions: LivePositions = partitions
+        .iter()
+        .map(|partition| (partition.epoch.clone(), position(partition)))
+        .collect();
 
-    let (live, live_changes) = match read.live_resume.clone() {
-        Some(requested) => {
-            let prepared_live = wire_live_metadata::<DB>(
-                connection,
-                accumulator,
-                &prepared,
-                &partitions,
-                requested,
-            )
-            .await?;
-            (Some(prepared_live.metadata), prepared_live.changes)
-        }
+    // Snapshot delivery has one contract regardless of why resumability is
+    // unavailable: a safe query vector can also exceed the live cursor budget.
+    let resumable = !projectors.is_empty() && live_resume_cursor_budget_allows(projectors.len());
+    let (live, replayed) = match live_resume {
         None => (None, Vec::new()),
+        Some(_) if !resumable => (Some((DistributedLiveMode::Snapshot, true)), Vec::new()),
+        Some(requested) => {
+            let shown = prepared.records.iter().map(|record| record.paths.len());
+            let shown = shown.sum::<usize>();
+            let replayed = match replay_from(reader, requested, projectors, &positions) {
+                Some(from) => {
+                    replay::<DB>(connection, projectors, &partitions, from, shown).await?
+                }
+                None => None,
+            };
+            // A reset frame is a fresh authoritative snapshot. Never attach a
+            // partial or untrusted change-log suffix to data that the client
+            // must merge only after discarding its previous scoped state.
+            let live = (DistributedLiveMode::Resumable, replayed.is_none());
+            (Some(live), replayed.unwrap_or_default())
+        }
     };
-    let mut snapshot = wire_query_snapshot(
-        accumulator,
-        prepared,
-        record_metadata,
-        partitions,
-        live_changes,
-    )?;
-    if live
-        .as_ref()
-        .is_some_and(|metadata| metadata.mode == DistributedLiveMode::Snapshot)
-    {
-        // A safe query vector can still exceed the live cursor budget. Snapshot
-        // delivery has one contract regardless of why resumability is unavailable.
-        snapshot.indexes_comparable = false;
-        snapshot.indexes.clear();
-        snapshot.observations.clear();
-    }
-    Ok(ProtocolEvidence { snapshot, live })
+    query_evidence(prepared, record_metadata, positions, live, replayed)
+}
+
+fn position(partition: &ProjectionPartitionSnapshot) -> u64 {
+    let head = partition.head.as_ref();
+    head.map_or(0, ProjectionChangeCursor::position)
 }
 
 fn prepare_query_evidence(
@@ -725,14 +871,69 @@ fn prepare_query_evidence(
     })
 }
 
+/// Where a live query that resumes as `requested` replays each of `projectors`
+/// from, now that they are at `positions`. `None`: it starts over, because a
+/// cursor is missing, was not issued to the `reader` or is of another epoch.
+fn replay_from(
+    reader: Option<&ProtocolResponseAccumulator>,
+    requested: &RequestedLiveResume,
+    projectors: &[Arc<QueryProjectorRuntime>],
+    positions: &LivePositions,
+) -> Option<Vec<u64>> {
+    match requested {
+        RequestedLiveResume::Absent => Some(positions.iter().map(|(_, at)| *at).collect()),
+        RequestedLiveResume::Invalid => None,
+        // Position zero of a partition that did not exist is the position
+        // before the first write of the epoch it is born with.
+        RequestedLiveResume::Positions(last) if last.len() == positions.len() => last
+            .iter()
+            .zip(positions.iter())
+            .map(|((epoch, at), (now, _))| {
+                (epoch == now || epoch.is_none() && *at == 0).then_some(*at)
+            })
+            .collect(),
+        RequestedLiveResume::Cursors(presented, _) if presented.len() == projectors.len() => {
+            let accumulator = reader?;
+            let snapshot_scope = accumulator.query_snapshot_scope().ok()?;
+            let verified = projectors.iter().zip(positions.iter());
+            let verified = verified.map(|(projector, (epoch, _))| {
+                let mut of_projector = presented
+                    .iter()
+                    .filter(|cursor| cursor.projection == projector.name);
+                let cursor = of_projector.next()?;
+                let at = cursor.position.parse().ok()?;
+                accumulator
+                    .verify_live_resume_position(
+                        cursor,
+                        &snapshot_scope,
+                        &projector.name,
+                        projector.codec.topology(),
+                        projector.partition(),
+                        epoch.as_ref(),
+                        at,
+                    )
+                    .ok()?;
+                Some(at)
+            });
+            verified.collect()
+        }
+        RequestedLiveResume::Positions(_) | RequestedLiveResume::Cursors(..) => None,
+    }
+}
+
+type Replayed = Vec<(Arc<QueryProjectorRuntime>, ProjectionChange)>;
+
+/// What happened in `projectors` since the positions `from`, beside a result
+/// that shows `shown` records. `None`: the live query starts over, because the
+/// change log does not reach back so far or says more than a frame may.
 #[cfg(any(feature = "sqlite", feature = "postgres"))]
-async fn wire_live_metadata<DB>(
+async fn replay<DB>(
     connection: &mut DB::Connection,
-    accumulator: &ProtocolResponseAccumulator,
-    prepared: &PreparedQueryEvidence,
+    projectors: &[Arc<QueryProjectorRuntime>],
     partitions: &[ProjectionPartitionSnapshot],
-    requested: RequestedLiveResume,
-) -> Result<PreparedLiveMetadata, ProjectionProtocolError>
+    from: Vec<u64>,
+    shown: usize,
+) -> Result<Option<Replayed>, ProjectionProtocolError>
 where
     DB: SqlxRepoBackend,
     for<'c> &'c mut DB::Connection: Executor<'c, Database = DB>,
@@ -744,243 +945,55 @@ where
     for<'q> &'q [u8]: Encode<'q, DB> + Type<DB>,
     for<'r> &'r str: sqlx::ColumnIndex<DB::Row>,
 {
-    if partitions.len() != prepared.indexes.projectors.len() {
-        return Err(ProjectionProtocolError::InvalidBatch(
-            "query live adapter response length mismatch".into(),
-        ));
+    // One position ahead of its partition resets the whole logical snapshot;
+    // reading other partitions first would spend work on evidence that is
+    // discarded.
+    let ahead = |(from, partition): (&u64, _)| *from > position(partition);
+    if from.iter().zip(partitions).any(ahead) {
+        return Ok(None);
     }
-    if !prepared.indexes.comparable
-        || prepared.indexes.projectors.is_empty()
-        || !live_resume_cursor_budget_allows(prepared.indexes.projectors.len())
-    {
-        return Ok(PreparedLiveMetadata {
-            metadata: DistributedLiveMetadata {
-                mode: DistributedLiveMode::Snapshot,
-                reset: true,
-                cursors: Vec::new(),
-                frame: None,
-            },
-            changes: Vec::new(),
+    let mut replayed = Vec::new();
+    for ((projector, partition), from) in projectors.iter().zip(partitions).zip(from) {
+        if from == position(partition) {
+            continue;
+        }
+        let remaining = MAX_PROTOCOL_EVIDENCE_ITEMS.saturating_sub(shown + replayed.len());
+        if remaining == 0 {
+            return Ok(None);
+        }
+        let topology = projector.codec.topology();
+        let epoch = partition.epoch.clone().filter(|_| from > 0);
+        let after = epoch.and_then(|epoch| {
+            let partition = projector.partition().clone();
+            ProjectionChangeCursor::new(topology.clone(), partition, epoch, from).ok()
         });
-    }
-
-    let snapshot_scope = accumulator
-        .query_snapshot_scope()
-        .map_err(|error| ProjectionProtocolError::InvalidBatch(error.to_string()))?;
-    let mut current = Vec::with_capacity(prepared.indexes.projectors.len());
-    for (projector, partition_snapshot) in prepared.indexes.projectors.iter().zip(partitions) {
-        let partition = projector
-            .static_partition
-            .as_ref()
-            .expect("comparable live plans retain a static partition");
-        let epoch = partition_snapshot.epoch.as_ref();
-        let position = partition_snapshot
-            .head
-            .as_ref()
-            .map(ProjectionChangeCursor::position)
-            .unwrap_or(0);
-        current.push(
-            accumulator
-                .issue_live_resume_position(
-                    &projector.name,
-                    &snapshot_scope,
-                    projector.codec.topology(),
-                    partition,
-                    epoch,
-                    position,
-                )
-                .map_err(|error| ProjectionProtocolError::InvalidBatch(error.to_string()))?,
+        // A position past zero names a change, so its epoch exists.
+        if after.is_none() && from > 0 {
+            return Ok(None);
+        }
+        let read = read_projection_changes_in_executor::<DB>(
+            connection,
+            topology,
+            projector.partition(),
+            after.as_ref(),
+            remaining + 1,
+        )
+        .await?;
+        let ProjectionChangeRead::Changes { head, changes, .. } = read else {
+            return Ok(None);
+        };
+        let last = changes.last().map(|change| change.cursor.position());
+        if head != partition.head || changes.len() > remaining || last != Some(position(partition))
+        {
+            return Ok(None);
+        }
+        replayed.extend(
+            changes
+                .into_iter()
+                .map(|change| (Arc::clone(projector), change)),
         );
     }
-
-    let mut reset = matches!(requested, RequestedLiveResume::Invalid);
-    let mut replayed_changes = Vec::new();
-    if let RequestedLiveResume::Cursors(supplied) = requested {
-        let mut supplied_by_projection = BTreeMap::new();
-        for cursor in supplied {
-            let projection = cursor.projection.clone();
-            if supplied_by_projection.insert(projection, cursor).is_some() {
-                reset = true;
-            }
-        }
-        if supplied_by_projection.len() != prepared.indexes.projectors.len() {
-            reset = true;
-        }
-
-        // Validate the complete cursor set before any change-log read. One
-        // invalid, missing, future, or duplicate cursor resets the whole
-        // logical snapshot; reading other partitions first would spend an
-        // attacker-amplifiable amount of work on evidence we must discard.
-        let mut validated = Vec::with_capacity(prepared.indexes.projectors.len());
-        for (projector, partition_snapshot) in prepared.indexes.projectors.iter().zip(partitions) {
-            let Some(supplied) = supplied_by_projection.remove(&projector.name) else {
-                reset = true;
-                continue;
-            };
-            let Ok(position) = supplied.position.parse::<u64>() else {
-                reset = true;
-                continue;
-            };
-            if position.to_string() != supplied.position {
-                reset = true;
-                continue;
-            }
-            let partition = projector
-                .static_partition
-                .as_ref()
-                .expect("comparable live plans retain a static partition");
-            let epoch = partition_snapshot.epoch.as_ref();
-            if accumulator
-                .verify_live_resume_position(
-                    &supplied,
-                    &snapshot_scope,
-                    &projector.name,
-                    projector.codec.topology(),
-                    partition,
-                    epoch,
-                    position,
-                )
-                .is_err()
-            {
-                reset = true;
-                continue;
-            }
-
-            let after = if position == 0 {
-                None
-            } else {
-                // A position past zero names a change, so its partition and
-                // epoch exist.
-                match epoch.map(|epoch| {
-                    ProjectionChangeCursor::new(
-                        projector.codec.topology().clone(),
-                        partition.clone(),
-                        epoch.clone(),
-                        position,
-                    )
-                }) {
-                    Some(Ok(cursor)) => Some(cursor),
-                    Some(Err(_)) | None => {
-                        reset = true;
-                        continue;
-                    }
-                }
-            };
-            let current_position = partition_snapshot
-                .head
-                .as_ref()
-                .map(ProjectionChangeCursor::position)
-                .unwrap_or(0);
-            if position > current_position {
-                reset = true;
-                continue;
-            }
-            validated.push((
-                projector,
-                partition_snapshot,
-                after,
-                position,
-                current_position,
-            ));
-        }
-        if !supplied_by_projection.is_empty() {
-            reset = true;
-        }
-
-        let current_record_entries = prepared
-            .records
-            .iter()
-            .map(|record| record.paths.len())
-            .sum::<usize>();
-        if !reset {
-            for (projector, partition_snapshot, after, position, current_position) in validated {
-                if position == current_position {
-                    continue;
-                }
-                let remaining = MAX_PROTOCOL_EVIDENCE_ITEMS
-                    .saturating_sub(current_record_entries.saturating_add(replayed_changes.len()));
-                if remaining == 0 {
-                    reset = true;
-                    break;
-                }
-                let partition = projector
-                    .static_partition
-                    .as_ref()
-                    .expect("comparable live plans retain a static partition");
-                let read_limit = remaining.saturating_add(1);
-                let read = read_projection_changes_in_executor::<DB>(
-                    connection,
-                    projector.codec.topology(),
-                    partition,
-                    after.as_ref(),
-                    read_limit,
-                )
-                .await?;
-                match read {
-                    ProjectionChangeRead::ResetRequired { .. } => {
-                        reset = true;
-                        break;
-                    }
-                    ProjectionChangeRead::Changes { head, changes, .. } => {
-                        let last_position = changes
-                            .last()
-                            .map(|change| change.cursor.position())
-                            .unwrap_or(position);
-                        if head != partition_snapshot.head
-                            || changes.len() > remaining
-                            || last_position != current_position
-                        {
-                            reset = true;
-                            break;
-                        }
-                        replayed_changes.extend(changes.into_iter().map(|change| {
-                            // Modeled identity is part of the persisted change
-                            // evidence. Never relabel an old/null row from the
-                            // currently active program after a cold restart.
-                            let public_projection = change
-                                .program_id
-                                .map(|program_id| program_id.to_string())
-                                .or_else(|| {
-                                    if projector.requires_semantic_identity {
-                                        None
-                                    } else {
-                                        change
-                                            .scope
-                                            .as_ref()
-                                            .and_then(|scope| {
-                                                projector.public_projection_for_model(scope.model())
-                                            })
-                                            .map(str::to_owned)
-                                    }
-                                });
-                            PreparedLiveChange {
-                                projection: projector.name.clone(),
-                                public_projection,
-                                change,
-                            }
-                        }));
-                    }
-                }
-            }
-        }
-    }
-
-    if reset {
-        // A reset frame is a fresh authoritative snapshot. Never attach a
-        // partial or untrusted change-log suffix to data that the client must
-        // merge only after discarding its previous scoped state.
-        replayed_changes.clear();
-    }
-
-    Ok(PreparedLiveMetadata {
-        metadata: DistributedLiveMetadata {
-            mode: DistributedLiveMode::Resumable,
-            reset,
-            cursors: current,
-            frame: None,
-        },
-        changes: replayed_changes,
-    })
+    Ok(Some(replayed))
 }
 
 fn live_resume_cursor_budget_allows(projector_count: usize) -> bool {
@@ -991,259 +1004,203 @@ fn query_index_budget_allows(index_count: usize) -> bool {
     index_count <= MAX_PROTOCOL_EVIDENCE_ITEMS
 }
 
-fn wire_query_snapshot(
-    accumulator: &ProtocolResponseAccumulator,
-    mut prepared: PreparedQueryEvidence,
+fn query_evidence(
+    prepared: PreparedQueryEvidence,
     metadata: Vec<Option<ProjectionRecordMetadata>>,
-    partitions: Vec<ProjectionPartitionSnapshot>,
-    live_changes: Vec<PreparedLiveChange>,
-) -> Result<DistributedQuerySnapshot, ProjectionProtocolError> {
-    if metadata.len() != prepared.records.len()
-        || partitions.len() != prepared.indexes.projectors.len()
-    {
-        return Err(ProjectionProtocolError::InvalidBatch(
-            "query evidence adapter response length mismatch".into(),
-        ));
+    positions: LivePositions,
+    live: Option<(DistributedLiveMode, bool)>,
+    replayed: Replayed,
+) -> Result<ProtocolEvidence, ProjectionProtocolError> {
+    let invalid = |why: &str| ProjectionProtocolError::InvalidBatch(why.into());
+    if metadata.len() != prepared.records.len() {
+        return Err(invalid("query evidence adapter response length mismatch"));
     }
-    let snapshot_scope = accumulator
-        .query_snapshot_scope()
-        .map_err(|error| ProjectionProtocolError::InvalidBatch(error.to_string()))?;
-    let mut records = Vec::new();
-    let mut current_record_clocks = BTreeMap::<String, (u64, u64)>::new();
-    for (probe, metadata) in prepared.records.drain(..).zip(metadata) {
+    let (mut elsewhere, observations) = replayed_evidence(replayed)?;
+    let mut records_complete = prepared.records_complete;
+    let mut records = Vec::with_capacity(prepared.records.len());
+    let mut room = MAX_PROTOCOL_EVIDENCE_ITEMS;
+    for (probe, metadata) in prepared.records.into_iter().zip(metadata) {
         let Some(metadata) = metadata else {
-            prepared.records_complete = false;
+            records_complete = false;
             continue;
         };
-        let scope_token = accumulator
-            .issue_record_scope(metadata.revision.scope())
-            .map_err(|error| ProjectionProtocolError::InvalidBatch(error.to_string()))?;
-        current_record_clocks.insert(
-            scope_token.as_str().to_string(),
-            (
-                metadata.revision.incarnation(),
-                metadata.revision.revision(),
-            ),
-        );
-        for path in probe.paths {
-            if records.len() == MAX_PROTOCOL_EVIDENCE_ITEMS {
-                prepared.records_complete = false;
-                break;
+        // The row is shown, so its own evidence says what the replay does.
+        if let Some(replayed) = elsewhere.remove(metadata.revision.scope()) {
+            match clock(&metadata.revision).cmp(&clock(&replayed.revision)) {
+                Ordering::Equal if !replayed.tombstone => {}
+                Ordering::Less => {
+                    return Err(invalid(
+                        "current query-row evidence is older than its live suffix",
+                    ))
+                }
+                Ordering::Equal | Ordering::Greater => {
+                    return Err(invalid(
+                        "live record suffix conflicts with current query-row evidence",
+                    ))
+                }
             }
-            records.push(DistributedRecordRevision {
-                path: Some(path),
-                model: metadata.revision.scope().model().to_string(),
-                scope_token: scope_token.clone(),
-                incarnation: metadata.revision.incarnation().to_string(),
-                revision: metadata.revision.revision().to_string(),
+        }
+        let mut paths = probe.paths;
+        records_complete &= paths.len() <= room;
+        paths.truncate(room);
+        room -= paths.len();
+        if !paths.is_empty() {
+            records.push(RecordEvidence {
+                revision: metadata.revision,
                 tombstone: metadata.tombstone,
+                paths,
             });
         }
     }
-
-    let mut indexes = Vec::new();
-    let mut indexes_comparable = prepared.indexes.comparable;
-    let issue_index_resumes = live_resume_cursor_budget_allows(prepared.indexes.projectors.len());
-    for (projector, partition_snapshot) in prepared.indexes.projectors.into_iter().zip(partitions) {
-        if !query_index_budget_allows(indexes.len().saturating_add(1)) {
-            indexes_comparable = false;
-            break;
-        }
-        let partition = projector
-            .static_partition
-            .as_ref()
-            .expect("comparable index plans retain a static partition");
-        let epoch = partition_snapshot.epoch.as_ref();
-        let position = partition_snapshot
-            .head
-            .as_ref()
-            .map(|cursor| cursor.position())
-            .unwrap_or(0);
-        let scope_token = accumulator
-            .issue_index_scope_parts(&snapshot_scope, projector.codec.topology(), partition)
-            .map_err(|error| ProjectionProtocolError::InvalidBatch(error.to_string()))?;
-        let resume = if issue_index_resumes {
-            Some(
-                accumulator
-                    .issue_live_resume_position(
-                        &projector.name,
-                        &snapshot_scope,
-                        projector.codec.topology(),
-                        partition,
-                        epoch,
-                        position,
-                    )
-                    .map_err(|error| ProjectionProtocolError::InvalidBatch(error.to_string()))?,
-            )
-        } else {
-            None
-        };
-        indexes.push(DistributedIndexRevision {
-            projection: projector.name.clone(),
-            scope_token,
-            position: position.to_string(),
-            resume,
-        });
+    if elsewhere.len() > room {
+        return Err(invalid(
+            "live record evidence exceeded the bounded response budget",
+        ));
     }
+    let mut elsewhere: Vec<_> = elsewhere.into_values().collect();
+    elsewhere.sort_unstable_by(|a, b| a.key().cmp(&b.key()));
+    records.append(&mut elsewhere);
 
-    let mut observations = Vec::new();
-    let mut observation_tokens = BTreeSet::new();
-    let mut live_record_fences = BTreeMap::<String, ((u64, u64), DistributedRecordRevision)>::new();
-    for live in live_changes {
-        let change = live.change;
-        match change.kind {
-            crate::projection_protocol::ProjectionChangeKind::RecordUpsert
-            | crate::projection_protocol::ProjectionChangeKind::RecordDelete
-            | crate::projection_protocol::ProjectionChangeKind::RecordRecreate => {
-                let scope = change.scope.as_ref().ok_or_else(|| {
-                    ProjectionProtocolError::InvalidBatch(
-                        "live record change omitted its canonical scope".into(),
-                    )
-                })?;
-                let revision = change.revision.as_ref().ok_or_else(|| {
-                    ProjectionProtocolError::InvalidBatch(
-                        "live record change omitted its revision".into(),
-                    )
-                })?;
-                let record_scope_token = accumulator
-                    .issue_record_scope(scope)
-                    .map_err(|error| ProjectionProtocolError::InvalidBatch(error.to_string()))?;
-                let clock = (revision.incarnation(), revision.revision());
-                let wire_record = DistributedRecordRevision {
-                    path: None,
-                    model: scope.model().to_string(),
-                    scope_token: record_scope_token,
-                    incarnation: revision.incarnation().to_string(),
-                    revision: revision.revision().to_string(),
-                    tombstone: change.kind
-                        == crate::projection_protocol::ProjectionChangeKind::RecordDelete,
-                };
-                let scope_key = wire_record.scope_token.as_str().to_string();
-                match live_record_fences.get(&scope_key) {
-                    Some((existing, record)) if *existing > clock => {}
-                    Some((existing, record)) if *existing == clock => {
-                        if record.tombstone != wire_record.tombstone {
-                            return Err(ProjectionProtocolError::InvalidBatch(
-                                "one live record clock carried conflicting tombstone state".into(),
-                            ));
-                        }
-                    }
-                    _ => {
-                        live_record_fences.insert(scope_key, (clock, wire_record));
-                    }
-                }
-                // A retained pre-identity change still contributes its
-                // authoritative row/revision. It cannot, however, mint a
-                // modeled causal observation because its authoring program is
-                // unknown. Keep the readable data and omit only that proof.
-                if let Some(projection) = live.public_projection.clone() {
-                    let observation = super::protocol::DistributedProjectionObservation {
-                        causation_id: change.causation_id.clone(),
-                        projection,
-                        model: scope.model().to_string(),
-                        scope_token: accumulator
-                            .issue_projection_obligation_scope(
-                                &change.causation_id,
-                                &live.projection,
-                                scope.model(),
-                                crate::projection_protocol::ProjectionObservationKind::Record,
-                                scope,
-                            )
-                            .map_err(|error| {
-                                ProjectionProtocolError::InvalidBatch(error.to_string())
-                            })?,
-                        // The frame's own record evidence carries the row clock.
-                        record: None,
-                    };
-                    if observation_tokens.insert((
-                        observation.projection.clone(),
-                        observation.scope_token.as_str().to_string(),
-                    )) {
-                        observations.push(observation);
-                    }
-                }
-            }
-            crate::projection_protocol::ProjectionChangeKind::Observation => {
-                let scope = change.scope.as_ref().ok_or_else(|| {
-                    ProjectionProtocolError::InvalidBatch(
-                        "live projection observation omitted its canonical scope".into(),
-                    )
-                })?;
-                let kind = change.observation_kind.ok_or_else(|| {
-                    ProjectionProtocolError::InvalidBatch(
-                        "live projection observation omitted its kind".into(),
-                    )
-                })?;
-                // As with record changes, legacy/unversioned modeled history
-                // remains queryable but cannot be advertised as causal proof.
-                if let Some(projection) = live.public_projection.clone() {
-                    let observation = super::protocol::DistributedProjectionObservation {
-                        causation_id: change.causation_id.clone(),
-                        projection,
-                        model: scope.model().to_string(),
-                        scope_token: accumulator
-                            .issue_projection_obligation_scope(
-                                &change.causation_id,
-                                &live.projection,
-                                scope.model(),
-                                kind,
-                                scope,
-                            )
-                            .map_err(|error| {
-                                ProjectionProtocolError::InvalidBatch(error.to_string())
-                            })?,
-                        // The frame's own record evidence carries the row clock.
-                        record: None,
-                    };
-                    if observation_tokens.insert((
-                        observation.projection.clone(),
-                        observation.scope_token.as_str().to_string(),
-                    )) {
-                        observations.push(observation);
-                    }
-                }
-            }
-            crate::projection_protocol::ProjectionChangeKind::Checkpoint
-            | crate::projection_protocol::ProjectionChangeKind::Failure => {}
-        }
-    }
-
-    for (scope, (clock, record)) in live_record_fences {
-        match current_record_clocks.get(&scope) {
-            Some(current) if *current == clock && !record.tombstone => continue,
-            Some(current) if *current >= clock => {
-                return Err(ProjectionProtocolError::InvalidBatch(
-                    "live record suffix conflicts with current query-row evidence".into(),
-                ));
-            }
-            Some(_) => {
-                return Err(ProjectionProtocolError::InvalidBatch(
-                    "current query-row evidence is older than its live suffix".into(),
-                ));
-            }
-            None => {}
-        }
-        if records.len() == MAX_PROTOCOL_EVIDENCE_ITEMS {
-            return Err(ProjectionProtocolError::InvalidBatch(
-                "live record evidence exceeded the bounded response budget".into(),
-            ));
-        }
-        records.push(record);
-    }
-
-    Ok(DistributedQuerySnapshot {
-        scope_token: snapshot_scope,
-        records_complete: prepared.records_complete,
-        indexes_comparable,
+    // Without a vector to resume from, its members say nothing.
+    let comparable =
+        prepared.indexes.comparable && !matches!(live, Some((DistributedLiveMode::Snapshot, _)));
+    Ok(ProtocolEvidence {
+        records_complete,
         records,
-        indexes,
+        indexes_comparable: comparable,
+        indexes: match comparable {
+            true => prepared.indexes.projectors,
+            false => Vec::new(),
+        },
+        positions: match comparable {
+            true => positions,
+            false => LivePositions::default(),
+        },
         observations,
+        live,
     })
+}
+
+fn clock(revision: &RecordRevision) -> (u64, u64) {
+    (revision.incarnation(), revision.revision())
+}
+
+/// The last revision of each record that `replayed` wrote, and each observation
+/// once.
+fn replayed_evidence(
+    replayed: Replayed,
+) -> Result<
+    (
+        HashMap<ProjectionRecordScope, RecordEvidence>,
+        Vec<ObservationEvidence>,
+    ),
+    ProjectionProtocolError,
+> {
+    let invalid = |why: &str| ProjectionProtocolError::InvalidBatch(why.into());
+    let mut records = HashMap::<_, RecordEvidence>::new();
+    let mut observations = Vec::new();
+    let mut observed = HashSet::new();
+    for (projector, change) in replayed {
+        let kind = match change.kind {
+            ProjectionChangeKind::RecordUpsert
+            | ProjectionChangeKind::RecordDelete
+            | ProjectionChangeKind::RecordRecreate => ProjectionObservationKind::Record,
+            ProjectionChangeKind::Observation => change
+                .observation_kind
+                .ok_or_else(|| invalid("live projection observation omitted its kind"))?,
+            ProjectionChangeKind::Checkpoint | ProjectionChangeKind::Failure => continue,
+        };
+        let scope = change
+            .scope
+            .ok_or_else(|| invalid("live change omitted its canonical scope"))?;
+        if change.kind != ProjectionChangeKind::Observation {
+            let revision = change
+                .revision
+                .ok_or_else(|| invalid("live record change omitted its revision"))?;
+            let record = RecordEvidence {
+                revision,
+                tombstone: change.kind == ProjectionChangeKind::RecordDelete,
+                paths: Vec::new(),
+            };
+            match records.entry(scope.clone()) {
+                Entry::Vacant(entry) => {
+                    entry.insert(record);
+                }
+                Entry::Occupied(mut entry) => {
+                    let last = entry.get_mut();
+                    match clock(&record.revision).cmp(&clock(&last.revision)) {
+                        Ordering::Greater => *last = record,
+                        Ordering::Equal if record.tombstone != last.tombstone => {
+                            return Err(invalid(
+                                "one live record clock carried conflicting tombstone state",
+                            ))
+                        }
+                        Ordering::Equal | Ordering::Less => {}
+                    }
+                }
+            }
+        }
+        // Modeled identity is part of the persisted change evidence. Never
+        // relabel an old/null row from the currently active program after a
+        // cold restart: such a change still contributes its row's revision, but
+        // no causal observation, because its authoring program is unknown.
+        let public_projection = match change.program_id {
+            Some(program_id) => Some(program_id.to_string()),
+            None if projector.requires_semantic_identity => None,
+            None => projector
+                .public_projection_for_model(scope.model())
+                .map(str::to_owned),
+        };
+        if let Some(public_projection) = public_projection {
+            let observation = ObservationEvidence {
+                causation_id: change.causation_id,
+                public_projection,
+                projection: projector.name.clone(),
+                kind,
+                scope,
+            };
+            if observed.insert(observation.clone()) {
+                observations.push(observation);
+            }
+        }
+    }
+    Ok((records, observations))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::graphql::protocol::{
+        DistributedEnvelopeV1, ProtocolTokenCodec, ProtocolTokenPurpose,
+    };
+
+    /// Where somebody of the same scope had it issued, it is not issued again.
+    #[test]
+    fn evidence_is_recorded_as_it_was_issued() {
+        let codec = ProtocolTokenCodec::new([0x4b; 32]);
+        let cache = codec.issue(ProtocolTokenPurpose::CacheScope, &"anonymous");
+        let envelope = DistributedEnvelopeV1::new("schema", "auth", cache.unwrap(), None);
+        let evidence = |records_complete| {
+            let prepared = PreparedQueryEvidence {
+                records_complete,
+                records: Vec::new(),
+                indexes: QueryIndexPlan::default(),
+            };
+            let positions = LivePositions::default();
+            query_evidence(prepared, Vec::new(), positions, None, Vec::new()).unwrap()
+        };
+        let issued = Arc::default();
+        for evidence in [evidence(true), evidence(false)] {
+            let response = ProtocolResponseAccumulator::new(envelope.clone(), codec.clone());
+            let own = response.bind_query_snapshot_scope(&"query").unwrap();
+            evidence.record(&response, Arc::clone(&issued)).unwrap();
+            let snapshot = response.snapshot().unwrap().snapshot.unwrap();
+            assert_eq!(
+                (snapshot.scope_token, snapshot.records_complete),
+                (own, true)
+            );
+        }
+    }
 
     #[test]
     fn live_and_index_resume_budget_accepts_64_and_rejects_65() {
@@ -1390,21 +1347,25 @@ mod tests {
             .issue(ProtocolTokenPurpose::CacheScope, &("wire", "cache"))
             .unwrap();
         let token_codec = ProtocolTokenCodec::new([0x4b; 32]);
-        let accumulator = ProtocolResponseAccumulator::new(
-            super::super::protocol::DistributedEnvelopeV1::new(
-                "sha256:wire-schema",
-                "wire-auth",
-                cache_scope,
-                None,
-            ),
-            token_codec,
-        );
-        accumulator
-            .bind_query_snapshot_scope(&serde_json::json!({
-                "sql": "SELECT wire_views",
-                "tables": ["wire_views"]
-            }))
-            .unwrap();
+        let response = || {
+            let accumulator = ProtocolResponseAccumulator::new(
+                super::super::protocol::DistributedEnvelopeV1::new(
+                    "sha256:wire-schema",
+                    "wire-auth",
+                    cache_scope.clone(),
+                    None,
+                ),
+                token_codec.clone(),
+            );
+            accumulator
+                .bind_query_snapshot_scope(&serde_json::json!({
+                    "sql": "SELECT wire_views",
+                    "tables": ["wire_views"]
+                }))
+                .unwrap();
+            accumulator
+        };
+        let accumulator = response();
 
         let runtime = Arc::new(QueryProjectorRuntime {
             name: "wire-physical-projector".into(),
@@ -1429,68 +1390,48 @@ mod tests {
                 0,
             )
             .unwrap();
-        let partition_snapshot = ProjectionPartitionSnapshot {
-            epoch: Some(stored_change.cursor.epoch().clone()),
-            head: Some(stored_change.cursor.clone()),
-            compacted_through: 0,
-        };
-        let prepared_live = PreparedQueryEvidence {
-            records_complete: true,
-            records: Vec::new(),
-            indexes: QueryIndexPlan {
-                comparable: true,
-                projectors: vec![Arc::clone(&runtime)],
-            },
-        };
-        let mut connection = repository.pool().acquire().await.unwrap();
-        let live_metadata = wire_live_metadata::<sqlx::Sqlite>(
-            &mut *connection,
-            &accumulator,
-            &prepared_live,
-            std::slice::from_ref(&partition_snapshot),
-            RequestedLiveResume::Cursors(vec![initial_cursor.clone()]),
-        )
-        .await
-        .unwrap();
-        assert_eq!(live_metadata.metadata.mode, DistributedLiveMode::Resumable);
-        assert!(!live_metadata.metadata.reset);
-        assert_eq!(live_metadata.changes.len(), 1);
-        assert_eq!(
-            live_metadata.changes[0].public_projection.as_deref(),
-            Some(program_id.to_string().as_str())
+        let resume = RequestedLiveResume::Cursors(
+            vec![initial_cursor],
+            Arc::new(accumulator.token_scope().unwrap()),
         );
-        let live_changes = live_metadata.changes;
-        drop(connection);
-        let record = repository
-            .projection_record(&scope)
+        // The query finds the row, and resumes from before it was written.
+        let snapshot = async || {
+            let prepared = PreparedQueryEvidence {
+                records_complete: true,
+                records: vec![PreparedRecordProbe {
+                    request: ProjectionLiveRecordRequest::new(&codec, "WireView", key.clone())
+                        .unwrap(),
+                    paths: vec![vec!["wire_views".into(), "0".into()]],
+                }],
+                indexes: QueryIndexPlan {
+                    comparable: true,
+                    projectors: vec![Arc::clone(&runtime)],
+                },
+            };
+            let record = repository.projection_record(&scope).await.unwrap();
+            let mut connection = repository.pool().acquire().await.unwrap();
+            let evidence = finish_protocol_query::<sqlx::Sqlite>(
+                &mut *connection,
+                Some(&accumulator),
+                Some(&resume),
+                prepared,
+                vec![Some(record.expect("stored record metadata"))],
+            )
             .await
-            .unwrap()
-            .expect("stored record metadata");
-        let prepared = PreparedQueryEvidence {
-            records_complete: true,
-            records: vec![PreparedRecordProbe {
-                request: ProjectionLiveRecordRequest::new(&codec, "WireView", key).unwrap(),
-                paths: vec![vec!["wire_views".into(), "0".into()]],
-            }],
-            indexes: QueryIndexPlan {
-                comparable: true,
-                projectors: vec![Arc::clone(&runtime)],
-            },
+            .unwrap();
+            assert_eq!(evidence.live, Some((DistributedLiveMode::Resumable, false)));
+            let response = response();
+            evidence.record(&response, Arc::default()).unwrap();
+            response.snapshot().unwrap().snapshot.unwrap()
         };
-        let snapshot = wire_query_snapshot(
-            &accumulator,
-            prepared,
-            vec![Some(record)],
-            vec![partition_snapshot.clone()],
-            live_changes,
-        )
-        .unwrap();
+        let snapshot_with_identity = snapshot().await;
+        assert_eq!(snapshot_with_identity.records.len(), 1);
         assert_eq!(
-            snapshot.observations.len(),
+            snapshot_with_identity.observations.len(),
             1,
             "modeled proof is on the wire"
         );
-        let observation = &snapshot.observations[0];
+        let observation = &snapshot_with_identity.observations[0];
         assert_eq!(observation.causation_id, "wire-cause-1");
         assert_eq!(observation.projection, program_id.to_string());
         assert_eq!(observation.model, "WireView");
@@ -1531,49 +1472,7 @@ mod tests {
             other => panic!("unexpected legacy projection change read: {other:?}"),
         };
         assert!(legacy_change.program_id.is_none());
-        let mut connection = repository.pool().acquire().await.unwrap();
-        let legacy_live = wire_live_metadata::<sqlx::Sqlite>(
-            &mut *connection,
-            &accumulator,
-            &prepared_live,
-            std::slice::from_ref(&partition_snapshot),
-            RequestedLiveResume::Cursors(vec![initial_cursor]),
-        )
-        .await
-        .unwrap();
-        assert_eq!(legacy_live.changes.len(), 1);
-        assert!(legacy_live.changes[0].public_projection.is_none());
-        let legacy_changes = legacy_live.changes;
-        drop(connection);
-        let legacy_snapshot = wire_query_snapshot(
-            &accumulator,
-            PreparedQueryEvidence {
-                records_complete: true,
-                records: vec![PreparedRecordProbe {
-                    request: ProjectionLiveRecordRequest::new(
-                        &codec,
-                        "WireView",
-                        RowKey::new([("id", RowValue::String("wire-1".into()))]),
-                    )
-                    .unwrap(),
-                    paths: vec![vec!["wire_views".into(), "0".into()]],
-                }],
-                indexes: QueryIndexPlan {
-                    comparable: true,
-                    projectors: vec![runtime],
-                },
-            },
-            vec![Some(
-                repository
-                    .projection_record(&scope)
-                    .await
-                    .unwrap()
-                    .expect("legacy row metadata remains readable"),
-            )],
-            vec![partition_snapshot],
-            legacy_changes,
-        )
-        .unwrap();
+        let legacy_snapshot = snapshot().await;
         assert_eq!(legacy_snapshot.observations, Vec::new());
         assert_eq!(legacy_snapshot.records.len(), 1);
     }

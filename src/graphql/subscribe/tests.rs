@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use futures_util::{FutureExt, StreamExt};
 
 use super::*;
-use crate::graphql::protocol::{DistributedLiveCursor, ProtocolTokenCodec, ProtocolTokenPurpose};
+use crate::graphql::protocol::{ProtocolTokenCodec, ProtocolTokenPurpose};
 
 /// Carried by every frame, so its count is the number of frames in memory.
 type Payload = Arc<()>;
@@ -17,6 +17,8 @@ struct Store {
     payload: Arc<Payload>,
     data: Arc<AtomicU64>,
     fail: Arc<AtomicBool>,
+    /// Reads that go on from here fail.
+    unreadable: Arc<Mutex<Option<RequestedLiveResume>>>,
     executions: Arc<AtomicUsize>,
     in_flight: Arc<AtomicUsize>,
     max_in_flight: Arc<AtomicUsize>,
@@ -45,28 +47,22 @@ struct Counted {
 }
 
 pub(super) fn cursor(data: u64) -> RequestedLiveResume {
-    let token = ProtocolTokenCodec::new([7; 32])
-        .issue(ProtocolTokenPurpose::LiveResume, &data)
-        .unwrap();
-    RequestedLiveResume::Cursors(vec![DistributedLiveCursor {
-        projection: "p".into(),
-        position: data.to_string(),
-        token,
-    }])
+    RequestedLiveResume::Positions([(None, data)].into())
 }
 
 impl LiveRead for Counted {
     type Meta = Payload;
+    type Issued = ();
     type Held = ();
 
     async fn execute(
         reads: &[(&Self, RequestedLiveResume)],
     ) -> LiveResult<(Vec<(LiveFrame<Payload>, ())>, Duration)> {
-        let [(read, _resume)] = reads else {
+        let [(read, resume)] = reads else {
             unreachable!("it has no statement in common with others");
         };
         let store = &read.store;
-        store.executions.fetch_add(1, Ordering::SeqCst);
+        let executed = store.executions.fetch_add(1, Ordering::SeqCst);
         let now = store.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
         store.max_in_flight.fetch_max(now, Ordering::SeqCst);
         // An execution sees what was committed when it started.
@@ -75,7 +71,11 @@ impl LiveRead for Counted {
             gate.acquire().await.unwrap().forget();
         }
         store.in_flight.fetch_sub(1, Ordering::SeqCst);
-        if store.fail.load(Ordering::SeqCst) {
+        let fails =
+            store.fail.load(Ordering::SeqCst) || lock(&store.unreadable).as_ref() == Some(resume);
+        // It does well in the end, so that a read that is executed until it
+        // does fails its test and does not go on for ever.
+        if fails && executed < 1_000 {
             return Err(async_graphql::Error::new("boom"));
         }
         let frame = LiveFrame {
@@ -124,13 +124,19 @@ fn follow_read(
     key: &'static str,
     read: Counted,
 ) -> LiveQueryStream {
-    registry.subscribe(
-        hub,
-        key,
-        RequestedLiveResume::Absent,
-        || read,
-        Box::new(|_| Ok(())),
-    )
+    follow_from(registry, hub, key, read, RequestedLiveResume::Absent)
+}
+
+fn follow_from(
+    registry: &LiveRegistry<&'static str, Counted>,
+    hub: &ChangeHub,
+    key: &'static str,
+    read: Counted,
+    resume: RequestedLiveResume,
+) -> LiveQueryStream {
+    let record = Box::new(|_: &Payload, _| Ok(()));
+    let everyone = Some(scope("everyone"));
+    registry.subscribe(hub, key, everyone, resume, || read, record)
 }
 
 fn touch(hub: &ChangeHub) {
@@ -525,7 +531,8 @@ async fn a_failed_shared_execution_ends_every_subscriber_and_the_entry() {
     store.fail.store(true, Ordering::SeqCst);
     touch(&hub);
     for stream in [&mut first, &mut second] {
-        assert!(stream.next().await.expect("failure frame").is_err());
+        let failure = tokio::time::timeout(Duration::from_secs(60), stream.next()).await;
+        assert!(failure.expect("an end").expect("failure frame").is_err());
         assert!(stream.next().await.is_none(), "a failure is terminal");
     }
     assert_eq!((registry.len(), hub.subscriber_count()), (0, 0));
@@ -533,6 +540,160 @@ async fn a_failed_shared_execution_ends_every_subscriber_and_the_entry() {
     store.fail.store(false, Ordering::SeqCst);
     let mut fresh = follow(&registry, &hub, "q", &store);
     assert_eq!(next_value(&mut fresh).await, 0);
+}
+
+/// Whoever opens a read with cursors executes it from there alone, the first
+/// one too. The producer starts from the beginning, and nobody else notices
+/// that one of them cannot go on from where they were.
+#[tokio::test(start_paused = true)]
+async fn a_resume_that_fails_ends_nobody_else() {
+    let (hub, registry, store) = (ChangeHub::new(), registry(8), Store::default());
+    let open = |resume| {
+        let read = Counted {
+            store: store.clone(),
+            gate: None,
+            resumable: true,
+        };
+        follow_from(&registry, &hub, "q", read, resume)
+    };
+    store.set(3);
+    *lock(&store.unreadable) = Some(cursor(1));
+    let mut fails = open(cursor(1));
+    let (mut joins, mut resumes) = (open(RequestedLiveResume::Absent), open(cursor(2)));
+    assert!(fails.next().await.expect("failure frame").is_err());
+    assert!(fails.next().await.is_none(), "a failure is terminal");
+    let first = (next_value(&mut joins).await, next_value(&mut resumes).await);
+    assert_eq!(first, (3, 3));
+    settle().await;
+    assert_eq!(store.executions(), 5, "two that failed, and one for each");
+
+    store.set(4);
+    touch(&hub);
+    let next = (next_value(&mut joins).await, next_value(&mut resumes).await);
+    assert_eq!(next, (4, 4));
+    assert_eq!(store.executions(), 6, "they share the producer's");
+}
+
+/// The producer's first execution overlaps that of whoever joins. If both saw
+/// the same there is nothing to catch up on, and who passes the frame over does
+/// not have it kept for them.
+#[tokio::test(start_paused = true)]
+async fn a_frame_that_shows_what_a_subscriber_shows_costs_nothing() {
+    let (hub, registry, store) = (ChangeHub::new(), registry(8), Store::default());
+    let gate = Arc::new(Semaphore::new(0));
+    let mut streams = [RequestedLiveResume::Absent, cursor(0), cursor(0)].map(|resume| {
+        let read = Counted {
+            store: store.clone(),
+            gate: Some(Arc::clone(&gate)),
+            resumable: true,
+        };
+        follow_from(&registry, &hub, "q", read, resume)
+    });
+    let polled = streams
+        .each_mut()
+        .map(|stream| stream.next().now_or_never());
+    assert!(polled.iter().all(Option::is_none), "all execute at once");
+    settle().await;
+    gate.add_permits(100);
+    for stream in &mut streams {
+        assert_eq!(next_value(stream).await, 0);
+        let more = tokio::time::timeout(Duration::from_secs(1), stream.next()).await;
+        assert!(more.is_err(), "{more:?}");
+    }
+    assert_eq!(store.executions(), 3);
+    let shared = lock(&registry.entries)[&"q"].shared.upgrade().unwrap();
+    assert_eq!(lock(&shared.scopes).kept(), 0);
+    store.set(1);
+    touch(&hub);
+    for stream in &mut streams {
+        assert_eq!(next_value(stream).await, 1);
+    }
+    assert_eq!(store.executions(), 4, "and the next frame is everybody's");
+}
+
+pub(super) fn scope(of: impl serde::Serialize) -> Arc<OpaqueProtocolToken> {
+    let codec = ProtocolTokenCodec::new([7; 32]);
+    let token = codec.issue(ProtocolTokenPurpose::QuerySnapshot, &of);
+    Arc::new(token.unwrap())
+}
+
+/// A frame that all take is issued once to each scope, and a frame of its own to
+/// each. People come and go between the frames.
+#[tokio::test(start_paused = true)]
+async fn a_frame_is_issued_once_to_each_scope() {
+    let (hub, registry, store) = (ChangeHub::new(), registry(8), Store::default());
+    let issued = Arc::new(Mutex::new(Vec::new()));
+    let open = |of: Option<u64>| {
+        let read = Counted {
+            store: store.clone(),
+            gate: None,
+            resumable: false,
+        };
+        let issues = Arc::clone(&issued);
+        let record = move |_: &Payload, issued: Arc<OnceLock<()>>| {
+            issued.get_or_init(|| lock(&issues).push(of));
+            Ok(())
+        };
+        let from = RequestedLiveResume::Absent;
+        registry.subscribe(&hub, "q", of.map(scope), from, || read, Box::new(record))
+    };
+    let (one, two) = (Some(1), Some(2));
+    let mut streams: Vec<_> = [one, one, two, None, None, one].map(open).into();
+    for stream in &mut streams {
+        next_value(stream).await;
+    }
+    let of = std::mem::take(&mut *lock(&issued));
+    assert_eq!(of, [one, one, two, None, None, one]);
+    let round = async |streams: &mut Vec<LiveQueryStream>, data| {
+        store.set(data);
+        touch(&hub);
+        for stream in streams {
+            assert_eq!(next_value(stream).await, data);
+        }
+        std::mem::take(&mut *lock(&issued))
+    };
+    assert_eq!(round(&mut streams, 1).await, [one, two, None, None]);
+    drop(streams.remove(0));
+    drop(streams.remove(1));
+    assert_eq!(round(&mut streams, 2).await, [one, None, None]);
+    let shared = lock(&registry.entries)[&"q"].shared.upgrade().unwrap();
+    let scopes = lock(&shared.scopes);
+    assert_eq!((scopes.subscribers(), scopes.kept()), (2, 0));
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_envelope_that_cannot_be_issued_ends_its_subscriber_alone() {
+    let (hub, registry, store) = (ChangeHub::new(), registry(8), Store::default());
+    let subscribe = |frames: usize| {
+        let mut left = frames;
+        let read = Counted {
+            store: store.clone(),
+            gate: None,
+            resumable: false,
+        };
+        let record = move |_: &Payload, _| {
+            left = left.checked_sub(1).ok_or_else(evidence_failed)?;
+            Ok(())
+        };
+        let from = RequestedLiveResume::Absent;
+        registry.subscribe(&hub, "q", None, from, || read, Box::new(record))
+    };
+    // The one who started the read is the one whose envelope fails.
+    let (mut one, mut other) = (subscribe(1), subscribe(9));
+    assert_eq!(
+        (next_value(&mut one).await, next_value(&mut other).await),
+        (0, 0)
+    );
+    store.set(1);
+    touch(&hub);
+    assert!(one.next().await.expect("failure frame").is_err());
+    assert!(one.next().await.is_none(), "a failure is terminal");
+    assert_eq!(next_value(&mut other).await, 1);
+    store.set(2);
+    touch(&hub);
+    assert_eq!(next_value(&mut other).await, 2);
+    drop(one);
+    assert_eq!((registry.len(), registry.subscriber_count()), (1, 1));
 }
 
 #[tokio::test(start_paused = true)]
@@ -566,3 +727,5 @@ fn response_hash_stable() {
     assert_eq!(response_hash(&a), response_hash(&b));
     assert_ne!(response_hash(&a), response_hash(&c));
 }
+
+mod review;

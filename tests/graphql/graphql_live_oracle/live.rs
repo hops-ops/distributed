@@ -4,6 +4,7 @@
 //! comes, against the commits since the subscriber's last one, so a slow
 //! machine delays a verdict and cannot change it.
 
+use std::collections::HashMap;
 use std::time::Duration;
 
 use common::graphql::Db;
@@ -21,7 +22,7 @@ use tokio_stream::StreamMap;
 
 use super::causal::Projector;
 use super::model::{only_key, Selection, State, Viewer};
-use super::{Coverage, SETTLE_TIMEOUT};
+use super::{Coverage, Rng, SETTLE_TIMEOUT};
 
 /// What a response says of one state of the database.
 #[derive(Clone, Debug, PartialEq)]
@@ -62,11 +63,7 @@ impl Answer {
         // the engine lists a row that is shown twice at once, and a client
         // that follows differences lists it where it is.
         shown.sort_by_cached_key(|record| record["path"].to_string());
-        let mut position = take("indexes");
-        for index in &mut position {
-            // A cursor names its operation, and the query is another one.
-            index["resume"].take();
-        }
+        let position = take("indexes");
         let answer = Self {
             data: response["data"].take(),
             evidence: json!([snapshot, shown]),
@@ -96,6 +93,11 @@ pub struct View<'a> {
     pub viewer: Viewer<'a>,
     pub read: &'a Selection,
     pub session: Session,
+    /// The person, who may be the one of an earlier subscriber, or nobody in
+    /// particular: whoever is another has tokens apart, also where session and
+    /// document are the same. Behind a gateway the origin knows people by what
+    /// the proxy says of them, so there each role and user id is a person.
+    pub person: Option<usize>,
     pub document: String,
     /// Asks for differences, as the replica does.
     pub differences: bool,
@@ -112,9 +114,49 @@ pub struct View<'a> {
     pub next: usize,
     /// Frames since it subscribed.
     pub frames: usize,
+    /// What each of its frames gave to resume from, also those of earlier
+    /// subscriptions.
+    pub places: Vec<Place>,
+    /// Where this subscription resumed from.
+    pub resumed: Option<Place>,
+}
+
+/// What a client keeps of a frame to resume from.
+#[derive(Clone, Debug)]
+pub struct Place {
+    /// The scope of the client's caches and of the snapshot: the cursors are
+    /// good for nobody whose scopes are others.
+    scopes: [Json; 2],
+    cursors: Json,
+    position: Option<u64>,
+}
+
+impl Place {
+    fn of(frame: &Json) -> Option<Self> {
+        let protocol = frame.pointer("/extensions/distributed")?;
+        let snapshot = &protocol["snapshot"];
+        Some(Self {
+            scopes: [
+                protocol["cacheScope"].clone(),
+                snapshot["scopeToken"].clone(),
+            ],
+            cursors: protocol["live"]["cursors"].clone(),
+            position: position(&snapshot["indexes"]),
+        })
+    }
+}
+
+fn position(indexes: &Json) -> Option<u64> {
+    indexes[0]["position"].as_str()?.parse().ok()
 }
 
 impl View<'_> {
+    /// Whether it has the scopes of `other`, so that both have the same tokens.
+    pub fn alike(&self, other: &Self) -> bool {
+        let scopes = |view: &Self| view.places.first().map(|place| place.scopes.clone());
+        scopes(self).is_some_and(|own| scopes(other) == Some(own))
+    }
+
     /// Whether the last frame says what a fresh query would. A position that
     /// only commits to tables outside the read moved is not awaited: nothing
     /// tells this subscriber of them.
@@ -139,8 +181,10 @@ impl View<'_> {
 /// What one live query sent. `None` is its end, which must never come.
 type Frames = UnboundedReceiverStream<Option<Json>>;
 
-/// Runs an operation for a session, and gives what a client is sent for it.
-pub type Operate = Box<dyn Fn(&Session, Json) -> BoxStream<'static, Json> + Send + Sync>;
+/// Runs an operation for a session of a [`View::person`], and gives what a client
+/// is sent for it.
+pub type Operate =
+    Box<dyn Fn(&Session, Option<usize>, Json) -> BoxStream<'static, Json> + Send + Sync>;
 
 pub struct Live<'a> {
     pub projector: Option<Projector>,
@@ -151,22 +195,30 @@ pub struct Live<'a> {
     pub commits: Vec<Vec<TableMutation>>,
     pub views: Vec<View<'a>>,
     pub frames: StreamMap<usize, Frames>,
+    /// To whom each token in a frame was sent. What an answer says is
+    /// compared with the subscriber's own query, tokens included; this is about
+    /// what a query does not have, such as the replay.
+    pub tokens: HashMap<String, Option<usize>>,
     pub coverage: Coverage,
 }
 
 impl Live<'_> {
-    /// Start `index`'s live query, in place of any it had.
-    pub fn subscribe(&mut self, index: usize) {
+    /// Start `index`'s live query, in place of any it had, from `place`.
+    pub fn subscribe(&mut self, index: usize, place: Option<Place>) {
         let view = &mut self.views[index];
         view.last = None;
         view.next = self.states.len() - 1;
         view.frames = 0;
         view.shown = None;
+        view.resumed.clone_from(&place);
         let mut request = json!({ "query": format!("subscription {}", view.document) });
         if view.differences {
-            request["extensions"] = json!({ "distributed": { "differences": true } });
+            request["extensions"]["distributed"]["differences"] = json!(true);
         }
-        let mut stream = (self.operate)(&view.session, request);
+        if let Some(place) = place {
+            request["extensions"]["distributed"]["resume"] = json!({ "cursors": place.cursors });
+        }
+        let mut stream = (self.operate)(&view.session, view.person, request);
         let pace = view.pace;
         let (frames, received) = mpsc::unbounded_channel();
         // Its own task, as a transport has: a live query runs its reads inside
@@ -185,6 +237,33 @@ impl Live<'_> {
             }
         });
         self.frames.insert(index, received.into());
+    }
+
+    /// Have somebody open anew from a place of a frame: mostly one of its own,
+    /// else anybody's.
+    pub fn come_back(&mut self, rng: &mut Rng) {
+        // Only one whom no row policy restricts has a position to replay from.
+        let replays = |index: &usize| {
+            let first = self.views[*index].places.first();
+            first.is_some_and(|place| place.position.is_some())
+        };
+        let replaying: Vec<usize> = (0..self.views.len()).filter(replays).collect();
+        let index = match replaying.is_empty() || rng.chance(25) {
+            true => rng.below(self.views.len()),
+            false => *rng.pick(&replaying),
+        };
+        let whose = match rng.chance(60) {
+            true => index,
+            false => rng.below(self.views.len()),
+        };
+        if self.views[whose].places.is_empty() {
+            return;
+        }
+        let place = rng.pick(&self.views[whose].places).clone();
+        let own = self.views[index].places.first();
+        let own = own.is_some_and(|own| own.scopes == place.scopes);
+        self.coverage.refused += usize::from(!own);
+        self.subscribe(index, Some(place));
     }
 
     pub async fn commit(&mut self, db: &Db, mutations: Vec<TableMutation>) {
@@ -209,8 +288,8 @@ impl Live<'_> {
         let state = self.states.last().expect("a state");
         for view in &mut self.views {
             let request = json!({ "query": format!("query {}", view.document) });
-            let response = (self.operate)(&view.session, request).next().await;
-            let response = response.expect("a query is answered");
+            let mut response = (self.operate)(&view.session, view.person, request);
+            let response = response.next().await.expect("a query is answered");
             let (answer, _) = Answer::of(response).unwrap_or_else(|errors| {
                 panic!(
                     "the one-shot query failed: {errors}\n{}",
@@ -321,6 +400,15 @@ impl Live<'_> {
                 fail(&format!("got more than what changed: {frame} for {is}"));
             }
         }
+        let mut tokens = Vec::new();
+        tokens_of(&shown, &mut tokens);
+        let person = view.person;
+        let whose = |token: &&String| self.tokens.get(*token).is_some_and(|had| *had != person);
+        if let Some(token) = tokens.iter().find(whose) {
+            fail(&format!("got a token of {:?}: {token}", self.tokens[token]));
+        }
+        let place = Place::of(&shown);
+        self.coverage.replays += self.check_replay(index, &shown, place.as_ref());
         let (answer, replay) = match Answer::of(shown.clone()) {
             Ok(answer) => answer,
             Err(errors) => fail(&format!("got an error: {errors}")),
@@ -366,11 +454,78 @@ impl Live<'_> {
         self.coverage.evidence_only +=
             usize::from(last.is_some_and(|last| last.data == answer.data));
 
+        self.tokens
+            .extend(tokens.into_iter().map(|token| (token, person)));
         let view = &mut self.views[index];
+        view.places.extend(place);
         view.last = Some(at);
         view.shown = Some(shown);
         view.next = at + 1;
         view.frames += 1;
+    }
+}
+
+impl Live<'_> {
+    /// `frame`, which is at `place`, tells its subscriber of exactly the commits
+    /// since the one before it, or since where the subscription resumed. One who
+    /// presents what is no place of its own is told to start over. Returns 1
+    /// for a first frame that replays.
+    fn check_replay(&self, index: usize, frame: &Json, place: Option<&Place>) -> usize {
+        let view = &self.views[index];
+        let Some(place) = place else { return 0 };
+        let protocol = &frame["extensions"]["distributed"];
+        let mut told: Vec<&str> = protocol["snapshot"]["observations"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|told| told["causationId"].as_str())
+            .collect();
+        told.dedup();
+        let reset = protocol["live"]["reset"] == true;
+        let before = match &view.shown {
+            Some(shown) => position(&shown["extensions"]["distributed"]["snapshot"]["indexes"]),
+            None => view.resumed.as_ref().and_then(|from| from.position),
+        };
+        let own = |from: &Place| from.scopes == place.scopes;
+        let refused = view.shown.is_none() && !view.resumed.as_ref().is_none_or(own);
+        let mut missed = Vec::new();
+        if let (Some(before), Some(now), false) = (before, place.position, refused) {
+            for (n, answer) in view.answers.iter().enumerate() {
+                let at = position(&answer.position).expect("a position in every answer");
+                let known = n > 0 && position(&view.answers[n - 1].position) == Some(at);
+                if before < at && at <= now && !known {
+                    missed.push(format!("commit-{}", n + 1));
+                }
+            }
+        }
+        // Who has no position is told nothing, whatever it presents.
+        let start_over = refused && place.position.is_some();
+        assert!(
+            told == missed && reset == start_over || place.position.is_none() && told.is_empty(),
+            "subscriber {index} resumed from {:?} and was told of {told:?}, reset {reset}, \
+             instead of {missed:?}, reset {start_over}\n{}",
+            view.resumed,
+            describe(view, &self.commits)
+        );
+        usize::from(view.shown.is_none() && !missed.is_empty())
+    }
+}
+
+/// Every token in `frame`: each is good for one person alone.
+fn tokens_of(frame: &Json, tokens: &mut Vec<String>) {
+    match frame {
+        Json::Object(fields) => {
+            for (name, value) in fields {
+                match (name.as_str(), value) {
+                    ("cacheScope" | "scopeToken" | "token", Json::String(token)) => {
+                        tokens.push(token.clone());
+                    }
+                    _ => tokens_of(value, tokens),
+                }
+            }
+        }
+        Json::Array(items) => items.iter().for_each(|item| tokens_of(item, tokens)),
+        _ => {}
     }
 }
 

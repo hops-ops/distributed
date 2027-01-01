@@ -84,7 +84,7 @@ struct LiveResumeTokenMaterial<'a> {
 /// material: the cache scope (itself a MAC over every authorization input of
 /// the request) and the schema hash. Two accumulators with the same scope and
 /// codec issue identical query and live tokens.
-#[derive(Clone, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct TokenScope {
     cache_scope: OpaqueProtocolToken,
     schema_hash: String,
@@ -141,9 +141,9 @@ impl ProtocolResponseAccumulator {
         })
     }
 
-    /// A fresh accumulator that issues the tokens of `scope` and has no
-    /// response of its own: what a shared live execution evidences with, so no
-    /// subscriber's accumulator is touched by another's frame.
+    /// A fresh accumulator that issues and verifies the tokens of `scope` and
+    /// has no response of its own: what the cursors that a live client presents
+    /// are verified with.
     pub(crate) fn issuer(scope: &TokenScope, codec: ProtocolTokenCodec) -> Self {
         let TokenScope {
             cache_scope,
