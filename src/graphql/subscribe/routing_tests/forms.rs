@@ -518,7 +518,7 @@ fn forms() -> Vec<Form> {
                     "a member of a post to come",
                     vec![member("l", "later", &user(5))],
                     vec![],
-                    1,
+                    0,
                 ),
                 (
                     "the post comes",
@@ -623,16 +623,16 @@ fn forms() -> Vec<Form> {
                     USERS,
                 ),
                 (
-                    "any related row changes",
+                    "a related row nobody asks for",
                     vec![comment("n", "none", stranger, false, "new")],
                     vec![],
-                    USERS,
+                    0,
                 ),
                 (
                     "a related row is found",
                     vec![comment("n", "p3", &user(4), false, "new")],
                     vec![4],
-                    USERS,
+                    1,
                 ),
             ],
         },

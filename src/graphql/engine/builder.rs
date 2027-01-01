@@ -1089,7 +1089,12 @@ impl GraphqlEngineBuilder {
             application_surfaces.insert(application.clone(), application_surface);
         }
 
-        let change_hub = crate::graphql::subscribe::ChangeHub::new();
+        let change_hub =
+            crate::graphql::subscribe::ChangeHub::of(crate::graphql::subscribe::Database {
+                pool: self.pool.clone(),
+                dialect,
+                timeout: self.statement_timeout,
+            });
         if let Some(rx) = self.change_rx {
             crate::graphql::subscribe::spawn_change_forwarder(change_hub.clone(), rx);
         }

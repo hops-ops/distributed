@@ -6,9 +6,15 @@
 //! columns other scans link to. The rows that decide the result without being
 //! in it come beside it, a list for each scan that has them: the join table's
 //! rows of a many-to-many relationship, the rows of a count, those that a page
-//! with an `offset` comes after, and the rows a relationship condition looks for,
-//! whichever row they are related to. A row then meets the condition exactly when
-//! it links to one of them.
+//! with an `offset` comes after, and the rows by which these meet a relationship
+//! condition.
+//!
+//! Of the last, a list has those that go with the rows of the read ([`By::Near`]).
+//! They say when one of these stops to meet the condition. Who comes to meet it,
+//! the database is asked ([`super::question`]). It has all that the condition looks
+//! for ([`By::Whole`]), whichever row they are related to, if a client asks for
+//! them and an index finds them, or if the condition is met by none being there.
+//! A row then meets it exactly when it links to one of them, or to none.
 //!
 //! # What the lists may cost
 //!
@@ -16,14 +22,15 @@
 //! ends at its `LIMIT`, and a scan with more rows is not known: any change to
 //! its table wakes the read. The database is asked for [`MAX_HIDDEN_ROWS`]
 //! rows at most, whatever the query. To find them it reads rows that the query
-//! reads as well, or, for a condition, [`MAX_SOUGHT_ROWS`] by an index.
+//! reads as well, or, for all that a condition looks for, [`MAX_SOUGHT_ROWS`] by an
+//! index.
 
 use std::sync::Arc;
 
 use crate::graphql::engine::EngineInner;
 use crate::graphql::filter::{CmpOp, FilterExpr};
 use crate::graphql::live_engine::{
-    column_type, identifies, relationships, Condition, Link, RowRead, Scan, Source,
+    column_type, identifies, is_split, relationships, Condition, Link, RowRead, Scan, Source,
 };
 use crate::microsvc::Session;
 use crate::table::{ColumnType, TableSchema};
@@ -36,6 +43,7 @@ use super::evidence::{
 };
 use super::filter::compile_filter_expr;
 use super::projection::key_expr;
+use super::question::Question;
 use super::scan::{hops, Hop, ScanLink};
 use super::CompileError;
 
@@ -59,8 +67,26 @@ pub(super) struct Reads<'a> {
     opened: Vec<Opened<'a>>,
     /// The scans whose rows can be told apart, and what ties them.
     read: RowRead,
-    /// Which link decides a relationship condition of a model.
-    decided: Vec<(&'a str, FilterExpr, Option<Link>)>,
+    decided: Vec<Decided<'a>>,
+}
+
+/// How a read knows whether a relationship condition is met.
+struct Decided<'a> {
+    model: &'a str,
+    relationship: FilterExpr,
+    of_client: bool,
+    by: Option<By>,
+}
+
+/// The link that decides it.
+#[derive(Clone)]
+enum By {
+    /// To every row that the condition looks for.
+    Whole(Link),
+    /// To those alone that go with rows the read has. Of another row, the engine
+    /// asks the database; or if a client looks for it, any that comes to wakes
+    /// the read.
+    Near(Link),
 }
 
 struct Opened<'a> {
@@ -73,6 +99,9 @@ struct Opened<'a> {
     /// The scan has the rows that the root list skips: how they are ordered, and
     /// how many they are at most.
     skipped: Option<(String, u64)>,
+    /// The scan has only rows that go with one of these: its columns equal what
+    /// each selects.
+    near: Option<(Vec<String>, Vec<Source>)>,
 }
 
 struct Place {
@@ -116,6 +145,7 @@ impl<'a> Reads<'a> {
             columns: columns.unwrap_or_default(),
             place,
             skipped: None,
+            near: None,
         });
         self.opened.len() - 1
     }
@@ -162,7 +192,7 @@ impl<'a> Reads<'a> {
             return Ok(());
         }
         let schema = self.opened[scan].schema;
-        let related = self.related(schema, &condition)?;
+        let [related, near] = self.related(Some(scan), schema, &condition)?;
         if !has_identity(schema) {
             self.any_row_of(&schema.table_name);
             return Ok(());
@@ -171,10 +201,11 @@ impl<'a> Reads<'a> {
         let unseen = self.read.unseen.contains(&scan);
         let mut decides =
             std::iter::once(&condition.policy).chain(unseen.then_some(&condition.client));
-        if !decides.all(|filter| is_decided(filter, &related)) {
+        let linked = || related.iter().chain(&near);
+        if !decides.all(|filter| is_decided(filter, &|of| linked().any(|(by, _)| by == of))) {
             self.read.unsure.insert(scan);
         }
-        for link in within.iter().chain(related.iter().map(|(_, link)| link)) {
+        for link in within.iter().chain(linked().map(|(_, link)| link)) {
             self.lead(scan, link);
         }
         let mut claims = Vec::new();
@@ -198,25 +229,38 @@ impl<'a> Reads<'a> {
             claims,
             within,
             related,
+            near,
+            only_tells: false,
             found_by: Vec::new(),
         });
         Ok(())
     }
 
-    /// The links that decide the relationships of a condition on `schema`.
+    /// The links that decide the relationships of a condition on `schema`, which
+    /// the rows of `scan` meet: [`Scan::related`] and [`Scan::near`].
     fn related(
         &mut self,
+        scan: Option<usize>,
         schema: &'a TableSchema,
         condition: &Condition,
-    ) -> Result<Vec<(FilterExpr, Link)>, CompileError> {
-        let mut related = Vec::new();
+    ) -> Result<[Vec<(FilterExpr, Link)>; 2], CompileError> {
+        let [mut related, mut near] = [Vec::new(), Vec::new()];
+        // Who comes to see a row by one that it is related to, the engine asks of
+        // the rows of a scan that it knows.
+        let scan = scan.filter(|_| has_identity(schema));
         for (filter, of_client) in [(&condition.policy, false), (&condition.client, true)] {
+            let scan = scan.filter(|_| of_client || is_split(filter));
+            let hides = by_not_being_there(filter);
             for relationship in relationships(filter) {
-                let link = self.seek(schema, relationship, of_client)?;
-                related.extend(link.map(|link| (relationship.clone(), link)));
+                let scan = scan.filter(|_| !hides.contains(&relationship));
+                match self.seek(scan, schema, relationship, of_client)? {
+                    Some(By::Whole(link)) => related.push((relationship.clone(), link)),
+                    Some(By::Near(link)) => near.push((relationship.clone(), link)),
+                    None => {}
+                }
             }
         }
-        Ok(related)
+        Ok([related, near])
     }
 
     /// Nothing known ties the rows of `scan` to those that they are shown below.
@@ -351,7 +395,7 @@ impl<'a> Reads<'a> {
         } else if within.is_some() && self.has_room(1) {
             self.open_at(schema, None)
         } else {
-            self.related(schema, &condition)?;
+            self.related(None, schema, &condition)?;
             self.any_row_of(&schema.table_name);
             return Ok(None);
         };
@@ -376,8 +420,10 @@ impl<'a> Reads<'a> {
         if !link.on.is_empty() {
             return self.hold(schema, condition, link.linked.clone()).map(drop);
         }
-        // The database would look at as many as a list may have for nothing.
+        // The database would look at as many as a list may have for nothing. What
+        // goes with the rows is then not known either.
         if offset > MAX_SCANNED_ROWS as u64 {
+            self.related(None, schema, &condition)?;
             self.any_row_of(&schema.table_name);
             return Ok(());
         }
@@ -392,29 +438,50 @@ impl<'a> Reads<'a> {
         beside.count() + more <= MAX_SETS
     }
 
-    /// Hold every row a relationship condition on `schema` looks for; returns
-    /// what ties the rows that meet the condition to them. `None` when they
-    /// are not found by an index: each table the condition reads is then
-    /// watched as a whole.
+    /// Hold what tells whether a row of `schema` meets a relationship condition.
+    /// If it meets it by a row being there, and is one of `scan`, those that go
+    /// with the rows of `scan` will do. Else that is every row the condition looks
+    /// for. `None` when they are not found by an index: each table the condition
+    /// reads is then watched as a whole.
     fn seek(
         &mut self,
+        scan: Option<usize>,
         schema: &'a TableSchema,
         relationship: &FilterExpr,
         of_client: bool,
-    ) -> Result<Option<Link>, CompileError> {
+    ) -> Result<Option<By>, CompileError> {
         let FilterExpr::Rel { field, predicate } = relationship else {
             return Ok(None);
         };
-        let known = self
-            .decided
-            .iter()
-            .find(|(model, known, _)| *model == schema.model_name && known == relationship);
-        if let Some((_, _, link)) = known {
-            return Ok(link.clone());
-        }
         let hops = self.hops(schema, field)?;
+        let known = self.decided.iter().find(|known| {
+            known.model == schema.model_name
+                && known.relationship == *relationship
+                && match known.by {
+                    Some(By::Near(_)) => scan.is_some() && known.of_client == of_client,
+                    _ => true,
+                }
+        });
+        if let Some(by) = known.map(|known| known.by.clone()) {
+            if let (Some(By::Near(link)), Some(scan)) = (&by, scan) {
+                let first = self.read.sources[link.source].scan;
+                self.hold_near(first, &hops[0], scan);
+            }
+            return Ok(by);
+        }
         let Some((target, joins)) = hops.split_last() else {
             return Ok(None);
+        };
+        // What a client looks for comes with the row policy of its table.
+        let condition = match (of_client, predicate.as_ref()) {
+            (true, FilterExpr::And(all)) if all.len() == 2 => Condition {
+                policy: all[0].clone(),
+                client: all[1].clone(),
+            },
+            _ => Condition {
+                policy: predicate.as_ref().clone(),
+                ..Condition::default()
+            },
         };
         let found_by_index = looked_up(target.schema, predicate).is_some()
             && joins.iter().zip(&hops[1..]).all(|(join, next)| {
@@ -424,29 +491,29 @@ impl<'a> Reads<'a> {
                     leads.filter(|column| key.contains(column)).count() == key.len()
                 })
             });
-        let link = if found_by_index && self.has_room(hops.len()) {
-            let predicate = predicate.as_ref().clone();
-            let condition = match of_client {
-                true => Condition {
-                    client: predicate,
-                    ..Condition::default()
-                },
-                false => Condition {
-                    policy: predicate,
-                    ..Condition::default()
-                },
-            };
-            self.hold_sought(schema, &hops, condition)?
+        let has_room = self.has_room(hops.len());
+        let scan = scan.filter(|scan| has_room && self.can_be_near(*scan, &hops));
+        // Of what a client looks for, the whole tells more.
+        let by = if let Some(scan) = scan.filter(|_| !(of_client && found_by_index)) {
+            self.hold_those_near(scan, schema, &hops, condition, of_client)?
+                .map(By::Near)
+        } else if found_by_index && has_room {
+            self.hold_sought(schema, &hops, condition)?.map(By::Whole)
         } else {
             self.watch_whole(schema, relationship)?;
             None
         };
-        let model = schema.model_name.as_str();
-        self.decided
-            .push((model, relationship.clone(), link.clone()));
-        Ok(link)
+        self.decided.push(Decided {
+            model: &schema.model_name,
+            relationship: relationship.clone(),
+            of_client,
+            by: by.clone(),
+        });
+        Ok(by)
     }
 
+    /// Hold every row that `sought` looks for along `hops`; returns what ties the
+    /// rows of `schema` to them.
     fn hold_sought(
         &mut self,
         schema: &'a TableSchema,
@@ -470,6 +537,75 @@ impl<'a> Reads<'a> {
             within = self.link(scan, &hop.to(), before, &hop.from());
         }
         Ok(within)
+    }
+
+    /// The same of those rows alone that go with one of `scan`.
+    fn hold_those_near(
+        &mut self,
+        scan: usize,
+        schema: &'a TableSchema,
+        hops: &[Hop<'a>],
+        sought: Condition,
+        of_client: bool,
+    ) -> Result<Option<Link>, CompileError> {
+        let link = self.hold_sought(schema, hops, sought)?;
+        // The scans along `hops`, from `scan` on. What they look for themselves
+        // came between.
+        let mut along = Vec::new();
+        let mut next = link.as_ref().map(|link| link.source);
+        while let Some(source) = next {
+            let step = self.read.sources[source].scan;
+            along.push(step);
+            let of_step = self.read.scans.iter().find(|scan| scan.id == step);
+            next = of_step.and_then(|scan| Some(scan.within.as_ref()?.source));
+        }
+        let mut before = scan;
+        for (step, hop) in along.iter().zip(hops) {
+            self.hold_near(*step, hop, before);
+            before = *step;
+        }
+        let target = along.last().copied();
+        for scan in &mut self.read.scans {
+            scan.only_tells |= along.contains(&scan.id) && (!of_client || Some(scan.id) != target);
+        }
+        if of_client {
+            // Who sees a row by one of these, no policy says.
+            for join in &hops[..hops.len() - 1] {
+                self.any_row_of(&join.schema.table_name);
+            }
+        }
+        Ok(link)
+    }
+
+    /// The list of `scan` has the rows that `hop` leads to from those of `before`.
+    fn hold_near(&mut self, scan: usize, hop: &Hop<'a>, before: usize) {
+        let types = hop.from().into_iter().filter_map(|column| {
+            let column_type = column_type(self.opened[before].schema, column)?;
+            Some((column, column_type.clone()))
+        });
+        let types: Vec<_> = types.collect();
+        let source = self.source(before, types.into_iter());
+        let ours = || hop.to().into_iter().cloned().collect();
+        let (_, near) = self.opened[scan]
+            .near
+            .get_or_insert_with(|| (ours(), Vec::new()));
+        if !near.contains(&source) {
+            near.push(source);
+        }
+    }
+
+    /// Whether written rows tell what goes along `hops` with a row of `scan`.
+    fn can_be_near(&self, scan: usize, hops: &[Hop<'a>]) -> bool {
+        let mut before = self.opened[scan].schema;
+        hops.iter().all(|hop| {
+            let of = std::mem::replace(&mut before, hop.schema);
+            let mut pairs = hop.from().into_iter().zip(hop.to());
+            has_identity(hop.schema)
+                && pairs.all(|(from, to)| {
+                    let from = column_type(of, from);
+                    from.is_some_and(identifies) && from == column_type(hop.schema, to)
+                })
+        })
     }
 
     /// Any change to a table that `relationship` reads may alter the result.
@@ -508,7 +644,7 @@ impl<'a> Reads<'a> {
         &mut self,
         binds: &mut Vec<BindValue>,
     ) -> Result<Vec<(ScannedSetPlan, String)>, CompileError> {
-        let scans = std::mem::take(&mut self.read.scans);
+        let scans = self.read.scans.clone();
         let beside = || {
             let is_beside = |scan: &&Scan| self.opened[scan.id].place.is_none();
             scans.iter().filter(is_beside)
@@ -531,7 +667,6 @@ impl<'a> Reads<'a> {
             };
             sets.push((plan, self.set(&chain, limit, binds)?));
         }
-        self.read.scans = scans;
         Ok(sets)
     }
 
@@ -544,10 +679,12 @@ impl<'a> Reads<'a> {
         limit: usize,
         binds: &mut Vec<BindValue>,
     ) -> Result<String, CompileError> {
-        let ops = self.inner.dialect.ops();
         let (Some(scan), Some(last)) = (chain.first(), chain.last()) else {
             return Err(CompileError::internal("a list of no scan"));
         };
+        if self.opened[scan.id].near.is_some() {
+            return self.set_near(scan, limit, binds);
+        }
         let mut tables = std::mem::take(&mut self.tables);
         let mut compile = |scan: &Scan, filter: &FilterExpr| {
             let (inner, session, schema) = (self.inner, self.session, &scan.schema);
@@ -615,16 +752,6 @@ impl<'a> Reads<'a> {
             rows.push(format!("({}) IN ({shown})", ours.join(", ")));
         }
 
-        let columns: Vec<_> = self.opened[scan.id]
-            .columns
-            .iter()
-            .filter_map(|name| scan.schema.columns.iter().find(|c| c.column_name == *name))
-            .map(|column| key_expr(self.inner.dialect, &alias(scan.id), column))
-            .collect();
-        let row = match ops.json_cast_fn {
-            None => "r".to_string(),
-            Some(cast) => format!("{cast}(r)"),
-        };
         let (flag, only) = if met.is_empty() {
             (String::new(), "")
         } else {
@@ -640,15 +767,150 @@ impl<'a> Reads<'a> {
                 (order.as_str(), placeholder(self.inner.dialect, binds.len()))
             }
         };
-        let set = format!(
-            "(SELECT CASE WHEN count(*) <= {limit} THEN coalesce({}({row}){only}, {}) END FROM (SELECT {}({}) AS r{flag} FROM {from} WHERE {} {order} LIMIT {most}) held)",
+        let rows = format!(
+            "FROM {from} WHERE {} {order} LIMIT {most}",
+            rows.join(" AND ")
+        );
+        Ok(self.list(scan, limit, &flag, only, &rows))
+    }
+
+    /// What `scan` shows of each of `rows`, a `FROM` and what follows it, as a JSON
+    /// list: of those alone that pass `only`, and NULL if they are more than
+    /// `limit`.
+    fn list(&self, scan: &Scan, limit: usize, flag: &str, only: &str, rows: &str) -> String {
+        let ops = self.inner.dialect.ops();
+        let columns: Vec<_> = self.opened[scan.id]
+            .columns
+            .iter()
+            .filter_map(|name| scan.schema.columns.iter().find(|c| c.column_name == *name))
+            .map(|column| key_expr(self.inner.dialect, &alias(scan.id), column))
+            .collect();
+        let row = match ops.json_cast_fn {
+            None => "r".to_string(),
+            Some(cast) => format!("{cast}(r)"),
+        };
+        ops.nested_json(format!(
+            "(SELECT CASE WHEN count(*) <= {limit} THEN coalesce({}({row}){only}, {}) END FROM (SELECT {}({}) AS r{flag} {rows}) held)",
             ops.json_agg,
             ops.empty_array,
             ops.build_array,
             columns.join(", "),
-            rows.join(" AND "),
-        );
-        Ok(ops.nested_json(set))
+        ))
+    }
+
+    /// As [`set`](Self::set), for a scan that has only rows near to others.
+    fn set_near(
+        &mut self,
+        scan: &Scan,
+        limit: usize,
+        binds: &mut Vec<BindValue>,
+    ) -> Result<String, CompileError> {
+        let rows = self.met(scan, binds)?;
+        // A row of a join table that leads to none of those looked for says
+        // nothing.
+        let leads = match &scan.within {
+            None => String::new(),
+            Some(link) => {
+                let source = self.read.sources[link.source].clone();
+                let on = self.scan_of(source.scan)?;
+                let of = self.met(&on, binds)?;
+                let of = format!("SELECT {} {of}", self.theirs(&source).join(", "));
+                format!(" AND ({}) IN ({of})", columns_of(scan.id, &link.columns))
+            }
+        };
+        let near = self.near(scan.id, binds)?;
+        let most = limit + 1;
+        Ok(self.list(
+            scan,
+            limit,
+            "",
+            "",
+            &format!("{rows}{leads} AND {near} LIMIT {most}"),
+        ))
+    }
+
+    /// `FROM … WHERE …` for the rows of `scan`, whatever they are tied to.
+    fn met(&mut self, scan: &Scan, binds: &mut Vec<BindValue>) -> Result<String, CompileError> {
+        let met = compile_filter_expr(
+            self.inner,
+            self.session,
+            &scan.schema,
+            &scan.condition.clone().into(),
+            &alias(scan.id),
+            binds,
+            &mut self.tables,
+            0,
+        )?;
+        let table = &scan.schema.table_name;
+        Ok(format!("FROM \"{table}\" {} WHERE {met}", alias(scan.id)))
+    }
+
+    /// That a row of `scan` goes with one that it is to be [near](Opened::near).
+    fn near(&mut self, scan: usize, binds: &mut Vec<BindValue>) -> Result<String, CompileError> {
+        let Some((ours, near)) = self.opened[scan].near.clone() else {
+            return Err(CompileError::internal("a list of rows near to none"));
+        };
+        let mut rows = Vec::with_capacity(near.len());
+        for source in &near {
+            rows.push(self.rows_of(source, binds)?);
+        }
+        Ok(format!(
+            "({}) IN ({})",
+            columns_of(scan, &ours),
+            rows.join(" UNION ALL ")
+        ))
+    }
+
+    /// A subquery for what `source` selects of the rows of its scan, wherever the
+    /// statement has them.
+    fn rows_of(
+        &mut self,
+        source: &Source,
+        binds: &mut Vec<BindValue>,
+    ) -> Result<String, CompileError> {
+        if self.opened[source.scan].place.is_some() {
+            return self.shown(source);
+        }
+        let scan = self.scan_of(source.scan)?;
+        let mut rows = format!("SELECT {} ", self.theirs(source).join(", "));
+        rows.push_str(&self.met(&scan, binds)?);
+        if self.opened[scan.id].near.is_some() {
+            rows.push_str(&format!(" AND {}", self.near(scan.id, binds)?));
+        } else if let Some(link) = &scan.within {
+            let on = self.read.sources[link.source].clone();
+            let on = self.rows_of(&on, binds)?;
+            rows.push_str(&format!(
+                " AND ({}) IN ({on})",
+                columns_of(scan.id, &link.columns)
+            ));
+        } else {
+            let (order, most) = match &self.opened[scan.id].skipped {
+                Some((order, skipped)) => (order.as_str(), *skipped),
+                None => ("", MAX_SOUGHT_ROWS as u64),
+            };
+            binds.push(BindValue::I64(most as i64));
+            let most = placeholder(self.inner.dialect, binds.len());
+            rows = format!("SELECT * FROM ({rows} {order} LIMIT {most}) first_of");
+        }
+        Ok(rows)
+    }
+
+    fn scan_of(&self, id: usize) -> Result<Scan, CompileError> {
+        let mut scans = self.read.scans.iter();
+        let scan = scans.find(|scan| scan.id == id).cloned();
+        scan.ok_or_else(|| CompileError::internal("a list beside rows that are not known"))
+    }
+
+    /// The columns that `source` selects of a row of its scan.
+    fn theirs(&self, source: &Source) -> Vec<String> {
+        let columns = &self.opened[source.scan].columns;
+        let names = source
+            .values
+            .iter()
+            .map(|(place, _)| columns[*place].clone());
+        names
+            .map(|name| format!("{}.\"{name}\"", alias(source.scan)))
+            .collect()
     }
 
     /// The columns that tie a row of `scan` to one of `on`, pair by pair.
@@ -728,7 +990,18 @@ impl<'a> Reads<'a> {
         if read.scans.iter().all(whole) {
             return None;
         }
-        self.inner.change_hub.watch(&mut read);
+        let model = |name: &str| Some(Arc::clone(&self.inner.catalog.get(name)?.schema));
+        let mut ways = Vec::with_capacity(read.scans.len());
+        for scan in &read.scans {
+            let mut of_scan = scan.ways(&model);
+            for way in &mut of_scan {
+                // What compiles in the statement does here. If not, the tables
+                // are watched.
+                way.question = Some(Question::new(self.inner, &scan.schema, way).ok()?);
+            }
+            ways.push(of_scan);
+        }
+        self.inner.change_hub.watch(&mut read, ways);
         // There is one for each subscriber who waits: no room to grow.
         read.scans.shrink_to_fit();
         read.sources.shrink_to_fit();
@@ -736,6 +1009,7 @@ impl<'a> Reads<'a> {
         for scan in &mut read.scans {
             scan.claims.shrink_to_fit();
             scan.found_by.shrink_to_fit();
+            scan.near.shrink_to_fit();
         }
         Some(read)
     }
@@ -744,6 +1018,13 @@ impl<'a> Reads<'a> {
 /// A scan's alias in the lists beside the result.
 fn alias(scan: usize) -> String {
     format!("s{scan}")
+}
+
+/// These columns of a scan there.
+fn columns_of(scan: usize, columns: &[String]) -> String {
+    let columns = columns.iter();
+    let columns = columns.map(|column| format!("{}.\"{column}\"", alias(scan)));
+    columns.collect::<Vec<_>>().join(", ")
 }
 
 /// The response keys that lead from the object at `outer` to the one at
@@ -757,7 +1038,7 @@ fn below<'p>(outer: &str, inner: &'p str) -> Option<&'p str> {
 }
 
 /// Whether the primary key tells a written row from every other.
-fn has_identity(schema: &TableSchema) -> bool {
+pub(super) fn has_identity(schema: &TableSchema) -> bool {
     let key = &schema.primary_key.columns;
     !key.is_empty()
         && key
@@ -783,16 +1064,28 @@ fn either(one: FilterExpr, other: FilterExpr) -> FilterExpr {
     FilterExpr::Or(any)
 }
 
-/// Whether each relationship in `filter` has a link that decides it, by a row
-/// being there and not by none being there.
-fn is_decided(filter: &FilterExpr, related: &[(FilterExpr, Link)]) -> bool {
+/// Whether each relationship in `filter` has a link that decides it, which is
+/// what `has_link` says, by a row being there and not by none being there.
+fn is_decided(filter: &FilterExpr, has_link: &impl Fn(&FilterExpr) -> bool) -> bool {
     match filter {
         FilterExpr::And(all) | FilterExpr::Or(all) => {
-            all.iter().all(|filter| is_decided(filter, related))
+            all.iter().all(|filter| is_decided(filter, has_link))
         }
         FilterExpr::Not(filter) => relationships(filter).is_empty(),
-        FilterExpr::Rel { .. } => related.iter().any(|(decided, _)| decided == filter),
+        FilterExpr::Rel { .. } => has_link(filter),
         _ => true,
+    }
+}
+
+/// Those of its [`relationships`] by which a row can meet `filter` because no
+/// related row is there.
+fn by_not_being_there(filter: &FilterExpr) -> Vec<&FilterExpr> {
+    match filter {
+        FilterExpr::And(all) | FilterExpr::Or(all) => {
+            all.iter().flat_map(by_not_being_there).collect()
+        }
+        FilterExpr::Not(filter) => relationships(filter),
+        _ => Vec::new(),
     }
 }
 

@@ -247,7 +247,9 @@ fn a_change_shows_by_rows_that_the_reader_surely_sees() {
     let read = note_read(&mut engine, "ann");
     let held = read.hold(&of_ann());
     let interest = read.interest(&held);
-    let shows = |row| read.shows(&held, &interest, &commit([row]));
+    let engine = std::cell::RefCell::new(engine);
+    let offers = |row| offered(&mut engine.borrow_mut(), &commit([row]));
+    let shows = |row| read.shows(&held, &interest, &offers(row));
     let wrote = |table: TableSchema, cells: &[&str]| shows(written(&table, cells));
 
     assert!(shows(note("a", "ann")) && shows(note("b", "cat")));
@@ -291,7 +293,10 @@ fn nothing_is_sure_below_a_scan_of_which_nothing_is() {
         // Her own note is by her claim, unless any note wakes the read.
         let own = commit([note("n", "ann")]);
         let by_claim = unsure == Some(MEMBERS);
-        assert_eq!(read.shows(&held, &interest, &own), by_claim);
+        assert_eq!(
+            read.shows(&held, &interest, &offered(&mut engine, &own)),
+            by_claim
+        );
         for row in [
             note("b", "cat"),
             gone(&members(), "mb"),
@@ -299,8 +304,14 @@ fn nothing_is_sure_below_a_scan_of_which_nothing_is() {
             written(&tags(), &["t", "public"]),
         ] {
             let change = commit([row]);
-            assert!(read.touched_by(&held, &change), "{change:?}");
-            assert!(!read.shows(&held, &interest, &change), "{change:?}");
+            assert!(
+                read.touched_by(&held, &offered(&mut engine, &change)),
+                "{change:?}"
+            );
+            assert!(
+                !read.shows(&held, &interest, &offered(&mut engine, &change)),
+                "{change:?}"
+            );
         }
     }
 }
@@ -330,7 +341,10 @@ fn a_row_is_sure_whatever_the_client_asks_beside_the_policy() {
         let held = read.hold(&of_ann());
         let interest = read.interest(&held);
         let change = commit([written(&comments(), &["c", "a", "cat", "public"])]);
-        assert_eq!(read.shows(&held, &interest, &change), sure);
+        assert_eq!(
+            read.shows(&held, &interest, &offered(&mut engine, &change)),
+            sure
+        );
     }
 }
 
@@ -351,8 +365,15 @@ fn a_row_that_hides_others_is_held() {
         (gone(&members(), "mz"), true),
     ] {
         let change = commit([row]);
-        assert_eq!(read.touched_by(&held, &change), touches, "{change:?}");
-        assert!(!read.shows(&held, &interest, &change), "{change:?}");
+        assert_eq!(
+            read.touched_by(&held, &offered(&mut engine, &change)),
+            touches,
+            "{change:?}"
+        );
+        assert!(
+            !read.shows(&held, &interest, &offered(&mut engine, &change)),
+            "{change:?}"
+        );
     }
 }
 
@@ -378,12 +399,15 @@ fn nothing_is_sure_once_a_change_to_a_sure_row_waits() {
         (ReadModelChange::default(), false),
     ] {
         let mut interest = read.interest(&held);
-        let offer = engine.offer(waits);
+        let offer = offered(&mut engine, &waits);
         interest.wait_with(&offer);
         assert_eq!(interest.is_stale(), stale, "{offer:?}");
         let comment = commit([written(&comments(), &["n", "b", "cat", "public"])]);
-        assert_eq!(read.shows(&held, &interest, &comment), !stale);
-        interest.wait_with(&engine.offer(comment));
+        assert_eq!(
+            read.shows(&held, &interest, &offered(&mut engine, &comment)),
+            !stale
+        );
+        interest.wait_with(&offered(&mut engine, &comment));
         assert_eq!(interest.is_stale(), stale, "one before it stays");
     }
 }
@@ -398,9 +422,9 @@ fn nothing_in_a_change_is_sure_by_a_row_that_it_may_take_away() {
     read.tables.insert("notes".into());
     let held = read.hold(&of_ann());
     let interest = read.interest(&held);
-    let shows = |rows: &[(String, RowChange)]| {
+    let mut shows = |rows: &[(String, RowChange)]| {
         let change = commit(rows.iter().cloned());
-        read.shows(&held, &interest, &change)
+        read.shows(&held, &interest, &offered(&mut engine, &change))
     };
     let comment = |note| written(&comments(), &["n", note, "cat", "public"]);
     assert!(!shows(&[note("a", "ann")]) && shows(&[comment("a")]));
@@ -427,7 +451,11 @@ fn a_row_that_the_client_does_not_ask_for_does_not_show() {
         (["held", "a", "ann", "done"], true),
     ] {
         let change = commit([written(&comments(), &cells)]);
-        assert_eq!(read.shows(&held, &interest, &change), shows, "{cells:?}");
+        assert_eq!(
+            read.shows(&held, &interest, &offered(&mut engine, &change)),
+            shows,
+            "{cells:?}"
+        );
     }
 }
 
@@ -517,8 +545,11 @@ fn a_table_that_no_scan_describes_wakes_its_reads_as_a_whole() {
         let id = engine.open();
         engine.wait(id, &interest, "ann");
         let change = commit([rows]);
-        assert_eq!(read.touched_by(&held, &change), !wakes.is_empty());
-        assert!(!read.shows(&held, &interest, &change));
+        assert_eq!(
+            read.touched_by(&held, &offered(&mut engine, &change)),
+            !wakes.is_empty()
+        );
+        assert!(!read.shows(&held, &interest, &offered(&mut engine, &change)));
         assert_eq!(woken(&mut engine, change), wakes);
         engine.close(id);
     }
@@ -537,7 +568,7 @@ fn a_null_link_ties_nothing_and_an_unspellable_one_may_tie_anything() {
             ..Scanned::default()
         })
     };
-    let note = commit([("notes".into(), owned("n", "cat"))]);
+    let note = offered(&mut engine, &commit([("notes".into(), owned("n", "cat"))]));
     assert!(!read.touched_by(&member(JsonValue::Null), &note));
     assert!(read.touched_by(&member(JsonValue::from(7)), &note));
 }
@@ -574,7 +605,11 @@ fn a_scan_that_is_not_all_told_widens_its_own_table_and_those_tied_to_it() {
             engine.wait(id, &read.interest(&held), "ann");
             let change = commit(written.clone());
             let widens = widened.contains(table);
-            assert_eq!(read.touched_by(&held, &change), widens, "{untold} {table}");
+            assert_eq!(
+                read.touched_by(&held, &offered(&mut engine, &change)),
+                widens,
+                "{untold} {table}"
+            );
             let wakes = woken(&mut engine, change) == ["ann"];
             assert_eq!(wakes, widens, "{untold} {table}");
         }
@@ -629,7 +664,11 @@ fn a_link_of_two_columns_compares_both() {
         while engine.next(id).is_some() {}
         engine.wait(id, &read.interest(&held), "ann");
         let change = commit([written(&comments(), &["n", note, author, "public"])]);
-        assert_eq!(read.touched_by(&held, &change), tied, "{note} {author}");
+        assert_eq!(
+            read.touched_by(&held, &offered(&mut engine, &change)),
+            tied,
+            "{note} {author}"
+        );
         let wakes = woken(&mut engine, change) == ["ann"];
         assert_eq!(wakes, tied, "{note} {author}");
     }
@@ -652,9 +691,9 @@ fn a_value_the_client_asks_for_is_looked_up() {
     let (open, held, interest) = &reads[0];
     let mut wakes = |id: &str, state: &str| {
         let change = commit([written(&tags(), &[id, state])]);
-        let accepts = open.touched_by(held, &change);
-        let shows = open.shows(held, interest, &change);
-        let offer = engine.offer(change);
+        let offer = offered(&mut engine, &change);
+        let accepts = open.touched_by(held, &offer);
+        let shows = open.shows(held, interest, &offer);
         let wakes = entries(&engine, &offer.topics);
         (wakes, accepts, shows)
     };
@@ -811,11 +850,12 @@ fn routing_never_misses_a_read_whose_result_changes() {
             let writes = 1 + dice.below(2);
             let change = commit((0..writes).map(|_| dice.write()).collect::<Vec<_>>());
             database.apply(&change);
+            let offer = offered(&mut engine, &change);
             let woken = engine.publish(change.clone());
             for (index, (id, read, held, shows)) in reads.iter_mut().enumerate() {
                 let (now, scanned) = database.execute(USERS[index]);
                 let wakes = woken.contains(&index);
-                let accepts = read.touched_by(held, &change);
+                let accepts = read.touched_by(held, &offer);
                 if now != *shows {
                     altered += 1;
                     assert!(wakes && accepts, "{} missed {change:#?}", USERS[index]);
@@ -871,7 +911,7 @@ fn a_commit_costs_the_same_however_many_reads_wait() {
             let mut times = Vec::with_capacity(COMMITS);
             for change in changes {
                 let started = Instant::now();
-                let topics = engine.offer(change).topics;
+                let topics = engine.offer(change).0.topics;
                 found += entries(&engine, &topics);
                 times.push(started.elapsed());
             }

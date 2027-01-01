@@ -308,8 +308,8 @@ impl LiveRead for Answers {
         (self.read.read.statement(resume).0, 1)
     }
 
-    fn touched_by(&self, held: &Self::Held, change: &ReadModelChange) -> bool {
-        self.read.read.touched_by(held, change)
+    fn touched_by(&self, held: &Self::Held, offer: &Offer) -> bool {
+        self.read.read.touched_by(held, offer)
     }
 
     fn interest(&self, held: &Self::Held) -> Interest {
@@ -482,7 +482,7 @@ impl Compiled {
         let quiet = registry.queue.opened + QUIET;
         sleep_until(quiet).await;
 
-        let publish = async {
+        let publishes = async {
             for commit in commits {
                 sleep_until(quiet + Duration::from_millis(commit.at)).await;
                 let own = commit.own.map(|number| &self.form.own[number]);
@@ -490,7 +490,7 @@ impl Compiled {
                 if own.is_some() {
                     committed.fetch_add(1, Ordering::SeqCst);
                 }
-                hub.publish(published(own.into_iter().chain(denied)));
+                publish(hub, published(own.into_iter().chain(denied))).await;
             }
             tokio::time::sleep(Duration::from_secs(1)).await;
         };
@@ -504,7 +504,7 @@ impl Compiled {
             }
         };
         tokio::select! {
-            () = publish => {}
+            () = publishes => {}
             () = receive => unreachable!("the subscription goes on"),
         }
         let own = commits.iter().filter_map(|commit| commit.own).count();

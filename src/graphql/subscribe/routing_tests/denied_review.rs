@@ -82,6 +82,11 @@ impl Database {
         })
     }
 
+    /// As [`publish`], on the clock of the database.
+    fn publish(&self, change: ReadModelChange) {
+        run(self.runtime, publish(self.engine.change_hub(), change));
+    }
+
     fn compile(&self, role: &str, user: &str, selection: &'static str) -> Arc<Shared<PlanRead>> {
         run(self.runtime, async {
             let reader = Reader::open(&self.engine, session(role, user, 0), selection).await;
@@ -192,8 +197,8 @@ impl LiveRead for Real {
         self.read.read.statement(resume)
     }
 
-    fn touched_by(&self, held: &Self::Held, change: &ReadModelChange) -> bool {
-        self.read.read.touched_by(held, change)
+    fn touched_by(&self, held: &Self::Held, offer: &Offer) -> bool {
+        self.read.read.touched_by(held, offer)
     }
 
     fn interest(&self, held: &Self::Held) -> Interest {
@@ -423,7 +428,7 @@ async fn nothing_is_missed(seed: u64) -> usize {
                 for number in numbers {
                     story.push(format!("{at}: hears of {number}"));
                     let change = changes[number].take().unwrap();
-                    hub.publish(told(&mut dice, change));
+                    database.publish(told(&mut dice, change));
                     heard.push((opened.elapsed().as_millis(), number, truth.len() - 1));
                 }
             }
@@ -548,8 +553,8 @@ impl LiveRead for Work {
         }
     }
 
-    fn touched_by(&self, held: &Self::Held, change: &ReadModelChange) -> bool {
-        matches!(self, Self::Real(read) if read.touched_by(held, change))
+    fn touched_by(&self, held: &Self::Held, offer: &Offer) -> bool {
+        matches!(self, Self::Real(read) if read.touched_by(held, offer))
     }
 
     fn interest(&self, held: &Self::Held) -> Interest {
@@ -656,7 +661,7 @@ impl Scene {
 
     fn commit(&self, mutations: Vec<TableMutation>) {
         let change = self.database.commit(mutations);
-        self.database.engine.change_hub().publish(change);
+        self.database.publish(change);
     }
 }
 
@@ -1002,11 +1007,11 @@ impl LiveRead for Crowd {
         }
     }
 
-    fn touched_by(&self, held: &HeldRows, change: &ReadModelChange) -> bool {
+    fn touched_by(&self, held: &HeldRows, offer: &Offer) -> bool {
         self.looks.fetch_add(1, Ordering::Relaxed);
         match &self.read {
-            Crowded::OfAnOrg(rows) => rows.touched_by(held, change),
-            Crowded::OfATable(table) => names_a_table(change, std::slice::from_ref(table)),
+            Crowded::OfAnOrg(rows) => rows.touched_by(held, offer),
+            Crowded::OfATable(table) => offer.names([table]),
         }
     }
 
@@ -1028,7 +1033,7 @@ impl LiveRead for Crowd {
 }
 
 fn shows(rows: &RowRead, held: &HeldRows, interest: &Interest, offer: &Offer) -> bool {
-    rows.shows(held, interest, &offer.change)
+    rows.shows(held, interest, offer)
 }
 
 struct Hall {
@@ -1079,13 +1084,17 @@ impl Hall {
             claims: vec![("x-org".into(), "1".into())],
             within: None,
             related: Vec::new(),
+            near: Vec::new(),
+            only_tells: false,
             found_by: Vec::new(),
         };
         let mut read = RowRead {
             scans: vec![scan],
             ..RowRead::default()
         };
-        self.hub.watch(&mut read);
+        let ways = read.scans.iter().map(|scan| scan.ways(&|_| None));
+        let ways = ways.collect();
+        self.hub.watch(&mut read, ways);
         Crowded::OfAnOrg(read)
     }
 }
@@ -1234,7 +1243,6 @@ async fn a_busy_engine_executes_a_read_at_most_once_in_100_ms() {
         opened: scene.opened,
     };
     let _ann = scene.follow("ann", Work::Real(read));
-    let hub = scene.database.engine.change_hub();
     for round in 0..40 {
         // Somebody opens reads for 90 ms of every 400.
         let _first_reads: Vec<_> = (0..72)
@@ -1244,7 +1252,9 @@ async fn a_busy_engine_executes_a_read_at_most_once_in_100_ms() {
             })
             .collect();
         for _ in 0..40 {
-            hub.publish(published([&post("b1", "ben", "draft")].into_iter()));
+            scene
+                .database
+                .publish(published([&post("b1", "ben", "draft")].into_iter()));
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     }

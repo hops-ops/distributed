@@ -233,6 +233,33 @@ fn settled(engine: &GraphqlEngine) -> Option<u64> {
     queue.when_empty(|| lock(&engine.change_hub().engine).settled())
 }
 
+/// Publish `change`, and let no time pass until it is known whom it concerns.
+async fn publish(hub: &ChangeHub, change: ReadModelChange) {
+    hub.publish(change);
+    let engine = Arc::clone(&hub.engine);
+    // A clock that is paused stands still meanwhile.
+    let known = tokio::task::spawn_blocking(move || {
+        while lock(&engine).is_asking() {
+            std::thread::sleep(Duration::from_micros(20));
+        }
+    });
+    known.await.unwrap();
+}
+
+/// What `hub` offers when it publishes `change`: that, and what the database says
+/// of whom it concerns.
+async fn offers(hub: &ChangeHub, change: ReadModelChange) -> Vec<Arc<Offer>> {
+    let changes = hub.changes();
+    publish(hub, change).await;
+    std::iter::from_fn(|| lock(&hub.engine).next(changes.read)).collect()
+}
+
+/// Whether `change` can alter `read`, whose last result was made from `held`.
+async fn touches(read: &PlanRead, held: &Option<HeldRows>, change: &ReadModelChange) -> bool {
+    let offers = offers(&read.inner.change_hub, change.clone()).await;
+    offers.iter().any(|offer| read.touched_by(held, offer))
+}
+
 /// Run `publish`, then wait until every live read has dealt with the
 /// `changes` changes it published.
 async fn settle<T>(engine: &GraphqlEngine, changes: u64, publish: impl Future<Output = T>) -> T {

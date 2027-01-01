@@ -95,7 +95,7 @@ impl LiveRead for Numbered {
         }
     }
 
-    fn touched_by(&self, (): &(), _: &ReadModelChange) -> bool {
+    fn touched_by(&self, (): &(), _: &Offer) -> bool {
         true
     }
 }

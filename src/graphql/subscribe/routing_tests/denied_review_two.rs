@@ -306,11 +306,10 @@ async fn a_read_is_answered_at_once_every_25_ms_at_most() {
 }
 
 /// Ann asks for folders by a column of their papers that has no index. Ben's
-/// papers are denied to her by themselves, and each commit to one wakes her read.
+/// papers are denied to her by themselves.
 const BY_TITLE: &str = r#"{ folders(where: { _and: [ALWAYS], _or: [{ name: { _neq: "" } }, { papers: { title: { _eq: "x" } } }] }) { name } }"#;
 
 #[tokio::test(start_paused = true)]
-#[ignore = "review finding A, for the follow-up that routes by an inverted statement: a condition of the client on a relationship without an index wakes for each denied row"]
 async fn a_clients_condition_on_a_relationship_does_not_wake_for_denied_rows() {
     let selection = with_name(BY_TITLE, "folder_id", 0);
     let executed = executions_for(selection, &of_ben()).await;
@@ -357,7 +356,7 @@ async fn a_read_of_many_lists_does_not_wake_for_denied_rows_on_postgres() {
         while change.rows.is_empty() {
             change = changes.recv().await.unwrap();
         }
-        assert!(!read.read.touched_by(&held, &change), "{change:?}");
+        assert!(!touches(&read.read, &held, &change).await, "{change:?}");
     }
 }
 
@@ -492,7 +491,7 @@ async fn told_on_the_paused_clock(aim: &Aim, rounds: usize) -> [usize; 2] {
         tokio::time::sleep(Duration::from_millis(5 + dice.below(90))).await;
         let heard = scene.database.commit(vec![(aim.own)(round)]);
         tokio::time::sleep(Duration::from_millis(1 + dice.below(25))).await;
-        scene.database.engine.change_hub().publish(heard);
+        scene.database.publish(heard);
         tokio::time::sleep(Duration::from_millis(150)).await;
         let seen: Vec<_> = std::iter::from_fn(|| came.try_recv().ok()).collect();
         let plain = seen.iter().find(|(_, read)| *read == AIMED).unwrap().0;
@@ -502,7 +501,6 @@ async fn told_on_the_paused_clock(aim: &Aim, rounds: usize) -> [usize; 2] {
 }
 
 #[tokio::test(start_paused = true)]
-#[ignore = "review finding A, for the follow-up that routes by an inverted statement: such a client learns of most denied commits"]
 async fn whoever_aims_with_a_query_of_their_choice_learns_nothing_of_a_denied_row() {
     let mut all = Vec::new();
     for aim in aims() {
@@ -870,7 +868,7 @@ async fn frames_of(scene: &Scene, work: Work, commits: &[Late]) -> Frames {
         made.await;
         let change = scene.database.commit(mutations.clone());
         heard.await;
-        scene.database.engine.change_hub().publish(change);
+        scene.database.publish(change);
     });
     let commit = async {
         futures_util::future::join_all(commits).await;

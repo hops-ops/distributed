@@ -143,7 +143,8 @@ async fn a_read_that_skips_more_than_it_holds_misses_nothing() {
     assert!(next.to_string().contains(&id(4_151)), "{next}");
 }
 
-/// What the engine is not told may concern anybody.
+/// What the engine is not told may concern anybody, if the database does not tell
+/// it either.
 #[tokio::test(start_paused = true)]
 async fn a_read_executes_for_a_change_that_does_not_tell_whose_row_it_is() {
     let scene = Scene::new(of_two());
@@ -151,15 +152,24 @@ async fn a_read_executes_for_a_change_that_does_not_tell_whose_row_it_is() {
     let mut ann = scene.follow("ann", work);
     ann.next().await.unwrap().unwrap();
     assert_eq!(executions(&log), 1);
-    // The feed between processes leaves long values out.
-    let long = post("b1", &"ben".repeat(1_000), "edited");
-    let partial = serde_json::to_string(&published([&long].into_iter())).unwrap();
-    let partial = serde_json::from_str(&partial).unwrap();
     let rebuilt = ReadModelChange::new(["posts"]);
-    for change in [partial, rebuilt, ReadModelChange::default()] {
-        scene.database.engine.change_hub().publish(change.clone());
+    for change in [rebuilt, ReadModelChange::default()] {
+        scene.database.publish(change.clone());
         tokio::time::sleep(DEBOUNCE * 2).await;
         assert_eq!(executions(&log), 1, "{change:?}");
+    }
+    // The feed between processes leaves long values out.
+    for (owner, executes) in [("ben".repeat(1_000), 0), ("ann".into(), 1)] {
+        let long = post("b1", &owner, &"edited".repeat(1_000));
+        let change = scene.database.commit(vec![long]);
+        let mut partial = serde_json::to_value(change).unwrap();
+        let row = &mut partial["rows"]["posts"][0]["row"];
+        row.as_object_mut().unwrap().remove("owner_id");
+        scene
+            .database
+            .publish(serde_json::from_value(partial).unwrap());
+        tokio::time::sleep(DEBOUNCE * 2).await;
+        assert_eq!(executions(&log), executes, "{owner}");
     }
 }
 
@@ -286,7 +296,7 @@ async fn aimed(
         sleep_until(own).await;
         let heard = scene.database.commit(vec![(aim.own)(round)]);
         sleep_until(own + late).await;
-        scene.database.engine.change_hub().publish(heard);
+        scene.database.publish(heard);
         sleep_until(start + Duration::from_millis(499)).await;
         rows.push(std::iter::from_fn(|| came.try_recv().ok()).collect());
     }
@@ -325,13 +335,11 @@ async fn whoever_aims_learns_nothing_of_a_row_that_their_policy_denies() {
     assert_eq!(with, without);
 }
 
-/// How many of a hundred denied commits the same tells, and how many it imagines:
-/// first of those that Ann's policy denies by itself, then of those that it leaves
-/// to the database. That answers in no time here. With real ones a change is also
-/// shown early that is committed between the tick and the answer.
+/// Nor does it work for a row that Ann's policy leaves to the database, which is
+/// asked whom the row concerns. Of a hundred, 83 to 95 were told when each executed
+/// the reads that it may concern.
 #[tokio::test(start_paused = true)]
-#[ignore = "a measurement"]
-async fn how_often_one_who_aims_learns_of_a_row_that_only_the_database_can_deny() {
+async fn whoever_aims_learns_nothing_of_a_row_that_the_database_denies() {
     for (name, aim) in [
         (
             "a claim",
@@ -384,7 +392,7 @@ async fn how_often_one_who_aims_learns_of_a_row_that_only_the_database_can_deny(
             },
         ),
     ] {
-        let rounds = rounds(100);
+        let rounds = rounds(20);
         let scene = Scene::new(seeded());
         let told = aimed(&scene, &aim, 2 * rounds, |round| round % 2 == 1).await;
         let of = |odd| {
@@ -392,6 +400,7 @@ async fn how_often_one_who_aims_learns_of_a_row_that_only_the_database_can_deny(
             rounds.filter(|seen| is_told(seen)).count()
         };
         println!("{name}: {} of {rounds} told, {} imagined", of(1), of(0));
+        assert_eq!((of(1), of(0)), (0, 0), "{name}");
     }
 }
 

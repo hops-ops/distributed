@@ -10,7 +10,8 @@
 //!    cursors, the first one too: an execution made with anything of one
 //!    subscriber is that subscriber's own and ends nobody else when it fails.
 //! 2. The producer waits in the [`ChangeHub`], which wakes it only for a
-//!    change that can alter its last result (`super::live_engine`). It then
+//!    change that can alter its last result (`super::live_engine`). Whom a change
+//!    concerns that does not tell, the hub asks the [`Database`]. The producer then
 //!    executes once, at once for a row that its reader certainly sees and else
 //!    at its next [tick](Queue::tick), and publishes the frame to every
 //!    subscriber.
@@ -55,16 +56,18 @@ use std::time::Duration;
 use async_graphql::Value;
 use futures_util::stream::BoxStream;
 use futures_util::Stream;
+use serde_json::Value as JsonValue;
+use tokio::runtime::Handle;
 use tokio::sync::{broadcast, oneshot, watch, Semaphore};
 use tokio::time::{sleep_until, Instant};
 
 use crate::read_model::ReadModelChange;
 
-use super::compile::{BindValue, QueryPlan, SelectionNode, SqlPlan};
-use super::engine::EngineInner;
-use super::execute::{execute_plans, ExecuteError, Executed, ProtocolRead};
+use super::compile::{ask, BindValue, QueryPlan, SelectionNode, SqlDialect, SqlPlan};
+use super::engine::{EngineInner, GraphqlPool};
+use super::execute::{execute_plans, select, ExecuteError, Executed, ProtocolRead};
 use super::external_roots::{ExternalKey, ExternalRead};
-use super::live_engine::{HeldRows, Interest, LiveEngine, Offer, ReadId, RowRead, Scan};
+use super::live_engine::{Ask, HeldRows, Interest, LiveEngine, Offer, ReadId, RowRead, Way};
 use super::protocol::{
     DistributedLiveMode, OpaqueProtocolToken, ProtocolResponseAccumulator, RequestedLiveResume,
 };
@@ -117,13 +120,60 @@ type Wake = oneshot::Sender<()>;
 #[derive(Clone, Debug, Default)]
 pub struct ChangeHub {
     engine: Arc<Mutex<LiveEngine<Wake>>>,
+    /// Who tells whom a change concerns, if the change does not. Without, it
+    /// wakes all whom it may concern.
+    database: Option<Arc<Database>>,
     /// Closed when the last clone of the hub is gone.
     open: watch::Sender<()>,
+}
+
+/// The database of an engine, for what its change hub asks ([`Ask`]).
+pub(crate) struct Database {
+    pub(crate) pool: GraphqlPool,
+    pub(crate) dialect: SqlDialect,
+    /// A question that takes longer is not answered.
+    pub(crate) timeout: Duration,
+}
+
+impl std::fmt::Debug for Database {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Database").finish_non_exhaustive()
+    }
+}
+
+impl Database {
+    /// What it says to each of `questions`, as far as it does.
+    async fn answer(&self, questions: &[Ask]) -> Vec<JsonValue> {
+        let Some(plan) = ask(questions, self.dialect) else {
+            return Vec::new();
+        };
+        let answers = match select(&self.pool, self.timeout, &plan).await {
+            Ok(JsonValue::Array(answers)) => answers,
+            Ok(_) => Vec::new(),
+            Err(error) => {
+                tracing::warn!(%error, "the database does not tell whom a change concerns; waking all whom it may");
+                Vec::new()
+            }
+        };
+        let lists = answers.into_iter().filter_map(|list| match list {
+            JsonValue::Array(answers) => Some(answers),
+            _ => None,
+        });
+        lists.flatten().collect()
+    }
 }
 
 impl ChangeHub {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// One that asks `database` whom a change concerns.
+    pub(crate) fn of(database: Database) -> Self {
+        Self {
+            database: Some(Arc::new(database)),
+            ..Self::default()
+        }
     }
 
     /// Active live producers (one per shared live read).
@@ -134,7 +184,7 @@ impl ChangeHub {
     /// Publish a change. An empty table set means "everything changed" (the
     /// lag signal the forwarder sends).
     pub fn publish(&self, change: ReadModelChange) {
-        publish(&self.engine, change);
+        publish(&self.engine, self.database.as_ref(), change);
     }
 
     /// Forward an external receiver into this hub until the source closes or
@@ -142,6 +192,7 @@ impl ChangeHub {
     pub fn spawn_forward_from(&self, mut rx: broadcast::Receiver<ReadModelChange>) {
         let mut open = self.open.subscribe();
         let engine = Arc::downgrade(&self.engine);
+        let database = self.database.clone();
         tokio::spawn(async move {
             loop {
                 let change = tokio::select! {
@@ -157,15 +208,14 @@ impl ChangeHub {
                 let Some(engine) = engine.upgrade() else {
                     break;
                 };
-                publish(&engine, change);
+                publish(&engine, database.as_ref(), change);
             }
         });
     }
 
-    /// Look rows up for the scans of `read` until it is dropped.
-    pub(crate) fn watch(&self, read: &mut RowRead) {
-        // A client's filter is taken apart before anyone waits for the lock.
-        let ways = read.scans.iter().map(Scan::ways).collect();
+    /// Look rows up for the scans of `read` until it is dropped, each by its
+    /// ways.
+    pub(crate) fn watch(&self, read: &mut RowRead, ways: Vec<Vec<Way>>) {
         lock(&self.engine).watch(read, ways);
     }
 
@@ -188,9 +238,66 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-fn publish(engine: &Mutex<LiveEngine<Wake>>, change: ReadModelChange) {
-    let woken = lock(engine).publish(change);
+fn publish(
+    engine: &Arc<Mutex<LiveEngine<Wake>>>,
+    database: Option<&Arc<Database>>,
+    change: ReadModelChange,
+) {
+    let (woken, questions) = {
+        let mut engine = lock(engine);
+        (engine.publish(change), engine.to_ask())
+    };
     wake(woken);
+    let Some(questions) = questions else {
+        return;
+    };
+    let asked = Asked {
+        engine: Arc::downgrade(engine),
+        questions,
+    };
+    if let (Some(database), Ok(runtime)) = (database, Handle::try_current()) {
+        runtime.spawn(asked.by(Arc::clone(database)));
+    }
+}
+
+/// What the database is asked now. If that comes to nothing, whoever it may
+/// concern wakes: no change may be missed.
+struct Asked {
+    engine: Weak<Mutex<LiveEngine<Wake>>>,
+    questions: Vec<Ask>,
+}
+
+impl Asked {
+    /// Ask `database` until there is nothing left to ask.
+    async fn by(mut self, database: Arc<Database>) {
+        while !self.questions.is_empty() {
+            let answers = database.answer(&self.questions).await;
+            self.publish(&answers);
+        }
+    }
+
+    /// Publish the answers to the questions. The next ones take their place.
+    fn publish(&mut self, answers: &[JsonValue]) {
+        let questions = std::mem::take(&mut self.questions);
+        let Some(engine) = self.engine.upgrade() else {
+            return;
+        };
+        let woken = {
+            let mut engine = lock(&engine);
+            let woken = engine.answer(&questions, answers);
+            self.questions = engine.ask_on().unwrap_or_default();
+            woken
+        };
+        wake(woken);
+    }
+}
+
+impl Drop for Asked {
+    fn drop(&mut self) {
+        while !self.questions.is_empty() {
+            self.publish(&[]);
+        }
+    }
 }
 
 /// The hub's changes as one producer sees them, from when it was opened. It
@@ -315,8 +422,8 @@ pub(crate) trait LiveRead: Send + Sync + 'static {
         ("", 1)
     }
 
-    /// Whether `change` can alter the read whose last frame held `held`.
-    fn touched_by(&self, held: &Self::Held, change: &ReadModelChange) -> bool;
+    /// Whether `offer` can alter the read whose last frame held `held`.
+    fn touched_by(&self, held: &Self::Held, offer: &Offer) -> bool;
 
     /// Which changes to offer to [`touched_by`](Self::touched_by) while the
     /// read waits: at least every one it accepts.
@@ -530,7 +637,7 @@ where
                         return;
                     };
                     match offer {
-                        Some(offer) if shared.read.touched_by(held, &offer.change) => break offer,
+                        Some(offer) if shared.read.touched_by(held, &offer) => break offer,
                         Some(_) => continue,
                         None => return self.retire(None),
                     }
@@ -839,16 +946,16 @@ impl LiveRead for PlanRead {
         }
     }
 
-    fn touched_by(&self, held: &Self::Held, change: &ReadModelChange) -> bool {
+    fn touched_by(&self, held: &Self::Held, offer: &Offer) -> bool {
         match (&self.plan.routed, held) {
-            (Some(routed), Some(held)) => routed.rows.touched_by(held, change),
-            _ => names_a_table(change, &self.plan.tables_touched),
+            (Some(routed), Some(held)) => routed.rows.touched_by(held, offer),
+            _ => offer.names(&self.plan.tables_touched),
         }
     }
 
     fn at_once(&self, held: &Self::Held, interest: &Interest, offer: &Offer) -> bool {
         match (&self.plan.routed, held) {
-            (Some(routed), Some(held)) => routed.rows.shows(held, interest, &offer.change),
+            (Some(routed), Some(held)) => routed.rows.shows(held, interest, offer),
             _ => false,
         }
     }
@@ -1021,12 +1128,6 @@ pub(crate) fn live_query_stream(
 
 pub(super) fn evidence_failed() -> async_graphql::Error {
     client_error("INTERNAL", "query evidence encoding failed")
-}
-
-/// Whether `change` names one of `tables`. Naming none means "everything
-/// changed" (the forwarder's lag signal).
-pub(crate) fn names_a_table(change: &ReadModelChange, tables: &[String]) -> bool {
-    change.tables.is_empty() || tables.iter().any(|table| change.tables.contains(table))
 }
 
 /// Hash a GraphQL JSON payload for hash-gated push (no push on no-change).
