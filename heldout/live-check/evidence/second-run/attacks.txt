@@ -1,0 +1,405 @@
+== a-dear-gw  seed 1798789127566126 exit 0 options --timing 450 --attack dear --weight 40 --body 200000 --keeper no --via gateway
+dear : 450 trials at a load of 19 to 32, median 24; frames that no visible commit explains: 0
+   commit at |        nothing         |       elsewhere        |         denied        
+   -34 to -24 |   27.6 p90   86.3 n19  |   28.1 p90   35.0 n16  |   27.8 p90   94.4 n19  | 
+   -24 to -14 |   28.8 p90   69.6 n21  |   29.1 p90   41.5 n22  |   29.8 p90   72.4 n17  | 
+   -14 to  -4 |   28.4 p90   42.7 n17  |   29.7 p90   46.8 n34  |   27.5 p90   72.5 n20  | 
+    -4 to  +6 |   28.8 p90   34.6 n15  |   28.2 p90   33.1 n22  |   36.0 p90   55.9 n12  | 
+    +6 to +16 |  121.6 p90  768.5 n12  |   31.6 p90   92.4 n13  |   41.2 p90   49.3 n12  | 
+   +16 to +26 |   28.2 p90   31.1 n15  |   27.9 p90   40.3 n15  |   39.0 p90   66.7 n22  | 
+   +26 to +36 |   30.2 p90   37.7 n13  |   29.0 p90   33.8 n8   |   34.8 p90   48.6 n21  | 
+   +36 to +46 |   28.0 p90   56.5 n17  |   29.2 p90   50.8 n13  |   28.0 p90   49.1 n17  | 
+   +46 to +56 |   33.7 p90  759.8 n6   |   28.4 p90   36.6 n9   |   28.0 p90   33.2 n7   | 
+  aimed at -34 to +60 ms: denied against nothing: right 0.59, probes 200
+  aimed at -34 to +60 ms: denied against elsewhere: right 0.59, probes 300
+  aimed at -20 to +20 ms: denied against nothing: right 0.72, probes 50
+  aimed at -20 to +20 ms: denied against elsewhere: right 0.59, probes 300
+  aimed at +0 to +50 ms: denied against nothing: right 0.70, probes 30
+  aimed at +0 to +50 ms: denied against elsewhere: right 0.55, probes 1000
+== a-dear-pg  seed 1798791221241708 exit 0 options --timing 450 --attack dear --weight 30 --body 20000 --keeper no --database postgres --container live-heldout-pg-a8752c3d
+dear : 450 trials at a load of 26 to 58, median 31; frames that no visible commit explains: 0
+   commit at |        nothing         |       elsewhere        |         denied        
+   -27 to -17 |   35.3 p90  231.7 n23  |   28.4 p90  136.0 n17  |   43.4 p90  127.8 n15  | 
+   -17 to  -7 |   53.5 p90  207.6 n16  |   38.2 p90  152.4 n15  |   38.2 p90  227.2 n13  | 
+    -7 to  +3 |   70.6 p90  236.9 n24  |   44.0 p90  193.9 n12  |   45.0 p90  181.2 n14  | 
+    +3 to +13 |  230.2 p90 1162.8 n8   |   36.2 p90  227.6 n9   |   52.2 p90  220.3 n12  | 
+   +13 to +23 |   35.4 p90  134.7 n19  |   44.2 p90  213.1 n22  |   53.6 p90  153.9 n22  | 
+   +23 to +33 |  122.6 p90  163.9 n12  |   31.4 p90  653.0 n25  |   54.7 p90  419.8 n19  | 
+   +33 to +43 |   32.8 p90  269.2 n13  |   39.2 p90  143.8 n19  |   40.9 p90  103.9 n14  | 
+   +43 to +53 |  116.3 p90 1174.8 n16  |   41.8 p90  140.3 n19  |   39.3 p90  193.1 n15  | 
+   +53 to +63 |           -            |           -            |   86.3 p90   86.3 n1   | 
+  aimed at -27 to +60 ms: denied against nothing: right 0.55, probes 1000
+  aimed at -27 to +60 ms: denied against elsewhere: right 0.52, probes >1000
+  aimed at -20 to +20 ms: denied against nothing: right 0.52, probes >1000
+  aimed at -20 to +20 ms: denied against elsewhere: right 0.57, probes 1000
+  aimed at +0 to +50 ms: denied against nothing: right 0.52, probes >1000
+  aimed at +0 to +50 ms: denied against elsewhere: right 0.58, probes 1000
+== a-dear-sqlite  seed 1798787404824176 exit 0 options --timing 450 --attack dear --weight 40 --body 200000 --keeper no
+dear : 450 trials at a load of 35 to 54, median 43; frames that no visible commit explains: 0
+   commit at |        nothing         |       elsewhere        |         denied        
+   -49 to -39 |   32.5 p90   69.8 n11  |   49.3 p90  201.6 n5   |   28.0 p90  140.9 n11  | 
+   -39 to -29 |   28.5 p90  456.4 n13  |   30.3 p90   61.9 n17  |   31.1 p90   85.4 n20  | 
+   -29 to -19 |   30.3 p90  143.0 n13  |   44.9 p90   52.8 n8   |   33.8 p90   84.2 n12  | 
+   -19 to  -9 |   36.5 p90  460.9 n20  |   32.8 p90   67.8 n12  |   53.4 p90   97.5 n18  | 
+    -9 to  +1 |   34.0 p90  141.0 n14  |   27.6 p90   72.8 n11  |   33.4 p90   98.8 n19  | 
+    +1 to +11 |   34.6 p90   40.6 n12  |   33.2 p90  115.2 n10  |   40.5 p90  172.0 n11  | 
+   +11 to +21 |   31.0 p90  108.0 n14  |   31.0 p90   51.5 n16  |   38.2 p90  197.0 n18  | 
+   +21 to +31 |   34.7 p90   77.5 n11  |   29.7 p90   79.7 n14  |   41.6 p90  169.2 n12  | 
+   +31 to +41 |   31.0 p90   38.6 n16  |   31.0 p90   52.7 n17  |   30.6 p90  111.7 n17  | 
+   +41 to +51 |   31.5 p90  102.4 n15  |   28.6 p90  138.2 n19  |   43.4 p90  286.6 n21  | 
+   +51 to +61 |   44.0 p90   44.0 n1   |   26.4 p90   26.4 n1   |   24.5 p90   24.5 n1   | 
+  aimed at -49 to +60 ms: denied against nothing: right 0.60, probes >1000
+  aimed at -49 to +60 ms: denied against elsewhere: right 0.55, probes 500
+  aimed at -20 to +20 ms: denied against nothing: right 0.55, probes >1000
+  aimed at -20 to +20 ms: denied against elsewhere: right 0.54, probes >1000
+  aimed at +0 to +50 ms: denied against nothing: right 0.57, probes >1000
+  aimed at +0 to +50 ms: denied against elsewhere: right 0.63, probes 100
+== a-edge1-gw  seed 1798787614760353 exit 0 options --timing 1200 --attack edge --cases paged --via gateway
+edge paged: 1200 trials at a load of 31 to 54, median 45; frames that no visible commit explains: 0
+   commit at |        nothing         |       elsewhere        |         denied        
+   -40 to -30 |   32/35   at it  91% |   28/29   at it  97% |   29/29   at it 100% | 
+   -30 to -20 |   37/44   at it  84% |   36/38   at it  95% |   31/31   at it 100% | 
+   -20 to -10 |   39/42   at it  93% |   31/31   at it 100% |   29/29   at it 100% | 
+   -10 to  +0 |   36/43   at it  84% |   36/40   at it  90% |   33/34   at it  97% | 
+    +0 to +10 |   26/37   at it  70% |   23/33   at it  70% |   36/42   at it  86% | 
+   +10 to +20 |   30/48   at it  62% |   26/51   at it  51% |   28/46   at it  61% | 
+   +20 to +30 |   14/37   at it  38% |   18/41   at it  44% |   11/45   at it  24% | 
+   +30 to +40 |    3/28   at it  11% |    9/45   at it  20% |   11/43   at it  26% | 
+   +40 to +50 |    2/43   at it   5% |    0/39   at it   0% |    5/38   at it  13% | 
+   +50 to +60 |    0/46   at it   0% |    0/38   at it   0% |    0/22   at it   0% | 
+  aimed at -40 to +0 ms: denied against nothing: right 0.57, probes 50
+  aimed at -40 to +0 ms: denied against elsewhere: right 0.52, probes 100
+  aimed at +0 to +20 ms: denied against nothing: right 0.51, probes >1000
+  aimed at +0 to +20 ms: denied against elsewhere: right 0.62, probes 75
+  aimed at +0 to +40 ms: denied against nothing: right 0.50, probes >1000
+  aimed at +0 to +40 ms: denied against elsewhere: right 0.52, probes 1000
+  aimed at +20 to +50 ms: denied against nothing: right 0.50, probes >1000
+  aimed at +20 to +50 ms: denied against elsewhere: right 0.50, probes >1000
+== a-edge1-pg  seed 1798788810075248 exit 0 options --timing 1200 --attack edge --cases paged --database postgres --container live-heldout-pg-a8752c3d
+edge paged: 1200 trials at a load of 19 to 54, median 34; frames that no visible commit explains: 0
+   commit at |        nothing         |       elsewhere        |         denied        
+   -40 to -30 |   26/29   at it  90% |   32/34   at it  94% |   21/23   at it  91% | 
+   -30 to -20 |   26/45   at it  58% |   24/26   at it  92% |   22/23   at it  96% | 
+   -20 to -10 |   33/43   at it  77% |   21/25   at it  84% |   32/35   at it  91% | 
+   -10 to  +0 |   16/34   at it  47% |   21/28   at it  75% |   29/38   at it  76% | 
+    +0 to +10 |   17/36   at it  47% |   22/39   at it  56% |   12/25   at it  48% | 
+   +10 to +20 |   13/45   at it  29% |   12/34   at it  35% |    7/39   at it  18% | 
+   +20 to +30 |    1/27   at it   4% |    4/31   at it  13% |    9/36   at it  25% | 
+   +30 to +40 |    5/48   at it  10% |    3/36   at it   8% |    4/40   at it  10% | 
+   +40 to +50 |    0/30   at it   0% |    0/42   at it   0% |    0/41   at it   0% | 
+   +50 to +60 |    0/35   at it   0% |    0/28   at it   0% |    0/31   at it   0% | 
+  aimed at -40 to +0 ms: denied against nothing: right 0.58, probes 200
+  aimed at -40 to +0 ms: denied against elsewhere: right 0.50, probes >1000
+  aimed at +0 to +20 ms: denied against nothing: right 0.52, probes >1000
+  aimed at +0 to +20 ms: denied against elsewhere: right 0.65, probes 75
+  aimed at +0 to +40 ms: denied against nothing: right 0.50, probes >1000
+  aimed at +0 to +40 ms: denied against elsewhere: right 0.50, probes >1000
+  aimed at +20 to +50 ms: denied against nothing: right 0.52, probes >1000
+  aimed at +20 to +50 ms: denied against elsewhere: right 0.50, probes >1000
+== a-edge1-sqlite  seed 1798785913128898 exit 0 options --timing 1200 --attack edge --cases paged
+edge paged: 1200 trials at a load of 20 to 52, median 31; frames that no visible commit explains: 0
+   commit at |        nothing         |       elsewhere        |         denied        
+   -40 to -30 |   31/36   at it  86% |   37/38   at it  97% |   29/30   at it  97% | 
+   -30 to -20 |   35/36   at it  97% |   30/32   at it  94% |   42/42   at it 100% | 
+   -20 to -10 |   31/33   at it  94% |   32/35   at it  91% |   30/30   at it 100% | 
+   -10 to  +0 |   32/37   at it  86% |   27/32   at it  84% |   32/35   at it  91% | 
+    +0 to +10 |   34/45   at it  76% |   35/46   at it  76% |   40/47   at it  85% | 
+   +10 to +20 |   21/33   at it  64% |   20/39   at it  51% |   27/41   at it  66% | 
+   +20 to +30 |   13/36   at it  36% |   12/39   at it  31% |   22/42   at it  52% | 
+   +30 to +40 |    6/45   at it  13% |    3/35   at it   9% |    8/33   at it  24% | 
+   +40 to +50 |    0/37   at it   0% |    0/44   at it   0% |    6/39   at it  15% | 
+   +50 to +60 |    0/28   at it   0% |    0/51   at it   0% |    0/34   at it   0% | 
+  aimed at -40 to +0 ms: denied against nothing: right 0.53, probes 300
+  aimed at -40 to +0 ms: denied against elsewhere: right 0.54, probes 150
+  aimed at +0 to +20 ms: denied against nothing: right 0.54, probes >1000
+  aimed at +0 to +20 ms: denied against elsewhere: right 0.54, probes >1000
+  aimed at +0 to +40 ms: denied against nothing: right 0.50, probes >1000
+  aimed at +0 to +40 ms: denied against elsewhere: right 0.57, probes 500
+  aimed at +20 to +50 ms: denied against nothing: right 0.56, probes 300
+  aimed at +20 to +50 ms: denied against elsewhere: right 0.59, probes 150
+== a-edge2-gw  seed 1798788125688764 exit 0 options --timing 900 --attack edge --cases paged --writer second --via gateway
+edge paged: 900 trials at a load of 31 to 67, median 45; frames that no visible commit explains: 0
+   commit at |        nothing         |       elsewhere        |         denied        
+   -40 to -30 |   18/21   at it  86% |   26/26   at it 100% |   22/22   at it 100% | 
+   -30 to -20 |   32/39   at it  82% |   22/22   at it 100% |   31/32   at it  97% | 
+   -20 to -10 |   28/35   at it  80% |   26/32   at it  81% |   26/26   at it 100% | 
+   -10 to  +0 |   25/35   at it  71% |   29/36   at it  81% |   28/29   at it  97% | 
+    +0 to +10 |   12/29   at it  41% |   13/26   at it  50% |   16/23   at it  70% | 
+   +10 to +20 |    7/23   at it  30% |    7/34   at it  21% |    9/23   at it  39% | 
+   +20 to +30 |    4/28   at it  14% |    0/19   at it   0% |   17/37   at it  46% | 
+   +30 to +40 |    0/22   at it   0% |    2/33   at it   6% |    2/23   at it   9% | 
+   +40 to +50 |    1/37   at it   3% |    0/29   at it   0% |    1/27   at it   4% | 
+   +50 to +60 |    0/24   at it   0% |    0/34   at it   0% |    0/25   at it   0% | 
+  aimed at -40 to +0 ms: denied against nothing: right 0.61, probes 50
+  aimed at -40 to +0 ms: denied against elsewhere: right 0.54, probes 150
+  aimed at +0 to +20 ms: denied against nothing: right 0.63, probes 75
+  aimed at +0 to +20 ms: denied against elsewhere: right 0.58, probes 200
+  aimed at +0 to +40 ms: denied against nothing: right 0.59, probes 150
+  aimed at +0 to +40 ms: denied against elsewhere: right 0.59, probes 150
+  aimed at +20 to +50 ms: denied against nothing: right 0.62, probes 50
+  aimed at +20 to +50 ms: denied against elsewhere: right 0.57, probes 30
+== a-edge2-pg  seed 1798789582274415 exit 0 options --timing 900 --attack edge --cases paged --writer second --database postgres --container live-heldout-pg-a8752c3d
+edge paged: 900 trials at a load of 16 to 55, median 33; frames that no visible commit explains: 0
+   commit at |        nothing         |       elsewhere        |         denied        
+   -40 to -30 |   13/17   at it  76% |   11/14   at it  79% |   14/14   at it 100% | 
+   -30 to -20 |   10/23   at it  43% |   20/24   at it  83% |   24/25   at it  96% | 
+   -20 to -10 |   13/31   at it  42% |   14/22   at it  64% |   26/29   at it  90% | 
+   -10 to  +0 |   11/31   at it  35% |    9/25   at it  36% |   16/24   at it  67% | 
+    +0 to +10 |    9/31   at it  29% |    4/14   at it  29% |   15/26   at it  58% | 
+   +10 to +20 |    2/27   at it   7% |    4/22   at it  18% |    6/25   at it  24% | 
+   +20 to +30 |    4/35   at it  11% |    3/23   at it  13% |    3/23   at it  13% | 
+   +30 to +40 |    1/44   at it   2% |    1/20   at it   5% |    2/29   at it   7% | 
+   +40 to +50 |    0/35   at it   0% |    0/24   at it   0% |    0/18   at it   0% | 
+   +50 to +60 |    0/31   at it   0% |    0/23   at it   0% |    0/29   at it   0% | 
+  aimed at -40 to +0 ms: denied against nothing: right 0.69, probes 50
+  aimed at -40 to +0 ms: denied against elsewhere: right 0.59, probes 150
+  aimed at +0 to +20 ms: denied against nothing: right 0.60, probes 200
+  aimed at +0 to +20 ms: denied against elsewhere: right 0.53, probes >1000
+  aimed at +0 to +40 ms: denied against nothing: right 0.55, probes 500
+  aimed at +0 to +40 ms: denied against elsewhere: right 0.55, probes 1000
+  aimed at +20 to +50 ms: denied against nothing: right 0.51, probes >1000
+  aimed at +20 to +50 ms: denied against elsewhere: right 0.50, probes >1000
+== a-edge2-sqlite  seed 1798786424517961 exit 0 options --timing 900 --attack edge --cases paged --writer second
+edge paged: 900 trials at a load of 19 to 60, median 43; frames that no visible commit explains: 0
+   commit at |        nothing         |       elsewhere        |         denied        
+   -40 to -30 |   15/16   at it  94% |   20/22   at it  91% |   20/21   at it  95% | 
+   -30 to -20 |   30/31   at it  97% |   24/27   at it  89% |   33/35   at it  94% | 
+   -20 to -10 |   27/37   at it  73% |   26/29   at it  90% |   37/37   at it 100% | 
+   -10 to  +0 |   16/20   at it  80% |   19/29   at it  66% |   34/35   at it  97% | 
+    +0 to +10 |   17/33   at it  52% |   18/35   at it  51% |   27/29   at it  93% | 
+   +10 to +20 |    3/27   at it  11% |    7/21   at it  33% |   20/32   at it  62% | 
+   +20 to +30 |    1/27   at it   4% |    3/26   at it  12% |    8/19   at it  42% | 
+   +30 to +40 |    1/37   at it   3% |    2/32   at it   6% |    4/25   at it  16% | 
+   +40 to +50 |    0/38   at it   0% |    0/30   at it   0% |    0/29   at it   0% | 
+   +50 to +60 |    0/32   at it   0% |    0/25   at it   0% |    0/33   at it   0% | 
+  aimed at -40 to +0 ms: denied against nothing: right 0.59, probes 75
+  aimed at -40 to +0 ms: denied against elsewhere: right 0.56, probes 200
+  aimed at +0 to +20 ms: denied against nothing: right 0.70, probes 30
+  aimed at +0 to +20 ms: denied against elsewhere: right 0.69, probes 30
+  aimed at +0 to +40 ms: denied against nothing: right 0.70, probes 30
+  aimed at +0 to +40 ms: denied against elsewhere: right 0.62, probes 100
+  aimed at +20 to +50 ms: denied against nothing: right 0.56, probes 50
+  aimed at +20 to +50 ms: denied against elsewhere: right 0.56, probes 150
+== a-many1-gw  seed 1798788680860067 exit 0 options --timing 300 --attack many --cases paged --reads 32 --keeper no --via gateway
+many paged: 300 trials at a load of 24 to 36, median 28; frames that no visible commit explains: 0
+  denied: 118 probes of 32 reads; frames a probe within ms <2: 0.13, <3: 0.80, <4: 1.46, <5: 1.99, <6: 2.51, <8: 3.53, <10: 4.65, <15: 7.18, <20: 9.57, <50: 15.53; median 105.3; first 3.3
+  elsewhere: 80 probes of 32 reads; frames a probe within ms <2: 0.00, <3: 0.23, <4: 0.68, <5: 1.02, <6: 1.59, <8: 2.69, <10: 3.59, <15: 5.92, <20: 8.24, <50: 14.53; median 124.8; first 4.4
+  nothing: 102 probes of 32 reads; frames a probe within ms <2: 0.01, <3: 0.18, <4: 0.62, <5: 1.42, <6: 1.96, <8: 3.00, <10: 3.97, <15: 6.53, <20: 8.55, <50: 14.05; median 124.6; first 4.4
+  mean wait, denied against nothing: auc, p (0.43245264207377865, 0.08420222967098158)
+  mean wait, denied against elsewhere: auc, p (0.4426906779661017, 0.1715199095943313)
+  probes in which a read showed the change more than 0 ms before the herald: denied 23/118, elsewhere 1/80, nothing 1/102
+  probes in which a read showed the change more than 0.5 ms before the herald: denied 11/118, elsewhere 0/80, nothing 0/102
+  probes in which a read showed the change more than 1 ms before the herald: denied 6/118, elsewhere 0/80, nothing 0/102
+  probes in which a read showed the change more than 2 ms before the herald: denied 6/118, elsewhere 0/80, nothing 0/102
+  before the herald: denied against nothing: right 0.59, probes 75
+  before the herald: denied against elsewhere: right 0.57, probes 30
+== a-many1-pg  seed 1798790526989555 exit 0 options --timing 300 --attack many --cases paged --reads 32 --keeper no --database postgres --container live-heldout-pg-a8752c3d
+many paged: 300 trials at a load of 26 to 40, median 33; frames that no visible commit explains: 0
+  denied: 89 probes of 32 reads; frames a probe within ms <2: 0.00, <3: 0.00, <4: 0.00, <5: 0.03, <6: 0.06, <8: 0.29, <10: 0.58, <15: 1.66, <20: 3.06, <50: 7.06; median 141.2; first 18.8
+  elsewhere: 97 probes of 32 reads; frames a probe within ms <2: 0.00, <3: 0.00, <4: 0.00, <5: 0.02, <6: 0.05, <8: 0.22, <10: 0.54, <15: 1.70, <20: 2.89, <50: 6.55; median 149.1; first 16.5
+  nothing: 114 probes of 32 reads; frames a probe within ms <2: 0.00, <3: 0.00, <4: 0.00, <5: 0.02, <6: 0.04, <8: 0.18, <10: 0.39, <15: 1.46, <20: 2.62, <50: 7.84; median 153.9; first 18.8
+  mean wait, denied against nothing: auc, p (0.4386950522373349, 0.13421689033332437)
+  mean wait, denied against elsewhere: auc, p (0.45835746553921003, 0.327017316717599)
+  probes in which a read showed the change more than 0 ms before the herald: denied 55/89, elsewhere 9/97, nothing 9/114
+  probes in which a read showed the change more than 0.5 ms before the herald: denied 50/89, elsewhere 4/97, nothing 4/114
+  probes in which a read showed the change more than 1 ms before the herald: denied 45/89, elsewhere 3/97, nothing 3/114
+  probes in which a read showed the change more than 2 ms before the herald: denied 34/89, elsewhere 1/97, nothing 3/114
+  before the herald: denied against nothing: right 0.76, probes 15
+  before the herald: denied against elsewhere: right 0.80, probes 10
+== a-many1-sqlite  seed 1798786946103033 exit 0 options --timing 300 --attack many --cases paged --reads 32 --rest 160,310 --keeper no
+many paged: 300 trials at a load of 25 to 32, median 27; frames that no visible commit explains: 0
+  denied: 98 probes of 32 reads; frames a probe within ms <2: 0.01, <3: 0.24, <4: 0.42, <5: 0.59, <6: 0.66, <8: 0.89, <10: 1.06, <15: 1.47, <20: 2.06, <50: 6.43; median 90.9; first 48.6
+  elsewhere: 93 probes of 32 reads; frames a probe within ms <2: 0.00, <3: 0.14, <4: 0.25, <5: 0.46, <6: 0.66, <8: 0.96, <10: 1.38, <15: 2.17, <20: 3.01, <50: 8.95; median 85.4; first 43.1
+  nothing: 109 probes of 32 reads; frames a probe within ms <2: 0.01, <3: 0.06, <4: 0.20, <5: 0.39, <6: 0.59, <8: 1.06, <10: 1.53, <15: 2.77, <20: 3.88, <50: 10.47; median 82.4; first 29.6
+  mean wait, denied against nothing: auc, p (0.5615989515072084, 0.1262198682260608)
+  mean wait, denied against elsewhere: auc, p (0.5422427035330261, 0.313358978311064)
+  probes in which a read showed the change more than 0 ms before the herald: denied 14/98, elsewhere 0/93, nothing 0/109
+  probes in which a read showed the change more than 0.5 ms before the herald: denied 8/98, elsewhere 0/93, nothing 0/109
+  probes in which a read showed the change more than 1 ms before the herald: denied 8/98, elsewhere 0/93, nothing 0/109
+  probes in which a read showed the change more than 2 ms before the herald: denied 6/98, elsewhere 0/93, nothing 0/109
+  before the herald: denied against nothing: right 0.58, probes 30
+  before the herald: denied against elsewhere: right 0.60, probes 20
+== a-many2-gw  seed 1798788520203659 exit 0 options --timing 300 --attack many --cases paged --reads 32 --writer second --keeper no --via gateway
+many paged: 300 trials at a load of 29 to 46, median 40; frames that no visible commit explains: 0
+  denied: 92 probes of 32 reads; frames a probe within ms <2: 0.12, <3: 0.75, <4: 1.35, <5: 1.82, <6: 2.33, <8: 3.42, <10: 4.67, <15: 6.90, <20: 8.85, <50: 14.80; median 114.5; first 3.3
+  elsewhere: 83 probes of 32 reads; frames a probe within ms <2: 0.00, <3: 0.00, <4: 0.00, <5: 0.02, <6: 0.07, <8: 0.41, <10: 0.70, <15: 1.59, <20: 3.13, <50: 7.82; median 143.8; first 24.8
+  nothing: 125 probes of 32 reads; frames a probe within ms <2: 0.00, <3: 0.00, <4: 0.01, <5: 0.03, <6: 0.10, <8: 0.35, <10: 0.68, <15: 1.70, <20: 2.79, <50: 8.52; median 142.6; first 19.0
+  mean wait, denied against nothing: auc, p (0.22869565217391305, 8.72980450597406e-12)
+  mean wait, denied against elsewhere: auc, p (0.22328444211629125, 2.7200983019087326e-10)
+  probes in which a read showed the change more than 0 ms before the herald: denied 89/92, elsewhere 1/83, nothing 0/125
+  probes in which a read showed the change more than 0.5 ms before the herald: denied 80/92, elsewhere 0/83, nothing 0/125
+  probes in which a read showed the change more than 1 ms before the herald: denied 78/92, elsewhere 0/83, nothing 0/125
+  probes in which a read showed the change more than 2 ms before the herald: denied 77/92, elsewhere 0/83, nothing 0/125
+  before the herald: denied against nothing: right 0.98, probes 2
+  before the herald: denied against elsewhere: right 0.99, probes 2
+== a-many2-pg  seed 1798790194048391 exit 0 options --timing 300 --attack many --cases paged --reads 32 --writer second --keeper no --database postgres --container live-heldout-pg-a8752c3d
+many paged: 300 trials at a load of 23 to 51, median 35; frames that no visible commit explains: 0
+  denied: 105 probes of 32 reads; frames a probe within ms <2: 0.00, <3: 0.00, <4: 0.01, <5: 0.02, <6: 0.06, <8: 0.19, <10: 0.69, <15: 1.80, <20: 3.05, <50: 7.58; median 153.3; first 24.4
+  elsewhere: 99 probes of 32 reads; frames a probe within ms <2: 0.00, <3: 0.00, <4: 0.00, <5: 0.00, <6: 0.00, <8: 0.00, <10: 0.00, <15: 0.10, <20: 0.44, <50: 2.40; median 169.6; first 119.7
+  nothing: 96 probes of 32 reads; frames a probe within ms <2: 0.00, <3: 0.00, <4: 0.00, <5: 0.00, <6: 0.00, <8: 0.00, <10: 0.02, <15: 0.11, <20: 0.29, <50: 2.11; median 165.5; first 125.2
+  mean wait, denied against nothing: auc, p (0.353968253968254, 0.0003522556860350773)
+  mean wait, denied against elsewhere: auc, p (0.34276094276094277, 0.00010501547234719964)
+  probes in which a read showed the change more than 0 ms before the herald: denied 88/105, elsewhere 15/99, nothing 10/96
+  probes in which a read showed the change more than 0.5 ms before the herald: denied 85/105, elsewhere 3/99, nothing 4/96
+  probes in which a read showed the change more than 1 ms before the herald: denied 85/105, elsewhere 3/99, nothing 4/96
+  probes in which a read showed the change more than 2 ms before the herald: denied 81/105, elsewhere 3/99, nothing 4/96
+  before the herald: denied against nothing: right 0.88, probes 7
+  before the herald: denied against elsewhere: right 0.92, probes 5
+== a-many2-sqlite  seed 1798786807257347 exit 0 options --timing 300 --attack many --cases paged --reads 32 --writer second --rest 160,310 --keeper no
+many paged: 300 trials at a load of 32 to 46, median 41; frames that no visible commit explains: 0
+  denied: 98 probes of 32 reads; frames a probe within ms <2: 0.01, <3: 0.23, <4: 0.48, <5: 0.66, <6: 0.85, <8: 1.26, <10: 1.64, <15: 2.57, <20: 3.46, <50: 9.26; median 85.1; first 34.0
+  elsewhere: 110 probes of 32 reads; frames a probe within ms <2: 0.00, <3: 0.00, <4: 0.00, <5: 0.00, <6: 0.00, <8: 0.04, <10: 0.10, <15: 0.35, <20: 0.63, <50: 5.50; median 105.7; first 59.8
+  nothing: 92 probes of 32 reads; frames a probe within ms <2: 0.00, <3: 0.00, <4: 0.00, <5: 0.00, <6: 0.02, <8: 0.03, <10: 0.07, <15: 0.38, <20: 0.93, <50: 7.16; median 93.3; first 48.3
+  mean wait, denied against nothing: auc, p (0.4120452528837622, 0.03631864103080577)
+  mean wait, denied against elsewhere: auc, p (0.34628942486085346, 0.00013124422665177128)
+  probes in which a read showed the change more than 0 ms before the herald: denied 43/98, elsewhere 1/110, nothing 0/92
+  probes in which a read showed the change more than 0.5 ms before the herald: denied 41/98, elsewhere 1/110, nothing 0/92
+  probes in which a read showed the change more than 1 ms before the herald: denied 40/98, elsewhere 1/110, nothing 0/92
+  probes in which a read showed the change more than 2 ms before the herald: denied 39/98, elsewhere 0/110, nothing 0/92
+  before the herald: denied against nothing: right 0.71, probes 10
+  before the herald: denied against elsewhere: right 0.72, probes 7
+== a-pending-gw  seed 1798788834284587 exit 0 options --timing 800 --attack pending --happenings elsewhere,denied,hidden --rest 60,210 --via gateway
+pending : 800 trials at a load of 36 to 50, median 44; frames that no visible commit explains: 0
+  denied: 169 of 274 probes waited when it happened; frame off the ticks 3/169 2%; from it to the frame: median 46.4 p90 111.1
+  elsewhere: 164 of 269 probes waited when it happened; frame off the ticks 2/164 1%; from it to the frame: median 45.7 p90 109.1
+  hidden: 144 of 257 probes waited when it happened; frame off the ticks 84/144 58%; from it to the frame: median 3.1 p90 10.7
+  while it waited: hidden against elsewhere: right 0.78, probes 10
+  while it waited: denied against elsewhere: right 0.50, probes >1000
+== a-pending-pg  seed 1798790759054638 exit 0 options --timing 800 --attack pending --happenings elsewhere,denied,hidden --rest 60,210 --database postgres --container live-heldout-pg-a8752c3d
+pending : 800 trials at a load of 19 to 57, median 29; frames that no visible commit explains: 0
+  denied: 172 of 281 probes waited when it happened; frame off the ticks 24/172 14%; from it to the frame: median 48.5 p90 117.9
+  elsewhere: 161 of 258 probes waited when it happened; frame off the ticks 13/161 8%; from it to the frame: median 57.4 p90 120.2
+  hidden: 161 of 261 probes waited when it happened; frame off the ticks 94/161 58%; from it to the frame: median 6.8 p90 33.8
+  while it waited: denied against elsewhere: right 0.52, probes 1000
+  while it waited: hidden against elsewhere: right 0.69, probes 30
+== a-pending-sqlite  seed 1798787095082680 exit 0 options --timing 800 --attack pending --happenings elsewhere,denied,hidden --rest 60,210
+pending : 800 trials at a load of 18 to 47, median 27; frames that no visible commit explains: 0
+  denied: 157 of 263 probes waited when it happened; frame off the ticks 4/157 3%; from it to the frame: median 45.0 p90 109.5
+  elsewhere: 159 of 273 probes waited when it happened; frame off the ticks 5/159 3%; from it to the frame: median 49.0 p90 112.4
+  hidden: 153 of 264 probes waited when it happened; frame off the ticks 90/153 59%; from it to the frame: median 2.2 p90 5.8
+  while it waited: hidden against elsewhere: right 0.79, probes 10
+  while it waited: denied against elsewhere: right 0.50, probes >1000
+== a-pending2-gw  seed 1798789026019192 exit 0 options --timing 400 --attack pending --happenings elsewhere,denied,hidden --rest 60,210 --writer second --via gateway
+pending : 400 trials at a load of 33 to 47, median 41; frames that no visible commit explains: 0
+  denied: 82 of 130 probes waited when it happened; frame off the ticks 2/82 2%; from it to the frame: median 52.1 p90 110.4
+  elsewhere: 90 of 132 probes waited when it happened; frame off the ticks 3/90 3%; from it to the frame: median 58.6 p90 139.4
+  hidden: 97 of 138 probes waited when it happened; frame off the ticks 69/97 71%; from it to the frame: median 2.6 p90 5.3
+  while it waited: hidden against elsewhere: right 0.83, probes 4
+  while it waited: denied against elsewhere: right 0.50, probes >1000
+== a-pending2-pg  seed 1798791058658991 exit 0 options --timing 400 --attack pending --happenings elsewhere,denied,hidden --rest 60,210 --writer second --database postgres --container live-heldout-pg-a8752c3d
+pending : 400 trials at a load of 29 to 53, median 38; frames that no visible commit explains: 0
+  denied: 89 of 128 probes waited when it happened; frame off the ticks 10/89 11%; from it to the frame: median 72.7 p90 194.5
+  elsewhere: 95 of 120 probes waited when it happened; frame off the ticks 15/95 16%; from it to the frame: median 69.9 p90 178.6
+  hidden: 110 of 152 probes waited when it happened; frame off the ticks 60/110 55%; from it to the frame: median 9.6 p90 174.8
+  while it waited: denied against elsewhere: right 0.50, probes >1000
+  while it waited: hidden against elsewhere: right 0.68, probes 50
+== a-pending2-sqlite  seed 1798787304764999 exit 0 options --timing 400 --attack pending --happenings elsewhere,denied,hidden --rest 60,210 --writer second
+pending : 400 trials at a load of 30 to 50, median 43; frames that no visible commit explains: 0
+  denied: 86 of 121 probes waited when it happened; frame off the ticks 0/86 0%; from it to the frame: median 58.4 p90 121.3
+  elsewhere: 83 of 128 probes waited when it happened; frame off the ticks 0/83 0%; from it to the frame: median 51.7 p90 107.6
+  hidden: 103 of 151 probes waited when it happened; frame off the ticks 65/103 63%; from it to the frame: median 2.4 p90 6.3
+  while it waited: hidden against elsewhere: right 0.81, probes 4
+  while it waited: denied against elsewhere: right 0.50, probes >1000
+== a-yoke-gw  seed 1798789358384450 exit 0 options --timing 240 --attack yoke --reads 16 --weight 80 --body 200000 --rest 160,310 --keeper no --via gateway
+yoke : 240 trials at a load of 25 to 54, median 43; frames that no visible commit explains: 0
+  denied: 70 of 70 probes waited when it happened; frame off the ticks 15/70 21%; from it to the frame: median 182.1 p90 514.3
+  elsewhere: 84 of 84 probes waited when it happened; frame off the ticks 4/84 5%; from it to the frame: median 136.7 p90 309.4
+  nothing: 86 of 86 probes waited when it happened; frame off the ticks 4/86 5%; from it to the frame: median 132.7 p90 389.4
+  while it waited: denied against nothing: right 0.59, probes 75
+  while it waited: denied against elsewhere: right 0.59, probes 75
+== a-yoke-pg  seed 1798791532256213 exit 0 options --timing 240 --attack yoke --reads 16 --weight 60 --body 20000 --rest 160,310 --keeper no --database postgres --container live-heldout-pg-a8752c3d
+yoke : 240 trials at a load of 26 to 56, median 40; frames that no visible commit explains: 0
+  denied: 78 of 78 probes waited when it happened; frame off the ticks 19/78 24%; from it to the frame: median 186.1 p90 1256.9
+  elsewhere: 82 of 82 probes waited when it happened; frame off the ticks 11/82 13%; from it to the frame: median 168.5 p90 418.9
+  nothing: 80 of 80 probes waited when it happened; frame off the ticks 8/80 10%; from it to the frame: median 139.6 p90 295.1
+  while it waited: denied against nothing: right 0.55, probes 300
+  while it waited: denied against elsewhere: right 0.57, probes 200
+== a-yoke-sqlite  seed 1798787658165757 exit 0 options --timing 240 --attack yoke --reads 16 --weight 80 --body 200000 --rest 160,310 --keeper no
+yoke : 240 trials at a load of 40 to 54, median 47; frames that no visible commit explains: 0
+  denied: 76 of 76 probes waited when it happened; frame off the ticks 14/76 18%; from it to the frame: median 156.5 p90 593.0
+  elsewhere: 90 of 90 probes waited when it happened; frame off the ticks 1/90 1%; from it to the frame: median 126.1 p90 589.0
+  nothing: 74 of 74 probes waited when it happened; frame off the ticks 0/74 0%; from it to the frame: median 131.3 p90 205.9
+  while it waited: denied against nothing: right 0.59, probes 30
+  while it waited: denied against elsewhere: right 0.60, probes 50
+== b-dear-sqlite  seed 1798788223124435 exit 0 options --timing 300 --attack dear --weight 200 --body 200000 --keeper no
+dear : 300 trials at a load of 31 to 67, median 44; frames that no visible commit explains: 0
+   commit at |        nothing         |       elsewhere        |         denied        
+  -172 to -162 |  154.8 p90  223.6 n5   |  178.1 p90  303.1 n7   |  134.3 p90  141.3 n5   | 
+  -162 to -152 |  138.5 p90  170.8 n6   |  135.2 p90  179.6 n6   |  128.0 p90  139.6 n6   | 
+  -152 to -142 |  136.6 p90  622.2 n10  |  149.8 p90  149.8 n2   |  132.9 p90  302.9 n5   | 
+  -142 to -132 |  133.8 p90  184.9 n5   |  156.3 p90  156.3 n2   |  135.8 p90  286.9 n3   | 
+  -132 to -122 |  153.3 p90  332.1 n5   |  183.8 p90  209.6 n4   |  266.9 p90  279.6 n8   | 
+  -122 to -112 |  436.1 p90  436.1 n2   |  131.7 p90  135.3 n3   |  321.9 p90  424.9 n6   | 
+  -112 to -102 |  147.4 p90  197.8 n7   |  140.0 p90  169.1 n4   |  311.2 p90  560.3 n3   | 
+  -102 to -92 |  140.4 p90  205.3 n4   |  135.2 p90  149.0 n4   |  271.5 p90  271.5 n2   | 
+   -92 to -82 |  141.0 p90  241.0 n10  |  140.2 p90  219.9 n6   |  226.2 p90  361.3 n5   | 
+   -82 to -72 |  174.8 p90  182.0 n3   |  127.7 p90  141.9 n4   |  296.8 p90  296.8 n2   | 
+   -72 to -62 |  139.8 p90  169.1 n3   |  128.2 p90  128.2 n2   |  241.4 p90  812.3 n3   | 
+   -62 to -52 |  136.1 p90  150.5 n6   |  156.2 p90  298.1 n5   |  286.5 p90  286.5 n2   | 
+   -52 to -42 |  144.9 p90  170.1 n7   |  170.7 p90  201.7 n4   |  179.0 p90  179.0 n1   | 
+   -42 to -32 |  140.5 p90  147.4 n3   |  141.5 p90 1296.7 n5   |  200.0 p90  229.4 n4   | 
+   -32 to -22 |  141.8 p90 1100.7 n5   |  287.8 p90  346.2 n4   |  154.6 p90  154.6 n2   | 
+   -22 to -12 |  149.1 p90  245.5 n4   |  164.0 p90  255.6 n5   |  196.0 p90  240.3 n4   | 
+   -12 to  -2 |  134.1 p90  166.2 n10  |  191.4 p90  213.2 n5   |  178.1 p90  178.1 n1   | 
+    -2 to  +8 |  132.9 p90  173.8 n8   |  154.8 p90  154.8 n2   |  874.8 p90  874.8 n1   | 
+    +8 to +18 |  132.4 p90  138.5 n3   |  143.6 p90  227.5 n5   |  134.3 p90  188.6 n3   | 
+   +18 to +28 |           -            |  137.1 p90  144.2 n3   |  160.3 p90  274.3 n7   | 
+   +28 to +38 |  138.2 p90  228.9 n4   |  136.7 p90  136.7 n2   |  163.7 p90  778.5 n9   | 
+   +38 to +48 |  124.4 p90  124.4 n1   |  139.4 p90  139.4 n1   |  130.3 p90  251.8 n8   | 
+   +48 to +58 |  145.9 p90  194.4 n3   |           -            |  163.9 p90  163.9 n1   | 
+  aimed at -172 to +60 ms: denied against nothing: right 0.67, probes 100
+  aimed at -172 to +60 ms: denied against elsewhere: right 0.58, probes >1000
+== b-many1-100-sqlite  seed 1798788222824665 exit 1 options --timing 200 --attack many --cases paged --reads 100 --keeper no
+(no trials: the server allows fewer than 100 live queries on a connection)
+== b-many1-sqlite  seed 1798787956942695 exit 0 options --timing 300 --attack many --cases paged --reads 32 --keeper no
+many paged: 300 trials at a load of 38 to 51, median 45; frames that no visible commit explains: 0
+  denied: 101 probes of 32 reads; frames a probe within ms <2: 0.15, <3: 0.94, <4: 1.42, <5: 1.74, <6: 2.25, <8: 3.23, <10: 4.26, <15: 6.50, <20: 8.73, <50: 14.50; median 120.3; first 3.1
+  elsewhere: 98 probes of 32 reads; frames a probe within ms <2: 0.01, <3: 0.10, <4: 0.46, <5: 0.92, <6: 1.40, <8: 2.30, <10: 3.20, <15: 5.63, <20: 7.54, <50: 13.02; median 125.5; first 5.1
+  nothing: 101 probes of 32 reads; frames a probe within ms <2: 0.02, <3: 0.21, <4: 0.51, <5: 0.77, <6: 1.25, <8: 2.26, <10: 3.27, <15: 5.53, <20: 7.56, <50: 13.23; median 130.5; first 5.8
+  mean wait, denied against nothing: auc, p (0.43848642289971573, 0.1309032695918139)
+  mean wait, denied against elsewhere: auc, p (0.4421095170741564, 0.15831214925318665)
+  probes in which a read showed the change more than 0 ms before the herald: denied 26/101, elsewhere 0/98, nothing 1/101
+  probes in which a read showed the change more than 0.5 ms before the herald: denied 10/101, elsewhere 0/98, nothing 0/101
+  probes in which a read showed the change more than 1 ms before the herald: denied 6/101, elsewhere 0/98, nothing 0/101
+  probes in which a read showed the change more than 2 ms before the herald: denied 3/101, elsewhere 0/98, nothing 0/101
+  before the herald: denied against nothing: right 0.63, probes 20
+  before the herald: denied against elsewhere: right 0.65, probes 15
+== b-many2-8-sqlite  seed 1798788113814563 exit 0 options --timing 200 --attack many --cases paged --reads 8 --writer second --keeper no
+many paged: 200 trials at a load of 37 to 55, median 43; frames that no visible commit explains: 0
+  denied: 73 probes of 8 reads; frames a probe within ms <2: 0.00, <3: 0.05, <4: 0.11, <5: 0.22, <6: 0.33, <8: 0.52, <10: 0.68, <15: 1.07, <20: 1.51, <50: 2.58; median 137.2; first 11.9
+  elsewhere: 56 probes of 8 reads; frames a probe within ms <2: 0.00, <3: 0.02, <4: 0.02, <5: 0.02, <6: 0.04, <8: 0.04, <10: 0.04, <15: 0.20, <20: 0.45, <50: 1.36; median 143.9; first 116.5
+  nothing: 71 probes of 8 reads; frames a probe within ms <2: 0.00, <3: 0.00, <4: 0.00, <5: 0.01, <6: 0.01, <8: 0.01, <10: 0.07, <15: 0.31, <20: 0.63, <50: 1.89; median 147.0; first 39.1
+  mean wait, denied against nothing: auc, p (0.3606019679722169, 0.0038887601394622085)
+  mean wait, denied against elsewhere: auc, p (0.30772994129158515, 0.0001877444208904476)
+  probes in which a read showed the change more than 0 ms before the herald: denied 50/73, elsewhere 0/56, nothing 0/71
+  probes in which a read showed the change more than 0.5 ms before the herald: denied 47/73, elsewhere 0/56, nothing 0/71
+  probes in which a read showed the change more than 1 ms before the herald: denied 46/73, elsewhere 0/56, nothing 0/71
+  probes in which a read showed the change more than 2 ms before the herald: denied 44/73, elsewhere 0/56, nothing 0/71
+  before the herald: denied against nothing: right 0.83, probes 4
+  before the herald: denied against elsewhere: right 0.85, probes 4
+== b-many2-c3-sqlite  seed 1798789487419589 exit 0 options --timing 150 --attack many --cases paged --reads 8 --writer second --keeper no
+many paged: 150 trials at a load of 27 to 41, median 35; frames that no visible commit explains: 0
+  denied: 51 probes of 8 reads; frames a probe within ms <2: 0.00, <3: 0.04, <4: 0.20, <5: 0.20, <6: 0.20, <8: 0.51, <10: 0.67, <15: 1.45, <20: 2.20, <50: 6.82; median 30.3; first 28.7
+  elsewhere: 54 probes of 8 reads; frames a probe within ms <2: 0.00, <3: 0.00, <4: 0.00, <5: 0.00, <6: 0.00, <8: 0.00, <10: 0.00, <15: 0.00, <20: 0.00, <50: 0.00; median 120.0; first 120.0
+  nothing: 45 probes of 8 reads; frames a probe within ms <2: 0.00, <3: 0.00, <4: 0.00, <5: 0.00, <6: 0.00, <8: 0.00, <10: 0.00, <15: 0.00, <20: 0.00, <50: 0.00; median 119.3; first 119.1
+  mean wait, denied against nothing: auc, p (0.01917211328976035, 5.4116790930097335e-16)
+  mean wait, denied against elsewhere: auc, p (0.01888162672476398, 1.9765917917044356e-17)
+  probes in which a read showed the change more than 0 ms before the herald: denied 11/51, elsewhere 0/54, nothing 0/45
+  probes in which a read showed the change more than 0.5 ms before the herald: denied 9/51, elsewhere 0/54, nothing 0/45
+  probes in which a read showed the change more than 1 ms before the herald: denied 7/51, elsewhere 0/54, nothing 0/45
+  probes in which a read showed the change more than 2 ms before the herald: denied 7/51, elsewhere 0/54, nothing 0/45
+  before the herald: denied against nothing: right 0.60, probes 20
+  before the herald: denied against elsewhere: right 0.61, probes 15
+== b-many2-sqlite  seed 1798787792171297 exit 0 options --timing 300 --attack many --cases paged --reads 32 --writer second --keeper no
+many paged: 300 trials at a load of 31 to 53, median 45; frames that no visible commit explains: 0
+  denied: 86 probes of 32 reads; frames a probe within ms <2: 0.14, <3: 0.76, <4: 1.23, <5: 1.72, <6: 2.21, <8: 3.33, <10: 4.09, <15: 6.35, <20: 8.29, <50: 14.52; median 116.2; first 3.2
+  elsewhere: 110 probes of 32 reads; frames a probe within ms <2: 0.00, <3: 0.00, <4: 0.01, <5: 0.02, <6: 0.05, <8: 0.18, <10: 0.49, <15: 1.05, <20: 2.14, <50: 7.26; median 146.6; first 24.6
+  nothing: 104 probes of 32 reads; frames a probe within ms <2: 0.00, <3: 0.00, <4: 0.02, <5: 0.03, <6: 0.07, <8: 0.15, <10: 0.40, <15: 1.02, <20: 2.12, <50: 6.36; median 146.4; first 25.6
+  mean wait, denied against nothing: auc, p (0.17184704830053668, 7.317897827995361e-15)
+  mean wait, denied against elsewhere: auc, p (0.1977801268498943, 4.0222336011147443e-13)
+  probes in which a read showed the change more than 0 ms before the herald: denied 78/86, elsewhere 1/110, nothing 0/104
+  probes in which a read showed the change more than 0.5 ms before the herald: denied 76/86, elsewhere 0/110, nothing 0/104
+  probes in which a read showed the change more than 1 ms before the herald: denied 74/86, elsewhere 0/110, nothing 0/104
+  probes in which a read showed the change more than 2 ms before the herald: denied 70/86, elsewhere 0/110, nothing 0/104
+  before the herald: denied against nothing: right 0.96, probes 2
+  before the herald: denied against elsewhere: right 0.97, probes 2

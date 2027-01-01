@@ -1,0 +1,196 @@
+diff --git a/src/graphql/compile/filter.rs b/src/graphql/compile/filter.rs
+index 61f7bc52f..08e32d372 100644
+--- a/src/graphql/compile/filter.rs
++++ b/src/graphql/compile/filter.rs
+@@ -72,6 +72,7 @@ impl<'a> ModelScan<'a> {
+             None => None,
+         };
+         let policy = self.grant.row_policy.filter().cloned();
++        let policy = policy.filter(|_| !(crate::fault("nested-without-policy") && depth > 1));
+         Ok(Condition {
+             policy: policy.unwrap_or_else(all_rows),
+             client: client.unwrap_or_else(all_rows),
+diff --git a/src/graphql/difference.rs b/src/graphql/difference.rs
+index 921a90477..92a38f8b0 100644
+--- a/src/graphql/difference.rs
++++ b/src/graphql/difference.rs
+@@ -338,6 +338,12 @@ impl Walk<'_> {
+                 changed.insert(key.clone(), change);
+             }
+         }
++        if crate::fault("short-difference") && changed.len() > 2 {
++            changed.pop_last();
++            use std::io::Write as _;
++            let fired = std::fs::OpenOptions::new().create(true).append(true).open("target/fired.txt");
++            let _ = fired.and_then(|mut file| writeln!(file, "fired"));
++        }
+         let revision = own.and_then(|row| {
+             let had = self.had(KEYS.hash_one((place, &row.incarnation, &row.revision)));
+             (!had).then(|| (row.incarnation.clone(), row.revision.clone()))
+diff --git a/src/graphql/live_engine.rs b/src/graphql/live_engine.rs
+index f0415ad8e..e281d3303 100644
+--- a/src/graphql/live_engine.rs
++++ b/src/graphql/live_engine.rs
+@@ -381,6 +381,7 @@ impl Scan {
+                 rows.iter().any(|change| {
+                     let row = change.row.as_ref();
+                     self.holds(held, change) != Some(false)
++                        && !(crate::fault("leave-wakes-nobody") && change.row.is_some())
+                         || row.is_some_and(|row| self.may_admit(held, row))
+                 })
+             })
+diff --git a/src/graphql/subscribe.rs b/src/graphql/subscribe.rs
+index 668a01686..5e8d79e19 100644
+--- a/src/graphql/subscribe.rs
++++ b/src/graphql/subscribe.rs
+@@ -186,7 +186,13 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+     mutex.lock().unwrap_or_else(|e| e.into_inner())
+ }
+ 
++static WRITTEN: LazyLock<Mutex<HashMap<String, u64>>> = LazyLock::new(Mutex::default);
++static SEEN: LazyLock<Mutex<HashMap<usize, u64>>> = LazyLock::new(Mutex::default);
++
+ fn publish(engine: &Mutex<LiveEngine<Wake>>, change: ReadModelChange) {
++    for table in &change.tables {
++        *lock(&WRITTEN).entry(table.clone()).or_default() += 1;
++    }
+     let woken = lock(engine).publish(change);
+     wake(woken);
+ }
+@@ -536,7 +542,10 @@ where
+                         };
+                         tokio::select! {
+                             biased;
+-                            () = sleep_until(shared.queue.tick(&shared.read, Instant::now())) => {
++                            () = sleep_until(match crate::fault("debounces") {
++                                true => Instant::now() + DEBOUNCE,
++                                false => shared.queue.tick(&shared.read, Instant::now()),
++                            }) => {
+                                 return Reason::Other;
+                             }
+                             Some(()) = sooner => {}
+@@ -548,6 +557,13 @@ where
+                 let Some(why) = self.while_watched(due).await else {
+                     return;
+                 };
++                static TICKS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
++                if why == Reason::Other
++                    && crate::fault("lost-tick")
++                    && TICKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 5 == 4
++                {
++                    continue;
++                }
+                 reason = why;
+             }
+             let queued = shared
+@@ -559,7 +575,7 @@ where
+             let Some(execution) = self.while_watched(execution).await else {
+                 return;
+             };
+-            if execution.reason == Reason::Refresh {
++            if execution.reason == Reason::Refresh || crate::fault("counts-every-execution") {
+                 refreshed = execution.started;
+             }
+             let (frame, held) = match execution.result {
+@@ -712,6 +728,7 @@ impl<R: LiveRead> Subscriber<R> {
+     /// Whether the last frame it was given shows the same as this one.
+     fn shows(&self, result: &LiveResult<LiveFrame<R::Meta>>) -> bool {
+         matches!(result, Ok(frame) if self.last_hash == Some(frame.hash))
++            && !crate::fault("no-gate")
+     }
+ 
+     /// Execute from this subscriber's own cursors.
+@@ -777,6 +794,19 @@ impl LiveRead for PlanRead {
+         reads: &[(&Self, RequestedLiveResume)],
+     ) -> LiveResult<(Vec<Answer<Self>>, Duration)> {
+         let started = Instant::now();
++        if crate::fault("late-after-denied") {
++            let mut late = false;
++            for (read, _) in reads {
++                let mut seen = lock(&SEEN);
++                let now = lock(&WRITTEN);
++                let now = read.plan.tables_touched.iter().map(|table| now.get(table).copied().unwrap_or(0)).sum::<u64>();
++                let last = seen.insert(Arc::as_ptr(&read.plan) as usize, now);
++                late |= last.is_some_and(|last| now > last + 1);
++            }
++            if late {
++                tokio::time::sleep(Duration::from_millis(3)).await;
++            }
++        }
+         let plans = reads.iter().map(|(read, resume)| read.form(resume));
+         let mut executed = Self::execute_as(reads, plans.collect()).await;
+         if let (Err(error), [(read, resume)]) = (&executed, reads) {
+@@ -805,20 +835,25 @@ impl LiveRead for PlanRead {
+ 
+     fn interest(&self, held: &Self::Held) -> Interest {
+         match (&self.plan.routed, held) {
+-            (Some(routed), Some(held)) => routed.rows.interest(held),
++            (Some(routed), Some(held)) if !crate::fault("no-gate") => routed.rows.interest(held),
+             _ => Interest::tables(&self.plan.tables_touched),
+         }
+     }
+ 
+     fn touched_by(&self, held: &Self::Held, change: &ReadModelChange) -> bool {
+         match (&self.plan.routed, held) {
+-            (Some(routed), Some(held)) => routed.rows.touched_by(held, change),
++            (Some(routed), Some(held)) if !crate::fault("no-gate") => {
++                routed.rows.touched_by(held, change)
++            }
+             _ => names_a_table(change, &self.plan.tables_touched),
+         }
+     }
+ 
+     fn at_once(&self, held: &Self::Held, interest: &Interest, offer: &Offer) -> bool {
+         match (&self.plan.routed, held) {
++            (Some(routed), Some(held)) if crate::fault("guesses") => {
++                offer.singles_out(interest) && routed.rows.touched_by(held, &offer.change)
++            }
+             (Some(routed), Some(held)) => routed.rows.shows(held, interest, &offer.change),
+             _ => false,
+         }
+@@ -967,7 +1002,10 @@ pub(crate) fn live_query_stream(
+         role,
+         root: selection.response_key.clone(),
+         sql: Arc::clone(&plan.sql),
+-        binds: plan.binds.clone(),
++        binds: match crate::fault("share-without-binds") {
++            true => Vec::new(),
++            false => plan.binds.clone(),
++        },
+         tables: plan.tables_touched.clone(),
+         bytes_hex_paths: plan.bytes_hex_paths.clone(),
+     };
+diff --git a/src/lib.rs b/src/lib.rs
+index 257e0404f..2a064cb55 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -108,3 +108,10 @@ pub type SourcedResult<T = ()> = std::result::Result<T, EventRecordError>;
+ pub use distributed_macros::{
+     command, command_input_defaults, mutation, mutation_file, sourced, Snapshot,
+ };
++
++/// Planted faults (scratch copy only): `LIVE_FAULT` names one.
++pub(crate) fn fault(name: &str) -> bool {
++    static NAME: std::sync::LazyLock<String> =
++        std::sync::LazyLock::new(|| std::env::var("LIVE_FAULT").unwrap_or_default());
++    *NAME == name
++}
+diff --git a/src/sqlx_repo/repo/changes.rs b/src/sqlx_repo/repo/changes.rs
+index 6e54e4c9e..0976bb8d2 100644
+--- a/src/sqlx_repo/repo/changes.rs
++++ b/src/sqlx_repo/repo/changes.rs
+@@ -166,6 +166,14 @@ impl ChangeFeed {
+                 }
+             });
+         }
++        static HEARD: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
++        changes.retain(|_| {
++            let number = HEARD.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
++            !(crate::fault("deaf-to-others") && number % 5 == 0)
++        });
++        if complete && changes.is_empty() {
++            return;
++        }
+         let changes = changes.iter().map(|(_, change)| parse(change));
+         let news = if complete {
+             changes.reduce(ReadModelChange::and)
