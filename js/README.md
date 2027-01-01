@@ -1230,23 +1230,39 @@ try {
   with `REPLICA_COMMAND_ID_IN_USE`, and changes nothing. That also happens to an
   application that remembers an id and issues the command again after the page was
   loaded anew: the store has done so already.
-- **At most 256 wait on a page**, those of other tabs included. The next one ends with
-  `REPLICA_COMMAND_QUEUE_FULL`, was never kept, and shows nothing. One that its user
-  has to decide on does not count.
-- **If the server cannot say what became of one** (it was sent more than 30 days ago,
-  or under an earlier contract of the same command) it is not run again. It ends with
-  `REPLICA_COMMAND_TRANSPORT_AMBIGUOUS`, and the queries on its tables are asked for
-  again: what they show is what happened.
+- **At most 256 wait**, those of all tabs together, for a user in one organization. The
+  next one ends with `REPLICA_COMMAND_QUEUE_FULL` and was never kept. Its prediction is
+  shown for a moment if this page did not know how many the others have. One that its
+  user has to decide on does not count.
+- **If the server cannot say what became of one** it is not sent again. It ends with
+  `REPLICA_COMMAND_TRANSPORT_AMBIGUOUS`, which is meant as it says: it may have run. The
+  queries on its tables are asked for again. If it was sent more than 30 days ago, what
+  they show is what happened. But if the server has another command under its id
+  (`COMMAND_ID_REUSE`: it was sent under an earlier contract) it does not say whether
+  that is over, and it may still run after that.
 - **A signal** (`AbortSignal.timeout(5_000)`) takes back a command that was never
-  sent. One that may have reached the server goes on, and its caller gets
-  `REPLICA_COMMAND_OUTCOME_PENDING`. So does a caller whose store ends first
-  (`copy.destroy()`): the command stays for the next store.
+  sent: at once, as long as the disk was not given it. One that may have reached the
+  server goes on, and its caller gets `REPLICA_COMMAND_OUTCOME_PENDING`. So does a
+  caller whose store ends first (`copy.destroy()`): the command stays for the next store.
 - **A disk that says nothing for 30 seconds has failed**: the store is off
   (`storage-failed`), and whoever waits is told, also after a signal or `destroy()`.
-  The code is `REPLICA_COMMAND_OUTCOME_PENDING` if the disk may have the command.
+  The code is `REPLICA_COMMAND_OUTCOME_PENDING` if the disk may have the command. A store
+  that was opened in the place of such a one waits 30 seconds of its own.
+- **If the disk fails, or cannot be opened, what it holds from before may run after what
+  is issued now**, and undo it. Commands are not refused because a disk has failed: they
+  are sent as without a store. What the disk has is sent on a later visit, when it can be
+  read again. Only what this page knows that it has left there is not overtaken by it: a
+  command on the same row ends with `REPLICA_COMMAND_ABORTED`, until a store of the page
+  has read the disk again, or the page is loaded anew.
 
-**Whose commands these are.** A command belongs to the user that the server had named
-to the page, or under whom it has the copy, and to the organization they were in.
+**Whose commands these are.** A command belongs to the session it was issued in: to the
+user that the server had named to the page, or under whom it has the copy, and to the
+organization they were in. If the server had named nobody yet it belongs to the user the
+store was opened for, in the organization that the first answer names. That is noted with
+the call, and holds whatever the command waits for: the store, the disk, a credential,
+another attempt or its turn. It is never sent in another session: there one that is not
+on the disk ends as it does without a store, with `REPLICA_COMMAND_SCOPE_INVALIDATED`, or
+with `REPLICA_COMMAND_AUTHORITY_UNAVAILABLE` if nobody had been named.
 
 - *Another user* neither sees nor sends it. It waits on the disk until its own user
   opens the store again. Before a command is sent that has waited, the page asks the
@@ -1256,7 +1272,14 @@ to the page, or under whom it has the copy, and to the organization they were in
   for (see [Protocol and security boundaries](#protocol-and-security-boundaries)).
 - *The same user with other rights* is no other user: the page takes the rights that
   the server names, prepares its commands again and sends them. Whether they may still
-  run the server decides. So it is after a deployment.
+  run the server decides. **So a command runs under the rights that its user has when it
+  arrives, possibly days later, and not under those they had when they issued it.** A
+  handler whose effect depends on the role may do more than they meant: one that deletes
+  a member's own rows, and for an owner everybody's, should take what it is to delete as
+  input.
+- *A deployment* leaves commands as they are. Should a later version of the server refuse
+  one for its contract, a command that is not kept ends with
+  `REPLICA_COMMAND_PROTOCOL_INVALID`, and the page goes on showing its rows.
 - *The same user in another organization* is as another user: what was issued in one is
   neither shown nor sent in the other, and goes on once they are back.
 - *A refusal* of the session deletes the copy and keeps the commands, for the same
@@ -1270,7 +1293,9 @@ to the page, or under whom it has the copy, and to the organization they were in
 - *A store that has ended*, by any of these, by `copy.destroy()` or because another one
   was opened, sends nothing any more. A command that was not on the disk yet ends with
   `REPLICA_COMMAND_ABORTED`: it did not run. Only if the disk fails before a store of
-  this page has put any command there, those that wait are sent as without a store.
+  this page has put any command there, those that wait are sent as without a store. So is
+  what is issued after that, unless it changes a row that a command which was left there
+  changes too.
 
 **Several tabs.** One tab sends at a time, by a lock of the browser
 (`navigator.locks`), and tells the others. Where there are no locks (a page that is not

@@ -464,8 +464,12 @@ by both. If they are the same it prepares the command again for the session that
 and sends it once more. If not, the command has ended, or stays in the offline store until
 its user is back in that organization.
 
-Two things are left to the service:
+Three things are left to the service:
 
+- A command that is prepared again runs under the rights that its user has then, and
+  one that was kept offline may arrive days after it was issued. A handler whose effect
+  depends on the role may then do more than the user meant. Let it go by its input for
+  what it changes, and by the role only for whether it may.
 - A handler can read any variable of its session. If it goes by one that is not in
   the list above, a command that was prepared under one value of it runs under the
   next one, which may be days later for a command that was kept offline. Name the claim

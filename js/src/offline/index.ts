@@ -112,10 +112,11 @@
  *   server last said to this user; an answer under anything else ends it. Only that long
  *   is a prediction computed from the copy: after an answer nothing of it is left in one.
  * - They come to the disk in the order of issue, also if another store is opened among
- *   them: a store does nothing before the last one has written all it had to.
- * - A page lets 256 wait, for the cost of their predictions grows faster than their
- *   number. The next one is refused, by a code, and so is another one under an id that
- *   still waits.
+ *   them: a store does nothing before the last one has written all it had to. They are
+ *   prepared in that order too, each time, with those among them that are not kept.
+ * - 256 of a session may wait, for the cost of their predictions grows faster than their
+ *   number. The disk counts them, for the tabs do not know of each other's in time. The
+ *   next one is refused, by a code, and so is another one under an id that still waits.
  * - One is sent at a time, the first on the disk, each page in its turn by a lock of
  *   the browser; where there is none each page sends the first. The ledger of the
  *   server runs an id once and repeats its answer, so a command that may have arrived is
@@ -135,7 +136,12 @@
  *   it is for (`extensions.distributed.cacheScope`), and the server refuses it in another
  *   (`SESSION_CHANGED`) before it runs or repeats anything. The page takes the session
  *   that the refusal names. If it is the same user's, in the same tenant, with other rights
- *   the command is prepared again and sent, and if not it stays for its user.
+ *   the command is prepared again and sent, and if not it stays for its user. A session of
+ *   a later contract it does not take, and goes on showing what it has.
+ * - In which session a command was issued is noted with the call. It is prepared for no
+ *   other, and nothing is sent that was not prepared: this is decided in one place, with a
+ *   store and without one (`assertCommandSession` in
+ *   `replica/command-runtime/lib/session.ts`), whatever a command has waited for.
  * - Nobody but its user sees or sends a command, and they only in the tenant that they
  *   issued it in. Another user and a refusal leave it on the disk, `signOut()` deletes
  *   those of its user, in every tenant, and has each reported.
@@ -144,11 +150,17 @@
  *   overtakes an earlier one. If the disk fails before it has any command of this page,
  *   and only then, they are sent as without a store. It has failed too if it says nothing
  *   for 30 seconds. Nobody waits longer for it, and what it may have is told as pending.
+ * - What is issued after a store has ended goes as without one. What the page knows to be
+ *   on the disk it does not overtake: if both change a row it is refused, until a store
+ *   has read the disk. What an earlier visit has left on a disk that cannot be read nobody
+ *   knows, so that may run later, over what was issued since.
  * - A store that ends, and a page that leaves, tell the other pages once they have
  *   nothing more to write. A page that hears an answer to a command it does not know
  *   looks at the disk once the other one is done, for that may end before it deletes it.
  * - A command is known by its place on the disk: if that is empty, or another one has its
- *   id, somebody took it back or has its answer.
+ *   id, somebody took it back or has its answer. Who still waits for that has it put back
+ *   and sends it, which has the server repeat the answer: once the page can send it, and
+ *   not before, for the others would do so again and again.
  * - What an answer leaves in doubt (it may be an old one) is asked for again at once, and
  *   while more commands wait, each of which may leave the same, once a minute.
  * - Before a command is deleted the page that had its answer saves what it did.
