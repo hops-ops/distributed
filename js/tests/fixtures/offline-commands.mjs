@@ -152,7 +152,8 @@ export class CommandService extends Service {
 		const { id, ...change } = input;
 		const reject = (code, message) => record('rejected', () => refuse(code, message));
 		if (/refuse/.test(change.title)) return reject('REJECTED', 'not this one');
-		if (/unfit/.test(change.title)) return reject('BAD_REQUEST', 'unfit');
+		const own = /unfit: (\w+)/.exec(change.title);
+		if (own !== null) return reject(own[1], 'unfit');
 		const table = name === 'secret.write' ? 'secrets' : 'todos';
 		this.write(user, table, id, change);
 		this.ran.push({ user, commandId, name, input });

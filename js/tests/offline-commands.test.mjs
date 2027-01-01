@@ -343,11 +343,11 @@ test('a rejected command loses its prediction, its caller is told, and the next 
 test('after a reload nobody waits for it, and it is reported as an unhandled error, once', async () => {
 	const { world, calls } = await left(
 		['todo.rename', { id: '1', title: 'refuse' }],
-		['todo.rename', { id: '2', title: 'unfit' }]
+		['todo.rename', { id: '2', title: 'unfit: NOT_FOUND' }]
 	);
 	const pages = [opened(world), opened(world)];
 	await world.advance(SAVED);
-	assert.deepEqual(titles(pages[1]), ['refuse', 'unfit']);
+	assert.deepEqual(titles(pages[1]), ['refuse', 'unfit: NOT_FOUND']);
 	await connected(world, ...pages);
 	assert.deepEqual(
 		reported.map(({ code, commandId, cause }) => [code, commandId, cause.message]),
@@ -362,12 +362,14 @@ test('after a reload nobody waits for it, and it is reported as an unhandled err
 });
 
 test('a command may itself refuse its input, and that is an answer like any other', async () => {
-	const { world, page } = await disconnected();
-	page.issue('todo.rename', { id: '1', title: 'unfit' });
-	await connected(world, page);
-	assert.deepEqual([...page.outcomes.values()], ['REPLICA_COMMAND_REJECTED']);
-	assert.deepEqual(page.sent.map(({ name }) => name).at(-1), 'status', 'the server was asked which it is');
-	converged(world, page);
+	for (const code of ['BAD_REQUEST', 'NOT_FOUND', 'UNAUTHORIZED', 'FORBIDDEN']) {
+		const { world, page } = await disconnected();
+		page.issue('todo.rename', { id: '1', title: `unfit: ${code}` });
+		await connected(world, page);
+		assert.deepEqual([...page.outcomes.values()], ['REPLICA_COMMAND_REJECTED']);
+		assert.equal(page.sent.at(-1).name, 'status', 'the server was asked which it is');
+		converged(world, page);
+	}
 });
 
 test('a command that the server has under its id, but tells nothing of, leaves as one of unknown outcome', async () => {
@@ -425,14 +427,21 @@ test('a command that a new contract refuses stays, is told of, and holds nobody 
 	const later = opened(world);
 	await world.advance(SAVED);
 	assert.deepEqual(reports().sort(), codes);
-	// Its user decides: the same command, with what it lacks.
+	// Its user decides: the same command, with what it lacks. It waits for the end of a
+	// pause, and that it may have arrived once is not forgotten.
+	world.online = false;
+	const last = later.issue('todo.create', { id: '4', title: 'newer', done: 'no' });
+	await world.advance(SAVED);
 	later.issue(
 		'todo.finish',
 		{ id: '1', done: 'yes', title: 'finished' },
 		{ commandId: calls[0].commandId }
 	);
 	await world.settle();
-	assert.deepEqual(ids(world.service.ran), [calls[2].commandId, calls[0].commandId]);
+	const [{ commandId, sent, refused }] = kept(world);
+	assert.deepEqual([commandId, sent, refused], [calls[0].commandId, true, undefined]);
+	await connected(world, later);
+	assert.deepEqual(ids(world.service.ran), ids([calls[2], calls[0], last]));
 	assert.deepEqual(ids(kept(world)), [calls[1].commandId]);
 });
 
@@ -763,6 +772,45 @@ test('of several pages one sends, and all of them show what it was told', async 
 		);
 		if (missing.length === 0) assert.equal(pages.flatMap(commands).length, 3);
 		converged(world, ...pages);
+	}
+});
+
+test('who waits on a page that missed the answer gets it, and is never told that it did not run', async () => {
+	for (const end of ['signOut', 'answer']) {
+		let token = 'of ada';
+		let changed;
+		const session = {
+			getAuth: () => ({ accessToken: token }),
+			subscribe: (run) => ((changed = run), () => undefined)
+		};
+		const world = new CommandWorld();
+		const page = opened(world, { session });
+		const other = opened(world);
+		await world.advance(SAVED);
+		world.online = false;
+		page.issue('todo.rename', ONE);
+		await world.advance(SAVED);
+		// Nothing is prepared on this page until the server has named its user again.
+		token = 'renewed';
+		changed();
+		await world.settle();
+		await connected(world, other);
+		world.loses = () => true;
+		assert.equal(world.service.ran.length, 1);
+		assert.deepEqual([...page.outcomes.values()], ['pending']);
+		await world.advance(MINUTE);
+		if (end === 'signOut') {
+			await page.offline.signOut();
+			await world.settle();
+			assert.deepEqual([...page.outcomes.values()], ['REPLICA_COMMAND_TRANSPORT_AMBIGUOUS']);
+		} else {
+			world.loses = () => false;
+			await connected(world, page, other);
+			assert.equal([...page.outcomes.values()][0].title, 'ONE');
+			converged(world, page, other);
+		}
+		assert.equal(world.service.ran.length, 1);
+		assert.deepEqual(reports(), []);
 	}
 });
 

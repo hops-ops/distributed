@@ -87,7 +87,7 @@ export type KeptCommand = Readonly<{
 	/** With everything that was generated for it; absent if the command has none. */
 	input?: unknown;
 	/** It was given to the network at least once, so the server may have run it. */
-	sent?: boolean;
+	sent: boolean;
 	/** Why it is not sent any more: its user has to decide. */
 	refused?: string;
 }>;
@@ -295,7 +295,9 @@ export class OfflineDatabase {
 				({ commandId }) => commandId === command.commandId
 			);
 			if (held === undefined) store.put(command);
-			else if (held.refused !== undefined) store.put({ ...command, order: held.order });
+			else if (held.refused !== undefined) {
+				store.put({ ...command, order: held.order, sent: held.sent });
+			}
 			return true;
 		});
 	}

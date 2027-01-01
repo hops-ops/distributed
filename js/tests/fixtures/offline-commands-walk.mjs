@@ -128,7 +128,7 @@ export async function walk(seed, steps, reported, seen = {}, trace = () => undef
 			if (rows.length === 0 || page.state.status === 'off') return;
 			if (client.world.session !== null && client.world.session !== page.user) return;
 			const { id } = dice.pick(rows);
-			const title = `${page.user}:${dice.pick(['', '', '', '', 'refuse ', 'unfit '])}${(number += 1)}`;
+			const title = `${page.user}:${dice.pick(['', '', '', '', 'refuse ', 'unfit: BAD_REQUEST ', 'unfit: FORBIDDEN '])}${(number += 1)}`;
 			const [name, input] = dice.pick([
 				['todo.rename', { id, title }],
 				['todo.finish', { id, done: dice.pick(['yes', 'no']), ...(service.contract < 3 ? {} : { title }) }],
@@ -230,6 +230,8 @@ export async function walk(seed, steps, reported, seen = {}, trace = () => undef
 		return page;
 	};
 	for (const client of clients) {
+		// The last command may be on its way to the disk.
+		await client.world.advance(SAVED);
 		for (const user of [client.user === 'ada' ? 'bob' : 'ada', client.user]) {
 			if (user !== client.user && !kept(client.world).some((command) => command.user === user)) continue;
 			await calm(client, user);

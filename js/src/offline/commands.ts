@@ -189,7 +189,7 @@ export class CommandQueue implements ReplicaCommandQueue {
 		if (this.#closed) return;
 		const there = new Set(commands.map(({ commandId }) => commandId));
 		for (const command of commands) {
-			const { commandId, sent = false, refused } = command;
+			const { commandId, sent, refused } = command;
 			const entry = this.#entries.get(commandId);
 			const told = this.#told.get(commandId);
 			if (refused === undefined) {
@@ -206,8 +206,10 @@ export class CommandQueue implements ReplicaCommandQueue {
 			if (!entry.onDisk || entry.over || there.has(entry.id)) continue;
 			// Another page had its answer, or its caller there gave it up, and this page
 			// has not heard of it. Who waits here gets the answer: the server repeats it.
-			if (entry.caller !== undefined) void this.#store(entry);
-			else {
+			if (entry.caller !== undefined) {
+				entry.sent = true;
+				void this.#store(entry);
+			} else {
 				Object.assign(entry, { heard: true, refetch: entry.wire?.plan });
 				this.#answer(entry, { message: 'not known to this page', ran: true, refused: false });
 			}
@@ -310,7 +312,7 @@ export class CommandQueue implements ReplicaCommandQueue {
 		commandId,
 		name,
 		input,
-		sent = false
+		sent
 	}: Pick<KeptCommand, 'commandId' | 'name' | 'input' | 'sent'>): Entry {
 		const entry = this.#enter(commandId, input, async (kept) => {
 			const caller = this.#host.caller();
@@ -321,8 +323,8 @@ export class CommandQueue implements ReplicaCommandQueue {
 	}
 
 	async #store(entry: Entry): Promise<boolean> {
-		const { id: commandId, name, input } = entry;
-		const command = { commandId, name: name!, ...(input === undefined ? {} : { input }) };
+		const { id: commandId, name, input, sent } = entry;
+		const command = { commandId, name: name!, sent, ...(input === undefined ? {} : { input }) };
 		if (!(await this.#host.keep(command))) return false;
 		entry.onDisk = true;
 		// Nothing is sent from here at the moment; maybe another page does.
@@ -443,7 +445,7 @@ export class CommandQueue implements ReplicaCommandQueue {
 			const entry = first && this.#entries.get(first.commandId);
 			// Nothing is left, or it is being prepared, and wakes the queue then.
 			if (entry?.wire === undefined) return;
-			entry.sent = first!.sent === true;
+			entry.sent = first!.sent;
 			if (taken === undefined) {
 				const doubts = this.#doubts;
 				if (confirmed === doubts || !(await this.#confirm(entry.wire))) return this.#rest();
@@ -547,10 +549,9 @@ export class CommandQueue implements ReplicaCommandQueue {
 			case 'COMMAND_ID_REUSE':
 			case 'COMMAND_EXPIRED':
 				return { commandId, message, ran: true, refused: false };
-			// The user lacks the role for it.
+			// The command itself may have said so, which is recorded, or what comes before
+			// it: the user lacks the role, or the contract has another input.
 			case 'FORBIDDEN':
-				return { commandId, message, ran: sent, refused: true };
-			// The command itself may have said so, which is recorded, or what comes before it.
 			case 'BAD_REQUEST':
 			case 'NOT_FOUND':
 			case 'UNAUTHORIZED': {
