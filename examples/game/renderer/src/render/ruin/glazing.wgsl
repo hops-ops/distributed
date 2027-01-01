@@ -172,8 +172,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     }
     // Only the closest house has light of its own in its rooms. In the others one
     // sees no more than that somebody is home.
-    let home=abs(s.position.xz-.5*(climate.house[0].xy+climate.house[0].zw))-.5*abs(climate.house[0].zw-climate.house[0].xy);
-    let away_=evening()*smoothstep(.3,.6,max(home.x,home.y))*step(1.5,f32(side))*step(f32(side),2.5);
+    let away_=evening()*smoothstep(.3,.6,off_grounds(s.position.xz))*step(1.5,f32(side))*step(f32(side),2.5);
     if away_>0. && ware==0 {
         let lamp=grains(s.position,2.6).x;
         let things=grains(s.position*vec3(1.,.7,1.),.34).x;

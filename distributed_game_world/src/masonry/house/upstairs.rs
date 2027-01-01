@@ -145,17 +145,17 @@ fn platform(house: &House, walls: &[Wall; 4]) -> Vec<Seat> {
 }
 
 /// Sheets on one face of a wall.
-struct Face<'a> {
-    wall: &'a Wall,
-    doors: &'a [Opening],
-    /// Whether it is the one that looks to the back or to the left.
-    far: bool,
+pub struct Face<'a> {
+    pub wall: &'a Wall,
+    pub doors: &'a [Opening],
+    /// How deep in the wall they begin.
+    pub d: i16,
     /// From where to where there are studs for them, or the sheets beside them.
-    span: [i16; 2],
+    pub span: [i16; 2],
     /// How much longer the skirting is at both ends: it lies between other faces, or goes on
     /// around a corner. There may be none.
-    skirt: [i16; 2],
-    paint: u8,
+    pub skirt: [i16; 2],
+    pub paint: u8,
 }
 
 /// Plasterboard on the walls and the ceilings, skirting, and what hides the joists around the
@@ -251,7 +251,7 @@ fn lining(
         Face {
             wall,
             doors,
-            far,
+            d: face(wall, far),
             span,
             skirt,
             paint,
@@ -289,7 +289,8 @@ fn lining(
     out
 }
 
-/// How deep in a wall the sheets on one of its faces begin.
+/// How deep in a wall the sheets on one of its faces begin: on the one that looks to the back
+/// or to the left, or on the other one.
 fn face(wall: &Wall, far: bool) -> i16 {
     if far || wall.deep == SIX {
         wall.deep
@@ -299,8 +300,8 @@ fn face(wall: &Wall, far: bool) -> i16 {
 }
 
 impl Face<'_> {
-    fn close(&self, out: &mut Vec<Seat>) {
-        let (wall, d) = (self.wall, face(self.wall, self.far));
+    pub fn close(&self, out: &mut Vec<Seat>) {
+        let (wall, d) = (self.wall, self.d);
         let up = [DECK + TWO + 2, CEILING];
         let [from, to] = wall.along(self.span);
         let holes: Vec<_> = self.doors.iter().map(Opening::hole).collect();

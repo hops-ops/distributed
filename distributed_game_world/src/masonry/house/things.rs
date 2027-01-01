@@ -201,15 +201,7 @@ pub fn corner(plan: &mut Plan, house: &House, [front, _, back, _]: &[Wall; 4]) {
             lamp(plan, back.spot(at(1360, 260, 520), 0), STONE);
         }
         Corner::Desk => {
-            let desk = stand(plan, back.spot(at(720, 350, 0), 0));
-            plan.table(desk, [1300, 620, 740], [54, 3], (Pine, STAIN));
-            let chair = stand(plan, back.spot(at(700, 860, 0), 25));
-            plan.stool(chair, 440, (Pine, STAIN));
-            let on = |a: i16, d: i16, turn: i16| back.spot(at(a, d, 740), turn);
-            lamp(plan, on(230, 240, 0), GREEN);
-            pile(plan, on(1160, 250, 15), 4);
-            newspaper(plan, on(700, 370, 184));
-            mug(plan, on(980, 470, 60), COBALT, true);
+            desk(plan, back, house.long - house.wing - FACE);
             picture(
                 plan,
                 back.spot(at(720, 0, 1560), 0),
@@ -220,6 +212,40 @@ pub fn corner(plan: &mut Plan, house: &House, [front, _, back, _]: &[Wall; 4]) {
         }
         Corner::Stairs => {}
     }
+}
+
+/// A table for letters along a wall, that ends just before this, and a stool.
+fn desk(plan: &mut Plan, wall: &Wall, end: i16) {
+    let at = |a: i16, d: i16, z: i16| [end - a, FACE + d, LEVEL + z];
+    let desk = stand(plan, wall.spot(at(720, 350, 0), 0));
+    plan.table(desk, [1300, 620, 740], [54, 3], (Pine, STAIN));
+    let chair = stand(plan, wall.spot(at(700, 860, 0), 25));
+    plan.stool(chair, 440, (Pine, STAIN));
+    let on = |a: i16, d: i16, turn: i16| wall.spot(at(a, d, 740), turn);
+    lamp(plan, on(230, 240, 0), GREEN);
+    pile(plan, on(1160, 250, 15), 4);
+    newspaper(plan, on(700, 370, 184));
+    mug(plan, on(980, 470, 60), COBALT, true);
+}
+
+/// What is in a room before the front, that goes from here to there along it: a desk below its
+/// large window, shelves, a rug, and a picture beside the way in.
+pub fn study(plan: &mut Plan, key: u32, [from, to]: [i16; 2], front: &Wall) {
+    let [x, y] = FROM;
+    let [street, right, ..] = &Wall::around([[x + from, y - ell::DEEP], [x + to, y]], SIX);
+    desk(plan, street, street.long / 2 + 800);
+    // What is on another lattice than the skirting would lean on it if it stood closer.
+    let (middle, d) = (ell::DEEP - 640, FACE + CASING + 10);
+    plan.seats.extend(rooms::shelves(right, [middle, d]));
+    books(plan, key ^ 1, right, [middle, d]);
+    let rug = street.seat(
+        [street.long / 2 - 700, FACE + 1060, LEVEL],
+        [1400, 900, 12],
+        Material::Glasswool,
+    );
+    plan.seats.push(rug.paint(KILIM));
+    let beside = front.spot([from + 2200, -THIN, LEVEL + 1560], 180);
+    picture(plan, beside, [620, 460], FLOOR, PRINT);
 }
 
 /// A wide bed with its head at a wall, and a table at each side.
@@ -261,15 +287,14 @@ fn work(plan: &mut Plan, house: &House, front: &Wall) {
     hammer(plan, front.spot(studs, 84));
 }
 
-/// Books on the shelves, some of them aslant where one was taken out.
-pub fn books(plan: &mut Plan, key: u32, house: &House) {
-    let inner = &house.before_kitchen();
+/// Books on shelves with their middle so far along a wall, and so far from it.
+pub fn books(plan: &mut Plan, key: u32, wall: &Wall, [middle, d]: [i16; 2]) {
     let mut rolls = 0;
     let mut roll = |from: i16, to: i16| {
         rolls += 1;
         from + (super::super::roll(key, rolls) * f32::from(to + 1 - from)) as i16
     };
-    let [a, d] = [house.shelves() - 500, rooms::SHELVES];
+    let a = middle - 500;
     for z in &rooms::LEVELS[1..5] {
         let mut x = 27 + roll(0, 40);
         let end = roll(520, 940);
@@ -279,7 +304,7 @@ pub fn books(plan: &mut Plan, key: u32, house: &House) {
                 break;
             }
             let at = [a + x + thick / 2, d + 240 - deep / 2, LEVEL + z + 25];
-            let mut on = Thing::new(plan, inner.spot(at, 0));
+            let mut on = Thing::new(plan, wall.spot(at, 0));
             on.block([-thick / 2, -deep / 2, 0], [thick, deep, tall], Paper, BOOK);
             x += thick + 1;
         }

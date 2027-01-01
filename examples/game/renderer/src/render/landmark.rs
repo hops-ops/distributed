@@ -91,9 +91,12 @@ fn painted(looks: &Looks, house: &House) -> Looks {
     [Arc::new(own), Arc::clone(shadow)]
 }
 
-/// The house in the pictures that stands for this one: with its fence and its storeys.
+/// The house in the pictures that stands for this one: with its fence, its storeys and the room
+/// in front.
 fn like(house: &House) -> House {
-    let plain = if house.lift() > 0 {
+    let plain = if house.ahead {
+        House::angled()
+    } else if house.lift() > 0 {
         House::PLAIN.higher()
     } else {
         House::PLAIN

@@ -5485,7 +5485,8 @@ impl Inner {
                 let sun = [sun.x, -sun.z, sun.y].map(|v| v as f32);
                 if let Some((walls, light)) = shop {
                     lighting[..2].copy_from_slice(&walls);
-                    lighting[3..].copy_from_slice(light);
+                    lighting[3] = walls[0];
+                    lighting[4..].copy_from_slice(light);
                 } else if let Some((ruin, hall, walls, room)) = self
                     .rooms
                     .iter_mut()

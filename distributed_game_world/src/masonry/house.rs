@@ -12,6 +12,7 @@ pub(super) mod carpentry;
 pub(super) mod chimney;
 mod cladding;
 mod design;
+mod ell;
 mod joinery;
 mod porch;
 mod rooms;
@@ -117,6 +118,10 @@ pub fn build(house: &House, key: u32, on: Frame) -> Plan {
     // The rooms and what is above them, up to the rafters. Between the studs one
     // is still within, and in front of the siding no longer.
     let ([x, y], far) = (FROM, 60);
+    let ahead = house.ell().map(|[from, to]| {
+        let out = y - ell::DEEP + far;
+        [[x + from + far, out], [x + to - far, y + far]]
+    });
     plan.halls.push(Hall {
         frame: 0,
         from: [x + far, y + far, LEVEL],
@@ -127,6 +132,7 @@ pub fn build(house: &House, key: u32, on: Frame) -> Plan {
         ],
         pitch: RISE,
         between: (house.lift() > 0).then_some([CEILING, LEVEL + STOREY]),
+        ahead,
     });
     let seats = &mut plan.seats;
     seats.extend(carpentry::platform(house, &walls));
@@ -166,7 +172,8 @@ pub fn build(house: &House, key: u32, on: Frame) -> Plan {
         for o in openings {
             seats.extend(match o.lights {
                 Some(lights) => joinery::window(house, wall, o, lights),
-                None => joinery::door(house, wall, o),
+                None if o.along == door.along => joinery::door(house, wall, o),
+                None => joinery::doorway(wall, o),
             });
         }
     }
@@ -196,7 +203,8 @@ pub fn build(house: &House, key: u32, on: Frame) -> Plan {
     seats.extend(rooms::floor(house, &walls, &openings, &within));
     seats.extend(rooms::lamps(house, front));
     seats.extend(rooms::furniture(house, front));
-    seats.extend(rooms::shelves(house));
+    let (beside, shelves) = (&house.before_kitchen(), [house.shelves(), rooms::SHELVES]);
+    seats.extend(rooms::shelves(beside, shelves));
     let sofa = house.long - house.inner + 1659;
     seats.extend(rooms::sofa(back, sofa, 2, house.cloth));
     seats.extend(rooms::sockets(house, &walls));
@@ -211,15 +219,10 @@ pub fn build(house: &House, key: u32, on: Frame) -> Plan {
         plan.seats.extend(seats.into_iter().map(|s| s.on(number)));
     };
     for (wall, openings) in outer {
-        let face = Frame {
-            at: [0., -1e-3 * f32::from(THIN), 1e-3 * f32::from(FIRST)],
-            turn: about(0, std::f32::consts::FRAC_PI_2),
-        }
-        .on(&wall.frame());
         let boards = cladding::siding(house, wall, openings).into_iter();
         let boards: Vec<_> = boards.map(|s| s.paint(house.siding)).collect();
         if !boards.is_empty() {
-            lay(SIDING.frame(&face, 0, 0), boards);
+            lay(cladding::lapped(wall), boards);
         }
     }
     lay(lying, vec![other]);
@@ -247,19 +250,11 @@ pub fn build(house: &House, key: u32, on: Frame) -> Plan {
     }
     let vent = chimney::vent(house);
     for (wall, holes) in [(&top[0], &[][..]), (&top[2], &[vent][..])] {
-        let slope = Frame {
-            at: [0., 0., 1e-3 * FEET],
-            turn: about(0, PITCH),
+        for (frame, seats) in cladding::half(house, wall, holes) {
+            lay(frame, seats);
         }
-        .on(&wall.frame());
-        let mut timbers = carpentry::rafters(house);
-        timbers.extend(cladding::deck(house, holes));
-        lay(slope, timbers);
-        let over = SHINGLES.frame(&slope, cladding::DRIP, SIX + THIN);
-        let ends = [-RAKE - 15, house.long + RAKE + 15];
-        let up = [cladding::DRIP, house.slope() + (SIX + THIN + 8) * 3 / 4];
-        lay(over, shingled(cladding::shingles(ends, up, holes)));
     }
+    ell::build(&mut plan, house, key, front);
     rooms::kitchen(&mut plan, house, right);
     things::kitchen(&mut plan, house, &walls, &openings[1][0]);
     things::living(&mut plan, house, &walls);
@@ -267,7 +262,7 @@ pub fn build(house: &House, key: u32, on: Frame) -> Plan {
     if house.wing > 0 {
         things::bedroom(&mut plan, house, &walls);
     }
-    things::books(&mut plan, key, house);
+    things::books(&mut plan, key, beside, shelves);
     things::entrance(&mut plan, house, front, door);
     if house.lift() > 0 {
         upstairs::build(&mut plan, house, &walls, &storeys[1].1);

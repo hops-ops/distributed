@@ -1162,7 +1162,11 @@ mod tests {
                     let bars = matches!(plan.seats[usize::from(seat)].form, Form::Bars(_));
                     // A ruin was built with stones that had broken long ago.
                     let broken = round.max(usize::from(2 * piece.cells.count() < it.volume()));
-                    let least = [0.9, 0.5, 0.4][broken] - if bars { 0.1 } else { 0. };
+                    let least = match piece.cells.count() {
+                        // All corners of a lone voxel are off, as at the top of a gable.
+                        1 => 0.15,
+                        _ => [0.9, 0.5, 0.4][broken] - if bars { 0.1 } else { 0. },
+                    };
                     assert!(
                         (least..1.06).contains(&share),
                         "{what:?} {seat} {round}: {share}"
@@ -1422,7 +1426,7 @@ mod tests {
     /// `inner` of them are between two rooms, and may look into either.
     fn boards_look_into_the_room(building: Building, inner: i32) {
         let plan = building.plan(3, Frame::level([0.; 3]));
-        let hall = plan.ends(&plan.halls[0]);
+        let hall = plan.ends(&plan.halls[0]).next().expect("its own");
         let thin = |s: &Seat| {
             let [lo, hi] = plan.box_of(s);
             let wide = |k: &usize| hi[*k] - lo[*k];

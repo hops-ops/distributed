@@ -35,6 +35,9 @@ pub struct House {
     /// Paint of its bricks, if it has some outside: one with a second storey only in front,
     /// and another one all around, up to its gables.
     pub bricks: Option<u8>,
+    /// Whether a room stands in front of its bedroom, and whether it is such a room.
+    pub ahead: bool,
+    pub joins: bool,
     /// Paints of its boards, and of its front door and shutters.
     pub siding: u8,
     pub accent: u8,
@@ -77,6 +80,8 @@ impl House {
         shutters: true,
         panes: [3, 2],
         bricks: None,
+        ahead: false,
+        joins: false,
         siding: RED,
         accent: BLUE,
         roof: 0,
@@ -117,6 +122,8 @@ impl House {
             shutters: roll(3) > 0,
             panes: [[3, 2], [2, 2], [2, 1], [1, 1]][roll(4)],
             bricks: None,
+            ahead: false,
+            joins: false,
             siding,
             accent,
             roof,
@@ -132,6 +139,8 @@ impl House {
             house.bricks = Some(FIRED * (1 + paints as u8));
             [house.siding, house.accent, house.roof] = BRICKED[paints];
         }
+        // Bricks do not go around such a corner yet.
+        house.ahead = wing > 0 && house.bricks.is_none() && roll(3) < 2;
         house
     }
 
@@ -141,6 +150,19 @@ impl House {
             corner: Corner::Stairs,
             dines: true,
             ..self
+        }
+    }
+
+    /// A plain one with a bedroom and a room in front of that.
+    pub const fn angled() -> Self {
+        const WING: i16 = 3 * SHEET[1];
+        Self {
+            long: Self::PLAIN.long + WING,
+            wing: WING,
+            inner: Self::PLAIN.inner + WING,
+            corner: Corner::Desk,
+            ahead: true,
+            ..Self::PLAIN
         }
     }
 
@@ -229,7 +251,13 @@ impl House {
     /// Where more studs stand in an outer wall, two beside each inner one that meets it.
     pub fn tees(&self, wall: &Wall) -> Vec<[i16; 2]> {
         let all: Vec<i16> = match (wall.up > 0, wall.turn) {
-            (false, 0 | 2) => self.partitions().collect(),
+            _ if self.joins => Vec::new(),
+            // The sides of a room in front are nailed to some as well.
+            (false, 0) => {
+                let side = self.ell().map(|[from, _]| from + SIX);
+                self.partitions().chain(side).collect()
+            }
+            (false, 2) => self.partitions().collect(),
             (true, turn) => vec![self.meets(turn)],
             _ => Vec::new(),
         };
@@ -318,7 +346,16 @@ impl House {
         }
         if self.wing > 0 {
             // Beside a cupboard.
-            front.push(common(BEDROOM - 425));
+            front.push(if self.ahead {
+                let [from, _] = common(BEDROOM - 425).along;
+                Opening {
+                    along: [from, from + 1040],
+                    up: [DECK, HEAD],
+                    lights: None,
+                }
+            } else {
+                common(BEDROOM - 425)
+            });
         }
         let sink = window(self.sink(), 1200, 12, [self.panes[0] + 1, self.panes[1]]);
         [
@@ -368,7 +405,7 @@ impl House {
         }
     }
 
-    fn window(&self, middle: i16, wide: i16, low: i16, lights: [i16; 2]) -> Opening {
+    pub fn window(&self, middle: i16, wide: i16, low: i16, lights: [i16; 2]) -> Opening {
         Opening {
             along: [middle - wide / 2, middle + wide / 2],
             up: [row(low), HEAD],
@@ -514,6 +551,14 @@ impl House {
                 });
             }
         }
+        let ahead = all.iter().filter(|house| house.wing > 0);
+        let ahead: Vec<_> = ahead
+            .map(|&house| Self {
+                ahead: true,
+                ..house
+            })
+            .collect();
+        all.extend(ahead);
         all
     }
 }

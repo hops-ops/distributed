@@ -44,8 +44,9 @@ struct Climate {
     // The closest house: the ground that it covers inside of its walls, from and
     // to, then the height of its eaves, how much of its roof is left, the height
     // of its floor and the roof pitch. Negative marks a flat city ceiling. Then from where to
-    // where the floor between its two storeys is, if it has those.
-    house: array<vec4<f32>,3>,
+    // where the floor between its two storeys is, if it has those, and the ground of a room in
+    // front of it, or its own again.
+    house: array<vec4<f32>,4>,
     // How much light there is at places in it and where it comes from: that of the
     // day, then that of its lamps, then how much of that falls out on 24×24 places
     // of the ground, how open 48×12 places of each wall are, where walls stand
@@ -489,7 +490,7 @@ fn glow(cell:vec2<i32>)->f32 {
 // What a white face outside throws back of their light that falls out through
 // windows, doors and holes, within four metres of the walls.
 fn lamplight(p:vec3<f32>)->vec3<f32> {
-    let ground=climate.house[0];
+    let ground=grounds();
     let size=vec2(ground.z,ground.y)-ground.xw;
     let wide=abs(size);
     let on=evening()*(1.-smoothstep(1.5,3.5,p.y-climate.house[1].z));
@@ -521,13 +522,27 @@ fn height(y:f32)->f32 {
 // How far a place lies in a house, between its walls and under what is left of
 // its roof (masonry::Hall).
 fn indoors(p:vec3<f32>)->f32 {
-    let ground=climate.house[0]; let roof=climate.house[1];
-    if roof.y<=0. {return 0.;}
+    if climate.house[1].y<=0. {return 0.;}
+    let size=climate.house[0].zw-climate.house[0].xy; let long=size.x>size.y;
+    return max(under_roof(p,climate.house[0],long),under_roof(p,climate.house[3],!long));
+}
+// The same for one of its two rooms, whose ceiling rises across it or along it.
+fn under_roof(p:vec3<f32>,ground:vec4<f32>,rises_z:bool)->f32 {
+    let roof=climate.house[1];
     let wall=min(p.xz-ground.xy,ground.zw-p.xz);
-    let size=ground.zw-ground.xy;
-    let eaves=select(wall.x,wall.y,size.x>size.y);
+    let eaves=select(wall.x,wall.y,rises_z);
     return roof.y*smoothstep(-.09,-.03,min(wall.x,wall.y))
         *(1.-smoothstep(0.,.06,p.y-roof.x-max(0.,roof.w)*max(eaves,0.)));
+}
+// The ground around both of them, where the light is known.
+fn grounds()->vec4<f32> {
+    return vec4(min(climate.house[0].xy,climate.house[3].xy),max(climate.house[0].zw,climate.house[3].zw));
+}
+// How far a place is beside both.
+fn off_grounds(p:vec2<f32>)->f32 {
+    let main=max(climate.house[0].xy-p,p-climate.house[0].zw);
+    let ahead=max(climate.house[3].xy-p,p-climate.house[3].zw);
+    return min(max(main.x,main.y),max(ahead.x,ahead.y));
 }
 
 // How much of itself one of the 5×5 rooms shows. The halls of the temple have an end of their

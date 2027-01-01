@@ -125,6 +125,7 @@ pub fn cabin(yard: &mut Yard, village: Village) {
         ],
         pitch: roof.rise,
         between: None,
+        ahead: None,
     });
 }
 

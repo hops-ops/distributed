@@ -7,7 +7,7 @@ fn past(at:f32,wall:i32)->f32 {
 // How much light falls on a face in a house (masonry::daylight::falls), from the
 // day or, further on in the list, from its lamps.
 fn falls(p:vec3<f32>,n:vec3<f32>,first:i32)->f32 {
-    let ground=climate.house[0];
+    let ground=grounds();
     // Of the air before it, so that it is on the right side of its wall.
     let air=p+.12*n;
     let level=clamp((air.xz-ground.xw)/(ground.zy-ground.xw)*10.-.5,vec2(0.),vec2(8.999));

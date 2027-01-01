@@ -7,7 +7,7 @@ struct Params {
     eye: vec4f,
     sun: vec4f,
     lens: vec4f,
-    house: array<vec4f,2>,
+    house: array<vec4f,3>,
 }
 @group(0) @binding(0) var<uniform> u: Params;
 @group(0) @binding(1) var scene: texture_depth_multisampled_2d;
@@ -38,12 +38,14 @@ fn along(p:vec2i, delta:vec2i, here:vec3f) -> vec3f {
 // How far a place lies out in the open, not in the house (climate.wgsl::indoors). In a
 // room the sun throws no shadow behind each ledge, and no rain wets the floor.
 fn outside(p:vec3f) -> f32 {
-    let ground=u.house[0]; let roof=u.house[1];
+    let size=u.house[0].zw-u.house[0].xy; let long=size.x>size.y;
+    return 1.-max(under_roof(p,u.house[0],long),under_roof(p,u.house[2],!long));
+}
+fn under_roof(p:vec3f,ground:vec4f,rises_z:bool) -> f32 {
+    let roof=u.house[1];
     let wall=min(p.xz-ground.xy,ground.zw-p.xz);
-    let size=ground.zw-ground.xy;
-    let eaves=max(select(wall.x,wall.y,size.x>size.y),0.);
-    let above=p.y-roof.x-max(roof.w,0.)*eaves;
-    return 1.-roof.y*smoothstep(-.09,-.03,min(wall.x,wall.y))*(1.-smoothstep(0.,.06,above));
+    let above=p.y-roof.x-max(roof.w,0.)*max(select(wall.x,wall.y,rises_z),0.);
+    return roof.y*smoothstep(-.09,-.03,min(wall.x,wall.y))*(1.-smoothstep(0.,.06,above));
 }
 // Return screen position and hit distance. Reject large jumps behind a
 // silhouette instead of treating the entire column behind it as solid.
