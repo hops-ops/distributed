@@ -72,6 +72,7 @@ async fn start() -> Result<(), Failure> {
             folder: runs.join(format!("timing-{first}")),
             trials: trials.parse()?,
             policies: policies.split(',').map(str::to_owned).collect(),
+            gateway: get("via", "origin") == "gateway",
         };
         return timing::run(&options).await;
     }

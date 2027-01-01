@@ -76,4 +76,5 @@ commit to rows denied to the user, a delay of 0, 10, 40 or 110 ms, and a timed
 probe: a commit that the user does see, until its frame arrives, or their query
 over HTTP. All of it is drawn at random for each trial, so load hits all alike.
 `timing.py` compares the three with the Mann-Whitney U test and says how small a
-shift it would have found. `--version old` times the old version.
+shift it would have found. `--version old` times the old version, and
+`--via gateway` a user behind a native gateway.

@@ -31,6 +31,8 @@ pub struct Options {
     /// Trials of each policy, happening and probe.
     pub trials: usize,
     pub policies: Vec<String>,
+    /// Put a native gateway between the watched user and the application.
+    pub gateway: bool,
 }
 
 /// The policies by what the framework says of them: `claimed` and `joined` are
@@ -198,8 +200,17 @@ async fn drive(options: &Options, name: &str) -> Result<(), Failure> {
     std::fs::write(&app_file, serde_json::to_vec_pretty(&app)?)?;
     let app_file = app_file.display().to_string();
     let url = database(options.dialect, &options.container, folder, name).await?;
-    let args = ["origin", &app_file, &url, "127.0.0.1:0"];
+    let args = ["origin", &app_file, &url, "127.0.0.1:0", "versions"];
     let mut origin = Process::start(&options.binary, &args, &folder.join("origin.log")).await?;
+    let gateway = match options.gateway {
+        false => None,
+        true => {
+            let args = ["gateway", &app_file, &origin.address, "127.0.0.1:0"];
+            let log = folder.join("gateway.log");
+            Some(Process::start(&options.binary, &args, &log).await?)
+        }
+    };
+    let address = gateway.as_ref().unwrap_or(&origin).address.clone();
     let mut first = Commit { writes: Vec::new() };
     for table in 0..=POLICIES.len() {
         for id in (OWN..OWN + 6).chain(DENIED..DENIED + 30) {
@@ -235,7 +246,7 @@ async fn drive(options: &Options, name: &str) -> Result<(), Failure> {
     };
     let (sender, mut arrivals) = mpsc::unbounded_channel();
     let (aside, mut others) = mpsc::unbounded_channel();
-    let watching = Connection::open(&origin.address, &reader, sender).await?;
+    let watching = Connection::open(&address, &reader, sender).await?;
     let keeping = Connection::open(&origin.address, &keeper, aside).await?;
     let none = json!({});
     for (number, name) in POLICIES.iter().enumerate() {
@@ -300,7 +311,7 @@ async fn drive(options: &Options, name: &str) -> Result<(), Failure> {
         }
         let began = Instant::now();
         let took = if probe == "query" {
-            let answer = fresh(&http, &origin.address, &reader, &select(policy), &none).await?;
+            let answer = fresh(&http, &address, &reader, &select(policy), &none).await?;
             let took = began.elapsed();
             if answer["data"][policy].as_array().map_or(0, Vec::len) < 5 {
                 return Err(format!("the probe was answered with {answer}").into());
