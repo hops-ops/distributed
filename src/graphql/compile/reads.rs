@@ -29,6 +29,7 @@ use crate::microsvc::Session;
 use crate::table::{ColumnType, TableSchema};
 
 use super::binds::{claim_text, BindValue};
+use super::dialect::placeholder;
 use super::evidence::{
     QueryEvidenceKeyPlan, ScannedRowPlan, ScannedSetPlan, MAX_SCANNED_ROWS,
     QUERY_EVIDENCE_HIDDEN_PREFIX,
@@ -567,7 +568,6 @@ impl<'a> Reads<'a> {
         let mut rows = Vec::new();
         let mut limit = limit;
         let skipped = self.opened[last.id].skipped.as_ref();
-        let (order, most) = skipped.map_or(("", u64::MAX), |(order, most)| (order, *most));
         if last.within.is_some() || skipped.is_some() {
             rows.push(compile(last, &whole(last))?);
         } else {
@@ -630,14 +630,22 @@ impl<'a> Reads<'a> {
             let met = met.join(" AND ");
             (format!(", ({met}) AS met"), " FILTER (WHERE met)")
         };
+        let most = limit as u64 + 1;
+        let (order, most) = match skipped {
+            None => ("", most.to_string()),
+            // A bind, as that of the page: another page has the same statement.
+            Some((order, skipped)) => {
+                binds.push(BindValue::I64(most.min(*skipped) as i64));
+                (order.as_str(), placeholder(self.inner.dialect, binds.len()))
+            }
+        };
         let set = format!(
-            "(SELECT CASE WHEN count(*) <= {limit} THEN coalesce({}({row}){only}, {}) END FROM (SELECT {}({}) AS r{flag} FROM {from} WHERE {} {order} LIMIT {}) held)",
+            "(SELECT CASE WHEN count(*) <= {limit} THEN coalesce({}({row}){only}, {}) END FROM (SELECT {}({}) AS r{flag} FROM {from} WHERE {} {order} LIMIT {most}) held)",
             ops.json_agg,
             ops.empty_array,
             ops.build_array,
             columns.join(", "),
             rows.join(" AND "),
-            most.min(limit as u64 + 1)
         );
         Ok(ops.nested_json(set))
     }

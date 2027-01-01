@@ -124,7 +124,9 @@ fn selection(form: &mut Rng, rng: &mut Rng, postgres: bool) -> SelectionNode {
         args.insert("order_by".into(), Value::List(vec![order]));
     }
     args.insert("limit".into(), Value::from(rng.pick(&[0, 1, 2, 100])));
-    args.insert("offset".into(), Value::from(rng.pick(&[0, 0, 0, 1])));
+    // The statement of a page that skips rows also lists those.
+    let offsets = form.pick(&[[0, 0], [1, 5]]);
+    args.insert("offset".into(), Value::from(rng.pick(&offsets)));
     SelectionNode {
         args,
         children,
