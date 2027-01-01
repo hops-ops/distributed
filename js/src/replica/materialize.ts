@@ -1,7 +1,10 @@
 import type { CacheIndex, CacheReader, SparseRecordMeta } from '../internal/cache-engine.js';
+import { deepEqual } from '../lib/deep-equal.js';
+import { compareDistributedDecimal } from '../protocol.js';
 import type { GraphqlVariables } from '../types.js';
 import { replicaIndexKey, resolveArguments } from './identity/keys.js';
 import {
+	ownField,
 	runtimeRoot,
 	type RuntimeObjectBranch,
 	type RuntimeObjectSelection,
@@ -73,8 +76,20 @@ export function materializeReplicaOperation<
 		const root = runtimeRoot(artifactRoot);
 		const argumentsValue = resolveArguments(root.arguments, variables, root.coverage);
 		const indexKey = replicaIndexKey({ field: root.field, arguments: argumentsValue });
+		const ownKey = replicaIndexKey({
+			field: ownField(artifact.id, root.field),
+			arguments: argumentsValue
+		});
 		const index = reader.index(indexKey);
-		const branch = materializeBranch(reader, root, index, variables, pending);
+		const branch = materializeList(
+			reader,
+			artifact.id,
+			root,
+			index,
+			reader.index(ownKey),
+			variables,
+			pending
+		);
 		if (branch.present) {
 			defineOutputValue(output, root.responseKey, branch.value);
 		}
@@ -91,8 +106,56 @@ export function materializeReplicaOperation<
 	});
 }
 
+/**
+ * A list of which the rows have no identity has those of the operation that wrote it
+ * last. If they lack something that is selected here, it is shown as this operation had
+ * it itself, in `own`: stale, if the list has been written since with other rows.
+ */
+function materializeList(
+	reader: CacheReader,
+	artifactId: string,
+	selection: RuntimeBranchSelection,
+	index: CacheIndex | undefined,
+	own: CacheIndex | undefined,
+	variables: GraphqlVariables,
+	pending: PendingCollector
+): MaterializedBranch {
+	const branch = materializeBranch(reader, artifactId, selection, index, variables, pending);
+	if (branch.complete || own === undefined) return branch;
+	const rows = materializeBranch(reader, artifactId, selection, own, variables, pending);
+	if (!rows.complete) return branch;
+	const later =
+		index !== undefined &&
+		compareDistributedDecimal(index.staleRevision ?? index.revision, own.revision) > 0;
+	return {
+		...rows,
+		stale: rows.stale || (later && (branch.stale || !agree(reader, selection.selection, index, own)))
+	};
+}
+
+/** Whether two lists have as many rows, and the same in each field that both have. */
+function agree(
+	reader: CacheReader,
+	selection: RuntimeObjectSelection,
+	{ records }: CacheIndex,
+	own: CacheIndex
+): boolean {
+	return (
+		records.length === own.records.length &&
+		records.every((key, at) =>
+			selection.members.every((member) => {
+				if (member.kind !== 'scalar') return true;
+				const value = reader.field(key, member.field);
+				const mine = reader.field(own.records[at]!, member.field);
+				return !value.present || !mine.present || deepEqual(value.value, mine.value);
+			})
+		)
+	);
+}
+
 function materializeBranch(
 	reader: CacheReader,
+	artifactId: string,
 	selection: RuntimeBranchSelection,
 	index: CacheIndex | undefined,
 	variables: GraphqlVariables,
@@ -144,7 +207,7 @@ function materializeBranch(
 				identitySignature: `missing-record:${index.metadata.staleReason ?? ''}`
 			};
 		}
-		const object = materializeObject(reader, selection.selection, key, variables, pending);
+		const object = materializeObject(reader, artifactId, selection.selection, key, variables, pending);
 		return {
 			value: object.value,
 			present: object.value !== undefined,
@@ -159,7 +222,7 @@ function materializeBranch(
 	let childrenStale = false;
 	const signatures: string[] = [];
 	for (const key of index.records) {
-		const object = materializeObject(reader, selection.selection, key, variables, pending);
+		const object = materializeObject(reader, artifactId, selection.selection, key, variables, pending);
 		if (object.value !== undefined) values.push(object.value);
 		else childrenComplete = false;
 		childrenComplete &&= object.complete;
@@ -177,6 +240,7 @@ function materializeBranch(
 
 function materializeObject(
 	reader: CacheReader,
+	artifactId: string,
 	selection: RuntimeObjectSelection,
 	key: string,
 	variables: GraphqlVariables,
@@ -211,6 +275,7 @@ function materializeObject(
 		if (member.kind !== 'branch') continue;
 		const branchResult = materializeNestedBranch(
 			reader,
+			artifactId,
 			record,
 			member,
 			variables,
@@ -242,6 +307,7 @@ function materializeObject(
 
 function materializeNestedBranch(
 	reader: CacheReader,
+	artifactId: string,
 	parent: SparseRecordMeta,
 	selection: RuntimeObjectBranch,
 	variables: GraphqlVariables,
@@ -282,7 +348,22 @@ function materializeNestedBranch(
 			identitySignature: `parent-incarnation-mismatch:${parent.incarnation}`
 		};
 	}
-	return materializeBranch(reader, selection, index, variables, pending);
+	const own = reader.index(
+		replicaIndexKey({
+			parent: parent.key,
+			field: ownField(artifactId, selection.field),
+			arguments: argumentsValue
+		})
+	);
+	return materializeList(
+		reader,
+		artifactId,
+		selection,
+		index,
+		own?.metadata?.parentIncarnation === parent.incarnation ? own : undefined,
+		variables,
+		pending
+	);
 }
 
 function defineOutputValue(

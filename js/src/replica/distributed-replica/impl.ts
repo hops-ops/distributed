@@ -66,6 +66,7 @@ import {
 	type ReplicaOfflineTurn
 } from '../offline-hook.js';
 import { createReplicaRevalidationMatcher } from '../revalidation.js';
+import { ownField } from '../selection.js';
 import { formatReplicaIndexStaleReason } from '../index-maintenance/stale-reason.js';
 import type {
 	ReplicaIndexMaintenanceRegistry,
@@ -586,16 +587,14 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 				for (const rendered of this.#renderedOperations.values()) {
 					if (!matches(rendered.artifact)) continue;
 					for (const root of rendered.artifact.roots) {
-						rootKeys.add(
-							replicaIndexKey({
-								field: root.field,
-								arguments: resolveArguments(
-									root.arguments,
-									rendered.variables,
-									root.coverage
-								)
-							})
+						const argumentsValue = resolveArguments(
+							root.arguments,
+							rendered.variables,
+							root.coverage
 						);
+						for (const field of [root.field, ownField(rendered.artifact.id, root.field)]) {
+							rootKeys.add(replicaIndexKey({ field, arguments: argumentsValue }));
+						}
 					}
 				}
 				for (const key of rootKeys) {

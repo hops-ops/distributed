@@ -15,6 +15,7 @@ import { modelFromRecordKey } from './clocks.js';
 import type { GraphqlVariables } from '../../types.js';
 import { replicaIndexKey, resolveArguments } from '../identity/keys.js';
 import {
+	ownField,
 	runtimeRoot,
 	type RuntimeObjectBranch,
 	type RuntimeObjectSelection,
@@ -83,6 +84,7 @@ export function reachableConfirmedState(
 		}
 	};
 	const visitObject = (
+		artifactId: string,
 		selection: RuntimeObjectSelection,
 		recordKey: string,
 		variables: GraphqlVariables
@@ -90,28 +92,32 @@ export function reachableConfirmedState(
 		rememberRecord(recordKey, selection);
 		for (const member of selection.members) {
 			if (member.kind !== 'branch') continue;
-			visitBranch(member, recordKey, variables);
+			visitBranch(artifactId, member, recordKey, variables);
 		}
 	};
 	const visitBranch = (
+		artifactId: string,
 		selection: RuntimeRootSelection | RuntimeObjectBranch,
 		parent: string | undefined,
 		variables: GraphqlVariables
 	): void => {
-		const key = replicaIndexKey({
-			...(parent === undefined ? {} : { parent }),
-			field: selection.field,
-			arguments: resolveArguments(
-				selection.arguments,
-				variables,
-				selection.coverage
-			)
-		});
-		const index = indexes.get(key);
-		if (index === undefined) return;
-		indexKeys.add(key);
-		for (const recordKey of index.records) {
-			visitObject(selection.selection, recordKey, variables);
+		const argumentsValue = resolveArguments(
+			selection.arguments,
+			variables,
+			selection.coverage
+		);
+		for (const field of [selection.field, ownField(artifactId, selection.field)]) {
+			const key = replicaIndexKey({
+				...(parent === undefined ? {} : { parent }),
+				field,
+				arguments: argumentsValue
+			});
+			const index = indexes.get(key);
+			if (index === undefined) continue;
+			indexKeys.add(key);
+			for (const recordKey of index.records) {
+				visitObject(artifactId, selection.selection, recordKey, variables);
+			}
 		}
 	};
 
@@ -119,7 +125,7 @@ export function reachableConfirmedState(
 		for (const rootArtifact of operation.artifact.roots) {
 			const root = runtimeRoot(rootArtifact);
 			rememberSelection(root.selection);
-			visitBranch(root, undefined, operation.variables);
+			visitBranch(operation.artifact.id, root, undefined, operation.variables);
 		}
 		const protocol = group(key);
 		for (const state of [protocol?.query, protocol?.live]) {
