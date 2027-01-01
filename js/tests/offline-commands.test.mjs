@@ -1383,6 +1383,32 @@ test('of several pages one sends, and all of them show what it was told', async 
 	}
 });
 
+test('a page without locks that has heard the answer does not pause for its own', async () => {
+	const world = new CommandWorld();
+	const missing = ['navigator'];
+	const other = opened(world, { missing });
+	const page = opened(world, { missing });
+	await world.advance(SAVED);
+	world.online = false;
+	page.issue('todo.rename', { id: '1', title: 'refuse' });
+	await world.advance(SAVED);
+	// What the second page is answered, which is every other answer, takes long.
+	let answers = 0;
+	world.transit = (way) => (way === 'back' && (answers += 1) % 2 === 0 ? 60 : 0);
+	world.online = true;
+	for (const each of [other, page]) each.tab.dispatch('online');
+	while ([...page.outcomes.values()][0] === 'pending') await macrotask();
+	assert.deepEqual([other, page].map((each) => commands(each).length), [1, 1], 'both have sent it');
+	await other.close();
+	await world.settle();
+	page.issue('todo.rename', TWO);
+	// The shortest pause is longer.
+	await world.advance(900);
+	assert.deepEqual(world.service.ran.map(({ input }) => input.title), ['TWO']);
+	converged(world, page);
+	assert.deepEqual(reports(), ['REPLICA_COMMAND_REJECTED'], 'the other page had no caller for it');
+});
+
 test('who waits on a page that missed the answer gets it, and is never told that it did not run', async () => {
 	for (const end of ['signOut', 'answer']) {
 		let token = 'of ada';
@@ -1464,14 +1490,17 @@ test('one that is not kept, and waits for others on its row, holds nobody up', a
 	const secret = { id: '1', title: 'secret' };
 	const LATER = { id: '1', title: 'later' };
 	const met = {
-		async 'the first is given up, and prepared behind it'(world, page) {
-			const gives = new AbortController();
-			page.issue('todo.rename', ONE, { signal: gives.signal });
+		async 'the first is of another page, and prepared here behind it'(world, page) {
+			const other = opened(world);
+			await world.advance(SAVED);
+			page.tab.hears = () => false;
+			other.issue('todo.rename', ONE);
 			await world.advance(SAVED);
 			page.issue('todo.rename', LATER);
 			page.issue('secret.write', secret);
 			await world.advance(SAVED);
-			gives.abort();
+			await other.close();
+			reports();
 		},
 		async 'the first has an answer that the page has missed'(world, page) {
 			const other = opened(world);
@@ -1674,6 +1703,26 @@ test('who gives up one as its answer comes is not told that it did not run', asy
 	}
 	assert.deepEqual([...new Set(seen)], ['REPLICA_COMMAND_OUTCOME_PENDING', 'ONE']);
 	assert.deepEqual(reports(), []);
+});
+
+test('and may issue another one under its id as soon as it is told', async () => {
+	for (let turns = 0; turns < 15; turns += 1) {
+		const { world, page } = await disconnected();
+		// The one that is given up is behind this one, and is not sent.
+		page.issue('todo.rename', ONE);
+		const gives = new AbortController();
+		const call = page.issue('todo.finish', { id: '2', done: 'yes' }, { signal: gives.signal });
+		call.catch(() => page.issue('todo.rename', TWO, { commandId: call.commandId }));
+		for (let turn = 0; turn < turns; turn += 1) await macrotask();
+		gives.abort();
+		await world.advance(SAVED);
+		assert.deepEqual(titles(page), ['ONE', 'TWO'], `given up after ${turns}`);
+		await connected(world, page);
+		assert.deepEqual(world.service.ran.map(({ input }) => input), [ONE, TWO]);
+		assert.equal(page.outcomes.get(call.commandId).title, 'TWO');
+		converged(world, page);
+		assert.deepEqual(reports(), []);
+	}
 });
 
 test('what is taken back is gone from every page', async () => {

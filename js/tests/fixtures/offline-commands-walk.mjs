@@ -375,7 +375,10 @@ async function walkIn(worlds, seed, steps, reported, seen, trace) {
 	}
 	for (const [commandId, { page, name, number: which, gives }] of issued) {
 		const outcome = page.outcomes.get(commandId);
-		const answered = typeof outcome === 'object';
+		// Another page has taken it back, and this one had not heard that its id is free.
+		const inUse = /^optimistic layer already exists/.test(outcome?.message);
+		if (inUse) met('still in use');
+		const answered = typeof outcome === 'object' && !inUse;
 		// Without a store it is as it always was: the promise says what is known.
 		const heard = told
 			.get(commandId)

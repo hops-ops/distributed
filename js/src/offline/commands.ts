@@ -421,8 +421,8 @@ export class CommandQueue implements ReplicaCommandQueue {
 		if (entry.over || caller === undefined) return;
 		entry.caller = undefined;
 		if (!(await this.#host.settle(order!, 'unsent'))) return caller.reject(pending(id));
-		caller.reject(aborted(id));
-		entry.heard = true;
+		// Not before it has ended: who hears that may issue another one under its id.
+		entry.caller = { ...caller, reject: () => caller.reject(aborted(id)) };
 		this.#answer(entry, { message: 'taken back', ran: false, refused: false });
 	}
 
@@ -614,7 +614,7 @@ export class CommandQueue implements ReplicaCommandQueue {
 		const result = await waitForCommandOperation(sending, request.signal);
 		const outcome = await this.#judge(entry, wire, result);
 		if (outcome === undefined || this.#closed) return false;
-		// It is prepared anew by now. That gets the answer: the server repeats it.
+		// Without locks another page may have had the answer first, and told it.
 		if (entry.wire !== wire) return true;
 		this.#pause = 1;
 		if (entry.sent || !('result' in outcome)) entry.refetch = wire.plan;
