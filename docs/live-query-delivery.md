@@ -275,8 +275,9 @@ its `extensions.distributed` has only `protocolVersion` and `difference`:
 | `change` | what changed in the value of the root field, and in the revisions of its rows; absent when only the members below did |
 | `records`, `indexes`, `observations` | those of the complete frame: the records without a `path`, the positions, and the commands whose effects the frame includes; absent when empty |
 
-Everything else is as in the last complete frame, except that `live.cursors`
-is the `resume` of each index and `live.reset` is `false` in `resumable` mode.
+Everything else, the `user` too, is as in the last complete frame, except that
+`live.cursors` is the `resume` of each index and `live.reset` is `false` in
+`resumable` mode.
 
 A change is one of three:
 

@@ -3649,6 +3649,8 @@ on_each_dialect! {
         a_vanished_client_releases_its_shared_read,
         clients_with_and_without_differences_share_one_upstream_embedded,
         clients_with_and_without_differences_share_one_upstream_remote,
+        a_difference_names_nobody_and_what_it_makes_names_the_user_embedded,
+        a_difference_names_nobody_and_what_it_makes_names_the_user_remote,
         a_client_too_slow_for_its_shared_read_recovers_with_a_complete_frame,
     }
     gateway_review::{

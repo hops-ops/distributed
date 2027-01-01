@@ -840,6 +840,39 @@ test('what a live query stores of differences is what complete frames would have
 	assert.deepEqual(new Set(dates), new Set([differences.opened]));
 });
 
+for (const offline of [true, false]) {
+	test(`a live query ${offline ? 'with' : 'without'} a store goes on being sent differences`, async () => {
+		const world = new World();
+		const { page, sockets } = clientPage(world, { differences: true });
+		if (offline) page.openOffline('ada');
+		page.render('all', { live: true });
+		await world.advance(SAVED);
+		const socket = sockets.at(-1);
+		const before = [sockets.length, [...socket.subscriptions.keys()]];
+		const sent = [];
+		const { reply } = socket;
+		socket.reply = (message) => {
+			sent.push(message.payload);
+			reply.call(socket, message);
+		};
+		for (const id of ['1', '2', '3', '4', '5']) {
+			world.service.write('ada', 'todos', id);
+			socket.push();
+			await world.advance(SAVED);
+			assert.ok(page.shown('all').data.todos.some((row) => row.id === id));
+		}
+		// They name nobody (`upstream.rs` has what the server sends), and a client that
+		// refuses one subscribes again, and at last without them.
+		assert.equal(sent.length, 5);
+		for (const { extensions } of sent) {
+			assert.deepEqual(Object.keys(extensions.distributed), ['protocolVersion', 'difference']);
+		}
+		assert.deepEqual([sockets.length, [...socket.subscriptions.keys()]], before);
+		assert.equal(page.replica.scope.user, 'ada');
+		if (offline) assert.match(json(world.stored), /ada\/todos\/5/);
+	});
+}
+
 test('differences on a stream from before the store was open do not count', async () => {
 	const world = await visited();
 	const { page, sockets } = clientPage(world, { differences: true });
