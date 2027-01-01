@@ -393,6 +393,8 @@ impl Batch {
             let extra = [("skinIndex", joint), ("skinWeight", weight)];
             *node = put(gpu, parent, looks, clear, skin, &extra)?;
             if let Some(node) = *node {
+                // One changing joint palette drives the whole loose batch.
+                gpu.track_motion(node);
                 let item = gpu.scene_mut().get_mut(node).map_err(|e| e.to_string())?;
                 item.skin = Some(deformation::Skin {
                     joints: self.joints.clone(),
@@ -849,13 +851,23 @@ impl Ruin {
     /// whole, but a cellar stays darker than a room. Then comes what falls out of it,
     /// how open its walls are, where others stand within it, and what the patches throw on
     /// that the sun makes, which is in that direction.
-    pub fn daylight(&mut self, hall: usize, sun: V3) -> impl Iterator<Item = [f32; 4]> + '_ {
+    pub fn daylight(
+        &mut self,
+        hall: usize,
+        sun: V3,
+        fire: bool,
+    ) -> impl Iterator<Item = [f32; 4]> + '_ {
         let light = &mut self.light[hall];
         if light.now.is_none() {
             // Someone is in there already.
             let mut dawn = Dawn::new(&self.plan, &self.standing, &self.plan.halls[hall]);
             light.now = dawn.advance(ALL);
             light.dawn = Some(dawn);
+        }
+        // Apply the setting to each completed field, including a replacement
+        // baked after damage. A demolished hearth cannot relight while it bakes.
+        if let (Some(dawn), Some(now)) = (&light.dawn, &mut light.now) {
+            dawn.set_hearths(now, fire && !self.hearths.bowls.is_empty());
         }
         // Its patches creep: two degrees are a few minutes.
         let near = |was: &V3| (0..3).map(|k| was[k] * sun[k]).sum::<f32>() > 0.9994;
@@ -1264,7 +1276,7 @@ pub(super) fn over() -> wgpu::BlendState {
 /// each, which takes as much shader again as all the rest.
 pub(super) async fn looks(
     gpu: &GpuApp,
-    climate: &GpuBuffer,
+    lit: local_lights::Bindings<'_>,
     pages: &GpuBuffer,
 ) -> Result<[Looks; 2], String> {
     let source = [
@@ -1293,13 +1305,14 @@ pub(super) async fn looks(
         include_str!("ruin/workshop.wgsl"),
     ]
     .join("\n");
+    let surface = local_lights::surface(1, "");
     let program = async |made: &str, facade: bool| {
         ShaderProgram::with_surface(
             gpu.renderer(),
             &format!("const FACADE:bool={facade};\n{source}{made}"),
-            include_str!("cavern.wgsl"),
+            &surface,
             AIR,
-            &[climate],
+            &lit,
             &[],
         )
         .await
@@ -1364,7 +1377,7 @@ pub(super) async fn looks(
         &source,
         "fn transform_surface(s:VertexOut,l:LitSurface)->LitSurface{return l;}",
         CLEARED,
-        &[climate, pages],
+        &[lit[0], pages],
         &[],
     )
     .await

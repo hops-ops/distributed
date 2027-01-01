@@ -199,7 +199,7 @@ pub(super) fn append_water(
     };
     frame[audio_layout::SKIFF_END..audio_layout::WATER_END].copy_from_slice(&[
         (camera_depth.max(body_depth) / 0.65).clamp(0., 1.),
-        (inner.audio_velocity[0].hypot(inner.audio_velocity[1]) / 3.).clamp(0., 1.),
+        (inner.player_velocity[0].hypot(inner.player_velocity[1]) / 3.).clamp(0., 1.),
     ]);
     // Select at most two audible workshops using the authority-smoothed
     // animation state. The room hash is stable across a renderer remount.

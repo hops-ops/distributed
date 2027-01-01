@@ -30,7 +30,22 @@ use crate::mesh::MeshData;
 use crate::scene::Transform;
 use crate::THREE_RS_REV;
 
+mod optics;
 mod photo;
+mod temporal;
+
+/// Stage tags for GPU timers. With no listener the render loop stays in Wasm.
+#[derive(Default)]
+struct PassLabels(Option<js_sys::Function>);
+
+impl PassLabels {
+    fn mark(&self, name: &str) {
+        if let Some(report) = &self.0 {
+            let _ = report.call1(&JsValue::UNDEFINED, &JsValue::from_str(name));
+        }
+    }
+}
+pub mod visibility;
 
 /// GPU / scene failure as a string the page can show.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -96,6 +111,10 @@ pub enum CanvasOutput {
 /// Optional lighting pass on resolved HDR colour and scene depth, before
 /// exposure and bloom. The matrix is the camera's world transform.
 pub trait PhotoPass {
+    /// Offset of the drawn depth sample in UV space, relative to the
+    /// unjittered camera passed to `apply`. Zero for non-temporal draws.
+    fn set_depth_jitter(&mut self, _offset: [f32; 2]) {}
+
     /// # Errors
     ///
     /// Return a GPU error if the frame cannot be processed.
@@ -112,6 +131,7 @@ pub trait PhotoPass {
 pub struct GpuApp {
     canvas: HtmlCanvasElement,
     max_pixels: Option<u32>,
+    display_override: Option<([u32; 2], f64)>,
     css_size: (f64, f64),
     renderer: Renderer,
     surface: wgpu::Surface<'static>,
@@ -119,6 +139,11 @@ pub struct GpuApp {
     target: RenderTarget,
     photo: Option<photo::Photo>,
     lighting_pass: Option<Box<dyn PhotoPass>>,
+    shot: crate::film::Shot,
+    transport: Option<optics::Transport>,
+    labels: PassLabels,
+    temporal: Option<temporal::Temporal>,
+    temporal_display: Option<RenderTarget>,
     retained_frame: bool,
     scene: Scene,
     camera_node: Object3D,
@@ -191,8 +216,14 @@ impl GpuApp {
             backends: wgpu::Backends::BROWSER_WEBGPU,
             ..Default::default()
         });
+        // Both canvas interfaces expose the same width and height setters.
+        // A transferred canvas has no DOM layout or pointer capture.
+        let surface_target = match canvas.dyn_ref::<web_sys::OffscreenCanvas>() {
+            Some(target) => wgpu::SurfaceTarget::OffscreenCanvas(target.clone()),
+            None => wgpu::SurfaceTarget::Canvas(canvas.clone()),
+        };
         let surface = instance
-            .create_surface(wgpu::SurfaceTarget::Canvas(canvas.clone()))
+            .create_surface(surface_target)
             .map_err(|err| GpuError(err.to_string()))?;
         let mut configuration = surface
             .get_default_config(&renderer.adapter, width, height)
@@ -206,13 +237,15 @@ impl GpuApp {
         };
         surface.configure(&renderer.device, &configuration);
         let compact = compact_photo();
+        let temporal = config.temporal != crate::TemporalMode::Off;
+        let [scene_width, scene_height] = config.temporal.scene_size([width, height]);
         let mut target = RenderTarget::with_options(
             &renderer.device,
-            width,
-            height,
+            scene_width,
+            scene_height,
             RenderTargetOptions {
-                samples: config.samples.max(1),
-                format: if config.photographic {
+                samples: if temporal { 1 } else { config.samples.max(1) },
+                format: if config.photographic || temporal {
                     photo::FORMAT
                 } else {
                     shown_format
@@ -226,7 +259,30 @@ impl GpuApp {
         .map_err(|err| GpuError(err.to_string()))?;
         target.set_canvas(true);
         let photo = if config.photographic {
-            Some(photo::Photo::new(&renderer, &target, shown_format, compact).await?)
+            Some(photo::Photo::new(&renderer, &target, shown_format, temporal, compact).await?)
+        } else {
+            None
+        };
+
+        let temporal_display = if temporal && !config.photographic {
+            Some(
+                RenderTarget::with_options(
+                    &renderer.device,
+                    width,
+                    height,
+                    RenderTargetOptions {
+                        format: shown_format,
+                        depth_buffer: false,
+                        ..Default::default()
+                    },
+                )
+                .map_err(|err| GpuError(err.to_string()))?,
+            )
+        } else {
+            None
+        };
+        let temporal = if temporal {
+            Some(temporal::Temporal::new(&renderer, &target, config.temporal, shown_format).await?)
         } else {
             None
         };
@@ -270,6 +326,7 @@ impl GpuApp {
         Ok(Self {
             canvas,
             max_pixels,
+            display_override: None,
             css_size,
             renderer,
             surface,
@@ -277,6 +334,11 @@ impl GpuApp {
             target,
             photo,
             lighting_pass: None,
+            transport: None,
+            shot: crate::film::Film::default().compile_for_adapter(temporal.is_some(), compact),
+            labels: PassLabels::default(),
+            temporal,
+            temporal_display,
             scene,
             camera_node,
             box_geom,
@@ -313,6 +375,12 @@ impl GpuApp {
     pub fn set_follow(&mut self, follow: Vec3) {
         self.follow = follow;
         self.camera.set_follow(follow);
+    }
+
+    /// Label groups of GPU passes for an optional asynchronous profiler.
+    /// Called synchronously during a draw. The callback must not re-enter the scene.
+    pub fn set_pass_listener(&mut self, report: Option<js_sys::Function>) {
+        self.labels = PassLabels(report);
     }
 
     /// Frames presented so far.
@@ -530,6 +598,13 @@ impl GpuApp {
         self.drawn().texture.format()
     }
 
+    /// Sample count of the original scene depth. Temporal modes use one
+    /// sample per input pixel, even when the display is larger.
+    #[must_use]
+    pub fn depth_samples(&self) -> u32 {
+        self.target.options.samples
+    }
+
     /// Compile a custom output shader against this device.
     ///
     /// # Errors
@@ -595,7 +670,14 @@ impl GpuApp {
         self.max_pixels = max_pixels;
     }
 
-    /// Match the drawing buffer to the canvas CSS size.
+    /// Render for a specific logical size and device pixel ratio, for
+    /// example when replaying a view on a different monitor. The pixel
+    /// limit still applies. Pass `None` to resume following the canvas.
+    pub fn set_display_override(&mut self, display: Option<([u32; 2], f64)>) {
+        self.display_override = display;
+    }
+
+    /// Match the drawing buffer to the canvas or overridden display size.
     ///
     /// # Errors
     ///
@@ -691,7 +773,7 @@ impl GpuApp {
     pub fn begin_presented_readback(&mut self) -> Result<PendingReadback, GpuError> {
         if !self.retained_frame {
             self.target.restore_color();
-            self.draw()?;
+            self.draw(false)?;
         }
         begin_target_copy(&self.renderer, self.drawn())
     }
@@ -701,33 +783,123 @@ impl GpuApp {
         self.lighting_pass = pass;
     }
 
-    fn draw(&mut self) -> Result<(), GpuError> {
-        self.renderer
-            .render(&mut self.scene, self.camera_node, &self.target)
-            .map_err(|err| GpuError(err.to_string()))?;
+    fn draw(&mut self, present: bool) -> Result<(), GpuError> {
+        let size = [self.target.width, self.target.height];
+        let output = [self.configuration.width, self.configuration.height];
+        // An inspection can retire the previous sample's HDR input. Only
+        // preview motion when the current draw also produces its vectors.
+        let sample_temporal = present && self.shot.film.inspect == crate::film::Inspection::Final;
+        let sample = self
+            .temporal
+            .as_ref()
+            .filter(|_| sample_temporal)
+            .map(|pass| pass.jitter(&mut self.scene, self.camera_node, size))
+            .transpose()?;
+        self.labels.mark("World");
+        let draw = self
+            .renderer
+            .render(&mut self.scene, self.camera_node, &self.target);
+        if let Some(sample) = &sample {
+            sample.restore(&mut self.scene, self.camera_node)?;
+        }
+        draw.map_err(|err| GpuError(err.to_string()))?;
         let camera = self
             .scene
             .get(self.camera_node)
             .map_err(|err| GpuError(err.to_string()))?;
-        let world = camera.matrix_world;
-        if let (Some(photo), NodeKind::Camera(Camera::Perspective(camera))) =
-            (&mut self.photo, &camera.kind)
+        let depth_jitter = sample
+            .as_ref()
+            .map_or([0.; 2], temporal::Sample::depth_uv_offset);
+        if let (Some(pass), Some(_), NodeKind::Camera(Camera::Perspective(lens))) =
+            (&mut self.lighting_pass, &self.photo, &camera.kind)
         {
-            if let Some(pass) = &mut self.lighting_pass {
-                pass.apply(&self.renderer, &self.target, camera, world)?;
-            }
-            photo.take(
-                &self.renderer,
+            self.labels.mark("Rays");
+            pass.set_depth_jitter(depth_jitter);
+            pass.apply(&self.renderer, &self.target, lens, camera.matrix_world)?;
+        }
+        let early_contacts = self.shot.early_contacts()
+            && (sample.is_some() || self.shot.has(crate::film::Pass::Surface));
+        let exposure = if let NodeKind::Camera(Camera::Perspective(camera)) = &camera.kind {
+            Some(photo::Exposure {
+                renderer: &self.renderer,
+                shot: &self.shot,
                 camera,
-                self.scene.fog.as_ref(),
-                &self.target,
-            )?;
+                fog: self.scene.fog.as_ref(),
+                labels: &self.labels,
+                scene: &self.target,
+                depth_jitter,
+                early_contacts,
+            })
+        } else {
+            None
+        };
+        if let (Some(photo), Some(view)) = (&mut self.photo, &exposure) {
+            photo.stages.prepare(&mut photo.pool, view, output)?;
+        }
+        if let (Some(pass), Some(photo), NodeKind::Camera(Camera::Perspective(lens))) =
+            (&mut self.transport, &self.photo, &camera.kind)
+        {
+            pass.compose(optics::View {
+                renderer: &self.renderer,
+                scene: &self.scene,
+                lens,
+                jitter: depth_jitter,
+                early_contacts,
+                camera: self.camera_node,
+                sun: self.sun,
+                target: &self.target,
+                pool: &photo.pool,
+                shot: &self.shot,
+                labels: &self.labels,
+            })?;
+        }
+        let photo = self.photo.as_mut().map(|p| (&p.pool, &mut p.stages));
+        let radiance = match photo {
+            Some((pool, _)) if self.shot.has(crate::film::Pass::Surface) || early_contacts => {
+                pool.get(&self.shot, crate::film::Image::Illuminated)
+            }
+            _ => &self.target,
+        };
+        let (frame, coverage) = match (&mut self.temporal, sample) {
+            (Some(pass), Some(sample)) => {
+                self.labels.mark("Temporal");
+                let (resolved, mask) = pass.resolve(
+                    &self.renderer,
+                    (&self.scene, self.camera_node),
+                    sample,
+                    radiance,
+                    &self.target,
+                    output,
+                )?;
+                (resolved, Some(mask))
+            }
+            (Some(pass), None) => {
+                let still = pass.still(&self.renderer, radiance, output)?;
+                (still.unwrap_or(radiance), None)
+            }
+            (None, _) => (radiance, None),
+        };
+        if let (Some((pool, stages)), Some(view)) = (photo, &exposure) {
+            stages.take(pool, view, frame, coverage)?;
+        } else if let Some(display) = &mut self.temporal_display {
+            display
+                .set_size(&self.renderer.device, output[0], output[1])
+                .map_err(|err| GpuError(err.to_string()))?;
+            self.renderer
+                .blit(frame, &display.view, display.texture.format());
+        }
+        if let Some(pass) = self.temporal.as_ref().filter(|_| sample_temporal) {
+            pass.preview(&self.renderer, self.drawn())?;
         }
         Ok(())
     }
 
     fn drawn(&self) -> &RenderTarget {
-        self.photo.as_ref().map_or(&self.target, |p| &p.done)
+        self.photo
+            .as_ref()
+            .map(|p| &p.stages.done)
+            .or(self.temporal_display.as_ref())
+            .unwrap_or(&self.target)
     }
 
     /// Present after the caller has run [`Self::resize_to_canvas`] and placed
@@ -737,7 +909,7 @@ impl GpuApp {
     ///
     /// [`GpuError`] when acquiring the canvas or drawing the scene fails.
     pub fn present_resized(&mut self, output: CanvasOutput) -> Result<(), GpuError> {
-        self.draw_and_blit(output, |_, _| {})
+        self.draw_and_blit(output, |_| {})
     }
 
     /// Composite a foreground pass into a retained frame after resizing.
@@ -749,13 +921,45 @@ impl GpuApp {
         &mut self,
         pass: impl FnOnce(&Renderer, &RenderTarget),
     ) -> Result<(), GpuError> {
-        self.draw_and_blit(CanvasOutput::Retained, pass)
+        self.draw_and_blit(CanvasOutput::Retained, |gpu| {
+            pass(&gpu.renderer, gpu.drawn());
+        })
+    }
+
+    /// Composite a motion effect after the temporal resolve. The callback
+    /// receives the display target, the original scene target with depth,
+    /// and the UV offset to add before indexing that depth at its own size.
+    /// Skip diagnostic images and the first frame of a new temporal history.
+    /// With MSAA the caller determines whether the previous view is usable.
+    ///
+    /// # Errors
+    ///
+    /// Returns a GPU error if the canvas or scene cannot be rendered.
+    pub fn present_resized_with_motion(
+        &mut self,
+        pass: impl FnOnce(&Renderer, &RenderTarget, &RenderTarget, [f32; 2]),
+    ) -> Result<(), GpuError> {
+        self.draw_and_blit(CanvasOutput::Retained, |gpu| {
+            if gpu.shot.film.inspect != crate::film::Inspection::Final {
+                return;
+            }
+            let offset = match &gpu.temporal {
+                Some(temporal) => {
+                    let Some(offset) = temporal.motion_depth_offset() else {
+                        return;
+                    };
+                    offset
+                }
+                None => [0.; 2],
+            };
+            pass(&gpu.renderer, gpu.drawn(), &gpu.target, offset);
+        })
     }
 
     fn draw_and_blit(
         &mut self,
         output: CanvasOutput,
-        pass: impl FnOnce(&Renderer, &RenderTarget),
+        pass: impl FnOnce(&Self),
     ) -> Result<(), GpuError> {
         let frame = self
             .surface
@@ -765,19 +969,27 @@ impl GpuApp {
         // by source texture. Keep that texture stable for refractive scenes.
         // A photo is developed from the whole frame and its depth.
         let once = output == CanvasOutput::Direct;
-        let direct =
-            once && self.photo.is_none() && self.target.alias_color(&frame.texture).is_ok();
+        let direct = once
+            && self.photo.is_none()
+            && self.temporal.is_none()
+            && self.target.alias_color(&frame.texture).is_ok();
         self.target.options.store_multisampled_color_buffer = !once;
         self.target.options.store_multisampled_depth_buffer = !direct;
         self.retained_frame = false;
-        let result = self.draw();
+        let result = self.draw(true);
         // Restore even on error, before dropping the acquired canvas texture.
         self.target.restore_color();
         self.target.options.store_multisampled_color_buffer = true;
         self.target.options.store_multisampled_depth_buffer = true;
+        if result.is_err() {
+            if let Some(pass) = &mut self.temporal {
+                pass.failed();
+            }
+        }
         result?;
         if !direct {
-            pass(&self.renderer, self.drawn());
+            self.labels.mark("Foreground");
+            pass(self);
             // Both targets use the same format (or its sRGB view). The scene
             // already produced display values, so no output shader is needed.
             let mut encoder = self
@@ -794,6 +1006,13 @@ impl GpuApp {
             self.retained_frame = true;
         }
         frame.present();
+        if let Some(pass) = self
+            .temporal
+            .as_mut()
+            .filter(|_| self.shot.film.inspect == crate::film::Inspection::Final)
+        {
+            pass.presented();
+        }
         self.frames = self.frames.wrapping_add(1);
         Ok(())
     }
@@ -837,7 +1056,13 @@ impl GpuApp {
     }
 
     fn resize(&mut self) -> Result<(), GpuError> {
-        let (css_size, (width, height)) = canvas_size(&self.canvas, self.max_pixels);
+        let (css_size, (width, height)) = match self.display_override {
+            Some((css, ratio)) => (
+                css.map(f64::from).into(),
+                crate::config::canvas_size(css, ratio, self.max_pixels).into(),
+            ),
+            None => canvas_size(&self.canvas, self.max_pixels),
+        };
         self.css_size = css_size;
         if width == self.configuration.width && height == self.configuration.height {
             return Ok(());
@@ -845,8 +1070,13 @@ impl GpuApp {
         self.canvas.set_width(width);
         self.canvas.set_height(height);
         self.retained_frame = false;
+        let output = [width, height];
+        let [scene_width, scene_height] = self
+            .temporal
+            .as_ref()
+            .map_or(output, |pass| pass.scene_size(output));
         self.target
-            .set_size(&self.renderer.device, width, height)
+            .set_size(&self.renderer.device, scene_width, scene_height)
             .map_err(|err| GpuError(err.to_string()))?;
         self.configuration.width = width;
         self.configuration.height = height;
@@ -1046,12 +1276,20 @@ impl PendingReadback {
         // Mapping waits for previous GPU uses of this buffer, including the
         // copy above. Waiting for the whole queue first adds a round trip.
         let window = web_sys::window();
+        let worker = js_sys::global()
+            .dyn_into::<web_sys::WorkerGlobalScope>()
+            .ok();
         let mut timer = None;
         let ready = js_sys::Promise::new(&mut |resolve, reject| {
-            timer = window.as_ref().and_then(|w| {
+            timer = if let Some(w) = &window {
                 w.set_timeout_with_callback_and_timeout_and_arguments_0(&reject, 2_000)
                     .ok()
-            });
+            } else {
+                worker.as_ref().and_then(|w| {
+                    w.set_timeout_with_callback_and_timeout_and_arguments_0(&reject, 2_000)
+                        .ok()
+                })
+            };
             self.buffer
                 .slice(..)
                 .map_async(wgpu::MapMode::Read, move |result| {
@@ -1065,6 +1303,8 @@ impl PendingReadback {
         });
         let result = wasm_bindgen_futures::JsFuture::from(ready).await;
         if let (Some(w), Some(handle)) = (window, timer) {
+            w.clear_timeout_with_handle(handle);
+        } else if let (Some(w), Some(handle)) = (worker, timer) {
             w.clear_timeout_with_handle(handle);
         }
         result.map_err(|err| {
@@ -1158,8 +1398,10 @@ fn canvas_size(canvas: &HtmlCanvasElement, max_pixels: Option<u32>) -> ((f64, f6
     let ratio = web_sys::window()
         .map(|window| window.device_pixel_ratio())
         .unwrap_or(1.0);
-    let width = canvas.client_width();
-    let height = canvas.client_height();
+    let (width, height) = match canvas.dyn_ref::<web_sys::OffscreenCanvas>() {
+        Some(target) => (target.width() as i32, target.height() as i32),
+        None => (canvas.client_width(), canvas.client_height()),
+    };
     let pixels = crate::config::canvas_size(
         [width.max(1) as u32, height.max(1) as u32],
         ratio,

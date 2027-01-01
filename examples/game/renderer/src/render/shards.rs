@@ -7,7 +7,10 @@ use distributed_game_three::three_rs_wasm::{
 };
 use distributed_game_world::architecture::Shard;
 
-pub(super) async fn material(gpu: &GpuApp, climate: &GpuBuffer) -> Result<Arc<Material>, String> {
+pub(super) async fn material(
+    gpu: &GpuApp,
+    lit: local_lights::Bindings<'_>,
+) -> Result<Arc<Material>, String> {
     let source = [
         include_str!("climate.wgsl"),
         include_str!("sight.wgsl"),
@@ -16,20 +19,19 @@ pub(super) async fn material(gpu: &GpuApp, climate: &GpuBuffer) -> Result<Arc<Ma
         include_str!("shard-day.wgsl"),
     ]
     .join("\n");
-    let surface = concat!(
-        include_str!("cavern.wgsl"),
+    let surface = local_lights::surface(
+        1,
         "fn transform_surface(s:VertexOut,input:LitSurface)->LitSurface{
             var result=input;
             result.normal=normalize((u.view*vec4(inward(facet),0.)).xyz);
             result.roughness=etched;
             result.emissive=bright;
             return without_sky(s,result,.24);
-        }"
+        }",
     );
-    let program =
-        ShaderProgram::with_surface(gpu.renderer(), &source, surface, AIR, &[climate], &[])
-            .await
-            .map_err(|e| e.to_string())?;
+    let program = ShaderProgram::with_surface(gpu.renderer(), &source, &surface, AIR, &lit, &[])
+        .await
+        .map_err(|e| e.to_string())?;
     let shadow = ShadowProgram::new(
         gpu.renderer(),
         "fn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32>{return p;}

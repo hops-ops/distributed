@@ -42,7 +42,7 @@ enum Shading {
 
 #[derive(Clone)]
 pub(super) struct Programs {
-    color: Arc<ShaderProgram>,
+    pub(super) color: Arc<ShaderProgram>,
     shadow: Option<Arc<ShadowProgram>>,
     white: Arc<Texture>,
     flat: Arc<Texture>,
@@ -59,7 +59,10 @@ impl Programs {
     }
 
     /// On software adapters use albedo and room light for gameplay.
-    pub(super) fn compact(&mut self, gpu: &super::GpuApp, training: bool) {
+    pub(super) fn compact(&mut self, gpu: &mut super::GpuApp, training: bool) {
+        if self.shading == Shading::Albedo {
+            return;
+        }
         self.shading = Shading::Albedo;
         let source = [
             if training {
@@ -68,15 +71,18 @@ impl Programs {
                 "const FATHOM = false;"
             },
             include_str!("avatar/deform.wgsl"),
+            include_str!("avatar/gameplay.wgsl"),
             include_str!("avatar/compact.wgsl"),
         ]
         .join("\n");
-        self.color = Arc::new(ShaderProgram::with_projection_unvalidated(
+        let compact = Arc::new(ShaderProgram::with_projection_unvalidated(
             gpu.renderer(),
             &source,
             &[],
             "fn project_vertex(s:VertexOut, p:vec3f)->VertexOut{return s;}",
         ));
+        gpu.reuse_motion_shader(&self.color, &compact);
+        self.color = compact;
     }
 
     /// The untextured, double-sided parts in the Vesper wardrobe,

@@ -1,31 +1,47 @@
 //! Trim complete offscreen strips without changing the resident index
-//! buffer or splitting draws. The shadow map keeps its own light frustum.
+//! buffer. City walls can also group consecutive strips by material.
+//! The shadow map keeps its own light frustum.
 use super::*;
 use distributed_game_three::three_rs_wasm::{geometry::DrawRange, math::Box3};
+use distributed_game_three::visibility::{Bounds, Hierarchy};
+mod fronts;
 mod holes;
 mod shadow;
+mod street;
 pub(super) use holes::Holes;
 pub(super) use shadow::Sun;
 
 pub(super) struct View {
     pub eye: Vector3,
-    ahead: Vector3,
+    pub(super) ahead: Vector3,
     pub projection: Matrix4,
     pub frustum: Frustum,
 }
 
 impl View {
+    /// Rotation does not change the length of the projection row.
+    pub fn focal_pixels(&self, gpu: &GpuApp) -> f64 {
+        0.5 * f64::from(gpu.size().1) * self.projection.row(1).truncate().length()
+    }
+
     pub fn sun(&self, gpu: &GpuApp) -> Result<Sun, String> {
         let node = gpu.scene().get(gpu.sun_node()).map_err(|e| e.to_string())?;
         let NodeKind::Light(Light::Directional { target, .. }) = &node.kind else {
             return Err("expected the directional sun".into());
         };
+        // At a long orbit the eye's high-resolution map can extend
+        // outside the main one. Keep potential casters for both maps.
+        // Each light then tests the individual mesh spheres itself.
+        let extent = node
+            .shadow
+            .extent
+            .max(self.eye.distance(*target) + shade::REACH);
         Ok(Sun::new(
             self.frustum.planes.map(|p| (p.normal, p.constant)),
             node.position,
             *target,
             node.up,
-            node.shadow.extent,
+            extent,
         ))
     }
 
@@ -72,7 +88,7 @@ const FIRST: i32 = -1000;
 pub(super) struct Surface {
     pub node: Object3D,
     bounds: Box3,
-    strips: Vec<Box3>,
+    strips: Hierarchy,
     count: usize,
 }
 
@@ -90,9 +106,7 @@ impl Surface {
     }
 
     pub fn canopy(node: Object3D, geometry: &BufferGeometry) -> Self {
-        // canopy.wgsl caps leverage at 1.25, gust at 1.13 and flutter
-        // at .175. The bend uniform approaches .76 at extreme winds.
-        Self::padded(node, geometry, Vector3::new(1.5, 0.33, 1.5), None)
+        Self::padded(node, geometry, tree_cover::SWAY, None)
     }
 
     pub fn water(node: Object3D, geometry: &BufferGeometry, waves: f64) -> Self {
@@ -184,15 +198,23 @@ impl Surface {
                 b.max += margin;
                 bounds.expand_by_point(b.min);
                 bounds.expand_by_point(b.max);
-                b
+                Bounds {
+                    min: b.min.to_array(),
+                    max: b.max.to_array(),
+                }
             })
             .collect();
         Self {
             node,
             bounds,
-            strips,
+            strips: Hierarchy::new(strips),
             count: indices.len(),
         }
+    }
+
+    fn order(&self, eye: Vector3, root: Vector3) -> i32 {
+        let (min, max) = (root + self.bounds.min, root + self.bounds.max);
+        FIRST + eye.distance(eye.clamp(min, max)) as i32
     }
 
     /// Draw it before what it hides, and what is close first. The GPU skips what
@@ -207,12 +229,12 @@ impl Surface {
     ) -> Result<(), String> {
         let (min, max) = (root + self.bounds.min, root + self.bounds.max);
         let open = holes.reach((min + max) * 0.5, (max - min).length() * 0.5);
-        let far = holes.eye.distance(holes.eye.clamp(min, max));
+        let order = self.order(holes.eye, root);
         let node = gpu
             .scene_mut()
             .get_mut(self.node)
             .map_err(|e| e.to_string())?;
-        node.render_order = FIRST + far as i32;
+        node.render_order = order;
         if let NodeKind::Mesh(mesh) = &mut node.kind {
             mesh.materials[0] = Arc::clone(looks[usize::from(open)]);
         }
@@ -245,12 +267,56 @@ impl Surface {
     }
 
     pub fn shadow(&self, gpu: &mut GpuApp, sun: &Sun, root: Vector3) -> Result<(), String> {
-        let reaches = |b: &Box3| sun.reaches_view(root + b.min, root + b.max);
-        let casts = reaches(&self.bounds) && self.strips.iter().any(reaches);
+        let casts = self.strips.intersects(|b| {
+            sun.reaches_view(
+                root + Vector3::from_array(b.min),
+                root + Vector3::from_array(b.max),
+            )
+        });
         gpu.scene_mut()
             .get_mut(self.node)
             .map_err(|e| e.to_string())?
             .cast_shadow = casts;
+        Ok(())
+    }
+
+    /// The camera respects the node range in addition to the geometry
+    /// range. The shadow passes use the geometry range alone. Trim both
+    /// maps to the smallest run covering all possible casters and every
+    /// camera strip, without extra draws or an index buffer upload.
+    pub fn canopy_shadow(&self, gpu: &mut GpuApp, sun: &Sun, root: Vector3) -> Result<(), String> {
+        let casters = self.strips.span(|b| {
+            sun.reaches_view(
+                root + Vector3::from_array(b.min),
+                root + Vector3::from_array(b.max),
+            )
+        });
+        let draw = gpu
+            .scene_mut()
+            .get_mut(self.node)
+            .map_err(|e| e.to_string())?;
+        draw.cast_shadow = !casters.is_empty();
+        let camera = draw.draw_range.unwrap_or_default();
+        let visible = camera.start
+            ..self
+                .count
+                .min(camera.start + camera.count.unwrap_or(self.count));
+        let lit = casters.start * STRIP..self.count.min(casters.end * STRIP);
+        let span = shadow::submission(visible, lit);
+        if span.is_empty() {
+            // Neither pass will touch this geometry. Moving its Arc while
+            // it is offscreen would orphan its GPU buffers in the cache.
+            return Ok(());
+        }
+        if let NodeKind::Mesh(mesh) = &mut draw.kind {
+            let range = DrawRange {
+                start: span.start,
+                count: Some(span.len()),
+            };
+            if mesh.geometry.draw_range != range {
+                Arc::make_mut(&mut mesh.geometry).draw_range = range;
+            }
+        }
         Ok(())
     }
 
@@ -271,20 +337,17 @@ impl Surface {
     }
 
     fn select(&self, gpu: &mut GpuApp, visible: impl Fn(&Box3) -> bool) -> Result<(), String> {
-        let mut range = DrawRange {
-            start: 0,
-            count: Some(0),
+        let span = self.strips.span(|b| {
+            visible(&Box3 {
+                min: Vector3::from_array(b.min),
+                max: Vector3::from_array(b.max),
+            })
+        });
+        let start = span.start * STRIP;
+        let range = DrawRange {
+            start,
+            count: Some(self.count.min(span.end * STRIP) - start),
         };
-        if !self.strips.is_empty() && visible(&self.bounds) {
-            if let Some(first) = self.strips.iter().position(&visible) {
-                let last = self.strips[first + 1..]
-                    .iter()
-                    .rposition(visible)
-                    .map_or(first, |i| i + first + 1);
-                range.start = first * STRIP;
-                range.count = Some(self.count.min((last + 1) * STRIP) - range.start);
-            }
-        }
         gpu.scene_mut()
             .get_mut(self.node)
             .map_err(|e| e.to_string())?

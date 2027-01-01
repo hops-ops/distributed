@@ -76,6 +76,39 @@ async function audioRunning(page, contexts) {
 	assert.equal(await page.locator('#habitat-audio-status').textContent(), '');
 }
 
+test('graphics quality applies in place, survives a new visit and yields to a shared link', { timeout: 180_000 }, async () => {
+	const h = await startBrowserPit();
+	try {
+		const { page, errors } = await openPit(h, 'webgpu', 'Graphics', 'pit.2.-7',
+			{ world: 'habitats', controls: '1' }, p => p.setDefaultTimeout(90_000), { viewport: { width: 864, height: 540 } });
+		const picker = panel(page).getByRole('combobox', { name: 'Graphics quality' });
+		const ready = () => page.waitForFunction(() => window.mobpit?.pit?.arrival.snapshot()?.status === 'playable');
+		await ready();
+		assert.equal(await picker.inputValue(), 'auto');
+		const original = new URL(page.url());
+		const renderer = await page.evaluateHandle(() => window.mobpit.renderer);
+		for (const [choice, tier] of [['low', 0], ['medium', 1], ['high', 2], ['ultra', 3], ['auto', null], ['low', 0]]) {
+			await picker.selectOption(choice);
+			if (tier !== null) await page.waitForFunction(t => window.mobpit.renderer.filmStats()[0] === t, tier);
+			assert.ok(await page.evaluate(r => r === window.mobpit.renderer, renderer));
+			const expected = new URL(original);
+			expected.searchParams.set('quality', choice);
+			assert.equal(page.url(), expected.href);
+		}
+		await page.goto(original.href);
+		await ready();
+		assert.equal(await picker.inputValue(), 'low');
+		assert.equal(await page.evaluate(() => window.mobpit.renderer.filmStats()[0]), 0);
+		original.searchParams.set('quality', 'medium');
+		await page.goto(original.href);
+		await ready();
+		assert.equal(await picker.inputValue(), 'medium');
+		assert.deepEqual(errors, []);
+	} finally {
+		await h.stop();
+	}
+});
+
 test('world panel controls the real renderer and restores the last successful material', { timeout: 120_000 }, async () => {
 	const h = await startBrowserPit();
 	try {

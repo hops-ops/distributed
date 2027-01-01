@@ -268,6 +268,7 @@ pub const GLASS_MATERIAL: &str = concat!(
     include_str!("render/flight/lighting.wgsl"),
     include_str!("render/flight/metal.wgsl"),
     include_str!("render/flight/finish.wgsl"),
+    include_str!("render/flight/flex.wgsl"),
     include_str!("render/flight/glazing.wgsl"),
     include_str!("render/flight/motion.wgsl"),
     include_str!("render/flight/optics.wgsl")
@@ -279,10 +280,17 @@ pub const AIRCRAFT_MATERIAL: &str = concat!(
     include_str!("render/flight/instruments.wgsl"),
     include_str!("render/flight/lighting.wgsl"),
     include_str!("render/flight/finish.wgsl"),
+    include_str!("render/flight/flex.wgsl"),
     include_str!("render/flight/glazing.wgsl"),
     include_str!("render/flight/motion.wgsl"),
     include_str!("render/flight/metal.wgsl"),
     include_str!("render/flight/paint.wgsl")
+);
+
+#[cfg(any(target_arch = "wasm32", test))]
+pub const AIRCRAFT_MOTION: &str = concat!(
+    include_str!("render/flight/flex.wgsl"),
+    include_str!("render/flight/temporal.wgsl")
 );
 
 #[cfg(test)]
@@ -355,8 +363,23 @@ var<private> vertex_instance_index:u32;
             include_str!("render/flight/canopy.wgsl")
         )
         .replace("@group(1)", "@group(0)");
+        // The shutter samples original MSAA depth or the single-sample
+        // depth of a native or upscaled temporal scene.
+        let shutter = include_str!("render/flight/shutter.wgsl");
+        let temporal = shutter.replace("texture_depth_multisampled_2d", "texture_depth_2d");
+        assert_ne!(shutter, temporal);
+        // Use the actual bindings of the shared motion pass. The same
+        // blade table is an array of vec4s in paint and u32s in motion.
+        let motion = [
+            include_str!("../../../../distributed_game_three/src/gpu/temporal.wgsl"),
+            include_str!("../../../../distributed_game_three/src/gpu/temporal/objects.wgsl"),
+            AIRCRAFT_MOTION,
+        ]
+        .join("\n");
         for source in [
-            include_str!("render/flight/shutter.wgsl"),
+            shutter,
+            &temporal,
+            &motion,
             include_str!("render/flight/sheet.wgsl"),
             include_str!("render/flight/vapor.wgsl"),
             include_str!("render/flight/scatter.wgsl"),
@@ -403,7 +426,7 @@ var<private> vertex_instance_index:u32;
         for kind in [Kind::Helicopter, Kind::Plane] {
             let frame = Airframe::build(kind);
             let mut triangles = 0;
-            for (_, surface) in &frame.sections {
+            for (part, surface) in &frame.sections {
                 validate(surface);
                 // Interpolating between material ids can turn a panel
                 // edge into a lens or an unrelated cockpit instrument.
@@ -413,6 +436,37 @@ var<private> vertex_instance_index:u32;
                         paint(a) == paint(b) && paint(a) == paint(c),
                         "{kind:?} mixes finishes"
                     );
+                }
+                // Aircraft::save_motion updates only these opaque paint
+                // sections. Catch new moving vertices assigned elsewhere.
+                if !matches!(
+                    part,
+                    Part::Glass | Part::DoorGlass | Part::Disc | Part::TailDisc
+                ) {
+                    for (p, uv) in surface
+                        .points
+                        .as_chunks::<3>()
+                        .0
+                        .iter()
+                        .zip(surface.uv.as_chunks::<2>().0)
+                    {
+                        if kind == Kind::Helicopter && uv[1] > 0. {
+                            assert_eq!(*part, Part::Hull);
+                            assert!(uv[1].fract() == 0. && (1.0..=25.).contains(&uv[1]));
+                        }
+                        if kind == Kind::Plane && p[2].abs() > 2.1 && p[1] > 2.02 {
+                            assert!(
+                                matches!(
+                                    part,
+                                    Part::Hull
+                                        | Part::Flaps
+                                        | Part::PortAileron
+                                        | Part::StarboardAileron
+                                ),
+                                "{part:?}"
+                            );
+                        }
+                    }
                 }
                 triangles += surface.indices.len() / 3;
             }
@@ -521,6 +575,29 @@ var<private> vertex_instance_index:u32;
         let mut data = scenery::survey(DEFAULT_SEED);
         assert_eq!(data.posts.len(), scenery::CHART_SAMPLES);
         assert!((1..scenery::PATCHES).contains(&data.patches.len()));
+        for (&patch, bounds) in data.patches.iter().zip(data.patch_bounds()) {
+            let (x, y) = ((patch & 65535) as usize, (patch >> 16) as usize);
+            for row in y..=y + 8 {
+                for col in x..=x + 8 {
+                    let position = [
+                        easting(col as i32 - WEST),
+                        data.posts[row * scenery::WIDTH + col],
+                        -axis(row as i32 - COAST),
+                    ];
+                    for (k, v) in position.into_iter().enumerate() {
+                        assert!((bounds.min[k]..=bounds.max[k]).contains(&f64::from(v)));
+                    }
+                }
+            }
+        }
+        for (tree, bounds) in data.trees.iter().zip(data.tree_bounds()) {
+            let [x, y, z, h] = tree.map(f64::from);
+            for (k, p) in [(0, x), (2, z)] {
+                let spread = (0.247 * 1.654 + 0.056) * h;
+                assert!(p - spread > bounds.min[k] && p + spread < bounds.max[k]);
+            }
+            assert!(y - 0.022 * h > bounds.min[1] && y + h < bounds.max[1]);
+        }
         let mut pages = std::collections::HashSet::new();
         for &[x, _, z, _] in &data.trees {
             for dx in [-5, 26] {

@@ -82,7 +82,7 @@ pub(crate) fn light([lo, hi]: [V3; 2], shines: &[Lamp]) -> Vec<[f32; 4]> {
     grids
         .into_iter()
         .flatten()
-        // What falls out of its windows is in `climate.lamps`.
+        // What falls out of its windows is in the local light grid.
         .chain(std::iter::repeat_n([0.; 4], GLOW * GLOW / 4))
         .chain(walls)
         .chain(std::iter::repeat_n([OPEN; 4], ALL / 2))

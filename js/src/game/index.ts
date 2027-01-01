@@ -195,3 +195,7 @@ export {
 	PersistentPureCache, contentHash, openPureCacheStore, pureCacheKey, pureCacheSlot,
 	type PersistentPureCacheOptions, type PureCacheStats, type PureCacheRecord, type PureCacheStore
 } from './preparation.js';
+export {
+	mountWithGpuTiming, profileGpuPasses, type GpuPassProfiler, type GpuFrameSample, type GpuPassSample
+} from './gpu-profile.js';
+export type { GpuResourceStats } from './gpu-resources.js';

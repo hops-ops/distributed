@@ -62,7 +62,9 @@ pub async fn prepare_expanded_avatars(mut data: Vec<u8>) -> Result<AvatarLibrary
     drop(lyra);
     data.truncate(split);
     data.shrink_to_fit();
-    pause().await?;
+    if web_sys::window().is_some() {
+        pause().await?;
+    }
     let a = validate(import_animated_decoded(&kael, &[data], &textures[..cut]).map_err(error)?)?;
     Ok(AvatarLibrary(Rc::new(Models([a, b]))))
 }
@@ -118,7 +120,12 @@ async fn expand(mut bytes: &[u8]) -> Result<Vec<u8>, JsValue> {
 }
 
 async fn decode(maps: Vec<&[u8]>) -> Result<Vec<Texture>, JsValue> {
-    let window = web_sys::window().ok_or("missing browser window")?;
+    // The replay worker can use the same compressed wardrobe and browser
+    // bitmap decoder as the live game, without fetching the two raw GLBs.
+    let window = web_sys::window();
+    let worker = js_sys::global()
+        .dyn_into::<web_sys::WorkerGlobalScope>()
+        .ok();
     let options = ImageBitmapOptions::new();
     options.set_color_space_conversion(ColorSpaceConversion::None);
     options.set_premultiply_alpha(PremultiplyAlpha::None);
@@ -135,8 +142,14 @@ async fn decode(maps: Vec<&[u8]>) -> Result<Vec<Texture>, JsValue> {
         indices.push(unique.len());
         unique.push(image);
         let blob = Blob::new_with_u8_array_sequence(&Array::of1(&Uint8Array::from(image)))?;
-        let promise =
-            window.create_image_bitmap_with_blob_and_image_bitmap_options(&blob, &options)?;
+        let promise = if let Some(window) = &window {
+            window.create_image_bitmap_with_blob_and_image_bitmap_options(&blob, &options)?
+        } else {
+            worker
+                .as_ref()
+                .ok_or("missing bitmap decoder")?
+                .create_image_bitmap_with_blob_and_image_bitmap_options(&blob, &options)?
+        };
         promises.push(&promise);
     }
     let decoded = Array::from(&JsFuture::from(Promise::all(&promises)).await?);

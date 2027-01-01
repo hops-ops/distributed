@@ -14,6 +14,11 @@
  */
 import { GameplayTelemetry, performanceText } from './telemetry.ts';
 import { DrivePacing, RideTimings } from './frame-pacing.ts';
+import { mountWithGpuTiming } from '@hops-ops/distributed/game';
+import { applyStyle, denoiseOverride, initialTier, liveDenoising, liveRenderStyle, qualityLevels, QualitySamples } from './render-quality.ts';
+import { inspectRenderer, type InstrumentedView } from './render-inspector.ts';
+import { viewSoil } from './render-recording.ts';
+import './render-inspector.css';
 import { FramePacing, InputPacer, softwareAdapter, type EntityFields, type FieldValue, type RenderedEntity } from '@hops-ops/distributed/game';
 
 import { guestCityTravel } from './coppercross.ts';
@@ -76,7 +81,7 @@ import { rendererScript, rendererWasm, type RendererBindings } from './renderer-
 import { Hud } from '../shared/hud.ts';
 import { Trauma, easeOutCubic } from '../shared/feel.ts';
 import { createMobPitPanels, div } from './panels.ts';
-import { arrivalBearing, BIOME_LIGHT, roomSkyAt } from './presentation.ts';
+import { arrivalBearing, BIOME_LIGHT, needsActor, roomSkyAt } from './presentation.ts';
 import { carrySky, weatherPhases } from './sky-settings.ts';
 import { wildlife, type FaunaView } from './wildlife.ts';
 import { activeGamepad, cameraRelative, InputSampler, PAD, rightStick, toAxis } from '../shared/input.ts';
@@ -99,7 +104,10 @@ const STICK_YAW = 2.6;
 const STICK_PITCH = 1.6;
 const CLICK_SLOP_PX = 5;
 
-type PitView = HabitatRenderer & PiecesView & EarthView & FaunaView & {
+type PitView = HabitatRenderer & PiecesView & EarthView & FaunaView & InstrumentedView & {
+	setGeometryBudget?(tier: number): void;
+	setLightBudget?(count: number): void;
+	setLightMode?(mode: number): void;
 	streetStep?(state: Float64Array, input: Float64Array, seed: number, x: number, y: number, previous: number): Float64Array;
 	setRange(tick: number, fallen: number): void;
 	setFirearm(json: string): void;
@@ -128,6 +136,8 @@ type PitView = HabitatRenderer & PiecesView & EarthView & FaunaView & {
 	setFramePixels(pixels: number): void;
 	setDetailShadows(enabled: boolean): void;
 	setDenoising(mode: number): void;
+	temporalStats(): Uint32Array;
+	setMotionDebug(enabled: boolean): void;
 	spareShaders(): void;
 	prepareMore(): void;
 	setCompanionBuilder?(build: ReturnType<typeof companionBuilder>): void;
@@ -172,11 +182,20 @@ type RendererGlue = AvatarBindings & FlightGlue & RendererBindings & {
 	carveGuardians?(): GuardianMeshes;
 	PitRenderer: {
 		mount(canvas: HTMLCanvasElement, habitats: boolean, practice?: number, airfield?: boolean,
-			guardians?: Promise<GuardianMeshes | undefined>, software?: () => boolean): Promise<PitView>;
+			guardians?: Promise<GuardianMeshes | undefined>, software?: () => boolean,
+			temporal?: string, quality?: string, inspect?: boolean): Promise<PitView>;
 	};
 };
 
 const params = new URLSearchParams(location.search);
+const profileGpu = params.get('profile') === 'gpu';
+const QUALITY_KEY = 'mobpit.graphics.quality';
+function savedQuality() {
+	try { return localStorage.getItem(QUALITY_KEY); } catch { return null; }
+}
+let style = liveRenderStyle(params, savedQuality());
+const capture = params.get('record') === '1';
+let inspector: ReturnType<typeof inspectRenderer> | undefined;
 const forcedZone = host?.zone ?? trainingZone(params) ?? params.get('zone') ?? undefined;
 const airfield = forcedZone === AIRFIELD_ZONE;
 const practiceIndex = { field: 0, yard: 1, range: 2 }[destination(forcedZone)];
@@ -237,6 +256,8 @@ let animationFrame = 0;
 let stopped = false;
 
 function releaseRenderer(): void {
+	inspector?.dispose();
+	inspector = undefined;
 	// A lost device or a partially initialized renderer may reject disposal.
 	try {
 		activeView?.free();
@@ -359,14 +380,6 @@ function rendererAction(action: () => void): void {
 
 const num = (value: FieldValue | undefined): number => (typeof value === 'number' ? value : 0);
 
-function visible(view: PitView, x: number, up: number, y: number, radius: number): boolean {
-	if (view.visible) return view.visible(x, up, y, radius);
-	// A cached renderer can predate the combined test. Stay on WebGPU while
-	// the static files roll over and use its point projection instead.
-	const projects = (a: number, b: number) => view.project(a, up, b).length === 2;
-	return projects(x, y) || projects(x + radius, y) || projects(x - radius, y) || projects(x, y + radius) || projects(x, y - radius);
-}
-
 async function prepareGuardians(bindings: WorkerModule): Promise<GuardianMeshes | undefined> {
 	try {
 		// A worker can start and never answer. Bound only this job so a
@@ -403,24 +416,35 @@ async function loadRenderer() {
 		const terrain = bindings && prepareTerrain(bindings, inputEvents.signal);
 		const start = parseRoom(forcedZone ?? DEFAULT_ZONE);
 		if (start) terrain?.prime({ seed: PIT_WORLD.defaultSeed, x: start[0], y: start[1] });
+		const soil = capture && glue.pitStepEarth ? viewSoil(glue) : undefined;
 		// Only the bundle has photographed skins. The single GLBs are classic.
 		const prepare = params.get('skin') === 'classic' ? undefined : avatarPreparation(glue, gluePath, inputEvents.signal);
 		const loader = () => avatarLoader(inputEvents.signal, () => activeView, prepare, cover.progress);
 		let library = deferAvatars ? undefined : loader();
-		const loadAvatars = (view: PitView) => (library ??= loader())(view);
+		const loadAvatars = async (view: PitView) => {
+			const installed = await (library ??= loader())(view);
+			if (installed) inspector?.recording?.wardrobe();
+			return installed;
+		};
 		const mount = async () => {
 			// Read the device the renderer actually acquired. This also runs
 			// on remount, which may pick a different adapter after device loss.
-			const view = await glue.PitRenderer.mount(canvas as HTMLCanvasElement, habitats, practiceIndex, airfield,
+			const compact = () => softwareAdapter(canvas.getContext('webgpu')?.getConfiguration?.()?.device);
+			const open = () => glue.PitRenderer.mount(canvas as HTMLCanvasElement, habitats, practiceIndex, airfield,
 				habitats && bindings && glue.carveGuardians ? prepareGuardians(bindings) : undefined,
-				() => softwareAdapter(canvas.getContext('webgpu')?.getConfiguration?.()?.device));
+				compact, style.temporal, style.quality, style.inspect !== 0);
+			const view = await (profileGpu ? mountWithGpuTiming(open) : open());
+			if (profileGpu || capture) inspector = inspectRenderer(view, canvas,
+				{ habitats, practice: practiceIndex, airfield, style, compact: compact() }, profileGpu, capture);
+			if (inspector?.recording) soil?.seed(inspector.recording.earth, inspector.recording.water);
+			applyStyle(view, style);
 			if (bindings && typeof Worker !== 'undefined') {
 				view.setCompanionBuilder?.(companionBuilder(bindings, inputEvents.signal));
 			}
 			return view;
 		};
 		const view = await mount();
-		return { step: glue.pitStepFields, view, glue, loadAvatars, terrain, mount };
+		return { step: glue.pitStepFields, view, glue, loadAvatars, terrain, mount, soil };
 	} catch (error) {
 		// Mount may have configured a device before a later initialization failed.
 		try {
@@ -663,7 +687,7 @@ void loadRenderer()
 	})
 	.catch(recover);
 
-function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Awaited<ReturnType<typeof loadRenderer>>): void {
+function start({ step, view: initial, glue, loadAvatars, terrain, mount, soil }: Awaited<ReturnType<typeof loadRenderer>>): void {
 	let view = initial;
 	if (airfield) cover.joining('Joining the airfield');
 	let remounting: { camera: number[]; effects: number[] } | undefined;
@@ -704,8 +728,21 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 	let reports: Float64Array = new Float64Array();
 	let predictionClient: MobPitClient | undefined;
 	const ground = earthUpdates(
-		{ module: glue, send: ({ seed, x, y, cuts }) => glue.pitStepEarth?.(seed, x, y, cuts) ?? true,
-			water: ({ seed, x, y, pools }) => glue.pitStepPools?.(seed, x, y, pools) ?? true },
+		{
+			module: glue,
+			send({ seed, x, y, cuts }) {
+				if (!soil) return glue.pitStepEarth?.(seed, x, y, cuts) ?? true;
+				if (!soil.send(seed, x, y, cuts)) return false;
+				inspector?.recording?.earth(seed, x, y, cuts);
+				return true;
+			},
+			water({ seed, x, y, pools }) {
+				if (!soil) return glue.pitStepPools?.(seed, x, y, pools) ?? true;
+				if (!soil.water(seed, x, y, pools)) return false;
+				inspector?.recording?.water(seed, x, y, pools);
+				return true;
+			}
+		},
 		{ module: PURES_WASM_URL, send: report => !!predictionClient?.pures.loaded() && predictionClient.pures.tellEarth(report),
 			water: report => !!predictionClient?.pures.loaded() && predictionClient.pures.tellPools(report) }
 	);
@@ -753,6 +790,15 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 			const previous = num(state.roadPreview);
 			const edge = motion[13] && Math.max(Math.abs(motion[0]!), Math.abs(motion[1]!)) > ROOM_SIZE / 2;
 			if ((previous || edge) && !remounting && view.streetStep) {
+				// Restore this client's watched survey too. Reconciliation can
+				// precede delta delivery, and views may share the Wasm cache.
+				// Only Rust decides whether the vehicle actually crosses.
+				const dx = previous ? (Math.abs(previous) === 1 ? previous : 0)
+					: Math.abs(motion[0]!) > ROOM_SIZE / 2 ? Math.sign(motion[0]!) : 0;
+				const dy = previous ? (Math.abs(previous) === 2 ? Math.sign(previous) : 0)
+					: Math.abs(motion[1]!) > ROOM_SIZE / 2 ? Math.sign(motion[1]!) : 0;
+				if (dx) ground.sync(predictionClient.client.zone(roomZone(x + dx, y)), hello.seed);
+				if (dy) ground.sync(predictionClient.client.zone(roomZone(x, y + dy)), hello.seed);
 				const next = view.streetStep(motion, packedInput, hello.seed, x, y, previous);
 				return { ...unpackStep(next), roadPreview: next[15] ?? 0 };
 			}
@@ -1324,17 +1370,70 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 
 	let last = performance.now();
 	const rideTimings = new RideTimings();
+	let adaptive = style.quality === 'auto' ? new QualitySamples() : undefined;
+	let shadowTier = initialTier(style, softwareAdapter(activeDevice)) ?? 2;
 	const completed = (at: number, elapsed: number) => {
 		rideTimings.completed(at, elapsed);
 		telemetry.completed(at, elapsed);
+		adaptive?.complete(at, elapsed);
 	};
 	document.addEventListener('visibilitychange', () => {
 		rideTimings.pause();
+		adaptive?.reset();
 		telemetry.reset();
 	}, { signal });
 	const shadowMode = params.get('shadows');
-	const denoise = params.get('denoise');
-	let detailShadows = true;
+	const requested = params.get('denoise');
+	const denoise = requested && ['on', 'raw', 'off'].includes(requested) ? denoiseOverride(requested) : undefined;
+	let screenTier = shadowTier;
+	let rayMode = 0;
+	let detailShadows = shadowTier >= 2;
+	const graphics = document.createElement('label');
+	graphics.className = 'pit-graphics';
+	graphics.textContent = 'Graphics quality';
+	const quality = document.createElement('select');
+	quality.name = 'quality';
+	if (style.quality === 'legacy') {
+		const legacy = new Option('Legacy', 'legacy');
+		legacy.disabled = true;
+		quality.add(legacy);
+	}
+	for (const level of qualityLevels) quality.add(new Option(level[0].toUpperCase() + level.slice(1), level));
+	quality.value = style.quality;
+	// Keep the world editor from reapplying daylight and weather or pinning
+	// them in the URL when only a rendering preference changed.
+	quality.oninput = event => event.stopPropagation();
+	quality.onchange = event => {
+		event.stopPropagation();
+		const level = qualityLevels.find(value => value === quality.value);
+		if (!level || remounting || stopped || !view.setQuality) {
+			quality.value = style.quality;
+			return;
+		}
+		const url = new URL(location.href);
+		url.searchParams.set('quality', level);
+		if (style.quality === 'legacy') {
+			// This diagnostic mount has no photographic resources.
+			location.replace(url);
+			return;
+		}
+		// Keep the capture's initial style immutable. setQuality records the
+		// transition at the next submitted frame, just like automatic changes.
+		const next = { ...style, quality: level };
+		const tier = initialTier(next, softwareAdapter(activeDevice))!;
+		view.setQuality(tier);
+		style = next;
+		adaptive = level === 'auto' ? new QualitySamples() : undefined;
+		screenTier = shadowTier = tier;
+		detailShadows = tier >= 2;
+		params.set('quality', level);
+		history.replaceState(history.state, '', url);
+		try { localStorage.setItem(QUALITY_KEY, level); } catch { /* Session only. */ }
+		quality.blur();
+	};
+	graphics.append(quality);
+	if (field) field.addSetting(graphics);
+	else hud.root.append(graphics);
 	let nextReport = 0;
 	const floating = params.get('perf') === '1';
 	const meter = document.createElement('div');
@@ -1392,23 +1491,39 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 		const loading = joining?.kind === 'initial' && joining.status === 'pending';
 		const compiling = loading && joining.readyAt.player !== undefined && !complete(activeDevice);
 		const playing = !document.hidden && !loading && !covered && !studio && !closingPreview;
-		if (!playing) telemetry.reset();
+		if (!playing) {
+			telemetry.reset();
+			adaptive?.reset();
+		}
 		const hold = waitingForAvatars || incomplete || studio || closingPreview || (covered && now - last < 100) ||
 			(compiling && now - last < 64);
 		if (hold || !pacing.canRender(activeDevice)) {
-			if (playing && !hold) telemetry.defer();
+			if (playing && !hold) { telemetry.defer(); adaptive?.defer(); }
 			const owner = pit.me();
 			if (owner) companions.show(playerFields(owner), view.view() === 'first', pit.training());
 			return;
 		}
-		if ((habitats || airfield || (training && software)) && pixels !== pacing.pixels) {
+		if ((habitats || airfield || software) && pixels !== pacing.pixels) {
 			pixels = pacing.pixels;
 			view.setFramePixels(pixels);
-			if (habitats) {
-				detailShadows = shadowMode === 'full' || (shadowMode !== 'wide' && !software && !pacing.constrained);
-				view.setDetailShadows(detailShadows);
-				const filter = denoise === 'on' || (denoise !== 'off' && !software && !pacing.constrained);
-				view.setDenoising(denoise === 'raw' ? 2 : filter ? 1 : 0);
+		}
+		const change = playing ? adaptive?.apply(view, inspector?.gpu) : undefined;
+		if (change) {
+			shadowTier = change[2];
+			screenTier = change[3];
+			inspector?.recording?.budgets(change);
+		}
+		if (habitats) {
+			const mode = liveDenoising(denoise, screenTier, software, pacing.constrained);
+			if (rayMode !== mode) {
+				rayMode = mode;
+				view.setDenoising(mode);
+			}
+			const allow = shadowMode === 'full' || (shadowMode !== 'wide' && shadowTier >= 2 &&
+				!software && (style.quality !== 'auto' && style.quality !== 'legacy' || !pacing.constrained));
+			if (change || allow !== detailShadows) {
+				detailShadows = allow;
+				view.setDetailShadows(allow);
 			}
 		}
 		arms.perf.begin(performance.now());
@@ -1568,11 +1683,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 			// Footsteps, grenade anchors and assist need the replicated bodies
 			// even when a player turns the camera away.
 			audible.push(displayed);
-			const x = displayed.rx * ROOM_SIZE + displayed.x;
-			const y = displayed.ry * ROOM_SIZE + displayed.y;
-			// Test several points around the body so it remains visible at the viewport edge.
-			const radius = row.kind === 'mob' ? (row.teleRadius ?? 3) : 3;
-			if (!airfield && cullOn && !mine && !visible(view, x, displayed.z + 1, y, radius)) {
+			if (!airfield && cullOn && !mine && !needsActor(view, displayed)) {
 				culled += 1;
 				continue;
 			}
@@ -1705,6 +1816,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 			greetingOrbit = Array.from(view.cameraState());
 		}
 		if (me) me.pet_view = greetingOrbit ?? undefined;
+		if (me) terrain?.forecast(me, ROOM_SIZE);
 		// The exponential follow uses the same elapsed time as the player.
 		// Capping it like a physics step leaves the camera behind after a hitch.
 		if (me !== undefined) view.setFollow(me.rx * ROOM_SIZE + me.x,
@@ -1816,7 +1928,10 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 			);
 		}
 		const arrival = pit.arrival.snapshot();
-		view.render(dt * 1000);
+		if (inspector?.recording) {
+			inspector.recording.content(pit.content().version);
+			inspector.recording.submit(dt * 1000, () => view.render(dt * 1000));
+		} else view.render(dt * 1000);
 		const submitted = performance.now();
 		arms.perf.armed = arms.active;
 		if (arms.active && view.firearmFlash()) arms.perf.drawn();
@@ -1829,6 +1944,9 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 		}
 		if (playing) telemetry.submit(submitted, submitted - started, client.pendingInputCount,
 			client.waitingInputs, client.authority?.connection.clock);
+		if (adaptive && playing && activeDevice && complete(activeDevice)) {
+			adaptive.submit(submitted, submitted - started);
+		}
 		const queued = pacing.submitted(submitted, completed, !loading && !covered);
 		if ((debug || floating) && playing && submitted >= nextReport) {
 			nextReport = submitted + 1000;
@@ -2004,7 +2122,11 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 	let inputTimer = 0;
 	signal.addEventListener('abort', () => clearTimeout(inputTimer), { once: true });
 	const frame = (now: number): void => {
-		rendererAction(() => drawFrame(now));
+		rendererAction(() => {
+			const profiler = inspector?.gpu;
+			if (profiler) profiler.capture(() => drawFrame(now), () => complete(activeDevice));
+			else drawFrame(now);
+		});
 		if (stopped) return;
 		const studio = character.usingAdapter() && softwareAdapter(activeDevice);
 		if (!remounting && !document.hidden && (pacing.softwareBusy || studio)) {
@@ -2023,6 +2145,8 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 		rooms: panels.rooms,
 		boards: panels.boards,
 		get renderer() { return activeView; },
+		graphics: () => inspector?.stats(),
+		recording: () => inspector?.recording?.snapshot(),
 		firearms: arms.diagnostics,
 		firearmTiming(reset = false) {
 			const sample = arms.perf.snapshot();
@@ -2057,6 +2181,10 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 				if (!field) view.setReducedMotion(reduceMotion.matches);
 				observeRenderer();
 				telemetry.reset();
+				adaptive?.reset();
+				screenTier = shadowTier = initialTier(style, softwareAdapter(activeDevice)) ?? 2;
+				rayMode = 0;
+				detailShadows = shadowTier >= 2;
 				pacing = new FramePacing();
 				pixels = 0;
 				watchSoftwareInput();

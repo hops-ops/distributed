@@ -13,6 +13,7 @@ mod facade;
 pub(crate) mod far;
 mod fittings;
 pub(crate) mod fixtures;
+pub(crate) mod probes;
 mod signs;
 mod street;
 mod works;
@@ -24,6 +25,24 @@ use facade::Style;
 pub(crate) use street::lights;
 use works::{of, Of};
 pub(crate) use works::{Lamp, Works};
+
+/// A probe can be above the highest surviving ceiling even when its
+/// horizontal position is inside a shop. Use actual deck heights, including
+/// the Hall's gallery, independently of the player's current storey.
+pub(crate) fn covered_at(
+    buildings: &[Building],
+    damage: &Damage,
+    [east, north, height]: [f32; 3],
+) -> bool {
+    buildings.iter().any(|&b| {
+        let [x, y] = b.local(east, north);
+        x.abs() < b.width
+            && y.abs() < b.depth
+            && (0..=b.floors)
+                .rev()
+                .any(|level| height < b.floor(level + 1) && b.covered(damage, level))
+    })
+}
 
 #[derive(Clone, Default)]
 pub(crate) struct State {
@@ -332,9 +351,11 @@ pub(super) fn build(
     cuts: &game_sim::mobpit::earth::Excavation,
     mut finish: impl FnMut(Range<usize>, u8),
 ) -> Works {
-    let mut works = Works::default();
     let first = m.materials.len();
-    street::pave(m, cuts);
+    let mut works = Works {
+        paving: street::pave(m, cuts),
+        ..Works::default()
+    };
     finish(first..m.materials.len(), STREET);
     let buildings = city::buildings(ctx.seed, (ctx.x, ctx.y));
     let district = District::at(ctx.seed, (ctx.x, ctx.y));
@@ -497,10 +518,21 @@ mod tests {
             x: 20,
             y: -60,
         };
+        let (block, tags, works) = street(ctx, State::default());
+        let intact = works.paving.expect("intact street");
+        assert_eq!(intact.len(), 6);
+        let points = block.positions.as_chunks::<3>().0;
+        assert!(block.indices[intact].iter().all(|&index| {
+            let [x, y, z] = points[index as usize];
+            x.abs() == game_sim::arena::HALF
+                && z.abs() == game_sim::arena::HALF
+                && y == 0.012
+                && tags[index as usize] == STREET
+        }));
         let mut room = game_sim::mobpit::RoomMovement::new(ctx);
         assert!(room.excavate([0., 0., 0.]));
         let mut mesh = Architecture::default();
-        street::pave(&mut mesh, room.cuts());
+        assert!(street::pave(&mut mesh, room.cuts()).is_none());
         for i in 0..80 {
             for j in 0..80 {
                 let [x, y] = [i, j].map(|k| k as f32 * 0.5 - 19.75);
@@ -701,6 +733,24 @@ mod tests {
             assert_eq!(state.update(distance, false), changed);
             assert_eq!(state.detail, detail);
         }
+    }
+
+    #[test]
+    fn probe_shelter_ends_at_the_highest_surviving_deck() {
+        let lots = city::buildings(DEFAULT_SEED, (20, -60));
+        let hall = *lots.iter().find(|b| b.trade == Trade::Hall).unwrap();
+        let [x, y] = hall.center;
+        let mut damage = Damage::default();
+        let under = |damage: &Damage, z| covered_at(&lots, damage, [x, y, z]);
+        assert!(under(&damage, hall.roof() - 0.01));
+        assert!(!under(&damage, hall.roof()));
+        assert!(!under(&damage, hall.roof() + 5.));
+        for _ in 0..3 {
+            assert!(damage.strike(&lots, [x, y, hall.floor(2) - 0.08], 2));
+        }
+        assert!(!under(&damage, hall.floor(2) - 0.01));
+        assert!(!under(&damage, hall.floor(1) + 0.01));
+        assert!(under(&damage, hall.floor(1) - 0.01));
     }
 
     #[test]

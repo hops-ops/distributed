@@ -2,6 +2,7 @@
 //! Each shape and detail level shares one opaque draw across all rooms.
 use super::*;
 use distributed_game_three::three_rs_wasm::{math::Sphere, scene::Instance};
+use distributed_game_three::visibility::{screen_lod, Bounds};
 
 pub(super) enum Shape {
     Boulder,
@@ -117,10 +118,10 @@ impl Batches {
         gpu: &mut GpuApp,
         camera: &clip::View,
         rooms: &mut HashMap<(i32, i32), RoomChunk>,
-        lod: bool,
+        tier: Option<u8>,
         counts: &mut [usize; 3],
     ) -> Result<(), String> {
-        let eye = camera.eye;
+        let focal = camera.focal_pixels(gpu);
         for room in rooms.values_mut() {
             let root = gpu
                 .scene()
@@ -129,13 +130,33 @@ impl Batches {
                 .position;
             for prop in &mut room.lods {
                 let position = root + prop.local;
-                prop.level = lod_level(prop.level, eye.distance(position), lod);
-                counts[prop.level] += 1;
-                let levels = match prop.shape {
-                    Shape::Boulder => &mut self.boulders,
-                    Shape::Tree => &mut self.trees,
-                    Shape::Column => &mut self.columns,
+                // Relative sagitta for a regular 12- or 4-sided round
+                // section. For 8×8 and 4×4 spheres include latitude too,
+                // 1 - cos(pi / n) * cos(pi / (2n)), rounded upwards.
+                let (levels, radius, errors) = match prop.shape {
+                    Shape::Boulder => (&mut self.boulders, 0.5, [0.094, 0.347]),
+                    Shape::Tree => (&mut self.trees, 0.8, [0.0341, 0.293]),
+                    Shape::Column => (&mut self.columns, 0.5, [0.0341, 0.293]),
                 };
+                prop.level = tier.map_or(0, |tier| {
+                    let extent = Vector3::splat(levels[0].bounds.radius * prop.scale.max_element());
+                    let bounds = Bounds {
+                        min: (position - extent).to_array(),
+                        max: (position + extent).to_array(),
+                    };
+                    let pixels = bounds.projected_error(
+                        camera.eye.to_array(),
+                        camera.ahead.to_array(),
+                        focal,
+                        radius * prop.scale.x,
+                    );
+                    screen_lod(
+                        prop.level,
+                        &errors.map(|e| e * pixels),
+                        room_window::error_pixels(tier),
+                    )
+                });
+                counts[prop.level] += 1;
                 levels[prop.level].add(&camera.frustum, position, prop.scale);
             }
         }

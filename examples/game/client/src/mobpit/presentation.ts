@@ -52,6 +52,33 @@ export function roomSkyAt(weather: number, bossDistance: number) {
 	return { clear: sky.clear, clearM: sky.clearM * close, fadeM: sky.fadeM * close, light: sky.light * (1 - 0.2 * near), near };
 }
 
+type ActorView = {
+	visible?(x: number, up: number, y: number, radius: number): boolean;
+	project(x: number, up: number, y: number): Float64Array;
+};
+
+type Actor = {
+	kind: string; dead: boolean; drive?: number;
+	rx: number; ry: number; x: number; y: number; z: number; teleRadius?: number;
+};
+
+/** Camera culling for replicated actors. Smoke and game rules still apply. */
+export function needsActor(view: ActorView, body: Actor): boolean {
+	// Rust groups occupants into vehicles before clipping their headlights.
+	// A passenger can be the first one replicated across a room boundary.
+	const vehicle = (body.drive ?? 0) & 255;
+	if (vehicle && !body.dead && (body.kind === 'player' || body.kind === 'resident')) return true;
+	const x = body.rx * PIT_WORLD.roomSize + body.x;
+	const y = body.ry * PIT_WORLD.roomSize + body.y;
+	const up = body.z + 1;
+	const radius = body.kind === 'mob' ? (body.teleRadius ?? 3) : 3;
+	if (view.visible) return view.visible(x, up, y, radius);
+	// A cached renderer can predate the combined test. Stay on WebGPU while
+	// the static files roll over and use its point projection instead.
+	const projects = (a: number, b: number) => view.project(a, up, b).length === 2;
+	return projects(x, y) || projects(x + radius, y) || projects(x - radius, y) || projects(x, y + radius) || projects(x, y - radius);
+}
+
 /** Crop the drawn terrain to the room boundary. The simulation still uses the
  * two-metre passage samples on each side for continuous doorway movement. */
 export function visibleTerrain(t: RoomTerrain) {

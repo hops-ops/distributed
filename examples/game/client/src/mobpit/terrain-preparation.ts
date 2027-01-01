@@ -5,6 +5,7 @@ import { nextRooms } from './room-preparation.ts';
 
 const RADIUS = 2;
 const keyOf = ({ seed, x, y }: PitRoomContext) => `${seed}:${x}:${y}`;
+type Motion = { rx: number; ry: number; x: number; y: number; vx?: number; vy?: number };
 type Target = { stageTerrain?(seed: number, x: number, y: number, heights: Float32Array): boolean };
 
 function windowRooms({ seed, x, y }: PitRoomContext) {
@@ -48,7 +49,19 @@ export function prepareTerrain(bindings: WorkerModule, signal: AbortSignal) {
 	let nearby = new Map<string, Float32Array>();
 	let staged = 0;
 	let reused = 0;
+	let aheadX = 0;
+	let aheadY = 0;
 	return {
+		// Score the pending strips at dispatch, so turning around reorders
+		// work without discarding any completed grids or joining a zone.
+		forecast(row: Motion, size: number) {
+			const { rx, ry, x, y, vx = 0, vy = 0 } = row;
+			const speed = Math.hypot(vx, vy);
+			if (!Number.isFinite(speed) || !Number.isFinite(x + y) || !(size > 0)) return;
+			const seconds = speed ? Math.min(.75, .5 * size / speed) : 0;
+			aheadX = rx + (x + vx * seconds) / size;
+			aheadY = ry + (y + vy * seconds) / size;
+		},
 		prime(at = previous) {
 			if (!at) return;
 			previous = undefined;
@@ -58,6 +71,10 @@ export function prepareTerrain(bindings: WorkerModule, signal: AbortSignal) {
 		supply(view: Target, seed: number, x: number, y: number) {
 			if (previous?.seed === seed && previous.x === x && previous.y === y) return;
 			const mount = !previous;
+			if (previous?.seed !== seed || Math.abs(previous.x - x) > 1 || Math.abs(previous.y - y) > 1) {
+				aheadX = x;
+				aheadY = y;
+			}
 			previous = { seed, x, y };
 			if (!view.stageTerrain) return;
 			const active = new Map<string, Float32Array>();
@@ -81,7 +98,9 @@ export function prepareTerrain(bindings: WorkerModule, signal: AbortSignal) {
 			});
 			nearby = edge;
 			resident = active;
-			if (!pool.unavailable) pool.prepare(keyOf(previous), missing);
+			if (!pool.unavailable) pool.prepare(keyOf(previous), missing.map(({ key, job }) => ({
+				key, job, priority: () => (job.x - aheadX) ** 2 + (job.y - aheadY) ** 2
+			})));
 		},
 		stats() {
 			const stats = pool.stats;

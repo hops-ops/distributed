@@ -14,11 +14,13 @@ const DEMOS = ['mobpit', 'leaderboard'];
 // require the three-rs wasm artifact. Dev still serves mobpit/webgpu/index.html
 // from disk. Set WEBGPU=1 to include it in `vite build`.
 const webgpu = process.env.WEBGPU === '1';
-const PAGES = webgpu ? [...DEMOS, 'mobpit/webgpu', 'three-scene', 'guide', 'shaders'] : DEMOS;
+const PAGES = webgpu ? [...DEMOS, 'mobpit/webgpu', 'mobpit/replay', 'three-scene', 'guide', 'shaders'] : DEMOS;
 const server = process.env.GAME_DEMOS_SERVER ?? 'http://127.0.0.1:2567';
 
 export default defineConfig({
 	define: { 'import.meta.env.MOBPIT_WEBGPU': JSON.stringify(webgpu) },
+	// The offline viewer also works in a checkout without generated game bindings.
+	...(process.env.GAME_DEMOS_REPLAY === '1' ? { optimizeDeps: { entries: ['mobpit/replay/index.html'] } } : {}),
 	// Generates src/generated/<surface>/ (typed client + WASM) from the Rust
 	// surfaces on dev start, Rust changes and build.
 	// GAME_CODEGEN=external: something else generates them (the local hops

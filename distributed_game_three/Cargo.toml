@@ -12,6 +12,7 @@ publish = false
 path = "src/lib.rs"
 
 [dependencies]
+distributed_game_render = { path = "../distributed_game_render" }
 # Pure math, camera, scene graph, mesh and config compile on the host so
 # games can unit-test them without a GPU. The three-rs-wasm backend is
 # wasm32-only: that crate is edition 2024 / rustc 1.94+, matching
@@ -22,11 +23,15 @@ path = "src/lib.rs"
 # games in this slice build procedural meshes, not KTX2.
 three-rs-wasm = { git = "https://github.com/takahirox/three-rs-wasm", rev = "e66d38c3fa8d4dfd39464ef38f2b98a950c52f1e", default-features = false }
 wgpu = { version = "=26.0.1", default-features = false, features = ["std", "webgpu", "wgsl"] }
+bytemuck = { version = "1", features = ["derive"] }
+half = "2"
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 js-sys = "0.3"
 web-sys = { version = "0.3", features = [
     "Window",
+    "WorkerGlobalScope",
+    "OffscreenCanvas",
     "Document",
     "Element",
     "HtmlCanvasElement",
@@ -36,3 +41,6 @@ web-sys = { version = "0.3", features = [
     "AddEventListenerOptions",
 ] }
 console_error_panic_hook = "0.1"
+
+[dev-dependencies]
+naga = { version = "26", features = ["wgsl-in"] }

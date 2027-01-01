@@ -50,6 +50,7 @@ const SUNLIT: f32 = 1.6;
 pub struct Daylight {
     openings: Vec<Opening>,
     lamps: Vec<V3>,
+    hearths_lit: bool,
     /// At each place how much light there is from all around, as a part of that
     /// under the open sky, and the mean of where it comes from, for [`falls`]. The
     /// first ones lie along x. After those of the day follow those of the lamps.
@@ -77,6 +78,8 @@ pub struct Dawn {
     places: Vec<V3>,
     openings: Vec<Opening>,
     lamps: Vec<V3>,
+    /// The first lamps are standing fires. The rest are luminous glass.
+    hearths: usize,
     apart: Vec<f32>,
     /// What was seen, at the first places.
     seen: Vec<Seen>,
@@ -272,6 +275,7 @@ impl Dawn {
                 lamps.push(at);
             }
         }
+        let hearths = lamps.len();
         for piece in standing.iter().filter(near) {
             let seat = piece.seat(plan);
             if seat.material != Material::Glass {
@@ -288,6 +292,7 @@ impl Dawn {
             ends: [lo, hi],
             places,
             lamps,
+            hearths,
             seen: Vec::with_capacity(ALL),
         }
     }
@@ -389,6 +394,17 @@ impl Dawn {
         smooth.collect()
     }
 
+    fn lamplight(&self, place: V3, lamps: &[V3]) -> [f32; 4] {
+        let mut evening = [0.; 4];
+        for &lamp in lamps {
+            let way: V3 = std::array::from_fn(|k| -(lamp[k] - place[k]));
+            let far = way.iter().map(|v| v * v).sum::<f32>().max(0.3);
+            let sees = LAMP / far * self.dark.follow(lamp, way).0;
+            add(&mut evening, sees, way.map(|v| -v / far.sqrt()));
+        }
+        evening
+    }
+
     fn look(&self, i: usize) -> Seen {
         let (dark, place) = (&self.dark, self.places[i]);
         let to = |p: V3| -> V3 { std::array::from_fn(|k| p[k] - place[k]) };
@@ -407,13 +423,7 @@ impl Dawn {
             let sees = part * outside(ray[2]) * dark.follow(place, way).0;
             add(&mut day, sees, ray);
         }
-        let mut evening = [0.; 4];
-        for &lamp in &self.lamps {
-            let way = to(lamp).map(|v| -v);
-            let far = way.iter().map(|v| v * v).sum::<f32>().max(0.3);
-            let sees = LAMP / far * dark.follow(lamp, way).0;
-            add(&mut evening, sees, way.map(|v| -v / far.sqrt()));
-        }
+        let evening = self.lamplight(place, &self.lamps);
         let size = self.size();
         let far = size.iter().map(|v| v * v).sum::<f32>().sqrt();
         let mut meets = [None; RAYS];
@@ -451,22 +461,41 @@ impl Dawn {
         of[0] + PLACES[0] * (of[1] + PLACES[1] * of[2])
     }
 
-    /// Put together what was seen from everywhere.
-    fn light(&self) -> Daylight {
-        let ([lo, hi], size) = (self.ends, self.size());
-        let thrown = |of: usize| self.thrown(self.seen.iter().map(|s| s.first[of]).collect());
-        let mut light = thrown(0);
-        if self.lamps.is_empty() {
-            light.resize(2 * ALL, [0.; 4]);
-        } else {
-            light.extend(thrown(1));
+    /// Update the completed field from this same dawn when the fires change.
+    /// Keep the geometry, sunlight and full-strength lamp samples intact.
+    pub fn set_hearths(&self, field: &mut Daylight, lit: bool) -> bool {
+        if self.hearths == 0 || field.hearths_lit == lit || self.seen.len() != ALL {
+            return false;
         }
+        field.hearths_lit = lit;
+        let evening = &mut field.light[ALL..];
+        if !lit && self.hearths == self.lamps.len() {
+            evening.fill([0.; 4]);
+            field.glow.fill(0.);
+        } else {
+            let first = if lit {
+                self.seen.iter().map(|s| s.first[1]).collect()
+            } else {
+                let glass = &self.lamps[self.hearths..];
+                self.places
+                    .iter()
+                    .map(|&p| self.lamplight(p, glass))
+                    .collect()
+            };
+            evening.copy_from_slice(&self.thrown(first));
+            field.glow = self.glow(evening);
+        }
+        true
+    }
+
+    fn glow(&self, evening: &[[f32; 4]]) -> Vec<f32> {
+        let (lo, size) = (self.ends[0], self.size());
         // What gets out spreads from there as from a lit pane.
         let panes: Vec<(V3, V3, f32)> = self
             .openings
             .iter()
             .map(|&(at, out, open)| {
-                let there = &light[ALL + self.closest(at)];
+                let there = &evening[self.closest(at)];
                 (at, out, open * falls(there, out.map(|v| -v)))
             })
             .filter(|p| p.2 > 0.)
@@ -482,6 +511,20 @@ impl Dawn {
             };
             panes.iter().map(falls).sum()
         });
+        glow.collect()
+    }
+
+    /// Put together what was seen from everywhere.
+    fn light(&self) -> Daylight {
+        let ([lo, hi], size) = (self.ends, self.size());
+        let thrown = |of: usize| self.thrown(self.seen.iter().map(|s| s.first[of]).collect());
+        let mut light = thrown(0);
+        if self.lamps.is_empty() {
+            light.resize(2 * ALL, [0.; 4]);
+        } else {
+            light.extend(thrown(1));
+        }
+        let glow = self.glow(&light[ALL..]);
         let walls = (0..4 * WALLS[0] * WALLS[1]).map(|i| {
             let (side, i) = (i / (WALLS[0] * WALLS[1]), i % (WALLS[0] * WALLS[1]));
             let (k, on) = (side / 2, [i % WALLS[0], i / WALLS[0]]);
@@ -493,11 +536,12 @@ impl Dawn {
             self.dark.through(at, k, out * WALL)
         });
         Daylight {
-            glow: glow.collect(),
+            glow,
             walls: walls.collect(),
             apart: self.apart.clone(),
             openings: self.openings.clone(),
             lamps: self.lamps.clone(),
+            hearths_lit: true,
             light,
         }
     }
@@ -683,6 +727,60 @@ mod tests {
         // Its windows are bright on the ground around it.
         assert!(lamp.glow.iter().any(|&v| v > 0.01));
         assert!(dark.glow.iter().all(|&v| v == 0.));
+    }
+
+    #[test]
+    fn switching_a_hearth_preserves_the_glass_and_cannot_relight_destroyed_logs() {
+        let mut plan = Building::Cottage.plan(5, Frame::level([0.; 3]));
+        let hall = &plan.halls[0];
+        // Keep the shell and the real logs, with and without independent lamps.
+        let mut standing: Vec<_> = (0..plan.seats.len())
+            .filter(|&s| plan.seats[s].frame < cottage::LATTICES || plan.seats[s].burns())
+            .map(|s| plan.whole(s as u16))
+            .collect();
+        let mut bare = Dawn::new(&plan, &standing, hall);
+        let mut field = bare.advance(ALL).unwrap();
+        assert!(field.light[ALL..].iter().any(|v| v[0] > 0.));
+        assert!(bare.set_hearths(&mut field, false));
+        assert!(field.light[ALL..].iter().all(|v| *v == [0.; 4]));
+        assert!(field.glow.iter().all(|&v| v == 0.));
+
+        for (x, paint) in [(2400, LIT), (4200, FIRESIDE)] {
+            let glass = Seat::new([x, 1500, 1700], [70; 3], Material::Glass).paint(paint);
+            plan.seats.push(glass);
+            standing.push(plan.whole((plan.seats.len() - 1) as u16));
+        }
+        let mut dawn = Dawn::new(&plan, &standing, hall);
+        let mut field = dawn.advance(ALL).unwrap();
+        let lit = field.clone();
+        assert!(!dawn.set_hearths(&mut field, true));
+        assert!(dawn.set_hearths(&mut field, false));
+        assert!(!dawn.set_hearths(&mut field, false));
+        assert!(field.stays(&dawn));
+        assert_ne!(&field.light[ALL..], &lit.light[ALL..]);
+        assert!(field.glow.iter().any(|&v| v > 0.));
+
+        // The same logs, no longer burning, must leave exactly the same light.
+        let mut cold = plan.clone();
+        for seat in cold.seats.iter_mut().filter(|seat| seat.burns()) {
+            seat.paint = super::super::BARK;
+        }
+        let expected = Daylight::of(&cold, &standing, hall);
+        assert_eq!(field.light, expected.light);
+        assert_eq!(field.glow, expected.glow);
+        assert!(dawn.set_hearths(&mut field, true));
+        assert_eq!(field, lit);
+
+        // New damage received while switched off replaces the old cache.
+        assert!(dawn.set_hearths(&mut field, false));
+        standing.retain(|p| !p.seat(&plan).burns());
+        let mut damaged = Dawn::new(&plan, &standing, hall);
+        assert!(!field.stays(&damaged));
+        let mut field = damaged.advance(ALL).unwrap();
+        let glass = field.clone();
+        assert!(!damaged.set_hearths(&mut field, false));
+        assert!(!damaged.set_hearths(&mut field, true));
+        assert_eq!(field, glass);
     }
 
     #[test]

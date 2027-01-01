@@ -80,6 +80,13 @@ and built separately for the browser). The [Babylon adapter](../../distributed_g
 and the [Three adapter](../../distributed_game_three/) provide the rendering
 code. Both pages use the same room client and weather palette. The [firearms workbench](#first-person-firearms) uses WebGPU.
 
+**Rendering and replay.** Run `examples/game/run.sh replay` and open
+[the replay viewer](http://localhost:5173/mobpit/replay/) without a room connection.
+Use `replay --build` to refresh the renderer after changes. The
+[rendering guide](renderer/ports/render-pipeline.md) covers comparing builds,
+profiling live frames and checking lighting, motion and room handoffs with
+`examples/game/run.sh test-render`.
+
 **Flying at Kestrel Sound** requires WebGPU. Build the renderer with
 `(cd examples/game/renderer && ./build.sh)`, then run
 `examples/game/run.sh mobpit`. Open **Airfield** on the [world atlas](http://localhost:5173/)
@@ -176,6 +183,17 @@ artifact. For a production build with both WebGPU entries, also run
 `examples/game/three_scene/build.sh`, then `WEBGPU=1 npx vite build` from
 the client directory. Use `npm run test:webgpu-parity` there to compare
 the renderers and check the second scene.
+
+### Try the shared renderer without a game server
+
+The [small scene](three_scene/src/gpu.rs) shows how to adopt individual
+rendering features. After building the three-scene Wasm, start Vite in the
+client with `GAME_CODEGEN=external npm run dev`. Open the
+[basic camera](http://localhost:5173/three-scene/) or the
+[upscaled photograph](http://localhost:5173/three-scene/?quality=high&temporal=upscale).
+Drag to orbit. The sphere uses object motion while the walls use camera
+motion. The [rendering guide](../../distributed_game_three/frame.md)
+explains the stage graph, budgets and lifetime of the two histories.
 
 ### Sharing Coppercross
 

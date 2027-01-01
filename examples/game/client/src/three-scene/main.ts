@@ -14,12 +14,13 @@ type SceneView = {
 	cameraState(): Float64Array;
 	setCamera(alpha: number, beta: number, radius: number): void;
 	info(): string;
+	frameStats(): Uint32Array;
 	readback(): Promise<Uint8Array>;
 };
 
 type SceneGlue = {
 	default: () => Promise<unknown>;
-	SceneApp: { mount(canvas: HTMLCanvasElement): Promise<SceneView> };
+	SceneApp: { mount(canvas: HTMLCanvasElement, quality?: string, temporal?: string): Promise<SceneView> };
 };
 
 const canvas = document.getElementById('stage');
@@ -30,8 +31,17 @@ if (!(canvas instanceof HTMLCanvasElement) || status === null) {
 
 const glue = await (new Function('url', 'return import(url)') as (url: string) => Promise<SceneGlue>)(GLUE_PATH);
 await glue.default();
-let view = await glue.SceneApp.mount(canvas);
-status.textContent = view.info();
+const options = new URLSearchParams(location.search);
+const mount = () => glue.SceneApp.mount(canvas, options.get('quality') ?? undefined, options.get('temporal') ?? undefined);
+for (const link of document.querySelectorAll<HTMLAnchorElement>('nav a')) {
+	const preset = new URL(link.href).searchParams;
+	if (['quality', 'temporal'].every(key => options.get(key) === preset.get(key))) link.setAttribute('aria-current', 'page');
+}
+let view = await mount().catch(error => {
+	status.textContent = String(error);
+	throw error;
+});
+status.title = view.info();
 
 let last = performance.now();
 let remounting = false;
@@ -40,7 +50,11 @@ const frame = (now: number) => {
 	last = now;
 	if (!remounting) {
 		view.render(dt);
-		status.textContent = view.info();
+		const [w, h, width, height, stages, samples] = view.frameStats();
+		const size = w === width && h === height ? '' : w + '×' + h + ' → ';
+		const label = 'WebGPU · ' + size + width + '×' + height +
+			(stages ? ' · ' + stages + ' stages' : '') + (samples && w === width ? ' · TAA' : '');
+		if (status.textContent !== label) status.textContent = label;
 	}
 	requestAnimationFrame(frame);
 };
@@ -68,7 +82,8 @@ window.threeScene = {
 		await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
 		view.dispose();
 		view.free();
-		view = await glue.SceneApp.mount(canvas);
+		view = await mount();
+		last = performance.now();
 		remounting = false;
 		return view.info();
 	}

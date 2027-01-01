@@ -1,9 +1,66 @@
 import assert from 'node:assert/strict';
-import { fileURLToPath } from 'node:url';
+import { evaluateRenderer, rendererAsset } from './helpers/renderer-fixture.mjs';
 import test from 'node:test';
 import { chromium } from 'playwright';
 import { PIT_WORLD } from '../src/generated/mobpit/constants.ts';
 import { webGpuArgs } from './helpers/webgpu-launch.mjs';
+
+test('filtered lighting uses the temporal depth and survives jitter, cuts and resize', { timeout: 240_000 }, async () => {
+	const result = await evaluateRenderer(320, 180, async ({ seed, software }) => {
+		const glue = await import('/mobpit_renderer.js');
+		await glue.default();
+		const canvas = document.querySelector('canvas');
+		const r = await glue.PitRenderer.mount(canvas, true, 0, false, undefined, () => software, 'upscale', 'high');
+		if (software) r.spareShaders();
+		r.setFocus(seed, 0, 0);
+		r.setFollow(11.2, -0.26, -16.5, 2000);
+		r.setDaylight(14.8, 0.48, 0, true);
+		const draw = async mode => {
+			r.setDenoising(mode);
+			for (let i = 0; i < 3; i++) r.render(16);
+			await canvas.getContext('webgpu').getConfiguration().device.queue.onSubmittedWorkDone();
+			return Array.from(r.temporalStats());
+		};
+		const filtered = await draw(1);
+		const same = await draw(1);
+		const raw = await draw(2);
+		canvas.style.width = '277px';
+		const resized = await draw(1);
+		// At night the contact ray returns full visibility. Only the
+		// reflection filter should run until the sun rises again.
+		const passes = [];
+		const begin = GPUCommandEncoder.prototype.beginComputePass;
+		GPUCommandEncoder.prototype.beginComputePass = function (descriptor) {
+			if (descriptor?.label) passes.push(descriptor.label);
+			return begin.apply(this, arguments);
+		};
+		async function at(hour) {
+			passes.length = 0;
+			r.setDaylight(hour, 0.48, 0, true);
+			await draw(1);
+			return {
+				shadow: passes.some(p => p.endsWith('filter_0')),
+				reflection: passes.some(p => p.endsWith('resolve_temporal'))
+			};
+		}
+		try {
+			return { filtered, same, raw, resized, night: await at(0), day: await at(14.8) };
+		} finally {
+			GPUCommandEncoder.prototype.beginComputePass = begin;
+			r.dispose();
+			r.free();
+		}
+	}, { seed: PIT_WORLD.defaultSeed, software: process.env.MOBPIT_WEBGPU_SWIFTSHADER === '1' });
+	const { filtered, same, raw, resized } = result;
+	assert.equal(filtered[0], 2);
+	assert.ok(filtered[1] < filtered[3]);
+	assert.ok(same[5] > filtered[5]);
+	assert.equal(same[6], filtered[6]);
+	assert.ok(raw[6] > same[6]);
+	assert.ok(resized[1] < raw[1] && resized[6] > raw[6]);
+	assert.deepEqual(result.night, { shadow: false, reflection: true });
+	assert.deepEqual(result.day, { shadow: true, reflection: true });
+});
 
 test('Habitats filters noisy lighting before presentation and rebuilds history on resize', { timeout: 240_000 }, async () => {
 	const software = process.env.MOBPIT_WEBGPU_SWIFTSHADER === '1';
@@ -17,7 +74,7 @@ test('Habitats filters noisy lighting before presentation and rebuilds history o
 			contentType: 'text/html', body: '<canvas style="width:100vw;height:100vh"></canvas>'
 		}));
 		for (const file of ['mobpit_renderer.js', 'mobpit_renderer_bg.wasm']) {
-			const path = fileURLToPath(new URL('../public/mobpit-renderer/' + file, import.meta.url));
+			const path = rendererAsset(file);
 			await page.route(origin + '/' + file, route => route.fulfill({ path }));
 		}
 		await page.goto(origin);

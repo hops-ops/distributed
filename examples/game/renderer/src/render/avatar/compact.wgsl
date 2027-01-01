@@ -26,8 +26,6 @@ fn diffuse_light(s:VertexOut,n:vec3f)->vec3f {
     return light*.31831;
 }
 
-// The full material and this albedo pass use the same animated silhouette.
-fn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32>{return vesper_deform(p,n,uv);}
 fn shade(s:VertexOut,base:vec4f)->vec4f {
     let dist=length(s.view_position);
     let cut=u.custom[3].w;

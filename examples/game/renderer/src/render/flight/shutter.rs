@@ -14,6 +14,7 @@ struct Source {
 struct Previous {
     projection: Matrix4,
     eye: V,
+    size: (u32, u32),
     cockpit: bool,
     rear: bool,
     slot: u8,
@@ -27,15 +28,25 @@ pub(super) struct Shutter {
     source: Option<Source>,
 }
 
-type Uniforms = [[f32; 4]; 9];
+type Uniforms = [[f32; 4]; 10];
 
 impl Shutter {
     pub fn new(gpu: &GpuApp) -> Self {
         let device = &gpu.renderer().device;
         let label = Some("Kestrel shutter");
+        // Both forms load index zero: the first MSAA sample or the base
+        // mip level of a temporal scene. Compile only this mount's format.
+        let shader = include_str!("shutter.wgsl");
+        let source = if gpu.depth_samples() == 1 {
+            shader
+                .replace("texture_depth_multisampled_2d", "texture_depth_2d")
+                .into()
+        } else {
+            shader.into()
+        };
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label,
-            source: wgpu::ShaderSource::Wgsl(include_str!("shutter.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(source),
         });
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label,
@@ -82,6 +93,7 @@ impl Shutter {
     fn prepare(
         &mut self,
         camera: &clip::View,
+        size: (u32, u32),
         seat: Option<Sample>,
         view: camera::View,
         ms: f64,
@@ -90,15 +102,23 @@ impl Shutter {
             seat.filter(|s| view.blur && !view.reduced && s.pilot.phase == Phase::Running)
         else {
             self.previous = None;
+            self.source = None;
             return None;
         };
         let old = self.previous.replace(Previous {
             projection: camera.projection,
             eye: camera.eye,
+            size,
             cockpit: view.first,
             rear: view.rear,
             slot: seat.pilot.slot,
         })?;
+        if old.size != size {
+            // Retire the previous depth binding and full-size copy even
+            // if a slow or stopped aircraft never needs another exposure.
+            self.source = None;
+            return None;
+        }
         let speed = seat.velocity.length();
         let rotor = kind(seat.pilot.slot) == Kind::Helicopter;
         let amount = if rotor {
@@ -106,11 +126,16 @@ impl Shutter {
         } else {
             ramp(10., 56., speed)
         };
+        // An abrupt turn or roll is also a cut for an MSAA view,
+        // which has no temporal history to signal the discontinuity.
+        let up = |projection: Matrix4| projection.row(1).truncate().normalize();
         if amount < 0.015
             || old.cockpit != view.first
             || old.rear != view.rear
             || old.slot != seat.pilot.slot
-            || old.eye.distance(camera.eye) > 14.
+            || old.eye.distance(camera.eye) > 8.
+            || old.projection.row(3).truncate().dot(camera.ahead) < 0.8
+            || up(old.projection).dot(up(camera.projection)) < 0.8
             || !(1.0..=85.).contains(&ms)
         {
             return None;
@@ -123,7 +148,7 @@ impl Shutter {
         } else {
             (0., 0.)
         };
-        let mut data = [[0.; 4]; 9];
+        let mut data = [[0.; 4]; 10];
         data[..4].copy_from_slice(&(old.projection * inverse).as_mat4().to_cols_array_2d());
         data[4..8].copy_from_slice(&(aircraft.inverse() * inverse).as_mat4().to_cols_array_2d());
         data[8] = [
@@ -135,13 +160,23 @@ impl Shutter {
         Some(data)
     }
 
-    fn draw(&mut self, renderer: &Renderer, target: &RenderTarget, data: Uniforms) {
-        let (Some(depth), Some(view)) = (target.depth_texture(), target.depth_view.as_ref()) else {
+    fn draw(
+        &mut self,
+        renderer: &Renderer,
+        target: &RenderTarget,
+        scene: &RenderTarget,
+        data: Uniforms,
+    ) {
+        let (Some(depth), Some(view)) = (scene.depth_texture(), scene.depth_view.as_ref()) else {
             return;
         };
         let device = &renderer.device;
         let size = target.texture.size();
-        if self.source.as_ref().is_none_or(|s| s.depth != *depth) {
+        if self
+            .source
+            .as_ref()
+            .is_none_or(|s| s.depth != *depth || s.copy.size() != size)
+        {
             let copy = device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("Kestrel scene colour"),
                 size,
@@ -222,11 +257,18 @@ impl Shutter {
         view: camera::View,
         ms: f64,
     ) -> Result<(), String> {
-        if let Some(data) = self.prepare(camera, seat, view, ms) {
-            gpu.present_resized_with(|renderer, target| self.draw(renderer, target, data))
+        let result = if let Some(mut data) = self.prepare(camera, gpu.size(), seat, view, ms) {
+            gpu.present_resized_with_motion(|renderer, target, scene, offset| {
+                data[9][..2].copy_from_slice(&offset);
+                self.draw(renderer, target, scene, data);
+            })
         } else {
             gpu.present_resized(CanvasOutput::Retained)
+        };
+        if result.is_err() {
+            // The candidate projection never reached the display.
+            self.previous = None;
         }
-        .map_err(error)
+        result.map_err(error)
     }
 }

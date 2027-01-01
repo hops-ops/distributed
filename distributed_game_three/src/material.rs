@@ -1,6 +1,12 @@
 //! Standard-material descriptors. The wasm32 backend caches one GPU
 //! material per colour.
 
+/// Shared WGSL surface convention. Pass linear albedo, unit world normal,
+/// roughness and metallic weight to `dg_surface`. Materials can adjust
+/// occlusion, emission, transmission and scattering. Use `dg_response`
+/// to evaluate a local light with the world directions to the eye and source.
+pub const SURFACE_WGSL: &str = include_str!("surface.wgsl");
+
 /// A matte MeshStandardMaterial, matching the Mob Pit look.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MaterialDesc {

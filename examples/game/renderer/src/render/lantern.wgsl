@@ -3,7 +3,6 @@
 fn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32>{return pane(uv);}
 // The light falls off with the square of its way, so what a whole ray gathers of it is
 // known without a step on it: the angle it fills as seen from the lamp, over its distance.
-const NEAR=8.;
 // The same for the beam of a headlamp, which is as wide as `WIDE` radians: the ray sees the
 // part of the beam that lies in the plane through itself and the lamp. `off` is how close
 // the ray comes to the lamp, `past` from there to that place, and `first`..`last` its angles.
@@ -23,33 +22,46 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let ray=normalize(place);
     let far=viewport_read_depth(at)*length(place);
     var sum=vec3(0.);
-    for(var i=0;i<i32(climate.lamps[0].x);i++) {
-        let lamp=climate.lamps[1+2*i];
-        let to=lamp.xyz-u.camera.xyz;
+    // One two-dimensional tile covers every depth along the ray. Test
+    // against the finite segment to opaque depth even on overflow.
+    let clip=dg_lights.view_projection*vec4(pane(s.uv),1.);
+    let limit=dg_air_limit(u.camera.xyz+ray*far);
+    let list=dg_air_list(clip.xy*(.5/clip.w)+.5,limit);
+    for(var i=0u;i<list.count;i++) {
+        let entry=dg_entry(list,i);
+        if entry>limit {continue;}
+        let lamp=dg_lights.sources[dg_source(entry)];
+        if lamp.air_range<=0. {continue;}
+        let to=lamp.at-u.camera.xyz;
         let middle=dot(to,ray);
         let miss=dot(to,to)-middle*middle;
-        let side=climate.lamps[2+2*i];
+        let radius2=lamp.air_range*lamp.air_range;
+        let past=ray*clamp(middle,0.,far)-to;
+        let nearest=dot(past,past);
+        if nearest>=radius2 {continue;}
+        let side=vec4(lamp.direction.xz,lamp.custom);
         if side.w<0. {
             let past=ray*middle-to; let off=sqrt(max(miss,0.)+.02);
             let much=crossed(side,ray,past,off,atan(-middle/off),atan((far-middle)/off));
-            sum+=lamp_light(lamp,side)*much/off;
+            sum+=lamp.power*much/off*(1.-smoothstep(.7*radius2,radius2,nearest));
             continue;
         }
-        if miss>NEAR*NEAR {continue;}
-        // No drop hangs inside of the lamp itself.
-        let off=sqrt(max(miss,0.)+.02+side.z*side.w);
-        let seen=atan((far-middle)/off)+atan(middle/off);
         // As in `streetlight`: what the side of the lamp that the ray passes sends out.
-        let past=ray*clamp(middle,0.,far)-to;
-        let way=past/max(length(past),.05);
+        let way=past*inverseSqrt(max(nearest,.0025));
         let out=dot(way.xz,side.xy);
         var much=select(max(out,0.),smoothstep(-.12,.05,out),4.*side.z*side.w<.2);
         // The mist that a hood leaves dark is lit by the mist below.
         if side.w<.1 {much=.2+.8*smoothstep(-.35,.55,-way.y);}
-        let edge=1.-miss/(NEAR*NEAR);
+        if much<=0. {continue;}
+        // Angle between the rays to the two endpoints of the segment.
+        // atan2(cross, dot) keeps the obtuse case when the lamp is near.
+        let off2=max(miss,0.)+.02+side.z*side.w;
+        let off=sqrt(off2);
+        let seen=atan2(far*off,off2-middle*(far-middle));
+        let edge=1.-nearest/radius2;
         // It drifts in thin clouds.
-        let drift=.7+.6*veil_noise((u.camera.xyz+past+to).xz*.35+vec2(climate.field.x*.12,.5*lamp.y));
-        sum+=lamp_light(lamp,side)*much*edge*edge*seen/off*drift;
+        let drift=.7+.6*veil_noise((u.camera.xyz+past+to).xz*.35+vec2(climate.field.x*.12,.5*lamp.at.y));
+        sum+=lamp.power*much*edge*edge*seen/off*drift;
     }
     let drops=.0012+.010*climate.field.z+.020*climate.air.y;
     let light=evening()*drops*sum;

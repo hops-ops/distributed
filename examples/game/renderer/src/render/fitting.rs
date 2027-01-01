@@ -382,7 +382,7 @@ impl FittingRoom {
         // the frames keep the stripes of one.
         let taps = lens::spread(5 * frame)[0];
         let mut rows = [[taps as f32, 0., 0., 0.]; 7];
-        for (rows, (at, size)) in rows.chunks_exact_mut(3).zip(panels) {
+        for (rows, (at, size)) in rows.as_chunks_mut::<3>().0.iter_mut().zip(panels) {
             let [across, along] = halves(at, size);
             for (row, v) in rows.iter_mut().zip([face + at, across, along]) {
                 *row = v.extend(at.length_squared()).as_vec4().to_array();

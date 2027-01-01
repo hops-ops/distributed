@@ -21,9 +21,7 @@ fn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32>{
         // Cantilever beyond the lift strut. The lamp, tip fairing and
         // aileron share the same deflection as the loaded spar.
         let st=flight.craft[tail-1u];
-        let span=clamp((abs(p.z)-2.1)/3.4,0.,1.);
-        let vibration=sin(flight.clock.x*31.+p.z)*st.systems.w*(1.-flight.clock.y);
-        let flex=p+vec3(0.,span*span*(st.stick.z+.064*vibration),0.);
+        let flex=wingPosition(p,st.stick.z,st.systems.w,flight.clock.xy);
         if uv.x>=40. {return lensCard(flex,n,uv.x,st);}
         return flex;
     }

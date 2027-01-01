@@ -69,38 +69,6 @@ fn outdoors(up:f32)->vec3<f32> {
 }
 // 1 for a face in a room, which the street does not light.
 var<private> roofed=0.;
-// What the lamps and lit windows of a town throw on a face that looks along `n`.
-fn streetlight(p:vec3<f32>,n:vec3<f32>)->vec3<f32> {
-    let on=evening();
-    if on<=0. {return vec3(0.);}
-    var sum=vec3(0.);
-    for(var i=0;i<i32(climate.lamps[0].x);i++) {
-        let lamp=climate.lamps[1+2*i];
-        let to=lamp.xyz-p; let far=dot(to,to);
-        let side=climate.lamps[2+2*i];
-        let most=select(256.,1296.,side.w<0.);
-        if far>most || dot(n,to)< -.09*sqrt(far) {continue;}
-        let ray=to/sqrt(far);
-        let out=dot(-ray.xz,side.xy);
-        // A flame shines all around as far as the wall lets it, a window ahead, and
-        // a flat lamp has a hood over it.
-        let size=4.*side.z*max(side.w,0.);
-        var much=select(max(out,0.),smoothstep(-.12,.05,out),size<.2);
-        if side.w<.1 {much=smoothstep(-.05,.45,ray.y);}
-        var facing=max(.92*dot(n,ray)+.08,0.); var soft=.3+size;
-        // An eye gets used to a headlamp: what is close does not blind it. A road throws
-        // much of the light back where it came from, though it falls nearly along it.
-        if side.w<0. {
-            much=headlight(side,-ray,sqrt(far));
-            facing=3.6*smoothstep(-.09,.03,dot(n,ray)); soft=150.;
-        }
-        let edge=1.-far/most;
-        sum+=lamp_light(lamp,side)*much*edge*edge*facing/(far+soft);
-    }
-    // Light that has gone from wall to wall and through the wet air is everywhere.
-    let stray=vec3(.034,.024,.015)*(.6+.4*n.y)*climate.lamps[0].y;
-    return on*(sum*.31830989+stray);
-}
 // What a wet street shows of them, where the eye's ray goes off along `ray`. Each
 // ripple leans a little, which draws a light out toward the eye.
 fn gleam(p:vec3<f32>,ray:vec3<f32>,rough:f32)->vec3<f32> {
@@ -108,21 +76,35 @@ fn gleam(p:vec3<f32>,ray:vec3<f32>,rough:f32)->vec3<f32> {
     if on<=0. {return vec3(0.);}
     let across=normalize(vec3(ray.z,1.e-5,-ray.x));
     var sum=vec3(0.);
-    for(var i=0;i<i32(climate.lamps[0].x);i++) {
-        let lamp=climate.lamps[1+2*i];
-        let to=lamp.xyz-p; let far=dot(to,ray);
+    let depth_bit=dg_depth_bit(p);
+    let list=dg_surface_list(p,depth_bit);
+    for(var i=0u;i<list.count;i++) {
+        let entry=dg_entry(list,i);
+        if (entry & depth_bit)!=0u {continue;}
+        let lamp=dg_lights.sources[dg_source(entry)];
+        if (lamp.layers & TOWN_LIGHT)==0u {continue;}
+        let to=lamp.at-p;
+        let range2=lamp.range*lamp.range;
+        let d2=dot(to,to);
+        if d2>=range2 {continue;}
+        let far=dot(to,ray);
         let miss=to-ray*far;
         let most=2.+2.5*far*rough;
         if far<=0. || dot(miss,miss)>most*most {continue;}
-        let side=climate.lamps[2+2*i];
-        let x=dot(miss,across); let y=length(miss-across*x);
+        let side=vec4(lamp.direction.xz,lamp.custom);
+        var front=smoothstep(-.12,.05,dot(-ray.xz,side.xy));
+        if front<=0. {continue;}
+        let x=dot(miss,across);
+        let vertical=miss-across*x;
+        let y2=dot(vertical,vertical);
         let blur=far*rough*vec2(.10+.6*ray.y,1.);
         let turned=select(1.,abs(side.x*across.z-side.y*across.x),any(side.xy!=vec2(0.)));
         let half=vec2(side.z*max(turned,.1),select(side.w,side.z,side.w<0.));
-        let wide=half*half+blur*blur;
-        var front=smoothstep(-.12,.05,dot(-ray.xz,side.xy));
+        let wide=max(vec2(1.e-6),half*half+blur*blur);
         if side.w<0. {front*=.004+headlight(side,-ray,0.);}
-        sum+=lamp_light(lamp,side)*front*exp(-(x*x/wide.x+y*y/wide.y))/(3.14159265*sqrt(wide.x*wide.y));
+        let reach=1.-smoothstep(.55*range2,range2,d2);
+        let density=.31830989*exp(-(x*x/wide.x+y2/wide.y))*inverseSqrt(wide.x*wide.y);
+        sum+=lamp.power*reach*front*density;
     }
     return on*sum;
 }
@@ -142,17 +124,23 @@ fn behind_house(p:vec3<f32>,ray:vec3<f32>)->f32 {
 // lean by `tilt`.
 fn filmed(s:VertexOut,input:LitSurface,film:vec2<f32>,tilt:vec2<f32>)->LitSurface {
     var result=input;
-    result.normal=normalize(mix(input.normal,(u.view*vec4(tilt.x,1.,tilt.y,0.)).xyz,.95*film.y));
-    result.roughness=mix(mix(input.roughness,min(input.roughness,.36),film.x),.07,film.y);
-    let n=(transpose(u.view)*vec4(result.normal,0.)).xyz;
+    let face=(transpose(u.view)*vec4(input.normal,0.)).xyz;
+    let stone=dg_surface(fragment_diffuse.rgb,face,input.roughness,input.metalness);
+    let wet=dg_wet(stone,film,vec3(tilt.x,1.,tilt.y));
+    let n=wet.normal;
+    result.normal=(u.view*vec4(n,0.)).xyz;
+    result.roughness=wet.roughness;
     let view=normalize(u.camera.xyz-s.position);
     let R=reflect(-view,n);
-    let much=.02+.98*pow(1.-clamp(dot(view,n),0.,1.),5.);
-    result.emissive=mix(input.emissive,much*overhead(R),.35*film.x);
+    let rim=1.-clamp(dot(view,n),0.,1.);
+    let rim2=rim*rim;
+    let much=.02+.98*rim2*rim2*rim;
+    let sky=overhead(R);
+    result.emissive=mix(input.emissive,much*sky,.35*film.x);
     if film.y>0. {
         // An eye on dark ground sees more of a mirror than the share of light it throws back.
-        let clear=mix(.13,1.,pow(1.-clamp(dot(view,n),0.,1.),2.3));
-        let shown=mix(overhead(R),vec3(.045,.040,.034)*(.06+.94*climate.sun.w),behind_house(s.position,R));
+        let clear=mix(.13,1.,pow(rim,2.3));
+        let shown=mix(sky,vec3(.045,.040,.034)*(.06+.94*climate.sun.w),behind_house(s.position,R));
         result.emissive=mix(result.emissive,clear*shown,film.y);
     }
     result.emissive+=much*mix(film.x,1.,film.y)*gleam(s.position,R,mix(.24,.05,film.y));
@@ -163,7 +151,7 @@ fn filmed(s:VertexOut,input:LitSurface,film:vec2<f32>,tilt:vec2<f32>)->LitSurfac
 // takes its place. The lamps still reach it, and the sun is up to the shadow of
 // the roof or the leaves.
 @diagnostic(off,derivative_uniformity)
-fn without_sky(s:VertexOut,input:LitSurface,keep:f32)->LitSurface {
+fn filtered_sky(s:VertexOut,input:LitSurface,keep:f32,thin:f32)->LitSurface {
     var result=input;
     // The relief that is finer than a pixel faces many ways, and mirrors as if it were rougher:
     // without this it sparkles (Tokuyoshi and Kaplanyan 2019, as in Overclock.js,
@@ -179,10 +167,11 @@ fn without_sky(s:VertexOut,input:LitSurface,keep:f32)->LitSurface {
     let n=transpose(mat3x3(u.view[0].xyz,u.view[1].xyz,u.view[2].xyz))*result.normal;
     let house=indoors(s.position+.12*n);
     let deep=max(cave,.30*wooded(s.position));
-    var thrown=lamplight(s.position);
-    // Indoors nobody has to ask every lamp of the town.
-    if max(house,roofed)<1. {thrown+=(1.-roofed)*streetlight(s.position,n);}
-    result.emissive+=(1.-house)*fragment_diffuse.rgb*thrown;
+    let street=(1.-house)*(1.-roofed);
+    let stray=vec3(.034,.024,.015)*(.6+.4*n.y)*climate.lamps.x;
+    let ambient=(1.-house)*lamplight(s.position)+evening()*street*stray;
+    result.emissive+=fragment_diffuse.rgb*ambient;
+    result=locally_lit(s,result,fragment_diffuse.rgb,n,street,thin,1.);
     if max(deep,house)<=0. {return result;}
     let sky=outdoors(n.y*.5+.5);
     let color=fragment_diffuse.rgb*(1.-result.metalness)*.31830989;
@@ -197,4 +186,8 @@ fn without_sky(s:VertexOut,input:LitSurface,keep:f32)->LitSurface {
     if cave>0. {bounce=vec3(.15,.21,.29);}
     result.emissive+=deep*(fragment_diffuse.rgb*bounce-(1.-keep)*color*sky);
     return result;
+}
+
+fn without_sky(s:VertexOut,input:LitSurface,keep:f32)->LitSurface {
+    return filtered_sky(s,input,keep,select(0.,.22,translucent));
 }

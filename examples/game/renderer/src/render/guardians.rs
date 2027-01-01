@@ -19,7 +19,7 @@ const SINKS: f32 = 2.5;
 /// that may discard the GPU can leave nothing out.
 pub(super) async fn looks(
     gpu: &GpuApp,
-    climate: &GpuBuffer,
+    climate: local_lights::Bindings<'_>,
     gait: &str,
     software: bool,
 ) -> Result<[Arc<Material>; 2], String> {
@@ -56,16 +56,12 @@ pub(super) async fn looks(
         ]
         .join("\n")
     };
-    let climate = [climate];
+    let surface = local_lights::surface(1, "");
     let program = |source| {
         ShaderProgram::with_surface(
             gpu.renderer(),
             source,
-            if software {
-                ""
-            } else {
-                include_str!("cavern.wgsl")
-            },
+            if software { "" } else { &surface },
             room_air(software),
             &climate,
             &[],
@@ -278,6 +274,9 @@ impl Rubble {
         let node = gpu
             .spawn_with_material(root, shape, look, Default::default())
             .map_err(|e| e.to_string())?;
+        // After death the stones belong to the room, outside the living
+        // guardian's tracked subtree. Follow their own joint palette.
+        gpu.track_motion(node);
         let item = gpu.scene_mut().get_mut(node).map_err(|e| e.to_string())?;
         item.name = "Rubble".into();
         item.position = last.at;

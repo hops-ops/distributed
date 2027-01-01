@@ -36,21 +36,26 @@ fn shade(vertex:VertexOut,unpainted:vec4<f32>)->vec4<f32>{
         uv=vec2(dot(p,vec2(.42,.28)),dot(p,vec2(-.26,.57))) + .09*vec2(strata,crust)+grain_shift;
         if id==6 { uv=vec2(dot(p,vec2(.37,.24)),dot(p,vec2(-.19,.44))) + .28*vec2(strata,crust); }
     }
+    let uv_dx=dpdx(uv); let uv_dy=dpdy(uv);
     var albedo=textureSample(pigment_layers,pigment_sampler,uv,layer);
     craft_detail=textureSample(relief_layers,relief_sampler,uv,layer);
-    // Damp corners and the foot of a forest wall hold moss. Warm dry
-    // faces still show the chisel work underneath it.
-    var base_stone=textureSample(pigment_layers,pigment_sampler,uv,3);
-    var substrate=textureSample(relief_layers,relief_sampler,uv,3);
     if climate.region_stone.w>0. {
         // Terrain cuts and lava crust retain their hazard markings.
         let amount=select(climate.region_stone.w,0.,raw_craft(s)>=11);
         albedo=mix(albedo,textureSample(pigment_layers,pigment_sampler,uv,11+layer),amount);
         craft_detail=mix(craft_detail,textureSample(relief_layers,relief_sampler,uv,11+layer),amount);
-        base_stone=mix(base_stone,textureSample(pigment_layers,pigment_sampler,uv,14),amount);
-        substrate=mix(substrate,textureSample(relief_layers,relief_sampler,uv,14),amount);
     }
+    // Damp corners and the foot of a forest wall hold moss. Only these
+    // faces blend with the underlying stone; use the same UV gradients
+    // to sample it without asking for derivatives within the branch.
     if id==2 && !paved {
+        var base_stone=textureSampleGrad(pigment_layers,pigment_sampler,uv,3,uv_dx,uv_dy);
+        var substrate=textureSampleGrad(relief_layers,relief_sampler,uv,3,uv_dx,uv_dy);
+        if climate.region_stone.w>0. {
+            let amount=select(climate.region_stone.w,0.,raw_craft(s)>=11);
+            base_stone=mix(base_stone,textureSampleGrad(pigment_layers,pigment_sampler,uv,14,uv_dx,uv_dy),amount);
+            substrate=mix(substrate,textureSampleGrad(relief_layers,relief_sampler,uv,14,uv_dx,uv_dy),amount);
+        }
         let p=s.local_position;
         let pooling=(1.-smoothstep(.04,.94,p.y))*.32+.14*max(0.,s.local_normal.y);
         let growth=magma_noise(vec2(p.x+p.z*.57,p.y-.64*p.z)*1.64);
@@ -79,8 +84,8 @@ fn shade(vertex:VertexOut,unpainted:vec4<f32>)->vec4<f32>{
     let rock_away=stone_away(s.view_position);
     let dx=dpdx(s.view_position);
     let dy=dpdy(s.view_position);
-    let stx=select(dpdx(uv),gx,flag);
-    let sty=select(dpdy(uv),gy,flag);
+    let stx=select(uv_dx,gx,flag);
+    let sty=select(uv_dy,gy,flag);
     window_pixel=clamp(max(length(stx),length(sty)),.004,.10);
     let n=normalize(s.normal);
     let perp_y=cross(dy,n);

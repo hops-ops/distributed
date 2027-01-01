@@ -2,15 +2,8 @@
 @group(0) @binding(1) var<uniform> turf:GrassFrame;
 @group(0) @binding(2) var<storage,read> burn_data:array<u32>;
 @group(0) @binding(3) var<storage,read> meadow:array<vec2<u32>>;
-@group(0) @binding(4) var<storage,read> patches:array<u32>;
 @group(0) @binding(5) var<storage,read> footprints:array<u32>;
-@group(0) @binding(6) var<storage,read_write> stems:array<Blade>;
 @group(0) @binding(7) var<storage,read> verge_data:array<u32>;
-struct DrawIndexed {
-    indices: u32, instances: atomic<u32>, first_index: u32,
-    base_vertex: i32, first_instance: u32,
-}
-@group(0) @binding(8) var<storage,read_write> draws:array<DrawIndexed,5>;
 
 fn impression(p:vec2<f32>) -> vec3<f32> {
     if turf.contact.z<=0. {return vec3(0.);}
@@ -295,41 +288,4 @@ fn grow(id:u32, batch:u32) -> Blade {
     let surface = dry*(1.-dew.x*dew.x)*(1.-smoothstep(.015,.64,heat));
     return Blade(vec4(foot,width),
         vec4(offset3,twist),tint,pack2x16unorm(vec2(turns,surface)));
-}
-
-// Pack each tile block in lane order. One global reservation per nonempty
-// block avoids thousands of threads contending for the same draw count.
-var<workgroup> occupied:array<atomic<u32>,2>;
-var<workgroup> first:u32;
-
-@compute @workgroup_size(64)
-fn main(@builtin(global_invocation_id) invocation:vec3<u32>) {
-    let id = invocation.x;
-    let lane = id & 63u;
-    let batch = patches[id >> 6u];
-    let level = (batch >> 1u) & 3u;
-    let blade = grow(id,batch);
-    let bit = 1u << (lane & 31u);
-    let alive = blade.root.w != 0.;
-    if alive { atomicOr(&occupied[lane >> 5u], bit); }
-    workgroupBarrier();
-    let low = atomicLoad(&occupied[0]);
-    let high = atomicLoad(&occupied[1]);
-    if lane==0u {
-        let count = countOneBits(low) + countOneBits(high);
-        if count>0u {
-            first = turf.starts[level] + atomicAdd(&draws[level].instances,count);
-        }
-    }
-    // Only the first lane of either half can grow a head.
-    if blade.root.w<0. && level<2u {
-        let head = atomicAdd(&draws[4].instances,1u);
-        stems[arrayLength(&stems)-1u-head] = blade;
-    }
-    workgroupBarrier();
-    if alive {
-        let prefix = bit - 1u;
-        let rank = select(countOneBits(low & prefix), countOneBits(low) + countOneBits(high & prefix), lane>=32u);
-        stems[first + rank] = blade;
-    }
 }

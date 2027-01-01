@@ -161,21 +161,96 @@ function place(out: Float32Array, at: number, p: Float32Array, m: ArrayLike<numb
 	}
 }
 
+/** Where an animal stands: its body, the middle of its soles, how far the
+ * ground rises in a metre to its right, and how high its legs reach. */
+export type Stance = { position: Vec; sole: Vec; rise: number; legs: number };
+const stance: Stance = { position: { x: 0, y: 0, z: 0 }, sole: { x: 0, y: 0, z: 0 }, rise: 0, legs: 0 };
+
+/** animaJS lays an animal's body against the ground, so across a slope it
+ * leans like a post. A real one keeps its back level from side to side.
+ * This turns `axes` upright about the middle of the soles. The animal
+ * still tips with the ground along its length. `foot` is the model's. A
+ * climber and a bat on a ceiling keep the pose they have. `axes` come
+ * without the bank of a bird in a turn, which is put on last: over a slope
+ * a bird rolls by its bank alone, in the air and as it lands. */
+export function upright(axes: Axes, pose: Pose & { bank?: number }, foot: number): Stance {
+	const { forward, up, across } = axes;
+	const { position, sole } = stance;
+	const under = foot * (pose.scale ?? 1);
+	stance.legs = -under * 0.75;
+	stance.rise = 0;
+	[sole.x, sole.y, sole.z] = [pose.position.x + up.x * under, pose.position.y + up.y * under, pose.position.z + up.z * under];
+	[position.x, position.y, position.z] = [pose.position.x, pose.position.y, pose.position.z];
+	if (up.y > 0.6) {
+		const level = Math.hypot(forward.x * forward.y, 1 - forward.y * forward.y, forward.z * forward.y);
+		[up.x, up.y, up.z] = [-forward.x * forward.y / level, (1 - forward.y * forward.y) / level, -forward.z * forward.y / level];
+		// The old across lies in the ground. The new one is level.
+		const along = [across.x, across.y, across.z] as const;
+		[across.x, across.y, across.z] = [forward.y * up.z - forward.z * up.y, forward.z * up.x - forward.x * up.z, forward.x * up.y - forward.y * up.x];
+		stance.rise = (along[0] * up.x + along[1] * up.y + along[2] * up.z) / (along[0] * across.x + along[1] * across.y + along[2] * across.z);
+		[position.x, position.y, position.z] = [sole.x - up.x * under, sole.y - up.y * under, sole.z - up.z * under];
+	}
+	if (pose.bank) {
+		// As animaJS's `orient` banks: about `forward`, the body where it is.
+		const [c, s] = [Math.cos(pose.bank), Math.sin(pose.bank)];
+		const [x, y, z] = [up.x, up.y, up.z];
+		[up.x, up.y, up.z] = [x * c + across.x * s, y * c + across.y * s, z * c + across.z * s];
+		[across.x, across.y, across.z] = [across.x * c - x * s, across.y * c - y * s, across.z * c - z * s];
+	}
+	return stance;
+}
+
+/** Where the vertices of each bone of a mesh lie at rest: `[x, y, z]` a
+ * bone, by their weights. NaN for a bone without any. */
+export function centres({ bones: count, positions, joints, weights }: { bones: number; positions: Float32Array; joints: Uint16Array; weights: Float32Array }): Float32Array {
+	const out = new Float32Array(count * 3);
+	const total = new Float32Array(count);
+	for (let k = 0; k < joints.length; k++) {
+		const [bone, weight, vertex] = [joints[k]!, weights[k]!, k >> 2];
+		for (let c = 0; c < 3; c++) out[bone * 3 + c]! += positions[vertex * 3 + c]! * weight;
+		total[bone]! += weight;
+	}
+	return out.map((sum, k) => sum / total[Math.floor(k / 3)]!);
+}
+
+/** The legs take up the slope that `upright` took from the body. Each bone
+ * of a `palette` moves up or down with the ground under it: all the way in
+ * the lower half of the legs, less above and not at all over them. So a leg
+ * down the slope reaches further, and an animal that lies down lies on the
+ * slope. `rest` is the `centres` of the mesh. */
+export function settle(out: Float32Array, rest: Float32Array, axes: Axes, { sole, rise, legs }: Stance): void {
+	if (!rise) return;
+	const { up, across } = axes;
+	for (let at = 0, bone = 0; at < out.length; at += 16, bone += 3) {
+		const [x, y, z] = [rest[bone]!, rest[bone + 1]!, rest[bone + 2]!];
+		// A hidden part is all zeros. A bone without vertices is NaN.
+		const dx = out[at]! * x + out[at + 4]! * y + out[at + 8]! * z + out[at + 12]! - sole.x * out[at + 15]!;
+		const dy = out[at + 1]! * x + out[at + 5]! * y + out[at + 9]! * z + out[at + 13]! - sole.y * out[at + 15]!;
+		const dz = out[at + 2]! * x + out[at + 6]! * y + out[at + 10]! * z + out[at + 14]! - sole.z * out[at + 15]!;
+		const share = Math.min(2 - 2 * (dx * up.x + dy * up.y + dz * up.z) / legs, 1) * out[at + 15]!;
+		if (!(share > 0)) continue;
+		const lift = (dx * across.x + dy * across.y + dz * across.z) * rise * share;
+		out[at + 12]! += up.x * lift;
+		out[at + 13]! += up.y * lift;
+		out[at + 14]! += up.z * lift;
+	}
+}
+
 const placement = new Float32Array(16);
 const identity = new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
 const translation = identity.slice();
 
 /** World matrices of every bone of `level`, as animaJS's own drawing layer
  * composes them. A hidden part collapses to a point. */
-export function palette(out: Float32Array, level: Model, pose: Pose, axes: Axes): void {
+export function palette(out: Float32Array, level: Model, pose: Pose, axes: Axes, at: Vec = pose.position): void {
 	const height = pose.scale ?? 1;
 	const length = height * (pose.aspect ?? 1);
 	const { forward, up, across } = axes;
 	placement.set([forward.x * length, forward.y * length, forward.z * length, 0, up.x * height, up.y * height, up.z * height, 0, across.x * height, across.y * height, across.z * height, 0]);
 	const lift = pose.contact;
-	placement[12] = pose.position.x - (lift ? forward.x * lift.x + up.x * lift.y + across.x * lift.z : 0);
-	placement[13] = pose.position.y - (lift ? forward.y * lift.x + up.y * lift.y + across.y * lift.z : 0);
-	placement[14] = pose.position.z - (lift ? forward.z * lift.x + up.z * lift.y + across.z * lift.z : 0);
+	placement[12] = at.x - (lift ? forward.x * lift.x + up.x * lift.y + across.x * lift.z : 0);
+	placement[13] = at.y - (lift ? forward.y * lift.x + up.y * lift.y + across.y * lift.z : 0);
+	placement[14] = at.z - (lift ? forward.z * lift.x + up.z * lift.y + across.z * lift.z : 0);
 	const joints = level.anchors.skin ?? 0;
 	out.fill(0);
 	for (let i = 0; i < joints; i++) place(out, i * 16, placement, pose.skin?.[i]?.elements ?? identity);
@@ -354,10 +429,13 @@ export type Room = {
 	obstacles: readonly { x: number; y: number; r: number }[];
 };
 export type Observer = { id: string; x: number; y: number };
-type Actor = { id: string; key: string; x: number; z: number; removed?: boolean };
+type Actor = { id: string; key: string; x: number; z: number; removed?: boolean; state?: string; gy?: number; patch?: unknown; aloft?: unknown };
 type World = {
 	actors: Actor[];
-	time: number;
+	/** Seconds stepped, and those waiting for the next whole tick. */
+	elapsed: number;
+	/** Where an actor is between its last two steps, written into `out`. */
+	interpolate(id: string, out: object): unknown;
 	step(dt: number, context: { eye?: Vec; players?: { id: string; x: number; z: number; radius: number; noise: number }[] }): number;
 	setSite(site: Climate): void;
 };
@@ -365,9 +443,9 @@ type Runtime = {
 	species: Record<string, Species | undefined>;
 	/** `coat` is the size of a textured species' picture. */
 	shipped: Record<string, { coat?: number } | undefined>;
-	profiles: Record<string, { water?: boolean; juvenile?: boolean; mother?: string } | undefined>;
+	profiles: Record<string, { water?: boolean; juvenile?: boolean; mother?: string; aloft?: boolean } | undefined>;
 	library(near: unknown, far?: unknown): Map<string, Model>;
-	surface(options: { height(x: number, z: number): number }): unknown;
+	surface(options: { height(x: number, z: number): number; epsilon?: number }): unknown;
 	orient(out: Axes, up: Vec, forward: Vec, bank?: number, pitch?: number): Axes;
 	frame(): Axes;
 	select(site: Site): string[];
@@ -415,6 +493,8 @@ async function runtime(root: string, read: Read): Promise<Runtime> {
 // Near meshes have about fifty thousand triangles with their strands. Only
 // the closest few animals use them, and only inside this many body spans.
 const NEAR_SPANS = 8;
+/** Seconds in a step of animaJS. */
+const TICK = 1 / 30;
 const NEAR_ANIMALS = 6;
 const LIMIT = 24;
 /** Milliseconds before a failed near model is asked for again. */
@@ -423,8 +503,9 @@ const RETRY = 10_000;
 /** Where to look for a finished floor, in room sizes from the centre. */
 const PROBES = [[0, 0], [0.25, 0.25], [-0.25, 0.25], [0.25, -0.25], [-0.25, -0.25]] as const;
 
-type Animal = { actor: Actor; id: number; level: Model; sample: ReturnType<Runtime['sampler']>; shown: number; up: number };
-type Stage = { key: string; world: World; animals: Animal[]; climate: string; land: ReturnType<typeof terrain>; ground: unknown; water: unknown };
+/** `between` is the actor as it is drawn: where it is between its steps. */
+type Animal = { actor: Actor; between: Actor; id: number; level: Model; sample: ReturnType<Runtime['sampler']>; shown: number; up: number; lean: number; pitch: number };
+type Stage = { key: string; world: World; animals: Animal[]; climate: string; land: ReturnType<typeof terrain>; ground(level: Model): unknown; water: unknown };
 
 /** Wildlife for the focus room. `frame` is called once per rendered frame.
  * `only` replaces the animals a room would choose with two of each species
@@ -441,6 +522,10 @@ export function wildlife(root: string, { read = download, picture = decode, only
 	const models = new Map<string, Model>();
 	const refining = new Map<string, () => Promise<void>>();
 	const registered = new WeakMap<FaunaView, Set<string>>();
+	const rest = new WeakMap<Model, Float32Array>();
+	/** Where the bones of a level lie at rest. A near level brings a far one
+	 * of its own, which the renderer already has under the same name. */
+	const lie = (level: Model): Float32Array => rest.get(level) ?? rest.set(level, centres(mesh(level))).get(level)!;
 	// The pictures of textured species as downloaded, and decoded for one
 	// renderer. A renderer closes the ones it took, so each has its own.
 	const coats = new Map<string, ArrayBuffer>();
@@ -507,6 +592,7 @@ export function wildlife(root: string, { read = download, picture = decode, only
 		if (seen.has(name)) return;
 		seen.add(name);
 		const m = mesh(level);
+		rest.set(level, centres(m));
 		const coat = m.tiles && `coat ${m.tiles.kind}`;
 		if (coat && !seen.has(coat)) {
 			seen.add(coat);
@@ -575,24 +661,32 @@ export function wildlife(root: string, { read = download, picture = decode, only
 			seed: roomSeed(room.seed, room.x, room.y), limit: LIMIT, site: here, animals, walkable,
 			bounds: { minX: EDGE - half, maxX: half - EDGE, minZ: EDGE - half, maxZ: half - EDGE },
 			// Nothing walks in through a wall. A room keeps the animals it starts with.
-			immigration: 1e9, calm: 0.5
+			immigration: 1e9, calm: 0.5,
+			// animaJS steps an animal 7 m from everybody ten times a second and
+			// one 26 m away twice, and it jumps when it is woken between two such
+			// steps. A room is in sight from end to end: all step at the full rate.
+			near: 2 * room.size, far: 2 * room.size
 		});
-		const ground = run.surface({ height: (x, z) => land.floor(x, -z) });
+		// A standing animal takes the slope of the ground between its feet,
+		// not of the half metre under its middle.
+		const ground = (level: Model): unknown => run.surface({ height: (x, z) => land.floor(x, -z), epsilon: level.span / 5 });
 		const water = run.surface({ height: (x, z) => land.water(x, -z) });
 		view.faunaClear();
 		stage = {
 			key, world, land, ground, water, climate: JSON.stringify({ ...climate(conditions), hour: Math.floor(here.hour) }),
 			animals: world.actors.map((actor) => {
 				const level = levels.get(actor.key)!;
-				return { actor, level, id: view.faunaSpawn(actor.key), sample: run.sampler({ world, actor, model: level, ground, water }), shown: -1, up: 0 };
+				const between = Object.create(actor) as Actor;
+				return { actor, between, level, id: view.faunaSpawn(actor.key), sample: run.sampler({ world, actor: between, model: level, ground: ground(level), water }), shown: -1, up: 0, lean: 0, pitch: 0 };
 			})
 		};
 	}
 
 	return {
-		/** The animals of the room and where they are in it, for tests. */
-		animals: (): { key: string; x: number; y: number; up: number; drawn: boolean }[] =>
-			stage?.animals.map(({ actor, shown, up }) => ({ key: actor.key, x: actor.x, y: -actor.z, up, drawn: shown >= 0 })) ?? [],
+		/** The animals of the room and where they are in it, for tests. `lean` and
+		 * `pitch` are how far the right side and the nose point up, as sines. */
+		animals: (): { key: string; x: number; y: number; up: number; lean: number; pitch: number; drawn: boolean }[] =>
+			stage?.animals.map(({ actor, shown, up, lean, pitch }) => ({ key: actor.key, x: actor.x, y: -actor.z, up, lean, pitch, drawn: shown >= 0 })) ?? [],
 		/** `room` undefined empties the stage. Observers are room-local. */
 		frame(view: FaunaView, room: Room | undefined, conditions: Conditions, dt: number, eye: Observer | undefined, observers: readonly Observer[]): void {
 			const run = live;
@@ -623,6 +717,12 @@ export function wildlife(root: string, { read = download, picture = decode, only
 				eye: eye && { x: eye.x, y: 1.6, z: -eye.y },
 				players: observers.map((o) => ({ id: o.id, x: o.x, z: -o.y, radius: 0.4, noise: 0.8 }))
 			});
+			// A bird that fled watches from the perch it fled to. A room names no
+			// perches, and animaJS brings only its small birds down without one: a
+			// grouse or a pigeon would watch from where it stopped in the air. It
+			// lands. A bird that lives on the wing stays up.
+			for (const { actor } of stage.animals)
+				if (actor.state === 'watch' && actor.patch == null && !actor.aloft && actor.gy! > 0 && !run.profiles[actor.key]?.aloft) actor.gy = 0;
 			tick++;
 			stage.land.row(tick % stage.land.rows);
 			axes ??= run.frame();
@@ -633,13 +733,12 @@ export function wildlife(root: string, { read = download, picture = decode, only
 				const arrived = models.get(animal.actor.key)!;
 				if (arrived !== animal.level) {
 					animal.level = arrived;
-					animal.sample = run.sampler({ world: stage.world, actor: animal.actor, model: arrived, ground: stage.ground, water: stage.water });
+					animal.sample = run.sampler({ world: stage.world, actor: animal.between, model: arrived, ground: stage.ground(arrived), water: stage.water });
 				}
-				const d = distance(animal);
-				// Distant animals are posed every second or fourth frame, in turns.
-				const every = d < 14 ? 1 : d < 26 ? 2 : 4;
-				if ((tick + animal.id) % every) continue;
-				const pose = animal.actor.removed ? null : animal.sample(stage.world.time);
+				// animaJS steps thirty times a second. Drawn at its last step an
+				// animal would move in jumps, so it is drawn on its way there, one
+				// tick behind, as animaJS's own layer draws it.
+				const pose = animal.actor.removed || !stage.world.interpolate(animal.actor.id, animal.between) ? null : animal.sample(Math.max(0, stage.world.elapsed - TICK));
 				if (!pose || pose.visible === false) {
 					if (animal.shown >= 0) view.faunaPose(animal.id, FAR, empty);
 					animal.shown = -1;
@@ -650,8 +749,12 @@ export function wildlife(root: string, { read = download, picture = decode, only
 				const level = fine ? animal.level : animal.level.distant ?? animal.level;
 				register(view, level, fine ? NEAR : FAR);
 				const out = buffer(bones(level));
-				palette(out, level, pose, run.orient(axes, pose.up, pose.forward, pose.bank, pose.pitch));
+				const stood = upright(run.orient(axes, pose.up, pose.forward, 0, pose.pitch), pose, level.foot);
+				palette(out, level, pose, axes, stood.position);
+				settle(out, lie(level), axes, stood);
 				animal.up = pose.position.y;
+				animal.lean = axes.across.y;
+				animal.pitch = axes.forward.y;
 				animal.shown = view.faunaPose(animal.id, fine ? NEAR : FAR, out) ? tick : -1;
 			}
 		}

@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mob Pit · Temporal sampling</title>
+<style>
+* { box-sizing: border-box }
+:root { color-scheme: dark; --edge: #3b4541; --dim: #adbbb3; --a: #93d9dd; --b: #ffbe71; --x: 50%; --y: 50% }
+body { margin: auto; max-width: 1800px; padding: 0 3vw 32px; background: #151a19; color: #f3f1e8;
+	font: 14px/1.5 "Avenir Next","Segoe UI",sans-serif; font-variant-numeric: tabular-nums }
+header, nav, footer { display: flex; align-items: center; gap: 8px; flex-wrap: wrap }
+header { justify-content: space-between; border-bottom: 1px solid var(--edge); padding: 18px 0 }
+h1, h2 { font-weight: 600; letter-spacing: -.03em; margin: 0 }
+h1 { font-size: 20px } h2 { font-size: clamp(13px, 2vw, 23px) }
+small, output { color: var(--a); font: 12px/1.6 ui-monospace,monospace }
+p { color: var(--dim); max-width: 95ch }
+nav { padding: 16px 0 20px }
+button { font: inherit; font-size: 13px; color: inherit; background: #222b28; border: 1px solid #46534e;
+	padding: 6px 12px; border-radius: 4px; cursor: pointer }
+button:hover { background: #34413c }
+button[aria-current="true"] { color: #291e0b; background: var(--b); border-color: var(--b); font-weight: 600 }
+:focus-visible { outline: 2px solid var(--a); outline-offset: 3px }
+main { display: grid; grid-auto-columns: minmax(0, 1fr); grid-auto-flow: column; gap: 1.5vw }
+button.frame { display: block; position: relative; padding: 0; width: 100%; margin: 8px 0; cursor: crosshair;
+	border: 0; border-radius: 0; aspect-ratio: 3/2 }
+.frame::after { content: ""; position: absolute; width: 25%; height: 25%; left: var(--x); top: var(--y);
+	transform: translate(-50%,-50%); outline: 1px solid var(--b); box-shadow: 0 0 0 2px #0008 }
+img { display: block; width: 100% }
+.detail { overflow: hidden; aspect-ratio: 3/2 }
+.detail img { image-rendering: pixelated; width: 400%; transform: translate(calc(12.5% - var(--x)), calc(12.5% - var(--y))) }
+footer { padding: 10px 0; justify-content: space-between }
+table { width: 100%; border-collapse: collapse; text-align: right; font-size: clamp(12px,1.25vw,15px) }
+th, td { padding: 6px .6vw; border-bottom: 1px solid var(--edge) }
+th:first-child { text-align: left; padding-left: 0 } tbody th { color: var(--dim); font-weight: 400 }
+tr.active { background: #202d2a } tr.active th { color: var(--a) }
+@media (max-width: 650px) {
+	nav { gap: 4px } button { padding: 4px 7px } header { padding: 12px 0 } body { font-size: 13px }
+	small { font-size: 11px } section small { font-size: clamp(9px, 2.7vw, 11px) }
+}
+</style>
+<header><h1>Mob Pit · Temporal sampling</h1><small id="device"></small></header>
+<nav aria-label="Capture"></nav>
+<main></main>
+<footer><span>Select a crop in any frame or use its arrow keys. Hold Shift for a larger step.</span>
+<output></output><button id="reset">Center crop</button></footer>
+<table><thead></thead><tbody></tbody></table>
+<p>Each crop magnifies the same 150 × 100 output pixels. Static and pan show the last frame of a 32-frame cycle.
+Pan advances by 0.00045 radians per frame. Lower luma change can also mean a softer picture. Compare local contrast and the contrast of the averaged static image.</p>
+<p id="reference" hidden>Reference error is the mean absolute luma difference from a matching 1200 × 800
+MSAA image reduced to 600 × 400 by averaging each group of four pixels. Smaller values are closer.</p>
+<p>The correction shifts the player 75 cm across a fixed view. Ground error measures newly exposed pixels against a settled reference.
+Dye residue measures how much changing only the previous outfit changes those pixels.
+The temporal modes each have their own motion mask. MSAA has none. A dash indicates an unavailable sample. All values use a 0–255 scale.
+These serialized captures measure image quality. Use the replay benchmark for timing.</p>
+<template>
+	<section>
+		<h2></h2><small></small>
+		<button class="frame"><img alt=""></button>
+		<div class="detail"><img alt=""></div>
+	</section>
+</template>
+<script>
+const reports = /* results */;
+const $ = selector => document.querySelector(selector);
+const labels = { off: 'MSAA 4×', native: 'Native TAA', upscale: 'Upscale' };
+const first = reports[0];
+$('#reference').hidden = !first.reference;
+$('#device').textContent = [first.vendor, first.architecture, 'Output ' + first.output.join(' × '), 'High · Meadow'].filter(Boolean).join(' · ');
+let x, y;
+function crop(px, py) {
+	x = Math.max(75, Math.min(525, Math.round(px)));
+	y = Math.max(50, Math.min(350, Math.round(py)));
+	document.body.style.setProperty('--x', x / 6 + '%');
+	document.body.style.setProperty('--y', y / 4 + '%');
+	$('output').textContent = '4× crop · ' + x + ', ' + y;
+}
+$('#reset').onclick = () => crop(300, 200);
+const shots = reports.map(report => {
+	const section = $('template').content.firstElementChild.cloneNode(true);
+	const name = labels[report.mode];
+	section.querySelector('h2').textContent = name;
+	section.querySelector('small').textContent = report.scene.join(' × ') + ' input';
+	const frame = section.querySelector('button');
+	frame.setAttribute('aria-label', 'Move crop on ' + name);
+	frame.onclick = e => {
+		if (!e.detail) return;
+		const rect = frame.getBoundingClientRect();
+		crop((e.clientX - rect.left) * 600 / rect.width, (e.clientY - rect.top) * 400 / rect.height);
+	};
+	frame.onkeydown = e => {
+		const d = { ArrowUp: [0,-1], ArrowDown: [0,1], ArrowLeft: [-1,0], ArrowRight: [1,0] }[e.key];
+		if (!d) return;
+		e.preventDefault();
+		const step = e.shiftKey ? 20 : 1;
+		crop(x + d[0] * step, y + d[1] * step);
+	};
+	$('main').append(section);
+	return section.querySelectorAll('img');
+});
+function row(parent, title, values, highlight) {
+	const tr = parent.insertRow();
+	const th = document.createElement('th');
+	th.textContent = title;
+	tr.append(th);
+	if (highlight) tr.className = 'active';
+	for (const value of values) {
+		const cell = document.createElement(parent === $('thead') ? 'th' : 'td');
+		cell.textContent = value;
+		tr.append(cell);
+	}
+}
+row($('thead'), 'Meadow', reports.map(r => labels[r.mode]));
+function select(id) {
+	for (const button of document.querySelectorAll('nav button')) button.setAttribute('aria-current', button.value === id);
+	shots.forEach((pair, i) => pair.forEach(img => img.src = reports[i].snapshots[id]));
+	$('tbody').replaceChildren();
+	function metric(title, get, active) {
+		row($('tbody'), title, reports.map(r => get(r)?.toFixed(3) ?? '—'), active);
+	}
+	for (const [key, name] of [['fixed','Static'], ['pan','Pan']]) {
+		metric(name + ' · Luma change', r => r[key].meanAbsChange, key === id);
+		metric(name + ' · Local contrast', r => r[key].contrast, key === id);
+		if (first.reference) metric(name + ' · Reference error', r => r[key].meanAbsError, key === id);
+		if (key === 'fixed') metric('Averaged contrast', r => r.fixed.settledContrast, key === id);
+	}
+	const sample = d => d?.frames.find(f => f.index === Number(id))?.meanAbsError;
+	if (Number(id)) {
+		metric('Ground error · F' + id, r => sample(r.displacement), true);
+		metric('Dye residue · F' + id, r => sample(r.displacement?.oldTint), true);
+	}
+}
+for (const [id, title] of [['fixed','Static'], ['pan','Pan'], ['before','Before correction'],
+	...['1','2','4','8','16'].map(i => [i,'Frame ' + i]), ['settled','Settled']]) {
+	const button = document.createElement('button');
+	button.textContent = title;
+	button.value = id;
+	button.onclick = () => select(id);
+	$('nav').append(button);
+}
+crop(300,200);
+select('fixed');
+</script>
+</html>

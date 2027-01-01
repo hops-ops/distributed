@@ -3,9 +3,10 @@
 //! Host builds expose the pure layer: [`math`], [`coords`], [`camera`],
 //! [`scene`], [`mesh`], [`material`], [`lighting`], [`input`] and
 //! [`config`]. Games and this crate's unit tests use that layer without a
-//! GPU.
+//! GPU. See [`render`] for frame planning, visibility and lighting policy,
+//! and [`film`] for the photographic graph.
 //!
-//! On `wasm32` the [`gpu`] module mounts a canvas, owns the
+//! On `wasm32` the `gpu` module mounts a canvas, owns the
 //! `three-rs-wasm` scene and runs the WebGPU frame. Downstream wasm crates
 //! (`examples/game/renderer`, Meridian, …) depend on this library instead
 //! of copying that wiring.
@@ -16,16 +17,23 @@
 #![warn(missing_docs)]
 #![cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
 
+/// Device-independent frame planning and quality budgets.
+pub use distributed_game_render as render;
+
 pub mod camera;
+pub mod cluster;
 pub mod config;
 pub mod coords;
+pub mod film;
 pub mod input;
 pub mod layers;
 pub mod lighting;
 pub mod material;
-pub mod math;
+pub use render::math;
 pub mod mesh;
 pub mod scene;
+pub mod temporal;
+pub use render::visibility;
 
 #[cfg(target_arch = "wasm32")]
 pub mod gpu;
@@ -48,6 +56,7 @@ pub use material::MaterialDesc;
 pub use math::{Quat, Vec3};
 pub use mesh::{Heightfield, MeshData, Wedge};
 pub use scene::{NodeId, SceneError, SceneGraph, Transform};
+pub use temporal::{TemporalMode, TemporalStats};
 
 /// `takahirox/three-rs-wasm` commit the wasm32 backend links.
 pub const THREE_RS_REV: &str = "e66d38c3fa8d4dfd39464ef38f2b98a950c52f1e";

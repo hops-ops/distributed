@@ -37,9 +37,6 @@ const PETALS:array<vec3<f32>,5> = array(vec3(.86,.61,.012),vec3(.78,.79,.76),vec
 const HEART:array<vec3<f32>,5> = array(vec3(.60,.47,.03),vec3(.82,.47,.012),vec3(.50,.085,.23),
     vec3(.022,.018,.020),vec3(.10,.035,.27));
 
-// How far a head has given way to a dot of its colour, this far from the eye.
-fn grass_dot(reach:f32)->f32 {return smoothstep(8.,11.5,reach);}
-
 // The spike is instanced along the tangent of its parent stem. Its position
 // follows even a completely flattened footprint without a second wind solve.
 fn grass_spike(p:vec3<f32>,uv:vec2<f32>)->vec3<f32>{
@@ -75,7 +72,7 @@ fn grass_spike(p:vec3<f32>,uv:vec2<f32>)->vec3<f32>{
 // edge turns around the tangent, with a small view bias at grazing angles.
 fn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32> {
     if p.y>=0. {return grass_spike(p,uv);}
-    let blade = blades[turf.starts[u32(p.x)] + vertex_instance_index];
+    let blade = blades[grass_slot(turf.starts,u32(p.x),vertex_instance_index)];
     let reach = length(u.camera.xyz-blade.root.xyz);
     var t = grass_row(uv.y,reach,vec3(turf.near_end,turf.middle_end,turf.far_end));
     let tip = blade.tip.xyz;

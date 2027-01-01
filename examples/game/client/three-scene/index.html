@@ -3,16 +3,48 @@
 	<head>
 		<meta charset="utf-8" />
 		<meta name="viewport" content="width=device-width, initial-scale=1" />
-		<title>Three scene · distributed_game_three</title>
+		<title>Connected floors · Three-rs</title>
 		<style>
-			html, body { margin: 0; height: 100%; background: #120f14; }
-			canvas { display: block; width: 100vw; height: 100vh; }
-			#status { position: absolute; left: 12px; top: 12px; color: #eee; font: 14px sans-serif; }
+			:root { color-scheme: dark; font: 14px/1.5 system-ui, sans-serif; background: #152029; color: #f3f5f4 }
+			html, body { margin: 0; height: 100%; overflow: hidden }
+			canvas { display: block; width: 100%; height: 100%; cursor: grab; touch-action: none }
+			canvas:active { cursor: grabbing }
+			header, footer { position: fixed; left: 3vw; right: 3vw; display: flex; pointer-events: none;
+				justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap }
+			header { top: 3.5vh }
+			h1 { margin: 0; font-weight: 550; font-size: clamp(16px, 2vw, 24px); letter-spacing: -.04em }
+			#status { color: #b6d4cf; font: 12px/1.5 ui-monospace, monospace; margin: 0; text-shadow: 0 1px 3px #131c24 }
+			footer { bottom: 3.5vh; color: #b6c4cf; font-size: 13px }
+			nav { pointer-events: auto; display: flex; padding: 3px; gap: 1px; background: #101920f2;
+				border: 1px solid #40505b; border-radius: 7px }
+			a { color: #d5e4e6; text-decoration: none; padding: 7px 13px; border-radius: 4px }
+			a:hover { background: #293a47 }
+			a[aria-current] { color: #082824; background: #91e0c1; font-weight: 600 }
+			a:focus-visible { outline: 2px solid #ffbb58; outline-offset: 3px }
+			@media (max-width: 590px) {
+				header { top: 12px; gap: 1px }
+				h1 { flex-basis: 100% }
+				#status { font-size: 11px }
+				footer { justify-content: center; bottom: 12px }
+				footer span { display: none }
+				a { padding: 7px 9px }
+			}
 		</style>
 	</head>
 	<body>
-		<canvas id="stage"></canvas>
-		<p id="status">loading</p>
+		<canvas id="stage" aria-label="A moving sphere, two floor tiles, a ramp and four outside walls"></canvas>
+		<header>
+			<h1>Connected floors</h1>
+			<p id="status">Opening WebGPU…</p>
+		</header>
+		<footer>
+			<nav aria-label="Rendering preset">
+				<a href="./">Basic</a>
+				<a href="?temporal=native">Native TAA</a>
+				<a href="?quality=high&amp;temporal=upscale">Upscaled film</a>
+			</nav>
+			<span>Drag to orbit · Scroll to zoom</span>
+		</footer>
 		<script type="module" src="/src/three-scene/main.ts"></script>
 	</body>
 </html>
