@@ -4,6 +4,9 @@
 
 use super::*;
 
+#[path = "denied_review_three.rs"]
+mod three;
+
 #[derive(Clone, Serialize, Deserialize, ReadModel)]
 #[table("folders")]
 struct Folder {
@@ -404,23 +407,6 @@ async fn whichever_row_before_a_page_goes_the_page_moves() {
 fn with_name(text: &str, key: &str, number: usize) -> &'static str {
     let always = format!(r#"{{ {key}: {{ _neq: "" }} }}, "#).repeat(number + 1);
     Box::leak(text.replace("ALWAYS", &always).into_boxed_str())
-}
-
-/// `ticks_are_those_of_a_statement_on_a_server` asserts of one pair of servers, and
-/// of one of statements, that their ticks differ. One pair in 102 has the same, so it
-/// fails in 2 of 100 runs (8 of 500).
-#[tokio::test]
-#[ignore = "review finding C: a test of the change fails by chance"]
-async fn no_two_servers_have_the_same_ticks() {
-    let read = Compiled::new(forms().remove(0)).await;
-    let read = read.answers(Duration::ZERO);
-    let tick = || {
-        let server = LiveRegistry::<(), Answers>::new(Arc::new(Semaphore::new(1)));
-        let opened = server.queue.opened;
-        server.queue.tick(&read, opened) - opened
-    };
-    let same = (0..2_000).filter(|_| tick() == tick()).count();
-    assert_eq!(same, 0, "of 2000 pairs");
 }
 
 // ---- What a client makes of it -----------------------------------------------
