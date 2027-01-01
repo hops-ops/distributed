@@ -383,6 +383,17 @@ test('also if both are live, and no stream is taken for lost for the rows of the
 	assert.equal(page.streams, 2);
 });
 
+test('but it is if it says nothing of what its own query is answered', async () => {
+	const page = boards();
+	page.show('title', true);
+	await page.settle();
+	page.rows = ['z', 'y'];
+	void page.watches.title.refresh();
+	await page.settle();
+	page.right('title');
+	assert.equal(page.streams, 2);
+});
+
 test('and they are stale from a command on until it has been asked for them', async () => {
 	const page = boards();
 	page.show('done', true);
