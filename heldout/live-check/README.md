@@ -21,3 +21,59 @@ git worktree add --detach target/old 13703f12
 ```
 
 A run prints its seeds, and `--seed N` repeats one.
+The same seed, options and commit of the checker make the same application,
+users, queries and commits. What a burst is coalesced into depends on timing.
+
+| option | |
+| --- | --- |
+| `--size` | `tiny` (one table, one policy), `normal`, `large`, or a published application: `slack`, `todo` (see `checker/src/fixed.rs` for their source) |
+| `--database postgres --container NAME` | a database per seed in that container of `postgres:18` (password `postgres`), which is reached at its own address |
+| `--commits N`, `--seeds N`, `--strict yes` | how much, and whether to stop at the first finding |
+| `--patience S`, `--quiet MS` | how long a subscriber may take (20 s), and how long nothing may arrive before a commit counts as settled (300 ms) |
+| `--old-writer yes` | give the old version a second process too. It does not follow what that commits, so this fails |
+| `SKIP_BUILD=1`, `NEW=binary`, `OLD=worktree` | environment: another subject, such as one with a planted fault |
+
+A seed with findings keeps its databases, logs and `story.json` in
+`target/heldout-runs/<seed>/`. `results.py LOG...` adds up logs, `differs.py
+FOLDER` says where answers differ, and `story.py FOLDER [N]` shows one finding.
+
+## What is compared
+
+Each user has a connection to the old origin, the new origin and a native
+gateway in front of the new one, and asks the four queries of their role there,
+at the new version with and without differences. After each commit, or burst of
+up to six:
+
+- everybody must come to hold what the evaluator says, and then hear nothing
+  for the quiet time;
+- each frame must equal the answer at one moment of the burst, and never go back;
+- no frame may show a unique value of a cell outside what its user may see;
+- who may see nothing of what was written must be sent nothing, and a query of
+  theirs over HTTP must have the same status, headers and body as before.
+
+Every five commits and at the end, all queries are asked anew over HTTP of all
+three. Between commits, subscribers leave and come back. A quarter of the
+commits are made by a second process.
+
+The old version is judged by the same evaluation, except for four things that
+later commits changed on purpose: on SQLite a Boolean was `1` or `0` and a null
+`Bytea` was `""`; on PostgreSQL base64 had a line break after each 76 letters,
+and a list of timestamps in a `where` failed.
+
+Not compared: the evidence beside the data (`records`, revisions, cursors), so
+neither live mode `resumable`, which needs projectors; command and external
+roots; what an old client library does with a frame.
+
+## Timing
+
+```sh
+./heldout/live-check/check.sh --timing 200 --policies claimed,paged
+python3 heldout/live-check/timing.py target/heldout-runs/timing-*/trials.jsonl
+```
+
+A trial is quiet (230 to 330 ms), then nothing, a commit to another table or a
+commit to rows denied to the user, a delay of 0, 10, 40 or 110 ms, and a timed
+probe: a commit that the user does see, until its frame arrives, or their query
+over HTTP. All of it is drawn at random for each trial, so load hits all alike.
+`timing.py` compares the three with the Mann-Whitney U test and says how small a
+shift it would have found. `--version old` times the old version.
