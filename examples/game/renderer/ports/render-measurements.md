@@ -58,8 +58,8 @@ These sizes cover Wasm alone. The JavaScript glue, materials and wardrobe
 are separate downloads. We compared 39 files shared between the
 standalone production build and the authenticated SvelteKit build,
 including these assets. All 112,157,009 bytes matched. This counts both
-the compressed wardrobe and the models for an uncompressed fallback.
-A normal visit needs only one version.
+the compressed wardrobe and the uncompressed models, which a build no
+longer publishes.
 The Wasm SHA-256 digests start with `2f91d983302f` for the baseline and
 `f9159d69963d` for the candidate at `1aee5de2d`. The JSON includes the
 full hashes.

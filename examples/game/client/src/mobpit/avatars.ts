@@ -8,21 +8,18 @@ export function avatarIndex(name: string): number {
 	return hash & 1;
 }
 
-type AvatarTarget = { setAvatars(kael: Uint8Array, lyra: Uint8Array): void };
-type Library = { install(target: AvatarTarget): void; free(): void };
+type Library = { install(view: object): void; free(): void };
 export type PrepareAvatars = (bytes: Uint8Array) => Promise<Library>;
 
 export type AvatarBindings = {
-	prepareAvatars?: PrepareAvatars;
+	prepareAvatars: PrepareAvatars;
 	rendererModule?(): WebAssembly.Module;
 	prepareExpandedAvatars?: PrepareAvatars;
 };
 
-export function avatarPreparation(glue: AvatarBindings, gluePath: string, signal: AbortSignal): PrepareAvatars | undefined {
+export function avatarPreparation(glue: AvatarBindings, gluePath: string, signal: AbortSignal): PrepareAvatars {
 	const { prepareAvatars, prepareExpandedAvatars, rendererModule } = glue;
-	if (!prepareExpandedAvatars || !rendererModule || !prepareAvatars || typeof Worker === 'undefined') {
-		return prepareAvatars;
-	}
+	if (!prepareExpandedAvatars || !rendererModule || typeof Worker === 'undefined') return prepareAvatars;
 	return async bytes => {
 		let expanded: Uint8Array;
 		try {
@@ -41,10 +38,10 @@ export function avatarPreparation(glue: AvatarBindings, gluePath: string, signal
 	};
 }
 
-type Progress = (fraction?: number) => void;
+type Progress = (fraction: number) => void;
 
 export const AVATAR_BUNDLE = 'vesper-v3.zst';
-const modelPath = (name: string) => '/mobpit-renderer/vesper/' + name;
+const BUNDLE_PATH = '/mobpit-renderer/vesper/' + AVATAR_BUNDLE;
 
 // Overlap the wardrobe download with Wasm compilation. A static preload
 // in either host would also fetch it for first-person solo practice.
@@ -53,14 +50,13 @@ export function preloadAvatars(): void {
 	preload.rel = 'preload';
 	preload.as = 'fetch';
 	preload.crossOrigin = 'anonymous';
-	preload.href = modelPath(AVATAR_BUNDLE);
+	preload.href = BUNDLE_PATH;
 	document.head.append(preload);
 }
 
-async function model(name: string, signal: AbortSignal, progress?: Progress): Promise<Uint8Array> {
-	const path = modelPath(name);
-	const response = await fetch(path, { signal });
-	if (!response.ok) throw new Error(`${path} returned HTTP ${response.status}`);
+async function download(signal: AbortSignal, progress?: Progress): Promise<Uint8Array> {
+	const response = await fetch(BUNDLE_PATH, { signal });
+	if (!response.ok) throw new Error(`${BUNDLE_PATH} returned HTTP ${response.status}`);
 	// Content-Length only describes the bytes we read on an unencoded response.
 	const size = Number(response.headers.get('content-length'));
 	if (progress && response.body && size > 0 && !response.headers.has('content-encoding')) {
@@ -77,26 +73,16 @@ async function model(name: string, signal: AbortSignal, progress?: Progress): Pr
 	return new Uint8Array(await response.arrayBuffer());
 }
 
-async function load(signal: AbortSignal, prepare?: PrepareAvatars, progress?: Progress): Promise<Library> {
-	if (prepare) {
-		try {
-			const bytes = await model(AVATAR_BUNDLE, signal, progress);
-			signal.throwIfAborted();
-			progress?.(1);
-			return await prepare(bytes);
-		} catch (error) {
-			signal.throwIfAborted();
-			progress?.();
-			console.warn('Vesper bundle unavailable. Loading the individual models.', error);
-		}
-	}
-	const [kael, lyra] = await Promise.all([model('kael.glb', signal), model('lyra.glb', signal)]);
-	return { install: target => target.setAvatars(kael, lyra), free() {} };
+async function load(signal: AbortSignal, prepare: PrepareAvatars, progress?: Progress): Promise<Library> {
+	const bytes = await download(signal, progress);
+	signal.throwIfAborted();
+	progress?.(1);
+	return prepare(bytes);
 }
 
 /** Reuse imported models on renderer recovery. The document owns the
  * library and each live renderer holds its own reference to the same data. */
-export function avatarLoader(signal: AbortSignal, active: () => AvatarTarget | undefined, prepare?: PrepareAvatars, progress?: Progress) {
+export function avatarLoader(signal: AbortSignal, active: () => object | undefined, prepare: PrepareAvatars, progress?: Progress) {
 	// Overlap the first download and expansion with GPU initialization.
 	// Installation below observes failures even if they precede mount.
 	let models = signal.aborted ? undefined : load(signal, prepare, progress);
@@ -106,7 +92,7 @@ export function avatarLoader(signal: AbortSignal, active: () => AvatarTarget | u
 		models = undefined;
 	};
 	signal.addEventListener('abort', release, { once: true });
-	return async (view: AvatarTarget) => {
+	return async (view: object) => {
 		if (signal.aborted) return false;
 		const pending = models ??= load(signal, prepare, progress);
 		try {
