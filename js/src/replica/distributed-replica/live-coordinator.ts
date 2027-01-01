@@ -13,7 +13,8 @@ import {
 	EMPTY_ERRORS,
 	LIVE_FAILURE_RETRY_BASE_MS,
 	LIVE_FAILURE_RETRY_JITTER,
-	LIVE_FAILURE_RETRY_MAX_MS
+	LIVE_FAILURE_RETRY_MAX_MS,
+	LIVE_FENCED_RESTART_MS
 } from './constants.js';
 import {
 	graphqlError,
@@ -52,6 +53,13 @@ type Flight = {
 	readonly controller: AbortController;
 	/** Nobody on the page asked for it: see {@link LiveCoordinator.fetch}. */
 	quiet: boolean;
+	/**
+	 * Nobody asked for it, and the operation had a result: what others wrote lacks
+	 * something for it.
+	 */
+	completes: boolean;
+	/** Others wrote its lists meanwhile, so its answer did not. */
+	overtaken: boolean;
 };
 
 /** Admit one transport result into the replica; returns its envelope. */
@@ -264,7 +272,39 @@ export class LiveCoordinator {
 				reopen.push(liveKey);
 			}
 		}
-		for (const liveKey of reopen) this.restartLive(liveKey);
+		for (const liveKey of reopen) this.restartFenced(liveKey);
+	}
+
+	/**
+	 * Begin a stream anew whose last frame was fenced: at once, but not twice within
+	 * a second. While changes go on, its first frame may be fenced again each time.
+	 */
+	restartFenced(key: string): void {
+		const entry = this.#lives.get(key);
+		if (!entry?.active || entry.fencedIndexKeys === undefined || entry.retry !== undefined) return;
+		const state = this.state(key);
+		const now = this.#scheduler.now();
+		const wait = (state.restarted ?? -Infinity) + LIVE_FENCED_RESTART_MS - now;
+		if (wait > 0) {
+			entry.retry = this.#scheduler.setTimeout(() => {
+				entry.retry = undefined;
+				this.restartFenced(key);
+			}, wait);
+			return;
+		}
+		state.restarted = now;
+		this.restartLive(key);
+	}
+
+	/** Whether the request for an operation only completes what others wrote. */
+	completes(key: string): boolean {
+		return this.#inFlight.get(key)?.completes === true;
+	}
+
+	/** The answer to the request for an operation comes too late for its lists. */
+	overtaken(key: string): void {
+		const flight = this.#inFlight.get(key);
+		if (flight !== undefined) flight.overtaken = true;
 	}
 
 	closeTransports(): void {
@@ -315,6 +355,7 @@ export class LiveCoordinator {
 		const state = this.state(watch.key);
 		const existing = this.#inFlight.get(watch.key);
 		if (existing) {
+			if (force) existing.completes = false;
 			if (existing.quiet && !quiet) {
 				existing.quiet = false;
 				state.fetching = true;
@@ -475,9 +516,15 @@ export class LiveCoordinator {
 				if (this.#inFlight.get(watch.key) !== flight) return;
 				this.#inFlight.delete(watch.key);
 				state.fetching = false;
-				this.emit(watch.key, false);
+				this.emit(watch.key, flight.overtaken);
 			});
-		const flight: Flight = { done, controller, quiet };
+		const flight: Flight = {
+			done,
+			controller,
+			quiet,
+			completes: !force && this.#operations.group(watch.key)?.active !== undefined,
+			overtaken: false
+		};
 		this.#inFlight.set(watch.key, flight);
 		return done;
 	}
@@ -841,6 +888,7 @@ export class LiveCoordinator {
 		const key = watch.key;
 		this.#operations.retireLive(key);
 		entry.active = false;
+		this.#cancelRetry(entry);
 		const unsubscribe = entry.unsubscribe;
 		entry.unsubscribe = () => undefined;
 		try {

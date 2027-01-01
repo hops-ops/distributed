@@ -182,7 +182,9 @@ export class OperationProtocols {
 	/**
 	 * How an incoming snapshot compares with the other operations that last
 	 * wrote the indexes it shares with them. `liveStart` is the start revision
-	 * of the receiving stream when its frame carries no comparable vector.
+	 * of the receiving stream when its frame carries no comparable vector, and
+	 * `agrees` tells whether the frame says of indexes what is there; a frame of
+	 * which a part failed comes without.
 	 */
 	sharedIndexDisposition(
 		currentKey: string,
@@ -190,7 +192,8 @@ export class OperationProtocols {
 		snapshot: DistributedQuerySnapshot,
 		requestRevision: string | undefined,
 		source: ReplicaWriteSource,
-		liveStart: string | undefined
+		liveStart: string | undefined,
+		agrees: ((indexKeys: readonly string[]) => boolean) | undefined
 	): SharedIndexDisposition {
 		if (incomingIndexKeys.size === 0) return { compared: false };
 		const confirmedRevisions =
@@ -199,7 +202,7 @@ export class OperationProtocols {
 		let lower = false;
 		let higher = false;
 		let incomparable = false;
-		let restartAfterRetirement = false;
+		let restart = false;
 		const fencedIndexKeys = new Set<string>();
 		let equalRevision: string | undefined;
 		let latestOwnerRevision: string | undefined;
@@ -235,7 +238,7 @@ export class OperationProtocols {
 					// Reopen at most once per observed retirement boundary: the
 					// replacement's allocated start is strictly newer. Active
 					// siblings never trigger this recovery and remain fenced.
-					restartAfterRetirement = true;
+					restart = true;
 				}
 				latestOwnerRevision =
 					latestOwnerRevision === undefined ||
@@ -268,11 +271,18 @@ export class OperationProtocols {
 				) {
 					// A registered stream starts after the query seeds already in
 					// this replica. It can take over those seeds, but not another
-					// live stream or query ownership acquired after it started.
-					if (
-						liveStart !== undefined && state === group.query &&
-						compareDistributedDecimal(liveStart, state.indexRevision) > 0
-					) continue;
+					// live stream or query ownership acquired after it started. An
+					// equal result of such a query it does take over, or an answer
+					// to an earlier request could still replace it. A different one
+					// may be older or newer than this frame: only a stream that
+					// starts after it can tell.
+					if (liveStart !== undefined && state === group.query) {
+						if (
+							compareDistributedDecimal(liveStart, state.indexRevision) > 0 ||
+							agrees?.(ownedIncomingKeys)
+						) continue;
+						restart ||= agrees !== undefined;
+					}
 					incomparable = true;
 					for (const indexKey of ownedIncomingKeys) fencedIndexKeys.add(indexKey);
 					continue;
@@ -311,7 +321,7 @@ export class OperationProtocols {
 				return {
 					compared: true,
 					disposition: 'lower',
-					...(restartAfterRetirement ? { restartAfterRetirement: true } : {}),
+					...(restart ? { restart: true } : {}),
 					...(!snapshot.indexesComparable ? { fencedIndexKeys } : {})
 				};
 			}
@@ -331,6 +341,33 @@ export class OperationProtocols {
 				? {}
 				: { indexRevision: equalRevision })
 		};
+	}
+
+	/**
+	 * Which of these indexes an open stream brings. Of a stale one there may be no
+	 * other frame.
+	 */
+	streamed(
+		indexKeys: Iterable<string>,
+		streaming: (key: string) => boolean
+	): Set<string> {
+		const states = [...this.#groups].flatMap(([key, group]) =>
+			streaming(key) ? [group.query, group.live] : []
+		);
+		return this.#engine.readConfirmed((reader) => {
+			const streamed = new Set<string>();
+			for (const indexKey of indexKeys) {
+				const index = reader.index(indexKey);
+				if (
+					index !== undefined &&
+					index.metadata?.staleReason === undefined &&
+					states.some((state) => state?.indexKeys.has(indexKey))
+				) {
+					streamed.add(indexKey);
+				}
+			}
+			return streamed;
+		});
 	}
 
 	resumeCursors(key: string): readonly DistributedLiveCursor[] {

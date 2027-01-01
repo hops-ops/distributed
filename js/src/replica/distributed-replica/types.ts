@@ -26,6 +26,8 @@ export type QueryState = {
 	live: ReplicaLiveState;
 	/** Differences that did not fit since one did: at 2, no more are asked for. */
 	misfits?: number;
+	/** When its stream last began anew because a frame was fenced. */
+	restarted?: number;
 };
 
 export type LiveEntry = {
@@ -38,7 +40,7 @@ export type LiveEntry = {
 	operationGeneration?: number;
 	/** Consecutive failed live executions; drives the reopen backoff. */
 	failures?: number;
-	/** Pending reopen of this inactive entry after a failed stream. */
+	/** Pending reopen of this entry: its stream failed, or its frames are fenced. */
 	retry?: unknown;
 	/**
 	 * Shared indexes whose independent owner disagreed with this stream's last
@@ -198,7 +200,8 @@ export type SharedIndexDisposition = {
 	readonly compared: boolean;
 	readonly disposition?: 'equal' | 'higher' | 'lower';
 	readonly indexRevision?: string;
-	readonly restartAfterRetirement?: boolean;
+	/** The fenced stream is to begin anew: the owner brings nothing more by itself. */
+	readonly restart?: boolean;
 	/**
 	 * Incoming indexes owned by an independent live stream or later query
 	 * owner. A snapshot frame may be admitted without writing them when its

@@ -961,6 +961,7 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 			handoff && activeState !== undefined
 				? compareSnapshotToOperationState(activeState, snapshot)
 				: 'fresh';
+		const whole = (envelope.errors ?? []).length === 0;
 		const incomingMemberships: ReplicaIndexMemberships = new Map();
 		const fencedSharedDisposition = this.#operations.sharedIndexDisposition(
 			key,
@@ -976,7 +977,8 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 			source,
 			source === 'live' && !snapshot.indexesComparable
 				? this.#live.liveStartRevision(key)
-				: undefined
+				: undefined,
+			whole ? (indexKeys) => this.#membershipsMatch(indexKeys, incomingMemberships) : undefined
 		);
 		/*
 		 * A snapshot frame that agrees with an independent owner on every
@@ -988,11 +990,24 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 			snapshotLive ? fencedSharedDisposition.fencedIndexKeys : undefined;
 		const sharedMembershipAdmitted =
 			fencedIndexKeys !== undefined &&
-			(envelope.errors ?? []).length === 0 &&
-			this.#fencedMembershipsMatch(fencedIndexKeys, incomingMemberships);
+			whole &&
+			this.#membershipsMatch(fencedIndexKeys, incomingMemberships);
 		const sharedDisposition: SharedIndexDisposition = sharedMembershipAdmitted
 			? { compared: false }
 			: fencedSharedDisposition;
+		/*
+		 * This operation is asked for because others wrote rows that lack something
+		 * for it. While a stream brings the list, the answer completes these rows and
+		 * leaves the list. Else two operations that the server gives other rows would
+		 * take it from each other without end.
+		 */
+		const streamedIndexKeys =
+			source === 'network' && !snapshot.indexesComparable && this.#live.completes(key)
+				? this.#operations.streamed(incomingMemberships.keys(), (other) =>
+						this.#live.streaming(other)
+					)
+				: new Set<string>();
+		const keptIndexKeys = sharedMembershipAdmitted ? fencedIndexKeys! : streamedIndexKeys;
 		// A non-resumable stream has no causal vector to compare. An HTTP
 		// refresh may replace it only if the request began after its last
 		// accepted membership. fetchWatch also fences intervening live frames.
@@ -1000,6 +1015,7 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 		const snapshotRefresh =
 			source === 'network' &&
 			previousActiveSource === 'live' &&
+			streamedIndexKeys.size === 0 &&
 			!snapshot.indexesComparable &&
 			activeState?.snapshotScope === undefined &&
 			activeState?.indexRevision !== undefined &&
@@ -1186,8 +1202,8 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 		let summary: ReturnType<typeof normalizeReplicaResult>;
 		try {
 			const update = (writer: BaseCacheWriter) => {
-				const guarded = sharedMembershipAdmitted
-					? skipIndexWrites(writer, fencedIndexKeys!)
+				const guarded = keptIndexKeys.size > 0
+					? skipIndexWrites(writer, keptIndexKeys)
 					: writer;
 				admitted.tombstones(
 					guarded,
@@ -1262,17 +1278,25 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 		if (writeIndexes) {
 			this.#live.reopenFencedBy(
 				key,
-				summary.indexKeys.filter(
-					(indexKey) =>
-						!(sharedMembershipAdmitted && fencedIndexKeys!.has(indexKey))
-				)
+				summary.indexKeys.filter((indexKey) => !keptIndexKeys.has(indexKey))
 			);
+		} else if (source === 'network' && !snapshot.indexesComparable && disposition === 'lower') {
+			this.#live.overtaken(key);
 		}
-		if (source === 'live' && sharedDisposition.restartAfterRetirement) {
-			// This receiver began before a shared owner retired. Its buffered
-			// frame stays fenced, but a fresh receiver starts after that boundary
-			// and can obtain an authoritative replacement without polling.
-			this.#live.restartLive(key);
+		if (
+			streamedIndexKeys.size > 0 &&
+			!this.#membershipsMatch(streamedIndexKeys, incomingMemberships)
+		) {
+			// If the operation has a stream itself, its next frame would be fenced too.
+			this.#live.fenceLive(key, streamedIndexKeys);
+			this.#live.restartFenced(key);
+		}
+		if (source === 'live' && sharedDisposition.restart) {
+			// This receiver began before a shared owner retired, or before a query
+			// answered. Its buffered frame stays fenced, but a fresh receiver starts
+			// after that boundary and can obtain an authoritative replacement
+			// without polling.
+			this.#live.restartFenced(key);
 		}
 		this.#authority.commit(staged);
 		this.#live.resumeLive();
@@ -1390,12 +1414,12 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 		return this.#optimistic.reject(id);
 	}
 
-	#fencedMembershipsMatch(
-		fencedIndexKeys: ReadonlySet<string>,
+	#membershipsMatch(
+		indexKeys: Iterable<string>,
 		incoming: ReplicaIndexMemberships
 	): boolean {
 		return this.#engine.readConfirmed((reader) => {
-			for (const indexKey of fencedIndexKeys) {
+			for (const indexKey of indexKeys) {
 				const membership = incoming.get(indexKey);
 				const current = reader.index(indexKey);
 				if (

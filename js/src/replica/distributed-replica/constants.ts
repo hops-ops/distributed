@@ -16,6 +16,8 @@ export const LIVE_FAILURE_RETRY_BASE_MS = 1_000;
 export const LIVE_FAILURE_RETRY_MAX_MS = 30_000;
 /** Up to half of each reopen delay is subtracted at random. */
 export const LIVE_FAILURE_RETRY_JITTER = 0.5;
+/** How often a stream begins anew because its frames were fenced. */
+export const LIVE_FENCED_RESTART_MS = 1_000;
 /**
  * How long an operation's protocol state and cached result outlive its last
  * watch, so that a remount (a navigation back, a keyed re-render) finds them.

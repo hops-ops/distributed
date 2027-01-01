@@ -483,6 +483,24 @@ empty result acquire rows without waiting for another page load. It does not
 override an independently active live stream or query ownership acquired after
 the subscription started; those results have no safe cross-stream ordering.
 
+When a query beside the subscription is answered later, the next frame decides.
+If it has the same membership, the subscription takes the shared relationship
+over. If it differs, either of the two may be the newer one, so the frame is
+rejected and the subscription is reopened: the first frame of the new one was
+read after that answer, and takes the relationship over.
+
+An operation also asks again when a row that another one wrote lacks a field that
+it selects. While a stream with that relationship is open, its own or that of
+another operation, such an answer completes the row and leaves the relationship to
+the stream, which brings any later row. Otherwise two operations to which the
+server gives different rows would take it from each other without end. If the
+operation has a stream itself and the answer differs from what is there, the
+subscription is reopened. The first answer to a query, and one to `refresh()` or
+a revalidation, does take the relationship over. If it was written while the query
+was being asked for, the answer comes too late for it, and the query asks again if
+it still lacks something. So a change costs at most one request for each query
+beside the subscription.
+
 Independent streams often share an index without disagreeing about it. A
 layout and a page may both select
 `repositories(where: { id: { _eq: $id } }, limit: 1)` and then different
@@ -500,6 +518,10 @@ rows and rows without record evidence. The subscription is then reopened after
 another operation next writes one of those shared indexes. The fresh result is
 checked against the owner's new membership, so a stream whose frame arrived
 before the owner caught up does not wait for its own next server change.
+
+A subscription is reopened for a rejected frame at once, but not twice within a
+second, whatever changes and however often the queries beside it are asked for:
+at most 601 times in ten minutes.
 
 When the last watch for a live operation is disposed, its local ownership is
 retired at a monotonically increasing local boundary. A later live subscription
