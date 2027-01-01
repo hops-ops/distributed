@@ -77,10 +77,14 @@ fn one_walks_through_the_house() {
 }
 
 /// Where the middle of somebody can be who comes in here and goes no way that is
-/// narrower than they are, in steps of 2 cm.
-fn reached(plan: &Plan, from: [f32; 2], [long, deep]: [f32; 2]) -> impl Fn([f32; 2]) -> bool {
+/// narrower than they are, in steps of 2 cm. The floor is so high.
+fn reached(
+    plan: &Plan,
+    level: f32,
+    from: [f32; 2],
+    [long, deep]: [f32; 2],
+) -> impl Fn([f32; 2]) -> bool {
     const STEP: f32 = 0.02;
-    let level = 1e-3 * f32::from(plan.halls[0].from[2]);
     let cell = |at: [f32; 2]| at.map(|v| (v / STEP).round() as usize);
     let [wide, tall] = cell([long, deep]).map(|n| n + 1);
     let mut free = vec![true; wide * tall];
@@ -127,6 +131,8 @@ fn reached(plan: &Plan, from: [f32; 2], [long, deep]: [f32; 2]) -> impl Fn([f32;
 
 #[test]
 fn one_gets_to_everything_in_a_house_of_every_shape() {
+    let plain = Building::House(House::PLAIN).plan(5, Frame::level([0.; 3]));
+    let level = 1e-3 * f32::from(plain.halls[0].from[2]);
     for house in House::shapes() {
         let plan = Building::House(house).plan(5, Frame::level([0.; 3]));
         let size = house.size();
@@ -136,15 +142,35 @@ fn one_gets_to_everything_in_a_house_of_every_shape() {
             [x, 3.58 + 1e-3 * f32::from(d)]
         };
         let door = house.door().along;
-        let there = reached(&plan, place([(door[0] + door[1]) / 2, 650]), size);
+        let there = reached(&plan, level, place([(door[0] + door[1]) / 2, 650]), size);
         let (inner, deep) = (house.inner, house.deep);
         let mut ways = vec![
             ("the sink", [house.long - 1300, house.sink()]),
             ("the range", [house.long - 1216, house.range()[0] + 380]),
             ("the books", [inner - 860, house.shelves()]),
             ("the sofa", [inner - 2569, deep - 1420]),
-            ("the corner", [house.wing + 1650, deep - 2080]),
         ];
+        let (up, end) = (1e-3 * f32::from(house.lift()), house.landing());
+        if up > 0. {
+            let (foot, hall) = ([650, end - 15 * 240 - 400], [650, end + 400]);
+            ways.push(("the stairs", foot));
+            let feet = walk(&plan, &[place(foot), place(hall)], level);
+            assert!((feet - level - up).abs() < 0.03, "{feet} in {house:?}");
+            let [a, d] = house.bath();
+            let there = reached(&plan, level + up, place(hall), size);
+            for (what, at) in [
+                ("the wide bed", [inner - 2100, 2850]),
+                ("the desk over the stairs", [1650, 800]),
+                ("the bed of one", [inner + 1700, d - 1200]),
+                ("the other desk", [inner + 1100, 1200]),
+                ("the tub", [a + 1100, d + 1200]),
+                ("the basin", [house.long - 1400, deep - 1000]),
+            ] {
+                assert!(there(place(at)), "{what} at {at:?} in {house:?}");
+            }
+        } else {
+            ways.push(("the corner", [house.wing + 1650, deep - 2080]));
+        }
         if house.wing > 0 {
             ways.extend([
                 ("the bed", [840, deep - 1300]),
@@ -673,6 +699,35 @@ fn a_house_of_every_shape_fits_and_stands() {
     for house in House::shapes().into_iter().chain((0..12).map(House::new)) {
         building_fits_and_stands(Building::House(house), 5);
     }
+}
+
+#[test]
+fn a_second_storey_outlives_a_hole_below_it_but_not_its_walls() {
+    let house = House::PLAIN.higher();
+    let plan = Building::House(house).plan(5, Frame::level([0.; 3]));
+    let [long, deep] = house.size();
+    let above = |all: &Cluster| {
+        let high = |p: &&Piece| p.center(&plan)[2] > 3.7;
+        all.pieces.iter().filter(high).count()
+    };
+    let left = |out: &dyn Fn(V3) -> bool| {
+        let mut all = plan.built();
+        let was = above(&all);
+        cut(&plan, &mut all, out);
+        fall(&plan, &mut all);
+        above(&all) as f32 / was as f32
+    };
+    // Whatever is this close to a place in its front wall.
+    let hole = left(&|p| (p[0] - 2.3).hypot(p[1] - 3.63).hypot(p[2] - 1.9) < 1.2);
+    assert!(hole > 0.95, "{hole}");
+    let walls = left(&|p| {
+        let outer = [(p[0], 0., long), (p[1], 3.5, deep)];
+        let outer = outer
+            .iter()
+            .any(|&(v, lo, hi)| v < lo + 0.3 || v > hi - 0.3);
+        outer && (1.1..3.4).contains(&p[2])
+    });
+    assert!(walls < 0.2, "{walls}");
 }
 
 #[test]

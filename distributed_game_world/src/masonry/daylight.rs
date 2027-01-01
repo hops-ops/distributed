@@ -11,6 +11,8 @@ use std::sync::LazyLock;
 /// At how many places it is known, along x, along y and upward.
 pub const PLACES: [usize; 3] = [10, 10, 5];
 pub const ALL: usize = PLACES[0] * PLACES[1] * PLACES[2];
+/// Of these upward so many are in the lower one of two storeys, if a hall has those.
+const LOWER: usize = 3;
 
 /// At how many places along x and y the light that falls out of a hall is known,
 /// and how far around it (m).
@@ -73,8 +75,9 @@ type Opening = (V3, V3, f32);
 /// all of it.
 pub struct Dawn {
     dark: Dark,
-    /// Corners of the hall.
+    /// Corners of the hall, and what parts its storeys.
     ends: [V3; 2],
+    between: Option<[f32; 2]>,
     places: Vec<V3>,
     openings: Vec<Opening>,
     lamps: Vec<V3>,
@@ -145,11 +148,13 @@ impl Dark {
 
     /// How much light gets through a wall around a place in it, `out` along k.
     fn through(&self, at: V3, k: usize, out: f32) -> f32 {
+        // What is in the cell where a ray begins does not stop it: that is one before the wall.
         let mut way = [0.; 3];
-        way[k] = out;
+        way[k] = out + CELL.copysign(out);
         // It may lie on the edge between cells: look at those around it.
         let beside = |corner: u8| {
             let mut from = at;
+            from[k] -= CELL.copysign(out);
             from[(k + 1) % 3] += (0.5 * f32::from(corner & 1) - 0.25) * STEP;
             from[(k + 2) % 3] += (0.5 * f32::from(corner >> 1) - 0.25) * STEP;
             self.follow(from, way).0
@@ -239,12 +244,17 @@ impl Dawn {
         })
     }
 
-    /// Where each place is in the box of a hall.
-    fn places([lo, hi]: [V3; 2]) -> impl Iterator<Item = V3> {
+    /// Where each place is in the box of a hall. Storeys share its heights.
+    fn places([lo, hi]: [V3; 2], between: Option<[f32; 2]>) -> impl Iterator<Item = V3> {
+        let share = |[lo, hi]: [f32; 2], i: usize, all: usize| {
+            lo + (hi - lo) * (i as f32 + 0.5) / all as f32
+        };
         (0..ALL).map(move |i| {
             let of = Self::coordinates(i);
-            std::array::from_fn(|k| {
-                lo[k] + (hi[k] - lo[k]) * (of[k] as f32 + 0.5) / PLACES[k] as f32
+            std::array::from_fn(|k| match between {
+                Some([end, _]) if k == 2 && of[2] < LOWER => share([lo[2], end], of[2], LOWER),
+                Some([_, from]) if k == 2 => share([from, hi[2]], of[2] - LOWER, PLACES[2] - LOWER),
+                _ => share([lo[k], hi[k]], of[k], PLACES[k]),
             })
         })
     }
@@ -284,12 +294,14 @@ impl Dawn {
                 lamps.push(piece.center(plan));
             }
         }
-        let places: Vec<V3> = Self::places([lo, hi]).collect();
+        let between = plan.between(hall);
+        let places: Vec<V3> = Self::places([lo, hi], between).collect();
         Self {
             openings: openings(&dark, [lo, hi], gable),
-            apart: apart(&dark, &places),
+            apart: apart(&dark, &places, between.is_some()),
             dark,
             ends: [lo, hi],
+            between,
             places,
             lamps,
             hearths,
@@ -435,10 +447,10 @@ impl Dawn {
         }
         // Few rays leave streaks, which go away with some light of the places beside.
         let much = |j: usize| {
-            let way = to(self.places[j]);
-            let steps: V3 = std::array::from_fn(|k| way[k].abs() / size[k] * PLACES[k] as f32);
-            let near = steps.iter().all(|&s| s < 1.5);
-            (near && dark.follow(place, way).0 > 0.5).then(|| (j, 0.4_f32.powf(steps.iter().sum())))
+            let (a, b) = (Self::coordinates(i), Self::coordinates(j));
+            let steps: usize = (0..3).map(|k| a[k].abs_diff(b[k])).sum();
+            let sees = dark.follow(place, to(self.places[j])).0 > 0.5;
+            sees.then(|| (j, 0.4_f32.powi(steps as i32)))
         };
         Seen {
             first: [day, evening],
@@ -454,10 +466,17 @@ impl Dawn {
     /// The place closest to a point.
     fn closest(&self, p: V3) -> usize {
         let size = self.size();
-        let of: [usize; 3] = std::array::from_fn(|k| {
-            let at = (p[k] - self.ends[0][k]) / size[k] * PLACES[k] as f32;
-            (at as usize).min(PLACES[k] - 1)
-        });
+        let share = |far: f32, all: usize| ((far * all as f32) as usize).min(all - 1);
+        let mut of: [usize; 3] =
+            std::array::from_fn(|k| share((p[k] - self.ends[0][k]) / size[k], PLACES[k]));
+        if let Some([end, from]) = self.between {
+            let (lo, hi) = (self.ends[0][2], self.ends[1][2]);
+            of[2] = if p[2] < 0.5 * (end + from) {
+                share((p[2] - lo) / (end - lo), LOWER)
+            } else {
+                LOWER + share((p[2] - from) / (hi - from), PLACES[2] - LOWER)
+            };
+        }
         of[0] + PLACES[0] * (of[1] + PLACES[1] * of[2])
     }
 
@@ -594,9 +613,13 @@ static DIRECTIONS: LazyLock<[V3; RAYS]> = LazyLock::new(|| {
 });
 
 /// Where walls stand between places of [`Daylight::apart`]. Those reach up to the
-/// ceiling, and furniture does not.
-fn apart(dark: &Dark, places: &[V3]) -> Vec<f32> {
+/// ceiling, of each storey if there are `two`, and furniture does not.
+fn apart(dark: &Dark, places: &[V3], two: bool) -> Vec<f32> {
     let floor = PLACES[0] * PLACES[1];
+    let highest = |i: usize| match two && i < LOWER * floor {
+        true => (LOWER - 1) * floor + i % floor,
+        false => ALL - floor + i % floor,
+    };
     let wall = |i: usize, k: usize| {
         let next = [1, PLACES[0]][k];
         if i / next % PLACES[k] + 1 == PLACES[k] {
@@ -610,8 +633,7 @@ fn apart(dark: &Dark, places: &[V3]) -> Vec<f32> {
         }
         0.5 * (gone + 1. - dark.follow(b, way.map(|v| -v)).1)
     };
-    let all = (0..2)
-        .flat_map(|k| (0..ALL).map(move |i| wall(ALL - floor + i % floor, k).max(wall(i, k))));
+    let all = (0..2).flat_map(|k| (0..ALL).map(move |i| wall(highest(i), k).max(wall(i, k))));
     all.collect()
 }
 
@@ -644,7 +666,7 @@ fn openings(dark: &Dark, [lo, hi]: [V3; 2], gable: f32) -> Vec<Opening> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{cottage, Building, Frame, Seat};
+    use super::super::{cottage, Building, Frame, House, Seat};
     use super::*;
 
     #[test]
@@ -670,7 +692,7 @@ mod tests {
 
     #[test]
     fn smoothing_visits_only_the_nearby_places_in_grid_order() {
-        let places: Vec<_> = Dawn::places([[0.; 3], PLACES.map(|n| n as f32)]).collect();
+        let places: Vec<_> = Dawn::places([[0.; 3], PLACES.map(|n| n as f32)], None).collect();
         for (i, p) in places.iter().enumerate() {
             let near = (0..ALL).filter(|&j| (0..3).all(|k| (p[k] - places[j][k]).abs() < 1.5));
             assert!(Dawn::nearby(i).eq(near), "place {i}");
@@ -697,6 +719,28 @@ mod tests {
             }
         }
         Daylight::of(&plan, &left, &plan.halls[0])
+    }
+
+    /// Wherever the edges of the cells are beside them.
+    #[test]
+    fn a_wall_keeps_light_out_beside_its_windows() {
+        for (long, deep, inner) in [(8540, 6100, 4959), (9760, 7320, 6179)] {
+            for house in [House::PLAIN, House::PLAIN.higher()] {
+                let house = House {
+                    long,
+                    deep,
+                    inner,
+                    ..house
+                };
+                let plan = Building::House(house).plan(5, Frame::level([0.; 3]));
+                let light = Daylight::of(&plan, &plan.built().pieces, &plan.halls[0]);
+                let sides = light.walls.chunks(WALLS[0] * WALLS[1]);
+                for (side, open) in sides.enumerate() {
+                    let open = open.iter().sum::<f32>() / open.len() as f32;
+                    assert!((0.01..0.3).contains(&open), "side {side}: {open}");
+                }
+            }
+        }
     }
 
     #[test]

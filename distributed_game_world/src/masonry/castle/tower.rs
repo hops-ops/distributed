@@ -385,6 +385,7 @@ impl Works {
             from: [at[0] - half, at[1] - half, GRASS],
             to: [at[0] + half, at[1] + half, top - 50],
             pitch: 0.,
+            between: None,
         });
     }
 

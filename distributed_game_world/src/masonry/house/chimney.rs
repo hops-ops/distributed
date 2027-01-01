@@ -85,9 +85,10 @@ pub fn chimney(house: &House, front: &Wall) -> Vec<Seat> {
     let mut out = vec![block(footing(house), [0, BASE]), block(stack, [BASE, FOOT])];
     let mut z = FOOT;
     // Below the roof nobody sees it, so blocks do, each as high as three courses.
-    let (tall, attic) = (3 * BRICK[2], TOP..house.under(stack[1][1]) as i16);
+    let (tall, lift) = (3 * BRICK[2], house.lift());
+    let attic = TOP + lift..house.under(stack[1][1]) as i16 + lift;
     // It ends about a metre over the ridge.
-    let high = house.under(house.deep / 2) as i16 + 950 - FOOT;
+    let high = house.under(house.deep / 2) as i16 + lift + 950 - FOOT;
     let end = FOOT + (high / BRICK[2] + 1) * BRICK[2];
     while z < end {
         if attic.contains(&z) && attic.contains(&(z + tall)) {

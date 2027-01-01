@@ -104,14 +104,17 @@ fn ceramic(c:Cut)->Finish{
     if kind==2 {glaze=vec3(.040,.085,.200);}
     if kind==3 {glaze=vec3(.215,.315,.235);}
     if kind==4 {glaze=vec3(.440,.420,.375);}
+    // China that is white all through.
+    let white=kind==7;
+    if white {glaze=vec3(.800,.795,.770);}
     let speck=strewn(q,.0075);
     glaze*=.92+.14*slow.x;
-    glaze=mix(glaze,vec3(.130,.080,.045),.75*step(.62,speck.w)*(1.-smoothstep(.0003,.0010,speck.x))*fine(c,.0016)*step(.5,f32(kind!=2)));
+    glaze=mix(glaze,vec3(.130,.080,.045),.75*step(.62,speck.w)*(1.-smoothstep(.0003,.0010,speck.x))*fine(c,.0016)*select(1.,0.,white||kind==2));
     let thin=1.-smoothstep(.0006,.0028,c.edge+.0012*(slow.y-.5));
-    glaze=mix(glaze,bare*.75,.62*thin*fine(c,.003));
+    glaze=mix(glaze,bare*.75,select(.62,0.,white)*thin*fine(c,.003));
     // Stoneware was only dipped.
     let line=select(.0035,.30*(c.low+c.below)+.006*(slow.z-.5),kind==4);
-    let dry=max(select(0.,1.-smoothstep(line,line+.0012+c.pixel,c.low),c.low<9.),step(4.5,f32(kind)));
+    let dry=select(max(select(0.,1.-smoothstep(line,line+.0012+c.pixel,c.low),c.low<9.),step(4.5,f32(kind))),0.,white);
     let color=mix(glaze,bare,dry);
     var look=Finish(color,.00025*slow.z*(1.-dry)-.0004*dry+.0001*grit.y,vec3(0.),mix(.10+.06*slow.z,.86,dry),0.);
     if kind==6 {
@@ -510,29 +513,30 @@ fn leaf(c:Cut)->Finish{
 }
 // The mouth of a cup, a bowl or a pot is a flat face. What shows there is where
 // the eye meets the inside behind it: that place, how it leans, and how much
-// light gets down to it. A narrow one has a straight wall, a wide one is round.
+// light gets down to it. A narrow one has a straight wall, a wide one is round. From above
+// it may be longer one way, as a tub is.
 fn look_into(c:ptr<function,Cut>)->vec4<f32>{
-    let rim=(*c).half.x;
+    let mouth=(*c).half; let rim=min(mouth.x,mouth.y);
     let on=(*c).on; let eye=(*c).eye;
     (*c).half=vec2(50.);
-    (*c).edge=rim-length(on);
-    let wide=rim-max(.0040,.075*rim);
-    if length(on)>wide || (*c).fresh>.01 || eye.z<.01 {return vec4(0.,0.,0.,1.);}
+    (*c).edge=rim*(1.-length(on/mouth));
+    let wide=mouth-max(.0040,.075*rim);
+    if length(on/wide)>1. || (*c).fresh>.01 || eye.z<.01 {return vec4(0.,0.,0.,1.);}
     let high=2.*abs((*c).q[(*c).face]);
     let deep=.88*high;
-    let share=dot(on,on)/(wide*wide)-1.;
-    let turn=dot(on,-eye.xy)/(wide*wide);
-    let flat_=dot(eye.xy,eye.xy)/(wide*wide);
+    let share=dot(on/wide,on/wide)-1.;
+    let turn=dot(on/wide,-eye.xy/wide);
+    let flat_=dot(eye.xy/wide,eye.xy/wide);
     let full=((*c).paint&24)!=0;
     var far:f32; var n:vec3<f32>; var light:f32;
     if high>1.1*rim {
         far=(sqrt(max(turn*turn-flat_*share,0.))-turn)/max(flat_,1.e-6);
         // Tea, or soil, is close below its rim.
         let foot=select(deep,.14*high,full)/eye.z;
-        n=select(vec3((eye.xy*far-on)/wide,.05),vec3(0.,0.,1.),foot<far);
+        n=select(vec3((eye.xy*far-on)*min(wide.x,wide.y)/(wide*wide),.05),vec3(0.,0.,1.),foot<far);
         if foot<far && full {(*c).face=4;}
         far=min(far,foot);
-        light=.95*exp(-.75*far*eye.z/wide);
+        light=.95*exp(-.75*far*eye.z/min(wide.x,wide.y));
     } else {
         let b=eye.z+2.*deep*turn;
         far=-2.*deep*share/(b+sqrt(max(b*b-4.*deep*deep*flat_*share,0.)));

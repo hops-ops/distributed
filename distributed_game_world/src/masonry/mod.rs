@@ -141,6 +141,9 @@ pub struct Hall {
     /// How steeply its ceiling rises from `to` toward the middle of its longer
     /// axis: 0 is level and 1 an eighth of a turn.
     pub pitch: f32,
+    /// What parts its two storeys, if it has those: from the ceiling of the lower one to the
+    /// floor of the upper one.
+    pub between: Option<[i16; 2]>,
 }
 
 impl Hall {
@@ -191,6 +194,13 @@ impl Plan {
     pub fn ends(&self, hall: &Hall) -> [V3; 2] {
         let on = &self.frames[usize::from(hall.frame)];
         [hall.from, hall.to].map(|p| on.place(p.map(|v| f32::from(v) * 1e-3)))
+    }
+
+    /// The heights of what parts its two storeys (m).
+    pub fn between(&self, hall: &Hall) -> Option<[f32; 2]> {
+        let on = &self.frames[usize::from(hall.frame)];
+        let high = |z: i16| on.place([0., 0., 1e-3 * f32::from(z)])[2];
+        Some(hall.between?.map(high))
     }
 
     /// Whether a place in the room is in one of the halls.

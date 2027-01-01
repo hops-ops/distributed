@@ -125,17 +125,23 @@ pub fn trimmed(mut seat: Seat, keep: impl Fn(V3) -> bool) -> Option<Seat> {
 /// behind its lower edge are high enough to carry what hangs on it.
 pub fn sheathing(house: &House, wall: &Wall, openings: &[Opening]) -> Vec<Seat> {
     let holes: Vec<_> = openings.iter().map(Opening::hole).collect();
-    let gable = wall.gabled();
-    let foot = BASE + TWO;
-    let area = if gable {
-        [
-            [0, foot],
-            [wall.long, house.under(house.deep / 2) as i16 + SIX],
-        ]
+    let gable = house.is_gabled(wall);
+    // That of two storeys parts where one stands on the other.
+    let foot = if wall.up > 0 {
+        TOP - STOREY + CLEAR
+    } else {
+        BASE + TWO
+    };
+    let out = if wall.is_side() { 0 } else { THIN };
+    let high = if !house.is_top(wall) {
+        FIRST + STOREY
+    } else if gable {
+        house.under(house.deep / 2) as i16 + SIX
     } else {
         // It is nailed to the plates, but clear of the rafters.
-        [[-THIN, foot], [wall.long + THIN, TOP - 55]]
+        TOP - 55
     };
+    let area = [[-out, foot], [wall.long + out, high]];
     let on = wall.frame();
     // It covers the sides of the last rafters, but does not reach their tops
     // with any of its voxels.
@@ -143,10 +149,27 @@ pub fn sheathing(house: &House, wall: &Wall, openings: &[Opening]) -> Vec<Seat> 
         let [a, _, z] = on.find(p).map(|v| v * 1e3);
         !gable || (z - house.under(a as i16)) * 0.8 < 62.
     };
-    sheets(area, SHEET, SHEET[1], &holes)
+    // Below a second storey they are cut so that none is only a strip.
+    let tall = if house.is_top(wall) {
+        SHEET[1]
+    } else {
+        (high - foot + 2) / 3
+    };
+    sheets(area, [SHEET[0], tall], SHEET[1], &holes)
         .into_iter()
         .filter_map(|s| trimmed(upright(wall, s, -THIN, THIN, Plywood), below))
         .collect()
+}
+
+/// How many rows of siding are below the roof or the board at the top of a wall.
+fn rows(house: &House, wall: &Wall) -> i16 {
+    if house.is_gabled(wall) {
+        house.rows()
+    } else if house.is_top(wall) {
+        21
+    } else {
+        STOREY / SIDING.shows - 1
+    }
 }
 
 /// Siding of a wall on its own lattice, between the boards at its corners and
@@ -160,20 +183,25 @@ pub fn siding(house: &House, wall: &Wall, openings: &[Opening]) -> Vec<Seat> {
             [[from, low], [to, high - FIRST]]
         })
         .collect();
-    let side = wall.gabled();
-    let end = if side {
+    let end = if wall.is_side() {
         FOUR - THIN
     } else {
         FOUR - TRIM - THIN
     };
-    let rows = if side { house.rows() } else { 21 };
-    let area = [[end, 0], [wall.long - end, rows * SIDING.shows]];
+    let area = [
+        [end, 0],
+        [wall.long - end, rows(house, wall) * SIDING.shows],
+    ];
     let boards = SIDING.lay(area, STOCK, 1430, &holes);
     let under_roof = |[lo, hi]: Sheet| {
         // Where the upper edge of what is seen of it meets the roof.
         let z = FIRST + lo[1] + SIDING.shows;
         let from = ((f32::from(z) - 12. - house.under(0)) / RISE) as i16;
-        let from = if side { from.max(0) } else { 0 };
+        let from = if house.is_gabled(wall) {
+            from.max(0)
+        } else {
+            0
+        };
         [
             [lo[0].max(from), lo[1]],
             [hi[0].min(wall.long - from), hi[1]],
@@ -202,24 +230,25 @@ fn joined(mut boards: Vec<Sheet>) -> Vec<Sheet> {
     out
 }
 
-/// White boards at the corners of a wall, and a frieze below the eaves.
+/// White boards at the corners of a wall, and a frieze below the eaves or the next storey.
 pub fn corners(house: &House, wall: &Wall) -> Vec<Seat> {
-    let (d, side) = (-THIN - TRIM, wall.gabled());
-    let (from, top) = if side {
-        (-THIN, house.under(0) as i16 + TWO)
+    let (d, gable, rows) = (-THIN - TRIM, house.is_gabled(wall), rows(house, wall));
+    let from = if wall.is_side() { -THIN } else { d };
+    let top = if gable {
+        house.under(0) as i16 + TWO
     } else {
-        (d, row(21))
+        row(rows) - house.clear(wall)
     };
     let board = |[lo, hi]: Sheet| upright(wall, [lo, hi], d, TRIM, Pine).paint(WHITE);
     let mut out: Vec<_> = [from, wall.long - from - FOUR]
         .into_iter()
         .map(|a| board([[a, FIRST], [a + FOUR, top]]))
         .collect();
-    if !side {
+    if !gable {
         let all = [from, wall.long - from];
         out.extend(
             carpentry::parts(all, carpentry::stock(all))
-                .map(|[a, long]| board([[a, row(21)], [a + long, row(22)]])),
+                .map(|[a, long]| board([[a, row(rows)], [a + long, row(rows + 1)]])),
         );
     }
     out

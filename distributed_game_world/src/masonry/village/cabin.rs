@@ -124,6 +124,7 @@ pub fn cabin(yard: &mut Yard, village: Village) {
             roof.level(f32::from(wall)) as i16,
         ],
         pitch: roof.rise,
+        between: None,
     });
 }
 

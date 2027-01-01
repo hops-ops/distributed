@@ -189,6 +189,7 @@ pub fn house(yard: &mut Yard, village: Village) {
             roof.level(f32::from(wall)) as i16,
         ],
         pitch: rise,
+        between: None,
     });
 }
 

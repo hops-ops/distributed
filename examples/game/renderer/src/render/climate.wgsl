@@ -43,8 +43,9 @@ struct Climate {
     caves: array<vec4<f32>,8>,
     // The closest house: the ground that it covers inside of its walls, from and
     // to, then the height of its eaves, how much of its roof is left, the height
-    // of its floor and the roof pitch. Negative marks a flat city ceiling.
-    house: array<vec4<f32>,2>,
+    // of its floor and the roof pitch. Negative marks a flat city ceiling. Then from where to
+    // where the floor between its two storeys is, if it has those.
+    house: array<vec4<f32>,3>,
     // How much light there is at places in it and where it comes from: that of the
     // day, then that of its lamps, then how much of that falls out on 24×24 places
     // of the ground, how open 48×12 places of each wall are, where walls stand
@@ -502,6 +503,21 @@ fn lamplight(p:vec3<f32>)->vec3<f32> {
 // Where the room under that roof ends. In a building of the city the pitch is the
 // ceiling of one storey, below zero (RoomChunk::shelter).
 fn ceiling()->f32 {return select(climate.house[1].x,-climate.house[1].w,climate.house[1].w<0.);}
+// The floor and the ceiling of the storey at a height.
+fn storey(y:f32)->vec2<f32> {
+    let all=vec2(climate.house[1].z,ceiling()); let between=climate.house[2].xy;
+    if between.x==between.y {return all;}
+    return select(vec2(between.y,all.y),vec2(all.x,between.x),y<.5*(between.x+between.y));
+}
+// Which of the five heights at which the light in a house is known one is. Of two storeys
+// the lower one has three, and nothing of the other one gets through the floor between them.
+fn height(y:f32)->f32 {
+    let lo=climate.house[1].z; let hi=ceiling(); let between=climate.house[2].xy;
+    if between.x==between.y {return clamp((y-lo)/(hi-lo)*5.-.5,0.,3.999);}
+    let low=clamp((y-lo)/(between.x-lo)*3.-.5,0.,2.);
+    let high=clamp((y-between.y)/(hi-between.y)*2.+2.5,3.,3.999);
+    return mix(low,high,clamp((y-between.x)/(between.y-between.x),0.,1.));
+}
 // How far a place lies in a house, between its walls and under what is left of
 // its roof (masonry::Hall).
 fn indoors(p:vec3<f32>)->f32 {

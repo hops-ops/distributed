@@ -125,7 +125,9 @@ pub fn living(plan: &mut Plan, house: &House, [front, _, back, left]: &[Wall; 4]
     let on = |[a, d]: [i16; 2], z: i16| {
         move |x: i16, y: i16, turn: i16| front.spot([a + x, d + y, LEVEL + z], turn)
     };
-    if house.dines {
+    if house.lift() > 0 {
+        // Nothing is in the way to the stairs.
+    } else if house.dines {
         // A chair to read in under the window at the left, or beside the way from there.
         let mut wall = *left;
         wall.corner[0] += house.wing;
@@ -172,7 +174,7 @@ pub fn living(plan: &mut Plan, house: &House, [front, _, back, left]: &[Wall; 4]
 }
 
 /// An armchair with its back to a wall, a small table with a lamp, and a rug.
-fn reading(plan: &mut Plan, house: &House, wall: &Wall, middle: i16) {
+pub fn reading(plan: &mut Plan, house: &House, wall: &Wall, middle: i16) {
     plan.seats.extend(rooms::sofa(wall, middle, 1, house.cloth));
     let at = |a: i16, d: i16, z: i16| wall.spot([middle + a, FACE + d, LEVEL + z], 0);
     round_table(plan, at(870, 420, 0), [480, 560]);
@@ -216,26 +218,31 @@ pub fn corner(plan: &mut Plan, house: &House, [front, _, back, _]: &[Wall; 4]) {
                 PRINT,
             );
         }
+        Corner::Stairs => {}
     }
 }
 
-/// A wide bed with a table at each side, and a cupboard for clothes.
-pub fn bedroom(plan: &mut Plan, house: &House, [front, _, back, _]: &[Wall; 4]) {
-    let middle = house.long - design::BEDROOM;
-    let at = |a: i16, d: i16, z: i16, turn: i16| back.spot([middle + a, FACE + d, LEVEL + z], turn);
+/// A wide bed with its head at a wall, and a table at each side.
+pub fn for_two(plan: &mut Plan, wall: &Wall, middle: i16) {
+    let at = |a: i16, d: i16, z: i16, turn: i16| wall.spot([middle + a, FACE + d, LEVEL + z], turn);
     wide_bed(plan, at(0, 24, 0, 0), 1440, QUILT);
     for (a, glaze) in [(-1060, CREAM), (1060, COBALT)] {
         round_table(plan, at(a, 260, 0, 0), [420, 540]);
         lamp(plan, at(a, 260, 540, 0), glaze);
     }
     picture(plan, at(0, 0, 1640, 0), [760, 520], FLOOR, PRINT);
+}
+
+/// Such a bed, a rug, and a cupboard for clothes.
+pub fn bedroom(plan: &mut Plan, house: &House, [front, _, back, _]: &[Wall; 4]) {
+    for_two(plan, back, house.long - design::BEDROOM);
     let rug = front.seat(
         [design::BEDROOM - 1100, 2300, LEVEL],
         [2200, 1300, 12],
         Material::Glasswool,
     );
     plan.seats.push(rug.paint(KILIM));
-    rooms::wardrobe(plan, front, house.units[1]);
+    rooms::wardrobe(plan, front, rooms::WARDROBE, house.units[1]);
 }
 
 /// Somebody is at work there, on a sheet that keeps the floor clean.

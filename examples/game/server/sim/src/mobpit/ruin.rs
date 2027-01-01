@@ -1084,6 +1084,7 @@ mod tests {
     #[test]
     fn a_house_is_entered_through_its_gate_and_its_door() {
         let mut seen = std::collections::HashSet::new();
+        let mut higher = 0;
         for (_, room) in rooms() {
             let Some(Building::House(house)) = room.sites().ruin.map(|site| site.what) else {
                 continue;
@@ -1101,6 +1102,19 @@ mod tests {
                 let kitchen = stroll(&room, &on, [x, 5., 1.1], [x + way, 5.]);
                 assert!((kitchen[0] - x).abs() > 2.5, "{kitchen:?} {house:?}");
             }
+            // And up the stairs, if there are any.
+            if house.lift() > 0 {
+                let end = 3.58 + 1e-3 * f32::from(house.landing());
+                let x = if house.mirrored {
+                    house.size()[0] - 0.7
+                } else {
+                    0.7
+                };
+                let above = stroll(&room, &on, [x, end - 4.1, 1.1], [x, end + 0.5]);
+                let up = 1e-3 * f32::from(house.lift());
+                assert!((above[2] - 1.06 - up).abs() < 0.03, "{above:?} {house:?}");
+                higher += 1;
+            }
             // Not through a fence beside the gate.
             for x in [x - 2.1, x + 2.5] {
                 let inside = stroll(&room, &on, [x, -1.2, 1.1], [x, 3.])[1] > 0.1;
@@ -1108,8 +1122,8 @@ mod tests {
             }
             seen.insert(house);
         }
-        // And hardly any two are the same.
-        assert!(seen.len() > 5, "{seen:?}");
+        // Hardly any two are the same, and some have a second storey.
+        assert!(seen.len() > 5 && higher > 1, "{higher} of {seen:?}");
     }
 
     #[test]

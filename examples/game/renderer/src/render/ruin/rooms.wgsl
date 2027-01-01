@@ -14,8 +14,8 @@ fn opened(s:VertexOut)->f32{
     let v=s.view_position;
     let hero=indoors(vec3(climate.wonder.z,climate.house[1].x-1.,climate.wonder.w));
     let room=hero*(1.-smoothstep(2.7,3.4,length(v.xy)))*smoothstep(.2,1.1,climate.edge.z+v.z)*step(.25,climate.edge.z);
-    // What one stands on stays.
-    let floor=indoors(s.position)*(1.-smoothstep(.02,.10,s.position.y-climate.house[1].z));
+    // What one stands on stays, and all below that.
+    let floor=indoors(s.position)*(1.-smoothstep(.02,.10,s.position.y-storey(climate.woods.z+.5).x));
     return max(room,sight_mask(vec2(0.),0.,s))*(1.-step(.01,floor));
 }
 // How open a wall is there: 0 west, 1 east, 2 south, 3 north. `on` goes from its
@@ -32,13 +32,33 @@ fn wall_open(side:i32,on:vec2<f32>)->f32{
     }
     return open;
 }
+// How far a ray goes along x (0) or back (1) before an inner wall stands in its way. It
+// begins among the places where the light is known, and goes on so many of them.
+fn walled(from_:vec2<f32>,way:vec2<f32>,level:i32,k:i32)->f32{
+    let on=select(-1,1,way[k]>0.);
+    for(var i=i32(floor(from_[k]));i>=0&&i<9;i+=on){
+        let side=from_[1-k]+way[1-k]*max((f32(i)+.5-from_[k])/way[k],0.);
+        if side<-.5 || side>9.5 {break;}
+        let j=clamp(i32(side+.5),0,9);
+        let wall=500*k+select(i+10*j,j+10*i,k==1)+100*level;
+        let stands=climate.light[1720+wall/4][wall%4];
+        let far=(f32(i)+stands-from_[k])/way[k];
+        if stands<=1. && far>0. {return far;}
+    }
+    return 1.e6;
+}
 // How far a ray goes in a hall before it is at a wall in x, at the ceiling or the
 // floor in y, and at a wall in z.
 fn ends(at:vec3<f32>,ray:vec3<f32>)->vec3<f32>{
-    let lo=vec3(climate.house[0].x,climate.house[1].z,climate.house[0].y);
-    let hi=vec3(climate.house[0].z,ceiling(),climate.house[0].w);
+    let up=storey(at.y);
+    let lo=vec3(climate.house[0].x,up.x,climate.house[0].y);
+    let hi=vec3(climate.house[0].z,up.y,climate.house[0].w);
     let way=select(ray,vec3(1.e-4),abs(ray)<vec3(1.e-4));
-    return (mix(lo,hi,step(vec3(0.),way))-at)/way;
+    let far=(mix(lo,hi,step(vec3(0.),way))-at)/way;
+    let places=10./(climate.house[0].zy-climate.house[0].xw);
+    let from_=(at.xz-climate.house[0].xw)*places-.5;
+    let level=i32(height(at.y)+.5);
+    return min(far,vec3(walled(from_,way.xz*places,level,0),far.y,walled(from_,way.xz*places,level,1)));
 }
 // What a ray meets in a hall: its walls, its ceiling or its floor, which are this
 // bright, or what is outside of a window, a door or a hole. What is not polished
@@ -51,6 +71,9 @@ fn hall(at:vec3<f32>,ray:vec3<f32>,walls:vec3<f32>,dull:f32)->vec3<f32>{
     if far.y<min(far.x,far.z) {return walls*select(vec3(.45,.30,.18),vec3(1.),way.y>0.);}
     let there=(at+way*min(far.x,far.z)-lo)/(hi-lo);
     let west=far.x<far.z;
+    // An inner wall has no windows.
+    let edge=select(there.z,there.x,west);
+    if min(edge,1.-edge)>.01 {return walls;}
     let side=select(select(3,2,way.z>0.),select(0,1,way.x>0.),west);
     let on=vec2(select(there.x,1.-there.z,west),there.y);
     var open=wall_open(side,on);
