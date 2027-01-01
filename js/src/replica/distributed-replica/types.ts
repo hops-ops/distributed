@@ -26,7 +26,16 @@ export type QueryState = {
 	errors: readonly GqlError[];
 	live: ReplicaLiveState;
 	/** Between the streams of this operation that were lost or failed. */
-	pace: Pace;
+	streams: Pace;
+	/**
+	 * An answer or a frame had errors beside its data, or could not be taken in. Only an
+	 * answer without any ends this: the next one may fail whatever the frames say.
+	 */
+	flawed?: boolean;
+	/** Between the requests that the page makes by itself meanwhile. */
+	requests: Pace;
+	/** The next of them waits for its delay. */
+	waits?: boolean;
 	/** Differences that did not fit since one did: at 2, no more are asked for. */
 	misfits?: number;
 };
@@ -46,11 +55,6 @@ export type LiveEntry = {
 	 * frame. Another operation rewriting one of them reopens this stream.
 	 */
 	fencedIndexKeys?: ReadonlySet<string>;
-	/**
-	 * This stream's last frame said that part of the query failed, or its first one
-	 * could not be taken in. Asked again, the server would say the same.
-	 */
-	flawed?: boolean;
 	/**
 	 * The server refused this stream for good, or it could not be opened. It stays
 	 * registered, so that only a request for the same query begins it anew.

@@ -1183,6 +1183,8 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 		const state = this.#live.state(key);
 		const previousErrors = state.errors;
 		state.errors = stableErrors(previousErrors, envelope.errors ?? []);
+		if (state.errors.length > 0) state.flawed = true;
+		else if (source === 'network') state.flawed = false;
 		let summary: ReturnType<typeof normalizeReplicaResult>;
 		try {
 			const update = (writer: BaseCacheWriter) => {
@@ -1824,6 +1826,13 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 		force: boolean
 	): Promise<void> {
 		return this.#live.fetch(watch, force);
+	}
+
+	/** Package-internal: the cache changed under a watched operation. */
+	_fetchLacking<TData, TVariables extends GraphqlVariables>(
+		watch: ReplicaWatchState<TData, TVariables>
+	): void {
+		this.#live.fetchLacking(watch as ReplicaWatchState<unknown, GraphqlVariables>);
 	}
 
 	_reportObserverErrors(errors: unknown[]): void {

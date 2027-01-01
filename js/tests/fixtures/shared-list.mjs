@@ -33,11 +33,13 @@ export const partly = ({ rows: [first, ...others], ...options }) => ({
 });
 /** It lists rows that it says failed altogether. */
 export const invalid = (options) => ({ ...whole(options), errors: [{ message: 'something failed' }] });
+/** It does not say which version its rows are. */
+export const incomplete = (options) => whole({ ...options, records: [] });
 
 /**
  * A page at a server that answers requests for a query with `http`, and its streams with
- * `stream`, each so many milliseconds `late`. It is asked for the `title` of each row, or
- * for another `field`, which a page that has the list lacks.
+ * `stream`, one frame or several, each so many milliseconds `late`. It is asked for the
+ * `title` of each row, or for another `field`, which a page that has the list lacks.
  */
 export function served(queries, mode = 'snapshot', random = () => 0) {
 	const scheduler = new FakeScheduler();
@@ -76,8 +78,8 @@ export function served(queries, mode = 'snapshot', random = () => 0) {
 				const { late: [, ms] = [0, 0] } = query;
 				stream.push = async () => {
 					await after(ms);
-					const frame = query.stream({ ...options(id), live: { mode, reset: true } });
-					if (stream.open) observer.next(frame);
+					const frames = query.stream({ ...options(id), live: { mode, reset: true } });
+					for (const frame of [frames].flat()) if (stream.open) observer.next(frame);
 				};
 				void stream.push();
 				return () => (stream.open = false);

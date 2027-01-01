@@ -1,6 +1,6 @@
 import type { GqlError, GraphqlVariables } from '../../types.js';
 import type { DistributedProtocolEnvelope } from '../../protocol.js';
-import { newPace, nextDelay, type Scheduler } from '../../lib/backoff.js';
+import { newPace, nextDelay, unrefTimer, type Pace, type Scheduler } from '../../lib/backoff.js';
 import { GraphqlHttpError, GraphqlNetworkError } from '../../request.js';
 import type {
 	ReplicaOperationArtifact,
@@ -191,7 +191,13 @@ export class LiveCoordinator {
 	state(key: string): QueryState {
 		let state = this.#queryStates.get(key);
 		if (!state) {
-			state = { fetching: false, errors: EMPTY_ERRORS, live: 'off', pace: newPace() };
+			state = {
+				fetching: false,
+				errors: EMPTY_ERRORS,
+				live: 'off',
+				streams: newPace(),
+				requests: newPace()
+			};
 			this.#queryStates.set(key, state);
 		}
 		return state;
@@ -292,6 +298,43 @@ export class LiveCoordinator {
 		this.#transport?.disconnect?.();
 	}
 
+	#delay(pace: Pace, first = 1): number {
+		const options = {
+			baseMs: LIVE_FAILURE_RETRY_BASE_MS,
+			maxMs: LIVE_FAILURE_RETRY_MAX_MS,
+			jitter: LIVE_FAILURE_RETRY_JITTER,
+			random: this.#random
+		};
+		return nextDelay(pace, this.#scheduler.now(), options, first);
+	}
+
+	/**
+	 * What the cache has of an operation changed: ask for what it lacks now.
+	 *
+	 * A part of this very operation may have failed, and the next answer may say the same.
+	 * Each takes over the lists that the operation shares with others, and the operation
+	 * itself from its stream, which then begins anew. So it can be what has somebody ask
+	 * again, and is asked for after growing delays. The request that failed counts as the
+	 * first after which there is one.
+	 */
+	fetchLacking(watch: Watch): void {
+		const { key } = watch;
+		const state = this.state(key);
+		const { complete, stale } = watch.materialized;
+		if (!state.flawed || (complete && !stale) || this.#inFlight.has(key)) {
+			void this.fetch(watch, false);
+			return;
+		}
+		if (state.waits) return;
+		state.waits = true;
+		const timer = this.#scheduler.setTimeout(() => {
+			state.waits = false;
+			const [next] = this.#watches.get(key) ?? [];
+			if (next !== undefined && this.#queryStates.get(key) === state) void this.fetch(next, false);
+		}, this.#delay(state.requests, 2));
+		unrefTimer(timer);
+	}
+
 	/**
 	 * Ask for an operation over HTTP, unless it is up to date or being asked for.
 	 * A `quiet` request is no business of the page: its state does not tell of
@@ -317,10 +360,7 @@ export class LiveCoordinator {
 			return Promise.resolve();
 		}
 		if (!force && this.#offline()?.waits(watch.key)) return Promise.resolve();
-		// The answer would take the query over from the stream, and have it begin anew
-		// with the same frame.
 		const live = this.#lives.get(watch.key);
-		if (!force && live?.active && live.flawed) return Promise.resolve();
 		/** Somebody asks for the query after its stream was refused: then for that too. */
 		const streamToo = force && !quiet && live?.refused;
 		const state = this.state(watch.key);
@@ -625,12 +665,11 @@ export class LiveCoordinator {
 							}
 							entry.operationGeneration =
 								this.#operations.generation(watch.key);
-							entry.flawed = (result.errors?.length ?? 0) > 0;
 							if (reconnected) this.emit(watch.key, false);
 						} catch (error) {
 							this.#offline()?.failed(error);
-							entry.flawed = entry.operationGeneration === undefined;
 							state.live = 'error';
+							state.flawed = true;
 							state.errors = stableErrors(state.errors, [graphqlError(error)]);
 							this.emit(watch.key, false);
 						}
@@ -862,12 +901,7 @@ export class LiveCoordinator {
 			// The failed stream is fenced; transport cleanup is best effort.
 		}
 		const state = this.state(key);
-		const delay = nextDelay(state.pace, this.#scheduler.now(), {
-			baseMs: LIVE_FAILURE_RETRY_BASE_MS,
-			maxMs: LIVE_FAILURE_RETRY_MAX_MS,
-			jitter: LIVE_FAILURE_RETRY_JITTER,
-			random: this.#random
-		});
+		const delay = this.#delay(state.streams);
 		entry.retry = this.#scheduler.setTimeout(() => {
 			entry.retry = undefined;
 			if (
