@@ -293,13 +293,16 @@ test('rows without a key are of the query itself: its own answer writes them, an
 
 /**
  * Queries of `board`, a list of rows without a key, each with one field of its own. If
- * `nested`, they are in a row that has one.
+ * `nested`, they are in a row that has one. If `keyed`, they have a key and no evidence.
  */
-function boards({ nested = false } = {}) {
+function boards({ nested = false, keyed = false } = {}) {
 	const scheduler = new FakeScheduler(flush);
 	const page = { rows: ['x', 'y'], requests: 0, streams: 0, watches: {} };
 	const says = (name) => {
-		const rows = page.rows.map((row) => ({ [name]: `${name} of ${row}` }));
+		const rows = page.rows.map((row) => ({
+			...(keyed && { id: row }),
+			[name]: `${name} of ${row}`
+		}));
 		return nested ? [{ id: '1', entries: rows }] : rows;
 	};
 	const [id, title] = Todos.roots[0].selection.members;
@@ -308,7 +311,7 @@ function boards({ nested = false } = {}) {
 		...wireFrame({
 			operation,
 			records: nested ? [{ path: ['board', '0'], tombstone: false, ...evidence }] : [],
-			recordsComplete: false,
+			recordsComplete: !keyed,
 			indexesComparable: false,
 			...(live && { live: { mode: 'snapshot', reset: true } })
 		}),
@@ -333,11 +336,10 @@ function boards({ nested = false } = {}) {
 		}
 	});
 	page.show = (name, live = false) => {
-		const entries = {
-			typename: 'Entry',
-			storage: { kind: 'embedded' },
-			members: [{ ...title, responseKey: name, field: name }]
-		};
+		const field = { ...title, responseKey: name, field: name };
+		const entries = keyed
+			? { ...Todos.roots[0].selection, members: [id, field] }
+			: { typename: 'Entry', storage: { kind: 'embedded' }, members: [field] };
 		const branch = {
 			kind: 'branch',
 			semantic: 'relationship',
@@ -442,16 +444,21 @@ test('and they are stale from a command on until it has been asked for them', as
 });
 
 test('and rows that were gone do not come back with those of the other', async () => {
-	const page = boards();
-	for (const name of ['title', 'done']) {
-		page.show(name);
-		await page.settle();
-	}
-	for (const [left, name] of [[[], 'title'], [['v', 'w'], 'done']]) {
-		page.rows = left;
-		void page.watches[name].refresh();
-		await page.settle();
-		page.right('title', 'done');
+	for (const keyed of [false, true]) {
+		const page = boards({ keyed });
+		const shown = [];
+		for (const name of ['title', 'done']) {
+			page.show(name);
+			await page.settle();
+		}
+		for (const [left, name] of [[[], 'title'], [['v', 'w'], 'done']]) {
+			page.rows = left;
+			void page.watches[name].refresh();
+			await page.settle();
+			page.right('title', 'done');
+			page.watches.title.subscribe(({ data }) => shown.push(...data.board));
+		}
+		assert.ok(!shown.some(({ title }) => title === 'title of x'));
 	}
 });
 
