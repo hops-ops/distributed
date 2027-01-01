@@ -3,8 +3,8 @@
 
 use super::*;
 
-/// What takes a post from Ann, and what its owner does with it next, in the
-/// forms in which her read does not execute for the first at once.
+/// What takes a post from Ann, and what its owner does with it next, whether or
+/// not her read executes for the first at once.
 #[tokio::test(start_paused = true)]
 async fn what_happens_to_a_row_that_was_just_taken_from_ann_does_not_move_her_frame() {
     let seeded = vec![
@@ -110,6 +110,7 @@ struct Book {
     #[id("book_id")]
     book_id: String,
     upper: bool,
+    reader_id: String,
     title: String,
 }
 
@@ -128,7 +129,12 @@ async fn what_is_below_a_row_that_cannot_be_told_does_not_move_her_frame() {
         TableMutation::UpsertRow(row)
     }
     let shelf = |owner| on::<Shelf>(put::<Shelf>(0, &[("owner_id", owner)]));
-    let book = |title| on::<Book>(put::<Book>(1, &[("book_id", "b"), ("title", title)]));
+    let book = |title| {
+        on::<Book>(put::<Book>(
+            1,
+            &[("book_id", "b"), ("reader_id", "ann"), ("title", title)],
+        ))
+    };
 
     let template = Scene::new(Vec::new());
     let frames = async |commits: &dyn Fn(u64) -> Vec<(u64, Vec<TableMutation>)>| {
@@ -144,15 +150,15 @@ async fn what_is_below_a_row_that_cannot_be_told_does_not_move_her_frame() {
                 .bootstrap_table_schema_for_dev(&registry)
                 .await
                 .unwrap();
-            let all = || read().all_columns();
+            let of = |owner| {
+                let own = col(owner).eq(claim("x-user-id"));
+                read().all_columns().rows(own)
+            };
             GraphqlEngine::builder(GraphqlPool::from(store.pool().clone()))
                 .identity(IdentityConfig::dev_headers())
                 .roles(&["owner"])
-                .model::<Shelf>(
-                    ModelPermissions::new()
-                        .grant("owner", all().rows(col("owner_id").eq(claim("x-user-id")))),
-                )
-                .model::<Book>(ModelPermissions::new().grant("owner", all()))
+                .model::<Shelf>(ModelPermissions::new().grant("owner", of("owner_id")))
+                .model::<Book>(ModelPermissions::new().grant("owner", of("reader_id")))
                 .statement_timeout(PATIENCE)
                 .change_stream(changes)
                 .build()

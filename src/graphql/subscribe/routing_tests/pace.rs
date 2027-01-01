@@ -54,6 +54,7 @@ impl LiveRead for Page {
 struct Pages {
     hub: ChangeHub,
     registry: LiveRegistry<usize, Page>,
+    permits: Arc<Semaphore>,
     policy: Option<FilterExpr>,
     executions: Arc<AtomicUsize>,
     takes: Duration,
@@ -61,9 +62,11 @@ struct Pages {
 
 impl Pages {
     fn new(policy: Option<FilterExpr>, concurrency: usize, takes: Duration) -> Self {
+        let permits = Arc::new(Semaphore::new(concurrency));
         Self {
             hub: ChangeHub::new(),
-            registry: LiveRegistry::new(Arc::new(Semaphore::new(concurrency))),
+            registry: LiveRegistry::new(Arc::clone(&permits)),
+            permits,
             policy,
             executions: Arc::default(),
             takes,
@@ -149,10 +152,29 @@ async fn a_change_that_wakes_every_read_of_a_table_is_debounced() {
     let row = || written(write("n", None, 0, true, "body"));
     let no_policy = executions(None, row()).await;
     let threshold = executions(Some(col("org").lt(claim("x-org"))), row()).await;
-    // Ticks are 100 to 200ms apart. One may come after the last change.
+    // One may come after the last change.
     for executions in [no_policy, threshold, debounced] {
         let ticks = executions / READS;
-        assert!((5..=11).contains(&ticks), "{ticks}");
+        assert!((9..=11).contains(&ticks), "{ticks}");
+    }
+}
+
+/// The engine is busy, so an execution begins some time after its tick. It is
+/// from then that the next one keeps its distance.
+#[tokio::test(start_paused = true)]
+async fn the_execution_after_a_late_one_is_a_debounce_later_or_more() {
+    let pages = Pages::new(None, 1, Duration::ZERO);
+    let mut page = pages.open(0..1).await.remove(0);
+    for late in (0..100).step_by(5) {
+        let busy = pages.permits.acquire().await.unwrap();
+        pages.hub.publish(ReadModelChange::new([TABLE]));
+        tokio::time::sleep(TICK_INTERVAL + Duration::from_millis(late)).await;
+        drop(busy);
+        let began = Instant::now();
+        page.next().await.unwrap().unwrap();
+        pages.hub.publish(ReadModelChange::new([TABLE]));
+        page.next().await.unwrap().unwrap();
+        assert!(began.elapsed() >= DEBOUNCE, "{:?}", began.elapsed());
     }
 }
 
@@ -177,7 +199,7 @@ async fn a_read_that_waits_with_all_the_others_goes_first_once_a_change_singles_
     let mut streams = pages.open(0..READS).await;
 
     pages.hub.publish(ReadModelChange::default());
-    tokio::time::sleep(DEBOUNCE + SPREAD * 2 + EXECUTION * 10).await;
+    tokio::time::sleep(TICK_INTERVAL + EXECUTION * 10).await;
     let last = READS - 1;
     pages.hub.publish(note_of(last));
     let committed = Instant::now();
@@ -203,7 +225,7 @@ async fn a_read_that_waits_with_all_the_others_keeps_its_place_when_a_row_may_be
     let mut streams = pages.open(0..READS).await;
 
     pages.hub.publish(ReadModelChange::default());
-    tokio::time::sleep(DEBOUNCE + SPREAD * 2 + EXECUTION * 10).await;
+    tokio::time::sleep(TICK_INTERVAL + EXECUTION * 10).await;
     let last = READS - 1;
     pages.hub.publish(note_of(last));
     let committed = Instant::now();

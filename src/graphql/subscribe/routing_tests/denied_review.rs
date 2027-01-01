@@ -240,9 +240,19 @@ fn dice(seed: u64) -> Dice {
 // ---- 1. Missed changes -----------------------------------------------------
 
 /// What Ann, Ben and Cat each read, in the forms that routing tells apart.
-const READ: [(&str, &str); 19] = [
+const READ: [(&str, &str); 23] = [
     ("blogger", "{ posts { title comments { body } } }"),
     ("blogger", "{ posts(offset: 1) { title comments { body } } }"),
+    ("blogger", "{ posts { comments(offset: 1) { body } } }"),
+    (
+        "blogger",
+        "{ posts(offset: 1, limit: 1, order_by: [{ title: desc }]) { title comments(offset: 1, limit: 1) { body } } }",
+    ),
+    (
+        "owner",
+        r#"{ posts(offset: 1, where: { title: { _neq: "draft 0" } }) { title } }"#,
+    ),
+    ("owner", "{ posts { title tags(offset: 1) { label } } }"),
     ("blogger", "{ posts(limit: 1) { comments(limit: 1) { body } } }"),
     ("owner", "{ posts(offset: 1) { title } }"),
     ("owner", "{ posts(offset: 1) { title comments { body } } }"),
@@ -679,7 +689,7 @@ async fn who_keeps_the_engine_busy_cannot_tell_a_denied_commit_from_none() {
     };
 
     // She edits her own post at any time, and notes when the frame comes.
-    let period = (DEBOUNCE + SPREAD).as_micros() as u64;
+    let period = TICK_INTERVAL.as_micros() as u64;
     let mut phases = Vec::new();
     for _ in 0..120 {
         tokio::time::sleep(Duration::from_micros(200_000 + dice.below(300_000))).await;
@@ -772,8 +782,7 @@ async fn a_write_to_a_post_that_ann_was_just_removed_from_does_not_move_her_fram
     }
 }
 
-/// Ann gives a post away. Her list has an offset, so that waits for a tick.
-/// Meanwhile its new owner comments on it.
+/// Ann gives a post away, and soon its new owner comments on it.
 #[tokio::test(start_paused = true)]
 async fn a_comment_on_a_post_that_ann_just_gave_away_does_not_move_her_frame() {
     let seeded = vec![
@@ -955,10 +964,8 @@ struct Crowd {
     read: Crowded,
     takes: Duration,
     executed: Arc<Mutex<Vec<Instant>>>,
+    looks: Arc<AtomicU64>,
 }
-
-/// How often any read of a [`Hall`] looked at a change.
-static LOOKS: AtomicU64 = AtomicU64::new(0);
 
 impl LiveRead for Crowd {
     type Meta = ();
@@ -994,7 +1001,7 @@ impl LiveRead for Crowd {
     }
 
     fn touched_by(&self, held: &HeldRows, change: &ReadModelChange) -> bool {
-        LOOKS.fetch_add(1, Ordering::Relaxed);
+        self.looks.fetch_add(1, Ordering::Relaxed);
         match &self.read {
             Crowded::OfAnOrg(rows) => rows.touched_by(held, change),
             Crowded::OfATable(table) => names_a_table(change, std::slice::from_ref(table)),
@@ -1010,7 +1017,7 @@ impl LiveRead for Crowd {
 
     // As `PlanRead` decides it. (head)
     fn at_once(&self, held: &HeldRows, interest: &Interest, offer: &Offer) -> bool {
-        LOOKS.fetch_add(1, Ordering::Relaxed);
+        self.looks.fetch_add(1, Ordering::Relaxed);
         match &self.read {
             Crowded::OfAnOrg(rows) => shows(rows, held, interest, offer),
             Crowded::OfATable(_) => false,
@@ -1026,6 +1033,8 @@ struct Hall {
     hub: ChangeHub,
     registry: LiveRegistry<String, Crowd>,
     takes: Duration,
+    /// How often any of its reads looked at a change.
+    looks: Arc<AtomicU64>,
 }
 
 impl Hall {
@@ -1034,6 +1043,7 @@ impl Hall {
             hub: ChangeHub::new(),
             registry: LiveRegistry::new(Arc::new(Semaphore::new(DEFAULT_LIVE_CONCURRENCY))),
             takes,
+            looks: Arc::default(),
         }
     }
 
@@ -1043,6 +1053,7 @@ impl Hall {
             read,
             takes: self.takes,
             executed: Arc::clone(&executed),
+            looks: Arc::clone(&self.looks),
         };
         let record = Box::new(|_: &(), _| Ok(()));
         let resume = RequestedLiveResume::Absent;
@@ -1214,7 +1225,7 @@ async fn a_busy_engine_executes_a_read_at_most_once_in_100_ms() {
     let read = Real {
         read: scene
             .database
-            .compile("owner", "ann", "{ posts(offset: 1) { title } }"),
+            .compile("public", "ann", "{ posts(offset: 1) { title } }"),
         database: Arc::clone(&scene.database),
         takes: Duration::from_millis(1),
         log: Arc::clone(&log),
@@ -1420,10 +1431,10 @@ async fn told_by_one_change_a_period(takes: u64, seed: u64) -> [usize; 3] {
     let scene = Scene::new(seeded);
     let usual = Duration::from_millis(takes);
     let mut ann = scene.open("ann", "blogger", "ann", selection, usual).await;
-    let period = DEBOUNCE + SPREAD;
+    let period = TICK_INTERVAL;
     let (mut bens, mut caught, mut wrong) = (0, 0, 0);
     for round in 10..10 + rounds(200) as u32 {
-        let probe = scene.registry.queue.opened + period * round + SPREAD;
+        let probe = scene.registry.queue.opened + period * round + period / 2;
         let ben = dice.below(2) == 1;
         if ben {
             bens += 1;
@@ -1644,12 +1655,12 @@ async fn a_read_that_waits_for_its_tick_does_not_wake_for_each_commit() {
     let (mut stream, executed) = hall.follow("one".into(), hall.of_an_org());
     stream.next().await.unwrap().unwrap();
     tokio::time::sleep(Duration::from_secs(1)).await;
-    LOOKS.store(0, Ordering::Relaxed);
+    hall.looks.store(0, Ordering::Relaxed);
     for number in 0..1_000 {
         hall.hub.publish(note_of_the_org(number));
         tokio::time::sleep(Duration::from_millis(1)).await;
     }
-    let (looks, executions) = (LOOKS.load(Ordering::Relaxed), lock(&executed).len());
+    let (looks, executions) = (hall.looks.load(Ordering::Relaxed), lock(&executed).len());
     println!("1000 commits in a second: {looks} looks, {executions} executions");
     assert!(looks < 200, "{looks}");
 }
@@ -1883,7 +1894,7 @@ async fn a_real_engine_does_not_tell_a_denied_commit_by_the_time_of_a_frame() {
     let mut ann = Reader::open(&engine, blogger, selection).await;
     let epoch = Instant::now();
     let now = || epoch.elapsed().as_micros() as u64;
-    let period = (DEBOUNCE + SPREAD).as_micros() as u64;
+    let period = TICK_INTERVAL.as_micros() as u64;
 
     // How long the read takes, by comments, which are answered at once.
     let mut usual = Vec::new();
@@ -1958,7 +1969,7 @@ async fn when_ticks_come(
     usual: u64,
     dice: &mut Dice,
 ) -> (u64, usize) {
-    let period = (DEBOUNCE + SPREAD).as_micros() as u64;
+    let period = TICK_INTERVAL.as_micros() as u64;
     let mut phases = Vec::new();
     for number in 0..150 {
         tokio::time::sleep(Duration::from_micros(100_000 + dice.below(150_000))).await;
@@ -1967,7 +1978,7 @@ async fn when_ticks_come(
         phases.push((micros(epoch) - usual) % period);
     }
     let within = |start: u64| {
-        let inside = |phase: &&u64| (**phase + period - start) % period < SPREAD.as_micros() as u64;
+        let inside = |phase: &&u64| (**phase + period - start) % period < 50_000;
         phases.iter().filter(inside).count()
     };
     let starts = (0..period).step_by(1_000);
@@ -2013,7 +2024,7 @@ async fn guesses(store: &impl ReadModelWritePlanStore, engine: GraphqlEngine) ->
     let title = "{ posts(offset: 1) { title } }";
     let mut ann = Reader::open(&engine, blogger, title).await;
     let epoch = Instant::now();
-    let period = (DEBOUNCE + SPREAD).as_micros() as u64;
+    let period = TICK_INTERVAL.as_micros() as u64;
     let (start, inside) = when_ticks_come(store, &mut ann, epoch, 1_500, &mut dice).await;
 
     let mut reads = 8;

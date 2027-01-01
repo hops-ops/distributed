@@ -524,30 +524,29 @@ impl Compiled {
     }
 }
 
-/// Whether a commit at `at` is not just after one of `ticks`. The clock is late
-/// by up to a millisecond, and an execution shows what is committed until then.
+/// Whether a commit at `at` is not made just after one of `ticks`. The clock is
+/// late by up to a millisecond for either, and an execution shows what is
+/// committed until it begins.
 fn clear(ticks: &[u64], at: u64) -> bool {
-    !ticks.iter().any(|tick| (*tick..tick + 3).contains(&at))
+    !ticks
+        .iter()
+        .any(|tick| (*tick..tick + 4).contains(&(at + 1)))
 }
 
-/// A read executes at most once every [`DEBOUNCE`] for changes that wait for
-/// its ticks, and no such change waits for long.
+/// No change waits longer for a tick than they are apart.
 #[tokio::test]
-async fn ticks_are_a_debounce_apart_or_more() {
+async fn ticks_are_an_interval_apart() {
     let read = Compiled::new(forms().remove(0)).await;
     let (queue, read) = (read.registry().queue, read.answers(Duration::ZERO));
     let mut last = queue.tick(&read, queue.opened);
-    let mut distances = BTreeSet::new();
-    for _ in 0..10_000 {
+    assert!(last - queue.opened <= TICK_INTERVAL);
+    for _ in 0..1_000 {
         let next = queue.tick(&read, last);
-        assert!((DEBOUNCE..=DEBOUNCE + SPREAD * 2).contains(&(next - last)));
+        assert_eq!(next - last, TICK_INTERVAL);
         // It is the next one until it has come.
         assert_eq!(queue.tick(&read, next - Duration::from_nanos(1)), next);
-        distances.insert(next - last);
         last = next;
     }
-    // Who knows the last one does not know the next.
-    assert!(distances.len() > 9_000);
 }
 
 /// Whoever knows when the reads of one statement execute, or those of another
@@ -588,7 +587,7 @@ async fn a_change_is_answered_as_if_no_denied_commit_came_before_it() {
             for unseen in 0..read.form.denied.len() {
                 for gap in GAPS {
                     for after_a_tick in [3, 12, 31, 57, 88, 97, 140] {
-                        let at = ticks[1] + after_a_tick;
+                        let at = ticks[2] + after_a_tick;
                         if clear(&ticks, at) {
                             read.hides(&[denied(at - gap, unseen), own(at, seen)]).await;
                         }
@@ -630,10 +629,10 @@ async fn no_history_of_denied_commits_shows_in_when_the_others_are_answered() {
 }
 
 /// What is left: an execution for a denied commit takes its time, and a
-/// change that comes meanwhile waits for it to end. If that is after the tick
-/// at which it would be answered, it waits for the next one.
+/// change that waits for a tick and comes meanwhile waits for it to end. If that
+/// is after the tick at which it would be answered, it waits for the next one.
 #[tokio::test]
-async fn a_denied_commit_delays_a_change_by_its_execution_and_a_tick_at_most() {
+async fn a_denied_commit_delays_a_change_by_its_execution_at_most() {
     for read in Compiled::all().await {
         let ticks = read.ticks();
         let first = denied(ticks[1] - 40, 0);
@@ -650,7 +649,7 @@ async fn a_denied_commit_delays_a_change_by_its_execution_and_a_tick_at_most() {
                     let [without] = read.frames(&[own], takes).await[..] else {
                         unreachable!("one commit is for Ann");
                     };
-                    let most = without.0 + (takes + SPREAD * 2).as_millis();
+                    let most = without.0 + takes.as_millis();
                     assert!(
                         (without.0..=most).contains(&with.0),
                         "{}: {} and not {}, {takes:?} each",

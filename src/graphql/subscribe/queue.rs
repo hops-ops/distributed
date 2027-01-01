@@ -68,7 +68,7 @@ pub(super) struct Queue<R: LiveRead> {
     most_workers: usize,
     /// Where the [`tick`](Self::tick)s are counted from.
     pub(super) opened: Instant,
-    /// What decides when each of them comes.
+    /// What decides when those of a statement come.
     pub(super) ticks: RandomState,
 }
 
@@ -133,24 +133,17 @@ impl<R: LiveRead> Queue<R> {
     }
 
     /// When `read` executes next, after `from`, for a change that it does not
-    /// answer at once: at instants that no change moves, one in each
-    /// `DEBOUNCE + SPREAD`. Nobody can foretell when in the first [`SPREAD`] of
-    /// it, but for the [`SLACK`]. Reads of one statement have the same ones, to
-    /// execute together, and others have others.
+    /// answer at once: at instants that no change moves, one every
+    /// [`TICK_INTERVAL`]. Reads of one statement have the same ones, to execute
+    /// together, and others have others.
     pub(super) fn tick(&self, read: &R, from: Instant) -> Instant {
         let (statement, _) = read.statement(&RequestedLiveResume::Absent);
-        let (every, latest) = (DEBOUNCE + SPREAD, SPREAD - SLACK);
-        let tick = |number: u32| {
-            let late = self.ticks.hash_one((number, statement)) % latest.as_nanos() as u64;
-            self.opened + every * number + Duration::from_nanos(late)
-        };
-        let number = ((from - self.opened).as_nanos() / every.as_nanos()) as u32;
-        let next = tick(number);
-        if next > from {
-            next
-        } else {
-            tick(number + 1)
-        }
+        let every = TICK_INTERVAL.as_millis() as u64;
+        // A timer is late by the rest of its millisecond, so they are whole ones.
+        let first = self.ticks.hash_one(statement) % every;
+        let since = (from - self.opened).as_millis() as u64;
+        let passed = (since + every - first) / every;
+        self.opened + Duration::from_millis(first + passed * every)
     }
 
     /// Queue one execution of `shared`'s read, which is due since `due`,

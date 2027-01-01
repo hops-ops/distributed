@@ -90,15 +90,11 @@ pub const DEFAULT_LIVE_CONCURRENCY: usize = 8;
 /// next one would be answered early after one that its reader may not know of.
 const DEBOUNCE: Duration = Duration::from_millis(100);
 
-/// How much longer it is on average. An execution also shows what is committed
-/// just after its tick, which would else wait for the next one. So somebody who
-/// knew when a tick comes could commit just after it and see by the answer
-/// whether the read had to execute, and so whether a change came before.
-const SPREAD: Duration = Duration::from_millis(50);
-
-/// How late an execution may begin after its tick and leave the next one where
-/// it is.
-const SLACK: Duration = Duration::from_millis(10);
+/// The time from one tick to the next: [`DEBOUNCE`], and how late after its tick
+/// an execution may begin and leave the next one where it is. A timer is late by a
+/// millisecond. Did each push the next, the time of an answer would tell of the
+/// executions before it.
+const TICK_INTERVAL: Duration = Duration::from_millis(102);
 
 /// The least time between two executions of a read that is woken for its own
 /// rows. The first change after a quiet spell executes at once; a burst
@@ -515,8 +511,8 @@ where
         let shared = Arc::clone(&self.shared);
         let mut resume = RequestedLiveResume::Absent;
         // When the last execution for a change that is answered at once began,
-        // and from when on the next tick may come. An execution at a tick may be
-        // for a row that the reader may not see, so it delays no other kind.
+        // and from when on one for a tick may. That may have been for a row that
+        // the reader may not see, so it delays no other kind.
         let mut refreshed = Instant::now();
         let mut rested = refreshed;
         let mut last: Option<R::Held> = None;
@@ -558,7 +554,9 @@ where
                     std::future::pending().await
                 };
                 let tick = async {
-                    let tick = shared.queue.tick(&shared.read, Instant::now().max(rested));
+                    let tick = shared.queue.tick(&shared.read, Instant::now());
+                    // One that began late may not have the next follow too soon.
+                    let tick = tick.max(rested);
                     sleep_until(tick).await;
                     execute(Reason::Tick, tick).await
                 };
