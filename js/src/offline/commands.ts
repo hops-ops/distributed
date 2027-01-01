@@ -86,19 +86,17 @@ type Entry = {
 	readonly id: string;
 	input: unknown;
 	/** Prepares it, and settles once it was answered or can wait no longer. */
-	run: (input: unknown) => Promise<unknown>;
+	run: (input: unknown, signal: AbortSignal) => Promise<unknown>;
+	/** Ends that, if it is not to be sent any more. */
+	readonly stop: AbortController;
 	/** Another attempt than the one under way, if one is, may have reached the server. */
 	sent: boolean;
 	/** Who issued it on this page, and waits. */
 	caller:
-		| Readonly<{
-				signal?: AbortSignal;
-				resolve(receipt: never): void;
-				reject(error: unknown): void;
-		  }>
+		| Readonly<{ resolve(receipt: never): void; reject(error: unknown): void }>
 		| undefined;
 	/** The `#doubts` there were when it was issued, here. */
-	readonly since: number | undefined;
+	since: number | undefined;
 	/** The `#round` it was prepared in, while that lasts. */
 	round: number | undefined;
 	name: string | undefined;
@@ -166,7 +164,7 @@ export class CommandQueue implements ReplicaCommandQueue {
 	async issue<T>(
 		{ commandId: id, signal }: Readonly<{ commandId: string; signal?: AbortSignal }>,
 		input: unknown,
-		run: (input: unknown) => Promise<T>
+		run: (input: unknown, signal?: AbortSignal) => Promise<T>
 	): Promise<T> {
 		const ended = this.#closed;
 		if (!this.#host.isOpen()) await this.#host.opened;
@@ -177,9 +175,15 @@ export class CommandQueue implements ReplicaCommandQueue {
 		}
 		// Of one that is kept this is the call that prepares it, or else as without a store.
 		if (ended || this.#entries.has(id)) return run(input);
+		const entry = this.#enter(id, input, run);
+		const givesUp = (): void => void this.#giveUp(entry, signal!.reason);
+		if (signal?.aborted) givesUp();
+		signal?.addEventListener('abort', givesUp);
 		return new Promise<T>((resolve, reject) => {
-			this.#attempt(this.#enter(id, input, run, { signal, resolve, reject }));
-		});
+			entry.caller = { resolve, reject };
+			entry.since = this.#doubts;
+			this.#attempt(entry);
+		}).finally(() => signal?.removeEventListener('abort', givesUp));
 	}
 
 	keep(
@@ -348,19 +352,15 @@ export class CommandQueue implements ReplicaCommandQueue {
 
 	/* One command. */
 
-	#enter(
-		id: string,
-		input: unknown,
-		run: Entry['run'],
-		caller?: Entry['caller']
-	): Entry {
+	#enter(id: string, input: unknown, run: Entry['run']): Entry {
 		const entry: Entry = {
 			id,
 			input,
 			run,
+			stop: new AbortController(),
 			sent: false,
-			caller,
-			since: caller === undefined ? undefined : this.#doubts,
+			caller: undefined,
+			since: undefined,
 			round: undefined,
 			name: undefined,
 			kept: undefined,
@@ -404,7 +404,7 @@ export class CommandQueue implements ReplicaCommandQueue {
 
 	#attempt(entry: Entry): void {
 		entry.round = this.#round;
-		entry.run(entry.input).then(
+		entry.run(entry.input, entry.stop.signal).then(
 			(receipt) => {
 				entry.caller?.resolve(receipt as never);
 				this.#end(entry);
@@ -413,33 +413,32 @@ export class CommandQueue implements ReplicaCommandQueue {
 		);
 	}
 
+	/** Its caller waits no longer. One that the server may have stays, and goes on. */
+	async #giveUp(entry: Entry, reason: unknown): Promise<void> {
+		if (entry.kept === undefined || !(await entry.kept)) return entry.stop.abort(reason);
+		const { id, caller, order } = entry;
+		// It has an answer, or the store has ended and tells of it.
+		if (entry.over || caller === undefined) return;
+		entry.caller = undefined;
+		if (!(await this.#host.settle(order!, 'unsent'))) return caller.reject(pending(id));
+		caller.reject(aborted(id));
+		entry.heard = true;
+		this.#answer(entry, { message: 'taken back', ran: false, refused: false });
+	}
+
 	/** A preparation has ended without a receipt. */
 	async #stopped(entry: Entry, error: unknown): Promise<void> {
 		entry.wire = undefined;
 		const kept = await entry.kept;
-		const { caller } = entry;
-		const aborted = caller?.signal?.aborted === true;
-		// Who gives up is told here, also if the store ends meanwhile.
-		if (aborted) entry.caller = undefined;
 		const ended = entry.round !== this.#round;
-		const over =
-			!kept ||
-			entry.over ||
-			errorCode(error) === 'REPLICA_COMMAND_DISPOSED' ||
-			(aborted ? await this.#host.settle(entry.order!, 'unsent') : this.#closed);
 		// Not before: nothing prepares it again until this is known.
 		entry.round = undefined;
-		if (over) {
-			if (caller !== undefined) caller.reject(error);
+		if (!kept || entry.over || this.#closed || errorCode(error) === 'REPLICA_COMMAND_DISPOSED') {
+			if (entry.caller !== undefined) entry.caller.reject(error);
 			else if (entry.over && !entry.heard) reportUnhandledError(error);
 			return this.#end(entry);
 		}
-		if (aborted) {
-			// The server may have it, so it stays, and nobody waits for it.
-			caller!.reject(pending(entry.id));
-			const { id: commandId, name, input, order } = entry;
-			this.#restore({ commandId, name: name!, input, order: order!, sent: true });
-		} else if (errorCode(error) === 'REPLICA_COMMAND_INPUT_INVALID') {
+		if (errorCode(error) === 'REPLICA_COMMAND_INPUT_INVALID') {
 			// There is no such command any more, or it takes another input.
 			const { message } = error as Error;
 			return this.#refuse(entry, { message, ran: entry.sent, refused: true });
@@ -615,7 +614,7 @@ export class CommandQueue implements ReplicaCommandQueue {
 		const result = await waitForCommandOperation(sending, request.signal);
 		const outcome = await this.#judge(entry, wire, result);
 		if (outcome === undefined || this.#closed) return false;
-		// It was given up meanwhile. The next preparation gets the answer: the server repeats it.
+		// It is prepared anew by now. That gets the answer: the server repeats it.
 		if (entry.wire !== wire) return true;
 		this.#pause = 1;
 		if (entry.sent || !('result' in outcome)) entry.refetch = wire.plan;

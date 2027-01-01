@@ -77,7 +77,9 @@ export function sendCommand(
 	const promise =
 		queue === undefined
 			? dispatch(sentInput, options)
-			: queue.issue(options, sentInput, (input) => dispatch(input, options));
+			: queue.issue(options, sentInput, (input, signal = options.signal) =>
+					dispatch(input, { ...options, ...(signal === undefined ? {} : { signal }) })
+				);
 	return Object.freeze(
 		Object.assign(promise, { commandId, input: sentInput })
 	) as ReplicaCommandCall<unknown, unknown>;

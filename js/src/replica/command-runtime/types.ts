@@ -135,12 +135,12 @@ export type ReplicaCommandQueue = Readonly<{
 	/**
 	 * Settles as `run` does. But while a command is kept, and its preparation ends
 	 * because the authority for it does, it is run again in time, with the input
-	 * that was kept.
+	 * that was kept. `signal` ends such a run, in place of the one of the `options`.
 	 */
 	issue<T>(
 		options: Readonly<{ commandId: string; signal?: AbortSignal }>,
 		input: unknown,
-		run: (input: unknown) => Promise<T>
+		run: (input: unknown, signal?: AbortSignal) => Promise<T>
 	): Promise<T>;
 	/**
 	 * Keep a prepared command, whose prediction is shown. What this returns sends it

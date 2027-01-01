@@ -222,8 +222,10 @@ export class FakeTab {
 						grant: () =>
 							void macrotask()
 								.then(run)
-								.then(resolve, reject)
 								.finally(() => profile.line(name, (all) => all.filter((one) => one !== lock)))
+								// Who asked hears of it in a turn of its own.
+								.finally(macrotask)
+								.then(resolve, reject)
 					};
 					profile.line(name, (all) => [...all, lock]);
 					return promise;

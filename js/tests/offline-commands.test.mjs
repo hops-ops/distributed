@@ -845,7 +845,7 @@ test('a page that learns from the queue whose session it is shows nothing of her
 	await connected(world, page);
 	assert.equal(page.state.reason, 'user-mismatch');
 	assert.doesNotMatch(JSON.stringify(page.shown('tasks')), /ada|ONE/);
-	assert.deepEqual(world.service.ran, []);
+	assert.deepEqual([commands(page), world.service.ran], [[], []]);
 });
 
 test('nor does it get one that was issued while the page paused', async () => {
@@ -865,6 +865,7 @@ test('nor does it get one that was issued while the page paused', async () => {
 	world.session = 'bob';
 	await world.advance(MINUTE);
 	assert.deepEqual(world.service.ran.map(({ user }) => user), ['ada']);
+	assert.deepEqual(commands(page), []);
 	assert.equal(kept(world).length, 1);
 });
 
@@ -899,6 +900,7 @@ test('nor one that waits while somebody else signs in, in another tab', async ()
 		world.loses = () => false;
 		await connected(world, page);
 		assert.deepEqual(world.service.ran.map(({ user }) => user), ran);
+		assert.deepEqual(commands(page).map(({ session }) => session), ran, 'no other was sent');
 		assert.equal(kept(world).filter(({ user }) => user === 'ada').length, 2 - ran.length);
 	}
 });
@@ -922,7 +924,7 @@ test('nor one that awaits its turn while somebody else signs in', async () => {
 	await world.advance(SAVED);
 	resolve();
 	await world.advance(SAVED);
-	assert.deepEqual(world.service.ran, []);
+	assert.deepEqual([commands(page), world.service.ran], [[], []]);
 	assert.deepEqual(kept(world).map(({ user }) => user), ['ada']);
 });
 
@@ -985,11 +987,11 @@ test('nor one that is issued over nothing but a copy of hers', async () => {
 	world.answers = (query) => (query === 'Status' ? Response.json({}) : undefined);
 	again.issue('todo.rename', ONE);
 	await world.settle();
-	assert.deepEqual(world.service.ran, []);
+	assert.deepEqual(commands(again), [], 'nor is it sent for the server to refuse');
 	world.answers = () => undefined;
 	again.tab.dispatch('online');
 	await world.settle();
-	assert.deepEqual(world.service.ran, []);
+	assert.deepEqual([commands(again), world.service.ran], [[], []]);
 	assert.deepEqual(kept(world).map(({ user }) => user), ['ada']);
 });
 
@@ -1547,6 +1549,28 @@ test('a caller who gives up takes back what was never sent, and nothing else', a
 	assert.deepEqual(reports(), []);
 });
 
+test('one that is given up and stays goes on as it was, and keeps its place', async () => {
+	const { world, page } = await disconnected();
+	const gives = new AbortController();
+	page.issue('todo.rename', ONE, { signal: gives.signal });
+	page.issue('todo.rename', { id: '1', title: 'later' });
+	await world.advance(SAVED);
+	assert.deepEqual(titles(page), ['later', OLD[1]]);
+	world.transit = () => 200;
+	world.online = true;
+	page.sent.length = 0;
+	page.tab.dispatch('online');
+	while (commands(page).length === 0) await macrotask();
+	gives.abort();
+	for (let turn = 0; turn < 40; turn += 1) await macrotask();
+	assert.deepEqual([...page.outcomes.values()], ['REPLICA_COMMAND_OUTCOME_PENDING', 'pending']);
+	assert.deepEqual(titles(page), ['later', OLD[1]]);
+	await world.advance(900);
+	assert.deepEqual(commands(page).map(({ input }) => input.title), ['ONE', 'later'], 'once each, without a pause');
+	converged(world, page);
+	assert.deepEqual(reports(), []);
+});
+
 test('what is taken back is gone from every page', async () => {
 	const { world, page } = await disconnected();
 	const gives = new AbortController();
@@ -1682,6 +1706,25 @@ test('who gives up just before a sign-out is told what has become of it', async 
 		);
 		assert.deepEqual(reports(), [], `after ${turns}`);
 	}
+});
+
+test('and if it was sent and the sign-out deletes it, somebody hears of that', async () => {
+	const met = new Set();
+	for (let turns = 0; turns < 60; turns += 1) {
+		const { world, page } = await disconnected();
+		const gives = new AbortController();
+		page.issue('todo.rename', ONE, { signal: gives.signal });
+		await world.advance(SAVED);
+		gives.abort();
+		for (let turn = 0; turn < turns; turn += 1) await (turn < 50 ? undefined : macrotask());
+		await page.offline.signOut();
+		await world.settle();
+		assert.deepEqual(kept(world), []);
+		const told = [...page.outcomes.values(), ...reports()];
+		if (told[0] === 'REPLICA_COMMAND_OUTCOME_PENDING') met.add(told.shift());
+		assert.deepEqual(told, ['REPLICA_COMMAND_TRANSPORT_AMBIGUOUS'], `after ${turns}`);
+	}
+	assert.equal(met.size, 1, 'some had heard that it stays');
 });
 
 test('a store that is closed tells its callers that the outcome is open', async () => {
@@ -1925,6 +1968,30 @@ test('nor one that waited for a credential, or for a command that is not kept', 
 				`${ends}, ${waits}`
 			);
 		}
+	}
+});
+
+test('nor does one wait that is issued just as the queue has come to its end', async () => {
+	for (let turns = 0; turns < 40; turns += 1) {
+		const world = new CommandWorld();
+		const page = opened(world);
+		await world.advance(SAVED);
+		const { locks } = page.tab.navigator;
+		// The page hears late that it has given the lock back.
+		page.tab.navigator.locks = {
+			request: (name, run) =>
+				locks.request(name, run).finally(() =>
+					world.profile.work(async () => {
+						for (let turn = 0; turn < 20; turn += 1) await macrotask();
+					})
+				)
+		};
+		page.issue('todo.rename', ONE);
+		while (world.service.ran.length === 0 || kept(world).length > 0) await macrotask();
+		for (let turn = 0; turn < turns; turn += 1) await macrotask();
+		page.issue('todo.rename', TWO);
+		await world.advance(SAVED);
+		assert.deepEqual(world.service.ran.map(({ input }) => input.title), ['ONE', 'TWO'], `after ${turns}`);
 	}
 });
 
