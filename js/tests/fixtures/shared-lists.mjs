@@ -85,6 +85,7 @@ const evidence = (model, { id, revision }, path) => ({
  * `queries`: `{ [name]: { fields, list, members, and } }`. A list has the rows of which
  * `members(row)` holds: what `lists` says of it, unless a query has its own. With `and`,
  * the name of another list, an answer has that one too, as `others`.
+ * A row has a note of its own, and those that its `noted` names.
  * `latency` has some of {@link LATENCY}, or is a function of which and whose it is. With
  * `again` each stream repeats its first frame after so long. A page that sends more than
  * `most` requests or streams is answered no more, so that a test of it ends.
@@ -128,9 +129,13 @@ export function sharedLists(
 				const values = { id: row.id };
 				for (const field of fields) values[field] = row[field] ?? `${field} of ${row.id}`;
 				if (fields.includes('notes')) {
-					const note = { id: `note-${row.id}`, text: `of ${row.id}` };
-					values.notes = [note];
-					records.push(evidence('NoteView', { ...note, revision: 1 }, [...path, 'notes', '0']));
+					values.notes = [row.id, ...(row.noted ?? [])].map((id) => ({
+						id: `note-${id}`,
+						text: `of ${id}`
+					}));
+					for (const [nth, { id }] of values.notes.entries()) {
+						records.push(evidence('NoteView', { id, revision: 1 }, [...path, 'notes', String(nth)]));
+					}
 				}
 				if (how === 'partly' && key === 'todos' && at === 0) values[fields.at(-1)] = null;
 				return values;

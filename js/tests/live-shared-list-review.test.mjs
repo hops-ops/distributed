@@ -246,3 +246,169 @@ test('a live query shows its rows all the time after another query of the list w
 	await page.scheduler.advance(10 * MINUTE);
 	assert.deepEqual([...shown], ['ready 2']);
 });
+
+/*
+ * 5. Two live queries that have two lists in common. If each comes to own one of the two, a
+ * frame that changes both is refused for what the other query owns, in both, whatever comes.
+ */
+
+const FROZEN =
+	'5 (new): two live queries refuse each other\'s lists for good, and show no change any more';
+
+/** Every row is in both lists. */
+const TWO = {
+	titles: { fields: ['title'], and: 'open' },
+	states: { fields: ['done'], and: 'open' }
+};
+
+for (const [how, what] of [
+	['partly', 'in part'],
+	['failed', 'without one of them']
+]) {
+	test(`two live queries of two lists show later rows after one frame failed ${what}`, finding(FROZEN), async () => {
+		const page = sharedLists(TWO);
+		page.rows = rows('1', '2');
+		page.show('titles');
+		await page.scheduler.advance(SECOND);
+		page.show('states');
+		await page.scheduler.advance(SECOND);
+		page.stream = (name) => (name === 'titles' ? how : 'whole');
+		page.commit(add('3'));
+		await page.scheduler.advance(SECOND / 10);
+		page.stream = () => 'whole';
+		for (const id of ['4', '5', '6']) {
+			await page.scheduler.advance(MINUTE);
+			page.commit(add(id));
+		}
+		await page.scheduler.advance(10 * MINUTE);
+		right(page, 'titles', 'states');
+	});
+}
+
+for (const [what, before, event] of [
+	[
+		'another query of the list was asked for again',
+		[['other', false]],
+		(page) => void page.watches.other.refresh()
+	],
+	[
+		'the list was marked stale',
+		[],
+		(page) => page.replica.markIndexStale({ field: 'todos', arguments: { list: 'all' } }, 'by hand')
+	]
+]) {
+	test(`two live queries with a list in each row show later rows after ${what}`, finding(FROZEN), async () => {
+		const page = sharedLists(
+			{
+				other: { fields: ['title'] },
+				titles: { fields: ['notes', 'title'] },
+				states: { fields: ['notes', 'done'] }
+			},
+			// The answers come before the frames. Nothing fails.
+			{ latency: { frame: 60 } }
+		);
+		page.rows = rows('1', '2');
+		for (const [name, live] of [...before, ['titles', true], ['states', true]]) {
+			page.show(name, live);
+			await page.scheduler.advance(SECOND);
+		}
+		page.commit(add('3'));
+		event(page);
+		await page.scheduler.advance(MINUTE);
+		right(page, 'titles', 'states');
+		// One commit adds a row, and a note to another one. What follows are rows only.
+		page.commit((all) => add('4')(all.map((row) => (row.id === '1' ? { ...row, noted: ['a'] } : row))));
+		for (const id of ['5', '6']) {
+			await page.scheduler.advance(MINUTE);
+			page.commit(add(id));
+		}
+		await page.scheduler.advance(10 * MINUTE);
+		assert.deepEqual([page.ids('titles'), page.ids('states')], ['1,2,3,4,5,6', '1,2,3,4,5,6']);
+	});
+}
+
+/*
+ * 6. A row that comes and goes before a stream reads again. The stream has nothing to say of
+ * it then, as the origin's does not, which waits up to 100 ms for more changes. If an answer
+ * brought the row meanwhile, only a stream that begins anew takes it away.
+ */
+
+const LEFT = 'a live query shows a row for good that was gone before its stream read again';
+
+/** A row is there for 50 ms, in which `ask` asks for a query. */
+async function passing(queries, ask) {
+	const page = sharedLists(queries, { latency: { wake: 100 } });
+	page.rows = rows('1', '2');
+	page.show('live');
+	await page.scheduler.advance(SECOND);
+	page.commit(add('3'));
+	ask(page);
+	await page.scheduler.advance(SECOND / 20);
+	page.commit(remove('3'));
+	await page.scheduler.advance(10 * MINUTE);
+	assert.deepEqual([page.ids('live'), page.shown('live').status], ['1,2', 'ready']);
+}
+
+for (const [fields, other, origin] of [
+	[['notes', 'title'], ['done'], 'new'],
+	[['title'], ['done'], 'new'],
+	[['title'], ['done', 'title'], 'before']
+]) {
+	test(`a live query of ${fields} does not keep a row that another one of ${other} found in passing`, finding(`6 (${origin}): ${LEFT}`), () =>
+		passing({ live: { fields }, other: { fields: other } }, (page) => page.show('other', false))
+	);
+}
+
+test('a live query with a list in each row does not keep a row that it found in passing', finding(`6 (new): ${LEFT}`), () =>
+	passing({ live: { fields: ['notes', 'title'] } }, (page) =>
+		page.replica.markIndexStale({ field: 'todos', arguments: { list: 'all' } }, 'by hand')
+	)
+);
+
+/* 7. An answer of two lists, one of which a frame wrote while the query was asked for. */
+
+for (const [what, ask] of [
+	['that refresh() brought', (page) => void page.watches.states.refresh()],
+	['that it was asked for to complete a row', (page) => void page.watches.again.refresh()]
+]) {
+	test(`a query of two lists shows a row in both of them ${what}`, finding('7 (new): an answer that a frame overtakes in one list is refused in the other too'), async () => {
+		const page = sharedLists(
+			{
+				titles: { fields: ['title'] },
+				again: { fields: ['title'] },
+				states: { fields: ['done'], and: 'open' }
+			},
+			// What `states` is told comes after the frame that is read later.
+			{ latency: (which, name) => (which === 'back' && name === 'states' ? 100 : { wake: 25 }[which] ?? 10) }
+		);
+		page.rows = rows('1', '2');
+		for (const [name, live] of [['titles', true], ['again', false], ['states', false]]) {
+			page.show(name, live);
+			await page.scheduler.advance(SECOND);
+		}
+		page.commit(add('3'));
+		ask(page);
+		await page.scheduler.advance(10 * MINUTE);
+		right(page, 'titles', 'states');
+	});
+}
+
+/* 8. A live query is not asked for again if an answer to another one overtook its own. */
+
+test('a live query has its rows after one frame of each query failed', finding('8 (new): a live query whose answer came too late is not asked for again'), async () => {
+	const page = sharedLists(
+		{ titles: { fields: ['title'] }, states: { fields: ['done'] }, notes: { fields: ['notes', 'date'] } },
+		{ latency: { frame: 200 } }
+	);
+	page.rows = rows('1', '2');
+	for (const name of ['titles', 'states', 'notes']) {
+		page.show(name);
+		await page.scheduler.advance(SECOND);
+	}
+	page.stream = () => 'failed';
+	page.commit(add('3'));
+	await page.scheduler.advance(SECOND / 10);
+	page.stream = () => 'whole';
+	await page.scheduler.advance(10 * MINUTE);
+	assert.deepEqual([page.ids('notes'), page.shown('notes').complete], ['1,2,3', true]);
+});
