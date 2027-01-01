@@ -217,6 +217,9 @@ fn painted(c:Cut,wood:vec4<f32>,g:Grain)->Finish{
     if c.paint>10 {coat=STREET[min(c.paint,14)-11];}
     if c.paint/16==2 {coat=COATS[c.paint%8]*(.95+.10*fract(c.tone*5.3));}
     let laps=c.paint==2 || c.paint/8==4;
+    // 114 mm of a board that laps can be seen. Before that is as fine as two pixels, what
+    // its edges do becomes what they do on average, or a wall would have waves.
+    let rows=select(1.,fine(c,.05),laps);
     let out=1.-c.inside;
     let brush=detail(c,vec3(c.own.x*.02,c.own.yz),.0026);
     let blot=grains(vec3(c.own.x*.35,c.own.yz),.090);
@@ -225,11 +228,11 @@ fn painted(c:Cut,wood:vec4<f32>,g:Grain)->Finish{
     // Old paint turns to chalk in the sun. Rain washes it off, but not right
     // below a lap or the eaves.
     var dry=smoothstep(1.4,2.7,c.high);
-    if laps {dry=max(dry,smoothstep(.055,.095,c.low));}
+    if laps {dry=max(dry,mix(.34,smoothstep(.055,.095,c.low),rows));}
     color=mix(color,color*.80+vec3(.045,.043,.041),out*(.12+.26*dry+.45*smoothstep(.45,.80,blot.y)));
     color*=1.-mix(.03,.10,out)*g.late*fine(c,.005);
     let rim=1.-smoothstep(.001,.007,c.edge);
-    let foot=exp(-max(c.low,0.)/.014);
+    let foot=mix(.12,exp(-max(c.low,0.)/.014),rows);
     let flake=detail(c,vec3(c.own.x*.25,c.own.yz),.011);
     // It comes off where a board has stayed wet, not everywhere.
     var weak=0.;
@@ -248,7 +251,7 @@ fn painted(c:Cut,wood:vec4<f32>,g:Grain)->Finish{
         color=mix(color,vec3(.105,.090,.062),.55*exp(-c.high/.16)*(.4+.8*blot.x));
         if laps && c.face==2 && c.half.y<.08 {
             // A board of a wall: the lap above keeps the light off, and dirt gathers below it.
-            color*=1.-.20*smoothstep(.070,.110,c.low)-.55*smoothstep(.094,.112,c.low);
+            color*=1.-mix(.095,.20*smoothstep(.070,.110,c.low)+.55*smoothstep(.094,.112,c.low),rows);
             let nail=nails(c,.4064,.028,.0036);
             color=mix(color,color*.72,nail.x);
             relief+=.0007*nail.x;

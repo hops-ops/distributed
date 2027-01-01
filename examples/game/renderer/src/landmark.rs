@@ -26,8 +26,8 @@ pub(crate) struct Shape {
 }
 
 /// Pictures of all of them, a row for each. A pixel is what a building has there: the square
-/// roots of its colour, and 1 for glass, 0 where one sees through it, or else a half. The
-/// boards of a house are grey there and have [`BOARDS`], for each house paints its own.
+/// roots of its colour, and 1 for glass, 0 where one sees through it, or else a half. What
+/// each house paints in its own colour is [`BOARDS`] there, [`DOORS`] or has what those have.
 pub(crate) struct Album {
     pub pixels: Vec<u8>,
     pub shapes: Vec<Shape>,
@@ -58,12 +58,16 @@ const COATS: [Color; 8] = [
 
 /// What the boards of a house have for a colour and besides it.
 const BOARDS: (Color, f32) = ([0.5; 3], 0.375);
+/// Its doors and shutters. Nothing else is as blue.
+pub(crate) const DOORS: Color = [0., 0., 1.];
 
-/// How the boards and the shingles of a house differ from those in the pictures.
-pub(crate) fn tints(house: &House) -> [Color; 2] {
-    let boards = look(Material::Pine, house.siding);
+/// How the boards and the shingles of a house differ from those in the pictures, and the
+/// colour of its doors.
+pub(crate) fn tints(house: &House) -> [Color; 3] {
+    let [boards, doors] = [house.siding, house.accent].map(|paint| look(Material::Pine, paint));
     let [shingles, plain] = [house.roof, 0].map(|paint| look(Material::Shingle, paint));
-    [(boards, BOARDS.0), (shingles, plain)].map(|(a, b)| std::array::from_fn(|k| a[k] / b[k]))
+    let by = |a: Color, b: Color| std::array::from_fn(|k| a[k] / b[k]);
+    [by(boards, BOARDS.0), by(shingles, plain), doors]
 }
 
 /// What the shaders in render/ruin make of a material, on average.
@@ -202,8 +206,14 @@ impl Sitter {
         while let Some(seat) = self.plan.seats.get(self.done).filter(|_| count < PACE) {
             let (color, what) = match (seat.material, self.what) {
                 (Pine, Building::House(house)) if seat.paint == house.siding => BOARDS,
+                (Pine, Building::House(house)) if seat.paint == house.accent => (DOORS, 0.5),
                 (Glass, _) => (look(Glass, seat.paint), 1.),
                 (material, _) => (look(material, seat.paint), 0.5),
+            };
+            // From above it is the shingles that have a colour of their own.
+            let above = match (seat.material, self.what) {
+                (Shingle, Building::House(_)) => BOARDS.1,
+                _ => what,
             };
             let tone = 0.80 + 0.40 * grid::unit(grid::hash32(self.done as u32));
             let color = color.map(|v| v * tone);
@@ -221,6 +231,7 @@ impl Sitter {
                 let soot = [0.42, 0.49, 0.54].map(|v| 1. - v * dirt);
                 let color = std::array::from_fn(|k| color[k] * soot[k]);
                 let mut put = |view: usize, u: f32, [low, high]: [f32; 2], near: f32| {
+                    let what = if view == 0 { above } else { what };
                     let [u, low, high] = [u, low, high].map(|v| (v.max(0.) as usize).min(SIDE - 1));
                     for v in low..=high {
                         let spot = &mut self.views[u + SIDE * (v + SIDE * view)];
@@ -541,5 +552,20 @@ mod tests {
             glass += usize::from(pixel[3] == 255);
         }
         assert!(boards > 3000 && glass > 60, "{boards} {glass}");
+        // So can its door and its shutters, and its shingles but not its chimney.
+        let count = |view: usize, is: fn(&[u8]) -> bool| {
+            let at = |i| 4 * (view * SIDE + i % SIDE + SHEET[0] * (row * SIDE + i / SIDE));
+            let pixels = (0..SIDE * SIDE).map(|i| &album.pixels[at(i)..at(i) + 4]);
+            pixels.filter(|pixel| is(pixel)).count()
+        };
+        let doors = count(1, |p| p[0] == 0 && p[2] > 100);
+        let [shingles, others] = [
+            count(0, |p| p[3] == 96),
+            count(0, |p| p[3] == 128 && p[0] > 100),
+        ];
+        assert!(
+            doors > 300 && shingles > 9000 && others > 20,
+            "{doors} {shingles} {others}"
+        );
     }
 }

@@ -365,6 +365,14 @@ test('ice carries the player until a dash fractures it, and a harvested plot sta
 		} finally {
 			await page.keyboard.up('KeyW');
 		}
+		// The next plot begins a step further on, and who lets go of a key slides a little.
+		const released = await page.evaluate(() => window.mobpit.client.authority.connection.lastSeq);
+		await page.waitForFunction(seq => {
+			const { pit, client } = window.mobpit;
+			const places = [pit.me()?.fields, client.predictor?.authoritative()];
+			return client.predictor?.lastAck > seq && places.every(p => p && Math.hypot(p.vx, p.vy) < 0.05);
+		}, released);
+		await action(page, 'Harvest');
 		await use(page);
 		await action(page, 'growing');
 		const index = await page.evaluate(() => window.mobpit.feel().world.plots.slice(0, 3).findIndex(p => p < 0.1));
