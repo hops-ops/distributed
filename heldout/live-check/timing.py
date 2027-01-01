@@ -75,9 +75,11 @@ for policy, probe in sorted({key[:2] for key in cells}):
     print(f"  elsewhere against nothing: auc {auc:.3f} p {p:.2g}")
     print("  sees", sees(nothing + elsewhere, len(denied), rng))
     for delay in sorted({key[2] for key in delays if key[:2] == (policy, probe)}):
-        other = delays[policy, probe, delay, "nothing"] + delays[policy, probe, delay, "elsewhere"]
         mine = delays[policy, probe, delay, "denied"]
-        if len(mine) > 4 and len(other) > 4:
-            auc, p = compare(other, mine)
-            print(f"  {delay}ms before the probe: auc {auc:.3f} p {p:.2g}, medians",
-                  f"{sorted(other)[len(other) // 2] / 1000:.2f} and {sorted(mine)[len(mine) // 2] / 1000:.2f}")
+        line = f"  {delay}ms before the probe: median {spread(mine).split('/')[1] if mine else '-'}"
+        for happening in "nothing", "elsewhere":
+            other = delays[policy, probe, delay, happening]
+            if len(mine) > 4 and len(other) > 4:
+                auc, p = compare(other, mine)
+                line += f"; {happening} {spread(other).split('/')[1]} auc {auc:.3f} p {p:.2g}"
+        print(line)

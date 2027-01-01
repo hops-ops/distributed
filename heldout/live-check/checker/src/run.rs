@@ -242,7 +242,11 @@ async fn drive(options: &Options, name: &str) -> Result<Report, Failure> {
     let mut findings = Vec::new();
     let mut queries = Vec::new();
     for role in &app.roles {
-        let asker = users.iter().position(|user| user.role == *role);
+        // Somebody who has the claims, since without them nobody is told.
+        let of_role = |user: &&User| user.role == *role;
+        let whole = |user: &User| !Viewer::new(&world, role, &user.claims).lacks_a_claim();
+        let asker = users.iter().position(|user| of_role(&user) && whole(user));
+        let asker = asker.or_else(|| users.iter().position(|user| of_role(&user)));
         let token = &tokens[asker.expect("each role has users")];
         let mut wanted = make.queries(&world, role);
         while let Some(page) = wanted.pop() {
