@@ -63,8 +63,8 @@ export const replicaCommandQueue = Symbol('distributed.replica.command-queue');
  */
 export const replicaCommandSession = Symbol('distributed.replica.command-session');
 
-/** @internal Whose session a command was issued in, among the options of its call. */
-export const replicaCommandIssuedIn = Symbol('distributed.replica.command-issued-in');
+/** @internal The {@link PageCommand} that is issued, among the options of its call. */
+export const replicaCommandIssued = Symbol('distributed.replica.command-issued');
 
 /** @internal Registers the {@link ReplicaCommandCaller} of a command runtime. */
 export const replicaCommandCaller = Symbol('distributed.replica.command-caller');

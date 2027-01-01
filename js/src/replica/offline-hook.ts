@@ -29,7 +29,8 @@ export type ReplicaLentAuthority = Readonly<{
 
 /** What the replica tells the store. None of these may throw. */
 export type ReplicaOfflineObserver = Readonly<{
-	commands: ReplicaCommandQueue;
+	/** As long as it is open. */
+	commands: ReplicaCommandQueue | undefined;
 	/** The application has commands now: `caller()` issues them. */
 	callable(): void;
 	/**

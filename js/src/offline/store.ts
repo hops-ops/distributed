@@ -20,7 +20,7 @@ import {
 import { runtimeRoot, type RuntimeObjectSelection } from '../replica/selection.js';
 import type { DistributedReplica, ReplicaAuthoritativeScope } from '../replica/types.js';
 import { GraphqlNetworkError } from '../request.js';
-import { ASK_AGAIN, CommandQueue, type Left, type Waiting } from './commands.js';
+import { ASK_AGAIN, CommandQueue, type Waiting } from './commands.js';
 import {
 	OfflineDatabase,
 	randomName,
@@ -57,8 +57,6 @@ const LEAVING_MS = 30_000;
  * what one has still to write is there when the next one reads.
  */
 const works = new WeakMap<DistributedReplica, Promise<void>>();
-/** What the stores of a replica have left on the disk that none has read since. */
-const left = new WeakMap<DistributedReplica, { commands: Left[] }>();
 
 /**
  * What the disk said to this page last, and it writes as long as that is so.
@@ -199,11 +197,12 @@ export class OfflineStore implements OfflineCopy {
 				resolve();
 			};
 		});
-		const commands = this.#queue(opened);
-		this.#commands = commands;
+		const commands = (this.#commands = this.#queue(opened));
 		this.#host = host({
 			opened,
-			commands,
+			get commands() {
+				return commands.open ? commands : undefined;
+			},
 			callable: () => this.#callable(),
 			predicts: () => {
 				if (this.#lent !== undefined) this.#guessed = true;
@@ -219,11 +218,7 @@ export class OfflineStore implements OfflineCopy {
 			unanswered: (error, key) => this.#unanswered(error, key),
 			waits: (key) => !this.#closed && this.#turns.get(key)?.missed === true,
 			purged: () => this.#purged(),
-			replaced: () => {
-				this.#close('replaced');
-				// At once: what the next store is given from now on was issued later.
-				commands.begin();
-			}
+			replaced: () => this.#close('replaced')
 		});
 		this.#turns = this.#host.turns;
 		this.#host.before?.replaced();
@@ -256,15 +251,16 @@ export class OfflineStore implements OfflineCopy {
 	#callable(): void {
 		if (this.#closed) return;
 		this.#host.caller()?.preload().catch(() => undefined);
-		this.#commands!.prepare();
+		this.#adopt();
+		this.#commands!.wake();
 	}
 
 	#queue(opened: Promise<void>): CommandQueue {
 		const replica = this.#replica;
-		if (!left.has(replica)) left.set(replica, { commands: [] });
 		return new CommandQueue({
 			user: this.#options.user!,
-			left: left.get(replica)!,
+			order: () => this.#host.caller()?.order,
+			mine: this.#mine,
 			browser: this.#browser,
 			name: this.#name,
 			opened,
@@ -278,7 +274,7 @@ export class OfflineStore implements OfflineCopy {
 				return listed && this.#authorized;
 			},
 			named: () => replica.scope?.user === this.#options.user,
-			authorized: () => this.#host.caller() !== undefined && this.#authorized,
+			authorized: () => this.#authorized,
 			caller: () => this.#host.caller(),
 			moved: (envelope) =>
 				(replica as Partial<ReplicaCommandAuthorityHost>)[replicaCommandSession]?.(envelope),
@@ -335,17 +331,11 @@ export class OfflineStore implements OfflineCopy {
 
 	/** Take what is kept for this session. Until it is known which that is, all of it waits. */
 	#adopt(): void {
-		const commands = this.#kept?.filter(this.#mine);
-		if (commands === undefined) return;
-		// It has read what was left here of this session, and not what somebody else has left.
-		const rest = left.get(this.#replica)!;
-		rest.commands = rest.commands.filter(({ session }) => !this.#mine(session));
-		if (this.#session !== undefined) return this.#commands!.adopt(commands);
-		rest.commands.push(
-			...commands
-				.filter(({ refused }) => refused === undefined)
-				.map((session) => ({ session, rows: undefined }))
-		);
+		if (this.#kept === undefined || this.#host.caller() === undefined) return;
+		const commands = this.#kept.filter(this.#mine);
+		if (this.#session === undefined) return this.#commands!.found(commands);
+		this.#kept = undefined;
+		this.#commands!.adopt(commands);
 	}
 
 	get(): OfflineState {
@@ -367,8 +357,7 @@ export class OfflineStore implements OfflineCopy {
 		let deleted: readonly KeptCommand[] | undefined;
 		try {
 			deleted = supported(this.#browser) ? await this.#erase(this.#options.user, false) : [];
-			const rest = left.get(this.#replica);
-			if (rest) rest.commands = rest.commands.filter(({ session }) => session.user !== this.#options.user);
+			this.#host?.caller()?.order.leave(({ kept, session }) => kept && session.user === this.#options.user);
 		} finally {
 			for (const { commandId, order, sent, refused } of deleted ?? []) {
 				if (refused !== undefined && this.#commands?.tells(commandId, order)) continue;
@@ -378,7 +367,7 @@ export class OfflineStore implements OfflineCopy {
 				);
 				(waiting.get(commandId)?.reject ?? reportUnhandledError)(error);
 			}
-			void abandon(waiting, deleted && []);
+			void this.#abandon(waiting, deleted && []);
 		}
 	}
 
@@ -1052,7 +1041,7 @@ export class OfflineStore implements OfflineCopy {
 		if (waiting.size > 0) {
 			// What was on its way to the disk is there then, or never will be.
 			void this.#ask((database) => database.look(this.#options.user!)).then((found) =>
-				abandon(waiting, found?.commands.filter(this.#mine))
+				this.#abandon(waiting, found?.commands.filter(this.#mine))
 			);
 		}
 		this.#state = { status: 'off', unconfirmed: false, reason, ...(error === undefined ? {} : { error }) };
@@ -1063,6 +1052,22 @@ export class OfflineStore implements OfflineCopy {
 			this.#channel?.close();
 			this.#database?.close();
 		});
+	}
+
+	/** Who waits for these commands hears that they stay on the disk, or what has become of them. */
+	async #abandon(waiting: Waiting, there: readonly KeptCommand[] | undefined): Promise<void> {
+		for (const [commandId, { command, reject, kept }] of waiting) {
+			const had = await kept;
+			// One that was refused is the one before it, which it was to replace.
+			const stays =
+				there?.some((one) => one.commandId === commandId && (had || one.refused === undefined)) ?? had;
+			if (!stays) this.#host.caller()?.order.leave((one) => one === command);
+			// Another page has deleted it, and knows more, or the disk never had it.
+			const gone = had ? 'REPLICA_COMMAND_TRANSPORT_AMBIGUOUS' : 'REPLICA_COMMAND_ABORTED';
+			reject(
+				new ReplicaCommandRuntimeError(stays ? 'REPLICA_COMMAND_OUTCOME_PENDING' : gone, { commandId })
+			);
+		}
 	}
 
 	/**
@@ -1132,24 +1137,6 @@ function sessionOf(
 	scope: Partial<OfflineSession> | undefined
 ): OfflineSession | undefined {
 	return scope?.user === undefined ? undefined : { user: scope.user, tenant: scope.tenant };
-}
-
-/** Who waits for these commands hears that they stay on the disk, or what has become of them. */
-async function abandon(
-	waiting: Waiting,
-	there: readonly KeptCommand[] | undefined
-): Promise<void> {
-	for (const [commandId, { reject, kept }] of waiting) {
-		const had = await kept;
-		// One that was refused is the one before it, which it was to replace.
-		const stays =
-			there?.some((one) => one.commandId === commandId && (had || one.refused === undefined)) ?? had;
-		// Another page has deleted it, and knows more, or the disk never had it.
-		const gone = had ? 'REPLICA_COMMAND_TRANSPORT_AMBIGUOUS' : 'REPLICA_COMMAND_ABORTED';
-		reject(
-			new ReplicaCommandRuntimeError(stays ? 'REPLICA_COMMAND_OUTCOME_PENDING' : gone, { commandId })
-		);
-	}
 }
 
 function supported(browser: OfflineBrowser): boolean {

@@ -1,10 +1,7 @@
 import { sameSession } from '../../distributed-replica/hydration.js';
 import { ReplicaCommandRuntimeError } from '../errors.js';
-import type {
-	CapturedAuthority,
-	ReplicaCommandAuthoritySnapshot,
-	ReplicaCommandSession
-} from '../types.js';
+import type { ReplicaCommandAuthoritySnapshot, ReplicaCommandSession } from '../types.js';
+import type { PageCommand } from './order.js';
 
 /**
  * Whose session a command is issued in, if that is now: of the user, in their tenant, whom
@@ -26,29 +23,50 @@ export function commandSession(
  * another session than it was issued in, for whatever it has waited in between.
  */
 export function assertCommandSession(
-	{ generation: since, expects, ...issued }: ReplicaCommandSession,
-	{ generation, scope }: CapturedAuthority,
-	commandId: string
+	command: PageCommand,
+	authority: ReplicaCommandAuthoritySnapshot
 ): void {
-	// Another scope, in which the server names nobody either, is of another generation.
-	const same =
-		since === undefined
-			? sameSession(issued, scope)
-			: since === generation && (expects === undefined || expects === scope.user);
-	if (same) return;
-	throw new ReplicaCommandRuntimeError(
-		expects === undefined
-			? 'REPLICA_COMMAND_SCOPE_INVALIDATED'
-			: 'REPLICA_COMMAND_AUTHORITY_UNAVAILABLE',
-		{ commandId }
-	);
+	const { commandId, session } = command;
+	if (!isOfSession(session, authority)) {
+		throw new ReplicaCommandRuntimeError(
+			session.expects === undefined
+				? 'REPLICA_COMMAND_SCOPE_INVALIDATED'
+				: 'REPLICA_COMMAND_AUTHORITY_UNAVAILABLE',
+			{ commandId }
+		);
+	}
+	command.generation = authority.generation;
+	// It is known by now whose that is, if it was not as it was issued.
+	const { user, tenant } = authority.scope!;
+	if (user !== undefined) command.session = { user, tenant };
 }
 
-/** Whether one that has ended so is prepared once more if its user has other rights by then. */
-export function mayRepeat(error: unknown): boolean {
+function isOfSession(
+	{ generation: since, expects, ...issued }: ReplicaCommandSession,
+	{ generation, scope }: ReplicaCommandAuthoritySnapshot
+): boolean {
+	if (scope === undefined) return false;
+	// Another scope, in which the server names nobody either, is of another generation.
+	return since === undefined
+		? sameSession(issued, scope)
+		: since === generation && (expects === undefined || expects === scope.user);
+}
+
+/**
+ * Whether one that has ended so is prepared once more, as it is not kept: if its user has
+ * other rights by now. The server decides by these, and runs its id once, whatever became
+ * of it before.
+ */
+export function mayRepeat(
+	{ kept, generation, session }: PageCommand,
+	error: unknown,
+	authority: () => ReplicaCommandAuthoritySnapshot
+): boolean {
+	const { code } = error as Partial<ReplicaCommandRuntimeError>;
 	return (
-		error instanceof ReplicaCommandRuntimeError &&
-		(error.code === 'REPLICA_COMMAND_SCOPE_INVALIDATED' ||
-			error.code === 'REPLICA_COMMAND_TRANSPORT_AMBIGUOUS')
+		!kept &&
+		(code === 'REPLICA_COMMAND_SCOPE_INVALIDATED' || code === 'REPLICA_COMMAND_TRANSPORT_AMBIGUOUS') &&
+		generation !== authority().generation &&
+		isOfSession(session, authority())
 	);
 }

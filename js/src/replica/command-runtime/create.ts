@@ -11,7 +11,6 @@ import { createReplicaIndexMaintenanceRegistry } from '../index-maintenance/regi
 import { verifyReplicaCommandReceipt } from '../commands/receipt.js';
 import { validateUuidV7 } from '../commands/util.js';
 import type {
-	DeepReadonly,
 	ReplicaCommandArtifact,
 	ReplicaCommandRevalidationPlan,
 	ReplicaPreparedCommand
@@ -54,8 +53,9 @@ import {
 	requireCommandRejectionEnvelope
 } from './lib/transport.js';
 import { defineBoundCommand, freezeCommandTree } from './lib/binding.js';
+import { pageOrder, type PageCommand } from './lib/order.js';
 import { commandCaller, sendCommand, type SendCommands } from './lib/sent.js';
-import { assertCommandSession, commandSession, mayRepeat } from './lib/session.js';
+import { assertCommandSession } from './lib/session.js';
 import { requireStatusEnvelope, validateStatusProgression } from './lib/status.js';
 import { ReplicaCommandRuntimeError } from './errors.js';
 import {
@@ -63,7 +63,7 @@ import {
 	replicaCommandCaller,
 	replicaCommandFreshness,
 	replicaCommandIndexMaintenance,
-	replicaCommandIssuedIn,
+	replicaCommandIssued,
 	replicaCommandProjectionDelta,
 	replicaCommandQueue,
 	replicaCommandReadRecord,
@@ -86,6 +86,7 @@ import type {
 	ReplicaCommandReceipt,
 	ReplicaCommandRecoveryReceipt,
 	ReplicaCommandRuntime,
+	ReplicaCommandRuntimeErrorCode,
 	ReplicaCommandRuntimeOptions,
 	ReplicaCommandStatus,
 	ReplicaCommandTransport,
@@ -444,9 +445,6 @@ function actualProjectionRevalidation(
 	});
 }
 
-/** What is sent of a command that the offline store does not keep. */
-type Unkept<TInput> = Readonly<{ input: DeepReadonly<TInput>; authority: CapturedAuthority }>;
-
 export function createReplicaCommandRuntime<
 	const TEntries extends Readonly<Record<string, CommandEntry>>
 >(
@@ -512,8 +510,6 @@ export function createReplicaCommandRuntime<
 	 *   touched. Deleted by `sweep` once the replica no longer holds the layer.
 	 *   A revalidation reads its plan when it starts, so a sweep never drops
 	 *   the plan of a revalidation already under way.
-	 * - `dispatchTails`: the last dispatch per record key, and the last that is
-	 *   not kept by the offline store. Deleted when the last settles.
 	 */
 	const pending = new Map<string, PendingProjection>();
 	const appliedProjections = new Map<
@@ -523,9 +519,8 @@ export function createReplicaCommandRuntime<
 			revalidation: ReplicaCommandRevalidationPlan | undefined;
 		}>
 	>();
-	const dispatchTails = new Map<string, { last: Promise<unknown>; unkept: Promise<unknown>; kept: boolean }>();
-	// The value records whether this layer has reached the wire.
-	const unmanagedLayers = new Map<string, boolean>();
+	const order = pageOrder(replica);
+	const unmanagedLayers = new Map<string, PageCommand>();
 	const runtimeAbort = new AbortController();
 	let disposed = false;
 
@@ -559,44 +554,6 @@ export function createReplicaCommandRuntime<
 		sweptGeneration = signal;
 		signal.addEventListener('abort', () => queueMicrotask(sweep), {
 			once: true
-		});
-	};
-
-	const reserveDispatch = (prepared: ReplicaPreparedCommand<unknown, unknown>) => {
-		const keys = preparedDispatchKeys(prepared);
-		const predecessors = keys.flatMap((key) => dispatchTails.get(key) ?? []);
-		let resolve!: () => void;
-		const last = new Promise<void>((settled) => {
-			resolve = settled;
-		});
-		const behind = predecessors.some((predecessor) => predecessor.kept);
-		const tail = { last, unkept: last as Promise<unknown>, kept: behind };
-		for (const key of keys) dispatchTails.set(key, tail);
-		const wait = Promise.all(predecessors.map((predecessor) => predecessor.last));
-		const unkept = Promise.all(predecessors.map((predecessor) => predecessor.unkept));
-		let released = false;
-		return Object.freeze({
-			keys,
-			wait,
-			/** Whether it waits for one that is kept, or that waits for one. */
-			behind,
-			/** What a kept one waits for: the queue orders it against the others that are. */
-			unkept,
-			kept(): void {
-				tail.unkept = unkept;
-				tail.kept = true;
-			},
-			/** One that gave up its turn has the next ones still wait for those before it. */
-			release(): void {
-				if (released) return;
-				released = true;
-				void wait.then(() => {
-					for (const key of keys) {
-						if (dispatchTails.get(key) === tail) dispatchTails.delete(key);
-					}
-					resolve();
-				});
-			}
 		});
 	};
 
@@ -1293,48 +1250,15 @@ export function createReplicaCommandRuntime<
 		};
 	};
 
-	const invoke = async <TInput, TOutput>(
+	const dispatchCommand = async <TInput, TOutput>(
 		artifact: ReplicaCommandArtifact<TInput, TOutput>,
 		input: TInput,
 		callOptions: IssuedCommandOptions
 	): Promise<ReplicaCommandReceipt<TOutput>> => {
-		let unkept: Unkept<TInput> | undefined;
-		try {
-			return await dispatchCommand(artifact, input, callOptions, (sent) => (unkept = sent));
-		} catch (error) {
-			/*
-			 * Its user has other rights now. So it is prepared under these, and the server
-			 * decides by them. It has the same id, so it runs once, whatever became of it
-			 * before. Not for another user or tenant, and not a third time.
-			 */
-			if (disposed || unkept === undefined || !mayRepeat(error)) throw error;
-			const { authority, input: sent } = unkept;
-			if (authoritySnapshot().generation === authority.generation) throw error;
-			const session = commandSession(authority, undefined);
-			try {
-				assertCommandSession(session, currentAuthority(), callOptions.commandId);
-			} catch {
-				throw error;
-			}
-			return await dispatchCommand(artifact, sent as TInput, {
-				...callOptions,
-				[replicaCommandIssuedIn]: session
-			});
-		} finally {
-			sweep();
-		}
-	};
-
-	/** `unkept` is given what is sent, or `undefined` once the offline store sees to that. */
-	const dispatchCommand = async <TInput, TOutput>(
-		artifact: ReplicaCommandArtifact<TInput, TOutput>,
-		input: TInput,
-		callOptions: IssuedCommandOptions,
-		unkept?: (sent: Unkept<TInput> | undefined) => void
-	): Promise<ReplicaCommandReceipt<TOutput>> => {
+		const command = callOptions[replicaCommandIssued];
 		assertDispatchOpen();
 		const authority = currentAuthority();
-		assertCommandSession(callOptions[replicaCommandIssuedIn], authority, callOptions.commandId);
+		assertCommandSession(command, authority);
 		sweepWhenGenerationCloses(authority.signal);
 		const prepared = prepareReplicaCommandWithTrustedPresets(
 			artifact,
@@ -1391,7 +1315,7 @@ export function createReplicaCommandRuntime<
 			requestSignals.dispose();
 			throw error;
 		}
-		unmanagedLayers.set(prepared.commandId, false);
+		unmanagedLayers.set(prepared.commandId, command);
 
 		const statusTracker: CommandStatusTracker = {
 			state: undefined,
@@ -1418,18 +1342,20 @@ export function createReplicaCommandRuntime<
 			}
 			return undefined;
 		};
-		const dispatchReservation = reserveDispatch(prepared);
+		const failed = (
+			code: ReplicaCommandRuntimeErrorCode,
+			cause?: unknown,
+			recovery?: ReplicaCommandRecoveryReceipt<TOutput>
+		): ReplicaCommandRuntimeError =>
+			new ReplicaCommandRuntimeError(code, { commandId: prepared.commandId, cause, recovery });
+		command.input = prepared.input;
+		command.rows = preparedDispatchKeys(prepared);
+		const before = command.sent;
 		let result: ReplicaCommandTransportResult;
 		let attempts = 0;
-		unkept?.({ input: prepared.input, authority });
 		try {
-			const keptDispatch = replica[replicaCommandQueue]?.keep(prepared, {
+			const keeps = command.queue?.keep(prepared, {
 				scope: authority.scope,
-				rows: dispatchReservation.keys,
-				ready: dispatchReservation.wait,
-				behind: dispatchReservation.behind,
-				unkept: dispatchReservation.unkept,
-				kept: dispatchReservation.kept,
 				dispatch: (sent, onWire) => transport.dispatch(sent, onWire),
 				...(statusArtifact === undefined
 					? {}
@@ -1437,66 +1363,37 @@ export function createReplicaCommandRuntime<
 				assertDispatchOpen,
 				updateRequired: () => options.lifecycle?.updateRequired?.()
 			});
-			if (keptDispatch === undefined) await dispatchReservation.wait;
-			else unkept?.(undefined);
+			// One that is not to be kept does not wait for the disk.
+			const kept = keeps && (await waitForCommandOperation(keeps, request.signal));
+			if (kept === undefined) {
+				await order.turn(command, request.signal, () => replica[replicaCommandQueue] !== undefined);
+			}
 			result = await dispatchPrepared(
-				keptDispatch === undefined ? transport : { dispatch: keptDispatch },
+				kept === undefined ? transport : { dispatch: kept },
 				request,
 				transportRetries,
 				assertDispatchOpen,
 				(count) => {
 					attempts = count;
-					if (unmanagedLayers.has(prepared.commandId)) {
-						unmanagedLayers.set(prepared.commandId, count > 0);
-					}
+					command.sent = before + count;
 				}
 			);
 		} catch (error) {
-			if (disposed) {
-				rejectUnmanagedLayer(prepared.commandId);
-				throw new ReplicaCommandRuntimeError(
-					'REPLICA_COMMAND_DISPOSED',
-					{ commandId: prepared.commandId, cause: error }
-				);
+			const current = !disposed && stillCurrent(authority);
+			if (current && attempts > 0) {
+				throw failed('REPLICA_COMMAND_TRANSPORT_AMBIGUOUS', error, recoveryForRetainedLayer(true));
 			}
-			if (attempts === 0) {
-				rejectUnmanagedLayer(prepared.commandId);
-				if (error instanceof ReplicaCommandRuntimeError) throw error;
-				throw new ReplicaCommandRuntimeError(
-					stillCurrent(authority)
-						? 'REPLICA_COMMAND_ABORTED'
-						: 'REPLICA_COMMAND_SCOPE_INVALIDATED',
-					{ commandId: prepared.commandId, cause: error }
-				);
-			}
-			if (!stillCurrent(authority)) {
-				rejectUnmanagedLayer(prepared.commandId);
-				throw new ReplicaCommandRuntimeError(
-					'REPLICA_COMMAND_SCOPE_INVALIDATED',
-					{ commandId: prepared.commandId, cause: error }
-				);
-			}
-			throw new ReplicaCommandRuntimeError(
-				request.signal?.aborted
-					? 'REPLICA_COMMAND_ABORTED'
-					: 'REPLICA_COMMAND_TRANSPORT_AMBIGUOUS',
-				{
-					commandId: prepared.commandId,
-					cause: error,
-					recovery: recoveryForRetainedLayer(true)
-				}
-			);
+			rejectUnmanagedLayer(prepared.commandId);
+			if (disposed) throw failed('REPLICA_COMMAND_DISPOSED', error);
+			if (attempts === 0 && error instanceof ReplicaCommandRuntimeError) throw error;
+			throw failed(current ? 'REPLICA_COMMAND_ABORTED' : 'REPLICA_COMMAND_SCOPE_INVALIDATED', error);
 		} finally {
-			dispatchReservation.release();
 			requestSignals.dispose();
 		}
 
 		if (!stillCurrent(authority)) {
 			rejectUnmanagedLayer(prepared.commandId);
-			throw new ReplicaCommandRuntimeError(
-				'REPLICA_COMMAND_SCOPE_INVALIDATED',
-				{ commandId: prepared.commandId }
-			);
+			throw failed('REPLICA_COMMAND_SCOPE_INVALIDATED');
 		}
 
 		// The HTTP lifecycle gate rejects before dispatch and before a receipt
@@ -1507,32 +1404,26 @@ export function createReplicaCommandRuntime<
 		const elsewhere = code === 'SESSION_CHANGED';
 		if (result.data == null && (elsewhere || (result.extensions === undefined &&
 			(stale || (result.status === 503 && code === 'APPLICATION_RELOADING'))))) {
-			if (attempts <= 1) rejectUnmanagedLayer(prepared.commandId);
+			// This attempt did not run. One before it may have.
+			command.sent -= 1;
+			if (command.sent === 0) rejectUnmanagedLayer(prepared.commandId);
 			if (stale) options.lifecycle?.updateRequired?.();
 			// It says which one that is, as every answer does.
 			const session = elsewhere
 				? parseGraphqlResponseExtensions(result.extensions)?.distributed
 				: undefined;
 			const foreign = session !== undefined && replica[replicaCommandSession]?.(session) === false;
-			if (attempts > 1) {
-				// A refusal on retry leaves the original send uncertain.
-				throw new ReplicaCommandRuntimeError('REPLICA_COMMAND_TRANSPORT_AMBIGUOUS', {
-					commandId: prepared.commandId, recovery: recoveryForRetainedLayer(true)
-				});
+			if (command.sent > 0) {
+				throw failed('REPLICA_COMMAND_TRANSPORT_AMBIGUOUS', undefined, recoveryForRetainedLayer(true));
 			}
-			if (foreign) {
-				// It did not run, so there is nothing to ask for either.
-				throw new ReplicaCommandRuntimeError('REPLICA_COMMAND_PROTOCOL_INVALID', {
-					commandId: prepared.commandId
-				});
-			}
+			// It did not run, so there is nothing to ask for either.
+			if (foreign) throw failed('REPLICA_COMMAND_PROTOCOL_INVALID');
 			revalidateInBackground(prepared, authority);
-			throw new ReplicaCommandRuntimeError(
-				elsewhere ? 'REPLICA_COMMAND_SCOPE_INVALIDATED' : 'REPLICA_COMMAND_RELOADING',
-				{ commandId: prepared.commandId }
-			);
+			throw failed(elsewhere ? 'REPLICA_COMMAND_SCOPE_INVALIDATED' : 'REPLICA_COMMAND_RELOADING');
 		}
 
+		// It has its answer. So the next one on its rows need not wait for what its caller does.
+		order.leave((one) => one === command);
 		const rejection = graphqlCommandRejection(result);
 		if (rejection !== undefined) {
 			try {
@@ -1829,8 +1720,9 @@ export function createReplicaCommandRuntime<
 					assertAlive();
 					return authoritySnapshot();
 				},
-				replica[replicaCommandQueue],
-				(sent, options) => invoke(artifact, sent, options)
+				() => replica[replicaCommandQueue],
+				order,
+				(sent, options) => dispatchCommand(artifact, sent, options).finally(sweep)
 			);
 		sends.set(artifact.name, { hasInput: artifact.input.kind !== 'none', send });
 		defineBoundCommand(
@@ -1846,7 +1738,7 @@ export function createReplicaCommandRuntime<
 		);
 	}
 	freezeCommandTree(commands);
-	replica[replicaCommandCaller]?.(commandCaller(sends, async () => undefined));
+	replica[replicaCommandCaller]?.(commandCaller(sends, order, async () => undefined));
 
 	const observeResult = (envelope: ReplicaResultEnvelope<unknown>): void => {
 		if (disposed) return;
@@ -2014,7 +1906,7 @@ export function createReplicaCommandRuntime<
 		observeResult,
 		pendingCommandIds(): readonly string[] {
 			const ids = new Set(pending.keys());
-			for (const [id, sent] of unmanagedLayers) if (sent) ids.add(id);
+			for (const [id, { kept, sent }] of unmanagedLayers) if (!kept && sent > 0) ids.add(id);
 			return Object.freeze([...ids].sort());
 		},
 		async recoverPendingCommands(ids: readonly string[]) {

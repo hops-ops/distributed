@@ -28,13 +28,14 @@ import type {
 	ReplicaValue
 } from '../types.js';
 import type { ReplicaPureFunction } from '../projection-delta/types.js';
+import type { PageCommand, PageOrder } from './lib/order.js';
 import {
 	replicaCommandAuthority,
 	replicaCommandAwaitsFetch,
 	replicaCommandCaller,
 	replicaCommandFreshness,
 	replicaCommandIndexMaintenance,
-	replicaCommandIssuedIn,
+	replicaCommandIssued,
 	replicaCommandDirectProjection,
 	replicaCommandLayerHeld,
 	replicaCommandProjectionDelta,
@@ -112,6 +113,8 @@ export type ReplicaCommandAuthorityHost = DistributedReplica & {
 
 /** Issues a command by its name, as the application did before the page was loaded again. */
 export type ReplicaCommandCaller = Readonly<{
+	/** All that this page has issued, this way or another. */
+	order: PageOrder;
 	/** Rejects with `REPLICA_COMMAND_INPUT_INVALID` if there is no such command any more. */
 	call(
 		name: string,
@@ -125,16 +128,6 @@ export type ReplicaCommandCaller = Readonly<{
 export type ReplicaCommandSend = Readonly<{
 	/** What it was prepared under. */
 	scope: ReplicaAuthoritativeScope;
-	/** Those it changes, as far as its preparation tells, by a key each. */
-	rows: readonly string[];
-	/** Resolves once what was dispatched before for the same rows has settled. */
-	ready: Promise<unknown>;
-	/** Whether one of these is kept, or waits for one that is. */
-	behind: boolean;
-	/** As `ready`, but for those that are kept: what is on the disk has an order of its own. */
-	unkept: Promise<unknown>;
-	/** This is one of those. */
-	kept(): void;
 	dispatch: ReplicaCommandTransport['dispatch'];
 	/** The answer to a generated status read for this command, if there is one. */
 	status?(): Promise<ReplicaCommandTransportResult>;
@@ -147,25 +140,20 @@ export type ReplicaCommandQueue = Readonly<{
 	/** Whom the application has opened the store for. */
 	user: string;
 	/**
-	 * Settles as `run` does. But while a command is kept, and its preparation ends
-	 * because the authority for it does, it is run again in time, with the input
-	 * that was kept, and one that is not kept once. `signal` ends such a run, and
-	 * `session` is the one it is for, in place of those of the `options`.
+	 * Settles as `run` does. But while a command is kept, and its preparation ends because
+	 * the authority for it does, it is run again in time. `signal` ends such a run, in place
+	 * of that of the `options`.
 	 */
-	issue<T>(
-		options: IssuedCommandOptions,
-		input: unknown,
-		run: (input: unknown, signal?: AbortSignal, session?: ReplicaCommandSession) => Promise<T>
-	): Promise<T>;
+	issue<T>(options: IssuedCommandOptions, run: (signal?: AbortSignal) => Promise<T>): Promise<T>;
 	/**
-	 * Keep a prepared command, whose prediction is shown. What this returns sends it
-	 * in its turn, and answers only with what settles it. `undefined`: it goes as
-	 * without a store.
+	 * Keep a prepared command, whose prediction is shown. Once the disk has it this yields
+	 * what sends it in its turn, and answers only with what settles it. `undefined`: it is
+	 * not kept, and goes as without a store. That is known at once, or as the disk fails.
 	 */
 	keep(
 		prepared: ReplicaPreparedCommand<unknown, unknown>,
 		send: ReplicaCommandSend
-	): ReplicaCommandTransport['dispatch'] | undefined;
+	): Promise<ReplicaCommandTransport['dispatch'] | undefined> | undefined;
 }>;
 
 export type ReplicaCommandTransportRequest = Readonly<{
@@ -460,9 +448,9 @@ export type ReplicaCommandSession = Pick<ReplicaAuthoritativeScope, 'user' | 'te
 		expects?: string | null;
 	}>;
 
-/** The options of a call, and the session that it stays in, whatever it waits for. */
+/** The options of a call, and the command that it is, whatever it waits for. */
 export type IssuedCommandOptions = ReplicaCommandCallOptions<unknown> &
-	Readonly<{ commandId: string; [replicaCommandIssuedIn]: ReplicaCommandSession }>;
+	Readonly<{ commandId: string; [replicaCommandIssued]: PageCommand }>;
 
 export type CapturedAuthority = Readonly<{
 	generation: number;

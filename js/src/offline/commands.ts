@@ -5,9 +5,9 @@ import {
 	type DistributedProtocolEnvelope
 } from '../protocol.js';
 import { ReplicaCommandRuntimeError } from '../replica/command-runtime/errors.js';
-import { mayRepeat } from '../replica/command-runtime/lib/session.js';
+import type { PageCommand, PageOrder } from '../replica/command-runtime/lib/order.js';
 import { waitForCommandOperation } from '../replica/command-runtime/lib/util.js';
-import { replicaCommandIssuedIn } from '../replica/command-runtime/symbols.js';
+import { replicaCommandIssued } from '../replica/command-runtime/symbols.js';
 import type {
 	IssuedCommandOptions,
 	ReplicaCommandCaller,
@@ -18,18 +18,14 @@ import type {
 	ReplicaCommandTransportRequest,
 	ReplicaCommandTransportResult
 } from '../replica/command-runtime/types.js';
-import { ReplicaCommandContractError } from '../replica/commands/errors.js';
 import type { ReplicaPreparedCommand } from '../replica/commands/types.js';
 import { LIVE_FAILURE_RETRY_JITTER } from '../replica/distributed-replica/constants.js';
-import { sameScope, sameSession } from '../replica/distributed-replica/hydration.js';
+import { sameScope } from '../replica/distributed-replica/hydration.js';
 import type { ReplicaRevalidationPlan } from '../replica/types.js';
 import { MAX_KEPT, type KeptCommand, type OfflineBrowser, type OfflineDatabase } from './database.js';
 
 /** When the store asks for a query, or sends a command, that got no answer that counts. */
 export const ASK_AGAIN = { baseMs: 2_000, maxMs: 60_000, jitter: LIVE_FAILURE_RETRY_JITTER };
-
-/** Of what a store has begun to prepare (`Entry.stop`). Its code may be there only later. */
-const begun = new WeakSet<AbortSignal>();
 
 /** What the queue needs of its store. */
 type QueueHost = Readonly<{
@@ -40,10 +36,12 @@ type QueueHost = Readonly<{
 	random: () => number;
 	/** The kept commands were read; until then, and no longer, a new one waits. */
 	opened: Promise<void>;
-	/** That of the store which the replica has now. */
+	/** That of the store which the replica has now, unless it has ended. */
 	current(): ReplicaCommandQueue | undefined;
-	/** What a store of this page, this one too, may have left on the disk unread. */
-	left: { commands: Left[] };
+	/** Of the commands of the page, whichever store has them, once it can have any. */
+	order(): PageOrder | undefined;
+	/** Whether this is whose session the store is for. */
+	mine(session: ReplicaCommandSession): boolean;
 	/** Whether a command that touches these tables is to be kept. */
 	keeps(tables: readonly string[]): boolean;
 	/** The server has named the user of the store to this page. */
@@ -83,13 +81,10 @@ export type CommandOutcome = Readonly<{ commandId: string }> &
 type Failure = Readonly<{ message: string; ran: boolean; refused: boolean }>;
 
 /** Who waits for a command as the store ends, and whether the disk has been given it. */
-export type Waiting = Map<string, Readonly<{ reject(error: unknown): void; kept: Promise<boolean> }>>;
-
-/** Whose it is, and which rows it changes; `undefined`: it was not prepared, so it may be any. */
-export type Left = Readonly<{
-	session: ReplicaCommandSession;
-	rows: readonly string[] | undefined;
-}>;
+export type Waiting = Map<
+	string,
+	Readonly<{ command?: PageCommand; reject(error: unknown): void; kept: Promise<boolean> }>
+>;
 
 /** A command while it is prepared: its prediction is shown, and it can be sent. */
 type Wire = Readonly<{
@@ -100,49 +95,40 @@ type Wire = Readonly<{
 	reject(error: unknown): void;
 }>;
 
-type Entry = {
-	readonly id: string;
-	/** In which it was issued: it is prepared for no other. */
-	session: ReplicaCommandSession;
-	input: unknown;
-	/** Prepares it, and settles once it was answered or can wait no longer. */
-	run: (input: unknown, signal: AbortSignal, session: ReplicaCommandSession) => Promise<unknown>;
-	/** Ends that, if it is not to be sent any more. Its signal marks the calls for it. */
-	readonly stop: AbortController;
-	/** Another attempt than the one under way, if one is, may have reached the server. */
-	sent: boolean;
-	/** It is not kept, and prepared for the second time. */
-	again: boolean;
+class Entry {
+	/** Ends its preparation, if it is not to be sent any more. */
+	readonly stop = new AbortController();
 	/** Who issued it on this page, and waits. */
-	caller:
-		| Readonly<{ resolve(receipt: never): void; reject(error: unknown): void }>
-		| undefined;
+	caller: Readonly<{ resolve(receipt: never): void; reject(error: unknown): void }> | undefined;
 	/** The `#doubts` there were when it was issued, here. */
 	since: number | undefined;
 	/** The `#round` it was prepared in, while that lasts. */
 	round: number | undefined;
 	name: string | undefined;
-	rows: readonly string[] | undefined;
-	/** Whether it is on the disk, once that is known; `undefined`: not to be kept. */
+	/** Whether it is on the disk, once that is known; `undefined`: it was not prepared yet. */
 	kept: Promise<boolean> | undefined;
 	/** The disk was given it. Until then it only waits for that. */
-	written: boolean;
-	/** Its place there, once it has one. */
-	order: number | undefined;
+	written = false;
 	wire: Wire | undefined;
 	/** It could not be prepared: not before the pause ends. */
-	rests: boolean;
+	rests = false;
 	/** It was answered: nothing prepares it again. */
-	over: boolean;
+	over = false;
 	/** What its caller is told then, if that is not for the command runtime to say. */
 	failure: ReplicaCommandRuntimeError | undefined;
 	/** Another page had the answer, so it tells of a failure that nobody waits for. */
-	heard: boolean;
+	heard = false;
 	/** What to ask for again once it has ended: its answer may be an old one. */
 	refetch: ReplicaRevalidationPlan | undefined;
 	/** Another one that has its id on the disk by now, for when this one has ended. */
 	next: KeptCommand | undefined;
-};
+
+	constructor(
+		readonly command: PageCommand,
+		/** Prepares it, and settles once it was answered or can wait no longer. */
+		readonly run: (signal: AbortSignal) => Promise<unknown>
+	) {}
+}
 
 /**
  * The commands that are kept until the server has recorded an answer to them.
@@ -159,7 +145,6 @@ type Entry = {
  */
 export class CommandQueue implements ReplicaCommandQueue {
 	readonly #host: QueueHost;
-	/** In the order of issue, as far as this page knows. */
 	readonly #entries = new Map<string, Entry>();
 	/**
 	 * Those this page has told of, as long as they may be on the disk. It deletes what it
@@ -181,13 +166,11 @@ export class CommandQueue implements ReplicaCommandQueue {
 	#timer: ReturnType<typeof setTimeout> | undefined;
 	#passing = false;
 	#woken = false;
-	#closed = false;
-	/** The disk has failed, and has no command of this page: they are sent as without a store. */
-	#free = false;
-	/** What was issued before the store has opened, in order; `undefined` once it has. */
+	open = true;
+	/** It has ended for the disk has failed: what that does not have is sent as without a store. */
+	#failed = false;
+	/** What was issued before the store has opened; `undefined` once it has, or has ended. */
 	#early: (() => void)[] | undefined = [];
-	/** How many of these an earlier store had begun: they come first. */
-	#begun = 0;
 
 	constructor(host: QueueHost) {
 		this.#host = host;
@@ -200,97 +183,67 @@ export class CommandQueue implements ReplicaCommandQueue {
 
 	/* What the command runtime asks. */
 
-	issue<T>(
-		of: IssuedCommandOptions,
-		input: unknown,
-		run: (input: unknown, signal?: AbortSignal, session?: ReplicaCommandSession) => Promise<T>
-	): Promise<T> {
-		const { commandId: id, signal } = of;
+	issue<T>(options: IssuedCommandOptions, run: (signal?: AbortSignal) => Promise<T>): Promise<T> {
+		const { commandId, signal, [replicaCommandIssued]: command } = options;
 		// This is what prepares it (`#attempt`).
-		if (signal !== undefined && signal === this.#entries.get(id)?.stop.signal) return run(input);
-		const ended = this.#closed;
-		const issue = (): Promise<T> => this.#issue(of, input, run, ended);
-		const early = this.#early;
-		if (early === undefined) return issue();
-		return new Promise((resolve, reject) => {
-			const givesUp = (): void => reject(aborted(id));
-			if (signal?.aborted) return givesUp();
-			signal?.addEventListener('abort', givesUp, { once: true });
-			const older = signal !== undefined && begun.has(signal);
-			early.splice(older ? this.#begun++ : early.length, 0, () => {
-				signal?.removeEventListener('abort', givesUp);
-				if (!signal?.aborted) resolve(issue());
-			});
-		});
-	}
-
-	async #issue<T>(
-		of: IssuedCommandOptions,
-		input: unknown,
-		run: (input: unknown, signal?: AbortSignal, session?: ReplicaCommandSession) => Promise<T>,
-		ended: boolean
-	): Promise<T> {
-		const current: ReplicaCommandQueue | undefined = this.#host.current();
-		// Another store has taken the place of this one while it waited.
-		if (this.#closed && current !== undefined && current !== this) return current.issue(of, input, run);
-		// No store was open any more: as without one.
-		if (ended) return run(input);
-		const { commandId: id, signal } = of;
-		if (this.#entries.has(id)) throw idInUse(id);
-		const entry = this.#enter(id, of[replicaCommandIssuedIn], input, run);
-		const givesUp = (): void => void this.#giveUp(entry, signal!.reason);
-		if (signal?.aborted) givesUp();
-		signal?.addEventListener('abort', givesUp);
+		if (command.queue === this) return run();
+		if (signal?.aborted) return Promise.reject(aborted(commandId));
+		const entry = new Entry(command, run);
+		let givesUp!: () => void;
 		return new Promise<T>((resolve, reject) => {
-			entry.caller = { resolve, reject };
-			entry.since = this.#doubts;
+			const caller = (entry.caller = { resolve, reject });
+			givesUp = () => void this.#giveUp(entry, caller, signal!.reason);
+			signal?.addEventListener('abort', givesUp);
+			const begins = (): void => {
+				if (signal?.aborted) return;
+				const current = this.#host.current();
+				if (!this.open && current !== undefined) {
+					// Another store has taken the place of this one while it waited.
+					signal?.removeEventListener('abort', givesUp);
+					return resolve(current.issue(options, run));
+				}
+				if (this.#entries.has(commandId)) {
+					return reject(new ReplicaCommandRuntimeError('REPLICA_COMMAND_ID_IN_USE', { commandId }));
+				}
+				entry.since = this.#doubts;
+				this.#enter(entry);
+			};
+			if (this.#early !== undefined) return void this.#early.push(begins);
+			begins();
 			this.prepare();
 		}).finally(() => signal?.removeEventListener('abort', givesUp));
 	}
 
 	keep(
-		{ commandId, name, input, revalidation: plan }: ReplicaPreparedCommand<unknown, unknown>,
+		{ commandId, name, revalidation: plan }: ReplicaPreparedCommand<unknown, unknown>,
 		send: ReplicaCommandSend
-	): ReplicaCommandTransport['dispatch'] | undefined {
-		const entry = this.#entries.get(commandId);
-		if (entry?.round === undefined) return this.#passes(commandId, send);
-		entry.rows = send.rows;
-		// Of one that is prepared again it is this attempt that counts.
-		if (entry.kept === undefined) entry.failure = undefined;
-		// Without a question for it nobody could tell whose session it would be sent in.
-		const tables = send.status === undefined ? [] : plan.dependencies;
-		const keeps = entry.kept !== undefined || this.#host.keeps(tables);
-		if (this.#closed) {
-			if (!keeps || this.#free) return this.#passes(commandId, send);
-			throw aborted(commandId);
-		}
+	): Promise<ReplicaCommandTransport['dispatch'] | undefined> | undefined {
+		const entry = this.#entries.get(commandId)!;
 		if (entry.kept === undefined) {
-			// It is known by now whose that is, if it was not as it was issued.
-			const { user, tenant } = send.scope;
-			Object.assign(entry, { name, input, ...(user === undefined ? {} : { session: { user, tenant } }) });
+			// Without a question for it nobody could tell whose session it would be sent in.
+			const tables = send.status === undefined ? [] : plan.dependencies;
+			if (!this.#host.keeps(tables) || this.#failed) return this.#frees(entry);
+			if (!this.open) throw aborted(commandId);
+			entry.name = name;
+			entry.kept = this.#store(entry);
 		}
-		if (keeps) {
-			entry.kept ??= this.#store(entry);
-			send.kept();
+		return this.#kept(entry, send, plan);
+	}
+
+	async #kept(
+		entry: Entry,
+		send: ReplicaCommandSend,
+		plan: ReplicaRevalidationPlan
+	): Promise<ReplicaCommandTransport['dispatch'] | undefined> {
+		const { commandId } = entry.command;
+		if (!(await entry.kept)) {
+			if (this.#failed && entry.failure === undefined) return this.#frees(entry);
+			throw entry.failure ?? aborted(commandId);
 		}
 		return async (request, onWire) => {
 			// Until it is answered the prediction can be taken back.
 			onWire?.('waiting');
-			if (!(await entry.kept)) {
-				// The store has ended before the disk had it, which may have one that came first.
-				if (entry.failure !== undefined || (keeps && !this.#free)) throw aborted(commandId);
-				const doubts = this.#doubts;
-				await send.ready;
-				if (send.behind) {
-					// It has waited for one that is kept: whose session is it now? And if the store of
-					// that one has ended, it is on the disk, which the next store has not read yet.
-					if (doubts !== this.#doubts) throw aborted(commandId);
-					this.#passes(commandId, send);
-				}
-				onWire?.('sending');
-				return send.dispatch(request, onWire);
-			}
-			if (this.#closed || entry.over) throw pending(commandId);
+			if (!this.open || entry.over) throw pending(commandId);
 			request.signal?.throwIfAborted();
 			return new Promise((resolve, reject) => {
 				entry.wire = { send: send as Wire['send'], request, plan, resolve, reject };
@@ -299,24 +252,33 @@ export class CommandQueue implements ReplicaCommandQueue {
 		};
 	}
 
-	/**
-	 * It goes as without a store. But what was left on the disk runs on the next visit, and
-	 * would undo what this one does to the same rows now.
-	 */
-	#passes(commandId: string, { scope, rows }: ReplicaCommandSend): undefined {
-		const undone = this.#host.left.commands.some(
-			(older) =>
-				sameSession(older.session, scope) &&
-				(older.rows === undefined || older.rows.some((row) => rows.includes(row)))
-		);
-		if (undone) throw aborted(commandId);
+	/** Nothing of the store is for it: it has ended, or the command runtime sends it. */
+	#frees(entry: Entry): undefined {
+		const { command } = entry;
+		command.queue = undefined;
+		if (this.#entries.get(command.commandId) === entry) this.#entries.delete(command.commandId);
 	}
 
 	/* What the store tells. */
 
+	/**
+	 * These are on the disk, of the session, or of any of its user as long as that is not
+	 * known: each has its place in the order of the page, and what is not there has none.
+	 */
+	found(commands: readonly KeptCommand[]): void {
+		const order = this.#host.order()!;
+		const there = commands
+			.filter(({ commandId, refused }) => refused === undefined && !this.#told.has(commandId))
+			.map((command) => order.find(command));
+		order.leave(
+			(one) => one.kept && one.queue !== this && this.#host.mine(one.session) && !there.includes(one)
+		);
+	}
+
 	/** All commands of the session that are on the disk. */
 	adopt(commands: readonly KeptCommand[]): void {
-		if (this.#closed) return;
+		if (!this.open) return;
+		this.found(commands);
 		const there = new Map(commands.map((command) => [command.commandId, command]));
 		for (const command of commands) {
 			const { commandId, order, sent, refused } = command;
@@ -344,13 +306,13 @@ export class CommandQueue implements ReplicaCommandQueue {
 			if (told === 'heard' && !there.has(commandId)) this.#told.delete(commandId);
 		}
 		for (const entry of this.#entries.values()) {
-			const { id, order } = entry;
-			const now = there.get(id);
+			const { commandId, order } = entry.command;
+			const now = there.get(commandId);
 			if (order === undefined || entry.over || now?.order === order) continue;
 			// Another page had its answer, or its caller there gave it up, and this page
 			// has not heard of it. Who waits here gets the answer: the server repeats it.
 			if (entry.caller !== undefined && now === undefined) {
-				entry.sent = true;
+				entry.command.sent = 1;
 				// Not before it can be sent from here: the others would do that again and again.
 				if (entry.wire !== undefined) void this.#store(entry);
 			} else {
@@ -374,19 +336,22 @@ export class CommandQueue implements ReplicaCommandQueue {
 			if (envelope?.operation !== request.operationHash) return;
 		}
 		entry.heard = true;
-		this.#told.set(entry.id, 'refused' in outcome && outcome.refused ? entry.order! : 'heard');
+		const refused = 'refused' in outcome && outcome.refused;
+		this.#told.set(outcome.commandId, refused ? entry.command.order! : 'heard');
 		this.#answer(entry, outcome);
 		void this.#host.save();
 	}
 
 	/** Prepare, in order, what is not: to show its prediction, and to have it sent. */
 	prepare(): void {
-		const entries = [...this.#entries.values()].filter(({ over }) => !over);
-		const older = ({ round }: Entry): boolean => round !== undefined && round !== this.#round;
+		if (this.#entries.size === 0) return;
+		const mine = this.#host.order()!.filter(({ queue }) => queue === this);
+		const entries = mine.flatMap(({ commandId }) => this.#entries.get(commandId) ?? []);
 		// The preparations of an earlier round are about to end.
-		if (!this.#closed && entries.some(older)) return;
-		const waiting = entries.filter(({ round }) => round === undefined);
-		const authorized = !this.#closed && this.#host.authorized();
+		const older = ({ round }: Entry): boolean => round !== undefined && round !== this.#round;
+		if (this.open && entries.some(older)) return;
+		const waiting = entries.filter(({ round, over }) => round === undefined && !over);
+		const authorized = this.open && this.#host.authorized();
 		// One that is not kept, or not yet, is not to wait, and comes after what came before it.
 		const now = waiting.some(({ kept }) => kept === undefined);
 		for (const entry of waiting) {
@@ -424,28 +389,26 @@ export class CommandQueue implements ReplicaCommandQueue {
 	/** Stop. Who waits for a command that the disk has, or is about to, the store tells. */
 	close(failed: boolean): Waiting {
 		const waiting: Waiting = new Map();
-		if (this.#closed) return waiting;
-		this.#closed = true;
+		if (!this.open) return waiting;
+		this.open = false;
+		this.#failed = failed;
 		this.doubt();
 		this.#host.browser.clearTimeout(this.#timer);
-		const entries = [...this.#entries.values()].filter(({ over }) => !over);
-		const { left } = this.#host;
-		this.#free =
-			failed && left.commands.length === 0 && entries.every(({ order }) => order === undefined);
-		if (!this.#free) left.commands.push(...entries.filter(({ kept }) => kept !== undefined));
 		// Nobody needs to hear of these once more. But one that was refused may be there again.
 		for (const [id, told] of this.#told) {
 			if (typeof told === 'string') waiting.set(id, { reject: () => undefined, kept: Promise.resolve(true) });
 		}
-		for (const entry of entries) {
-			const { id, caller, kept } = entry;
-			if (kept === undefined || this.#free) continue;
-			if (caller !== undefined) waiting.set(id, { reject: caller.reject, kept });
+		for (const entry of this.#entries.values()) {
+			const { command, caller, kept } = entry;
+			// What a disk that has failed may not have: once that is known.
+			if (kept === undefined || entry.over || (failed && command.order === undefined)) continue;
+			if (caller !== undefined) waiting.set(command.commandId, { command, reject: caller.reject, kept });
 			entry.caller = undefined;
-			entry.wire?.reject(pending(id));
+			entry.wire?.reject(pending(command.commandId));
 		}
-		// What has waited for its turn goes as without a store, before what is issued after it.
 		this.prepare();
+		// What waits for one that is kept hears that nobody sends that now.
+		this.#host.order()?.changed();
 		return waiting;
 	}
 
@@ -453,81 +416,72 @@ export class CommandQueue implements ReplicaCommandQueue {
 	begin(): void {
 		const early = this.#early ?? [];
 		this.#early = undefined;
-		for (const issue of early) issue();
+		for (const begins of early) begins();
+		this.prepare();
 	}
 
 	/* One command. */
 
-	#enter(id: string, session: ReplicaCommandSession, input: unknown, run: Entry['run']): Entry {
-		const entry: Entry = {
-			id,
-			session,
-			input,
-			run,
-			stop: new AbortController(),
-			sent: false,
-			again: false,
-			caller: undefined,
-			since: undefined,
-			round: undefined,
-			name: undefined,
-			rows: undefined,
-			kept: undefined,
-			written: false,
-			order: undefined,
-			wire: undefined,
-			rests: false,
-			over: false,
-			failure: undefined,
-			heard: false,
-			refetch: undefined,
-			next: undefined
-		};
-		begun.add(entry.stop.signal);
-		this.#entries.set(id, entry);
-		return entry;
+	#enter(entry: Entry): void {
+		entry.command.queue = this;
+		this.#entries.set(entry.command.commandId, entry);
 	}
 
 	/** One that is on the disk, and that nobody here waits for. */
-	#restore({ commandId, user, tenant, name, input, sent, order }: KeptCommand): Entry {
-		const entry = this.#enter(commandId, { user, tenant }, input, async (kept, signal, session) => {
-			const caller = this.#host.caller();
-			if (caller === undefined) throw new ReplicaCommandRuntimeError('REPLICA_COMMAND_DISPOSED');
-			return caller.call(name, kept, { commandId, signal, [replicaCommandIssuedIn]: session });
-		});
-		return Object.assign(entry, { name, sent, order, kept: Promise.resolve(true) });
+	#restore(kept: KeptCommand): Entry {
+		const command = this.#host.order()!.find(kept);
+		const { commandId, input } = command;
+		const entry = new Entry(command, (signal) =>
+			this.#host.caller()!.call(kept.name, input, { commandId, signal, [replicaCommandIssued]: command })
+		);
+		command.sent = Number(kept.sent);
+		entry.name = kept.name;
+		entry.kept = Promise.resolve(true);
+		this.#enter(entry);
+		return entry;
 	}
 
 	async #store(entry: Entry): Promise<boolean> {
-		const { id: commandId, session, name, input, sent, order } = entry;
+		const { command } = entry;
+		const { commandId, session, input, sent, order } = command;
+		command.kept = true;
 		const place = await this.#host.keep(
 			{
 				commandId,
 				user: session.user!,
 				tenant: session.tenant,
-				name: name!,
-				sent,
+				name: entry.name!,
+				sent: sent > 0,
 				...(input === undefined ? {} : { input }),
 				...(order === undefined ? {} : { order })
 			},
 			() => (entry.written = !entry.stop.signal.aborted)
 		);
-		if (place === 'full') entry.failure = full(commandId);
-		if (typeof place === 'number') entry.order = place;
-		else {
-			const { left } = this.#host;
-			left.commands = left.commands.filter((other) => other !== entry);
-			return false;
+		const kept = typeof place === 'number';
+		if (kept) {
+			this.#host.order()!.place(command, place);
+			// Nothing is sent from here at the moment; maybe another page does.
+			if (this.#timer !== undefined) this.#host.tell('look');
+			this.wake();
+		} else {
+			command.kept = false;
+			if (place === 'full') {
+				entry.failure = new ReplicaCommandRuntimeError('REPLICA_COMMAND_QUEUE_FULL', { commandId });
+			}
 		}
-		// Nothing is sent from here at the moment; maybe another page does.
-		if (this.#timer !== undefined) this.#host.tell('look');
-		this.wake();
-		return true;
+		// Nobody prepares it at the moment who would hear of that.
+		if (entry.round === undefined && (!this.open || !kept)) {
+			if (this.#failed && order === undefined) {
+				entry.kept = undefined;
+				this.prepare();
+			} else void this.#stopped(entry, kept ? pending(commandId) : aborted(commandId));
+		}
+		return kept;
 	}
 
 	#attempt(entry: Entry): void {
 		entry.round = this.#round;
-		entry.run(entry.input, entry.stop.signal, entry.session).then(
+		entry.run(entry.stop.signal).then(
 			(receipt) => {
 				entry.caller?.resolve(receipt as never);
 				this.#end(entry);
@@ -537,36 +491,40 @@ export class CommandQueue implements ReplicaCommandQueue {
 	}
 
 	/** Its caller waits no longer. One that the server may have stays, and goes on. */
-	async #giveUp(entry: Entry, reason: unknown): Promise<void> {
-		// The disk may take its time to be there, or never be.
-		if (!entry.written) entry.kept = undefined;
-		if (entry.kept === undefined || !(await entry.kept)) return entry.stop.abort(reason);
-		const { id, caller, order } = entry;
+	async #giveUp(entry: Entry, caller: Entry['caller'], reason: unknown): Promise<void> {
+		const { command } = entry;
+		const { commandId: id } = command;
+		if (!entry.written) {
+			// The disk may take its time, or never be there. So may who says for whom it is prepared.
+			Object.assign(entry, { caller, kept: undefined });
+			command.kept = false;
+			entry.stop.abort(reason);
+			if (entry.round === undefined) void this.#stopped(entry, aborted(id));
+			return;
+		}
+		if (!(await entry.kept)) return entry.stop.abort(reason);
 		// It has an answer, or the store has ended and tells of it.
-		if (entry.over || caller === undefined) return;
+		if (entry.over || entry.caller === undefined) return;
 		entry.caller = undefined;
-		if (!(await this.#host.settle(order!, 'unsent'))) return caller.reject(pending(id));
+		if (!(await this.#host.settle(command.order!, 'unsent'))) return caller!.reject(pending(id));
 		// Not before it has ended: who hears that may issue another one under its id.
-		entry.caller = { ...caller, reject: () => caller.reject(aborted(id)) };
+		entry.caller = { ...caller!, reject: () => caller!.reject(aborted(id)) };
 		this.#answer(entry, { message: 'taken back', ran: false, refused: false });
 	}
 
 	/** A preparation has ended without a receipt. */
 	async #stopped(entry: Entry, error: unknown): Promise<void> {
+		const { command } = entry;
+		const { code } = error as { code?: string };
 		entry.wire = undefined;
-		const kept = await entry.kept;
-		if (kept && !entry.over && !this.#closed && errorCode(error) === 'REPLICA_COMMAND_INPUT_INVALID') {
+		if (code === 'REPLICA_COMMAND_INPUT_INVALID' && !entry.over && this.open && (await entry.kept)) {
 			// There is no such command any more, or it takes another input.
 			await this.#refuse(entry, (error as Error).message);
 		}
 		const ended = entry.round !== this.#round;
-		// Not before: nothing prepares it again until this is known.
 		entry.round = undefined;
-		const failure = entry.failure ?? error;
-		// Its user has other rights now: it is prepared under these, as without a store, once.
-		const again = ended && entry.kept === undefined && !entry.again && mayRepeat(error);
-		if (again) Object.assign(entry, { again, failure });
-		if (!(kept || again) || entry.over || this.#closed || errorCode(error) === 'REPLICA_COMMAND_DISPOSED') {
+		if (!command.kept || entry.over || !this.open || code === 'REPLICA_COMMAND_DISPOSED') {
+			const failure = entry.failure ?? error;
 			if (entry.caller !== undefined) entry.caller.reject(failure);
 			else if (entry.over && !entry.heard) reportUnhandledError(failure);
 			return this.#end(entry);
@@ -577,7 +535,7 @@ export class CommandQueue implements ReplicaCommandQueue {
 	}
 
 	#end(entry: Entry): void {
-		this.#entries.delete(entry.id);
+		this.#frees(entry);
 		if (entry.next !== undefined) this.#restore(entry.next);
 		if (entry.refetch !== undefined) this.#stale.set(entry.name!, entry.refetch);
 		this.#refetch();
@@ -591,7 +549,7 @@ export class CommandQueue implements ReplicaCommandQueue {
 	 * of which may leave the same, once a minute.
 	 */
 	#refetch(): void {
-		if (this.#asking !== undefined && this.#entries.size > 0 && !this.#closed) return;
+		if (this.#asking !== undefined && this.#entries.size > 0 && this.open) return;
 		const { browser, refetch } = this.#host;
 		browser.clearTimeout(this.#asking);
 		this.#asking = undefined;
@@ -611,10 +569,11 @@ export class CommandQueue implements ReplicaCommandQueue {
 
 	/** Leave it to its user: on the disk first, for who hears that it did not run goes by that. */
 	async #refuse(entry: Entry, message: string, sent?: boolean): Promise<void> {
-		const done = await this.#host.settle(entry.order!, { refused: message, sent });
+		const { commandId, order } = entry.command;
+		const done = await this.#host.settle(order!, { refused: message, sent });
 		// Another page had its answer: `adopt` finds it gone. Or the next store tells of it.
-		if (!done || this.#closed) return;
-		this.#told.set(entry.id, entry.order!);
+		if (!done || !this.open) return;
+		this.#told.set(commandId, order!);
 		this.#host.tell('look');
 		this.#answer(entry, { message, ran: done.sent, refused: true });
 	}
@@ -630,10 +589,11 @@ export class CommandQueue implements ReplicaCommandQueue {
 	/** Have the command runtime end it, as if it had sent it just now. */
 	#answer(entry: Entry, outcome: CommandOutcome | Failure): void {
 		entry.over = true;
+		this.#host.order()!.leave((one) => one === entry.command);
 		if ('result' in outcome) return entry.wire!.resolve(outcome.result);
 		entry.failure = new ReplicaCommandRuntimeError(
 			outcome.ran ? 'REPLICA_COMMAND_TRANSPORT_AMBIGUOUS' : 'REPLICA_COMMAND_REJECTED',
-			{ commandId: entry.id, cause: new Error(outcome.message) }
+			{ commandId: entry.command.commandId, cause: new Error(outcome.message) }
 		);
 		if (entry.wire !== undefined) entry.wire.reject(entry.failure);
 		else if (entry.round === undefined) void this.#stopped(entry, entry.failure);
@@ -643,7 +603,7 @@ export class CommandQueue implements ReplicaCommandQueue {
 
 	/** Send what there is, unless a pause runs: then that is for its end. */
 	wake(): void {
-		if (this.#closed || this.#timer !== undefined) return;
+		if (!this.open || this.#timer !== undefined || this.#host.order() === undefined) return;
 		this.#woken = true;
 		if (this.#passing) return;
 		this.#passing = true;
@@ -662,15 +622,17 @@ export class CommandQueue implements ReplicaCommandQueue {
 		// The `#doubts` there were when the server has confirmed whose session this is.
 		let confirmed: number | undefined;
 		const fresh = ({ since }: Entry): boolean => since === this.#doubts && this.#host.named();
-		while (!this.#closed) {
+		const ahead = ({ command }: Entry): PageCommand | undefined => this.#host.order()!.ahead(command);
+		while (this.open) {
 			this.#woken = false;
 			let taken: Wire | undefined;
 			let doubts = this.#doubts;
 			const commands = await this.#host.take(({ commandId, order }) => {
 				const entry = this.#entries.get(commandId);
-				if (entry?.wire === undefined || entry.order !== order) return false;
+				if (entry?.wire === undefined || entry.command.order !== order) return false;
 				doubts = this.#doubts;
 				if (confirmed !== doubts && !fresh(entry)) return false;
+				if (ahead(entry) !== undefined) return false;
 				taken = entry.wire;
 				return true;
 			});
@@ -681,7 +643,14 @@ export class CommandQueue implements ReplicaCommandQueue {
 			const wire = entry?.wire;
 			// Nothing is left, or it is being prepared, and wakes the queue then.
 			if (wire === undefined) return;
-			entry!.sent = first!.sent;
+			entry!.command.sent = Number(first!.sent);
+			const before = ahead(entry!);
+			if (before !== undefined) {
+				// One that was kept and is gone from there is put back, and wakes the queue.
+				if (before.kept) return;
+				await waitForCommandOperation(this.#host.order()!.change, wire.request.signal).catch(() => undefined);
+				continue;
+			}
 			if (taken !== undefined) {
 				if (!(await this.#send(entry!, taken, doubts))) return this.#rest();
 			} else {
@@ -695,7 +664,7 @@ export class CommandQueue implements ReplicaCommandQueue {
 
 	/** Nothing but time, and the browser that says there is a network, ends this. */
 	#rest(): void {
-		if (this.#closed || this.#timer !== undefined) return;
+		if (!this.open || this.#timer !== undefined) return;
 		const { browser, random } = this.#host;
 		const pause = backoffDelay(this.#pause, { ...ASK_AGAIN, random });
 		this.#timer = browser.setTimeout(() => this.#rested(), pause);
@@ -726,10 +695,8 @@ export class CommandQueue implements ReplicaCommandQueue {
 	async #send(entry: Entry, wire: Wire, doubts: number): Promise<boolean> {
 		const { send, request } = wire;
 		const assertCurrent = (): void => {
-			if (doubts !== this.#doubts) throw aborted(entry.id);
+			if (doubts !== this.#doubts) throw aborted(entry.command.commandId);
 		};
-		// One from the disk was there before them, and one of these may wait for it.
-		if (entry.since !== undefined) await waitForCommandOperation(send.unkept, request.signal);
 		assertCurrent();
 		const sending = send.dispatch(request, (state) => {
 			if (state === 'waiting') return;
@@ -738,21 +705,21 @@ export class CommandQueue implements ReplicaCommandQueue {
 		});
 		const result = await waitForCommandOperation(sending, request.signal);
 		const outcome = await this.#judge(entry, wire, result);
-		if (outcome === undefined || this.#closed) return false;
+		if (outcome === undefined || !this.open) return false;
 		// Without locks another page may have had the answer first, and told it.
 		if (entry.wire !== wire) return true;
 		this.#pause = 1;
-		if (entry.sent || !('result' in outcome)) entry.refetch = wire.plan;
+		if (entry.command.sent > 0 || !('result' in outcome)) entry.refetch = wire.plan;
 		if ('refused' in outcome && outcome.refused) {
 			await this.#refuse(entry, outcome.message, outcome.ran);
 			return true;
 		}
 		// In this order: whoever finds it gone should know why, and have what it did.
 		this.#host.tell(outcome);
-		this.#told.set(entry.id, 'answered');
+		this.#told.set(outcome.commandId, 'answered');
 		this.#answer(entry, outcome);
 		await this.#host.save();
-		await this.#forget(entry.id, entry.order!);
+		await this.#forget(outcome.commandId, entry.command.order!);
 		return true;
 	}
 
@@ -762,7 +729,7 @@ export class CommandQueue implements ReplicaCommandQueue {
 	 * counts, not what a proxy or a page of another version says.
 	 */
 	async #judge(
-		{ id: commandId, sent }: Entry,
+		{ command: { commandId, sent } }: Entry,
 		{ send }: Wire,
 		result: ReplicaCommandTransportResult
 	): Promise<CommandOutcome | undefined> {
@@ -801,7 +768,7 @@ export class CommandQueue implements ReplicaCommandQueue {
 				if (code === 'UNAUTHORIZED') return undefined;
 				// Without locks another page may have sent it at the same time.
 				const alone = this.#host.browser.navigator?.locks !== undefined;
-				return { commandId, message, ran: sent || !alone, refused: true };
+				return { commandId, message, ran: sent > 0 || !alone, refused: true };
 			}
 		}
 		return undefined;
@@ -823,20 +790,6 @@ function aborted(commandId: string): ReplicaCommandRuntimeError {
 	return new ReplicaCommandRuntimeError('REPLICA_COMMAND_ABORTED', { commandId });
 }
 
-function full(commandId: string): ReplicaCommandRuntimeError {
-	return new ReplicaCommandRuntimeError('REPLICA_COMMAND_QUEUE_FULL', { commandId });
-}
-
 function pending(commandId: string): ReplicaCommandRuntimeError {
 	return new ReplicaCommandRuntimeError('REPLICA_COMMAND_OUTCOME_PENDING', { commandId });
-}
-
-function idInUse(commandId: string): ReplicaCommandRuntimeError {
-	return new ReplicaCommandRuntimeError('REPLICA_COMMAND_ID_IN_USE', { commandId });
-}
-
-function errorCode(error: unknown): string | undefined {
-	return error instanceof ReplicaCommandRuntimeError || error instanceof ReplicaCommandContractError
-		? error.code
-		: undefined;
 }

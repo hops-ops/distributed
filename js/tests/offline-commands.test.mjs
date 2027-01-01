@@ -8,6 +8,7 @@ import { getEventListeners } from 'node:events';
 import { test } from 'node:test';
 import { CommandWorld, REPLAYS_MS, commandPage, kept, schemaHash } from './fixtures/offline-commands.mjs';
 import { commandCaller } from '../dist/replica/command-runtime/lib/sent.js';
+import { PageCommand } from '../dist/replica/command-runtime/lib/order.js';
 import { assertCommandSession, commandSession } from '../dist/replica/command-runtime/lib/session.js';
 import { macrotask } from './fixtures/fake-browser.mjs';
 import { ASKED, DATABASE, HOUR, SAVED, sessionOf } from './fixtures/offline-world.mjs';
@@ -17,6 +18,7 @@ const ONE = Object.freeze({ id: '1', title: 'ONE' });
 const TWO = Object.freeze({ id: '2', title: 'TWO' });
 const OLD = ['ada/todos/1', 'ada/todos/2'];
 const PENDING = 'REPLICA_COMMAND_OUTCOME_PENDING';
+const ABORTED = 'REPLICA_COMMAND_ABORTED';
 
 /** What `reportError` is given, which is what a browser shows of an unhandled error. */
 const reported = [];
@@ -310,7 +312,7 @@ test('with a network a command is sent at once, and leaves nothing on the disk',
 	converged(world, page);
 });
 
-test('one that is not kept goes after those on its row, if they go at once', async () => {
+test('one that is not kept goes after those on its row, unless the store ends first', async () => {
 	const secret = { id: '1', title: 'secret' };
 	const world = new CommandWorld();
 	const page = opened(world);
@@ -319,7 +321,6 @@ test('one that is not kept goes after those on its row, if they go at once', asy
 	page.issue('secret.write', secret);
 	await world.advance(SAVED);
 	assert.deepEqual(world.service.ran.map(({ input }) => input.title), ['ONE', 'secret']);
-	// While they wait somebody else may sign in, and nobody asks for a command like this.
 	for (const end of ['connected', 'destroyed']) {
 		world.online = false;
 		page.issue('todo.rename', ONE);
@@ -328,9 +329,10 @@ test('one that is not kept goes after those on its row, if they go at once', asy
 		assert.equal(page.outcomes.get(call.commandId), 'pending');
 		if (end === 'destroyed') page.offline.destroy();
 		await connected(world, page);
-		assert.equal(page.outcomes.get(call.commandId), 'REPLICA_COMMAND_ABORTED', end);
+		const outcome = page.outcomes.get(call.commandId);
+		assert.equal(outcome.title ?? outcome, end === 'connected' ? 'secret' : ABORTED);
 	}
-	assert.equal(world.service.ran.filter(({ name }) => name === 'secret.write').length, 1);
+	assert.deepEqual(world.service.ran.map(({ input }) => input.title), ['ONE', 'secret', 'ONE', 'secret']);
 });
 
 test('a disk that fails ends the store, and the command is sent as without one', async () => {
@@ -1554,7 +1556,7 @@ test('two commands on a row go in the order of issue, also where a page has them
 	reports();
 });
 
-test('one that is not kept, and waits for others on its row, holds nobody up', async () => {
+test('one that is not kept, and waits for others on its row, goes in its place, and holds nobody up', async () => {
 	const secret = { id: '1', title: 'secret' };
 	const LATER = { id: '1', title: 'later' };
 	const met = {
@@ -1569,6 +1571,7 @@ test('one that is not kept, and waits for others on its row, holds nobody up', a
 			await world.advance(SAVED);
 			await other.close();
 			reports();
+			return ['ONE', 'later', 'secret'];
 		},
 		async 'the first has an answer that the page has missed'(world, page) {
 			const other = opened(world);
@@ -1601,12 +1604,12 @@ test('one that is not kept, and waits for others on its row, holds nobody up', a
 	};
 	for (const [what, happens] of Object.entries(met)) {
 		const { world, page } = await disconnected();
-		await happens(world, page);
+		const order = (await happens(world, page)) ?? ['ONE', 'secret', 'later'];
 		await world.advance(SAVED);
 		page.tab.hears = () => true;
 		await connected(world, page);
 		await world.advance(MINUTE);
-		assert.deepEqual(world.service.ran.map(({ input }) => input.title), ['ONE', 'later'], what);
+		assert.deepEqual(world.service.ran.map(({ input }) => input.title), order, what);
 		converged(world, page);
 	}
 });
@@ -1712,11 +1715,12 @@ test('one that is given up and stays goes on as it was, and keeps its place', as
 });
 
 test('who gives up one that is not kept, or not yet, hears as without a store', async () => {
-	for (const [name, before, ran] of [
-		['todo.rename', true, 0],
-		['todo.rename', false, 0],
-		['secret.write', true, 0],
-		['secret.write', false, 1]
+	for (const [name, before, ran, expected] of [
+		['todo.rename', true, 0, ABORTED],
+		['todo.rename', false, 0, ABORTED],
+		['secret.write', true, 0, ABORTED],
+		// It was sent, and nobody has said that it did not run.
+		['secret.write', false, 1, 'REPLICA_COMMAND_TRANSPORT_AMBIGUOUS']
 	]) {
 		for (const offline of [{}, false]) {
 			const world = new CommandWorld();
@@ -1735,7 +1739,7 @@ test('who gives up one that is not kept, or not yet, hears as without a store', 
 			gives.abort();
 			loaded(true);
 			await world.advance(SAVED);
-			assert.deepEqual(outcome(), ['REPLICA_COMMAND_ABORTED'], `${name}, ${before}`);
+			assert.deepEqual(outcome(), [expected], `${name}, ${before}`);
 			assert.deepEqual([kept(world), world.service.ran.length], [[], ran]);
 			assert.deepEqual(getEventListeners(gives.signal, 'abort'), []);
 		}
@@ -3498,7 +3502,6 @@ const ends = {
 		await world.advance(SAVED);
 	}
 };
-const ABORTED = 'REPLICA_COMMAND_ABORTED';
 /** Issues a command, and yields what its caller hears: the title, or a code. */
 async function hears(world, page, name, input) {
 	const { commandId } = page.issue(name, input);
@@ -3679,7 +3682,7 @@ test('what waits for a disk that still has to write for the last store is taken 
 test('what the disk was given and has let go of is not told as pending', async () => {
 	for (const before of [false, true]) {
 		const { world, page } = await disconnected();
-		if (before) page.issue('todo.rename', { id: '2', title: 'older' });
+		if (before) page.issue('todo.rename', { id: '1', title: 'older' });
 		await world.advance(SAVED);
 		world.online = true;
 		let goes;
@@ -3691,7 +3694,7 @@ test('what the disk was given and has let go of is not told as pending', async (
 		await world.advance(SAVED);
 		assert.equal(page.state.reason, 'storage-failed');
 		const outcome = page.outcomes.get(commandId);
-		// As without a store, or not at all if another one comes first.
+		// As without a store, or not at all if another one on its row comes first.
 		assert.equal(outcome.title ?? outcome, before ? ABORTED : 'ONE');
 		assert.ok(kept(world).every((command) => command.commandId !== commandId));
 		await page.close();
@@ -3802,18 +3805,17 @@ test('one that is not kept stays behind what is, when both are prepared for othe
 		for (let turn = 0; turn < turns; turn += 1) await macrotask();
 		if (turns >= 0) later();
 		await world.advance(MINUTE);
-		// Nor is it sent once the queue has paused, for somebody else may have signed in meanwhile.
-		assert.deepEqual(first(world), ['ONE'], `after ${turns} turns`);
-		assert.equal([...page.outcomes.values()][1], ABORTED);
+		assert.deepEqual(first(world), ['ONE', 'later'], `after ${turns} turns`);
+		assert.equal([...page.outcomes.values()][1].title, 'later');
 		assert.equal(page.replica.scope.authorizationGeneration, 'rights:owner');
 		converged(world, page);
 	}
 });
 
-test('also if another one waits between them, and gives up its turn', async () => {
+test('also if another one waits between them, and if that gives up its turn', async () => {
 	const ways = {
 		'the caller': (_page, gives) => gives.abort(),
-		'the pause': (page) => page.tab.dispatch('online'),
+		'nobody': (page) => page.tab.dispatch('online'),
 		'the end of the store': (page) => page.offline.destroy()
 	};
 	for (const [kind, ends] of Object.entries(ways)) {
@@ -3833,9 +3835,9 @@ test('also if another one waits between them, and gives up its turn', async () =
 			if (kind === 'the end of the store') page.openOffline('ada');
 			await world.advance(MINUTE);
 			const outcomes = issued.map(({ commandId }) => page.outcomes.get(commandId));
-			assert.equal(outcomes[0], ABORTED, `${kind}, ${turns}`);
+			assert.equal(outcomes[0].title ?? outcomes[0], kind === 'nobody' ? 'between' : ABORTED, `${kind}, ${turns}`);
 			// The last one goes, if at all, after the first.
-			const ran = outcomes[1] === ABORTED ? ['ONE'] : ['ONE', 'last'];
+			const ran = ['ONE', ...outcomes.filter((outcome) => outcome !== ABORTED).map(({ title }) => title)];
 			assert.deepEqual(first(world), ran, `${kind}, ${turns}: ${outcomes[1]}`);
 			converged(world, page);
 		}
@@ -3865,7 +3867,7 @@ test('but one that waits for no kept one goes as without a store, whatever the q
 	assert.deepEqual(first(world), ['ONE', 'then']);
 });
 
-test('what waits for its turn as its store ends goes before what the next one is given', async () => {
+test('what the disk has not taken as another store is opened ends, and the next one goes', async () => {
 	const world = new CommandWorld();
 	const page = opened(world);
 	await world.advance(SAVED);
@@ -3874,7 +3876,7 @@ test('what waits for its turn as its store ends goes before what the next one is
 	page.tab.dispatch('visibilitychange');
 	page.issue('todo.finish', { id: '1', done: 'yes' });
 	await world.settle();
-	// It is to be prepared for other rights, and that is not over before the disk has answered.
+	// It is prepared for other rights, whether the disk has answered or not.
 	world.service.role = 'owner';
 	void page.refresh('tasks');
 	await world.settle();
@@ -3884,8 +3886,9 @@ test('what waits for its turn as its store ends goes before what the next one is
 	const last = page.issue('todo.rename', { id: '1', title: 'last' });
 	await world.advance(3 * MINUTE);
 	assert.equal(page.state.reason, 'storage-failed');
-	assert.deepEqual([waits, last].map(({ commandId }) => page.outcomes.get(commandId).title), ['ONE', 'last']);
-	assert.deepEqual(first(world), ['ONE', 'last']);
+	assert.equal(page.outcomes.get(waits.commandId), ABORTED);
+	assert.equal(page.outcomes.get(last.commandId).title, 'last');
+	assert.deepEqual(first(world), ['last']);
 });
 
 test('nor does one that is not kept overtake what an earlier store of its page has left', async () => {
@@ -3934,7 +3937,7 @@ test('and behind one that could not be prepared until then', async () => {
 	await world.settle();
 	assert.deepEqual([first(world), page.outcomes.get(commandId)], [[], 'pending']);
 	await world.advance(MINUTE);
-	assert.deepEqual([first(world), page.outcomes.get(commandId)], [['ONE'], ABORTED]);
+	assert.deepEqual([first(world), page.outcomes.get(commandId).title], [['ONE', 'later'], 'later']);
 	converged(world, page);
 });
 
@@ -3950,7 +3953,8 @@ test('one that is not kept is prepared once more for other rights, and not a thi
 		const { commandId } = page.issue('secret.write', ONE);
 		await world.advance(MINUTE);
 		assert.deepEqual(ids(page.sent), [commandId, commandId]);
-		assert.equal(page.outcomes.get(commandId), 'REPLICA_COMMAND_SCOPE_INVALIDATED');
+		// The page heard of the last rights before the answer that says it did not run.
+		assert.equal(page.outcomes.get(commandId), 'REPLICA_COMMAND_TRANSPORT_AMBIGUOUS');
 		assert.deepEqual(world.service.ran, []);
 	}
 });
@@ -3990,7 +3994,7 @@ test('one that could not be prepared is prepared at once for other rights, if it
 	converged(world, page);
 });
 
-test('one that is not kept and waits for its turn is over at once if nobody is signed in then', async () => {
+test('one that is not kept is over at once if nobody is signed in by then', async () => {
 	const world = new CommandWorld();
 	const page = opened(world);
 	await world.advance(SAVED);
@@ -4000,7 +4004,8 @@ test('one that is not kept and waits for its turn is over at once if nobody is s
 	page.client.invalidateAuthorization();
 	world.loses = () => true;
 	await world.settle();
-	assert.equal(page.outcomes.get(commandId), 'REPLICA_COMMAND_SCOPE_INVALIDATED');
+	// It was on its way, and nobody can tell whether it has arrived.
+	assert.equal(page.outcomes.get(commandId), 'REPLICA_COMMAND_TRANSPORT_AMBIGUOUS');
 	assert.deepEqual(world.service.ran, []);
 });
 
@@ -4042,7 +4047,7 @@ test('without a store nobody knows whose it is, and it never runs', async () => 
 	const generation = 1;
 	const issued = commandSession({ generation, scope: undefined }, undefined);
 	for (const scope of [{ user: 'ada' }, {}]) {
-		assert.throws(() => assertCommandSession(issued, { generation, scope }, commandId), {
+		assert.throws(() => assertCommandSession(new PageCommand(commandId, issued), { generation, scope }), {
 			code: 'REPLICA_COMMAND_AUTHORITY_UNAVAILABLE'
 		});
 	}

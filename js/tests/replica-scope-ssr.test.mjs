@@ -339,7 +339,8 @@ test('bound command authority is scope-derived, hydration-safe, and generation-f
 	assert.equal(server.requests[0].signal.aborted, true);
 	await assert.rejects(
 		established,
-		(error) => error?.code === 'REPLICA_COMMAND_SCOPE_INVALIDATED'
+		// It was on its way, so nobody can tell whether it ran.
+		(error) => error?.code === 'REPLICA_COMMAND_TRANSPORT_AMBIGUOUS'
 	);
 	assert.equal(replica.scope, undefined);
 	await assert.rejects(
