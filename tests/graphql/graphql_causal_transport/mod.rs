@@ -22,6 +22,8 @@ use tokio_tungstenite::tungstenite::http::header::SEC_WEBSOCKET_PROTOCOL;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
+mod session_review;
+
 const SERVICE_ID: &str = "causal-transport";
 const ISSUER: &str = "https://issuer.causal-transport.example";
 const AUDIENCE: &str = SERVICE_ID;
