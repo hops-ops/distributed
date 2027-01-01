@@ -110,7 +110,9 @@ export class OfflineStore implements OfflineCopy {
 	/** A request found no network, and nothing was answered since. */
 	#offline = false;
 	/** Commands are prepared under what the copy says of this user (`#lend`). */
-	#lent = false;
+	#lent: OfflineOwner | undefined;
+	/** And some of them predict what is computed from a row, which is one of the copy then. */
+	#guessed = false;
 	#commands: CommandQueue | undefined;
 	#closed = false;
 
@@ -185,6 +187,10 @@ export class OfflineStore implements OfflineCopy {
 			callable: () => this.#callable(),
 			asked: (): Asked => ({ seen: this.#seen, at: this.#browser.Date.now() }),
 			rendered: (key, operation) => this.#rendered(key, operation),
+			predicts: () => {
+				if (this.#lent !== undefined) this.#guessed = true;
+				return this.#lent !== undefined;
+			},
 			released: (key) => this.#released(key),
 			scoped: (scope, asked) => this.#scoped(scope, asked as Asked | undefined),
 			answered: (key) => this.#answered(key),
@@ -242,7 +248,7 @@ export class OfflineStore implements OfflineCopy {
 			isOpen: () => this.#seen !== undefined,
 			keeps: (tables) => {
 				const listed = tables.length > 0 && tables.every((table) => this.#models.includes(table));
-				if (!listed && this.#lent) {
+				if (!listed && this.#lent !== undefined) {
 					throw new ReplicaCommandRuntimeError('REPLICA_COMMAND_AUTHORITY_UNAVAILABLE');
 				}
 				return listed && this.#authorized;
@@ -263,7 +269,7 @@ export class OfflineStore implements OfflineCopy {
 
 	/** The server has named this user to this page, or, while it cannot be reached, once. */
 	get #authorized(): boolean {
-		return this.#lent || this.#replica.scope?.user === this.#options.user;
+		return this.#lent !== undefined || this.#replica.scope?.user === this.#options.user;
 	}
 
 	get(): OfflineState {
@@ -433,7 +439,9 @@ export class OfflineStore implements OfflineCopy {
 		if (this.#closed && key !== undefined && !live) this.#turns.delete(key);
 		const { scope } = this.#replica;
 		if (this.#closed || source === undefined || scope === undefined) return;
-		this.#lent = false;
+		const guessed = this.#guessed;
+		this.#lent = undefined;
+		this.#guessed = false;
 		const watched = key === undefined ? undefined : this.#watched.get(key);
 		if (watched !== undefined) {
 			watched.withdrawn = false;
@@ -450,7 +458,9 @@ export class OfflineStore implements OfflineCopy {
 		if (source.kind === 'answer') {
 			this.#nobody = false;
 			this.#write(this.#owner(this.#options.user!, scope), []);
-			this.#commands!.prepare();
+			// What was computed from the copy is now from what the server said, or not at all.
+			if (guessed) this.#prepareAnew();
+			else this.#commands!.prepare();
 		}
 		this.#update({ unconfirmed: false });
 		this.#saveSoon();
@@ -506,7 +516,8 @@ export class OfflineStore implements OfflineCopy {
 	/** Until a server answers, nobody knows whose the new credential is. */
 	#purged(): void {
 		this.#nobody = true;
-		this.#lent = false;
+		this.#lent = undefined;
+		this.#guessed = false;
 		this.#commands!.restart();
 		// To another session these are other questions.
 		const turns = [...this.#turns];
@@ -600,7 +611,7 @@ export class OfflineStore implements OfflineCopy {
 				([key, watched]) => !this.#copy.has(key) && this.#lacks(watched)
 			);
 			const unable = this.#offline && !this.#nobody && this.#replica.scope === undefined;
-			if (wanted.length === 0 && !(unable && !this.#lent)) return;
+			if (wanted.length === 0 && !(unable && this.#lent === undefined)) return;
 			const { head, queries } = await database.read(wanted.map(([key]) => key));
 			if (this.#closed) return;
 			if (!sameEpoch(head, this.#seen!.head)) return this.#see(database);
@@ -624,7 +635,7 @@ export class OfflineStore implements OfflineCopy {
 			const more = this.#copy.size > shown;
 			this.#expire(more);
 			// A prediction may be computed from a row, so after each that comes.
-			if (unable && (more || !this.#lent)) this.#lend(owner);
+			if (unable && (more || this.#lent === undefined)) this.#lend(owner);
 		});
 	}
 
@@ -633,10 +644,16 @@ export class OfflineStore implements OfflineCopy {
 	 * to this user: for it cannot be reached, and the copy is shown on the same word.
 	 */
 	#lend(owner: OfflineOwner | undefined): void {
-		if (this.#replica.scope !== undefined || (owner === undefined && !this.#lent)) return;
-		this.#lent = owner !== undefined;
+		if (this.#replica.scope !== undefined || (owner ?? this.#lent) === undefined) return;
+		this.#lent = owner;
+		if (owner === undefined) this.#guessed = false;
+		this.#prepareAnew();
+	}
+
+	/** For another authority, or because the rows have changed that something is computed from. */
+	#prepareAnew(): void {
 		this.#commands!.restart();
-		this.#host.lend(owner);
+		this.#host.lend(this.#lent);
 		this.#commands!.prepare();
 	}
 
@@ -674,13 +691,11 @@ export class OfflineStore implements OfflineCopy {
 	#show(): void {
 		const { engine } = this.#host;
 		// The rows are marked before they are shown, and until they are gone.
-		if (this.#copy.size === 0) {
-			this.#browser.clearTimeout(this.#checkTimer);
-			engine.setUnderlay(undefined);
-			return this.#update({ unconfirmed: false });
-		}
-		this.#update({ unconfirmed: this.#replica.scope === undefined });
-		engine.setUnderlay(copyUnder([...this.#copy.values()].map(({ query }) => query)));
+		if (copied.length > 0) this.#update({ unconfirmed: this.#replica.scope === undefined });
+		else this.#browser.clearTimeout(this.#checkTimer);
+		engine.setUnderlay(copied.length > 0 ? copyUnder(copied) : undefined);
+		if (this.#guessed) this.#prepareAnew();
+		if (copied.length === 0) this.#update({ unconfirmed: false });
 	}
 
 	#drop(): void {
@@ -688,6 +703,7 @@ export class OfflineStore implements OfflineCopy {
 		this.#copy.clear();
 		this.#show();
 	}
+		const copied = [...this.#copy.values()].map(({ query }) => query);
 
 	/** Take off the screen what may not be shown any more, now that a server `told` this. */
 	#prune(told = this.#replica.scope): void {

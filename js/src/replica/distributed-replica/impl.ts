@@ -1487,13 +1487,18 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 		});
 	}
 
-	/** Package-private live fields for pure-reduce optimism. @internal */
+	/**
+	 * Package-private live fields for pure-reduce optimism. Of a stored copy on the
+	 * screen it knows nothing, unless the store sees to it that what is predicted from
+	 * it goes with it.
+	 * @internal
+	 */
 	[replicaCommandReadRecord](
 		model: ReplicaModelArtifact,
 		identity: ReplicaIdentity
 	): Readonly<Record<string, ReplicaValue>> | undefined {
 		const key = replicaRecordKey(model, identity);
-		return this.#engine.read((reader) => {
+		return this.#engine[this.#offline?.predicts() ? 'read' : 'readPredicted']((reader) => {
 			const record = reader.record(key);
 			if (!record) return undefined;
 			return Object.freeze({ ...record.fields });

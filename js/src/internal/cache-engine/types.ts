@@ -245,6 +245,11 @@ export interface CacheEngine {
 	 */
 	readConfirmed<T>(selector: CacheSelector<T>): T;
 	/**
+	 * Read the base and the optimistic records over it, without what
+	 * {@link setUnderlay} fills in.
+	 */
+	readPredicted<T>(selector: CacheSelector<T>): T;
+	/**
 	 * Return the authoritative write fence for requested base indexes.
 	 * Deleted sentinels remain visible here even though CacheReader hides them.
 	 */
@@ -256,7 +261,7 @@ export interface CacheEngine {
 	 * filled in from somewhere else. Optimistic layers apply over that, and the
 	 * lists they change are derived from it. The base itself does not change, so
 	 * what reads or writes confirmed state (comparisons, `readConfirmed`,
-	 * `extract`) never meets what was filled in.
+	 * `extract`), and `readPredicted`, never meets what was filled in.
 	 * `undefined` ends it.
 	 */
 	setUnderlay(under: ((base: CacheGraph) => CacheGraph) | undefined): void;

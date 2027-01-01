@@ -143,6 +143,11 @@ export class PurposeBuiltCacheEngine implements CacheEngine {
 		return selector(graphReader(this.#base));
 	}
 
+	readPredicted<T>(selector: CacheSelector<T>): T {
+		const known = this.#shown === this.#base ? this.#view() : this.#overlayOver(this.#base);
+		return selector(graphReader(known));
+	}
+
 	confirmedIndexFences(
 		keys: readonly IndexKey[]
 	): ReadonlyMap<IndexKey, string> {
@@ -268,7 +273,7 @@ export class PurposeBuiltCacheEngine implements CacheEngine {
 			const before = this.#view();
 			const prefixLayers = this.#layers.slice(0, targetIndex);
 			const prefix = new Overlay(
-				this.#shown,
+				this.#base,
 				prefixLayers,
 				this.#deriveIndexOperations(prefixLayers),
 				this.#confirmedFloors
@@ -628,12 +633,16 @@ export class PurposeBuiltCacheEngine implements CacheEngine {
 		) {
 			return overlay;
 		}
-		return (this.#overlay = new Overlay(
-			this.#shown,
+		return (this.#overlay = this.#overlayOver(this.#shown));
+	}
+
+	#overlayOver(base: CacheGraph): Overlay {
+		return new Overlay(
+			base,
 			this.#layers,
 			this.#derivedIndexOperations,
 			this.#confirmedFloors
-		));
+		);
 	}
 
 	#select<T>(selector: CacheSelector<T>): { value: T; dependencies: Set<string> } {

@@ -313,13 +313,11 @@ async function columnOfTheCopy() {
 	return { world, page };
 }
 
-test('a command computes its prediction from what its user sees, the copy too', async () => {
-	// The review asked for the server's word alone. Since commands are kept without a
-	// network, a page that has nothing but the copy predicts too, as everywhere from
-	// the values on the screen. The answer to the command replaces them.
+test('a command does not compute its prediction from a value of the copy', async () => {
 	const { page } = await columnOfTheCopy();
+	// What `reduce_known_record` reduces: a record that lacks a field is not predicted.
 	const record = page.replica[replicaCommandReadRecord](TODO, '1');
-	assert.equal(record.done, 'no');
+	assert.equal(record?.done, undefined, 'the server says "yes"');
 });
 
 /* 5. The copy that a mismatch leaves behind. */

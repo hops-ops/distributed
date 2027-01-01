@@ -32,6 +32,11 @@ export type ReplicaOfflineObserver = Readonly<{
 	commands: ReplicaCommandQueue;
 	/** The application has commands now: `caller()` issues them. */
 	callable(): void;
+	/**
+	 * A prediction is to be computed from a row. Whether it may be one of the copy, which
+	 * is so until a server has answered: it is computed anew as that row goes.
+	 */
+	predicts(): boolean;
 	/** Requests are sent once this has resolved, which it does soon in any case. */
 	opened: Promise<void>;
 	/** A request or subscription is being sent; what `scoped` gets with its answers. */

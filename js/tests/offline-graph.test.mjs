@@ -139,7 +139,7 @@ test('the confirmed state never learns of the copy', () => {
 	engine.replaceOptimisticLayer('edit', (reader, writer) =>
 		writer.writeRecord({ key: 'a', fields: { done: `${reader.field('a', 'title').value}, edited` } })
 	);
-	assert.equal(shown(engine).field('a', 'done')[0], 'a3, edited', 'it is computed from what is shown');
+	assert.equal(shown(engine).field('a', 'done')[0], 'undefined, edited');
 
 	engine.setUnderlay(undefined);
 	assert.equal(shown(engine).field('a', 'title'), undefined, 'also under a prediction');
@@ -173,4 +173,23 @@ test('a list that the copy has is kept up to date with the predictions over it',
 	assert.deepEqual(shown(engine).list(), ['a,b,c', 'offline-copy']);
 	engine.setUnderlay(undefined);
 	assert.equal(shown(engine).list(), undefined);
+});
+
+test('a prediction is computed from the server\'s word and other predictions', () => {
+	const engine = createCacheEngine();
+	const known = (key) => engine.readPredicted((reader) => reader.record(key)?.fields);
+	engine.setUnderlay(copyUnder(copy));
+	assert.equal(known('a'), undefined, 'only the copy has it');
+	engine.batch((writer) => writer.writeRecord(row('a', '1', '4', { title: 'a4' })));
+	assert.deepEqual(shown(engine).field('a', 'done'), ['a2', true]);
+	assert.deepEqual({ ...known('a') }, { title: 'a4' });
+	engine.createOptimisticLayer('edit', (writer) => {
+		writer.writeRecord({ key: 'a', fields: { done: 'predicted' } });
+		writer.writeRecord({ key: 'b', fields: { done: 'predicted' }, ifPresent: true });
+	});
+	assert.deepEqual({ ...known('a') }, { title: 'a4', done: 'predicted' });
+	assert.equal(shown(engine).field('b', 'done')[0], 'predicted');
+	assert.equal(known('b'), undefined, 'a change to a row only the copy has');
+	engine.setUnderlay(undefined);
+	assert.deepEqual({ ...known('a') }, { title: 'a4', done: 'predicted' });
 });
