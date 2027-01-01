@@ -45,6 +45,11 @@ export type LiveEntry = {
 	 * frame. Another operation rewriting one of them reopens this stream.
 	 */
 	fencedIndexKeys?: ReadonlySet<string>;
+	/**
+	 * This stream's last frame said that part of the query failed, or its first one
+	 * could not be taken in. Asked again, the server would say the same.
+	 */
+	flawed?: boolean;
 };
 
 export type ProtocolGeneration = {

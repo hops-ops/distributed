@@ -312,6 +312,10 @@ export class LiveCoordinator {
 			return Promise.resolve();
 		}
 		if (!force && this.#offline()?.waits(watch.key)) return Promise.resolve();
+		// The answer would take the query over from the stream, and have it begin anew
+		// with the same frame.
+		const live = this.#lives.get(watch.key);
+		if (!force && live?.active && live.flawed) return Promise.resolve();
 		const state = this.state(watch.key);
 		const existing = this.#inFlight.get(watch.key);
 		if (existing) {
@@ -614,9 +618,11 @@ export class LiveCoordinator {
 							entry.operationGeneration =
 								this.#operations.generation(watch.key);
 							entry.failures = undefined;
+							entry.flawed = (result.errors?.length ?? 0) > 0;
 							if (reconnected) this.emit(watch.key, false);
 						} catch (error) {
 							this.#offline()?.failed(error);
+							entry.flawed = entry.operationGeneration === undefined;
 							state.live = 'error';
 							state.errors = stableErrors(state.errors, [graphqlError(error)]);
 							this.emit(watch.key, false);

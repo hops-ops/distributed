@@ -14,7 +14,10 @@ Every live response declares `extensions.distributed.live.mode`:
 
 A failed execution has no result and therefore no `live` metadata. It is sent
 as the terminal failure frame described below. A result in which a field failed
-has both: `errors` as a query would say them, and the live query goes on.
+has both: `errors` as a query would say them, and the live query goes on. The
+client shows that data with its errors and waits for the next frame: it does not
+ask over HTTP for what is missing, as the answer would be the same. `refresh()`
+does ask.
 
 ## Shared execution at the origin
 
