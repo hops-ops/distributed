@@ -1508,16 +1508,24 @@ mod client_surface_parity_tests {
         }
     }
 
-    /// What a request is answered that was prepared in some other session.
     #[cfg(feature = "sqlite")]
-    async fn refusal_of_another_session(engine: &GraphqlEngine, document: &str) -> Response {
+    const ELSEWHERE: &str = "v1.cache-scope.of-somebody-else";
+
+    /// What a request is answered that was prepared in some other session, that of `scope`.
+    #[cfg(feature = "sqlite")]
+    async fn refusal_of_another_session(
+        engine: &GraphqlEngine,
+        document: &str,
+        scope: &str,
+    ) -> Response {
         let mut session = Session::new();
         session.set("x-roles", "user");
         session.set("x-user-id", "ada");
+        session.set("x-region", "eu");
         let mut request = Request::new(document);
         request.extensions.insert(
             "distributed".into(),
-            async_graphql::value!({ "cacheScope": "v1.cache-scope.of-somebody-else" }),
+            async_graphql::value!({ "cacheScope": scope }),
         );
         let mut answers = engine.execute_stream(&session, request);
         let refused = answers.next().await.expect("an answer");
@@ -1535,9 +1543,35 @@ mod client_surface_parity_tests {
             "subscription { orders { order_id } }",
             "query { orders { order_id } }",
         ] {
-            let refused = refusal_of_another_session(&engine, document).await;
+            let refused = refusal_of_another_session(&engine, document, ELSEWHERE).await;
             assert!(distributed_extension(&refused)["cacheScope"].is_string());
         }
+    }
+
+    /// So a page of the version before can tell that it says nothing of what it shows.
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn a_later_version_refuses_in_the_name_of_its_own_schema() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .connect_lazy("sqlite::memory:")
+            .unwrap();
+        let before = policy_protocol_engine("public/graphql", "x-region");
+        // Its users do not see one of the columns any more.
+        let later = policy_protocol_engine_on(pool, "public/graphql", "x-region", false);
+        let schema = |engine: &GraphqlEngine| {
+            let surface = engine.client_surface_for_role("user").unwrap();
+            surface.manifest().unwrap().schema_fingerprint
+        };
+        assert_ne!(schema(&before), schema(&later));
+
+        let document = "query { orders { order_id } }";
+        let refused = refusal_of_another_session(&before, document, ELSEWHERE).await;
+        let session = distributed_extension(&refused);
+        let scope = session["cacheScope"].as_str().unwrap();
+        let refused = refusal_of_another_session(&later, document, scope).await;
+        let arrived = distributed_extension(&refused);
+        assert_eq!(arrived["schemaHash"], schema(&later));
+        assert_eq!(arrived["user"], session["user"]);
     }
 
     /// It has no scopes, so the one that the request names is not that of its session.
@@ -1555,7 +1589,8 @@ mod client_surface_parity_tests {
             .grant_all("user")
             .build()
             .unwrap();
-        let refused = refusal_of_another_session(&engine, "query { orders { order_id } }").await;
+        let document = "query { orders { order_id } }";
+        let refused = refusal_of_another_session(&engine, document, ELSEWHERE).await;
         assert!(!refused.extensions.contains_key("distributed"));
     }
 
