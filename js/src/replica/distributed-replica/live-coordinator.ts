@@ -321,7 +321,7 @@ export class LiveCoordinator {
 
 	closeTransports(): void {
 		for (const { controller } of this.#inFlight.values()) controller.abort();
-		for (const [key, entry] of this.#lives) {
+		for (const entry of this.#lives.values()) {
 			entry.active = false;
 			this.#cancelRetry(entry);
 			try {
