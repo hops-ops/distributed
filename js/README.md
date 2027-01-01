@@ -1287,9 +1287,9 @@ with `REPLICA_COMMAND_AUTHORITY_UNAVAILABLE` if nobody had been named.
 - *`signOut()`* deletes the commands of the user whom the store names, in every
   organization, and reports each, also one that was refused, unless this page has told of
   that: `REPLICA_COMMAND_ABORTED` if it was never sent,
-  `REPLICA_COMMAND_TRANSPORT_AMBIGUOUS` if it may have arrived. Who waits for one on this page gets that as its outcome; on
-  another page it is always the latter. To warn of that is up to the application: it
-  knows which of its commands still wait.
+  `REPLICA_COMMAND_TRANSPORT_AMBIGUOUS` if it may have arrived. Who waits for one on this
+  page gets that as its outcome; on another page it is always the latter. To warn of that
+  is up to the application: it knows which of its commands still wait.
 - *A store that has ended*, by any of these, by `copy.destroy()` or because another one
   was opened, sends nothing any more. A command that was not on the disk yet ends with
   `REPLICA_COMMAND_ABORTED`: it did not run. Only if the disk fails before a store of
@@ -1309,7 +1309,8 @@ Limits:
   (`REPLICA_COMMAND_AUTHORITY_UNAVAILABLE`) before the server has answered to this
   page. So are all commands if the server names no user. Behind a kept command on the
   same row it waits, but not for a network: once the queue has paused nobody knows
-  whose session it would be sent in, and it ends with `REPLICA_COMMAND_ABORTED`.
+  whose session it would be sent in, and it ends with `REPLICA_COMMAND_ABORTED`. So it
+  does if the store ends first, for the kept one is then still to be sent.
 - A page that has just begun knows nobody. Until its first request is answered, or is
   lost and the copy shown, a command ends with `REPLICA_COMMAND_AUTHORITY_UNAVAILABLE`,
   as without a store. (While the store is still opening it waits for that first, and the
