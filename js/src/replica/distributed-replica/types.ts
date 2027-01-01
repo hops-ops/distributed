@@ -209,7 +209,7 @@ export type SharedIndexDisposition = {
 	readonly compared: boolean;
 	readonly disposition?: 'equal' | 'higher' | 'lower';
 	readonly indexRevision?: string;
-	readonly restartAfterRetirement?: boolean;
+	readonly restartAfterOwner?: boolean;
 	/**
 	 * Incoming indexes owned by an independent live stream or later query
 	 * owner. A snapshot frame may be admitted without writing them when its

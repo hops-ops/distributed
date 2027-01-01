@@ -7,78 +7,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { createDistributedReplica } from '../dist/replica/index.js';
-import { FakeScheduler } from './fixtures/game-harness.mjs';
-import { Todos, wireFrame } from './fixtures/replica-todos.mjs';
-
-const TEN_MINUTES = 600_000;
-const WHOLE = [{ id: 'todo-1', title: 'one' }, { id: 'todo-2', title: 'two' }];
-const PARTLY = [{ id: 'todo-1', title: null }, { id: 'todo-2', title: 'two' }];
-const FAILED = [{ message: 'the title failed', path: ['todos', 0, 'title'] }];
-
-const operation = (name) => ({
-	...Todos,
-	id: `query:${name}`,
-	protocol: { ...Todos.protocol, operation: `query:${name}` },
-	live: { ...Todos.live, id: `live:${name}` }
-});
-
-const whole = (options) => wireFrame({ rows: WHOLE, ...options });
-const partly = (options) => ({ ...wireFrame({ rows: PARTLY, ...options }), errors: FAILED });
-/** It lists rows that it says failed altogether. */
-const invalid = (options) => ({ ...whole(options), errors: [{ message: 'something failed' }] });
-
-/**
- * A page at a server that answers requests for a query with `http`, and its streams with
- * `stream`, each so many milliseconds `late`.
- */
-function served(queries, mode = 'snapshot') {
-	const scheduler = new FakeScheduler();
-	const page = { scheduler, requests: [], streams: [], position: 1 };
-	const comparable = mode === 'resumable';
-	const after = (ms) =>
-		new Promise((resolve) => (ms > 0 ? scheduler.setTimeout(resolve, ms) : setImmediate(resolve)));
-	const options = (id) => ({
-		operation: id,
-		position: String(page.position),
-		snapshotScope: `snapshot:${id.split(':')[1]}`,
-		indexesComparable: comparable
-	});
-	page.replica = createDistributedReplica({
-		scheduler,
-		random: () => 0,
-		transport: {
-			async fetch({ artifact: { id } }) {
-				page.requests.push(id);
-				// A page that never comes to rest is stopped here.
-				if (page.requests.length > 500) return new Promise(() => undefined);
-				const { http, late: [ms] = [0, 0] } = queries[id.slice('query:'.length)];
-				await after(ms);
-				return http(options(id));
-			},
-			subscribe({ operationId: id }, observer) {
-				const stream = { id, observer, open: true };
-				page.streams.push(stream);
-				const query = queries[id.slice('live:'.length)];
-				const { late: [, ms] = [0, 0] } = query;
-				stream.push = async () => {
-					await after(ms);
-					const frame = query.stream({ ...options(id), live: { mode, reset: true } });
-					if (stream.open) observer.next(frame);
-				};
-				void stream.push();
-				return () => (stream.open = false);
-			}
-		}
-	});
-	page.show = (name, live = true) => {
-		const watch = page.replica.watch(operation(name), {}, { live });
-		watch.subscribe(() => undefined);
-		return watch;
-	};
-	page.cost = () => [page.requests.length, page.streams.length];
-	return page;
-}
+import { FAILED, TEN_MINUTES, WHOLE, invalid, partly, served, whole } from './fixtures/shared-list.mjs';
 
 for (const mode of ['snapshot', 'resumable']) {
 	for (const [what, http] of [['alike', partly], ['in full', whole]]) {

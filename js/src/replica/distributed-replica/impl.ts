@@ -1270,10 +1270,11 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 				)
 			);
 		}
-		if (source === 'live' && sharedDisposition.restartAfterRetirement) {
-			// This receiver began before a shared owner retired. Its buffered
-			// frame stays fenced, but a fresh receiver starts after that boundary
-			// and can obtain an authoritative replacement without polling.
+		if (source === 'live' && sharedDisposition.restartAfterOwner) {
+			// This receiver began before a shared owner retired, or before a query
+			// was answered. Its buffered frame stays fenced, but a fresh receiver
+			// starts after that boundary and can obtain an authoritative replacement
+			// without polling.
 			this.#live.restartLive(key);
 		}
 		this.#authority.commit(staged);

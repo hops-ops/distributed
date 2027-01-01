@@ -492,6 +492,10 @@ including SSR seeds from a layout or another island. This lets an initially
 empty result acquire rows without waiting for another page load. It does not
 override an independently active live stream or query ownership acquired after
 the subscription started; those results have no safe cross-stream ordering.
+If it is a query that stands in the way, the subscription is reopened at once:
+the query may never be asked for again, and a subscription that starts after its
+answer takes the list over. So a live query beside one that is not live opens
+one subscription for each change to the list they share, at most.
 
 Independent streams often share an index without disagreeing about it. A
 layout and a page may both select
@@ -506,8 +510,9 @@ is fabricated and no cross-stream order is assumed.
 
 The whole frame is rejected if any shared membership differs or
 cannot be established. That includes GraphQL errors, operation-local embedded
-rows and rows without record evidence. The subscription is then reopened after
-another operation next writes one of those shared indexes. The fresh result is
+rows and rows without record evidence. If a live stream owns them, the
+subscription is reopened after another operation next writes one of those shared
+indexes. The fresh result is
 checked against the owner's new membership, so a stream whose frame arrived
 before the owner caught up does not wait for its own next server change.
 
