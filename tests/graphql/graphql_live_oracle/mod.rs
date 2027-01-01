@@ -89,7 +89,7 @@ const PROXY: (&str, &str) = ("x-proxy-secret", "secret");
 const SEEDS: std::ops::RangeInclusive<u64> = 1..=24;
 
 /// Seeds in flight. A seed mostly waits for the engine's debounce; on
-/// Postgres each one has two pools of up to `common::POOL_CONNECTIONS`.
+/// Postgres each one holds `common::POOL_CONNECTIONS` and two more.
 const PARALLEL: usize = 6;
 
 /// The same for a crowd behind a gateway. Its seed opens about 230 connections
@@ -291,12 +291,15 @@ async fn check_seed(seed: u64, db: Db, front: Front) -> Coverage {
                 .for_each(|grant| grant.rows = None);
         }
     }
+    let elsewhere = within("a second pool to open", db.elsewhere()).await;
+    // A read that loses a connection fails, or is not shared, and may. What
+    // these check is how a read is answered that does not.
+    within("all connections to open", db.open_all()).await;
     let mut changes = db.read_model_changes();
     let start = within("the change feed to be followed", changes.recv()).await;
     let start = start.expect("the feed is followed");
     assert_eq!(start, ReadModelChange::default());
     let engine = engine(&db, changes, writes, &state, &roles);
-    let elsewhere = within("a second pool to open", db.elsewhere()).await;
 
     let schemas = state.tables.iter().map(|table| table.schema);
     within("the tables to be created", db.create_tables(schemas)).await;

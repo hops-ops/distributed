@@ -3,6 +3,7 @@
 use distributed::PostgresRepository;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::{Executor, PgPool};
+use std::future::Future;
 use std::io;
 use std::time::{Duration, Instant};
 
@@ -15,15 +16,10 @@ const ACQUIRE_TIMEOUT: Duration = Duration::from_secs(200);
 /// How long a test that is over waits for its schema to go.
 const DROP_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// How often [`connect`] tries.
+/// How often [`persist`] tries.
 const ATTEMPTS: u32 = 5;
 
 /// Open a pool of the test's own on `database`.
-///
-/// While many connections are opened at once, the network between macOS and a
-/// database in a container resets one now and then, or lets it time out. sqlx
-/// opens the first connection of a pool again only when it was refused, so this
-/// does when it was lost. A database that stays away still fails the test.
 ///
 /// It is for connections that no product code opens. What the product connects,
 /// also through the pool returned here, gets no second attempt from a test: that
@@ -32,10 +28,34 @@ pub async fn connect(
     options: PgPoolOptions,
     database: PgConnectOptions,
 ) -> Result<PgPool, sqlx::Error> {
+    persist(|| options.clone().connect_with(database.clone())).await
+}
+
+/// Open every connection that `pool` may have, and none is left for the product
+/// to open. It is for a test that checks only what the product answers, and
+/// whose product may rightly answer otherwise once it has lost one.
+pub async fn open_all(pool: &PgPool) -> Result<(), sqlx::Error> {
+    let mut opened = Vec::new();
+    for _ in 0..pool.options().get_max_connections() {
+        opened.push(persist(|| pool.acquire()).await?);
+    }
+    Ok(())
+}
+
+/// What `open` opens, also when the network loses it a few times.
+///
+/// While many connections are opened at once, the network between macOS and a
+/// database in a container resets one now and then, or lets it time out. sqlx
+/// opens a connection again only when it was refused, so this does when it was
+/// lost. A database that stays away still fails the test.
+async fn persist<T, F>(open: impl Fn() -> F) -> Result<T, sqlx::Error>
+where
+    F: Future<Output = Result<T, sqlx::Error>>,
+{
     let started = Instant::now();
     let mut attempt = 1;
     loop {
-        let error = match options.clone().connect_with(database.clone()).await {
+        let error = match open().await {
             Err(error) if is_lost(&error) => error,
             opened => return opened,
         };
@@ -295,6 +315,10 @@ mod tests {
             exists.fetch_one(repository.pool()).await.unwrap()
         };
         assert!(exists().await);
+        twice();
+        open_all(repository.pool()).await.unwrap();
+        assert_eq!(resets.load(SeqCst), 0);
+        assert_eq!(repository.pool().size(), crate::POOL_CONNECTIONS);
         twice();
         drop(schema);
         assert!(!exists().await, "its last connection was reset twice");
