@@ -892,8 +892,8 @@ mod tests {
         );
     }
 
-    /// Nor does an answer that failed in part, which is no more what it was when
-    /// the same read no longer fails.
+    /// Who moved would go on showing its own answer until the next one. Errors
+    /// are part of that: the same read may have failed only once.
     #[test]
     fn another_answer_at_the_same_cursor_does_not_hand_off() {
         for (member, value) in [
@@ -989,8 +989,8 @@ mod tests {
         }
     }
 
-    /// Nothing says what became of errors, so the origin sends the answer after
-    /// them complete too. Were it to send a difference, that would not fit.
+    /// A difference cannot say what became of errors, so the origin sends the
+    /// answer after them complete too. Were one to come, it would not fit.
     #[test]
     fn an_answer_with_errors_is_handed_on_complete_and_so_is_the_next() {
         let errors = serde_json::json!([{"message":"a field has no value"}]);
