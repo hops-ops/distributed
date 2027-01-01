@@ -360,9 +360,21 @@ export class OperationProtocols {
 		};
 	}
 
-	delete(key: string): void {
+	/** Forget an operation, and discard the indexes that no other one has. */
+	collect(key: string): void {
+		const group = this.#groups.get(key);
 		this.#groups.delete(key);
 		this.#generations.delete(key);
+		const others = [...this.#groups.values()].flatMap(({ query, live }) =>
+			[query, live].flatMap((state) => state?.indexKeys ?? [])
+		);
+		this.#engine.discardIndexes(
+			[group?.query, group?.live].flatMap((state) =>
+				[...(state?.indexKeys ?? [])].filter(
+					(indexKey) => !others.some((indexKeys) => indexKeys.has(indexKey))
+				)
+			)
+		);
 	}
 
 	clear(): void {

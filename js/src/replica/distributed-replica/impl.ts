@@ -1537,16 +1537,7 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 			}
 			this.#retired.delete(key);
 			this.#live.forget(key);
-			for (const state of [written.group?.query, written.group?.live]) {
-				if (state !== undefined) {
-					this.#operations.discardSnapshot(
-						state,
-						retired.artifact,
-						retired.variables
-					);
-				}
-			}
-			this.#operations.delete(key);
+			this.#operations.collect(key);
 			dropped = true;
 		}
 		if (dropped) {

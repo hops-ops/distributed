@@ -703,7 +703,7 @@ function assertMetadataConsistent(payload: ReplicaDehydratedPayloadV1): void {
 	const beyondCheckpoint = (revision: string | undefined): boolean =>
 		revision !== undefined &&
 		compareDistributedDecimal(revision as DistributedDecimalString, next) > 0;
-	const revisionsByIndex = new Map<string, Set<string>>();
+	const named = new Set<string>();
 	for (const group of payload.operations) {
 		for (const state of [group.query, group.live]) {
 			if (state === undefined) continue;
@@ -718,25 +718,13 @@ function assertMetadataConsistent(payload: ReplicaDehydratedPayloadV1): void {
 					throw new TypeError('replica state operation path lacks a record clock');
 				}
 			}
-			if (state.indexRevision === undefined) continue;
-			for (const key of state.indexKeys) {
-				let revisions = revisionsByIndex.get(key);
-				if (revisions === undefined) {
-					revisions = new Set();
-					revisionsByIndex.set(key, revisions);
-				}
-				revisions.add(state.indexRevision);
-			}
+			for (const key of state.indexKeys) named.add(key);
 		}
 	}
 	for (const index of payload.cache.indexes) {
-		if (
-			beyondCheckpoint(index.revision) ||
-			!revisionsByIndex.get(index.key)?.has(index.revision)
-		) {
-			throw new TypeError(
-				`replica state index lacks a matching operation checkpoint: ${index.key}`
-			);
+		// The operation that wrote it last may be forgotten since.
+		if (beyondCheckpoint(index.revision) || !named.has(index.key)) {
+			throw new TypeError(`replica state index is of no operation: ${index.key}`);
 		}
 	}
 }
