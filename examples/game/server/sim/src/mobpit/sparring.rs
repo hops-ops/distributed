@@ -6,6 +6,7 @@ mod opponent;
 pub use clothesline::Clothesline;
 mod positions;
 mod specs;
+mod street;
 pub use specs::{ActionSpec, Animation, Effect, Equipment, GuardEffect, HandPose, Ik, Movement};
 #[cfg(test)]
 mod tests;
@@ -318,13 +319,16 @@ impl Fighter {
         result
     }
 
-    fn command(&mut self, edge: u16, sign: i32, armed: bool, human: bool) -> i32 {
+    fn command(&mut self, edge: u16, sign: i32, armed: bool, human: bool, street: bool) -> i32 {
         let wrestling = !armed && self.previous & WRESTLE != 0;
         let keys = if wrestling && human {
             (self.previous & !GUARD) | edge
         } else {
             self.previous | edge
         };
+        if street {
+            self.street_link(edge);
+        }
         let end = self.action.duration();
         if end != 0 && self.age >= end {
             self.start(Action::Ready);
@@ -333,14 +337,15 @@ impl Fighter {
             self.queue_grapple(edge);
         } else if edge & ATTACK != 0 {
             self.queue = keys;
-            self.buffer = 8;
+            self.buffer = self.buffer.max(8);
         }
         let mobile = matches!(self.action, Action::Ready | Action::Cover);
         // command runs after advance, so compare the age at which the
         // input was received (the preceding tick).
         let cancel_before = self.action.combat_spec(armed, wrestling).cancel_before;
         let can_cancel = cancel_before > 0 && self.age <= cancel_before;
-        if (mobile || can_cancel) && edge & EVADE != 0 && self.slip_delay == 0 {
+        let reaching = street && self.action == Action::Reach && !self.resolved;
+        if (mobile || can_cancel || reaching) && edge & EVADE != 0 && self.slip_delay == 0 {
             if can_cancel {
                 self.suppress_light = keys & LIGHT != 0;
             }
@@ -695,6 +700,17 @@ impl Bout {
         if matches!(self.mode, Mode::Spar | Mode::Versus) {
             target.health = target.health.saturating_sub(amount);
         }
+        if self.opponent.street
+            && who == 0
+            && !blocked
+            && (action == Action::Hook
+                || matches!(action, Action::Uppercut | Action::BodyShot)
+                    && self.feedback.who == 0
+                    && self.feedback.kind == ResultKind::Landed
+                    && self.tick.saturating_sub(self.feedback.tick) <= 27)
+        {
+            self.opponent.cover_up();
+        }
         self.report(
             who,
             if blocked {
@@ -707,7 +723,16 @@ impl Bout {
         );
     }
 
+    fn pause_ticks(&self, ticks: u8) -> u8 {
+        if self.opponent.street && self.run.is_none() {
+            ticks.div_ceil(2)
+        } else {
+            ticks
+        }
+    }
+
     fn stop_at_contact(&mut self, ticks: u8, reaction: Option<(usize, Action)>) {
+        let ticks = self.pause_ticks(ticks);
         if ticks == 0 {
             if let Some((who, action)) = reaction {
                 self.players[who].start(action);
@@ -847,7 +872,11 @@ impl Bout {
             if age >= 4 && edge[other] & GRAB != 0 {
                 self.report(other, ResultKind::Escaped, action, 0);
                 self.enter(lead, Action::Break, center, sign, false);
-            } else if age >= GRIP_END {
+            } else if age >= GRIP_END
+                || (self.opponent.street && lead == 0 && edge[lead] & EVADE != 0)
+            {
+                // The person who grabbed can let go without committing
+                // to a throw or waiting for the entire selection window.
                 self.enter(lead, Action::Break, center, sign, false);
             } else {
                 let wrestling = self.players[lead].previous & WRESTLE != 0;
@@ -857,7 +886,7 @@ impl Bout {
                 } else {
                     edge[lead] & ATTACK | self.players[lead].previous & (UP | DOWN)
                 };
-                if age < GRIP_OPEN {
+                if age < self.grip_open() {
                     return;
                 }
                 let direction = if request & (LEFT | RIGHT) != 0 {
@@ -957,7 +986,19 @@ impl Bout {
                 None,
             );
         }
-        let release = control && top & GRAB != 0;
+        let push_off = self.pushing_off();
+        let mount = self.mount_choice() == Some(true);
+        // Follow a confirmed landing down while the knees are bent.
+        // Waiting for the throw to finish would make the attacker stand
+        // all the way up just to kneel over the very same person.
+        // A slam lands flat. In the reap the receiver is still rolling
+        // onto their back for another twelve ticks after that point.
+        let follow = mount
+            && self.opponent.street
+            && action
+                .impact()
+                .is_some_and(|t| age >= t + if action == Action::Reap { 18 } else { 6 });
+        let release = control && top & GRAB != 0 || push_off || follow;
         if !release && age < action.duration() {
             return;
         }
@@ -966,6 +1007,7 @@ impl Bout {
         // takedown's forward travel was shortened at the edge of the mat.
         let midpoint = landing.midpoint();
         if !finished
+            && !push_off
             && matches!(action, Action::Double | Action::Mount)
             && self.players[other].health != 0
         {
@@ -973,9 +1015,12 @@ impl Bout {
             self.report(lead, ResultKind::Held, action, 0);
             return;
         }
-        if self.mount_choice() == Some(true) {
-            self.players[lead].x = landing.lead;
-            self.players[other].x = landing.other;
+        if mount {
+            // Begin from the two actual body centres. The midpoint still
+            // names the same reserved patch of ground for control and rise.
+            let at = self.room_positions();
+            self.players[lead].x = at[lead];
+            self.players[other].x = at[other];
             self.enter(lead, Action::Mount, midpoint, sign, false);
             return;
         }
@@ -992,8 +1037,13 @@ impl Bout {
         let old = self.players.map(|p| p.x);
         for (i, key) in edge.into_iter().enumerate() {
             let human = i == 0 || self.mode == Mode::Versus;
-            let delta =
-                self.players[i].command(key, if i == 0 { sign } else { -sign }, self.armed, human);
+            let delta = self.players[i].command(
+                key,
+                if i == 0 { sign } else { -sign },
+                self.armed,
+                human,
+                self.opponent.street && i == 0,
+            );
             self.players[i].x = (self.players[i].x + delta).clamp(-EDGE, EDGE);
         }
         let space = if self.armed { ARMED_SPACE } else { SPACE };

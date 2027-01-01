@@ -347,7 +347,7 @@ fn an_obstructed_slam_keeps_the_safe_grip_and_never_plays_a_phantom_throw() {
         let grip = motion(&v).exchange.unwrap();
         assert_eq!(
             (grip.action, grip.age),
-            (Action::Clinch, game_sim::mobpit::sparring::GRIP_OPEN)
+            (Action::Clinch, motion(&v).grip_open())
         );
         // A held heavy cannot start the lift later. A second refusal
         // cannot reset the grip clock or immobilize the pedestrian.
@@ -791,7 +791,14 @@ fn a_pedestrian_can_read_a_third_identical_throw_across_separate_grips() {
             street.play(&mut p, v.action, 0);
         }
         assert_eq!(result, Some(expected));
-        // Close again on the same sidewalk before they decide to reply.
+        // The standing thrower is already free. Wait for this specific
+        // resident to rise before trying the same grip again.
+        for _ in 0..40 {
+            if street.view(target).unwrap().knockdown == 0 {
+                break;
+            }
+            street.tick();
+        }
         let v = street.view(target).unwrap();
         let [x, y] = street.position(&p);
         let d = distance([x, y], [v.x, v.y]);
@@ -924,4 +931,226 @@ fn switching_during_a_windup_checks_the_new_pedestrian_before_releasing_the_firs
     street.attempt(&mut p, first, GRAB);
     assert_eq!(street.require_motion(second, &[]).action, next.action);
     assert_eq!(street.view(first).unwrap().action, 0);
+}
+
+#[test]
+fn holding_a_direction_gives_back_the_motor_on_follow_through() {
+    use game_sim::mobpit::sparring::{DOWN, MODIFIER};
+    for (begin, choice, expected, budget) in [
+        (LIGHT, 0, Action::Jab, 3),
+        (HEAVY, 0, Action::Uppercut, 6),
+        (MODIFIER | LIGHT, 0, Action::BodyShot, 4),
+        (MODIFIER | HEAVY, 0, Action::Kick, 7),
+        (GRAB, LIGHT, Action::Knee, 5),
+        (GRAB, UP | LIGHT, Action::Hip, 6),
+        (GRAB, HEAVY, Action::Shoulder, 6),
+        (GRAB, UP | HEAVY, Action::Slam, 7),
+        (GRAB, DOWN | HEAVY, Action::Reap, 7),
+        (GRAB, DOWN | LIGHT, Action::Double, 17),
+    ] {
+        let mut street = Street::new();
+        let mut p = street.join("flow");
+        street.tick();
+        let (slot, outward) = street.neighbour(&p);
+        let events = street.attempt(&mut p, slot, begin);
+        let first = street.require_motion(slot, &events);
+        street.play(&mut p, first.action, choice);
+        for _ in 0..96 {
+            if street.require_motion(slot, &[]).hp < 100 {
+                break;
+            }
+            street.play(&mut p, first.action, DOWN);
+        }
+        let hit = street.require_motion(slot, &[]);
+        let b = motion(&hit);
+        assert_eq!(b.feedback.action, expected);
+        assert!(b.hit_stop > 0 && !b.street_can_move());
+        for _ in 0..budget {
+            if street.view(slot).unwrap().action == 0 {
+                break;
+            }
+            street.play(&mut p, first.action, DOWN);
+        }
+        let released = street.view(slot).unwrap();
+        assert_eq!(released.action, 0, "{expected:?} still holding the player");
+        assert_eq!(released.hp, hit.hp);
+        assert_eq!(released.knockdown > 0, expected.ends_grounded());
+        let start = street.position(&p);
+        for _ in 0..6 {
+            street.send(
+                &mut p,
+                PitInput {
+                    mx: (127. * outward[0]) as i8,
+                    my: (127. * outward[1]) as i8,
+                    ..Default::default()
+                },
+            );
+        }
+        assert!(
+            distance(start, street.position(&p)) > 0.1,
+            "{expected:?} lost movement"
+        );
+        if expected.ends_grounded() {
+            let down = street.view(slot).unwrap();
+            assert!(down.knockdown > released.knockdown);
+            assert_eq!([down.x, down.y], [released.x, released.y]);
+            assert!(refusal(&street.attempt(&mut p, slot, LIGHT), 1));
+        }
+    }
+}
+
+#[test]
+fn a_fresh_stick_input_cuts_a_slam_but_a_queued_mount_keeps_the_grip() {
+    use game_sim::mobpit::sparring::DOWN;
+    for mount in [false, true] {
+        let mut street = Street::new();
+        let mut p = street.join("mount");
+        street.tick();
+        let (slot, outward) = street.neighbour(&p);
+        street.attempt(&mut p, slot, GRAB);
+        let id = street.require_motion(slot, &[]).action;
+        street.play(&mut p, id, UP | HEAVY);
+        for _ in 0..85 {
+            if street.require_motion(slot, &[]).hp < 100 {
+                break;
+            }
+            street.play(&mut p, id, 0);
+        }
+        let b = motion(&street.require_motion(slot, &[]));
+        assert_eq!(b.mount_choice(), Some(false));
+        if mount {
+            street.play(&mut p, id, GRAB);
+        }
+        for _ in 0..8 {
+            street.play(&mut p, id, 0);
+        }
+        let before = street.position(&p);
+        street.send(
+            &mut p,
+            PitInput {
+                mx: (127. * outward[0]) as i8,
+                my: (127. * outward[1]) as i8,
+                ..Default::default()
+            },
+        );
+        let v = street.view(slot).unwrap();
+        assert_eq!(v.hp, 72);
+        if mount {
+            assert_eq!(motion(&v).players[0].action, Action::Mount);
+            let mut held = false;
+            for _ in 0..56 {
+                street.play(&mut p, id, 0);
+                if motion(&street.require_motion(slot, &[])).players[0].action == Action::Control {
+                    held = true;
+                    break;
+                }
+            }
+            assert!(held);
+            // No bridge or attack selected. Backing off pops up from
+            // top control without playing the receiver's get-up clip.
+            for _ in 0..10 {
+                street.play(&mut p, id, DOWN);
+            }
+            assert!(street.view(slot).unwrap().knockdown > 0);
+        } else {
+            assert_eq!(v.action, 0);
+            assert!(v.knockdown > 0);
+            assert!(distance(street.position(&p), before) > 0.01);
+        }
+    }
+}
+
+#[test]
+fn a_combo_tap_just_after_release_rechecks_the_same_opponent_once() {
+    for delay in [1, 5, 7] {
+        let mut street = Street::new();
+        let mut p = street.join("link");
+        street.tick();
+        let (slot, _) = street.neighbour(&p);
+        street.attempt(&mut p, slot, LIGHT);
+        let jab = street.require_motion(slot, &[]);
+        let end = street.settle(&mut p, slot);
+        assert_eq!(end.hp, 93);
+        for _ in 1..delay {
+            street.tick();
+        }
+        street.play(&mut p, jab.action, LIGHT);
+        if delay > 6 {
+            assert_eq!(street.view(slot).unwrap().action, 0);
+            continue;
+        }
+        let next = street.require_motion(slot, &[]);
+        assert_ne!(next.action, jab.action);
+        assert_eq!(motion(&next).players[0].action, Action::Cross);
+        street.play(&mut p, jab.action, HEAVY);
+        assert_eq!(street.settle(&mut p, slot).hp, 84);
+    }
+}
+
+#[test]
+fn an_in_flight_follow_up_belongs_to_one_opening_press() {
+    for batched in [false, true] {
+        let mut street = Street::new();
+        let mut p = street.join("early");
+        street.tick();
+        let (slot, _) = street.neighbour(&p);
+        // Fund two inputs and exercise both legal delivery orders.
+        for _ in 0..3 {
+            street.tick();
+        }
+        let opener = ((p.seq + 1) % 65535 + 1) as u16;
+        let early = command(3, opener, UP | HEAVY, 0.);
+        if batched {
+            p.seq += 1;
+            street.room.push_input(
+                p.client,
+                p.seq,
+                p.seq,
+                &command(0, slot, GRAB, 0.).to_payload(),
+            );
+        } else {
+            street.attempt(&mut p, slot, GRAB);
+            // A stale selection from another action must do nothing.
+            street.send(&mut p, command(3, opener + 1, LIGHT, 0.));
+        }
+        street.send(&mut p, early);
+        let first = street.require_motion(slot, &[]);
+        // A replay of the same sequence cannot choose a different move.
+        street.send(&mut p, command(3, opener, LIGHT, 0.));
+        for _ in 0..20 {
+            street.play(&mut p, first.action, 0);
+        }
+        assert_eq!(
+            motion(&street.require_motion(slot, &[])).players[0].action,
+            Action::Slam
+        );
+        assert_eq!(street.settle(&mut p, slot).hp, 72);
+        street.send(&mut p, early);
+        assert_eq!(street.view(slot).unwrap().action, 0);
+    }
+}
+
+#[test]
+fn a_refused_opening_and_a_normal_play_both_close_early_selection() {
+    let mut street = Street::new();
+    let mut p = street.join("refused");
+    street.tick();
+    let (slot, _) = street.neighbour(&p);
+    let wrong = ((p.seq + 1) % 65535 + 1) as u16;
+    assert!(refusal(&street.attempt(&mut p, u16::MAX, GRAB), 2));
+    street.send(&mut p, command(3, wrong, UP | HEAVY, 0.));
+    assert!(street.view(slot).is_none_or(|v| v.action == 0));
+    let opener = ((p.seq + 1) % 65535 + 1) as u16;
+    street.attempt(&mut p, slot, GRAB);
+    let id = street.require_motion(slot, &[]).action;
+    street.send(&mut p, command(3, wrong, UP | HEAVY, 0.));
+    street.play(&mut p, id, 0);
+    street.send(&mut p, command(3, opener, UP | HEAVY, 0.));
+    for _ in 0..20 {
+        street.play(&mut p, id, 0);
+    }
+    assert_eq!(
+        motion(&street.require_motion(slot, &[])).players[0].action,
+        Action::Clinch
+    );
 }

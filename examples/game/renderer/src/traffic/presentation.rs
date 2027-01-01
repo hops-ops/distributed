@@ -132,7 +132,7 @@ pub fn street_clearance<'a>(
 /// the shoulders keeps the transition gradual when either person moves.
 pub(crate) fn bystander_cutaway(
     [x, y, z]: [f64; 3],
-    subjects: [[f64; 3]; 2],
+    subjects: impl IntoIterator<Item = [f64; 3]>,
     [px, py, pz]: [f64; 3],
 ) -> f32 {
     use crate::locomotion::smooth;
@@ -170,6 +170,17 @@ mod tests {
         }
         assert!((0.05..0.85).contains(&test([-0.57, 0., 2.])));
     }
+    #[test]
+    fn releasing_a_target_keeps_the_player_visible() {
+        let eye = [0., 2., 0.];
+        let (player, opponent) = ([0., 0., 4.], [2., 0., 5.]);
+        let walker = [0., 0., 2.];
+        let watching = super::bystander_cutaway(eye, [player, opponent], walker);
+        assert!(watching > 0.86);
+        assert_eq!(watching, super::bystander_cutaway(eye, [player], walker));
+        assert_eq!(super::bystander_cutaway(eye, [player], [1.2, 0., 3.]), 0.);
+    }
+
     use super::*;
     #[test]
     fn door_camera_avoids_walls_but_can_see_above_and_past_them() {

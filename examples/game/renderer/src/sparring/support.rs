@@ -33,13 +33,14 @@ pub(super) fn push_off(action: Action, t: f64) -> f64 {
 /// A combat stance moves one foot at a time. Both coordinates are measured
 /// from that foot's stance anchor. Moving the simulation root shifts both
 /// offsets equally in the opposite direction, so the support shoe stays put.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(super) struct Footwork {
     from: [V; 2],
     delta: V,
     shuffle: Option<Shuffle>,
 }
 
+#[derive(Clone)]
 struct Shuffle {
     side: usize,
     age: u8,

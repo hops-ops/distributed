@@ -85,6 +85,8 @@ enum Opening {
     Attack {
         keys: u16,
         velocity: Option<[f32; 2]>,
+        opener: Option<u16>,
+        follow: Option<(u16, f32)>,
     },
     Reply(Action),
 }
@@ -198,6 +200,14 @@ impl Resident {
     }
 }
 
+struct Recent {
+    fighter: Fighter,
+    tick: u64,
+    // A strike can finish between a press and delivery of its Play
+    // frame. Only that action and that resident can take the late link.
+    link: Option<(u16, usize)>,
+}
+
 #[derive(Default)]
 pub(super) struct Fights {
     serial: u16,
@@ -206,7 +216,7 @@ pub(super) struct Fights {
     routes: Vec<(Walk, bool)>,
     people: BTreeMap<usize, Resident>,
     attempts: BTreeMap<PlayerId, (usize, Opening)>,
-    recent: BTreeMap<PlayerId, (Fighter, u64)>,
+    recent: BTreeMap<PlayerId, Recent>,
 }
 
 impl Fights {
@@ -271,8 +281,81 @@ impl Fights {
         }
     }
 
-    pub fn request(&mut self, id: PlayerId, cmd: Command, tick: u64, velocity: [f32; 2]) {
+    /// The motor and a new target can both replace a follow-through.
+    /// The room checks its own replay, never a client-supplied time.
+    pub fn resume(&mut self, id: PlayerId, tick: u64) {
+        if let Some((&slot, r)) = self
+            .people
+            .iter_mut()
+            .find(|(_, r)| r.target == Some(id) && r.motion.as_ref().is_some_and(Motion::can_leave))
+        {
+            let m = r.motion.take().unwrap();
+            Self::finish(&mut self.recent, slot, r, id, m, tick);
+        }
+    }
+
+    fn finish(
+        recent: &mut BTreeMap<PlayerId, Recent>,
+        slot: usize,
+        r: &mut Resident,
+        id: PlayerId,
+        m: Motion,
+        tick: u64,
+    ) {
+        let last = m.bout.feedback;
+        let standing = r.hp != 0
+            && m.can_leave()
+            && last.who == 0
+            && matches!(
+                last.action,
+                Action::Jab | Action::Cross | Action::Hook | Action::BodyShot | Action::Uppercut
+            );
+        recent.insert(
+            id,
+            Recent {
+                fighter: m.bout.players[0],
+                tick,
+                link: standing.then_some((m.id, slot)),
+            },
+        );
+        m.release(r);
+        if r.hp == 0 {
+            r.release();
+            r.next = tick + 135;
+        } else {
+            r.memory = m.bout.street_memory();
+            r.next = tick + 15 + u64::from(r.memory.responses % 3) * 4;
+        }
+    }
+
+    pub fn request(&mut self, id: PlayerId, cmd: Command, seq: u32, tick: u64, velocity: [f32; 2]) {
         match cmd {
+            Command::Follow { opener, keys, yaw } => {
+                // The opener and its single follow-up may be drained
+                // together or on separate ticks. Neither can name a new
+                // action after that action has received a Play frame.
+                if let Some((
+                    _,
+                    Opening::Attack {
+                        opener: Some(token),
+                        follow,
+                        ..
+                    },
+                )) = self.attempts.get_mut(&id)
+                {
+                    if *token == opener {
+                        follow.get_or_insert((keys, yaw));
+                    }
+                } else if let Some(m) = self
+                    .people
+                    .values_mut()
+                    .filter(|r| r.target == Some(id))
+                    .filter_map(|r| r.motion.as_mut())
+                    .find(|m| m.opener == Some(opener))
+                {
+                    m.follow(tick, keys, yaw);
+                }
+            }
             Command::Play { action, keys, yaw } => {
                 if let Some(m) = self
                     .people
@@ -282,6 +365,27 @@ impl Fights {
                     .find(|m| m.id == action)
                 {
                     m.receive(tick, keys, yaw);
+                } else if keys & ATTACK != 0 && !self.engaged(id) {
+                    // Normal admission rechecks health, ownership, reach and
+                    // obstructions. Never replay a throw or retarget a tap.
+                    if let Some(prev) = self.recent.get_mut(&id) {
+                        if let Some((_, slot)) = prev.link.filter(|&(last, _)| {
+                            action == last && tick.saturating_sub(prev.tick) <= 6
+                        }) {
+                            prev.link = None;
+                            if self.people.get(&slot).is_some_and(|r| r.target == Some(id)) {
+                                self.attempts.entry(id).or_insert((
+                                    slot,
+                                    Opening::Attack {
+                                        keys,
+                                        velocity: None,
+                                        opener: None,
+                                        follow: None,
+                                    },
+                                ));
+                            }
+                        }
+                    }
                 }
             }
             Command::Attempt {
@@ -290,6 +394,10 @@ impl Fights {
                 running,
             } => {
                 let i = usize::from(target) - 1;
+                let opener = (!running && keys & ATTACK != 0).then_some((seq % 65535 + 1) as u16);
+                if keys & ATTACK != 0 {
+                    self.resume(id, tick);
+                }
                 if let Some(m) = self
                     .people
                     .get_mut(&i)
@@ -300,12 +408,15 @@ impl Fights {
                     // This person started winding up while the press was
                     // in transit. Recheck actual reach at the response.
                     m.receive(tick, keys, m.yaw);
+                    m.opener = opener;
                 } else if !self.planted(id) {
                     self.attempts.entry(id).or_insert((
                         i,
                         Opening::Attack {
                             keys,
                             velocity: running.then_some(velocity),
+                            opener,
+                            follow: None,
                         },
                     ));
                 }
@@ -321,9 +432,14 @@ impl Fights {
         i: usize,
         opening: Opening,
     ) -> Result<(), u8> {
-        let (keys, velocity, reply) = match opening {
-            Opening::Attack { keys, velocity } => (keys, velocity, None),
-            Opening::Reply(action) => (0, None, Some(action)),
+        let (keys, velocity, reply, opener, follow) = match opening {
+            Opening::Attack {
+                keys,
+                velocity,
+                opener,
+                follow,
+            } => (keys, velocity, None, opener, follow),
+            Opening::Reply(action) => (0, None, Some(action), None, None),
         };
         let &(w, false) = self.routes.get(i).ok_or(DISTANCE)? else {
             return Err(BUSY);
@@ -412,10 +528,12 @@ impl Fights {
                 }
             }
         }
-        let recent = self
-            .recent
-            .get(&id)
-            .and_then(|&(f, end)| Some((f, u8::try_from(tick.saturating_sub(end)).ok()?)));
+        let recent = self.recent.get(&id).and_then(|last| {
+            Some((
+                last.fighter,
+                u8::try_from(tick.saturating_sub(last.tick)).ok()?,
+            ))
+        });
         let r = self.people.entry(i).or_insert_with(|| Resident::new(w));
         self.serial = self.serial.wrapping_add(1).max(1);
         let p = pit.players.get_mut(&id).unwrap();
@@ -441,7 +559,12 @@ impl Fights {
         if let Some(run) = pass {
             bout.running_strike(run);
         }
-        r.motion = Some(Motion::new(self.serial, tick, from, yaw, bout, keys));
+        let mut motion = Motion::new(self.serial, tick, from, yaw, bout, keys);
+        motion.opener = opener;
+        if let Some((keys, aim)) = follow {
+            motion.follow(tick, keys, aim);
+        }
+        r.motion = Some(motion);
         Ok(())
     }
 }
@@ -476,7 +599,7 @@ impl Fights {
             .filter_map(|p| Vehicle::of(p.state))
             .collect();
         let mut reserved = self.reserved(pit);
-        for r in self.people.values_mut() {
+        for (&slot, r) in &mut self.people {
             let Some(id) = r.target else { continue };
             let Some(p) = pit
                 .players
@@ -497,14 +620,7 @@ impl Fights {
                     r.motion = Some(m);
                     continue;
                 }
-                self.recent.insert(id, (m.bout.players[0], tick));
-                if r.hp == 0 {
-                    r.release();
-                    r.next = tick + 135;
-                } else {
-                    r.memory = m.bout.street_memory();
-                    r.next = tick + 15 + u64::from(r.memory.responses % 3) * 4;
-                }
+                Self::finish(&mut self.recent, slot, r, id, m, tick);
             }
         }
 

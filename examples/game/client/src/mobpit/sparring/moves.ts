@@ -72,6 +72,8 @@ export const PARRY_TICKS = 5;
 export interface Status {
 	mount: boolean | null;
 	hitStop: number;
+	/** A follow-through that the world motor can take over. */
+	canMove: boolean;
 	canCancel: boolean[];
 	tick: number;
 	winner: number | null;

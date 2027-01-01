@@ -73,19 +73,20 @@ export function guidance(info: StreetHud): Guidance {
 			context: 'grapple', title: info.tightGrip ? 'No room to throw' : me === 'Clinch' ? 'Grapple' : 'Choose a follow-up',
 			detail, directional: true, fraction: progress,
 			hints: [[dir | LIGHT, directed(light), lightName], [dir | HEAVY, directed(heavy), heavyName],
-				[MODIFIER | LIGHT, mod(light), 'Takedown'], [dir | GRAB, directed(grab), 'Irish whip']]
+				[MODIFIER | LIGHT, mod(light), 'Takedown'], [dir | GRAB, directed(grab), 'Irish whip'],
+				[EVADE, evade, me === 'Clinch' ? 'Let go' : 'Cancel']]
 		};
 	}
 	if (foe && me === 'Clinch') return { context: 'grapple', title: age < 4 ? 'Caught' : 'Break the grip', urgent: age >= 4, fraction: progress, hints: [[GRAB, grab, 'Escape']] };
 	if (!foe && s?.mount != null) return s.mount
 		? { context: 'ground', title: 'Following down', hints: [] }
-		: { context: 'ground', title: 'Opponent down', hints: [[GRAB, grab, 'Mount']] };
+		: { context: 'ground', title: 'Opponent down', detail: 'Move to step away', hints: [[GRAB, grab, 'Mount']] };
 	if (me === 'Mount') return foe
 		? { context: 'ground', title: 'Prepare to bridge', hints: [] }
 		: { context: 'ground', title: 'Mounting', hints: [[LIGHT, light, 'Ground punch']] };
 	if (me === 'Control') return foe
 		? { context: 'ground', title: 'Underneath', urgent: progress !== undefined, fraction: progress, hints: [[GRAB, grab, 'Bridge'], [GUARD, guard, 'Hold cover']] }
-		: { context: 'ground', title: 'Top control', fraction: progress, hints: [[LIGHT, light, 'Ground punch'], [GRAB, grab, 'Let up']] };
+		: { context: 'ground', title: 'Top control', detail: 'Move to stand', fraction: progress, hints: [[LIGHT, light, 'Ground punch'], [GRAB, grab, 'Let up']] };
 	if (foe && me === 'Ground') return { context: 'ground', title: 'Ground punch', hints: [[GUARD, guard, 'Hold cover']] };
 	if (foe && progress !== undefined) return { context: 'defense', title: armed ? 'Parry now' : 'Reverse now', urgent: true, fraction: progress, hints: [reverse] };
 	if (s) {
@@ -100,7 +101,12 @@ export function guidance(info: StreetHud): Guidance {
 				hints: [...(s.parryReady[0] ? [reverse] : []), ...(!s.slip[0] ? [dodge] : [])] };
 		}
 		if (s.canCancel[0]) return { context: 'action', title: labels[me] ?? me, hints: [[GUARD, guard, armed ? 'Cancel to guard' : 'Feint'], [EVADE, evade, 'Cancel to dodge']] };
-		if (pair) return { context: 'action', title: labels[me] ?? me, hints: foe && window && age < window[0] ? [reverse] : [] };
+		if (pair) {
+			const landed = !foe && s.event.action === me && (s.event.kind === 'Landed' || s.event.kind === 'Blocked');
+			const detail = landed && (me === 'Double' || me === 'Ground') ? 'Move to stand'
+				: landed && s.canMove ? 'Move to step away' : undefined;
+			return { context: 'action', title: labels[me] ?? me, detail, hints: foe && window && age < window[0] ? [reverse] : [] };
+		}
 	}
 	const title = info.closing ? 'Closing distance' : me !== 'Ready' ? labels[me] ?? me : info.locked && info.distance > (armed ? 1.5 : 1.25) ? 'Approach' : '';
 	const heavyKey = device === 'keys' ? heavy : mod(light);
@@ -231,10 +237,10 @@ export function fieldHud(signal: AbortSignal, press: (bits: number, pointer?: nu
 			reversal.style.transform = `scaleX(${Math.max(0, Math.min(1, g.fraction ?? 0))})`;
 			focusButton.setAttribute('aria-pressed', String(locked));
 			write(focusKey, devices[device].focus);
-			write(focusLabel, locked ? 'Release' : 'Focus');
+			write(focusLabel, locked ? 'End focus' : 'Focus');
 			cycle.hidden = !locked && !info.paired;
 			write(cycle, coarse.matches && device === 'keys' ? 'Next' : device === 'keys' ? '[ ] Target' : `Hold ${devices[device].focus} + right stick`);
-			focusButton.title = device === 'keys' ? 'Focus or release · [ and ] cycle pedestrians' : `Tap ${devices[device].focus} to focus or release. Hold it and flick the right stick to cycle.`;
+			focusButton.title = device === 'keys' ? 'Toggle focus · [ and ] cycle pedestrians' : `Tap ${devices[device].focus} to toggle focus. Hold it and flick the right stick to cycle.`;
 			const hint = g.hints.map(h => h.join('/')).join(' ');
 			if (hint !== last) {
 				last = hint;

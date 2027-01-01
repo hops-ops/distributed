@@ -78,6 +78,13 @@ pub enum Command {
         keys: u16,
         running: bool,
     },
+    /// A second tap in flight before the action id comes back. This
+    /// names the opener's input sequence, never another pedestrian.
+    Follow {
+        opener: u16,
+        keys: u16,
+        yaw: f32,
+    },
     Play {
         action: u16,
         keys: u16,
@@ -115,6 +122,13 @@ impl PitInput {
                 keys,
                 running: true,
             }),
+            3 if keys & (LIGHT | HEAVY | GRAB) != 0 && keys & (GUARD | EVADE) == 0 => {
+                Some(Command::Follow {
+                    opener: id,
+                    keys,
+                    yaw: self.yaw,
+                })
+            }
             1 => Some(Command::Play {
                 action: id,
                 keys,

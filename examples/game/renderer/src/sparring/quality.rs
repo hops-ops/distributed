@@ -576,15 +576,27 @@ impl Cast {
         (drill, armed, inputs): &Program,
         measure: impl Fn(f64) -> bool,
     ) {
+        let start = if *armed {
+            Bout::armed(Mode::Versus)
+        } else {
+            Bout::new(Mode::Versus)
+        };
+        self.replay_from(mat, drill, inputs, start, measure);
+    }
+
+    fn replay_from(
+        &self,
+        mat: &mut [Audit; 2],
+        drill: &str,
+        inputs: &[[u16; 2]],
+        start: Bout,
+        measure: impl Fn(f64) -> bool,
+    ) {
         assert!(!inputs.is_empty());
         for swap in [false, true] {
             let order = [usize::from(swap), usize::from(!swap)];
             let rigs = order.map(|i| tests::rig(RIGS[i], &self.bones[i]));
-            let mut bout = if *armed {
-                Bout::armed(Mode::Versus)
-            } else {
-                Bout::new(Mode::Versus)
-            };
+            let mut bout = start.clone();
             let mut director = Director::default();
             let mut previous = [Vec::new(), Vec::new()];
             for f in 0..=inputs.len() * SUBSTEPS {
@@ -1048,6 +1060,55 @@ fn interrupted_steps_and_contested_entries_preserve_every_joint() {
         });
     }
     for a in mat {
+        assert!(a.worst.is_empty(), "{:#?}", a.worst);
+    }
+}
+
+#[test]
+fn street_combinations_and_mounts_preserve_every_joint() {
+    use game_sim::mobpit::sparring::{DOWN, GRAB, HEAVY, LIGHT, UP, WRESTLE};
+    let cast = Cast::load();
+    let mut mat = [Audit::default(), Audit::default()];
+    let street = || Bout::street(930, None, Default::default(), None);
+    let mut punches = [[WRESTLE, 0]; 48];
+    for i in [0, 4, 15, 27] {
+        punches[i][0] |= LIGHT;
+    }
+    cast.replay_from(&mut mat, "street combination", &punches, street(), |t| {
+        t >= 8.
+    });
+    for (dir, drill, action) in [
+        (UP, "street slam to mount", Action::Slam),
+        (DOWN, "street reap to mount", Action::Reap),
+    ] {
+        let mut b = street();
+        let mut inputs = Vec::new();
+        let mut cue = None;
+        for i in 0..130 {
+            let press = match (i, b.mount_choice()) {
+                (0, _) => GRAB,
+                (3, _) => dir | HEAVY,
+                (_, Some(false)) => GRAB,
+                _ => 0,
+            };
+            let keys = [WRESTLE | press, 0];
+            b.step(keys);
+            inputs.push(keys);
+            if b.feedback.action == action && b.feedback.tick == b.tick {
+                cue = Some(f64::from(b.tick));
+            }
+            if b.players[0].action == Action::Control {
+                break;
+            }
+        }
+        assert_eq!(b.players[0].action, Action::Control);
+        let landing = cue.unwrap();
+        cast.replay_from(&mut mat, drill, &inputs, street(), |t| {
+            (9.0..=22.).contains(&t) || t >= landing - 1.
+        });
+    }
+    for a in mat {
+        assert_eq!(a.joints.len(), 88);
         assert!(a.worst.is_empty(), "{:#?}", a.worst);
     }
 }

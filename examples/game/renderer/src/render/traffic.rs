@@ -1002,41 +1002,37 @@ impl Inner {
             .iter()
             .find(|e| e.mine && e.kind == ActorKind::Player && !e.dead && e.drive == 0)
         {
-            // Only soften a bystander actually between the third-person
-            // camera and one of its subjects. Their shadow, traffic and
-            // interactions remain intact. Never cut away the opponent.
-            if !self.first_person && me.street_target != 0 {
-                if let Some((_, opponent)) = crowd
-                    .iter()
-                    .find(|(_, e)| (e.rx, e.ry, e.walker) == (me.rx, me.ry, me.street_target))
-                {
-                    let eye = self
-                        .gpu
-                        .scene_mut()
-                        .get(self.camera)
-                        .map_err(|e| e.to_string())?
-                        .position;
-                    let point = |r: &Drawn| {
-                        self.world(
-                            f64::from(r.rx) * f64::from(ROOM_SIZE) + f64::from(r.x),
-                            f64::from(r.z),
-                            f64::from(r.ry) * f64::from(ROOM_SIZE) + f64::from(r.y),
-                        )
-                        .to_array()
-                    };
-                    let subjects = [point(me), point(opponent)];
-                    for (_, bystander) in &mut crowd {
-                        if (bystander.rx, bystander.ry, bystander.walker)
-                            != (me.rx, me.ry, me.street_target)
-                            && bystander.fight.is_none()
-                            && !bystander.street_ready
-                        {
-                            bystander.cutaway = crate::traffic::presentation::bystander_cutaway(
-                                eye.to_array(),
-                                subjects,
-                                point(bystander),
-                            );
-                        }
+            // The player stays in the same shot on release. Keep the
+            // sight line clear even as the second subject changes or
+            // drops out, so a walker cannot pop in front of the exit.
+            if !self.first_person {
+                let eye = self
+                    .gpu
+                    .scene_mut()
+                    .get(self.camera)
+                    .map_err(|e| e.to_string())?
+                    .position;
+                let point = |r: &Drawn| {
+                    self.world(
+                        f64::from(r.rx) * f64::from(ROOM_SIZE) + f64::from(r.x),
+                        f64::from(r.z),
+                        f64::from(r.ry) * f64::from(ROOM_SIZE) + f64::from(r.y),
+                    )
+                    .to_array()
+                };
+                let target = |r: &Drawn| {
+                    me.street_target != 0
+                        && (r.rx, r.ry, r.walker) == (me.rx, me.ry, me.street_target)
+                };
+                let opponent = crowd.iter().find(|(_, e)| target(e)).map(|(_, e)| point(e));
+                let subjects = std::iter::once(point(me)).chain(opponent);
+                for (_, bystander) in &mut crowd {
+                    if !target(bystander) && bystander.fight.is_none() && !bystander.street_ready {
+                        bystander.cutaway = crate::traffic::presentation::bystander_cutaway(
+                            eye.to_array(),
+                            subjects.clone(),
+                            point(bystander),
+                        );
                     }
                 }
             }

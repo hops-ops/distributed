@@ -1,0 +1,218 @@
+//! Render the street's last accepted combat history on the display clock.
+//! The owner and spectators share the same stream, including late joins.
+use super::{Bank, Body, Director, Pose, V};
+use game_sim::mobpit::{
+    fight::Playback,
+    sparring::{Action, Bout, HZ, REVERSE_END, WRESTLE},
+};
+
+pub(crate) struct Stream {
+    director: Director,
+    bout: Bout,
+    frame: Playback,
+    time: f64,
+    preview: Option<Box<(Director, Bout)>>,
+    ahead: u16,
+}
+
+// Between packets, continue only the already committed part of the
+// motion. The last sample is the approach to the next cue. Scoring,
+// reversals, mount choices and hit-stop always need confirmation.
+fn lookahead(b: &Bout) -> u16 {
+    if b.hit_stop != 0 || b.winner.is_some() || b.run.is_some() {
+        return 0;
+    }
+    let remaining = if let Some(p) = b.exchange {
+        if (p.action.reversible() && !p.counter && p.age <= REVERSE_END)
+            || matches!(p.action, Action::Clinch | Action::Control)
+        {
+            return 0;
+        }
+        let cue = p.action.impact().unwrap_or(p.action.duration());
+        let end = if p.age < cue {
+            cue
+        } else {
+            // After the actual hit retain a little follow-through.
+            // Let the room decide whether either actor moves on.
+            (cue + 4).min(p.action.duration())
+        };
+        end.saturating_sub(p.age)
+    } else {
+        // Keep a punch moving up to contact. Never predict a hit,
+        // a defensive cancel, the other actor's response or a chain.
+        let [me, other] = b.players;
+        if !matches!(other.action, Action::Ready | Action::Hit | Action::Fold) || me.can_cancel() {
+            return 0;
+        }
+        me.action.contact().unwrap_or(0).saturating_sub(me.age)
+    };
+    // Director already fits a full one-tick segment at each step.
+    remaining.saturating_sub(1)
+}
+
+impl Stream {
+    pub fn new(frame: &Playback) -> Self {
+        Self {
+            director: Director::default(),
+            bout: frame.base.clone(),
+            frame: frame.clone(),
+            time: f64::from(frame.tick()),
+            preview: None,
+            ahead: 0,
+        }
+    }
+
+    pub fn observe(&mut self, frame: Playback, latest: &Bout) {
+        if self.frame.tick() != frame.tick() || self.frame.base.tick != frame.base.tick {
+            self.preview = None;
+        }
+        self.ahead = lookahead(latest);
+        if self.bout.tick < frame.base.tick
+            || self.bout.tick > frame.tick()
+            || self.bout.tick == frame.base.tick && self.bout != frame.base
+        {
+            // An incoming swing can rebase at contact after the player
+            // moved. A late baseline or reconnect takes the same path.
+            self.bout = frame.base.clone();
+            self.director = Director::default();
+            self.preview = None;
+            self.time = f64::from(frame.tick());
+        }
+        self.frame = frame;
+    }
+
+    pub fn draw(
+        &mut self,
+        bank: &Bank,
+        rigs: &[Body<'_>; 2],
+        scales: [V; 2],
+        ms: f64,
+    ) -> ([Pose; 2], f64) {
+        self.director.set_outfits(scales);
+        self.director.confirm_knockout(self.frame.knockout);
+        // Small phase corrections spread jitter over several draws.
+        // Leave enough history for the 10 Hz spectator updates.
+        let end = f64::from(self.frame.tick());
+        let elapsed = ms.clamp(0., 100.) * 0.001;
+        let rate = 1. + (0.22 * (end - self.time - 0.65)).clamp(-0.1, 0.38);
+        self.time = (self.time + elapsed * f64::from(HZ) * rate)
+            .clamp((end - 2.5).max(0.), end + 1. + f64::from(self.ahead));
+        while self.bout.winner.is_none()
+            && self.bout.tick < self.frame.tick()
+            && f64::from(self.bout.tick + 1) <= self.time
+        {
+            let i = (self.bout.tick - self.frame.base.tick) as usize;
+            let inputs = [self.frame.inputs()[i], 0];
+            if self.bout.run.is_some() {
+                self.bout.step(inputs);
+            } else {
+                self.director.step(bank, &mut self.bout, rigs, inputs);
+            }
+        }
+        // A disposable copy owns the extra poses. Never advance
+        // the checkpoint, cues or the confirmed IK/contact history.
+        let (director, bout) = if self.time > end + 1. {
+            let preview = self
+                .preview
+                .get_or_insert_with(|| Box::new((self.director.clone(), self.bout.clone())));
+            let (dir, b) = &mut **preview;
+            while f64::from(b.tick + 1) < self.time {
+                dir.step(bank, b, rigs, [WRESTLE, 0]);
+            }
+            (&*dir, &*b)
+        } else {
+            (&self.director, &self.bout)
+        };
+        let stopped = bout.hit_stop > 0 || bout.winner.is_some() || bout.tick == 0;
+        let alpha = if stopped {
+            0.
+        } else {
+            (self.time - f64::from(bout.tick)).clamp(0., 1.)
+        };
+        let clock = (if bout.hit_stop > 0 {
+            f64::from(bout.feedback.tick)
+        } else {
+            f64::from(bout.tick) + alpha
+        }) / f64::from(HZ);
+        let poses = if let Some(run) = bout.run {
+            let age = f64::from(bout.players[0].age) + alpha;
+            crate::sparring::clothesline::sample(bank, rigs, run, age)
+        } else {
+            director.sample(bank, bout, rigs, alpha)
+        };
+        (poses, clock)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{rig_fixture::player, sparring::tests::rig};
+    use game_sim::mobpit::sparring::{GRAB, HEAVY, UP};
+
+    #[test]
+    fn a_missing_packet_continues_the_lift_but_cannot_create_impact() {
+        let bank =
+            Bank::parse(include_bytes!("../../vesper/motion/sparring/poses.bin").to_vec()).unwrap();
+        let (kael, lyra) = (player("kael"), player("lyra"));
+        let rigs = [rig("kael", &kael), rig("lyra", &lyra)];
+        let mut bout = Bout::street(950, None, Default::default(), None);
+        let mut frame = Playback::new(&bout);
+        let mut stream = Stream::new(&frame);
+        let mut preview = None;
+        for i in 0..95 {
+            frame.record(
+                &mut bout,
+                match i {
+                    0 => GRAB,
+                    3 => UP | HEAVY,
+                    _ => 0,
+                },
+            );
+            let b = &bout;
+            let p = b.exchange.filter(|p| p.action == Action::Slam);
+            if p.is_some_and(|p| p.age <= REVERSE_END) {
+                assert_eq!(lookahead(b), 0);
+            }
+            stream.observe(frame.clone(), b);
+            let mut pose = stream.draw(&bank, &rigs, [V::ONE; 2], 1000. / 30.).0;
+            if p.is_some_and(|p| p.age == 22) {
+                let confirmed = b.clone();
+                // No packets for 40 display frames. At 60 Hz there
+                // should be motion on each of those frames.
+                for _ in 0..40 {
+                    let (next, _) = stream.draw(&bank, &rigs, [V::ONE; 2], 1000. / 60.);
+                    let distance = pose[1].frame.hips.distance(next[1].frame.hips);
+                    assert!(
+                        (1e-6..0.16).contains(&distance),
+                        "frozen or popped: {distance}"
+                    );
+                    pose = next;
+                }
+                assert_eq!(stream.bout, confirmed);
+                preview = stream.preview.as_ref().map(|s| s.1.tick);
+                // Even a complete outage must not present a new hit.
+                for _ in 0..30 {
+                    stream.draw(&bank, &rigs, [V::ONE; 2], 1000. / 30.);
+                }
+                let shown = &stream.preview.as_ref().unwrap().1;
+                assert_eq!(shown.feedback, confirmed.feedback);
+                assert_eq!(shown.players[0].age + 1, Action::Slam.impact().unwrap());
+                assert_eq!(stream.bout, confirmed);
+                // Resume from the authoritative history, even when the
+                // missed span is longer than the replay ring.
+                for _ in 0..29 {
+                    frame.record(&mut bout, 0);
+                }
+                stream.observe(frame.clone(), &bout);
+                assert!(stream.preview.is_none());
+                stream.draw(&bank, &rigs, [V::ONE; 2], 1000. / 60.);
+                assert_eq!(stream.bout, bout);
+                assert!(bout.hit_stop > 0);
+                assert_eq!(lookahead(&bout), 0);
+                break;
+            }
+        }
+        assert!(preview.is_some());
+    }
+}

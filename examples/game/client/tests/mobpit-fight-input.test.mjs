@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { LEFT, RIGHT, UP, DOWN, LIGHT, HEAVY, GRAB, GUARD, EVADE } from '../src/mobpit/sparring/moves.ts';
-import { approachBlocked, approachLimit, attemptDisposition, choosePerson, contactInput, cyclePerson, gripCorrection, pairedOrbitRate, refuseAttempt, runningToward, shoulderAngle, throwHeading } from '../src/mobpit/sparring/street-focus.ts';
+import { approachBlocked, approachLimit, attemptDisposition, choosePerson, contactInput, cyclePerson, entryDistance, gripCorrection, pairedOrbitRate, redirectStrike, refuseAttempt, runningToward, shoulderAngle, throwHeading } from '../src/mobpit/sparring/street-focus.ts';
 import { fightChoice } from '../src/mobpit/sparring/destination.ts';
 import { FieldInput, WRESTLE, MODIFIER } from '../src/mobpit/sparring/field-input.ts';
 
@@ -262,6 +262,29 @@ function person(id, x, y, options = {}) {
 const origin = { x: 0, y: 0 };
 const ahead = { x: 1, y: 0 };
 
+test('turning into a new punch switches only after confirmed contact and a clear change of direction', () => {
+	const hit = (move, lead = null) => ({ lead, action: [move, 'Hit'], event: { kind: 'Landed', who: 0, action: move } });
+	const first = person(7, 1, 0), next = person(2, 0, 1.85);
+	const people = [first, person(9, 0.7, 0.4), next, person(11, 0, 1, { knockdown: 21 })];
+	const turn = (s, keys = LIGHT, x = 0, y = 127) => redirectStrike(s, keys, first.id, people, origin, { x, y });
+	for (const action of ['Jab', 'Cross', 'Hook']) {
+		const s = hit(action);
+		assert.equal(turn(s), next);
+		assert.equal(turn(s, LIGHT, 117, 35), undefined);
+		assert.equal(turn(s, LIGHT, 0, 24), undefined);
+		assert.equal(turn({ ...s, action: ['Hit'] }), undefined);
+		assert.equal(turn({ ...s, event: { ...s.event, who: 1 } }), undefined);
+	}
+	const slam = hit('Slam', 0);
+	assert.equal(turn(slam, HEAVY), next);
+	assert.equal(turn(slam, GRAB), undefined);
+	assert.equal(turn({ ...slam, mount: true }), undefined);
+	assert.equal(turn({ ...slam, event: { ...slam.event, kind: 'Gripped' } }), undefined);
+	for (const move of ['Clinch', 'Ground', 'Control', 'Knee']) assert.equal(turn(hit(move, 0)), undefined);
+	next.available = false;
+	assert.equal(turn(slam), undefined);
+});
+
 test('a look toward the crowd and a directed attack choose real, available pedestrians', () => {
 	const side = person(1, 0, 1), front = person(2, 3, 0), rear = person(3, -2, 0, { visible: false });
 	const crowd = [person(4, 0.1, 0, { available: false }), side, front, rear];
@@ -363,11 +386,39 @@ test('a running strike needs prior speed, a nearby target and continued forward 
 	}
 });
 
+test('an approach closes the gap on a departing walker and stays cancellable by a dodge', () => {
+	const a = { keys: LIGHT, running: false };
+	for (const [vx, expected] of [[-2, .95], [0, .95], [1.2, .83], [4.3, .8]]) {
+		assert.equal(entryDistance(a, person(1, 1, 0, { vx, vy: -3 }), ahead, false), expected);
+	}
+	assert.equal(entryDistance({ ...a, running: true }, person(1, 1, 0), ahead, false), 1.48);
+	const input = new FieldInput();
+	tap(input, 'KeyL');
+	assert.ok(!input.evading);
+	padTap(input, [4]);
+	assert.ok(input.evading);
+	input.discardActions();
+	assert.ok(!input.evading);
+	assert.equal(input.read(false, false), WRESTLE);
+});
+
+test('a pause between approach samples is not time spent walking into a wall', () => {
+	const a = { id: 12, keys: LIGHT, running: false, until: 2400 };
+	assert.equal(approachBlocked(a, origin, 0), false);
+	assert.equal(approachBlocked(a, { x: 0.23, y: 0 }, 97), false);
+	// We saw no new movement commands during the one-second frame gap.
+	assert.equal(approachBlocked(a, { x: 0.26, y: 0 }, 1156), false);
+	assert.equal(approachBlocked(a, { x: 0.32, y: 0 }, 1189), false);
+	assert.equal(approachBlocked(a, { x: 0.46, y: 0 }, 1222), false);
+});
+
 test('a car blocking the approach returns control even when the walker is still moving', () => {
 	const a = {id: 12, keys: GRAB, running: false, until: 2400};
 	assert.equal(approachBlocked(a, origin, 0), false);
 	assert.equal(approachBlocked(a, { x: 0.21, y: 0.1 }, 360), false);
-	assert.equal(approachBlocked(a, { x: 0.22, y: 0.08 }, 700), false);
+	for (let t = 400; t <= 800; t += 40) {
+		assert.equal(approachBlocked(a, { x: 0.22, y: 0.08 }, t), false);
+	}
 	assert.equal(approachBlocked(a, { x: 0.20, y: 0.07 }, 840), true);
 	// A distance correction can start a fresh approach.
 	const retry = refuseAttempt(2, { ...a, sent: 860 }, 875, { discardActions() { assert.fail(); } });
@@ -475,4 +526,57 @@ test('releasing a guard during a mobile windup sends one explicit neutral play f
 	assert.equal(contactInput(windup, undefined, 0, released, undefined), 'walk');
 	assert.equal(contactInput({ ...windup, action: 18 }, undefined, 0, released, 17), 'walk');
 	assert.equal(contactInput({ ...windup, mobile: false }, undefined, 0, released, undefined), 'play');
+});
+
+test('a distance retry keeps one directional follow-up if the new reply beats the next sample', () => {
+	const input = new FieldInput();
+	tap(input, 'KeyL');
+	const attempt = { id: 8, keys: input.read(false, false), running: false, until: 1300, sent: 100, opener: 72 };
+	input.keyDown('KeyW');
+	tap(input, 'KeyK');
+	input.keyUp('KeyW');
+	attempt.queued = { keys: input.followUp(true), yaw: 0.3 };
+	const retry = refuseAttempt(2, attempt, 140, input);
+	assert.ok(retry && !retry.opener && !retry.queued);
+	assert.equal(input.read(false, true), WRESTLE);
+	assert.equal(input.read(false, true), WRESTLE | UP | HEAVY);
+	assert.equal(input.read(false, true), WRESTLE);
+	tap(input, 'KeyJ');
+	assert.equal(input.read(false, false), WRESTLE | LIGHT);
+	input.keyDown('ShiftLeft');
+	tap(input, 'KeyK');
+	assert.equal(input.followUp(false), WRESTLE | MODIFIER | HEAVY);
+});
+
+test('an unconfirmed entry forwards a fresh throw or combo but preserves defense', () => {
+	const input = new FieldInput();
+	padTap(input, [1]);
+	padTap(input, [0], 0, -1);
+	assert.equal(input.read(false, false), WRESTLE | GRAB);
+	assert.equal(input.followUp(true), WRESTLE | UP | HEAVY);
+	assert.equal(input.followUp(true), 0);
+	tap(input, 'KeyJ');
+	tap(input, 'KeyJ');
+	assert.equal(input.read(false, false), WRESTLE | LIGHT);
+	assert.equal(input.followUp(false), 0); // The release frame.
+	assert.equal(input.followUp(false), WRESTLE | LIGHT);
+	tap(input, 'KeyU');
+	assert.equal(input.followUp(false), 0);
+	assert.equal(input.read(false, false), WRESTLE | GUARD);
+});
+
+test('a continued stride clears a grounded opponent on either side', () => {
+	for (const y of [0, -0.15, 0.15]) {
+		const me = { ...origin };
+		const down = person(7, 1.25, y, { knockdown: 18 });
+		for (let i = 0; i < 20; i++) {
+			const { mx, my } = approachLimit(me, [down], 0, 127, 0);
+			assert.ok(Math.abs(Math.hypot(mx, my) - 127) < 1);
+			me.x += mx / 127 / 6;
+			me.y += my / 127 / 6;
+			assert.ok(Math.hypot(down.x - me.x, down.y - me.y) > 0.75);
+		}
+		assert.ok(me.x > down.x + 1);
+		if (y) assert.ok(me.y * y < 0);
+	}
 });

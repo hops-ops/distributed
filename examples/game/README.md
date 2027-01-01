@@ -171,9 +171,21 @@ walking, cars keep moving, and the camera stays under your control.
 For a first throw, tap **L**, then hold **W** and tap **K**. You can
 queue that choice while closing the distance. Tap **L** as the slam
 lands to mount, then **J** to punch. On an Xbox controller the same
-sequence is **B**, **↑ + A**, **B**, **X**. Tap **Tab** again and
-walk away. Someone you've hit can pursue you even if you focus on
-another person. You can move out of a punch or grab during its windup.
+sequence is **B**, **↑ + A**, **B**, **X**.
+
+To leave after a throw, hold a direction as they land. Your character
+steps out of the follow-through and releases focus on the fallen person.
+From top control, move to push off and get to your feet. Stay still to
+keep the mount option after a slam or reap. Someone you've hit can
+pursue you once they're back up, even if you focus on another person.
+During a pedestrian's windup you can sidestep their punch or grab.
+
+With focus off, turn toward another person within 2.5 m as your punch
+or standing throw lands and tap **J** or **K**. A straight punch series
+stays on the same person. Tap **Tab** to keep attacking a specific person.
+Tap **E** or **LB** to dodge out of a reach or let go before the throw.
+After a combo, watch for the pedestrian to cover up. Grab through
+their guard or take a step back to let them swing and miss.
 
 For two people in reach, grab the first and tap **]** during the grip.
 The **Next** arrow marks your new focus. Tap **L** again to whip the person
@@ -193,6 +205,7 @@ hold **LT** and flick the right stick to switch, then press **B**, **X**.
 | Double-leg or outer reap from a grip | S + J or S + K | ↓ + X or ↓ + A |
 | Turn a hip toss to the left or right | A + J or D + J | ← + X or → + X |
 | Reap left or slam right | A + K or D + K | ← + A or → + A |
+| Cancel your reach or let go of a grip | E | LB |
 | Irish whip from a grip | Tap L again, optionally with a direction | Tap B again, optionally with a direction |
 | Takedown from a grip | Shift + J or Shift + K | RT + X or RT + A |
 | Mount after a body slam or outer reap | Tap L on landing | Tap B on landing |
@@ -200,10 +213,12 @@ hold **LT** and flick the right stick to switch, then press **B**, **X**.
 | Break their grip or bridge from below | L when prompted | B when prompted |
 | Reverse, dodge | Tap U, hold U or press E to dodge | Tap Y, hold Y or press LB to dodge |
 
-Tap **J** for each link of a jab, cross and hook. Feint a heavy early
-with **U** or **E**. Time a reversal to the incoming strike. The prompts
-change during grips, throws and ground control. The move buttons also
-accept touch. Repeated throws become easier for a pedestrian to reverse.
+Tap **J** for each link of a jab, cross and hook. You can queue
+the next strike during the windup or at impact. Each strike needs
+a fresh tap. Feint a heavy early with **U** or **E**. Time a reversal
+to the incoming strike. The prompts change during grips, throws and
+ground control. The move buttons also accept touch. Repeated throws
+become easier for a pedestrian to reverse.
 
 **No room to throw** means a wall, vehicle or another player blocks
 the lift or landing. If the grip is still safe, you have the rest of

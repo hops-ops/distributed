@@ -793,7 +793,12 @@ impl Avatar {
         let fighting = (entity.fight.is_some() && !entity.street_free)
             || entity.stumble > 0
             || entity.knockdown > 0;
-        let switching = fighting != self.street.active;
+        // A standing throw releases the other skeleton onto its own
+        // grounded track. Blend from the actual landing, even though
+        // both sides of that transition are still combat poses. Running
+        // hits already share the exact same fall on either side.
+        let landing = entity.knockdown > 0 && self.street.time == 0. && self.street.active;
+        let switching = fighting != self.street.active || landing;
         if switching {
             let from = self
                 .outfit

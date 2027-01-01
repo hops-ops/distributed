@@ -9,6 +9,7 @@ const HALF: usize = 4;
 const STEPS: usize = 2 * HALF;
 const DT: f64 = 1. / STEPS as f64;
 
+#[derive(Clone)]
 pub(super) struct Trajectory([Pair; STEPS + 1]);
 
 impl Trajectory {

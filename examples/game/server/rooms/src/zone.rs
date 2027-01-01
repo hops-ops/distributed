@@ -2312,17 +2312,28 @@ impl MobPit {
                 // exactly as on the predicting client, never from client time.
                 p.hands.advance(1);
                 let client_tick = input.client_tick;
+                let seq = input.seq;
                 let input = input.input;
                 if let Some(cmd) = input.fight() {
                     // Sample velocity before stripping the exclusive frame.
                     // A batch may contain several idle frames after the press.
                     self.fights
-                        .request(*id, cmd, tick, [p.state.vx, p.state.vy]);
+                        .request(*id, cmd, seq, tick, [p.state.vx, p.state.vy]);
                 }
-                // A confirmed pair uses its own movement clock. Consume the
-                // ordinary pacer credits even while both actors are planted.
+                // Spend the very first ordinary movement frame on the
+                // motor once the attacker's follow-through can be cut.
                 if self.fights.planted(*id) {
-                    continue;
+                    let world = input.controls();
+                    if world.mx != 0
+                        || world.my != 0
+                        || world.buttons & (PitInput::DASH | PitInput::JUMP | PitInput::INTERACT)
+                            != 0
+                    {
+                        self.fights.resume(*id, tick);
+                    }
+                    if self.fights.planted(*id) {
+                        continue;
+                    }
                 }
                 if let Some(part) = input.fitting() {
                     p.wardrobe.fit(ctx, *id, part);

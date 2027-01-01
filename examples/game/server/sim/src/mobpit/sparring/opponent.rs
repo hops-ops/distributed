@@ -17,6 +17,14 @@ pub(super) struct Opponent {
 }
 
 impl Opponent {
+    // Cover after feeling a combination. Start holding during the flinch
+    // so this is an ordinary block when the head comes back up, never
+    // an instant parry of the next input. A grab still beats this guard.
+    pub(super) fn cover_up(&mut self) {
+        self.held = GUARD;
+        self.active = 23;
+    }
+
     pub(super) fn command(
         &mut self,
         mode: Mode,
@@ -75,9 +83,6 @@ impl Opponent {
             }
             return 0;
         }
-        if self.street {
-            return 0;
-        }
         let [them, me] = players;
         if me.action == Action::Rise {
             return 0;
@@ -85,6 +90,9 @@ impl Opponent {
         if self.active > 0 {
             self.active -= 1;
             return self.held;
+        }
+        if self.street {
+            return 0;
         }
         let gap = (them.x - me.x).abs();
         let far = gap > if armed { 1180 } else { 1060 };

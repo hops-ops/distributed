@@ -1076,3 +1076,155 @@ fn field_heavies_can_feint_but_a_committed_attack_cannot() {
         assert_eq!(b.feedback.points > 0, age >= 5);
     }
 }
+
+#[test]
+fn street_chains_accept_one_fresh_press_before_during_or_after_impact() {
+    for second in [None, Some(2), Some(7), Some(8), Some(10), Some(13)] {
+        let mut b = Bout::street(950, None, Default::default(), None);
+        let mut hits = Vec::new();
+        for tick in 0..48 {
+            let pressed = tick == 0 || second == Some(tick);
+            let previous = b.feedback.serial;
+            b.step([WRESTLE | if pressed { LIGHT } else { 0 }, 0]);
+            if b.feedback.serial != previous {
+                hits.push((b.feedback.action, tick));
+                assert!(!b.street_can_move());
+            }
+        }
+        assert_eq!(hits[0], (Action::Jab, 7));
+        if second.is_some() {
+            assert_eq!(hits.len(), 2);
+            assert_eq!(hits[1].0, Action::Cross);
+            assert!(hits[1].1 <= 21);
+        } else {
+            assert_eq!(hits.len(), 1);
+        }
+    }
+}
+
+#[test]
+fn a_pedestrian_covers_after_a_combination_but_can_still_be_grabbed() {
+    for (follow, result) in [
+        (LIGHT, ResultKind::Blocked),
+        (GRAB, ResultKind::Gripped),
+        (0, ResultKind::Landed),
+    ] {
+        let mut b = Bout::street(930, None, Default::default(), None);
+        let mut hits = Vec::new();
+        let mut free = false;
+        let mut cover = false;
+        for i in 0..75 {
+            let keys = match i {
+                0 | 4 | 15 => LIGHT,
+                27 => follow,
+                _ => 0,
+            };
+            b.step([WRESTLE | keys, 0]);
+            if b.feedback.tick == b.tick {
+                hits.push(b.feedback.kind);
+            }
+            cover |= b.players[1].action == Action::Cover;
+            free |= b.street_can_move() && b.players[1].action == Action::Cover;
+            assert_eq!(b.players[1].parry, 0);
+            if hits.len() == 4 {
+                break;
+            }
+        }
+        assert_eq!(hits[..3], [ResultKind::Landed; 3]);
+        assert_eq!(hits.len(), if follow == 0 { 3 } else { 4 });
+        assert_eq!(hits.last(), Some(&result));
+        assert!(cover);
+        if follow == 0 {
+            assert!(free);
+            assert_eq!(b.players[1].action, Action::Ready);
+        }
+    }
+}
+
+#[test]
+fn a_street_mount_follows_the_actual_landing_without_standing_up_or_jumping_roots() {
+    for (key, action) in [(UP, Action::Slam), (DOWN, Action::Reap)] {
+        for delay in [0, 6, 13] {
+            let mut b = Bout::street(930, None, Default::default(), None);
+            let mut down = None;
+            let mut entry = None;
+            for i in 0..135 {
+                let before = b.room_positions();
+                let keys = match i {
+                    0 => GRAB,
+                    3 => key | HEAVY,
+                    _ if down == Some(i - delay) => GRAB,
+                    _ => 0,
+                };
+                b.step([WRESTLE | keys, 0]);
+                if b.feedback.action == action && b.feedback.tick == b.tick {
+                    down = Some(i + 1);
+                }
+                if b.players[0].action == Action::Mount {
+                    let tick = *entry.get_or_insert(i);
+                    if i == tick {
+                        let at = b.room_positions();
+                        assert!((0..2).all(|j| (at[j] - before[j]).abs() < 60));
+                        let earliest = if action == Action::Reap { 19 } else { 7 };
+                        assert_eq!(tick - down.unwrap(), delay.max(earliest));
+                    }
+                    let age = action.impact().unwrap() + (tick - down.unwrap() + 1 - 2) as u16;
+                    assert_eq!(b.landing_age(), age);
+                }
+                if b.players[0].action == Action::Control {
+                    break;
+                }
+            }
+            assert!(entry.is_some());
+            assert_eq!(b.players[0].action, Action::Control);
+        }
+    }
+}
+
+#[test]
+fn dodge_can_cancel_our_own_reach_or_release_the_grip_before_the_throw() {
+    for (tick, expected) in [
+        (5, Action::Slip),
+        (11, Action::Break),
+        (15, Action::Break),
+        (20, Action::Slam),
+    ] {
+        let mut b = Bout::street(930, None, Default::default(), None);
+        for i in 0..=tick {
+            let keys = if i == 0 {
+                GRAB
+            } else if i == tick {
+                EVADE
+            } else if i == 3 {
+                UP | HEAVY
+            } else {
+                0
+            };
+            b.step([WRESTLE | keys, 0]);
+        }
+        assert_eq!(b.players[0].action, expected);
+        wait(&mut b, 7);
+        assert_eq!(b.street_can_move(), expected != Action::Slam);
+        assert_eq!(b.feedback.points, 0);
+    }
+}
+
+#[test]
+fn a_street_defender_cannot_walk_out_of_a_throw_or_their_own_rise() {
+    let mut b = Bout::street(950, Some(Action::Reach), Default::default(), None);
+    let mut thrown = false;
+    let mut rising = false;
+    for _ in 0..170 {
+        b.step([WRESTLE | DOWN, 0]);
+        if b.exchange.is_some() || b.players[0].action == Action::Rise {
+            thrown |= b.exchange.is_some_and(|p| p.action.ends_grounded());
+            rising |= b.players[0].action == Action::Rise;
+            assert!(!b.street_can_move());
+        }
+        if rising && b.players[0].action == Action::Ready {
+            assert!(b.street_can_move());
+            break;
+        }
+    }
+    assert!(thrown && rising);
+}

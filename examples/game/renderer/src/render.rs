@@ -2782,6 +2782,7 @@ struct Body {
     appearance: Option<Appearance>,
     seen: bool,
     hp_shown: f64,
+    cutaway: f32,
     motion: crate::pose::Motion,
     lod_level: Option<usize>,
     /// A guardian that fell apart: its stones are in its room now.
@@ -4295,6 +4296,7 @@ impl Inner {
                     seen: true,
                     motion: crate::pose::Motion::new(&entity.k, entity.hp as f32),
                     hp_shown: entity.hp / 100.0,
+                    cutaway: 0.,
                     lod_level: (creature && (detailed || entity.tier >= 3)).then_some(0),
                     fell: false,
                     down_in_fight: false,
@@ -4521,7 +4523,10 @@ impl Inner {
                 pose[3][3] = if creature {
                     -2. * mob_radius(entity.tier) as f32
                 } else {
-                    -1. - entity.cutaway
+                    // Release a foreground silhouette over several frames
+                    // when the lock changes or the camera turns quickly.
+                    body.cutaway = entity.cutaway.max(body.cutaway - dt_ms as f32 * 0.006);
+                    -1. - body.cutaway
                 };
             }
             if detailed && creature {

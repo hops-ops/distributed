@@ -7,7 +7,7 @@ import { bank } from './assets.ts';
 import { FieldInput, MODIFIER } from './field-input.ts';
 import { fieldHud, type Device } from './field-hud.ts';
 import { DOWN, EVADE, GRAB, GUARD, HEAVY, LEFT, LIGHT, RIGHT, UP, type Status } from './moves.ts';
-import { angle, approachBlocked, approachLimit, attemptDisposition, choosePerson, contactInput, cyclePerson, gripCorrection, pairedOrbitRate, refuseAttempt, runningToward, shoulderAngle, throwHeading, type Attempt, type Pedestrian, type Point } from './street-focus.ts';
+import { angle, approachBlocked, approachLimit, attemptDisposition, choosePerson, contactInput, cyclePerson, entryDistance, gripCorrection, landedThrow, pairedOrbitRate, redirectStrike, refuseAttempt, runningToward, shoulderAngle, throwHeading, type Attempt, type Pedestrian, type Point } from './street-focus.ts';
 
 export interface FightRenderer {
 	setFightMotions(data: Uint8Array): void;
@@ -30,6 +30,7 @@ type Options = {
 	view(): FightRenderer;
 	sound: HabitatSound;
 	pulse(heavy: boolean): void;
+	onPress(): void;
 };
 type Contact = { row: FightFields; state: Status };
 
@@ -55,6 +56,10 @@ export function streetFights(options: Options) {
 	let me: Drawn | undefined, people: Pedestrian[] = [], zone = '';
 	let contact: Contact | undefined, attempt: Attempt | undefined, guardAction: number | undefined;
 	let tightGrip: number | undefined;
+	// An attack on a selected second person belongs to that person, even
+	// if the first impact is still finishing when the press arrives.
+	let follow: { keys: number; id: number; lock: number; until: number } | undefined;
+	let leaving: number | undefined;
 	let locked = 0, near: Pedestrian | undefined, threat: Pedestrian | undefined;
 	let device: Device = 'keys', intro = options.start;
 	let ltDown = false, previousPad = 0, stickReady = false, cycled = false;
@@ -69,7 +74,7 @@ export function streetFights(options: Options) {
 	}
 	function movement(body: Point) {
 		const target = selected();
-		if (me && target && !options.blocked()) return { x: target.x - body.x, y: target.y - body.y };
+		if (me && target && !target.knockdown && !target.stumble && !options.blocked()) return { x: target.x - body.x, y: target.y - body.y };
 	}
 	const busy = () => !!contact || !!attempt;
 	const active = () => !!me && !!(near || locked || busy() || threat ||
@@ -77,7 +82,9 @@ export function streetFights(options: Options) {
 	const selected = () => people.find(p => p.id === locked);
 	const forward = () => ({ x: options.view().forwardX(), y: options.view().forwardY() });
 	const hud = fieldHud(signal, (bits, pointer) => {
-		if (!bits || !options.blocked()) input.touch(bits, pointer);
+		if (bits && options.blocked()) return;
+		input.touch(bits, pointer);
+		if (bits & ACTIONS) options.onPress();
 	}, focus, () => cycle(1));
 
 	// Use exactly one confirmed contact, independent of drawing frequency.
@@ -181,6 +188,7 @@ export function streetFights(options: Options) {
 			return;
 		}
 		if (!me || !active()) return;
+		let pressed = false;
 		if (key === 'Tab' && !e.shiftKey && (e.target === document.body || e.target instanceof HTMLCanvasElement)) {
 			if (!e.repeat) focus();
 		} else if (key === 'BracketLeft' || key === 'BracketRight') {
@@ -189,19 +197,24 @@ export function streetFights(options: Options) {
 			locked = 0;
 			abandon();
 		} else if (key === 'Space' && !(e.target instanceof HTMLButtonElement) && (busy() || locked)) {
-			if (!e.repeat) input.touch(LIGHT);
+			if (!e.repeat) {
+				input.touch(LIGHT);
+				pressed = true;
+			}
 		} else if (['KeyJ', 'KeyK', 'KeyL'].includes(key) ||
 			((locked || busy() || threat) && (key === 'KeyU' || key === 'KeyE'))) {
-			if (!e.repeat) input.keyDown(key);
+			if (!e.repeat) pressed = input.keyDown(key);
 		} else return;
 		e.preventDefault();
 		e.stopImmediatePropagation();
 		device = 'keys';
+		if (pressed) options.onPress();
 	}, { capture: true, signal });
 	window.addEventListener('keyup', e => input.keyUp(e.code), { capture: true, signal });
 
 	function suspend() {
 		input.clear();
+		follow = undefined;
 		ltDown = false;
 		stickReady = false;
 		if (!attempt?.sent) attempt = undefined;
@@ -254,30 +267,61 @@ export function streetFights(options: Options) {
 	function sample(s: Sample): Sample {
 		if (!active() || options.blocked() || device === 'keys') return s;
 		return { ...s, action: false, fire: false, guard: false, alt: false,
-			interact: !ownsY() && s.interact, jump: !busy() && s.jump };
+			interact: !ownsY() && s.interact, jump: (!busy() || !!contact?.state.canMove) && s.jump };
+	}
+
+	// Tie a fast second press to the exact accepted input sequence,
+	// even before the room has told us the new action id.
+	function sent(frame: PitInput, seq: number | undefined) {
+		if (!attempt || frame.shot === 0 || !frame.delayMs) return;
+		if (frame.mx === 0 && frame.delayMs === attempt.id && attempt.keys & STRIKE) {
+			if (seq === undefined) attempt.sent = undefined;
+			else attempt.opener = seq % 65535 + 1;
+		} else if (frame.mx === 3 && seq !== undefined) attempt.opener = undefined;
 	}
 
 	function command(raw: PitInput, body: Point & { vx: number; vy: number }): PitInput | undefined {
 		if (!me || zone !== pit.room()) return;
 		const blocked = options.blocked();
-		const target = selected();
+		const moving = Math.hypot(raw.mx, raw.my) > 20;
+		const stepping = moving || !!(raw.buttons & (BUTTON.jump | BUTTON.interact));
+		let target = selected();
+		// Keep deliberate focus while watching a fall. Once we leave, the
+		// camera and stick belong to the street again, even after a side swap.
+		const landing = contact?.state.canMove && landedThrow(contact.state) ? contact.row.rival : undefined;
+		if (stepping && (target?.knockdown || target?.stumble || landing === locked)) {
+			locked = 0;
+			target = undefined;
+		}
 		const aim = (p: Pedestrian) => Math.atan2(p.y - body.y, p.x - body.x);
 		const walk = () => {
 			if (blocked || raw.buttons & (BUTTON.jump | BUTTON.interact)) return raw;
-			const { mx, my } = approachLimit(body, people, locked, raw.mx, raw.my);
+			const { mx, my } = approachLimit(body, people, locked, raw.mx, raw.my, landing);
 			if (target) return { ...raw, mx, my, buttons: raw.buttons | BUTTON.aim, yaw: aim(target) };
 			return raw.mx === mx && raw.my === my ? raw : { ...raw, mx, my };
 		};
 		const now = performance.now();
 		if (attempt && now > attempt.until) abandon();
+		if (follow && (follow.lock !== locked || now > follow.until || blocked)) follow = undefined;
 		let directed: number | undefined;
-		if (contact) {
+		if (contact && leaving !== contact.row.action) {
 			const s = contact.state;
 			const grip = s.lead !== null || s.action[0] === 'Reach';
 			const until = (s.cue[1] ?? -Infinity) - s.age[1];
 			const reversing = !s.hitStop && s.parryReady[0] && (s.action[0] === 'Ready' || s.canCancel[0]) &&
 				until > 0 && until <= s.reversalTicks && s.gap <= s.reach[1];
-			const keys = blocked || attempt ? 0 : input.read(false, grip, reversing);
+			let keys = blocked || attempt ? 0 : input.read(false, grip, reversing);
+			const changing = locked && locked !== contact.row.rival;
+			const choosing = grip && (s.action[0] === 'Reach' || s.action[0] === 'Clinch' ||
+				s.action[0] === 'Control' || s.action[0] === 'Mount' || s.mount != null && !!(keys & GRAB));
+			if (!contact.row.mobile && !choosing && keys & STRIKE) {
+				const next = changing ? locked : !locked && moving ?
+					redirectStrike(s, keys, contact.row.rival, people, me, { x: raw.mx, y: raw.my })?.id : undefined;
+				if (next) {
+					follow = { keys, id: next, lock: locked, until: now + 360 };
+					keys = 0;
+				}
+			}
 			const mode = contactInput(contact.row, attempt, locked, keys, guardAction);
 			if (mode === 'approach') {
 				// An unsent approach can continue even if its own target
@@ -285,7 +329,16 @@ export function streetFights(options: Options) {
 				directed = keys;
 			} else if (mode === 'walk') {
 				return walk();
+			} else if (s.canMove && follow) {
+				leaving = contact.row.action;
+			} else if (s.canMove && stepping && !(keys & ACTIONS)) {
+				leaving = contact.row.action;
+				return walk();
 			} else {
+				// The touch movement stick supplies world axes separately
+				// from the wrestling buttons. On top, it also means get up.
+				if (moving && !(keys & ACTIONS) && s.lead === 0 &&
+					['Double', 'Control', 'Ground'].includes(s.action[0])) keys |= UP;
 				guardAction = keys & GUARD ? contact.row.action : undefined;
 				return fightCommand(true, contact.row.action, keys, throwHeading(keys, forward()));
 			}
@@ -295,17 +348,19 @@ export function streetFights(options: Options) {
 			return;
 		}
 		if (!attempt) {
-			const keys = directed ?? input.read(false, false);
+			const queued = follow;
+			const keys = queued?.keys ?? directed ?? input.read(false, false);
+			follow = undefined;
 			if (keys & ACTIONS) {
-				const moving = Math.hypot(raw.mx, raw.my) > 20;
 				const toward = moving ? { x: raw.mx, y: raw.my } : forward();
 				const reach = keys & GRAB ? 3.5 : 2.5;
-				const person = keys & STRIKE
-					? target ?? choosePerson(people, body, toward, reach, true)
-					: threat;
-				if ((person?.stumble || person?.knockdown) && keys & STRIKE) {
-					hud.message('Wait for them to get up or switch focus.');
-				} else if (person && person.available && person.distance <= (keys & STRIKE ? target ? PURSUIT : reach : 1.28)) {
+				if (keys & STRIKE && (target?.stumble || target?.knockdown)) {
+					locked = 0;
+					target = undefined;
+				}
+				const person = queued ? people.find(p => p.id === queued.id && !p.stumble && !p.knockdown)
+					: keys & STRIKE ? target ?? choosePerson(people, body, toward, reach, true) : threat;
+				if (person && person.available && person.distance <= (keys & STRIKE ? target ? PURSUIT : reach : 1.28)) {
 					if (!target) shoulder = shoulderSide(person, me);
 					const running = !target && (keys & (STRIKE | MODIFIER)) === LIGHT && runningToward(body, person, toward);
 					attempt = { id: person.id, keys, running, until: now + 2400 };
@@ -321,7 +376,25 @@ export function streetFights(options: Options) {
 			// approach. A fast grab and throw is two distinct presses.
 			const p = people.find(p => p.id === attempt?.id);
 			const idle = { ...raw, mx: 0, my: 0, buttons: raw.buttons & BUTTON.explore };
-			if (attempt.sent !== undefined) return idle;
+			if (attempt.sent !== undefined) {
+				if (attempt.opener && !blocked) {
+					if (!attempt.queued) {
+						const keys = input.followUp(!!(attempt.keys & GRAB) && !(attempt.keys & MODIFIER));
+						if (keys) attempt.queued = { keys, yaw: throwHeading(keys, forward()) };
+					}
+					if (attempt.queued) {
+						const { keys, yaw } = attempt.queued;
+						return { ...fightCommand(true, attempt.opener, keys, yaw), mx: 3 };
+					}
+				}
+				// A slow acknowledgement must not pin the player in place.
+				// The room will still reject movement during committed contact.
+				return stepping && now - attempt.sent > 150 ? walk() : idle;
+			}
+			if (input.evading) {
+				abandon();
+				return { ...raw, buttons: raw.buttons | BUTTON.dash | BUTTON.aim };
+			}
 			if (!p?.available || p.stumble || p.knockdown || p.distance > (attempt.retried ? 2.65 : PURSUIT + 0.4) ||
 				raw.buttons & (BUTTON.jump | BUTTON.interact)) {
 				abandon();
@@ -333,8 +406,7 @@ export function streetFights(options: Options) {
 				return;
 			}
 			const gap = Math.hypot(body.x - p.x, body.y - p.y);
-			const range = attempt.running ? 1.48 : attempt.retried ? 0.87 :
-				attempt.keys & GRAB ? (attempt.keys & MODIFIER ? 1.2 : 1.01) : 0.95;
+			const range = entryDistance(attempt, p, { x: dx, y: dy }, !!(attempt.keys & MODIFIER));
 			if (gap > range && attempt.keys & STRIKE) {
 				if (approachBlocked(attempt, body, now)) {
 					abandon();
@@ -349,8 +421,8 @@ export function streetFights(options: Options) {
 			attempt.until = now + 1300;
 			return fightCommand(false, p.id, attempt.keys, yaw, attempt.running);
 		}
-		const moving = walk();
-		if (moving !== raw) return moving;
+		const result = walk();
+		if (result !== raw) return result;
 	}
 
 	function renderContact(row: FightFields, block: string, drawn: Drawn[], view: FightRenderer, seen: Set<string>) {
@@ -370,7 +442,7 @@ export function streetFights(options: Options) {
 		const dx = row.x - owner.x, dy = row.y - owner.y;
 		const gap = Math.hypot(dx, dy);
 		resident.street_ready = !row.running && !row.stumble && !row.knockdown && gap < 3.8 && row.hp > 0;
-		if (gap < 3.4 && row.hp && !owner.swing && !owner.shot && !owner.arms &&
+		if (gap < 3.4 && row.hp && !row.stumble && !row.knockdown && !owner.swing && !owner.shot && !owner.arms &&
 			(dx * Math.cos(owner.face) + dy * Math.sin(owner.face)) > 0.12 * gap) owner.street_ready = true;
 		if (!row.action || installed !== view || !row.playback.length) return;
 		const key = block + '/' + row.action;
@@ -385,11 +457,12 @@ export function streetFights(options: Options) {
 		// Two real roots in city space. Leave prediction and the ordinary
 		// player history alone, including when someone else is watching.
 		const fight = { key, side: 0 as const, yaw: row.yaw };
-		drawn[index] = row.mobile ? { ...owner, street_free: true, fight }
+		const stepped = owner.mine && block === zone && leaving === row.action && current.state.canMove;
+		drawn[index] = row.mobile || stepped ? { ...owner, street_free: true, fight }
 			: { ...owner, fight, x: row.px, y: row.py, z: row.pz,
 			swing: 0, vx: 0, vy: 0, combo: 0, shot: 0, defense: 0, dash: 0, arms: 0, held: false };
 		resident.fight = { key, side: 1, yaw: row.yaw };
-		if (owner.mine && block === zone) return current;
+		if (owner.mine && block === zone && !stepped) return current;
 	}
 
 	function update(drawn: Drawn[], local: Drawn | undefined, other: Map<string, FightFields[]>, now: number, dt: number) {
@@ -398,7 +471,7 @@ export function streetFights(options: Options) {
 			suspend();
 			locked = 0;
 			cache.clear();
-			attempt = contact = guardAction = undefined;
+			attempt = contact = guardAction = leaving = undefined;
 			zone = here;
 		}
 		const view = options.view();
@@ -420,6 +493,7 @@ export function streetFights(options: Options) {
 			if (disposition === 'accepted') attempt = undefined;
 			else if (disposition === 'abandon') abandon();
 		}
+		if (leaving && (!rows.some(r => r.action === leaving) || own)) leaving = undefined;
 		if (contact?.row.action !== own?.row.action) guardAction = undefined;
 		contact = own;
 		if (tightGrip !== own?.row.action || own?.state.action[0] !== 'Clinch') tightGrip = undefined;
@@ -429,7 +503,7 @@ export function streetFights(options: Options) {
 		if (!me || me.drive || me.dead || me.airborne || pit.arrival.snapshot()?.status !== 'playable') {
 			locked = 0;
 			if (me) input.clear();
-			me = attempt = undefined;
+			me = attempt = follow = undefined;
 			hud.close();
 			return local;
 		}
@@ -467,11 +541,14 @@ export function streetFights(options: Options) {
 		const lock = selected();
 		if (!lock?.available || lock.distance > 10) locked = 0;
 		const target = selected();
-		const follow = target ?? (!attempt?.running && people.find(p => p.id === attempt?.id));
-		const tracking = follow && (!own || own.row.mobile) ? follow : undefined;
+		const facing = target ?? (!attempt?.running && people.find(p => p.id === attempt?.id));
+		const tracking = facing && !facing.knockdown && !facing.stumble && (!own || own.row.mobile) ? facing : undefined;
 		if (tracking) {
 			me.street_facing = true;
-			if (tracking.hostile && tracking.distance < 3.4 && !me.swing && !me.shot && !me.arms) me.street_ready = true;
+			// Bring up the hands on the way in, including the round trip
+			// for the opener. Only the room can put anyone in a grip.
+			const closing = attempt?.id === tracking.id && tracking.distance < 2.4;
+			if ((closing || tracking.hostile && tracking.distance < 3.4) && !me.swing && !me.shot && !me.arms) me.street_ready = true;
 			me.face = Math.atan2(tracking.y - me.y, tracking.x - me.x);
 		}
 		const orbit = own && !own.row.mobile ? pairedOrbitRate(own.state.action[0], own.state.age[0]) : 0;
@@ -515,7 +592,8 @@ export function streetFights(options: Options) {
 	}
 
 	return {
-		update, command, pad, sample, movement, busy, cycling: () => ltDown,
+		update, command, sent, pad, sample, movement, busy, cycling: () => ltDown,
+		needsInput: () => active() && !options.blocked(),
 		defending: ownsY,
 		state: () => ({ zone, locked, near: near?.id, threat: threat?.id, approaching: attempt?.id,
 			loaded: installed === options.view(), people, mobile: contact?.row.mobile, status: contact?.state, target: contact?.row.rival })

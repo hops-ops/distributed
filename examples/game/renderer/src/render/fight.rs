@@ -1,11 +1,8 @@
 //! Drive the two existing room avatars from the same accepted input history.
 //! The regular city camera, physics and root transforms stay in place.
 use super::{sparring::status, Body, Drawn, GpuApp, HashMap, Vector3};
-use crate::sparring::{Bank, Director};
-use game_sim::mobpit::{
-    fight::Playback,
-    sparring::{Bout, HZ},
-};
+use crate::sparring::{street::Stream, Bank};
+use game_sim::mobpit::fight::Playback;
 
 /// The shared playback frame can face the opposite direction to this
 /// actor. Keep the real facing for locomotion on release.
@@ -23,14 +20,11 @@ pub(super) struct Fights {
 }
 
 struct Track {
-    director: Director,
-    bout: Bout,
-    frame: Playback,
+    stream: Stream,
     actors: [Option<String>; 2],
     offsets: [Vector3; 2],
     mobile: bool,
     yaw: f64,
-    time: f64,
 }
 
 impl Fights {
@@ -50,25 +44,13 @@ impl Fights {
             latest.step([input, 0]);
         }
         let track = self.tracks.entry(key.into()).or_insert_with(|| Track {
-            director: Director::default(),
-            bout: frame.base.clone(),
-            frame: frame.clone(),
+            stream: Stream::new(&frame),
             actors: [None, None],
             mobile: false,
             yaw: 0.,
             offsets: [Vector3::ZERO; 2],
-            time: f64::from(frame.tick()),
         });
-        if track.bout.tick < frame.base.tick
-            || track.bout.tick > frame.tick()
-            || track.bout.tick == frame.base.tick && track.bout != frame.base
-        {
-            // An incoming swing can rebase at contact after the player
-            // moved. A late baseline or reconnect takes the same path.
-            track.bout = frame.base.clone();
-            track.director = Director::default();
-            track.time = f64::from(frame.tick());
-        }
+        track.stream.observe(frame, &latest);
         track.offsets = if let Some(run) = latest.run {
             run.positions(f64::from(latest.players[0].age))
                 .map(|[x, z]| Vector3::new(x, 0., z))
@@ -77,7 +59,6 @@ impl Fights {
                 .room_positions()
                 .map(|mm| Vector3::Z * (f64::from(mm) * 0.001))
         };
-        track.frame = frame;
         Ok(status(&latest))
     }
 
@@ -120,43 +101,9 @@ impl Fights {
                 continue;
             };
             let rigs = [p.measurements(scene)?, q.measurements(scene)?];
-            t.director.set_outfits([p.outfit_scale(), q.outfit_scale()]);
-            t.director.confirm_knockout(t.frame.knockout);
-            // Keep up with a burst of several confirmed ticks. Between them
-            // only sample the last segment, without predicting another hit.
-            let end = f64::from(t.frame.tick());
-            let elapsed = ms.clamp(0., 100.) * 0.001;
-            let rate = 1. + (end - t.time - 0.45).clamp(-0.12, 0.38);
-            t.time = (t.time + elapsed * f64::from(HZ) * rate).clamp((end - 1.).max(0.), end + 1.);
-            while t.bout.winner.is_none()
-                && t.bout.tick < t.frame.tick()
-                && f64::from(t.bout.tick + 1) <= t.time
-            {
-                let i = (t.bout.tick - t.frame.base.tick) as usize;
-                let inputs = [t.frame.inputs()[i], 0];
-                if t.bout.run.is_some() {
-                    t.bout.step(inputs);
-                } else {
-                    t.director.step(bank, &mut t.bout, &rigs, inputs);
-                }
-            }
-            let stopped = t.bout.hit_stop > 0 || t.bout.winner.is_some() || t.bout.tick == 0;
-            let alpha = if stopped {
-                0.
-            } else {
-                (t.time - f64::from(t.bout.tick)).clamp(0., 1.)
-            };
-            let clock = (if t.bout.hit_stop > 0 {
-                f64::from(t.bout.feedback.tick)
-            } else {
-                f64::from(t.bout.tick) + alpha
-            }) / f64::from(HZ);
-            let mut poses = if let Some(run) = t.bout.run {
-                let age = f64::from(t.bout.players[0].age) + alpha;
-                crate::sparring::clothesline::sample(bank, &rigs, run, age)
-            } else {
-                t.director.sample(bank, &t.bout, &rigs, alpha)
-            };
+            let (mut poses, clock) =
+                t.stream
+                    .draw(bank, &rigs, [p.outfit_scale(), q.outfit_scale()], ms);
             partner.down_in_fight = poses[1].knocked_out;
             // In the lab both skeletons start at the same mounting point.
             // Here each already has its own authoritative root, which can

@@ -70,10 +70,10 @@ pub(super) struct Motion {
     aim: Option<f32>,
     turn: f32,
     last_input: u64,
+    pub opener: Option<u16>,
     pressed: u16,
     held: u16,
     inputs: VecDeque<(u16, f32)>,
-    knockout: u16,
 }
 
 impl Motion {
@@ -97,6 +97,7 @@ impl Motion {
             playback: Playback::new(&bout),
             bout,
             last_input: tick,
+            opener: None,
             pressed: keys,
             held: 0,
             inputs: if keys == 0 {
@@ -104,11 +105,18 @@ impl Motion {
             } else {
                 VecDeque::from([(keys, yaw)])
             },
-            knockout: 0,
         }
     }
 
+    pub fn follow(&mut self, tick: u64, keys: u16, yaw: f32) {
+        // The second press may be the same button (two jabs or a
+        // double-tap whip). Carry a release even in a batched arrival.
+        self.receive(tick, 0, yaw);
+        self.receive(tick, keys, yaw);
+    }
+
     pub fn receive(&mut self, tick: u64, keys: u16, yaw: f32) {
+        self.opener = None;
         self.last_input = tick;
         // A network gap or a synthetic release in the animation cannot
         // turn a physically held button into a second press.
@@ -354,6 +362,49 @@ impl Motion {
         true
     }
 
+    /// Only a confirmed landing transfers the resident to a personal
+    /// fall clock. A missed grab, refused throw or reversed lead cannot
+    /// put a standing walker on the pavement.
+    pub fn release(&self, r: &mut Resident) {
+        let b = &self.bout;
+        let hit = b.feedback;
+        if b.run.is_some() || hit.who != 0 {
+            return;
+        }
+        let grounded = (hit.action.ends_grounded() || hit.action == Action::Mount)
+            && hit.action != Action::Sprawl
+            && matches!(
+                hit.kind,
+                ResultKind::Landed | ResultKind::Blocked | ResultKind::Held
+            );
+        if grounded {
+            // The hip/shoulder receiver lands feet away from the thrower.
+            // A body slam lands across the street axis. Start the solo
+            // get-up in that same orientation instead of spinning on impact.
+            let facing = match hit.action {
+                Action::Slam => -FRAC_PI_2,
+                Action::Bridge => 0.,
+                _ => PI,
+            };
+            r.face = wrap(self.yaw + facing);
+            r.knockdown = Some(Knockdown {
+                age: 17,
+                forward: false,
+            });
+        } else if r.hp == 0 {
+            // A standing KO still needs the drop, then stays down until
+            // the room releases the resident. The attacker is free.
+            r.knockdown = Some(Knockdown {
+                age: 4,
+                forward: false,
+            });
+        }
+    }
+
+    pub fn can_leave(&self) -> bool {
+        !self.mobile && self.bout.street_can_move()
+    }
+
     pub fn step(
         &mut self,
         r: &mut Resident,
@@ -363,7 +414,7 @@ impl Motion {
         cars: &[Vehicle],
         reserved: &[crowd::Reserved],
     ) -> bool {
-        if ctx.tick().saturating_sub(self.last_input) > 60 && self.knockout == 0 {
+        if ctx.tick().saturating_sub(self.last_input) > 60 && r.hp != 0 {
             return false;
         }
         let mut keys = self.next(ctx.tick());
@@ -402,10 +453,6 @@ impl Motion {
             self.held = 0;
             ctx.send(id, &PitEvent::FightRefused { reason: NO_LANDING });
         }
-        if self.knockout > 0 {
-            self.knockout -= 1;
-            return self.knockout > 0;
-        }
         let b = &self.bout;
         if let Some(pair) = b.exchange.filter(|pair| {
             pair.lead == 0
@@ -437,7 +484,6 @@ impl Motion {
                 r.hp = r.hp.saturating_sub(hit.points);
                 if r.hp == 0 && b.run.is_none() {
                     self.playback.knockout = Some(b.tick);
-                    self.knockout = b.knockout_ticks();
                 }
             } else {
                 let sector = game_sim::vesper::condition::Body::sector(
@@ -453,6 +499,17 @@ impl Motion {
                     r.release();
                     return false;
                 }
+            }
+        }
+        // A held direction can take the very first legal step. Do not
+        // wait for a trip to the client and back to discover the release.
+        // Idle players still get the full slam/reap mount prompt.
+        if self.can_leave() {
+            let driving = ctx.tick().saturating_sub(self.last_input) < 4
+                && self.pressed & (LEFT | RIGHT | UP | DOWN) != 0
+                && self.pressed & (ATTACK | GUARD) == 0;
+            if driving || r.hp == 0 || matches!(b.players[0].action, Action::Ready | Action::Rise) {
+                return false;
             }
         }
         b.exchange.is_some()

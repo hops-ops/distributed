@@ -64,6 +64,7 @@ export class FieldInput {
 	private get shift() { return this.keys.has('ShiftLeft') || this.keys.has('ShiftRight'); }
 
 	get direction() { return this.directionMask(); }
+	get evading() { return this.pending.some(p => resolve(p, false, false, false) & EVADE); }
 
 	/** A modified Y belongs to the body shot from the physical edge
 	 * through its outgoing tick, even if the trigger is released first. */
@@ -157,6 +158,22 @@ export class FieldInput {
 		this.rightTrigger = false;
 		// Keep the last physical pad button state. A button held across a
 		// focus change must be released before it can create a new press.
+	}
+
+	/** A refused opener can be retried once on the same pedestrian.
+	 * Restore its second press before any newer ones, even if the next
+	 * attempt gets a reply before its first follow-up frame. */
+	restoreAttack(keys: number) {
+		this.pending.unshift({ control: 'touch', modified: false, directions: keys & DIRECTIONS, bits: keys, sent: 0 });
+	}
+
+	/** While the first press is in flight, send at most one deliberate
+	 * follow-up. Never consume a defensive tap or synthesize a hold. */
+	followUp(grappling: boolean): number {
+		const next = this.pending.find(p => resolve(p, false, grappling, false) !== 0);
+		if (!next || !(resolve(next, false, grappling, false) & ATTACKS)) return 0;
+		const keys = this.read(false, grappling);
+		return keys & ATTACKS ? keys & ~GUARD : 0;
 	}
 
 	/** One input sample per outgoing combat tick. Attacks and evades are

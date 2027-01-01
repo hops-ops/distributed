@@ -130,7 +130,9 @@ test('a walk-up grapple, slam and mount keep both players in the same live stree
 	assert.ok(Math.hypot(here[0] - initial[0], here[1] - initial[1]) < 5);
 	await page.keyboard.press('Tab');
 	await page.waitForFunction(() => !window.mobpit.fight().locked);
-	assert.equal((await street(page)).threat, focus);
+	// We can walk before they get up. They become a threat again
+	// when they regain their feet, even with focus released.
+	await page.waitForFunction(id => window.mobpit.fight().threat === id, focus, { timeout: 4500 });
 	assert.equal((await street(page)).zone, market);
 	assert.equal(downloads.length, 1);
 	assert.deepEqual([...errors, ...other.errors], []);
@@ -282,5 +284,102 @@ test('RT and Y throw a body shot without drawing a weapon or focusing first', { 
 	assert.equal(hit.target, hit.threat);
 	assert.ok(hit.status.health[1] < 100);
 	assert.equal(await page.evaluate(() => !!window.mobpit.firearms().id), false);
+	assert.deepEqual(errors, []);
+});
+
+test('a combo tap reaches the room while a slow presentation withholds display callbacks', { timeout: 100_000 }, async t => {
+	const h = await startBrowserPit();
+	t.after(() => h.stop());
+	const { page, errors } = await openPit(h, 'webgpu', 'Walker', market, city, page => page.addInitScript(() => {
+		const draw = window.requestAnimationFrame.bind(window);
+		window.requestAnimationFrame = callback => draw(function frame(time) {
+			if (window.holdingDisplay) draw(frame);
+			else callback(time);
+		});
+	}));
+	await playable(page);
+	// Start within one step so a departing walker or parked car
+	// cannot decide whether we ever observe the opening jab.
+	await look(page, 1.35, 'throw');
+	await page.keyboard.press('Tab');
+	const id = (await street(page)).locked;
+	assert.ok(id);
+	await page.keyboard.press('j');
+	try {
+		await page.waitForFunction(() => {
+			if (window.mobpit.fight().status?.action[0] !== 'Jab') return false;
+			window.holdingDisplay = true;
+			return true;
+		}, null, { polling: 10, timeout: 10_000 });
+		await page.keyboard.press('j');
+		// The renderer may still be showing the first jab. Check both
+		// hits in the replica before allowing display callbacks again.
+		await page.waitForFunction(id => window.mobpit.client.authority.replica.entities().some(
+			e => e.kind === 12 && e.fields.rival === id && e.fields.hp === 84
+		), id, { polling: 20, timeout: 2000 });
+	} finally {
+		await page.evaluate(() => { window.holdingDisplay = false; });
+	}
+	await page.waitForFunction(id => window.mobpit.fight().people.some(p => p.id === id && p.hp === 84), id);
+	assert.deepEqual(errors, []);
+});
+
+test('letting go of a street grip restores walking without damaging either person', { timeout: 100_000 }, async t => {
+	const h = await startBrowserPit();
+	t.after(() => h.stop());
+	const { page, errors } = await openPit(h, 'webgpu', 'Walker', market, city);
+	await playable(page);
+	await look(page, 2.6);
+	await page.keyboard.press('Tab');
+	await page.keyboard.press('l');
+	await action(page, 'Clinch');
+	const { target } = await street(page);
+	const before = await position(page);
+	// Ending camera focus and releasing the grip are separate controls.
+	assert.match(await page.locator('[data-action=focus]').innerText(), /End focus/);
+	await page.getByRole('button', { name: /Let go/ }).click({ timeout: 2200 });
+	await page.keyboard.down('s');
+	try {
+		await page.waitForFunction(([id, x, y]) => {
+			const f = window.mobpit.fight(), p = window.mobpit.client.predictor.authoritative();
+			return !f.status && f.people.some(r => r.id === id && r.hp === 100 && !r.knockdown)
+				&& Math.hypot(x - p.x, y - p.y) > 0.65;
+		}, [target, ...before], { timeout: 2000 });
+	} finally {
+		await page.keyboard.up('s');
+	}
+	assert.equal(await page.evaluate(() => window.mobpit.pit.me().fields.hp), 100);
+	assert.deepEqual(errors, []);
+});
+
+test('holding back on landing leaves a live pedestrian recovering in the street', { timeout: 100_000 }, async t => {
+	const h = await startBrowserPit();
+	t.after(() => h.stop());
+	const { page, errors } = await openPit(h, 'webgpu', 'Runner', market, city);
+	await playable(page);
+	await look(page, 3.5, 'throw');
+	await page.keyboard.press('Tab');
+	const id = (await street(page)).locked;
+	await page.keyboard.press('l');
+	await page.keyboard.down('w');
+	await page.keyboard.press('k');
+	await page.keyboard.up('w');
+	await action(page, 'Slam');
+	await page.keyboard.down('s');
+	try {
+		await page.waitForFunction(id => {
+			const f = window.mobpit.fight(), p = f.people.find(p => p.id === id);
+			return p?.knockdown && p.hp === 72 && !f.status && !f.locked;
+		}, id, { timeout: 6000 });
+		const from = await position(page);
+		await page.waitForFunction(([id, x, y]) => {
+			const f = window.mobpit.fight(), p = window.mobpit.client.predictor.authoritative();
+			return f.people.some(r => r.id === id && r.hostile && r.knockdown && r.hp === 72)
+				&& Math.hypot(x - p.x, y - p.y) > 0.35;
+		}, [id, ...from], { timeout: 2500 });
+	} finally {
+		await page.keyboard.up('s');
+	}
+	assert.equal((await street(page)).zone, market);
 	assert.deepEqual(errors, []);
 });

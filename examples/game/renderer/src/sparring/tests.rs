@@ -1519,18 +1519,23 @@ fn a_mount_carries_weight_from_shoes_to_knees_in_both_directions() {
     let a = player("kael");
     let b = player("lyra");
     let rigs = [rig("kael", &a), rig("lyra", &b)];
-    for lead in [0, 1] {
+    for (lead, street) in [(0, false), (1, false), (0, true)] {
         for direction in [UP, DOWN] {
             let mut d = Director::default();
-            let mut bout = Bout::new(Mode::Versus);
+            let mut bout = if street {
+                Bout::street(930, None, Default::default(), None)
+            } else {
+                Bout::new(Mode::Versus)
+            };
             let mut count = 0;
             for tick in 0..148 {
                 let mut keys = [WRESTLE; 2];
                 keys[lead] |= match tick {
                     0 => GRAB,
                     3 => direction | HEAVY,
-                    62 if direction == DOWN => GRAB,
-                    85 if direction == UP => GRAB,
+                    _ if street && bout.mount_choice() == Some(false) => GRAB,
+                    62 if !street && direction == DOWN => GRAB,
+                    85 if !street && direction == UP => GRAB,
                     _ => 0,
                 };
                 d.step(&bank, &mut bout, &rigs, keys);
@@ -1554,7 +1559,11 @@ fn a_mount_carries_weight_from_shoes_to_knees_in_both_directions() {
                     let second = &actors[1 - lead];
                     let pelvis = (defender.rest + second.frame.hips).y;
                     assert!(support.abs() <= 0.001, "air gap {support} at {}", pair.age);
-                    assert!(pelvis < 0.14, "hip height {pelvis} at {}", pair.age);
+                    assert!(
+                        pelvis < 0.14,
+                        "hip height {pelvis}, {direction} lead {lead} at {}",
+                        pair.age
+                    );
                     // A spectator can join during the transition itself.
                     if step == 0 && (pair.age == 7 || pair.age == 16) {
                         let resumed = Director::default().sample(&bank, &bout, &rigs, 0.);

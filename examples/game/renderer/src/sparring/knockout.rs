@@ -13,6 +13,7 @@ use game_sim::mobpit::sparring::Equipment;
 const FALL_TICKS: f64 = 20.;
 const FIRST: f64 = 0.18;
 
+#[derive(Clone)]
 pub(super) struct Knockout {
     pub tick: u32,
     pub fall: Option<Fall>,

@@ -11,6 +11,7 @@ mod outfit;
 use outfit::fit_outfits;
 mod shield;
 mod spacing;
+pub(crate) mod street;
 pub(crate) mod stumble;
 mod support;
 mod trajectory;
@@ -109,7 +110,7 @@ impl Pose {
     }
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct Director {
     entry: [Option<Pose>; 2],
     feet: [Footwork; 2],
@@ -277,7 +278,13 @@ impl Director {
             let mut pose = if bout.armed {
                 armed::standing(bout, &rigs[i], i, age)
             } else if let Some(pair) = bout.exchange {
-                paired(bank, pair, i, age)
+                let t = if pair.action == Action::Clinch && bout.grip_open() != GRIP_OPEN {
+                    let open = f64::from(bout.grip_open());
+                    age.min(open) * f64::from(GRIP_OPEN) / open + (age - open).max(0.)
+                } else {
+                    age
+                };
+                paired(bank, pair, i, t)
             } else if p.action == Action::Rise {
                 rise(bank, bout.feedback, i, &p, facing, age)
             } else {
@@ -300,7 +307,7 @@ impl Director {
                 Some(landing_pose(
                     bank,
                     &rigs[i],
-                    bout.feedback,
+                    bout,
                     pair.sign,
                     pair.center,
                     i,
@@ -454,8 +461,7 @@ impl Director {
                     } else {
                         bout.facing(1 - down)
                     };
-                    start[down] =
-                        landing_pose(bank, &rigs[down], bout.feedback, sign, midpoint, down);
+                    start[down] = landing_pose(bank, &rigs[down], bout, sign, midpoint, down);
                     u32::from(receiver.age)
                         + if receiver.action == Action::Ready {
                             u32::from(Action::Rise.duration())
@@ -723,16 +729,16 @@ fn paired(bank: &Bank, p: Exchange, who: usize, t: f64) -> Pose {
 fn landing_pose(
     bank: &Bank,
     rig: &Body<'_>,
-    hit: game_sim::mobpit::sparring::Feedback,
+    bout: &Bout,
     sign: i32,
     midpoint: i32,
     who: usize,
 ) -> Pose {
     let mut pair = Exchange {
-        action: hit.action,
-        lead: hit.who,
+        action: bout.feedback.action,
+        lead: bout.feedback.who,
         sign,
-        age: hit.action.duration(),
+        age: bout.landing_age(),
         center: 0,
         counter: false,
         whip_direction: 0,

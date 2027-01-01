@@ -7,8 +7,7 @@ use super::{
 use crate::sparring::{Bank, Director};
 use distributed_game_three::{LightingConfig, Vec3};
 use game_sim::mobpit::sparring::{
-    self as rules, Action, Bout, Mode, BRIDGE_END, BRIDGE_OPEN, GRIP_END, GRIP_OPEN, REVERSE_END,
-    REVERSE_OPEN,
+    self as rules, Action, Bout, Mode, BRIDGE_END, BRIDGE_OPEN, GRIP_END, REVERSE_END, REVERSE_OPEN,
 };
 use wasm_bindgen::prelude::wasm_bindgen;
 
@@ -300,14 +299,14 @@ pub(super) fn status(b: &Bout) -> String {
     let actions = b.players.map(|p| p.action.spec(b.armed));
     let pair = b.exchange;
     let window = pair.and_then(|p| match p.action {
-        Action::Clinch => Some((GRIP_OPEN, GRIP_END - 1)),
+        Action::Clinch => Some((b.grip_open(), GRIP_END - 1)),
         Action::Control => Some((BRIDGE_OPEN, BRIDGE_END)),
         Action::Ground => p.action.impact().map(|end| (0, end - 1)),
         a if a.reversible() && !p.counter => Some((REVERSE_OPEN, REVERSE_END)),
         _ => None,
     });
     serde_json::json!({
-        "hitStop": b.hit_stop, "canCancel": b.players.map(|p| p.can_cancel()),
+        "canMove":b.street_can_move(), "hitStop": b.hit_stop, "canCancel": b.players.map(|p| p.can_cancel()),
         "mode": b.mode as u8, "tick": b.tick, "winner": b.winner,
         "health":b.players.map(|p|p.health), "gap":b.gap(), "face":b.facing(0),
         "action":b.players.map(|p|format!("{:?}",p.action)),

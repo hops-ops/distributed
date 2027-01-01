@@ -1173,7 +1173,7 @@ function start({ view: initial, glue, loadAvatars, terrain, mount, soil }: Await
 	});
 	if (habitats) fights = streetFights({
 		pit, signal, start: fightStart && !params.has('toward'),
-		sound, pulse: arms.pulse, view: () => view,
+		sound, pulse: arms.pulse, view: () => view, onPress: immediateInput,
 		blocked: () => menuOpen() || arms.active || arms.pending || arms.modal || riding || !!living?.browsing() ||
 			companions.open() || !!field?.controlsOpen() || !!document.querySelector('.pit-rooms.chart-open')
 	});
@@ -1189,7 +1189,7 @@ function start({ view: initial, glue, loadAvatars, terrain, mount, soil }: Await
 	const chargeBlocked = () => arms.modal || living?.browsing() || field?.controlsOpen() || document.querySelector('.pit-rooms.chart-open');
 	const fieldPad = new FieldPad();
 	window.addEventListener('blur', () => fieldPad.reset(), { signal });
-	// Sample with both the display and the software input clock. A slow
+	// Sample with both the display and the backup input clock. A slow
 	// presentation can otherwise hide a whole press or the neutral state
 	// between two presses. Both clocks share the same edge detector.
 	const readFieldPad = () => {
@@ -1308,7 +1308,9 @@ function start({ view: initial, glue, loadAvatars, terrain, mount, soil }: Await
 		if (combat && fights?.busy()) {
 			chargeQueued = fireQueued = false;
 			clickFrom = undefined;
-			pit.noteArrivalInput(client.sendInput(combat));
+			const seq = client.sendInput(combat);
+			fights.sent(combat, seq);
+			pit.noteArrivalInput(seq);
 			return;
 		}
 		// Fittings, arena readiness and companion orders each own one input frame.
@@ -1348,35 +1350,40 @@ function start({ view: initial, glue, loadAvatars, terrain, mount, soil }: Await
 		if (seq !== undefined) pit.noteArrivalInput(seq);
 	};
 
-	sampler.onMove = () => {
+	function immediateInput() {
 		if (arms.active || arms.pending || document.hidden ||
 			!client.authority?.connection.canSendInput() || pit.arrival.snapshot()?.status !== 'playable') return;
 		rendererAction(() => { commandFrames.tryImmediate(performance.now(), sendCommandFrame); });
-	};
+	}
+	sampler.onMove = immediateInput;
 
 	const crosshair = document.createElement('div');
 	crosshair.className = 'pit-crosshair';
 	crosshair.textContent = '+';
 	document.body.append(crosshair);
 
-	// A software compositor can withhold animation callbacks for seconds
-	// during the first portrait or terrain submission. Keep sampling at
-	// the room rate. Both callers feed one pacer on the same clock so a
-	// timer and a frame can never spend the same tick twice.
-	let softwareInputTimer = 0;
-	const watchSoftwareInput = () => {
-		clearInterval(softwareInputTimer);
-		if (!softwareAdapter(activeDevice)) return;
+	// The compositor may hold back animation callbacks during a slow
+	// presentation. Keep the software adapter's input clock and cover
+	// missed reads during street combat on hardware too. Both paths
+	// spend the same command budget, even when the display catches up.
+	let inputWatch = 0, lastControlFrame = performance.now();
+	const watchInput = () => {
+		clearInterval(inputWatch);
+		const software = softwareAdapter(activeDevice);
+		if (!software && !fights) return;
 		const pumpInput = () => {
 			readFieldPad();
 			commandFrames.update(performance.now(), sendCommandFrame);
 		};
-		softwareInputTimer = window.setInterval(() => {
-			if (!remounting && !document.hidden) rendererAction(pumpInput);
+		inputWatch = window.setInterval(() => {
+			if (remounting || document.hidden) return;
+			if (!software && (performance.now() - lastControlFrame < commandFrames.intervalMs ||
+				!document.hasFocus() || !fights?.needsInput())) return;
+			rendererAction(pumpInput);
 		}, commandFrames.intervalMs);
 	};
-	signal.addEventListener('abort', () => clearInterval(softwareInputTimer), { once: true });
-	watchSoftwareInput();
+	signal.addEventListener('abort', () => clearInterval(inputWatch), { once: true });
+	watchInput();
 
 	let last = performance.now();
 	const rideTimings = new RideTimings();
@@ -1502,6 +1509,7 @@ function start({ view: initial, glue, loadAvatars, terrain, mount, soil }: Await
 	const drawFrame = (frameTime: number): void => {
 		const started = performance.now();
 		const now = softwareAdapter(activeDevice) ? started : frameTime;
+		lastControlFrame = started;
 		readFieldPad();
 		if (remounting) return;
 		if (!document.hidden) rideTimings.begin(started, client.predictor?.lastAck);
@@ -2269,7 +2277,7 @@ function start({ view: initial, glue, loadAvatars, terrain, mount, soil }: Await
 				detailShadows = shadowTier >= 2;
 				pacing = new FramePacing();
 				pixels = 0;
-				watchSoftwareInput();
+				watchInput();
 				if ((avatarsInstalled && !await cover.install(() => loadAvatars(view))) || stopped) return;
 				living?.invalidate();
 				spare(view);
