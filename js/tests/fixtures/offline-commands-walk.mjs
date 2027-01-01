@@ -1,15 +1,19 @@
 /**
  * Random sequences of what happens to clients that issue commands with an offline
- * store open. Each client is one browser with up to two pages, maybe one without locks.
- * The server loses attempts, and projects some commands later than it answers. At the end
- * there is a network, and everybody is signed in. Some minutes later nothing waits on a
+ * store open. Each client is one browser with up to four pages, maybe one without locks,
+ * and maybe of builds that ask in other words; some pages hear nothing of the others, some
+ * open a store only later, or have a disk that stops answering. The server loses attempts,
+ * refuses some, gives the users other rights, answers with a 503 for a while, and projects
+ * some commands later than it answers. At the end there is a network, and everybody is
+ * signed in and may do all. Some minutes later nothing waits on a
  * page that can send it. Then every page is opened anew, of the latest version, and:
  *
  * - the clients have converged: no command is kept but those that wait for their user,
  *   no prediction is left, and every query of every page is, in canonical JSON, what
  *   the server answers now, and so is the copy, once the page is closed and opened
  *   without a network;
- * - each command took effect at most once, those of one client in the order of their
+ * - each command took effect at most once, and never after somebody was told that it did
+ *   not run, unless it was issued again, those of one client in the order of their
  *   issue, and each in the session of its user;
  * - of each command that had no effect somebody was told: who issued it, or whoever
  *   hears of an error that nobody waited for. Or it is still there, and refused. (One
@@ -28,14 +32,15 @@ import { commandId as commandIdOf } from './replica-commands.mjs';
 import { SAVED } from './offline-world.mjs';
 
 const MINUTE = 60_000;
-const MAX_PAGES = 2;
+const MAX_PAGES = 4;
 const QUERIES = ['tasks', 'undone'];
 /** What tells that a command has had no effect; the last, that it was never taken. */
 const DID_NOT_RUN = [
 	'REPLICA_COMMAND_REJECTED',
 	'REPLICA_COMMAND_ABORTED',
 	'REPLICA_COMMAND_INPUT_INVALID',
-	'REPLICA_COMMAND_AUTHORITY_UNAVAILABLE'
+	'REPLICA_COMMAND_AUTHORITY_UNAVAILABLE',
+	'REPLICA_COMMAND_ID_IN_USE'
 ];
 /** And what tells that nothing will come of it any more, or that its user has to act. */
 const FINAL = [...DID_NOT_RUN, 'REPLICA_COMMAND_TRANSPORT_AMBIGUOUS'];
@@ -84,6 +89,8 @@ async function walkIn(worlds, seed, steps, reported, seen, trace) {
 	/** Every command that was issued, by its id, and those that the disk has had. */
 	const issued = new Map();
 	const saved = new Set();
+	/** Those that were refused, and that their user has issued again. */
+	const retried = new Set();
 	let skew = 0;
 	let number = 0;
 	/** Raised whenever all that was going on has ended: what was issued before came first. */
@@ -113,10 +120,16 @@ async function walkIn(worlds, seed, steps, reported, seen, trace) {
 	};
 	/** How often an attempt of a command ends without one of its answers. */
 	let unwell = 0;
+	/** And how often it is refused before it runs, or cannot be told of. */
+	let strict = 0;
 	service.fails = () => {
-		if (!dice.chance(unwell)) return undefined;
-		met('ended without an answer');
-		return dice.pick(['INTERNAL', 'INTERNAL', 'crash']);
+		if (dice.chance(unwell)) {
+			met('ended without an answer');
+			return dice.pick(['INTERNAL', 'INTERNAL', 'crash']);
+		}
+		if (!dice.chance(strict)) return undefined;
+		met('refused');
+		return dice.pick(['FORBIDDEN', 'BAD_REQUEST', 'NOT_FOUND', 'UNAUTHORIZED', 'COMMAND_IN_PROGRESS', 'COMMAND_ID_REUSE']);
 	};
 	service.lags = true;
 	const project = () => {
@@ -140,8 +153,16 @@ async function walkIn(worlds, seed, steps, reported, seen, trace) {
 		for (const { world } of clients) await world.settle();
 		quiet += 1;
 	};
-	const open = (client, user = client.world.session ?? client.user) => {
-		const page = commandPage(client.world, { user, missing: client.missing, enough: DAYS });
+	const open = (client, user = client.world.session ?? client.user, late = false) => {
+		const build = dice.pick(['', '', 'other']);
+		if (build !== '') met('another build');
+		const page = commandPage(client.world, {
+			user,
+			missing: client.missing,
+			enough: DAYS,
+			build,
+			...(late ? { offline: false } : {})
+		});
 		for (const query of QUERIES) page.render(query, { live: dice.chance(0.5) });
 		client.pages.push(page);
 		return page;
@@ -151,6 +172,7 @@ async function walkIn(worlds, seed, steps, reported, seen, trace) {
 		for (const socket of page.sockets) socket.close();
 		await page[how]();
 	};
+	const off = (page) => page.offline === undefined || page.state.status === 'off';
 	const connect = (client, online) => {
 		client.world.online = online;
 		for (const page of client.pages) {
@@ -165,6 +187,8 @@ async function walkIn(worlds, seed, steps, reported, seen, trace) {
 	};
 	/** An id that was issued before, of a command that did not run, or that its user has to decide on. */
 	const again = (client, page) => {
+		// Without a store, or a disk, nobody tells that of it, which may have it as refused.
+		if (off(page) || client.hung) return undefined;
 		const refused = new Set(kept(client.world).filter((one) => one.refused !== undefined).map(({ commandId }) => commandId));
 		const free = [...issued].filter(
 			([commandId, { client: by, page: on, user, name }]) =>
@@ -181,6 +205,8 @@ async function walkIn(worlds, seed, steps, reported, seen, trace) {
 		for (let at = reported.length - 1; at >= 0; at -= 1) {
 			if (reported[at].commandId === commandId) reported.splice(at, 1);
 		}
+		// Another page may be about to tell of that one too.
+		if (refused.has(commandId)) retried.add(commandId);
 		saved.delete(commandId);
 		met('issued again');
 		return commandId;
@@ -190,7 +216,7 @@ async function walkIn(worlds, seed, steps, reported, seen, trace) {
 		edit(client, page) {
 			// Who sits there sees rows, and whose they are.
 			const rows = page?.shown('tasks').data?.todos ?? [];
-			if (rows.length === 0 || page.state.status === 'off') return;
+			if (rows.length === 0 || (page.offline !== undefined && off(page))) return;
 			if (client.world.session !== null && client.world.session !== page.user) return;
 			const { id } = dice.pick(rows);
 			const title = `${page.user}:${dice.pick(['', '', '', '', 'refuse ', 'unfit: BAD_REQUEST ', 'unfit: FORBIDDEN '])}${(number += 1)}`;
@@ -205,8 +231,16 @@ async function walkIn(worlds, seed, steps, reported, seen, trace) {
 			if (name === 'todo.rename' && page.contract > 2) return;
 			const commandId = (name !== 'secret.write' && dice.chance(0.2) ? again(client, page) : undefined) ?? commandIdOf(number);
 			const gives = new AbortController();
-			page.issue(name, input, { commandId, signal: gives.signal });
-			issued.set(commandId, { client, page, user: page.user, number, quiet, name, input, gives });
+			const call = page.issue(name, input, { commandId, signal: gives.signal });
+			issued.set(commandId, { client, page, user: page.user, number, quiet, name, input, gives, alone: off(page) });
+			// Some applications load the page anew as they hear that something has failed.
+			if (dice.chance(0.2)) {
+				call.catch(() => {
+					if (!page.tab.alive) return;
+					met('left as it heard of a failure');
+					void end(client, page, 'kill');
+				});
+			}
 			met(client.world.online ? 'issued' : 'issued offline');
 		},
 		/** Who waits for a command does so no longer. */
@@ -226,19 +260,51 @@ async function walkIn(worlds, seed, steps, reported, seen, trace) {
 		async close(client, page) {
 			if (page !== undefined) await end(client, page, dice.pick(['close', 'kill']));
 		},
-		open: (client) => void (client.pages.length < MAX_PAGES && open(client)),
+		open(client) {
+			if (client.pages.length === MAX_PAGES) return;
+			const late = dice.chance(0.2);
+			if (late) met('a store that is opened later');
+			open(client, undefined, late);
+		},
 		/** The application notices that its store is off, and opens one for who is signed in. */
 		reopen(client, page) {
-			if (page?.state.status === 'off') page.openOffline((page.user = client.world.session ?? page.user));
+			if (page === undefined || !off(page)) return;
+			page.tab.told = () => true;
+			page.openOffline((page.user = client.world.session ?? page.user));
 		},
 		/** Or an effect runs again, and opens another one in its place. */
 		replace(client, page) {
-			if (page === undefined || page.state.status === 'off') return;
+			if (page === undefined || off(page)) return;
 			page.openOffline(page.user);
 			met('replaced');
 		},
 		project,
 		unwell: () => void (unwell = unwell > 0 ? 0 : 0.4),
+		strict: () => void (strict = strict > 0 ? 0 : 0.3),
+		/** All users have other rights from now on, or none to issue a command. */
+		rights() {
+			service.role = dice.pick(['member', 'owner', 'guest']);
+			met('other rights');
+		},
+		/** The server is up, and answers nobody for a while. */
+		failing(client) {
+			client.world.failing = !client.world.failing;
+			if (client.world.failing) met('a 503');
+		},
+		/** A page that the browser froze hears nothing of the others. */
+		deaf(_client, page) {
+			if (page === undefined) return;
+			const hears = page.tab.hears();
+			page.tab.hears = () => !hears;
+			if (hears) met('deaf');
+		},
+		/** Its disk takes what it is given, and says nothing any more. */
+		hang(client, page) {
+			if (page === undefined) return;
+			page.tab.told = () => false;
+			client.hung = true;
+			met('a disk that hangs');
+		},
 		async expire(client) {
 			await signedIn(client, null);
 			met('expired');
@@ -250,8 +316,11 @@ async function walkIn(worlds, seed, steps, reported, seen, trace) {
 			met('handed over');
 		},
 		async signOut(client, page) {
-			if (page === undefined) return;
-			await page.offline.signOut();
+			if (page?.offline === undefined || !page.tab.told()) return;
+			let ended = false;
+			page.offline.signOut().then(() => (ended = true));
+			// Who hears that a command is deleted may leave before the sign-out is done.
+			while (!ended && page.tab.alive) await macrotask();
 			met('signed out');
 		},
 		async sleep(client) {
@@ -268,7 +337,10 @@ async function walkIn(worlds, seed, steps, reported, seen, trace) {
 		}
 	};
 	const often = { edit: 14, sleep: 6, connect: 3, disconnect: 3, trouble: 2, reload: 2, reopen: 2, giveUp: 2, project: 2 };
-	const rarely = { open: 1, close: 1, expire: 1, signIn: 2, handOver: 1, signOut: 0.6, deploy: 0.4, month: 0.2, replace: 2, unwell: 1 };
+	const rarely = {
+		open: 2, close: 1, expire: 1, signIn: 2, handOver: 1, signOut: 0.6, deploy: 0.4, month: 0.2, replace: 2,
+		unwell: 1, strict: 1, rights: 1, failing: 1, deaf: 1, hang: 0.2
+	};
 	const bag = Object.entries({ ...often, ...rarely }).flatMap(([name, weight]) =>
 		Array.from({ length: weight * 5 }, () => name)
 	);
@@ -292,18 +364,20 @@ async function walkIn(worlds, seed, steps, reported, seen, trace) {
 		const what = dice.pick(bag);
 		const page = client.pages.length > 0 ? dice.pick(client.pages) : undefined;
 		await does[what](client, page);
-		trace(step, clients.indexOf(client), what, page?.user, page?.state, client.world.session, number);
+		trace(step, clients.indexOf(client), what, page?.user, page?.offline?.get(), client.world.session, number);
 		if (dice.chance(0.3)) await settle();
 		else for (let turns = dice.below(12); turns > 0; turns -= 1) await macrotask();
 		// A page that heard just now that somebody else is signed in names them next.
 		for (const page of clients.flatMap(({ pages }) => pages)) {
-			if (page.state.reason === 'user-mismatch') page.user = page.replica.scope?.user ?? page.user;
+			if (page.offline === undefined || page.state.reason === 'user-mismatch') page.user = page.replica.scope?.user ?? page.user;
 		}
 		strangers();
 	}
 
 	/* The end. */
 	unwell = 0;
+	strict = 0;
+	if (service.role === 'guest') service.role = 'member';
 	service.lags = false;
 	project();
 	const calm = async (client, user) => {
@@ -318,8 +392,10 @@ async function walkIn(worlds, seed, steps, reported, seen, trace) {
 	};
 	for (const client of clients) {
 		client.trouble = 0;
+		client.world.failing = false;
 		client.world.transit = () => 1;
 		client.world.session = client.user;
+		for (const page of client.pages) page.tab.hears = () => true;
 		connect(client, true);
 	}
 	for (const client of clients) {
@@ -329,7 +405,7 @@ async function walkIn(worlds, seed, steps, reported, seen, trace) {
 		// While one of an older version is open, what its callers wait for stays.
 		const able = client.pages.some(({ contract }) => contract !== service.contract)
 			? []
-			: client.pages.filter((page) => page.state.status === 'on' && page.user === user);
+			: client.pages.filter((page) => !off(page) && page.user === user);
 		if (able.length > 0) {
 			met('goes on');
 			const waits = kept(world).filter((one) => one.user === user && one.refused === undefined);
@@ -373,12 +449,11 @@ async function walkIn(worlds, seed, steps, reported, seen, trace) {
 			met('needs its user');
 		}
 	}
-	for (const [commandId, { page, name, number: which, gives }] of issued) {
+	for (const [commandId, { client, page, name, number: which, gives }] of issued) {
 		const outcome = page.outcomes.get(commandId);
 		// Another page has taken it back, and this one had not heard that its id is free.
-		const inUse = /^optimistic layer already exists/.test(outcome?.message);
-		if (inUse) met('still in use');
-		const answered = typeof outcome === 'object' && !inUse;
+		if (outcome === 'REPLICA_COMMAND_ID_IN_USE') met('still in use');
+		const answered = typeof outcome === 'object';
 		// Without a store it is as it always was: the promise says what is known.
 		const heard = told
 			.get(commandId)
@@ -388,6 +463,8 @@ async function walkIn(worlds, seed, steps, reported, seen, trace) {
 			met('gone with its page');
 			continue;
 		}
+		// Whether the disk has let go of it nobody could tell.
+		if (gives.signal.aborted && client.hung && outcome === 'REPLICA_COMMAND_OUTCOME_PENDING') continue;
 		if (answered) assert.ok(ran.has(commandId), `${commandId} succeeded and did not run: ${outcome.stack ?? ''}`);
 		assert.ok(
 			ran.has(commandId) || heard,
@@ -396,7 +473,7 @@ async function walkIn(worlds, seed, steps, reported, seen, trace) {
 		if (waiting.has(commandId)) assert.ok(heard, `nobody heard that ${commandId} waits`);
 		// Without a store who gives up may hear that before it is known.
 		if (ran.has(commandId) && saved.has(commandId)) {
-			const wrong = told.get(commandId).find((code) => DID_NOT_RUN.includes(code));
+			const wrong = (retried.has(commandId) ? [outcome] : told.get(commandId)).find((code) => DID_NOT_RUN.includes(code));
 			assert.equal(wrong, undefined, `${commandId} did run`);
 		}
 		met(ran.has(commandId) ? 'ran' : 'did not run');
@@ -404,14 +481,20 @@ async function walkIn(worlds, seed, steps, reported, seen, trace) {
 	for (const client of clients) {
 		const order = [...issued]
 			.filter(([commandId, command]) => command.client === client && ran.get(commandId)?.input === canonicalJson(command.input))
-			.map(([commandId, command]) => ({ ...command, at: ran.get(commandId).at }));
+			.map(([commandId, command]) => ({ ...command, id: commandId, at: ran.get(commandId).at }));
 		for (const one of order) {
 			for (const other of order) {
 				const before =
 					one.user === other.user &&
 					![one.name, other.name].includes('secret.write') &&
+					// Without a store only what changes the same row waits for each other.
+					!one.alone && !other.alone &&
 					one.number < other.number &&
-					(one.page === other.page || one.quiet < other.quiet);
+					// What no disk has had goes as without one, if that fails; and then no page
+					// knows of what another has there.
+					(one.page === other.page
+						? saved.has(one.id) || saved.has(other.id) || !client.hung
+						: one.quiet < other.quiet && !client.hung);
 				if (before) assert.ok(one.at < other.at, `${other.number} ran before ${one.number}`);
 			}
 		}
