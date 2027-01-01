@@ -813,8 +813,11 @@ impl Avatar {
             self.trail
                 .update(scene, entity, &self.motion, &self.travel.melee, true)?;
         }
-        self.street
-            .advance(dt, entity.stumble.max(entity.knockdown));
+        self.street.advance(
+            dt,
+            entity.stumble.max(entity.knockdown),
+            entity.knockdown > 0 && entity.hp > 0.,
+        );
         let on_foot =
             !entity.airborne && !entity.dead && entity.travel & game_sim::mobpit::living::MODE == 0;
         let stepping = on_foot

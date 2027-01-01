@@ -3,7 +3,7 @@
 //! and recovery as the simulation. No player controls a position or damage.
 use super::*;
 use game_sim::mobpit::{
-    fight::{released_knockdown, Playback},
+    fight::{landing_turn, released_knockdown, Playback},
     sparring::{Bout, ResultKind, DOWN, EVADE, GUARD, LEFT, RIGHT, UP},
 };
 use std::{
@@ -396,21 +396,7 @@ impl Motion {
         if b.run.is_some() || hit.who != 0 {
             return;
         }
-        let grounded = (hit.action.ends_grounded() || hit.action == Action::Mount)
-            && hit.action != Action::Sprawl
-            && matches!(
-                hit.kind,
-                ResultKind::Landed | ResultKind::Blocked | ResultKind::Held
-            );
-        if grounded {
-            // The hip/shoulder receiver lands feet away from the thrower.
-            // A body slam lands across the street axis. Start the solo
-            // get-up in that same orientation instead of spinning on impact.
-            let facing = match hit.action {
-                Action::Slam => -FRAC_PI_2,
-                Action::Bridge => 0.,
-                _ => PI,
-            };
+        if let Some(facing) = landing_turn(b) {
             r.face = wrap(self.yaw + facing);
             r.knockdown = Some(Knockdown {
                 age: released_knockdown(&b.players[1], r.hp == 0),

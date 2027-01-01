@@ -6,6 +6,22 @@ use game_sim::mobpit::{
     sparring::{Action, Bout, HZ, REVERSE_END, WRESTLE},
 };
 
+/// Once the pair separates, a conscious resident has a fixed rise
+/// with no decisions until the final frame. Play that motion between
+/// snapshots. A knockout or an interrupted stumble stays room-led.
+pub(crate) fn fall_time(time: f64, dt: f64, age: u8, rising: bool) -> f64 {
+    if age == 0 {
+        return 0.;
+    }
+    let age = f64::from(age);
+    let end = if rising {
+        f64::from(game_sim::mobpit::fight::KNOCKDOWN_TICKS - 1).max(age)
+    } else {
+        age + 1.
+    };
+    (time + dt * f64::from(HZ)).clamp(age - 1., end)
+}
+
 pub(crate) struct Stream {
     director: Director,
     bout: Bout,
@@ -158,6 +174,21 @@ mod tests {
     use super::*;
     use crate::{rig_fixture::player, sparring::tests::rig};
     use game_sim::mobpit::sparring::{GRAB, HEAVY, UP};
+
+    #[test]
+    fn a_late_snapshot_neither_pins_nor_rewinds_a_rising_resident() {
+        let dt = 1. / 60.;
+        let mut t = fall_time(0., dt, 17, true);
+        for _ in 0..60 {
+            let next = fall_time(t, dt, 17, true);
+            assert_eq!(next, t + 0.5);
+            t = next;
+        }
+        assert_eq!(fall_time(t, dt, 25, true), t + 0.5);
+        assert_eq!(fall_time(t, 5., 17, true), 52.);
+        assert_eq!(fall_time(t, 5., 22, false), 23.);
+        assert_eq!(fall_time(t, dt, 0, true), 0.);
+    }
 
     #[test]
     fn a_missing_packet_continues_the_lift_but_cannot_create_impact() {

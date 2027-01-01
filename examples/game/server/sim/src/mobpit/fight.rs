@@ -16,6 +16,24 @@ pub const KNOCKDOWN_TICKS: u8 = 53;
 pub const PAIRED_STAND_START: u16 = 4;
 pub const FALL_STAND_START: u8 = 23;
 
+/// Heading of a grounded resident relative to the grip. Both the
+/// room and the local follow-through transition use this same turn.
+pub fn landing_turn(b: &Bout) -> Option<f32> {
+    use super::sparring::ResultKind::{Blocked, Held, Landed};
+    use std::f32::consts::{FRAC_PI_2, PI};
+    let hit = b.feedback;
+    if b.run.is_some() || hit.who != 0 || !matches!(hit.kind, Landed | Blocked | Held) {
+        return None;
+    }
+    match hit.action {
+        Action::Slam => Some(-FRAC_PI_2),
+        Action::Bridge => Some(0.),
+        Action::Sprawl => None,
+        a if a.ends_grounded() || a == Action::Mount => Some(PI),
+        _ => None,
+    }
+}
+
 /// A standing throw releases on the pavement. After a double-leg or
 /// ground punch the receiver may already have lifted their shoulders
 /// while the player was pushing off. Carry those frames into the solo

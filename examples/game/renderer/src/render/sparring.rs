@@ -6,6 +6,7 @@ use super::{
 };
 use crate::sparring::{Bank, Director};
 use distributed_game_three::{LightingConfig, Vec3};
+use game_sim::mobpit::fight::{landing_turn, released_knockdown};
 use game_sim::mobpit::sparring::{
     self as rules, Action, Bout, Mode, BRIDGE_END, BRIDGE_OPEN, GRIP_END, REVERSE_END, REVERSE_OPEN,
 };
@@ -297,6 +298,15 @@ impl OpenMat {
 pub(super) fn status(b: &Bout) -> String {
     let feedback = b.feedback;
     let movement = b.street_move_in();
+    // When pushing off, both actors may already be in the Rise pose.
+    // Start the solo track at the expected age at release, not the
+    // earlier pose in this snapshot.
+    let fall = movement.and_then(|ticks| {
+        let turn = landing_turn(b)?;
+        let mut receiver = b.players[1];
+        receiver.age = receiver.age.saturating_add(ticks);
+        Some((released_knockdown(&receiver, false), turn))
+    });
     let actions = b.players.map(|p| p.action.spec(b.armed));
     let pair = b.exchange;
     let window = pair.and_then(|p| match p.action {
@@ -307,7 +317,7 @@ pub(super) fn status(b: &Bout) -> String {
         _ => None,
     });
     serde_json::json!({
-        "canMove": movement == Some(0),
+        "canMove": movement == Some(0), "exitFall": fall,
         "moveInMs": movement.map(|ticks| (u32::from(ticks) * 1000).div_ceil(u32::from(rules::HZ))),
         "hitStop": b.hit_stop, "canCancel": b.players.map(|p| p.can_cancel()),
         "mode": b.mode as u8, "tick": b.tick, "winner": b.winner,

@@ -59,7 +59,7 @@ export function streetFights(options: Options) {
 	// An attack on a selected second person belongs to that person, even
 	// if the first impact is still finishing when the press arrives.
 	let follow: { keys: number; id: number; lock: number; until: number } | undefined;
-	let leaving: number | undefined;
+	let leaving: Contact | undefined;
 	let locked = 0, near: Pedestrian | undefined, threat: Pedestrian | undefined;
 	let device: Device = 'keys', intro = options.start;
 	let ltDown = false, previousPad = 0, stickReady = false, cycled = false;
@@ -314,7 +314,7 @@ export function streetFights(options: Options) {
 		if (attempt && now > attempt.until) abandon();
 		if (follow && (follow.lock !== locked || now > follow.until || blocked)) follow = undefined;
 		let directed: number | undefined;
-		if (contact && leaving !== contact.row.action) {
+		if (contact && leaving?.row.action !== contact.row.action) {
 			const s = contact.state;
 			const grip = s.lead !== null || s.action[0] === 'Reach';
 			const until = (s.cue[1] ?? -Infinity) - s.age[1];
@@ -343,9 +343,9 @@ export function streetFights(options: Options) {
 			} else if (mode === 'walk') {
 				return walk();
 			} else if (s.canMove && follow) {
-				leaving = contact.row.action;
+				leaving = contact;
 			} else if (step && stepping && !follow && !(keys & ACTIONS)) {
-				leaving = contact.row.action;
+				leaving = contact;
 				return walk();
 			} else {
 				// Touch movement arrives as world axes. Tell the room to push
@@ -478,8 +478,21 @@ export function streetFights(options: Options) {
 		// Two real roots in city space. Leave prediction and the ordinary
 		// player history alone, including when someone else is watching.
 		const fight = { key, side: 0 as const, yaw: row.yaw };
-		const stepped = owner.mine && block === zone && leaving === row.action &&
-			(current.state.canMove || performance.now() >= current.stepAt);
+		const stepped = owner.mine && block === zone && leaving?.row.action === row.action &&
+			(current.state.canMove || performance.now() >= current.stepAt) ? leaving : undefined;
+		// Release both skeletons together. Otherwise a late room reply
+		// can leave a pedestrian suspended in the final paired pose
+		// even after the player has run away. The room owns knockouts.
+		if (stepped && row.hp > 0) {
+			const fall = stepped.state.exitFall;
+			if (fall) {
+				resident.knockdown = fall[0];
+				resident.face = row.yaw + fall[1];
+				resident.street_ready = false;
+				owner.street_ready = false;
+			}
+			return;
+		}
 		drawn[index] = row.mobile || stepped ? { ...owner, street_free: true, fight }
 			: { ...owner, fight, x: row.px, y: row.py, z: row.pz,
 			swing: 0, vx: 0, vy: 0, combo: 0, shot: 0, defense: 0, dash: 0, arms: 0, held: false };
@@ -515,7 +528,7 @@ export function streetFights(options: Options) {
 			if (disposition === 'accepted') attempt = undefined;
 			else if (disposition === 'abandon') abandon();
 		}
-		if (leaving && (!rows.some(r => r.action === leaving) || own)) leaving = undefined;
+		if (leaving && (!rows.some(r => r.action === leaving?.row.action) || own)) leaving = undefined;
 		if (contact?.row.action !== own?.row.action) guardAction = undefined;
 		contact = own;
 		if (tightGrip !== own?.row.action || own?.state.action[0] !== 'Clinch') tightGrip = undefined;
@@ -540,8 +553,12 @@ export function streetFights(options: Options) {
 			const hostile = !!row?.owner && row.owner === pit.hello()?.entity;
 			const available = !!walkers[i + 8] && hp > 0 && (!row?.owner || hostile) && Math.abs(me.z - z) <= 0.4;
 			const visible = distance <= 5 && view.project(me.rx * PIT_WORLD.roomSize + x, z + 1.25, me.ry * PIT_WORLD.roomSize + y).length === 2;
+			// The same fallen body still blocks our next stride or strike
+			// while the room confirms the separation.
+			const released = leaving && row?.action === leaving.row.action ? leaving.state.exitFall : null;
 			const p = { id, x, y, z, distance, hp, hostile, available, visible,
-				running: row?.running, stumble: row?.stumble, knockdown: row?.knockdown, vx: row?.vx ?? walkers[i + 6], vy: row?.vy ?? walkers[i + 7] };
+				running: row?.running, stumble: row?.stumble, knockdown: released?.[0] ?? row?.knockdown,
+				vx: row?.vx ?? walkers[i + 6], vy: row?.vy ?? walkers[i + 7] };
 			people.push(p);
 			if (hostile && available && !p.stumble && !p.knockdown && !p.running && distance < (threat?.distance ?? 5)) threat = p;
 		}

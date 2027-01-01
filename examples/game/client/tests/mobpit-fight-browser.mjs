@@ -356,7 +356,8 @@ test('a confirmed landing frees the player even if the next room updates are lat
 		await page.waitForFunction(({ at, id }) => {
 			const { client, pit, fight } = window.mobpit;
 			const me = pit.me().fields, s = fight();
-			return !s.locked && !s.status && Math.hypot(me.x - at.x, me.y - at.y) > 0.35 &&
+			return !s.locked && !s.status && s.people.some(p => p.id === id && p.knockdown) &&
+				Math.hypot(me.x - at.x, me.y - at.y) > 0.35 &&
 				client.authority.replica.entities().some(e => e.kind === 12 && e.fields.rival === id &&
 					e.fields.action && e.fields.hp === 72);
 		}, { at, id }, { timeout: 1000 });

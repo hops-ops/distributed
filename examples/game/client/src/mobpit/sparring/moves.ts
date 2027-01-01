@@ -76,6 +76,8 @@ export interface Status {
 	canMove: boolean;
 	/** Remaining time in a confirmed recovery, including hit-stop. */
 	moveInMs: number | null;
+	/** Solo knockdown age and heading relative to a released grip. */
+	exitFall: [age: number, turn: number] | null;
 	canCancel: boolean[];
 	tick: number;
 	winner: number | null;

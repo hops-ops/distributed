@@ -80,15 +80,8 @@ impl Street {
         self.transition = transition;
     }
 
-    pub(super) fn advance(&mut self, dt: f64, stumble: u8) {
-        // Follow the last confirmed position in the fall, smoothing the
-        // 30 Hz room snapshots without speculatively standing up early.
-        self.time = if stumble == 0 {
-            0.
-        } else {
-            let age = f64::from(stumble);
-            (self.time + dt * f64::from(game_sim::mobpit::sparring::HZ)).clamp(age - 1., age + 1.)
-        };
+    pub(super) fn advance(&mut self, dt: f64, age: u8, rising: bool) {
+        self.time = crate::sparring::street::fall_time(self.time, dt, age, rising);
         if let Some(transition) = &mut self.transition {
             if transition.turn.advance(dt) {
                 self.transition = None;
