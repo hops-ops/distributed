@@ -103,8 +103,9 @@ export function outgrown({ records, indexes }, replica) {
  * `requests`, and some queries get a 503 each time, if it is `some`.
  * If it is `network`, every page has to show what the disk had for it when it opened
  * its store, unless the last word of the server on it was a failure, a list of it has
- * {@link outgrown} what was stored, or the page has another token than before:
- * whose that is nobody knows until a server answers.
+ * {@link outgrown} what was stored, its view was away while the copy was there and it
+ * was not lost since, or the page has another token than before: whose that is nobody
+ * knows until a server answers.
  */
 export async function walk(
 	seed,
@@ -287,6 +288,8 @@ export async function walk(
 		Object.assign(known, { lost: new Map(), asked: new Map(), live: new Set() });
 		/** How often it may be asked for besides, if not once. */
 		known.spare = new Map();
+		/** When a view was shown again that the page does not show beside the copy. */
+		known.back = new Map();
 		/** The queries whose last request got no whole answer. */
 		known.unanswered = new Set();
 		known.token = bearer && world.session !== null ? mint(world.session) : 'none';
@@ -478,7 +481,7 @@ export async function walk(
 	 * A page that shows something else while the copy is on the screen: another view of
 	 * the same query, or one without it. The view before ends first, as effects do.
 	 */
-	const swap = ({ page }) => {
+	const swap = ({ page, back }) => {
 		const [query, stays] = [step.pick(WALKED), step.chance(0.5)];
 		let was = page.state.unconfirmed;
 		page.offline.subscribe(({ unconfirmed }) => {
@@ -489,6 +492,7 @@ export async function walk(
 				count('swapped');
 				page.leave(query);
 				if (stays || !unconfirmed) page.render(query);
+				if (!stays && !unconfirmed) back.set(query, (order += 1));
 			});
 		});
 	};
@@ -670,6 +674,8 @@ export async function walk(
 				if (known.disk.get(entry.key) !== entry.confirmedAt) continue;
 				// Nor is asked for again what the server has answered with a failure.
 				if (!known.unanswered.has(query)) continue;
+				// The store forgot the copy while its view was away, and a timeout is no loss.
+				if (known.back.get(query) > (known.lost.get(query) ?? 0)) continue;
 				count('lasting');
 				const { complete, errors, status } = page.shown(query);
 				if (complete) continue;
