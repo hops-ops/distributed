@@ -106,7 +106,8 @@ they see (`hidden`).
 | `--cases new-claimed,...` | the latency of commits that let a row into what the user sees; nothing is denied |
 
 `latency.py name=trials.jsonl ...` prints the time from commit to frame for
-several versions side by side.
+several versions side by side. With `--answered` it counts from the answer of
+the commit, which leaves out how long the disk took to write.
 
 ### A user who aims
 
