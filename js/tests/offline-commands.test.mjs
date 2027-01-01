@@ -321,7 +321,7 @@ test('one that is not kept goes after those on its row, if they go at once', asy
 	for (const end of ['connected', 'destroyed']) {
 		world.online = false;
 		page.issue('todo.rename', ONE);
-		const call = page.issue('secret.write', secret);
+		const call = page.issue('secret.write', secret, { transportRetries: 1 });
 		await world.advance(SAVED);
 		assert.equal(page.outcomes.get(call.commandId), 'pending');
 		if (end === 'destroyed') page.offline.destroy();
