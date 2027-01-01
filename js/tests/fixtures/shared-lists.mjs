@@ -62,7 +62,13 @@ const operation = (name, query) => ({
 	roots: Object.entries(listsOf(query)).map(([responseKey, list]) => ({
 		...Todos.roots[0],
 		responseKey,
-		arguments: { list: { kind: 'literal', value: list } },
+		arguments: {
+			list: { kind: 'literal', value: list },
+			...(query.limit && { limit: { kind: 'literal', value: query.limit } })
+		},
+		...(query.limit && {
+			coverage: { kind: 'offset', offsetArgument: 'offset', limitArgument: 'limit' }
+		}),
 		selection: stored(
 			'TodoView',
 			query.fields.map((field) => (field === 'notes' ? notes : scalar(field)))
@@ -73,22 +79,23 @@ const operation = (name, query) => ({
 /** In milliseconds: a request and its answer, a stream and its frames, and from a commit to the read. */
 const LATENCY = { there: 10, back: 10, begin: 10, frame: 10, wake: 25 };
 
-const evidence = (model, { id, revision }, path) => ({
-	path,
+const evidence = (model, { id, revision, gone = false }, path) => ({
+	...(path && { path }),
 	model,
 	scopeToken: `record:${model}:${id}`,
 	incarnation: '1',
 	revision: String(revision),
-	tombstone: false
+	tombstone: gone
 });
 
 /**
- * `queries`: `{ [name]: { fields, list, members, and, reads } }`. A list has the rows of
+ * `queries`: `{ [name]: { fields, list, members, and, reads, limit } }`. A list has the rows of
  * which `members(row)` holds: what `lists` says of it, unless a query has its own. With
  * `and`, the name of another list, an answer has that one too, as `others`. `reads(live)`
  * names the projections whose positions an answer and a frame of it have, or none. As at
  * the origin, those of two queries do not compare, unless `comparable`.
- * A row has a note of its own, and those that its `noted` names.
+ * A row has a note of its own, and those that its `noted` names. Rows that are `gone`
+ * have evidence of that.
  * `latency` has some of {@link LATENCY}, or is a function of which and whose it is. With
  * `again` each stream repeats its first frame after so long. A page that sends more than
  * `most` requests or streams is answered no more, so that a test of it ends.
@@ -103,6 +110,7 @@ export function sharedLists(
 	const page = {
 		scheduler,
 		rows: [],
+		gone: [],
 		requests: [],
 		streams: [],
 		watches: {},
@@ -178,6 +186,9 @@ export function sharedLists(
 				(record) => !path.every((step, at) => record.path[at] === String(step))
 			);
 		}
+		payload.extensions.distributed.snapshot.records.push(
+			...page.gone.map((row) => evidence('TodoView', { ...row, gone: true }))
+		);
 		if (how === 'invalid') payload.extensions.distributed.snapshot.records = [];
 		return payload;
 	};

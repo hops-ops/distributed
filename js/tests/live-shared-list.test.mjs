@@ -671,6 +671,26 @@ test('nor is a list given back to a stream of which positions say that it is beh
 	assert.equal(page.ids('titles'), '1');
 });
 
+test('nor with a row that is gone for good, and the list knows how many it has', async () => {
+	const page = sharedLists(
+		{ titles: { ...QUERIES.titles, limit: 9 }, states: { ...QUERIES.states, limit: 9 } },
+		{ latency: (which, name) => (which === 'frame' && name === 'titles' ? 200 : 10) }
+	);
+	page.rows = rows('1', '2');
+	page.show('titles');
+	page.show('states');
+	await page.scheduler.advance(SECOND);
+	page.gone = [{ id: '2', revision: 2 }];
+	page.commit(remove('2'));
+	await page.scheduler.advance(50);
+	page.watches.states.destroy();
+	await flush();
+	right(page, 'titles');
+	const [{ records, metadata }] = page.replica.dehydrate().payload.cache.indexes;
+	assert.equal(records.length, 1);
+	assert.equal(metadata.coverage.returned, 1);
+});
+
 test('a stream that says what an ended one said goes on', async () => {
 	const page = sharedLists(QUERIES);
 	page.rows = rows('1', '2');
@@ -1388,6 +1408,22 @@ for (const [mode, reads] of Object.entries({ snapshot: undefined, resumable: () 
 	});
 }
 
+test('an answer with positions leaves the list to its own stream, if that has none', async () => {
+	const page = sharedLists({
+		titles: { ...QUERIES.titles, reads: (live) => (live ? undefined : ['todos']) }
+	});
+	page.rows = rows('1', '2');
+	page.show('titles');
+	await page.scheduler.advance(SECOND);
+	page.commit(add('3'));
+	void page.watches.titles.refresh();
+	// It is gone again when the stream reads.
+	await page.scheduler.advance(15);
+	page.commit(remove('3'));
+	await page.scheduler.advance(SECOND);
+	assert.equal(page.ids('titles'), '1,2');
+});
+
 test('an answer at the position of a stream does not begin it anew', async () => {
 	const page = sharedLists(QUERIES, { mode: 'resumable' });
 	page.rows = rows('1', '2');
@@ -1400,6 +1436,19 @@ test('an answer at the position of a stream does not begin it anew', async () =>
 	await page.scheduler.advance(SECOND);
 	right(page, 'titles');
 	assert.deepEqual(page.cost(), { requests: 2, streams: 1 });
+});
+
+test('such an answer may have other rows, of a table that no position tells of', async () => {
+	const page = sharedLists({ titles: { ...QUERIES.titles, reads: () => ['todos'] } });
+	page.rows = rows('1', '2');
+	page.show('titles');
+	await page.scheduler.advance(SECOND);
+	for (const ids of [['1', '2'], ['1', '2', '3']]) {
+		page.rows = rows(...ids);
+		void page.watches.titles.refresh();
+		await page.scheduler.advance(SECOND);
+		right(page, 'titles');
+	}
 });
 
 test('a stream with positions is heard after a frame that was none', async () => {

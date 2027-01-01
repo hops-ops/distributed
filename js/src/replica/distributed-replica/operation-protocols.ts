@@ -231,24 +231,25 @@ export class OperationProtocols {
 		const { parentRevision: _, parentIncarnation: __, ...metadata } = list.metadata!;
 		const { coverage } = metadata;
 		if (current?.complete && hasMembers(current, { records, nullValue })) return current;
-		this.#engine.batch((writer) =>
+		this.#engine.batch((writer) => {
+			const there = records.filter(
+				(record) => writer.recordClock(record)?.tombstoned !== true
+			);
 			writer.writeIndex({
 				key: list.key,
 				revision: this.allocateIndexRevision(),
-				records: records.filter(
-					(record) => writer.recordClock(record)?.tombstoned !== true
-				),
+				records: there,
 				complete: list.complete,
 				metadata: {
 					...metadata,
 					coverage:
 						coverage.kind === 'offset'
-							? { ...coverage, returned: records.length }
+							? { ...coverage, returned: there.length }
 							: coverage,
 					nullValue
 				}
-			})
-		);
+			});
+		});
 		return now() ?? list;
 	}
 
