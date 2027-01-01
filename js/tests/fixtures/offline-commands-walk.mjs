@@ -1,7 +1,8 @@
 /**
  * Random sequences of what happens to clients that issue commands with an offline
- * store open. Each client is one browser with up to two pages. A walk ends with a
- * network, everybody signed in and every page of the latest version, and then:
+ * store open. Each client is one browser with up to two pages. At the end there is a
+ * network, and everybody is signed in. Some minutes later nothing waits on a page that
+ * can send it. Then every page is opened anew, of the latest version, and:
  *
  * - the clients have converged: no command is kept but those that wait for their user,
  *   no prediction is left, and every query of every page is, in canonical JSON, what
@@ -133,7 +134,9 @@ export async function walk(seed, steps, reported, seen = {}, trace = () => undef
 			const [name, input] = dice.pick([
 				['todo.rename', { id, title }],
 				['todo.finish', { id, done: dice.pick(['yes', 'no']), ...(service.contract < 3 ? {} : { title }) }],
-				['todo.create', { id: `n${number}`, title, done: 'no' }]
+				['todo.create', { id: `n${number}`, title, done: 'no' }],
+				// It is not kept, and waits for what is, if that is of the same row.
+				...(dice.chance(0.3) ? [['secret.write', { id, title }]] : [])
 			]);
 			if (name === 'todo.rename' && page.contract > 2) return;
 			const commandId = commandIdOf(number);
@@ -239,8 +242,26 @@ export async function walk(seed, steps, reported, seen = {}, trace = () => undef
 		return page;
 	};
 	for (const client of clients) {
+		const { world, user } = client;
+		client.trouble = 0;
+		world.transit = () => 1;
+		world.session = user;
+		connect(client, true);
 		// The last command may be on its way to the disk.
-		await client.world.advance(SAVED);
+		await world.advance(3 * MINUTE);
+		// While one of an older version is open, what its callers wait for stays.
+		const able = client.pages.some(({ contract }) => contract !== service.contract)
+			? []
+			: client.pages.filter((page) => page.state.status === 'on' && page.user === user);
+		if (able.length > 0) {
+			met('goes on');
+			const waits = kept(world).filter((one) => one.user === user && one.refused === undefined);
+			assert.deepEqual(waits, [], 'it waits, though there is a page that could send it');
+		}
+		for (const page of able) {
+			const waits = [...page.outcomes].filter(([, outcome]) => outcome === 'pending');
+			assert.deepEqual(waits, [], 'a caller waits for nothing');
+		}
 		for (const user of [client.user === 'ada' ? 'bob' : 'ada', client.user]) {
 			if (user !== client.user && !kept(client.world).some((command) => command.user === user)) continue;
 			await calm(client, user);
@@ -264,7 +285,7 @@ export async function walk(seed, steps, reported, seen = {}, trace = () => undef
 	for (const { user, commandId, input } of service.ran) {
 		assert.ok(!ran.has(commandId), `${commandId} took effect twice`);
 		ran.set(commandId, ran.size);
-		assert.equal(user, issued.get(commandId).user, 'of its own user');
+		assert.equal(user, issued.get(commandId).user, `${issued.get(commandId).name} ${issued.get(commandId).number} of its own user`);
 		if (input.title !== undefined) assert.ok(input.title.startsWith(user));
 	}
 	const waiting = new Set();
@@ -293,7 +314,8 @@ export async function walk(seed, steps, reported, seen = {}, trace = () => undef
 			`nobody heard of ${name} ${which} (${commandId}): ${told.get(commandId)}`
 		);
 		if (waiting.has(commandId)) assert.ok(heard, `nobody heard that ${commandId} waits`);
-		if (ran.has(commandId)) {
+		// Without a store who gives up may hear that before it is known.
+		if (ran.has(commandId) && saved.has(commandId)) {
 			const wrong = told.get(commandId).find((code) => DID_NOT_RUN.includes(code));
 			assert.equal(wrong, undefined, `${commandId} did run`);
 		}
@@ -307,6 +329,7 @@ export async function walk(seed, steps, reported, seen = {}, trace = () => undef
 			for (const other of order) {
 				const before =
 					one.user === other.user &&
+					![one.name, other.name].includes('secret.write') &&
 					one.number < other.number &&
 					(one.page === other.page || one.quiet < other.quiet);
 				if (before) assert.ok(one.at < other.at, `${other.number} ran before ${one.number}`);

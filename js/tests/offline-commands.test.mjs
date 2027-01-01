@@ -216,6 +216,29 @@ test('with a network a command is sent at once, and leaves nothing on the disk',
 	converged(world, page);
 });
 
+test('one that is not kept goes after those on its row, if they go at once', async () => {
+	const secret = { id: '1', title: 'secret' };
+	const world = new CommandWorld();
+	const page = opened(world);
+	await world.advance(SAVED);
+	page.issue('todo.rename', ONE);
+	page.issue('secret.write', secret);
+	await world.advance(SAVED);
+	assert.deepEqual(world.service.ran.map(({ input }) => input.title), ['ONE', 'secret']);
+	// While they wait somebody else may sign in, and nobody asks for a command like this.
+	for (const end of ['connected', 'destroyed']) {
+		world.online = false;
+		page.issue('todo.rename', ONE);
+		const call = page.issue('secret.write', secret);
+		await world.advance(SAVED);
+		assert.equal(page.outcomes.get(call.commandId), 'pending');
+		if (end === 'destroyed') page.offline.destroy();
+		await connected(world, page);
+		assert.equal(page.outcomes.get(call.commandId), 'REPLICA_COMMAND_ABORTED', end);
+	}
+	assert.equal(world.service.ran.filter(({ name }) => name === 'secret.write').length, 1);
+});
+
 test('a disk that fails ends the store, and the command is sent as without one', async () => {
 	const { world, page } = await disconnected();
 	world.online = true;
@@ -589,10 +612,11 @@ test('a command that a new contract refuses stays, is told of, and holds nobody 
 		{ commandId: calls[0].commandId }
 	);
 	await world.settle();
-	const [{ commandId, sent, refused }] = kept(world);
+	// It is issued now, so it is the last.
+	const { commandId, sent, refused } = kept(world).at(-1);
 	assert.deepEqual([commandId, sent, refused], [calls[0].commandId, true, undefined]);
 	await connected(world, later);
-	assert.deepEqual(ids(world.service.ran), ids([calls[2], calls[0], last]));
+	assert.deepEqual(ids(world.service.ran), ids([calls[2], last, calls[0]]));
 	assert.deepEqual(ids(kept(world)), [calls[1].commandId]);
 });
 
@@ -1266,6 +1290,60 @@ test('two commands on a row go in the order of issue, also where a page has them
 	reports();
 });
 
+test('one that is not kept, and waits for others on its row, holds nobody up', async () => {
+	const secret = { id: '1', title: 'secret' };
+	const LATER = { id: '1', title: 'later' };
+	const met = {
+		async 'the first is given up, and prepared behind it'(world, page) {
+			const gives = new AbortController();
+			page.issue('todo.rename', ONE, { signal: gives.signal });
+			await world.advance(SAVED);
+			page.issue('todo.rename', LATER);
+			page.issue('secret.write', secret);
+			await world.advance(SAVED);
+			gives.abort();
+		},
+		async 'the first has an answer that the page has missed'(world, page) {
+			const other = opened(world);
+			await world.advance(SAVED);
+			page.issue('todo.rename', ONE);
+			await world.advance(SAVED);
+			page.issue('secret.write', secret);
+			page.issue('todo.rename', LATER);
+			await world.advance(SAVED);
+			page.tab.hears = () => false;
+			world.service.fails = (_, { title }) => (title === 'later' ? 'COMMAND_IN_PROGRESS' : undefined);
+			await connected(world, other);
+			assert.deepEqual(kept(world).map(({ input }) => input.title), ['later']);
+			world.service.fails = () => undefined;
+			await other.close();
+		},
+		async 'the last is issued once more'(world, page) {
+			world.service.fails = () => 'BAD_REQUEST';
+			const { commandId } = page.issue('todo.rename', LATER);
+			await connected(world, page);
+			reports();
+			assert.equal(kept(world)[0].refused, 'BAD_REQUEST');
+			world.online = false;
+			world.service.fails = () => undefined;
+			page.issue('todo.rename', ONE);
+			page.issue('secret.write', secret);
+			await world.advance(SAVED);
+			page.issue('todo.rename', LATER, { commandId });
+		}
+	};
+	for (const [what, happens] of Object.entries(met)) {
+		const { world, page } = await disconnected();
+		await happens(world, page);
+		await world.advance(SAVED);
+		page.tab.hears = () => true;
+		await connected(world, page);
+		await world.advance(MINUTE);
+		assert.deepEqual(world.service.ran.map(({ input }) => input.title), ['ONE', 'later'], what);
+		converged(world, page);
+	}
+});
+
 test('a page that hears nothing finds out, and asks for what has changed', async () => {
 	const { world, page } = await disconnected();
 	page.issue('todo.rename', ONE);
@@ -1397,6 +1475,50 @@ test('who gives up what another page has sent is not told that it did not run', 
 	assert.equal(world.service.ran.length, 1);
 	converged(world, page, other);
 	assert.deepEqual(reports(), []);
+});
+
+test('and when it was rejected meanwhile, somebody is told', async () => {
+	let late = 0;
+	for (let turns = 0; turns < 40; turns += 1) {
+		const world = new CommandWorld();
+		const page = opened(world);
+		await world.advance(SAVED);
+		const gives = new AbortController();
+		page.issue('todo.rename', { id: '1', title: 'unfit: BAD_REQUEST' }, { signal: gives.signal });
+		for (let turn = 0; turn < turns; turn += 1) await macrotask();
+		gives.abort();
+		await world.advance(5_000);
+		const [outcome] = page.outcomes.values();
+		const told = [outcome, ...reports()];
+		const ran = world.service.ledger.size > 0;
+		assert.deepEqual(told.filter((code) => code !== 'REPLICA_COMMAND_OUTCOME_PENDING'), [
+			ran ? 'REPLICA_COMMAND_REJECTED' : 'REPLICA_COMMAND_ABORTED'
+		], `given up after ${turns}`);
+		late += told.length - 1;
+		converged(world, page);
+	}
+	assert.ok(late > 0);
+});
+
+test('who gives up as the store is closed is told whether the command stays', async () => {
+	const met = new Set();
+	for (let turns = 0; turns < 12; turns += 1) {
+		const { world, page } = await disconnected();
+		const gives = new AbortController();
+		page.issue('todo.rename', ONE, { signal: gives.signal });
+		for (let turn = 0; turn < turns; turn += 1) await macrotask();
+		gives.abort();
+		for (let turn = 0; turn < 12; turn += 1) {
+			if (turn === turns % 4) page.offline.destroy();
+			await undefined;
+		}
+		await world.settle();
+		const [outcome] = page.outcomes.values();
+		const stays = outcome === 'REPLICA_COMMAND_OUTCOME_PENDING';
+		assert.equal(kept(world).length, stays ? 1 : 0, `${outcome} after ${turns}`);
+		met.add(stays);
+	}
+	assert.equal(met.size, 2);
 });
 
 test('who gives up just before a sign-out is told what has become of it', async () => {

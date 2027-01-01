@@ -1205,7 +1205,8 @@ try {
   the user lacks the role. Its prediction is removed, the others go past it, and its
   caller gets `REPLICA_COMMAND_REJECTED`, or `REPLICA_COMMAND_TRANSPORT_AMBIGUOUS` if
   an earlier attempt may have reached the server. The same is reported each time a
-  page opens the store. To issue a command with its `commandId` replaces it.
+  page opens the store. To issue a command with its `commandId` replaces it, as the
+  last of the queue.
 - **If the server cannot say what became of one** (it was sent more than 30 days ago,
   or under an earlier contract of the same command) it is not run again. It ends with
   `REPLICA_COMMAND_TRANSPORT_AMBIGUOUS`, and the queries on its tables are asked for
@@ -1239,7 +1240,9 @@ Limits:
 - A command on a table that is not listed, or whose generated client has no status
   query, is sent as without a store, and refused
   (`REPLICA_COMMAND_AUTHORITY_UNAVAILABLE`) before the server has answered to this
-  page. So are all commands if the server names no user.
+  page. So are all commands if the server names no user. Behind a kept command on the
+  same row it waits, but not for a network: once the queue has paused nobody knows
+  whose session it would be sent in, and it ends with `REPLICA_COMMAND_ABORTED`.
 - `lifetimeMs` is that of rows. Commands of a user who never comes back stay on the
   disk, as readable there as the copy is.
 - A page that has just heard from the server sends a command at once. If the cookie
@@ -1248,7 +1251,8 @@ Limits:
 - A command that the server answers with an error of its own (a 500) for ever holds up
   those after it. Nothing but `signOut()` discards one.
 - After a deployment a page of the version before keeps its commands until a page of
-  the new version is open.
+  the new version is open. What a caller on the old page still waits for may stay on
+  the disk until that page is closed and another one is loaded.
 - A tab that is closed leaves its commands to another open one. A tab that crashes tells
   nobody: the other sends them once it is shown again, issues one itself or is loaded.
 

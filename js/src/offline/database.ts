@@ -283,22 +283,25 @@ export class OfflineDatabase {
 	}
 
 	/**
-	 * Keep a command, after all there are, or do nothing and yield `undefined` if the
-	 * epoch is another: its user may have signed out. One that is there stays as it is,
-	 * but for one that was refused: this is its user's decision.
+	 * Keep a command, after all there are unless it has been there before, and yield its
+	 * place, or do nothing and yield `undefined` if the epoch is another: its user may
+	 * have signed out. One that is there stays as it is, but for one that was refused:
+	 * this is its user's decision, and it is issued anew.
 	 */
-	keep(epoch: OfflineHead, command: Omit<KeptCommand, 'order'>): Promise<true | undefined> {
+	keep(
+		epoch: OfflineHead,
+		command: Omit<KeptCommand, 'order'> & Partial<Pick<KeptCommand, 'order'>>
+	): Promise<number | undefined> {
 		return this.#transact('readwrite', async (transaction) => {
 			if (!sameEpoch(await readHead(transaction), epoch)) return undefined;
 			const store = transaction.objectStore(COMMANDS);
 			const held = (await readCommands(store, command.user)).find(
 				({ commandId }) => commandId === command.commandId
 			);
-			if (held === undefined) store.put(command);
-			else if (held.refused !== undefined) {
-				store.put({ ...command, order: held.order, sent: held.sent });
-			}
-			return true;
+			if (held === undefined) return (await settled(store.put(command))) as number;
+			if (held.refused === undefined) return held.order;
+			store.delete(held.order);
+			return (await settled(store.put({ ...command, sent: held.sent }))) as number;
 		});
 	}
 

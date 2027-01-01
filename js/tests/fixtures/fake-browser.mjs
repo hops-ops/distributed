@@ -215,6 +215,8 @@ export class FakeTab {
 			locks: {
 				request: (name, run) => {
 					const { promise, resolve, reject } = Promise.withResolvers();
+					// What is left of a page that is gone asks for nothing.
+					if (!tab.alive) return promise;
 					const lock = {
 						tab,
 						grant: () =>

@@ -504,8 +504,8 @@ export function createReplicaCommandRuntime<
 	 *   touched. Deleted by `sweep` once the replica no longer holds the layer.
 	 *   A revalidation reads its plan when it starts, so a sweep never drops
 	 *   the plan of a revalidation already under way.
-	 * - `dispatchTails`: the last dispatch per record key. Deleted when that
-	 *   dispatch settles.
+	 * - `dispatchTails`: the last dispatch per record key, and the last that is
+	 *   not kept by the offline store. Deleted when the last settles.
 	 */
 	const pending = new Map<string, PendingProjection>();
 	const appliedProjections = new Map<
@@ -515,7 +515,7 @@ export function createReplicaCommandRuntime<
 			revalidation: ReplicaCommandRevalidationPlan | undefined;
 		}>
 	>();
-	const dispatchTails = new Map<string, Promise<void>>();
+	const dispatchTails = new Map<string, { last: Promise<unknown>; unkept: Promise<unknown> }>();
 	// The value records whether this layer has reached the wire.
 	const unmanagedLayers = new Map<string, boolean>();
 	const runtimeAbort = new AbortController();
@@ -554,28 +554,24 @@ export function createReplicaCommandRuntime<
 		});
 	};
 
-	const reserveDispatch = (
-		prepared: ReplicaPreparedCommand<unknown, unknown>
-	): Readonly<{ wait: Promise<void>; release(): void }> => {
+	const reserveDispatch = (prepared: ReplicaPreparedCommand<unknown, unknown>) => {
 		const keys = preparedDispatchKeys(prepared);
-		if (keys.length === 0) {
-			return Object.freeze({
-				wait: Promise.resolve(),
-				release(): void {}
-			});
-		}
-		const predecessors = keys.flatMap((key) => {
-			const predecessor = dispatchTails.get(key);
-			return predecessor === undefined ? [] : [predecessor];
-		});
+		const predecessors = keys.flatMap((key) => dispatchTails.get(key) ?? []);
 		let resolve!: () => void;
-		const tail = new Promise<void>((settled) => {
+		const last = new Promise<void>((settled) => {
 			resolve = settled;
 		});
+		const tail = { last, unkept: last as Promise<unknown> };
 		for (const key of keys) dispatchTails.set(key, tail);
+		const unkept = Promise.all(predecessors.map((predecessor) => predecessor.unkept));
 		let released = false;
 		return Object.freeze({
-			wait: Promise.all(predecessors).then(() => undefined),
+			wait: Promise.all(predecessors.map((predecessor) => predecessor.last)),
+			/** What a kept one waits for: the queue orders it against the others that are. */
+			unkept,
+			kept(): void {
+				tail.unkept = unkept;
+			},
 			release(): void {
 				if (released) return;
 				released = true;
@@ -1375,6 +1371,8 @@ export function createReplicaCommandRuntime<
 			const keptDispatch = replica[replicaCommandQueue]?.keep(prepared, {
 				scope: authority.scope,
 				ready: dispatchReservation.wait,
+				unkept: dispatchReservation.unkept,
+				kept: dispatchReservation.kept,
 				dispatch: (sent, onWire) => transport.dispatch(sent, onWire),
 				...(statusArtifact === undefined
 					? {}

@@ -118,7 +118,11 @@ export type ReplicaCommandSend = Readonly<{
 	/** What it was prepared under. */
 	scope: ReplicaAuthoritativeScope;
 	/** Resolves once what was dispatched before for the same rows has settled. */
-	ready: Promise<void>;
+	ready: Promise<unknown>;
+	/** The same, but for those that are kept: what is on the disk has an order of its own. */
+	unkept: Promise<unknown>;
+	/** This is one of those. */
+	kept(): void;
 	dispatch: ReplicaCommandTransport['dispatch'];
 	/** The answer to a generated status read for this command, if there is one. */
 	status?(): Promise<ReplicaCommandTransportResult>;
