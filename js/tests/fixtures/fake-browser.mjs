@@ -196,6 +196,8 @@ export class FakeTab {
 			}
 			postMessage(message) {
 				if (this.#closed) throw failure('InvalidStateError');
+				// What is left of a page that is gone says nothing.
+				if (!tab.alive) return;
 				const data = structuredClone(message);
 				const receivers = [...profile.channels].filter(
 					(channel) => channel !== this && channel.name === this.name
