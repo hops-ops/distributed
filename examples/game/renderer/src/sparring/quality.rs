@@ -651,7 +651,7 @@ impl Cast {
 // anchors misses a wrist threading the ribs and knees crossing in a bridge.
 #[test]
 fn contacts_remain_clear_and_continuous_between_anchors() {
-    use game_sim::mobpit::sparring::{DOWN, GRAB, GUARD, HEAVY, LEFT, LIGHT, RIGHT};
+    use game_sim::mobpit::sparring::{DOWN, GRAB, GUARD, HEAVY, LEFT, LIGHT, RIGHT, WRESTLE};
     const N: usize = 16;
     let bones = RIGS.map(player);
     let bank =
@@ -662,6 +662,11 @@ fn contacts_remain_clear_and_continuous_between_anchors() {
     let mut shoulder = vec![[0; 2]; 62];
     shoulder[0][0] = GRAB;
     shoulder[30][0] = HEAVY;
+    // Queue the throw during the reach. The earlier grip changes the
+    // path the head takes past the carrier's collar.
+    let mut buffered = vec![[WRESTLE; 2]; 50];
+    buffered[0][0] |= GRAB;
+    buffered[2][0] |= HEAVY;
     let mut knee = vec![[0; 2]; 59];
     knee[0][0] = GRAB;
     knee[30][0] = LIGHT;
@@ -679,6 +684,7 @@ fn contacts_remain_clear_and_continuous_between_anchors() {
     for (name, armed, inputs, windows) in [
         ("bridge", false, bridge, &[4..20, 87..92, 129..134][..]),
         ("shoulder", false, shoulder, &[40..48, 55..62]),
+        ("buffered shoulder", false, buffered, &[38..41, 42..49]),
         ("boxing", false, vec![[LIGHT, 0]; 24], &[3..7, 15..24]),
         ("escape", false, escape, &[9..16, 23..29]),
         ("knee", false, knee, &[40..45, 54..59]),

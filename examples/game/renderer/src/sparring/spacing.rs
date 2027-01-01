@@ -222,6 +222,21 @@ fn inner_sizes(i: usize) -> [f64; 3] {
     }
 }
 
+/// A shirt can compress against the back during a shoulder throw. The
+/// incoming head still needs to pass around the carrier's upper spine.
+/// Test the proposed translation before fitting feet and hand contacts.
+pub(super) fn carry_clearance(poses: &[Pose; 2], rigs: &[Body<'_>; 2], lead: usize, shift: V) -> V {
+    let other = 1 - lead;
+    let spine = trunk(&rigs[lead], &poses[lead]).bone(1);
+    let mut head = trunk(&rigs[other], &poses[other]).bone(HEAD);
+    head.a += shift;
+    head.b += shift;
+    let (s, t) = spine.nearest(head);
+    let d = head.point(t) - spine.point(s);
+    let radii = inner_sizes(TRUNK);
+    d.normalize_or(V::Y) * (radii[1] + radii[HEAD] - d.length()).max(0.)
+}
+
 /// Use the solved centre lines with smaller absolute inner volumes for
 /// equipment clearance and measurement. This excludes mobility, action age
 /// and history. The residual pass uses the same geometry as the equipment.

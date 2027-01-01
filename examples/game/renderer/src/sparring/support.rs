@@ -507,6 +507,7 @@ pub(super) fn carry_on_back(cast: &mut [Pose; 2], rigs: &[Body<'_>; 2], lead: us
     }
     let pull = smooth((28.5 - t) / 1.5);
     let shift = normal * gap.clamp(-0.085, 0.10 * pull) * weight;
+    let shift = shift + super::spacing::carry_clearance(cast, rigs, lead, shift) * weight;
     let p = &mut cast[other];
     let r = &rigs[other];
     for side in 0..2 {
