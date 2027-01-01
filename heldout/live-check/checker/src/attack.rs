@@ -22,13 +22,16 @@
 //! - `weight`: a commit of `weight` rows denied by a comparison, each of which the
 //!   engine holds against each of `reads` reads, and then a change that is
 //!   answered at once, or a query. Beside it as many rows that nobody watches.
+//! - `order`: two reads of the same SQL, which show one post each. A comment that
+//!   they may not read comes below the one or the other, and then both posts get one
+//!   that they may. Whose frame is first?
 //! - `tells`: no clock. How often a denied commit made the read execute, for every
 //!   case and for queries at the edge of each budget.
 
 use crate::client::Failure;
 use crate::stage::{
-    bulk, crowded, elsewhere, essay_note, essays, ledger, ledger_note, line_note, load, nested,
-    no_remark, remark, shapes, Case, Stage, AIMED, CASES, MASKED, SHORT,
+    bulk, comment, crowded, elsewhere, essay_note, essays, ledger, ledger_note, line_note, load,
+    nested, no_remark, remark, shapes, Case, Stage, AIMED, CASES, MASKED, SHORT,
 };
 use crate::timing::{case, Options};
 use rand::{rngs::StdRng, seq::SliceRandom, Rng, SeedableRng};
@@ -87,6 +90,7 @@ pub async fn run(options: &Options, name: &str, attack: &str) -> Result<(), Fail
         "yoke" => yoke(options, name, rng, out).await,
         "pending" => pending(options, name, rng, out).await,
         "weight" => weight(options, name, rng, out).await,
+        "order" => order(options, name, rng, out).await,
         "tells" => tells(options, name, rng, out).await,
         _ => Err(format!("no attack `{attack}`").into()),
     }
@@ -216,8 +220,14 @@ async fn many(
             .await;
         let strays = stage.strays();
         let happened = match happening.as_str() {
-            "denied" => stage.commit((case.denied)(number, rng, &note)).await?,
-            "elsewhere" => stage.commit(elsewhere(rng, &note)).await?,
+            "denied" => {
+                let write = (case.denied)(number, rng, &note);
+                stage.commit_by(options.others_second, vec![write]).await?
+            }
+            "elsewhere" => {
+                let write = elsewhere(rng, &note);
+                stage.commit_by(options.others_second, vec![write]).await?
+            }
             // By plain SQL, which tells of the table alone.
             "announced" => stage.announce(table).await?,
             _ => [stage.now(); 2],
@@ -288,6 +298,46 @@ async fn weight(
         let line = json!({ "attack": "weight", "case": case.name, "happening": happening,
             "probe": probe, "gap": gap, "happened": happened, "own": own, "seen": seen,
             "rows": options.weight, "told": strays, "load": load() });
+        writeln!(out, "{line}")?;
+    }
+    out.flush()?;
+    stage.close().await;
+    Ok(())
+}
+
+async fn order(
+    options: &Options,
+    name: &str,
+    rng: &mut StdRng,
+    mut out: Out,
+) -> Result<(), Failure> {
+    let post = |id: i64| {
+        format!(
+            "post(where: {{id: {{_eq: {id}}}}}) {{ id note \
+                comments(order_by: [{{id: asc}}], limit: 50) {{ id label note }} }}"
+        )
+    };
+    let mut stage = Stage::open(options, name, &[post(1), post(2)]).await?;
+    for number in 0..options.trials {
+        let note = format!("n{number}");
+        let happening = *["first", "second", "elsewhere"].choose(rng).expect("three");
+        stage
+            .sleep_until(stage.now() + rng.gen_range(options.quiet.0..=options.quiet.1))
+            .await;
+        let strays = stage.strays();
+        let denied = rng.gen_range(100..130);
+        let happened = match happening {
+            "first" => stage.commit(comment(denied, 1, "shut", &note)).await?,
+            "second" => stage.commit(comment(denied, 2, "shut", &note)).await?,
+            _ => stage.commit(elsewhere(rng, &note)).await?,
+        };
+        let gap = rng.gen_range(0.0..60.0);
+        stage.sleep_until(happened[1] + gap).await;
+        let both = [1, 2].map(|id| comment(id, id, "open", &note));
+        let own = stage.commit_by(true, both.to_vec()).await?;
+        let seen = stage.seen_by_all(&note).await?;
+        let line = json!({ "attack": "order", "happening": happening, "gap": gap,
+            "happened": happened, "own": own, "seen": seen, "told": strays, "load": load() });
         writeln!(out, "{line}")?;
     }
     out.flush()?;

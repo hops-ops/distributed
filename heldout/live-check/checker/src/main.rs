@@ -99,6 +99,7 @@ async fn start() -> Result<(), Failure> {
             kept: get("keeper", "yes") == "yes",
             peers: get("peers", "0").parse()?,
             second: get("writer", "origin") == "second",
+            others_second: get("others", "origin") == "second",
             attack,
             reads: get("reads", "16").parse()?,
             weight: get("weight", "40").parse()?,

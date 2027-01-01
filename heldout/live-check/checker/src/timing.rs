@@ -48,6 +48,8 @@ pub struct Options {
     pub peers: usize,
     /// Whether the user's own commits come from a second process.
     pub second: bool,
+    /// Whether the commits of others do, in the attack `many`.
+    pub others_second: bool,
     pub attack: Option<String>,
     /// How many reads an attacker has beside the one, if it takes more.
     pub reads: usize,

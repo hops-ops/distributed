@@ -567,7 +567,7 @@ fn delete(table: &str, key: Row) -> Write {
     Write::Delete { table, key }
 }
 
-fn comment(id: i64, of: i64, label: &str, note: &str) -> Write {
+pub fn comment(id: i64, of: i64, label: &str, note: &str) -> Write {
     put(
         "comment",
         row! { id: id, post_id: of, label: label, note: note },
