@@ -495,8 +495,14 @@ async function walkIn(worlds, seed, steps, reported, seen, trace) {
 	}
 	for (const client of clients) {
 		const { world, user } = client;
+		const there = client.pages.length;
 		// The last command may be on its way to the disk.
 		await world.advance(3 * MINUTE);
+		if (client.pages.length < there) {
+			// What a page has left that crashed the others find once they are shown again.
+			for (const { tab } of client.pages) tab.dispatch('visibilitychange');
+			await world.advance(3 * MINUTE);
+		}
 		// While one of an older version is open, what its callers wait for stays.
 		const able = client.pages.some(({ contract }) => contract !== service.contract)
 			? []
@@ -544,7 +550,7 @@ async function walkIn(worlds, seed, steps, reported, seen, trace) {
 			met('needs its user');
 		}
 	}
-	for (const [commandId, { client, page, name, number: which, gives }] of issued) {
+	for (const [commandId, { client, page, name, number: which, gives, input }] of issued) {
 		const outcome = page.outcomes.get(commandId);
 		// Another page has taken it back, and this one had not heard that its id is free.
 		if (outcome === 'REPLICA_COMMAND_ID_IN_USE') met('still in use');
@@ -566,7 +572,8 @@ async function walkIn(worlds, seed, steps, reported, seen, trace) {
 			`nobody heard of ${name} ${which} (${commandId}): ${told.get(commandId)}`
 		);
 		if (waiting.has(commandId)) assert.ok(heard, `nobody heard that ${commandId} waits`);
-		if (ran.has(commandId)) {
+		// One that was refused may have run before, with the input that it had then.
+		if (ran.has(commandId) && (!retried.has(commandId) || ran.get(commandId).input === canonicalJson(input))) {
 			// That the id is taken says nothing of the one before, which has it.
 			const codes = retried.has(commandId) ? [outcome].filter((code) => code !== 'REPLICA_COMMAND_ID_IN_USE') : told.get(commandId);
 			const wrong = codes.find((code) => DID_NOT_RUN.includes(code));

@@ -4247,14 +4247,13 @@ test('what is found on the disk comes before all that the page has issued, in th
 	found('third', 3);
 	assert.deepEqual(places(), ['second', 'third', 'fourth', 'first', 'last']);
 	assert.equal(found('second', 2), second, 'it is known');
-	// What comes to the disk stays where it is, unless it was there before another.
-	order.place(last, 5);
-	assert.deepEqual(places(), ['second', 'third', 'fourth', 'first', 'last']);
-	order.place(first, 6);
-	assert.deepEqual(places(), ['second', 'third', 'fourth', 'last', 'first']);
+	// And what comes to the disk now stays where it is.
+	Object.assign(first, { kept: true, order: 5 });
+	found('fifth', 6);
+	assert.deepEqual(places(), ['second', 'third', 'fourth', 'first', 'fifth', 'last']);
 	// Another one may have its id, in another place.
 	assert.notEqual(found('second', 7), second);
-	assert.deepEqual(places(), ['second', 'third', 'fourth', 'last', 'first', 'second']);
+	assert.deepEqual(places(), ['second', 'third', 'fourth', 'first', 'fifth', 'second', 'last']);
 });
 
 test('what the disk has from before goes first, but for what was sent by then', async () => {
@@ -4749,8 +4748,8 @@ test('one from before there was a store stays before a later one that the disk h
 	}
 });
 
-test('but the disk takes it if the later one is of another row, or not kept', async () => {
-	for (const [name, id] of [['todo.rename', '2'], ['secret.write', '1']]) {
+test('but the disk takes it if it has no later one', async () => {
+	for (const [name, id] of [['secret.write', '2'], ['secret.write', '1']]) {
 		const world = new CommandWorld();
 		const page = opened(world, { offline: false });
 		await world.advance(SAVED);
@@ -4785,18 +4784,17 @@ test('and it has its place behind what another tab has put there meanwhile', asy
 	while (page.sent.length === 0) await macrotask();
 	page.openOffline('ada');
 	world.answers = (query) => (query.startsWith('Client_') ? new Response('{}', { status: 503 }) : undefined);
-	page.issue('todo.rename', TWO);
-	while (kept(world).length === 0) await macrotask();
+	page.issue('secret.write', { id: '1', title: 'not kept' });
 	other.issue('todo.rename', { id: '1', title: 'of another tab' });
-	while (kept(world).length === 1) await macrotask();
+	while (kept(world).length === 0) await macrotask();
 	world.transit = () => 1;
 	world.service.role = 'owner';
 	void page.refresh('tasks');
 	await world.advance(SAVED);
-	assert.deepEqual(kept(world).map(({ input }) => input.title), ['TWO', 'of another tab', 'ONE']);
+	assert.deepEqual(kept(world).map(({ input }) => input.title), ['of another tab', 'ONE']);
 	world.answers = () => undefined;
 	await world.advance(2 * MINUTE);
-	assert.deepEqual(world.service.ran.map(({ input }) => input.title), ['TWO', 'of another tab', 'ONE']);
+	assert.deepEqual(first(world), ['of another tab', 'ONE', 'not kept']);
 	converged(world, page);
 });
 
@@ -4833,4 +4831,24 @@ test('nor if the page has read the disk once more before that', async () => {
 		await world.advance(SAVED);
 		assert.deepEqual(first(world), ['ONE', 'later'], `after ${says}, ${page.state.reason}`);
 	}
+});
+
+test('nor is it put behind one that is not kept, for a later one of another row is on the disk', async () => {
+	const world = new CommandWorld();
+	const page = opened(world, { offline: false });
+	await world.advance(SAVED);
+	world.transit = () => 200;
+	page.issue('todo.rename', ONE);
+	while (page.sent.length === 0) await macrotask();
+	page.openOffline('ada');
+	page.issue('secret.write', { id: '1', title: 'not kept' });
+	page.issue('todo.rename', TWO);
+	while (kept(world).length === 0) await macrotask();
+	world.transit = () => 1;
+	world.service.role = 'owner';
+	void page.refresh('tasks');
+	await world.advance(MINUTE);
+	assert.deepEqual(first(world), ['ONE', 'not kept']);
+	assert.deepEqual([...page.outcomes.values()].map(({ title }) => title), ['ONE', 'not kept', 'TWO']);
+	converged(world, page);
 });
