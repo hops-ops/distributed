@@ -112,7 +112,7 @@ def main():
         loads = [t["load"] for t in every]
         reads = len(every[0]["seen"]) if "herald" in every[0] else 1
         for hidden in ("denied", "announced"):
-            for fair in ("elsewhere", "nothing"):
+            for fair in ("elsewhere", "busy", "nothing"):
                 use = np.isin(kinds, (hidden, fair))
                 marks = (kinds == hidden)[use]
                 if marks.sum() < 30 or (~marks).sum() < 30:

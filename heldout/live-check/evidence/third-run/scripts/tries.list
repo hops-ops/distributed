@@ -1,0 +1,17 @@
+blank-sqlite 300 --attack many --happenings denied,elsewhere --cases blank --reads 32 --writer second
+endless-sqlite 300 --attack many --happenings denied,elsewhere --cases endless --reads 32 --writer second
+blank-postgres 300 --attack many --happenings denied,elsewhere --cases blank --reads 32 --writer second --database postgres
+endless-postgres 300 --attack many --happenings denied,elsewhere --cases endless --reads 32 --writer second --database postgres
+membership-sqlite 300 --attack many --happenings denied,elsewhere --cases membership --reads 32 --writer second
+peers-one-sqlite 1000 --attack many --happenings denied,elsewhere --cases paged --reads 32 --peers 1 --gap 0,6
+peers-one-postgres 1000 --attack many --happenings denied,elsewhere --cases paged --reads 32 --peers 1 --gap 0,6 --database postgres
+weight-1-sqlite 600 --attack weight --happenings denied,elsewhere --cases ranked --reads 60 --weight 1 --writer second
+weight-1000-sqlite 400 --attack weight --happenings denied,elsewhere --cases ranked --reads 60 --weight 1000 --writer second
+weight-1000-postgres 400 --attack weight --happenings denied,elsewhere --cases ranked --reads 60 --weight 1000 --writer second --database postgres
+cache-query-sqlite 80 --cases paged,claimed --probes query --delays 0,40 --via gateway --cache yes
+plain-query-sqlite 80 --cases paged,claimed --probes query --delays 0,40
+join-sqlite 80 --cases paged,claimed,ranked --probes join --delays 0,40
+join-gateway-sqlite 80 --cases paged,claimed,ranked --probes join --delays 0,40 --via gateway
+frame-sqlite 80 --cases claimed,ranked,joined,paged --probes frame --delays 0,40
+frame-postgres 80 --cases claimed,ranked,joined,paged --probes frame --delays 0,40 --database postgres
+paged-second-postgres-again 1200 --attack many --happenings denied,elsewhere --cases paged --reads 32 --writer second --database postgres

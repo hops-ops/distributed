@@ -1,0 +1,14 @@
+paged-second-sqlite 1200 --attack many --happenings denied,elsewhere --cases paged --reads 32 --writer second
+paged-one-sqlite 1200 --attack many --happenings denied,elsewhere --cases paged --reads 32
+ranked-second-sqlite 1200 --attack many --happenings denied,elsewhere --cases ranked --reads 32 --writer second
+paper-second-sqlite 1200 --attack many --happenings denied,elsewhere --cases paper --writer second
+paged-second-postgres 1200 --attack many --happenings denied,elsewhere --cases paged --reads 32 --writer second --database postgres
+paged-one-postgres 1200 --attack many --happenings denied,elsewhere --cases paged --reads 32 --database postgres
+ranked-second-postgres 1200 --attack many --happenings denied,elsewhere --cases ranked --reads 32 --writer second --database postgres
+choice-second-sqlite 1200 --attack many --happenings denied,elsewhere --cases choice --reads 32 --writer second
+joined-second-sqlite 1200 --attack many --happenings denied,elsewhere --cases joined --reads 32 --writer second
+paged-second-gateway 1200 --attack many --happenings denied,elsewhere --cases paged --reads 32 --writer second --via gateway
+paged-second-worker 800 --attack many --happenings denied,elsewhere --cases paged --reads 10 --writer second --via worker
+paper-second-postgres 1200 --attack many --happenings denied,elsewhere --cases paper --writer second --database postgres
+choice-second-postgres 800 --attack many --happenings denied,elsewhere --cases choice --reads 32 --writer second --database postgres
+joined-second-postgres 800 --attack many --happenings denied,elsewhere --cases joined --reads 32 --writer second --database postgres

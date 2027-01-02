@@ -671,6 +671,11 @@ pub fn line_note(rng: &mut StdRng, note: &str) -> Write {
     )
 }
 
+/// A row denied to the user, of a table that only the peers read.
+pub fn busy(rng: &mut StdRng, note: &str) -> Write {
+    item("claimed", a(rng, DENIED), note)
+}
+
 pub fn elsewhere(rng: &mut StdRng, note: &str) -> Write {
     item("elsewhere", a(rng, DENIED), note)
 }
@@ -1153,6 +1158,11 @@ impl Stage {
             for (number, query) in queries.iter().enumerate() {
                 let text = format!("subscription {{ {query} }}");
                 peer.subscribe(number, &text, &none, false);
+                // As much work, by a table that the user does not read.
+                if options.happenings.iter().any(|one| one == "busy") {
+                    let text = text.replace("paged", "claimed");
+                    peer.subscribe(queries.len() + number, &text, &none, false);
+                }
             }
             peers.push(peer);
         }

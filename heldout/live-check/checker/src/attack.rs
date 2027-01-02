@@ -33,8 +33,8 @@
 
 use crate::client::Failure;
 use crate::stage::{
-    bulk, comment, crowded, elsewhere, essay_note, essays, ledger, ledger_note, line_note, load,
-    nested, no_remark, remark, shapes, Case, Stage, AIMED, CASES, MASKED, SHORT,
+    bulk, busy, comment, crowded, elsewhere, essay_note, essays, ledger, ledger_note, line_note,
+    load, nested, no_remark, remark, shapes, Case, Stage, AIMED, CASES, MASKED, SHORT,
 };
 use crate::timing::{case, Options};
 use rand::{rngs::StdRng, seq::SliceRandom, Rng, SeedableRng};
@@ -231,6 +231,10 @@ async fn many(
             }
             "elsewhere" => {
                 let write = elsewhere(rng, &note);
+                stage.commit_by(options.others_second, vec![write]).await?
+            }
+            "busy" => {
+                let write = busy(rng, &note);
                 stage.commit_by(options.others_second, vec![write]).await?
             }
             // By plain SQL, which tells of the table alone.
