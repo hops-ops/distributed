@@ -11,11 +11,12 @@ use common::graphql::Db;
 use common::with_repository;
 use distributed::graphql::follow;
 use distributed::microsvc::Session;
+use distributed::read_model::ReadModelChange;
 use distributed::table::{RowValues, TableMutation, TableWritePlan};
 use distributed::ReadModelWritePlanStore;
 use futures_util::stream::{BoxStream, StreamExt};
 use serde_json::{json, Value as Json};
-use tokio::sync::mpsc;
+use tokio::sync::{broadcast, mpsc};
 use tokio::time::{timeout_at, Instant};
 use tokio_stream::wrappers::UnboundedReceiverStream;
 use tokio_stream::StreamMap;
@@ -193,6 +194,10 @@ pub struct Live<'a> {
     pub states: Vec<State>,
     /// `commits[n]` led from `states[n]` to `states[n + 1]`.
     pub commits: Vec<Vec<TableMutation>>,
+    /// What the engine is told too, and how often that was that anything may
+    /// have changed: whoever follows the feed had to start over.
+    pub changes: broadcast::Receiver<ReadModelChange>,
+    pub starts: usize,
     pub views: Vec<View<'a>>,
     pub frames: StreamMap<usize, Frames>,
     /// To whom each token in a frame was sent. What an answer says is
@@ -358,6 +363,9 @@ impl Live<'_> {
     /// Check one frame: the answer at a later commit than the last frame's,
     /// permitted there, and news.
     fn accept(&mut self, index: usize, frame: Option<Json>) {
+        while let Ok(change) = self.changes.try_recv() {
+            self.starts += usize::from(change.is_empty());
+        }
         let view = &self.views[index];
         let fail = |why: &str| -> ! {
             panic!(
@@ -426,12 +434,13 @@ impl Live<'_> {
         // which an earlier frame already showed. But each frame takes a signal,
         // and there is one for each commit to the read's tables, the seed's
         // first commit included, beside the frame every subscription opens with.
+        // A start over is another, and so is what it tells of again.
         if last.is_some_and(|last| last.same_result(&answer)) {
             let writes = |commit: &&Vec<TableMutation>| {
                 let mut commit = commit.iter();
                 commit.any(|mutation| view.reads(&self.states[0], mutation))
             };
-            let signals = 1 + self.commits.iter().filter(writes).count();
+            let signals = 1 + self.commits.iter().filter(writes).count() + 2 * self.starts;
             if view.frames > signals {
                 fail(&format!(
                     "got a frame no commit to its tables explains: {answer}"

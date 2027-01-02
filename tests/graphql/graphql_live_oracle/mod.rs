@@ -103,8 +103,10 @@ const PARALLEL_CROWDS: usize = 2;
 const STEPS: usize = 8;
 
 /// How long a subscriber may take to catch up before the seed fails. Only a
-/// failing seed waits this long.
-const SETTLE_TIMEOUT: Duration = Duration::from_secs(30);
+/// failing seed waits this long. It is for one that never catches up: a database
+/// whose disk stalls may answer nobody for minutes. It is under the 300 s at
+/// which nextest kills a test.
+const SETTLE_TIMEOUT: Duration = Duration::from_secs(200);
 
 /// How long a seed waits for one answer of its database or of a server: one
 /// commit, one query, or a database to open. That last one can take minutes on a
@@ -218,7 +220,7 @@ fn engine(
         .max_rows(1_000_000_000)
         // This test is about what a frame holds, not how soon a loaded
         // machine sends it.
-        .statement_timeout(SETTLE_TIMEOUT)
+        .statement_timeout(ANSWER_TIMEOUT)
         .change_stream(changes);
     if crowd() {
         engine = engine.live_concurrency(1);
@@ -299,6 +301,7 @@ async fn check_seed(seed: u64, db: Db, front: Front) -> Coverage {
     let start = within("the change feed to be followed", changes.recv()).await;
     let start = start.expect("the feed is followed");
     assert_eq!(start, ReadModelChange::default());
+    let heard = changes.resubscribe();
     let engine = engine(&db, changes, writes, &state, &roles);
 
     let schemas = state.tables.iter().map(|table| table.schema);
@@ -388,6 +391,8 @@ async fn check_seed(seed: u64, db: Db, front: Front) -> Coverage {
         operate: connection.operate,
         states: vec![state],
         commits: Vec::new(),
+        changes: heard,
+        starts: 0,
         coverage: Coverage {
             // Without table numbers: `children_1` and `children_2` are one form.
             forms: views
