@@ -16,15 +16,15 @@ export class PageCommand {
 	kept = false;
 	/** Its place there, once it has one. */
 	order: number | undefined;
+	/** Of the authority that it was prepared under last. */
+	generation: number | undefined;
 
 	constructor(
 		readonly commandId: string,
 		/** In which it was issued: it is prepared for no other. */
 		public session: ReplicaCommandSession,
 		/** With all that was generated for it: a copy, once it was prepared. */
-		public input: unknown,
-		/** Of the authority that it was prepared under last. */
-		public generation?: number
+		public input: unknown
 	) {}
 }
 

@@ -78,9 +78,8 @@ export function sendCommand(
 			command.input = sentInput;
 		} else {
 			const commandId = callOptions.commandId ?? createReplicaCommandId();
-			const now = authority();
-			const session = commandSession(now, queue()?.user);
-			command = order.enter(new PageCommand(commandId, session, sentInput, now.generation));
+			const session = commandSession(authority(), queue()?.user);
+			command = order.enter(new PageCommand(commandId, session, sentInput));
 		}
 	} catch (error) {
 		return Object.freeze(
