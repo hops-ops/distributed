@@ -10,6 +10,7 @@ mod leg_grip;
 mod outfit;
 mod reaction;
 use outfit::fit_outfits;
+#[cfg(target_arch = "wasm32")]
 pub(crate) use reaction::reaction;
 mod shield;
 mod spacing;

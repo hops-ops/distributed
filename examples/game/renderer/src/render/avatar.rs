@@ -21,6 +21,7 @@ use std::{
     rc::Rc,
 };
 mod bundle;
+mod comb;
 mod compact;
 mod dynamics;
 mod ears;
@@ -29,6 +30,7 @@ mod keys;
 mod package;
 mod patterns;
 mod playback;
+pub(super) mod portrait;
 pub(super) mod scatter;
 mod street;
 mod template;
@@ -36,6 +38,7 @@ mod trail;
 mod travel;
 
 use features::Features;
+use portrait::{Portraits, View};
 use template::{Template, Wardrobe};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -54,6 +57,8 @@ pub(super) struct Programs {
     shading: Shading,
     /// Whether the renderer has to mix in the haze.
     fog: bool,
+    /// For figures with hairs.
+    portrait: bool,
 }
 
 impl Programs {
@@ -158,24 +163,39 @@ impl Programs {
     }
 
     /// `around` is what the shader knows of the place the figure stands in, and reads
-    /// from `buffers`: [`super::around`], or the fitting room. Without a `scatter` a warm
-    /// edge of the shadows stands in for the light inside skin.
+    /// from `buffers`: [`super::around`], or the fitting room. With `portraits` these are the
+    /// programs for a figure that is one. Without them there are locks instead of hairs, and
+    /// a warm edge of the shadows stands in for the light inside skin. They are two programs
+    /// so that the many figures farther away need not pay for the size of this one.
     pub async fn new(
         gpu: &super::GpuApp,
         shadows: bool,
         material_guides: bool,
         around: &str,
         buffers: &[&super::GpuBuffer],
-        scatter: Option<&scatter::Scatter>,
+        portraits: Option<&Portraits>,
     ) -> Result<Self, String> {
+        // The creator of a software adapter has the face of a portrait, and no more of it.
+        let portrait = format!("const PORTRAIT:bool=STAGE||{};", portraits.is_some());
+        // The renderer numbers all buffers first.
+        let n = buffers.len();
+        let shared = format!(
+            "@group(1) @binding({n}) var<storage,read> whiskers:array<vec4<f32>>;
+            @group(1) @binding({}) var skin_light:texture_2d<f32>;
+            @group(1) @binding({}) var skin_sampler:sampler;",
+            n + 1,
+            n + 2,
+        );
         let surface = [
             around,
+            &portrait,
+            include_str!("avatar/light.wgsl"),
             if material_guides {
                 include_str!("avatar/skylight.wgsl")
             } else {
                 "fn vesper_air(s:VertexOut,m:LitSurface)->LitSurface{return without_sky(s,m,.48);}"
             },
-            match scatter {
+            match portraits {
                 Some(_) => include_str!("avatar/scattered.wgsl"),
                 None => "fn vesper_scatter(uv:vec2<f32>) {}",
             },
@@ -192,27 +212,35 @@ impl Programs {
             (surface, output.to_string())
         };
 
+        let deform = match portraits {
+            Some(_) => [
+                &shared,
+                include_str!("avatar/grown.wgsl"),
+                include_str!("avatar/portrait.wgsl"),
+            ]
+            .join("\n"),
+            None => include_str!("avatar/gameplay.wgsl").into(),
+        };
+        let mut inputs = buffers.to_vec();
+        inputs.extend(portraits.map(|p| &p.whiskers));
         let color = ShaderProgram::with_surface(
             gpu.renderer(),
-            concat!(
+            &[
                 include_str!("sunlight.wgsl"),
-                "\n",
                 include_str!("avatar/deform.wgsl"),
-                "\n",
-                include_str!("avatar/portrait.wgsl"),
-                "\n",
+                &deform,
                 include_str!("avatar/shade.wgsl"),
-                "\n",
                 include_str!("avatar/eye.wgsl"),
-                "\n",
                 include_str!("avatar/cloth.wgsl"),
-                "\n",
-                include_str!("avatar/condition.wgsl")
-            ),
+                include_str!("avatar/condition.wgsl"),
+            ]
+            .join("\n"),
             &surface,
             &output,
-            buffers,
-            scatter.map(|s| (&s.light, &s.sampler)).as_slice(),
+            &inputs,
+            portraits
+                .map(|p| (&p.scatter.light, &p.scatter.sampler))
+                .as_slice(),
         )
         .await
         .map_err(error)?;
@@ -222,10 +250,9 @@ impl Programs {
                 ShadowProgram::new(
                     gpu.renderer(),
                     &[
-                        // Only the creator has room for the shadow of every hair.
-                        match scatter {
-                            Some(_) => "const STAGE:bool=true;",
-                            None => "const STAGE:bool=false;",
+                        match portraits {
+                            Some(_) => "const PORTRAIT:bool=true;",
+                            None => "const PORTRAIT:bool=false;",
                         },
                         include_str!("avatar/deform.wgsl"),
                         include_str!("avatar/shadow.wgsl"),
@@ -246,6 +273,7 @@ impl Programs {
             flat: plain([128, 128, 255, 255]).map_err(error)?,
             shading: Shading::Full,
             fog: buffers.is_empty(),
+            portrait: portraits.is_some(),
         })
     }
 }
@@ -546,14 +574,16 @@ pub(super) struct Tick<'a> {
     /// What a strike that begins now will meet, in the world.
     pub solid: Option<crate::melee::Solid>,
     pub contact: Option<crate::greeting::Contact>,
-    /// Who looks at them, and how much they look back.
+    /// Who looks at them in the creator, and how much they look back. They stand there for
+    /// that alone.
     pub viewer: Option<(super::Vector3, f64)>,
 }
 
 impl Avatar {
     /// Three-rs skins every vertex on the CPU the first time a garment's
-    /// bounding sphere is needed. Draw the whole resident immediately, then
+    /// bounding sphere is needed. Draw the whole figure immediately, then
     /// turn on per-part culling within a shared budget over subsequent frames.
+    /// The hairs of a portrait are too many for that: see [`Self::hide_hair`].
     pub(super) fn cull_parts(
         &mut self,
         scene: &mut Scene,
@@ -561,6 +591,10 @@ impl Avatar {
     ) -> Result<(), String> {
         for &id in &self.wardrobe.shown[self.next_bound..] {
             let node = scene.get_mut(id).map_err(error)?;
+            if self.wardrobe.is_hair(node) {
+                self.next_bound += 1;
+                continue;
+            }
             if !node.frustum_culled
                 && !budget.admit(node.geometry().map_or(0, |g| g.vertex_count()))
             {
@@ -606,9 +640,9 @@ impl Avatar {
             if outfit.fabric(&part.name) != 4. {
                 continue;
             }
-            if let Some(super::Attribute::F32(p)) =
-                part.geometry().and_then(|g| g.get_attribute("position"))
-            {
+            // The locks of the model, also where a portrait has hairs.
+            let locks = &self.wardrobe.template.mesh(&part.name)?.geometry;
+            if let Some(super::Attribute::F32(p)) = locks.get_attribute("position") {
                 let vertices = p.array().as_chunks::<3>().0;
                 span = vertices.iter().map(|p| -p[0]).fold(span, f32::max);
             }
@@ -625,10 +659,6 @@ impl Avatar {
         shown
             .filter(|&id| scene.get(id).is_ok_and(|part| on_atlas(&part.name)))
             .collect()
-    }
-
-    pub(super) fn whiskers(&self, scene: &Scene) -> Result<Vec<[f32; 4]>, String> {
-        self.wardrobe.whiskers(scene)
     }
 
     pub(super) fn soles(
@@ -655,28 +685,110 @@ impl Avatar {
         self.travel.melee.settled()
     }
 
-    /// Have every hair, which only the creator can pay for, and not the ribbons of the pit.
-    pub(super) fn portrait(&mut self) {
-        self.wardrobe.portrait = true;
+    fn whiskers(&self, scene: &Scene) -> Result<Vec<[f32; 4]>, String> {
+        self.wardrobe.whiskers(scene)
     }
 
-    /// Draw a part of the hairs of a portrait, up to 1. Any part is an even one (hair.rs).
-    /// The fewer they are, the wider: at this power neither the tone nor the outline of the
-    /// hair changes much.
-    pub(super) fn thin(&self, scene: &mut Scene, hairs: f64) -> Result<(), String> {
+    /// Whether it can be a portrait with so large a part of its hairs at once. Those that have
+    /// not grown yet `grow` makes in the meantime. It is what `setHairGrower` was given.
+    pub(super) fn has_grown(&self, part: f64, grow: &js_sys::Function) -> Result<bool, String> {
+        let Some(worn) = self.outfit else {
+            return Ok(false);
+        };
+        // From afar it wears neither a beard nor what holds the hairs.
+        let close = Outfit {
+            close: true,
+            ..worn
+        };
+        self.wardrobe.has_grown(close, part, grow)
+    }
+
+    /// From now on be a portrait, with hairs in place of locks: as large a part of all of
+    /// them as it will ever need. Or with None a figure like the others. `programs` are those
+    /// for that. With `grow`, as above, it keeps what it wears until other hair has grown.
+    pub(super) fn portray(
+        &mut self,
+        scene: &mut Scene,
+        programs: &Programs,
+        hairs: Option<f64>,
+        grow: Option<&js_sys::Function>,
+    ) -> Result<(), String> {
+        self.wardrobe.grow = grow.cloned();
+        if self.wardrobe.portrait != hairs {
+            self.wardrobe.change(scene, programs, hairs)?;
+            self.next_bound = 0;
+        }
+        Ok(())
+    }
+
+    pub(super) fn is_portrait(&self) -> bool {
+        self.wardrobe.portrait.is_some()
+    }
+
+    /// What part of all its hairs a portrait has at most.
+    pub(super) fn hairs(&self) -> f64 {
+        self.wardrobe.portrait.unwrap_or(0.)
+    }
+
+    /// A portrait out of view has no hairs to draw, and still casts their shadow.
+    pub(super) fn hide_hair(&self, scene: &mut Scene) -> Result<(), String> {
         for &id in &self.wardrobe.shown {
+            let node = scene.get_mut(id).map_err(error)?;
+            if self.wardrobe.is_hair(node) {
+                node.draw_range = Some(DrawRange {
+                    start: 0,
+                    count: Some(0),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// Turn the hairs of a portrait to the eye, and draw some of them. The fewer they are, the
+    /// wider: at this power neither the tone nor the outline of the hair changes much. Tell
+    /// its skin and its beard where in the buffers of all portraits their own part is.
+    fn show(
+        &self,
+        scene: &mut Scene,
+        view: &View,
+        tile: scatter::Tile,
+        whiskers: f32,
+    ) -> Result<(), String> {
+        let most = self.hairs();
+        let hairs = view.hairs.min(most);
+        for &id in &self.wardrobe.shown {
+            // What part of the hairs in the mesh to draw, and of all there are. The beard is few
+            // triangles, and most of them a single hair, which cannot get much wider.
+            let part = match scene.get(id).map_err(error)?.name.as_str() {
+                "Beard" => Some([(2.5 * hairs).min(1.); 2]),
+                name if name.starts_with("Flyaways_") => Some([hairs / most, hairs]),
+                _ => None,
+            };
+            let eye = if part.is_some() {
+                dynamics::within(scene, id, view.eye)?.as_vec3()
+            } else {
+                Default::default()
+            };
             let node = scene.get_mut(id).map_err(error)?;
             let NodeKind::Mesh(mesh) = &mut node.kind else {
                 continue;
             };
-            if node.name.starts_with("Flyaways_") || node.name == "Beard" {
-                let triangles = mesh.geometry.draw_count() as f64 / 3.;
+            let triangles = mesh.geometry.draw_count() as f64 / 3.;
+            let u = &mut Arc::make_mut(&mut mesh.materials[0])
+                .properties_mut()
+                .vertex_uniforms;
+            if let Some([here, all]) = part {
                 node.draw_range = Some(DrawRange {
                     start: 0,
-                    count: Some((triangles * hairs) as usize * 3),
+                    count: Some((triangles * here) as usize * 3),
                 });
-                let properties = Arc::make_mut(&mut mesh.materials[0]).properties_mut();
-                properties.vertex_uniforms[7][1] = 1. + hairs.powf(-0.6) as f32;
+                u[7][1] = 1. + all.powf(-0.6) as f32;
+                [u[0][3], u[1][3], u[3][1]] = eye.to_array();
+            }
+            if node.name == "Beard" {
+                u[8][0] = whiskers;
+            } else if matches!(u[7][0], 1. | 3.) {
+                u[8][..3].copy_from_slice(&tile);
             }
         }
         Ok(())
@@ -712,7 +824,9 @@ impl Avatar {
     }
 
     fn dress(&mut self, scene: &mut Scene, outfit: Outfit) -> Result<(), String> {
-        if self.outfit == Some(outfit) {
+        // After `portray` it wears nothing. It may have gone out of view then, and come back as
+        // it was before.
+        if self.outfit == Some(outfit) && !self.wardrobe.shown.is_empty() {
             return Ok(());
         }
         let root = scene.get_mut(self.model).map_err(error)?;
@@ -730,10 +844,11 @@ impl Avatar {
         {
             self.hair_span = None;
         }
+        let portrait = self.is_portrait();
         let mut shown = self.wardrobe.shown.iter();
         let face = shown.find_map(|id| scene.get(*id).ok().filter(|node| node.name == "Face"));
         let joints = face.and_then(|face| face.skin.clone());
-        for &id in &self.wardrobe.shown {
+        for id in self.wardrobe.shown.clone() {
             let node = scene.get_mut(id).map_err(error)?;
             if let NodeKind::Mesh(mesh) = &mut node.kind {
                 self.wardrobe.template.patterns.fit(
@@ -765,17 +880,20 @@ impl Avatar {
                     "Lash" => 2.,
                     _ => 0.,
                 };
-                if self.wardrobe.portrait && node.name == "Beard" {
+                if portrait && node.name == "Beard" {
                     // Every hair of it, on the joints of the skin. Their shadow on that is in
                     // shade.wgsl: a lamp cannot tell hairs so close to it from the skin.
                     kind = 5.;
                     node.skin = joints.clone();
                     node.cast_shadow = false;
+                    // After all else, for what is behind it has no depth of it to go by
+                    // (`Programs::comb`).
+                    node.render_order = 1;
                 }
                 // Its hairs are all of the hair of a portrait. But a loc is a lock.
-                if self.wardrobe.portrait && kind == 5. {
+                if portrait && kind == 5. {
                     self.wardrobe.comb(&node.name, false, mesh)?;
-                } else if self.wardrobe.portrait && kind == 4. && cut != 12 {
+                } else if portrait && kind == 4. && cut != 12 {
                     // In place of the locks that the pit draws, some hairs cast the shadow
                     // of all. The engine takes the range of a node for the picture, and
                     // draws all of it for a lamp.
@@ -790,7 +908,7 @@ impl Avatar {
                             .comb(&format!("Flyaways_{style}"), true, mesh)?;
                     }
                 }
-                if kind == 1. && self.wardrobe.portrait {
+                if kind == 1. && portrait {
                     mesh.geometry = self.wardrobe.template.lit_face.clone();
                 }
                 self.wardrobe.compact_mesh(&mut mesh.geometry)?;
@@ -799,15 +917,14 @@ impl Avatar {
                     properties.color = skin;
                 }
                 let mut pigment = outfit.pigment(&node.name);
-                if self.wardrobe.portrait && pigment[3] == 6. {
+                if portrait && pigment[3] == 6. {
                     // No paint under a beard that is grown (shade.wgsl).
                     pigment[3] = 9.;
                 }
                 properties.vertex_uniforms[6] = pigment;
                 properties.vertex_uniforms[7][0] = kind;
-                let portrait = self.wardrobe.portrait
-                    && ((4. ..=5.).contains(&kind) || node.name.starts_with("Hairline"));
-                properties.vertex_uniforms[7][1] = if portrait {
+                let hair = (4. ..=5.).contains(&kind) || node.name.starts_with("Hairline");
+                properties.vertex_uniforms[7][1] = if portrait && hair {
                     2.
                 } else {
                     f32::from(outfit.close)
@@ -827,7 +944,7 @@ impl Avatar {
         self.visible && self.outfit.is_some_and(|o| o.kit.has(SWORD) && !o.stowed)
     }
 
-    pub fn count(&self, stats: &mut [u32; 12]) {
+    pub fn count(&self, stats: &mut [u32; 13]) {
         if self.visible {
             stats[0] += 1;
             stats[1 + self.index] += 1;
@@ -841,6 +958,7 @@ impl Avatar {
                 stats[7 + usize::from(self.travel.melee.cut())] += 1;
             }
             stats[11] += u32::from(self.travel.melee.guarding());
+            stats[12] += u32::from(self.is_portrait());
         }
     }
 
@@ -953,17 +1071,31 @@ impl Avatar {
                 }
             },
             physique: entity.physique,
-            close: camera_distance
-                < if self.outfit.is_some_and(|o| o.close) {
-                    10.
-                } else {
-                    8.
-                },
+            close: self.is_portrait()
+                || camera_distance
+                    < if self.outfit.is_some_and(|o| o.close) {
+                        10.
+                    } else {
+                        8.
+                    },
             stowed: entity.pilot.is_some()
                 || entity.drive != 0
                 || entity.reach.is_some()
                 || (pose[1][2] < 0. && pose[4][0] + pose[4][1] + pose[4][2] >= 0.5),
-            fine: self.wardrobe.portrait,
+            fine: self.is_portrait(),
+        };
+        let outfit = match (self.wardrobe.portrait, &self.wardrobe.grow, self.outfit) {
+            (Some(part), Some(grow), Some(worn))
+                if worn != outfit && !self.wardrobe.has_grown(outfit, part, grow)? =>
+            {
+                // It may have become a portrait just now.
+                Outfit {
+                    close: true,
+                    fine: true,
+                    ..worn
+                }
+            }
+            _ => outfit,
         };
         self.dress(scene, outfit)?;
         let armed = outfit.kit.has(SWORD);
@@ -1117,7 +1249,7 @@ impl Avatar {
         self.performance.idle_advance(
             crate::performance::IdleCue {
                 enabled: !reduced
-                    && !self.wardrobe.portrait
+                    && viewer.is_none()
                     && outfit.close
                     && on_foot
                     && !armed
@@ -1252,7 +1384,7 @@ impl Avatar {
             impact: super::Vector3::new(0.81 * side, 0.1, 0.59 * forward),
             style: outfit.kit.haircut(outfit.look),
             enabled: !reduced && outfit.close,
-            detail: !self.wardrobe.portrait,
+            detail: viewer.is_none(),
             held: entity.held,
             wet: wet.into(),
             ..Default::default()
@@ -1308,12 +1440,13 @@ impl Avatar {
             outfit,
         )?;
         let features = &self.wardrobe.template.features;
-        for &id in &self.wardrobe.shown {
+        for (i, &id) in self.wardrobe.shown.iter().enumerate() {
             let mesh = scene.get_mut(id).map_err(error)?;
-            if entity.kind != super::ActorKind::Resident {
-                mesh.frustum_culled = !reaching || mesh.skin.is_none();
+            if entity.kind != super::ActorKind::Resident && mesh.skin.is_some() {
+                mesh.frustum_culled =
+                    !reaching && i < self.next_bound && !self.wardrobe.is_hair(mesh);
             }
-            if self.wardrobe.portrait && mesh.name == "Beard" {
+            if self.is_portrait() && mesh.name == "Beard" {
                 // It has no keys of its own (`Wardrobe::whiskers`).
                 mesh.morph_weights.clear();
             }

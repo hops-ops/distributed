@@ -4,17 +4,18 @@
 // (2015) with the distances that "nobody" by Ediz Ege Mercan (MIT) has for skin with 2% of
 // blood: .36, .128 and .096 mm, see vesper/THIRD_PARTY_LICENSES.md. Those that Jensen and
 // others measured on skin (2001) are two to three times as long, and look like wax.
-@group(1) @binding(2) var skin_light:texture_2d<f32>;
-@group(1) @binding(3) var skin_sampler:sampler;
+// `skin_light` and `skin_sampler` are bound in `Programs::new`.
 fn vesper_scatter(uv:vec2<f32>) {
-    let at=vec2(uv.x,1.-uv.y);
+    // Several figures share the picture (`Tile` in scatter.rs).
+    let tile=u.custom[8].xyz;
+    let at=vec2(tile.x+uv.x*tile.z,1.-tile.y-uv.y*tile.z);
     let near=textureSampleLevel(skin_light,skin_sampler,at,0.);
     // The toes of open shoes have no place of their own on the atlas.
     if near.a<=0. {return;}
     let wide=textureSampleLevel(skin_light,skin_sampler,at,1.);
     let far=textureSampleLevel(skin_light,skin_sampler,at,2.);
     // The cheek is 12 mm out from the side of the nose.
-    let beside=textureSampleLevel(skin_light,skin_sampler,at+vec2(.015*sign(uv.x-.2497),0.),2.);
+    let beside=textureSampleLevel(skin_light,skin_sampler,at+vec2(.015*sign(uv.x-.2497)*tile.z,0.),2.);
     vesper_beside=beside.rgb/max(beside.a,1.e-6);
     vesper_own=vec3(.127,.337,.423);
     vesper_soft=vec3(.281,.473,.495);

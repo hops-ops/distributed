@@ -58,6 +58,20 @@ impl Hair {
             }
         }
         hair.spread();
+        // Of the movement of the skin under them only as many are sent as are drawn. So their
+        // numbers are in that order.
+        let mut hair = hair.part(1.);
+        let ribbons = hair.uv.as_chunks_mut::<2>().0.chunks_mut(CORNERS);
+        let follicles = ribbons
+            .enumerate()
+            .map(|(number, corners)| {
+                let old = (-corners[0][1]) as usize - 1;
+                for uv in corners {
+                    uv[1] = -1. - number as f32;
+                }
+                follicles[old]
+            })
+            .collect();
         (hair, follicles)
     }
 
@@ -171,8 +185,16 @@ mod tests {
         let (hair, follicles) = grow();
         assert!(!follicles.is_empty());
         assert_eq!(hair.position.len(), 3 * CORNERS * follicles.len());
-        for (of, shares) in &follicles {
+        for ((of, shares), (root, _)) in follicles.iter().zip(hairs(&hair)) {
             assert!(of.iter().all(|&corner| corner < 41 * 51));
+            let skin = of.map(|i| Vec3::new(2. * (i % 41) as f32, -2. * (i / 41) as f32, 0.));
+            let at: Vec3 = skin
+                .iter()
+                .zip(shares)
+                .map(|(at, &share)| *at * share)
+                .sum();
+            let away = root.distance(at - Vec3::new(40., 40., 0.));
+            assert!(away < 0.4, "{root} is {away} mm from its skin");
             assert!((shares.iter().sum::<f32>() - 1.).abs() < 1e-4, "{shares:?}");
             assert!(shares.iter().all(|share| *share >= -1e-6), "{shares:?}");
         }
@@ -180,6 +202,10 @@ mod tests {
         let ribbons = hair.uv.as_chunks::<2>().0.chunks(CORNERS);
         for (number, corners) in ribbons.enumerate() {
             assert!(corners.iter().all(|uv| uv[1] == -1. - number as f32));
+        }
+        // It is sent for the first so many, and as many are drawn.
+        for (i, quad) in hair.index.as_chunks::<6>().0.iter().enumerate() {
+            assert!(quad.iter().all(|&corner| corner as usize / CORNERS == i));
         }
     }
 

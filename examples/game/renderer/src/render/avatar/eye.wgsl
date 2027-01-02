@@ -11,7 +11,7 @@ const EYE_IRIS=vec3(6.3,12.9,1.65); // radius, height, radius of the painted pup
 const EYE_MAP=29.;
 // How much of the creator's light an eye gives back. In its Portrait light the white is then
 // as grey as in a photograph.
-const EYE_TONE=select(vec3(1.),vec3(.63,.615,.57),STAGE);
+const EYE_TONE=select(vec3(1.),vec3(.63,.615,.57),PORTRAIT);
 
 struct VesperEye {
     normal:vec3<f32>, // of what the light falls on, behind the film
@@ -35,7 +35,7 @@ fn vesper_pupil()->f32 {
 fn vesper_lids(up:f32,low:f32)->vec3<f32> {
     var shade=(1.-.45*exp(-up/1.4))*(1.-.45*exp(-up/5.))*(1.-.15*exp(-low/.45))*mix(.8,1.,smoothstep(.3,5.5,up+low));
     // The upper one has its lashes, and stands before the ball.
-    if STAGE {shade*=mix(.25,1.,smoothstep(0.,2.2,up));}
+    if PORTRAIT {shade*=mix(.25,1.,smoothstep(0.,2.2,up));}
     return pow(vec3(shade),vec3(.82,1.06,1.1));
 }
 
@@ -43,7 +43,7 @@ fn vesper_lids(up:f32,low:f32)->vec3<f32> {
 // which lies furthest back.
 fn vesper_across(axes:mat3x3<f32>,out:f32)->f32 {
     var shade=1.;
-    if STAGE {
+    if PORTRAIT {
         for(var i=0u;i<light_count();i++) {
             if vesper_key(i) {
                 let lamp=(u.view*vec4(u.light_position[i].xyz,0.)).xyz*axes;
@@ -110,7 +110,7 @@ fn vesper_look(s:VertexOut,painted:vec3<f32>,pigment:vec3<f32>)->vec3<f32> {
     let white=textureSampleGrad(color_map,color_sampler,.5+beyond/EYE_MAP,dx,dy).rgb;
     let hole=1.-smoothstep(-edge,edge,out-pupil);
     // The ring at its edge is darker than any fibre. From close by it is wide and soft.
-    let ring=select(mix(1.,.55,smoothstep(.72,1.,out/EYE_IRIS.x)),mix(1.,.78,smoothstep(.55,.95,out/EYE_IRIS.x)),STAGE);
+    let ring=select(mix(1.,.55,smoothstep(.72,1.,out/EYE_IRIS.x)),mix(1.,.78,smoothstep(.55,.95,out/EYE_IRIS.x)),PORTRAIT);
     var color=EYE_TONE*mix(white,inside*dye*ring*(1.-hole),iris);
 
     // Under the lids the white is pink, and flesh fills the corners. The lower lid
@@ -122,13 +122,13 @@ fn vesper_look(s:VertexOut,painted:vec3<f32>,pigment:vec3<f32>)->vec3<f32> {
         *mix(vec3(1.1,.55,.45),vec3(1.),smoothstep(.2,2.6,up+low));
     // At the nose the opening ends in a small lump of flesh, which faces out of it.
     let lump=1.-smoothstep(2.2,3.8,length(p-vec2(-12.,-1.3)));
-    color=mix(color,vec3(.36,.17,.14)*select(1.,.65,STAGE),lump);
+    color=mix(color,vec3(.36,.17,.14)*select(1.,.65,PORTRAIT),lump);
     color*=vesper_across(axes,p.x);
 
     // Light also bends on its way in and gathers across from where it came. In the white it
     // spreads, so a white is no ball with a dark side.
-    let bowl=normalize(vec3(-select(vec2(.5,.35),vec2(.6,.8),STAGE)*seen/EYE_IRIS.x,1.));
-    let soft=normalize(mix(ball,vec3(.35*lump,0.,1.),max(select(.45,.8,STAGE),.8*lump)));
+    let bowl=normalize(vec3(-select(vec2(.5,.35),vec2(.6,.8),PORTRAIT)*seen/EYE_IRIS.x,1.));
+    let soft=normalize(mix(ball,vec3(.35*lump,0.,1.),max(select(.45,.8,PORTRAIT),.8*lump)));
 
     // Tears stand on the lower lid, so round that some of them face a lamp wherever it hangs.
     let wide=max(.15,2.*pixel);
@@ -136,7 +136,7 @@ fn vesper_look(s:VertexOut,painted:vec3<f32>,pigment:vec3<f32>)->vec3<f32> {
     wet=normalize(mix(wet,normalize(vec3(wet.x,.62,.78)),.85*tears));
     // A film of tears is not even. It bends the edge of a lamp, and another way in each eye: a
     // round dot at the same place in both is what a drawn eye has.
-    if STAGE {
+    if PORTRAIT {
         let film=.2*(vec2(vesper_noise(p*.3+7.),vesper_noise(p*.3+31.))-.5)+.06*(vec2(vesper_noise(p*1.3),vesper_noise(p*1.3+17.))-.5);
         wet=normalize(wet+vec3(film,0.)*cornea);
     }
@@ -148,12 +148,14 @@ fn vesper_look(s:VertexOut,painted:vec3<f32>,pigment:vec3<f32>)->vec3<f32> {
 }
 
 // What the film mirrors: the room, and in the fitting room its lamps, where they hang and
-// as large as they are. The sun of the pit is the renderer's own highlight.
+// as large as they are. To a portrait in the pit the sun and the fires are points, which the
+// film blurs. To the other figures they are the renderer's own highlight.
 fn vesper_reflected(s:VertexOut,view:vec3<f32>)->vec3<f32> {
     let ray=reflect(-view,vesper_eye.wet);
     let fresnel=.025+.975*pow(1.-clamp(dot(vesper_eye.wet,view),0.,1.),5.);
-    // The room is darker behind whoever looks into the eye.
-    var light=vesper_horizon(ray,.6)*mix(.6,.08,clamp(dot(ray,view),0.,1.));
+    // The room is darker behind whoever looks into the eye. In the pit brow and lashes cover
+    // the sky, and trees and walls stand before the rest of it: with all of it an eye is pale.
+    var light=vesper_horizon(ray,.6)*mix(.6,.08,clamp(dot(ray,view),0.,1.))*select(.35,1.,STAGE || !PORTRAIT);
     if STAGE {
         let way=(vec4(ray,0.)*u.view).xyz;
         var lamp=0u;
@@ -163,6 +165,15 @@ fn vesper_reflected(s:VertexOut,view:vec3<f32>)->vec3<f32> {
             light+=transform_light_color(s,i,u.light_color[i].rgb)*softbox(lamp,s.position,way+vec3(0.,.3,0.),vesper_eye.rough)
                 *mix(.45,1.2,vesper_noise(way.xy*9.));
             lamp+=1u;
+        }
+    } else if PORTRAIT {
+        // As small as a softbox gets there (stage.wgsl).
+        let wide=1.96*vesper_eye.rough.x*vesper_eye.rough.y;
+        for(var i=0u;i<light_count();i++) {
+            if !vesper_shines(i) {continue;}
+            let lamp=vesper_light(s,i);
+            let off=ray-lamp.way;
+            light+=transform_light_color(s,i,lamp.color)*exp(-.5*dot(off,off)/wide)/(6.2832*wide);
         }
     }
     return light*fresnel*vesper_eye.clear;

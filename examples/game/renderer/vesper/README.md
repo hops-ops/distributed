@@ -26,7 +26,7 @@ groups the byte lanes of successive vertices and stores their differences.
 Images, JSON and padding stay verbatim. The build runs the actual Wasm
 decoder and compares both GLBs byte for byte before publishing. Serve
 the file as binary data without a Zstandard HTTP content encoding.
-The browser downloads about 24.6 MB once per page, 3.0 MB of it the photographed skin
+The browser downloads about 23.5 MB once per page, 3.0 MB of it the photographed skin
 and hair of both faces and 70 kB the wear of photographed denim. The checked-in
 GLBs are the sources of the bundle and serve the asset tools. The build does
 not publish them.
@@ -261,9 +261,9 @@ resting figure and lets the cloth fall. Then the arms go up and come down again,
 friction holds back are the folds of a worn shirt. All of it runs in the baker, in about
 two minutes, and comes out the same every time.
 
-It is hung twice (`GRAINS`). `Crew neck T-shirt fine` has threads 6 mm apart, and the
-creator draws it. `Crew neck T-shirt` has them 12.5 mm apart, and the pit draws it, and
-the creator on software WebGPU. A mesh of the fine one thinned as far tears along its
+It is hung twice (`GRAINS`). `Crew neck T-shirt fine` has threads 6 mm apart, and a
+[portrait](#portraits-in-the-pit) wears it. `Crew neck T-shirt` has them 12.5 mm apart, and
+all others wear it. A mesh of the fine one thinned as far tears along its
 folds. `Outfit::fine` picks one, and with it the chest prints that lie on its folds.
 
 - The folds come from the cut. Its shoulders are flatter than the wearer's and end 2.5 cm
@@ -298,7 +298,7 @@ the distance to another seam. `vesper_jersey` in the [cloth
 shader](../src/render/avatar/cloth.wgsl) knits it from there, loop by loop, so nothing
 repeats: wales 0.9 mm apart that fade before they get finer than the pixels, uneven yarn
 where they are gone, the lapped seams, the ribs of the band and the two rows of stitches
-of a hem. All of that is relief and is drawn in the creator only. In the pit a shirt keeps
+of a hem. All of that is relief and is drawn on a portrait only. Any other shirt keeps
 its shape and a darker line in its seams and along its hems, up to 10 m away.
 
 What shades a fold in a white shirt is white cloth in the light of the lamps, and throws
@@ -430,19 +430,19 @@ Beside a photograph two hollows were still more than a stop too dark, between th
 the brow and beside the outer corner, and it gives them light that no lamp of ours does.
 
 A white is not a hard ball: light spreads in it. Lit as one, it was more than a stop too dark
-on the side of the nose, which looks like grey paint. In the creator it is almost flat to the
+on the side of the nose, which looks like grey paint. In a portrait it is almost flat to the
 lamps, and what darkens it are the upper lid and, at the outer corner of the eye whose lamp
 hangs across the nose, `vesper_across`.
 
-All of that is for the lamps of the creator. Under the sun of the pit it made two dim smudges
+All of that is for a portrait. On the other figures of the pit it made two dim smudges
 of the eyes at 3 m: lids without their shade are bands of orange, and a white that is as grey
 as a photograph's is no brighter than the skin. So the face's `COLOR_0` has the studio's shade
 in red, green and blue, and in alpha what `lighten` makes of red. A portrait gets a face with
 that one ([template.rs](../src/render/avatar/template.rs)). And `EYE_TONE` in the shader takes
-the light from the ball in the creator only. Look at any change to a face in the pit as well,
-from 3 m and in daylight.
+the light from the ball of a portrait only. Look at any change to a face in the pit as well,
+from 3 m, in the sun and in the shade.
 
-Under the eye the pit does without the studio's shade too. The sun and the sky leave that
+Under the eye the other figures do without the studio's shade too. The sun and the sky leave that
 skin darker than the cheek by themselves, and with the shade on top there was a dark ring:
 half as bright as the cheek under Kael's eye, where the portraits have 0.67 to 0.83. So
 `lighten` takes it out of red, green and blue as well, up to the middle of the eye, and
@@ -457,7 +457,7 @@ of the photographs is two thirds of a pupil wide and no brighter than paper. So 
 sees each lamp from 1.15 times as far away and lower than it hangs. And the film is uneven,
 or both eyes have the same round dot at the same place, which judges called a rendered eye.
 What lies behind the film has no highlight of its own. In the pit the sun's is that of the
-renderer.
+renderer. All of the sky above is a pale film over a dark eye, and a portrait mirrors a third of it.
 
 In the fitting room someone who comes to rest looks at the camera, if it is before their face,
 and both eyes turn to that one point (`regard` in [travel.rs](../src/render/avatar/travel.rs)).
@@ -477,8 +477,10 @@ which sees less than a third of the pores (`vesper_nearby`). So shadows get a
 soft red edge, and relief shows in the highlights more than in the light. The
 fill light is as good as the same 2 mm further on, and falls on skin as it does
 on cloth. A lamp that joins the fitting room after `Scatter::new` has to be on
-layer 1 as well, or it does not reach the skin. The pass takes 29 MB of textures. The pit and software WebGPU have none:
-there the shader only warms the edge of a shadow on skin.
+layer 1 as well, or it does not reach the skin. The pass takes 29 MB of textures. In the pit
+all portraits share one such atlas, and the sun is their lamp: the nearest has a quarter of it
+and twelve others a sixteenth each. All other figures have none, and neither has software
+WebGPU: there the shader only warms the edge of a shadow on skin.
 
 Close skin has two highlights, one off the pores and a broad one off the skin
 as a whole. The pores are cells in space, in millimetres of the body at rest,
@@ -486,7 +488,7 @@ so no atlas stretches them. They fade before a pixel is too large for them.
 The loader measures how thick the ears are, and a light behind one shines
 through, red.
 
-A nose needs four things more in the creator:
+A nose needs four things more in a portrait:
 
 - The studio's shade is black under a nose, with nothing below to throw light up. `underNose`
   in [eyes.mjs](eyes.mjs) takes it out of alpha there and leaves it in the holes.
@@ -512,15 +514,13 @@ so it gets faint instead of flickering, and it is gone where a pixel is wider
 than 2 mm. The lower lashes hang: when they pointed at whoever stands there, they were a row
 of dots. Locks fray by their height above the skin.
 
-In the creator the ribbons on the locks are only guides. The renderer [grows a
+For a portrait the ribbons on the locks are only guides. The renderer [grows a
 full head of hair](../src/hair.rs) along them the first time it shows a haircut, and
 draws no locks but those of locs. It is made of 5,000 to 20,000 ribbons, most of them one to
 four millimetres wide with three to twelve hairs each, which turn to face the camera. This
 takes at most 180,000 triangles a haircut and 17 MB of memory, and nothing of the download:
-a guide says how long the hair on it gets, and how tightly it curls. The pit and the
-software renderer never grow it. Their programs do not hold the code for it either (`STAGE` in
-[`surface.wgsl`](../src/render/avatar/surface.wgsl)): its mere size took a millisecond of
-a frame with 24 players. Contrast between hairs fades where they are thinner than a pixel.
+a guide says how long the hair on it gets, and how tightly it curls. The
+software renderer never grows it. Contrast between hairs fades where they are thinner than a pixel.
 
 - **It grows out of the skin.** Each hair begins at a place on the scalp and bends into its
   lock from there. The [hairline](fibre.mjs) is a line around the head, drawn in
@@ -530,8 +530,8 @@ a frame with 24 players. Contrast between hairs fades where they are thinner tha
 - **It is held.** `Style` says how: hair that is tied runs over the head by the shortest way
   to its tie and all of it goes that far, spikes close to a point, and the rest ends where it
   likes. A few strands beside a face are neither, and are drawn hair by hair. They are too
-  thin to carry a metal clip, and the pit has neither them nor clips: as locks they were
-  straps. The locks of the pit turn under at their ends, which would be loops of hair, so
+  thin to carry a metal clip, and a figure with locks has neither them nor clips: as locks they were
+  straps. Locks turn under at their ends, which would be loops of hair, so
   those are straightened.
 - **Hairs keep together** in wisps, which wave, close towards the tip and differ in color.
   The wisps of a lock lie side by side, for a gap between them is a black slit. One hair in
@@ -545,16 +545,17 @@ a frame with 24 players. Contrast between hairs fades where they are thinner tha
   [`fibre.mjs`](fibre.mjs)). It is hairs of 3 to 12 mm, longest at the chin, three to a ribbon
   and single ones among them. They lie the way of the jaw, and end before the lip. Along the
   cheek and the neck they get fewer and shorter. They have the joints of the face, and its
-  expression moves each by its root: `Wardrobe::whiskers` in
+  expression moves each by its root, as it does the brows and the hairs of the model
+  ([`roots.rs`](../src/hair/roots.rs)): `Wardrobe::whiskers` in
   [`template.rs`](../src/render/avatar/template.rs) adds up the morph targets of the skin
   there, once a frame. The skin below is in their shade, which is most of what is seen of a
   beard on a whole figure. It takes 36,000 triangles in a still of a face, and half of them
   in one of a whole figure. In motion that is a half and a fifth. It takes 8 MB of memory,
-  with morph targets for its corners it would be 24, and casts no shadow. The pit draws the
-  painted layer, and close up the hairs of the model on it.
+  with morph targets for its corners it would be 24, and casts no shadow. A figure that is no
+  portrait has the painted layer, and close up the hairs of the model on it.
 - **The scalp lies in its shade.** No map has a shadow of single hairs, and where they are
   few the scalp shone between them like a cap. So it gets less light, the less of the sky it
-  sees below the locks of the pit (`combed` in [`sunlight.wgsl`](../src/render/sunlight.wgsl)).
+  sees below the locks (`combed` in [`sunlight.wgsl`](../src/render/sunlight.wgsl)).
   That was baked for each haircut, and is blurred here, for the locks left dark spots.
 
 **No room shows through the hair.** A hair is thinner than a pixel, and alpha-to-coverage
@@ -575,8 +576,8 @@ straight hair. So a hair spreads over two pixels, and the highlight is half as w
 and as much fainter, until the rest are back.
 
 All lamps of the fitting room shine on this hair, and one behind the head lights up
-its edge. It casts its own shadow in the maps of the lamps, for the shadow of the locks of the
-pit is a hard edge on the forehead. The inside of the locks does that, with one in eight of
+its edge. It casts its own shadow in the maps of the lamps, for the shadow of locks
+is a hard edge on the forehead. The inside of the locks does that, with one in eight of
 the other ribbons and half of the joints (`Hair::coarse`): 8,000 to 38,000 triangles in each
 of six maps, where all ribbons were 150,000 to 195,000. A hair takes few samples of
 each map, for its own grain hides theirs. Hair has the shine of strands and not also that of
@@ -584,8 +585,14 @@ a surface, which lay on the crown as a gray haze.
 [`surface.wgsl`](../src/render/avatar/surface.wgsl) alone lights it: without the engine's
 light for any material, a frame of a face costs about half.
 
-Both WebGPU views use alpha-to-coverage on all hair with 4× multisampling, and
-write depth, so nothing has to be sorted. Light
+The creator uses alpha-to-coverage on all hair with 4× multisampling, and so does the pit at low
+quality or with a software renderer. Otherwise the pit has one sample to a pixel and adds up frames
+([`temporal.rs`](../src/render/temporal.rs)), so there `vesper_covered` in `shade.wgsl` keeps
+or drops a whole pixel, another one in each frame. Without that a lock was a solid strip with
+a hard edge. It writes depth, so nothing has to be sorted. Only a grown beard leaves the depth
+of the skin: the temporal pass does not know how its hairs move with a mouth, and takes the
+motion of what it finds at the depth of a pixel. Before, a beard broke up into single pixels
+while somebody spoke. Light
 glances off a strand, goes through it at the edge of the head, and comes back
 from inside it in the color of the hair. The [occlusion baker](occlusion.mjs)
 measures the sky visible around the fitted locks from 72 directions. Each quadrant
@@ -593,14 +600,15 @@ of a 1024² atlas packs four haircut masks. [Additional cuts](haircuts.mjs)
 include tapered fades, curls, locs, plaits and buns. The ponytail shares the braided crown
 and the shaved style bypasses the map. Ordinary glTF viewers see zero
 occlusion strength because they cannot select a channel by style.
-The short beard, brows and lashes follow the facial expressions. Close
-detail enters below 8 m and leaves above 10 m with game LOD enabled: all single
+The short beard, brows and lashes follow the facial expressions. On a figure that is no
+portrait, close detail enters below 8 m and leaves above 10 m with game LOD enabled: all single
 hairs and masked ribbons are part of it, 23,300 triangles for Kael in everyday
 clothes and 16,100 for Lyra. From further away brows and beard are painted, and
 hair is its locks.
 
 With the first figure in the pit the renderer asks for the programs of all that both
-models can wear, behind the page that covers the arrival (`Template::swatches`). A
+models can wear, as a portrait and otherwise, behind the page that covers the arrival
+(`Template::swatches`). A
 translation takes seconds on a cold cache, and what is not translated yet is left out of
 the picture: the next player to come into view would arrive in pieces.
 
@@ -631,9 +639,10 @@ in the 383 shapes that all heads of GNM have in common: there a pair of funneled
 | `lip_corner_depressor` `chin_raiser` `cheek_raiser` `nose_wrinkler` `eyes_closed` `lid_tightener` `upper_lid_raiser` `brow_lowerer` `inner_brow_raiser` | The rest of six moods |
 
 They are made of 42 of the 68. The other 26 are looks that no mood here has: puffed cheeks,
-dimples, a jaw to the side. One more costs about 30 kB of the download for each model and no
-time of a frame unless it is used. Two thirds of that is hair: beard and brows repeat what
-the skin below them does. In all the movements take 1.5 MB of the download and 19 MB of
+dimples, a jaw to the side. One more costs about 10 kB of the download for each model and no
+time of a frame unless it is used. Beard and brows have no copy of it: a hair goes where the
+skin under its root goes ([`roots.rs`](../src/hair/roots.rs)). With copies it was three times
+as much. In all the movements take 0.5 MB of the download, and 8 MB of
 graphics memory for each model, however many people wear it. Steps of 1/65,536 m keep them
 small: the twelve before them, which had none, took more of both.
 
@@ -643,7 +652,7 @@ small: the twelve before them, which had none, took more of both.
 - **Light on skin that moved.** An importer that finds no normals for a key leaves those of the
   face at rest, and then a smile has no folds. They would be another 190 to 220 kB of the
   download for each model, about as much as the movements of the skin. So
-  [relief.rs](../src/relief.rs) works them out of the mesh when it loads. Hairs need none.
+  [relief.rs](../src/relief.rs) works them out of the mesh when it loads.
 - **Teeth** are blocks of twenty points in GNM. [mouth.mjs](mouth.mjs) rounds them off.
 - **Moods** come, hold and go in [face.rs](../src/face.rs): joy, surprise, fear, anger, pain and
   effort. The eyes lead and the mouth follows. One side does more, the other one in the next
@@ -744,7 +753,8 @@ A shader that mirrors the lamps can ask `softbox(lamp, place, ray, rough)`: 0 is
 key and 1 the rim, both from 1.15 times as far away as they hang. Place and ray are in world
 space. Times the colour of the lamp it is what a mirror shows that way: a rectangle
 with a hot middle, and the wider and fainter the rougher the mirror. It is 0 in the
-pit, and `STAGE` is false there, so that the pit compiles none of this. A software
+pit, and `STAGE` is false there, so that the pit compiles none of this. What a
+[portrait](#portraits-in-the-pit) has of it there depends on `PORTRAIT`. A software
 renderer gets the key's shadow and the film curve, without the other maps, the still
 and the grain.
 
@@ -887,6 +897,73 @@ the nose and the chin.
 After a new fit, bake the [skin](#photographed-skin) and the beard again, and rebuild models
 and thumbnails. `LIDS` are moves and not places: on these heads they are within 0.3 mm of
 what they were.
+
+## Portraits in the pit
+
+In the pit the player's own figure is the one of the creator: the same hair and beard that
+[grow on it](#materials-and-secondary-motion), the light inside its skin, its eyes and the
+threads of its shirt. So are the others that are close. [`closeup.rs`](../src/render/closeup.rs)
+picks them, and `PORTRAIT` in the shaders is what they share with the creator. `STAGE` is the
+creator alone.
+
+- **Who.** The own figure always, and at high quality the twelve closest others up to 10 m from
+  the eye. Whoever is one can stay one up to 12 m, so that nobody changes back and forth. From
+  9.5 m four people in a row cannot be told from figures with locks at the game's size, at 8 m
+  only in an enlargement, and at 5 m at once: locks begin lower on the forehead and are one
+  mass. When frames are slow, automatic quality lowers the detail, and then four others are
+  one, or none. The own figure stays one. Who chooses low quality sees none, as on the grid and
+  with a software renderer.
+- **Hair grows in a [worker](../../client/src/mobpit/hair-worker.ts).** It takes some tenths of a
+  second. Until it is there a figure has locks, and one that changes its hair keeps what it had.
+  One figure at most becomes a portrait in a frame. If the worker fails, or has no answer after
+  20 seconds, the page grows that hair itself and stands still for as long. Hair of the same cut
+  and share is there once for all who have the same model. Each model keeps the last 500,000
+  triangles of it, and what somebody wears.
+- **How much hair.** The own figure has 35% of its ribbons and any other 20%, as the creator has
+  while a figure moves. They are as much wider, and beyond 3 m there are fewer. What is solid
+  inside a lock comes first where it is little of the whole (`Hair::spread`): a fifth of big curls
+  with a fifth of that had holes, and the sky was in them. Inside a flat lock it gets only a
+  little wider (`FLAT`), or it comes out at the sides.
+- **Skin.** All portraits share one atlas for the light inside their skin. The closest figure has
+  a quarter of it, two millimetres to a texel on its face, and each of the others a sixteenth.
+  That there is no more room in it is what limits them to thirteen.
+- **Light.** There are no studio lamps in the pit. Its sun, its fires and its sky are all there is,
+  and a figure gets more out of them than before. The sun shines through the edge of hair,
+  and hair has soft shadow on the face and in itself. Chest, brow and cheeks keep the sky
+  from a face (`vesper_open` in [`skylight.wgsl`](../src/render/avatar/skylight.wgsl)), which was
+  flat without that. The eye mirrors sun and sky. Skin keeps the little warm light that stands in
+  for scattering on figures with locks: under a blue sky deep skin is grey without it.
+- **Hair stays as dark as it is.** With the sun behind the eye the first highlight of a strand was
+  white in the pit, where the creator had a tint for it. With one sample to a pixel it broke up into
+  white flecks: up to 130 of 255 on black hair, beside skin of 160. Now it has that tint for
+  everyone, locks have less of it than single hairs, and both less than under the lamps of the
+  creator, for the sun is brighter. Grey and fair hair were too pale in the shade as well, from a
+  second sky that only hair had. That is gone. `black hair stays black` in
+  [`mobpit-avatars-browser.mjs`](../../client/tests/mobpit-avatars-browser.mjs) looks at black
+  hair from there.
+
+**What it costs.** Hair once did not grow in the pit, because the code for it made every program
+larger and 24 players 1 ms slower. Now only portraits have that code, in programs of their own, and
+the others pay nothing. Milliseconds from the start of a frame until the GPU is done with it, on an
+M-series Mac with 2.3 million pixels and much else to do (load 85 to 130). It is the best of
+three rounds in which old and new took turns:
+
+| People | Portraits | Before | After | of that the GPU | the CPU |
+| --- | --- | --- | --- | --- | --- |
+| 8 at 3 m | 9 | 29.9 | 34.0 | +4.1 | +2.0 |
+| 24 at 3 m | 13 | 37.6 | 45.3 | +6.8 | +3.5 |
+| 8 at 14 m | 1 | 23.8 | 24.6 | +1.0 | +1.2 |
+| 24 at 14 m | 1 | 32.9 | 34.8 | +1.6 | +1.3 |
+
+GPU and CPU work side by side, so the sum of those two is more than the difference. Low quality is
+not slower. A crowd that comes into view at once took 500 to 900 ms for its first frame, and takes
+about 220: the renderer no longer measures each of its parts there (`Avatar::cull_parts`).
+On a street with some fourteen residents two to six are portraits, and there are 57 to 59 frames a
+second instead of 62 to 65. With automatic quality there was no loss to measure.
+
+One more portrait is about 0.5 ms. More than thirteen need a larger atlas: four times the 29 MB or so for
+twice as many each way. To pay for them, pose a figure once for its shadow, its skin and its
+picture, which do that one by one now. A portrait takes some 4 to 7 MB for a cut that nobody else has.
 
 ## Data and layering
 

@@ -59,7 +59,10 @@ pub(crate) fn fit_weights(position: [f32; 3], joints: &mut [u16], weights: &mut 
 /// Called only for Lyra, once at template import before palette compaction.
 #[cfg(target_arch = "wasm32")]
 pub(crate) fn fit_part(part: &mut Node) -> Result<(), String> {
-    if part.name != "Crew neck T-shirt" {
+    if !matches!(
+        part.name.as_str(),
+        "Crew neck T-shirt" | "Crew neck T-shirt fine"
+    ) {
         return Ok(());
     }
     let NodeKind::Mesh(mesh) = &mut part.kind else {

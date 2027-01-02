@@ -61,23 +61,30 @@ pub fn hand(rig: &Rig, side: usize, body: &Frame, hips: V) -> (V, Q) {
     (at, turn * body.q[base + 3])
 }
 
-/// The face of a model we ship, with its shape keys.
+/// A part of a model we ship, with its shape keys.
 pub struct Skin {
     pub points: Vec<V>,
+    pub uv: Vec<[f32; 2]>,
     pub index: Vec<u32>,
     pub names: Vec<String>,
     pub moves: Vec<Vec<V>>,
 }
 
 pub fn face(name: &str) -> Skin {
+    part(name, "Face")
+}
+
+pub fn part(name: &str, part: &str) -> Skin {
     let bytes = std::fs::read(format!("vesper/{name}.glb")).unwrap();
     let asset = gltf::Gltf::from_slice(&bytes).unwrap();
-    let mut nodes = asset.nodes();
-    let mesh = nodes.find(|n| n.name() == Some("Face")).unwrap().mesh();
-    let mesh = mesh.unwrap();
-    let extras = mesh.extras().as_ref().unwrap().get();
-    let extras: serde_json::Value = serde_json::from_str(extras).unwrap();
-    let names = serde_json::from_value(extras["targetNames"].clone()).unwrap();
+    // A joint may have the same name.
+    let mut nodes = asset.nodes().filter(|n| n.name() == Some(part));
+    let mesh = nodes.find_map(|n| n.mesh()).unwrap();
+    // Only what moves has names for its keys.
+    let names = mesh.extras().as_ref().map(|extras| {
+        let extras: serde_json::Value = serde_json::from_str(extras.get()).unwrap();
+        serde_json::from_value(extras["targetNames"].clone()).unwrap_or_default()
+    });
     let skin = mesh.primitives().next().unwrap();
     let reader = skin.reader(|_| asset.blob.as_deref());
     let place = |p: [f32; 3]| V::from_array(p.map(f64::from));
@@ -85,8 +92,9 @@ pub fn face(name: &str) -> Skin {
     let moves = moves.map(|(places, ..)| places.unwrap().map(place).collect());
     Skin {
         points: reader.read_positions().unwrap().map(place).collect(),
+        uv: reader.read_tex_coords(0).unwrap().into_f32().collect(),
         index: reader.read_indices().unwrap().into_u32().collect(),
-        names,
+        names: names.unwrap_or_default(),
         moves: moves.collect(),
     }
 }

@@ -55,6 +55,7 @@ fn program(material: &Material) -> Result<&Arc<ShaderProgram>, String> {
 pub(super) async fn motion_shaders(
     gpu: &mut GpuApp,
     avatar: &avatar::Programs,
+    closeups: Option<&closeup::Closeups>,
     flock: &raptor::Flock,
     herd: &quadruped::Herd,
     environment: Option<&Environment>,
@@ -68,6 +69,18 @@ pub(super) async fn motion_shaders(
     )
     .await
     .map_err(|e| e.to_string())?;
+    if let Some(closeups) = closeups {
+        gpu.register_motion_shader(
+            &[&closeups.programs.color],
+            concat!(
+                include_str!("avatar/deform.wgsl"),
+                include_str!("avatar/grown.wgsl"),
+                include_str!("avatar/moving.wgsl")
+            ),
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+    }
     gpu.register_motion_shader(
         &[program(&flock.material)?],
         concat!(include_str!("charm.wgsl"), include_str!("raptor.wgsl")),

@@ -1,6 +1,7 @@
 //! A private WebGPU stage. Reuse the validated Vesper models and the game's
 //! animation path. The live camera, world, player state and peers are untouched.
-use super::avatar::scatter::Scatter;
+use super::avatar::portrait::{self, Portraits, View};
+use super::avatar::scatter;
 use super::{
     avatar, mesh_from, Arc, BufferAccess, Color, Drawn, GpuApp, GpuBuffer, HtmlCanvasElement,
     JsValue, Light, Material, Matrix4, Mesh, NodeKind, Object3D, PitRenderer, Quaternion,
@@ -136,10 +137,6 @@ const REST: f64 = 600.;
 /// nothing about a frame with it.
 const PLAIN: u32 = 1_100_000;
 
-/// While the figure moves it has all of its hairs only where a pixel is so many metres wide.
-/// With wider pixels it has fewer: they would only flicker. A still picture has them all.
-const HAIR: f64 = 0.00022;
-
 /// Focal lengths in millimetres, on film 24 mm high: for a whole figure, and for a face.
 /// A face from close by has a large nose and no ears.
 const WHOLE: f64 = 44.785;
@@ -155,10 +152,8 @@ pub struct FittingRoom {
     rim: Object3D,
     sky: Vec<Object3D>,
     stage: GpuBuffer,
-    /// How far the skin under each hair of a beard has moved.
-    whiskers: GpuBuffer,
     /// Not on software WebGPU.
-    scatter: Option<Scatter>,
+    portraits: Option<Portraits>,
     still: still::Still,
     software: bool,
     asked: Option<Asked>,
@@ -250,30 +245,19 @@ impl PitRenderer {
             node.shadow.far = 14.;
         }
         let stage = GpuBuffer::zeroed(gpu.renderer(), 112, BufferAccess::Uniform).map_err(js)?;
-        let whiskers = 16 * crate::hair::beard::MOST as u64;
-        let whiskers =
-            GpuBuffer::zeroed(gpu.renderer(), whiskers, BufferAccess::Read).map_err(js)?;
         let around = include_str!("stage.wgsl");
-        // Skin: after the lights, before the programs that read it.
-        let scatter = if software {
+        // After the lights, and before the programs that read it.
+        let portraits = if software {
             None
         } else {
-            Some(
-                Scatter::new(&mut gpu, around, &[&stage])
-                    .await
-                    .map_err(js)?,
-            )
+            let whole = scatter::WHOLE.to_vec();
+            let portraits = Portraits::new(&mut gpu, around, &[&stage], whole).await;
+            Some(portraits.map_err(js)?)
         };
-        let mut programs = avatar::Programs::new(
-            &gpu,
-            true,
-            false,
-            around,
-            &[&stage, &whiskers],
-            scatter.as_ref(),
-        )
-        .await
-        .map_err(js)?;
+        let mut programs =
+            avatar::Programs::new(&gpu, true, false, around, &[&stage], portraits.as_ref())
+                .await
+                .map_err(js)?;
         if software {
             programs.standard();
         }
@@ -302,7 +286,9 @@ impl PitRenderer {
                 .spawn(scene, turntable, i, true, &programs)
                 .map_err(js)?;
             if !software {
-                actor.portrait();
+                actor
+                    .portray(scene, &programs, Some(1.), None)
+                    .map_err(js)?;
             }
             Ok::<_, JsValue>(actor)
         };
@@ -313,8 +299,7 @@ impl PitRenderer {
             rim,
             sky,
             stage,
-            whiskers,
-            scatter,
+            portraits,
             still,
             software,
             asked: None,
@@ -608,13 +593,6 @@ impl FittingRoom {
                 |_, _| Some(0.),
             )
             .map_err(js)?;
-        let whiskers = self.actors[index].whiskers(scene).map_err(js)?;
-        if !whiskers.is_empty() {
-            self.whiskers
-                .write(self.gpu.renderer(), 0, bytemuck::cast_slice(&whiskers))
-                .map_err(js)?;
-        }
-        let scene = self.gpu.scene_mut();
         let footwear = (-zoom).clamp(0., 1.);
         let zoom = zoom.clamp(0., 1.);
         let height = crate::wardrobe::STATURE[index] * stage.scale()[1];
@@ -659,15 +637,6 @@ impl FittingRoom {
         let focal = WHOLE + (FACE - WHOLE) * zoom;
         let away = focal / WHOLE;
         let half = distance * (12. / WHOLE);
-        if !self.software {
-            let budget = if moving { self.budget } else { u32::MAX };
-            let pixel = 2. * half / f64::from(lens::corner(pixels, budget)[1]);
-            let some = if self.plain { 0.5 * HAIR } else { HAIR } / pixel;
-            // More of them grow while the figure comes to rest: all in a face, and half of
-            // them on a whole figure, where a pixel has ten hairs.
-            let hairs = some.clamp(0.2, 1.).powf(pace) * (0.5 + 0.5 * zoom).powf(1. - pace);
-            self.actors[index].thin(scene, hairs).map_err(js)?;
-        }
         let from = target
             + Vector3::new(
                 0.,
@@ -713,11 +682,16 @@ impl FittingRoom {
         scene.look_at(camera, target).map_err(js)?;
         let face = Vector3::new(0., center.y, 0.);
         self.light(sky, frame, self.plain, face, target, (1.5 * half).min(1.25))?;
-        if let Some(scatter) = &self.scatter {
-            let skin = self.actors[index].skin(self.gpu.scene());
-            scatter.draw(&mut self.gpu, &skin).map_err(js)?;
-        }
         let budget = if moving { self.budget } else { u32::MAX };
+        if let Some(portraits) = &self.portraits {
+            let pixel = 2. * half / f64::from(lens::corner(pixels, budget)[1]);
+            let some = portrait::hairs(if self.plain { 2. * pixel } else { pixel });
+            // More of them grow while the figure comes to rest: all in a face, and half of
+            // them on a whole figure, where a pixel has ten hairs.
+            let hairs = some.powf(pace) * (0.5 + 0.5 * zoom).powf(1. - pace);
+            let figure = (&self.actors[index], View { eye: from, hairs });
+            portraits.draw(&mut self.gpu, &[figure]).map_err(js)?;
+        }
         self.still.take(&mut self.gpu, budget).map_err(js)?;
         self.still.show(&mut self.gpu, self.software).map_err(js)?;
         Ok(moving)

@@ -1,22 +1,25 @@
-//! Light that enters skin comes out again a little way off, the red farthest. For the
-//! character in the creator, the light on its skin is drawn into the skin's own atlas and
-//! blurred there by so many millimetres. The skin reads it back instead of the light that
-//! falls on each place alone (scattered.wgsl).
+//! Light that enters skin comes out again a little way off, the red farthest. For a figure
+//! that is a portrait, the light on its skin is drawn into the skin's own atlas and blurred
+//! there by so many millimetres. The skin reads it back instead of the light that falls on
+//! each place alone (scattered.wgsl).
 //!
 //! The method is d'Eon and Luebke's (GPU Gems 3, chapter 14), in the way SkinPlugin of
-//! threepipe goes about it. The pit has no such pass: from there nobody sees 4 mm.
+//! threepipe goes about it. In the pit several figures share one picture: each pass over the
+//! scene has a price of its own, whatever is in it.
 use super::super::{GpuApp, GpuBuffer};
 use super::{error, Arc, NodeKind, Object3D, Scene, ShaderProgram, ShadowProgram};
 use distributed_game_three::three_rs_wasm::{
     material::{Material, ShaderMaterial},
     render_target::{RenderTarget, RenderTargetOptions},
-    scene::Layers,
     shader::DEFAULT_HOOKS,
 };
 use distributed_game_three::wgpu::{self, util::DeviceExt};
 
-/// Texels along a side of the atlas. On a face one of them is about a millimetre.
+/// Texels along a side of the picture. For a figure that has all of it, one of them on a
+/// face is about a millimetre.
 const SIZE: u32 = 1024;
+/// No figure reaches closer to the edge of its tile: the widest blur is 8 texels.
+const MARGIN: f32 = 8. / SIZE as f32;
 /// The standard deviation of each blur, mm. Every one is a mip of the last: the wider
 /// it is, the fewer texels it needs. scattered.wgsl has the share of each.
 const WIDTHS: [f32; 3] = [0.6, 1.2, 2.5];
@@ -24,9 +27,27 @@ const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// What shines on the flat skin, and the skin itself. All else is on layer 0 alone.
 const LAYER: u32 = 1;
 
+/// Where the atlas of a figure lies in the picture: its lower left corner, and its size.
+pub type Tile = [f32; 3];
+
+/// For one figure alone.
+pub const WHOLE: [Tile; 1] = [[0., 0., 1.]];
+
+/// For the closest figure a quarter of the picture, two millimetres to a texel on its face,
+/// and for twelve others half as many texels each way.
+pub fn crowd() -> Vec<Tile> {
+    let inside = |x: f32, y: f32, size: f32| [x + MARGIN, y + MARGIN, size - 2. * MARGIN];
+    let cells = (0..16).map(|i| [i % 4, i / 4]);
+    let small = cells.filter(|[x, y]| *x > 1 || *y > 1);
+    std::iter::once(inside(0., 0., 0.5))
+        .chain(small.map(|[x, y]| inside(x as f32 / 4., y as f32 / 4., 0.25)))
+        .collect()
+}
+
 pub struct Scatter {
     flat: RenderTarget,
-    skin: Arc<Material>,
+    /// What the skin in each tile is drawn with.
+    skins: Vec<Arc<Material>>,
     pipeline: wgpu::RenderPipeline,
     /// Where each half of each blur goes, and what it reads.
     blurs: Vec<(wgpu::TextureView, wgpu::BindGroup)>,
@@ -41,6 +62,7 @@ impl Scatter {
         gpu: &mut GpuApp,
         around: &str,
         buffers: &[&GpuBuffer],
+        tiles: &[Tile],
     ) -> Result<Self, String> {
         let scene = gpu.scene_mut();
         for id in scene.handles().collect::<Vec<_>>() {
@@ -56,6 +78,7 @@ impl Scatter {
             &[
                 include_str!("../sunlight.wgsl"),
                 around,
+                include_str!("light.wgsl"),
                 include_str!("unfold.wgsl"),
             ]
             .join("\n"),
@@ -63,7 +86,8 @@ impl Scatter {
             &[],
             // Counterclockwise triangles of the atlas face the front, so v goes up.
             "fn project_vertex(s:VertexOut,p:vec3<f32>)->VertexOut{
-                var flat=s;flat.clip=vec4(s.uv*2.-1.,.5,1.);return flat;}",
+                let tile=u.custom[0].xyz;
+                var flat=s;flat.clip=vec4((tile.xy+s.uv*tile.z)*2.-1.,.5,1.);return flat;}",
         )
         .await
         .map_err(error)?;
@@ -74,6 +98,11 @@ impl Scatter {
                 .await
                 .map_err(error)?,
         ));
+        let skins = tiles.iter().map(|&[x, y, size]| {
+            skin.uniforms[0] = [x, y, size, 0.];
+            Arc::new(Material::Shader(skin.clone()))
+        });
+        let skins = skins.collect();
         let flat = RenderTarget::with_options(
             device,
             SIZE,
@@ -177,7 +206,7 @@ impl Scatter {
         }
         Ok(Self {
             flat,
-            skin: Arc::new(Material::Shader(skin)),
+            skins,
             pipeline,
             blurs,
             light: light.create_view(&Default::default()),
@@ -185,25 +214,28 @@ impl Scatter {
         })
     }
 
-    /// Call it before each picture, with the skin that is worn (`Avatar::skin`). It draws
-    /// the shadows too, and leaves them for that picture.
-    pub fn draw(&self, gpu: &mut GpuApp, skin: &[Object3D]) -> Result<(), String> {
+    /// Call it before each picture, with each piece of skin that is worn (`Avatar::skin`) and
+    /// the number of its tile. It draws the shadows too, and leaves them for that picture.
+    pub fn draw(&self, gpu: &mut GpuApp, skin: &[(Object3D, usize)]) -> Result<(), String> {
         let camera = gpu.camera_node();
         let scene = gpu.scene_mut();
         let mut worn = Vec::with_capacity(skin.len());
-        for &id in skin {
+        for &(id, tile) in skin {
             scene.get_mut(id).map_err(error)?.layers.enable(LAYER);
-            worn.push(swap(scene, id, self.skin.clone())?);
+            worn.push(swap(scene, id, self.skins[tile].clone())?);
         }
-        scene.get_mut(camera).map_err(error)?.layers.set(LAYER);
+        let eye = &mut scene.get_mut(camera).map_err(error)?.layers;
+        let layers = *eye;
+        eye.set(LAYER);
         scene.shadow_auto_update = true;
         let drawn = gpu.render_to(camera, &self.flat).map_err(error);
         // Also after an error: the next frame needs the materials back.
         let scene = gpu.scene_mut();
         scene.shadow_auto_update = false;
-        scene.get_mut(camera).map_err(error)?.layers = Layers::default();
-        for (&id, material) in skin.iter().zip(worn) {
+        scene.get_mut(camera).map_err(error)?.layers = layers;
+        for (&(id, _), material) in skin.iter().zip(worn) {
             swap(scene, id, material)?;
+            scene.get_mut(id).map_err(error)?.layers.disable(LAYER);
         }
         drawn?;
         let renderer = gpu.renderer();

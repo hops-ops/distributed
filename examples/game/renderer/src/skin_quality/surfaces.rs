@@ -42,7 +42,7 @@ impl SkinQuality {
 }
 
 impl Surfaces {
-    pub fn load(name: &str, scale: f64) -> Self {
+    pub fn load(name: &str, scale: f64, tee: &str) -> Self {
         let bytes = std::fs::read(format!("vesper/{name}.glb")).unwrap();
         let size = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
         let doc: Value = serde_json::from_slice(&bytes[20..20 + size]).unwrap();
@@ -64,7 +64,6 @@ impl Surfaces {
                 .flat_map(|p| Vertex::read(&doc, bin, &p["attributes"]))
                 .collect::<Vec<_>>()
         };
-        let tee = "Crew neck T-shirt";
         let mut shirt = mesh(tee);
         let sleeves = [0, 1].map(|side| {
             primitives(tee)

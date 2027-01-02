@@ -189,9 +189,10 @@ fn filmed(s:VertexOut,input:LitSurface,film:vec2<f32>,tilt:vec2<f32>)->LitSurfac
 // Takes the light of the sky back out of a surface that lies underground, and
 // some of it under the crowns of an old wood. In a house the light of the room
 // takes its place. The lamps still reach it, and the sun is up to the shadow of
-// the roof or the leaves.
+// the roof or the leaves. `open` is what part of the light from all around, the sky or the
+// room, gets to the surface.
 @diagnostic(off,derivative_uniformity)
-fn receive_sky(s:VertexOut,input:LitSurface,keep:f32,thin:f32,outside_fill:vec3<f32>)->LitSurface {
+fn receive_sky(s:VertexOut,input:LitSurface,keep:f32,thin:f32,outside_fill:vec3<f32>,open:f32)->LitSurface {
     var result=input;
     // The relief that is finer than a pixel faces many ways, and mirrors as if it were rougher:
     // without this it sparkles (Tokuyoshi and Kaplanyan 2019, as in Overclock.js,
@@ -227,19 +228,19 @@ fn receive_sky(s:VertexOut,input:LitSurface,keep:f32,thin:f32,outside_fill:vec3<
         if n.y>.25 {
             indirect*=mix(1.,floor_contact(s.position),smoothstep(.25,.92,n.y));
         }
-        result.emissive+=house*color*(indirect-sky);
+        result.emissive+=open*house*color*(indirect-sky);
         return result;
     }
     // Light that the crystals and the lamps throw from wall to wall, or that
     // has come through leaves.
     var bounce=mix(vec3(.150,.240,.380),vec3(.230,.290,.140),climate.sun.w);
     if cave>0. {bounce=vec3(.15,.21,.29);}
-    result.emissive+=deep*(fragment_diffuse.rgb*bounce-(1.-keep)*color*sky);
+    result.emissive+=open*deep*(fragment_diffuse.rgb*bounce-(1.-keep)*color*sky);
     return result;
 }
 
 fn filtered_sky(s:VertexOut,input:LitSurface,keep:f32,thin:f32)->LitSurface {
-    return receive_sky(s,input,keep,thin,vec3(0.));
+    return receive_sky(s,input,keep,thin,vec3(0.),1.);
 }
 
 fn without_sky(s:VertexOut,input:LitSurface,keep:f32)->LitSurface {

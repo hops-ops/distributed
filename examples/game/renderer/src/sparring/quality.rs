@@ -746,14 +746,27 @@ fn contacts_remain_clear_and_continuous_between_anchors() {
 // the supporting fighter. Check the default clothed meshes directly.
 #[test]
 fn the_shoulders_carry_weight_through_a_throw_and_a_bridge() {
+    let cast = Cast::load();
+    for tee in ["Crew neck T-shirt", "Crew neck T-shirt fine"] {
+        check_throw_support(&cast, tee);
+    }
+}
+
+fn check_throw_support(cast: &Cast, tee: &str) {
     use crate::skin_quality::surfaces::Surfaces;
     use game_sim::mobpit::sparring::{DOWN, GRAB, HEAVY};
-    let cast = Cast::load();
-    let skins = [0, 1].map(|i| Surfaces::load(RIGS[i], cast.bones[i].1.y / REFERENCE_HIP_HEIGHT));
+    let skins =
+        [0, 1].map(|i| Surfaces::load(RIGS[i], cast.bones[i].1.y / REFERENCE_HIP_HEIGHT, tee));
     for order in [[0, 1], [1, 0]] {
         let rigs = order.map(|i| tests::rig(RIGS[i], &cast.bones[i]));
         for (bridge, samples) in [
-            (false, &[48., 52., 54.5, 56., 57., 57.375, 58.][..]),
+            (
+                false,
+                &[
+                    48., 49., 50., 51., 51.5, 52., 52.5, 53., 53.5, 54., 54.5, 55., 55.5, 56.,
+                    56.5, 57., 57.375, 58.,
+                ][..],
+            ),
             (
                 true,
                 &[
@@ -812,7 +825,7 @@ fn the_shoulders_carry_weight_through_a_throw_and_a_bridge() {
                         .flat_map(|p| b.front.iter().map(move |q| p.distance_squared(*q)))
                         .fold(f32::INFINITY, f32::min)
                         .sqrt();
-                    assert!(gap < 0.020, "{name} lost shirt contact at {time}: {gap} m");
+                    assert!(gap < 0.020, "{name} lost {tee} contact at {time}: {gap} m");
                 }
             }
         }
@@ -826,7 +839,13 @@ fn hands_cup_the_thigh_and_clear_the_shorts_on_release() {
     use crate::skin_quality::surfaces::Surfaces;
     use game_sim::mobpit::sparring::{DOWN, GRAB, HEAVY, UP};
     let cast = Cast::load();
-    let outfits = [0, 1].map(|i| Surfaces::load(RIGS[i], cast.bones[i].1.y / REFERENCE_HIP_HEIGHT));
+    let outfits = [0, 1].map(|i| {
+        Surfaces::load(
+            RIGS[i],
+            cast.bones[i].1.y / REFERENCE_HIP_HEIGHT,
+            "Crew neck T-shirt",
+        )
+    });
     for order in [[0, 1], [1, 0]] {
         let rigs = order.map(|i| tests::rig(RIGS[i], &cast.bones[i]));
         let [lead, receiver] = order;

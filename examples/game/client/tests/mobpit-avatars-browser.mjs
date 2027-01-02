@@ -106,6 +106,225 @@ test('habitat hair retains its pigment between lightning flashes', { timeout: 90
 	}
 });
 
+// With the sun behind the eye there were white flecks on black hair, 121 to 130 of 255.
+// The neck below is some 160. A third of its light is a shine, and is 100.
+// Slow frames lower the detail on automatic quality. Of two figures the player's own has single
+// hairs even then, and the other has locks. A software renderer draws nobody with single hairs.
+test('black hair stays black with the sun behind the eye', {
+	timeout: 120_000, skip: process.env.MOBPIT_WEBGPU_SWIFTSHADER === '1'
+}, async t => {
+	const h = await startBrowserPit();
+	try {
+		const { page, errors } = await openPit(h, 'Kael', 'pit.0.0', {
+			world: 'habitats', camera: 'close', hour: 15.4, weather: 'clear', season: 'summer', wildlife: 0, quality: 'medium'
+		});
+		await page.waitForFunction(() => window.mobpit.pit.arrival.snapshot()?.status === 'playable');
+		const catalog = await page.evaluate(() => JSON.parse(window.mobpit.renderer.wardrobeCatalog()));
+		const hair = catalog.features.find(f => f.key === 'hairColor');
+		const looks = [0, 5].map(color => choose(catalog.starters[0], hair, color));
+		const curls = choose(looks[0], catalog.features.find(f => f.key === 'hair'), 7);
+		const gear = catalog.everyday;
+		const heads = await page.evaluate(async ({ looks, gear, other, curls }) => {
+			const view = window.mobpit.renderer;
+			const canvas = document.getElementById('stage');
+			const [sync, render] = [view.sync.bind(view), view.render.bind(view)];
+			view.sync = view.render = () => {};
+			const ctx = new OffscreenCanvas(canvas.width, canvas.height).getContext('2d', { willReadFrequently: true });
+			// Both look away from the eye, and so does the sun.
+			const alpha = .75 * Math.PI, right = [-Math.sin(alpha), Math.cos(alpha)];
+			const show = async (frames, players) => {
+				for (let i = 0; i < frames; i++) {
+					view.setCamera(alpha, 1.436, 2.85);
+					view.setFollow(4.5, 1.75, 4.5, 10_000);
+					view.shake(0, 0, 0);
+					sync(JSON.stringify(players.map(player => ({ kind: 'player', gear, hp: 100, rx: 0, ry: 0, ...player }))), 1000 / 60);
+					// The canvas has its picture only until the browser shows it.
+					if (i % 4 === 0) await new Promise(requestAnimationFrame);
+					render(1000 / 60);
+				}
+			};
+			const heads = (frames, look, second = look) => show(frames, [-.45, .45].map((aside, k) => ({
+				k: 'head-' + k, mine: k === 0, avatar: 0, look: k ? second : look,
+				x: 4.5 + right[0] * aside, y: 4.5 + right[1] * aside, face: alpha + Math.PI
+			})));
+			const draw = async look => {
+				await heads(12, look);
+				ctx.drawImage(canvas, 0, 0);
+				return ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+			};
+			const [black, fair] = looks;
+			view.setGeometryBudget(0);
+			// The hair of the nearest figure grows in a worker.
+			for (let i = 0; i < 200 && !view.avatarStats()[12]; i++) await draw(black);
+			const grown = view.avatarStats()[12];
+			const a = await draw(black), b = await draw(fair), c = await draw(black);
+			// The back of each head is some 45 cm beside the middle of the picture, and sways. It is
+			// where a circle as wide as a head holds most of what got fairer: flames behind it do too.
+			// Look at 10 cm in the middle of it.
+			const { width, height } = canvas;
+			const light = (of, i) => .2126 * of[i] + .7152 * of[i + 1] + .0722 * of[i + 2];
+			const around = (mx, my, r) => {
+				const all = [];
+				for (let y = Math.ceil(my - r); y < my + r; y++) for (let x = Math.ceil(mx - r); x < mx + r; x++) {
+					const i = 4 * (y * width + x), dark = Math.max(light(a, i), light(c, i));
+					if (Math.hypot(x - mx, y - my) < r) all.push({ x, y, black: light(a, i), hair: light(b, i) > dark + 20 });
+				}
+				return all;
+			};
+			const backs = [-1, 1].map(side => {
+				const hair = around(width / 2 + .18 * height * side, .345 * height, .1 * height).filter(at => at.hair);
+				const held = at => hair.filter(({ x, y }) => Math.hypot(x - at.x, y - at.y) < .027 * height).length;
+				const { x, y } = hair.filter(at => at.x % 3 === 0 && at.y % 3 === 0)
+					.map(at => ({ ...at, held: held(at) })).reduce((best, at) => at.held > best.held ? at : best);
+				const back = around(x, y, .02 * height);
+				return { at: [x, y], share: back.filter(at => at.hair).length / back.length, black: back.map(at => at.black).sort((p, q) => p - q) };
+			});
+			// The second one gets single hairs as well, and loses them. From now on no worker answers.
+			// It gets them again, and a new haircut in the same frame.
+			view.setGeometryBudget(2);
+			for (let i = 0; i < 200 && view.avatarStats()[12] < 2; i++) await heads(12, black);
+			view.setGeometryBudget(0);
+			await heads(12, black);
+			let asked = [];
+			view.setHairGrower(([name]) => { asked.push(name); return new Promise(() => {}); });
+			view.setGeometryBudget(2);
+			await heads(12, black, curls);
+			const changed = { asked, portraits: view.avatarStats()[12] };
+			// Somebody with other hair walks up from afar.
+			asked = [];
+			for (const behind of [11, 6]) await show(24, [{
+				k: 'walker', avatar: 1, look: other, x: 4.5 - Math.cos(alpha) * behind, y: 4.5 - Math.sin(alpha) * behind, face: alpha
+			}]);
+			const unanswered = { asked, portraits: view.avatarStats()[12] };
+			view.setQuality(0);
+			await draw(black);
+			const chosenLow = view.avatarStats()[12];
+			// The player looks through the own eyes in the very frame that would bring the single
+			// hairs, and back when they are gone.
+			view.setQuality(2);
+			view.setView('first');
+			await heads(1, black);
+			view.setQuality(0);
+			await heads(1, black);
+			view.setView('third');
+			await heads(2, black);
+			return { grown, changed, unanswered, chosenLow, backs, back: view.avatarStats()[0] };
+		}, { looks, gear, other: catalog.starters[1], curls });
+		assert.equal(heads.grown, 1);
+		assert.equal(heads.chosenLow, 0);
+		assert.equal(heads.back, 2);
+		// It asks a worker for the hair, and keeps its locks. It does not grow it itself, which
+		// takes half a second.
+		assert.deepEqual(heads.changed, { asked: ['Flyaways_7'], portraits: 2 });
+		assert.ok(heads.unanswered.asked.length > 0, 'Nobody asked for hair');
+		assert.equal(heads.unanswered.portraits, 0);
+		for (const [k, { share, black }] of heads.backs.entries()) {
+			const [middle, bright] = [.5, .98].map(part => black[Math.floor(part * black.length)]);
+			t.diagnostic(`head ${k}: ${(100 * share).toFixed()}% of ${black.length} pixels are hair, median ${middle.toFixed()}, brightest 2% from ${bright.toFixed()}`);
+			assert.ok(share > .75, 'This is not hair');
+			assert.ok(bright < 100, `The highlight on black hair is ${bright.toFixed()} of 255`);
+		}
+		assert.deepEqual(errors, []);
+	} finally {
+		await h.stop();
+	}
+});
+
+// The temporal pass adds up frames only where it knows how a place moves. It did not for the
+// beard of somebody who speaks, and that broke up into single pixels: they differed 1.3 to 1.6
+// times as much from those around them as at rest. Now it is 1.05 to 1.13.
+test('a beard does not break up into pixels while its mouth moves', {
+	timeout: 120_000, skip: process.env.MOBPIT_WEBGPU_SWIFTSHADER === '1'
+}, async t => {
+	const h = await startBrowserPit();
+	try {
+		const { page, errors } = await openPit(h, 'Kael', 'pit.0.0', {
+			world: 'habitats', camera: 'close', hour: 15.4, weather: 'clear', season: 'summer', wildlife: 0, quality: 'medium'
+		}, undefined, { deviceScaleFactor: 2 });
+		await page.waitForFunction(() => window.mobpit.pit.arrival.snapshot()?.status === 'playable');
+		const grain = await page.evaluate(async () => {
+			const view = window.mobpit.renderer;
+			const canvas = document.getElementById('stage');
+			const catalog = JSON.parse(view.wardrobeCatalog());
+			const [sync, render] = [view.sync.bind(view), view.render.bind(view)];
+			view.sync = view.render = () => {};
+			const alpha = .75 * Math.PI;
+			const draw = async (frames, say) => {
+				for (let i = 0; i < frames; i++) {
+					view.setCamera(alpha, 1.5, .5);
+					view.setFollow(4.5, 1.6, 4.5, 10_000);
+					view.shake(0, 0, 0);
+					view.setFramePixels(2_304_000);
+					sync(JSON.stringify([{
+						k: 'speaker', kind: 'player', mine: true, avatar: 0, look: catalog.starters[0], gear: catalog.everyday,
+						// Who has fired does not look around, and the head stays straight.
+						hp: 100, shot: 1, rx: 0, ry: 0, x: 4.5, y: 4.5, face: alpha, ...(say && i === 0 ? { say } : {})
+					}]), 1000 / 60);
+					// The canvas has its picture only until the browser shows it.
+					if (i % 4 === 0) await new Promise(requestAnimationFrame);
+					render(1000 / 60);
+				}
+			};
+			for (let i = 0; i < 200 && !view.avatarStats()[12]; i++) await draw(4);
+			// By then it has lowered its fists.
+			await draw(300);
+			const { width, height } = canvas;
+			const ctx = new OffscreenCanvas(width, height).getContext('2d', { willReadFrequently: true });
+			const [[middle, chin], [, above]] = [1.6, 1.7].map(up =>
+				[...view.project(4.5, up, 4.5)].map(v => v * width / canvas.clientWidth));
+			const metre = 10 * (chin - above);
+			const box = (x, y, w, h) => [x, y, w, h].map(Math.round);
+			/** How light it is in a place `down` from the chin, all in metres. The head sways: its
+			 * cheeks have a colour that nothing behind them has. */
+			const look = (down, wide, high) => {
+				const [x, y, w, h] = box(middle - .25 * metre, chin - .1 * metre, .5 * metre, .03 * metre);
+				const cheeks = [];
+				ctx.getImageData(x, y, w, h).data.forEach((red, i, of) => {
+					if (i % 4 === 0 && red > 120 && red > of[i + 1] + 15 && red > of[i + 2] + 45) cheeks.push(i / 4 % w);
+				});
+				const face = x + cheeks.reduce((sum, at) => sum + at, 0) / cheeks.length;
+				const place = box(face - wide / 2 * metre, chin + down * metre, wide * metre, high * metre);
+				const { data } = ctx.getImageData(...place);
+				return { w: place[2], light: Array.from({ length: data.length / 4 }, (_, i) => .2126 * data[4 * i] + .7152 * data[4 * i + 1] + .0722 * data[4 * i + 2]) };
+			};
+			const mean = all => all.reduce((sum, v) => sum + v, 0) / all.length;
+			/** How many in a hundred pixels of the beard are a lot lighter than the four around each,
+			 * and how light it is where the lips meet. */
+			const measure = async say => {
+				await draw(4, say);
+				ctx.drawImage(canvas, 0, 0);
+				const { w, light } = look(-.022, .1, .045);
+				const specks = light.map((v, i) => light[i - w] && light[i + w] && i % w && (i + 1) % w
+					? 100 * (v - (light[i - 1] + light[i + 1] + light[i - w] + light[i + w]) / 4 > 18) : 0);
+				return [mean(specks), mean(look(-.055, .03, .02).light)];
+			};
+			const rest = [], spoken = [];
+			for (let round = 0; round < 2; round++) {
+				for (let i = 0; i < 20; i++) rest.push(await measure());
+				// So long it speaks.
+				for (let i = 0; i < 36; i++) spoken.push(await measure(i ? '' : 'Hey, over here. Watch my back.'));
+				await draw(60);
+			}
+			// Of the mouth, how far most of the pictures lie apart.
+			const sum = all => {
+				const [specks, mouth] = [0, 1].map(k => all.map(v => v[k]).sort((p, q) => p - q));
+				return [specks[all.length >> 1], mouth[Math.floor(.9 * all.length)] - mouth[Math.floor(.1 * all.length)]];
+			};
+			return { portraits: view.avatarStats()[12], rest: sum(rest), spoken: sum(spoken) };
+		});
+		const { portraits, rest: [rest, still], spoken: [spoken, moving] } = grain;
+		assert.equal(portraits, 1);
+		t.diagnostic(`${rest.toFixed(1)}% of the beard are specks at rest and ${spoken.toFixed(1)}% while it speaks, and the mouth changes by ${still.toFixed(1)} and ${moving.toFixed(1)}`);
+		// At rest these are the hairs, which the frames add up to.
+		assert.ok(rest > 1, 'This is no beard');
+		assert.ok(moving > 2 * still, 'It does not speak');
+		assert.ok(spoken < 2.5, 'The beard breaks up');
+		assert.deepEqual(errors, []);
+	} finally {
+		await h.stop();
+	}
+});
+
 test('WebGPU peers agree on player models, camera visibility and replicated actions', { timeout: 180_000 }, async () => {
 	const h = await startBrowserPit();
 	try {

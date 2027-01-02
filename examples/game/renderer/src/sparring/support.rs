@@ -496,13 +496,15 @@ pub(super) fn carry_on_back(cast: &mut [Pose; 2], rigs: &[Body<'_>; 2], lead: us
     ];
     // Project the smallest gap onto the direction of travel. Bound the
     // correction for glancing contacts, then release as the hips roll over.
-    // The two shirts flatten by about 6 mm across the loaded shoulders.
+    // Each shirt compresses about 5 mm under load. Fit both the street
+    // and close-up meshes without a jump when their detail changes.
+    let compression = 2. * 0.005;
     let mut gap: f64 = 0.10;
     for (x, r) in supports {
         for (y, u) in load {
             let d = x - y;
             let cosine = d.normalize_or(normal).dot(normal);
-            gap = gap.min((d.length() - r - u + 0.006) / cosine.max(0.63));
+            gap = gap.min((d.length() - r - u + compression) / cosine.max(0.63));
         }
     }
     let pull = smooth((28.5 - t) / 1.5);
