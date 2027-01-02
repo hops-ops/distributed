@@ -874,19 +874,39 @@ const receipt = await commands.todo.create(
 await receipt.projected;
 ```
 
-Before acceptance the signal cancels dispatch. After finite acceptance it
-rejects only that caller's `receipt.projected` wait; the optimistic layer and
+Before the answer the signal ends the command: one that was not sent yet does not run, and
+ends with `REPLICA_COMMAND_ABORTED`. **One that is on its way may run all the same**, and
+ends with `REPLICA_COMMAND_TRANSPORT_AMBIGUOUS`. So code that lets a timeout pass has to
+expect both. After finite acceptance it rejects only that caller's `receipt.projected` wait; the optimistic layer and
 internal causal tracking remain active, and `receipt.status()` stays available.
 
-**What the code of a failure says.** These say that the command did not run, for no
-attempt of it was sent, or the server has refused each before it ran:
-`REPLICA_COMMAND_ABORTED`, `REPLICA_COMMAND_SCOPE_INVALIDATED`,
-`REPLICA_COMMAND_AUTHORITY_UNAVAILABLE`, `REPLICA_COMMAND_RELOADING`,
-`REPLICA_COMMAND_ID_IN_USE` and `REPLICA_COMMAND_INPUT_INVALID`. One of which an attempt
-may have reached the server ends with its answer, or with
-`REPLICA_COMMAND_TRANSPORT_AMBIGUOUS`: nobody can tell whether it ran. That is so too if
-it was on its way when its signal aborted, the user's rights changed or somebody else
-signed in. (`REPLICA_COMMAND_DISPOSED`, for the end of the runtime, says neither.)
+**What the code of a failure says.**
+
+- *It did not run*, for no attempt of it was sent, or the server has refused each before
+  it ran: `REPLICA_COMMAND_ABORTED`, `REPLICA_COMMAND_SCOPE_INVALIDATED`,
+  `REPLICA_COMMAND_AUTHORITY_UNAVAILABLE`, `REPLICA_COMMAND_RELOADING`,
+  `REPLICA_COMMAND_QUEUE_FULL`, `REPLICA_COMMAND_INPUT_INVALID` and
+  `REPLICA_COMMAND_ID_IN_USE`. The last one speaks of this call only: what was issued
+  under the same id before may still run, or has run, also if that ended with
+  `REPLICA_COMMAND_TRANSPORT_AMBIGUOUS`.
+- *The server has answered*: `REPLICA_COMMAND_REJECTED`, and
+  `REPLICA_COMMAND_PROJECTION_FAILED` if it ran and its projection failed.
+- *It may have run*: `REPLICA_COMMAND_TRANSPORT_AMBIGUOUS`, and
+  `REPLICA_COMMAND_PROTOCOL_INVALID` if the client cannot read the answer. An offline
+  store goes on with one that ends with `REPLICA_COMMAND_OUTCOME_PENDING`.
+  `REPLICA_COMMAND_DISPOSED`, for the end of the runtime, says neither.
+
+| While a command is on its way | it ends with |
+| --- | --- |
+| its signal aborts | `REPLICA_COMMAND_TRANSPORT_AMBIGUOUS` |
+| the page is told of another token, also of a renewed one (`invalidateAuthorization()`) | `REPLICA_COMMAND_TRANSPORT_AMBIGUOUS` |
+| the page hears that another user is signed in, or the same one in another organization | `REPLICA_COMMAND_TRANSPORT_AMBIGUOUS` |
+| its user gets other rights | its answer: if the server refuses it for them it is sent once more, under its id |
+| the cookie becomes another user's, or is for another organization, before it arrives | `REPLICA_COMMAND_SCOPE_INVALIDATED`: the server refuses it, and it does not run |
+
+One that an [offline store](#offline-use) keeps is not lost in any of these cases. It goes
+on with another token or other rights, and its caller gets the answer. In the other three
+its caller gets `REPLICA_COMMAND_OUTCOME_PENDING`, and it stays for its user.
 
 **In which order they run.** A command waits for every command that this page issued
 before it, that has not ended, and that changes a row which it changes too. That holds for
@@ -1345,11 +1365,16 @@ Limits:
   (`REPLICA_COMMAND_AUTHORITY_UNAVAILABLE`) before the server has answered to this
   page. So are all commands if the server names no user. Behind a kept command on the
   same row it waits for as long as that does, also for a network. If the store ends first
-  it ends with `REPLICA_COMMAND_ABORTED`, for the kept one is then still to be sent. It is
-  not on the disk, so it goes with its page.
+  it ends with `REPLICA_COMMAND_ABORTED`, for the kept one is then still to be sent.
+  **If the page is closed or loaded anew while it waits, it is lost, and nobody is told**:
+  it is not on the disk. The kept one before it is sent all the same.
 - Nor do other tabs know of it. If a page issues one that is not kept, and then one on the
   same row that is, another tab may find the latter on the disk and send it first. Two tabs
   without a store race in the same way.
+- **A request that never ends holds up every kept command**, on all rows and in all tabs,
+  for one is sent at a time and the client sets it no limit: an answer that came after ten
+  minutes held them up for ten minutes. A `fetch` of your own that gives up after some time
+  ends that. The command is then sent again, as after any answer that was lost.
 - A page that has just begun knows nobody. Until its first request is answered, or is
   lost and the copy shown, a command ends with `REPLICA_COMMAND_AUTHORITY_UNAVAILABLE`,
   as without a store. (While the store is still opening it waits for that first, and the

@@ -12,7 +12,7 @@ import { PageCommand, PageOrder, commandFailure } from '../dist/replica/command-
 import { ReplicaCommandContractError } from '../dist/replica/commands/errors.js';
 import { ReplicaCommandRuntimeError } from '../dist/replica/command-runtime/errors.js';
 import { assertCommandSession, commandSession } from '../dist/replica/command-runtime/lib/session.js';
-import { deferred, macrotask } from './fixtures/fake-browser.mjs';
+import { DAYS, deferred, macrotask } from './fixtures/fake-browser.mjs';
 import { ASKED, DATABASE, HOUR, LIFETIME, SAVED, sessionOf } from './fixtures/offline-world.mjs';
 
 const MINUTE = 60_000;
@@ -4430,6 +4430,80 @@ test('only who issued a command of which nothing was sent hears that it did not 
 		const told = commandFailure(command, error);
 		assert.deepEqual([told.code, told.commandId, told.cause], ['REPLICA_COMMAND_TRANSPORT_AMBIGUOUS', 'id', error]);
 		assert.equal(told.recovery, error.recovery);
+	}
+});
+
+test('what becomes of one that is on its way is told as it is, whatever happens meanwhile', async () => {
+	const AMBIGUOUS = 'REPLICA_COMMAND_TRANSPORT_AMBIGUOUS';
+	const session = (name) => ({ world, page }, hears) => {
+		world.session = name;
+		if (hears) void page.refresh('tasks');
+	};
+	const rights = ({ world, page }, hears) => {
+		world.service.role = 'owner';
+		if (hears) void page.refresh('tasks');
+	};
+	// What it ends with, if that happens before it arrives and after it ran: without a store,
+	// and with one that keeps it. What is hers on the disk goes on once she is back.
+	const ways = [
+		['her signal', ({ gives }) => gives.abort(), [AMBIGUOUS, AMBIGUOUS], [PENDING, PENDING]],
+		['another token', ({ page }) => page.client.invalidateAuthorization(), [AMBIGUOUS, AMBIGUOUS], ['ONE', 'ONE']],
+		['other rights', (all) => rights(all, false), ['ONE', 'ONE'], ['ONE', 'ONE']],
+		['other rights, and the page hears', (all) => rights(all, true), ['ONE', 'ONE'], ['ONE', 'ONE']]
+	];
+	for (const name of ['bob', 'ada@south']) {
+		const becomes = session(name);
+		ways.push(
+			[`${name}'s cookie`, (all) => becomes(all, false), ['REPLICA_COMMAND_SCOPE_INVALIDATED', 'ONE'], [PENDING, 'ONE'], name],
+			[`${name}, and the page hears`, (all) => becomes(all, true), [AMBIGUOUS, AMBIGUOUS], [PENDING, PENDING], name]
+		);
+	}
+	for (const [what, happens, without, within, other] of ways) {
+		for (const [store, expected] of [[false, without], [true, within]]) {
+			for (const after of [0, 1]) {
+				const world = new CommandWorld();
+				const page = opened(world, { offline: store });
+				await world.advance(SAVED);
+				const gives = new AbortController();
+				const legs = new Set();
+				const slow = (leg) => !legs.has(leg) && legs.add(leg) && 200;
+				world.transit = (leg) => {
+					const reached = leg === 'there' ? commands(page).length : world.service.ran.length;
+					return (reached === 1 && slow(leg)) || 1;
+				};
+				const { commandId } = page.issue('todo.rename', ONE, { signal: gives.signal });
+				const there = () => (after ? world.service.ran : commands(page)).length === 1;
+				for (let turn = 0; turn < 40 || (!there() && turn < DAYS); turn += 1) await macrotask();
+				assert.equal(world.service.ran.length, after);
+				happens({ world, page, gives });
+				await world.advance(MINUTE);
+				const outcome = page.outcomes.get(commandId);
+				const which = `${what}, ${store ? 'with' : 'without'} a store, ${after ? 'after it ran' : 'on the way'}`;
+				assert.equal(outcome.title ?? outcome, expected[after], which);
+				assert.deepEqual(ids(world.service.ran), other && !after ? [] : [commandId], which);
+				assert.ok(world.service.ran.every(({ user }) => user === 'ada'), which);
+				assert.equal(kept(world).length, Number(store && expected[after] === PENDING && other !== undefined), which);
+			}
+		}
+	}
+	reports();
+});
+
+test('a `fetch` of the application that gives up after some time has lost the answer', async () => {
+	for (const name of ['TimeoutError', 'AbortError']) {
+		const world = new CommandWorld();
+		const page = opened(world);
+		await world.advance(SAVED);
+		world.answers = (query) => {
+			if (query !== 'Client_todo_rename') return undefined;
+			world.answers = () => undefined;
+			throw new DOMException('', name);
+		};
+		const { commandId } = page.issue('todo.rename', ONE);
+		await world.advance(MINUTE);
+		assert.equal(page.outcomes.get(commandId).title, 'ONE');
+		assert.deepEqual(ids(commands(page)), [commandId, commandId]);
+		converged(world, page);
 	}
 });
 
