@@ -927,14 +927,16 @@ creator alone.
   inside a lock comes first where it is little of the whole (`Hair::spread`): a fifth of big curls
   with a fifth of that had holes, and the sky was in them. Inside a flat lock it gets only a
   little wider (`FLAT`), or it comes out at the sides. The hairs of curls are 1.8 times as wide
-  here, for one sample to a pixel found the sky between them.
+  here, and a ribbon on the far side of the head is whole. One saw the sky through them, for there is
+  nothing else behind big curls.
 - **Sharp.** With one sample to a pixel a picture is the sum of many frames, and that blurs: a face by
   a pixel, one that walks a little more. Nearly all of it is this. The lens adds a tenth on the face,
   and a canvas with fewer pixels than the window half a pixel. The film sharpens its whole picture,
   and that is not enough for a face that is 200 pixels high. So the six closest figures, and
   nothing around them, are [sharpened](../src/render/closeup/crisp.wgsl) once more, after the film:
   all of it up to 4 m away and none of it from 9 m. It stops at their outlines and where there is
-  contrast enough, or dark hair has a black line around it.
+  contrast enough, or dark hair has a black line around it. Much more of it, and the short hairs of a
+  beard are a grid. A head that stands still flickers a quarter more for it.
 - **Skin.** All portraits share one atlas for the light inside their skin. The closest figure has
   a quarter of it, two millimetres to a texel on its face, and each of the others a sixteenth.
   That there is no more room in it is what limits them to thirteen.
@@ -949,9 +951,8 @@ creator alone.
   grey, for the film gives a twentieth of its light even to black. So a figure tells the film to add
   nothing (`material_light_owned`), and gets a third more from around instead, or a face with the sun
   behind it is too dark. The film also takes a tenth of the colour out, which skin gets back.
-  Measured on the same places of Kael's face in the pit and in the creator, as lightness and colour:
-  69 and 21 before, 67 and 27 now, and 58 and 30 in the creator, where the lamps are weaker than the
-  sun.
+  Measured on the same place of Kael's cheek, as lightness and colour: 72 and 21 before, 69 and 27
+  now, and 62 and 32 in the creator, where the lamps are weaker than the sun.
 - **Fair hair has no black in it.** What is baked for the inside of hair is right for black hair, which
   keeps the light. In grey curls it was black holes, and one of two grey braids was nearly black.
   Light goes on from one fair hair to the next: the fairer it is, the less the baked shade counts
