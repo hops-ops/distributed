@@ -815,6 +815,21 @@ test('nor if positions say that what is shown is as late', async () => {
 	assert.equal(page.cost().requests, requests);
 });
 
+test('but if they say that it is older', async () => {
+	const { titles, states } = QUERIES;
+	const page = sharedLists({ titles, states }, { mode: 'resumable', comparable: true });
+	page.rows = rows('1', '2');
+	page.show('titles');
+	page.show('states', false);
+	await page.scheduler.advance(SECOND);
+	page.commit(remove('2'));
+	await page.scheduler.advance(SECOND);
+	const { requests } = page.cost();
+	page.watches.titles.destroy();
+	await page.scheduler.advance(TEN_MINUTES);
+	assert.equal(page.cost().requests, requests + 1);
+});
+
 test('nor if another stream has it, or comes back to it', async () => {
 	for (const end of [() => undefined, LOST]) {
 		const page = await untold([['states', false], ['dates', true], ['titles', true]]);
@@ -1176,6 +1191,46 @@ test('an older frame of the same SQL stays older, whoever has written the list s
 	right(page, 'quick', 'slow', 'dates');
 });
 
+test('and an older answer of the same SQL begins no stream anew', async () => {
+	const same = { ...QUERIES.titles, sql: 'titles' };
+	const page = sharedLists({ titles: same, others: same }, { mode: 'resumable' });
+	page.rows = rows('1', '2');
+	page.show('titles');
+	await page.scheduler.advance(SECOND);
+	page.commit(add('3'));
+	await page.scheduler.advance(SECOND);
+	page.http = () => 'behind';
+	void page.show('others', false).refresh();
+	await page.scheduler.advance(MINUTE);
+	right(page, 'titles', 'others');
+	assert.deepEqual(page.cost(), { requests: 2, streams: 1 });
+});
+
+test('but one at the same position may be older, and is taken back once its stream ends', async () => {
+	// No position tells whether a row is in the list.
+	const same = { ...QUERIES.titles, list: 'open', sql: 'titles', reads: () => ['notes'] };
+	const page = sharedLists(
+		{ slow: same, quick: same },
+		{
+			...OPEN,
+			latency: (which, name) =>
+				which === 'frame' && name === 'slow' ? 200 : which === 'wake' ? 25 : 10
+		}
+	);
+	page.rows = rows('1', '2', '3');
+	page.show('quick');
+	page.show('slow');
+	await page.scheduler.advance(SECOND);
+	page.commit(edit('1', { done: 'yes' }));
+	await page.scheduler.advance(80);
+	page.commit(edit('2', { done: 'yes' }));
+	await page.scheduler.advance(150);
+	assert.equal(page.ids('quick'), '2,3');
+	page.watches.slow.destroy();
+	await flush();
+	right(page, 'quick');
+});
+
 test('but it says nothing of a list with other arguments', async () => {
 	// As `todos` and `todos(where: {})`.
 	const same = { ...QUERIES.titles, sql: 'titles' };
@@ -1451,6 +1506,27 @@ test('and so is one with positions, if the answer is not older', async () => {
 			assert.equal(page.cost().streams, 2);
 		}
 	}
+});
+
+test('also if the query that was answered had a stream before', async () => {
+	const same = { ...QUERIES.titles, sql: 'titles' };
+	const page = sharedLists({ titles: same, others: same }, { mode: 'resumable' });
+	page.rows = rows('1', '2');
+	page.show('titles');
+	const live = page.show('others');
+	await page.scheduler.advance(SECOND);
+	page.show('others', false);
+	live.destroy();
+	page.commit(add('3'));
+	await page.scheduler.advance(SECOND);
+	page.streams.find(({ name }) => name === 'titles').open = false;
+	page.commit(add('4'));
+	void page.watches.others.refresh();
+	await page.scheduler.advance(MINUTE);
+	page.commit(add('5'));
+	await page.scheduler.advance(TEN_MINUTES);
+	right(page, 'titles', 'others');
+	assert.equal(page.cost().streams, 3);
 });
 
 test('but not if it has said so meanwhile', async () => {

@@ -263,7 +263,7 @@ export class LiveCoordinator {
 					stream?.active ||
 					stream?.retry !== undefined ||
 					this.#offline()?.waits(watch.key) ||
-					['equal', 'higher'].includes(this.#operations.compare(key, watch.key, 'query')) ||
+					this.#operations.compare(key, watch.key, 'query') === 'equal' ||
 					[last.query, last.live].every(
 						(revision = '0') => compareDistributedDecimal(query, revision) >= 0
 					)
@@ -281,7 +281,7 @@ export class LiveCoordinator {
 	 * be from before that.
 	 */
 	brings(indexKey: string, key: string, answer: ReplicaIndexMembership | null): boolean {
-		if (answer && this.#inFlight.get(key)?.command) return false;
+		if (this.#inFlight.get(key)?.command) return false;
 		if (deepEqual(this.#lastOf(indexKey)?.[1].said!.get(indexKey), answer)) return false;
 		const own = this.#lives.has(key);
 		for (const { said } of this.#lives.values()) {
