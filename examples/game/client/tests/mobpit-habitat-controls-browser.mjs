@@ -177,11 +177,12 @@ test('compact Auto can compile full graphics quality during the same game sessio
 			expected.searchParams.set('quality', choice);
 			assert.equal(page.url(), expected.href);
 		}
+		// A fresh visit restores Auto and the compact adapter's budget.
 		await page.goto(original.href);
 		await ready();
 		await page.keyboard.press('KeyB');
-		assert.equal(await picker.inputValue(), 'ultra');
-		await budgets(3, 7);
+		assert.equal(await picker.inputValue(), 'auto');
+		await budgets(0, 0);
 		assert.deepEqual(errors, []);
 	} finally {
 		await h.stop();
