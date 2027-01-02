@@ -33,9 +33,48 @@ rows. Upgrade the Rust framework, the CLI and the JavaScript client together.
   to a tool of your own, add `0023_read_model_changes.sql` from
   `migrations/sqlite` or `migrations/postgres`.
 
-An older build that calls `migrate()` refuses a database that has migration 23,
-so plan a rollback before you deploy. While old and new processes run together,
-live queries in the new ones do not hear what the old ones commit.
+### Do not serve both versions at once
+
+An old and a new process tell each other of no commit. This is who hears what:
+
+| Live queries in | a commit of an old process | a commit of a new process |
+|---|---|---|
+| a new process | never told | told within 25 ms |
+| an old process | told only of its own | never told |
+
+Nothing wrong is written, and queries over HTTP are right in both. But a live query
+shows old rows:
+
+- **In a new process there is no time limit.** A missed change appears when something
+  else runs the query, or when the client subscribes again. A later commit to the same
+  table need not do it, because it runs only the queries that its own rows can change.
+- **In an old process** a missed change appears after the next commit of that process to
+  the same table. So it was before, between old processes: they sent a `NOTIFY`, but
+  the framework never listened to it. If your application listens itself, it hears
+  nothing from new processes.
+
+So stop the old version before you start the new one:
+
+1. Run migration 0023. Old processes that are running go on as before. An old process
+   that starts after this and calls `migrate()` fails, so restart none, and plan a
+   rollback before you deploy.
+2. Stop all old processes, those that only write read models too. In Kubernetes,
+   `strategy: Recreate` does this for one Deployment.
+3. Start the new ones.
+
+If you cannot stop serving, keep the time in which both run short, and replace processes
+that only write read models first. After the last old process has stopped, run this
+once. Every live query in the new processes then runs once and shows what it missed:
+
+```sql
+INSERT INTO distributed_read_model_changes (change) VALUES ('{}');
+```
+
+Replace a gateway that shares live queries before you serve the new JavaScript client.
+That client asks for frames that hold only what changed. An old gateway refuses them, and
+ends a live query with `LIVE_RESET_REQUIRED` at each change. The other way round is no
+problem: a browser tab that still has the old client works with the new gateway and
+server.
 
 ### Breaking: PostgreSQL 13 or later
 
@@ -60,16 +99,25 @@ leaves that to the others, so at least one role needs it.
 ### The table holds copies of row values
 
 An entry repeats the columns of each row that was written, except values longer
-than 1,024 bytes. The last 65,536 entries are kept. So a value that you changed
-or deleted in a read model stays readable in this table until 65,536 later
-commits have changed read models.
+than 1,024 bytes. The last 65,536 entries are kept. So deleting a row from a read
+model does not delete its data: the entries of earlier writes keep its values, and the
+entry of the delete keeps its key. They go when 65,536 later commits have changed read
+models. In a quiet application that can take years.
 
 - **Are you affected?** Yes, if people or tools query the database directly, if
   you rely on column grants or row-level security, or if you must erase data
   within a time limit.
 - **What to do:** do not grant `SELECT` on this table to a role that people query
-  with. Include the table when you erase personal data, and in the rules for
-  your backups.
+  with. Include the table in the rules for your backups. To erase data, delete the rows
+  first, and then run the statements below. Keep their order: the new entry tells every
+  live query to run once, so none misses a change whose entry was deleted.
+
+```sql
+BEGIN;
+DELETE FROM distributed_read_model_changes;
+INSERT INTO distributed_read_model_changes (change) VALUES ('{}');
+COMMIT;
+```
 
 ### Each process follows the table
 
@@ -121,13 +169,9 @@ RowPatch::new()
     .set("avatar", RowValue::Bytes(bytes));
 ```
 
-Two smaller changes of the same kind:
-
-- `to_row()` and `primary_key()` of a derived model give `RowValue::U64` for an
-  unsigned field. They gave `I64`. Change code and tests that compare the variant.
-  A key that you write as a non-negative `I64` still finds the row.
-- A `serde_json::Value` field that is null is refused in a column that is not
-  nullable. Make the field an `Option`.
+Also, `to_row()` and `primary_key()` of a derived model give `RowValue::U64` for an
+unsigned field. They gave `I64`. Change code and tests that compare the variant.
+A key that you write as a non-negative `I64` still finds the row.
 
 ### Rows that were stored wrongly stay as they are
 
@@ -255,8 +299,11 @@ so `serve_graphql_ws(..).await` compiles as before.
 - **What to do:** nothing for `get` and `has`, unless you relied on a miss. With
   gRPC, use lower-case keys in `remove` and when you loop.
 
-Row policies always looked a claim up in both ways. Cache scopes and command
-handlers now do the same.
+Row policies always looked a claim up in both ways, so nobody sees more rows through
+them than before. What can change is code that took a miss for an answer. A handler
+that refused because `session.get("X-Admin")` found nothing goes on if the request has
+the header `x-admin`. A leaderboard with `member_claim("X-Player")` now answers, with the
+reader's own entry, where it refused with `FORBIDDEN`.
 
 ### Gateway types
 
@@ -310,8 +357,8 @@ frames with `LiveSent::text`. `src/gateway/native/live.rs` is a complete example
   whatever the commit wrote there.
 - **Now:** a commit that cannot change the result does not run it. A change to a
   row that its reader certainly sees is answered at once, and then at most every
-  25 ms. Every other change is answered at the next tick. Ticks are 102 ms apart.
-  A commit of another process is heard of within 25 ms.
+  25 ms. Every other change is answered at the next tick. Ticks are 102 ms apart, so
+  that takes 51 ms on average. A commit of another process is heard of within 25 ms.
 - **Are you affected?** Only tests that count frames, count SQL statements, or
   sleep for a fixed time. Two commits close together can now give two frames where
   they gave one.
@@ -319,8 +366,14 @@ frames with `LiveSent::text`. `src/gateway/native/live.rs` is a complete example
 
 For the shortest delay, put `#[index]` on the column that a relationship in a row
 policy or filter compares. Without it, the query runs for every change to those
-tables. See
+tables. So does a query that is too large to follow row by row: one that holds more
+than 4,096 rows, those before its page included, or has more than 64 counts and
+conditions on related rows. See
 [which commits execute a live read](live-query-delivery.md#which-commits-execute-a-live-read).
+
+<!-- TODO when #685 is merged (not merged as of 020589674): the engine asks the database
+whom a commit concerns. Then revise "When a live query answers" and the advice on
+`#[index]` above. -->
 
 ### Rows written in plain SQL
 
@@ -369,8 +422,10 @@ framework's client.
   one. Change tests that compare the whole envelope. Anyone who can read a
   user's responses can read this id.
 - **Live frames carry field errors.** When one field fails, the frame has `data`
-  and `errors`. The field was just missing before. Do not treat every frame with
-  `errors` as the end of the subscription.
+  and `errors`, as the answer to a query has. The field was just missing before. One
+  way to get there is a JSON `null` in a JSON column that is not nullable. Both gateways
+  pass such frames on. Do not treat every frame with `errors` as the end of the
+  subscription.
 - **A refused role has a code.** When the session has no role that may open the
   surface, the error has the code `FORBIDDEN`. The message and the HTTP status 200
   are as before.
@@ -402,6 +457,19 @@ LiveLimits { groups: 9, frame_bytes: 64 * 1024, ..Default::default() }
 LiveLimits { groups: 6, frame_bytes: 64 * 1024, ..Default::default() }
 ```
 
+### An answer above `frame_bytes`
+
+- **Was:** a gateway that shares live queries ended one whose answer was larger than
+  `LiveLimits::frame_bytes` with `LIVE_RESET_REQUIRED`. It did so again each time the
+  client came back.
+- **Now:** such a live query is not shared. Each client gets an upstream of its own. If
+  an answer grows above the limit while it is open, its clients are reset once.
+- **Are you affected?** Only in cost: many clients of a large answer are many
+  subscriptions at the GraphQL server. The limit counts the whole frame, with the
+  evidence in `extensions`, not only `data`.
+- **What to do:** if such a query should be shared, raise `frame_bytes`, or ask for less.
+  On a Worker, `websocket_buffer_bytes` (256 KiB by default) still ends what is larger.
+
 ### The native gateway pings
 
 - **Was:** the native gateway sent no pings to the clients of shared live queries.
@@ -411,6 +479,10 @@ LiveLimits { groups: 6, frame_bytes: 64 * 1024, ..Default::default() }
   behind it.
 - **Are you affected?** Browsers and common WebSocket libraries answer pings by
   themselves. Check a client that handles the protocol by hand.
+
+The GraphQL server pinged before, and dropped a client after `idle_timeout` without a
+word, 60 seconds by default. It now counts as the gateway does, so a client that is gone
+is dropped 60 to 80 seconds after its last message.
 
 ### What a client is told when the server is gone
 
@@ -489,6 +561,30 @@ client.invalidateAuthorization();  // drops the data, closes the sockets, reads 
 - **What to do:** make `onAuthError` safe to call more than once. For example, go to
   the sign-in page only if you are not there yet.
 
+### A live query beside another query of its list
+
+Two queries have the same list if they select the same field with the same arguments,
+whatever else they select.
+
+- **Was:** a live query could stop showing new rows, and say `ready`, once another query
+  of its list had been answered. This concerned lists in `snapshot` mode, such as those
+  under a row policy.
+- **Now:** both show new rows. While a live query of the list is open, it alone says
+  which rows are in the list. Answers to other queries fill in fields.
+- **Are you affected?** Three things can surprise you:
+  - `refresh()` can end before a new row is there. The row comes with the next frame of
+    the live query.
+  - With two or more live queries of one list, a row that was deleted can come back for
+    a moment, until the slower one has its next frame. With one that does not happen.
+  - Once the last live query of a list is closed, nobody tells the other queries of
+    later changes. One of them is asked for again about 30 seconds later
+    (`retentionGraceMs`), and then no more.
+- **What to do:** in tests, wait for the row, not for `refresh()`. Where a page keeps
+  showing a list after its live query is closed, keep that query live or call
+  `refresh()`.
+
+The rules are in [live query delivery](live-query-delivery.md).
+
 ### Breaking: transports and mocks of your own
 
 TypeScript finds these. Applications that use the client's own transport change
@@ -527,6 +623,16 @@ const transport = { session: new AbortController().signal, query, live };
 - **Less JavaScript on the first load** for applications that use
   `provideDistributedLazy` or have no commands. Others load as much as before.
 
+<!-- TODO when #666 is merged (not merged as of 020589674): commands that are issued without
+a network. To describe: a request may name its session (`extensions.distributed.cacheScope`)
+and is refused with `SESSION_CHANGED` if it arrives in another one; answers have
+`extensions.distributed.tenant`; what the scope covers changes, so every session gets
+another scope once; the codes `REPLICA_COMMAND_QUEUE_FULL` and
+`REPLICA_COMMAND_ID_IN_USE`; a command that was already on its way ends with
+`REPLICA_COMMAND_TRANSPORT_AMBIGUOUS`, not `REPLICA_COMMAND_ABORTED` or
+`REPLICA_COMMAND_SCOPE_INVALIDATED`. Rollout: finish the server before you serve the new
+client. Also revise "commands are refused while ..." above. -->
+
 ## Where the numbers come from
 
 | Number | Source |
@@ -534,7 +640,10 @@ const transport = { session: new AbortController().signal, query, live };
 | 25 ms between looks at the table, 30 seconds, 65,536 entries | `src/sqlx_repo/repo/changes.rs` |
 | 1,024 bytes for a value in the table | `src/read_model/change.rs` |
 | 102 ms between ticks, 25 ms between answers | `src/graphql/subscribe.rs` |
+| 4,096 rows, 64 counts and conditions | `src/graphql/compile/evidence.rs` and `src/graphql/compile/reads.rs` |
+| 60 to 80 seconds until a silent client is dropped | `Heartbeat` in `src/graphql/http.rs`: three pings, each with a third of `idle_timeout` |
 | 20 seconds between gateway pings | `src/gateway/native/mod.rs`: a third of the default `idle_timeout` |
 | Worker gateway reservation | `src/gateway/worker/coordinator.rs` and [the Worker guide](gateway/worker.md#optional-coordination) |
+| 30 seconds until a list is asked for again | `OPERATION_RETENTION_GRACE_MS` in `js/src/replica/` |
 | 1 to 30 seconds for `getAuth` | `js/src/client.ts` and `js/src/replica/distributed-replica/constants.ts` |
 | Bytes of a chat message | [the third application check](live/e2e-check-3.md) |
