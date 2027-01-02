@@ -251,13 +251,32 @@ async fn publish(hub: &ChangeHub, change: ReadModelChange) {
 async fn offers(hub: &ChangeHub, change: ReadModelChange) -> Vec<Arc<Offer>> {
     let changes = hub.changes();
     publish(hub, change).await;
+    unseen(hub, &changes)
+}
+
+fn unseen(hub: &ChangeHub, changes: &Changes) -> Vec<Arc<Offer>> {
     std::iter::from_fn(|| lock(&hub.engine).next(changes.read)).collect()
+}
+
+/// `read`, whose last result was made from `held`, waits for a change.
+fn waits(read: &PlanRead, held: &Option<HeldRows>) -> Changes {
+    let changes = read.inner.change_hub.changes();
+    let next = changes.next(&read.interest(held)).now_or_never();
+    assert!(next.is_none(), "there is none yet");
+    changes
+}
+
+/// Whether what came meanwhile wakes `read` and can alter it.
+fn wakes(read: &PlanRead, held: &Option<HeldRows>, changes: &Changes) -> bool {
+    let offers = unseen(&read.inner.change_hub, changes);
+    offers.iter().any(|offer| read.touched_by(held, offer))
 }
 
 /// Whether `change` can alter `read`, whose last result was made from `held`.
 async fn touches(read: &PlanRead, held: &Option<HeldRows>, change: &ReadModelChange) -> bool {
-    let offers = offers(&read.inner.change_hub, change.clone()).await;
-    offers.iter().any(|offer| read.touched_by(held, offer))
+    let changes = waits(read, held);
+    publish(&read.inner.change_hub, change.clone()).await;
+    wakes(read, held, &changes)
 }
 
 /// Run `publish`, then wait until every live read has dealt with the

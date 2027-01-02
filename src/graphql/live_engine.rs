@@ -511,6 +511,8 @@ impl Scan {
         model: &Models,
     ) -> Vec<Way> {
         let split = |filter| self.split(schema, filter, of_client, model);
+        // Else the tables of the related rows are watched.
+        let is_joined = !of_client && is_split(&self.condition.policy);
         let ways = match filter {
             FilterExpr::Or(any) => any.iter().flat_map(split).collect(),
             FilterExpr::And(all) => all.iter().map(split).fold(vec![Way::default()], conjoin),
@@ -545,7 +547,7 @@ impl Scan {
                         partial: true,
                         ..Way::default()
                     }]
-                } else if let (false, Some(target)) = (of_client, target(schema, field, model)) {
+                } else if let (true, Some(target)) = (is_joined, target(schema, field, model)) {
                     let ways = self.split(&target, predicate, of_client, model).into_iter();
                     let joined = || Joined {
                         from: 0,
@@ -870,9 +872,9 @@ impl Lookup {
         values(&self.schema, &own.collect::<Option<Vec<_>>>()?, row)
     }
 
-    /// A row that the database has `found`, and whom it concerns: nobody if it has
-    /// a NULL where the reads have a value. It is the one that was `written`, or
-    /// else a related one. If these are too many, it does not say which.
+    /// A row that the database has `found`, and whom it concerns. It is the one that
+    /// was `written`, or else a related one. If these are too many, it does not say
+    /// which.
     fn found(
         &self,
         found: &[BindValue],
@@ -898,9 +900,6 @@ impl Lookup {
             for (column, value) in columns.chain(self.link.iter().zip(link)) {
                 row.insert(column, spelled(value));
             }
-        }
-        if own.contains(&BindValue::Null) || link.contains(&BindValue::Null) {
-            return Some((change, Vec::new()));
         }
         let mut topics = vec![self.admitted(own, None)];
         if !link.is_empty() {

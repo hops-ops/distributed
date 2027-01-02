@@ -180,8 +180,11 @@ These reads execute for each change to a table, not to a row:
   `where`, for all tables of the relationship. A row can come to meet it by one
   that goes, and a change does not say what a row was.
 - A `where` on a many-to-many relationship, for the join table.
+- A policy with related rows that can be met in more than 64 ways, for the tables
+  of these rows and for each row of its own that its columns do not deny. Seven
+  times `a or b`, all to be met, make 128.
 
-  Neither of these two does if an index finds the rows that the condition looks
+  None of these three does if an index finds the rows that the condition looks
   for: one that begins with a column of the related table that the condition, or
   in a `where` the policy of that table, compares with `=`, and one that begins
   with the join table's target column.
@@ -331,12 +334,11 @@ and the reader's claims deny it (`owner_id = claim`) or [the
 database](#what-the-database-is-asked) does, by a `like` or by the related rows
 that the policy asks for. The same goes for a related row that leads to nothing the
 reader may see, or only to rows that the result has already: a membership in a group
-without posts, or a second way to the same post. (A second way to a post that comes
-after the page is one to a post that the reader may see and the engine does not know
-of, and does wake the read.) It holds for any order, for any `limit` and
-`offset` as long as the page and the rows before it are within the 4,096 that a read
-holds in all, and for a `where` on the columns of the rows that the query shows or
-of related ones.
+without posts, or a second way to the same post. (To one of the posts after the page
+it does wake the read, which does not know them.) It holds for any order, for any
+`limit` and `offset` as long as the page and the rows before it are within the 4,096
+that a read holds in all, and for a `where` on the columns of the rows that the query
+shows or of related ones.
 
 A row that changes hands concerns both: who had it in their result, and who may
 see it now.
@@ -361,6 +363,7 @@ policies are
   related row's column with a claim in another way than with `=` or `in`
   (`rel("group", col("level").lte(claim("x-level")))`), for the rows that the rest
   of it does not deny;
+- a policy with related rows that can be met in more than 64 ways;
 - a table whose key is neither text nor an integer, and a `resumable` read: each
   commit to the tables wakes them;
 - a commit that does not say which rows it wrote, such as a rebuild. Nor is it
@@ -408,7 +411,8 @@ with other work: a hint for a single commit, and more for many.
 only a column that they may not read, or nothing. The engine does not know which
 columns a commit changed. The read executes at once, which the time of the next
 frame can tell, and if the frames carry [revisions](#differences), a frame comes
-with the new one.
+with the new one. If that matters, put these columns in a table of their own, with a
+policy of its own.
 
 **Work takes time from everybody.** Executions for others take turns among the
 `live_concurrency`, connections and the processor, and a crowd of more than 4,096

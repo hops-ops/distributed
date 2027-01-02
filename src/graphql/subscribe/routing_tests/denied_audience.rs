@@ -15,6 +15,8 @@ struct Club {
     open: bool,
     #[readmodel(has_many = "Place", foreign_key = "club_id")]
     places: Vec<Place>,
+    #[readmodel(has_many = "Talk", foreign_key = "club_id")]
+    talks: Vec<Talk>,
 }
 
 /// A user of a club. Two columns are its key, and no index finds the clubs of a
@@ -34,10 +36,15 @@ struct Talk {
     #[id("talk_id")]
     talk_id: String,
     club_id: Option<String>,
+    #[index]
     author_id: Option<String>,
     title: String,
+    /// The talk before this one.
+    before_id: Option<String>,
     #[readmodel(belongs_to = "Club", foreign_key = "club_id")]
     club: Option<Box<Club>>,
+    #[readmodel(belongs_to = "Talk", foreign_key = "before_id")]
+    before: Option<Box<Talk>>,
     #[readmodel(
         many_to_many = "Label",
         through = "talk_labels",
@@ -79,7 +86,7 @@ const fn policy(role: &'static str, asks: usize, rows: fn() -> FilterExpr) -> Po
 }
 
 /// What only the database can tell of a row, and for comparison what the row does.
-const POLICIES: [Policy; 15] = [
+const POLICIES: [Policy; 17] = [
     policy("author", 0, || col("author_id").eq(user())),
     policy("like", 1, || col("title").like("open%")),
     policy("author_like", 1, || {
@@ -126,11 +133,33 @@ const POLICIES: [Policy; 15] = [
             .eq(user())
             .and(rel("labels", col("owner_id").eq(user())).not())
     }),
+    // Talks twice, and not the same ones.
+    policy("not_after", 0, || {
+        let own = col("author_id").eq(user());
+        let labelled = rel("labels", col("owner_id").eq(user()));
+        rel("before", own.and(labelled)).not()
+    }),
+    // 128 ways to meet it. Those who read are not looked up by so many.
+    policy("many_ways", 0, || {
+        let own = || col("author_id").eq(user());
+        let hers = || own().or(col("title").eq(user()));
+        let labelled = own().and(rel("labels", col("owner_id").eq(user())));
+        let last = col("title").like("ann%").or(labelled);
+        (1..6).fold(hers(), |all, _| all.and(hers())).and(last)
+    }),
 ];
 
 /// Those of which a commit that is not for a reader never wakes them.
 fn is_exact(role: &str) -> bool {
-    !["like_claim", "no_place", "author_no_label", "below"].contains(&role)
+    const LISTED: [&str; 6] = [
+        "like_claim",
+        "no_place",
+        "author_no_label",
+        "not_after",
+        "many_ways",
+        "below",
+    ];
+    !LISTED.contains(&role)
 }
 
 fn with(mut of: TableMutation, cells: &[(&'static str, RowValue)]) -> TableMutation {
@@ -322,7 +351,12 @@ impl World {
                 let in_club = pick(&["c0", "c1", "c2", "c3", "-"]);
                 let author = pick(&["ann", "ben", "7", "-"]);
                 let title = pick(&["open 1", "open 2", "ann", "closed"]);
+                let before = match pick(&["t0", "t1", "-", "-"]) {
+                    none if none == "-" => RowValue::Null,
+                    talk => RowValue::String(talk),
+                };
                 let write = talk(&of_talk, &in_club, &author, &title);
+                let write = with(write, &[("before_id", before)]);
                 self.talks.insert(of_talk, [in_club, author, title]);
                 write
             }
@@ -395,12 +429,13 @@ fn talks_in(answer: &async_graphql::Value) -> BTreeSet<String> {
 }
 
 /// All that one who reads talks can ask for.
-const TALKS: [&str; 5] = [
+const TALKS: [&str; 6] = [
     "{ talks { talk_id title } }",
     "{ talks(offset: 1, limit: 2, order_by: [{ title: desc }]) { talk_id title } }",
     "{ talks(limit: 1) { talk_id club { name } labels { owner_id } } }",
     r#"{ talks(where: { _or: [{ club: { name: { _eq: "b" } } }, { title: { _eq: "open 1" } }] }) { talk_id } }"#,
     r#"{ talks(where: { labels: { owner_id: { _eq: "ben" } } }) { talk_id } }"#,
+    "{ clubs { club_id talks { talk_id } } }",
 ];
 
 /// After each of many random writes: whoever's answer it altered is woken by it. It
@@ -450,7 +485,13 @@ async fn whom_a_change_wakes(
         let was = world.clone();
         let write = world.write(&mut dice);
         let change = heard_of(store, &mut heard, vec![write.clone()]).await;
-        let offers = offers(engine.change_hub(), change).await;
+        let mut sleeping = Vec::new();
+        for (of, before) in some.iter().zip(&before) {
+            let reads = reads[*of].2.iter().zip(before);
+            sleeping.extend(reads.map(|(read, (_, held))| waits(&read.read, held)));
+        }
+        let mut sleeping = sleeping.into_iter();
+        publish(engine.change_hub(), change).await;
         for (of, before) in some.iter().zip(before) {
             let (role, user, ways) = &reads[*of];
             let now = talks_in(&plainly(&ways[0].read).await);
@@ -462,9 +503,7 @@ async fn whom_a_change_wakes(
                 // does not have those after it.
                 let may_be_new = key_of(&write).0 == "talks" || selection != TALKS[0];
                 let theirs = theirs || is_now && may_be_new;
-                let wakes = offers
-                    .iter()
-                    .any(|offer| read.read.touched_by(&held, offer));
+                let wakes = wakes(&read.read, &held, &sleeping.next().unwrap());
                 let moves = plainly(&read.read).await != shown;
                 assert!(
                     wakes || !moves,
@@ -566,6 +605,12 @@ async fn what_a_commit_costs<DB>(
                 0,
             ),
             ("a place of none", place("none", "nobody", "chair"), 1, 0),
+            (
+                "it goes",
+                delete_row::<Place>(&[("club_id", "none"), ("user_id", "nobody")]),
+                0,
+                0,
+            ),
             ("a label of none", label("none", "nobody"), 1, 0),
         ] {
             let change = heard_of(store, &mut heard, vec![write]).await;
@@ -718,9 +763,9 @@ struct Joins {
 }
 
 impl Joins {
-    async fn new(timeout: Duration) -> Self {
+    async fn new() -> Self {
         let (store, builder) = clubs_on_sqlite().await;
-        let engine = builder.statement_timeout(timeout).build().unwrap();
+        let engine = builder.build().unwrap();
         let mut heard = store.read_model_changes();
         let seeded = vec![
             club("c1", "a", 1, false),
@@ -751,17 +796,23 @@ impl Joins {
 
 #[tokio::test]
 async fn a_question_that_takes_too_long_wakes_all_whom_it_may_concern() {
-    let of = Joins::new(Duration::from_millis(50)).await;
+    let of = Joins::new().await;
     // The one connection is taken for longer than a statement may take.
     let taken = of.store.pool().acquire().await.unwrap();
-    publish(of.engine.change_hub(), of.joins.clone()).await;
+    tokio::time::pause();
+    let hub = of.engine.change_hub();
+    hub.publish(of.joins.clone());
+    assert!(lock(&hub.engine).is_asking());
+    tokio::time::sleep(PATIENCE).await;
+    assert!(!lock(&hub.engine).is_asking());
+    tokio::time::resume();
     drop(taken);
     of.she_sees_it().await;
 }
 
 #[tokio::test]
 async fn a_change_that_is_published_without_a_runtime_wakes_all_whom_it_may_concern() {
-    let of = Joins::new(PATIENCE).await;
+    let of = Joins::new().await;
     let (hub, joins) = (of.engine.change_hub().clone(), of.joins.clone());
     std::thread::spawn(move || hub.publish(joins))
         .join()
@@ -772,7 +823,7 @@ async fn a_change_that_is_published_without_a_runtime_wakes_all_whom_it_may_conc
 
 #[tokio::test]
 async fn a_question_whose_runtime_ends_wakes_all_whom_it_may_concern() {
-    let of = Joins::new(PATIENCE).await;
+    let of = Joins::new().await;
     let taken = of.store.pool().acquire().await.unwrap();
     let (hub, joins) = (of.engine.change_hub().clone(), of.joins.clone());
     let ends = move || {
@@ -813,7 +864,7 @@ fn many_places(club: &str, users: usize) -> String {
 /// readers of a row than are told.
 #[tokio::test]
 async fn too_much_to_ask_wakes_all_whom_it_may_concern() {
-    let of = Joins::new(PATIENCE).await;
+    let of = Joins::new().await;
     let hub = of.engine.change_hub();
     let mut heard = of.store.read_model_changes();
     let [read] = <[_; 1]>::try_from(open_reads(&of.engine)).ok().unwrap();
@@ -848,12 +899,126 @@ async fn too_much_to_ask_wakes_all_whom_it_may_concern() {
     assert!(!lock(&hub.engine).is_asking());
 }
 
+/// The talks of more clubs than a read holds, and more talks. It does not know what
+/// it has, and is told of each talk that the reader comes to see.
+#[tokio::test]
+async fn a_read_of_more_than_it_holds_hears_of_what_comes() {
+    let (store, builder) = clubs_on_sqlite().await;
+    for what in [
+        "clubs (club_id, name, level, open) SELECT 'c' || n, 'a', 1, true",
+        "talks (talk_id, author_id, title) SELECT 't' || n, 'ann', 'x'",
+    ] {
+        let many = "WITH RECURSIVE n(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM n WHERE n < 4097)";
+        run(store.pool(), format!("{many} INSERT INTO {what} FROM n")).await;
+    }
+    let engine = builder.build().unwrap();
+    let mut heard = store.read_model_changes();
+    heard_of(&store, &mut heard, vec![talk("new", "c1", "-", "x")]).await;
+    for (role, selection) in [("place", TALKS[5]), ("author_or_place", TALKS[0])] {
+        let reader = Reader::open(&engine, session(role, "ann", 0), selection);
+        let read = compiled(&engine, reader.await);
+        let (_, held) = routed(&read.read).await;
+        for (user, wakes) in [("ben", false), ("ann", true)] {
+            let joins = vec![place("c1", user, "guest")];
+            let change = heard_of(&store, &mut heard, joins).await;
+            let woken = touches(&read.read, &held, &change).await;
+            assert_eq!(woken, wakes, "{role}, {user}");
+            let goes = delete_row::<Place>(&[("club_id", "c1"), ("user_id", user)]);
+            heard_of(&store, &mut heard, vec![goes]).await;
+        }
+    }
+}
+
+/// A talk wakes a read at its tick if every reader under the policy sees it, or if
+/// its reader may not see it for all that is known. Else it does at once.
+#[tokio::test]
+async fn what_many_see_or_one_may_not_see_is_shown_at_a_tick() {
+    let (store, builder) = clubs_on_sqlite().await;
+    let engine = builder.build().unwrap();
+    let mut heard = store.read_model_changes();
+    let seeded = vec![
+        club("c1", "a", 1, true),
+        place("c1", "ann", "guest"),
+        talk("t1", "c1", "ann", "open"),
+    ];
+    heard_of(&store, &mut heard, seeded).await;
+    for (role, id, author, at_once) in [
+        ("like", "t1", "ann", false),
+        ("like", "t2", "ann", false),
+        ("open_club", "t2", "ann", false),
+        ("author_like", "t1", "ann", true),
+        ("author_like", "t2", "ann", true),
+        ("place", "t2", "ben", true),
+        ("many_ways", "t2", "ann", false),
+    ] {
+        let reader = Reader::open(&engine, session(role, "ann", 0), TALKS[0]);
+        let read = compiled(&engine, reader.await);
+        let (_, held) = routed(&read.read).await;
+        let write = vec![talk(id, "c1", author, &format!("open to {role}"))];
+        let change = heard_of(&store, &mut heard, write).await;
+        let offers = offers(engine.change_hub(), change).await;
+        let touches = |offer: &Arc<Offer>| read.read.touched_by(&held, offer);
+        assert!(offers.iter().any(touches), "{role}, {id}");
+        let interest = read.read.interest(&held);
+        let shows = |offer: &Arc<Offer>| read.read.at_once(&held, &interest, offer);
+        assert_eq!(offers.iter().any(shows), at_once, "{role}, {id}");
+        let goes = delete_row::<Talk>(&[("talk_id", "t2")]);
+        if id == "t2" {
+            heard_of(&store, &mut heard, vec![goes]).await;
+        }
+    }
+}
+
+/// Clients do not add to what the database is asked.
+#[tokio::test]
+async fn what_a_client_asks_is_in_no_question() {
+    let (_store, builder) = clubs_on_sqlite().await;
+    let engine = builder.build().unwrap();
+    let ann = || session("place", "ann", 0);
+    let _plain = Reader::open(&engine, ann(), TALKS[0]).await;
+    let lookups = || lock(&engine.change_hub().engine).lookups("talks");
+    let before = lookups();
+    let by_title = r#"{ talks(where: { title: { _eq: "x" } }) { talk_id } }"#;
+    let _by_title = Reader::open(&engine, ann(), by_title).await;
+    let by_author = r#"{ talks(where: { author_id: { _eq: "x" } }) { talk_id } }"#;
+    let _by_author = Reader::open(&engine, ann(), by_author).await;
+    assert_eq!(lookups(), before);
+}
+
+/// Commits that together have more rows than are asked about.
+#[tokio::test]
+async fn commits_that_are_too_much_together_wake_all_whom_they_may_concern() {
+    for (rows, woken) in [(512, false), (513, true)] {
+        let of = Joins::new().await;
+        let hub = of.engine.change_hub();
+        let mut heard = of.store.read_model_changes();
+        let [read] = <[_; 1]>::try_from(open_reads(&of.engine)).ok().unwrap();
+        let (_, held) = routed(&read.read).await;
+        let mut commits = Vec::new();
+        for (commit, rows) in [1, 1, 1, 1, rows, rows].into_iter().enumerate() {
+            let talks = (0..rows).map(|at| talk(&format!("{commit}-{at}"), "none", "-", "x"));
+            commits.push(heard_of(&of.store, &mut heard, talks.collect()).await);
+        }
+        let changes = waits(&read.read, &held);
+        let taken = of.store.pool().acquire().await.unwrap();
+        for commit in commits {
+            hub.publish(commit);
+        }
+        assert_eq!(lock(&hub.engine).asking(), (4, 1));
+        drop(taken);
+        while lock(&hub.engine).is_asking() {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        assert_eq!(wakes(&read.read, &held, &changes), woken, "{rows} rows");
+    }
+}
+
 /// While the database is slow, the commits that come share a statement, and each is
 /// answered by itself: what it says of one would else tell those of the others that
 /// have seen theirs.
 #[tokio::test]
 async fn commits_that_come_together_are_asked_about_together_and_answered_apart() {
-    let of = Joins::new(PATIENCE).await;
+    let of = Joins::new().await;
     let hub = of.engine.change_hub();
     let mut heard = of.store.read_model_changes();
     let mut commits = Vec::new();
@@ -937,11 +1102,45 @@ async fn another_row_by_the_same_related_one_is_not_asked_about() {
     }
 }
 
+/// One more reason to see a talk is nothing to whoever has it in their result. It is
+/// something if it comes after their page, and if it is why they see it no more.
+#[tokio::test]
+async fn one_more_reason_to_see_a_row_wakes_whoever_does_not_have_it() {
+    let (store, builder) = clubs_on_sqlite().await;
+    let engine = builder.build().unwrap();
+    let mut heard = store.read_model_changes();
+    let mut seeded = vec![label("l1", "ann")];
+    for at in 1..=5 {
+        let (id, place) = (format!("t{at}"), format!("c{at}"));
+        seeded.push(club(&place, "a", 1, false));
+        let talk = talk(&id, &place, "ann", &format!("open {}", 6 - at));
+        let before = RowValue::String("t1".into());
+        seeded.push(with(talk, &[("before_id", before)]));
+    }
+    heard_of(&store, &mut heard, seeded).await;
+    let joins = |club: &str| place(club, "ann", "guest");
+    let [all, page, ..] = TALKS;
+    for (role, selection, write, wakes) in [
+        ("author_or_place", page, joins("c1"), false),
+        ("author_or_place", page, joins("c3"), false),
+        ("author_or_place", page, joins("c5"), true),
+        ("author_or_place", all, joins("c4"), false),
+        ("not_after", all, labelled("t1", "l1"), true),
+    ] {
+        let reader = Reader::open(&engine, session(role, "ann", 0), selection);
+        let read = compiled(&engine, reader.await);
+        let (_, held) = routed(&read.read).await;
+        let change = heard_of(&store, &mut heard, vec![write.clone()]).await;
+        let woken = touches(&read.read, &held, &change).await;
+        assert_eq!(woken, wakes, "{role}: {selection}, {write:?}");
+    }
+}
+
 /// A read that begins to execute after a commit is published has seen it. What the
 /// database then says of it does not execute the read again.
 #[tokio::test]
 async fn an_answer_does_not_wake_a_read_that_has_seen_the_change() {
-    let of = Joins::new(PATIENCE).await;
+    let of = Joins::new().await;
     let hub = of.engine.change_hub();
     let taken = of.store.pool().acquire().await.unwrap();
     let (before, during) = (hub.changes(), hub.changes());
