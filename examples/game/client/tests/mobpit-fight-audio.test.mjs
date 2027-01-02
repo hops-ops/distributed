@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { FightAudio, fightSoundEvents, freshFightContact, placeFightSound } from '../src/mobpit/sparring/fight-audio.ts';
+import { FightAudio, fightSoundEvents, freshFightContact, outgoingFightTrauma, placeFightSound } from '../src/mobpit/sparring/fight-audio.ts';
 
 const state = (changes = {}) => ({
 	tick: 10, lead: null, armed: false, action: ['Ready', 'Ready'], age: [3, 3],
@@ -25,6 +25,19 @@ test('confirmed face and body strikes use the receiver and a strong hit adds a p
 	]);
 	const heavy = fightSoundEvents(undefined, hit('Landed', 'Uppercut', 1, 16));
 	assert.deepEqual(heavy.map(e => e.kind), [2, 2]);
+});
+
+test('local outgoing hits give a small force-scaled camera impulse', () => {
+	const jab = outgoingFightTrauma(hit('Landed', 'Jab', 0, 7).event);
+	const slam = outgoingFightTrauma(hit('Landed', 'Slam', 0, 28).event);
+	assert.ok(jab >= 0.13 && jab <= 0.14);
+	assert.ok(slam > jab && slam <= 0.22);
+	assert.equal(outgoingFightTrauma(hit('Landed', 'Slam', 0, 100).event), slam);
+	assert.equal(outgoingFightTrauma(hit('Landed', 'Slam', 1, 28).event), 0);
+	assert.equal(outgoingFightTrauma(hit('Landed', 'Whip', 0).event), 0);
+	for (const kind of ['Blocked', 'Parried', 'Missed', 'Evaded', 'Gripped', 'Escaped', 'Reversed', 'Held']) {
+		assert.equal(outgoingFightTrauma(hit(kind, 'Jab', 0, 7).event), 0);
+	}
 });
 
 test('blocks and parries reference the defender despite different feedback ownership', () => {

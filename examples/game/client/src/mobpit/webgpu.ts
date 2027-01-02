@@ -1177,6 +1177,7 @@ function start({ view: initial, glue, loadAvatars, terrain, mount, soil, initial
 	if (habitats) fights = streetFights({
 		pit, signal,
 		sound, pulse: arms.pulse, view: () => view, onPress: immediateInput,
+		shake: amount => { if (!reduceMotion.matches) trauma.add(amount); },
 		blocked: () => menuOpen() || arms.active || arms.pending || arms.modal || riding || !!living?.browsing() ||
 			companions.open() || !!field?.controlsOpen() || !!document.querySelector('.pit-rooms.chart-open')
 	});

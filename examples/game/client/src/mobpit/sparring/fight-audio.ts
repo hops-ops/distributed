@@ -93,6 +93,13 @@ export function freshFightContact(previous: Status | undefined, state: Status, w
 	return watching && impact && elapsed <= WATCHED_TICKS && watchedContact(previous, state, attacker);
 }
 
+/** A confirmed contact in the local player's own pair. Incoming damage
+ * already shakes the camera through the player's health change. */
+export function outgoingFightTrauma(event: Status['event']): number {
+	if (event.kind !== 'Landed' || event.who !== 0 || event.points <= 0) return 0;
+	return 0.105 + 0.115 * Math.min(1, event.points / 28);
+}
+
 /** Translate newly confirmed room state into sounds at each actor. Ages
  * advance on simulation ticks, so repeated render frames and hit-stop cannot
  * replay an effort or impact. Old feedback may persist well into recovery. */

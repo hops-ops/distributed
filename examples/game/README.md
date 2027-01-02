@@ -165,9 +165,10 @@ shortcuts start that same signed-in game and print the direct entry link.
 For guest development against the Vite client and a running game server,
 use [/mobpit/?fight=street](http://localhost:5173/mobpit/?fight=street).
 
-Exploration starts at the closest over-the-shoulder view. The street
-stays in focus as you zoom. During a takedown the camera follows the
-fall and returns as you stand. For a wider view, press **B** and choose
+Exploration opens just behind your shoulder at the closest zoom. The
+street stays in focus when you zoom out and back in. The camera nudges
+more on a slam than a jab and follows a takedown toward the ground.
+For a wider view, press **B** and choose
 **Play & sound → Camera**.
 
 To hear a fight, enable **Sound** in that panel and press **Esc**.

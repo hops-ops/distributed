@@ -149,8 +149,11 @@ the hands in a guard and the hips during a fall. Player and spectator
 hear the same event from their own positions. Repeated frames and
 hit-stop do not retrigger it.
 
-Sound and controller vibration share a freshness check. A viewer who
-saw the wind-up can still receive a confirmed impact up to 12 ticks
+Sound, controller vibration and camera movement share a freshness check.
+A hit you land gives the camera a small nudge that scales with damage.
+A hit you take already moves the camera when your health drops. Reduced
+motion suppresses both. A viewer who saw the wind-up can still receive
+a confirmed impact up to 12 ticks
 (400 ms) after contact if room updates arrive together. This also covers
 a grip that leads straight into a throw. Leaving the scene or hiding
 the page clears that history. A new viewer cannot replay the throw's

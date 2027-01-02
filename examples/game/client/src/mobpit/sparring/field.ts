@@ -4,7 +4,7 @@ import type { HabitatSound } from '../habitat-sound.ts';
 import type { MobPitClient } from '../client.ts';
 import type { Drawn } from '../webgpu.ts';
 import { bank } from './assets.ts';
-import { FightAudio, freshFightContact, type PlaceSound } from './fight-audio.ts';
+import { FightAudio, freshFightContact, outgoingFightTrauma, type PlaceSound } from './fight-audio.ts';
 import { FieldInput, MODIFIER } from './field-input.ts';
 import { fieldHud, type Device } from './field-hud.ts';
 import { DOWN, EVADE, GRAB, GUARD, HEAVY, LEFT, LIGHT, RIGHT, UP, type Status } from './moves.ts';
@@ -32,6 +32,7 @@ type Options = {
 	view(): FightRenderer;
 	sound: HabitatSound;
 	pulse(heavy: boolean): void;
+	shake(amount: number): void;
 	onPress(): void;
 };
 type Contact = { row: FightFields; state: Status; stepAt: number };
@@ -59,7 +60,7 @@ export function streetFights(options: Options) {
 	let me: Drawn | undefined, people: Pedestrian[] = [], zone = '';
 	let contact: Contact | undefined, attempt: Attempt | undefined, guardAction: number | undefined;
 	let tightGrip: number | undefined;
-	let hapticObserved: Contact | undefined;
+	let impactObserved: Contact | undefined;
 	// An attack on a selected second person belongs to that person, even
 	// if the first impact is still finishing when the press arrives.
 	let follow: { keys: number; id: number; lock: number; until: number } | undefined;
@@ -94,16 +95,18 @@ export function streetFights(options: Options) {
 	// Use exactly one confirmed contact, independent of drawing frequency.
 	// A reconnect must not play a whole history of old hits.
 	function impact(own: Contact) {
-		if (device === 'keys' || document.hidden || !document.hasFocus()) {
-			hapticObserved = undefined;
+		if (document.hidden || !document.hasFocus()) {
+			impactObserved = undefined;
 			return;
 		}
 		const previous = contact?.row.action === own.row.action ? contact.state : undefined;
-		const watching = hapticObserved?.row.action === own.row.action && hapticObserved.state.tick === previous?.tick;
-		hapticObserved = own;
+		const watching = impactObserved?.row.action === own.row.action && impactObserved.state.tick === previous?.tick;
+		impactObserved = own;
 		const s = own.state;
-		if (freshFightContact(previous, s, watching) &&
-			['Landed', 'Blocked', 'Parried', 'Gripped', 'Escaped', 'Reversed'].includes(s.event.kind)) {
+		if (!freshFightContact(previous, s, watching)) return;
+		const shake = outgoingFightTrauma(s.event);
+		if (shake > 0) options.shake(shake);
+		if (device !== 'keys' && ['Landed', 'Blocked', 'Parried', 'Gripped', 'Escaped', 'Reversed'].includes(s.event.kind)) {
 			options.pulse(s.health.includes(0) || s.event.points >= 16);
 		}
 	}
@@ -118,7 +121,7 @@ export function streetFights(options: Options) {
 			view.setFightMotions(data);
 			installed = view;
 			audio.clear();
-			hapticObserved = undefined;
+			impactObserved = undefined;
 			cache.clear();
 		}).catch(() => {
 			if (signal.aborted || view !== options.view()) return;
@@ -216,7 +219,7 @@ export function streetFights(options: Options) {
 
 	function suspend() {
 		audio.clear();
-		hapticObserved = undefined;
+		impactObserved = undefined;
 		input.clear();
 		follow = undefined;
 		ltDown = false;
@@ -544,7 +547,7 @@ export function streetFights(options: Options) {
 			const disposition = attemptDisposition(attempt, own.row);
 			if (disposition === 'accepted') attempt = undefined;
 			else if (disposition === 'abandon') abandon();
-		} else hapticObserved = undefined;
+		} else impactObserved = undefined;
 		if (leaving && (!rows.some(r => r.action === leaving?.row.action) || own)) leaving = undefined;
 		if (contact?.row.action !== own?.row.action) guardAction = undefined;
 		contact = own;
