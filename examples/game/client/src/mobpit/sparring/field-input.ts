@@ -26,7 +26,7 @@ const keyboard = new Map<string, Control>([
 	['KeyJ', 'light'], ['KeyK', 'heavy'], ['KeyL', 'grab'], ['KeyU', 'guard'], ['KeyE', 'evade'],
 	['ShiftLeft', 'shift'], ['ShiftRight', 'shift']
 ]);
-const padControls: [number, Control][] = [[2, 'x'], [0, 'a'], [1, 'b'], [3, 'y'], [4, 'evade'], [5, 'rb']];
+const padControls: [number, Control][] = [[2, 'x'], [0, 'a'], [1, 'b'], [3, 'y'], [5, 'rb']];
 type StandardPad = Pick<Gamepad, 'mapping' | 'axes' | 'buttons'>;
 
 function resolve(press: Press, armed: boolean, grappling: boolean, reversing: boolean): number {
@@ -42,7 +42,7 @@ function resolve(press: Press, armed: boolean, grappling: boolean, reversing: bo
 		case 'a': return grappling && !armed ? HEAVY | modifier : 0;
 		case 'b': return GRAB | (grappling ? 0 : modifier);
 		case 'y': return !grappling && !reversing && modifier ? LIGHT | modifier : GUARD;
-		case 'rb': return !grappling && modifier ? HEAVY | modifier : 0;
+		case 'rb': return !grappling && modifier ? HEAVY | modifier : EVADE;
 		case 'touch': return (press.bits ?? 0) & (ACTIONS | (armed ? 0 : MODIFIER));
 	}
 }

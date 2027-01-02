@@ -482,6 +482,8 @@ pub struct PiecesReport {
     pub city: Vec<u8>,
     /// The current parked vehicles, empty for the original layout.
     pub parking: Vec<u8>,
+    /// What players built there ([`super::camp::Built`]). Its seats come after all others.
+    pub built: Vec<u8>,
 }
 
 /// What stands of each [`PART`] of a building, and its [`solids`].
@@ -573,6 +575,7 @@ mod tests {
             loose: Vec::new(),
             city: Vec::new(),
             parking: Vec::new(),
+            built: Vec::new(),
         });
         (room, [x, y, z])
     }
@@ -711,6 +714,7 @@ mod tests {
             loose: Vec::new(),
             city: Vec::new(),
             parking: Vec::new(),
+            built: Vec::new(),
         };
         let strikes = (0..60).map(|i| {
             let x = x0 + (x1 - x0) * i as f32 / 59.;
@@ -937,6 +941,7 @@ mod tests {
             loose: Vec::new(),
             city: Vec::new(),
             parking: Vec::new(),
+            built: Vec::new(),
         });
         (room, on)
     }

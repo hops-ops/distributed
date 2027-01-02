@@ -169,7 +169,8 @@ export class Gunplay {
 		rifle: { mag: 8, reserve: 32 },
 		assault: { mag: 30, reserve: 90 },
 		shotgun: { mag: 6, reserve: 24 },
-		laser: { mag: 0, reserve: 0 }
+		laser: { mag: 0, reserve: 0 },
+		launcher: { mag: 1, reserve: 19 }
 	};
 	time = 0;
 	/** 0 at the hip, 1 on the sights. */

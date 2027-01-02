@@ -37,8 +37,8 @@ type Guidance = {
 
 const devices = {
 	keys: { light: 'J', heavy: 'K', grab: 'L', guard: 'U', evade: 'E', modifier: 'Shift', focus: 'Tab', directions: ['W', 'S', 'A', 'D'] },
-	pad: { light: 'X', heavy: 'A', grab: 'B', guard: 'Y', evade: 'LB', modifier: 'RT', focus: 'LT', directions: ['↑', '↓', '←', '→'] },
-	ps: { light: '□', heavy: '✕', grab: '○', guard: '△', evade: 'L1', modifier: 'R2', focus: 'L2', directions: ['↑', '↓', '←', '→'] }
+	pad: { light: 'X', heavy: 'A', grab: 'B', guard: 'Y', evade: 'RB', modifier: 'RT', focus: 'LT', directions: ['↑', '↓', '←', '→'] },
+	ps: { light: '□', heavy: '✕', grab: '○', guard: '△', evade: 'R1', modifier: 'R2', focus: 'L2', directions: ['↑', '↓', '←', '→'] }
 };
 
 /** Describe the available actions, including the throw chosen by the current
@@ -112,7 +112,8 @@ export function guidance(info: StreetHud): Guidance {
 	const heavyKey = device === 'keys' ? heavy : mod(light);
 	const hints: Hint[] = armed
 		? [[LIGHT, light, 'Slash'], [HEAVY, heavyKey, 'Cleave'], [GRAB, grab, 'Bash'], [GUARD, guard, 'Guard'], dodge]
-		: [[LIGHT, light, info.running ? 'Clothesline' : 'Strike'], [HEAVY, heavyKey, 'Heavy'], [GRAB, grab, 'Grab'], [MODIFIER | GRAB, mod(grab), 'Double-leg']];
+		: [[LIGHT, light, info.running ? 'Clothesline' : 'Strike'], [HEAVY, heavyKey, 'Heavy'], [GRAB, grab, 'Grab'], [MODIFIER | GRAB, mod(grab), 'Double-leg'],
+			[MODIFIER | HEAVY, mod(device === 'keys' ? heavy : evade), 'Push kick'], dodge];
 	if (!armed && (info.hostile || s)) hints.push([GUARD, guard, 'Reverse / dodge']);
 	return { context: info.closing || title === 'Approach' ? 'approach' : 'standing', title, hints };
 }

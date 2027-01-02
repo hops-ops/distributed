@@ -1,12 +1,63 @@
-//! Impact charges share the ranged cooldown, and a demolition charge takes
-//! longer. Only a direction travels upstream. The room resolves the first obstruction and the affected soil.
+//! What goes off: charges, and the warheads of rockets. Impact charges share the
+//! ranged cooldown, and a demolition charge takes longer. Only a direction travels
+//! upstream. The room resolves the first obstruction and the affected soil.
 use super::*;
 use crate::seams::PassageSoil;
 use rooms::earth::RADIUS;
 
-/// How much more is in a demolition charge. It reaches as many times further as
-/// the cube root of that.
-pub(super) const BOMB: f32 = 40.;
+/// What a charge or a warhead does. All of it fades with distance, and reaches as
+/// many times further as the cube root of its power.
+#[derive(Clone, Copy)]
+pub(super) struct Burst {
+    /// Its work on what is built, next to the smallest charge.
+    pub power: f32,
+    /// The hit points it costs whoever stands at it.
+    pub harm: f32,
+}
+
+const SMALL: Burst = Burst {
+    power: 1.,
+    harm: 24.,
+};
+pub(super) const DEMOLITION: Burst = Burst {
+    power: 40.,
+    harm: 82.,
+};
+/// A rocket makes a hole in a wall of bricks or concrete and clears the glass around
+/// it. A building of cut stone loses a few stones to it and stands: that takes
+/// demolition charges. With a power of 6 a corner of the castle came down. Its crater
+/// is that of the smallest charge.
+pub(super) const ROCKET: Burst = Burst {
+    power: 4.,
+    harm: 120.,
+};
+/// How fast a blast throws somebody, for each hit point of its harm (m/s).
+const THROWS: f32 = 0.1;
+
+impl Burst {
+    fn size(self) -> f32 {
+        self.power.cbrt()
+    }
+
+    /// The part of it that reaches a body with its middle there, and the way it
+    /// throws them. Nothing gets behind cover.
+    fn reaches(
+        self,
+        solids: &Colliders,
+        at: [f32; 3],
+        middle: [f32; 3],
+    ) -> Option<(f32, [f32; 3])> {
+        let delta: [f32; 3] = std::array::from_fn(|k| middle[k] - at[k]);
+        let distance = delta.iter().map(|d| d * d).sum::<f32>().sqrt();
+        let part = 1. - distance / (self.size() * (RADIUS + 0.7));
+        if part <= 0. {
+            return None;
+        }
+        let ray = Ray::new(at, delta, distance).mask(LASER_MASK);
+        let cover = Ray::new(ray.at(0.05), delta, distance - 0.05).mask(LASER_MASK);
+        solids.raycast(&cover).is_none().then_some((part, ray.dir))
+    }
+}
 
 pub(super) struct Charge {
     player: PlayerId,
@@ -14,7 +65,7 @@ pub(super) struct Charge {
     dir: [f32; 3],
     first_person: bool,
     bore: bool,
-    power: f32,
+    burst: Burst,
 }
 
 impl Charge {
@@ -29,7 +80,7 @@ impl Charge {
             .aim_dir(),
             first_person: input.aims(),
             bore: input.bore(),
-            power: if input.bomb() { BOMB } else { 1. },
+            burst: if input.bomb() { DEMOLITION } else { SMALL },
         }
     }
 
@@ -155,7 +206,7 @@ impl MobPit {
         } else {
             charge.impact(ctx.colliders())
         };
-        let Some(at @ [x, y, z]) = impact else {
+        let Some(at) = impact else {
             ctx.send(
                 charge.player,
                 &PitEvent::Activity {
@@ -169,50 +220,80 @@ impl MobPit {
             );
             return;
         };
-        let size = charge.power.cbrt();
-        ctx.broadcast(&PitEvent::Blast { x, y, z, size });
         let by = Killer::Here(charge.player);
-        // Use pre-impact positions and cover, before the bed drops away.
-        for i in 0..self.mobs.len() {
-            let mob = &self.mobs[i];
-            if mob.state == MobState::Dead {
-                continue;
-            }
-            let delta = [
-                mob.x - x,
-                mob.y - y,
-                mob.support.z + mob_height(mob.tier) * 0.5 - z,
-            ];
-            let distance = delta.iter().map(|d| d * d).sum::<f32>().sqrt();
-            let pressure = size * (1. - distance / (size * (RADIUS + 0.7)));
-            if pressure <= 0. {
-                continue;
-            }
-            let ray = Ray::new(at, delta, distance).mask(LASER_MASK);
-            let cover = Ray::new(ray.at(0.05), delta, distance - 0.05).mask(LASER_MASK);
-            if ctx.colliders().raycast(&cover).is_none() {
-                self.hurt_mob(
-                    ctx,
-                    by.clone(),
-                    i,
-                    (pressure * 2. * RANGED_DAMAGE as f32).ceil() as i32,
-                );
-            }
-        }
-        if let Some(ruin) = &mut self.ruin {
-            ruin.blast(by.clone(), at, charge.power);
-        }
-        self.blast_next_door(ctx, charge.player, at, charge.power);
+        self.explode(ctx, at, charge.burst, &by);
         if let Some(bore) = bore {
             let prior = self.movement.cuts().clone();
             self.movement.set_cuts(bore.cuts);
             self.finish_excavation(ctx, at, RADIUS, by, &prior);
         } else {
-            if size > 1. {
-                self.city_changed |= self.city_damage.blast(&self.buildings, at, size);
-            }
-            self.excavate_ground(ctx, at, size - 1., by);
+            self.excavate_ground(ctx, at, charge.burst.size() - 1., by);
         }
+    }
+
+    /// It goes off there, for all to see: it hurts and throws the mobs, and breaks
+    /// what is built, here and in the walls of the next rooms. Call this before the
+    /// bed drops away, for the positions and the cover of before.
+    fn explode(&mut self, ctx: &mut Ctx<'_, Self>, at: [f32; 3], burst: Burst, by: &Killer) {
+        let ([x, y, z], size) = (at, burst.size());
+        ctx.broadcast(&PitEvent::Blast { x, y, z, size });
+        for i in 0..self.mobs.len() {
+            let mob = &self.mobs[i];
+            if mob.state == MobState::Dead {
+                continue;
+            }
+            if let Some((part, way)) = burst.reaches(ctx.colliders(), at, mob.centre()) {
+                let harm = part * burst.harm;
+                self.hurt_mob(ctx, by.clone(), i, harm.ceil() as i32);
+                self.mobs[i].throw(way, harm * THROWS);
+            }
+        }
+        if let Some(ruin) = &mut self.ruin {
+            ruin.blast(by.clone(), at, burst.power);
+        }
+        self.blast_next_door(ctx, by, at, burst.power);
+        if size > 1. {
+            self.city_changed |= self.city_damage.blast(&self.buildings, at, size);
+        }
+    }
+
+    /// A rocket is at the end of its way. Other than a charge it spares no player,
+    /// not even the one who fired it.
+    pub(super) fn rocket(&mut self, ctx: &mut Ctx<'_, Self>, at: [f32; 3], by: &Killer) {
+        let mut hurt = Vec::new();
+        for (&id, p) in &mut self.players {
+            if p.dead_until.is_some() || p.leaving || self.practice.competing(id) {
+                continue;
+            }
+            let middle = [p.state.x, p.state.y, p.state.z + EYE_HEIGHT * 0.6];
+            let Some((part, way)) = ROCKET.reaches(ctx.colliders(), at, middle) else {
+                continue;
+            };
+            let harm = part * ROCKET.harm;
+            let source = [at[0] - middle[0], at[1] - middle[1]];
+            let sector = game_sim::vesper::condition::Body::sector(p.face, source);
+            let received = p.wardrobe.kit().received(harm.ceil() as i32, false);
+            hurt.push((id, received, sector));
+            let mode = p.state.travel & rooms::living::MODE;
+            if p.state.drive == 0 && matches!(mode, rooms::living::FOOT | rooms::living::ICE) {
+                // Off their feet, so that they fly.
+                let speed = harm * THROWS;
+                p.state = rooms::canonicalize(MoveState {
+                    vx: way[0] * speed,
+                    vy: way[1] * speed,
+                    vz: way[2].max(0.4) * speed,
+                    air: rooms::JUMPED,
+                    dash: 0,
+                    buf: 0,
+                    ..p.state
+                });
+            }
+        }
+        self.explode(ctx, at, ROCKET, by);
+        for (id, damage, sector) in hurt {
+            self.hurt_player(ctx, id, damage, sector);
+        }
+        self.excavate_ground(ctx, at, 0., by.clone());
     }
 
     /// Apply the ground impulse of a room-resolved explosion. Call after
@@ -270,6 +351,8 @@ impl MobPit {
 mod tests {
     use super::*;
     use distributed_game::{HostConfig, ManualClock, Role, TicketClaims, ZoneHost};
+    use distributed_game_world::masonry::Material;
+    use rooms::arms::loadouts::LAUNCHER;
     use std::sync::Arc;
 
     #[test]
@@ -283,7 +366,7 @@ mod tests {
             dir: [1., 0., -0.18],
             first_person: true,
             bore: false,
-            power: 1.,
+            burst: SMALL,
         };
         let [x, _, z] = charge.impact(&solids).unwrap();
         assert!((x + radius).abs() < 0.001 && z > 0.5, "{x} {z}");
@@ -674,5 +757,191 @@ mod tests {
         let mut legacy = host();
         legacy.restore(&serde_json::to_vec(&old).unwrap(), "");
         assert!(legacy.zone().restored && legacy.zone().earth.is_empty());
+    }
+
+    /// Somebody in a room with a loaded launcher on the shoulder.
+    struct Rocketeer {
+        clock: ManualClock,
+        room: ZoneHost<MobPit>,
+        client: distributed_game::ClientId,
+        player: PlayerId,
+        seq: u32,
+    }
+
+    impl Rocketeer {
+        fn new(zone: &str, [x, y]: [f32; 2]) -> Self {
+            let clock = ManualClock::new().with_unix_origin_ms(1_798_011_322_000);
+            let config = RoomConfig::for_zone(zone, rooms::DEFAULT_SEED).unwrap();
+            let host = HostConfig::default();
+            let mut room = ZoneHost::<MobPit>::new(zone, host, Arc::new(clock.clone()), config);
+            let claims = TicketClaims::new("gunner", zone, u64::MAX, "rocket", Role::Player);
+            let client = room.join(&claims, 0, "").unwrap().client;
+            let player = *room.zone().players.keys().next().unwrap();
+            room.zone_mut().place_player(player, x, y);
+            let mut me = Self {
+                clock,
+                room,
+                client,
+                player,
+                seq: 0,
+            };
+            for _ in 0..25 {
+                me.tick(0, 0, [0.; 2]);
+            }
+            me
+        }
+
+        /// The launcher in hand for one tick, with this on top of it.
+        fn tick(&mut self, buttons: u16, shot: u16, [yaw, pitch]: [f32; 2]) {
+            self.seq += 1;
+            let input = PitInput {
+                buttons: PitInput::AIM | (u16::from(LAUNCHER) * PitInput::SEED_ONE) | buttons,
+                shot: 3 << 12 | shot,
+                yaw,
+                pitch,
+                ..Default::default()
+            };
+            self.room
+                .push_input(self.client, self.seq, self.seq, &input.to_payload());
+            self.clock.advance(Duration::from_micros(33_334));
+            self.room.advance();
+            self.room.drain_outbound();
+        }
+
+        fn waits(&mut self, ticks: u32) {
+            for _ in 0..ticks {
+                self.tick(0, 0, [0.; 2]);
+            }
+        }
+
+        fn me(&self) -> &Player {
+            &self.room.zone().players[&self.player]
+        }
+    }
+
+    const NORTH: f32 = std::f32::consts::FRAC_PI_2;
+
+    #[test]
+    fn a_rocket_takes_its_time_and_hurts_and_throws_whoever_it_meets() {
+        let mut me = Rocketeer::new("pit.0.0", [7., -11.]);
+        let pit = me.room.zone_mut();
+        pit.place_mob(1, 7., 2.);
+        pit.mobs[0].hp = 500;
+        let low = pit.mobs[0].centre()[2] - me.me().state.z - EYE_HEIGHT;
+        let aim = [NORTH, (low / 13.).atan()];
+        // Nobody fires it on the run.
+        let sprint = u16::from(rooms::arms::SPRINT) << 10;
+        me.tick(PitInput::FIRE, sprint | 1, aim);
+        me.waits(9);
+        assert_eq!(me.room.zone().mobs[0].hp, 500);
+        me.room.zone_mut().place_mob(1, 7., 2.);
+        let from = me.room.zone().mobs[0].y;
+        me.tick(PitInput::FIRE, 2, aim);
+        me.waits(1);
+        assert_eq!(me.room.zone().mobs[0].hp, 500, "it is still on its way");
+        me.waits(5);
+        let hit = &me.room.zone().mobs[0];
+        assert!((370..430).contains(&hit.hp), "{}", hit.hp);
+        assert!(hit.y > from + 0.3, "thrown from {from} to {}", hit.y);
+        assert!(me.me().hp == 100 && !me.room.zone().earth.is_empty());
+        // There was one in the tube.
+        let hp = hit.hp;
+        for shot in 3..40 {
+            me.tick(PitInput::FIRE, shot, aim);
+        }
+        assert_eq!(me.room.zone().mobs[0].hp, hp);
+    }
+
+    #[test]
+    fn a_rocket_spares_the_shooter_no_more_than_others() {
+        for (pitch, harm, [back, height]) in
+            [(-0.9, 60..100, [0.5, 0.3]), (-0.35, 15..60, [0.1, 0.03])]
+        {
+            let mut me = Rocketeer::new("pit.0.0", [7., -11.]);
+            me.room.zone_mut().mobs.clear();
+            let before = me.me().state;
+            me.tick(PitInput::FIRE, 1, [NORTH, pitch]);
+            let mut top = before.z;
+            for _ in 0..8 {
+                me.waits(1);
+                top = top.max(me.me().state.z);
+            }
+            let after = me.me();
+            assert!(harm.contains(&(100 - after.hp)), "{pitch}: {}", after.hp);
+            let (by, up) = (after.state.y - before.y, top - before.z);
+            assert!(
+                by < -back && up > height,
+                "{pitch}: thrown by {by} and up {up}"
+            );
+        }
+    }
+
+    /// Fires a rocket at a wall of that stuff. What is left of the whole building, of
+    /// what was within a metre of the hit, and of its panes.
+    fn breach(room: (i32, i32), stuff: Material) -> [f32; 3] {
+        let mut me = Rocketeer::new(&room_zone(room), [0.; 2]);
+        let pit = me.room.zone_mut();
+        pit.mobs.clear();
+        let plan = pit.movement.ruin().unwrap().clone();
+        let solids = pit.movement.colliders();
+        let standing = pit.ruin.as_ref().unwrap().standing();
+        let walls = standing.pieces.iter().filter(|p| {
+            let z = p.center(&plan)[2] - plan.frames[0].at[2];
+            p.seat(&plan).material == stuff && (1. ..2.2).contains(&z)
+        });
+        // Somewhere to stand in front of one.
+        let (from, at) = walls
+            .flat_map(|p| (0..16).map(move |i| (p, i as f32 * std::f32::consts::TAU / 16.)))
+            .find_map(|(p, a)| {
+                let to = p.center(&plan);
+                let from = [to[0] + 9. * a.cos(), to[1] + 9. * a.sin()];
+                let eye = floor_at(pit.movement.ground(), from[0], from[1]) + EYE_HEIGHT;
+                let way = [to[0] - from[0], to[1] - from[1], to[2] - eye];
+                let hit = solids
+                    .raycast(&Ray::new([from[0], from[1], eye], way, 10.).mask(LASER_MASK))?;
+                let met = standing.piece_at(&plan, hit.point, 0.1)?;
+                let inside = from[0].abs().max(from[1].abs()) < 19.;
+                (inside && standing.pieces[met].seat == p.seat).then_some((from, hit.point))
+            })
+            .expect("a wall to fire at");
+        let count = |pit: &MobPit| {
+            let pieces = &pit.ruin.as_ref().unwrap().standing().pieces;
+            let mut sums = [0.; 3];
+            for p in pieces {
+                let (c, mass) = (p.center(&plan), p.mass(&plan));
+                let away = (0..3).map(|k| (c[k] - at[k]).powi(2)).sum::<f32>();
+                sums[0] += mass;
+                sums[1] += if away < 1. { mass } else { 0. };
+                sums[2] += f32::from(u8::from(p.seat(&plan).material == Material::Glass));
+            }
+            sums
+        };
+        let before = count(pit);
+        pit.place_player(me.player, from[0], from[1]);
+        let eye = me.me().state.z + EYE_HEIGHT;
+        let way = [at[0] - from[0], at[1] - from[1]];
+        let aim = [
+            way[1].atan2(way[0]),
+            (at[2] - eye).atan2(way[0].hypot(way[1])),
+        ];
+        me.tick(PitInput::FIRE, 1, aim);
+        me.waits(150);
+        let after = count(me.room.zone());
+        std::array::from_fn(|k| after[k] / before[k].max(1.))
+    }
+
+    #[test]
+    fn a_rocket_opens_a_wall_and_clears_the_glass_but_a_castle_stands() {
+        let [whole, near, panes] = breach((1, 1), Material::Brick);
+        assert!(
+            whole > 0.9 && near < 0.6 && panes < 0.5,
+            "shop: {whole} {near} {panes}"
+        );
+        let [whole, near, _] = breach((2, 2), Material::Concrete);
+        assert!(whole > 0.97 && near < 0.6, "workshop: {whole} {near}");
+        for (room, stuff) in [((-2, 2), Material::Limestone), ((-3, 2), Material::Marble)] {
+            let [whole, ..] = breach(room, stuff);
+            assert!(whole > 0.97, "{stuff:?} in {room:?}: {whole}");
+        }
     }
 }

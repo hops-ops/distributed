@@ -110,13 +110,31 @@ test('standard pad dead zones, D-pad and standing combat chords match Meridian',
 	assert.equal(input.read(false, false), WRESTLE);
 	for (const [button, rt, expected] of [
 		[2, 0, LIGHT], [2, 0.34, LIGHT], [2, 0.8, HEAVY], [3, 0.8, MODIFIER | LIGHT],
-		[5, 0.8, MODIFIER | HEAVY], [1, 0.8, MODIFIER | GRAB], [4, 0, EVADE], [0, 0, 0], [5, 0, 0]
+		[5, 0.8, MODIFIER | HEAVY], [1, 0.8, MODIFIER | GRAB], [4, 0, 0], [0, 0, 0], [5, 0, EVADE]
 	]) {
 		padTap(input, [button], 0, 0, rt);
 		assert.equal(input.read(false, false), WRESTLE | expected);
 		assert.equal(input.read(false, false), WRESTLE);
 	}
 	input.pad(pad([2], 1, 0, 1, ''));
+	assert.equal(input.read(false, false), WRESTLE);
+});
+
+test('the weapon wheel shoulder cannot dodge, and the other shoulder evades or releases a grip', () => {
+	const input = new FieldInput();
+	for (const grappling of [false, true]) {
+		for (const rt of [0, 0.8]) {
+			padTap(input, [4], 0, 0, rt);
+			assert.equal(input.read(false, grappling), WRESTLE);
+			padTap(input, [5], 0, 0, rt);
+			assert.equal(input.read(false, grappling), WRESTLE | (rt && !grappling ? HEAVY | MODIFIER : EVADE));
+			assert.equal(input.read(false, grappling), WRESTLE);
+		}
+	}
+	input.pad(pad([5], -0.8));
+	assert.equal(input.read(false, false), WRESTLE | LEFT | EVADE);
+	assert.equal(input.read(false, false), WRESTLE | LEFT);
+	input.pad(pad());
 	assert.equal(input.read(false, false), WRESTLE);
 });
 
@@ -153,7 +171,7 @@ test('grapple pad followups preserve stick direction and RT before the grip is a
 
 test('armed pad maps basic attacks and guard without wrestling specials', () => {
 	const input = new FieldInput();
-	for (const [button, rt, expected] of [[2, 0, LIGHT], [2, 0.9, HEAVY], [1, 0.9, GRAB], [3, 0.9, GUARD], [4, 0, EVADE], [0, 0, 0], [5, 0.9, 0]]) {
+	for (const [button, rt, expected] of [[2, 0, LIGHT], [2, 0.9, HEAVY], [1, 0.9, GRAB], [3, 0.9, GUARD], [4, 0, 0], [0, 0, 0], [5, 0.9, EVADE]]) {
 		padTap(input, [button], 0, 0, rt);
 		assert.equal(input.read(true, false), expected);
 		assert.equal(input.read(true, false), 0);
@@ -421,6 +439,8 @@ test('an approach closes the gap on a departing walker and stays cancellable by 
 	tap(input, 'KeyL');
 	assert.ok(!input.evading);
 	padTap(input, [4]);
+	assert.ok(!input.evading);
+	padTap(input, [5]);
 	assert.ok(input.evading);
 	input.discardActions();
 	assert.ok(!input.evading);

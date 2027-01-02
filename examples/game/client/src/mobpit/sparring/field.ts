@@ -639,6 +639,10 @@ export function streetFights(options: Options) {
 	return {
 		playSounds: (emit: PlaceSound) => audio.play(options.view(), emit),
 		update, command, sent, pad, sample, movement, busy, cycling: () => ltDown,
+		focusFromKeys() {
+			device = 'keys';
+			focus();
+		},
 		needsInput: () => active() && !options.blocked(),
 		defending: ownsY,
 		state: () => ({ zone, locked, near: near?.id, threat: threat?.id, approaching: attempt?.id,

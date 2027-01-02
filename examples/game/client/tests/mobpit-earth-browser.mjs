@@ -135,6 +135,16 @@ async function holdButton(page, ...buttons) {
 	}, buttons);
 }
 
+/** Takes a charge from the wheel. The charges are three sectors on from the hands. */
+async function takeCharge(page, name, steps = 0) {
+	await page.keyboard.down('Tab');
+	for (let i = 0; i < 3; i++) await page.keyboard.press('ArrowRight');
+	for (let i = 0; i < steps; i++) await page.keyboard.press('ArrowDown');
+	// A press of an arrow counts with the next frame.
+	await page.waitForFunction(name => document.querySelector('.wheel-hub b').textContent === name, name);
+	await page.keyboard.up('Tab');
+}
+
 async function checkCharges(page, expected) {
 	const current = await page.evaluate(() => window.earth.sent.frames);
 	await page.waitForFunction(start => window.earth.sent.frames >= start + 16, current);
@@ -212,7 +222,7 @@ test('orbit and first-person charges cut the same road for both players', { time
 		assert.deepEqual(await late.page.evaluate(() => window.earth.report()), report);
 		assert.deepEqual(await late.page.evaluate(() => window.earth.shots), []);
 		assert.equal(await late.page.evaluate(() => window.earth.chartDepth()), lost);
-		// Aim down at the player's feet using the controller. Leave L3 held
+		// Aim down at the player's feet using the controller. Leave RT held
 		// for longer than cooldown and check the live observer also updates.
 		await late.page.bringToFront();
 		await late.page.keyboard.press('KeyV');
@@ -223,7 +233,8 @@ test('orbit and first-person charges cut the same road for both players', { time
 			const { x, y } = pit.me().fields;
 			return { x, y };
 		});
-		await holdButton(late.page, 10);
+		await takeCharge(late.page, 'Small charge');
+		await holdButton(late.page, 7);
 		await late.page.waitForFunction(n => window.earth.shots.length && window.earth.report().length > n, report.length);
 		const update = await late.page.evaluate(() => window.earth.report());
 		await page.waitForFunction(n => window.earth.shots.length > 1 && window.earth.report().length === n, update.length);
@@ -432,8 +443,9 @@ test('two players share a walkable roof and a tunnel until a charge breaks the r
 		});
 		await page.keyboard.press('KeyV');
 		await page.waitForFunction(() => window.mobpit.renderer.view() === 'first');
-		// The controller chord extends the passage from the player's feet.
-		await holdButton(page, 6, 10);
+		// The tunnel charge in hand extends the passage from the player's feet.
+		await takeCharge(page, 'Tunnel charge', 2);
+		await holdButton(page, 7);
 		await page.waitForFunction(n => window.earth.shots.length === 2 && window.earth.report().length > n, entrance.length);
 		await page.evaluate(() => { delete navigator.getGamepads; });
 		await same(late.page);

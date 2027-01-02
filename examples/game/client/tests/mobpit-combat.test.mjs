@@ -3,7 +3,7 @@ import test from 'node:test';
 import { BUTTON, PIT_RULES } from '#mobpit';
 import { chargeButtons, chargeFireTime } from '../src/mobpit/charges.ts';
 import { InputSampler } from '../src/shared/input.ts';
-import { pitButtons, SwingCue } from '../src/mobpit/combat.ts';
+import { pitButtons, SPRINT, SwingCue } from '../src/mobpit/combat.ts';
 
 test('a confirmed swing between frames draws once at the same footing, never after a fall or handoff', () => {
 	const body = { x: -1.5, y: 4.5, z: -2.8, face: 0, swing: 0, dead: false };
@@ -66,7 +66,7 @@ test('a quick guard tap survives one command frame, never attacks, and clears on
 	sampler.dispose();
 });
 
-test('standard gamepad LT guards, RB attacks and background tabs release the pad', t => {
+test('standard gamepad LT guards, X attacks, LB is left to the wheel and background tabs release the pad', t => {
 	const target = new EventTarget();
 	const sampler = new InputSampler(target, undefined, 'melee');
 	const pad = { mapping: 'standard', connected: true, axes: [], buttons: { 6: { value: 0.8 } } };
@@ -76,8 +76,63 @@ test('standard gamepad LT guards, RB attacks and background tabs release the pad
 	target.dispatchEvent(new Event('blur'));
 	assert.equal(sampler.sample().guard, false);
 	target.dispatchEvent(new Event('focus'));
-	pad.buttons = { 5: { pressed: true } };
+	pad.buttons = { 2: { pressed: true } };
 	assert.equal(pitButtons(sampler.sample(), foot, false, false), BUTTON.attack);
+	pad.buttons = { 4: { pressed: true } };
+	assert.equal(pitButtons(sampler.sample(), foot, false, false), 0);
+	assert.equal(sampler.sample('drive').alt, true);
+	pad.buttons[5] = { pressed: true };
+	assert.equal(sampler.sample().alt, false, 'no dodge while choosing');
+	delete pad.buttons[4];
+	assert.equal(pitButtons(sampler.sample(), foot, false, false), BUTTON.dash | BUTTON.aim);
+	assert.equal(sampler.sample('drive').action, true);
+});
+
+test('a click of the left stick sprints until the stick is back in the middle, or until the next click', t => {
+	const sampler = new InputSampler(new EventTarget(), undefined, 'melee');
+	const pad = { mapping: 'standard', connected: true, axes: [0, -1], buttons: {} };
+	Object.defineProperty(navigator, 'getGamepads', { configurable: true, value: () => [pad] });
+	t.after(() => { delete navigator.getGamepads; sampler.dispose(); });
+	const sprints = (click, tilt = 1) => {
+		pad.buttons = { 10: { pressed: click } };
+		pad.axes = [0, -tilt];
+		return pitButtons(sampler.sample(), foot, false, false) === SPRINT;
+	};
+	assert.deepEqual([sprints(false), sprints(true), sprints(true), sprints(false), sprints(false, 0.4)], [false, true, true, true, true]);
+	assert.deepEqual([sprints(false, 0), sprints(false)], [false, false], 'the middle ends it');
+	assert.deepEqual([sprints(true), sprints(false), sprints(true), sprints(false)], [true, true, false, false], 'so does a second click');
+	// A guard, a strike, a ride and the water do not go with it.
+	sprints(true);
+	pad.buttons = { 6: { value: 1 } };
+	assert.equal(pitButtons(sampler.sample(), foot, false, false), BUTTON.bedOne | BUTTON.aim);
+	pad.buttons = { 2: { pressed: true } };
+	assert.equal(pitButtons(sampler.sample(), foot, false, false), BUTTON.attack);
+	pad.buttons = {};
+	assert.equal(pitButtons(sampler.sample(), { ...foot, travel: 1 }, false, false), 0);
+	assert.equal(sampler.sample('drive').sprint, false);
+});
+
+test('W tapped twice and held sprints, and Shift stays the guard', () => {
+	const target = new EventTarget();
+	const sampler = new InputSampler(target, undefined, 'melee');
+	const press = (type, code, at) => target.dispatchEvent(Object.defineProperty(Object.assign(new Event(type, { cancelable: true }), { code }), 'timeStamp', { value: at }));
+	const sprints = () => pitButtons(sampler.sample(), foot, false, false) === SPRINT;
+	const taps = (...times) => times.map((at) => {
+		press('keydown', 'KeyW', at);
+		const now = sprints();
+		press('keyup', 'KeyW', at + 60);
+		return now;
+	});
+	assert.deepEqual(taps(1000, 1200), [false, true]);
+	assert.equal(sprints(), false, 'only for as long as it is held');
+	assert.deepEqual(taps(2000, 2400), [false, false], 'too slow');
+	press('keydown', 'KeyW', 3000);
+	press('keyup', 'KeyW', 3050);
+	press('keydown', 'ArrowUp', 3100);
+	assert.equal(sprints(), false, 'another key');
+	press('keydown', 'ShiftLeft', 3200);
+	assert.equal(pitButtons(sampler.sample(), foot, false, false), BUTTON.bedOne | BUTTON.aim);
+	sampler.dispose();
 });
 
 test('driving preserves full lock and throttle together, then returns to a unit walking vector', () => {

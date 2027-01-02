@@ -1,10 +1,14 @@
 //! Abstract game slots in Drowned Works order. Slots never encode wardrobe IDs.
 
-pub const SLOTS: [&str; 9] = [
+pub const SLOTS: [&str; 10] = [
     "fists", "sword", "pistol", "rifle", "assault", "shotgun", "spatula", "hammer", "laser",
+    "launcher",
 ];
 /// The beam carbine. It heats instead of emptying, so it carries no rounds.
 pub const LASER: u8 = 8;
+/// The rocket launcher. What its round meets sets off the warhead, and that is
+/// what does the harm (`rooms`' zone/blast.rs).
+pub const LAUNCHER: u8 = 9;
 
 /// What the room and the client must agree on, one row per firearm: slot,
 /// milliseconds between rounds, pellets, damage near and far, falloff start
@@ -17,10 +21,10 @@ pub const LASER: u8 = 8;
 /// After the firearms, rows headed 100 and up are the attachments
 /// (`Attachment`): the same table, read here and by
 /// `client/src/mobpit/arms/attachments.ts`.
-const BALLISTICS: [[i32; 17]; 11] =
+const BALLISTICS: [[i32; 17]; 12] =
     include!("../../../../../client/src/mobpit/arms/ballistics.json");
 /// How many of the table's rows are firearms; the rest are attachments.
-const FIREARMS: usize = 5;
+const FIREARMS: usize = 6;
 
 /// Where a round landed on an upright body.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -88,11 +92,7 @@ impl Ballistics {
             put_away_ms: r[14] as u64,
             speed: r[15] as f32,
             penetration: r[16] as f32,
-            magazine: if (2..=5).contains(&slot) {
-                CAP[usize::from(slot) - 2]
-            } else {
-                0
-            },
+            magazine: store(slot).map_or(0, |i| MAGAZINES[i]),
         })
     }
     /// The firearm in `slot` with the parts `parts` names fitted: None when the
@@ -203,10 +203,19 @@ pub fn fitted(slot: u8, parts: u8) -> Option<[Option<Attachment>; PLACES as usiz
     (out.iter().flatten().count() <= MOST_PARTS).then_some(out)
 }
 
-const CAP: [u8; 4] = [12, 8, 30, 6];
-pub const STOCK: [u8; 4] = [48, 32, 90, 24];
-/// Each calibre's own magazine (pistol, rifle, carbine, shotgun), before any part.
-pub const MAGAZINES: [u8; 4] = CAP;
+/// What is carried for each calibre (pistol, rifle, carbine, shotgun, rocket)
+/// besides its magazine, and that magazine before any part.
+pub const STOCK: [u8; 5] = [48, 32, 90, 24, 19];
+pub const MAGAZINES: [u8; 5] = [12, 8, 30, 6, 1];
+
+/// Where a firearm's rounds are in those: None for one that carries none.
+pub fn store(slot: u8) -> Option<usize> {
+    match slot {
+        2..=5 => Some(usize::from(slot) - 2),
+        LAUNCHER => Some(4),
+        _ => None,
+    }
+}
 
 #[cfg(test)]
 mod arms {
@@ -217,7 +226,7 @@ mod arms {
         for slot in 0..SLOTS.len() as u8 {
             assert_eq!(
                 Ballistics::of(slot).is_some(),
-                matches!(slot, 2..=5 | LASER),
+                matches!(slot, 2..=5 | LASER | LAUNCHER),
                 "slot {slot}"
             );
         }
@@ -300,7 +309,7 @@ mod arms {
         };
         assert_eq!(Attachment::all().count(), 6);
         for a in Attachment::all() {
-            for slot in (0..9).filter(|&s| a.fits(s)) {
+            for slot in (0..SLOTS.len() as u8).filter(|&s| a.fits(s)) {
                 let (mut gives, mut costs) = (0, 0);
                 for col in [3, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16] {
                     let v = a.row[col];
@@ -332,6 +341,7 @@ mod arms {
             }
         }
         // The lance takes nothing: a beam has no muzzle, magazine, rail or grip of its own.
-        assert!(Attachment::all().all(|a| !a.fits(LASER)));
+        // Neither does the launcher.
+        assert!(Attachment::all().all(|a| !a.fits(LASER) && !a.fits(LAUNCHER)));
     }
 }

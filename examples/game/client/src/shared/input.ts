@@ -12,11 +12,11 @@
 export type Sample = Readonly<{
 	x: number;
 	y: number;
-	/** Primary action (attack, fire …): Space / gamepad X (PS: Square) or RB. */
+	/** Primary action (attack, fire …): Space / gamepad X (PS: Square), and RB outside on-foot melee. */
 	action: boolean;
 	/** Guard with Shift or LT in melee mode. Other games keep Shift as primary. */
 	guard: boolean;
-	/** Secondary action (dash): E / F / gamepad B (PS: Circle) or LB. */
+	/** Secondary action (dash): E / F / gamepad B (PS: Circle) or a bumper. */
 	alt: boolean;
 	/** Jump: Q / gamepad A (PS: Cross). */
 	jump: boolean;
@@ -24,6 +24,8 @@ export type Sample = Readonly<{
 	fire: boolean;
 	/** Interact on the standard gamepad's Y / Triangle button. */
 	interact: boolean;
+	/** Run (melee bindings): W tapped twice and held, or a click of the left stick. */
+	sprint: boolean;
 	/** Gamepad buttons pressed while commands waited (see `keep`). */
 	kept: ReadonlySet<number>;
 }>;
@@ -37,6 +39,22 @@ const GUARD = ['ShiftLeft', 'ShiftRight'];
 const ALT = ['KeyE', 'KeyF'];
 const JUMP = ['KeyQ'];
 const DEADZONE = 0.15;
+/** How soon after the first tap the second one makes a run (ms). */
+const DOUBLE_TAP = 300;
+
+/** A click of the left stick runs until the stick is back in the middle, or until
+ * the next click. */
+export class StickRun {
+	#down = false;
+	on = false;
+
+	step(down: boolean, tilt: number): boolean {
+		if (down && !this.#down) this.on = !this.on;
+		if (tilt <= DEADZONE) this.on = false;
+		this.#down = down;
+		return this.on;
+	}
+}
 
 export class InputSampler {
 	readonly #down = new Set<string>();
@@ -45,6 +63,9 @@ export class InputSampler {
 	readonly #melee: boolean;
 	#blurred = false;
 	#usingPad = false;
+	readonly #run = new StickRun();
+	/** The last press of a key that leads forward, and whether it was the second one. */
+	#forward = { code: '', at: -Infinity, twice: false };
 	readonly #dispose: () => void;
 
 	readonly #blocked?: () => boolean;
@@ -63,6 +84,10 @@ export class InputSampler {
 			if (e.repeat) return;
 			this.#usingPad = false;
 			this.#down.add(e.code);
+			if (UP.includes(e.code)) {
+				const { code, at, twice } = this.#forward;
+				this.#forward = { code: e.code, at: e.timeStamp, twice: !twice && code === e.code && e.timeStamp - at < DOUBLE_TAP };
+			}
 			// Remember presses shorter than a command frame, including the
 			// direction of a quick dodge. Never replay them after a pause.
 			if (this.#melee) this.#taps.add(e.code);
@@ -87,6 +112,7 @@ export class InputSampler {
 		this.#down.clear();
 		this.#taps.clear();
 		this.#kept.clear();
+		this.#forward.twice = this.#run.on = false;
 	}
 
 	/** This command frame is left out: keep what is pressed for the next one.
@@ -108,7 +134,7 @@ export class InputSampler {
 		const driving = mode === 'drive';
 		if (this.#blocked?.()) {
 			this.#clear();
-			return { x: 0, y: 0, action: false, guard: false, alt: false, jump: false, fire: false, interact: false, kept: new Set() };
+			return { x: 0, y: 0, action: false, guard: false, alt: false, jump: false, fire: false, interact: false, sprint: false, kept: new Set() };
 		}
 		let x = (this.#any(RIGHT) ? 1 : 0) - (this.#any(LEFT) ? 1 : 0);
 		let y = (this.#any(UP) ? 1 : 0) - (this.#any(DOWN) ? 1 : 0);
@@ -122,6 +148,7 @@ export class InputSampler {
 		this.#kept = new Set();
 		let fire = false;
 		let interact = false;
+		let sprint = this.#forward.twice && this.#down.has(this.#forward.code);
 		const pad = this.#blurred ? undefined : firstGamepad();
 		if (pad?.mapping !== 'standard') this.#usingPad = false;
 		if (pad !== undefined) {
@@ -130,7 +157,8 @@ export class InputSampler {
 			const standard = pad.mapping === 'standard';
 			const throttle = pad.buttons[7]?.value ?? 0;
 			const brake = pad.buttons[6]?.value ?? 0;
-			const stick = Math.hypot(gx, gy) > DEADZONE;
+			const tilt = Math.hypot(gx, gy);
+			const stick = tilt > DEADZONE;
 			const pressed = (i: number) => pad.buttons[i]?.pressed === true || kept.has(i);
 			interact = standard && pressed(3);
 			if (standard && (stick || interact || pressed(2) || pressed(1) ||
@@ -149,18 +177,20 @@ export class InputSampler {
 			}
 			// Standard mapping (Xbox and PlayStation alike): 0 A/Cross, 1 B/Circle,
 			// 2 X/Square, 3 Y/Triangle, 4 LB, 5 RB.
-			action ||= pressed(2) || pressed(5);
-			alt ||= pressed(1) || pressed(4);
+			action ||= pressed(2) || ((!this.#melee || driving) && pressed(5));
+			// On foot LB opens the weapon wheel. Vehicles keep their handbrake.
+			alt ||= pressed(1) || (this.#melee && !driving ? pressed(5) && !pressed(4) : pressed(4));
 			jump ||= pressed(0);
 			guard ||= !driving && this.#melee && standard && (brake > 0.5 || kept.has(6));
 			fire = !driving && (throttle > 0.5 || kept.has(7));
+			if (standard && this.#run.step(pressed(10), tilt)) sprint = true;
 		}
 		const length = Math.hypot(x, y);
 		if (!driving && length > 1) {
 			x /= length;
 			y /= length;
 		}
-		return { x, y, action, guard, alt, jump, fire, interact, kept };
+		return { x, y, action, guard, alt, jump, fire, interact, sprint: sprint && this.#melee && !driving, kept };
 	}
 
 	dispose(): void {

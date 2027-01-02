@@ -279,6 +279,7 @@ mod tests {
         );
         assert!(!frame.ready() && frame.companion().is_none() && frame.fitting().is_none());
         assert!(frame.firearm().is_none() && frame.sowing().is_none() && !frame.guard());
+        assert!(frame.order().is_none() && !frame.sprint());
         for other in [
             PitInput { mx: 8, ..frame },
             PitInput { shot: UP, ..frame },
@@ -297,6 +298,7 @@ mod tests {
             },
         ] {
             assert_eq!(other.fight(), None);
+            assert!(other.order().is_none() && !other.sprint());
             assert_eq!((other.controls().buttons, other.controls().mx), (0, 0));
         }
         for extra in [

@@ -380,6 +380,8 @@ pub struct PitView {
     /// How many parts of the room's building are told ([`RuinView`]). Who comes
     /// late gets them over some patches.
     pub ruin: u16,
+    /// How many parts there are of what players built ([`CampView`]).
+    pub built: u16,
     /// Two bits of damage per addressable city member.
     pub city_damage: Vec<u8>,
     /// Compact curb inventory. An occupied vehicle rides in its player's row.
@@ -410,6 +412,15 @@ pub struct RuinView {
     /// One of what `masonry::wire::pack_damage` makes. Put together in the order of
     /// their ids they are the damage of all.
     pub damage: Vec<u8>,
+}
+
+/// Some of what players built in the room.
+#[derive(Debug, Clone, PartialEq, Replicated)]
+#[replicated(kind = "camp", id = 12, global)]
+pub struct CampView {
+    /// Some of `game_sim::mobpit::camp::Built::records`. Put together in the order of
+    /// their ids they are all of it.
+    pub records: Vec<u8>,
 }
 
 /// Stones that came out of a wall together. They move as one.
@@ -1522,6 +1533,8 @@ struct Mob {
     /// Following a player who left through a side ([`cross`]).
     follow: Option<cross::Follow>,
     way: detour::Way,
+    /// How fast a blast still carries it (m/s).
+    thrown: [f32; 2],
 }
 
 impl Mob {
@@ -1556,6 +1569,16 @@ impl Mob {
 
     fn centre(&self) -> [f32; 3] {
         [self.x, self.y, self.support.z + mob_height(self.tier) * 0.5]
+    }
+
+    /// A blast throws it, and it needs a moment to come to. A larger one goes less
+    /// far, and a boss stands.
+    fn throw(&mut self, way: [f32; 3], speed: f32) {
+        if self.state != MobState::Dead && self.tier != BOSS_TIER {
+            self.thrown = [way[0], way[1]].map(|v| v * speed / f32::from(self.tier));
+            self.state = MobState::Recover;
+            self.timer = melee::STAGGER_TICKS;
+        }
     }
 }
 
@@ -1913,6 +1936,7 @@ pub struct MobPit {
     runoff: rooms::earth::Runoff,
     /// The room's old wall, if it has one.
     ruin: Option<ruin::Ruin>,
+    camps: camp::Camps,
     buildings: Vec<city::Building>,
     city_damage: city::Damage,
     city_changed: bool,
@@ -1980,8 +2004,9 @@ fn spawn_state(player: PlayerId, ground: &Colliders, room: (i32, i32)) -> MoveSt
         (0.0, -5.5),
         (0.0, 5.5),
     ];
-    // A taxi can be waiting on the usual arrival spot. Try the other
-    // established entrances in order before falling back to that spot.
+    // A taxi can be waiting on the usual arrival spot, or somebody has built there. Try
+    // the other established entrances in order, and places further out, before falling
+    // back to that spot.
     let first = player.0 as usize % SPOTS.len();
     let at = |(x, y)| MoveState {
         x,
@@ -1995,13 +2020,18 @@ fn spawn_state(player: PlayerId, ground: &Colliders, room: (i32, i32)) -> MoveSt
         .skip(first)
         .take(SPOTS.len())
         .copied()
+        .chain((0..48).map(|i| {
+            let (s, c) = (i as f32 * std::f32::consts::TAU / 16.).sin_cos();
+            let far = 9. + 3. * (i / 16) as f32;
+            (far * c, far * s)
+        }))
         .map(at)
         .find(|s| {
             !ground.overlaps(
                 [s.x, s.y],
                 0.37,
                 [s.z + 0.08, s.z + 1.78],
-                rooms::LAYER_PARKED,
+                rooms::LAYER_PARKED | LAYER_PIECE,
             )
         });
     rooms::canonicalize(clear.unwrap_or_else(|| at(SPOTS[first])))
@@ -2347,6 +2377,9 @@ impl MobPit {
                 }
                 if input.ready() {
                     self.encounter.ask(*id);
+                }
+                if let Some(order) = input.order() {
+                    self.camps.wish(*id, order, ctx.tick());
                 }
                 let input = input.controls();
                 self.practice.request(*id, p, input);
@@ -2800,6 +2833,15 @@ impl MobPit {
                         kill.reply = Some(target.clone());
                     }
                 }
+                if let Some(principal) = ctx.verified_principal(player) {
+                    let now = Killer::Next {
+                        principal,
+                        source: target.clone(),
+                        name: p.name.clone(),
+                        companion: p.companion_credit(),
+                    };
+                    self.ordnance.leave(player, &now);
+                }
                 // Mobs chasing it may follow it across, but not to another map.
                 let step = (to.0 - rx, to.1 - ry);
                 if cross::home_side(step) != 0 {
@@ -3159,6 +3201,7 @@ impl MobPit {
                         m.hp = max_hp;
                         (m.x, m.y) = m.home;
                         m.contact = None;
+                        m.thrown = [0.; 2];
                         m.support.z = floor_at(self.movement.ground(), m.x, m.y);
                         m.state = MobState::Idle;
                     }
@@ -3275,13 +3318,19 @@ impl MobPit {
                 }
                 _ => None,
             };
+            let thrown = self.mobs[i].thrown;
+            let goal = goal.filter(|_| thrown == [0.; 2]);
             let goal = goal.map(|(place, steps)| detour::Goal {
                 place,
                 steps,
                 stride,
                 tick,
             });
-            self.mobs[i].tread(&self.movement, from, goal);
+            let m = &mut self.mobs[i];
+            m.x += thrown[0] * dt;
+            m.y += thrown[1] * dt;
+            m.thrown = thrown.map(|v| if v.abs() < 0.3 { 0. } else { v * 0.85 });
+            m.tread(&self.movement, from, goal);
             // Mobs stay in their room (open sides have no wall to stop them).
             self.mobs[i].settle_horizontal(ctx.colliders(), radius);
         }
@@ -3481,6 +3530,7 @@ impl MobPit {
 
 mod arms;
 mod blast;
+mod camp;
 mod companion;
 mod progress;
 mod training;
@@ -3524,6 +3574,7 @@ impl Zone for MobPit {
             FirePatchView,
             LooseView,
             RuinView,
+            CampView,
             encounter::LootView,
             seating::RiderView,
             HandsView,
@@ -3575,6 +3626,9 @@ impl Zone for MobPit {
         for (id, part) in self.ruin.iter().flat_map(ruin::Ruin::parts) {
             out.add(id, &part);
         }
+        for (id, part) in self.ruin.iter().flat_map(ruin::Ruin::camps) {
+            out.add(id, &part);
+        }
         for (id, stone) in self.ruin.iter().flat_map(ruin::Ruin::views) {
             out.add(id, &stone);
         }
@@ -3623,6 +3677,7 @@ impl Zone for MobPit {
                     away: None,
                     follow: None,
                     way: Default::default(),
+                    thrown: [0.; 2],
                 };
                 mob.refresh_support(&landscape, movement.ground());
                 mob
@@ -3634,6 +3689,7 @@ impl Zone for MobPit {
             room,
             fleet: (room.room == flight::ROOM).then(airfield::Fleet::default),
             ruin: (movement.ruin()).map(|plan| ruin::Ruin::new(plan, movement.walls())),
+            camps: camp::Camps::default(),
             buildings: city::buildings(context.seed, (context.x, context.y)),
             city_damage: city::Damage::default(),
             city_changed: false,
@@ -3987,6 +4043,7 @@ impl Zone for MobPit {
         self.resolve_swings(ctx, swings);
         self.step_fights(ctx);
         self.step_companions(ctx);
+        self.step_camps(ctx);
         self.advance_ruin(ctx);
         self.step_encounter(ctx);
         self.step_mobs(ctx);
@@ -4404,6 +4461,9 @@ impl Zone for MobPit {
         self.city_damage = city::Damage::read(&snapshot.city_damage);
         self.movement.restore_parking(&snapshot.parking);
         self.city_changed = !self.buildings.is_empty() || !snapshot.parking.is_empty();
+        if snapshot.ruin.as_ref().is_some_and(|r| !r.built.is_empty()) {
+            self.ground_for_camps();
+        }
         if let (Some(ruin), Some(saved)) = (&mut self.ruin, snapshot.ruin) {
             ruin.restore(saved);
             self.walls_told = std::array::from_fn(|side| ruin.wall(0, side).0);
@@ -4568,6 +4628,7 @@ impl Project<PitView> for MobPit {
                 street: self.street.packet(),
                 cabins: seating::cabins(&self.players),
                 ruin: clamp16(self.ruin.iter().flat_map(ruin::Ruin::parts).count()),
+                built: clamp16(self.ruin.iter().flat_map(ruin::Ruin::camps).count()),
                 airborne: self.landscape.airborne(),
                 workshop: self.landscape.forge.encode(),
                 pending: clamp16(self.pending.len()),
@@ -4609,12 +4670,8 @@ pub struct PitStats {
 }
 
 impl MobPit {
-    /// Stones and beams fall, on whoever stands there.
-    fn advance_ruin(&mut self, ctx: &mut Ctx<'_, Self>) {
-        let Some(ruin) = &mut self.ruin else {
-            self.settle_ruin(ctx);
-            return;
-        };
+    /// Everybody who stands in the room.
+    fn bodies(&self) -> Vec<ruin::Body> {
         let players = self.players.iter();
         let players = players.filter(|(_, p)| p.dead_until.is_none() && !p.leaving);
         let players = players.map(|(&id, p)| ruin::Body {
@@ -4631,7 +4688,19 @@ impl MobPit {
             radius: tier_stats(m.tier).3,
             height: mob_height(m.tier),
         });
-        let bodies: Vec<_> = players.chain(mobs).collect();
+        players.chain(mobs).collect()
+    }
+
+    /// Stones and beams fall, on whoever stands there.
+    fn advance_ruin(&mut self, ctx: &mut Ctx<'_, Self>) {
+        let bodies = match &self.ruin {
+            Some(_) => self.bodies(),
+            None => Vec::new(),
+        };
+        let Some(ruin) = &mut self.ruin else {
+            self.settle_ruin(ctx);
+            return;
+        };
         for fall in ruin.advance(self.movement.ground(), &bodies) {
             match fall.on {
                 ruin::Who::Player(id) => {

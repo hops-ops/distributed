@@ -69,15 +69,18 @@ import { FieldPad } from './field-pad.ts';
 import { chargeButtons, chargeFireTime, keyboardCharge, padCharge, type Charge } from './charges.ts';
 import { greeting, petCoat, petKind } from './companion-input.ts';
 import { encounterHud } from './encounter-hud.ts';
-import { combatIndicator, pitButtons } from './combat.ts';
+import { combatIndicator, pitButtons, SPRINT } from './combat.ts';
 import { exploreIdle, idleFightKey, settled, startupIdleKey, streetIdleBacklog, waitsForRoom } from './idle-input.ts';
 import { expedition } from './expedition.ts';
 import { earthUpdates, type EarthView } from './earth.ts';
 import { pieces, type PiecesView } from './pieces.ts';
+import { buildMode, type BuildView } from './build.ts';
 import { habitatHud, type HabitatRenderer } from './habitats.ts';
-import { destination, trainingZone } from './arms/yard-site.ts';
+import { destination, returningFromPractice, trainingZone } from './arms/yard-site.ts';
 import { burstHold, type Particle } from './arms/feedback.ts';
 import { fieldArms } from './arms/field-arms.ts';
+import { isCharge } from './arms/rack.ts';
+import { weaponWheel } from './arms/wheel.ts';
 import { weaponState } from './arms/command.ts';
 import { HabitatSound } from './habitat-sound.ts';
 import { launchParameters, sceneLinks } from './launch.ts';
@@ -110,7 +113,7 @@ const STICK_YAW = 2.6;
 const STICK_PITCH = 1.6;
 const CLICK_SLOP_PX = 5;
 
-type PitView = FightRenderer & HabitatRenderer & PiecesView & EarthView & FaunaView & InstrumentedView & {
+type PitView = FightRenderer & HabitatRenderer & PiecesView & BuildView & EarthView & FaunaView & InstrumentedView & {
 	setGeometryBudget(tier: number): void;
 	setLightBudget(count: number): void;
 	setLightMode(mode: number): void;
@@ -828,7 +831,7 @@ function start({ view: initial, glue, loadAvatars, terrain, mount, soil, initial
 
 	const hud = new Hud({
 		title: habitats ? 'Mob Pit · Habitats' : 'Mob Pit · WebGPU',
-		hint: host || airfield ? undefined : 'WASD move · F use, ride, or leave when stopped · Shift + F pull someone out · Driving W/S accelerate or brake and reverse, A/D steer, Space brake, E handbrake · 1–5 draw firearm, H holster, L loadout, I controls · Hold Space for three strikes · Hold Shift to guard or press just before impact to parry · E + direction to dodge · R / click laser (bounces off walls, ramps and floors) · Z blast the ground ahead · Shift + Z demolish · Shift + X dig a tunnel · Q jump · V first person · C lag compensation · N wake rooms in reach · 9 choose a pet, 7 cycle, 8 ability, 0 close camera · O debug overlay · P prediction · G server ghost. On a controller use left stick to move, right stick to look, X / RB to strike, LT to guard, RT to fire, L3 to blast, LT + L3 to tunnel, B / LB to dodge, A to jump, R3 for first person and View for lag compensation. With weapons holstered, Menu opens Pets. D-pad left/right cycle pets, up uses the ability and down toggles the close camera. Y boards or leaves a ride. LT + Y pulls someone out. Steer with the left stick, drive with RT, brake or reverse with LT, and pull the handbrake with B.',
+		hint: host || airfield ? undefined : 'WASD move, W twice and hold to sprint · F use, ride, or leave when stopped · Shift + F pull someone out · Driving W/S accelerate or brake and reverse, A/D steer, Space brake, E handbrake · 1–5 draw firearm, hold Tab for all weapons and charges, H holster, L loadout, I controls · Hold Space for three strikes · Hold Shift to guard or press just before impact to parry · E + direction to dodge · R / click laser (bounces off walls, ramps and floors) · Z blast the ground ahead · Shift + Z demolish · Shift + X dig a tunnel · Q jump · V first person · C lag compensation · N wake rooms in reach · 9 choose a pet, 7 cycle, 8 ability, 0 close camera · O debug overlay · P prediction · G server ghost. On a controller use left stick to move, right stick to look, X to strike, LT to guard, RT to fire, hold LB for weapons and charges, L3 to sprint, B / RB to dodge, A to jump, R3 for first person and View for lag compensation. With weapons holstered, Menu opens Pets. D-pad left/right cycle pets, up uses the ability and down toggles the close camera. Y boards or leaves a ride. LT + Y pulls someone out. Steer with the left stick, drive with RT, brake or reverse with LT, and pull the handbrake with B.',
 		client,
 		...hudOptions
 	});
@@ -1089,6 +1092,7 @@ function start({ view: initial, glue, loadAvatars, terrain, mount, soil, initial
 	const sword = catalog.slots.find(field => field.key === 'sword')!;
 	const baseLayer = catalog.slots.find(field => field.key === 'base')!;
 	let fights: ReturnType<typeof streetFights> | undefined;
+	const returning = returningFromPractice();
 	const character = wardrobe({
 		pit, signal, catalog,
 		preview: async canvas => {
@@ -1097,9 +1101,9 @@ function start({ view: initial, glue, loadAvatars, terrain, mount, soil, initial
 			return view.fittingRoom(canvas, reduceMotion.matches);
 		},
 		blocked: () => !!fights?.busy() || !!remounting || !!waitingForAvatars || !!host?.paused() || (airfield && !!(Number((client.predicted() ?? pit.me()?.fields)?.motor) & 15)),
-		// Named demo links go straight to play. Account creation and the
-		// normal standalone entry offer a first-time creator.
-		start: params.get('creator') === '1' ? 'open' : airfield || training || (!host && (params.has('name') || !!fightStart)) ? 'play' : 'create'
+		// Named demo links and a trip back from practice go straight to play. Account
+		// creation and the normal standalone entry offer a first-time creator.
+		start: params.get('creator') === '1' ? 'open' : airfield || training || returning || (!host && (params.has('name') || !!fightStart)) ? 'play' : 'create'
 	});
 	const menuOpen = () => !!remounting || !!waitingForAvatars || !!host?.paused() || character.open();
 	const paused = menuOpen;
@@ -1161,7 +1165,7 @@ function start({ view: initial, glue, loadAvatars, terrain, mount, soil, initial
 		defending: () => !!fights?.defending(),
 		fighting: () => !!fights?.busy(),
 		pit, canvas, signal, params: airfield ? new URLSearchParams() : params,
-		practice: training,
+		drawn: training || returning,
 		debris(zone, at, strength) {
 			// The arms clock reaches the fuse after ground.draw has applied
 			// this tick's cuts. Reuse the exposed surface without playing a
@@ -1172,14 +1176,31 @@ function start({ view: initial, glue, loadAvatars, terrain, mount, soil, initial
 		travel: !airfield && (!host || !!host.training), view: () => view, effect, playersReady,
 		sound,
 		audio: field?.audio, paused: (): boolean => airfield || riding || paused() || !!living?.browsing() || companions.open(),
+		choosing: () => wheel.open,
 		reduced: () => reduceMotion.matches
 	});
+	/** The charge in hand. */
+	let held: Charge | undefined;
+	const wheel = weaponWheel({
+		canvas, signal, sectors: arms.sectors, tab: () => !arms.scores,
+		tapTab: () => fights?.needsInput() ? fights.focusFromKeys : undefined,
+		hand: () => arms.hand ?? held ?? 'hands',
+		blocked: () => !!fights?.busy() || airfield || riding || paused() || arms.pending || companions.open() || character.open() || !!chargeBlocked(),
+		take(id) {
+			build.stop();
+			arms.take(id);
+			held = isCharge(id) ? id : undefined;
+		}
+	});
+	const build = buildMode(canvas, signal, () => !!fights?.busy() || airfield || riding || paused() || arms.active || arms.pending || arms.modal ||
+		!!living?.browsing() || companions.open());
 	if (habitats) fights = streetFights({
 		pit, signal,
 		sound, pulse: arms.pulse, view: () => view, onPress: immediateInput,
 		shake: amount => { if (!reduceMotion.matches) trauma.add(amount); },
-		blocked: () => menuOpen() || arms.active || arms.pending || arms.modal || riding || !!living?.browsing() ||
-			companions.open() || !!field?.controlsOpen() || !!document.querySelector('.pit-rooms.chart-open')
+		blocked: () => menuOpen() || wheel.open || build.active() || held !== undefined || arms.active || arms.pending ||
+			arms.modal || riding || !!living?.browsing() || companions.open() || !!field?.controlsOpen() ||
+			!!document.querySelector('.pit-rooms.chart-open')
 	});
 	const sampler = new InputSampler(window, () => paused() || arms.modal || !!living?.browsing() || companions.open() || fieldPad.consumed, 'melee');
 	activeSampler = sampler;
@@ -1198,13 +1219,15 @@ function start({ view: initial, glue, loadAvatars, terrain, mount, soil, initial
 	// between two presses. Both clocks share the same edge detector.
 	const readFieldPad = () => {
 		const pad = activeGamepad();
-		fights?.pad(pad, document.hidden || !document.hasFocus());
-		const blocked = airfield || arms.active || arms.pending || arms.modal || !!fights?.busy() || paused() || !!living?.browsing() ||
+		wheel.update();
+		if (arms.active || build.active()) held = undefined;
+		fights?.pad(pad, wheel.quiet || document.hidden || !document.hasFocus());
+		const blocked = airfield || wheel.open || !!fights?.busy() || arms.active || arms.pending || arms.modal || paused() || !!living?.browsing() ||
 			document.hidden || !document.hasFocus();
 		const action = fieldPad.read(pad, blocked, companions.open());
 		const charge = padCharge(action, pad);
 		if (charge) chargeQueued = charge;
-		else if (action !== 'blast' && (action || pad?.mapping !== 'standard' || arms.active)) companions.onPad(action);
+		else if (action || pad?.mapping !== 'standard' || arms.active) companions.onPad(action);
 	};
 	let fireQueued = false;
 	let lastFireAt = 0;
@@ -1214,6 +1237,7 @@ function start({ view: initial, glue, loadAvatars, terrain, mount, soil, initial
 			if (arms.active || arms.pending || paused() || companions.open() || event.repeat || event.ctrlKey || event.metaKey || event.altKey ||
 				event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement ||
 				(event.target instanceof HTMLElement && event.target.isContentEditable)) return;
+			if (build.active()) return;
 			if (event.code === 'KeyR') fireQueued = true;
 			const charge = keyboardCharge(event);
 			if (charge && !chargeBlocked()) chargeQueued = charge;
@@ -1278,7 +1302,7 @@ function start({ view: initial, glue, loadAvatars, terrain, mount, soil, initial
 		// expedition HUD can still be showing a passenger's last frame.
 		const travel = use && !body.drive && (use.interact || sample.interact)
 			? { ...use, occupied: !!view.streetPose()[18] } : use;
-		if (sample.fire && !sample.interact) fireQueued = true;
+		if (sample.fire && !sample.interact && !wheel.quiet) fireQueued = true;
 		// Drivers send steering and pedal axes in chassis space. Rotating
 		// the camera to check a cross street must leave the tyres alone.
 		const move = body.drive ? sample : cameraRelative(sample, fights?.movement(body) ?? { x: view.forwardX(), y: view.forwardY() });
@@ -1330,7 +1354,9 @@ function start({ view: initial, glue, loadAvatars, terrain, mount, soil, initial
 		}
 		// Fittings, arena readiness and companion orders each own one input frame.
 		const explore = !!field?.exploring();
-		const exclusive = fitting ?? (arena.takeReady() ? readyFrame(explore) : companions.take(explore));
+		const exclusive = fitting ?? (arena.takeReady() ? readyFrame(explore) : companions.take(explore)) ?? build.take(fireQueued, explore);
+		// What would strike builds.
+		if (build.active()) chargeQueued = fireQueued = false;
 		if (exclusive !== undefined) {
 			chargeQueued = fireQueued = false;
 			pit.noteArrivalInput(client.sendInput(exclusive));
@@ -1344,15 +1370,17 @@ function start({ view: initial, glue, loadAvatars, terrain, mount, soil, initial
 		}
 		if (body.drive || sample.interact || travel?.interact || paused() || travel?.sowing || living?.browsing() || companions.open()) chargeQueued = fireQueued = false;
 		const ready = now - lastFireAt >= (PIT_RULES.fireCooldown * 1000) / 30;
-		if (chargeQueued && chargeBlocked()) chargeQueued = false;
+		if (fireQueued && held) chargeQueued ||= held;
+		if (chargeQueued && chargeBlocked()) chargeQueued = fireQueued = false;
 		if (chargeQueued && ready) {
 			input = { ...input, buttons: chargeButtons(input.buttons, chargeQueued, view.view() === 'first') };
 			lastFireAt = chargeFireTime(now, chargeQueued);
+			wheel.spent();
 		} else if (fireQueued && ready) {
 			// AIM also determines eye vs hip origin for simultaneous shots.
 			const shot = pit.aimShot(input.yaw, input.pitch, compensated, (input.buttons & BUTTON.aim) !== 0);
 			if (shot !== undefined) {
-				input = { ...input, ...shot.input, buttons: input.buttons | shot.input.buttons };
+				input = { ...input, ...shot.input, buttons: (input.buttons & ~SPRINT) | shot.input.buttons };
 				lastFireAt = now;
 				marker(shot.record);
 			}
@@ -1599,7 +1627,7 @@ function start({ view: initial, glue, loadAvatars, terrain, mount, soil, initial
 		last = now;
 		arms.pad(dt);
 		const stick = rightStick();
-		if (!arms.active && !character.open() && !fights?.cycling() && (stick.x !== 0 || stick.y !== 0)) {
+		if (!arms.active && !wheel.open && !character.open() && !fights?.cycling() && (stick.x !== 0 || stick.y !== 0)) {
 			if (view.view() === 'first') {
 				view.look((stick.x * STICK_YAW * dt) / LOOK_PX.first, (-stick.y * STICK_PITCH * dt) / LOOK_PX.first);
 			} else {
@@ -1965,6 +1993,7 @@ function start({ view: initial, glue, loadAvatars, terrain, mount, soil, initial
 		if (me) fights?.playSounds(arms.placed);
 		living?.refresh(view, rendered, me, now, sampler.usingPad);
 		stones.refresh(view, rendered, now, here, seed);
+		build.refresh(view);
 		arena.update(stats, me?.dead ?? false);
 		// The arena in the world: its rune, the announced wave's portals and
 		// what its waves left on the floor.
@@ -2020,7 +2049,7 @@ function start({ view: initial, glue, loadAvatars, terrain, mount, soil, initial
 				// Grenades and smoke get fresh positions every frame. Drop
 				// the old sample as soon as the track ends, even if its safety
 				// timeout would leave a shell visible inside the fireball.
-				const sampled = value.look?.kind === 'canister' || value.look?.kind === 'cloud';
+				const sampled = ['canister', 'cloud', 'rocket', 'trail'].includes(value.look?.kind ?? '');
 				if (now >= value.until || (sampled && value.born < renderStart)) effects.delete(key);
 			}
 			view.effects(

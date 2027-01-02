@@ -8,7 +8,7 @@ import type { HabitatSound, SoundCue } from '../habitat-sound.ts';
 import { armsSettings } from './arms-settings.ts';
 import { codeAt, fitted } from './attachments.ts';
 import { ArmsPerf } from './perf.ts';
-import { armed, enlist, DEG, grenadeWord, height, inventory, ORDER, wrap } from './command.ts';
+import { armed, enlist, DEG, grenadeWord, height, inventory, wrap } from './command.ts';
 import { controls } from './controls.ts';
 import { direction, feedback, scene, type Effect } from './feedback.ts';
 import { Emphasis } from './emphasis.ts';
@@ -18,7 +18,9 @@ import { ease, flourishPose, PULLED, smooth, wallTarget } from './hands.ts';
 import { createHud } from './hud.ts';
 import { leanFit, leanToward, leanWanted, LEAN_REACH } from './lean.ts';
 import { load, save, matchKit, type Kit } from './loadout.ts';
-import { gun, isGun, loadoutAt, type GunId } from './loadouts.ts';
+import { gun, GUN_IDS, isGun, loadoutAt, type GunId } from './loadouts.ts';
+import { rack, charge, HANDS, isCharge, type Item, type Sector } from './rack.ts';
+import type { Carried } from './shapes.ts';
 import { focalRatio, verticalFov, zoomedFov } from './look.ts';
 import { CloseStrike } from './close.ts';
 import { MOVES, slideStick } from './moves.ts';
@@ -31,7 +33,7 @@ import { grenade, KIND_NAMES, SMOKE, type Kind } from './thrown.ts';
 import { kickStrength, ViewMotion } from './view-motion.ts';
 import { training } from './training.ts';
 import { Harbour } from './harbour.ts';
-import { destination, returningFromPractice, visit } from './yard-site.ts';
+import { destination, visit } from './yard-site.ts';
 import { Walkthrough, type Where } from './walkthrough.ts';
 
 type View = {
@@ -76,7 +78,7 @@ type Options = {
 	view(): View;
 	signal: AbortSignal;
 	params: URLSearchParams;
-	practice: boolean;
+	drawn: boolean;
 	sound: HabitatSound;
 	audio?: HTMLInputElement;
 	canvas: HTMLCanvasElement;
@@ -84,6 +86,8 @@ type Options = {
 	debris(zone: string, at: Vec3, strength: 0 | 1): number | void;
 	playersReady(): boolean;
 	paused(): boolean;
+	/** The weapon wheel is open. */
+	choosing(): boolean;
 	reduced(): boolean;
 };
 const STEP = 1 / 30;
@@ -163,7 +167,9 @@ export function fieldArms(o: Options) {
 		throws = 0,
 		released = -Infinity,
 		pin = 0,
-		smoke = false;
+		smoke = false,
+		// The trigger throws: a grenade was taken from the wheel.
+		throwing = false;
 	let counts = inventory((2 << 24) | (1 << 26)),
 		kind: Kind = kit.grenade;
 	let heldPin = false;
@@ -253,6 +259,7 @@ export function fieldArms(o: Options) {
 			hud.note('Match kit locked · G to swap');
 			return;
 		}
+		throwing = false;
 		if (!id) {
 			saved = view().view();
 			view().setView('first');
@@ -276,6 +283,7 @@ export function fieldArms(o: Options) {
 		emphasis.reset();
 		reset();
 		id = undefined;
+		throwing = false;
 		rumble.stop(activeGamepad());
 		if (document.pointerLockElement === canvas) document.exitPointerLock();
 		view().setFirearm('');
@@ -288,6 +296,32 @@ export function fieldArms(o: Options) {
 		play = fresh;
 		hud.show(false, busy());
 		sound.listener(0, 0, soundOn() ? volume : 0);
+	}
+	/** From the wheel. What it does not know is not carried here, and leaves the hands empty. */
+	function take(next: Carried) {
+		if (next === 'grenade' || next === 'smoke') {
+			if (!id) equip(kit.primary);
+			throwing = true;
+			smoke = next === 'smoke';
+		} else if (GUN_IDS.includes(next as GunId)) equip(next as GunId);
+		else stow();
+	}
+	/** What the wheel offers: in a match only the kit, and nothing that digs where the floor is fixed. */
+	function offer(next: Carried): Item | undefined {
+		if (next === 'hands') return HANDS;
+		if (isCharge(next)) return destination(pit.room()) === 'field' ? charge(next) : undefined;
+		if (next === 'grenade' || next === 'smoke') {
+			const left = next === 'smoke' ? counts.smoke : counts.grenades;
+			return {
+				id: next,
+				name: KIND_NAMES[next === 'smoke' ? SMOKE : kit.grenade],
+				stock: `× ${left}`,
+				use: { keys: 'Hold click', pad: 'Hold RT' }
+			};
+		}
+		if (preference && next !== kit.primary && next !== kit.sidearm) return undefined;
+		const g = gun(next);
+		return { id: next, name: g.name, stock: g.heat ? 'No limit' : `${play.ammo[next].mag} / ${play.ammo[next].reserve}` };
 	}
 	const hud = createHud(
 		{
@@ -395,6 +429,7 @@ export function fieldArms(o: Options) {
 		equip,
 		stow,
 		paused: busy,
+		choosing: o.choosing,
 		interactOnY: () => o.defending() || !!o.view().streetRide(),
 		modal: () => hud.modal,
 		current: () => id,
@@ -440,8 +475,8 @@ export function fieldArms(o: Options) {
 		{ once: true }
 	);
 	const desired = params.get('weapon');
-	const startWith = ORDER.find((k) => desired === k || desired === String(gun(k).slot));
-	if (returningFromPractice() || o.practice || startWith || params.get('fps') === '1') equip(startWith ?? kit.primary);
+	const startWith = GUN_IDS.find((k) => desired === k || desired === String(gun(k).slot));
+	if (o.drawn || startWith || params.get('fps') === '1') equip(startWith ?? kit.primary);
 	if (params.get('walkthrough') === '1') walk.start();
 
 	function step(base: PitInput, body: PlayerFields): PitInput {
@@ -503,6 +538,10 @@ export function fieldArms(o: Options) {
 		away = false;
 		const opts = options(),
 			keys = input.sample();
+		if (throwing) {
+			keys.grenade ||= keys.fire;
+			keys.fire = false;
+		}
 		const time = play.time;
 		const fwd = direction(base.yaw, base.pitch);
 		const movingNow = Math.hypot(base.mx, base.my) > 20;
@@ -937,6 +976,16 @@ export function fieldArms(o: Options) {
 		reduceFlashes,
 		pulse(heavy: boolean) {
 			rumble.play(activeGamepad(), heavy ? 'hit' : 'fire');
+		},
+		take,
+		sectors: (): Sector[] => rack(offer),
+		/** What is in hand, if anything of this is. */
+		get hand(): Carried | undefined {
+			return id && throwing ? (smoke ? 'smoke' : 'grenade') : id;
+		},
+		/** Hold Tab for the scores where there are some. */
+		get scores() {
+			return !!id && destination(pit.room()) !== 'field';
 		},
 		peer: practice.peer,
 		get pending() {

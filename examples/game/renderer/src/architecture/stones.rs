@@ -172,8 +172,13 @@ pub(crate) fn around([a, b]: Area, [p, q]: Area) -> Area {
 /// All parts of something, with those that have only mortar in them, and the area
 /// of what shows in each.
 pub(crate) fn parts(plan: &Plan) -> BTreeMap<Place, Area> {
+    parts_of(plan, &plan.seats)
+}
+
+/// The same of some of its seats.
+pub(crate) fn parts_of(plan: &Plan, seats: &[Seat]) -> BTreeMap<Place, Area> {
     let mut all = BTreeMap::new();
-    for seat in &plan.seats {
+    for seat in seats {
         let mut places = BTreeSet::from([part_of(plan, seat)]);
         if rubble(seat) {
             let [at, size] = spans(seat);

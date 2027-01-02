@@ -1,6 +1,7 @@
 //! Pooled fire effects. Use ordinary scene geometry so both the main
 //! camera and the telescopic sight see the same cloud, impacts and cover.
 use super::*;
+use distributed_game_three::wgpu;
 
 #[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -14,12 +15,16 @@ pub(super) enum Kind {
     Fragments,
     Canister,
     Bolt,
+    /// It flies along its normal.
+    Rocket,
+    /// Its smoke. The age is in seconds since the launch, `speed` in metres a second.
+    Trail,
 }
 
 #[derive(Deserialize)]
 pub(super) struct Look {
     pub kind: Kind,
-    // Clouds and fragments use seconds. All other effects run from 0 to 1.
+    // Clouds, fragments and trails use seconds. All other effects run from 0 to 1.
     #[serde(default)]
     pub(super) age: f32,
     #[serde(default)]
@@ -54,7 +59,19 @@ pub(super) struct Particles {
     pub fragments: Arc<BufferGeometry>,
     pub volume: Arc<BufferGeometry>,
     pub canister: Arc<BufferGeometry>,
+    pub rocket: Arc<BufferGeometry>,
 }
+
+/// Laid over the colour only: the alpha of an opaque piece says how it reflects
+/// (`graphics::guide_output`), and a mixed one shows up as patches of sky.
+const VEIL: wgpu::BlendState = wgpu::BlendState {
+    color: wgpu::BlendState::ALPHA_BLENDING.color,
+    alpha: wgpu::BlendComponent {
+        src_factor: wgpu::BlendFactor::Zero,
+        dst_factor: wgpu::BlendFactor::One,
+        operation: wgpu::BlendOperation::Add,
+    },
+};
 
 impl Particles {
     pub async fn new(gpu: &GpuApp) -> Result<Self, String> {
@@ -69,7 +86,12 @@ impl Particles {
             ribbon: Arc::new(ribbon()?),
             fragments: Arc::new(fragments()?),
             volume: sphere_geometry(32)?,
-            canister: Arc::new(canister()?),
+            canister: Arc::new(prop(|shape| shape.canister(false))?),
+            rocket: Arc::new(prop(|shape| {
+                // Its length along y, about its middle.
+                let turn = glam::Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2);
+                shape.rotate([0.; 3], turn, |s| s.rocket(0., -110., true));
+            })?),
         })
     }
 
@@ -79,8 +101,9 @@ impl Particles {
         p.vertex_program = Some(self.program.clone());
         p.side = Side::Double;
         p.fog = false;
-        p.transparent = kind != Kind::Canister;
+        p.transparent = !matches!(kind, Kind::Canister | Kind::Rocket);
         p.depth_write = !p.transparent;
+        p.blending = p.transparent.then_some(VEIL);
         m
     }
 
@@ -116,6 +139,9 @@ impl Particles {
             u[4] = c.colour;
             u[5] = c.colour2;
         }
+        if look.kind == Kind::Trail {
+            u[1] = [row.radius as f32, 0., 1., look.speed[0]];
+        }
         Arc::new(Material::Basic(m))
     }
 
@@ -135,7 +161,7 @@ impl Particles {
     }
 }
 
-/// Where on the whole way of a bolt one leg begins, and how much of it that is.
+/// Where on the whole way of a bolt or a trail one leg begins, and how much of it that is.
 pub(super) fn lay(bolt: &mut Arc<Material>, [begin, part]: [f64; 2]) {
     let shape = &mut Arc::make_mut(bolt).properties_mut().vertex_uniforms[1];
     (shape[1], shape[2]) = (begin as f32, part as f32);
@@ -204,11 +230,11 @@ impl Look {
     }
 }
 
-// Convert the hand prop once. Its local millimetres become metres
+// Convert a hand prop once. Its local millimetres become metres
 // under the instance scale, with the finish id in the first UV channel.
-fn canister() -> Result<BufferGeometry, String> {
+fn prop(build: impl FnOnce(&mut crate::firearms::Shape)) -> Result<BufferGeometry, String> {
     let mut shape = crate::firearms::Shape::new(0, crate::firearms::Detail::Replica);
-    shape.canister(false);
+    build(&mut shape);
     let mut xyz = Vec::with_capacity(shape.vertices.len() * 3);
     let mut uv = Vec::with_capacity(shape.vertices.len() * 2);
     for v in shape.vertices {

@@ -1,4 +1,5 @@
 import { BUTTON, PIT_RULES } from '#mobpit';
+import { SPRINT } from './combat.ts';
 import type { FieldAction } from './field-pad.ts';
 
 export type Charge = 'blast' | 'bomb' | 'bore';
@@ -12,19 +13,16 @@ export function keyboardCharge(event: KeyboardEvent): Charge | false {
 	return false;
 }
 
-/** The left stick sets off the small charge. With the left trigger held it
- * digs, and up on the D-pad sets off the demolition charge. */
+/** With the left trigger held, up on the D-pad sets off the demolition charge. */
 export function padCharge(action: FieldAction | undefined, pad: Gamepad | undefined): Charge | false {
-	const held = (pad?.buttons[6]?.value ?? 0) >= 0.5;
-	if (action === 'blast') return held ? 'bore' : 'blast';
-	return action === 'ability' && held && 'bomb';
+	return action === 'ability' && (pad?.buttons[6]?.value ?? 0) >= 0.5 && 'bomb';
 }
 
 /** Guard and dodge can set AIM too. Only the first-person crosshair
  * overrides the five-metre orbit target. A guard must never change Z
  * into a bore, or a tunnel into a demolition charge. */
 export function chargeButtons(buttons: number, charge: Charge, first: boolean) {
-	return (buttons & ~(BUTTON.bedOne | BUTTON.aim | BUTTON.noComp)) |
+	return (buttons & ~(BUTTON.bedOne | BUTTON.aim | BUTTON.noComp | SPRINT)) |
 		BUTTON.bedTwo | BUTTON.fire | (first ? BUTTON.aim : 0) |
 		(charge === 'bore' ? BUTTON.bedOne : charge === 'bomb' ? BUTTON.noComp : 0);
 }

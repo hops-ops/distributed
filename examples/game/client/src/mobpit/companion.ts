@@ -186,7 +186,7 @@ export function companionHud(parent: HTMLElement, signal: AbortSignal, blocked: 
 
 	return {
 		open: () => !list.hidden,
-		onPad(action: Exclude<FieldAction, 'blast'> | undefined) {
+		onPad(action: FieldAction | undefined) {
 			hints(!!action);
 			if (!action) return;
 			if (action === 'menu') menu(list.hidden);

@@ -16,13 +16,15 @@ struct Grain {
     fibre:vec3<f32>,
     streak:vec3<f32>,
 };
-// Paint of a board that has none and stands in the weather.
+// Paint of boards that have none: one that stands in the weather, and the sheets and
+// beams whose nails give a little.
 const GREY:i32=15;
+const DECKING:i32=16;
 // `q.x` runs along the grain. `heart` is where the middle of the trunk was, and
 // `years` how many rings there are to a metre.
 fn grain(c:Cut,q:vec3<f32>,heart:vec2<f32>,years:f32)->Grain{
     // Under paint it only shows from close by.
-    if ((c.paint>0 && c.paint<4) || (c.paint>10 && c.paint!=GREY)) && fine(c,.0065)<=0. {return Grain(.36,0.,9.,.36,0.,vec3(.5),vec3(.5));}
+    if ((c.paint>0 && c.paint<4) || (c.paint>10 && c.paint!=GREY && c.paint!=DECKING)) && fine(c,.0065)<=0. {return Grain(.36,0.,9.,.36,0.,vec3(.5),vec3(.5));}
     var g:Grain;
     let sway=grains(vec3(q.x*.55+c.tone*40.,c.tone*17.,3.),1.)-.5;
     let pith=q.yz-heart-vec2(.050,.034)*sway.xy;
@@ -279,7 +281,7 @@ fn lumber(c:Cut,kind:i32)->Finish{
     var look=Finish(wood.rgb,wood.a,vec3(0.),.72,0.);
     // All that are counted from 32 on are coats of paint.
     switch select(c.paint,1,c.paint/16==2) {
-        case 0: {
+        case 0,DECKING: {
             look.color*=1.-.85*marks(c,kind==9);
             if kind==9 && c.face==2 {
                 let nail=nails(c,.1524,.010,.0035);

@@ -47,7 +47,7 @@ impl Wall {
     }
 
     /// A place on the lattice of the house.
-    fn place(&self, a: i16, d: i16) -> [i16; 2] {
+    pub fn place(&self, a: i16, d: i16) -> [i16; 2] {
         let [x, y] = self.corner;
         match self.turn {
             0 => [x + a, y + d],
@@ -252,11 +252,12 @@ pub fn flat(front: &Wall, [lo, hi]: Sheet, z: i16, thick: i16, material: Materia
     )
 }
 
-/// The studs of a wall up to some height over each place, with what frames its
+/// The studs from one end of a wall to the other, up to some height over each place, with what frames its
 /// openings, and wool between them if they are deep enough for it. So many carry a header at
 /// each of its ends.
-fn studs(
+pub fn studs(
     wall: &Wall,
+    [from, to]: [i16; 2],
     foot: i16,
     top: impl Fn(i16) -> i16,
     more: &[i16],
@@ -264,7 +265,6 @@ fn studs(
     under: i16,
 ) -> Vec<Seat> {
     let deep = wall.deep;
-    let [from, to] = wall.studs();
     let mut out = Vec::new();
     let post = |a: i16, foot: i16, top: i16| wall.seat([a, 0, foot], [TWO, deep, top - foot], Pine);
     let wool = |full: &mut Vec<[i16; 2]>, foot: i16, top: i16| -> Vec<Seat> {
@@ -390,7 +390,15 @@ pub fn outer(house: &House, wall: &Wall, openings: &[Opening]) -> Vec<Seat> {
     let more_to_carry = house.lift() > 0 || house.is_brick(wall);
     let under = if more_to_carry { 2 } else { 1 };
     let up = |_| TOP - 2 * TWO;
-    out.extend(studs(wall, DECK + TWO, up, &more, &below, under));
+    out.extend(studs(
+        wall,
+        wall.studs(),
+        DECK + TWO,
+        up,
+        &more,
+        &below,
+        under,
+    ));
     if house.is_gabled(wall) {
         let slim = Wall {
             deep: FOUR,
@@ -402,7 +410,7 @@ pub fn outer(house: &House, wall: &Wall, openings: &[Opening]) -> Vec<Seat> {
             let top = house.under(a + TWO / 2) as i16;
             top.min(if middle { ridge_at(house) } else { top })
         };
-        out.extend(studs(&slim, TOP, up, &[], &above, 1));
+        out.extend(studs(&slim, slim.studs(), TOP, up, &[], &above, 1));
     }
     out
 }
@@ -411,7 +419,7 @@ pub fn outer(house: &House, wall: &Wall, openings: &[Opening]) -> Vec<Seat> {
 pub fn inner(wall: &Wall, openings: &[Opening]) -> Vec<Seat> {
     let mut out = plates(wall, wall.studs(), openings);
     let up = |_| TOP - 2 * TWO;
-    out.extend(studs(wall, DECK + TWO, up, &[], openings, 1));
+    out.extend(studs(wall, wall.studs(), DECK + TWO, up, &[], openings, 1));
     out
 }
 

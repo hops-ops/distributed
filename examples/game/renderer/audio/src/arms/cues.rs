@@ -142,6 +142,7 @@ impl Paint<'_> {
             4 => (0.04, 0.14, 1300., 80., 0.60, 0.75),
             5 => (0.07, 0.36, 800., 52., 1.1, 1.),
             8 => return self.lance(((kind >> 10) & 15) as f32 / 15.),
+            9 => return self.rocket(),
             _ => return,
         };
         let muted = muzzle == 1;
@@ -456,6 +457,55 @@ impl Paint<'_> {
             0.42,
         );
         self.knock(t + 0.023, 850. * pitch, 3., amp * 0.85, 0.061);
+    }
+
+    /// The charge that throws it out of the tube, then the motor on its way.
+    fn rocket(&mut self) {
+        self.mix.send = self.mix.send.max(0.44 * self.level.min(1.));
+        self.voice(
+            0.,
+            Hiss(260.),
+            2100.,
+            0.7,
+            0.78,
+            0.0003,
+            0.003,
+            0.11,
+            0.,
+            0.7,
+        );
+        self.thud(0.001, 820., 1.9, 0.27);
+        self.knock(0.003, 1240., 1.1, 0.62, 0.09);
+        self.tone(0.002, 122., 31., 0.62, 0.34);
+        self.voice(0.005, Low, 215., 1.2, 2.1, 0.009, 0.015, 0.40, 0., 0.9);
+        for side in [-0.6, 0.6] {
+            let hz = 1500. + 260. * side + self.drift(70.);
+            self.voice(
+                0.045,
+                Band,
+                hz * 1.5,
+                0.5,
+                0.4,
+                0.03,
+                0.09,
+                0.58,
+                side,
+                0.85,
+            );
+            self.voice(
+                0.06,
+                Band,
+                hz * 0.43,
+                0.8,
+                0.72,
+                0.045,
+                0.11,
+                0.66,
+                side,
+                0.95,
+            );
+        }
+        self.click(0.021, 2100., 0.1);
     }
 
     fn lance(&mut self, heat: f32) {

@@ -484,6 +484,12 @@ impl RoomChunk {
         Ok(())
     }
 
+    /// No grass where the ground is dug out or a floor is.
+    pub(super) fn mow(&mut self) {
+        let floors = self.ruin.as_ref().map_or(&[][..], |wall| &wall.floors);
+        self.grass.excavate(&self.terrain, &self.cuts, floors);
+    }
+
     fn recut(
         &mut self,
         gpu: &mut GpuApp,
@@ -524,7 +530,7 @@ impl RoomChunk {
             // City asphalt is a single slab. Split it around disturbed cells
             // on the next budgeted masonry update, retaining loose fragments.
             self.refresh |= !self.layout.city.is_empty() && self.landscape.is_some();
-            self.grass.excavate(&self.terrain, &self.cuts);
+            self.mow();
             self.till(gpu)?;
             if self.cover_cut {
                 self.pending_cover = None;

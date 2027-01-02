@@ -34,7 +34,7 @@ fn power(values: &[f32]) -> f32 {
 fn reports_have_transients_bodies_space_and_independent_timelines() {
     for rate in [44100, 48000, 96000] {
         let mut takes = Vec::new();
-        for slot in [2, 3, 4, 5, 8] {
+        for slot in [2, 3, 4, 5, 8, 9] {
             let (l, r) = run(rate, 128, slot, 0., 0., false);
             let pair = run(rate, 503, slot, 0., 0., false);
             assert!(l == pair.0 && r == pair.1);
@@ -56,7 +56,7 @@ fn reports_have_transients_bodies_space_and_independent_timelines() {
 
 #[test]
 fn reports_keep_their_level_across_output_rates() {
-    for slot in [2, 3, 4, 5, 8] {
+    for slot in [2, 3, 4, 5, 8, 9] {
         let energy = |rate| {
             let (l, r) = run(rate, 128, slot, 0., 0., false);
             power(&l) + power(&r)

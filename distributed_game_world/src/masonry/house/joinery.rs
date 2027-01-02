@@ -224,7 +224,7 @@ const FRAME: i16 = 45;
 const BAR: i16 = 20;
 const PANE: i16 = 4;
 
-fn sash(
+pub fn sash(
     wall: &Wall,
     [a, b]: [i16; 2],
     [low, high]: [i16; 2],

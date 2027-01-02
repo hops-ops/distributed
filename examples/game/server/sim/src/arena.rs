@@ -142,11 +142,13 @@ pub fn advance(s: MoveState, input: MoveInput) -> MoveState {
     advance_among(s, input, &PILLARS)
 }
 
-/// How fast velocity moves toward the stick's (m/s²): speeding up along
-/// it, stopping with the stick let go, and turning against the current
-/// velocity.
+/// The speed of a full stick (m/s), and how fast velocity moves toward the
+/// stick's (m/s²): speeding up along it, stopping with the stick let go, and
+/// turning against the current velocity.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Rates {
+    /// At full stick.
+    pub top: f32,
     /// Toward the stick's velocity.
     pub accel: f32,
     /// To a stop, no direction held.
@@ -157,6 +159,7 @@ pub struct Rates {
 
 /// The Arena's: one rate for all three.
 pub const ARENA_RATES: Rates = Rates {
+    top: MAX_SPEED,
     accel: ACCEL,
     decel: ACCEL,
     reverse: ACCEL,
@@ -211,8 +214,8 @@ pub fn advance_with(
     if s.dash > 0 {
         s.dash -= 1;
     } else {
-        let ex = dx * MAX_SPEED - s.vx;
-        let ey = dy * MAX_SPEED - s.vy;
+        let ex = dx * rates.top - s.vx;
+        let ey = dy * rates.top - s.vy;
         let e2 = ex * ex + ey * ey;
         let rate = if l2 <= 0.0001 {
             rates.decel

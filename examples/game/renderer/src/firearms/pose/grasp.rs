@@ -72,13 +72,15 @@ impl Frame {
             2 => vec3(0., -123., -54.),
             3 => vec3(0., -64., 110.),
             5 => vec3(-28., -85., 60.).lerp(vec3(-11., -31., 114.), insert),
+            // Under the cone of the rocket, which is as thick as the tube there.
+            9 => vec3(0., 37., 400.),
             _ => vec3(0., -108., 104.),
         };
         // Open the hand during the arc between grips. Roll the palm
         // around the front of a curved magazine. The sleeve follows the
         // cuff without swinging the elbow around the magazine as well.
         let arc = 4. * reach * (1. - reach);
-        let roll = if hold.vertical || shell {
+        let roll = if hold.vertical || shell || kit.slot == 9 {
             0.
         } else {
             -1.32 * reach
@@ -135,7 +137,7 @@ mod tests {
 
     #[test]
     fn glove_hinges_and_cuffs_stay_joined_and_the_bench_shows_only_hardware() {
-        for (slot, parts) in [(2, 0), (3, 0), (4, 0), (4, 16), (5, 0), (8, 0)] {
+        for (slot, parts) in [(2, 0), (3, 0), (4, 0), (4, 16), (5, 0), (8, 0), (9, 0)] {
             let idle = Frame {
                 slot,
                 parts,

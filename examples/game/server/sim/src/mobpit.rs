@@ -46,6 +46,7 @@ mod skiff;
 use drainage::BASIN;
 use skiff::boat_swept_blocked;
 pub use skiff::SkiffClearance;
+pub mod camp;
 pub mod cavern;
 pub mod portal;
 mod rubble;
@@ -60,7 +61,7 @@ use distributed_game::{game_pure, predict, FieldType, GameInput, GameRecord};
 
 use crate::arena::{self, MoveInput, MoveState};
 use crate::grid;
-use distributed_game_world::masonry::Plan;
+use distributed_game_world::masonry::{wire::PART, Plan};
 
 /// Input: the Arena's frame (`[mx, my, buttons]`) with attack, jump, fire,
 /// no-compensation and aim bits next to dash, then the aim — the yaw (the
@@ -84,7 +85,8 @@ pub struct PitInput {
     /// The exploration flag defers monster aggression until an attack.
     /// A sow request uses the high seven bits for the one-based seed
     /// and bed. Both codes must be present in the same command frame.
-    /// Bed one with the seed code zero is reserved for [`PitInput::guard`].
+    /// Bed one with the seed code zero is reserved for [`PitInput::guard`],
+    /// and seed code 16 with no bed for [`PitInput::sprint`].
     /// Bed two and no seed with FIRE requests an impact charge, and a
     /// demolition charge with NO_COMP as well.
     /// Bed two, no seed and NO_COMP alone select a stationary wardrobe frame.
@@ -178,6 +180,19 @@ impl PitInput {
         ))
     }
 
+    /// The frame with such `buttons` of which [`Self::fitting_words`] reads two words.
+    fn with_words(buttons: u16, [a, b]: [u32; 2]) -> Self {
+        Self {
+            mx: (b & 127) as i8,
+            my: (b >> 7 & 127) as i8,
+            buttons,
+            yaw: (b >> 14 & 511) as f32 / 256.,
+            pitch: (b >> 23) as f32 / 512.,
+            shot: a as u16,
+            delay_ms: (a >> 16) as u16,
+        }
+    }
+
     /// Another exclusive frame: both beds, no seed and NO_COMP alone say
     /// the player is ready, which starts an arena's run or its next wave.
     /// Like the wardrobe frame it moves nothing and shares no other action.
@@ -198,6 +213,7 @@ impl PitInput {
             || self.ready()
             || self.companion().is_some()
             || self.fight_frame()
+            || self.order().is_some()
         {
             Self {
                 buttons: self.buttons & Self::EXPLORE,
@@ -245,6 +261,18 @@ impl PitInput {
     /// encoding leaves the 16-byte input and all bed/seed pairs intact.
     pub fn guard(self) -> bool {
         self.buttons & !(Self::SEED_ONE - 1) == Self::BED_ONE
+    }
+
+    /// Run as fast as they can. No weapon has the slot zero, so its sights bit
+    /// alone says this without one. A shot, a blow or the sights end it.
+    pub fn sprint(self) -> bool {
+        match self.firearm() {
+            Some(cmd) => cmd.stance == arms::SPRINT && !cmd.ads,
+            None => {
+                self.buttons / Self::SEED_ONE == 16
+                    && self.buttons & (Self::FIRE | Self::ATTACK) == 0
+            }
+        }
     }
 
     /// Attack held.
@@ -325,10 +353,14 @@ pub const JUMPED: u8 = u8::MAX;
 /// to a stop in 0.1 s with no direction held, twice that turning against
 /// the current velocity. Half each in the air.
 pub const RATES: arena::Rates = arena::Rates {
+    top: arena::MAX_SPEED,
     accel: arena::MAX_SPEED / 0.15,
     decel: arena::MAX_SPEED / 0.1,
     reverse: 2.0 * arena::MAX_SPEED / 0.1,
 };
+
+/// A sprint at full stick (m/s). A weapon in hand slows it as it slows a walk.
+pub const SPRINT_SPEED: f32 = 7.0;
 
 /// Gravity (m/s²).
 pub const GRAVITY: f32 = 24.0;
@@ -443,6 +475,7 @@ pub struct RoomMovement {
     parking: street::Parking,
     curb: usize,
     ruin: Option<Plan>,
+    built: camp::Built,
     open: u8,
     sealed: u8,
     portal: Option<portal::Portal>,
@@ -497,6 +530,7 @@ impl RoomMovement {
             curb: 0,
             ground,
             ruin,
+            built: camp::Built::default(),
             open: layout.open | fenced,
             layout,
             original: None,
@@ -512,16 +546,30 @@ impl RoomMovement {
         }
     }
 
-    /// The old wall of this room, as it was built.
+    /// All that is built of pieces in this room, as it was before anything happened to it.
     pub fn ruin(&self) -> Option<&Plan> {
         self.ruin.as_ref()
+    }
+
+    /// What of that players built.
+    pub fn built(&self) -> &camp::Built {
+        &self.built
     }
 
     /// Take the stones of the wall as they are now.
     pub fn tell(&mut self, report: &ruin::PiecesReport) {
         // What lies around changes far more often than what stands.
         let stands = [&report.city, &report.damage];
-        if self.stood.1.as_ref().map(|s| s.each_ref()) != Some(stands) {
+        let more = if report.built.is_empty() && self.ruin.is_none() {
+            None
+        } else {
+            let plan = self.ruin.get_or_insert_with(camp::bare);
+            self.built.learn(plan, &report.built)
+        };
+        if let Some(seat) = more {
+            self.stands.truncate(seat / PART);
+        }
+        if more.is_some() || self.stood.1.as_ref().map(|s| s.each_ref()) != Some(stands) {
             self.ground.truncate(self.firm);
             self.damage = city::Damage::read(&report.city);
             if !self.layout.city.is_empty() {
@@ -1188,14 +1236,17 @@ pub fn step_among(
     let touching = s.z <= g0 + TOUCH && s.vz <= 0.0;
     let on_floor = touching && collide::walkable(n0);
     // Half the grip off the ground.
-    let rates = if touching {
-        RATES
-    } else {
-        arena::Rates {
-            accel: RATES.accel * 0.5,
-            decel: RATES.decel * 0.5,
-            reverse: RATES.reverse * 0.5,
-        }
+    let grip = if touching { 1. } else { 0.5 };
+    let afoot = matches!(s.travel & living::MODE, living::FOOT | living::ICE);
+    let rates = arena::Rates {
+        top: if input.sprint() && afoot {
+            SPRINT_SPEED
+        } else {
+            RATES.top
+        },
+        accel: RATES.accel * grip,
+        decel: RATES.decel * grip,
+        reverse: RATES.reverse * grip,
     };
     let mut next = walls(
         planar,
@@ -3122,14 +3173,18 @@ pub struct LaserHit {
     pub nz: f32,
 }
 
-/// Everything in a room that stops a ray, as far as this client knows it.
-fn among_solids<T>(context: PitRoomContext, ask: impl FnOnce(&Colliders) -> T) -> T {
+/// A room with everything in it that stops a ray, as far as this client knows it.
+fn in_aimed_room<T>(context: PitRoomContext, ask: impl FnOnce(&RoomMovement) -> T) -> T {
     AIMED_ROOM.with_borrow_mut(|slot| {
         if slot.as_ref().is_none_or(|room| room.context != context) {
             *slot = Some(RoomMovement::aimed(context));
         }
-        ask(&slot.as_ref().expect("filled above").ground)
+        ask(slot.as_ref().expect("filled above"))
     })
+}
+
+fn among_solids<T>(context: PitRoomContext, ask: impl FnOnce(&Colliders) -> T) -> T {
+    in_aimed_room(context, |room| ask(&room.ground))
 }
 
 /// [`ruin::lands`] as far as this client knows the room.
@@ -4683,6 +4738,62 @@ mod tests {
         )
         .vx;
         assert!((airborne - one / 2.0).abs() < 0.01, "{airborne} vs {one}");
+    }
+
+    #[test]
+    fn a_sprint_is_faster_on_foot_only_and_ends_with_a_shot_or_the_sights() {
+        let flat = Colliders::new();
+        let top = |input: PitInput, travel: u8| {
+            let mut s = PitState {
+                travel,
+                ..PitState::default()
+            };
+            for _ in 0..12 {
+                s = step_among(s, input, &[], &flat, 0);
+            }
+            s.vx
+        };
+        let run = |buttons| PitInput {
+            mx: 127,
+            buttons,
+            ..PitInput::default()
+        };
+        let sprint = PitInput::SEED_SIXTEEN;
+        let walk = top(run(0), living::FOOT);
+        assert!((walk - arena::MAX_SPEED).abs() < 0.01, "{walk}");
+        for buttons in [sprint, sprint | PitInput::AIM, sprint | PitInput::JUMP] {
+            let input = run(buttons);
+            assert!(input.sprint() && input.firearm().is_none());
+            assert!((top(input, living::FOOT) - SPRINT_SPEED).abs() < 0.01);
+            for mode in [living::SWIM, living::DIVE, living::BOAT] {
+                assert!(top(input, mode) <= walk, "mode {mode}");
+            }
+        }
+        for other in [
+            PitInput::FIRE,
+            PitInput::ATTACK,
+            PitInput::SEED_ONE,
+            PitInput::BED_ONE,
+            PitInput::BED_TWO,
+        ] {
+            assert!(!run(sprint | other).sprint(), "{other:#b}");
+            assert!(top(run(sprint | other), living::FOOT) <= walk);
+        }
+        // With a weapon the stance says it, and the weapon weighs.
+        let armed = |slot: u16, ads: u16, stance: u8| PitInput {
+            shot: (u16::from(stance) << 10) | (3 << 12),
+            ..run(PitInput::AIM | ((slot + ads) * PitInput::SEED_ONE))
+        };
+        for slot in [2, 3, 4, 5, 8, 9] {
+            let speed = top(armed(slot, 0, arms::SPRINT), living::FOOT);
+            assert!(
+                (6. ..=SPRINT_SPEED).contains(&speed),
+                "slot {slot}: {speed}"
+            );
+            for (ads, stance) in [(16, arms::SPRINT), (0, 0), (0, arms::CROUCH)] {
+                assert!(top(armed(slot, ads, stance), living::FOOT) < walk);
+            }
+        }
     }
 
     #[test]

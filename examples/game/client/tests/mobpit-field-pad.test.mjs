@@ -10,7 +10,7 @@ const pad = (...keys) => ({
 
 test('each field control has one action per press, including after a slide or diagonal', () => {
 	const input = new FieldPad();
-	const mappings = [[10, 'blast'], [12, 'ability'], [13, 'camera'], [14, 'previous'], [15, 'next']];
+	const mappings = [[12, 'ability'], [13, 'camera'], [14, 'previous'], [15, 'next']];
 	for (const [key, action] of mappings) {
 		assert.equal(input.read(pad(), false), undefined);
 		assert.equal(input.read(pad(key), false), action);
@@ -26,30 +26,32 @@ test('each field control has one action per press, including after a slide or di
 	}
 });
 
-test('the left trigger turns a blast into a tunnel and an ability into a demolition charge', () => {
+test('the left trigger turns an ability into a demolition charge, and the left stick sets nothing off', () => {
 	const trigger = (value) => ({ buttons: Array.from({ length: 17 }, (_, i) => ({ value: i === 6 ? value : 0 })) });
-	for (const [action, value, charge] of [['blast', 0, 'blast'], ['blast', 0.4, 'blast'], ['blast', 1, 'bore'],
-		['ability', 0, false], ['ability', 0.4, false], ['ability', 1, 'bomb'], ['camera', 1, false], [undefined, 1, false]]) {
+	for (const [action, value, charge] of [['ability', 0, false], ['ability', 0.4, false], ['ability', 1, 'bomb'],
+		['camera', 1, false], [undefined, 1, false]]) {
 		assert.equal(padCharge(action, trigger(value)), charge, `${action} at ${value}`);
 	}
-	assert.equal(padCharge('blast', undefined), 'blast');
+	const input = new FieldPad();
+	input.read(pad(), false);
+	assert.equal(input.read(pad(10), false), undefined);
 });
 
-test('holstering a weapon with Up and resuming or replacing a pad cannot trigger a charge', () => {
+test('holstering a weapon with Up and resuming or replacing a pad cannot order the pet', () => {
 	const input = new FieldPad();
-	assert.equal(input.read(pad(10), false), undefined);
+	assert.equal(input.read(pad(12), false), undefined);
 	input.read(pad(), false);
-	for (const [sample, blocked] of [[pad(10), true], [pad(12), true], [undefined, false],
-		[{ ...pad(10), connected: false }, false], [{ ...pad(10), mapping: '' }, false],
-		[{ ...pad(10), id: 'replacement' }, false], [{ ...pad(10), index: 1 }, false]]) {
+	for (const [sample, blocked] of [[pad(12), true], [undefined, false],
+		[{ ...pad(12), connected: false }, false], [{ ...pad(12), mapping: '' }, false],
+		[{ ...pad(12), id: 'replacement' }, false], [{ ...pad(12), index: 1 }, false]]) {
 		assert.equal(input.read(sample, blocked), undefined);
-		assert.equal(input.read(pad(10), false), undefined);
+		assert.equal(input.read(pad(12), false), undefined);
 		assert.equal(input.read(pad(), false), undefined);
-		assert.equal(input.read(pad(10), false), 'blast');
+		assert.equal(input.read(pad(12), false), 'ability');
 		input.read(pad(), false);
 	}
 	input.reset();
-	assert.equal(input.read(pad(10), false), undefined);
+	assert.equal(input.read(pad(12), false), undefined);
 });
 
 test('a menu press never casts, and confirming a pet does not jump on close', () => {

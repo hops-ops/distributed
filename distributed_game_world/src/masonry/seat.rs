@@ -528,6 +528,11 @@ impl Seat {
         !self.form.is_round() && self.volume() > usize::from(self.grid[self.long()])
     }
 
+    /// Whether it is a sheet of steel that was rolled into waves.
+    pub(super) fn is_tin(&self) -> bool {
+        self.material == Material::Steel && self.form != Form::Block && self.gives()
+    }
+
     /// Along which axis its grain runs.
     pub fn long(&self) -> usize {
         (0..3).max_by_key(|&k| self.size[k]).unwrap_or(0)

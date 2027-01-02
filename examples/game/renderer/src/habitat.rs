@@ -34,6 +34,15 @@ use game_sim::mobpit::{
     upland::{upland, Rock},
 };
 
+/// How far the leaves of a plant reach to each side (m).
+pub(crate) fn breadth(root: &Root) -> f32 {
+    if root.undergrowth {
+        0.28
+    } else {
+        (root.height * 0.56).clamp(0.24, 0.65)
+    }
+}
+
 /// Keep one support point per visible root for Babylon. The plant
 /// generator appends a contiguous group of vertices and triangles for
 /// each root, including every branch and any split UV vertices.

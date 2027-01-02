@@ -22,6 +22,8 @@ pub(super) struct Quarter {
     area: Area,
     /// Whether light goes through it. That is drawn apart from the rest.
     clear: bool,
+    /// Whether players built it.
+    added: bool,
     range: Range,
     /// All of it for those who are far away, and whether that has to be put
     /// together anew.
@@ -31,33 +33,67 @@ pub(super) struct Quarter {
     last: usize,
 }
 
-impl Quarter {
-    pub fn all(plan: &Plan) -> Vec<Self> {
-        let part = |group: stones::Group| Part {
-            places: group.places,
-            area: group.area,
+impl Part {
+    fn new(places: Vec<stones::Place>, area: Area) -> Self {
+        Self {
+            places,
+            area,
             range: Range::Distant,
             surface: None,
             meshes: Default::default(),
             stale: true,
             flat: None,
             old: true,
-        };
-        let quarter = |groups: Vec<_>| {
-            let parts: Vec<_> = groups.into_iter().map(part).collect();
-            Self {
-                area: parts
-                    .iter()
-                    .fold(parts[0].area, |all, p| around(all, p.area)),
-                clear: parts[0].places[0].0 == CLEAR,
-                parts,
-                range: Range::Distant,
-                whole: None,
-                stale: true,
-                last: 0,
-            }
+        }
+    }
+}
+
+impl Quarter {
+    fn of(parts: Vec<Part>, area: Area, clear: bool) -> Self {
+        Self {
+            parts,
+            area,
+            clear,
+            added: false,
+            range: Range::Distant,
+            whole: None,
+            stale: true,
+            last: 0,
+        }
+    }
+
+    pub fn all(plan: &Plan) -> Vec<Self> {
+        let quarter = |groups: Vec<stones::Group>| {
+            let clear = groups[0].places[0].0 == CLEAR;
+            let areas = groups.iter().map(|group| group.area);
+            let area = areas.reduce(around).expect("no quarter is empty");
+            let parts = groups.into_iter().map(|g| Part::new(g.places, g.area));
+            Self::of(parts.collect(), area, clear)
         };
         stones::quarters(plan).into_iter().map(quarter).collect()
+    }
+
+    /// More seats came, from the `first` one on. What shows in no part yet has one of its
+    /// own, together with all others of these.
+    pub fn grow(all: &mut Vec<Self>, plan: &Plan, first: usize) {
+        for (place, area) in stones::parts_of(plan, &plan.seats[first..]) {
+            let clear = place.0 == CLEAR;
+            let holds = |part: &Part| part.places.contains(&place);
+            let there = all.iter().position(|q| q.parts.iter().any(holds));
+            let added = || all.iter().position(|q| q.added && q.clear == clear);
+            let i = there.or_else(added).unwrap_or(all.len());
+            if i == all.len() {
+                let mut quarter = Self::of(Vec::new(), area, clear);
+                quarter.added = true;
+                all.push(quarter);
+            }
+            let quarter = &mut all[i];
+            quarter.area = around(quarter.area, area);
+            match quarter.parts.iter_mut().find(|part| holds(part)) {
+                Some(part) => part.area = around(part.area, area),
+                None => quarter.parts.push(Part::new(vec![place], area)),
+            }
+        }
     }
 
     /// Whether all of it was drawn at least once.

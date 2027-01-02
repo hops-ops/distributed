@@ -22,7 +22,7 @@ use runout::Runout;
 /// Only people off their route need a row. Their one-based slot is stable
 /// across focus changes, spectator joins, pursuit and the walk back.
 #[derive(Debug, Clone, PartialEq, Replicated)]
-#[replicated(kind = "fight", id = 12, global)]
+#[replicated(kind = "fight", id = 13, global)]
 pub struct FightView {
     pub owner: u32,
     pub rival: u16,

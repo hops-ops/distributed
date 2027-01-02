@@ -8,6 +8,7 @@ import { rangeCard } from './range.ts';
 import { inspection } from './inspection.ts';
 import { panelPad } from './panel-pad.ts';
 import type { Gunplay } from './gunplay.ts';
+import { icon } from './shapes.ts';
 import { grenade, KIND_NAMES, type Kind } from './thrown.ts';
 import type { Card } from './walkthrough.ts';
 import './hud.css';
@@ -51,17 +52,7 @@ const audition = `<button type="button" data-act="audition"><svg aria-hidden="tr
 const finishes = ['Tide', 'Dune', 'Cobalt', 'Ember', 'Lichen', 'Chalk'];
 const colours = ['#386568', '#917252', '#446391', '#a64637', '#708344', '#e6e9dd'];
 const mountName = { optic: 'Optic', muzzle: 'Muzzle', grip: 'Grip', magazine: 'Magazine' };
-const mode = { pistol: 'Semi', rifle: 'Bolt', assault: 'Auto', shotgun: 'Pump', laser: 'Pulse' };
-const shapes: Record<GunId, string> = {
-	assault: 'M1 9h8l6-3h18V4h3V1h9v4h3v2h22v2h12v4H70v2H50v4l3 7-9 1-3-11h-8l-3 10h-7l3-11h-9L3 20H1z',
-	pistol: 'M18 4h3V2h4v2h31V2h3v2h4v9H43v7H32l-2 8H17l6-16h-5zM34 14l-1 4h8v-4z',
-	rifle:
-		'M1 12l13-2h12l4-3h5V5h-8V1h8l2 1h11l4-2h4v6h-5l-3-1h-5v3h15v2h23v3H57l-2 2H44l-1 6h-8v-6h-8l-5 8h-6l4-9H14L3 20H1z',
-	shotgun: 'M1 12l13-4h13V6h14v2h40v4H70v4H48v-2H25l-4 9h-6l2-10-14 8H1z',
-	laser: 'M3 8h22l4-4h9V2h9v3h8v3h8V6h5v2h10v3h4v4h-6v3H59v2H46l-3-4H32l-4 10h-9l3-11h-8L5 18z'
-};
-const icon = (id: GunId) =>
-	`<svg viewBox="0 0 84 29" aria-hidden="true"><path fill="currentColor" fill-rule="evenodd" d="${shapes[id]}"/></svg>`;
+const mode = { pistol: 'Semi', rifle: 'Bolt', assault: 'Auto', shotgun: 'Pump', laser: 'Pulse', launcher: 'Single' };
 
 export type Frame = {
 	id: GunId;
@@ -315,10 +306,10 @@ export function createHud(actions: Controls, signal: AbortSignal) {
 			page.innerHTML = `<h3>Field sound</h3><label>Effects volume<span><input type="range" data-volume min="0" max="100" value="${Math.round(actions.sound() * 100)}"><output>${Math.round(actions.sound() * 100)}%</output></span></label>
 			<div class="fp-audio"><span>${gun(current).name}</span>${audition}</div>
 			<h3>Bindings</h3><div class="fp-bindings">${BINDINGS.map((b) => `<span>${b.name}</span><kbd>${b.keys.label}</kbd><kbd>${padLabel(b.pad.label, device)}</kbd>`).join('')}
-			<span>Jump</span><kbd>Space</kbd><kbd>A</kbd><span>Sprint / breath</span><kbd>Shift</kbd><kbd>L3</kbd>
-			<span>Inspect</span><kbd>T</kbd><kbd>${padLabel('RB', device)}</kbd><span>Brace</span><kbd>M</kbd><kbd>${padLabel('LT + RS click', device)}</kbd>
+			<span>Jump</span><kbd>Space</kbd><kbd>A</kbd><span>Hold breath</span><kbd>Shift</kbd><kbd>${padLabel('LS click', device)}</kbd>
+			<span>Inspect</span><kbd>T</kbd><kbd>↓</kbd><span>Brace</span><kbd>M</kbd><kbd>${padLabel('LT + RS click', device)}</kbd>
 			<span>Loadout</span><kbd>L</kbd><kbd>${padLabel('View', device)}</kbd><span>Duel / refill</span><kbd>J</kbd><kbd>↓</kbd>
-			<span>Warden practice</span><kbd>Shift + J</kbd><kbd>${padLabel('LB + ↓', device)}</kbd></div>
+			<span>Warden practice</span><kbd>Shift + J</kbd><kbd>${padLabel('RB + ↓', device)}</kbd></div>
 			<button type="button" data-act="tutorial">Practice the controls</button>
 			${(['both', 'mouse', 'stick', 'view', 'reticle'] as const)
 				.map(

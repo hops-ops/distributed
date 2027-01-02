@@ -4,6 +4,7 @@ import test from 'node:test';
 import { delayRoomAdmission, openPit, startBrowserPit } from './helpers/webgpu-browser.mjs';
 import { market } from './helpers/coppercross.mjs';
 import { CUE } from '../src/mobpit/habitat-sound.ts';
+import { KIND } from '../src/generated/mobpit/index.ts';
 
 const city = { world: 'habitats', weather: 'clear', hour: '16', season: 'summer' };
 const street = page => page.evaluate(() => window.mobpit.fight());
@@ -136,18 +137,18 @@ test('a walk-up grapple, slam and mount keep both players in the same live stree
 	await listen(other.page);
 	// Capture exact authoritative landings even if the spectator's next
 	// display frame skips past a short-lived health value.
-	await other.page.evaluate(() => {
+	await other.page.evaluate(kind => {
 		const m = window.mobpit;
 		window.witnessLandings = new Set();
 		m.client.on('delta', zone => {
 			if (zone !== m.client.authority?.zoneId || m.fight().status) return;
 			for (const e of m.client.authority.replica.entities()) {
-				if (e.kind === 12 && e.fields.owner && e.fields.action && e.fields.playback.length && e.fields.hp === 72) {
+				if (e.kind === kind && e.fields.owner && e.fields.action && e.fields.playback.length && e.fields.hp === 72) {
 					window.witnessLandings.add(e.fields.rival);
 				}
 			}
 		});
-	});
+	}, KIND.fight);
 	await page.bringToFront();
 	const initial = await position(page);
 	// Choose a close, approaching walker with room at the crossing.
@@ -348,30 +349,49 @@ test('cycling in the grip marks the next pedestrian and whips only the one in ha
 	assert.deepEqual(errors, []);
 });
 
-test('RT and Y throw a body shot without drawing a weapon or focusing first', { timeout: 100_000 }, async t => {
-	const h = await startBrowserPit();
-	t.after(() => h.stop());
-	const { page, errors } = await openPit(h, 'Rook', market, city, addController);
-	await playable(page);
-	// Meet an approaching pedestrian in the crossing. Check the actual
-	// contact before the next update can release either character.
-	await look(page, 1.2, 'strike');
-	const [impact] = await Promise.all([
-		page.waitForFunction(() => {
-			const f = window.mobpit.fight(), s = f.status;
-			if (s?.event.kind === 'Landed' && s.event.action === 'BodyShot') return f;
-		}, null, { polling: 10, timeout: 10_000 }),
-		press(page, [7, 3])
-	]);
-	const hit = await impact.jsonValue();
-	assert.equal(hit.status.action[0], 'BodyShot');
-	assert.equal(hit.zone, market);
-	assert.equal(hit.locked, 0);
-	assert.equal(hit.target, hit.threat);
-	assert.ok(hit.status.health[1] < 100);
-	assert.equal(await page.evaluate(() => !!window.mobpit.firearms().id), false);
-	assert.deepEqual(errors, []);
-});
+for (const [button, move, description] of [
+	[3, 'BodyShot', 'RT and Y throw a body shot'],
+	[5, 'Kick', 'LB and held Tab open the wheel, then RT and RB land a push kick']
+]) {
+	test(`${description} without drawing a weapon or focusing first`, { timeout: 110_000 }, async t => {
+		const h = await startBrowserPit();
+		t.after(() => h.stop());
+		const { page, errors } = await openPit(h, 'Rook', market, city, addController);
+		await playable(page);
+		if (move === 'Kick') {
+			await look(page, 3.25);
+			const wheel = page.locator('.wheel');
+			await page.keyboard.down('Tab');
+			await wheel.waitFor({ state: 'visible', timeout: 3500 });
+			await page.keyboard.up('Tab');
+			await wheel.waitFor({ state: 'hidden' });
+			assert.equal((await street(page)).locked, 0, 'holding Tab does not change focus');
+			await page.evaluate(() => window.setController([4], 0));
+			await wheel.waitFor({ state: 'visible', timeout: 3500 });
+			await page.evaluate(() => window.setController([], 0));
+			await wheel.waitFor({ state: 'hidden' });
+			assert.equal(await page.evaluate(() => window.mobpit.pit.me().fields.dash), 0);
+		}
+		// Meet an approaching pedestrian in the crossing. Check the actual
+		// contact before the next update can release either character.
+		await look(page, 1.2, 'strike');
+		const [impact] = await Promise.all([
+			page.waitForFunction(name => {
+				const f = window.mobpit.fight(), s = f.status;
+				if (s?.event.kind === 'Landed' && s.event.action === name) return f;
+			}, move, { polling: 10, timeout: 10_000 }),
+			press(page, [7, button])
+		]);
+		const hit = await impact.jsonValue();
+		assert.equal(hit.status.action[0], move);
+		assert.equal(hit.zone, market);
+		assert.equal(hit.locked, 0);
+		assert.equal(hit.target, hit.threat);
+		assert.ok(hit.status.health[1] < 100);
+		assert.equal(await page.evaluate(() => !!window.mobpit.firearms().id), false);
+		assert.deepEqual(errors, []);
+	});
+}
 
 test('quick combo taps reach the room while a slow presentation withholds display callbacks', { timeout: 100_000 }, async t => {
 	const h = await startBrowserPit();
@@ -405,9 +425,9 @@ test('quick combo taps reach the room while a slow presentation withholds displa
 		await page.keyboard.press('j');
 		// The renderer may still be showing the jab. Check all three
 		// hits in the replica before allowing display callbacks again.
-		await page.waitForFunction(id => window.mobpit.client.authority.replica.entities().some(
-			e => e.kind === 12 && e.fields.rival === id && e.fields.hp === 71
-		), id, { polling: 20, timeout: 2000 });
+		await page.waitForFunction(({ id, kind }) => window.mobpit.client.authority.replica.entities().some(
+			e => e.kind === kind && e.fields.rival === id && e.fields.hp === 71
+		), { id, kind: KIND.fight }, { polling: 20, timeout: 2000 });
 	} finally {
 		await page.evaluate(() => { window.holdingDisplay = false; });
 	}
@@ -424,14 +444,14 @@ test('a confirmed landing frees the player even if the next room updates are lat
 	// Arm on the authority's landing packet, before the renderer can
 	// coalesce it with the end of the follow-through. The current packet
 	// has already reached the client; only later messages are held.
-	await page.evaluate(() => {
+	await page.evaluate(kind => {
 		const { client, pit, fight } = window.mobpit;
 		const stop = client.on('delta', zone => {
 			if (zone !== client.authority?.zoneId) return;
 			const rival = fight().locked;
 			const owner = pit.hello()?.entity;
 			if (!rival || !owner) return;
-			const row = client.authority.replica.entities().find(e => e.kind === 12 &&
+			const row = client.authority.replica.entities().find(e => e.kind === kind &&
 				e.fields.rival === rival && e.fields.owner === owner && e.fields.action &&
 				e.fields.playback.length && e.fields.hp === 72);
 			if (!row) return;
@@ -440,7 +460,7 @@ test('a confirmed landing frees the player even if the next room updates are lat
 			window.delayedLanding = { rival, x: p.x, y: p.y };
 			stop();
 		});
-	});
+	}, KIND.fight);
 	await look(page, 2, 'throw');
 	await page.keyboard.press('Tab');
 	const id = (await street(page)).locked;
@@ -461,14 +481,14 @@ test('a confirmed landing frees the player even if the next room updates are lat
 	try {
 		// The room has shown a landing. It has not sent us the end of
 		// the follow-through yet. The camera and stride should be ours.
-		await page.waitForFunction(({ at, id }) => {
+		await page.waitForFunction(({ at, id, kind }) => {
 			const { client, pit, fight } = window.mobpit;
 			const me = pit.me().fields, s = fight();
 			return !s.locked && !s.status && s.people.some(p => p.id === id && p.knockdown) &&
 				Math.hypot(me.x - at.x, me.y - at.y) > 0.35 &&
-				client.authority.replica.entities().some(e => e.kind === 12 && e.fields.rival === id &&
+				client.authority.replica.entities().some(e => e.kind === kind && e.fields.rival === id &&
 					e.fields.action && e.fields.hp === 72);
-		}, { at, id }, { timeout: 1000 });
+		}, { at, id, kind: KIND.fight }, { timeout: 1000 });
 	} finally {
 		await page.keyboard.up('s');
 	}

@@ -44,6 +44,7 @@ mod atmosphere;
 mod audio;
 mod avatar;
 mod burns;
+mod camp;
 mod cascade;
 mod clip;
 mod clouds;
@@ -639,10 +640,7 @@ impl PitRenderer {
         if let Some(room) = inner.rooms.get(&(x, y)).filter(|r| r.context == context) {
             // The ticket can arrive before observePieces publishes this
             // destination as the focus. Keep that later notification intact.
-            let watched = inner
-                .news
-                .get(&(x, y))
-                .map(|news| news.report(seed, room.ruin.as_ref().map(|r| &r.plan)));
+            let watched = inner.news.get(&(x, y)).map(|news| news.report(seed));
             // RoomMovement applies the latest excavation report itself.
             // Seeding it from an altered surface would dig each hole twice.
             let floor = room.original.as_ref().unwrap_or(&room.terrain);
@@ -1033,6 +1031,7 @@ impl PitRenderer {
                 "damage": report.damage,
                 "city": report.city,
                 "parking": report.parking,
+                "built": report.built,
                 "loose": report.loose,
             })
             .to_string()
@@ -2569,9 +2568,6 @@ impl RoomChunk {
                         &self.fields,
                         coast,
                     );
-                    if !self.cuts.is_empty() {
-                        self.grass.excavate(&self.terrain, &self.cuts);
-                    }
                 }
                 let surrounding = if habitat::field_profile(vegetation.preset).is_some() {
                     None
@@ -2612,11 +2608,7 @@ impl RoomChunk {
                             }
                         }
                     }
-                    let radius = if r.undergrowth {
-                        0.28
-                    } else {
-                        (r.height * 0.56).clamp(0.24, 0.65)
-                    };
+                    let radius = habitat::breadth(r);
                     let crown = [
                         [x, y],
                         [x - radius, y],
@@ -2643,10 +2635,16 @@ impl RoomChunk {
                 self.placement_authored = Some(self.living.authored);
                 self.till(gpu)?;
             }
+            let fell = self.foliage.map_or(0, |(.., was)| was) != heaps;
+            if fell || replant && (heaps > 0 || !self.cuts.is_empty()) {
+                self.mow();
+            }
             if let Some(wall) = &self.ruin {
                 // No stone that falls beside a tree fells it.
-                let free =
-                    |r: &Root| r.height > 1.5 || !wall.buries([r.position[0], r.position[2]]);
+                let free = |r: &Root| {
+                    r.height > 1.5
+                        || !wall.buries([r.position[0], r.position[2]], habitat::breadth(r))
+                };
                 self.placements.retain(free);
                 self.fields.retain(free);
             }
@@ -2909,6 +2907,8 @@ struct Inner {
     effect_pool: EffectPool,
     overlays: HashMap<(u32, u8), Arc<Material>>,
     lit_overlays: HashMap<(u32, u8), Arc<Material>>,
+    /// What somebody who builds would put up.
+    ghost: Option<camp::Ghost>,
     beam_geom: Arc<BufferGeometry>,
     spark_geom: Arc<BufferGeometry>,
     materials: HashMap<u32, Arc<Material>>,
@@ -3161,6 +3161,7 @@ impl Inner {
             effect_pool: EffectPool::default(),
             overlays: HashMap::new(),
             lit_overlays: HashMap::new(),
+            ghost: None,
             beam_geom: Arc::new(cylinder(1.0, 1.0, 1.0, 6)?),
             spark_geom: Arc::new(disc(1.0, 0.0, std::f64::consts::TAU)?),
             materials: HashMap::new(),
@@ -3420,7 +3421,7 @@ impl Inner {
         // Install parking on the correct bed. Later reports update
         // this same road in observe_pieces.
         if let Some(news) = self.news.get(&key).filter(|_| fresh) {
-            road.tell(&news.report(target.seed, road.ruin()));
+            road.tell(&news.report(target.seed));
         }
         Some(road)
     }
@@ -3441,10 +3442,13 @@ impl Inner {
             let hero = [hero.x, -hero.z, hero.y].map(|v| v as f32);
             if let Some((ctx, road)) = &mut self.ahead {
                 if at == (ctx.x, ctx.y) {
-                    road.tell(&news.report(ctx.seed, road.ruin()));
+                    road.tell(&news.report(ctx.seed));
                 }
             }
             if let Some(room) = self.rooms.get_mut(&at) {
+                if room.ruin.is_none() && !news.built.is_empty() {
+                    room.ruin = Some(ruin::Ruin::bare());
+                }
                 let mut blows = if let Some(wall) = &mut room.ruin {
                     wall.show(&mut self.gpu, room.root, &stones, &news)?
                 } else {
@@ -3512,8 +3516,7 @@ impl Inner {
                     }
                 }
                 if self.focus.is_some_and(|(_, x, y)| (x, y) == at) {
-                    let report =
-                        news.report(room.context.seed, room.ruin.as_ref().map(|r| &r.plan));
+                    let report = news.report(room.context.seed);
                     if self.told != report {
                         self.told.clone_from(&report);
                         game_sim::mobpit::tell_pieces(&report);
@@ -3916,7 +3919,13 @@ impl Inner {
             let mut both = Some(plan.clone());
             let others = boundary::others(&ctx, fenced, &mut both);
             let both = (both.expect("there is one"), others);
-            let mut wall = ruin::Ruin::new((plan, walls), both, overgrowth);
+            ruin = Some(ruin::Ruin::new((plan, walls), both, overgrowth));
+        }
+        let news = self.news.get(&(x, y));
+        if ruin.is_none() && news.is_some_and(|news| !news.built.is_empty()) {
+            ruin = Some(ruin::Ruin::bare());
+        }
+        if let Some(wall) = &mut ruin {
             let stones = self.stones();
             if let Some(news) = self.news.get(&(x, y)) {
                 wall.show(&mut self.gpu, root, &stones, news)?;
@@ -3931,7 +3940,6 @@ impl Inner {
                     wall.hear(side, &next.beyond[side ^ 1]);
                 }
             }
-            ruin = Some(wall);
         }
         self.room_builds = self.room_builds.saturating_add(1);
         Ok(RoomChunk {
@@ -5241,7 +5249,7 @@ impl Inner {
             let kind = row.kind();
             let key = if let Some(look) = &row.look {
                 // One retained slot for the whole growth of a smoke cloud
-                // (and the entire flight of a canister).
+                // (and the entire flight of a canister or a rocket).
                 (row.color, look.kind as u64, 0)
             } else {
                 (row.color, row.radius.to_bits(), row.born.to_bits())
@@ -5262,8 +5270,16 @@ impl Inner {
                     }
                 }
             };
-            if effect.key != Some(key) {
-                self.configure_effect(&mut effect.slot, &row, opacity)?;
+            // A rocket turns as it falls, and its trail grows. A new material
+            // would take until the next frame to be drawn, so they keep theirs.
+            let moves = row.look.as_ref().is_some_and(|l| {
+                matches!(l.kind, particles::Kind::Rocket | particles::Kind::Trail)
+            });
+            let known = effect.key == Some(key);
+            if moves || !known {
+                self.configure_effect(&mut effect.slot, &row, opacity, known)?;
+            }
+            if !known {
                 // Only the birth of an impact can disturb the water. Rebases
                 // and changes in an existing disc's opacity are presentation.
                 if kind == EffectKind::Spark
@@ -5387,6 +5403,7 @@ impl Inner {
         slot: &mut EffectSlot,
         row: &EffectRow,
         opacity: u8,
+        known: bool,
     ) -> Result<(), String> {
         let material = if let Some(look) = &row.look {
             self.particles.material(row, look)
@@ -5405,6 +5422,14 @@ impl Inner {
                     .is_some_and(|l| l.kind == particles::Kind::Fragments) =>
             {
                 Arc::clone(&self.particles.fragments)
+            }
+            EffectKind::Spark
+                if row
+                    .look
+                    .as_ref()
+                    .is_some_and(|l| l.kind == particles::Kind::Rocket) =>
+            {
+                Arc::clone(&self.particles.rocket)
             }
             EffectKind::Spark => Arc::clone(&self.spark_geom),
             EffectKind::Marker
@@ -5489,15 +5514,18 @@ impl Inner {
                 .scene_mut()
                 .get_mut(handle)
                 .map_err(|err| err.to_string())?;
+            let dressed = known && node.visible;
             node.visible = i < poses.len();
             if let Some(&(position, scale, rotation)) = poses.get(i) {
                 node.position = position;
                 node.scale = scale;
                 node.quaternion = rotation;
                 if let NodeKind::Mesh(mesh) = &mut node.kind {
-                    // A recycled spark slot may hold a disc or a dart bundle.
-                    mesh.geometry = Arc::clone(&geometry);
-                    mesh.materials[0] = Arc::clone(&material);
+                    if !dressed {
+                        // A recycled spark slot may hold a disc or a dart bundle.
+                        mesh.geometry = Arc::clone(&geometry);
+                        mesh.materials[0] = Arc::clone(&material);
+                    }
                     if let (Some(_), Some(leg)) = (&row.look, reach.get(i)) {
                         particles::lay(&mut mesh.materials[0], *leg);
                     }

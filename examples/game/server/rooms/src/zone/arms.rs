@@ -4,9 +4,9 @@
 use super::*;
 use distributed_game::collide::{reflect, RayHit, Target};
 use rooms::arms::{
-    ballistics::{Flight, Pierce, BODY},
+    ballistics::{Flight, Pierce, BODY, GRAVITY, STEP},
     grenades::{self, Grenade},
-    loadouts::{Ballistics, Zone as Part, LASER},
+    loadouts::{Ballistics, Zone as Part, LASER, LAUNCHER},
     smoke::CLOUD,
     surface::Stuff,
     Command,
@@ -27,6 +27,8 @@ pub(super) use stride::Stride;
 
 type Point = [f32; 3];
 const GAP: f32 = 0.002;
+/// How long anything flies at most. A rocket that is fired straight up needs 79.
+const TICKS: u8 = 90;
 
 fn delta(a: Point, b: Point) -> Point {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
@@ -322,7 +324,7 @@ impl MobPit {
             }
             v.time += Duration::from_secs_f32(1. / 30.);
             v.step += 1;
-            !v.rounds.is_empty() && v.step < 32
+            !v.rounds.is_empty() && v.step < TICKS
         });
         ordnance.thrown.step(self, ctx);
         self.ordnance = ordnance;
@@ -337,6 +339,7 @@ impl MobPit {
         hits: &mut Vec<ArmsHit>,
     ) -> bool {
         let beam = v.gun.slot == LASER;
+        let rocket = v.gun.slot == LAUNCHER;
         let (mut from, mut dir, mut left) = if let Some(carry) = r.remainder.take() {
             (v.origin, v.dir, carry)
         } else if beam {
@@ -383,6 +386,9 @@ impl MobPit {
                         let event = self.practice.shoot(ctx, v, r, contact, &ray);
                         hits.push(event);
                         if event.kind == 4 || !r.pierce.through(Some(BODY)) {
+                            if rocket {
+                                self.rocket(ctx, end, &v.killer);
+                            }
                             return false;
                         }
                         r.passed[usize::from(r.pierce.passed - 1)] = target;
@@ -403,7 +409,22 @@ impl MobPit {
                     }
                 }
             }
-            let end = hit.map_or_else(|| ray.at(left), |h| h.point);
+            let mut end = hit.map_or_else(|| ray.at(left), |h| h.point);
+            let mut stopped = hit.is_some() || r.distance + left >= v.gun.range - 0.001;
+            if rocket {
+                // Rounds pass the players by. A rocket does not.
+                let others = self.players.iter().filter(|(&id, p)| {
+                    !matches!(v.killer, Killer::Here(own) if own == id)
+                        && p.dead_until.is_none()
+                        && !p.leaving
+                        && !self.practice.competing(id)
+                });
+                let bodies = others.map(|(&id, p)| practice::Body::of(id, p));
+                let limit = hit.map_or(left, |h| h.distance);
+                if let Some((_, at)) = thrown::stick_to(&ray, limit, bodies) {
+                    (end, stopped) = (at, true);
+                }
+            }
             if let Some(exit) = crossing::leaving(from, end).filter(|_| !training) {
                 if beam && leg == 0 {
                     self.landscape.laser(from, exit.point, &self.movement);
@@ -416,6 +437,11 @@ impl MobPit {
                     exit.point,
                     [0.; 3],
                 ));
+                return false;
+            }
+            if rocket && stopped {
+                hits.push(ArmsHit::impact(r.number, 0, Stuff::Stone, end, [0.; 3]));
+                self.rocket(ctx, end, &v.killer);
                 return false;
             }
             if beam && leg == 0 {

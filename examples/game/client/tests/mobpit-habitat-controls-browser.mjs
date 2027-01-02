@@ -181,6 +181,7 @@ test('compact Auto can compile full graphics quality during the same game sessio
 		await page.goto(original.href);
 		await ready();
 		await page.keyboard.press('KeyB');
+		// A new visit starts from what fits the device again.
 		assert.equal(await picker.inputValue(), 'auto');
 		await budgets(0, 0);
 		assert.deepEqual(errors, []);
