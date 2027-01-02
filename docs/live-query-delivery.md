@@ -629,7 +629,9 @@ the same members in it, whatever fields they select:
   takes. With one live query on the page that never happens, whatever other queries there
   are. With two it was seen at ten changes a second, if the server reads up to 40 ms
   after a change: on 2 of 60 pages. If each subscription is up to 40 ms late by itself, on
-  11 of 60 at that rate and on 1 at one change a second, for at most 28 ms.
+  11 of 60 at that rate and on 1 at one change a second, for at most 28 ms. If each is up
+  to 150 ms late, it is common with two: on 27 of 60 at one change a second and on all at
+  ten, for at most 140 ms.
 - Once a subscription ends, by whoever ended it, or no longer has a relationship, what
   it wrote last may be older than what an open one said before that. So the relationship
   is written again as the open one said it, without a request. If that one ends too before
