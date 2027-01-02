@@ -295,3 +295,18 @@ blocked-sqlite: 32 reads, 152 denied against 148 elsewhere, load 81 to 111 (medi
   2 ms before: 128/152 (84%) against 2/148 (1%), p 1.1e-56, probes 4
   best line of 14: before the herald, area 0.955, p 1.8e-47 after Bonferroni
   learned: right 95.0% (91.9% to 97.0%), area 0.981 (+-0.065), p 5.8e-47, probes 3
+blocked-postgres: 32 reads, 159 denied against 141 elsewhere, load 25 to 42 (median 29), frames before the own commit: 0
+  before the herald: 152/159 (96%) against 3/141 (2%), p 2.6e-72, probes 3
+  2 ms before: 139/159 (87%) against 0/141 (0%), p 3e-64, probes 2
+  best line of 14: before the herald, area 0.975, p 2.7e-50 after Bonferroni
+  learned: right 97.7% (95.3% to 98.9%), area 0.998 (+-0.066), p 4.5e-50, probes 3
+hidden-close-postgres: 8 reads, 163 denied against 137 elsewhere, load 20 to 27 (median 23), frames before the own commit: 0
+  before the herald: 2/163 (1%) against 85/137 (62%), p 2e-35, probes 7
+  2 ms before: 0/163 (0%) against 0/137 (0%), p 1, probes >5000
+  best line of 13: first, area 0.996, p 2e-48 after Bonferroni
+  learned: right 98.7% (96.6% to 99.5%), area 1.000 (+-0.066), p 2.8e-50, probes 3
+asked-postgres-again: 32 reads, 149 denied against 151 elsewhere, load 15 to 19 (median 15), frames before the own commit: 0
+  before the herald: 147/149 (99%) against 147/151 (97%), p 0.68, probes 2500
+  2 ms before: 143/149 (96%) against 123/151 (81%), p 8.2e-05, probes 90
+  best line of 14: first, area 0.071, p 1.1e-36 after Bonferroni
+  learned: right 91.0% (87.2% to 93.7%), area 0.974 (+-0.065), p 1.2e-45, probes 5

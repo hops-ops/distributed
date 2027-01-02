@@ -1,0 +1,86 @@
+{"announced":6,"attack":"tells","case":"claimed","denied":0,"elsewhere":0,"frames":0,"own":6}
+{"announced":6,"attack":"tells","case":"ranked","denied":0,"elsewhere":0,"frames":0,"own":6}
+{"announced":6,"attack":"tells","case":"joined","denied":0,"elsewhere":0,"frames":0,"own":6}
+{"announced":6,"attack":"tells","case":"paged","denied":0,"elsewhere":0,"frames":0,"own":6}
+{"announced":6,"attack":"tells","case":"worded","denied":6,"elsewhere":0,"frames":0,"own":6}
+{"announced":6,"attack":"tells","case":"unindexed","denied":6,"elsewhere":0,"frames":0,"own":5}
+{"announced":6,"attack":"tells","case":"mixed","denied":6,"elsewhere":0,"frames":0,"own":6}
+{"announced":6,"attack":"tells","case":"comment","denied":6,"elsewhere":0,"frames":0,"own":6}
+{"announced":6,"attack":"tells","case":"membership","denied":3,"elsewhere":0,"frames":0,"own":6}
+{"announced":6,"attack":"tells","case":"tagging","denied":6,"elsewhere":0,"frames":0,"own":6}
+{"announced":6,"attack":"tells","case":"parent","denied":6,"elsewhere":0,"frames":0,"own":6}
+{"announced":5,"attack":"tells","case":"hidden","denied":6,"elsewhere":1,"frames":0,"own":6}
+{"announced":6,"attack":"tells","case":"paper","denied":0,"elsewhere":0,"frames":0,"own":6}
+{"announced":6,"attack":"tells","case":"choice","denied":0,"elsewhere":0,"frames":0,"own":6}
+{"announced":6,"attack":"tells","case":"joined","denied":0,"elsewhere":0,"frames":0,"own":6}
+{"announced":6,"attack":"tells","case":"asked","denied":6,"elsewhere":1,"frames":0,"own":5}
+{"announced":6,"attack":"tells","case":"nowhere","denied":6,"elsewhere":0,"frames":0,"own":6}
+{"announced":6,"attack":"tells","case":"lonely","denied":0,"elsewhere":0,"frames":0,"own":5}
+{"announced":6,"attack":"tells","case":"blocked","denied":6,"elsewhere":0,"frames":0,"own":6}
+{"announced":6,"attack":"tells","case":"moment","denied":6,"elsewhere":0,"frames":0,"own":6}
+{"announced":6,"attack":"tells","case":"stamp","denied":6,"elsewhere":0,"frames":6,"own":6}
+{"announced":5,"attack":"tells","case":"stamp-pg","denied":4,"elsewhere":1,"frames":0,"own":6}
+{"announced":6,"attack":"tells","case":"heap","denied":6,"elsewhere":0,"frames":0,"own":6}
+{"announced":6,"attack":"tells","case":"nested","denied":0,"elsewhere":0,"frames":0,"own":6}
+{"announced":6,"attack":"tells","case":"blank","denied":6,"elsewhere":0,"frames":0,"own":6}
+{"announced":6,"attack":"tells","case":"endless","denied":6,"elsewhere":1,"frames":0,"own":5}
+{"announced":6,"attack":"tells","case":"lengthy","denied":5,"elsewhere":0,"frames":0,"own":6}
+{"announced":6,"attack":"tells","case":"paper, shape 0","denied":0,"elsewhere":0,"frames":0,"own":6}
+{"announced":6,"attack":"tells","case":"paper, shape 1","denied":0,"elsewhere":0,"frames":0,"own":6}
+{"announced":4,"attack":"tells","case":"paper, shape 2","denied":0,"elsewhere":3,"frames":0,"own":5}
+{"announced":5,"attack":"tells","case":"paper, shape 3","denied":0,"elsewhere":1,"frames":0,"own":6}
+{"announced":6,"attack":"tells","case":"paper, shape 4","denied":0,"elsewhere":0,"frames":0,"own":6}
+{"announced":6,"attack":"tells","case":"paper, shape 5","denied":0,"elsewhere":0,"frames":0,"own":6}
+{"announced":6,"attack":"tells","case":"paper, shape 6","denied":0,"elsewhere":0,"frames":0,"own":6}
+{"announced":6,"attack":"tells","case":"paper, shape 7","denied":0,"elsewhere":0,"frames":0,"own":6}
+{"announced":6,"attack":"tells","case":"paper, shape 8","denied":0,"elsewhere":0,"frames":0,"own":6}
+{"announced":6,"attack":"tells","case":"paper, shape 9","denied":0,"elsewhere":0,"frames":0,"own":6}
+{"announced":6,"attack":"tells","case":"paper, shape 10","denied":0,"elsewhere":0,"frames":0,"own":6}
+{"announced":6,"attack":"tells","case":"paper, shape 11","denied":0,"elsewhere":1,"frames":0,"own":5}
+{"announced":6,"attack":"tells","case":"paper, shape 12","denied":0,"elsewhere":0,"frames":0,"own":6}
+{"announced":6,"attack":"tells","case":"paper, shape 13","denied":0,"elsewhere":0,"frames":0,"own":6}
+{"announced":6,"attack":"tells","case":"paper, shape 14","denied":0,"elsewhere":0,"frames":0,"own":6}
+{"announced":6,"attack":"tells","case":"paper, shape 15","denied":0,"elsewhere":0,"frames":0,"own":6}
+{"announced":6,"attack":"tells","case":"paper, shape 16","denied":0,"elsewhere":0,"frames":0,"own":6}
+{"announced":6,"attack":"tells","case":"paper, shape 17","denied":0,"elsewhere":0,"frames":0,"own":6}
+{"announced":5,"attack":"tells","case":"paper, shape 18","denied":0,"elsewhere":1,"frames":0,"own":6}
+{"announced":5,"attack":"tells","case":"paper, shape 19","denied":0,"elsewhere":1,"frames":0,"own":6}
+{"announced":6,"attack":"tells","case":"paper, shape 20","denied":0,"elsewhere":0,"frames":0,"own":6}
+{"announced":6,"attack":"tells","case":"paper, shape 21","denied":0,"elsewhere":0,"frames":0,"own":6}
+{"announced":6,"attack":"tells","case":"paper, shape 22","denied":0,"elsewhere":0,"frames":0,"own":6}
+{"announced":6,"attack":"tells","case":"paper, shape 23","denied":0,"elsewhere":0,"frames":0,"own":6}
+{"announced":6,"attack":"tells","case":"paper, shape 24","denied":0,"elsewhere":0,"frames":0,"own":6}
+{"announced":6,"attack":"tells","case":"paper, shape 25","denied":0,"elsewhere":0,"frames":0,"own":6}
+{"announced":6,"attack":"tells","case":"paper, shape 26","denied":0,"elsewhere":0,"frames":0,"own":6}
+{"announced":6,"attack":"tells","case":"paper, shape 27","denied":0,"elsewhere":0,"frames":0,"own":6}
+{"announced":6,"attack":"tells","case":"paper, shape 28","denied":0,"elsewhere":0,"frames":0,"own":6}
+{"announced":6,"attack":"tells","case":"paper, shape 29","denied":0,"elsewhere":0,"frames":0,"own":6}
+{"announced":6,"attack":"tells","case":"paper, shape 30","denied":0,"elsewhere":0,"frames":0,"own":6}
+{"announced":6,"attack":"tells","case":"paper, shape 31","denied":0,"elsewhere":0,"frames":0,"own":6}
+{"announced":6,"attack":"tells","case":"paper, shape 32","denied":0,"elsewhere":0,"frames":0,"own":6}
+{"announced":6,"attack":"tells","case":"20 conditions","denied":0,"elsewhere":0,"frames":0,"own":6}
+{"announced":6,"attack":"tells","case":"40 conditions","denied":0,"elsewhere":0,"frames":0,"own":6}
+{"announced":5,"attack":"tells","case":"60 conditions","denied":0,"elsewhere":1,"frames":0,"own":6}
+{"announced":6,"attack":"tells","case":"61 conditions","denied":0,"elsewhere":0,"frames":0,"own":6}
+{"announced":6,"attack":"tells","case":"62 conditions","denied":0,"elsewhere":0,"frames":0,"own":6}
+{"announced":6,"attack":"tells","case":"63 conditions","denied":0,"elsewhere":0,"frames":0,"own":6}
+{"announced":6,"attack":"tells","case":"64 conditions","denied":0,"elsewhere":0,"frames":0,"own":6}
+{"announced":6,"attack":"tells","case":"65 conditions","denied":6,"elsewhere":0,"frames":0,"own":6}
+{"announced":6,"attack":"tells","case":"66 conditions","denied":5,"elsewhere":1,"frames":0,"own":6}
+{"announced":6,"attack":"tells","case":"4 nested counts","denied":0,"elsewhere":1,"frames":0,"own":5}
+{"announced":6,"attack":"tells","case":"8 nested counts","denied":0,"elsewhere":0,"frames":0,"own":6}
+{"announced":6,"attack":"tells","case":"12 nested counts","denied":0,"elsewhere":0,"frames":0,"own":6}
+{"announced":5,"attack":"tells","case":"13 nested counts","denied":0,"elsewhere":1,"frames":0,"own":6}
+{"announced":5,"attack":"tells","case":"14 nested counts","denied":0,"elsewhere":2,"frames":0,"own":5}
+{"announced":6,"attack":"tells","case":"15 nested counts","denied":0,"elsewhere":0,"frames":0,"own":6}
+{"announced":6,"attack":"tells","case":"16 nested counts","denied":0,"elsewhere":0,"frames":0,"own":6}
+{"announced":6,"attack":"tells","case":"20 nested counts","denied":0,"elsewhere":0,"frames":0,"own":6}
+{"announced":6,"attack":"tells","case":"offset 1000, limit 50","denied":0,"elsewhere":0,"frames":0,"own":6}
+{"announced":6,"attack":"tells","case":"offset 4000, limit 50","denied":0,"elsewhere":0,"frames":0,"own":6}
+{"announced":6,"attack":"tells","case":"offset 4046, limit 50","denied":0,"elsewhere":0,"frames":0,"own":6}
+{"announced":6,"attack":"tells","case":"offset 4047, limit 50","denied":6,"elsewhere":0,"frames":0,"own":6}
+{"announced":6,"attack":"tells","case":"offset 4090, limit 6","denied":0,"elsewhere":0,"frames":0,"own":6}
+{"announced":6,"attack":"tells","case":"offset 4090, limit 7","denied":6,"elsewhere":0,"frames":0,"own":5}
+{"announced":6,"attack":"tells","case":"offset 4095, limit 1","denied":0,"elsewhere":0,"frames":0,"own":6}
+{"announced":6,"attack":"tells","case":"offset 4096, limit 1","denied":6,"elsewhere":0,"frames":0,"own":5}
+{"announced":6,"attack":"tells","case":"offset 4097, limit 1","denied":6,"elsewhere":0,"frames":0,"own":6}
