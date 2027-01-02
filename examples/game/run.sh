@@ -332,6 +332,16 @@ run_mobpit() {
 	"$HERE/renderer/build.sh"
 	ensure_server
 	ensure_cli
+	# Build and stamp the generated game client before the Vite readiness clock.
+	# Match the Vite plugin's incremental release default for development WASM.
+	log "generating SvelteKit game client and WASM"
+	(
+		cd "$SVELTEKIT"
+		if [[ -z "${CARGO_INCREMENTAL+x}" && -z "${CARGO_PROFILE_RELEASE_INCREMENTAL+x}" ]]; then
+			export CARGO_PROFILE_RELEASE_INCREMENTAL=true
+		fi
+		npm run games
+	)
 	mkdir -p "$data"
 	local secret
 	secret="$(dev_secret "$data")"
