@@ -62,7 +62,12 @@ export function mayRepeat(
 	error: unknown,
 	authority: () => ReplicaCommandAuthoritySnapshot
 ): boolean {
-	// A runtime that is disposed has no authority either.
-	if (kept || (error as { code?: unknown } | undefined)?.code === 'REPLICA_COMMAND_DISPOSED') return false;
-	return generation !== authority().generation && isOfSession(session, authority());
+	const { code } = (error ?? {}) as { code?: unknown };
+	return (
+		!kept &&
+		// Not if its store or its caller has given it up, nor in a runtime that is disposed.
+		(code === 'REPLICA_COMMAND_SCOPE_INVALIDATED' || code === 'REPLICA_COMMAND_TRANSPORT_AMBIGUOUS') &&
+		generation !== authority().generation &&
+		isOfSession(session, authority())
+	);
 }
