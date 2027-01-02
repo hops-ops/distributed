@@ -7,8 +7,11 @@
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { random } from './fixtures/cache-engine-random.mjs';
+import { macrotask } from './fixtures/fake-browser.mjs';
 import { clientPage } from './fixtures/offline-client.mjs';
-import { SAVED, World } from './fixtures/offline-world.mjs';
+import { NOT_STORED, SAVED, STORED, World } from './fixtures/offline-world.mjs';
+import { Todos, scripted, wireFrame } from './fixtures/replica-todos.mjs';
 
 /** How long an answer takes. */
 const TRIP = 20;
@@ -88,6 +91,110 @@ test('a page with one query asks once if it is asked to, whatever server answers
 	assert.equal(one.scope, 'new');
 });
 
+test('a page with two queries has both soon, and asks no more, if two servers answer in turn', async (t) => {
+	const one = rollout(t, inTurn());
+	one.page.render('all');
+	one.page.render('secrets');
+	await one.after(2 * SECOND);
+	assert.deepEqual(one.complete, [true, true]);
+	assert.ok(one.asked.length <= 5, `${one.asked.length} requests`);
+	assert.deepEqual(await one.after(10 * MINUTE), [0, 0]);
+});
+
+test('a page whose sockets get to another server than its requests has all rows, and asks a few times a minute', async (t) => {
+	let server = 'old';
+	const one = rollout(t, () => server);
+	one.page.render('all', { live: true });
+	one.page.render('secrets');
+	await one.after(SECOND);
+	const shown = [];
+	for (const query of one.page.queries) {
+		one.page.watch(query).subscribe(({ complete }) => shown.push(complete));
+	}
+	const [requests, streams] = await one.after(10 * MINUTE);
+	assert.ok(requests <= 30 && streams <= 30, `${requests} requests and ${streams} streams`);
+	assert.ok(shown.every(Boolean), 'rows went away');
+	assert.equal(one.scope, 'old');
+	// It says that it hears of no change.
+	assert.equal(one.page.shown('all').live, 'reconnecting');
+
+	server = 'new';
+	await one.after(2 * MINUTE);
+	assert.deepEqual(one.complete, [true, true]);
+	assert.equal(one.scope, 'new');
+	assert.equal(one.page.shown('all').live, 'active');
+	assert.deepEqual(await one.after(10 * MINUTE), [0, 0]);
+});
+
+test('and that has all rows again soon if only its sockets get to the other one, from now on', async (t) => {
+	let sockets = 'old';
+	const one = rollout(t, () => 'old', { streams: () => sockets });
+	one.page.render('all', { live: true });
+	one.page.render('secrets');
+	await one.after(SECOND);
+	assert.equal(one.page.shown('all').live, 'active');
+	sockets = 'new';
+	one.lose();
+	await one.after(2 * SECOND);
+	assert.deepEqual([one.scope, ...one.complete], ['old', true, true]);
+	assert.equal(one.page.shown('all').live, 'reconnecting');
+});
+
+test('a page with many queries has all of them soon, and asks no more, if any server answers', async (t) => {
+	const queries = [...STORED, ...NOT_STORED];
+	for (let seed = 1; seed <= 30; seed += 1) {
+		const next = random(seed);
+		const one = rollout(t, () => (next() < 0.5 ? 'old' : 'new'));
+		for (const query of queries) one.page.render(query);
+		await one.after(2 * MINUTE);
+		assert.ok(one.complete.every(Boolean), `seed ${seed}: ${one.complete}`);
+		assert.ok(one.asked.length <= 60, `seed ${seed}: ${one.asked.length} requests`);
+		assert.deepEqual(await one.after(10 * MINUTE), [0, 0]);
+	}
+});
+
+test('an answer that a page leaves is asked for again after 1, 2, 4, 8, 16 and then 30 seconds', async (t) => {
+	const one = rollout(t, (query) => (query === 'secrets' ? 'old' : 'new'));
+	one.page.render('secrets');
+	await one.after(SECOND);
+	one.page.render('all');
+	// Somebody asks the other server all the time.
+	for (let second = 0; second < 150; second += 1) {
+		await one.after(SECOND);
+		void one.page.refresh('all');
+	}
+	const asked = one.asked.filter(({ query }) => query === 'secrets').map(({ at }) => at);
+	const pauses = asked.slice(2).map((at, turn) => (at - asked[turn + 1] - TRIP) / SECOND);
+	assert.deepEqual(pauses, [1, 2, 4, 8, 16, 30, 30, 30]);
+	assert.equal(one.scope, 'new');
+});
+
+test('a page follows its session back to a scope once the other one has not answered for half a minute', async (t) => {
+	let server = 'old';
+	const one = rollout(t, () => server);
+	for (const query of ['all', 'secrets']) one.page.render(query);
+	await one.after(MINUTE);
+	server = 'new';
+	void one.page.refresh('all');
+	await one.after(SECOND);
+	assert.deepEqual([one.scope, ...one.complete], ['new', true, true]);
+
+	// The rollout is taken back.
+	server = 'old';
+	void one.page.refresh('all');
+	await one.after(25 * SECOND);
+	assert.deepEqual([one.scope, ...one.complete], ['new', true, true]);
+	await one.after(10 * SECOND);
+	assert.deepEqual([one.scope, ...one.complete], ['old', true, true]);
+	assert.deepEqual(await one.after(10 * MINUTE), [0, 0]);
+
+	// Nothing has been asked for a while, so there is nothing to wait for.
+	server = 'new';
+	void one.page.refresh('all');
+	await one.after(3 * TRIP);
+	assert.deepEqual([one.scope, ...one.complete], ['new', true, true]);
+});
+
 test('a page follows its user at once, there and back', async (t) => {
 	for (const told of [true, false]) {
 		const one = rollout(t, () => 'new');
@@ -103,6 +210,39 @@ test('a page follows its user at once, there and back', async (t) => {
 			assert.deepEqual(rows, [`${user}/todos/1@1.1`, `${user}/secrets/1s@1.1`]);
 		}
 	}
+});
+
+test('a page that begins another session goes back to a scope at once', async (t) => {
+	let server = 'old';
+	const one = rollout(t, () => server);
+	for (const query of ['all', 'secrets']) one.page.render(query);
+	await one.after(SECOND);
+	for (const now of ['new', 'old', 'new', 'old']) {
+		server = now;
+		one.client.invalidateAuthorization();
+		assert.deepEqual(await one.after(TRIP), [2, 0]);
+		assert.deepEqual([one.scope, ...one.complete], [now, true, true]);
+	}
+	// Also before the first answer, and while a request waits to be repeated.
+	const other = rollout(t, () => 'new');
+	other.page.render('all');
+	await other.after(TRIP / 2);
+	other.client.invalidateAuthorization();
+	await other.after(TRIP);
+	assert.deepEqual(other.complete, [true]);
+	server = 'new';
+	void one.page.refresh('all');
+	await one.after(SECOND);
+	server = 'old';
+	let refreshed = false;
+	void one.page.refresh('all').then(() => (refreshed = true));
+	await one.after(2 * SECOND);
+	assert.deepEqual([one.scope, refreshed], ['new', false]);
+	one.client.invalidateAuthorization();
+	assert.deepEqual(await one.after(TRIP), [2, 0]);
+	assert.ok(refreshed);
+	assert.deepEqual([one.scope, ...one.complete], ['old', true, true]);
+	assert.deepEqual(await one.after(10 * MINUTE), [0, 0]);
 });
 
 /* The client of a page is generated for one schema, and no answer of another fits it. */
@@ -125,3 +265,61 @@ test('a page whose service has got another schema says so, and does not ask with
 	assert.equal(other.page.shown('all').errors.length, 1);
 });
 
+test('a page has all rows if two servers with another schema each answer in turn', async (t) => {
+	const turn = inTurn();
+	const one = rollout(t, () => {
+		const server = turn();
+		one.world.service.schema = server === 'old' ? 'schema-1' : 'schema-2';
+		return server;
+	});
+	for (const query of ['all', 'secrets', 'count']) one.page.render(query);
+	await one.after(MINUTE);
+	assert.deepEqual(one.complete, [true, true, true]);
+	assert.ok(one.asked.length <= 15, `${one.asked.length} requests`);
+	assert.deepEqual(await one.after(10 * MINUTE), [0, 0]);
+});
+
+test('what a command asked for is that still when it is asked for again', async () => {
+	const { replica, scheduler, fetches, subscriptions } = scripted();
+	const rows = (...ids) => ids.map((id) => ({ id, title: id }));
+	const said = (cacheScope, ids, live) =>
+		wireFrame({ cacheScope, rows: rows(...ids), indexesComparable: false, ...live });
+	const watch = replica.watch(Todos, {}, { live: true });
+	await macrotask();
+	fetches[0].resolve(said('cache:a', ['1']));
+	await macrotask();
+	void watch.refresh();
+	await macrotask();
+	fetches[1].resolve(said('cache:b', ['1']));
+	await macrotask();
+	subscriptions
+		.at(-1)
+		.observer.next(said('cache:b', ['1'], { operation: 'live:todos', live: { mode: 'snapshot', reset: true } }));
+
+	// The stream does not tell of the new row, or not yet: see `LiveCoordinator.brings`.
+	const done = replica.revalidate({ dependencies: ['todos'], models: [], relationships: [] });
+	await macrotask();
+	fetches[2].resolve(said('cache:a', ['1']));
+	await scheduler.advance(SECOND);
+	fetches[3].resolve(said('cache:b', ['1', '2']));
+	await done;
+	assert.deepEqual(watch.get().data.todos, rows('1', '2'));
+});
+
+test('a request that the page does not know of stays one when it is repeated', async (t) => {
+	const servers = ['old', 'new'];
+	const one = rollout(t, () => servers.shift());
+	one.page.render('all');
+	await one.after(SECOND);
+	void one.page.refresh('all');
+	await one.after(SECOND);
+	const fetching = [];
+	one.page.watch('all').subscribe((state) => fetching.push(state.fetching));
+
+	// A store asks once more, quietly, for what the page had before it was opened.
+	servers.push('old', 'new');
+	one.page.openOffline('ada');
+	await one.after(MINUTE);
+	assert.deepEqual(servers, []);
+	assert.ok(!fetching.includes(true));
+});
