@@ -34,9 +34,11 @@ async function look(page, distance = 3.7, setup = 'walk') {
 			nearby.sort((a, b) => a.distance - b.distance);
 			if (nearby[0].distance > 1.55) return false;
 		}
-		const p = nearby.find(p => setup !== 'throw' ||
+		const crossing = setup === 'throw' || setup === 'walkup' || setup === 'strike';
+		const p = nearby.find(p => !crossing ||
 			Math.max(Math.abs(p.x), Math.abs(p.y)) < 5 &&
-			(p.x - me.x) * p.vx + (p.y - me.y) * p.vy <= 0);
+			(p.x - me.x) * p.vx + (p.y - me.y) * p.vy <= (setup === 'walkup' ? -0.1 : 0) &&
+			(setup === 'throw' || Math.abs(p.z - me.z) < 0.2));
 		if (!p) return false;
 		renderer.setCameraBearing(Math.atan2(me.y - p.y, me.x - p.x) + 0.42);
 		return s.near === p.id;
@@ -128,23 +130,34 @@ test('a walk-up grapple, slam and mount keep both players in the same live stree
 	const other = await openPit(await h.newBrowser(), 'Witness', market, city);
 	await playable(other.page);
 	await listen(other.page);
-	await page.bringToFront();
-	await look(page, 3.5, 'throw');
-	await page.keyboard.press('Tab');
-	const focus = (await street(page)).locked;
-	assert.ok(focus > 0);
-	await page.locator('#street-fight-target[data-locked=true]').waitFor();
-	assert.equal((await street(page)).status, undefined);
-	const initial = await position(page);
-	// Observe the room and arm both follow-ups before starting the throw.
-	// The room keeps ticking while the two browsers and the test process
-	// wait for one another. Inspect the target on the frame offering the tap.
-	const seen = other.page.waitForFunction(id => {
+	// Capture exact authoritative landings even if the spectator's next
+	// display frame skips past a short-lived health value.
+	await other.page.evaluate(() => {
 		const m = window.mobpit;
-		return !m.fight().status && m.client.authority.replica.entities()
-			.some(e => e.kind === 12 && e.fields.rival === id && e.fields.owner && e.fields.action &&
-				e.fields.playback.length && e.fields.hp === 72);
-	}, focus, { polling: 20, timeout: 10_000 });
+		window.witnessLandings = new Set();
+		m.client.on('delta', zone => {
+			if (zone !== m.client.authority?.zoneId || m.fight().status) return;
+			for (const e of m.client.authority.replica.entities()) {
+				if (e.kind === 12 && e.fields.owner && e.fields.action && e.fields.playback.length && e.fields.hp === 72) {
+					window.witnessLandings.add(e.fields.rival);
+				}
+			}
+		});
+	});
+	await page.bringToFront();
+	const initial = await position(page);
+	// Choose a close, approaching walker with room at the crossing.
+	// Do not spend the approach window waiting for the other browser.
+	await look(page, 2.25, 'walkup');
+	await page.keyboard.press('Tab');
+	await page.locator('#street-fight-target[data-locked=true]').waitFor();
+	const { locked: focus, status } = await street(page);
+	assert.ok(focus > 0);
+	assert.equal(status, undefined);
+	const seen = other.page.waitForFunction(id => window.witnessLandings.has(id), focus,
+		{ polling: 20, timeout: 10_000 });
+	// Arm both follow-ups before starting the throw. Inspect the target
+	// on the frame offering the tap.
 	const tap = code => page.waitForFunction(code => {
 		const f = window.mobpit.fight(), s = f.status;
 		if (s?.lead !== 0 || (code === 'KeyL' ? s.mount !== false : s.action[0] !== 'Control')) return;
@@ -336,7 +349,7 @@ test('RT and Y throw a body shot without drawing a weapon or focusing first', { 
 	await playable(page);
 	// Meet an approaching pedestrian in the crossing. Check the actual
 	// contact before the next update can release either character.
-	await look(page, 1.55, 'throw');
+	await look(page, 1.2, 'strike');
 	const [impact] = await Promise.all([
 		page.waitForFunction(() => {
 			const f = window.mobpit.fight(), s = f.status;

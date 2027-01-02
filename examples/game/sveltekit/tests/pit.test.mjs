@@ -648,8 +648,8 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 				const m = window.mobpit, s = m.fight(), me = m.pit.me().fields;
 				// Meet a walker coming into range. A departing pedestrian can
 				// legitimately escape the jab between focus and contact.
-				const p = s.people.find(p => p.available && p.distance < 2 &&
-					(p.x - me.x) * p.vx + (p.y - me.y) * p.vy <= 0);
+				const p = s.people.find(p => p.available && p.distance < 1.25 &&
+					Math.abs(p.z - me.z) < 0.2 && (p.x - me.x) * p.vx + (p.y - me.y) * p.vy <= 0);
 				if (!p) return false;
 				m.renderer.setCameraBearing(Math.atan2(me.y - p.y, me.x - p.x) + 0.42);
 				return s.near === p.id && p.visible;
