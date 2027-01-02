@@ -31,16 +31,16 @@ This project tracks its work in GitKB; see `.kb/AGENTS.md` for that workflow.
 
 ## Mob Pit renderer
 
-Target **three-rs-wasm on WebGPU** for Mob Pit features, fixtures, debugging
-and release checks. Run `examples/game/run.sh test-streaming` for doorway
-changes. Verify that the browser stayed on WebGPU. Leave the legacy Babylon
-fallback alone unless the user explicitly requests work on it.
+Run `docker compose up -d redis` at the repository root, then
+`REDIS_URL=redis://127.0.0.1:6379 examples/game/run.sh mobpit`. Sign in at
+`http://localhost:5573/` and enter `/pit` without query flags. The launcher
+builds the three-rs-wasm WebGPU renderer and opens Habitats. Use this path
+for features, debugging, screenshots and release checks. Use the in-game
+world controls for visual checks. For grass, confirm visible blades and a
+positive `window.mobpit.renderer.grassStats()[4]` before reporting success.
 
-For living terrain, open `/pit?world=habitats` after signing in. For a
-reproducible grass check use Wildflower Meadow in the standalone atlas
-(`/mobpit/webgpu/?world=habitats&zone=pit.2.-7&grass=lush&camera=close`).
-Confirm visible blades and a positive `window.mobpit.renderer.grassStats()[4]`
-before reporting grass as verified. The grid route cannot verify habitats.
+Run `examples/game/run.sh test-streaming` for doorway changes. Browser
+fixtures and offline replays are isolated tests, separate from live play.
 
 ## Rust
 

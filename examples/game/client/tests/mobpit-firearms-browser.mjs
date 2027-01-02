@@ -62,7 +62,7 @@ test(
 		try {
 			// Only Habitats draws the held weapon into the sun's shadow map.
 			const open = (name, world) =>
-				openPit(server, 'webgpu', name, 'pit.0.0', { world, explore: '1', debug: '0' }, listen);
+				openPit(server, name, 'pit.0.0', { world, explore: '1', debug: '0' }, listen);
 			const scout = await open('Scout', 'habitats'),
 				hunter = await open('Hunter', 'grid');
 			const a = hunter.page,
@@ -294,7 +294,6 @@ test(
 		try {
 			const { page, errors } = await openPit(
 				server,
-				'webgpu',
 				'Bench',
 				'pit.0.0',
 				{ yard: '1', debug: '0', world: 'grid' },

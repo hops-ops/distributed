@@ -6,7 +6,6 @@ import { DevApi } from '../shared/dev-api.ts';
 import { DEFAULT_ZONE, MobPitApi, type MobPitClient } from './client.ts';
 
 export interface PitHost {
-	habitats: boolean;
 	zone: string;
 	/** This host admits the two named practice destinations. */
 	training?: boolean;
@@ -24,16 +23,16 @@ export interface PitHost {
 
 export let host: PitHost | undefined;
 
-/** Configure the page before loading either renderer. Both own their canvas
+/** Configure the page before loading the renderer. It owns its canvas
  * and input handlers for the lifetime of the document. */
 export function setPitHost(value: PitHost): void {
 	host = value;
 }
 
-/** Share admission, content selection and reconnect policy across renderers. */
+/** Share admission, content selection and reconnect policy across hosts. */
 export function pitSession(name?: string) {
 	const session = host;
-	const api = new DevApi({ name: () => name });
+	const api = new DevApi({ name: () => name, player: '' });
 	const pitApi = new MobPitApi('', session?.roomOrigin);
 	const liveVersion = session?.liveVersion ?? (async () => (await pitApi.content()).state?.version ?? '');
 	return {

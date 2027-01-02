@@ -16,11 +16,6 @@ The shared `distributed_game_world::weather` modules adapt the MIT-licensed [All
 
 The ordinary `Weather` state handles global weather and forecast history. The optional cloudscape and coverage samplers, passing-front fields, directed-strike timeline, tornado and precipitation components have independent typed APIs so an author can evaluate them for any observer and combine them with host-managed weather. The JavaScript convenience state's optional automatic layering of these systems and callback lifecycle are host responsibilities in the Rust API. See [precipitation.md](precipitation.md) and [storm.md](storm.md) for their numerical ports and integration APIs.
 
-The WebGL 2 habitat client can sample the native 40×45×16 atmospheric
-volume, 256² cloud cover and a 2048×144 distant relief field. Its sky and
-lighting use a simpler shader. The full scattering, precipitation and
-lightning presentation described here runs in WebGPU.
-
 The Mob Pit renderer bakes a compact higher-order sky volume using `Tables::daylight`, with square-root Reinhard encoding and trilinear GPU sampling. The sky combines a generated far-range panorama, sun, moon, stars, atmospheric haze, advancing convective cloud pages and a rainbow response. World controls select the solar hour, clock rate, season, local weather, lightning flashes and the authored cloud formation. The four authored families use the shared cloudscape spacing/development/strata parameters, a wrapped signed-world field, seeded variation, advected density and the same optical panorama as the ordinary sky. They present towering anvils, stacked lenticular lenses, aligned cumulus streets and rotating storm bands while the local front continues to determine surface rainfall and wind. `air::bake_daylight` also supplies the original single-scatter volume format for other hosts and comparisons. Both functions use the same optical coefficients as the original atmospheric implementation. The procedural solar model covers local solar time and an approximate moon. Civil time, geographic longitude, detailed ephemerides and atmospheric refraction are outside its scope.
 
 ## Live world weather
@@ -63,8 +58,8 @@ preview or with reduced motion. The shared damage radius is 7 m.
 
 Open **B → Sky & sea** and select anvil, lenticular, cloud streets or spiral.
 **Shape clouds** changes the orientation, scale and optical properties of
-the volume. [Open a sunset with a custom profile](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.6.8&weather=fair&hour=16.94&toward=north&clouds=anvil&cloudProfile=96,560,1.12,1.24,0.81&controls=1).
-The URL stores bearing (0–360°), spacing (180–1,800 m), density (0.1–1.6),
+the volume. Open a sunset with a custom profile (`pit.6.8`).
+The panel adjusts bearing (0–360°), spacing (180–1,800 m), density (0.1–1.6),
 height scale (0.4–1.6) and high wisps (0–1). Invalid profiles fall back to
 the selected family. Reset removes the override. Choosing another family
 loads its seed-dependent defaults. Restoring live weather clears the edit.

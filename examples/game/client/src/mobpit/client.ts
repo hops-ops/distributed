@@ -449,7 +449,7 @@ export function createMobPitClient(options: MobPitClientOptions): MobPitClient {
 	let typedRef: pit.MobpitClient | undefined;
 	const wasm = pit.createMobpitPures();
 	const pures = { ...wasm, pitRoom: cacheRoomLayouts(wasm.pitRoom) };
-	// In Babylon and headless clients the generated step and the pure
+	// In headless clients the generated step and the pure
 	// functions share one Wasm instance. WebGPU supplies its own step.
 	const prediction = options.predict === undefined ? pit.createMobpitPrediction() : undefined;
 	const ground = prediction && earthUpdates({

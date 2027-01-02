@@ -2,7 +2,7 @@
   "name": "game-demos-client",
   "private": true,
   "version": "0.0.0",
-  "description": "Babylon.js clients for the distributed_game demos (dev only)",
+  "description": "WebGPU client and test tools for Mob Pit",
   "type": "module",
   "imports": {
     "#mobpit": "./src/generated/mobpit/index.ts"
@@ -17,20 +17,16 @@
     "test:water": "node scripts/check-water-passages.mjs",
     "test:arrival": "node --test tests/mobpit-arrival-browser.mjs",
     "test:streaming": "npm run test:arrival",
-    "test:fallback": "node --test --test-concurrency=1 tests/mobpit-room-worker-browser.mjs tests/mobpit-webgpu-recovery-browser.mjs tests/mobpit-fallback-earth-browser.mjs",
-    "test:webgpu": "node --test --test-concurrency=1 tests/mobpit-*-browser.mjs",
+    "test:webgpu": "node --test --test-concurrency=1 tests/mobpit-*-browser.mjs tests/three-scene-browser.mjs",
     "test:render": "node --test --test-concurrency=1 tests/mobpit-film-browser.mjs tests/mobpit-city-depth-browser.mjs tests/mobpit-temporal-browser.mjs tests/mobpit-local-lights-browser.mjs tests/mobpit-visibility-browser.mjs tests/mobpit-replay-browser.mjs",
     "perf:replay": "node tests/mobpit-render-compare.mjs",
     "perf:temporal": "node tests/mobpit-temporal-quality.mjs",
-    "perf:metal": "MOBPIT_WEBGPU_REQUIRED=1 MOBPIT_WEBGPU_SWIFTSHADER=0 node tests/mobpit-webgpu-perf.mjs metal",
+    "perf:metal": "MOBPIT_WEBGPU_SWIFTSHADER=0 node tests/mobpit-webgpu-perf.mjs metal",
     "perf:webgpu": "node tests/mobpit-webgpu-perf.mjs",
-    "test:webgpu-channel": "node --test tests/mobpit-webgpu-channel.mjs",
-    "test:webgpu-parity": "node --test --test-concurrency=1 tests/mobpit-webgpu-parity.mjs tests/three-scene-browser.mjs"
+    "test:webgpu-channel": "node --test tests/mobpit-webgpu-channel.mjs"
   },
   "dependencies": {
-    "@babylonjs/core": "9.30.0",
-    "@hops-ops/distributed": "file:../../../js",
-    "@hops-ops/distributed-game-babylon": "file:../../../distributed_game_babylon"
+    "@hops-ops/distributed": "file:../../../js"
   },
   "devDependencies": {
     "@webgpu/types": "0.1.74",

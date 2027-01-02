@@ -30,8 +30,8 @@ test('summon, swap and recall follow the owner on both WebGPU clients', { timeou
 	const h = await startBrowserPit();
 	try {
 		const [owner, peer] = await Promise.all([
-			openPit(h, 'webgpu', 'Scout', 'pit.0.0', { world: 'habitats', camera: 'close' }),
-			openPit(h, 'webgpu', 'Walker', 'pit.0.0', { world: 'grid', explore: '1' })
+			openPit(h, 'Scout', 'pit.0.0', { world: 'habitats', camera: 'close' }),
+			openPit(h, 'Walker', 'pit.0.0', { world: 'grid', explore: '1' })
 		]);
 		const { page } = owner;
 		const selection = async (kind, coat = 0) => {
@@ -274,7 +274,7 @@ test('summon, swap and recall follow the owner on both WebGPU clients', { timeou
 test('pet orders and the character preview still work while the world frame is pending', { timeout: 120_000 }, async () => {
 	const h = await startBrowserPit();
 	try {
-		const { page, errors } = await openPit(h, 'webgpu', 'Fern', 'pit.0.0', { world: 'habitats' });
+		const { page, errors } = await openPit(h, 'Fern', 'pit.0.0', { world: 'habitats' });
 		await page.waitForFunction(() => window.mobpit.pit.arrival.snapshot()?.status === 'playable');
 		// Delay the world's completion signal only. The browser still draws
 		// both canvases and sends all pet commands to the real room.
@@ -349,7 +349,7 @@ test('pet orders and the character preview still work while the world frame is p
 test('only the owner sees bond XP and both players see a confirmed charm', { timeout: 120_000 }, async () => {
 	const h = await startBrowserPit();
 	try {
-		const { page, errors } = await openPit(h, 'webgpu', 'Sage', 'pit.0.0',
+		const { page, errors } = await openPit(h, 'Sage', 'pit.0.0',
 			{ world: 'habitats', camera: 'close', explore: '1' }, undefined, { hasTouch: true });
 		await page.waitForFunction(() => window.mobpit.pit.arrival.snapshot()?.status === 'playable');
 		const list = page.locator('#pit-pet-list');
@@ -383,7 +383,7 @@ test('only the owner sees bond XP and both players see a confirmed charm', { tim
 		await page.locator('.pet-earned-toast').tap();
 		assert.equal(await list.locator('.pet-bond').textContent(), 'Bond 2');
 		assert.equal(await star.isDisabled(), true, 'no change during ability recovery');
-		const peer = await openPit(h, 'webgpu', 'Birch', 'pit.0.0', { world: 'grid', explore: '1' });
+		const peer = await openPit(h, 'Birch', 'pit.0.0', { world: 'grid', explore: '1' });
 		// Both pages render the same cat. Observe the WebGPU draw packets
 		// as well as the room byte so that an omitted charm is caught.
 		await peer.page.keyboard.press('KeyK'); // include off-screen players
@@ -436,7 +436,7 @@ test('only the owner sees bond XP and both players see a confirmed charm', { tim
 test('a greeting answers once at contact and releases on a cast', { timeout: 90_000 }, async () => {
 	const h = await startBrowserPit();
 	try {
-		const { page, errors } = await openPit(h, 'webgpu', 'Listener', 'pit.0.0', {
+		const { page, errors } = await openPit(h, 'Listener', 'pit.0.0', {
 			world: 'habitats', controls: '1', explore: '1'
 		});
 		await page.waitForFunction(() => window.mobpit.pit.arrival.snapshot()?.status === 'playable');

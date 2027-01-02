@@ -215,7 +215,7 @@ function texturePlanes(bytes) {
 test('local reference facade imports, exports a textured GLB, survives remount, and restores', { timeout: 120_000 }, async () => {
 	const h = await startBrowserPit();
 	try {
-		const { page, errors } = await openPit(h, 'webgpu', 'ConceptAuthor', 'pit.-18.10', {
+		const { page, errors } = await openPit(h, 'ConceptAuthor', 'pit.-18.10', {
 			world: 'habitats', controls: '1', weather: 'clear', hour: '12', flashes: '0'
 		});
 		await page.waitForFunction(() => window.mobpit.renderer.habitatRooms() > 0);
@@ -411,7 +411,7 @@ test('local reference facade imports, exports a textured GLB, survives remount, 
 		// Verify that a dry room's house is actually expressed in the
 		// observer's coordinates before the HUD marks it.
 		await page.close();
-		const islands = await openPit(h, 'webgpu', 'CoastalAuthor', 'pit.-11.-12', {
+		const islands = await openPit(h, 'CoastalAuthor', 'pit.-11.-12', {
 			world: 'habitats', controls: '1', weather: 'clear', hour: '14'
 		});
 		const coast = islands.page;

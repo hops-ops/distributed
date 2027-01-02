@@ -18,7 +18,7 @@ The reusable implementation is in `distributed_game_world/src/botany.rs` and its
 | `surface-map.js`, `tissue.js`, `reef-skin.js`, texture generators | `get_plant_map` produces all thirteen named semantic RGBA8 channel sets, seeded and caller-owned. |
 | `contacts.js`, `contact-node.js`, `surface.js` | `ContactController`, `ObstacleMask`, stable actor order, motion trails, teleport reset, obstacle clearance and taper. Mob Pit's shared WGSL cover shader bends foliage around the player's swept path. |
 
-All geometry is regenerated from a seed. The WebGPU cover batch consumes native position, color, normal, material, wind and triangle buffers. The Babylon habitat fallback uploads native meshes with simplified materials. The Mob Pit adapter samples the playable terrain, water and obstacle layout, preserving portals and lanes.
+All geometry is regenerated from a seed. The WebGPU cover batch consumes native position, color, normal, material, wind and triangle buffers. The Mob Pit adapter samples the playable terrain, water and obstacle layout, preserving portals and lanes.
 
 Automatic regions include dry field margins, mountain pasture, flowering meadow, primeval understory, wetland, surface pond plants and marine reefs. Fine grasses, low clover and ferns form metre-scale clumps with bare gaps and regional species mixtures. Raised platforms and coastal foundations have terrain-following fringe plants, shale and occasional driftwood along their aprons. Terrestrial roots occupy dry terrain, while underwater forms are height-limited to the water column. Floating pads follow live water height in the GPU cover batch using the signed room coordinates. Regional architectural trees have continuous branching limbs, layered leaf sprays, varied pigments and open conifer boughs. The surveyed orchard fig uses the native botanical fruit tree recipe.
 
@@ -37,7 +37,7 @@ during an idle streaming frame. One mask entry hides exactly the substituted
 plant in the main draw. The replacement uses its existing tissue material,
 wind and soil contact. Its visible leaf triangles receive rain. The rain
 survey drops hidden catchments in the same update. Press **O** for active
-counts or try the [primeval understory](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.22.-16&weather=clear&toward=north&hour=15.88&season=summer&plants=primeval).
+counts or try the primeval understory (`pit.22.-16`).
 
 ## Organ materials and climbing plants
 

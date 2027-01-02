@@ -8,17 +8,14 @@ import { guestCityTravel, marketBearing } from '../src/mobpit/coppercross.ts';
 import { TerrainMap } from '../src/mobpit/map-tiles.ts';
 import { cutProfileAt, drawPassage, nearestPassage, passageProfile } from '../src/mobpit/map-passage.ts';
 
-test('the guest map can leave a practice site without losing the named character or camera options', () => {
-	const { market, entrance } = guestCityTravel('https://game.test/mobpit/webgpu/?name=Road%20Trip&range=1&zone=pit.8.12&camera=close&creator=1');
+test('the guest map can leave a practice site without carrying launch options', () => {
+	const { market, entrance } = guestCityTravel('https://game.test/mobpit/?name=Road%20Trip&range=1&zone=pit.8.12&camera=close&creator=1');
 	for (const [url, zone] of [[market, 'pit.20.-60'], [entrance, 'pit.0.0']]) {
 		const { pathname, searchParams: p } = new URL(url);
-		assert.equal(pathname, '/mobpit/webgpu/');
+		assert.equal(pathname, '/mobpit/');
 		assert.equal(p.get('zone'), zone);
-		assert.equal(p.get('name'), 'Road Trip');
-		assert.equal(p.get('camera'), 'close');
-		assert.ok(!p.has('range') && !p.has('creator'));
+		assert.deepEqual([...p.keys()], ['zone']);
 	}
-	assert.equal(new URL(market).searchParams.get('world'), 'habitats');
 });
 
 test('the Coppercross compass guides from spawn and points back after an overshoot', () => {

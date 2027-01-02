@@ -84,13 +84,12 @@ keeps the wing and wiper velocities visible in the debug image.
 | [doorway](http://localhost:5173/mobpit/replay/?scene=doorway) | Two actors crossing the boundary between Grid rooms |
 | [flight](http://localhost:5173/mobpit/replay/?scene=flight) | Kestrel Sound ridges, moving viewpoint and forest visibility |
 
-To use a live game, run `examples/game/run.sh mobpit` from the root.
+For live play, follow [Run](../../README.md#run).
 In Habitats, press **B** or click the compass to open **World controls**.
 Choose **Graphics quality** above the tabs to apply Auto, Low, Medium,
 High or Ultra without leaving the room. Other WebGPU modes put the same
 selector in the overlay (**O**). Auto adjusts to the available frame time.
-The browser remembers a manual choice for future visits. A valid quality
-in a shared URL takes precedence for that visit. Replay settings are separate.
+Every visit starts on Auto. Replay settings are separate.
 
 On a software adapter, Habitats starts Auto or Low without compiling the
 optional lighting passes. Selecting Medium, High or Ultra prepares those
@@ -100,18 +99,17 @@ screen budget prepares the passes before playback.
 
 ### On-foot camera
 
-Select **B → Play & sound → Camera** to change the framing. Share a view
-by copying its URL. The vertical field of view stays at 0.93 radians
+Select **B → Play & sound → Camera** to change the framing. The vertical field of view stays at 0.93 radians
 (53.3°) on foot. A wider viewport reveals more of the street on both
 sides. The table gives the projection of an upright character on level
 ground at the camera's follow point, with a clear view.
 
 | Camera | Boom | Eye height | Downward pitch | Right offset | Height of a 1.8 m character |
 |---|---:|---:|---:|---:|---:|
-| `camera=exploration` (default), standing or walking | 2.85 m | 1.79 m | 7.7° | 35 cm | 59.6% |
+| Exploration (default), standing or walking | 2.85 m | 1.79 m | 7.7° | 35 cm | 59.6% |
 | Exploration, sustained run | 3.10 m | 1.83 m | 7.7° | 38 cm | 55.0% |
-| `camera=combat` | 5.6 m | 2.26 m | 10.3° | 38 cm | 30.8% |
-| `camera=overview` | 12.8 m | 4.35 m | 16.3° | centred | 13.5% |
+| Combat | 5.6 m | 2.26 m | 10.3° | 38 cm | 30.8% |
+| Overview | 12.8 m | 4.35 m | 16.3° | centred | 13.5% |
 
 The camera eases between presets. Exploration responds to the player's
 speed in metres per second. Its boom stays at 2.85 m through a 2.5 m/s
@@ -125,8 +123,7 @@ as near as 1.95 m in Exploration, with gradual depth of field below 2.78 m.
 The ordinary walking and running camera keeps scenery in focus. The
 shoulder camera leads movement by up to 28 cm and pulls in beside
 standing walls. Reduced motion snaps to a stable preset radius and
-removes the lead. The low, centred `camera=close` framing remains
-available for terrain demos. Replays store the framing and zoom state
+removes the lead. The close camera is a renderer fixture. Replays store the framing and zoom state
 with the orbit and accept both eight-value and historical fifteen-value
 camera samples.
 
@@ -145,7 +142,7 @@ In meadows the blades and the ground share a density pattern so gaps
 reveal soil. Check both with the game clock held steady when comparing
 changes to materials.
 
-At [20:30 in the rain](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.20.-60&weather=rain&hour=20.5&quality=high)
+At 20:30 in the rain (`pit.20.-60`)
 look across the junction. Streetlamps and headlights scatter in the same
 layer of air that softens the distant buildings. The cinematic pass
 estimates transmission from each light to the closest point on the view
@@ -164,7 +161,7 @@ these movements. The game still uses the same skeleton for foot placement.
 
 ### Sunlight and ground contact
 
-Visit the Guild Hall in [Coppercross at 08:42](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.20.-60&weather=clear&season=summer&hour=8.7&quality=high).
+Visit the Guild Hall in Coppercross at 08:42 (`pit.20.-60`).
 Watch the near end of the rug as the doors swing open. The window bars,
 moving doors and surviving masonry cast into the same directional shadow
 map. The film passes sample that map along the view through the room and
@@ -178,7 +175,7 @@ Walk around a parked car on a slope to see the difference between the
 shadow under the body and the contact at each tyre. Nearby people cast a
 small shadow beneath each heel and toe that fades as the foot lifts.
 
-Try the same street [in rain](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.20.-60&weather=rain).
+Try the same street in rain (`pit.20.-60`).
 Wet soles carry water indoors for a few steps. Moving tyres throw a low
 spray and leave tracks that fade sooner than dry skids. On dry sand the
 feet kick up dust. In the meadow each landing bends nearby blades. Close
@@ -188,9 +185,8 @@ The world still owns excavations and persistent ruts.
 
 ### Rendering options
 
-[Inspect the meadow](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.2.-7&grass=lush&camera=close&profile=gpu&record=1)
-or add the following query parameters to a WebGPU view. Use the same
-rendering options on the offline viewer.
+These parameters are for the offline viewer and isolated browser fixtures.
+Live play ignores rendering parameters. Use the world controls in the game.
 
 | Parameter | Behaviour |
 |---|---|
@@ -207,8 +203,8 @@ rendering options on the offline viewer.
 | `inspect=motion` | Motion vectors. Selects native temporal sampling if disabled. |
 | `inspect=depth`, `normals`, `indirect`, `reflection`, `air`, `probes`, `obscurance`, `bloom`, `exposure`, `radiance` | Isolate one photographic stage in Habitats. `inspect=final` restores the photograph. |
 | `indirect=0`, `reflections=0`, `volumetrics=0` | Disable individual contributions to the final frame. |
-| `profile=gpu` | Opt into the live pass and allocation inspector. The offline viewer profiles by default. `profile=off` disables it. |
-| `record=1` | Start a view recording on live mount. Use **Export view** to download the accumulated frames. |
+| `profile=gpu` | Enable the fixture pass and allocation inspector. The offline viewer profiles by default. `profile=off` disables it. |
+| `record=1` | Start a view recording on fixture mount. Use **Export view** to download the accumulated frames. |
 
 A fixed tier still respects the backing pixel ceiling. The live
 [frame pacer](../../../../js/src/game/frame-pacing.ts) handles queue depth
@@ -463,7 +459,7 @@ transient image usage, active lights and visible geometry for the
 current scene. Opening the panel computes cluster occupancy on the CPU.
 Keep it closed while measuring submission time.
 
-In a profiled live game call `window.mobpit.graphics()` and
+In a profiled fixture call `window.mobpit.graphics()` and
 `window.mobpit.recording()`. The viewer exposes `window.replay.graphics()`.
 Both views expose the following Rust counters.
 
@@ -482,7 +478,7 @@ with `(cd examples/game/client && npx playwright install chromium)`.
 Run the checks on a WebGPU machine.
 
 ```sh
-export MOBPIT_WEBGPU_REQUIRED=1 MOBPIT_WEBGPU_SWIFTSHADER=0
+export MOBPIT_WEBGPU_SWIFTSHADER=0
 examples/game/run.sh test-streaming
 examples/game/run.sh test-render
 cd examples/game/client

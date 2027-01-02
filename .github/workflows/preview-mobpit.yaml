@@ -77,7 +77,7 @@ jobs:
             sleep 2
           done
           # The page, as the sign-in router asks for it.
-          curl -fsS -o /dev/null -H "Host: mobpit-pr-$NUMBER.distributed.ops.com.ai" http://127.0.0.1:5173/mobpit/webgpu/
+          curl -fsS -o /dev/null -H "Host: mobpit-pr-$NUMBER.distributed.ops.com.ai" http://127.0.0.1:5173/mobpit/
           # The cluster's pods have IPv6 addresses only: the page answers there.
           docker exec preview curl -fsS -o /dev/null 'http://[::1]:5173/mobpit/'
           # The gateway behind the page: its rooms and its counters.
@@ -96,6 +96,6 @@ jobs:
           set -euo pipefail
           short="$(printf '%s' "$HEAD_SHA" | cut -c1-9)"
           body="$(printf '%s\n\n%s\n' \
-            "**Mob Pit preview:** https://mobpit-pr-$NUMBER.distributed.ops.com.ai/mobpit/webgpu/?world=habitats" \
+            "**Mob Pit preview:** https://mobpit-pr-$NUMBER.distributed.ops.com.ai/mobpit/" \
             "The image of \`$short\` is published. The cluster starts it within a few minutes and keeps the previous commit running until then. Sign in with your platform account. Rooms and players start empty on every commit. Remove the label \`preview:mobpit\` to take the preview down.")"
           gh pr comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --edit-last --create-if-none --body "$body"

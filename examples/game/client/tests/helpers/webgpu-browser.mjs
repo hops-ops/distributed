@@ -50,9 +50,6 @@ export async function startBrowserPit() {
 	}
 	try {
 		const port = await freePort();
-		// Each gateway has its own optimizer. Reusing its generated chunks
-		// across harnesses can strand Babylon's lazy shader imports after a
-		// WebGPU-to-WebGL navigation, especially following other renderer tests.
 		cacheDir = await mkdtemp(join(CLIENT, 'node_modules', '.vite-webgpu-browser-'));
 		// The test uses the already-generated client, exactly like the local
 		// demo. Its own gateway and temp celld store isolate rollouts and kills.
@@ -62,8 +59,10 @@ export async function startBrowserPit() {
 			process.env.GAME_DEMOS_SERVER = server.httpUrl;
 			vite = await createServer({
 				root: CLIENT,
+				// Only the isolated renderer fixtures accept scene and profiling overrides.
+				resolve: { alias: { './launch.ts': join(CLIENT, 'tests/helpers/scene-options.mjs') } },
 				cacheDir,
-				optimizeDeps: { entries: ['index.html', 'mobpit/index.html', 'mobpit/webgpu/index.html', 'leaderboard/index.html'] },
+				optimizeDeps: { entries: ['index.html', 'mobpit/index.html', 'leaderboard/index.html'] },
 				server: { host: '127.0.0.1', port, strictPort: true, proxy: { '/zones': { configure } } },
 				logLevel: 'warn'
 			});
@@ -179,12 +178,12 @@ export function recordCommands() {
 	});
 }
 
-/** Separate contexts are separate players, even when both renderer pages use localhost. */
-export async function openPit(harness, renderer, name, zone, params = {}, beforeNavigation, pageOptions = {}) {
+/** Separate contexts are separate players, even when both pages use localhost. */
+export async function openPit(harness, name, zone, params = {}, beforeNavigation, pageOptions = {}) {
 	const page = await harness.browser.newPage({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1, ...pageOptions });
 	const errors = [];
 	page.on('pageerror', (error) => errors.push(error.message));
-	const path = renderer === 'webgpu' ? '/mobpit/webgpu/' : '/mobpit/';
+	const path = '/mobpit/';
 	const query = new URLSearchParams({ name, zone, ...params });
 	// A browser lists 250 files that a page loaded, and forgets the ones after that.
 	await page.addInitScript(() => performance.setResourceTimingBufferSize(10_000));
@@ -202,8 +201,8 @@ export async function openPit(harness, renderer, name, zone, params = {}, before
 		return status && !status.hidden ? status.textContent : null;
 	});
 	if (failure) throw new Error(failure);
-	if (new URL(page.url()).pathname !== path || (renderer === 'webgpu' && !await page.evaluate(() => !!window.mobpit?.renderer))) {
-		throw new Error(`Requested ${renderer} renderer did not start`);
+	if (new URL(page.url()).pathname !== path || !await page.evaluate(() => !!window.mobpit?.renderer)) {
+		throw new Error('WebGPU did not start');
 	}
 	return { page, errors };
 }

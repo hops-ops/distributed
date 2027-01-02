@@ -16,8 +16,8 @@ const routes = {
 	metal: [market, { world: 'habitats', season: 'summer', weather: 'clear', hour: '17.28', toward: 'north' }],
 	retina: ['pit.0.0', { world: 'habitats', season: 'summer', weather: 'clear', hour: '16.4', toward: 'east' }],
 	drive: [market, { world: 'habitats', season: 'summer', weather: 'clear', hour: '17.28', toward: 'north' }],
-	grid: ['pit.0.0', { toward: 'east' }],
-	crowd: ['pit.0.0', { toward: 'east' }],
+	grid: ['pit.0.0', { world: 'grid', toward: 'east' }],
+	crowd: ['pit.0.0', { world: 'grid', toward: 'east' }],
 	meadow: ['pit.2.-7', { world: 'habitats', weather: 'clear', hour: '16.4', season: 'summer', toward: 'east', camera: 'close', grass: 'lush' }],
 	sea: ['pit.6.8', { world: 'habitats', weather: 'clear', hour: '15.39', toward: 'north', sea: 'windsea', clouds: 'cloudStreets' }],
 	storm: ['pit.22.-16', { world: 'habitats', weather: 'storm', hour: '15.39', toward: 'north' }]
@@ -245,7 +245,7 @@ try {
 		Object.assign(params, Object.fromEntries(new URLSearchParams(process.env.MOBPIT_PERF_PARAMS ?? '')));
 		const retina = name === 'retina' || name === 'metal';
 		const count = retina ? 1080 : 360;
-		const { page, errors } = await openPit(harness, 'webgpu', 'Perf', zone, params, undefined, {
+		const { page, errors } = await openPit(harness, 'Perf', zone, params, undefined, {
 			viewport: retina ? { width: 1728, height: 1030 } : { width: 1440, height: 810 },
 			deviceScaleFactor: retina ? 2 : 1
 		});
@@ -263,7 +263,7 @@ try {
 			if (net) await net.setNetSim({ latencyMs: 0, jitterMs: 0, loss: 0 });
 		});
 		assert.deepEqual(errors, []);
-		assert.equal(new URL(page.url()).pathname, '/mobpit/webgpu/');
+		assert.equal(new URL(page.url()).pathname, '/mobpit/');
 		assert.equal(scene.zone, zone);
 		if (name === 'drive') {
 			assert.deepEqual(scene.handoffs.map(h => [h.to, h.outcome]),

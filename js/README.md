@@ -1070,7 +1070,7 @@ input string, fixed slot count, byte limit and game-specific codec. Give each
 format a separate database and store. Hash the same WASM bytes used to
 generate the values. Unknown identity, collisions, corruption, storage denial
 and expired deadlines fall back to the supplied generator. Only cache
-deterministic output. See the [Mob Pit worker](../examples/game/client/src/mobpit/room-worker.ts).
+deterministic output.
 
 ### Measuring playable arrivals
 

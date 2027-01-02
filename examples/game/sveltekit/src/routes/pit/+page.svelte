@@ -1,5 +1,4 @@
 <script lang="ts">
- import { page } from '$app/state';
  import { onMount } from 'svelte';
  import { beforeNavigate } from '$app/navigation';
  import { gameTicketSource } from '@hops-ops/distributed/sveltekit/game';
@@ -14,8 +13,6 @@
  let { data } = $props();
  const city = { market: '/pit?city=1', entrance: '/pit?city=0' };
  const atField = $derived(data.zone === AIRFIELD_ZONE);
- const habitats = $derived(!atField && page.url.searchParams.get('world') !== 'grid');
- let webgpu = $state(false);
  let statsOpen = $state(false);
  let failure = $state('');
 
@@ -31,7 +28,6 @@
   let renderer: { stop(): void } | undefined;
   let disposed = false;
   setPitHost({
-   habitats,
    paused: () => statsOpen,
    fail: message => { failure = message; },
    zone: data.zone,
@@ -45,15 +41,13 @@
    url: zone => `${data.roomsUrls[0]}/zones/${encodeURIComponent(zone)}`,
    liveVersion: async () => (await (await fetch('/api/game/content')).json()).version
   });
-  const babylon = new URL(location.href).searchParams.get('renderer') === 'babylon'
-   || !import.meta.env.MOBPIT_RENDERER || !('gpu' in navigator);
-  if (atField && babylon) {
-   failure = 'Kestrel Sound requires WebGPU. Choose Return to Mob Pit under Player stats.';
+  if (!('gpu' in navigator) || !import.meta.env.MOBPIT_RENDERER) {
+   failure = !('gpu' in navigator)
+    ? 'Mob Pit requires WebGPU. Open it in a WebGPU-enabled browser.'
+    : 'Mob Pit renderer assets are missing. Rebuild the renderer before starting the app.';
    return;
   }
-  webgpu = !babylon;
-  const entry = babylon ? import('$arena/mobpit/main.ts') : import('$arena/mobpit/webgpu.ts');
-  void entry.then(module => {
+  void import('$arena/mobpit/webgpu.ts').then(module => {
    renderer = module;
    if (disposed) renderer.stop();
   }).catch(() => {
@@ -68,10 +62,8 @@
 
 <svelte:head>
  <title>Mob Pit</title>
- {#if webgpu}
   <link rel="preload" as="fetch" type="application/wasm" crossorigin="anonymous" href={rendererWasm} />
   <link rel="modulepreload" href={rendererScript} />
- {/if}
 </svelte:head>
 
 <div class="stage"><canvas id="stage"></canvas></div>
@@ -84,18 +76,15 @@
   <a href="/pit?airfield=0" data-sveltekit-reload>Return to Mob Pit</a>
   <p>Hold F at a pilot door, start with R and switch cameras with V. Land and stop before holding F to get out.</p>
  {:else}
-  <a href={habitats ? '/pit?world=grid' : '/pit'} data-sveltekit-reload>
-   {habitats ? 'Show grid' : 'Explore habitats'}
-  </a>
   {#if data.city}
    <a href={city.entrance} data-sveltekit-reload>Return to entrance</a>
    <p>Coppercross · Press M for the street map. Find the red car north of the crossroads and press F beside it.</p>
   {:else}
    <a href={city.market} data-sveltekit-reload>Visit Coppercross</a>
   {/if}
-  {#if webgpu}<a href="/pit?airfield=1" data-sveltekit-reload>Fly at Kestrel Sound</a>{/if}
+  <a href="/pit?airfield=1" data-sveltekit-reload>Fly at Kestrel Sound</a>
  {/if}
- {#if webgpu && !atField}
+ {#if !atField}
   <p>Draw a firearm with 1–5. L opens the loadout, range and yard. I shows the controls. H holsters.</p>
   <p>U opens equipment. Hold Space to chain strikes, Shift to guard or parry, and E to dodge. Hold Q to fly with Skyweave.</p>
   <p>With weapons holstered, press Z or click the left stick (L3) to blast the ground ahead. Dig a tunnel with Shift + X or LT + L3. Press Shift + Z for a demolition charge. Switch to first person with V to aim.</p>

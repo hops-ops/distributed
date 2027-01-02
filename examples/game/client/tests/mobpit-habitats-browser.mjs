@@ -122,7 +122,7 @@ test('every atlas start opens its own playable WebGPU room for a returning guest
 					&& (airfield ? document.querySelector('.ks[data-slot="0"]') : expected === 'pit.20.-60' ? game.renderer?.landscapeStats()[0] > 0 : game.renderer?.habitatRooms?.() > 0)
 					&& game.renderer.triangles() > 0;
 			}, [zone, zone === AIRFIELD_ZONE], { timeout: 20_000 });
-			assert.equal(new URL(page.url()).pathname, '/mobpit/webgpu/');
+			assert.equal(new URL(page.url()).pathname, '/mobpit/');
 			if (zone === 'pit.2.-7') {
 				const [radius, tris, clipped] = await page.evaluate(() => {
 					const g = window.mobpit;
@@ -156,7 +156,7 @@ test('every atlas start opens its own playable WebGPU room for a returning guest
 test('summer grass retains dry high ground and a green hollow beyond blade range', { timeout: 90_000 }, async () => {
 	const h = await startBrowserPit();
 	try {
-		const { page, errors } = await openPit(h, 'webgpu', 'GrassSurvey', 'pit.2.-7', {
+		const { page, errors } = await openPit(h, 'GrassSurvey', 'pit.2.-7', {
 			world: 'habitats', grass: 'lush', weather: 'clear', season: 'summer', hour: '15', grassWind: '0', grassTouch: '0'
 		});
 		await page.waitForFunction(() => window.mobpit.renderer.grassStats()[4] > 0
@@ -228,8 +228,8 @@ test('habitat batches follow the live player across a room boundary and a render
 	const h = await startBrowserPit();
 	try {
 		const zone = 'pit.23.-6';
-		const guest = await openPit(h, 'webgpu', 'GridGuest', zone);
-		const traveller = await openPit(h, 'webgpu', 'FieldGuest', zone, { world: 'habitats' });
+		const guest = await openPit(h, 'GridGuest', zone, { world: 'grid' });
+		const traveller = await openPit(h, 'FieldGuest', zone, { world: 'habitats' });
 		const { page } = traveller;
 		await page.waitForFunction(() => window.mobpit.client.render().some((e) => e.fields.name === 'GridGuest' && !e.stale));
 		assert.equal(await guest.page.evaluate(() => window.mobpit.renderer.habitatRooms()), 0);
@@ -318,7 +318,7 @@ test('a wader stays on the bed through two flooded doorways and the whole room b
 		// Install interception before the SDK opens its observer sockets.
 		// Hold the first admission for two full running strides, including
 		// the case where a foot just landed before the doorway.
-		const { page, errors } = await openPit(h, 'webgpu', 'Wader', route[0], {
+		const { page, errors } = await openPit(h, 'Wader', route[0], {
 			world: 'habitats', toward: 'north', weather: 'clear'
 		}, tab => delayRoomAdmission(tab, route[1], 850));
 		await page.waitForFunction(() => window.mobpit.renderer.forwardY() > 0.9);

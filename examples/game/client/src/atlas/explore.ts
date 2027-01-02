@@ -85,7 +85,7 @@ export function openAtlas() {
 				</div>
 				<div class="journey-launch">
 					<p>Mapped at low water. Rain, snowmelt and ice change the crossing in play.</p>
-					<a class="enter" href="/mobpit/webgpu/">Enter room <span aria-hidden="true">→</span></a>
+					<a class="enter" href="/mobpit/">Enter room <span aria-hidden="true">→</span></a>
 				</div>
 			</section>
 		</div>`;
@@ -222,10 +222,10 @@ export function openAtlas() {
 		if (observing) site = undefined;
 		selected = { x: selected.x, y: selected.y, site };
 		chart.change(selected, false);
-		const parameters = new URLSearchParams({ world: 'habitats', zone: 'pit.' + selected.x + '.' + selected.y, weather: 'live', hour: '15.5' });
+		const parameters = new URLSearchParams({ zone: 'pit.' + selected.x + '.' + selected.y });
 		const bearing = observing ? 'storm' : site;
 		if (bearing) parameters.set('find', bearing);
-		launch.href = '/mobpit/webgpu/?' + parameters;
+		launch.href = '/mobpit/?' + parameters;
 		history.replaceState(history.state, '', '#map/' + selected.x + '/' + selected.y + (bearing ? '/' + bearing : ''));
 		for (const button of sites.querySelectorAll('button')) {
 			button.setAttribute('aria-pressed', String(site === button.dataset.site));

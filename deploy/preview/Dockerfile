@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-# A Mob Pit preview: the demo as `examples/game/run.sh mobpit` runs it, in one
+# A Mob Pit preview: the guest preview gateway and WebGPU client, in one
 # container. Rooms on a single `celld dev` node, the services' gateway in dev
 # mode (guest names, no sign-in of its own) and Vite in front, all built from
 # the checkout in the build context.
@@ -24,7 +24,6 @@ COPY . .
 RUN git init --quiet
 RUN CELLD_INSTALL_DIR=/usr/local/bin scripts/celld.sh install
 RUN examples/game/run.sh build
-RUN examples/game/renderer/build.sh
 RUN cargo build --manifest-path examples/game/server/Cargo.toml --bin game-demos && \
     cp examples/game/server/target/debug/game-demos /usr/local/bin/game-demos
 # The page is served from the tree (Vite reads the client, the SDK and the

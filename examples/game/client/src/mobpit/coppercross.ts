@@ -9,17 +9,11 @@ export function inCoppercross(x: number, y: number): boolean {
 
 export type CityTravel = { market: string; entrance: string };
 
-/** Keep a standalone guest's renderer, name and options through both trips.
- * A signed-in host supplies its own authorised destinations instead. */
 export function guestCityTravel(href: string): CityTravel {
 	const url = new URL(href);
-	const p = url.searchParams;
-	for (const key of ['airfield', 'city', 'range', 'yard', 'warden', 'creator']) p.delete(key);
-	p.set('zone', 'pit.0.0');
+	url.search = '?zone=pit.0.0';
 	const entrance = url.href;
-	p.set('world', 'habitats');
-	p.set('zone', COPPERCROSS);
-	p.set('toward', 'north');
+	url.searchParams.set('zone', COPPERCROSS);
 	return { market: url.href, entrance };
 }
 

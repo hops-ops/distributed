@@ -13,7 +13,7 @@ uses Rapier 0.36.1 with enhanced determinism. Three.js WebGPU is a proposed
 client path in this evaluation. The [playable experiment](../README.md#habitats)
 runs here in Mob Pit, on Rust, WGSL and the
 [three-rs-wasm pin](https://github.com/takahirox/three-rs-wasm/tree/e66d38c3fa8d4dfd39464ef38f2b98a950c52f1e)
-with a separate Babylon WebGL 2 fallback. No changes to Meridian are required
+on WebGPU. No changes to Meridian are required
 to play it. The toolkit column refers to the actual `distributed_game`,
 `game_sim` and `mobpit_rooms` integration points.
 
@@ -125,8 +125,7 @@ The following notes link to the source inventory and fixtures for each port.
   [embers](seams.md) across active and dormant rooms. Check
   dense hearth views at a 16.7 ms frame budget and verify voice cleanup.
 - **Game Feel Toybox.** Use its 18 effects as tuning vocabulary. In the
-  [WebGPU shell](../../client/src/mobpit/webgpu.ts) and
-  [Babylon shell](../../client/src/mobpit/main.ts) pause drawn contact for
+  [WebGPU shell](../../client/src/mobpit/webgpu.ts) pause drawn contact for
   20–30 ms and reserve 80 ms for finishers. Keep player displacement,
   damage and knockback on the authoritative path. Check repeated hits under
   latency, reduced-motion settings, pauses and death during a handoff.
@@ -162,7 +161,7 @@ Measure the final compressed JS for Rapier as well because rewriting only
 the sibling Wasm file would miss the inline payload. No pruning or splitting
 was applied.
 
-The production Vite build resolves the linked Babylon package and the app
+The earlier Vite build resolved the linked Babylon package and the app
 to one copy of the 9.30.0 peer. Importing only the shape builders in use
 also removes other registered mesh builders. The compressed WebGL entry
 in the combined build is 319.31 kB and its dynamic habitat module is

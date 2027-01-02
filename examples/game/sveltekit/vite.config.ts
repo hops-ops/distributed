@@ -9,6 +9,6 @@ export default defineConfig({
 		...distributedViteOptions,
 		wasmBindings: { MOBPIT_RENDERER: '/mobpit-renderer/mobpit_renderer.js' }
 	}), sveltekit()],
-	resolve: { dedupe: ['@babylonjs/core', '@hops-ops/distributed-game-babylon', '@hops-ops/distributed'] },
-	server: { fs: { allow: ['..', '../../../js', '../../../distributed_game_babylon'] }, port: Number(process.env.PORT ?? 5573), strictPort: true }
+	resolve: { dedupe: ['@hops-ops/distributed'] },
+	server: { fs: { allow: ['..', '../../../js'] }, port: Number(process.env.PORT ?? 5573), strictPort: true }
 });

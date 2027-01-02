@@ -349,9 +349,9 @@ test('the Coppercross gate opens only on foot in front of the terminal', () => {
 test('returning to the airfield keeps a named guest without carrying city options', () => {
 	const params = new URLSearchParams({ player: 'two', name: 'Ada & Sol', zone: 'pit.20.-60', toward: 'north', creator: '1' });
 	const url = new URL(guestAirfield(params), 'https://game.test');
-	assert.equal(url.pathname, '/mobpit/webgpu/');
+	assert.equal(url.pathname, '/mobpit/');
 	assert.deepEqual(Object.fromEntries(url.searchParams), {
-		world: 'habitats', zone: 'pit.428.-106', player: 'two', name: 'Ada & Sol'
+		zone: 'pit.428.-106', player: 'two', name: 'Ada & Sol'
 	});
 });
 

@@ -1,7 +1,7 @@
-/** Authenticated WebGPU and Babylon smoke on the actual Celld, Redis and GraphQL services.
+/** Authenticated WebGPU smoke on the actual Celld, Redis and GraphQL services.
  * The standalone game tests cover combat, handoffs, prediction and recovery.
  * Here we verify the SvelteKit host binds admission and queries to the session
- * across renderer recovery and a fresh browser session.
+ * across a renderer failure and a fresh browser session.
  */
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -166,8 +166,7 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 			return { fallback: isFallbackAdapter || /swiftshader|llvmpipe|software/i.test([vendor, architecture, description].join(' ')), vendor, architecture, description };
 		});
 		await probe.close();
-		const requireGpu = process.env.MOBPIT_WEBGPU_REQUIRED === '1';
-		if (requireGpu) assert.ok(gpu, 'WebGPU adapter required');
+		assert.ok(gpu, 'WebGPU adapter required');
 		const errors = [];
 		const rendererWarnings = [];
 		const rendererAssets = new Set();
@@ -185,7 +184,8 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 					rendererWarnings.push(`${username}: ${message.text()}`);
 				}
 				// A failed resource is reported with its URL below.
-				if (message.type() === 'error' && !message.text().startsWith('Failed to load resource')) {
+				if (message.type() === 'error' && !message.text().startsWith('Failed to load resource') &&
+					!message.text().includes('simulated renderer failure')) {
 					errors.push(`${username} console: ${message.text()}`);
 				}
 			});
@@ -238,7 +238,7 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 			await control.press('Enter', { timeout: ready.timeout });
 		};
 		const characters = new Map();
-		const waitForGame = async (p, expectBabylon = false, room = 'pit.0.0') => {
+		const waitForGame = async (p, room = 'pit.0.0') => {
 			const report = (step) => (error) => {
 				throw new Error(`${step} at ${p.url()}: ${[...rendererWarnings, ...errors].join(' | ')}`, { cause: error });
 			};
@@ -247,12 +247,11 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 			await p.waitForFunction(() => window.mobpit?.pit.hello() && window.mobpit.pit.me()?.predicted,
 				null, ready).catch(report('Player did not initialize'));
 			step(`player in ${room}`);
-			const backend = await p.evaluate(() => window.mobpit.renderer?.info() ?? 'babylon');
-			if (expectBabylon) assert.equal(backend, 'babylon');
-			else if (requireGpu || (gpu && !gpu.fallback)) assert.match(backend, /three-rs-wasm.*WebGPU/i);
+			const backend = await p.evaluate(() => window.mobpit.renderer.info());
+			assert.match(backend, /three-rs-wasm.*WebGPU/i);
 			assert.equal(await p.evaluate(() => window.mobpit.pit.room()), room);
 			assert.equal(await p.evaluate(() => window.mobpit.api.last), undefined, 'no guest ticket');
-			if (backend !== 'babylon') {
+			{
 				const username = await p.textContent('[data-testid=user]');
 				const panel = p.getByRole('dialog', { name: 'Your character' });
 				await p.waitForSelector('.vr-launch:enabled', { state: 'attached' });
@@ -291,22 +290,20 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 				const game = window.mobpit;
 				if (!game?.pit.hello() || !game.pit.me()?.predicted) return false;
 				// Geometry can be ready before the player and room reach the screen.
-				if (game.renderer) return game.pit.arrival.snapshot()?.status === 'playable' &&
+				return game.pit.arrival.snapshot()?.status === 'playable' &&
 					game.renderer.triangles() > 0;
-				return game.scene?.getActiveIndices() > 0;
 			}, null, ready).catch(report('World did not render'));
 			step(`world drawn by ${backend.split(' ')[0]}`);
 			// A software renderer still works on that picture, for longer than the next
 			// click may take.
-			if (gpu?.fallback && backend !== 'babylon') {
+			if (gpu?.fallback) {
 				await p.evaluate(() => document.querySelector('canvas#stage').getContext('webgpu')
 					.getConfiguration().device.queue.onSubmittedWorkDone());
 				step('picture finished');
 			}
 		};
 		await waitForGame(page);
-		const companion = await page.evaluate(() => !!window.mobpit.renderer);
-		if (companion) {
+		{
 			// Preloads, imports and wasm-bindgen must agree on one build.
 			const files = [...rendererAssets].map(url => new URL(url));
 			assert.deepEqual(files.map(url => basename(url.pathname)).sort(), ['mobpit_renderer.js', 'mobpit_renderer_bg.wasm']);
@@ -334,26 +331,26 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 		const market = await fetch(`${ORIGIN}/pit?city=1&zone=pit.9.9`, { headers: { cookie }, redirect: 'manual' });
 		assert.equal(market.status, 200);
 		assert.ok((await market.text()).includes('href="/pit?city=0"'), 'the signed market has a return link');
-		if (companion && !gpu?.fallback) {
+		if (!gpu?.fallback) {
 			await activate(page.locator('.player-data summary'));
 			await page.keyboard.press('KeyM');
 			const mapTrip = page.locator('.chart-visit');
 			await mapTrip.waitFor();
 			assert.equal(await mapTrip.getAttribute('href'), '/pit?city=1');
 			await activate(mapTrip);
-			await waitForGame(page, false, 'pit.20.-60');
+			await waitForGame(page, 'pit.20.-60');
 			await page.waitForFunction(() => window.mobpit.renderer.streetStats()[6] > 4, null, ready);
 			await activate(page.locator('.player-data summary'));
 			await activate(page.getByRole('link', { name: 'Return to entrance' }));
 			await waitForGame(page);
 			await activate(page.locator('.player-data summary'));
 		}
-		if (companion) {
+		{
 			// Enter the airfield in the same account, on foot, and leave
 			// through its HUD. The signed character must travel both ways.
 			await activate(page.getByRole('link', { name: 'Fly at Kestrel Sound' }));
 			await page.waitForURL(`${ORIGIN}/pit?airfield=1`);
-			await waitForGame(page, false, AIRFIELD_ZONE);
+			await waitForGame(page, AIRFIELD_ZONE);
 			await page.waitForFunction(kind => {
 				const { pit, client, renderer } = window.mobpit;
 				return pit.arrival.snapshot()?.status === 'playable' && renderer.avatarStats()[0] > 0 &&
@@ -387,14 +384,6 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 			await page.waitForFunction(() => window.mobpit.pit.me()?.fields.pet === 0, null, tick);
 			await activate(page.locator('.player-data summary'));
 		}
-		// Opt into the grid using the same session and room.
-		await activate(page.getByRole('link', { name: 'Show grid' }));
-		await page.waitForURL(`${ORIGIN}/pit?world=grid`);
-		await waitForGame(page);
-		assert.equal(await page.textContent('[data-testid=user]'), 'ana');
-		if (await page.evaluate(() => !!window.mobpit.renderer)) {
-			assert.equal(await page.evaluate(() => window.mobpit.renderer.habitatRooms()), 0);
-		}
 		// SwiftShader shares a GPU process across contexts. Even after
 		// closing Ana's page, queued draws can stall the compositor
 		// on Bob's sign-in page. Give him a fresh software renderer.
@@ -403,12 +392,10 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 			browser = await chromium.launch({ channel: 'chromium', args: gpuArgs });
 		}
 		let bob = await signIn('bob');
-		// Walk the same room in grid view before checking Bob's position
-		// in Babylon and then in habitats. This saves a full terrain draw
-		// on SwiftShader, which can take several minutes per visit.
-		if (companion) await bob.goto(`${ORIGIN}/pit?world=grid`, { waitUntil: 'commit' });
+		// Stale bookmarks cannot select a different renderer or terrain.
+		await bob.goto(`${ORIGIN}/pit?world=grid&renderer=babylon&zone=pit.9.9&quality=legacy`, { waitUntil: 'commit' });
 		await waitForGame(bob);
-		if (companion) assert.equal(await bob.evaluate(() => window.mobpit.renderer.habitatRooms()), 0);
+		assert.ok(await bob.evaluate(() => window.mobpit.renderer.habitatRooms() > 0));
 		// The second session receives a different verified principal.
 		const bobCookie = (await bob.context().cookies()).map((c) => `${c.name}=${c.value}`).join('; ');
 		const bobTicket = await fetch(`${ORIGIN}/api/game/ticket`, {
@@ -449,24 +436,17 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 			assert.ok(Math.hypot(now[0] - at[0], now[1] - at[1]) < 0.3, `Bob rejoined at ${now}, expected ${at}`);
 			assert.equal(await bob.textContent('[data-testid=user]'), 'bob');
 		};
-		// A broken WASM module must return to the signed-in route. No guest
-		// parameters should cross the navigation, including a forged zone.
-		const supportsGpu = await bob.evaluate(() => 'gpu' in navigator);
+		// A broken module must leave the session on the same page.
 		await bob.route('**/mobpit-renderer/mobpit_renderer.js*', route => route.fulfill({
 			contentType: 'text/javascript', body: 'throw new Error("simulated renderer failure")'
 		}));
 		await bob.goto(`${ORIGIN}/pit?name=guest&zone=pit.9.9&old=1`, { waitUntil: 'commit' });
-		if (supportsGpu) {
-			await bob.waitForURL(`${ORIGIN}/pit?renderer=babylon`);
-		}
-		await waitForGame(bob, true);
-		await checkBob();
+		await bob.getByRole('alert').filter({ hasText: 'WebGPU' }).waitFor();
+		assert.equal(bob.url(), `${ORIGIN}/pit?name=guest&zone=pit.9.9&old=1`);
+		assert.equal(await bob.textContent('[data-testid=user]'), 'bob');
 		await bob.context().close();
 		bob = await signIn('bob');
-		if (!companion) {
-			await waitForGame(bob);
-			await checkBob();
-		} else {
+		{
 			// Signed-in practice visits keep the session, ignore guest zone
 			// overrides and resume the field on leaving the range.
 			await bob.goto(`${ORIGIN}/pit?range=1&zone=pit.9.9&name=guest`, { waitUntil: 'commit' });
@@ -490,7 +470,7 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 				});
 			});
 			await activate(bob.locator('[data-place=field]'));
-			await bob.waitForURL(`${ORIGIN}/pit?name=guest&fps=1`, { waitUntil: 'commit' });
+			await bob.waitForURL(`${ORIGIN}/pit`, { waitUntil: 'commit' });
 			await bob.waitForFunction(() => window.mobpit?.client.authority?.connection.lastSeq > 0,
 				null, { polling: 50, timeout: ready.timeout });
 			await waitForGame(bob);
