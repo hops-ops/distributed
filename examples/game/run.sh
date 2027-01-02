@@ -340,7 +340,10 @@ run_mobpit() {
 		if [[ -z "${CARGO_INCREMENTAL+x}" && -z "${CARGO_PROFILE_RELEASE_INCREMENTAL+x}" ]]; then
 			export CARGO_PROFILE_RELEASE_INCREMENTAL=true
 		fi
-		npm run games
+		# Use the same CLI directly as distributed dev. Nesting the manifest
+		# build under cargo run changes CARGO_MANIFEST_DIR and invalidates
+		# native dependencies again during the UI readiness check.
+		npm run games -- --cli "$CLI"
 	)
 	mkdir -p "$data"
 	local secret
