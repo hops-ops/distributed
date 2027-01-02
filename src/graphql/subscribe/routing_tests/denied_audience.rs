@@ -4,6 +4,9 @@
 
 use super::*;
 
+#[path = "denied_review_asked.rs"]
+mod asked;
+
 /// Who may see a talk hangs on the club that gives it and on its labels.
 #[derive(Clone, Serialize, Deserialize, ReadModel)]
 #[table("clubs")]

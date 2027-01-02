@@ -6,6 +6,8 @@ use crate::graphql::execute::execute_plan;
 
 #[path = "denied_audience.rs"]
 mod audience;
+#[path = "denied_review_four.rs"]
+mod four;
 
 #[derive(Clone, Serialize, Deserialize, ReadModel)]
 #[table("rooms")]
