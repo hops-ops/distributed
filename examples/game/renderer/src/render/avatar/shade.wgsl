@@ -85,13 +85,16 @@ fn vesper_ribbon_hairs(s:VertexOut)->vec2<f32> {
     // Where nothing is between them four go together, or it is a flat band.
     let solid=count>15.;
     let tones=select(count,count/4.,solid);
+    // Curls leave gaps, and one sample to a pixel finds the sky in them.
+    let curls=u.custom[8].w==7. || u.custom[8].w==9.;
+    let wide=select(1.,1.8,curls && count>6. && vesper_frame()!=0.);
     var sum=vec2(0.);
     for(var i=0.;i<count;i+=1.) {
         let a=vesper_hash(vec2(seed,i));
         let tone=vesper_hash(vec2(seed,floor(i*tones/count)));
         let b=vesper_hash(vec2(i+9.,seed));
         let middle=(2.*i+1.+2.2*sin(6.3*(a+t*(.4+b))))/count-1.;
-        var half=mix(.22,.5,b)*select(1.,3.,solid)/count*(1.-smoothstep(.36+.38*a,.62+.38*a,t))*smoothstep(.12*b,.12*b+.08,t);
+        var half=mix(.22,.5,b)*select(wide,3.,solid)/count*(1.-smoothstep(.36+.38*a,.62+.38*a,t))*smoothstep(.12*b,.12*b+.08,t);
         if count>3. && half>0. && half<reach {
             let turn=fract(vesper_hash(vec2(seed+.37,i+17.))+grain_turn()*(1.+2.*floor(8.*b)));
             half=reach*clamp(.5+4.*(half/reach-turn),0.,1.);
@@ -291,8 +294,12 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     } else if pigment.w==2. || pigment.w==5. {
         let value=vesper_luma(color);
         let scale=select(49.,22.,kind==7. || kind==6.);
-        let shade=clamp(select(value*scale,s.color.r*5.,grown),.11,2.6);
         let tint=srgb_input(pigment.rgb);
+        // Light goes on from one fair hair to the next, and a dark one keeps it. What is baked
+        // for the inside is right for dark hair, and was black holes in grey curls and braids.
+        // The lamps of the creator are wide and fill them.
+        let passes=select(min(1.45*vesper_luma(tint),.72),0.,STAGE);
+        let shade=pow(clamp(select(value*scale,s.color.r*5.,grown),.11,2.6),1.-passes);
         color=tint*shade*select(1.,select(.73,1.9,single),pigment.w==5.);
         if kind==4. || kind==5. {
             if grown {vesper_strands=1.8*hairs.y;} else {vesper_strands=vesper_fibers(s.uv)*u.custom[7].y;}
@@ -312,6 +319,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
             vesper_facing=1.;
             if kind==4. {vesper_facing=smoothstep(-.45,0.,dot(normalize(s.normal),normalize(-s.view_position)));}
             if grown {vesper_facing=smoothstep(-.45,0.,dot(normalize(s.tangent.xyz),normalize(-s.view_position)));}
+            vesper_facing=mix(vesper_facing,1.,passes);
             color*=mix(.4,1.,vesper_facing);
             // No two hairs beside each other have the same color.
             if grown {color*=.72*mix(vec3(1.2,.98,.78),vec3(.92,.96,1.),vesper_hash(s.color.gb));}

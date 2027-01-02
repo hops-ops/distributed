@@ -64,6 +64,7 @@ fn open_around(map:i32,p:Spot,wide:f32,taps:f32)->f32{
 fn seen(map:i32,at:vec3<f32>,n:vec3<f32>,lamp:f32)->f32{
     var p=spot(map,at,n);
     if p.lit>=0. {return p.lit;}
+    if edge_known>0. {return open_around(map,p,edge_known,16.);}
     let size=f32(textureDimensions(shadow_atlas).x);
     let texel=1./(size*p.scale);
     // How far away is what stands in its way?
@@ -127,6 +128,10 @@ var<private> flesh:bool=false;
 var<private> hairy:bool=false;
 // The locks under those hairs, of which only gaps are seen.
 var<private> under_hair:bool=false;
+// How wide the edge of a shadow is, where that is known: what stands before the teeth are the
+// lips. Looking for something so close found it in one pixel and not in the next, and that
+// was black dots on the teeth.
+var<private> edge_known:f32=0.;
 // How much of the light on a scalp the single hairs take. No map has a shadow of them.
 var<private> combed:f32=0.;
 // How much of the light of the lamps a cloth throws into its own folds (stage.wgsl).

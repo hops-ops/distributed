@@ -356,7 +356,10 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
             let single=s.uv.x<0.;
             let cut=u.custom[8].w;
             let curly=kind<=5. && (cut==7. || cut==9. || cut==12.);
-            let wide=select(select(.17,.13+.065*vesper_fine(),grown),.3,curly)-.03*vesper_strands-.05*vesper_film.moisture;
+            // In the pit a pixel is as wide as twenty hairs, and shows one of them. That one shines
+            // like all twenty, or it is a pale streak on dark hair that comes and goes.
+            let single_wide=select(.13+.065*vesper_fine(),.3,vesper_frame()!=0.);
+            let wide=select(select(.17,single_wide,grown),.3,curly)-.03*vesper_strands-.05*vesper_film.moisture;
             // Light comes through at the edge of the head, not through all of it.
             let thin=.35*fres*fres;
             var sheen=vec3(0.);
@@ -411,6 +414,7 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
         // Teeth are wet. How dark the back of a mouth is comes with its color, and what no light
         // reaches must not shine either.
         m.roughness=mix(1.,.34,smoothstep(.02,.2,vesper_luma(color)));
+        edge_known=.004;
     } else if kind>=8. && kind<=14. {
         if kind==14. {
             let plane=normalize(cross(dpdy(s.view_position),dpdx(s.view_position)));

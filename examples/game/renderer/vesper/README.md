@@ -653,7 +653,9 @@ small: the twelve before them, which had none, took more of both.
   face at rest, and then a smile has no folds. They would be another 190 to 220 kB of the
   download for each model, about as much as the movements of the skin. So
   [relief.rs](../src/relief.rs) works them out of the mesh when it loads.
-- **Teeth** are blocks of twenty points in GNM. [mouth.mjs](mouth.mjs) rounds them off.
+- **Teeth** are blocks of twenty points in GNM. [mouth.mjs](mouth.mjs) rounds them off. The shadow
+  of the lips on them has an edge 4 mm wide (`edge_known`). To look for what throws it, as elsewhere,
+  found the lip in one pixel and not in the next, and that was black dots.
 - **Moods** come, hold and go in [face.rs](../src/face.rs): joy, surprise, fear, anger, pain and
   effort. The eyes lead and the mouth follows. One side does more, the other one in the next
   person, and nothing holds quite still. They stand in a ring, so that what lies between two
@@ -919,11 +921,20 @@ creator alone.
   20 seconds, the page grows that hair itself and stands still for as long. Hair of the same cut
   and share is there once for all who have the same model. Each model keeps the last 500,000
   triangles of it, and what somebody wears.
-- **How much hair.** The own figure has 35% of its ribbons and any other 20%, as the creator has
-  while a figure moves. They are as much wider, and beyond 3 m there are fewer. What is solid
+- **How much hair.** The own figure has all of its ribbons, as in the creator when it stands still.
+  With a third of them one saw locks but not how they are combed. Any other has 35%. They are as
+  much wider, and beyond 3 m there are fewer. What is solid
   inside a lock comes first where it is little of the whole (`Hair::spread`): a fifth of big curls
   with a fifth of that had holes, and the sky was in them. Inside a flat lock it gets only a
-  little wider (`FLAT`), or it comes out at the sides.
+  little wider (`FLAT`), or it comes out at the sides. The hairs of curls are 1.8 times as wide
+  here, for one sample to a pixel found the sky between them.
+- **Sharp.** With one sample to a pixel a picture is the sum of many frames, and that blurs: a face by
+  a pixel, one that walks a little more. Nearly all of it is this. The lens adds a tenth on the face,
+  and a canvas with fewer pixels than the window half a pixel. The film sharpens its whole picture,
+  and that is not enough for a face that is 200 pixels high. So the six closest figures, and
+  nothing around them, are [sharpened](../src/render/closeup/crisp.wgsl) once more, after the film:
+  all of it up to 4 m away and none of it from 9 m. It stops at their outlines and where there is
+  contrast enough, or dark hair has a black line around it.
 - **Skin.** All portraits share one atlas for the light inside their skin. The closest figure has
   a quarter of it, two millimetres to a texel on its face, and each of the others a sixteenth.
   That there is no more room in it is what limits them to thirteen.
@@ -933,6 +944,18 @@ creator alone.
   from a face (`vesper_open` in [`skylight.wgsl`](../src/render/avatar/skylight.wgsl)), which was
   flat without that. The eye mirrors sun and sky. Skin keeps the little warm light that stands in
   for scattering on figures with locks: under a blue sky deep skin is grey without it.
+- **Nothing twice.** The film adds the light that the ground and the walls throw back to all that it
+  shows. A figure has that already, in `vesper_air`. With both of them skin was pale and black hair
+  grey, for the film gives a twentieth of its light even to black. So a figure tells the film to add
+  nothing (`material_light_owned`), and gets a third more from around instead, or a face with the sun
+  behind it is too dark. The film also takes a tenth of the colour out, which skin gets back.
+  Measured on the same places of Kael's face in the pit and in the creator, as lightness and colour:
+  69 and 21 before, 67 and 27 now, and 58 and 30 in the creator, where the lamps are weaker than the
+  sun.
+- **Fair hair has no black in it.** What is baked for the inside of hair is right for black hair, which
+  keeps the light. In grey curls it was black holes, and one of two grey braids was nearly black.
+  Light goes on from one fair hair to the next: the fairer it is, the less the baked shade counts
+  (`passes` in [`shade.wgsl`](../src/render/avatar/shade.wgsl)).
 - **Hair stays as dark as it is.** With the sun behind the eye the first highlight of a strand was
   white in the pit, where the creator had a tint for it. With one sample to a pixel it broke up into
   white flecks: up to 130 of 255 on black hair, beside skin of 160. Now it has that tint for
@@ -945,25 +968,22 @@ creator alone.
 **What it costs.** Hair once did not grow in the pit, because the code for it made every program
 larger and 24 players 1 ms slower. Now only portraits have that code, in programs of their own, and
 the others pay nothing. Milliseconds from the start of a frame until the GPU is done with it, on an
-M-series Mac with 2.3 million pixels and much else to do (load 85 to 130). It is the best of
-three rounds in which old and new took turns:
+M-series Mac with 2.3 million pixels and much else to do. Each pair of columns is the best of three
+rounds in which old and new took turns, at a load of 85 to 130 and of 90 to 147:
 
-| People | Portraits | Before | After | of that the GPU | the CPU |
+| People | Portraits | Locks | Portraits at first | The same, later | Now |
 | --- | --- | --- | --- | --- | --- |
-| 8 at 3 m | 9 | 29.9 | 34.0 | +4.1 | +2.0 |
-| 24 at 3 m | 13 | 37.6 | 45.3 | +6.8 | +3.5 |
-| 8 at 14 m | 1 | 23.8 | 24.6 | +1.0 | +1.2 |
-| 24 at 14 m | 1 | 32.9 | 34.8 | +1.6 | +1.3 |
+| 8 at 3 m | 9 | 29.9 | 34.0 | 33.3 | 35.5 |
+| 24 at 3 m | 13 | 37.6 | 45.3 | 44.3 | 48.1 |
+| 8 at 14 m | 1 | 23.8 | 24.6 | 25.1 | 25.7 |
+| 24 at 14 m | 1 | 32.9 | 34.8 | 32.9 | 33.9 |
 
-GPU and CPU work side by side, so the sum of those two is more than the difference. Low quality is
-not slower. A crowd that comes into view at once took 500 to 900 ms for its first frame, and takes
-about 220: the renderer no longer measures each of its parts there (`Avatar::cull_parts`).
-On a street with some fourteen residents two to six are portraits, and there are 57 to 59 frames a
-second instead of 62 to 65. With automatic quality there was no loss to measure.
+The last step is all of the hair of the own figure, a third instead of a fifth of that of the
+others, and the sharpening. Low quality is not slower. A crowd that comes into view at once took 500
+to 900 ms for its first frame, and takes about 220: the renderer no longer measures each of its parts
+there (`Avatar::cull_parts`).
 
-One more portrait is about 0.5 ms. More than thirteen need a larger atlas: four times the 29 MB or so for
-twice as many each way. To pay for them, pose a figure once for its shadow, its skin and its
-picture, which do that one by one now. A portrait takes some 4 to 7 MB for a cut that nobody else has.
+One more portrait is about 0.5 ms. A portrait takes some 4 to 7 MB for a cut that nobody else has.
 
 ## Data and layering
 
