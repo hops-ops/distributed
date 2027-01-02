@@ -372,13 +372,17 @@ test('quick combo taps reach the room while a slow presentation withholds displa
 	await page.keyboard.press('Tab');
 	const id = (await street(page)).locked;
 	assert.ok(id);
-	await page.keyboard.press('j');
 	try {
-		await page.waitForFunction(() => {
-			if (window.mobpit.fight().status?.action[0] !== 'Jab') return false;
-			window.holdingDisplay = true;
-			return true;
-		}, null, { polling: 10, timeout: 10_000 });
+		// Arm the pause before sending J. A slow keyboard round trip can
+		// outlast the opening jab even while the room keeps ticking.
+		await Promise.all([
+			page.waitForFunction(() => {
+				if (window.mobpit.fight().status?.action[0] !== 'Jab') return false;
+				window.holdingDisplay = true;
+				return true;
+			}, null, { polling: 10, timeout: 10_000 }),
+			page.keyboard.press('j')
+		]);
 		await page.keyboard.press('j');
 		await page.keyboard.press('j');
 		// The renderer may still be showing the jab. Check all three
