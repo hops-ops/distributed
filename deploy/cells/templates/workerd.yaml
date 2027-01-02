@@ -1,0 +1,106 @@
+{{- $tag := required "image.tag is required" .Values.image.tag }}
+# Production rooms: WorkerdStack serves the cells image on port 8787.
+# The CelldStack in distributed-prod-env is left in place so its S3 Durable
+# Object state is not deleted by this chart.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ .Values.workloadNamespace }}
+---
+apiVersion: kubernetes.m.crossplane.io/v1alpha1
+kind: ProviderConfig
+metadata:
+  name: {{ .Values.clusterName }}
+spec:
+  credentials:
+    source: InjectedIdentity
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: mobpit-cells-auth
+  namespace: {{ .Values.workloadNamespace }}
+spec:
+  refreshInterval: 5m
+  secretStoreRef:
+    name: aws-secrets-manager
+    kind: ClusterSecretStore
+  target:
+    name: mobpit-cells-auth
+  data:
+    - secretKey: GAME_TICKET_SECRET
+      remoteRef:
+        key: hops/apps/mobpit
+        property: GAME_TICKET_SECRET
+    - secretKey: DISTRIBUTED_INTERNAL_SECRET
+      remoteRef:
+        key: hops/apps/mobpit
+        property: DISTRIBUTED_INTERNAL_SECRET
+---
+apiVersion: hops.ops.com.ai/v1alpha1
+kind: WorkerdStack
+metadata:
+  name: workerd
+spec:
+  clusterName: {{ .Values.clusterName | quote }}
+  namespace: {{ .Values.workloadNamespace | quote }}
+  replicaCount: 3
+  providerConfigRefs:
+    kubernetes:
+      name: {{ .Values.clusterName | quote }}
+      kind: ProviderConfig
+    aws:
+      name: default
+      kind: ProviderConfig
+  image:
+    repository: {{ .Values.image.repository | quote }}
+    tag: {{ $tag | quote }}
+    pullPolicy: IfNotPresent
+  aws:
+    enabled: true
+    region: {{ .Values.region | quote }}
+    bucketName: {{ .Values.bucketName | quote }}
+    forceDestroy: false
+  labels:
+    istio.io/dataplane-mode: ambient
+  env:
+    - name: CELLD_QUEUE_RELAY_URL
+      value: {{ .Values.relay | quote }}
+    - name: CELLD_QUEUE_RELAY_MESH
+      value: "1"
+    - name: DISTRIBUTED_INTERNAL_SECRET
+      valueFrom:
+        secretKeyRef:
+          name: mobpit-cells-auth
+          key: DISTRIBUTED_INTERNAL_SECRET
+    - name: GAME_TICKET_SECRET
+      valueFrom:
+        secretKeyRef:
+          name: mobpit-cells-auth
+          key: GAME_TICKET_SECRET
+    - name: ZONE_MAX_PLAYERS
+      value: "32"
+    - name: ZONE_WORLD_PUSH
+      value: "1"
+    - name: ZONE_FACT_BATCH
+      value: "16"
+    - name: ZONE_UPDATE_RATES
+      value: "1"
+    - name: ZONE_DEV_SETTINGS
+      value: "0"
+    - name: ZONE_TICK_HZ
+      value: "30"
+    - name: ZONE_PATCH_HZ
+      value: "20"
+    - name: ZONE_PERSIST_MS
+      value: "60000"
+    - name: ZONE_DORMANT_AFTER_MS
+      value: "10000"
+    - name: ZONE_HIBERNATE_AFTER_MS
+      value: "10000"
+    - name: ZONE_FACT_SERVICE
+      value: "mobpit-rooms"
+    - name: ZONE_CONTENT_ROLLOUT
+      value: "world"
+    - name: OUTBOX_DRAIN_INTERVAL_MS
+      value: "5000"

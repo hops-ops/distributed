@@ -29,17 +29,16 @@ impl CelldOptions {
         })
     }
 
-    /// `CELLD_URL` and `DISTRIBUTED_INTERNAL_SECRET` from the environment.
+    /// Cells origin (`CELLS_URL`, `CELLD_URL`, or `WORKERD_URL`) and
+    /// `DISTRIBUTED_INTERNAL_SECRET` from the environment.
     pub fn from_env() -> Result<Self, String> {
-        let var = |name: &str| {
-            std::env::var(name)
-                .ok()
-                .filter(|value| !value.trim().is_empty())
-                .ok_or_else(|| format!("{name} is required (the demos' cells run on celld)"))
-        };
-        Self::new(
-            var(CELLD_URL_ENV)?,
-            var(distributed::microsvc::cell_host::CELL_INTERNAL_SECRET_ENV)?,
-        )
+        let secret = std::env::var(distributed::microsvc::cell_host::CELL_INTERNAL_SECRET_ENV)
+            .ok()
+            .filter(|value| !value.trim().is_empty())
+            .ok_or_else(|| {
+                "DISTRIBUTED_INTERNAL_SECRET is required (the demos' cells run on celld or workerd)"
+                    .to_string()
+            })?;
+        Self::new(distributed::cells_runtime::cells_origin_from_env()?, secret)
     }
 }

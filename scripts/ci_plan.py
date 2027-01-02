@@ -126,9 +126,9 @@ RULES = [
     (("tests/e2e-ui/ui/", "tests/e2e-ui/gateway/"), {"e2e-ui", "gateway-application"}),
     (("tests/e2e-ui/",), UI | {"celld"}),
     (("tests/celld/", "tests/e2e-celld/"), {"celld"}),
-    ((".celld-", "scripts/celld.sh"), GAME | {"celld"}),
+    ((".celld-", "scripts/celld.sh", ".workerd-", "scripts/workerd.sh", "scripts/cells-", "src/cells_runtime.rs"), GAME | {"celld"}),
     (
-        ("src/application/", "src/microsvc/"),
+        ("src/application/", "src/microsvc/", "src/repository/", "src/cells_runtime.rs"),
         CORE | UI | {"distributed-cli", "celld", "graphql", "observability"},
     ),
     (("distributed_cli/tests/",), {"distributed-cli", "services"}),

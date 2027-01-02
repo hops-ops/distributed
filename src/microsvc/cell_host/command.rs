@@ -37,7 +37,7 @@ struct CellRoute {
     shard: CellShardFn,
 }
 
-/// Routes selected commands to celld cells.
+/// Routes selected commands to Durable Object cells on celld or workerd.
 ///
 /// - [`new`](Self::new): the GraphQL wait-path host. A named local
 ///   [`Service`] reserves each routed command in its ledger (status queries,

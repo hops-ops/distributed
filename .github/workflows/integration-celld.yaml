@@ -39,7 +39,7 @@ jobs:
   storage:
     name: celld SQL transactions and crash recovery
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with:
@@ -68,7 +68,9 @@ jobs:
           # The pinned celld (/.celld-version) is the one the zone-state R2
           # path, fact routing and every profile below are proven on.
           scripts/celld.sh install
+          scripts/workerd.sh install
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          echo "$HOME/.local/node_modules/.bin" >> "$GITHUB_PATH"
       - name: Build isolated fault-probe Worker
         working-directory: tests/celld/worker
         run: worker-build --release --features storage-conformance
@@ -96,6 +98,11 @@ jobs:
         run: worker-build --release
       - name: Zones as celld objects (celld dev; 3-node fleet on RustFS, crash, facts exactly once)
         run: scripts/expect-tests-passed.sh 8 cargo test -p distributed_game --features celld,net --test celld_zone -- --ignored
+      - name: Build the ordinary Todo/Chat Worker for the workerd smoke
+        working-directory: tests/celld/worker
+        run: worker-build --release
+      - name: Serve the Todo/Chat Worker on workerd and run the live HTTP cells tests
+        run: scripts/cells-workerd-smoke.sh
       - name: Retain storage proof results and logs
         if: always()
         uses: actions/upload-artifact@v4

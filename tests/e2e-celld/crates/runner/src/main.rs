@@ -1,7 +1,7 @@
 //! e2e-celld runner: the e2e-ui application with Todo and Chat on celld cells.
 //!
 //! Env:
-//! - `CELLD_URL` — required
+//! - `CELLS_URL` or `CELLD_URL` or `WORKERD_URL` — required
 //! - `NATS_URL` — required (JetStream; Eventual projectors subscribe here)
 //! - `DATABASE_URL` — required `postgres://…` (from `make -C tests/e2e-ui up`)
 //! - `BIND` (default `127.0.0.1:8791`)
@@ -20,8 +20,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         return Err("e2e-celld requires Postgres DATABASE_URL (not sqlite)".into());
     }
     let bind = env::var("BIND").unwrap_or_else(|_| "127.0.0.1:8791".into());
-    let celld_url = env::var("CELLD_URL")
-        .map_err(|_| "CELLD_URL is required. Start infra: make -C tests/e2e-ui up-celld-nats")?;
+    let celld_url = distributed::cells_runtime::cells_origin_from_env().map_err(|_| {
+        "CELLS_URL, CELLD_URL, or WORKERD_URL is required. Start infra: make -C tests/e2e-ui up-celld-nats"
+    })?;
     let nats_url = env::var("NATS_URL")
         .map_err(|_| "NATS_URL is required. Start infra: make -C tests/e2e-ui up-celld-nats")?;
     let internal_secret = InternalHttpSecret::new(

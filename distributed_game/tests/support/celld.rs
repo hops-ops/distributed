@@ -97,36 +97,55 @@ impl Celld {
     fn launch(&mut self) -> Result<(), LaunchError> {
         self.generation += 1;
         let failed = LaunchError::Failed;
-        let binary = std::env::var("CELLD_BIN").unwrap_or_else(|_| "celld".into());
-        let help = Command::new(&binary)
-            .args(["dev", "--help"])
-            .output()
-            .map_err(|error| failed(format!("cannot run `{binary}`: {error}")))?;
-        let mut args = vec![
-            "dev".to_string(),
-            self.project.display().to_string(),
-            "--host".into(),
-            "127.0.0.1".into(),
-            "--port".into(),
-            self.port.to_string(),
-            "--logs".into(),
-        ];
-        if String::from_utf8_lossy(&help.stdout).contains("--no-watch") {
-            args.push("--no-watch".into());
-        }
+        let runtime = std::env::var("CELLS_RUNTIME").unwrap_or_else(|_| "celld".into());
         let log_path = self.log();
         let log = std::fs::File::create(&log_path).unwrap();
-        let child = Command::new(&binary)
-            .args(&args)
-            .env(
-                "RUST_LOG",
-                std::env::var("CELLD_RUST_LOG").unwrap_or_else(|_| "warn".into()),
-            )
-            .stdin(Stdio::null())
-            .stdout(log.try_clone().unwrap())
-            .stderr(log)
-            .spawn()
-            .map_err(|error| failed(format!("cannot start `{binary} dev`: {error}")))?;
+        let child = if runtime == "workerd" {
+            let serve = Path::new(env!("CARGO_MANIFEST_DIR")).join("../scripts/cells-serve.sh");
+            Command::new(&serve)
+                .arg(&self.project)
+                .args(["127.0.0.1", &self.port.to_string()])
+                .env("CELLS_RUNTIME", "workerd")
+                .stdin(Stdio::null())
+                .stdout(log.try_clone().unwrap())
+                .stderr(log)
+                .spawn()
+                .map_err(|error| {
+                    failed(format!(
+                        "cannot start workerd via {}: {error}",
+                        serve.display()
+                    ))
+                })?
+        } else {
+            let binary = std::env::var("CELLD_BIN").unwrap_or_else(|_| "celld".into());
+            let help = Command::new(&binary)
+                .args(["dev", "--help"])
+                .output()
+                .map_err(|error| failed(format!("cannot run `{binary}`: {error}")))?;
+            let mut args = vec![
+                "dev".to_string(),
+                self.project.display().to_string(),
+                "--host".into(),
+                "127.0.0.1".into(),
+                "--port".into(),
+                self.port.to_string(),
+                "--logs".into(),
+            ];
+            if String::from_utf8_lossy(&help.stdout).contains("--no-watch") {
+                args.push("--no-watch".into());
+            }
+            Command::new(&binary)
+                .args(&args)
+                .env(
+                    "RUST_LOG",
+                    std::env::var("CELLD_RUST_LOG").unwrap_or_else(|_| "warn".into()),
+                )
+                .stdin(Stdio::null())
+                .stdout(log.try_clone().unwrap())
+                .stderr(log)
+                .spawn()
+                .map_err(|error| failed(format!("cannot start `{binary} dev`: {error}")))?
+        };
         self.child = Some(child);
         let deadline = Instant::now() + Duration::from_secs(90);
         while Instant::now() < deadline {

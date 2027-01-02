@@ -1,0 +1,96 @@
+# This Environment's rooms: a WorkerdStack serving the cells Wrangler
+# project from /app (custom image built FROM docker.io/cloudflare/workerd).
+# Relay URL and ticket secrets go through spec.env; wrangler secrets.required
+# binds them into the Worker. The retained CelldStack in mobpit-system is
+# left alone so its bucket is not wiped.
+{{- $ns := .Values.environment.namespace }}
+{{- $workload := printf "%s-workerd" $ns }}
+# Created here so the deployer Role and the copied Worker Secret can land
+# before WorkerdStack finishes composing the same namespace.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ $workload }}
+  labels:
+    {{- include "mobpit.labels" . | nindent 4 }}
+---
+apiVersion: helm.m.crossplane.io/v1beta1
+kind: ProviderConfig
+metadata:
+  name: mobpit
+  namespace: {{ $ns }}
+spec:
+  credentials:
+    source: InjectedIdentity
+---
+apiVersion: kubernetes.m.crossplane.io/v1alpha1
+kind: ProviderConfig
+metadata:
+  name: mobpit
+  namespace: {{ $ns }}
+spec:
+  credentials:
+    source: InjectedIdentity
+---
+apiVersion: hops.ops.com.ai/v1alpha1
+kind: WorkerdStack
+metadata:
+  name: workerd
+  namespace: {{ $ns }}
+  labels:
+    {{- include "mobpit.labels" . | nindent 4 }}
+spec:
+  clusterName: mobpit
+  namespace: {{ $workload }}
+  replicaCount: 1
+  image:
+    repository: {{ .Values.workerd.image.repository | quote }}
+    tag: {{ .Values.workerd.image.tag | quote }}
+    pullPolicy: {{ .Values.workerd.image.pullPolicy | quote }}
+  rustfs:
+    enabled: true
+    credentialsSecretRef:
+      name: workerd-rustfs-credentials
+  labels:
+    istio.io/dataplane-mode: ambient
+  env:
+    - name: CELLD_QUEUE_RELAY_URL
+      value: {{ include "mobpit.relayUrl" . | quote }}
+    - name: CELLD_QUEUE_RELAY_MESH
+      value: "1"
+    - name: DISTRIBUTED_INTERNAL_SECRET
+      valueFrom:
+        secretKeyRef:
+          name: mobpit
+          key: DISTRIBUTED_INTERNAL_SECRET
+    - name: GAME_TICKET_SECRET
+      valueFrom:
+        secretKeyRef:
+          name: mobpit
+          key: GAME_TICKET_SECRET
+    - name: ZONE_MAX_PLAYERS
+      value: {{ index .Values.worker.vars "ZONE_MAX_PLAYERS" | default (.Values.rooms.maxPlayers | default "32") | quote }}
+    - name: ZONE_WORLD_PUSH
+      value: {{ index .Values.worker.vars "ZONE_WORLD_PUSH" | default "1" | quote }}
+    - name: ZONE_FACT_BATCH
+      value: {{ index .Values.worker.vars "ZONE_FACT_BATCH" | default "16" | quote }}
+    - name: ZONE_UPDATE_RATES
+      value: {{ index .Values.worker.vars "ZONE_UPDATE_RATES" | default "1" | quote }}
+    - name: ZONE_DEV_SETTINGS
+      value: {{ index .Values.worker.vars "ZONE_DEV_SETTINGS" | default "1" | quote }}
+    - name: ZONE_TICK_HZ
+      value: {{ index .Values.worker.vars "ZONE_TICK_HZ" | default "30" | quote }}
+    - name: ZONE_PATCH_HZ
+      value: {{ index .Values.worker.vars "ZONE_PATCH_HZ" | default "20" | quote }}
+    - name: ZONE_PERSIST_MS
+      value: {{ index .Values.worker.vars "ZONE_PERSIST_MS" | default "60000" | quote }}
+    - name: ZONE_DORMANT_AFTER_MS
+      value: {{ index .Values.worker.vars "ZONE_DORMANT_AFTER_MS" | default "10000" | quote }}
+    - name: ZONE_HIBERNATE_AFTER_MS
+      value: {{ index .Values.worker.vars "ZONE_HIBERNATE_AFTER_MS" | default "10000" | quote }}
+    - name: ZONE_FACT_SERVICE
+      value: {{ index .Values.worker.vars "ZONE_FACT_SERVICE" | default "mobpit-rooms" | quote }}
+    - name: ZONE_CONTENT_ROLLOUT
+      value: {{ index .Values.worker.vars "ZONE_CONTENT_ROLLOUT" | default "world" | quote }}
+    - name: OUTBOX_DRAIN_INTERVAL_MS
+      value: {{ index .Values.worker.vars "OUTBOX_DRAIN_INTERVAL_MS" | default "5000" | quote }}

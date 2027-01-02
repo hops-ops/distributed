@@ -27,7 +27,7 @@ This project tracks its work in GitKB; see `.kb/AGENTS.md` for that workflow.
 | `examples/game/` | Game demos and the Mob Pit app. Its own workspace. |
 | `migrations/` | SQLite and Postgres migrations, applied by the stores. |
 | `docs/` | Guides (`docs/guides/`), contracts (`docs/*.md`), design notes (`docs/design/`), review snapshots (`docs/reviews/`). |
-| `scripts/` | CI and local helpers: OIDC stacks, celld, the wasm32 check, the docs path check. |
+| `scripts/` | CI and local helpers: OIDC stacks, celld, workerd, the wasm32 check, the docs path check. |
 
 ## Mob Pit renderer
 

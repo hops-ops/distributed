@@ -6,7 +6,7 @@ e2e-ui: the modules are the same, the host is not.
 | Crate | Role |
 |---|---|
 | `e2e-service` (`../e2e-ui/crates/service`) | **the** e2e-ui service: modules, projections, GraphQL surfaces, Zitadel ingestor, `build_service` |
-| `e2e-celld-runner` (`crates/runner`) | the celld host: command routing, NATS bus, Queue relay route, `e2e-celld` binary |
+| `e2e-celld-runner` (`crates/runner`) | the cells host (celld or workerd): command routing, NATS bus, Queue relay route, `e2e-celld` binary |
 | `tests/celld/worker` | `TodoCell` + `ChatCell` over the same `todo-domain` / `chat-domain` declarations |
 | `tests/celld/relay-worker` | Queue-only canonical-message relay |
 

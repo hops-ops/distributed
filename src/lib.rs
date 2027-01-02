@@ -53,6 +53,7 @@ mod sqlx_repo;
 
 pub mod application;
 pub mod bus;
+pub mod cells_runtime;
 pub mod clock;
 pub mod command;
 pub mod command_dispatch;

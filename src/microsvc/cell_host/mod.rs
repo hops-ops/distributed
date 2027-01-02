@@ -1,4 +1,5 @@
-//! Second command host: a celld Durable Object class analogue.
+//! Second command host: a Durable Object class analogue served by celld or
+//! workerd.
 //!
 //! Domain crates keep `CausalCommandContext` / `ctx.repo()`. This module is
 //! the host adapter: one named cell per shard, private stream store, same
@@ -15,11 +16,12 @@
 //! answer. Aggregate Workers own outbox delivery through celld Queue.
 //!
 //! Durable storage is one SQLite database per cell: Durable Object
-//! `storage.sql` on celld (`cloudflare-workers`/wasm32, `sql_store.rs`). Durable
-//! cells run on celld only, for local development and deployment alike;
-//! there is no native durable cell backend. Native builds have the
-//! in-process reference host, for unit tests (the cell host itself stays
-//! ungated, `PCH-DEC-005`).
+//! `storage.sql` on a Workers host (`cloudflare-workers`/wasm32, `sql_store.rs`).
+//! Durable cells run on celld or workerd, for local development and
+//! deployment alike; there is no native durable cell backend. Native builds
+//! have the in-process reference host, for unit tests (the cell host itself
+//! stays ungated, `PCH-DEC-005`). The HTTP origin is
+//! [`crate::cells_runtime::cells_origin_from_env`].
 
 pub(crate) mod alarm;
 pub(crate) mod causal;

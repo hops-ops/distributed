@@ -225,6 +225,16 @@ pub(crate) trait SqlExecutor: Send {
     /// rows written, which may count index writes too.
     const EXACT_ROW_COUNT: bool = true;
 
+    /// Whether a write that should touch one row actually changed it.
+    /// Cell SQL may report index writes, so any positive count is enough.
+    fn wrote_one(written: u64) -> bool {
+        if Self::EXACT_ROW_COUNT {
+            written == 1
+        } else {
+            written > 0
+        }
+    }
+
     fn query(
         &mut self,
         statement: Statement<'_>,

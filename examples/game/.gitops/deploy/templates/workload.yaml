@@ -36,7 +36,7 @@ spec:
           envFrom:
             - secretRef: {name: mobpit-auth}
           env:
-            - {name: CELLD_URL, value: "http://celld.mobpit-celld.svc.cluster.local:8080"}
+            - {name: CELLD_URL, value: "http://workerd.mobpit-workerd.svc.cluster.local:8787"}
             - {name: PUBLIC_ORIGIN, value: {{ $origin | quote }}}
             - {name: MOBPIT_DATA_DIR, value: /data}
             - {name: MOBPIT_PROJECTION_BUS, value: "sqlite:/data/bus.db?mode=rwc"}

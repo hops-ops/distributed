@@ -14,6 +14,10 @@ on:
       - 'js/**'
       - '.celld-*'
       - 'scripts/celld.sh'
+      - '.workerd-version'
+      - 'scripts/workerd.sh'
+      - 'scripts/cells-serve.sh'
+      - 'scripts/cells-wrangler.mjs'
       - '.github/workflows/integration-game-demos.yaml'
       - '.github/workflows/on-pr-game-demos.yaml'
 
