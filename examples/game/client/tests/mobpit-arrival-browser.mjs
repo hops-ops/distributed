@@ -164,8 +164,8 @@ test('a covered street arrival keeps the first movement command free of repeated
 		await page.waitForFunction(() => {
 			const arrival = window.mobpit.pit.arrival.snapshot();
 			return window.initialArrivalEvidence?.sceneReady && window.initialArrivalEvidence?.playerRendered &&
-				arrival.readyAt.controls !== undefined;
-		}, null, { timeout: 30_000 });
+				arrival.readyAt.player !== undefined && arrival.readyAt.controls !== undefined;
+		}, null, { timeout: coldStartMs });
 		const baseline = await page.evaluate(() => ({ at: performance.now(), count: window.sent.initial.length }));
 		const quiet = await page.waitForFunction(({ at, count }) => {
 			const sent = window.sent.initial;

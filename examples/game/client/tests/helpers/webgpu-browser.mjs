@@ -184,8 +184,10 @@ export function recordCommands({ holdInitial = false } = {}) {
 				const report = pit.reportArrivalFrame;
 				pit.reportArrivalFrame = frame => {
 					if (window.holdInitialArrival && pit.arrival.snapshot()?.kind === 'initial') {
+						// Hold only the scene gate. Player readiness still controls
+						// the normal render cadence while the pipelines compile.
 						window.initialArrivalEvidence = frame;
-						return;
+						return report({ ...frame, sceneReady: false });
 					}
 					report(frame);
 				};
