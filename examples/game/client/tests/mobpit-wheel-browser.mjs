@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { BUTTON } from '../src/generated/mobpit/index.ts';
 import { openPit, startBrowserPit } from './helpers/webgpu-browser.mjs';
 
-const [RT, RB, L3, RIGHT] = [7, 5, 10, 15];
+const [RT, LB, RB, L3, RIGHT] = [7, 4, 5, 10, 15];
 
 async function plug(page) {
 	await page.evaluate(() => {
@@ -66,13 +66,13 @@ test('a controller sprints, and takes a charge and the rocket launcher from the 
 		assert.ok((await pace()) < walk * 1.1, 'the run ends in the middle');
 		await pad(page, { axes: [0, 0, 0, 0] });
 
-		// A tap of RB does nothing at all.
-		const tap = [...await pad(page, { down: [RB] }, 2), ...await pad(page, { up: [RB] })];
-		assert.ok(tap.every((b) => !(b & (BUTTON.attack | BUTTON.fire))), `${tap}`);
+		// A tap of LB does nothing at all.
+		const tap = [...await pad(page, { down: [LB] }, 2), ...await pad(page, { up: [LB] })];
+		assert.ok(tap.every((b) => !(b & (BUTTON.attack | BUTTON.fire | BUTTON.dash))), `${tap}`);
 		assert.deepEqual([await wheel(page), await hand(page)], [null, undefined]);
 
 		// Held, the right stick points instead of looking, and the feet go on.
-		await pad(page, { down: [RB] });
+		await pad(page, { down: [LB] });
 		assert.deepEqual(await wheel(page), ['Unarmed', 'Hands and blade']);
 		const before = await look(page);
 		await pad(page, { axes: [0, 1, -0.7, -0.7] });
@@ -83,7 +83,7 @@ test('a controller sprints, and takes a charge and the rocket launcher from the 
 		assert.ok((await pace()) > walk * 0.8);
 		// The trigger belongs to the wheel until it has come up again.
 		const open = await pad(page, { down: [RT] }, 8);
-		const after = await pad(page, { axes: [0, 0, 0, 0], up: [RB] }, 8);
+		const after = await pad(page, { axes: [0, 0, 0, 0], up: [LB] }, 8);
 		assert.ok([...open, ...after].every((b) => !(b & BUTTON.fire)), `${open} ${after}`);
 		assert.deepEqual(await look(page), before);
 		assert.deepEqual([await wheel(page), await hand(page)], [null, 'Demolition charge']);
@@ -98,9 +98,9 @@ test('a controller sprints, and takes a charge and the rocket launcher from the 
 		await page.waitForFunction(() => !document.querySelector('.build-bar').hidden && document.querySelector('.wheel-chip').hidden);
 
 		// The launcher, and its one rocket.
-		await pad(page, { down: [RB], axes: [0, 0, 0.7, 0.7] });
+		await pad(page, { down: [LB], axes: [0, 0, 0.7, 0.7] });
 		assert.deepEqual(await wheel(page), ['Heavy', 'DW-84 Longshore']);
-		await pad(page, { up: [RB], axes: [0, 0, 0, 0] });
+		await pad(page, { up: [LB], axes: [0, 0, 0, 0] });
 		await page.waitForFunction(() => window.mobpit.firearms().id === 'launcher');
 		assert.ok(await page.evaluate(() => document.querySelector('.build-bar').hidden));
 		// Across the room: one that leaves it goes up in the next one.
@@ -116,6 +116,13 @@ test('a controller sprints, and takes a charge and the rocket launcher from the 
 		}
 		const [{ size }] = await page.evaluate(() => window.test.bursts);
 		assert.ok(size > 1.5 && size < 2, `${size}`);
+		// A drawn firearm reserves RB for grenades. Only LB reopens the wheel.
+		await pad(page, { down: [RB] }, 2);
+		assert.equal(await wheel(page), null);
+		await pad(page, { up: [RB] });
+		await pad(page, { down: [LB] });
+		assert.deepEqual(await wheel(page), ['Heavy', 'DW-84 Longshore']);
+		await pad(page, { up: [LB] });
 		assert.deepEqual(errors, []);
 	} finally {
 		await server.stop();

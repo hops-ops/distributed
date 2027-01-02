@@ -12,11 +12,11 @@
 export type Sample = Readonly<{
 	x: number;
 	y: number;
-	/** Primary action (attack, fire …): Space / gamepad X (PS: Square), and RB where it opens no wheel. */
+	/** Primary action (attack, fire …): Space / gamepad X (PS: Square), and RB outside on-foot melee. */
 	action: boolean;
 	/** Guard with Shift or LT in melee mode. Other games keep Shift as primary. */
 	guard: boolean;
-	/** Secondary action (dash): E / F / gamepad B (PS: Circle) or LB. */
+	/** Secondary action (dash): E / F / gamepad B (PS: Circle) or a bumper. */
 	alt: boolean;
 	/** Jump: Q / gamepad A (PS: Cross). */
 	jump: boolean;
@@ -178,7 +178,8 @@ export class InputSampler {
 			// Standard mapping (Xbox and PlayStation alike): 0 A/Cross, 1 B/Circle,
 			// 2 X/Square, 3 Y/Triangle, 4 LB, 5 RB.
 			action ||= pressed(2) || ((!this.#melee || driving) && pressed(5));
-			alt ||= pressed(1) || pressed(4);
+			// On foot LB opens the weapon wheel. Vehicles keep their handbrake.
+			alt ||= pressed(1) || (this.#melee && !driving ? pressed(5) && !pressed(4) : pressed(4));
 			jump ||= pressed(0);
 			guard ||= !driving && this.#melee && standard && (brake > 0.5 || kept.has(6));
 			fire = !driving && (throttle > 0.5 || kept.has(7));

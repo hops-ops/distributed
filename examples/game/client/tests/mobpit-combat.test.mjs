@@ -66,7 +66,7 @@ test('a quick guard tap survives one command frame, never attacks, and clears on
 	sampler.dispose();
 });
 
-test('standard gamepad LT guards, X attacks, RB is left to the wheel and background tabs release the pad', t => {
+test('standard gamepad LT guards, X attacks, LB is left to the wheel and background tabs release the pad', t => {
 	const target = new EventTarget();
 	const sampler = new InputSampler(target, undefined, 'melee');
 	const pad = { mapping: 'standard', connected: true, axes: [], buttons: { 6: { value: 0.8 } } };
@@ -78,8 +78,14 @@ test('standard gamepad LT guards, X attacks, RB is left to the wheel and backgro
 	target.dispatchEvent(new Event('focus'));
 	pad.buttons = { 2: { pressed: true } };
 	assert.equal(pitButtons(sampler.sample(), foot, false, false), BUTTON.attack);
-	pad.buttons = { 5: { pressed: true } };
+	pad.buttons = { 4: { pressed: true } };
 	assert.equal(pitButtons(sampler.sample(), foot, false, false), 0);
+	assert.equal(sampler.sample('drive').alt, true);
+	pad.buttons[5] = { pressed: true };
+	assert.equal(sampler.sample().alt, false, 'no dodge while choosing');
+	delete pad.buttons[4];
+	assert.equal(pitButtons(sampler.sample(), foot, false, false), BUTTON.dash | BUTTON.aim);
+	assert.equal(sampler.sample('drive').action, true);
 });
 
 test('a click of the left stick sprints until the stick is back in the middle, or until the next click', t => {

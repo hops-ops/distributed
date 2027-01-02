@@ -103,13 +103,15 @@ export class Hud {
 	}
 
 	/** Call every frame; refreshes the standard rows a few times a second. */
-	frame(extra: Readonly<{ entities?: number }> = {}): void {
+	frame(extra: Readonly<{ entities?: number; padBlocked?: boolean }> = {}): void {
 		// Browser gamepad reads return a fresh snapshot. Sample all toggle
 		// edges against the same one, including disconnects.
 		const pad = this.#padToggles.length ? activeGamepad() : undefined;
 		for (const t of this.#padToggles) {
 			const down = pad !== undefined && padPressed(t.button, pad);
-			if (down && !t.down) t.flip();
+			// Consume presses while another input layer owns the pad. A
+			// held button must not toggle the camera when control returns.
+			if (down && !t.down && !extra.padBlocked) t.flip();
 			t.down = down;
 		}
 		const now = performance.now();

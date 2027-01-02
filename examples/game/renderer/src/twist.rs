@@ -6,7 +6,28 @@ use distributed_game_three::three_rs_wasm::math::{Quaternion, Vector3};
 #[cfg(not(target_arch = "wasm32"))]
 use glam::{DQuat as Quaternion, DVec3 as Vector3};
 
-struct Segment {
+pub(crate) const SHIELD_TWIST_JOINT: &str = "Socket_shield_forearmL";
+
+/// Rotations sent to the skin. Moving axial twist across the elbow or
+/// knee leaves the distal endpoint unchanged, but changes the angular
+/// speed at both pivots. Pacing and skinning must use the same split.
+pub(crate) fn bake_pair(
+    axis: Vector3,
+    upper: Quaternion,
+    lower: Quaternion,
+) -> ([Quaternion; 2], f64) {
+    let angle = crate::anatomy::roll(upper, axis);
+    let twist = Quaternion::from_axis_angle(axis, angle);
+    (
+        [
+            (upper * twist.inverse()).normalize(),
+            (twist * lower).normalize(),
+        ],
+        angle,
+    )
+}
+
+pub(crate) struct Segment {
     axis: Vector3,
     fractions: [f64; 3],
 }
@@ -14,7 +35,7 @@ struct Segment {
 impl Segment {
     // Vesper's rest frames are world aligned. createRig places each helper
     // at fraction * child.position, preserving the template twist fractions.
-    fn bind(child: Vector3, offsets: [Vector3; 3]) -> Result<Self, &'static str> {
+    pub(crate) fn bind(child: Vector3, offsets: [Vector3; 3]) -> Result<Self, &'static str> {
         let axis = child.try_normalize().ok_or("zero length limb")?;
         let fractions = offsets.map(|offset| offset.dot(child) / child.length_squared());
         let mut last = 0.;
@@ -27,27 +48,27 @@ impl Segment {
         Ok(Self { axis, fractions })
     }
 
-    fn angle(&self, q: Quaternion) -> f64 {
-        // Quaternion signs may change at clip boundaries. Choose the short
-        // twist so that a sign flip cannot spin the fractional helpers.
-        let mut axial = q.xyz().dot(self.axis);
-        if q.w < 0. || (q.w == 0. && axial < 0.) {
-            axial = -axial;
-        }
-        if axial.abs() + q.w.abs() < 1e-10 {
-            // A pure 180 degree swing has no unique twist.
-            0.
-        } else {
-            2. * axial.atan2(q.w.abs())
-        }
+    pub(crate) fn angle(&self, q: Quaternion) -> f64 {
+        crate::anatomy::roll(q, self.axis)
     }
 
-    fn helpers(&self, angle: f64) -> [Quaternion; 3] {
+    pub(crate) fn helpers(&self, angle: f64) -> [Quaternion; 3] {
         self.fractions
             .map(|f| Quaternion::from_axis_angle(self.axis, f * angle))
     }
 
-    fn decode(&self, upper: Quaternion, lower: Quaternion, middle: Quaternion) -> [Quaternion; 2] {
+    /// Rigid equipment attached to a lower limb follows the full axial
+    /// roll of that limb. The end joint's swing remains a wrist/ankle bend.
+    pub(crate) fn full_twist(&self, end: Quaternion) -> Quaternion {
+        Quaternion::from_axis_angle(self.axis, self.angle(end))
+    }
+
+    pub(crate) fn decode(
+        &self,
+        upper: Quaternion,
+        lower: Quaternion,
+        middle: Quaternion,
+    ) -> [Quaternion; 2] {
         // The upper track only contains swing. Its middle helper retains
         // the missing twist at the helper's own fraction of the full angle.
         let twist = Quaternion::from_axis_angle(self.axis, self.angle(middle) / self.fractions[1]);
@@ -57,18 +78,13 @@ impl Segment {
         ]
     }
 
-    fn bake(&self, upper: Quaternion, lower: Quaternion) -> ([Quaternion; 2], [Quaternion; 3]) {
-        let angle = self.angle(upper);
-        let twist = Quaternion::from_axis_angle(self.axis, angle);
-        // Move the full twist across the elbow or knee. The child direction
-        // is parallel to the axis, so the wrist/ankle world pose is unchanged.
-        (
-            [
-                (upper * twist.inverse()).normalize(),
-                (twist * lower).normalize(),
-            ],
-            self.helpers(angle),
-        )
+    pub(crate) fn bake(
+        &self,
+        upper: Quaternion,
+        lower: Quaternion,
+    ) -> ([Quaternion; 2], [Quaternion; 3]) {
+        let (pair, angle) = bake_pair(self.axis, upper, lower);
+        (pair, self.helpers(angle))
     }
 }
 
@@ -77,7 +93,7 @@ pub(crate) use adapter::Rig;
 
 #[cfg(target_arch = "wasm32")]
 mod adapter {
-    use super::{Quaternion, Segment};
+    use super::{Quaternion, Segment, Vector3, SHIELD_TWIST_JOINT};
     use distributed_game_three::three_rs_wasm::scene::{Object3D, Scene};
 
     struct Chain {
@@ -87,7 +103,10 @@ mod adapter {
         segment: Segment,
     }
 
-    pub(crate) struct Rig([[Chain; 2]; 4]);
+    pub(crate) struct Rig {
+        limbs: [[Chain; 2]; 4],
+        shield: Option<Object3D>,
+    }
 
     fn get(scene: &Scene, id: Object3D) -> Result<Quaternion, String> {
         Ok(scene.get(id).map_err(|e| e.to_string())?.quaternion)
@@ -138,16 +157,26 @@ mod adapter {
             };
             let leg =
                 |side| Ok::<_, String>([chain(side, "leg", "knee")?, chain(side, "knee", "foot")?]);
-            Ok(Self([
-                arm("right")?,
-                arm("left")?,
-                leg("right")?,
-                leg("left")?,
-            ]))
+            let limbs = [arm("right")?, arm("left")?, leg("right")?, leg("left")?];
+            // Raw imported GLBs are also validated here before the template
+            // installs the dedicated shield socket at the elbow origin.
+            let shield = nodes
+                .iter()
+                .copied()
+                .find(|&id| scene.get(id).is_ok_and(|n| n.name == SHIELD_TWIST_JOINT));
+            if let Some(id) = shield {
+                let node = scene.get(id).map_err(|e| e.to_string())?;
+                if node.parent() != Some(limbs[1][1].joint)
+                    || node.position.length_squared() > 1e-12
+                {
+                    return Err("invalid shield twist socket".into());
+                }
+            }
+            Ok(Self { limbs, shield })
         }
 
         pub(crate) fn decode(&self, scene: &mut Scene) -> Result<(), String> {
-            for [upper, lower] in &self.0 {
+            for [upper, lower] in &self.limbs {
                 let [base, bend] = upper.segment.decode(
                     get(scene, upper.joint)?,
                     get(scene, lower.joint)?,
@@ -161,14 +190,25 @@ mod adapter {
             Ok(())
         }
 
-        pub(crate) fn apply(&self, scene: &mut Scene) -> Result<(), String> {
-            for [upper, lower] in &self.0 {
+        pub(crate) fn apply(
+            &self,
+            scene: &mut Scene,
+            mount: Option<(Vector3, Quaternion)>,
+        ) -> Result<(), String> {
+            for (i, [upper, lower]) in self.limbs.iter().enumerate() {
                 let ([base, bend], proximal) = upper
                     .segment
                     .bake(get(scene, upper.joint)?, get(scene, lower.joint)?);
-                let distal = lower
-                    .segment
-                    .helpers(lower.segment.angle(get(scene, lower.child)?));
+                let end = get(scene, lower.child)?;
+                let distal = lower.segment.helpers(lower.segment.angle(end));
+                if i == 1 {
+                    if let Some(id) = self.shield {
+                        let roll = lower.segment.full_twist(end);
+                        let (shift, turn) = mount.unwrap_or((Vector3::ZERO, Quaternion::IDENTITY));
+                        scene.get_mut(id).map_err(|e| e.to_string())?.position = roll * shift;
+                        set(scene, id, roll * turn)?;
+                    }
+                }
                 set(scene, upper.joint, base)?;
                 set(scene, lower.joint, bend)?;
                 for (id, q) in upper
@@ -188,6 +228,22 @@ mod adapter {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shield_socket_receives_full_roll_without_wrist_swing() {
+        assert_eq!(SHIELD_TWIST_JOINT, "Socket_shield_forearmL");
+        let axis = Vector3::new(0.18, -0.17, 0.06).normalize();
+        let segment = Segment::bind(axis, [0.2, 0.5, 0.8].map(|f| axis * f)).unwrap();
+        let swing_axis = axis.cross(Vector3::Y).normalize();
+        let swing = Quaternion::from_axis_angle(swing_axis, 0.8);
+        for angle in [-1.2_f64, 0., 1.4] {
+            let roll = Quaternion::from_axis_angle(axis, angle);
+            let end = swing * roll;
+            let shield = segment.full_twist(end);
+            assert!(shield.dot(roll).abs() > 1. - 1e-10);
+            assert!((shield * axis - axis).length() < 1e-10);
+        }
+    }
 
     #[test]
     fn vesper_matches_gnm_and_round_trips_controls() {

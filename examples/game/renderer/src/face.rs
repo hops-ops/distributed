@@ -232,6 +232,17 @@ pub struct Face {
     pub blink: f64,
 }
 
+/// A pose at one instant of an exchange, already eased on the combat
+/// clock. Sampling it never restarts a blink, word or lasting mood.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Reaction {
+    pub effort: f64,
+    pub pain: f64,
+    pub fear: f64,
+    pub anger: f64,
+    pub flinch: f64,
+}
+
 /// What happens to somebody, as far as a face answers it.
 #[derive(Default)]
 pub struct Events {
@@ -314,7 +325,6 @@ impl Face {
             self.lid = wait;
         }
         self.clock += dt;
-        let t = self.clock + 7. * who;
         for (level, mood) in self.moods.iter_mut().zip(Mood::ALL) {
             let Look { rise, fall, .. } = mood.look();
             let wanted = if level.hold > 0. { level.wanted } else { 0. };
@@ -344,22 +354,37 @@ impl Face {
                 self.blinks += 1.;
             }
         }
-        self.mix(t, who, down, still);
+        (self.weights, self.head) = self.sample(who, down, still, Reaction::default());
     }
 
-    fn mix(&mut self, t: f64, who: f64, down: f64, still: bool) {
+    /// Speech still shapes the mouth and the eyelids still follow the
+    /// gaze. A paired pose uses the weights and owns its own head turn.
+    pub fn sample(
+        &self,
+        who: f64,
+        down: f64,
+        still: bool,
+        reaction: Reaction,
+    ) -> (Weights, [f64; 3]) {
+        let t = self.clock + 7. * who;
+        let mut moods = self.moods;
+        for (mood, amount) in [
+            (Effort, reaction.effort),
+            (Pain, reaction.pain),
+            (Fear, reaction.fear),
+            (Anger, reaction.anger),
+        ] {
+            let level = &mut moods[mood as usize];
+            level.eyes = level.eyes.max(amount);
+            level.mouth = level.mouth.max(amount);
+        }
         let alive = |x: f64| if still { 0. } else { drift(x) };
         let mirror = who > TAU / 2.;
         let mut weights = [0.; MOVES.len()];
         let mut head = [0.; 3];
         // Two moods at once are a mix, not both of them.
-        let all = self
-            .moods
-            .iter()
-            .map(|level| level.eyes)
-            .sum::<f64>()
-            .max(1.);
-        for (level, mood) in self.moods.iter().zip(Mood::ALL) {
+        let all = moods.iter().map(|level| level.eyes).sum::<f64>().max(1.);
+        for (level, mood) in moods.iter().zip(Mood::ALL) {
             if level.eyes + level.mouth < 1e-3 {
                 continue;
             }
@@ -384,7 +409,7 @@ impl Face {
             }
         }
         // Brows are never quite at rest.
-        let calm = 1. - self.moods.iter().map(|l| l.eyes).fold(0., f64::max).min(1.);
+        let calm = 1. - moods.iter().map(|l| l.eyes).fold(0., f64::max).min(1.);
         for (part, much, phase) in [
             (inner_brow_raiser, 0.09, 0.),
             (outer_brow_raiser_l, 0.1, 0.4),
@@ -429,14 +454,17 @@ impl Face {
             *w = (*w * (1. - down)).clamp(0., 1.);
         }
         // Lids that are open wider have further to go, and tight ones less.
-        let shut = self.blink.max(weights[eyes_closed as usize]).max(down);
+        let shut = self
+            .blink
+            .max(reaction.flinch)
+            .max(weights[eyes_closed as usize])
+            .max(down);
         weights[eyes_closed as usize] = 0.;
         let [upper, lower] = lids(&weights);
         weights[eyes_closed as usize] = (shut * (1. - (upper - lower) / LIDS[0].1)).max(0.);
         // A jaw that nobody holds.
         weights[jaw_drop as usize] += 0.12 * down;
-        self.weights = weights;
-        self.head = head.map(|turn| turn * (1. - down));
+        (weights, head.map(|turn| turn * (1. - down)))
     }
 }
 
@@ -577,6 +605,34 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn contact_keeps_speech_and_blinks_on_their_own_clock() {
+        let mut face = Face::default();
+        let line = Line::read("[AA P AA]");
+        let closed = line
+            .sounds()
+            .find(|(s, _)| matches!(s, Sound::P))
+            .unwrap()
+            .1;
+        face.say(line);
+        face.advance(closed, 1., 0., false);
+        let base = (face.weights, face.head);
+        let contact = Reaction {
+            pain: 0.9,
+            flinch: 1.,
+            ..Reaction::default()
+        };
+        let (wince, _) = face.sample(1., 0., false, contact);
+        let [upper, lower] = lids(&wince);
+        assert!((upper - lower - LIDS[0].1).abs() < 0.4);
+        assert!(wince[brow_lowerer as usize] > base.0[brow_lowerer as usize]);
+        assert_eq!(wince[jaw_drop as usize], base.0[jaw_drop as usize]);
+        assert_eq!(face.sample(1., 0., false, contact).0, wince);
+        assert_eq!(face.sample(1., 0., false, Reaction::default()), base);
+        assert_eq!((face.weights, face.head), base);
+        assert_eq!(face.line.as_ref().unwrap().1, closed);
     }
 
     #[test]

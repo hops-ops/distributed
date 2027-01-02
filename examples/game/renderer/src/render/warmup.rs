@@ -3,6 +3,62 @@
 //! frustum together, a first shot brings its beam and the dust, and a wall
 //! opens before the camera. Ask for all these once the first picture is there.
 use super::*;
+use std::collections::VecDeque;
+
+/// Keep optional shader work off the critical path of the first few steps.
+/// Even async pipeline creation needs synchronous shader and layout work.
+/// Only warm-up meshes wait here. A real shot or a car can draw immediately.
+#[derive(Default)]
+pub(super) struct Probes {
+    waiting: VecDeque<Object3D>,
+    temporary: Vec<Object3D>,
+}
+
+impl Probes {
+    fn queue(&mut self, gpu: &mut GpuApp, root: Object3D, temporary: bool) -> Result<(), String> {
+        let children = gpu
+            .scene()
+            .get(root)
+            .map_err(|e| e.to_string())?
+            .children()
+            .to_vec();
+        for child in children {
+            gpu.scene_mut()
+                .get_mut(child)
+                .map_err(|e| e.to_string())?
+                .visible = false;
+            self.waiting.push_back(child);
+        }
+        if temporary {
+            self.temporary.push(root);
+        }
+        Ok(())
+    }
+
+    pub(super) fn pending(&self) -> bool {
+        !self.waiting.is_empty()
+    }
+
+    pub(super) fn advance(&mut self, gpu: &mut GpuApp) -> Result<(), String> {
+        if let Some(child) = self.waiting.pop_front() {
+            gpu.scene_mut()
+                .get_mut(child)
+                .map_err(|e| e.to_string())?
+                .visible = true;
+        }
+        Ok(())
+    }
+
+    // Keep the last probe alive until it has actually been drawn.
+    pub(super) fn retire(&mut self, gpu: &mut GpuApp) -> Result<(), String> {
+        if !self.pending() {
+            for group in self.temporary.drain(..) {
+                gpu.dispose(group).map_err(|e| e.to_string())?;
+            }
+        }
+        Ok(())
+    }
+}
 
 const MIRRORED: Vector3 = Vector3::new(1., 1., -1.);
 
@@ -76,7 +132,7 @@ fn layouts() -> Result<Layouts, String> {
 
 impl Inner {
     /// Start translating companion materials, shadows and ability effects once
-    /// the world is playable. Drop the probes after one frame. No species
+    /// the world is playable. Drop the probes after use. No species
     /// mesh is built or uploaded until a player actually brings a pet.
     pub(super) fn prepare_companions(&mut self) -> Result<(), String> {
         if self.airfield.is_some() || self.pet_warmup.is_some() {
@@ -85,7 +141,6 @@ impl Inner {
         let Layouts { surface, tree, .. } = layouts()?;
         let gpu = &mut self.gpu;
         let root = gpu.scene_mut().insert(NodeKind::Group);
-        self.pet_warmup = Some(root);
         for (mat, mesh) in [
             (&self.flock.material, &surface),
             (&self.herd.material, &tree),
@@ -102,7 +157,13 @@ impl Inner {
             &self.pet_signals.geometry,
             [false; 2],
             Vector3::ZERO,
-        )
+        )?;
+        if let Some(env) = &mut self.environment {
+            env.probes.queue(gpu, root, true)
+        } else {
+            self.pet_warmup = Some(root);
+            Ok(())
+        }
     }
 
     /// What a shot brings into the picture: its light, and dust and powder in a
@@ -189,6 +250,7 @@ impl Inner {
             for look in [&env.solid, &env.stones[ruin::SOLID]] {
                 prepare(gpu, root, look, &dressed, [false, true], MIRRORED)?;
             }
+            env.probes.queue(gpu, root, false)?;
         }
         Ok(())
     }
@@ -199,7 +261,7 @@ impl Environment {
         &mut self,
         gpu: &mut GpuApp,
         avatar: &avatar::Programs,
-    ) -> Result<Object3D, String> {
+    ) -> Result<(), String> {
         // Match the layouts and handedness of the actual water, lit
         // foliage, rocks, fire, foam and spray geometry.
         let sheet = Arc::new(triangle()?);
@@ -281,6 +343,6 @@ impl Environment {
             node.scale = MIRRORED;
         }
         self.road_due = false;
-        Ok(root)
+        self.probes.queue(gpu, root, true)
     }
 }

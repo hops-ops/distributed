@@ -84,8 +84,7 @@ test('graphics quality applies in place, resets on a new visit and supports a fi
 		const picker = panel(page).getByRole('combobox', { name: 'Graphics quality' });
 		const ready = () => page.waitForFunction(() => window.mobpit?.pit?.arrival.snapshot()?.status === 'playable');
 		await ready();
-		// In the walking view the player's feet reach the bottom of the
-		// screen, slightly left of centre. Keep the shortcuts clear of them.
+		// Keep the shortcuts to the right of the shoulder in the walking view.
 		const shortcuts = page.locator('.habitat-guide');
 		assert.equal(await shortcuts.isVisible(), false);
 		await page.setViewportSize({ width: 1280, height: 720 });
@@ -98,23 +97,30 @@ test('graphics quality applies in place, resets on a new visit and supports a fi
 		await page.locator('#play-tab').click();
 		const camera = control(page, 'camera');
 		assert.equal(await camera.inputValue(), 'exploration');
-		for (const [preset, radius] of [['combat', 5.6], ['overview', 12.8], ['exploration', 2.85]]) {
+		for (const [preset, radius] of [['combat', 5.6], ['overview', 12.8], ['exploration', 1.95]]) {
 			await camera.selectOption(preset);
 			await page.waitForFunction(r => Math.abs(window.mobpit.renderer.cameraState()[2] - r) < .01, radius);
 			assert.equal(await page.evaluate(() => window.mobpit.renderer.cameraPreset()), preset);
 			assert.equal(params(page).get('camera'), preset);
 		}
-		// Starting at the walking radius still leaves room for deliberate
-		// close-ups. A wheel gesture owns the radius until reselecting a preset.
+		// The closest framing is the default. Pull back and return to
+		// the stop without turning the street into a portrait close-up.
 		const wheel = deltaY => page.locator('#stage').evaluate((canvas, deltaY) =>
 			canvas.dispatchEvent(new WheelEvent('wheel', { deltaY, cancelable: true })), deltaY);
-		await wheel(-260);
-		await page.waitForFunction(() => window.mobpit.renderer.cameraState()[2] < 2.25 && window.mobpit.renderer.captureCamera()[15] === 3);
-		await wheel(400);
-		await page.waitForFunction(() => window.mobpit.renderer.cameraState()[2] > 2.9);
+		await page.waitForFunction(() => window.mobpit.renderer.cameraState()[2] === 1.95);
+		await wheel(-250);
+		assert.equal(await page.evaluate(() => window.mobpit.renderer.captureCamera()[15]), 4);
+		await wheel(260);
+		await page.waitForFunction(() => window.mobpit.renderer.cameraState()[2] > 2.95);
+		for (const radius of [2.3, 1.96]) {
+			await wheel(-250);
+			await page.waitForFunction(limit => window.mobpit.renderer.cameraState()[2] < limit, radius);
+		}
+		assert.equal(await page.evaluate(() => window.mobpit.renderer.captureCamera()[15]), 2);
 		await camera.selectOption('combat');
+		await page.waitForFunction(() => window.mobpit.renderer.cameraState()[2] > 5);
 		await camera.selectOption('exploration');
-		await page.waitForFunction(() => Math.abs(window.mobpit.renderer.cameraState()[2] - 2.85) < .01 && window.mobpit.renderer.captureCamera()[15] === 1);
+		await page.waitForFunction(() => Math.abs(window.mobpit.renderer.cameraState()[2] - 1.95) < .01 && window.mobpit.renderer.captureCamera()[15] === 4);
 		const original = new URL(page.url());
 		const renderer = await page.evaluateHandle(() => window.mobpit.renderer);
 		for (const [choice, tier] of [['low', 0], ['medium', 1], ['high', 2], ['ultra', 3], ['auto', null], ['low', 0]]) {
@@ -171,6 +177,7 @@ test('compact Auto can compile full graphics quality during the same game sessio
 			expected.searchParams.set('quality', choice);
 			assert.equal(page.url(), expected.href);
 		}
+		// A fresh visit restores Auto and the compact adapter's budget.
 		await page.goto(original.href);
 		await ready();
 		await page.keyboard.press('KeyB');

@@ -1,6 +1,7 @@
 //! Vesper players share imported geometry and textures. Bind a fresh hierarchy
 //! and mixer for each player, then sample it from distance travelled.
 use super::{Arc, Color, NodeKind, Object3D, Quaternion, ShaderProgram};
+use crate::face::Reaction;
 use crate::raptor::talons::Perch;
 use crate::speech::Line;
 use crate::wardrobe::Outfit;
@@ -31,6 +32,7 @@ mod patterns;
 mod playback;
 pub(super) mod portrait;
 pub(super) mod scatter;
+mod street;
 mod template;
 mod trail;
 mod travel;
@@ -278,11 +280,19 @@ impl Programs {
 
 pub(super) struct Models([Rc<Template>; 2]);
 
+enum Model {
+    Kael,
+    Lyra,
+}
+
 impl Models {
     pub fn load(kael: Vec<u8>, lyra: Vec<u8>) -> Result<Self, String> {
         // The color atlases use JPEG. Normal and packed data stay lossless.
         distributed_game_three::three_rs_wasm::material::install_image_codecs();
-        Ok(Self([decode(kael)?, decode(lyra)?]))
+        Ok(Self([
+            decode(kael, Model::Kael)?,
+            decode(lyra, Model::Lyra)?,
+        ]))
     }
 
     /// Something to ask for every program with that either body can take.
@@ -328,6 +338,7 @@ impl Models {
         Ok(Avatar {
             arm_span: -arm.x,
             hair_span: None,
+            practice_straps: false,
             mount,
             model,
             outfit: None,
@@ -342,6 +353,8 @@ impl Models {
             face: Default::default(),
             motion: Default::default(),
             dynamics: dynamics::Dynamics::new(scene, model, &travel, index)?,
+            paired_dynamics: None,
+            street: Default::default(),
             travel,
             solid: None,
             index,
@@ -356,6 +369,73 @@ const GOOD: &str = "Hey, buddy. Who's a good one?";
 
 const TEE: &str = "Crew neck T-shirt";
 
+// Both the mixer and the paired director reset the face. Compute its named
+// movements and the lid shade together after the eyes have been posed.
+// The same arm controls drive shoulder shape keys and the denim fold shader.
+struct PoseDetails {
+    sleeves: [[f32; 4]; 2],
+    reach: f64,
+    face: crate::face::Weights,
+    build: [f64; 2],
+    lids: [f32; 4],
+}
+
+impl PoseDetails {
+    fn new(
+        scene: &Scene,
+        eye: Object3D,
+        sleeves: [[f32; 4]; 2],
+        reach: f64,
+        face: crate::face::Weights,
+        outfit: Outfit,
+    ) -> Result<Self, String> {
+        let build = [vesper::FACE, vesper::NOSE].map(|field| outfit.amount(field));
+        let gaze = scene.get(eye).map_err(error)?.quaternion * super::Vector3::Z;
+        let [upper, lower] = crate::face::lids(&face);
+        // A lowered brow comes before the lid, and is as good as a lower one.
+        let brow = 2. * face[crate::face::Move::brow_lowerer as usize];
+        let lids = [
+            upper - brow + 0.5 * build[0] + 0.2 * build[1],
+            lower + 0.5 * build[0] + build[1],
+            14.6 * gaze.y,
+            14.6 * gaze.x,
+        ]
+        .map(|v| v as f32);
+        Ok(Self {
+            sleeves,
+            reach,
+            face,
+            build,
+            lids,
+        })
+    }
+
+    fn fit(&self, features: &Features, name: &str, weights: &mut [f64]) {
+        features.pose(name, weights, &self.face, self.build);
+        if name.starts_with(TEE)
+            || name.contains("_Front_")
+            || name.starts_with("coat_")
+            || name.starts_with("VestSleeve_")
+            || name.starts_with("Tunic_")
+        {
+            // Two shape keys lift its arms, and what is sewn on goes with it.
+            // Far away it only follows the joints.
+            for (weight, arm) in weights.iter_mut().zip(&self.sleeves) {
+                *weight = self.reach * crate::shirt_fit::lifted(arm[3]);
+            }
+        }
+    }
+
+    fn uniforms(&self, u: &mut [[f32; 4]; 16]) {
+        if u[7][0] == 2. {
+            u[10] = self.lids;
+        }
+        if u[8][3] == 32. {
+            u[10..12].copy_from_slice(&self.sleeves);
+        }
+    }
+}
+
 const CLIPS: [&str; 5] = ["Idle", "Walk", "Slash", "Combo", "Flight"];
 
 fn error(e: impl std::fmt::Display) -> String {
@@ -364,7 +444,7 @@ fn error(e: impl std::fmt::Display) -> String {
 
 // Resolve images by image index, not by the order of their buffer views.
 // Only the two bundled, self-contained GLBs are accepted.
-fn decode(bytes: Vec<u8>) -> Result<Rc<Template>, String> {
+fn decode(bytes: Vec<u8>, model: Model) -> Result<Rc<Template>, String> {
     let asset = document(&bytes, 0..bytes.len())?;
     let images = images(&asset, &bytes)?
         .into_iter()
@@ -373,6 +453,7 @@ fn decode(bytes: Vec<u8>) -> Result<Rc<Template>, String> {
     let features = Features::new(&asset)?;
     validate(
         import_animated(&asset, &[bytes], &images).map_err(error)?,
+        model,
         features,
     )
 }
@@ -402,7 +483,7 @@ fn images<'a>(asset: &gltf::Gltf, bin: &'a [u8]) -> Result<Vec<&'a [u8]>, String
         .collect()
 }
 
-fn validate(data: AnimatedGltf, features: Features) -> Result<Rc<Template>, String> {
+fn validate(data: AnimatedGltf, model: Model, features: Features) -> Result<Rc<Template>, String> {
     // Track validation runs at instantiation. Reject a bad pack before it
     // can interrupt a live sync or replace the existing player models.
     let mut scene = Scene::new();
@@ -439,7 +520,7 @@ fn validate(data: AnimatedGltf, features: Features) -> Result<Rc<Template>, Stri
     crate::twist::Rig::new(&scene, &instance.nodes)?;
     let root = *instance.roots.first().ok_or("missing player root")?;
     trail::Trail::new(&scene, root, &instance.nodes)?;
-    Template::new(scene, instance, features)
+    Template::new(scene, instance, model, features)
 }
 
 pub(super) struct Avatar {
@@ -447,6 +528,7 @@ pub(super) struct Avatar {
     model: Object3D,
     arm_span: f64,
     hair_span: Option<f64>,
+    practice_straps: bool,
     outfit: Option<Outfit>,
     wardrobe: Wardrobe,
     next_bound: usize,
@@ -462,8 +544,24 @@ pub(super) struct Avatar {
     /// What the last strike met, in the world.
     solid: Option<crate::melee::Solid>,
     dynamics: dynamics::Dynamics,
+    paired_dynamics: Option<PairedDynamics>,
+    street: street::Street,
     index: usize,
     pub visible: bool,
+}
+
+// Room animation sets up materials before both partners have been bound.
+// Sample dynamic anchors only once, after the director places the head.
+struct PairedDynamics {
+    phase: f64,
+    reduced: bool,
+    reach: f64,
+    near: f64,
+    input: crate::secondary::Drivers,
+    flash: f32,
+    dt: f64,
+    scarf: bool,
+    clock: f64,
 }
 
 pub(super) struct Tick<'a> {
@@ -696,6 +794,35 @@ impl Avatar {
         Ok(())
     }
 
+    /// Sample the current pose on cue, including during a carry or a fall.
+    /// The contact point should not follow the standing height of a root.
+    pub(super) fn sound_sources(&self, scene: &Scene) -> Result<[super::Vector3; 5], String> {
+        let joint = |id| dynamics::anchor(scene, id, None, super::Vector3::ZERO).map(|a| a.0);
+        let [left, right] = self.travel.hands();
+        Ok([
+            self.focus(scene)?,
+            joint(self.travel.spine[2])?,
+            joint(self.travel.hips)?,
+            joint(left)?,
+            joint(right)?,
+        ])
+    }
+
+    /// The walker can be bent over, upside down or flat on the ground.
+    /// Stay over their torso, clear of the head, back and lifted boots.
+    pub(super) fn marker(&self, scene: &Scene) -> Result<super::Vector3, String> {
+        let joint = |id| dynamics::anchor(scene, id, None, super::Vector3::ZERO).map(|a| a.0);
+        let head = self.focus(scene)?;
+        let hips = joint(self.travel.hips)?;
+        let chest = joint(self.travel.spine[2])?;
+        let mut p = chest.lerp(hips, 0.27);
+        p.y = (head.y + 0.32).max(hips.y.max(chest.y) + 0.37);
+        for id in self.travel.feet() {
+            p.y = p.y.max(joint(id)?.y + 0.23);
+        }
+        Ok(p)
+    }
+
     fn dress(&mut self, scene: &mut Scene, outfit: Outfit) -> Result<(), String> {
         // After `portray` it wears nothing. It may have gone out of view then, and come back as
         // it was before.
@@ -867,20 +994,46 @@ impl Avatar {
             contact,
             viewer,
         } = tick;
+        let fighting = (entity.fight.is_some() && !entity.street_free)
+            || entity.stumble > 0
+            || entity.knockdown > 0;
+        // A standing throw releases the other skeleton onto its own
+        // grounded track. Blend from the actual landing, even though
+        // both sides of that transition are still combat poses. Running
+        // hits already share the exact same fall on either side.
+        let landing = entity.knockdown > 0 && self.street.time == 0. && self.street.active;
+        let switching = fighting != self.street.active || landing;
+        if switching {
+            let from = self
+                .outfit
+                .is_some()
+                .then(|| street::Transition::capture(self, scene, fighting))
+                .transpose()?;
+            self.street.begin(fighting, from);
+            if !fighting {
+                self.street.restore_shield(scene)?;
+            }
+            self.travel.support = Default::default();
+            self.trail
+                .update(scene, entity, &self.motion, &self.travel.melee, true)?;
+        }
+        self.street.advance(
+            dt,
+            entity.stumble.max(entity.knockdown),
+            entity.knockdown > 0 && entity.hp > 0.,
+        );
         let on_foot =
             !entity.airborne && !entity.dead && entity.travel & game_sim::mobpit::living::MODE == 0;
+        let stepping = on_foot
+            && !fighting
+            && entity.dash == 0
+            && entity.drive == 0
+            && entity.pilot.is_none()
+            && entity.reach.is_none()
+            && self.travel.firearm.is_none();
         // Local prediction may start an attack or traversal before the
         // room cancels its greeting. Give the action both hands at once.
-        if !on_foot
-            || entity.dash > 0
-            || entity.swing > 0
-            || entity.shot > 0
-            || entity.defense > 0
-            || self.travel.firearm.is_some()
-            || entity.drive != 0
-            || entity.pilot.is_some()
-            || entity.reach.is_some()
-        {
+        if !stepping || entity.swing > 0 || entity.shot > 0 || entity.defense > 0 {
             self.travel.visit = Default::default();
         } else {
             let before = self.travel.visit.hands_busy();
@@ -906,7 +1059,12 @@ impl Avatar {
                 .unwrap_or_else(|| vesper::starter(if self.index == 0 { "Kael" } else { "Lyra" })),
             kit: {
                 let gear = entity.gear.unwrap_or(vesper::EVERYDAY);
-                if self.travel.firearm.is_some() || self.travel.visit.hands_busy() {
+                // Street actions use bare hands without changing saved gear.
+                if entity.fight.is_some()
+                    || entity.street_ready
+                    || self.travel.firearm.is_some()
+                    || self.travel.visit.hands_busy()
+                {
                     Kit(vesper::SHIELD.set(SWORD.set(gear, 0), 0))
                 } else {
                     Kit(gear)
@@ -953,6 +1111,8 @@ impl Avatar {
                 // Aiming independently of the movement stick also applies to
                 // the controlled player's guard and directional dodge.
                 replica: !entity.mine
+                    || entity.street_facing
+                    || fighting
                     || entity.defense > 0
                     || entity.dash > 0
                     || self.travel.melee.evading(),
@@ -980,6 +1140,21 @@ impl Avatar {
             self.flight += (f64::from(flying) - self.flight) * (1. - (-dt * 11.).exp());
             let speed = f64::from(entity.vx.hypot(entity.vy));
             self.lean += ((speed / 4.5).min(1.) - self.lean) * (1. - (-dt * 6.).exp());
+            if stepping
+                && entity.tumble == 0.
+                && !self.travel.melee.evading()
+                && !self.travel.visit.hands_busy()
+            {
+                self.travel.support.advance(
+                    trail::origin(entity),
+                    self.motion.heading,
+                    super::Vector3::new(entity.vx.into(), 0., -f64::from(entity.vy)),
+                    dt,
+                    reduced,
+                );
+            } else {
+                self.travel.support = Default::default();
+            }
             self.travel.melee.advance(
                 crate::melee::Action {
                     combo: entity.combo,
@@ -1011,11 +1186,13 @@ impl Avatar {
                 dt,
                 attack,
             );
+            // The health snapshot can arrive ahead of the paired pose.
+            // Wait for contact on its playback clock before showing pain.
             self.face.answer(&crate::face::Events {
-                hurt: self.performance.pain() == 1.,
+                hurt: !fighting && self.performance.pain() == 1.,
                 startled: calm,
-                strikes: attack > 0.2,
-                guards: entity.defense > 0,
+                strikes: !fighting && attack > 0.2,
+                guards: !fighting && entity.defense > 0,
                 threat: match entity.raider {
                     Some(_) if entity.state == 2 => 0.2 + entity.tele / 320.,
                     Some(_) => 0.2,
@@ -1024,7 +1201,8 @@ impl Avatar {
                 strains: entity.dash > 0 || entity.reach.is_some(),
                 plunges: entity.airborne && !flying && entity.vz < -11.,
                 weak: entity.kind == super::ActorKind::Player && entity.hp < 25.,
-                greets: self.travel.visit.hands_busy() || self.travel.sidewalk.greets().is_some(),
+                greets: !fighting
+                    && (self.travel.visit.hands_busy() || self.travel.sidewalk.greets().is_some()),
             });
             if let Some(text) = &entity.say {
                 self.face.say(Line::read(text));
@@ -1114,11 +1292,33 @@ impl Avatar {
             .punch_time(self.motion.attack_time.unwrap_or(0.));
         combo.weight = if armed { 0. } else { attack };
         let flying = flight.weight;
+        // A pilot grips each control independently. On foot both free hands
+        // curl loosely as the elbows drive into a run.
+        let curl = 0.54 * self.motion.run() * walk * (1. - self.travel.melee.brace());
+        let fists = self.travel.melee.square_up(
+            on_foot
+                && entity.street_ready
+                && !armed
+                && entity.drive == 0
+                && self.travel.free_hands(),
+            dt,
+        );
+        let hold = entity
+            .pilot
+            .map(|ride| {
+                ride.path()
+                    .fingers(ride.ignition)
+                    .map(crate::sparring::Hand::new)
+            })
+            .or_else(|| {
+                ((curl.max(fists) > 0.001) && self.travel.free_hands())
+                    .then_some([crate::sparring::Hand::ready(curl, fists); 2])
+            });
         self.mixer.update(
             &self.wardrobe.template.playback,
             scene,
             armed || self.travel.firearm.is_some(),
-            entity.pilot.map(|ride| ride.path().fingers(ride.ignition)),
+            hold,
         )?;
         self.twist.decode(scene)?;
         self.travel.bearing = self.face.head;
@@ -1143,13 +1343,20 @@ impl Avatar {
         } else if let Some(reach) = entity.reach {
             self.travel.pull(scene, reach)?;
         }
+        self.travel.constrain(scene)?;
         let sleeves = self.travel.sleeves(scene)?;
         let reach = 1. - super::flight::ramp(7., 9., camera_distance);
-        self.twist.apply(scene)?;
+        self.twist.apply(scene, None)?;
+        self.travel.mount_sword(scene, false)?;
+        if !fighting {
+            self.street.joints(scene)?;
+        }
         self.trail
             .lift(scene, if reduced { 0. } else { flying }, self.lean, clock)?;
-        self.trail
-            .update(scene, entity, &self.motion, &self.travel.melee, reduced)?;
+        if !fighting {
+            self.trail
+                .update(scene, entity, &self.motion, &self.travel.melee, reduced)?;
+        }
         use vesper::condition::{Body, SOIL, SOOT, SWEAT, WATER};
         let body = Body(entity.condition);
         let bruises: [f32; 4] = std::array::from_fn(|i| body.strength(i));
@@ -1182,41 +1389,57 @@ impl Avatar {
             wet: wet.into(),
             ..Default::default()
         };
-        let shape = self.dynamics.update(
-            scene,
-            self.model,
-            input,
-            pose[3][0],
-            dt,
-            (outfit.kit.get(vesper::NECK) == 1).then_some(clock),
-        )?;
+        let scarf = outfit.kit.get(vesper::NECK) == 1;
+        let flash = pose[3][0];
+        // From farther away nobody sees what a face does, and it costs the time of every key.
+        let near = 1. - super::flight::ramp(12., 16., camera_distance);
+        let shape = if fighting {
+            self.paired_dynamics = Some(PairedDynamics {
+                phase,
+                reduced,
+                reach,
+                near,
+                input,
+                flash,
+                dt,
+                scarf,
+                clock,
+            });
+            None
+        } else {
+            self.paired_dynamics = None;
+            Some(self.dynamics.update(
+                scene,
+                self.model,
+                input,
+                flash,
+                dt,
+                scarf.then_some(clock),
+            )?)
+        };
         let time = if input.enabled { clock as f32 } else { 0. };
         // A skinned part's cached bounds come from its first pose. The
         // standing head can be outside the frame while the kneeling head
         // is in the centre. Draw nearby players' skins as a unit through
         // hand contact and release. Residents keep their own culling budget.
         let reaching = outfit.close && self.travel.visit.hands_busy();
-        // From farther away nobody sees what a face does, and it costs the time of every key.
-        let near = 1. - super::flight::ramp(12., 16., camera_distance);
-        let face = self.face.weights.map(|w| w * near);
-        let build = [vesper::FACE, vesper::NOSE].map(|field| outfit.amount(field));
-        // The shade of the lids stays with them while the eyes look around and the face
-        // blinks. The ball measures 14.6 mm.
         if let Some((point, much)) = viewer {
             self.travel.regard(scene, point, much)?;
         }
-        let [eye, _] = self.travel.eyes;
-        let gaze = scene.get(eye).map_err(error)?.quaternion * super::Vector3::Z;
-        let [upper, lower] = crate::face::lids(&face);
-        // A lowered brow comes before the lid, and is as good as a lower one.
-        let brow = 2. * face[crate::face::Move::brow_lowerer as usize];
-        let lids = [
-            upper - brow + 0.5 * build[0] + 0.2 * build[1],
-            lower + 0.5 * build[0] + build[1],
-            14.6 * gaze.y,
-            14.6 * gaze.x,
-        ]
-        .map(|v| v as f32);
+        let sleeves = if fighting {
+            sleeves
+        } else {
+            self.street.sleeves(sleeves)
+        };
+        let details = PoseDetails::new(
+            scene,
+            self.travel.eyes[0],
+            sleeves,
+            reach,
+            self.face.weights.map(|w| w * near),
+            outfit,
+        )?;
+        let features = &self.wardrobe.template.features;
         for (i, &id) in self.wardrobe.shown.iter().enumerate() {
             let mesh = scene.get_mut(id).map_err(error)?;
             if entity.kind != super::ActorKind::Resident && mesh.skin.is_some() {
@@ -1227,25 +1450,18 @@ impl Avatar {
                 // It has no keys of its own (`Wardrobe::whiskers`).
                 mesh.morph_weights.clear();
             }
-            let features = &self.wardrobe.template.features;
-            features.pose(&mesh.name, &mut mesh.morph_weights, &face, build);
-            if mesh.name.starts_with(TEE)
-                || mesh.name.contains("_Front_")
-                || mesh.name.starts_with("coat_")
-                || mesh.name.starts_with("VestSleeve_")
-                || mesh.name.starts_with("Tunic_")
-            {
-                // Two shape keys lift its arms, and what is sewn on goes with it.
-                // Far away it only follows the joints.
-                for (weight, arm) in mesh.morph_weights.iter_mut().zip(&sleeves) {
-                    *weight = reach * travel::lifted(arm[3]);
-                }
-            }
+            details.fit(features, &mesh.name, &mut mesh.morph_weights);
             if let NodeKind::Mesh(m) = &mut mesh.kind {
                 super::apply_pose(m, pose);
                 let u = &mut Arc::make_mut(&mut m.materials[0])
                     .properties_mut()
                     .vertex_uniforms;
+                // Keep skin and clothing readable through a street hit.
+                // Only limit the tint. Hair and fabric still get the full
+                // impulse from the damage sample above.
+                if fighting {
+                    u[3][0] = flash.min(0.055);
+                }
                 u[7][2] = wet;
                 u[7][3] = body.strength(SWEAT);
                 u[1] = bruises;
@@ -1257,13 +1473,253 @@ impl Avatar {
                 } else {
                     ((entity.wear >> (4 * piece as u32)) & 15) as f32
                 };
-                if u[7][0] == 2. {
-                    u[10] = lids;
+                if let Some(guides) = &shape {
+                    dynamics::uniforms(guides, u, time);
                 }
-                dynamics::uniforms(&shape, u, time);
-                if u[8][3] == 32. {
-                    u[10..12].copy_from_slice(&sleeves);
+                details.uniforms(u);
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Avatar {
+    pub(super) fn outfit_scale(&self) -> super::Vector3 {
+        self.outfit.map_or(super::Vector3::ONE, |o| {
+            super::Vector3::from_array(o.scale())
+        })
+    }
+
+    pub(super) fn chest_vertices(
+        &self,
+        scene: &Scene,
+    ) -> Result<crate::sparring::clothesline::Chest, String> {
+        let mut chest = crate::sparring::clothesline::Chest::default();
+        let Some(outfit) = self.outfit else {
+            return Ok(chest);
+        };
+        for &id in &self.wardrobe.shown {
+            let part = scene.get(id).map_err(error)?;
+            if let Some(super::Attribute::F32(p)) =
+                part.geometry().and_then(|g| g.get_attribute("position"))
+            {
+                chest.add(outfit, &part.name, p.array().as_chunks::<3>().0);
+            }
+        }
+        Ok(chest)
+    }
+
+    pub(super) fn measurements(&self, scene: &Scene) -> Result<crate::sparring::Body<'_>, String> {
+        self.travel.body(scene)
+    }
+
+    /// The renderer compacts each mesh to its own bone palette. Walk the
+    /// entire skeleton for review, even when an outfit hides part of it.
+    pub(super) fn practice_joints(&self, scene: &Scene) -> Result<Vec<Object3D>, String> {
+        let mut joints = vec![self.travel.hips];
+        let mut index = 0;
+        while let Some(&id) = joints.get(index) {
+            for &child in scene.get(id).map_err(error)?.children() {
+                if !scene.get(child).map_err(error)?.name.starts_with("Socket_") {
+                    joints.push(child);
                 }
+            }
+            index += 1;
+        }
+        Ok(joints)
+    }
+
+    /// Both bodies live under a common, fixed training mount. Use the same
+    /// visible outfit, face channels, finger grips and twist bones as play.
+    pub(super) fn practice(
+        &mut self,
+        scene: &mut Scene,
+        pose: &crate::sparring::Pose,
+        clock: f64,
+        reaction: Reaction,
+    ) -> Result<(), String> {
+        use game_sim::vesper::{DYE, LEGS, TRIM};
+        let first = self.index == 0;
+        let look = vesper::starter(if first { "Kael" } else { "Lyra" });
+        let look = DYE.set(look, if first { 4 } else { 5 });
+        let look = TRIM.set(look, if first { 1 } else { 0 });
+        let armed = pose.equipment == game_sim::mobpit::sparring::Equipment::SwordShield;
+        let everyday = LEGS.set(vesper::EVERYDAY, 1);
+        let kit = Kit(if armed {
+            vesper::SHIELD.set(SWORD.set(everyday, 1), 2)
+        } else {
+            everyday
+        });
+        self.dress(
+            scene,
+            Outfit {
+                look,
+                kit,
+                physique: 0,
+                fine: false,
+                close: true,
+                stowed: false,
+            },
+        )?;
+        self.place_pair(scene, pose, clock, false, reaction)
+    }
+
+    pub(super) fn street_fall(
+        &mut self,
+        scene: &mut Scene,
+        bank: &crate::sparring::Bank,
+        entity: &super::Drawn,
+        reduced: bool,
+    ) -> Result<(), String> {
+        let t = self.street.time;
+        let rig = self.measurements(scene)?;
+        let pose = if entity.knockdown != 0 {
+            crate::sparring::clothesline::recovery(bank, &rig, t)
+        } else {
+            crate::sparring::stumble::sample(bank, &rig, t)
+        };
+        let yaw = f64::from(entity.face);
+        let clock = t / f64::from(game_sim::mobpit::sparring::HZ);
+        self.street_pose(scene, &pose, clock, yaw, Reaction::default())?;
+        self.practice_effects(scene, &pose, reduced)
+    }
+
+    pub(super) fn street_pose(
+        &mut self,
+        scene: &mut Scene,
+        pose: &crate::sparring::Pose,
+        clock: f64,
+        mount_yaw: f64,
+        reaction: Reaction,
+    ) -> Result<(), String> {
+        let mount = scene.get_mut(self.mount).map_err(error)?;
+        mount.position = super::Vector3::ZERO;
+        mount.quaternion = Quaternion::from_rotation_y(mount_yaw);
+        mount.matrix_world_needs_update = true;
+        self.place_pair(scene, pose, clock, true, reaction)
+    }
+
+    fn place_pair(
+        &mut self,
+        scene: &mut Scene,
+        pose: &crate::sparring::Pose,
+        clock: f64,
+        street: bool,
+        mut reaction: Reaction,
+    ) -> Result<(), String> {
+        let armed = pose.equipment == game_sim::mobpit::sparring::Equipment::SwordShield;
+        for (slot, action) in self.mixer.actions.iter_mut().enumerate() {
+            action.time = clock;
+            action.weight = f64::from(slot == 0 || slot == CLIPS.len());
+        }
+        self.mixer.update(
+            &self.wardrobe.template.playback,
+            scene,
+            false,
+            Some(pose.hands),
+        )?;
+        self.twist.decode(scene)?;
+        let body = self.travel.body(scene)?;
+        if armed && street {
+            self.street.fit_shield(scene, &self.wardrobe.shown, &body)?;
+        } else if armed && !self.practice_straps {
+            // Wardrobe nodes are retained across changes of kit. Fit the
+            // practice instance once and keep the shared room mesh intact.
+            for &id in &self.wardrobe.shown {
+                let node = scene.get_mut(id).map_err(error)?;
+                if node.name != "shield_2_Leather" {
+                    continue;
+                }
+                let NodeKind::Mesh(mesh) = &mut node.kind else {
+                    continue;
+                };
+                let geometry = Arc::make_mut(&mut mesh.geometry);
+                let Some(super::Attribute::F32(p)) = geometry.attributes.get_mut("position") else {
+                    return Err("missing practice shield brackets".into());
+                };
+                crate::sparring::fit_straps(&body, p.array_mut());
+                geometry.bounding_box = None;
+                geometry.bounding_sphere = None;
+                self.practice_straps = true;
+            }
+        }
+        // The director owns the shared, horizontal coordinates in metres.
+        // Cancel only the wardrobe's root displacement scaling so differences
+        // in build cannot move the partners apart on the mat.
+        let scale = scene.get(self.model).map_err(error)?.scale;
+        let mut hips = body.rest + pose.frame.hips;
+        hips.x /= scale.x;
+        hips.z /= scale.z;
+        let shield = armed.then(|| crate::sparring::shield_mount(body.arms));
+        self.travel.place(scene, hips, &pose.frame)?;
+        let sleeves = self.travel.sleeves(scene)?;
+        self.twist.apply(scene, shield)?;
+        self.travel.mount_sword(scene, armed)?;
+        let sleeves = if street {
+            self.street.joints(scene)?;
+            self.street.sleeves(sleeves)
+        } else {
+            sleeves
+        };
+        let outfit = self.outfit.ok_or("missing paired outfit")?;
+        let (reach, near, phase, still) = self
+            .paired_dynamics
+            .as_ref()
+            .map_or((1., 1., self.index as f64 * 4., true), |frame| {
+                (frame.reach, frame.near, frame.phase, frame.reduced)
+            });
+        // Keep a little of the clip's strain during a release or stumble.
+        // Sample the same speech and blink state without advancing either.
+        reaction.effort = reaction.effort.max(0.2 * pose.strain);
+        let down = if pose.knocked_out {
+            1.
+        } else {
+            self.performance.falling()
+        };
+        let (face, _) = self.face.sample(phase, down, still, reaction);
+        let details = PoseDetails::new(
+            scene,
+            self.travel.eyes[0],
+            sleeves,
+            reach,
+            face.map(|w| w * near),
+            outfit,
+        )?;
+        let guides = if let Some(frame) = self.paired_dynamics.take() {
+            let guides = self.dynamics.update(
+                scene,
+                self.model,
+                frame.input,
+                frame.flash,
+                frame.dt,
+                frame.scarf.then_some(frame.clock),
+            )?;
+            Some((
+                guides,
+                if frame.input.enabled {
+                    frame.clock as f32
+                } else {
+                    0.
+                },
+            ))
+        } else {
+            None
+        };
+        let features = &self.wardrobe.template.features;
+        for id in &self.wardrobe.shown {
+            let node = scene.get_mut(*id).map_err(error)?;
+            if node.skin.is_some() {
+                node.frustum_culled = false;
+            }
+            details.fit(features, &node.name, &mut node.morph_weights);
+            if let NodeKind::Mesh(mesh) = &mut node.kind {
+                let uniforms = &mut Arc::make_mut(&mut mesh.materials[0])
+                    .properties_mut()
+                    .vertex_uniforms;
+                if let Some((shape, time)) = &guides {
+                    dynamics::uniforms(shape, uniforms, *time);
+                }
+                details.uniforms(uniforms);
             }
         }
         Ok(())

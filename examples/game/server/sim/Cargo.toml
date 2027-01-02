@@ -13,6 +13,8 @@ description = "Shared deterministic simulation of the distributed_game demos (se
 path = "src/lib.rs"
 
 [dependencies]
+# Compact, typed checkpoints for the in-room fight timeline.
+bitcode = "0.6.9"
 # Identical transcendental functions for native and Wasm steering.
 libm = "0.2"
 vesper = { path = "../vesper" }

@@ -58,10 +58,12 @@ docker compose up -d redis
 REDIS_URL=redis://127.0.0.1:6379 examples/game/run.sh mobpit
 ```
 
-Sign in at [localhost:5573](http://localhost:5573/) with a local username.
-The launcher builds WebGPU, starts celld and the services and runs the
-[SvelteKit app](#sveltekit). Open `/pit` without flags. The server picks
-the saved room. Local sign-in uses a development identity in place of OIDC.
+The launcher builds the WebGPU renderer, generates the game client and
+compiles the simulation to WebAssembly before starting celld, the services
+and the [SvelteKit app](#sveltekit). The first build can take several minutes.
+Once Vite is ready, sign in at [localhost:5573](http://localhost:5573/) with
+a local username. Open `/pit` without flags to return to the saved room.
+Local sign-in uses a development identity in place of OIDC.
 For two players, use separate browser profiles. Use the same command and
 URL for manual QA. The browser fixtures have their own isolated test worlds.
 
@@ -153,6 +155,120 @@ Drag to orbit. The sphere uses object motion while the walls use camera
 motion. The [rendering guide](../../distributed_game_three/frame.md)
 explains the stage graph, budgets and lifetime of the two histories.
 
+### Street combat
+
+Start the signed-in game as described in [Run](#run), then choose
+**Player stats → Visit Coppercross** or visit Coppercross on the world map.
+For direct entry, open [/pit?fight=street](http://localhost:5573/pit?fight=street).
+The optional `examples/game/run.sh street` and older `examples/game/run.sh sparring`
+shortcuts start that same signed-in game and print the direct entry link.
+For guest development against the Vite client and a running game server,
+use [/mobpit/?fight=street](http://localhost:5173/mobpit/?fight=street).
+
+Exploration opens just behind your shoulder at the closest zoom. The
+street stays in focus when you zoom out and back in. The camera nudges
+more on a slam than a jab and follows a takedown toward the ground.
+For a wider view, press **B** and choose
+**Play & sound → Camera**.
+
+To hear a fight, enable **Sound** in that panel and press **Esc**.
+Try headphones and circle a pedestrian between strikes. Breaths, hits and
+landings come from the [moving characters](renderer/ports/sound.md#street-fights).
+Turning the camera changes the direction you hear them from.
+
+Walk up to a pedestrian. Point the movement stick toward them or face
+them with the camera. Tap **J** to strike or **L** to grab. To keep
+someone in view, tap **Tab** within 5 m. Focus lets you circle them with
+**A / D** and back away with **S**. It never starts a fight. People keep
+walking, cars keep moving, and the camera stays under your control.
+
+For a first throw, tap **L**, then hold **W** and tap **K**. You can
+queue that choice while closing the distance. Tap **L** as the slam
+lands to mount, then **J** to punch. On an Xbox controller the same
+sequence is **B**, **↑ + A**, **B**, **X**.
+
+To leave after a throw, hold a direction as they land. Your character
+steps out of the follow-through and releases focus on the fallen person.
+From top control, move to push off and get to your feet. Stay still to
+keep the mount option after a slam or reap. Someone you've hit can
+pursue you once they're back up, even if you focus on another person.
+During a pedestrian's windup you can sidestep their punch or grab.
+
+With focus off, turn toward another person within 2.5 m as your punch
+or standing throw lands and tap **J** or **K**. Three light taps chain
+a jab, cross and hook on the same person. If you tapped early while
+closing in, move during the cross to skip the hook. Tap **Tab** to keep
+attacking a specific person.
+Tap **E** or **RB** to dodge out of a reach or let go before the throw.
+After a combo, watch for the pedestrian to cover up. Grab through
+their guard or take a step back to let them swing and miss.
+
+For two people in reach, grab the first and tap **]** during the grip.
+The **Next** arrow marks your new focus. Tap **L** again to whip the person
+in your hands, then tap **J** to strike the second person. On a controller,
+hold **LT** and flick the right stick to switch, then press **B**, **X**.
+
+| Action | Keyboard | Standard pad (Xbox labels) |
+|---|---|---|
+| Move, look | WASD, mouse | Left stick, right stick |
+| Focus or release | Tap Tab, Esc to release | Tap LT |
+| Change focus | [ or ] | Hold LT and flick right stick |
+| Strike, heavy, grab | J, K, L | X, RT + X, B |
+| Running clothesline | Run toward someone without focus and tap J | Run toward someone without focus and tap X |
+| Body shot, push kick, double-leg | Shift + J, Shift + K, Shift + L | RT + Y, RT + RB, RT + B |
+| Knee or shoulder throw from a grip | J or K | X or A |
+| Hip toss or slam from a grip | W + J or W + K | ↑ + X or ↑ + A |
+| Double-leg or outer reap from a grip | S + J or S + K | ↓ + X or ↓ + A |
+| Turn a hip toss to the left or right | A + J or D + J | ← + X or → + X |
+| Reap left or slam right | A + K or D + K | ← + A or → + A |
+| Cancel your reach or let go of a grip | E | RB |
+| Irish whip from a grip | Tap L again, optionally with a direction | Tap B again, optionally with a direction |
+| Takedown from a grip | Shift + J or Shift + K | RT + X or RT + A |
+| Mount after a body slam or outer reap | Tap L on landing | Tap B on landing |
+| Ground punch or let up from the top | J or L | X or B |
+| Break their grip or bridge from below | L when prompted | B when prompted |
+| Reverse, dodge | Tap U, hold U or press E to dodge | Tap Y, hold Y or press RB to dodge |
+
+Tap **J** for each link of a jab, cross and hook. You can queue
+the next strike during the windup or at impact. Each strike needs
+a fresh tap. Feint a heavy early with **U** or **E**. Time a reversal
+to the incoming strike. The prompts change during grips, throws and
+ground control. The move buttons also accept touch. Repeated throws
+become easier for a pedestrian to reverse.
+
+**No room to throw** means a wall, vehicle or another player blocks
+the lift or landing. If the grip is still safe, you have the rest of
+its original time to choose another move. Release the direction and
+tap **J / X** for a knee, or tap **L / B** for an Irish whip.
+
+For a directional whip, point the stick or hold a movement key relative
+to the camera and tap grab again. In the open, the pedestrian runs about
+six metres and trips. Cars and walls shorten the run. You can move as
+soon as you let go. Try changing focus to someone else while they recover.
+
+For a clothesline, release focus and run straight at someone. Tap strike
+one or two strides away. Keep holding forward to run past as they fall.
+Someone coming toward you falls backward. Catch someone from behind and
+they fall forward onto their hands. You need clear space beside them.
+In a tight spot you get a jab instead.
+
+Street combat is unarmed and targets pedestrians. Other players can see
+the fight. The room applies damage to your character and to the same
+person you approached. A knocked-out pedestrian recovers and returns
+to their route. They give no XP, loot or wave kills. Get away from
+pursuers to end the chase. Regular [free melee](renderer/README.md#melee-combat)
+and arena waves keep their own controls. For repeatable drills, armed
+practice or two players on one device, use Open Mat.
+
+### Open Mat practice
+
+[Open Mat](http://localhost:5173/mobpit/sparring/) runs a local practice
+bout in the WebGPU client. After building the renderer, run `npm run dev`
+from the client directory. No game services are needed for this page.
+Hold **J** to box, or press **L** and wait for the clinch before pressing
+**K** for a shoulder throw. The [practice guide](renderer/README.md#open-mat)
+covers the other controls, demonstrations and two-player setup.
+
 ### Sharing Coppercross
 
 The original city code and procedural assets in this example use the
@@ -208,17 +324,18 @@ With a standard gamepad, press **View** / **Share** for Loadout. Use the
 bumpers to switch tabs, the D-pad to move between controls, **A** to
 select, **X** to audition and **B** to return. In the preview, rotate with
 the right stick, pan with the left, zoom with the triggers and click the
-right stick to reset. In play, tap the left bumper to change grenades or
-hold it to throw. Press D-pad down for the **J** action or hold the left
+right stick to reset. In play, tap the right bumper to change grenades or
+hold it to throw. Press D-pad down for the **J** action or hold the right
 bumper and press down to start Warden practice.
 
 #### Weapon wheel
 
-Hold **R1** (**RB**) or **Tab**, armed or not. Point with the right stick or the
+Hold **LB** (**L1**) or **Tab**, armed or not. Point with the right stick or the
 mouse, and let go to take what lights up. D-pad left and right or the mouse
-wheel go through a sector, and the arrow keys work without a mouse. A tap
-changes nothing. The game goes on and so do your feet, but the camera stands
-still and nothing fires until the trigger has come up again.
+wheel go through a sector, and the arrow keys work without a mouse. Near a pedestrian,
+tap **Tab** to focus or release. Hold it for 200 ms to open the wheel.
+You can keep walking while you choose. The camera holds still and you
+must release the trigger before firing again.
 
 | Sector, clockwise from the top | In it |
 |---|---|
@@ -230,7 +347,7 @@ still and nothing fires until the trigger has come up again.
 
 With a charge in hand, each click or pull of **RT** sets one off. During
 a match the wheel offers your kit. In the range and the yard **Tab** shows the
-scores, and only **R1** opens the wheel.
+scores, and only **LB** (**L1**) opens the wheel.
 
 **Sprint.** Click the left stick (**L3**) to run until the stick is back in the
 middle. On the keyboard tap **W** twice and hold it, or hold **Shift** with a
@@ -770,7 +887,7 @@ Controls: WASD / stick move (predicted by `pit_step`, the Rust step as
 WASM), **Space** attack (120° cone, 2.2 m), **R** / click / RT fire the
 laser, **Z** fire an impact charge,
 **Shift + Z** fire a demolition charge, **Shift + X** dig
-a tunnel with weapons holstered, hold **Tab** / R1 for the
+a tunnel with weapons holstered, hold **Tab** / **LB** (**L1**) for the
 [weapon wheel](#weapon-wheel) with weapons and charges,
 **W** twice / L3 (click the left stick) sprint, **C** build (the mouse wheel picks a part, **R** turns it),
 **E** dash, **Q** jump, **V** first-person view, **O** debug

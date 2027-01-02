@@ -26,6 +26,9 @@ export type Binding = {
 	grenades?: boolean;
 };
 
+/** Standard-mapped bumpers: left opens the wheel, right operates grenades. */
+export const WHEEL_BUTTON = 4, GRENADE_BUTTON = 5;
+
 export const BINDINGS: readonly Binding[] = [
 	{ action: 'look', name: 'Look', keys: { label: 'Mouse', codes: ['MouseMove'] }, pad: { label: 'RS', buttons: ['rightStick'] } },
 	{ action: 'move', name: 'Move', keys: { label: 'W A S D', codes: ['KeyW', 'KeyA', 'KeyS', 'KeyD'] }, pad: { label: 'LS', buttons: ['leftStick'] } },
@@ -35,15 +38,15 @@ export const BINDINGS: readonly Binding[] = [
 	{ action: 'lean', name: 'Lean', keys: { label: 'Q E', codes: ['KeyQ', 'KeyE'] }, pad: { label: 'LT + ← →', buttons: ['left', 'right'] } },
 	{ action: 'reload', name: 'Reload', keys: { label: 'R', codes: ['KeyR'] }, pad: { label: 'X', buttons: ['x'] } },
 	{ action: 'swap', name: 'Weapon', keys: { label: '1-6', codes: ['Digit1', 'Digit2', 'Digit3', 'Digit4', 'Digit5', 'Digit6', 'Wheel'] }, pad: { label: 'Y', buttons: ['y', 'left', 'right'] } },
-	{ action: 'wheel', name: 'Weapon wheel', keys: { label: 'Tab hold', codes: ['Tab'] }, pad: { label: 'RB hold', buttons: ['rb'] } },
+	{ action: 'wheel', name: 'Weapon wheel', keys: { label: 'Tab hold', codes: ['Tab'] }, pad: { label: 'LB hold', buttons: ['lb'] } },
 	{ action: 'sprint', name: 'Sprint', keys: { label: 'Shift', codes: ['ShiftLeft', 'ShiftRight'] }, pad: { label: 'LS click', buttons: ['ls'] } },
 	{ action: 'previous', name: 'Previous', keys: { label: 'G', codes: ['KeyG'] }, pad: { label: '', buttons: [] } },
 	{ action: 'melee', name: 'Melee', keys: { label: 'V / F / MMB', codes: ['KeyV', 'KeyF', 'Mouse1'] }, pad: { label: 'R3', buttons: ['rs'] } },
 	{ action: 'crouch', name: 'Crouch · hold prone', keys: { label: 'C', codes: ['KeyC'] }, pad: { label: 'B', buttons: ['b'] } },
 	{ action: 'holster', name: 'Holster', keys: { label: 'H', codes: ['KeyH'] }, pad: { label: '↑', buttons: ['up'] } },
-	{ action: 'throw', name: 'Grenade', keys: { label: 'B hold', codes: ['KeyB'] }, pad: { label: 'LB hold', buttons: ['lb'] }, grenades: true },
+	{ action: 'throw', name: 'Grenade', keys: { label: 'B hold', codes: ['KeyB'] }, pad: { label: 'RB hold', buttons: ['rb'] }, grenades: true },
 	// The kit's own grenade and its smoke, if it carries any: the other grenade kind is chosen in the loadout.
-	{ action: 'kind', name: 'Grenade ⇄ smoke', keys: { label: 'K', codes: ['KeyK'] }, pad: { label: 'LB tap', buttons: ['lb'] }, grenades: true }
+	{ action: 'kind', name: 'Grenade ⇄ smoke', keys: { label: 'K', codes: ['KeyK'] }, pad: { label: 'RB tap', buttons: ['rb'] }, grenades: true }
 ];
 
 export function binding(action: Action): Binding {

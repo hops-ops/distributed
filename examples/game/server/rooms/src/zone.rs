@@ -505,6 +505,9 @@ pub struct ArmsHit {
 /// Mob Pit's events.
 #[derive(Debug, Clone, PartialEq, GameEvent)]
 pub enum PitEvent {
+    /// Only the requesting player sees why a move could not go ahead.
+    #[game_event(id = 26)]
+    FightRefused { reason: u8 },
     /// Scores and round clock are independent of a player's PvE health.
     #[game_event(id = 20)]
     Duel {
@@ -662,6 +665,9 @@ pub enum PitEvent {
         room_y: i32,
         /// World seed of the rooms.
         seed: u32,
+        /// Convert this connection's monotonic server clock to the world
+        /// clock used by moving pedestrians without sending a time each tick.
+        clock_origin_ms: u64,
         /// This activation of the room restored a hibernated snapshot.
         restored: bool,
         /// Mobs killed in this room so far.
@@ -1301,8 +1307,12 @@ fn pack_hp(tier: u8, difficulty: u32, pack: &ContentPack) -> i32 {
 
 /// Damage of a mob of `tier` at hood tier `difficulty` (+20 % per tier).
 fn damage(tier: u8, difficulty: u32) -> i32 {
+    scale_damage(tier_stats(tier).2, difficulty)
+}
+
+fn scale_damage(base: i32, difficulty: u32) -> i32 {
     let d = difficulty.min(mobpit_tiers::MAX_TIER) as i32;
-    tier_stats(tier).2 * (5 + d) / 5
+    base * (5 + d) / 5
 }
 /// Names of the `mob` kind's `state` values, by value.
 pub const MOB_STATES: [&str; 6] = ["idle", "chase", "windup", "recover", "return", "dead"];
@@ -1916,6 +1926,7 @@ pub struct MobPit {
     fires: Vec<Fire>,
     ordnance: arms::Ordnance,
     practice: arms::Practice,
+    fights: fight::Fights,
     /// The content pack of the room's content version.
     pack: ContentPack,
     /// Seeded ground, obstacles and open sides for this activation.
@@ -2331,7 +2342,29 @@ impl MobPit {
                 // exactly as on the predicting client, never from client time.
                 p.hands.advance(1);
                 let client_tick = input.client_tick;
+                let seq = input.seq;
                 let input = input.input;
+                if let Some(cmd) = input.fight() {
+                    // Sample velocity before stripping the exclusive frame.
+                    // A batch may contain several idle frames after the press.
+                    self.fights
+                        .request(*id, cmd, seq, tick, [p.state.vx, p.state.vy]);
+                }
+                // Spend the very first ordinary movement frame on the
+                // motor once the attacker's follow-through can be cut.
+                if self.fights.planted(*id) {
+                    let world = input.controls();
+                    if world.mx != 0
+                        || world.my != 0
+                        || world.buttons & (PitInput::DASH | PitInput::JUMP | PitInput::INTERACT)
+                            != 0
+                    {
+                        self.fights.resume(*id, tick);
+                    }
+                    if self.fights.planted(*id) {
+                        continue;
+                    }
+                }
                 if let Some(part) = input.fitting() {
                     p.wardrobe.fit(ctx, *id, part);
                 }
@@ -2582,7 +2615,7 @@ impl MobPit {
             p.regen = p.regen.wrapping_add(1);
             // A blessing (the borough's world event) heals five times as fast.
             let every = if blessing { 3 } else { 15 };
-            if p.regen % every == 0 && p.hp < PLAYER_HP {
+            if p.regen % every == 0 && p.hp < PLAYER_HP && !self.fights.hostile(*id) {
                 p.hp += 1;
             }
             if tick.is_multiple_of(15) {
@@ -3483,6 +3516,7 @@ impl MobPit {
                 room_x: self.room.room.0,
                 room_y: self.room.room.1,
                 seed: self.room.seed,
+                clock_origin_ms: ctx.unix_ms().saturating_sub(ctx.now().as_millis() as u64),
                 restored: self.restored,
                 room_kills: self.kills,
                 view_radius: self.interest_radius(),
@@ -3511,7 +3545,9 @@ mod cross;
 mod detour;
 mod encounter;
 mod fence;
+mod fight;
 mod footsteps;
+pub use fight::FightView;
 mod landscape;
 mod melee;
 #[cfg(test)]
@@ -3542,7 +3578,8 @@ impl Zone for MobPit {
             encounter::LootView,
             seating::RiderView,
             HandsView,
-            airfield::AircraftView
+            airfield::AircraftView,
+            FightView
         ]
     }
 
@@ -3563,6 +3600,7 @@ impl Zone for MobPit {
         // Independent entities let the normal delta stream send only
         // changed cells and produce explicit removals. New
         // viewers receive all currently projected cells in their baseline.
+        self.fights.replicate(out);
         for row in self.landscape.woods.fire_patches() {
             out.add(
                 FIRE_PATCH_ENTITY_BASE + u32::from(row.index),
@@ -3695,6 +3733,7 @@ impl Zone for MobPit {
             fires: Vec::new(),
             ordnance: Default::default(),
             practice: arms::Practice::for_room(room.room),
+            fights: fight::Fights::default(),
             pack: content_pack(ctx.content_version()),
         }
     }
@@ -3716,11 +3755,11 @@ impl Zone for MobPit {
                     std::f32::consts::FRAC_PI_2,
                 )
             } else {
-                (
-                    spawn_state(player, self.movement.ground(), self.room.room),
-                    PLAYER_HP,
-                    0.0,
-                )
+                // A fresh visitor can share a preferred entrance with an
+                // earlier arrival. Keep them clear of other players and
+                // committed throws. A saved position still wins above.
+                let state = self.fights.arrival(self, player, ctx.colliders());
+                (state, PLAYER_HP, 0.0)
             }
         });
         self.admit(ctx, player, state, PlayerCombat::fresh(hp, face));
@@ -3762,6 +3801,7 @@ impl Zone for MobPit {
         // A doorway bounce can replace an existing slot during reconnect
         // grace. Never inherit a balance from its previous stay here.
         self.credits.remove(player);
+        self.fights.remove(player);
         let transfer::Arrival {
             transfer: (state, credits, combat, approach, fractures, melee),
             outfit: ticket,
@@ -3862,6 +3902,7 @@ impl Zone for MobPit {
 
     fn on_leave(&mut self, ctx: &mut Ctx<'_, Self>, player: PlayerId, reason: LeaveReason) {
         self.credits.remove(player);
+        self.fights.remove(player);
         if let Some(g) = self.practice.duel.as_deref_mut() {
             g.leave(player);
         }
@@ -4000,6 +4041,7 @@ impl Zone for MobPit {
         self.step_ordnance(ctx);
         self.practice.record(ctx, &self.players);
         self.resolve_swings(ctx, swings);
+        self.step_fights(ctx);
         self.step_companions(ctx);
         self.step_camps(ctx);
         self.advance_ruin(ctx);

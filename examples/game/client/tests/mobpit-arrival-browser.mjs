@@ -2,7 +2,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { BUTTON } from '../src/generated/mobpit/index.ts';
-import { alignWithDoorway, delayRoomAdmission, openPit, recordCommands, startBrowserPit } from './helpers/webgpu-browser.mjs';
+import { market } from './helpers/coppercross.mjs';
+import { alignWithDoorway, delayDisplay, delayRoomAdmission, openPit, recordCommands, startBrowserPit } from './helpers/webgpu-browser.mjs';
 
 function assertPlayable(sample, kind, destination) {
 	assert.equal(sample.kind, kind);
@@ -148,6 +149,74 @@ test('repeated doorways keep the moving server ghost and input queue close to ba
 		assert.deepEqual(errors, []);
 		console.log('moving server ghost', { startup, returns, crossings: samples });
 		assert.equal(found(), undefined);
+	} finally {
+		await h.stop();
+	}
+});
+
+test('a covered street arrival keeps the first movement command free of repeated idle updates', { timeout: software ? 240_000 : 120_000 }, async () => {
+	const h = await startBrowserPit();
+	try {
+		const { page, errors } = await openPit(h, 'StreetArrival', market, { world: 'habitats', hour: '16', weather: 'clear' },
+			async page => {
+				await delayDisplay(page);
+				await page.addInitScript(recordCommands, { holdInitial: true });
+			}, pageOptions);
+		// Keep a genuinely ready scene covered while the normal input clock
+		// runs. The first protection command can be sent outside that clock.
+		await page.waitForFunction(() => {
+			const arrival = window.mobpit.pit.arrival.snapshot();
+			return window.releaseInitialArrival && arrival?.status === 'pending' &&
+				['authority', 'player', 'controls'].every(gate => arrival.readyAt[gate] !== undefined);
+		}, null, { polling: 50, timeout: software ? 180_000 : coldStartMs });
+		const baseline = await page.evaluate(() => ({ at: performance.now(), count: window.sent.initial.length }));
+		const quiet = await page.waitForFunction(({ at, count }) => {
+			const sent = window.sent.initial;
+			const now = performance.now();
+			// Require real keepalives during the hold and budget for the
+			// elapsed time, even if the renderer or test process stalls.
+			if (now - at < 1500 || sent.length - count < 2) return;
+			return { count: sent.length, elapsed: now - sent[0] };
+		}, baseline, { polling: 50, timeout: 30_000 });
+		const paced = await quiet.jsonValue();
+		assert.ok(paced.count <= Math.ceil(paced.elapsed / 500) + 3, JSON.stringify(paced));
+		const initial = await page.evaluate(() => window.releaseInitialArrival());
+		assertPlayable(initial, 'initial', market);
+		const early = await page.evaluate(() => window.sent.pending);
+		assert.ok(early.length > 0 && early.every(buttons => buttons & BUTTON.explore), JSON.stringify(early));
+
+		// Even if the next presentation stalls, the room must receive the
+		// first steps into the open crossing and the release that stops them.
+		const at = await page.waitForFunction(() => {
+			const { client, renderer } = window.mobpit;
+			const p = client.predictor.authoritative();
+			const me = client.predicted();
+			if (!p || !me || p.vx || p.vy || p.travel || me.vx || me.vy || me.travel) return;
+			renderer.setCameraBearing(Math.atan2(p.y, p.x));
+			window.holdingDisplay = true;
+			return { x: p.x, y: p.y };
+		}, null, { polling: 50, timeout: 30_000 });
+		const before = await at.jsonValue();
+		const input = { polling: 50, timeout: software ? coldStartMs : 10_000 };
+		try {
+			await page.keyboard.down('KeyW');
+			try {
+				await page.waitForFunction(({ x, y }) => {
+					const p = window.mobpit.client.predictor.authoritative();
+					return Math.hypot(p.x - x, p.y - y) > 0.35;
+				}, before, input);
+			} finally {
+				await page.keyboard.up('KeyW');
+			}
+			await page.waitForFunction(() => {
+				const p = window.mobpit.client.predictor.authoritative();
+				return !p.vx && !p.vy;
+			}, null, input);
+		} finally {
+			await page.evaluate(() => { window.holdingDisplay = false; });
+		}
+		await assertWebGpu(page);
+		assert.deepEqual(errors, []);
 	} finally {
 		await h.stop();
 	}

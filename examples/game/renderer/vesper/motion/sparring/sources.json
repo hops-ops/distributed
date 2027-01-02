@@ -1,0 +1,193 @@
+{
+  "bankSha256": "032bb7b038c720fd988ea62bb71766e936fc4143362b94864aeca0127c84e358",
+  "clips": [
+    {
+      "name": "Boxing",
+      "key": "boxen",
+      "first": 0,
+      "last": 110,
+      "rate": 60,
+      "roles": [
+        "boxen"
+      ],
+      "license": "CC-BY-4.0"
+    },
+    {
+      "name": "Uppercut",
+      "key": "aufwaertshaken",
+      "first": 14,
+      "last": 76,
+      "rate": 60,
+      "roles": [
+        "aufwaertshaken"
+      ],
+      "license": "CC-BY-4.0"
+    },
+    {
+      "name": "Cover",
+      "key": "bx_deckung",
+      "first": 20,
+      "last": 74,
+      "rate": 60,
+      "roles": [
+        "bx_deckung"
+      ],
+      "license": "CC-BY-4.0"
+    },
+    {
+      "name": "Clinch",
+      "key": "bx_clinch",
+      "first": 24,
+      "last": 174,
+      "rate": 60,
+      "roles": [
+        "bx_clinch",
+        "bx_clinch_b"
+      ],
+      "license": "CC-BY-4.0"
+    },
+    {
+      "name": "Knee",
+      "key": "mm_knie",
+      "first": 40,
+      "last": 122,
+      "rate": 60,
+      "roles": [
+        "mm_knie",
+        "mm_knie_b"
+      ],
+      "license": "CC-BY-4.0"
+    },
+    {
+      "name": "Shoulder",
+      "key": "judo",
+      "first": 6,
+      "last": 142,
+      "rate": 60,
+      "roles": [
+        "judo",
+        "judo_b"
+      ],
+      "license": "CC-BY-4.0"
+    },
+    {
+      "name": "Reap",
+      "key": "osoto",
+      "first": 8,
+      "last": 144,
+      "rate": 60,
+      "roles": [
+        "osoto",
+        "osoto_b"
+      ],
+      "license": "CC-BY-4.0"
+    },
+    {
+      "name": "Shot",
+      "key": "ri_beinangriff",
+      "first": 20,
+      "last": 150,
+      "rate": 60,
+      "roles": [
+        "ri_beinangriff",
+        "ri_beinangriff_b"
+      ],
+      "license": "CC-BY-4.0"
+    },
+    {
+      "name": "Bridge",
+      "key": "bj_upa",
+      "first": 22,
+      "last": 176,
+      "rate": 60,
+      "roles": [
+        "bj_upa",
+        "bj_upa_b"
+      ],
+      "license": "CC-BY-4.0"
+    },
+    {
+      "name": "Slam",
+      "key": "n2w_slam",
+      "first": 18,
+      "last": 214,
+      "rate": 60,
+      "roles": [
+        "n2w_slam",
+        "n2w_slam_b"
+      ],
+      "license": "CC-BY-4.0"
+    },
+    {
+      "name": "PushKick",
+      "key": "mt_teep",
+      "first": 24,
+      "last": 100,
+      "rate": 60,
+      "roles": [
+        "mt_teep",
+        "mt_teep_b"
+      ],
+      "license": "CC-BY-4.0"
+    },
+    {
+      "name": "Sprawl",
+      "key": "mm_sprawl",
+      "first": 45,
+      "last": 109,
+      "rate": 60,
+      "roles": [
+        "mm_sprawl",
+        "mm_sprawl_b"
+      ],
+      "license": "CC-BY-4.0"
+    },
+    {
+      "name": "BodyShot",
+      "key": "bx_koerper",
+      "first": 18,
+      "last": 102,
+      "rate": 60,
+      "roles": [
+        "bx_koerper",
+        "bx_koerper_b"
+      ],
+      "license": "CC-BY-4.0"
+    },
+    {
+      "name": "Hip",
+      "key": "ju_ogoshi",
+      "first": 8,
+      "last": 144,
+      "rate": 60,
+      "roles": [
+        "ju_ogoshi",
+        "ju_ogoshi_b"
+      ],
+      "license": "CC-BY-4.0"
+    },
+    {
+      "name": "Ground",
+      "key": "mm_boden",
+      "first": 22,
+      "last": 112,
+      "rate": 60,
+      "roles": [
+        "mm_boden",
+        "mm_boden_b"
+      ],
+      "license": "CC-BY-4.0"
+    },
+    {
+      "name": "Stand",
+      "key": "laytoidle",
+      "first": 0,
+      "last": 37,
+      "rate": 24,
+      "roles": [
+        "laytoidle"
+      ],
+      "license": "CC0-1.0"
+    }
+  ]
+}

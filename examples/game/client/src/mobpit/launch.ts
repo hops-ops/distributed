@@ -1,3 +1,5 @@
+import { fightChoice } from './sparring/destination.ts';
+
 /** The signed-in server resolves destinations from the session. Guest
  * previews can link to rooms, but cannot change the game configuration. */
 export function launchParameters(search: string, signedIn: boolean) {
@@ -8,6 +10,8 @@ export function launchParameters(search: string, signedIn: boolean) {
 			const value = source.get(key);
 			if (value) params.set(key, value);
 		}
+		const fight = source.get('fight');
+		if (fight && fightChoice(source)) params.set('fight', fight);
 	}
 	return params;
 }

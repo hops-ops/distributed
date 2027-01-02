@@ -86,7 +86,7 @@ The renderer and its procedural city assets use the [MIT license](LICENSE).
 Both browser hosts include the license and the [world shader
 notices](../../../distributed_game_world/THIRD_PARTY_NOTICES.md).
 Keep the [Vesper credits](vesper/THIRD_PARTY_LICENSES.md), including
-the attribution for adapted 100STYLE motion, with the characters.
+the attribution for adapted 100STYLE and Booca motion, with the characters.
 Keep the [FPS lab notice](FPS-LAB-LICENSE.txt) with the renderer too.
 The animals are [animaJS](fauna/README.md), MIT. The build puts its
 licence, third-party credits and motion references in `fauna/`. Keep them
@@ -313,13 +313,72 @@ still land. Guarding requires free hands and ground contact.
 Use **WASD + E** to dodge in the chosen direction. The first four ticks
 of a ground dash evade mob slams. The dodge shares the dash cooldown.
 On a controller use X to strike, LT for guard and the left stick
-with B or LB to dodge.
+with B or RB to dodge.
 
 The [room](../server/rooms/src/zone/melee.rs) replicates the combo and
 defense result. The [WebGPU poses](src/melee.rs) use the current rig's
 arm proportions and shield attachment, keeping the feet on terrain.
 Blue sparks mark a block and gold marks a parry. Reduced motion hides
 sparks and sword trails.
+
+### Open Mat
+
+For live play, enter Coppercross from **Player stats → Visit Coppercross**
+in the signed-in game at `/pit`, then follow the
+[street controls](../README.md#street-combat).
+The [room renderer](src/render/fight.rs) replays confirmed inputs through
+the same pose director using the actual fighters' body proportions.
+[Street transitions](src/render/avatar/street.rs) blend the full displayed
+pose, including hands, between walking and a paired action. Each actor
+keeps their city position and appearance. The [hip transition](src/locomotion/transition.rs)
+combines the actor’s heading with the pelvis rotation before interpolating.
+That keeps a sidestep from turning into a spin as another player passes.
+
+[Open Mat](http://localhost:5173/mobpit/sparring/) is a local, side-on
+practice mode for two Vesper bodies. It runs without a room or account.
+After building the renderer, start `npm run dev` in the game client and
+open the link in a WebGPU browser. Use **Practice** for a passive partner,
+**Counter** for predictable attacks, **Spar** for a CPU bout or **2 players**
+for a shared keyboard or gamepads. Only the last two modes use health.
+The mat never writes to a character, save or leaderboard.
+
+Choose **Unarmed** and hold **J** to box. Press **L**, wait for the clinch prompt, then press
+**K** to throw. From standing, **S + L** shoots for both legs. On top,
+tap **J** to strike or **L** to release. Underneath, tap **L** when the
+bridge window opens or hold **Shift** through the punch. See **Controls**
+for the second player and the touch and gamepad layouts.
+
+Choose [Sword and shield](http://localhost:5173/mobpit/sparring/?kit=sword)
+for **J** slash, **K** overhead cleave and **L** close-range shield bash.
+Hold **Shift** to block cuts, or tap just before impact and press **J** to
+counter. A bash breaks a held guard. **E** evades. Pause the
+[parry drill at contact](http://localhost:5173/mobpit/sparring/?kit=sword&move=sword-parry&tick=16)
+and advance to tick 33 to see the return cut. Both fighters hold their
+poses briefly on impact. You can still tap a command during the pause.
+
+During early wind-up, press **Shift** to cancel into guard or **E** to
+dodge. After commitment you must finish the swing. In the
+[cleave feint](http://localhost:5173/mobpit/sparring/?kit=sword&move=cancel-dodge&tick=13),
+advance one tick to see the dodge interrupt the cleave.
+
+Select one of sixteen unarmed or six equipped drills, swap roles,
+drag to orbit or scrub through contact. **T** toggles half speed, **Esc**
+pauses, **,** and **.** step through a demo, and **R** restarts it. Try
+[a shoulder throw](http://localhost:5173/mobpit/sparring/?move=shoulder)
+or [a sprawl](http://localhost:5173/mobpit/sparring/?move=sprawl).
+
+To inspect a pose, open [the right elbow after a cleave](http://localhost:5173/mobpit/sparring/?kit=sword&move=cleave&tick=28&player=1&joint=right_elbow).
+With **Joints** on, tap a pivot or choose a player and joint by name.
+Focus the timeline and use the arrow keys for eighths of a tick.
+The [joint review guide](vesper/README.md#inspecting-a-joint) explains
+how to replay an input recording, measure skin deformation and render
+the same frame from several angles.
+
+The [client](../client/src/mobpit/sparring/moves.ts) replays commands
+through the [simulation](../server/sim/src/mobpit/sparring.rs). The
+[renderer](src/sparring.rs) fits the two poses to the resolved action.
+See the [motion plan](../../../docs/design/mobpit-open-motion.md) for
+source terms, contact caveats, tests and room synchronization.
 
 <a id="habitats-experiment"></a>
 
@@ -958,7 +1017,7 @@ their own, with one WGSL file for each and no game around them.
 | Space | Strike on foot or brake while riding |
 | Shift | Hold to guard or press just before impact to parry |
 | R | Fire a laser |
-| Hold Tab or R1 | [Weapon wheel](../README.md#weapon-wheel) with weapons and charges |
+| Hold Tab or LB (L1) | [Weapon wheel](../README.md#weapon-wheel) with weapons and charges |
 | W twice or L3 (left stick click) | Sprint on foot |
 | Z | Fire an impact charge five metres ahead, or at the crosshair in first person |
 | Shift + Z | Set off a demolition charge at the same target as Z. It needs five seconds to recharge |

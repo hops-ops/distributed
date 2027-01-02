@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createMobpitPures, PIT_WORLD, WEATHER } from '../src/generated/mobpit/index.ts';
-import { arrivalBearing, needsActor, roomSkyAt, SKY } from '../src/mobpit/presentation.ts';
+import { arrivalBearing, arrivalShoulderBearing, needsActor, roomSkyAt, SKY } from '../src/mobpit/presentation.ts';
 import { weatherModes, weatherPhases } from '../src/mobpit/sky-settings.ts';
 
 test('local sky presets preserve authoritative weather indices', () => {
@@ -20,6 +20,29 @@ test('a shared preview bearing points from an off-axis spawn to the chosen openi
 		assert.ok(Math.abs(y - Math.sin(yaw) * distance - dy) < 1e-8);
 	}
 	for (const value of [null, '', 'inland', 'constructor', '__proto__']) assert.equal(arrivalBearing(value), undefined);
+});
+
+test('an untouched shoulder camera arrives behind the actual on-foot character', () => {
+	const initial = new Float64Array([0, .135, 1.95, 0, 0, 0, 0, 0, 1, 0, 1.41, .35, 0, 0, 1, 4]);
+	for (const face of [0, Math.PI / 2, Math.PI, -Math.PI / 2, 1.35]) {
+		const yaw = arrivalShoulderBearing({ face, dead: false }, initial, initial.slice());
+		assert.ok(Math.abs(Math.cos(yaw) + Math.cos(face)) < 1e-8);
+		assert.ok(Math.abs(Math.sin(yaw) + Math.sin(face)) < 1e-8);
+	}
+	const body = { face: 0, dead: false };
+	for (const changed of [{ dead: true }, { airborne: true }, { drive: 1 }, { travel: 1 }, { travel: 32 }]) {
+		assert.equal(arrivalShoulderBearing({ ...body, ...changed }, initial, initial), undefined);
+	}
+	for (const index of [0, 1, 2, 3, 4, 5, 6, 7, 15]) {
+		const current = initial.slice();
+		current[index] += 0.1;
+		assert.equal(arrivalShoulderBearing(body, initial, current), undefined, 'changed orbit control ' + index);
+	}
+	// Follow and wall clearance can settle before the first player frame.
+	const settled = initial.slice();
+	settled[12] = 0.03;
+	settled[14] = 0.8;
+	assert.equal(arrivalShoulderBearing(body, initial, settled), -Math.PI);
 });
 
 test('a vehicle behind the eye can illuminate the road even when its occupants are off screen', () => {

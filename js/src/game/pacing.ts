@@ -172,14 +172,17 @@ export class InputPacer {
 	 * Call inside update. Supply a stable key only for a settled, repeatable
 	 * command. Movement, actions and releases must reach the predictor.
 	 * Reserve one duplicate for immediate input. Under pressure coalesce
-	 * further repeats, keeping periodic refreshes.
+	 * further repeats, keeping periodic refreshes. A per-command backlog
+	 * threshold of zero coalesces all repeats for a command whose simulation
+	 * advances independently of input delivery.
 	 * A rejected send (undefined) cannot establish an idle baseline.
 	 */
-	dispatch(key: string | number | undefined, send: () => number | undefined): number | undefined {
+	dispatch(key: string | number | undefined, send: () => number | undefined,
+		idleBacklog = this.#idleBacklog): number | undefined {
 		const now = this.#last;
 		if (now === undefined) throw new Error('dispatch requires an active input clock');
 		if (key !== undefined && key === this.#previousIdle && now - this.#lastSent < this.#idleRefreshMs &&
-			(!this.#reserved || (this.#pending?.() ?? 0) >= this.#idleBacklog)) {
+			(!this.#reserved || (this.#pending?.() ?? 0) >= idleBacklog)) {
 			this.#idle = key;
 			this.#reserved = true;
 			return undefined;

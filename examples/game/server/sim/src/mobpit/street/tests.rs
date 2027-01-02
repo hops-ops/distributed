@@ -715,6 +715,57 @@ fn a_powered_drift_has_sideslip_and_countersteering_recovers_it() {
 }
 
 #[test]
+fn a_walker_glances_past_a_lamp_without_stepping_through_its_base() {
+    let room = RoomMovement::new(CENTRE);
+    // At a crossing, giving a pedestrian space can leave the player
+    // touching a lamp with both world axes pointing into its footprint.
+    for side in [-1., 1.] {
+        let mut p = canonicalize(PitState {
+            x: 3.762 * side,
+            y: 3.973 * side,
+            ..Default::default()
+        });
+        let target = [-8.75 * side, -2. * side];
+        for _ in 0..24 {
+            let yaw = (target[1] - p.y).atan2(target[0] - p.x);
+            p = room.step(
+                p,
+                controls(
+                    (yaw.cos() * 127.).round() as i8,
+                    (yaw.sin() * 127.).round() as i8,
+                    PitInput::EXPLORE,
+                ),
+            );
+            let gap = (p.x - 3.54 * side).hypot(p.y - 3.54 * side);
+            assert!(
+                gap >= 0.137 + super::super::SLIM - 0.001,
+                "cut through the pole at {p:?}"
+            );
+        }
+        assert!(p.x * side < 1.5, "caught on the lamp at {p:?}");
+    }
+}
+
+#[test]
+fn a_lamp_still_stops_a_walker_approaching_head_on() {
+    let room = RoomMovement::new(CENTRE);
+    let (_, x, y, radius, _) = FITTINGS[0];
+    let mut p = canonicalize(PitState {
+        x,
+        y: y - 1.4,
+        ..Default::default()
+    });
+    for _ in 0..45 {
+        p = room.step(p, controls(0, 127, PitInput::EXPLORE));
+    }
+    let stop = y - radius - super::super::SLIM;
+    assert!(
+        (p.x - x).abs() < 0.01 && (stop - 0.06..=stop + 0.001).contains(&p.y),
+        "{p:?}"
+    );
+}
+
+#[test]
 fn a_bumper_topples_each_street_fitting_only_with_enough_momentum() {
     let mut room = RoomMovement::new(CENTRE);
     for (i, (_, x, y, r, _)) in FITTINGS.into_iter().enumerate() {

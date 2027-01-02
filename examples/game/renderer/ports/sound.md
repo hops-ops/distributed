@@ -131,6 +131,42 @@ response so a quiet purr can still be heard beside a river. The five
 [responses](../audio/clips/greetings.wav) use original animal effects
 generated with OpenAI Sound, trimmed and mixed to 16 kHz mono PCM.
 
+## Street fights
+
+Visit Coppercross in the signed-in game at `/pit` (see
+[street combat](../../README.md#street-combat)). Enable **B → Play & sound → Sound**
+in Habitats. With headphones, turn toward a fight, then walk around it.
+The listener turns with the camera and stays at the player's head.
+Pulling the camera back leaves the level
+alone. Nearby fights remain audible during a grapple.
+
+A breath follows the striker's wind-up on the animation clock. The
+room's confirmed contact selects a cheek, clothed body, guard, grip
+or landing sound. On a miss you hear the rush of fabric. A jab, cross
+and hook build in force, with a short wince on heavier blows. The client
+samples both posed skeletons after the frame's animation update, including
+the hands in a guard and the hips during a fall. Player and spectator
+hear the same event from their own positions. Repeated frames and
+hit-stop do not retrigger it.
+
+Sound, controller vibration and camera movement share a freshness check.
+A hit you land gives the camera a small nudge that scales with damage.
+A hit you take already moves the camera when your health drops. Reduced
+motion suppresses both. A viewer who saw the wind-up can still receive
+a confirmed impact up to 12 ticks
+(400 ms) after contact if room updates arrive together. This also covers
+a grip that leads straight into a throw. Leaving the scene or hiding
+the page clears that history. A new viewer cannot replay the throw's
+earlier grip.
+
+The optional audio guest contains original Foley and nonverbal performances
+generated with OpenAI Sound and edited into two banks of mono PCM16
+at 24 kHz. The [contacts](../audio/clips/street-contacts.wav) bank has
+24 takes of 144 ms each. The [voices](../audio/clips/street-voices.wav)
+bank has 14 nonverbal takes of 384 ms each. The worklet mixes these
+locally. Cues 35–41 share the field audio path for travel time, stereo
+arrival, wall reflections, distance roll-off and muffling behind cover.
+
 ## Street vehicles
 
 [Road audio](../audio/src/road.rs) synthesizes the two closest occupied
@@ -146,8 +182,8 @@ motor rows and three 5-value event rows in a 114-value frame. An event
 serial keeps a collision from sounding again on every render. Distinct
 synthesized transients cover a body, sheet metal, masonry, timber, a post,
 a pipe, a building hinge and latch, and a vehicle handle and door slam.
-Door sounds follow the moving leaf. The entire street mix is generated
-by Rust in the audio worklet without sample downloads.
+Door sounds follow the moving leaf. The Rust audio worklet synthesizes
+these vehicle sounds without sample downloads.
 
 ## Numerical checks
 

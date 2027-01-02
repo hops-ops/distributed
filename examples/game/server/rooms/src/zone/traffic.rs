@@ -231,7 +231,9 @@ impl MobPit {
             for i in 0..self.street.people.len() {
                 let fall = self.street.incidents.iter().find(|e| e.resident(i));
                 let resting = fall.is_some_and(|e| now - e.time < incident::REST);
-                let w = self.street.people[i].step(now, &traffic, resting);
+                let route =
+                    self.street.people[i].step(now, &traffic, resting || self.fights.off_route(i));
+                let w = self.fights.walker(i, route, fall.is_some());
                 if cab.is_some() {
                     walkers.push(Walker {
                         at: [w.x, w.y],
@@ -245,6 +247,7 @@ impl MobPit {
                 let Some(pass) = passes.iter().find(|p| p.hits(at, 0.32, 1.74)) else {
                     continue;
                 };
+                self.fights.struck(i);
                 let way = clearance(ctx.colliders(), at, pass.knock(at), 0.28);
                 self.street.record(Incident {
                     kind: i as u8,

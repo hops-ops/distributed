@@ -62,8 +62,9 @@ for dir in ../client/public/mobpit-renderer "$dest"; do
 	cp target/vesper-v3.zst "$dir/vesper/"
 	rm -f "$dir"/vesper/{kael,lyra}.glb # published by earlier builds
 	cp vesper/{VESPER-LICENSE.txt,GNM-LICENSE.txt,MESHOPT-LICENSE.txt,THIRD_PARTY_LICENSES.md,README.md} "$dir/vesper/"
-	mkdir -p "$dir/vesper/motion"
+	mkdir -p "$dir/vesper/motion/sparring"
 	cp vesper/motion/sources.json "$dir/vesper/motion/"
+	cp vesper/motion/sparring/{inputs,sources}.json "$dir/vesper/motion/sparring/"
 	cp "$packs"/{*.rgba,manifest.json} "$dir/materials/"
 done
 

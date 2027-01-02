@@ -72,6 +72,8 @@ type Actor = {
 };
 type Options = {
 	travel: boolean;
+	defending(): boolean;
+	fighting(): boolean;
 	pit: MobPitClient;
 	view(): View;
 	signal: AbortSignal;
@@ -188,7 +190,9 @@ export function fieldArms(o: Options) {
 	const feet = new Map<string, Vec3>();
 	const moving = new Map<string, { x: number; y: number; steps: number; last: number }>();
 	const stanceCode = () => (slide > 0 ? 1 : stance === 'crawl' ? 2 : stance === 'sneak' ? 1 : 0);
-	const busy = () => o.paused() || document.hidden;
+	// A grapple occupies the controls. The street and the listener keep moving.
+	const paused = () => o.paused() || document.hidden;
+	const busy = () => o.fighting() || paused();
 	const soundOn = () => !mute && volume > 0;
 	const options = () => settings.values;
 	const reduceFlashes = () => o.reduced() || options().reduceFlashes;
@@ -426,7 +430,7 @@ export function fieldArms(o: Options) {
 		stow,
 		paused: busy,
 		choosing: o.choosing,
-	rideNearby: () => !!o.view().streetRide(),
+		interactOnY: () => o.defending() || !!o.view().streetRide(),
 		modal: () => hud.modal,
 		current: () => id,
 		primary: () => kit.primary,
@@ -781,7 +785,7 @@ export function fieldArms(o: Options) {
 			if (step > 1.65) fx.placed('step', [at[0], at[1], at[2] + 0.14], footing(row), 0.67);
 			moving.set(row.k, { x: at[0], y: at[1], steps: step > 1.65 ? 0 : step, last: now });
 		}
-		fx.update(ear, yaw, dt, soundOn() && !busy(), feet);
+		fx.update(ear, yaw, dt, soundOn() && !paused(), feet);
 		if (sound.running && now >= windAt && destination(pit.room()) !== 'field') {
 			// Let the workbench play a gun in isolation. Fade the air in
 			// again through the guest when the player returns to the yard.
@@ -968,7 +972,11 @@ export function fieldArms(o: Options) {
 	return {
 		perf,
 		burst: fx.burst,
+		placed: fx.placed,
 		reduceFlashes,
+		pulse(heavy: boolean) {
+			rumble.play(activeGamepad(), heavy ? 'hit' : 'fire');
+		},
 		take,
 		sectors: (): Sector[] => rack(offer),
 		/** What is in hand, if anything of this is. */

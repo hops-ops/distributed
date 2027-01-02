@@ -15,6 +15,9 @@ pub enum Preset {
     Overview,
 }
 
+pub const EXPLORATION_MIN_RADIUS: f64 = 1.95;
+const MAX_GROUND_AIM: f64 = 0.72;
+
 impl Preset {
     pub fn parse(name: &str) -> Option<Self> {
         match name {
@@ -36,7 +39,7 @@ impl Preset {
 
     pub fn orbit(self) -> [f64; 2] {
         match self {
-            Self::Exploration => [0.135, 2.85],
+            Self::Exploration => [0.135, EXPLORATION_MIN_RADIUS],
             Self::Combat => [0.18, 5.6],
             Self::Custom | Self::Overview => [0.285, 12.8],
         }
@@ -52,7 +55,8 @@ impl Preset {
 }
 
 // Recorded camera packets carry this state after the original seven framing
-// controls. A historical packet uses the original 3.7 m exploration lens.
+// controls. Historical packets use the original 3.7 m or 2.85 m
+// Exploration radius, and may explicitly enable portrait optics.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 enum Zoom {
@@ -60,6 +64,7 @@ enum Zoom {
     Adaptive,
     Manual,
     Portrait,
+    CloseAdaptive,
 }
 
 #[derive(Clone, Copy)]
@@ -70,6 +75,7 @@ pub struct Framing {
     pub shoulder: f64,
     pub lead: Vector3,
     pub clearance: f64,
+    ground_aim: f64,
     zoom: Zoom,
 }
 
@@ -83,7 +89,12 @@ impl Framing {
             shoulder,
             lead: Vector3::ZERO,
             clearance: 1.,
-            zoom: Zoom::Adaptive,
+            ground_aim: 0.,
+            zoom: if preset == Preset::Exploration {
+                Zoom::CloseAdaptive
+            } else {
+                Zoom::Adaptive
+            },
         }
     }
 
@@ -93,7 +104,11 @@ impl Framing {
             [*pitch, *distance] = preset.orbit();
         } else {
             self.preset = preset;
-            self.zoom = Zoom::Adaptive;
+            self.zoom = if preset == Preset::Exploration {
+                Zoom::CloseAdaptive
+            } else {
+                Zoom::Adaptive
+            };
             self.moving_orbit = true;
         }
     }
@@ -110,10 +125,13 @@ impl Framing {
         let [p, mut d] = self.preset.orbit();
         let [mut height, mut shoulder] = self.preset.framing();
         let exploration = self.preset == Preset::Exploration;
-        let adaptive = exploration && self.zoom == Zoom::Adaptive;
+        let adaptive = exploration && self.adaptive();
         if exploration && self.zoom == Zoom::Legacy {
             d = 3.7;
             [height, shoulder] = [1.32, 0.48];
+        } else if exploration && self.zoom == Zoom::Adaptive {
+            // Earlier camera recordings used a wider adaptive walk radius.
+            d = 2.85;
         }
         if adaptive && !reduced {
             // Sim velocities are metres/second. Leave walking and brief
@@ -154,20 +172,30 @@ impl Framing {
         self.shoulder += (shoulder - self.shoulder) * blend(ms, response, reduced);
     }
 
+    fn adaptive(&self) -> bool {
+        matches!(self.zoom, Zoom::Adaptive | Zoom::CloseAdaptive)
+    }
+
     /// Manual wheel control keeps the chosen radius through movement changes.
-    /// Only a deliberate inward displacement enables the automatic portrait
-    /// lens. A wheel outward from the ordinary close camera stays sharp.
-    pub fn manual_zoom(&mut self, inward: bool) {
+    /// Exploration keeps street detail sharp throughout its orbit.
+    pub fn manual_zoom(&mut self, displacement: f64) {
+        // Scrolling against a hard stop leaves the adaptive camera intact.
+        if displacement.abs() < 1e-6 {
+            return;
+        }
         self.moving_orbit = false;
         if matches!(self.zoom, Zoom::Legacy | Zoom::Portrait) {
             return;
         }
-        self.zoom = if inward { Zoom::Portrait } else { Zoom::Manual };
+        self.zoom = if displacement < 0. && self.preset != Preset::Exploration {
+            Zoom::Portrait
+        } else {
+            Zoom::Manual
+        };
     }
 
-    /// The new Exploration preset can deliberately move past its usual
-    /// walking radius. A transition out of this close-up also remains free
-    /// to ease out rather than jumping to the old minimum radius.
+    /// Exploration can use the closest shoulder radius. A transition out
+    /// of this preset stays free to ease out to the other orbit limits.
     pub fn close_zoom(&self, distance: f64) -> bool {
         self.zoom != Zoom::Legacy
             && (self.preset == Preset::Exploration || self.moving_orbit && distance < 2.85)
@@ -185,11 +213,51 @@ impl Framing {
         zoom * zoom * (3. - 2. * zoom)
     }
 
+    /// Keep the boom in place while looking toward a falling or grounded actor.
+    /// The normal shoulder camera returns after release, without altering
+    /// either the orbit or the lens.
+    pub fn ground_aim(
+        &mut self,
+        enabled: bool,
+        weight: f64,
+        pitch: f64,
+        ms: f64,
+        reduced: bool,
+    ) -> f64 {
+        if !enabled
+            || reduced
+            || self.preset != Preset::Exploration
+            || self.zoom != Zoom::CloseAdaptive
+            || self.moving_orbit
+        {
+            self.ground_aim = 0.;
+            return 0.;
+        }
+        // Hand the view to the user continuously. Upward travel has a
+        // short orbit limit; downward travel has more room to replace the
+        // assisted look with a manually tilted boom without reversing it.
+        let nominal = self.preset.orbit()[0];
+        let span = if pitch < nominal {
+            nominal - (std::f64::consts::FRAC_PI_2 - 1.45)
+        } else {
+            0.55
+        };
+        let manual = ((pitch - nominal).abs() / span).clamp(0., 1.);
+        let influence = 1. - manual * manual * (3. - 2. * manual);
+        let wanted = MAX_GROUND_AIM * weight.clamp(0., 1.) * influence;
+        let duration = if wanted > self.ground_aim { 85. } else { 260. };
+        self.ground_aim += (wanted - self.ground_aim) * blend(ms, duration, false);
+        if (wanted - self.ground_aim).abs() < 0.001 {
+            self.ground_aim = wanted;
+        }
+        self.ground_aim
+    }
+
     /// Following sampled positions lags continuous motion by roughly one
     /// time constant minus half a frame. Keep 75 ms of lag at play rates.
     /// The 55 ms lead then leaves about 10 cm at a full 5 m/s run.
     pub fn follow_blend(&self, ms: f64, on_foot: bool) -> f64 {
-        let adaptive = self.preset == Preset::Exploration && self.zoom == Zoom::Adaptive;
+        let adaptive = self.preset == Preset::Exploration && self.adaptive();
         let duration = if adaptive && on_foot {
             75. + 0.5 * ms.clamp(0., 50.)
         } else {
@@ -230,8 +298,8 @@ impl Framing {
         self.clearance = 1.;
     }
 
-    pub fn capture(self) -> [f64; 8] {
-        [
+    pub fn capture(self) -> Vec<f64> {
+        let mut sample = vec![
             self.preset as u8 as f64,
             f64::from(self.moving_orbit),
             self.height,
@@ -240,7 +308,13 @@ impl Framing {
             self.lead.z,
             self.clearance,
             self.zoom as u8 as f64,
-        ]
+        ];
+        // Record the pre-render easing state so that a seek, or a restore
+        // before each replay frame, reproduces the same downward aim.
+        if self.zoom == Zoom::CloseAdaptive && self.ground_aim > 0. {
+            sample.push(self.ground_aim);
+        }
+        sample
     }
 
     pub fn restore(values: &[f64]) -> Option<Self> {
@@ -253,11 +327,15 @@ impl Framing {
             3. => Preset::Overview,
             _ => return None,
         };
-        let zoom = match mode {
-            [] | [0.] => Zoom::Legacy,
-            [1.] => Zoom::Adaptive,
-            [2.] => Zoom::Manual,
-            [3.] => Zoom::Portrait,
+        let (zoom, ground_aim) = match mode {
+            [] | [0.] => (Zoom::Legacy, 0.),
+            [1.] => (Zoom::Adaptive, 0.),
+            [2.] => (Zoom::Manual, 0.),
+            [3.] => (Zoom::Portrait, 0.),
+            [4.] if preset == Preset::Exploration => (Zoom::CloseAdaptive, 0.),
+            [4., aim] if preset == Preset::Exploration && (0.0..=MAX_GROUND_AIM).contains(aim) => {
+                (Zoom::CloseAdaptive, *aim)
+            }
             _ => return None,
         };
         let max_height = if zoom == Zoom::Legacy { 1.32 } else { 1.41 };
@@ -276,9 +354,17 @@ impl Framing {
             shoulder,
             lead: Vector3::new(x, 0., z),
             clearance,
+            ground_aim,
             zoom,
         })
     }
+}
+
+/// A bent standing fighter remains above this band. The camera reaches its
+/// full downward correction only when a head approaches the pavement.
+pub fn ground_aim_weight(head_height: f64) -> f64 {
+    let fraction = ((1.15 - head_height) / 0.65).clamp(0., 1.);
+    fraction * fraction * (3. - 2. * fraction)
 }
 
 fn blend(ms: f64, duration: f64, reduced: bool) -> f64 {
@@ -331,18 +417,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn exploration_frames_a_full_avatar_at_native_vertical_fov() {
+    fn exploration_frames_the_avatar_over_the_shoulder_at_native_vertical_fov() {
         let f = Framing::new(Preset::Exploration);
         let [pitch, radius] = f.preset.orbit();
         let eye = f.height + pitch.sin() * radius;
-        assert!((eye - 1.794).abs() < 0.001);
+        assert!((eye - 1.672).abs() < 0.001);
         let vertical = |height: f64| {
             let up = (height - f.height) * pitch.cos();
             let depth = radius - (height - f.height) * pitch.sin();
             up / (depth * (0.93_f64 / 2.).tan())
         };
-        let fraction = (vertical(1.8) - vertical(0.)) / 2.;
-        assert!((fraction - 0.596).abs() < 0.001, "{fraction}");
+        let head = (1. - vertical(1.8)) / 2.;
+        assert!((head - 0.296).abs() < 0.002, "{head}");
+        assert!(vertical(0.) < -1.);
         assert_eq!(f.shift(0.).x, 0.35);
         assert_eq!(f.shift(std::f64::consts::FRAC_PI_2).z, -0.35);
         assert_eq!(Preset::parse(f.preset.name()), Some(Preset::Exploration));
@@ -363,7 +450,7 @@ mod tests {
         b.advance(&mut p, &mut r, [0.; 2], 180., false);
         assert!((radius - r).abs() < 1e-10);
         assert!((a.height - b.height).abs() < 1e-10);
-        assert!((2.85..5.6).contains(&radius));
+        assert!((EXPLORATION_MIN_RADIUS..5.6).contains(&radius));
         a.moving_orbit = false;
         a.advance(&mut pitch, &mut radius, [0.; 2], 600., false);
         assert!((radius - r).abs() < 1e-10);
@@ -389,7 +476,7 @@ mod tests {
             let lag = player - (follow - f.lead.z);
             assert!((0.098..0.11).contains(&lag), "{hz} Hz: {lag} m");
             assert_eq!(f.follow_blend(dt, false), blend(dt, 120., false));
-            f.manual_zoom(true);
+            f.manual_zoom(-0.2);
             assert_eq!(f.follow_blend(dt, true), blend(dt, 120., false));
         }
     }
@@ -400,12 +487,12 @@ mod tests {
         let mut f = Framing::new(Preset::Exploration);
         let [mut pitch, mut radius] = f.preset.orbit();
         f.advance(&mut pitch, &mut radius, [speed * 0.5, 0.], 1000., false);
-        assert_eq!(radius, 2.85);
+        assert_eq!(radius, EXPLORATION_MIN_RADIUS);
         assert_eq!(f.shoulder, 0.35);
         f.advance(&mut pitch, &mut radius, [speed, 0.], 16., false);
-        assert!((2.85..2.86).contains(&radius));
+        assert!((1.95..1.96).contains(&radius));
         f.advance(&mut pitch, &mut radius, [0.; 2], 16., false);
-        assert!((2.85..2.86).contains(&radius));
+        assert!((1.95..1.96).contains(&radius));
 
         let mut a = f;
         let (mut p, mut r) = (pitch, radius);
@@ -415,43 +502,51 @@ mod tests {
         a.advance(&mut p, &mut r, [0., -speed], 3000., false);
         assert!((radius - r).abs() < 1e-10);
         assert!((f.shoulder - a.shoulder).abs() < 1e-10);
-        assert!((3.099..=3.1).contains(&radius));
+        assert!((2.199..=2.2).contains(&radius));
         assert!((0.379..=0.38).contains(&f.shoulder));
         assert_eq!(f.height, 1.41);
         assert_eq!(pitch, 0.135);
         f.advance(&mut pitch, &mut radius, [0.; 2], 100., false);
-        assert!((3.05..3.1).contains(&radius));
+        assert!((2.15..2.2).contains(&radius));
         f.advance(&mut pitch, &mut radius, [speed, 0.], 16., true);
-        assert_eq!(radius, 2.85);
+        assert_eq!(radius, EXPLORATION_MIN_RADIUS);
         assert_eq!(f.shoulder, 0.35);
     }
 
     #[test]
-    fn intentional_closeup_and_manual_orbit_survive_a_run_and_recording() {
+    fn manual_zoom_keeps_street_detail_and_survives_a_run_and_recording() {
         let mut f = Framing::new(Preset::Exploration);
         let [_, mut radius] = f.preset.orbit();
         assert!(f.close_zoom(radius));
         assert_eq!(f.portrait_zoom(radius), 0.);
         assert_eq!(f.portrait_zoom(2.1), 0.); // A wall is not a focus cue.
-        f.manual_zoom(false);
+        f.manual_zoom(0.2);
         radius = 3.25;
         let mut pitch = 0.25;
         f.advance(&mut pitch, &mut radius, [5., 0.], 1000., false);
         assert_eq!((pitch, radius), (0.25, 3.25));
         assert_eq!(f.portrait_zoom(radius), 0.);
-        f.manual_zoom(true);
+        f.manual_zoom(-0.2);
         radius = 2.1;
         f = Framing::restore(&f.capture()).unwrap();
-        assert!(f.portrait_zoom(radius) > 0.9);
+        assert_eq!(f.portrait_zoom(radius), 0.);
         f.advance(&mut pitch, &mut radius, [0.; 2], 1000., false);
         assert_eq!(radius, 2.1);
-        assert!(f.portrait_zoom(2.5) > 0. && f.portrait_zoom(2.5) < f.portrait_zoom(radius));
+        assert_eq!(f.portrait_zoom(2.5), 0.);
+        assert_eq!(f.portrait_zoom(EXPLORATION_MIN_RADIUS), 0.);
         assert_eq!(f.portrait_zoom(2.85), 0.);
         f.select(Preset::Exploration, false, &mut pitch, &mut radius);
         assert_eq!(f.portrait_zoom(radius), 0.);
         f.advance(&mut pitch, &mut radius, [5., 0.], 2000., false);
-        assert!((radius - 3.1).abs() < 0.001);
-        assert_eq!(f.zoom, Zoom::Adaptive);
+        assert!((radius - 2.2).abs() < 0.001);
+        assert_eq!(f.zoom, Zoom::CloseAdaptive);
+        f = Framing::restore(&f.capture()).unwrap();
+        f.advance(&mut pitch, &mut radius, [0.; 2], 16., true);
+        assert_eq!([pitch, radius], Preset::Exploration.orbit());
+        f.select(Preset::Combat, true, &mut pitch, &mut radius);
+        f.select(Preset::Exploration, true, &mut pitch, &mut radius);
+        assert_eq!([pitch, radius], [0.135, EXPLORATION_MIN_RADIUS]);
+        assert_eq!(f.portrait_zoom(radius), 0.);
     }
 
     #[test]
@@ -465,6 +560,90 @@ mod tests {
         assert!(old.portrait_zoom(2.85) > 0.99);
         assert!(!old.close_zoom(radius));
         assert_eq!(Framing::restore(&old.capture()).unwrap().zoom, Zoom::Legacy);
+    }
+
+    #[test]
+    fn earlier_recordings_keep_their_adaptive_radius_and_portrait_lens() {
+        let mut frame = Framing::restore(&[1., 0., 1.41, 0.35, 0., 0., 1., 1.]).unwrap();
+        let [mut pitch, mut radius] = [0.135, 2.85];
+        frame.advance(&mut pitch, &mut radius, [0.; 2], 1000., false);
+        assert_eq!(radius, 2.85);
+        assert_eq!(frame.portrait_zoom(radius), 0.);
+        let portrait = Framing::restore(&[1., 0., 1.41, 0.35, 0., 0., 1., 3.]).unwrap();
+        assert!(portrait.portrait_zoom(2.1) > 0.9);
+        assert!(portrait.portrait_zoom(2.5) > 0.);
+        assert_eq!(portrait.portrait_zoom(2.85), 0.);
+    }
+
+    #[test]
+    fn low_action_aim_eases_in_and_out_without_moving_the_orbit() {
+        assert_eq!(ground_aim_weight(1.5), 0.);
+        assert_eq!(ground_aim_weight(0.5), 1.);
+        assert!(ground_aim_weight(0.8) > ground_aim_weight(1.0));
+        let mut frame = Framing::new(Preset::Exploration);
+        let [pitch, radius] = frame.preset.orbit();
+        assert_eq!(frame.ground_aim(true, 0., pitch, 16., false), 0.);
+        let first = frame.ground_aim(true, 1., pitch, 16., false);
+        assert!((0.1..0.2).contains(&first));
+        let low = frame.ground_aim(true, 1., pitch, 500., false);
+        assert!((0.71..=0.72).contains(&low));
+        let sample = frame.capture();
+        assert_eq!(sample.len(), 9);
+        assert_eq!(sample[8], low);
+        let mut restored = Framing::restore(&sample).unwrap();
+        let release = frame.ground_aim(true, 0., pitch, 16., false);
+        assert!(release < low && release > 0.6);
+        assert_eq!(restored.ground_aim(true, 0., pitch, 16., false), release);
+        assert!(Framing::restore(&[2., 0., 1.26, 0.38, 0., 0., 1., 4.]).is_none());
+        assert!(Framing::restore(&[1., 0., 1.41, 0.35, 0., 0., 1., 4., 0.8]).is_none());
+        assert_eq!(frame.ground_aim(true, 0., pitch, 2000., false), 0.);
+        assert_eq!(frame.capture().len(), 8);
+        assert_eq!(frame.preset.orbit(), [pitch, radius]);
+        assert_eq!(frame.portrait_zoom(radius), 0.);
+    }
+
+    #[test]
+    fn low_action_aim_hands_off_continuously_to_manual_pitch() {
+        let mut frame = Framing::new(Preset::Exploration);
+        let [pitch, _] = frame.preset.orbit();
+        let initial = frame.ground_aim(true, 1., pitch, 1000., false);
+        let slight = frame.ground_aim(true, 1., pitch - 0.005, 16., false);
+        assert!(slight < initial && slight > 0.65);
+        let manual = frame.ground_aim(true, 1., std::f64::consts::FRAC_PI_2 - 1.45, 2000., false);
+        assert_eq!(manual, 0.);
+        let full = frame.ground_aim(true, 1., pitch, 1000., false);
+        let near = frame.ground_aim(true, 1., pitch + 0.005, 16., false);
+        assert!((full - near).abs() < 0.001);
+        let tilted = frame.ground_aim(true, 1., pitch + 0.3, 2000., false);
+        assert!((0.2..0.4).contains(&tilted));
+        assert_eq!(frame.ground_aim(true, 1., pitch + 0.55, 2000., false), 0.);
+    }
+
+    #[test]
+    fn no_op_wheel_at_an_orbit_limit_keeps_adaptive_framing() {
+        let mut frame = Framing::new(Preset::Exploration);
+        let [mut pitch, mut radius] = frame.preset.orbit();
+        frame.manual_zoom(0.);
+        assert_eq!(frame.zoom, Zoom::CloseAdaptive);
+        assert!(frame.ground_aim(true, 1., pitch, 100., false) > 0.);
+        frame.advance(&mut pitch, &mut radius, [5., 0.], 1000., false);
+        assert!(radius > EXPLORATION_MIN_RADIUS);
+        frame.manual_zoom(0.2);
+        assert_eq!(frame.zoom, Zoom::Manual);
+    }
+
+    #[test]
+    fn low_action_aim_respects_manual_and_alternate_views() {
+        let mut frame = Framing::new(Preset::Exploration);
+        let [mut pitch, mut radius] = frame.preset.orbit();
+        assert!(frame.ground_aim(true, 1., pitch, 100., false) > 0.);
+        assert_eq!(frame.ground_aim(false, 1., pitch, 16., false), 0.);
+        assert_eq!(frame.ground_aim(true, 1., pitch, 16., true), 0.);
+        assert_eq!(frame.ground_aim(true, 1., pitch + 0.6, 16., false), 0.);
+        frame.manual_zoom(0.2);
+        assert_eq!(frame.ground_aim(true, 1., pitch, 16., false), 0.);
+        frame.select(Preset::Combat, true, &mut pitch, &mut radius);
+        assert_eq!(frame.ground_aim(true, 1., pitch, 16., false), 0.);
     }
 
     #[test]

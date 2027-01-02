@@ -1,11 +1,16 @@
 import { runAssetWorker } from './asset-worker.ts';
 
+// FNV-1a keeps a character's appearance and voice consistent for viewers.
+export function avatarSeed(key: string): number {
+	let hash = 2166136261;
+	for (let i = 0; i < key.length; i++) hash = Math.imul(hash ^ key.charCodeAt(i), 16777619);
+	return hash >>> 0;
+}
+
 // Compatibility for pre-wardrobe recordings. Live players have a
 // server-confirmed look whose low bit selects the fitted frame.
 export function avatarIndex(name: string): number {
-	let hash = 2166136261;
-	for (let i = 0; i < name.length; i++) hash = Math.imul(hash ^ name.charCodeAt(i), 16777619);
-	return hash & 1;
+	return avatarSeed(name) & 1;
 }
 
 type Library = { install(view: object): void; free(): void };
