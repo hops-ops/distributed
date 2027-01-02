@@ -626,8 +626,9 @@ the same members in it, whatever fields they select:
   when changes stop, the last frame of each has what there is. Until then a slower
   subscription may put an older relationship back for the time that its next frame
   takes. With one live query on the page that never happens, whatever other queries there
-  are. With two it was seen only at ten changes a second, if the server reads up to 40 ms
-  after a change: on 2 of 60 pages.
+  are. With two it was seen at ten changes a second, if the server reads up to 40 ms
+  after a change: on 2 of 60 pages. If each subscription is up to 40 ms late by itself, on
+  11 of 60 at that rate and on 1 at one change a second, for at most 28 ms.
 - Once a subscription ends, by whoever ended it, or no longer has a relationship, what
   it wrote last may be older than what an open one said before that. So the relationship
   is written again as the open one said it, without a request. If no open subscription
