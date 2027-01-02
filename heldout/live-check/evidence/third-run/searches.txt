@@ -46,3 +46,8 @@ The limits, 12 commits each, one process, SQLite:
 {"announced":12,"attack":"tells","case":"offset 4097, limit 1","denied":12,"elsewhere":0,"frames":0,"own":12}
 {"announced":12,"attack":"tells","case":"nested","denied":0,"elsewhere":0,"frames":0,"own":12}
 {"announced":12,"attack":"tells","case":"4 nested counts","denied":0,"elsewhere":0,"frames":0,"own":12}
+
+wakes-sqlite-more.txt: 60 seeds more, 110 ms and then 150 ms of rest after each commit, load 60 to 220. Five seeds had
+findings (2 of 19,322 closed and 14 of 40,983 aside). wakes-again-quiet1500.txt: the same five seeds, each twice, with
+1,500 ms of rest: 0 of 2,748 and 0 of 11,400. At a second run with the short rest three of them held and two had findings
+at other commits. So these were executions for the commit before, which came late on a loaded machine.

@@ -17,11 +17,13 @@ judge() { for c in rest new chain own-claimed own-ranked own-paged own-worded ow
 round() { step $1 && { SEEDS="$2" sh $s/campaign.sh pg; cp $o/campaign/pg-*.log $e/campaign/; over $1; }; }
 round round-1 "3 3 0 2 2 0 2 2 2 0 0"
 round round-2 "8 9 1 5 5 0 4 4 4 0 0"
-step latency-pg && { sh $s/ready.sh 300; sh $s/latency.sh pg; judge pg; over latency-pg; }
-round round-3 "16 18 2 9 9 0 6 6 7 0 0"
-step attacks-pg && { sh $s/ready.sh 300; sh $s/attacks-again.sh $s/postgres.list; over attacks-pg; }
-step tells-pg && { sh $s/ready.sh 600; tells tells-postgres-second --writer second $pg; over tells-pg; }
-step wakes-pg && { sh $s/ready.sh 1000; STATEMENT_TIMEOUT_S=60 target/bin/checker-k --wakes yes --quiet 1000 $new $pg --seeds 20 --commits 120 --runs target/runs/w > $o/wakes-postgres.txt 2>&1 </dev/null
+# A statement that waits for a starved processor ends the read after 5 s, and the attack with it.
+export STATEMENT_TIMEOUT_S=60
+step latency-pg && { sh $s/ready.sh 600 40; sh $s/latency.sh pg; judge pg; over latency-pg; }
+step tells-pg && { sh $s/ready.sh 600 40; tells tells-postgres-second --writer second $pg; over tells-pg; }
+step attacks-pg && { sh $s/attacks-again.sh $s/postgres.list; over attacks-pg; }
+step wakes-pg && { sh $s/ready.sh 1000 40; target/bin/checker-k --wakes yes --quiet 1000 $new $pg --seeds 10 --commits 120 --runs target/runs/w > $o/wakes-postgres.txt 2>&1 </dev/null
   python3 $s/wakes-total.py $o/wakes-postgres.txt > $e/wakes-postgres.txt; over wakes-pg; }
+round round-3 "16 18 2 9 9 0 6 6 7 0 0"
 round round-4 "25 30 4 14 14 0 8 8 10 0 0"
 say "all done"

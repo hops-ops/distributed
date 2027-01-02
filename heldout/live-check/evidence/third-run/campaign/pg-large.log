@@ -1,0 +1,3 @@
+seed 1798890382619549 Postgres Large begins
+seed 1798890382619549 holds in 97.6s: 0 findings {"commits":30,"other_process":13,"bursts":2,"rejoined":4,"subscribers":{"direct":28,"direct+differences":28,"gateway":28,"gateway+differences":28,"old":32},"frames":{"direct":130,"direct+differences":130,"gateway":130,"gateway+differences":130,"old":134},"differences":204,"patched":0,"modes":{"snapshot":450},"compared":3240,"respelled":0,"erred":0,"unknown":0,"refused":0,"refused_alike":0,"still":6,"old_fails":0,"outgrown":0,"fresh":504,"over_budget":0,"denied_only":39,"denied_only_subscribers":780,"hidden_column_frames":{},"hidden_column_pairs":33,"repeats":{},"needless":{},"marks_checked":146432,"named":652,"shared":"24 48"}
+0 of 1 seeds with findings
