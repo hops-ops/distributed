@@ -1431,6 +1431,28 @@ test('a stream that says nothing for five seconds of what an answer says is take
 	assert.deepEqual(page.cost(), { requests: 4, streams: 2 });
 });
 
+test('and so is one with positions, if the answer is not older', async () => {
+	// Whether a row is in the list moves `todos`, and nothing of `notes`.
+	for (const reads of [['todos'], ['notes']]) {
+		for (const asked of ['titles', 'others']) {
+			const same = { ...QUERIES.titles, list: 'open', sql: 'titles', reads: () => reads };
+			const page = sharedLists({ titles: same, others: same }, OPEN);
+			page.rows = rows('1', '2', '3');
+			page.show('titles');
+			page.show('others', false);
+			await page.scheduler.advance(SECOND);
+			page.streams[0].open = false;
+			page.commit(edit('1', { done: 'yes' }));
+			void page.watches[asked].refresh();
+			await page.scheduler.advance(MINUTE);
+			page.commit(edit('2', { done: 'yes' }));
+			await page.scheduler.advance(TEN_MINUTES);
+			right(page, 'titles', 'others');
+			assert.equal(page.cost().streams, 2);
+		}
+	}
+});
+
 test('but not if it has said so meanwhile', async () => {
 	const page = await silent();
 	page.stream = () => 'whole';

@@ -263,7 +263,7 @@ export class LiveCoordinator {
 					stream?.active ||
 					stream?.retry !== undefined ||
 					this.#offline()?.waits(watch.key) ||
-					['equal', 'higher'].includes(this.#operations.compare(key, watch.key)) ||
+					['equal', 'higher'].includes(this.#operations.compare(key, watch.key, 'query')) ||
 					[last.query, last.live].every(
 						(revision = '0') => compareDistributedDecimal(query, revision) >= 0
 					)
@@ -354,7 +354,7 @@ export class LiveCoordinator {
 					const left = stream.others.get(indexKey)?.left;
 					this.#doubt(streamKey, stream, indexKey, key, membership!, left);
 				}
-				if (isLast && this.#operations.compare(key, streamKey) === 'incomparable') {
+				if (isLast && this.#operations.compare(key, streamKey, 'live') !== 'lower') {
 					this.#restore(indexKey, stream);
 				}
 			}
@@ -385,11 +385,11 @@ export class LiveCoordinator {
 
 	/**
 	 * Compare a result of the operation `by` with what the open streams said last. If
-	 * that is something else, and no position says which of them is later, the stream
+	 * that is something else, and no position says that the result is older, the stream
 	 * says so itself soon, or `by` has a stream that does.
 	 */
 	answered(by: string, memberships: ReplicaIndexMemberships): void {
-		const frame = this.#lives.get(by)?.said === memberships;
+		const source = this.#lives.get(by)?.said === memberships ? 'live' : 'query';
 		for (const [key, entry] of this.#lives) {
 			if (entry.said === memberships) continue;
 			for (const [indexKey, other] of memberships) {
@@ -398,11 +398,12 @@ export class LiveCoordinator {
 				if (deepEqual(said, other)) {
 					entry.others.delete(indexKey);
 					this.state(key).doubts?.delete(JSON.stringify([by, indexKey]));
-				} else if (this.#operations.compare(key, by) === 'incomparable') {
+				} else if (this.#operations.compare(key, by, source) !== 'lower') {
 					// Only an answer is left to the stream: a frame has been written.
-					const left = frame
-						? undefined
-						: { said: other, fence: this.#operations.fence(indexKey) };
+					const left =
+						source === 'query'
+							? { said: other, fence: this.#operations.fence(indexKey) }
+							: undefined;
 					this.#doubt(key, entry, indexKey, by, other, left);
 				}
 			}

@@ -182,11 +182,10 @@ export class OperationProtocols {
 		return true;
 	}
 
-	/** How the last result of another operation compares by position with the stream of one. */
-	compare(key: string, other: string): IndexDisposition {
+	/** How the last frame or answer of an operation compares by position with a stream's. */
+	compare(key: string, other: string, source: OperationProtocolSource): IndexDisposition {
 		const left = this.#groups.get(key)?.live;
-		const { query, live } = this.#groups.get(other) ?? {};
-		const right = live?.snapshotScope === undefined ? query : live;
+		const right = this.#groups.get(other)?.[source];
 		if (left?.snapshotScope === undefined || right?.snapshotScope === undefined) {
 			return 'incomparable';
 		}
