@@ -435,11 +435,30 @@ test('quick combo taps reach the room while a slow presentation withholds displa
 	assert.deepEqual(errors, []);
 });
 
+// Start inside grab range on open ground. Longer approaches beside
+// traffic are covered by the walk-up test, including a moving target.
+async function grabAtCrossing(page) {
+	await look(page, 1.35, 'throw');
+	await page.keyboard.press('Tab');
+	const id = (await street(page)).locked;
+	assert.ok(id);
+	await page.keyboard.press('l');
+	return id;
+}
+
+async function slamAtCrossing(page) {
+	const id = await grabAtCrossing(page);
+	await page.keyboard.down('w');
+	await page.keyboard.press('k');
+	await page.keyboard.up('w');
+	return id;
+}
+
 test('a confirmed landing frees the player even if the next room updates are late', { timeout: 100_000 }, async t => {
 	const h = await startBrowserPit();
 	t.after(() => h.stop());
 	const { page, errors } = await openPit(h, 'Walker', market, city,
-		page => delayRoomAdmission(page, market, 1250, { onDemand: true }));
+		page => delayRoomAdmission(page, market, null, { onDemand: true }));
 	await playable(page);
 	// Arm on the authority's landing packet, before the renderer can
 	// coalesce it with the end of the follow-through. The current packet
@@ -461,14 +480,7 @@ test('a confirmed landing frees the player even if the next room updates are lat
 			stop();
 		});
 	}, KIND.fight);
-	await look(page, 2, 'throw');
-	await page.keyboard.press('Tab');
-	const id = (await street(page)).locked;
-	assert.ok(id);
-	await page.keyboard.press('l');
-	await page.keyboard.down('w');
-	await page.keyboard.press('k');
-	await page.keyboard.up('w');
+	const id = await slamAtCrossing(page);
 	const landing = await page.waitForFunction(id => {
 		const s = window.mobpit.fight().status;
 		const at = window.delayedLanding;
@@ -491,6 +503,9 @@ test('a confirmed landing frees the player even if the next room updates are lat
 		}, { at, id, kind: KIND.fight }, { timeout: 1000 });
 	} finally {
 		await page.keyboard.up('s');
+		// The wall time between the landing and the key press belongs
+		// to Playwright. Keep the same one-second limit from the press.
+		await page.evaluate(() => window.releaseRoomUpdates());
 	}
 	// Once the delayed frames drain, the real room must agree.
 	await page.waitForFunction(at => {
@@ -505,11 +520,9 @@ test('letting go of a street grip restores walking without damaging either perso
 	t.after(() => h.stop());
 	const { page, errors } = await openPit(h, 'Walker', market, city);
 	await playable(page);
-	await look(page, 2.6);
-	await page.keyboard.press('Tab');
-	await page.keyboard.press('l');
+	const target = await grabAtCrossing(page);
 	await action(page, 'Clinch');
-	const { target } = await street(page);
+	assert.equal((await street(page)).target, target);
 	const before = await position(page);
 	// Ending camera focus and releasing the grip are separate controls.
 	assert.match(await page.locator('[data-action=focus]').innerText(), /End focus/);
@@ -533,13 +546,7 @@ test('holding back on landing leaves a live pedestrian recovering in the street'
 	t.after(() => h.stop());
 	const { page, errors } = await openPit(h, 'Runner', market, city);
 	await playable(page);
-	await look(page, 2, 'throw');
-	await page.keyboard.press('Tab');
-	const id = (await street(page)).locked;
-	await page.keyboard.press('l');
-	await page.keyboard.down('w');
-	await page.keyboard.press('k');
-	await page.keyboard.up('w');
+	const id = await slamAtCrossing(page);
 	await action(page, 'Slam');
 	await page.keyboard.down('s');
 	try {
