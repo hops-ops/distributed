@@ -20,7 +20,7 @@ test('world atlas discovers rooms without admission and carries real bearings in
 		await page.goto(h.url);
 		const linkFor = async name => new URL(await page.getByRole('link', { name }).evaluate(n => n.href));
 		const start = await linkFor(/Enter Meadow Ford/);
-		assert.equal(start.searchParams.get('weather'), 'live');
+		assert.equal(start.searchParams.has('weather'), false);
 		assert.equal(start.searchParams.has('season'), false);
 		const cards = await page.locator('a[href*="zone=pit."] strong').evaluateAll(nodes =>
 			nodes.map(n => {
@@ -29,7 +29,7 @@ test('world atlas discovers rooms without admission and carries real bearings in
 			}));
 		assert.equal(cards.length, 38);
 		const field = await linkFor(/^Airfield$/);
-		assert.equal(field.pathname, '/mobpit/webgpu/');
+		assert.equal(field.pathname, '/mobpit/');
 		assert.equal(field.searchParams.get('zone'), AIRFIELD_ZONE);
 		assert.ok(cards.some(([zone, , name]) => zone === AIRFIELD_ZONE && name === 'Kestrel Sound'));
 		for (const [zone, toward, name] of cards) {
@@ -38,18 +38,6 @@ test('world atlas discovers rooms without admission and carries real bearings in
 			// The card of a world or a cavern starts next door, facing its gate.
 			assert.equal(nameAt(x) ?? nameAt(x + ({ east: 1, west: -1 }[toward] ?? 0)), name);
 		}
-		const follow = page.getByLabel('Use live weather');
-		const strand = await linkFor(/Shell Strand/);
-		assert.equal(strand.searchParams.get('sea'), 'windsea');
-		await follow.check();
-		for (const name of [/Shell Strand/, /Storm Road/, /Snowline/]) {
-			const url = await linkFor(name);
-			assert.equal(url.searchParams.get('weather'), 'live');
-			assert.ok(['season', 'sea', 'clouds'].every(k => !url.searchParams.has(k)));
-			assert.ok(url.searchParams.has('zone') && url.searchParams.has('hour'));
-		}
-		await follow.uncheck();
-		assert.equal((await linkFor(/Shell Strand/)).href, strand.href);
 		await page.evaluate(() => localStorage.setItem('game-demos.name', 'Surveyor'));
 		assert.equal(workers.length, 0);
 		await page.getByRole('button', { name: 'Explore map' }).click();
@@ -101,7 +89,7 @@ test('world atlas discovers rooms without admission and carries real bearings in
 			const zone = 'pit.' + x + '.' + y;
 			assert.equal(url.searchParams.get('zone'), zone);
 			assert.equal(url.searchParams.get('find'), site);
-			assert.equal(url.searchParams.get('weather'), 'live');
+			assert.equal(url.searchParams.has('weather'), false);
 			const name = await dialog.locator('.journey-head strong').textContent();
 			assert.equal(name, site === 'deep' ? 'Shoreline' : 'Ember Foundry');
 			await launch.click();
@@ -161,7 +149,7 @@ test('the live storm map leads into the same moving vortex in play', { timeout: 
 		const zone = link.searchParams.get('zone');
 		const [, x, y] = zone.split('.').map(Number);
 		assert.equal(link.searchParams.get('find'), 'storm');
-		assert.equal(link.searchParams.get('weather'), 'live');
+		assert.equal(link.searchParams.has('weather'), false);
 		assert.equal(sessions.length, 0);
 		await launch.click();
 		await page.waitForFunction(zone => window.mobpit?.pit?.room() === zone &&
@@ -231,7 +219,7 @@ test('dry fuel forecast selects a live orchard and preserves ordinary map naviga
 		const target = new URL(await launch.getAttribute('href'), h.url);
 		assert.equal(target.searchParams.get('zone'), `pit.${expected.x}.${expected.y}`);
 		assert.equal(target.searchParams.get('find'), 'tree');
-		assert.equal(target.searchParams.get('weather'), 'live');
+		assert.equal(target.searchParams.has('weather'), false);
 		assert.ok(await dialog.evaluate(d => d.scrollWidth <= d.clientWidth));
 
 		// At the wire epoch limit there can be no positive forecast window.
@@ -280,8 +268,8 @@ test('field guide routes work without loading the renderer or joining a room', {
 			if (action.hash.startsWith('#map/')) {
 				assert.equal(action.hash, '#map/-88/-94/tree');
 			} else {
-				assert.equal(action.pathname, '/mobpit/webgpu/');
-				assert.equal(action.searchParams.get('world'), 'habitats');
+				assert.equal(action.pathname, '/mobpit/');
+				assert.equal(action.searchParams.has('world'), false);
 				assert.match(action.searchParams.get('zone'), /^pit\.-?\d+\.-?\d+$/);
 			}
 		}

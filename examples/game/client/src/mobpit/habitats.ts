@@ -1,3 +1,4 @@
+import { sceneLinks } from './launch.ts';
 import { habitatHeading, habitatShortcut, nextSolarHour, timeText } from './habitat-heading.ts';
 import { guestAirfield } from './flight/navigation.ts';
 import { seasons, weatherModes, weatherPhases as phases } from './sky-settings.ts';
@@ -258,6 +259,7 @@ export function habitatHud(params: URLSearchParams, signal: AbortSignal, markHom
 	const palette = select('palette');
 	const finish = select('finish');
 	const library = finishes(finish, panel.querySelector<HTMLElement>('#habitat-finish-status')!, params.get('finish'), signal, id => {
+		if (!sceneLinks) return;
 		const url = new URL(location.href);
 		if (id === 'auto') url.searchParams.delete('finish');
 		else url.searchParams.set('finish', id);
@@ -387,6 +389,7 @@ export function habitatHud(params: URLSearchParams, signal: AbortSignal, markHom
 		renderer?.setFire(fuel.value === 'off' ? 'brazier' : fuel.value, palette.value, fuel.value !== 'off');
 	}
 	function remember() {
+		if (!sceneLinks) return;
 		const url = new URL(location.href);
 		const values = { explore: explore.checked ? '1' : '0', roots: roots.checked ? '1' : '0', hour: String(+sun.valueAsNumber.toFixed(4)), flashes: flashes.checked ? '1' : '0' };
 		for (const [key, value] of Object.entries(values)) url.searchParams.set(key, value);

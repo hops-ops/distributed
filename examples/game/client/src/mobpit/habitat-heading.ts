@@ -15,11 +15,10 @@ export function habitatShortcut(e: KeyboardEvent): boolean {
 	return !e.repeat && !e.altKey && !e.metaKey && !e.ctrlKey && !(e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement);
 }
 
-/** The shared play HUD. The compass leads to the controls available on each renderer. */
-export function habitatHeading(signal: AbortSignal, fallback = false, hasClock = true) {
-	const controls = fallback ? 'Debug overlay' : 'World controls';
-	const key = fallback ? 'O' : 'B';
-	const target = fallback ? 'habitat-debug' : 'habitat-controls';
+export function habitatHeading(signal: AbortSignal) {
+	const controls = 'World controls';
+	const key = 'B';
+	const target = 'habitat-controls';
 	const header = document.createElement('section');
 	header.className = 'habitat-heading';
 	header.innerHTML = `<button class="habitat-compass" type="button" aria-label="${controls}" aria-controls="${target}" aria-expanded="false" aria-keyshortcuts="${key}" title="${controls} (${key})">
@@ -32,7 +31,6 @@ export function habitatHeading(signal: AbortSignal, fallback = false, hasClock =
 	const compass = header.querySelector<HTMLButtonElement>('.habitat-compass')!;
 	const button = header.querySelector<HTMLButtonElement>('.habitat-weather')!;
 	const clock = header.querySelector<HTMLButtonElement>('.habitat-time')!;
-	if (!hasClock) clock.remove();
 	const coords = header.querySelector('small')!;
 	const title = header.querySelector('h1')!;
 	let roomX: number | undefined, roomY: number | undefined;
@@ -44,13 +42,9 @@ export function habitatHeading(signal: AbortSignal, fallback = false, hasClock =
 	const jumpKey = '<kbd>Q</kbd> <span class="jump-hint">Jump</span>';
 	const tunnel = '<span class="dig-hint"><kbd>Shift+X</kbd> Tunnel</span>';
 	const map = '<kbd>M</kbd> Map <kbd>H</kbd> Hide';
-	if (fallback) {
-		guide.innerHTML = `${movement} <kbd>Space</kbd> Strike ${ranged} ${tunnel} <kbd>E</kbd> Dash ${jumpKey} <kbd>V</kbd> View <kbd>O</kbd> Debug ${map}`;
-	} else {
-		guide.classList.add('shoulder-guide');
-		guide.innerHTML = `<span>${movement} ${jumpKey} <kbd>E</kbd> Dodge <kbd>Space</kbd> Combo <kbd>Shift</kbd> Guard ${ranged}</span>
+	guide.classList.add('shoulder-guide');
+	guide.innerHTML = `<span>${movement} ${jumpKey} <kbd>E</kbd> Dodge <kbd>Space</kbd> Combo <kbd>Shift</kbd> Guard ${ranged}</span>
 			<span>${tunnel} <kbd>F</kbd> Use <kbd>L</kbd> Find <kbd>V</kbd> View <kbd>B</kbd> World ${map}</span>`;
-	}
 	const jump = guide.querySelector('.jump-hint')!;
 	document.body.append(header, guide);
 	signal.addEventListener('abort', () => {
@@ -69,7 +63,7 @@ export function habitatHeading(signal: AbortSignal, fallback = false, hasClock =
 			if (x !== roomX || y !== roomY) {
 				roomX = x;
 				roomY = y;
-				coords.textContent = fallback ? `${x}, ${y} · WebGL 2` : `Mob Pit   /   ${x}, ${y}`;
+				coords.textContent = `Mob Pit   /   ${x}, ${y}`;
 			}
 			if (title.textContent !== name) title.textContent = name;
 		},

@@ -96,7 +96,7 @@ Each file contains three contiguous, top-down RGBA8 planes with no headers or ro
 
 The GPU mode quantizes the authored 16-bit height and tangent normal to the nearest 8-bit codes. The original six PNG exports retain their full precision. The manifest records `revision`, `size`, plane formats, colour spaces, byte offsets and channel definitions, with safe catalog tags as unique material IDs. Each material entry includes its file name, display label, original numeric ID and slug, repeat, depth, byte length and optional source crop. A full-catalog 192² export was verified to produce 24 independently usable packs of 442,368 bytes each, with the correct plane boundaries and opaque alpha in the normal and ORM planes. A cropped copper export also retained its concept crop metadata. The packing unit test checks exact channel ordering and quantization against known values.
 
-The renderer build script bakes the 24 packs at 192² and publishes the manifest and packs for the standalone and authenticated WebGPU clients. Open **B**, select Land and choose a Masonry finish. The World panel downloads only the selected finish. The native renderer validates the material ID and all three planes, overrides the masonry channels, and preserves the mesh and original inlay colours. The previous successful finish survives failed downloads and is restored on renderer remount or URL reload. The Babylon fallback uses its regional material.
+The renderer build script bakes the 24 packs at 192² and publishes the manifest and packs for the standalone and authenticated WebGPU clients. Open **B**, select Land and choose a Masonry finish. The World panel downloads only the selected finish. The native renderer validates the material ID and all three planes, overrides the masonry channels, and preserves the mesh and original inlay colours. The previous successful finish survives failed downloads and is restored on renderer remount or URL reload.
 
 ## Landscape materials from an image
 
@@ -156,7 +156,7 @@ native grammar and embedded BaseColor, normal and packed ORM textures. It is a
 local worker export via `exportConceptGlb`. The active reference stays in the
 current browser session and survives renderer remount. Select **Restore regional
 buildings** or an ordinary masonry finish to return to the regional recipes.
-The URL retains the regular masonry selection for reloads. The offline CLI
+The offline CLI
 above produces six standalone PNG maps or renderer-ready packs from a selected
 image and crop. The browser workflow adds facade analysis and GLB building
 export.

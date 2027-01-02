@@ -1,16 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { QualitySamples, costsForBudget, denoiseOverride, filmName, initialTier, liveDenoising, liveRenderStyle, liveSampling, renderStyle } from '../src/mobpit/render-quality.ts';
+import { QualitySamples, costsForBudget, denoiseOverride, filmName, initialTier, liveDenoising, liveSampling, renderStyle } from '../src/mobpit/render-quality.ts';
 
 test('only live tiered Habitats negotiates TAA, preserving explicit sampling and low settings', () => {
-	for (const [params, habitats, saved, expected] of [
-		['', true, null, 'auto'], ['', false, null, 'off'], ['', true, 'low', 'off'],
-		['temporal=typo', true, 'high', 'auto'], ['quality=legacy', true, null, 'off'],
-		['temporal=off', true, 'ultra', 'off'], ['temporal=upscale', true, null, 'upscale'],
-		['temporal=native', true, 'low', 'native'], ['inspect=motion', true, null, 'native']
+	for (const [params, habitats, expected] of [
+		['', true, 'auto'], ['', false, 'off'], ['quality=low', true, 'off'],
+		['quality=high', true, 'auto'], ['quality=legacy', true, 'off'],
+		['temporal=off', true, 'off'], ['temporal=upscale', true, 'upscale'],
+		['temporal=native', true, 'native'], ['inspect=motion', true, 'native']
 	]) {
 		const query = new URLSearchParams(params);
-		assert.equal(liveSampling(query, liveRenderStyle(query, saved), habitats), expected);
+		assert.equal(liveSampling(query, renderStyle(query), habitats), expected);
 	}
 	assert.equal(renderStyle(new URLSearchParams()).temporal, 'off');
 });
@@ -37,21 +37,6 @@ test('screen effects distinguish the original finish, fallback and cheapest fixe
 	assert.equal(filmName(film), 'legacy');
 	film[14] = 1;
 	assert.equal(filmName(film), 'basic');
-});
-
-test('a stale game URL keeps valid choices without breaking live startup', () => {
-	const query = new URLSearchParams('temporal=upscale&quality=custom&inspect=old&indirect=0');
-	assert.deepEqual(liveRenderStyle(query),
-		renderStyle(new URLSearchParams('temporal=upscale&indirect=0')));
-	assert.throws(() => renderStyle(query));
-});
-
-test('live graphics prefer a valid URL over the device choice and leave replay defaults alone', () => {
-	for (const [query, saved, expected] of [
-		['', 'medium', 'medium'], ['quality=bad', 'low', 'low'], ['quality=auto', 'high', 'auto'],
-		['quality=ultra', 'medium', 'ultra'], ['', 'obsolete', 'auto'], ['', 'legacy', 'auto']
-	]) assert.equal(liveRenderStyle(new URLSearchParams(query), saved).quality, expected);
-	assert.equal(renderStyle(new URLSearchParams()).quality, 'auto');
 });
 
 test('style is portable across live, replay and device restore', () => {

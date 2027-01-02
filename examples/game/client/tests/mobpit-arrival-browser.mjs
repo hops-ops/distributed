@@ -52,7 +52,7 @@ test('repeated doorways keep the moving server ghost and input queue close to ba
 		const page = await h.browser.newPage(pageOptions);
 		const errors = [];
 		page.on('pageerror', error => errors.push(error.message));
-		await page.goto(h.url + '/mobpit/webgpu/?name=GhostBrowser&zone=pit.23.-6');
+		await page.goto(h.url + '/mobpit/?world=grid&name=GhostBrowser&zone=pit.23.-6');
 		await page.waitForFunction(() => window.mobpit?.pit?.arrival.snapshot()?.status === 'playable');
 		await assertWebGpu(page);
 		await page.evaluate(() => {
@@ -158,7 +158,7 @@ test('initial arrival and real handoff have distinct first playable frames', { t
 	try {
 		const source = 'pit.23.-6';
 		const target = 'pit.24.-6';
-		const { page, errors } = await openPit(h, 'webgpu', 'ArrivalBrowser', source, { perf: '1' }, page => page.addInitScript(recordCommands), pageOptions);
+		const { page, errors } = await openPit(h, 'ArrivalBrowser', source, { world: 'grid', perf: '1' }, page => page.addInitScript(recordCommands), pageOptions);
 		await page.waitForFunction(() => window.mobpit.pit.arrival.snapshot()?.status === 'playable', null, { timeout: 30_000 });
 		await assertWebGpu(page);
 		const snapshot = () => page.evaluate(() => window.mobpit.pit.arrival.snapshot());

@@ -13,6 +13,9 @@ import Credentials from '@auth/sveltekit/providers/credentials';
 import { env } from '$env/dynamic/private';
 import { mintApiToken } from '$lib/server/api-token';
 
+// A guest name is display-only. Only the encrypted session can resume its
+// character. Never derive a production subject from unverified input.
+export const guestAuth = () => env.GAME_DEV_AUTH !== '1' && Boolean(env.MOBPIT_API_SIGNING_JWK);
 const USERNAME = /^[a-z][a-z0-9_-]{2,15}$/;
 
 export const { handle, signIn, signOut } = SvelteKitAuth(async (): Promise<SvelteKitAuthConfig> => ({
@@ -34,6 +37,16 @@ export const { handle, signIn, signOut } = SvelteKitAuth(async (): Promise<Svelt
 					}
 				]
 			: []),
+		...(guestAuth() ? [Credentials({
+			id: 'guest',
+			name: 'Guest',
+			credentials: { username: { label: 'Player name' } },
+			authorize(credentials) {
+				const name = String(credentials?.username ?? '').trim();
+				if (!USERNAME.test(name.toLowerCase())) return null;
+				return { id: 'guest-' + crypto.randomUUID(), name };
+			}
+		})] : []),
 		...(env.GAME_DEV_AUTH === '1'
 			? [
 					Credentials({

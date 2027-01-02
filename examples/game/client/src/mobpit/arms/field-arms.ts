@@ -31,7 +31,7 @@ import { grenade, KIND_NAMES, SMOKE, type Kind } from './thrown.ts';
 import { kickStrength, ViewMotion } from './view-motion.ts';
 import { training } from './training.ts';
 import { Harbour } from './harbour.ts';
-import { destination, trainingZone, visit } from './yard-site.ts';
+import { destination, returningFromPractice, visit } from './yard-site.ts';
 import { Walkthrough, type Where } from './walkthrough.ts';
 
 type View = {
@@ -74,6 +74,7 @@ type Options = {
 	view(): View;
 	signal: AbortSignal;
 	params: URLSearchParams;
+	practice: boolean;
 	sound: HabitatSound;
 	audio?: HTMLInputElement;
 	canvas: HTMLCanvasElement;
@@ -436,13 +437,7 @@ export function fieldArms(o: Options) {
 	);
 	const desired = params.get('weapon');
 	const startWith = ORDER.find((k) => desired === k || desired === String(gun(k).slot));
-	if (
-		startWith ||
-		params.get('fps') === '1' ||
-		trainingZone(params) ||
-		destination(params.get('zone') ?? undefined) !== 'field'
-	)
-		equip(startWith ?? kit.primary);
+	if (returningFromPractice() || o.practice || startWith || params.get('fps') === '1') equip(startWith ?? kit.primary);
 	if (params.get('walkthrough') === '1') walk.start();
 
 	function step(base: PitInput, body: PlayerFields): PitInput {

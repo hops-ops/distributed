@@ -132,12 +132,12 @@ test('practice cannot watch the world or wake its neighbours in either direction
 	}
 });
 
-test('travel preserves world and identity and clears the private opponent on leaving', () => {
+test('travel carries only the named practice destination', () => {
 	const yard = travelUrl('https://pit.test/pit?name=Pat&world=habitats&city=1&zone=pit.8.2&range=1&creator=1', 'yard');
 	assert.equal(trainingZone(yard.searchParams), YARD_ZONE);
 	yard.searchParams.set('warden', '3');
 	const field = travelUrl(yard.href, 'field');
 	assert.equal(field.pathname, '/pit');
-	assert.deepEqual(Object.fromEntries(field.searchParams), { name: 'Pat', world: 'habitats', fps: '1' });
+	assert.deepEqual(Object.fromEntries(field.searchParams), {});
 	assert.equal(trainingZone(field.searchParams), undefined);
 });

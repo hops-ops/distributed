@@ -104,7 +104,7 @@ test('a live meadow capture replays locally, steps, switches output and saves re
 	const h = await startBrowserPit();
 	try {
 		if (output) await mkdir(output, { recursive: true });
-		const { page, errors } = await openPit(h, 'webgpu', 'ReplayViewer', 'pit.2.-7',
+		const { page, errors } = await openPit(h, 'ReplayViewer', 'pit.2.-7',
 			{ world: 'habitats', grass: 'lush', camera: 'close', profile: 'gpu', record: '1' },
 			p => p.setDefaultTimeout(210_000),
 			{ viewport: { width: 1024, height: 640 }, deviceScaleFactor: software ? 0.25 : 1 });

@@ -41,7 +41,7 @@ export function avatarPreparation(glue: AvatarBindings, gluePath: string, signal
 type Progress = (fraction: number) => void;
 
 export const AVATAR_BUNDLE = 'vesper-v3.zst';
-const BUNDLE_PATH = '/mobpit-renderer/vesper/' + AVATAR_BUNDLE;
+export const BUNDLE_PATH = '/mobpit-renderer/vesper/' + AVATAR_BUNDLE;
 
 // Overlap the wardrobe download with Wasm compilation. A static preload
 // in either host would also fetch it for first-person solo practice.
@@ -73,8 +73,8 @@ async function download(signal: AbortSignal, progress?: Progress): Promise<Uint8
 	return new Uint8Array(await response.arrayBuffer());
 }
 
-async function load(signal: AbortSignal, prepare: PrepareAvatars, progress?: Progress): Promise<Library> {
-	const bytes = await download(signal, progress);
+async function load(signal: AbortSignal, prepare: PrepareAvatars, progress?: Progress, bundle?: Uint8Array): Promise<Library> {
+	const bytes = bundle ?? await download(signal, progress);
 	signal.throwIfAborted();
 	progress?.(1);
 	return prepare(bytes);
@@ -82,10 +82,11 @@ async function load(signal: AbortSignal, prepare: PrepareAvatars, progress?: Pro
 
 /** Reuse imported models on renderer recovery. The document owns the
  * library and each live renderer holds its own reference to the same data. */
-export function avatarLoader(signal: AbortSignal, active: () => object | undefined, prepare: PrepareAvatars, progress?: Progress) {
+export function avatarLoader(signal: AbortSignal, active: () => object | undefined, prepare: PrepareAvatars, progress?: Progress, bundle?: Uint8Array) {
 	// Overlap the first download and expansion with GPU initialization.
 	// Installation below observes failures even if they precede mount.
-	let models = signal.aborted ? undefined : load(signal, prepare, progress);
+	let models = signal.aborted ? undefined : load(signal, prepare, progress, bundle);
+	bundle = undefined;
 	void models?.catch(() => {});
 	const release = () => {
 		void models?.then(library => library.free(), () => {});

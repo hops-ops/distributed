@@ -77,8 +77,8 @@ test('an unoccupied aircraft only accepts a pilot beside its door and returns to
 	{ timeout: 180_000 }, async () => {
 	const h = await startBrowserPit();
 	try {
-		const { page, errors } = await openPit(h, 'webgpu', 'Arden', AIRFIELD_ZONE, {}, installPad, screen);
-		const peer = await openPit(h, 'webgpu', 'Sol', AIRFIELD_ZONE, {}, undefined, screen);
+		const { page, errors } = await openPit(h, 'Arden', AIRFIELD_ZONE, {}, installPad, screen);
+		const peer = await openPit(h, 'Sol', AIRFIELD_ZONE, {}, undefined, screen);
 		await Promise.all([page, peer.page].map(onDeck));
 		assert.ok(await page.locator('.fp-launch').isHidden(), 'airfield controls own the overlay');
 		// Local lighting stays with this pilot and can be changed on foot.
@@ -218,7 +218,7 @@ test('an unoccupied aircraft only accepts a pilot beside its door and returns to
 		), { kind: KIND.aircraft, stop });
 		for (const tab of [page, second]) {
 			assert.match(await tab.evaluate(() => window.mobpit.renderer.info()), /BrowserWebGpu/);
-			assert.equal(new URL(tab.url()).pathname, '/mobpit/webgpu/');
+			assert.equal(new URL(tab.url()).pathname, '/mobpit/');
 		}
 		assert.deepEqual([...errors, ...peer.errors], []);
 	} finally { await h.stop(); }
@@ -256,11 +256,11 @@ test('a pilot and observer share a loop, sustained inverted flight and a roll ba
 	{ timeout: 150_000 }, async () => {
 	const h = await startBrowserPit();
 	try {
-		const { page, errors } = await openPit(h, 'webgpu', 'Lark', AIRFIELD_ZONE, {}, async tab => {
+		const { page, errors } = await openPit(h, 'Lark', AIRFIELD_ZONE, {}, async tab => {
 			await installPad(tab);
 			await observeFlight(tab);
 		}, screen);
-		const peer = await openPit(h, 'webgpu', 'River', AIRFIELD_ZONE, {}, observeFlight, screen);
+		const peer = await openPit(h, 'River', AIRFIELD_ZONE, {}, observeFlight, screen);
 		await Promise.all([page, peer.page].map(onDeck));
 		await walkTo(page, 'x', 8.71, true);
 		await walkTo(page, 'y', -1.58, true);

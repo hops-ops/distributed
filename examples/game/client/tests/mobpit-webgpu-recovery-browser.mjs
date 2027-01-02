@@ -1,65 +1,18 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { PIT_RULES } from '../src/generated/mobpit/index.ts';
 import { openPit, picture, startBrowserPit } from './helpers/webgpu-browser.mjs';
 
 const zone = 'pit.23.-6';
-const options = { player: 'recovery', debug: '0', admin: 'private-admin', ticket: 'private-ticket', guest: 'private-guest' };
+const options = { world: 'grid' };
 
-/** Record only top-level navigations, to prove a failure made one transition. */
+/** Record only top-level navigations, to catch unexpected redirects. */
 function navigations(page) {
 	const paths = [];
 	page.on('framenavigated', (frame) => {
 		if (frame === page.mainFrame()) paths.push(new URL(frame.url()).pathname);
 	});
 	return paths;
-}
-
-async function webglReady(page, harness, expectedZone, principal, aim) {
-	await page.waitForURL((url) => url.origin === harness.url && url.pathname === '/mobpit/', { timeout: 30_000 });
-	await page.waitForFunction(
-		(zone) => {
-			const g = window.mobpit;
-			return g?.pit.room() === zone && g.pit.hello() && g.pit.me()?.predicted && g.scene?.getActiveIndices() > 0 && g.pit.arrival.snapshot()?.status === 'playable';
-		},
-		expectedZone,
-		{ timeout: 30_000 }
-	);
-	const url = new URL(page.url());
-	assert.equal(url.origin, harness.url);
-	assert.equal(url.searchParams.get('zone'), expectedZone);
-	for (const [key, value] of Object.entries(options)) {
-		if (key === 'player' || key === 'debug') assert.equal(url.searchParams.get(key), value);
-		else assert.ok(!url.searchParams.has(key), `${key} must not travel in the fallback URL`);
-	}
-	assert.equal(await page.evaluate(() => window.mobpit.api.last.principal), principal, 'same signed guest identity');
-	assert.ok(await page.evaluate(() => {
-		const canvas = document.querySelector('#stage');
-		return Boolean(canvas.getContext('webgl2') || canvas.getContext('webgl'));
-	}), 'real WebGL context');
-
-	// Rendering continues, and the fallback responds to camera and firing input.
-	const before = await page.evaluate(() => ({ frame: window.mobpit.scene.getFrameId(), camera: window.mobpit.scene.activeCamera.name }));
-	if (aim) {
-		assert.equal(before.camera, 'eye');
-		const actual = await page.evaluate(() => {
-			const { x, y } = window.mobpit.scene.activeCamera.rotation;
-			return [Math.PI / 2 - y, -x];
-		});
-		assert.ok(aim.every((value, i) => Math.abs(value - actual[i]) < 1e-5), JSON.stringify({ aim, actual }));
-	}
-	await page.keyboard.press('KeyV');
-	await page.waitForFunction((before) => {
-		const { scene } = window.mobpit;
-		return scene.getFrameId() > before.frame && scene.activeCamera.name !== before.camera;
-	}, before);
-	await page.keyboard.press('KeyV');
-	// Mob Pit ignores fire requests during the initial weapon cooldown.
-	await page.waitForFunction(ms => performance.now() >= ms, PIT_RULES.fireCooldown * 1000 / 30);
-	await page.keyboard.press('KeyR');
-	await page.waitForFunction(() => window.mobpit.pit.rangedStats.resolved > 0, null, { timeout: 15_000 });
-	assert.equal(new URL(page.url()).pathname, '/mobpit/');
 }
 
 async function gpuReady(page) {
@@ -90,92 +43,25 @@ async function assertClosedOnce(page) {
 	assert.equal(await page.evaluate(() => sessionStorage.getItem('recovery.test.clientClosed')), '1');
 }
 
-test('Mob Pit recovers to WebGL after startup or runtime WebGPU failure', { timeout: 240_000 }, async (t) => {
+test('WebGPU failure closes the client without changing pages', { timeout: 240_000 }, async (t) => {
 	const h = await startBrowserPit();
 	try {
-		await t.test('renderer asset fails to load; previous player resumes', async () => {
-			const { page, errors } = await openPit(h, 'babylon', 'StartupRecovery', zone, options);
-			try {
-				const principal = await page.evaluate(() => window.mobpit.api.last.principal);
-				const paths = navigations(page);
-				await page.route('**/mobpit-renderer/mobpit_renderer.js', (route) => route.abort());
-				await page.goto(`${h.url}/mobpit/webgpu/?${new URLSearchParams({ name: 'StartupRecovery', zone, toward: 'east', ...options })}`, { waitUntil: 'commit' });
-				await webglReady(page, h, zone, principal);
-				assert.equal(new URL(page.url()).searchParams.get('toward'), 'east');
-				assert.ok(await page.evaluate(() => -Math.cos(window.mobpit.cameraState()[0]) > 0.9));
-				assert.deepEqual(paths, ['/mobpit/webgpu/', '/mobpit/']);
-				assert.deepEqual(errors, []);
-			} finally {
-				await page.close();
-			}
-		});
-
-		await t.test('exception before rendering the frame; current player resumes', async () => {
-			const { page, errors } = await openPit(h, 'webgpu', 'FrameRecovery', zone, options);
-			try {
-				const principal = await gpuReady(page);
-				const paths = navigations(page);
-				await websocketCleanup(page);
-				// A scene update outside the old sync/render try/catch fails.
-				const aim = await page.evaluate(() => {
-					const { renderer } = window.mobpit;
-					renderer.setView('first');
-					renderer.look(175, -88);
-					renderer.setFocus = () => { throw new Error('Scene update failed'); };
-					return [renderer.aimYaw(), renderer.aimPitch()];
-				});
-				await webglReady(page, h, zone, principal, aim);
-				await assertClosedOnce(page);
-				assert.deepEqual(paths, ['/mobpit/']);
-				assert.deepEqual(errors, []);
-			} finally {
-				await page.close();
-			}
-		});
-
-		await t.test('actual GPU device loss after a doorway handoff; new room resumes', async () => {
-			const { page, errors } = await openPit(h, 'webgpu', 'DeviceRecovery', zone, options);
-			try {
-				const principal = await gpuReady(page);
-				const position = () => page.evaluate(() => window.mobpit.pit.me().fields.y);
-				// The seeded coastal rooms have an open east-west lane at y=0.
-				const deadline = Date.now() + 10_000;
-				while (Math.abs(await position()) > 0.55 && Date.now() < deadline) {
-					const key = (await position()) > 0 ? 'KeyS' : 'KeyW';
-					await page.keyboard.down(key);
-					await page.waitForTimeout(100);
-					await page.keyboard.up(key);
-				}
-				assert.ok(Math.abs(await position()) <= 1.5, 'aligned with the doorway');
-				const target = 'pit.24.-6';
-				await page.keyboard.down('KeyD');
-				try {
-					await page.waitForFunction((zone) => {
-						const p = window.mobpit.pit;
-						const arrival = p.arrival.snapshot();
-						return p.room() === zone && p.client.predictor?.active && arrival.kind === 'handoff' &&
-							arrival.destination === zone && arrival.status === 'playable';
-					}, target, { timeout: 30_000 });
-				} finally {
-					await page.keyboard.up('KeyD');
-				}
-				const paths = navigations(page);
-				await websocketCleanup(page);
-				await page.evaluate(() => {
-					const context = document.querySelector('#stage').getContext('webgpu');
-					context.getConfiguration().device.destroy();
-				});
-				await webglReady(page, h, target, principal);
-				await assertClosedOnce(page);
-				assert.deepEqual(paths, ['/mobpit/']);
-				assert.deepEqual(errors, []);
-			} finally {
-				await page.close();
-			}
+		await t.test('device loss stops the session once', async () => {
+			const { page, errors } = await openPit(h, 'DeviceLoss', zone, options);
+			await gpuReady(page);
+			const paths = navigations(page);
+			await websocketCleanup(page);
+			await page.evaluate(() => document.querySelector('#stage').getContext('webgpu').getConfiguration().device.destroy());
+			await page.locator('#webgpu-status').waitFor();
+			assert.match(await page.locator('#webgpu-status').innerText(), /WebGPU.*Reload/);
+			await assertClosedOnce(page);
+			assert.deepEqual(paths, []);
+			assert.deepEqual(errors, []);
+			await page.close();
 		});
 
 		await t.test('normal navigation closes the WebGPU client without a fallback', async () => {
-			const { page, errors } = await openPit(h, 'webgpu', 'NormalTeardown', zone, options);
+			const { page, errors } = await openPit(h, 'NormalTeardown', zone, options);
 			try {
 				await gpuReady(page);
 				const paths = navigations(page);
@@ -197,7 +83,7 @@ test('WebGPU renders incandescent fissures below the grounded player', { timeout
 	const h = await startBrowserPit();
 	const zone = 'pit.-6.0';
 	try {
-		const { page, errors } = await openPit(h, 'webgpu', 'FissureWalker', zone, {
+		const { page, errors } = await openPit(h, 'FissureWalker', zone, {
 			world: 'habitats', toward: 'west', weather: 'clear', hour: '18.8'
 		});
 		await gpuReady(page);
@@ -277,7 +163,7 @@ test('WebGPU renders incandescent fissures below the grounded player', { timeout
 		}, { image: capture.toString('base64'), sections });
 		assert.ok(coverage.filter(({ hot, visible }) => visible >= 60 && hot / visible > 0.1).length >= 4, `expected continuous glowing channel, got ${JSON.stringify(coverage)}`);
 		assert.equal(await page.evaluate(() => window.mobpit.pit.room()), zone);
-		assert.equal(new URL(page.url()).pathname, '/mobpit/webgpu/');
+		assert.equal(new URL(page.url()).pathname, '/mobpit/');
 		assert.ok(await page.evaluate(() => {
 			const { renderer, pit } = window.mobpit;
 			const p = pit.me().fields;

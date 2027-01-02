@@ -76,10 +76,10 @@ async function audioRunning(page, contexts) {
 	assert.equal(await page.locator('#habitat-audio-status').textContent(), '');
 }
 
-test('graphics quality applies in place, survives a new visit and yields to a shared link', { timeout: 180_000 }, async () => {
+test('graphics quality applies in place, resets on a new visit and supports a fixture override', { timeout: 180_000 }, async () => {
 	const h = await startBrowserPit();
 	try {
-		const { page, errors } = await openPit(h, 'webgpu', 'Graphics', 'pit.2.-7',
+		const { page, errors } = await openPit(h, 'Graphics', 'pit.2.-7',
 			{ world: 'habitats', controls: '1' }, p => p.setDefaultTimeout(90_000), { viewport: { width: 864, height: 540 } });
 		const picker = panel(page).getByRole('combobox', { name: 'Graphics quality' });
 		const ready = () => page.waitForFunction(() => window.mobpit?.pit?.arrival.snapshot()?.status === 'playable');
@@ -127,8 +127,7 @@ test('graphics quality applies in place, survives a new visit and yields to a sh
 		}
 		await page.goto(original.href);
 		await ready();
-		assert.equal(await picker.inputValue(), 'low');
-		assert.equal(await page.evaluate(() => window.mobpit.renderer.filmStats()[0]), 0);
+		assert.equal(await picker.inputValue(), 'auto');
 		original.searchParams.set('quality', 'medium');
 		await page.goto(original.href);
 		await ready();
@@ -142,7 +141,7 @@ test('graphics quality applies in place, survives a new visit and yields to a sh
 test('compact Auto can compile full graphics quality during the same game session', { timeout: 240_000 }, async () => {
 	const h = await startBrowserPit();
 	try {
-		const { page, errors } = await openPit(h, 'webgpu', 'CompactGraphics', 'pit.2.-7',
+		const { page, errors } = await openPit(h, 'CompactGraphics', 'pit.2.-7',
 			{ world: 'habitats', weather: 'storm', flashes: '0', hour: '12' }, async p => {
 				p.setDefaultTimeout(90_000);
 				await compactAdapter(p);
@@ -186,7 +185,7 @@ test('compact Auto can compile full graphics quality during the same game sessio
 test('world panel controls the real renderer and restores the last successful material', { timeout: 120_000 }, async () => {
 	const h = await startBrowserPit();
 	try {
-		const { page, errors } = await openPit(h, 'webgpu', 'WorldAuthor', 'pit.-1.-2', {
+		const { page, errors } = await openPit(h, 'WorldAuthor', 'pit.-1.-2', {
 			world: 'habitats', controls: '1', weather: 'clear', flashes: '0', hour: '12'
 		});
 		await page.waitForFunction(() => window.mobpit.renderer.habitatRooms() > 0);
@@ -408,13 +407,6 @@ test('world panel controls the real renderer and restores the last successful ma
 		assert.equal(params(page).get('finish'), 'auto');
 		assert.equal(params(page).get('plants'), 'auto');
 		assert.deepEqual(errors, []);
-
-		// The WebGL Habitats fallback cannot expose WebGPU-only grass controls.
-		await page.goto(`${h.url}/mobpit/?${new URLSearchParams({ name: 'WorldAuthor', zone: 'pit.-1.-2', world: 'habitats', controls: '1', ...grassValues })}`);
-		await page.waitForFunction(() => window.mobpit?.habitatStats?.().enabled);
-		assert.equal(await control(page, 'grass').isVisible(), false);
-		assert.equal(await control(page, 'grassForm').isVisible(), false);
-		assert.deepEqual(errors, []);
 	} finally {
 		await h.stop();
 	}
@@ -423,7 +415,7 @@ test('world panel controls the real renderer and restores the last successful ma
 test('environmental audio is opt-in, responds to volume and survives a renderer remount', { timeout: 90_000 }, async () => {
 	const h = await startBrowserPit();
 	try {
-		const { page, errors } = await openPit(h, 'webgpu', 'SoundProbe', 'pit.0.0', {
+		const { page, errors } = await openPit(h, 'SoundProbe', 'pit.0.0', {
 			world: 'habitats', controls: '1', weather: 'storm', flashes: '0'
 		});
 		await page.waitForFunction(() => window.mobpit.renderer.soundFrame()[0] > 0.7);

@@ -60,7 +60,7 @@ const hole: RGB = [12, 21, 25];
 const packedIce: RGB = [167, 207, 218];
 const iceLead: RGB = [91, 148, 174];
 
-/** The exact planar triangles used by visibleTerrain and the simulation's
+/** The exact planar triangles used by the renderer and the simulation's
  * bed survey. A cell bordering a missing sample has no visible floor. */
 export function surveyPoint(terrain: Survey, x: number, y: number, earth?: RoomSurvey['earth']):
 	{ height: number; dx: number; dy: number; cut?: number; dry?: boolean; water?: number; roof?: SoilRoof; above?: SurfacePool } | undefined {

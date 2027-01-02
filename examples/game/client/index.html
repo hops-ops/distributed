@@ -11,7 +11,7 @@
 		<header>
 			<div class="brand"><img width="34" height="34" src="/mobpit/compass.svg" alt="" /> <span>Distributed Game</span></div>
 			<div class="links">
-				<a class="gpu" href="/mobpit/webgpu/?world=habitats&amp;zone=pit.428.-106">Airfield <span aria-hidden="true">↗</span></a>
+				<a class="gpu" href="/mobpit/?zone=pit.428.-106">Airfield <span aria-hidden="true">↗</span></a>
 				<a class="gpu" href="/guide/">Field guide <span aria-hidden="true">↗</span></a>
 				<a href="/leaderboard/">Leaderboard <span aria-hidden="true">↗</span></a>
 			</div>
@@ -23,7 +23,7 @@
 					<h1 id="title">Mob Pit</h1>
 					<p class="intro">Follow the live weather at Meadow Ford.<br />Wade north through the arch or take a skiff.</p>
 					<div class="atlas-actions">
-						<a class="enter" href="/mobpit/webgpu/?world=habitats&amp;zone=pit.22.-16&amp;weather=live&amp;hour=8.4&amp;toward=north">Enter Meadow Ford <span aria-hidden="true">→</span></a>
+						<a class="enter" href="/mobpit/?zone=pit.22.-16&amp;toward=north">Enter Meadow Ford <span aria-hidden="true">→</span></a>
 						<button type="button" class="atlas-open gpu" aria-haspopup="dialog">
 							<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true"><path d="M3 5l6-2 6 2 6-2v16l-6 2-6-2-6 2ZM9 3v16M15 5v16"/></svg>Explore map
 						</button>
@@ -42,124 +42,123 @@
 			<section class="atlas" aria-labelledby="places">
 				<div class="atlas-heading">
 					<h2 id="places">World atlas</h2>
-					<label><input type="checkbox" id="follow-weather" aria-describedby="conditions" /> Use live weather</label>
 				</div>
-				<p id="conditions">These views use local sky presets. Water, ice and fire always follow the shared weather.</p>
+				<p id="conditions">All destinations follow the shared weather.</p>
 				<nav aria-label="Starting rooms">
-					<a href="/mobpit/webgpu/?world=habitats&amp;zone=pit.20.-60&amp;weather=clear&amp;hour=16.5&amp;season=summer&amp;toward=north">
+					<a href="/mobpit/?zone=pit.20.-60&amp;toward=north">
 						<img src="/src/atlas/coppercross.webp" alt="" />
 						<small>Highlands &nbsp; / &nbsp; 20, −60</small>
 						<strong>Coppercross</strong>
 						<span>Drive through the market, skate past the shops or climb six floors to see the city from the guild hall.</span>
-					<a href="/mobpit/webgpu/?world=habitats&amp;zone=pit.428.-106">
+					<a href="/mobpit/?zone=pit.428.-106">
 						<img src="/src/atlas/kestrel.webp" alt="" />
 						<small>Airfield &nbsp; / &nbsp; 428, −106</small>
 						<strong>Kestrel Sound</strong>
 						<span>Walk up to a helicopter or plane. Hold F at the pilot door, then start the engine with R.</span>
 					</a>
-					<a href="/mobpit/webgpu/?world=habitats&amp;zone=pit.2.-7&amp;weather=clear&amp;hour=16.4&amp;season=summer&amp;toward=east&amp;camera=close&amp;grass=lush">
+					<a href="/mobpit/?zone=pit.2.-7&amp;toward=east">
 						<img src="/src/atlas/meadow.webp" alt="" />
 						<small>Meadow &nbsp; / &nbsp; 2, −7</small>
 						<strong>Wildflower Meadow</strong>
 						<span>Walk through the tall grass. Turn to watch the stems rise behind you.</span>
 					</a>
-					<a href="/mobpit/webgpu/?world=habitats&amp;zone=pit.-16.29&amp;weather=clear&amp;hour=15.8&amp;find=deep">
+					<a href="/mobpit/?zone=pit.-16.29&amp;find=deep">
 						<img src="/src/atlas/reef.webp" alt="" />
 						<small>Forest &nbsp; / &nbsp; −16, 29</small>
 						<strong>Reef Garden</strong>
 						<span>Hold X to dive. Tap V to swim among the coral and shoals of fish.</span>
 					</a>
-					<a href="/mobpit/webgpu/?world=habitats&amp;zone=pit.4.-17&amp;weather=fair&amp;hour=16.98&amp;find=smithy">
+					<a href="/mobpit/?zone=pit.4.-17&amp;find=smithy">
 						<img src="/src/atlas/forge.webp" alt="" />
 						<small>Forest &nbsp; / &nbsp; 4, −17</small>
 						<strong>Ember Foundry</strong>
 						<span>Press F to melt steel, cast a billet, forge fins and launch a rocket.</span>
 					</a>
-					<a href="/mobpit/webgpu/?world=habitats&amp;zone=pit.-3.1&amp;weather=front&amp;clouds=anvil&amp;hour=14.2&amp;find=storm">
+					<a href="/mobpit/?zone=pit.-3.1&amp;find=storm">
 						<img src="/src/atlas/storm.webp" alt="" />
 						<small>Meadow &nbsp; / &nbsp; −3, 1</small>
 						<strong>Storm Road</strong>
-						<span id="storm-tip">Watch a tornado sweep across the road in a local storm preview.</span>
+						<span id="storm-tip">Use Explore map to find an active tornado.</span>
 					</a>
-					<a href="/mobpit/webgpu/?world=habitats&amp;zone=pit.-12.18&amp;weather=fair&amp;hour=15.8&amp;find=garden">
+					<a href="/mobpit/?zone=pit.-12.18&amp;find=garden">
 						<img src="/src/atlas/garden.webp" alt="" />
 						<small>Meadow &nbsp; / &nbsp; −12, 18</small>
 						<strong>Kitchen Garden</strong>
 						<span>Harvest a bed with F. Press I to plant a different crop or let it grow back.</span>
 					</a>
-					<a href="/mobpit/webgpu/?world=habitats&amp;zone=pit.6.-8&amp;weather=clear&amp;hour=15.55&amp;find=fall">
+					<a href="/mobpit/?zone=pit.6.-8&amp;find=fall">
 						<img src="/src/atlas/falls.webp" alt="" />
 						<small>Forest &nbsp; / &nbsp; 6, −8</small>
 						<strong>Reedwater Falls</strong>
 						<span>Follow the spray to the spring and swim across the plunge pool.</span>
 					</a>
-					<a href="/mobpit/webgpu/?world=habitats&amp;zone=pit.-9.-16&amp;weather=clear&amp;hour=15.5&amp;find=fall">
+					<a href="/mobpit/?zone=pit.-9.-16&amp;find=fall">
 						<img src="/src/atlas/ice.webp" alt="" />
 						<small>Highlands &nbsp; / &nbsp; −9, −16</small>
 						<strong>Ice Crossing</strong>
 						<span>Dash with E to crack the ice and swim. Follow the bearing to a frozen spring.</span>
 					</a>
-					<a href="/mobpit/webgpu/?world=habitats&amp;zone=pit.10.-7&amp;weather=clear&amp;hour=15.4&amp;toward=west&amp;sea=windsea">
+					<a href="/mobpit/?zone=pit.10.-7&amp;toward=west">
 						<img src="/src/atlas/strand.webp" alt="" />
 						<small>Meadow &nbsp; / &nbsp; 10, −7</small>
 						<strong>Shell Strand</strong>
 						<span>Walk the sand at the waterline. Look for shells and the trail left by each wave.</span>
 					</a>
-					<a href="/mobpit/webgpu/?world=habitats&amp;zone=pit.-18.10&amp;weather=clear&amp;hour=15.55&amp;toward=south">
+					<a href="/mobpit/?zone=pit.-18.10&amp;toward=south">
 						<img src="/src/atlas/town.webp" alt="" />
 						<small>Meadow &nbsp; / &nbsp; −18, 10</small>
 						<strong>Market Street</strong>
 						<span>Follow the paved lanes between houses. Press L to find the village forge.</span>
 					</a>
-					<a href="/mobpit/webgpu/?world=habitats&amp;zone=pit.7.3&amp;weather=clear&amp;hour=15.55&amp;find=home">
+					<a href="/mobpit/?zone=pit.7.3&amp;find=home">
 						<img src="/src/atlas/market.webp" alt="" />
 						<small>Meadow &nbsp; / &nbsp; 7, 3</small>
 						<strong>The Blue House</strong>
 						<span>Press B to shape the buildings from a reference image and export a model.</span>
 					</a>
-					<a href="/mobpit/webgpu/?world=habitats&amp;zone=pit.-11.-12&amp;weather=rain&amp;sea=squall&amp;hour=15.5&amp;toward=north">
+					<a href="/mobpit/?zone=pit.-11.-12&amp;toward=north">
 						<img src="/src/atlas/squall.webp" alt="" />
 						<small>Forest &nbsp; / &nbsp; −11, −12</small>
 						<strong>Squall Reach</strong>
 						<span>Board with F and steer through squalls. Leave the skiff to dive below the waves.</span>
 					</a>
-					<a href="/mobpit/webgpu/?world=habitats&amp;zone=pit.-16.16&amp;weather=live&amp;hour=16.4&amp;find=tree">
+					<a href="/mobpit/?zone=pit.-16.16&amp;find=tree">
 						<img src="/src/atlas/orchard.webp" alt="" />
 						<small>Highlands &nbsp; / &nbsp; −16, 16</small>
 						<strong>Wild Orchard</strong>
 						<span>Pick ripe figs with F. Watch frost collect on the slopes and follow the thaw downhill.</span>
 					</a>
-					<a href="/mobpit/webgpu/?world=habitats&amp;zone=pit.-88.-94&amp;weather=live&amp;hour=17.6&amp;season=summer&amp;find=tree">
+					<a href="/mobpit/?zone=pit.-88.-94&amp;find=tree">
 						<img src="/src/atlas/cinder.webp" alt="" />
 						<small>Meadow &nbsp; / &nbsp; −88, −94</small>
 						<strong>Cinder Grove</strong>
 						<span>Aim with V. Press R to ignite dry wood and F nearby to douse it. Rain can put it out.</span>
 					</a>
-					<a href="/mobpit/webgpu/?world=habitats&amp;zone=pit.-6.0&amp;weather=fair&amp;hour=17.45&amp;season=summer&amp;find=vent">
+					<a href="/mobpit/?zone=pit.-6.0&amp;find=vent">
 						<img src="/src/atlas/ravine.webp" alt="" />
 						<small>Steppe &nbsp; / &nbsp; −6, 0</small>
 						<strong>Molten Ravine</strong>
 						<span>Approach the glowing rim and watch ash pour down the fissure.</span>
 					</a>
-					<a href="/mobpit/webgpu/?world=habitats&amp;zone=pit.6.-3&amp;weather=clearing&amp;hour=8.1&amp;toward=east">
+					<a href="/mobpit/?zone=pit.6.-3&amp;toward=east">
 						<img src="/src/atlas/grove.webp" alt="" />
 						<small>Forest &nbsp; / &nbsp; 6, −3</small>
 						<strong>Dawn Grove</strong>
 						<span>Head east through the trees as the rain clears.</span>
 					</a>
-					<a href="/mobpit/webgpu/?world=habitats&amp;zone=pit.6.8&amp;weather=clear&amp;hour=14.8&amp;toward=north&amp;sea=windsea">
+					<a href="/mobpit/?zone=pit.6.8&amp;toward=north">
 						<img src="/src/atlas/channel.webp" alt="" />
 						<small>Steppe &nbsp; / &nbsp; 6, 8</small>
 						<strong>Open Channel</strong>
 						<span>Board with F. Row north through two open sea crossings and look back at your wake.</span>
 					</a>
-					<a href="/mobpit/webgpu/?world=habitats&amp;zone=pit.-4.1&amp;weather=clear&amp;hour=15.7&amp;toward=north">
+					<a href="/mobpit/?zone=pit.-4.1&amp;toward=north">
 						<img src="/src/atlas/copper.webp" alt="" />
 						<small>Steppe &nbsp; / &nbsp; −4, 1</small>
 						<strong>Copper Pass</strong>
 						<span>Walk north past the waterfall and follow the stream through the arch.</span>
 					</a>
-					<a href="/mobpit/webgpu/?world=habitats&amp;zone=pit.-9.-11&amp;weather=snow&amp;hour=12.8&amp;season=winter&amp;toward=south">
+					<a href="/mobpit/?zone=pit.-9.-11&amp;toward=south">
 						<img src="/src/atlas/snow.webp" alt="" />
 						<small>Highlands &nbsp; / &nbsp; −9, −11</small>
 						<strong>Snowline</strong>
@@ -168,49 +167,49 @@
 				</nav>
 				<div class="atlas-heading"><h2 id="wonders">Rare country</h2></div>
 				<nav aria-label="Rare country">
-					<a href="/mobpit/webgpu/?world=habitats&amp;zone=pit.-4.-5&amp;weather=clear&amp;hour=23&amp;season=winter">
+					<a href="/mobpit/?zone=pit.-4.-5">
 						<img src="/src/atlas/aurora.webp" alt="" />
 						<small>Highlands &nbsp; / &nbsp; −4, −5</small>
 						<strong>Northern Lights</strong>
 						<span>Look up over the frozen pools on a clear night.</span>
 					</a>
-					<a href="/mobpit/webgpu/?world=habitats&amp;zone=pit.-7.2&amp;weather=clear&amp;hour=22.5&amp;season=summer">
+					<a href="/mobpit/?zone=pit.-7.2">
 						<img src="/src/atlas/lagoon.webp" alt="" />
 						<small>Steppe &nbsp; / &nbsp; −7, 2</small>
 						<strong>Glowing Lagoon</strong>
 						<span>Wade in after dark. The water lights up wherever it is stirred.</span>
 					</a>
-					<a href="/mobpit/webgpu/?world=habitats&amp;zone=pit.0.-10&amp;weather=clear&amp;hour=18.6&amp;season=summer">
+					<a href="/mobpit/?zone=pit.0.-10">
 						<img src="/src/atlas/star.webp" alt="" />
 						<small>Meadow &nbsp; / &nbsp; 0, −10</small>
 						<strong>Fallen Star</strong>
 						<span>Walk around the black hole and watch the meadow bend over it.</span>
 					</a>
-					<a href="/mobpit/webgpu/?world=habitats&amp;zone=pit.-4.11&amp;weather=clear&amp;hour=17&amp;season=summer">
+					<a href="/mobpit/?zone=pit.-4.11">
 						<img src="/src/atlas/dunes.webp" alt="" />
 						<small>Steppe &nbsp; / &nbsp; −4, 11</small>
 						<strong>Rippled Dunes</strong>
 						<span>Cross the rippled sand, then look back at your footprints.</span>
 					</a>
-					<a href="/mobpit/webgpu/?world=habitats&amp;zone=pit.4.-4&amp;weather=clear&amp;hour=20&amp;season=summer">
+					<a href="/mobpit/?zone=pit.4.-4">
 						<img src="/src/atlas/crystal.webp" alt="" />
 						<small>Highlands &nbsp; / &nbsp; 4, −4</small>
 						<strong>Crystal Hollow</strong>
 						<span>Follow the small crystals to the great one they grew from.</span>
 					</a>
-					<a href="/mobpit/webgpu/?world=habitats&amp;zone=pit.0.-7&amp;weather=clear&amp;hour=17&amp;season=summer">
+					<a href="/mobpit/?zone=pit.0.-7">
 						<img src="/src/atlas/coral.webp" alt="" />
 						<small>Meadow &nbsp; / &nbsp; 0, −7</small>
 						<strong>Living Stones</strong>
 						<span>Step up to the ruin. The coral on it lights as you come near.</span>
 					</a>
-					<a href="/mobpit/webgpu/?world=habitats&amp;zone=pit.-2.-1&amp;weather=clear&amp;hour=11&amp;season=summer&amp;toward=west">
+					<a href="/mobpit/?zone=pit.-2.-1&amp;toward=west">
 						<img src="/src/atlas/ink.webp" alt="" />
 						<small>Meadow &nbsp; / &nbsp; −2, −1</small>
 						<strong>Ink World</strong>
 						<span>Walk west through the gate. Inside, the whole world is a painting.</span>
 					</a>
-					<a href="/mobpit/webgpu/?world=habitats&amp;zone=pit.-3.-3&amp;weather=clear&amp;hour=12&amp;season=summer&amp;toward=west">
+					<a href="/mobpit/?zone=pit.-3.-3&amp;toward=west">
 						<img src="/src/atlas/neon.webp" alt="" />
 						<small>Meadow &nbsp; / &nbsp; −3, −3</small>
 						<strong>Neon World</strong>
@@ -219,61 +218,61 @@
 				</nav>
 				<div class="atlas-heading"><h2 id="heights">High and deep</h2></div>
 				<nav aria-label="High and deep">
-					<a href="/mobpit/webgpu/?world=habitats&amp;zone=pit.-3.-13&amp;weather=clear&amp;hour=10&amp;season=summer">
+					<a href="/mobpit/?zone=pit.-3.-13">
 						<img src="/src/atlas/basalt.webp" alt="" />
 						<small>Meadow &nbsp; / &nbsp; −3, −13</small>
 						<strong>Basalt Pass</strong>
 						<span>Follow the road between columns that cooled out of old lava.</span>
 					</a>
-					<a href="/mobpit/webgpu/?world=habitats&amp;zone=pit.-1.-20&amp;weather=clear&amp;hour=10&amp;season=summer">
+					<a href="/mobpit/?zone=pit.-1.-20">
 						<img src="/src/atlas/slate.webp" alt="" />
 						<small>Steppe &nbsp; / &nbsp; −1, −20</small>
 						<strong>Slate Pass</strong>
 						<span>Climb the narrow cut through dark, leaning sheets of slate.</span>
 					</a>
-					<a href="/mobpit/webgpu/?world=habitats&amp;zone=pit.-3.20&amp;weather=clear&amp;hour=10&amp;season=summer">
+					<a href="/mobpit/?zone=pit.-3.20">
 						<img src="/src/atlas/sandstone.webp" alt="" />
 						<small>Forest &nbsp; / &nbsp; −3, 20</small>
 						<strong>Sandstone Pass</strong>
 						<span>Cross the red range where wind has worn the layers smooth.</span>
 					</a>
-					<a href="/mobpit/webgpu/?world=habitats&amp;zone=pit.60.-4&amp;weather=clear&amp;hour=10&amp;season=summer">
+					<a href="/mobpit/?zone=pit.60.-4">
 						<img src="/src/atlas/granite.webp" alt="" />
 						<small>Meadow &nbsp; / &nbsp; 60, −4</small>
 						<strong>Granite Pass</strong>
 						<span>Take the road between round-shouldered blocks of pink and grey crystal.</span>
 					</a>
-					<a href="/mobpit/webgpu/?world=habitats&amp;zone=pit.8.-1&amp;weather=clear&amp;hour=11&amp;season=summer&amp;toward=east">
+					<a href="/mobpit/?zone=pit.8.-1&amp;toward=east">
 						<img src="/src/atlas/crystalcave.webp" alt="" />
 						<small>Forest &nbsp; / &nbsp; 8, −1</small>
 						<strong>Crystal Cavern</strong>
 						<span>Go in through the hill to the east and take the stairs down.</span>
 					</a>
-					<a href="/mobpit/webgpu/?world=habitats&amp;zone=pit.11.-2&amp;weather=clear&amp;hour=11&amp;season=summer&amp;toward=west">
+					<a href="/mobpit/?zone=pit.11.-2&amp;toward=west">
 						<img src="/src/atlas/neoncave.webp" alt="" />
 						<small>Meadow &nbsp; / &nbsp; 11, −2</small>
 						<strong>Neon Cavern</strong>
 						<span>Go in through the hill to the west and take the stairs down.</span>
 					</a>
-					<a href="/mobpit/webgpu/?world=habitats&amp;zone=pit.4.0&amp;weather=clear&amp;hour=9.5&amp;season=summer">
+					<a href="/mobpit/?zone=pit.4.0">
 						<img src="/src/atlas/wood.webp" alt="" />
 						<small>Meadow &nbsp; / &nbsp; 4, 0</small>
 						<strong>Old Wood</strong>
 						<span>Walk under the great trees, then come back at night for the fireflies.</span>
 					</a>
-					<a href="/mobpit/webgpu/?world=habitats&amp;zone=pit.4.-1&amp;weather=clear&amp;hour=10.5&amp;season=summer">
+					<a href="/mobpit/?zone=pit.4.-1">
 						<img src="/src/atlas/portal.webp" alt="" />
 						<small>Meadow &nbsp; / &nbsp; 4, −1</small>
 						<strong>Temple Portal</strong>
 						<span>Step through the lit arch. The temple beyond is on another map.</span>
 					</a>
-					<a href="/mobpit/webgpu/?world=habitats&amp;zone=pit.1.-1&amp;weather=clear&amp;hour=9.5&amp;season=summer">
+					<a href="/mobpit/?zone=pit.1.-1">
 						<img src="/src/atlas/wall.webp" alt="" />
 						<small>Meadow &nbsp; / &nbsp; 1, −1</small>
 						<strong>Mason’s Wall</strong>
 						<span>Hew your way through, stone by stone. Take too many and the top comes down.</span>
 					</a>
-					<a href="/mobpit/webgpu/?world=habitats&amp;zone=pit.2.-2&amp;weather=clear&amp;hour=9.5&amp;season=summer">
+					<a href="/mobpit/?zone=pit.2.-2">
 						<img src="/src/atlas/cottage.webp" alt="" />
 						<small>Meadow &nbsp; / &nbsp; 2, −2</small>
 						<strong>Mason’s Cottage</strong>
@@ -284,39 +283,12 @@
 		</main>
 		<footer>
 			<span>Game demos</span>
-			<a href="/mobpit/">Mob Pit · Babylon</a>
-			<a class="gpu" href="/mobpit/webgpu/">WebGPU grid</a>
+			<a href="/mobpit/">Mob Pit</a>
 			<a class="gpu" href="/three-scene/">Three scene</a>
 		</footer>
 		<script type="module">
 			// The default production build omits the optional WebGPU entry.
-			if (!import.meta.env.DEV && !import.meta.env.MOBPIT_WEBGPU) {
-				document.querySelectorAll('.atlas, .shortcuts, .gpu, .eyebrow').forEach(el => el.remove());
-				document.querySelector('.intro').textContent = 'Explore connected rooms, fight monsters and challenge bosses.';
-				const play = document.querySelector('.enter');
-				play.href = '/mobpit/';
-				play.textContent = 'Enter Mob Pit →';
-				document.title = 'Mob Pit · Game Demos';
-			} else {
-				const follow = document.querySelector('#follow-weather');
-				const cards = Array.from(document.querySelectorAll('.atlas nav a'), link => [link, link.href]);
-				const note = document.querySelector('#conditions');
-				const tip = document.querySelector('#storm-tip');
-				const original = [note.textContent, tip.textContent];
-				const updateWeather = () => {
-					for (const [link, href] of cards) {
-						const url = new URL(href);
-						if (follow.checked) {
-							url.searchParams.set('weather', 'live');
-							for (const key of ['season', 'sea', 'clouds']) url.searchParams.delete(key);
-						}
-						link.href = url.href;
-					}
-					note.textContent = follow.checked ? 'The sky, waves and seasons follow the shared world. Conditions change as you explore.' : original[0];
-					tip.textContent = follow.checked ? 'Look for the next storm from the road. Use Explore map to find an active tornado.' : original[1];
-				};
-				follow.addEventListener('change', updateWeather);
-				window.addEventListener('pageshow', updateWeather);
+			{
 				const launch = document.querySelector('.atlas-open');
 				const show = async () => {
 					launch.disabled = true;

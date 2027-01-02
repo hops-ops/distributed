@@ -2,7 +2,7 @@
 
 A fire advances as neighboring fuel dries and releases gas. It recedes where that supply runs out, even while another flank grows. Glowing carbon and drifting smoke continue after the flame has gone. This is a game model in normalized dry mass and accelerated game seconds.
 
-Build the [WebGPU client](../README.md#pin-and-setup) and open [Cinder Grove](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.-88.-94&weather=live&hour=16.4&season=summer&camera=close&grass=lush). Aim at dry grass or the orchard with **V**, fire with **R**, and move close to use **F**. Look across the slope for the moving edge, then raise the camera to follow it around water and paving. The atlas can find dry fuel if the room is wet or already spent. Local lighting, rain and season controls only change presentation.
+Build the [WebGPU client](../README.md#pin-and-setup) and open Cinder Grove (`pit.-88.-94`). Aim at dry grass or the orchard with **V**, fire with **R**, and move close to use **F**. Look across the slope for the moving edge, then raise the camera to follow it around water and paving. The atlas can find dry fuel if the room is wet or already spent. Local lighting, rain and season controls only change presentation.
 
 ## Results
 

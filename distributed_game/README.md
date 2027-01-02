@@ -99,11 +99,11 @@ their mechanic moves in):
 
 | Demo | Run | Shows |
 |---|---|---|
-| Mob Pit | `examples/game/run.sh mobpit` (`--fleet` for several celld nodes) | rooms as celld objects joined by doorways, sleeping when empty and restored on return; combat whose rewards are saved exactly once without stalling; a network panel (simulated latency / jitter / loss on every room, prediction on/off with a server ghost, the interest ring); the rooms next door seen through passive watchers (the doorway rooms in reach woken by near watchers); hoods › boroughs › city as tier cells (boss kills ripple up through a saga, weather lifts as bosses fall); world events scheduled by boroughs; jumping; a bow with lag-compensated hits and first person |
+| Mob Pit | `REDIS_URL=redis://127.0.0.1:6379 examples/game/run.sh mobpit` | rooms as celld objects joined by doorways, sleeping when empty and restored on return; combat whose rewards are saved exactly once without stalling; a network panel (simulated latency / jitter / loss on every room, prediction on/off with a server ghost, the interest ring); the rooms next door seen through passive watchers (the doorway rooms in reach woken by near watchers); hoods › boroughs › city as tier cells (boss kills ripple up through a saga, weather lifts as bosses fall); world events scheduled by boroughs; jumping; a bow with lag-compensated hits and first person |
 | Leaderboard | `run.sh leaderboard` | a live ranking fed from saved kills, rebuilt from history |
 | The Freeze | `run.sh freeze` | pausing every zone on two servers, updating content, resuming; safe-room reloads |
 
-Then open `http://localhost:5173/<demo>/`. Each page explains what to try.
+For Mob Pit, start Redis with `docker compose up -d redis` first, then sign in at `http://localhost:5573/`. The board demo uses `http://localhost:5173/leaderboard/`.
 
 ## Build a zone
 
@@ -565,7 +565,7 @@ boilerplate — admission, code generation and the HUD around the game — and
 leaves the canvas and render loop to you (game state is never
 server-rendered). Full API: [js README](../js/README.md#game-zones-in-sveltekit);
 runnable: [`examples/game/sveltekit`](../examples/game/sveltekit)
-(`examples/game/run.sh sveltekit`).
+(`examples/game/run.sh mobpit`).
 
 1. **Tickets from the session.** `createGameTicketHandler` (server-only,
    `@hops-ops/distributed/sveltekit/game/server`) is a `POST` route that

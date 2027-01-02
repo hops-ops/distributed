@@ -100,8 +100,7 @@ attenuation follow the workbench as the listener turns or crosses rooms.
 The launch cue is spatially anchored to the active workshop. A new viewer
 starts at the current operation time without replaying old impacts, and idle
 workshops retire their voices. Nearby active wildfire emitters also contribute
-to the bounded fire source selection. The Babylon fallback has its own simpler
-presentation path.
+to the bounded fire source selection.
 
 ## Ground companions
 
