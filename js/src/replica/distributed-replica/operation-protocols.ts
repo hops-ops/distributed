@@ -1,4 +1,4 @@
-import type { CacheEngine } from '../../internal/cache-engine.js';
+import type { CacheEngine, CacheIndex } from '../../internal/cache-engine.js';
 import type { GraphqlVariables } from '../../types.js';
 import {
 	compareDistributedDecimal,
@@ -8,7 +8,7 @@ import {
 	type DistributedQuerySnapshot
 } from '../../protocol.js';
 import { replicaIndexKey, resolveArguments } from '../identity/keys.js';
-import type { ReplicaOperationArtifact, ReplicaWriteSource } from '../types.js';
+import type { ReplicaOperationArtifact } from '../types.js';
 import {
 	compareIndexVector,
 	incrementCanonicalDecimal,
@@ -16,8 +16,10 @@ import {
 	latestCursors,
 	protocolInvalid
 } from './clocks.js';
+import { hasMembers, type ReplicaIndexMemberships } from './helpers.js';
 import { serializeOperationProtocolGroup } from './hydration.js';
 import type {
+	IndexDisposition,
 	OperationProtocolGroup,
 	OperationProtocolSource,
 	OperationProtocolState,
@@ -175,162 +177,144 @@ export class OperationProtocols {
 			this.#engine.discardIndexes(ownedKeys);
 		}
 		group.active = source;
+		if (previous === undefined) return false;
 		this.advance(key);
-		return previous !== undefined;
+		return true;
+	}
+
+	/** How the last frame or answer of an operation compares by position with a stream's. */
+	compare(key: string, other: string, source: OperationProtocolSource): IndexDisposition {
+		const left = this.#groups.get(key)?.live;
+		const right = this.#groups.get(other)?.[source];
+		if (!left || !right) return 'incomparable';
+		return compareIndexVector(
+			left.indexClocks,
+			[...right.indexClocks].map(([projection, clock]) => ({ projection, ...clock }))
+		);
+	}
+
+	/** The indexes that a result has written, as they are now. */
+	lists(said: ReplicaIndexMemberships | undefined): Map<string, CacheIndex> | undefined {
+		if (said === undefined) return undefined;
+		return this.#engine.readConfirmed((reader) => {
+			const lists = new Map<string, CacheIndex>();
+			for (const [indexKey, membership] of said) {
+				const index = membership && reader.index(indexKey);
+				if (index) lists.set(indexKey, index);
+			}
+			return lists;
+		});
+	}
+
+	/** The local revision at which an index was written last. */
+	fence(indexKey: string): string | undefined {
+		return this.#engine.confirmedIndexFences([indexKey]).get(indexKey);
 	}
 
 	/**
-	 * How an incoming snapshot compares with the other operations that last
-	 * wrote the indexes it shares with them. `liveStart` is the start revision
-	 * of the receiving stream when its frame carries no comparable vector.
+	 * Write an index as it was before, or as another result said it, without the rows that
+	 * are gone for good. It has the revision of that time, so that what was asked for
+	 * since is written over it. One that has the same rows stays as it is, which may be
+	 * stale.
+	 */
+	rewrite(
+		list: CacheIndex,
+		{ records, nullValue } = {
+			records: list.records,
+			nullValue: list.metadata?.nullValue === true
+		},
+		revision = list.revision
+	): CacheIndex {
+		const now = () => this.#engine.readConfirmed((reader) => reader.index(list.key));
+		const current = now();
+		const { parentRevision: _, parentIncarnation: __, ...metadata } = list.metadata!;
+		const { coverage } = metadata;
+		if (current?.complete && hasMembers(current, { records, nullValue })) return current;
+		this.#engine.batch((writer) => {
+			// An index goes back to no earlier revision.
+			this.#engine.discardIndexes([list.key]);
+			const there = records.filter(
+				(record) => writer.recordClock(record)?.tombstoned !== true
+			);
+			writer.writeIndex({
+				key: list.key,
+				revision,
+				records: there,
+				complete: list.complete,
+				metadata: {
+					...metadata,
+					coverage:
+						coverage.kind === 'offset'
+							? { ...coverage, returned: there.length }
+							: coverage,
+					nullValue
+				}
+			});
+		});
+		return now() ?? list;
+	}
+
+	/**
+	 * How an incoming snapshot compares with what the other operations last wrote of
+	 * the indexes that it shares with them.
 	 */
 	sharedIndexDisposition(
 		currentKey: string,
-		incomingIndexKeys: ReadonlySet<string>,
-		snapshot: DistributedQuerySnapshot,
-		requestRevision: string | undefined,
-		source: ReplicaWriteSource,
-		liveStart: string | undefined
+		incomingIndexKeys: Iterable<string>,
+		snapshot: DistributedQuerySnapshot
 	): SharedIndexDisposition {
-		if (incomingIndexKeys.size === 0) return { compared: false };
-		const confirmedRevisions =
-			this.#engine.confirmedIndexFences([...incomingIndexKeys]);
-		let compared = false;
-		let lower = false;
+		const unordered = new Set<string>();
+		const incoming = [...incomingIndexKeys];
+		if (!snapshot.indexesComparable) return { unordered: new Set(incoming) };
+		const confirmedRevisions = this.#engine.confirmedIndexFences(incoming);
 		let higher = false;
-		let incomparable = false;
-		let restartAfterRetirement = false;
-		const fencedIndexKeys = new Set<string>();
-		let equalRevision: string | undefined;
-		let latestOwnerRevision: string | undefined;
 		// An owner wrote one of the incoming indexes last, at its own revision.
 		const ownerRevisions = new Set(confirmedRevisions.values());
 		for (const [key, group] of this.#groups) {
-			if (key === currentKey) continue;
 			for (const state of [group.query, group.live]) {
-				if (state?.indexRevision === undefined) continue;
-				if (!ownerRevisions.has(state.indexRevision)) continue;
-				const ownedIncomingKeys: string[] = [];
-				for (const indexKey of state.indexKeys) {
-					if (
-						incomingIndexKeys.has(indexKey) &&
-						confirmedRevisions.get(indexKey) === state.indexRevision
-					) {
-						ownedIncomingKeys.push(indexKey);
-					}
-				}
-				if (ownedIncomingKeys.length === 0) continue;
-				if (
-					!snapshot.indexesComparable &&
-					state === group.live &&
-					state.retiredAtRevision !== undefined &&
-					liveStart !== undefined
-				) {
-					// A disposed stream is no longer an owner. Its boundary is
-					// still retained so a stream that started before disposal
-					// cannot win merely because the old transport later closed.
-					if (compareDistributedDecimal(liveStart, state.retiredAtRevision) > 0) {
-						continue;
-					}
-					// Reopen at most once per observed retirement boundary: the
-					// replacement's allocated start is strictly newer. Active
-					// siblings never trigger this recovery and remain fenced.
-					restartAfterRetirement = true;
-				}
-				latestOwnerRevision =
-					latestOwnerRevision === undefined ||
-					compareDistributedDecimal(
-						state.indexRevision,
-						latestOwnerRevision
-					) > 0
-						? state.indexRevision
-						: latestOwnerRevision;
+				const revision = state?.indexRevision;
+				if (state === undefined || revision === undefined) continue;
+				// What its own positions say is known. Its stream may have none.
+				if (key === currentKey && state.snapshotScope !== undefined) continue;
 				/*
 				 * Snapshot scope is bound to one operation plan instance and is
 				 * not a cross-artifact identity. Shared semantic indexes are
 				 * comparable through their projection/scope/position vector.
 				 */
 				const disposition =
-					!snapshot.indexesComparable
-						? 'incomparable'
-						: state.indexClocks.size === 0 ||
-							  snapshot.indexes.length === 0
-							? state.indexClocks.size === snapshot.indexes.length
-								? 'equal'
-								: 'incomparable'
-							: compareIndexVector(
-									state.indexClocks,
-									snapshot.indexes
-								);
+					state.indexClocks.size === 0 && snapshot.indexes.length === 0
+						? 'equal'
+						: compareIndexVector(state.indexClocks, snapshot.indexes);
+				/*
+				 * One response is a coherent replacement graph. If its vector
+				 * straddles the owners of two shared indexes, accepting only part
+				 * would fabricate a snapshot the server never produced, so
+				 * preserve the current graph. It is older whoever has written the
+				 * index since.
+				 */
 				if (
-					disposition === 'fresh' ||
-					disposition === 'incomparable'
+					disposition === 'lower' &&
+					incoming.some((indexKey) => state.indexKeys.has(indexKey))
 				) {
-					// A registered stream starts after the query seeds already in
-					// this replica. It can take over those seeds, but not another
-					// live stream or query ownership acquired after it started.
-					if (
-						liveStart !== undefined && state === group.query &&
-						compareDistributedDecimal(liveStart, state.indexRevision) > 0
-					) continue;
-					incomparable = true;
-					for (const indexKey of ownedIncomingKeys) fencedIndexKeys.add(indexKey);
-					continue;
+					return { disposition, unordered };
 				}
-				compared = true;
-				if (disposition === 'lower') lower = true;
-				else if (disposition === 'higher') higher = true;
-				else {
-					equalRevision =
-						equalRevision === undefined ||
-						compareDistributedDecimal(
-							state.indexRevision,
-							equalRevision
-						) > 0
-							? state.indexRevision
-							: equalRevision;
+				if (!ownerRevisions.has(revision)) continue;
+				const owned = incoming.filter(
+					(indexKey) =>
+						confirmedRevisions.get(indexKey) === revision &&
+						state.indexKeys.has(indexKey)
+				);
+				if (owned.length === 0) continue;
+				if (disposition === 'higher') higher = true;
+				else if (disposition !== 'equal') {
+					for (const indexKey of owned) unordered.add(indexKey);
 				}
 			}
 		}
-		/*
-		 * One response is a coherent replacement graph. If its vector straddles
-		 * the owners of two shared indexes, accepting only part would fabricate
-		 * a snapshot the server never produced, so preserve the current graph.
-		 */
-		if (lower) return { compared: true, disposition: 'lower' };
-		if (incomparable) {
-			/*
-			 * A comparable sibling must not promote an incomparable membership
-			 * to response-arrival order. Fall back to request-start order for
-			 * the whole graph, and reject it atomically when that request began
-			 * before any owner it would replace. Independent live streams have
-			 * no shared request-start fence, so they cannot safely replace it;
-			 * explicit synchronous ingress retains its caller-defined order.
-			 */
-			if (requestRevision === undefined && source === 'live') {
-				return {
-					compared: true,
-					disposition: 'lower',
-					...(restartAfterRetirement ? { restartAfterRetirement: true } : {}),
-					...(!snapshot.indexesComparable ? { fencedIndexKeys } : {})
-				};
-			}
-			if (requestRevision === undefined) return { compared: false };
-			return latestOwnerRevision !== undefined &&
-				compareDistributedDecimal(requestRevision, latestOwnerRevision) <
-					0
-				? { compared: true, disposition: 'lower' }
-				: { compared: false };
-		}
-		if (!compared) return { compared: false };
-		if (higher) return { compared: true, disposition: 'higher' };
-		return {
-			compared: true,
-			disposition: 'equal',
-			...(equalRevision === undefined
-				? {}
-				: { indexRevision: equalRevision })
-		};
+		// A comparable sibling must not promote an index that does not compare.
+		return higher && unordered.size === 0
+			? { disposition: 'higher', unordered }
+			: { unordered };
 	}
 
 	resumeCursors(key: string): readonly DistributedLiveCursor[] {
@@ -434,24 +418,7 @@ export class OperationProtocols {
 		}
 	}
 
-	/**
-	 * Mark live protocol state as no longer backed by a transport. The state
-	 * is retained for cache and hydration bookkeeping, but a later live stream
-	 * may replace its incomparable membership only when that stream started
-	 * after this boundary.
-	 */
-	retireLive(key: string): void {
-		const state = this.#groups.get(key)?.live;
-		if (state === undefined) return;
-		state.retiredAtRevision = this.allocateIndexRevision();
-	}
-
-	reviveLive(key: string): void {
-		const state = this.#groups.get(key)?.live;
-		if (state !== undefined) state.retiredAtRevision = undefined;
-	}
-
-	/** A completed stream no longer owns the result; a query may take it. */
+	/** A completed stream, or an invalid frame, no longer owns the result; a query may take it. */
 	releaseLiveOwnership(key: string): void {
 		const group = this.#groups.get(key);
 		if (group?.active === 'live') group.active = undefined;
@@ -467,9 +434,21 @@ export class OperationProtocols {
 		};
 	}
 
-	delete(key: string): void {
+	/** Forget an operation, and discard the indexes that no other one has. */
+	collect(key: string): void {
+		const group = this.#groups.get(key);
 		this.#groups.delete(key);
 		this.#generations.delete(key);
+		const others = [...this.#groups.values()].flatMap(({ query, live }) =>
+			[query, live].flatMap((state) => state?.indexKeys ?? [])
+		);
+		this.#engine.discardIndexes(
+			[group?.query, group?.live].flatMap((state) =>
+				[...(state?.indexKeys ?? [])].filter(
+					(indexKey) => !others.some((indexKeys) => indexKeys.has(indexKey))
+				)
+			)
+		);
 	}
 
 	clear(): void {
@@ -494,18 +473,20 @@ export class OperationProtocols {
 	 * Merge a same-scope dehydrated state (soft navigation, second SSR seed).
 	 * A route seed is not a transport handoff: its query-only protocol must
 	 * not replace a retained layout's live cursor or generation. Returns the
-	 * indexes the current state keeps, which the seed must not overwrite.
+	 * indexes the current state keeps, which the seed must not overwrite: those
+	 * of operations with an open stream are among them.
 	 */
-	merge(parsed: ParsedReplicaHydration): ReadonlySet<string> {
+	merge(
+		parsed: ParsedReplicaHydration,
+		streaming: (key: string) => boolean
+	): ReadonlySet<string> {
 		const retainedIndexes = new Set<string>();
-		for (const group of this.#groups.values()) {
-			if (group.live !== undefined && group.live.retiredAtRevision === undefined) {
-				for (const key of group.live.indexKeys) retainedIndexes.add(key);
-			}
+		for (const [operationKey, { live }] of this.#groups) {
+			if (live === undefined || !streaming(operationKey)) continue;
+			for (const key of live.indexKeys) retainedIndexes.add(key);
 		}
 		for (const [key, group] of parsed.operationProtocols) {
 			const previous = this.#groups.get(key);
-			if (previous?.live !== undefined && previous.live.retiredAtRevision === undefined) continue;
 			const before = previous?.query;
 			const incoming = group.query;
 			if (

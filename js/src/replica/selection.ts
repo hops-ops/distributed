@@ -63,6 +63,18 @@ export function embeddedRecordKey(
 	)}:${slot}`;
 }
 
+/**
+ * The field of the index in which an operation has a list besides, if rows of it have no
+ * identity: the index that it shares has the rows of the operation that wrote it last.
+ */
+export function ownField(artifactId: string, field: string): string {
+	return `${field}@${artifactId}`;
+}
+
+export function isEmbeddedKey(key: string): boolean {
+	return key.startsWith('embedded:');
+}
+
 function runtimeObject(
 	selection: ReplicaObjectSelection
 ): RuntimeObjectSelection {

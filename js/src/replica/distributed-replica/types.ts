@@ -1,6 +1,7 @@
 import type { GqlError, GraphqlVariables } from '../../types.js';
 import type {
 	CacheEngineSnapshot,
+	CacheIndex,
 	CacheValue,
 	OptimisticIndexWrite,
 	OptimisticRecordWrite
@@ -13,6 +14,7 @@ import type {
 	DistributedTrustedPreset
 } from '../../protocol.js';
 import type { ReplicaTrustedPresetDescriptor } from '../commands/types.js';
+import type { ReplicaIndexMembership, ReplicaIndexMemberships } from './helpers.js';
 import type {
 	ReplicaIndexSemanticChange,
 	ReplicaLiveState,
@@ -26,6 +28,24 @@ export type QueryState = {
 	live: ReplicaLiveState;
 	/** Differences that did not fit since one did: at 2, no more are asked for. */
 	misfits?: number;
+	/** For which differences its stream was begun anew: what the two said, by whose. */
+	doubts?: Map<string, string>;
+};
+
+/** A result of another operation that is not what a stream said last of an index. */
+export type LiveDoubt = {
+	readonly by: string;
+	readonly other: ReplicaIndexMembership;
+	/** What the stream had said; nothing before the first frame. */
+	readonly before: ReplicaIndexMembership | null | undefined;
+	/** The last one that came after that, its revision, and the one that the index then had. */
+	readonly left:
+		| {
+				readonly said: ReplicaIndexMembership;
+				readonly revision: string;
+				readonly fence: string | undefined;
+		  }
+		| undefined;
 };
 
 export type LiveEntry = {
@@ -33,18 +53,28 @@ export type LiveEntry = {
 	unsubscribe: () => void;
 	active: boolean;
 	protocolGeneration: number;
-	/** Local fence for taking over query snapshots that preceded this stream. */
-	startRevision: string;
 	operationGeneration?: number;
 	/** Consecutive failed live executions; drives the reopen backoff. */
 	failures?: number;
-	/** Pending reopen of this inactive entry after a failed stream. */
+	/** Pending reopen of this entry, whose stream failed. */
 	retry?: unknown;
 	/**
-	 * Shared indexes whose independent owner disagreed with this stream's last
-	 * frame. Another operation rewriting one of them reopens this stream.
+	 * What its stream last said of each index; `null` of one that failed. Absent
+	 * until the first frame.
 	 */
-	fencedIndexKeys?: ReadonlySet<string>;
+	said?: ReplicaIndexMemberships;
+	/** What it said before that. */
+	previous?: ReplicaIndexMemberships;
+	/** Those indexes as it wrote them. */
+	lists?: Map<string, CacheIndex>;
+	/** Whether its last frame had no errors. */
+	whole?: boolean;
+	/** When its stream sent the last frame. */
+	heardAt: number;
+	/** What other results say of these indexes, and of which operation. */
+	readonly others: Map<string, LiveDoubt>;
+	/** Pending look at whether its stream has said the same meanwhile. */
+	look?: unknown;
 };
 
 export type ProtocolGeneration = {
@@ -80,8 +110,6 @@ export type SerializedOperationProtocolState = {
 		Readonly<{ scopeToken: string; position: string }>
 	])[];
 	readonly indexRevision?: string;
-	/** Local boundary after which a disposed live owner may be handed off. */
-	readonly retiredAtRevision?: string;
 	readonly indexKeys: readonly string[];
 	readonly pathRecords: readonly (readonly [string, string])[];
 	readonly cursors: readonly DistributedLiveCursor[];
@@ -165,8 +193,6 @@ export type OperationProtocolState = {
 	snapshotScope?: DistributedOpaqueString;
 	indexClocks: Map<string, IndexProtocolClock>;
 	indexRevision?: string;
-	/** Local boundary after which a disposed live owner may be handed off. */
-	retiredAtRevision?: string;
 	indexKeys: Set<string>;
 	pathRecords: Map<string, string>;
 	cursors: readonly DistributedLiveCursor[];
@@ -195,16 +221,13 @@ export type OptimisticReceiptState = {
 export type IndexDisposition = 'fresh' | 'equal' | 'higher' | 'lower' | 'incomparable';
 
 export type SharedIndexDisposition = {
-	readonly compared: boolean;
-	readonly disposition?: 'equal' | 'higher' | 'lower';
-	readonly indexRevision?: string;
-	readonly restartAfterRetirement?: boolean;
+	/** By positions, if there are any, and they say so of every shared index. */
+	readonly disposition?: 'higher' | 'lower';
 	/**
-	 * Incoming indexes owned by an independent live stream or later query
-	 * owner. A snapshot frame may be admitted without writing them when its
-	 * membership for each is identical to the owner's.
+	 * Indexes of which nothing that the server said tells whether the snapshot or
+	 * what is there is the newer one. In `snapshot` mode that is every index.
 	 */
-	readonly fencedIndexKeys?: ReadonlySet<string>;
+	readonly unordered: ReadonlySet<string>;
 };
 
 export type CapturedReplicaOptimisticOperation =

@@ -22,7 +22,7 @@ function metadata(parent) {
 }
 
 /** mulberry32 */
-function random(seed) {
+export function random(seed) {
 	let state = seed >>> 0;
 	return () => {
 		state = (state + 0x6d2b79f5) >>> 0;

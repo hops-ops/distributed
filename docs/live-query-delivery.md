@@ -615,46 +615,92 @@ Changes affecting only denied rows must not produce activity frames. A row
 leaving the authorized result disappears from that operation's membership;
 absence is not a globally authoritative deletion or tombstone.
 
-Within one current subscription, snapshot frames are ordered. The client fences
-older HTTP requests when a live result takes ownership, and fences callbacks
-from disposed subscriptions and previous authorization generations. Local cache
-membership revisions are not server projection positions and cannot confirm
-optimistic commands.
+Within one current subscription, snapshot frames are ordered. Nothing orders a
+frame and the frame of another subscription, or a frame and an answer over HTTP.
+Local cache revisions are not server projection positions: they order the requests of
+the page, and cannot confirm optimistic commands. The replica does without that order,
+because two queries of the same relationship (one field with the same arguments) have
+the same members in it, whatever fields they select:
 
-A subscription also records its local start order. Snapshot delivery can take
-over shared relationships owned by queries that preceded that subscription,
-including SSR seeds from a layout or another island. This lets an initially
-empty result acquire rows without waiting for another page load. It does not
-override an independently active live stream or query ownership acquired after
-the subscription started; those results have no safe cross-stream ordering.
+- Each frame of an open subscription writes the relationships that it has. The server
+  sends a frame whenever the result differs from the last one of that subscription, so
+  when changes stop, the last frame of each has what there is. Until then a slower
+  subscription may put an older relationship back for the time that its next frame
+  takes. With one live query on the page that never happens, whatever other queries there
+  are. With two it was seen at ten changes a second, if the server reads up to 40 ms
+  after a change: on 2 of 60 pages. If each subscription is up to 40 ms late by itself, on
+  11 of 60 at that rate and on 1 at one change a second, for at most 28 ms. If each is up
+  to 150 ms late, it is common with two: on 27 of 60 at one change a second and on all at
+  ten, for at most 140 ms.
+- Once a subscription ends, by whoever ended it, or no longer has a relationship, what
+  it wrote last may be older than what an open one said before that. So the relationship
+  is written again as the open one said it, without a request. If that one ends too before
+  it says anything, the other may have been the quicker one: its last frame is written
+  again if both had said the same before it. If no open subscription has the relationship,
+  the answers below write it, and the one that was last left to the ended subscription
+  does so at once. Neither makes the relationship later than it was, so a request that is
+  under way at that moment, such as a `refresh()`, is answered as the rules below say.
+  Frames of a closed subscription, or of a previous authorization generation, are ignored.
+- What changes after the last frame of a subscription that the page closes, nobody may
+  have told. So once its query is collected (`retentionGraceMs`, 30 seconds unless the
+  page says otherwise), one query on the page that has the relationship is asked for, with
+  one request. It is not if another subscription has the relationship, or if one of these
+  queries was asked for after the relationship was written last.
+- An answer completes rows, and leaves the members of each relationship that an open
+  subscription has as they are, also if the page asked with `refresh()`. They are not
+  marked good if the answer has other ones. A row that is new in the answer is kept, and
+  shown when a frame has it. An answer writes the other relationships, and those of
+  which it has the members that are there or that a subscription said last: that makes
+  one good again that was stale. One that a field of the answer failed in stays as good
+  as it was, and so does one that the answer has not got at all.
+- An answer does not write a relationship that was written after it was asked for. That
+  holds too if positions say that the answer is later than the last frame of its own
+  query: another query may have written it since. If its query still lacks something, it
+  is asked for once more.
+- An answer with errors puts its query in `error`. If the last frame of the query's own
+  subscription had none, that begins anew, once for each such answer: its first frame has
+  what the answer lacks, and is from after a command that asked. So the query is `ready`
+  again. A subscription whose frames have errors too goes on as it is.
+- An answer that names another user than the one it was asked for is never ignored: the
+  replica is emptied, and has what that user may see.
 
-Independent streams often share an index without disagreeing about it. A
-layout and a page may both select
-`repositories(where: { id: { _eq: $id } }, limit: 1)` and then different
-relationships below that row. A snapshot frame whose shared indexes have the
-same membership as the independent owner's is admitted. Each such index must
-contain the same normalized record keys in the same order and the same null
-value, and the owner's index must be complete and not stale. The owner keeps
-those shared indexes, and the frame writes only its other indexes and its
-records. The resulting graph is exactly the frame's server result, so nothing
-is fabricated and no cross-stream order is assumed.
+So a change costs at most one request for each query of the page, for what a row lacks
+that another query brought, and no subscription.
 
-The whole frame is rejected if any shared membership differs or
-cannot be established. That includes GraphQL errors, operation-local embedded
-rows and rows without record evidence. The subscription is then reopened after
-another operation next writes one of those shared indexes. The fresh result is
-checked against the owner's new membership, so a stream whose frame arrived
-before the owner caught up does not wait for its own next server change.
+Rows without a key, such as aggregates, or of which the server has no evidence, as of an
+external read source, are the operation's own. The relationship has those of the operation
+that wrote it last, and each operation has its own besides, which it shows if those lack a
+field that it selects. It is asked for again if the relationship has been written since
+with another number of rows, or with other values in a field that both select. Nothing
+compares such rows of two queries, so a subscription has no say in those of another query
+that has one too: the answer of that is written. An older server state does not replace
+them where a subscription has the relationship.
 
-When the last watch for a live operation is disposed, its local ownership is
-retired at a monotonically increasing local boundary. A later live subscription
-may take over an incomparable shared index only when that subscription started
-after the retirement boundary. A subscription that started while the previous
-stream was still active remains fenced against late frames from that stream.
-Reopening the retired operation clears its retirement marker before transport
-callbacks can arrive, so the reopened stream becomes an active owner again.
-Retirement is local replica metadata; it does not claim that the server's
-projection stopped or provide a server ordering signal.
+After a command whose effect the client cannot compute, the replica asks for the queries
+again, and these answers write every relationship: the last frame may be from before the
+command. That begins no subscription anew, whatever number of commands there is.
+
+A subscription may be open and dead: the server's pings are WebSocket control frames,
+which a browser does not show to a page. If an answer, or a frame of another
+subscription, has other members than the last frame of a subscription, no position says
+that it is the older one, and nothing comes of that subscription for five seconds, it is
+taken for lost: it begins anew, and until its first frame the relationship has the
+members of the answer that was left to it. Its first frame is written also if nothing
+has changed on the server since its last one.
+This is done once for the same two results, until the two agree, because the subscription
+may be right. The row may have come and gone, or the server gives the two queries
+different rows. Two such queries share the relationship, and both show what was written
+last. If nothing is asked for beside a dead subscription, the page learns of it when the
+socket closes.
+
+With `resumable` delivery positions decide between the answers and the frames of one
+query, and between those of two queries with the same SQL: the older result writes no
+relationship, whoever has written it since. These rules hold where positions do not
+compare, such as those of two queries with other SQL. An answer at the position of the
+subscription leaves that open; a later one has it begin anew from there. Results at one
+position need not be the same, because a table without a projector moves none: each is
+written as if there were no positions. One that has not got a relationship, because that
+failed, makes it stale, unless an open subscription has it.
 
 The server and the generated-client runtime must speak the same protocol;
 an unknown live `mode` or other wire form fails closed.
