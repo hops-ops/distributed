@@ -57,7 +57,7 @@ import {
 	PURES_WASM_URL,
 	type PitInput
 } from '#mobpit';
-import { avatarIndex, avatarLoader, avatarPreparation, preloadAvatars, type AvatarBindings } from './avatars.ts';
+import { avatarIndex, avatarLoader, avatarPreparation, avatarSeed, preloadAvatars, type AvatarBindings } from './avatars.ts';
 import { runAssetWorker, type GuardianMeshes, type WorkerModule } from './asset-worker.ts';
 import { prepareTerrain } from './terrain-preparation.ts';
 import { wardrobe, type FittingRoom } from './wardrobe.ts';
@@ -558,13 +558,6 @@ export type Drawn = {
 	interest?: number;
 };
 
-/** FNV-1a of a short string. */
-function hashOf(text: string): number {
-	let hash = 2166136261;
-	for (let i = 0; i < text.length; i++) hash = Math.imul(hash ^ text.charCodeAt(i), 16777619);
-	return hash >>> 0;
-}
-
 /**
  * `wave` is the run of the entity's room when that room is an arena in a
  * run: its own mobs are that wave's raiders, each a person of its own.
@@ -583,7 +576,7 @@ function drawnOf(entity: RenderedEntity, mine: boolean, wave?: { depth: number; 
 		return {
 			k: entity.key,
 			kind: 'mob',
-			raider: wave !== undefined && mob.from === 0 ? hashOf(`${entity.key}:${wave.depth}:${wave.wave}`) : undefined,
+			raider: wave !== undefined && mob.from === 0 ? avatarSeed(`${entity.key}:${wave.depth}:${wave.wave}`) : undefined,
 			rx: room[0],
 			ry: room[1],
 			x: mob.x,
@@ -1158,6 +1151,7 @@ function start({ view: initial, glue, loadAvatars, terrain, mount, soil }: Await
 	const sound = field?.sound ?? new HabitatSound(signal);
 	const arms = fieldArms({
 		defending: () => !!fights?.defending(),
+		fighting: () => !!fights?.busy(),
 		pit, canvas, signal, params: airfield ? new URLSearchParams() : params,
 		practice: training,
 		debris(zone, at, strength) {
@@ -1169,7 +1163,7 @@ function start({ view: initial, glue, loadAvatars, terrain, mount, soil }: Await
 		},
 		travel: !airfield && (!host || !!host.training), view: () => view, effect, playersReady,
 		sound,
-		audio: field?.audio, paused: (): boolean => airfield || riding || !!fights?.busy() || paused() || !!living?.browsing() || companions.open(),
+		audio: field?.audio, paused: (): boolean => airfield || riding || paused() || !!living?.browsing() || companions.open(),
 		reduced: () => reduceMotion.matches
 	});
 	if (habitats) fights = streetFights({
@@ -1933,6 +1927,8 @@ function start({ view: initial, glue, loadAvatars, terrain, mount, soil }: Await
 			);
 		}
 		const slow = airfield ? 0 : arms.frame(now, dt, me, audible, elapsedMs / 1000);
+		// Both poses and the listener bearing now belong to this frame.
+		if (me) fights?.playSounds(arms.placed);
 		living?.refresh(view, rendered, me, now, sampler.usingPad);
 		stones.refresh(view, rendered, now, here, seed);
 		arena.update(stats, me?.dead ?? false);

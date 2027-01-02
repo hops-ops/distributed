@@ -679,6 +679,20 @@ impl Avatar {
         Ok(())
     }
 
+    /// Sample the current pose on cue, including during a carry or a fall.
+    /// The contact point should not follow the standing height of a root.
+    pub(super) fn sound_sources(&self, scene: &Scene) -> Result<[super::Vector3; 5], String> {
+        let joint = |id| dynamics::anchor(scene, id, None, super::Vector3::ZERO).map(|a| a.0);
+        let [left, right] = self.travel.hands();
+        Ok([
+            self.focus(scene)?,
+            joint(self.travel.spine[2])?,
+            joint(self.travel.hips)?,
+            joint(left)?,
+            joint(right)?,
+        ])
+    }
+
     /// The walker can be bent over, upside down or flat on the ground.
     /// Stay over their torso, clear of the head, back and lifted boots.
     pub(super) fn marker(&self, scene: &Scene) -> Result<super::Vector3, String> {

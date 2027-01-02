@@ -162,6 +162,16 @@ The same controls work when you travel to Coppercross on the usual
 habitats map. Signed-in players can visit `/pit?city=1` or `/pit?fight=street`.
 The older `./run.sh sparring` shortcut also goes to the market.
 
+Exploration starts at the closest over-the-shoulder view. The street
+stays in focus as you zoom. During a takedown the camera follows the
+fall and returns as you stand. For a wider view, press **B** and choose
+**Play & sound → Camera**.
+
+To hear a fight, enable **Sound** in that panel and press **Esc**.
+Try headphones and circle a pedestrian between strikes. Breaths, hits and
+landings come from the [moving characters](renderer/ports/sound.md#street-fights).
+Turning the camera changes the direction you hear them from.
+
 Walk up to a pedestrian. Point the movement stick toward them or face
 them with the camera. Tap **J** to strike or **L** to grab. To keep
 someone in view, tap **Tab** within 5 m. Focus lets you circle them with

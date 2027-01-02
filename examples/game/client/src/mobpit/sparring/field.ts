@@ -4,6 +4,7 @@ import type { HabitatSound } from '../habitat-sound.ts';
 import type { MobPitClient } from '../client.ts';
 import type { Drawn } from '../webgpu.ts';
 import { bank } from './assets.ts';
+import { FightAudio, type PlaceSound } from './fight-audio.ts';
 import { FieldInput, MODIFIER } from './field-input.ts';
 import { fieldHud, type Device } from './field-hud.ts';
 import { DOWN, EVADE, GRAB, GUARD, HEAVY, LEFT, LIGHT, RIGHT, UP, type Status } from './moves.ts';
@@ -12,6 +13,8 @@ import { angle, approachBlocked, approachLimit, attemptDisposition, choosePerson
 export interface FightRenderer {
 	setFightMotions(data: Uint8Array): void;
 	fightFrame(key: string, frame: Uint8Array): string;
+	fightSoundSources(key: string): Float64Array;
+	fightSoundTick(key: string): number | undefined;
 	streetPeople(seconds: number): Float32Array;
 	streetMarker(rx: number, ry: number, walker: number): Float64Array;
 	view(): string;
@@ -52,6 +55,7 @@ export function fightCommand(playing: boolean, id: number, keys: number, yaw: nu
 export function streetFights(options: Options) {
 	const { pit, signal } = options;
 	const input = new FieldInput();
+	const audio = new FightAudio();
 	const cache = new Map<string, Contact>();
 	let me: Drawn | undefined, people: Pedestrian[] = [], zone = '';
 	let contact: Contact | undefined, attempt: Attempt | undefined, guardAction: number | undefined;
@@ -90,24 +94,17 @@ export function streetFights(options: Options) {
 	// Use exactly one confirmed contact, independent of drawing frequency.
 	// A reconnect must not play a whole history of old hits.
 	function impact(s: Status) {
+		if (device === 'keys' || document.hidden) return;
 		const e = s.event;
 		// A batch of snapshots can arrive after the hands close but before
 		// the throw selection opens. The grip is still current throughout
 		// that interval. Never replay its pulse once a throw has begun.
 		const grip = e.kind === 'Gripped' && s.action[0] === 'Clinch';
 		const freshTicks = grip ? (s.window?.[0] ?? 5) : 5;
-		if (!e.serial || s.tick - e.tick > freshTicks || document.hidden) return;
-		const pan = s.face * (e.who ? -0.21 : 0.21);
-		const hard = s.health.includes(0) || e.points >= 16;
-		if (e.kind === 'Landed' && e.action !== 'Whip') {
-			const floor = ['Double', 'Hip', 'Reap', 'Shoulder', 'Slam', 'Bridge'].includes(e.action);
-			options.sound.cue(floor ? 'land' : 'bashHit', { level: hard ? 1 : 0.7, pan });
-		} else if (e.kind === 'Blocked' || e.kind === 'Parried') {
-			options.sound.cue(s.armed ? 'clink' : 'bashHit', { level: 0.65, pan });
-		} else if (e.kind === 'Gripped' || e.kind === 'Escaped' || e.kind === 'Reversed' || e.action === 'Whip') {
-			options.sound.cue('throw', { level: 0.42, pan });
-		} else return;
-		if (device !== 'keys') options.pulse(hard);
+		if (!e.serial || e.tick > s.tick || s.tick - e.tick > freshTicks) return;
+		if (['Landed', 'Blocked', 'Parried', 'Gripped', 'Escaped', 'Reversed'].includes(e.kind)) {
+			options.pulse(s.health.includes(0) || e.points >= 16);
+		}
 	}
 
 	function prepare() {
@@ -119,6 +116,7 @@ export function streetFights(options: Options) {
 			if (signal.aborted || view !== options.view()) return;
 			view.setFightMotions(data);
 			installed = view;
+			audio.clear();
 			cache.clear();
 		}).catch(() => {
 			if (signal.aborted || view !== options.view()) return;
@@ -215,6 +213,7 @@ export function streetFights(options: Options) {
 	window.addEventListener('keyup', e => input.keyUp(e.code), { capture: true, signal });
 
 	function suspend() {
+		audio.clear();
 		input.clear();
 		follow = undefined;
 		ltDown = false;
@@ -464,6 +463,7 @@ export function streetFights(options: Options) {
 		const key = block + '/' + row.action;
 		seen.add(key);
 		let current = cache.get(key);
+		const previous = current?.state;
 		if (current?.row.playback !== row.playback) {
 			const state: Status = JSON.parse(view.fightFrame(key, row.playback));
 			state.health = [owner.hp, row.hp];
@@ -487,6 +487,7 @@ export function streetFights(options: Options) {
 		// can leave a pedestrian suspended in the final paired pose
 		// even after the player has run away. The room owns knockouts.
 		if (stepped && row.hp > 0) {
+			audio.clear(key);
 			const fall = stepped.state.exitFall;
 			if (fall) {
 				resident.knockdown = fall[0];
@@ -500,10 +501,14 @@ export function streetFights(options: Options) {
 			: { ...owner, fight, x: row.px, y: row.py, z: row.pz,
 			swing: 0, vx: 0, vy: 0, combo: 0, shot: 0, defense: 0, dash: 0, arms: 0, held: false };
 		resident.fight = { key, side: 1, yaw: row.yaw };
+		if (previous !== current.state && options.sound.running && !document.hidden) {
+			audio.observe(key, previous, current.state, drawn[index], resident);
+		}
 		if (owner.mine && block === zone && !stepped) return current;
 	}
 
 	function update(drawn: Drawn[], local: Drawn | undefined, other: Map<string, FightFields[]>, now: number, dt: number) {
+		if (!options.sound.running || document.hidden) audio.clear();
 		const here = pit.room() ?? '';
 		if (zone !== here) {
 			suspend();
@@ -523,7 +528,10 @@ export function streetFights(options: Options) {
 		for (const [block, records] of other) {
 			for (const row of records) renderContact(row, block, drawn, view, seen);
 		}
-		for (const key of cache.keys()) if (!seen.has(key)) cache.delete(key);
+		for (const key of cache.keys()) if (!seen.has(key)) {
+			audio.clear(key);
+			cache.delete(key);
+		}
 		if (own) {
 			// A failed target switch can also happen mid-grip. Let the next
 			// confirmed move replace its hint, even without a new approach.
@@ -638,6 +646,7 @@ export function streetFights(options: Options) {
 	}
 
 	return {
+		playSounds: (emit: PlaceSound) => audio.play(options.view(), emit),
 		update, command, sent, pad, sample, movement, busy, cycling: () => ltDown,
 		needsInput: () => active() && !options.blocked(),
 		defending: ownsY,

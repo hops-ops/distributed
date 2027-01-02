@@ -354,15 +354,21 @@ export function habitatHud(params: URLSearchParams, signal: AbortSignal, markHom
 	let populated = false;
 	let mode = weather.selectedIndex;
 	let hidden = false;
+	let openedFromPlay = false;
 
 	function show(on: boolean) {
 		if (on && document.pointerLockElement) document.exitPointerLock();
 		// Until the next paint a hidden control can still receive keydown.
 		// Return focus before the panel can swallow the next game shortcut.
-		const returnFocus = !on && panel.contains(document.activeElement);
+		const active = document.activeElement;
+		if (on) openedFromPlay = active === document.body || active instanceof HTMLCanvasElement;
+		const returnFocus = !on && panel.contains(active);
 		panel.hidden = !on;
 		compass.setAttribute('aria-expanded', String(on));
-		if (returnFocus) compass.focus({ preventScroll: true });
+		// Tab selects a pedestrian during play and navigates the HUD
+		// when the panel was opened via the compass.
+		if (returnFocus && openedFromPlay && active instanceof HTMLElement) active.blur();
+		else if (returnFocus) compass.focus({ preventScroll: true });
 		else compass.blur();
 	}
 	function hide(value: boolean) {

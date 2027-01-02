@@ -23,6 +23,7 @@ pub(super) struct Fights {
 
 struct Track {
     stream: Stream,
+    presented: Option<f64>,
     actors: [Option<String>; 2],
     offsets: [Vector3; 2],
     mobile: bool,
@@ -32,6 +33,10 @@ struct Track {
 impl Fights {
     pub fn ground_aim(&self) -> f64 {
         self.ground_aim
+    }
+
+    pub fn presented(&self, key: &str) -> Option<f64> {
+        self.tracks.get(key)?.presented
     }
 
     pub fn bank(&self) -> Option<&Bank> {
@@ -51,6 +56,7 @@ impl Fights {
         }
         let track = self.tracks.entry(key.into()).or_insert_with(|| Track {
             stream: Stream::new(&frame),
+            presented: None,
             actors: [None, None],
             mobile: false,
             yaw: 0.,
@@ -99,6 +105,7 @@ impl Fights {
         }
         let scene = gpu.scene_mut();
         for t in self.tracks.values_mut() {
+            t.presented = None;
             let [Some(a), Some(b)] = std::mem::take(&mut t.actors) else {
                 continue;
             };
@@ -113,6 +120,7 @@ impl Fights {
             t.stream
                 .fit_run(bank, &rigs, scales, || q.chest_vertices(scene))?;
             let (mut poses, clock) = t.stream.draw(bank, &rigs, scales, ms);
+            t.presented = Some(clock * f64::from(game_sim::mobpit::sparring::HZ));
             if a == "controlled" || b == "controlled" {
                 self.ground_aim = self.ground_aim.max(t.stream.ground_aim(&rigs, &poses));
             }

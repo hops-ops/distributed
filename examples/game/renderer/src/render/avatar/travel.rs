@@ -58,6 +58,10 @@ impl Travel {
         [self.sides[0].foot, self.sides[1].foot]
     }
 
+    pub(super) fn hands(&self) -> [Object3D; 2] {
+        [self.sides[0].hand, self.sides[1].hand]
+    }
+
     pub(super) fn right_arm(&self) -> Object3D {
         self.sides[1].arm
     }

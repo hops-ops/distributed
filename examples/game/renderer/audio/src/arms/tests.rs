@@ -235,7 +235,7 @@ fn effects_level_scales_even_the_first_transient_without_muting_the_environment(
 #[test]
 fn overlapping_events_remain_bounded_and_release_all_voices() {
     let mut mixer = Mixer::new(44100, 1);
-    for id in (1..=34).cycle().take(180) {
+    for id in (1..=41).cycle().take(180) {
         mixer.cue(Cue {
             id,
             kind: 5,
@@ -423,4 +423,174 @@ fn a_pet_cannot_replay_old_steps_or_steal_a_busy_voice() {
     let seed = bus.seed;
     bus.footfalls(&step(6., dog));
     assert_eq!(bus.seed, seed);
+}
+
+fn street_take(id: u32, kind: u32, metres: f32, pan: f32) -> Cue {
+    Cue {
+        id,
+        kind,
+        gain: 1.,
+        pan,
+        metres,
+        enclosure: 0.25,
+        blocked: false,
+        rear: 0.,
+    }
+}
+
+fn street_render(rate: u32, block: usize, seed: u32, cue: Cue) -> (Vec<f32>, Vec<f32>) {
+    let mut mixer = Mixer::new(rate, seed);
+    mixer.cue(cue);
+    let mut l = vec![0.; rate as usize];
+    let mut r = l.clone();
+    for (a, b) in l.chunks_mut(block).zip(r.chunks_mut(block)) {
+        mixer.render(a, b);
+    }
+    assert!(mixer.voices.is_empty());
+    assert!(l.iter().chain(&r).all(|v| v.is_finite() && v.abs() < 0.99));
+    (l, r)
+}
+
+#[test]
+fn street_contacts_and_effort_have_distinct_takes_and_clean_tails() {
+    for rate in [8_000, 44_100, 48_000, 96_000, 192_000] {
+        for id in 35..=41 {
+            let take =
+                |block, seed, kind| street_render(rate, block, seed, street_take(id, kind, 1., 0.));
+            let (l, r) = take(128, 18, 2);
+            let (other_l, other_r) = take(503, 18, 2);
+            assert!(
+                l == other_l && r == other_r,
+                "cue {id} changed with render block"
+            );
+            let peak = l.iter().chain(&r).fold(0_f32, |peak, x| peak.max(x.abs()));
+            assert!(peak > 0.005, "{rate} Hz, cue {id}, peak {peak}");
+            let end = rate as usize * 9 / 10;
+            assert!(
+                power(&l[end..]) < power(&l) * 0.001,
+                "{rate} Hz, cue {id} has a persistent tail"
+            );
+            assert!(l != take(128, 1234, 2).0, "cue {id} repeats its take");
+            if id >= 40 {
+                assert!(
+                    l != take(128, 18, 3).0,
+                    "cue {id} repeats its voice profile"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_punch_combination_varies_both_the_breath_and_the_contact() {
+    let mut mixer = Mixer::new(48_000, 123);
+    let mut previous = Vec::new();
+    for _ in 0..8 {
+        mixer.cue(street_take(40, 0, 0., 0.));
+        mixer.cue(street_take(35, 0, 1., 0.));
+        mixer.cue(street_take(41, 2, 1., 0.));
+        mixer.cue(street_take(41, 3, 1., 0.));
+        let clips: Vec<_> = mixer.voices.iter().map(|v| v.clip).collect();
+        assert_eq!(clips.len(), 5);
+        for (a, b) in clips.iter().zip(&previous) {
+            assert_ne!(a.as_ptr(), *b, "successive strikes reused the same take");
+        }
+        previous = clips.iter().map(|c| c.as_ptr()).collect();
+        mixer.voices.clear();
+    }
+}
+
+#[test]
+fn street_sources_follow_the_listener_and_sound_fainter_through_cover() {
+    let rate = 48_000;
+    let energy = |(l, r): &(Vec<f32>, Vec<f32>)| power(l) + power(r);
+    let brightness = |(l, r): &(Vec<f32>, Vec<f32>)| {
+        let edge = |signal: &[f32]| {
+            signal
+                .windows(2)
+                .map(|w| (w[1] - w[0]).powi(2))
+                .sum::<f32>()
+        };
+        (edge(l) + edge(r)) / (power(l) + power(r))
+    };
+    for id in 35..=41 {
+        let cue = |metres, pan| street_take(id, 2, metres, pan);
+        let render = |cue| street_render(rate, 128, 42, cue);
+        for pan in [-0.8, 0.8] {
+            let (l, r) = render(cue(2., pan));
+            assert!((power(&r) - power(&l)) * pan > 0.25 * (power(&r) + power(&l)));
+            // A world source cannot reach either ear before sound has travelled.
+            let arrival = (rate as f32 * 2. / 343.).round() as usize;
+            assert!(l[..arrival].iter().chain(&r[..arrival]).all(|x| *x == 0.));
+        }
+        let near = render(cue(2., 0.));
+        let far = render(cue(16., 0.));
+        let blocked = render(Cue {
+            blocked: true,
+            ..cue(2., 0.)
+        });
+        let rear = render(Cue {
+            rear: 1.,
+            ..cue(2., 0.)
+        });
+        assert!(
+            energy(&near) > energy(&far) * 8.,
+            "cue {id} carries too far"
+        );
+        assert!(
+            energy(&near) > energy(&blocked),
+            "cue {id} is louder behind a wall"
+        );
+        assert!(
+            brightness(&near) > brightness(&blocked),
+            "cue {id} loses no brightness behind cover"
+        );
+        assert!(
+            brightness(&near) > brightness(&rear),
+            "cue {id} loses no brightness behind the listener"
+        );
+    }
+}
+
+#[test]
+fn street_pcm_slots_start_and_end_without_a_step() {
+    for (bank, frames) in [
+        (
+            include_bytes!("../../clips/street-contacts.wav").as_slice(),
+            3_456,
+        ),
+        (
+            include_bytes!("../../clips/street-voices.wav").as_slice(),
+            9_216,
+        ),
+    ] {
+        // The mixer reads PCM directly, without a WAV decoder. A format
+        // change or an untapered edit can cause a click at every contact.
+        assert_eq!(&bank[..4], b"RIFF");
+        assert_eq!(&bank[20..24], &[1, 0, 1, 0]); // PCM, mono
+        assert_eq!(&bank[24..28], &24_000_u32.to_le_bytes());
+        assert_eq!(&bank[34..36], &16_u16.to_le_bytes());
+        assert_eq!(&bank[36..40], b"data");
+        assert_eq!((bank.len() - 44) % (frames * 2), 0);
+        for (i, slot) in bank[44..].chunks_exact(frames * 2).enumerate() {
+            let pcm = slot
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|&p| i16::from_le_bytes(p) as f32 / 32768.)
+                .collect::<Vec<_>>();
+            assert!(
+                pcm[0].abs() < 0.001 && pcm[frames - 1].abs() < 0.001,
+                "slot {i}"
+            );
+            let peak = pcm.iter().fold(0_f32, |peak, x| peak.max(x.abs()));
+            assert!((0.01..0.98).contains(&peak), "slot {i}, peak {peak}");
+            // The final millisecond should be close to silence even if
+            // resampling skips its very last sample.
+            let tail = pcm[frames - 24..]
+                .iter()
+                .fold(0_f32, |peak, x| peak.max(x.abs()));
+            assert!(tail < 0.01, "slot {i}, tail {tail}");
+        }
+    }
 }

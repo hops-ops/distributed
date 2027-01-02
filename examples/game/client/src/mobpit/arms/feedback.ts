@@ -123,12 +123,13 @@ export function feedback({ pit, sound, signal, effect, reduceFlashes, hit, blast
 		{ once: true }
 	);
 
-	function placed(name: SoundCue, at: Vec3, kind = 0, level = 1) {
+	function placed(name: SoundCue, at: Vec3, kind = 0, level = 1, listener = ear) {
 		if (!enabled || !sound.running) return;
-		const metres = distance(at, ear);
-		const pan = ((at[0] - ear[0]) * Math.sin(yaw) - (at[1] - ear[1]) * Math.cos(yaw)) / Math.max(0.5, metres);
-		const rear = Math.max(0, ((ear[0] - at[0]) * Math.cos(yaw) + (ear[1] - at[1]) * Math.sin(yaw)) / Math.max(0.5, metres));
-		const blocked = metres > 1 && !solid(scene(ear), scene(at));
+		const metres = distance(at, listener);
+		const dx = at[0] - listener[0], dy = at[1] - listener[1];
+		const pan = (dx * Math.sin(yaw) - dy * Math.cos(yaw)) / Math.max(0.5, metres);
+		const rear = Math.max(0, -(dx * Math.cos(yaw) + dy * Math.sin(yaw)) / Math.max(0.5, metres));
+		const blocked = metres > 1 && !solid(scene(listener), scene(at));
 		sound.cue(name, { kind, level, pan, metres, enclosure, blocked, rear });
 	}
 

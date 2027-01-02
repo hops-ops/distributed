@@ -428,6 +428,31 @@ impl PitRenderer {
         vec![(ndc.x + 1.) * 0.5 * width, (1. - ndc.y) * 0.5 * height]
     }
 
+    /// Voice profile then face, chest, hips and both hands in the game's
+    /// world axes (x, y, height). Queries follow sync, after both rigs move.
+    #[wasm_bindgen(js_name = fightSoundSources)]
+    pub fn fight_sound_sources(&self, key: &str) -> Vec<f64> {
+        let inner = self.inner.borrow();
+        let Some(body) = inner.bodies.get(key) else {
+            return Vec::new();
+        };
+        let Some(points) = body
+            .avatar
+            .as_ref()
+            .and_then(|a| a.sound_sources(inner.gpu.scene()).ok())
+        else {
+            return Vec::new();
+        };
+        let origin = inner.world(0., 0., 0.);
+        let mut sources = Vec::with_capacity(16);
+        sources.push(body.appearance.and_then(|a| a.model).unwrap_or(0) as f64);
+        for point in points {
+            let p = point - origin;
+            sources.extend([p.x, -p.z, p.y]);
+        }
+        sources
+    }
+
     /// The motion bank is installed on entering a populated street.
     #[wasm_bindgen(js_name = setFightMotions)]
     pub fn set_fight_motions(&self, bytes: Vec<u8>) -> Result<(), JsValue> {
@@ -443,6 +468,13 @@ impl PitRenderer {
             .fights
             .observe(key, bytes)
             .map_err(|e| JsValue::from_str(&e))
+    }
+
+    /// The tick in the pose on screen. Between room updates it can move
+    /// through a committed wind-up but never predict an unconfirmed impact.
+    #[wasm_bindgen(js_name = fightSoundTick)]
+    pub fn fight_sound_tick(&self, key: &str) -> Option<f64> {
+        self.inner.borrow().fights.presented(key)
     }
 
     /// Install the shared player models atomically. Existing bodies pick

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { delayRoomAdmission, openPit, startBrowserPit } from './helpers/webgpu-browser.mjs';
 import { market } from './helpers/coppercross.mjs';
+import { CUE } from '../src/mobpit/habitat-sound.ts';
 
 const city = { world: 'habitats', weather: 'clear', hour: '16', season: 'summer' };
 const street = page => page.evaluate(() => window.mobpit.fight());
@@ -40,6 +41,34 @@ async function look(page, distance = 3.7, setup = 'walk') {
 		renderer.setCameraBearing(Math.atan2(me.y - p.y, me.x - p.x) + 0.42);
 		return s.near === p.id;
 	}, [distance, setup], { timeout: setup === 'handoff' ? 52_000 : 30_000 });
+}
+
+// Observe spatial cues sent to the real AudioWorklet. Return to the
+// street with Escape, leaving Tab available to focus a pedestrian.
+async function listen(page) {
+	await page.evaluate(() => {
+		window.fightCues = [];
+		const post = MessagePort.prototype.postMessage;
+		MessagePort.prototype.postMessage = function (data, ...rest) {
+			if (data?.type === 'cue') window.fightCues.push(data);
+			return post.call(this, data, ...rest);
+		};
+	});
+	await page.keyboard.press('b');
+	await page.locator('#play-tab').click();
+	await page.locator('#habitat-controls [name=sound]').check();
+	await page.waitForFunction(() => document.querySelector('#habitat-audio-status')?.textContent === '');
+	await page.keyboard.press('Escape');
+	await page.locator('#play-tab').waitFor({ state: 'hidden' });
+}
+
+async function landing(page) {
+	const cues = await page.evaluate(() => window.fightCues);
+	const floor = cues.filter(cue => cue.id === CUE.fightFloor);
+	assert.equal(floor.length, 1);
+	assert.ok(cues.some(cue => cue.id === CUE.fightHurt));
+	assert.ok(!cues.some(cue => cue.id === CUE.bashHit));
+	return floor[0];
 }
 
 function addController(page) {
@@ -95,8 +124,10 @@ test('a walk-up grapple, slam and mount keep both players in the same live stree
 	assert.equal(await page.evaluate(() => window.mobpit.renderer.cameraPreset()), 'exploration');
 	assert.equal(await page.evaluate(() => window.mobpit.renderer.cameraState()[2]), 1.95);
 	assert.equal(await page.locator('.fight-options, .fight-enter, .in-fight').count(), 0);
+	await listen(page);
 	const other = await openPit(await h.newBrowser(), 'webgpu', 'Witness', market, city);
 	await playable(other.page);
+	await listen(other.page);
 	await page.bringToFront();
 	await look(page, 3.5, 'throw');
 	await page.keyboard.press('Tab');
@@ -146,6 +177,10 @@ test('a walk-up grapple, slam and mount keep both players in the same live stree
 	// when they regain their feet, even with focus released.
 	await page.waitForFunction(id => window.mobpit.fight().threat === id, focus, { timeout: 4500 });
 	assert.equal((await street(page)).zone, market);
+	// The same landing reaches both players. The witness hears it from across the street.
+	const local = await landing(page), witness = await landing(other.page);
+	assert.ok(local.metres > 0 && local.metres < 3, JSON.stringify(local));
+	assert.ok(witness.metres > local.metres, JSON.stringify(witness));
 	assert.equal(downloads.length, 1);
 	assert.deepEqual([...errors, ...other.errors], []);
 });
