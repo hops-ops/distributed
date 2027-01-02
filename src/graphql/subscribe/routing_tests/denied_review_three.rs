@@ -333,7 +333,7 @@ async fn a_related_row_of_a_row_far_before_a_page_moves_it() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_related_row_of_a_row_far_before_a_page_moves_it_on_postgres() {
     if let Some((_schema, store, engine)) = rooms_on_postgres("live_far_down").await {
-        let heard = store.read_model_changes();
+        let heard = from_here(store.read_model_changes()).await;
         far_down(&store, heard, &engine, &[4_097], 2).await;
     }
 }
@@ -347,7 +347,7 @@ async fn a_related_row_of_a_row_before_a_page_moves_it_at_any_offset() {
     let heard = store.read_model_changes();
     far_down(&store, heard, &engine, &[1_500, 4_096, 4_097], 7).await;
     if let Some((_schema, store, engine)) = rooms_on_postgres("live_any_offset").await {
-        let heard = store.read_model_changes();
+        let heard = from_here(store.read_model_changes()).await;
         far_down(&store, heard, &engine, &[1_500, 4_096, 4_097], 7).await;
     }
 }
@@ -617,7 +617,7 @@ async fn a_page_by_64_conditions_misses_nothing() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_page_by_64_conditions_misses_nothing_on_postgres() {
     if let Some((_schema, store, engine)) = rooms_on_postgres("live_64_conditions").await {
-        let heard = store.read_model_changes();
+        let heard = from_here(store.read_model_changes()).await;
         pages_by_many_conditions(&store, heard, &engine, rounds(6)).await;
     }
 }
@@ -734,7 +734,8 @@ async fn postgres_executes_whatever_is_routed_by_row() {
 #[cfg(feature = "postgres")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_read_of_20_nested_counts_does_not_wake_for_denied_rows_on_postgres() {
-    let Some((_schema, here, ..)) = folders_on_postgres("live_20_counts").await else {
+    let Some((_schema, here, _there, _follows)) = folders_on_postgres("live_20_counts").await
+    else {
         return;
     };
     let engine = folder_engine(here.pool().clone(), broadcast::channel(1).1);

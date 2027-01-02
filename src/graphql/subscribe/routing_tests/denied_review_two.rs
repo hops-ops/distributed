@@ -340,7 +340,8 @@ async fn a_read_of_many_lists_does_not_wake_for_denied_rows() {
 #[cfg(feature = "postgres")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_read_of_many_lists_does_not_wake_for_denied_rows_on_postgres() {
-    let Some((_schema, here, ..)) = folders_on_postgres("live_many_lists").await else {
+    let Some((_schema, here, _there, _follows)) = folders_on_postgres("live_many_lists").await
+    else {
         return;
     };
     let engine = folder_engine(here.pool().clone(), broadcast::channel(1).1);

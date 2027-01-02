@@ -554,8 +554,9 @@ async fn a_change_wakes_whom_it_concerns_and_nobody_else_on_postgres() {
         return;
     };
     let engine = builder.build().unwrap();
+    let heard = from_here(store.read_model_changes()).await;
     // Each takes some 330 round trips.
-    whom_a_change_wakes(&store, store.read_model_changes(), engine, rounds(30)).await;
+    whom_a_change_wakes(&store, heard, engine, rounds(30)).await;
 }
 
 // ---- What it costs --------------------------------------------------------------
@@ -674,7 +675,8 @@ async fn a_commit_asks_the_database_once_however_many_read_on_postgres() {
         .await
         .unwrap();
     let builder = || clubs_builder(pool.clone(), broadcast::channel(1).1);
-    what_a_commit_costs(&pool, &store, store.read_model_changes(), builder).await;
+    let heard = from_here(store.read_model_changes()).await;
+    what_a_commit_costs(&pool, &store, heard, builder).await;
 }
 
 /// How long the database takes to tell whom one row concerns, by how many that are
@@ -761,7 +763,7 @@ async fn how_long_a_question_takes_on_sqlite() {
 #[ignore = "a measurement"]
 async fn how_long_a_question_takes_on_postgres() {
     if let Some((_schema, store, builder)) = clubs_on_postgres("live_question").await {
-        let heard = store.read_model_changes();
+        let heard = from_here(store.read_model_changes()).await;
         how_long_a_question_takes(store.pool(), &store, heard, builder).await;
     }
 }
