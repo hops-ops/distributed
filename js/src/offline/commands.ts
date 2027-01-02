@@ -400,7 +400,6 @@ export class CommandQueue implements ReplicaCommandQueue {
 			entry.caller = undefined;
 			entry.wire?.reject(pending(command.commandId));
 		}
-		this.prepare();
 		// What waits for one that is kept hears that nobody sends that now.
 		this.#host.order()?.changed();
 		return waiting;
@@ -464,10 +463,7 @@ export class CommandQueue implements ReplicaCommandQueue {
 		}
 		// Nobody prepares it at the moment who would hear of that.
 		if (entry.round === undefined && (!this.open || !kept)) {
-			if (this.#failed && order === undefined) {
-				entry.kept = undefined;
-				this.prepare();
-			} else void this.#stopped(entry, kept ? pending(commandId) : aborted(commandId));
+			void this.#stopped(entry, aborted(commandId));
 		}
 		return kept;
 	}
@@ -516,6 +512,11 @@ export class CommandQueue implements ReplicaCommandQueue {
 		}
 		const ended = entry.round !== this.#round;
 		entry.round = undefined;
+		if (!this.open && command.kept && !entry.over) {
+			// Until it is known whether the disk has it: `#store` ends it then.
+			if (command.order === undefined) return;
+			error = pending(command.commandId);
+		}
 		if (!command.kept || entry.over || !this.open || code === 'REPLICA_COMMAND_DISPOSED') {
 			const failure = entry.failure ?? error;
 			if (entry.caller !== undefined) entry.caller.reject(failure);
@@ -641,7 +642,7 @@ export class CommandQueue implements ReplicaCommandQueue {
 			if (before !== undefined) {
 				// One that was kept and is gone from there is put back, and wakes the queue.
 				if (before.kept) return;
-				await waitForCommandOperation(this.#host.order()!.change, wire.request.signal).catch(() => undefined);
+				await this.#host.order()!.change;
 				continue;
 			}
 			if (taken !== undefined) {

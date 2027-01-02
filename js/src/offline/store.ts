@@ -252,7 +252,6 @@ export class OfflineStore implements OfflineCopy {
 		if (this.#closed) return;
 		this.#host.caller()?.preload().catch(() => undefined);
 		this.#adopt();
-		this.#commands!.wake();
 	}
 
 	#queue(opened: Promise<void>): CommandQueue {
@@ -1063,7 +1062,8 @@ export class OfflineStore implements OfflineCopy {
 			// One that was refused is the one before it, which it was to replace.
 			const stays =
 				there?.some((one) => one.commandId === commandId && (had || one.refused === undefined)) ?? had;
-			if (!stays) this.#host.caller()?.order.leave((one) => one === command);
+			// What the disk never had keeps its place until its call ends, which may issue it again.
+			if (had && !stays) this.#host.caller()?.order.leave((one) => one === command);
 			// Another page has deleted it, and knows more, or the disk never had it.
 			const gone = had ? 'REPLICA_COMMAND_TRANSPORT_AMBIGUOUS' : 'REPLICA_COMMAND_ABORTED';
 			reject(
