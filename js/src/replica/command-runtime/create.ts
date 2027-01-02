@@ -1364,19 +1364,32 @@ export function createReplicaCommandRuntime<
 			});
 			// One that is not to be kept does not wait for the disk.
 			const kept = keeps && (await waitForCommandOperation(keeps, request.signal));
-			if (kept === undefined) {
-				await order.turn(command, request.signal, () => replica[replicaCommandQueue] !== undefined);
-			}
-			result = await dispatchPrepared(
-				kept === undefined ? transport : { dispatch: kept },
-				request,
-				transportRetries,
-				assertDispatchOpen,
-				(count) => {
-					attempts = count;
-					command.sent = before + count;
+			const overtakes = (): boolean => kept === undefined && order.ahead(command) !== undefined;
+			const overtaken = failed('REPLICA_COMMAND_ABORTED');
+			const send = async (): Promise<ReplicaCommandTransportResult> => {
+				if (kept === undefined) {
+					await order.turn(command, request.signal, () => replica[replicaCommandQueue] !== undefined);
 				}
-			);
+				const earlier = attempts;
+				return dispatchPrepared(
+					kept === undefined ? transport : { dispatch: kept },
+					request,
+					transportRetries,
+					() => {
+						assertDispatchOpen();
+						if (overtakes()) throw overtaken;
+					},
+					(count) => {
+						attempts = earlier + count;
+						command.sent = before + attempts;
+					}
+				).catch((error: unknown) => {
+					if (error !== overtaken) throw error;
+					// The disk was read while it waited for a credential, and has one that comes first.
+					return send();
+				});
+			};
+			result = await send();
 		} catch (error) {
 			const current = !disposed && stillCurrent(authority);
 			if (current && attempts > 0) {

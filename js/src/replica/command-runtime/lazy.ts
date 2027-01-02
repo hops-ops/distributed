@@ -142,7 +142,8 @@ export function createLazyReplicaCommandRuntime<
 				},
 				() => replica[replicaCommandQueue],
 				pageOrder(replica),
-				(sent, options) => invoke(name, sent, options)
+				(sent, options) => invoke(name, sent, options),
+				true
 			);
 		sends.set(name, { hasInput: descriptor.hasInput, send });
 		defineBoundCommand(

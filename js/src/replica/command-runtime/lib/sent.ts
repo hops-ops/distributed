@@ -63,7 +63,8 @@ export function sendCommand(
 	authority: () => ReplicaCommandAuthoritySnapshot,
 	queue: () => ReplicaCommandQueue | undefined,
 	order: PageOrder,
-	dispatch: (input: unknown, callOptions: IssuedCommandOptions) => Promise<unknown>
+	dispatch: (input: unknown, callOptions: IssuedCommandOptions) => Promise<unknown>,
+	loads?: boolean
 ): ReplicaCommandCall<unknown, unknown> {
 	// One that was issued before goes through here again: its code is loaded by now, or the
 	// offline store prepares it.
@@ -93,7 +94,9 @@ export function sendCommand(
 	const options = { ...callOptions, commandId, [replicaCommandIssued]: command };
 	const run = (signal = options.signal): Promise<unknown> =>
 		dispatch(command.input, { ...options, ...(signal === undefined ? {} : { signal }) });
-	const sends = (): Promise<unknown> => queue()?.issue(options, run) ?? run();
+	// If there is no store any more, it ends with the one that it was issued with.
+	const sends = (): Promise<unknown> =>
+		(queue() ?? command.queue)?.issue(options, run, loads) ?? run();
 	const settles = async (): Promise<unknown> => {
 		try {
 			return await sends().catch((error: unknown) => {

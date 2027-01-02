@@ -1,4 +1,3 @@
-import { ReplicaCommandContractError } from '../../commands/errors.js';
 import { sameSession } from '../../distributed-replica/hydration.js';
 import { ReplicaCommandRuntimeError } from '../errors.js';
 import type { ReplicaCommandQueue, ReplicaCommandSession } from '../types.js';
@@ -133,13 +132,14 @@ export class PageOrder {
 	}
 }
 
-/** Each of these says that it did not run. So does whatever keeps it from being prepared. */
-const DID_NOT_RUN = new Set<unknown>([
-	'REPLICA_COMMAND_ABORTED',
-	'REPLICA_COMMAND_AUTHORITY_UNAVAILABLE',
-	'REPLICA_COMMAND_ID_IN_USE',
-	'REPLICA_COMMAND_RELOADING',
-	'REPLICA_COMMAND_SCOPE_INVALIDATED'
+/** What the server has said of it, or that nobody knows. Every other one says that it did not run. */
+const MAY_HAVE_RUN = new Set<unknown>([
+	'REPLICA_COMMAND_DISPOSED',
+	'REPLICA_COMMAND_OUTCOME_PENDING',
+	'REPLICA_COMMAND_PROJECTION_FAILED',
+	'REPLICA_COMMAND_PROTOCOL_INVALID',
+	'REPLICA_COMMAND_REJECTED',
+	'REPLICA_COMMAND_TRANSPORT_AMBIGUOUS'
 ]);
 
 /**
@@ -149,9 +149,7 @@ const DID_NOT_RUN = new Set<unknown>([
  */
 export function commandFailure({ commandId, sent }: PageCommand, error: unknown): unknown {
 	const { code, recovery } = (error ?? {}) as Partial<ReplicaCommandRuntimeError>;
-	if (sent === 0 || !(DID_NOT_RUN.has(code) || error instanceof ReplicaCommandContractError)) {
-		return error;
-	}
+	if (sent === 0 || MAY_HAVE_RUN.has(code)) return error;
 	return new ReplicaCommandRuntimeError('REPLICA_COMMAND_TRANSPORT_AMBIGUOUS', {
 		commandId,
 		cause: error,

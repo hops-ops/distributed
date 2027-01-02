@@ -179,10 +179,14 @@ export class CommandQueue implements ReplicaCommandQueue {
 
 	/* What the command runtime asks. */
 
-	issue<T>(options: IssuedCommandOptions, run: (signal?: AbortSignal) => Promise<T>): Promise<T> {
+	issue<T>(
+		options: IssuedCommandOptions,
+		run: (signal?: AbortSignal) => Promise<T>,
+		loads?: boolean
+	): Promise<T> {
 		const { commandId, signal, [replicaCommandIssued]: command } = options;
 		// This is what prepares it (`#attempt`).
-		if (command.queue === this) return run();
+		if (this.#entries.get(commandId)?.command === command) return run();
 		if (signal?.aborted) return Promise.reject(aborted(commandId));
 		const entry = new Entry(command, run);
 		let givesUp!: () => void;
@@ -192,14 +196,15 @@ export class CommandQueue implements ReplicaCommandQueue {
 			signal?.addEventListener('abort', givesUp);
 			const begins = (): void => {
 				if (signal?.aborted) return;
-				const current = this.#host.current();
-				if (!this.open && current !== undefined) {
-					// Another store has taken the place of this one while it waited.
-					signal?.removeEventListener('abort', givesUp);
-					return resolve(current.issue(options, run));
-				}
-				if (this.#entries.has(commandId)) {
+				// Another store may have taken the place of this one while it waited.
+				const next = this.open ? undefined : this.#host.current();
+				if (next === undefined && this.#entries.has(commandId)) {
 					return reject(new ReplicaCommandRuntimeError('REPLICA_COMMAND_ID_IN_USE', { commandId }));
+				}
+				if (loads || next !== undefined) {
+					command.queue = this;
+					signal?.removeEventListener('abort', givesUp);
+					return resolve(next?.issue(options, run, loads) ?? run());
 				}
 				entry.since = this.#doubts;
 				this.#enter(entry);
@@ -251,8 +256,9 @@ export class CommandQueue implements ReplicaCommandQueue {
 	/** Nothing of the store is for it: it has ended, or the command runtime sends it. */
 	#frees(entry: Entry): undefined {
 		const { command } = entry;
+		if (this.#entries.get(command.commandId) !== entry) return;
+		this.#entries.delete(command.commandId);
 		command.queue = undefined;
-		if (this.#entries.get(command.commandId) === entry) this.#entries.delete(command.commandId);
 	}
 
 	/* What the store tells. */
@@ -400,7 +406,11 @@ export class CommandQueue implements ReplicaCommandQueue {
 			if (kept === undefined || entry.over || (failed && command.order === undefined)) continue;
 			if (caller !== undefined) waiting.set(command.commandId, { command, reject: caller.reject, kept });
 			entry.caller = undefined;
-			entry.wire?.reject(pending(command.commandId));
+			if (command.order === undefined) continue;
+			// The next store finds it on the disk, and has it from then on.
+			this.#frees(entry);
+			if (entry.wire === undefined) entry.stop.abort();
+			else entry.wire.reject(pending(command.commandId));
 		}
 		// What waits for one that is kept hears that nobody sends that now.
 		this.#host.order()?.changed();

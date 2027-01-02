@@ -142,9 +142,14 @@ export type ReplicaCommandQueue = Readonly<{
 	/**
 	 * Settles as `run` does. But while a command is kept, and its preparation ends because
 	 * the authority for it does, it is run again in time. `signal` ends such a run, in place
-	 * of that of the `options`.
+	 * of that of the `options`. One that `loads` the code of the commands only waits here
+	 * until the store is open: it is issued again with that code, and is the store's then.
 	 */
-	issue<T>(options: IssuedCommandOptions, run: (signal?: AbortSignal) => Promise<T>): Promise<T>;
+	issue<T>(
+		options: IssuedCommandOptions,
+		run: (signal?: AbortSignal) => Promise<T>,
+		loads?: boolean
+	): Promise<T>;
 	/**
 	 * Keep a prepared command, whose prediction is shown. Once the disk has it this yields
 	 * what sends it in its turn, and answers only with what settles it. `undefined`: it is
