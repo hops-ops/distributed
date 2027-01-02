@@ -1,0 +1,5 @@
+/target/
+/pkg/
+/web/pkg/
+# Own workspace: pin three-rs-wasm and wgpu the same way three_scene does.
+!Cargo.lock

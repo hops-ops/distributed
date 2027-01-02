@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+	<head>
+		<meta charset="utf-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1" />
+		<title>Bounced light comparison · distributed_game_three</title>
+		<link rel="stylesheet" href="./style.css" />
+	</head>
+	<body>
+		<canvas id="stage"></canvas>
+		<aside id="panel">
+			<header>
+				<p class="kicker">distributed_game_three experiment</p>
+				<h1>Bounced light</h1>
+				<p class="lede">
+					One room, one camera path. Switch lighting without moving the
+					scene. Solstice is a labelled fallback: its GI volume cannot
+					share this renderer.
+				</p>
+			</header>
+			<div class="modes" role="tablist" aria-label="Lighting mode">
+				<button type="button" data-mode="baseline" class="active">Baseline</button>
+				<button type="button" data-mode="probes">Light probes</button>
+				<button type="button" data-mode="ssgi">SSGI</button>
+				<button type="button" data-mode="solstice" class="fallback">Solstice fallback</button>
+			</div>
+			<div class="views" aria-label="Matched viewpoints">
+				<button type="button" data-view="">Path</button>
+				<button type="button" data-view="doorway">Doorway</button>
+				<button type="button" data-view="thin-wall">Thin wall</button>
+				<button type="button" data-view="bleed">Colour bleed</button>
+				<button type="button" data-view="corner">Dark corner</button>
+				<button type="button" data-view="mover">Moving crate</button>
+			</div>
+			<div class="transport">
+				<button type="button" id="play">Pause</button>
+				<button type="button" id="rebake">Rebake probes</button>
+			</div>
+			<dl id="metrics">
+				<div><dt>Adapter</dt><dd id="adapter">waiting</dd></div>
+				<div><dt>Device</dt><dd id="device">waiting</dd></div>
+				<div><dt>CPU frame</dt><dd id="cpu">—</dd></div>
+				<div><dt>GPU complete</dt><dd id="gpu">—</dd></div>
+				<div><dt>Bake</dt><dd id="bake">—</dd></div>
+				<div><dt>Tracked GPU bytes</dt><dd id="memory">—</dd></div>
+			</dl>
+			<p id="note" class="note">
+				Cloud and CI machines often report a software adapter. Those
+				timings are not real GPU performance.
+			</p>
+			<section id="solstice-card" hidden>
+				<h2>Solstice is not on this canvas</h2>
+				<p>
+					A faithful slice would need Solstice’s cluster voxeliser,
+					clipmap radiance cache and screen probes, all bound to its
+					own G-buffer and wgpu 30. This page keeps the same room
+					description for a separately labelled viewer comparison.
+					See <code>RESULTS.md</code>.
+				</p>
+			</section>
+			<p id="status">Loading WebGPU…</p>
+		</aside>
+		<script type="module" src="./main.js"></script>
+	</body>
+</html>
