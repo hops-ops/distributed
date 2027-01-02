@@ -1058,10 +1058,7 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 		// its position: that tells nothing of a table without a projector, or of what
 		// was written since.
 		const indexRevision =
-			source === 'live' ||
-			sourceSwitched ||
-			level ||
-			(writeIndexes && shared.disposition === 'higher')
+			sourceSwitched || (writeIndexes && shared.disposition === 'higher')
 				? this.#operations.allocateIndexRevision()
 				: (requestRevision ?? this.#operations.allocateIndexRevision());
 		const overtaken = new Set(
@@ -1221,8 +1218,8 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 			if (sourceSwitched) this.#live.restartLive(key);
 			if (overtaken.size > 0) this.#live.overtaken(key);
 			for (const indexKey of overtaken) memberships.delete(indexKey);
-			if (writeIndexes) this.#live.answered(key, memberships);
 		}
+		if (writeIndexes) this.#live.answered(key, memberships);
 		this.#authority.commit(staged);
 		this.#live.resumeLive();
 		this.#live.emit(key, false);

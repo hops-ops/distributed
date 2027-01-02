@@ -186,9 +186,7 @@ export class OperationProtocols {
 	compare(key: string, other: string, source: OperationProtocolSource): IndexDisposition {
 		const left = this.#groups.get(key)?.live;
 		const right = this.#groups.get(other)?.[source];
-		if (left?.snapshotScope === undefined || right?.snapshotScope === undefined) {
-			return 'incomparable';
-		}
+		if (!left || !right) return 'incomparable';
 		return compareIndexVector(
 			left.indexClocks,
 			[...right.indexClocks].map(([projection, clock]) => ({ projection, ...clock }))

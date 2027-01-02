@@ -313,7 +313,6 @@ export class LiveCoordinator {
 			// A stream that began anew for that: whether they still differ an answer says.
 			else if (before === undefined) this.#refresh(by);
 		}
-		this.answered(key, said);
 	}
 
 	/**
@@ -384,12 +383,12 @@ export class LiveCoordinator {
 	}
 
 	/**
-	 * Compare a result of the operation `by` with what the open streams said last. If
-	 * that is something else, and no position says that the result is older, the stream
-	 * says so itself soon, or `by` has a stream that does.
+	 * Compare a result of the operation `by`, which no position says is older, with what
+	 * the open streams said last. If that is something else, the stream says so itself
+	 * soon, or `by` has a stream that does.
 	 */
 	answered(by: string, memberships: ReplicaIndexMemberships): void {
-		const source = this.#lives.get(by)?.said === memberships ? 'live' : 'query';
+		const frame = this.#lives.get(by)?.said === memberships;
 		for (const [key, entry] of this.#lives) {
 			if (entry.said === memberships) continue;
 			for (const [indexKey, other] of memberships) {
@@ -398,12 +397,11 @@ export class LiveCoordinator {
 				if (deepEqual(said, other)) {
 					entry.others.delete(indexKey);
 					this.state(key).doubts?.delete(JSON.stringify([by, indexKey]));
-				} else if (this.#operations.compare(key, by, source) !== 'lower') {
+				} else {
 					// Only an answer is left to the stream: a frame has been written.
-					const left =
-						source === 'query'
-							? { said: other, fence: this.#operations.fence(indexKey) }
-							: undefined;
+					const left = frame
+						? undefined
+						: { said: other, fence: this.#operations.fence(indexKey) };
 					this.#doubt(key, entry, indexKey, by, other, left);
 				}
 			}

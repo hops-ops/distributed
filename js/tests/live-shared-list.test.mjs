@@ -561,6 +561,29 @@ test('a page that is hydrated again takes the lists that no open stream brings',
 	assert.equal(page.ids('titles'), '1,2');
 });
 
+test('and they stay, whatever was left to a stream that the page closed just before', async () => {
+	const page = sharedLists(QUERIES);
+	page.rows = rows('1');
+	page.show('titles');
+	page.show('states', false);
+	await page.scheduler.advance(SECOND);
+	page.stream = () => 'silent';
+	page.commit(add('2'));
+	void page.watches.states.refresh();
+	await page.scheduler.advance(SECOND);
+	page.commit(add('3'));
+	const server = sharedLists(QUERIES);
+	server.rows = page.rows;
+	server.show('titles', false);
+	await server.scheduler.advance(SECOND);
+	const seed = server.replica.dehydrate();
+	page.watches.titles.destroy();
+	assert.equal(page.replica.hydrate(seed, seed.scope), true);
+	page.show('titles', false);
+	await flush();
+	right(page, 'titles');
+});
+
 test('and the later rows of one that a stream does bring', async () => {
 	const pages = [];
 	for (const title of ['old', 'new']) {
@@ -1206,6 +1229,23 @@ test('and an older answer of the same SQL begins no stream anew', async () => {
 	assert.deepEqual(page.cost(), { requests: 2, streams: 1 });
 });
 
+test('an answer of the same SQL at the position of a stream is written at once', async () => {
+	// No position tells whether a row is in the list.
+	const same = { ...QUERIES.titles, list: 'open', sql: 'titles', reads: () => ['notes'] };
+	const page = sharedLists(
+		{ titles: same, others: same },
+		{ ...OPEN, latency: (which) => (which === 'frame' ? 200 : 10) }
+	);
+	page.rows = rows('1', '2');
+	page.show('titles');
+	page.show('others', false);
+	await page.scheduler.advance(SECOND);
+	page.commit(edit('1', { done: 'yes' }));
+	void page.watches.others.refresh();
+	await page.scheduler.advance(50);
+	right(page, 'titles', 'others');
+});
+
 test('but one at the same position may be older, and is taken back once its stream ends', async () => {
 	// No position tells whether a row is in the list.
 	const same = { ...QUERIES.titles, list: 'open', sql: 'titles', reads: () => ['notes'] };
@@ -1229,6 +1269,50 @@ test('but one at the same position may be older, and is taken back once its stre
 	page.watches.slow.destroy();
 	await flush();
 	right(page, 'quick');
+});
+
+test('and an older frame of the same SQL begins no other stream anew', async () => {
+	const same = { ...QUERIES.titles, sql: 'titles' };
+	const page = sharedLists(
+		{ slow: same, quick: same },
+		{
+			mode: 'resumable',
+			latency: (which, name) => (which === 'frame' && name === 'slow' ? 200 : 10)
+		}
+	);
+	page.rows = rows('1', '2');
+	page.show('quick');
+	page.show('slow');
+	await page.scheduler.advance(SECOND);
+	page.commit(add('3'));
+	await page.scheduler.advance(80);
+	page.stream = (name) => (name === 'slow' ? 'silent' : 'whole');
+	page.commit(add('4'));
+	await page.scheduler.advance(SECOND);
+	page.stream = () => 'whole';
+	await page.scheduler.advance(TEN_MINUTES);
+	right(page, 'slow', 'quick');
+	assert.equal(page.cost().streams, 2);
+});
+
+test('but not one that positions say is later', async () => {
+	const same = { ...QUERIES.titles, sql: 'titles' };
+	const page = sharedLists(
+		{ slow: same, quick: same },
+		{
+			mode: 'resumable',
+			latency: (which, name) => (which === 'frame' && name === 'slow' ? 200 : 10)
+		}
+	);
+	page.rows = rows('1', '2');
+	page.show('quick');
+	page.show('slow');
+	await page.scheduler.advance(SECOND);
+	page.commit(add('3'));
+	await page.scheduler.advance(50);
+	page.watches.quick.destroy();
+	await flush();
+	right(page, 'slow');
 });
 
 test('but it says nothing of a list with other arguments', async () => {
