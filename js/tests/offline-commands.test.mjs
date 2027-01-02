@@ -2384,6 +2384,26 @@ test('and one over nothing but a copy ends as without a store, if nobody is name
 	}
 });
 
+test('and so does one whose page is given another token, as it knows nobody until its next answer', async () => {
+	const world = new CommandWorld();
+	const loaded = slowCode(world);
+	const page = opened(world);
+	await world.advance(SAVED);
+	assert.equal(page.replica.scope.user, 'ada');
+	const { commandId } = page.issue('todo.rename', ONE);
+	await world.settle();
+	page.client.invalidateAuthorization();
+	assert.equal(page.replica.scope, undefined);
+	await world.settle();
+	assert.equal(page.outcomes.get(commandId), 'REPLICA_COMMAND_SCOPE_INVALIDATED');
+	// The next one is hers again, as soon as there was an answer.
+	await page.refresh('tasks');
+	page.issue('todo.rename', TWO);
+	loaded();
+	await world.advance(SAVED);
+	assert.deepEqual([world.service.ran.map(({ input }) => input.title), kept(world), reports()], [['TWO'], [], []]);
+});
+
 test('however often another store is opened meanwhile, its caller hears the answer', async () => {
 	for (const title of ['ONE', 'refuse']) {
 		const world = new CommandWorld();

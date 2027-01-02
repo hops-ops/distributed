@@ -10,10 +10,11 @@ import * as commands from 'the-commands';
 window.start = ({ user, token, renews = false, live = true }) => {
 	window.token = token;
 	window.seen = [];
+	let used;
 	const client = createDistributedClient({
 		url: '/graphql',
 		session: {
-			getAuth: () => ({ accessToken: window.token }),
+			getAuth: () => ({ accessToken: (used = window.token) }),
 			// Renewal takes until the test ends it, as a sign-in dialog does.
 			...(renews ? { renew: () => new Promise((done) => (window.renewed = done)) } : {})
 		},
@@ -23,10 +24,10 @@ window.start = ({ user, token, renews = false, live = true }) => {
 	/** How often the server has refused the session of a store. */
 	let refusals = 0;
 	/**
-	 * How often the page may have known nobody for a while, which matters to a command whose
-	 * code is still loading: there is another store, or another token.
+	 * What the page may have known nobody after for a while, which matters to a command whose
+	 * code is still loading: another store, and another token once it was used.
 	 */
-	const doubts = () => (commands.createLazyCommands === undefined ? '' : `${stores} ${window.token}`);
+	const doubts = () => (commands.createLazyCommands === undefined ? '' : `${stores} ${used}`);
 	let stores = 0;
 	Object.assign(window, {
 		client,
