@@ -253,7 +253,7 @@ export class ReplicaAuthority {
 			throw new TypeError('replica artifact protocol version is unsupported');
 		}
 		if (binding.schemaHash !== envelope.schemaHash) {
-			this.#purge();
+			if (this.#scope !== undefined) this.#purge();
 			protocolInvalid('extensions.distributed.schemaHash');
 		}
 		const expectedOperation =

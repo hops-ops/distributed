@@ -15,7 +15,7 @@ export const redirect = (location, status = 302) =>
 	new Response(null, { status, headers: { location } });
 
 /**
- * `answer(query)` answers a request, if it is not the service that does, and
+ * `answer(query, body)` answers a request, if it is not the service that does, and
  * `begins(push, query)` has a stream begin with its first frame, now or later. A
  * redirect is followed as a browser does, to the service or elsewhere. Without
  * `differences` the server is one that sends complete frames only. A socket that
@@ -82,11 +82,12 @@ export function clientPage(
 		onAuthError: () => undefined,
 		session,
 		fetch: bounded(async (_, { body, redirect: mode }) => {
-			const query = named(JSON.parse(body).query);
+			const asked = JSON.parse(body);
+			const query = named(asked.query);
 			page.requests.push(query);
 			await macrotask();
 			if (!world.online) throw new TypeError('Failed to fetch');
-			const own = await answer?.(query);
+			const own = await answer?.(query, asked);
 			const location = own?.headers?.get('location');
 			if (location && mode === 'manual') {
 				// All that a browser tells of it.
