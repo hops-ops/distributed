@@ -464,8 +464,9 @@ async fn client_loop(
                                 break;
                             }
                             if let Err(error) = crate::gateway::graphql::admit_request(&payload, execution.capabilities()) {
-                                let _ = out.try_send(protocol.next(&id, error.envelope()).into());
-                                let _ = out.try_send(ws::complete(&id).into());
+                                for message in refused(protocol, &id, error.envelope()) {
+                                    let _ = out.try_send(message);
+                                }
                                 continue;
                             }
                             let open = Arc::new(());
@@ -538,6 +539,16 @@ impl From<serde_json::Value> for Outgoing {
             from: None,
         }
     }
+}
+
+/// What a request is told that opened no operation. So it ends none: a message may
+/// be taken from the queue after the next of the client, which can have opened one
+/// with the same id by then.
+fn refused(protocol: WsProtocol, id: &str, answer: serde_json::Value) -> [Outgoing; 2] {
+    [protocol.next(id, answer), ws::complete(id)].map(|message| Outgoing {
+        ends: None,
+        ..message.into()
+    })
 }
 
 /// Where one operation writes its frames.
@@ -786,4 +797,20 @@ pub(super) async fn upgrade_embedded(
             .await;
         })
         .into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_refusal_ends_no_operation_that_has_its_id_by_then() {
+        let answer = serde_json::json!({"errors": [{"message": "refused"}]});
+        let told = refused(WsProtocol::TransportWs, "1", answer);
+        assert!(told[0].text.contains("refused"));
+        assert!(told[1].text.contains("complete"));
+        assert!(told.iter().all(|message| message.ends.is_none()));
+        // As the last word of an operation does.
+        assert_eq!(Outgoing::from(ws::complete("1")).ends.unwrap(), "1");
+    }
 }
