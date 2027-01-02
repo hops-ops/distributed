@@ -10,7 +10,7 @@ import test from 'node:test';
 import { random } from './fixtures/cache-engine-random.mjs';
 import { macrotask } from './fixtures/fake-browser.mjs';
 import { clientPage } from './fixtures/offline-client.mjs';
-import { NOT_STORED, SAVED, STORED, World } from './fixtures/offline-world.mjs';
+import { NOT_STORED, SAVED, STORED, World, artifact } from './fixtures/offline-world.mjs';
 import { Todos, scripted, wireFrame } from './fixtures/replica-todos.mjs';
 
 /** How long an answer takes. */
@@ -42,7 +42,7 @@ function rollout(t, route, { streams = () => 'new', ...options } = {}) {
 			await new Promise((resolve) => clock.setTimeout(resolve, TRIP));
 			one.server = server = route(query, one);
 			if (world.session === null) return undefined;
-			return Response.json(service.answer(world.session, query));
+			return service.refuses?.(one) ?? Response.json(service.answer(world.session, query));
 		},
 		begins: (push) => {
 			opened.push(clock.now());
@@ -138,6 +138,77 @@ test('and that has all rows again soon if only its sockets get to the other one,
 	await one.after(2 * SECOND);
 	assert.deepEqual([one.scope, ...one.complete], ['old', true, true]);
 	assert.equal(one.page.shown('all').live, 'reconnecting');
+});
+
+/*
+ * A service that is built with the gateway reads the scope that a page names with each
+ * request, and refuses another one, without saying which it is now
+ * (`GraphqlEngine::prepare_read`, `DeliveryError::ScopeChanged`).
+ */
+const SCOPE_CHANGED = { message: 'ScopeChanged', extensions: { code: 'FRESHNESS_SCOPE_CHANGED' } };
+const gateway = (one) => {
+	const { service } = one.world;
+	service.refuses = ({ named, server }) =>
+		named === undefined || named.endsWith(`:${server}`)
+			? undefined
+			: Response.json({ data: null, errors: [SCOPE_CHANGED] });
+	/** Generated for such a service, a query has the protocol that the page names too. */
+	return (query, live = false) => {
+		const plain = artifact(query, one.page.schema);
+		const protocol = { ...plain.protocol, protocolHash: `sha256:${'5'.repeat(64)}` };
+		return one.page.replica.watch({ ...plain, protocol }, {}, { live });
+	};
+};
+
+test('a page is answered again after its session has got another scope, if the service reads what the page names with a request', async (t) => {
+	let server = 'old';
+	const one = rollout(t, () => server);
+	const watches = ['all', 'secrets'].map((query) => gateway(one)(query));
+	await one.after(SAVED);
+	assert.ok(watches.every((watch) => watch.get().complete));
+
+	server = 'new';
+	const before = one.asked.length;
+	void watches[0].refresh();
+	await one.after(SAVED);
+	for (const watch of watches) assert.deepEqual([watch.get().complete, watch.get().errors], [true, []]);
+	assert.equal(one.scope, 'new');
+	// The one that was refused, the same without a name, and the other query.
+	assert.deepEqual(
+		one.asked.slice(before).map(({ query, named }) => [query, named?.split(':').at(-1)]),
+		[['all', 'old'], ['all', undefined], ['secrets', 'new']]
+	);
+	assert.deepEqual(await one.after(10 * MINUTE), [0, 0]);
+});
+
+test('a request that names no scope, and is refused all the same, is not sent again', async (t) => {
+	const one = rollout(t, () => 'new');
+	const watch = gateway(one)('all');
+	await one.after(SAVED);
+	one.world.service.refuses = () => Response.json({ data: null, errors: [SCOPE_CHANGED] });
+	void watch.refresh();
+	assert.deepEqual(await one.after(10 * MINUTE), [2, 0]);
+	assert.deepEqual([watch.get().complete, watch.get().errors.length], [true, 1]);
+});
+
+test('and so is a live query, whose stream is refused for the same reason', async () => {
+	const { replica, scheduler, fetches, subscriptions } = scripted();
+	const protocol = { ...Todos.protocol, protocolHash: `sha256:${'5'.repeat(64)}` };
+	const watch = replica.watch({ ...Todos, protocol }, {}, { live: true });
+	const names = ({ request }) => request.extensions.gatewayFreshness?.cacheScope;
+	await macrotask();
+	fetches[0].resolve(wireFrame({ cacheScope: 'cache:a' }));
+	await macrotask();
+	subscriptions[0].observer.error(Object.assign(new Error(), { retryable: true }));
+	await scheduler.advance(SECOND);
+	assert.equal(names(fetches[1]), 'cache:a');
+	fetches[1].resolve({ data: null, errors: [SCOPE_CHANGED] });
+	await macrotask();
+	assert.equal(names(fetches[2]), undefined);
+	fetches[2].resolve(wireFrame({ cacheScope: 'cache:b' }));
+	await macrotask();
+	assert.equal(names(subscriptions.at(-1)), 'cache:b');
+	assert.deepEqual([watch.get().complete, watch.get().live], [true, 'active']);
 });
 
 test('a page with many queries has all of them soon, and asks no more, if any server answers', async (t) => {

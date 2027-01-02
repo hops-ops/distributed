@@ -110,6 +110,8 @@ export class LiveCoordinator {
 	#connection: ReplicaLiveConnection = 'online';
 	/** When a request was last answered in the scope in force. */
 	#answeredAt = -Infinity;
+	/** A scope that the service has refused to be asked in. */
+	#refusedScope: ProtocolGeneration | undefined;
 
 	constructor(options: {
 		transport: ReplicaTransport | undefined;
@@ -658,6 +660,14 @@ export class LiveCoordinator {
 					return;
 				}
 				if (
+					request.extensions.gatewayFreshness !== undefined &&
+					result.errors?.some(({ extensions: of }) => of?.code === 'FRESHNESS_SCOPE_CHANGED')
+				) {
+					// It does not say what the scope is now. Whoever names none is told.
+					this.#refusedScope = scope;
+					return this.#askAgain(watch, flight);
+				}
+				if (
 					this.#scheduler.now() - this.#answeredAt < SCOPE_HOLD_MS &&
 					this.#authority.contradicts(watch.artifact.protocol.schemaHash, named)
 				) {
@@ -738,12 +748,14 @@ export class LiveCoordinator {
 	async #askAgain<TData, TVariables extends GraphqlVariables>(
 		watch: ReplicaWatchState<TData, TVariables>,
 		flight: Flight,
-		pause: number
+		pause = 0
 	): Promise<void> {
-		await new Promise<void>((resolve) => {
-			unrefTimer(this.#scheduler.setTimeout(resolve, pause));
-			flight.controller.signal.addEventListener('abort', () => resolve());
-		});
+		if (pause > 0) {
+			await new Promise<void>((resolve) => {
+				unrefTimer(this.#scheduler.setTimeout(resolve, pause));
+				flight.controller.signal.addEventListener('abort', () => resolve());
+			});
+		}
 		if (this.#inFlight.get(watch.key) !== flight) return;
 		this.#inFlight.delete(watch.key);
 		return this.fetch(watch, true, flight.quiet, flight);
@@ -1166,7 +1178,10 @@ export class LiveCoordinator {
 		artifact: ReplicaOperationArtifact<unknown, GraphqlVariables>,
 		key: string
 	): Readonly<Record<string, unknown>> {
-		const freshness = this.#freshness(artifact, key);
+		const freshness =
+			this.#authority.scope === this.#refusedScope
+				? undefined
+				: this.#freshness(artifact, key);
 		return Object.freeze({
 			...replicaClientRequestExtensions(artifact).extensions,
 			...(freshness === undefined ? {} : { gatewayFreshness: freshness })
