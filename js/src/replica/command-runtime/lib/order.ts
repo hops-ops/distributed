@@ -28,6 +28,11 @@ export class PageCommand {
 	) {}
 }
 
+/** Whether both are of one session and change the same row, as far as is known. */
+const meets = ({ session, rows }: PageCommand, command: PageCommand): boolean =>
+	(session.user === undefined || sameSession(session, command.session)) &&
+	(rows === undefined || rows.some((row) => command.rows!.includes(row)));
+
 const orders = new WeakMap<object, PageOrder>();
 
 /** Of the commands of a page, whichever of its runtimes and stores they come from. */
@@ -109,12 +114,13 @@ export class PageOrder {
 	/** The first that it has to wait for. One that has left waits for nothing. */
 	ahead(command: PageCommand): PageCommand | undefined {
 		const at = this.#commands.indexOf(command);
-		return this.#commands.find(
-			({ session, rows }, index) =>
-				index < at &&
-				(session.user === undefined || sameSession(session, command.session)) &&
-				(rows === undefined || rows.some((row) => command.rows!.includes(row)))
-		);
+		return this.#commands.find((one, index) => index < at && meets(one, command));
+	}
+
+	/** Whether the disk has one that is to wait for it, or is given it now. */
+	overtaken(command: PageCommand): boolean {
+		const at = this.#commands.indexOf(command);
+		return this.#commands.some((one, index) => index > at && one.kept && meets(one, command));
 	}
 
 	/** Until nothing is ahead of it. One that is on the disk runs only if a store `sends` it. */

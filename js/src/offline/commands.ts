@@ -218,7 +218,9 @@ export class CommandQueue implements ReplicaCommandQueue {
 		if (entry.kept === undefined) {
 			// Without a question for it nobody could tell whose session it would be sent in.
 			const tables = send.status === undefined ? [] : plan.dependencies;
-			if (!this.#host.keeps(tables) || this.#failed) return this.#frees(entry);
+			if (!this.#host.keeps(tables) || this.#failed || this.#host.order()!.overtaken(entry.command)) {
+				return this.#frees(entry);
+			}
 			entry.name = name;
 			entry.kept = this.#store(entry);
 		}

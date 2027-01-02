@@ -1228,10 +1228,12 @@ try {
   and takes effect once.
 - **A page's commands on one row run in the order of issue**, kept or not. Whether a
   store is being opened, is replaced, has ended or has a slow disk changes where a command
-  is written, never its place in that order. What a store finds on the disk from before,
-  of an earlier visit or another tab, goes in front of all that the page has issued on
-  that row, as soon as the page has read it. The one exception is a command that was sent
-  before that: what was on the disk may run after it.
+  is written, never its place in that order. (One that was sent while there was no store,
+  and is prepared again for other rights, is not written if the disk has a later one on its
+  row by then: it goes as without a store.) What a store finds on the disk from before, of
+  an earlier visit or another tab, goes in front of all that the page has issued on that
+  row, as soon as the page has read it. The one exception is a command that was sent before
+  that: what was on the disk may run after it.
 - **Only an answer that the server has recorded ends one.** No network, a 401, a 503,
   a command that is still being run and anything the client does not recognise pause
   the queue: 2, 4, 8, 16 and 32 seconds, and then a minute, each shorter by up to a
