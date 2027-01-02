@@ -15,8 +15,11 @@
  *     --eligible-role admin --eligible-role user --schema-role user \
  *     --documents "$S/docs/*.graphql" --out $S/out
  *   cd js && npm run build && ORIGIN=<path of e2e-ui> GENERATED=<path of $S/out> \
- *     PLAYWRIGHT=<directory with node_modules/playwright-core> \
+ *     PLAYWRIGHT=<directory with node_modules/playwright-core> [BROWSER=webkit] [CLIENT=lazy] \
  *     node tests/browser/<script>.mjs
+ *
+ * The client has the code of its commands from the start, or, if it is `lazy` as the one
+ * that is generated for SvelteKit, loads it with the first command.
  */
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -29,7 +32,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 
-const { ORIGIN, GENERATED, PLAYWRIGHT, BROWSER = 'chromium' } = process.env;
+const { ORIGIN, GENERATED, PLAYWRIGHT, BROWSER = 'chromium', CLIENT = 'eager' } = process.env;
 const here = (path) => fileURLToPath(new URL(path, import.meta.url));
 export const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 export const until = async (what, holds, ms = 20_000) => {
@@ -39,18 +42,23 @@ export const until = async (what, holds, ms = 20_000) => {
 
 /**
  * `cuts(request)`: there is no network for whoever sends it. `loses(request)`: the
- * origin answers it, and the answer does not arrive. Assign others at any time.
+ * origin answers it, and the answer does not arrive. `late()`: in how many ms the code
+ * of the commands is there, if a page loads it. Assign others at any time.
  * Runs `script` and ends everything that was started, whatever becomes of it.
  */
 export async function withOrigin(script) {
 	const { outputFiles } = await build({
 		entryPoints: [here('./offline-origin-page.mjs')],
-		bundle: true, format: 'iife', platform: 'browser', write: false, external: ['$lib/*'],
+		bundle: true, format: 'esm', splitting: true, platform: 'browser', write: false, external: ['$lib/*'],
+		outdir: '/', entryNames: 'page', logOverride: { 'import-is-undefined': 'silent' },
 		alias: {
-			generated: join(GENERATED, 'index.ts'),
+			generated: GENERATED,
+			'the-commands': join(GENERATED, CLIENT === 'lazy' ? 'lazy-commands.ts' : 'commands.ts'),
+			'@hops-ops/distributed/replica/lazy': here('../../dist/replica/lazy.js'),
 			'@hops-ops/distributed/replica': here('../../dist/replica/index.js')
 		}
 	});
+	const scripts = new Map(outputFiles.map(({ path, text }) => [path, text]));
 
 	// The issuer.
 	const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
@@ -67,15 +75,16 @@ export async function withOrigin(script) {
 	let port;
 	const counts = { posts: 0, sockets: 0, statuses: [] };
 	const sockets = new Map();
-	const world = { tokenOf, counts, sockets, cuts: () => false, loses: () => false };
+	const world = { tokenOf, counts, sockets, cuts: () => false, loses: () => false, late: () => 0 };
 	const proxy = createServer((request, response) => {
 		if (request.url === '/keys') {
 			return response.end(JSON.stringify({ keys: [{ ...publicKey.export({ format: 'jwk' }), kid: 'one', alg: 'RS256', use: 'sig' }] }));
 		}
 		if (request.url !== '/graphql') {
-			const script = request.url === '/page.js';
+			const script = scripts.get(request.url);
 			response.setHeader('content-type', script ? 'text/javascript' : 'text/html');
-			return response.end(script ? outputFiles[0].text : '<script src="/page.js"></script>');
+			const ends = () => response.end(script ?? '<script type="module" src="/page.js"></script>');
+			return void (request.url.startsWith('/commands-') ? setTimeout(ends, world.late()) : ends());
 		}
 		if (world.cuts(request)) return request.socket.destroy();
 		counts.posts += 1;
@@ -124,7 +133,7 @@ export async function withOrigin(script) {
 
 	try {
 		world.browser = await createRequire(`${PLAYWRIGHT}/package.json`)('playwright-core')[BROWSER].launch();
-		console.log(BROWSER, world.browser.version());
+		console.log(BROWSER, world.browser.version(), CLIENT);
 		await until('the origin listens', () => /listening on/.test(log), 60_000);
 		await script(world);
 	} catch (error) {

@@ -2,7 +2,8 @@
  * Random sequences of what happens to clients that issue commands with an offline
  * store open. Each client is one browser with up to four pages, maybe one without locks,
  * and maybe of builds that ask in other words; some pages hear nothing of the others, some
- * open a store only later, or have a disk that stops answering. The server loses attempts,
+ * open a store only later, load the code of commands late, wait for their credential, or
+ * have a disk that stops answering. The server loses attempts,
  * refuses some, gives the users other rights, answers with a 503 for a while, and projects
  * some commands later than it answers. At the end there is a network, and everybody is
  * signed in and may do all. Some minutes later nothing waits on a
@@ -31,7 +32,7 @@
 import assert from 'node:assert/strict';
 import { canonicalJson } from '../../dist/lib/canonical-json.js';
 import { replicaCommandLayerHeld } from '../../dist/replica/command-runtime/symbols.js';
-import { DAYS, macrotask } from './fake-browser.mjs';
+import { DAYS, deferred, macrotask } from './fake-browser.mjs';
 import { CommandService, CommandWorld, REPLAYS_MS, commandPage, kept, slowly } from './offline-commands.mjs';
 import { commandId as commandIdOf } from './replica-commands.mjs';
 import { SAVED, sessionOf, userOf } from './offline-world.mjs';
@@ -169,6 +170,7 @@ async function walkIn(worlds, seed, steps, reported, seen, trace) {
 	const settle = async () => {
 		for (const { world } of clients) await world.settle();
 	};
+	const after = (ms) => new Promise((resolve) => void worlds[0].profile.clock.setTimeout(resolve, ms));
 	const open = (client, user = userOf(client.world.session) ?? client.user, late = false) => {
 		const build = dice.pick(['', '', 'other']);
 		if (build !== '') met('another build');
@@ -177,6 +179,13 @@ async function walkIn(worlds, seed, steps, reported, seen, trace) {
 			missing: client.missing,
 			enough: DAYS,
 			build,
+			session: {
+				getAuth: () => {
+					if (!dice.chance(client.slow ?? 0)) return {};
+					met('a slow credential');
+					return after(dice.pick([1, 50, 300])).then(() => ({}));
+				}
+			},
 			...(late ? { offline: false } : {})
 		});
 		for (const query of QUERIES) page.render(query, { live: dice.chance(0.5) });
@@ -299,6 +308,23 @@ async function walkIn(worlds, seed, steps, reported, seen, trace) {
 			if (late) met('a store that is opened later');
 			open(client, undefined, late);
 		},
+		/** A page that begins, and uses its commands before it has their code. */
+		async begin(client) {
+			if (client.pages.length === MAX_PAGES) return;
+			const { loads } = client.world;
+			const { promise, resolve } = deferred();
+			client.world.loads = () => promise;
+			const page = open(client);
+			for (let steps = 1 + dice.below(5); steps > 0 && page.tab.alive; steps -= 1) {
+				for (let turns = dice.pick([0, 5, 40, 80]); turns > 0; turns -= 1) await macrotask();
+				await does[dice.pick(['edit', 'edit', 'edit', 'replace', 'replace', 'nobody', 'reopen', 'giveUp', 'renew', 'rights'])](client, page);
+			}
+			client.world.loads = loads;
+			resolve(true);
+			met('code that loads late');
+		},
+		/** It takes its time to say who is signed in. */
+		slow: (client) => void (client.slow = client.slow > 0 ? 0 : 0.5),
 		/** The application notices that its store is off, and opens one for who is signed in. */
 		reopen(client, page) {
 			if (page === undefined || !off(page)) return;
@@ -432,7 +458,7 @@ async function walkIn(worlds, seed, steps, reported, seen, trace) {
 	const often = { edit: 14, sleep: 6, connect: 3, disconnect: 3, trouble: 2, reload: 2, reopen: 2, giveUp: 2, project: 2 };
 	const rarely = {
 		open: 2, close: 1, expire: 1, signIn: 2, handOver: 1, move: 1, overtake: 2, signOut: 0.6, deploy: 0.4, month: 0.2, replace: 2, nobody: 1, renew: 1,
-		unwell: 1, strict: 1, rights: 1, failing: 1, deaf: 1, hang: 0.2, fault: 0.4, reopenLate: 1
+		unwell: 1, strict: 1, rights: 1, failing: 1, deaf: 1, hang: 0.2, fault: 0.4, reopenLate: 1, begin: 2, slow: 1
 	};
 	const bag = Object.entries({ ...often, ...rarely }).flatMap(([name, weight]) =>
 		Array.from({ length: weight * 5 }, () => name)
@@ -476,7 +502,7 @@ async function walkIn(worlds, seed, steps, reported, seen, trace) {
 	project();
 	const calm = async (client, session) => {
 		for (const page of [...client.pages]) await end(client, page, 'close');
-		client.trouble = 0;
+		client.trouble = client.slow = 0;
 		client.world.transit = () => 1;
 		client.world.session = session;
 		client.world.online = true;
@@ -485,7 +511,7 @@ async function walkIn(worlds, seed, steps, reported, seen, trace) {
 		return page;
 	};
 	for (const client of clients) {
-		client.trouble = 0;
+		client.trouble = client.slow = 0;
 		client.world.failing = false;
 		delete client.world.profile.fail.put;
 		client.world.transit = () => 1;

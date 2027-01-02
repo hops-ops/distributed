@@ -3,7 +3,9 @@ import { createDistributedClient } from '../../dist/client.js';
 import { canonicalJson } from '../../dist/lib/canonical-json.js';
 import { openOffline } from '../../dist/offline/index.js';
 import { replicaCommandLayerHeld } from '../../dist/replica/command-runtime/symbols.js';
-import { Operation_ChatMessages as ChatMessages, Operation_Todos as Todos, createCommands } from 'generated';
+import { Operation_ChatMessages as ChatMessages } from 'generated/operations/chat-messages';
+import { Operation_Todos as Todos } from 'generated/operations/todos';
+import * as commands from 'the-commands';
 
 window.start = ({ user, token, renews = false, live = true }) => {
 	window.token = token;
@@ -16,7 +18,7 @@ window.start = ({ user, token, renews = false, live = true }) => {
 			...(renews ? { renew: () => new Promise((done) => (window.renewed = done)) } : {})
 		},
 		onAuthError: () => undefined,
-		createCommands
+		createCommands: commands.createLazyCommands ?? commands.createCommands
 	});
 	Object.assign(window, {
 		client,

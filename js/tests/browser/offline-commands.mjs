@@ -1,13 +1,14 @@
 /**
  * Commands that are issued without a network, in a real browser against the real Rust
  * origin, whose start `origin.mjs` explains. First what another version of the
- * application leaves on the disk, a user who changes the organization, and a page that
- * was loaded for somebody else than is signed in, then random sequences as in
+ * application leaves on the disk, a user who changes the organization, a page that was
+ * loaded for somebody else than is signed in, and one that opens its store twice before
+ * it has the code of its commands, then random sequences as in
  * `../fixtures/offline-commands-walk.mjs`, with what a model of the server may have
  * wrong: numbers and times as the server spells them, projections that come after the
  * answer, its own ledger, and the locks, databases and tabs of a browser.
  *
- *   SEEDS=1,2,3 STEPS=40 node tests/browser/offline-commands.mjs
+ *   SEEDS=1,2,3 STEPS=40 [CLIENT=lazy] node tests/browser/offline-commands.mjs
  *
  * A seed fixes what is done, and not how the time of it falls.
  */
@@ -220,12 +221,48 @@ await withOrigin(async (world) => {
 	await grace.context.close();
 	console.log('a command does not run for who is signed in by now');
 
+	/* A store that is opened in place of another, as the code of the commands loads. */
+
+	const ivan = await newClient('ivan');
+	page = await open(ivan);
+	await stored(page);
+	await page.evaluate(() => issue('todo.create', { title: 'done already' }));
+	await until('it is done', () => ivan.heard.size === 1);
+	await settled(ivan, page);
+	const [[, { input: { todo_id: finished } }]] = ivan.issued;
+	await page.evaluate((todo_id) => issue('todo.complete', { todo_id }), finished);
+	await until('it is done', () => ivan.heard.size === 2);
+	world.late = () => 1_000;
+	for (let visit = 0; visit < 8; visit += 1) {
+		// One is left on the disk by the page before, and one is issued now that is rejected.
+		await settled(ivan, page);
+		await connect(ivan, false);
+		await page.evaluate((title) => issue('todo.create', { title }), `left ${visit}`);
+		await until('it is kept', async () => (await kept(page)).length === 1);
+		await close(ivan, page);
+		await connect(ivan, true);
+		page = await open(ivan);
+		await until('the server names him', async () => (await page.evaluate(() => state())).user === 'ivan');
+		await page.evaluate((todo_id) => issue('todo.complete', { todo_id }), finished);
+		await wait(visit * 50);
+		await page.evaluate(() => open_('ivan'));
+		const rejected = [...ivan.issued.keys()].at(-1);
+		const heard = () => ivan.heard.get(rejected) ?? [];
+		await until('somebody hears of it', () => heard().includes('REPLICA_COMMAND_REJECTED'));
+		await settled(ivan, page);
+		assert.ok((await page.evaluate(() => canonical()))[0].includes(`left ${visit}`));
+	}
+	world.late = () => 0;
+	await ivan.context.close();
+	console.log('what waits for the code of the commands is the next store\'s, and somebody hears of it');
+
 	/* Anything, in any order. */
 
 	for (const seed of SEEDS) {
 		const begun = Date.now();
 		const dice = random(seed);
 		const met = {};
+		world.late = () => dice.pick([0, 100, 1_000]);
 		// Each seed has users of its own.
 		const walkers = [];
 		for (const user of ['ada', 'ada', 'bob']) walkers.push(await newClient(`${user}-${seed}`));
@@ -263,6 +300,15 @@ await withOrigin(async (world) => {
 				await page.reload();
 				await start(client, page);
 			},
+			/** It may use its commands before their code is there. */
+			async begin(client, page) {
+				await does.reload(client, page);
+				await wait(dice.pick([0, 100, 400]));
+				await does.edit(client, client.pages.at(-1));
+				if (dice.chance(0.5)) await does.replace(client, client.pages.at(-1));
+				await does.edit(client, client.pages.at(-1));
+			},
+			replace: (client, page) => page?.evaluate((user) => open_(user), client.user),
 			async close(client, page) {
 				if (page !== undefined) await close(client, page);
 			},
@@ -274,7 +320,7 @@ await withOrigin(async (world) => {
 			},
 			sleep: () => wait(dice.pick([50, 500, 2_500]))
 		};
-		const often = { edit: 12, sleep: 3, connect: 3, disconnect: 3, trouble: 2, reload: 2, signIn: 2, giveUp: 2, open: 1, close: 1, expire: 1 };
+		const often = { edit: 12, sleep: 3, connect: 3, disconnect: 3, trouble: 2, reload: 1, begin: 2, replace: 1, signIn: 2, giveUp: 2, open: 1, close: 1, expire: 1 };
 		const bag = Object.entries(often).flatMap(([name, weight]) => Array(weight).fill(name));
 		for (let step = 0; step < STEPS; step += 1) {
 			const client = dice.pick(walkers);
