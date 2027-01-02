@@ -7,6 +7,7 @@
  */
 import { createHash } from 'node:crypto';
 import { canonicalJson } from '../../dist/lib/canonical-json.js';
+import { createReplicaCommandRuntime } from '../../dist/replica/index.js';
 import { createLazyReplicaCommandRuntime } from '../../dist/replica/lazy.js';
 import { macrotask } from './fake-browser.mjs';
 import { clientPage } from './offline-client.mjs';
@@ -282,11 +283,12 @@ export class CommandWorld extends World {
  * A page of the real client with the commands of the service. `sent` is every command
  * and every question for one that left it. `issue` runs one and notes its `outcomes`:
  * the value, or the code of the error. With `late` the page has no commands until it
- * calls what that is given, and its commands go `through` a transport of its own.
+ * calls what that is given, and its commands go `through` a transport of its own. With
+ * `eager` it has their code from the start, and `world.loads` says nothing.
  */
 export function commandPage(
 	world,
-	{ user = userOf(world.session), offline = {}, session, random, missing, build, lifecycle, late, enough, through = (transport) => transport } = {}
+	{ user = userOf(world.session), offline = {}, session, random, missing, build, lifecycle, late, eager = false, enough, through = (transport) => transport } = {}
 ) {
 	const { service } = world;
 	const { contract } = service;
@@ -303,7 +305,14 @@ export function commandPage(
 		missing,
 		enough,
 		createCommands: (replica, transport, options) => {
-			const create = () => (runtime = createLazyReplicaCommandRuntime(
+			const status = {
+				name: 'Status',
+				document: 'query Status($commandId: ID!) { commandStatus(commandId: $commandId) { state } }',
+				operationHash: STATUS,
+				protocol: { ...artifacts['todo.create'].protocol, operation: STATUS }
+			};
+			const given = { ...options, pureFunctions, ...(lifecycle === undefined ? {} : { lifecycle }) };
+			const lazily = () => createLazyReplicaCommandRuntime(
 				replica,
 				through(transport),
 				{
@@ -317,16 +326,14 @@ export function commandPage(
 							}
 						])
 					),
-					status: {
-						name: 'Status',
-						document: 'query Status($commandId: ID!) { commandStatus(commandId: $commandId) { state } }',
-						operationHash: STATUS,
-						protocol: { ...artifacts['todo.create'].protocol, operation: STATUS }
-					}
+					status
 				},
 				async () => ((await world.loads()) ? { entries: artifacts } : lost()),
-				{ ...options, pureFunctions, ...(lifecycle === undefined ? {} : { lifecycle }) }
-			));
+				given
+			);
+			const create = () => (runtime = eager
+				? createReplicaCommandRuntime(replica, through(transport), artifacts, { ...given, status })
+				: lazily());
 			return late === undefined ? create() : void late(create);
 		},
 		answer: (query, { variables, extensions }) => {

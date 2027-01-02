@@ -174,11 +174,14 @@ async function walkIn(worlds, seed, steps, reported, seen, trace) {
 	const open = (client, user = userOf(client.world.session) ?? client.user, late = false) => {
 		const build = dice.pick(['', '', 'other']);
 		if (build !== '') met('another build');
+		const eager = dice.chance(0.3);
+		if (eager) met('code that is there from the start');
 		const page = commandPage(client.world, {
 			user,
 			missing: client.missing,
 			enough: DAYS,
 			build,
+			eager,
 			session: {
 				getAuth: () => {
 					if (!dice.chance(client.slow ?? 0)) return {};

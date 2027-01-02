@@ -1798,14 +1798,18 @@ test('who gives up one as its answer comes is not told that it did not run', asy
 });
 
 test('and may issue another one under its id as soon as it is told', async () => {
-	for (let turns = 0; turns < 15; turns += 1) {
-		const { world, page } = await disconnected();
+	for (let turns = 0; turns < 30; turns += 1) {
+		const { world, page: before } = await disconnected();
+		await before.close();
+		// The caller hears through fewer promises from commands whose code was there at once.
+		const page = opened(world, { eager: turns % 2 === 0 });
+		await world.advance(SAVED);
 		// The one that is given up is behind this one, and is not sent.
 		page.issue('todo.rename', ONE);
 		const gives = new AbortController();
 		const call = page.issue('todo.finish', { id: '2', done: 'yes' }, { signal: gives.signal });
 		call.catch(() => page.issue('todo.rename', TWO, { commandId: call.commandId }));
-		for (let turn = 0; turn < turns; turn += 1) await macrotask();
+		for (let turn = 1; turn < turns; turn += 2) await macrotask();
 		gives.abort();
 		await world.advance(SAVED);
 		assert.deepEqual(titles(page), ['ONE', 'TWO'], `given up after ${turns}`);
