@@ -1035,7 +1035,6 @@ for (const [what, reads] of [
 ]) {
 	test(
 		`refresh() of a query${what} shows that a row is gone if a live one is closed in the same tick`,
-		finding('22: a list from before the request is written over its answer'),
 		async () => {
 			const page = sharedLists(
 				{ titles: { fields: ['title'], reads }, states: { fields: ['done'], reads } },

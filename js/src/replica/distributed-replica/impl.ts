@@ -1216,7 +1216,7 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 			if (overtaken.size > 0) this.#live.overtaken(key);
 			for (const indexKey of overtaken) memberships.delete(indexKey);
 		}
-		if (writeIndexes) this.#live.answered(key, memberships);
+		if (writeIndexes) this.#live.answered(key, memberships, indexRevision);
 		this.#authority.commit(staged);
 		this.#live.resumeLive();
 		this.#live.emit(key, false);

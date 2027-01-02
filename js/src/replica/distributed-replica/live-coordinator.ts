@@ -343,9 +343,7 @@ export class LiveCoordinator {
 				if (other === undefined) {
 					const left = others.get(indexKey)?.left;
 					if (list && left && (isLast || left.fence === fence)) {
-						this.#operations.rewrite(list, left.said);
-						// What was answered is as late as its request says: see `askAfter`.
-						if (!left.frame) this.#operations.group(key)?.live?.indexKeys.delete(indexKey);
+						this.#operations.rewrite(list, left.said, left.revision);
 					}
 					continue;
 				}
@@ -388,7 +386,7 @@ export class LiveCoordinator {
 	 * the open streams said last. If that is something else, the stream says so itself
 	 * soon, or `by` has a stream that does.
 	 */
-	answered(by: string, memberships: ReplicaIndexMemberships): void {
+	answered(by: string, memberships: ReplicaIndexMemberships, revision: string): void {
 		const stream = this.#lives.get(by);
 		const frame = stream?.said === memberships;
 		for (const [key, entry] of this.#lives) {
@@ -404,7 +402,7 @@ export class LiveCoordinator {
 					const left =
 						frame && !deepEqual(said, stream.previous?.get(indexKey))
 							? undefined
-							: { said: other, frame, fence: this.#operations.fence(indexKey) };
+							: { said: other, revision, fence: this.#operations.fence(indexKey) };
 					this.#doubt(key, entry, indexKey, by, other, left);
 				}
 			}

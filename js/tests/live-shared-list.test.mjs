@@ -933,6 +933,69 @@ test('also if that said the same rows once more before it ended', async () => {
 	right(page, 'states');
 });
 
+test('and what was asked for before that ended is shown, whenever the answer comes', async () => {
+	for (const reads of [undefined, () => ['todos']]) {
+		for (const asked of [25, 12, 0]) {
+			const page = sharedLists(
+				{ titles: { ...QUERIES.titles, reads }, states: { ...QUERIES.states, reads } },
+				{ latency: (which, name) => (which === 'frame' && name === 'states' ? 200 : 15) }
+			);
+			page.rows = rows('1', '2');
+			page.show('titles', false);
+			page.show('states');
+			await page.scheduler.advance(SECOND);
+			page.commit(add('3'));
+			void page.watches.titles.refresh();
+			await page.scheduler.advance(50);
+			page.commit(remove('1'));
+			await page.scheduler.advance(50);
+			void page.watches.titles.refresh();
+			await page.scheduler.advance(asked);
+			page.watches.states.destroy();
+			await flush();
+			assert.equal(page.ids('titles'), '1,2,3');
+			await page.scheduler.advance(50);
+			right(page, 'titles');
+		}
+	}
+});
+
+test('but not an answer that was asked for before the one that was left to it', async () => {
+	const page = sharedLists(QUERIES, {
+		latency: (which, name) => (which === 'back' && name === 'dates' ? 200 : 10)
+	});
+	page.rows = rows('1', '2');
+	page.show('titles');
+	page.show('states', false);
+	page.show('dates', false);
+	await page.scheduler.advance(SECOND);
+	page.stream = () => 'silent';
+	void page.watches.dates.refresh();
+	await page.scheduler.advance(50);
+	page.commit(remove('2'));
+	void page.watches.states.refresh();
+	await page.scheduler.advance(50);
+	page.watches.titles.destroy();
+	await flush();
+	right(page, 'states');
+	await page.scheduler.advance(SECOND);
+	right(page, 'states', 'dates');
+});
+
+test('a list that is stale stays so when a stream of it ends', async () => {
+	const page = sharedLists(QUERIES);
+	page.rows = rows('1', '2');
+	page.show('titles');
+	page.show('states');
+	await page.scheduler.advance(SECOND);
+	page.replica.markIndexStale({ field: 'todos', arguments: { list: 'all' } }, 'by hand');
+	page.watches.states.destroy();
+	await flush();
+	assert.equal(page.watches.titles.get().status, 'stale');
+	await page.scheduler.advance(MINUTE);
+	right(page, 'titles');
+});
+
 test('but not what a stream said that ended before', async () => {
 	const page = sharedLists(QUERIES, {
 		latency: (which, name) => (which === 'frame' && name === 'states' ? 200 : 10)

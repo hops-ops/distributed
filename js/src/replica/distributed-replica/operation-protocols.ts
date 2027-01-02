@@ -212,16 +212,18 @@ export class OperationProtocols {
 	}
 
 	/**
-	 * Write an index as it was before, or with the rows that `said` has, and without
-	 * those that are gone for good. One that has the same rows stays as it is: if it is
-	 * stale it has been asked for, and a write now would be newer than the answer.
+	 * Write an index as it was before, or as another result said it, without the rows that
+	 * are gone for good. It has the revision of that time, so that what was asked for
+	 * since is written over it. One that has the same rows stays as it is, which may be
+	 * stale.
 	 */
 	rewrite(
 		list: CacheIndex,
 		{ records, nullValue } = {
 			records: list.records,
 			nullValue: list.metadata?.nullValue === true
-		}
+		},
+		revision = list.revision
 	): CacheIndex {
 		const now = () => this.#engine.readConfirmed((reader) => reader.index(list.key));
 		const current = now();
@@ -229,12 +231,14 @@ export class OperationProtocols {
 		const { coverage } = metadata;
 		if (current?.complete && hasMembers(current, { records, nullValue })) return current;
 		this.#engine.batch((writer) => {
+			// An index goes back to no earlier revision.
+			this.#engine.discardIndexes([list.key]);
 			const there = records.filter(
 				(record) => writer.recordClock(record)?.tombstoned !== true
 			);
 			writer.writeIndex({
 				key: list.key,
-				revision: this.allocateIndexRevision(),
+				revision,
 				records: there,
 				complete: list.complete,
 				metadata: {

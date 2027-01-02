@@ -635,8 +635,9 @@ the same members in it, whatever fields they select:
   it says anything, the other may have been the quicker one: its last frame is written
   again if both had said the same before it. If no open subscription has the relationship,
   the answers below write it, and the one that was last left to the ended subscription
-  does so at once. Frames of a closed subscription, or of a previous authorization
-  generation, are ignored.
+  does so at once. Neither makes the relationship later than it was, so a request that is
+  under way at that moment, such as a `refresh()`, is answered as the rules below say.
+  Frames of a closed subscription, or of a previous authorization generation, are ignored.
 - What changes after the last frame of a subscription that the page closes, nobody may
   have told. So once its query is collected (`retentionGraceMs`, 30 seconds unless the
   page says otherwise), one query on the page that has the relationship is asked for, with

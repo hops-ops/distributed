@@ -38,11 +38,11 @@ export type LiveDoubt = {
 	readonly other: ReplicaIndexMembership;
 	/** What the stream had said; nothing before the first frame. */
 	readonly before: ReplicaIndexMembership | null | undefined;
-	/** The last one that came after that, and the revision that the index then had. */
+	/** The last one that came after that, its revision, and the one that the index then had. */
 	readonly left:
 		| {
 				readonly said: ReplicaIndexMembership;
-				readonly frame: boolean;
+				readonly revision: string;
 				readonly fence: string | undefined;
 		  }
 		| undefined;
