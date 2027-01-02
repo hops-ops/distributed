@@ -1,6 +1,6 @@
 //! Commits, subscriptions and disconnects at the same time.
 
-use super::wide::{upsert, wide_engine, wide_key, wide_registry, SCHEMA};
+use super::wide::{shows_its_query, upsert, wide_engine, wide_key, wide_registry, SCHEMA};
 use super::*;
 use crate::table::TableStoreError;
 
@@ -147,21 +147,14 @@ async fn readers_come_and_go_while_writers_commit<S>(
             tokio::time::sleep(Duration::from_millis(2)).await;
         }
     };
-    tokio::time::timeout(Duration::from_secs(60), quiet)
+    tokio::time::timeout(PATIENCE, quiet)
         .await
         .expect("every read deals with every change");
     // The producers wait again; their last frames may still be on the way.
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    let may_be_late = [ReadModelChange::default()];
     for reader in &mut open {
-        while let Some(response) = reader.stream.next().now_or_never() {
-            reader.shows = data(response.unwrap());
-        }
-        let query = reader.query(&engine).await;
-        assert_eq!(
-            reader.shows, query,
-            "seed {seed}: {:?} {}",
-            reader.session, reader.selection
-        );
+        let shown = shows_its_query(reader, &engine, &may_be_late).await;
+        shown.unwrap_or_else(|wrong| panic!("seed {seed}: {wrong}"));
     }
 }
 
@@ -169,9 +162,12 @@ async fn readers_come_and_go_while_writers_commit<S>(
 /// its commit. If the database committed all the same, live reads must hear
 /// of it: no later commit to the table wakes them for that row.
 ///
-/// Drops a commit after `polls` polls; returns whether it was done by then.
-async fn a_dropped_commit_reaches_live_reads(
+/// Drops a commit where it waits for the database for the `polls`th time; returns
+/// whether it was done by then. That many there are of one commit, however slow
+/// the machine is.
+async fn a_dropped_commit_reaches_live_reads<DB: sqlx::Database>(
     store: &impl ReadModelWritePlanStore,
+    pool: &sqlx::Pool<DB>,
     engine: &GraphqlEngine,
     polls: usize,
 ) -> bool {
@@ -181,30 +177,33 @@ async fn a_dropped_commit_reaches_live_reads(
         TableWritePlan::new(vec![upsert("ann", seq, cells)])
     };
     let mut commit = Box::pin(store.commit_write_plan(written(polls as i64, "ann")));
-    let mut done = false;
-    for poll in 0..polls {
-        if poll > 0 {
-            tokio::time::sleep(Duration::from_millis(5)).await;
+    let mut polled = 0;
+    let done = std::future::poll_fn(|context| {
+        polled += 1;
+        match commit.as_mut().poll(context) {
+            Poll::Pending if polled < polls => Poll::Pending,
+            commit => Poll::Ready(commit.is_ready()),
         }
-        done = futures_util::poll!(commit.as_mut()).is_ready();
-        if done {
-            break;
-        }
-    }
+    });
+    let done = done.await;
     drop(commit);
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    // Once its connection is back, it is committed or it never will be.
+    let back = async {
+        while pool.num_idle() < pool.size() as usize {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    };
+    let back = tokio::time::timeout(PATIENCE, back).await;
+    back.expect("the connection of a dropped commit comes back");
     // Another commit to the table, which used to execute every read of it.
     store
         .commit_write_plan(written(1_000, "ben"))
         .await
         .unwrap();
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    while ann.frame() {}
-    let query = ann.query(engine).await;
-    assert_eq!(
-        ann.shows, query,
-        "the commit was dropped after poll {polls}"
-    );
+    let may_be_late = [ReadModelChange::default()];
+    let shown = shows_its_query(&mut ann, engine, &may_be_late).await;
+    shown.unwrap_or_else(|wrong| panic!("the commit was dropped after poll {polls}: {wrong}"));
+    println!("dropped after poll {polls}, done: {done}");
     done
 }
 
@@ -248,7 +247,7 @@ mod sqlite {
         let changes = from_here(store.read_model_changes()).await;
         let engine = wide_engine(store.pool().clone(), changes, policies());
         for polls in 1.. {
-            if a_dropped_commit_reaches_live_reads(&store, &engine, polls).await {
+            if a_dropped_commit_reaches_live_reads(&store, store.pool(), &engine, polls).await {
                 return;
             }
         }
@@ -267,9 +266,7 @@ mod postgres {
             "live_race",
         )
         .await?;
-        let store = crate::PostgresRepository::connect_and_migrate(&url)
-            .await
-            .unwrap();
+        let store = patient_store(&url, 5).await;
         store
             .bootstrap_table_schema_for_dev(&wide_registry())
             .await
@@ -279,15 +276,13 @@ mod postgres {
 
     #[tokio::test]
     async fn a_commit_whose_caller_goes_away_still_reaches_live_reads() {
-        // A store of its own each time: the pool is slow to hand out a
-        // connection again after a commit on it was dropped.
+        let Some((_schema, store)) = store().await else {
+            return;
+        };
+        let changes = from_here(store.read_model_changes()).await;
+        let engine = wide_engine(store.pool().clone(), changes, policies());
         for polls in 1.. {
-            let Some((_schema, store)) = store().await else {
-                return;
-            };
-            let changes = from_here(store.read_model_changes()).await;
-            let engine = wide_engine(store.pool().clone(), changes, policies());
-            if a_dropped_commit_reaches_live_reads(&store, &engine, polls).await {
+            if a_dropped_commit_reaches_live_reads(&store, store.pool(), &engine, polls).await {
                 return;
             }
         }
