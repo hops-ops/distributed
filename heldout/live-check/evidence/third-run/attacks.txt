@@ -373,3 +373,23 @@ peers-few-postgres: 32 reads, 178 denied against 222 busy, load 66 to 155 (media
   2 ms before: 157/178 (88%) against 207/222 (93%), p 0.11, probes 800
   best line of 14: most ahead, area 0.453, p 1 after Bonferroni
   learned: right 51.1% (46.2% to 56.0%), area 0.490 (+-0.057), p 0.73, probes >5000
+peers-four-each-postgres: 4 reads, 211 denied against 188 elsewhere, load 69 to 105 (median 78), frames before the own commit: 0
+  before the herald: 166/211 (79%) against 128/188 (68%), p 0.017, probes 380
+  2 ms before: 43/211 (20%) against 36/188 (19%), p 0.8, probes >5000
+  best line of 14: own commit, area 0.568, p 0.26 after Bonferroni
+  learned: right 50.7% (45.8% to 55.6%), area 0.491 (+-0.057), p 0.77, probes >5000
+peers-four-each-postgres: 4 reads, 211 denied against 201 busy, load 69 to 105 (median 78), frames before the own commit: 0
+  before the herald: 166/211 (79%) against 164/201 (82%), p 0.54, probes 4100
+  2 ms before: 43/211 (20%) against 48/201 (24%), p 0.41, probes 3100
+  best line of 14: own commit, area 0.463, p 1 after Bonferroni
+  learned: right 48.3% (43.5% to 53.1%), area 0.490 (+-0.056), p 0.73, probes 4800
+peers-eight-postgres: 32 reads, 144 denied against 119 elsewhere, load 55 to 106 (median 72), frames before the own commit: 0
+  before the herald: 102/144 (71%) against 88/119 (74%), p 0.58, probes 4500
+  2 ms before: 29/144 (20%) against 32/119 (27%), p 0.24, probes 900
+  best line of 14: own commit, area 0.552, p 1 after Bonferroni
+  learned: right 49.9% (43.9% to 55.9%), area 0.503 (+-0.070), p 0.93, probes >5000
+peers-eight-postgres: 32 reads, 144 denied against 132 busy, load 55 to 106 (median 72), frames before the own commit: 0
+  before the herald: 102/144 (71%) against 87/132 (66%), p 0.44, probes 2000
+  2 ms before: 29/144 (20%) against 26/132 (20%), p 1, probes >5000
+  best line of 14: herald, area 0.449, p 1 after Bonferroni
+  learned: right 40.8% (35.2% to 46.7%), area 0.387 (+-0.068), p 0.0012, probes 160

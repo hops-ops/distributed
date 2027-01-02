@@ -51,3 +51,8 @@ wakes-sqlite-more.txt: 60 seeds more, 110 ms and then 150 ms of rest after each 
 findings (2 of 19,322 closed and 14 of 40,983 aside). wakes-again-quiet1500.txt: the same five seeds, each twice, with
 1,500 ms of rest: 0 of 2,748 and 0 of 11,400. At a second run with the short rest three of them held and two had findings
 at other commits. So these were executions for the commit before, which came late on a loaded machine.
+
+PostgreSQL, 1,000 ms of rest, while the database was starved (a million numbers in 0.3 to 38 s): seed 1798905143594117 had 28
+findings at 5 of its commits (16, 17, 25, 48, 49), most of them for reads of other tables too. With 4,000 ms of rest the same
+seed has none: 0 of 318 closed and 0 of 431 aside. So these were late executions as well. wakes-postgres.txt has the
+other seeds, with 4,000 ms.

@@ -22,7 +22,7 @@ export STATEMENT_TIMEOUT_S=60
 step latency-pg && { sh $s/ready.sh 600 40; sh $s/latency.sh pg; judge pg; over latency-pg; }
 step tells-pg && { sh $s/ready.sh 600 40; tells tells-postgres-second --writer second $pg; over tells-pg; }
 step attacks-pg && { sh $s/attacks-again.sh $s/postgres.list; over attacks-pg; }
-step wakes-pg && { sh $s/ready.sh 1000 40; target/bin/checker-k --wakes yes --quiet 1000 $new $pg --seeds 10 --commits 120 --runs target/runs/w > $o/wakes-postgres.txt 2>&1 </dev/null
+step wakes-pg && { sh $s/ready.sh 1000 40; target/bin/checker-k --wakes yes --quiet 1000 $new $pg --seeds ${WAKES:-10} --commits 120 --runs target/runs/w > $o/wakes-postgres.txt 2>&1 </dev/null
   python3 $s/wakes-total.py $o/wakes-postgres.txt > $e/wakes-postgres.txt; over wakes-pg; }
 round round-3 "16 18 2 9 9 0 6 6 7 0 0"
 round round-4 "25 30 4 14 14 0 8 8 10 0 0"

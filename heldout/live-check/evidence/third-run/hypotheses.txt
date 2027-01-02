@@ -27,3 +27,7 @@ within 6 ms of it comes some 6 to 13 ms later. The contract says of this that it
   D  the same with an owner who has 2 of the 33 reads open, which is more like an application: denied against
      elsewhere and against busy, the learned judge, each at p below 0.05 / 4 (two databases).
   E  peers-one-tick: the user's own change comes 0 to 90 ms after, by the other process: p below 0.05.
+
+2 January, 07:50, after peers-busy-postgres (right in 92 of 100 against busy, p 1e-79), before the three of peers.list:
+  F  the same on PostgreSQL with 4 reads and the herald of both, with 8 reads of the owner's, and by another process:
+     denied against busy, the learned judge, each at p below 0.05 / 6.
