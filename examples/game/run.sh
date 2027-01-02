@@ -242,6 +242,32 @@ dev_secret() {
 	cat "$file"
 }
 
+# These resources live for the script, not just the launcher function.
+# Arm cleanup before starting celld so startup failures also release it.
+arm_demo_cleanup() {
+	DEMO_SERVER_PID=""
+	DEMO_LOG_FILE=""
+	CELLD_PID=""
+	trap cleanup_demo EXIT
+	trap 'exit 130' INT
+	trap 'exit 143' TERM
+}
+
+cleanup_demo() {
+	trap - EXIT
+	trap '' INT TERM
+	if [[ -n "$DEMO_SERVER_PID" ]]; then
+		kill "$DEMO_SERVER_PID" 2>/dev/null || true
+		wait "$DEMO_SERVER_PID" 2>/dev/null || true
+	fi
+	if [[ -n "$CELLD_PID" ]]; then
+		kill_tree "$CELLD_PID" || true
+	fi
+	if [[ -n "$DEMO_LOG_FILE" ]]; then
+		rm -f "$DEMO_LOG_FILE" || true
+	fi
+}
+
 run_leaderboard() {
 	local port="${GAME_DEMOS_PORT:-2567}"
 	local client_port="${GAME_DEMOS_CLIENT_PORT:-5173}"
@@ -251,21 +277,19 @@ run_leaderboard() {
 	ensure_generated
 	local secret
 	secret="$(dev_secret "$MOBPIT_DATA_DIR")"
-	CELLD_PID=""
+	arm_demo_cleanup
 	CELLD_EXTRA_VARS="GAME_TICKET_SECRET=$secret"$'\n'"CELLD_ZONE_NODE=celld-dev"$'\n'
 	start_celld "$MOBPIT_DATA_DIR/celld" "${CELLD_PORT:-$((port + 3))}" "$port"
 	ROOMS_URLS="$CELLD_URL"
-	local log_file
-	log_file="$(mktemp -t game-demos.XXXXXX)"
+	DEMO_LOG_FILE="$(mktemp -t game-demos.XXXXXX)"
 	local admin
 	admin="$(dev_secret "$MOBPIT_DATA_DIR" admin-secret)"
 	# The services' gateway routes `/zones/{room}` to celld; Vite proxies game traffic to it only.
 	DISTRIBUTED_GAME_SECRET="$secret" DG_DEMO_ADMIN_SECRET="$admin" "$BIN" mobpit --dev --port "$port" \
-		--data-dir "$MOBPIT_DATA_DIR" --celld-url "$CELLD_URL" --zones-origin "$ROOMS_URLS" >"$log_file" 2>&1 &
-	local server_pid=$!
-	trap 'kill "$server_pid" 2>/dev/null || true; wait "$server_pid" 2>/dev/null || true; [[ -z "$CELLD_PID" ]] || kill_tree "$CELLD_PID"; rm -f "$log_file"' EXIT INT TERM
-	wait_listening "$log_file" "$server_pid" "game-demos mobpit"
-	sed -n '2p' "$log_file"
+		--data-dir "$MOBPIT_DATA_DIR" --celld-url "$CELLD_URL" --zones-origin "$ROOMS_URLS" >"$DEMO_LOG_FILE" 2>&1 &
+	DEMO_SERVER_PID=$!
+	wait_listening "$DEMO_LOG_FILE" "$DEMO_SERVER_PID" "game-demos mobpit"
+	sed -n '2p' "$DEMO_LOG_FILE"
 	echo
 	log "open  http://localhost:$client_port/leaderboard/   (gateway + services :$port, rooms on celld ${ROOMS_URLS}; dev routes ON — local only)"
 	echo
@@ -348,18 +372,16 @@ run_mobpit() {
 	mkdir -p "$data"
 	local secret
 	secret="$(dev_secret "$data")"
-	CELLD_PID=""
+	arm_demo_cleanup
 	CELLD_EXTRA_VARS="GAME_TICKET_SECRET=$secret"$'\n'"CELLD_ZONE_NODE=celld-dev"$'\n'
 	start_celld "$data/celld" "${CELLD_PORT:-$((port + 3))}" "$port"
 	ROOMS_URLS="$CELLD_URL"
-	local log_file
-	log_file="$(mktemp -t game-demos-sveltekit.XXXXXX)"
+	DEMO_LOG_FILE="$(mktemp -t game-demos-sveltekit.XXXXXX)"
 	DISTRIBUTED_GAME_SECRET="$secret" "$BIN" mobpit --port "$port" --celld-url "$CELLD_URL" \
 		--data-dir "$data" --projection-bus "sqlite:$data/bus.db" \
-		--redis-url "$REDIS_URL" >"$log_file" 2>&1 &
-	local server_pid=$!
-	trap 'kill "$server_pid" 2>/dev/null || true; wait "$server_pid" 2>/dev/null || true; [[ -z "$CELLD_PID" ]] || kill_tree "$CELLD_PID"; rm -f "$log_file"' EXIT INT TERM
-	wait_listening "$log_file" "$server_pid" "game-demos mobpit"
+		--redis-url "$REDIS_URL" >"$DEMO_LOG_FILE" 2>&1 &
+	DEMO_SERVER_PID=$!
+	wait_listening "$DEMO_LOG_FILE" "$DEMO_SERVER_PID" "game-demos mobpit"
 	api_keys
 	echo
 	log "open  http://localhost:$ui_port/${1:-}   (sign in with any username; rooms on celld ${ROOMS_URLS}, services :$port, read model :$service_port; dev sign-in — local only)"
