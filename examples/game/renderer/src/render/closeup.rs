@@ -170,7 +170,11 @@ impl Closeups {
     }
     /// Draw the scene and show it. None if there is nothing to add to that.
     pub fn present(&mut self, gpu: &mut GpuApp, camera: &clip::View) -> Option<Result<(), String>> {
-        let crisp = self.crisp.as_mut().filter(|_| !self.seen.is_empty())?;
+        let crisp = self.crisp.as_mut()?;
+        if self.seen.is_empty() {
+            crisp.shown = false;
+            return None;
+        }
         Some(crisp.present(gpu, &self.seen, camera))
     }
 }

@@ -53,13 +53,15 @@ fn around(feet: Vector3, camera: &clip::View) -> Option<Figure> {
     let [a, b] = [ahead - WIDE - 0.3, ahead + WIDE + 0.3].map(depth);
     Some([
         [low[0], low[1], high[0], high[1]].map(|v| v as f32),
-        [a.min(b), a.max(b), GAIN * near, 0.].map(|v| v as f32),
+        [a.min(b), a.max(b), GAIN * near, near].map(|v| v as f32),
     ])
 }
 
 struct Source {
     depth: wgpu::Texture,
     copy: wgpu::Texture,
+    /// The picture that the last frame showed.
+    before: wgpu::Texture,
     bindings: wgpu::BindGroup,
 }
 
@@ -67,6 +69,8 @@ pub(super) struct Crisp {
     pipeline: wgpu::RenderPipeline,
     figures: wgpu::Buffer,
     source: Option<Source>,
+    /// Whether the last frame had figures to sharpen.
+    pub shown: bool,
 }
 
 impl Crisp {
@@ -116,6 +120,7 @@ impl Crisp {
             pipeline,
             figures,
             source: None,
+            shown: false,
         })
     }
 
@@ -128,10 +133,13 @@ impl Crisp {
         camera: &clip::View,
     ) -> Result<(), String> {
         let close = feet.iter().filter_map(|&feet| around(feet, camera));
-        let close: Vec<_> = close.take(MOST).collect();
+        let mut close: Vec<_> = close.take(MOST).collect();
+        // Where one stands in front of another, the closer one is drawn last.
+        close.reverse();
+        let before = std::mem::replace(&mut self.shown, !close.is_empty());
         gpu.present_resized_with_motion(|renderer, target, scene, offset| {
             if !close.is_empty() {
-                self.draw(renderer, target, scene, offset, &close);
+                self.draw(renderer, target, scene, offset, before, &close);
             }
         })
         .map_err(|e| e.to_string())
@@ -143,6 +151,7 @@ impl Crisp {
         target: &RenderTarget,
         scene: &RenderTarget,
         [x, y]: [f32; 2],
+        mut before: bool,
         figures: &[Figure],
     ) {
         let (Some(depth), Some(seen)) = (scene.depth_texture(), scene.depth_view.as_ref()) else {
@@ -152,17 +161,20 @@ impl Crisp {
         let size = target.texture.size();
         let fits = |s: &&Source| s.depth == *depth && s.copy.size() == size;
         if self.source.as_ref().filter(fits).is_none() {
-            let copy = device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("Picture before crisp figures"),
-                size,
-                format: target.texture.format(),
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
+            let [copy, last] = ["Picture before crisp figures", "Last picture"].map(|label| {
+                device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some(label),
+                    size,
+                    format: target.texture.format(),
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                })
             });
-            let color = copy.create_view(&Default::default());
+            let [color, old] = [&copy, &last].map(|t| t.create_view(&Default::default()));
+            before = false;
             let bindings = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("Crisp figures"),
                 layout: &self.pipeline.get_bind_group_layout(0),
@@ -179,11 +191,16 @@ impl Crisp {
                         binding: 2,
                         resource: wgpu::BindingResource::TextureView(seen),
                     },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: wgpu::BindingResource::TextureView(&old),
+                    },
                 ],
             });
             self.source = Some(Source {
                 depth: depth.clone(),
                 copy,
+                before: last,
                 bindings,
             });
         }
@@ -191,7 +208,8 @@ impl Crisp {
             return;
         };
         let queue = &renderer.queue;
-        queue.write_buffer(&self.figures, 0, bytemuck::cast_slice(&[x, y, 0., 0.]));
+        let frame = [x, y, f32::from(u8::from(before)), 0.];
+        queue.write_buffer(&self.figures, 0, bytemuck::cast_slice(&frame));
         queue.write_buffer(&self.figures, 16, bytemuck::cast_slice(figures));
         let mut encoder = device.create_command_encoder(&Default::default());
         encoder.copy_texture_to_texture(
@@ -217,6 +235,11 @@ impl Crisp {
             pass.set_bind_group(0, &source.bindings, &[]);
             pass.draw(0..4, 0..figures.len() as u32);
         }
+        encoder.copy_texture_to_texture(
+            target.texture.as_image_copy(),
+            source.before.as_image_copy(),
+            size,
+        );
         queue.submit([encoder.finish()]);
     }
 }

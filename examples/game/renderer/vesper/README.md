@@ -934,9 +934,12 @@ creator alone.
   and a canvas with fewer pixels than the window half a pixel. The film sharpens its whole picture,
   and that is not enough for a face that is 200 pixels high. So the six closest figures, and
   nothing around them, are [sharpened](../src/render/closeup/crisp.wgsl) once more, after the film:
-  all of it up to 4 m away and none of it from 9 m. It stops at their outlines and where there is
-  contrast enough, or dark hair has a black line around it. Much more of it, and the short hairs of a
-  beard are a grid. A head that stands still flickers a quarter more for it.
+  all of it up to 4 m away and none of it from 9 m. It stops where there is contrast enough, or dark
+  hair has a black line around it. Much more of it, and the short hairs of a beard are a grid.
+  At the outline there is none: there it brought the steps of the pixels back. That is evened out
+  along the edge instead. Sharpening alone also made a head that stands still flicker twice as much
+  inside. So three quarters of the last frame stay where nothing moved by half a pixel, and it
+  flickers less than without sharpening. That costs up to a tenth of the finest detail.
 - **Skin.** All portraits share one atlas for the light inside their skin. The closest figure has
   a quarter of it, two millimetres to a texel on its face, and each of the others a sixteenth.
   That there is no more room in it is what limits them to thirteen.
