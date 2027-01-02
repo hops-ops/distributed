@@ -35,6 +35,8 @@ use crate::table::{
     TableSchema, TableStoreError,
 };
 
+mod late;
+
 struct Rng {
     state: u64,
     /// Conditions are mostly equalities, which route a change to few reads.
