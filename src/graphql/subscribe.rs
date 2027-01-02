@@ -282,13 +282,9 @@ impl Asked {
         let Some(engine) = self.engine.upgrade() else {
             return;
         };
-        let woken = {
-            let mut engine = lock(&engine);
-            let woken = engine.answer(&questions, answers);
-            self.questions = engine.ask_on().unwrap_or_default();
-            woken
-        };
+        let woken = lock(&engine).answer(&questions, answers);
         wake(woken);
+        self.questions = lock(&engine).ask_on().unwrap_or_default();
     }
 }
 

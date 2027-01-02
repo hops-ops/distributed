@@ -983,6 +983,40 @@ async fn what_many_see_or_one_may_not_see_is_shown_at_a_tick() {
     }
 }
 
+/// The same of a talk that they come to see by a related row.
+#[tokio::test]
+async fn what_a_related_row_leads_to_is_shown_at_once_unless_many_see_it() {
+    let (store, builder) = clubs_on_sqlite().await;
+    let engine = builder.build().unwrap();
+    let mut heard = store.read_model_changes();
+    let seeded = vec![
+        club("c1", "a", 1, false),
+        talk("t1", "c1", "-", "x"),
+        label("l1", "ann"),
+    ];
+    heard_of(&store, &mut heard, seeded.clone()).await;
+    for (role, write, at_once) in [
+        ("place", place("c1", "ann", "guest"), true),
+        ("author_or_place", place("c1", "ann", "guest"), true),
+        ("label", labelled("t1", "l1"), true),
+        ("level", club("c1", "a", 7, false), true),
+        ("open_club", club("c1", "a", 1, true), false),
+    ] {
+        let reader = Reader::open(&engine, session(role, "ann", 7), TALKS[0]);
+        let read = compiled(&engine, reader.await);
+        let (_, held) = routed(&read.read).await;
+        let change = heard_of(&store, &mut heard, vec![write]).await;
+        let offers = offers(engine.change_hub(), change).await;
+        let touches = |offer: &Arc<Offer>| read.read.touched_by(&held, offer);
+        assert!(offers.iter().any(touches), "{role}");
+        let interest = read.read.interest(&held);
+        let shows = |offer: &Arc<Offer>| read.read.at_once(&held, &interest, offer);
+        assert_eq!(offers.iter().any(shows), at_once, "{role}");
+        let goes = delete_row::<Place>(&[("club_id", "c1"), ("user_id", "ann")]);
+        heard_of(&store, &mut heard, [&seeded[..], &[goes]].concat()).await;
+    }
+}
+
 /// Clients do not add to what the database is asked.
 #[tokio::test]
 async fn what_a_client_asks_is_in_no_question() {

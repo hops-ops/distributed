@@ -675,12 +675,17 @@ impl Scan {
             && self.meets(&self.condition.client, row, &tied) != Some(false)
     }
 
-    /// Whether a change to `row` wakes many reads at once.
-    fn wakes_a_crowd(&self, interest: &Interest, row: &RowValues) -> bool {
-        self.found_by.iter().any(|by| match by.lookup.offer(row) {
-            Offered::Nobody => false,
-            Offered::To(topic) => interest.is_wholesale(&topic),
-            Offered::ToBeAsked => by.shared,
+    /// Whether `offer` wakes many reads at once by its `row`, or the answer that is
+    /// to come does.
+    fn wakes_a_crowd(&self, interest: &Interest, offer: &Offer, row: &RowValues) -> bool {
+        self.found_by.iter().any(|by| {
+            let topic = match by.lookup.offer(row) {
+                Offered::Nobody => return false,
+                Offered::To(topic) => topic,
+                Offered::ToBeAsked => by.lookup.admitted(&by.values, None),
+            };
+            let offers = offer.is_of_writes() || offer.topics.contains(&topic);
+            offers && interest.is_wholesale(&topic)
         })
     }
 
@@ -1329,7 +1334,7 @@ impl RowRead {
                     self.may_admit(scan) && scan.admits(held, row, known)
                 };
                 let is = row.is_some_and(|row| scans().any(|scan| admits(scan, row)));
-                let waits = |row| scans().any(|scan| scan.wakes_a_crowd(interest, row));
+                let waits = |row| scans().any(|scan| scan.wakes_a_crowd(interest, offer, row));
                 let waits = whole || row.is_some_and(waits);
                 // Several commits can be one change. This one may have taken the
                 // row from the reader, and the others be to what it led to.
