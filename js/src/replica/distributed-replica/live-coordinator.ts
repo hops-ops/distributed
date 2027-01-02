@@ -637,6 +637,13 @@ export class LiveCoordinator {
 					projectionGeneration,
 					asked
 				);
+				// Its stream has said whole what failed here, and says it again when it begins:
+				// from after a command, if that asked. One that has not, or that the service
+				// has ended, would begin without end.
+				const stream = this.#lives.get(watch.key);
+				if (result.errors?.length && stream?.active && stream.whole) {
+					this.restartLive(watch.key);
+				}
 			}, (error: unknown) => {
 				cut = error instanceof GraphqlHttpError || refused(error) ? undefined : error;
 				throw error;
@@ -812,6 +819,7 @@ export class LiveCoordinator {
 								state.misfits = 0;
 							}
 							entry.failures = undefined;
+							entry.whole = !result.errors?.length;
 							if (reconnected) this.emit(watch.key, false);
 						} catch (error) {
 							this.#say(watch.key, entry);

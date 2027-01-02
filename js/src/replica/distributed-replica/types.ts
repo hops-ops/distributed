@@ -61,6 +61,8 @@ export type LiveEntry = {
 	said?: ReplicaIndexMemberships;
 	/** Those indexes as it wrote them. */
 	lists?: Map<string, CacheIndex>;
+	/** Whether its last frame had no errors. */
+	whole?: boolean;
 	/** When its stream sent the last frame. */
 	heardAt: number;
 	/** What other results say of these indexes, and of which operation. */

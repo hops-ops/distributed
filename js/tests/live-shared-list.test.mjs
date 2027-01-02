@@ -1831,6 +1831,96 @@ for (const [mode, reads] of Object.entries({ snapshot: undefined, resumable: () 
 	});
 }
 
+/* An answer that failed, of a live query whose stream is healthy. */
+
+const ASKS = {
+	refresh: (page) => void page.watches.titles.refresh(),
+	command: (page) => void page.replica.revalidate(COMMAND).catch(() => undefined)
+};
+
+// With positions an answer takes the list over, so that the other query may ask for it too.
+for (const [mode, most] of Object.entries({ snapshot: 60, resumable: 120 })) {
+	test(`a live query is ready again after an answer that failed, in ${mode} mode`, async () => {
+		for (const how of ['partly', 'failed', 'unread']) {
+			for (const [when, ask] of Object.entries(ASKS)) {
+				for (const beside of [undefined, false, true]) {
+					const page = sharedLists(QUERIES, { mode });
+					page.rows = rows('1', '2');
+					page.show('titles');
+					await page.scheduler.advance(SECOND);
+					if (beside !== undefined) page.show('states', beside);
+					await page.scheduler.advance(SECOND);
+					const { streams } = page.cost();
+					page.http = (name) => (name === 'titles' ? how : 'whole');
+					ask(page);
+					await page.scheduler.advance(SECOND);
+					const what = `${how} after a ${when}, ${beside}`;
+					assert.deepEqual(page.shown('titles'), page.fresh('titles'), what);
+					assert.ok(page.cost().streams <= streams + 1, what);
+				}
+			}
+		}
+	});
+
+	test(`and a stream begins anew only for each of them, in ${mode} mode`, async () => {
+		for (const how of ['partly', 'failed', 'unread']) {
+			for (const says of ['whole', 'partly', 'failed']) {
+				const page = sharedLists(QUERIES, { mode });
+				page.rows = rows('1', '2');
+				page.http = () => how;
+				page.stream = () => says;
+				page.show('titles');
+				page.show('states');
+				await page.scheduler.advance(TEN_MINUTES);
+				const before = page.cost();
+				for (let times = 0; times < 60; times += 1) {
+					void page.watches.titles.refresh();
+					await page.scheduler.advance(SECOND);
+				}
+				await page.scheduler.advance(TEN_MINUTES);
+				const { requests, streams } = page.cost();
+				const what = `${how}, ${says}: ${requests - before.requests} and ${streams - before.streams}`;
+				assert.ok(requests - before.requests <= most, what);
+				// One that fails too has nothing to say that is better.
+				assert.ok(streams - before.streams <= (says === 'whole' ? most : 0), what);
+				if (says === 'whole') right(page, 'titles', 'states');
+			}
+		}
+	});
+}
+
+test('nor for one that fails as the last frame of the stream did', async () => {
+	for (const how of ['partly', 'failed']) {
+		const page = sharedLists(QUERIES);
+		page.rows = rows('1', '2');
+		page.show('titles');
+		await page.scheduler.advance(SECOND);
+		page.http = () => how;
+		page.stream = () => how;
+		page.commit(add('3'));
+		await page.scheduler.advance(TEN_MINUTES);
+		assert.deepEqual(page.cost(), { requests: 2, streams: 1 }, how);
+	}
+});
+
+test('but none that the service has ended, and none that waits to begin again before its time', async () => {
+	for (const mode of ['snapshot', 'resumable']) {
+		for (const how of ['partly', 'failed', 'unread']) {
+			for (const end of ['the service completes it', 'it is lost']) {
+				const page = sharedLists(QUERIES, { mode, most: 500 });
+				page.rows = rows('1', '2');
+				page.show('titles');
+				await page.scheduler.advance(SECOND);
+				page.http = () => how;
+				ENDS[end](page, page.streams[0]);
+				void page.watches.titles.refresh();
+				await page.scheduler.advance(30);
+				assert.deepEqual(page.cost(), { requests: 2, streams: 1 }, `${mode}, ${how}: ${end}`);
+			}
+		}
+	}
+});
+
 test('an answer with positions leaves the list to its own stream, if that has none', async () => {
 	const page = sharedLists({
 		titles: { ...QUERIES.titles, reads: (live) => (live ? undefined : ['todos']) }
