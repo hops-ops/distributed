@@ -242,3 +242,51 @@ plain-query: 960 trials, load 84 to 123 (median 99)
    paged query: denied 1.37 ms (160, 0 frames told) elsewhere 1.46 ms (160, 0 frames told) nothing 1.60 ms (160, 0 frames told)
       denied against elsewhere: p 0.72, area 0.488, shift -0.02 ms (95% of the medians' difference -0.26 to +0.09)
       denied against nothing: p 0.15, area 0.453, shift -0.09 ms (95% of the medians' difference -0.34 to -0.01)
+peers-few-sqlite: 32 reads, 270 denied against 258 elsewhere, load 70 to 100 (median 75), frames before the own commit: 0
+  before the herald: 269/270 (100%) against 255/258 (99%), p 0.36, probes 2500
+  2 ms before: 264/270 (98%) against 249/258 (97%), p 0.44, probes 3700
+  best line of 14: second, area 0.439, p 0.22 after Bonferroni
+  learned: right 51.4% (47.2% to 55.6%), area 0.534 (+-0.049), p 0.18, probes >5000
+peers-few-sqlite: 32 reads, 270 denied against 272 busy, load 70 to 100 (median 75), frames before the own commit: 0
+  before the herald: 269/270 (100%) against 272/272 (100%), p 0.5, probes 1100
+  2 ms before: 264/270 (98%) against 267/272 (98%), p 0.77, probes >5000
+  best line of 14: most ahead, area 0.532, p 1 after Bonferroni
+  learned: right 51.7% (47.5% to 55.8%), area 0.509 (+-0.049), p 0.72, probes 4900
+peers-one-tick-sqlite: 32 reads, 301 denied against 299 elsewhere, load 88 to 153 (median 122), frames before the own commit: 0
+  before the herald: 291/301 (97%) against 298/299 (100%), p 0.011, probes 330
+  2 ms before: 287/301 (95%) against 286/299 (96%), p 1, probes >5000
+  best line of 14: widest step, area 0.629, p 7e-07 after Bonferroni
+  learned: right 58.4% (54.4% to 62.2%), area 0.622 (+-0.046), p 2.4e-07, probes 190
+join-sqlite: 1440 trials, load 108 to 201 (median 133)
+   claimed join: denied 1.27 ms (160, 0 frames told) elsewhere 1.47 ms (160, 0 frames told) nothing 1.37 ms (160, 0 frames told)
+      denied against elsewhere: p 0.082, area 0.444, shift -0.12 ms (95% of the medians' difference -0.61 to +0.09)
+      denied against nothing: p 0.13, area 0.451, shift -0.10 ms (95% of the medians' difference -0.36 to +0.09)
+   paged join: denied 1.42 ms (160, 0 frames told) elsewhere 1.58 ms (160, 0 frames told) nothing 1.70 ms (160, 0 frames told)
+      denied against elsewhere: p 0.32, area 0.468, shift -0.08 ms (95% of the medians' difference -0.38 to +0.14)
+      denied against nothing: p 0.034, area 0.432, shift -0.17 ms (95% of the medians' difference -0.88 to +0.10)
+   ranked join: denied 1.12 ms (160, 0 frames told) elsewhere 1.32 ms (160, 0 frames told) nothing 1.49 ms (160, 0 frames told)
+      denied against elsewhere: p 0.083, area 0.444, shift -0.10 ms (95% of the medians' difference -0.43 to -0.01)
+      denied against nothing: p 0.0033, area 0.405, shift -0.20 ms (95% of the medians' difference -0.86 to -0.12)
+join-gateway-sqlite: 1440 trials, load 91 to 185 (median 121)
+   claimed join: denied 5.07 ms (160, 0 frames told) elsewhere 4.68 ms (160, 0 frames told) nothing 5.16 ms (160, 0 frames told)
+      denied against elsewhere: p 0.77, area 0.509, shift +0.07 ms (95% of the medians' difference -0.59 to +1.96)
+      denied against nothing: p 0.66, area 0.514, shift +0.12 ms (95% of the medians' difference -1.06 to +1.62)
+   paged join: denied 5.19 ms (160, 0 frames told) elsewhere 4.99 ms (160, 0 frames told) nothing 4.79 ms (160, 0 frames told)
+      denied against elsewhere: p 0.17, area 0.544, shift +0.37 ms (95% of the medians' difference -0.86 to +1.58)
+      denied against nothing: p 0.12, area 0.550, shift +0.42 ms (95% of the medians' difference -0.36 to +1.77)
+   ranked join: denied 4.91 ms (160, 0 frames told) elsewhere 4.75 ms (160, 0 frames told) nothing 4.51 ms (160, 0 frames told)
+      denied against elsewhere: p 0.45, area 0.524, shift +0.19 ms (95% of the medians' difference -0.69 to +1.26)
+      denied against nothing: p 0.17, area 0.545, shift +0.35 ms (95% of the medians' difference -0.26 to +1.32)
+frame-sqlite: 1920 trials, load 87 to 166 (median 99)
+   claimed frame: denied 2.68 ms (160, 0 frames told) elsewhere 2.96 ms (160, 0 frames told) nothing 3.05 ms (160, 0 frames told)
+      denied against elsewhere: p 0.16, area 0.455, shift -0.19 ms (95% of the medians' difference -0.64 to +0.13)
+      denied against nothing: p 0.042, area 0.434, shift -0.28 ms (95% of the medians' difference -0.77 to +0.04)
+   joined frame: denied 3.02 ms (160, 0 frames told) elsewhere 2.81 ms (160, 0 frames told) nothing 3.46 ms (160, 0 frames told)
+      denied against elsewhere: p 0.099, area 0.553, shift +0.20 ms (95% of the medians' difference -0.29 to +0.55)
+      denied against nothing: p 0.014, area 0.420, shift -0.38 ms (95% of the medians' difference -0.95 to -0.10)
+   paged frame: denied 2.84 ms (160, 0 frames told) elsewhere 3.18 ms (160, 0 frames told) nothing 2.80 ms (160, 0 frames told)
+      denied against elsewhere: p 0.014, area 0.420, shift -0.39 ms (95% of the medians' difference -0.70 to +0.10)
+      denied against nothing: p 0.53, area 0.480, shift -0.07 ms (95% of the medians' difference -0.21 to +0.35)
+   ranked frame: denied 61.24 ms (160, 0 frames told) elsewhere 53.42 ms (160, 0 frames told) nothing 60.78 ms (160, 0 frames told)
+      denied against elsewhere: p 0.11, area 0.552, shift +5.96 ms (95% of the medians' difference -1.83 to +17.65)
+      denied against nothing: p 0.81, area 0.508, shift +0.80 ms (95% of the medians' difference -12.04 to +12.02)
