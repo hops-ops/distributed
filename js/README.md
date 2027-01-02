@@ -1759,13 +1759,18 @@ same page, and it never mixes rows of two scopes:
   until it is answered by a server that agrees with the page.
 - None of this delays another user. An answer for somebody else, for nobody, or for
   the same user in another organization, is used at once, and so is the first one
-  after `client.invalidateAuthorization()`.
+  after `client.invalidateAuthorization()`. An answer that names no organization may
+  come from an older server. If the page was in that scope before, it goes back to it
+  only as it does when you take a version back.
 
 **The release that brings commands without a network gives every session another
 scope**, as scopes cover the organization and the e-mail from then on, also of a
-session that has none. Finish the servers before you serve the new client: open pages
-then do what is described above, and commands are only kept once all servers name the
-organization they are for.
+session that has none. Finish the servers before you serve the new client: a
+command that it keeps while an old server answers is stranded if its user has an
+organization (see [the limits](#commands-without-a-network)). Pages that loaded a client
+from before this section do not do what it says. With two queries on screen, or a live
+one, they ask without a pause until the last old server is gone. So serve a client that
+does first, or keep the rollout short.
 
 A service built with the `gateway` feature refuses a request that names another
 scope. The page then asks again without naming one, so there is nothing to do.
