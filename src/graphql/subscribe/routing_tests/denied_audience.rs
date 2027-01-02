@@ -557,7 +557,7 @@ async fn a_change_wakes_whom_it_concerns_and_nobody_else_on_postgres() {
 // ---- What it costs --------------------------------------------------------------
 
 /// Whether a statement asks whom a change concerns.
-fn is_question(sql: &String) -> bool {
+fn is_question(sql: &str) -> bool {
     sql.contains(") asked, ")
 }
 

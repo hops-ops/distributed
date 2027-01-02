@@ -18,7 +18,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_graphql::Value;
-#[cfg(any(feature = "sqlite", feature = "postgres"))]
 use serde_json::Value as JsonValue;
 #[cfg(any(feature = "sqlite", feature = "postgres"))]
 use sqlx::Connection as _;

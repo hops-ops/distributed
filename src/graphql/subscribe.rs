@@ -245,7 +245,7 @@ fn publish(
 ) {
     let (woken, questions) = {
         let mut engine = lock(engine);
-        (engine.publish(change), engine.to_ask())
+        (engine.publish(change), engine.ask_now())
     };
     wake(woken);
     let Some(questions) = questions else {

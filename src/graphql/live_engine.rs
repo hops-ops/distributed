@@ -41,7 +41,7 @@
 //!
 //! A row may not have the values of a lookup: its policy asks for a related row
 //! ([`Way::joined`]), or compares in a way that only the database does. Then the
-//! [`Question`] of the lookup is asked of the row ([`LiveEngine::to_ask`]), and
+//! [`Question`] of the lookup is asked of the row ([`LiveEngine::ask_now`]), and
 //! what it finds is published as an [`Offer`] of its own
 //! ([`LiveEngine::answer`]): the rows that somebody may see by the commit, for
 //! whoever has the values that were found. A row of a related table is asked about
@@ -1446,7 +1446,7 @@ impl Ask {
             let found = types.iter().rev().zip(found.iter().rev()).rev();
             let found = found.map(|(column_type, value)| scanned(column_type, value));
             let found = found.collect::<Option<Vec<_>>>()?;
-            let written = Some(written).filter(|_| self.place == 0);
+            let written = (self.place == 0).then_some(written);
             let (row, topics) = self.lookup.found(&found, written)?;
             Some(Concerns {
                 seen_from: *seen_from,
@@ -1919,7 +1919,7 @@ impl<W> LiveEngine<W> {
 
     /// What to ask the database now, if it is not asked enough already. Whoever
     /// takes it gives the [answer](Self::answer) and then [says so](Self::ask_on).
-    pub(crate) fn to_ask(&mut self) -> Option<Vec<Ask>> {
+    pub(crate) fn ask_now(&mut self) -> Option<Vec<Ask>> {
         if self.questions.is_empty() || self.asking == MAX_ASKING {
             return None;
         }
@@ -1930,7 +1930,7 @@ impl<W> LiveEngine<W> {
     /// An answer was given: what to ask now.
     pub(crate) fn ask_on(&mut self) -> Option<Vec<Ask>> {
         self.asking -= 1;
-        self.to_ask()
+        self.ask_now()
     }
 
     /// Say whom the rows that were `asked` about concern: by one of `answers` for
