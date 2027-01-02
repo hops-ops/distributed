@@ -4721,3 +4721,51 @@ test('one that was issued just before its user has other rights stays before tho
 		assert.deepEqual(first(world), ['ONE', 'later'], `after ${turns}`);
 	}
 });
+
+test('one from before there was a store stays before a later one that the disk has by then', async () => {
+	for (const way of ['there', 'back', 'waits']) {
+		const world = new CommandWorld();
+		const page = opened(world, { offline: false });
+		await world.advance(SAVED);
+		world.transit = (to) => (to === way || way === 'waits' ? (page.sent.length === 1 ? 200 : 1) : 1);
+		if (way === 'waits') page.issue('secret.write', { id: '1', title: 'first' });
+		page.issue('todo.rename', ONE);
+		while (page.sent.length === 0) await macrotask();
+		page.openOffline('ada');
+		page.issue('todo.rename', { id: '1', title: 'later' });
+		while (kept(world).length === 0) await macrotask();
+		world.transit = () => 1;
+		world.service.role = 'owner';
+		void page.refresh('tasks');
+		await world.advance(MINUTE);
+		assert.deepEqual([...page.outcomes.values()].slice(-2).map(({ title }) => title), ['ONE', 'later'], way);
+		assert.deepEqual(first(world).slice(-2), ['ONE', 'later'], way);
+		converged(world, page);
+	}
+});
+
+test('but the disk takes it if the later one is of another row, or not kept', async () => {
+	for (const [name, id] of [['todo.rename', '2'], ['secret.write', '1']]) {
+		const world = new CommandWorld();
+		const page = opened(world, { offline: false });
+		await world.advance(SAVED);
+		world.transit = () => 200;
+		page.issue('todo.rename', ONE);
+		while (page.sent.length === 0) await macrotask();
+		page.openOffline('ada');
+		page.issue(name, { id, title: 'later' });
+		for (let turn = 0; turn < 60; turn += 1) await macrotask();
+		world.transit = () => 1;
+		world.service.role = 'owner';
+		void page.refresh('tasks');
+		let there = false;
+		for (let turn = 0; turn < 60; turn += 1) {
+			await macrotask();
+			there ||= kept(world).some(({ input }) => input.title === 'ONE');
+		}
+		assert.ok(there, name);
+		await world.advance(MINUTE);
+		assert.deepEqual([...page.outcomes.values()].map(({ title }) => title), ['ONE', 'later'], name);
+		converged(world, page);
+	}
+});

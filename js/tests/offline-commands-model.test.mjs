@@ -28,7 +28,7 @@ test('whatever happens to them, clients converge, and no command is lost', async
 	}
 	if (process.env.OFFLINE_SEEDS !== undefined || one !== undefined) console.log(seen);
 	if (one === undefined) {
-		for (const what of ['issued offline', 'issued again', 'issued before anybody was named', 'issued after the store has ended', 'overtaken', 'given up', 'expired', 'handed over', 'in another organization', 'signed out', 'deployed', 'replaced', 'a month', 'without locks', 'projected later', 'ended without an answer', 'needs its user', 'refused', 'other rights', 'a 503', 'deaf', 'a disk that hangs', 'a write that fails', 'a disk that is slow to open', 'a store for nobody', 'another token', 'another build', 'a store that is opened later', 'left as it heard of a failure', 'goes on', 'ran', 'did not run']) {
+		for (const what of ['issued offline', 'issued again', 'issued before anybody was named', 'issued after the store has ended', 'overtaken', 'given up', 'expired', 'handed over', 'in another organization', 'signed out', 'deployed', 'replaced', 'a month', 'without locks', 'projected later', 'ended without an answer', 'needs its user', 'refused', 'other rights', 'a 503', 'deaf', 'a disk that hangs', 'a write that fails', 'a disk that is slow to open', 'a store for nobody', 'another token', 'another build', 'a store that is opened later', 'a store that opens as a command is on its way', 'left as it heard of a failure', 'goes on', 'ran', 'did not run']) {
 			assert.ok(seen[what] > 0, `no walk has met: ${what}`);
 		}
 	}

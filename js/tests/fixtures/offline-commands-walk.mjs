@@ -305,6 +305,20 @@ async function walkIn(worlds, seed, steps, reported, seen, trace) {
 			page.tab.told = () => true;
 			page.openOffline((page.user = userOf(client.world.session) ?? page.user));
 		},
+		/** It does so while a command is on its way, and then its user has other rights. */
+		async reopenLate(client, page) {
+			if (page === undefined || !off(page)) return;
+			const { transit } = client.world;
+			client.world.transit = () => dice.below(80);
+			for (const next of ['reopen', 'rights']) {
+				does.edit(client, page);
+				for (let turns = dice.below(30); turns > 0; turns -= 1) await macrotask();
+				does[next](client, page);
+			}
+			client.world.transit = transit;
+			void page.refresh('tasks').catch(() => undefined);
+			met('a store that opens as a command is on its way');
+		},
 		/** Or an effect runs again, and opens another one in its place, whose disk may be slow. */
 		replace(client, page) {
 			if (page === undefined || off(page)) return;
@@ -418,7 +432,7 @@ async function walkIn(worlds, seed, steps, reported, seen, trace) {
 	const often = { edit: 14, sleep: 6, connect: 3, disconnect: 3, trouble: 2, reload: 2, reopen: 2, giveUp: 2, project: 2 };
 	const rarely = {
 		open: 2, close: 1, expire: 1, signIn: 2, handOver: 1, move: 1, overtake: 2, signOut: 0.6, deploy: 0.4, month: 0.2, replace: 2, nobody: 1, renew: 1,
-		unwell: 1, strict: 1, rights: 1, failing: 1, deaf: 1, hang: 0.2, fault: 0.4
+		unwell: 1, strict: 1, rights: 1, failing: 1, deaf: 1, hang: 0.2, fault: 0.4, reopenLate: 1
 	};
 	const bag = Object.entries({ ...often, ...rarely }).flatMap(([name, weight]) =>
 		Array.from({ length: weight * 5 }, () => name)
