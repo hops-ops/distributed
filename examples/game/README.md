@@ -58,10 +58,12 @@ docker compose up -d redis
 REDIS_URL=redis://127.0.0.1:6379 examples/game/run.sh mobpit
 ```
 
-Sign in at [localhost:5573](http://localhost:5573/) with a local username.
-The launcher builds WebGPU, starts celld and the services and runs the
-[SvelteKit app](#sveltekit). Open `/pit` without flags. The server picks
-the saved room. Local sign-in uses a development identity in place of OIDC.
+The launcher builds the WebGPU renderer, generates the game client and
+compiles the simulation to WebAssembly before starting celld, the services
+and the [SvelteKit app](#sveltekit). The first build can take several minutes.
+Once Vite is ready, sign in at [localhost:5573](http://localhost:5573/) with
+a local username. Open `/pit` without flags to return to the saved room.
+Local sign-in uses a development identity in place of OIDC.
 For two players, use separate browser profiles. Use the same command and
 URL for manual QA. The browser fixtures have their own isolated test worlds.
 
