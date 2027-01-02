@@ -140,6 +140,40 @@ impl Stream {
         Ok(())
     }
 
+    /// The pose may be previewing the admitted part of an exchange. Match
+    /// that displayed action, since the room's latest checkpoint can lead it.
+    fn presented_bout(&self) -> &Bout {
+        if self.time > f64::from(self.frame.tick()) + 1. {
+            self.preview
+                .as_ref()
+                .map_or(&self.bout, |preview| &preview.1)
+        } else {
+            &self.bout
+        }
+    }
+
+    pub fn ground_aim(&self, rigs: &[Body<'_>; 2], poses: &[Pose; 2]) -> f64 {
+        let bout = self.presented_bout();
+        let grounded = bout.run.is_some()
+            || bout
+                .exchange
+                .is_some_and(|pair| pair.action.ends_grounded() || pair.action == Action::Mount)
+            || bout
+                .players
+                .iter()
+                .any(|fighter| fighter.action == Action::Rise);
+        if !grounded {
+            return 0.;
+        }
+        // Begin the look down during descent, after the standing lift.
+        let lowest = rigs
+            .iter()
+            .zip(poses)
+            .map(|(rig, pose)| rig.head_point(pose).y / rig.rest.y.max(0.1))
+            .fold(f64::INFINITY, f64::min);
+        crate::cinematic_camera::ground_aim_weight(lowest)
+    }
+
     pub fn draw(
         &mut self,
         bank: &Bank,
@@ -280,6 +314,49 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn the_ground_camera_follows_the_landing_after_the_standing_lift() {
+        let bank =
+            Bank::parse(include_bytes!("../../vesper/motion/sparring/poses.bin").to_vec()).unwrap();
+        let (kael, lyra) = (player("kael"), player("lyra"));
+        let rigs = [rig("kael", &kael), rig("lyra", &lyra)];
+        let mut bout = Bout::street(950, None, Default::default(), None);
+        let mut frame = Playback::new(&bout);
+        let mut stream = Stream::new(&frame);
+        let mut saw_grip = false;
+        let mut saw_lift = false;
+        let mut landing: f64 = 0.;
+        for i in 0..95 {
+            frame.record(
+                &mut bout,
+                match i {
+                    0 => GRAB,
+                    3 => UP | HEAVY,
+                    _ => 0,
+                },
+            );
+            stream.observe(frame.clone(), &bout);
+            let (poses, _) = stream.draw(&bank, &rigs, [V::ONE; 2], 1000. / 30.);
+            let weight = stream.ground_aim(&rigs, &poses);
+            if let Some(pair) = stream.presented_bout().exchange {
+                match pair.action {
+                    Action::Clinch => {
+                        saw_grip = true;
+                        assert_eq!(weight, 0.);
+                    }
+                    Action::Slam if (12..=22).contains(&pair.age) => {
+                        saw_lift = true;
+                        assert_eq!(weight, 0.);
+                    }
+                    Action::Slam => landing = landing.max(weight),
+                    _ => {}
+                }
+            }
+        }
+        assert!(saw_grip && saw_lift);
+        assert!(landing > 0.9, "landing: {landing}");
     }
 
     #[test]

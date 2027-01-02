@@ -18,6 +18,7 @@ pub(super) struct Binding {
 pub(super) struct Fights {
     bank: Option<Bank>,
     tracks: HashMap<String, Track>,
+    ground_aim: f64,
 }
 
 struct Track {
@@ -29,6 +30,10 @@ struct Track {
 }
 
 impl Fights {
+    pub fn ground_aim(&self) -> f64 {
+        self.ground_aim
+    }
+
     pub fn bank(&self) -> Option<&Bank> {
         self.bank.as_ref()
     }
@@ -83,6 +88,7 @@ impl Fights {
         ms: f64,
         reduced: bool,
     ) -> Result<(), String> {
+        self.ground_aim = 0.;
         let Some(bank) = &self.bank else {
             return Ok(());
         };
@@ -107,6 +113,9 @@ impl Fights {
             t.stream
                 .fit_run(bank, &rigs, scales, || q.chest_vertices(scene))?;
             let (mut poses, clock) = t.stream.draw(bank, &rigs, scales, ms);
+            if a == "controlled" || b == "controlled" {
+                self.ground_aim = self.ground_aim.max(t.stream.ground_aim(&rigs, &poses));
+            }
             partner.down_in_fight = poses[1].knocked_out;
             // In the lab both skeletons start at the same mounting point.
             // Here each already has its own authoritative root, which can

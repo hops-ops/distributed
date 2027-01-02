@@ -6402,6 +6402,13 @@ impl Inner {
         let step = 1. - (-dt_ms / 700.).exp();
         self.roofed += (f64::from(under) - self.roofed) * step;
         let framed = walking && !gallery;
+        let ground_aim = self.framing.ground_aim(
+            framed && self.speaker.is_none(),
+            self.fights.ground_aim(),
+            self.orbit_pitch + self.orbit_pending.y,
+            dt_ms,
+            self.clock.reduced,
+        );
         let walk_weight = if framed { 1. - self.roofed } else { 0. };
         let target = if let Some(pet) = self.pet_camera {
             pet.target(self.distance / self.full_orbit())
@@ -6537,7 +6544,7 @@ impl Inner {
                 .position = aim + offset;
             self.gpu
                 .scene_mut()
-                .look_at(self.camera, aim)
+                .look_at(self.camera, aim - Vector3::Y * ground_aim)
                 .map_err(|err| err.to_string())?;
         }
         let camera = self
@@ -6798,7 +6805,7 @@ impl Inner {
             && self.street.current.id() == 0
             && self.framing.close_zoom(self.distance)
         {
-            return 1.95;
+            return crate::cinematic_camera::EXPLORATION_MIN_RADIUS;
         }
         radius
     }
@@ -6822,7 +6829,7 @@ impl Inner {
         let wanted = (self.orbit_pending.z - impulse / 0.1)
             .clamp(self.min_orbit() - self.distance, 60.0 - self.distance);
         if self.street.current.id() == 0 {
-            self.framing.manual_zoom(wanted < self.orbit_pending.z);
+            self.framing.manual_zoom(wanted - self.orbit_pending.z);
         }
         self.orbit_pending.z = wanted;
     }

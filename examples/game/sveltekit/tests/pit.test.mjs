@@ -624,6 +624,8 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 			assert.equal(await bob.textContent('[data-testid=user]'), 'bob');
 			assert.equal(await bob.evaluate(() => window.mobpit.fight().locked), 0);
 			assert.equal(await bob.evaluate(() => window.mobpit.fight().status), undefined);
+			assert.equal(await bob.evaluate(() => window.mobpit.renderer.cameraPreset()), 'exploration');
+			assert.equal(await bob.evaluate(() => window.mobpit.renderer.cameraState()[2]), 1.95);
 			const start = await bob.evaluate(() => window.mobpit.pit.me().fields);
 			await bob.keyboard.down('w');
 			try {

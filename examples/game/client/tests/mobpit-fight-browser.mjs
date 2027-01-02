@@ -93,6 +93,7 @@ test('a walk-up grapple, slam and mount keep both players in the same live stree
 	// Direct entry may turn toward a pedestrian, but must keep the
 	// same shoulder camera a normal walk into Coppercross would use.
 	assert.equal(await page.evaluate(() => window.mobpit.renderer.cameraPreset()), 'exploration');
+	assert.equal(await page.evaluate(() => window.mobpit.renderer.cameraState()[2]), 1.95);
 	assert.equal(await page.locator('.fight-options, .fight-enter, .in-fight').count(), 0);
 	const other = await openPit(await h.newBrowser(), 'webgpu', 'Witness', market, city);
 	await playable(other.page);
