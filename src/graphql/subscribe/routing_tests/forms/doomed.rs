@@ -33,13 +33,13 @@ fn engine(
 }
 
 /// How many statements that read the posts one subscription to `document`,
-/// which fails, executes.
+/// which fails, executes, and when it was told.
 async fn statements_of<DB>(
     pool: &sqlx::Pool<DB>,
     engine: &GraphqlEngine,
     document: &str,
     resume: Option<&Json>,
-) -> usize
+) -> (usize, Duration)
 where
     DB: sqlx::Database,
     for<'c> &'c sqlx::Pool<DB>: sqlx::Executor<'c, Database = DB>,
@@ -50,8 +50,11 @@ where
     }
     let request: async_graphql::Request = serde_json::from_value(request).unwrap();
     let subscribe = async {
+        let asked = Instant::now();
         let mut stream = engine.execute_stream(&session("admin", "ann", 5), request);
-        let response = stream.next().await.unwrap();
+        let response = tokio::time::timeout(PATIENCE, stream.next()).await;
+        let response = response.expect("the client is told").unwrap();
+        let told = asked.elapsed();
         assert!(!response.errors.is_empty(), "{response:?}");
         assert!(stream.next().await.is_none());
         // As the transport does with a stream that has ended.
@@ -59,11 +62,12 @@ where
         while engine.live_producer_count() > 0 {
             tokio::time::sleep(Duration::from_millis(1)).await;
         }
+        told
     };
-    let ((), ran) = statements(pool, subscribe).await;
+    let (told, ran) = statements(pool, subscribe).await;
     // SQLite's for the rows that route a read begins with `WITH`.
     let posts = |sql: &&String| sql.contains("FROM \"posts\"");
-    ran.iter().filter(posts).count()
+    (ran.iter().filter(posts).count(), told)
 }
 
 /// Two documents with a `filter` that the database refuses. The second has a
@@ -99,7 +103,8 @@ where
             // was told is a matter of luck.
             let mut most = 0;
             for _ in 0..20 {
-                most = most.max(statements_of(pool, &engine, &document, resume.as_ref()).await);
+                let (ran, _) = statements_of(pool, &engine, &document, resume.as_ref()).await;
+                most = most.max(ran);
             }
             of_read.push(most);
         }
@@ -165,8 +170,10 @@ async fn a_document_that_fails_on_postgres() {
     a_document_that_fails(&pool, engine, filter).await;
 }
 
-/// The posts are locked, so that every statement ends with the timeout: how
-/// many of them one subscription has the database execute, and for how long.
+/// The posts are locked, so that every execution ends with the timeout: how many
+/// statements one subscription has the database execute, and for how long. An
+/// execution whose time is up before its snapshot has begun sends none, so there
+/// may be fewer. But each takes all of its time, which says how many there were.
 #[cfg(feature = "postgres")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_document_that_takes_too_long_on_postgres() {
@@ -182,10 +189,13 @@ async fn a_document_that_takes_too_long_on_postgres() {
     let made = store.bootstrap_table_schema_for_dev(&registry()).await;
     made.unwrap();
     let changes = from_here(store.read_model_changes()).await;
-    // As many connections as a server has; the statements of each are counted.
+    // As many connections as a server has, one for each execution here: none is
+    // opened in the time of one, or lost then, which fails it at once. The
+    // statements of each are counted.
     let database = pool.connect_options().as_ref().clone();
-    let many = sqlx::postgres::PgPoolOptions::new().max_connections(16);
-    let many = common::postgres::connect(many, database).await.unwrap();
+    let many = pool.options().clone().max_connections(16);
+    let many = many.connect_lazy_with(database);
+    let many = common::postgres::opened(&many).await.unwrap();
     let engine = engine(many.clone(), changes, TIMEOUT);
     let mut lock = many.begin().await.unwrap();
     let locked = sqlx::raw_sql("LOCK TABLE posts IN ACCESS EXCLUSIVE MODE").execute(&mut *lock);
@@ -194,14 +204,19 @@ async fn a_document_that_takes_too_long_on_postgres() {
     let mut all = Vec::new();
     for resume in [None, Some(&nothing)] {
         let document = "subscription { posts { comments_aggregate { aggregate { count } } } }";
-        let asked = Instant::now();
-        let statements = statements_of(&pool, &engine, document, resume).await;
-        println!("{statements} statements, told after {:?}", asked.elapsed());
-        all.push(statements);
+        let (statements, told) = statements_of(&pool, &engine, document, resume).await;
+        println!("{statements} statements, told after {told:?}");
+        all.push((statements, told));
     }
     lock.rollback().await.unwrap();
-    assert_eq!(all[0], MOST_ROUTED[0], "{all:?}");
-    assert!(all[1] <= MOST_ROUTED[1], "{all:?}");
+    // Whoever presents something may share their first execution with the
+    // producer, and then neither tries the query alone.
+    for ((statements, told), (most, executions)) in
+        all.iter().zip([(MOST_ROUTED[0], 4), (MOST_ROUTED[1], 3)])
+    {
+        assert!(*statements <= most, "{all:?}");
+        assert!(*told >= TIMEOUT * executions, "{all:?}");
+    }
 }
 
 /// SQLite goes on with a statement that nobody waits for: it has no timeout of
