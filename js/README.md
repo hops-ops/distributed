@@ -877,8 +877,9 @@ await receipt.projected;
 Before the answer the signal ends the command: one that was not sent yet does not run, and
 ends with `REPLICA_COMMAND_ABORTED`. **One that is on its way may run all the same**, and
 ends with `REPLICA_COMMAND_TRANSPORT_AMBIGUOUS`. So code that lets a timeout pass has to
-expect both. After finite acceptance it rejects only that caller's `receipt.projected` wait; the optimistic layer and
-internal causal tracking remain active, and `receipt.status()` stays available.
+expect both. After finite acceptance the signal rejects only that caller's
+`receipt.projected` wait; the optimistic layer and internal causal tracking remain
+active, and `receipt.status()` stays available.
 
 **What the code of a failure says.**
 
@@ -889,7 +890,7 @@ internal causal tracking remain active, and `receipt.status()` stays available.
   `REPLICA_COMMAND_ID_IN_USE`. The last one speaks of this call only: what was issued
   under the same id before may still run, or has run, also if that ended with
   `REPLICA_COMMAND_TRANSPORT_AMBIGUOUS`.
-- *The server has answered*: `REPLICA_COMMAND_REJECTED`, and
+- *The server has answered*: `REPLICA_COMMAND_REJECTED` if it had no effect, and
   `REPLICA_COMMAND_PROJECTION_FAILED` if it ran and its projection failed.
 - *It may have run*: `REPLICA_COMMAND_TRANSPORT_AMBIGUOUS`, and
   `REPLICA_COMMAND_PROTOCOL_INVALID` if the client cannot read the answer. An offline
@@ -906,7 +907,8 @@ internal causal tracking remain active, and `receipt.status()` stays available.
 
 One that an [offline store](#offline-use) keeps is not lost in any of these cases. It goes
 on with another token or other rights, and its caller gets the answer. In the other three
-its caller gets `REPLICA_COMMAND_OUTCOME_PENDING`, and it stays for its user.
+cases its caller gets `REPLICA_COMMAND_OUTCOME_PENDING`: after a signal it goes on, and
+in the session of somebody else it waits until its own user is back.
 
 **In which order they run.** A command waits for every command that this page issued
 before it, that has not ended, and that changes a row which it changes too. That holds for
