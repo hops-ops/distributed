@@ -4017,15 +4017,20 @@ test('one that is not kept is prepared once more for other rights, and not a thi
 });
 
 test('nor again under the same ones, if nobody knows what became of it', async () => {
+	// Its caller hears what has happened to it, and not that there was no second attempt.
+	const lost = async (call) => {
+		const { code, cause } = await call.catch((error) => error);
+		assert.deepEqual([code, cause.message], ['REPLICA_COMMAND_TRANSPORT_AMBIGUOUS', 'Failed to fetch']);
+	};
 	for (const offline of [{}, false]) {
 		const world = new CommandWorld();
 		const page = opened(world, { offline });
 		await world.advance(SAVED);
 		world.silences = (query) => query === 'Client_secret_write';
-		const { commandId } = page.issue('secret.write', ONE);
+		const call = page.issue('secret.write', ONE);
 		await world.advance(MINUTE);
-		assert.deepEqual(ids(page.sent), [commandId]);
-		assert.equal(page.outcomes.get(commandId), 'REPLICA_COMMAND_TRANSPORT_AMBIGUOUS');
+		assert.deepEqual(ids(page.sent), [call.commandId]);
+		await lost(call);
 	}
 	// Nor if they were others as it was issued, and waited for a store to open.
 	const world = new CommandWorld();
@@ -4037,13 +4042,13 @@ test('nor again under the same ones, if nobody knows what became of it', async (
 	world.service.role = 'owner';
 	void page.refresh('tasks');
 	page.openOffline('ada');
-	const { commandId } = page.issue('secret.write', ONE);
+	const call = page.issue('secret.write', ONE);
 	assert.equal(page.replica.scope.authorizationGeneration, 'rights:member');
 	await world.settle();
 	assert.deepEqual([page.replica.scope.authorizationGeneration, page.sent], ['rights:owner', []]);
 	await world.advance(MINUTE);
-	assert.deepEqual(ids(page.sent), [commandId]);
-	assert.equal(page.outcomes.get(commandId), 'REPLICA_COMMAND_TRANSPORT_AMBIGUOUS');
+	assert.deepEqual(ids(page.sent), [call.commandId]);
+	await lost(call);
 });
 
 test('one that could not be prepared is prepared at once for other rights, if it was by then', async () => {
@@ -4767,5 +4772,65 @@ test('but the disk takes it if the later one is of another row, or not kept', as
 		await world.advance(MINUTE);
 		assert.deepEqual([...page.outcomes.values()].map(({ title }) => title), ['ONE', 'later'], name);
 		converged(world, page);
+	}
+});
+
+test('and it has its place behind what another tab has put there meanwhile', async () => {
+	const world = new CommandWorld();
+	const page = opened(world, { offline: false });
+	const other = opened(world);
+	await world.advance(SAVED);
+	world.transit = () => 200;
+	page.issue('todo.rename', ONE);
+	while (page.sent.length === 0) await macrotask();
+	page.openOffline('ada');
+	world.answers = (query) => (query.startsWith('Client_') ? new Response('{}', { status: 503 }) : undefined);
+	page.issue('todo.rename', TWO);
+	while (kept(world).length === 0) await macrotask();
+	other.issue('todo.rename', { id: '1', title: 'of another tab' });
+	while (kept(world).length === 1) await macrotask();
+	world.transit = () => 1;
+	world.service.role = 'owner';
+	void page.refresh('tasks');
+	await world.advance(SAVED);
+	assert.deepEqual(kept(world).map(({ input }) => input.title), ['TWO', 'of another tab', 'ONE']);
+	world.answers = () => undefined;
+	await world.advance(2 * MINUTE);
+	assert.deepEqual(world.service.ran.map(({ input }) => input.title), ['TWO', 'of another tab', 'ONE']);
+	converged(world, page);
+});
+
+test('the predictions are in the order of the disk once its user has other rights', async () => {
+	const world = new CommandWorld();
+	const [page, other] = [opened(world), opened(world)];
+	await world.advance(SAVED);
+	world.answers = (query) => (query.startsWith('Client_') ? new Response('{}', { status: 503 }) : undefined);
+	other.issue('todo.rename', { id: '1', title: 'of another tab' });
+	page.issue('todo.rename', ONE);
+	await world.advance(SAVED);
+	assert.deepEqual(kept(world).map(({ input }) => input.title), ['of another tab', 'ONE']);
+	world.service.role = 'owner';
+	void page.refresh('tasks');
+	await world.advance(SAVED);
+	assert.deepEqual(titles(page), ['ONE', OLD[1]]);
+});
+
+test('nor if the page has read the disk once more before that', async () => {
+	for (let says = 0; says < 40; says += 1) {
+		const world = new CommandWorld();
+		const page = opened(world);
+		await world.advance(SAVED);
+		const other = new page.tab.BroadcastChannel(DATABASE);
+		let said = 0;
+		const call = page.issue('todo.rename', ONE);
+		void call.then(() => {
+			other.postMessage('look');
+			page.tab.told = () => (said += 1) <= says;
+		});
+		await world.advance(40_000);
+		page.tab.told = () => true;
+		page.issue('secret.write', { id: '1', title: 'later' });
+		await world.advance(SAVED);
+		assert.deepEqual(first(world), ['ONE', 'later'], `after ${says}, ${page.state.reason}`);
 	}
 });
