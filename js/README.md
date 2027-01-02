@@ -1229,8 +1229,8 @@ try {
 - **A page's commands on one row run in the order of issue**, kept or not. Whether a
   store is being opened, is replaced, has ended or has a slow disk changes where a command
   is written, never its place in that order. (One that was sent while there was no store,
-  and is prepared again for other rights, is not written if the disk has a later one on its
-  row by then: it goes as without a store.) What a store finds on the disk from before, of
+  and is prepared again for other rights, is not written if the disk has a later one by
+  then: it goes as without a store.) What a store finds on the disk from before, of
   an earlier visit or another tab, goes in front of all that the page has issued on that
   row, as soon as the page has read it. The one exception is a command that was sent before
   that: what was on the disk may run after it.

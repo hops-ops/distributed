@@ -453,7 +453,7 @@ export class CommandQueue implements ReplicaCommandQueue {
 		);
 		const kept = typeof place === 'number';
 		if (kept) {
-			this.#host.order()!.place(command, place);
+			command.order = place;
 			// Nothing is sent from here at the moment; maybe another page does.
 			if (this.#timer !== undefined) this.#host.tell('look');
 			this.wake();

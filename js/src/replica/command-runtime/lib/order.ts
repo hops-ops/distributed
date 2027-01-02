@@ -28,11 +28,6 @@ export class PageCommand {
 	) {}
 }
 
-/** Whether both are of one session and change the same row, as far as is known. */
-const meets = ({ session, rows }: PageCommand, command: PageCommand): boolean =>
-	(session.user === undefined || sameSession(session, command.session)) &&
-	(rows === undefined || rows.some((row) => command.rows!.includes(row)));
-
 const orders = new WeakMap<object, PageOrder>();
 
 /** Of the commands of a page, whichever of its runtimes and stores they come from. */
@@ -71,7 +66,11 @@ export class PageOrder {
 		return command;
 	}
 
-	/** That of one on the disk, which the page may have left there. */
+	/**
+	 * That of one on the disk, which the page may have left there. What the page has there is
+	 * in the order of issue. So one that it did not know comes before whatever it has issued
+	 * since the one before that on the disk.
+	 */
 	find({
 		commandId,
 		order,
@@ -84,21 +83,10 @@ export class PageOrder {
 		if (known !== undefined) return known;
 		const found = new PageCommand(commandId, { user, tenant }, input);
 		found.kept = true;
-		return this.place(found, order);
-	}
-
-	/**
-	 * Those on the disk are in the order they have there. So one that is found there comes
-	 * before whatever the page has issued since the one before it.
-	 */
-	place(command: PageCommand, order: number): PageCommand {
-		command.order = order;
-		const at = this.#commands.indexOf(command);
+		found.order = order;
 		const before = this.#commands.reduce((last, one, index) => (one.order! < order ? index : last), -1);
-		if (at > before) return command;
-		if (at >= 0) this.#commands.splice(at, 1);
-		this.#commands.splice(before + Number(at < 0), 0, command);
-		return command;
+		this.#commands.splice(before + 1, 0, found);
+		return found;
 	}
 
 	/** Nothing more is to come of these. */
@@ -114,13 +102,18 @@ export class PageOrder {
 	/** The first that it has to wait for. One that has left waits for nothing. */
 	ahead(command: PageCommand): PageCommand | undefined {
 		const at = this.#commands.indexOf(command);
-		return this.#commands.find((one, index) => index < at && meets(one, command));
+		return this.#commands.find(
+			({ session, rows }, index) =>
+				index < at &&
+				(session.user === undefined || sameSession(session, command.session)) &&
+				(rows === undefined || rows.some((row) => command.rows!.includes(row)))
+		);
 	}
 
-	/** Whether the disk has one that is to wait for it, or is given it now. */
+	/** Whether the disk has a later one, or is given it now: it would come after that there. */
 	overtaken(command: PageCommand): boolean {
 		const at = this.#commands.indexOf(command);
-		return this.#commands.some((one, index) => index > at && one.kept && meets(one, command));
+		return this.#commands.some(({ kept }, index) => index > at && kept);
 	}
 
 	/** Until nothing is ahead of it. One that is on the disk runs only if a store `sends` it. */
