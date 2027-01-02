@@ -2,7 +2,7 @@
  * What a review of "live queries beside other queries of their list" found
  * (docs/live-query-delivery.md, js/tests/live-shared-list.test.mjs). Each test fails on
  * the version that was reviewed: 1 to 4 on 63e18a834, 5 to 8 on ac1335cc6, 9 to 14 on
- * ca492c8d5, 15 to 19 on dd095ba20, and 20 and 21 on 622f298dd. "New" is
+ * ca492c8d5, 15 to 19 on dd095ba20, and 20 to 22 on 622f298dd. "New" is
  * what 05464d5f4, which those versions are made from, does right, and "before" what it
  * does wrong too.
  */
@@ -1015,6 +1015,48 @@ for (const [what, reads] of [
 			page.commit(add('4'));
 			await page.scheduler.advance(50);
 			assert.equal(page.ids('titles'), '1,2,3,4');
+			await page.scheduler.advance(10 * MINUTE);
+			right(page, 'titles');
+		}
+	);
+}
+
+/*
+ * 22 (new: 05464d5f4 shows what is there). A list that was left to an open stream is written
+ * again once that stream is closed, in a microtask and with a revision of that moment. So it
+ * is later than what was asked for in the same tick as the close, and that answer is not
+ * shown: here refresh() shows the deleted row as `ready`, until somebody asks once more. The
+ * stream has to be closed before it has told of two changes, which is rare; the same with
+ * two streams that the service completes.
+ */
+
+for (const [what, reads] of [
+	['', undefined],
+	[' with positions', () => ['todos']]
+]) {
+	test(
+		`refresh() of a query${what} shows that a row is gone if a live one is closed in the same tick`,
+		finding('22: a list from before the request is written over its answer'),
+		async () => {
+			const page = sharedLists(
+				{ titles: { fields: ['title'], reads }, states: { fields: ['done'], reads } },
+				{
+					latency: (which, name) =>
+						which === 'frame' && name === 'states' ? 150 : which === 'wake' ? 5 : 15
+				}
+			);
+			page.rows = rows('1', '2');
+			page.show('titles', false);
+			await page.scheduler.advance(SECOND);
+			page.show('states');
+			await page.scheduler.advance(SECOND);
+			page.commit(add('3'));
+			void page.watches.titles.refresh();
+			await page.scheduler.advance(40);
+			page.commit(remove('1'));
+			await page.scheduler.advance(50);
+			page.watches.states.destroy();
+			void page.watches.titles.refresh();
 			await page.scheduler.advance(10 * MINUTE);
 			right(page, 'titles');
 		}
