@@ -738,12 +738,20 @@ fn every_building_fits_and_stands() {
     }
 }
 
-/// Those with one storey or with two. All of them take minutes where coverage is
-/// measured, and no test may take five.
-fn fit_and_stand(houses: impl Iterator<Item = House>, high: bool) {
-    for house in houses.filter(|house| (house.lift() > 0) == high) {
+fn fit_and_stand(houses: impl Iterator<Item = House>) {
+    for house in houses {
         building_fits_and_stands(Building::House(house), 5);
     }
+}
+
+// All of them take minutes where coverage is measured, and no test may take five. So
+// these part them.
+fn low(house: &House) -> bool {
+    house.lift() == 0
+}
+
+fn deep(house: &House) -> bool {
+    house.deep > House::PLAIN.deep
 }
 
 /// And some that a world has.
@@ -753,12 +761,17 @@ fn of_wood() -> impl Iterator<Item = House> {
 
 #[test]
 fn a_house_of_every_shape_fits_and_stands() {
-    fit_and_stand(of_wood(), false);
+    fit_and_stand(of_wood().filter(|house| low(house) && !deep(house)));
+}
+
+#[test]
+fn a_deep_house_of_every_shape_fits_and_stands() {
+    fit_and_stand(of_wood().filter(|house| low(house) && deep(house)));
 }
 
 #[test]
 fn a_house_of_every_shape_with_two_storeys_fits_and_stands() {
-    fit_and_stand(of_wood(), true);
+    fit_and_stand(of_wood().filter(|house| !low(house)));
 }
 
 /// Each of those shapes with bricks outside.
@@ -771,12 +784,17 @@ fn of_bricks() -> impl Iterator<Item = House> {
 
 #[test]
 fn a_house_of_bricks_of_every_shape_fits_and_stands() {
-    fit_and_stand(of_bricks(), false);
+    fit_and_stand(of_bricks().filter(|house| low(house) && !deep(house)));
+}
+
+#[test]
+fn a_deep_house_of_bricks_of_every_shape_fits_and_stands() {
+    fit_and_stand(of_bricks().filter(|house| low(house) && deep(house)));
 }
 
 #[test]
 fn a_house_of_bricks_of_every_shape_with_two_storeys_fits_and_stands() {
-    fit_and_stand(of_bricks(), true);
+    fit_and_stand(of_bricks().filter(|house| !low(house)));
 }
 
 #[test]
