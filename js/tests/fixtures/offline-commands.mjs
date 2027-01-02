@@ -297,8 +297,6 @@ export function commandPage(
 		throw new TypeError('Failed to fetch');
 	};
 	let runtime;
-	/** The commands that a page of the next version is to ask about. */
-	const pending = () => runtime.pendingCommandIds();
 	const made = clientPage(world, {
 		session,
 		random,
@@ -373,7 +371,7 @@ export function commandPage(
 	const issue = (name, input, options) => {
 		const call = name
 			.split('.')
-			.reduce((commands, part) => commands[part], client.commands)(input, options);
+			.reduce((commands, part) => commands[part], (runtime ?? client).commands)(input, options);
 		outcomes.set(call.commandId, 'pending');
 		call.then(
 			({ result }) => outcomes.set(call.commandId, result),
@@ -381,7 +379,7 @@ export function commandPage(
 		);
 		return call;
 	};
-	Object.assign(page, { user, contract, client, sent, issue, outcomes, pending, sockets: made.sockets });
+	Object.assign(page, { user, contract, client, sent, issue, outcomes, runtime: () => runtime, sockets: made.sockets });
 	if (offline !== false) page.openOffline(user, offline);
 	return page;
 }

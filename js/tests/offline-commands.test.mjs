@@ -3026,9 +3026,9 @@ test('a page of the next version is not told to ask about what is on the disk', 
 	await world.advance(MINUTE);
 	assert.ok(commands(page).length > 1, 'an attempt may have arrived');
 	const { commandId } = page.issue('secret.write', TWO);
-	assert.deepEqual(page.pending(), []);
+	assert.deepEqual(page.runtime().pendingCommandIds(), []);
 	await macrotask();
-	assert.deepEqual(page.pending(), [commandId]);
+	assert.deepEqual(page.runtime().pendingCommandIds(), [commandId]);
 	world.silences = () => false;
 	await world.advance(2 * MINUTE);
 	reports();
@@ -4438,11 +4438,21 @@ test('a page tells how many commands its user has in another organization', asyn
 	await world.advance(SAVED);
 	assert.deepEqual([next.state.status, next.state.elsewhere], ['on', 1]);
 	// Nothing of another user counts, nor does what is kept here.
+	world.online = false;
 	next.issue('todo.rename', TWO);
 	await world.advance(SAVED);
 	assert.equal(next.state.elsewhere, 1);
 	assert.deepEqual([...new Set(states)], [undefined, 1]);
 	await next.close();
+	const again = opened(world, { user: 'ada' });
+	await world.advance(SAVED);
+	world.online = true;
+	again.tab.dispatch('online');
+	await again.refresh('tasks');
+	assert.deepEqual([again.state.elsewhere, kept(world).length], [1, 2]);
+	await world.advance(MINUTE);
+	assert.deepEqual([again.state.elsewhere, kept(world).length], [1, 1]);
+	await again.close();
 	world.session = 'bob@south';
 	const his = commandPage(world, { user: 'bob' });
 	his.render('tasks');
@@ -4495,4 +4505,196 @@ test('a store that ends as it tells of its copy tells nothing of the commands', 
 	next.openOffline('ada');
 	await world.advance(SAVED);
 	assert.deepEqual(reports(), ['REPLICA_COMMAND_TRANSPORT_AMBIGUOUS']);
+});
+
+test('who has an answer gets that, though the store ends or the signal aborts before it is told', async () => {
+	for (const way of ['the store ends', 'the signal aborts']) {
+		const world = new CommandWorld();
+		const page = opened(world);
+		await world.advance(SAVED);
+		const gives = new AbortController();
+		const { commandId } = page.issue('todo.rename', ONE, {
+			signal: gives.signal,
+			onSucceeded: () => {
+				if (way === 'the store ends') page.offline.destroy();
+				else gives.abort();
+				return world.profile.work(async () => {
+					for (let turn = 0; turn < 20; turn += 1) await macrotask();
+				});
+			}
+		});
+		await world.advance(SAVED);
+		assert.equal(page.outcomes.get(commandId).title, 'ONE', way);
+		// The next store has the server repeat the answer, and deletes it.
+		page.openOffline('ada');
+		await world.advance(SAVED);
+		assert.deepEqual([first(world), reports()], [['ONE'], []]);
+		converged(world, page);
+	}
+});
+
+test('what was answered is in nobody\'s way, though the disk then says nothing any more', async () => {
+	for (const code of [undefined, 'COMMAND_EXPIRED']) {
+		const world = new CommandWorld();
+		const page = opened(world);
+		await world.advance(SAVED);
+		world.service.fails = () => code;
+		await page.issue('todo.rename', ONE).catch(() => undefined);
+		world.service.fails = () => undefined;
+		page.tab.told = () => false;
+		const { commandId } = page.issue('secret.write', { id: '1', title: 'later' });
+		for (let turn = 0; turn < 20; turn += 1) await macrotask();
+		assert.equal(page.outcomes.get(commandId).title, 'later', code);
+		await world.advance(MINUTE);
+		reports();
+	}
+});
+
+test('nor does who takes one back wait for the disk, though the store ends right then', async () => {
+	const world = new CommandWorld();
+	const page = opened(world);
+	await world.advance(SAVED);
+	page.tab.told = () => false;
+	page.issue('todo.rename', ONE);
+	await world.settle();
+	const gives = new AbortController();
+	const { commandId } = page.issue('todo.rename', TWO, { signal: gives.signal });
+	await world.settle();
+	gives.abort();
+	page.offline.destroy();
+	await world.settle();
+	assert.equal(page.outcomes.get(commandId), ABORTED);
+	await world.advance(MINUTE);
+	reports();
+});
+
+test('the end of the runtime of the commands ends what waits, and the next one goes on with what is kept', async () => {
+	const { world } = await left(['todo.rename', ONE]);
+	let create;
+	const page = opened(world, { late: (creates) => (create = creates) });
+	create();
+	await world.advance(SAVED);
+	page.issue('todo.rename', { id: '1', title: 'then' });
+	await world.advance(SAVED);
+	page.runtime().dispose();
+	await world.settle();
+	assert.deepEqual([[...page.outcomes.values()], kept(world).length], [['REPLICA_COMMAND_DISPOSED'], 2]);
+	create();
+	await connected(world, page);
+	assert.deepEqual(first(world), ['ONE', 'then']);
+	converged(world, page);
+	// The one after that is not given once more what is done.
+	const { length } = commands(page);
+	page.runtime().dispose();
+	create();
+	for (let turn = 0; turn < 30; turn += 1) {
+		await macrotask();
+		assert.deepEqual(titles(page), ['then', OLD[1]], `after ${turn} turns`);
+	}
+	assert.equal(commands(page).length, length);
+	assert.deepEqual(reports(), []);
+});
+
+test('what the disk takes as its store fails stays, though nobody prepares it then', async () => {
+	for (let turns = 0; turns < 20; turns += 1) {
+		const world = new CommandWorld();
+		const page = opened(world);
+		await world.advance(SAVED);
+		world.service.write('ada', 'todos', '2', { title: 'new' });
+		await page.refresh('tasks');
+		// The copy cannot be written, and the command can.
+		world.profile.failsOnce(new DOMException('no', 'QuotaExceededError'));
+		world.online = false;
+		page.tab.dispatch('visibilitychange');
+		const { commandId } = page.issue('todo.rename', ONE);
+		for (let turn = 0; turn < turns; turn += 1) await macrotask();
+		page.replica.invalidateAuthorization();
+		await world.advance(SAVED);
+		assert.equal(page.state.reason, 'storage-failed');
+		assert.equal(kept(world).length, 1);
+		assert.equal(page.outcomes.get(commandId), PENDING, `after ${turns} turns`);
+	}
+});
+
+test('one that waits for an older one on its row has not been sent, whoever asks', async () => {
+	const world = new CommandWorld();
+	const page = opened(world);
+	await world.advance(SAVED);
+	world.transit = () => 20;
+	page.issue('secret.write', { id: '1', title: 'older' });
+	const gives = new AbortController();
+	const { commandId } = page.issue('todo.rename', ONE, { signal: gives.signal });
+	while (kept(world).length === 0) await macrotask();
+	for (let turn = 0; turn < 12; turn += 1) await macrotask();
+	assert.deepEqual(kept(world).map(({ sent }) => sent), [false]);
+	gives.abort();
+	await world.advance(SAVED);
+	assert.deepEqual([page.outcomes.get(commandId), first(world)], [ABORTED, ['older']]);
+	converged(world, page);
+});
+
+test('what another page has run and deleted is in nobody\'s way once the store has ended', async () => {
+	const { world, page } = await disconnected();
+	page.issue('todo.rename', ONE);
+	await world.advance(SAVED);
+	page.tab.hears = () => false;
+	const other = opened(world);
+	await world.advance(SAVED);
+	await connected(world, other);
+	page.offline.destroy();
+	await world.settle();
+	assert.deepEqual([...page.outcomes.values()], ['REPLICA_COMMAND_TRANSPORT_AMBIGUOUS']);
+	assert.equal(await hears(world, page, 'secret.write', { id: '1', title: 'later' }), 'later');
+});
+
+test('a sign-out does not let one overtake what is on its way, and is not kept', async () => {
+	const world = new CommandWorld();
+	const page = opened(world);
+	await world.advance(SAVED);
+	world.transit = () => (page.sent.length === 1 ? 20 : 1);
+	page.issue('secret.write', { id: '1', title: 'older' });
+	await page.offline.signOut();
+	page.issue('secret.write', { id: '1', title: 'later' });
+	await world.advance(SAVED);
+	assert.deepEqual(first(world), ['older', 'later']);
+});
+
+test('what the disk has not taken as another store is opened goes on in that one with another token', async () => {
+	const world = new CommandWorld();
+	const page = opened(world);
+	await world.advance(SAVED);
+	slowly(page, world.profile.clock);
+	page.slow = 5_000;
+	page.openOffline('ada');
+	await world.advance(200);
+	const calls = [page.issue('todo.rename', ONE), page.issue('todo.rename', { id: '2', title: 'two' })];
+	await world.settle();
+	world.online = false;
+	page.client.invalidateAuthorization();
+	await world.settle();
+	page.openOffline('ada');
+	// The server names her again before that disk has opened.
+	world.online = true;
+	page.tab.dispatch('online');
+	void page.refresh('tasks');
+	await world.advance(MINUTE);
+	assert.deepEqual(calls.map(({ commandId }) => page.outcomes.get(commandId).title), ['ONE', 'two']);
+	assert.deepEqual(ids(world.service.ran), ids(calls));
+	converged(world, page);
+});
+
+test('nor is one issued again that a silent disk may have, whatever rights its user has by then', async () => {
+	const { world, page } = await silent();
+	const { commandId } = page.issue('todo.rename', ONE);
+	await world.settle();
+	world.service.role = 'owner';
+	await page.refresh('tasks');
+	await world.advance(31_000);
+	assert.deepEqual([page.state.reason, kept(world).length], ['storage-failed', 1]);
+	assert.deepEqual([page.outcomes.get(commandId), world.service.ran], [PENDING, []]);
+	page.tab.told = () => true;
+	page.openOffline('ada');
+	await world.advance(SAVED);
+	assert.deepEqual(ids(world.service.ran), [commandId]);
+	converged(world, page);
 });

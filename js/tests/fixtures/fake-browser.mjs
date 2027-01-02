@@ -64,6 +64,14 @@ export class FakeProfile {
 	 * deleted anything (`full`).
 	 */
 	fail = {};
+	/** The next transaction that adds something fails, and those after it do not. */
+	failsOnce(error) {
+		const next = () => {
+			delete this.fail.put;
+			return error;
+		};
+		Object.defineProperty(this.fail, 'put', { configurable: true, get: next });
+	}
 	/** How many turns of the event loop a tab waits for the next thing it hears. */
 	latency = () => 1;
 	databases = new Map();
@@ -500,8 +508,9 @@ class FakeTransaction {
 			this.#profile.busy += 1;
 		}
 		this.#requests = undefined;
-		if (!this.#aborted && this.#added && this.#profile.fail.put !== undefined) {
-			this.error = this.#profile.fail.put;
+		const failure = this.#added && !this.#aborted ? this.#profile.fail.put : undefined;
+		if (failure !== undefined) {
+			this.error = failure;
 			this.#aborted = true;
 		}
 		if (this.#aborted || this.#connection.dead) {

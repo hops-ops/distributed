@@ -350,6 +350,12 @@ async function walkIn(worlds, seed, steps, reported, seen, trace) {
 			client.hung = true;
 			met('a disk that hangs');
 		},
+		/** Or it does not take one thing, and takes what comes after that. */
+		fault(client) {
+			client.world.profile.failsOnce(new DOMException('no', 'QuotaExceededError'));
+			client.hung = true;
+			met('a write that fails');
+		},
 		async expire(client) {
 			await signedIn(client, null);
 			met('expired');
@@ -388,7 +394,8 @@ async function walkIn(worlds, seed, steps, reported, seen, trace) {
 				// Its disk may be slow to open.
 				if (turns % 200 === 0) await client.world.advance(1_000);
 			}
-			if (page.tab.alive) assert.equal(ended, 'done');
+			// It says so if the disk did not take that.
+			if (page.tab.alive && ended?.name !== 'QuotaExceededError') assert.equal(ended, 'done');
 			met('signed out');
 		},
 		async sleep(client) {
@@ -407,7 +414,7 @@ async function walkIn(worlds, seed, steps, reported, seen, trace) {
 	const often = { edit: 14, sleep: 6, connect: 3, disconnect: 3, trouble: 2, reload: 2, reopen: 2, giveUp: 2, project: 2 };
 	const rarely = {
 		open: 2, close: 1, expire: 1, signIn: 2, handOver: 1, move: 1, overtake: 2, signOut: 0.6, deploy: 0.4, month: 0.2, replace: 2, nobody: 1, renew: 1,
-		unwell: 1, strict: 1, rights: 1, failing: 1, deaf: 1, hang: 0.2
+		unwell: 1, strict: 1, rights: 1, failing: 1, deaf: 1, hang: 0.2, fault: 0.4
 	};
 	const bag = Object.entries({ ...often, ...rarely }).flatMap(([name, weight]) =>
 		Array.from({ length: weight * 5 }, () => name)
@@ -462,6 +469,7 @@ async function walkIn(worlds, seed, steps, reported, seen, trace) {
 	for (const client of clients) {
 		client.trouble = 0;
 		client.world.failing = false;
+		delete client.world.profile.fail.put;
 		client.world.transit = () => 1;
 		client.world.session = client.user;
 		for (const page of client.pages) page.tab.hears = () => true;
@@ -562,11 +570,10 @@ async function walkIn(worlds, seed, steps, reported, seen, trace) {
 					// Without a store only what changes the same row waits for each other.
 					!one.alone && !other.alone &&
 					one.number < other.number &&
-					// What no disk has had goes as without one, if that fails, in the order of its
-					// rows only; and then no page knows of what another has there.
-					(one.page === other.page
-						? (saved.has(one.id) && saved.has(other.id)) || !client.hung
-						: other.had.has(one.id) && !client.hung);
+					// Nor if no disk has had it, for its store has ended; and if a disk fails no
+					// page knows of what another has there.
+					saved.has(one.id) && saved.has(other.id) &&
+					(one.page === other.page || (other.had.has(one.id) && !client.hung));
 				if (before) assert.ok(one.at < other.at, `${other.number} ran before ${one.number}`);
 				// Whatever has become of the stores of a page, its user has the last word on a row.
 				const undone =
