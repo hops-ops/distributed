@@ -434,9 +434,11 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 		};
 		const checkShoulder = async p => {
 			assert.deepEqual(await p.evaluate(() => {
-				const r = window.mobpit.renderer;
-				return [r.view(), r.cameraPreset(), r.cameraState()[2]];
-			}), ['third', 'exploration', 1.95]);
+				const { renderer: r, pit } = window.mobpit;
+				const [bearing, , radius] = r.cameraState();
+				const behind = Math.cos(bearing - pit.me().fields.face) < -0.999;
+				return [r.view(), r.cameraPreset(), radius, behind];
+			}), ['third', 'exploration', 1.95, true]);
 		};
 		await waitForGame(page);
 		await checkShoulder(page);

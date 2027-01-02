@@ -87,7 +87,7 @@ import { rendererScript, rendererWasm, type RendererBindings } from './renderer-
 import { Hud } from '../shared/hud.ts';
 import { Trauma, easeOutCubic } from '../shared/feel.ts';
 import { createMobPitPanels, div } from './panels.ts';
-import { arrivalBearing, BIOME_LIGHT, needsActor, roomSkyAt } from './presentation.ts';
+import { arrivalBearing, arrivalShoulderBearing, BIOME_LIGHT, needsActor, roomSkyAt } from './presentation.ts';
 import { weatherPhases } from './sky-settings.ts';
 import { wildlife, type FaunaView } from './wildlife.ts';
 import { activeGamepad, cameraRelative, InputSampler, PAD, rightStick, toAxis } from '../shared/input.ts';
@@ -421,7 +421,9 @@ async function loadRenderer() {
 			return view;
 		};
 		const view = await mount();
-		return { view, glue, loadAvatars, terrain, mount, soil };
+		const initialOrbit = habitats && !params.has('camera') && !params.has('toward') && view.cameraPreset() === 'exploration'
+			? view.captureCamera() : undefined;
+		return { view, glue, loadAvatars, terrain, mount, soil, initialOrbit };
 	} catch (error) {
 		// Mount may have configured a device before a later initialization failed.
 		try {
@@ -668,8 +670,9 @@ void loadRenderer()
 	})
 	.catch(recover);
 
-function start({ view: initial, glue, loadAvatars, terrain, mount, soil }: Awaited<ReturnType<typeof loadRenderer>>): void {
+function start({ view: initial, glue, loadAvatars, terrain, mount, soil, initialOrbit }: Awaited<ReturnType<typeof loadRenderer>>): void {
 	let view = initial;
+	let shoulderArrival = initialOrbit;
 	if (airfield) cover.joining('Joining the airfield');
 	let remounting: { camera: number[]; effects: number[] } | undefined;
 	let avatarsInstalled = !deferAvatars;
@@ -846,6 +849,7 @@ function start({ view: initial, glue, loadAvatars, terrain, mount, soil }: Await
 	}
 	const chooseCamera = (preset: string) => rendererAction(() => {
 		if (remounting) return;
+		shoulderArrival = undefined;
 		// Keep a portrait's temporary orbit until its owner dismisses it.
 		const portrait = priorOrbit && view.captureCamera();
 		if (portrait && priorOrbit) view.restoreCamera(priorOrbit);
@@ -874,6 +878,7 @@ function start({ view: initial, glue, loadAvatars, terrain, mount, soil }: Await
 		(on) =>
 			rendererAction(() => {
 				if (document.body.classList.contains('fp-active')) return;
+				shoulderArrival = undefined;
 				view.setView(on ? 'first' : 'third');
 				if (!on && document.pointerLockElement === canvas) document.exitPointerLock();
 			}),
@@ -1170,7 +1175,7 @@ function start({ view: initial, glue, loadAvatars, terrain, mount, soil }: Await
 		reduced: () => reduceMotion.matches
 	});
 	if (habitats) fights = streetFights({
-		pit, signal, start: fightStart && !params.has('toward'),
+		pit, signal,
 		sound, pulse: arms.pulse, view: () => view, onPress: immediateInput,
 		blocked: () => menuOpen() || arms.active || arms.pending || arms.modal || riding || !!living?.browsing() ||
 			companions.open() || !!field?.controlsOpen() || !!document.querySelector('.pit-rooms.chart-open')
@@ -1856,6 +1861,15 @@ function start({ view: initial, glue, loadAvatars, terrain, mount, soil }: Await
 			else view.setCameraBearing(yaw);
 			initialYaw = undefined;
 		}
+		if (me && shoulderArrival) {
+			const original = shoulderArrival;
+			shoulderArrival = undefined;
+			if (joining?.kind === 'initial' && joining.status === 'pending' && !first &&
+				!companions.focused() && view.cameraPreset() === 'exploration') {
+				const yaw = arrivalShoulderBearing(me, original, view.captureCamera());
+				if (yaw !== undefined) view.setCameraBearing(yaw);
+			}
+		}
 		if (me && companions.focused() && !first) {
 			me.pet_focus = true;
 			if (!priorOrbit) {
@@ -2242,7 +2256,10 @@ function start({ view: initial, glue, loadAvatars, terrain, mount, soil }: Await
 		preparation: () => terrain?.stats(),
 		wildlife: fauna,
 		cameraState: () => remounting ? [...remounting.camera] : Array.from(view.cameraState()),
-		setCamera: (alpha: number, beta: number, radius: number) => activeView?.setCamera(alpha, beta, radius),
+		setCamera: (alpha: number, beta: number, radius: number) => {
+			shoulderArrival = undefined;
+			activeView?.setCamera(alpha, beta, radius);
+		},
 		setConversationFocus: (key?: string) => { speaker = key; },
 		/** Have somebody say a line with their face: text, or sounds by name as in [H EY]. */
 		say: (key: string, text: string) => { lines.set(key, text); },
@@ -2253,6 +2270,7 @@ function start({ view: initial, glue, loadAvatars, terrain, mount, soil }: Await
 		},
 		async remountRenderer() {
 			if (remounting || waitingForAvatars || stopped) return;
+			shoulderArrival = undefined;
 			// Telemetry and player input can arrive while the old Wasm object
 			// has been released but the new adapter is still mounting.
 			const camera = Array.from(view.cameraState());

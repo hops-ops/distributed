@@ -28,7 +28,6 @@ export interface FightRenderer {
 type Options = {
 	pit: MobPitClient;
 	signal: AbortSignal;
-	start: boolean;
 	blocked(): boolean;
 	view(): FightRenderer;
 	sound: HabitatSound;
@@ -66,7 +65,7 @@ export function streetFights(options: Options) {
 	let follow: { keys: number; id: number; lock: number; until: number } | undefined;
 	let leaving: Contact | undefined;
 	let locked = 0, near: Pedestrian | undefined, threat: Pedestrian | undefined;
-	let device: Device = 'keys', intro = options.start;
+	let device: Device = 'keys';
 	let ltDown = false, previousPad = 0, stickReady = false, cycled = false;
 	let install: Promise<void> | undefined, installed: FightRenderer | undefined, retry = 0;
 	let manualUntil = 0, shoulder = 1;
@@ -579,21 +578,6 @@ export function streetFights(options: Options) {
 				vx: row?.vx ?? walkers[i + 6], vy: row?.vy ?? walkers[i + 7] };
 			people.push(p);
 			if (hostile && available && !p.stumble && !p.knockdown && !p.running && distance < (threat?.distance ?? 5)) threat = p;
-		}
-		if (intro && walkers.length && clock && people.length && view.view() === 'third') {
-			// The direct street link arrives at the ordinary market spawn.
-			// Set only the bearing. A full orbit would replace the selected
-			// Habitats framing, including its shoulder offset and running zoom.
-			// Prefer someone approaching the corner over someone who is
-			// about to leave it while the last city meshes stream in.
-			const cost = (p: Pedestrian) => Math.hypot(p.x + 1.15 * p.vx - me!.x, p.y + 1.15 * p.vy - me!.y);
-			const p = people.filter(p => p.available).sort((a, b) => cost(a) - cost(b))[0];
-			if (p) {
-				shoulder = shoulderSide(p, me);
-				const offset = shoulderAngle(0.52, p.distance, view.cameraState()[2], innerWidth / innerHeight);
-				view.setCameraBearing(Math.atan2(me.y - p.y, me.x - p.x) + shoulder * offset);
-				intro = false;
-			}
 		}
 		near = choosePerson(people, me, forward());
 		const lock = selected();
