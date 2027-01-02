@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { BUTTON } from '../src/generated/mobpit/index.ts';
 import { market } from './helpers/coppercross.mjs';
-import { alignWithDoorway, delayRoomAdmission, openPit, recordCommands, startBrowserPit } from './helpers/webgpu-browser.mjs';
+import { alignWithDoorway, delayDisplay, delayRoomAdmission, openPit, recordCommands, startBrowserPit } from './helpers/webgpu-browser.mjs';
 
 function assertPlayable(sample, kind, destination) {
 	assert.equal(sample.kind, kind);
@@ -158,13 +158,16 @@ test('a covered street arrival keeps the first movement command free of repeated
 	const h = await startBrowserPit();
 	try {
 		const { page, errors } = await openPit(h, 'StreetArrival', market, { world: 'habitats', hour: '16', weather: 'clear' },
-			page => page.addInitScript(recordCommands, { holdInitial: true }), pageOptions);
+			async page => {
+				await delayDisplay(page);
+				await page.addInitScript(recordCommands, { holdInitial: true });
+			}, pageOptions);
 		// Keep a genuinely ready scene covered while the normal input clock
 		// runs. The first protection command can be sent outside that clock.
 		await page.waitForFunction(() => {
 			const arrival = window.mobpit.pit.arrival.snapshot();
 			return window.releaseInitialArrival && arrival?.status === 'pending' &&
-				['authority', 'player', 'scene', 'controls'].every(gate => arrival.readyAt[gate] !== undefined);
+				['authority', 'player', 'controls'].every(gate => arrival.readyAt[gate] !== undefined);
 		}, null, { polling: 50, timeout: software ? 180_000 : coldStartMs });
 		const baseline = await page.evaluate(() => ({ at: performance.now(), count: window.sent.initial.length }));
 		const quiet = await page.waitForFunction(({ at, count }) => {
@@ -182,25 +185,35 @@ test('a covered street arrival keeps the first movement command free of repeated
 		const early = await page.evaluate(() => window.sent.pending);
 		assert.ok(early.length > 0 && early.every(buttons => buttons & BUTTON.explore), JSON.stringify(early));
 
-		// Face the open crossing and use a real movement command after the
-		// cover lifts. The room must advance the stationary player.
+		// Even if the next presentation stalls, the room must receive the
+		// first steps into the open crossing and the release that stops them.
 		const at = await page.waitForFunction(() => {
 			const { client, renderer } = window.mobpit;
 			const p = client.predictor.authoritative();
 			const me = client.predicted();
 			if (!p || !me || p.vx || p.vy || p.travel || me.vx || me.vy || me.travel) return;
 			renderer.setCameraBearing(Math.atan2(p.y, p.x));
+			window.holdingDisplay = true;
 			return { x: p.x, y: p.y };
 		}, null, { polling: 50, timeout: 30_000 });
 		const before = await at.jsonValue();
-		await page.keyboard.down('KeyW');
+		const input = { polling: 50, timeout: software ? coldStartMs : 10_000 };
 		try {
-			await page.waitForFunction(({ x, y }) => {
+			await page.keyboard.down('KeyW');
+			try {
+				await page.waitForFunction(({ x, y }) => {
+					const p = window.mobpit.client.predictor.authoritative();
+					return Math.hypot(p.x - x, p.y - y) > 0.35;
+				}, before, input);
+			} finally {
+				await page.keyboard.up('KeyW');
+			}
+			await page.waitForFunction(() => {
 				const p = window.mobpit.client.predictor.authoritative();
-				return Math.hypot(p.x - x, p.y - y) > 0.35;
-			}, before, { polling: 50, timeout: software ? coldStartMs : 10_000 });
+				return !p.vx && !p.vy;
+			}, null, input);
 		} finally {
-			await page.keyboard.up('KeyW');
+			await page.evaluate(() => { window.holdingDisplay = false; });
 		}
 		await assertWebGpu(page);
 		assert.deepEqual(errors, []);

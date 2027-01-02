@@ -1,7 +1,7 @@
 // The normal Coppercross room with real traffic, city positions and controls.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { delayRoomAdmission, openPit, startBrowserPit } from './helpers/webgpu-browser.mjs';
+import { delayDisplay, delayRoomAdmission, openPit, startBrowserPit } from './helpers/webgpu-browser.mjs';
 import { market } from './helpers/coppercross.mjs';
 import { CUE } from '../src/mobpit/habitat-sound.ts';
 import { KIND } from '../src/generated/mobpit/index.ts';
@@ -396,13 +396,7 @@ for (const [button, move, description] of [
 test('quick combo taps reach the room while a slow presentation withholds display callbacks', { timeout: 100_000 }, async t => {
 	const h = await startBrowserPit();
 	t.after(() => h.stop());
-	const { page, errors } = await openPit(h, 'Walker', market, city, page => page.addInitScript(() => {
-		const draw = window.requestAnimationFrame.bind(window);
-		window.requestAnimationFrame = callback => draw(function frame(time) {
-			if (window.holdingDisplay) draw(frame);
-			else callback(time);
-		});
-	}));
+	const { page, errors } = await openPit(h, 'Walker', market, city, delayDisplay);
 	await playable(page);
 	// Start within one step so a departing walker or parked car
 	// cannot decide whether we ever observe the opening jab.

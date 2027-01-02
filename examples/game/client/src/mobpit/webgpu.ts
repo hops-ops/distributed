@@ -1292,6 +1292,7 @@ function start({ view: initial, glue, loadAvatars, terrain, mount, soil, initial
 	};
 
 	const drivePacing = new DrivePacing(PIT_RULES.inputCapacity);
+	let walking = false;
 	const sendCommandFrame = (tickMs: number): void => {
 		const body = playerFields({ fields: client.predicted() ?? pit.me()?.fields ?? {} });
 		riding = !!body.drive;
@@ -1299,6 +1300,9 @@ function start({ view: initial, glue, loadAvatars, terrain, mount, soil, initial
 		if (!riding) drivePacing.reset();
 		if (riding && arms.active) arms.stow();
 		const raw = sampler.sample(body.drive ? 'drive' : 'move');
+		// Keep sampling until the release has brought the player to rest,
+		// even if the last visible pedestrian has left the crossing.
+		walking = !riding && !!(raw.x || raw.y || body.vx || body.vy);
 		const sample = !riding && fights ? fights.sample(raw) : raw;
 		const use = living?.sample();
 		// Resolve the chord against the latest rendered seats. The slower
@@ -1406,7 +1410,11 @@ function start({ view: initial, glue, loadAvatars, terrain, mount, soil, initial
 			!client.authority?.connection.canSendInput() || pit.arrival.snapshot()?.status !== 'playable') return;
 		rendererAction(() => { commandFrames.tryImmediate(performance.now(), sendCommandFrame); });
 	}
-	sampler.onMove = immediateInput;
+	sampler.onMove = () => {
+		// A held key still needs command ticks if no idle tick was reserved.
+		walking = true;
+		immediateInput();
+	};
 
 	const crosshair = document.createElement('div');
 	crosshair.className = 'pit-crosshair';
@@ -1415,7 +1423,7 @@ function start({ view: initial, glue, loadAvatars, terrain, mount, soil, initial
 
 	// The compositor may hold back animation callbacks during a slow
 	// presentation. Keep the software adapter's input clock and cover
-	// missed reads during street combat on hardware too. Both paths
+	// missed reads when walking or fighting on hardware too. Both paths
 	// spend the same command budget, even when the display catches up.
 	let inputWatch = 0, lastControlFrame = performance.now();
 	const watchInput = () => {
@@ -1429,7 +1437,7 @@ function start({ view: initial, glue, loadAvatars, terrain, mount, soil, initial
 		inputWatch = window.setInterval(() => {
 			if (remounting || document.hidden) return;
 			if (!software && (performance.now() - lastControlFrame < commandFrames.intervalMs ||
-				!document.hasFocus() || !fights?.needsInput())) return;
+				!document.hasFocus() || (!walking && !fights?.needsInput()))) return;
 			rendererAction(pumpInput);
 		}, commandFrames.intervalMs);
 	};

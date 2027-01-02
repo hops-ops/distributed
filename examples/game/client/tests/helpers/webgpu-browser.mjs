@@ -164,6 +164,17 @@ export async function picture(page, options) {
 	return page.screenshot(options);
 }
 
+/** Stall display callbacks without stalling the connection or the input clock. */
+export function delayDisplay(page) {
+	return page.addInitScript(() => {
+		const draw = window.requestAnimationFrame.bind(window);
+		window.requestAnimationFrame = callback => draw(function frame(time) {
+			if (window.holdingDisplay) draw(frame);
+			else callback(time);
+		});
+	});
+}
+
 /** Keep the buttons of each command, by whether the player could see the place. */
 export function recordCommands({ holdInitial = false } = {}) {
 	let mobpit;
@@ -184,18 +195,20 @@ export function recordCommands({ holdInitial = false } = {}) {
 				return seq;
 			};
 			if (holdInitial) {
-				// Defer completion of the actual frame. SwiftShader may not
-				// deliver another animation callback for several seconds.
-				const { arrival } = pit;
-				const rendered = arrival.rendered.bind(arrival);
-				arrival.rendered = id => {
-					const attempt = arrival.snapshot();
-					if (attempt?.kind !== 'initial' || attempt.id !== id) return rendered(id);
-					window.releaseInitialArrival = () => {
-						arrival.rendered = rendered;
-						rendered(id);
-						return arrival.snapshot();
-					};
+				const report = pit.reportArrivalFrame;
+				pit.reportArrivalFrame = frame => {
+					const attempt = pit.arrival.snapshot();
+					if (attempt?.kind !== 'initial' || attempt.id !== frame.attempt) return report(frame);
+					// Hold the last complete picture. Later uploads can temporarily
+					// clear scene readiness and the next callback can be seconds away.
+					if (frame.sceneReady && frame.playerRendered) {
+						window.releaseInitialArrival = () => {
+							pit.reportArrivalFrame = report;
+							report(frame); // Revalidate the player, connection and controls now.
+							return pit.arrival.snapshot();
+						};
+					}
+					report({ ...frame, sceneReady: false });
 				};
 			}
 		}
