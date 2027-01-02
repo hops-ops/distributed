@@ -258,6 +258,10 @@ in a group of which it has a post.
 question does too, for a commit to `posts`, and so do the related rows that a live
 read holds. Without it each looks through the whole table.
 
+**A row that many may see takes longer**, as the answer names them all. For a post in
+a group of 10,000 members it took 0.07 to 0.08 seconds, and of 60,000 about 0.44, in
+a debug build. Only who does not have a post of the group yet waits for it.
+
 **When there is no answer, whoever the row may concern wakes**, as if it was
 written for all of them. No change is missed. That is so
 
