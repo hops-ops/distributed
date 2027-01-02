@@ -26,7 +26,7 @@ groups the byte lanes of successive vertices and stores their differences.
 Images, JSON and padding stay verbatim. The build runs the actual Wasm
 decoder and compares both GLBs byte for byte before publishing. Serve
 the file as binary data without a Zstandard HTTP content encoding.
-The browser downloads about 23.5 MB once per page, 3.0 MB of it the photographed skin
+The browser downloads about 22.7 MB once per page, 3.0 MB of it the photographed skin
 and hair of both faces and 70 kB the wear of photographed denim. The checked-in
 GLBs are the sources of the bundle and serve the asset tools. The build does
 not publish them.
@@ -36,6 +36,11 @@ steps, checks the GLB lengths and decodes distinct images through the
 browser without premultiplication or color conversion. A page keeps one
 device-independent library through renderer replacement. Each mounted
 player gets independent pose, animation and material state.
+
+Tangents are 1.5 MB of the download. To leave them out and work them out in the loader looks like
+a way to save that, and is not: most garments have a chart whose halves mirror each other, and the others, even
+the face, are folded at a few points. There the relief has no direction, and a patch got black
+cracks. So they are on a coarser grid instead ([generate.mjs](generate.mjs)).
 
 ## Photographed skin
 
@@ -512,7 +517,8 @@ Such a hair is a ribbon three times as wide as itself, marked by a `u` below
 zero. The shader works out how much of each pixel the hair in the middle covers,
 so it gets faint instead of flickering, and it is gone where a pixel is wider
 than 2 mm. The lower lashes hang: when they pointed at whoever stands there, they were a row
-of dots. Locks fray by their height above the skin.
+of dots. They are a fringe of short fine ones from corner to corner, and a few longer tufts over
+it: tufts with nothing between them read as no lashes. Locks fray by their height above the skin.
 
 For a portrait the ribbons on the locks are only guides. The renderer [grows a
 full head of hair](../src/hair.rs) along them the first time it shows a haircut, and
@@ -653,7 +659,19 @@ small: the twelve before them, which had none, took more of both.
   face at rest, and then a smile has no folds. They would be another 190 to 220 kB of the
   download for each model, about as much as the movements of the skin. So
   [relief.rs](../src/relief.rs) works them out of the mesh when it loads.
-- **Teeth** are blocks of twenty points in GNM. [mouth.mjs](mouth.mjs) rounds them off.
+- **Creases** come from the same normals, and nothing is downloaded for them. Those of a movement
+  are as long as the skin around a point is large, so their sum says in the shader how much of it is
+  pushed together there: a tenth beside the eye in a smile, a third between the brows in a frown, a
+  twentieth on a forehead. Where that is, portraits get the lines that a face has there
+  (`vesper_creases` in [`surface.wgsl`](../src/render/avatar/surface.wgsl)): a fan beside the eye,
+  under it, between the brows, beside the nose and across the forehead. A face at rest has
+  none, whatever its jaw and nose. They go where a pixel is wider than a millimetre. The fold beside
+  the mouth is in the shape itself, and a neck has no movement that could crease it.
+- **Teeth** are blocks of twenty points in GNM. [mouth.mjs](mouth.mjs) rounds them off. The lower
+  ones keep most of their corners, for often one sees no more of them, and are as light as the
+  upper ones, or a shouting mouth has a row of grey points. The shadow
+  of the lips on them has an edge 4 mm wide (`edge_known`). To look for what throws it, as elsewhere,
+  found the lip in one pixel and not in the next, and that was black dots.
 - **Moods** come, hold and go in [face.rs](../src/face.rs): joy, surprise, fear, anger, pain and
   effort. The eyes lead and the mouth follows. One side does more, the other one in the next
   person, and nothing holds quite still. They stand in a ring, so that what lies between two
@@ -720,7 +738,10 @@ cloth and a warm bulb. **Portrait** is a round softbox of one metre at 1.6 m, 25
 the eyes and 40° aside, in a dark room: one cheek gets four to five times the light
 of the other, and the same paper is nearly black. A key much higher than that is
 behind the upper lid for an eye, which then has no glint, and leaves the sockets
-dark: look at Kael's eyes after you move one.
+dark: look at Kael's eyes after you move one. Whoever turns away from the key has it
+only as a strip at the edge of the eye. For them there is a small light beside the lens that
+nothing but eyes mirrors (`vesper_glint` in [`eye.wgsl`](../src/render/avatar/eye.wgsl)). It is
+not there while the key shows in the eye, for two glints look wet.
 
 - **Shadows** are as soft as the lamp is wide: sharp where a collar meets the
   neck, wide where an arm hangs away from the body. `seen` in
@@ -919,11 +940,25 @@ creator alone.
   20 seconds, the page grows that hair itself and stands still for as long. Hair of the same cut
   and share is there once for all who have the same model. Each model keeps the last 500,000
   triangles of it, and what somebody wears.
-- **How much hair.** The own figure has 35% of its ribbons and any other 20%, as the creator has
-  while a figure moves. They are as much wider, and beyond 3 m there are fewer. What is solid
+- **How much hair.** The own figure has all of its ribbons, as in the creator when it stands still.
+  With a third of them one saw locks but not how they are combed. Any other has 35%. They are as
+  much wider, and beyond 3 m there are fewer. What is solid
   inside a lock comes first where it is little of the whole (`Hair::spread`): a fifth of big curls
   with a fifth of that had holes, and the sky was in them. Inside a flat lock it gets only a
-  little wider (`FLAT`), or it comes out at the sides.
+  little wider (`FLAT`), or it comes out at the sides. The hairs of curls are 1.8 times as wide
+  here, and a ribbon on the far side of the head is whole. One saw the sky through them, for there is
+  nothing else behind big curls.
+- **Sharp.** With one sample to a pixel a picture is the sum of many frames, and that blurs: a face by
+  a pixel, one that walks a little more. Nearly all of it is this. The lens adds a tenth on the face,
+  and a canvas with fewer pixels than the window half a pixel. The film sharpens its whole picture,
+  and that is not enough for a face that is 200 pixels high. So the six closest figures, and
+  nothing around them, are [sharpened](../src/render/closeup/crisp.wgsl) once more, after the film:
+  all of it up to 4 m away and none of it from 9 m. It stops where there is contrast enough, or dark
+  hair has a black line around it. Much more of it, and the short hairs of a beard are a grid.
+  At the outline there is none: there it brought the steps of the pixels back. That is evened out
+  along the edge instead. Sharpening alone also made a head that stands still flicker twice as much
+  inside. So three quarters of the last frame stay where nothing moved by half a pixel, and it
+  flickers less than without sharpening. That costs up to a tenth of the finest detail.
 - **Skin.** All portraits share one atlas for the light inside their skin. The closest figure has
   a quarter of it, two millimetres to a texel on its face, and each of the others a sixteenth.
   That there is no more room in it is what limits them to thirteen.
@@ -933,6 +968,17 @@ creator alone.
   from a face (`vesper_open` in [`skylight.wgsl`](../src/render/avatar/skylight.wgsl)), which was
   flat without that. The eye mirrors sun and sky. Skin keeps the little warm light that stands in
   for scattering on figures with locks: under a blue sky deep skin is grey without it.
+- **Nothing twice.** The film adds the light that the ground and the walls throw back to all that it
+  shows. A figure has that already, in `vesper_air`. With both of them skin was pale and black hair
+  grey, for the film gives a twentieth of its light even to black. So a figure tells the film to add
+  nothing (`material_light_owned`), and gets a third more from around instead, or a face with the sun
+  behind it is too dark. The film also takes a tenth of the colour out, which skin gets back.
+  Measured on the same place of Kael's cheek, as lightness and colour: 72 and 21 before, 69 and 27
+  now, and 62 and 32 in the creator, where the lamps are weaker than the sun.
+- **Fair hair has no black in it.** What is baked for the inside of hair is right for black hair, which
+  keeps the light. In grey curls it was black holes, and one of two grey braids was nearly black.
+  Light goes on from one fair hair to the next: the fairer it is, the less the baked shade counts
+  (`passes` in [`shade.wgsl`](../src/render/avatar/shade.wgsl)).
 - **Hair stays as dark as it is.** With the sun behind the eye the first highlight of a strand was
   white in the pit, where the creator had a tint for it. With one sample to a pixel it broke up into
   white flecks: up to 130 of 255 on black hair, beside skin of 160. Now it has that tint for
@@ -945,25 +991,22 @@ creator alone.
 **What it costs.** Hair once did not grow in the pit, because the code for it made every program
 larger and 24 players 1 ms slower. Now only portraits have that code, in programs of their own, and
 the others pay nothing. Milliseconds from the start of a frame until the GPU is done with it, on an
-M-series Mac with 2.3 million pixels and much else to do (load 85 to 130). It is the best of
-three rounds in which old and new took turns:
+M-series Mac with 2.3 million pixels and much else to do. Each pair of columns is the best of three
+rounds in which old and new took turns, at a load of 85 to 130 and of 90 to 147:
 
-| People | Portraits | Before | After | of that the GPU | the CPU |
+| People | Portraits | Locks | Portraits at first | The same, later | Now |
 | --- | --- | --- | --- | --- | --- |
-| 8 at 3 m | 9 | 29.9 | 34.0 | +4.1 | +2.0 |
-| 24 at 3 m | 13 | 37.6 | 45.3 | +6.8 | +3.5 |
-| 8 at 14 m | 1 | 23.8 | 24.6 | +1.0 | +1.2 |
-| 24 at 14 m | 1 | 32.9 | 34.8 | +1.6 | +1.3 |
+| 8 at 3 m | 9 | 29.9 | 34.0 | 33.3 | 35.5 |
+| 24 at 3 m | 13 | 37.6 | 45.3 | 44.3 | 48.1 |
+| 8 at 14 m | 1 | 23.8 | 24.6 | 25.1 | 25.7 |
+| 24 at 14 m | 1 | 32.9 | 34.8 | 32.9 | 33.9 |
 
-GPU and CPU work side by side, so the sum of those two is more than the difference. Low quality is
-not slower. A crowd that comes into view at once took 500 to 900 ms for its first frame, and takes
-about 220: the renderer no longer measures each of its parts there (`Avatar::cull_parts`).
-On a street with some fourteen residents two to six are portraits, and there are 57 to 59 frames a
-second instead of 62 to 65. With automatic quality there was no loss to measure.
+The last step is all of the hair of the own figure, a third instead of a fifth of that of the
+others, and the sharpening. Low quality is not slower. A crowd that comes into view at once took 500
+to 900 ms for its first frame, and takes about 220: the renderer no longer measures each of its parts
+there (`Avatar::cull_parts`).
 
-One more portrait is about 0.5 ms. More than thirteen need a larger atlas: four times the 29 MB or so for
-twice as many each way. To pay for them, pose a figure once for its shadow, its skin and its
-picture, which do that one by one now. A portrait takes some 4 to 7 MB for a cut that nobody else has.
+One more portrait is about 0.5 ms. A portrait takes some 4 to 7 MB for a cut that nobody else has.
 
 ## Data and layering
 
@@ -1059,7 +1102,9 @@ grip, punches, flight and natural facial animation.
 - [Locomotion](../src/locomotion.rs) advances phase by ground distance.
   At 5 m/s the run mixes the neutral capture with a longer jog. Near
   contact the renderer adjusts each ankle against local terrain and
-  platform support. It releases this correction during leg recovery.
+  platform support. It releases this correction during leg recovery. Between the two a toe
+  went into the floor as it left: the tip of a boot by up to 6 cm in a fast run to the side. Now the
+  knee bends until it is out (`Leg::plant`).
 - [Action layers](../src/performance.rs) keep the sword swing independent
   of the legs. Damage, firing, landing and dash are visual responses to
   existing gameplay signals. The simulation owns hit timing and travel.
@@ -1094,7 +1139,22 @@ intentionally regenerate after changing the compiler, run
 `node vesper/motion/pack.mjs target/motion --write`. An existing studio
 directory with the same Three.js version can replace `target/motion` in
 that command. Keep `poses.bin`, `sources.json` and the credits together.
-Run `cargo test --locked --lib` for rig, motion and gameplay pose checks.
+Run `cargo test --locked --lib` for rig, motion and gameplay pose checks. They take the skin and
+the clothes of both models through the bank:
+
+- No sole is in the floor ([`soles.rs`](../src/soles.rs)), on the spot or at a walk or run in eight
+  directions. A bare foot may go 2.5 mm in, and a boot, which is stiff and shares the pose, 7 mm on
+  the spot and 16 mm while it rolls off.
+- No sleeve or shoulder is pulled further than today ([`strain.rs`](../src/strain.rs)). The armpit
+  gives most, three times its length in a jump with the arms up.
+
+To see where something is pulled, draw that instead of its color: grey is as it was made, yellow is
+up to half as long again, and red is more. Hair is always red.
+
+```
+PATCH="$(cat ../renderer/vesper/stretch.json)" SHOTS='[["Everyday","Default",0.4,0.35,0,1,18]]' \
+  STILL=0 node tests/vesper-portrait.mjs <out> now=<kael.glb>,<lyra.glb>   # in client/
+```
 
 ## Source and notices
 

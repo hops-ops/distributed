@@ -225,6 +225,51 @@ impl Leg {
         self.solve_with_knee(ankle, pitch, hips, rotation, 0.13)
     }
 
+    /// Take a leg, with its foot and toes, from where the bank has it to where the gait has
+    /// its foot, as far as that one holds it. Between the two a toe would often be in the
+    /// floor as it leaves. Then the foot keeps its tilt, and the knee bends until it is not.
+    pub fn plant(
+        &self,
+        joints: &mut [Quaternion; 4],
+        (ankle, pitch, weight): (Vector3, f64, f64),
+        hips: Vector3,
+        rotation: Quaternion,
+        rest: Vector3,
+        floor: f64,
+    ) {
+        let target = self.solve(ankle, pitch, hips, rotation);
+        for (joint, q) in joints.iter_mut().zip(target) {
+            *joint = joint.slerp(q, weight);
+        }
+        let [hip, knee, foot, toe] = *joints;
+        let upper = rotation * hip;
+        let lower = upper * knee;
+        let sole = lower * foot;
+        let thigh = upper * self.thigh;
+        let reach = rotation * self.socket + thigh + lower * self.shin;
+        // The heel, the ball and the tip of a boot.
+        let size = self.toe.length() / 0.145;
+        let height = (rest + self.socket + self.thigh + self.shin).y;
+        let under = Vector3::Y * -(height + self.toe.y);
+        let heel = Vector3::new(0., -height, -0.074 * size);
+        let tip = self.toe + toe * (under + Vector3::Z * (0.197 * size - self.toe.z));
+        let low = [heel, self.toe + under, tip].map(|p| (sole * p).y);
+        // Whichever of its edges the foot leans on.
+        let edge = 0.045 * size * (sole * Vector3::X).y.abs();
+        let low = low.into_iter().fold(0., f64::min) - edge;
+        let under = floor - (hips + reach).y - low;
+        if under > 0. {
+            let reach = reach - rotation * self.socket + Vector3::Y * under;
+            let (a, b) = (self.thigh.length(), self.shin.length());
+            let (up, down) = bend(a, b, reach, thigh);
+            let upper = Quaternion::from_rotation_arc(self.thigh.normalize(), up);
+            let lower = Quaternion::from_rotation_arc(self.shin.normalize(), down);
+            joints[0] = rotation.inverse() * upper;
+            joints[1] = upper.inverse() * lower;
+            joints[2] = lower.inverse() * sole;
+        }
+    }
+
     pub(crate) fn solve_with_knee(
         &self,
         ankle: Vector3,

@@ -230,9 +230,94 @@ test('black hair stays black with the sun behind the eye', {
 	}
 });
 
+// The film adds the light that the world throws back, and a figure has it already: with both, skin
+// was pale. And what is baked for the inside of black hair was black holes in grey curls, beside
+// those that the sky was seen through.
+test('skin keeps its colour in the pit, and grey curls have no holes', {
+	timeout: 120_000, skip: process.env.MOBPIT_WEBGPU_SWIFTSHADER === '1'
+}, async t => {
+	const h = await startBrowserPit();
+	try {
+		const { page, errors } = await openPit(h, 'Kael', 'pit.0.0', {
+			world: 'habitats', camera: 'close', hour: 15.4, weather: 'clear', season: 'summer', wildlife: 0, quality: 'medium'
+		}, undefined, { deviceScaleFactor: 2 });
+		await page.waitForFunction(() => window.mobpit.pit.arrival.snapshot()?.status === 'playable');
+		const catalog = await page.evaluate(() => JSON.parse(window.mobpit.renderer.wardrobeCatalog()));
+		const feature = key => catalog.features.find(f => f.key === key);
+		const curls = choose(catalog.starters[1], feature('hair'), 7);
+		const looks = [0, 6].map(color => choose(curls, feature('hairColor'), color));
+		const head = await page.evaluate(async ([looks, gear]) => {
+			const view = window.mobpit.renderer;
+			const canvas = document.getElementById('stage');
+			const [sync, render] = [view.sync.bind(view), view.render.bind(view)];
+			view.sync = view.render = () => {};
+			const alpha = .5 * Math.PI;
+			const draw = async (frames, look) => {
+				for (let i = 0; i < frames; i++) {
+					view.setCamera(alpha, 1.5, 1.95);
+					view.setFollow(4.5, 1.55, 4.5, 10_000);
+					view.shake(0, 0, 0);
+					view.setFramePixels(2_304_000);
+					// Who has fired does not look around.
+					sync(JSON.stringify([{
+						k: 'curls', kind: 'player', mine: true, avatar: 1, look, gear, hp: 100, shot: 1,
+						rx: 0, ry: 0, x: 4.5, y: 4.5, face: alpha
+					}]), 1000 / 60);
+					// The canvas has its picture only until the browser shows it.
+					if (i % 4 === 0) await new Promise(requestAnimationFrame);
+					render(1000 / 60);
+				}
+			};
+			for (let i = 0; i < 200 && !view.avatarStats()[12]; i++) await draw(4, looks[0]);
+			await draw(300, looks[0]);
+			const { width, height } = canvas;
+			const ctx = new OffscreenCanvas(width, height).getContext('2d', { willReadFrequently: true });
+			const picture = async look => {
+				await draw(40, look);
+				ctx.drawImage(canvas, 0, 0);
+				return ctx.getImageData(0, 0, width, height).data;
+			};
+			const [black, grey] = [await picture(looks[0]), await picture(looks[1])];
+			const light = (of, i) => .2126 * of[i] + .7152 * of[i + 1] + .0722 * of[i + 2];
+			const [[middle, top], [, chin]] = [1.75, 1.5].map(up =>
+				[...view.project(4.5, up, 4.5)].map(v => Math.round(v * width / canvas.clientWidth)));
+			const head = chin - top, half = Math.round(.9 * head);
+			// Between the first and the last dark place of a row above the face all is hair.
+			let hair = 0, sky = 0, dark = 0;
+			for (let y = top - Math.round(.1 * head); y < top + Math.round(.3 * head); y++) {
+				const row = [];
+				for (let x = middle - half; x < middle + half; x++) if (light(black, 4 * (y * width + x)) < 50) row.push(x);
+				if (row.length < .3 * head) continue;
+				for (let x = row[0] + 3; x < row.at(-1) - 2; x++) {
+					const i = 4 * (y * width + x);
+					hair++;
+					if (light(black, i) > 100) sky++;
+					if (light(grey, i) < 70) dark++;
+				}
+			}
+			// The cheeks, and the nose between them.
+			const skin = [0, 0, 0];
+			for (let y = top + Math.round(.68 * head); y < top + Math.round(.8 * head); y++)
+				for (let x = middle - Math.round(.15 * head); x < middle + Math.round(.15 * head); x++)
+					for (let k = 0; k < 3; k++) skin[k] += grey[4 * (y * width + x) + k];
+			return { portraits: view.avatarStats()[12], hair, sky: sky / hair, dark: dark / hair, blue: skin[2] / skin[0] };
+		}, [looks, catalog.everyday]);
+		// Once 1.2%, 2.4% and .69. Now none, .5% and .62.
+		t.diagnostic(`Of ${head.hair} pixels ${(100 * head.sky).toFixed(1)}% are holes and ${(100 * head.dark).toFixed(1)}% dark in grey, and skin has ${head.blue.toFixed(2)} times as much blue as red`);
+		assert.equal(head.portraits, 1);
+		assert.ok(head.hair > 2000, 'These are no curls');
+		assert.ok(head.sky < .003, 'The sky is seen through the curls');
+		assert.ok(head.dark < .012, 'Grey curls have black in them');
+		assert.ok(head.blue < .655, 'The skin is pale');
+		assert.deepEqual(errors, []);
+	} finally {
+		await h.stop();
+	}
+});
+
 // The temporal pass adds up frames only where it knows how a place moves. It did not for the
-// beard of somebody who speaks, and that broke up into single pixels: they differed 1.3 to 1.6
-// times as much from those around them as at rest. Now it is 1.05 to 1.13.
+// beard of somebody who speaks, and that broke up into single pixels: of them 2.8 to 4.1% were far
+// lighter than those around them. Now it is .8%.
 test('a beard does not break up into pixels while its mouth moves', {
 	timeout: 120_000, skip: process.env.MOBPIT_WEBGPU_SWIFTSHADER === '1'
 }, async t => {
@@ -295,7 +380,7 @@ test('a beard does not break up into pixels while its mouth moves', {
 				ctx.drawImage(canvas, 0, 0);
 				const { w, light } = look(-.022, .1, .045);
 				const specks = light.map((v, i) => light[i - w] && light[i + w] && i % w && (i + 1) % w
-					? 100 * (v - (light[i - 1] + light[i + 1] + light[i - w] + light[i + w]) / 4 > 18) : 0);
+					? 100 * (v - (light[i - 1] + light[i + 1] + light[i - w] + light[i + w]) / 4 > 40) : 0);
 				return [mean(specks), mean(look(-.055, .03, .02).light)];
 			};
 			const rest = [], spoken = [];
@@ -315,10 +400,11 @@ test('a beard does not break up into pixels while its mouth moves', {
 		const { portraits, rest: [rest, still], spoken: [spoken, moving] } = grain;
 		assert.equal(portraits, 1);
 		t.diagnostic(`${rest.toFixed(1)}% of the beard are specks at rest and ${spoken.toFixed(1)}% while it speaks, and the mouth changes by ${still.toFixed(1)} and ${moving.toFixed(1)}`);
-		// At rest these are the hairs, which the frames add up to.
+		// At rest these are the hairs, which the frames add up to, and movement blurs.
 		assert.ok(rest > 1, 'This is no beard');
 		assert.ok(moving > 2 * still, 'It does not speak');
-		assert.ok(spoken < 2.5, 'The beard breaks up');
+		// 0.5 to 1.0 with the motion of the skin under it, and 1.9 to 2.3 without.
+		assert.ok(spoken < 1.4, 'The beard breaks up');
 		assert.deepEqual(errors, []);
 	} finally {
 		await h.stop();

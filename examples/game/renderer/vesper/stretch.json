@@ -1,0 +1,4 @@
+[
+	["out.local_normal=deformed_normal;", "out.local_normal=input_position;"],
+	["let color=transform_output(shade_fragment(in,front));", "let drawn=shade_fragment(in,front);let a=dpdx(in.local_normal);let b=dpdy(in.local_normal);let c=dpdx(in.local_position);let d=dpdy(in.local_position);let aa=dot(a,a);let bb=dot(b,b);let ab=dot(a,b);let det=max(aa*bb-ab*ab,1e-30);let cc=dot(c,c);let dd=dot(d,d);let cd=dot(c,d);let half=.5*(bb*cc-2.*ab*cd+aa*dd)/det;let pulled=sqrt(half+sqrt(max(half*half-(cc*dd-cd*cd)/det,0.)));let most=clamp(log2(pulled),0.,1.5);let color=vec4(mix(mix(vec3(.05+.8*dot(drawn.rgb,vec3(.3333))),vec3(.9,.75,.05),smoothstep(.2,.6,most)),vec3(.9,.02,.02),smoothstep(.6,1.2,most)),drawn.a);"]
+]

@@ -12,6 +12,8 @@ use distributed_game_three::{
 
 /// Capture the material's final, per-fragment roughness and metalness from
 /// the three-rs surface hook. Its standard lighting still uses the same BRDF.
+/// One that has the light from all around already sets `material_light_owned`. To the passes
+/// after it that is a rough metal: nothing scatters in it, and nothing is mirrored.
 pub(super) fn guide_surface(source: &str) -> String {
     debug_assert!(source.contains("fn transform_surface("));
     format!(
@@ -21,9 +23,11 @@ pub(super) fn guide_surface(source: &str) -> String {
         r#"
 var<private> material_guide:f32;
 var<private> material_reflection_owned:bool;
+var<private> material_light_owned:bool;
 fn transform_surface(s:VertexOut,input:LitSurface)->LitSurface {
     let surface=optical_surface(s,input);
     material_guide=dg_pack_material(surface.roughness,surface.metalness)+f32(material_reflection_owned);
+    if material_light_owned {material_guide=dg_pack_material(1.,1.);}
     return surface;
 }
 "#,

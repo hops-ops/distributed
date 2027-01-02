@@ -25,7 +25,7 @@ fn vesper_bounce()->f32 {
 fn vesper_open(s:VertexOut,n:vec3<f32>)->f32 {
     let kind=u.custom[7].x;
     if !cinematic() || kind>3. {return 1.;}
-    let around=mix(.9,1.3,clamp(.5+.5*(vec4(n,0.)*u.view).y,0.,1.));
+    let around=mix(1.2,1.75,clamp(.5+.5*(vec4(n,0.)*u.view).y,0.,1.));
     return around*select(1.,mix(.28,1.,smoothstep(.1,.75,s.color.r)),kind==1.);
 }
 
@@ -79,5 +79,10 @@ fn vesper_air(s:VertexOut,m:LitSurface)->LitSurface {
         }
     }
     lit.light_map=(lit.light_map+fill)*open/own-fill;
+    // That was all of the sky and of what the ground throws back. The film would add both once
+    // more, and a grey to what is black: a twentieth of the light comes off anything there.
+    // Skin was pale with it, and dark hair grey. Clothes are seen as the walls are.
+    let kind=u.custom[7].x;
+    material_light_owned=cinematic() && (kind<8. || kind==16.);
     return lit;
 }

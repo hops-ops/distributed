@@ -19,6 +19,7 @@ struct VesperEye {
     rough:vec2<f32>, // of the film, across and up
     clear:f32, // share of the mirrored light that the lids let through
     hole:f32, // the pupil
+    axes:mat3x3<f32>, // its right, its top and where it looks
 }
 var<private> vesper_eye:VesperEye;
 
@@ -74,7 +75,7 @@ fn vesper_look(s:VertexOut,painted:vec3<f32>,pigment:vec3<f32>)->vec3<f32> {
     let pixel=.5*EYE_MAP*max(length(dx),length(dy));
     let edge=.08+.7*pixel;
     let n=normalize(s.normal);
-    vesper_eye=VesperEye(n,n,vec2(0.),smoothstep(0.,.4,up),0.);
+    vesper_eye=VesperEye(n,n,vec2(0.),smoothstep(0.,.4,up),0.,mat3x3(n,n,n));
     if u.custom[7].y==0. || abs(s.tangent.w)<.5 {
         return painted*EYE_TONE*vesper_lids(up,max(s.uv1.y-lift.y,0.))*mix(vec3(1.),dye*smoothstep(-edge,edge,r-pupil),iris);
     }
@@ -143,8 +144,36 @@ fn vesper_look(s:VertexOut,painted:vec3<f32>,pigment:vec3<f32>)->vec3<f32> {
     // The white is not as smooth as the cornea.
     let rough=mix(vec2(mix(.4,.05,cornea)),vec2(.6,.8),tears);
     vesper_eye=VesperEye(normalize(axes*mix(soft,bowl,iris)),normalize(axes*wet),rough,vesper_eye.clear*gap
-        *(1.-.85*exp(-vesper_sq(over/.22))),hole);
+        *(1.-.85*exp(-vesper_sq(over/.22))),hole,axes);
     return color;
+}
+
+// A small light that somebody holds beside the camera in the creator, for the eyes alone. The lamps
+// hang still, and an eye that turns away from them mirrors none: it looks dead.
+//
+// A film shows a lamp where it looks halfway between the lamp and the camera. So beside the lens
+// is the right place only while the eye looks roughly at it. Of somebody who turned further, the
+// light goes ahead of the camera to where they look: a cornea ends at 54 degrees, and its last
+// ten are behind a lid. In profile it hangs before the face. Two glints in an eye look wet or
+// drawn, so this one comes as those of the lamps go.
+fn vesper_glint(view:vec3<f32>,ray:vec3<f32>)->f32 {
+    let axes=vesper_eye.axes;
+    let gaze=axes[2];
+    let away=acos(clamp(dot(gaze,view),-1.,1.));
+    let above=.17*(u.view*vec4(0.,1.,0.,0.)).xyz;
+    let middle=normalize(mix(gaze,view,min(.66/max(away,.01),1.))+above);
+    var alone=1.;
+    for(var i=0u;i<light_count();i++) {
+        if !vesper_key(i) {continue;}
+        let lamp=(u.view*vec4(u.light_position[i].xyz,0.)).xyz;
+        // Where the film mirrors it, and whether that is on the cornea and not behind a lid.
+        let at=normalize(lamp+view)*axes;
+        let free=smoothstep(-.6,-.45,at.y)*(1.-smoothstep(.3,.42,at.y))*(1.-smoothstep(.6,.8,abs(at.x)));
+        alone*=1.-free*step(0.,at.z);
+    }
+    // A disc of 30 cm a metre away.
+    let edge=.02+vesper_eye.rough.x;
+    return alone*(1.-smoothstep(.15-edge,.15+edge,distance(ray,reflect(-view,middle))))*min(1.,.0225/(edge*edge));
 }
 
 // What the film mirrors: the room, and in the fitting room its lamps, where they hang and
@@ -166,6 +195,7 @@ fn vesper_reflected(s:VertexOut,view:vec3<f32>)->vec3<f32> {
                 *mix(.45,1.2,vesper_noise(way.xy*9.));
             lamp+=1u;
         }
+        light+=vec3(34.)*vesper_glint(view,ray);
     } else if PORTRAIT {
         // As small as a softbox gets there (stage.wgsl).
         let wide=1.96*vesper_eye.rough.x*vesper_eye.rough.y;

@@ -5970,7 +5970,7 @@ impl Inner {
             self.rays
                 .update(env.cycle.sun.sun, env.house(), self.first_person, route);
         }
-        if let Some(closeups) = &self.closeups {
+        if let Some(closeups) = &mut self.closeups {
             closeups.draw(&mut self.gpu, &self.bodies, &camera)?;
         }
         let output = if self.environment.is_some() {
@@ -5995,9 +5995,9 @@ impl Inner {
                 output,
             )
         } else {
-            self.gpu
-                .present_resized(output)
-                .map_err(|err| err.to_string())
+            let closeups = self.closeups.as_mut();
+            let crisp = closeups.and_then(|c| c.present(&mut self.gpu, &camera));
+            crisp.unwrap_or_else(|| self.gpu.present_resized(output).map_err(|e| e.to_string()))
         };
         self.gpu.scene_mut().shadow_auto_update = true;
         let probes = [warmup, self.pet_warmup.take(), self.avatar_warmup.take()];

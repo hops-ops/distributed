@@ -8,14 +8,16 @@ use distributed_game_three::three_rs_wasm::scene::Scene;
 use js_sys::Function;
 use wasm_bindgen::prelude::wasm_bindgen;
 
+mod crisp;
+
 /// Closer than the first of these, in metres, another figure becomes one. Beyond the second it
 /// is none any more. From 9.5 m nobody can tell one from a figure with locks.
 const RANGE: [f64; 2] = [10., 12.];
 
-/// What part of its hairs the player's own figure has here, and any other. The camera of the
-/// game is no closer than 2 m, and the creator draws a fifth of them there while the figure
-/// moves. With more of them the scalp does not show through.
-const HAIRS: [f64; 2] = [0.35, 0.2];
+/// What part of its hairs the player's own figure has here, and any other. The creator draws all
+/// of them as well when it stands still. With a third one sees the strands of a haircut but not
+/// how they lie, and with a fifth the skin between them.
+const HAIRS: [f64; 2] = [1., 0.35];
 
 /// It has all of these up to so many metres from the eye. Twice as far away a hair is half as
 /// many pixels wide, and half of them do.
@@ -25,6 +27,9 @@ pub(super) struct Closeups {
     pub programs: Programs,
     portraits: Portraits,
     grow: Option<Function>,
+    crisp: Option<crisp::Crisp>,
+    /// Where those in the picture stand, the closest first.
+    seen: Vec<Vector3>,
 }
 
 #[wasm_bindgen]
@@ -52,6 +57,8 @@ impl Closeups {
             programs,
             portraits,
             grow: None,
+            crisp: crisp::Crisp::new(gpu),
+            seen: Vec::new(),
         })
     }
 
@@ -122,14 +129,14 @@ impl Closeups {
         Ok(())
     }
 
-    /// Call it right before the picture, as [`Portraits::draw`].
+    /// Call it right before [`Self::present`], as [`Portraits::draw`].
     pub fn draw(
-        &self,
+        &mut self,
         gpu: &mut GpuApp,
         bodies: &HashMap<String, Body>,
         camera: &clip::View,
     ) -> Result<(), String> {
-        let mut figures: Vec<(f64, &Avatar)> = Vec::new();
+        let mut figures: Vec<(f64, Vector3, &Avatar)> = Vec::new();
         let scene = gpu.scene_mut();
         for body in bodies.values() {
             let Some(avatar) = body.avatar.as_ref() else {
@@ -140,24 +147,34 @@ impl Closeups {
                 // Room for a tumble.
                 let [min, max] = [-3., 3.].map(|by| feet + Vector3::splat(by));
                 if camera.frustum.intersects_box(Box3 { min, max }) {
-                    figures.push((camera.eye.distance(feet), avatar));
+                    figures.push((camera.eye.distance(feet), feet, avatar));
                 } else {
                     avatar.hide_hair(scene)?;
                 }
             }
         }
+        figures.sort_by(|(a, ..), (b, ..)| a.total_cmp(b));
+        self.seen = figures.iter().map(|&(_, feet, _)| feet).collect();
         if figures.is_empty() {
             return Ok(());
         }
-        figures.sort_by(|(a, _), (b, _)| a.total_cmp(b));
         let figures: Vec<_> = figures
             .into_iter()
-            .map(|(away, avatar)| {
+            .map(|(away, _, avatar)| {
                 let hairs = avatar.hairs() * (FINE / away).min(1.);
                 let eye = camera.eye;
                 (avatar, View { eye, hairs })
             })
             .collect();
         self.portraits.draw(gpu, &figures)
+    }
+    /// Draw the scene and show it. None if there is nothing to add to that.
+    pub fn present(&mut self, gpu: &mut GpuApp, camera: &clip::View) -> Option<Result<(), String>> {
+        let crisp = self.crisp.as_mut()?;
+        if self.seen.is_empty() {
+            crisp.shown = false;
+            return None;
+        }
+        Some(crisp.present(gpu, &self.seen, camera))
     }
 }

@@ -30,13 +30,6 @@ struct Side {
     edge: Vector3,
 }
 
-/// How far an arm is on its way from hanging to straight ahead, 0 to 1, by how far it
-/// points down (`Travel::sleeves`). Those are the two poses in which vesper/tee.mjs hangs
-/// the T-shirt, the arm turning at an even pace between them.
-pub(super) fn lifted(down: f32) -> f64 {
-    ((f64::from(down).clamp(-1., 1.).acos() - 0.36) / 1.01).clamp(0., 1.)
-}
-
 pub(super) struct Travel {
     rest: Vector3,
     controls: [Object3D; NAMES.len()],
@@ -350,12 +343,20 @@ impl Travel {
             });
             // The downhill foot must be able to reach its support.
             hips.y += contacts[0].3.min(contacts[1].3).min(0.) * planted;
-            for (side, (ankle, pitch, weight, _)) in self.sides.iter().zip(contacts) {
-                let target = side.bind.solve(ankle, pitch, hips, body.q[0]);
-                let start = if side.sign < 0. { 14 } else { 18 };
-                for (joint, q) in body.q[start..start + 3].iter_mut().zip(target) {
-                    *joint = joint.slerp(q, weight * planted);
-                }
+            let body_turn = body.q[0];
+            for (side, (ankle, pitch, weight, height)) in self.sides.iter().zip(contacts) {
+                let (right, left) = body.q.split_at_mut(18);
+                let joints = if side.sign < 0. {
+                    &mut right[14..]
+                } else {
+                    left
+                };
+                let target = (ankle, pitch, weight * planted);
+                // Who crawls lies on the tips of their toes.
+                let floor = height - crawl;
+                let joints = joints.first_chunk_mut().ok_or("no leg")?;
+                side.bind
+                    .plant(joints, target, hips, body_turn, self.rest, floor);
             }
         }
         let before = body;

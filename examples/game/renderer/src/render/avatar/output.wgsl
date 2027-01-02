@@ -40,6 +40,8 @@ fn transform_output(value:vec4<f32>)->vec4<f32>{
     if !STAGE && !cinematic() && peak>.64 {
         linear*=(1.-.36/(1.+(peak-.64)/.36))/peak;
     }
+    // The film takes a tenth of the colour out of all it shows, and skin is the first to look pale.
+    if cinematic() {linear=mix(vec3(vesper_luma(linear)),linear,1.11);}
     let base=srgb_output(max(linear,vec3(0.)));
     let pigment=u.custom[6];
     var color=select(base,max(linear,vec3(0.)),STAGE || cinematic());

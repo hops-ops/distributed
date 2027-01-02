@@ -72,6 +72,27 @@ impl Segment {
     }
 }
 
+/// How far an arm is on its way from hanging to straight ahead, 0 to 1, by how far it
+/// points down (avatar/travel.rs). Those are the two poses in which vesper/tee.mjs hangs
+/// the T-shirt, the arm turning at an even pace between them.
+pub fn lifted(down: f64) -> f64 {
+    ((down.clamp(-1., 1.).acos() - 0.36) / 1.01).clamp(0., 1.)
+}
+
+/// The limb of a model that is posed without a scene: from the turns of its three joints as
+/// controls to those of the first two and of their helpers. `ends` and `offsets` are where
+/// the next joint and the helpers of each of its two segments are.
+#[cfg(test)]
+pub fn spread(
+    ends: [Vector3; 2],
+    offsets: [[Vector3; 3]; 2],
+    [base, bend, end]: [Quaternion; 3],
+) -> ([Quaternion; 2], [[Quaternion; 3]; 2]) {
+    let [upper, lower] = [0, 1].map(|i| Segment::bind(ends[i], offsets[i]).unwrap());
+    let (bent, near) = upper.bake(base, bend);
+    (bent, [near, lower.helpers(lower.angle(end))])
+}
+
 #[cfg(target_arch = "wasm32")]
 pub(crate) use adapter::Rig;
 

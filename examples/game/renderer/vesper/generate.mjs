@@ -312,9 +312,11 @@ try {
 				// and 0.013 degrees to a shared grid for the web compressor.
 				// Do this before export so the accessor bounds stay exact.
 				// What hangs has no plane or edge that a tenth of a millimetre or of a degree shows on.
-				// The exporter changes a normal whose length is off by more than .0005.
+				// The exporter changes a normal whose length is off by more than .0005. A tangent only
+				// turns a relief, by a fifth of a degree at the most here, and without one nobody needs it.
 				const hung = /^(coat|VestSleeve|Tunic)_/.test(mesh.name);
-				const grid = hung ? { position: 16384, normal: 2048, tangent: 256, uv: mesh.name === 'coat_4_Shell_Textile' ? 2048 : 8192, uv1: 16384, uv2: 16384 } : { normal: 4096, tangent: 4096 };
+				const grid = hung ? { position: 16384, normal: 2048, tangent: 256, uv: mesh.name === 'coat_4_Shell_Textile' ? 2048 : 8192, uv1: 16384, uv2: 16384 } : { normal: 4096, tangent: 256 };
+				if (!mesh.material.normalMap && mesh.name !== 'Eyes') geometry.deleteAttribute('tangent');
 				for (const key of ['position', 'normal', 'tangent', 'uv', 'uv1', 'uv2']) {
 					const src = geometry.attributes[key];
 					if (!src) continue;

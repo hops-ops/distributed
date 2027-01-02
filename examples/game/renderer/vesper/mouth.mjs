@@ -51,12 +51,23 @@ export function mouth({ group }) {
 		const [ab, bc, ca] = [edge(a, b).at, edge(b, c).at, edge(c, a).at];
 		index.push(place.get(a), ab, ca, place.get(b), bc, ab, place.get(c), ca, bc, ab, bc, ca);
 	}
+	// What is white are the teeth, and the lower ones go down with the jaw.
+	const { array: color } = old.attributes.color,
+		drop = old.morphAttributes.position.find(({ name }) => name === 'jaw_drop').array;
+	const lower = (i) => color[3 * i + 2] > 0.5 * color[3 * i] && drop[3 * i + 1] < -0.004;
 	// A step draws everything in, and there would be gaps between the teeth. Make them as much
-	// wider and deeper before. What they lose in height are the corners of their edges.
+	// wider and deeper before. What they lose in height are the corners of their edges. Of the
+	// lower ones one often sees no more than that: without corners it is a row of points.
 	const wide = Float32Array.from(p);
 	for (const [i, at] of place)
-		for (const k of [0, 2]) wide[3 * i + k] = 2 * p[3 * i + k] - points[at].reduce((s, [j, w]) => s + w * p[3 * j + k], 0);
+		for (const k of [0, 1, 2]) {
+			const less = p[3 * i + k] - points[at].reduce((s, [j, w]) => s + w * p[3 * j + k], 0);
+			wide[3 * i + k] += less * (k !== 1 ? 1 : lower(i) ? 0.8 : 0);
+		}
 	old.attributes.position.array = wide;
+	// The studio paints them a third darker than the upper ones, and darker again as they stand
+	// further back. Here the lips have a shadow, and between them they were grey.
+	for (const i of place.keys()) if (lower(i)) for (let k = 0; k < 3; k++) color[3 * i + k] *= 1.8;
 	const g = new T.BufferGeometry().setIndex(index);
 	for (const name of ['position', 'color']) g.setAttribute(name, sum(old.attributes[name]));
 	// All of it hangs on the head.
