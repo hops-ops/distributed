@@ -162,6 +162,7 @@ pub(super) struct Mixer {
     seed: u32,
     voices: Vec<Voice>,
     recent_paws: [u32; 8],
+    street_takes: [u8; 24 + 14],
     work: Vec<Mix>,
     // Per-voice delay offsets share one preallocated stereo accumulation
     // buffer, including carry between AudioWorklet quanta.
@@ -203,6 +204,7 @@ impl Mixer {
             seed: seed.max(1),
             voices: Vec::with_capacity(VOICES),
             recent_paws: [0; 8],
+            street_takes: [u8::MAX; 24 + 14],
             work: vec![Mix::default(); MAX_FRAMES],
             delayed: vec![[0.; 2]; MAX_FRAMES + MAX_DELAY],
             room: Room::new(rate),
@@ -296,6 +298,13 @@ impl Mixer {
             1 => 14.,
             20 => 20.,
             32 => 17.,
+            // A sleeve or a breath falls away sooner than the weight
+            // of a landing. Keep the close exchange at arm's length.
+            35..=37 => 1.65,
+            38 => 1.15,
+            39 => 3.6,
+            40 => 1.1,
+            41 => 1.8,
             _ => 3.,
         };
         let mut level = bounded(c.gain, 0., 1.5)
@@ -338,9 +347,9 @@ impl Mixer {
             shadow_cut: 1. - (-TAU * 16500. / ((1. + 5. * side) * rate)).exp(),
             pitch,
             room,
-            // The hit marker is immediate. Sound from a steel plate has
-            // to travel back from the target, even on the short lanes.
-            delay: if c.id == 32 {
+            // The hit marker is immediate. Steel plates and the street
+            // fight itself are sources in the world, even at short range.
+            delay: if matches!(c.id, 32 | 35..=41) {
                 distance / 343.
             } else {
                 (distance - 60.).max(0.) / 343.

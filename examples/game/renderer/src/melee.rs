@@ -6,6 +6,7 @@ use crate::motion_bank::Frame;
 use distributed_game_three::three_rs_wasm::math::{Quaternion as Q, Vector3 as V};
 #[cfg(not(target_arch = "wasm32"))]
 use glam::{DQuat as Q, DVec3 as V};
+use std::cell::Cell;
 
 #[derive(Default)]
 pub struct Action {
@@ -65,16 +66,51 @@ impl Solid {
     }
 }
 
+#[derive(Clone, Copy)]
+struct WeaponGrip {
+    rotation: Q,
+    along: f64,
+    wrist: V,
+    lean: V,
+}
+
+struct SwordContact {
+    parent: Q,
+    socket: V,
+    upper: Q,
+    forearm: Q,
+    hand: Q,
+    target: V,
+    grip: Q,
+    along: f64,
+    weight: f64,
+}
+
+struct GripFit {
+    cost: f64,
+    joints: [Q; 3],
+    lean: V,
+    wrist: V,
+    rotation: Q,
+    miss: f64,
+    penetration: f64,
+    along: f64,
+}
+
 #[derive(Default)]
 pub struct Melee {
     /// What the strike meets, for as long as the player stays at it.
     pub solid: Option<Solid>,
+    weapon_grip: Cell<Option<WeaponGrip>>,
+    free_grip: Cell<Option<Q>>,
+    dt: f64,
     cut: u8,
     defense: u8,
     ready: f64,
     since_cut: f64,
     lead: u8,
     stance: f64,
+    fists: f64,
     guard: f64,
     contact: Option<(u8, f64)>,
     dash: Option<(f64, f64)>,
@@ -87,11 +123,13 @@ impl Melee {
             *self = Self::default();
             return;
         }
+        self.dt = dt;
         if action.strike {
             // What was thrown back does not go on from where it would have ended.
             let through = self.since_cut < 0.56 && self.solid.is_none();
             self.lead = if through { self.cut } else { 0 };
             self.solid = None;
+            self.weapon_grip.set(None);
             self.since_cut = 0.;
             self.cut = action.combo.clamp(1, 3);
         } else {
@@ -118,6 +156,14 @@ impl Melee {
             (self.ready - dt / 2.1).max(0.)
         };
         self.stance += (smooth(self.ready / 0.32) - self.stance) * (1. - (-dt * 18.).exp());
+    }
+
+    /// This pose has no defense value. Locomotion still owns the feet.
+    #[cfg(target_arch = "wasm32")]
+    pub fn square_up(&mut self, ready: bool, dt: f64) -> f64 {
+        self.fists +=
+            (f64::from(ready) - self.fists) * (1. - (-dt * if ready { 22. } else { 12. }).exp());
+        self.fists
     }
 
     pub fn cut(&self) -> u8 {
@@ -446,8 +492,448 @@ impl Rig {
         pose
     }
 
+    /// Armed actions in Open Mat share the same weapon and shield basis
+    /// as room melee. Sample the windup, contact and follow-through from the
+    /// supplied action clock, independent of renderer framerate.
+    pub(crate) fn mat_frame(
+        &self,
+        animation: game_sim::mobpit::sparring::Animation,
+        age: f64,
+        cue: f64,
+        duration: f64,
+        recoil: f64,
+    ) -> Frame {
+        use crate::motion_bank::Clip;
+        use game_sim::mobpit::sparring::Animation::*;
+        let armed = Self {
+            sword: true,
+            shield: true,
+            ..*self
+        };
+        let ready = Key {
+            cover: 0.21,
+            turn: [-15., -24., 8., 2.],
+            edge: [-0.16, 1., 0.56],
+            ..READY
+        };
+        let mut upper = armed.pose(ready);
+        let mut frame = Clip::Guard.sample(age * 0.006);
+        match animation {
+            SwordSlash | SwordCleave => {
+                let (wind, hit, follow) = if animation == SwordSlash {
+                    (
+                        Key {
+                            turn: [-24., -39., 7., 0.],
+                            offset: [-0.068, -0.145, -0.051],
+                            ..WIDE
+                        },
+                        Key {
+                            turn: [-4., 10., 10., 8.],
+                            ..CROSS
+                        },
+                        Key {
+                            turn: [8., 21., 8., 0.],
+                            ..HIGH_LEFT
+                        },
+                    )
+                } else {
+                    (
+                        Key {
+                            turn: [-26., -48., -7., 1.],
+                            // Load the back leg before the edge starts down.
+                            offset: [-0.068, -0.122, -0.155],
+                            ..CROWN
+                        },
+                        Key {
+                            // Uncoil through the hips first. Keep the sword
+                            // shoulder high enough to drive the edge down.
+                            turn: [-10., -10., 5., -14.],
+                            offset: [-0.052, -0.071, -0.052],
+                            ..CHOP
+                        },
+                        Key {
+                            turn: [12., 20., 18., 0.],
+                            offset: [0.057, -0.178, 0.098],
+                            ..FINISH
+                        },
+                    )
+                };
+                let attack = age <= cue;
+                let mut stroke = if attack {
+                    let mut windup = armed.pose(wind);
+                    windup.blend(armed.pose(hit), smooth((age - cue * 0.37) / (cue * 0.63)));
+                    windup
+                } else {
+                    let mut release = armed.pose(hit);
+                    release.blend(armed.pose(follow), smooth((age - cue) / 5.5));
+                    release
+                };
+                let weight = smooth(age / (cue * 0.37))
+                    * smooth((duration - age) / (duration - cue - 3.).max(1.));
+                // Keep the shield between the body and the other fighter
+                // while the weapon arm cuts.
+                for index in 10..14 {
+                    stroke.q[index] = stroke.q[index].slerp(upper.q[index], 0.6);
+                }
+                upper.blend(stroke, weight);
+                let capture = if attack {
+                    Clip::Strike.sample(age / cue)
+                } else {
+                    Clip::Recover.sample((age - cue) / (duration - cue))
+                };
+                frame.blend(&capture, 0.3 * weight);
+            }
+            ShieldCover | ShieldBash => {
+                let mut shield = armed.guard(&Melee::default());
+                if animation == ShieldBash {
+                    let attack = smooth(age / cue) * smooth((duration - age) / (duration - cue));
+                    shield.hips.z += 0.11 * attack;
+                    shield.q[1] = Q::from_rotation_x(0.15 * attack) * shield.q[1];
+                    upper.blend(shield, attack.max(0.45));
+                } else {
+                    upper = shield;
+                    upper.hips.z -= 0.065 * recoil;
+                    upper.q[2] *= Q::from_rotation_x(-0.22 * recoil);
+                }
+            }
+            ArmedReaction => {
+                let fade =
+                    recoil.max((std::f64::consts::PI * (age / duration.max(1.)).min(1.)).sin());
+                upper.hips.y -= 0.07 * fade;
+                upper.hips.z -= 0.07 * fade;
+                upper.q[2] *= Q::from_rotation_x(-0.26 * fade);
+            }
+            _ => {}
+        }
+        frame.q[..14].copy_from_slice(&upper.q);
+        frame.hips = upper.hips;
+        frame
+    }
+
+    // Preserve a rigid sword grip by selecting a reachable elbow plane
+    // before the final anatomy pass. The two links still reach the same
+    // wrist point. Weight the authored elbow position when several planes
+    // fit so successive cuts retain a continuous arm path.
+    fn fit_grip(&self, parent: Q, reach: V, hand: Q, pole: V, contact: bool) -> [Q; 3] {
+        let u = self.upper[0];
+        let f = self.fore[0];
+        let chain = crate::anatomy::Limb::arm(u, f);
+        let axis = reach.normalize_or(V::Z);
+        let pole = (pole - axis * pole.dot(axis)).normalize_or(-V::Y);
+        let (a, b) = bend(u.length(), f.length(), reach, pole);
+        let shoulder = align(u, f, a, b);
+        let hinge = Q::from_rotation_arc(f.normalize(), shoulder.inverse() * b);
+        let evaluate = |mut q: [Q; 3]| {
+            chain.constrain(&mut q);
+            let upper = parent * q[0];
+            let lower = upper * q[1];
+            let wrist = upper * u + lower * f;
+            let elbow = upper * u;
+            let forward = (elbow - axis * elbow.dot(axis)).normalize_or(pole);
+            let error = (lower * q[2]).angle_between(hand);
+            let cost = error * error
+                + wrist.distance_squared(reach) * 8.
+                + (if contact { 0.015 } else { 0.12 }) * (1. - forward.dot(pole));
+            (cost, q, error, wrist.distance(reach))
+        };
+        let swivel_fit = |swivel: f64| {
+            let arm = Q::from_axis_angle(axis, swivel) * shoulder;
+            evaluate([
+                parent.inverse() * arm,
+                hinge,
+                (arm * hinge).inverse() * hand,
+            ])
+        };
+        // A fixed wall cannot yield like a sparring partner. Allow a more
+        // oblique wrist when finding the first feasible contact.
+        let mut best = evaluate(chain.grip(parent, a, b, reach, hand, 45.));
+        if best.2 < 0.01 && best.3 < 0.004 {
+            return best.1;
+        }
+        let direct = swivel_fit(0.);
+        if direct.0 < best.0 {
+            best = direct;
+        }
+        let mut swivel = 0.;
+        for step in [-1, 1, -2, 2, -3, 3, -4, 4] {
+            let angle = f64::from(step) * 40_f64.to_radians();
+            let candidate = swivel_fit(angle);
+            if candidate.0 < best.0 {
+                best = candidate;
+                swivel = angle;
+            }
+        }
+        for step in [20_f64, 7.] {
+            let middle = swivel;
+            for angle in [middle - step.to_radians(), middle + step.to_radians()] {
+                let candidate = swivel_fit(angle);
+                if candidate.0 < best.0 {
+                    best = candidate;
+                    swivel = angle;
+                }
+            }
+        }
+        best.1
+    }
+
+    fn refit_sword(&self, melee: &Melee, body: &mut Frame) {
+        let parent = [0, 1, 2, 3, 6]
+            .into_iter()
+            .fold(Q::IDENTITY, |q, k| q * body.q[k]);
+        let upper = parent * body.q[7];
+        let lower = upper * body.q[8];
+        let authored = lower * body.q[9];
+        let hand = melee.free_grip.get().map_or(authored, |prior| {
+            let angle = prior.angle_between(authored);
+            let budget = (melee.dt.max(1. / 120.) * 48.).min(0.85);
+            prior.slerp(authored, (budget / angle.max(1e-6)).min(1.))
+        });
+        let elbow = upper * self.upper[0];
+        let reach = elbow + lower * self.fore[0];
+        let mut limited = [body.q[7], body.q[8], body.q[9]];
+        crate::anatomy::Limb::arm(self.upper[0], self.fore[0]).constrain(&mut limited);
+        let direction = (parent * limited[0] * limited[1] * limited[2]) * self.blade.normalize();
+        if direction.angle_between(hand * self.blade.normalize()) < 0.015
+            && hand.angle_between(authored) < 0.015
+        {
+            melee
+                .free_grip
+                .set(Some(parent * limited[0] * limited[1] * limited[2]));
+            return;
+        }
+        let q = self.fit_grip(parent, reach, hand, elbow, false);
+        body.q[7..10].copy_from_slice(&q);
+        melee.free_grip.set(Some(parent * q[0] * q[1] * q[2]));
+    }
+
+    // Choose a contact transform the anatomical wrist can actually realize.
+    // Retain the intended edge and strong/weak part of the blade first; only
+    // swivel the grip or alter the point along the blade if it would miss.
+    fn sword_contact(
+        &self,
+        melee: &Melee,
+        wall: Solid,
+        stop: &Stop,
+        contact: SwordContact,
+    ) -> ([Q; 3], V) {
+        let SwordContact {
+            parent,
+            socket,
+            upper: arm,
+            forearm: fore,
+            hand,
+            target,
+            grip: requested,
+            along: requested_along,
+            weight,
+        } = contact;
+        let back = stop.back;
+        let since = stop.since;
+        let normal = wall.normal;
+        let previous = melee.weapon_grip.get();
+        let step = (melee.dt.max(1. / 120.) * 28.8).min(0.45);
+        let angle_step = (melee.dt.max(1. / 120.) * 44.).min(0.8);
+        let lean_step = (melee.dt.max(1. / 120.) * 12.).min(0.18);
+        let palm = self.knuckle.normalize();
+        let edge = (self.blade - palm * self.blade.dot(palm)).normalize();
+        let hilt = palm * 0.071 - palm.cross(edge) * 0.034;
+        let elbow = arm * self.upper[0];
+        let from = elbow + fore * self.fore[0];
+        let span = 0.985 * (self.upper[0].length() + self.fore[0].length());
+        let aim = requested * edge;
+        let fit = |grip: Q, along: f64| {
+            let reach = target - socket - grip * (hilt + edge * along);
+            let lean =
+                reach.normalize_or(V::Z) * (reach.length() - span).clamp(0., 0.5) * (1. - back);
+            let q = self.fit_grip(parent, reach - lean, grip, elbow, true);
+            let a = parent * q[0];
+            let f = a * q[1];
+            let r = f * q[2];
+            let wrist = socket + lean + a * self.upper[0] + f * self.fore[0];
+            let start = wrist + r * hilt;
+            let ray = r * edge;
+            let tip = start + ray * 0.913;
+            let miss = (start + ray * (target - start).dot(ray).clamp(0., 0.913)).distance(target);
+            let intrusion = (-(tip - target).dot(normal))
+                .max(-(start - target).dot(normal))
+                .max(0.);
+            let jump = previous.map_or(0., |p| {
+                (socket + from.lerp(wrist - socket, weight)).distance(p.wrist)
+            });
+            let turn = previous.map_or(0., |p| r.angle_between(p.rotation));
+            let error = miss * miss * 100.
+                + (intrusion - 0.09).max(0.).powi(2) * 120.
+                + ray.angle_between(aim).powi(2) * 0.04
+                + r.angle_between(requested).powi(2) * 0.005
+                + (along - requested_along).powi(2) * 0.04
+                + (jump - step * 0.25).max(0.).powi(2) * 20.
+                + (jump - step * 0.92).max(0.).powi(2) * 300.
+                + (turn - angle_step).max(0.).powi(2) * 0.8;
+            GripFit {
+                cost: error,
+                joints: q,
+                lean,
+                wrist,
+                rotation: r,
+                miss,
+                penetration: intrusion,
+                along,
+            }
+        };
+        let mut best = if weight < 0.001 {
+            GripFit {
+                cost: 0.,
+                joints: self.fit_grip(parent, from, hand, elbow, true),
+                lean: V::ZERO,
+                wrist: socket + from,
+                rotation: hand,
+                miss: 0.,
+                penetration: 0.,
+                along: requested_along,
+            }
+        } else {
+            fit(requested, requested_along)
+        };
+        if let Some(previous) = previous.filter(|_| weight >= 0.001) {
+            for grip in [previous.rotation, previous.rotation.slerp(requested, 0.15)] {
+                let candidate = fit(grip, previous.along);
+                if candidate.cost < best.cost {
+                    best = candidate;
+                }
+            }
+        }
+        let seek = since <= 0.055;
+        if seek && (best.miss > 0.01 || best.penetration > 0.10) {
+            // First rotate the handle within the grip and change the
+            // contact parameter, keeping the cutting edge in its arc.
+            'roll: for along in [
+                requested_along,
+                (requested_along + 0.16).min(0.913),
+                (requested_along - 0.16).max(0.18),
+                0.9,
+            ] {
+                for degrees in [-35_f64, 35., -70., 70., -105., 105.] {
+                    let orientation = Q::from_axis_angle(aim, degrees.to_radians()) * requested;
+                    let candidate = fit(orientation, along);
+                    if candidate.cost < best.cost {
+                        best = candidate;
+                    }
+                    if best.miss < 0.008 && best.penetration < 0.09 && best.cost < 0.04 {
+                        break 'roll;
+                    }
+                }
+            }
+        }
+        if seek && (best.miss > 0.025 || best.penetration > 0.12) {
+            // The wall limits how much of the blade may project past the
+            // contact. Flex the stroke in the tangent plane if necessary.
+            let tangent = (aim - normal * aim.dot(normal)).normalize_or(V::Y);
+            'plane: for angle in [-30_f64, 0., 30.] {
+                let side = Q::from_axis_angle(normal, angle.to_radians()) * tangent;
+                for depth in [0., 0.24, 0.48] {
+                    let direction = side * (1_f64 - depth * depth).sqrt() - normal * depth;
+                    for along in [requested_along, 0.9, (requested_along - 0.2).max(0.18)] {
+                        for degrees in [-45_f64, 0., 45., 90., -90.] {
+                            let base = Q::from_rotation_arc(aim, direction) * requested;
+                            let candidate = fit(
+                                Q::from_axis_angle(direction, degrees.to_radians()) * base,
+                                along,
+                            );
+                            if candidate.cost < best.cost {
+                                best = candidate;
+                            }
+                            if best.miss < 0.008 && best.penetration < 0.09 && best.cost < 0.06 {
+                                break 'plane;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let GripFit {
+            joints: mut q,
+            lean: full_lean,
+            wrist,
+            rotation,
+            along,
+            ..
+        } = best;
+        let desired_lean = full_lean * weight;
+        let mut lean = previous.map_or(desired_lean, |p| {
+            p.lean + (desired_lean - p.lean).clamp_length_max(lean_step)
+        });
+        if weight < 0.999 || lean.distance(full_lean) > 0.001 {
+            let point = from.lerp(wrist - socket, weight) - lean;
+            let grip = hand.slerp(rotation, weight);
+            q = self.fit_grip(parent, point, grip, elbow, true);
+        }
+        // Keep the entire returning blade on this side of a wall even
+        // while the contact grip blends out.
+        let actual = |q: [Q; 3], lean: V| {
+            let a = parent * q[0];
+            let f = a * q[1];
+            (
+                socket + lean + a * self.upper[0] + f * self.fore[0],
+                f * q[2],
+            )
+        };
+        if let Some(previous) = previous {
+            let (point, rotation) = actual(q, lean);
+            let distance = point.distance(previous.wrist);
+            let wrist_progress = (step / distance.max(1e-6)).min(1.);
+            let angle = previous.rotation.angle_between(rotation);
+            let turn_progress = if (0.0..0.055).contains(&since) {
+                1.
+            } else {
+                (angle_step / angle.max(1e-6)).min(1.)
+            };
+            let t = wrist_progress.min(turn_progress);
+            if t < 1. {
+                let reach = previous.wrist.lerp(point, wrist_progress) - socket - lean;
+                q = self.fit_grip(
+                    parent,
+                    reach,
+                    previous.rotation.slerp(rotation, t),
+                    elbow,
+                    true,
+                );
+            }
+        }
+        for _ in 0..2 {
+            let (hand, rotation) = actual(q, lean);
+            let start = hand + rotation * hilt;
+            let tip = start + rotation * edge * 0.913;
+            let penetration = (-(tip - wall.at).dot(normal)).max(-(start - wall.at).dot(normal));
+            let allowance = if since > 0.17 { 0.003 } else { 0.12 };
+            if penetration <= allowance {
+                break;
+            }
+            let reach = hand - socket - lean + normal * (penetration - allowance);
+            q = self.fit_grip(parent, reach, rotation, elbow, true);
+        }
+        let (wrist, rotation) = actual(q, lean);
+        let start = wrist + rotation * hilt;
+        let tip = start + rotation * edge * 0.913;
+        let penetration = (-(tip - wall.at).dot(normal)).max(-(start - wall.at).dot(normal));
+        if since > 0.17 && penetration > 0.01 {
+            lean += normal * (penetration - 0.01);
+        }
+        let (wrist, rotation) = actual(q, lean);
+        melee.weapon_grip.set(Some(WeaponGrip {
+            rotation,
+            along,
+            wrist,
+            lean,
+        }));
+        (q, lean)
+    }
+
     pub fn apply(&self, melee: &Melee, motion: &Motion, body: &mut Frame) -> Footwork {
-        let ready = melee.stance;
+        let fists = if self.sword { 0. } else { melee.fists };
+        let ready = melee.stance.max(fists);
+        if !self.sword {
+            melee.free_grip.set(None);
+        }
         let mut feet = Footwork::default();
         if self.sword && ready < 0.999 {
             // Rest the point outside the forward leg. A shortest-arc
@@ -462,6 +948,9 @@ impl Rig {
             body.q[9] = Q::IDENTITY.slerp(tilt, (1. - ready) * (1. - motion.moving)) * body.q[9];
         }
         if ready < 0.001 {
+            if self.sword {
+                self.refit_sword(melee, body);
+            }
             return feet;
         }
         let (attack, _) = motion.slash();
@@ -488,7 +977,8 @@ impl Rig {
             _ => ready_pose,
         };
         let mut pose = self.pose(ready_pose);
-        let mut weight = ready * (1. - 0.69 * motion.moving);
+        let mut weight =
+            (ready * (1. - 0.69 * motion.moving)).max(fists * (1. - 0.30 * motion.moving));
         if melee.guard > 0.001 {
             pose.blend(self.guard(melee), melee.guard);
             weight = weight.max(melee.guard);
@@ -555,6 +1045,9 @@ impl Rig {
             hips,
             weight * (1. - 0.42 * motion.moving * (1. - feet.dodge)),
         );
+        if self.sword {
+            self.refit_sword(melee, body);
+        }
         feet
     }
 
@@ -563,13 +1056,31 @@ impl Rig {
     /// it has to lean, if an arm is too short.
     pub fn meet(&self, melee: &Melee, body: &mut Frame, hips: V) -> V {
         let Some(solid) = melee.solid.filter(|_| melee.cut > 0) else {
+            melee.weapon_grip.set(None);
             return V::ZERO;
         };
         let cut = melee.cut();
         let stop = solid.stop(melee.since_cut, lands(cut, self.sword));
-        let weight = stop.touch * (1. - stop.free) * (1. - melee.guard);
-        if weight < 0.001 {
+        let touch = if self.sword {
+            smooth(stop.since / 0.10 + 1.)
+        } else {
+            stop.touch
+        };
+        let weight = touch * (1. - stop.free) * (1. - melee.guard);
+        if weight < 0.001 && (!self.sword || stop.since < 0.) {
             return V::ZERO;
+        }
+        if self.sword && weight >= 0.001 {
+            // The final anatomy pass limits elevated clavicles to 0.12 rad.
+            // Carry this restriction into the contact solve, transferring
+            // the old orientation to the humerus before finding its socket.
+            let collar = body.q[6];
+            let angle = collar.angle_between(Q::IDENTITY);
+            if angle > 0.12 {
+                let fitted = Q::IDENTITY.slerp(collar, 0.12 / angle);
+                body.q[7] = fitted.inverse() * collar * body.q[7];
+                body.q[6] = fitted;
+            }
         }
         // The jab is the left hand's.
         let i = usize::from(!self.sword && cut == 1);
@@ -588,6 +1099,24 @@ impl Rig {
         let arm = parent * body.q[base + 1];
         let fore = arm * body.q[base + 2];
         let hand = fore * body.q[base + 3];
+        if self.sword && weight < 0.001 {
+            let palm = self.knuckle.normalize();
+            let edge = (self.blade - palm * self.blade.dot(palm)).normalize();
+            let wrist = socket + arm * self.upper[0] + fore * self.fore[0];
+            let hilt = wrist + hand * (palm * 0.071 - palm.cross(edge) * 0.034);
+            let tip = hilt + hand * edge * 0.913;
+            let penetration =
+                (-(tip - solid.at).dot(solid.normal)).max(-(hilt - solid.at).dot(solid.normal));
+            if penetration < 0.004
+                && melee
+                    .weapon_grip
+                    .get()
+                    .is_none_or(|p| p.lean.length_squared() < 0.000001)
+            {
+                melee.weapon_grip.set(None);
+                return V::ZERO;
+            }
+        }
         let (long, short) = (self.upper[i].length(), self.fore[i].length());
         let reach = 0.985 * (long + short);
 
@@ -597,6 +1126,7 @@ impl Rig {
         if i == 1 {
             knuckle.x = -knuckle.x;
         }
+        let along = 0.45 + 0.39 * ((solid.at.z - 0.5) / 0.45).clamp(0., 1.);
         let (grip, wrist) = if self.sword {
             let edge = (self.blade - knuckle * self.blade.dot(knuckle)).normalize();
             // Where the hand is when the edge lands: over a cut from below,
@@ -613,7 +1143,6 @@ impl Rig {
             let fist = V::from(fist).lerp(V::from(READY.fist), stop.back);
             // With the tip from afar, and with the strong half close up. There
             // it lies flatter, so that the tip stays out.
-            let along = 0.45 + 0.39 * ((solid.at.z - 0.5) / 0.45).clamp(0., 1.);
             let ahead = ((target.z - 0.32) / along).min(0.1 / (0.913 - along));
             // A blade that hits stone rings.
             let ring = if solid.wood { 0. } else { 0.055 };
@@ -633,6 +1162,29 @@ impl Rig {
         let away = wrist - socket;
         let short_of = (away.length() - reach).clamp(0., 0.5);
         let lean = away.normalize_or(V::Z) * (short_of * weight * (1. - stop.back));
+        if self.sword {
+            let (fitted, lean) = self.sword_contact(
+                melee,
+                solid,
+                &stop,
+                SwordContact {
+                    parent,
+                    socket,
+                    upper: arm,
+                    forearm: fore,
+                    hand,
+                    target,
+                    grip,
+                    along,
+                    weight,
+                },
+            );
+            body.q[7..10].copy_from_slice(&fitted);
+            melee
+                .free_grip
+                .set(Some(parent * fitted[0] * fitted[1] * fitted[2]));
+            return lean;
+        }
         // The elbow stays down and out.
         let out = if i == 0 { -0.7 } else { 0.7 };
         let (a, b) = bend(long, short, wrist - socket - lean, V::new(out, -1., -0.25));

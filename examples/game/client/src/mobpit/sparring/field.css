@@ -1,0 +1,223 @@
+/* The street overlay shares the normal world view and leaves the rest of the
+ * HUD, the camera and pointer handling in their existing layers. */
+.street-fight-ui {
+	--street-ink: #fff5da;
+	--street-gold: #ffdb91;
+	--street-muted: #b9c9c4;
+	--street-danger: #ff9b78;
+	--street-bottom: max(156px, calc(env(safe-area-inset-bottom) + 148px));
+	position: fixed;
+	inset: 0;
+	z-index: 5;
+	pointer-events: none;
+	color: var(--street-ink);
+	font: 550 12px/1.3 system-ui, sans-serif;
+	font-variant-numeric: tabular-nums;
+}
+.street-fight-ui [hidden] { display: none !important; }
+.habitat-play:has(#street-fight-controls:not([hidden])) .habitat-guide { display: none; }
+.habitat-play:has(#street-fight-controls[data-locked="true"]:not([hidden])) .vr-launch kbd,
+.habitat-play:has(#street-fight-target[data-hostile="true"]:not([hidden])) .vr-launch kbd { display: none; }
+/* The left 300px belong to health and companions. Place the
+ * shortcuts alongside them, or above both rows on narrow phones. */
+@media (min-width: 680px) {
+	.habitat-play .street-fight-ui { --street-bottom: max(22px, calc(env(safe-area-inset-bottom) + 14px)); }
+	.habitat-play .street-fight-panel {
+		left: calc(50% + 148px);
+		max-width: calc(100% - 338px);
+	}
+}
+body:has(.field-actions > :not([hidden])) .street-fight-ui {
+	--street-bottom: calc(clamp(74px, 13dvh, 142px) + 48px);
+}
+body:has(.pit-rooms.chart-open, dialog[open], .vr[open], .fp-panel[open]) .street-fight-ui,
+.habitat-hidden .street-fight-ui { visibility: hidden; }
+
+.street-fight-marker {
+	--target-color: var(--street-gold);
+	position: absolute;
+	top: 0;
+	left: 0;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 5px;
+	padding-bottom: 3px;
+	will-change: transform;
+	pointer-events: none;
+}
+.street-fight-marker[data-hostile="true"] { --target-color: var(--street-danger); }
+.street-fight-next span {
+	background: #101b20e0;
+	border-radius: 3px;
+	color: var(--target-color);
+	padding: 2px 6px;
+	font-size: 11px;
+}
+.street-fight-chevron {
+	width: 12px;
+	height: 12px;
+	border-bottom: 3px solid var(--target-color);
+	border-right: 3px solid var(--target-color);
+	transform: translateY(-2px) rotate(45deg);
+	filter: drop-shadow(0 1px 2px #09181e) drop-shadow(0 0 1px #09181e);
+}
+.street-fight-health {
+	width: 54px;
+	height: 4px;
+	box-sizing: content-box;
+	overflow: hidden;
+	background: #101b20f0;
+	border: 1px solid #151e22;
+	border-radius: 2px;
+	box-shadow: 0 1px 3px #07171dcc;
+}
+.street-fight-health i {
+	display: block;
+	width: 100%;
+	height: 100%;
+	transform-origin: left;
+	background: var(--target-color);
+	transition: transform .13s ease-out;
+}
+
+.street-fight-panel {
+	position: absolute;
+	left: 50%;
+	bottom: var(--street-bottom);
+	transform: translateX(-50%);
+	width: max-content;
+	max-width: calc(100% - 24px);
+	display: grid;
+	justify-items: center;
+	gap: 5px;
+	grid-template-columns: minmax(0, 1fr);
+}
+#street-fight-controls, .street-fight-note {
+	box-sizing: border-box;
+	max-width: min(760px, 100%);
+	border: 1px solid #d9c58e55;
+	border-radius: 8px;
+	background: #10272be8;
+	box-shadow: 0 3px 14px #071a2259, inset 0 1px #d6eee60d;
+	text-shadow: 0 1px 2px #031318;
+}
+#street-fight-controls {
+	position: relative;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	flex-wrap: wrap;
+	gap: 3px 7px;
+	padding: 5px 7px;
+}
+.street-fight-note {
+	padding: 7px 12px;
+	text-align: center;
+	color: var(--street-ink);
+}
+.street-fight-context {
+	display: grid;
+	gap: 2px;
+	padding: 3px 5px;
+}
+.street-fight-prompt {
+	font-weight: 700;
+	color: var(--street-gold);
+	white-space: nowrap;
+}
+.street-fight-detail, .street-fight-cycle { color: var(--street-muted); font-size: 10px; white-space: nowrap; }
+.street-fight-keys, .street-fight-focus, .street-fight-directions {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	gap: 3px;
+	flex-wrap: wrap;
+}
+.street-fight-focus { gap: 7px; }
+.street-fight-ui button {
+	pointer-events: auto;
+	color: inherit;
+	font: inherit;
+	text-shadow: inherit;
+	cursor: pointer;
+	background: transparent;
+	border: 1px solid transparent;
+	border-radius: 5px;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	gap: 5px;
+	padding: 4px 6px;
+	min-height: 29px;
+	white-space: nowrap;
+	touch-action: none;
+}
+.street-fight-ui button:hover, .street-fight-ui button:focus-visible {
+	background: #2c4647;
+	border-color: #d9c58e83;
+	color: #fff;
+}
+.street-fight-ui button:focus-visible { outline: 2px solid var(--street-gold); outline-offset: 2px; }
+.street-fight-ui button:active { background: #415e57; }
+.street-fight-ui button kbd {
+	display: inline-flex;
+	justify-content: center;
+	align-items: center;
+	box-sizing: border-box;
+	min-width: 18px;
+	height: 18px;
+	padding: 1px 4px;
+	border-radius: 4px;
+	border: 1px solid #e2cc9b6b;
+	border-bottom-width: 2px;
+	background: #203a3d;
+	color: #ffe5ac;
+	font: 700 10px/1 system-ui, sans-serif;
+	text-shadow: none;
+}
+.street-fight-focus button { border-color: #d9c58e55; }
+.street-fight-focus button[aria-pressed="true"] { color: var(--street-gold); }
+.street-fight-window {
+	position: absolute;
+	bottom: 0;
+	left: 5px;
+	width: calc(100% - 10px);
+	height: 2px;
+	border-radius: 2px;
+	transform-origin: left;
+	background: var(--street-gold);
+}
+#street-fight-controls.urgent { border-color: #ffb37dbb; }
+#street-fight-controls.urgent .street-fight-prompt { color: var(--street-danger); }
+#street-fight-controls.urgent .street-fight-window { background: var(--street-danger); }
+.street-fight-directions { display: none; }
+
+@media (max-width: 740px) {
+	.street-fight-ui { font-size: 11px; }
+	body:has(.field-actions > :not([hidden])) .street-fight-ui { --street-bottom: 164px; }
+	.street-fight-panel { max-width: calc(100% - 20px); }
+	#street-fight-controls { gap: 3px; padding: 4px 5px; }
+	#street-fight-controls:has(.street-fight-context:not([hidden])) {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) auto;
+	}
+	.street-fight-context { grid-column: 1; grid-row: 1; }
+	.street-fight-focus { grid-column: 2; grid-row: 1; justify-content: flex-end; }
+	.street-fight-keys { grid-column: 1/-1; grid-row: 2; }
+	.street-fight-directions { grid-column: 1/-1; grid-row: 3; }
+	.street-fight-cycle { display: none; }
+	.street-fight-ui button { padding-inline: 4px; gap: 4px; }
+}
+@media (pointer: coarse) {
+	.street-fight-ui button { min-height: 36px; padding: 6px 7px; }
+	.street-fight-directions:not([hidden]) { display: flex; }
+	.street-fight-directions button { min-width: 36px; border-color: #d9c58e55; }
+	#street-fight-controls[data-device="keys"] :is(.street-fight-keys, .street-fight-focus) kbd { display: none; }
+	.street-fight-cycle:not([hidden]) { display: inline-flex; }
+}
+@media (max-height: 520px) and (orientation: landscape) {
+	body:has(.field-actions > :not([hidden])) .street-fight-ui { --street-bottom: 124px; }
+	.street-fight-ui button { min-height: 28px; }
+}
+@media (prefers-reduced-motion: reduce) { .street-fight-health i { transition: none; } }

@@ -108,6 +108,22 @@ impl Melee {
         self.guard = GUARD_KEEPALIVE;
     }
 
+    /// Other raiders and hazards test the same facing, cover and slip
+    /// shown in a focused bout. Repeated snapshots of a raised guard
+    /// cannot recharge its spent parry.
+    pub fn paired_defense(&mut self, f: &game_sim::mobpit::sparring::Fighter) {
+        use game_sim::mobpit::sparring::Action;
+        let raised = f.action == Action::Cover;
+        self.parry = if raised && !self.guard_held {
+            f.parry
+        } else {
+            self.parry.min(f.parry)
+        };
+        self.guard_held = raised;
+        self.guard = if raised { GUARD_KEEPALIVE } else { 0 };
+        self.dodge = u8::from(f.action == Action::Slip && f.age < 7);
+    }
+
     pub fn defend(&mut self, face: f32, [dx, dy]: [f32; 2], damage: i32) -> Contact {
         let result = if self.dodge > 0 {
             EVADED
@@ -193,6 +209,23 @@ mod tests {
     use std::{sync::Arc, time::Duration};
 
     const HOLD: u16 = PitInput::AIM | PitInput::BED_ONE;
+
+    #[test]
+    fn a_second_raider_sees_a_directional_guard_and_one_parry() {
+        use game_sim::mobpit::sparring::{Bout, Mode, EVADE, GUARD as COVER};
+        let mut b = Bout::armed(Mode::Practice);
+        let mut melee = Melee::default();
+        b.step([COVER, 0]);
+        melee.paired_defense(&b.players[0]);
+        assert_eq!(melee.defend(0., [-1., 0.], 12).damage, 12);
+        assert!(melee.defend(0., [1., 0.], 12).parried);
+        b.step([COVER, 0]);
+        melee.paired_defense(&b.players[0]);
+        assert!(melee.defend(0., [1., 0.], 12).blocked);
+        b.step([EVADE, 0]);
+        melee.paired_defense(&b.players[0]);
+        assert_eq!(melee.defend(0., [-1., 0.], 12).damage, 0);
+    }
 
     #[test]
     fn parry_needs_a_fresh_press_and_guard_needs_fresh_commands() {

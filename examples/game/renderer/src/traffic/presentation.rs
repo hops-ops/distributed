@@ -127,8 +127,60 @@ pub fn street_clearance<'a>(
     limit
 }
 
+/// Fraction to dither from a foreground walker in third person. Intersect
+/// a vertical body with each sight line at chest height. A margin around
+/// the shoulders keeps the transition gradual when either person moves.
+pub(crate) fn bystander_cutaway(
+    [x, y, z]: [f64; 3],
+    subjects: impl IntoIterator<Item = [f64; 3]>,
+    [px, py, pz]: [f64; 3],
+) -> f32 {
+    use crate::locomotion::smooth;
+    let mut fade = 0.0_f64;
+    for [a, b, c] in subjects {
+        let (dx, dz) = (a - x, c - z);
+        let len = dx.hypot(dz);
+        if len < 0.6 {
+            continue;
+        }
+        let range = ((px - x) * dx + (pz - z) * dz) / len;
+        if range <= 0. || range >= len {
+            continue;
+        }
+        let line = y + (b + 1.03 - y) * range / len;
+        let side = ((px - x) * dz - (pz - z) * dx).abs() / len;
+        let across = smooth((0.78 - side) / 0.46);
+        let below = smooth((py + 2.15 - line) / 0.48) * smooth((line - py + 0.1) / 0.42);
+        let closer = smooth((len - range) / 0.65);
+        fade = fade.max(across * below * closer);
+    }
+    (fade * 0.9) as f32
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_people_crossing_a_fighters_sight_line_fade() {
+        let test = |p| super::bystander_cutaway([0., 2., 0.], [[0., 0., 4.], [2., 0., 5.]], p);
+        for p in [[0., 0., 2.], [1.2, 0., 3.]] {
+            assert!(test(p) > 0.86);
+        }
+        for p in [[-1., 0., 2.], [0., 0., 4.5], [1., 3., 2.5], [0., 0., -1.]] {
+            assert_eq!(test(p), 0.);
+        }
+        assert!((0.05..0.85).contains(&test([-0.57, 0., 2.])));
+    }
+    #[test]
+    fn releasing_a_target_keeps_the_player_visible() {
+        let eye = [0., 2., 0.];
+        let (player, opponent) = ([0., 0., 4.], [2., 0., 5.]);
+        let walker = [0., 0., 2.];
+        let watching = super::bystander_cutaway(eye, [player, opponent], walker);
+        assert!(watching > 0.86);
+        assert_eq!(watching, super::bystander_cutaway(eye, [player], walker));
+        assert_eq!(super::bystander_cutaway(eye, [player], [1.2, 0., 3.]), 0.);
+    }
+
     use super::*;
     #[test]
     fn door_camera_avoids_walls_but_can_see_above_and_past_them() {

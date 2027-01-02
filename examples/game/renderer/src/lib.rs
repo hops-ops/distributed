@@ -31,6 +31,10 @@ mod companion_clock;
 mod greeting;
 #[cfg(test)]
 mod rig_fixture;
+#[cfg(any(target_arch = "wasm32", test))]
+mod shirt_fit;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod skin_quality;
 
 #[cfg(any(target_arch = "wasm32", test))]
 mod charm;
@@ -166,6 +170,8 @@ mod tumble;
 #[cfg(any(target_arch = "wasm32", test))]
 mod actors;
 #[cfg(any(target_arch = "wasm32", test))]
+mod anatomy;
+#[cfg(any(target_arch = "wasm32", test))]
 mod architecture;
 #[cfg(any(target_arch = "wasm32", test))]
 mod carve;
@@ -200,6 +206,7 @@ mod locomotion;
 mod melee;
 #[cfg(any(target_arch = "wasm32", test))]
 mod motion_bank;
+
 #[cfg(any(target_arch = "wasm32", test))]
 mod performance;
 #[cfg(any(target_arch = "wasm32", test))]
@@ -217,6 +224,8 @@ mod secondary;
 mod sidewalk;
 #[cfg(any(target_arch = "wasm32", test))]
 mod sky_model;
+#[cfg(any(target_arch = "wasm32", test))]
+mod sparring;
 #[cfg(any(target_arch = "wasm32", test))]
 mod speech;
 #[cfg(any(target_arch = "wasm32", test))]

@@ -634,9 +634,12 @@ test('Play frames the same walker across displays and lights cotton in street sh
 			for (const width of [640, 480, 840]) {
 				canvas.style.width = width + 'px';
 				await frame(0);
-				const [footX, feet] = r.project(rx * roomSize + x, 0, ry * roomSize + y);
-				const [, head] = r.project(rx * roomSize + x, 1.8, ry * roomSize + y);
-				views.push({ width, span: (feet - head) / canvas.clientHeight, offset: width / 2 - footX });
+				// In the close orbit the feet are below the crop. Project visible
+				// landmarks so a missing point cannot masquerade as a short walker.
+				const at = height => r.project(rx * roomSize + x, height, ry * roomSize + y);
+				const [, head] = at(1.8), [shoulder] = at(1.41), [, waist] = at(1);
+				views.push({ width, head: head / canvas.clientHeight, waist: waist / canvas.clientHeight,
+					offset: width / 2 - shoulder, feetVisible: at(0).length > 0 });
 			}
 			return { shade, sun, views, fallback: r.filmStats()[14] };
 		} finally {
@@ -650,9 +653,11 @@ test('Play frames the same walker across displays and lights cotton in street sh
 	assert.ok(readings.shade.median > 95 && readings.shade.median < 195, 'cotton retains detail in open shade');
 	assert.ok(readings.sun.median > readings.shade.median + 12, 'the hemisphere cannot wash out the sun');
 	assert.ok(readings.sun.range > 16, 'the sun resolves the drape across the back');
-	for (const { width, span, offset } of readings.views) {
-		assert.ok(Math.abs(span - .596) < .004, `walker height at ${width}px`);
-		assert.ok(Math.abs(offset - 41) < 2, `shoulder shift at ${width}px`);
+	for (const { width, head, waist, offset, feetVisible } of readings.views) {
+		assert.ok(Math.abs(head - .297) < .004, `head position at ${width}px`);
+		assert.ok(Math.abs(waist - .702) < .004, `waist position at ${width}px`);
+		assert.ok(Math.abs(offset - 64.4) < 2, `shoulder shift at ${width}px`);
+		assert.equal(feetVisible, false, `close shoulder crop at ${width}px`);
 	}
 });
 

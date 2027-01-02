@@ -309,7 +309,7 @@ export function createHud(actions: Controls, signal: AbortSignal) {
 			<span>Jump</span><kbd>Space</kbd><kbd>A</kbd><span>Hold breath</span><kbd>Shift</kbd><kbd>${padLabel('LS click', device)}</kbd>
 			<span>Inspect</span><kbd>T</kbd><kbd>↓</kbd><span>Brace</span><kbd>M</kbd><kbd>${padLabel('LT + RS click', device)}</kbd>
 			<span>Loadout</span><kbd>L</kbd><kbd>${padLabel('View', device)}</kbd><span>Duel / refill</span><kbd>J</kbd><kbd>↓</kbd>
-			<span>Warden practice</span><kbd>Shift + J</kbd><kbd>${padLabel('LB + ↓', device)}</kbd></div>
+			<span>Warden practice</span><kbd>Shift + J</kbd><kbd>${padLabel('RB + ↓', device)}</kbd></div>
 			<button type="button" data-act="tutorial">Practice the controls</button>
 			${(['both', 'mouse', 'stick', 'view', 'reticle'] as const)
 				.map(

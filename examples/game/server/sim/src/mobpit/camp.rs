@@ -775,6 +775,7 @@ mod tests {
             assert_eq!(explores.order(), Some(order));
             assert!(sent.fitting().is_none() && sent.companion().is_none() && !sent.ready());
             assert!(sent.firearm().is_none() && sent.sowing().is_none() && !sent.guard());
+            assert!(!sent.fight_frame() && sent.fight().is_none() && !sent.sprint());
             assert_eq!(sent.controls(), PitInput::default());
         }
     }

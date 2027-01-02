@@ -713,13 +713,11 @@ pub fn observe_pools(ctx: PitRoomContext, bytes: &[u8]) -> bool {
     let Some(pools) = Pools::unpack(bytes) else {
         return false;
     };
-    for cache in [&PREDICTED_ROOM, &AIMED_ROOM] {
-        cache.with_borrow_mut(|slot| {
-            if let Some(room) = slot.as_mut().filter(|r| r.context == ctx) {
-                room.dry.set_pools(pools.clone());
-            }
-        });
-    }
+    update_client_rooms(|room| {
+        if room.context == ctx {
+            room.dry.set_pools(pools.clone());
+        }
+    });
     KNOWN.with_borrow_mut(|rooms| {
         if let Some(r) = rooms.iter_mut().find(|r| r.ctx == ctx) {
             if let Some((_, dry)) = r.display.get_mut() {
@@ -747,13 +745,11 @@ pub fn tell_earth(report: &EarthReport) -> bool {
 
 /// Share the renderer's decoded cut with the predictor in the same module.
 pub fn observe(ctx: PitRoomContext, cuts: Excavation) {
-    for cache in [&PREDICTED_ROOM, &AIMED_ROOM] {
-        cache.with_borrow_mut(|slot| {
-            if let Some(room) = slot.as_mut().filter(|r| r.context == ctx) {
-                room.set_cuts(cuts.clone());
-            }
-        });
-    }
+    update_client_rooms(|room| {
+        if room.context == ctx {
+            room.set_cuts(cuts.clone());
+        }
+    });
     KNOWN.with_borrow_mut(|rooms| {
         let old = rooms
             .iter()
@@ -957,6 +953,9 @@ mod tests {
             cuts: room.cuts().pack(),
             ..Default::default()
         };
+        // Receive the cut while predicting in another room, then come back.
+        let next = PitRoomContext { x: 1, ..ORIGIN };
+        let _ = pit_step(&state, &input, &next, 0.);
         assert!(tell_earth(&report));
         assert!(tell_earth(&report));
         let bottom = room.terrain().surface(7., 0.).unwrap().0;

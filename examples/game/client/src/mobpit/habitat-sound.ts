@@ -12,7 +12,8 @@ export const CUE = {
     shot: 1, dry: 2, equip: 3, reload: 4, magout: 5, magin: 6, shell: 7, rack: 8,
     vent: 9, cooled: 10, empty: 11, bash: 12, impact: 13, step: 14, land: 15, slide: 16,
     pin: 17, throw: 18, clink: 19, blast: 20, hiss: 21, ricochet: 22, whiz: 23, bashHit: 24,
-    hit: 25, head: 26, down: 27, heart: 28, hurt: 29, fell: 30, call: 31, plate: 32, shoulder: 33, breath: 34
+    hit: 25, head: 26, down: 27, heart: 28, hurt: 29, fell: 30, call: 31, plate: 32, shoulder: 33, breath: 34,
+    fightFace: 35, fightBody: 36, fightBlock: 37, fightCloth: 38, fightFloor: 39, fightEffort: 40, fightHurt: 41
 } as const;
 export type SoundCue = keyof typeof CUE;
 export type Placement = { kind?: number; level?: number; pan?: number; metres?: number; enclosure?: number; blocked?: boolean; rear?: number };

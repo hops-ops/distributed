@@ -1,5 +1,5 @@
 import { activeGamepad, StickRun } from '../../shared/input.ts';
-import { BINDINGS, type Device } from './bindings.ts';
+import { BINDINGS, GRENADE_BUTTON, WHEEL_BUTTON, type Device } from './bindings.ts';
 import { type ArmsOptions } from './arms-settings.ts';
 import type { PanelFrame } from './panel-pad.ts';
 import { ORDER, wrap } from './command.ts';
@@ -17,7 +17,8 @@ type Options = {
 	paused(): boolean;
 	/** The weapon wheel is open. */
 	choosing(): boolean;
-	rideNearby(): boolean;
+	/** Empty hands reserve Y for a nearby ride or street defense. */
+	interactOnY(): boolean;
 	modal(): boolean;
 	current(): GunId | undefined;
 	primary(): GunId;
@@ -42,8 +43,8 @@ const codes = new Set([
 	'Backspace',
 	'Space'
 ]);
-/** What the wheel and the change of weapon use of a pad: RB, RT, Y and the D-pad. */
-const CHOICE = [3, 5, 7, 12, 13, 14, 15].reduce((bits, i) => bits | (1 << i), 0);
+/** Both bumpers, RT, Y and the D-pad are owned by the open wheel. */
+const CHOICE = [3, WHEEL_BUTTON, GRENADE_BUTTON, 7, 12, 13, 14, 15].reduce((bits, i) => bits | (1 << i), 0);
 const textField = (el: EventTarget | null) =>
 	el instanceof Element && !!el.closest('input,textarea,select,[contenteditable=true]');
 
@@ -77,6 +78,13 @@ export function controls(o: Options) {
 		plan = { yaw: 0, pitch: 0 };
 		before = 0;
 		padThrow = -Infinity;
+	};
+	const clearWheelPad = () => {
+		padThrow = -Infinity;
+		for (const code of ['PadMouse0', 'PadB', 'PadKeyK', 'PadKeyT', 'PadKeyQ', 'PadKeyE']) {
+			keys.delete(code);
+			taps.delete(code);
+		}
 	};
 	const take = (code: string, down: boolean) => {
 		if (down) {
@@ -259,7 +267,10 @@ export function controls(o: Options) {
 			}
 			const raw = pad.buttons.reduce((n, b, i) => (b.pressed || b.value > 0.48 ? n | (1 << i) : n), 0);
 			// What was pressed for the wheel has to come up before it does anything else.
-			if (o.choosing()) suppressed |= raw & CHOICE;
+			if (o.choosing()) {
+				suppressed |= raw & CHOICE;
+				clearWheelPad();
+			}
 			suppressed &= raw;
 			const bits = raw & ~suppressed;
 			const edge = bits & ~lastPad;
@@ -271,8 +282,8 @@ export function controls(o: Options) {
 			if (edge || Math.hypot(x, y) > 0.18)
 				device = /DualShock|DualSense|PlayStation|054c/i.test(pad.id) ? 'playstation' : 'xbox';
 			if (edge) o.gesture();
-			// Y boards when standing next to a ride with empty hands.
-			if (!o.modal() && pressed(3) && (o.current() || !o.rideNearby())) cycle(1);
+			// With empty hands Y can board a ride or reverse a street attack.
+			if (!o.modal() && pressed(3) && (o.current() || !o.interactOnY())) cycle(1);
 			if (!o.current()) return;
 			if (o.modal() || pressed(8) || pressed(9)) {
 				if (pressed(8) || pressed(9)) o.panel(pressed(8) ? 'bench' : 'controls');
@@ -291,16 +302,16 @@ export function controls(o: Options) {
 			const sighted = down(6) || a.ads > 0.5;
 			if (!sighted && (pressed(14) || pressed(15))) cycle(pressed(14) ? -1 : 1);
 			const now = performance.now();
-			if (pressed(4)) padThrow = now;
+			if (pressed(GRENADE_BUTTON)) padThrow = now;
 			if (pressed(13)) {
-				if (o.training('KeyJ', down(4), true)) padThrow = -Infinity;
-				else taps.add('KeyT');
+				if (o.training('KeyJ', down(GRENADE_BUTTON), true)) padThrow = -Infinity;
+				else taps.add('PadKeyT');
 			}
-			if (!down(4) && Number.isFinite(padThrow)) {
-				if (now - padThrow < 175) taps.add('KeyK');
+			if (!down(GRENADE_BUTTON) && Number.isFinite(padThrow)) {
+				if (now - padThrow < 175) taps.add('PadKeyK');
 				padThrow = -Infinity;
 			}
-			take('PadB', down(4) && Number.isFinite(padThrow) && now - padThrow >= 175);
+			take('PadB', down(GRENADE_BUTTON) && Number.isFinite(padThrow) && now - padThrow >= 175);
 			for (const [i, name] of [
 				[0, 'Space'],
 				[1, 'KeyC'],
@@ -347,7 +358,11 @@ export function controls(o: Options) {
 		},
 		sample() {
 			// The wheel takes the finger off the button, as it does off the trigger.
-			if (o.choosing()) for (const pressed of [keys, taps]) pressed.delete('Mouse0');
+			if (o.choosing()) {
+				clearWheelPad();
+				keys.delete('Mouse0');
+				taps.delete('Mouse0');
+			}
 			const held = (code: string) => keys.has(code) || keys.has('Pad' + code);
 			const tap = (code: string) => taps.has(code) || taps.has('Pad' + code);
 			const press = (code: string) => held(code) || tap(code);

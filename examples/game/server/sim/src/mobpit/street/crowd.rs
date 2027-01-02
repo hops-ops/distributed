@@ -14,6 +14,7 @@ pub struct Traffic {
     axis: [f32; 2],
     size: [f32; 2],
     motion: [f32; 2],
+    stopped_taxi: bool,
 }
 
 impl Traffic {
@@ -24,6 +25,7 @@ impl Traffic {
             axis: v.drive.axis(),
             size: [shape.half + 0.32, shape.width + 0.32],
             motion: [vx, vy],
+            stopped_taxi: v.taxi.is_some() && vx == 0. && vy == 0.,
         }
     }
 
@@ -101,11 +103,48 @@ pub fn passenger(seed: u32, handle: u16) -> Person {
     Person::new(key, u32::from(handle))
 }
 
+// Bits for the four corners a route visits. The two pavements run
+// along opposite axes. Each crosswalk meets two corners.
+const CORNERS: [u8; super::incident::RESIDENTS as usize] =
+    [1, 2, 4, 8, 1, 4, 2, 8, 1 | 4, 2 | 8, 1 | 2, 4 | 8];
+
+// Keep the main layer distinguishable when a turn changes targets.
+// Index jacket swatches by their closest shirt colour in the Vesper
+// palette. The brown jacket takes the spare navy slot.
+const COAT_TONES: [usize; 8] = [6, 5, 2, 3, 4, 7, 0, 1];
+
 pub fn population(ctx: &PitRoomContext) -> Vec<Person> {
     let district = grid::mix(ctx.seed, 0xcc53, ctx.x, ctx.y);
-    let count = 10 + district % 3;
-    (0..count)
-        .map(|slot| Person::new(grid::hash32(district ^ slot), slot))
+    let mut worn = [0u8; 8];
+    CORNERS
+        .iter()
+        .enumerate()
+        .map(|(slot, &corners)| {
+            let mut p = Person::new(grid::hash32(district ^ slot as u32), slot as u32);
+            let coat = Kit(p.gear).has(COAT);
+            let (word, field) = if coat {
+                (&mut p.gear, SHELL)
+            } else {
+                (&mut p.look, DYE)
+            };
+            // A crossing meets at most four pavement walkers and
+            // three earlier crossings. There is always a free tone.
+            let preferred = field.read(*word);
+            for i in 0..8 {
+                let tint = (preferred + i) % 8;
+                let tone = if coat {
+                    COAT_TONES[tint as usize]
+                } else {
+                    tint as usize
+                };
+                if worn[tone] & corners == 0 {
+                    worn[tone] |= corners;
+                    *word = field.set(*word, tint);
+                    break;
+                }
+            }
+            p
+        })
         .collect()
 }
 
@@ -233,6 +272,16 @@ impl Person {
         }
         if traffic.iter().any(|v| v.blocks(w, 0., ahead)) {
             1.55
+        } else if self.slot >= 8
+            && !verge
+            && traffic
+                .iter()
+                .any(|v| v.stopped_taxi && v.blocks(w, recover, 1.))
+            && !traffic.iter().any(|v| v.blocks(w, -0.85, 0.4))
+        {
+            // Step back from a cab that has stopped for us part-way
+            // through its turn, but only with a clear path behind us.
+            -0.85
         } else {
             0.
         }
@@ -342,6 +391,38 @@ mod tests {
     }
 
     #[test]
+    fn each_corner_has_four_distinct_targets_without_changing_their_paths() {
+        for seed in [crate::mobpit::DEFAULT_SEED, 0, 1, 7, 31, 83] {
+            let ctx = PitRoomContext {
+                seed,
+                x: 20,
+                y: -60,
+            };
+            let district = grid::mix(seed, 0xcc53, ctx.x, ctx.y);
+            let people = population(&ctx);
+            for routes in [[0, 4, 8, 10], [1, 6, 9, 10], [2, 5, 8, 11], [3, 7, 9, 11]] {
+                let mut tones = std::collections::HashSet::new();
+                for i in routes {
+                    let p = people[i];
+                    let mut original = Person::new(grid::hash32(district ^ p.slot), p.slot);
+                    let tone = if Kit(p.gear).has(COAT) {
+                        original.gear = SHELL.set(original.gear, SHELL.read(p.gear));
+                        COAT_TONES[SHELL.read(p.gear) as usize]
+                    } else {
+                        original.look = DYE.set(original.look, DYE.read(p.look));
+                        DYE.read(p.look) as usize
+                    };
+                    assert_eq!(p, original);
+                    assert!(
+                        tones.insert(tone),
+                        "two targets share a colour at {routes:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn the_same_block_has_the_same_unarmed_neighbours_on_both_browsers() {
         let ctx = PitRoomContext {
             seed: crate::mobpit::DEFAULT_SEED,
@@ -350,7 +431,7 @@ mod tests {
         };
         let people = population(&ctx);
         assert_eq!(people, population(&ctx));
-        assert!(people.len() >= 10);
+        assert_eq!(people.len(), 12);
         let mut outfits = std::collections::HashSet::new();
         for p in people {
             assert!(allowed(p.look, p.gear, 0));

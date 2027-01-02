@@ -139,12 +139,17 @@ test('a car crosses a live boundary and a second driver takes the parked car', {
 		// All selected residents are within 26 m, well inside the avatar
 		// detail range even from this offset camera. Check every frame across
 		// the origin change, including the first few metres in the new block.
-		await page.waitForFunction(room => {
+		const origin = await page.evaluate(() => window.mobpit.pit.streetSeconds() * 1000 - performance.now());
+		await page.waitForFunction(({ room, origin }) => {
 			const { pit, renderer } = window.mobpit;
+			// The two connections have different monotonic clocks. The
+			// pedestrian should keep walking while the new Hello is in flight.
+			const drift = pit.streetSeconds() * 1000 - performance.now() - origin;
+			if (Math.abs(drift) > 250) throw Error(`Street clock jumped by ${drift} ms at the boundary`);
 			const [, , people, , , , dressed] = renderer.streetStats();
 			if (dressed !== people) throw Error(`Lost resident rigs during a handoff (${dressed}/${people})`);
 			return pit.room() === room && pit.me()?.fields.y > -17;
-		}, north);
+		}, { room: north, origin });
 		const parked = await stopAndPark(page);
 		assert.ok(Math.abs(parked.x - 2.06) < 0.05 && parked.y < 0 && parked.y > -18);
 		assert.equal(await page.evaluate(() => window.mobpit.client.predictor.active), true);
@@ -285,6 +290,7 @@ test('a utility pole falls on contact, the collision sounds once and the dents s
 function observeRoadMaterials() {
 	const modules = new WeakMap();
 	window.roadShaders = [];
+	window.roadFrames = new Set();
 	const device = GPUDevice.prototype;
 	const compile = device.createShaderModule, build = device.createRenderPipeline, aside = device.createRenderPipelineAsync;
 	device.createShaderModule = function (descriptor) {
@@ -293,7 +299,7 @@ function observeRoadMaterials() {
 		if (match) modules.set(module, match[1]);
 		return module;
 	};
-	const translated = descriptor => {
+	const translated = (descriptor, frame) => {
 		// Droplet deformation only appears in the vertex module. Dust
 		// shares the forest lighting helper in its fragment module.
 		let material = modules.get(descriptor.vertex?.module) ?? modules.get(descriptor.fragment?.module);
@@ -303,15 +309,21 @@ function observeRoadMaterials() {
 			if (descriptor.vertex.entryPoint !== 'vs_main_206') return;
 			material += '/' + (descriptor.primitive?.frontFace ?? 'ccw');
 		}
-		if (material) window.roadShaders.push(material);
+		if (material) {
+			window.roadShaders.push(material);
+			window.roadFrames.add(frame);
+		}
 	};
 	device.createRenderPipeline = function (descriptor) {
-		translated(descriptor);
+		translated(descriptor, document.timeline.currentTime);
 		return build.call(this, descriptor);
 	};
 	device.createRenderPipelineAsync = async function (descriptor) {
+		// Count the frame that requested a translation, even if the browser
+		// resolves several unrelated promises together later.
+		const frame = document.timeline.currentTime;
 		const pipeline = await aside.call(this, descriptor);
-		translated(descriptor);
+		translated(descriptor, frame);
 		return pipeline;
 	};
 }
@@ -324,6 +336,8 @@ test('the market car drives over the city limit, locks its wheels, parks on the 
 		await board(page, 121, 'Car');
 		await page.waitForFunction(() => window.mobpit.feel().complete);
 		const prepared = await page.evaluate(() => window.roadShaders);
+		const frames = await page.evaluate(() => window.roadFrames.size);
+		assert.ok(frames >= 5, `road materials requested in only ${frames} frames as play began`);
 		assert.deepEqual([...new Set(prepared)].sort(),
 			['fall_hash', 'frond', 'plant_flex', 'puff_age', 'sea_runup', 'splash_up', 'sunbeam', 'surf_hash', 'tyre_slot',
 				'vesper_fibers/ccw', 'vesper_fibers/cw']);

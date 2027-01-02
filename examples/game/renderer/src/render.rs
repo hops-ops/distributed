@@ -57,6 +57,7 @@ mod drifts;
 mod environment;
 mod excavation;
 mod fauna;
+mod fight;
 mod finishes;
 mod fire;
 mod firearms;
@@ -74,6 +75,7 @@ mod look;
 mod particles;
 mod portrait;
 mod quadruped;
+mod sparring;
 use portrait::Portrait;
 mod companion_cues;
 mod companion_models;
@@ -369,6 +371,112 @@ impl PitRenderer {
     /// sees one response per gesture.
     pub fn dispose(&mut self) {
         self.listeners.take();
+    }
+
+    /// Target candidates are the actual nearby rendered walkers. Each row
+    /// contains block, route slot, feet, velocity and unobstructed sight.
+    #[wasm_bindgen(js_name = streetPeople)]
+    pub fn street_people(&self, seconds: f64) -> Vec<f32> {
+        let mut inner = self.inner.borrow_mut();
+        inner.street.seconds = seconds;
+        inner.street.targets.clone()
+    }
+
+    /// Use the last displayed skeleton with the camera that drew it. A
+    /// fixed offset from the replicated feet floats over a fallen person.
+    #[wasm_bindgen(js_name = streetMarker)]
+    pub fn street_marker(&self, x: i32, y: i32, slot: u16) -> Vec<f64> {
+        let inner = self.inner.borrow();
+        let Some(view) = &inner.presented else {
+            return Vec::new();
+        };
+        let Some(index) = slot.checked_sub(1) else {
+            return Vec::new();
+        };
+        let key = format!("street/{x}/{y}/{index}");
+        let Some(mut ndc) = inner
+            .bodies
+            .get(&key)
+            .and_then(|body| body.avatar.as_ref())
+            .and_then(|avatar| avatar.marker(inner.gpu.scene()).ok())
+            .and_then(|point| project_point(&view.projection, point))
+        else {
+            return Vec::new();
+        };
+        let (width, height) = inner.gpu.css_size();
+        // When the player kneels over the target the marker can land
+        // across their face. Lift it just clear of the nearer head and
+        // ease the adjustment out as their silhouettes separate.
+        if !inner.first_person {
+            if let Some(head) = inner
+                .bodies
+                .get("controlled")
+                .and_then(|body| body.avatar.as_ref())
+                .and_then(|a| a.focus(inner.gpu.scene()).ok())
+            {
+                let project = |p| project_point(&view.projection, p);
+                if let (Some(center), Some(top)) =
+                    (project(head), project(head + Vector3::Y * 0.31))
+                {
+                    let dx = (ndc.x - center.x).abs() * 0.5 * width;
+                    let dy = (ndc.y - center.y).abs() * 0.5 * height;
+                    let pad = ((top.y - center.y).abs() * 0.5 * height).max(12.);
+                    let overlap = crate::locomotion::smooth((27. + 1.5 * pad - dx) / (0.8 * pad))
+                        * crate::locomotion::smooth(3.5 - dy / pad);
+                    ndc.y += overlap * (top.y - ndc.y).max(0.);
+                }
+            }
+        }
+        vec![(ndc.x + 1.) * 0.5 * width, (1. - ndc.y) * 0.5 * height]
+    }
+
+    /// Voice profile then face, chest, hips and both hands in the game's
+    /// world axes (x, y, height). Queries follow sync, after both rigs move.
+    #[wasm_bindgen(js_name = fightSoundSources)]
+    pub fn fight_sound_sources(&self, key: &str) -> Vec<f64> {
+        let inner = self.inner.borrow();
+        let Some(body) = inner.bodies.get(key) else {
+            return Vec::new();
+        };
+        let Some(points) = body
+            .avatar
+            .as_ref()
+            .and_then(|a| a.sound_sources(inner.gpu.scene()).ok())
+        else {
+            return Vec::new();
+        };
+        let origin = inner.world(0., 0., 0.);
+        let mut sources = Vec::with_capacity(16);
+        sources.push(body.appearance.and_then(|a| a.model).unwrap_or(0) as f64);
+        for point in points {
+            let p = point - origin;
+            sources.extend([p.x, -p.z, p.y]);
+        }
+        sources
+    }
+
+    /// The motion bank is installed on entering a populated street.
+    #[wasm_bindgen(js_name = setFightMotions)]
+    pub fn set_fight_motions(&self, bytes: Vec<u8>) -> Result<(), JsValue> {
+        self.with(|inner| inner.fights.install(bytes))
+    }
+
+    /// Both actors use this checkpoint. The client can read the resolved
+    /// timing windows but cannot decide when contact scores.
+    #[wasm_bindgen(js_name = fightFrame)]
+    pub fn fight_frame(&self, key: &str, bytes: &[u8]) -> Result<String, JsValue> {
+        self.inner
+            .borrow_mut()
+            .fights
+            .observe(key, bytes)
+            .map_err(|e| JsValue::from_str(&e))
+    }
+
+    /// The tick in the pose on screen. Between room updates it can move
+    /// through a committed wind-up but never predict an unconfirmed impact.
+    #[wasm_bindgen(js_name = fightSoundTick)]
+    pub fn fight_sound_tick(&self, key: &str) -> Option<f64> {
+        self.inner.borrow().fights.presented(key)
     }
 
     /// Install the shared player models atomically. Existing bodies pick
@@ -841,7 +949,7 @@ impl PitRenderer {
             if inner.focus.is_some_and(|(_, x, y)| x == o.rx && y == o.ry) {
                 inner.clock.observe(o.epoch);
             }
-            let now = inner.clock.seconds;
+            let now = inner.street.time(inner.clock.seconds);
             let Inner {
                 gpu,
                 rooms,
@@ -1161,6 +1269,15 @@ impl PitRenderer {
         inner
             .prepare_companions()
             .map_err(|e| JsValue::from_str(&e))
+    }
+
+    /// Optional materials still waiting for a frame in which to be prepared.
+    pub fn warming(&self) -> bool {
+        self.inner
+            .borrow()
+            .environment
+            .as_ref()
+            .is_some_and(|env| env.probes.pending())
     }
 
     #[wasm_bindgen(js_name = setReducedMotion)]
@@ -2705,10 +2822,13 @@ struct Body {
     appearance: Option<Appearance>,
     seen: bool,
     hp_shown: f64,
+    cutaway: f32,
     motion: crate::pose::Motion,
     lod_level: Option<usize>,
     /// A guardian that fell apart: its stones are in its room now.
     fell: bool,
+    /// A confirmed arena knockout has already animated this raider's fall.
+    down_in_fight: bool,
     slam: Option<SlamArea>,
     raider: crate::raider::Raider,
 }
@@ -2807,6 +2927,7 @@ struct Inner {
     terrain_cache: TerrainCache,
     room_meshes: MeshCache,
     bodies: HashMap<String, Body>,
+    fights: fight::Fights,
     avatars: Option<Rc<avatar::Models>>,
     /// Whether nobody was seen yet with these models.
     avatars_due: bool,
@@ -3074,6 +3195,7 @@ impl Inner {
             terrain_cache: TerrainCache::default(),
             room_meshes: MeshCache::new(48 * 1024 * 1024),
             bodies: HashMap::new(),
+            fights: fight::Fights::default(),
             avatars: None,
             avatars_due: false,
             focus: None,
@@ -3187,6 +3309,14 @@ impl Inner {
                 self.sync_effects("[]")?;
             } else {
                 self.rebase_lights(offset)?;
+            }
+            // A fallen fighter keeps its final mount until corpse expiry.
+            for body in self.bodies.values().filter(|b| b.down_in_fight) {
+                self.gpu
+                    .scene_mut()
+                    .get_mut(body.root)
+                    .map_err(|err| err.to_string())?
+                    .position += offset;
             }
             // Actor sync selects rigs from the previous eye before this
             // frame places the camera. Rebase that eye along with the
@@ -3960,8 +4090,20 @@ impl Inner {
             if matches!(entity.kind, ActorKind::Other | ActorKind::Aircraft) {
                 continue;
             }
+            if let Some(binding) = &entity.fight {
+                self.fights.bind(binding, &entity);
+            }
             self.upsert(entity, elapsed_ms)?;
         }
+        self.fights.draw(
+            &mut self.gpu,
+            &mut self.bodies,
+            self.environment
+                .as_mut()
+                .map(|env| (self.street.people.as_slice(), &mut env.contacts)),
+            elapsed_ms,
+            self.clock.reduced,
+        )?;
         for (_, body) in self.bodies.extract_if(|_, body| !body.seen) {
             self.gpu
                 .scene_mut()
@@ -4227,8 +4369,10 @@ impl Inner {
                     seen: true,
                     motion: crate::pose::Motion::new(&entity.k, entity.hp as f32),
                     hp_shown: entity.hp / 100.0,
+                    cutaway: 0.,
                     lod_level: (creature && (detailed || entity.tier >= 3)).then_some(0),
                     fell: false,
+                    down_in_fight: false,
                     slam: None,
                     raider: crate::raider::Raider::default(),
                     strike: crate::strike::Strike::default(),
@@ -4266,6 +4410,12 @@ impl Inner {
             .ok_or_else(|| format!("missing body {}", entity.k))?;
         let driving = game_sim::mobpit::street::Drive(entity.drive).kind();
         body.seen = true;
+        // A downed pedestrian can outlast the contact animation. Keep the
+        // settled pose until recovery instead of playing a second fall.
+        if body.down_in_fight && entity.dead {
+            return Ok(());
+        }
+        body.down_in_fight = false;
         if mob && person {
             let shown = body.raider.drive(
                 crate::raider::Seen {
@@ -4446,7 +4596,10 @@ impl Inner {
                 pose[3][3] = if creature {
                     -2. * mob_radius(entity.tier) as f32
                 } else {
-                    -1.
+                    // Release a foreground silhouette over several frames
+                    // when the lock changes or the camera turns quickly.
+                    body.cutaway = entity.cutaway.max(body.cutaway - dt_ms as f32 * 0.006);
+                    -1. - body.cutaway
                 };
             }
             if detailed && creature {
@@ -4694,10 +4847,28 @@ impl Inner {
                     (offset.abs() < 0.26).then_some(offset)
                 },
             )?;
+            if let Some(bank) = self
+                .fights
+                .bank()
+                .filter(|_| entity.stumble > 0 || entity.knockdown > 0)
+            {
+                avatar.street_fall(self.gpu.scene_mut(), bank, &entity, self.clock.reduced)?;
+            }
             if let Some(env) = &mut self.environment {
-                let identity = crate::traffic::ground::identity(&entity.k);
-                let slot = self.street.people.iter().position(|&key| key == identity);
-                let landed = if posed_tracks { avatar.landed() } else { None };
+                // The paired director places both rigs after the second
+                // actor arrives. Its feet will replace the capsule then.
+                let paired = entity.fight.is_some() && !entity.street_free;
+                let slot = if paired {
+                    None
+                } else {
+                    let identity = crate::traffic::ground::identity(&entity.k);
+                    self.street.people.iter().position(|&key| key == identity)
+                };
+                let landed = if posed_tracks && !paired {
+                    avatar.landed()
+                } else {
+                    None
+                };
                 let tilt = entity.tilt.unwrap_or(Quaternion::IDENTITY);
                 let soles = if slot.is_some() || landed.is_some() {
                     Some(
@@ -5031,6 +5202,7 @@ impl Inner {
             }
             // A fallen raider has no health left to show.
             node.visible = !hide
+                && entity.fight.is_none()
                 && (self.training.is_none()
                     || (!entity.dead
                         && target < 0.999
@@ -5947,10 +6119,10 @@ impl Inner {
                         .values()
                         .any(|r| !r.layout.city.is_empty() || !r.parking.0.is_empty()))
             {
-                Some(env.prepare_road(&mut self.gpu, &self.avatar_program)?)
-            } else {
-                None
+                env.prepare_road(&mut self.gpu, &self.avatar_program)?;
             }
+            env.probes.advance(&mut self.gpu)?;
+            None
         } else {
             self.training.as_mut().and_then(|site| site.warmup.take())
         };
@@ -6003,6 +6175,9 @@ impl Inner {
         let probes = [warmup, self.pet_warmup.take(), self.avatar_warmup.take()];
         for group in probes.into_iter().flatten() {
             self.gpu.dispose(group).map_err(|err| err.to_string())?;
+        }
+        if let Some(env) = &mut self.environment {
+            env.probes.retire(&mut self.gpu)?;
         }
         result?;
         self.record_presentation(camera.projection);
@@ -6315,6 +6490,13 @@ impl Inner {
         let step = 1. - (-dt_ms / 700.).exp();
         self.roofed += (f64::from(under) - self.roofed) * step;
         let framed = walking && !gallery;
+        let ground_aim = self.framing.ground_aim(
+            framed && self.speaker.is_none(),
+            self.fights.ground_aim(),
+            self.orbit_pitch + self.orbit_pending.y,
+            dt_ms,
+            self.clock.reduced,
+        );
         let walk_weight = if framed { 1. - self.roofed } else { 0. };
         let target = if let Some(pet) = self.pet_camera {
             pet.target(self.distance / self.full_orbit())
@@ -6450,7 +6632,7 @@ impl Inner {
                 .position = aim + offset;
             self.gpu
                 .scene_mut()
-                .look_at(self.camera, aim)
+                .look_at(self.camera, aim - Vector3::Y * ground_aim)
                 .map_err(|err| err.to_string())?;
         }
         let camera = self
@@ -6711,7 +6893,7 @@ impl Inner {
             && self.street.current.id() == 0
             && self.framing.close_zoom(self.distance)
         {
-            return 1.95;
+            return crate::cinematic_camera::EXPLORATION_MIN_RADIUS;
         }
         radius
     }
@@ -6735,7 +6917,7 @@ impl Inner {
         let wanted = (self.orbit_pending.z - impulse / 0.1)
             .clamp(self.min_orbit() - self.distance, 60.0 - self.distance);
         if self.street.current.id() == 0 {
-            self.framing.manual_zoom(wanted < self.orbit_pending.z);
+            self.framing.manual_zoom(wanted - self.orbit_pending.z);
         }
         self.orbit_pending.z = wanted;
     }
@@ -6991,6 +7173,30 @@ struct Drawn {
     pilot: Option<flight::Ride>,
     k: String,
     kind: ActorKind,
+    /// One-based slot on the active block's ordinary pedestrian route.
+    #[serde(default)]
+    walker: u16,
+    /// A focused character can walk sideways while looking at someone.
+    #[serde(default)]
+    street_facing: bool,
+    /// Local camera subject. It carries no authority over the crowd.
+    #[serde(default)]
+    street_target: u16,
+    #[serde(skip)]
+    cutaway: f32,
+    /// An unarmed fighter keeps their hands up while circling.
+    #[serde(default)]
+    street_ready: bool,
+    /// A pedestrian's windup does not capture the player's movement.
+    #[serde(default)]
+    street_free: bool,
+    /// Tick of a pedestrian catching a fall after a whip.
+    #[serde(default)]
+    stumble: u8,
+    #[serde(default)]
+    knockdown: u8,
+    #[serde(default)]
+    fight: Option<fight::Binding>,
     #[serde(default)]
     avatar: u8,
     #[serde(default)]

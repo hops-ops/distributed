@@ -1,0 +1,48 @@
+{
+  "booca": {
+    "repo": "marcohildebrandmh-ops/booca-all-sports",
+    "revision": "cc7cbb06bbf3ae15de3834ac2d9be50521ec8110",
+    "sha256": {
+      "app/a/daten.json": "41d994a5b2174454543d4a40872a8d88879e993c89d6261dce90089f128acfc8",
+      "app/a/muskel/muskel.glb": "b0a1338e292468cb7c5e70747b3994e83bdb13e62f93b17daa87dcd15ca2d888",
+      "LICENSE-DATA": "9ba9550ad48438d0836ddab3da480b3b69ffa0aac7b7878b5a0039e7ab429411",
+      "NOTICE": "a0382f1c5dda665fbe387eba598d76c2cd7bab88b2a3e91d88544f9aad62e46b",
+      "THIRD_PARTY.md": "8ff5dd00e942c47c548e25fdb290031d6ae6a92c0945a8aab790afa94f870d94",
+      "FLAGGED.md": "2e4bcb17a6df8d0d1dc53836ddff38bdd4129cd353246b5d7c5c85af63e51a5e",
+      "app/a/clips/boxen.bin": "772268161517c1a8579b3c1930e7e8c6ece9da0a2ab69204fb875a246e2e2ebf",
+      "app/a/clips/aufwaertshaken.bin": "e9268857595df1e8b34a937f95765b42f905a0567fe9079f5bb7a8050448dadc",
+      "app/a/clips/bx_deckung.bin": "a7ef59ddd2efbd8023894d9f70cdd811fc35a294501a8a71b70aff764b38c120",
+      "app/a/clips/bx_clinch.bin": "399a8c8c714dae7fda89799a80508bf5d1445afa2c02e321b72c80e5c1d3fcd7",
+      "app/a/clips/bx_clinch_b.bin": "62bcab75c93ff35139b085bb4c3adbf4477427e9d852ea9919b734da353ad0bf",
+      "app/a/clips/mm_knie.bin": "f381d4bd104cec5d3ef88c4e1887cccd670a56168f175002d7348bec0ab95e8d",
+      "app/a/clips/mm_knie_b.bin": "73dbe8cb8b475a78ec2c9658a0d7bdfaa6bf2e244353cc642c91f51508823bfb",
+      "app/a/clips/judo.bin": "2a4cf0dd75404ae43e227beb4e7a14d51e071c7f8b125ac3ed616fffe7f2c103",
+      "app/a/clips/judo_b.bin": "26a9767674f9d59fce64af7cc01201e770de00c9a668ed74a82daefd5eed02e4",
+      "app/a/clips/osoto.bin": "8e70c790eea3654bccfd97a6f88c4f9b1664a15f5b5f84bb9ea00ef00838d075",
+      "app/a/clips/osoto_b.bin": "502bd014af8743dd15c5604477dacaec0897222ba897ff530bcd53ec7d440e7e",
+      "app/a/clips/ri_beinangriff.bin": "d037fd349c6c066ab0e510578ee5aafc09c1fb818cbcc3849b0c712d8d66f703",
+      "app/a/clips/ri_beinangriff_b.bin": "e1b5652e3b408ca1801253d21d37020f80e9742ce4b35a782cadc86532c09387",
+      "app/a/clips/bj_upa.bin": "257254dd69e71609de574a9c4a366c4da05e541285a6fc8fad972b08a072ea80",
+      "app/a/clips/bj_upa_b.bin": "bf8228d121aeec13b54326cead602e4ed23a4047365d9f2e32c28db8dbe03ab1",
+      "app/a/clips/n2w_slam.bin": "fb780b698eef4aa2ac1c3ad6e5bc4665f4f3bcc733621e542493b6f755fefc38",
+      "app/a/clips/n2w_slam_b.bin": "b4abf2230e267756dc7ccf9ec24ff222c674a6050f3157939a09b253dc66e6cc",
+      "app/a/clips/mt_teep.bin": "9eccf978886391ddcbe742fbc8e7ea3a1ae9e589b76f353952c3c255229337f2",
+      "app/a/clips/mt_teep_b.bin": "852dc5d94868883fb48d0e50b56f8325fdcd52ddd76e800264a51e13a29bc316",
+      "app/a/clips/mm_sprawl.bin": "a5bdc9da7bd65cce59001dcdf64090ca34ffc84e0e5956f1d1f22b70fa72b195",
+      "app/a/clips/mm_sprawl_b.bin": "345a86e6f786f315e467475eb9fd18969fef32746db5a89a4dc1122a2b1b3a0f",
+      "app/a/clips/bx_koerper.bin": "f4ede1bffc40581f78755cc74f22b800772a0217f06d2a84d55e60b1209efe04",
+      "app/a/clips/bx_koerper_b.bin": "5575c322641776ed05de3b2462ea1130189c501a73c8719cfda0a653ab490ab8",
+      "app/a/clips/ju_ogoshi.bin": "337fdf8f96fe87a65713157b38b467cd69c9a6eb4dec21cbae739fc5293176cc",
+      "app/a/clips/ju_ogoshi_b.bin": "77bb3d651210da41826d1a6db7843900821f11da810c7e0537fcdacff8ab3ded",
+      "app/a/clips/mm_boden.bin": "52e7b1ed4599b121ae46926a1714f1dac61bccd254acb6609651d4d78702c990",
+      "app/a/clips/mm_boden_b.bin": "0f11f3388a95038b50754b9f103e5d168d05ce1d51588cff925d66bed70764bb"
+    }
+  },
+  "mesh2": {
+    "repo": "Mesh2Motion/mesh2motion-app",
+    "revision": "342da14956893dab0d2a4687588c2ce09f423e01",
+    "sha256": {
+      "static/assets/human/animations/laytoidle.glb": "b6ea557995109f47b0e06ad2aa9c3e57aedbb1b19aef7540ad7e05fe23c03dc6"
+    }
+  }
+}

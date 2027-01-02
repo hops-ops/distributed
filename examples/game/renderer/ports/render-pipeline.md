@@ -102,30 +102,37 @@ screen budget prepares the passes before playback.
 Select **B → Play & sound → Camera** to change the framing. The vertical field of view stays at 0.93 radians
 (53.3°) on foot. A wider viewport reveals more of the street on both
 sides. The table gives the projection of an upright character on level
-ground at the camera's follow point, with a clear view.
+ground at the camera's follow point, with a clear view. Projected heights
+include the part below the screen in the close shoulder view.
 
 | Camera | Boom | Eye height | Downward pitch | Right offset | Height of a 1.8 m character |
 |---|---:|---:|---:|---:|---:|
-| Exploration (default), standing or walking | 2.85 m | 1.79 m | 7.7° | 35 cm | 59.6% |
-| Exploration, sustained run | 3.10 m | 1.83 m | 7.7° | 38 cm | 55.0% |
+| Exploration (default), standing or walking | 1.95 m | 1.67 m | 7.7° | 35 cm | 85.4% |
+| Exploration, sustained run | 2.20 m | 1.71 m | 7.7° | 38 cm | 76.2% |
 | Combat | 5.6 m | 2.26 m | 10.3° | 38 cm | 30.8% |
 | Overview | 12.8 m | 4.35 m | 16.3° | centred | 13.5% |
 
 The camera eases between presets. Exploration responds to the player's
-speed in metres per second. Its boom stays at 2.85 m through a 2.5 m/s
-walk, then eases to 3.10 m at full running speed (5 m/s). Follow
+speed in metres per second. Its boom stays at 1.95 m through a 2.5 m/s
+walk, then eases to 2.20 m at full running speed (5 m/s). Follow
 smoothing and movement anticipation leave the player about 10 cm ahead
 of the follow point on a straight run away from the camera. In a 30 fps
-run this puts a 1.8 m subject at 53.3% of screen height. Dragging
+run this puts a 1.8 m subject at about 73% of screen height. Dragging
 controls the orbit angle. Wheel zoom takes ownership of the radius until
-a preset is selected again. Zooming inward allows deliberate close-ups
-as near as 1.95 m in Exploration, with gradual depth of field below 2.78 m.
-The ordinary walking and running camera keeps scenery in focus. The
-shoulder camera leads movement by up to 28 cm and pulls in beside
-standing walls. Reduced motion snaps to a stable preset radius and
-removes the lead. The close camera is a renderer fixture. Replays store the framing and zoom state
-with the orbit and accept both eight-value and historical fifteen-value
-camera samples.
+a preset is selected again. Exploration starts at its closest setting.
+Scrolling out and back keeps pedestrians and street detail in focus.
+Pet portraits, conversations and recorded portrait shots retain their
+own depth of field. The shoulder camera leads movement by up to 28 cm
+and pulls in beside standing walls. Reduced motion snaps to a stable
+preset radius and removes the lead. The low, centred framing
+remains available as a renderer fixture. Replays store the framing
+and zoom state with the orbit.
+
+For a takedown in Exploration, the default camera tilts toward the
+falling wrestler, then eases back up on release. Manual pitch gradually
+takes over. Manual zoom, reduced motion and the other presets disable
+this adjustment. The camera sample stores the offset while active.
+Older samples with eight, fifteen or sixteen values remain valid.
 
 ### Light and movement at street level
 
@@ -241,11 +248,12 @@ Sampling is selected when the device opens. Live recordings store the
 resolved mode and replays honour it. At High and Ultra, the temporal
 resolve leaves a clean history and uses the retired colour target for a
 depth-aware lens pass. The shutter covers up to 5 ms of motion, bounded
-to six pixels at 1080p. Deliberate close zoom, companion portraits and
-two-subject greetings bring the background out of focus. A dialogue host
-can call `window.mobpit.setConversationFocus(entityKey)` to follow the
-speaker's face and call it without an argument to release focus. The cue
-travels with the pose in a recording. A wall shortening
+to six pixels at 1080p. Exploration keeps the background in focus at
+every zoom level. Other camera presets can soften the background on a
+close zoom, as can companion portraits and two-subject greetings. A
+dialogue host can call `window.mobpit.setConversationFocus(entityKey)`
+to follow the speaker's face and call it without an argument to release
+focus. The cue travels with the pose in a recording. A wall shortening
 the boom alone never triggers this. First person, reduced motion and
 diagnostic views bypass the lens. The airfield retains its own shutter.
 

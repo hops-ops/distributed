@@ -1052,14 +1052,29 @@ share 18 clips built from 16 recordings. [Animation credits](THIRD_PARTY_LICENSE
 cover the adapted data. The embedded clips provide the fitted stance,
 grip, punches, flight and natural facial animation.
 
+The [Booca football reference](THIRD_PARTY_LICENSES.md#movement-reference)
+shows how runners load the outside leg before changing direction. Its
+hip tracks also carry the player across the pitch. In Mob Pit the
+simulation already moves the player, so the renderer takes the timing
+of those weight shifts from changes in velocity.
+
 - [The motion sampler](../src/motion_bank.rs) blends captured forward,
   backward and lateral steps at matching foot contacts. Third-person
   movement turns toward predicted velocity. Remote players can face a
   different direction from their velocity. Diagonals blend adjacent gaits.
 - [Locomotion](../src/locomotion.rs) advances phase by ground distance.
-  At 5 m/s the run mixes the neutral capture with a longer jog. Near
-  contact the renderer adjusts each ankle against local terrain and
-  platform support. It releases this correction during leg recovery.
+  At 5 m/s the run mixes the neutral capture with a longer jog. Free
+  hands follow the forearms as the opposite knee rises. Side steps use
+  a quicker cadence and a wider stance so the trailing foot can gather.
+  Backward steps land on the ball of the foot.
+- [Foot support](../src/locomotion/support.rs) compares short and long
+  averages of the player's velocity. The difference lowers the hips
+  and tips the torso through a start, cut or stop. Reduced motion skips
+  the lean. During contact, the renderer holds the sole near its world
+  position and samples terrain or platform height there. On a tight turn,
+  the free knee swings clear. If the other leg would have to stretch,
+  the step shortens along the ground. The hold releases as the boot
+  lifts and resets on a jump or position correction.
 - [Action layers](../src/performance.rs) keep the sword swing independent
   of the legs. Damage, firing, landing and dash are visual responses to
   existing gameplay signals. The simulation owns hit timing and travel.
@@ -1074,10 +1089,89 @@ grip, punches, flight and natural facial animation.
   expressions have their own clock. The cutting edge follows the final
   hand pose.
 
+### Open Mat motion
+
+[Open Mat](../README.md#open-mat) loads a separate 575,454-byte bank.
+The [input record](motion/sparring/inputs.json) pins the original sources
+and the [clip record](motion/sparring/sources.json) lists roles, rates,
+inclusive frame cuts, licenses and the bank digest. Twelve of the fifteen
+sports takes have partners. The compiler centers each pair once, preserving
+their relative spacing, and writes 22 joint rotations and a hip translation
+per frame. A separate CC0 motion brings a fallen player to their feet.
+Keep the [data credits](THIRD_PARTY_LICENSES.md#open-mat-practice) with
+the bank. [Street combat](../../README.md#street-combat) loads the
+same bank when nearby pedestrians or a live exchange enter view. Ordinary movement
+continues to use the existing locomotion library.
+
+#### Inspecting a joint
+
+On Open Mat, pause a drill and enable **Joints** to see the projected
+skeleton on both players. Tap a joint to follow it through the motion.
+For overlapping fingers, twist helpers or joints behind a shield, choose
+**P1** or **P2** and pick the joint by name. Drag to orbit. Choose **All
+joints** to remove the ring. Step through contact and recovery with comma
+and period. Focus the slider and use the arrow keys for eighths of a tick.
+For a repeatable sweep, run these commands from the game client
+directory after building the renderer and installing the client dependencies.
+
+```bash
+node scripts/audit-mat.mjs --out /tmp/open-mat.json
+node scripts/audit-mat.mjs --arena --out /tmp/arena.json
+node scripts/judge-mat.mjs --ticks cleave:16,cleave:28,sword-parry:14.625
+```
+
+Open the HTML file next to the JSON report. **Inspect** on a joint shows
+the drill, player, cast and fractional tick for each peak. If the standalone
+`Open-Mat.html` is in the output folder when the report is generated, **View
+pose** opens that frame with a ring around the selected pivot. Append
+`#kael/right_elbow` or `#lyra/left_knee` to a report URL to open that
+joint directly. The second command captures the rendered skin and projected
+joints at selected ticks from multiple angles. It needs a browser with
+WebGPU. To render only flagged drill samples use `--failures /tmp/open-mat.json`.
+
+For a freeplay recording, pass the same JSON file to both commands.
+Each entry is `[id, armed, [[p1, p2], ...]]`, with one pair of unsigned
+16-bit input masks per 30 Hz tick. The mask constants are in
+[the sparring simulation](../../server/sim/src/mobpit/sparring.rs).
+Here the first player starts a heavy cut and cancels into a dodge.
+
+```bash
+echo '[["feint",true,[[32,0],[0,0],[0,0],[256,0],[0,0],[0,0],[0,0]]]]' > /tmp/feint.json
+node scripts/audit-mat.mjs --programs /tmp/feint.json --out /tmp/feint-audit.json
+node scripts/judge-mat.mjs --programs /tmp/feint.json --ticks feint:3.875,feint:5
+```
+
+Custom reports save a copy of the input programs beside the HTML and
+include the replay command for each peak. They omit the built-in drill
+links because a recording may reuse a drill name with different inputs.
+
+The native audit plays the client input programs in both cast orders at
+240 Hz. It measures local rotation, change over a 60 Hz frame, pivot
+speed and skin deformation after contact fitting and twist distribution.
+All 88 transforms are covered. Ten terminal fingertips have no skin
+weights, and section measurements need a closed material ring. Motion
+bank and embedded GLB clips have their own tables. Raw GLB findings
+describe the input before conditioning. Distances use inner body volumes,
+sole points and equipment geometry. Standing actions need one supporting
+shoe throughout a step and two in a settled guard. After a block the blade
+must clear the defender’s head by a further 25 mm as the shield drops.
+The neutral skin check excludes clothing, hair and facial morphs.
+Separate regressions check the surface of the head against a missed jab
+and a deflected slash. They also measure support on the default shirts,
+sneakers and face through a shoulder throw and bridge. In a double-leg
+and slam, the hand check follows the thumb and fingers past the wrist.
+It measures contact with the skinned shorts, the direction of the palm
+under load and the wrist angle on release in both cast orders.
+
+Run the contact tests in the renderer directory with
+`cargo test --lib sparring::quality`. To inspect a grip or release,
+run `node scripts/judge-mat.mjs --ticks shot:22,slam:63,slam:74.125,slam:78`
+in the game client directory.
+
 ## Rebuild animation data
 
 The [source record](motion/sources.json) pins filenames, original hashes,
-sample cuts and the digest of the final bank. The offline compilers read
+sample cuts and the digest of the locomotion and action bank. Its compilers read
 only the Neutral takes from the original 100STYLE ZIP and nine GLBs at
 the pinned Mesh2Motion revision. Source recordings stay in the ignored
 `target/motion` cache. Rebuilding requires Node 22.12+, Python 3 and curl.
@@ -1094,6 +1188,13 @@ intentionally regenerate after changing the compiler, run
 `node vesper/motion/pack.mjs target/motion --write`. An existing studio
 directory with the same Three.js version can replace `target/motion` in
 that command. Keep `poses.bin`, `sources.json` and the credits together.
+To verify the practice bank alone, install the same Three.js version with
+the npm command above, then run `node vesper/motion/sparring/pack.mjs`.
+It fetches missing inputs from the pinned public revisions, checks every
+digest, rebuilds in memory and compares both generated files byte for byte.
+To intentionally replace them, pass `--write`. The practice build needs
+neither the 100STYLE download nor the character authoring project.
+
 Run `cargo test --locked --lib` for rig, motion and gameplay pose checks.
 
 ## Source and notices

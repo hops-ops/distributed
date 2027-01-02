@@ -115,7 +115,11 @@ function holdRoomMessages({ zone, ms, nextOnly, onDemand, playerOnly }) {
 			if (nextOnly) window.WebSocket = NativeSocket;
 
 			let armed = !onDemand;
-			if (onDemand) window.holdRoomUpdates = () => { armed = true; };
+			if (onDemand) window.holdRoomUpdates = () => {
+				armed = true;
+				// A null delay keeps the room paused until the input under test.
+				if (ms === null) window.releaseRoomUpdates = release;
+			};
 			const inbox = [];
 			let timer;
 			function detach() {
@@ -125,7 +129,7 @@ function holdRoomMessages({ zone, ms, nextOnly, onDemand, playerOnly }) {
 			}
 			function release() {
 				detach();
-				for (const frame of inbox) {
+				for (const frame of inbox.splice(0)) {
 					// A handler may retire the session during the flush.
 					if (socket.readyState !== NativeSocket.OPEN) break;
 					socket.dispatchEvent(new MessageEvent('message', frame));
@@ -135,7 +139,7 @@ function holdRoomMessages({ zone, ms, nextOnly, onDemand, playerOnly }) {
 				if (!armed) return;
 				event.stopImmediatePropagation();
 				inbox.push({ data: event.data, origin: event.origin });
-				if (inbox.length === 1) timer = setTimeout(release, ms);
+				if (inbox.length === 1 && ms !== null) timer = setTimeout(release, ms);
 			}
 			socket.addEventListener('message', hold);
 			socket.addEventListener('close', detach);
@@ -160,10 +164,21 @@ export async function picture(page, options) {
 	return page.screenshot(options);
 }
 
+/** Stall display callbacks without stalling the connection or the input clock. */
+export function delayDisplay(page) {
+	return page.addInitScript(() => {
+		const draw = window.requestAnimationFrame.bind(window);
+		window.requestAnimationFrame = callback => draw(function frame(time) {
+			if (window.holdingDisplay) draw(frame);
+			else callback(time);
+		});
+	});
+}
+
 /** Keep the buttons of each command, by whether the player could see the place. */
-export function recordCommands() {
+export function recordCommands({ holdInitial = false } = {}) {
 	let mobpit;
-	const sent = window.sent = { pending: [], playable: [] };
+	const sent = window.sent = { pending: [], playable: [], initial: [] };
 	Object.defineProperty(window, 'mobpit', {
 		get: () => mobpit,
 		set(value) {
@@ -171,9 +186,31 @@ export function recordCommands() {
 			const { client, pit } = value;
 			const send = client.sendInput.bind(client);
 			client.sendInput = (input, ...rest) => {
-				sent[pit.arrival.snapshot()?.status]?.push(input.buttons);
-				return send(input, ...rest);
+				const arrival = pit.arrival.snapshot();
+				sent[arrival?.status]?.push(input.buttons);
+				const seq = send(input, ...rest);
+				if (seq !== undefined && arrival?.kind === 'initial' && arrival.status === 'pending') {
+					sent.initial.push(performance.now());
+				}
+				return seq;
 			};
+			if (holdInitial) {
+				const report = pit.reportArrivalFrame;
+				pit.reportArrivalFrame = frame => {
+					const attempt = pit.arrival.snapshot();
+					if (attempt?.kind !== 'initial' || attempt.id !== frame.attempt) return report(frame);
+					// Hold the last complete picture. Later uploads can temporarily
+					// clear scene readiness and the next callback can be seconds away.
+					if (frame.sceneReady && frame.playerRendered) {
+						window.releaseInitialArrival = () => {
+							pit.reportArrivalFrame = report;
+							report(frame); // Revalidate the player, connection and controls now.
+							return pit.arrival.snapshot();
+						};
+					}
+					report({ ...frame, sceneReady: false });
+				};
+			}
 		}
 	});
 }

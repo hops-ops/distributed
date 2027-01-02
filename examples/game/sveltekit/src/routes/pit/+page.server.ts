@@ -4,6 +4,7 @@ import { redirect } from '@sveltejs/kit';
 import { loadDistributedLeaderboard } from '@hops-ops/distributed/sveltekit';
 import { XpLeaderboardLeaderboard, type XpLeaderboardData } from '$distributed';
 import { AIRFIELD_ZONE } from '#mobpit';
+import { fightChoice } from '$arena/mobpit/sparring/destination.ts';
 import { ENTRANCE, liveContent, parseRoom, roomsUrls, tickets } from '$lib/server/game';
 import { graphqlUrl } from '$lib/server/distributed';
 
@@ -15,6 +16,7 @@ function arrive(params: URLSearchParams, saved: string) {
 	const airfield = params.get('airfield');
 	if (airfield === '1') return AIRFIELD_ZONE;
 	if (airfield === '0' && saved === AIRFIELD_ZONE) return ENTRANCE;
+	if (fightChoice(params)) return COPPERCROSS;
 	if (params.get('city') === '1') return COPPERCROSS;
 	if (params.get('city') === '0') return ENTRANCE;
 	return saved;
@@ -24,7 +26,7 @@ export const load = async (event) => {
 	const joined = await tickets.resolve(event);
 	const params = event.url.searchParams;
 	if (joined === undefined) {
-		const city = params.get('city');
+		const city = fightChoice(params) ? '1' : params.get('city');
 		redirect(303, city === '1' || city === '0' ? `/?city=${city}` : '/');
 	}
 	// The XP board is server-ranked (Redis), not a replica query: load it

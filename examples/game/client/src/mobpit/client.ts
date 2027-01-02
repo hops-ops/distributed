@@ -369,6 +369,8 @@ export type MobPitClient = pit.MobpitClient &
 		reportArrivalFrame(frame: { attempt: number; sceneReady: boolean; playerRendered: boolean }): void;
 		arrivalStatus(): string;
 		hello(): pit.HelloEvent | undefined;
+		/** World seconds for moving residents and traffic, including during a handoff. */
+		streetSeconds(): number;
 		/** The tiers above the room (hood, borough, city), latest. */
 		world(): pit.WorldTiers | undefined;
 		profile(): pit.Profile | undefined;
@@ -614,6 +616,20 @@ export function createMobPitClient(options: MobPitClientOptions): MobPitClient {
 			confirmedHello = event;
 		}
 	});
+	// The new authority can appear before its Hello. During that gap
+	// hello.get() still describes the old room and the new connection's
+	// clock has a different origin. Keep advancing on the last good
+	// mapping until the new pair has a measured clock, even on a reconnect
+	// to the same block. Only the initial visit needs the Welcome estimate.
+	let streetOffsetMs: number | undefined;
+	const streetSeconds = () => {
+		const connection = typed.client.authority?.connection;
+		if (connection && connection === confirmedConnection && confirmedHello &&
+			(streetOffsetMs === undefined || connection.clock.synced)) {
+			streetOffsetMs = confirmedHello.clockOriginMs + connection.clock.offset;
+		}
+		return streetOffsetMs === undefined ? 0 : (streetOffsetMs + performance.now()) / 1000;
+	};
 	const reportArrivalFrame = (frame: { attempt: number; sceneReady: boolean; playerRendered: boolean }) => {
 		const attempt = arrival.snapshot();
 		if (attempt?.status !== 'pending' || frame.attempt !== attempt.id) return;
@@ -847,6 +863,7 @@ export function createMobPitClient(options: MobPitClientOptions): MobPitClient {
 			return `${attempt.kind} · ${attempt.status} (${Object.keys(attempt.readyAt).length}/4 gates)`;
 		},
 		hello: hello.get,
+		streetSeconds,
 		world: () => world,
 		profile: () => profile,
 		training: () => training,

@@ -95,13 +95,14 @@
   {#if data.city}
    <a href={city.entrance} data-sveltekit-reload>Return to entrance</a>
    <p>Coppercross · Press M for the street map. Find the red car north of the crossroads and press F beside it.</p>
+   <p>With empty hands, tap Tab to focus on a pedestrian. J strikes and L grabs. After a grab, hold W and tap K to slam.</p>
   {:else}
    <a href={city.market} data-sveltekit-reload>Visit Coppercross</a>
   {/if}
   <a href="/pit?airfield=1" data-sveltekit-reload>Fly at Kestrel Sound</a>
  {/if}
  {#if !atField}
-  <p>Draw a firearm with 1–5. L opens the loadout, range and yard. I shows the controls. H holsters.</p>
+  <p>Draw a firearm with 1–5. With a firearm drawn, L opens the loadout. I shows the controls. H holsters.</p>
   <p>U opens equipment. Hold Space to chain strikes, Shift to guard or parry, and E to dodge. Hold Q to fly with Skyweave.</p>
   <p>With weapons holstered, press Z or click the left stick (L3) to blast the ground ahead. Dig a tunnel with Shift + X or LT + L3. Press Shift + Z for a demolition charge. Switch to first person with V to aim.</p>
  {/if}

@@ -58,7 +58,7 @@ const joints = [
 ]
 const parents = [-1, 0, 1, 2, 3, 4, 3, 6, 7, 8, 3, 10, 11, 12, 0, 14, 15, 16, 0, 18, 19, 20]
 
-function retarget(THREE, scene, rest) {
+export function retarget(THREE, scene, rest) {
   const { Vector3, Quaternion, Matrix4 } = THREE
   const bones = joints.map((name) => scene.getObjectByName(name))
   const bind = rest.map((v) => new Vector3(...v))

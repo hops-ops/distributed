@@ -9,6 +9,7 @@ use super::{
 use crate::action;
 
 mod paws;
+mod street;
 
 pub(super) struct Paint<'a> {
     pub mix: &'a mut Mixer,
@@ -947,6 +948,7 @@ impl Paint<'_> {
                     self.click(0.084, 2350., 0.045);
                 }
             }
+            35..=41 => self.street(id, kind),
             34 => {
                 // Inhale, quiet release, or the longer recovery from an
                 // exhausted breath hold. Keep these close to the listener.

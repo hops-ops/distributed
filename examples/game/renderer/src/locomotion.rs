@@ -6,6 +6,10 @@ use distributed_game_three::three_rs_wasm::math::{Quaternion, Vector3};
 use glam::{DQuat as Quaternion, DVec3 as Vector3};
 use std::f64::consts::{PI, TAU};
 
+mod support;
+pub(crate) mod transition;
+pub(crate) use support::Support;
+
 pub fn smooth(t: f64) -> f64 {
     let t = t.clamp(0., 1.);
     t * t * (3. - 2. * t)
@@ -70,8 +74,19 @@ impl Motion {
         // Remote players may be strafing in first person. Follow their
         // replicated aim, and resolve movement in the facing frame.
         if s.grounded && vx.hypot(vy) > 0.4 {
-            let angle = vy.atan2(vx) - self.heading;
-            self.direction = if s.replica || s.attacking { angle } else { 0. };
+            let bearing = if s.replica || s.attacking {
+                within_a_turn(vy.atan2(vx) - self.heading)
+            } else {
+                0.
+            };
+            // Redirect the next step without snapping a leg across the body.
+            // A stationary player can start in any direction immediately.
+            let delta = within_a_turn(bearing - self.direction);
+            self.direction = if self.moving < 0.05 {
+                bearing
+            } else {
+                within_a_turn(self.direction + delta.clamp(-16. * dt, 16. * dt))
+            };
         }
         let distance = if s.grounded { s.distance } else { 0. };
         let pace = (distance / dt.max(0.001)).min(14.);
@@ -83,7 +98,10 @@ impl Motion {
         // after a stop. Additional speed goes into the lean.
         if distance > 0. {
             let stride = self.gait(length).stride;
-            let step = (distance + self.pending).min(1.95 * stride * dt);
+            // Side steps cover less ground. Allow a quicker shuffle so a
+            // short player can still keep up with full-speed strafing.
+            let cadence = 1.95 + 0.65 * self.direction.sin().abs();
+            let step = (distance + self.pending).min(cadence * stride * dt);
             self.pending = (distance + self.pending - step).min(0.05);
             let next = self.phase + step / stride;
             self.landed = heel_strike(self.phase, next);
@@ -109,14 +127,24 @@ impl Motion {
         (weight, time)
     }
 
+    pub fn run(&self) -> f64 {
+        smooth((self.speed - 1.15) / 3.45)
+    }
+
     pub fn gait(&self, length: f64) -> Gait {
-        let run = smooth((self.speed - 1.15) / 3.45);
-        let side = self.direction.sin().abs();
+        let run = self.run();
+        let (side, front) = self.direction.sin_cos();
+        let side = side.abs();
+        let back = (-front).max(0.);
         let scale = length / 0.85;
         // Walk's feet cover 0.65 leg lengths in 61% of the cycle.
-        // Running introduces flight between shorter periods of support.
-        let contact = 0.65 * length + 0.33 * scale * run;
-        let stride = (0.65 / 0.61 * length + 2.05 * scale * run) * (1. - 0.12 * side);
+        // A shuffle takes shorter, wider steps so the trailing boot can
+        // gather under the hips without crossing the leading leg.
+        let longitudinal = 0.65 * length + 0.33 * scale * run - (0.05 + 0.18 * run) * scale * back;
+        let lateral = (0.35 + 0.095 * run) * scale;
+        let contact = longitudinal + (lateral - longitudinal) * side;
+        let stride =
+            (0.65 / 0.61 * length + 2.05 * scale * run) * (1. - (0.26 - 0.06 * run) * side);
         Gait {
             phase: self.phase,
             direction: self.direction,
@@ -124,7 +152,7 @@ impl Motion {
             run,
             stride,
             scale,
-            duty: contact * (1. - 0.23 * side) / stride,
+            duty: contact / stride,
             lean: 0.18 * run + 0.21 * smooth((self.speed - 5.) / 7.),
         }
     }
@@ -158,34 +186,103 @@ impl Gait {
         let cycle = self.phase * TAU;
         let walk = 0.020 + 0.013 * (2. * cycle - 0.25).cos();
         let run = 0.068 + 0.035 * (2. * cycle - TAU * self.duty).cos();
-        let drop = walk + (run - walk) * self.run;
+        let drop = walk
+            + (run - walk) * self.run
+            + self.direction.sin().abs() * (0.065 - 0.026 * self.run);
         let sway = -(0.030 - 0.018 * self.run) * cycle.sin();
         rest + self.scale * Vector3::new(sway, -drop, 0.)
     }
 
-    // Both the heel and toe pivots stay fixed in world space while loaded.
-    // During recovery the heel lifts first and the knee carries the foot
-    // through. Smoothstep gives matching velocities at toe-off and contact.
-    fn foot(&self, phase: f64, height: f64, size: f64) -> (f64, f64, f64) {
+    /// Add the run to the fitted walk in shoulder space. The sword needs
+    /// its own steady wrist. With free hands, let the wrist follow the
+    /// forearm and open the elbows for balance during lateral steps.
+    pub fn carry(&self, body: &mut crate::motion_bank::Frame, weight: f64, free: bool) {
+        if weight < 0.001 {
+            return;
+        }
+        let lean = self.lean * weight;
+        body.q[1] = Quaternion::from_rotation_x(lean) * body.q[1];
+        body.q[4] = Quaternion::from_rotation_x(-0.78 * lean) * body.q[4];
+        let pump = weight * self.run;
+        let (side, front) = self.direction.sin_cos();
+        let lateral = side.abs();
+        let beat = (TAU * self.phase - 0.21).cos();
+        for (start, sign) in [(7, -1.), (11, 1.)] {
+            let swing = -sign * beat;
+            let angles = if free {
+                // Cancel the walk's forward swing on a shuffle and reverse
+                // it on a backpedal. The opposite hand leads the knee.
+                let arm = 0.18 + 0.14 * lateral + (0.44 * front - 0.26) * swing;
+                let fore = -1.18 + 0.17 * lateral + (0.64 * front - 0.22) * swing;
+                [arm, fore, fore + 0.02]
+            } else {
+                [
+                    0.20 + 0.18 * swing,
+                    -0.61 + 0.05 * swing,
+                    -0.09 - 0.17 * swing,
+                ]
+            };
+            // Convert absolute pitches to offsets around each joint's
+            // local axis. The bind arms point diagonally on both rigs.
+            let mut parent = Quaternion::IDENTITY;
+            let mut previous = 0.;
+            for (q, pitch) in body.q[start..start + 3].iter_mut().zip(angles) {
+                let angle = pitch * pump - lean;
+                let original = parent * *q;
+                *q = parent.inverse() * Quaternion::from_rotation_x(angle - previous) * original;
+                parent = original;
+                previous = angle;
+            }
+            if free {
+                body.q[start] =
+                    Quaternion::from_rotation_z(sign * 0.32 * pump * lateral) * body.q[start];
+            }
+        }
+    }
+
+    // Heel first going forward, ball first backing up. The boot always
+    // rolls along its own axis, even when travelling diagonally.
+    fn foot(&self, phase: f64) -> Step {
+        let (side, front) = self.direction.sin_cos();
         let swing = ((phase - self.duty) / (1. - self.duty)).max(0.);
         let toe = ((phase - self.duty - 0.05) / 0.43).clamp(-0.5, 0.5);
         let heel = (phase.min(1. - phase) / 0.24).min(0.5);
-        let pitch =
-            (0.52 + 0.46 * self.run) * (PI * toe).cos().powi(2) - 0.17 * (PI * heel).cos().powi(2);
-        let pivot = if pitch > 0. { 0.197 } else { -0.074 } * size;
-        let (sin, cos) = pitch.sin_cos();
-        let arc = PI * (swing + self.run * 0.17 * (PI * swing).sin());
-        let lift = self.scale * (0.06 + 0.32 * self.run) * arc.sin().powi(2);
-        let y = pivot * sin + height * cos + lift;
-        let z = (0.255 + 0.06 * self.run) * self.scale
-            + self.stride * (smooth(swing) - phase)
-            + pivot * (1. - cos)
-            + height * sin;
-        // Let the toes trail the shin as the heel comes up, then lift
-        // them clear before the leg reaches forward for the next strike.
+        let push = (PI * toe).cos().powi(2);
+        let strike = (PI * heel).cos().powi(2);
         let trailing = smooth(swing / 0.23) * smooth((0.74 - swing) / 0.43);
-        (y, z, pitch + self.run * trailing * (1.14 - pitch))
+        let forward = front.max(0.);
+        let mut pitch = forward * ((0.52 + 0.46 * self.run) * push - 0.17 * strike)
+            + (-front).max(0.) * (0.27 * strike - 0.11 * push);
+        pitch += self.run * trailing * (0.32 + 0.82 * forward - pitch);
+        let arc = PI * (swing + self.run * 0.17 * (PI * swing).sin());
+        let lift = self.scale * (0.06 + (0.105 + 0.15 * forward) * self.run) * arc.sin().powi(2);
+        let span = self.duty * self.stride;
+        let start = 0.5 * span + forward * ((0.255 + 0.06 * self.run) * self.scale - 0.5 * span);
+        let z = front * (start + self.stride * (smooth(swing) - phase));
+        // The forward swing can overtake the hip. Across the body use
+        // only the span between takeoff and the next plant.
+        let x = side
+            * if phase <= self.duty {
+                0.5 * span - self.stride * phase
+            } else {
+                span * (smooth(swing) - 0.5)
+            };
+        // Only blend the captured swing back in once the sole clears the floor.
+        let release = (0.10 + 0.28 * forward) * (PI * swing).sin().powi(2) * smooth(lift / 0.10);
+        Step {
+            sole: Vector3::new(x, lift, z),
+            pitch,
+            weight: 1. - release,
+            swing,
+        }
     }
+}
+
+pub(crate) struct Step {
+    pub sole: Vector3,
+    pub pitch: f64,
+    pub weight: f64,
+    swing: f64,
 }
 
 /// Local +Z-forward offsets from the unanimated rig.
@@ -201,18 +298,49 @@ impl Leg {
         self.thigh.length() + self.shin.length()
     }
 
-    /// Return an ankle target, its pitch and the weight of the ground
-    /// constraint. Release the leg progressively during the swing.
-    pub fn target(&self, gait: &Gait, rest: Vector3) -> (Vector3, f64, f64) {
+    pub fn rest_ankle(&self, rest: Vector3) -> Vector3 {
+        rest + self.socket + self.thigh + self.shin
+    }
+
+    /// Keep the two legs half a stride apart.
+    fn target(&self, gait: &Gait) -> Step {
         let phase = (gait.phase + if self.socket.x > 0. { 0.5 } else { 0. }).fract();
-        let height = (rest + self.socket + self.thigh + self.shin).y;
-        let (y, z, pitch) = gait.foot(phase, height, self.toe.length() / 0.145);
-        let (side, front) = gait.direction.sin_cos();
-        let width = self.socket.x * (1.05 - 0.23 * gait.run + side.abs() * 0.65);
-        let ankle = Vector3::new(width + z * side, y, z * front);
-        let release = ((phase - gait.duty) / (1. - gait.duty)).max(0.);
-        let weight = 1. - (0.82 - 0.39 * gait.fast) * (PI * release).sin().powi(2);
-        (ankle, pitch, weight)
+        let mut step = gait.foot(phase);
+        let width = self.socket.x * (1.05 - 0.23 * gait.run);
+        step.sole.x += width
+            + self.socket.x.signum()
+                * (0.15 + 0.024 * gait.run)
+                * gait.scale
+                * gait.direction.sin().abs();
+        step
+    }
+
+    /// Roll around the loaded heel or toe *after* blending the pitch.
+    /// Interpolating ankle positions cuts through the floor when braking.
+    pub fn ankle(&self, step: &Step, height: f64) -> Vector3 {
+        let pivot = if step.pitch > 0. { 0.197 } else { -0.074 } * self.toe.length() / 0.145;
+        let (sin, cos) = step.pitch.sin_cos();
+        step.sole
+            + Vector3::new(
+                0.,
+                pivot * sin + height * cos,
+                pivot * (1. - cos) + height * sin,
+            )
+    }
+
+    /// A sudden turn can put the anchor beyond a straight leg. Shorten
+    /// the step horizontally before sampling the terrain under the boot.
+    pub fn limit_reach(&self, ankle: Vector3, hips: Vector3, rotation: Quaternion) -> Vector3 {
+        let socket = hips + rotation * self.socket;
+        let delta = ankle - socket;
+        let length = self.length() - 0.001;
+        if delta.length_squared() > length * length {
+            let span = (length * length - delta.y * delta.y).max(0.).sqrt();
+            let planar = delta.with_y(0.).clamp_length_max(span);
+            (socket + planar).with_y(ankle.y)
+        } else {
+            ankle
+        }
     }
 
     pub fn solve(
@@ -254,9 +382,19 @@ impl Leg {
 /// Unit directions for a two-segment limb with a preferred bend direction.
 pub fn bend(a: f64, b: f64, reach: Vector3, pole: Vector3) -> (Vector3, Vector3) {
     let axis = reach.normalize_or(Vector3::Z);
-    let distance = reach.length().clamp((a - b).abs() + 0.001, a + b - 0.001);
+    // A physical hinge cannot fold both bones back onto each other.
+    // Leave room at extension too, so the pole continues to define a plane.
+    let span = |angle: f64| (a * a + b * b + 2. * a * b * angle.cos()).sqrt();
+    let distance = reach
+        .length()
+        .clamp(span(2.44), (a + b - 0.001).max(span(2.44)));
     let along = (a * a - b * b + distance * distance) / (2. * distance);
-    let bend = (pole - axis * pole.dot(axis)).normalize_or(Vector3::X);
+    let perpendicular = pole - axis * pole.dot(axis);
+    let bend = if perpendicular.length_squared() < 1e-12 {
+        axis.any_orthonormal_vector()
+    } else {
+        perpendicular.normalize()
+    };
     let joint = axis * along + bend * (a * a - along * along).max(0.).sqrt();
     (joint.normalize(), (axis * distance - joint).normalize())
 }
@@ -290,6 +428,17 @@ mod tests {
         assert_eq!(motion.landed, None);
         motion.advance(sample(false, false), 1. / 60., 0.85);
         assert_eq!(motion.landed, None);
+    }
+
+    #[test]
+    fn a_parallel_pole_does_not_collapse_the_hinge() {
+        for axis in [Vector3::X, Vector3::new(1., 2., 3.).normalize()] {
+            for pole in [axis, -axis, Vector3::ZERO] {
+                let (a, b) = bend(0.31, 0.27, axis * 0.33, pole);
+                assert!((a * 0.31 + b * 0.27).distance(axis * 0.33) < 1e-8);
+                assert!(a.cross(b).length() > 0.5);
+            }
+        }
     }
 
     fn sample(distance: f64) -> Sample {
@@ -413,6 +562,132 @@ mod tests {
     }
 
     #[test]
+    fn a_free_wrist_follows_the_forearm_and_the_opposite_hand_leads() {
+        use crate::motion_bank::Clip;
+        use crate::rig_fixture::{hand, player};
+
+        for name in ["kael", "lyra"] {
+            let (rig, rest, legs) = player(name);
+            for direction in [0., PI] {
+                let motion = Motion {
+                    direction,
+                    speed: 5.,
+                    ..Default::default()
+                };
+                let mut gait = motion.gait(legs[0].length());
+                for (phase, lead) in [(0., 1.), (0.5, -1.)] {
+                    gait.phase = phase;
+                    let mut body = Clip::Walk.sample(phase);
+                    let original = body.q;
+                    gait.carry(&mut body, 0., true);
+                    assert_eq!(body.q, original);
+                    gait.carry(&mut body, 1., true);
+                    let [right, left] = [0, 1].map(|i| hand(&rig, i, &body, rest).0);
+                    assert!(
+                        (left.z - right.z) * lead * direction.cos() > 0.15,
+                        "{name} at {phase}, heading {direction}: {right}, {left}"
+                    );
+                    assert!(rig.fore[0].angle_between(body.q[9] * rig.knuckle) < 0.2);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn both_rigs_gather_the_trailing_boot_without_crossing_or_scuffing() {
+        use crate::motion_bank::Clip;
+
+        for name in ["kael", "lyra"] {
+            let (_, rest, legs) = crate::rig_fixture::player(name);
+            for speed in [1.2, 1.8, 3., 4., 5.] {
+                for heading in -6..=6 {
+                    let motion = Motion {
+                        direction: f64::from(heading) * PI / 6.,
+                        speed,
+                        ..Default::default()
+                    };
+                    let mut gait = motion.gait(legs[0].length());
+                    for i in 0..120 {
+                        gait.phase = f64::from(i) / 120.;
+                        let pose = Clip::stride(gait.phase, gait.direction, gait.run, gait.fast);
+                        let hips =
+                            gait.pelvis(rest) + Vector3::X * pose.hips.x.clamp(-0.05, 0.05) * 0.30;
+                        let rotation = Quaternion::IDENTITY.slerp(pose.q[0], 0.68);
+                        let ankles = [0, 1].map(|k| {
+                            let leg = &legs[k];
+                            let step = leg.target(&gait);
+                            let height = leg.rest_ankle(rest).y;
+                            let target = leg.limit_reach(leg.ankle(&step, height), hips, rotation);
+                            let ik = leg.solve(target, step.pitch, hips, rotation);
+                            let mut joint = rotation;
+                            let mut at = hips + rotation * leg.socket;
+                            for (i, segment) in
+                                [leg.thigh, leg.shin, Vector3::ZERO].into_iter().enumerate()
+                            {
+                                joint *= pose.q[14 + k * 4 + i].slerp(ik[i], step.weight);
+                                at += joint * segment;
+                            }
+                            let low = [-0.074, 0.197].map(|z| {
+                                let pivot = z * leg.toe.length() / 0.145;
+                                (at + joint * Vector3::new(0., -height, pivot)).y
+                            });
+                            let sole = low[0].min(low[1]);
+                            assert!(
+                                sole >= -0.005 && (step.swing > 0. || sole < 0.005),
+                                "{name} {speed} m/s, heading {heading}/12, frame {i}, sole {sole}"
+                            );
+                            at
+                        });
+                        let [right, left] = ankles;
+                        assert!(
+                            right.x < left.x && right.distance(left) > 0.12,
+                            "{name} {speed} m/s, heading {heading}/12, frame {i}: {ankles:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn reversing_a_strafe_redirects_the_next_step_without_turning_the_aim() {
+        let (_, rest, legs) = crate::rig_fixture::player("lyra");
+        for hz in [20, 30, 60, 120] {
+            let dt = 1. / f64::from(hz);
+            let mut motion = Motion::default();
+            let mut support = Support::default();
+            let mut origin = Vector3::ZERO;
+            let mut previous = 0.;
+            for i in 0..2 * hz {
+                let side = if i < hz { 5. } else { -5. };
+                let input = Sample {
+                    velocity: [0., side],
+                    replica: true,
+                    ..sample(5. * dt)
+                };
+                motion.advance(input, dt, 0.75);
+                let velocity = -Vector3::Z * side;
+                origin += velocity * dt;
+                support.advance(origin, motion.heading, velocity, dt, false);
+                assert_eq!(motion.heading, 0.);
+                let gait = motion.gait(0.75);
+                let [right, left] = support
+                    .steps(legs.each_ref(), &gait, rest, Vector3::ONE, motion.moving)
+                    .map(|step| step.sole);
+                assert!(left.x > right.x, "{hz} Hz, frame {i}: {right}, {left}");
+                if i > 0 {
+                    assert!(within_a_turn(gait.direction - previous).abs() <= 16. * dt + 1e-9);
+                }
+                if i == hz - 1 || i == 2 * hz - 1 {
+                    assert!((gait.direction.sin() - side.signum()).abs() < 1e-6);
+                    assert!(motion.pending < 1e-5);
+                }
+                previous = gait.direction;
+            }
+        }
+    }
+
+    #[test]
     fn both_rigs_plant_the_heel_and_roll_over_a_stationary_toe() {
         for name in ["kael", "lyra"] {
             let (_, rest, [leg, _]) = crate::rig_fixture::player(name);
@@ -439,8 +714,9 @@ mod tests {
                     let rotation = Quaternion::from_rotation_y(6_f64.to_radians() * cycle.cos())
                         * Quaternion::from_rotation_z(2_f64.to_radians() * cycle.sin());
                     let pelvis = gait.pelvis(rest);
-                    let (target, pitch, _) = leg.target(&gait, rest);
-                    let [hip, knee, ankle] = leg.solve(target, pitch, pelvis, rotation);
+                    let step = leg.target(&gait);
+                    let target = leg.ankle(&step, height);
+                    let [hip, knee, ankle] = leg.solve(target, step.pitch, pelvis, rotation);
                     let upper = rotation * hip;
                     let lower = upper * knee;
                     let sole = lower * ankle;

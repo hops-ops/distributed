@@ -17,6 +17,7 @@ import { AIRFIELD_ZONE, KIND } from '../src/lib/generated/mobpit/index.ts';
 
 import { RANGE_ZONE } from '../../client/src/mobpit/arms/yard-site.ts';
 import { webGpuArgs } from '../../client/tests/helpers/webgpu-launch.mjs';
+import { strikeWalker } from '../../client/tests/helpers/street.mjs';
 import { startCelld } from '../../client/tests/helpers/celld.mjs';
 import { startFleet } from '../../client/tests/helpers/fleet.mjs';
 import { teeChild } from '../../client/tests/helpers/diag.mjs';
@@ -251,6 +252,9 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 			await probe.waitForURL(`${ORIGIN}/${query}`);
 			assert.equal(await probe.locator('input[name=redirectTo]').first().inputValue(), '/pit' + query);
 		}
+		await probe.goto(`${ORIGIN}/pit?fight=street&zone=pit.9.9&name=guest`);
+		await probe.waitForURL(`${ORIGIN}/?city=1`);
+		assert.equal(await probe.locator('input[name=redirectTo]').first().inputValue(), '/pit?city=1');
 		await probe.getByText('Game files ready').waitFor();
 		await probe.fill('#name', 'River');
 		await deploy(probe, false);
@@ -429,7 +433,16 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 				step('picture finished');
 			}
 		};
+		const checkShoulder = async p => {
+			assert.deepEqual(await p.evaluate(() => {
+				const { renderer: r, pit } = window.mobpit;
+				const [bearing, , radius] = r.cameraState();
+				const behind = Math.cos(bearing - pit.me().fields.face) < -0.999;
+				return [r.view(), r.cameraPreset(), radius, behind];
+			}), ['third', 'exploration', 1.95, true]);
+		};
 		await waitForGame(page);
+		await checkShoulder(page);
 		{
 			// Preloads, imports and wasm-bindgen must agree on one build.
 			const files = [...rendererAssets].map(url => new URL(url));
@@ -608,10 +621,44 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 				return renderer.habitatRooms() > 0 && renderer.firearmStats()[3] > 1 &&
 					arm.training.place === 'field' && arm.weapon === weapon && (arm.arms & 15) !== 0;
 			}, primary, { ...tick, timeout: 90_000 });
+
+			// Verify the update restores Bob's field position before travelling
+			// to Coppercross, which has a different spawn.
+			await deploy(bob, true);
+			await waitForGame(bob);
+			await checkBob();
+
+			// A street visit is a trip to the city as the authenticated
+			// character. A guest name and an arbitrary zone cannot override it.
+			await bob.goto(`${ORIGIN}/pit?fight=street&zone=pit.9.9&name=guest`, { waitUntil: 'commit' });
+			// A new page translates the world shaders again on SwiftShader.
+			// Let the signed character and first picture finish before waiting
+			// for the pedestrians and their motion bank on the next frame.
+			await waitForGame(bob, 'pit.20.-60');
+			await bob.waitForFunction(() => {
+				const street = window.mobpit.fight();
+				return street.loaded && street.people.length > 0;
+			}, null, ready);
+			step('street ready');
+			assert.equal(await bob.textContent('[data-testid=user]'), 'bob');
+			assert.equal(await bob.evaluate(() => window.mobpit.fight().locked), 0);
+			assert.equal(await bob.evaluate(() => window.mobpit.fight().status), undefined);
+			await checkShoulder(bob);
+			const start = await bob.evaluate(() => window.mobpit.pit.me().fields);
+			await bob.keyboard.down('w');
+			try {
+				await bob.waitForFunction(({ x, y }) => {
+					const p = window.mobpit.pit.me().fields;
+					return Math.hypot(x - p.x, y - p.y) > 0.2;
+				}, { x: start.x, y: start.y }, tick);
+			} finally {
+				await bob.keyboard.up('w');
+			}
+			// The previous destination equipped a firearm. Make sure the
+			// signed street visit really accepts hand-to-hand inputs.
+			await strikeWalker(bob, KIND.fight, ready, step);
+			assert.equal(await bob.textContent('[data-testid=user]'), 'bob');
 		}
-		await deploy(bob, true);
-		await waitForGame(bob);
-		await checkBob();
 		assert.deepEqual(errors, []);
 
 	} finally {

@@ -1,8 +1,8 @@
-// The weapon wheel: hold R1 or Tab, point at a sector, let go. What it offers and
+// The weapon wheel: hold L1 or Tab, point at a sector, let go. What it offers and
 // what is in hand belong to the page. Nothing here stops the game or the feet.
 import { activeGamepad, padPressed } from '../../shared/input.ts';
-import { padLabel } from './bindings.ts';
-import { facing, turn, type Sector, type Wheel } from './rack.ts';
+import { padLabel, WHEEL_BUTTON } from './bindings.ts';
+import { facing, turn, TAB_HOLD_MS, WheelTab, type Sector, type Wheel } from './rack.ts';
 import { icon, type Carried } from './shapes.ts';
 import './wheel.css';
 
@@ -17,6 +17,8 @@ type Options = {
 	blocked(): boolean;
 	/** Whether Tab opens it here. */
 	tab(): boolean;
+	/** A quick Tab release belongs to street focus when a pedestrian is in reach. */
+	tapTab(): (() => void) | undefined;
 };
 
 const SIZE = 560;
@@ -49,8 +51,9 @@ export function weaponWheel(o: Options) {
 
 	let wheel: Wheel = { open: false, sector: 0, at: [] };
 	let sectors: readonly Sector[] = [];
-	let key = false,
-		step = 0,
+	const input = new WheelTab();
+	let tabTimer: ReturnType<typeof setTimeout> | undefined;
+	let step = 0,
 		steps = 0,
 		mouse = { x: 0, y: 0 };
 	let quiet = false,
@@ -97,9 +100,15 @@ export function weaponWheel(o: Options) {
 			sector?.items.length > 1 ? sector.items.map((_, i) => `<u${i === wheel.at[wheel.sector] ? ' class="on"' : ''}></u>`).join('') : '';
 	}
 
+	function clearTabTimer() {
+		if (tabTimer !== undefined) clearTimeout(tabTimer);
+		tabTimer = undefined;
+	}
+
 	function close() {
+		clearTabTimer();
+		input.cancelTab();
 		wheel = { ...wheel, open: false };
-		key = false;
 		el.hidden = true;
 	}
 
@@ -110,10 +119,15 @@ export function weaponWheel(o: Options) {
 		const arrows = Number(standard && padPressed(15, pad)) - Number(standard && padPressed(14, pad));
 		if (arrows !== steps) step += arrows;
 		steps = arrows;
-		const held = key || (standard && padPressed(5, pad) && document.hasFocus());
+		const key = input.heldTab(performance.now());
+		const button = standard && padPressed(WHEEL_BUTTON, pad);
+		const held = key || (button && document.hasFocus());
 		if (o.blocked()) close();
 		else if (held || wheel.open) {
 			if (!wheel.open) {
+				clearTabTimer();
+				// A pad opening the wheel cancels any reserved keyboard tap.
+				if (!key) input.cancelTab();
 				sectors = o.sectors();
 				wheel = facing(sectors, o.hand());
 				mouse = { x: 0, y: 0 };
@@ -174,9 +188,15 @@ export function weaponWheel(o: Options) {
 			}
 			// The browser keeps the key while something else has the focus.
 			const free = document.activeElement === null || document.activeElement === document.body || document.activeElement === o.canvas;
-			if (e.code !== 'Tab' || e.shiftKey || e.ctrlKey || e.metaKey || e.altKey || !(key || (free && o.tab() && !o.blocked()))) return;
+			if (e.code !== 'Tab' || e.shiftKey || e.ctrlKey || e.metaKey || e.altKey ||
+				!(input.tab || (!e.repeat && free && o.tab() && !o.blocked()))) return;
 			e.preventDefault();
-			key = true;
+			e.stopImmediatePropagation();
+			if (!input.tab) {
+				const focus = wheel.open ? undefined : o.tapTab();
+				input.pressTab(performance.now(), focus);
+				if (focus) tabTimer = setTimeout(update, TAB_HOLD_MS);
+			}
 			update();
 		},
 		capture
@@ -184,8 +204,12 @@ export function weaponWheel(o: Options) {
 	window.addEventListener(
 		'keyup',
 		(e) => {
-			if (e.code !== 'Tab' || !key) return;
-			key = false;
+			if (e.code !== 'Tab' || !input.tab) return;
+			e.preventDefault();
+			e.stopImmediatePropagation();
+			const focus = input.releaseTab(performance.now());
+			clearTabTimer();
+			if (focus && !o.blocked() && !wheel.open) focus();
 			update();
 		},
 		capture
@@ -227,6 +251,7 @@ export function weaponWheel(o: Options) {
 	o.signal.addEventListener(
 		'abort',
 		() => {
+			close();
 			el.remove();
 			chip.remove();
 		},

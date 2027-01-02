@@ -111,8 +111,8 @@ test('summon, swap and recall follow the owner on both WebGPU clients', { timeou
 		await page.keyboard.press('Digit0');
 		await page.waitForFunction(() => Math.abs(window.mobpit.cameraState()[2] - 3.05) < 0.001);
 		assert.equal(await page.locator('.pet-camera').getAttribute('aria-pressed'), 'true');
-		// Zoom past the usual 2.85 m player limit. Exiting mid-scroll also
-		// clears the pet orbit's remaining inertia.
+		// Leaving mid-scroll clears the pet orbit's remaining inertia
+		// and restores the player's chosen zoom.
 		const { width, height } = page.viewportSize();
 		await page.mouse.move(width / 2, height / 2);
 		await page.mouse.wheel(0, -260);

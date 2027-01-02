@@ -17,6 +17,37 @@ export type Wheel = { open: boolean; sector: number; at: readonly number[] };
 /** The button that holds it open, where the stick or the mouse points (up is +y), and a step through the sector's items. */
 export type Turn = { held: boolean; x: number; y: number; step: number };
 
+export const TAB_HOLD_MS = 200;
+
+/** A shared Tab press taps street focus or holds the wheel open. Once
+ * the hold matures the same physical press cannot also focus. */
+export class WheelTab {
+	tab = false;
+	#tap?: { until: number; focus: () => void };
+
+	pressTab(now: number, focus?: () => void) {
+		if (this.tab) return;
+		this.tab = true;
+		this.#tap = focus && { until: now + TAB_HOLD_MS, focus };
+	}
+
+	heldTab(now: number) {
+		if (this.#tap && now >= this.#tap.until) this.#tap = undefined;
+		return this.tab && !this.#tap;
+	}
+
+	releaseTab(now: number) {
+		const tap = this.#tap;
+		this.cancelTab();
+		return tap && now < tap.until ? tap.focus : undefined;
+	}
+
+	cancelTab() {
+		this.tab = false;
+		this.#tap = undefined;
+	}
+}
+
 /** How far a stick has to lean to point. In the middle the sector stays as it is. */
 const LEAN = 0.5;
 

@@ -31,6 +31,8 @@ pub mod drainage;
 pub mod earth;
 pub mod encounter;
 mod field_guide;
+pub mod fight;
+pub mod sparring;
 pub mod street;
 pub use field_guide::{
     dive_site, field_guide, volcanic_fissure, FieldGuide, FieldGuideFn, SurveyMark,
@@ -205,10 +207,14 @@ impl PitInput {
             .then_some(self.shot)
     }
 
-    /// Strip the fitting payload before any movement or game action reads it.
+    /// Strip exclusive command payloads before movement or any game action reads them.
     pub fn controls(self) -> Self {
-        let other = self.fitting().is_some() || self.ready() || self.companion().is_some();
-        if other || self.order().is_some() {
+        if self.fitting().is_some()
+            || self.ready()
+            || self.companion().is_some()
+            || self.fight_frame()
+            || self.order().is_some()
+        {
             Self {
                 buttons: self.buttons & Self::EXPLORE,
                 ..Self::default()
@@ -906,9 +912,13 @@ impl RoomMovement {
     }
 }
 
+// The active block and three neighbours cover a street corner. A
+// boundary replay or a second local client can otherwise rebuild terrain,
+// buildings and colliders on every input. Only predictors use these rooms.
+const PREDICTION_ROOMS: usize = 4;
+
 thread_local! {
-    /// A predictor advances one local player, usually in the same room.
-    static PREDICTED_ROOM: RefCell<Option<RoomMovement>> = const { RefCell::new(None) };
+    static PREDICTED_ROOMS: RefCell<Vec<RoomMovement>> = const { RefCell::new(Vec::new()) };
     /// Aiming repeatedly at a tree or a firebreak needs the same immutable
     /// bed, ramps and walls: the last room that somebody aimed or struck in.
     static AIMED_ROOM: RefCell<Option<RoomMovement>> = const { RefCell::new(None) };
@@ -916,17 +926,40 @@ thread_local! {
     static TOLD: RefCell<Option<ruin::PiecesReport>> = const { RefCell::new(None) };
 }
 
+/// Most recent last, so the common single-player tick only compares one key.
+fn predicted_room(
+    rooms: &mut Vec<RoomMovement>,
+    context: PitRoomContext,
+    build: impl FnOnce(PitRoomContext) -> RoomMovement,
+) -> &RoomMovement {
+    if rooms.last().is_none_or(|r| r.context != context) {
+        if let Some(i) = rooms.iter().position(|r| r.context == context) {
+            rooms[i..].rotate_left(1);
+        } else {
+            if rooms.len() == PREDICTION_ROOMS {
+                rooms.remove(0);
+            }
+            rooms.push(build(context));
+        }
+    }
+    rooms.last().expect("room selected above")
+}
+
+/// A wall or floor can change even while the latest input is next door.
+fn update_client_rooms(mut apply: impl FnMut(&mut RoomMovement)) {
+    PREDICTED_ROOMS.with_borrow_mut(|rooms| rooms.iter_mut().for_each(&mut apply));
+    AIMED_ROOM.with_borrow_mut(|slot| {
+        if let Some(room) = slot {
+            apply(room);
+        }
+    });
+}
+
 /// Tell the predictor and the aim how the stones of a room are now. Both
 /// take an untouched wall for granted until then.
 #[game_pure(TellPiecesFn)]
 pub fn tell_pieces(report: &ruin::PiecesReport) -> bool {
-    for known in [&PREDICTED_ROOM, &AIMED_ROOM] {
-        known.with_borrow_mut(|room| {
-            if let Some(room) = room {
-                room.tell_own(report);
-            }
-        });
-    }
+    update_client_rooms(|room| room.tell_own(report));
     TOLD.set(Some(report.clone()));
     true
 }
@@ -952,16 +985,16 @@ pub fn prime_prediction_with_pieces(
     if heights.len() != n * n || !heights.iter().all(|h| h.is_finite()) {
         return false;
     }
-    PREDICTED_ROOM.with_borrow_mut(|slot| {
-        if slot.as_ref().is_none_or(|room| room.context != context) {
+    PREDICTED_ROOMS.with_borrow_mut(|rooms| {
+        predicted_room(rooms, context, |ctx| {
             let samples = heights
                 .iter()
                 .map(|&h| if h == TERRAIN_HOLE { HOLE } else { h })
                 .collect();
             let field = Heightfield::from_samples([-edge, -edge], TERRAIN_CELL, n, n, samples)
                 .triangulated();
-            *slot = Some(RoomMovement::on_ground(context, field).with_known_damage(watched));
-        }
+            RoomMovement::on_ground(ctx, field).with_known_damage(watched)
+        });
     });
     true
 }
@@ -977,12 +1010,8 @@ pub fn pit_step(
     context: &PitRoomContext,
     _dt: f32,
 ) -> PitState {
-    PREDICTED_ROOM.with(|cache| {
-        let mut cache = cache.borrow_mut();
-        if cache.as_ref().is_none_or(|room| room.context != *context) {
-            *cache = Some(RoomMovement::told(*context));
-        }
-        cache.as_ref().expect("filled above").step(*state, *input)
+    PREDICTED_ROOMS.with_borrow_mut(|rooms| {
+        predicted_room(rooms, *context, RoomMovement::told).step(*state, *input)
     })
 }
 
@@ -1097,6 +1126,20 @@ fn stones_block(stones: &Colliders, from: (f32, f32), to: (f32, f32), z: f32) ->
     // Right below a stone no way leads any closer to it.
     (1..=steps).any(|i| stones.stops(here, at(i as f32 / steps as f32), SLIM, body, STREET_SOLIDS))
         || up > head && stones.overlaps(there, 0.001, [head, up], STREET_SOLIDS)
+}
+
+/// Both axis slides can point through the same round post. Use the
+/// contact normal to keep the tangential part of a glancing step.
+/// The ordinary sweep still checks the result against every obstacle.
+fn fixture_normal(ramps: &Colliders, s: &PitState, next: MoveState) -> Option<[f32; 3]> {
+    let at = [next.x, next.y].map(|v| arena::snap(POS, v));
+    let body = [s.z + STONE_STEP + TOUCH, s.z + TALL];
+    if !ramps.stops([s.x, s.y], at, SLIM, body, LAYER_FIXTURE) {
+        return None;
+    }
+    let [x, y] = ramps.push_out(at, SLIM, LAYER_FIXTURE);
+    let (dx, dy) = (x - at[0], y - at[1]);
+    (dx * dx + dy * dy > 1e-12).then_some([dx, dy, 0.])
 }
 
 /// Whether the move from `(x0, y0)` to `(x1, y1)` with feet at `z` hits
@@ -1232,6 +1275,13 @@ pub fn step_among(
         // Rock is uneven: where it runs further out than it leans, keep clear.
         let turned = barrier(ramps, next.x, next.y, s.z)
             .filter(|&slope| !collide::walkable(slope))
+            .or_else(|| {
+                if on_floor && !aboard && s.dash == 0 && next.dash == 0 {
+                    fixture_normal(ramps, &s, next)
+                } else {
+                    None
+                }
+            })
             .and_then(|slope| {
                 [0.1, 0.4, 1.0, 3.0]
                     .into_iter()
@@ -4353,6 +4403,32 @@ mod tests {
     }
 
     #[test]
+    fn interleaved_prediction_keeps_recent_rooms_and_keys_them_by_seed() {
+        let mut rooms = Vec::new();
+        let mut builds = Vec::new();
+        let mut select = |seed, x| {
+            let context = PitRoomContext { seed, x, y: 0 };
+            let room = predicted_room(&mut rooms, context, |ctx| {
+                builds.push((ctx.seed, ctx.x));
+                RoomMovement::told(ctx)
+            });
+            assert_eq!(room.context, context);
+        };
+        for _ in 0..6 {
+            for x in -2..2 {
+                select(DEFAULT_SEED, x);
+            }
+        }
+        select(DEFAULT_SEED, -2);
+        select(17, -2); // Replaces -1. Keep the other world's -2.
+        select(DEFAULT_SEED, -2);
+        select(DEFAULT_SEED, -1);
+        assert_eq!(rooms.len(), PREDICTION_ROOMS);
+        assert_eq!(builds.len(), 6);
+        assert_eq!(&builds[4..], &[(17, -2), (DEFAULT_SEED, -1)]);
+    }
+
+    #[test]
     fn primed_prediction_replays_the_same_inputs_as_the_authority() {
         for (seed, x, y) in [(DEFAULT_SEED, 2, -7), (DEFAULT_SEED, 6, 9), (17, 6, 9)] {
             let context = PitRoomContext { seed, x, y };
@@ -4362,8 +4438,8 @@ mod tests {
             assert!(prime_prediction(context, &floor.heights));
             floor.heights[0] = f32::NAN;
             assert!(!prime_prediction(context, &floor.heights));
-            PREDICTED_ROOM.with_borrow(|cached| {
-                let room = cached.as_ref().unwrap();
+            PREDICTED_ROOMS.with_borrow(|cached| {
+                let room = cached.last().unwrap();
                 assert_eq!(room.context, context);
                 assert_eq!(room.ground().terrain(), authority.ground().terrain());
             });

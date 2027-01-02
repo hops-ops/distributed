@@ -167,15 +167,15 @@ export function habitatHud(params: URLSearchParams, signal: AbortSignal, markHom
 				<dt>9 / 0</dt><dd>Choose a pet or focus the camera on your dog, cat or goat</dd>
 				<dt>−</dt><dd>Change your dog, cat or goat’s coat</dd>
 				<dt>D-pad</dt><dd>With firearms holstered, left and right cycle pets, up uses the ability, down toggles the close camera</dd>
-				<dt>Tab</dt><dd>Hold for the weapon wheel, point with the mouse and let go. The mouse wheel goes through a sector. On a controller, hold R1, point with the right stick and use the D-pad.</dd>
+				<dt>Tab</dt><dd>Tap to focus a nearby pedestrian or release focus. Hold for the weapon wheel, point with the mouse and let go. The mouse wheel goes through a sector. On a controller, hold LB / L1, point with the right stick and use the D-pad.</dd>
 				<dt>W W</dt><dd>Tap twice and hold to sprint. On a controller, click the left stick (L3).</dd>
 				<dt>Space</dt><dd>Hold for a three-strike fist or sword combo</dd>
-				<dt>Z</dt><dd>Blast the ground five metres ahead or use the first-person crosshair (V). On a controller, hold R1 and take it from the wheel.</dd>
+				<dt>Z</dt><dd>Blast the ground five metres ahead or use the first-person crosshair (V). On a controller, hold LB / L1 and take it from the wheel.</dd>
 				<dt>Shift + Z</dt><dd>Set off a demolition charge there. It takes a few to bring down a temple or a castle. In first person (V) it goes off where you look, up to 22 metres away. On a controller, hold LT and press up on the D-pad.</dd>
-				<dt>Shift + X</dt><dd>Dig a tunnel with weapons holstered, or take it from the wheel (R1). Start on dry ground. Aim uphill in first person to dig an exit.</dd>
+				<dt>Shift + X</dt><dd>Dig a tunnel with weapons holstered, or take it from the wheel (LB / L1). Start on dry ground. Aim uphill in first person to dig an exit.</dd>
 				<dt>Q</dt><dd>Jump or hold to fly with Skyweave boxers</dd>
 				<dt>Shift</dt><dd>Face your attacker and hold to block. Press just before impact to parry.</dd>
-				<dt>E</dt><dd>Dodge in the direction you move or break thin ice</dd>
+				<dt>E</dt><dd>Dodge in the direction you move or break thin ice. In a street fight, use RB / R1 to dodge or let go of a grip.</dd>
 				<dt>F</dt><dd>Harvest, craft, douse fire or use a skiff</dd>
 				<dt>X</dt><dd>Hold to dive, release to surface</dd>
 				<dt>L</dt><dd>Point to the next local landmark</dd>
@@ -356,15 +356,21 @@ export function habitatHud(params: URLSearchParams, signal: AbortSignal, markHom
 	let populated = false;
 	let mode = weather.selectedIndex;
 	let hidden = false;
+	let openedFromPlay = false;
 
 	function show(on: boolean) {
 		if (on && document.pointerLockElement) document.exitPointerLock();
 		// Until the next paint a hidden control can still receive keydown.
 		// Return focus before the panel can swallow the next game shortcut.
-		const returnFocus = !on && panel.contains(document.activeElement);
+		const active = document.activeElement;
+		if (on) openedFromPlay = active === document.body || active instanceof HTMLCanvasElement;
+		const returnFocus = !on && panel.contains(active);
 		panel.hidden = !on;
 		compass.setAttribute('aria-expanded', String(on));
-		if (returnFocus) compass.focus({ preventScroll: true });
+		// Tab selects a pedestrian during play and navigates the HUD
+		// when the panel was opened via the compass.
+		if (returnFocus && openedFromPlay && active instanceof HTMLElement) active.blur();
+		else if (returnFocus) compass.focus({ preventScroll: true });
 		else compass.blur();
 	}
 	function hide(value: boolean) {
