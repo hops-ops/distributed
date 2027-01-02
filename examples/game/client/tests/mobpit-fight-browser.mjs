@@ -415,6 +415,26 @@ test('a confirmed landing frees the player even if the next room updates are lat
 	const { page, errors } = await openPit(h, 'Walker', market, city,
 		page => delayRoomAdmission(page, market, 1250, { onDemand: true }));
 	await playable(page);
+	// Arm on the authority's landing packet, before the renderer can
+	// coalesce it with the end of the follow-through. The current packet
+	// has already reached the client; only later messages are held.
+	await page.evaluate(() => {
+		const { client, pit, fight } = window.mobpit;
+		const stop = client.on('delta', zone => {
+			if (zone !== client.authority?.zoneId) return;
+			const rival = fight().locked;
+			const owner = pit.hello()?.entity;
+			if (!rival || !owner) return;
+			const row = client.authority.replica.entities().find(e => e.kind === 12 &&
+				e.fields.rival === rival && e.fields.owner === owner && e.fields.action &&
+				e.fields.playback.length && e.fields.hp === 72);
+			if (!row) return;
+			window.holdRoomUpdates();
+			const p = client.predictor.authoritative();
+			window.delayedLanding = { rival, x: p.x, y: p.y };
+			stop();
+		});
+	});
 	await look(page, 2, 'throw');
 	await page.keyboard.press('Tab');
 	const id = (await street(page)).locked;
@@ -423,14 +443,12 @@ test('a confirmed landing frees the player even if the next room updates are lat
 	await page.keyboard.down('w');
 	await page.keyboard.press('k');
 	await page.keyboard.up('w');
-	const landing = await page.waitForFunction(() => {
-		const { fight, client } = window.mobpit;
-		const s = fight().status;
-		if (s?.event.kind !== 'Landed' || s.event.action !== 'Slam') return;
-		window.holdRoomUpdates();
-		const p = client.predictor.authoritative();
-		return { x: p.x, y: p.y, locked: !s.canMove };
-	}, null, { polling: 10, timeout: 10_000 });
+	const landing = await page.waitForFunction(id => {
+		const s = window.mobpit.fight().status;
+		const at = window.delayedLanding;
+		if (at?.rival !== id || s?.event.kind !== 'Landed' || s.event.action !== 'Slam') return;
+		return { x: at.x, y: at.y, locked: !s.canMove };
+	}, id, { polling: 10, timeout: 10_000 });
 	const at = await landing.jsonValue();
 	assert.ok(at.locked, 'the release must still be pending when the delay begins');
 	await page.keyboard.down('s');
