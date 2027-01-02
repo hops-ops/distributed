@@ -80,6 +80,7 @@ pub fn surface(name: &str) -> f32 {
     match name {
         "Face" => 1.,
         "Eyes" => 2.,
+        "Mouth" => 16.,
         "Toes" => 3.,
         "Groom_12_Cuffs" => 13.,
         _ if name.starts_with("Body_") => 3.,

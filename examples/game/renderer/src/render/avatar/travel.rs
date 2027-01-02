@@ -54,6 +54,8 @@ pub(super) struct Travel {
     rig: crate::melee::Rig,
     pub(super) visit: crate::greeting::Visit,
     pub(super) sidewalk: crate::sidewalk::Social,
+    /// How talk and mood turn the head, nod it down and tilt it, in radians.
+    pub(super) bearing: [f64; 3],
 }
 
 impl Travel {
@@ -138,6 +140,7 @@ impl Travel {
             firearm: None,
             visit: Default::default(),
             sidewalk: Default::default(),
+            bearing: [0.; 3],
             rig,
         })
     }
@@ -300,6 +303,13 @@ impl Travel {
         }
         self.sidewalk.apply(&mut body);
         performance.react(&mut body);
+        for (joint, share) in [(4, 0.4), (5, 0.6)] {
+            let [turn, nod, tilt] = self.bearing.map(|angle| angle * share);
+            body.q[joint] = Quaternion::from_rotation_y(turn)
+                * Quaternion::from_rotation_x(nod)
+                * Quaternion::from_rotation_z(tilt)
+                * body.q[joint];
+        }
         let mut hips = self.rest + body.hips * scale;
         hips += self.rig.meet(&self.melee, &mut body, hips);
         let mut planted = moving.max(footwork.weight()) * performance.ground_weight();

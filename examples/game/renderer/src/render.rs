@@ -6919,6 +6919,9 @@ impl Drawn {
 struct Drawn {
     #[serde(default)]
     speaking: bool,
+    /// A line that they start to say in this frame.
+    #[serde(default)]
+    say: Option<String>,
     /// Gait phase and stride in metres, set only by the local yard drill.
     #[serde(default)]
     warden: Option<[f32; 2]>,

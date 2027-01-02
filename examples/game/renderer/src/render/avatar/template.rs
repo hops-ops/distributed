@@ -2,6 +2,7 @@
 //! transforms and animated face, but only the wardrobe pieces they equip.
 use super::super::{Attribute, BufferAttribute, BufferGeometry, Matrix4, Mesh, Vector3};
 use super::ears::{thickness, THICK};
+use super::features::{relief, Features};
 use super::{error, patterns, playback, Arc, NodeKind, Object3D, Outfit, Programs, Scene};
 use crate::hair::{
     beard::{Follicle, Skin, CORNERS},
@@ -25,6 +26,7 @@ pub(super) struct Template {
     animated: Vec<Object3D>,
     pub playback: playback::Bank,
     pub patterns: patterns::Patterns,
+    pub features: Features,
     /// The hair of the last portraits. It is some ten megabytes for a haircut. The ponytail
     /// takes two of these, and a beard one.
     hair: RefCell<[(String, [Arc<BufferGeometry>; 2]); 3]>,
@@ -36,7 +38,11 @@ pub(super) struct Template {
 }
 
 impl Template {
-    pub fn new(mut scene: Scene, instance: GltfInstance) -> Result<Rc<Self>, String> {
+    pub fn new(
+        mut scene: Scene,
+        instance: GltfInstance,
+        features: Features,
+    ) -> Result<Rc<Self>, String> {
         let mut required: HashSet<_> = instance
             .clips
             .iter()
@@ -46,6 +52,9 @@ impl Template {
         for &id in &instance.meshes {
             let part = scene.get_mut(id).map_err(error)?;
             compact_skin(part)?;
+            if let NodeKind::Mesh(mesh) = &mut part.kind {
+                relief(&part.name, &mut mesh.geometry)?;
+            }
             if part.name == "Face" {
                 lit_face = carry_shape(part)?;
             }
@@ -81,6 +90,7 @@ impl Template {
             animated,
             playback,
             patterns: Default::default(),
+            features,
             hair: Default::default(),
             follicles: Default::default(),
             lit_face,

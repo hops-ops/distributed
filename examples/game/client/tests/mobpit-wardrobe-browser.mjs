@@ -70,6 +70,67 @@ async function expectIndependentProfiles(page, { starters, everyday, physique })
 	}
 }
 
+// Names of movements can all be right while a face does nothing. Look at the pixels of one: a
+// mood and a word have to change it, and both have to leave it as it was.
+async function expectFaces(page, { starters, everyday }) {
+	const moved = await page.evaluate(async ({ starters, everyday }) => {
+		const size = 400;
+		const canvas = document.createElement('canvas');
+		canvas.style.cssText = 'position:fixed;left:-500px;top:0;width:400px;height:400px';
+		document.body.append(canvas);
+		let stage;
+		try {
+			stage = await window.mobpit.renderer.fittingRoom(canvas, true);
+			const { complete } = await import('/src/mobpit/pipelines.ts');
+			const { device } = canvas.getContext('webgpu').getConfiguration();
+			const ctx = new OffscreenCanvas(size, size).getContext('2d', { willReadFrequently: true });
+			const moved = [];
+			for (const look of starters) {
+				const draw = (seconds = 0) => {
+					for (let t = 0; t <= seconds; t += 0.05) stage.draw(look, everyday, 0, 1, 0, 50, 0, 0, 0, 0, 0, 0);
+				};
+				const pixels = () => {
+					ctx.drawImage(canvas, 0, 0, size, size);
+					// Around the mouth. Someone left alone also gets finer hair.
+					return ctx.getImageData(160, 210, 80, 70).data;
+				};
+				draw();
+				while (!complete(device)) await new Promise(requestAnimationFrame);
+				draw(3);
+				const rest = pixels();
+				const change = () => {
+					const now = pixels();
+					let sum = 0;
+					for (let i = 0; i < now.length; i++) sum += Math.abs(now[i] - rest[i]) > 24;
+					return sum;
+				};
+				const faces = {};
+				stage.feel(1, 0);
+				draw(2);
+				faces.joy = change();
+				stage.feel(0, 0);
+				draw(4);
+				faces.calm = change();
+				stage.say('[AA AA AA AA]');
+				draw(0.35);
+				faces.word = change();
+				draw(3);
+				faces.silent = change();
+				moved.push(faces);
+			}
+			return moved;
+		} finally {
+			stage?.free();
+			canvas.remove();
+		}
+	}, { starters, everyday });
+	for (const { joy, calm, word, silent } of moved) {
+		assert.ok(joy > 2000 && word > 1500, JSON.stringify(moved));
+		// Breath holds somewhere else each time, which moves the edges of the lips a little.
+		assert.ok(calm < joy / 3 && silent < word / 3, JSON.stringify(moved));
+	}
+}
+
 async function expectSelection(page, { look, gear, physique = 0 }) {
 	await page.waitForFunction(([look, gear, physique]) => {
 		const { client, renderer } = window.mobpit;
@@ -320,6 +381,7 @@ test('WebGPU fitting stays private, rejects locked equipment and replicates the 
 		const catalog = await page.evaluate(() => JSON.parse(window.mobpit.renderer.wardrobeCatalog()));
 		const preset = presets(catalog);
 		await expectIndependentProfiles(page, catalog);
+		await expectFaces(page, catalog);
 		assert.equal(await panel.locator('[data-field=height] output').textContent(), '182 cm');
 		assert.equal(await panel.locator('[data-field=hair] button').count(), 16);
 		const initial = { look: catalog.starters[0], gear: preset.Everyday };
@@ -338,6 +400,16 @@ test('WebGPU fitting stays private, rejects locked equipment and replicates the 
 		assert.equal(worn.wear, 0);
 		assert.equal(worn.condition & 0xffff, 0);
 		await op('zoom').click();
+		// Nobody else sees the face that is tried on, and a line can have a U in it.
+		const mood = panel.getByRole('button', { name: 'Anger' });
+		await mood.click();
+		assert.equal(await mood.getAttribute('aria-pressed'), 'true');
+		await panel.getByLabel('A line to say').fill('');
+		await panel.getByLabel('A line to say').pressSequentially('You too');
+		await panel.getByRole('button', { name: 'Say' }).click();
+		await mood.click();
+		assert.equal(await mood.getAttribute('aria-pressed'), 'false');
+		await expectSelection(peer.page, initial);
 		const field = key => catalog.features.find(f => f.key === key);
 		const look = choose(choose(choose(initial.look, field('frame'), 1), field('beard'), 0), field('hair'), 4);
 		const edited = { look: choose(look, field('nose'), 7), gear: preset.Training };

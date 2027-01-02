@@ -112,6 +112,29 @@ body:has(.pit-rooms.chart-open) .vr-launch { display: none; }
 	background-color: #0d1b20d6; border: 1px solid #9fb9ba52; border-radius: 4px;
 }
 .vr-studio select:hover { border-color: #c1a36d; }
+.vr-face { position: absolute; top: 118px; left: var(--gutter); z-index: 1; width: 140px; }
+.vr-mood {
+	--x: 0; --y: 0;
+	position: relative; aspect-ratio: 1; margin-bottom: 8px; cursor: crosshair; touch-action: none;
+	border: 1px solid #9fb9ba52; border-radius: 50%;
+	background: radial-gradient(circle,#0d1b2066 8%,#0d1b20d6 72%);
+}
+.vr-mood button {
+	position: absolute; min-height: 20px; padding: 0 4px; border: 0; border-radius: 9px;
+	left: calc(50% + 41% * cos(var(--turn))); top: calc(50% - 43% * sin(var(--turn)));
+	background: #0d1b20be; color: #bccecc; font-size: 11px; transform: translate(-50%,-50%);
+}
+.vr-mood button:hover, .vr-mood button[aria-pressed=true] { color: #fff; background: #57492fe0; }
+.vr-mood i {
+	position: absolute; width: 11px; height: 11px; border-radius: 50%; background: var(--gold); pointer-events: none;
+	left: calc(50% + 27% * var(--x)); top: calc(50% - 27% * var(--y)); transform: translate(-50%,-50%);
+}
+.vr-say { display: flex; gap: 4px; }
+.vr-say input {
+	flex: 1; min-width: 0; min-height: 32px; padding: 5px 6px; font: 600 12px system-ui, sans-serif;
+	color: var(--paper); background: #0d1b20d6; border: 1px solid #9fb9ba52; border-radius: 4px;
+}
+.vr-say button { background: #0d1b20be; border-color: #9fb9ba52; color: #eee8d9; min-height: 32px; padding: 0 9px; }
 .vr-pose { bottom: 3%; }
 .vr-pose button { background: #0d1b20be; border-color: #9fb9ba52; color: #eee8d9; min-height: 36px; padding: 0 14px; }
 .vr-pose button:hover:enabled { background: #203136; }
@@ -269,6 +292,8 @@ body:has(.pit-rooms.chart-open) .vr-launch { display: none; }
 	.vr[open] { width: 100vw; height: 100dvh; grid-template-columns: 1fr; grid-template-rows: 42dvh 1fr; border: 0; border-radius: 0; }
 	.vr-identity { top: 15px; max-width: 38%; overflow-wrap: anywhere; }
 	.vr-identity h2 { font-size: 22px; }
+	.vr-face { top: 66px; width: 116px; }
+	.vr-mood button { font-size: 9px; padding: 0 3px; }
 	.vr-deck { border-left: 0; }
 	.vr-tabs button, .vr-tabs button[aria-pressed=true] { min-height: 46px; }
 	.vr-pose { bottom: 2%; gap: 4px; }
@@ -284,6 +309,9 @@ body:has(.pit-rooms.chart-open) .vr-launch { display: none; }
 	.vr-studio select { min-height: 26px; padding: 2px; }
 	.vr-identity h2, .vr-rotate { display: none; }
 	.vr-identity { top: 12px; }
+	.vr-face { top: 34px; width: 92px; }
+	.vr-mood button { font-size: 8px; padding: 0 2px; }
+	.vr-say input { display: none; }
 }
 @media (max-height: 640px) and (orientation: portrait) {
 	.vr-pose { bottom: 1%; }
