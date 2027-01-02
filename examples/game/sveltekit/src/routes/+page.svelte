@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { page } from '$app/state';
 	import { enhance } from '$app/forms';
+	import { registerDistributedReloadState } from '@hops-ops/distributed/sveltekit';
 	import { onMount } from 'svelte';
 	import { downloadEntry } from '$lib/entry.svelte.ts';
 	import Transfer from '$lib/Transfer.svelte';
@@ -12,8 +13,22 @@
 	const destination = $derived(city === '1' || city === '0' ? `/pit?city=${city}` : '/pit');
 	const trip = $derived(city === '1' ? 'Visit Coppercross' : city === '0' ? 'Return to entrance' : '');
 	let starting = $state(false);
+	let name = $state('');
 	onMount(() => {
 		void downloadEntry().catch(() => { /* Transfer offers a retry. */ });
+		if (!document.head.querySelector('meta[name="distributed-program"]')) return;
+		return registerDistributedReloadState({
+			key: 'mobpit.welcome',
+			ready: () => !starting,
+			scopeKey: () => data.session?.user ? 'signed-in' : 'visitor',
+			state: [{
+				key: 'player-name', fingerprint: 'v1',
+				capture: () => name,
+				restore: value => {
+					if (!data.session?.user && !name && typeof value === 'string') name = value.slice(0, 16);
+				}
+			}]
+		});
 	});
 </script>
 
@@ -51,7 +66,7 @@
 					<label for="name">Player name</label>
 					<div class="name">
 						<svg width="22" height="22" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.6" fill="none" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21v-2c0-6.5 16-6.5 16 0v2Z"/></svg>
-						<input id="name" name="username" autocomplete="nickname" autocapitalize="none" spellcheck="false" placeholder="Choose a name" required minlength="3" maxlength="16"
+						<input id="name" name="username" bind:value={name} autocomplete="nickname" autocapitalize="none" spellcheck="false" placeholder="Choose a name" required minlength="3" maxlength="16"
 							pattern="[A-Za-z][A-Za-z0-9_\-]{'{'}2,15{'}'}" title="Start with a letter. Use 3–16 letters, numbers, hyphens or underscores." />
 					</div>
 					<button class="play" disabled={starting} data-testid="signin">Play as guest {@render arrow()}</button>

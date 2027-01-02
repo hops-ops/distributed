@@ -78,6 +78,33 @@ test('game deferral gates a changed contract before downloads and recovers after
 	await until(() => tab.reloads() === 1);
 });
 
+test('a rollback withdraws a deferred update before the next match decision', async t => {
+	const loaded = release(1);
+	let active = release(2);
+	const tab = await browser(t, loaded, () => active);
+	let approved = false;
+	let prompts = 0;
+	let withdrawn = 0;
+	window.addEventListener('distributed:update-superseded', () => {
+		approved = false;
+		withdrawn++;
+	});
+	tab.api.registerDistributedReloadState({ key: 'match', ready() {
+		if (!approved) prompts++;
+		return approved;
+	} });
+	await until(() => prompts === 1);
+	active = { ...loaded, sequence: 3 };
+	approved = true;
+	tab.gate.retryUpdate();
+	await until(() => withdrawn === 1);
+	active = release(4);
+	window.dispatchEvent(new Event('online'));
+	await until(() => prompts === 2);
+	assert.equal(tab.downloads(), 0);
+	assert.equal(tab.reloads(), 0);
+});
+
 test('a superseded download cannot navigate and a server refusal closes the gate', async t => {
 	const current = release(1);
 	const rollback = { ...current, sequence: 3 };

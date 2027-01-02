@@ -519,6 +519,15 @@ and `vite dev` on `SVELTEKIT_PORT` (default 5573). What each piece replaces:
   not a room gets 409, another origin 403, no session 401. The page's
   `load` uses `tickets.resolve(event)`. There is no `/dev/ticket` call and
   no guest token.
+- **Deployment updates.** The sealed SvelteKit build uses Distributed's
+  program feed and the deployment's increasing `DISTRIBUTED_PROGRAM_SEQUENCE`.
+  The welcome page updates automatically and restores an anonymous name
+  draft. Signing in defers updates. In the pit, **Update & rejoin** lets
+  players finish a fight or save their character first. The framework
+  verifies the new files before reloading the same URL. A failed download
+  offers a retry. The session and saved room determine where play resumes.
+  A single server restarting can still briefly interrupt connections.
+
 - **Code generation.** `distributed.config.js` lists both surfaces.
   `games`: the Mob Pit zone surface; the Vite plugin runs `game-manifest`,
   `game-client` and `game-wasm` on start and on Rust changes (`server/src`,

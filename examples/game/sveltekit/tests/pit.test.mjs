@@ -5,7 +5,7 @@
  */
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { generateKeyPairSync, randomBytes } from 'node:crypto';
+import { createHash, generateKeyPairSync, randomBytes } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
@@ -28,6 +28,56 @@ const UI_PORT = Number(process.env.SVELTEKIT_PORT ?? 5573);
 const SERVICE_PORT = Number(process.env.MOBPIT_SERVICE_PORT ?? GAME_PORT + 2);
 const ORIGIN = `http://127.0.0.1:${UI_PORT}`;
 const GRAPHQL = `http://127.0.0.1:${SERVICE_PORT}/graphql`;
+
+// Publish a tiny second release to this tab. Exercise the real watcher,
+// integrity checks and document reload without replacing the shared server.
+async function deploy(page, playing) {
+	const meta = page.locator('meta[name="distributed-program"]');
+	const before = await meta.getAttribute('content');
+	const { application, contractId, sequence } = JSON.parse(decodeURIComponent(before));
+	const hash = value => createHash('sha256').update(value).digest('hex');
+	const path = '/release.txt';
+	const sha256 = hash('ready');
+	const programId = hash(JSON.stringify([1, application, contractId, [[path, sha256]]]));
+	const target = { application, programId, contractId, sequence: sequence + 1 };
+	const after = encodeURIComponent(JSON.stringify(target));
+	let broken = playing;
+	let downloads = 0;
+	await page.route('**/__distributed/program', route => route.fulfill({ json: target }));
+	await page.route('**/__distributed/program/assets', route => route.fulfill({
+		json: { version: 1, ...target, assets: [{ path, sha256 }] }
+	}));
+	await page.route('**' + path, route => {
+		downloads++;
+		return route.fulfill({ body: broken ? 'incomplete' : 'ready' });
+	});
+	// Change only the next document's stamp, leaving its network origin
+	// intact for Chromium's local WebSocket permission checks.
+	await page.addInitScript(content => {
+		const observer = new MutationObserver(() => {
+			const tag = document.head?.querySelector('meta[name="distributed-program"]');
+			if (tag) {
+				observer.disconnect();
+				tag.content = content;
+			}
+		});
+		observer.observe(document, { childList: true, subtree: true });
+	}, after);
+	await page.evaluate(() => window.dispatchEvent(new Event('online')));
+	if (playing) {
+		const update = page.getByRole('button', { name: 'Update & rejoin' });
+		await update.waitFor();
+		assert.equal(downloads, 0);
+		await update.press('Enter');
+		const retry = page.getByRole('button', { name: 'Retry update' });
+		await retry.waitFor();
+		assert.equal(await meta.getAttribute('content'), before);
+		broken = false;
+		await retry.press('Enter');
+	}
+	await page.locator('meta[name="distributed-program"][content="' + after + '"]').waitFor({ state: 'attached' });
+	assert.ok(downloads > 0);
+}
 
 /** The SvelteKit server's API signing key (private) and the service's JWKS (public). */
 function apiKeys() {
@@ -201,6 +251,10 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 			await probe.waitForURL(`${ORIGIN}/${query}`);
 			assert.equal(await probe.locator('input[name=redirectTo]').first().inputValue(), '/pit' + query);
 		}
+		await probe.getByText('Game files ready').waitFor();
+		await probe.fill('#name', 'River');
+		await deploy(probe, false);
+		await probe.waitForFunction(() => document.querySelector('#name')?.value === 'River');
 		const gpu = await probe.evaluate(async () => {
 			const adapter = await navigator.gpu?.requestAdapter().catch(() => null);
 			if (!adapter) return null;
@@ -555,6 +609,9 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 					arm.training.place === 'field' && arm.weapon === weapon && (arm.arms & 15) !== 0;
 			}, primary, { ...tick, timeout: 90_000 });
 		}
+		await deploy(bob, true);
+		await waitForGame(bob);
+		await checkBob();
 		assert.deepEqual(errors, []);
 
 	} finally {
