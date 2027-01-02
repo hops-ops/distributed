@@ -1,4 +1,5 @@
 <script lang="ts">
+	import DeploymentUpdate from '$lib/DeploymentUpdate.svelte';
 	import { browser } from '$app/environment';
 	import { page } from '$app/state';
 	import { onDestroy, untrack } from 'svelte';
@@ -65,6 +66,7 @@
 {/if}
 {#if data.gqlError}<p class="gql-error" data-testid="gql-error">{data.gqlError}</p>{/if}
 {@render children()}
+<DeploymentUpdate />
 
 <style>
 	:global(body) { margin: 0; background: #0d0b10; color: #e6e1ea; font: 14px/1.4 system-ui, sans-serif; }
