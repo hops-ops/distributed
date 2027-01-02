@@ -1086,7 +1086,9 @@ grip, punches, flight and natural facial animation.
 - [Locomotion](../src/locomotion.rs) advances phase by ground distance.
   At 5 m/s the run mixes the neutral capture with a longer jog. Near
   contact the renderer adjusts each ankle against local terrain and
-  platform support. It releases this correction during leg recovery.
+  platform support. It releases this correction during leg recovery. Between the two a toe
+  went into the floor as it left: the tip of a boot by up to 6 cm in a fast run to the side. Now the
+  knee bends until it is out (`Leg::plant`).
 - [Action layers](../src/performance.rs) keep the sword swing independent
   of the legs. Damage, firing, landing and dash are visual responses to
   existing gameplay signals. The simulation owns hit timing and travel.
@@ -1121,7 +1123,22 @@ intentionally regenerate after changing the compiler, run
 `node vesper/motion/pack.mjs target/motion --write`. An existing studio
 directory with the same Three.js version can replace `target/motion` in
 that command. Keep `poses.bin`, `sources.json` and the credits together.
-Run `cargo test --locked --lib` for rig, motion and gameplay pose checks.
+Run `cargo test --locked --lib` for rig, motion and gameplay pose checks. They take the skin and
+the clothes of both models through the bank:
+
+- No sole is in the floor ([`soles.rs`](../src/soles.rs)), on the spot or at a walk or run in eight
+  directions. A bare foot may go 2.5 mm in, and a boot, which is stiff and shares the pose, 7 mm on
+  the spot and 16 mm while it rolls off.
+- No sleeve or shoulder is pulled further than today ([`strain.rs`](../src/strain.rs)). The armpit
+  gives most, three times its length in a jump with the arms up.
+
+To see where something is pulled, draw that instead of its color: grey is as it was made, yellow is
+up to half as long again, and red is more. Hair is always red.
+
+```
+PATCH="$(cat ../renderer/vesper/stretch.json)" SHOTS='[["Everyday","Default",0.4,0.35,0,1,18]]' \
+  STILL=0 node tests/vesper-portrait.mjs <out> now=<kael.glb>,<lyra.glb>   # in client/
+```
 
 ## Source and notices
 

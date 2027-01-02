@@ -31,6 +31,10 @@ mod companion_clock;
 mod greeting;
 #[cfg(test)]
 mod rig_fixture;
+#[cfg(test)]
+mod soles;
+#[cfg(test)]
+mod strain;
 
 #[cfg(any(target_arch = "wasm32", test))]
 mod charm;

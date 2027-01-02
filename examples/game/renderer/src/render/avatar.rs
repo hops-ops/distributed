@@ -1238,7 +1238,7 @@ impl Avatar {
                 // Two shape keys lift its arms, and what is sewn on goes with it.
                 // Far away it only follows the joints.
                 for (weight, arm) in mesh.morph_weights.iter_mut().zip(&sleeves) {
-                    *weight = reach * travel::lifted(arm[3]);
+                    *weight = reach * crate::twist::lifted(arm[3].into());
                 }
             }
             if let NodeKind::Mesh(m) = &mut mesh.kind {
