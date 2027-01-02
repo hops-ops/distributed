@@ -37,7 +37,7 @@ async function look(page, distance = 3.7, setup = 'walk') {
 			Math.max(Math.abs(p.x), Math.abs(p.y)) < 5 &&
 			(p.x - me.x) * p.vx + (p.y - me.y) * p.vy <= 0);
 		if (!p) return false;
-		renderer.setCamera(Math.atan2(me.y - p.y, me.x - p.x) + 0.42, 1.31, 4.6);
+		renderer.setCameraBearing(Math.atan2(me.y - p.y, me.x - p.x) + 0.42);
 		return s.near === p.id;
 	}, [distance, setup], { timeout: setup === 'handoff' ? 52_000 : 30_000 });
 }
@@ -90,6 +90,9 @@ test('a walk-up grapple, slam and mount keep both players in the same live stree
 	assert.equal((await street(page)).locked, 0);
 	assert.equal((await street(page)).status, undefined);
 	assert.equal(await page.evaluate(() => window.mobpit.renderer.view()), 'third');
+	// Direct entry may turn toward a pedestrian, but must keep the
+	// same shoulder camera a normal walk into Coppercross would use.
+	assert.equal(await page.evaluate(() => window.mobpit.renderer.cameraPreset()), 'exploration');
 	assert.equal(await page.locator('.fight-options, .fight-enter, .in-fight').count(), 0);
 	const other = await openPit(await h.newBrowser(), 'webgpu', 'Witness', market, city);
 	await playable(other.page);
@@ -137,6 +140,7 @@ test('a walk-up grapple, slam and mount keep both players in the same live stree
 	assert.ok(Math.hypot(here[0] - initial[0], here[1] - initial[1]) < 5);
 	await page.keyboard.press('Tab');
 	await page.waitForFunction(() => !window.mobpit.fight().locked);
+	assert.equal(await page.evaluate(() => window.mobpit.renderer.cameraPreset()), 'exploration');
 	// We can walk before they get up. They become a threat again
 	// when they regain their feet, even with focus released.
 	await page.waitForFunction(id => window.mobpit.fight().threat === id, focus, { timeout: 4500 });

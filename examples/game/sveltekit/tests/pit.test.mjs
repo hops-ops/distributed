@@ -640,7 +640,7 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 				const m = window.mobpit, s = m.fight(), me = m.pit.me().fields;
 				const p = s.people.find(p => p.available && p.distance < 2.5);
 				if (!p) return false;
-				m.renderer.setCamera(Math.atan2(me.y - p.y, me.x - p.x) + 0.42, 1.31, 4.6);
+				m.renderer.setCameraBearing(Math.atan2(me.y - p.y, me.x - p.x) + 0.42);
 				return s.near === p.id;
 			}, null, ready);
 			await bob.keyboard.press('Tab');

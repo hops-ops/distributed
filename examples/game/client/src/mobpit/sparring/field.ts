@@ -19,7 +19,7 @@ export interface FightRenderer {
 	forwardY(): number;
 	project(x: number, up: number, y: number): Float64Array;
 	cameraState(): Float64Array;
-	setCamera(yaw: number, pitch: number, distance: number): void;
+	setCameraBearing(yaw: number): void;
 }
 
 type Options = {
@@ -570,15 +570,16 @@ export function streetFights(options: Options) {
 		}
 		if (intro && walkers.length && clock && people.length && view.view() === 'third') {
 			// The direct street link arrives at the ordinary market spawn.
-			// Face down an inhabited street once, then leave the orbit alone.
+			// Set only the bearing. A full orbit would replace the selected
+			// Habitats framing, including its shoulder offset and running zoom.
 			// Prefer someone approaching the corner over someone who is
 			// about to leave it while the last city meshes stream in.
 			const cost = (p: Pedestrian) => Math.hypot(p.x + 1.15 * p.vx - me!.x, p.y + 1.15 * p.vy - me!.y);
 			const p = people.filter(p => p.available).sort((a, b) => cost(a) - cost(b))[0];
 			if (p) {
 				shoulder = shoulderSide(p, me);
-				const offset = shoulderAngle(0.52, p.distance, 4.5, innerWidth / innerHeight);
-				view.setCamera(Math.atan2(me.y - p.y, me.x - p.x) + shoulder * offset, 1.315, 4.5);
+				const offset = shoulderAngle(0.52, p.distance, view.cameraState()[2], innerWidth / innerHeight);
+				view.setCameraBearing(Math.atan2(me.y - p.y, me.x - p.x) + shoulder * offset);
 				intro = false;
 			}
 		}
@@ -600,14 +601,14 @@ export function streetFights(options: Options) {
 		const pair = orbit ? own?.row : undefined;
 		const gap = pair ? Math.hypot(pair.x - me.x, pair.y - me.y) : tracking?.distance ?? 0;
 		if ((pair || gap > 0.4) && view.view() === 'third' && !options.blocked() && now >= manualUntil) {
-			const [yaw, pitch, zoom] = view.cameraState();
+			const [yaw, , zoom] = view.cameraState();
 			// Hold the same shoulder between punches so the camera
 			// does not swing back seven degrees on every release.
 			const reveal = pair || target?.hostile ? 0.84 : 0.72;
 			const offset = shoulderAngle(pair ? reveal : Math.min(reveal, 1.75 / gap), gap, zoom, innerWidth / innerHeight);
 			const error = pair ? gripCorrection(yaw, pair.yaw, shoulder, offset) : angle(me.face - Math.PI + shoulder * offset - yaw);
 			const delta = orbitStep(error, pair ? orbit : 4.5, dt);
-			if (delta) view.setCamera(yaw + delta, pitch, zoom);
+			if (delta) view.setCameraBearing(yaw + delta);
 		}
 		const current = (own?.row.mobile && target ? target : people.find(p => p.id === (own?.row.rival ?? attempt?.id)))
 			?? target ?? threat ?? near;
