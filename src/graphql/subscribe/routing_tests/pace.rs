@@ -37,8 +37,8 @@ impl LiveRead for Page {
         Ok((vec![(frame, held)], page.takes))
     }
 
-    fn touched_by(&self, held: &HeldRows, change: &ReadModelChange) -> bool {
-        self.read.touched_by(held, change)
+    fn touched_by(&self, held: &HeldRows, offer: &Offer) -> bool {
+        self.read.touched_by(held, offer)
     }
 
     fn interest(&self, held: &HeldRows) -> Interest {
@@ -46,7 +46,7 @@ impl LiveRead for Page {
     }
 
     fn at_once(&self, held: &HeldRows, interest: &Interest, offer: &Offer) -> bool {
-        self.read.shows(held, interest, &offer.change)
+        self.read.shows(held, interest, offer)
     }
 }
 
@@ -84,13 +84,17 @@ impl Pages {
             claims: vec![("x-org".into(), org.to_string())],
             within: None,
             related: Vec::new(),
+            near: Vec::new(),
+            only_tells: false,
             found_by: Vec::new(),
         };
         let mut read = RowRead {
             scans: vec![scan],
             ..RowRead::default()
         };
-        self.hub.watch(&mut read);
+        let ways = read.scans.iter().map(|scan| scan.ways(&|_| None));
+        let ways = ways.collect();
+        self.hub.watch(&mut read, ways);
         let page = Page {
             read,
             executions: Arc::clone(&self.executions),

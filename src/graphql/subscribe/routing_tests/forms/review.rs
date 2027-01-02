@@ -491,7 +491,7 @@ async fn a_read_at_its_limits_misses_nothing() {
         save(&store, vec![mutation]).await;
         let offer = tokio::time::timeout(Duration::from_secs(20), live.changes.next(&interest));
         let offer = offer.await.expect("the read is woken").unwrap();
-        assert!(live.touched_by(&offer.change));
+        assert!(live.touched_by(&offer));
         live.changes.skip();
         let (shows, held) = run(&engine.inner, &live.plan, "").await;
         (live.shows, live.held) = (shows, held);

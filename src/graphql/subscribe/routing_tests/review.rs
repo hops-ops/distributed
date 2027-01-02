@@ -795,10 +795,10 @@ impl Live {
         }
     }
 
-    pub(super) fn touched_by(&self, change: &ReadModelChange) -> bool {
+    pub(super) fn touched_by(&self, offer: &Offer) -> bool {
         match (&self.plan.routed, &self.held) {
-            (Some(routed), Some(held)) => routed.rows.touched_by(held, change),
-            _ => names_a_table(change, &self.plan.tables_touched),
+            (Some(routed), Some(held)) => routed.rows.touched_by(held, offer),
+            _ => offer.names(&self.plan.tables_touched),
         }
     }
 }
@@ -1050,7 +1050,7 @@ where
                 Ok(_) => {
                     let change = published.try_recv().expect("a commit is published");
                     history.push_str(&format!("{change:?}\n"));
-                    engine.change_hub().publish(change);
+                    publish(engine.change_hub(), change).await;
                     seen.commits += 1;
                     sent += 1;
                 }
@@ -1069,7 +1069,7 @@ where
             while let Some(offer) = live.changes.next(&interest).now_or_never() {
                 let offer = offer.expect("the hub lives");
                 offered = true;
-                touched |= live.touched_by(&offer.change);
+                touched |= live.touched_by(&offer);
             }
             let (fresh, _) = run(inner, live.query(), &live.about).await;
             let news = fresh != live.shows;

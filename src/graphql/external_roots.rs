@@ -18,15 +18,14 @@ use tokio::time::Instant;
 
 use super::compile::{selection_from_field, SelectionNode};
 use super::engine::{EngineInner, ExecutionAuthority};
-use super::live_engine::Interest;
+use super::live_engine::{Interest, Offer};
 use super::protocol::{
     DistributedLiveMetadata, DistributedLiveMode, DistributedQuerySnapshot,
     ProtocolResponseAccumulator, RequestedLiveResume,
 };
 use super::schema::{client_error, execution_privilege};
 use super::subscribe::{
-    evidence_failed, names_a_table, response_hash, LiveFrame, LiveQueryStream, LiveRead,
-    LiveResult, Record,
+    evidence_failed, response_hash, LiveFrame, LiveQueryStream, LiveRead, LiveResult, Record,
 };
 use super::surface::external::external_types;
 use super::surface::{
@@ -34,7 +33,6 @@ use super::surface::{
     Surface,
 };
 use crate::microsvc::Session;
-use crate::read_model::ReadModelChange;
 
 fn type_ref(type_name: &str, nullable: bool) -> TypeRef {
     if nullable {
@@ -362,7 +360,7 @@ impl LiveRead for ExternalRead {
         Interest::tables(change_keys)
     }
 
-    fn touched_by(&self, change_keys: &Self::Held, change: &ReadModelChange) -> bool {
-        names_a_table(change, change_keys)
+    fn touched_by(&self, change_keys: &Self::Held, offer: &Offer) -> bool {
+        offer.names(change_keys)
     }
 }

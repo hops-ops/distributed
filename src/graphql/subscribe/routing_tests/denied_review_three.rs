@@ -4,6 +4,9 @@
 use super::*;
 use crate::graphql::execute::execute_plan;
 
+#[path = "denied_audience.rs"]
+mod audience;
+
 #[derive(Clone, Serialize, Deserialize, ReadModel)]
 #[table("rooms")]
 struct Room {
@@ -65,10 +68,7 @@ fn rooms_registry() -> TableSchemaRegistry {
 
 /// `indexed` and `bare` read what a related row makes theirs, by a column with an
 /// index and by one without. `any` reads everything.
-fn rooms_engine(
-    pool: impl Into<GraphqlPool>,
-    changes: broadcast::Receiver<ReadModelChange>,
-) -> GraphqlEngine {
+fn rooms_engine(pool: impl Into<GraphqlPool>) -> GraphqlEngine {
     let all = || read().all_columns().aggregations();
     let mine = |column: &str| col(column).eq(claim("x-user-id"));
     let seats = ModelPermissions::new()
@@ -88,7 +88,8 @@ fn rooms_engine(
         .model::<Seat>(seats)
         .statement_timeout(PATIENCE)
         .max_rows(1 << 40)
-        .change_stream(changes)
+        // What is committed, each test publishes itself.
+        .change_stream(broadcast::channel(1).1)
         .build()
         .unwrap()
 }
@@ -101,7 +102,7 @@ async fn rooms_on_sqlite() -> (crate::SqliteRepository, GraphqlEngine) {
         .bootstrap_table_schema_for_dev(&rooms_registry())
         .await
         .unwrap();
-    let engine = rooms_engine(store.pool().clone(), store.read_model_changes());
+    let engine = rooms_engine(store.pool().clone());
     (store, engine)
 }
 
@@ -125,8 +126,7 @@ async fn rooms_on_postgres(
         .bootstrap_table_schema_for_dev(&rooms_registry())
         .await
         .unwrap();
-    let changes = from_here(store.read_model_changes()).await;
-    Some((schema, store, rooms_engine(pool, changes)))
+    Some((schema, store, rooms_engine(pool)))
 }
 
 fn leak(text: String) -> &'static str {
@@ -208,7 +208,7 @@ async fn no_change_is_missed(
             change = heard.recv().await.unwrap();
         }
         let moved = plainly(read).await != before;
-        let woken = read.touched_by(&held, &change);
+        let woken = touches(read, &held, &change).await;
         assert!(woken || !moved, "missed {mutation:?}\n{}", read.plan.sql);
         seen.changes += 1;
         seen.moved += usize::from(moved);
@@ -333,7 +333,7 @@ async fn a_related_row_of_a_row_far_before_a_page_moves_it() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_related_row_of_a_row_far_before_a_page_moves_it_on_postgres() {
     if let Some((_schema, store, engine)) = rooms_on_postgres("live_far_down").await {
-        let heard = store.read_model_changes();
+        let heard = from_here(store.read_model_changes()).await;
         far_down(&store, heard, &engine, &[4_097], 2).await;
     }
 }
@@ -347,7 +347,7 @@ async fn a_related_row_of_a_row_before_a_page_moves_it_at_any_offset() {
     let heard = store.read_model_changes();
     far_down(&store, heard, &engine, &[1_500, 4_096, 4_097], 7).await;
     if let Some((_schema, store, engine)) = rooms_on_postgres("live_any_offset").await {
-        let heard = store.read_model_changes();
+        let heard = from_here(store.read_model_changes()).await;
         far_down(&store, heard, &engine, &[1_500, 4_096, 4_097], 7).await;
     }
 }
@@ -397,7 +397,7 @@ async fn a_page_from_an_offset_up_to_4096_does_not_wake_for_denied_rows() {
         let shown = shown.to_string().matches("room_id").count();
         let tables = held.as_ref().map(|held| held.tables.clone());
         println!("offset {offset}, limit {limit}, {shown} shown: watches {tables:?}");
-        if read.read.touched_by(&held, &denied) {
+        if touches(&read.read, &held, &denied).await {
             woken.push((offset, limit));
         }
     }
@@ -427,7 +427,7 @@ async fn a_page_wakes_for_denied_rows_once_it_ends_below_the_4096th_row() {
         ));
         let read = read_of(&engine, "own", "ann", selection).await;
         let (_, held) = routed(&read.read).await;
-        let woken = read.read.touched_by(&held, &denied);
+        let woken = touches(&read.read, &held, &denied).await;
         assert_eq!(woken, wakes, "{selection}");
     }
 }
@@ -499,7 +499,7 @@ async fn an_index_of_what_each_policy_compares_serves_any_condition() {
             let was_hers = owners.insert(id, owner) == Some("ann");
             write_to(&store, vec![mutation.clone()]).await;
             let change = heard.recv().await.unwrap();
-            let wakes = read.read.touched_by(&held, &change);
+            let wakes = touches(&read.read, &held, &change).await;
             let now = plainly(&read.read).await;
             assert!(wakes || now == before, "missed {mutation:?}: {selection}");
             moved += usize::from(now != before);
@@ -617,7 +617,7 @@ async fn a_page_by_64_conditions_misses_nothing() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_page_by_64_conditions_misses_nothing_on_postgres() {
     if let Some((_schema, store, engine)) = rooms_on_postgres("live_64_conditions").await {
-        let heard = store.read_model_changes();
+        let heard = from_here(store.read_model_changes()).await;
         pages_by_many_conditions(&store, heard, &engine, rounds(6)).await;
     }
 }
@@ -734,9 +734,11 @@ async fn postgres_executes_whatever_is_routed_by_row() {
 #[cfg(feature = "postgres")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_read_of_20_nested_counts_does_not_wake_for_denied_rows_on_postgres() {
-    let Some((_schema, here, _, engine)) = folders_on_postgres("live_20_counts").await else {
+    let Some((_schema, here, _there, _follows)) = folders_on_postgres("live_20_counts").await
+    else {
         return;
     };
+    let engine = folder_engine(here.pool().clone(), broadcast::channel(1).1);
     let mut heard = here.read_model_changes();
     for counts in [13, 14, 15, 20, 40] {
         let lists = (0..counts).map(|number| {
@@ -760,7 +762,7 @@ async fn a_read_of_20_nested_counts_does_not_wake_for_denied_rows_on_postgres() 
             while change.rows.is_empty() {
                 change = heard.recv().await.unwrap();
             }
-            let woken = read.read.touched_by(&held, &change);
+            let woken = touches(&read.read, &held, &change).await;
             assert_eq!(woken, wakes, "{counts} counts: {change:?}");
         }
     }

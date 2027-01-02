@@ -18,7 +18,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_graphql::Value;
-#[cfg(any(feature = "sqlite", feature = "postgres"))]
 use serde_json::Value as JsonValue;
 #[cfg(any(feature = "sqlite", feature = "postgres"))]
 use sqlx::Connection as _;
@@ -177,6 +176,47 @@ pub(crate) async fn execute_plans(
     apply_statement_timeout(timeout, run).await
 }
 
+/// What the statement of `plan` selects, in a read snapshot on the primary that
+/// begins now, within one `timeout`.
+pub(crate) async fn select(
+    pool: &GraphqlPool,
+    timeout: Duration,
+    plan: &SqlPlan,
+) -> Result<JsonValue, ExecuteError> {
+    let run = async move {
+        match pool {
+            #[cfg(feature = "sqlite")]
+            GraphqlPool::Sqlite(pool) => select_on(pool, timeout, plan).await,
+            #[cfg(feature = "postgres")]
+            GraphqlPool::Postgres(pool) => select_on(pool, timeout, plan).await,
+            #[allow(unreachable_patterns)]
+            _ => {
+                let _ = plan;
+                Err(ExecuteError::failed("no database pool available"))
+            }
+        }
+    };
+    apply_statement_timeout(timeout, run).await
+}
+
+#[cfg(any(feature = "sqlite", feature = "postgres"))]
+async fn select_on<DB>(
+    pool: &sqlx::Pool<DB>,
+    timeout: Duration,
+    plan: &SqlPlan,
+) -> Result<JsonValue, ExecuteError>
+where
+    DB: GraphqlBackend,
+    for<'c> &'c mut DB::Connection: sqlx::Executor<'c, Database = DB>,
+{
+    let mut connection = pool.acquire().await?;
+    let begin = sqlx::AssertSqlSafe(DB::begin_read(timeout));
+    let mut tx = connection.begin_with(begin).await?;
+    let selected = DB::fetch(&mut tx, &[plan], true).await?;
+    tx.commit().await?;
+    Ok(selected.into_iter().next().unwrap_or(JsonValue::Null))
+}
+
 /// Wall-clock budget around one execution; the backstop for a backend with
 /// no server-side statement timeout (SQLite).
 pub(crate) async fn apply_statement_timeout<T, F>(
@@ -321,8 +361,7 @@ fn select_each(sql: &str, binds: usize, count: usize) -> String {
 
 /// `sql` with `by` added to the number of each `$n` placeholder. SQLite's `?`
 /// counts by itself. Quoted text is left alone.
-#[cfg(any(feature = "sqlite", feature = "postgres"))]
-fn shift_binds(sql: &str, by: usize) -> String {
+pub(crate) fn shift_binds(sql: &str, by: usize) -> String {
     let mut shifted = String::with_capacity(sql.len() + 16);
     let mut quote = None;
     let mut rest = sql;

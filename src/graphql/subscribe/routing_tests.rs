@@ -233,6 +233,52 @@ fn settled(engine: &GraphqlEngine) -> Option<u64> {
     queue.when_empty(|| lock(&engine.change_hub().engine).settled())
 }
 
+/// Publish `change`, and let no time pass until it is known whom it concerns.
+async fn publish(hub: &ChangeHub, change: ReadModelChange) {
+    hub.publish(change);
+    let engine = Arc::clone(&hub.engine);
+    // A clock that is paused stands still meanwhile.
+    let known = tokio::task::spawn_blocking(move || {
+        while lock(&engine).is_asking() {
+            std::thread::sleep(Duration::from_micros(20));
+        }
+    });
+    known.await.unwrap();
+}
+
+/// What `hub` offers when it publishes `change`: that, and what the database says
+/// of whom it concerns.
+async fn offers(hub: &ChangeHub, change: ReadModelChange) -> Vec<Arc<Offer>> {
+    let changes = hub.changes();
+    publish(hub, change).await;
+    unseen(hub, &changes)
+}
+
+fn unseen(hub: &ChangeHub, changes: &Changes) -> Vec<Arc<Offer>> {
+    std::iter::from_fn(|| lock(&hub.engine).next(changes.read)).collect()
+}
+
+/// `read`, whose last result was made from `held`, waits for a change.
+fn waits(read: &PlanRead, held: &Option<HeldRows>) -> Changes {
+    let changes = read.inner.change_hub.changes();
+    let next = changes.next(&read.interest(held)).now_or_never();
+    assert!(next.is_none(), "there is none yet");
+    changes
+}
+
+/// Whether what came meanwhile wakes `read` and can alter it.
+fn wakes(read: &PlanRead, held: &Option<HeldRows>, changes: &Changes) -> bool {
+    let offers = unseen(&read.inner.change_hub, changes);
+    offers.iter().any(|offer| read.touched_by(held, offer))
+}
+
+/// Whether `change` can alter `read`, whose last result was made from `held`.
+async fn touches(read: &PlanRead, held: &Option<HeldRows>, change: &ReadModelChange) -> bool {
+    let changes = waits(read, held);
+    publish(&read.inner.change_hub, change.clone()).await;
+    wakes(read, held, &changes)
+}
+
 /// Run `publish`, then wait until every live read has dealt with the
 /// `changes` changes it published.
 async fn settle<T>(engine: &GraphqlEngine, changes: u64, publish: impl Future<Output = T>) -> T {

@@ -36,8 +36,8 @@ rounded up: the second column adds 6 % more than the heap really holds.
 | Socket and its I/O registration | 1,200 | 1,200 | connection |
 | Timers and channels | 400 | 400 | connection |
 
-Since then the compiled plan has grown by 800 bytes: the scans that route
-commits to the read, with their policy and claims.
+Since then a distinct read has grown by 1,300 bytes: the scans that route commits
+to it, with their policy and claims, and what finds it for a changed row.
 
 Measured as the test does, with short rows: one more row held costs 80 bytes
 (553 before), one more live query on the same connection 12 KB (23 KB before).
@@ -45,7 +45,7 @@ A list with an `offset` also holds the keys of the rows before its page, each re
 for itself: about 50 bytes for each, at most 4,096 of them.
 
 A subscriber that asks for [differences](../live-query-delivery.md#differences)
-holds 19,626 bytes in the test, one that does not 19,472. The 154 bytes are the
+holds 20,155 bytes in the test, one that does not 19,964. The 191 bytes are the
 outline of its five rows, which grows with the result: 16 bytes for a row that
 has no evidence; 24 for one that has, and 8 for each of its columns; 16 for each
 list. A read of 50 rows with ten columns and evidence keeps 5.2 KB. Each
@@ -54,7 +54,7 @@ share a read.
 
 Subscribers with one read between them hold less: its plan, its task and its
 place in the registry are there once, whoever they are. The test opens 5,000 in
-its own process, without connections: 9,012 bytes each, against 12,734 when
+its own process, without connections: 9,236 bytes each, against 12,734 when
 each signed-in user had a read of their own.
 
 Resident memory is a little more than the heap: the allocator adds 3 to 4 %,

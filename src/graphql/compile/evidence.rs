@@ -134,6 +134,20 @@ struct QueryEvidenceExtraction {
 }
 
 impl QueryEvidencePlan {
+    /// For a statement whose value no client gets.
+    pub(super) fn none() -> Self {
+        let root = QueryEvidenceObjectPlan {
+            record: None,
+            scanned: None,
+            fields: Vec::new(),
+        };
+        Self {
+            root_response_key: String::new(),
+            root: QueryEvidenceNode::Object(root),
+            sets: Vec::new(),
+        }
+    }
+
     /// Whether the statement returns rows beside its result.
     pub(super) fn has_sets(&self) -> bool {
         !self.sets.is_empty()

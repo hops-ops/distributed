@@ -91,8 +91,8 @@ impl LiveRead for Counted {
         Ok((vec![(frame, ())], Duration::ZERO))
     }
 
-    fn touched_by(&self, _held: &(), change: &ReadModelChange) -> bool {
-        change.tables.is_empty() || change.tables.contains("t")
+    fn touched_by(&self, _held: &(), offer: &Offer) -> bool {
+        offer.names([&"t".to_string()])
     }
 }
 

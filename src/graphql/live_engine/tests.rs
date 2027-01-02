@@ -134,14 +134,23 @@ fn scan(
         claims: claims.iter().map(claim).collect(),
         within: None,
         related: Vec::new(),
+        near: Vec::new(),
+        only_tells: false,
         found_by: Vec::new(),
     }
+}
+
+/// What `change` offers, of which the database has nothing to tell.
+fn offered<W>(engine: &mut LiveEngine<W>, change: &ReadModelChange) -> Offer {
+    let (offer, asks) = engine.offer(change.clone());
+    assert!(asks.is_empty(), "{asks:?}");
+    offer
 }
 
 /// `read`, watched by `engine` for good: a lookup lasts as long as a read of
 /// it, and most tests keep only what the read waits for.
 fn watched<W>(engine: &mut LiveEngine<W>, mut read: RowRead) -> RowRead {
-    let ways = read.scans.iter().map(Scan::ways).collect();
+    let ways = read.scans.iter().map(|scan| scan.ways(&|_| None)).collect();
     engine.watch(&mut read, ways);
     for found in read.scans.iter().flat_map(|scan| &scan.found_by) {
         std::mem::forget(Arc::clone(&found.lookup));
@@ -173,7 +182,7 @@ impl Reader {
     fn missed(&self, engine: &mut Named, ids: &[&str]) -> usize {
         let held = self.read.hold(&page(ids));
         std::iter::from_fn(|| engine.next(self.id))
-            .filter(|offer| self.read.touched_by(&held, &offer.change))
+            .filter(|offer| self.read.touched_by(&held, offer))
             .count()
     }
 }
@@ -239,7 +248,7 @@ fn a_null_column_equals_no_claim() {
     let (alice, _) = alice_and_bob(&mut engine);
     let orphan = change([row("n", &[("owner", RowValue::Null)])]);
     let held = alice.read.hold(&page(&["a1"]));
-    assert!(!alice.read.touched_by(&held, &orphan));
+    assert!(!alice.read.touched_by(&held, &offered(&mut engine, &orphan)));
     assert_eq!(woken(&mut engine, orphan), [""; 0]);
 }
 
@@ -266,7 +275,9 @@ fn what_the_row_does_not_decide_wakes_every_read_of_its_table() {
         let mut engine = Named::default();
         let (alice, _) = alice_and_bob(&mut engine);
         let held = alice.read.hold(&page(&["a1"]));
-        assert!(alice.read.touched_by(&held, &undecidable));
+        assert!(alice
+            .read
+            .touched_by(&held, &offered(&mut engine, &undecidable)));
         assert_eq!(woken(&mut engine, undecidable), ["alice", "bob"]);
     }
 
@@ -307,7 +318,9 @@ fn a_change_shows_unless_it_wakes_every_read_of_a_policy() {
         (ReadModelChange::new(["notes"]), false),
         (ReadModelChange::default(), false),
     ] {
-        let shown = alice.read.shows(&held, &interest, &change);
+        let shown = alice
+            .read
+            .shows(&held, &interest, &offered(&mut engine, &change));
         assert_eq!(shown, shows, "{change:?}");
     }
 }
@@ -334,7 +347,9 @@ fn a_read_that_cannot_tell_its_rows_wakes_for_any_change_to_their_table() {
         while engine.next(alice.id).is_some() {}
         engine.wait(alice.id, &alice.read.interest(&held), "alice");
         let elsewhere = change([owned("z", "carol")]);
-        assert!(alice.read.touched_by(&held, &elsewhere));
+        assert!(alice
+            .read
+            .touched_by(&held, &offered(&mut engine, &elsewhere)));
         assert_eq!(woken(&mut engine, elsewhere), ["alice"]);
     }
 }
@@ -684,7 +699,7 @@ fn a_lookup_goes_with_the_last_read_of_it() {
         scans: vec![scan(0, notes(), by_owner(), &[("x-user-id", "ann")])],
         ..RowRead::default()
     };
-    let ways = read.scans.iter().map(Scan::ways).collect();
+    let ways = read.scans.iter().map(|scan| scan.ways(&|_| None)).collect();
     engine.watch(&mut read, ways);
     engine.publish(change([deleted("n")]));
     assert_eq!(engine.lookups("notes"), 1);
@@ -788,7 +803,8 @@ fn routing_never_misses_a_read_the_filter_admits() {
             .collect::<Vec<_>>();
         let written = dice.row();
         let committed = change([written.clone()]);
-        let woken = engine.publish(committed.clone());
+        let offer = offered(&mut engine, &committed);
+        let woken = engine.publish(committed);
         for (index, (read, held, id)) in reads.iter().enumerate() {
             let holds = written.key.get("id") == Some(&text(id));
             let admits = written.row.as_ref().is_some_and(|row| {
@@ -806,7 +822,7 @@ fn routing_never_misses_a_read_the_filter_admits() {
                 policy.evaluate(&notes(), &cells, &claims) == Truth::True
             });
             let wakes = woken.contains(&index);
-            let accepts = read.touched_by(held, &committed);
+            let accepts = read.touched_by(held, &offer);
             if holds || admits {
                 admitted += 1;
                 assert!(wakes && accepts, "{policy:?}\n{written:?}\nread {index}");
