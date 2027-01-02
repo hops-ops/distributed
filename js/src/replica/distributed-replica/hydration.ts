@@ -15,6 +15,7 @@ import { modelFromRecordKey } from './clocks.js';
 import type { GraphqlVariables } from '../../types.js';
 import { replicaIndexKey, resolveArguments } from '../identity/keys.js';
 import {
+	ownField,
 	runtimeRoot,
 	type RuntimeObjectBranch,
 	type RuntimeObjectSelection,
@@ -83,6 +84,7 @@ export function reachableConfirmedState(
 		}
 	};
 	const visitObject = (
+		artifactId: string,
 		selection: RuntimeObjectSelection,
 		recordKey: string,
 		variables: GraphqlVariables
@@ -90,28 +92,32 @@ export function reachableConfirmedState(
 		rememberRecord(recordKey, selection);
 		for (const member of selection.members) {
 			if (member.kind !== 'branch') continue;
-			visitBranch(member, recordKey, variables);
+			visitBranch(artifactId, member, recordKey, variables);
 		}
 	};
 	const visitBranch = (
+		artifactId: string,
 		selection: RuntimeRootSelection | RuntimeObjectBranch,
 		parent: string | undefined,
 		variables: GraphqlVariables
 	): void => {
-		const key = replicaIndexKey({
-			...(parent === undefined ? {} : { parent }),
-			field: selection.field,
-			arguments: resolveArguments(
-				selection.arguments,
-				variables,
-				selection.coverage
-			)
-		});
-		const index = indexes.get(key);
-		if (index === undefined) return;
-		indexKeys.add(key);
-		for (const recordKey of index.records) {
-			visitObject(selection.selection, recordKey, variables);
+		const argumentsValue = resolveArguments(
+			selection.arguments,
+			variables,
+			selection.coverage
+		);
+		for (const field of [selection.field, ownField(artifactId, selection.field)]) {
+			const key = replicaIndexKey({
+				...(parent === undefined ? {} : { parent }),
+				field,
+				arguments: argumentsValue
+			});
+			const index = indexes.get(key);
+			if (index === undefined) continue;
+			indexKeys.add(key);
+			for (const recordKey of index.records) {
+				visitObject(artifactId, selection.selection, recordKey, variables);
+			}
 		}
 	};
 
@@ -119,7 +125,7 @@ export function reachableConfirmedState(
 		for (const rootArtifact of operation.artifact.roots) {
 			const root = runtimeRoot(rootArtifact);
 			rememberSelection(root.selection);
-			visitBranch(root, undefined, operation.variables);
+			visitBranch(operation.artifact.id, root, undefined, operation.variables);
 		}
 		const protocol = group(key);
 		for (const state of [protocol?.query, protocol?.live]) {
@@ -211,9 +217,6 @@ function serializeOperationProtocolState(
 		...(state.indexRevision === undefined
 			? {}
 			: { indexRevision: state.indexRevision }),
-		...(state.retiredAtRevision === undefined
-			? {}
-			: { retiredAtRevision: state.retiredAtRevision }),
 		indexKeys: Object.freeze([...state.indexKeys].sort()),
 		pathRecords: Object.freeze(
 			[...state.pathRecords]
@@ -399,9 +402,6 @@ function operationProtocolState(
 		...(state.indexRevision === undefined
 			? {}
 			: { indexRevision: state.indexRevision }),
-		...(state.retiredAtRevision === undefined
-			? {}
-			: { retiredAtRevision: state.retiredAtRevision }),
 		indexKeys: new Set(state.indexKeys),
 		pathRecords: new Map(state.pathRecords),
 		cursors: state.cursors
@@ -603,7 +603,6 @@ function parseOperationState(
 			'snapshotScope',
 			'indexClocks',
 			'indexRevision',
-			'retiredAtRevision',
 			'indexKeys',
 			'pathRecords',
 			'cursors'
@@ -612,11 +611,6 @@ function parseOperationState(
 	);
 	const snapshotScope = optional(raw.snapshotScope, `${path}.snapshotScope`, opaque);
 	const indexRevision = optional(raw.indexRevision, `${path}.indexRevision`, decimal);
-	const retiredAtRevision = optional(
-		raw.retiredAtRevision,
-		`${path}.retiredAtRevision`,
-		decimal
-	);
 	return Object.freeze({
 		operation: nonEmptyString(raw.operation, `${path}.operation`),
 		...(snapshotScope === undefined ? {} : { snapshotScope }),
@@ -632,7 +626,6 @@ function parseOperationState(
 			}
 		),
 		...(indexRevision === undefined ? {} : { indexRevision }),
-		...(retiredAtRevision === undefined ? {} : { retiredAtRevision }),
 		indexKeys: uniqueStrings(raw.indexKeys, `${path}.indexKeys`),
 		pathRecords: parseUniquePairs(raw.pathRecords, `${path}.pathRecords`, nonEmptyString),
 		cursors: Object.freeze(
@@ -716,14 +709,11 @@ function assertMetadataConsistent(payload: ReplicaDehydratedPayloadV1): void {
 	const beyondCheckpoint = (revision: string | undefined): boolean =>
 		revision !== undefined &&
 		compareDistributedDecimal(revision as DistributedDecimalString, next) > 0;
-	const revisionsByIndex = new Map<string, Set<string>>();
+	const named = new Set<string>();
 	for (const group of payload.operations) {
 		for (const state of [group.query, group.live]) {
 			if (state === undefined) continue;
-			if (
-				beyondCheckpoint(state.indexRevision) ||
-				beyondCheckpoint(state.retiredAtRevision)
-			) {
+			if (beyondCheckpoint(state.indexRevision)) {
 				throw new TypeError('replica state operation revision exceeds its checkpoint');
 			}
 			if (state.indexRevision === undefined && state.indexKeys.length > 0) {
@@ -734,25 +724,13 @@ function assertMetadataConsistent(payload: ReplicaDehydratedPayloadV1): void {
 					throw new TypeError('replica state operation path lacks a record clock');
 				}
 			}
-			if (state.indexRevision === undefined) continue;
-			for (const key of state.indexKeys) {
-				let revisions = revisionsByIndex.get(key);
-				if (revisions === undefined) {
-					revisions = new Set();
-					revisionsByIndex.set(key, revisions);
-				}
-				revisions.add(state.indexRevision);
-			}
+			for (const key of state.indexKeys) named.add(key);
 		}
 	}
 	for (const index of payload.cache.indexes) {
-		if (
-			beyondCheckpoint(index.revision) ||
-			!revisionsByIndex.get(index.key)?.has(index.revision)
-		) {
-			throw new TypeError(
-				`replica state index lacks a matching operation checkpoint: ${index.key}`
-			);
+		// The operation that wrote it last may be forgotten since.
+		if (beyondCheckpoint(index.revision) || !named.has(index.key)) {
+			throw new TypeError(`replica state index is of no operation: ${index.key}`);
 		}
 	}
 }

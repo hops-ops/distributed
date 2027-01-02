@@ -9,6 +9,7 @@ import test from 'node:test';
 import { createDistributedReplica } from '../dist/replica/index.js';
 import { flush } from './fixtures/game-harness.mjs';
 import { scripted, Todos, wireFrame } from './fixtures/replica-todos.mjs';
+import { sharedLists } from './fixtures/shared-lists.mjs';
 
 const SCOPE = Object.freeze({
 	protocolVersion: 1,
@@ -38,11 +39,6 @@ test('a state whose live stream was lost hydrates, also after a JSON round trip'
 	const { replica, subscriptions, watch } = await liveReplica();
 	subscriptions[0].observer.error(Object.assign(new Error('lost'), { retryable: true }));
 	const state = replica.dehydrate();
-	assert.equal(
-		state.payload.operations[0].live.retiredAtRevision,
-		state.payload.nextIndexRevision,
-		'the retired live operation is part of what dehydrate() writes'
-	);
 
 	assert.equal(createDistributedReplica().hydrate(state, SCOPE), true);
 
@@ -50,6 +46,25 @@ test('a state whose live stream was lost hydrates, also after a JSON round trip'
 	assert.equal(second.hydrate(JSON.parse(JSON.stringify(state)), SCOPE), true);
 	assert.deepEqual(second.read(Todos, {}).data, watch.get().data);
 	watch.destroy();
+});
+
+test('a state hydrates of which another operation, forgotten since, wrote the list last', async () => {
+	const page = sharedLists({ titles: { fields: ['title'] }, states: { fields: ['done'] } });
+	page.rows = [{ id: '1', revision: 1 }];
+	page.show('titles');
+	await page.scheduler.advance(1_000);
+	page.show('states', false);
+	await page.scheduler.advance(1_000);
+	page.watches.states.destroy();
+	await page.scheduler.advance(600_000);
+	const state = page.replica.dehydrate();
+	assert.equal(state.payload.operations.length, 1);
+
+	const second = createDistributedReplica();
+	assert.equal(second.hydrate(state, { protocolVersion: 1, ...state.scope }), true);
+	const list = second.inspectIndex({ field: 'todos', arguments: { list: 'all' } });
+	assert.equal(list.records.length, 1);
+	page.watches.titles.destroy();
 });
 
 const REJECTED = {
@@ -86,8 +101,13 @@ const REJECTED = {
 			{ scopeToken: 'record:detached', incarnation: '1', revision: '1', tombstone: false }
 		]);
 	},
-	'a retirement past the index checkpoint': (state) => {
-		state.payload.operations[0].live.retiredAtRevision = '999';
+	'an index that no operation has': (state) => {
+		for (const group of state.payload.operations) {
+			for (const source of [group.query, group.live]) if (source) source.indexKeys = [];
+		}
+	},
+	'an index past the checkpoint': (state) => {
+		state.payload.cache.indexes[0].revision = '999';
 	},
 	'a modeled record without its incarnation': (state) => {
 		const record = state.payload.cache.records[0];
