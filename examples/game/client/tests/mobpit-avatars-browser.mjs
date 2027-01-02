@@ -403,7 +403,8 @@ test('a beard does not break up into pixels while its mouth moves', {
 		// At rest these are the hairs, which the frames add up to, and movement blurs.
 		assert.ok(rest > 1, 'This is no beard');
 		assert.ok(moving > 2 * still, 'It does not speak');
-		assert.ok(spoken < 1.6, 'The beard breaks up');
+		// 0.5 to 1.0 with the motion of the skin under it, and 1.9 to 2.3 without.
+		assert.ok(spoken < 1.4, 'The beard breaks up');
 		assert.deepEqual(errors, []);
 	} finally {
 		await h.stop();
