@@ -1,7 +1,7 @@
 //! What came from the rolling mill: trusses of angles with plates riveted between
 //! them, purlins, sheets, the door on its rail, stairs, and a hoist under a beam.
 use super::*;
-use crate::masonry::{cross, facing};
+use crate::masonry::{cross, facing, MOST};
 
 /// The roof rises by one where it goes in by two.
 pub(super) const PITCH: f32 = 0.5;
@@ -15,7 +15,7 @@ const PLATE: i16 = 10;
 /// Sheets: how wide they lie, and how deep their waves are.
 const SHEETS: i16 = 20;
 const VERGE: i16 = 120;
-const WAVE: i16 = 19;
+pub const WAVE: i16 = 19;
 /// Where the trusses are along the building, by the backs of their angles.
 const TRUSSES: [i16; 5] = [
     COLUMN + 90,
@@ -340,16 +340,25 @@ fn sheets(works: &mut Works, slope: &Slope, key: u32) {
             let out = [0, WAVE].map(|v| ANGLE + v + 2 * row as i16);
             let space = slope.space([end(i), end(i + 1)], out, reach);
             let [lo, hi] = space;
-            let size = std::array::from_fn(|k| hi[k] - lo[k]);
-            let grid = [1, WAVES as u8, (size[2] / 100) as u8];
-            let mut seat = Seat::of(lo, size, grid, Steel);
-            (seat.frame, seat.paint, seat.form) = (slope.frame, ZINC, Form::Rolled(&SHEET));
+            let mut seat = sheet(lo, [hi[1] - lo[1], hi[2] - lo[2]]).on(slope.frame);
             if luck > 0.72 {
                 holes(&mut seat, own);
             }
             works.plan.seats.push(seat);
         }
     }
+}
+
+/// A sheet of zinc, whose waves run up.
+pub fn sheet(at: [i16; 3], [wide, long]: [i16; 2]) -> Seat {
+    let grid = [
+        1,
+        WAVES as u8,
+        (long / 100).min((MOST / WAVES) as i16) as u8,
+    ];
+    Seat::of(at, [WAVE, wide, long], grid, Steel)
+        .form(Form::Rolled(&SHEET))
+        .paint(ZINC)
 }
 
 /// The storm took one, and it came down inside.
@@ -363,9 +372,7 @@ pub fn fallen(works: &mut Works) {
     // On this lattice x points down or up, and it lies on its waves.
     let up = cross([-sin, cos, 0.], [cos, sin, 0.])[2];
     let low = if up > 0. { 0 } else { -WAVE };
-    let grid = [1, WAVES as u8, 25];
-    let mut seat = Seat::of([low, -wide / 2, -1250], [WAVE, wide, 2500], grid, Steel);
-    (seat.frame, seat.paint, seat.form) = (frame, ZINC, Form::Rolled(&SHEET));
+    let mut seat = sheet([low, -wide / 2, -1250], [wide, 2500]).on(frame);
     holes(&mut seat, 5);
     works.plan.seats.push(seat);
 }

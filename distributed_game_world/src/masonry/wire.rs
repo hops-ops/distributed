@@ -1,6 +1,6 @@
 //! Pieces as bytes, for the network and for storage. A piece that is whole is
 //! only named.
-use super::{Loose, Piece, Plan, MOST};
+use super::{Loose, Piece, Plan, MOST, V3};
 
 /// Set in a seat's number where the voxels follow.
 const WORN: u16 = 1 << 15;
@@ -54,8 +54,12 @@ pub fn unpack(plan: &Plan, mut data: &[u8]) -> Option<Vec<Piece>> {
 /// Add loose pieces: seven numbers for where they are and how they are turned,
 /// how many bytes follow, and the pieces.
 pub fn pack_loose(plan: &Plan, loose: &Loose, out: &mut Vec<u8>) {
-    let pieces = pack(plan, &loose.pieces);
-    for v in loose.at.iter().chain(&loose.turn) {
+    lay(loose.at, loose.turn, &pack(plan, &loose.pieces), out);
+}
+
+/// The same with the pieces [`pack`]ed already.
+pub fn lay(at: V3, turn: [f32; 4], pieces: &[u8], out: &mut Vec<u8>) {
+    for v in at.iter().chain(&turn) {
         out.extend(v.to_le_bytes());
     }
     out.extend((pieces.len() as u32).to_le_bytes());

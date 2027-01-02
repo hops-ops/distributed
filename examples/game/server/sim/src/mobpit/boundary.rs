@@ -303,6 +303,11 @@ fn beyond(
     Some(plan)
 }
 
+/// The seats of what the next rooms have to say about.
+pub fn theirs(others: &Sides) -> Range<u16> {
+    others[0].walls.start..others[3].gate.end
+}
+
 /// The seats of a half of what stands on a side, in the plan of a room.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Side {

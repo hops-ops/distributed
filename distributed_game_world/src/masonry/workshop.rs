@@ -11,7 +11,7 @@ use super::{
     Cells, Form, Frame, Hall, Material, Plan, Seat,
 };
 
-mod steel;
+pub(super) mod steel;
 #[cfg(test)]
 mod tests;
 mod things;

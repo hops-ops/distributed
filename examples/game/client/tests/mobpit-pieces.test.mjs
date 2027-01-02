@@ -4,7 +4,7 @@ import { createMobpitPures, PIT_WORLD } from '../src/generated/mobpit/index.ts';
 import { pieces } from '../src/mobpit/pieces.ts';
 
 function block(zoneId, ruin = 0) {
-	return { zoneId, id: 900, kind: 4, fields: { ruin, city_damage: Uint8Array.of(2), parking: Uint8Array.of(3) } };
+	return { zoneId, id: 900, kind: 4, fields: { ruin, built: 0, city_damage: Uint8Array.of(2), parking: Uint8Array.of(3) } };
 }
 
 test('a building is told only with all of its parts, to who comes late as to who comes back', () => {
@@ -31,6 +31,25 @@ test('a building is told only with all of its parts, to who comes late as to who
 	assert.deepEqual([calls.at(-1), fallen.at(-1)], [[2, 7, 7], 1]);
 	frame(700, part(2, 2), part(5, 5), part(7, 7, 7), stone);
 	assert.deepEqual([calls.at(-1), fallen.at(-1)], [[2, 5, 7, 7], 1]);
+});
+
+test('what players built is told only with the whole list of it', () => {
+	const told = [];
+	const view = { observePieces: packet => { const [room] = JSON.parse(packet); told.push(room.built); } };
+	const sync = pieces(() => assert.fail('no changes to prediction'));
+	const room = block('pit.0.-1');
+	const list = (id, ...records) => ({ zoneId: room.zoneId, id, kind: 12, fields: { records: Uint8Array.from(records) } });
+	const frame = (now, ...lists) => sync.refresh(view, [room, ...lists], now, room.zoneId, 1);
+	frame(0);
+	assert.deepEqual(told, [[]]);
+	room.fields.built = 2;
+	frame(100, list(5, 1, 2));
+	assert.equal(told.length, 1);
+	frame(200, list(6, 3), list(5, 1, 2));
+	assert.deepEqual(told.at(-1), [1, 2, 3]);
+	frame(300, list(5, 1, 2), list(6, 3, 4));
+	assert.deepEqual(told.at(-1), [1, 2, 3, 4]);
+	assert.equal(told.length, 3);
 });
 
 test('unchanged blocks stay cached on long drives and are restored on a handoff or remount', () => {

@@ -92,6 +92,11 @@ pub const LIT: u8 = 1;
 pub const BARK: u8 = 8;
 pub const BURNING: u8 = 9;
 pub const AGED: u8 = 10;
+/// Of oak: posts and beams that were cut for each other.
+pub const SQUARED: u8 = 1;
+/// Of wood: bare planks and sheets that only cover a frame, with a few nails each. They give
+/// a little, and leave the weight to the frame.
+pub const DECKING: u8 = 16;
 /// The first paint of boards that lap on a house, and of its doors, shutters and
 /// cabinets, in eight colours each.
 pub const CLAD: u8 = 32;
@@ -136,10 +141,11 @@ pub const COATED: [u8; 2] = [64, 65];
 /// had different colours once.
 pub const SHADE: u8 = 12;
 pub const DRUM: u8 = 13;
-/// Of glass: a pane that nobody washed for long, and that of a stove with a fire
-/// in it.
+/// Of glass: a pane that nobody washed for long, that of a stove with a fire in it, and a
+/// window with no lamp behind it.
 pub const GRIME: u8 = 8;
 pub const FIRESIDE: u8 = 9;
+pub const UNLIT: u8 = 10;
 
 impl Material {
     pub const ALL: [Self; 24] = [
@@ -289,8 +295,18 @@ pub static RING: Bond = bond(250e3, 300e3, 0.7, 12e6, 60.);
 /// Oak pegs through two timbers, and what stands deep in a pot. They hold alike in
 /// every direction.
 pub static PEGS: Bond = bond(420e3, 420e3, 0.3, 6e6, 900.);
+/// The same where one timber was cut to stand on another: it hardly sinks.
+pub static TENON: Bond = Bond {
+    stiff: 10.,
+    ..bond(420e3, 420e3, 0.3, 6e6, 900.)
+};
 /// Nails through a board or a stud. They slide out more easily than they shear.
 pub static NAILS: Bond = bond(60e3, 110e3, 0.3, 6e6, 260.);
+/// A few of them through a plank, which gives when what it is nailed to sinks.
+pub static SPIKES: Bond = Bond {
+    stiff: 0.05,
+    ..bond(60e3, 110e3, 0.3, 6e6, 260.)
+};
 /// Screws every foot or so. The board tears before they let go.
 pub static SCREWS: Bond = bond(30e3, 45e3, 0.3, 3e6, 90.);
 /// A timber let into stone, or a board nailed down on it.
@@ -394,12 +410,16 @@ impl Bond {
         } else if any(Glass) || any(Worktop) {
             &PUTTY
         } else if both(|m| m == Steel) {
-            let sheet = |s: &Seat| s.form != Form::Block && s.gives();
-            match (sheet(a), sheet(b)) {
+            match (a.is_tin(), b.is_tin()) {
                 (true, true) => return None,
                 (false, false) => &RIVETS,
                 _ => &CLIPS,
             }
+        } else if [(a, b), (b, a)]
+            .iter()
+            .any(|(a, b)| a.is_tin() && b.material.is_wood())
+        {
+            &CLIPS
         } else if any(Iron) || any(Steel) {
             &BOLTS
         } else if both(|m| m == Reinforced) {
@@ -428,11 +448,17 @@ impl Bond {
             }
             if a.is_board() || b.is_board() {
                 &NAILS
+            } else if on_top && a.paint == SQUARED && b.paint == SQUARED {
+                &TENON
             } else {
                 &PEGS
             }
         } else if both(Material::is_wood) {
-            &NAILS
+            if [a, b].iter().any(|s| s.paint == DECKING) {
+                &SPIKES
+            } else {
+                &NAILS
+            }
         } else if any(Brick) && any(Plywood) {
             &TIES
         } else if a.material.is_wood() || b.material.is_wood() {

@@ -1,5 +1,9 @@
 use super::{wall::wall, *};
-use std::{sync::LazyLock, time::Instant};
+use crate::architecture::Random;
+use std::{
+    sync::LazyLock,
+    time::{Duration, Instant},
+};
 
 /// Everyday wall of the tests: 8.4 m long, 3 m high.
 fn plan(key: u32) -> Plan {
@@ -950,7 +954,7 @@ fn building_fits_and_stands(what: Building, key: u32) {
 fn fits_and_stands(what: &str, begin: Instant, plan: Plan, lot: ([f32; 2], f32, f32)) {
     let seats: Vec<_> = (0..plan.seats.len() as u16).collect();
     assert!(seats.len() < 1 << 15, "{what}");
-    plan.meet(&seats, |a, b| {
+    plan.meet(&seats, 0, |a, b| {
         let [a, b] = [a, b].map(|i| &plan.seats[usize::from(i)]);
         if a.frame != b.frame || a.form != Form::Block || b.form != Form::Block {
             return;
@@ -1292,4 +1296,196 @@ fn joints_are_the_same_however_many_goes_it_takes_to_find_them() {
     }
     assert!(goes > 5 && !slow.waits() && !slow.join(&plan, 1));
     assert_eq!(format!("{:?}", slow.joints), format!("{:?}", once.joints));
+}
+
+/// A house of so many bays and storeys, as somebody would build it: what comes next, and
+/// what it needs is there.
+fn camp([wide, deep, storeys]: [i8; 3]) -> Vec<camp::Unit> {
+    use camp::{Kind::*, Unit};
+    let mut all: Vec<Unit> = Vec::new();
+    let mut add = |kind, at, turn| {
+        all.push(Unit {
+            kind,
+            at,
+            turn,
+            own: 0,
+        })
+    };
+    let bays = || (0..deep).flat_map(move |y| (0..wide).map(move |x| [x, y]));
+    for [x, y] in bays() {
+        add(Foundation, [x, y, 0], 0);
+    }
+    add(Steps, [0, -1, 0], 0);
+    for z in 0..storeys {
+        for [x, y] in bays().filter(|_| z > 0) {
+            // No flight stands over another one.
+            if [x, y] == [(wide - 1) * (z % 2), 0] {
+                add(Stairs, [x, y, z - 1], 0);
+            } else {
+                add(Floor, [x, y, z], 0);
+            }
+        }
+        for turn in 0..4 {
+            let long = if turn % 2 == 0 { wide } else { deep };
+            for i in 0..long {
+                let [x, y] = match turn {
+                    0 => [i, 0],
+                    1 => [wide - 1, i],
+                    2 => [wide - 1 - i, deep - 1],
+                    _ => [0, deep - 1 - i],
+                };
+                let kind = match (turn, i, z) {
+                    (0, 0, 0) => Door,
+                    _ if i % 2 == 0 => Window,
+                    _ => Wall,
+                };
+                add(kind, [x, y, z], turn);
+            }
+        }
+        for [x, y] in bays().filter(|[x, y]| *x > 0 && *y > 0) {
+            add(Post, [x, y, z], 0);
+        }
+    }
+    for y in 0..deep {
+        add(Roof, [0, y, storeys - 1], 3);
+        add(Roof, [1, y, storeys - 1], 1);
+    }
+    for (y, [left, right]) in [(0, [Right, Left]), (deep - 1, [Left, Right])] {
+        add(left, [0, y, storeys - 1], 3);
+        add(right, [1, y, storeys - 1], 1);
+    }
+    all
+}
+
+fn add(plan: &mut Plan, standing: &mut Cluster, unit: camp::Unit) -> Result<(), camp::No> {
+    let mut trial = camp::Trial::new(plan, standing, 0, unit)?;
+    while !trial.holds()? {}
+    *plan = trial.build(standing);
+    Ok(())
+}
+
+#[test]
+fn what_players_build_stands() {
+    for size in [[2, 1, 1], [2, 2, 2], [2, 3, 3]] {
+        let begin = Instant::now();
+        let what = format!("a camp {size:?}");
+        let mut plan = Plan::new(Frame::level([7.; 3]));
+        let mut standing = plan.built();
+        for unit in camp(size) {
+            let mut build = || add(&mut plan, &mut standing, unit);
+            assert_eq!(build(), Ok(()), "{what}: {unit:?}");
+            // It is there now.
+            assert_eq!(build(), Err(camp::No::Taken), "{what}: {unit:?}");
+        }
+        // The same as if all of it had come at once.
+        let all = |cluster: &Cluster| {
+            let mut all: Vec<_> = cluster.joints.iter().map(|j| j.of).collect();
+            all.sort_unstable();
+            (cluster.pieces.clone(), all)
+        };
+        assert!(all(&standing) == all(&plan.built()), "{what}");
+        fits_and_stands(&what, begin, plan, ([20.; 2], 0., 6.));
+    }
+}
+
+#[test]
+fn no_part_that_players_build_is_in_another() {
+    let mut plan = Plan::new(Frame::level([7.; 3]));
+    let mut standing = plan.built();
+    for unit in camp([2, 2, 2]) {
+        add(&mut plan, &mut standing, unit).unwrap();
+    }
+    let all: Vec<_> = (standing.pieces.iter())
+        .map(|p| (p, plan.box_of(p.seat(&plan))))
+        .collect();
+    for (i, (a, here)) in all.iter().enumerate() {
+        for (b, there) in &all[i + 1..] {
+            let [s, t] = [a, b].map(|p| p.seat(&plan));
+            // Rafters are let into what carries them.
+            let joined = s.frame != t.frame && [s, t].iter().all(|s| s.material != Material::Steel);
+            let within = camp::meet(*here, *there) && camp::overlap(&plan, [a, b]);
+            assert!(joined || !within, "{:?}", [s, t].map(|s| (s.at, s.size)));
+        }
+    }
+}
+
+/// What stands beside it has nothing to do with it, whatever state that is in.
+#[test]
+fn a_camp_does_not_care_for_a_house_that_gives_way() {
+    use camp::{Kind::*, Unit};
+    let mut plan = Building::House(House::PLAIN).plan(5, Frame::level([0.; 3]));
+    plan.join(Plan::new(Frame::level([40., 0., 0.])));
+    let on = plan.frames.len() as u16 - 1;
+    let mut standing = plan.built();
+    // Its floor and all below that are gone.
+    let left: Vec<_> = (standing.pieces.iter().copied())
+        .filter(|p| p.center(&plan)[2] > 1.)
+        .collect();
+    standing = Cluster::of(&plan, left, BTreeSet::new());
+    let gaps = BTreeSet::from([[3, 7]]);
+    standing.parted = gaps.clone();
+    let had = (standing.pieces.clone(), standing.joints.len());
+    for (kind, turn) in [
+        (Foundation, 0),
+        (Wall, 0),
+        (Door, 1),
+        (Window, 2),
+        (Wall, 3),
+    ] {
+        let unit = Unit {
+            kind,
+            at: [0; 3],
+            turn,
+            own: 0,
+        };
+        let mut trial = camp::Trial::new(&plan, &standing, on, unit).unwrap();
+        while !trial.holds().unwrap() {}
+        plan = trial.build(&mut standing);
+    }
+    assert!(standing.pieces.len() > had.0.len() + 150);
+    assert!(standing.pieces.is_sorted());
+    let first = standing
+        .pieces
+        .partition_point(|p| p.seat(&plan).frame != on);
+    assert!(standing.pieces[..first] == had.0);
+    let old = |j: &&Joint| usize::from(j.of[0]) < first;
+    assert_eq!(standing.joints.iter().filter(old).count(), had.1);
+    assert_eq!(standing.parted, gaps);
+}
+
+/// Whatever somebody tries, in whatever order: what is not refused stands, and what was
+/// there before does so too.
+#[test]
+fn a_camp_grows_by_what_it_can_bear() {
+    use camp::{Kind, Unit};
+    let mut all: BTreeMap<String, usize> = BTreeMap::new();
+    for seed in 0..6 {
+        let mut random = Random::new(seed);
+        let mut below = |n: usize| ((random.sample() * n as f32) as usize).min(n - 1);
+        let mut plan = Plan::new(Frame::level([7.; 3]));
+        let mut standing = plan.built();
+        let mut slowest = Duration::ZERO;
+        for i in 0..400 {
+            let kinds = if i < 12 { &Kind::ALL[..1] } else { &Kind::ALL };
+            let unit = Unit {
+                kind: kinds[below(kinds.len())],
+                at: [below(3), below(3), below(3)].map(|v| v as i8),
+                turn: below(4) as u8,
+                own: 0,
+            };
+            let begin = Instant::now();
+            let built = add(&mut plan, &mut standing, unit);
+            slowest = slowest.max(begin.elapsed());
+            let what = format!("{:?} {:?}", built.err(), unit.kind);
+            *all.entry(what).or_default() += 1;
+            assert!(standing.shed(true).is_empty(), "{seed}: {unit:?}");
+        }
+        assert_eq!(standing.pieces.len(), plan.seats.len());
+        let strains = strains(&plan, &standing);
+        let worst = strains.into_iter().fold(0., f64::max);
+        let count = plan.seats.len();
+        println!("{seed}: {count} pieces, worst {worst:.2}, {slowest:?}");
+        assert!(worst < 1., "{seed}: {worst}");
+    }
+    println!("{all:#?}");
 }
