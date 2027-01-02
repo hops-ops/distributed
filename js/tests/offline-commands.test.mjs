@@ -2353,12 +2353,30 @@ test('one that waits for the code of commands ends with its store, unless there 
 		loaded();
 		await world.advance(SAVED);
 		const outcome = page.outcomes.get(commandId);
-		const expected = { another: 'ONE', refused: 'REPLICA_COMMAND_SCOPE_INVALIDATED' }[ends] ?? ABORTED;
-		assert.equal(outcome.title ?? outcome, expected, ends);
-		assert.deepEqual(first(world), ends === 'another' ? ['ONE'] : []);
+		const expected = ends === 'another' ? ['ONE', ['ONE']] : [ABORTED, []];
+		assert.deepEqual([outcome.title ?? outcome, first(world)], expected, ends);
 		assert.deepEqual(kept(world), []);
 	}
 	assert.deepEqual(reports(), []);
+});
+
+test('and one over nothing but a copy ends as without a store, if the session is refused', async () => {
+	const { world, page: before } = await disconnected();
+	await before.close();
+	const loaded = slowCode(world);
+	const page = opened(world);
+	await world.advance(SAVED);
+	assert.deepEqual(titles(page), OLD);
+	const { commandId } = page.issue('todo.rename', ONE);
+	world.session = null;
+	world.online = true;
+	void page.refresh('tasks');
+	await world.settle();
+	assert.equal(page.state.reason, 'refused');
+	loaded();
+	await world.advance(SAVED);
+	assert.equal(page.outcomes.get(commandId), 'REPLICA_COMMAND_SCOPE_INVALIDATED');
+	assert.deepEqual([first(world), kept(world), reports()], [[], [], []]);
 });
 
 test('however often another store is opened meanwhile, its caller hears the answer', async () => {
