@@ -205,7 +205,8 @@ async fn no_change_is_missed(
         assert_eq!(before, plainly(read).await, "what is routed shows the same");
         write_to(store, vec![mutation.clone()]).await;
         let mut change = heard.recv().await.unwrap();
-        while change.rows.is_empty() {
+        while !is_of(&change, &mutation) {
+            write_to(store, vec![mutation.clone()]).await;
             change = heard.recv().await.unwrap();
         }
         let moved = plainly(read).await != before;
@@ -756,9 +757,10 @@ async fn a_read_of_20_nested_counts_does_not_wake_for_denied_rows_on_postgres() 
             .map(|denied| (denied, false))
             .chain([(paper("pa", "a2", "ann", "edited"), true)])
         {
-            write_to(&here, vec![denied]).await;
+            write_to(&here, vec![denied.clone()]).await;
             let mut change = heard.recv().await.unwrap();
-            while change.rows.is_empty() {
+            while !is_of(&change, &denied) {
+                write_to(&here, vec![denied.clone()]).await;
                 change = heard.recv().await.unwrap();
             }
             let woken = read.read.touched_by(&held, &change);

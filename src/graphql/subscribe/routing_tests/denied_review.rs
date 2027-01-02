@@ -1742,6 +1742,28 @@ async fn write_to(store: &impl ReadModelWritePlanStore, mutations: Vec<TableMuta
     store.commit_write_plan(plan).await.unwrap();
 }
 
+/// Whether `change` tells of the commit of `mutation`, and of nothing else. When the
+/// follower of the feed starts over, it may tell of a commit again, of several as one, or
+/// only that anything may have changed. Who needs the change of one commit then commits
+/// again: that never waits for a change that does not come.
+fn is_of(change: &ReadModelChange, mutation: &TableMutation) -> bool {
+    let (key, written) = match mutation {
+        TableMutation::UpsertRow(write) => (&write.key, Some(&write.values)),
+        TableMutation::DeleteRow(delete) => (&delete.key, None),
+        TableMutation::PatchRow(_) => unreachable!("no test here patches a row"),
+    };
+    let rows: Vec<_> = change.rows.values().flatten().collect();
+    let [told] = rows[..] else { return false };
+    let holds = match (&told.row, written) {
+        // A value that is too long for the feed is left out.
+        (Some(row), Some(written)) => row
+            .iter()
+            .all(|(name, value)| written.get(name).is_none_or(|it| it == value)),
+        (row, written) => row.is_none() && written.is_none(),
+    };
+    told.key == *key && holds
+}
+
 /// The median and the 90th of 100.
 fn middle(mut waits: Vec<f64>) -> String {
     waits.sort_by(f64::total_cmp);

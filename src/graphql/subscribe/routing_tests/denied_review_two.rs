@@ -352,9 +352,10 @@ async fn a_read_of_many_lists_does_not_wake_for_denied_rows_on_postgres() {
     let (mut answers, _) = PlanRead::execute(&reads).await.unwrap();
     let (_, held) = answers.remove(0);
     for denied in of_ben() {
-        write_to(&here, vec![denied]).await;
+        write_to(&here, vec![denied.clone()]).await;
         let mut change = changes.recv().await.unwrap();
-        while change.rows.is_empty() {
+        while !is_of(&change, &denied) {
+            write_to(&here, vec![denied.clone()]).await;
             change = changes.recv().await.unwrap();
         }
         assert!(!read.read.touched_by(&held, &change), "{change:?}");
