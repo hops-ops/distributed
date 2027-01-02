@@ -77,6 +77,8 @@ impl DirectLighting {
 
 pub(super) struct Graphics {
     control: Controller,
+    /// What the player wants at most. On automatic quality `control` can be at less.
+    pub chosen: Tier,
     direct: Option<DirectLighting>,
     probes: Option<Field>,
     refresh_at: f32,
@@ -107,6 +109,7 @@ impl Graphics {
         let ceiling = quality.map_or(Tier::High, Tier::from_index);
         Self {
             control: limits(ceiling, habitats, habitats && quality.is_some()),
+            chosen: ceiling,
             direct: None,
             fallback: None,
             transport_deferred: false,
@@ -553,8 +556,9 @@ impl PitRenderer {
     #[wasm_bindgen(js_name = setQuality)]
     pub fn set_quality(&self, tier: u8) -> Result<(), JsValue> {
         let mut inner = self.inner.borrow_mut();
+        inner.graphics.chosen = Tier::from_index(tier);
         inner.graphics.control = limits(
-            Tier::from_index(tier),
+            inner.graphics.chosen,
             inner.environment.is_some(),
             inner.graphics.probes.is_some(),
         );

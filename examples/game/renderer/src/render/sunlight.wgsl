@@ -68,7 +68,7 @@ fn seen(map:i32,at:vec3<f32>,n:vec3<f32>,lamp:f32)->f32{
     let texel=1./(size*p.scale);
     // How far away is what stands in its way?
     let reach=max(max(.08,.5*lamp)*select(1.,.4,under_hair),2.*texel);
-    let search=select(select(12.,select(16.,8.,under_hair),STAGE),3.,hairy);
+    let search=select(select(select(12.,16.,STAGE),8.,under_hair),3.,hairy);
     var gap=0.;
     var hits=0.;
     for(var k=0.;k<search;k+=1.){
@@ -167,6 +167,5 @@ fn transform_light_color(s:VertexOut,i:u32,color:vec3<f32>)->vec3<f32>{
         else {lamp_seen[map]=1.+sunlit(s.position,side);}
     }
     let lit=lamp_seen[map]-1.;
-    let bare=select(1.,1.-combed,STAGE);
-    return bare*dazzle*below_clouds(s.position)*select(vec3(lit),pow(vec3(lit),vec3(.6,.88,1.)),flesh)*color;
+    return (1.-combed)*dazzle*below_clouds(s.position)*select(vec3(lit),pow(vec3(lit),vec3(.6,.88,1.)),flesh)*color;
 }

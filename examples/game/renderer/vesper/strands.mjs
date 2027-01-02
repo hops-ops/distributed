@@ -77,7 +77,8 @@ class Skin {
 			p: blend(this.p),
 			q: blend(this.q),
 			n: blend(this.n).normalize(),
-			id: face[w.indexOf(max(...w))]
+			id: face[w.indexOf(max(...w))],
+			corners: face
 		};
 	}
 
@@ -288,9 +289,10 @@ function lashes(ctx, skin) {
 // Stubble: one triangle to a hair, as short hair hardly bends.
 function beard(ctx, skin) {
 	const out = new Hairs(),
-		rand = random(357);
+		rand = random(357),
+		face = new Set(ctx.faceSources);
 	const grows = (q) => beardLine(q) > -9;
-	for (const { p, q, n, id } of skin.scatter(rand, 0.48, grows)) {
+	for (const { p, q, n, corners } of skin.scatter(rand, 0.48, grows)) {
 		const line = beardLine(q);
 		const lip = abs(q.x) < 34 && q.y > -72;
 		// Thin out over the cheek and down the neck. Never on the lips.
@@ -305,10 +307,11 @@ function beard(ctx, skin) {
 			.addScaledVector(n, 0.42 * length);
 		const side = way.clone().cross(n).multiplyScalar(0.18 * mm);
 		const light = 0.08 + 0.24 * rand() ** 2;
+		// The skin goes on behind the lips, and is no part of the face there.
+		if (!corners.every((i) => face.has(i))) continue;
 		const k = out.add(p.clone().sub(side), n, light, -0.02, 0);
 		out.add(p.clone().add(side), n, light, 0, 0);
 		out.add(tip, n, light, -0.01, 1);
-		out.ids.push(id, id, id);
 		out.index.push(k, k + 1, k + 2);
 	}
 	out.replace(ctx, 'Beard');

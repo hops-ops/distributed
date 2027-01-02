@@ -203,7 +203,7 @@ fn vesper_jersey(s:VertexOut,cloth_in:VesperWeave)->VesperWeave {
     var groove=.0014/width*(vesper_ridge(seam,width)+.8*vesper_ridge(collar,width));
     groove*=.4+1.2*vesper_noise(at*47.);
     let height=mix(at.y,1.,band);
-    if !STAGE {
+    if !PORTRAIT {
         // Across the pit the two rows of thread in a hem are one line, and only
         // the lines show that the shirt is sewn.
         let rows=max(.003,.7*pixel);

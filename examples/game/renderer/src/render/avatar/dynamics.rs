@@ -1,7 +1,7 @@
 //! Convert the actual post-IK neck and head transforms to guide anchors.
 //! Relative positions include both the turntable and the live player's
 //! model, boat, ground and room transforms.
-use super::super::Vector3;
+use super::super::{Matrix4, Vector3};
 use super::{error, Object3D, Quaternion, Scene};
 use crate::secondary::drape::{Drape, Seam};
 use crate::secondary::{Drivers, Frame, Secondary, Shape};
@@ -35,6 +35,23 @@ pub(super) fn anchor(
         next = joint.parent();
     }
     Ok((p, q.normalize()))
+}
+
+/// The matrix of a node in the world, before the renderer has worked it out for this frame.
+fn world(scene: &Scene, node: Object3D) -> Result<Matrix4, String> {
+    let mut matrix = Matrix4::IDENTITY;
+    let mut next = Some(node);
+    while let Some(id) = next {
+        let part = scene.get(id).map_err(error)?;
+        let own = if part.matrix_auto_update {
+            Matrix4::from_scale_rotation_translation(part.scale, part.quaternion, part.position)
+        } else {
+            part.matrix
+        };
+        matrix = own * matrix;
+        next = part.parent();
+    }
+    Ok(matrix)
 }
 
 pub(super) struct Dynamics {
@@ -87,6 +104,26 @@ impl Dynamics {
 
     pub fn focus(&self, scene: &Scene) -> Result<Vector3, String> {
         Ok(anchor(scene, self.head, None, self.portrait)?.0)
+    }
+
+    /// A place in the world for the vertices of a mesh on the head, which have yet to go where
+    /// the joints are.
+    pub fn before_head(
+        &self,
+        scene: &Scene,
+        mesh: Object3D,
+        at: Vector3,
+    ) -> Result<Vector3, String> {
+        let skin = scene.get(mesh).map_err(error)?.skin.as_ref();
+        let bound = skin.and_then(|skin| {
+            let i = skin.joints.iter().position(|joint| *joint == self.head)?;
+            skin.inverse_bind_matrices.get(i)
+        });
+        let world = match bound {
+            Some(bind) => world(scene, self.head)? * *bind,
+            None => world(scene, mesh)?,
+        };
+        Ok(world.inverse().transform_point3(at))
     }
 
     pub fn eyes(&self, scene: &Scene) -> Result<[Vector3; 2], String> {

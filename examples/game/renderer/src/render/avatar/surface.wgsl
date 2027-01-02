@@ -100,7 +100,7 @@ fn vesper_strand(run:vec3<f32>,v:vec3<f32>,l:vec3<f32>,color:vec3<f32>,wide:f32,
     // Each strand of a lock is turned a little differently.
     let tilt=sl+sv+.08*vesper_strands;
     let edge=1.-sqrt(clamp(.5+.5*dot(v,l),0.,1.));
-    let outside=select(vec3(1.),vec3(.64,.49,.35),STAGE)*vesper_lobe(1.41*wide*max(ch,.1),tilt+.14*ch)*.25*ch*(.0465+.9535*pow(edge,5.));
+    let outside=vec3(.64,.49,.35)*vesper_lobe(1.41*wide*max(ch,.1),tilt+.14*ch)*.25*ch*(.0465+.9535*pow(edge,5.));
     let through=vesper_lobe(.5*wide,tilt-.035)*exp(-3.65*cp-3.98)*pow(color,vec3(.5/cd));
     let within=vesper_lobe(2.*wide,tilt-.14)*exp(17.*cp-16.78)*.065*pow(color,vec3(.4/cd));
     // A strand seen from its end shines without limit.
@@ -202,9 +202,9 @@ fn vesper_lamps(s:VertexOut,m:LitSurface,normal:vec3<f32>,view:vec3<f32>,through
 fn vesper_nearby(s:VertexOut,n:vec3<f32>)->vec3<f32> {
     var light=vec3(0.);
     for(var i=0u;i<light_count();i++) {
-        if vesper_key(i) {
-            let along=dot(n,(u.view*vec4(u.light_position[i].xyz,0.)).xyz);
-            light+=max(along,0.)*transform_light_color(s,i,u.light_color[i].rgb);
+        if vesper_shines(i) {
+            let lamp=vesper_light(s,i);
+            light+=max(dot(n,lamp.way),0.)*transform_light_color(s,i,lamp.color);
         }
     }
     return .31831*light;
@@ -215,9 +215,9 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
     m.shadow_position=vec3(1.e6);
     let kind=u.custom[7].x;
     let near=u.custom[7].y;
-    // Only the creator draws portraits. As a constant this keeps their code out of the
-    // programs of the pit, where two dozen figures would pay for its size.
-    let portrait=STAGE && near>=2.;
+    // As a constant this keeps the code of portraits out of the programs for the others, where
+    // two dozen figures would pay for its size.
+    let portrait=PORTRAIT && near>=2.;
     // A ribbon of hair has its direction in the normal (src/hair.rs).
     let grown=portrait && kind==5.;
     hairy=grown;
@@ -249,7 +249,7 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
     var sky=vec3(0.);
     var lit=vec3(0.);
     if kind==1. || kind==3. {
-        let scattered=STAGE && vesper_own.r<1.;
+        let scattered=PORTRAIT && vesper_own.r<1.;
         flesh=!scattered;
         var thin=.115;
         var lips=0.;
@@ -278,12 +278,12 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
             m.roughness=mix(m.roughness,.20,tear*.88);
             if !photo {m.roughness=clamp(m.roughness+.073*grain*near,.235,.72);}
             // Hair stands on the skin, and there are no pores in it. Too fine for the pit.
-            if STAGE && photo && near>0. {m.normal=vesper_relief(s,m.normal,.0005*vesper_growth*near);}
+            if PORTRAIT && photo && near>0. {m.normal=vesper_relief(s,m.normal,.0005*vesper_growth*near);}
             pores*=1.-vesper_growth;
-            if STAGE {m.roughness=mix(m.roughness,1.,vesper_scalp);}
+            if PORTRAIT {m.roughness=mix(m.roughness,1.,vesper_scalp);}
             // A nostril is a hole, as a pupil is. The shine of its skin would be all there is to
             // see in it, and grey.
-            if STAGE {
+            if PORTRAIT {
                 m.metalness=1.-smoothstep(.1,.24,s.color.r);
                 m.roughness=mix(m.roughness,.32,.8*vesper_gauss(xy,vec2(0.,1570.),vec2(7.,9.)));
                 // The cheek lights the side of the nose, most of all on the side away from the lamp.
@@ -313,7 +313,8 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
             let soft=normalize(m.normal-.7*fine);
             m.emissive+=color*((1.-combed)*vesper_glow+vesper_soft*vesper_nearby(s,soft));
         }
-        else {m.light_map+=vec3(.114,.046,.029);}
+        // The red of skin in the shade, under a blue sky. The lamps of the creator are warm.
+        if !scattered || !STAGE {m.light_map+=vec3(.114,.046,.029);}
     } else if kind==2. {
         m.normal=vesper_eye.wet;
         if near>0. {
@@ -323,7 +324,7 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
             before.position+=.005*(vec4(normal,0.)*u.view).xyz;
             m.emissive+=vesper_reflected(before,view);
         }
-        if STAGE {
+        if PORTRAIT {
             // The film has mirrored the lamps. What lies behind it is dull.
             m.normal=vesper_eye.normal;
             m.roughness=.98;
@@ -359,14 +360,17 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
             // Light comes through at the edge of the head, not through all of it.
             let thin=.35*fres*fres;
             var sheen=vec3(0.);
+            sky=u.ambient.rgb;
             for(var i=0u;i<light_count();i++) {
-                let l=(u.view*vec4(u.light_position[i].xyz,0.)).xyz;
                 if light_type(i)==3. {
-                    sky=mix(u.light_params[i].xyz,u.light_color[i].rgb,.5*dot(m.normal,l)+.5);
+                    let up=(u.view*vec4(u.light_position[i].xyz,0.)).xyz;
+                    sky+=mix(u.light_params[i].xyz,u.light_color[i].rgb,.5*dot(m.normal,up)+.5);
                 }
-                if vesper_key(i) {
-                    var light=u.light_color[i].rgb;
-                    if near>0. {light=transform_light_color(outside,i,light);}
+                // The engine has the fires for the locks of the pit.
+                if vesper_key(i) || (grown && vesper_shines(i)) {
+                    let lamp=vesper_light(s,i);
+                    let l=lamp.way;
+                    let light=transform_light_color(outside,i,lamp.color);
                     let facing=dot(m.normal,l);
                     // The engine only draws these hairs (template.rs). Here is what it adds
                     // for the rest of the hair, without looking for each lamp again. But
@@ -395,7 +399,9 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
             // layer under the locks.
             let deep=select(mix(.4,1.,smoothstep(0.,.3,s.uv.y)),1.,grown)*mix(.2,1.,smoothstep(.06,.2,s.color.r));
             // The turns of a curl point everywhere, and few of them at a lamp.
-            let shines=select(select(.95,.8,curly),select(2.6,1.4,curly),grown);
+            // A lock has all its hairs in one direction, and a band of light across it. And the
+            // sun is more than any lamp: with the shine for the creator black hair was grey.
+            let shines=select(select(.4,.36,curly),select(select(1.5,1.,curly),select(2.6,1.4,curly),STAGE),grown);
             m.emissive+=sheen*deep*select(1.,vesper_facing,kind==4. || grown)*shines*(1.+1.4*vesper_film.moisture)*exp(.4*vesper_strands);
         }
         m.thickness_color=vec3(.047,.032,.015)*sqrt(color);
@@ -429,7 +435,7 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
         let right=dpdx(m.normal);
         let down=dpdy(m.normal);
         let ways=min(.12*(dot(right,right)+dot(down,down)),.115);
-        if STAGE && vesper_own.r<1. {m.roughness=pow(pow(m.roughness,4.)+ways,.25);}
+        if PORTRAIT && vesper_own.r<1. {m.roughness=pow(pow(m.roughness,4.)+ways,.25);}
     }
     if kind>=1. && kind<=14. {
         m.roughness=clamp(m.roughness+vesper_film.rough,.136,.98);
@@ -453,8 +459,9 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
     m=vesper_air(outside,m);
     if portrait {
         // Of the light from all around, some goes from hair to hair: the darkest is not black.
+        // There is a lot more of it under a sky than in the creator, and the darkest was grey.
         let around=(sky+m.light_map)/3.14159265;
-        m.emissive+=.25*sqrt(color)*around*select(1.,vesper_facing,under_hair);
+        m.emissive+=select(.08,.25,STAGE)*sqrt(color)*around*select(1.,vesper_facing,under_hair);
         if grown {m.backdrop=vec4(m.emissive+lit+color*around,1.);}
     }
     if (kind==1. || kind==3.) && near>0. {m.emissive+=vesper_lamps(s,m,normal,view,through);}

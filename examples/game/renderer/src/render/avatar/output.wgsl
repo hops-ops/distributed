@@ -29,7 +29,7 @@ fn transform_output(value:vec4<f32>)->vec4<f32>{
     if kind>=4. && kind<=6. {
         // Compress the grazing lobe before a narrow fiber becomes a
         // flashing white pixel against a much darker background.
-        let limit=select(.15,.35,STAGE)+vesper_luma(fragment_diffuse.rgb)*1.9;
+        let limit=select(.15,.35,PORTRAIT)+vesper_luma(fragment_diffuse.rgb)*1.9;
         linear=linear/(1.+max(0.,vesper_luma(linear)-limit)/limit);
     }
     // Compress overbright reflections with a continuous shoulder. Scaling
@@ -51,7 +51,7 @@ fn transform_output(value:vec4<f32>)->vec4<f32>{
     let immersed=mix(color,palette_radiance(vec3(.11,.45,.45)),.21*wet);
     let hit=mix(immersed,palette_radiance(vec3(.99,.82,.57)),.75*u.custom[3].x);
     var coverage=value.a;
-    if kind==5. || kind==6. {coverage=vesper_quarters(vesper_coverage);}
+    if kind==5. || kind==6. {coverage=vesper_covered(vesper_coverage,0.);}
     if kind==4. {coverage=vesper_coverage;}
     if kind==7. {coverage=.62;}
     return of_room_linear(vec4(mix(hit,u.fog_color.rgb,fog),coverage));

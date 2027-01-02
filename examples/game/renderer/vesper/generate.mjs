@@ -327,7 +327,11 @@ try {
 						['normal', hung ? 128 : 1024]
 					])
 						for (const target of geometry.morphAttributes[key]) snap(target.array, n);
-				else if (geometry.morphAttributes.position) {
+				else if (/^(Brow|Beard)/.test(mesh.name)) {
+					// They go where the skin under their roots goes (../src/hair/roots.rs).
+					delete geometry.morphAttributes.position;
+					mesh.morphTargetInfluences = mesh.morphTargetDictionary = undefined;
+				} else if (geometry.morphAttributes.position) {
 					// Lashes do nothing when a jaw drops: a part of the face has the movements that
 					// take it further than a twentieth of a millimetre.
 					const keys = geometry.morphAttributes.position.filter(({ array }) => array.some((x) => Math.abs(x) > 5e-5));
@@ -388,8 +392,9 @@ try {
 		const keys = (name) => doc.meshes[doc.nodes.find((n) => n.name === name).mesh].extras.targetNames;
 		const all = face.moves.map(({ name }) => name).filter((name) => !name.startsWith('tongue'));
 		assert.deepEqual(keys('Face'), [...all, 'Jaw contour', 'Nose length']);
-		for (const [name, ...moves] of [['Mouth', 'jaw_drop', 'tongue_up', 'tongue_out'], ['Lash', 'eyes_closed'], ['Brow_strands', 'brow_lowerer'], ['Beard', 'jaw_drop', 'Jaw contour']])
+		for (const [name, ...moves] of [['Mouth', 'jaw_drop', 'tongue_up', 'tongue_out'], ['Lash', 'eyes_closed']])
 			for (const move of moves) assert.ok(keys(name).includes(move), name + ' without ' + move);
+		for (const name of ['Brows', 'Brow_strands', 'Beard']) assert.ok(!part(name).targets, name + ' has keys of its own');
 		// Left arm, right arm (src/render/avatar/patterns.rs).
 		for (const grain of ['', '_fine'])
 			for (const shirt of ['Crew neck T-shirt' + grain.replace('_', ' '), ...['4_Front$_Textile', '4_Front$_Steel', '5_Front$_Textile'].map((s) => 'shirt_' + s.replace('$', grain))])

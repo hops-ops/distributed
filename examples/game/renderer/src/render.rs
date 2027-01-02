@@ -46,6 +46,7 @@ mod avatar;
 mod burns;
 mod cascade;
 mod clip;
+mod closeup;
 mod clouds;
 mod compute;
 mod denoise;
@@ -385,10 +386,10 @@ impl PitRenderer {
     }
 
     /// Visible rigs, Kael, Lyra, moving, attacking, jumping, dashing, firing,
-    /// each of the three melee stages and guarding.
+    /// each of the three melee stages, guarding, and drawn as in the creator.
     #[wasm_bindgen(js_name = avatarStats)]
     pub fn avatar_stats(&self) -> Vec<u32> {
-        let mut stats = [0; 12];
+        let mut stats = [0; 13];
         for player in self
             .inner
             .borrow()
@@ -2760,6 +2761,8 @@ struct Inner {
     fog_program: Arc<ShaderProgram>,
     particles: particles::Particles,
     avatar_program: avatar::Programs,
+    /// Not on software WebGPU, and not on the grid.
+    closeups: Option<closeup::Closeups>,
     flock: raptor::Flock,
     pet_signals: companion_cues::Ribbons,
     pet_models: companion_models::Models,
@@ -2984,10 +2987,17 @@ impl Inner {
             quadruped::Herd::new(&gpu, climate),
             companion_cues::Ribbons::new(&gpu),
         )?;
+        let closeups = match climate {
+            Some(buffers) if !software => {
+                Some(closeup::Closeups::new(&mut gpu, &surroundings, buffers).await?)
+            }
+            _ => None,
+        };
         if temporal != TemporalMode::Off {
             temporal::motion_shaders(
                 &mut gpu,
                 &avatar_program,
+                closeups.as_ref(),
                 &flock,
                 &herd,
                 environment.as_ref(),
@@ -3015,6 +3025,7 @@ impl Inner {
             fog_program,
             particles,
             avatar_program,
+            closeups,
             flock,
             herd,
             fauna: Default::default(),
@@ -3906,6 +3917,13 @@ impl Inner {
         for body in self.bodies.values_mut() {
             body.seen = false;
         }
+        if let Some(closeups) = &self.closeups {
+            let camera = self.gpu.camera_node();
+            let scene = self.gpu.scene_mut();
+            let eye = scene.get(camera).map_err(|e| e.to_string())?.position;
+            let most = closeups.most(self.graphics.chosen, self.geometry_tier);
+            closeups.choose(scene, &mut self.bodies, &self.avatar_program, most, eye)?;
+        }
         for mut entity in drawn {
             if entity.mine && entity.kind == ActorKind::Player {
                 if self.local_dead && !entity.dead {
@@ -4027,6 +4045,9 @@ impl Inner {
                     // of all that the two characters can wear.
                     let group = scene.insert(NodeKind::Group);
                     models.swatches(scene, group, shadows, &self.avatar_program)?;
+                    if let Some(closeups) = &self.closeups {
+                        models.swatches(scene, group, shadows, &closeups.programs)?;
+                    }
                     self.avatar_warmup = Some(group);
                 }
                 let avatar = models.spawn(scene, root, model, shadows, &self.avatar_program)?;
@@ -5796,6 +5817,9 @@ impl Inner {
                     .appearance
                     .is_some_and(|a| a.kind == ActorKind::Resident)
                 {
+                    if let Some(avatar) = body.avatar.as_mut().filter(|a| a.visible) {
+                        avatar.cull_parts(self.gpu.scene_mut(), &mut bounds)?;
+                    }
                     continue;
                 }
                 let root = self
@@ -5918,6 +5942,9 @@ impl Inner {
             self.rays
                 .update(env.cycle.sun.sun, env.house(), self.first_person, route);
         }
+        if let Some(closeups) = &self.closeups {
+            closeups.draw(&mut self.gpu, &self.bodies, &camera)?;
+        }
         let output = if self.environment.is_some() {
             CanvasOutput::Retained
         } else {
@@ -5944,6 +5971,7 @@ impl Inner {
                 .present_resized(output)
                 .map_err(|err| err.to_string())
         };
+        self.gpu.scene_mut().shadow_auto_update = true;
         let probes = [warmup, self.pet_warmup.take(), self.avatar_warmup.take()];
         for group in probes.into_iter().flatten() {
             self.gpu.dispose(group).map_err(|err| err.to_string())?;
