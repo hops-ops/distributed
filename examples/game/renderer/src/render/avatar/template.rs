@@ -142,7 +142,7 @@ impl Template {
     }
 
     /// What they grow from: the ribbons of that name, but for a beard, and the face.
-    #[allow(clippy::type_complexity)]
+    #[expect(clippy::type_complexity, reason = "two geometries, for `Comb` alone")]
     fn seed(
         &self,
         name: &str,

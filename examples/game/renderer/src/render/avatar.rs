@@ -617,8 +617,8 @@ impl Avatar {
     ) -> Result<(), String> {
         self.wardrobe.grow = grow.cloned();
         if self.wardrobe.portrait != hairs {
-            // `dress` puts on all of it again, for `fine` is not what it was.
             self.wardrobe.change(scene, programs, hairs)?;
+            self.next_bound = 0;
         }
         Ok(())
     }
@@ -697,7 +697,9 @@ impl Avatar {
     }
 
     fn dress(&mut self, scene: &mut Scene, outfit: Outfit) -> Result<(), String> {
-        if self.outfit == Some(outfit) {
+        // After `portray` it wears nothing. It may have gone out of view then, and come back as
+        // it was before.
+        if self.outfit == Some(outfit) && !self.wardrobe.shown.is_empty() {
             return Ok(());
         }
         let root = scene.get_mut(self.model).map_err(error)?;

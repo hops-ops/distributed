@@ -460,8 +460,10 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
     if portrait {
         // Of the light from all around, some goes from hair to hair: the darkest is not black.
         // There is a lot more of it under a sky than in the creator, and the darkest was grey.
+        // `sky` is the one outside, also in a house.
         let around=(sky+m.light_map)/3.14159265;
-        m.emissive+=select(.08,.25,STAGE)*sqrt(color)*around*select(1.,vesper_facing,under_hair);
+        let hops=select(.08*(1.-indoors(s.position)),.25,STAGE);
+        m.emissive+=hops*sqrt(color)*around*select(1.,vesper_facing,under_hair);
         if grown {m.backdrop=vec4(m.emissive+lit+color*around,1.);}
     }
     if (kind==1. || kind==3.) && near>0. {m.emissive+=vesper_lamps(s,m,normal,view,through);}

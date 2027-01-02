@@ -198,10 +198,21 @@ test('black hair stays black with the sun behind the eye', {
 			const unanswered = { asked, portraits: view.avatarStats()[12] };
 			view.setQuality(0);
 			await draw(black);
-			return { grown, changed, unanswered, chosenLow: view.avatarStats()[12], backs };
+			const chosenLow = view.avatarStats()[12];
+			// The player looks through the own eyes in the very frame that would bring the single
+			// hairs, and back when they are gone.
+			view.setQuality(2);
+			view.setView('first');
+			await heads(1, black);
+			view.setQuality(0);
+			await heads(1, black);
+			view.setView('third');
+			await heads(2, black);
+			return { grown, changed, unanswered, chosenLow, backs, back: view.avatarStats()[0] };
 		}, { looks, gear, other: catalog.starters[1], curls });
 		assert.equal(heads.grown, 1);
 		assert.equal(heads.chosenLow, 0);
+		assert.equal(heads.back, 2);
 		// It asks a worker for the hair, and keeps its locks. It does not grow it itself, which
 		// takes half a second.
 		assert.deepEqual(heads.changed, { asked: ['Flyaways_7'], portraits: 2 });
@@ -246,7 +257,8 @@ test('a beard does not break up into pixels while its mouth moves', {
 					view.setFramePixels(2_304_000);
 					sync(JSON.stringify([{
 						k: 'speaker', kind: 'player', mine: true, avatar: 0, look: catalog.starters[0], gear: catalog.everyday,
-						hp: 100, rx: 0, ry: 0, x: 4.5, y: 4.5, face: alpha, ...(say && i === 0 ? { say } : {})
+						// Who has fired does not look around, and the head stays straight.
+						hp: 100, shot: 1, rx: 0, ry: 0, x: 4.5, y: 4.5, face: alpha, ...(say && i === 0 ? { say } : {})
 					}]), 1000 / 60);
 					// The canvas has its picture only until the browser shows it.
 					if (i % 4 === 0) await new Promise(requestAnimationFrame);
@@ -254,45 +266,59 @@ test('a beard does not break up into pixels while its mouth moves', {
 				}
 			};
 			for (let i = 0; i < 200 && !view.avatarStats()[12]; i++) await draw(4);
-			await draw(60);
+			// By then it has lowered its fists.
+			await draw(300);
 			const { width, height } = canvas;
 			const ctx = new OffscreenCanvas(width, height).getContext('2d', { willReadFrequently: true });
 			const [[middle, chin], [, above]] = [1.6, 1.7].map(up =>
 				[...view.project(4.5, up, 4.5)].map(v => v * width / canvas.clientWidth));
 			const metre = 10 * (chin - above);
 			const box = (x, y, w, h) => [x, y, w, h].map(Math.round);
-			/** How much the pixels of the chin differ from the four around each. */
-			const rough = () => {
-				ctx.drawImage(canvas, 0, 0);
-				// The head sways. Its cheeks have a colour that nothing behind them has.
+			/** How light it is in a place `down` from the chin, all in metres. The head sways: its
+			 * cheeks have a colour that nothing behind them has. */
+			const look = (down, wide, high) => {
 				const [x, y, w, h] = box(middle - .25 * metre, chin - .1 * metre, .5 * metre, .03 * metre);
 				const cheeks = [];
 				ctx.getImageData(x, y, w, h).data.forEach((red, i, of) => {
 					if (i % 4 === 0 && red > 120 && red > of[i + 1] + 15 && red > of[i + 2] + 45) cheeks.push(i / 4 % w);
 				});
 				const face = x + cheeks.reduce((sum, at) => sum + at, 0) / cheeks.length;
-				const beard = box(face - .05 * metre, chin - .022 * metre, .1 * metre, .045 * metre);
-				const { data } = ctx.getImageData(...beard);
-				const light = (x, y) => [.2126, .7152, .0722].reduce((sum, part, k) => sum + part * data[4 * (y * beard[2] + x) + k], 0);
-				let sum = 0, count = 0;
-				for (let y = 1; y < beard[3] - 1; y++) for (let x = 1; x < beard[2] - 1; x++, count++) {
-					sum += Math.abs(light(x, y) - (light(x - 1, y) + light(x + 1, y) + light(x, y - 1) + light(x, y + 1)) / 4);
-				}
-				return sum / count;
+				const place = box(face - wide / 2 * metre, chin + down * metre, wide * metre, high * metre);
+				const { data } = ctx.getImageData(...place);
+				return { w: place[2], light: Array.from({ length: data.length / 4 }, (_, i) => .2126 * data[4 * i] + .7152 * data[4 * i + 1] + .0722 * data[4 * i + 2]) };
+			};
+			const mean = all => all.reduce((sum, v) => sum + v, 0) / all.length;
+			/** How many in a hundred pixels of the beard are a lot lighter than the four around each,
+			 * and how light it is where the lips meet. */
+			const measure = async say => {
+				await draw(4, say);
+				ctx.drawImage(canvas, 0, 0);
+				const { w, light } = look(-.022, .1, .045);
+				const specks = light.map((v, i) => light[i - w] && light[i + w] && i % w && (i + 1) % w
+					? 100 * (v - (light[i - 1] + light[i + 1] + light[i - w] + light[i + w]) / 4 > 18) : 0);
+				return [mean(specks), mean(look(-.055, .03, .02).light)];
 			};
 			const rest = [], spoken = [];
 			for (let round = 0; round < 2; round++) {
-				for (let i = 0; i < 20; i++) { await draw(4); rest.push(rough()); }
+				for (let i = 0; i < 20; i++) rest.push(await measure());
 				// So long it speaks.
-				for (let i = 0; i < 36; i++) { await draw(4, i ? '' : 'Hey, over here. Watch my back.'); spoken.push(rough()); }
+				for (let i = 0; i < 36; i++) spoken.push(await measure(i ? '' : 'Hey, over here. Watch my back.'));
 				await draw(60);
 			}
-			return [rest, spoken].map(all => all.sort((p, q) => p - q)[all.length >> 1]);
+			// Of the mouth, how far most of the pictures lie apart.
+			const sum = all => {
+				const [specks, mouth] = [0, 1].map(k => all.map(v => v[k]).sort((p, q) => p - q));
+				return [specks[all.length >> 1], mouth[Math.floor(.9 * all.length)] - mouth[Math.floor(.1 * all.length)]];
+			};
+			return { portraits: view.avatarStats()[12], rest: sum(rest), spoken: sum(spoken) };
 		});
-		const [rest, spoken] = grain;
-		t.diagnostic(`pixels of the beard differ by ${rest.toFixed(1)} at rest and ${spoken.toFixed(1)} while it speaks`);
-		assert.ok(rest > 2, 'This is no beard');
-		assert.ok(spoken < 1.25 * rest, `${(spoken / rest).toFixed(2)} times as rough as at rest`);
+		const { portraits, rest: [rest, still], spoken: [spoken, moving] } = grain;
+		assert.equal(portraits, 1);
+		t.diagnostic(`${rest.toFixed(1)}% of the beard are specks at rest and ${spoken.toFixed(1)}% while it speaks, and the mouth changes by ${still.toFixed(1)} and ${moving.toFixed(1)}`);
+		// At rest these are the hairs, which the frames add up to.
+		assert.ok(rest > 1, 'This is no beard');
+		assert.ok(moving > 2 * still, 'It does not speak');
+		assert.ok(spoken < 2.5, 'The beard breaks up');
 		assert.deepEqual(errors, []);
 	} finally {
 		await h.stop();
