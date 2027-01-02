@@ -4852,3 +4852,29 @@ test('nor is it put behind one that is not kept, for a later one of another row 
 	assert.deepEqual([...page.outcomes.values()].map(({ title }) => title), ['ONE', 'not kept', 'TWO']);
 	converged(world, page);
 });
+
+test('nothing is sent unasked once the session may be another\'s, also by a transport that does not say when it sends', async () => {
+	const plain = ({ dispatch, status }) => ({ dispatch: (request) => dispatch(request), status });
+	for (const through of [undefined, plain]) {
+		const unasked = [];
+		for (let turns = 0; turns < 60; turns += 1) {
+			const { world } = await left();
+			const page = opened(world, through && { through });
+			await world.advance(SAVED);
+			page.issue('todo.rename', ONE);
+			await world.advance(SAVED);
+			world.online = true;
+			page.tab.dispatch('online');
+			for (let turn = 0; turn < turns; turn += 1) await macrotask();
+			const before = page.sent.length;
+			if (commands(page).length > 0) break;
+			// It may be somebody else's from here on, so the page asks before it sends.
+			page.tab.dispatch('online');
+			await world.advance(MINUTE);
+			if (page.sent[before].name !== 'status') unasked.push(turns);
+			assert.deepEqual(first(world), ['ONE']);
+		}
+		// But for the one moment in which the browser has it, and it has not left yet.
+		assert.equal(unasked.length, 1, `${unasked}`);
+	}
+});
