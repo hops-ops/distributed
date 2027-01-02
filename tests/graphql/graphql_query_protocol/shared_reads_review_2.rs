@@ -41,6 +41,7 @@ fn engine_of_many(repository: &Db, other_schema: bool) -> GraphqlEngine {
         .client_application_surface("portal", PEOPLE, PEOPLE)
         .client_projectors([projector()])
         .change_stream(repository.read_model_changes())
+        .statement_timeout(HUNG)
         .build()
         .unwrap()
 }

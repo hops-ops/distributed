@@ -114,7 +114,8 @@ impl Shared {
         Self::with_idle(db, remote, IDLE).await
     }
 
-    /// Whose WebSockets give up a peer that is silent for `idle`.
+    /// Whose WebSockets give up a peer that is silent for `idle`, and one that
+    /// takes no message for as long or for [`HUNG`].
     async fn with_idle(db: Db, remote: bool, idle: Duration) -> Self {
         let fixture = protocol_fixture_with_retention(db, 10).await;
         let versions = GatewayVersionStore::install(
@@ -190,6 +191,7 @@ impl Shared {
         .unwrap();
         let mut options = patient_gateway();
         options.limits.idle_timeout = idle;
+        options.limits.read_timeout = idle.max(HUNG);
         let gateway = serve(
             NativeGateway::new(
                 config,
@@ -620,8 +622,10 @@ async fn a_difference_names_nobody_and_what_it_makes_names_the_user(db: Db, remo
 /// A client that stops reading fills its queue. Its shared read goes on for
 /// the others, and it is told to subscribe again, which starts complete.
 pub async fn a_client_too_slow_for_its_shared_read_recovers_with_a_complete_frame(db: Db) {
-    // The gateway may not take it for one that vanished.
-    let shared = Shared::with_idle(db, true, HUNG).await;
+    // The gateway may not take it for one that vanished: it answers no ping, and
+    // once its socket is full it takes nothing while the commits below fill the
+    // queue. That is as long as they take, all together.
+    let shared = Shared::with_idle(db, true, HUNG * 100).await;
     let mut steady = Reader::join(&shared, true).await;
     steady.next("causal row").await;
     let mut slow = connect(&shared.gateway.origin).await;
