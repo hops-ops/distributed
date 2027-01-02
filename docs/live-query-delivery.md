@@ -180,9 +180,9 @@ These reads execute for each change to a table, not to a row:
   `where`, for all tables of the relationship. A row can come to meet it by one
   that goes, and a change does not say what a row was.
 - A `where` on a many-to-many relationship, for the join table.
-- A policy with related rows that can be met in more than 64 ways, for the tables
-  of these rows and for each row of its own that its columns do not deny. Seven
-  times `a or b`, all to be met, make 128.
+- A policy that can be met in more than 64 ways, for the tables of its related rows
+  and for each row of its own that its columns do not deny. Seven times `a or b`, all
+  to be met, make 128.
 
   None of these three does if an index finds the rows that the condition looks
   for: one that begins with a column of the related table that the condition, or
@@ -363,7 +363,7 @@ policies are
   related row's column with a claim in another way than with `=` or `in`
   (`rel("group", col("level").lte(claim("x-level")))`), for the rows that the rest
   of it does not deny;
-- a policy with related rows that can be met in more than 64 ways;
+- a policy that can be met in more than 64 ways, if it has related rows or a `like`;
 - a table whose key is neither text nor an integer, and a `resumable` read: each
   commit to the tables wakes them;
 - a commit that does not say which rows it wrote, such as a rebuild. Nor is it

@@ -85,8 +85,17 @@ const fn policy(role: &'static str, asks: usize, rows: fn() -> FilterExpr) -> Po
     Policy { role, rows, asks }
 }
 
+/// For those whom a talk names, if it begins with `ann`, or is their own and meets
+/// `last`.
+fn in_many_ways(last: FilterExpr) -> FilterExpr {
+    let own = || col("author_id").eq(user());
+    let hers = || own().or(col("title").eq(user()));
+    let all = (1..6).fold(hers(), |all, _| all.and(hers()));
+    all.and(col("title").like("ann%").or(own().and(last)))
+}
+
 /// What only the database can tell of a row, and for comparison what the row does.
-const POLICIES: [Policy; 17] = [
+const POLICIES: [Policy; 18] = [
     policy("author", 0, || col("author_id").eq(user())),
     policy("like", 1, || col("title").like("open%")),
     policy("author_like", 1, || {
@@ -139,24 +148,24 @@ const POLICIES: [Policy; 17] = [
         let labelled = rel("labels", col("owner_id").eq(user()));
         rel("before", own.and(labelled)).not()
     }),
-    // 128 ways to meet it. Those who read are not looked up by so many.
+    // 128 ways to meet each. Those who read are not looked up by so many.
     policy("many_ways", 0, || {
-        let own = || col("author_id").eq(user());
-        let hers = || own().or(col("title").eq(user()));
-        let labelled = own().and(rel("labels", col("owner_id").eq(user())));
-        let last = col("title").like("ann%").or(labelled);
-        (1..6).fold(hers(), |all, _| all.and(hers())).and(last)
+        in_many_ways(rel("labels", col("owner_id").eq(user())))
+    }),
+    policy("many_likes", 0, || {
+        in_many_ways(col("title").like("open 1%"))
     }),
 ];
 
 /// Those of which a commit that is not for a reader never wakes them.
 fn is_exact(role: &str) -> bool {
-    const LISTED: [&str; 6] = [
+    const LISTED: [&str; 7] = [
         "like_claim",
         "no_place",
         "author_no_label",
         "not_after",
         "many_ways",
+        "many_likes",
         "below",
     ];
     !LISTED.contains(&role)
@@ -899,31 +908,35 @@ async fn too_much_to_ask_wakes_all_whom_it_may_concern() {
     assert!(!lock(&hub.engine).is_asking());
 }
 
-/// The talks of more clubs than a read holds, and more talks. It does not know what
-/// it has, and is told of each talk that the reader comes to see.
+/// 5,000 talks are more than a read holds. It does not know what goes with them, and
+/// is told of each talk that the reader comes to see.
 #[tokio::test]
 async fn a_read_of_more_than_it_holds_hears_of_what_comes() {
     let (store, builder) = clubs_on_sqlite().await;
-    for what in [
-        "clubs (club_id, name, level, open) SELECT 'c' || n, 'a', 1, true",
-        "talks (talk_id, author_id, title) SELECT 't' || n, 'ann', 'x'",
-    ] {
-        let many = "WITH RECURSIVE n(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM n WHERE n < 4097)";
-        run(store.pool(), format!("{many} INSERT INTO {what} FROM n")).await;
-    }
+    let many = "WITH RECURSIVE n(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM n WHERE n < 5000) \
+                INSERT INTO talks (talk_id, club_id, author_id, title, before_id) \
+                SELECT 't' || n, 'c' || (n % 5), 'ann', 'x', 'hidden' FROM n";
+    run(store.pool(), many.into()).await;
     let engine = builder.build().unwrap();
     let mut heard = store.read_model_changes();
-    heard_of(&store, &mut heard, vec![talk("new", "c1", "-", "x")]).await;
-    for (role, selection) in [("place", TALKS[5]), ("author_or_place", TALKS[0])] {
-        let reader = Reader::open(&engine, session(role, "ann", 0), selection);
+    let clubs = ["c0", "c1", "c2", "c3", "c4", "other"].into_iter();
+    let mut seeded: Vec<_> = clubs.map(|id| club(id, "a", 1, false)).collect();
+    seeded.push(talk("hidden", "other", "-", "x"));
+    heard_of(&store, &mut heard, seeded).await;
+    for selection in [
+        "{ talks(offset: 4000, limit: 1000) { talk_id } }",
+        "{ clubs(limit: 5) { talks(limit: 1000) { talk_id before { talk_id } } } }",
+    ] {
+        let reader = Reader::open(&engine, session("author_or_place", "ann", 0), selection);
         let read = compiled(&engine, reader.await);
         let (_, held) = routed(&read.read).await;
+        assert!(held.is_some(), "{selection}");
         for (user, wakes) in [("ben", false), ("ann", true)] {
-            let joins = vec![place("c1", user, "guest")];
+            let joins = vec![place("other", user, "guest")];
             let change = heard_of(&store, &mut heard, joins).await;
             let woken = touches(&read.read, &held, &change).await;
-            assert_eq!(woken, wakes, "{role}, {user}");
-            let goes = delete_row::<Place>(&[("club_id", "c1"), ("user_id", user)]);
+            assert_eq!(woken, wakes, "{selection}, {user}");
+            let goes = delete_row::<Place>(&[("club_id", "other"), ("user_id", user)]);
             heard_of(&store, &mut heard, vec![goes]).await;
         }
     }
@@ -950,6 +963,7 @@ async fn what_many_see_or_one_may_not_see_is_shown_at_a_tick() {
         ("author_like", "t2", "ann", true),
         ("place", "t2", "ben", true),
         ("many_ways", "t2", "ann", false),
+        ("many_likes", "t2", "ann", false),
     ] {
         let reader = Reader::open(&engine, session(role, "ann", 0), TALKS[0]);
         let read = compiled(&engine, reader.await);
