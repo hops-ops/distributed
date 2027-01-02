@@ -771,7 +771,11 @@ impl<'a> Viewer<'a> {
                 }
             }
         }
-        Ok(Value::Object(object))
+        // A row of which every field was left out is null, in both versions.
+        Ok(match object.is_empty() {
+            true => Value::Null,
+            false => Value::Object(object),
+        })
     }
 
     /// Everything that this user may read at all, whatever they ask: each
