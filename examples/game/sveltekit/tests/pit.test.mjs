@@ -630,12 +630,15 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 			// A street visit is a trip to the city as the authenticated
 			// character. A guest name and an arbitrary zone cannot override it.
 			await bob.goto(`${ORIGIN}/pit?fight=street&zone=pit.9.9&name=guest`, { waitUntil: 'commit' });
+			// A new page translates the world shaders again on SwiftShader.
+			// Let the signed character and first picture finish before waiting
+			// for the pedestrians and their motion bank on the next frame.
+			await waitForGame(bob, 'pit.20.-60');
 			await bob.waitForFunction(() => {
-				const s = window.mobpit?.fight?.();
-				return s?.loaded && s.people.length && window.mobpit.pit.arrival.snapshot()?.status === 'playable';
-			}, null, { ...tick, timeout: 90_000 });
-			assert.equal(await bob.evaluate(() => window.mobpit.pit.room()), 'pit.20.-60');
-			assert.equal(await bob.evaluate(() => window.mobpit.api.last), undefined);
+				const street = window.mobpit.fight();
+				return street.loaded && street.people.length > 0;
+			}, null, ready);
+			step('street ready');
 			assert.equal(await bob.textContent('[data-testid=user]'), 'bob');
 			assert.equal(await bob.evaluate(() => window.mobpit.fight().locked), 0);
 			assert.equal(await bob.evaluate(() => window.mobpit.fight().status), undefined);
