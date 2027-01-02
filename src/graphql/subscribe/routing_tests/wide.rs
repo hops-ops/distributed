@@ -411,15 +411,15 @@ const SELECTIONS: &[&str] = &[
 /// It says so with an empty change. That may stand for a commit, which then is
 /// told later or not at all, and from then on the follower may tell of a commit
 /// again, or of two as one.
-struct Told {
+pub(super) struct Told {
     changes: broadcast::Receiver<ReadModelChange>,
     count: u64,
-    started_over: bool,
+    pub(super) started_over: bool,
 }
 
 impl Told {
     /// An engine and what it is told, both from here on.
-    fn with(
+    pub(super) fn with(
         changes: broadcast::Receiver<ReadModelChange>,
         engine: impl FnOnce(broadcast::Receiver<ReadModelChange>) -> GraphqlEngine,
     ) -> (Self, GraphqlEngine) {
@@ -433,7 +433,7 @@ impl Told {
 
     /// What `engine` was told since the last call, once every live read has
     /// dealt with it.
-    async fn dealt_with(&mut self, engine: &GraphqlEngine) -> Vec<ReadModelChange> {
+    pub(super) async fn dealt_with(&mut self, engine: &GraphqlEngine) -> Vec<ReadModelChange> {
         let deadline = Instant::now() + PATIENCE;
         let mut told = Vec::new();
         loop {
@@ -484,7 +484,7 @@ impl Told {
 ///
 /// `told` is what was published for the last commits. Only when the follower
 /// started over meanwhile may the reader have yet to be told of one.
-async fn shows_its_query(
+pub(super) async fn shows_its_query(
     reader: &mut Reader,
     engine: &GraphqlEngine,
     told: &[ReadModelChange],

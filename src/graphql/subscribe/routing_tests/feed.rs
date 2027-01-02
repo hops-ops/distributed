@@ -3,12 +3,20 @@
 //!
 //! Two repositories on one database stand for two processes; the engine
 //! listens to `here`.
+//!
+//! The follower of the feed may say at any time that anything may have changed:
+//! it does when it lost its connection, or the server was slow to answer it. So
+//! a test here waits for what its readers show, and not for a number of changes.
 
+use super::wide::{shows_its_query, Told};
 use super::*;
 
 /// Ann and Ben each watch their own notes, and an admin all of them.
 struct Watchers {
     engine: GraphqlEngine,
+    told: Told,
+    /// What the engine was told so far.
+    heard: Vec<ReadModelChange>,
     readers: [Reader; 3],
 }
 
@@ -17,22 +25,36 @@ const BEN: usize = 1;
 const EVE: usize = 2;
 
 impl Watchers {
-    async fn open(engine: GraphqlEngine) -> Self {
+    async fn open((told, engine): (Told, GraphqlEngine)) -> Self {
         let open = |role, user| Reader::open(&engine, session(role, user, 0), NOTES);
         let readers = [
             open("owner", "ann").await,
             open("owner", "ben").await,
             open("admin", "eve").await,
         ];
-        Self { engine, readers }
+        Self {
+            engine,
+            told,
+            heard: Vec::new(),
+            readers,
+        }
     }
 
-    /// Who gets a frame of the one change that `commit` makes.
+    /// Who gets a frame of what `commit` changes, until each reader shows it.
     async fn told_of(&mut self, commit: impl Future<Output = ()>) -> Vec<usize> {
-        let settled = settle(&self.engine, 1, commit);
-        let settled = tokio::time::timeout(Duration::from_secs(60), settled);
-        settled.await.expect("the change reaches the live reads");
-        frames(&mut self.readers)
+        commit.await;
+        // The follower has yet to hear of it, if nobody here says so.
+        let may_be_late = [ReadModelChange::default()];
+        let mut told = Vec::new();
+        for (index, reader) in self.readers.iter_mut().enumerate() {
+            let shown = shows_its_query(reader, &self.engine, &may_be_late).await;
+            let frames = shown.expect("the change reaches the live reads");
+            told.extend(std::iter::repeat_n(index, frames));
+        }
+        // What is still to come is not theirs.
+        self.heard.extend(self.told.dealt_with(&self.engine).await);
+        told.extend(frames(&mut self.readers));
+        told
     }
 
     /// The bodies of the notes that `reader` shows.
@@ -51,8 +73,8 @@ macro_rules! on_both_backends {
                 .await
                 .unwrap();
             let changes = from_here(here.read_model_changes()).await;
-            let engine = engine(here.pool().clone(), changes);
-            Some((database, here, there, Watchers::open(engine).await))
+            let told = Told::with(changes, |changes| engine(here.pool().clone(), changes));
+            Some((database, here, there, Watchers::open(told).await))
         }
 
         async fn commit(store: &$Repository, mutation: TableMutation) {
@@ -85,12 +107,17 @@ macro_rules! on_both_backends {
             assert_eq!(watch.shows(ANN), [""; 0], "it left her policy");
             assert_eq!(watch.shows(BEN), ["second"]);
 
-            // `told_of` counts the changes: a commit here is one, not two.
             let edited = commit(&here, owned("n", "ben", "third"));
             assert_eq!(watch.told_of(edited).await, [BEN, EVE]);
             let deleted = commit(&there, delete("n"));
             assert_eq!(watch.told_of(deleted).await, [BEN, EVE]);
             assert_eq!(watch.shows(BEN), [""; 0]);
+
+            // The follower has read past the commit that was made here, which
+            // was told once, not twice. One that starts over may tell it again.
+            let rows = watch.heard.iter().flat_map(|change| change.rows.get(TABLE));
+            let rows: usize = rows.map(Vec::len).sum();
+            assert!(rows == 4 || watch.told.started_over, "{:?}", watch.heard);
         }
 
         #[tokio::test]
@@ -141,7 +168,7 @@ macro_rules! on_both_backends {
                 told.sort();
                 told
             };
-            let told = tokio::time::timeout(Duration::from_secs(60), told).await;
+            let told = tokio::time::timeout(PATIENCE, told).await;
             assert_eq!(told.expect("the gap is repaired"), [BEN, EVE]);
             assert_eq!(watch.shows(BEN), ["first"]);
         }
@@ -189,9 +216,9 @@ mod postgres {
         let (schema, url) = postgres_test_schema(DATABASE, "live feed", "live_feed").await?;
         // Its connections can be told from those of other tests.
         let here = format!("{url}&application_name={}", schema.schema_name());
-        let here = PostgresRepository::connect_and_migrate(&here).await;
-        let there = PostgresRepository::connect(&url).await;
-        Some((schema, here.unwrap(), there.unwrap()))
+        let here = patient_store(&here, 5).await;
+        let there = patient_store(&url, 5).await;
+        Some((schema, here, there))
     }
 
     on_both_backends!(PostgresRepository, schema, "SELECT pg_current_xact_id()");
@@ -236,27 +263,47 @@ mod postgres {
         else {
             return;
         };
-        let here = PostgresRepository::new(pool.clone());
-        here.bootstrap_table_schema_for_dev(&registry())
+        PostgresRepository::new(pool.clone())
+            .bootstrap_table_schema_for_dev(&registry())
             .await
             .unwrap();
-        let changes = from_here(here.read_model_changes()).await;
-        let watch = Watchers::open(engine(pool.clone(), changes)).await;
         // Another process, whose statements are not counted.
         let database = pool.connect_options().as_ref().clone();
         let database = database.disable_statement_logging();
         let there = common::postgres::connect(pool.options().clone(), database).await;
         let there = PostgresRepository::new(there.unwrap());
-        for (mutation, affected) in [
+        let commits = [
             (owned("n", "ann", "first"), 2),
             (owned("n", "ben", "second"), 3),
             (owned("n", "stranger", "third"), 2),
             (owned("n", "stranger", "fourth"), 1),
             (delete("n"), 1),
-        ] {
-            let change = settle(&watch.engine, 1, commit(&there, mutation));
-            let ((), ran) = statements(&pool, change).await;
-            assert_eq!(reads(&ran), affected);
+        ];
+        // Every read executes when the follower starts over, which says nothing of
+        // what a commit costs. Then a new one is told of all of them from the start.
+        'follower: for _ in 0..20 {
+            commit(&there, delete("n")).await;
+            let here = PostgresRepository::new(pool.clone());
+            let changes = from_here(here.read_model_changes()).await;
+            let told = Told::with(changes, |changes| engine(pool.clone(), changes));
+            let mut watch = Watchers::open(told).await;
+            for (mutation, affected) in &commits {
+                let change = async {
+                    commit(&there, mutation.clone()).await;
+                    while watch.told.dealt_with(&watch.engine).await.is_empty() {
+                        tokio::time::sleep(Duration::from_millis(1)).await;
+                    }
+                };
+                let change = statements(&pool, tokio::time::timeout(PATIENCE, change));
+                let (told, ran) = change.await;
+                told.expect("the change reaches the live reads");
+                if watch.told.started_over {
+                    continue 'follower;
+                }
+                assert_eq!(reads(&ran), *affected);
+            }
+            return;
         }
+        panic!("the follower starts over each time");
     }
 }
