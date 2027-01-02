@@ -1,0 +1,3 @@
+peers-four-each-postgres 600 --attack many --happenings denied,busy,elsewhere --cases paged --reads 4 --peers 1 --gap 0,6 --database postgres
+peers-eight-postgres 600 --attack many --happenings denied,busy,elsewhere --cases paged --reads 32 --peers 1 --peer-reads 8 --gap 0,6 --database postgres
+peers-second-postgres 600 --attack many --happenings denied,busy,elsewhere --cases paged --reads 32 --peers 1 --gap 0,90 --writer second --database postgres

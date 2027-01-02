@@ -1,0 +1,62 @@
+rest-old: 213 to 237 trials a case at a load of 20 to 88, median 40
+rest-new: 300 to 300 trials a case at a load of 20 to 96, median 41
+| case | rest-old median | p99 | rest-new median | p99 |
+| --- | ---: | ---: | ---: | ---: |
+| claimed | 107.9 | 1688 | 3.4 | 1022 |
+| comment | 106.6 | 1459 | 3.3 | 2072 |
+| joined | 108.1 | 1825 | 3.2 | 3952 |
+| mixed | 109.6 | 1704 | 2.8 | 3070 |
+| paged | 108.2 | 1700 | 3.4 | 1851 |
+| parent | 107.4 | 1981 | 4.3 | 1200 |
+| ranked | 108.1 | 2325 | 69.8 | 2987 |
+| tagging | 108.2 | 2457 | 3.1 | 1402 |
+| unindexed | 109.8 | 911 | 72.9 | 2226 |
+| worded | 111.0 | 1811 | 69.9 | 1573 |
+new-old: 300 to 300 trials a case at a load of 21 to 92, median 32
+new-new: 300 to 300 trials a case at a load of 21 to 91, median 32
+| case | new-old median | p99 | new-new median | p99 |
+| --- | ---: | ---: | ---: | ---: |
+| new-claimed | 103.3 | 782 | 1.1 | 250 |
+| new-member | 103.4 | 1645 | 54.5 | 1059 |
+| new-mixed | 103.4 | 775 | 59.3 | 1348 |
+| new-remark | 103.7 | 729 | 53.7 | 232 |
+| new-tagging | 103.9 | 681 | 66.5 | 654 |
+chain-old: 200 to 200 trials a case at a load of 15 to 29, median 20
+chain-new: 200 to 200 trials a case at a load of 30 to 34, median 32
+| case | chain-old median | p99 | chain-new median | p99 |
+| --- | ---: | ---: | ---: | ---: |
+| claimed | 103.1 | 539 | 1.0 | 25 |
+| comment | 103.3 | 144 | 1.1 | 25 |
+| joined | 103.2 | 190 | 1.2 | 25 |
+| mixed | 103.0 | 142 | 0.9 | 26 |
+| paged | 103.1 | 217 | 1.0 | 26 |
+| parent | 103.2 | 133 | 1.0 | 26 |
+| ranked | 103.0 | 149 | 48.5 | 104 |
+| tagging | 103.4 | 130 | 1.3 | 26 |
+| unindexed | 103.1 | 483 | 59.2 | 104 |
+| worded | 103.2 | 143 | 71.1 | 103 |
+own-claimed-old: 300 to 300 trials a case at a load of 28 to 48, median 29
+own-claimed-new: 300 to 300 trials a case at a load of 28 to 29, median 29
+| case | own-claimed-old median | p99 | own-claimed-new median | p99 |
+| --- | ---: | ---: | ---: | ---: |
+| claimed | 103.4 | 925 | 23.8 | 27 |
+own-ranked-old: 300 to 300 trials a case at a load of 36 to 45, median 41
+own-ranked-new: 300 to 300 trials a case at a load of 37 to 45, median 41
+| case | own-ranked-old median | p99 | own-ranked-new median | p99 |
+| --- | ---: | ---: | ---: | ---: |
+| ranked | 103.0 | 112 | 99.0 | 110 |
+own-paged-old: 300 to 300 trials a case at a load of 32 to 36, median 33
+own-paged-new: 300 to 300 trials a case at a load of 34 to 36, median 35
+| case | own-paged-old median | p99 | own-paged-new median | p99 |
+| --- | ---: | ---: | ---: | ---: |
+| paged | 103.1 | 108 | 23.6 | 33 |
+own-worded-old: 300 to 300 trials a case at a load of 30 to 42, median 31
+own-worded-new: 300 to 300 trials a case at a load of 30 to 42, median 31
+| case | own-worded-old median | p99 | own-worded-new median | p99 |
+| --- | ---: | ---: | ---: | ---: |
+| worded | 103.2 | 652 | 99.0 | 647 |
+own-unindexed-old: 300 to 300 trials a case at a load of 37 to 45, median 40
+own-unindexed-new: 300 to 300 trials a case at a load of 37 to 45, median 40
+| case | own-unindexed-old median | p99 | own-unindexed-new median | p99 |
+| --- | ---: | ---: | ---: | ---: |
+| unindexed | 103.1 | 478 | 99.0 | 432 |

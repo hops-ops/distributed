@@ -1,0 +1,71 @@
+Executions after commits that are denied to the reader, found without a clock, as printed at the time.
+
+wakes-sqlite.txt 40 seeds 1 with findings {'reads': 701, 'commits': 4759, 'closed_rows': 40806, 'unknown_statements': 1}
+   absent: 12 of 258 executed
+   absent + database: 18 of 76 executed
+   absent + database + leads on + no index + seen: 9 of 9 executed
+   absent + database + no index: 37 of 38 executed
+   absent + database + no index + seen: 91 of 92 executed
+   absent + database + seen: 65 of 83 executed
+   absent + leads on: 0 of 4 executed
+   absent + leads on + no index: 11 of 12 executed
+   absent + leads on + no index + seen: 58 of 58 executed
+   absent + leads on + seen: 12 of 12 executed
+   absent + no index: 215 of 253 executed
+   absent + no index + seen: 75 of 77 executed
+   absent + seen: 68 of 126 executed
+   aside: 0 of 25428 executed
+   closed: 2 of 13487 executed
+   database: 172 of 462 executed
+   database + leads on: 17 of 22 executed
+   database + leads on + no index: 16 of 16 executed
+   database + leads on + no index + seen: 203 of 205 executed
+   database + leads on + seen: 113 of 134 executed
+   database + no index: 175 of 263 executed
+   database + no index + seen: 489 of 505 executed
+   database + seen: 154 of 238 executed
+   leads on: 723 of 1894 executed
+   leads on + no index: 1033 of 1092 executed
+   leads on + no index + seen: 2276 of 2302 executed
+   leads on + seen: 987 of 1223 executed
+   no index: 8397 of 10478 executed
+   no index + seen: 7888 of 8883 executed
+   seen: 9775 of 15659 executed
+FINDING seed=1798838372438279 commit=25 closed member: "subscription Q($w0: amber_bool_exp) { amber(where: $w0) { id as_state: state note doc jetty_id all_heath { id state amber_id its_heath { state a
+FINDING seed=1798838372438279 commit=31 closed member: "subscription Q($w0: amber_bool_exp) { amber(where: $w0) { id as_state: state note doc jetty_id all_heath { id state amber_id its_heath { state a
+
+The limits, 12 commits each, one process, SQLite:
+{"announced":12,"attack":"tells","case":"offset 1000, limit 50","denied":0,"elsewhere":0,"frames":0,"own":12}
+{"announced":12,"attack":"tells","case":"offset 4000, limit 50","denied":0,"elsewhere":0,"frames":0,"own":12}
+{"announced":12,"attack":"tells","case":"offset 4046, limit 50","denied":0,"elsewhere":0,"frames":0,"own":12}
+{"announced":12,"attack":"tells","case":"offset 4047, limit 50","denied":12,"elsewhere":0,"frames":0,"own":12}
+{"announced":12,"attack":"tells","case":"offset 4090, limit 6","denied":0,"elsewhere":0,"frames":0,"own":12}
+{"announced":12,"attack":"tells","case":"offset 4090, limit 7","denied":12,"elsewhere":0,"frames":0,"own":12}
+{"announced":12,"attack":"tells","case":"offset 4095, limit 1","denied":0,"elsewhere":0,"frames":0,"own":12}
+{"announced":12,"attack":"tells","case":"offset 4096, limit 1","denied":12,"elsewhere":0,"frames":0,"own":12}
+{"announced":12,"attack":"tells","case":"offset 4097, limit 1","denied":12,"elsewhere":0,"frames":0,"own":12}
+{"announced":12,"attack":"tells","case":"nested","denied":0,"elsewhere":0,"frames":0,"own":12}
+{"announced":12,"attack":"tells","case":"4 nested counts","denied":0,"elsewhere":0,"frames":0,"own":12}
+
+wakes-sqlite-more.txt: 60 seeds more, 110 ms and then 150 ms of rest after each commit, load 60 to 220. Five seeds had
+findings (2 of 19,322 closed and 14 of 40,983 aside). wakes-again-quiet1500.txt: the same five seeds, each twice, with
+1,500 ms of rest: 0 of 2,748 and 0 of 11,400. At a second run with the short rest three of them held and two had findings
+at other commits. So these were executions for the commit before, which came late on a loaded machine.
+
+PostgreSQL, on 2 January, while the database was starved (a million numbers in 0.1 to 40 s), up to 60 commits a seed:
+  1798905143594117  1,000 ms of rest: 28 findings at commits 16, 17, 25, 48, 49, most for reads of other tables too
+                    4,000 ms: 0 of 318 closed, 0 of 431 aside
+  1798905798522099, ...101, ...102   4,000 ms: none
+  1798905798522100  4,000 ms: 1 closed at commit 53, 3 aside at 57. 8,000 ms: none of these, but 13 aside at 46, 48, 58
+  1798905798522103  4,000 ms: 12 closed and 1 aside at commits 24 and 44
+At commits 24, 44, 46, 48 and 58 every read of the seed had executed, two or three times each, whatever it reads. So it was
+not the denied row: the follower of the change feed gives a look 10 s and a connection 5 s, which the starved database
+exceeded, and then it starts over and tells that anything may have changed. The documentation says so of a follower that
+starts over. Later, when the database was calmer, both seeds held with 4,000 ms. The others are executions for the commit before that ended late: they do not come back at the same commits.
+With a database that had its processor (07:07 to 07:21) tells-postgres-second.jsonl has no execution for any denied row
+of a closed case: 0 of 6 for each of 62 cases.
+
+The seed with findings in campaign/pg-open.log, 1798912211778840: an answer of 57,712 bytes, with the evidence of its rows beside
+it, does not fit the 64 KiB that a frame of the Worker may have here, so the Worker ends the read with LIVE_RESET_REQUIRED. The
+same at each run; with frames of 128 KiB (WORKER_LIMITS) the seed holds. The checker took only answers of more than 60,000 bytes
+for too large, and now those of more than 40,000 (campaign/pg-outgrown-again.log).

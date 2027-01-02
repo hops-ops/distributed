@@ -1,0 +1,14 @@
+# A held-out check of incremental live queries. Its own workspace, so that the
+# framework's workspace and test suites do not know of it.
+[workspace]
+resolver = "2"
+members = ["spec", "subject", "checker"]
+
+[profile.dev]
+debug = "line-tables-only"
+
+# The servers and the evaluator do the work; the rest may build fast.
+[profile.dev.package.distributed]
+opt-level = 1
+[profile.dev.package.checker]
+opt-level = 1

@@ -1,0 +1,2 @@
+tells: 20 trials into target/runs/nested/timing-1798874738279076
+{"announced":20,"attack":"tells","case":"13 nested counts","denied":0,"elsewhere":0,"frames":0,"own":20,"query":"node(order_by: [{id: asc}], limit: 50) { id note c0: children(where: {id: {_neq: 0}}, order_by: [{id: asc}], limit: 1) { id children_aggregate { aggregate { count } } } c1: children(where

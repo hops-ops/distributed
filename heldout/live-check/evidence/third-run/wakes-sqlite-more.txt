@@ -1,0 +1,33 @@
+target/evidence/third/wakes-sqlite-more.txt 60 seeds 5 with findings {'reads': 1072, 'commits': 7174, 'closed_rows': 69427, 'unknown_statements': 8}
+   absent: 26 of 85 executed
+   absent + database: 0 of 1 executed
+   absent + database + leads on: 1 of 1 executed
+   absent + database + leads on + no index: 6 of 6 executed
+   absent + database + leads on + no index + seen: 45 of 45 executed
+   absent + database + no index: 134 of 180 executed
+   absent + database + no index + seen: 84 of 84 executed
+   absent + database + seen: 13 of 15 executed
+   absent + leads on: 26 of 26 executed
+   absent + leads on + no index + seen: 2 of 2 executed
+   absent + leads on + seen: 2 of 2 executed
+   absent + no index: 52 of 80 executed
+   absent + no index + seen: 49 of 76 executed
+   absent + seen: 2 of 3 executed
+   aside: 14 of 40983 executed
+   closed: 2 of 19322 executed
+   database: 440 of 734 executed
+   database + leads on: 9 of 13 executed
+   database + leads on + no index: 57 of 59 executed
+   database + leads on + no index + seen: 502 of 512 executed
+   database + leads on + seen: 338 of 340 executed
+   database + no index: 525 of 760 executed
+   database + no index + seen: 781 of 820 executed
+   database + seen: 626 of 724 executed
+   leads on: 1257 of 2533 executed
+   leads on + no index: 1492 of 1517 executed
+   leads on + no index + seen: 2622 of 2689 executed
+   leads on + seen: 1881 of 2341 executed
+   no index: 11702 of 14881 executed
+   no index + seen: 11671 of 13142 executed
+   same text: 176 of 480 executed
+   seen: 15717 of 25701 executed

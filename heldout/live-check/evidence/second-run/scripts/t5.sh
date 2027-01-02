@@ -1,0 +1,13 @@
+#!/bin/sh
+# t.sh <name> <binary> <options...>: one timing run with a log and trials of its own
+W=$(git rev-parse --show-toplevel)
+cd $W; name=$1; bin=$2; shift 2
+export DOCKER_HOST=unix://$HOME/.orbstack/run/docker.sock
+mkdir -p target/timing
+seed=$(python3 -c 'import time; print(int(time.time()*1e6))')
+target/bin/checker5 --new "$bin" --runs target/heldout-runs --seed $seed "$@" > target/timing/$name.log 2>&1
+code=$?
+echo "seed $seed exit $code options $*" >> target/timing/$name.log
+cp target/heldout-runs/timing-$seed/trials.jsonl target/timing/$name.jsonl 2>/dev/null
+[ $code = 0 ] && rm -rf target/heldout-runs/timing-$seed
+exit $code

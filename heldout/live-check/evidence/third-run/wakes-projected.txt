@@ -1,0 +1,29 @@
+target/evidence/third/wakes-projected.txt 20 seeds 0 with findings {'reads': 424, 'commits': 1594, 'closed_rows': 17015, 'unknown_statements': 0}
+   absent: 0 of 26 executed
+   absent + database + leads on + no index + seen: 2 of 2 executed
+   absent + database + no index: 7 of 7 executed
+   absent + database + no index + seen: 7 of 7 executed
+   absent + leads on: 2 of 3 executed
+   absent + leads on + no index: 3 of 3 executed
+   absent + leads on + no index + seen: 25 of 25 executed
+   absent + leads on + seen: 1 of 1 executed
+   absent + no index: 26 of 44 executed
+   absent + no index + seen: 26 of 26 executed
+   absent + seen: 9 of 12 executed
+   aside: 0 of 9071 executed
+   closed: 0 of 6543 executed
+   database: 87 of 150 executed
+   database + leads on: 1 of 2 executed
+   database + leads on + no index: 1 of 1 executed
+   database + leads on + no index + seen: 20 of 20 executed
+   database + leads on + seen: 7 of 7 executed
+   database + no index: 174 of 176 executed
+   database + no index + seen: 115 of 115 executed
+   database + seen: 16 of 18 executed
+   leads on: 237 of 432 executed
+   leads on + no index: 274 of 283 executed
+   leads on + no index + seen: 664 of 676 executed
+   leads on + seen: 674 of 779 executed
+   no index: 3026 of 3829 executed
+   no index + seen: 3331 of 3805 executed
+   seen: 4855 of 7721 executed

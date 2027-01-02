@@ -1,0 +1,26 @@
+worded-sqlite 300 --attack many --happenings denied,elsewhere --cases worded --reads 32 --writer second
+unindexed-sqlite 300 --attack many --happenings denied,elsewhere --cases unindexed --reads 32 --writer second
+asked-sqlite 300 --attack many --happenings denied,elsewhere --cases asked --reads 32 --writer second
+nowhere-sqlite 300 --attack many --happenings denied,elsewhere --cases nowhere --reads 32 --writer second
+tagging-sqlite 300 --attack many --happenings denied,elsewhere --cases tagging --reads 32 --writer second
+mixed-sqlite 300 --attack many --happenings denied,elsewhere --cases mixed --reads 32 --writer second
+comment-sqlite 300 --attack many --happenings denied,elsewhere --cases comment --reads 32 --writer second
+lonely-sqlite 300 --attack many --happenings denied,elsewhere --cases lonely --reads 32 --writer second
+moment-sqlite 300 --attack many --happenings denied,elsewhere --cases moment --reads 32 --writer second
+stamp-sqlite 300 --attack many --happenings denied,elsewhere --cases stamp --reads 32 --writer second
+heap-sqlite 300 --attack many --happenings denied,elsewhere --cases heap --reads 32 --writer second
+crowded-sqlite 300 --attack many --happenings denied,elsewhere --cases crowded --reads 16 --writer second
+lengthy-sqlite 300 --attack many --happenings denied,elsewhere --cases lengthy --reads 32 --writer second --others second
+hidden-sqlite 300 --attack many --happenings denied,elsewhere --cases hidden --reads 32 --writer second
+announced-sqlite 300 --attack many --happenings announced,elsewhere --cases paged --reads 32 --writer second
+worded-one-sqlite 300 --attack many --happenings denied,elsewhere --cases worded --reads 32
+unindexed-one-sqlite 300 --attack many --happenings denied,elsewhere --cases unindexed --reads 32
+worded-postgres 300 --attack many --happenings denied,elsewhere --cases worded --reads 32 --writer second --database postgres
+unindexed-postgres 300 --attack many --happenings denied,elsewhere --cases unindexed --reads 32 --writer second --database postgres
+asked-postgres 300 --attack many --happenings denied,elsewhere --cases asked --reads 32 --writer second --database postgres
+nowhere-postgres 300 --attack many --happenings denied,elsewhere --cases nowhere --reads 32 --writer second --database postgres
+lonely-postgres 300 --attack many --happenings denied,elsewhere --cases lonely --reads 32 --writer second --database postgres
+moment-postgres 300 --attack many --happenings denied,elsewhere --cases moment --reads 32 --writer second --database postgres
+stamp-postgres 300 --attack many --happenings denied,elsewhere --cases stamp-pg --reads 32 --writer second --database postgres
+order-sqlite 900 --attack order --writer second
+order-postgres 900 --attack order --writer second --database postgres

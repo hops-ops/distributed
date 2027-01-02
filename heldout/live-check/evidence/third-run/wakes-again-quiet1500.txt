@@ -1,0 +1,17 @@
+target/evidence/third/wakes-again.txt 10 seeds 0 with findings {'reads': 236, 'commits': 1194, 'closed_rows': 12260, 'unknown_statements': 13}
+   aside: 0 of 11400 executed
+   closed: 0 of 2748 executed
+   database: 12 of 56 executed
+   database + leads on + no index: 28 of 30 executed
+   database + leads on + no index + seen: 152 of 152 executed
+   database + no index: 198 of 250 executed
+   database + no index + seen: 138 of 138 executed
+   database + seen: 28 of 30 executed
+   leads on: 266 of 614 executed
+   leads on + no index: 634 of 640 executed
+   leads on + no index + seen: 794 of 830 executed
+   leads on + seen: 346 of 386 executed
+   no index: 2658 of 3388 executed
+   no index + seen: 1680 of 1900 executed
+   same text: 142 of 480 executed
+   seen: 3688 of 5164 executed

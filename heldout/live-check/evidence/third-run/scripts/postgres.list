@@ -1,0 +1,12 @@
+blocked-postgres 300 --attack many --happenings denied,elsewhere --cases blocked --reads 32 --writer second --database postgres
+hidden-close-postgres 300 --attack many --happenings denied,elsewhere --cases hidden --reads 8 --gap 0,15 --database postgres
+asked-postgres-again 300 --attack many --happenings denied,elsewhere --cases asked --reads 32 --writer second --database postgres
+paged-second-postgres-again 1200 --attack many --happenings denied,elsewhere --cases paged --reads 32 --writer second --database postgres
+ranked-second-postgres-again 800 --attack many --happenings denied,elsewhere --cases ranked --reads 32 --writer second --database postgres
+peers-busy-postgres 800 --attack many --happenings denied,busy,elsewhere --cases paged --reads 32 --peers 1 --gap 0,6 --database postgres
+paged-one-postgres-again 800 --attack many --happenings denied,elsewhere --cases paged --reads 32 --database postgres
+order-postgres-again 900 --attack order --writer second --database postgres
+choice-second-postgres-again 400 --attack many --happenings denied,elsewhere --cases choice --reads 32 --writer second --database postgres
+weight-1000-postgres 400 --attack weight --happenings denied,elsewhere --cases ranked --reads 60 --weight 1000 --writer second --database postgres
+frame-postgres 80 --cases claimed,ranked,joined,paged --probes frame --delays 0,40 --database postgres
+peers-few-postgres 600 --attack many --happenings denied,busy,elsewhere --cases paged --reads 32 --peers 1 --peer-reads 2 --gap 0,6 --database postgres

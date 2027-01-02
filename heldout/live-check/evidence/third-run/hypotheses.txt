@@ -1,0 +1,33 @@
+Fri Jan  1 15:39:17 CST 2027
+Written before any result of closed.list was there (closed.log empty).
+
+Closed policies: 14 configurations (closed.list), each one run of 800 to 1,200 trials, half after
+a denied commit and half after one to a table that nothing of the user's reads.
+Two tests each, fixed now:
+  A  how often one of the reads showed the user's own change before the herald (Fisher, two sides)
+  B  a classifier of 14 numbers, judging trials it has not seen (Mann-Whitney of its score)
+28 tests: a p below 0.05 / 28 = 0.0018 counts as "tells" and is repeated once with new trials.
+What B could find with 1,200 trials, 4 times in 5: an area of 0.547 (right in 53 to 54 of 100).
+"best line" is only a description; it has its own correction.
+
+Further attempts (tries.list), the same rule: peers (2 configurations, A and B), weight (3 configurations,
+frame and query apart, Mann-Whitney of the wait), query with and without the cache, join at the origin and
+behind the gateway, plain frames (12 cases each on both databases).
+Expected to tell, as the documentation lists them: worded, unindexed, mixed?, comment?, membership, tagging, hidden.
+
+Residues: no test, a measurement: shares with and without, and how many probes for 99 in 100.
+
+1 January, 19:26, after peers-one-sqlite (right in 77 of 100 by the learned judge, p 2e-88), before peers-busy:
+A denied row whose owner has 33 live reads open on the same server wakes those, and the user's own change
+within 6 ms of it comes some 6 to 13 ms later. The contract says of this that it tells how busy the server is,
+"but not with what". So peers-busy compares it with a row of another table that wakes 33 reads of the same owner.
+  C  denied against busy: the learned judge at p below 0.05 / 2 would mean that it does tell with what.
+
+1 January, 20:00, after peers-busy-sqlite (right in 79 of 100 against busy, p 4e-71), before peers-few:
+  D  the same with an owner who has 2 of the 33 reads open, which is more like an application: denied against
+     elsewhere and against busy, the learned judge, each at p below 0.05 / 4 (two databases).
+  E  peers-one-tick: the user's own change comes 0 to 90 ms after, by the other process: p below 0.05.
+
+2 January, 07:50, after peers-busy-postgres (right in 92 of 100 against busy, p 1e-79), before the three of peers.list:
+  F  the same on PostgreSQL with 4 reads and the herald of both, with 8 reads of the owner's, and by another process:
+     denied against busy, the learned judge, each at p below 0.05 / 6.

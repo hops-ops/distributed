@@ -1,0 +1,6 @@
+peers-few-sqlite 800 --attack many --happenings denied,busy,elsewhere --cases paged --reads 32 --peers 1 --peer-reads 2 --gap 0,6
+peers-one-tick-sqlite 600 --attack many --happenings denied,elsewhere --cases paged --reads 32 --peers 1 --writer second
+join-sqlite 80 --cases paged,claimed,ranked --probes join --delays 0,40
+join-gateway-sqlite 80 --cases paged,claimed,ranked --probes join --delays 0,40 --via gateway
+frame-sqlite 80 --cases claimed,ranked,joined,paged --probes frame --delays 0,40
+blocked-sqlite 300 --attack many --happenings denied,elsewhere --cases blocked --reads 32 --writer second

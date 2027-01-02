@@ -1,0 +1,2 @@
+target/t.sh: line 8:  4716 Terminated: 15          target/bin/checker --new "$bin" --runs target/heldout-runs --seed $seed "$@" > target/timing/$name.log 2>&1
+Fri Jan  1 01:54:13 CST 2027

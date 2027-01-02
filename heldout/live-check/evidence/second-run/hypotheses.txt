@@ -1,0 +1,3 @@
+Fri Jan  1 01:15:20 CST 2027 hypothesis before the run: paged, SQLite, origin, all delays pooled: denied is EARLIER (auc<0.5) than nothing and than elsewhere, by the residue that the edge attack shows; one run, fresh seed, n=2000 each
+Fri Jan  1 01:30:19 CST 2027 hypothesis before the run: postgres, origin, unindexed and worded, all delays pooled: denied is EARLIER (auc<0.5) than elsewhere (first run p 0.03 and 0.027, n about 1100 each, paged p 0.63); one run, fresh seed
+Fri Jan  1 04:50:12 CST 2027 peers: 20 others of the same role with the same reads, first owns the denied rows; question: does denied differ from elsewhere; fixed in advance: n 75 a cell, one run on each database

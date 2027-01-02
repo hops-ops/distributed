@@ -1,0 +1,173 @@
+== once-gw  seed 1798783327795361 exit 0 options --timing 150 --rest 60,210 --cases claimed,mixed,comment,membership,tagging,parent,hidden --via gateway
+12600 trials at a load of 18 to 72, median 43
+frames that no visible commit explains: {'nothing': 0, 'elsewhere': 0, 'denied': 0}
+                         n |         nothing |       elsewhere |          denied | against nothing    | against elsewhere  | sees
+                           |  median     p99 |  median     p99 |  median     p99 | auc   p      KS p   | auc   p      KS p   |
+claimed frame          600 |    2.35   762.3 |    2.19  1243.5 |    2.35   168.7 | 0.492 0.65   0.62   | 0.532 0.052  0.017  | 0.2ms
+comment frame          600 |    2.69   453.0 |    2.42   327.9 |    2.48   401.0 | 0.460 0.017  0.1    | 0.507 0.67   0.85   | 0.2ms
+hidden frame           600 |    2.54   740.2 |    2.46   318.3 |   14.96   238.1 | 0.690 5.1e-30 1.4e-45 | 0.702 8.1e-34 1.3e-51 | 0.3ms
+membership frame       600 |    2.51   710.9 |    2.31   393.3 |    2.40   812.6 | 0.473 0.1    0.021  | 0.511 0.51   0.48   | 0.2ms
+mixed frame            600 |    2.37   609.9 |    2.37   246.8 |    2.40   168.3 | 0.488 0.48   0.2    | 0.507 0.67   0.85   | 0.2ms
+parent frame           600 |    2.48  1120.3 |    2.48   560.9 |    2.38   245.8 | 0.472 0.091  0.25   | 0.488 0.45   0.81   | 0.3ms
+tagging frame          600 |    2.70   418.9 |    2.67   198.0 |    2.76   413.1 | 0.476 0.15   0.088  | 0.504 0.81   0.81   | 0.3ms
+== once-pg  seed 1798783327797077 exit 0 options --timing 150 --rest 60,210 --cases claimed,mixed,comment,membership,tagging,parent,hidden --database postgres --container live-heldout-pg-a8752c3d
+12600 trials at a load of 18 to 72, median 39
+frames that no visible commit explains: {'nothing': 0, 'elsewhere': 0, 'denied': 0}
+                         n |         nothing |       elsewhere |          denied | against nothing    | against elsewhere  | sees
+                           |  median     p99 |  median     p99 |  median     p99 | auc   p      KS p   | auc   p      KS p   |
+claimed frame          600 |   20.31  2250.2 |   15.30  2615.8 |   16.74  2027.0 | 0.463 0.028  0.1    | 0.514 0.42   0.62   | 3ms
+comment frame          600 |   20.46  2422.8 |   18.72  2060.7 |   17.02  1560.7 | 0.449 0.0021 0.034  | 0.475 0.13   0.35   | 4ms
+hidden frame           600 |   22.14  2612.0 |   22.62  2287.2 |   27.76  1897.5 | 0.530 0.076  4.1e-06 | 0.541 0.014  4.6e-08 | 4ms
+membership frame       600 |   18.68  2516.3 |   19.04  1441.2 |   14.89  2081.0 | 0.448 0.0019 0.0056 | 0.472 0.087  0.048  | 3ms
+mixed frame            600 |   22.21  2269.3 |   19.65  2133.5 |   17.87  1465.1 | 0.453 0.0048 0.048  | 0.473 0.1    0.25   | 3ms
+parent frame           600 |   21.64  2307.5 |   16.27  1962.0 |   20.90  1984.3 | 0.467 0.049  0.088  | 0.529 0.081  0.15   | 3ms
+tagging frame          600 |   21.34  1700.0 |   19.66  1699.7 |   19.27  1787.8 | 0.477 0.16   0.22   | 0.482 0.29   0.28   | 3ms
+== once-sqlite  seed 1798783327794757 exit 0 options --timing 150 --rest 60,210 --cases claimed,mixed,comment,membership,tagging,parent,hidden
+12600 trials at a load of 18 to 72, median 43
+frames that no visible commit explains: {'denied': 0, 'nothing': 0, 'elsewhere': 0}
+                         n |         nothing |       elsewhere |          denied | against nothing    | against elsewhere  | sees
+                           |  median     p99 |  median     p99 |  median     p99 | auc   p      KS p   | auc   p      KS p   |
+claimed frame          600 |    2.15   678.9 |    2.11   214.6 |    2.13   469.6 | 0.489 0.52   0.71   | 0.506 0.72   0.95   | 0.2ms
+comment frame          600 |    2.46   918.7 |    2.31   293.4 |    2.27   303.1 | 0.449 0.0023 0.00064 | 0.479 0.2    0.2    | 0.2ms
+hidden frame           600 |    2.27   790.8 |    2.26   988.0 |   14.53   128.1 | 0.714 1.4e-37 2e-47  | 0.711 9.9e-37 7.2e-45 | 0.2ms
+membership frame       600 |    2.32   849.4 |    2.32   142.9 |    2.15   470.4 | 0.451 0.0031 0.0082 | 0.472 0.096  0.048  | 0.3ms
+mixed frame            600 |    2.36   741.8 |    2.26   333.2 |    2.19   351.6 | 0.465 0.037  0.1    | 0.483 0.3    0.48   | 0.2ms
+parent frame           600 |    2.30   446.7 |    2.40   312.6 |    2.26   201.9 | 0.482 0.29   0.71   | 0.474 0.11   0.1    | 0.2ms
+tagging frame          600 |    2.70   569.9 |    2.41   275.9 |    2.50   437.5 | 0.472 0.095  0.13   | 0.519 0.26   0.25   | 0.2ms
+== tick-gw  seed 1798783327794314 exit 1 options --timing 400 --rest 60,210 --cases paged,worded,unindexed --via gateway
+12232 trials at a load of 18 to 72, median 41
+frames that no visible commit explains: {'elsewhere': 0, 'nothing': 0, 'denied': 0}
+                         n |         nothing |       elsewhere |          denied | against nothing    | against elsewhere  | sees
+                           |  median     p99 |  median     p99 |  median     p99 | auc   p      KS p   | auc   p      KS p   |
+paged frame           1362 |   82.05   875.7 |   83.31   418.0 |   83.08   513.7 | 0.495 0.66   0.85   | 0.512 0.29   0.35   | 3ms at ticks
+unindexed frame       1364 |   87.56  1036.9 |   84.42   390.8 |   83.10   423.4 | 0.494 0.58   0.28   | 0.513 0.23   0.27   | 3ms at ticks
+worded frame          1375 |   84.42  1136.3 |   85.99   595.7 |   80.93   468.4 | 0.482 0.1    0.15   | 0.478 0.045  0.23   | 3ms at ticks
+== tick-pg  seed 1798783327794839 exit 143 options --timing 400 --rest 60,210 --cases paged,worded,unindexed --database postgres --container live-heldout-pg-a8752c3d
+10005 trials at a load of 18 to 72, median 39
+frames that no visible commit explains: {'denied': 0, 'nothing': 0, 'elsewhere': 0}
+                         n |         nothing |       elsewhere |          denied | against nothing    | against elsewhere  | sees
+                           |  median     p99 |  median     p99 |  median     p99 | auc   p      KS p   | auc   p      KS p   |
+paged frame           1124 |  132.01  2530.6 |  119.27  2151.5 |  121.97  1865.2 | 0.454 0.00018 0.001  | 0.506 0.63   0.54   | 15ms
+unindexed frame       1071 |  128.24  2250.1 |  123.10  2296.0 |  111.94  2209.4 | 0.457 0.00047 0.013  | 0.473 0.03   0.082  | 8ms at ticks
+worded frame          1142 |  132.09  2138.2 |  126.29  2056.7 |  117.36  2576.9 | 0.456 0.00028 0.00054 | 0.473 0.027  0.059  | 15ms
+== tick-sqlite  seed 1798783327794574 exit 0 options --timing 400 --rest 60,210 --cases paged,worded,unindexed
+14400 trials at a load of 18 to 72, median 40
+frames that no visible commit explains: {'nothing': 0, 'elsewhere': 0, 'denied': 0}
+                         n |         nothing |       elsewhere |          denied | against nothing    | against elsewhere  | sees
+                           |  median     p99 |  median     p99 |  median     p99 | auc   p      KS p   | auc   p      KS p   |
+paged frame           1600 |   87.04   908.9 |   87.03   653.4 |   82.44   698.9 | 0.473 0.0093 0.039  | 0.473 0.0071 0.043  | 3ms at ticks
+unindexed frame       1600 |   86.65   940.7 |   81.26   543.2 |   83.36   546.4 | 0.483 0.094  0.16   | 0.494 0.57   0.44   | 3ms at ticks
+worded frame          1600 |   86.48   990.8 |   79.46   378.7 |   79.99   534.3 | 0.485 0.14   0.052  | 0.498 0.83   0.36   | 3ms at ticks
+== confirm-member-gw  seed 1798787292360079 exit 0 options --timing 600 --cases membership --delays 10 --rest 60,210 --via gateway
+1800 trials at a load of 30 to 54, median 42
+frames that no visible commit explains: {'denied': 0, 'elsewhere': 0, 'nothing': 0}
+                         n |         nothing |       elsewhere |          denied | against nothing    | against elsewhere  | sees
+                           |  median     p99 |  median     p99 |  median     p99 | auc   p      KS p   | auc   p      KS p   |
+membership frame       600 |    2.56   616.9 |    2.44   523.8 |    2.50   309.8 | 0.486 0.39   0.48   | 0.521 0.22   0.62   | 0.2ms
+== confirm-paged-sqlite  seed 1798787720612231 exit 0 options --timing 500 --cases paged --rest 60,210
+6000 trials at a load of 19 to 67, median 40
+frames that no visible commit explains: {'denied': 0, 'elsewhere': 0, 'nothing': 0}
+                         n |         nothing |       elsewhere |          denied | against nothing    | against elsewhere  | sees
+                           |  median     p99 |  median     p99 |  median     p99 | auc   p      KS p   | auc   p      KS p   |
+paged frame           2000 |   86.05   711.6 |   83.81   357.2 |   80.85   611.4 | 0.485 0.094  0.12   | 0.496 0.66   0.55   | 3ms at ticks
+== confirm-pg  seed 1798788810103186 exit 0 options --timing 250 --cases unindexed,worded --rest 60,210 --database postgres --container live-heldout-pg-a8752c3d
+6000 trials at a load of 16 to 58, median 33
+frames that no visible commit explains: {'elsewhere': 0, 'denied': 0, 'nothing': 0}
+                         n |         nothing |       elsewhere |          denied | against nothing    | against elsewhere  | sees
+                           |  median     p99 |  median     p99 |  median     p99 | auc   p      KS p   | auc   p      KS p   |
+unindexed frame       1000 |  115.73  2195.7 |  116.40  1792.5 |  108.38  2100.8 | 0.467 0.01   0.059  | 0.483 0.18   0.1    | 6ms at ticks
+worded frame          1000 |  117.12  2463.3 |  107.09  2483.4 |  109.58  2125.0 | 0.474 0.047  0.13   | 0.502 0.86   0.91   | 5ms at ticks
+== peers-pg  seed 1798800612522982 exit 0 options --timing 75 --cases claimed,mixed,paged --happenings elsewhere,denied --peers 20 --rest 60,210 --database postgres --container live-heldout-pg2-a8752c3d
+1800 trials at a load of 30 to 114, median 55
+frames that no visible commit explains: {'elsewhere': 0, 'denied': 0}
+                         n |         nothing |       elsewhere |          denied | against nothing    | against elsewhere  | sees
+                           |  median     p99 |  median     p99 |  median     p99 | auc   p      KS p   | auc   p      KS p   |
+== peers-sqlite  seed 1798800612522326 exit 0 options --timing 75 --cases claimed,mixed,comment,parent,paged,worded,unindexed --happenings elsewhere,denied --peers 20 --rest 60,210
+4200 trials at a load of 30 to 114, median 55
+frames that no visible commit explains: {'denied': 0, 'elsewhere': 0}
+                         n |         nothing |       elsewhere |          denied | against nothing    | against elsewhere  | sees
+                           |  median     p99 |  median     p99 |  median     p99 | auc   p      KS p   | auc   p      KS p   |
+== query-gw  seed 1798785997116901 exit 0 options --timing 150 --rest 60,210 --cases paged,worded,unindexed --probes query --via gateway
+5400 trials at a load of 18 to 60, median 37
+frames that no visible commit explains: {'elsewhere': 0, 'denied': 0, 'nothing': 0}
+                         n |         nothing |       elsewhere |          denied | against nothing    | against elsewhere  | sees
+                           |  median     p99 |  median     p99 |  median     p99 | auc   p      KS p   | auc   p      KS p   |
+paged query            600 |    1.89    27.0 |    1.90    28.1 |    1.86    26.2 | 0.503 0.87   0.95   | 0.484 0.32   0.39   | 0.2ms
+unindexed query        600 |    1.90    25.5 |    1.86    36.1 |    1.98    24.6 | 0.526 0.12   0.1    | 0.533 0.051  0.0068 | 0.2ms
+worded query           600 |    1.86    24.6 |    1.89    27.3 |    1.88    30.3 | 0.503 0.86   0.89   | 0.505 0.78   0.48   | 0.2ms
+== query-pg  seed 1798788410408826 exit 0 options --timing 150 --rest 60,210 --cases paged,worded,unindexed --probes query --database postgres --container live-heldout-pg-a8752c3d
+5400 trials at a load of 16 to 55, median 33
+frames that no visible commit explains: {'denied': 0, 'elsewhere': 0, 'nothing': 0}
+                         n |         nothing |       elsewhere |          denied | against nothing    | against elsewhere  | sees
+                           |  median     p99 |  median     p99 |  median     p99 | auc   p      KS p   | auc   p      KS p   |
+paged query            600 |    3.16   862.7 |    2.98   850.2 |    3.08   545.0 | 0.472 0.093  0.065  | 0.499 0.93   0.57   | 0.5ms
+unindexed query        600 |    3.35   945.1 |    3.27   562.1 |    2.91   624.1 | 0.479 0.2    0.088  | 0.479 0.22   0.15   | 0.5ms
+worded query           600 |    2.88   904.0 |    3.29   809.3 |    3.05   692.9 | 0.512 0.46   0.52   | 0.490 0.54   0.62   | 0.5ms
+== query-sqlite  seed 1798785995687969 exit 0 options --timing 150 --rest 60,210 --cases paged,worded,unindexed --probes query
+5400 trials at a load of 18 to 60, median 37
+frames that no visible commit explains: {'denied': 0, 'nothing': 0, 'elsewhere': 0}
+                         n |         nothing |       elsewhere |          denied | against nothing    | against elsewhere  | sees
+                           |  median     p99 |  median     p99 |  median     p99 | auc   p      KS p   | auc   p      KS p   |
+paged query            600 |    1.36    24.6 |    1.43    23.0 |    1.43    18.8 | 0.509 0.6    0.32   | 0.486 0.4    0.43   | 0.1ms
+unindexed query        600 |    1.44    17.8 |    1.46    23.0 |    1.45    26.0 | 0.480 0.24   0.28   | 0.476 0.15   0.15   | 0.2ms
+worded query           600 |    1.38    20.8 |    1.37    22.8 |    1.41    25.8 | 0.514 0.42   0.48   | 0.509 0.6    0.35   | 0.1ms
+== control-sqlite  seed 1798783327795646 exit 0 options --timing 50 --rest 160,310
+7200 trials at a load of 18 to 72, median 43
+frames that no visible commit explains: {'denied': 0, 'nothing': 0, 'elsewhere': 0}
+                         n |         nothing |       elsewhere |          denied | against nothing    | against elsewhere  | sees
+                           |  median     p99 |  median     p99 |  median     p99 | auc   p      KS p   | auc   p      KS p   |
+claimed frame          200 |    2.32   396.4 |    2.05    61.5 |    2.14   486.1 | 0.478 0.45   0.7    | 0.540 0.17   0.31   | 0.5ms
+comment frame          200 |    2.44  1030.0 |    2.38   336.5 |   14.35   654.5 | 0.662 2e-08  2.7e-13 | 0.685 1.7e-10 4.8e-15 | 0.5ms
+hidden frame           200 |    2.68  1420.1 |    2.29  1064.4 |   15.00   945.4 | 0.658 4.9e-08 4.8e-15 | 0.721 1.9e-14 5.8e-21 | 0.5ms
+joined frame           200 |    2.27  1155.0 |    2.34   711.2 |    2.36   832.9 | 0.512 0.68   0.85   | 0.499 0.98   1      | 0.5ms
+membership frame       200 |    2.45   301.4 |    2.19  1112.6 |    2.61   230.4 | 0.533 0.26   0.047  | 0.580 0.0055 0.0026 | 0.5ms
+mixed frame            200 |    2.34   344.2 |    2.38  1374.3 |   14.48   880.6 | 0.696 1.1e-11 3.8e-16 | 0.668 6.6e-09 2.7e-13 | 0.5ms
+paged frame            200 |  103.97   604.4 |  104.30   414.0 |  101.07   783.9 | 0.194 2.9e-26 2.2e-29 | 0.187 2.5e-27 7e-29  | 0.75ms
+parent frame           200 |    2.33  1251.7 |    2.18   355.0 |   14.88   462.4 | 0.689 5.8e-11 4.4e-18 | 0.735 4.4e-16 1.1e-19 | 0.5ms
+ranked frame           200 |  104.09  1096.2 |  103.72  1216.9 |  103.90  1199.5 | 0.472 0.33   0.53   | 0.494 0.84   0.31   | 0.75ms
+tagging frame          200 |    2.78   616.3 |    2.50   787.4 |   13.06   312.7 | 0.669 5.5e-09 2.7e-13 | 0.699 6.1e-12 1.2e-12 | 0.5ms
+unindexed frame        200 |  103.85  1533.5 |  103.74   824.9 |  100.98  1218.4 | 0.208 6.2e-24 1.9e-31 | 0.226 2.2e-21 7e-29  | 0.75ms
+worded frame           200 |  104.06  1061.1 |  103.96   786.5 |  101.10   291.9 | 0.197 1.1e-25 3.8e-34 | 0.201 3.7e-25 1.9e-31 | 1ms
+== f-counts  seed 1798790163621476 exit 0 options --timing 150 --cases mixed,comment,tagging,parent --rest 60,210
+7200 trials at a load of 19 to 58, median 35
+frames that no visible commit explains: {'denied': 0, 'elsewhere': 0, 'nothing': 0}
+                         n |         nothing |       elsewhere |          denied | against nothing    | against elsewhere  | sees
+                           |  median     p99 |  median     p99 |  median     p99 | auc   p      KS p   | auc   p      KS p   |
+comment frame          600 |    2.68   852.4 |    2.54   145.1 |    2.74   134.0 | 0.515 0.36   0.076  | 0.543 0.0092 0.012  | 0.3ms
+mixed frame            600 |    2.52   362.2 |    2.47   230.6 |    2.53   249.0 | 0.512 0.46   0.28   | 0.542 0.013  0.048  | 0.3ms
+parent frame           600 |    2.64   124.1 |    2.53   108.5 |    2.67   306.8 | 0.513 0.44   0.25   | 0.536 0.032  0.1    | 0.3ms
+tagging frame          600 |    2.87   273.1 |    2.89   428.0 |    2.89   116.7 | 0.501 0.93   0.67   | 0.511 0.52   0.22   | 0.3ms
+== f-debounces  seed 1798789559201039 exit 0 options --timing 40 --cases paged,worded,unindexed --rest 160,310
+1440 trials at a load of 16 to 55, median 33
+frames that no visible commit explains: {'denied': 0, 'elsewhere': 0, 'nothing': 0}
+                         n |         nothing |       elsewhere |          denied | against nothing    | against elsewhere  | sees
+                           |  median     p99 |  median     p99 |  median     p99 | auc   p      KS p   | auc   p      KS p   |
+paged frame            160 |  104.52  1166.4 |  104.60   374.2 |  100.62   451.7 | 0.209 2.3e-19 1.3e-24 | 0.215 1.3e-18 4.4e-24 | 1.5ms
+unindexed frame        160 |  104.71  1037.6 |  104.39  1497.2 |  100.84   312.2 | 0.148 1.2e-27 5e-33  | 0.167 7.5e-25 6.1e-29 | 1ms
+worded frame           160 |  105.05   548.9 |  104.27   594.1 |  100.78   511.4 | 0.180 4.7e-23 6.1e-29 | 0.193 2e-21  2.2e-28 | 1.5ms
+== f-guesses  seed 1798791608782332 exit 0 options --timing 40 --cases mixed,comment,membership,tagging,parent --rest 160,310
+2400 trials at a load of 16 to 53, median 25
+frames that no visible commit explains: {'elsewhere': 0, 'nothing': 0, 'denied': 0}
+                         n |         nothing |       elsewhere |          denied | against nothing    | against elsewhere  | sees
+                           |  median     p99 |  median     p99 |  median     p99 | auc   p      KS p   | auc   p      KS p   |
+comment frame          160 |    1.92    78.6 |    1.88    52.7 |   14.77   187.9 | 0.760 8.9e-16 3.8e-16 | 0.764 3.5e-16 1.4e-16 | 0.3ms
+membership frame       160 |    1.92  1544.8 |    1.99    55.7 |    2.41    73.8 | 0.600 0.0021 0.00011 | 0.605 0.0012 4e-05  | 0.3ms
+mixed frame            160 |    1.98   471.5 |    1.76    98.2 |   14.22    31.1 | 0.659 8.8e-07 9.8e-14 | 0.700 6e-10  1.4e-16 | 0.3ms
+parent frame           160 |    2.05  1466.8 |    1.91   208.2 |   14.69    64.3 | 0.697 1.1e-09 9.9e-16 | 0.732 7.5e-13 1.4e-16 | 0.3ms
+tagging frame          160 |    2.05  1627.1 |    2.06    60.4 |    4.33    65.9 | 0.728 1.7e-12 2.4e-13 | 0.714 3.5e-11 1.6e-11 | 0.3ms
+== f-late  seed 1798792337977449 exit 0 options --timing 150 --cases mixed,comment,paged --rest 60,210
+5400 trials at a load of 16 to 48, median 27
+frames that no visible commit explains: {'nothing': 0, 'elsewhere': 0, 'denied': 0}
+                         n |         nothing |       elsewhere |          denied | against nothing    | against elsewhere  | sees
+                           |  median     p99 |  median     p99 |  median     p99 | auc   p      KS p   | auc   p      KS p   |
+comment frame          600 |    2.32   229.8 |    2.23    91.5 |    6.01   100.3 | 0.763 4.5e-56 2.4e-88 | 0.779 5.1e-63 1.7e-93 | 0.2ms
+mixed frame            600 |    2.21   952.3 |    2.11   412.6 |    5.94   102.1 | 0.759 3.1e-54 6.1e-92 | 0.782 5.7e-64 1.3e-95 | 0.2ms
+paged frame            600 |   96.45   764.2 |   86.58   283.6 |   83.82   208.8 | 0.519 0.26   0.48   | 0.552 0.0019 0.0082 | 4ms at ticks
+== f-none  seed 1798793564887898 exit 0 options --timing 40 --cases mixed,comment,paged --rest 160,310
+1440 trials at a load of 15 to 69, median 46
+frames that no visible commit explains: {'nothing': 0, 'denied': 0, 'elsewhere': 0}
+                         n |         nothing |       elsewhere |          denied | against nothing    | against elsewhere  | sees
+                           |  median     p99 |  median     p99 |  median     p99 | auc   p      KS p   | auc   p      KS p   |
+comment frame          160 |    3.01   478.0 |    2.51   146.9 |    2.59   172.4 | 0.409 0.0049 0.026  | 0.504 0.91   0.74   | 0.75ms
+mixed frame            160 |    2.73   336.0 |    2.44    67.4 |    2.56   252.4 | 0.481 0.57   0.46   | 0.510 0.76   0.55   | 0.5ms
+paged frame            160 |   91.35   875.7 |   85.42   236.4 |   71.74   362.5 | 0.482 0.57   0.65   | 0.475 0.43   0.25   | 8ms at ticks
