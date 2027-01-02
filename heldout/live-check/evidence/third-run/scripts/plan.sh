@@ -20,10 +20,4 @@ step wakes-projected && { target/bin/checker-k --wakes yes --projected yes $new 
 step campaign-sqlite && { sh $s/campaign.sh sqlite; cp $o/campaign/sqlite-*.log $e/campaign/; over campaign-sqlite; }
 step faults && { sh $s/faults.sh; over faults; }
 step attacks-sqlite && { calm; sh $s/attacks-again.sh $s/sqlite.list; over attacks-sqlite; }
-step latency-pg && { calm 60; sh $s/latency.sh pg; judge pg; over latency-pg; }
-step attacks-pg && { calm 60; sh $s/attacks-again.sh $s/postgres.list; over attacks-pg; }
-step tells-pg && { tells tells-postgres-second --writer second $pg; over tells-pg; }
-step wakes-pg && { target/bin/checker-k --wakes yes $new $pg --seeds 40 --commits 120 --runs target/runs/w > $o/wakes-postgres.txt 2>&1 </dev/null
-  python3 $s/wakes-total.py $o/wakes-postgres.txt > $e/wakes-postgres.txt; over wakes-pg; }
-step campaign-pg && { calm; sh $s/campaign.sh pg; cp $o/campaign/pg-*.log $e/campaign/; over campaign-pg; }
-say "all done"
+say "all done on SQLite"

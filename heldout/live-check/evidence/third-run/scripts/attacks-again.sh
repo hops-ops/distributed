@@ -8,6 +8,7 @@ while read -r label trials rest; do
   [ -z "$label" ] && continue
   [ -e $out/$label.done ] && continue
   echo "$label begins $(date +%H:%M:%S) $(uptime | sed 's/.*averages*: //')"
+  case "$rest" in *postgres*) sh $W/heldout/live-check/evidence/third-run/scripts/ready.sh 300;; esac
   touch $out/$label.jsonl; try=0; perpair=$trials; : > $out/$label.log
   while [ $try -lt 6 ]; do
     try=$((try + 1)); rm -rf target/runs/at-$label
