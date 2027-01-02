@@ -625,7 +625,9 @@ the same members in it, whatever fields they select:
   sends a frame whenever the result differs from the last one of that subscription, so
   when changes stop, the last frame of each has what there is. Until then a slower
   subscription may put an older relationship back for the time that its next frame
-  takes.
+  takes. With one live query on the page that never happens, whatever other queries there
+  are. With two it was seen only at ten changes a second, if the server reads up to 40 ms
+  after a change: on 2 of 60 pages.
 - Once a subscription ends, by whoever ended it, or no longer has a relationship, what
   it wrote last may be older than what an open one said before that. So the relationship
   is written again as the open one said it, without a request. If no open subscription
@@ -646,6 +648,12 @@ the same members in it, whatever fields they select:
   as it was, and so does one that the answer has not got at all.
 - An answer does not write a relationship that was written after it was asked for. If
   its query still lacks something, it is asked for once more.
+- An answer with errors puts its query in `error`. If the last frame of the query's own
+  subscription had none, that begins anew, once for each such answer: its first frame has
+  what the answer lacks, and is from after a command that asked. So the query is `ready`
+  again. A subscription whose frames have errors too goes on as it is.
+- An answer that names another user than the one it was asked for is never ignored: the
+  replica is emptied, and has what that user may see.
 
 So a change costs at most one request for each query of the page, for what a row lacks
 that another query brought, and no subscription.
@@ -654,8 +662,10 @@ Rows without a key, such as aggregates, or of which the server has no evidence, 
 external read source, are the operation's own. The relationship has those of the operation
 that wrote it last, and each operation has its own besides, which it shows if those lack a
 field that it selects. It is asked for again if the relationship has been written since
-with another number of rows, or with other values in a field that both select. Over the
-rows of its own subscription its answer is written.
+with another number of rows, or with other values in a field that both select. Nothing
+compares such rows of two queries, so a subscription has no say in those of another query
+that has one too: the answer of that is written. An older server state does not replace
+them where a subscription has the relationship.
 
 After a command whose effect the client cannot compute, the replica asks for the queries
 again, and these answers write every relationship: the last frame may be from before the
@@ -665,7 +675,8 @@ A subscription may be open and dead: the server's pings are WebSocket control fr
 which a browser does not show to a page. If an answer, or a frame of another
 subscription, has other members than the last frame of a subscription, and nothing comes
 of that subscription for five seconds, it is taken for lost: it begins anew, and until
-its first frame the relationship has the members of the other result, if that came later.
+its first frame the relationship has the members of the answer that was left to it. Its
+first frame is written also if nothing has changed on the server since its last one.
 This is done once for the same two results, until the two agree, because the subscription
 may be right. The row may have come and gone, or the server gives the two queries
 different rows. Two such queries share the relationship, and both show what was written
@@ -673,9 +684,10 @@ last. If nothing is asked for beside a dead subscription, the page learns of it 
 socket closes.
 
 With `resumable` delivery positions decide between the answers and the frames of one
-query, and these rules hold for the relationships whose positions do not compare, such as
-those of two queries. An answer at the position of the subscription leaves that open; a
-later one has it begin anew from there.
+query, and between those of two queries with the same SQL: the older result writes no
+relationship, whoever has written it since. These rules hold where positions do not
+compare, such as those of two queries with other SQL. An answer at the position of the
+subscription leaves that open; a later one has it begin anew from there.
 
 The server and the generated-client runtime must speak the same protocol;
 an unknown live `mode` or other wire form fails closed.
