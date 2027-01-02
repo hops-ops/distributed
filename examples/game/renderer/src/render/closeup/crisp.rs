@@ -9,9 +9,9 @@ const MOST: usize = 6;
 /// All of it up to the first distance in metres, and nothing from the second: a face there is a
 /// few pixels wide, and its hair would flicker.
 const FAR: [f64; 2] = [4., 9.];
-/// With this the face of a figure that stands has as much fine detail as in a moving creator, and
-/// one that walks almost as much.
-const GAIN: f64 = 1.5;
+/// With this a face has about as much fine detail as in a creator that moves. With more the
+/// short hairs of a beard become a grid of pixels.
+const GAIN: f64 = 1.2;
 /// How far a figure reaches around its feet: beside them, and below and above, in metres.
 const WIDE: f64 = 0.9;
 const TALL: [f64; 2] = [-0.3, 2.3];

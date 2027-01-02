@@ -85,9 +85,11 @@ fn vesper_ribbon_hairs(s:VertexOut)->vec2<f32> {
     // Where nothing is between them four go together, or it is a flat band.
     let solid=count>15.;
     let tones=select(count,count/4.,solid);
-    // Curls leave gaps, and one sample to a pixel finds the sky in them.
-    let curls=u.custom[8].w==7. || u.custom[8].w==9.;
-    let wide=select(1.,1.8,curls && count>6. && vesper_frame()!=0.);
+    // Curls leave gaps, and one sample to a pixel finds the sky in them. What is on the far
+    // side of the head, where one sees its inside, closes them.
+    let curls=(u.custom[8].w==7. || u.custom[8].w==9.) && vesper_frame()!=0.;
+    if curls && dot(s.tangent.xyz,s.view_position)>0. {return vec2(1.,0.);}
+    let wide=select(1.,1.8,curls && count>6.);
     var sum=vec2(0.);
     for(var i=0.;i<count;i+=1.) {
         let a=vesper_hash(vec2(seed,i));

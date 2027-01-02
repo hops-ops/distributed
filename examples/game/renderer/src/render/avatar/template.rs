@@ -344,7 +344,7 @@ fn compact_skin(part: &mut Node) -> Result<(), String> {
 
 impl Programs {
     /// What hairs are drawn with in place of locks.
-    /// For hairs. Those of a beard move with the skin under them, and the temporal pass does
+    /// Those of a beard move with the skin under them, and the temporal pass does
     /// not know how (moving.wgsl). It takes the motion of what it finds at the depth of a
     /// pixel. So they leave that of the skin there.
     fn comb(&self, mesh: &mut Mesh, beard: bool) {
