@@ -14,7 +14,8 @@ import {
 	LIVE_FAILURE_RETRY_BASE_MS,
 	LIVE_FAILURE_RETRY_JITTER,
 	LIVE_FAILURE_RETRY_MAX_MS,
-	LIVE_SILENCE_MS
+	LIVE_SILENCE_MS,
+	SCOPE_HOLD_MS
 } from './constants.js';
 import {
 	graphqlError,
@@ -61,6 +62,8 @@ type Flight = {
 	overtaken: boolean;
 	/** A command asked for it, or joined: see {@link LiveCoordinator.brings}. */
 	command: boolean;
+	/** How many answers to it have been left: see {@link LiveCoordinator.fetch}. */
+	left: number;
 };
 
 /** Admit one transport result into the replica; returns its envelope. */
@@ -105,6 +108,10 @@ export class LiveCoordinator {
 		(connection: ReplicaLiveConnection) => void
 	>();
 	#connection: ReplicaLiveConnection = 'online';
+	/** When a request was last answered in the scope in force. */
+	#answeredAt = -Infinity;
+	/** A scope that the service has refused to be asked in. */
+	#refusedScope: ProtocolGeneration | undefined;
 
 	constructor(options: {
 		transport: ReplicaTransport | undefined;
@@ -477,6 +484,7 @@ export class LiveCoordinator {
 		for (const [key, entry] of this.#lives) this.#close(key, entry);
 		this.#lives.clear();
 		this.#inFlight.clear();
+		this.#answeredAt = -Infinity;
 	}
 
 	disconnect(): void {
@@ -487,11 +495,18 @@ export class LiveCoordinator {
 	 * Ask for an operation over HTTP, unless it is up to date or being asked for.
 	 * A `quiet` request is no business of the page: its state does not tell of
 	 * it, and only an answer without errors changes anything.
+	 *
+	 * Two servers that do not agree on the scope of a session, as while a change of it is
+	 * rolled out, would have the page cleared by each answer. So it goes back to a scope it
+	 * was moved off only if none of its requests has been answered in the other for a
+	 * while. Until then such an answer is left, and asked for again after a pause.
 	 */
 	fetch<TData, TVariables extends GraphqlVariables>(
 		watch: ReplicaWatchState<TData, TVariables>,
 		force: boolean,
-		quiet = false
+		quiet = false,
+		/** The request whose answer was left. */
+		before?: Flight
 	): Promise<void> {
 		if (!this.#transport) return Promise.resolve();
 		if (!force && watch.materialized.complete && !watch.materialized.stale) {
@@ -644,6 +659,28 @@ export class LiveCoordinator {
 				) {
 					return;
 				}
+				if (
+					request.extensions.gatewayFreshness !== undefined &&
+					result.errors?.some(({ extensions: of }) => of?.code === 'FRESHNESS_SCOPE_CHANGED')
+				) {
+					// It does not say what the scope is now. Whoever names none is told.
+					this.#refusedScope = scope;
+					return this.#askAgain(watch, flight);
+				}
+				if (
+					this.#scheduler.now() - this.#answeredAt < SCOPE_HOLD_MS &&
+					this.#authority.contradicts(watch.artifact.protocol.schemaHash, named)
+				) {
+					flight.left += 1;
+					return this.#askAgain(
+						watch,
+						flight,
+						backoffDelay(flight.left, {
+							baseMs: LIVE_FAILURE_RETRY_BASE_MS,
+							maxMs: LIVE_FAILURE_RETRY_MAX_MS
+						})
+					);
+				}
 				this.#write(
 					watch.artifact,
 					watch.variables,
@@ -653,6 +690,7 @@ export class LiveCoordinator {
 					projectionGeneration,
 					asked
 				);
+				this.#answeredAt = this.#scheduler.now();
 				// Its stream has said whole what failed here, and says it again when it begins:
 				// from after a command, if that asked. One that has not, or that the service
 				// has ended, would begin without end.
@@ -699,10 +737,28 @@ export class LiveCoordinator {
 			controller,
 			quiet,
 			overtaken: false,
-			command: false
+			command: before?.command ?? false,
+			left: before?.left ?? 0
 		};
 		this.#inFlight.set(watch.key, flight);
 		return done;
+	}
+
+	/** Ask what `flight` asked once more, unless the page has given it up meanwhile. */
+	async #askAgain<TData, TVariables extends GraphqlVariables>(
+		watch: ReplicaWatchState<TData, TVariables>,
+		flight: Flight,
+		pause = 0
+	): Promise<void> {
+		if (pause > 0) {
+			await new Promise<void>((resolve) => {
+				unrefTimer(this.#scheduler.setTimeout(resolve, pause));
+				flight.controller.signal.addEventListener('abort', () => resolve());
+			});
+		}
+		if (this.#inFlight.get(watch.key) !== flight) return;
+		this.#inFlight.delete(watch.key);
+		return this.fetch(watch, true, flight.quiet, flight);
 	}
 
 	retainLive<TData, TVariables extends GraphqlVariables>(
@@ -807,6 +863,16 @@ export class LiveCoordinator {
 									})
 								);
 							}
+							return;
+						}
+						if (
+							this.#authority.contradicts(
+								watch.artifact.protocol.schemaHash,
+								result.extensions?.distributed
+							)
+						) {
+							// Whether the session is another one a request tells, as the stream reopens.
+							this.#failLive(watch, entry, undefined);
 							return;
 						}
 						try {
@@ -1112,7 +1178,10 @@ export class LiveCoordinator {
 		artifact: ReplicaOperationArtifact<unknown, GraphqlVariables>,
 		key: string
 	): Readonly<Record<string, unknown>> {
-		const freshness = this.#freshness(artifact, key);
+		const freshness =
+			this.#authority.scope === this.#refusedScope
+				? undefined
+				: this.#freshness(artifact, key);
 		return Object.freeze({
 			...replicaClientRequestExtensions(artifact).extensions,
 			...(freshness === undefined ? {} : { gatewayFreshness: freshness })

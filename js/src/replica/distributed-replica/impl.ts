@@ -220,7 +220,11 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 		this.#authority = new ReplicaAuthority({
 			onDispose: options.onAuthorizationGenerationDispose,
 			reportObserverErrors: (errors) => this._reportObserverErrors(errors),
-			purge: () => this.#purge()
+			purge: () => {
+				this.#purge();
+				// Once the answer that is the reason is written, so that what it has is not asked for.
+				queueMicrotask(() => this.#live.refreshWatches());
+			}
 		});
 		this.#diagnostics = new DiagnosticsReporter({
 			sink: options.diagnostics,
@@ -687,6 +691,7 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 
 	invalidateAuthorization(): void {
 		this.#purge();
+		this.#live.refreshWatches();
 	}
 
 	dehydrate(): ReplicaDehydratedState {
@@ -874,7 +879,6 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 		this.#engine.restore(EMPTY_CACHE_SNAPSHOT);
 		this.#diagnostics.sync();
 		this.#restoreIndexPlans();
-		this.#live.refreshWatches();
 		if (this.#diagnostics.enabled) {
 			this.#diagnostics.event(
 				Object.freeze({

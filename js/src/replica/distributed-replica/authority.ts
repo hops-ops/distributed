@@ -54,6 +54,8 @@ export class ReplicaAuthority {
 	#scope: ProtocolGeneration | undefined;
 	/** In place of the scope while no server has answered ({@link lend}). */
 	#lent: ReplicaLentAuthority | undefined;
+	/** The scopes that an answer has moved this page off. */
+	readonly #left = new Set<string>();
 	#trustedPresets: readonly DistributedTrustedPreset[] = EMPTY_TRUSTED_PRESETS;
 	#sequence = 0;
 	#abort = new AbortController();
@@ -269,7 +271,7 @@ export class ReplicaAuthority {
 			throw new TypeError('replica artifact protocol version is unsupported');
 		}
 		if (binding.schemaHash !== envelope.schemaHash) {
-			this.#purge();
+			if (this.#scope !== undefined) this.#purge();
 			protocolInvalid('extensions.distributed.schemaHash');
 		}
 		const expectedOperation =
@@ -299,6 +301,24 @@ export class ReplicaAuthority {
 			scope,
 			trustedPresets: this.#stageTrustedPresets(envelope.trustedPresets, scope)
 		};
+	}
+
+	/**
+	 * Whether an answer is from a server that does not agree with the one this page is
+	 * with: it has a scope that the page was moved off, or the schema of another client.
+	 * One for another user is not: nobody is shown what is no longer theirs.
+	 */
+	contradicts(
+		schemaHash: string,
+		answer: Partial<ProtocolGeneration> | undefined
+	): boolean {
+		const scope = this.#scope;
+		if (scope === undefined || answer?.cacheScope === undefined) return false;
+		if (answer.user !== scope.user) return false;
+		return (
+			answer.schemaHash !== schemaHash ||
+			(answer.cacheScope !== scope.cacheScope && this.#left.has(answer.cacheScope))
+		);
 	}
 
 	commit(staged: StagedAuthority): void {
@@ -408,7 +428,10 @@ export class ReplicaAuthority {
 			...(envelope.tenant === undefined ? {} : { tenant: envelope.tenant })
 		};
 		const current = this.#lent?.scope ?? this.#scope;
-		if (current !== undefined && !sameScope(current, next)) this.#purge();
+		if (current !== undefined && !sameScope(current, next)) {
+			this.#left.add(current.cacheScope);
+			this.#purge();
+		}
 		return this.#named(next);
 	}
 
