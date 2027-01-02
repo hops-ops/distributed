@@ -68,10 +68,7 @@ fn rooms_registry() -> TableSchemaRegistry {
 
 /// `indexed` and `bare` read what a related row makes theirs, by a column with an
 /// index and by one without. `any` reads everything.
-fn rooms_engine(
-    pool: impl Into<GraphqlPool>,
-    changes: broadcast::Receiver<ReadModelChange>,
-) -> GraphqlEngine {
+fn rooms_engine(pool: impl Into<GraphqlPool>) -> GraphqlEngine {
     let all = || read().all_columns().aggregations();
     let mine = |column: &str| col(column).eq(claim("x-user-id"));
     let seats = ModelPermissions::new()
@@ -91,7 +88,8 @@ fn rooms_engine(
         .model::<Seat>(seats)
         .statement_timeout(PATIENCE)
         .max_rows(1 << 40)
-        .change_stream(changes)
+        // What is committed, each test publishes itself.
+        .change_stream(broadcast::channel(1).1)
         .build()
         .unwrap()
 }
@@ -104,7 +102,7 @@ async fn rooms_on_sqlite() -> (crate::SqliteRepository, GraphqlEngine) {
         .bootstrap_table_schema_for_dev(&rooms_registry())
         .await
         .unwrap();
-    let engine = rooms_engine(store.pool().clone(), store.read_model_changes());
+    let engine = rooms_engine(store.pool().clone());
     (store, engine)
 }
 
@@ -128,8 +126,7 @@ async fn rooms_on_postgres(
         .bootstrap_table_schema_for_dev(&rooms_registry())
         .await
         .unwrap();
-    let changes = from_here(store.read_model_changes()).await;
-    Some((schema, store, rooms_engine(pool, changes)))
+    Some((schema, store, rooms_engine(pool)))
 }
 
 fn leak(text: String) -> &'static str {
@@ -737,9 +734,10 @@ async fn postgres_executes_whatever_is_routed_by_row() {
 #[cfg(feature = "postgres")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_read_of_20_nested_counts_does_not_wake_for_denied_rows_on_postgres() {
-    let Some((_schema, here, _, engine)) = folders_on_postgres("live_20_counts").await else {
+    let Some((_schema, here, ..)) = folders_on_postgres("live_20_counts").await else {
         return;
     };
+    let engine = folder_engine(here.pool().clone(), broadcast::channel(1).1);
     let mut heard = here.read_model_changes();
     for counts in [13, 14, 15, 20, 40] {
         let lists = (0..counts).map(|number| {
