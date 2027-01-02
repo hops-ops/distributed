@@ -1492,7 +1492,6 @@ pub async fn a_refused_operation_says_nothing_of_the_next_one(db: Db) {
     let ids = if is_worker() { 10 } else { 100 };
     let mut rig = Rig::new(db, limits()).await;
     rig.note("n0", TENANTS[0], "first", "s0").await;
-    let mut wrong = Vec::new();
     for round in 0..5 {
         let mut peer = Peer::connect(&rig.gateway.origin, reader()).await;
         for id in 0..ids {
@@ -1511,7 +1510,7 @@ pub async fn a_refused_operation_says_nothing_of_the_next_one(db: Db) {
         // Of each id, whether what it is told now is of the one not refused.
         let mut refused = BTreeMap::new();
         while answered.len() < ids {
-            let message = tokio::time::timeout(Duration::from_secs(10), peer.messages.recv());
+            let message = tokio::time::timeout(HUNG, peer.messages.recv());
             let Ok(message) = message.await else { break };
             let message = message.unwrap();
             let id = message["id"].as_str().unwrap_or_default().to_owned();
@@ -1532,11 +1531,8 @@ pub async fn a_refused_operation_says_nothing_of_the_next_one(db: Db) {
             "round {round}: {silent} of {ids} are not answered, {} were told of a refusal",
             refused.len()
         );
-        if silent > 0 {
-            wrong.push((round, silent));
-        }
+        assert_eq!(silent, 0, "never answered in round {round}");
     }
-    assert!(wrong.is_empty(), "round, never answered: {wrong:?}");
 }
 
 /// An answer that fails for a moment, and is then what it was before: nobody
