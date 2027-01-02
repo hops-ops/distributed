@@ -722,7 +722,10 @@ cloth and a warm bulb. **Portrait** is a round softbox of one metre at 1.6 m, 25
 the eyes and 40° aside, in a dark room: one cheek gets four to five times the light
 of the other, and the same paper is nearly black. A key much higher than that is
 behind the upper lid for an eye, which then has no glint, and leaves the sockets
-dark: look at Kael's eyes after you move one.
+dark: look at Kael's eyes after you move one. Whoever turns away from the key has it
+only as a strip at the edge of the eye. For them there is a small light beside the lens that
+nothing but eyes mirrors (`vesper_glint` in [`eye.wgsl`](../src/render/avatar/eye.wgsl)). It is
+not there while the key shows in the eye, for two glints look wet.
 
 - **Shadows** are as soft as the lamp is wide: sharp where a collar meets the
   neck, wide where an arm hangs away from the body. `seen` in
