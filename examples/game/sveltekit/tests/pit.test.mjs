@@ -65,6 +65,48 @@ function start(command, args, options, ready) {
 	};
 }
 
+test('guest names are display-only and only the signed cookie resumes a guest', async () => {
+	const ui = start(process.execPath, ['build'], {
+		cwd: APP,
+		env: {
+			...process.env,
+			PORT: String(UI_PORT), HOST: '127.0.0.1', ORIGIN,
+			AUTH_SECRET: randomBytes(32).toString('hex'),
+			GAME_DEV_AUTH: '', GAME_TICKET_SECRET: randomBytes(32).toString('hex'),
+			MOBPIT_API_SIGNING_JWK: apiKeys().signingJwk,
+			DISTRIBUTED_PROGRAM_SEQUENCE: '1'
+		}
+	}, /Listening on/);
+	try {
+		await ui.up;
+		const guest = async () => {
+			const response = await fetch(ORIGIN, {
+				method: 'POST', redirect: 'manual', headers: { origin: ORIGIN, accept: 'text/html' },
+				body: new URLSearchParams({ providerId: 'guest', username: 'Scout', redirectTo: '/pit' })
+			});
+			assert.equal(new URL(response.headers.get('location'), ORIGIN).pathname, '/pit');
+			return response.headers.getSetCookie().map(c => c.split(';')[0]).join('; ');
+		};
+		const subject = async cookie => {
+			const response = await fetch(`${ORIGIN}/api/game/ticket`, {
+				method: 'POST', headers: { cookie, origin: ORIGIN, 'content-type': 'application/json' },
+				body: JSON.stringify({ zone: 'pit.0.0' })
+			});
+			assert.equal(response.status, 200);
+			const claims = JSON.parse(Buffer.from((await response.json()).ticket.split('.')[1], 'base64url'));
+			assert.equal(claims.name, 'Scout');
+			assert.match(claims.sub, /^guest-/);
+			return claims.sub;
+		};
+		const cookie = await guest();
+		const first = await subject(cookie);
+		assert.equal(await subject(cookie), first);
+		assert.notEqual(await subject(await guest()), first);
+	} finally {
+		await ui.stop();
+	}
+});
+
 test('authenticated WebGPU room and live read models for two players', { timeout: 1_200_000 }, async () => {
 	// A software renderer translates every shader again on each of the five pages
 	// here, for minutes in all. A timeout should say where they went.
@@ -197,11 +239,42 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 				if (response.status() === 404 && new URL(response.url()).pathname === '/__distributed/lifecycle') return;
 				if (response.status() >= 400) errors.push(`${username} ${response.status()} ${response.url()}`);
 			});
-			await p.goto(ORIGIN);
+			// Keep one download pending across the name form. The loading
+			// screen must pick it up without a second request.
+			const wardrobe = Promise.withResolvers();
+			const started = p.waitForRequest('**/vesper/vesper-v3.zst');
+			let requests = 0;
+			await p.route('**/vesper/vesper-v3.zst', async route => {
+				requests++;
+				await wardrobe.promise;
+				await route.continue();
+			});
+			await p.goto(ORIGIN, { waitUntil: 'domcontentloaded' });
 			await p.locator('input[name=username]').waitFor();
 			await p.fill('input[name=username]', username);
-			await p.click('[data-testid=signin]');
-			await p.waitForURL(`${ORIGIN}/pit`);
+			const progress = p.getByRole('progressbar', { name: 'Game files' });
+			await progress.waitFor();
+			assert.ok(Number(await progress.getAttribute('max')) > 0);
+			try {
+				await started;
+				await p.waitForFunction(() => document.querySelector('progress[aria-label="Game files"]')?.value > 0);
+				assert.equal(requests, 1);
+				await p.click('[data-testid=signin]');
+				await p.waitForURL(`${ORIGIN}/pit`, { waitUntil: 'commit' });
+				await p.getByText('Downloading characters & outfits', { exact: true }).waitFor();
+				await p.getByText(/^0\.0 \/ [1-9]\d*\.\d MB$/).first().waitFor();
+				assert.equal(requests, 1);
+			} finally {
+				wardrobe.resolve();
+			}
+			// Wait for consumption before the test follows a different bookmark.
+			// Leaving at redirect time would cancel the just-released body.
+			await p.waitForFunction(() => {
+				const bar = document.querySelector('progress[aria-label="Game files"]');
+				return !bar || bar.value === bar.max;
+			});
+			assert.equal(requests, 1);
+			await p.unroute('**/vesper/vesper-v3.zst');
 			assert.equal(await p.textContent('[data-testid=user]'), username);
 			step(`${username} signed in`);
 			return p;

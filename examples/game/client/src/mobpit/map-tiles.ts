@@ -46,11 +46,13 @@ export class TerrainMap {
 	private forecast?: (reply: StormReply) => void;
 	private fuel?: (reply?: FuelReply) => void;
 	private readonly atlas?: AtlasOptions;
-	constructor(pures: MobpitPures | undefined, atlas?: AtlasOptions) {
+	constructor(pures: (MobpitPures & { simulation?: WebAssembly.Module }) | undefined, atlas?: AtlasOptions) {
 		this.atlas = atlas;
 		this.pures = pures;
 		try {
 			this.worker = new Worker(new URL('./map-worker.ts', import.meta.url), { type: 'module' });
+			// A compiled module can be cloned into the map worker without another download.
+			if (pures?.simulation) this.worker.postMessage(pures.simulation);
 			this.worker.onmessage = ({ data }: MessageEvent<MapReply | StormReply | FuelReply>) => {
 				if (data.kind === 'storm') {
 					const deliver = this.forecast;

@@ -4,7 +4,9 @@
  import { gameTicketSource } from '@hops-ops/distributed/sveltekit/game';
  import { AIRFIELD_ZONE } from '#mobpit';
  import { setPitHost } from '$arena/mobpit/host.ts';
- import { rendererScript, rendererWasm } from '$arena/mobpit/renderer-assets.ts';
+ import Transfer from '$lib/Transfer.svelte';
+ import { takeEntry, transfer } from '$lib/entry.svelte.ts';
+ import { rendererScript } from '$arena/mobpit/renderer-assets.ts';
  import '$arena/shared/style.css';
  import '$arena/mobpit/style.css';
  import MyStats from '$lib/pit/MyStats.svelte';
@@ -15,6 +17,7 @@
  const atField = $derived(data.zone === AIRFIELD_ZONE);
  let statsOpen = $state(false);
  let failure = $state('');
+ let stage = $state('Loading the game');
 
  // The renderer owns its canvas and input handlers for the document lifetime.
  beforeNavigate(({ to, willUnload, cancel }) => {
@@ -27,30 +30,39 @@
  onMount(() => {
   let renderer: { stop(): void } | undefined;
   let disposed = false;
-  setPitHost({
-   paused: () => statsOpen,
-   fail: message => { failure = message; },
-   zone: data.zone,
-   training: true,
-   city,
-   contentVersion: data.contentVersion,
-   roomOrigin: data.roomsUrls[0].replace(/^ws/, 'http'),
-   principal: data.principal,
-   name: data.session?.user?.name ?? data.principal,
-   ticket: gameTicketSource(),
-   url: zone => `${data.roomsUrls[0]}/zones/${encodeURIComponent(zone)}`,
-   liveVersion: async () => (await (await fetch('/api/game/content')).json()).version
-  });
+  async function enter() {
+   const entry = await takeEntry();
+   if (disposed) return;
+   stage = 'Starting the renderer';
+   setPitHost({
+    entry,
+    stage: message => { stage = message; },
+    paused: () => statsOpen,
+    fail: message => { failure = message; },
+    zone: data.zone,
+    training: true,
+    city,
+    contentVersion: data.contentVersion,
+    roomOrigin: data.roomsUrls[0].replace(/^ws/, 'http'),
+    principal: data.principal,
+    name: data.session?.user?.name ?? data.principal,
+    ticket: gameTicketSource(),
+    url: zone => `${data.roomsUrls[0]}/zones/${encodeURIComponent(zone)}`,
+    liveVersion: async () => (await (await fetch('/api/game/content')).json()).version
+   });
+   renderer = await import('$arena/mobpit/webgpu.ts');
+   if (disposed) renderer.stop();
+  }
   if (!('gpu' in navigator) || !import.meta.env.MOBPIT_RENDERER) {
    failure = !('gpu' in navigator)
     ? 'Mob Pit requires WebGPU. Open it in a WebGPU-enabled browser.'
     : 'Mob Pit renderer assets are missing. Rebuild the renderer before starting the app.';
    return;
   }
-  void import('$arena/mobpit/webgpu.ts').then(module => {
-   renderer = module;
-   if (disposed) renderer.stop();
-  }).catch(() => {
+  void enter().catch(error => {
+   // Transfer handles download failures with a file-specific retry.
+   if (disposed || transfer.error) return;
+   console.error('Mob Pit could not start', error);
    failure = 'The renderer could not load. Reload to retry.';
   });
   return () => {
@@ -62,13 +74,17 @@
 
 <svelte:head>
  <title>Mob Pit</title>
-  <link rel="preload" as="fetch" type="application/wasm" crossorigin="anonymous" href={rendererWasm} />
+  <link rel="preload" as="image" href="/dusk.webp" />
   <link rel="modulepreload" href={rendererScript} />
 </svelte:head>
 
 <div class="stage"><canvas id="stage"></canvas></div>
 <p id="webgpu-status" class="webgpu-status" hidden></p>
-{#if failure}<p class="webgpu-status" role="alert">{failure}</p>{/if}
+{#if failure}
+ <p class="webgpu-status" role="alert">{failure}</p>
+{:else if stage}
+ <Transfer full {stage}/>
+{/if}
 
 <details class="player-data" class:airfield={atField} bind:open={statsOpen}>
  <summary>Player stats</summary>

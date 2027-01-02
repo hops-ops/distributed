@@ -7,6 +7,9 @@ import { DEFAULT_ZONE, MobPitApi, type MobPitClient } from './client.ts';
 
 export interface PitHost {
 	zone: string;
+	/** Transfers ownership of the three entry downloads to the renderer. */
+	entry?: { renderer: ArrayBuffer; characters: ArrayBuffer; simulation: WebAssembly.Module };
+	stage: (message: string) => void;
 	/** This host admits the two named practice destinations. */
 	training?: boolean;
 	city?: CityTravel;

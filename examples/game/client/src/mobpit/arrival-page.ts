@@ -2,7 +2,7 @@ import './arrival-page.css';
 
 /** Covers the canvas while the first shaders are translated and what stands in
  * the place comes in. Behind the words is an in-engine still. */
-export function arrivalPage(signal: AbortSignal, still: 'castle' | 'kestrel' | 'practice', area: string, name: string, doing: string) {
+export function arrivalPage(signal: AbortSignal, still: 'castle' | 'kestrel' | 'practice', area: string, name: string, doing: string, stage?: (message: string) => void) {
 	const page = document.createElement('section');
 	page.className = `pit-arrival ${still}`;
 	const [small, title, label] = ['small', 'h1', 'span'].map((tag) => document.createElement(tag)) as [HTMLElement, HTMLElement, HTMLElement];
@@ -49,6 +49,7 @@ export function arrivalPage(signal: AbortSignal, still: 'castle' | 'kestrel' | '
 				document.body.append(page);
 				label.textContent = 'Your character couldn’t load.';
 				bar.hidden = true;
+				stage?.('');
 				retry.hidden = false;
 				retry.focus();
 				await new Promise<void>(resolve => {
@@ -81,6 +82,7 @@ export function arrivalPage(signal: AbortSignal, still: 'castle' | 'kestrel' | '
 		},
 		show() {
 			if (!page.isConnected || page.classList.contains('arrived')) return;
+			stage?.('');
 			page.classList.add('arrived');
 			window.setTimeout(() => {
 				if (page.classList.contains('arrived')) remove();

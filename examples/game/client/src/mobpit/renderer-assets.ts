@@ -7,5 +7,5 @@ export const rendererWasm = assets?.wasm ?? '/mobpit-renderer/mobpit_renderer_bg
 // wasm-bindgen resolves a sibling when called without an explicit URL,
 // which would discard the query and reuse the previous build.
 export interface RendererBindings {
-	default(options: { module_or_path: string }): Promise<unknown>;
+	default(options: { module_or_path: string | ArrayBuffer }): Promise<unknown>;
 }

@@ -54,13 +54,15 @@
 	});
 </script>
 
+{#if page.url.pathname !== '/'}
 <header>
-	<a href="/">Mob Pit · SvelteKit</a>
+	<a href="/">Mob Pit</a>
 	{#if data.session?.user}
 		<span data-testid="user">{data.session.user.name}</span>
 		<form method="POST" action="/signout"><button>Sign out</button></form>
 	{/if}
 </header>
+{/if}
 {#if data.gqlError}<p class="gql-error" data-testid="gql-error">{data.gqlError}</p>{/if}
 {@render children()}
 

@@ -496,9 +496,17 @@ and `vite dev` on `SVELTEKIT_PORT` (default 5573). What each piece replaces:
 
 - **Sign-in and tickets.** `src/auth.ts` is Auth.js, the session mechanism
   of the framework's SvelteKit apps (`tests/e2e-ui`): with `OIDC_ISSUER`
-  set it uses OIDC; locally `GAME_DEV_AUTH=1` enables a **dev-only**
+  set it offers OIDC. With the API signing key configured, guests can also
+  choose a display name. Auth.js assigns a random subject per new guest.
+  The encrypted session cookie resumes the character. Signing out or losing
+  that cookie loses guest access. No Zitadel account is created. For local play, `GAME_DEV_AUTH=1` enables a **dev-only**
   username sign-in (`dev-<username>` principal, same encrypted session
-  cookie, nothing external). `src/lib/server/game.ts` is the whole ticket
+  cookie, nothing external). The welcome page starts downloading the world
+  renderer, simulation and character bundle together. Its MB counts measure
+  decoded file bytes. The game reuses these files on entry. A saved character
+  skips creation and resumes its room.
+
+  `src/lib/server/game.ts` is the whole ticket
   path: `createGameTicketHandler({ secret, getSession: (e) =>
   e.locals.auth(), zone })`, exported as `POST` from
   `routes/api/game/ticket/+server.ts`. The principal comes from the session,

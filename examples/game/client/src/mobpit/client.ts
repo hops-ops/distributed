@@ -427,6 +427,7 @@ export type MobPitClientOptions = Readonly<{
 	contentVersion?: string;
 	/** Simulate an old client: never patch content live on Resume. */
 	pinContent?: boolean;
+	simulation?: WebAssembly.Module;
 	/** The world's live version, for a reload no room named (default ''). */
 	liveVersion?: () => Promise<string>;
 	/** Override the generated correction policies for a particular scene. */
@@ -447,8 +448,8 @@ export type MobPitClientOptions = Readonly<{
 export function createMobPitClient(options: MobPitClientOptions): MobPitClient {
 	const reloads: { zone: string; version: string }[] = [];
 	let typedRef: pit.MobpitClient | undefined;
-	const wasm = pit.createMobpitPures();
-	const pures = { ...wasm, pitRoom: cacheRoomLayouts(wasm.pitRoom) };
+	const wasm = pit.createMobpitPures(options.simulation);
+	const pures = { ...wasm, simulation: options.simulation, pitRoom: cacheRoomLayouts(wasm.pitRoom) };
 	// In headless clients the generated step and the pure
 	// functions share one Wasm instance. WebGPU supplies its own step.
 	const prediction = options.predict === undefined ? pit.createMobpitPrediction() : undefined;

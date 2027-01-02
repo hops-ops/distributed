@@ -243,9 +243,9 @@ function showStatus(message: string): void {
 // The canvas exposes the device that wgpu configured for this view.
 const inputEvents = new AbortController();
 const cover = training ? arrivalPage(inputEvents.signal, 'practice', 'Mob Pit / Training',
-	practiceIndex === 1 ? 'Fathom Yard' : '100 m range', 'Preparing the firing line')
-	: airfield ? arrivalPage(inputEvents.signal, 'kestrel', 'Mob Pit / Airfield', 'Kestrel Sound', 'Preparing aircraft')
-	: arrivalPage(inputEvents.signal, 'castle', 'An endless world', 'Mob Pit', 'Building the world');
+	practiceIndex === 1 ? 'Fathom Yard' : '100 m range', 'Preparing the firing line', host?.stage)
+	: airfield ? arrivalPage(inputEvents.signal, 'kestrel', 'Mob Pit / Airfield', 'Kestrel Sound', 'Preparing aircraft', host?.stage)
+	: arrivalPage(inputEvents.signal, 'castle', 'An endless world', 'Mob Pit', 'Building the world', host?.stage);
 if (deferAvatars) cover.joining('Preparing the firing line');
 let activeContext: GPUCanvasContext | undefined;
 let activeDevice: GPUDevice | undefined;
@@ -355,14 +355,15 @@ async function prepareGuardians(bindings: WorkerModule): Promise<GuardianMeshes 
 }
 
 async function loadRenderer() {
-	if (!deferAvatars) preloadAvatars();
+	if (!deferAvatars && !host?.entry) preloadAvatars();
 	// Vite appends ?import to relative paths, but the generated bindings
 	// live in public/. Use their absolute URL on the page and in workers.
 	const gluePath = new URL(rendererScript, location.origin).href;
 	let glue: RendererGlue;
 	try {
 		glue = await import(/* @vite-ignore */ gluePath);
-		await glue.default({ module_or_path: rendererWasm });
+		await glue.default({ module_or_path: host?.entry?.renderer ?? rendererWasm });
+		host?.stage('Preparing characters');
 	} catch (error) {
 		throw new Error(`WebGPU renderer failed to load: ${String(error)}`);
 	}
@@ -377,8 +378,9 @@ async function loadRenderer() {
 		if (start) terrain?.prime({ seed: PIT_WORLD.defaultSeed, x: start[0], y: start[1] });
 		const soil = capture ? viewSoil(glue) : undefined;
 		const prepare = avatarPreparation(glue, gluePath, inputEvents.signal);
-		const loader = () => avatarLoader(inputEvents.signal, () => activeView, prepare, cover.progress);
-		let library = deferAvatars ? undefined : loader();
+		const loader = (bytes?: ArrayBuffer) => avatarLoader(inputEvents.signal, () => activeView, prepare, cover.progress,
+			bytes ? new Uint8Array(bytes) : undefined);
+		let library = deferAvatars ? undefined : loader(host?.entry?.characters);
 		const loadAvatars = async (view: PitView) => {
 			const installed = await (library ??= loader())(view);
 			if (installed) inspector?.recording?.wardrobe();
@@ -783,6 +785,7 @@ function start({ view: initial, glue, loadAvatars, terrain, mount, soil }: Await
 	};
 	const pit = createMobPitClient({
 		...connection,
+		simulation: host?.entry?.simulation,
 		pinContent,
 		wake: !airfield && wakeInitial,
 		neighbours: !airfield,
@@ -795,6 +798,7 @@ function start({ view: initial, glue, loadAvatars, terrain, mount, soil }: Await
 		} } } : { corrections: { player: { face: { mode: 'snap' as const } } } }),
 		predict
 	});
+	if (host) host.entry = undefined;
 	predictionClient = pit;
 	activePit = pit;
 	const client = pit.client;
@@ -2242,12 +2246,14 @@ function start({ view: initial, glue, loadAvatars, terrain, mount, soil }: Await
 		})
 	};
 	void (async () => {
+		host?.stage('Joining your room');
 		const zone = await join(pit, forcedZone);
 		if (stopped) return;
 		if (!airfield && zone === AIRFIELD_ZONE) {
 			return enterAirfield();
 		}
 		await pit.connectForArrival(zone);
+		host?.stage('Drawing the world');
 		if (stopped) return;
 		// Mobs start targeting on join. Apply quiet exploration before the
 		// first animation callback, which may wait on terrain or GPU work.
