@@ -1374,7 +1374,7 @@ export function createReplicaCommandRuntime<
 				return dispatchPrepared(
 					kept === undefined ? transport : { dispatch: kept },
 					request,
-					transportRetries,
+					transportRetries - attempts,
 					() => {
 						assertDispatchOpen();
 						if (overtakes()) throw overtaken;

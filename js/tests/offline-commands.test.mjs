@@ -4433,6 +4433,38 @@ test('only who issued a command of which nothing was sent hears that it did not 
 	}
 });
 
+test('whatever it gives way to, an attempt that was sent counts', async () => {
+	// It is lost: the first attempt, or that one and the one after it gave way.
+	for (const gives of [true, false]) {
+		const { world } = await left(['todo.rename', ONE]);
+		world.online = true;
+		let credential = {};
+		const page = opened(world, { offline: false, session: { getAuth: () => credential } });
+		await world.advance(SAVED);
+		const first = deferred();
+		const second = deferred();
+		world.loses = (query) => query === 'Client_secret_write' && ((credential = first.promise), true);
+		const signal = new AbortController();
+		const { commandId } = page.issue('secret.write', { id: '1', title: 'later' }, { transportRetries: 1, signal: signal.signal });
+		await world.settle();
+		page.openOffline('ada');
+		await world.settle();
+		credential = {};
+		if (gives) {
+			world.transit = () => {
+				if (commands(page).at(-1).name === 'todo.rename') credential = second.promise;
+				return 1;
+			};
+		}
+		first.resolve({});
+		await world.advance(SAVED);
+		signal.abort();
+		await world.advance(SAVED);
+		assert.equal(page.outcomes.get(commandId), 'REPLICA_COMMAND_TRANSPORT_AMBIGUOUS');
+		assert.deepEqual(commands(page).filter((one) => one.commandId === commandId).length, gives ? 1 : 2);
+	}
+});
+
 test('what becomes of one that is on its way is told as it is, whatever happens meanwhile', async () => {
 	const AMBIGUOUS = 'REPLICA_COMMAND_TRANSPORT_AMBIGUOUS';
 	const session = (name) => ({ world, page }, hears) => {

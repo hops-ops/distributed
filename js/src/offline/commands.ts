@@ -198,7 +198,7 @@ export class CommandQueue implements ReplicaCommandQueue {
 				if (signal?.aborted) return;
 				// Another store may have taken the place of this one while it waited.
 				const next = this.open ? undefined : this.#host.current();
-				if (next === undefined && this.#entries.has(commandId)) {
+				if (this.#entries.has(commandId)) {
 					return reject(new ReplicaCommandRuntimeError('REPLICA_COMMAND_ID_IN_USE', { commandId }));
 				}
 				if (loads || next !== undefined) {
