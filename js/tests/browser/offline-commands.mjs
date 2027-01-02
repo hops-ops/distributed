@@ -387,7 +387,7 @@ await withOrigin(async (world) => {
 					// left before it has the code of the command, which is on no disk then.
 					const gone =
 						state === 'unknown' &&
-						(client.givenUp.has(commandId) || (heard.length === 0 && !client.loaded.has(commandId)));
+						(client.givenUp.has(commandId) || !client.loaded.has(commandId));
 					// As without a store: whoever had issued it, the page is somebody else's or nobody's.
 					// So it is for one that waits for its code as the session is refused.
 					const ended =

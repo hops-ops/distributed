@@ -3202,9 +3202,12 @@ test('nor where nobody is named, for that may be another user', async () => {
 
 test('nor a third time, should two servers disagree', async () => {
 	const { world, page } = await elsewhere();
+	// Each command gets to the other one. That every query does is another matter: the page
+	// asks without a pause then, with commands or without.
 	let answers = 0;
-	world.silences = () => {
-		world.service.role = (answers += 1) % 2 === 0 ? 'member' : 'owner';
+	world.silences = (query) => {
+		if (query === 'Client_todo_rename') answers += 1;
+		world.service.role = answers % 2 === 0 ? 'owner' : 'member';
 		return false;
 	};
 	world.service.role = 'owner';

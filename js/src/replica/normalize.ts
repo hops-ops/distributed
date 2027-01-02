@@ -2,6 +2,7 @@ import type {
 	BaseCacheWriter,
 	CacheIndexMetadata,
 	CacheValue,
+	IndexWrite,
 	RecordKey,
 	Revision
 } from '../internal/cache-engine.js';
@@ -16,6 +17,8 @@ import {
 } from './identity/keys.js';
 import {
 	embeddedRecordKey,
+	isEmbeddedKey,
+	ownField,
 	runtimeRoot,
 	type RuntimeObjectBranch,
 	type RuntimeObjectSelection,
@@ -147,19 +150,16 @@ export function normalizeReplicaResult<
 			rootPartial,
 			hasErrors
 		);
-		if (
-			protocol.writeIndexes &&
-			writer.writeIndex({
-				key,
-				revision: snapshotRevision,
-				records: branch.keys,
-				complete: !rootPartial,
-				metadata
-			})
-		) {
-			wrote = true;
-		}
+		const write = {
+			key,
+			revision: snapshotRevision,
+			records: branch.keys,
+			complete: !rootPartial,
+			metadata
+		};
+		if (protocol.writeIndexes && writer.writeIndex(write)) wrote = true;
 		indexKeys.push(key);
+		if (writeOwnIndex(writer, artifact.id, root, write, protocol, indexKeys)) wrote = true;
 		partial ||= rootPartial;
 	}
 	return Object.freeze({
@@ -438,27 +438,53 @@ function normalizeObject(
 			branch.partial ||
 			hasErrors ||
 			!protocol.indexesComplete;
-		if (protocol.writeIndexes) {
-			writer.writeIndex({
-				key: branchIndexKey,
-				revision: snapshotRevision,
-				records: branch.keys,
-				complete: !branchPartial,
-				metadata: indexMetadata(
-					member,
-					argumentsValue,
-					branch,
-					branchPartial,
-					hasErrors,
-					key,
-					storedClock.revision
-				)
-			});
+		const write = {
+			key: branchIndexKey,
+			revision: snapshotRevision,
+			records: branch.keys,
+			complete: !branchPartial,
+			metadata: indexMetadata(
+				member,
+				argumentsValue,
+				branch,
+				branchPartial,
+				hasErrors,
+				key,
+				storedClock.revision
+			)
+		};
+		if (protocol.writeIndexes) writer.writeIndex(write);
+		// In a row without identity every index is the operation's own.
+		if (!isEmbeddedKey(key)) {
+			writeOwnIndex(writer, artifactId, member, write, protocol, indexKeys);
 		}
 		partial ||= branchPartial;
 	}
 
 	return { key, partial };
+}
+
+/**
+ * Write an index for this operation alone too, if rows of it have no identity, or would
+ * have none if there were any.
+ */
+function writeOwnIndex(
+	writer: BaseCacheWriter,
+	artifactId: string,
+	{ selection: { storage } }: RuntimeBranchSelection,
+	write: IndexWrite & { readonly metadata: CacheIndexMetadata },
+	protocol: ReplicaNormalizationProtocol,
+	indexKeys: string[]
+): boolean {
+	const anonymous =
+		write.records.length > 0
+			? write.records.some(isEmbeddedKey)
+			: storage.kind === 'embedded' || protocol.allowSnapshotOnlyRecords;
+	if (!protocol.writeIndexes || !anonymous) return false;
+	const metadata = { ...write.metadata, field: ownField(artifactId, write.metadata.field) };
+	const key = replicaIndexKey(metadata);
+	indexKeys.push(key);
+	return writer.writeIndex({ ...write, key, metadata });
 }
 
 function indexMetadata(
