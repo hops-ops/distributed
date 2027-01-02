@@ -31,7 +31,7 @@ test('WebGPU waits for Vesper before joining and retries a failed or damaged dow
 			await pending.promise;
 			await route.fulfill(broken);
 		});
-		await page.goto(h.url + '/mobpit/webgpu/?name=Kael&zone=pit.0.0', { waitUntil: 'domcontentloaded' });
+		await page.goto(h.url + '/mobpit/?world=grid&name=Kael&zone=pit.0.0', { waitUntil: 'domcontentloaded' });
 		await page.getByText('Loading your character…').waitFor();
 		assert.deepEqual(zones, []);
 		pending.resolve();
@@ -48,7 +48,7 @@ test('WebGPU waits for Vesper before joining and retries a failed or damaged dow
 		await retry.click();
 		await page.waitForFunction(() => window.mobpit?.pit.arrival.snapshot()?.status === 'playable');
 		await expectPlayers(page, 1, 0);
-		assert.equal(new URL(page.url()).pathname, '/mobpit/webgpu/');
+		assert.equal(new URL(page.url()).pathname, '/mobpit/');
 		assert.ok(zones.includes('/zones/pit.0.0'));
 		assert.equal(await retry.count(), 0);
 		assert.deepEqual(downloads, Array(3).fill('vesper-v3.zst'));
@@ -62,7 +62,7 @@ test('WebGPU waits for Vesper before joining and retries a failed or damaged dow
 test('habitat hair retains its pigment between lightning flashes', { timeout: 90_000 }, async t => {
 	const h = await startBrowserPit();
 	try {
-		const { page, errors } = await openPit(h, 'webgpu', 'Kael', 'pit.0.0', {
+		const { page, errors } = await openPit(h, 'Kael', 'pit.0.0', {
 			world: 'habitats', camera: 'close', hour: 16, weather: 'clear'
 		});
 		await expectPlayers(page, 1, 0);
@@ -113,7 +113,7 @@ test('habitat hair retains its pigment between lightning flashes', { timeout: 90
 test('black hair stays black with the sun behind the eye', { timeout: 120_000 }, async t => {
 	const h = await startBrowserPit();
 	try {
-		const { page, errors } = await openPit(h, 'webgpu', 'Kael', 'pit.0.0', {
+		const { page, errors } = await openPit(h, 'Kael', 'pit.0.0', {
 			world: 'habitats', camera: 'close', hour: 15.4, weather: 'clear', season: 'summer', wildlife: 0, quality: 'medium'
 		});
 		await page.waitForFunction(() => window.mobpit.pit.arrival.snapshot()?.status === 'playable');
@@ -210,13 +210,13 @@ test('WebGPU peers agree on player models, camera visibility and replicated acti
 	try {
 		const requests = [];
 		const tabs = await Promise.all([
-			openPit(h, 'webgpu', 'Kael', 'pit.0.0', { world: 'habitats', camera: 'close' }, page => {
+			openPit(h, 'Kael', 'pit.0.0', { world: 'habitats', camera: 'close' }, page => {
 				page.on('request', request => {
 					const path = new URL(request.url()).pathname;
 					if (path.startsWith('/mobpit-renderer/vesper/')) requests.push(path.split('/').pop());
 				});
 			}),
-			openPit(h, 'webgpu', 'Lyra', 'pit.0.0')
+			openPit(h, 'Lyra', 'pit.0.0')
 		]);
 		const [kael, lyra] = tabs;
 		await Promise.all(tabs.map(async ({ page }) => {

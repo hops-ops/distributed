@@ -1,7 +1,7 @@
 import { GraphqlHttpError } from '@hops-ops/distributed';
 import { distributed, publicGraphqlUrl } from '$lib/server/distributed';
 
-const signedOut = { session: null, accessToken: null, engineRole: null, gqlError: null, graphqlUrl: null };
+const signedOut = { session: null, accessToken: null, engineRole: null, gqlError: null, graphqlUrl: publicGraphqlUrl() };
 
 /**
  * Session + the SSR seed of every generated `@load` query on the route

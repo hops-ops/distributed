@@ -10,7 +10,7 @@ const drawn = () => Array.from(window.mobpit.renderer.faunaStats());
 test('a habitat room has animals on its ground, and the grid has none', { timeout: 240_000 }, async () => {
 	const h = await startBrowserPit();
 	try {
-		const { page, errors } = await openPit(h, 'webgpu', 'Ranger', 'pit.0.0', { world: 'habitats', weather: 'clear', hour: '13' });
+		const { page, errors } = await openPit(h, 'Ranger', 'pit.0.0', { world: 'habitats', weather: 'clear', hour: '13' });
 		await page.waitForFunction(() => window.mobpit.pit.arrival.snapshot()?.status === 'playable');
 		await page.waitForFunction(() => {
 			const [models, animals, shown, triangles] = window.mobpit.renderer.faunaStats();
@@ -27,7 +27,7 @@ test('a habitat room has animals on its ground, and the grid has none', { timeou
 		if (screenshotDir) await picture(page, { path: join(screenshotDir, 'wildlife.png') });
 		assert.deepEqual(errors, []);
 
-		const grid = await openPit(h, 'webgpu', 'Walker', 'pit.0.0', { world: 'grid' });
+		const grid = await openPit(h, 'Walker', 'pit.0.0', { world: 'grid' });
 		await grid.page.waitForFunction(() => window.mobpit.pit.arrival.snapshot()?.status === 'playable');
 		assert.equal(await grid.page.evaluate(() => window.mobpit.wildlife), undefined);
 		assert.deepEqual(await grid.page.evaluate(drawn), [0, 0, 0, 0]);
@@ -42,7 +42,7 @@ test('a habitat room has animals on its ground, and the grid has none', { timeou
 async function closeUp(species, near, far, shot) {
 	const h = await startBrowserPit();
 	try {
-		const { page, errors } = await openPit(h, 'webgpu', 'Ranger', 'pit.0.0', { world: 'habitats', weather: 'clear', hour: '13', wildlife: species });
+		const { page, errors } = await openPit(h, 'Ranger', 'pit.0.0', { world: 'habitats', weather: 'clear', hour: '13', wildlife: species });
 		await page.waitForFunction(() => window.mobpit.pit.arrival.snapshot()?.status === 'playable' && window.mobpit.wildlife.animals().length > 0);
 		assert.deepEqual(await page.evaluate(() => window.mobpit.wildlife.animals().map((animal) => animal.key)), [species, species]);
 		// The detailed level is for animals near the player. Stand the eye by one.

@@ -2,8 +2,13 @@ import { createMobpitPures } from '#mobpit';
 import { MAP_TILE_SIZE, chartRoom, rasterTopography } from './map-topography.ts';
 import type { MapWork, MapReply, StormWork, StormReply, FuelWork, FuelReply } from './map-tiles.ts';
 
-const pures = createMobpitPures();
-self.onmessage = ({ data: work }: MessageEvent<MapWork | StormWork | FuelWork>) => {
+let library: ReturnType<typeof createMobpitPures> | undefined;
+self.onmessage = ({ data: work }: MessageEvent<WebAssembly.Module | MapWork | StormWork | FuelWork>) => {
+	if (work instanceof WebAssembly.Module) {
+		library = createMobpitPures(work);
+		return;
+	}
+	const pures = library ??= createMobpitPures();
 	void pures.ready.then(() => {
 		if (work.kind === 'storm') {
 			self.postMessage({ ...work, chart: pures.stormChart(work.job) } satisfies StormReply);

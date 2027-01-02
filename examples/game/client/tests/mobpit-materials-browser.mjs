@@ -125,7 +125,7 @@ test('a streamed smithy updates its tagged masonry when finishes change and a co
 	const catalog = JSON.parse(await readFile(new URL('../public/mobpit-renderer/materials/manifest.json', import.meta.url)));
 	const harness = await startBrowserPit();
 	try {
-		const { page, errors } = await openPit(harness, 'webgpu', 'MaterialSurvey', 'pit.4.-17', {
+		const { page, errors } = await openPit(harness, 'MaterialSurvey', 'pit.4.-17', {
 			world: 'habitats', controls: '1', find: 'smithy', weather: 'clear', hour: '14', flashes: '0', fire: 'off'
 		});
 		await page.waitForFunction(() => {
@@ -215,7 +215,7 @@ async function groundShot(page) {
 test('one local image changes a region, recovers on remount and restores the previous materials', { timeout }, async () => {
 	const harness = await startBrowserPit();
 	try {
-		const { page, errors } = await openPit(harness, 'webgpu', 'RegionalArtist', 'pit.-18.10', {
+		const { page, errors } = await openPit(harness, 'RegionalArtist', 'pit.-18.10', {
 			world: 'habitats', controls: '1', weather: 'clear', hour: '14', season: 'summer'
 		});
 		await page.waitForFunction(() => window.mobpit.renderer.habitatRooms() > 0);

@@ -187,7 +187,7 @@ async function software(page) {
 test('the fitting room draws and saves while the world is waiting for its GPU queue', { timeout: 120_000 }, async () => {
 	const h = await startBrowserPit();
 	try {
-		const { page, errors } = await openPit(h, 'webgpu', 'Fitting', 'pit.0.0', {}, software);
+		const { page, errors } = await openPit(h, 'Fitting', 'pit.0.0', {}, software);
 		await page.waitForFunction(() => window.mobpit.pit.arrival.snapshot()?.status === 'playable');
 		// Hold each completion separately. Both canvases still submit their
 		// real GPU work, including on hardware adapters.
@@ -252,7 +252,7 @@ test('the fitting room draws and saves while the world is waiting for its GPU qu
 test('on a software adapter animals wear the players\' shader without translating it again', { timeout: 120_000 }, async () => {
 	const h = await startBrowserPit();
 	try {
-		const { page, errors } = await openPit(h, 'webgpu', 'Herder', 'pit.0.0', { world: 'habitats', wildlife: 'horse' }, software);
+		const { page, errors } = await openPit(h, 'Herder', 'pit.0.0', { world: 'habitats', wildlife: 'horse' }, software);
 		await page.waitForFunction(() => {
 			const [models, , drawn] = window.mobpit?.renderer?.faunaStats() ?? [];
 			return models > 0 && drawn > 0 && window.mobpit.pit.arrival.snapshot()?.status === 'playable';
@@ -271,7 +271,7 @@ test('a software adapter draws the creator first and starts terrain after saving
 		// Exercise software scheduling on real WebGPU canvases even in
 		// hardware browser runs. Delay only the portrait completion signal.
 		// Animals with a picture on their coat have a material of their own.
-		const { page, errors } = await openPit(h, 'webgpu', 'Creator', 'pit.0.0',
+		const { page, errors } = await openPit(h, 'Creator', 'pit.0.0',
 			{ creator: 1, world: 'habitats', wildlife: 0 }, software);
 		const panel = page.locator('dialog.vr');
 		await panel.locator('canvas[data-rendered]').waitFor();
@@ -336,7 +336,7 @@ test('a software adapter draws the skin of both figures with one program', { tim
 	try {
 		// A new player's name chooses the figure: here Kael, then Lyra.
 		for (const name of ['Kael', 'Creator']) {
-			const { page, errors } = await openPit(h, 'webgpu', name, 'pit.0.0',
+			const { page, errors } = await openPit(h, name, 'pit.0.0',
 				{ creator: 1, world: 'habitats' }, software);
 			const canvas = page.locator('dialog.vr canvas[data-rendered]');
 			await canvas.waitFor();
@@ -370,8 +370,8 @@ test('WebGPU fitting stays private, rejects locked equipment and replicates the 
 			}, { times: 1 });
 		};
 		const [{ page, errors }, peer] = await Promise.all([
-			openPit(h, 'webgpu', 'Kael', 'pit.0.0', { creator: 1, world: 'habitats', camera: 'close' }, slowJoin),
-			openPit(h, 'webgpu', 'Lyra', 'pit.0.0')
+			openPit(h, 'Kael', 'pit.0.0', { creator: 1, world: 'habitats', camera: 'close' }, slowJoin),
+			openPit(h, 'Lyra', 'pit.0.0')
 		]);
 		const panel = page.locator('dialog.vr');
 		const op = key => panel.locator('[data-op=' + key + ']');

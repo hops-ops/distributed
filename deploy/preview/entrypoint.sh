@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Starts a Mob Pit preview: what `examples/game/run.sh mobpit` starts, from
-# what the image already built. Three processes, one container:
+# Starts the Mob Pit guest preview from
+# the prebuilt image. Three processes share one container.
 #
 #   celld dev  :2570  the rooms and cells (one node, state in $MOBPIT_DATA_DIR)
 #   game-demos :2567  the services' gateway in dev mode; `/zones/{room}` goes

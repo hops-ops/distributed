@@ -1,8 +1,7 @@
 # Mob Pit WebGPU renderer
 
 Mob Pit uses [`distributed_game_three`](../../../distributed_game_three), the shared
-`three-rs-wasm` client renderer, to render the same multiplayer world as the
-Babylon.js page. The signed-in WebGPU route `/pit` opens Habitats. The standalone demos start on the grid.
+`three-rs-wasm` client renderer. The signed-in route is `/pit`.
 [Habitats](#habitats) adds the procedural landscape, climate, materials and
 living systems to that world.
 
@@ -93,18 +92,8 @@ The animals are [animaJS](fauna/README.md), MIT. The build puts its
 licence, third-party credits and motion references in `fauna/`. Keep them
 with the animals.
 
-Start the game services and client from `examples/game`.
-
-```sh
-./run.sh mobpit
-```
-
-- [World atlas](http://localhost:5173/)
-- [Interactive field guide](http://localhost:5173/guide/)
-- [Babylon grid](http://localhost:5173/mobpit/)
-- [WebGPU grid](http://localhost:5173/mobpit/webgpu/)
-- [Kestrel Sound airfield](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.428.-106)
-- [Habitats](http://localhost:5173/mobpit/webgpu/?world=habitats&weather=live)
+Follow [Run](../README.md#run) to play. Use the signed-in game for manual checks.
+The launcher builds this renderer before starting the app.
 
 ### Habitats lighting
 
@@ -116,27 +105,15 @@ The extra rays run at High or Ultra screen quality on unconstrained
 hardware. Auto can release those resources when the screen budget falls.
 Software adapters start with the filter off.
 
-Use the same camera and weather to compare [filtered rays](http://localhost:5173/mobpit/webgpu/?world=habitats&denoise=on),
-[raw rays](http://localhost:5173/mobpit/webgpu/?world=habitats&denoise=raw)
-and [original lighting](http://localhost:5173/mobpit/webgpu/?world=habitats&denoise=off).
-The explicit modes override automatic selection. A view recording preserves
-changes to this setting. To reproduce filtered live lighting on both sides of
-a replay benchmark, add `denoise=on` to both queries.
-
 Only visible surfaces contribute. Normals and camera motion come from
 scene depth. Upward-facing surfaces get a stronger reflection in wet
 weather. Moving objects have no independent velocity buffer, so some
 temporal smearing is possible. Camera cuts, room changes and resizes
-discard history. The grid, airfield and WebGL renderer are unchanged.
-
-With services already running, use `npm run dev` in `examples/game/client`.
-Set `WEBGPU=1` to include WebGPU, the atlas and the field guide in a production build.
-Build the renderer first, then run `WEBGPU=1 npm run build` in the client.
-The ordinary client build remains available on machines without WebGPU tools.
+discard history.
 
 ## Presentation
 
-Both grid views draw biome-tinted floors, wall openings, props, mobs, health
+Rooms draw biome-tinted floors, wall openings, props, mobs, health
 bars, lasers, impact marks, swings and ground-draped attack warnings. They
 support camera-relative movement, orbit and first person. The WebGPU server
 ghost shows visible differences between predicted and authoritative poses.
@@ -624,17 +601,17 @@ the chosen photograph. Opening the room starts the game session.
 Try these starts for different parts of the living world.
 
 - [Wildflower Meadow](http://localhost:5173/guide/#meadow) opens a close view of the grass beside a river. Walk east and turn the camera back toward your tracks.
-- [Meadow Ford](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.22.-16&weather=live&hour=8.4&season=summer&toward=north) leads north through the river arch. Wade or take a skiff.
-- [Reef Garden](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.-16.29&weather=clear&hour=15.8&find=deep) offers a dive among coral. Hold **X** to descend and tap **V** for first person.
-- [Squall Reach](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.-11.-12&weather=rain&sea=squall&hour=15.5&toward=north) starts over a deep shelf. Board with **F** and row through the rain.
-- [Open Channel](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.6.8&weather=clear&hour=14.8&sea=windsea&toward=north) crosses from shore into open water. Board with **F** and hold **W** to row from 6, 8 through 6, 9 to 6, 10.
-- [Storm Road](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.-3.1&weather=front&clouds=anvil&hour=14.2&find=storm) demonstrates a passing tornado in a local preview. Use Live weather or the atlas lookout for the actual world storm.
-- [Kitchen Garden](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.-12.18&weather=clear&hour=16.7&season=summer&roots=1&find=garden) faces the kitchen beds. Choose one of 31 seeds with **I**. Walk up to a ripe crop, press **F**, step onto the picked bed and use **I → Plant now** within 15 seconds. Leaving the plot alone lets the same crop regrow.
-- [Wild Orchard](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.-16.16&weather=live&hour=16.4&find=tree) has harvestable figs, dense layered crowns in summer and winter snow on the slope.
-- [Cinder Grove](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.-88.-94&weather=live&hour=17.6&season=summer&find=tree) has a meadow orchard. Press **V** to aim, **R** to light dry fuel and **F** within reach to douse a fire.
-- [Ember Foundry](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.4.-17&weather=fair&hour=16.98&find=smithy) takes steel through furnace, casting, forging and welding to launch a rocket. The **F** prompt follows the shared operation.
-- [Ice Crossing](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.-9.-16&weather=clear&hour=15.5&find=fall) has a seasonal frozen spring. Dash on thin ice to fracture it in live cold conditions.
-- [Molten Ravine](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.-6.0&weather=fair&hour=17.45&season=summer&find=vent) has flowing lava and ash in a lethal trench. Approach its rim and tilt the camera down.
+- Meadow Ford (`pit.22.-16`) leads north through the river arch. Wade or take a skiff.
+- Reef Garden (`pit.-16.29`) offers a dive among coral. Hold **X** to descend and tap **V** for first person.
+- Squall Reach (`pit.-11.-12`) starts over a deep shelf. Board with **F** and row through the rain.
+- Open Channel (`pit.6.8`) crosses from shore into open water. Board with **F** and hold **W** to row from 6, 8 through 6, 9 to 6, 10.
+- Storm Road (`pit.-3.1`) demonstrates a passing tornado in a local preview. Use Live weather or the atlas lookout for the actual world storm.
+- Kitchen Garden (`pit.-12.18`) faces the kitchen beds. Choose one of 31 seeds with **I**. Walk up to a ripe crop, press **F**, step onto the picked bed and use **I → Plant now** within 15 seconds. Leaving the plot alone lets the same crop regrow.
+- Wild Orchard (`pit.-16.16`) has harvestable figs, dense layered crowns in summer and winter snow on the slope.
+- Cinder Grove (`pit.-88.-94`) has a meadow orchard. Press **V** to aim, **R** to light dry fuel and **F** within reach to douse a fire.
+- Ember Foundry (`pit.4.-17`) takes steel through furnace, casting, forging and welding to launch a rocket. The **F** prompt follows the shared operation.
+- Ice Crossing (`pit.-9.-16`) has a seasonal frozen spring. Dash on thin ice to fracture it in live cold conditions.
+- Molten Ravine (`pit.-6.0`) has flowing lava and ash in a lethal trench. Approach its rim and tilt the camera down.
 
 Launch links choose the room and an initial heading (`toward`) or landmark
 (`find`). The same browser guest can revisit different rooms. Movement and
@@ -651,20 +628,20 @@ shader, then use the rule where the renderer builds or draws a room.
 
 | Area | What it shows | Where it is decided | Shader |
 |---|---|---|---|
-| [Northern lights](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.-4.-5&weather=clear&hour=23&season=winter) | Marched curtains of light, reflected in the water | `wonders::aurora` | `aurora.wgsl` |
-| [Glowing lagoon](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.-7.2&weather=clear&season=summer&hour=22.5) | Light where the water is disturbed | `wonders::plankton` | `water/surface.wgsl` |
-| [Fallen star](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.0.-10&weather=clear&season=summer&hour=18.6) | A black hole that bends the finished picture behind it | `wonders::fallen_star` | `star.wgsl` |
-| [Dunes](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.-4.11&weather=clear&season=summer&hour=17) | Wind ripples, and footprints that fill in | `wonders::sand` | `soil.wgsl`, `tracks.rs` |
-| [Crystal hollow](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.4.-4&weather=clear&season=summer&hour=20) | Facets seen inside the crystal | `wonders::crystal_hollow` | `glaze.wgsl` |
-| [Living stones](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.0.-7&weather=clear&season=summer&hour=17) | Reaction and diffusion, simulated on the GPU | `wonders::living_stone` | `growth.wgsl`, `masonry.wgsl` |
-| [Ink and neon worlds](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.-2.-1&weather=clear&season=summer&hour=11&toward=west) | A whole room redrawn after it is lit. Its gates show it from outside | `wonders::look` | `look/` |
-| [Mountain passes](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.-3.-13&weather=clear&season=summer&hour=10) | Granite, sandstone, slate and basalt without a texture | `upland.rs` | `stone.wgsl`, `vista*.wgsl` |
-| [Caverns](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.8.-1&weather=clear&season=summer&hour=11&toward=east) | Crystals that split light, a dripstone roof and a pool, in a room under the hill | `cavern.rs`, `cavity.rs` | `grotto/` |
-| [Old wood](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.4.0&weather=clear&season=summer&hour=9.5) | Leaves that let the sun through, shafts of light, fireflies | `wonders::wood` | `wood/` |
-| [Portal and temple](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.4.-1&weather=clear&season=summer&hour=10.5) | A window onto another map, with mirrored floors and folding walls | `portal.rs`, `temple.rs` | `temple/` |
-| [Mason's wall](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.1.-1&weather=clear&season=summer&hour=9.5) | Stones that come out one at a time, and a wall that falls when too few are left | `ruin.rs` | `ruin/` |
-| [Mason's cottage](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.2.-2&weather=clear&season=summer&hour=9.5) | A house of stone and oak that keeps the rain out, until its walls no longer carry the roof | `ruin.rs` | `ruin/` |
-| [Coppercross](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.20.-60&weather=clear&season=summer&hour=16.5&toward=north) | A destructible market city with walkable interiors, residents and seven ways to ride | [Street plan](../server/sim/src/mobpit/city.rs), [architecture](src/architecture/city.rs), [driving](../server/sim/src/mobpit/street.rs) | [city.wgsl](src/render/city.wgsl), [traffic.wgsl](src/render/traffic.wgsl) |
+| Northern lights (`pit.-4.-5`) | Marched curtains of light, reflected in the water | `wonders::aurora` | `aurora.wgsl` |
+| Glowing lagoon (`pit.-7.2`) | Light where the water is disturbed | `wonders::plankton` | `water/surface.wgsl` |
+| Fallen star (`pit.0.-10`) | A black hole that bends the finished picture behind it | `wonders::fallen_star` | `star.wgsl` |
+| Dunes (`pit.-4.11`) | Wind ripples, and footprints that fill in | `wonders::sand` | `soil.wgsl`, `tracks.rs` |
+| Crystal hollow (`pit.4.-4`) | Facets seen inside the crystal | `wonders::crystal_hollow` | `glaze.wgsl` |
+| Living stones (`pit.0.-7`) | Reaction and diffusion, simulated on the GPU | `wonders::living_stone` | `growth.wgsl`, `masonry.wgsl` |
+| Ink and neon worlds (`pit.-2.-1`) | A whole room redrawn after it is lit. Its gates show it from outside | `wonders::look` | `look/` |
+| Mountain passes (`pit.-3.-13`) | Granite, sandstone, slate and basalt without a texture | `upland.rs` | `stone.wgsl`, `vista*.wgsl` |
+| Caverns (`pit.8.-1`) | Crystals that split light, a dripstone roof and a pool, in a room under the hill | `cavern.rs`, `cavity.rs` | `grotto/` |
+| Old wood (`pit.4.0`) | Leaves that let the sun through, shafts of light, fireflies | `wonders::wood` | `wood/` |
+| Portal and temple (`pit.4.-1`) | A window onto another map, with mirrored floors and folding walls | `portal.rs`, `temple.rs` | `temple/` |
+| Mason's wall (`pit.1.-1`) | Stones that come out one at a time, and a wall that falls when too few are left | `ruin.rs` | `ruin/` |
+| Mason's cottage (`pit.2.-2`) | A house of stone and oak that keeps the rain out, until its walls no longer carry the roof | `ruin.rs` | `ruin/` |
+| Coppercross (`pit.20.-60`) | A destructible market city with walkable interiors, residents and seven ways to ride | [Street plan](../server/sim/src/mobpit/city.rs), [architecture](src/architecture/city.rs), [driving](../server/sim/src/mobpit/street.rs) | [city.wgsl](src/render/city.wgsl), [traffic.wgsl](src/render/traffic.wgsl) |
 
 A mountain, a cavern or the temple changes the ground itself. Movement,
 collision and the picture all read its height from `upland.rs`. A portal
@@ -893,7 +870,7 @@ measurements.
 
 ### Excavation
 
-Try two **Z** shots from the [riverbank](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.5.4&toward=west&hour=10.5&weather=clear&season=summer&grass=lush).
+Try two **Z** shots from the riverbank (`pit.5.4`).
 The first strips away paving and grass and exposes the soil. Blow through
 the bank to watch water advance. Deep inland cuts start to seep when
 the unlined bed drops below the water table at −7.5 m.
@@ -903,7 +880,7 @@ reach is about 5.3 m compared with 2.85 m for a regular charge. The room
 cuts one bowl, then settles the banks and checks which roofs still have
 support. Ice over bedrock can break even when the bed stays put.
 
-In [Old Wood](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.4.0&toward=west&season=summer&hour=15&weather=fair&grass=lush),
+In Old Wood (`pit.4.0`),
 holster your weapon and press **Shift + X**. Walk down the ramp, switch
 to first person with **V** and aim straight ahead. A second **Shift + X**
 extends the passage under the road. Look up and press **Z** to blow out
@@ -952,31 +929,12 @@ sealed depressions as dry and hatches walkable roofs. Tap a cut or roof
 to see both profiles through the selected voxel. The pin stays live even
 if another player changes only the ceiling.
 
-After a device loss the Babylon client reads the room's current cuts
-before replaying pending movement. Its [ground mesh](../client/src/mobpit/fallback-earth.ts)
-uses the same floor, roof intervals and drainage survey. Intact roofs
-keep their original topsoil and roads. When paving or vegetation loses
-support, Babylon removes those triangles from the draw list and keeps
-the original vertices on the GPU. A dry cut away from the shoreline
-also reuses the water mesh. The camera fits inside the passage for
-each draw and releases the original orbit on exit. Swings and slam
-warnings use the attacker's floor and stop at cover. Both clients send
-quiet inputs until the first playable frame on arrival or reconnect.
-The habitat setting **Explore quietly until I attack** survives a renderer
-switch. Walking through a doorway keeps live controls. Babylon uses the
-fixed basin level without seasonal ice or moving water.
-
 With the demo built, run
 `cd client && node --test tests/mobpit-earth-browser.mjs` from the game
 directory to check two WebGPU players, a late join, roof collapse and a
 doorway round trip. A cut inside a room stays there. A cut through a
 doorway must have the same depths and water on both sides. Set
 `MOBPIT_WEBGPU_SWIFTSHADER=1` for the software WebGPU run.
-Run `cd client && node --test tests/mobpit-fallback-earth-browser.mjs`
-to destroy a real WebGPU device after digging and continue the tunnel
-in Babylon. The other cases check paving and plant removal, open a
-crater across two doorway markers, break a roof and flood the exposed bed.
-
 The [shader gallery](http://localhost:5173/shaders/) shows eleven effects on
 their own, with one WGSL file for each and no game around them.
 
@@ -1006,7 +964,7 @@ The **B** panel offers three tabs.
 - **Sky & sea** shows the live forecast and offers solar time, clock rate,
   season, weather, authored cloud formations, wave presets and shoreline controls.
   Select a formation, then **Shape clouds** to edit bearing, spacing, density,
-  height and high wisps. Copy the URL to share your [sky settings](ports/weather.md#shape-clouds).
+  height and high wisps. See [sky settings](ports/weather.md#shape-clouds).
 - **Land** offers [grass fields](#grass-fields), planting, masonry, hearth profile and palette, root cutaway,
   [local image sampling for the landscape](ports/caldera.md#landscape-materials-from-an-image),
   an [editable facade and GLB export](ports/architecture.md#export-a-reference-building).
@@ -1015,8 +973,7 @@ The **B** panel offers three tabs.
   and opt-in stereo audio and volume. Fire, tornadoes and other hazards still
   affect an exploring player.
 
-Choose **Use live weather** in the atlas or sky panel to follow the shared
-world clock. Solar, weather, season, wave and
+Each visit starts with live weather. Solar, weather, season, wave and
 other presentation overrides change the current view. Water levels, ice
 support, current, damage, fire spread, harvests, workshops and ownership follow
 the authority. The live tornado warning appears near a damaging vortex even
@@ -1026,8 +983,8 @@ and [sound](ports/sound.md).
 
 ### Grass fields
 
-On WebGPU, enter [Wildflower Meadow](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.2.-7&weather=clear&hour=16.4&season=summer&toward=east&camera=close&grass=lush)
-or [walk the hillside](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.-22.15&weather=clear&hour=16.3&season=summer&toward=north&camera=close&grassWind=1.4).
+On WebGPU, enter Wildflower Meadow (`pit.2.-7`)
+or walk the hillside (`pit.-22.15`).
 Every Habitats room uses the same [terrain survey](src/habitat/grass.rs).
 It leaves room for paths, foundations and crops. Wind, snow, changing water
 levels, scorch and the season affect the standing grass.
@@ -1039,7 +996,7 @@ The GPU drops stems outside the view or excluded by the terrain, density
 and weather before drawing. The game never waits for those counts.
 The ground is drawn without textures from files.
 
-Compare the rise in [Cinder Grove](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.-88.-94&weather=clear&hour=16.4&season=summer&camera=close&grass=lush)
+Compare the rise in Cinder Grove (`pit.-88.-94`)
 with the margins of the water. Exposed leaves bleach from the tips. Cured
 stems turn to straw, lean into neighbouring tufts and darken in rain.
 Sheltered growth stays greener. Pull the camera back to see the same
@@ -1052,7 +1009,7 @@ previews leave the shared fuel and burn history alone.
 
 ![Wildflower Meadow in spring and autumn, with the same slope in summer, autumn rain, winter and snow](ports/grass-seasons.webp)
 
-To compare the same hillside, open [Wildflower Meadow at 15:24](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.2.-7&weather=clear&hour=15.4&season=autumn&toward=east&camera=close&grass=lush).
+To compare the same hillside, open Wildflower Meadow at 15:24 (`pit.2.-7`).
 Keep the camera still and change **Season** and **Weather** under **B → Sky & sea**.
 Look for the straw around the pink flowers and the green growth near water.
 
@@ -1060,10 +1017,7 @@ Look for the straw around the pink flowers and the green growth near water.
 contact. **Local mix** grows meadow rye among clumps of fine fescue and
 broad, arching woodland oats. Dry, shaded and open ground favour different
 plants. Override the mix in **Variety** to compare their silhouettes.
-The URL records `grass=off|low|normal|lush`, `grassForm=local|rye|fescue|oat`,
-`grassHeight=0.5…1.6`, `grassWind=0…2` and `grassTouch=0|1`.
-Use `camera=close` for a low starting
-orbit. Reduced motion stops gusts and drifting husks. Brush marks are local
+Reduced motion stops gusts and drifting husks. Brush marks are local
 to the viewer. A winding-up enemy clears the sightline to its damage ring
 even when contact is disabled. Grass never changes movement or the hit area.
 
@@ -1084,7 +1038,7 @@ row, and the separate head mesh stops drawing at zero scale. The GPU supplies
 the instance counts for all five indexed indirect draws without a CPU wait.
 Off skips dispatch and drawing, keeping about 19.7 MiB of GPU buffers
 allocated for switching density without reloading.
-The grid and WebGL 2 paths retain their existing ground cover.
+
 
 The [Grassworks demo](https://grassworks.techredux.co/) provided visual
 direction. The [field model](../../../distributed_game_world/src/grass.rs),
@@ -1160,24 +1114,12 @@ coverage and detailed implementation limits.
 See [port evaluation](ports/evaluation.md) for integration coverage, performance
 measurements and remaining limits. GPU-accelerated waves, volumetric clouds,
 lightning, full water optics, volcanic and workshop effects and the procedural
-audio guest use the WebGPU Habitats presentation. Babylon Habitats uses native
-scene meshes, CPU water and a sampled sky with simpler shaders. Both renderers
-share the movement and room authority. With the optional renderer module
-missing, the Babylon grid remains playable.
+audio guest use the WebGPU Habitats presentation.
 
 ## Storage, remount and recovery
 
-The browser stores its guest identity, chosen name and wake preference in
-local storage when available. World presentation controls update the URL.
-Local image authoring works on the device and can survive a renderer remount
-within the same page. Audio is opt-in for each document.
-
-The Babylon [room worker](../client/src/mobpit/room-worker.ts) persists only the pure
-terrain height grid. Its versioned IndexedDB database uses 128 slots and a
-64 KiB entry limit, keyed by seed, signed coordinates and a hash of the Wasm
-content. Layouts and live entities are regenerated or supplied by the network.
-Blocked workers or unavailable storage fall back to pure generation on the
-main thread. Atlas/map previews do not create live room subscriptions.
+The account keeps its character and progress. World controls apply to
+the current session. Audio is opt-in for each document.
 
 An authority stores its room snapshot, including combat, crops, ice, workshop
 and per-metre wildfire state. Live rooms exchange brief ground contact and
@@ -1186,8 +1128,7 @@ without starting cold-room tick chains. Cached renderer observations age when
 a room leaves observation. The next authority snapshot reconciles them.
 See [seams](ports/seams.md).
 
-WebGPU initialization, frame or device failure closes the current session and
-navigates to the same room and presentation on Babylon using the stored guest.
+A WebGPU failure stops the session and asks the player to reload.
 Normal navigation disposes the scene, GPU resources and listeners. Renderer
 remount preserves controls and starts a fresh presentation for the same live
 player. A browser with a blocked shared WebGPU swapchain may fail before the
@@ -1253,7 +1194,7 @@ CELLD_BIN="$(../../../scripts/celld.sh check)" \
 ```
 
 The suite checks 37 atlas starts, exploration without admission, landmarks,
-storms, controls, opt-in sound and a flooded WebGL 2 crossing. It compares
+storms, controls, opt-in sound and water crossings. It compares
 the moving server ghost with the authoritative replica across twelve
 doorways, delaying one Welcome by 500 ms to catch accumulated input lag.
 Tests also cover persistent storage, renderer recovery, device loss,
@@ -1262,9 +1203,7 @@ verify shared damage. The traffic tests drive all seven rides and follow
 a car between players across a live block boundary.
 
 With the same environment, run `npm run test:streaming` for WebGPU arrivals
-and repeated handoffs. Run `npm run test:fallback` for worker caching,
-unavailable workers and renderer recovery. Use `npm run test:webgpu-parity`
-for the grid comparison and the [Three scene example](../three_scene/).
+and repeated handoffs.
 
 To measure the WebGPU client with the same environment, run `npm run perf:webgpu`
 in the client directory. Select routes with `npm run perf:webgpu -- grid crowd meadow sea storm`.

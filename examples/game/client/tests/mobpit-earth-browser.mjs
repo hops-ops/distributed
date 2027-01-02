@@ -69,7 +69,7 @@ async function join(h, name, { late, compact } = {}) {
 	// On SwiftShader a running world can starve a second context's shader
 	// validation. Keep both players rendering on independent software GPUs.
 	const player = late && software ? await h.newBrowser() : h;
-	const tab = await openPit(player, 'webgpu', name, road,
+	const tab = await openPit(player, name, road,
 		{ world: 'habitats', season: 'summer', weather: 'fair', hour: '15', grass: 'lush' },
 		async p => {
 			p.setDefaultTimeout(software ? 90_000 : 60_000);

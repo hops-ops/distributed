@@ -12,7 +12,7 @@ assert.ok(Number.isSafeInteger(trips) && trips > 0, 'MOBPIT_CHANNEL_TRIPS must b
 test('a skiff can row repeated round trips through the open channel', { timeout: 100_000 * trips }, async () => {
 	const h = await startBrowserPit();
 	try {
-		const { page, errors } = await openPit(h, 'webgpu', 'Channel', 'pit.6.8', {
+		const { page, errors } = await openPit(h, 'Channel', 'pit.6.8', {
 			world: 'habitats', weather: 'clear', hour: '15.39',
 			toward: 'north', sea: 'windsea', clouds: 'cloudStreets'
 		}, p => p.setViewportSize({ width: 1440, height: 810 }));

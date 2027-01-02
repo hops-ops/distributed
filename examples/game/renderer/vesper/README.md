@@ -674,12 +674,8 @@ small: the twelve before them, which had none, took more of both.
 
 ## Character creator
 
-Open `/mobpit/webgpu/?world=habitats&camera=close&creator=1` through the
-game server or sign in to a WebGPU-enabled SvelteKit build. A new account
-opens the creator automatically. Named standalone demo links such as
-`?name=Kael` start in play unless `creator=1` is set. The guest ticket in
-browser storage identifies a standalone player. Use separate browser
-profiles or distinct `?player=` labels to test different guest identities.
+Sign in at `/pit`. A new account opens the creator automatically.
+Use separate browser profiles to check multiple players.
 
 Press **U** to reopen the creator. Drag to rotate or use the arrow keys
 on the canvas. **Appearance** offers two frames, five starting builds and

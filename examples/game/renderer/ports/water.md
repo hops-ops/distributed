@@ -11,11 +11,11 @@ In WebGPU Habitats, open **World** to select Harbor, Windsea or Squall and tune 
 
 ## Runtime architecture
 
-`distributed_game_world::water` is renderer-independent Rust. The Mob Pit adapter is `src/hydrology.rs` and `src/render/water.rs`. The server and prediction share `water::Basin` and `Inlet` through the room drainage survey. A physical, walkable channel is carved into the authoritative terrain, with a low water datum at −0.48 m, a continuous regional water field from rain and meltwater, and a surveyed reef floor extending to −3.6 m. Supports, ramps, platforms and trench lips preserve their clearance. Inlets meet across room cuts. The WebGPU habitat renderer clips that same surveyed triangle grid against the high-water envelope, including the extra 12 cm allowance for swash and the maximum routed rise. The resident water tiles form one connected draw so reflections and refraction read a single pre-water color/depth capture. The Babylon WebGL 2 fallback clips the same visible triangles at the nominal low-water datum and uses simplified water shading.
+`distributed_game_world::water` is renderer-independent Rust. The Mob Pit adapter is `src/hydrology.rs` and `src/render/water.rs`. The server and prediction share `water::Basin` and `Inlet` through the room drainage survey. A physical, walkable channel is carved into the authoritative terrain, with a low water datum at −0.48 m, a continuous regional water field from rain and meltwater, and a surveyed reef floor extending to −3.6 m. Supports, ramps, platforms and trench lips preserve their clearance. Inlets meet across room cuts. The WebGPU habitat renderer clips that same surveyed triangle grid against the high-water envelope, including the extra 12 cm allowance for swash and the maximum routed rise. The resident water tiles form one connected draw so reflections and refraction read a single pre-water color/depth capture.
 
 The streamed WebGPU sheet sends five floats per vertex. They encode horizontal position, signed depth, sea exposure and flow. The vertex shader reconstructs the phase from the bounded batch origin, so the wave field stays fixed when the player crosses a room boundary. The shared draw uses the continuous room-corner water field, with matching boundary samples on adjacent rooms.
 
-The WebGPU grid and Babylon WebGL 2 views use a lighter shader. Both maintain up to twelve ripple packets for the local player. Contacts use room coordinates on the same periodic lattice as the surface, so a step stays anchored when the player crosses a boundary or the view rebases. Reduced motion clears the wake. In the WebGPU habitat view, the local footfall also drives optional [stereo water foley](sound.md). Dry steps and idle frames produce no water contact.
+The WebGPU grid fixture uses a lighter shader and maintains up to twelve ripple packets for the local player. Contacts use room coordinates on the same periodic lattice as the surface, so a step stays anchored when the player crosses a boundary or the view rebases. Reduced motion clears the wake. In the WebGPU habitat view, the local footfall also drives optional [stereo water foley](sound.md). Dry steps and idle frames produce no water contact.
 
 ### Ocean
 
@@ -25,11 +25,7 @@ Eight fields share four complex inverse transforms. The transforms derive height
 
 WebGPU evolves the same coefficient stream in `render/water/fft_rows.wgsl` and `fft_columns.wgsl`. Radix-2 butterflies use workgroup shared memory and then assemble displacement and slope fields. `fft_foam.wgsl` advects the previous history into a ping-pong reservoir. Three compute dispatches advance the wave and foam histories without GPU readback. The CPU FFT provides a fallback if the device rejects the compute pipeline. The renderer deforms its clipped water mesh from the lower cascades and uses all four cascades for shading.
 
-The WebGL 2 habitat client can also consume the native CPU spectrum.
-It interpolates two 34×136 RGBA8 frames, each with wrapped borders on
-four 32² bands. Together these textures use 36,992 bytes. The CPU update
-rate drops from 20 to 10 Hz after three consecutive updates over 2.5 ms.
-The grid view and clients without the native module keep simple waves. The Babylon fallback's ripple and survey depths use its nominal displayed level. Automatic swimming and ice support still come from the shared movement simulation, while the interactive skiff, dive controls, surface fractures, waterfall animations, surf and submerged optics described below are features of WebGPU Habitats.
+Automatic swimming and ice support still come from the shared movement simulation, while the interactive skiff, dive controls, surface fractures, waterfall animations, surf and submerged optics described below are features of WebGPU Habitats.
 
 ### Routed rain and meltwater
 
@@ -103,7 +99,7 @@ marine, an eligible edge opens across its width. Entrances, bosses and
 trench-end restrictions continue to apply. At isolated corners a weathered
 rock stack makes the remaining 1.6 m collision height visible.
 
-Row north from [Open Channel](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.6.8&weather=clear&hour=14.8&sea=windsea&toward=north)
+Row north from Open Channel (`pit.6.8`)
 into 6, 9 and 6, 10. A test also parks a player eight metres off centre in
 the handoff apron and rejoins after the host has hibernated.
 
@@ -203,12 +199,10 @@ The shared spring collision survey reserves its rock lip and side crags alongsid
 The [shared terrain and transition rules](../README.md#water-crossings-and-surface-interaction)
 apply across the generated lattice. A wet approach on each bank cuts a
 single channel through the gateway. The two authorities share the surveyed
-bed in the passage. Both pages draw that bed and advance the avatar's
+bed in the passage. The client draws that bed and advances the avatar's
 in-flight step during the transfer. The retained WebGPU sheet keeps its
-phase, shore history and local walker identity. The WebGL 2 walker measures
-travel in adjacent room coordinates, so wrapping local position at a gate
-preserves its contact history. Both maps read the same floor triangles and
-the WebGPU map displays the live routed stage and ice support. Waves can
+phase, shore history and local walker identity.
+The map displays the live routed stage and ice support. Waves can
 change the visible shoreline around the still waterline.
 
 ## Catalog coverage
@@ -240,6 +234,6 @@ cargo test -p distributed_game_world --lib water::
 cargo test --manifest-path examples/game/renderer/Cargo.toml --lib hydrology
 ```
 
-The simulation tests alternate player inputs across three active authorities and compare each result with the single-player prediction cache. They also cover jumping from below the water table, dashing uphill, a blocked ledge, thin obstacles, skiff and dive support through a deep gateway, and ice fractures carried through overlapping and sleeping authorities. Skiff tests also exercise keel and raised support, bank-parallel steering, jamb and neighbouring-solid clearance, and launch rejection at shallow shoals. Renderer tests cover distant signed-coordinate seams, contiguous sea occurrence, flooded room samples, clipped bank extensions, trench exclusion, rebased depth and phase, seasonal spring sites, continuous ice outlines, wet-shore clipping and clear fracture lanes. The browser tests `mobpit-habitats-browser.mjs`, `mobpit-fallback-water-browser.mjs` and `mobpit-habitat-controls-browser.mjs` exercise waterway authority handoffs, survey profiles, forecast and wave controls. `mobpit-living-browser.mjs` exercises skiff travel, dives, surfacing, a flooded room transfer, and skating followed by a dash fracture. Its delayed-admission skiff fixture samples the rider, hull and oar pose on both sides of the transfer, verifies pull/return blade contact and bow displacement, checks a dry hull interior, and observes uninterrupted wake history. The GPU wave state is bounded by four 32² cascades. The shore atlas retains up to 49 room histories with 40×40 cells per room. Resident shore updates target 10 Hz with a deterministic per-room phase. The invariant ice survey is cached at registration and its seasonal cover refreshes independently every four seconds. Changed cracks and level headers are uploaded immediately. Floating ice geometry has its own staggered one-second sampling cadence and updates on changed fractures, seasonal phase, water height or fragment motion. Wave transforms target up to 30 Hz. The render batch and detail follow streamed room visibility.
+The simulation tests alternate player inputs across three active authorities and compare each result with the single-player prediction cache. They also cover jumping from below the water table, dashing uphill, a blocked ledge, thin obstacles, skiff and dive support through a deep gateway, and ice fractures carried through overlapping and sleeping authorities. Skiff tests also exercise keel and raised support, bank-parallel steering, jamb and neighbouring-solid clearance, and launch rejection at shallow shoals. Renderer tests cover distant signed-coordinate seams, contiguous sea occurrence, flooded room samples, clipped bank extensions, trench exclusion, rebased depth and phase, seasonal spring sites, continuous ice outlines, wet-shore clipping and clear fracture lanes. The browser tests `mobpit-habitats-browser.mjs`, `mobpit-habitat-controls-browser.mjs` exercise waterway authority handoffs, survey profiles, forecast and wave controls. `mobpit-living-browser.mjs` exercises skiff travel, dives, surfacing, a flooded room transfer, and skating followed by a dash fracture. Its delayed-admission skiff fixture samples the rider, hull and oar pose on both sides of the transfer, verifies pull/return blade contact and bow displacement, checks a dry hull interior, and observes uninterrupted wake history. The GPU wave state is bounded by four 32² cascades. The shore atlas retains up to 49 room histories with 40×40 cells per room. Resident shore updates target 10 Hz with a deterministic per-room phase. The invariant ice survey is cached at registration and its seasonal cover refreshes independently every four seconds. Changed cracks and level headers are uploaded immediately. Floating ice geometry has its own staggered one-second sampling cadence and updates on changed fractures, seasonal phase, water height or fragment motion. Wave transforms target up to 30 Hz. The render batch and detail follow streamed room visibility.
 
-The [passage survey](../../client/src/mobpit/map-passage.ts) traces the same half-metre triangles through each opening and across its banks. Both clients distinguish a submerged route from mixed ground, a dry route and a missing section of bed. The live WebGPU chart also labels supported ice. A map measurement uses the still-water level and surveyed bed, including on a route with a raised deck. In the nominal-datum Babylon fixture the default meadow's eastern opening is 56 cm deep at the boundary and reaches 71 cm along the route, with dry shoulders on either side.
+The [passage survey](../../client/src/mobpit/map-passage.ts) traces the same half-metre triangles through each opening and across its banks. The client distinguishes a submerged route from mixed ground, a dry route and a missing section of bed. The live WebGPU chart also labels supported ice. A map measurement uses the still-water level and surveyed bed, including on a route with a raised deck.

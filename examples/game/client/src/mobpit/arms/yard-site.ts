@@ -9,24 +9,31 @@ export const trainingZone = (p: URLSearchParams) =>
 export const destination = (zone?: string): Destination =>
 	zone === YARD_ZONE ? 'yard' : zone === RANGE_ZONE ? 'range' : 'field';
 
-// Keep the selected world, named guest and accessibility options when returning.
 export function travelUrl(href: string, place: Destination) {
 	const url = new URL(href);
-	const p = url.searchParams;
-	p.delete('yard');
-	p.delete('range');
-	p.delete('warden');
-	p.delete('creator');
-	if (place !== 'field') p.set(place, '1');
-	// A pinned entry zone becomes stale after walking through a doorway.
-	p.delete('zone');
-	p.delete('city');
-	p.set('fps', '1');
+	url.search = '';
+	if (place !== 'field') url.searchParams.set(place, '1');
 	return url;
 }
 
+// A trip back from practice keeps the weapon drawn for that transition only.
+const RETURN_KEY = 'mobpit.returnFromPractice';
+export function returningFromPractice() {
+	try {
+		const returning = sessionStorage.getItem(RETURN_KEY) === location.href;
+		sessionStorage.removeItem(RETURN_KEY);
+		return returning;
+	} catch {
+		return false;
+	}
+}
+
 export function visit(place: Destination) {
-	location.assign(travelUrl(location.href, place));
+	const url = travelUrl(location.href, place);
+	if (place === 'field') {
+		try { sessionStorage.setItem(RETURN_KEY, url.href); } catch { /* Storage disabled. */ }
+	}
+	location.assign(url);
 }
 
 // Cover points in the original design's metre grid. Mirror them across

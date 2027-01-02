@@ -56,13 +56,12 @@ export function createMobPitPanels(options: {
 	pitApi: MobPitApi;
 	hud: Hud;
 	pinContent: boolean;
-	params: URLSearchParams;
 	debug: () => boolean;
 	compact?: () => boolean;
 	heading?: (name: string, x: number, y: number) => void;
 	popup: (key: string, zone: string, x: number, y: number, text: string, className: string, ttlMs: number) => void;
 }) {
-	const { pit, api, pitApi, hud, pinContent, params, debug, popup } = options;
+	const { pit, api, pitApi, hud, pinContent, debug, popup } = options;
 	const { client } = pit;
 	// ---- side panels: XP bar, durable facts graph, mini leaderboard ----
 	const xpPanel = div('pit-xp', document.body);
@@ -104,7 +103,7 @@ export function createMobPitPanels(options: {
 		blessing: 'You heal five times faster'
 	};
 	deathBanner.style.display = 'none';
-	// ---- live content: freeze overlay, old-client banner, admin panel ----
+	// ---- live content: freeze overlay, old-client banner ----
 	const freezeOverlay = div('pit-freeze', document.body);
 	freezeOverlay.style.display = 'none';
 	const staleBanner = div('pit-stale', document.body);
@@ -114,36 +113,6 @@ export function createMobPitPanels(options: {
 		const pack = CONTENT_PACKS.find((p) => p.version === message.version);
 		toast(`World updated to ${pack?.name ?? message.version}${message.notes === '' ? '' : ` — ${message.notes}`}`, true);
 	});
-	const adminParam = host ? null : params.get('admin');
-	const adminSecret = (() => {
-		try {
-			if (adminParam !== null) localStorage.setItem('game-demos.mobpit.admin', adminParam);
-			return adminParam ?? localStorage.getItem('game-demos.mobpit.admin') ?? undefined;
-		} catch {
-			return adminParam ?? undefined;
-		}
-	})();
-	if (!host && adminSecret !== undefined && adminSecret !== '') {
-		const panel = div('pit-admin', document.body);
-		panel.innerHTML = `<h2>World admin <small>(dev, admin secret)</small></h2>
-			<input data-k="notes" placeholder="change notes (default: the pack's)" />
-			<label><input type="checkbox" data-k="hard" /> hard (reload old clients now)</label>
-			<div data-k="packs"></div><div class="pit-note" data-k="result"></div>`;
-		const q = (k: string) => panel.querySelector(`[data-k="${k}"]`) as HTMLInputElement;
-		for (const pack of CONTENT_PACKS) {
-			const button = document.createElement('button');
-			button.textContent = `Roll out ${pack.name}`;
-			button.addEventListener('click', () => {
-				q('result').textContent = 'rolling out…';
-				pitApi
-					.rollout(adminSecret, { version: pack.version, notes: q('notes').value.trim() || undefined, hard: q('hard').checked })
-					.then(() => (q('result').textContent = `rolling out ${pack.name}: every room freezes, then resumes on it`))
-					.catch((error: unknown) => (q('result').textContent = String(error)));
-			});
-			q('packs').append(button);
-		}
-	}
-
 	// ---- rooms: minimap from the zone status read model, toasts, debug ----
 	const roomsPanel = div('pit-rooms', document.body);
 	roomsPanel.innerHTML = `<h2>Rooms <small data-k="here"></small> <small class="chart-hint">M · map</small></h2>

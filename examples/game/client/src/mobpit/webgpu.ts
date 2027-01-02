@@ -1,9 +1,9 @@
 /**
- * Mob Pit on WebGPU (`three-rs-wasm`), beside the Babylon page.
+ * Mob Pit on WebGPU (`three-rs-wasm`).
  *
  * Networking stays in `client.ts`: zone watches, doorway handoffs and
  * `handoffFrame`. Prediction calls `pit_step` inside the renderer wasm
- * (`pitStepFields`) instead of the generated scratch-buffer module.
+ * (`pitStepFrame`).
  * Room meshes are built in that same wasm from `pit_room` / `terrain`.
  * Proximity wake and the bow path still use the generated pure module.
  *
@@ -15,7 +15,7 @@
 import { GameplayTelemetry, performanceText } from './telemetry.ts';
 import { DrivePacing, RideTimings } from './frame-pacing.ts';
 import { mountWithGpuTiming } from '@hops-ops/distributed/game';
-import { applyStyle, denoiseOverride, initialTier, liveDenoising, liveRenderStyle, liveSampling, qualityLevels, QualitySamples } from './render-quality.ts';
+import { applyStyle, denoiseOverride, initialTier, liveDenoising, renderStyle, liveSampling, qualityLevels, QualitySamples } from './render-quality.ts';
 import { inspectRenderer, type InstrumentedView } from './render-inspector.ts';
 import { viewSoil } from './render-recording.ts';
 import './render-inspector.css';
@@ -76,6 +76,7 @@ import { burstHold, type Particle } from './arms/feedback.ts';
 import { fieldArms } from './arms/field-arms.ts';
 import { weaponState } from './arms/command.ts';
 import { HabitatSound } from './habitat-sound.ts';
+import { launchParameters, sceneLinks } from './launch.ts';
 import { host, pitSession } from './host.ts';
 import { complete, translateAside } from './pipelines.ts';
 import { rendererScript, rendererWasm, type RendererBindings } from './renderer-assets.ts';
@@ -83,7 +84,7 @@ import { Hud } from '../shared/hud.ts';
 import { Trauma, easeOutCubic } from '../shared/feel.ts';
 import { createMobPitPanels, div } from './panels.ts';
 import { arrivalBearing, BIOME_LIGHT, needsActor, roomSkyAt } from './presentation.ts';
-import { carrySky, weatherPhases } from './sky-settings.ts';
+import { weatherPhases } from './sky-settings.ts';
 import { wildlife, type FaunaView } from './wildlife.ts';
 import { activeGamepad, cameraRelative, InputSampler, PAD, rightStick, toAxis } from '../shared/input.ts';
 import {
@@ -106,10 +107,10 @@ const STICK_PITCH = 1.6;
 const CLICK_SLOP_PX = 5;
 
 type PitView = HabitatRenderer & PiecesView & EarthView & FaunaView & InstrumentedView & {
-	setGeometryBudget?(tier: number): void;
-	setLightBudget?(count: number): void;
-	setLightMode?(mode: number): void;
-	streetStep?(state: Float64Array, input: Float64Array, seed: number, x: number, y: number, previous: number): Float64Array;
+	setGeometryBudget(tier: number): void;
+	setLightBudget(count: number): void;
+	setLightMode(mode: number): void;
+	streetStep(state: Float64Array, input: Float64Array, seed: number, x: number, y: number, previous: number): Float64Array;
 	setRange(tick: number, fallen: number): void;
 	setFirearm(json: string): void;
 	firearmStats(): Uint32Array;
@@ -130,7 +131,7 @@ type PitView = HabitatRenderer & PiecesView & EarthView & FaunaView & Instrument
 	struck(): number;
 	burn(rx: number, ry: number, x: number, y: number, z: number, nx: number, ny: number, nz: number): void;
 	project(x: number, up: number, y: number): Float64Array;
-	visible?(x: number, up: number, y: number, radius: number): boolean;
+	visible(x: number, up: number, y: number, radius: number): boolean;
 	effects(json: string): void;
 	setFocus(seed: number, x: number, y: number): void;
 	setFramePixels(pixels: number): void;
@@ -140,16 +141,16 @@ type PitView = HabitatRenderer & PiecesView & EarthView & FaunaView & Instrument
 	setMotionDebug(enabled: boolean): void;
 	spareShaders(): void;
 	prepareMore(): void;
-	setCompanionBuilder?(build: ReturnType<typeof companionBuilder>): void;
-	setHairGrower?(grow: ReturnType<typeof hairGrower>): void;
-	prepareCompanion?(kind: number): void;
-	stageTerrain?(seed: number, x: number, y: number, heights: Float32Array): boolean;
-	primePrediction?(seed: number, x: number, y: number): boolean;
+	setCompanionBuilder(build: ReturnType<typeof companionBuilder>): void;
+	setHairGrower(grow: ReturnType<typeof hairGrower>): void;
+	prepareCompanion(kind: number): void;
+	stageTerrain(seed: number, x: number, y: number, heights: Float32Array): boolean;
+	primePrediction(seed: number, x: number, y: number): boolean;
 	setFollow(x: number, up: number, y: number, dtMs: number): void;
 	lodCounts(): Uint32Array;
 	habitatRooms(): number;
 	foregroundStats(): Uint32Array;
-	grassStats?(): Uint32Array;
+	grassStats(): Uint32Array;
 	landscapeStats(): Float32Array;
 	skiffStats(): Float64Array;
 	streetRide(): string | undefined;
@@ -181,11 +182,10 @@ type PitView = HabitatRenderer & PiecesView & EarthView & FaunaView & Instrument
 };
 
 type RendererGlue = AvatarBindings & FlightGlue & RendererBindings & {
-	pitStepFields(state: Float64Array, input: Float64Array, seed: number, x: number, y: number): Float64Array;
-	pitStepFrame?(frame: Float64Array, seed: number, x: number, y: number): void;
-	pitStepPools?(seed: number, x: number, y: number, pools: Uint8Array): boolean;
-	pitStepEarth?(seed: number, x: number, y: number, cuts: Uint8Array): boolean;
-	carveGuardians?(): GuardianMeshes;
+	pitStepFrame(frame: Float64Array, seed: number, x: number, y: number): void;
+	pitStepPools(seed: number, x: number, y: number, pools: Uint8Array): boolean;
+	pitStepEarth(seed: number, x: number, y: number, cuts: Uint8Array): boolean;
+	carveGuardians(): GuardianMeshes;
 	PitRenderer: {
 		mount(canvas: HTMLCanvasElement, habitats: boolean, practice?: number, airfield?: boolean,
 			guardians?: Promise<GuardianMeshes | undefined>, software?: () => boolean,
@@ -193,13 +193,15 @@ type RendererGlue = AvatarBindings & FlightGlue & RendererBindings & {
 	};
 };
 
-const params = new URLSearchParams(location.search);
-const profileGpu = params.get('profile') === 'gpu';
-const QUALITY_KEY = 'mobpit.graphics.quality';
-function savedQuality() {
-	try { return localStorage.getItem(QUALITY_KEY); } catch { return null; }
+declare global {
+	interface Window {
+		mobpit?: unknown;
+	}
 }
-let style = liveRenderStyle(params, savedQuality());
+
+const params = launchParameters(location.search, !!host);
+const profileGpu = params.get('profile') === 'gpu';
+let style = renderStyle(params);
 const capture = params.get('record') === '1';
 let inspector: ReturnType<typeof inspectRenderer> | undefined;
 const forcedZone = host?.zone ?? trainingZone(params) ?? params.get('zone') ?? undefined;
@@ -210,7 +212,7 @@ const training = practiceIndex !== 0;
 // kit, targets and Warden are all procedural. The world and character
 // creator still need the complete wardrobe before play.
 const deferAvatars = training && params.get('creator') !== '1';
-const habitats = !airfield && !training && (host?.habitats ?? (params.get('world') === 'habitats'));
+const habitats = !airfield && !training && !(sceneLinks && params.get('world') === 'grid');
 const closeOrbit = habitats && params.get('camera') === 'close';
 const requestedPreset = params.get('camera');
 const initialPreset = requestedPreset === 'combat' || requestedPreset === 'overview' ? requestedPreset : 'exploration';
@@ -224,14 +226,7 @@ const storedName = (() => {
 })();
 const name = params.get('name') ?? storedName;
 const pinContent = !host && params.has('old');
-const WAKE_KEY = 'game-demos.mobpit.wake';
-const wakeInitial = !training && (() => {
-	try {
-		return localStorage.getItem(WAKE_KEY) !== 'off';
-	} catch {
-		return true;
-	}
-})();
+const wakeInitial = !training;
 
 function stageCanvas(): HTMLCanvasElement {
 	const node = document.getElementById('stage');
@@ -250,9 +245,9 @@ function showStatus(message: string): void {
 // The canvas exposes the device that wgpu configured for this view.
 const inputEvents = new AbortController();
 const cover = training ? arrivalPage(inputEvents.signal, 'practice', 'Mob Pit / Training',
-	practiceIndex === 1 ? 'Fathom Yard' : '100 m range', 'Preparing the firing line')
-	: airfield ? arrivalPage(inputEvents.signal, 'kestrel', 'Mob Pit / Airfield', 'Kestrel Sound', 'Preparing aircraft')
-	: arrivalPage(inputEvents.signal, 'castle', 'An endless world', 'Mob Pit', 'Building the world');
+	practiceIndex === 1 ? 'Fathom Yard' : '100 m range', 'Preparing the firing line', host?.stage)
+	: airfield ? arrivalPage(inputEvents.signal, 'kestrel', 'Mob Pit / Airfield', 'Kestrel Sound', 'Preparing aircraft', host?.stage)
+	: arrivalPage(inputEvents.signal, 'castle', 'An endless world', 'Mob Pit', 'Building the world', host?.stage);
 if (deferAvatars) cover.joining('Preparing the firing line');
 let activeContext: GPUCanvasContext | undefined;
 let activeDevice: GPUDevice | undefined;
@@ -304,55 +299,13 @@ export function stop(): void {
 
 function recover(error: unknown): void {
 	if (stopped) return;
-	if (airfield) {
-		console.error('Mob Pit airfield renderer failed', error);
-		stop();
-		showStatus('Kestrel Sound requires WebGPU. Reload to reconnect.');
-		host?.fail(String(error));
-		return;
-	}
-	const zone = activePit?.room() ?? forcedZone;
-	// Replace the failed renderer's history entry. Transfer only the demo's
-	// public selection parameters; the same-origin page reads the guest token
-	// from its existing browser storage, just as it does on a normal reload.
-	const fallback = new URL(host ? '/pit?renderer=babylon' : '/mobpit/', location.origin);
-	if (params.get('world') === 'habitats') fallback.searchParams.set('world', 'habitats');
-	if (host && params.get('world') === 'grid') fallback.searchParams.set('world', 'grid');
-	// The field controls update the address bar as the player changes
-	// their preference. Only carry the two public choices to the new page.
-	const current = new URL(location.href).searchParams;
-	const explore = current.get('explore');
-	if (explore === '0' || explore === '1') fallback.searchParams.set('explore', explore);
-	if (habitats) carrySky(current, fallback.searchParams, document.querySelector<HTMLInputElement>('#habitat-hour')?.valueAsNumber);
-	if (!host) {
-		for (const key of ['name', 'player']) {
-			const value = params.get(key);
-			if (value !== null) fallback.searchParams.set(key, value);
-		}
-		// Transfer only a bearing we have not applied yet. A device loss
-		// during play must not steer back toward the original spawn gate.
-		if (initialYaw && params.has('toward')) fallback.searchParams.set('toward', params.get('toward')!);
-		if (pinContent) fallback.searchParams.set('old', '1');
-		if (params.has('debug')) fallback.searchParams.set('debug', params.get('debug') === '0' ? '0' : '1');
-		if (zone !== undefined && parseRoom(zone) !== undefined) fallback.searchParams.set('zone', zone);
-	}
-	// The same movement key should keep leading down the tunnel. Use
-	// the player's orbit, never the shorter lens fitted to the ceiling.
-	if (activeView && !initialYaw && activePit?.arrival.snapshot()?.status === 'playable') {
-		try {
-			const pose = Array.from(activeView.cameraState());
-			if (activeView.view() === 'first') pose.push(activeView.aimYaw(), activeView.aimPitch());
-			fallback.hash = 'camera=' + pose.join(',');
-		} catch {
-			// A Wasm trap can leave the view unreadable. Still switch.
-		}
-	}
-	showStatus('WebGPU failed. Switching to the WebGL renderer…');
-	console.warn('Mob Pit WebGPU renderer failed', error);
+	console.error('Mob Pit WebGPU renderer failed', error);
+	const message = 'Mob Pit could not render with WebGPU. Reload to reconnect.';
 	try {
 		stop();
 	} finally {
-		location.replace(fallback.href);
+		if (host) host.fail(message);
+		else showStatus(message);
 	}
 }
 
@@ -404,14 +357,15 @@ async function prepareGuardians(bindings: WorkerModule): Promise<GuardianMeshes 
 }
 
 async function loadRenderer() {
-	if (!deferAvatars) preloadAvatars();
+	if (!deferAvatars && !host?.entry) preloadAvatars();
 	// Vite appends ?import to relative paths, but the generated bindings
 	// live in public/. Use their absolute URL on the page and in workers.
 	const gluePath = new URL(rendererScript, location.origin).href;
 	let glue: RendererGlue;
 	try {
 		glue = await import(/* @vite-ignore */ gluePath);
-		await glue.default({ module_or_path: rendererWasm });
+		await glue.default({ module_or_path: host?.entry?.renderer ?? rendererWasm });
+		host?.stage('Preparing characters');
 	} catch (error) {
 		throw new Error(`WebGPU renderer failed to load: ${String(error)}`);
 	}
@@ -424,10 +378,11 @@ async function loadRenderer() {
 		const terrain = bindings && prepareTerrain(bindings, inputEvents.signal);
 		const start = parseRoom(forcedZone ?? DEFAULT_ZONE);
 		if (start) terrain?.prime({ seed: PIT_WORLD.defaultSeed, x: start[0], y: start[1] });
-		const soil = capture && glue.pitStepEarth ? viewSoil(glue) : undefined;
+		const soil = capture ? viewSoil(glue) : undefined;
 		const prepare = avatarPreparation(glue, gluePath, inputEvents.signal);
-		const loader = () => avatarLoader(inputEvents.signal, () => activeView, prepare, cover.progress);
-		let library = deferAvatars ? undefined : loader();
+		const loader = (bytes?: ArrayBuffer) => avatarLoader(inputEvents.signal, () => activeView, prepare, cover.progress,
+			bytes ? new Uint8Array(bytes) : undefined);
+		let library = deferAvatars ? undefined : loader(host?.entry?.characters);
 		const loadAvatars = async (view: PitView) => {
 			const installed = await (library ??= loader())(view);
 			if (installed) inspector?.recording?.wardrobe();
@@ -439,7 +394,7 @@ async function loadRenderer() {
 			const compact = () => softwareAdapter(canvas.getContext('webgpu')?.getConfiguration?.()?.device);
 			const sampling = liveSampling(params, style, habitats);
 			const open = () => glue.PitRenderer.mount(canvas as HTMLCanvasElement, habitats, practiceIndex, airfield,
-				habitats && bindings && glue.carveGuardians ? prepareGuardians(bindings) : undefined,
+				habitats && bindings ? prepareGuardians(bindings) : undefined,
 				compact, sampling, style.quality, style.inspect !== 0);
 			const view = await (profileGpu ? mountWithGpuTiming(open) : open());
 			if (profileGpu || capture) {
@@ -453,13 +408,13 @@ async function loadRenderer() {
 			applyStyle(view, style);
 			if (habitats && !closeOrbit) view.setCameraPreset(initialPreset);
 			if (bindings && typeof Worker !== 'undefined') {
-				view.setCompanionBuilder?.(companionBuilder(bindings, inputEvents.signal));
-				view.setHairGrower?.(hairGrower(bindings, inputEvents.signal));
+				view.setCompanionBuilder(companionBuilder(bindings, inputEvents.signal));
+				view.setHairGrower(hairGrower(bindings, inputEvents.signal));
 			}
 			return view;
 		};
 		const view = await mount();
-		return { step: glue.pitStepFields, view, glue, loadAvatars, terrain, mount, soil };
+		return { view, glue, loadAvatars, terrain, mount, soil };
 	} catch (error) {
 		// Mount may have configured a device before a later initialization failed.
 		try {
@@ -705,7 +660,7 @@ void loadRenderer()
 	})
 	.catch(recover);
 
-function start({ step, view: initial, glue, loadAvatars, terrain, mount, soil }: Awaited<ReturnType<typeof loadRenderer>>): void {
+function start({ view: initial, glue, loadAvatars, terrain, mount, soil }: Awaited<ReturnType<typeof loadRenderer>>): void {
 	let view = initial;
 	if (airfield) cover.joining('Joining the airfield');
 	let remounting: { camera: number[]; effects: number[] } | undefined;
@@ -749,13 +704,13 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount, soil }:
 		{
 			module: glue,
 			send({ seed, x, y, cuts }) {
-				if (!soil) return glue.pitStepEarth?.(seed, x, y, cuts) ?? true;
+				if (!soil) return glue.pitStepEarth(seed, x, y, cuts);
 				if (!soil.send(seed, x, y, cuts)) return false;
 				inspector?.recording?.earth(seed, x, y, cuts);
 				return true;
 			},
 			water({ seed, x, y, pools }) {
-				if (!soil) return glue.pitStepPools?.(seed, x, y, pools) ?? true;
+				if (!soil) return glue.pitStepPools(seed, x, y, pools);
 				if (!soil.water(seed, x, y, pools)) return false;
 				inspector?.recording?.water(seed, x, y, pools);
 				return true;
@@ -793,7 +748,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount, soil }:
 				const [x, y] = room;
 				// Reconciliation can arrive before setFocus. Supply only
 				// completed jobs. A miss still runs the exact same Rust step.
-				if (!remounting && view.primePrediction) {
+				if (!remounting) {
 					terrain?.supply(view, hello.seed, x, y);
 					view.primePrediction(hello.seed, x, y);
 				}
@@ -807,7 +762,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount, soil }:
 			// supply the new room's parking, damaged walls and craters.
 			const previous = num(state.roadPreview);
 			const edge = motion[13] && Math.max(Math.abs(motion[0]!), Math.abs(motion[1]!)) > ROOM_SIZE / 2;
-			if ((previous || edge) && !remounting && view.streetStep) {
+			if ((previous || edge) && !remounting) {
 				// Restore this client's watched survey too. Reconciliation can
 				// precede delta delivery, and views may share the Wasm cache.
 				// Only Rust decides whether the vehicle actually crosses.
@@ -820,7 +775,6 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount, soil }:
 				const next = view.streetStep(motion, packedInput, hello.seed, x, y, previous);
 				return { ...unpackStep(next), roadPreview: next[15] ?? 0 };
 			}
-			if (!glue.pitStepFrame) return unpackStep(step(motion, packedInput, hello.seed, x, y));
 			glue.pitStepFrame(stepFrame, hello.seed, x, y);
 			const next = unpackStep(stepFrame);
 			const facing = packedInput[0];
@@ -836,6 +790,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount, soil }:
 	};
 	const pit = createMobPitClient({
 		...connection,
+		simulation: host?.entry?.simulation,
 		pinContent,
 		wake: !airfield && wakeInitial,
 		neighbours: !airfield,
@@ -845,9 +800,10 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount, soil }:
 		// aircraft across the apron. Ordinary tick interpolation stays on.
 		...(airfield ? { corrections: { player: {
 			x: { mode: 'snap' as const }, y: { mode: 'snap' as const }, z: { mode: 'snap' as const }
-		} } } : glue.pitStepFrame ? { corrections: { player: { face: { mode: 'snap' as const } } } } : {}),
+		} } } : { corrections: { player: { face: { mode: 'snap' as const } } } }),
 		predict
 	});
+	if (host) host.entry = undefined;
 	predictionClient = pit;
 	activePit = pit;
 	const client = pit.client;
@@ -897,7 +853,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount, soil }:
 		if (softwareAdapter(activeDevice)) target.spareShaders();
 	};
 	spare(view);
-	let debug = host ? params.has('debug') : habitats || airfield ? params.get('debug') === '1' : params.get('debug') !== '0';
+	let debug = sceneLinks && (habitats || airfield ? params.get('debug') === '1' : params.get('debug') !== '0');
 	field?.debug(debug);
 	hud.toggle('Debug overlay (celld node per room)', debug, (on) => {
 		debug = on;
@@ -935,14 +891,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount, soil }:
 	hud.toggle(
 		'Wake rooms in reach (doorway neighbours you walk up to)',
 		wakeInitial,
-		(on) => {
-			pit.setWakeRooms(on);
-			try {
-				localStorage.setItem(WAKE_KEY, on ? 'on' : 'off');
-			} catch {
-				/* private mode */
-			}
-		},
+		on => pit.setWakeRooms(on),
 		'n'
 	);
 	const telemetry = new GameplayTelemetry();
@@ -979,7 +928,6 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount, soil }:
 		pitApi,
 		hud,
 		pinContent,
-		params,
 		debug: () => debug,
 		compact: () => field !== undefined && !debug,
 		heading: field?.room,
@@ -1161,7 +1109,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount, soil }:
 	let greetingOrbit: number[] | null | undefined;
 	const companions = companionHud(panels.xpPanel, signal,
 		(): boolean => airfield || paused() || arms.modal || !!living?.browsing(),
-		() => client.authority?.connection.canSendInput() ?? false, kind => activeView?.prepareCompanion?.(kind));
+		() => client.authority?.connection.canSendInput() ?? false, kind => activeView?.prepareCompanion(kind));
 	const arena = encounterHud({
 		stack: panels.top,
 		pit,
@@ -1195,6 +1143,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount, soil }:
 	let riding = false;
 	const arms = fieldArms({
 		pit, canvas, signal, params: airfield ? new URLSearchParams() : params,
+		practice: training,
 		debris(zone, at, strength) {
 			// The arms clock reaches the fuse after ground.draw has applied
 			// this tick's cuts. Reuse the exposed surface without playing a
@@ -1463,12 +1412,11 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount, soil }:
 			adaptive = level === 'auto' ? new QualitySamples() : undefined;
 			[shadowTier, screenTier] = selectedView.filmStats?.().slice(2, 4) ?? [tier, tier];
 			detailShadows = shadowTier >= 2;
-			params.set('quality', level);
-			// Other world controls can edit the URL while the shaders compile.
-			const current = new URL(location.href);
-			current.searchParams.set('quality', level);
-			history.replaceState(history.state, '', current);
-			try { localStorage.setItem(QUALITY_KEY, level); } catch { /* Session only. */ }
+			if (sceneLinks) {
+				const current = new URL(location.href);
+				current.searchParams.set('quality', level);
+				history.replaceState(history.state, '', current);
+			}
 		};
 		rendererAction(() => {
 			const pending = selectedView.prepareQuality?.(tier);
@@ -2311,12 +2259,14 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount, soil }:
 		})
 	};
 	void (async () => {
+		host?.stage('Joining your room');
 		const zone = await join(pit, forcedZone);
 		if (stopped) return;
 		if (!airfield && zone === AIRFIELD_ZONE) {
 			return enterAirfield();
 		}
 		await pit.connectForArrival(zone);
+		host?.stage('Drawing the world');
 		if (stopped) return;
 		// Mobs start targeting on join. Apply quiet exploration before the
 		// first animation callback, which may wait on terrain or GPU work.

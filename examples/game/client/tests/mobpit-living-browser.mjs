@@ -44,7 +44,7 @@ test('wind at the listener follows the local forecast as a front passes', { time
 });
 
 async function visit(h, name, room, options = {}, prepare) {
-	const tab = await openPit(h, 'webgpu', name, room, { world: 'habitats', weather: 'clear', hour: '15', ...options }, prepare);
+	const tab = await openPit(h, name, room, { world: 'habitats', weather: 'clear', hour: '15', ...options }, prepare);
 	await tab.page.waitForFunction(() => {
 		const g = window.mobpit;
 		return g.pit.arrival.snapshot()?.status === 'playable' && g.feel().world?.epoch > 0

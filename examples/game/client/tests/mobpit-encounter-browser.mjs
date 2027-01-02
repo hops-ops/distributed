@@ -128,7 +128,7 @@ test('WebGPU arena: banner, Enter, loot on the floor, Quick Equip seen by a peer
 	let hunter;
 	let fighting;
 	try {
-		const { page, errors } = await openPit(h, 'webgpu', 'Kael', zone);
+		const { page, errors } = await openPit(h, 'Kael', zone);
 		const banner = page.locator('.pit-run');
 		const toast = page.locator('.pit-loot');
 		const card = page.locator('.pit-card');
