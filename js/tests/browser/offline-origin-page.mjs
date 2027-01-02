@@ -20,21 +20,24 @@ window.start = ({ user, token, renews = false, live = true }) => {
 		onAuthError: () => undefined,
 		createCommands: commands.createLazyCommands ?? commands.createCommands
 	});
+	/** How often the server has refused the session of a store. */
+	let refusals = 0;
 	/**
-	 * How often the page has lost its session for a while: the server has refused it, or
-	 * another store is opened, which matters to a command whose code is still loading.
+	 * How often the page may have known nobody for a while, which matters to a command whose
+	 * code is still loading: there is another store, or another token.
 	 */
-	let losses = 0;
+	const doubts = () => (commands.createLazyCommands === undefined ? '' : `${stores} ${window.token}`);
+	let stores = 0;
 	Object.assign(window, {
 		client,
 		open_: (name) => {
-			if (commands.createLazyCommands !== undefined) losses += 1;
+			stores += 1;
 			window.offline = openOffline(client.replica, {
 				user: name,
 				models: ['todos', 'chat_messages', 'auth_users'],
 				lifetimeMs: 3_600_000
 			});
-			offline.subscribe(({ reason }) => (losses += Number(reason === 'refused')));
+			offline.subscribe(({ reason }) => (refusals += Number(reason === 'refused')));
 		}
 	});
 	if (user !== undefined) open_(user);
@@ -58,7 +61,7 @@ window.start = ({ user, token, renews = false, live = true }) => {
 	window.issue = (name, input) => {
 		const [model, verb] = name.split('.');
 		const gives = new AbortController();
-		const before = losses;
+		const before = [refusals, doubts()].join();
 		const call = client.commands[model][verb](input, { signal: gives.signal });
 		const { commandId } = call;
 		note({ commandId, name, input: call.input, store: window.offline?.get() });
@@ -66,7 +69,7 @@ window.start = ({ user, token, renews = false, live = true }) => {
 		void client.preloadCommands().then(() => note({ commandId, loaded: true }));
 		call.then(
 			() => note({ commandId, outcome: 'succeeded' }),
-			(error) => note({ commandId, outcome: error.code ?? String(error), lost: losses > before })
+			(error) => note({ commandId, outcome: error.code ?? String(error), lost: before !== [refusals, doubts()].join() })
 		).finally(() => waiting.delete(commandId));
 	};
 	/** The caller of the last one that waits does so no longer. */
