@@ -1,0 +1,41 @@
+Each seed's last run, 4,000 ms of rest:
+target/evidence/third/wakes-pg-last.txt 6 seeds 0 with findings {'reads': 116, 'commits': 355, 'closed_rows': 3157, 'unknown_statements': 0}
+   absent: 0 of 17 executed
+   absent + database: 6 of 9 executed
+   absent + database + no index + seen: 3 of 3 executed
+   absent + database + seen: 3 of 4 executed
+   absent + no index: 7 of 7 executed
+   absent + no index + seen: 8 of 9 executed
+   absent + seen: 49 of 63 executed
+   aside: 0 of 1943 executed
+   closed: 0 of 1559 executed
+   database: 5 of 18 executed
+   database + no index: 6 of 7 executed
+   database + no index + seen: 2 of 2 executed
+   database + seen: 1 of 4 executed
+   leads on: 24 of 86 executed
+   leads on + no index: 32 of 34 executed
+   leads on + no index + seen: 131 of 131 executed
+   leads on + seen: 82 of 94 executed
+   no index: 594 of 884 executed
+   no index + seen: 792 of 855 executed
+   seen: 614 of 1121 executed
+
+The five first runs of 2 January, see searches.txt:
+target/evidence/third/wakes-postgres.txt 5 seeds 2 with findings {'reads': 86, 'commits': 298, 'closed_rows': 2508, 'unknown_statements': 0}
+   absent: 0 of 17 executed
+   absent + database: 6 of 9 executed
+   absent + database + no index + seen: 3 of 3 executed
+   absent + database + seen: 3 of 4 executed
+   absent + no index: 7 of 7 executed
+   absent + no index + seen: 8 of 9 executed
+   absent + seen: 49 of 63 executed
+   aside: 4 of 1512 executed
+   closed: 13 of 1241 executed
+   leads on: 24 of 86 executed
+   leads on + no index: 32 of 34 executed
+   leads on + no index + seen: 117 of 120 executed
+   leads on + seen: 74 of 90 executed
+   no index: 453 of 663 executed
+   no index + seen: 405 of 468 executed
+   seen: 454 of 814 executed

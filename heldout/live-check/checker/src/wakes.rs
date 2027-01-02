@@ -131,6 +131,8 @@ async fn drive(options: &Options, name: &str) -> Result<(Counts, Vec<Value>), Fa
         ..Counts::default()
     };
     let mut findings = Vec::new();
+    // What the last commit gave reasons for, and did not execute in its time.
+    let mut owed = vec![String::new(); watched.len()];
     for number in 0..options.commits {
         let commit = make.commit(&world);
         if commit.writes.is_empty() {
@@ -151,7 +153,7 @@ async fn drive(options: &Options, name: &str) -> Result<(Counts, Vec<Value>), Fa
             all.any(|read| read.statements.contains(*statement))
         };
         counts.unknown_statements += executed.iter().filter(|s| !known(s)).count() as u64;
-        for read in &watched {
+        for (read, owed) in watched.iter().zip(&mut owed) {
             let claims = &users[read.user].claims;
             let why = Reader {
                 app: &app,
@@ -176,16 +178,22 @@ async fn drive(options: &Options, name: &str) -> Result<(Counts, Vec<Value>), Fa
                 (Ok(why), _) => why.iter().copied().collect::<Vec<_>>().join(" + "),
                 (Err(()), _) => "aside".to_owned(),
             };
+            let due = match (ran, reason.as_str()) {
+                (true, _) | (_, "closed" | "aside" | "same text") => String::new(),
+                _ if other => format!("{reason}, by the other process"),
+                _ => reason.clone(),
+            };
+            let owed = std::mem::replace(owed, due);
             let count = counts.pairs.entry(reason.clone()).or_default();
             count[0] += 1;
             count[1] += u64::from(ran);
             if ran && (reason == "closed" || reason == "aside") {
                 let finding = json!({ "seed": options.seed, "commit": number, "other": other,
-                    "reason": reason, "claims": claims, "role": read.role,
+                    "reason": reason, "owed": owed, "claims": claims, "role": read.role,
                     "query": read.text, "writes": commit.writes, "before": rows(&before, &touched),
                     "executed": executed });
                 println!(
-                    "FINDING seed={} commit={number} {reason} {}: {}",
+                    "FINDING seed={} commit={number} {reason} (owed for the last commit: {owed}) {}: {}",
                     options.seed,
                     read.role,
                     short(&json!(read.text))

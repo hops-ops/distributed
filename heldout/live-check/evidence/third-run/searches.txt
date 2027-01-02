@@ -52,7 +52,15 @@ findings (2 of 19,322 closed and 14 of 40,983 aside). wakes-again-quiet1500.txt:
 1,500 ms of rest: 0 of 2,748 and 0 of 11,400. At a second run with the short rest three of them held and two had findings
 at other commits. So these were executions for the commit before, which came late on a loaded machine.
 
-PostgreSQL, 1,000 ms of rest, while the database was starved (a million numbers in 0.3 to 38 s): seed 1798905143594117 had 28
-findings at 5 of its commits (16, 17, 25, 48, 49), most of them for reads of other tables too. With 4,000 ms of rest the same
-seed has none: 0 of 318 closed and 0 of 431 aside. So these were late executions as well. wakes-postgres.txt has the
-other seeds, with 4,000 ms.
+PostgreSQL, on 2 January, while the database was starved (a million numbers in 0.1 to 40 s), up to 60 commits a seed:
+  1798905143594117  1,000 ms of rest: 28 findings at commits 16, 17, 25, 48, 49, most for reads of other tables too
+                    4,000 ms: 0 of 318 closed, 0 of 431 aside
+  1798905798522099, ...101, ...102   4,000 ms: none
+  1798905798522100  4,000 ms: 1 closed at commit 53, 3 aside at 57. 8,000 ms: none of these, but 13 aside at 46, 48, 58
+  1798905798522103  4,000 ms: 12 closed and 1 aside at commits 24 and 44
+At commits 24, 44, 46, 48 and 58 every read of the seed had executed, two or three times each, whatever it reads. So it was
+not the denied row: the follower of the change feed gives a look 10 s and a connection 5 s, which the starved database
+exceeded, and then it starts over and tells that anything may have changed. The documentation says so of a follower that
+starts over. Later, when the database was calmer, both seeds held with 4,000 ms. The others are executions for the commit before that ended late: they do not come back at the same commits.
+With a database that had its processor (07:07 to 07:21) tells-postgres-second.jsonl has no execution for any denied row
+of a closed case: 0 of 6 for each of 62 cases.
