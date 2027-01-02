@@ -37,11 +37,14 @@ await withOrigin(async (world) => {
 			/** What was issued, by id, and all that was heard of each. */
 			issued: new Map(), heard: new Map(),
 			/** Those whose caller heard of it when there was no store any more. */
-			ended: new Set()
+			ended: new Set(),
+			/** Those whose page was still there as the code of the commands was. */
+			loaded: new Set()
 		};
 		client.context = await browser.newContext();
 		await client.context.addCookies([{ name: 'client', value: `${clients.push(client) - 1}`, url }]);
-		await client.context.exposeBinding('note', ({ page }, { commandId, outcome, ...command }) => {
+		await client.context.exposeBinding('note', ({ page }, { commandId, outcome, loaded, ...command }) => {
+			if (loaded) return void client.loaded.add(commandId);
 			if (outcome === undefined) {
 				client.issued.set(commandId, { ...command, page, at: client.issued.size });
 				return;
@@ -380,8 +383,11 @@ await withOrigin(async (world) => {
 				}
 				if (['rejected', 'unknown'].includes(state)) {
 					counts.didNotRun += 1;
-					// Who gives up, and leaves the page, has nobody to tell.
-					const gone = state === 'unknown' && client.givenUp.has(commandId);
+					// Who gives up, and leaves the page, has nobody to tell. Nor does a page that is
+					// left before it has the code of the command, which is on no disk then.
+					const gone =
+						state === 'unknown' &&
+						(client.givenUp.has(commandId) || (heard.length === 0 && !client.loaded.has(commandId)));
 					// As without a store: whoever had issued it, the page is somebody else's or nobody's.
 					// So it is for one that waits for its code as the session is refused.
 					const ended =

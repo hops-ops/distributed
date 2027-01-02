@@ -55,6 +55,7 @@ window.start = ({ user, token, renews = false, live = true }) => {
 		const { commandId } = call;
 		note({ commandId, name, input: call.input, store: window.offline?.get() });
 		waiting.set(commandId, gives);
+		void client.preloadCommands().then(() => note({ commandId, loaded: true }));
 		call.then(
 			() => note({ commandId, outcome: 'succeeded' }),
 			(error) => note({ commandId, outcome: error.code ?? String(error), store: window.offline?.get() })
