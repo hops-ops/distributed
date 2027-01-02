@@ -366,6 +366,17 @@ pub const AIMED: &[Case] = &[
         own: |rng, note| put("lonely", row! { id: a(rng, OWN), note: note }),
         denied: |_, rng, note| put("lonely", row! { id: a(rng, DENIED), note: note }),
     },
+    // The related row that must not be there, below a row that is denied for it
+    // and stays so. One that names somebody else does not execute the read.
+    Case {
+        name: "blocked",
+        watches: "lonely(order_by: [{id: asc}], limit: 50) { id note }",
+        own: |rng, note| put("lonely", row! { id: a(rng, OWN), note: note }),
+        denied: |_, rng, _| {
+            let id = a(rng, DENIED);
+            put("block", row! { id: id, lonely_id: id, owner: "reader1" })
+        },
+    },
     // A key that is neither text nor a whole number.
     Case {
         name: "moment",

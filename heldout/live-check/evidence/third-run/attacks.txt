@@ -290,3 +290,8 @@ frame-sqlite: 1920 trials, load 87 to 166 (median 99)
    ranked frame: denied 61.24 ms (160, 0 frames told) elsewhere 53.42 ms (160, 0 frames told) nothing 60.78 ms (160, 0 frames told)
       denied against elsewhere: p 0.11, area 0.552, shift +5.96 ms (95% of the medians' difference -1.83 to +17.65)
       denied against nothing: p 0.81, area 0.508, shift +0.80 ms (95% of the medians' difference -12.04 to +12.02)
+blocked-sqlite: 32 reads, 152 denied against 148 elsewhere, load 81 to 111 (median 99), frames before the own commit: 0
+  before the herald: 141/152 (93%) against 6/148 (4%), p 2.6e-63, probes 3
+  2 ms before: 128/152 (84%) against 2/148 (1%), p 1.1e-56, probes 4
+  best line of 14: before the herald, area 0.955, p 1.8e-47 after Bonferroni
+  learned: right 95.0% (91.9% to 97.0%), area 0.981 (+-0.065), p 5.8e-47, probes 3

@@ -1,0 +1,9 @@
+old: 450 to 450 trials a case at a load of 57 to 112, median 75
+new: 450 to 450 trials a case at a load of 57 to 94, median 70
+| case | old median | p99 | new median | p99 |
+| --- | ---: | ---: | ---: | ---: |
+| new-claimed | 102.9 | 155 | 0.7 | 34 |
+| new-member | 103.0 | 145 | 58.0 | 113 |
+| new-mixed | 102.8 | 141 | 55.4 | 111 |
+| new-remark | 103.0 | 163 | 53.7 | 110 |
+| new-tagging | 103.3 | 142 | 54.2 | 112 |

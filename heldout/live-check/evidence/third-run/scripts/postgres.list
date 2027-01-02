@@ -9,3 +9,4 @@ choice-second-postgres-again 400 --attack many --happenings denied,elsewhere --c
 hidden-close-postgres 300 --attack many --happenings denied,elsewhere --cases hidden --reads 8 --gap 0,15 --database postgres
 asked-postgres-again 300 --attack many --happenings denied,elsewhere --cases asked --reads 32 --writer second --database postgres
 order-postgres-again 900 --attack order --writer second --database postgres
+blocked-postgres 300 --attack many --happenings denied,elsewhere --cases blocked --reads 32 --writer second --database postgres
