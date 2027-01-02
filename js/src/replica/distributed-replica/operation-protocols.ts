@@ -274,15 +274,8 @@ export class OperationProtocols {
 			for (const state of [group.query, group.live]) {
 				const revision = state?.indexRevision;
 				if (state === undefined || revision === undefined) continue;
-				if (!ownerRevisions.has(revision)) continue;
 				// What its own positions say is known. Its stream may have none.
 				if (key === currentKey && state.snapshotScope !== undefined) continue;
-				const owned = incoming.filter(
-					(indexKey) =>
-						confirmedRevisions.get(indexKey) === revision &&
-						state.indexKeys.has(indexKey)
-				);
-				if (owned.length === 0) continue;
 				/*
 				 * Snapshot scope is bound to one operation plan instance and is
 				 * not a cross-artifact identity. Shared semantic indexes are
@@ -296,9 +289,22 @@ export class OperationProtocols {
 				 * One response is a coherent replacement graph. If its vector
 				 * straddles the owners of two shared indexes, accepting only part
 				 * would fabricate a snapshot the server never produced, so
-				 * preserve the current graph.
+				 * preserve the current graph. It is older whoever has written the
+				 * index since.
 				 */
-				if (disposition === 'lower') return { disposition, unordered };
+				if (
+					disposition === 'lower' &&
+					incoming.some((indexKey) => state.indexKeys.has(indexKey))
+				) {
+					return { disposition, unordered };
+				}
+				if (!ownerRevisions.has(revision)) continue;
+				const owned = incoming.filter(
+					(indexKey) =>
+						confirmedRevisions.get(indexKey) === revision &&
+						state.indexKeys.has(indexKey)
+				);
+				if (owned.length === 0) continue;
 				if (disposition === 'higher') higher = true;
 				else if (disposition === 'equal') {
 					if (

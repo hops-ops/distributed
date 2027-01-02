@@ -1045,9 +1045,13 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 		}
 		// Snapshot frames receive local membership revisions, not fabricated
 		// projection clocks. Requests have theirs since they began, so what was
-		// written meanwhile stays.
+		// written meanwhile stays. A frame is written also at the position of the last
+		// one: what an answer said may have been written since.
 		const indexRevision =
-			sourceSwitched || level || (writeIndexes && shared.disposition === 'higher')
+			source === 'live' ||
+			sourceSwitched ||
+			level ||
+			(writeIndexes && shared.disposition === 'higher')
 				? this.#operations.allocateIndexRevision()
 				: writeIndexes && shared.indexRevision !== undefined
 					? shared.indexRevision

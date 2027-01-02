@@ -89,12 +89,12 @@ const evidence = (model, { id, revision, gone = false }, path) => ({
 });
 
 /**
- * `queries`: `{ [name]: { fields, list, members, and, reads, limit } }`. A list has the rows of
+ * `queries`: `{ [name]: { fields, list, members, and, reads, sql, limit } }`. A list has the rows of
  * which `members(row)` holds: what `lists` says of it, unless a query has its own. With
  * `and`, the name of another list, an answer has that one too, as `others`. `reads(live)`
  * names the projections whose positions an answer and a frame of it have, or none: `todos`
  * moves with each commit, `notes` if rows came or went. As at the origin, those of two
- * queries do not compare, unless `comparable`, as if they had the same SQL.
+ * queries do not compare, unless they have the same `sql`, or all if `comparable`.
  * A row has a note of its own, and those that its `noted` names. Rows that are `gone`
  * have evidence of that.
  * `latency` has some of {@link LATENCY}, or is a function of which and whose it is. With
@@ -134,10 +134,10 @@ export function sharedLists(
 
 	/** What the service says now to who asks for `name`. */
 	const read = (name, how, live) => {
-		const { fields, members, reads = () => (mode === 'resumable' ? ['todos'] : undefined) } =
-			queries[name];
+		const resumable = () => (mode === 'resumable' ? ['todos'] : undefined);
+		const { fields, members, reads = resumable, sql = name } = queries[name];
 		const behind = how === 'behind';
-		const scope = comparable ? '' : name;
+		const scope = comparable ? '' : sql;
 		const indexes = reads(live)?.map((projection) => {
 			const position = String((behind ? was : at)[projection]);
 			return {

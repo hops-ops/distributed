@@ -1061,6 +1061,124 @@ test('streams that are lost together put no rows back of each other', async () =
 	assert.equal(page.cost().streams, 4);
 });
 
+test('nor what an ended stream said last, if the page is authorized again', async () => {
+	// The frames of `states` are slow: that it has row 4 too it says too late.
+	const page = sharedLists(
+		{ titles: { ...QUERIES.titles, reads: () => ['todos'] }, states: QUERIES.states },
+		{
+			latency: (which, name) =>
+				which === 'frame' && name === 'states' ? 200 : which === 'wake' ? 25 : 10
+		}
+	);
+	page.rows = rows('1', '2');
+	page.show('titles');
+	await page.scheduler.advance(SECOND);
+	page.show('states');
+	await page.scheduler.advance(SECOND);
+	const state = page.replica.dehydrate();
+	page.commit(add('3'));
+	await page.scheduler.advance(80);
+	page.commit(add('4'));
+	await page.scheduler.advance(180);
+	page.watches.states.destroy();
+	await page.scheduler.advance(30);
+	assert.equal(page.replica.reauthorize(state, state.scope), true);
+	await page.scheduler.advance(TEN_MINUTES);
+	right(page, 'titles');
+});
+
+test('nor if the other one is closed soon after it, and a query that is not live is left', async () => {
+	const page = sharedLists(QUERIES, {
+		latency: (which, name) =>
+			which === 'frame' && name === 'states' ? 200 : which === 'wake' ? 25 : 10
+	});
+	page.rows = rows('1', '2');
+	page.show('titles');
+	await page.scheduler.advance(SECOND);
+	page.show('states');
+	page.show('dates', false);
+	await page.scheduler.advance(SECOND);
+	page.commit(add('3'));
+	await page.scheduler.advance(80);
+	page.commit(add('4'));
+	await page.scheduler.advance(180);
+	page.watches.states.destroy();
+	await page.scheduler.advance(30);
+	page.watches.titles.destroy();
+	await flush();
+	right(page, 'dates');
+	await page.scheduler.advance(TEN_MINUTES);
+	right(page, 'dates');
+});
+
+test('two streams that agree again go on, also if positions order them', async () => {
+	// The first frame of `second` is from before what `first` says then.
+	const same = { ...QUERIES.titles, sql: 'titles' };
+	const page = sharedLists(
+		{ first: same, second: same },
+		{
+			mode: 'resumable',
+			latency: (which, name) => (which === 'frame' && name === 'second' ? 150 : 10)
+		}
+	);
+	page.rows = rows('1', '2');
+	page.show('first');
+	await page.scheduler.advance(SECOND);
+	page.show('second');
+	await page.scheduler.advance(50);
+	page.commit(add('3'));
+	await page.scheduler.advance(MINUTE);
+	right(page, 'first', 'second');
+	assert.deepEqual(page.cost(), { requests: 1, streams: 2 });
+});
+
+test('an older frame of the same SQL stays older, whoever has written the list since', async () => {
+	const same = { ...QUERIES.titles, sql: 'titles' };
+	const page = sharedLists(
+		{ slow: same, quick: same, dates: QUERIES.dates },
+		{
+			mode: 'resumable',
+			latency: (which, name) =>
+				which === 'frame' && name === 'slow' ? 200 : which === 'wake' ? 25 : 10
+		}
+	);
+	page.rows = rows('1', '2');
+	page.show('quick');
+	await page.scheduler.advance(SECOND);
+	page.show('dates', false);
+	page.show('slow');
+	await page.scheduler.advance(SECOND);
+	page.commit(add('3'));
+	await page.scheduler.advance(80);
+	page.commit(add('4'));
+	// What `slow` says of the first arrives after `dates` has been answered, and is its last.
+	await page.scheduler.advance(150);
+	right(page, 'quick', 'dates');
+	page.streams.find(({ name }) => name === 'slow').open = false;
+	await page.scheduler.advance(TEN_MINUTES);
+	right(page, 'quick', 'slow', 'dates');
+});
+
+test('but it says nothing of a list with other arguments', async () => {
+	// As `todos` and `todos(where: {})`.
+	const same = { ...QUERIES.titles, sql: 'titles' };
+	const page = sharedLists(
+		{ titles: same, open: { ...same, list: 'open' } },
+		{ mode: 'resumable' }
+	);
+	page.rows = rows('1', '2');
+	page.show('titles');
+	await page.scheduler.advance(SECOND);
+	page.commit(add('3'));
+	await page.scheduler.advance(SECOND);
+	page.http = () => 'behind';
+	page.show('open', false);
+	await page.scheduler.advance(SECOND);
+	assert.equal(page.ids('open'), '1,2');
+	assert.equal(page.shown('open').status, 'ready');
+	right(page, 'titles');
+});
+
 test('what a command was answered stays when a stream ends before its frame', async () => {
 	const page = sharedLists(QUERIES, { latency: { frame: 200 } });
 	page.rows = rows('1', '2');

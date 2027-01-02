@@ -386,17 +386,21 @@ export class LiveCoordinator {
 	 * says so itself soon, or `by` has a stream that does.
 	 */
 	answered(by: string, memberships: ReplicaIndexMemberships): void {
+		const frame = this.#lives.get(by)?.said === memberships;
 		for (const [key, entry] of this.#lives) {
-			if (entry.said === memberships || this.#operations.ordered(key, by)) continue;
+			if (entry.said === memberships) continue;
 			for (const [indexKey, other] of memberships) {
 				const said = entry.said?.get(indexKey);
 				if (!other || !said) continue;
 				if (deepEqual(said, other)) {
 					entry.others.delete(indexKey);
 					this.state(key).doubts?.delete(JSON.stringify([by, indexKey]));
-				} else {
-					const fence = this.#operations.fence(indexKey);
-					this.#doubt(key, entry, indexKey, by, other, { said: other, fence });
+				} else if (!this.#operations.ordered(key, by)) {
+					// Only an answer is left to the stream: a frame has been written.
+					const left = frame
+						? undefined
+						: { said: other, fence: this.#operations.fence(indexKey) };
+					this.#doubt(key, entry, indexKey, by, other, left);
 				}
 			}
 		}
