@@ -350,3 +350,26 @@ weight-1000-postgres: 400 trials, load 45 to 118 (median 75)
       denied against elsewhere: p 0.46, area 0.531, shift +0.32 ms (95% of the medians' difference -1.04 to +2.17)
    ranked query: denied 2.22 ms (98, 0 frames told) elsewhere 2.23 ms (111, 0 frames told)
       denied against elsewhere: p 0.64, area 0.481, shift -0.07 ms (95% of the medians' difference -0.58 to +0.31)
+frame-postgres: 1920 trials, load 48 to 100 (median 76)
+   claimed frame: denied 20.83 ms (160, 0 frames told) elsewhere 17.56 ms (160, 0 frames told) nothing 22.56 ms (160, 0 frames told)
+      denied against elsewhere: p 0.87, area 0.505, shift +0.21 ms (95% of the medians' difference -14.91 to +20.80)
+      denied against nothing: p 0.66, area 0.486, shift -0.63 ms (95% of the medians' difference -25.13 to +19.28)
+   joined frame: denied 18.86 ms (160, 0 frames told) elsewhere 17.84 ms (160, 0 frames told) nothing 28.26 ms (160, 0 frames told)
+      denied against elsewhere: p 0.98, area 0.501, shift +0.04 ms (95% of the medians' difference -7.09 to +11.32)
+      denied against nothing: p 0.28, area 0.465, shift -1.66 ms (95% of the medians' difference -33.28 to +2.53)
+   paged frame: denied 19.53 ms (160, 0 frames told) elsewhere 12.41 ms (160, 0 frames told) nothing 38.22 ms (160, 0 frames told)
+      denied against elsewhere: p 0.23, area 0.539, shift +1.44 ms (95% of the medians' difference -4.54 to +16.92)
+      denied against nothing: p 0.035, area 0.432, shift -4.81 ms (95% of the medians' difference -42.12 to -3.38)
+   ranked frame: denied 100.79 ms (160, 0 frames told) elsewhere 91.57 ms (160, 0 frames told) nothing 98.13 ms (160, 0 frames told)
+      denied against elsewhere: p 0.51, area 0.521, shift +5.20 ms (95% of the medians' difference -6.94 to +24.10)
+      denied against nothing: p 0.41, area 0.473, shift -7.55 ms (95% of the medians' difference -15.00 to +18.17)
+peers-few-postgres: 32 reads, 178 denied against 200 elsewhere, load 66 to 155 (median 85), frames before the own commit: 0
+  before the herald: 171/178 (96%) against 196/200 (98%), p 0.36, probes 1700
+  2 ms before: 157/178 (88%) against 182/200 (91%), p 0.4, probes 2600
+  best line of 14: most ahead, area 0.448, p 1 after Bonferroni
+  learned: right 51.9% (46.8% to 56.9%), area 0.517 (+-0.058), p 0.58, probes 3900
+peers-few-postgres: 32 reads, 178 denied against 222 busy, load 66 to 155 (median 85), frames before the own commit: 0
+  before the herald: 171/178 (96%) against 215/222 (97%), p 0.79, probes >5000
+  2 ms before: 157/178 (88%) against 207/222 (93%), p 0.11, probes 800
+  best line of 14: most ahead, area 0.453, p 1 after Bonferroni
+  learned: right 51.1% (46.2% to 56.0%), area 0.490 (+-0.057), p 0.73, probes >5000
