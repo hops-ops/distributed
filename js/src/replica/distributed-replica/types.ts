@@ -40,7 +40,11 @@ export type LiveDoubt = {
 	readonly before: ReplicaIndexMembership | null | undefined;
 	/** The last one that came after that, and the revision that the index then had. */
 	readonly left:
-		| { readonly said: ReplicaIndexMembership; readonly fence: string | undefined }
+		| {
+				readonly said: ReplicaIndexMembership;
+				readonly frame: boolean;
+				readonly fence: string | undefined;
+		  }
 		| undefined;
 };
 
@@ -59,6 +63,8 @@ export type LiveEntry = {
 	 * until the first frame.
 	 */
 	said?: ReplicaIndexMemberships;
+	/** What it said before that. */
+	previous?: ReplicaIndexMemberships;
 	/** Those indexes as it wrote them. */
 	lists?: Map<string, CacheIndex>;
 	/** Whether its last frame had no errors. */

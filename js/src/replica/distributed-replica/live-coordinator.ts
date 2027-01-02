@@ -245,13 +245,13 @@ export class LiveCoordinator {
 
 	/**
 	 * An operation that had a stream is collected, a while after the page closed it. What
-	 * has changed since its last result nobody has told, unless another operation on the
-	 * page that has the index has a stream too, or was answered later, or will be asked
-	 * for. Else one of those is asked for now.
+	 * has changed since its index was written nobody has told, unless another operation
+	 * on the page that has it has a stream too, or was asked for later, or will be. Else
+	 * one of those is asked for now.
 	 */
 	askAfter(key: string): void {
-		const last = this.#operations.written(key);
-		for (const indexKey of last.group?.live?.indexKeys ?? []) {
+		for (const indexKey of this.#operations.group(key)?.live?.indexKeys ?? []) {
+			const fence = this.#operations.fence(indexKey) ?? '0';
 			const shown = [...this.watchedOperations()].filter((watch) => {
 				const { query, live } = this.#operations.group(watch.key) ?? {};
 				return query?.indexKeys.has(indexKey) || live?.indexKeys.has(indexKey);
@@ -264,9 +264,7 @@ export class LiveCoordinator {
 					stream?.retry !== undefined ||
 					this.#offline()?.waits(watch.key) ||
 					this.#operations.compare(key, watch.key, 'query') === 'equal' ||
-					[last.query, last.live].every(
-						(revision = '0') => compareDistributedDecimal(query, revision) >= 0
-					)
+					compareDistributedDecimal(query, fence) >= 0
 				);
 			});
 			if (!told && shown[0] !== undefined) void this.fetch(shown[0], true);
@@ -325,6 +323,7 @@ export class LiveCoordinator {
 	#say(key: string, entry: LiveEntry, said?: ReplicaIndexMemberships): void {
 		const before = entry.said;
 		const { lists, others } = entry;
+		entry.previous = before;
 		entry.said = said;
 		entry.lists = this.#operations.lists(said);
 		const gone = [...(before ?? [])].filter(
@@ -345,6 +344,8 @@ export class LiveCoordinator {
 					const left = others.get(indexKey)?.left;
 					if (list && left && (isLast || left.fence === fence)) {
 						this.#operations.rewrite(list, left.said);
+						// What was answered is as late as its request says: see `askAfter`.
+						if (!left.frame) this.#operations.group(key)?.live?.indexKeys.delete(indexKey);
 					}
 					continue;
 				}
@@ -388,7 +389,8 @@ export class LiveCoordinator {
 	 * soon, or `by` has a stream that does.
 	 */
 	answered(by: string, memberships: ReplicaIndexMemberships): void {
-		const frame = this.#lives.get(by)?.said === memberships;
+		const stream = this.#lives.get(by);
+		const frame = stream?.said === memberships;
 		for (const [key, entry] of this.#lives) {
 			if (entry.said === memberships) continue;
 			for (const [indexKey, other] of memberships) {
@@ -398,10 +400,11 @@ export class LiveCoordinator {
 					entry.others.delete(indexKey);
 					this.state(key).doubts?.delete(JSON.stringify([by, indexKey]));
 				} else {
-					// Only an answer is left to the stream: a frame has been written.
-					const left = frame
-						? undefined
-						: { said: other, fence: this.#operations.fence(indexKey) };
+					// A frame is known to be later only if both said the same before it.
+					const left =
+						frame && !deepEqual(said, stream.previous?.get(indexKey))
+							? undefined
+							: { said: other, frame, fence: this.#operations.fence(indexKey) };
 					this.#doubt(key, entry, indexKey, by, other, left);
 				}
 			}

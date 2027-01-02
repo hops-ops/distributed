@@ -1295,6 +1295,55 @@ test('and an older frame of the same SQL begins no other stream anew', async () 
 	assert.equal(page.cost().streams, 2);
 });
 
+/** Two live queries of a list that end soon after a change, beside one that is not live. */
+async function lastTwo(changes, [first, then, gap]) {
+	const { titles } = QUERIES;
+	const latency = { begin: 10, wake: 25, there: 10, back: 10 };
+	const page = sharedLists(
+		{ other: titles, quick: titles, slow: titles },
+		{ latency: (which, name) => latency[which] ?? (name === 'slow' ? 200 : 10) }
+	);
+	page.rows = rows('1', '2');
+	for (const name of ['other', 'quick', 'slow']) {
+		page.show(name, name !== 'other');
+		await page.scheduler.advance(SECOND);
+	}
+	for (const change of changes) {
+		page.commit(change);
+		await page.scheduler.advance(40);
+	}
+	await page.scheduler.advance(gap);
+	first(page);
+	await page.scheduler.advance(5);
+	then(page);
+	await flush();
+	return page;
+}
+
+test('what the quicker of two streams said first stays if both end before the other one says it', async () => {
+	const page = await lastTwo(
+		[add('3')],
+		[({ watches }) => watches.quick.destroy(), ({ watches }) => watches.slow.destroy(), 20]
+	);
+	right(page, 'other');
+	await page.scheduler.advance(TEN_MINUTES);
+	right(page, 'other');
+});
+
+test('and if the slower one said what has passed, the query that is left is asked for', async () => {
+	const page = await lastTwo(
+		[add('3'), remove('3')],
+		[
+			({ streams }) => streams.find(({ name }) => name === 'slow').observer.complete(),
+			({ watches }) => watches.quick.destroy(),
+			150
+		]
+	);
+	assert.equal(page.ids('other'), '1,2,3');
+	await page.scheduler.advance(TEN_MINUTES);
+	right(page, 'other');
+});
+
 test('but not one that positions say is later', async () => {
 	const same = { ...QUERIES.titles, sql: 'titles' };
 	const page = sharedLists(
