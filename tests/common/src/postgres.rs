@@ -168,15 +168,25 @@ impl PostgresTestSchema {
     }
 }
 
+/// Ends every session that has a lock on a relation of the schema `$1`.
+const END_LOCKS: &str = "SELECT pg_terminate_backend(pid) \
+     FROM pg_locks JOIN pg_class ON pg_class.oid = relation \
+     WHERE relnamespace = (SELECT oid FROM pg_namespace WHERE nspname = $1) \
+       AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) \
+       AND pid <> pg_backend_pid() \
+     GROUP BY pid";
+
 impl Drop for PostgresTestSchema {
     /// `Drop` cannot await, and the test's runtime may be the current thread,
-    /// so the drop runs on a short-lived thread with its own runtime. A
-    /// connection that still holds a lock in the schema (a transaction left
-    /// open by a panic) makes the drop give up after `lock_timeout`, and a
-    /// database that is gone after [`DROP_TIMEOUT`], instead of hanging the
-    /// test; the schema is then left behind, as before.
+    /// so the drop runs on a short-lived thread with its own runtime. What the
+    /// test still has in flight, as when it panics, then stays as it is, since
+    /// its own thread waits here: a transaction that is open holds its locks in
+    /// the schema and does not end by itself. It is ended after `lock_timeout`.
+    /// A database that is gone makes the drop give up after [`DROP_TIMEOUT`],
+    /// instead of hanging the test; the schema is then left behind.
     fn drop(&mut self) {
         let database_url = self.database_url.clone();
+        let schema_name = self.schema_name.clone();
         let drop_schema = format!(
             "DROP SCHEMA IF EXISTS {} CASCADE",
             quote_identifier(&self.schema_name)
@@ -191,7 +201,13 @@ impl Drop for PostgresTestSchema {
                 let pool = connect(options, database_url.parse()?).await?;
                 let mut connection = pool.acquire().await?;
                 connection.execute("SET lock_timeout = '5s'").await?;
-                connection.execute(audited_schema_sql(drop_schema)).await?;
+                let drop_schema = || audited_schema_sql(drop_schema.clone());
+                if connection.execute(drop_schema()).await.is_err() {
+                    let ended = sqlx::query(END_LOCKS).bind(&schema_name);
+                    let ended = ended.execute(&mut *connection).await?.rows_affected();
+                    eprintln!("ended {ended} sessions with locks in test schema {schema_name}");
+                    connection.execute(drop_schema()).await?;
+                }
                 drop(connection);
                 pool.close().await;
                 Ok(())
@@ -315,19 +331,41 @@ mod tests {
         assert_eq!(resets.load(SeqCst), 0);
 
         let name = schema.schema_name().to_owned();
-        let exists = async |pool: &PgPool| {
-            let exists = "SELECT EXISTS (SELECT FROM pg_namespace WHERE nspname = $1)";
-            let exists = sqlx::query_scalar::<_, bool>(exists).bind(&name);
-            exists.fetch_one(pool).await.unwrap()
-        };
-        assert!(exists(repository.pool()).await);
+        assert!(exists(&name, repository.pool()).await);
         twice();
         let pool = opened(repository.pool()).await.unwrap();
         assert_eq!(resets.load(SeqCst), 0);
         assert_eq!(pool.size(), crate::POOL_CONNECTIONS);
         twice();
         drop(schema);
-        assert!(!exists(&pool).await, "its last connection was reset twice");
+        let left = exists(&name, &pool).await;
+        assert!(!left, "its last connection was reset twice");
+    }
+
+    async fn exists(schema: &str, pool: &PgPool) -> bool {
+        let exists = "SELECT EXISTS (SELECT FROM pg_namespace WHERE nspname = $1)";
+        let exists = sqlx::query_scalar(exists).bind(schema);
+        exists.fetch_one(pool).await.unwrap()
+    }
+
+    /// As a test that panics leaves one: nothing ends it while the schema is
+    /// dropped.
+    #[tokio::test]
+    async fn a_transaction_left_open_does_not_keep_the_schema() {
+        let what = "a schema that is locked";
+        let Some(schema) = PostgresTestSchema::create_from_env("locked", what).await else {
+            return;
+        };
+        let name = schema.schema_name().to_owned();
+        let repository = schema.repository_unmigrated().await;
+        let mut open = repository.pool().begin().await.unwrap();
+        open.execute("CREATE TABLE held (id INT)").await.unwrap();
+        open.commit().await.unwrap();
+        let mut open = repository.pool().begin().await.unwrap();
+        open.execute("SELECT * FROM held").await.unwrap();
+        drop(schema);
+        assert!(!exists(&name, repository.pool()).await);
+        drop(open);
     }
 
     #[tokio::test(flavor = "multi_thread")]
