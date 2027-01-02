@@ -26,7 +26,7 @@ groups the byte lanes of successive vertices and stores their differences.
 Images, JSON and padding stay verbatim. The build runs the actual Wasm
 decoder and compares both GLBs byte for byte before publishing. Serve
 the file as binary data without a Zstandard HTTP content encoding.
-The browser downloads about 23.5 MB once per page, 3.0 MB of it the photographed skin
+The browser downloads about 22.7 MB once per page, 3.0 MB of it the photographed skin
 and hair of both faces and 70 kB the wear of photographed denim. The checked-in
 GLBs are the sources of the bundle and serve the asset tools. The build does
 not publish them.
@@ -36,6 +36,11 @@ steps, checks the GLB lengths and decodes distinct images through the
 browser without premultiplication or color conversion. A page keeps one
 device-independent library through renderer replacement. Each mounted
 player gets independent pose, animation and material state.
+
+Tangents are 1.5 MB of the download. To leave them out and work them out in the loader looks like
+a way to save that, and is not: most garments have a chart whose halves mirror each other, and the others, even
+the face, are folded at a few points. There the relief has no direction, and a patch got black
+cracks. So they are on a coarser grid instead ([generate.mjs](generate.mjs)).
 
 ## Photographed skin
 
@@ -512,7 +517,8 @@ Such a hair is a ribbon three times as wide as itself, marked by a `u` below
 zero. The shader works out how much of each pixel the hair in the middle covers,
 so it gets faint instead of flickering, and it is gone where a pixel is wider
 than 2 mm. The lower lashes hang: when they pointed at whoever stands there, they were a row
-of dots. Locks fray by their height above the skin.
+of dots. They are a fringe of short fine ones from corner to corner, and a few longer tufts over
+it: tufts with nothing between them read as no lashes. Locks fray by their height above the skin.
 
 For a portrait the ribbons on the locks are only guides. The renderer [grows a
 full head of hair](../src/hair.rs) along them the first time it shows a haircut, and
@@ -661,7 +667,9 @@ small: the twelve before them, which had none, took more of both.
   under it, between the brows, beside the nose and across the forehead. A face at rest has
   none, whatever its jaw and nose. They go where a pixel is wider than a millimetre. The fold beside
   the mouth is in the shape itself, and a neck has no movement that could crease it.
-- **Teeth** are blocks of twenty points in GNM. [mouth.mjs](mouth.mjs) rounds them off. The shadow
+- **Teeth** are blocks of twenty points in GNM. [mouth.mjs](mouth.mjs) rounds them off. The lower
+  ones keep most of their corners, for often one sees no more of them, and are as light as the
+  upper ones, or a shouting mouth has a row of grey points. The shadow
   of the lips on them has an edge 4 mm wide (`edge_known`). To look for what throws it, as elsewhere,
   found the lip in one pixel and not in the next, and that was black dots.
 - **Moods** come, hold and go in [face.rs](../src/face.rs): joy, surprise, fear, anger, pain and
