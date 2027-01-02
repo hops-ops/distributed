@@ -114,7 +114,7 @@ async function walkIn(worlds, seed, steps, reported, seen, trace) {
 		// Some browsers have no locks: each of their pages sends what comes first.
 		const missing = dice.chance(0.2) ? ['navigator'] : [];
 		if (missing.length > 0) met('without locks');
-		return { world, user, trouble: 0, pages: [], missing };
+		return { world, user, trouble: 0, pages: [], opened: [], missing };
 	});
 	const [{ world: first }] = clients;
 	const service = new CommandService(() => first.profile.now() + skew);
@@ -161,7 +161,8 @@ async function walkIn(worlds, seed, steps, reported, seen, trace) {
 		world.transit = () => dice.below(3);
 		world.profile.latency = () => 1 + dice.below(3);
 		world.profile.committed = () => {
-			for (const { commandId } of kept(world)) saved.add(commandId);
+			// One that is issued again under its id is not there yet if the one before it is.
+			for (const { commandId, refused } of kept(world)) if (refused === undefined) saved.add(commandId);
 		};
 	}
 
@@ -180,6 +181,7 @@ async function walkIn(worlds, seed, steps, reported, seen, trace) {
 		});
 		for (const query of QUERIES) page.render(query, { live: dice.chance(0.5) });
 		client.pages.push(page);
+		client.opened.push(page);
 		return page;
 	};
 	const end = async (client, page, how) => {
@@ -267,7 +269,7 @@ async function walkIn(worlds, seed, steps, reported, seen, trace) {
 			met(client.world.online ? 'issued' : 'issued offline');
 		},
 		/** Who waits for a command does so no longer. */
-		async giveUp(_client, page) {
+		async giveUp(client, page) {
 			const waits = [...(page?.outcomes ?? [])].filter(([, outcome]) => outcome === 'pending');
 			if (waits.length === 0) return;
 			const [commandId] = dice.pick(waits);
@@ -277,7 +279,9 @@ async function walkIn(worlds, seed, steps, reported, seen, trace) {
 			await settle();
 			// Whether the disk is there or not: who waits for it is told, unless that has it.
 			const told = page.outcomes.get(commandId) !== 'pending' || saved.has(commandId);
-			assert.ok(told || !page.tab.alive, 'who gives up what the disk never had still waits');
+			// But one that says nothing may not have taken it either.
+			const silent = client.faulty && !page.tab.told();
+			assert.ok(told || silent || !page.tab.alive, 'who gives up what the disk never had still waits');
 		},
 		disconnect: (client) => connect(client, false),
 		connect: (client) => connect(client, true),
@@ -353,7 +357,7 @@ async function walkIn(worlds, seed, steps, reported, seen, trace) {
 		/** Or it does not take one thing, and takes what comes after that. */
 		fault(client) {
 			client.world.profile.failsOnce(new DOMException('no', 'QuotaExceededError'));
-			client.hung = true;
+			client.hung = client.faulty = true;
 			met('a write that fails');
 		},
 		async expire(client) {
@@ -576,7 +580,14 @@ async function walkIn(worlds, seed, steps, reported, seen, trace) {
 					(one.page === other.page || (other.had.has(one.id) && !client.hung));
 				if (before) assert.ok(one.at < other.at, `${other.number} ran before ${one.number}`);
 				// Whatever has become of the stores of a page, its user has the last word on a row.
+				// But another tab, which knows of none that is not kept, may send the next one.
+				const elsewhere =
+					!saved.has(one.id) &&
+					client.opened.some(
+						({ sent }) => sent !== one.page.sent && sent.some(({ name, commandId }) => name !== 'status' && commandId === other.id)
+					);
 				const undone =
+					!elsewhere &&
 					one.page === other.page &&
 					one.session === other.session &&
 					one.input.id === other.input.id &&

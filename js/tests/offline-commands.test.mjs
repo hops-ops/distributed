@@ -4659,7 +4659,7 @@ test('a sign-out does not let one overtake what is on its way, and is not kept',
 	assert.deepEqual(first(world), ['older', 'later']);
 });
 
-test('what the disk has not taken as another store is opened goes on in that one with another token', async () => {
+test('what the disk has not taken as another store is opened ends, also if its user has another token', async () => {
 	const world = new CommandWorld();
 	const page = opened(world);
 	await world.advance(SAVED);
@@ -4667,19 +4667,21 @@ test('what the disk has not taken as another store is opened goes on in that one
 	page.slow = 5_000;
 	page.openOffline('ada');
 	await world.advance(200);
-	const calls = [page.issue('todo.rename', ONE), page.issue('todo.rename', { id: '2', title: 'two' })];
+	page.issue('todo.rename', ONE);
 	await world.settle();
 	world.online = false;
 	page.client.invalidateAuthorization();
 	await world.settle();
 	page.openOffline('ada');
-	// The server names her again before that disk has opened.
 	world.online = true;
 	page.tab.dispatch('online');
 	void page.refresh('tasks');
+	await world.advance(200);
+	// The next store has this one to write before the last one has told what it has written.
+	page.issue('todo.rename', { id: '1', title: 'later' });
 	await world.advance(MINUTE);
-	assert.deepEqual(calls.map(({ commandId }) => page.outcomes.get(commandId).title), ['ONE', 'two']);
-	assert.deepEqual(ids(world.service.ran), ids(calls));
+	assert.deepEqual([...page.outcomes.values()], [ABORTED, { id: '1', title: 'later' }]);
+	assert.deepEqual(first(world), ['later']);
 	converged(world, page);
 });
 
@@ -4697,4 +4699,25 @@ test('nor is one issued again that a silent disk may have, whatever rights its u
 	await world.advance(SAVED);
 	assert.deepEqual(ids(world.service.ran), [commandId]);
 	converged(world, page);
+});
+
+test('one that was issued just before its user has other rights stays before those after it', async () => {
+	for (let turns = 0; turns < 40; turns += 1) {
+		const world = new CommandWorld();
+		const page = opened(world);
+		await world.advance(SAVED);
+		world.service.role = 'owner';
+		void page.refresh('tasks');
+		for (let turn = 0; turn < turns; turn += 1) await (turn % 6 === 5 ? macrotask() : undefined);
+		page.issue('todo.rename', ONE);
+		// The next one comes as soon as the page knows of them.
+		let later;
+		page.offline.subscribe(() => {
+			if (page.replica.scope?.authorizationGeneration !== 'rights:owner') return;
+			later ??= page.issue('todo.rename', { id: '1', title: 'later' });
+		});
+		await world.advance(SAVED);
+		assert.deepEqual([...page.outcomes.values()].map(({ title }) => title), ['ONE', 'later'], `after ${turns}`);
+		assert.deepEqual(first(world), ['ONE', 'later'], `after ${turns}`);
+	}
 });
