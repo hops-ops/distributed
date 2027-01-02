@@ -4,6 +4,10 @@ v5 is a breaking release. This page lists the public types, APIs, features
 and wire formats that were removed or renamed, and what to use instead. It
 does not cover internal changes.
 
+What changed after 5.0.0 is in
+[migrating to incremental live queries](migrating-to-incremental-live.md). It adds
+storage migration 0023 and changes how a new version is rolled out.
+
 ## Imports
 
 - **One public path per item.** Most crate-root re-exports are gone. The

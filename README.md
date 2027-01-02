@@ -758,6 +758,8 @@ Design notes record why a narrow behaviour is the way it is; they live in
 [`docs/design/`](docs/design/README.md).
 
 Upgrading from v4: [migrating to v5](docs/migrating-to-v5.md).
+Upgrading an application with live queries:
+[migrating to incremental live queries](docs/migrating-to-incremental-live.md).
 
 ## Repository layout
 
