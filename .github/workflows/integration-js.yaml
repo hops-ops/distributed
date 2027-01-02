@@ -38,6 +38,9 @@ jobs:
 
       - name: Run package quality checks on the minimum supported Node
         if: matrix.node-version == '20'
+        # Less than is left of the job's time, or nobody is told which test file did not end.
+        env:
+          TEST_FILE_MINUTES: '3'
         run: npm run quality
 
       - name: Run package compatibility checks on current Node
