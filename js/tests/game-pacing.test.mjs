@@ -307,6 +307,29 @@ test('idle pressure keeps actions, releases, mode changes and periodic refreshes
 	assert.equal(pacer.tryImmediate(1552, () => assert.fail()), false);
 });
 
+test('independent neutral commands reserve an immediate tick without banking repeats', () => {
+	let pending = 0, waiting = 0;
+	const pacer = new InputPacer({ rate: 20, pending: () => pending, waiting: () => waiting });
+	const sent = [];
+	const neutral = () => pacer.dispatch('fight:1', () => sent.push('neutral'), 0);
+	const edge = value => pacer.dispatch(undefined, () => sent.push(value), 0);
+	for (let now = 0; now <= 400; now += 50) pacer.update(now, neutral);
+	assert.deepEqual(sent, ['neutral'], 'no duplicates, even with no pending-input pressure');
+	assert.equal(pacer.tryImmediate(401, () => edge('grab')), true);
+	assert.deepEqual(sent, ['neutral', 'grab']);
+	for (let now = 451; now <= 1051; now += 50) pacer.update(now, neutral);
+	assert.deepEqual(sent, ['neutral', 'grab', 'neutral', 'neutral'], 'first release and keepalive remain');
+	assert.equal(pacer.tryImmediate(1052, () => edge('grab')), true);
+	pacer.update(1102, () => edge('guard'));
+	pacer.update(1152, () => edge('guard'));
+	pacer.update(1202, neutral);
+	pacer.update(1252, () => pacer.dispatch(0, () => sent.push('walk idle')));
+	pacer.update(1302, () => pacer.dispatch(0, () => sent.push('walk idle')));
+	pacer.update(1352, () => pacer.dispatch(0, () => sent.push('walk idle')));
+	assert.deepEqual(sent.slice(-6), ['grab', 'guard', 'guard', 'neutral', 'walk idle', 'walk idle'],
+		'guard, release and ordinary idle use their normal pacing');
+});
+
 test('a rejected send cannot establish or renew the idle baseline', () => {
 	const pacer = new InputPacer({ rate: 20 });
 	let attempts = 0;

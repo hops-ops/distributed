@@ -70,7 +70,7 @@ import { chargeButtons, chargeFireTime, keyboardCharge, padCharge, type Charge }
 import { greeting, petCoat, petKind } from './companion-input.ts';
 import { encounterHud } from './encounter-hud.ts';
 import { combatIndicator, pitButtons } from './combat.ts';
-import { exploreIdle, settled, waitsForRoom } from './idle-input.ts';
+import { exploreIdle, idleFightKey, settled, waitsForRoom } from './idle-input.ts';
 import { expedition } from './expedition.ts';
 import { earthUpdates, type EarthView } from './earth.ts';
 import { pieces, type PiecesView } from './pieces.ts';
@@ -1306,8 +1306,12 @@ function start({ view: initial, glue, loadAvatars, terrain, mount, soil }: Await
 		if (combat && fights?.busy()) {
 			chargeQueued = fireQueued = false;
 			clickFrom = undefined;
-			const seq = client.sendInput(combat);
-			fights.sent(combat, seq);
+			const key = client.authority?.connection.canSendInput() ? idleFightKey(body, combat, pit.room()) : undefined;
+			const seq = commandFrames.dispatch(key, () => {
+				const sent = client.sendInput(combat);
+				fights.sent(combat, sent);
+				return sent;
+			}, 0);
 			pit.noteArrivalInput(seq);
 			return;
 		}

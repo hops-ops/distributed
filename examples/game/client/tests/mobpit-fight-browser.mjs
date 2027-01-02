@@ -136,49 +136,48 @@ test('a walk-up grapple, slam and mount keep both players in the same live stree
 	await page.locator('#street-fight-target[data-locked=true]').waitFor();
 	assert.equal((await street(page)).status, undefined);
 	const initial = await position(page);
-	await page.keyboard.press('l');
-	await page.keyboard.down('w');
-	await page.keyboard.press('k');
-	await page.keyboard.up('w');
-	await action(page, 'Slam');
-	assert.equal((await street(page)).target, focus);
-	// A spectator on another corner can be beyond local targeting range.
-	// Check the live playback carried by the room for that viewer.
+	// Observe the room and arm both follow-ups before starting the throw.
+	// The room keeps ticking while the two browsers and the test process
+	// wait for one another. Inspect the target on the frame offering the tap.
 	const seen = other.page.waitForFunction(id => {
 		const m = window.mobpit;
 		return !m.fight().status && m.client.authority.replica.entities()
 			.some(e => e.kind === 12 && e.fields.rival === id && e.fields.owner && e.fields.action &&
 				e.fields.playback.length && e.fields.hp === 72);
 	}, focus, { polling: 20, timeout: 10_000 });
-	// The two browsers present independently. Waiting for the witness
-	// between mount and punch can use up the entire time on top.
-	async function mountAndPunch() {
-		// The room allows 21 ticks after impact for a fresh grab. Send
-		// each tap from the page that sees the prompt so a browser round
-		// trip under load cannot spend the rest of that window.
-		for (const code of ['KeyL', 'KeyJ']) {
-			const tap = await page.waitForFunction(code => {
-				const s = window.mobpit.fight().status;
-				if (s?.lead !== 0 || (code === 'KeyL' ? s.mount !== false : s.action[0] !== 'Control')) return;
-				const target = document.activeElement ?? document.body;
-				const key = { code, key: code.at(-1).toLowerCase(), bubbles: true, cancelable: true };
-				const handled = !target.dispatchEvent(new KeyboardEvent('keydown', key));
-				target.dispatchEvent(new KeyboardEvent('keyup', key));
-				return { handled, phase: s.action[0], age: s.age[0] };
-			}, code, { polling: 10, timeout: code === 'KeyL' ? 4500 : 10_000 });
-			const input = await tap.jsonValue();
-			assert.ok(input.handled, JSON.stringify(input));
-		}
-		const result = await page.waitForFunction(() => {
+	const tap = code => page.waitForFunction(code => {
+		const f = window.mobpit.fight(), s = f.status;
+		if (s?.lead !== 0 || (code === 'KeyL' ? s.mount !== false : s.action[0] !== 'Control')) return;
+		const target = document.activeElement ?? document.body;
+		const key = { code, key: code.at(-1).toLowerCase(), bubbles: true, cancelable: true };
+		const handled = !target.dispatchEvent(new KeyboardEvent('keydown', key));
+		target.dispatchEvent(new KeyboardEvent('keyup', key));
+		return { handled, phase: s.action[0], age: s.age[0], target: f.target };
+	}, code, { polling: 10, timeout: 10_000 });
+	async function slam() {
+		await page.keyboard.press('l');
+		await page.keyboard.down('w');
+		await page.keyboard.press('k');
+		await page.keyboard.up('w');
+	}
+	const [mount, punch, result] = await Promise.all([
+		tap('KeyL'), tap('KeyJ'),
+		page.waitForFunction(() => {
 			const s = window.mobpit.fight().status;
 			if (s?.action[0] === 'Ground' && s.event.action === 'Ground') return s.health;
-		}, null, { polling: 10, timeout: 10_000 });
-		const health = await result.jsonValue();
-		assert.equal(health[0], 100);
-		assert.ok(health[1] < 72);
-		await page.waitForFunction(() => !window.mobpit.fight().status);
+		}, null, { polling: 10, timeout: 10_000 }),
+		seen, slam()
+	]);
+	for (const [handle, phase] of [[mount, 'Slam'], [punch, 'Control']]) {
+		const input = await handle.jsonValue();
+		assert.ok(input.handled, JSON.stringify(input));
+		assert.equal(input.phase, phase);
+		assert.equal(input.target, focus);
 	}
-	await Promise.all([seen, mountAndPunch()]);
+	const health = await result.jsonValue();
+	assert.equal(health[0], 100);
+	assert.ok(health[1] < 72);
+	await page.waitForFunction(() => !window.mobpit.fight().status);
 	const here = await position(page);
 	assert.ok(Math.hypot(here[0] - initial[0], here[1] - initial[1]) < 5);
 	await page.keyboard.press('Tab');

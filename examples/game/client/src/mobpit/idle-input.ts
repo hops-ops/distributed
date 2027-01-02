@@ -1,4 +1,5 @@
 import { AIRFIELD_ZONE, BUTTON, PIT_RULES, PIT_WORLD, type PitInput, type PlayerFields } from '#mobpit';
+import { WRESTLE } from './sparring/field-input.ts';
 
 /** Use the same quiet stance while either renderer is preparing the
  * first view. A handoff is live play and keeps the player's real input. */
@@ -18,6 +19,20 @@ function idle(input: PitInput): boolean {
 export function settled(body: Motion, input: PitInput): boolean {
 	return !body.vx && !body.vy && !body.vz && !body.air && !body.cd && !body.dash && !body.buf &&
 		!body.held && !body.travel && !body.dead && idle(input);
+}
+
+/** Paired Play commands use the room's own animation tick. Send the
+ * first release and a periodic keepalive, but a repeated neutral sample
+ * cannot advance the fight. Guard, movement, attacks, openers and tagged
+ * follow-ups still own their outgoing ticks. */
+export function idleFightKey(body: Motion, input: PitInput, room: string | undefined): string | undefined {
+	// A pending opener can also emit ordinary idle frames. Keep sending
+	// those until the motor has stopped so a running approach still brakes.
+	if (settled(body, input)) return `waiting:${room}:${input.buttons}`;
+	const fight = BUTTON.bedOne | BUTTON.bedTwo | BUTTON.noComp | BUTTON.aim;
+	if ((input.buttons & ~BUTTON.explore) !== fight || input.mx !== 1 || input.my !== 0 ||
+		!input.delayMs || (input.shot !== WRESTLE && input.shot !== 0)) return;
+	return `fight:${room}:${input.delayMs}:${input.shot}`;
 }
 
 const PASSAGE_END = PIT_WORLD.roomSize / 2 + PIT_WORLD.passage;
