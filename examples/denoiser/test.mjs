@@ -2,7 +2,8 @@
 // Headless Chrome checks: quality vs the many-ray reference, stability, adapter name.
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
-import { readFileSync, existsSync } from "node:fs";
+import { mkdtempSync, readFileSync, existsSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { extname, join } from "node:path";
 
 const root = new URL(".", import.meta.url).pathname;
@@ -34,7 +35,10 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function chromeEval(url) {
   const chrome = process.env.CHROME ?? "/usr/local/bin/chrome";
-  const port = 9223;
+  // Chrome requires a non-default profile for remote debugging. Give each
+  // check its own profile and let Chrome choose an available loopback port.
+  const profile = mkdtempSync(join(tmpdir(), "denoiser-chrome-"));
+  const endpoint = join(profile, "DevToolsActivePort");
   const child = spawn(
     chrome,
     [
@@ -42,16 +46,19 @@ async function chromeEval(url) {
       "--no-sandbox",
       "--enable-unsafe-webgpu",
       "--use-angle=swiftshader",
-      `--remote-debugging-port=${port}`,
+      `--user-data-dir=${profile}`,
+      "--remote-debugging-port=0",
       "about:blank",
     ],
     { stdio: "ignore" },
   );
+  const closed = new Promise((resolve) => child.once("close", resolve));
   let ws;
   try {
     let version;
     for (let i = 0; i < 40; i++) {
       try {
+        const [port] = readFileSync(endpoint, "utf8").split("\n");
         version = await (await fetch(`http://127.0.0.1:${port}/json/version`)).json();
         break;
       } catch {
@@ -140,6 +147,8 @@ async function chromeEval(url) {
   } finally {
     ws?.close();
     child.kill("SIGKILL");
+    await closed;
+    rmSync(profile, { recursive: true, force: true, maxRetries: 3 });
   }
 }
 
