@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { delayDisplay, delayRoomAdmission, openPit, startBrowserPit } from './helpers/webgpu-browser.mjs';
 import { market } from './helpers/coppercross.mjs';
+import { tapFocus } from './helpers/street.mjs';
 import { CUE } from '../src/mobpit/habitat-sound.ts';
 import { KIND } from '../src/generated/mobpit/index.ts';
 
@@ -154,7 +155,7 @@ test('a walk-up grapple, slam and mount keep both players in the same live stree
 	// Choose a close, approaching walker with room at the crossing.
 	// Do not spend the approach window waiting for the other browser.
 	await look(page, 2.25, 'walkup');
-	await page.keyboard.press('Tab');
+	await tapFocus(page);
 	await page.locator('#street-fight-target[data-locked=true]').waitFor();
 	const { locked: focus, status } = await street(page);
 	assert.ok(focus > 0);
@@ -198,7 +199,7 @@ test('a walk-up grapple, slam and mount keep both players in the same live stree
 	await page.waitForFunction(() => !window.mobpit.fight().status);
 	const here = await position(page);
 	assert.ok(Math.hypot(here[0] - initial[0], here[1] - initial[1]) < 5);
-	await page.keyboard.press('Tab');
+	await tapFocus(page);
 	await page.waitForFunction(() => !window.mobpit.fight().locked);
 	assert.equal(await page.evaluate(() => window.mobpit.renderer.cameraPreset()), 'exploration');
 	// We can walk before they get up. They become a threat again
@@ -401,7 +402,7 @@ test('quick combo taps reach the room while a slow presentation withholds displa
 	// Start within one step so a departing walker or parked car
 	// cannot decide whether we ever observe the opening jab.
 	await look(page, 1.35, 'throw');
-	await page.keyboard.press('Tab');
+	await tapFocus(page);
 	const id = (await street(page)).locked;
 	assert.ok(id);
 	try {
@@ -433,7 +434,7 @@ test('quick combo taps reach the room while a slow presentation withholds displa
 // traffic are covered by the walk-up test, including a moving target.
 async function grabAtCrossing(page) {
 	await look(page, 1.35, 'throw');
-	await page.keyboard.press('Tab');
+	await tapFocus(page);
 	const id = (await street(page)).locked;
 	assert.ok(id);
 	await page.keyboard.press('l');

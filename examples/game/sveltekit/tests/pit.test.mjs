@@ -17,6 +17,7 @@ import { AIRFIELD_ZONE, KIND } from '../src/lib/generated/mobpit/index.ts';
 
 import { RANGE_ZONE } from '../../client/src/mobpit/arms/yard-site.ts';
 import { webGpuArgs } from '../../client/tests/helpers/webgpu-launch.mjs';
+import { strikeWalker } from '../../client/tests/helpers/street.mjs';
 import { startCelld } from '../../client/tests/helpers/celld.mjs';
 import { startFleet } from '../../client/tests/helpers/fleet.mjs';
 import { teeChild } from '../../client/tests/helpers/diag.mjs';
@@ -655,24 +656,7 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 			}
 			// The previous destination equipped a firearm. Make sure the
 			// signed street visit really accepts hand-to-hand inputs.
-			await bob.waitForFunction(() => {
-				const m = window.mobpit, s = m.fight(), me = m.pit.me().fields;
-				// Meet a walker coming into range. A departing pedestrian can
-				// legitimately escape the jab between focus and contact.
-				const p = s.people.find(p => p.available && p.distance < 1.25 &&
-					Math.abs(p.z - me.z) < 0.2 && (p.x - me.x) * p.vx + (p.y - me.y) * p.vy <= 0);
-				if (!p) return false;
-				m.renderer.setCameraBearing(Math.atan2(me.y - p.y, me.x - p.x) + 0.42);
-				return s.near === p.id && p.visible;
-			}, null, ready);
-			await bob.keyboard.press('Tab');
-			const target = await bob.evaluate(() => window.mobpit.fight().locked);
-			assert.ok(target > 0);
-			await bob.keyboard.press('j');
-			await bob.waitForFunction(id => {
-				const s = window.mobpit.fight();
-				return s.locked === id && s.people.some(p => p.id === id && p.hostile && p.hp < 100);
-			}, target, ready);
+			await strikeWalker(bob, KIND.fight, ready, step);
 			assert.equal(await bob.textContent('[data-testid=user]'), 'bob');
 		}
 		assert.deepEqual(errors, []);
