@@ -882,7 +882,7 @@ async fn too_much_to_ask_wakes_all_whom_it_may_concern() {
         let talks = (from..from + count).map(move |at| talk(&format!("n{at}"), club, "-", "x"));
         talks.collect::<Vec<_>>()
     };
-    for (what, write, wakes) in [
+    for (what, write, concerns) in [
         ("a club of nobody's", vec![club("c3", "a", 1, false)], false),
         ("1,024 rows of nobody's", talks(0, 1_024, "none"), false),
         ("1,025 rows of nobody's", talks(0, 1_025, "none"), true),
@@ -896,14 +896,21 @@ async fn too_much_to_ask_wakes_all_whom_it_may_concern() {
         ("another big club", vec![club("c4", "a", 1, false)], false),
     ] {
         let change = heard_of(&of.store, &mut heard, write).await;
-        assert_eq!(touches(&read.read, &held, &change).await, wakes, "{what}");
+        // A read that is awake looks at every change.
+        let awake = hub.changes();
+        assert_eq!(
+            touches(&read.read, &held, &change).await,
+            concerns,
+            "{what}"
+        );
+        assert_eq!(wakes(&read.read, &held, &awake), concerns, "{what}");
     }
-    for (users, wakes) in [(65_536, false), (1, true)] {
+    for (users, concerns) in [(65_536, false), (1, true)] {
         // Nobody asks about these.
         run(of.store.pool(), many_places("c4", users)).await;
         let change = heard_of(&of.store, &mut heard, talks(0, 1, "c4")).await;
         let woken = touches(&read.read, &held, &change).await;
-        assert_eq!(woken, wakes, "{users} more users of a talk");
+        assert_eq!(woken, concerns, "{users} more users of a talk");
     }
     assert!(!lock(&hub.engine).is_asking());
 }
