@@ -1,29 +1,22 @@
-# Distributed 5.0.0
+### What's changed in v5.25.0
 
-**Upgrading from v4?** Read the [migration guide](https://github.com/hops-ops/distributed/blob/v5.0.0/docs/migrating-to-v5.md)
-before deploying. Keep the Rust framework, the CLI and the JavaScript client
-on the same version.
+* chore(game): Mob Pit faces show feelings and speak their lines (#683) (by @patrickleet)
 
-- **Commands and projections.** Typed commands use a shared command ledger.
-  Projections own read model writes. Snapshot projections use source versions
-  to ignore older inputs, and stream-ordered projections stop on an ordering
-  violation.
-- **GraphQL and TypeScript.** Run authorized queries inside an application-owned
-  SQLx transaction. The [query client](https://github.com/hops-ops/distributed/blob/v5.0.0/docs/guides/query-client.md)
-  runs generated queries over HTTP, including during SvelteKit server rendering.
-- **Operations.** Use `distributed projections stopped`, `distributed outbox failed`
-  and `distributed dead-letters list` to investigate delivery failures. A failed
-  outbox row holds later messages in its stream until you requeue or discard it.
-- **Games and leaderboards.** `distributed_game` and `distributed_game_macros`
-  support authoritative multiplayer zones. Leaderboards have moved to
-  `distributed_leaderboard`.
+  * chore(game): give Mob Pit characters faces that feel and talk
 
-## Before upgrading
+  * chore(game): let nobody in Mob Pit begin with a blink
 
-Plan a broker cutover. The v4 and v5 wire formats cannot share a broker.
-Review [storage migration 0020](https://github.com/hops-ops/distributed/blob/v5.0.0/docs/migrating-to-v5.md#storage)
-before upgrading an existing database. It clears projector receipts and
-releases stopped partitions. Stream-ordered projections that cannot tolerate
-reapplying inputs need a rebuild.
+  The pictures of the haircuts caught it. They are made again with the new models.
 
-[Full comparison with v4.12.3](https://github.com/hops-ops/distributed/compare/v4.12.3...v5.0.0)
+  * chore(game): let residents of Mob Pit greet who they walk up to
+
+  They looked at a player from 3.5 m and decided there whether to nod, which takes less than 2.7 m. Now the nod, and the hello that goes with it, comes when they are close enough.
+
+* feat(game): let Mob Pit players choose when to reload after a deployment (#686) (by @patrickleet)
+
+  * Let Mob Pit players choose when to rejoin after a deployment [[handle-production-updates-during-mob-pit-sessions]]
+
+  * Withdraw reload consent when a new activation supersedes the prompt [[handle-production-updates-during-mob-pit-sessions]]
+
+
+See full diff: [v5.24.0...v5.25.0](https://github.com/hops-ops/distributed/compare/v5.24.0...v5.25.0)
