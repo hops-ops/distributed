@@ -42,6 +42,14 @@ import type { ReplicaWatchState } from './watch.js';
  * an error it did not mark (a refused credential, a protocol violation, a
  * rejected operation) is terminal and never reopened here.
  */
+/**
+ * Whether a service refused the scope that a request names, as its session has another
+ * one. It does not say which: whoever names none is told.
+ */
+function refusesScope({ errors }: { readonly errors?: readonly GqlError[] }): boolean {
+	return errors?.some(({ extensions }) => extensions?.code === 'FRESHNESS_SCOPE_CHANGED') === true;
+}
+
 function liveErrorIsRetryable(error: unknown): boolean {
 	return (
 		error !== null &&
@@ -659,11 +667,7 @@ export class LiveCoordinator {
 				) {
 					return;
 				}
-				if (
-					request.extensions.gatewayFreshness !== undefined &&
-					result.errors?.some(({ extensions: of }) => of?.code === 'FRESHNESS_SCOPE_CHANGED')
-				) {
-					// It does not say what the scope is now. Whoever names none is told.
+				if (request.extensions.gatewayFreshness !== undefined && refusesScope(result)) {
 					this.#refusedScope = scope;
 					return this.#askAgain(watch, flight);
 				}
@@ -865,7 +869,10 @@ export class LiveCoordinator {
 							}
 							return;
 						}
+						const unwanted = refusesScope(result);
+						if (unwanted) this.#refusedScope = this.#authority.scope;
 						if (
+							unwanted ||
 							this.#authority.contradicts(
 								watch.artifact.protocol.schemaHash,
 								result.extensions?.distributed
