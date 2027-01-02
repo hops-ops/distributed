@@ -1155,7 +1155,7 @@ impl Stage {
                 _ => format!("peer{number}"),
             };
             let peer = Connection::open(&address, &token(&name, "reader")?, aside.clone()).await?;
-            for (number, query) in queries.iter().enumerate() {
+            for (number, query) in queries.iter().enumerate().take(options.peer_reads) {
                 let text = format!("subscription {{ {query} }}");
                 peer.subscribe(number, &text, &none, false);
                 // As much work, by a table that the user does not read.

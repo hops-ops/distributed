@@ -1,4 +1,4 @@
-W=/Users/patrickleet/dev/hops-ops/hops/distributed/.claude/worktrees/agent-a8752c3d46d915765; cd $W
+W=$(git rev-parse --show-toplevel); cd $W
 export DOCKER_HOST=unix://$HOME/.orbstack/run/docker.sock
 B=$W/target/b-head/release/subject
 target/t.sh try-dear100 $B --timing 20 --attack dear --weight 100 --body 200000 --keeper no; cat target/timing/try-dear100.log

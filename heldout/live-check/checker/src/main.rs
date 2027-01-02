@@ -99,6 +99,7 @@ async fn start() -> Result<(), Failure> {
             cache: get("cache", "no") == "yes",
             kept: get("keeper", "yes") == "yes",
             peers: get("peers", "0").parse()?,
+            peer_reads: get("peer-reads", "1000").parse()?,
             second: get("writer", "origin") == "second",
             others_second: get("others", "origin") == "second",
             gap: (gap[0].parse()?, gap[gap.len() - 1].parse()?),

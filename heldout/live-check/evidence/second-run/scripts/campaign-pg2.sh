@@ -1,6 +1,6 @@
 #!/bin/sh
 # the rest of the Postgres campaign, with release builds; first the seeds again that met a timeout
-W=/Users/patrickleet/dev/hops-ops/hops/distributed/.claude/worktrees/agent-a8752c3d46d915765; cd $W
+W=$(git rev-parse --show-toplevel); cd $W
 export DOCKER_HOST=unix://$HOME/.orbstack/run/docker.sock
 at="--database postgres --container live-heldout-pg-a8752c3d"
 r() { log=$1; shift; target/bin/checker4 --old target/bin/old-release --new target/bin/head-release --quiet 450 --commits 30 "$@" $at > $log 2>&1; }

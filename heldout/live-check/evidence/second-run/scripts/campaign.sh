@@ -1,6 +1,6 @@
 #!/bin/sh
 # campaign.sh <sqlite|pg>: fresh seeds of the new head against the old version
-W=/Users/patrickleet/dev/hops-ops/hops/distributed/.claude/worktrees/agent-a8752c3d46d915765; cd $W
+W=$(git rev-parse --show-toplevel); cd $W
 export DOCKER_HOST=unix://$HOME/.orbstack/run/docker.sock
 where=$1; mkdir -p target/campaign
 case $where in

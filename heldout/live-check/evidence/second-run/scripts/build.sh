@@ -1,7 +1,7 @@
 #!/bin/sh
 # builds the application against a worktree: build.sh <worktree> <name>
 set -eu
-W=/Users/patrickleet/dev/hops-ops/hops/distributed/.claude/worktrees/agent-a8752c3d46d915765
+W=$(git rev-parse --show-toplevel)
 here=$W/heldout/live-check
 export CARGO_BUILD_JOBS=4
 mkdir -p "$1/heldout/live-check"

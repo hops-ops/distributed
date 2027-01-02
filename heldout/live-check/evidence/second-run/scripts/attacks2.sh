@@ -1,5 +1,5 @@
 #!/bin/sh
-W=/Users/patrickleet/dev/hops-ops/hops/distributed/.claude/worktrees/agent-a8752c3d46d915765; cd $W
+W=$(git rev-parse --show-toplevel); cd $W
 H=target/bin/head-release
 t() { name=$1; shift; target/t4.sh b-$name-sqlite $H "$@" --keeper no; }
 t many2 --timing 300 --attack many --cases paged --reads 32 --writer second

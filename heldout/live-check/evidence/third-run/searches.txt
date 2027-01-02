@@ -1,0 +1,48 @@
+Executions after commits that are denied to the reader, found without a clock, as printed at the time.
+
+wakes-sqlite.txt 40 seeds 1 with findings {'reads': 701, 'commits': 4759, 'closed_rows': 40806, 'unknown_statements': 1}
+   absent: 12 of 258 executed
+   absent + database: 18 of 76 executed
+   absent + database + leads on + no index + seen: 9 of 9 executed
+   absent + database + no index: 37 of 38 executed
+   absent + database + no index + seen: 91 of 92 executed
+   absent + database + seen: 65 of 83 executed
+   absent + leads on: 0 of 4 executed
+   absent + leads on + no index: 11 of 12 executed
+   absent + leads on + no index + seen: 58 of 58 executed
+   absent + leads on + seen: 12 of 12 executed
+   absent + no index: 215 of 253 executed
+   absent + no index + seen: 75 of 77 executed
+   absent + seen: 68 of 126 executed
+   aside: 0 of 25428 executed
+   closed: 2 of 13487 executed
+   database: 172 of 462 executed
+   database + leads on: 17 of 22 executed
+   database + leads on + no index: 16 of 16 executed
+   database + leads on + no index + seen: 203 of 205 executed
+   database + leads on + seen: 113 of 134 executed
+   database + no index: 175 of 263 executed
+   database + no index + seen: 489 of 505 executed
+   database + seen: 154 of 238 executed
+   leads on: 723 of 1894 executed
+   leads on + no index: 1033 of 1092 executed
+   leads on + no index + seen: 2276 of 2302 executed
+   leads on + seen: 987 of 1223 executed
+   no index: 8397 of 10478 executed
+   no index + seen: 7888 of 8883 executed
+   seen: 9775 of 15659 executed
+FINDING seed=1798838372438279 commit=25 closed member: "subscription Q($w0: amber_bool_exp) { amber(where: $w0) { id as_state: state note doc jetty_id all_heath { id state amber_id its_heath { state a
+FINDING seed=1798838372438279 commit=31 closed member: "subscription Q($w0: amber_bool_exp) { amber(where: $w0) { id as_state: state note doc jetty_id all_heath { id state amber_id its_heath { state a
+
+The limits, 12 commits each, one process, SQLite:
+{"announced":12,"attack":"tells","case":"offset 1000, limit 50","denied":0,"elsewhere":0,"frames":0,"own":12}
+{"announced":12,"attack":"tells","case":"offset 4000, limit 50","denied":0,"elsewhere":0,"frames":0,"own":12}
+{"announced":12,"attack":"tells","case":"offset 4046, limit 50","denied":0,"elsewhere":0,"frames":0,"own":12}
+{"announced":12,"attack":"tells","case":"offset 4047, limit 50","denied":12,"elsewhere":0,"frames":0,"own":12}
+{"announced":12,"attack":"tells","case":"offset 4090, limit 6","denied":0,"elsewhere":0,"frames":0,"own":12}
+{"announced":12,"attack":"tells","case":"offset 4090, limit 7","denied":12,"elsewhere":0,"frames":0,"own":12}
+{"announced":12,"attack":"tells","case":"offset 4095, limit 1","denied":0,"elsewhere":0,"frames":0,"own":12}
+{"announced":12,"attack":"tells","case":"offset 4096, limit 1","denied":12,"elsewhere":0,"frames":0,"own":12}
+{"announced":12,"attack":"tells","case":"offset 4097, limit 1","denied":12,"elsewhere":0,"frames":0,"own":12}
+{"announced":12,"attack":"tells","case":"nested","denied":0,"elsewhere":0,"frames":0,"own":12}
+{"announced":12,"attack":"tells","case":"4 nested counts","denied":0,"elsewhere":0,"frames":0,"own":12}

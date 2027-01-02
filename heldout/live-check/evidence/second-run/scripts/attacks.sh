@@ -1,6 +1,6 @@
 #!/bin/sh
 # attacks.sh <sqlite|pg|gw>: every attack in one setting, one after another
-W=/Users/patrickleet/dev/hops-ops/hops/distributed/.claude/worktrees/agent-a8752c3d46d915765; cd $W
+W=$(git rev-parse --show-toplevel); cd $W
 H=target/bin/head-release; where=$1
 case $where in
   sqlite) at=""; dear="--weight 40 --body 200000"; yoke="--weight 80 --body 200000";;

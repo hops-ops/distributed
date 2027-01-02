@@ -1,6 +1,6 @@
 #!/bin/sh
 # the first timing campaign: three settings of the new head side by side, and the version before it as a control
-W=/Users/patrickleet/dev/hops-ops/hops/distributed/.claude/worktrees/agent-a8752c3d46d915765; cd $W
+W=$(git rev-parse --show-toplevel); cd $W
 H=target/bin/head-release; PG="--database postgres --container live-heldout-pg-a8752c3d"
 T="--rest 60,210 --cases paged,worded,unindexed"
 O="--rest 60,210 --cases claimed,mixed,comment,membership,tagging,parent,hidden"

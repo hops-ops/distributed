@@ -46,6 +46,8 @@ pub struct Options {
     pub kept: bool,
     /// Others of the reader's role with the same live reads.
     pub peers: usize,
+    /// How many of the user's reads each of them has open too.
+    pub peer_reads: usize,
     /// Whether the user's own commits come from a second process.
     pub second: bool,
     /// Whether the commits of others do, in the attack `many`.

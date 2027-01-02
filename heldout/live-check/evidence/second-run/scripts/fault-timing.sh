@@ -1,6 +1,6 @@
 #!/bin/sh
 # the timing trials on the scratch copy, each fault on the cases it should show in
-W=/Users/patrickleet/dev/hops-ops/hops/distributed/.claude/worktrees/agent-a8752c3d46d915765; cd $W
+W=$(git rev-parse --show-toplevel); cd $W
 F=target/bin/faulty-release
 LIVE_FAULT=debounces target/t4.sh f-debounces $F --timing 40 --cases paged,worded,unindexed --rest 160,310
 LIVE_FAULT=counts-every-execution target/t4.sh f-counts $F --timing 150 --cases mixed,comment,tagging,parent --rest 60,210

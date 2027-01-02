@@ -1,6 +1,6 @@
 #!/bin/sh
 # t.sh <name> <binary> <options...>: one timing run with a log and trials of its own
-W=/Users/patrickleet/dev/hops-ops/hops/distributed/.claude/worktrees/agent-a8752c3d46d915765
+W=$(git rev-parse --show-toplevel)
 cd $W; name=$1; bin=$2; shift 2
 export DOCKER_HOST=unix://$HOME/.orbstack/run/docker.sock
 mkdir -p target/timing
