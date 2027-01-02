@@ -166,6 +166,55 @@ fn vesper_pores(s:VertexOut,n:vec3<f32>,place:vec3<f32>,much:f32)->vec3<f32> {
     return vesper_tilt(s,n,.001*vec2(dot(slope,right),dot(slope,down)));
 }
 
+// Creases of a face, where its movements push the skin together: how deep each is, in
+// millimetres. `place` is on the chart of faces, in millimetres from its middle and up. A line is
+// where it is on everyone, and `squeezed` is the share of the skin around it that is gone.
+fn vesper_line(off:f32,wide:f32)->f32 {
+    return exp(-vesper_sq(off/wide));
+}
+// The same again and again, so far apart.
+fn vesper_lines(at:f32,apart:f32,wide:f32)->f32 {
+    return vesper_line((fract(at/apart)-.5)*apart,wide);
+}
+fn vesper_creases(place:vec2<f32>,squeezed:f32,pixel:f32)->f32 {
+    let turned=place.x;
+    let at=vec2(abs(turned),place.y);
+    // A line is a millimetre wide.
+    let fine=1.-smoothstep(.4,1.1,pixel);
+    if squeezed<.01 || fine==0. {return 0.;}
+    let much=smoothstep(.03,.3,squeezed);
+    // No line of a face is straight or has the same depth all along.
+    let loose=vesper_noise(at*.11)+.5*vesper_noise(at*.29)-.75;
+    // Across the forehead, and no two alike. Brows that go up take little of it away, and a frown
+    // more, which has other lines. Above the nose, where both pull, these stop.
+    let brow=smoothstep(1617.,1630.,at.y)*(1.-smoothstep(30.,52.,at.x))
+        *smoothstep(.01,.05,squeezed)*(1.-smoothstep(.07,.13,squeezed))
+        *(1.-min(1.2*vesper_gauss(at,vec2(0.,1632.),vec2(15.,17.)),1.));
+    let row=floor(at.y/8.7);
+    let own=vesper_hash(vec2(row,3.));
+    let bow=(own-.5)*3.+1.2*sin(.075*turned+6.3*own)-.0016*at.x*at.x;
+    let across=(.3+.25*own)*brow*(.65+.35*sin(.11*turned+17.*own))
+        *vesper_line(at.y-8.7*(row+.5)-bow,1.1+.5*own);
+    // Two between the brows.
+    let frown=vesper_gauss(at,vec2(7.,1611.),vec2(7.,13.));
+    var deep=.7*frown*vesper_line(at.x-7.-.12*(at.y-1611.)-1.5*loose,.9);
+    // A fan beside the eye, from its outer corner.
+    let fan=at-vec2(45.,1598.);
+    let far=length(fan);
+    let side=smoothstep(3.,9.,far)*(1.-smoothstep(17.,30.,far))*smoothstep(-.1,.35,fan.x/max(far,.1));
+    let turn=atan2(fan.y,fan.x);
+    deep+=.34*side*vesper_line((fract(turn/.3+.5*loose)-.5)*.3*far,.6);
+    // Under the eye, along its lid.
+    let lid=(at-vec2(31.,1601.))*vec2(.8,1.);
+    let round=length(lid);
+    let under=smoothstep(4.,9.,-lid.y)*smoothstep(11.,14.,round)*(1.-smoothstep(19.,25.,round));
+    deep+=.20*under*vesper_lines(round+2.*loose,4.,.6);
+    // On both sides of the nose, when it is wrinkled.
+    let bridge=vesper_gauss(at,vec2(8.,1592.),vec2(7.,9.));
+    deep+=.28*bridge*vesper_lines(at.y-.7*at.x+2.*loose,4.2,.6);
+    return (deep*much+across)*fine;
+}
+
 // The oil on skin mirrors twice: sharply off the pores, and broadly off the skin as a
 // whole. The light loop has the sharp highlight alone. Give half of it to the broad one.
 fn vesper_mirror(n:vec3<f32>,l:vec3<f32>,view:vec3<f32>,h:vec3<f32>,rough:f32)->f32 {
@@ -255,6 +304,7 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
         var lips=0.;
         var place=vec3(s.uv1,s.uv2.x)*1000.;
         var pores=.6;
+        var crease=0.;
         if kind==1. {
             // The chart travels with the facial expressions. Red contains
             // a thickness mask, blue the signed detail of folds and lips.
@@ -277,6 +327,18 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
             pores=(1.-lips)*smoothstep(13.,24.,distance(xy,vec2(31.,1600.)))*(.75+large);
             m.roughness=mix(m.roughness,.20,tear*.88);
             if !photo {m.roughness=clamp(m.roughness+.073*grain*near,.235,.72);}
+            if PORTRAIT && near>0. {
+                // The normals are as long as the skin is large (src/relief.rs), and the head
+                // has a size of its own (travel.rs).
+                let right=dpdx(place);
+                let down=dpdy(place);
+                let facing=normalize(cross(right,down));
+                let stature=vec3(length(u.model[0].xyz),length(u.model[1].xyz),length(u.model[2].xyz));
+                let size=length(facing*pow(stature,vec3(-.66,-.55,-.66)));
+                let squeezed=1.-length(s.local_normal)/size;
+                crease=near*vesper_creases(place.xy,squeezed,max(length(right),length(down)));
+                m.normal=vesper_relief(s,m.normal,-.001*crease);
+            }
             // Hair stands on the skin, and there are no pores in it. Too fine for the pit.
             if PORTRAIT && photo && near>0. {m.normal=vesper_relief(s,m.normal,.0005*vesper_growth*near);}
             pores*=1.-vesper_growth;
@@ -312,6 +374,8 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
             // of the slope of a pore.
             let soft=normalize(m.normal-.7*fine);
             m.emissive+=color*((1.-combed)*vesper_glow+vesper_soft*vesper_nearby(s,soft));
+            // Little light gets into a crease.
+            m.emissive*=1.-min(crease,.5);
         }
         // The red of skin in the shade, under a blue sky. The lamps of the creator are warm.
         if !scattered || !STAGE {m.light_map+=vec3(.114,.046,.029);}

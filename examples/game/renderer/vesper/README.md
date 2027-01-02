@@ -653,6 +653,14 @@ small: the twelve before them, which had none, took more of both.
   face at rest, and then a smile has no folds. They would be another 190 to 220 kB of the
   download for each model, about as much as the movements of the skin. So
   [relief.rs](../src/relief.rs) works them out of the mesh when it loads.
+- **Creases** come from the same normals, and nothing is downloaded for them. Those of a movement
+  are as long as the skin around a point is large, so their sum says in the shader how much of it is
+  pushed together there: a tenth beside the eye in a smile, a third between the brows in a frown, a
+  twentieth on a forehead. Where that is, portraits get the lines that a face has there
+  (`vesper_creases` in [`surface.wgsl`](../src/render/avatar/surface.wgsl)): a fan beside the eye,
+  under it, between the brows, beside the nose and across the forehead. A face at rest has
+  none, whatever its jaw and nose. They go where a pixel is wider than a millimetre. The fold beside
+  the mouth is in the shape itself, and a neck has no movement that could crease it.
 - **Teeth** are blocks of twenty points in GNM. [mouth.mjs](mouth.mjs) rounds them off. The shadow
   of the lips on them has an edge 4 mm wide (`edge_known`). To look for what throws it, as elsewhere,
   found the lip in one pixel and not in the next, and that was black dots.

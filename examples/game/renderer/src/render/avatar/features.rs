@@ -120,6 +120,40 @@ impl Features {
         Ok(Some(count))
     }
 
+    /// The models do not say how skin that moves is lit, and the importer adds keys for it that are
+    /// all 0. Work them out for a surface, and have none for hairs, which need no light from where
+    /// they point.
+    pub fn relief(&self, part: &str, geometry: &mut Arc<BufferGeometry>) -> Result<(), String> {
+        let Some(which) = self.0.get(part) else {
+            return Ok(());
+        };
+        let shape = which.partition_point(|&key| key < MOVES.len());
+        let geometry = Arc::make_mut(geometry);
+        geometry.morph_attributes.remove("tangent");
+        geometry.morph_attributes.remove("normal");
+        if part == "Lash" {
+            return Ok(());
+        }
+        let keys = geometry.morph_attributes.get("position");
+        let keys = keys.ok_or_else(|| format!("{part} does not move"))?;
+        let points = geometry.positions().map_err(error)?;
+        let index = geometry.get_index().ok_or("a face without triangles")?;
+        let moved = keys
+            .iter()
+            .map(|key| (0..points.len()).map(|i| key.vector3(i)).collect())
+            .collect::<Result<Vec<Vec<Vector3>>, _>>()
+            .map_err(error)?;
+        let turned = crate::relief::turns(&points, &moved, index, shape).into_iter();
+        let turned = turned.map(|by| {
+            let values = by.into_iter().flat_map(|n| n.as_vec3().to_array());
+            let values = BufferAttribute::new(values.collect(), 3, false).map_err(error)?;
+            Ok(Attribute::F32(values))
+        });
+        let turned = turned.collect::<Result<Vec<_>, String>>()?;
+        geometry.morph_attributes.insert("normal".into(), turned);
+        Ok(())
+    }
+
     /// Put an expression and a shape on a part, if it is one of a face.
     pub fn pose(&self, part: &str, to: &mut [f64], face: &Weights, shape: [f64; 2]) {
         let Some(keys) = self.0.get(part) else {
@@ -132,37 +166,4 @@ impl Features {
             };
         }
     }
-}
-
-/// The models do not say how skin that moves is lit, and the importer adds keys for it that are
-/// all 0. Work them out for a surface, and have none for hairs, which need no light from where
-/// they point.
-pub(super) fn relief(part: &str, geometry: &mut Arc<BufferGeometry>) -> Result<(), String> {
-    if !PARTS.contains(&part) {
-        return Ok(());
-    }
-    let geometry = Arc::make_mut(geometry);
-    geometry.morph_attributes.remove("tangent");
-    geometry.morph_attributes.remove("normal");
-    if part == "Lash" {
-        return Ok(());
-    }
-    let keys = geometry.morph_attributes.get("position");
-    let keys = keys.ok_or_else(|| format!("{part} does not move"))?;
-    let points = geometry.positions().map_err(error)?;
-    let index = geometry.get_index().ok_or("a face without triangles")?;
-    let moved = keys
-        .iter()
-        .map(|key| (0..points.len()).map(|i| key.vector3(i)).collect())
-        .collect::<Result<Vec<Vec<Vector3>>, _>>()
-        .map_err(error)?;
-    let turned = crate::relief::turns(&points, &moved, index).into_iter();
-    let turned = turned.map(|by| {
-        let values = by.into_iter().flat_map(|n| n.as_vec3().to_array());
-        let values = BufferAttribute::new(values.collect(), 3, false).map_err(error)?;
-        Ok(Attribute::F32(values))
-    });
-    let turned = turned.collect::<Result<Vec<_>, String>>()?;
-    geometry.morph_attributes.insert("normal".into(), turned);
-    Ok(())
 }

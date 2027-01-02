@@ -3,7 +3,7 @@
 use super::super::{Attribute, BufferAttribute, BufferGeometry, Matrix4, Mesh, Vector3};
 use super::comb::{combed, Comb, Follicles};
 use super::ears::{thickness, THICK};
-use super::features::{relief, Features};
+use super::features::Features;
 use super::{error, patterns, playback, Arc, NodeKind, Object3D, Outfit, Programs, Scene};
 use crate::hair::Hair;
 use distributed_game_three::three_rs_wasm::{
@@ -57,7 +57,7 @@ impl Template {
             let part = scene.get_mut(id).map_err(error)?;
             compact_skin(part)?;
             if let NodeKind::Mesh(mesh) = &mut part.kind {
-                relief(&part.name, &mut mesh.geometry)?;
+                features.relief(&part.name, &mut mesh.geometry)?;
             }
             if part.name == "Face" {
                 lit_face = carry_shape(part)?;
