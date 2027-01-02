@@ -216,8 +216,7 @@ export type IndexDisposition = 'fresh' | 'equal' | 'higher' | 'lower' | 'incompa
 
 export type SharedIndexDisposition = {
 	/** By positions, if there are any, and they say so of every shared index. */
-	readonly disposition?: 'equal' | 'higher' | 'lower';
-	readonly indexRevision?: string;
+	readonly disposition?: 'higher' | 'lower';
 	/**
 	 * Indexes of which nothing that the server said tells whether the snapshot or
 	 * what is there is the newer one. In `snapshot` mode that is every index.

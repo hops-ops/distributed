@@ -1028,23 +1028,24 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 		// index revision rather than reusing the inactive stream's revision.
 		if (sourceSwitched) disposition = 'fresh';
 		/*
-		 * Nothing tells whether an answer or the last frame of a stream is the newer
-		 * one. The stream says what changes after its frame, so an index that it
-		 * brings is left to it (docs/live-query-delivery.md). An answer that has the
-		 * same rows is written, unless a field of it failed, which would make it worse.
-		 * One that has not got the list says nothing of it.
+		 * Without positions nothing tells whether an answer or the last frame of a
+		 * stream is the newer one. The stream says what changes after its frame, so an
+		 * index that it brings is left to it (docs/live-query-delivery.md). An answer
+		 * that has the same rows is written, unless a field of it failed, which would
+		 * make it worse. One that has not got the list says nothing of it. With
+		 * positions it says that the list has changed, which a stream tells anyway.
 		 */
 		const kept = new Map<string, CacheIndex>();
 		if (source !== 'live') {
 			this.#engine.readConfirmed((reader) => {
-				for (const indexKey of shared.unordered) {
+				for (const [indexKey, membership] of memberships) {
 					const index = reader.index(indexKey);
-					const membership = memberships.get(indexKey);
+					if (index === undefined) continue;
+					const unordered = shared.unordered.has(indexKey);
+					const brought = this.#live.brings(indexKey, key, membership);
 					if (
-						index !== undefined &&
-						(!membership ||
-							this.#live.brings(indexKey, key, membership) ||
-							hasMembers(index, membership))
+						hasMembers(index, membership) ||
+						(membership ? unordered && brought : unordered || brought)
 					) {
 						kept.set(indexKey, index);
 					}
@@ -1053,21 +1054,16 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 		}
 		// Snapshot frames receive local membership revisions, not fabricated
 		// projection clocks. Requests have theirs since they began, so what was
-		// written meanwhile stays. A frame is written also at the position of the last
-		// one: what an answer said may have been written since.
+		// written meanwhile stays. No result has the revision of another one, also at
+		// its position: that tells nothing of a table without a projector, or of what
+		// was written since.
 		const indexRevision =
 			source === 'live' ||
 			sourceSwitched ||
 			level ||
 			(writeIndexes && shared.disposition === 'higher')
 				? this.#operations.allocateIndexRevision()
-				: writeIndexes && shared.indexRevision !== undefined
-					? shared.indexRevision
-					: disposition === 'equal' &&
-						  operationState.indexRevision !== undefined &&
-						  shared.unordered.size === 0
-						? operationState.indexRevision
-						: (requestRevision ?? this.#operations.allocateIndexRevision());
+				: (requestRevision ?? this.#operations.allocateIndexRevision());
 		const overtaken = new Set(
 			[...this.#engine.confirmedIndexFences([...memberships.keys()])].flatMap(
 				([indexKey, revision]) =>

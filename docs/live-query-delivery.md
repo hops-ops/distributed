@@ -687,7 +687,10 @@ With `resumable` delivery positions decide between the answers and the frames of
 query, and between those of two queries with the same SQL: the older result writes no
 relationship, whoever has written it since. These rules hold where positions do not
 compare, such as those of two queries with other SQL. An answer at the position of the
-subscription leaves that open; a later one has it begin anew from there.
+subscription leaves that open; a later one has it begin anew from there. Results at one
+position need not be the same, because a table without a projector moves none: each is
+written as if there were no positions. One that has not got a relationship, because that
+failed, makes it stale, unless an open subscription has it.
 
 The server and the generated-client runtime must speak the same protocol;
 an unknown live `mode` or other wire form fails closed.

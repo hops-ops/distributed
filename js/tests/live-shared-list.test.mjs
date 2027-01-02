@@ -2045,6 +2045,17 @@ test('and so may one at the position of the last, with what another query has wr
 	}
 });
 
+test('and a row with a list may have changed since, which moves no position either', async () => {
+	const page = sharedLists({ notes: { fields: ['date', 'notes'], reads: () => ['notes'] } });
+	page.rows = rows('1', '2');
+	page.show('notes', false);
+	await page.scheduler.advance(SECOND);
+	page.commit(edit('1'));
+	void page.watches.notes.refresh();
+	await page.scheduler.advance(SECOND);
+	right(page, 'notes');
+});
+
 test('a row that a command made stays, if it is in an answer that is left to a stream', async () => {
 	const { replica, subscriptions } = scripted();
 	const live = replica.watch(Ascending, {}, { live: true });
@@ -2111,6 +2122,27 @@ test('a query that always fails does not ask without end for another one of its 
 		await page.scheduler.advance(TEN_MINUTES);
 		assert.equal(page.ids('titles'), '1,2');
 		assert.ok(page.cost().requests <= 4, `${page.cost().requests} requests`);
+	}
+});
+
+test('nor at all if a stream brings the list with the same SQL, which stays ready', async () => {
+	for (const shape of ['failed', 'partly']) {
+		const same = { ...QUERIES.titles, sql: 'titles' };
+		const page = sharedLists({ titles: same, others: same }, { mode: 'resumable' });
+		page.rows = rows('1', '2');
+		page.show('titles');
+		await page.scheduler.advance(SECOND);
+		page.show('others', false);
+		page.http = () => shape;
+		page.commit(add('3'));
+		for (const requests of [1, 2, 3]) {
+			await page.scheduler.advance(MINUTE);
+			void page.watches.others.refresh();
+			await page.scheduler.advance(MINUTE);
+			right(page, 'titles');
+			assert.deepEqual(page.watches.others.get().errors.map(({ message }) => message), ['it failed']);
+			assert.deepEqual(page.cost(), { requests: 1 + requests, streams: 1 });
+		}
 	}
 });
 

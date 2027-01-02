@@ -19,6 +19,7 @@ import {
 import { hasMembers, type ReplicaIndexMemberships } from './helpers.js';
 import { serializeOperationProtocolGroup } from './hydration.js';
 import type {
+	IndexDisposition,
 	OperationProtocolGroup,
 	OperationProtocolSource,
 	OperationProtocolState,
@@ -181,18 +182,17 @@ export class OperationProtocols {
 		return true;
 	}
 
-	/** Whether positions say if the stream of an operation or another one has the later result. */
-	ordered(key: string, other: string): boolean {
+	/** How the last result of another operation compares by position with the stream of one. */
+	compare(key: string, other: string): IndexDisposition {
 		const left = this.#groups.get(key)?.live;
 		const { query, live } = this.#groups.get(other) ?? {};
 		const right = live?.snapshotScope === undefined ? query : live;
-		return (
-			left?.snapshotScope !== undefined &&
-			right?.snapshotScope !== undefined &&
-			compareIndexVector(
-				left.indexClocks,
-				[...right.indexClocks].map(([projection, clock]) => ({ projection, ...clock }))
-			) !== 'incomparable'
+		if (left?.snapshotScope === undefined || right?.snapshotScope === undefined) {
+			return 'incomparable';
+		}
+		return compareIndexVector(
+			left.indexClocks,
+			[...right.indexClocks].map(([projection, clock]) => ({ projection, ...clock }))
 		);
 	}
 
@@ -267,7 +267,6 @@ export class OperationProtocols {
 		if (!snapshot.indexesComparable) return { unordered: new Set(incoming) };
 		const confirmedRevisions = this.#engine.confirmedIndexFences(incoming);
 		let higher = false;
-		let equalRevision: string | undefined;
 		// An owner wrote one of the incoming indexes last, at its own revision.
 		const ownerRevisions = new Set(confirmedRevisions.values());
 		for (const [key, group] of this.#groups) {
@@ -306,22 +305,15 @@ export class OperationProtocols {
 				);
 				if (owned.length === 0) continue;
 				if (disposition === 'higher') higher = true;
-				else if (disposition === 'equal') {
-					if (
-						equalRevision === undefined ||
-						compareDistributedDecimal(revision, equalRevision) > 0
-					) {
-						equalRevision = revision;
-					}
-				} else for (const indexKey of owned) unordered.add(indexKey);
+				else if (disposition !== 'equal') {
+					for (const indexKey of owned) unordered.add(indexKey);
+				}
 			}
 		}
 		// A comparable sibling must not promote an index that does not compare.
-		if (unordered.size > 0) return { unordered };
-		if (higher) return { disposition: 'higher', unordered };
-		return equalRevision === undefined
-			? { unordered }
-			: { disposition: 'equal', indexRevision: equalRevision, unordered };
+		return higher && unordered.size === 0
+			? { disposition: 'higher', unordered }
+			: { unordered };
 	}
 
 	resumeCursors(key: string): readonly DistributedLiveCursor[] {

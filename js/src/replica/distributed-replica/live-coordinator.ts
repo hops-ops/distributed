@@ -263,6 +263,7 @@ export class LiveCoordinator {
 					stream?.active ||
 					stream?.retry !== undefined ||
 					this.#offline()?.waits(watch.key) ||
+					['equal', 'higher'].includes(this.#operations.compare(key, watch.key)) ||
 					[last.query, last.live].every(
 						(revision = '0') => compareDistributedDecimal(query, revision) >= 0
 					)
@@ -279,8 +280,8 @@ export class LiveCoordinator {
 	 * they are wrong. An answer that a command asked for leaves no index: the frame may
 	 * be from before that.
 	 */
-	brings(indexKey: string, key: string, answer: ReplicaIndexMembership): boolean {
-		if (this.#inFlight.get(key)?.command) return false;
+	brings(indexKey: string, key: string, answer: ReplicaIndexMembership | null): boolean {
+		if (answer && this.#inFlight.get(key)?.command) return false;
 		if (deepEqual(this.#lastOf(indexKey)?.[1].said!.get(indexKey), answer)) return false;
 		const own = this.#lives.has(key);
 		for (const { said } of this.#lives.values()) {
@@ -353,7 +354,7 @@ export class LiveCoordinator {
 					const left = stream.others.get(indexKey)?.left;
 					this.#doubt(streamKey, stream, indexKey, key, membership!, left);
 				}
-				if (isLast && !this.#operations.ordered(key, streamKey)) {
+				if (isLast && this.#operations.compare(key, streamKey) === 'incomparable') {
 					this.#restore(indexKey, stream);
 				}
 			}
@@ -397,7 +398,7 @@ export class LiveCoordinator {
 				if (deepEqual(said, other)) {
 					entry.others.delete(indexKey);
 					this.state(key).doubts?.delete(JSON.stringify([by, indexKey]));
-				} else if (!this.#operations.ordered(key, by)) {
+				} else if (this.#operations.compare(key, by) === 'incomparable') {
 					// Only an answer is left to the stream: a frame has been written.
 					const left = frame
 						? undefined
