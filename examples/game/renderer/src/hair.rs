@@ -9,6 +9,7 @@
 use glam::{Quat, Vec2, Vec3};
 
 pub mod beard;
+pub mod roots;
 
 /// Where the first hairs are, in millimetres from the hairline.
 const REACH: f32 = -9.;
@@ -22,11 +23,15 @@ const HALF: f32 = 0.0013;
 const HAIRS: f32 = 7.;
 /// A ribbon with so many has nothing between them (shade.wgsl).
 const SOLID: u32 = 16;
+/// Where the middle of a ribbon is across it. And where it is if that is inside a flat lock: with
+/// few hairs all ribbons get wider (grown.wgsl), and this one would come out at the sides.
+const MIDDLE: f32 = -0.01;
+const FLAT: f32 = -1.;
 /// Half the width of a lock for each solid ribbon inside it. With more of them there is no
 /// budget left in a bun for its hairs.
 const CORES: f32 = 0.0015;
 /// One in so many ribbons casts the shadow of all, and is so much wider: 3.5 times
-/// (`Avatar::thin`), but less than half of a ribbon is hair.
+/// (`Avatar::show`), but less than half of a ribbon is hair.
 const CASTS: usize = 8;
 const WIDER: f32 = 1.4;
 /// How far behind the hairline long hair grows from everywhere, in millimetres.
@@ -511,15 +516,16 @@ impl Lock {
             Part::Stray => (0.00013, 1),
             // They turn to the eye, and must not come out at the side of a flat lock.
             Part::Core => {
-                let part = if self.curl.x > 0. {
-                    0.45
+                // The sky shines through a head of curls where they are apart.
+                let (part, thick) = if self.curl.x > 0. {
+                    (0.65, 0.85)
                 } else if self.loose {
-                    0.35
+                    (0.35, 0.58)
                 } else {
-                    0.2
+                    (0.2, 0.58)
                 };
                 let depth = self.knots.iter().map(|knot| knot.up.length());
-                let most = 0.58 * depth.fold(0., f32::max);
+                let most = thick * depth.fold(0., f32::max);
                 ((part * self.wide).min(most), SOLID)
             }
         }
@@ -626,7 +632,7 @@ impl Hair {
                 self.position.extend(joint.at.to_array());
                 self.along.extend(run.to_array());
                 self.out.extend(joint.out.extend(1.).to_array());
-                self.uv.extend([side * half - 0.01, joint.sway]);
+                self.uv.extend([side * half + MIDDLE, joint.sway]);
                 self.place.extend([side, joint.place]);
                 self.tone.extend([joint.light, seed, hairs as f32 / 8.]);
             }
@@ -676,18 +682,63 @@ impl Hair {
     }
 
     /// Put the ribbons in an order in which any number of them, from the first on, is
-    /// an even part of the whole: so many of every lock, and of the short hair.
+    /// an even part of the whole: so many of every lock, and of the short hair. Only what is
+    /// solid comes earlier where it is few triangles: a fifth of big curls with a fifth of
+    /// that has holes.
     fn spread(&mut self) {
         let quads = self.index.as_chunks::<6>().0;
+        let solid = quads.iter().filter(|quad| self.is_solid(quad[0])).count();
+        let sooner = (4. * solid as f64 / quads.len() as f64).clamp(0.15, 1.);
         let mut ribbons: Vec<_> = quads.chunk_by(|a, b| b[0] == a[1]).zip(0_u32..).collect();
         // Steps of the golden section never crowd (Knuth, The Art of Computer
         // Programming 3, 6.4).
-        ribbons.sort_unstable_by_key(|&(_, i)| i.wrapping_mul(2_654_435_769));
+        ribbons.sort_unstable_by_key(|&(ribbon, i)| {
+            let at = i.wrapping_mul(2_654_435_769);
+            if self.is_solid(ribbon[0][0]) {
+                (f64::from(at) * sooner) as u32
+            } else {
+                at
+            }
+        });
         self.index = ribbons
             .iter()
             .flat_map(|(ribbon, _)| ribbon.as_flattened())
             .copied()
             .collect();
+    }
+
+    /// Whether a corner is one of the inside of a lock.
+    fn is_solid(&self, corner: u32) -> bool {
+        self.tone[3 * corner as usize + 2] * 8. >= SOLID as f32
+    }
+
+    /// As many of its ribbons from the first on as have that share of the triangles, and none of
+    /// the corners of the others.
+    pub fn part(&self, share: f64) -> Self {
+        let quads = self.index.as_chunks::<6>().0;
+        let most = (quads.len() as f64 * share) as usize;
+        let mut some = Self::default();
+        let mut drawn = 0;
+        for ribbon in quads.chunk_by(|a, b| b[0] == a[1]) {
+            drawn += ribbon.len();
+            if drawn > most {
+                break;
+            }
+            // The corners of a ribbon are beside each other.
+            let first = ribbon[0][0];
+            let corners = 2 * ribbon.len() + 2;
+            let moved = some.position.len() as u32 / 3;
+            let of = |size| size * first as usize..size * (first as usize + corners);
+            some.position.extend(&self.position[of(3)]);
+            some.along.extend(&self.along[of(3)]);
+            some.out.extend(&self.out[of(4)]);
+            some.uv.extend(&self.uv[of(2)]);
+            some.place.extend(&self.place[of(2)]);
+            some.tone.extend(&self.tone[of(3)]);
+            let index = ribbon.as_flattened().iter();
+            some.index.extend(index.map(|i| i - first + moved));
+        }
+        some
     }
 
     /// What casts its shadow: the inside of the locks, and some of the other ribbons, all
@@ -697,7 +748,7 @@ impl Hair {
         let hairs = |ribbon: &[[u32; 6]]| 8. * self.tone[3 * ribbon[0][0] as usize + 2];
         let mut some = Self::default();
         for (n, ribbon) in quads.chunk_by(|a, b| b[0] == a[1]).enumerate() {
-            let solid = hairs(ribbon) >= SOLID as f32;
+            let solid = self.is_solid(ribbon[0][0]);
             if !solid && (n % CASTS > 0 || hairs(ribbon) < 3.5) {
                 continue;
             }
@@ -722,10 +773,11 @@ impl Hair {
                 let first = some.position.len() as u32 / 3;
                 for corner in [left(i), left(i) + 1].map(|corner| corner as usize) {
                     let [x, sway] = [self.uv[2 * corner], self.uv[2 * corner + 1]];
+                    let middle = if x < 0.5 * FLAT { FLAT } else { MIDDLE };
                     some.position.extend(&self.position[3 * corner..][..3]);
                     some.along.extend(&self.along[3 * corner..][..3]);
                     some.out.extend(&self.out[4 * corner..][..4]);
-                    some.uv.extend([(x + 0.01) * wider - 0.01, sway]);
+                    some.uv.extend([(x - middle) * wider + MIDDLE, sway]);
                     some.place.extend(&self.place[2 * corner..][..2]);
                     some.tone.extend(&self.tone[3 * corner..][..3]);
                 }
@@ -1031,7 +1083,13 @@ impl Hair {
         if let Some(root) = root {
             plant(&mut joints, root, length, lock);
         }
+        let first = self.uv.len();
         self.ribbon(&joints, half, hairs, dice.roll());
+        if part == Part::Core && lock.curl.x == 0. {
+            for uv in self.uv[first..].as_chunks_mut::<2>().0 {
+                uv[0] += FLAT - MIDDLE;
+            }
+        }
     }
 
     /// Hair that is short, where nothing longer covers the skin: thin and fine at the
@@ -1452,10 +1510,6 @@ mod tests {
         }
     }
 
-    fn is_solid(hair: &Hair, corner: usize) -> bool {
-        hair.tone[3 * corner + 2] * 8. >= SOLID as f32
-    }
-
     #[test]
     fn nobody_sees_through_a_lock() {
         // But a curl at the hairline is hollow, or it is a comb on the forehead.
@@ -1469,7 +1523,7 @@ mod tests {
             let solid = |lock: usize| {
                 let on = |corner: usize| {
                     let x = hair.position[3 * corner];
-                    is_solid(&hair, corner) && (x - 0.01 * lock as f32).abs() < 0.005
+                    hair.is_solid(corner as u32) && (x - 0.01 * lock as f32).abs() < 0.005
                 };
                 (0..hair.position.len() / 3).any(on)
             };
@@ -1489,7 +1543,7 @@ mod tests {
         assert!(some.index.iter().all(|&i| (i as usize) < corners));
         assert_eq!(some.uv.len(), 2 * corners);
         // All that is solid does, and no single hair.
-        assert!((0..corners).any(|corner| is_solid(&some, corner)));
+        assert!((0..corners).any(|corner| some.is_solid(corner as u32)));
         assert!((0..corners).all(|corner| some.tone[3 * corner + 2] * 8. > 3.));
     }
 
@@ -1499,9 +1553,7 @@ mod tests {
         for long in [0.032, 0.035, 0.05, 0.1] {
             let hair = held(Style::Cut, long, 0.004, 5, [0., 1.], 20_000);
             let quads = hair.index.as_chunks::<6>().0;
-            let mut solid = quads
-                .iter()
-                .filter(|quad| is_solid(&hair, quad[0] as usize));
+            let mut solid = quads.iter().filter(|quad| hair.is_solid(quad[0]));
             let along = |quad: &[u32; 6]| {
                 let [from, to] = [quad[0], quad[1]].map(|i| hair.position[3 * i as usize + 2]);
                 to > from
@@ -1534,6 +1586,73 @@ mod tests {
         corners.sort_unstable();
         corners.dedup();
         assert_eq!(corners.len(), hair.position.len() / 3);
+    }
+
+    #[test]
+    fn nobody_sees_through_a_part_of_curls() {
+        let hair = behind(35., Style::Cut, 0.05, 0.005, 5, [0.004, 0.009], 20_000);
+        let count = |hair: &Hair| {
+            let quads = hair.index.as_chunks::<6>().0;
+            let solid = quads.iter().filter(|quad| hair.is_solid(quad[0])).count();
+            [solid as f64, quads.len() as f64]
+        };
+        let [all, of] = count(&hair);
+        assert!((0. ..0.1).contains(&(all / of)), "{}", all / of);
+        let [some, of] = count(&hair.part(0.2));
+        assert!(some / all > 0.5, "{} of what is solid", some / all);
+        // And most of it is still hair.
+        assert!(some / of < 0.4, "{}", some / of);
+    }
+
+    #[test]
+    fn what_is_inside_a_flat_lock_says_so() {
+        let middles = |hair: &Hair| {
+            let sides = hair.uv.as_chunks::<4>().0.iter();
+            sides.map(|uv| 0.5 * (uv[0] + uv[2])).collect::<Vec<_>>()
+        };
+        for (curl, flat) in [([0., 1.], true), ([0.004, 0.009], false)] {
+            let hair = behind(35., Style::Cut, 0.05, 0.005, 5, curl, 20_000);
+            for (i, middle) in middles(&hair).into_iter().enumerate() {
+                let solid = hair.is_solid(2 * i as u32);
+                let expected = if flat && solid { FLAT } else { MIDDLE };
+                assert!((middle - expected).abs() < 1e-6, "{curl:?}: {middle}");
+            }
+            // shadow.wgsl knows nothing of that.
+            for middle in middles(&hair.coarse()) {
+                assert!((middle - MIDDLE).abs() < 1e-6, "{curl:?}: {middle}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_part_of_the_hair_can_do_without_the_rest() {
+        let hair = grow(5, [0., 1.], 20_000);
+        let some = hair.part(0.3);
+        let all = hair.triangles() as f64;
+        assert!((0.29..=0.3).contains(&(some.triangles() as f64 / all)));
+        let corners = some.position.len() / 3;
+        assert!(corners < hair.position.len() / 3 / 2);
+        for (values, size) in [
+            (&some.along, 3),
+            (&some.out, 4),
+            (&some.uv, 2),
+            (&some.place, 2),
+            (&some.tone, 3),
+        ] {
+            assert_eq!(values.len(), corners * size);
+        }
+        // The same triangles, in the same order.
+        for (new, old) in some.index.iter().zip(&hair.index) {
+            let at = |hair: &Hair, i: u32| {
+                let i = i as usize;
+                let (place, tone) = (hair.place[2 * i + 1], hair.tone[3 * i + 1]);
+                let at: [f32; 3] = hair.position[3 * i..][..3].try_into().unwrap();
+                (at, hair.uv[2 * i], place, tone)
+            };
+            assert_eq!(at(&some, *new), at(&hair, *old));
+        }
+        assert_eq!(hair.part(1.).index.len(), hair.index.len());
+        assert!(hair.part(0.).index.is_empty());
     }
 
     #[test]

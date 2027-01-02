@@ -30,6 +30,10 @@ export async function runAssetWorker<T>(worker: Worker, request: unknown, signal
 export type WorkerModule = { gluePath: string; module: WebAssembly.Module };
 export type MeshStreams = (Float32Array<ArrayBuffer> | Uint32Array<ArrayBuffer>)[];
 export type GuardianMeshes = MeshStreams[];
+/** A name, how much of the hair, and the meshes it grows from (renderer/src/render/avatar/comb.rs). */
+export type HairSeed = unknown[];
+/** Typed arrays, some of them in lists. */
+export type HairMeshes = unknown[];
 
 /** Structured cloning a compiled module lets each worker use a private
  * linear memory without fetching or compiling the renderer again. */
@@ -39,6 +43,7 @@ export async function loadWorkerModule({ gluePath, module }: WorkerModule) {
 	return glue as {
 		carveGuardians(): GuardianMeshes;
 		buildCompanion(kind: number): MeshStreams;
+		growHair(seed: HairSeed): HairMeshes;
 		expandAvatarBundle(bytes: Uint8Array): Promise<Uint8Array<ArrayBuffer>>;
 		terrainSamples(seed: number, x: number, y: number): Float32Array<ArrayBuffer>;
 	};

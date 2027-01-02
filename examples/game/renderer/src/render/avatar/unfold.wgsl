@@ -11,8 +11,10 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let n=normalize((vec4(s.normal,0.)*u.view).xyz);
     var light=vec3(0.);
     for(var i=0u;i<light_count();i++) {
-        let along=dot(n,u.light_position[i].xyz);
-        if light_type(i)==0. && along>0. {light+=along*transform_light_color(s,i,u.light_color[i].rgb);}
+        if !vesper_shines(i) {continue;}
+        let lamp=vesper_light(s,i);
+        let along=dot(n,(vec4(lamp.way,0.)*u.view).xyz);
+        if along>0. {light+=along*transform_light_color(s,i,lamp.color);}
     }
     return vec4(light*.31831,1.)*span;
 }

@@ -17,6 +17,18 @@ fn vesper_bounce()->f32 {
     return .25*exposure*below_clouds(foot);
 }
 
+// How much light from all around comes to a place on a face, of what an open one gets. Chest and
+// shoulders hide the ground from it, and brow and cheeks most of the sky from an eye: the red of a
+// face is how open it is (vesper/eyes.mjs). Without this the sky fills what the sun has modelled,
+// and a face in the pit is flat. In the creator black lamps find out the same (stage.wgsl). Above 1
+// is what the sunlit walls and the grass throw back, or a face with the sun behind it is black.
+fn vesper_open(s:VertexOut,n:vec3<f32>)->f32 {
+    let kind=u.custom[7].x;
+    if !cinematic() || kind>3. {return 1.;}
+    let around=mix(.9,1.3,clamp(.5+.5*(vec4(n,0.)*u.view).y,0.,1.));
+    return around*select(1.,mix(.28,1.,smoothstep(.1,.75,s.color.r)),kind==1.);
+}
+
 // The world hemisphere also lights scenery painted in display colours.
 // Vesper's linear materials need a softer, cooler sky over a much dimmer
 // ground. Replace just the indirect diffuse term, before the BRDF and AO.
@@ -35,14 +47,10 @@ fn vesper_air(s:VertexOut,m:LitSurface)->LitSurface {
         if clear>.001 {
             ground+=vec3(.27,.235,.20)*climate.solar.rgb*clear*vesper_bounce();
         }
-        // Soft secondary light scattered through neighbouring locks. The
-        // directional strand highlights already account for the key light.
+        // Locks have no gaps, where the hair of a portrait is in its own shade. With as much
+        // of the sky as skin gets they are paler than that, and change as they come closer.
         let kind=u.custom[7].x;
-        if kind==4. || kind==5. {
-            let ray=reflect(normalize(s.position-u.camera.xyz),n);
-            let crown=smoothstep(-.38,.63,ray.y);
-            sky+=vec3(.12+.55*crown);
-        }
+        if !PORTRAIT && (kind==4. || kind==5.) {sky*=.6;}
         // The quadrant towards the sun is brighter even on a backlit face.
         let bright=dot(n,sun);
         let scattered=climate.solar.rgb*clear*(.08+.16*bright);
@@ -53,5 +61,23 @@ fn vesper_air(s:VertexOut,m:LitSurface)->LitSurface {
             }
         }
     }
-    return receive_sky(s,m,.48,select(0.,.22,translucent),change);
+    // Skin that scatters (scattered.wgsl) has only a part of its colour here, for the light of
+    // the sun and the fires. Nobody scatters what comes from everywhere, nor the lamps of a
+    // street: of that it gives back all.
+    let own=select(vec3(1.),vesper_own,PORTRAIT);
+    let part=fragment_diffuse;
+    fragment_diffuse=vec4(part.rgb/own,part.a);
+    let open=vesper_open(s,m.normal);
+    var lit=receive_sky(s,m,.48,select(0.,.22,translucent),change,open);
+    fragment_diffuse=part;
+    // The renderer adds the same to `light_map`.
+    var fill=u.ambient.rgb;
+    for(var i=0u;i<light_count();i++) {
+        if light_type(i)==3. {
+            let way=(u.view*vec4(u.light_position[i].xyz,0.)).xyz;
+            fill+=mix(u.light_params[i].xyz,u.light_color[i].rgb,.5*dot(m.normal,way)+.5);
+        }
+    }
+    lit.light_map=(lit.light_map+fill)*open/own-fill;
+    return lit;
 }

@@ -360,7 +360,7 @@ function regions(ctx, mesh) {
 }
 
 // Add two rest-shape controls sampled from GNM itself to the movements of the face. Transfer
-// the jaw displacement to the beard and teeth as well, so they remain additive.
+// the jaw displacement to the teeth as well, so they remain additive.
 function sculpt(ctx) {
 	const nearest = nearestIndex(ctx.positions);
 	const shapes = [
@@ -370,7 +370,7 @@ function sculpt(ctx) {
 		],
 		['Nose length', { nose: ctx.options.nose + 96 }]
 	].map(([label, patch]) => [label, shape(ctx.data, { ...ctx.options, ...patch })[0]]);
-	for (const name of ['Face', 'Mouth', 'Beard']) {
+	for (const name of ['Face', 'Mouth']) {
 		const mesh = ctx.group.getObjectByName(name);
 		const g = mesh.geometry;
 		const p = g.attributes.position;

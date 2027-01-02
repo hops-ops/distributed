@@ -60,6 +60,7 @@ import { itemName, read, wearing, type Catalog } from './outfit.ts';
 import { rarity, readyFrame } from './encounter.ts';
 import { companionHud } from './companion.ts';
 import { companionBuilder } from './companion-preparation.ts';
+import { hairGrower } from './hair-preparation.ts';
 import { FieldPad } from './field-pad.ts';
 import { chargeButtons, chargeFireTime, keyboardCharge, padCharge, type Charge } from './charges.ts';
 import { greeting, petCoat, petKind } from './companion-input.ts';
@@ -144,6 +145,7 @@ type PitView = HabitatRenderer & PiecesView & BuildView & EarthView & FaunaView 
 	spareShaders(): void;
 	prepareMore(): void;
 	setCompanionBuilder(build: ReturnType<typeof companionBuilder>): void;
+	setHairGrower(grow: ReturnType<typeof hairGrower>): void;
 	prepareCompanion(kind: number): void;
 	stageTerrain(seed: number, x: number, y: number, heights: Float32Array): boolean;
 	primePrediction(seed: number, x: number, y: number): boolean;
@@ -410,6 +412,7 @@ async function loadRenderer() {
 			if (habitats && !closeOrbit) view.setCameraPreset(initialPreset);
 			if (bindings && typeof Worker !== 'undefined') {
 				view.setCompanionBuilder(companionBuilder(bindings, inputEvents.signal));
+				view.setHairGrower(hairGrower(bindings, inputEvents.signal));
 			}
 			return view;
 		};
