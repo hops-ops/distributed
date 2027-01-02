@@ -50,7 +50,7 @@ impl MobPit {
         force: f32,
     ) {
         if let Some(step) = self.beyond(at) {
-            self.blow_next_door(ctx, player, step, at, way, force);
+            self.blow_next_door(ctx, &Killer::Here(player), step, at, way, force);
         } else if let Some(ruin) = &mut self.ruin {
             ruin.blow(Killer::Here(player), at, way, force);
         }
@@ -60,14 +60,14 @@ impl MobPit {
     pub(super) fn blast_next_door(
         &mut self,
         ctx: &mut Ctx<'_, Self>,
-        player: PlayerId,
+        by: &Killer,
         at: [f32; 3],
         power: f32,
     ) {
         for (bit, step) in rooms::DOORWAYS {
             let far = HALF - step.0 as f32 * at[0] - step.1 as f32 * at[1];
             if self.movement.fenced() & bit != 0 && far < ruin::reach(power) {
-                self.blow_next_door(ctx, player, step, at, [0.; 3], power);
+                self.blow_next_door(ctx, by, step, at, [0.; 3], power);
             }
         }
     }
@@ -75,20 +75,18 @@ impl MobPit {
     fn blow_next_door(
         &mut self,
         ctx: &mut Ctx<'_, Self>,
-        player: PlayerId,
+        by: &Killer,
         step: (i32, i32),
         [x, y, z]: [f32; 3],
         [dx, dy, dz]: [f32; 3],
         force: f32,
     ) {
-        let Some(p) = self.players.get(&player) else {
-            return;
-        };
         let (rx, ry) = self.room.room;
+        let (source, name, companion) = self.credit(ctx, by);
         let blow = BlowNextDoor {
-            source: ctx.zone_id().to_owned(),
-            by: p.name.clone(),
-            companion: p.companion_credit(),
+            source,
+            by: name,
+            companion,
             x: x - step.0 as f32 * rooms::ROOM_SIZE,
             y: y - step.1 as f32 * rooms::ROOM_SIZE,
             z,
@@ -98,7 +96,7 @@ impl MobPit {
             force,
         };
         let to = room_zone((rx + step.0, ry + step.1));
-        ctx.send_zone_for(player, &to, &PitMessage::Blow(blow));
+        by.send(ctx, &to, &PitMessage::Blow(blow));
     }
 
     /// A blow from the room `step` away.
@@ -121,7 +119,7 @@ impl MobPit {
             companion: blow.companion,
         };
         if way == [0.; 3] {
-            ruin.blast(by, at, blow.force.min(blast::BOMB));
+            ruin.blast(by, at, blow.force.min(blast::DEMOLITION.power));
         } else {
             ruin.blow(by, at, way, blow.force.min(HARDEST));
         }

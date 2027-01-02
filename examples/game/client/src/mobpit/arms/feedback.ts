@@ -1,7 +1,8 @@
 import { PIT_WORLD, type ArmsHit, type GunfireEvent } from '#mobpit';
 import { parseRoom, ROOM_SIZE, type MobPitClient, type Vec3 } from '../client.ts';
 import type { HabitatSound, SoundCue } from '../habitat-sound.ts';
-import { distance, STEP } from './flight.ts';
+import { distance, Flight, STEP } from './flight.ts';
+import { LOADOUTS } from './loadouts.ts';
 import { ReportedPaths } from './reports.ts';
 import { BLAST, IMPACT, type ImpactLook, materialOf } from './materials.ts';
 import { Grenades, BOUNCE, REST, STUCK, THROW, SMOKE, POUCH, bearingTo } from './thrown.ts';
@@ -11,7 +12,7 @@ import { solid, useWorld, type Point } from './sight.ts';
 
 export type Warning = { bearing: number; distance: number };
 export type Particle = {
-	kind: 'cloud' | 'fragments' | 'mark' | 'water' | 'blast' | 'flash' | 'canister' | 'bolt';
+	kind: 'cloud' | 'fragments' | 'mark' | 'water' | 'blast' | 'flash' | 'canister' | 'bolt' | 'rocket' | 'trail';
 	age?: number;
 	sparks?: number;
 	speed?: [number, number];
@@ -60,6 +61,10 @@ const base = (zone: string): [number, number] => {
 	const [x, y] = parseRoom(zone) ?? [0, 0];
 	return [x * ROOM_SIZE, y * ROOM_SIZE];
 };
+/** A rocket, flown here from its launch until it meets something or the room says where
+ * it ended, and then the smoke that it left. */
+type Rocket = { flight: Flight; path: Vec3[]; aside: Vec3; born: number; steps: number; met: boolean; ended: number };
+const SMOKE_LASTS = 3.6;
 const xyz = (zone: string, p: { x: number; y: number; z: number }): Vec3 => {
 	const [x, y] = base(zone);
 	return [x + p.x, y + p.y, p.z];
@@ -84,6 +89,7 @@ export function feedback({ pit, sound, signal, effect, reduceFlashes, hit, blast
 	const own = (zone: string, by: number) => pit.room() === zone && pit.hello()?.entity === by;
 	const active = new Map<string, number>();
 	const paths = new ReportedPaths();
+	const rockets = new Map<string, Rocket>();
 	const warnings: Warning[] = [];
 	let present = (_entity: number) => true;
 	let feels = (_entity: number) => ({ crack: true, suppress: true });
@@ -93,6 +99,7 @@ export function feedback({ pit, sound, signal, effect, reduceFlashes, hit, blast
 		clouds.clear();
 		active.clear();
 		paths.clear();
+		rockets.clear();
 	}
 	const trace = (from: Vec3, dir: Vec3, range: number) => {
 		if (!pit.pures.loaded()) return Infinity;
@@ -229,11 +236,61 @@ export function feedback({ pit, sound, signal, effect, reduceFlashes, hit, blast
 		active.set(key, clock() + 1);
 	}
 
+	function rocket(g: GunfireEvent, zone: string) {
+		const key = `${g.source || zone}/${g.by}/${g.shot}`;
+		if (g.step === 0) {
+			// It leaves the tube on the shoulder, and is on the line of the eye after a while.
+			const start = xyz(zone, g);
+			const dir: Vec3 = [g.dx, g.dy, g.dz];
+			const side = Math.hypot(dir[0], dir[1]) || 1;
+			const aside: Vec3 = [(dir[1] / side) * 0.12, (-dir[0] / side) * 0.12, -0.09];
+			const from = offset(start, dir, 0.6);
+			rockets.set(key, { flight: new Flight(from, dir, LOADOUTS.launcher.speed), path: [offset(from, aside, 1)], aside, born: clock(), steps: 0, met: false, ended: 0 });
+			if (!own(g.source || zone, g.by) && !reduceFlashes())
+				effect([offset(start, dir, -0.8)], 0xffb060, 0.7, 900, undefined, undefined, { kind: 'blast' });
+		}
+		const end = g.hits.find((h) => h.kind !== 7);
+		const flying = rockets.get(key);
+		if (!end || !flying) return;
+		if (flying.met) flying.path.pop();
+		flying.path.push(xyz(zone, end));
+		flying.ended = clock();
+	}
+
+	function smoke(key: string, r: Rocket, now: number) {
+		const { speed, range } = LOADOUTS.launcher;
+		let trail = r.path;
+		while (!r.ended && !r.met && (r.steps + 1) * STEP <= now - r.born) {
+			const [from, to] = r.flight.step();
+			const leg = distance(from, to);
+			const way = to.map((v, i) => (v - from[i]) / leg) as Vec3;
+			const wall = trace(from, way, leg);
+			r.met = wall < Infinity;
+			// A few legs are enough for so slight a bend.
+			if (r.met) r.path.push(offset(from, way, wall));
+			else if (++r.steps % 5 === 0) r.path.push(offset(to, r.aside, Math.max(0, 1 - r.steps / 6)));
+		}
+		if (!r.ended && !r.met) {
+			const late = now - r.born - r.steps * STEP;
+			const way = r.flight.velocity.map((v) => v / Math.hypot(...r.flight.velocity)) as Vec3;
+			const at = offset(offset(r.flight.at, r.flight.velocity, late), r.aside, Math.max(0, 1 - (r.steps + late / STEP) / 6));
+			trail = [...r.path, at];
+			effect([at], 0x5e6a3c, 0.15, 50, 'rocket:' + key, way, { kind: 'rocket', age: late });
+			if (!reduceFlashes())
+				effect([offset(at, way, -0.42)], 0xffa54a, 0.14 + 0.03 * Math.sin(now * 90), 50, 'flame:' + key, undefined, { kind: 'flash', age: 0.1 });
+		}
+		if (!r.ended && now - r.born > range / speed) {
+			r.path = trail;
+			r.ended = now;
+		}
+		effect(trail, 0xffffff, 0.5, 80, 'trail:' + key, undefined, { kind: 'trail', age: now - r.born, speed: [speed, 0] });
+	}
+
 	function gunfire(g: GunfireEvent, zone: string) {
 		const mine = own(g.source || zone, g.by);
 		const start = xyz(zone, g);
 		const dir: Vec3 = [g.dx, g.dy, g.dz];
-		const laser = g.slot === 8;
+		const laser = g.slot === LOADOUTS.laser.slot;
 		const response = feels(g.by);
 		if (g.step === 0) {
 			if (mine) stats.accepted++;
@@ -245,6 +302,12 @@ export function feedback({ pit, sound, signal, effect, reduceFlashes, hit, blast
 						kind: 'flash'
 					});
 			}
+		}
+		if (g.slot === LOADOUTS.launcher.slot) {
+			rocket(g, zone);
+			// What it meets goes up in the blast. Only targets count points.
+			contacts(zone, g.hits.filter((h) => h.damage > 0), mine, start, response.suppress);
+			return;
 		}
 		for (const [i, path] of paths.read(zone, g)) {
 			const origin = xyz(zone, path.from);
@@ -385,6 +448,10 @@ export function feedback({ pit, sound, signal, effect, reduceFlashes, hit, blast
 					);
 				}
 				if (!track.live.size) grenades.delete(zone);
+			}
+			for (const [key, r] of rockets) {
+				if (r.ended && now - r.ended > SMOKE_LASTS) rockets.delete(key);
+				else smoke(key, r, now);
 			}
 			clouds.step(now);
 			for (const c of clouds.live.values()) {

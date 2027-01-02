@@ -115,6 +115,14 @@ impl Inner {
         let root = gpu.scene_mut().insert(NodeKind::Group);
         let ribbon = &self.particles.ribbon;
         prepare(gpu, root, &bolt, ribbon, [false; 2], Vector3::ZERO)?;
+        // A rocket is over before its first picture would be ready.
+        for (kind, shape) in [
+            (particles::Kind::Rocket, &self.particles.rocket),
+            (particles::Kind::Trail, ribbon),
+        ] {
+            let look = Arc::new(Material::Basic(self.particles.surface(kind)));
+            prepare(gpu, root, &look, shape, [false; 2], Vector3::ZERO)?;
+        }
         if let Some(site) = &mut self.training {
             // Practice lighting is fixed. The scope's 1px placeholder and
             // the next main frame suffice, then retire the whole group.

@@ -58,6 +58,7 @@ impl Kit {
             4 if code(self.parts, OPTIC) == 1 => (40., 571., 104., -4., 12.5, 160., 215.),
             4 => (40., 571., 103.5, 55.8, 0., 325., 215.),
             5 => (36., 698., 57., -24., 0., 412., 304.),
+            9 => (40., 300., 126., -62., 0., 318., 168.),
             _ => (40., 484., 97., 28., 0., 302., 240.),
         };
         Sockets {
@@ -89,6 +90,15 @@ impl Kit {
             }
     }
 
+    /// How far what it carries stands out of the muzzle.
+    fn nose(self) -> f32 {
+        if self.slot == 9 {
+            weapons::ROCKET
+        } else {
+            0.
+        }
+    }
+
     pub fn build(self, detail: Detail) -> Shape {
         let mut mesh = Shape::new(self.seed, detail);
         let mounts = self.sockets();
@@ -97,6 +107,7 @@ impl Kit {
             3 => mesh.rifle(),
             4 => mesh.carbine(),
             5 => mesh.shotgun(),
+            9 => mesh.launcher(),
             _ => mesh.lance(),
         }
         mesh.fittings(self, mounts);
@@ -308,7 +319,7 @@ mod tests {
 
     #[test]
     fn complete_bounded_meshes_for_all_legal_combinations() {
-        for slot in [2, 3, 4, 5, 8] {
+        for slot in [2, 3, 4, 5, 8, 9] {
             for parts in 0..=255 {
                 let Some(kit) = Kit::checked(slot, parts, 28) else {
                     continue;
@@ -332,7 +343,7 @@ mod tests {
     #[test]
     fn software_keeps_every_part_and_material_with_less_geometry() {
         use std::collections::BTreeSet;
-        for (slot, parts) in [(2, 0), (3, 2), (4, 0), (4, 1), (5, 0), (8, 0)] {
+        for (slot, parts) in [(2, 0), (3, 2), (4, 0), (4, 1), (5, 0), (8, 0), (9, 0)] {
             let kit = Kit::checked(slot, parts, 281).unwrap();
             let full = kit.build(Detail::Full);
             let compact = kit.build(Detail::Compact);
@@ -403,7 +414,7 @@ mod tests {
                 .map(|v| v.position)
                 .collect::<Vec<_>>()
         };
-        for slot in [2, 3, 4, 5, 8] {
+        for slot in [2, 3, 4, 5, 8, 9] {
             let base = generate(slot, 0);
             assert!(base == generate(slot, 0), "non-deterministic slot {slot}");
             assert!(base == generate(slot, 5), "paint moved hardware {slot}");

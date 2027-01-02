@@ -128,7 +128,7 @@ mod tests {
 
     #[test]
     fn visible_vertices_survive_culling_and_focus_covers_the_right_pixels() {
-        for (slot, parts) in [(2, 0), (3, 2), (4, 0), (4, 1), (5, 0), (8, 0)] {
+        for (slot, parts) in [(2, 0), (3, 2), (4, 0), (4, 1), (5, 0), (8, 0), (9, 0)] {
             let kit = Kit::checked(slot, parts, 281).unwrap();
             let shape = kit.build(Detail::Full);
             let batches = Batches::new(&shape);

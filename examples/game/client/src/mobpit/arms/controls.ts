@@ -1,4 +1,4 @@
-import { activeGamepad } from '../../shared/input.ts';
+import { activeGamepad, StickRun } from '../../shared/input.ts';
 import { BINDINGS, type Device } from './bindings.ts';
 import { type ArmsOptions } from './arms-settings.ts';
 import type { PanelFrame } from './panel-pad.ts';
@@ -15,6 +15,8 @@ type Options = {
 	signal: AbortSignal;
 	options(): Readonly<ArmsOptions>;
 	paused(): boolean;
+	/** The weapon wheel is open. */
+	choosing(): boolean;
 	rideNearby(): boolean;
 	modal(): boolean;
 	current(): GunId | undefined;
@@ -38,10 +40,10 @@ const codes = new Set([
 	'KeyL',
 	'KeyI',
 	'Backspace',
-	'Space',
-	'ShiftLeft',
-	'ShiftRight'
+	'Space'
 ]);
+/** What the wheel and the change of weapon use of a pad: RB, RT, Y and the D-pad. */
+const CHOICE = [3, 5, 7, 12, 13, 14, 15].reduce((bits, i) => bits | (1 << i), 0);
 const textField = (el: EventTarget | null) =>
 	el instanceof Element && !!el.closest('input,textarea,select,[contenteditable=true]');
 
@@ -50,7 +52,8 @@ export function controls(o: Options) {
 	const keys = new Set<string>(),
 		taps = new Set<string>(),
 		aim = new Latch(),
-		sprint = new Latch();
+		sprint = new Latch(),
+		run = new StickRun();
 	const ramp = new Ramp();
 	let device: Device = 'keyboard',
 		blurred = false,
@@ -68,6 +71,7 @@ export function controls(o: Options) {
 		taps.clear();
 		aim.clear();
 		sprint.clear();
+		run.on = false;
 		ramp.reset();
 		followed = undefined;
 		plan = { yaw: 0, pitch: 0 };
@@ -247,12 +251,15 @@ export function controls(o: Options) {
 					for (const key of keys) if (key.startsWith('Pad')) keys.delete(key);
 					for (const key of taps) if (key.startsWith('Pad')) taps.delete(key);
 					suppressed = 0;
+					run.on = false;
 					padThrow = -Infinity;
 					lastPad = 0;
 				}
 				return;
 			}
 			const raw = pad.buttons.reduce((n, b, i) => (b.pressed || b.value > 0.48 ? n | (1 << i) : n), 0);
+			// What was pressed for the wheel has to come up before it does anything else.
+			if (o.choosing()) suppressed |= raw & CHOICE;
 			suppressed &= raw;
 			const bits = raw & ~suppressed;
 			const edge = bits & ~lastPad;
@@ -260,8 +267,7 @@ export function controls(o: Options) {
 			const pressed = (i: number) => (edge & (1 << i)) !== 0;
 			const down = (i: number) => (bits & (1 << i)) !== 0;
 			if (o.paused()) return;
-			const x = pad.axes[2] ?? 0,
-				y = pad.axes[3] ?? 0;
+			const [x, y] = o.choosing() ? [0, 0] : [pad.axes[2] ?? 0, pad.axes[3] ?? 0];
 			if (edge || Math.hypot(x, y) > 0.18)
 				device = /DualShock|DualSense|PlayStation|054c/i.test(pad.id) ? 'playstation' : 'xbox';
 			if (edge) o.gesture();
@@ -286,7 +292,10 @@ export function controls(o: Options) {
 			if (!sighted && (pressed(14) || pressed(15))) cycle(pressed(14) ? -1 : 1);
 			const now = performance.now();
 			if (pressed(4)) padThrow = now;
-			if (pressed(13) && o.training('KeyJ', down(4), true)) padThrow = -Infinity;
+			if (pressed(13)) {
+				if (o.training('KeyJ', down(4), true)) padThrow = -Infinity;
+				else taps.add('KeyT');
+			}
 			if (!down(4) && Number.isFinite(padThrow)) {
 				if (now - padThrow < 175) taps.add('KeyK');
 				padThrow = -Infinity;
@@ -296,15 +305,16 @@ export function controls(o: Options) {
 				[0, 'Space'],
 				[1, 'KeyC'],
 				[2, 'KeyR'],
-				[5, 'KeyT'],
 				[6, 'Mouse2'],
 				[7, 'Mouse0'],
-				[10, 'ShiftLeft'],
 				[11, 'KeyV'],
 				[14, 'KeyQ'],
 				[15, 'KeyE']
 			] as const)
 				take('Pad' + name, down(i) && (i < 14 || sighted));
+			// On the sights a click of the left stick holds the breath.
+			take('PadBreath', down(10) && sighted);
+			run.step(down(10) && !sighted, sighted ? 0 : Math.hypot(pad.axes[0] ?? 0, pad.axes[1] ?? 0));
 			if (device === 'keyboard') return;
 			const seen =
 				(opts.assist || opts.nudge) && (turn.deflection || down(6) || a.ads)
@@ -336,6 +346,8 @@ export function controls(o: Options) {
 			o.turn(look.yaw, look.pitch);
 		},
 		sample() {
+			// The wheel takes the finger off the button, as it does off the trigger.
+			if (o.choosing()) for (const pressed of [keys, taps]) pressed.delete('Mouse0');
 			const held = (code: string) => keys.has(code) || keys.has('Pad' + code);
 			const tap = (code: string) => taps.has(code) || taps.has('Pad' + code);
 			const press = (code: string) => held(code) || tap(code);
@@ -343,8 +355,8 @@ export function controls(o: Options) {
 				shift = press('ShiftLeft') || press('ShiftRight');
 			const value = {
 				ads: aim.press(press('Mouse2'), opts.aim),
-				sprint: sprint.press(shift, opts.sprint),
-				breath: shift,
+				sprint: sprint.press(shift, opts.sprint) || run.on,
+				breath: shift || press('Breath'),
 				fire: press('Mouse0'),
 				jump: press('Space'),
 				low: press('KeyC'),

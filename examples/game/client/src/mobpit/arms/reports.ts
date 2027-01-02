@@ -18,7 +18,7 @@ export class ReportedPaths {
 	read(zone: string, g: GunfireEvent) {
 		const key = `${zone}/${g.source}/${g.by}/${g.shot}`;
 		const now = performance.now();
-		// The server retires a volley after 32 ticks at 30 Hz. Bound lost
+		// Nothing that leaves a body flies on for two seconds. Bound lost
 		// or unwatched continuations even if no terminal hit reaches us.
 		for (const [k, p] of this.#pending) if (p.until < now) this.#pending.delete(k);
 		const prior = this.#pending.get(key);

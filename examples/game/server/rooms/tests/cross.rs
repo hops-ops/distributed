@@ -253,6 +253,55 @@ fn a_laser_through_a_doorway_kills_a_mob_next_door_for_the_shooter() {
 }
 
 #[test]
+fn a_rocket_flies_into_the_next_room_and_bursts_there_for_its_shooter() {
+    use game_sim::mobpit::arms::loadouts::LAUNCHER;
+    let clock = ManualClock::new();
+    let mut a = host("pit.0.0", &clock);
+    let mut b = host("pit.1.0", &clock);
+    let (client, ana) = join(&mut a, "ana");
+    let (_, bo) = join(&mut b, "bo");
+    tick(&mut a, &mut b, &clock);
+    a.zone_mut().place_player(ana, 8., 0.);
+    b.zone_mut().place_player(bo, 10., 15.);
+    let (id, ..) = b.zone().mob_positions().into_iter().find(|m| m.3).unwrap();
+    let (mut burst, mut killer) = (Vec::new(), None);
+    for n in 1..=60 {
+        for (other, ..) in b.zone().mob_positions() {
+            let (x, y) = if other == id { (-18., 0.) } else { (10., -15.) };
+            b.zone_mut().place_mob(other, x, y);
+        }
+        let ground = room_ground(DEFAULT_SEED, (1, 0)).ground_at([-18., 0.], layer::ALL);
+        let eye = a.zone().player_state(ana).unwrap().0.z + EYE_HEIGHT;
+        let rise = ground.map_or(0., |g| g.height) + 0.5 - eye;
+        let (trigger, shot) = if n == 30 { (PitInput::FIRE, 1) } else { (0, 0) };
+        let input = PitInput {
+            buttons: PitInput::AIM | (u16::from(LAUNCHER) * PitInput::SEED_ONE) | trigger,
+            shot: 3 << 12 | shot,
+            pitch: (rise / 14.).atan(),
+            ..PitInput::default()
+        };
+        a.push_input(client, n, a.tick() as u32, &input.to_payload());
+        for event in tick(&mut a, &mut b, &clock) {
+            match event {
+                PitEvent::Blast { x, size, .. } => burst.push((n, x, size)),
+                PitEvent::Kill {
+                    mob, killer_name, ..
+                } if mob == id => killer = Some(killer_name),
+                _ => {}
+            }
+        }
+        pump(&mut a, &mut b);
+    }
+    // 14 m away, at 3 m a tick, and perhaps a tick for the message.
+    let [(when, x, size)] = burst[..] else {
+        panic!("one burst next door: {burst:?}");
+    };
+    assert!((34..37).contains(&when), "after {} ticks at {x}", when - 30);
+    assert!((-19.5..-17.).contains(&x) && size > 1.5, "{x} {size}");
+    assert_eq!(killer.as_deref(), Some("ana"));
+}
+
+#[test]
 fn each_room_shows_its_own_part_of_a_shot() {
     let clock = ManualClock::new();
     let mut a = host("pit.0.0", &clock);

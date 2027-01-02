@@ -3,6 +3,8 @@ import type { Sample } from '../shared/input.ts';
 
 // The low three bits are the travel mode. Flags like USING can share this byte.
 const MODE = 7;
+/** Without a weapon in hand the bit of its sights says run (`PitInput::sprint`). */
+export const SPRINT = BUTTON.seedOne * 16;
 type Motion = Pick<PlayerFields, 'travel' | 'air' | 'dash' | 'cd' | 'dead'>;
 type Travel = { pull?: boolean; occupied?: boolean; interact: boolean; dive: boolean; dash: boolean; sowing: number };
 
@@ -22,9 +24,10 @@ export function pitButtons(sample: Sample, body: Motion, first: boolean, explore
 	// continuous pressure so landing cannot grant another timed parry.
 	const guard = foot && sample.guard && !interact && !travel?.dive;
 	const faceCamera = foot && !body.air && (guard || dodge);
+	const sprint = foot && sample.sprint && !guard && !interact && !sample.action && !travel?.dive;
 	return base | (sample.action ? BUTTON.attack : 0) | (sample.jump ? BUTTON.jump : 0) |
 		(dash ? BUTTON.dash : 0) | (faceCamera ? BUTTON.aim : 0) | (guard ? BUTTON.bedOne : 0) |
-		(interact ? BUTTON.interact : 0) | (travel?.dive ? BUTTON.dive : 0);
+		(interact ? BUTTON.interact : 0) | (travel?.dive ? BUTTON.dive : 0) | (sprint ? SPRINT : 0);
 }
 
 type Strike = Pick<PlayerFields, 'x' | 'y' | 'z' | 'face' | 'dead' | 'swing'>;

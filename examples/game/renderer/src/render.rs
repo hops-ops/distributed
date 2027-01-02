@@ -5098,7 +5098,7 @@ impl Inner {
             let kind = row.kind();
             let key = if let Some(look) = &row.look {
                 // One retained slot for the whole growth of a smoke cloud
-                // (and the entire flight of a canister).
+                // (and the entire flight of a canister or a rocket).
                 (row.color, look.kind as u64, 0)
             } else {
                 (row.color, row.radius.to_bits(), row.born.to_bits())
@@ -5119,8 +5119,16 @@ impl Inner {
                     }
                 }
             };
-            if effect.key != Some(key) {
-                self.configure_effect(&mut effect.slot, &row, opacity)?;
+            // A rocket turns as it falls, and its trail grows. A new material
+            // would take until the next frame to be drawn, so they keep theirs.
+            let moves = row.look.as_ref().is_some_and(|l| {
+                matches!(l.kind, particles::Kind::Rocket | particles::Kind::Trail)
+            });
+            let known = effect.key == Some(key);
+            if moves || !known {
+                self.configure_effect(&mut effect.slot, &row, opacity, known)?;
+            }
+            if !known {
                 // Only the birth of an impact can disturb the water. Rebases
                 // and changes in an existing disc's opacity are presentation.
                 if kind == EffectKind::Spark
@@ -5244,6 +5252,7 @@ impl Inner {
         slot: &mut EffectSlot,
         row: &EffectRow,
         opacity: u8,
+        known: bool,
     ) -> Result<(), String> {
         let material = if let Some(look) = &row.look {
             self.particles.material(row, look)
@@ -5262,6 +5271,14 @@ impl Inner {
                     .is_some_and(|l| l.kind == particles::Kind::Fragments) =>
             {
                 Arc::clone(&self.particles.fragments)
+            }
+            EffectKind::Spark
+                if row
+                    .look
+                    .as_ref()
+                    .is_some_and(|l| l.kind == particles::Kind::Rocket) =>
+            {
+                Arc::clone(&self.particles.rocket)
             }
             EffectKind::Spark => Arc::clone(&self.spark_geom),
             EffectKind::Marker
@@ -5346,15 +5363,18 @@ impl Inner {
                 .scene_mut()
                 .get_mut(handle)
                 .map_err(|err| err.to_string())?;
+            let dressed = known && node.visible;
             node.visible = i < poses.len();
             if let Some(&(position, scale, rotation)) = poses.get(i) {
                 node.position = position;
                 node.scale = scale;
                 node.quaternion = rotation;
                 if let NodeKind::Mesh(mesh) = &mut node.kind {
-                    // A recycled spark slot may hold a disc or a dart bundle.
-                    mesh.geometry = Arc::clone(&geometry);
-                    mesh.materials[0] = Arc::clone(&material);
+                    if !dressed {
+                        // A recycled spark slot may hold a disc or a dart bundle.
+                        mesh.geometry = Arc::clone(&geometry);
+                        mesh.materials[0] = Arc::clone(&material);
+                    }
                     if let (Some(_), Some(leg)) = (&row.look, reach.get(i)) {
                         particles::lay(&mut mesh.materials[0], *leg);
                     }
