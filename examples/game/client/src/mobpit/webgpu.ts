@@ -208,8 +208,11 @@ const profileGpu = params.get('profile') === 'gpu';
 let style = renderStyle(params);
 const capture = params.get('record') === '1';
 let inspector: ReturnType<typeof inspectRenderer> | undefined;
-const fightStart = fightChoice(params);
-const forcedZone = host?.zone ?? trainingZone(params) ?? params.get('zone') ?? (fightStart ? COPPERCROSS : undefined);
+// A street bookmark is a guest destination. Signed-in visits arrive
+// through the host's server-resolved room and use ordinary street controls.
+const fightVisit = !host && fightChoice(params);
+const forcedZone = host?.zone ?? trainingZone(params) ?? (fightVisit ? COPPERCROSS : params.get('zone') ?? undefined);
+const fightStart = fightVisit && forcedZone === COPPERCROSS;
 const airfield = forcedZone === AIRFIELD_ZONE;
 const practiceIndex = { field: 0, yard: 1, range: 2 }[destination(forcedZone)];
 const training = practiceIndex !== 0;

@@ -323,7 +323,9 @@ sparks and sword trails.
 
 ### Open Mat
 
-For live play, follow the [street controls](../README.md#street-combat).
+For live play, enter Coppercross from **Player stats → Visit Coppercross**
+in the signed-in game at `/pit`, then follow the
+[street controls](../README.md#street-combat).
 The [room renderer](src/render/fight.rs) replays confirmed inputs through
 the same pose director using the actual fighters' body proportions.
 [Street transitions](src/render/avatar/street.rs) blend the full displayed

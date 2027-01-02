@@ -133,9 +133,11 @@ generated with OpenAI Sound, trimmed and mixed to 16 kHz mono PCM.
 
 ## Street fights
 
-Enable **B → Play & sound → Sound** in Habitats. With headphones, turn
-toward a fight, then walk around it. The listener turns with the camera
-and stays at the player's head. Pulling the camera back leaves the level
+Visit Coppercross in the signed-in game at `/pit` (see
+[street combat](../../README.md#street-combat)). Enable **B → Play & sound → Sound**
+in Habitats. With headphones, turn toward a fight, then walk around it.
+The listener turns with the camera and stays at the player's head.
+Pulling the camera back leaves the level
 alone. Nearby fights remain audible during a grapple.
 
 A breath follows the striker's wind-up on the animation clock. The

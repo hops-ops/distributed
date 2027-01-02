@@ -95,6 +95,7 @@
   {#if data.city}
    <a href={city.entrance} data-sveltekit-reload>Return to entrance</a>
    <p>Coppercross · Press M for the street map. Find the red car north of the crossroads and press F beside it.</p>
+   <p>With empty hands, tap Tab to focus on a pedestrian. J strikes and L grabs. After a grab, hold W and tap K to slam.</p>
   {:else}
    <a href={city.market} data-sveltekit-reload>Visit Coppercross</a>
   {/if}

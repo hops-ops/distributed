@@ -155,12 +155,13 @@ explains the stage graph, budgets and lifetime of the two histories.
 
 ### Street combat
 
-Run `examples/game/run.sh street` from the repository root. It builds the
-WebGPU renderer if needed, starts Mob Pit and prints the
-[Coppercross link](http://localhost:5173/mobpit/webgpu/?fight=street&weather=clear&hour=16).
-The same controls work when you travel to Coppercross on the usual
-habitats map. Signed-in players can visit `/pit?city=1` or `/pit?fight=street`.
-The older `./run.sh sparring` shortcut also goes to the market.
+Start the signed-in game as described in [Run](#run), then choose
+**Player stats → Visit Coppercross** or visit Coppercross on the world map.
+For direct entry, open [/pit?fight=street](http://localhost:5573/pit?fight=street).
+The optional `examples/game/run.sh street` and older `examples/game/run.sh sparring`
+shortcuts start that same signed-in game and print the direct entry link.
+For guest development against the Vite client and a running game server,
+use [/mobpit/?fight=street](http://localhost:5173/mobpit/?fight=street).
 
 Exploration starts at the closest over-the-shoulder view. The street
 stays in focus as you zoom. During a takedown the camera follows the

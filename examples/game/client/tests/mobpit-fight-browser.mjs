@@ -113,7 +113,7 @@ test('a walk-up grapple, slam and mount keep both players in the same live stree
 	page.on('pageerror', e => errors.push(e.message));
 	page.on('request', r => { if (r.url().includes('sparring/poses.bin')) downloads.push(r.url()); });
 	// The direct play link works without a name, explicit zone or mode picker.
-	await page.goto(h.url + '/mobpit/webgpu/?fight=street&weather=clear&hour=16');
+	await page.goto(h.url + '/mobpit/?fight=street&weather=clear&hour=16');
 	await playable(page);
 	assert.equal((await street(page)).zone, market);
 	assert.equal((await street(page)).locked, 0);
@@ -125,7 +125,7 @@ test('a walk-up grapple, slam and mount keep both players in the same live stree
 	assert.equal(await page.evaluate(() => window.mobpit.renderer.cameraState()[2]), 1.95);
 	assert.equal(await page.locator('.fight-options, .fight-enter, .in-fight').count(), 0);
 	await listen(page);
-	const other = await openPit(await h.newBrowser(), 'webgpu', 'Witness', market, city);
+	const other = await openPit(await h.newBrowser(), 'Witness', market, city);
 	await playable(other.page);
 	await listen(other.page);
 	await page.bringToFront();
@@ -199,7 +199,7 @@ test('a walk-up grapple, slam and mount keep both players in the same live stree
 test('the normal market takes a pad grab and lets the player back out of a counterattack', { timeout: 110_000 }, async t => {
 	const h = await startBrowserPit();
 	t.after(() => h.stop());
-	const { page, errors } = await openPit(h, 'webgpu', 'Kael', market, city, addController);
+	const { page, errors } = await openPit(h, 'Kael', market, city, addController);
 	await playable(page);
 	await look(page, 3.5, 'throw');
 	await press(page, [6]); // Tap LT to focus.
@@ -233,7 +233,7 @@ test('the normal market takes a pad grab and lets the player back out of a count
 test('a failed motion fetch leaves city controls usable and an unfocused strike works after retry', { timeout: 110_000 }, async t => {
 	const h = await startBrowserPit();
 	t.after(() => h.stop());
-	const { page, errors } = await openPit(h, 'webgpu', 'Lyra', market, city,
+	const { page, errors } = await openPit(h, 'Lyra', market, city,
 		p => p.route('**/sparring/poses.bin*', route => route.fulfill({ status: 503 }), { times: 1 }));
 	await page.locator('.street-fight-note').filter({ hasText: 'Retrying' }).waitFor();
 	await page.keyboard.press('v');
@@ -243,8 +243,11 @@ test('a failed motion fetch leaves city controls usable and an unfocused strike 
 	await page.keyboard.press('v');
 	await look(page, 1.9);
 	await page.keyboard.press('j');
-	await page.waitForFunction(() => window.mobpit.fight()?.status?.event.kind === 'Landed', null, { timeout: 5000 });
-	const hit = await street(page);
+	const contact = await page.waitForFunction(() => {
+		const fight = window.mobpit.fight();
+		if (fight?.status?.event.kind === 'Landed') return fight;
+	}, null, { polling: 10, timeout: 5000 });
+	const hit = await contact.jsonValue();
 	assert.ok(hit.status.health[1] < 100);
 	assert.equal(hit.locked, 0);
 	assert.equal(hit.target, hit.threat);
@@ -268,7 +271,7 @@ async function observeWhip(page, id) {
 test('a stick flick changes which passerby you grab and the whip releases you into a moving crowd', { timeout: 110_000 }, async t => {
 	const h = await startBrowserPit();
 	t.after(() => h.stop());
-	const { page, errors } = await openPit(h, 'webgpu', 'OnFoot', market, city, addController);
+	const { page, errors } = await openPit(h, 'OnFoot', market, city, addController);
 	await playable(page);
 	// Start the gesture while both targets are nearby. Waiting for a
 	// second passerby after focusing can let the first walk out of range.
@@ -302,7 +305,7 @@ test('a stick flick changes which passerby you grab and the whip releases you in
 test('cycling in the grip marks the next pedestrian and whips only the one in hand', { timeout: 110_000 }, async t => {
 	const h = await startBrowserPit();
 	t.after(() => h.stop());
-	const { page, errors } = await openPit(h, 'webgpu', 'Relay', market, city);
+	const { page, errors } = await openPit(h, 'Relay', market, city);
 	await playable(page);
 	await look(page, 3.25, 'handoff');
 	await page.keyboard.press('KeyL');
@@ -330,7 +333,7 @@ test('cycling in the grip marks the next pedestrian and whips only the one in ha
 test('RT and Y throw a body shot without drawing a weapon or focusing first', { timeout: 100_000 }, async t => {
 	const h = await startBrowserPit();
 	t.after(() => h.stop());
-	const { page, errors } = await openPit(h, 'webgpu', 'Rook', market, city, addController);
+	const { page, errors } = await openPit(h, 'Rook', market, city, addController);
 	await playable(page);
 	// Meet an approaching pedestrian in the crossing. Check the actual
 	// contact before the next update can release either character.
@@ -355,7 +358,7 @@ test('RT and Y throw a body shot without drawing a weapon or focusing first', { 
 test('quick combo taps reach the room while a slow presentation withholds display callbacks', { timeout: 100_000 }, async t => {
 	const h = await startBrowserPit();
 	t.after(() => h.stop());
-	const { page, errors } = await openPit(h, 'webgpu', 'Walker', market, city, page => page.addInitScript(() => {
+	const { page, errors } = await openPit(h, 'Walker', market, city, page => page.addInitScript(() => {
 		const draw = window.requestAnimationFrame.bind(window);
 		window.requestAnimationFrame = callback => draw(function frame(time) {
 			if (window.holdingDisplay) draw(frame);
@@ -393,7 +396,7 @@ test('quick combo taps reach the room while a slow presentation withholds displa
 test('a confirmed landing frees the player even if the next room updates are late', { timeout: 100_000 }, async t => {
 	const h = await startBrowserPit();
 	t.after(() => h.stop());
-	const { page, errors } = await openPit(h, 'webgpu', 'Walker', market, city,
+	const { page, errors } = await openPit(h, 'Walker', market, city,
 		page => delayRoomAdmission(page, market, 1250, { onDemand: true }));
 	await playable(page);
 	await look(page, 2, 'throw');
@@ -440,7 +443,7 @@ test('a confirmed landing frees the player even if the next room updates are lat
 test('letting go of a street grip restores walking without damaging either person', { timeout: 100_000 }, async t => {
 	const h = await startBrowserPit();
 	t.after(() => h.stop());
-	const { page, errors } = await openPit(h, 'webgpu', 'Walker', market, city);
+	const { page, errors } = await openPit(h, 'Walker', market, city);
 	await playable(page);
 	await look(page, 2.6);
 	await page.keyboard.press('Tab');
@@ -468,7 +471,7 @@ test('letting go of a street grip restores walking without damaging either perso
 test('holding back on landing leaves a live pedestrian recovering in the street', { timeout: 100_000 }, async t => {
 	const h = await startBrowserPit();
 	t.after(() => h.stop());
-	const { page, errors } = await openPit(h, 'webgpu', 'Runner', market, city);
+	const { page, errors } = await openPit(h, 'Runner', market, city);
 	await playable(page);
 	await look(page, 2, 'throw');
 	await page.keyboard.press('Tab');

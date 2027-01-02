@@ -19,7 +19,22 @@ export default defineConfig({
 	// surfaces on dev start, Rust changes and build.
 	// GAME_CODEGEN=external: something else generates them (the local hops
 	// pod's Node container has no cargo; its services container does it).
-	plugins: process.env.GAME_CODEGEN === 'external' ? [] : [distributedGames(distributedGamesOptions)],
+	plugins: [
+		process.env.GAME_CODEGEN !== 'external' && distributedGames(distributedGamesOptions),
+		// Keep old play links usable on local servers after the WebGPU pages merged.
+		{
+			name: 'mobpit-bookmarks',
+			apply: 'serve',
+			configureServer({ middlewares }) {
+				middlewares.use((req, res, next) => {
+					const old = req.url?.match(/^\/mobpit\/webgpu\/?(\?.*)?$/);
+					if (!old) return next();
+					res.writeHead(302, { Location: '/mobpit/' + (old[1] ?? '') });
+					res.end();
+				});
+			}
+		}
+	],
 	server: {
 		port: Number(process.env.GAME_DEMOS_CLIENT_PORT ?? 5173),
 		strictPort: true,

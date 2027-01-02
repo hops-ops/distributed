@@ -432,7 +432,14 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 				step('picture finished');
 			}
 		};
+		const checkShoulder = async p => {
+			assert.deepEqual(await p.evaluate(() => {
+				const r = window.mobpit.renderer;
+				return [r.view(), r.cameraPreset(), r.cameraState()[2]];
+			}), ['third', 'exploration', 1.95]);
+		};
 		await waitForGame(page);
+		await checkShoulder(page);
 		{
 			// Preloads, imports and wasm-bindgen must agree on one build.
 			const files = [...rendererAssets].map(url => new URL(url));
@@ -624,8 +631,7 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 			assert.equal(await bob.textContent('[data-testid=user]'), 'bob');
 			assert.equal(await bob.evaluate(() => window.mobpit.fight().locked), 0);
 			assert.equal(await bob.evaluate(() => window.mobpit.fight().status), undefined);
-			assert.equal(await bob.evaluate(() => window.mobpit.renderer.cameraPreset()), 'exploration');
-			assert.equal(await bob.evaluate(() => window.mobpit.renderer.cameraState()[2]), 1.95);
+			await checkShoulder(bob);
 			const start = await bob.evaluate(() => window.mobpit.pit.me().fields);
 			await bob.keyboard.down('w');
 			try {
