@@ -67,8 +67,9 @@ and a list of timestamps in a `where` failed.
 A JSON `null` in a required `Json` column is generated. GraphQL then has no value
 for a field that must have one. Every answer leaves the field out, with an error
 beside the data, but for the live frames of the old version, which say nothing of
-it. An answer of more than 60,000 bytes may not fit a frame of the Worker, which
-then ends the read (`outgrown` counts them).
+it. An answer of more than 40,000 bytes may not fit a frame of the Worker, with the
+evidence of its rows beside it, and then the read ends (`outgrown` counts them). `WORKER_LIMITS`
+in the environment gives it other limits than 64 KiB a frame.
 
 Infinite and NaN floats are not generated; both versions answer them alike.
 

@@ -64,3 +64,8 @@ exceeded, and then it starts over and tells that anything may have changed. The 
 starts over. Later, when the database was calmer, both seeds held with 4,000 ms. The others are executions for the commit before that ended late: they do not come back at the same commits.
 With a database that had its processor (07:07 to 07:21) tells-postgres-second.jsonl has no execution for any denied row
 of a closed case: 0 of 6 for each of 62 cases.
+
+The seed with findings in campaign/pg-open.log, 1798912211778840: an answer of 57,712 bytes, with the evidence of its rows beside
+it, does not fit the 64 KiB that a frame of the Worker may have here, so the Worker ends the read with LIVE_RESET_REQUIRED. The
+same at each run; with frames of 128 KiB (WORKER_LIMITS) the seed holds. The checker took only answers of more than 60,000 bytes
+for too large, and now those of more than 40,000 (campaign/pg-outgrown-again.log).

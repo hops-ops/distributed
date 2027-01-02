@@ -23,7 +23,7 @@ pub struct Process {
 /// that differ, each with frames up to `frameBytes`.
 const WORKER_LIMITS: &str = r#"{"groups":8,"queueFrames":12,"frameBytes":65536}"#;
 /// An answer that may not fit a frame of the Worker, by its JSON.
-pub const WORKER_FRAME: usize = 60_000;
+pub const WORKER_FRAME: usize = 40_000;
 
 impl Process {
     pub async fn start(binary: &str, args: &[&str], log: &Path) -> Result<Self, Failure> {
@@ -43,13 +43,14 @@ impl Process {
     /// (`folder` is their `tests/gateway-worker`, built). Its first line is where
     /// it listens. The limits are the most that its memory allows of groups.
     pub async fn worker(folder: &str, origin: &str, log: &Path) -> Result<Self, Failure> {
+        let limits = std::env::var("WORKER_LIMITS").unwrap_or_else(|_| WORKER_LIMITS.to_owned());
         let mut command = Command::new("node");
         command
             .arg("serve.mjs")
             .current_dir(folder)
             .env("GATEWAY_ORIGIN", origin)
             .env("GATEWAY_WORKER_BUILT", "yes")
-            .env("LIVE_LIMITS", WORKER_LIMITS);
+            .env("LIVE_LIMITS", limits);
         let mut process = Self::spawn(&mut command, log)?;
         let line = tokio::time::timeout(Duration::from_secs(120), process.lines.next_line());
         process.address = line.await??.ok_or_else(|| {
