@@ -435,6 +435,54 @@ replay free: it reads the recorded answer and commits nothing, not even an
 alarm. A rejection writes its answer once. Only a commit that writes outbox
 or alarm rows arms the cell's alarm.
 
+#### Naming the session a command is for
+
+A GraphQL client cannot know whose session its request arrives in: a browser adds
+the cookie by itself, and another tab may have signed somebody else in. So a request
+may name the session it was prepared for, by the `cacheScope` of any answer of it, in
+the same place as in the answer:
+
+```json
+{ "extensions": { "distributed": { "cacheScope": "v1.cache-scope.…" } } }
+```
+
+The scope covers the user, their roles, what else a token gives every handler
+(`x-email` and `x-org-id`), the claims that a row policy or a preset names, the client
+surface and the schema. If the session that arrives has another one the engine refuses the request with the code
+`SESSION_CHANGED` (HTTP status 200, as every GraphQL error). It does so before any
+resolver runs, so the command neither runs nor is its recorded answer repeated, and
+its ID stays as it was. The answer carries the `extensions.distributed` of the session
+that did arrive. A value that is no scope is refused too. A request that names none is
+executed in the session it arrives in. The TypeScript client names it with every
+command.
+
+Whether the session that did arrive is the same one with other rights, or another one,
+the answer tells by two more members: `user`, and `tenant`, an opaque value for the
+organization (`x-org-id`) and the claims in `OidcConfig::principal_tenant_claims`. They
+do not change with the roles of the user or with a deployment. The TypeScript client goes
+by both. If they are the same it prepares the command again for the session that arrived,
+and sends it once more. If not, the command has ended, or stays in the offline store until
+its user is back in that organization.
+
+Three things are left to the service:
+
+- A command that is prepared again runs under the rights that its user has then, and
+  one that was kept offline may arrive days after it was issued. A handler whose effect
+  depends on the role may then do more than the user meant. Let it go by its input for
+  what it changes, and by the role only for whether it may.
+- A handler can read any variable of its session. If it goes by one that is not in
+  the list above, a command that was prepared under one value of it runs under the
+  next one, which may be days later for a command that was kept offline. Name the claim
+  in `OidcConfig::principal_tenant_claims` if it tells tenants apart: that keeps their
+  command IDs apart too, and a command of one is never sent in another. A claim that a row
+  policy or a preset names is one of the rights: the command is prepared again under its
+  new value. Behind a gateway every request header is such a variable, and many of them
+  differ from one request to the next, so the engine cannot take them all. A gateway
+  names the tenant in `x-org-id`.
+- A server from before this field ignores it, and executes the request in whatever
+  session it arrives in. So the server has to be deployed before its clients may rely
+  on it.
+
 Internal (5xx) errors are **masked** before being returned to clients — the
 response body carries a generic `"internal error"` so SQL text, driver
 detail, or internal paths never leak. The original error is logged

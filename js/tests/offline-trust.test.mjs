@@ -22,7 +22,8 @@ import {
 	SAVED,
 	STORED,
 	World,
-	artifact
+	artifact,
+	sessionOf
 } from './fixtures/offline-world.mjs';
 import { replicaCommandDirectProjection } from '../dist/replica/command-runtime/symbols.js';
 import { COMMAND_SCHEMA_HASH, commandArtifact, commandRuntime } from './fixtures/replica-commands.mjs';
@@ -432,7 +433,7 @@ test('a page that looked at the disk very late asks again then', async () => {
 	const opened = slowToOpen(page.tab);
 	page.openOffline('ada');
 	page.render('all');
-	await world.advance(60_000);
+	await world.advance(20_000);
 	assert.deepEqual([page.shown('all').status, page.requests.length], ['ready', 1]);
 	opened();
 	await world.advance(ASKED + SAVED);
@@ -516,12 +517,26 @@ test('signing out deletes the copy of a later version, which this one cannot ope
 	assert.match(world.profile.rawText(), /ada/);
 	await page.offline.signOut();
 	assert.doesNotMatch(world.profile.rawText(), /ada/);
-	assert.equal(later.connections.size, 0, 'whoever has it open lets go of it');
+	assert.equal(world.profile.databases.get(DATABASE).version, 99, 'it is that version\'s still');
+});
+
+test('one that no version can use is deleted, once whoever has it open lets go of it', async () => {
+	const { world } = await visited();
+	const later = world.profile.tab();
+	const upgrade = later.indexedDB.open(DATABASE, 99);
+	await world.settle();
+	upgrade.result.onversionchange = () => upgrade.result.close();
+	world.profile.databases.get(DATABASE).stores.delete('copy');
+	const page = await reopened(world);
+	assert.match(world.profile.rawText(), /ada/);
+	await page.offline.signOut();
+	assert.doesNotMatch(world.profile.rawText(), /ada/);
+	assert.equal(later.connections.size, 0);
 });
 
 test('a refusal does not, for nobody can say whose that copy is', async () => {
 	const { world } = await visited();
-	const holder = world.profile.tab().indexedDB.open(DATABASE, 1);
+	const holder = world.profile.tab().indexedDB.open(DATABASE, 2);
 	await world.settle();
 	world.profile.tab().indexedDB.open(DATABASE, 99);
 	await world.settle();
@@ -585,6 +600,100 @@ test('rows of a session another tab switched are never saved under the old user'
 	assert.equal(page.state.reason, 'user-mismatch');
 	assert.deepEqual([world.copy.user, world.stored], ['bob', []], 'the server named him');
 	assert.doesNotMatch(world.profile.rawText(), /ada/);
+});
+
+/** The same user in another tenant, or in one where the copy knows of none yet. */
+test('a copy of another tenant of the same user is as another user\'s', async () => {
+	for (const before of ['ada@north', 'ada']) {
+		const world = new World();
+		world.session = before;
+		const first = world.open();
+		first.render('all');
+		await world.advance(SAVED);
+		await first.close();
+		assert.deepEqual([sessionOf(world.copy), world.stored.length], [before, 1]);
+
+		// Without a network nobody can know that it is not that one.
+		world.session = 'ada@south';
+		const page = await reopened(world);
+		assert.match(json(page.shown('all').data), new RegExp(`${before}/`));
+		await page.close();
+		world.online = true;
+		const next = world.open();
+		next.render('all');
+		await world.advance(SAVED);
+		assert.deepEqual(next.state, { status: 'on', unconfirmed: false, reason: 'other-user' });
+		assert.equal(sessionOf(world.copy), 'ada@south');
+		assert.ok(!world.profile.rawText().includes(`${before}/`));
+
+		// And an open page hears of it from the next answer.
+		world.session = before;
+		await next.refresh('all');
+		await world.advance(SAVED);
+		assert.match(json(next.shown('all').data), new RegExp(`${before}/`));
+		assert.equal(next.state.reason, 'user-mismatch');
+		assert.deepEqual([sessionOf(world.copy), world.stored], [before, []]);
+		assert.doesNotMatch(world.profile.rawText(), /south\//);
+		next.openOffline('ada');
+		next.render('all');
+		await next.refresh('all');
+		await world.advance(SAVED);
+		assert.deepEqual([next.state.status, world.stored.length], ['on', 1]);
+	}
+});
+
+test('a page that has shown the copy of one tenant shows none of another', async () => {
+	const world = new World();
+	world.session = 'ada@north';
+	const first = world.open();
+	first.render('all');
+	await world.advance(SAVED);
+	await first.close();
+	const page = await reopened(world);
+	assert.match(json(page.shown('all').data), /north/);
+	world.session = 'ada@south';
+	world.online = true;
+	const other = world.open();
+	other.render('all');
+	await world.advance(SAVED);
+	world.online = false;
+	assert.deepEqual([sessionOf(world.copy), world.stored.length], ['ada@south', 1]);
+	await world.advance(HOUR / 60);
+	assertUnavailable(page, 'all');
+});
+
+test('who is in another tenant by now is not told that the copy of the last one expired', async () => {
+	for (const [session, reason] of [['ada@north', { reason: 'expired' }], ['ada@south', {}]]) {
+		const world = new World();
+		world.session = 'ada@north';
+		const first = world.open({ lifetimeMs: HOUR });
+		first.render('all');
+		await world.advance(SAVED);
+		await first.close();
+		await world.advance(2 * HOUR);
+		world.session = session;
+		const page = world.open({ offline: false });
+		page.render('all');
+		await world.advance(SAVED);
+		page.openOffline('ada', { lifetimeMs: HOUR });
+		await world.advance(SAVED);
+		assert.deepEqual(page.state, { status: 'on', unconfirmed: false, ...reason });
+	}
+});
+
+test('what else a copy holds stays for as long as the tenant is the same', async () => {
+	const world = new World();
+	world.session = 'ada@north';
+	const first = world.open();
+	for (const query of ['all', 'open']) first.render(query);
+	await world.advance(SAVED);
+	await first.close();
+	assert.equal(world.stored.length, 2);
+	const page = world.open();
+	page.render('all');
+	await world.advance(SAVED);
+	assert.deepEqual(page.state, { status: 'on', unconfirmed: false });
+	assert.deepEqual([sessionOf(world.copy), world.stored.length], ['ada@north', 2]);
 });
 
 test('rows are not saved under another name while the page has the old session', async () => {
@@ -1943,9 +2052,11 @@ test('an unconfirmed copy asks until the server answers, and no longer', async (
 	assert.equal(page.tab.timerCount(), 0, 'it still works for a copy that has served');
 });
 
-test('a page that shows nothing of a copy asks no more than one without offline use', async () => {
+test('a page that shows nothing of a copy, once it was answered, asks no more than one without offline use', async () => {
 	const world = new World();
 	const page = world.open();
+	page.render('count');
+	await world.advance(SAVED);
 	world.service.answer = () => {
 		throw new GraphqlHttpError(503);
 	};
@@ -1973,6 +2084,7 @@ test('one answer ends the copy, and the rest of it is asked for in its turn', as
 });
 
 test('an unconfirmed copy is no authority', async () => {
+	// Commands that cannot ask the server for one of them are not kept.
 	const world = new World();
 	world.service.schema = COMMAND_SCHEMA_HASH;
 	const before = world.open();

@@ -346,7 +346,8 @@ impl GraphqlEngineBuilder {
     /// tokens.
     ///
     /// All replicas serving the same endpoint namespace must receive the same
-    /// key, and rotations intentionally create new cache/projection scopes.
+    /// key, and rotations intentionally create new cache/projection scopes, and
+    /// new tenants: a command that a client has kept in one is not sent any more.
     /// The key is never exposed to resolvers or serialized to clients.
     pub fn protocol_token_key(mut self, key: [u8; 32]) -> Self {
         if key.iter().all(|byte| *byte == 0) {

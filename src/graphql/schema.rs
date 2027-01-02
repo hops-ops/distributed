@@ -853,6 +853,7 @@ pub const ENGINE_ERROR_CODES: &[&str] = &[
     "COMMAND_IN_PROGRESS",
     "COMMAND_EXPIRED",
     "CONCURRENT_WRITE", // command mutations; nothing committed, retry
+    "SESSION_CHANGED",  // requests that name the `cacheScope` they expect
 ];
 
 /// A compile failure as the client sees it: a fixed code and message per
@@ -912,6 +913,7 @@ mod execute_err_mapping_tests {
                 "COMMAND_IN_PROGRESS",
                 "COMMAND_EXPIRED",
                 "CONCURRENT_WRITE",
+                "SESSION_CHANGED",
             ]
         );
     }

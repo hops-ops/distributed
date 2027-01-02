@@ -59,7 +59,8 @@ try {
 				await page.goto(url);
 				return page;
 			}));
-			await wait(250);
+			// The first one has stored it, which takes a busy machine a second now and then.
+			for (let waited = 0; waited < 10_000 && (await read(first)).user !== 'ada'; waited += 50) await wait(50);
 			assert.equal((await read(first)).user, 'ada');
 			const at = Date.now() + 150;
 			const each = tabs.map(() => ({

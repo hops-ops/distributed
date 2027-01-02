@@ -58,6 +58,7 @@ impl OpaqueProtocolToken {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ProtocolTokenPurpose {
     CacheScope,
+    Tenant,
     ProjectionLifecycle,
     ProjectionObligation,
     ProjectionObservation,
@@ -72,6 +73,7 @@ impl ProtocolTokenPurpose {
     const fn label(self) -> &'static str {
         match self {
             Self::CacheScope => "cache-scope",
+            Self::Tenant => "tenant",
             Self::ProjectionLifecycle => "projection-lifecycle",
             Self::ProjectionObligation => "projection-obligation",
             Self::ProjectionObservation => "projection-observation",
@@ -86,6 +88,7 @@ impl ProtocolTokenPurpose {
     fn from_label(value: &str) -> Option<Self> {
         match value {
             "cache-scope" => Some(Self::CacheScope),
+            "tenant" => Some(Self::Tenant),
             "projection-lifecycle" => Some(Self::ProjectionLifecycle),
             "projection-obligation" => Some(Self::ProjectionObligation),
             "projection-observation" => Some(Self::ProjectionObservation),

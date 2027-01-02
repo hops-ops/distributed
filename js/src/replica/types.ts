@@ -875,6 +875,12 @@ export type ReplicaAuthoritativeScope = {
 	readonly cacheScope: string;
 	/** The id of the session's user at the server; absent when it names nobody. */
 	readonly user?: string;
+	/**
+	 * Tells apart the organizations, or other tenants, that this user may act in: with
+	 * `user` it says whose session this is, whatever their rights are. Opaque, and absent
+	 * when the server names none.
+	 */
+	readonly tenant?: string;
 };
 
 /**

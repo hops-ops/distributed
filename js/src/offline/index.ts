@@ -1,19 +1,23 @@
 /**
  * Offline use: a page that was open before can be opened again without a
- * network and shows what its user last saw.
+ * network, shows what its user last saw, and keeps the commands that are issued.
  *
- * The rules (each has a test in `tests/offline-trust.test.mjs`, and
+ * The rules of the copy (each has a test in `tests/offline-trust.test.mjs`, and
  * `tests/offline-model.test.mjs` checks them in any order of events):
  *
  * - Nothing is stored unless the application calls {@link openOffline}, and
  *   then only queries that read nothing but the tables it lists. A query that
  *   reads any other table, at any depth, is not stored at all.
  * - Only the server's word decides whose the copy is: every answer names the
- *   user of the session (`replica.scope.user`), and the copy belongs to whom
+ *   user of the session (`replica.scope.user`), and the tenant they are in if
+ *   it has one (`replica.scope.tenant`), and the copy belongs to whom
  *   it named. The user that the application names decides one thing: this page
  *   may show the copy only if it is that user's. An answer that names another
  *   user than the application did turns the store of the page off
  *   (`user-mismatch`), and what is stored from then on is that other user's.
+ *   So does one that names the same user in another tenant than the store is for:
+ *   that is the first one that it was told, or, before any answer, that of the copy.
+ *   Wherever these rules say another user, that is another one too.
  *   An answer that names nobody is shown, never stored, and changes nothing.
  * - The copy is on the screen only while there is no network. A query shows it
  *   once a request for it found none (`GraphqlNetworkError`: `fetch` rejected
@@ -39,10 +43,12 @@
  *   credential, and after a sign-out or a refusal. So a page never asks without a
  *   pause, whatever is on its screen, what it shows instead, and whatever becomes of
  *   its other queries.
- *   (A 503, or another answer of no use, is an answer. A query that was never lost and
- *   got one is asked for again as without a store: once it is shown anew, or its rows
- *   change. They do when the copy of another query comes or goes, and how often that
- *   is, the schedule of the other one bounds.)
+ *   (A 503, or another answer of no use, is an answer. While the server has named no
+ *   session to this page, a query that got one is asked for in its turns all the same,
+ *   for no command can be issued or sent before. Later, one that was never lost is
+ *   asked for as without a store: once it is shown anew, or its rows change. They do
+ *   when the copy of another query comes or goes, and how often that is, the schedule
+ *   of the other one bounds.)
  * - Once it is open the store begins a live stream anew only to renew the date of the
  *   copy, which counts from when the stream was opened, so once in half a lifetime, also
  *   if the frames may not be stored: the first that may then has the new date.
@@ -86,8 +92,7 @@
  *   query, nor a page the server rendered extends that. The time is that of the
  *   device's clock: setting it back keeps the copy that much longer.
  * - A copy is no authority. What it fills in is marked stale, field by field,
- *   and `unconfirmed` until the server has answered; commands are refused till
- *   then, as without a copy, and never compute from it. A refusal (401 or 403, 4401
+ *   and `unconfirmed` until the server has answered. A refusal (401 or 403, 4401
  *   or 4403 of a socket, or an answer with the code `FORBIDDEN`) deletes the copy of
  *   the user the application named, at any time.
  * - Only what the server confirmed is stored, never a prediction, and never
@@ -96,6 +101,70 @@
  * - Where the browser cannot store (no IndexedDB or BroadcastChannel, a private
  *   window, a full disk), offline use is off, the state says why, and nothing
  *   else changes.
+ *
+ * The rules of the commands (each has a test in `tests/offline-commands.test.mjs`, and
+ * `tests/offline-commands-model.test.mjs` checks them in any order of events):
+ *
+ * - A command on nothing but listed tables is on the disk before it is sent: its id,
+ *   name and input, and whose it is. Its prediction is shown from the call on, over
+ *   the copy too, and after a reload, for it is prepared again under its own id. Until
+ *   the server has answered to the page that is done under what the copy says that the
+ *   server last said to this user; an answer under anything else ends it. Only that long
+ *   is a prediction computed from the copy: after an answer nothing of it is left in one.
+ * - They come to the disk in the order of issue, also if another store is opened among
+ *   them: a store does nothing before the last one has written all it had to.
+ * - What a command waits for is decided in one place, with a store and without one
+ *   (`replica/command-runtime/lib/order.ts`): each attempt to send it for all that this page
+ *   issued before it, kept or not, and that change a row which it changes. What is found on
+ *   the disk comes before all that was not sent by then. What is not kept waits for no disk.
+ * - 256 of a session may wait, for the cost of their predictions grows faster than their
+ *   number. The disk counts them, for the tabs do not know of each other's in time. The
+ *   next one is refused, by a code, and so is another one under an id that still waits.
+ * - One is sent at a time, the first on the disk, each page in its turn by a lock of
+ *   the browser; where there is none each page sends the first. The ledger of the
+ *   server runs an id once and repeats its answer, so a command that may have arrived is
+ *   sent again, and that is how the page learns what became of it.
+ * - It leaves the queue only for what the server has recorded: that it ran, that it was
+ *   rejected, or that there is one under its id of which it tells nothing any more.
+ *   Whoever issued it is told as ever; what nobody waits for, and failed, is reported as
+ *   an unhandled error, by one page.
+ * - One that the server refuses to run, or that there is no artifact for any more, stays
+ *   for its user to decide. Its prediction goes, and the next ones are sent. It is told
+ *   once the disk has it so, for whoever hears that it did not run goes by that.
+ * - Anything else pauses the queue, on the schedule of a query without an answer; only
+ *   `online` and a recorded answer begin that anew. What has waited, or was issued on
+ *   another page, or before the session may have become another's, is sent only once the
+ *   server has confirmed, in this turn, that the session is the one it was prepared for.
+ * - Whose session it is as a command arrives only the server can tell. Each names the one
+ *   it is for (`extensions.distributed.cacheScope`), and the server refuses it in another
+ *   (`SESSION_CHANGED`) before it runs or repeats anything. The page takes the session
+ *   that the refusal names. If it is the same user's, in the same tenant, with other rights
+ *   the command is prepared again and sent, and if not it stays for its user. A session of
+ *   a later contract it does not take, and goes on showing what it has.
+ * - In which session a command was issued is noted with the call. It is prepared for no
+ *   other, and nothing is sent that was not prepared: this is decided in one place, with a
+ *   store and without one (`assertCommandSession` in
+ *   `replica/command-runtime/lib/session.ts`), whatever a command has waited for.
+ * - Nobody but its user sees or sends a command, and they only in the tenant that they
+ *   issued it in. Another user and a refusal leave it on the disk, `signOut()` deletes
+ *   those of its user, in every tenant, and has each reported.
+ * - Nothing is sent for a store that has ended. A command that was on its way to the disk
+ *   is there then, for the next store, or its caller hears that it did not run. What a disk
+ *   that has failed does not have is sent as without a store. It has failed too if it says
+ *   nothing for 30 seconds: what it may have is told as pending.
+ * - Who hears that a command did not run can rely on that: no attempt of it was sent, or the
+ *   server has said so of each (`commandFailure`). A signal ends one of which none was sent
+ *   at once, unless the disk was given it.
+ * - A store that ends, and a page that leaves, tell the other pages once they have
+ *   nothing more to write. A page that hears an answer to a command it does not know
+ *   looks at the disk once the other one is done, for that may end before it deletes it.
+ * - A command is known by its place on the disk: if that is empty, or another one has its
+ *   id, somebody took it back or has its answer. Who still waits for that has it put back
+ *   and sends it, which has the server repeat the answer: once the page can send it, and
+ *   not before, for the others would do so again and again.
+ * - What an answer leaves in doubt (it may be an old one) is asked for again at once, and
+ *   while more commands wait, each of which may leave the same, once a minute.
+ * - Before a command is deleted the page that had its answer saves what it did.
  *
  * **What this asks you to trust.** Without a network the application's word is
  * all there is: it shows the copy of the user it names to whoever sits there.
@@ -162,13 +231,13 @@ export type OfflineOffReason =
 	 */
 	| 'refused'
 	/**
-	 * The server says the session is another user's than `user`. The copy is that
-	 * user's now. Call `openOffline` again with them.
+	 * The server says the session is another user's than `user`, or that of `user` in
+	 * another tenant than before. The copy is theirs now. Call `openOffline` again.
 	 */
 	| 'user-mismatch'
 	/**
 	 * The copy is not this page's any more: another tab deleted it, or saved into
-	 * it for another user, other rights, another version or other tables; the
+	 * it for another user or tenant, other rights, another version or other tables; the
 	 * browser removed it; or this page called `openOffline` again.
 	 */
 	| 'replaced'
@@ -183,6 +252,8 @@ export type OfflineState = Readonly<{
 	reason?: OfflineOffReason | OfflineDropReason;
 	/** What failed: storing, or deleting a copy, which then may still be there. */
 	error?: unknown;
+	/** How many commands of `user` are kept in another organization, or what was one. */
+	elsewhere?: number;
 }>;
 
 /** A Svelte store of {@link OfflineState}, usable without Svelte too. */
@@ -191,7 +262,8 @@ export type OfflineCopy = Readonly<{
 	/** Calls `run` now and after every change; returns how to stop. */
 	subscribe(run: (state: OfflineState) => void): () => void;
 	/**
-	 * Delete the copy (of this `name`), whoever's it is, and turn the store off in
+	 * Delete the copy (of this `name`), whoever's it is, and the commands of `user`, in
+	 * every tenant, that were not answered, each of which is reported, and turn the store off in
 	 * every open page, until it opens one again. Nothing that a page was told before
 	 * brings the copy back, but an answer to a later request does. So end the
 	 * session at the server first, and revoke a bearer token: as long as the server
@@ -200,7 +272,7 @@ export type OfflineCopy = Readonly<{
 	 * done do not tell the person that it is.
 	 */
 	signOut(): Promise<void>;
-	/** Stop storing. The copy stays for the next visit. */
+	/** Stop storing. The copy and the commands stay for the next visit. */
 	destroy(): void;
 }>;
 

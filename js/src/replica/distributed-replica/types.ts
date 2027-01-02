@@ -83,6 +83,7 @@ export type ProtocolGeneration = {
 	schemaHash: string;
 	authorizationGeneration: string;
 	user?: string;
+	tenant?: string;
 };
 
 export type RenderedOperation = {

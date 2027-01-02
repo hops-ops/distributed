@@ -144,7 +144,8 @@ export class PurposeBuiltCacheEngine implements CacheEngine {
 	}
 
 	readPredicted<T>(selector: CacheSelector<T>): T {
-		return selector(graphReader(this.#predicted()));
+		const known = this.#shown === this.#base ? this.#view() : this.#overlayOver(this.#base);
+		return selector(graphReader(known));
 	}
 
 	confirmedIndexFences(
@@ -171,6 +172,7 @@ export class PurposeBuiltCacheEngine implements CacheEngine {
 			this.#overlay = undefined;
 			this.#changedDependencies.add('*');
 			this.#dirty = true;
+			this.#reconcileDerivedIndexes();
 		});
 	}
 
@@ -338,12 +340,13 @@ export class PurposeBuiltCacheEngine implements CacheEngine {
 	}
 
 	markOptimisticLayerAccepted(id: string): boolean {
-		if (!this.#layers.some((candidate) => candidate.id === id)) return false;
+		const state = this.optimisticLayerState(id);
+		if (state === undefined) return false;
+		// Every answer says it again, and `predictions` are other ones only if they change.
+		if (state === 'accepted') return true;
 		this.#transaction(() => {
 			this.#layers = this.#layers.map((layer) =>
-				layer.id === id && layer.state !== 'accepted'
-					? { ...layer, state: 'accepted' }
-					: layer
+				layer.id === id ? { ...layer, state: 'accepted' } : layer
 			);
 			this.#reconcileDerivedIndexes();
 		});
@@ -432,6 +435,10 @@ export class PurposeBuiltCacheEngine implements CacheEngine {
 		);
 	}
 
+	get predictions(): object {
+		return this.#layers;
+	}
+
 	optimisticLayerState(id: string): OptimisticLayerState | undefined {
 		return this.#layers.find((layer) => layer.id === id)?.state;
 	}
@@ -439,11 +446,12 @@ export class PurposeBuiltCacheEngine implements CacheEngine {
 	optimisticLayerProvisional(id: string): boolean {
 		const layer = this.#layers.find((candidate) => candidate.id === id);
 		if (layer === undefined) return false;
-		const view = this.#predicted();
+		// A row that only the underlay has is one that the base lacks.
 		return layer.operations.some(
 			(operation) =>
 				operation.kind === 'write-record' &&
-				view.provisional?.(operation.write.key) === true
+				isVisibleRecordLive(this.#view().record(operation.write.key)) &&
+				!isVisibleRecordLive(this.#base.record(operation.write.key))
 		);
 	}
 
@@ -629,11 +637,6 @@ export class PurposeBuiltCacheEngine implements CacheEngine {
 		return (this.#overlay = this.#overlayOver(this.#shown));
 	}
 
-	/** The optimistic layers over the base alone, whatever {@link setUnderlay} fills in. */
-	#predicted(): CacheGraph {
-		return this.#shown === this.#base ? this.#view() : this.#overlayOver(this.#base);
-	}
-
 	#overlayOver(base: CacheGraph): Overlay {
 		return new Overlay(
 			base,
@@ -790,7 +793,7 @@ export class PurposeBuiltCacheEngine implements CacheEngine {
 			return cloneDerivedIndexOperations(
 				runDerivedIndexReconciler(
 					reconciler,
-					graphReader(this.#base),
+					graphReader(this.#shown),
 					layers.map((layer) =>
 						Object.freeze({
 							id: layer.id,

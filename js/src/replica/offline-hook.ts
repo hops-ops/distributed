@@ -1,4 +1,9 @@
 import type { CacheEngine } from '../internal/cache-engine.js';
+import type { DistributedTrustedPreset } from '../protocol.js';
+import type {
+	ReplicaCommandCaller,
+	ReplicaCommandQueue
+} from './command-runtime/types.js';
 import type { RenderedOperation } from './distributed-replica/types.js';
 import type { ReplicaAuthoritativeScope } from './types.js';
 
@@ -16,8 +21,23 @@ export const replicaOffline = Symbol('distributed.replica.offline');
 /** @internal */
 export const replicaRefused = Symbol('distributed.replica.refused');
 
+/** What the server last said to a user, as their stored copy has it. */
+export type ReplicaLentAuthority = Readonly<{
+	scope: ReplicaAuthoritativeScope;
+	trustedPresets: readonly DistributedTrustedPreset[];
+}>;
+
 /** What the replica tells the store. None of these may throw. */
 export type ReplicaOfflineObserver = Readonly<{
+	/** As long as it is open. */
+	commands: ReplicaCommandQueue | undefined;
+	/** The application has commands now: `caller()` issues them. */
+	callable(): void;
+	/**
+	 * A prediction is to be computed from a row. Whether it may be one of the copy, which
+	 * is so until a server has answered: it is computed anew as that row goes.
+	 */
+	predicts(): boolean;
 	/** Requests are sent once this has resolved, which it does soon in any case. */
 	opened: Promise<void>;
 	/** A request or subscription is being sent; what `scoped` gets with its answers. */
@@ -30,7 +50,10 @@ export type ReplicaOfflineObserver = Readonly<{
 	 * The scope and user that an answer names, before any of its rows is shown.
 	 * Without `asked` this page did not ask for it: the server rendered it.
 	 */
-	scoped(scope: ReplicaAuthoritativeScope, asked?: unknown): void;
+	scoped(
+		scope: ReplicaAuthoritativeScope & Partial<Pick<ReplicaLentAuthority, 'trustedPresets'>>,
+		asked?: unknown
+	): void;
 	/** It is a complete answer to this very operation. */
 	answered(key: string): void;
 	/**
@@ -99,6 +122,10 @@ export type ReplicaOfflineHost = {
 		 * nothing that is asked from now on is answered in a session from before.
 		 */
 		reconnect(): void;
+		/** `ReplicaAuthority.lend` */
+		lend(lent: ReplicaLentAuthority | undefined): void;
+		trustedPresets(): readonly DistributedTrustedPreset[];
+		caller(): ReplicaCommandCaller | undefined;
 		/** `ReplicaTransport.onAnswer` */
 		onAnswer(answered: () => void): () => void;
 	}>;

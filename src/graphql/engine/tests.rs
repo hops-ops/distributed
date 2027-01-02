@@ -1395,6 +1395,205 @@ mod client_surface_parity_tests {
         );
     }
 
+    /// A handler may go by any of it, so a command that somebody has prepared in one
+    /// organization is not for their session in another.
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn the_cache_scope_has_all_that_a_token_puts_into_a_session() {
+        let token = serde_json::json!({
+            "sub": "ada", "roles": ["user"], "email": "ada@one.example", "org_id": "one"
+        });
+        let session = crate::graphql::map_claims_to_session(&token, &Default::default()).unwrap();
+        let engine = protocol_engine("public/graphql");
+        let scope = async |session: &Session| {
+            let response = engine
+                .execute(session, Request::new("{ __typename }"))
+                .await;
+            distributed_extension(&response)["cacheScope"].clone()
+        };
+        let here = scope(&session).await;
+        let (_, of_an_application) = role_authorization_info_for_roles(
+            "application",
+            &["user".to_string()],
+            &BTreeMap::new(),
+            &[],
+        )
+        .unwrap();
+        let names = session.variables().keys().collect::<BTreeSet<_>>();
+        assert_eq!(names.len(), 4, "{names:?}");
+        // The roles have a place of their own in it.
+        for name in names.into_iter().filter(|name| *name != ROLE_KEY) {
+            let mut elsewhere = session.clone();
+            elsewhere.set(name, "other");
+            assert_ne!(scope(&elsewhere).await, here, "{name}");
+            assert!(of_an_application.contains(name), "{name}");
+        }
+    }
+
+    /// A client that keeps something for later asks by it, and by the user, whether this is
+    /// the same session again, with whatever rights, or another one.
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn an_answer_names_the_tenant_of_its_user_which_nothing_else_changes() {
+        let named = async |engine: &GraphqlEngine, variables: &[&str], claims: &[&str]| {
+            let mut session = Session::new();
+            session.set("x-roles", "user");
+            for variable in variables {
+                let (name, value) = variable.split_once('=').unwrap();
+                session.set(name, value);
+            }
+            let claims = claims.iter().map(|claim| {
+                let (path, value) = claim.split_once('=').unwrap();
+                (path.to_string(), serde_json::json!(value))
+            });
+            let mut request = Request::new("{ __typename }").data(VerifiedPrincipal::oidc(
+                "https://issuer.example".into(),
+                "ada".into(),
+                Vec::new(),
+                claims.collect(),
+                None,
+            ));
+            // Also where it is not the session that the request was prepared for.
+            if session.get("elsewhere").is_some() {
+                let scope = async_graphql::value!({ "cacheScope": "v1.cache-scope.other" });
+                request.extensions.insert("distributed".into(), scope);
+            }
+            let envelope = distributed_extension(&engine.execute(&session, request).await);
+            (envelope["tenant"].clone(), envelope["cacheScope"].clone())
+        };
+        let engine = protocol_engine("public/graphql");
+        let ada = ["x-user-id=ada", "x-org-id=north"];
+        let (tenant, scope) = named(&engine, &ada, &[]).await;
+        assert!(OpaqueProtocolToken::parse(tenant.as_str().unwrap()).is_ok());
+        let refused = named(&engine, &[&ada[..], &["elsewhere=yes"]].concat(), &[]).await;
+        assert_eq!(refused, (tenant.clone(), scope.clone()));
+
+        // Other rights, another email, and a deployment with another policy.
+        let other_policy = policy_protocol_engine("public/graphql", "x-region");
+        for (engine, more) in [
+            (&engine, "x-roles=anonymous"),
+            (&engine, "x-email=ada@south.example"),
+            (&other_policy, "x-region=eu"),
+        ] {
+            let (same, other) = named(engine, &[&ada[..], &[more]].concat(), &[]).await;
+            assert_eq!(same, tenant, "{more}");
+            assert_ne!(other, scope, "{more}");
+        }
+
+        // Each of what tells a tenant does.
+        let mut tenants = vec![tenant.to_string()];
+        for (variables, claims) in [
+            (&["x-user-id=ada", "x-org-id=south"][..], &[][..]),
+            (&ada, &["region=eu"]),
+            (&ada, &["region=us"]),
+            (&["x-user-id=ada"], &["region=eu"]),
+            (&["x-user-id=ada"], &["org=eu"]),
+        ] {
+            let (tenant, _) = named(&engine, variables, claims).await;
+            assert!(tenant.is_string(), "{variables:?} {claims:?}");
+            tenants.push(tenant.to_string());
+        }
+        assert_eq!(
+            tenants.iter().collect::<BTreeSet<_>>().len(),
+            6,
+            "{tenants:?}"
+        );
+
+        for none in [
+            &["x-user-id=ada"][..],
+            &["x-user-id=ada", "x-org-id="],
+            &["x-org-id=north"],
+        ] {
+            assert!(named(&engine, none, &[]).await.0.is_null(), "{none:?}");
+        }
+    }
+
+    #[cfg(feature = "sqlite")]
+    const ELSEWHERE: &str = "v1.cache-scope.of-somebody-else";
+
+    /// What a request is answered that was prepared in some other session, that of `scope`.
+    #[cfg(feature = "sqlite")]
+    async fn refusal_of_another_session(
+        engine: &GraphqlEngine,
+        document: &str,
+        scope: &str,
+    ) -> Response {
+        let mut session = Session::new();
+        session.set("x-roles", "user");
+        session.set("x-user-id", "ada");
+        session.set("x-region", "eu");
+        let mut request = Request::new(document);
+        request.extensions.insert(
+            "distributed".into(),
+            async_graphql::value!({ "cacheScope": scope }),
+        );
+        let mut answers = engine.execute_stream(&session, request);
+        let refused = answers.next().await.expect("an answer");
+        assert!(answers.next().await.is_none());
+        let error = serde_json::to_value(&refused.errors[0]).unwrap();
+        assert_eq!(error["extensions"]["code"], "SESSION_CHANGED");
+        refused
+    }
+
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn a_subscription_for_another_session_is_refused_too() {
+        let engine = protocol_engine("public/graphql");
+        for document in [
+            "subscription { orders { order_id } }",
+            "query { orders { order_id } }",
+        ] {
+            let refused = refusal_of_another_session(&engine, document, ELSEWHERE).await;
+            assert!(distributed_extension(&refused)["cacheScope"].is_string());
+        }
+    }
+
+    /// So a page of the version before can tell that it says nothing of what it shows.
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn a_later_version_refuses_in_the_name_of_its_own_schema() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .connect_lazy("sqlite::memory:")
+            .unwrap();
+        let before = policy_protocol_engine("public/graphql", "x-region");
+        // Its users do not see one of the columns any more.
+        let later = policy_protocol_engine_on(pool, "public/graphql", "x-region", false);
+        let schema = |engine: &GraphqlEngine| {
+            let surface = engine.client_surface_for_role("user").unwrap();
+            surface.manifest().unwrap().schema_fingerprint
+        };
+        assert_ne!(schema(&before), schema(&later));
+
+        let document = "query { orders { order_id } }";
+        let refused = refusal_of_another_session(&before, document, ELSEWHERE).await;
+        let session = distributed_extension(&refused);
+        let scope = session["cacheScope"].as_str().unwrap();
+        let refused = refusal_of_another_session(&later, document, scope).await;
+        let arrived = distributed_extension(&refused);
+        assert_eq!(arrived["schemaHash"], schema(&later));
+        assert_eq!(arrived["user"], session["user"]);
+    }
+
+    /// It has no scopes, so the one that the request names is not that of its session.
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn an_engine_that_cannot_tell_whose_session_it_is_refuses_a_request_that_names_one() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .connect_lazy("sqlite::memory:")
+            .unwrap();
+        let project = ReadModelCatalog::new("orders-service").table_schema(orders());
+        let engine = GraphqlEngine::from_schema_catalog(&project, pool)
+            .unwrap()
+            .identity(crate::graphql::IdentityConfig::dev_headers())
+            .roles(&["user"])
+            .grant_all("user")
+            .build()
+            .unwrap();
+        let document = "query { orders { order_id } }";
+        let refused = refusal_of_another_session(&engine, document, ELSEWHERE).await;
+        assert!(!refused.extensions.contains_key("distributed"));
+    }
+
     /// What two tenants are answered under one policy: the rows, and the scope
     /// that the gateway's answer cache, its shared requests and the clients'
     /// stored copies tell them apart by.

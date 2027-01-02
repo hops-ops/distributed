@@ -532,9 +532,6 @@ export class OptimisticLayers {
 		generation: number
 	): void {
 		this.#pruneFreshness(generation);
-		if (!this.#freshnessPlans.has(commandId) && this.#freshnessPlans.size >= 256) {
-			throw new Error('too many pending causal commands');
-		}
 		this.#freshnessPlans.set(commandId, { generation, plan });
 	}
 

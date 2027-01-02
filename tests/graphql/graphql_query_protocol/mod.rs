@@ -3675,6 +3675,7 @@ on_each_dialect! {
         an_answer_with_errors_is_handed_on,
         a_read_whose_versions_cannot_be_read_is_not_shared,
         an_origin_that_is_gone_refuses_nobody,
+        a_session_has_one_scope_over_http_and_over_its_socket,
     }
     difference_review::{
         a_root_alias_keeps_its_own_record_paths,

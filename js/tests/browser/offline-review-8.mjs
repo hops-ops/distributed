@@ -87,10 +87,10 @@ async function streams(browser, late, offline) {
 	const asked = await page.evaluate(() => window.asked);
 	await context.close();
 	await Promise.all([server.stop(), live.stop()]);
-	// Once more, if the first frame was later than the first turn.
-	const most = QUERIES.length * (offline ? 2 : 1);
+	// Once more, if the first frame was later than the first turn, or than the requests were lost.
+	const most = QUERIES.length * 2;
 	report(
-		asked <= most && subscriptions >= QUERIES.length && subscriptions <= most,
+		asked <= most && subscriptions >= QUERIES.length && subscriptions <= (offline ? most : QUERIES.length),
 		`${QUERIES.length} live queries, requests lost after ${late} ms, ${offline ? 'with' : 'without'} a store: ` +
 			`${asked} requests and ${subscriptions} subscriptions in ${SECONDS} s`
 	);

@@ -228,8 +228,9 @@ export type DerivedIndexMutation =
  * Rebuild the complete derived-index overlay from confirmed state and the
  * ordered semantic contexts of every surviving optimistic layer.
  *
- * `confirmed` reads the authoritative base graph by key and is valid only
- * during the call: the reconciler pays for what it reads, not for the cache.
+ * `confirmed` reads the authoritative base graph, over what `setUnderlay` fills
+ * in, by key and is valid only during the call: the reconciler pays for what it
+ * reads, not for the cache.
  */
 export type DerivedIndexReconciler = (
 	confirmed: CacheReader,
@@ -245,7 +246,7 @@ export interface CacheEngine {
 	readConfirmed<T>(selector: CacheSelector<T>): T;
 	/**
 	 * Read the base and the optimistic records over it, without what
-	 * {@link setUnderlay} fills in: all that a prediction may be computed from.
+	 * {@link setUnderlay} fills in.
 	 */
 	readPredicted<T>(selector: CacheSelector<T>): T;
 	/**
@@ -257,10 +258,10 @@ export interface CacheEngine {
 	): ReadonlyMap<IndexKey, string>;
 	/**
 	 * Show readers `under(base)` in place of the base: what the base lacks,
-	 * filled in from somewhere else. The base itself does not change, so
-	 * everything that reads or writes confirmed state (comparisons, index
-	 * maintenance, `readConfirmed`, `extract`) or computes from it
-	 * (`readPredicted`) never meets what was filled in.
+	 * filled in from somewhere else. Optimistic layers apply over that, and the
+	 * lists they change are derived from it. The base itself does not change, so
+	 * what reads or writes confirmed state (comparisons, `readConfirmed`,
+	 * `extract`), and `readPredicted`, never meets what was filled in.
 	 * `undefined` ends it.
 	 */
 	setUnderlay(under: ((base: CacheGraph) => CacheGraph) | undefined): void;
@@ -295,6 +296,8 @@ export interface CacheEngine {
 	): T;
 	rejectOptimisticLayer(id: string): boolean;
 	optimisticLayerState(id: string): OptimisticLayerState | undefined;
+	/** Another object after every change of the optimistic layers. */
+	readonly predictions: object;
 	/** Whether this layer shows a record the base does not hold yet. */
 	optimisticLayerProvisional(id: string): boolean;
 	extract(): CacheEngineSnapshot;

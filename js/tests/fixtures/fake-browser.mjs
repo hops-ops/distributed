@@ -1,6 +1,6 @@
 /**
- * One browser profile and its tabs: IndexedDB, BroadcastChannel, page events,
- * timers and the wall clock, as far as offline use needs them.
+ * One browser profile and its tabs: IndexedDB, BroadcastChannel, Web Locks, page
+ * events, timers and the wall clock, as far as offline use needs them.
  *
  * What is modelled is what goes wrong in a real browser: a transaction ends as
  * soon as no request of it is pending, all of it is undone when it aborts, a
@@ -26,6 +26,13 @@ export const macrotask = () =>
 	new Promise((resolve) => {
 		if (turns.push(resolve) === 1) process.nextTick(turn);
 	});
+
+/** `Promise.withResolvers`, which Node has since version 22. */
+export const deferred = () => {
+	const made = {};
+	made.promise = new Promise((resolve, reject) => Object.assign(made, { resolve, reject }));
+	return made;
+};
 
 /** More requests than any page of a walk has sent, over days without a network. */
 export const DAYS = 10_000;
@@ -64,15 +71,29 @@ export class FakeProfile {
 	 * deleted anything (`full`).
 	 */
 	fail = {};
+	/** The next transaction that adds something fails, and those after it do not. */
+	failsOnce(error) {
+		const next = () => {
+			delete this.fail.put;
+			return error;
+		};
+		Object.defineProperty(this.fail, 'put', { configurable: true, get: next });
+	}
 	/** How many turns of the event loop a tab waits for the next thing it hears. */
 	latency = () => 1;
 	databases = new Map();
 	channels = new Set();
+	/** Who holds each lock, and behind them who waits for it. */
+	locks = new Map();
 	/** What each transaction asked for, in order. */
 	durabilities = [];
 	/** Runs after a transaction of a tab has changed the disk, before anybody hears of it. */
 	committed = () => undefined;
+	/** What a transaction that writes waits for, before the disk has any of it. */
+	writes = () => undefined;
 	busy = 0;
+	/** Nothing that is begun from now on is answered. */
+	stopped = false;
 
 	constructor(start = Date.UTC(2026, 0, 1)) {
 		this.clock.time = start;
@@ -87,11 +108,16 @@ export class FakeProfile {
 		return new FakeTab(this, missing);
 	}
 
-	/** Let every pending request, message and promise finish; no time passes. */
+	/**
+	 * Let every pending request, message and promise finish; no time passes. What goes on
+	 * without a pause would never finish: then it is stopped, and the test fails.
+	 */
 	async settle() {
-		for (let quiet = 0; quiet < 4; quiet += 1) {
+		for (let quiet = 0, turns = 0; quiet < 4; quiet += 1, turns += 1) {
 			await macrotask();
 			if (this.busy > 0) quiet = -1;
+			// The longest that is sound has less than 10,000.
+			if ((this.stopped ||= turns > 100_000)) throw new Error('it goes on without a pause');
 		}
 	}
 
@@ -137,7 +163,16 @@ export class FakeProfile {
 		return line.last;
 	}
 
+	/** A tab asks for a lock, or has done with it: the first in line has it. */
+	line(name, change) {
+		const before = this.locks.get(name) ?? [];
+		const after = change(before);
+		this.locks.set(name, after);
+		if (after[0] !== before[0]) after[0]?.grant();
+	}
+
 	async work(run) {
+		if (this.stopped) return new Promise(() => undefined);
 		this.busy += 1;
 		try {
 			return await run();
@@ -158,6 +193,8 @@ export class FakeTab {
 	alive = true;
 	/** Which messages arrive; a page the browser froze hears none. */
 	hears = () => true;
+	/** Whether it hears that a transaction has ended; a disk may hang, and nobody says so. */
+	told = () => true;
 	/** How far the clock is ahead of the profile's, as this tab reads it. */
 	shifted = 0;
 
@@ -171,7 +208,7 @@ export class FakeTab {
 		};
 		this.indexedDB = {
 			open: (name, version) => openDatabase(profile, tab, name, version),
-			deleteDatabase: (name) => openDatabase(profile, tab, name)
+			deleteDatabase: (name) => openDatabase(profile, tab, name, 'none')
 		};
 		this.BroadcastChannel = class {
 			onmessage = null;
@@ -184,6 +221,8 @@ export class FakeTab {
 			}
 			postMessage(message) {
 				if (this.#closed) throw failure('InvalidStateError');
+				// What is left of a page that is gone says nothing.
+				if (!tab.alive) return;
 				const data = structuredClone(message);
 				const receivers = [...profile.channels].filter(
 					(channel) => channel !== this && channel.name === this.name
@@ -199,6 +238,27 @@ export class FakeTab {
 			close() {
 				this.#closed = true;
 				profile.channels.delete(this);
+			}
+		};
+		this.navigator = {
+			locks: {
+				request: (name, run) => {
+					const { promise, resolve, reject } = deferred();
+					// What is left of a page that is gone asks for nothing.
+					if (!tab.alive) return promise;
+					const lock = {
+						tab,
+						grant: () =>
+							void macrotask()
+								.then(run)
+								.finally(() => profile.line(name, (all) => all.filter((one) => one !== lock)))
+								// Who asked hears of it in a turn of its own.
+								.finally(macrotask)
+								.then(resolve, reject)
+					};
+					profile.line(name, (all) => [...all, lock]);
+					return promise;
+				}
 			}
 		};
 		for (const name of missing) this[name] = undefined;
@@ -250,13 +310,16 @@ export class FakeTab {
 		for (const channel of [...this.#profile.channels]) {
 			if (channel.tab === this) this.#profile.channels.delete(channel);
 		}
+		for (const name of [...this.#profile.locks.keys()]) {
+			this.#profile.line(name, (all) => all.filter(({ tab }) => tab !== this));
+		}
 	}
 }
 
 /* IndexedDB. */
 
-/** Without a `version` it is deleted instead. */
-function openDatabase(profile, tab, name, version) {
+/** With `none` for a version it is deleted instead. */
+function openDatabase(profile, tab, name, asked) {
 	const request = newRequest();
 	if (!profile.databases.has(name)) {
 		profile.databases.set(name, {
@@ -273,6 +336,7 @@ function openDatabase(profile, tab, name, version) {
 	const open = async () => {
 		await macrotask();
 		if (profile.fail.open !== undefined) return failRequest(request, profile.fail.open);
+		const version = asked === 'none' ? undefined : (asked ?? Math.max(database.version, 1));
 		if (version < database.version) return failRequest(request, failure('VersionError'));
 		if (version === undefined || version > database.version) {
 			for (const connection of [...database.connections]) connection.onversionchange?.({});
@@ -334,9 +398,10 @@ class FakeConnection {
 		return [...this.#database.stores.keys()];
 	}
 
-	createObjectStore(name, { keyPath } = {}) {
+	createObjectStore(name, { keyPath, autoIncrement = false } = {}) {
 		if (this.#database.stores.has(name)) throw failure('ConstraintError');
-		const store = { keyPath, indexes: new Map(), rows: new Map(), gets: [], puts: [] };
+		const last = autoIncrement ? 0 : undefined;
+		const store = { keyPath, last, indexes: new Map(), rows: new Map(), gets: [], puts: [] };
 		this.#database.stores.set(name, store);
 		return { createIndex: (index, path) => store.indexes.set(index, path) };
 	}
@@ -443,9 +508,16 @@ class FakeTransaction {
 			await macrotask();
 			this.#active = false;
 		}
+		const stuck = this.#mode === 'readwrite' ? this.#profile.writes() : undefined;
+		if (stuck !== undefined) {
+			this.#profile.busy -= 1;
+			await stuck;
+			this.#profile.busy += 1;
+		}
 		this.#requests = undefined;
-		if (!this.#aborted && this.#added && this.#profile.fail.put !== undefined) {
-			this.error = this.#profile.fail.put;
+		const failure = this.#added && !this.#aborted ? this.#profile.fail.put : undefined;
+		if (failure !== undefined) {
+			this.error = failure;
 			this.#aborted = true;
 		}
 		if (this.#aborted || this.#connection.dead) {
@@ -454,6 +526,7 @@ class FakeTransaction {
 			this.#profile.committed(this.#tab);
 		}
 		// The next transaction does not wait until this tab has heard.
+		if (!this.#tab.told()) return;
 		void this.#tell(() => (this.#aborted ? this.onabort : this.oncomplete)?.({}));
 	}
 
@@ -483,14 +556,22 @@ class FakeTransaction {
 				const copy = structuredClone(value);
 				this.#added = true;
 				return ask(() => {
+					if (store.last !== undefined) copy[store.keyPath] ??= store.last + 1;
 					const at = store.keyPath === undefined ? key : copy[store.keyPath];
 					if (at === undefined) throw failure('DataError');
 					if (this.#profile.fail.full !== undefined && !this.#freed) throw this.#profile.fail.full;
+					if (store.last !== undefined) store.last = Math.max(store.last, at);
 					store.puts.push(at);
 					store.rows.set(at, copy);
 					return at;
 				}, true);
 			},
+			getAll: () =>
+				ask(() =>
+					[...store.rows]
+						.sort(([left], [right]) => (left < right ? -1 : 1))
+						.map(([, row]) => structuredClone(row))
+				),
 			delete: (key) => ask(() => void store.rows.delete(key), true),
 			clear: () =>
 				ask(() => {

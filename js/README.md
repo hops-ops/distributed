@@ -874,15 +874,57 @@ const receipt = await commands.todo.create(
 await receipt.projected;
 ```
 
-Before acceptance the signal cancels dispatch. After finite acceptance it
-rejects only that caller's `receipt.projected` wait; the optimistic layer and
-internal causal tracking remain active, and `receipt.status()` stays available.
+Before the answer the signal ends the command: one that was not sent yet does not run, and
+ends with `REPLICA_COMMAND_ABORTED`. **One that is on its way may run all the same**, and
+ends with `REPLICA_COMMAND_TRANSPORT_AMBIGUOUS`. So code that lets a timeout pass has to
+expect both. After finite acceptance the signal rejects only that caller's
+`receipt.projected` wait; the optimistic layer and internal causal tracking remain
+active, and `receipt.status()` stays available.
+
+**What the code of a failure says.**
+
+- *It did not run*, for no attempt of it was sent, or the server has refused each before
+  it ran: `REPLICA_COMMAND_ABORTED`, `REPLICA_COMMAND_SCOPE_INVALIDATED`,
+  `REPLICA_COMMAND_AUTHORITY_UNAVAILABLE`, `REPLICA_COMMAND_RELOADING`,
+  `REPLICA_COMMAND_QUEUE_FULL`, `REPLICA_COMMAND_INPUT_INVALID` and
+  `REPLICA_COMMAND_ID_IN_USE`. The last one speaks of this call only: what was issued
+  under the same id before may still run, or has run, also if that ended with
+  `REPLICA_COMMAND_TRANSPORT_AMBIGUOUS`.
+- *The server has answered*: `REPLICA_COMMAND_REJECTED` if it had no effect, and
+  `REPLICA_COMMAND_PROJECTION_FAILED` if it ran and its projection failed.
+- *It may have run*: `REPLICA_COMMAND_TRANSPORT_AMBIGUOUS`, and
+  `REPLICA_COMMAND_PROTOCOL_INVALID` if the client cannot read the answer. An offline
+  store goes on with one that ends with `REPLICA_COMMAND_OUTCOME_PENDING`.
+  `REPLICA_COMMAND_DISPOSED`, for the end of the runtime, says neither.
+
+| While a command is on its way | it ends with |
+| --- | --- |
+| its signal aborts | `REPLICA_COMMAND_TRANSPORT_AMBIGUOUS` |
+| the page is told of another token, also of a renewed one (`invalidateAuthorization()`) | `REPLICA_COMMAND_TRANSPORT_AMBIGUOUS` |
+| the page hears that another user is signed in, or the same one in another organization | `REPLICA_COMMAND_TRANSPORT_AMBIGUOUS` |
+| its user gets other rights | its answer: if the server refuses it for them it is sent once more, under its id |
+| the cookie becomes another user's, or is for another organization, before it arrives | `REPLICA_COMMAND_SCOPE_INVALIDATED`: the server refuses it, and it does not run |
+
+One that an [offline store](#offline-use) keeps is not lost in any of these cases. It goes
+on with another token or other rights, and its caller gets the answer. In the other three
+cases its caller gets `REPLICA_COMMAND_OUTCOME_PENDING`: after a signal it goes on, and
+in the session of somebody else it waits until its own user is back.
+
+**In which order they run.** A command waits for every command that this page issued
+before it, that has not ended, and that changes a row which it changes too. That holds for
+each attempt to send it, with an offline store or without one. Once a command has ended
+with `REPLICA_COMMAND_TRANSPORT_AMBIGUOUS` nothing waits for it any more, and if its
+request still arrives it may run after the next one.
+
+While an [offline store](#offline-use) is open a command that finds no network is
+kept and sent later: see [Commands without a network](#commands-without-a-network).
 
 ## Offline use
 
 The replica is memory-only: nothing is written to browser storage. An
 application can opt in to keep a copy, so that a page that was open before can
-be opened again without a network and shows what its user last saw. In the
+be opened again without a network and shows what its user last saw, and to keep
+the [commands](#commands-without-a-network) that are issued meanwhile. In the
 layout that provides the client:
 
 ```svelte
@@ -938,7 +980,9 @@ There is no default for any of the three. What they mean:
   its session. If that is another one than `user`, the store of the page turns
   off (`user-mismatch`), and the copy is the other user's from then on, without
   the rows it had (but not by an answer the page asked for before the store had
-  looked at the disk). An answer that names nobody is shown and not stored. The
+  looked at the disk). An answer that names nobody is shown and not stored. An
+  answer also names the organization that its user is in, if the server knows of one,
+  and the same user in another organization is as another user (see below). The
   id must be one person's among all who can sign in at this origin. If it is
   unique only within a tenant, put the tenant into `name`: each name has a copy
   of its own. With `null` the store of the page is off (`no-user`), and the copy
@@ -1043,10 +1087,10 @@ another new stream.
   was one without a store meanwhile, and a query that was lost before shows the copy
   after its next turn, so up to a minute later, or after `refresh()`.
 - A query that was lost once, and then gets a 503 or an answer of no use, is still
-  asked for once a minute. One that was never lost is asked for only as without a
-  store: when the page shows it anew, or when rows that it reads change. They do when
-  the copy of another query comes or goes, and how often that is, the schedule of the
-  other query bounds.
+  asked for once a minute, and so is every query of a page whose session the server has
+  not named yet. Any other is asked for only as without a store: when the page shows it
+  anew, or when rows that it reads change. They do when the copy of another query comes
+  or goes, and how often that is, the schedule of the other query bounds.
 - The store asks as often on a hidden page as on a visible one, and each `online`
   event has every query without an answer asked for at once. With 50 of them that is
   at most 300 requests in the first minute, and from 50 to 100 a minute after that.
@@ -1077,12 +1121,13 @@ told before `signOut()` brings the copy back, however slow that page is, but an
 answer to a later request of a page that opens a store does, for the user is then
 signed in as far as the server knows. That goes for a bearer token too: one that
 the server still accepts after `signOut()` is a signed-in user, so revoke it at
-sign-out, or stop handing it out in `getAuth`. A copy that this version of the
-application cannot open, because a later one has saved it, is deleted too.
+sign-out, or stop handing it out in `getAuth`. A copy that a later version of the
+application has saved is deleted too, and so are the user's commands in there.
 `signOut()` rejects if the copy
 could not be deleted, for example because the disk is full. Then all of it is still
 there: say so, and try again. Under several `name`s each copy is signed out of by
-itself.
+itself. The commands that the user issued and that were not answered yet are deleted
+with the copy, and each of them is [reported](#commands-without-a-network).
 
 **Another user.** If the user can change without a page load, call `openOffline`
 again when requests carry the new credential. With a session cookie the client
@@ -1097,6 +1142,17 @@ user's: the server names whose they are, and the store turns off
 when it finds that the copy has become another's, the live queries of the page
 begin anew on a new socket, in the session as it is then.
 
+**Another organization of the same user** is another session too, where the server
+knows of it: by `x-org-id` (from an OIDC token `org_id`) and by the claims in
+`OidcConfig::principal_tenant_claims`. The copy is the other organization's from its
+first answer on, without the rows it had, and a store that was open turns off
+(`user-mismatch`). The `user` that you name is the same one then, so nothing opens the
+store again by itself: load the page anew, or call `client.invalidateAuthorization()`
+and then `openOffline` once requests carry the new credential. Without a network only
+the copy says which organization it is, so a page that is opened then shows the last one,
+until the server answers. An application that knows the organization can put it into
+`name`: then each has a copy of its own.
+
 **Several applications on one origin** need a `name` each. Under one name the
 one that saved last has the copy, and the other's store is off (`replaced`).
 
@@ -1104,9 +1160,10 @@ While `unconfirmed` is true no server has confirmed the copy. A query that shows
 anything of the copy, be it one column, is `complete` and `stale`, and its
 `status` is `error` once the request failed, so show data by `complete`, not by
 `status`. A query that was never loaded, or is not stored, is not `complete`; do
-not show its list as empty. Commands are refused, as they are before any first
-answer. Also when they are allowed again, a command's prediction is computed
-from what the server has answered to this page, never from the copy.
+not show its list as empty. A command's prediction may be computed from a row of the
+copy until the server has answered to the page. Then it is computed from what the
+server said: of a row that only the copy has such a command shows nothing any more
+until it is answered. A prediction is itself never stored.
 
 The first answer under the same scope confirms the copy, and takes it off the
 screen as any answer does. When the server
@@ -1163,6 +1220,217 @@ of the application opens there again. Deleting is not erasing: the browser may
 keep deleted rows in its files until it compacts them. A row the server deleted
 while the page was closed is shown, `stale`, until an answer says so. Do not list
 tables that must never be found on a shared computer.
+
+### Commands without a network
+
+While the store is open an application issues commands, and reads their outcome, as
+ever. A command whose projections touch only listed `models` is written to the
+store's database before it is sent: its id, its name, and its input with everything
+that was generated for it, not the request. It stays there until the server has
+recorded an answer.
+
+```ts
+try {
+  // Without a network the prediction is on the screen, and this waits.
+  await commands.todo.create({ title: 'Ship it' });
+} catch (error) {
+  // The server has rejected it, or nobody will learn what became of it.
+}
+```
+
+- **The prediction stays on the screen**, also after the page was loaded again: each
+  kept command is prepared anew, from its input, under its own id. Its caller is gone
+  then, so a failure that nobody waits for is reported as an unhandled error
+  (`reportError`, the `error` event of the window): a `ReplicaCommandRuntimeError`
+  with the `commandId` and the code that the caller would have got.
+- **They are sent one at a time, in the order of issue**, whatever rows they change,
+  all tabs together, and also if the page opens another store among them. (Two tabs
+  have an order between them once the disk has the first command.) The server runs a
+  command id once and repeats its answer, so one whose answer was lost is sent again
+  and takes effect once.
+- **A page's commands on one row run in the order of issue**, kept or not. Whether a
+  store is being opened, is replaced, has ended or has a slow disk changes where a command
+  is written, never its place in that order. (One that was sent while there was no store,
+  and is prepared again for other rights, is not written if the disk has a later one by
+  then: it goes as without a store.) What a store finds on the disk from before, of
+  an earlier visit or another tab, goes in front of all that the page has issued on that
+  row, as soon as the page has read it. The one exception is a command that was sent before
+  that: what was on the disk may run after it.
+- **Only an answer that the server has recorded ends one.** No network, a 401, a 503,
+  a command that is still being run and anything the client does not recognise pause
+  the queue: 2, 4, 8, 16 and 32 seconds, and then a minute, each shorter by up to a
+  half at random. Only `online` and a recorded answer begin the pauses again. Between
+  two of them a page sends at most one command in vain, and two questions about it.
+- **A rejected command** loses its prediction, and its caller gets
+  `REPLICA_COMMAND_REJECTED`, as with a network.
+- **A command that the server will not take stays, for its user to decide**: its input
+  does not fit the contract of a new version, there is no such command any more, or
+  the user lacks the role. Its prediction is removed, the others go past it, and its
+  caller gets `REPLICA_COMMAND_REJECTED`, or `REPLICA_COMMAND_TRANSPORT_AMBIGUOUS` if
+  an earlier attempt may have reached the server. The same is reported each time a
+  page opens the store. To issue a command with its `commandId` replaces it, as the
+  last of the queue. Who hears `REPLICA_COMMAND_REJECTED` may do that at once, or load
+  the page anew: the disk has it as refused by then. Where there are no locks (below)
+  the code is always the other one, for another tab may have sent it at the same time.
+- **The id of a command that still waits is taken.** To issue another one under it ends
+  with `REPLICA_COMMAND_ID_IN_USE`, and changes nothing. That also happens to an
+  application that remembers an id and issues the command again after the page was
+  loaded anew: the store has done so already.
+- **At most 256 wait**, those of all tabs together, for a user in one organization. The
+  next one ends with `REPLICA_COMMAND_QUEUE_FULL` and was never kept. Its prediction is
+  shown for a moment, until the disk has said so. One that its user has to decide on does
+  not count.
+- **If the server cannot say what became of one** it is not sent again. It ends with
+  `REPLICA_COMMAND_TRANSPORT_AMBIGUOUS`, which is meant as it says: it may have run. The
+  queries on its tables are asked for again. If it was sent more than 30 days ago, what
+  they show is what happened. But if the server has another command under its id
+  (`COMMAND_ID_REUSE`: it was sent under an earlier contract) it does not say whether
+  that is over, and it may still run after that.
+- **A signal** (`AbortSignal.timeout(5_000)`) takes back a command that was never
+  sent: at once, as long as the disk was not given it, whatever has become of the rights,
+  the token or the store meanwhile. It ends with `REPLICA_COMMAND_ABORTED`. One that is
+  kept, and may have reached the server, goes on, and its caller gets
+  `REPLICA_COMMAND_OUTCOME_PENDING`. So does a caller whose store ends first
+  (`copy.destroy()`): the command stays for the next store.
+- **A disk that says nothing for 30 seconds has failed**: the store is off
+  (`storage-failed`), and whoever waits is told, also after a signal or `destroy()`.
+  The code is `REPLICA_COMMAND_OUTCOME_PENDING` if the disk may have the command. A store
+  that was opened in the place of such a one waits 30 seconds of its own.
+- **If the disk fails, or cannot be opened, what it holds from before may run after what
+  is issued now**, and undo it. Commands are not refused because a disk has failed: they
+  are sent as without a store. What the disk has is sent on a later visit, when it can be
+  read again. Only what this page knows to be there is not overtaken: as long as no store
+  of the page sends that, a command on the same row ends with `REPLICA_COMMAND_ABORTED`.
+  A store that is being opened may find it, so there it waits.
+- **A command that is not kept never waits for the disk**, but for a kept one before it on
+  its row.
+
+**Whose commands these are.** A command belongs to the session it was issued in: to the
+user that the server had named to the page, or under whom it has the copy, and to the
+organization they were in. If the server had named nobody yet it belongs to the user the
+store was opened for, in the organization that the first answer names. That is noted with
+the call, and holds whatever the command waits for: the store, the disk, a credential,
+another attempt or its turn. It is never sent in another session: there one that is not
+on the disk ends as it does without a store, with `REPLICA_COMMAND_SCOPE_INVALIDATED`, or
+with `REPLICA_COMMAND_AUTHORITY_UNAVAILABLE` if nobody had been named, or with
+`REPLICA_COMMAND_TRANSPORT_AMBIGUOUS` if it was sent before.
+
+**Declare what tells your organizations apart.** To the client an organization is what
+`x-org-id` and `OidcConfig::principal_tenant_claims` name, and nothing else. One that only
+a row policy or a preset goes by it takes for one of the user's rights. **A command that
+was kept in such an organization does run in the next one**, unless
+`principal_tenant_claims` declares its claim.
+
+- *Another user* neither sees nor sends it. It waits on the disk until its own user
+  opens the store again. Before a command is sent that has waited, the page asks the
+  server in whose session it is, for a browser sends its cookie by itself; if it is
+  another one the command stays, and the page begins anew. And should the cookie change
+  while it is on its way, the server refuses it: every command names the session it is
+  for (see [Protocol and security boundaries](#protocol-and-security-boundaries)).
+- *The same user with other rights* is no other user: the page takes the rights that
+  the server names, prepares its commands again and sends them. Whether they may still
+  run the server decides. **So a command runs under the rights that its user has when it
+  arrives, possibly days later, and not under those they had when they issued it.** A
+  handler whose effect depends on the role may do more than they meant: one that deletes
+  a member's own rows, and for an owner everybody's, should take what it is to delete as
+  input.
+- *A deployment* leaves commands as they are, unless it changes
+  `DISTRIBUTED_CLIENT_PROTOCOL_VERSION`. That is part of what an organization is known by,
+  so those that were kept in one are stranded then (see the limits). Should a later version
+  of the server refuse one for its contract, a command that is not kept ends with
+  `REPLICA_COMMAND_PROTOCOL_INVALID`, and the page goes on showing its rows.
+- *The same user in another organization* is as another user: what was issued in one is
+  neither shown nor sent in the other, and goes on once they are back.
+- *A refusal* of the session deletes the copy and keeps the commands, for the same
+  user may sign in again.
+- *`signOut()`* deletes the commands of the user whom the store names, in every
+  organization, and reports each, also one that was refused, unless this page has told of
+  that: `REPLICA_COMMAND_ABORTED` if it was never sent,
+  `REPLICA_COMMAND_TRANSPORT_AMBIGUOUS` if it may have arrived. Who waits for one on this
+  page gets that as its outcome; on another page it is always the latter. To warn of that
+  is up to the application: it knows which of its commands still wait.
+- *A store that has ended*, by any of these, by `copy.destroy()` or because another one
+  was opened, sends nothing any more. A command that was not on the disk yet ends with
+  `REPLICA_COMMAND_ABORTED`: it did not run. But if the disk has failed, what it does not
+  have is sent as without a store. So is what is issued after the end of a store, and while
+  `user` is `null`, unless it changes a row that a command which was left there changes too.
+
+**Several tabs.** One tab sends at a time, by a lock of the browser
+(`navigator.locks`), and tells the others. Where there are no locks (a page that is not
+a secure context) every tab sends the first command of the queue. The server still
+runs each once and in order; it is only asked more often.
+
+Limits:
+
+- A command on a table that is not listed, or whose generated client has no status
+  query, is sent as without a store, and refused
+  (`REPLICA_COMMAND_AUTHORITY_UNAVAILABLE`) before the server has answered to this
+  page. So are all commands if the server names no user. Behind a kept command on the
+  same row it waits for as long as that does, also for a network. If the store ends first
+  it ends with `REPLICA_COMMAND_ABORTED`, for the kept one is then still to be sent.
+  **If the page is closed or loaded anew while it waits, it is lost, and nobody is told**:
+  it is not on the disk. The kept one before it is sent all the same.
+- Nor do other tabs know of it. If a page issues one that is not kept, and then one on the
+  same row that is, another tab may find the latter on the disk and send it first. Two tabs
+  without a store race in the same way.
+- With [lazy commands](#optional-lazy-command-loading) a command is on the disk only once
+  their code is there, which the store has loaded as it opens. If the page is closed before
+  that, the command is lost. If the store ends before that, or the page knows its user no
+  more, the command does not run, and its caller hears so (`REPLICA_COMMAND_ABORTED` or
+  `REPLICA_COMMAND_SCOPE_INVALIDATED`). A page knows nobody once the server has refused the
+  session, once it was given another token, also a renewed one, and once another store is
+  opened over nothing but a copy, until the next answer or the copy names them.
+- **A request that never ends holds up every kept command**, on all rows and in all tabs,
+  for one is sent at a time and the client sets it no limit: an answer that came after ten
+  minutes held them up for ten minutes. A `fetch` of your own that gives up after some time
+  ends that. The command is then sent again, as after any answer that was lost.
+- A page that has just begun knows nobody. Until its first request is answered, or is
+  lost and the copy shown, a command ends with `REPLICA_COMMAND_AUTHORITY_UNAVAILABLE`,
+  as without a store. (While the store is still opening it waits for that first, and the
+  answer may be there by then.) So does a page whose credential has changed (another token)
+  until it has an answer under the new one: it shows nothing of the copy and takes no command,
+  for only the server can say whose the new one is. What it had kept stays on the disk.
+  Its queries ask for that answer, on their schedule also after a 503. A page that
+  shows no query asks nobody.
+- A long queue costs more than it has commands, for each has a prediction over those
+  before it. With 256 waiting, one more takes some 5 ms of the page's time where the
+  lists have 20 rows, and 20 ms where they have 1,000; to open such a page again takes
+  half a second, and three to four (measured in Node on a laptop that was busy).
+- A server from before commands named their session ignores that. Then a cookie that
+  changes while a command is on its way still has it run for another user. So deploy the
+  server first.
+- What else a handler goes by than the user and the organization may have changed since
+  the command was issued, and nobody notices.
+- Another `protocol_token_key`, other `principal_tenant_claims`, or another
+  `DISTRIBUTED_CLIENT_PROTOCOL_VERSION`, make every session that has an organization another
+  one. Its copy is fetched again, but the commands that were kept before are stranded: they
+  stay on the disk until `signOut()`, neither shown nor sent. The application can tell:
+  `elsewhere` in the state of the store counts the commands of its `user` that are kept in
+  another organization, or in what was one before such a change.
+- So is a command that was kept while a server from before organizations were named
+  answered the page, as soon as a newer one names an organization. The client cannot tell
+  that from a user who had no organization then and has one now, so it does not send it.
+  If servers are taken back to such a version, commands of an organization wait until the
+  newer one is there again.
+- If only the refusal of a command tells the page that its user has other rights, the copy
+  on the disk keeps the rows of the earlier ones until a query is answered. A visit without
+  a network before that shows them, marked `unconfirmed`.
+- `lifetimeMs` is that of rows. Commands of a user who never comes back stay on the
+  disk, as readable there as the copy is.
+- While a long queue is sent, a query that an answer leaves in doubt is asked for once a
+  minute, and once more at the end.
+- If all pages end within the moment in which an answer arrives, the next visit without a
+  network may show the command as still pending, never the old value without it. But the
+  copy of a query has the effect of a command only once a page that shows this query has
+  seen it. If no page does, or the pages end before the server has projected a command
+  that it projects later than it answers (`Eventual`), the next such visit shows neither.
+- A command that the server answers with an error of its own (a 500) for ever holds up
+  those after it. Nothing but `signOut()` discards one.
+- After a deployment a page of the version before keeps its commands until a page of
+  the new version is open. What a caller on the old page still waits for may stay on
+  the disk until that page is closed and another one is loaded.
+- A tab that is closed leaves its commands to another open one. A tab that crashes tells
+  nobody: the other sends them once it is shown again, issues one itself or is loaded.
 
 ## Diagnostics
 
@@ -1433,11 +1701,27 @@ clocks or index vector are bound to that same scope. It also names the user the
 scope was issued to (`extensions.distributed.user`, in the client
 `replica.scope?.user`): the session's own `x-user-id`, unhashed, to that session
 only, and so in the page a server renders for it; absent when nobody is signed
-in. Missing, malformed,
+in. Beside it stands the tenant that this user acts in (`extensions.distributed.tenant`,
+`replica.scope?.tenant`), if the session has one: a keyed hash of its organization
+(`x-org-id`) and of the claims in `OidcConfig::principal_tenant_claims`, which says
+nothing of their values. Unlike the cache scope, the two stay as they are when the rights
+of the user or the schema change, so by them a client knows a session again.
+Missing, malformed,
 stale-schema, or cross-surface evidence fails closed. An exact authorized
 payload without a safely comparable index vector may render, but it cannot
 advance index clocks/vectors, observations, live resume, or optimistic
 confirmation. Independently valid record clocks remain usable.
+
+Every command names the cache scope it was prepared under
+(`extensions.distributed.cacheScope` of the request). A server that receives it in
+another session, for the cookie is another user's by now, refuses it with
+`SESSION_CHANGED` before it runs or repeats anything. The page takes the session that
+the answer names, and lets go of what it had under the one before. If that is the same
+user in the same tenant, with other rights, the command is prepared again, and sent once
+more under its id: the server decides by the rights that are there. In any other case the
+call rejects with `REPLICA_COMMAND_SCOPE_INVALIDATED`, or, if an earlier attempt may have
+arrived, with `REPLICA_COMMAND_TRANSPORT_AMBIGUOUS`, and its prediction is removed; a
+command that an offline store keeps stays there for its user in that tenant.
 
 OIDC credentials authorize transport requests; decoded client claims never
 create cache authority, and neither does a stored [offline copy](#offline-use).
@@ -1448,6 +1732,53 @@ Normative architecture and API decisions live in the Distributed GitKB,
 including `specs/query-layer/v1/cache-engine`. They are intentionally not
 duplicated as decision documents in this package.
 
+### Deploying a change of scope
+
+A cache scope covers the schema, the authorization rules, how the service reads a
+session, and what the rules take from it. A version that changes one of them gives
+every session another scope. While it is rolled out, old and new servers answer the
+same page, and it never mixes rows of two scopes:
+
+- The first answer with the new scope empties the page, which asks once for
+  everything on screen.
+- From then on the page stays with the new servers. It leaves an answer in the
+  scope it came from, for as long as one of its requests was answered in the new
+  scope within the last 30 s, and asks again after 1, 2, 4, 8, 16 and then 30 s.
+  Meanwhile the query shows what it has, or `fetching`. A live query is
+  `reconnecting` until its socket reaches a new server.
+- With nine queries on screen and servers answering at random, half of the pages
+  had everything after 4 s and 22 requests, and the slowest of 400 after 107 s and
+  58 requests. A page whose requests and sockets always reach different versions
+  shows all its rows, hears of no change, and sends about three requests a minute
+  and opens as many streams until the rollout ends.
+- If you take the version back, pages follow half a minute after the last answer
+  of the new servers, or up to half a minute later.
+- A command that reaches a server of the other version may be refused or end with
+  `REPLICA_COMMAND_PROTOCOL_INVALID`, and the page may change its scope for it. One
+  that is [kept](#commands-without-a-network) is sent again, with growing pauses,
+  until it is answered by a server that agrees with the page.
+- None of this delays another user. An answer for somebody else, for nobody, or for
+  the same user in another organization, is used at once, and so is the first one
+  after `client.invalidateAuthorization()`. An answer that names no organization may
+  come from an older server. If the page was in that scope before, it goes back to it
+  only as it does when you take a version back.
+
+**The release that brings commands without a network gives every session another
+scope**, as scopes cover the organization and the e-mail from then on, also of a
+session that has none. Finish the servers before you serve the new client: a
+command that it keeps while an old server answers is stranded if its user has an
+organization (see [the limits](#commands-without-a-network)). Pages that loaded a client
+from before this section do not do what it says. With two queries on screen, or a live
+one, they ask without a pause until the last old server is gone. So serve a client that
+does first, or keep the rollout short.
+
+A service built with the `gateway` feature refuses a request that names another
+scope. The page then asks again without naming one, so there is nothing to do.
+
+A change of the schema is different: a loaded page was generated for the old one
+and cannot use the answers of the new one. It shows an error until it is loaded
+again.
+
 ## Public entry points
 
 - `@hops-ops/distributed` — GraphQL HTTP/WebSocket, auth, and protocol
@@ -1457,8 +1788,8 @@ duplicated as decision documents in this package.
 - `@hops-ops/distributed/replica/lazy` — `createLazyReplicaCommandRuntime`
   only, so a client that loads commands on demand (the generated lazy
   `commands.ts`) keeps eager command exports out of its first import graph.
-- `@hops-ops/distributed/offline` — `openOffline`, the opt-in stored copy for
-  [offline use](#offline-use).
+- `@hops-ops/distributed/offline` — `openOffline`, the opt-in stored copy and
+  kept commands for [offline use](#offline-use).
 - `@hops-ops/distributed/diagnostics` — redacted support snapshots and artifact
   inspection.
 - `@hops-ops/distributed/sveltekit` — Svelte stores, island SSR composition,

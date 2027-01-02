@@ -23,6 +23,7 @@ import {
 	validatedCommandAuthorityContract
 } from './helpers.js';
 import { sameScope } from './hydration.js';
+import type { ReplicaLentAuthority } from '../offline-hook.js';
 import type {
 	ProtocolGeneration,
 	RegisteredCommandAuthorityContract,
@@ -51,6 +52,10 @@ export class ReplicaAuthority {
 	#commandContract: RegisteredCommandAuthorityContract | undefined;
 	#binding: ReplicaArtifactBinding | undefined;
 	#scope: ProtocolGeneration | undefined;
+	/** In place of the scope while no server has answered ({@link lend}). */
+	#lent: ReplicaLentAuthority | undefined;
+	/** The scopes that an answer has moved this page off. */
+	readonly #left = new Set<string>();
 	#trustedPresets: readonly DistributedTrustedPreset[] = EMPTY_TRUSTED_PRESETS;
 	#sequence = 0;
 	#abort = new AbortController();
@@ -75,7 +80,7 @@ export class ReplicaAuthority {
 	}
 
 	get trustedPresets(): readonly DistributedTrustedPreset[] {
-		return this.#trustedPresets;
+		return this.#lent?.trustedPresets ?? this.#trustedPresets;
 	}
 
 	get protocolHash(): string | undefined {
@@ -91,17 +96,30 @@ export class ReplicaAuthority {
 					schemaHash: scope.schemaHash,
 					authorizationGeneration: scope.authorizationGeneration,
 					cacheScope: scope.cacheScope,
-					...(scope.user === undefined ? {} : { user: scope.user })
+					...(scope.user === undefined ? {} : { user: scope.user }),
+					...(scope.tenant === undefined ? {} : { tenant: scope.tenant })
 				});
 	}
 
 	commandSnapshot(): ReplicaCommandAuthoritySnapshot {
 		return Object.freeze({
 			generation: this.#sequence,
-			scope: this.publicScope(),
-			trustedPresets: this.#trustedPresets,
+			scope: this.#lent?.scope ?? this.publicScope(),
+			trustedPresets: this.trustedPresets,
 			signal: this.#abort.signal
 		});
+	}
+
+	/**
+	 * Before a server has answered, have commands prepared under what it last said
+	 * to this user, as a stored copy has it; `undefined` ends that. What was
+	 * prepared so far is aborted. An answer under the same scope takes its place and
+	 * changes nothing for those commands, and one under another scope purges them.
+	 */
+	lend(lent: ReplicaLentAuthority | undefined): void {
+		this.#lent = lent;
+		this.#abort.abort();
+		this.#abort = new AbortController();
 	}
 
 	registerCommands(contract: ReplicaCommandSurfaceContract): void {
@@ -253,7 +271,7 @@ export class ReplicaAuthority {
 			throw new TypeError('replica artifact protocol version is unsupported');
 		}
 		if (binding.schemaHash !== envelope.schemaHash) {
-			this.#purge();
+			if (this.#scope !== undefined) this.#purge();
 			protocolInvalid('extensions.distributed.schemaHash');
 		}
 		const expectedOperation =
@@ -275,7 +293,38 @@ export class ReplicaAuthority {
 		};
 	}
 
+	/** The same for an answer that only says which session it came from, if of this contract. */
+	stageSession(envelope: DistributedProtocolEnvelope): StagedAuthority | undefined {
+		if (this.#commandContract!.schemaHash !== envelope.schemaHash) return undefined;
+		const scope = this.#stageScope(envelope);
+		return {
+			scope,
+			trustedPresets: this.#stageTrustedPresets(envelope.trustedPresets, scope)
+		};
+	}
+
+	/**
+	 * Whether an answer is from a server that does not agree with the one this page is
+	 * with: it has a scope that the page was moved off, or the schema of another client.
+	 * One for another user or tenant is not: nobody is shown what is no longer theirs.
+	 */
+	contradicts(
+		schemaHash: string,
+		answer: Partial<ProtocolGeneration> | undefined
+	): boolean {
+		const scope = this.#scope;
+		if (scope === undefined || answer?.cacheScope === undefined) return false;
+		// An older server may name no tenant.
+		const { user, tenant = answer.tenant } = scope;
+		if (answer.user !== user || (answer.tenant ?? tenant) !== tenant) return false;
+		return (
+			answer.schemaHash !== schemaHash ||
+			(answer.cacheScope !== scope.cacheScope && this.#left.has(answer.cacheScope))
+		);
+	}
+
 	commit(staged: StagedAuthority): void {
+		this.#lent = undefined;
 		this.#trustedPresets = staged.trustedPresets;
 		this.#scope = staged.scope;
 	}
@@ -297,6 +346,7 @@ export class ReplicaAuthority {
 
 	/** Forget the scope; the bound artifact and command contracts stay. */
 	reset(): void {
+		this.#lent = undefined;
 		this.#trustedPresets = EMPTY_TRUSTED_PRESETS;
 		this.#scope = undefined;
 	}
@@ -355,6 +405,7 @@ export class ReplicaAuthority {
 		trustedPresets: readonly DistributedTrustedPreset[]
 	): void {
 		const binding = this.#binding;
+		this.#lent = undefined;
 		this.#trustedPresets = trustedPresets;
 		this.#scope = this.#named(scope);
 		this.#binding = Object.freeze({
@@ -375,29 +426,35 @@ export class ReplicaAuthority {
 			cacheScope: envelope.cacheScope,
 			schemaHash: envelope.schemaHash,
 			authorizationGeneration: envelope.authorizationGeneration,
-			...(envelope.user === undefined ? {} : { user: envelope.user })
+			...(envelope.user === undefined ? {} : { user: envelope.user }),
+			...(envelope.tenant === undefined ? {} : { tenant: envelope.tenant })
 		};
-		if (this.#scope !== undefined && !sameScope(this.#scope, next)) this.#purge();
+		const current = this.#lent?.scope ?? this.#scope;
+		if (current !== undefined && !sameScope(current, next)) {
+			this.#left.add(current.cacheScope);
+			this.#purge();
+		}
 		return this.#named(next);
 	}
 
-	/** `next`, unless it is the scope in force and adds no name to it. */
+	/** `next`, or the scope in force if that is the same, with the names that `next` adds. */
 	#named(next: ProtocolGeneration): ProtocolGeneration {
 		const current = this.#scope;
-		if (current === undefined || !sameScope(current, next)) return next;
-		return current.user === undefined && next.user !== undefined ? next : current;
+		return current !== undefined && sameScope(current, next) ? { ...next, ...current } : next;
 	}
 
 	#stageTrustedPresets<TData, TVariables extends GraphqlVariables>(
 		incoming: readonly DistributedTrustedPreset[],
 		nextScope: ProtocolGeneration,
-		artifact: ReplicaOperationArtifact<TData, TVariables>
+		artifact?: ReplicaOperationArtifact<TData, TVariables>
 	): readonly DistributedTrustedPreset[] {
 		const presets = canonicalTrustedPresets(incoming);
 		try {
-			const operationDescriptors =
-				validateReplicaOperationBinding(artifact).trustedPresets;
 			const commandDescriptors = this.#commandContract?.trustedPresets;
+			const operationDescriptors =
+				artifact === undefined
+					? commandDescriptors!
+					: validateReplicaOperationBinding(artifact).trustedPresets;
 			if (
 				commandDescriptors !== undefined &&
 				trustedPresetDescriptorFingerprint(operationDescriptors) !==

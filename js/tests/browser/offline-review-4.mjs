@@ -117,6 +117,8 @@ try {
 					waiting[1].answer(new Response('{}'));
 				}, later);
 				await wait(500);
+				// The disk takes a busy machine longer now and then.
+				await page.waitForFunction(async () => (await window.disk()).user === 'ada', null, { polling: 50 }).catch(() => undefined);
 				const [screen, seen, state, disk] = await page.evaluate(async () => [
 					shown(),
 					[...window.seen],

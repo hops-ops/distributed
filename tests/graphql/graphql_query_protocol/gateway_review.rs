@@ -1804,6 +1804,39 @@ pub async fn a_read_whose_versions_cannot_be_read_is_not_shared(db: Db) {
     assert_eq!(shared(rig.counts().await), (1, 3));
 }
 
+/// A session has one scope, and one tenant, whichever way it takes through the
+/// gateway: both go by the email and the organization that the proxy before the
+/// origin makes headers of. Where one of them is missing on one way, the client
+/// begins anew with every other answer.
+pub async fn a_session_has_one_scope_over_http_and_over_its_socket(db: Db) {
+    let mut rig = Rig::new(db, limits()).await;
+    rig.note("n0", TENANTS[0], "first", "s0").await;
+    let named = |answer: &Value| {
+        let protocol = &answer["extensions"]["distributed"];
+        ["cacheScope", "user", "tenant"].map(|name| protocol[name].clone())
+    };
+    let mut claims = member(TENANTS[0]);
+    let mut sessions = vec![named(&rig.ask(&claims, NOTES).await)];
+    for (name, value) in [
+        ("x-email", "shared@example.com"),
+        ("x-org-id", "north"),
+        ("x-org-id", "south"),
+    ] {
+        claims.insert(name, value.into());
+        let session = named(&rig.ask(&claims, NOTES).await);
+        assert_eq!(session[1], "shared");
+        assert_eq!(session[2].is_string(), name == "x-org-id", "{session:?}");
+        for differences in [false, true] {
+            let mut peer = Peer::connect(&rig.gateway.origin, claims.clone()).await;
+            peer.subscribe(NOTES, differences).await;
+            assert_eq!(named(&peer.next().await), session, "{claims:?}");
+        }
+        // So the test would notice if one of the two were lost.
+        assert!(sessions.iter().all(|other| other[0] != session[0]));
+        sessions.push(session);
+    }
+}
+
 /// What stands before an origin answers for it while it is gone. That is no
 /// answer to whoever subscribes then, who is told to come back.
 pub async fn an_origin_that_is_gone_refuses_nobody(db: Db) {

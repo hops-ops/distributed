@@ -51,7 +51,8 @@ function recordScope(model, value) {
 	});
 }
 
-function projection(model, field, value) {
+function projection(model, fields) {
+	const names = Object.freeze(Object.keys(fields).sort());
 	const event = Object.freeze({ id: 'event-1', name: 'record.changed', version: 1 });
 	return Object.freeze({
 		version: 2,
@@ -80,8 +81,8 @@ function projection(model, field, value) {
 							kind: 'record',
 							model: model.id,
 							key: Object.freeze(['id']),
-							fields: Object.freeze([field]),
-							replace: Object.freeze([field]),
+							fields: names,
+							replace: names,
 							upsert: true,
 							patch: false,
 							delete: false
@@ -103,8 +104,10 @@ function projection(model, field, value) {
 							model,
 							Object.freeze({ kind: 'input', path: Object.freeze(['id']) })
 						),
-						fields: Object.freeze([Object.freeze({ field, value })]),
-						replace: Object.freeze([field])
+						fields: Object.freeze(
+							names.map((field) => Object.freeze({ field, value: fields[field] }))
+						),
+						replace: names
 					})
 				})
 			]),
@@ -118,11 +121,13 @@ function projection(model, field, value) {
  * An Eventual command whose preview upserts `field` from `input[field]`
  * (or from `previewValue`, e.g. a trusted preset), or an Atomic command
  * (`atomic: true`) that seals the returned row through the direct path and
- * previews nothing unless `preview` is set.
+ * previews nothing unless `preview` is set. `more` names further fields of both.
  */
 export function commandArtifact({
 	model,
+	name,
 	field = 'title',
+	more = [],
 	atomic = false,
 	preview = !atomic,
 	previewValue = Object.freeze({ kind: 'input', path: Object.freeze([field]) }),
@@ -132,13 +137,18 @@ export function commandArtifact({
 	trustedPresets = Object.freeze([]),
 	dependencies = Object.freeze(['todos'])
 }) {
-	const fields = Object.freeze([scalar('id', 'ID'), scalar(field)]);
+	const fields = Object.freeze([
+		scalar('id', 'ID'),
+		...[field, ...more].map((other) => scalar(other))
+	]);
+	const input = (other) => Object.freeze({ kind: 'input', path: Object.freeze([other]) });
+	const mutationField = name?.replace('.', '_') ?? 'changeRecord';
 	return Object.freeze({
 		version: 2,
-		name: atomic ? 'record.seal' : 'record.change',
-		mutationField: 'changeRecord',
+		name: name ?? (atomic ? 'record.seal' : 'record.change'),
+		mutationField,
 		document:
-			'mutation Client_changeRecord($commandId: ID!, $input: RecordInput!) { changeRecord(commandId: $commandId, input: $input) { id } }',
+			`mutation Client_${mutationField}($commandId: ID!, $input: RecordInput!) { ${mutationField}(commandId: $commandId, input: $input) { id } }`,
 		operationHash: OPERATION_HASH,
 		protocol: Object.freeze({
 			version: 1,
@@ -159,7 +169,14 @@ export function commandArtifact({
 			definition: Object.freeze({ name: model.id, fields })
 		}),
 		consistency: atomic ? COMMAND_CONSISTENCY.ATOMIC : COMMAND_CONSISTENCY.EVENTUAL,
-		...(preview ? { projection: projection(model, field, previewValue) } : {}),
+		...(preview
+			? {
+					projection: projection(model, {
+						[field]: previewValue,
+						...Object.fromEntries(more.map((other) => [other, input(other)]))
+					})
+				}
+			: {}),
 		...(atomic
 			? {
 					directProjection: Object.freeze({
@@ -258,8 +275,8 @@ export function atomicResponse(
 
 /**
  * The Eventual receipt: accepted, pending projection, with the server's
- * actual delta upserting `field` = `value` and one projection obligation
- * (`expectation`) that a later frame observation proves.
+ * actual delta upserting `fields` (`field` = `value`) and one projection
+ * obligation (`expectation`) that a later frame observation proves.
  */
 export function eventualResponse(
 	request,
@@ -268,6 +285,7 @@ export function eventualResponse(
 		model,
 		field = 'title',
 		value = request.variables.input[field],
+		fields = { [field]: value },
 		expectation = EXPECTATION,
 		surface = USER,
 		protocolHash = COMMAND_PROTOCOL_HASH
@@ -326,8 +344,10 @@ export function eventualResponse(
 									type: 'string',
 									value: request.variables.input.id
 								}),
-								fields: [{ field, value: { type: 'string', value } }],
-								replace: [field]
+								fields: Object.entries(fields)
+									.sort(([one], [other]) => (one < other ? -1 : 1))
+									.map(([field, value]) => ({ field, value: { type: 'string', value } })),
+								replace: Object.keys(fields).sort()
 							}
 						}
 					]
@@ -339,7 +359,7 @@ export function eventualResponse(
 				revalidate: false
 			}
 		},
-		{ id: request.variables.input.id, [field]: value }
+		{ id: request.variables.input.id, ...fields }
 	);
 }
 

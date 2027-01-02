@@ -28,18 +28,23 @@ import { GraphqlHttpError } from '../../request.js';
 import {
 	replicaCommandAuthority,
 	replicaCommandAwaitsFetch,
+	replicaCommandCaller,
 	replicaCommandDirectProjection,
 	replicaCommandFreshness,
 	replicaCommandIndexMaintenance,
 	replicaCommandLayerHeld,
 	replicaCommandProjectionDelta,
+	replicaCommandQueue,
 	replicaCommandReadRecord,
+	replicaCommandSession,
 	replicaResultObservation
 } from '../command-runtime/symbols.js';
 import type {
 	ReplicaCommandAuthorityRegistration,
 	ReplicaCommandAuthoritySnapshot,
+	ReplicaCommandCaller,
 	ReplicaCommandDirectProjection,
+	ReplicaCommandQueue,
 	ReplicaCommandSurfaceContract,
 	ReplicaResultObservationRegistration
 } from '../command-runtime/types.js';
@@ -188,6 +193,7 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 	>();
 	#offline: ReplicaOfflineObserver | undefined;
 	readonly #offlineTurns = new Map<string, ReplicaOfflineTurn>();
+	#commandCaller: ReplicaCommandCaller | undefined;
 	/** The list rules, once something that can start a layer brought them. */
 	#indexMaintenance: ReplicaIndexMaintenanceRegistry | undefined;
 	readonly #indexPlanRegistrations = new Map<
@@ -214,7 +220,11 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 		this.#authority = new ReplicaAuthority({
 			onDispose: options.onAuthorizationGenerationDispose,
 			reportObserverErrors: (errors) => this._reportObserverErrors(errors),
-			purge: () => this.#purge()
+			purge: () => {
+				this.#purge();
+				// Once the answer that is the reason is written, so that what it has is not asked for.
+				queueMicrotask(() => this.#live.refreshWatches());
+			}
 		});
 		this.#diagnostics = new DiagnosticsReporter({
 			sink: options.diagnostics,
@@ -332,15 +342,15 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 		const scope = this.#authority.scope;
 		const protocolHash = artifact.protocol.protocolHash ?? this.#authority.protocolHash;
 		if (scope === undefined || protocolHash === undefined) return undefined;
-		const pending: unknown[] = [];
+		let pending: Set<string> | undefined;
 		for (const plan of this.#optimistic.pendingFreshness(this.#authority.sequence)) {
 			if (!createReplicaRevalidationMatcher(plan)(artifact)) continue;
 			// Overlap already uses full generated list/filter/count/relationship
 			// dependencies. An overlapping request must use primary even when an
 			// incomplete producer only supplied an opaque dependency name.
-			pending.push({ complete: false, models: [...plan.models], relationships: [] });
+			pending = new Set([...(pending ?? []), ...plan.models]);
 		}
-		const minimum: unknown[] = [];
+		let minimum: unknown[] = [];
 		// Retained clocks live independently of pending layer state. Index scopes
 		// belong to this query/live plan; never compare a different query's clock.
 		const group = this.#operations.group(key);
@@ -357,8 +367,21 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 			if (model === undefined || !createReplicaRevalidationMatcher({ dependencies: [], models: [model], relationships: [] })(artifact)) continue;
 			minimum.push({ kind: 'record', model, scopeToken: clock.scopeToken, incarnation: clock.incarnation, revision: clock.revision });
 		}
-		if (pending.length + minimum.length > 256) throw new Error('causal delivery context exceeds bounded evidence budget');
-		return Object.freeze({ version: 1, schemaHash: scope.schemaHash, protocolHash, authorizationGeneration: scope.authorizationGeneration, cacheScope: scope.cacheScope, pending, minimum });
+		// A gateway takes 256 of these at most (`MAX_FRESHNESS_ITEMS`). With more it is to
+		// use primary, which needs none of them.
+		if (minimum.length > 255) {
+			pending ??= new Set();
+			minimum = [];
+		}
+		return Object.freeze({
+			version: 1,
+			schemaHash: scope.schemaHash,
+			protocolHash,
+			authorizationGeneration: scope.authorizationGeneration,
+			cacheScope: scope.cacheScope,
+			pending: pending === undefined ? [] : [{ complete: false, models: [...pending], relationships: [] }],
+			minimum
+		});
 	}
 
 	[replicaCommandAwaitsFetch](
@@ -377,6 +400,33 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 
 	[replicaCommandLayerHeld](commandId: string): boolean {
 		return this.#engine.optimisticLayerState(commandId) !== undefined;
+	}
+
+	get [replicaCommandQueue](): ReplicaCommandQueue | undefined {
+		return this.#offline?.commands;
+	}
+
+	[replicaCommandSession](envelope: DistributedProtocolEnvelope): boolean {
+		const previous = this.#authority.scope;
+		try {
+			const staged = this.#authority.stageSession(envelope);
+			if (staged === undefined) return false;
+			this.#offline?.scoped(envelope);
+			this.#authority.commit(staged);
+		} catch {
+			// Its presets are not those of the contract. The replica is empty now, and asks.
+			return true;
+		}
+		this.#live.resumeLive();
+		this.#diagnostics.scopeTransition(previous, this.#authority.scope!);
+		this.#diagnostics.sync();
+		this.#offline?.admitted();
+		return true;
+	}
+
+	[replicaCommandCaller](caller: ReplicaCommandCaller): void {
+		this.#commandCaller = caller;
+		this.#offline?.callable();
 	}
 
 	[replicaResultObservation](
@@ -413,6 +463,9 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 				}
 			},
 			reconnect: () => this.#live.reconnect(),
+			lend: (lent) => this.#authority.lend(lent),
+			trustedPresets: () => this.#authority.trustedPresets,
+			caller: () => this.#commandCaller,
 			onAnswer: (answered) => this.#live.onAnswer(answered)
 		};
 	};
@@ -626,18 +679,7 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 					 * policy cannot be evaluated locally; the command runtime
 					 * retires that layer only after this proof succeeds.
 					 */
-					const confirmed = this.#engine.readConfirmed((reader) =>
-						materializeReplicaOperation(
-							reader,
-							watch.artifact,
-							watch.variables
-						)
-					);
-					return (
-						state.errors.length > 0 ||
-						!confirmed.complete ||
-						confirmed.stale
-					);
+					return state.errors.length > 0 || !this.#confirmed(watch);
 				});
 				if (failed) {
 					throw new Error(
@@ -649,6 +691,7 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 
 	invalidateAuthorization(): void {
 		this.#purge();
+		this.#live.refreshWatches();
 	}
 
 	dehydrate(): ReplicaDehydratedState {
@@ -659,7 +702,7 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 			);
 		}
 		// Whose rows these are only an answer of the server says, not a state.
-		const { user: _, ...scope } = established;
+		const { user: _, tenant: __, ...scope } = established;
 		const reachable = reachableConfirmedState(
 			this.#engine.extract(),
 			this.#renderedOperations,
@@ -836,7 +879,6 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 		this.#engine.restore(EMPTY_CACHE_SNAPSHOT);
 		this.#diagnostics.sync();
 		this.#restoreIndexPlans();
-		this.#live.refreshWatches();
 		if (this.#diagnostics.enabled) {
 			this.#diagnostics.event(
 				Object.freeze({
@@ -1384,8 +1426,9 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 	}
 
 	/**
-	 * Package-private live fields for pure-reduce optimism. Of a stored copy on
-	 * the screen it knows nothing, as before any first answer.
+	 * Package-private live fields for pure-reduce optimism. Of a stored copy on the
+	 * screen it knows nothing, unless the store sees to it that what is predicted from
+	 * it goes with it.
 	 * @internal
 	 */
 	[replicaCommandReadRecord](
@@ -1393,7 +1436,7 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 		identity: ReplicaIdentity
 	): Readonly<Record<string, ReplicaValue>> | undefined {
 		const key = replicaRecordKey(model, identity);
-		return this.#engine.readPredicted((reader) => {
+		return this.#engine[this.#offline?.predicts() ? 'read' : 'readPredicted']((reader) => {
 			const record = reader.record(key);
 			if (!record) return undefined;
 			return Object.freeze({ ...record.fields });
@@ -1727,7 +1770,26 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 		watch: ReplicaWatchState<TData, TVariables>,
 		force: boolean
 	): Promise<void> {
+		const { complete, stale } = watch.materialized;
+		if (!force && (stale || !complete) && this.#confirmed(watch)) {
+			// Only predictions leave it open, and maybe no answer closes it. So it is asked
+			// for once over the same ones, whatever else changes before their commands end.
+			const { predictions } = this.#engine;
+			if (watch.askedOver === predictions) return Promise.resolve();
+			watch.askedOver = predictions;
+		}
 		return this.#live.fetch(watch, force);
+	}
+
+	/** Whether the last answer to it is all that there is to know of it. */
+	#confirmed<TData, TVariables extends GraphqlVariables>({
+		artifact,
+		variables
+	}: ReplicaWatchState<TData, TVariables>): boolean {
+		const { complete, stale } = this.#engine.readConfirmed((reader) =>
+			materializeReplicaOperation(reader, artifact, variables)
+		);
+		return complete && !stale;
 	}
 
 	_reportObserverErrors(errors: unknown[]): void {

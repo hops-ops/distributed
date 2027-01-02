@@ -3,7 +3,8 @@ import { sameScope } from '../distributed-replica/hydration.js';
 import { SHA256 } from './constants.js';
 import { ReplicaCommandRuntimeError } from './errors.js';
 import { defineBoundCommand, freezeCommandTree } from './lib/binding.js';
-import { sendCommand } from './lib/sent.js';
+import { pageOrder } from './lib/order.js';
+import { commandCaller, sendCommand, type SendCommands } from './lib/sent.js';
 import {
 	commandStatusArtifact,
 	commandSurfaceContract,
@@ -13,13 +14,19 @@ import {
 	cloneScope,
 	cloneSurface,
 	linkAbortSignals,
-	sameSurface
+	sameSurface,
+	waitForCommandOperation
 } from './lib/util.js';
-import { replicaCommandAuthority } from './symbols.js';
+import {
+	replicaCommandAuthority,
+	replicaCommandCaller,
+	replicaCommandQueue
+} from './symbols.js';
 import type { ReplicaResultEnvelope } from '../types.js';
 import type { ReplicaCommandInputDefault } from '../commands/types.js';
 import type {
 	CommandEntry,
+	IssuedCommandOptions,
 	ReplicaBoundCommands,
 	ReplicaCommandAuthorityHost,
 	ReplicaCommandCallOptions,
@@ -96,6 +103,7 @@ export function createLazyReplicaCommandRuntime<
 		)
 	);
 	const commands = Object.create(null) as Record<string, unknown>;
+	const sends: SendCommands = new Map();
 	if (Object.keys(hashes).length === 0)
 		throw new TypeError('lazy command inventory must not be empty');
 	for (const [name, descriptor] of Object.entries(hashes)) {
@@ -128,8 +136,16 @@ export function createLazyReplicaCommandRuntime<
 				descriptor.hasInput,
 				input,
 				callOptions,
-				(sent, options) => invoke(name, sent, options)
+				() => {
+					assertAlive();
+					return readAuthority();
+				},
+				() => replica[replicaCommandQueue],
+				pageOrder(replica),
+				(sent, options) => invoke(name, sent, options),
+				true
 			);
+		sends.set(name, { hasInput: descriptor.hasInput, send });
 		defineBoundCommand(
 			commands,
 			name,
@@ -244,7 +260,7 @@ export function createLazyReplicaCommandRuntime<
 	async function invoke(
 		name: string,
 		input: unknown,
-		callOptions: ReplicaCommandCallOptions<unknown>
+		callOptions: IssuedCommandOptions
 	) {
 		assertAlive();
 		try {
@@ -291,8 +307,7 @@ export function createLazyReplicaCommandRuntime<
 		const reservation = reserveStart();
 		try {
 			current();
-			if (signals.signal?.aborted)
-				throw new ReplicaCommandRuntimeError('REPLICA_COMMAND_ABORTED');
+			signals.signal?.throwIfAborted();
 			// Snapshot before the new asynchronous boundary, just as eager preparation
 			// consumes the caller's input before its first await.
 			const savedInput =
@@ -305,12 +320,13 @@ export function createLazyReplicaCommandRuntime<
 					? {}
 					: { generators: { ...callOptions.generators } })
 			};
-			if (runtime === undefined) await waitForLoad(preload(), signals.signal);
+			// A cancelled caller waits no longer; other callers still share the import.
+			if (runtime === undefined)
+				await waitForCommandOperation(preload(), signals.signal);
 			if (reservation.previous !== undefined)
-				await waitForLoad(reservation.previous, signals.signal);
+				await waitForCommandOperation(reservation.previous, signals.signal);
 			current();
-			if (signals.signal?.aborted)
-				throw new ReplicaCommandRuntimeError('REPLICA_COMMAND_ABORTED');
+			signals.signal?.throwIfAborted();
 			let command: unknown = runtime!.commands;
 			for (const part of name.split('.'))
 				command = (command as Record<string, unknown>)[part];
@@ -326,12 +342,16 @@ export function createLazyReplicaCommandRuntime<
 					);
 		} catch (error) {
 			current();
-			throw error;
+			throw signals.signal?.aborted
+				? new ReplicaCommandRuntimeError('REPLICA_COMMAND_ABORTED', { cause: error })
+				: error;
 		} finally {
 			reservation.release();
 			signals.dispose();
 		}
 	}
+
+	replica[replicaCommandCaller]?.(commandCaller(sends, pageOrder(replica), preload));
 
 	return Object.freeze({
 		commands: commands as ReplicaBoundCommands<TEntries>,
@@ -353,23 +373,6 @@ export function createLazyReplicaCommandRuntime<
 				registration?.dispose();
 			}
 		}
-	});
-}
-
-/** A cancelled caller releases its wait immediately; other callers still share the import. */
-function waitForLoad(
-	load: Promise<void>,
-	signal: AbortSignal | undefined
-): Promise<void> {
-	if (signal === undefined) return load;
-	return new Promise((resolve, reject) => {
-		const abort = () =>
-			reject(new ReplicaCommandRuntimeError('REPLICA_COMMAND_ABORTED'));
-		if (signal.aborted) abort();
-		else signal.addEventListener('abort', abort, { once: true });
-		load
-			.then(resolve, reject)
-			.finally(() => signal.removeEventListener('abort', abort));
 	});
 }
 

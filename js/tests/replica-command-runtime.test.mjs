@@ -1636,6 +1636,64 @@ test('HTTP reload gate rolls back optimism and reports a reload, not an invalid 
 	}
 });
 
+test('a command names the session it is for, and another one refuses it', async () => {
+	const elsewhere = {
+		status: 200,
+		data: null,
+		errors: [{ message: 'the session has changed', extensions: { code: 'SESSION_CHANGED' } }]
+	};
+	for (const lost of [0, 1]) {
+		const harness = commandReplica();
+		const sent = [];
+		const runtime = createReplicaCommandRuntime(harness.replica, {
+			dispatch(request) {
+				sent.push(request.extensions.distributed.cacheScope);
+				if (sent.length <= lost) throw new Error('lost');
+				const { extensions } = envelope(request, { cacheScope: token('cache-scope', 9) });
+				return { ...elsewhere, extensions };
+			},
+			status: async () => assert.fail('unexpected status')
+		}, { change: artifact() }, { status: STATUS });
+		await assert.rejects(
+			runtime.commands.change({ id: 'todo-1', title: 'hers' }, { commandId: COMMAND_A, transportRetries: lost }),
+			// It did not run, unless the send that was lost has.
+			{ code: lost === 0 ? 'REPLICA_COMMAND_SCOPE_INVALIDATED' : 'REPLICA_COMMAND_TRANSPORT_AMBIGUOUS' }
+		);
+		assert.deepEqual(sent, Array(lost + 1).fill(harness.replica.scope.cacheScope));
+		assert.deepEqual(runtime.pendingCommandIds(), lost === 0 ? [] : [COMMAND_A]);
+		runtime.dispose();
+	}
+});
+
+test('for other rights of its user it is sent again as it was issued', async () => {
+	const harness = commandReplica({ scoped: false });
+	const titles = { ...TodoTitles, protocol: { ...TodoTitles.protocol, schemaHash: HASH_B, surface: SURFACE } };
+	const frame = commandFrame(titles, [{ id: 'todo-1', title: 'base' }]);
+	frame.extensions.distributed.user = 'ada';
+	harness.replica.writeResult(titles, {}, frame, 'network');
+	const input = { id: 'todo-1', title: 'as issued' };
+	const sent = [];
+	const runtime = createReplicaCommandRuntime(harness.replica, {
+		dispatch(request) {
+			sent.push([request.variables.input.title, request.extensions.distributed.cacheScope]);
+			input.title = 'changed since';
+			const { distributed } = envelope(request).extensions;
+			return {
+				status: 200,
+				data: null,
+				errors: [{ message: 'the session has changed', extensions: { code: 'SESSION_CHANGED' } }],
+				extensions: { distributed: { ...distributed, user: 'ada', cacheScope: token('cache-scope', 9 - sent.length) } }
+			};
+		}
+	}, { change: artifact() });
+	await assert.rejects(runtime.commands.change(input, { commandId: COMMAND_A }), {
+		code: 'REPLICA_COMMAND_SCOPE_INVALIDATED'
+	});
+	assert.deepEqual(sent.map(([title]) => title), ['as issued', 'as issued']);
+	assert.notEqual(sent[0][1], sent[1][1]);
+	runtime.dispose();
+});
+
 test('activation during credential lookup or renewal prevents the next HTTP send', async () => {
 	for (const renew of [false, true]) {
 		const harness = commandReplica();
@@ -3202,7 +3260,7 @@ test('pre-abort and disposal cancel work without leaking optimistic layers', asy
 	);
 	assert.equal(harness.layer(COMMAND_B), 'optimistic');
 	runtime.dispose();
-	await assert.rejects(inFlight, { code: 'REPLICA_COMMAND_DISPOSED' });
+	await assert.rejects(inFlight, { code: 'REPLICA_COMMAND_DISPOSED', commandId: COMMAND_B });
 	assert.equal(harness.layer(COMMAND_B), undefined);
 });
 

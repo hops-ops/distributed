@@ -418,9 +418,10 @@ function commandMetadata(options = {}) {
 	}).command;
 }
 
-const named = (user) => {
+const named = (user, tenant) => {
 	const envelope = wireFrame({ rows: [{ id: 'todo-1', title: 'first' }] });
 	if (user !== undefined) envelope.extensions.distributed.user = user;
+	if (tenant !== undefined) envelope.extensions.distributed.tenant = tenant;
 	return envelope;
 };
 
@@ -435,6 +436,18 @@ test('servers that do and do not name the user of one scope serve one page', () 
 		assert.equal(replica.authorizationGeneration, 0, 'the replica was emptied');
 		assert.deepEqual(names, [order[0], 'ada', 'ada', 'ada'], 'a name that was given stays');
 	}
+});
+
+test('so it is with those that do and do not name the tenant', () => {
+	const replica = createDistributedReplica();
+	const tenants = [];
+	for (const [user, tenant] of [[], ['ada'], ['ada', 'north'], ['ada'], ['ada', 'north'], []]) {
+		replica.writeResult(Todos, {}, named(user, tenant), 'network');
+		tenants.push(replica.scope.tenant);
+	}
+	assert.deepEqual(tenants, [undefined, undefined, 'north', 'north', 'north', 'north']);
+	assert.deepEqual([replica.authorizationGeneration, replica.scope.user], [0, 'ada']);
+	assert.ok(!('tenant' in replica.dehydrate().scope));
 });
 
 test('a later name excuses no other presets, and a state without one keeps it', () => {
@@ -506,17 +519,19 @@ test('no number that a request had is given again, whatever state the page takes
 });
 
 test('a name is a string or absent', () => {
-	for (const user of ['', 7, null, {}]) {
+	for (const name of ['', 7, null, {}]) for (const names of [{ user: name }, { tenant: name }]) {
+		const [member] = Object.keys(names);
+		const { user, tenant } = { user: 'ada', ...names };
 		assert.throws(
-			() => createDistributedReplica().writeResult(Todos, {}, named(user), 'network'),
-			/extensions\.distributed\.user/
+			() => createDistributedReplica().writeResult(Todos, {}, named(user, tenant), 'network'),
+			new RegExp(`extensions\\.distributed\\.${member}`)
 		);
 		const server = createDistributedReplica();
 		server.writeResult(Todos, {}, named('ada'), 'network');
 		const state = server.dehydrate();
 		const page = createDistributedReplica();
-		assert.equal(page.hydrate(state, { ...server.scope, user }), false);
-		assert.equal(page.hydrate({ ...state, scope: { ...state.scope, user } }, server.scope), false);
+		assert.equal(page.hydrate(state, { ...server.scope, ...names }), false);
+		assert.equal(page.hydrate({ ...state, scope: { ...state.scope, ...names } }, server.scope), false);
 		assert.equal(page.hydrate(state, server.scope), true);
 	}
 });
@@ -525,8 +540,9 @@ test('who the user of a dehydrated state is, its authority says', () => {
 	const server = createDistributedReplica();
 	server.writeResult(Todos, {}, named(undefined), 'network');
 	const page = createDistributedReplica();
-	assert.equal(page.hydrate(server.dehydrate(), { ...server.scope, user: 'ada' }), true);
-	assert.equal(page.scope.user, 'ada');
+	const names = { user: 'ada', tenant: 'north' };
+	assert.equal(page.hydrate(server.dehydrate(), { ...server.scope, ...names }), true);
+	assert.deepEqual(page.scope, { ...server.scope, ...names });
 });
 
 test('authorized replacement snapshots render without a causal index vector', () => {
@@ -3389,6 +3405,38 @@ test('issuing-user freshness keeps pending effects separate from confirmed floor
 	assert(context.minimum.some(floor => floor.kind === 'index' && floor.position === '2'));
 	assert.equal(replica.read(artifact, {}).data.todos[0].title, 'committed');
 	runtime.dispose();
+	watch.destroy();
+});
+
+test('whatever is pending or retained, a request stays within the bound of a gateway', async () => {
+	const artifact = commandSchema(Todos);
+	const scoped = { schemaHash: COMMAND_SCHEMA_HASH, position: '1', rows: [] };
+	const requests = [];
+	const replica = createDistributedReplica({ transport: { async fetch(request) { requests.push(request); return wireFrame(scoped); } } });
+	write(replica, scoped, 'network', artifact);
+	const watch = replica.watch(artifact, {});
+	const context = async () => {
+		await watch.refresh();
+		return requests.at(-1).extensions.gatewayFreshness;
+	};
+	const { run, runtime } = commandRuntime(replica, commandArtifact({ model: Todo }));
+	const calls = Array.from({ length: 300 }, (_, n) => run({ id: `n${n}`, title: 'pending' }, { commandId: commandId(n + 1) }));
+	for (const call of calls) call.catch(() => undefined);
+	assert.deepEqual((await context()).pending, [{ complete: false, models: ['TodoView'], relationships: [] }]);
+	runtime.dispose();
+	await Promise.allSettled(calls);
+	assert.deepEqual((await context()).pending, []);
+	const atomic = commandRuntime(replica, commandArtifact({ model: Todo, atomic: true }), (request) =>
+		atomicResponse(request, COMMAND_SCOPE, { model: Todo, scopeToken: `record:${request.variables.input.id}`, revision: '2' }));
+	for (let n = 1; n <= 300; n += 1) {
+		await atomic.run({ id: `s${n}`, title: 'committed' }, { commandId: commandId(1_000 + n) });
+		if (n < 250 || (n > 256 && n < 300)) continue;
+		const { pending, minimum } = await context();
+		// The index has one too. Instead of more it is to use primary, whatever that covers.
+		if (n < 255) assert.deepEqual([pending.length, minimum.length], [0, n + 1]);
+		else assert.deepEqual([pending, minimum], [[{ complete: false, models: [], relationships: [] }], []]);
+	}
+	atomic.runtime.dispose();
 	watch.destroy();
 });
 

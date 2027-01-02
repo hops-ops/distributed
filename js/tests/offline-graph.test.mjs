@@ -155,6 +155,26 @@ test('the confirmed state never learns of the copy', () => {
 	assert.deepEqual(seen, ['a3', undefined, 'a3', undefined, 'a3']);
 });
 
+test('a list that the copy has is kept up to date with the predictions over it', () => {
+	const engine = createCacheEngine();
+	engine.setDerivedIndexReconciler((known, layers) => {
+		const index = known.index(LIST);
+		if (index === undefined || layers.length === 0) return [];
+		const { records, metadata } = index;
+		return [
+			{ kind: 'write', write: { key: LIST, records: [...records, 'c'], complete: true, metadata } }
+		];
+	});
+	engine.createOptimisticLayer('create', (writer) =>
+		writer.writeRecord({ key: 'c', fields: { title: 'predicted' } })
+	);
+	assert.equal(shown(engine).list(), undefined);
+	engine.setUnderlay(copyUnder(copy));
+	assert.deepEqual(shown(engine).list(), ['a,b,c', 'offline-copy']);
+	engine.setUnderlay(undefined);
+	assert.equal(shown(engine).list(), undefined);
+});
+
 test('a prediction is computed from the server\'s word and other predictions', () => {
 	const engine = createCacheEngine();
 	const known = (key) => engine.readPredicted((reader) => reader.record(key)?.fields);

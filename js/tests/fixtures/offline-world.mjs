@@ -69,6 +69,26 @@ const list = (field, table, selection, args) => ({
 	selection
 });
 
+const literal = (value) => ({ kind: 'literal', value });
+const column = (field) => ({ field, scalar: 'String', codec: 'string', nullable: false });
+const kept = ({ arguments: where = {}, ...rules } = {}) => {
+	const selection = normalized('Todo', [scalar('id'), scalar('title'), scalar('done')]);
+	const order_by = literal([{ id: 'asc' }]);
+	return {
+		...list('todos', 'todos', selection, { order_by, ...where }),
+		coverage: { kind: 'complete' },
+		order: { input: order_by, fields: [column('id')], tieBreakers: [column('id')] },
+		pagination: {
+			kind: 'complete',
+			insert: 'local',
+			delete: 'local',
+			reorder: 'local',
+			stableUpdate: 'local'
+		},
+		...rules
+	};
+};
+
 const ROOTS = {
 	/** Shares its list with `states`, `notes` and `private`. */
 	all: () => list('todos', 'todos', normalized('Todo', [scalar('id'), scalar('title')])),
@@ -79,6 +99,18 @@ const ROOTS = {
 		list('todos', 'todos', normalized('Todo', [scalar('id'), scalar('title'), scalar('done')]), {
 			where: { kind: 'literal', value: { done: 'no' } },
 			...(number && { limit: { kind: 'literal', value: number } })
+		}),
+	/** Two lists that the client keeps up to date itself: what a command predicts shows. */
+	tasks: () => kept(),
+	undone: () =>
+		kept({
+			arguments: { where: literal({ done: { _eq: 'no' } }) },
+			filter: {
+				input: literal({ done: { _eq: 'no' } }),
+				fields: [{ ...column('done'), operators: ['_eq'] }],
+				relationships: [],
+				rowPolicy: { kind: 'unrestricted' }
+			}
 		}),
 	/** A nested list and a nested row that may be absent. */
 	notes: () =>
@@ -147,6 +179,11 @@ const split = (query) => {
 	return [name, Number(number)];
 };
 
+/** A session is that of a user, or of one in a tenant: `ada` or `ada@north`. */
+export const userOf = (session) => session?.split('@')[0] ?? null;
+/** The same of what says so in two parts: a scope, the owner of a copy, or a command. */
+export const sessionOf = ({ user, tenant }) => user && [user, tenant?.replace('tenant:', '')].filter(Boolean).join('@');
+
 const artifacts = new Map();
 export function artifact(query, schema) {
 	const [name, number] = split(query);
@@ -170,10 +207,12 @@ export function artifact(query, schema) {
 	return artifacts.get(key);
 }
 
-/** The service: the rows of every user, and what each query answers. */
+/** The service: the rows of every session, and what each query answers. */
 export class Service {
 	schema = 'schema-1';
 	role = 'member';
+	/** Rows come in the order of their ids, and not as they were created. */
+	sorted = false;
 	/** Whether the server that answers is one that names the user. */
 	names = () => true;
 	#users = new Map();
@@ -214,13 +253,14 @@ export class Service {
 		rows[table].set(id, { ...row, live: false, revision: row.revision + 1 });
 	}
 
-	scope(user) {
+	scope(session) {
+		const [user, tenant] = session?.split('@') ?? [session];
 		return {
 			protocolVersion: DISTRIBUTED_PROTOCOL_VERSION,
 			schemaHash: this.schema,
 			authorizationGeneration: `rights:${this.role}`,
-			cacheScope: `cache:${user}:${this.role}:${this.schema}`,
-			...(this.names() ? { user } : {})
+			cacheScope: `cache:${session}:${this.role}:${this.schema}`,
+			...(this.names() ? { user, ...(tenant && { tenant: `tenant:${tenant}` }) } : {})
 		};
 	}
 
@@ -237,7 +277,9 @@ export class Service {
 		const rows = this.rows(user);
 		const records = [];
 		const live = (table, matches = () => true) =>
-			[...rows[table].values()].filter((row) => row.live && matches(row));
+			[...rows[table].values()]
+				.filter((row) => row.live && matches(row))
+				.sort(this.sorted ? (one, other) => (one.id < other.id ? -1 : 1) : () => 0);
 		const expose = (table, model, row, path, fields) => {
 			records.push({
 				path,
@@ -274,6 +316,8 @@ export class Service {
 			all: () => ({ todos: todos(all, ['id', 'title']) }),
 			states: () => ({ todos: todos(all, ['id', 'title', 'done']) }),
 			open: () => ({ todos: todos((row) => row.done === 'no', ['id', 'title', 'done']) }),
+			tasks: () => data.states(),
+			undone: () => data.open(),
 			notes: () => ({
 				todos: todos(all, ['id', 'title'], (todo, path) => ({
 					notes: nested('notes', 'Note', todo, [...path, 'notes']),
@@ -303,7 +347,7 @@ export class Service {
 	answer(user, query) {
 		const { data, records } = this.resolve(user, query);
 		const position = String(this.rows(user).version);
-		const projection = `projector:${/^(open|count|external)/.test(query) ? query : 'lists'}`;
+		const projection = `projector:${/^(open|count|external|tasks|undone)/.test(query) ? query : 'lists'}`;
 		return {
 			data,
 			extensions: {
@@ -335,7 +379,7 @@ export class World {
 	profile = new FakeProfile();
 	service = new Service();
 	online = true;
-	/** The user of the browser's session cookie, shared by every tab. */
+	/** The session of the browser's cookie, shared by every tab. */
 	session = 'ada';
 	pages = new Set();
 	/** What became of every request of every page, in the order the pages heard it. */
@@ -421,7 +465,7 @@ export class Page {
 		const { profile, service } = world;
 		this.tab = profile.tab(options.missing);
 		this.schema = service.schema;
-		this.user = 'user' in options ? options.user : world.session;
+		this.user = 'user' in options ? options.user : userOf(world.session);
 		this.models = options.models ?? OPTED_IN;
 		const { tab } = this;
 		this.replica = createDistributedReplica({

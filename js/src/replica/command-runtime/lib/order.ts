@@ -1,0 +1,158 @@
+import { sameSession } from '../../distributed-replica/hydration.js';
+import { ReplicaCommandRuntimeError } from '../errors.js';
+import type { ReplicaCommandQueue, ReplicaCommandSession } from '../types.js';
+import { waitForCommandOperation } from './util.js';
+
+/** A command of this page, from its call until nothing more is to come of it. */
+export class PageCommand {
+	/** Those it changes, by a key each. Until it is prepared it may be any. */
+	rows: readonly string[] | undefined;
+	/** How many attempts may have reached the server, which has not said that they did not run. */
+	sent = 0;
+	/** The offline store that prepares it, unless it goes as without one. */
+	queue: ReplicaCommandQueue | undefined;
+	/** It is on the disk, or on its way there, and stays if its store ends. */
+	kept = false;
+	/** Its place there, once it has one. */
+	order: number | undefined;
+	/** Of the authority that it was prepared under last. */
+	generation: number | undefined;
+
+	constructor(
+		readonly commandId: string,
+		/** In which it was issued: it is prepared for no other. */
+		public session: ReplicaCommandSession,
+		/** With all that was generated for it: a copy, once it was prepared. */
+		public input: unknown
+	) {}
+}
+
+const orders = new WeakMap<object, PageOrder>();
+
+/** Of the commands of a page, whichever of its runtimes and stores they come from. */
+export function pageOrder(replica: object): PageOrder {
+	let order = orders.get(replica);
+	if (order === undefined) orders.set(replica, (order = new PageOrder()));
+	return order;
+}
+
+/**
+ * The commands of a page of which something is still to come, in the order of issue: the
+ * one place that decides what a command waits for. Each attempt to send one waits for all
+ * that came before it and change a row that it changes too. A store that is opened,
+ * replaced, slow or gone decides where a command is written, and nothing of this.
+ */
+export class PageOrder {
+	#commands: PageCommand[] = [];
+	/** Until one has left, or there is another store. */
+	change!: Promise<void>;
+	#resolve = (): void => undefined;
+
+	constructor() {
+		this.changed();
+	}
+
+	changed(): void {
+		this.#resolve();
+		this.change = new Promise((resolve) => {
+			this.#resolve = resolve;
+		});
+	}
+
+	/** One that is issued now comes last. */
+	enter(command: PageCommand): PageCommand {
+		this.#commands.push(command);
+		return command;
+	}
+
+	/**
+	 * That of one on the disk, which the page may have left there. What the page has there is
+	 * in the order of issue. So one that it did not know comes before whatever it has issued
+	 * since the one before that on the disk.
+	 */
+	find({
+		commandId,
+		order,
+		input,
+		user,
+		tenant
+	}: ReplicaCommandSession &
+		Readonly<{ commandId: string; order: number; input?: unknown }>): PageCommand {
+		const known = this.#commands.find((one) => one.commandId === commandId && one.order === order);
+		if (known !== undefined) return known;
+		const found = new PageCommand(commandId, { user, tenant }, input);
+		found.kept = true;
+		found.order = order;
+		const before = this.#commands.reduce((last, one, index) => (one.order! < order ? index : last), -1);
+		this.#commands.splice(before + 1, 0, found);
+		return found;
+	}
+
+	/** Nothing more is to come of these. */
+	leave(which: (command: PageCommand) => boolean): void {
+		this.#commands = this.#commands.filter((command) => !which(command));
+		this.changed();
+	}
+
+	filter(which: (command: PageCommand) => boolean): PageCommand[] {
+		return this.#commands.filter(which);
+	}
+
+	/** The first that it has to wait for. One that has left waits for nothing. */
+	ahead(command: PageCommand): PageCommand | undefined {
+		const at = this.#commands.indexOf(command);
+		return this.#commands.find(
+			({ session, rows }, index) =>
+				index < at &&
+				(session.user === undefined || sameSession(session, command.session)) &&
+				(rows === undefined || rows.some((row) => command.rows!.includes(row)))
+		);
+	}
+
+	/** Whether the disk has a later one, or is given it now: it would come after that there. */
+	overtaken(command: PageCommand): boolean {
+		const at = this.#commands.indexOf(command);
+		return this.#commands.some(({ kept }, index) => index > at && kept);
+	}
+
+	/** Until nothing is ahead of it. One that is on the disk runs only if a store `sends` it. */
+	async turn(
+		command: PageCommand,
+		signal: AbortSignal | undefined,
+		sends: () => boolean
+	): Promise<void> {
+		for (let ahead; (ahead = this.ahead(command)) !== undefined; ) {
+			if (ahead.kept && !sends()) {
+				throw new ReplicaCommandRuntimeError('REPLICA_COMMAND_ABORTED', {
+					commandId: command.commandId
+				});
+			}
+			await waitForCommandOperation(this.change, signal);
+		}
+	}
+}
+
+/** What the server has said of it, or that nobody knows. Every other one says that it did not run. */
+const MAY_HAVE_RUN = new Set<unknown>([
+	'REPLICA_COMMAND_DISPOSED',
+	'REPLICA_COMMAND_OUTCOME_PENDING',
+	'REPLICA_COMMAND_PROJECTION_FAILED',
+	'REPLICA_COMMAND_PROTOCOL_INVALID',
+	'REPLICA_COMMAND_REJECTED',
+	'REPLICA_COMMAND_TRANSPORT_AMBIGUOUS'
+]);
+
+/**
+ * What its caller is told of a command that has failed: the one place that decides whether
+ * it may hear that it did not run. That is so only if no attempt was sent, or the server
+ * has said of each that it did not.
+ */
+export function commandFailure({ commandId, sent }: PageCommand, error: unknown): unknown {
+	const { code, recovery } = (error ?? {}) as Partial<ReplicaCommandRuntimeError>;
+	if (sent === 0 || MAY_HAVE_RUN.has(code)) return error;
+	return new ReplicaCommandRuntimeError('REPLICA_COMMAND_TRANSPORT_AMBIGUOUS', {
+		commandId,
+		cause: error,
+		recovery
+	});
+}

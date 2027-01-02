@@ -83,5 +83,13 @@ test('only an application that opts in pays for offline use', async () => {
 	// Minified, beside the SvelteKit entry it shares the cache with. 14,000 until each
 	// query had a schedule of its own, which bounds what a page asks for, 14,400 until
 	// that outlived the view of the query, and 14,800 until it outlived the store.
-	assert.ok(opted - without < 15_600, `offline use adds ${opted - without} bytes`);
+	// 15,600 until the store kept commands, which measured 27,266, and 29,612 once they
+	// had their place on the disk, and nothing was sent for a store that has ended. 31,319
+	// with the order across stores, a bound on the disk's answers and one on the commands,
+	// and 31,816 once the same user in another organization was another session. 33,512
+	// since a command stays in the session it was issued in whatever it waits for, in the
+	// order of issue, and a page knows which rows it has left on the disk. 33,118 since the
+	// command runtime, and not the store, keeps that order, and 33,224 since a command is in
+	// the queue of one store at a time.
+	assert.ok(opted - without < 33_550, `offline use adds ${opted - without} bytes`);
 });

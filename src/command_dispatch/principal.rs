@@ -173,6 +173,12 @@ impl VerifiedPrincipal {
         &self.subject
     }
 
+    /// The verified claims that tell its tenant, by path.
+    #[cfg(feature = "graphql")]
+    pub(crate) fn tenant_partitions(&self) -> &[(String, Value)] {
+        &self.tenant_partitions
+    }
+
     /// Credential expiry used to bound admitted delivery work. Trusted local
     /// principals without an expiring credential return None.
     pub fn expires_at(&self) -> Option<u64> {

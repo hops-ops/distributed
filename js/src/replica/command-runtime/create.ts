@@ -53,21 +53,28 @@ import {
 	requireCommandRejectionEnvelope
 } from './lib/transport.js';
 import { defineBoundCommand, freezeCommandTree } from './lib/binding.js';
-import { sendCommand } from './lib/sent.js';
+import { pageOrder, type PageCommand } from './lib/order.js';
+import { commandCaller, sendCommand, type SendCommands } from './lib/sent.js';
+import { assertCommandSession } from './lib/session.js';
 import { requireStatusEnvelope, validateStatusProgression } from './lib/status.js';
 import { ReplicaCommandRuntimeError } from './errors.js';
 import {
 	replicaCommandAuthority,
+	replicaCommandCaller,
 	replicaCommandFreshness,
 	replicaCommandIndexMaintenance,
+	replicaCommandIssued,
 	replicaCommandProjectionDelta,
+	replicaCommandQueue,
 	replicaCommandReadRecord,
 	replicaResultObservation,
 	replicaCommandAwaitsFetch,
-	replicaCommandLayerHeld
+	replicaCommandLayerHeld,
+	replicaCommandSession
 } from './symbols.js';
 import type {
 	CapturedAuthority,
+	IssuedCommandOptions,
 	CommandEntry,
 	CommandStatusTracker,
 	PendingProjection,
@@ -79,6 +86,7 @@ import type {
 	ReplicaCommandReceipt,
 	ReplicaCommandRecoveryReceipt,
 	ReplicaCommandRuntime,
+	ReplicaCommandRuntimeErrorCode,
 	ReplicaCommandRuntimeOptions,
 	ReplicaCommandStatus,
 	ReplicaCommandTransport,
@@ -502,8 +510,6 @@ export function createReplicaCommandRuntime<
 	 *   touched. Deleted by `sweep` once the replica no longer holds the layer.
 	 *   A revalidation reads its plan when it starts, so a sweep never drops
 	 *   the plan of a revalidation already under way.
-	 * - `dispatchTails`: the last dispatch per record key. Deleted when that
-	 *   dispatch settles.
 	 */
 	const pending = new Map<string, PendingProjection>();
 	const appliedProjections = new Map<
@@ -513,9 +519,8 @@ export function createReplicaCommandRuntime<
 			revalidation: ReplicaCommandRevalidationPlan | undefined;
 		}>
 	>();
-	const dispatchTails = new Map<string, Promise<void>>();
-	// The value records whether this layer has reached the wire.
-	const unmanagedLayers = new Map<string, boolean>();
+	const order = pageOrder(replica);
+	const unmanagedLayers = new Map<string, PageCommand>();
 	const runtimeAbort = new AbortController();
 	let disposed = false;
 
@@ -549,39 +554,6 @@ export function createReplicaCommandRuntime<
 		sweptGeneration = signal;
 		signal.addEventListener('abort', () => queueMicrotask(sweep), {
 			once: true
-		});
-	};
-
-	const reserveDispatch = (
-		prepared: ReplicaPreparedCommand<unknown, unknown>
-	): Readonly<{ wait: Promise<void>; release(): void }> => {
-		const keys = preparedDispatchKeys(prepared);
-		if (keys.length === 0) {
-			return Object.freeze({
-				wait: Promise.resolve(),
-				release(): void {}
-			});
-		}
-		const predecessors = keys.flatMap((key) => {
-			const predecessor = dispatchTails.get(key);
-			return predecessor === undefined ? [] : [predecessor];
-		});
-		let resolve!: () => void;
-		const tail = new Promise<void>((settled) => {
-			resolve = settled;
-		});
-		for (const key of keys) dispatchTails.set(key, tail);
-		let released = false;
-		return Object.freeze({
-			wait: Promise.all(predecessors).then(() => undefined),
-			release(): void {
-				if (released) return;
-				released = true;
-				for (const key of keys) {
-					if (dispatchTails.get(key) === tail) dispatchTails.delete(key);
-				}
-				resolve();
-			}
 		});
 	};
 
@@ -776,10 +748,14 @@ export function createReplicaCommandRuntime<
 		}
 	};
 
-	const currentAuthority = (): CapturedAuthority => {
+	const assertAlive = (): void => {
 		if (disposed) {
 			throw new ReplicaCommandRuntimeError('REPLICA_COMMAND_DISPOSED');
 		}
+	};
+
+	const currentAuthority = (): CapturedAuthority => {
+		assertAlive();
 		const snapshot = authoritySnapshot();
 		const scope = snapshot.scope;
 		if (
@@ -1274,25 +1250,15 @@ export function createReplicaCommandRuntime<
 		};
 	};
 
-	const invoke = async <TInput, TOutput>(
-		artifact: ReplicaCommandArtifact<TInput, TOutput>,
-		input: TInput,
-		callOptions: ReplicaCommandCallOptions<TOutput>
-	): Promise<ReplicaCommandReceipt<TOutput>> => {
-		try {
-			return await dispatchCommand(artifact, input, callOptions);
-		} finally {
-			sweep();
-		}
-	};
-
 	const dispatchCommand = async <TInput, TOutput>(
 		artifact: ReplicaCommandArtifact<TInput, TOutput>,
 		input: TInput,
-		callOptions: ReplicaCommandCallOptions<TOutput>
+		callOptions: IssuedCommandOptions
 	): Promise<ReplicaCommandReceipt<TOutput>> => {
+		const command = callOptions[replicaCommandIssued];
 		assertDispatchOpen();
 		const authority = currentAuthority();
+		assertCommandSession(command, authority);
 		sweepWhenGenerationCloses(authority.signal);
 		const prepared = prepareReplicaCommandWithTrustedPresets(
 			artifact,
@@ -1308,7 +1274,12 @@ export function createReplicaCommandRuntime<
 			callOptions.signal,
 			runtimeAbort.signal
 		]);
-		const request = commandTransportRequest(prepared, requestSignals.signal, contractId);
+		const request = commandTransportRequest(
+			prepared,
+			requestSignals.signal,
+			authority.scope.cacheScope,
+			contractId
+		);
 		if (request.signal?.aborted) {
 			requestSignals.dispose();
 			throw new ReplicaCommandRuntimeError(
@@ -1320,6 +1291,11 @@ export function createReplicaCommandRuntime<
 		}
 		try {
 			assertDispatchOpen();
+			if (replica[replicaCommandLayerHeld]?.(prepared.commandId)) {
+				throw new ReplicaCommandRuntimeError('REPLICA_COMMAND_ID_IN_USE', {
+					commandId: prepared.commandId
+				});
+			}
 			const pureHost = {
 				readRecord: replica[replicaCommandReadRecord]?.bind(replica),
 				pureFunctions: options.pureFunctions
@@ -1339,7 +1315,7 @@ export function createReplicaCommandRuntime<
 			requestSignals.dispose();
 			throw error;
 		}
-		unmanagedLayers.set(prepared.commandId, false);
+		unmanagedLayers.set(prepared.commandId, command);
 
 		const statusTracker: CommandStatusTracker = {
 			state: undefined,
@@ -1366,91 +1342,105 @@ export function createReplicaCommandRuntime<
 			}
 			return undefined;
 		};
-		const dispatchReservation = reserveDispatch(prepared);
+		const failed = (
+			code: ReplicaCommandRuntimeErrorCode,
+			more?: ConstructorParameters<typeof ReplicaCommandRuntimeError>[1]
+		): ReplicaCommandRuntimeError =>
+			new ReplicaCommandRuntimeError(code, { ...more, commandId: prepared.commandId });
+		command.input = prepared.input;
+		command.rows = preparedDispatchKeys(prepared);
+		const before = command.sent;
 		let result: ReplicaCommandTransportResult;
 		let attempts = 0;
 		try {
-			await dispatchReservation.wait;
-			result = await dispatchPrepared(
-				transport,
-				request,
-				transportRetries,
+			const keeps = command.queue?.keep(prepared, {
+				scope: authority.scope,
+				dispatch: (sent, onWire) => transport.dispatch(sent, onWire),
+				...(statusArtifact === undefined
+					? {}
+					: { status: async () => (await fetchStatus(prepared.commandId, authority)).result }),
 				assertDispatchOpen,
-				(count) => {
-					attempts = count;
-					if (unmanagedLayers.has(prepared.commandId)) {
-						unmanagedLayers.set(prepared.commandId, count > 0);
-					}
+				updateRequired: () => options.lifecycle?.updateRequired?.()
+			});
+			// One that is not to be kept does not wait for the disk.
+			const kept = keeps && (await waitForCommandOperation(keeps, request.signal));
+			const overtakes = (): boolean => kept === undefined && order.ahead(command) !== undefined;
+			const overtaken = failed('REPLICA_COMMAND_ABORTED');
+			const send = async (): Promise<ReplicaCommandTransportResult> => {
+				if (kept === undefined) {
+					await order.turn(command, request.signal, () => replica[replicaCommandQueue] !== undefined);
 				}
-			);
+				const earlier = attempts;
+				return dispatchPrepared(
+					kept === undefined ? transport : { dispatch: kept },
+					request,
+					transportRetries - attempts,
+					() => {
+						assertDispatchOpen();
+						if (overtakes()) throw overtaken;
+					},
+					(count) => {
+						attempts = earlier + count;
+						command.sent = before + attempts;
+					}
+				).catch((error: unknown) => {
+					if (error !== overtaken) throw error;
+					// The disk was read while it waited for a credential, and has one that comes first.
+					return send();
+				});
+			};
+			result = await send();
 		} catch (error) {
-			if (disposed) {
-				rejectUnmanagedLayer(prepared.commandId);
-				throw new ReplicaCommandRuntimeError(
-					'REPLICA_COMMAND_DISPOSED',
-					{ commandId: prepared.commandId, cause: error }
-				);
-			}
-			if (attempts === 0) {
-				rejectUnmanagedLayer(prepared.commandId);
-				if (error instanceof ReplicaCommandRuntimeError) throw error;
-				throw new ReplicaCommandRuntimeError(
-					stillCurrent(authority)
-						? 'REPLICA_COMMAND_ABORTED'
-						: 'REPLICA_COMMAND_SCOPE_INVALIDATED',
-					{ commandId: prepared.commandId, cause: error }
-				);
-			}
-			if (!stillCurrent(authority)) {
-				rejectUnmanagedLayer(prepared.commandId);
-				throw new ReplicaCommandRuntimeError(
-					'REPLICA_COMMAND_SCOPE_INVALIDATED',
-					{ commandId: prepared.commandId, cause: error }
-				);
-			}
-			throw new ReplicaCommandRuntimeError(
-				request.signal?.aborted
-					? 'REPLICA_COMMAND_ABORTED'
-					: 'REPLICA_COMMAND_TRANSPORT_AMBIGUOUS',
-				{
-					commandId: prepared.commandId,
+			const current = !disposed && stillCurrent(authority);
+			if (current && attempts > 0) {
+				throw failed('REPLICA_COMMAND_TRANSPORT_AMBIGUOUS', {
 					cause: error,
 					recovery: recoveryForRetainedLayer(true)
-				}
-			);
+				});
+			}
+			rejectUnmanagedLayer(prepared.commandId);
+			if (disposed) throw failed('REPLICA_COMMAND_DISPOSED', { cause: error });
+			if (attempts === 0 && error instanceof ReplicaCommandRuntimeError) throw error;
+			throw failed(current ? 'REPLICA_COMMAND_ABORTED' : 'REPLICA_COMMAND_SCOPE_INVALIDATED', {
+				cause: error
+			});
 		} finally {
-			dispatchReservation.release();
 			requestSignals.dispose();
 		}
 
 		if (!stillCurrent(authority)) {
 			rejectUnmanagedLayer(prepared.commandId);
-			throw new ReplicaCommandRuntimeError(
-				'REPLICA_COMMAND_SCOPE_INVALIDATED',
-				{ commandId: prepared.commandId }
-			);
+			throw failed('REPLICA_COMMAND_SCOPE_INVALIDATED');
 		}
 
 		// The HTTP lifecycle gate rejects before dispatch and before a receipt
 		// exists. Classify only its exact failure shape, never a success/receipt.
+		// So does the engine, if the command has arrived in another session.
 		const code = result.errors?.length === 1 ? result.errors[0].extensions?.code : undefined;
 		const stale = result.status === 409 && code === 'CLIENT_UPDATE_REQUIRED';
-		if (result.data == null && result.extensions === undefined &&
-			(stale || (result.status === 503 && code === 'APPLICATION_RELOADING'))) {
-			if (attempts <= 1) rejectUnmanagedLayer(prepared.commandId);
+		const elsewhere = code === 'SESSION_CHANGED';
+		if (result.data == null && (elsewhere || (result.extensions === undefined &&
+			(stale || (result.status === 503 && code === 'APPLICATION_RELOADING'))))) {
+			// This attempt did not run. One before it may have.
+			command.sent -= 1;
+			if (command.sent === 0) rejectUnmanagedLayer(prepared.commandId);
 			if (stale) options.lifecycle?.updateRequired?.();
-			if (attempts > 1) {
-				// A refusal on retry leaves the original send uncertain.
-				throw new ReplicaCommandRuntimeError('REPLICA_COMMAND_TRANSPORT_AMBIGUOUS', {
-					commandId: prepared.commandId, recovery: recoveryForRetainedLayer(true)
-				});
+			// It says which one that is, as every answer does.
+			const session = elsewhere
+				? parseGraphqlResponseExtensions(result.extensions)?.distributed
+				: undefined;
+			const foreign = session !== undefined && replica[replicaCommandSession]?.(session) === false;
+			if (command.sent > 0) {
+				throw failed('REPLICA_COMMAND_TRANSPORT_AMBIGUOUS', { recovery: recoveryForRetainedLayer(true) });
 			}
+			// It did not run, so there is nothing to ask for either.
+			if (foreign) throw failed('REPLICA_COMMAND_PROTOCOL_INVALID');
 			revalidateInBackground(prepared, authority);
-			throw new ReplicaCommandRuntimeError('REPLICA_COMMAND_RELOADING', {
-				commandId: prepared.commandId
-			});
+			throw failed(elsewhere ? 'REPLICA_COMMAND_SCOPE_INVALIDATED' : 'REPLICA_COMMAND_RELOADING');
 		}
 
+		// It has its answer. The next one on its rows does not wait for `onSucceeded` too.
+		order.leave((one) => one === command);
 		const rejection = graphqlCommandRejection(result);
 		if (rejection !== undefined) {
 			try {
@@ -1465,20 +1455,13 @@ export function createReplicaCommandRuntime<
 				);
 			} catch (error) {
 				revalidateInBackground(prepared, authority);
-				throw new ReplicaCommandRuntimeError(
-					'REPLICA_COMMAND_PROTOCOL_INVALID',
-					{
-						commandId: prepared.commandId,
-						cause: error,
-						recovery: recoveryForRetainedLayer()
-					}
-				);
+				throw failed('REPLICA_COMMAND_PROTOCOL_INVALID', {
+					cause: error,
+					recovery: recoveryForRetainedLayer()
+				});
 			}
 			rejectUnmanagedLayer(prepared.commandId);
-			throw new ReplicaCommandRuntimeError('REPLICA_COMMAND_REJECTED', {
-				commandId: prepared.commandId,
-				cause: new Error(rejection.message)
-			});
+			throw failed('REPLICA_COMMAND_REJECTED', { cause: new Error(rejection.message) });
 		}
 
 		let distributed: DistributedProtocolEnvelope;
@@ -1490,59 +1473,39 @@ export function createReplicaCommandRuntime<
 			);
 		} catch (error) {
 			revalidateInBackground(prepared, authority);
-			throw new ReplicaCommandRuntimeError(
-				'REPLICA_COMMAND_PROTOCOL_INVALID',
-				{
-					commandId: prepared.commandId,
-					cause: error,
-					recovery: recoveryForRetainedLayer()
-				}
-			);
+			throw failed('REPLICA_COMMAND_PROTOCOL_INVALID', {
+				cause: error,
+				recovery: recoveryForRetainedLayer()
+			});
 		}
 
 		const metadata = distributed.command!;
 		if (metadata.state === 'rejected') {
 			rejectUnmanagedLayer(prepared.commandId);
-			throw new ReplicaCommandRuntimeError('REPLICA_COMMAND_REJECTED', {
-				commandId: prepared.commandId,
-				state: metadata.state
-			});
+			throw failed('REPLICA_COMMAND_REJECTED', { state: metadata.state });
 		}
 		if (metadata.state === 'expired') {
 			rejectUnmanagedLayer(prepared.commandId);
 			revalidateInBackground(prepared, authority);
-			throw new ReplicaCommandRuntimeError(
-				'REPLICA_COMMAND_PROJECTION_FAILED',
-				{ commandId: prepared.commandId, state: metadata.state }
-			);
+			throw failed('REPLICA_COMMAND_PROJECTION_FAILED', { state: metadata.state });
 		}
 		if (metadata.state === 'unknown' || metadata.state === 'in_progress') {
 			statusTracker.state = metadata.state;
 			statusTracker.metadata = metadata;
-			throw new ReplicaCommandRuntimeError(
-				'REPLICA_COMMAND_OUTCOME_PENDING',
-				{
-					commandId: prepared.commandId,
-					state: metadata.state,
-					recovery: recoveryForRetainedLayer(true)
-				}
-			);
+			throw failed('REPLICA_COMMAND_OUTCOME_PENDING', {
+				state: metadata.state,
+				recovery: recoveryForRetainedLayer(true)
+			});
 		}
 		if (metadata.state === 'projection_failed') {
 			rejectUnmanagedLayer(prepared.commandId);
 			revalidateInBackground(prepared, authority);
-			throw new ReplicaCommandRuntimeError(
-				'REPLICA_COMMAND_PROJECTION_FAILED',
-				{ commandId: prepared.commandId, state: metadata.state }
-			);
+			throw failed('REPLICA_COMMAND_PROJECTION_FAILED', { state: metadata.state });
 		}
 		if ((result.errors?.length ?? 0) > 0) {
 			rejectUnmanagedLayer(prepared.commandId);
 			revalidateInBackground(prepared, authority);
-			throw new ReplicaCommandRuntimeError(
-				'REPLICA_COMMAND_PROTOCOL_INVALID',
-				{ commandId: prepared.commandId }
-			);
+			throw failed('REPLICA_COMMAND_PROTOCOL_INVALID');
 		}
 
 		let output: TOutput;
@@ -1555,14 +1518,10 @@ export function createReplicaCommandRuntime<
 		} catch (error) {
 			rejectUnmanagedLayer(prepared.commandId);
 			revalidateInBackground(prepared, authority);
-			throw new ReplicaCommandRuntimeError(
-				'REPLICA_COMMAND_PROTOCOL_INVALID',
-				{
-					commandId: prepared.commandId,
-					cause: error,
-					...(statusArtifact === undefined ? {} : { recovery })
-				}
-			);
+			throw failed('REPLICA_COMMAND_PROTOCOL_INVALID', {
+				cause: error,
+				recovery: statusArtifact && recovery
+			});
 		}
 		/*
 		 * Ship contract: Atomic seals from the atomic GraphQL row +
@@ -1582,14 +1541,10 @@ export function createReplicaCommandRuntime<
 			} catch (error) {
 				rejectUnmanagedLayer(prepared.commandId);
 				revalidateInBackground(prepared, authority);
-				throw new ReplicaCommandRuntimeError(
-					'REPLICA_COMMAND_PROTOCOL_INVALID',
-					{
-						commandId: prepared.commandId,
-						cause: error,
-						...(statusArtifact === undefined ? {} : { recovery })
-					}
-				);
+				throw failed('REPLICA_COMMAND_PROTOCOL_INVALID', {
+					cause: error,
+					recovery: statusArtifact && recovery
+				});
 			}
 		}
 		let projected:
@@ -1599,14 +1554,10 @@ export function createReplicaCommandRuntime<
 			if (metadata.state !== 'atomic') {
 				statusTracker.state = metadata.state;
 				statusTracker.metadata = metadata;
-				throw new ReplicaCommandRuntimeError(
-					'REPLICA_COMMAND_OUTCOME_PENDING',
-					{
-						commandId: prepared.commandId,
-						state: metadata.state,
-						recovery: recoveryForRetainedLayer(true)
-					}
-				);
+				throw failed('REPLICA_COMMAND_OUTCOME_PENDING', {
+					state: metadata.state,
+					recovery: recoveryForRetainedLayer(true)
+				});
 			}
 			try {
 				confirmDirectProjection(replica, prepared, output, metadata);
@@ -1614,14 +1565,10 @@ export function createReplicaCommandRuntime<
 			} catch (error) {
 				rejectUnmanagedLayer(prepared.commandId);
 				revalidateInBackground(prepared, authority);
-				throw new ReplicaCommandRuntimeError(
-					'REPLICA_COMMAND_PROTOCOL_INVALID',
-					{
-						commandId: prepared.commandId,
-						cause: error,
-						...(statusArtifact === undefined ? {} : { recovery })
-					}
-				);
+				throw failed('REPLICA_COMMAND_PROTOCOL_INVALID', {
+					cause: error,
+					recovery: statusArtifact && recovery
+				});
 			}
 			statusTracker.state = metadata.state;
 			statusTracker.metadata = metadata;
@@ -1731,6 +1678,7 @@ export function createReplicaCommandRuntime<
 		string,
 		unknown
 	>;
+	const sends: SendCommands = new Map();
 	for (const { key, artifact } of inventory) {
 		const defaults = artifact.inputDefaults?.defaults;
 		const send = (
@@ -1742,8 +1690,15 @@ export function createReplicaCommandRuntime<
 				artifact.input.kind !== 'none',
 				input,
 				callOptions,
-				(sent, options) => invoke(artifact, sent, options)
+				() => {
+					assertAlive();
+					return authoritySnapshot();
+				},
+				() => replica[replicaCommandQueue],
+				order,
+				(sent, options) => dispatchCommand(artifact, sent, options).finally(sweep)
 			);
+		sends.set(artifact.name, { hasInput: artifact.input.kind !== 'none', send });
 		defineBoundCommand(
 			commands,
 			key,
@@ -1757,6 +1712,7 @@ export function createReplicaCommandRuntime<
 		);
 	}
 	freezeCommandTree(commands);
+	replica[replicaCommandCaller]?.(commandCaller(sends, order, async () => undefined));
 
 	const observeResult = (envelope: ReplicaResultEnvelope<unknown>): void => {
 		if (disposed) return;
@@ -1924,7 +1880,7 @@ export function createReplicaCommandRuntime<
 		observeResult,
 		pendingCommandIds(): readonly string[] {
 			const ids = new Set(pending.keys());
-			for (const [id, sent] of unmanagedLayers) if (sent) ids.add(id);
+			for (const [id, { kept, sent }] of unmanagedLayers) if (!kept && sent > 0) ids.add(id);
 			return Object.freeze([...ids].sort());
 		},
 		async recoverPendingCommands(ids: readonly string[]) {

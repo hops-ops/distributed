@@ -131,7 +131,7 @@ test('a list that another query made incomplete waits for its turn too', async (
 	assert.equal(page.shown('states').complete, true);
 });
 
-test('a query that gets a 503 is asked for when the copy of another comes, and no more often', async () => {
+test('a query that gets a 503 is asked for in its turns too, as long as nothing was answered', async () => {
 	const world = await visited(['all', 'notes']);
 	const answers = { all: lost, notes: () => new Response('', { status: 503 }) };
 	const { page, times } = asking(world, { answer: (query) => answers[query]() });
@@ -139,9 +139,8 @@ test('a query that gets a 503 is asked for when the copy of another comes, and n
 	page.render('notes');
 	await pass(world, 10 * MINUTE);
 	assert.equal(times().length, 14);
-	// The 503 takes the copy off, and it comes again once `all` is lost twice in a row.
-	const comes = times().filter((_, turn) => turn % 2 === 1);
-	assert.deepEqual(times('notes'), [0, ...comes]);
+	// Also as the 503 takes the copy off, and it comes again once `all` is lost twice in a row.
+	assert.deepEqual(times('notes'), times());
 	// So it finds out by itself that there is no network any more.
 	answers.notes = lost;
 	await pass(world, 2 * MINUTE);

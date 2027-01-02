@@ -530,8 +530,8 @@ metadata to the failure frame. A failure frame has:
 - a nonempty `errors` array, where each entry is an object with a string
   `message`;
 - a valid base `extensions.distributed` envelope (`protocolVersion`,
-  `schemaHash`, `authorizationGeneration`, `cacheScope`, `operation`, `user`
-  when the session names one, and `trustedPresets` when the surface has any),
+  `schemaHash`, `authorizationGeneration`, `cacheScope`, `operation`, `user` and
+  `tenant` when the session names one, and `trustedPresets` when the surface has any),
   with no `snapshot`, `live` or `command`.
 
 The client checks the envelope's binding, schema, operation and authorization

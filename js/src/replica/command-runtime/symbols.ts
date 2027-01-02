@@ -44,6 +44,31 @@ export const replicaCommandReadRecord = Symbol(
 	'distributed.replica.command-read-record'
 );
 
+/**
+ * Package-private: the {@link ReplicaCommandQueue} of the open offline store, if
+ * there is one. Without it commands are dispatched as they are issued.
+ *
+ * @internal
+ */
+export const replicaCommandQueue = Symbol('distributed.replica.command-queue');
+
+/**
+ * Package-private: a command was answered in another session than the replica is of, for
+ * the user has other rights now, or is another. As with any other answer the replica is
+ * of that session from then on, and empty. Yields `false`, and changes nothing, if that is
+ * of another contract: a later version has refused the command, and said nothing of the
+ * rows that the page shows.
+ *
+ * @internal
+ */
+export const replicaCommandSession = Symbol('distributed.replica.command-session');
+
+/** @internal The {@link PageCommand} that is issued, among the options of its call. */
+export const replicaCommandIssued = Symbol('distributed.replica.command-issued');
+
+/** @internal Registers the {@link ReplicaCommandCaller} of a command runtime. */
+export const replicaCommandCaller = Symbol('distributed.replica.command-caller');
+
 /** @internal Generated dependency registration before dispatch/optimism. */
 export const replicaCommandFreshness = Symbol('distributed.replica.command-freshness');
 

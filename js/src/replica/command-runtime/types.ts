@@ -1,6 +1,7 @@
 import type {
 	DistributedCommandMetadata,
 	DistributedCommandState,
+	DistributedProtocolEnvelope,
 	DistributedRecordRevision,
 	DistributedTrustedPreset
 } from '../../protocol.js';
@@ -27,15 +28,20 @@ import type {
 	ReplicaValue
 } from '../types.js';
 import type { ReplicaPureFunction } from '../projection-delta/types.js';
+import type { PageCommand, PageOrder } from './lib/order.js';
 import {
 	replicaCommandAuthority,
 	replicaCommandAwaitsFetch,
+	replicaCommandCaller,
 	replicaCommandFreshness,
 	replicaCommandIndexMaintenance,
+	replicaCommandIssued,
 	replicaCommandDirectProjection,
 	replicaCommandLayerHeld,
 	replicaCommandProjectionDelta,
+	replicaCommandQueue,
 	replicaCommandReadRecord,
+	replicaCommandSession,
 	replicaResultObservation
 } from './symbols.js';
 
@@ -100,7 +106,60 @@ export type ReplicaCommandAuthorityHost = DistributedReplica & {
 		plan: import('../types.js').ReplicaRevalidationPlan
 	) => boolean;
 	readonly [replicaCommandLayerHeld]?: (commandId: string) => boolean;
+	readonly [replicaCommandCaller]?: (caller: ReplicaCommandCaller) => void;
+	readonly [replicaCommandQueue]?: ReplicaCommandQueue | undefined;
+	readonly [replicaCommandSession]?: (envelope: DistributedProtocolEnvelope) => boolean;
 };
+
+/** Issues a command by its name, as the application did before the page was loaded again. */
+export type ReplicaCommandCaller = Readonly<{
+	/** All that this page has issued, this way or another. */
+	order: PageOrder;
+	/** Rejects with `REPLICA_COMMAND_INPUT_INVALID` if there is no such command any more. */
+	call(
+		name: string,
+		input: unknown,
+		options: IssuedCommandOptions
+	): Promise<unknown>;
+	preload(): Promise<void>;
+}>;
+
+/** How one prepared command is sent, when its turn has come. */
+export type ReplicaCommandSend = Readonly<{
+	/** What it was prepared under. */
+	scope: ReplicaAuthoritativeScope;
+	dispatch: ReplicaCommandTransport['dispatch'];
+	/** The answer to a generated status read for this command, if there is one. */
+	status?(): Promise<ReplicaCommandTransportResult>;
+	assertDispatchOpen(): void;
+	updateRequired(): void;
+}>;
+
+/** What the offline store does with the commands that are issued while it is open. */
+export type ReplicaCommandQueue = Readonly<{
+	/** Whom the application has opened the store for. */
+	user: string;
+	/**
+	 * Settles as `run` does. But while a command is kept, and its preparation ends because
+	 * the authority for it does, it is run again in time. `signal` ends such a run, in place
+	 * of that of the `options`. One that `loads` the code of the commands only waits here
+	 * until the store is open: it is issued again with that code, and is the store's then.
+	 */
+	issue<T>(
+		options: IssuedCommandOptions,
+		run: (signal?: AbortSignal) => Promise<T>,
+		loads?: boolean
+	): Promise<T>;
+	/**
+	 * Keep a prepared command, whose prediction is shown. Once the disk has it this yields
+	 * what sends it in its turn, and answers only with what settles it. `undefined`: it is
+	 * not kept, and goes as without a store. That is known at once, or as the disk fails.
+	 */
+	keep(
+		prepared: ReplicaPreparedCommand<unknown, unknown>,
+		send: ReplicaCommandSend
+	): Promise<ReplicaCommandTransport['dispatch'] | undefined> | undefined;
+}>;
 
 export type ReplicaCommandTransportRequest = Readonly<{
 	operation: 'mutation';
@@ -230,9 +289,11 @@ export type ReplicaCommandRuntimeErrorCode =
 	| 'REPLICA_COMMAND_ABORTED'
 	| 'REPLICA_COMMAND_AUTHORITY_UNAVAILABLE'
 	| 'REPLICA_COMMAND_DISPOSED'
+	| 'REPLICA_COMMAND_ID_IN_USE'
 	| 'REPLICA_COMMAND_OUTCOME_PENDING'
 	| 'REPLICA_COMMAND_PROJECTION_FAILED'
 	| 'REPLICA_COMMAND_PROTOCOL_INVALID'
+	| 'REPLICA_COMMAND_QUEUE_FULL'
 	| 'REPLICA_COMMAND_REJECTED'
 	| 'REPLICA_COMMAND_RELOADING'
 	| 'REPLICA_COMMAND_SCOPE_INVALIDATED'
@@ -380,6 +441,21 @@ export interface ReplicaCommandRuntime<
 	): Promise<readonly Pick<ReplicaCommandStatus, 'commandId' | 'state'>[]>;
 	dispose(): void;
 }
+
+/**
+ * Whose session a command was issued in (`lib/session.ts`): of a `user` in their `tenant`,
+ * or, if the server had named nobody, the one of this `generation`.
+ */
+export type ReplicaCommandSession = Pick<ReplicaAuthoritativeScope, 'user' | 'tenant'> &
+	Readonly<{
+		generation?: number;
+		/** Nor had it answered at all: whose it has to be then; `null`: nobody has said. */
+		expects?: string | null;
+	}>;
+
+/** The options of a call, and the command that it is, whatever it waits for. */
+export type IssuedCommandOptions = ReplicaCommandCallOptions<unknown> &
+	Readonly<{ commandId: string; [replicaCommandIssued]: PageCommand }>;
 
 export type CapturedAuthority = Readonly<{
 	generation: number;

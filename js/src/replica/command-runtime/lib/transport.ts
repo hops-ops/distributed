@@ -21,6 +21,7 @@ import {
 export function commandTransportRequest<TInput, TOutput>(
 	prepared: ReplicaPreparedCommand<TInput, TOutput>,
 	signal: AbortSignal | undefined,
+	cacheScope: string,
 	contractId?: string
 ): ReplicaCommandTransportRequest {
 	const surface = prepared.transport.protocol.surface;
@@ -44,7 +45,10 @@ export function commandTransportRequest<TInput, TOutput>(
 				client: Object.freeze({
 					surface: cloneSurface(surface),
 					schemaHash: prepared.transport.protocol.schemaHash
-				})
+				}),
+				// Whose session it is for. The server does not run it in another
+				// (`SESSION_CHANGED`), which only the server can know.
+				cacheScope
 			})
 		}),
 		...(signal === undefined ? {} : { signal })
@@ -104,8 +108,8 @@ export async function dispatchPrepared(
 			);
 		} catch (candidate) {
 			error = candidate;
-			if (request.signal?.aborted || (candidate instanceof ReplicaCommandRuntimeError &&
-				candidate.code === 'REPLICA_COMMAND_RELOADING')) {
+			// One of the runtime's own says what became of it.
+			if (request.signal?.aborted || candidate instanceof ReplicaCommandRuntimeError) {
 				throw candidate;
 			}
 		}
