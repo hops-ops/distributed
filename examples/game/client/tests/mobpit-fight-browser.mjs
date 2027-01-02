@@ -217,7 +217,9 @@ test('the normal market takes a pad grab and lets the player back out of a count
 	t.after(() => h.stop());
 	const { page, errors } = await openPit(h, 'Kael', market, city, addController);
 	await playable(page);
-	await look(page, 3.5, 'throw');
+	// LT takes a press and release before B. Meet an approaching walker
+	// so the grip stays in the crossing and the room can clear the slam.
+	await look(page, 2.25, 'walkup');
 	await press(page, [6]); // Tap LT to focus.
 	await page.waitForFunction(() => window.mobpit.fight().locked, null, { timeout: 3500 });
 	const id = (await street(page)).locked;
