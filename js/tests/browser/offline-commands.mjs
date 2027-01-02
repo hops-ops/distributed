@@ -36,21 +36,21 @@ await withOrigin(async (world) => {
 			user, online: true, signedIn: true, pages: [], loses: () => false,
 			/** What was issued, by id, and all that was heard of each. */
 			issued: new Map(), heard: new Map(),
-			/** Those whose caller heard of it when there was no store any more. */
-			ended: new Set(),
+			/** Those whose page had lost its session by the time that the caller heard of it. */
+			lost: new Set(),
 			/** Those whose page was still there as the code of the commands was. */
 			loaded: new Set()
 		};
 		client.context = await browser.newContext();
 		await client.context.addCookies([{ name: 'client', value: `${clients.push(client) - 1}`, url }]);
-		await client.context.exposeBinding('note', ({ page }, { commandId, outcome, loaded, ...command }) => {
+		await client.context.exposeBinding('note', ({ page }, { commandId, outcome, loaded, lost, ...command }) => {
 			if (loaded) return void client.loaded.add(commandId);
 			if (outcome === undefined) {
 				client.issued.set(commandId, { ...command, page, at: client.issued.size });
 				return;
 			}
 			client.heard.set(commandId, [...(client.heard.get(commandId) ?? []), outcome]);
-			if (command.store?.status === 'off') client.ended.add(commandId);
+			if (lost) client.lost.add(commandId);
 		});
 		return client;
 	};
@@ -389,9 +389,9 @@ await withOrigin(async (world) => {
 						state === 'unknown' &&
 						(client.givenUp.has(commandId) || !client.loaded.has(commandId));
 					// As without a store: whoever had issued it, the page is somebody else's or nobody's.
-					// So it is for one that waits for its code as the session is refused.
+					// So it is for one that waits for its code as the page loses its session.
 					const ended =
-						(store.status === 'off' || client.ended.has(commandId)) &&
+						(store.status === 'off' || client.lost.has(commandId)) &&
 						heard.includes('REPLICA_COMMAND_SCOPE_INVALIDATED');
 					assert.ok(
 						gone || ended || heard.some((code) => TOLD.includes(code)),

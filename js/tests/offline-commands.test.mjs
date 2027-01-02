@@ -2360,23 +2360,28 @@ test('one that waits for the code of commands ends with its store, unless there 
 	assert.deepEqual(reports(), []);
 });
 
-test('and one over nothing but a copy ends as without a store, if the session is refused', async () => {
-	const { world, page: before } = await disconnected();
-	await before.close();
-	const loaded = slowCode(world);
-	const page = opened(world);
-	await world.advance(SAVED);
-	assert.deepEqual(titles(page), OLD);
-	const { commandId } = page.issue('todo.rename', ONE);
-	world.session = null;
-	world.online = true;
-	void page.refresh('tasks');
-	await world.settle();
-	assert.equal(page.state.reason, 'refused');
-	loaded();
-	await world.advance(SAVED);
-	assert.equal(page.outcomes.get(commandId), 'REPLICA_COMMAND_SCOPE_INVALIDATED');
-	assert.deepEqual([first(world), kept(world), reports()], [[], [], []]);
+test('and one over nothing but a copy ends as without a store, if nobody is named as the code comes', async () => {
+	for (const refused of [true, false]) {
+		const { world, page: before } = await disconnected();
+		await before.close();
+		const loaded = slowCode(world);
+		const page = opened(world);
+		await world.advance(SAVED);
+		assert.deepEqual(titles(page), OLD);
+		const { commandId } = page.issue('todo.rename', ONE);
+		if (refused) {
+			world.session = null;
+			world.online = true;
+			void page.refresh('tasks');
+			// Another store for the same user knows them once it shows the copy.
+		} else page.openOffline('ada');
+		await world.settle();
+		assert.deepEqual([page.state.reason, page.replica.scope], [refused ? 'refused' : undefined, undefined]);
+		loaded();
+		await world.advance(SAVED);
+		assert.equal(page.outcomes.get(commandId), 'REPLICA_COMMAND_SCOPE_INVALIDATED');
+		assert.deepEqual([first(world), kept(world), reports()], [[], [], []]);
+	}
 });
 
 test('however often another store is opened meanwhile, its caller hears the answer', async () => {
