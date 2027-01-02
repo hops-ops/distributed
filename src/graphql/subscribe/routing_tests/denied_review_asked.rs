@@ -200,6 +200,36 @@ async fn an_answer_has_each_row_once() {
     }
 }
 
+/// Four commits that are not for Ann are asked about. Hers comes next, and who it is
+/// for is asked as well, or she waits for as long as those questions take: that says
+/// how many people the others concern. At a tick, as before, she would wait for
+/// nobody.
+#[tokio::test]
+#[ignore = "review finding: whom a commit concerns is asked only after what others wait for"]
+async fn a_row_of_hers_does_not_wait_for_what_is_asked_of_others() {
+    let (store, builder) = clubs_on_sqlite().await;
+    let engine = builder.build().unwrap();
+    let hub = engine.change_hub();
+    let mut heard = store.read_model_changes();
+    let seeded = vec![place("c1", "ann", "guest"), place("c2", "ben", "guest")];
+    heard_of(&store, &mut heard, seeded).await;
+    let _ann = Reader::open(&engine, session("author_like", "ann", 0), TALKS[0]).await;
+    let _ben = Reader::open(&engine, session("place", "ben", 0), TALKS[0]).await;
+    let mut asked = Vec::new();
+    for other in 0..4 {
+        let new = vec![talk(&format!("b{other}"), "c2", "-", "closed")];
+        let change = heard_of(&store, &mut heard, new).await;
+        let mut engine = lock(&hub.engine);
+        engine.publish(change);
+        asked.push(engine.ask_now().expect("nobody else asks yet"));
+    }
+    let hers = vec![talk("a1", "c1", "ann", "open to all")];
+    let hers = heard_of(&store, &mut heard, hers).await;
+    let mut engine = lock(&hub.engine);
+    engine.publish(hers);
+    assert!(engine.ask_now().is_some(), "she waits for the others");
+}
+
 /// For how long no commit is published and no read looks, while the engine takes in an
 /// answer; and what the 1st look at it costs a read that it does not concern.
 #[tokio::test]
@@ -363,8 +393,9 @@ async fn how_many_queries_keep_the_database_from_answering_on_postgres() {
     let reader = Reader::open(&engine, session("place", "ann", 0), TALKS[0]).await;
     let read = compiled(&engine, reader);
     let (_, held) = routed(&read.read).await;
-    let expensive = "{ talks(limit: 1000) { club { talks(limit: 1000) { club { talks(limit: 1000) { title club { name } } } } } } }";
-    for queries in [0, 5, 10, 15, 20, 40] {
+    // Seconds of counting, and a small answer.
+    let expensive = "{ talks(limit: 1000) { club { talks(limit: 30) { club { talks_aggregate { aggregate { count } } } } } } }";
+    for queries in [0, 8, 16, 24, 40] {
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let clients: Vec<_> = (0..queries)
             .map(|_| {
