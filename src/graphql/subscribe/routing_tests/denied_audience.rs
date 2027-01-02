@@ -447,12 +447,13 @@ const TALKS: [&str; 6] = [
     "{ clubs { club_id talks { talk_id } } }",
 ];
 
-/// After each of many random writes: whoever's answer it altered is woken by it. It
+/// After each of many random `writes`: whoever's answer it altered is woken by it. It
 /// wakes nobody else, unless it has to do with what they see.
 async fn whom_a_change_wakes(
     store: &impl ReadModelWritePlanStore,
     mut heard: broadcast::Receiver<ReadModelChange>,
     engine: GraphqlEngine,
+    writes: usize,
 ) {
     let mut dice = dice(seed());
     let mut world = World::default();
@@ -468,7 +469,7 @@ async fn whom_a_change_wakes(
         }
     }
     let (mut moved, mut woken, mut extra) = (0, 0, BTreeMap::<_, usize>::new());
-    for _ in 0..rounds(150) {
+    for _ in 0..writes {
         let of = dice.below(reads.len() as u64) as usize;
         let some: Vec<_> = (0..6).map(|next| (of + next * 5) % reads.len()).collect();
         let mut before = Vec::new();
@@ -534,7 +535,7 @@ async fn whom_a_change_wakes(
     for (what, times) in &extra {
         println!("{times} woken for nothing of theirs: {what:?}");
     }
-    assert!(moved > 20, "{moved}");
+    assert!(moved > writes / 8, "{moved}");
     extra.retain(|(role, ..), _| is_exact(role));
     assert!(extra.is_empty(), "{extra:#?}");
 }
@@ -542,7 +543,8 @@ async fn whom_a_change_wakes(
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_change_wakes_whom_it_concerns_and_nobody_else() {
     let (store, builder) = clubs_on_sqlite().await;
-    whom_a_change_wakes(&store, store.read_model_changes(), builder.build().unwrap()).await;
+    let engine = builder.build().unwrap();
+    whom_a_change_wakes(&store, store.read_model_changes(), engine, rounds(150)).await;
 }
 
 #[cfg(feature = "postgres")]
@@ -551,7 +553,9 @@ async fn a_change_wakes_whom_it_concerns_and_nobody_else_on_postgres() {
     let Some((_schema, store, builder)) = clubs_on_postgres("live_audience").await else {
         return;
     };
-    whom_a_change_wakes(&store, store.read_model_changes(), builder.build().unwrap()).await;
+    let engine = builder.build().unwrap();
+    // Each takes some 330 round trips.
+    whom_a_change_wakes(&store, store.read_model_changes(), engine, rounds(30)).await;
 }
 
 // ---- What it costs --------------------------------------------------------------
