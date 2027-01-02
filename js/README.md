@@ -1448,6 +1448,37 @@ Normative architecture and API decisions live in the Distributed GitKB,
 including `specs/query-layer/v1/cache-engine`. They are intentionally not
 duplicated as decision documents in this package.
 
+### Deploying a change of scope
+
+A cache scope covers the schema, the authorization rules, how the service reads a
+session, and what the rules take from it. A version that changes one of them gives
+every session another scope. While it is rolled out, old and new servers answer the
+same page, and it never mixes rows of two scopes:
+
+- The first answer with the new scope empties the page, which asks once for
+  everything on screen.
+- From then on the page stays with the new servers. It leaves an answer in the
+  scope it came from, for as long as one of its requests was answered in the new
+  scope within the last 30 s, and asks again after 1, 2, 4, 8, 16 and then 30 s.
+  Meanwhile the query shows what it has, or `fetching`. A live query is
+  `reconnecting` until its socket reaches a new server.
+- With nine queries on screen and servers answering at random, half of the pages
+  had everything after 4 s and 22 requests, and the slowest of 400 after 107 s and
+  58 requests. A page whose requests and sockets always reach different versions
+  shows all its rows, hears of no change, and sends about three requests a minute
+  and opens as many streams until the rollout ends.
+- If you take the version back, pages follow half a minute after the last answer
+  of the new servers, or up to half a minute later.
+- None of this delays another user. An answer for somebody else, or for nobody, is
+  used at once, and so is the first one after `client.invalidateAuthorization()`.
+
+A service built with the `gateway` feature refuses a request that names another
+scope. The page then asks again without naming one, so there is nothing to do.
+
+A change of the schema is different: a loaded page was generated for the old one
+and cannot use the answers of the new one. It shows an error until it is loaded
+again.
+
 ## Public entry points
 
 - `@hops-ops/distributed` — GraphQL HTTP/WebSocket, auth, and protocol
