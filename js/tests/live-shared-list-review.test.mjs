@@ -719,10 +719,8 @@ test('a live query with too many projections to resume shows a new row after ref
 });
 
 /*
- * Round six: on 5b6877c18 and dd095ba20. Each name says what the version before the change, 05464d5f4,
- * does with the same page. `REVIEW=1 npm test` runs them.
+ * Round six: on 5b6877c18 and dd095ba20.
  */
-const finding = (name) => ({ skip: process.env.REVIEW ? false : name });
 
 /*
  * 15 (new). What an ended stream said last is written over what a healthy one said since.
@@ -763,7 +761,6 @@ for (const [how, gap, end] of [
 ]) {
 	test(
 		`a resumable live query keeps its rows after another live one of its list was ${how}`,
-		finding('15: new, and for good'),
 		async () => {
 			const page = await closedBehind({ gap, end, how });
 			await page.scheduler.advance(10 * MINUTE);
@@ -779,7 +776,6 @@ for (const [how, gap, end] of [
  */
 test(
 	'two resumable live queries of the same rows keep them after one of them was closed',
-	finding('15: new, and for good'),
 	async () => {
 		const query = { fields: ['title'], reads: () => ['todos'] };
 		const page = sharedLists(
@@ -826,7 +822,6 @@ for (const [when, ask] of Object.entries(asks)) {
 	]) {
 		test(
 			`a live query is ready again after one answer failed ${what} ${when}`,
-			finding('16: new, and until the list changes'),
 			async () => {
 				const page = sharedLists({ titles: { fields: ['title', 'done'] } });
 				page.rows = rows('1', '2');
@@ -852,7 +847,6 @@ for (const [when, ask] of Object.entries(asks)) {
 for (const key of [false, true]) {
 	test(
 		`refresh() of a live query shows its rows ${key ? 'without evidence' : 'without a key'} beside one that is dead`,
-		finding('17: new, and for good'),
 		async () => {
 			const page = unidentified({ key });
 			page.show('fewer', true);
@@ -886,7 +880,6 @@ for (const key of [false, true]) {
 
 test(
 	'a live query keeps its rows without a key when an older server state is taken in',
-	finding('18: new where the state has both queries, and for good'),
 	async () => {
 		const fields = { titles: ['name', 'title'], states: ['name', 'done'] };
 		const page = unidentified({ key: false, fields });
@@ -910,7 +903,6 @@ test(
 
 test(
 	'a live query does not show the rows of a user whom an answer says is gone',
-	finding('19: before, and until the next result'),
 	async () => {
 		const { replica, scheduler, fetches, subscriptions } = scripted();
 		const turn = () => new Promise((resolve) => setImmediate(resolve));
