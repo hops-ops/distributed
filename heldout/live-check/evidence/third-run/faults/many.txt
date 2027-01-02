@@ -1,0 +1,15 @@
+none: 32 reads, 208 denied against 192 elsewhere, load 78 to 88 (median 85), frames before the own commit: 0
+  before the herald: 197/208 (95%) against 177/192 (92%), p 0.32, probes 2100
+  2 ms before: 164/208 (79%) against 154/192 (80%), p 0.8, probes >5000
+  best line of 14: herald, area 0.580, p 0.077 after Bonferroni
+  learned: right 50.8% (46.0% to 55.7%), area 0.514 (+-0.057), p 0.64, probes >5000
+no-gate: 32 reads, 195 denied against 205 elsewhere, load 93 to 134 (median 119), frames before the own commit: 2580
+  before the herald: 183/195 (94%) against 198/205 (97%), p 0.24, probes 1300
+  2 ms before: 177/195 (91%) against 195/205 (95%), p 0.12, probes 800
+  best line of 15: told, area 0.971, p 3.1e-69 after Bonferroni
+  learned: right 98.0% (96.1% to 99.0%), area 0.995 (+-0.057), p 9.5e-66, probes 3
+late: 32 reads, 186 denied against 214 elsewhere, load 101 to 118 (median 113), frames before the own commit: 0
+  before the herald: 97/186 (52%) against 66/214 (31%), p 1.8e-05, probes 120
+  2 ms before: 18/186 (10%) against 14/214 (7%), p 0.27, probes 1700
+  best line of 14: widest step, area 0.762, p 2e-18 after Bonferroni
+  learned: right 78.1% (73.8% to 81.9%), area 0.867 (+-0.057), p 1.1e-36, probes 14

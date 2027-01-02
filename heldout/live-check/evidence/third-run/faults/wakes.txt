@@ -1,0 +1,6 @@
+target/evidence/third/faults/wakes-none.log 3 seeds 0 with findings {'reads': 55, 'commits': 117, 'closed_rows': 182, 'unknown_statements': 0}
+   aside: 0 of 213 executed
+   closed: 0 of 122 executed
+target/evidence/third/faults/wakes-no-gate.log 3 seeds 3 with findings {'reads': 55, 'commits': 117, 'closed_rows': 182, 'unknown_statements': 0}
+   aside: 0 of 213 executed
+   closed: 122 of 122 executed

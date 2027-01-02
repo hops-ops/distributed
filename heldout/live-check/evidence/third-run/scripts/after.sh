@@ -12,4 +12,10 @@ done
 for v in old new; do cat target/runs/again-$v-*/*/trials.jsonl > $o/latency/again-$v.jsonl; done; rm -rf target/runs/again-*
 $py heldout/live-check/latency.py --answered old=$o/latency/again-old.jsonl new=$o/latency/again-new.jsonl > $e/latency-again.txt
 target/bin/checker-k --timing 20 --attack tells --cases "13 nested" --keeper no --new target/bin/subject-new --runs target/runs/nested > $e/tells-13-nested.txt 2>&1 </dev/null; rm -rf target/runs/nested
+# The fault in the differences needs rows that are changed in place, which only these seeds have.
+S=$(date +%s)000000
+for f in none short-difference; do
+  LIVE_FAULT=$f target/bin/checker-k --old target/bin/subject-old --new target/bin/subject-faulty --runs target/runs/faults --quiet 450 --commits 30 --seed $S --seeds 6 --projected yes --open yes > $o/faults/$f-open.log 2>&1 </dev/null
+  rm -rf target/runs/faults
+done
 echo "after done $(date)"
