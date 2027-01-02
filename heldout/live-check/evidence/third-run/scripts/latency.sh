@@ -4,7 +4,7 @@ W=$(git rev-parse --show-toplevel); cd $W
 export DOCKER_HOST=unix://$HOME/.orbstack/run/docker.sock
 at=""; [ $1 = pg ] && at="--database postgres --container heldout-live-check-3"
 out=target/evidence/third/latency; mkdir -p $out
-t() { name=$1; binary=$2; shift 2; rm -rf target/runs/l-$name
+t() { name=$1; binary=$2; shift 2; [ -s $out/$name.jsonl ] && return; rm -rf target/runs/l-$name
   target/bin/checker-k --new $binary --runs target/runs/l-$name "$@" > $out/$name.log 2>&1 </dev/null
   cp target/runs/l-$name/*/trials.jsonl $out/$name.jsonl; rm -rf target/runs/l-$name; }
 K="--happenings nothing --delays 0 --cases claimed,ranked,joined,paged,worded,unindexed,mixed,comment,tagging,parent"
