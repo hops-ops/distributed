@@ -585,8 +585,8 @@ a surface, which lay on the crown as a gray haze.
 [`surface.wgsl`](../src/render/avatar/surface.wgsl) alone lights it: without the engine's
 light for any material, a frame of a face costs about half.
 
-The creator, and the pit at medium quality, use alpha-to-coverage on all hair with 4×
-multisampling. At high quality the pit has one sample to a pixel and adds up frames
+The creator uses alpha-to-coverage on all hair with 4× multisampling, and so does the pit at low
+quality or with a software renderer. Otherwise the pit has one sample to a pixel and adds up frames
 ([`temporal.rs`](../src/render/temporal.rs)), so there `vesper_covered` in `shade.wgsl` keeps
 or drops a whole pixel, another one in each frame. Without that a lock was a solid strip with
 a hard edge. All of it writes depth, so nothing has to be sorted. Light
@@ -904,7 +904,7 @@ picks them, and `PORTRAIT` in the shaders is what they share with the creator. `
 creator alone.
 
 - **Who.** The own figure always, and at high quality the twelve closest others up to 10 m from
-  the eye. One of those stays a portrait up to 12 m, so that nobody changes back and forth. From
+  the eye. Whoever is one can stay one up to 12 m, so that nobody changes back and forth. From
   9.5 m four people in a row cannot be told from figures with locks at the game's size, at 8 m
   only in an enlargement, and at 5 m at once: locks begin lower on the forehead and are one
   mass. When frames are slow, automatic quality lowers the detail, and then four others are
@@ -912,8 +912,10 @@ creator alone.
   with a software renderer.
 - **Hair grows in a [worker](../../client/src/mobpit/hair-worker.ts).** It takes some tenths of a
   second. Until it is there a figure has locks, and one that changes its hair keeps what it had.
-  One figure at most becomes a portrait in a frame. Hair with the same cut is there once, for
-  all who wear it, and the last 500,000 triangles of it are kept.
+  One figure at most becomes a portrait in a frame. If the worker fails, or has no answer after
+  20 seconds, the page grows that hair itself and stands still for as long. Hair of the same cut
+  and share is there once for all who have the same model. Each model keeps the last 500,000
+  triangles of it, and what somebody wears.
 - **How much hair.** The own figure has 35% of its ribbons and any other 20%, as the creator has
   while a figure moves. They are as much wider, and beyond 3 m there are fewer. What is solid
   inside a lock comes first where it is little of the whole (`Hair::spread`): a fifth of big curls

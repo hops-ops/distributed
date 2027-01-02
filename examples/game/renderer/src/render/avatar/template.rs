@@ -477,16 +477,20 @@ impl Wardrobe {
                 continue;
             }
             let (ribbons, face) = self.template.seed(name)?;
-            let comb = Comb::from_worker(grow.clone(), name.clone(), part, ribbons, face);
-            let (template, name) = (Rc::downgrade(&self.template), name.clone());
+            let (grow, name) = (grow.clone(), name.clone());
+            let template = Rc::downgrade(&self.template);
             spawn_local(async move {
-                let comb = comb.await;
-                if let Some(template) = template.upgrade() {
-                    template.growing.borrow_mut().remove(&name);
-                    if let Ok(comb) = comb {
-                        template.keep(comb);
-                    }
+                let seed = (ribbons.clone(), face.clone());
+                let comb = Comb::from_worker(grow, name.clone(), part, seed.0, seed.1).await;
+                // The player may have left the pit, and then nobody needs it.
+                let Some(template) = template.upgrade() else {
+                    return;
+                };
+                let here = || Comb::new(&name, part, ribbons.as_deref(), &face);
+                if let Ok(comb) = comb.map_or_else(here, Ok) {
+                    template.keep(comb);
                 }
+                template.growing.borrow_mut().remove(&name);
             });
         }
         Ok(all)

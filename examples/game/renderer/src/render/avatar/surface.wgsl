@@ -431,11 +431,11 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
         m.normal=vesper_relief(s,m.normal,vesper_film.height*near);
     }
     if kind==1. || kind==3. {
-        // Relief that a pixel does not resolve is rough. In the pit `without_sky` sees to it.
+        // Relief that a pixel does not resolve is rough. In the pit `receive_sky` sees to it.
         let right=dpdx(m.normal);
         let down=dpdy(m.normal);
         let ways=min(.12*(dot(right,right)+dot(down,down)),.115);
-        if PORTRAIT && vesper_own.r<1. {m.roughness=pow(pow(m.roughness,4.)+ways,.25);}
+        if STAGE && vesper_own.r<1. {m.roughness=pow(pow(m.roughness,4.)+ways,.25);}
     }
     if kind>=1. && kind<=14. {
         m.roughness=clamp(m.roughness+vesper_film.rough,.136,.98);

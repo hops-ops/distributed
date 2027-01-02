@@ -67,7 +67,8 @@ fn vesper_air(s:VertexOut,m:LitSurface)->LitSurface {
     let own=select(vec3(1.),vesper_own,PORTRAIT);
     let part=fragment_diffuse;
     fragment_diffuse=vec4(part.rgb/own,part.a);
-    var lit=receive_sky(s,m,.48,select(0.,.22,translucent),change);
+    let open=vesper_open(s,m.normal);
+    var lit=receive_sky(s,m,.48,select(0.,.22,translucent),change,open);
     fragment_diffuse=part;
     // The renderer adds the same to `light_map`.
     var fill=u.ambient.rgb;
@@ -77,6 +78,6 @@ fn vesper_air(s:VertexOut,m:LitSurface)->LitSurface {
             fill+=mix(u.light_params[i].xyz,u.light_color[i].rgb,.5*dot(m.normal,way)+.5);
         }
     }
-    lit.light_map=(lit.light_map+fill)*vesper_open(s,m.normal)/own-fill;
+    lit.light_map=(lit.light_map+fill)*open/own-fill;
     return lit;
 }

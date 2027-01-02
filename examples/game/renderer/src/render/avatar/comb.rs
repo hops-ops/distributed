@@ -60,46 +60,40 @@ impl Comb {
         })
     }
 
-    /// The same from a worker. `grow` takes what [`grow_hair`] does, and promises what that
-    /// returns, or nothing if there is no worker.
+    /// The same from a worker, or None if that failed. `grow` takes what [`grow_hair`] does,
+    /// and promises what that returns.
     pub async fn from_worker(
         grow: Function,
         name: String,
         part: f64,
         ribbons: Option<Arc<BufferGeometry>>,
         face: Arc<BufferGeometry>,
-    ) -> Result<Self, String> {
-        let reply = async {
-            let ribbons = ribbons.as_ref().map(|from| pack(from, &RIBBONS));
-            let seed = Array::of4(
-                &name.as_str().into(),
-                &part.into(),
-                &ribbons.map_or(JsValue::NULL, Into::into),
-                &pack(&face, &FACE),
-            );
-            let job = grow.call1(&JsValue::UNDEFINED, &seed).ok()?;
-            let reply = JsFuture::from(job.dyn_into::<Promise>().ok()?).await.ok()?;
-            let reply = reply.dyn_into::<Array>().ok()?;
-            let corners = reply.get(2).dyn_into::<Uint32Array>().ok()?.to_vec();
-            let of = reply.get(3).dyn_into::<Uint32Array>().ok()?.to_vec();
-            let shares = reply.get(4).dyn_into::<Float32Array>().ok()?.to_vec();
-            let hairs = of.as_chunks::<3>().0.iter().copied();
-            Some(Self {
-                of: (name.clone(), part),
-                hairs: Arc::new(unpack(&reply.get(0))?),
-                casts: Arc::new(unpack(&reply.get(1))?),
-                follicles: Follicles {
-                    corners,
-                    hairs: hairs
-                        .zip(shares.as_chunks::<3>().0.iter().copied())
-                        .collect(),
-                },
-            })
-        };
-        match reply.await {
-            Some(comb) => Ok(comb),
-            None => Self::new(&name, part, ribbons.as_deref(), &face),
-        }
+    ) -> Option<Self> {
+        let ribbons = ribbons.as_ref().map(|from| pack(from, &RIBBONS));
+        let seed = Array::of4(
+            &name.as_str().into(),
+            &part.into(),
+            &ribbons.map_or(JsValue::NULL, Into::into),
+            &pack(&face, &FACE),
+        );
+        let job = grow.call1(&JsValue::UNDEFINED, &seed).ok()?;
+        let reply = JsFuture::from(job.dyn_into::<Promise>().ok()?).await.ok()?;
+        let reply = reply.dyn_into::<Array>().ok()?;
+        let corners = reply.get(2).dyn_into::<Uint32Array>().ok()?.to_vec();
+        let of = reply.get(3).dyn_into::<Uint32Array>().ok()?.to_vec();
+        let shares = reply.get(4).dyn_into::<Float32Array>().ok()?.to_vec();
+        let hairs = of.as_chunks::<3>().0.iter().copied();
+        Some(Self {
+            of: (name, part),
+            hairs: Arc::new(unpack(&reply.get(0))?),
+            casts: Arc::new(unpack(&reply.get(1))?),
+            follicles: Follicles {
+                corners,
+                hairs: hairs
+                    .zip(shares.as_chunks::<3>().0.iter().copied())
+                    .collect(),
+            },
+        })
     }
 }
 

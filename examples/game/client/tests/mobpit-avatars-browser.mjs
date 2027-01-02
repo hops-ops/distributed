@@ -109,8 +109,10 @@ test('habitat hair retains its pigment between lightning flashes', { timeout: 90
 // With the sun behind the eye there were white flecks on black hair, 121 to 130 of 255.
 // The neck below is some 160. A third of its light is a shine, and is 100.
 // Slow frames lower the detail on automatic quality. Of two figures the player's own has single
-// hairs even then, and the other has locks.
-test('black hair stays black with the sun behind the eye', { timeout: 120_000 }, async t => {
+// hairs even then, and the other has locks. A software renderer draws nobody with single hairs.
+test('black hair stays black with the sun behind the eye', {
+	timeout: 120_000, skip: process.env.MOBPIT_WEBGPU_SWIFTSHADER === '1'
+}, async t => {
 	const h = await startBrowserPit();
 	try {
 		const { page, errors } = await openPit(h, 'Kael', 'pit.0.0', {
@@ -120,8 +122,9 @@ test('black hair stays black with the sun behind the eye', { timeout: 120_000 },
 		const catalog = await page.evaluate(() => JSON.parse(window.mobpit.renderer.wardrobeCatalog()));
 		const hair = catalog.features.find(f => f.key === 'hairColor');
 		const looks = [0, 5].map(color => choose(catalog.starters[0], hair, color));
+		const curls = choose(looks[0], catalog.features.find(f => f.key === 'hair'), 7);
 		const gear = catalog.everyday;
-		const heads = await page.evaluate(async ({ looks, gear, other }) => {
+		const heads = await page.evaluate(async ({ looks, gear, other, curls }) => {
 			const view = window.mobpit.renderer;
 			const canvas = document.getElementById('stage');
 			const [sync, render] = [view.sync.bind(view), view.render.bind(view)];
@@ -140,11 +143,12 @@ test('black hair stays black with the sun behind the eye', { timeout: 120_000 },
 					render(1000 / 60);
 				}
 			};
+			const heads = (frames, look, second = look) => show(frames, [-.45, .45].map((aside, k) => ({
+				k: 'head-' + k, mine: k === 0, avatar: 0, look: k ? second : look,
+				x: 4.5 + right[0] * aside, y: 4.5 + right[1] * aside, face: alpha + Math.PI
+			})));
 			const draw = async look => {
-				await show(12, [-.45, .45].map((aside, k) => ({
-					k: 'head-' + k, mine: k === 0, avatar: 0, look,
-					x: 4.5 + right[0] * aside, y: 4.5 + right[1] * aside, face: alpha + Math.PI
-				})));
+				await heads(12, look);
 				ctx.drawImage(canvas, 0, 0);
 				return ctx.getImageData(0, 0, canvas.width, canvas.height).data;
 			};
@@ -167,7 +171,7 @@ test('black hair stays black with the sun behind the eye', { timeout: 120_000 },
 				}
 				return all;
 			};
-			const heads = [-1, 1].map(side => {
+			const backs = [-1, 1].map(side => {
 				const hair = around(width / 2 + .18 * height * side, .345 * height, .1 * height).filter(at => at.hair);
 				const held = at => hair.filter(({ x, y }) => Math.hypot(x - at.x, y - at.y) < .027 * height).length;
 				const { x, y } = hair.filter(at => at.x % 3 === 0 && at.y % 3 === 0)
@@ -175,25 +179,35 @@ test('black hair stays black with the sun behind the eye', { timeout: 120_000 },
 				const back = around(x, y, .02 * height);
 				return { at: [x, y], share: back.filter(at => at.hair).length / back.length, black: back.map(at => at.black).sort((p, q) => p - q) };
 			});
-			// Somebody with other hair walks up from afar, and no worker ever answers.
-			let asked = 0;
-			view.setHairGrower(() => { asked++; return new Promise(() => {}); });
+			// The second one gets single hairs as well, and loses them. From now on no worker answers.
+			// It gets them again, and a new haircut in the same frame.
 			view.setGeometryBudget(2);
+			for (let i = 0; i < 200 && view.avatarStats()[12] < 2; i++) await heads(12, black);
+			view.setGeometryBudget(0);
+			await heads(12, black);
+			let asked = [];
+			view.setHairGrower(([name]) => { asked.push(name); return new Promise(() => {}); });
+			view.setGeometryBudget(2);
+			await heads(12, black, curls);
+			const changed = { asked, portraits: view.avatarStats()[12] };
+			// Somebody with other hair walks up from afar.
+			asked = [];
 			for (const behind of [11, 6]) await show(24, [{
 				k: 'walker', avatar: 1, look: other, x: 4.5 - Math.cos(alpha) * behind, y: 4.5 - Math.sin(alpha) * behind, face: alpha
 			}]);
 			const unanswered = { asked, portraits: view.avatarStats()[12] };
 			view.setQuality(0);
 			await draw(black);
-			return { grown, unanswered, chosenLow: view.avatarStats()[12], heads };
-		}, { looks, gear, other: catalog.starters[1] });
+			return { grown, changed, unanswered, chosenLow: view.avatarStats()[12], backs };
+		}, { looks, gear, other: catalog.starters[1], curls });
 		assert.equal(heads.grown, 1);
 		assert.equal(heads.chosenLow, 0);
 		// It asks a worker for the hair, and keeps its locks. It does not grow it itself, which
 		// takes half a second.
-		assert.ok(heads.unanswered.asked > 0, 'Nobody asked for hair');
+		assert.deepEqual(heads.changed, { asked: ['Flyaways_7'], portraits: 2 });
+		assert.ok(heads.unanswered.asked.length > 0, 'Nobody asked for hair');
 		assert.equal(heads.unanswered.portraits, 0);
-		for (const [k, { share, black }] of heads.heads.entries()) {
+		for (const [k, { share, black }] of heads.backs.entries()) {
 			const [middle, bright] = [.5, .98].map(part => black[Math.floor(part * black.length)]);
 			t.diagnostic(`head ${k}: ${(100 * share).toFixed()}% of ${black.length} pixels are hair, median ${middle.toFixed()}, brightest 2% from ${bright.toFixed()}`);
 			assert.ok(share > .75, 'This is not hair');

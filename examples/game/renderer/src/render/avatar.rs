@@ -617,8 +617,8 @@ impl Avatar {
     ) -> Result<(), String> {
         self.wardrobe.grow = grow.cloned();
         if self.wardrobe.portrait != hairs {
+            // `dress` puts on all of it again, for `fine` is not what it was.
             self.wardrobe.change(scene, programs, hairs)?;
-            self.outfit = None;
         }
         Ok(())
     }
@@ -667,7 +667,7 @@ impl Avatar {
                 _ => None,
             };
             let eye = if part.is_some() {
-                self.dynamics.before_head(scene, id, view.eye)?.as_vec3()
+                dynamics::within(scene, id, view.eye)?.as_vec3()
             } else {
                 Default::default()
             };
@@ -925,7 +925,12 @@ impl Avatar {
             (Some(part), Some(grow), Some(worn))
                 if worn != outfit && !self.wardrobe.has_grown(outfit, part, grow)? =>
             {
-                worn
+                // It may have become a portrait just now.
+                Outfit {
+                    close: true,
+                    fine: true,
+                    ..worn
+                }
             }
             _ => outfit,
         };

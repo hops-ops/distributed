@@ -37,6 +37,11 @@ pub(super) fn anchor(
     Ok((p, q.normalize()))
 }
 
+/// A place in the world for the vertices of a mesh, where its joints have put them.
+pub(super) fn within(scene: &Scene, mesh: Object3D, at: Vector3) -> Result<Vector3, String> {
+    Ok(world(scene, mesh)?.inverse().transform_point3(at))
+}
+
 /// The matrix of a node in the world, before the renderer has worked it out for this frame.
 fn world(scene: &Scene, node: Object3D) -> Result<Matrix4, String> {
     let mut matrix = Matrix4::IDENTITY;
@@ -104,26 +109,6 @@ impl Dynamics {
 
     pub fn focus(&self, scene: &Scene) -> Result<Vector3, String> {
         Ok(anchor(scene, self.head, None, self.portrait)?.0)
-    }
-
-    /// A place in the world for the vertices of a mesh on the head, which have yet to go where
-    /// the joints are.
-    pub fn before_head(
-        &self,
-        scene: &Scene,
-        mesh: Object3D,
-        at: Vector3,
-    ) -> Result<Vector3, String> {
-        let skin = scene.get(mesh).map_err(error)?.skin.as_ref();
-        let bound = skin.and_then(|skin| {
-            let i = skin.joints.iter().position(|joint| *joint == self.head)?;
-            skin.inverse_bind_matrices.get(i)
-        });
-        let world = match bound {
-            Some(bind) => world(scene, self.head)? * *bind,
-            None => world(scene, mesh)?,
-        };
-        Ok(world.inverse().transform_point3(at))
     }
 
     pub fn eyes(&self, scene: &Scene) -> Result<[Vector3; 2], String> {
