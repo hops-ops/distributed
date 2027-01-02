@@ -1,5 +1,5 @@
 //! The snow on the walls and buildings of a room, laid when it first snows and again
-//! where something broke.
+//! where something broke or was built.
 use super::*;
 use crate::architecture::{
     bank,
@@ -48,15 +48,15 @@ pub(super) struct Drifts {
     walls: Vec<Top>,
     /// Where walls, gates and stems come out of the ground.
     feet: Vec<u32>,
-    /// With what of the building and the ground gone it was laid.
-    laid: Option<(Vec<u8>, Excavation)>,
+    /// The past of the building and what of the ground was gone when it was laid.
+    laid: Option<([Vec<u8>; 2], Excavation)>,
     /// Where it lies against something.
     banks: Vec<[f32; 2]>,
     node: Option<Object3D>,
 }
 
-fn gone(ruin: Option<&ruin::Ruin>) -> &[u8] {
-    ruin.map_or(&[], |ruin| &ruin.damage)
+fn past(ruin: Option<&ruin::Ruin>) -> [&[u8]; 2] {
+    ruin.map_or([&[]; 2], ruin::Ruin::past)
 }
 
 impl Drifts {
@@ -91,7 +91,7 @@ impl Drifts {
         if ground != cuts && !self.banks.iter().any(dug) {
             *ground = cuts.clone();
         }
-        Ok(lies && (stones != gone(ruin) || ground != cuts))
+        Ok(lies && (*stones != past(ruin) || ground != cuts))
     }
 
     pub fn lay(
@@ -102,7 +102,7 @@ impl Drifts {
         ruin: Option<&ruin::Ruin>,
         (ctx, terrain, cuts): (&PitRoomContext, &RoomTerrain, &Excavation),
     ) -> Result<(), String> {
-        self.laid = Some((gone(ruin).to_vec(), cuts.clone()));
+        self.laid = Some((past(ruin).map(<[u8]>::to_vec), cuts.clone()));
         if let Some(old) = self.node.take() {
             gpu.dispose(old).map_err(|e| e.to_string())?;
         }
@@ -113,6 +113,15 @@ impl Drifts {
             let halves = ruin.faces().flat_map(|[a, b, c, d]| [[a, b, c], [b, c, d]]);
             feet.extend(bank::feet(halves, |x, y| sample_height(terrain, x, y)));
         }
+        // Floors that lie close to the ground. It dips from just before them, or what leans
+        // on a wall would come up through the floor behind it.
+        let decks: Vec<_> = ruin.iter().flat_map(|ruin| ruin.decks()).collect();
+        let floored = |at: [f32; 2]| {
+            let within = |[lo, hi]: &[[f32; 2]; 2]| {
+                (0..2).all(|k| at[k] > lo[k] - 0.1 && at[k] < hi[k] + 0.1)
+            };
+            decks.iter().any(within)
+        };
         let field = Field::new(&tops);
         let mut blanket = Blanket::over(&field);
         let bank = bank::against(&feet, &field, ctx, |[x, y]| {
@@ -121,6 +130,9 @@ impl Drifts {
             let high = cuts
                 .roof_at(&terrain.heights, [x, y])
                 .map_or(bed, |r| r.top);
+            if floored([x, y]) {
+                return Some((high - 0.4, 0.));
+            }
             let dry = (-crate::hydrology::water_depth(high) / 0.15).clamp(0., 1.);
             Some((high, if cuts.disturbed(x, y) { 0. } else { dry }))
         });

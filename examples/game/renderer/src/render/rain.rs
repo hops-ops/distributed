@@ -388,8 +388,8 @@ struct Tile {
     shapes: GroundShapes,
     roof_patches: Vec<Patch>,
     static_patches: Vec<Patch>,
-    /// What stands of a wall or a cottage, and the damage that it shows.
-    ruin: Option<(Vec<u8>, RoofGrid, Shelter)>,
+    /// What stands of a wall or a cottage, and its past.
+    ruin: Option<([Vec<u8>; 2], RoofGrid, Shelter)>,
     pool: Option<SurfacePool>,
 }
 impl Tile {
@@ -400,14 +400,14 @@ impl Tile {
         ruin.into_iter().chain(other).max_by(higher)
     }
     fn shelter(&mut self, ruin: &ruin::Ruin) {
-        if self.ruin.as_ref().is_none_or(|(d, ..)| *d != ruin.damage) {
+        if self.ruin.as_ref().is_none_or(|(p, ..)| *p != ruin.past()) {
             let mut grid = RoofGrid::empty();
             for [a, b, c, d] in ruin.faces() {
                 grid.triangle([a, b, c].map(point), 1.);
                 grid.triangle([b, c, d].map(point), 1.);
             }
             let shelter = Shelter::of(&grid);
-            self.ruin = Some((ruin.damage.clone(), grid, shelter));
+            self.ruin = Some((ruin.past().map(<[u8]>::to_vec), grid, shelter));
             self.roof_changed = true;
         }
     }

@@ -732,6 +732,19 @@ impl Load {
         search.left() <= CLOSER
     }
 
+    /// Whether a cluster bears all that weighs on it, once that is known: then it has found
+    /// its balance. Nothing breaks.
+    pub fn bears(&mut self, plan: &Plan, cluster: &mut Cluster) -> Option<bool> {
+        if !self.settle(plan, cluster) {
+            return None;
+        }
+        let search = self.search.as_ref()?;
+        let Strains { joints, pieces } = search.strains(plan, cluster, self.pull, self.still);
+        let mut all = joints.iter().map(|j| j.1).chain(pieces.iter().map(|p| p.1));
+        cluster.shaken.clear();
+        Some(all.all(|strain| strain <= 1.))
+    }
+
     /// How much of what it can bear each joint of a standing cluster carries.
     /// Nothing as long as the balance is not found: then ask again.
     pub fn strains(&mut self, plan: &Plan, cluster: &Cluster) -> Option<Vec<f64>> {

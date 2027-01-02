@@ -88,6 +88,8 @@ test('room ecology facts survive cold, active and dormant room lifecycle', { tim
 		assert.deepEqual(await read(), cold, 'durable room state survives celld process restart');
 		assert.equal((await info()).awake, false);
 
+		// The restart may have taken most of the 40 s that it had.
+		await exact(fracture(0, current() + 40));
 		let pit = await connect('SeamSkater');
 		await until(() => cracks(pit) === 1, 8_000, 'cold fracture hydrated');
 		await exact(fracture(8, current() + 40));

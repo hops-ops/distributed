@@ -120,11 +120,27 @@ impl Survey {
         &mut self,
         terrain: &RoomTerrain,
         cuts: &game_sim::mobpit::earth::Excavation,
+        floors: &[[[f32; 2]; 2]],
     ) {
         if self.base.is_empty() {
             return;
         }
         let mut page = Arc::clone(&self.base);
+        for [lo, hi] in floors {
+            // Blades take their cover from the posts around them. None of those of a
+            // blade below a floor has any.
+            let near = |k: usize| {
+                let post = |v: f32| (v + HALF) / TERRAIN_CELL;
+                let [from, to] = [post(lo[k]).floor(), post(hi[k]).ceil()];
+                from.max(0.) as usize..=to.min(SIDE as f32 - 1.) as usize
+            };
+            let data = Arc::make_mut(&mut page);
+            for row in near(1) {
+                for col in near(0) {
+                    data[(row * SIDE + col) * 8 + 4..][..4].fill(0);
+                }
+            }
+        }
         if !cuts.is_empty() {
             let data = Arc::make_mut(&mut page);
             for (i, [x, y], _) in cuts.posts() {
@@ -263,7 +279,7 @@ mod tests {
                 base: vec![1u8; PAGE_BYTES].into(),
                 ..Default::default()
             };
-            page.excavate(&room.terrain(), cuts);
+            page.excavate(&room.terrain(), cuts, &[]);
             for (i, sample) in page.upload.unwrap().as_chunks::<8>().0.iter().enumerate() {
                 let [u, v] = [i % SIDE, i / SIDE].map(|n| n as f32 * TERRAIN_CELL - HALF);
                 assert_eq!(
@@ -307,7 +323,7 @@ mod tests {
         let [x, y] = position(i);
         assert!(room.excavate([x, y, f32::from_le_bytes(root[..4].try_into().unwrap())]));
         let lowered = room.terrain();
-        page.excavate(&lowered, room.cuts());
+        page.excavate(&lowered, room.cuts(), &[]);
         let after = page.upload.take().unwrap();
         let mut scraped = 0;
         for (i, (a, b)) in before
@@ -330,7 +346,7 @@ mod tests {
             }
         }
         assert!(scraped > 0);
-        page.excavate(&bed, &Default::default());
+        page.excavate(&bed, &Default::default(), &[]);
         assert_eq!(page.upload.unwrap(), before);
     }
 

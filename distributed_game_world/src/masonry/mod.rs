@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 mod building;
 mod burst;
+pub mod camp;
 mod castle;
 mod contact;
 pub mod cottage;
@@ -227,6 +228,19 @@ impl Plan {
         }));
     }
 
+    /// How many lattices and seats it has. For [`Self::cut`].
+    pub fn size(&self) -> [usize; 2] {
+        [self.frames.len(), self.seats.len()]
+    }
+
+    /// Forget all that came after it had this size.
+    pub fn cut(&mut self, [frames, seats]: [usize; 2]) {
+        self.frames.truncate(frames);
+        self.seats.truncate(seats);
+        self.ground.retain(|on| usize::from(*on) < frames);
+        self.halls.retain(|hall| usize::from(hall.frame) < frames);
+    }
+
     /// From where to where a hall is in the room, and another one in front of it (m).
     pub fn ends(&self, hall: &Hall) -> impl Iterator<Item = [V3; 2]> + '_ {
         let on = &self.frames[usize::from(hall.frame)];
@@ -297,22 +311,34 @@ impl Plan {
     }
 
     /// Each two of some seats that may touch, by their places in the list, the
-    /// later one first.
-    fn meet(&self, seats: &[u16], mut met: impl FnMut(u16, u16)) {
+    /// later one first. That is one from the `first` one on.
+    fn meet(&self, seats: &[u16], first: usize, mut met: impl FnMut(u16, u16)) {
+        let wide = |&seat: &u16| {
+            let [lo, hi] = self.box_of(&self.seats[usize::from(seat)]);
+            [lo.map(|v| v - NEAR), hi.map(|v| v + NEAR)]
+        };
+        let Some([from, to]) = seats[first..].iter().map(wide).reduce(union) else {
+            return;
+        };
         // Which are near each place, on a coarse grid of the room.
         const COARSE: f32 = 0.6;
         let mut near: HashMap<[i32; 3], Vec<u16>> = HashMap::new();
         let mut there = Vec::new();
         for (me, &seat) in seats.iter().enumerate() {
-            let [lo, hi] = self.box_of(&self.seats[usize::from(seat)]);
-            let [lo, hi] = [lo.map(|v| v - NEAR), hi.map(|v| v + NEAR)]
-                .map(|p| p.map(|v| (v / COARSE).floor() as i32));
+            let [lo, hi] = wide(&seat);
+            let close = |k: usize| lo[k] < to[k] && from[k] < hi[k];
+            if me < first && !(0..3).all(close) {
+                continue;
+            }
+            let [lo, hi] = [lo, hi].map(|p| p.map(|v| (v / COARSE).floor() as i32));
             there.clear();
             for x in lo[0]..=hi[0] {
                 for y in lo[1]..=hi[1] {
                     for z in lo[2]..=hi[2] {
                         let all = near.entry([x, y, z]).or_default();
-                        there.extend_from_slice(all);
+                        if me >= first {
+                            there.extend_from_slice(all);
+                        }
                         all.push(me as u16);
                     }
                 }
@@ -350,16 +376,23 @@ impl Plan {
 
     /// For each seat all those that touch it, or have a joint of 2 mm between them.
     pub fn neighbours(&self) -> Vec<Vec<u16>> {
-        let mut all = vec![Vec::new(); self.seats.len()];
+        let mut all = Vec::new();
+        self.join_neighbours(&mut all);
+        all
+    }
+
+    /// The same for the seats that came after the first ones, which `all` has.
+    pub fn join_neighbours(&self, all: &mut Vec<Vec<u16>>) {
+        let first = all.len();
+        all.resize(self.seats.len(), Vec::new());
         let seats: Vec<_> = (0..self.seats.len() as u16).collect();
-        self.meet(&seats, |a, b| {
+        self.meet(&seats, first, |a, b| {
             let [s, t] = [a, b].map(|i| &self.seats[usize::from(i)]);
             if contact::near(self, s, t, 2) {
                 all[usize::from(a)].push(b);
                 all[usize::from(b)].push(a);
             }
         });
-        all
     }
 
     /// The upright box around a seat.
@@ -717,6 +750,30 @@ fn find(root: &mut [usize], mut i: usize) -> usize {
     i
 }
 
+/// Each two pieces that may touch, one of them from the `first` one on, by their places.
+/// One after the other, each piece feels for all others at once.
+fn pairs(
+    plan: &Plan,
+    pieces: &[Piece],
+    parted: &BTreeSet<[u16; 2]>,
+    first: usize,
+) -> Vec<[u16; 2]> {
+    let seats: Vec<_> = pieces.iter().map(|p| p.seat).collect();
+    let both = |of: [u16; 2]| of.map(|p| &pieces[usize::from(p)]);
+    let mut out = Vec::new();
+    plan.meet(&seats, first, |me, other| {
+        let of = both([me, other]);
+        let [a, b] = of.map(|p| p.seat(plan));
+        if contact::near(plan, a, b, contact::FLUSH)
+            && !parted.contains(&pair(of[0].seat, of[1].seat))
+        {
+            out.push([me, other]);
+        }
+    });
+    out.sort_by_key(|&of| of[contact::feels(plan, both(of))]);
+    out
+}
+
 impl Cluster {
     /// Pieces in their seats, joined to each other but where that has `parted`.
     pub fn of(plan: &Plan, pieces: Vec<Piece>, parted: BTreeSet<[u16; 2]>) -> Self {
@@ -728,26 +785,30 @@ impl Cluster {
     /// The same, but [`Self::join`] is still to find the joints. Until then all that
     /// can be asked is what stands where, and what to save.
     pub fn begun(plan: &Plan, pieces: Vec<Piece>, parted: BTreeSet<[u16; 2]>) -> Self {
-        let seats: Vec<_> = pieces.iter().map(|p| p.seat).collect();
-        let both = |of: [u16; 2]| of.map(|p| &pieces[usize::from(p)]);
-        let mut waits = Vec::new();
-        plan.meet(&seats, |me, other| {
-            let of = both([me, other]);
-            let [a, b] = of.map(|p| p.seat(plan));
-            if contact::near(plan, a, b, contact::FLUSH)
-                && !parted.contains(&pair(of[0].seat, of[1].seat))
-            {
-                waits.push([me, other]);
-            }
-        });
-        // One after the other, each piece feels for all others at once.
-        waits.sort_by_key(|&of| of[contact::feels(plan, both(of))]);
+        let waits = pairs(plan, &pieces, &parted, 0);
         Self {
             pieces,
             parted,
             waits: Some(waits),
             ..Self::default()
         }
+    }
+
+    /// More pieces stand there, and are joined to what they touch.
+    pub(super) fn add(&mut self, plan: &Plan, pieces: impl IntoIterator<Item = Piece>) {
+        let (first, had) = (self.pieces.len(), self.joints.len());
+        self.pieces.extend(pieces);
+        let mut felt = contact::Felt::default();
+        for of in pairs(plan, &self.pieces, &self.parted, first) {
+            let both = of.map(|p| &self.pieces[usize::from(p)]);
+            self.joints
+                .extend(contact::between(plan, both, of, &mut felt));
+        }
+        for (me, piece) in self.pieces.iter().enumerate().skip(first) {
+            self.joints.extend(contact::ground(plan, piece, me as u16));
+        }
+        let new: Vec<_> = self.joints[had..].iter().map(|j| j.center).collect();
+        new.into_iter().for_each(|at| self.shake(at));
     }
 
     /// Look at more pairs of pieces until so many spots on their outsides are felt
@@ -876,58 +937,21 @@ impl Cluster {
         if stands {
             self.drop_hanging();
         }
-        let n = self.pieces.len();
-        // The lowest place that each piece is joined to.
-        let mut root: Vec<usize> = (0..=n).collect();
-        for joint in &self.joints {
-            let [a, b] = joint.of.map(|p| find(&mut root, usize::from(p).min(n)));
-            root[a.max(b)] = a.min(b);
-        }
-        let kept = find(&mut root, if stands { n } else { 0 });
-        let of: Vec<usize> = (0..n).map(|i| find(&mut root, i)).collect();
-        if of.iter().all(|&r| r == kept) {
+        let of = self.hang(stands);
+        let kept = of[if stands { self.pieces.len() } else { 0 }];
+        // Which part each is in, by the order that they come in.
+        let mut numbers = BTreeMap::from([(kept, 0)]);
+        let of: Vec<_> = of[..self.pieces.len()]
+            .iter()
+            .map(|root| {
+                let next = numbers.len();
+                *numbers.entry(*root).or_insert(next)
+            })
+            .collect();
+        if numbers.len() == 1 {
             return Vec::new();
         }
-        let mut parts = vec![Self {
-            shaken: std::mem::take(&mut self.shaken),
-            ..Self::default()
-        }];
-        // Where each went, by its place and by its seat.
-        let mut part_of = vec![usize::MAX; n + 1];
-        part_of[kept] = 0;
-        let mut place = Vec::with_capacity(n);
-        let mut seats = Vec::with_capacity(n);
-        for (piece, &root) in self.pieces.iter().zip(&of) {
-            if part_of[root] == usize::MAX {
-                part_of[root] = parts.len();
-                parts.push(Self::default());
-            }
-            let part = part_of[root];
-            place.push((part, parts[part].pieces.len() as u16));
-            parts[part].pieces.push(*piece);
-            seats.push((piece.seat, part));
-        }
-        for joint in &self.joints {
-            let (part, a) = place[usize::from(joint.of[0])];
-            let b = place.get(usize::from(joint.of[1])).map_or(GROUND, |p| p.1);
-            parts[part].joints.push(Joint {
-                of: [a, b],
-                ..*joint
-            });
-        }
-        // A gap belongs to each part that has a piece on both sides of it.
-        seats.sort_unstable();
-        seats.dedup();
-        for [a, b] in std::mem::take(&mut self.parted) {
-            let first = seats.partition_point(|s| s.0 < a);
-            for &(_, part) in seats[first..].iter().take_while(|s| s.0 == a) {
-                let there = b == GROUND && part == 0;
-                if there || seats.binary_search(&(b, part)).is_ok() {
-                    parts[part].parted.insert([a, b]);
-                }
-            }
-        }
-        *self = parts.remove(0);
+        let parts = self.split(&of, 1);
         // What only lay on each other falls apart, like the drums of a column or a
         // cup and its table, and plaster comes off its laths.
         let falls = [&material::DRY, &material::LAID, &material::KEYS];
@@ -940,6 +964,111 @@ impl Cluster {
         apart
     }
 
+    /// The first of those that each piece hangs together with, and the ground does, or
+    /// not through that.
+    fn hang(&self, ground: bool) -> Vec<usize> {
+        let n = self.pieces.len();
+        let mut root: Vec<usize> = (0..=n).collect();
+        for joint in self.joints.iter().filter(|j| ground || j.of[1] != GROUND) {
+            let [a, b] = joint.of.map(|p| find(&mut root, usize::from(p).min(n)));
+            root[a.max(b)] = a.min(b);
+        }
+        (0..=n).map(|i| find(&mut root, i)).collect()
+    }
+
+    /// Keep what is in part 0 and take out the others. No joint is between two of them, and
+    /// so many of them stand on the ground.
+    fn split(&mut self, of: &[usize], stand: usize) -> Vec<Self> {
+        let count = of.iter().max().map_or(0, |last| last + 1).max(1);
+        let mut parts = vec![Self::default(); count];
+        parts[0].shaken = std::mem::take(&mut self.shaken);
+        // Where each went, by its place and by its seat.
+        let mut place = Vec::with_capacity(of.len());
+        let mut seats = Vec::with_capacity(of.len());
+        for (piece, &part) in self.pieces.iter().zip(of) {
+            place.push(parts[part].pieces.len() as u16);
+            parts[part].pieces.push(*piece);
+            seats.push((piece.seat, part));
+        }
+        for joint in &self.joints {
+            let to = joint.of.map(|p| place.get(usize::from(p)));
+            parts[of[usize::from(joint.of[0])]].joints.push(Joint {
+                of: to.map(|p| *p.unwrap_or(&GROUND)),
+                ..*joint
+            });
+        }
+        // A gap belongs to each part that has a piece on both sides of it.
+        seats.sort_unstable();
+        seats.dedup();
+        for [a, b] in std::mem::take(&mut self.parted) {
+            let first = seats.partition_point(|s| s.0 < a);
+            for &(_, part) in seats[first..].iter().take_while(|s| s.0 == a) {
+                let there = b == GROUND && part < stand;
+                if there || seats.binary_search(&(b, part)).is_ok() {
+                    parts[part].parted.insert([a, b]);
+                }
+            }
+        }
+        *self = parts.remove(0);
+        parts
+    }
+
+    /// Take out all that hangs together with some of its pieces, but not what only stands
+    /// on the same ground.
+    pub(super) fn take(&mut self, begins: impl Fn(&Piece) -> bool) -> Self {
+        let of = self.hang(false);
+        let roots: BTreeSet<_> = (self.pieces.iter().zip(&of))
+            .filter_map(|(piece, root)| begins(piece).then_some(*root))
+            .collect();
+        let of: Vec<_> = of[..self.pieces.len()]
+            .iter()
+            .map(|root| usize::from(roots.contains(root)))
+            .collect();
+        // A gap to something that stays is not forgotten.
+        let gaps = self.parted.clone();
+        let out = self.split(&of, 2).pop().unwrap_or_default();
+        self.parted = gaps;
+        out
+    }
+
+    /// Lose some of its pieces, and the joints to them.
+    pub(super) fn drop(&mut self, goes: impl Fn(&Piece) -> bool) {
+        let of: Vec<_> = (self.pieces.iter())
+            .map(|piece| usize::from(goes(piece)))
+            .collect();
+        let gone = |p: &u16| of.get(usize::from(*p)) == Some(&1);
+        self.joints.retain(|joint| !joint.of.iter().any(gone));
+        self.split(&of, 1);
+    }
+
+    /// Put something back that was taken out, in the order of the seats.
+    pub(super) fn put(&mut self, other: Self) {
+        let had = self.pieces.len();
+        self.pieces.extend(other.pieces);
+        let mut order: Vec<_> = (0..self.pieces.len()).collect();
+        order.sort_by_key(|&i| self.pieces[i]);
+        let mut place = vec![0; order.len()];
+        for (to, &from) in order.iter().enumerate() {
+            place[from] = to as u16;
+        }
+        self.pieces = order.into_iter().map(|i| self.pieces[i]).collect();
+        let joints = std::mem::take(&mut self.joints).into_iter();
+        let all = joints
+            .map(|j| (0, j))
+            .chain(other.joints.into_iter().map(|j| (had, j)));
+        self.joints = all
+            .map(|(first, joint)| Joint {
+                of: joint.of.map(|p| match p {
+                    GROUND => GROUND,
+                    p => place[first + usize::from(p)],
+                }),
+                ..joint
+            })
+            .collect();
+        self.parted.extend(other.parted);
+        self.shaken.extend(other.shaken);
+    }
+
     pub fn mass(&self, plan: &Plan) -> f32 {
         self.pieces.iter().map(|p| p.mass(plan)).sum()
     }
@@ -947,6 +1076,11 @@ impl Cluster {
 
 fn dot(a: V3, b: V3) -> f32 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn union([a, b]: [V3; 2], [c, d]: [V3; 2]) -> [V3; 2] {
+    let end = |f: fn(f32, f32) -> f32, p: V3, q: V3| std::array::from_fn(|k| f(p[k], q[k]));
+    [end(f32::min, a, c), end(f32::max, b, d)]
 }
 
 pub fn cross([a, b, c]: V3, [x, y, z]: V3) -> V3 {

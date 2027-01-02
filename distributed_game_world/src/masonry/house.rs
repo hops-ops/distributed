@@ -10,11 +10,11 @@ use super::{about, goods, goods::Spot, Form, Frame, Hall, Material, Plan, Seat, 
 mod brick;
 pub(super) mod carpentry;
 pub(super) mod chimney;
-mod cladding;
+pub(super) mod cladding;
 mod design;
 mod ell;
 mod gutters;
-mod joinery;
+pub(super) mod joinery;
 mod porch;
 mod rooms;
 mod things;
