@@ -986,7 +986,6 @@ for (const [what, reads] of [
 ]) {
 	test(
 		`a live query${what} keeps a row that came before the answer to a command of a closed one`,
-		finding('21: an answer that was asked for before a frame is written over it'),
 		async () => {
 			const page = sharedLists(
 				{

@@ -1023,10 +1023,6 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 				);
 			}
 		}
-		// Query and live operation hashes describe independent protocol
-		// streams. A handoff is authoritative, but must receive a fresh local
-		// index revision rather than reusing the inactive stream's revision.
-		if (sourceSwitched) disposition = 'fresh';
 		/*
 		 * Without positions nothing tells whether an answer or the last frame of a
 		 * stream is the newer one. The stream says what changes after its frame, so an
@@ -1053,12 +1049,13 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 			});
 		}
 		// Snapshot frames receive local membership revisions, not fabricated
-		// projection clocks. Requests have theirs since they began, so what was
-		// written meanwhile stays. No result has the revision of another one, also at
-		// its position: that tells nothing of a table without a projector, or of what
-		// was written since.
+		// projection clocks. Requests have theirs since they began, so what another
+		// operation wrote meanwhile stays, unless positions say that the answer is later
+		// than that. That it is later than what its own stream said is not enough. No
+		// result has the revision of another one, also at its position: that tells
+		// nothing of a table without a projector, or of what was written since.
 		const indexRevision =
-			sourceSwitched || (writeIndexes && shared.disposition === 'higher')
+			writeIndexes && shared.disposition === 'higher'
 				? this.#operations.allocateIndexRevision()
 				: (requestRevision ?? this.#operations.allocateIndexRevision());
 		const overtaken = new Set(

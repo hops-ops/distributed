@@ -649,8 +649,10 @@ the same members in it, whatever fields they select:
   which it has the members that are there or that a subscription said last: that makes
   one good again that was stale. One that a field of the answer failed in stays as good
   as it was, and so does one that the answer has not got at all.
-- An answer does not write a relationship that was written after it was asked for. If
-  its query still lacks something, it is asked for once more.
+- An answer does not write a relationship that was written after it was asked for. That
+  holds too if positions say that the answer is later than the last frame of its own
+  query: another query may have written it since. If its query still lacks something, it
+  is asked for once more.
 - An answer with errors puts its query in `error`. If the last frame of the query's own
   subscription had none, that begins anew, once for each such answer: its first frame has
   what the answer lacks, and is from after a command that asked. So the query is `ready`
