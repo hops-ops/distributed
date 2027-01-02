@@ -24,3 +24,5 @@ short-difference-projected: 0 of 3 seeds with findings, 0 lines
 short-difference-tiny: 0 of 4 seeds with findings, 0 lines
 wakes-no-gate: 3 of 3 seeds with findings, 122 lines
 wakes-none: 0 of 3 seeds with findings, 0 lines
+none-open (--projected yes --open yes, rows changed in place): 0 of 6 seeds with findings
+short-difference-open (the same): 3 of 6 seeds with findings

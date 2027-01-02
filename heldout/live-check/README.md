@@ -95,6 +95,8 @@ rows, the policies and the query alone. `pairs` counts the pairs of a commit and
 read for each reason, and how many of them executed. `closed` is for none of the
 reasons and `aside` for a commit to tables that the query does not read: of both, one
 that executes is a finding, and `wakes.py` shows it.
+An execution later than `--quiet` (at least 110 ms after the commit's answer) is put down to
+the commit after it. On a busy machine repeat a seed with findings with `--quiet 1500`.
 
 ## Timing
 

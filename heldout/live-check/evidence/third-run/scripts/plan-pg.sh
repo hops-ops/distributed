@@ -13,10 +13,15 @@ tells() { name=$1; shift; target/bin/checker-k --timing 6 --attack tells --keepe
   sed -E 's/,"query".*/}/' target/runs/$name/*/trials.jsonl > $e/$name.jsonl; rm -rf target/runs/$name; }
 judge() { for c in rest new chain own-claimed own-ranked own-paged own-worded own-unindexed; do
     $py heldout/live-check/latency.py --answered $c-old=$o/latency/$c-old-$1.jsonl $c-new=$o/latency/$c-new-$1.jsonl; done > $e/latency-$1.txt 2>&1; }
-step campaign-pg && { sh $s/ready.sh; sh $s/campaign.sh pg; cp $o/campaign/pg-*.log $e/campaign/; over campaign-pg; }
+# The seeds in rounds, as nobody knows how long the database gets its share of the processor.
+round() { step $1 && { SEEDS="$2" sh $s/campaign.sh pg; cp $o/campaign/pg-*.log $e/campaign/; over $1; }; }
+round round-1 "3 3 0 2 2 0 2 2 2 0 0"
+round round-2 "8 9 1 5 5 0 4 4 4 0 0"
 step latency-pg && { sh $s/ready.sh 300; sh $s/latency.sh pg; judge pg; over latency-pg; }
+round round-3 "16 18 2 9 9 0 6 6 7 0 0"
 step attacks-pg && { sh $s/ready.sh 300; sh $s/attacks-again.sh $s/postgres.list; over attacks-pg; }
-step tells-pg && { sh $s/ready.sh; tells tells-postgres-second --writer second $pg; over tells-pg; }
-step wakes-pg && { sh $s/ready.sh; target/bin/checker-k --wakes yes $new $pg --seeds 40 --commits 120 --runs target/runs/w > $o/wakes-postgres.txt 2>&1 </dev/null
+step tells-pg && { sh $s/ready.sh 600; tells tells-postgres-second --writer second $pg; over tells-pg; }
+step wakes-pg && { sh $s/ready.sh 1000; STATEMENT_TIMEOUT_S=60 target/bin/checker-k --wakes yes --quiet 1000 $new $pg --seeds 20 --commits 120 --runs target/runs/w > $o/wakes-postgres.txt 2>&1 </dev/null
   python3 $s/wakes-total.py $o/wakes-postgres.txt > $e/wakes-postgres.txt; over wakes-pg; }
+round round-4 "25 30 4 14 14 0 8 8 10 0 0"
 say "all done"

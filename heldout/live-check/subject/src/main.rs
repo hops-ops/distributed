@@ -28,6 +28,7 @@ use distributed::ReadModelWritePlanStore;
 use spec::{App, Commit, Reply};
 use std::io::Write as _;
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, BufReader};
 
 pub type Failure = Box<dyn std::error::Error + Send + Sync>;
@@ -84,6 +85,10 @@ async fn run<St: SqlStores>(
         .change_stream(changes);
     if let Some(key) = app.protocol_key {
         engine = engine.protocol_token_key(key);
+    }
+    // A database that is starved by what else its host does needs longer.
+    if let Ok(seconds) = std::env::var("STATEMENT_TIMEOUT_S") {
+        engine = engine.statement_timeout(Duration::from_secs(seconds.parse()?));
     }
     if let Some(versions) = versions {
         engine = engine.gateway_versions(versions);

@@ -144,7 +144,8 @@ async fn drive(options: &Options, name: &str) -> Result<(Counts, Vec<Value>), Fa
         process.commit(&commit).await?;
         // The follower looks each 25 ms, and a tick comes each 102 ms.
         tokio::time::sleep(Duration::from_millis(110)).await;
-        let executed = settled(&mut origin, Duration::from_millis(150)).await?;
+        // An execution that comes later still is put down to the next commit.
+        let executed = settled(&mut origin, options.quiet).await?;
         let known = |statement: &&String| {
             let mut all = watched.iter();
             all.any(|read| read.statements.contains(*statement))
