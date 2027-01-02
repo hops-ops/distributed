@@ -1,7 +1,7 @@
 /**
  * The fifth review of the offline command queue (pull request 666). Each test is named for
- * what it proves, and fails at b82218d46. They are left out of `npm test`: run them with
- * `OFFLINE_REVIEW=1`.
+ * what it proves. J1 to J4 fail at b82218d46, and are left out of `npm test`: run them with
+ * `OFFLINE_REVIEW=1`. The last one holds, and is for a fault that no other test notices.
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -185,3 +185,38 @@ test(
 		assert.deepEqual(ran(world), ['of the last visit', 'of this one']);
 	}
 );
+
+/*
+ * It holds. But if the queue goes on at once (`#pass` without `await … change`) instead of
+ * waiting for the one ahead, every other test passes, the model too: there an answer takes
+ * a few turns. Here it takes ten seconds, in which the page would do nothing but read the disk.
+ */
+test('while the queue waits for the answer to one that is not kept, it leaves the disk alone', async () => {
+	const world = new CommandWorld();
+	const { clock } = world.profile;
+	const page = commandPage(world, { user: 'ada' });
+	page.render('tasks');
+	await world.advance(SAVED);
+	const late = () =>
+		new ReadableStream({
+			start(body) {
+				clock.setTimeout(() => {
+					body.enqueue(new TextEncoder().encode('{}'));
+					body.close();
+				}, 10_000);
+			}
+		});
+	world.answers = (query) => (query === 'Client_secret_write' ? new Response(late()) : undefined);
+	page.issue('secret.write', { id: '1', title: 'not kept' });
+	const { commandId } = page.issue('todo.rename', { id: '1', title: 'behind it' });
+	await world.advance(1_000);
+	assert.equal(kept(world).length, 1);
+	const { length } = world.profile.durabilities;
+	await world.advance(8_000);
+
+	assert.deepEqual(ran(world), [], 'it still waits');
+	assert.ok(world.profile.durabilities.length - length < 5, 'it asks for the disk again and again');
+	await world.advance(30_000);
+	assert.equal(typeof page.outcomes.get(commandId), 'object');
+	assert.deepEqual(kept(world), []);
+});
