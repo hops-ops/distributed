@@ -142,7 +142,7 @@ impl Stream {
 
     /// The pose may be previewing the admitted part of an exchange. Match
     /// that displayed action, since the room's latest checkpoint can lead it.
-    fn presented_bout(&self) -> &Bout {
+    pub(crate) fn presented_bout(&self) -> &Bout {
         if self.time > f64::from(self.frame.tick()) + 1. {
             self.preview
                 .as_ref()
@@ -174,6 +174,8 @@ impl Stream {
         crate::cinematic_camera::ground_aim_weight(lowest)
     }
 
+    /// Return the displayed poses and their exact time in simulation ticks.
+    /// Keep impact ticks integral for both facial and sound cue comparisons.
     pub fn draw(
         &mut self,
         bank: &Bank,
@@ -212,12 +214,12 @@ impl Stream {
             if let Some(sweep) = &self.sweep {
                 sweep.apply(&rigs[0], &mut pair[0], run, age);
             }
-            let clock = if progress < 0. {
+            let tick = if progress < 0. {
                 f64::from(self.bout.feedback.tick)
             } else {
                 self.time
             };
-            return (pair, clock / f64::from(HZ));
+            return (pair, tick);
         }
         // A disposable copy owns the extra poses. Never advance
         // the checkpoint, cues or the confirmed IK/contact history.
@@ -239,13 +241,13 @@ impl Stream {
         } else {
             (self.time - f64::from(bout.tick)).clamp(0., 1.)
         };
-        let clock = (if bout.hit_stop > 0 {
+        let tick = if bout.hit_stop > 0 {
             f64::from(bout.feedback.tick)
         } else {
             f64::from(bout.tick) + alpha
-        }) / f64::from(HZ);
+        };
         let poses = director.sample(bank, bout, rigs, alpha);
-        (poses, clock)
+        (poses, tick)
     }
 }
 
@@ -422,6 +424,7 @@ mod tests {
                 // should be still. Then follow through to the release.
                 let mut at_rest = None;
                 let (_, stopped) = stream.draw(&bank, &rigs, [V::ONE; 2], 0.);
+                assert_eq!(stopped, f64::from(bout.feedback.tick));
                 for _ in 0..36 {
                     at_rest = Some(stream.draw(&bank, &rigs, [V::ONE; 2], 1000. / 60.));
                 }

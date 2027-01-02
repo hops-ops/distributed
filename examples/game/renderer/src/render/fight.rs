@@ -119,8 +119,9 @@ impl Fights {
             let scales = [p.outfit_scale(), q.outfit_scale()];
             t.stream
                 .fit_run(bank, &rigs, scales, || q.chest_vertices(scene))?;
-            let (mut poses, clock) = t.stream.draw(bank, &rigs, scales, ms);
-            t.presented = Some(clock * f64::from(game_sim::mobpit::sparring::HZ));
+            let (mut poses, tick) = t.stream.draw(bank, &rigs, scales, ms);
+            let clock = tick / f64::from(game_sim::mobpit::sparring::HZ);
+            t.presented = Some(tick);
             if a == "controlled" || b == "controlled" {
                 self.ground_aim = self.ground_aim.max(t.stream.ground_aim(&rigs, &poses));
             }
@@ -136,7 +137,8 @@ impl Fights {
                 }
                 let pose = &mut poses[i];
                 pose.frame.hips -= t.offsets[i];
-                avatar.street_pose(scene, pose, clock, Vector3::ZERO, t.yaw)?;
+                let reaction = crate::sparring::reaction(t.stream.presented_bout(), i, tick);
+                avatar.street_pose(scene, pose, clock, t.yaw, reaction)?;
                 avatar.practice_effects(scene, pose, reduced)?;
                 if let Some((people, rows)) = &mut contacts {
                     let identity = ground::identity(key);

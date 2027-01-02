@@ -237,8 +237,9 @@ impl OpenMat {
             }
         }
         for (i, p) in poses.iter().enumerate() {
+            let reaction = crate::sparring::reaction(&self.bout, i, f64::from(tick) + alpha);
             self.fighters[i ^ first]
-                .practice(scene, p, clock)
+                .practice(scene, p, clock, reaction)
                 .map_err(js)?;
             self.fighters[i ^ first]
                 .practice_effects(scene, p, reduced)

@@ -1,6 +1,7 @@
 //! Vesper players share imported geometry and textures. Bind a fresh hierarchy
 //! and mixer for each player, then sample it from distance travelled.
 use super::{Arc, Color, NodeKind, Object3D, Quaternion, ShaderProgram};
+use crate::face::Reaction;
 use crate::raptor::talons::Perch;
 use crate::speech::Line;
 use crate::wardrobe::Outfit;
@@ -524,6 +525,8 @@ pub(super) struct Avatar {
 // Room animation sets up materials before both partners have been bound.
 // Sample dynamic anchors only once, after the director places the head.
 struct PairedDynamics {
+    phase: f64,
+    reduced: bool,
     reach: f64,
     near: f64,
     input: crate::secondary::Drivers,
@@ -1051,11 +1054,13 @@ impl Avatar {
                 dt,
                 attack,
             );
+            // The health snapshot can arrive ahead of the paired pose.
+            // Wait for contact on its playback clock before showing pain.
             self.face.answer(&crate::face::Events {
-                hurt: self.performance.pain() == 1.,
+                hurt: !fighting && self.performance.pain() == 1.,
                 startled: calm,
-                strikes: attack > 0.2,
-                guards: entity.defense > 0,
+                strikes: !fighting && attack > 0.2,
+                guards: !fighting && entity.defense > 0,
                 threat: match entity.raider {
                     Some(_) if entity.state == 2 => 0.2 + entity.tele / 320.,
                     Some(_) => 0.2,
@@ -1064,7 +1069,8 @@ impl Avatar {
                 strains: entity.dash > 0 || entity.reach.is_some(),
                 plunges: entity.airborne && !flying && entity.vz < -11.,
                 weak: entity.kind == super::ActorKind::Player && entity.hp < 25.,
-                greets: self.travel.visit.hands_busy() || self.travel.sidewalk.greets().is_some(),
+                greets: !fighting
+                    && (self.travel.visit.hands_busy() || self.travel.sidewalk.greets().is_some()),
             });
             if let Some(text) = &entity.say {
                 self.face.say(Line::read(text));
@@ -1257,6 +1263,8 @@ impl Avatar {
         let near = 1. - super::flight::ramp(12., 16., camera_distance);
         let shape = if fighting {
             self.paired_dynamics = Some(PairedDynamics {
+                phase,
+                reduced,
                 reach,
                 near,
                 input,
@@ -1395,6 +1403,7 @@ impl Avatar {
         scene: &mut Scene,
         pose: &crate::sparring::Pose,
         clock: f64,
+        reaction: Reaction,
     ) -> Result<(), String> {
         use game_sim::vesper::{DYE, LEGS, TRIM};
         let first = self.index == 0;
@@ -1419,16 +1428,7 @@ impl Avatar {
                 stowed: false,
             },
         )?;
-        self.paired_pose(scene, pose, clock)
-    }
-
-    pub(super) fn paired_pose(
-        &mut self,
-        scene: &mut Scene,
-        pose: &crate::sparring::Pose,
-        clock: f64,
-    ) -> Result<(), String> {
-        self.place_pair(scene, pose, clock, false)
+        self.place_pair(scene, pose, clock, false, reaction)
     }
 
     pub(super) fn street_fall(
@@ -1447,7 +1447,7 @@ impl Avatar {
         };
         let yaw = f64::from(entity.face);
         let clock = t / f64::from(game_sim::mobpit::sparring::HZ);
-        self.street_pose(scene, &pose, clock, super::Vector3::ZERO, yaw)?;
+        self.street_pose(scene, &pose, clock, yaw, Reaction::default())?;
         self.practice_effects(scene, &pose, reduced)
     }
 
@@ -1456,14 +1456,14 @@ impl Avatar {
         scene: &mut Scene,
         pose: &crate::sparring::Pose,
         clock: f64,
-        mount_position: super::Vector3,
         mount_yaw: f64,
+        reaction: Reaction,
     ) -> Result<(), String> {
         let mount = scene.get_mut(self.mount).map_err(error)?;
-        mount.position = mount_position;
+        mount.position = super::Vector3::ZERO;
         mount.quaternion = Quaternion::from_rotation_y(mount_yaw);
         mount.matrix_world_needs_update = true;
-        self.place_pair(scene, pose, clock, true)
+        self.place_pair(scene, pose, clock, true, reaction)
     }
 
     fn place_pair(
@@ -1472,6 +1472,7 @@ impl Avatar {
         pose: &crate::sparring::Pose,
         clock: f64,
         street: bool,
+        mut reaction: Reaction,
     ) -> Result<(), String> {
         let armed = pose.equipment == game_sim::mobpit::sparring::Equipment::SwordShield;
         for (slot, action) in self.mixer.actions.iter_mut().enumerate() {
@@ -1528,16 +1529,27 @@ impl Avatar {
             sleeves
         };
         let outfit = self.outfit.ok_or("missing paired outfit")?;
-        let (reach, near) = self
+        let (reach, near, phase, still) = self
             .paired_dynamics
             .as_ref()
-            .map_or((1., 1.), |frame| (frame.reach, frame.near));
+            .map_or((1., 1., self.index as f64 * 4., true), |frame| {
+                (frame.reach, frame.near, frame.phase, frame.reduced)
+            });
+        // Keep a little of the clip's strain during a release or stumble.
+        // Sample the same speech and blink state without advancing either.
+        reaction.effort = reaction.effort.max(0.2 * pose.strain);
+        let down = if pose.knocked_out {
+            1.
+        } else {
+            self.performance.falling()
+        };
+        let (face, _) = self.face.sample(phase, down, still, reaction);
         let details = PoseDetails::new(
             scene,
             self.travel.eyes[0],
             sleeves,
             reach,
-            self.face.weights.map(|w| w * near),
+            face.map(|w| w * near),
             outfit,
         )?;
         let guides = if let Some(frame) = self.paired_dynamics.take() {

@@ -226,6 +226,7 @@ mod sidewalk;
 mod sky_model;
 #[cfg(any(target_arch = "wasm32", test))]
 mod sparring;
+#[cfg(any(target_arch = "wasm32", test))]
 mod speech;
 #[cfg(any(target_arch = "wasm32", test))]
 mod traffic;
