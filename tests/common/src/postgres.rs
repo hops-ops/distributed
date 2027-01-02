@@ -14,7 +14,7 @@ use crate::env as env_support;
 const ACQUIRE_TIMEOUT: Duration = Duration::from_secs(200);
 
 /// How long a test that is over waits for its schema to go.
-const DROP_TIMEOUT: Duration = Duration::from_secs(60);
+const DROP_TIMEOUT: Duration = Duration::from_secs(200);
 
 /// How often [`persist`] tries.
 const ATTEMPTS: u32 = 5;
@@ -151,8 +151,12 @@ impl PostgresTestSchema {
             .after_connect({
                 let schema_name = self.schema_name.clone();
                 move |connection, _metadata| {
-                    let search_path =
-                        format!("SET search_path TO {}", quote_identifier(&schema_name));
+                    // No test needs what it wrote to outlive a crash of the server,
+                    // so its commits do not wait for a disk that others keep busy.
+                    let search_path = format!(
+                        "SET search_path TO {}; SET synchronous_commit TO off",
+                        quote_identifier(&schema_name)
+                    );
                     Box::pin(async move {
                         connection.execute(audited_schema_sql(search_path)).await?;
                         Ok(())
