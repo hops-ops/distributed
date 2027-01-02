@@ -621,6 +621,12 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 					arm.training.place === 'field' && arm.weapon === weapon && (arm.arms & 15) !== 0;
 			}, primary, { ...tick, timeout: 90_000 });
 
+			// Verify the update restores Bob's field position before travelling
+			// to Coppercross, which has a different spawn.
+			await deploy(bob, true);
+			await waitForGame(bob);
+			await checkBob();
+
 			// A street visit is a trip to the city as the authenticated
 			// character. A guest name and an arbitrary zone cannot override it.
 			await bob.goto(`${ORIGIN}/pit?fight=street&zone=pit.9.9&name=guest`, { waitUntil: 'commit' });
@@ -666,9 +672,6 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 			}, target, ready);
 			assert.equal(await bob.textContent('[data-testid=user]'), 'bob');
 		}
-		await deploy(bob, true);
-		await waitForGame(bob);
-		await checkBob();
 		assert.deepEqual(errors, []);
 
 	} finally {
