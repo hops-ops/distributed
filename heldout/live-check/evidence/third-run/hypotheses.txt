@@ -16,3 +16,14 @@ behind the gateway, plain frames (12 cases each on both databases).
 Expected to tell, as the documentation lists them: worded, unindexed, mixed?, comment?, membership, tagging, hidden.
 
 Residues: no test, a measurement: shares with and without, and how many probes for 99 in 100.
+
+1 January, 19:26, after peers-one-sqlite (right in 77 of 100 by the learned judge, p 2e-88), before peers-busy:
+A denied row whose owner has 33 live reads open on the same server wakes those, and the user's own change
+within 6 ms of it comes some 6 to 13 ms later. The contract says of this that it tells how busy the server is,
+"but not with what". So peers-busy compares it with a row of another table that wakes 33 reads of the same owner.
+  C  denied against busy: the learned judge at p below 0.05 / 2 would mean that it does tell with what.
+
+1 January, 20:00, after peers-busy-sqlite (right in 79 of 100 against busy, p 4e-71), before peers-few:
+  D  the same with an owner who has 2 of the 33 reads open, which is more like an application: denied against
+     elsewhere and against busy, the learned judge, each at p below 0.05 / 4 (two databases).
+  E  peers-one-tick: the user's own change comes 0 to 90 ms after, by the other process: p below 0.05.
