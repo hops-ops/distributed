@@ -12,7 +12,7 @@ import { PageCommand, PageOrder, commandFailure } from '../dist/replica/command-
 import { ReplicaCommandContractError } from '../dist/replica/commands/errors.js';
 import { ReplicaCommandRuntimeError } from '../dist/replica/command-runtime/errors.js';
 import { assertCommandSession, commandSession } from '../dist/replica/command-runtime/lib/session.js';
-import { macrotask } from './fixtures/fake-browser.mjs';
+import { deferred, macrotask } from './fixtures/fake-browser.mjs';
 import { ASKED, DATABASE, HOUR, LIFETIME, SAVED, sessionOf } from './fixtures/offline-world.mjs';
 
 const MINUTE = 60_000;
@@ -982,7 +982,7 @@ test('nor one that awaits its turn while somebody else signs in', async () => {
 	const page = opened(world);
 	await world.advance(SAVED);
 	// Another tab sends, which takes its time, and then this one hears nothing.
-	const { promise, resolve } = Promise.withResolvers();
+	const { promise, resolve } = deferred();
 	const [name] = world.profile.databases.keys();
 	world.session = 'bob';
 	const bob = commandPage(world, { offline: false });
@@ -1726,7 +1726,7 @@ test('who gives up one that is not kept, or not yet, hears as without a store', 
 	]) {
 		for (const offline of [{}, false]) {
 			const world = new CommandWorld();
-			const { promise, resolve: loaded } = Promise.withResolvers();
+			const { promise, resolve: loaded } = deferred();
 			// The one is given up as its code is loaded, the other as the server has run it.
 			if (name === 'todo.rename') world.loads = () => promise;
 			const page = opened(world, { offline });
@@ -2174,7 +2174,7 @@ test('nor one that waited for a credential, or for a command that is not kept', 
 					: {})
 			});
 			await world.advance(SAVED);
-			if (waits === 'credential') credential = Promise.withResolvers();
+			if (waits === 'credential') credential = deferred();
 			else {
 				world.transit = () => 400;
 				page.issue('secret.write', { id: '1', title: 'first' });
@@ -2291,7 +2291,7 @@ test('a command that waits for a store which ends before it has opened ends with
 
 test('nor does one that was issued on her page go as his, whose page it is once its code is loaded', async () => {
 	const world = new CommandWorld();
-	const { promise, resolve: loaded } = Promise.withResolvers();
+	const { promise, resolve: loaded } = deferred();
 	world.loads = () => promise;
 	const page = opened(world);
 	await world.advance(SAVED);
@@ -2304,6 +2304,104 @@ test('nor does one that was issued on her page go as his, whose page it is once 
 	await world.advance(SAVED);
 	assert.deepEqual([...page.outcomes.values()], ['REPLICA_COMMAND_SCOPE_INVALIDATED']);
 	assert.deepEqual([world.service.ran, kept(world)], [[], []]);
+});
+
+/** What loads the code of commands for a page of this `world` waits for what this yields. */
+function slowCode(world) {
+	const { promise, resolve } = deferred();
+	world.loads = () => promise;
+	return () => resolve(true);
+}
+
+test('what is left on the disk is sent, though another store is opened before the code of commands is there', async () => {
+	for (const how of ['in its place', 'after it']) {
+		for (const between of [0, 2, 20, 60]) {
+			for (const after of [0, 1, 40]) {
+				const { world, calls } = await left(['todo.rename', ONE]);
+				world.online = true;
+				const loaded = slowCode(world);
+				const page = opened(world);
+				for (let turn = 0; turn < between; turn += 1) await macrotask();
+				if (how === 'after it') page.offline.destroy();
+				page.openOffline('ada');
+				for (let turn = 0; turn < after; turn += 1) await macrotask();
+				loaded();
+				await world.advance(SAVED);
+				assert.deepEqual(ids(commands(page)), ids(calls), `${how}, after ${between} turns and ${after}`);
+				converged(world, page);
+			}
+		}
+	}
+	assert.deepEqual(reports(), []);
+});
+
+test('one that waits for the code of commands ends with its store, unless there is another by then', async () => {
+	for (const ends of ['destroy', 'signOut', 'nobody', 'another']) {
+		const world = new CommandWorld();
+		const loaded = slowCode(world);
+		const page = opened(world);
+		await world.advance(SAVED);
+		const { commandId } = page.issue('todo.rename', ONE);
+		await world.settle();
+		if (ends === 'another' || ends === 'nobody') page.openOffline(ends === 'nobody' ? null : 'ada');
+		else await page.offline[ends]();
+		await world.settle();
+		loaded();
+		await world.advance(SAVED);
+		const outcome = page.outcomes.get(commandId);
+		const expected = ends === 'another' ? ['ONE', ['ONE']] : [ABORTED, []];
+		assert.deepEqual([outcome.title ?? outcome, first(world)], expected, ends);
+		assert.deepEqual(kept(world), []);
+	}
+	assert.deepEqual(reports(), []);
+});
+
+test('a signal ends at once what waits for the code of commands, whichever store is open', async () => {
+	for (const stores of [0, 1, 2]) {
+		const world = new CommandWorld();
+		const loaded = slowCode(world);
+		const page = opened(world, stores === 0 ? { offline: false } : {});
+		await world.advance(SAVED);
+		const gives = new AbortController();
+		const { commandId } = page.issue('todo.rename', ONE, { signal: gives.signal });
+		await world.settle();
+		if (stores === 2) page.openOffline('ada');
+		await world.settle();
+		gives.abort();
+		await world.settle();
+		assert.equal(page.outcomes.get(commandId), ABORTED);
+		loaded();
+		await world.advance(SAVED);
+		assert.deepEqual([first(world), kept(world)], [[], []]);
+		// It is in nobody's way.
+		page.issue('secret.write', { id: '1', title: 'later' });
+		await world.advance(SAVED);
+		assert.deepEqual(first(world), ['later']);
+	}
+});
+
+test('an attempt that is repeated gives way to what the disk has by then, as the first one does', async () => {
+	const { world } = await left(['todo.rename', ONE]);
+	world.online = true;
+	let credential = {};
+	const page = opened(world, { offline: false, session: { getAuth: () => credential } });
+	await world.advance(SAVED);
+	const { promise, resolve } = deferred();
+	world.loses = (query) => {
+		if (query !== 'Client_secret_write') return false;
+		world.loses = () => false;
+		credential = promise;
+		return true;
+	};
+	const { commandId } = page.issue('secret.write', { id: '1', title: 'later' }, { transportRetries: 1 });
+	await world.settle();
+	assert.equal(commands(page).length, 1, 'and the next one waits for its credential');
+	page.openOffline('ada');
+	await world.settle();
+	resolve({});
+	await world.advance(SAVED);
+	assert.deepEqual(first(world), ['ONE', 'later']);
+	assert.equal(page.outcomes.get(commandId).title, 'later');
 });
 
 /* 7. A command is known by its place on the disk. */
@@ -3902,7 +4000,7 @@ test('also if another one waits between them, and if that gives up its turn', as
 });
 
 test('but one that waits for no kept one goes as without a store, whatever the queue does', async () => {
-	const { promise, resolve } = Promise.withResolvers();
+	const { promise, resolve } = deferred();
 	const world = new CommandWorld();
 	const page = opened(world, {
 		through: (transport) => ({
@@ -4318,11 +4416,11 @@ test('only who issued a command of which nothing was sent hears that it did not 
 	const command = new PageCommand('id', { user: 'ada' });
 	const recovery = { commandId: 'id' };
 	const failure = (code) => new ReplicaCommandRuntimeError(code, { commandId: 'id', recovery });
-	const none = ['ABORTED', 'AUTHORITY_UNAVAILABLE', 'ID_IN_USE', 'RELOADING', 'SCOPE_INVALIDATED'].map(
+	const none = ['ABORTED', 'AUTHORITY_UNAVAILABLE', 'ID_IN_USE', 'QUEUE_FULL', 'RELOADING', 'SCOPE_INVALIDATED'].map(
 		(code) => failure(`REPLICA_COMMAND_${code}`)
 	);
-	none.push(new ReplicaCommandContractError('REPLICA_COMMAND_INPUT_INVALID', 'input'));
-	const some = ['REJECTED', 'OUTCOME_PENDING', 'PROTOCOL_INVALID', 'DISPOSED', 'TRANSPORT_AMBIGUOUS'].map(
+	none.push(new ReplicaCommandContractError('REPLICA_COMMAND_INPUT_INVALID', 'input'), new TypeError('of its code'));
+	const some = ['REJECTED', 'OUTCOME_PENDING', 'PROJECTION_FAILED', 'PROTOCOL_INVALID', 'DISPOSED', 'TRANSPORT_AMBIGUOUS'].map(
 		(code) => failure(`REPLICA_COMMAND_${code}`)
 	);
 	for (const error of [...none, ...some]) assert.equal(commandFailure(command, error), error);

@@ -27,6 +27,13 @@ export const macrotask = () =>
 		if (turns.push(resolve) === 1) process.nextTick(turn);
 	});
 
+/** `Promise.withResolvers`, which Node has since version 22. */
+export const deferred = () => {
+	const made = {};
+	made.promise = new Promise((resolve, reject) => Object.assign(made, { resolve, reject }));
+	return made;
+};
+
 /** More requests than any page of a walk has sent, over days without a network. */
 export const DAYS = 10_000;
 let runaway;
@@ -236,7 +243,7 @@ export class FakeTab {
 		this.navigator = {
 			locks: {
 				request: (name, run) => {
-					const { promise, resolve, reject } = Promise.withResolvers();
+					const { promise, resolve, reject } = deferred();
 					// What is left of a page that is gone asks for nothing.
 					if (!tab.alive) return promise;
 					const lock = {

@@ -1,7 +1,7 @@
 /**
  * The fifth review of the offline command queue (pull request 666). Each test is named for
- * what it proves. J1 to J4 fail at b82218d46, and are left out of `npm test`: run them with
- * `OFFLINE_REVIEW=1`. The last one holds, and is for a fault that no other test notices.
+ * what it proves. J1 to J4 failed at b82218d46. The last one held, and is for a fault that
+ * no other test notices.
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -9,8 +9,6 @@ import { macrotask } from './fixtures/fake-browser.mjs';
 import { CommandWorld, commandPage, kept, slowly } from './fixtures/offline-commands.mjs';
 import { SAVED } from './fixtures/offline-world.mjs';
 
-const finding = (name) =>
-	process.env.OFFLINE_REVIEW === undefined ? { skip: `finding ${name} of the fifth review` } : {};
 const turns = async (count) => {
 	for (let turn = 0; turn < count; turn += 1) await macrotask();
 };
@@ -47,7 +45,6 @@ async function firstCommand() {
 for (const how of ['another store takes its place', 'it ends, and another one is opened']) {
 	test(
 		`that the server has rejected a command is told to somebody, if its store is open as it is issued, and before the code of commands is loaded ${how}`,
-		finding('J1'),
 		async (t) => {
 			const reported = [];
 			const { reportError } = globalThis;
@@ -82,7 +79,6 @@ for (const how of ['another store takes its place', 'it ends, and another one is
  */
 test(
 	'the next edit of a row waits for a kept one that is on its way and whose caller has given it up, also if another store was opened before its code was loaded',
-	finding('J2'),
 	async () => {
 		const { world, page, loaded } = await firstCommand();
 		const gives = new AbortController();
@@ -113,7 +109,6 @@ test(
  */
 test(
 	'nobody hears that the queue was full for a command that has run',
-	finding('J3'),
 	async () => {
 		const world = new CommandWorld();
 		const before = commandPage(world, { user: 'ada' });
@@ -153,7 +148,6 @@ test(
  */
 test(
 	'an edit that is not kept, and waits for its credential while the disk is read is sent after what is found there on its row',
-	finding('J4'),
 	async () => {
 		const world = new CommandWorld();
 		const before = commandPage(world, { user: 'ada' });

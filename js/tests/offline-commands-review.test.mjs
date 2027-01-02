@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { CommandWorld, commandPage, kept } from './fixtures/offline-commands.mjs';
 import { walk } from './fixtures/offline-commands-walk.mjs';
-import { macrotask } from './fixtures/fake-browser.mjs';
+import { deferred, macrotask } from './fixtures/fake-browser.mjs';
 import { SAVED } from './fixtures/offline-world.mjs';
 
 const MINUTE = 60_000;
@@ -133,7 +133,7 @@ test('nor one that waited for a credential once she has signed out', async () =>
 		session: { getAuth: () => credential?.promise ?? { accessToken: 'a token' } }
 	});
 	await world.advance(SAVED);
-	credential = Promise.withResolvers();
+	credential = deferred();
 	page.issue('todo.rename', { id: '1', title: 'kept' });
 	await turns(60);
 	assert.deepEqual(titles(world), ['kept']);
