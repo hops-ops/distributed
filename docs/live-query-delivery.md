@@ -244,9 +244,10 @@ the time of their other frames can tell of it depends on what rejects the row.
 by row.** The row's own columns and the reader's claims decide the policy, by `=`,
 `in`, a comparison or `IS NULL`, and they deny it before the commit and after:
 somebody else's row under `owner_id = claim`, for one. Such a row does not wake the
-read, so nothing executes and nothing waits. That holds for any order, `limit` and
-`offset` up to 4,096, and for a `where` on the columns of the rows that the query
-shows. It does not hold for every query: one that makes the engine [watch the
+read, so nothing executes and nothing waits. That holds for any order, for any
+`limit` and `offset` as long as the page and the rows before it are within the 4,096
+that a read holds in all, and for a `where` on the columns of the rows that the
+query shows. It does not hold for every query: one that makes the engine [watch the
 table](#which-commits-execute-a-live-read) is woken by each of its rows, and it is
 the client who writes the query. The list below says how.
 
@@ -291,10 +292,10 @@ written, for
 - a table whose key is neither text nor an integer, and a `resumable` read: each
   commit to the tables wakes them;
 - a read or a scan past its [budget](#which-commits-execute-a-live-read), which
-  each commit to its tables wakes. The client chooses this as well: by an `offset`
-  above 4,096 on a list with as many rows of their own, by more than 64 counts and
-  conditions on related rows, by a statement that does not end in time or, on
-  SQLite, by 15 nested counts;
+  each commit to its tables wakes. The client chooses this as well: by a page that
+  ends below the 4,096th row of their own, by more than 64 counts and conditions on
+  related rows, by a statement that does not end in time or, on SQLite, by 15
+  nested counts;
 - a commit that does not say which rows it wrote, such as a rebuild. Nor is it
   known which rows that took from the reader, so until the next tick a write to one
   of them is answered at once.
