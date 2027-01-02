@@ -161,9 +161,10 @@ export async function picture(page, options) {
 }
 
 /** Keep the buttons of each command, by whether the player could see the place. */
-export function recordCommands() {
+export function recordCommands({ holdInitial = false } = {}) {
 	let mobpit;
-	const sent = window.sent = { pending: [], playable: [] };
+	const sent = window.sent = { pending: [], playable: [], initial: [] };
+	window.holdInitialArrival = holdInitial;
 	Object.defineProperty(window, 'mobpit', {
 		get: () => mobpit,
 		set(value) {
@@ -171,9 +172,24 @@ export function recordCommands() {
 			const { client, pit } = value;
 			const send = client.sendInput.bind(client);
 			client.sendInput = (input, ...rest) => {
-				sent[pit.arrival.snapshot()?.status]?.push(input.buttons);
-				return send(input, ...rest);
+				const arrival = pit.arrival.snapshot();
+				sent[arrival?.status]?.push(input.buttons);
+				const seq = send(input, ...rest);
+				if (seq !== undefined && arrival?.kind === 'initial' && arrival.status === 'pending') {
+					sent.initial.push(performance.now());
+				}
+				return seq;
 			};
+			if (holdInitial) {
+				const report = pit.reportArrivalFrame;
+				pit.reportArrivalFrame = frame => {
+					if (window.holdInitialArrival && pit.arrival.snapshot()?.kind === 'initial') {
+						window.initialArrivalEvidence = frame;
+						return;
+					}
+					report(frame);
+				};
+			}
 		}
 	});
 }

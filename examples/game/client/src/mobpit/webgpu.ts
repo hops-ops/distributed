@@ -70,7 +70,7 @@ import { chargeButtons, chargeFireTime, keyboardCharge, padCharge, type Charge }
 import { greeting, petCoat, petKind } from './companion-input.ts';
 import { encounterHud } from './encounter-hud.ts';
 import { combatIndicator, pitButtons } from './combat.ts';
-import { exploreIdle, idleFightKey, settled, waitsForRoom } from './idle-input.ts';
+import { exploreIdle, idleFightKey, settled, startupIdleKey, streetIdleBacklog, waitsForRoom } from './idle-input.ts';
 import { expedition } from './expedition.ts';
 import { earthUpdates, type EarthView } from './earth.ts';
 import { pieces, type PiecesView } from './pieces.ts';
@@ -1295,10 +1295,17 @@ function start({ view: initial, glue, loadAvatars, terrain, mount, soil, initial
 		const fitting = character.take(now);
 		// Nobody may hurt a player who cannot see the place yet.
 		const arrival = pit.arrival.snapshot();
-		if (character.open() || (arrival?.status === 'pending' && arrival.kind !== 'handoff')) {
+		const characterOpen = character.open();
+		if (characterOpen || (arrival?.status === 'pending' && arrival.kind !== 'handoff')) {
 			chargeQueued = fireQueued = false;
 			clickFrom = undefined;
-			pit.noteArrivalInput(client.sendInput(fitting ?? exploreIdle));
+			// Keep loading frames from queueing ahead of the first tap.
+			// Fitting commands and physical steps always send.
+			const server = client.predictor?.authoritative();
+			const key = !airfield && !training && fitting === undefined && client.authority?.connection.canSendInput()
+				? startupIdleKey(body, server && playerFields({ fields: server }), arrival, characterOpen)
+				: undefined;
+			pit.noteArrivalInput(commandFrames.dispatch(key, () => client.sendInput(fitting ?? exploreIdle), 0));
 			return;
 		}
 		if (controls && flight) {
@@ -1354,7 +1361,12 @@ function start({ view: initial, glue, loadAvatars, terrain, mount, soil, initial
 		const interval = riding ? drivePacing.interval(input, client.pendingInputCount, tickMs) : tickMs;
 		if (interval === undefined) return;
 		const key = !riding && settled(body, input) && client.authority?.connection.canSendInput() ? input.buttons : undefined;
-		const seq = commandFrames.dispatch(key, () => client.sendInput(input, interval));
+		// Leave room for the opening street attack when both sides are
+		// already standing still. Other activity keeps the normal pacing.
+		const server = key !== undefined && !fireQueued && fights?.needsInput() && client.predictor?.active
+			? client.predictor.authoritative() : undefined;
+		const backlog = streetIdleBacklog(body, server && playerFields({ fields: server }), input, arrival);
+		const seq = commandFrames.dispatch(key, () => client.sendInput(input, interval), backlog);
 		if (seq !== undefined) pit.noteArrivalInput(seq);
 	};
 
