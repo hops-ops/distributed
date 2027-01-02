@@ -266,12 +266,12 @@ test('a page follows its session back to a scope once the other one has not answ
 	assert.deepEqual([one.scope, ...one.complete], ['new', true, true]);
 });
 
-test('a page follows its user at once, there and back', async (t) => {
+test('a page follows its user and their organization at once, there and back', async (t) => {
 	for (const told of [true, false]) {
 		const one = rollout(t, () => 'new');
 		for (const query of ['all', 'secrets']) one.page.render(query);
 		await one.after(SECOND);
-		for (const user of ['bob', 'ada', 'bob']) {
+		for (const user of ['bob', 'ada', 'bob', 'ada@north', 'ada@south', 'ada@north']) {
 			one.world.session = user;
 			// The page knows, or it learns it from the first answer.
 			if (told) one.client.invalidateAuthorization();

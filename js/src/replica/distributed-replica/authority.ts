@@ -306,7 +306,7 @@ export class ReplicaAuthority {
 	/**
 	 * Whether an answer is from a server that does not agree with the one this page is
 	 * with: it has a scope that the page was moved off, or the schema of another client.
-	 * One for another user is not: nobody is shown what is no longer theirs.
+	 * One for another user or tenant is not: nobody is shown what is no longer theirs.
 	 */
 	contradicts(
 		schemaHash: string,
@@ -314,7 +314,9 @@ export class ReplicaAuthority {
 	): boolean {
 		const scope = this.#scope;
 		if (scope === undefined || answer?.cacheScope === undefined) return false;
-		if (answer.user !== scope.user) return false;
+		// An older server may name no tenant.
+		const { user, tenant = answer.tenant } = scope;
+		if (answer.user !== user || (answer.tenant ?? tenant) !== tenant) return false;
 		return (
 			answer.schemaHash !== schemaHash ||
 			(answer.cacheScope !== scope.cacheScope && this.#left.has(answer.cacheScope))
