@@ -66,7 +66,7 @@ import {
 	type ReplicaOfflineTurn
 } from '../offline-hook.js';
 import { createReplicaRevalidationMatcher } from '../revalidation.js';
-import { ownField } from '../selection.js';
+import { isEmbeddedKey, ownField } from '../selection.js';
 import { formatReplicaIndexStaleReason } from '../index-maintenance/stale-reason.js';
 import type {
 	ReplicaIndexMaintenanceRegistry,
@@ -763,7 +763,15 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 			const retainedIndexes = this.#operations.merge(parsed, (key) =>
 				this.#live.streaming(key)
 			);
-			const retainedRecords = this.#clocks.merge(parsed);
+			const retainedRecords = new Set(this.#clocks.merge(parsed));
+			// Rows without identity are part of their list: no clock says which are later.
+			this.#engine.readConfirmed((reader) => {
+				for (const indexKey of retainedIndexes) {
+					for (const record of reader.index(indexKey)?.records ?? []) {
+						if (isEmbeddedKey(record)) retainedRecords.add(record);
+					}
+				}
+			});
 			this.#authority.hydrate(expectedScope, parsed.trustedPresets);
 			this.#operations.advanceIndexRevisionTo(parsed.nextIndexRevision);
 			this.#engine.mergeConfirmed({

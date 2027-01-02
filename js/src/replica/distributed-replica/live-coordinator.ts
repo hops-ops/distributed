@@ -274,16 +274,18 @@ export class LiveCoordinator {
 
 	/**
 	 * Whether an open stream brings an index, so that an answer for the operation
-	 * `key` leaves it, unless it is what was said last. Embedded rows only the
-	 * operation's own answer can replace. An answer that a command asked for leaves
-	 * none: the frame may be from before that.
+	 * `key` leaves it, unless it is what was said last. Embedded rows each operation has
+	 * of its own, so one with a stream leaves none of them: no other stream says when
+	 * they are wrong. An answer that a command asked for leaves no index: the frame may
+	 * be from before that.
 	 */
 	brings(indexKey: string, key: string, answer: ReplicaIndexMembership): boolean {
 		if (this.#inFlight.get(key)?.command) return false;
 		if (deepEqual(this.#lastOf(indexKey)?.[1].said!.get(indexKey), answer)) return false;
-		for (const [streamKey, { said }] of this.#lives) {
+		const own = this.#lives.has(key);
+		for (const { said } of this.#lives.values()) {
 			const membership = said?.get(indexKey);
-			if (membership && !(membership.embedded && streamKey === key)) return true;
+			if (membership && !(own && membership.embedded)) return true;
 		}
 		return false;
 	}

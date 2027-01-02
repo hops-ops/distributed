@@ -561,6 +561,23 @@ test('a page that is hydrated again takes the lists that no open stream brings',
 	assert.equal(page.ids('titles'), '1,2');
 });
 
+test('and the later rows of one that a stream does bring', async () => {
+	const pages = [];
+	for (const title of ['old', 'new']) {
+		const page = sharedLists(QUERIES);
+		page.rows = rows('1', '2');
+		if (title === 'new') page.commit(edit('1', { title }));
+		page.show('titles');
+		await page.scheduler.advance(SECOND);
+		pages.push(page);
+	}
+	const [page, { replica, fresh }] = pages;
+	page.stream = () => 'silent';
+	const seed = replica.dehydrate();
+	assert.equal(page.replica.hydrate(seed, seed.scope), true);
+	assert.deepEqual(page.shown('titles'), fresh('titles'));
+});
+
 test('two live queries change a list no more often than their streams say something', async () => {
 	// The frames of one come long after those of the other.
 	const page = sharedLists(QUERIES, { latency: (which, name) => (name === 'states' ? 300 : 10) });
