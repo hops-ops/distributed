@@ -1407,6 +1407,11 @@ Limits:
   stay on the disk until `signOut()`, neither shown nor sent. The application can tell:
   `elsewhere` in the state of the store counts the commands of its `user` that are kept in
   another organization, or in what was one before such a change.
+- So is a command that was kept while a server from before organizations were named
+  answered the page, as soon as a newer one names an organization. The client cannot tell
+  that from a user who had no organization then and has one now, so it does not send it.
+  If servers are taken back to such a version, commands of an organization wait until the
+  newer one is there again.
 - If only the refusal of a command tells the page that its user has other rights, the copy
   on the disk keeps the rows of the earlier ones until a query is answered. A visit without
   a network before that shows them, marked `unconfirmed`.
@@ -1748,8 +1753,19 @@ same page, and it never mixes rows of two scopes:
   and opens as many streams until the rollout ends.
 - If you take the version back, pages follow half a minute after the last answer
   of the new servers, or up to half a minute later.
-- None of this delays another user. An answer for somebody else, or for nobody, is
-  used at once, and so is the first one after `client.invalidateAuthorization()`.
+- A command that reaches a server of the other version may be refused or end with
+  `REPLICA_COMMAND_PROTOCOL_INVALID`, and the page may change its scope for it. One
+  that is [kept](#commands-without-a-network) is sent again, with growing pauses,
+  until it is answered by a server that agrees with the page.
+- None of this delays another user. An answer for somebody else, for nobody, or for
+  the same user in another organization, is used at once, and so is the first one
+  after `client.invalidateAuthorization()`.
+
+**The release that brings commands without a network gives every session another
+scope**, as scopes cover the organization and the e-mail from then on, also of a
+session that has none. Finish the servers before you serve the new client: open pages
+then do what is described above, and commands are only kept once all servers name the
+organization they are for.
 
 A service built with the `gateway` feature refuses a request that names another
 scope. The page then asks again without naming one, so there is nothing to do.
