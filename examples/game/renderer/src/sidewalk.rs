@@ -191,7 +191,7 @@ impl Social {
     }
 
     /// Whether they nod to somebody, and whether that is the player who looks on.
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(any(test, target_arch = "wasm32"))]
     pub fn greets(&self) -> Option<bool> {
         self.focus.filter(|f| f.nod).map(|f| f.visitor)
     }
@@ -215,21 +215,27 @@ impl Social {
         self.cooldown = (self.cooldown - dt).max(0.);
         let temperament = f64::from(unit(hash32(cue.key)));
         let phase = f64::from(unit(hash32(cue.key ^ 0x984e_4b91))) * TAU;
+        let nods = |a: Attention| a.nod && (a.visitor || hash32(cue.key ^ a.key) % 3 != 0);
         if let Some(focus) = &mut self.focus {
             focus.age += dt;
+            // People notice each other from farther away than they nod.
+            let same = |a: &Attention| (a.key, a.visitor) == (focus.key, focus.visitor);
+            if !focus.nod && cue.attention.filter(same).is_some_and(nods) {
+                focus.nod = true;
+                focus.age = focus.age.min(0.22);
+            }
             if focus.age >= focus.duration {
                 self.focus = None;
                 self.cooldown = 2.8 + temperament * 3.5;
             }
         } else if self.cooldown == 0. {
             if let Some(a) = cue.attention {
-                let nod = a.nod && (a.visitor || hash32(cue.key ^ a.key) % 3 != 0);
                 self.focus = Some(Glance {
                     key: a.key,
                     visitor: a.visitor,
                     age: 0.,
                     duration: 1.2 + 0.55 * temperament,
-                    nod,
+                    nod: nods(a),
                 });
             }
         }
@@ -354,6 +360,28 @@ mod tests {
         assert!(max_nod > 0.08 && max_nod < 0.23);
         assert!(social.focus.is_none());
         assert!(social.pose.gaze[0].abs() < 0.06);
+    }
+
+    #[test]
+    fn whoever_walks_up_to_a_player_greets_them_once() {
+        let player = walker(2, [6., 0.5], PI, 0.);
+        for key in 0..20 {
+            let mut social = Social::default();
+            let (mut nods, mut greeted, mut prev) = (0, false, 0.);
+            for i in 0..60 * 5 {
+                let t = f64::from(i) / 60.;
+                let mut cue = Cue::new(key, t, 1.2, false, [0., 0.]);
+                cue.attention = attention(walker(key, [1.2 * t, 0.], 0., 1.2), &[], Some(player));
+                social.advance(Some(cue), 0., 1. / 60., false, 1.);
+                let greets = social.greets() == Some(true);
+                nods += i32::from(greets && !greeted);
+                greeted = greets;
+                let [yaw, _] = social.pose.gaze;
+                assert!((yaw - prev).abs() < 0.15, "{key}: {yaw} after {prev}");
+                prev = yaw;
+            }
+            assert_eq!(nods, 1, "{key}");
+        }
     }
 
     #[test]

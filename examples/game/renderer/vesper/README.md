@@ -630,12 +630,12 @@ in the 383 shapes that all heads of GNM have in common: there a pair of funneled
 | `upper_lip_raiser` `lip_corner_puller` `outer_brow_raiser`, left and right | What shows when it is uneven |
 | `lip_corner_depressor` `chin_raiser` `cheek_raiser` `nose_wrinkler` `eyes_closed` `lid_tightener` `upper_lid_raiser` `brow_lowerer` `inner_brow_raiser` | The rest of six moods |
 
-The other 43 are the other sides of these, or looks that no mood here has: puffed cheeks,
+They are made of 42 of the 68. The other 26 are looks that no mood here has: puffed cheeks,
 dimples, a jaw to the side. One more costs about 30 kB of the download for each model and no
-time of a frame unless it is used. Two thirds of that is hair: beard and brows repeat what the
-skin below them does. In all the movements take 1.5 MB of the download and 19 MB of graphics
-memory for each model, however many people wear it. Steps of 1/65,536 m keep them small: the
-twelve before them, which had none, took more of both.
+time of a frame unless it is used. Two thirds of that is hair: beard and brows repeat what
+the skin below them does. In all the movements take 1.5 MB of the download and 19 MB of
+graphics memory for each model, however many people wear it. Steps of 1/65,536 m keep them
+small: the twelve before them, which had none, took more of both.
 
 - **By name.** A GLB says what each of its keys is called, and a part has only those that move
   it by 0.05 mm or more. [`Features`](../src/render/avatar/features.rs) finds them when a model
@@ -659,8 +659,8 @@ twelve before them, which had none, took more of both.
   "too" has round lips before its t. On p, b and m the lips meet whatever the mood is: a test
   measures that on both models. Stressed syllables move the brows and the head.
 - **Who says what** is not decided here. `window.mobpit.say(key, text)` gives a line to anybody
-  in sight, and chat, a script or a microphone could do the same. Residents greet a player who
-  comes by, and players talk to an animal that they pet.
+  in sight, and chat, a script or a microphone could do the same. Residents greet a player they
+  come up to, and players talk to an animal that they pet.
 - **In the pit** a face answers what the game already knows: a hit hurts, and who did not expect
   it is startled first. A blow is an effort, and so are a dash and a climb. Who guards, or winds
   up for a blow, is angry. A long fall is frightening, and someone with little health left does

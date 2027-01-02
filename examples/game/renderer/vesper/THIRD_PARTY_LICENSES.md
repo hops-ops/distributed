@@ -127,6 +127,14 @@ into our neck and add moves of our own. The code is ours, and the shapes are not
 repository: a `shape/<name>.bin` holds how far each vertex of one head moves. The portraits
 show no real person: they are painted as those of the part swap.
 
+## Movements of faces
+
+`expressions.bin` holds 25 movements of a face made of 42 of the 68 named expressions of the same
+[GNM v4](https://huggingface.co/google/gnm-v4/tree/8d61589a34a9d2edbaf29a36bf280421f3aab632/v4_0),
+under the same license. [`expressions.py`](expressions.py) changed them: it joins left and
+right where a game needs no more, numbers the vertices as in the body and rounds to
+four micrometres. The code is ours.
+
 ## The question for judges
 
 What a judge is asked in [`swap/question.txt`](swap/question.txt), and that the reasons
