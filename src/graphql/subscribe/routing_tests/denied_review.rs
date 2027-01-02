@@ -1788,17 +1788,12 @@ async fn postgres(name: &str) -> Option<(impl Drop, crate::PostgresRepository, G
     use crate::sqlx_repo::postgres_test_schema::postgres_test_schema;
     let schema = postgres_test_schema("DISTRIBUTED_TEST_POSTGRES_URL", "a review", name).await;
     let (schema, url) = schema?;
-    let pool = sqlx::postgres::PgPoolOptions::new().max_connections(20);
-    let pool = pool.connect(&url).await.unwrap();
-    crate::PostgresRepository::migrate_pool(&pool)
-        .await
-        .unwrap();
-    let store = crate::PostgresRepository::new(pool.clone());
+    let store = patient_store(&url, 20).await;
     store
         .bootstrap_table_schema_for_dev(&registry())
         .await
         .unwrap();
-    let engine = quiet_engine(pool, from_here(store.read_model_changes()).await);
+    let engine = quiet_engine(store.pool().clone(), store.own_changes());
     Some((schema, store, engine))
 }
 
@@ -2125,6 +2120,10 @@ async fn guesses_after_a_removal(
     write_to(store, seeded()).await;
     let session = session("member", "ann", 0);
     let mut ann = Reader::open(engine, session, "{ posts { title } }").await;
+    let frame = async |ann: &mut Reader| {
+        let frame = tokio::time::timeout(PATIENCE, ann.stream.next()).await;
+        data(frame.expect("the change reaches her").unwrap());
+    };
     let mut told = [[0; 2]; 2];
     let mut waits = [vec![], vec![]];
     for round in 0..rounds(150) {
@@ -2138,13 +2137,13 @@ async fn guesses_after_a_removal(
             false => comment("c9", "b9", &format!("{round}")),
         };
         write_to(store, vec![write]).await;
-        data(ann.stream.next().await.unwrap());
+        frame(&mut ann).await;
         let wait = removed.elapsed();
         waits[usize::from(ben)].push(wait.as_secs_f64() * 1_000.0);
         told[usize::from(ben)][usize::from(wait < Duration::from_millis(30))] += 1;
         // She is a member again, for the next round.
         write_to(store, vec![member("m1", "b1", "ann")]).await;
-        data(ann.stream.next().await.unwrap());
+        frame(&mut ann).await;
     }
     let [none, one] = waits;
     println!(

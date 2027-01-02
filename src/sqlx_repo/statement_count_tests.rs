@@ -564,7 +564,11 @@ pub(crate) async fn counted_postgres_pool(
         prefix,
     )
     .await?;
-    let options = sqlx::Postgres::pool_options(&url).max_connections(1);
+    // Whoever reads at the same time waits in line for the one connection, and
+    // longer on a busy machine. No count is about that.
+    let options = sqlx::Postgres::pool_options(&url)
+        .max_connections(1)
+        .acquire_timeout(Duration::from_secs(120));
     let database = counted(sqlx::postgres::PgConnectOptions::from_str(&url).unwrap());
     let pool = common::postgres::connect(options, database).await.unwrap();
     crate::PostgresRepository::migrate_pool(&pool)

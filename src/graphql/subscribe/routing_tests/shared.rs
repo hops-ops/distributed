@@ -381,8 +381,8 @@ mod postgres {
             .bootstrap_table_schema_for_dev(&registry())
             .await
             .unwrap();
-        let changes = from_here(store.read_model_changes()).await;
-        (store, builder(pool.clone(), changes))
+        let builder = builder(pool.clone(), store.own_changes());
+        (store, builder)
     }
 
     #[tokio::test]

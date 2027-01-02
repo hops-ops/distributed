@@ -1179,7 +1179,7 @@ mod postgres {
 
     impl ChangeSource for crate::PostgresRepository {
         async fn changes(&self) -> broadcast::Receiver<ReadModelChange> {
-            from_here(self.read_model_changes()).await
+            self.own_changes()
         }
     }
 
@@ -1200,9 +1200,7 @@ mod postgres {
                 return;
             };
             let run = tokio::spawn(async move {
-                let store = crate::PostgresRepository::connect_and_migrate(&url)
-                    .await
-                    .unwrap();
+                let store = patient_store(&url, 5).await;
                 let pool: GraphqlPool = store.pool().clone().into();
                 let bootstrap =
                     async |store: &crate::PostgresRepository, known: &TableSchemaRegistry| {

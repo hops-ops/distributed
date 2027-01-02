@@ -827,16 +827,11 @@ async fn postgres() {
     else {
         return;
     };
-    // Ten readers wait in line for the one connection.
-    let patient = pool.options().clone().acquire_timeout(PATIENCE);
-    let database = pool.connect_options().as_ref().clone();
-    let pool = common::postgres::connect(patient, database).await.unwrap();
     let store = crate::PostgresRepository::new(pool.clone());
     store
         .bootstrap_table_schema_for_dev(&registry())
         .await
         .unwrap();
-    let changes = from_here(store.read_model_changes()).await;
-    let engine = || engine(pool.clone(), changes.resubscribe());
+    let engine = || engine(pool.clone(), store.own_changes());
     each_form_executes_only_the_reads_a_commit_alters(&pool, &store, engine).await;
 }

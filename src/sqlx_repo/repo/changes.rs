@@ -334,6 +334,13 @@ impl<DB: sqlx::Database> SqlxRepository<DB> {
         }
     }
 
+    /// The changes of the commits made here, and no others. Without a follower
+    /// nothing ever says that anything may have changed.
+    #[cfg(test)]
+    pub(crate) fn own_changes(&self) -> broadcast::Receiver<ReadModelChange> {
+        self.changes.listeners.subscribe()
+    }
+
     #[cfg(test)]
     pub(crate) fn is_followed(&self) -> bool {
         self.changes.own().is_followed()

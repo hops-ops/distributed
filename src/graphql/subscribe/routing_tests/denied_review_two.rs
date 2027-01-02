@@ -678,6 +678,7 @@ pub(super) async fn folders_on_postgres(
     let connect = || {
         sqlx::postgres::PgPoolOptions::new()
             .max_connections(20)
+            .acquire_timeout(PATIENCE)
             .connect(&url)
     };
     let pool = connect().await.unwrap();

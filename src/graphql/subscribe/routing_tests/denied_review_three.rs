@@ -114,6 +114,7 @@ async fn rooms_on_postgres(
     let (schema, url) = schema.await?;
     let pool = sqlx::postgres::PgPoolOptions::new()
         .max_connections(10)
+        .acquire_timeout(PATIENCE)
         .connect(&url)
         .await
         .unwrap();
@@ -685,7 +686,7 @@ async fn wide_reads(
     for _ in 0..reads {
         let selection = a_wide_read(&mut dice);
         let reader = tokio::time::timeout(
-            Duration::from_secs(60),
+            PATIENCE,
             Reader::open(engine, session("any", "ann", 0), selection),
         );
         let Ok(reader) = reader.await else {

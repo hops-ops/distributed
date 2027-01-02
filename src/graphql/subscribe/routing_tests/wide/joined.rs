@@ -262,15 +262,12 @@ async fn joined_as_alone_on_postgres() {
         else {
             return;
         };
-        let store = crate::PostgresRepository::connect_and_migrate(&url)
-            .await
-            .unwrap();
+        let store = patient_store(&url, 5).await;
         store
             .bootstrap_table_schema_for_dev(&wide_registry())
             .await
             .unwrap();
-        let engine =
-            |policies| wide_engine(store.pool().clone(), store.read_model_changes(), policies);
+        let engine = |policies| wide_engine(store.pool().clone(), store.own_changes(), policies);
         joined_as_alone(seed, &store, engine, Values { postgres: true }, &mut seen).await;
         store.pool().close().await;
     }

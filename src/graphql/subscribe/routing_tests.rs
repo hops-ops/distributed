@@ -203,6 +203,19 @@ async fn from_here(
     changes
 }
 
+/// The repository at `url`, with its tables, for a test that is not about
+/// whether a connection is opened or free in time.
+#[cfg(feature = "postgres")]
+async fn patient_store(url: &str, connections: u32) -> crate::PostgresRepository {
+    use crate::sqlx_repo::repo::SqlxRepoBackend;
+    let options = sqlx::Postgres::pool_options(url).max_connections(connections);
+    let options = options.acquire_timeout(PATIENCE);
+    let pool = common::postgres::connect(options, url.parse().unwrap()).await;
+    let store = crate::PostgresRepository::new(pool.unwrap());
+    store.migrate().await.unwrap();
+    store
+}
+
 /// A SQLite database file of its own, removed when dropped.
 #[cfg(feature = "sqlite")]
 struct File(std::path::PathBuf);
@@ -763,7 +776,7 @@ mod postgres {
             .bootstrap_table_schema_for_dev(&registry())
             .await
             .unwrap();
-        let engine = engine(pool.clone(), from_here(store.read_model_changes()).await);
+        let engine = engine(pool.clone(), store.own_changes());
         a_commit_costs_what_it_affects(&pool, &store, engine, 500).await;
     }
 
@@ -780,7 +793,7 @@ mod postgres {
             .bootstrap_table_schema_for_dev(&registry())
             .await
             .unwrap();
-        let engine = engine(pool.clone(), from_here(store.read_model_changes()).await);
+        let engine = engine(pool.clone(), store.own_changes());
         reads_share_statements_after_all_were_slow(&pool, engine, async |reads| {
             while_the_connection_is_taken(&pool, reads).await
         })
@@ -818,7 +831,7 @@ mod postgres {
         const SLOW_TABLE: &str = "ALTER TABLE live_notes RENAME TO stored_notes; \
              CREATE VIEW live_notes AS SELECT * FROM stored_notes WHERE (SELECT held())";
         sqlx::raw_sql(SLOW_TABLE).execute(&pool).await.unwrap();
-        let engine = engine(pool.clone(), from_here(store.read_model_changes()).await);
+        let engine = engine(pool.clone(), store.own_changes());
         reads_share_statements_after_all_were_slow(&pool, engine, async |reads| {
             hold(HOLD.as_secs_f64()).await;
             let while_held = reads.await;
@@ -845,7 +858,7 @@ mod postgres {
             .unwrap();
         let plan = TableWritePlan::new(vec![owned("n", "user-7", "slow")]);
         store.commit_write_plan(plan).await.unwrap();
-        let engine = engine(pool.clone(), from_here(store.read_model_changes()).await);
+        let engine = engine(pool.clone(), store.own_changes());
         let mut readers = Vec::new();
         for user in 0..32 {
             let session = session("owner", &format!("user-{user}"), 0);
@@ -885,10 +898,8 @@ mod postgres {
             .bootstrap_table_schema_for_dev(&registry())
             .await
             .unwrap();
-        let changes = from_here(store.read_model_changes()).await;
-        let followed = changes.resubscribe();
-        a_commit_publishes_the_rows_it_stored(&store, changes).await;
-        let engine = engine(pool.clone(), followed.resubscribe());
+        a_commit_publishes_the_rows_it_stored(&store, store.own_changes()).await;
+        let engine = engine(pool.clone(), store.own_changes());
         live_reads_show_what_the_query_shows(&store, engine).await;
     }
 
@@ -905,8 +916,7 @@ mod postgres {
             .bootstrap_table_schema_for_dev(&registry())
             .await
             .unwrap();
-        let changes = from_here(store.read_model_changes()).await;
-        let builder = builder(pool.clone(), changes);
+        let builder = builder(pool.clone(), store.own_changes());
         readers_of_one_row_execute_once(&pool, &store, builder).await;
     }
 
