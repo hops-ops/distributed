@@ -446,7 +446,7 @@ test('a woodland room fills with posed animals that react to a player', { skip: 
 // A renderer with a flat dry floor that keeps nothing.
 const plain = () => {
 	let spawned = 0;
-	return { faunaModel() {}, faunaCoat() {}, faunaSpawn: () => ++spawned, faunaPose: (id, level, palette) => palette.length > 0, faunaClear() {}, faunaGround: () => new Float32Array([0, NaN]) };
+	return { faunaModel() {}, faunaCoat() {}, faunaSpawn: () => ++spawned, faunaPose: (id, level, palette) => palette.length > 0, faunaRemove() {}, faunaClear() {}, faunaGround: () => new Float32Array([0, NaN]) };
 };
 const file = async (url) => {
 	const bytes = await readFile(new URL(url));
@@ -570,6 +570,31 @@ test('animals move a little every frame, also far from the player', { skip: !bui
 	assert.ok(still < underWay / 20, `${still} of ${underWay} frames under way moved nothing`);
 	// The fastest runs 14 m/s, 12 cm a frame. A step of a far animal undrawn is 0.3 m and more.
 	assert.ok(longest < 0.15, `an animal moved ${longest.toFixed(2)} m in one frame`);
+});
+
+test('a fawn that grows up gets the body of a deer', { skip: !built && 'run `npm run build:renderer`', timeout: 120_000 }, async () => {
+	const room = { seed: 11, x: 4, y: -9, size: 40, biome: 2, city: false, obstacles: [] };
+	const noon = { hour: 13, year: 0.5, weather: 'fair' };
+	const [count, species] = [new Map(), new Map()];
+	const view = {
+		...plain(),
+		faunaModel: (key, level, bones) => void count.set(`${key}/${level}`, bones),
+		faunaSpawn: (key) => (species.set(species.size + 1, key), species.size),
+		faunaRemove: (id) => void species.set(id, undefined),
+		// The renderer refuses a palette that is not for the model of the animal.
+		faunaPose(id, level, palette) {
+			if (palette.length) assert.equal(palette.length / 16, count.get(`${species.get(id)}/${level}`), `${species.get(id)}`);
+			return palette.length > 0;
+		}
+	};
+	const life = wildlife(fauna.href, { read: file, only: ['roe-fawn'] });
+	const keys = () => life.animals().map((animal) => animal.key);
+	await arrive(life, view, room, noon, []);
+	assert.deepEqual(keys(), ['roe-fawn', 'roe-fawn']);
+	for (let n = 0; n < 12_000 && keys().includes('roe-fawn'); n++) life.frame(view, room, noon, 0.1, undefined, []);
+	assert.ok(keys().every((key) => ['roe-deer', 'roe-doe'].includes(key)), `${keys()}`);
+	life.frame(view, room, noon, 0.1, undefined, []);
+	assert.deepEqual([...species.values()].filter(Boolean).sort(), keys().sort());
 });
 
 test('horses across a hillside stand upright with their hooves on it', { skip: !built && 'run `npm run build:renderer`', timeout: 120_000 }, async () => {

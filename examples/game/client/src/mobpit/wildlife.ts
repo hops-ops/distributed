@@ -24,6 +24,7 @@ export type FaunaView = {
 	faunaCoat(kind: string, pigment: Uint8Array, relief: Uint8Array): void;
 	faunaSpawn(key: string): number;
 	faunaPose(id: number, level: number, palette: Float32Array): boolean;
+	faunaRemove(id: number): void;
 	faunaClear(): void;
 	/** `[floor, water]` heights at a room-local point. NaN where there is none. */
 	faunaGround(x: number, y: number): Float32Array;
@@ -443,7 +444,7 @@ type Runtime = {
 	species: Record<string, Species | undefined>;
 	/** `coat` is the size of a textured species' picture. */
 	shipped: Record<string, { coat?: number } | undefined>;
-	profiles: Record<string, { water?: boolean; juvenile?: boolean; mother?: string; aloft?: boolean } | undefined>;
+	profiles: Record<string, { water?: boolean; juvenile?: boolean; mother?: string; adultMale?: string; adultFemale?: string; aloft?: boolean } | undefined>;
 	library(near: unknown, far?: unknown): Map<string, Model>;
 	surface(options: { height(x: number, z: number): number; epsilon?: number }): unknown;
 	orient(out: Axes, up: Vec, forward: Vec, bank?: number, pitch?: number): Axes;
@@ -618,7 +619,10 @@ export function wildlife(root: string, { read = download, picture = decode, only
 		const chosen = only?.filter((name) => run.shipped[name]).map((name) => ({ key: name, count: 2, young: undefined }))
 			?? cast(roomSeed(room.seed, room.x, room.y) ^ 0x51ed, active, run.species, young, textured);
 		const levels = new Map<string, Model>();
-		await Promise.all(chosen.flatMap((c) => [c.key, ...(c.young ? [c.young] : [])]).map((name) =>
+		// What is young grows up while somebody watches, and is another species then.
+		const grown = (name: string): string[] => [run.profiles[name]?.adultMale, run.profiles[name]?.adultFemale].filter((adult) => adult !== undefined && run.shipped[adult] !== undefined) as string[];
+		const names = chosen.flatMap((c) => [c.key, ...(c.young ? [c.young] : [])]);
+		await Promise.all([...new Set(names.flatMap((name) => [name, ...grown(name)]))].map((name) =>
 			model(run, name).then((level) => levels.set(name, level), (error) => console.warn(`No model for ${name}.`, error))));
 		// The player may have walked on, or back in, while the models came in.
 		if (!current()) return;
@@ -729,9 +733,13 @@ export function wildlife(root: string, { read = download, picture = decode, only
 			const distance = (animal: Animal): number => (eye ? Math.hypot(animal.actor.x - eye.x, animal.actor.z + eye.y) : 0);
 			const near = new Set(stage.animals.filter((animal) => distance(animal) < NEAR_SPANS * animal.level.span).sort((a, b) => distance(a) - distance(b)).slice(0, NEAR_ANIMALS));
 			for (const animal of stage.animals) {
-				// The near level arrived. Its sampler starts from the actor's state.
-				const arrived = models.get(animal.actor.key)!;
+				// The near level arrived, or it grew up. Its sampler starts from the actor's state.
+				const arrived = models.get(animal.actor.key) ?? animal.level;
 				if (arrived !== animal.level) {
+					if (arrived.key !== animal.level.key) {
+						view.faunaRemove(animal.id);
+						animal.id = view.faunaSpawn(arrived.key);
+					}
 					animal.level = arrived;
 					animal.sample = run.sampler({ world: stage.world, actor: animal.between, model: arrived, ground: stage.ground(arrived), water: stage.water });
 				}
