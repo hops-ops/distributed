@@ -181,6 +181,7 @@ capture the mouse and enable sound. Drag to look if capture is unavailable.
 |---|---|
 | **1** · **2** · **3** · **4** · **5** | DW-C7 Carbine, DW Fathom, DW Breakwater, DW-9 Striker, Prism Lance |
 | Mouse buttons · **R** | Fire, aim down sights, reload. The Lance vents heat. |
+| Hold **Tab** | Open the [weapon wheel](#weapon-wheel), with the DW-84 Longshore rocket launcher |
 | **G** · wheel · **H** or **6** | Quick swap, cycle the rack, holster and restore exploration controls |
 | **WASD** · **Space** · **Shift** | Move, jump, sprint or steady a scoped shot |
 | **C** · **Q** / **E** · **M** | Crouch, hold for prone or slide from a sprint. Lean left or right. Hold M by cover to brace. |
@@ -201,7 +202,7 @@ bindings, aim assistance, reticle, flash reduction, motion and scope options.
 In the field, fragmentation and sticky grenades cut into loose soil after the
 room resolves damage against cover. Smoke leaves the ground intact. The
 range and yard keep fixed floors for repeatable practice. Holster with **H**
-to use the field's **Z** or left-stick impact charge.
+to use the field's **Z** charge, or take a charge from the wheel.
 
 With a standard gamepad, press **View** / **Share** for Loadout. Use the
 bumpers to switch tabs, the D-pad to move between controls, **A** to
@@ -210,6 +211,38 @@ the right stick, pan with the left, zoom with the triggers and click the
 right stick to reset. In play, tap the left bumper to change grenades or
 hold it to throw. Press D-pad down for the **J** action or hold the left
 bumper and press down to start Warden practice.
+
+#### Weapon wheel
+
+Hold **R1** (**RB**) or **Tab**, armed or not. Point with the right stick or the
+mouse, and let go to take what lights up. D-pad left and right or the mouse
+wheel go through a sector, and the arrow keys work without a mouse. A tap
+changes nothing. The game goes on and so do your feet, but the camera stands
+still and nothing fires until the trigger has come up again.
+
+| Sector, clockwise from the top | In it |
+|---|---|
+| Rifle · Precision · Shotgun | DW-C7 Carbine, DW Fathom, DW Breakwater |
+| Heavy | DW-84 Longshore rocket launcher |
+| Unarmed | Hands and blade |
+| Sidearm · Beam | DW-9 Striker, Prism Lance |
+| Charges and thrown | Small, demolition and tunnel charge, grenades, smoke |
+
+With a charge in hand, each click or pull of **RT** sets one off. During
+a match the wheel offers your kit. In the range and the yard **Tab** shows the
+scores, and only **R1** opens the wheel.
+
+**Sprint.** Click the left stick (**L3**) to run until the stick is back in the
+middle. On the keyboard tap **W** twice and hold it, or hold **Shift** with a
+firearm in hand. Nobody sprints in deep water, or while they aim, guard or crouch.
+
+**Rocket launcher.** The Longshore holds one rocket and takes three seconds to
+load the next of 19. A rocket flies at 90 m/s, falls like any other round and
+crosses into the next rooms. It has four times the strength of the small charge,
+and a demolition charge has 40. That opens a wall of bricks or concrete and clears
+the glass around it, but a temple or a castle only loses a few stones. It hurts
+and throws everybody within five metres, you too. The numbers are in
+[blast.rs](server/rooms/src/zone/blast.rs).
 
 Under **Travel**, the range has moving and stationary steel at 10, 25, 50
 and 100 m and a recoil board to the left. **J** replenishes ammunition and
@@ -735,9 +768,11 @@ one celld chose.
 
 Controls: WASD / stick move (predicted by `pit_step`, the Rust step as
 WASM), **Space** attack (120° cone, 2.2 m), **R** / click / RT fire the
-laser, **Z** / L3 (click the left stick) fire an impact charge,
-**Shift + Z** fire a demolition charge, **Shift + X** / LT + L3 dig
-a tunnel with weapons holstered, **C** build (the wheel picks a part, **R** turns it),
+laser, **Z** fire an impact charge,
+**Shift + Z** fire a demolition charge, **Shift + X** dig
+a tunnel with weapons holstered, hold **Tab** / R1 for the
+[weapon wheel](#weapon-wheel) with weapons and charges,
+**W** twice / L3 (click the left stick) sprint, **C** build (the mouse wheel picks a part, **R** turns it),
 **E** dash, **Q** jump, **V** first-person view, **O** debug
 overlay, **P** prediction, **G** server ghost (see the network panel
 under [Run](#run)).
@@ -931,7 +966,7 @@ tunnel floor keeps the seepage out.
 **Tunnels.** In a fresh Old Wood (`pit.4.0`)
 room, turn about 10° right to face due west across the cobbled road.
 The river is close on the left. With weapons holstered, press **Shift + X**
-(LT + L3) in third person. Walk about six metres down the ramp, stop
+(or take the tunnel charge from the [wheel](#weapon-wheel)) in third person. Walk about six metres down the ramp, stop
 under the road and switch to first person with **V**.
 
 - To walk out on dry ground, aim up about 30° and press **Shift + X** again.

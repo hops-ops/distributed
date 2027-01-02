@@ -4,7 +4,7 @@
 use super::{Ballistics, Command, GameRecord, Loadout};
 use game_sim::mobpit::arms::{
     grenades::POUCH,
-    loadouts::{LASER, MAGAZINES, STOCK},
+    loadouts::{store, LASER, MAGAZINES, STOCK},
     CROUCH, SEQUENCE, SLIDE, SPRINT,
 };
 
@@ -17,8 +17,9 @@ const POUCH_SIZE: u8 = POUCH.stock + POUCH.smoke;
 pub(crate) struct Hands {
     slot: u8,
     parts: u8,
-    magazines: u32,
-    reserves: u32,
+    /// A byte for each that carries rounds (`store`).
+    magazines: u64,
+    reserves: u64,
     ready: u16,
     due: i16,
     reload: u16,
@@ -39,8 +40,8 @@ impl Default for Hands {
         Self {
             slot: 0,
             parts: 0,
-            magazines: u32::from_le_bytes(MAGAZINES),
-            reserves: u32::from_le_bytes(STOCK),
+            magazines: packed(MAGAZINES),
+            reserves: packed(STOCK),
             ready: 0,
             due: READY_MARGIN,
             reload: 0,
@@ -55,6 +56,12 @@ impl Default for Hands {
             smoke: POUCH.smoke,
         }
     }
+}
+
+fn packed(rounds: [u8; MAGAZINES.len()]) -> u64 {
+    let mut bytes = [0; 8];
+    bytes[..rounds.len()].copy_from_slice(&rounds);
+    u64::from_le_bytes(bytes)
 }
 
 fn duration(ms: u64) -> u16 {
@@ -75,8 +82,8 @@ impl Hands {
         state.grenades = self.grenades.min(POUCH_SIZE - state.smoke);
         state.heat = self.heat.min(3000);
         state.last &= SEQUENCE;
-        for slot in 2..=5 {
-            let i = usize::from(slot - 2);
+        for slot in 0..16 {
+            let Some(i) = store(slot) else { continue };
             let (mag, reserve) = self.counts(slot);
             let capacity = Ballistics::with(slot, 64).map_or(MAGAZINES[i], |b| b.magazine);
             let total = STOCK[i] + MAGAZINES[i];
@@ -87,10 +94,9 @@ impl Hands {
     }
 
     fn counts(self, slot: u8) -> (u8, u8) {
-        if !(2..=5).contains(&slot) {
+        let Some(i) = store(slot) else {
             return (0, 0);
-        }
-        let i = usize::from(slot - 2);
+        };
         (
             self.magazines.to_le_bytes()[i],
             self.reserves.to_le_bytes()[i],
@@ -98,13 +104,13 @@ impl Hands {
     }
 
     fn set(&mut self, slot: u8, mag: u8, reserve: u8) {
-        let i = usize::from(slot - 2);
+        let Some(i) = store(slot) else { return };
         let mut m = self.magazines.to_le_bytes();
         let mut r = self.reserves.to_le_bytes();
         m[i] = mag;
         r[i] = reserve;
-        self.magazines = u32::from_le_bytes(m);
-        self.reserves = u32::from_le_bytes(r);
+        self.magazines = u64::from_le_bytes(m);
+        self.reserves = u64::from_le_bytes(r);
     }
 
     /// A new page starts numbering its shots from one, even when taking

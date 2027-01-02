@@ -1523,6 +1523,8 @@ struct Mob {
     /// Following a player who left through a side ([`cross`]).
     follow: Option<cross::Follow>,
     way: detour::Way,
+    /// How fast a blast still carries it (m/s).
+    thrown: [f32; 2],
 }
 
 impl Mob {
@@ -1557,6 +1559,16 @@ impl Mob {
 
     fn centre(&self) -> [f32; 3] {
         [self.x, self.y, self.support.z + mob_height(self.tier) * 0.5]
+    }
+
+    /// A blast throws it, and it needs a moment to come to. A larger one goes less
+    /// far, and a boss stands.
+    fn throw(&mut self, way: [f32; 3], speed: f32) {
+        if self.state != MobState::Dead && self.tier != BOSS_TIER {
+            self.thrown = [way[0], way[1]].map(|v| v * speed / f32::from(self.tier));
+            self.state = MobState::Recover;
+            self.timer = melee::STAGGER_TICKS;
+        }
     }
 }
 
@@ -2788,6 +2800,15 @@ impl MobPit {
                         kill.reply = Some(target.clone());
                     }
                 }
+                if let Some(principal) = ctx.verified_principal(player) {
+                    let now = Killer::Next {
+                        principal,
+                        source: target.clone(),
+                        name: p.name.clone(),
+                        companion: p.companion_credit(),
+                    };
+                    self.ordnance.leave(player, &now);
+                }
                 // Mobs chasing it may follow it across, but not to another map.
                 let step = (to.0 - rx, to.1 - ry);
                 if cross::home_side(step) != 0 {
@@ -3147,6 +3168,7 @@ impl MobPit {
                         m.hp = max_hp;
                         (m.x, m.y) = m.home;
                         m.contact = None;
+                        m.thrown = [0.; 2];
                         m.support.z = floor_at(self.movement.ground(), m.x, m.y);
                         m.state = MobState::Idle;
                     }
@@ -3263,13 +3285,19 @@ impl MobPit {
                 }
                 _ => None,
             };
+            let thrown = self.mobs[i].thrown;
+            let goal = goal.filter(|_| thrown == [0.; 2]);
             let goal = goal.map(|(place, steps)| detour::Goal {
                 place,
                 steps,
                 stride,
                 tick,
             });
-            self.mobs[i].tread(&self.movement, from, goal);
+            let m = &mut self.mobs[i];
+            m.x += thrown[0] * dt;
+            m.y += thrown[1] * dt;
+            m.thrown = thrown.map(|v| if v.abs() < 0.3 { 0. } else { v * 0.85 });
+            m.tread(&self.movement, from, goal);
             // Mobs stay in their room (open sides have no wall to stop them).
             self.mobs[i].settle_horizontal(ctx.colliders(), radius);
         }
@@ -3611,6 +3639,7 @@ impl Zone for MobPit {
                     away: None,
                     follow: None,
                     way: Default::default(),
+                    thrown: [0.; 2],
                 };
                 mob.refresh_support(&landscape, movement.ground());
                 mob

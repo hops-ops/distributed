@@ -1,4 +1,8 @@
 use super::*;
+use std::f32::consts::FRAC_PI_2;
+
+/// From the muzzle of the launcher to the tip of the rocket in it.
+pub(super) const ROCKET: f32 = 446.;
 
 impl Shape {
     // The six palette swatches share a physical pattern. The first
@@ -443,5 +447,177 @@ impl Shape {
             self.block(Brass, [sign * 27., 52., 326.], [8., 12., 269.], 4.);
         }
         self.pins(36., &[[47., 21.], [47., 87.], [47., 153.], [47., 219.]]);
+    }
+
+    /// A tube for the shoulder, open at both ends. The rocket is its magazine:
+    /// it leaves with the shot, and a hand brings the next one.
+    pub(super) fn launcher(&mut self) {
+        self.grip(21., 0., Grip);
+        self.block(Alloy, [0., 6., -2.], [30., 24., 118.], 5.);
+        self.block(Steel, [0., 16., -2.], [36., 12., 126.], 3.);
+        self.stamp(15., 3., -6., 62.);
+        self.pins(15., &[[4., -52.], [4., 46.]]);
+        // The breech widens to a bell where the blast leaves it.
+        self.lathe(
+            Paint,
+            0.,
+            40.,
+            &[
+                [-655., 42.],
+                [-650., 47.],
+                [-634., 47.],
+                [-560., 29.],
+                [-520., 26.],
+                [-340., 26.],
+                [-316., 31.],
+                [-74., 31.],
+                [-56., 25.],
+                [296., 25.],
+                [300., 23.],
+            ],
+            32,
+        );
+        self.barrel(Dark, 40., -655.3, -654.8, 39.);
+        self.barrel(Stripe, 40., -610., -602., 42.);
+        self.barrel(Steel, 40., -652., -640., 48.5);
+        for f in [-58., 42., 276.] {
+            self.barrel(Steel, 40., f, f + 13., 28.);
+        }
+        self.barrel(Stripe, 40., 258., 264., 26.);
+        // Wooden cheeks keep the heat of the tube from the face.
+        let slots = 5 + self.pattern() % 4;
+        self.lathe(
+            Wood,
+            0.,
+            40.,
+            &[
+                [-306., 32.],
+                [-298., 38.],
+                [-200., if self.sport() { 36. } else { 40. }],
+                [-96., 38.],
+                [-88., 32.],
+            ],
+            32,
+        );
+        for f in [-312., -90.] {
+            self.barrel(Brass, 40., f, f + 7., 37.);
+        }
+        if self.detail != Detail::Replica {
+            let step = 176. / slots as f32;
+            for i in 0..slots {
+                let f = -286. + step * (i as f32 + 0.5);
+                for turn in [-1.05, 0., 1.05] {
+                    let p = [0., 40., f];
+                    self.rotate(p, Quat::from_rotation_z(turn), |s| {
+                        s.block(Dark, [0., 78., f], [7., 3., step * 0.56], 1.2);
+                    });
+                }
+            }
+        }
+        // The rest lies on the shoulder. The sleeve is for the other hand.
+        self.block(Leather, [0., 2., -384.], [46., 22., 96.], 8.);
+        self.block(Steel, [0., 14., -384.], [34., 10., 70.], 2.);
+        self.lathe(
+            Grip,
+            0.,
+            40.,
+            &[[106., 26.], [112., 31.], [224., 31.], [230., 26.]],
+            24,
+        );
+        let ribs = 8 + self.pattern() % 5;
+        for i in 0..ribs {
+            let f = 117. + 102. / ribs as f32 * i as f32;
+            self.barrel(Alloy, 40., f, f + 4., 32.2);
+        }
+        // A ring behind and a post in front, high enough to see past the rocket.
+        for side in [-1., 1.] {
+            self.link(
+                Steel,
+                [side * 15., 58., -62.],
+                [side * 11., 114., -62.],
+                3.6,
+                3.,
+            );
+            self.link(
+                Steel,
+                [side * 13., 60., 282.],
+                [side * 12., 133., 282.],
+                2.6,
+                2.,
+            );
+        }
+        self.block(Steel, [0., 66., -62.], [34., 7., 15.], 2.);
+        self.ring(Steel, 126., -64., 11.5, 15., 4.);
+        self.block(Steel, [0., 66., 282.], [30., 6., 14.], 2.);
+        self.link(Steel, [0., 66., 282.], [0., 119., 282.], 2.6, 1.5);
+        self.lathe(Ruby, 0., 124., &[[279., 1.9], [284., 1.9]], 12);
+        self.part = Part::Action;
+        for side in [-1., 1.] {
+            self.link(
+                Steel,
+                [side * 16., 15., -12.],
+                [side * 25., 17., -18.],
+                5.,
+                4.,
+            );
+            self.link(
+                Silver,
+                [side * 24., 17., -18.],
+                [side * 32., 19., -22.],
+                5.5,
+                5.,
+            );
+        }
+        self.part = Part::Magazine;
+        self.rocket(40., 300., false);
+        self.part = Part::Body;
+    }
+
+    /// The round of the launcher along +Z, its neck at `z`. In flight its fins are out.
+    pub(crate) fn rocket(&mut self, y: f32, z: f32, flying: bool) {
+        let along = |profile: &[[f32; 2]]| -> Vec<[f32; 2]> {
+            profile.iter().map(|[f, r]| [z + f, *r]).collect()
+        };
+        self.lathe(
+            Steel,
+            0.,
+            y,
+            &along(&[[-226., 14.], [-214., 19.], [20., 19.], [34., 21.]]),
+            24,
+        );
+        self.lathe(
+            Paint,
+            0.,
+            y,
+            &along(&[
+                [30., 21.],
+                [44., 23.],
+                [138., 41.],
+                [150., 42.5],
+                [206., 42.5],
+                [222., 41.],
+                [300., 31.],
+                [378., 15.],
+                [384., 13.],
+            ]),
+            32,
+        );
+        self.barrel(Stripe, y, z + 158., z + 176., 43.1);
+        self.barrel(Steel, y, z + 198., z + 203., 43.3);
+        self.lathe(
+            Brass,
+            0.,
+            y,
+            &along(&[[380., 12.], [412., 9.], [436., 7.], [ROCKET, 3.]]),
+            20,
+        );
+        if flying {
+            for turn in [0., FRAC_PI_2] {
+                let p = [0., y, z - 176.];
+                self.rotate(p, Quat::from_rotation_z(turn), |s| {
+                    s.block(Steel, p, [136., 3., 62.], 1.);
+                });
+            }
+        }
     }
 }

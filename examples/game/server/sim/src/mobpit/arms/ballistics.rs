@@ -366,13 +366,14 @@ mod tests {
     /// `FLIGHT_CASES=write` rewrites the file after a deliberate change to the step.
     #[test]
     fn the_shared_flight_cases_are_the_rooms_own_paths() {
-        let cases: [(u8, [f32; 3], [f32; 3]); 6] = [
+        let cases: [(u8, [f32; 3], [f32; 3]); 7] = [
             (3, [0., 0., 1.5], [1., 0., 0.]),
             (2, [4., -2., 55.9], [0.6, 0.78, 0.17]),
             (4, [-28., 36., 55.9], [0.999, 0., -0.0447]),
             (5, [1., 1., 1.], [1., 1., 0.]),
             (3, [10., 20., 30.], [0., 1., 1.]),
             (4, [0., 0., 100.], [0.2, -0.3, -0.932]),
+            (9, [0., 0., 1.5], [1., 0., 0.2]),
         ];
         let f = |v: f32| format!("{:.4}", v);
         let v3 = |p: [f32; 3]| format!("[{}, {}, {}]", f(p[0]), f(p[1]), f(p[2]));
@@ -414,6 +415,8 @@ mod tests {
     /// and how far a round goes in one tick, beyond which it lands on a later tick.
     #[test]
     fn every_firearm_but_the_lance_flies() {
+        let rocket = Ballistics::of(9).unwrap();
+        assert!((60. ..110.).contains(&rocket.speed), "a rocket is seen");
         for slot in [2, 3, 4, 5, 8] {
             let b = Ballistics::of(slot).unwrap();
             if b.bounces > 0 {

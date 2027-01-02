@@ -46,7 +46,50 @@ pub(super) fn leaving(from: Point, end: Point) -> Option<Exit> {
     .exit_box(from, movement::HALF)
 }
 
+impl Killer {
+    /// Say something to another room for them.
+    pub(in crate::zone) fn send(&self, ctx: &mut Ctx<'_, MobPit>, to: &str, message: &PitMessage) {
+        match self {
+            Killer::Here(player) => ctx.send_zone_for(*player, to, message),
+            Killer::Next { principal, .. } => ctx.send_zone_as(principal, to, message),
+            Killer::Nobody => {}
+        }
+    }
+}
+
+impl Ordnance {
+    /// Who fired walks on to the next room. What is in the air stays theirs.
+    pub(in crate::zone) fn leave(&mut self, player: PlayerId, now: &Killer) {
+        for v in &mut self.volleys {
+            if matches!(v.killer, Killer::Here(id) if id == player) {
+                v.killer = now.clone();
+            }
+        }
+    }
+}
+
 impl MobPit {
+    /// For another room to know them by: the room they are in, their name and
+    /// that of their animal.
+    pub(in crate::zone) fn credit(&self, ctx: &Ctx<'_, Self>, by: &Killer) -> (String, String, u8) {
+        match by {
+            Killer::Here(player) => {
+                let p = self.players.get(player);
+                let (name, companion) = p
+                    .map(|p| (p.name.clone(), p.companion_credit()))
+                    .unwrap_or_default();
+                (ctx.zone_id().to_owned(), name, companion)
+            }
+            Killer::Next {
+                source,
+                name,
+                companion,
+                ..
+            } => (source.clone(), name.clone(), *companion),
+            Killer::Nobody => Default::default(),
+        }
+    }
+
     pub(super) fn forward_round(
         &self,
         ctx: &mut Ctx<'_, Self>,
@@ -78,17 +121,7 @@ impl MobPit {
             .rewind()
             .latest()
             .map_or(Duration::ZERO, |f| f.time().saturating_sub(v.time));
-        let (name, companion) = match &v.killer {
-            Killer::Here(player) => self
-                .players
-                .get(player)
-                .map(|p| (p.name.clone(), p.companion_credit()))
-                .unwrap_or_default(),
-            Killer::Next {
-                name, companion, ..
-            } => (name.clone(), *companion),
-            Killer::Nobody => return,
-        };
+        let (_, name, companion) = self.credit(ctx, &v.killer);
         let leg = PitMessage::GunLeg(GunLeg {
             source: if v.source.is_empty() {
                 ctx.zone_id().to_string()
@@ -118,11 +151,7 @@ impl MobPit {
             dy,
             dz,
         });
-        match &v.killer {
-            Killer::Here(player) => ctx.send_zone_for(*player, &to, &leg),
-            Killer::Next { principal, .. } => ctx.send_zone_as(principal, &to, &leg),
-            Killer::Nobody => {}
-        }
+        v.killer.send(ctx, &to, &leg);
     }
 
     pub(in crate::zone) fn receive_round(
@@ -197,11 +226,13 @@ impl GunLeg {
             (0, s @ (-1 | 1)) => (self.y * s as f32, self.x, self.dy * s as f32),
             _ => return None,
         };
+        // What gravity can have given or taken since it was fired.
+        let fall = GRAVITY * STEP * f32::from(self.step) + 0.1;
         let speed = if self.slot == LASER { 0. } else { gun.speed };
         let max = if self.slot == LASER {
             gun.range
         } else {
-            (gun.speed + 11.) / 30.
+            (gun.speed + fall) * STEP
         };
         ([
             self.x,
@@ -219,11 +250,11 @@ impl GunLeg {
         .all(|v| v.is_finite())
             && parse_room(&self.source).is_some()
             && self.round < gun.pellets
-            && self.step < 32
+            && self.step < TICKS
             && (1..=MAX_HOPS).contains(&self.hops)
             && self.passed <= rooms::arms::ballistics::PASSES
             && self.bounces <= gun.bounces
-            && (self.speed - speed).abs() <= 11.
+            && (self.speed - speed).abs() <= fall
             && (0.0..=gun.penetration).contains(&self.penetration)
             && (0.0..gun.range).contains(&self.distance)
             && (0.0..=max + 0.01).contains(&self.remainder)
@@ -290,7 +321,7 @@ mod tests {
         }
         for bad in [
             GunLeg {
-                step: 32,
+                step: TICKS,
                 ..leg.clone()
             },
             GunLeg {

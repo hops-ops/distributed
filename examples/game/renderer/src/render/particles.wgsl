@@ -1,5 +1,6 @@
 // Particle materials. u.custom[0] holds Kind, age and the stable birth seed.
-// 1 smoke, 2 explosion, 3 flash, 4 impact, 5 splash, 6 fragments, 7 canister.
+// 1 smoke, 2 explosion, 3 flash, 4 impact, 5 splash, 6 fragments, 7 canister,
+// 9 rocket, 10 its trail.
 fn fx_hash(v:vec3f)->f32{
     let a=fract(v*vec3f(.1031,.1030,.0973));
     let b=a+dot(a,a.yzx+33.33);
@@ -27,8 +28,37 @@ fn fx_life(id:f32,hot:bool)->f32{
 // volume can see its clipped cap through the opaque depth test.
 fn fx_roof()->f32 {return u.custom[6].x-u.custom[6].y-.01;}
 
+// Seconds since the rocket passed a point of its trail. u.custom[1] has the
+// radius of the trail, where on the whole way this leg begins, how much of
+// that it is, and the speed.
+fn fx_since(along:f32)->f32{
+    let leg=u.custom[1];
+    let way=length(u.model[1].xyz)/max(.0001,leg.z);
+    return max(0.,u.custom[0].y-(leg.y+leg.z*along)*way/max(1.,leg.w));
+}
+
+// How much somebody at this point looks along the trail and not at its side.
+fn fx_along(at:vec3f)->f32{
+    let cosine=dot(normalize(u.model[1].xyz),normalize(at-u.camera.xyz));
+    return smoothstep(.95,.998,abs(cosine));
+}
+
 fn deform(p:vec3f,n:vec3f,uv:vec2f)->vec3f{
     let fx=u.custom[0];
+    if fx.x==10. {
+        // A ribbon that faces the eye. It swells and drifts up as it cools. Who
+        // fired it looks along it: there it is as long as it is wide, like a puff.
+        let t=fx_since(uv.y);
+        let at=(u.model*vec4f(0.,p.y,0.,1.)).xyz;
+        let way=normalize(u.model[1].xyz);
+        let view=normalize(at-u.camera.xyz);
+        let across=normalize(cross(way,view)+.0001*cross(way,vec3f(.6,.01,.8)));
+        let on=cross(view,across)*(2.*uv.y-1.)*fx_along(at);
+        let wide=u.custom[1].x*(.3+1.1*sqrt(t));
+        let shift=wide*(across*uv.x+on)+vec3f(0.,.35*t,0.);
+        let long=dot(u.model[1].xyz,u.model[1].xyz);
+        return vec3f(dot(shift,u.model[0].xyz),p.y+dot(shift,u.model[1].xyz)/long,dot(shift,u.model[2].xyz));
+    }
     if fx.x==2. && u.custom[6].x>0. {
         return vec3f(p.x,min(p.y,fx_roof()/max(.001,length(u.model[1].xyz))),p.z);
     }
@@ -204,7 +234,23 @@ fn shade(s:VertexOut,base:vec4f)->vec4f{
         let fragment=select(chip,spark,hot);
         return vec4f(fragment.rgb,fragment.a*(1.-smoothstep(.32,1.,t)));
     }
-    if fx.x==7. {
+    if fx.x==10. {
+        let t=fx_since(s.uv.y);
+        let cell=s.position*vec3f(1.9,1.9,1.9)+fx.z*.39;
+        let swell=fx_noise(cell-vec3f(0.,.5*t,0.));
+        let fine=fx_noise(cell*3.1+swell*1.7);
+        let along=fx_along(s.position);
+        let off=length(vec2f(s.uv.x,(2.*s.uv.y-1.)*along));
+        let body=1.-smoothstep(.25,1.,off+.62*(swell-.5)+.34*(fine-.5));
+        // Its head comes out of the nozzle, and nobody looks through the near end.
+        let near=smoothstep(.5,3.5,length(s.position-u.camera.xyz));
+        let thin=body*(.35+.65*fine)*.9*exp(-.95*t)*smoothstep(0.,.02,t)*near;
+        // There is more of it on the way of a look along it.
+        let alpha=1.-pow(1.-thin,1.+2.*along);
+        let smoke=mix(vec3f(.36,.36,.37),vec3f(.80,.79,.77),.25+.5*swell+.35*(fine-.5));
+        return vec4f(mix(smoke,vec3f(1.5,.62,.16),exp(-26.*t)),alpha);
+    }
+    if fx.x==7. || fx.x==9. {
         let n=normalize((u.model*vec4f(s.local_normal,0.)).xyz);
         let light=.47+.55*max(0.,dot(n,normalize(vec3f(-.38,.85,.24))));
         var c=base.rgb;

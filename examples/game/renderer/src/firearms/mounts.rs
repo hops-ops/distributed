@@ -74,6 +74,7 @@ impl Shape {
         let end = kit.muzzle_end(s);
         let hole = match kit.slot {
             5 => 8.7,
+            9 => 20.,
             8 => 12.,
             _ => 4.6,
         };
@@ -91,6 +92,7 @@ impl Shape {
             3 => (-79.2, 40., 15.),
             4 => (-66.7, 34., 25.),
             5 => (-32.2, 17., 22.),
+            9 => (-61.2, 5., 20.),
             _ => (-81., 54., 31.),
         };
         let marks = 3 + ((self.seed / 6) % 5);
@@ -257,7 +259,7 @@ impl Shape {
     }
 
     pub(super) fn effects(&mut self, kit: Kit) {
-        if kit.slot != 8 {
+        if !matches!(kit.slot, 8 | 9) {
             self.part = Part::Brass;
             let r = if kit.slot == 5 { 9. } else { 4.8 };
             self.lathe(

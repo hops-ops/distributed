@@ -312,7 +312,7 @@ still land. Guarding requires free hands and ground contact.
 
 Use **WASD + E** to dodge in the chosen direction. The first four ticks
 of a ground dash evade mob slams. The dodge shares the dash cooldown.
-On a controller use X or RB to strike, LT for guard and the left stick
+On a controller use X to strike, LT for guard and the left stick
 with B or LB to dodge.
 
 The [room](../server/rooms/src/zone/melee.rs) replicates the combo and
@@ -958,9 +958,11 @@ their own, with one WGSL file for each and no game around them.
 | Space | Strike on foot or brake while riding |
 | Shift | Hold to guard or press just before impact to parry |
 | R | Fire a laser |
-| Z or L3 (left stick click) | Fire an impact charge five metres ahead, or at the crosshair in first person |
+| Hold Tab or R1 | [Weapon wheel](../README.md#weapon-wheel) with weapons and charges |
+| W twice or L3 (left stick click) | Sprint on foot |
+| Z | Fire an impact charge five metres ahead, or at the crosshair in first person |
 | Shift + Z | Set off a demolition charge at the same target as Z. It needs five seconds to recharge |
-| Shift + X or LT + L3 | With weapons holstered, dig a tunnel from your feet. Aim uphill to cut an exit |
+| Shift + X | With weapons holstered, dig a tunnel from your feet. Aim uphill to cut an exit |
 | C | Build: the wheel picks a part, R turns it, a click builds or takes down, C or Escape ends it |
 | V / H / O | First person or orbit, hide the interface, diagnostics |
 | I | Browse seeds, choose a variety or replant a harvested bed |

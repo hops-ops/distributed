@@ -442,7 +442,7 @@ impl Live {
 }
 
 /// Find the first exposed fighter on one chord of the arc.
-fn stick_to(
+pub(super) fn stick_to(
     ray: &Ray,
     mut limit: f32,
     bodies: impl Iterator<Item = practice::Body>,

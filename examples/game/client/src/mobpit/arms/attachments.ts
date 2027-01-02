@@ -32,7 +32,7 @@ export const PLACES: readonly Place[] = ['optic', 'muzzle', 'grip', 'magazine'];
 /** The most parts one firearm carries. */
 export const MOST_PARTS = 3;
 /** How many of the table's rows are firearms; the rest are attachments. */
-const FIREARMS = 5;
+const FIREARMS = 6;
 
 export type PartKey = 'prism' | 'scope' | 'suppressor' | 'compensator' | 'grip' | 'magazine';
 /** What a part is called and how the chooser names it. The figures are always the table's. */

@@ -41,7 +41,7 @@ impl PitInput {
         }
         let code = self.buttons / Self::SEED_ONE;
         let slot = (code & 15) as u8;
-        if !matches!(slot, 2..=5 | loadouts::LASER) {
+        if !matches!(slot, 2..=5 | loadouts::LASER | loadouts::LAUNCHER) {
             return None;
         }
         let stance = ((self.shot >> 10) & 3) as u8;
@@ -87,6 +87,7 @@ impl Command {
             3 => (0.92, 0.52),
             4 => (0.96, 0.72),
             5 => (0.95, 0.8),
+            loadouts::LAUNCHER => (0.88, 0.5),
             _ => (1., 0.85),
         };
         let speed = if self.ads {

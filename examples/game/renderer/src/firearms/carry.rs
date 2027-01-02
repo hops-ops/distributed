@@ -53,24 +53,39 @@ impl Carry {
         self.kick = self.kick.max(target.kick) * (-dt * 11.).exp();
     }
 
+    /// The next rocket is not in the tube yet.
+    pub fn empty(self) -> bool {
+        self.kit.slot == 9 && self.reload > 0.5
+    }
+
     pub fn transform(self) -> (V, Q) {
-        let pistol = self.kit.slot == 2;
         let turn = Q::from_rotation_y(self.lowered * 0.55 + self.reload * 0.37)
             * Q::from_rotation_x(
                 -self.pitch - self.kick * 0.08 + self.lowered * 0.43 - self.reload * 0.45
                     + (1. - self.aim) * 0.1,
             )
             * Q::from_rotation_z(self.lean * 0.12 - self.reload * 0.7);
+        // A tube lies on the shoulder beside the head, in both stances.
+        let launcher = self.kit.slot == 9;
+        let (side, up, raise) = if launcher {
+            (-0.19, 1.47, 0.02)
+        } else {
+            (-0.132 + self.aim * 0.053, 1.353, 0.108)
+        };
         let pivot = V::new(
-            -0.132 - self.lean * 0.39 + self.aim * 0.053,
-            1.353 + self.aim * 0.108
+            side - self.lean * 0.39,
+            up + self.aim * raise
                 - self.crouch * 0.36
                 - self.crawl * 0.90
                 - self.lowered * 0.092
                 - self.reload * 0.09,
             self.crawl * 0.32 - self.crouch * 0.02,
         );
-        let reach = if pistol { 0.45 } else { 0.256 };
+        let reach = match self.kit.slot {
+            2 => 0.45,
+            9 => 0.19,
+            _ => 0.256,
+        };
         (pivot + turn * V::Z * (reach - 0.053 * self.kick), turn)
     }
 
@@ -81,7 +96,7 @@ impl Carry {
         } else {
             V::new(
                 0.037,
-                -0.043,
+                if self.kit.slot == 9 { -0.006 } else { -0.043 },
                 f64::from(self.kit.sockets().support) / 1000. - 0.06,
             )
         };

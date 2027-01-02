@@ -897,6 +897,7 @@ fn guest_slot(id: EntityId) -> Mob {
         away: None,
         follow: None,
         way: Default::default(),
+        thrown: [0.; 2],
     }
 }
 

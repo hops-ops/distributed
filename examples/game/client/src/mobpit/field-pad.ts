@@ -1,7 +1,7 @@
 // Firearms own the D-pad and stick clicks while drawn. Otherwise the
 // menu button opens the roster. Read one action per deliberate press.
 const bindings = [
-	[9, 'menu'], [10, 'blast'], [12, 'ability'], [13, 'camera'], [14, 'previous'], [15, 'next']
+	[9, 'menu'], [12, 'ability'], [13, 'camera'], [14, 'previous'], [15, 'next']
 ] as const;
 
 const navigation = [
