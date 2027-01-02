@@ -2356,6 +2356,26 @@ test('one that waits for the code of commands ends with its store, unless there 
 	assert.deepEqual(reports(), []);
 });
 
+test('however often another store is opened meanwhile, its caller hears the answer', async () => {
+	for (const title of ['ONE', 'refuse']) {
+		const world = new CommandWorld();
+		const loaded = slowCode(world);
+		// The first store is not open yet as it is issued.
+		const page = opened(world);
+		const { commandId } = page.issue('todo.rename', { id: '1', title });
+		for (let stores = 0; stores < 3; stores += 1) {
+			page.openOffline('ada');
+			await world.advance(SAVED);
+		}
+		loaded();
+		await world.advance(MINUTE);
+		const outcome = page.outcomes.get(commandId);
+		assert.equal(outcome.title ?? outcome, title === 'ONE' ? 'ONE' : 'REPLICA_COMMAND_REJECTED');
+		converged(world, page);
+	}
+	assert.deepEqual(reports(), []);
+});
+
 test('a signal ends at once what waits for the code of commands, whichever store is open', async () => {
 	for (const stores of [0, 1, 2]) {
 		const world = new CommandWorld();
