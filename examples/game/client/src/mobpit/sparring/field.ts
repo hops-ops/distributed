@@ -4,7 +4,7 @@ import type { HabitatSound } from '../habitat-sound.ts';
 import type { MobPitClient } from '../client.ts';
 import type { Drawn } from '../webgpu.ts';
 import { bank } from './assets.ts';
-import { FightAudio, type PlaceSound } from './fight-audio.ts';
+import { FightAudio, freshFightContact, type PlaceSound } from './fight-audio.ts';
 import { FieldInput, MODIFIER } from './field-input.ts';
 import { fieldHud, type Device } from './field-hud.ts';
 import { DOWN, EVADE, GRAB, GUARD, HEAVY, LEFT, LIGHT, RIGHT, UP, type Status } from './moves.ts';
@@ -60,6 +60,7 @@ export function streetFights(options: Options) {
 	let me: Drawn | undefined, people: Pedestrian[] = [], zone = '';
 	let contact: Contact | undefined, attempt: Attempt | undefined, guardAction: number | undefined;
 	let tightGrip: number | undefined;
+	let hapticObserved: Contact | undefined;
 	// An attack on a selected second person belongs to that person, even
 	// if the first impact is still finishing when the press arrives.
 	let follow: { keys: number; id: number; lock: number; until: number } | undefined;
@@ -93,17 +94,18 @@ export function streetFights(options: Options) {
 
 	// Use exactly one confirmed contact, independent of drawing frequency.
 	// A reconnect must not play a whole history of old hits.
-	function impact(s: Status) {
-		if (device === 'keys' || document.hidden) return;
-		const e = s.event;
-		// A batch of snapshots can arrive after the hands close but before
-		// the throw selection opens. The grip is still current throughout
-		// that interval. Never replay its pulse once a throw has begun.
-		const grip = e.kind === 'Gripped' && s.action[0] === 'Clinch';
-		const freshTicks = grip ? (s.window?.[0] ?? 5) : 5;
-		if (!e.serial || e.tick > s.tick || s.tick - e.tick > freshTicks) return;
-		if (['Landed', 'Blocked', 'Parried', 'Gripped', 'Escaped', 'Reversed'].includes(e.kind)) {
-			options.pulse(s.health.includes(0) || e.points >= 16);
+	function impact(own: Contact) {
+		if (device === 'keys' || document.hidden || !document.hasFocus()) {
+			hapticObserved = undefined;
+			return;
+		}
+		const previous = contact?.row.action === own.row.action ? contact.state : undefined;
+		const watching = hapticObserved?.row.action === own.row.action && hapticObserved.state.tick === previous?.tick;
+		hapticObserved = own;
+		const s = own.state;
+		if (freshFightContact(previous, s, watching) &&
+			['Landed', 'Blocked', 'Parried', 'Gripped', 'Escaped', 'Reversed'].includes(s.event.kind)) {
+			options.pulse(s.health.includes(0) || s.event.points >= 16);
 		}
 	}
 
@@ -117,6 +119,7 @@ export function streetFights(options: Options) {
 			view.setFightMotions(data);
 			installed = view;
 			audio.clear();
+			hapticObserved = undefined;
 			cache.clear();
 		}).catch(() => {
 			if (signal.aborted || view !== options.view()) return;
@@ -214,6 +217,7 @@ export function streetFights(options: Options) {
 
 	function suspend() {
 		audio.clear();
+		hapticObserved = undefined;
 		input.clear();
 		follow = undefined;
 		ltDown = false;
@@ -536,12 +540,12 @@ export function streetFights(options: Options) {
 			// A failed target switch can also happen mid-grip. Let the next
 			// confirmed move replace its hint, even without a new approach.
 			if (contact?.row.action !== own.row.action || contact.state.action[0] !== own.state.action[0]) hud.clearMessage();
-			if (contact?.row.action !== own.row.action || contact.state.event.serial !== own.state.event.serial) impact(own.state);
+			impact(own);
 			local = drawn.find(row => row.mine && row.kind === 'player') ?? local;
 			const disposition = attemptDisposition(attempt, own.row);
 			if (disposition === 'accepted') attempt = undefined;
 			else if (disposition === 'abandon') abandon();
-		}
+		} else hapticObserved = undefined;
 		if (leaving && (!rows.some(r => r.action === leaving?.row.action) || own)) leaving = undefined;
 		if (contact?.row.action !== own?.row.action) guardAction = undefined;
 		contact = own;

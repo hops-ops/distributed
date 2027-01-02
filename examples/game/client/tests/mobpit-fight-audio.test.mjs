@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { FightAudio, fightSoundEvents, placeFightSound } from '../src/mobpit/sparring/fight-audio.ts';
+import { FightAudio, fightSoundEvents, freshFightContact, placeFightSound } from '../src/mobpit/sparring/fight-audio.ts';
 
 const state = (changes = {}) => ({
 	tick: 10, lead: null, armed: false, action: ['Ready', 'Ready'], age: [3, 3],
@@ -157,4 +157,95 @@ test('cancellation, hiding and losing a pair discard their pending breath', () =
 		else track.clear(how === 'gone' ? 'pair' : undefined);
 		track.play({ fightSoundTick: () => 24, fightSoundSources: () => new Float64Array() }, () => assert.fail(how));
 	}
+});
+
+test('a watched slam crosses contact even when hit-stop and coalesced snapshots age the feedback', () => {
+	const windup = state({
+		tick: 100, lead: 0, action: ['Slam', 'Slam'], age: [49, 49],
+		active: [[51, 51], [51, 51]]
+	});
+	const contact = {
+		...windup, tick: 109, age: [55, 55], health: [100, 72],
+		event: { serial: 1, tick: 102, who: 0, kind: 'Landed', action: 'Slam', points: 28 }
+	};
+	assert.deepEqual(fightSoundEvents(windup, contact).map(e => [e.name, e.tick]), [
+		['fightFloor', 102], ['fightHurt', 102]
+	]);
+	assert.deepEqual(fightSoundEvents(contact, { ...contact, tick: 110 }), []);
+	// Cold or resumed feedback, a previous move, and a long gap stay silent.
+	assert.deepEqual(fightSoundEvents(undefined, contact), []);
+	assert.deepEqual(fightSoundEvents(windup, contact, false), []);
+	assert.deepEqual(fightSoundEvents({ ...windup, action: ['Knee', 'Knee'] }, contact), []);
+	assert.deepEqual(fightSoundEvents({ ...windup, tick: 80 }, contact), []);
+	assert.deepEqual(fightSoundEvents(windup, { ...contact, tick: 115 }), []);
+	// An older cached event cannot be attributed to a newly observed move.
+	assert.deepEqual(fightSoundEvents({ ...windup, tick: 103 }, contact), []);
+});
+
+test('a queued confirmed landing survives another snapshot until the displayed contact and plays once', () => {
+	const track = new FightAudio();
+	const owner = { k: 'A', rx: 1, ry: 0, x: 2, y: 3, z: 0 };
+	const rival = { ...owner, k: 'B', x: 3 };
+	const key = 'live/1';
+	let tick = 100;
+	const heard = [];
+	const view = { fightSoundTick: () => tick, fightSoundSources: () => new Float64Array() };
+	const play = () => track.play(view, cue => heard.push(cue));
+	const windup = state({ tick: 100, lead: 0, action: ['Slam', 'Slam'], age: [49, 49], active: [[51, 51], [51, 51]] });
+	const contact = {
+		...windup, tick: 109, age: [55, 55],
+		event: { serial: 1, tick: 102, who: 0, kind: 'Landed', action: 'Slam', points: 28 }
+	};
+	track.observe(key, undefined, windup, owner, rival);
+	track.observe(key, windup, contact, owner, rival);
+	play();
+	assert.deepEqual(heard, []);
+	const follow = { ...contact, tick: 111, action: ['Mount', 'Mount'], age: [2, 2], active: [null, null] };
+	track.observe(key, contact, follow, owner, rival);
+	tick = 102;
+	play();
+	play();
+	assert.deepEqual(heard, ['fightFloor', 'fightHurt']);
+
+	// Clearing the track on hide/reconnect also clears the evidence of
+	// having watched the windup, even if the field kept its last state.
+	track.observe(key, undefined, windup, owner, rival);
+	track.clear();
+	track.observe(key, windup, contact, owner, rival);
+	play();
+	assert.deepEqual(heard, ['fightFloor', 'fightHurt']);
+
+	// A queued hit may expire while the renderer is stalled.
+	track.clear();
+	track.observe(key, undefined, windup, owner, rival);
+	track.observe(key, windup, contact, owner, rival);
+	tick = 115;
+	play();
+	assert.deepEqual(heard, ['fightFloor', 'fightHurt']);
+});
+
+test('fresh controller grip feedback survives the buffered throw crossing a coalesced snapshot', () => {
+	const reach = state({ tick: 100, action: ['Reach', 'Ready'], age: [9, 0], cue: [10, null] });
+	const grip = {
+		...reach, tick: 109, lead: 0, action: ['Clinch', 'Clinch'], age: [8, 8],
+		cue: [null, null], window: [6, 77],
+		event: { serial: 1, tick: 101, who: 0, kind: 'Gripped', action: 'Clinch', points: 0 }
+	};
+	const throwState = {
+		...grip, action: ['Slam', 'Slam'], age: [2, 2], active: [[51, 51], [51, 51]]
+	};
+	// Audio and haptics use the same contact decision, despite separate
+	// output lifecycles. The cloth keeps the original grip tick.
+	for (const after of [grip, throwState]) {
+		assert.equal(freshFightContact(reach, after), true);
+		assert.equal(fightSoundEvents(reach, after).find(e => e.name === 'fightCloth')?.tick, 101);
+		assert.equal(freshFightContact(undefined, after), false);
+		assert.equal(freshFightContact(reach, after, false), false);
+		assert.equal(freshFightContact(after, { ...after, tick: 110 }), false);
+		assert.equal(freshFightContact({ ...reach, tick: 80 }, after), false);
+		assert.equal(freshFightContact({ ...reach, tick: 102 }, after), false);
+		assert.equal(freshFightContact(reach, { ...after, tick: 114 }), false);
+	}
+	assert.equal(freshFightContact(undefined, { ...grip, tick: 106, age: [5, 5] }), true);
+	assert.equal(freshFightContact(undefined, { ...throwState, tick: 106 }), false);
 });

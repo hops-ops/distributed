@@ -27,6 +27,12 @@ export interface FightSoundActor {
 	fallback: Vec3;
 }
 
+// At 30 Hz, 12 ticks cover a short coalesced update without replaying
+// feedback well into recovery. Newly visible pairs keep the tighter limit.
+const FRESH_TICKS = 5;
+const WATCHED_TICKS = 12;
+const OBSERVATION_GAP = 18;
+
 const floor = new Set(['Double', 'Hip', 'Reap', 'Shoulder', 'Slam', 'Sprawl', 'Bridge']);
 const body = new Set(['BodyShot', 'Knee', 'Kick', 'Lift', 'Clothesline']);
 const heavy = new Set(['Uppercut', 'Hook', 'Lift', 'Shoot', 'Clothesline', 'Double', 'Hip',
@@ -50,10 +56,47 @@ function continues(previous: Status | undefined, state: Status, side: Side) {
 		previous.age[side] <= state.age[side];
 }
 
+/** An observed wind-up crossing its own contact is stronger evidence of
+ * freshness than the age of room feedback alone. Hit-stop counts in the
+ * room clock but leaves the move age at the scoring frame. */
+function watchedContact(previous: Status | undefined, state: Status, side: Side): boolean {
+	if (!previous || state.tick - previous.tick > OBSERVATION_GAP || previous.tick >= state.event.tick) return false;
+	const contact = state.active[side]?.[0] ?? state.cue[side];
+	return state.action[side] === state.event.action && continues(previous, state, side) &&
+		contact != null && previous.age[side] < contact && state.age[side] >= contact;
+}
+
+/** Shared eligibility for confirmed audio and controller feedback. The
+ * grip may close and immediately enter a buffered throw between snapshots. */
+export function freshFightContact(previous: Status | undefined, state: Status, watching = true): boolean {
+	const e = state.event;
+	if (state.armed || !e.serial || e.tick > state.tick ||
+		(previous && (state.tick <= previous.tick || e.serial <= previous.event.serial))) return false;
+	const who = e.who as Side;
+	if (who !== 0 && who !== 1) return false;
+	const elapsed = state.tick - e.tick;
+	if (e.kind === 'Gripped') {
+		if (state.lead !== who) return false;
+		const action = state.action[who];
+		if (action === 'Clinch' && elapsed <= (state.window?.[0] ?? FRESH_TICKS)) return true;
+		// A new grip must be witnessed crossing the Reach contact.
+		// Cold feedback from a throw or a long-held grip is stale.
+		const paired = action === 'Clinch' || action === 'Knee' || action === 'Whip' || floor.has(action);
+		return !!(watching && previous && paired && elapsed <= WATCHED_TICKS &&
+			state.tick - previous.tick <= OBSERVATION_GAP && previous.tick < e.tick &&
+			previous.action[who] === 'Reach' && previous.cue[who] != null &&
+			previous.age[who] < previous.cue[who] && state.age[who] <= elapsed);
+	}
+	if (elapsed <= FRESH_TICKS) return true;
+	const impact = e.kind === 'Landed' || e.kind === 'Blocked' || e.kind === 'Parried';
+	const attacker = e.kind === 'Parried' ? (1 - who) as Side : who;
+	return watching && impact && elapsed <= WATCHED_TICKS && watchedContact(previous, state, attacker);
+}
+
 /** Translate newly confirmed room state into sounds at each actor. Ages
  * advance on simulation ticks, so repeated render frames and hit-stop cannot
  * replay an effort or impact. Old feedback may persist well into recovery. */
-export function fightSoundEvents(previous: Status | undefined, state: Status): FightSoundEvent[] {
+export function fightSoundEvents(previous: Status | undefined, state: Status, watching = true): FightSoundEvent[] {
 	const events: FightSoundEvent[] = [];
 	if (state.armed || (previous && state.tick <= previous.tick)) return events;
 
@@ -72,11 +115,10 @@ export function fightSoundEvents(previous: Status | undefined, state: Status): F
 	}
 
 	const e = state.event;
-	if (!e.serial || (previous && e.serial <= previous.event.serial) || state.tick - e.tick > 5 || e.tick > state.tick) return events;
+	if (!freshFightContact(previous, state, watching)) return events;
 	// Landed and Blocked name the striker. Parried, Evaded, Reversed
 	// and Escaped instead name the defender who performed the response.
 	const who = e.who as Side;
-	if (who !== 0 && who !== 1) return events;
 	const other = (1 - who) as Side;
 
 	switch (e.kind) {
@@ -171,21 +213,31 @@ type Poses = {
  * move is interrupted or the pair leaves the scene. */
 export class FightAudio {
 	private pending = new Map<string, Queued>();
+	private observed = new Map<string, number>();
 
 	clear(key?: string) {
-		if (key === undefined) this.pending.clear();
-		else this.pending.delete(key);
+		if (key === undefined) {
+			this.pending.clear();
+			this.observed.clear();
+		} else {
+			this.pending.delete(key);
+			this.observed.delete(key);
+		}
 	}
 
 	observe(key: string, previous: Status | undefined, state: Status, owner: Drawn, resident: Drawn) {
 		if (previous && previous.tick >= state.tick) return;
-		const events = fightSoundEvents(previous, state);
+		// The field may have kept decoding snapshots while sound was
+		// disabled. A cleared track cannot claim to have watched them.
+		const watching = previous !== undefined && this.observed.get(key) === previous.tick;
+		const events = fightSoundEvents(previous, state, watching);
+		this.observed.set(key, state.tick);
 		const prior = this.pending.get(key);
 		if (prior && previous) {
 			for (const e of prior.events) {
 				if (e.name === 'fightEffort') {
 					if (!continues(previous, state, e.side) || state.tick - e.tick > 3) continue;
-				} else if (state.tick - e.tick > 5) continue;
+				} else if (state.tick - e.tick > WATCHED_TICKS) continue;
 				events.push(e);
 			}
 		}
@@ -211,6 +263,7 @@ export class FightAudio {
 			const tick = view.fightSoundTick(key) ?? pending.tick;
 			let keep = 0;
 			for (const e of pending.events) {
+				if (e.name !== 'fightEffort' && tick - e.tick > WATCHED_TICKS) continue;
 				if (tick + 0.001 < e.tick) {
 					pending.events[keep++] = e;
 					continue;

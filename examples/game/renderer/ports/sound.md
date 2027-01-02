@@ -147,6 +147,13 @@ the hands in a guard and the hips during a fall. Player and spectator
 hear the same event from their own positions. Repeated frames and
 hit-stop do not retrigger it.
 
+Sound and controller vibration share a freshness check. A viewer who
+saw the wind-up can still receive a confirmed impact up to 12 ticks
+(400 ms) after contact if room updates arrive together. This also covers
+a grip that leads straight into a throw. Leaving the scene or hiding
+the page clears that history. A new viewer cannot replay the throw's
+earlier grip.
+
 The optional audio guest contains original Foley and nonverbal performances
 generated with OpenAI Sound and edited into two banks of mono PCM16
 at 24 kHz. The [contacts](../audio/clips/street-contacts.wav) bank has
@@ -170,8 +177,8 @@ motor rows and three 5-value event rows in a 114-value frame. An event
 serial keeps a collision from sounding again on every render. Distinct
 synthesized transients cover a body, sheet metal, masonry, timber, a post,
 a pipe, a building hinge and latch, and a vehicle handle and door slam.
-Door sounds follow the moving leaf. The entire street mix is generated
-by Rust in the audio worklet without sample downloads.
+Door sounds follow the moving leaf. The Rust audio worklet synthesizes
+these vehicle sounds without sample downloads.
 
 ## Numerical checks
 
