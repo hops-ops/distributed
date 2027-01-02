@@ -1768,8 +1768,8 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 	): Promise<void> {
 		const { complete, stale } = watch.materialized;
 		if (!force && (stale || !complete) && this.#confirmed(watch)) {
-			// Only predictions leave it open, and maybe no answer closes it. So one
-			// request for the same ones, or there is no end before their commands have one.
+			// Only predictions leave it open, and maybe no answer closes it. So it is asked
+			// for once over the same ones, whatever else changes before their commands end.
 			const { predictions } = this.#engine;
 			if (watch.askedOver === predictions) return Promise.resolve();
 			watch.askedOver = predictions;

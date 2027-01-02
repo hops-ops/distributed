@@ -597,6 +597,24 @@ test('a page does not ask without end for what only a prediction leaves open', a
 	converged(world, page);
 });
 
+test('nor again as the answer to another query changes a row of it', async () => {
+	const world = new CommandWorld();
+	const page = commandPage(world);
+	page.render('tasks');
+	page.render('undone', { live: true });
+	await world.advance(SAVED);
+	world.service.delete('ada', 'todos', '1');
+	world.service.fails = () => 'COMMAND_IN_PROGRESS';
+	const before = page.requests.length;
+	page.issue('todo.finish', { id: '1', done: 'yes' });
+	page.issue('todo.rename', { id: 'gone', title: 'edited' });
+	await page.refresh('tasks');
+	await world.advance(MINUTE);
+	assert.equal(page.shown('tasks').complete, false);
+	const asked = page.requests.slice(before).filter((query) => ['tasks', 'undone'].includes(query));
+	assert.deepEqual(asked, ['tasks', 'undone']);
+});
+
 test('nor while one command is not projected yet, and another has no answer, without a store either', async () => {
 	const world = new CommandWorld();
 	const page = commandPage(world, { offline: false });
