@@ -266,7 +266,9 @@ written for all of them. No change is missed. That is so
   has so many members. Put such a group in a claim and a column of the post, and
   nothing is asked;
 - when the statement fails or does not end within `statement_timeout`, which
-  counts from when it waits for a connection.
+  counts from when it waits for a connection. It fails with more than 65,535
+  values, on SQLite with more than 32,766: two for each row, key column and
+  subselect.
 
 The first two are up to those who write, and a query does not bring them about.
 Whoever can keep the database so busy that statements do not end can bring about
