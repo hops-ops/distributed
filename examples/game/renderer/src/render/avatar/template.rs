@@ -208,9 +208,10 @@ impl Template {
             let NodeKind::Mesh(mesh) = &mut node.kind else {
                 continue;
             };
-            if program.portrait && node.name.starts_with("Flyaways") {
+            let beard = node.name == "Beard";
+            if program.portrait && (beard || node.name.starts_with("Flyaways")) {
                 mesh.geometry = Arc::new(combed(Hair::default())?);
-                program.comb(mesh);
+                program.comb(mesh, beard);
             }
             let mut point = BufferGeometry::default();
             for (name, attribute) in &mesh.geometry.attributes {
@@ -343,10 +344,14 @@ fn compact_skin(part: &mut Node) -> Result<(), String> {
 
 impl Programs {
     /// What hairs are drawn with in place of locks.
-    fn comb(&self, mesh: &mut Mesh) {
+    /// For hairs. Those of a beard move with the skin under them, and the temporal pass does
+    /// not know how (moving.wgsl). It takes the motion of what it finds at the depth of a
+    /// pixel. So they leave that of the skin there.
+    fn comb(&self, mesh: &mut Mesh, beard: bool) {
         let mut properties = mesh.materials[0].properties().clone();
         properties.map = Some(self.white.clone());
         properties.alpha_test = 0.11;
+        properties.depth_write = !beard;
         mesh.materials[0] = Arc::new(Material::Basic(MeshBasicMaterial { properties }));
     }
 
@@ -449,7 +454,7 @@ impl Wardrobe {
         };
         mesh.geometry = if casts { &comb.casts } else { &comb.hairs }.clone();
         self.combs.insert(name.into(), comb);
-        self.program.comb(mesh);
+        self.program.comb(mesh, name == "Beard");
         Ok(())
     }
 

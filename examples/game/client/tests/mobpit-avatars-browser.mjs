@@ -219,6 +219,86 @@ test('black hair stays black with the sun behind the eye', {
 	}
 });
 
+// The temporal pass adds up frames only where it knows how a place moves. It did not for the
+// beard of somebody who speaks, and that broke up into single pixels: they differed 1.3 to 1.6
+// times as much from those around them as at rest. Now it is 1.05 to 1.13.
+test('a beard does not break up into pixels while its mouth moves', {
+	timeout: 120_000, skip: process.env.MOBPIT_WEBGPU_SWIFTSHADER === '1'
+}, async t => {
+	const h = await startBrowserPit();
+	try {
+		const { page, errors } = await openPit(h, 'Kael', 'pit.0.0', {
+			world: 'habitats', camera: 'close', hour: 15.4, weather: 'clear', season: 'summer', wildlife: 0, quality: 'medium'
+		}, undefined, { deviceScaleFactor: 2 });
+		await page.waitForFunction(() => window.mobpit.pit.arrival.snapshot()?.status === 'playable');
+		const grain = await page.evaluate(async () => {
+			const view = window.mobpit.renderer;
+			const canvas = document.getElementById('stage');
+			const catalog = JSON.parse(view.wardrobeCatalog());
+			const [sync, render] = [view.sync.bind(view), view.render.bind(view)];
+			view.sync = view.render = () => {};
+			const alpha = .75 * Math.PI;
+			const draw = async (frames, say) => {
+				for (let i = 0; i < frames; i++) {
+					view.setCamera(alpha, 1.5, .5);
+					view.setFollow(4.5, 1.6, 4.5, 10_000);
+					view.shake(0, 0, 0);
+					view.setFramePixels(2_304_000);
+					sync(JSON.stringify([{
+						k: 'speaker', kind: 'player', mine: true, avatar: 0, look: catalog.starters[0], gear: catalog.everyday,
+						hp: 100, rx: 0, ry: 0, x: 4.5, y: 4.5, face: alpha, ...(say && i === 0 ? { say } : {})
+					}]), 1000 / 60);
+					// The canvas has its picture only until the browser shows it.
+					if (i % 4 === 0) await new Promise(requestAnimationFrame);
+					render(1000 / 60);
+				}
+			};
+			for (let i = 0; i < 200 && !view.avatarStats()[12]; i++) await draw(4);
+			await draw(60);
+			const { width, height } = canvas;
+			const ctx = new OffscreenCanvas(width, height).getContext('2d', { willReadFrequently: true });
+			const [[middle, chin], [, above]] = [1.6, 1.7].map(up =>
+				[...view.project(4.5, up, 4.5)].map(v => v * width / canvas.clientWidth));
+			const metre = 10 * (chin - above);
+			const box = (x, y, w, h) => [x, y, w, h].map(Math.round);
+			/** How much the pixels of the chin differ from the four around each. */
+			const rough = () => {
+				ctx.drawImage(canvas, 0, 0);
+				// The head sways. Its cheeks have a colour that nothing behind them has.
+				const [x, y, w, h] = box(middle - .25 * metre, chin - .1 * metre, .5 * metre, .03 * metre);
+				const cheeks = [];
+				ctx.getImageData(x, y, w, h).data.forEach((red, i, of) => {
+					if (i % 4 === 0 && red > 120 && red > of[i + 1] + 15 && red > of[i + 2] + 45) cheeks.push(i / 4 % w);
+				});
+				const face = x + cheeks.reduce((sum, at) => sum + at, 0) / cheeks.length;
+				const beard = box(face - .05 * metre, chin - .022 * metre, .1 * metre, .045 * metre);
+				const { data } = ctx.getImageData(...beard);
+				const light = (x, y) => [.2126, .7152, .0722].reduce((sum, part, k) => sum + part * data[4 * (y * beard[2] + x) + k], 0);
+				let sum = 0, count = 0;
+				for (let y = 1; y < beard[3] - 1; y++) for (let x = 1; x < beard[2] - 1; x++, count++) {
+					sum += Math.abs(light(x, y) - (light(x - 1, y) + light(x + 1, y) + light(x, y - 1) + light(x, y + 1)) / 4);
+				}
+				return sum / count;
+			};
+			const rest = [], spoken = [];
+			for (let round = 0; round < 2; round++) {
+				for (let i = 0; i < 20; i++) { await draw(4); rest.push(rough()); }
+				// So long it speaks.
+				for (let i = 0; i < 36; i++) { await draw(4, i ? '' : 'Hey, over here. Watch my back.'); spoken.push(rough()); }
+				await draw(60);
+			}
+			return [rest, spoken].map(all => all.sort((p, q) => p - q)[all.length >> 1]);
+		});
+		const [rest, spoken] = grain;
+		t.diagnostic(`pixels of the beard differ by ${rest.toFixed(1)} at rest and ${spoken.toFixed(1)} while it speaks`);
+		assert.ok(rest > 2, 'This is no beard');
+		assert.ok(spoken < 1.25 * rest, `${(spoken / rest).toFixed(2)} times as rough as at rest`);
+		assert.deepEqual(errors, []);
+	} finally {
+		await h.stop();
+	}
+});
+
 test('WebGPU peers agree on player models, camera visibility and replicated actions', { timeout: 180_000 }, async () => {
 	const h = await startBrowserPit();
 	try {

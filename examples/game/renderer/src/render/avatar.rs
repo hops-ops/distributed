@@ -757,6 +757,9 @@ impl Avatar {
                     kind = 5.;
                     node.skin = joints.clone();
                     node.cast_shadow = false;
+                    // After all else, for what is behind it has no depth of it to go by
+                    // (`Programs::comb`).
+                    node.render_order = 1;
                 }
                 // Its hairs are all of the hair of a portrait. But a loc is a lock.
                 if portrait && kind == 5. {

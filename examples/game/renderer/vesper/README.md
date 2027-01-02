@@ -589,7 +589,10 @@ The creator uses alpha-to-coverage on all hair with 4× multisampling, and so do
 quality or with a software renderer. Otherwise the pit has one sample to a pixel and adds up frames
 ([`temporal.rs`](../src/render/temporal.rs)), so there `vesper_covered` in `shade.wgsl` keeps
 or drops a whole pixel, another one in each frame. Without that a lock was a solid strip with
-a hard edge. All of it writes depth, so nothing has to be sorted. Light
+a hard edge. It writes depth, so nothing has to be sorted. Only a grown beard leaves the depth
+of the skin: the temporal pass does not know how its hairs move with a mouth, and takes the
+motion of what it finds at the depth of a pixel. Before, a beard broke up into single pixels
+while somebody spoke. Light
 glances off a strand, goes through it at the edge of the head, and comes back
 from inside it in the color of the hair. The [occlusion baker](occlusion.mjs)
 measures the sky visible around the fitted locks from 72 directions. Each quadrant
