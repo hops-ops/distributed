@@ -27,17 +27,23 @@
 	onMount(() => {
 		if (!document.head.querySelector('meta[name="distributed-program"]')) return;
 		const unregister = registerDistributedReloadState({ key: 'mobpit.play', ready });
+		const superseded = () => {
+			approved = false;
+			phase = 'idle';
+		};
 		const failed = (event: Event) => {
 			// A single-instance restart can briefly interrupt pointer reads.
 			// Those retry automatically, even when there is no new build.
 			const { phase: step } = (event as CustomEvent).detail;
-			if (step === 'target' && phase !== 'installing') return;
+			if (step === 'restore' || (step === 'target' && phase !== 'installing')) return;
 			approved = false;
 			phase = 'failed';
 		};
+		window.addEventListener('distributed:update-superseded', superseded);
 		window.addEventListener('distributed:update-failed', failed);
 		return () => {
 			unregister();
+			window.removeEventListener('distributed:update-superseded', superseded);
 			window.removeEventListener('distributed:update-failed', failed);
 		};
 	});

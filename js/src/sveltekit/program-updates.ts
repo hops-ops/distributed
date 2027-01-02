@@ -59,9 +59,15 @@ export function watchProgram(loaded: ProgramStamp, transition: Transition) {
 			(next.programId === loaded.programId && next.contractId !== loaded.contractId)) {
 			throw new Error('Conflicting Distributed activation');
 		}
+		const superseded = latest.programId !== loaded.programId && next.sequence > latest.sequence;
 		latest = next;
 		nextPoll = Date.now() + 45_000 + Math.random() * 15_000;
 		blocked = refused || next.contractId !== loaded.contractId;
+		if (superseded) {
+			// A retry and any associated player consent belong to one activation.
+			retry = false;
+			window.dispatchEvent(new Event('distributed:update-superseded'));
+		}
 		return next;
 	}
 

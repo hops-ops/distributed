@@ -173,9 +173,11 @@ const unregister = registerDistributedReloadState({
 Return a non-secret stable partition covering the current user, tenant and
 permissions. Return undefined until fresh authority exists. Unregister on
 teardown. The tab checks readiness both before downloading and before
-navigation. A changed contract blocks writes even while deferred. On
-`distributed:update-failed`, show a retry action that calls
-`distributedReloadLifecycle().retryUpdate?.()`. Listen for
+navigation. A changed contract blocks writes even while deferred. For a failed
+download, handle `distributed:update-failed` with a retry action that calls
+`distributedReloadLifecycle().retryUpdate?.()`. On `distributed:update-superseded`,
+dismiss the old prompt and clear any approval. The new activation may be
+a rollback to the loaded build. Listen for
 `distributed:command-outcomes` to surface unresolved actions. The framework
 never resends them. See the [design and limitations](../design/production-hot-code-reload.md).
 
