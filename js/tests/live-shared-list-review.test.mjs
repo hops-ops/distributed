@@ -1,8 +1,8 @@
 /**
  * What a review of "live queries beside other queries of their list" found
  * (docs/live-query-delivery.md, js/tests/live-shared-list.test.mjs). Each test fails on
- * the version that was reviewed: 1 to 4 on 63e18a834, 5 to 8 on ac1335cc6, and 9 to 14 on
- * ca492c8d5. "New" is
+ * the version that was reviewed: 1 to 4 on 63e18a834, 5 to 8 on ac1335cc6, 9 to 14 on
+ * ca492c8d5, 15 to 19 on dd095ba20, and 20 and 21 on 622f298dd. "New" is
  * what 05464d5f4, which those versions are made from, does right, and "before" what it
  * does wrong too.
  */
@@ -16,6 +16,8 @@ import { scripted, Todos, wireFrame } from './fixtures/replica-todos.mjs';
 
 const SECOND = 1_000;
 const MINUTE = 60 * SECOND;
+/** What a later review found fails, so it is run only with `REVIEW=1`. */
+const finding = (name) => ({ skip: process.env.REVIEW ? false : name });
 
 const rows = (...ids) => ids.map((id) => ({ id, revision: 1 }));
 const right = (page, ...names) => {
@@ -932,3 +934,89 @@ test(
 		assert.ok(!JSON.stringify(watch.get().data).includes('of ada'));
 	}
 );
+
+/*
+ * Round seven, of 622f298dd.
+ *
+ * 20 (new for this page, though 05464d5f4 does it on others). A query that was closed is
+ * kept for half a minute, and with it where its last answer had which row. The live query
+ * tells of a row that is gone, so nobody asks for the closed one again, and the state that
+ * the page writes names a row that it does not have. `hydrate()` refuses that: a page that
+ * loads again for a new version (js/src/sveltekit/lifecycle.ts) asks for everything. It
+ * shows nothing wrong. Of 700 random pages 05464d5f4 refuses 44 and 622f298dd 75.
+ */
+
+test(
+	'a page takes its own state back after a query was closed whose row is gone',
+	finding('20: dehydrate() writes a state that hydrate() refuses'),
+	async () => {
+		const page = sharedLists(
+			{ titles: { fields: ['title'] }, states: { fields: ['done'] } },
+			{ mode: 'resumable' }
+		);
+		page.rows = rows('1', '2', '3');
+		for (const name of ['titles', 'states']) {
+			page.show(name, name === 'titles');
+			await page.scheduler.advance(SECOND);
+		}
+		page.commit(remove('2'));
+		await page.scheduler.advance(SECOND);
+		page.watches.states.destroy();
+		await page.scheduler.advance(SECOND);
+		right(page, 'titles');
+		const state = JSON.parse(JSON.stringify(page.replica.dehydrate()));
+		const loaded = createDistributedReplica();
+		assert.equal(loaded.hydrate(state, { protocolVersion: 1, ...state.scope }), true);
+	}
+);
+
+/*
+ * 21 (new: 05464d5f4 keeps the row). An answer that a command asked for is written over what
+ * an open stream says. If its query had a stream with positions, and the command's own row
+ * has moved them, it gets a revision of its own, later than all that was written since it was
+ * asked for. So a row that came meanwhile goes until the next change: the open stream has
+ * nothing more to say, and nobody doubts it, because the list counts as overtaken. While
+ * the query is shown, its own stream has said the row too and the answer is dropped. Here
+ * it was closed, as a dialog is that has sent its command.
+ */
+
+for (const [what, reads] of [
+	['', () => ['todos']],
+	[' without positions', undefined]
+]) {
+	test(
+		`a live query${what} keeps a row that came before the answer to a command of a closed one`,
+		finding('21: an answer that was asked for before a frame is written over it'),
+		async () => {
+			const page = sharedLists(
+				{
+					titles: { fields: ['title'], reads },
+					states: { fields: ['done'], reads: () => ['todos'] }
+				},
+				{
+					latency: (which, name) =>
+						which === 'back' && name === 'states' ? 150 : which === 'wake' ? 5 : 10
+				}
+			);
+			page.rows = rows('1', '2');
+			for (const name of ['titles', 'states']) {
+				page.show(name);
+				await page.scheduler.advance(SECOND);
+			}
+			// The command has added row 3.
+			page.commit(add('3'));
+			void page.replica
+				.revalidate({ dependencies: ['todos'], models: [], relationships: [] })
+				.catch(() => undefined);
+			await page.scheduler.advance(5);
+			page.watches.states.destroy();
+			// The service has read `states`. Somebody else adds row 4, and `titles` shows it.
+			await page.scheduler.advance(10);
+			page.commit(add('4'));
+			await page.scheduler.advance(50);
+			assert.equal(page.ids('titles'), '1,2,3,4');
+			await page.scheduler.advance(10 * MINUTE);
+			right(page, 'titles');
+		}
+	);
+}
