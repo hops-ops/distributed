@@ -1196,6 +1196,52 @@ test('but it says nothing of a list with other arguments', async () => {
 	right(page, 'titles');
 });
 
+/* An answer that says that the user is another one now. */
+
+test('an answer for another user is read also if only the offline store asked, and it failed', async () => {
+	const world = new World();
+	const server = world.open({ offline: false });
+	server.render('all');
+	await world.settle();
+	const state = server.replica.dehydrate();
+	const answer = world.service.answer.bind(world.service);
+	// Another tab signed in as bob, for whom the list fails.
+	world.service.answer = (_, query) => {
+		const { extensions } = answer('bob', query);
+		extensions.distributed.snapshot.records = [];
+		return { data: {}, errors: [{ message: 'the list failed', path: ['todos'] }], extensions };
+	};
+	const page = world.open();
+	page.replica.hydrate(state, state.scope);
+	page.render('all');
+	assert.ok(page.shown('all').data.todos.length > 0);
+	await world.advance(15 * MINUTE);
+	assert.ok(page.requests.length > 0);
+	assert.equal(page.shown('all').data.todos, undefined);
+});
+
+test('but not one that was asked for before the page knew of any user', async () => {
+	const { replica, fetches, subscriptions } = scripted();
+	const says = (user, live) =>
+		wireFrame({
+			rows: [{ id: `of ${user}`, title: 'title' }],
+			indexesComparable: false,
+			cacheScope: user,
+			...(live && { operation: 'live:todos', live: { mode: 'snapshot', reset: true } })
+		});
+	const watch = replica.watch(Todos, {}, { live: true });
+	const shown = [];
+	watch.subscribe(({ data }) => shown.push(JSON.stringify(data)));
+	await flush();
+	// Both were sent at once, so nothing tells which of them knows better. The stream goes on.
+	subscriptions[0].observer.next(says('bob', true));
+	fetches[0].resolve(says('ada', false));
+	await flush();
+	assert.ok(JSON.stringify(watch.get().data).includes('of bob'));
+	assert.ok(!shown.join().includes('of ada'));
+	assert.equal(subscriptions.length, 1);
+});
+
 test('what a command was answered stays when a stream ends before its frame', async () => {
 	const page = sharedLists(QUERIES, { latency: { frame: 200 } });
 	page.rows = rows('1', '2');

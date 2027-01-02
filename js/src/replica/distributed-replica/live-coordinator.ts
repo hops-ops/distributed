@@ -32,7 +32,7 @@ import type { DiagnosticsReporter } from './diagnostics.js';
 import type { OperationProtocols } from './operation-protocols.js';
 import type { RecordClocks } from './record-clocks.js';
 import type { ReplicaLiveConnection } from '../types.js';
-import type { LiveDoubt, LiveEntry, QueryState } from './types.js';
+import type { LiveDoubt, LiveEntry, ProtocolGeneration, QueryState } from './types.js';
 import type { ReplicaWatchState } from './watch.js';
 
 /**
@@ -552,6 +552,7 @@ export class LiveCoordinator {
 		}
 		const operationGeneration = this.#operations.generation(watch.key);
 		const authorizationGeneration = this.#authority.sequence;
+		const scope = this.#authority.scope;
 		const projectionGeneration = this.#clocks.projectionGeneration;
 		/*
 		 * Reserve local index ordering and the projection-fence generation when
@@ -609,7 +610,18 @@ export class LiveCoordinator {
 					}
 					return;
 				}
-				if (this.#operations.generation(watch.key) !== operationGeneration) {
+				// An answer that is for another user than it was asked for is never left unread.
+				const named = result.extensions?.distributed as
+					| Partial<ProtocolGeneration>
+					| undefined;
+				const another =
+					scope !== undefined &&
+					named?.cacheScope !== undefined &&
+					named.cacheScope !== scope.cacheScope;
+				if (
+					!another &&
+					this.#operations.generation(watch.key) !== operationGeneration
+				) {
 					flight.overtaken = true;
 					if (this.#diagnostics.enabled) {
 						this.#diagnostics.event(
@@ -624,6 +636,7 @@ export class LiveCoordinator {
 					return;
 				}
 				if (
+					!another &&
 					flight.quiet &&
 					result.extensions?.distributed !== undefined &&
 					result.errors?.length
