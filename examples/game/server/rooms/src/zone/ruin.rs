@@ -4,6 +4,7 @@
 use super::*;
 use distributed_game::FieldType;
 use distributed_game_world::masonry::{
+    camp::Trial,
     center, closest, cross, ties, turned,
     wire::{self, PART},
     Blow, Breaks, Burst, Cluster, Firm, Frame, Load, Loose, Material, Piece, Plan, Tie, V3,
@@ -11,7 +12,8 @@ use distributed_game_world::masonry::{
 use game_sim::{
     arena::snap,
     mobpit::{
-        boundary::{less, part, Sides},
+        boundary::{less, part, theirs, Sides},
+        camp::Built,
         ruin::PiecesReport,
         LAYER_SOFT,
     },
@@ -30,6 +32,9 @@ use std::{
 pub(super) const LOOSE_ENTITY_BASE: u32 = 0x40000;
 /// The parts of the building are right below. A plan has no more.
 const PART_ENTITY_BASE: u32 = LOOSE_ENTITY_BASE - (1 << 16) / PART as u32;
+/// What players built is below those, in parts of so many bytes.
+const CAMP_ENTITY_BASE: u32 = PART_ENTITY_BASE - 0x400;
+const CAMP_PART: usize = 32 * game_sim::mobpit::camp::RECORD;
 /// Wire types of a loose stone's place and turn.
 pub const LOOSE_POS: FieldType = FieldType::quant_centered(32.0, 16);
 pub const LOOSE_TURN: FieldType = FieldType::quant_centered(1.01, 13);
@@ -131,6 +136,7 @@ pub(super) enum Who {
 }
 
 /// Somebody in the way of what falls, upright.
+#[derive(Clone, Copy)]
 pub(super) struct Body {
     pub who: Who,
     pub feet: V3,
@@ -139,7 +145,7 @@ pub(super) struct Body {
 }
 
 impl Body {
-    fn bounds(&self) -> [V3; 2] {
+    pub fn bounds(&self) -> [V3; 2] {
         let ([x, y, z], r) = (self.feet, self.radius);
         [[x - r, y - r, z], [x + r, y + r, z + self.height]]
     }
@@ -606,6 +612,8 @@ pub(super) struct Ruin {
     beyond: Vec<Piece>,
     /// The seats of the walls on each side: of its own half, and of the other one.
     walls: [Sides; 2],
+    /// What players built, in the seats after all others.
+    built: Built,
     load: Load,
     /// Whether its joints know what they carry.
     settled: bool,
@@ -635,6 +643,9 @@ pub(super) struct Ruin {
 /// A ruin at rest or not, for a room that sleeps.
 #[derive(Debug, Serialize, Deserialize, Default)]
 pub(super) struct SavedRuin {
+    /// What players built ([`Built::records`]).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub built: String,
     standing: String,
     /// The sides where the next room's half of a wall is damaged, and how. Not by the
     /// seats of this room: what is built here later would move those.
@@ -695,11 +706,13 @@ fn face(boxes: &[[V3; 2]], at: V3, way: V3) -> Option<usize> {
 impl Ruin {
     pub fn new(plan: &Plan, walls: &[Sides; 2]) -> Self {
         let whole = (0..plan.seats.len() as u16).map(|seat| plan.whole(seat));
-        let (own, beyond) = whole.partition(|p| p.seat < walls[1][0].walls.start);
+        let theirs = theirs(&walls[1]);
+        let (beyond, own) = whole.partition(|p| theirs.contains(&p.seat));
         Self {
             standing: Cluster::begun(plan, own, BTreeSet::new()),
             beyond,
             walls: walls.clone(),
+            built: Built::default(),
             plan: plan.clone(),
             load: Load::default(),
             settled: false,
@@ -719,22 +732,49 @@ impl Ruin {
 
     pub fn save(&self) -> SavedRuin {
         let loose = self.loose.values().map(|r| &r.cluster);
-        let others = self.walls[1][0].walls.start..self.plan.seats.len() as u16;
-        let whole: Vec<_> = others.map(|seat| self.plan.whole(seat)).collect();
+        let whole = theirs(&self.walls[1]).map(|seat| self.plan.whole(seat));
+        let whole: Vec<_> = whole.collect();
         let own = [&self.standing.pieces[..], &whole].concat();
+        // Of what players built only that is kept of which something is left.
+        let first = self.built.first().unwrap_or(usize::MAX);
+        let pieces = own.iter().chain(loose.clone().flat_map(|c| &c.pieces));
+        let used = pieces.map(|p| p.seat).filter(|&s| usize::from(s) >= first);
+        let used: BTreeSet<u16> = used.collect();
+        let (records, moves) = self.built.tidy(|seat| used.contains(&seat));
+        let mut plan = self.plan.clone();
+        self.built.clone().learn(&mut plan, &records);
+        let seat = |seat: u16| {
+            let moved = moves.iter().find(|(from, _)| from.contains(&seat));
+            match moved {
+                Some((from, to)) => Some(to + seat - from.start),
+                None => (usize::from(seat) < first).then_some(seat),
+            }
+        };
+        let both = |[a, b]: [u16; 2]| Some([seat(a)?, seat(b)?]);
+        let place = |p: &Piece| {
+            Some(Piece {
+                seat: seat(p.seat)?,
+                ..*p
+            })
+        };
+        let own: Vec<_> = own.iter().filter_map(place).collect();
         SavedRuin {
-            standing: hex(&wire::pack_damage(&self.plan, &own).concat()),
+            built: hex(&records),
+            standing: hex(&wire::pack_damage(&plan, &own).concat()),
             beyond: (0..self.walls[1].len())
                 .map(|side| (side, hex(&self.wall(1, side).1)))
                 .filter(|(_, damage)| !damage.is_empty())
                 .collect(),
-            parted: self.standing.gaps(),
+            parted: self.standing.gaps().into_iter().filter_map(both).collect(),
             worn: loose
                 .chain([&self.standing])
                 .flat_map(Cluster::worn)
+                .filter_map(|(of, left)| Some((both(of)?, left)))
                 .collect(),
             shaken: self.standing.shaken.clone(),
-            cut: self.cut.clone(),
+            cut: (self.cut.iter())
+                .filter_map(|&(of, at)| Some((seat(of)?, at)))
+                .collect(),
             motion: self
                 .loose
                 .values()
@@ -751,18 +791,22 @@ impl Ruin {
                 .loose
                 .values()
                 .map(|r| {
-                    let mut data = Vec::new();
-                    wire::pack_loose(&self.plan, &r.lies(), &mut data);
-                    (hex(&data), r.cluster.gaps(), r.moving > 0)
+                    let (mut data, mut lies) = (Vec::new(), r.lies());
+                    lies.pieces = lies.pieces.iter().filter_map(place).collect();
+                    wire::pack_loose(&plan, &lies, &mut data);
+                    let gaps = r.cluster.gaps().into_iter().filter_map(both);
+                    (hex(&data), gaps.collect(), r.moving > 0)
                 })
                 .collect(),
         }
     }
 
     pub fn restore(&mut self, saved: SavedRuin) {
+        self.built.learn(&mut self.plan, &unhex(&saved.built));
         let mut motion = saved.motion.into_iter();
         let all = wire::unpack_damage(&self.plan, &unhex(&saved.standing)).into_iter();
-        let own = all.filter(|p| p.seat < self.walls[1][0].walls.start);
+        let theirs = theirs(&self.walls[1]);
+        let own = all.filter(|p| !theirs.contains(&p.seat));
         let own = own.collect();
         self.standing = Cluster::begun(&self.plan, own, saved.parted);
         for (side, damage) in saved.beyond {
@@ -840,6 +884,74 @@ impl Ruin {
         })
     }
 
+    /// What was built here, in parts that change one at a time.
+    pub fn camps(&self) -> impl Iterator<Item = (u32, CampView)> + '_ {
+        let records = self.built.records().chunks(CAMP_PART);
+        (CAMP_ENTITY_BASE..).zip(records.map(|records| CampView {
+            records: records.to_vec(),
+        }))
+    }
+
+    /// Whether all of it is at rest and knows what it carries, so that one can tell what
+    /// more it would.
+    pub fn rests(&self) -> bool {
+        self.settled && self.blows.is_empty() && !self.standing.waits() && !self.uneasy()
+    }
+
+    pub fn plan(&self) -> &Plan {
+        &self.plan
+    }
+
+    pub fn standing(&self) -> &Cluster {
+        &self.standing
+    }
+
+    pub fn built(&self) -> &Built {
+        &self.built
+    }
+
+    /// The things that lie in some boxes, and their mass (kg).
+    fn among(&self, boxes: &[[V3; 2]]) -> Vec<(u32, f32)> {
+        let meets = |[lo, hi]: [V3; 2]| {
+            let over = |[a, b]: &[V3; 2]| (0..3).all(|k| a[k] < hi[k] && lo[k] < b[k]);
+            boxes.iter().any(over)
+        };
+        let there = self.loose.iter().filter(|(_, r)| meets(r.bounds));
+        there
+            .map(|(&id, r)| (id, r.cluster.mass(&self.plan)))
+            .collect()
+    }
+
+    /// Whether what lies in some boxes is too heavy to be put aside.
+    pub fn blocked(&self, boxes: &[[V3; 2]]) -> bool {
+        self.among(boxes).iter().any(|&(_, mass)| mass > HEAVY)
+    }
+
+    /// Somebody built what holds, in these `boxes`, or took down what stood there. `records`
+    /// are all that is built now.
+    pub fn change(&mut self, trial: Trial, records: &[u8], boxes: &[[V3; 2]]) {
+        let plan = trial.build(&mut self.standing);
+        let before = self.plan.seats.len();
+        let first = self.built.learn(&mut self.plan, records);
+        if let Some(first) = first.filter(|_| self.plan.seats.len() > before) {
+            debug_assert!(plan == self.plan);
+            if let Some(tumble) = &mut self.tumble {
+                let parts = self.plan.seats.len().div_ceil(PART);
+                tumble.standing.resize(parts, Shapes::new());
+                tumble.stale.extend(first / PART..parts);
+            }
+            // They put aside what lay there.
+            for (id, _) in self.among(boxes) {
+                self.lose(id);
+            }
+        }
+        self.load = Load::default();
+        self.assess();
+        self.changed = true;
+        let there = boxes.iter().copied().fold(NOTHING, around);
+        self.stir(grown(there, 0.05), |_, _| true);
+    }
+
     /// What blocks the way now, if that changed since the last time.
     pub fn news(&mut self) -> Option<PiecesReport> {
         std::mem::take(&mut self.changed).then(|| self.report())
@@ -853,6 +965,7 @@ impl Ruin {
         PiecesReport {
             damage: self.damage.concat(),
             loose,
+            built: self.built.records().to_vec(),
             ..PiecesReport::default()
         }
     }

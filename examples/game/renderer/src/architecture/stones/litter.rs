@@ -316,11 +316,12 @@ impl Powder {
 }
 
 impl Litter {
-    /// What lies about when only some pieces are `standing`, and around the loose
-    /// ones that came to rest.
+    /// What lies about when only some pieces are `standing` of those that nobody has `taken`
+    /// down, and around the loose ones that came to rest.
     pub fn of<'a>(
         plan: &Plan,
         standing: &[Piece],
+        taken: impl Fn(u16) -> bool,
         lying: impl IntoIterator<Item = (u32, &'a Loose)>,
         ground: impl Fn(f32, f32) -> f32,
     ) -> Self {
@@ -332,7 +333,7 @@ impl Litter {
         // Where, of what, a number, and how much it was (m2 and litres).
         let mut gone: Vec<(V3, Material, u32, [f32; 2])> = Vec::new();
         for (number, (seat, left)) in plan.seats.iter().zip(&left).enumerate() {
-            if *left == seat.cells {
+            if *left == seat.cells || taken(number as u16) {
                 continue;
             }
             let frame = &plan.frames[usize::from(seat.frame)];
@@ -442,7 +443,7 @@ mod tests {
     }
 
     fn litter(plan: &Plan, left: &[Piece]) -> Litter {
-        Litter::of(plan, left, [], |_, _| GROUND)
+        Litter::of(plan, left, |_| false, [], |_, _| GROUND)
     }
 
     fn places(skin: &Skin) -> impl Iterator<Item = &[f32; 3]> {

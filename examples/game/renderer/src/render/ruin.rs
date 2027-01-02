@@ -10,11 +10,15 @@ use distributed_game_three::{
     wgpu,
 };
 use distributed_game_world::masonry::{
+    camp::{Kind, BAY},
     center,
     daylight::{Dawn, Daylight, ALL},
     moved, wire, Breaks, Building, Cells, Frame, Hall, Loose, Piece, Plan, Seat, V3,
 };
-use game_sim::mobpit::boundary::{less, part, Sides};
+use game_sim::mobpit::{
+    boundary::{less, part, theirs, Sides},
+    camp::{bare, Built, Part},
+};
 use std::{cell::OnceCell, collections::BTreeSet};
 
 mod quarter;
@@ -41,6 +45,9 @@ pub(super) struct News {
     pub city: Vec<u8>,
     #[serde(default)]
     pub parking: Vec<u8>,
+    /// What players built ([`Built::records`]).
+    #[serde(default)]
+    pub built: Vec<u8>,
     loose: Vec<Told>,
 }
 
@@ -54,30 +61,30 @@ struct Told {
 }
 
 impl Told {
-    fn lies(&self, plan: &Plan) -> Option<Loose> {
+    /// Out of the `plan` that the room has, in that of the seats that are drawn.
+    fn lies(&self, plan: &Plan, seat: impl Fn(u16) -> Option<u16>) -> Option<Loose> {
         let long = self.turn.iter().map(|v| v * v).sum::<f32>().sqrt();
         (long > 0.5).then_some(Loose {
             at: self.at,
             turn: self.turn.map(|v| v / long),
-            pieces: wire::unpack(plan, &self.pieces)?,
+            pieces: (wire::unpack(plan, &self.pieces)?.into_iter())
+                .map(|p| {
+                    Some(Piece {
+                        seat: seat(p.seat)?,
+                        ..p
+                    })
+                })
+                .collect::<Option<_>>()?,
         })
     }
 }
 
 impl News {
     /// What a player collides with in this room.
-    pub fn report(&self, seed: u32, plan: Option<&Plan>) -> game_sim::mobpit::ruin::PiecesReport {
+    pub fn report(&self, seed: u32) -> game_sim::mobpit::ruin::PiecesReport {
         let mut loose = Vec::new();
         for told in self.loose.iter().filter(|t| t.still) {
-            let Some(plan) = plan else { break };
-            if let Some(pieces) = wire::unpack(plan, &told.pieces) {
-                let lies = Loose {
-                    at: told.at,
-                    turn: told.turn,
-                    pieces,
-                };
-                wire::pack_loose(plan, &lies, &mut loose);
-            }
+            wire::lay(told.at, told.turn, &told.pieces, &mut loose);
         }
         game_sim::mobpit::ruin::PiecesReport {
             seed,
@@ -86,6 +93,7 @@ impl News {
             damage: self.damage.clone(),
             city: self.city.clone(),
             parking: self.parking.clone(),
+            built: self.built.clone(),
             loose,
         }
     }
@@ -459,6 +467,11 @@ pub(super) struct Ruin {
     walls: Sides,
     /// The same pieces, and after them the next rooms' halves, with the seats of those.
     both: (Plan, Sides),
+    /// What players built, in the seats at the end of its own plan and of that.
+    built: [Built; 2],
+    /// How often anything of it changed.
+    pub changes: u32,
+
     /// What it knows to be left of those. They stand in the plans of the next rooms, which
     /// tell of themselves only to who is close to them.
     pub beyond: [Vec<Piece>; 4],
@@ -481,6 +494,8 @@ pub(super) struct Ruin {
     /// The same of what fell and lies still, and how often that changed. Nothing
     /// grows there.
     pub rubble: Vec<Area>,
+    /// Nothing grows below these.
+    pub floors: Vec<Area>,
     pub heaps: u32,
     loose: BTreeMap<u32, Stone>,
     batches: Vec<Batch>,
@@ -635,6 +650,9 @@ impl Ruin {
             beside: plan.neighbours(),
             walls,
             both,
+            built: Default::default(),
+            changes: 0,
+
             beyond,
             dry: vec![1.; plan.halls.len()],
             light: plan
@@ -654,6 +672,7 @@ impl Ruin {
             litter: Lies::default(),
             damage: Vec::new(),
             rubble: Vec::new(),
+            floors: Vec::new(),
             heaps: 0,
             loose: BTreeMap::new(),
             batches: Vec::new(),
@@ -666,9 +685,11 @@ impl Ruin {
     /// How much of what was built in an area still stands, from 0 to 1.
     pub fn left(&self, area: Area) -> f32 {
         let there = |seat: &Seat| crate::grounding::seat_in_area(&self.plan, seat, &area);
-        let seats = self.plan.seats.iter().filter(|seat| there(seat));
+        let first = self.built[0].first().unwrap_or(self.plan.seats.len());
+        let seats = self.plan.seats[..first].iter().filter(|seat| there(seat));
         let built: usize = seats.map(|seat| seat.cells.count()).sum();
-        let standing = self.standing.iter().filter(|p| there(p.seat(&self.plan)));
+        let standing = self.standing.iter().filter(|p| usize::from(p.seat) < first);
+        let standing = standing.filter(|p| there(p.seat(&self.plan)));
         let standing: usize = standing.map(|piece| piece.cells.count()).sum();
         standing as f32 / built.max(1) as f32
     }
@@ -744,7 +765,13 @@ impl Ruin {
                 clear,
                 powder,
                 buried,
-            } = Litter::of(&self.plan, &self.standing, lying, ground);
+            } = Litter::of(
+                &self.plan,
+                &self.standing,
+                |seat| self.built[0].is_taken(seat),
+                lying,
+                ground,
+            );
             for (look, skin) in [solid, clear, powder].into_iter().enumerate() {
                 self.litter.nodes[look] = put(gpu, parent, looks, look, skin, &[])?;
             }
@@ -754,8 +781,9 @@ impl Ruin {
                 let boxes = self.loose.values().flat_map(|s| s.lies.boxes(&self.plan));
                 let mut rubble: Vec<_> = boxes.map(|b| b.map(|[x, y, _]| [x, y])).collect();
                 rubble.extend(buried);
-                if self.rubble != rubble {
-                    self.rubble = rubble;
+                let floors: Vec<_> = self.decks().collect();
+                if self.rubble != rubble || self.floors != floors {
+                    (self.rubble, self.floors) = (rubble, floors);
                     self.heaps += 1;
                 }
             }
@@ -960,9 +988,11 @@ impl Ruin {
         self.ground.iter().any(|b| holds(b, at, radius))
     }
 
-    /// Whether a fallen stone lies at a point of the ground.
-    pub fn buries(&self, at: [f32; 2]) -> bool {
+    /// Whether a fallen stone lies where something grows, or a floor is over it or so
+    /// close that it would grow through.
+    pub fn buries(&self, at: [f32; 2], radius: f32) -> bool {
         self.rubble.iter().any(|b| holds(b, at, 0.1))
+            || self.floors.iter().any(|b| holds(b, at, radius))
     }
 
     /// Where another loose stone goes: with others that are new as well, or
@@ -998,7 +1028,8 @@ impl Ruin {
             let lost = lost.entry(piece.seat).or_default();
             piece.cells.iter().for_each(|i| lost.take(i));
         }
-        for (&seat, &cells) in lost.iter().filter(|(_, c)| c.count() > 0) {
+        let broke = |(seat, c): &(&u16, &Cells)| c.count() > 0 && !self.built[0].is_taken(**seat);
+        for (&seat, &cells) in lost.iter().filter(broke) {
             let of = plan.seats[usize::from(seat)].material;
             // A pane goes to bits everywhere at once.
             let spots = if of.traits().breaks == Breaks::Shatters {
@@ -1034,14 +1065,83 @@ impl Ruin {
         blows
     }
 
-    /// Take in the damage that the room tells of.
-    fn learn(&mut self, damage: &[u8]) -> Vec<Blow> {
-        self.damage = damage.to_vec();
-        let (both, others) = &self.both;
-        let mut standing = wire::unpack_damage(both, damage);
+    /// One in a room without any building, for what players build there.
+    pub fn bare() -> Self {
+        let none = || (bare(), Sides::default());
+        Self::new(none(), none(), overgrowth::Overgrowth::default())
+    }
+
+    /// The seat of its own plan that one of the room's is. The next rooms' are in between.
+    fn seat(others: &Sides, seat: u16) -> Option<u16> {
+        let theirs = theirs(others);
+        if theirs.contains(&seat) {
+            return None;
+        }
+        Some(if seat < theirs.start {
+            seat
+        } else {
+            seat - theirs.len() as u16
+        })
+    }
+
+    /// Take in what players built, and the damage that the room tells of.
+    fn learn(&mut self, news: &News) -> Vec<Blow> {
+        self.damage = news.damage.clone();
+        self.changes += 1;
+        let (both, others) = &mut self.both;
+        let [own, all] = &mut self.built;
+        all.learn(both, &news.built);
+        let grown = own.learn(&mut self.plan, &news.built);
+        let standing = wire::unpack_damage(both, &news.damage);
         self.beyond = others.each_ref().map(|seats| part(&standing, seats));
-        standing.retain(|p| usize::from(p.seat) < self.plan.seats.len());
+        let own = |p: Piece| {
+            let seat = Self::seat(&self.both.1, p.seat)?;
+            Some(Piece { seat, ..p })
+        };
+        let standing = standing.into_iter().filter_map(own).collect();
+        if let Some(first) = grown {
+            self.grow(first);
+        }
         self.stand(standing)
+    }
+
+    /// There are other seats from the `first` one of these on.
+    fn grow(&mut self, first: usize) {
+        if first < self.beside.len() {
+            // The list of what was built is another one.
+            self.beside.truncate(first);
+            let known = |&seat: &u16| usize::from(seat) < first;
+            self.beside.iter_mut().for_each(|all| all.retain(known));
+            self.standing.retain(|p| known(&p.seat));
+            self.quarters.iter_mut().for_each(|q| q.spoil(|_| true));
+            self.loose.values_mut().for_each(|s| s.told.clear());
+        }
+        self.plan.join_neighbours(&mut self.beside);
+        Quarter::grow(&mut self.quarters, &self.plan, first);
+        // Nothing grows through a floor.
+        self.litter.stale = true;
+    }
+
+    /// What tells what stands: its damage, and all that players built.
+    pub fn past(&self) -> [&[u8]; 2] {
+        [&self.damage, self.built[0].records()]
+    }
+
+    /// Its own plan, what of that players built, and what stands.
+    pub fn camps(&self) -> (&Plan, &Built, &[Piece]) {
+        (&self.plan, &self.built[0], &self.standing)
+    }
+
+    /// The lowest floors that players built.
+    pub fn decks(&self) -> impl Iterator<Item = Area> + '_ {
+        let [own, _] = &self.built;
+        let low = |p: &&Part| !p.gone && p.unit.kind == Kind::Foundation;
+        own.parts().iter().filter(low).filter_map(move |p| {
+            let on = &self.plan.frames[usize::from(own.frame(p.camp)?)];
+            let [x, y, _] = on.place(p.unit.corner());
+            let wide = 1e-3 * f32::from(BAY);
+            Some([[x, y], [x + wide, y + wide]])
+        })
     }
 
     /// The next room on a side tells what is left of the wall here.
@@ -1059,12 +1159,9 @@ impl Ruin {
         news: &News,
     ) -> Result<Vec<Blow>, String> {
         let moved = self.loose.values().any(|s| !s.still);
-        let mut blows = if self.damage == news.damage {
-            Vec::new()
-        } else {
-            self.learn(&news.damage)
-        };
-        let plan = &self.plan;
+        let same = self.damage == news.damage && self.built[0].records() == news.built;
+        let mut blows = if same { Vec::new() } else { self.learn(news) };
+        let (plan, (all, others)) = (&self.plan, &self.both);
         let gone: Vec<u32> = self
             .loose
             .keys()
@@ -1085,7 +1182,7 @@ impl Ruin {
             }
         }
         for told in &news.loose {
-            let Some(lies) = told.lies(plan) else {
+            let Some(lies) = told.lies(all, |seat| Self::seat(others, seat)) else {
                 continue;
             };
             let before = self.loose.get(&told.id);

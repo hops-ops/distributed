@@ -739,6 +739,7 @@ fn broken((x, y): (i32, i32), gone: impl Fn([f32; 3]) -> bool) -> PiecesReport {
         y: context.y,
         city: Vec::new(),
         parking: Vec::new(),
+        built: Vec::new(),
         damage: wire::pack_damage(plan, &standing).concat(),
         loose,
     }
@@ -756,6 +757,7 @@ fn tell_pieces_args() -> Vec<Vec<u8>> {
         for long in [0, 37] {
             let mut noise = || (0..long).map(|_| rng.next() as u8).collect();
             let report = PiecesReport {
+                built: Vec::new(),
                 seed: game_sim::mobpit::DEFAULT_SEED,
                 x,
                 y,

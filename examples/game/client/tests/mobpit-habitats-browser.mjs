@@ -100,6 +100,11 @@ test('every atlas start opens its own playable WebGPU room for a returning guest
 		page.on('pageerror', error => errors.push(error.message));
 		await page.goto(h.url);
 		await page.evaluate(() => localStorage.setItem('game-demos.name', 'Explorer'));
+		// A guest returns once they saved a character. Without one, the creator is in the way.
+		await page.goto(`${h.url}/mobpit/`);
+		await page.locator('dialog.vr [data-op=save]').click({ timeout: 60_000 });
+		await page.waitForFunction(() => window.mobpit?.pit?.arrival.snapshot()?.status === 'playable', null, { timeout: 60_000 });
+		await page.goto(h.url);
 		const cards = page.locator('main a');
 		const zones = await cards.evaluateAll(links => links.map(link => new URL(link.href).searchParams.get('zone')));
 		assert.equal(zones.length, 39);
@@ -116,12 +121,13 @@ test('every atlas start opens its own playable WebGPU room for a returning guest
 		for (const [index, zone] of zones.entries()) {
 			assert.match(zone, /^pit\.-?\d+\.-?\d+$/);
 			await cards.nth(index).click();
+			// The first visit to a city translates its shaders, which takes half a minute on a busy machine.
 			await page.waitForFunction(([expected, airfield]) => {
 				const game = window.mobpit;
 				return game?.pit?.room() === expected && game.pit.arrival.snapshot()?.status === 'playable'
 					&& (airfield ? document.querySelector('.ks[data-slot="0"]') : expected === 'pit.20.-60' ? game.renderer?.landscapeStats()[0] > 0 : game.renderer?.habitatRooms?.() > 0)
 					&& game.renderer.triangles() > 0;
-			}, [zone, zone === AIRFIELD_ZONE], { timeout: 20_000 });
+			}, [zone, zone === AIRFIELD_ZONE], { timeout: 60_000 });
 			assert.equal(new URL(page.url()).pathname, '/mobpit/');
 			if (zone === 'pit.2.-7') {
 				const [radius, tris, clipped] = await page.evaluate(() => {

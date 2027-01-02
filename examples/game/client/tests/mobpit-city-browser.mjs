@@ -90,8 +90,7 @@ test('Coppercross shares a new entrance, upstairs route and collapse with a late
 		await page.locator('.pit-rooms.chart-open').waitFor();
 		const entrance = page.getByRole('link', { name: 'Return to entrance' });
 		const exit = new URL(await entrance.getAttribute('href'));
-		assert.equal(exit.searchParams.get('zone'), 'pit.0.0');
-		assert.equal(exit.searchParams.get('name'), new URL(page.url()).searchParams.get('name'));
+		assert.equal(exit.search, '?zone=pit.0.0');
 		const way = page.getByRole('button', { name: /Coppercross.*Track/ });
 		await way.click();
 		assert.equal(await page.locator('.chart-market').getAttribute('aria-pressed'), 'true');

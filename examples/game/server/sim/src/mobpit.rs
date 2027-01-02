@@ -44,6 +44,7 @@ mod skiff;
 use drainage::BASIN;
 use skiff::boat_swept_blocked;
 pub use skiff::SkiffClearance;
+pub mod camp;
 pub mod cavern;
 pub mod portal;
 mod rubble;
@@ -58,7 +59,7 @@ use distributed_game::{game_pure, predict, FieldType, GameInput, GameRecord};
 
 use crate::arena::{self, MoveInput, MoveState};
 use crate::grid;
-use distributed_game_world::masonry::Plan;
+use distributed_game_world::masonry::{wire::PART, Plan};
 
 /// Input: the Arena's frame (`[mx, my, buttons]`) with attack, jump, fire,
 /// no-compensation and aim bits next to dash, then the aim — the yaw (the
@@ -176,6 +177,19 @@ impl PitInput {
         ))
     }
 
+    /// The frame with such `buttons` of which [`Self::fitting_words`] reads two words.
+    fn with_words(buttons: u16, [a, b]: [u32; 2]) -> Self {
+        Self {
+            mx: (b & 127) as i8,
+            my: (b >> 7 & 127) as i8,
+            buttons,
+            yaw: (b >> 14 & 511) as f32 / 256.,
+            pitch: (b >> 23) as f32 / 512.,
+            shot: a as u16,
+            delay_ms: (a >> 16) as u16,
+        }
+    }
+
     /// Another exclusive frame: both beds, no seed and NO_COMP alone say
     /// the player is ready, which starts an arena's run or its next wave.
     /// Like the wardrobe frame it moves nothing and shares no other action.
@@ -192,7 +206,8 @@ impl PitInput {
 
     /// Strip the fitting payload before any movement or game action reads it.
     pub fn controls(self) -> Self {
-        if self.fitting().is_some() || self.ready() || self.companion().is_some() {
+        let other = self.fitting().is_some() || self.ready() || self.companion().is_some();
+        if other || self.order().is_some() {
             Self {
                 buttons: self.buttons & Self::EXPLORE,
                 ..Self::default()
@@ -437,6 +452,7 @@ pub struct RoomMovement {
     parking: street::Parking,
     curb: usize,
     ruin: Option<Plan>,
+    built: camp::Built,
     open: u8,
     sealed: u8,
     portal: Option<portal::Portal>,
@@ -491,6 +507,7 @@ impl RoomMovement {
             curb: 0,
             ground,
             ruin,
+            built: camp::Built::default(),
             open: layout.open | fenced,
             layout,
             original: None,
@@ -506,16 +523,30 @@ impl RoomMovement {
         }
     }
 
-    /// The old wall of this room, as it was built.
+    /// All that is built of pieces in this room, as it was before anything happened to it.
     pub fn ruin(&self) -> Option<&Plan> {
         self.ruin.as_ref()
+    }
+
+    /// What of that players built.
+    pub fn built(&self) -> &camp::Built {
+        &self.built
     }
 
     /// Take the stones of the wall as they are now.
     pub fn tell(&mut self, report: &ruin::PiecesReport) {
         // What lies around changes far more often than what stands.
         let stands = [&report.city, &report.damage];
-        if self.stood.1.as_ref().map(|s| s.each_ref()) != Some(stands) {
+        let more = if report.built.is_empty() && self.ruin.is_none() {
+            None
+        } else {
+            let plan = self.ruin.get_or_insert_with(camp::bare);
+            self.built.learn(plan, &report.built)
+        };
+        if let Some(seat) = more {
+            self.stands.truncate(seat / PART);
+        }
+        if more.is_some() || self.stood.1.as_ref().map(|s| s.each_ref()) != Some(stands) {
             self.ground.truncate(self.firm);
             self.damage = city::Damage::read(&report.city);
             if !self.layout.city.is_empty() {
@@ -3072,14 +3103,18 @@ pub struct LaserHit {
     pub nz: f32,
 }
 
-/// Everything in a room that stops a ray, as far as this client knows it.
-fn among_solids<T>(context: PitRoomContext, ask: impl FnOnce(&Colliders) -> T) -> T {
+/// A room with everything in it that stops a ray, as far as this client knows it.
+fn in_aimed_room<T>(context: PitRoomContext, ask: impl FnOnce(&RoomMovement) -> T) -> T {
     AIMED_ROOM.with_borrow_mut(|slot| {
         if slot.as_ref().is_none_or(|room| room.context != context) {
             *slot = Some(RoomMovement::aimed(context));
         }
-        ask(&slot.as_ref().expect("filled above").ground)
+        ask(slot.as_ref().expect("filled above"))
     })
+}
+
+fn among_solids<T>(context: PitRoomContext, ask: impl FnOnce(&Colliders) -> T) -> T {
+    in_aimed_room(context, |room| ask(&room.ground))
 }
 
 /// [`ruin::lands`] as far as this client knows the room.

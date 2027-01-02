@@ -69,6 +69,7 @@ import { exploreIdle, settled, waitsForRoom } from './idle-input.ts';
 import { expedition } from './expedition.ts';
 import { earthUpdates, type EarthView } from './earth.ts';
 import { pieces, type PiecesView } from './pieces.ts';
+import { buildMode, type BuildView } from './build.ts';
 import { habitatHud, type HabitatRenderer } from './habitats.ts';
 import { destination, trainingZone } from './arms/yard-site.ts';
 import { burstHold, type Particle } from './arms/feedback.ts';
@@ -105,7 +106,7 @@ const STICK_YAW = 2.6;
 const STICK_PITCH = 1.6;
 const CLICK_SLOP_PX = 5;
 
-type PitView = HabitatRenderer & PiecesView & EarthView & FaunaView & InstrumentedView & {
+type PitView = HabitatRenderer & PiecesView & BuildView & EarthView & FaunaView & InstrumentedView & {
 	setGeometryBudget(tier: number): void;
 	setLightBudget(count: number): void;
 	setLightMode(mode: number): void;
@@ -1153,6 +1154,8 @@ function start({ view: initial, glue, loadAvatars, terrain, mount, soil }: Await
 		audio: field?.audio, paused: (): boolean => airfield || riding || paused() || !!living?.browsing() || companions.open(),
 		reduced: () => reduceMotion.matches
 	});
+	const build = buildMode(canvas, signal, () => airfield || riding || paused() || arms.active || arms.pending || arms.modal ||
+		!!living?.browsing() || companions.open());
 	const sampler = new InputSampler(window, () => paused() || arms.modal || !!living?.browsing() || companions.open() || fieldPad.consumed, 'melee');
 	activeSampler = sampler;
 	pit.on('activity', event => living?.announce(event.message));
@@ -1185,6 +1188,7 @@ function start({ view: initial, glue, loadAvatars, terrain, mount, soil }: Await
 			if (arms.active || arms.pending || paused() || companions.open() || event.repeat || event.ctrlKey || event.metaKey || event.altKey ||
 				event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement ||
 				(event.target instanceof HTMLElement && event.target.isContentEditable)) return;
+			if (build.active()) return;
 			if (event.code === 'KeyR') fireQueued = true;
 			const charge = keyboardCharge(event);
 			if (charge && !chargeBlocked()) chargeQueued = charge;
@@ -1279,7 +1283,9 @@ function start({ view: initial, glue, loadAvatars, terrain, mount, soil }: Await
 		}
 		// Fittings, arena readiness and companion orders each own one input frame.
 		const explore = !!field?.exploring();
-		const exclusive = fitting ?? (arena.takeReady() ? readyFrame(explore) : companions.take(explore));
+		const exclusive = fitting ?? (arena.takeReady() ? readyFrame(explore) : companions.take(explore)) ?? build.take(fireQueued, explore);
+		// What would strike builds.
+		if (build.active()) chargeQueued = fireQueued = false;
 		if (exclusive !== undefined) {
 			chargeQueued = fireQueued = false;
 			pit.noteArrivalInput(client.sendInput(exclusive));
@@ -1877,6 +1883,7 @@ function start({ view: initial, glue, loadAvatars, terrain, mount, soil }: Await
 		const slow = airfield ? 0 : arms.frame(now, dt, me, audible, elapsedMs / 1000);
 		living?.refresh(view, rendered, me, now, sampler.usingPad);
 		stones.refresh(view, rendered, now, here, seed);
+		build.refresh(view);
 		const statsEntity = rendered.find((e) => isPit(e) && e.zoneId === here);
 		const stats = statsEntity === undefined ? undefined : pitFields(statsEntity);
 		arena.update(stats, me?.dead ?? false);
