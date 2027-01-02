@@ -44,7 +44,7 @@ export function habitatHeading(signal: AbortSignal) {
 	const map = '<kbd>M</kbd> Map <kbd>H</kbd> Hide';
 	guide.classList.add('shoulder-guide');
 	guide.innerHTML = `<span>${movement} ${jumpKey} <kbd>E</kbd> Dodge <kbd>Space</kbd> Combo <kbd>Shift</kbd> Guard ${ranged}</span>
-			<span>${tunnel} <kbd>F</kbd> Use <kbd>C</kbd> Build <kbd>L</kbd> Find <kbd>V</kbd> View <kbd>B</kbd> World ${map}</span>`;
+			<span>${tunnel} <kbd>Tab</kbd> Weapons <kbd>F</kbd> Use <kbd>C</kbd> Build <kbd>L</kbd> Find <kbd>V</kbd> View <kbd>B</kbd> World ${map}</span>`;
 	const jump = guide.querySelector('.jump-hint')!;
 	document.body.append(header, guide);
 	signal.addEventListener('abort', () => {

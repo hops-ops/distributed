@@ -85,7 +85,10 @@ test('room ecology facts survive cold, active and dormant room lifecycle', { tim
 		assert.deepEqual(cold.embers, [ember.ember]);
 		assert.equal((await info()).awake, false, 'durable disturbances never wake a cold room');
 		await server.restartCelld();
-		assert.deepEqual(await read(), cold, 'durable room state survives celld process restart');
+		// No crack lasts longer than 44 s, and on a busy machine the restart can.
+		const kept = await read();
+		const thawed = !kept.fractures.length && current() >= expiry;
+		assert.deepEqual(kept, thawed ? { ...cold, fractures: [] } : cold, 'durable room state survives celld process restart');
 		assert.equal((await info()).awake, false);
 
 		// The restart may have taken most of the 40 s that it had.

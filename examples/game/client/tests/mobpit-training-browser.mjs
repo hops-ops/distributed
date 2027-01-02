@@ -439,6 +439,7 @@ test('workbench travels through both practice sites and resumes the actual field
 				{ polling: 300 }
 			);
 		}
+		assert.equal(await page.locator('dialog[open]').count(), 0, 'nobody who comes back is asked for a character');
 		assert.deepEqual(errors, []);
 	} finally {
 		await server.stop();

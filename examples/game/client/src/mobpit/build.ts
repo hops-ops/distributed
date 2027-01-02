@@ -73,6 +73,7 @@ export function buildMode(canvas: HTMLCanvasElement, signal: AbortSignal, blocke
 
 	return {
 		active: () => on,
+		stop: () => set(false),
 		/** Once per frame, before it is drawn. */
 		refresh(view: BuildView) {
 			if (on && blocked()) set(false);

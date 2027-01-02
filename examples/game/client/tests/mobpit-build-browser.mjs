@@ -30,20 +30,29 @@ async function choose(page, part, button) {
 	assert.fail(`no part ${part}`);
 }
 
-/** Move the pointer about until the part in hand fits, and click there. */
-async function clicks(page) {
+/** Move the pointer about until the part in hand fits, and click there. Elsewhere if the
+ * room, which knows better, has not changed then. */
+async function clicks(page, changed) {
 	const { width, height } = page.viewportSize();
-	for (const y of [0.55, 0.62, 0.7, 0.48, 0.4, 0.32]) {
-		for (const x of [0.5, 0.42, 0.58, 0.34, 0.66, 0.26, 0.74]) {
-			await page.mouse.move(x * width, y * height);
+	const spots = [0.55, 0.62, 0.7, 0.48, 0.4, 0.32].flatMap(y => [0.5, 0.42, 0.58, 0.34, 0.66, 0.26, 0.74].map(x => [x * width, y * height]));
+	const said = new Set();
+	// What was built last is drawn a little later than the room has it.
+	for (const end = Date.now() + 20_000; Date.now() < end;) {
+		for (const [x, y] of spots) {
+			await page.mouse.move(x, y);
 			await frames(page);
+			said.add(await page.locator('.build-bar p').textContent());
 			if (await page.locator('.build-bar[data-fits]').count() === 0) continue;
-			await page.mouse.click(x * width, y * height);
-			return;
+			await page.mouse.click(x, y);
+			if (await changed()) return;
 		}
 	}
-	assert.fail(`it fits nowhere: ${await page.locator('.build-bar p').textContent()}`);
+	assert.fail(`nowhere: ${[...said].join(', ')}`);
 }
+
+/** Whether the room's list has this length soon. */
+const lists = (page, count, timeout = 30_000) => page.waitForFunction(count => window.mobpit.client.render()
+	.filter(e => e.kind === 12 && !e.stale).reduce((all, e) => all + e.fields.records.length, 0) === count, count, { timeout }).then(() => true, () => false);
 
 test('what somebody builds, another one sees at once, and it is there after a restart of the server', { timeout: 300_000 }, async () => {
 	const h = await startBrowserPit();
@@ -63,10 +72,9 @@ test('what somebody builds, another one sees at once, and it is there after a re
 		// A camp and its first platform are two records of eight bytes.
 		for (const [part, more] of [['Platform', 16], ['Wall', 8], ['Steps', 8]]) {
 			await choose(mason.page, part, 'Next part');
-			await clicks(mason.page);
 			count += more;
-			await Promise.all(both.map(page => page.waitForFunction(count => window.mobpit.client.render()
-				.filter(e => e.kind === 12 && !e.stale).reduce((all, e) => all + e.fields.records.length, 0) === count, count)));
+			await clicks(mason.page, () => lists(mason.page, count));
+			assert.ok(await lists(guest.page, count));
 			if (part === 'Wall') await choose(mason.page, 'Platform', 'Part before');
 		}
 		const built = await records(mason.page);
@@ -89,9 +97,8 @@ test('what somebody builds, another one sees at once, and it is there after a re
 		// It is drawn: one can point at it, and take it down.
 		await mason.page.keyboard.press('KeyC');
 		await choose(mason.page, 'Take down', 'Part before');
-		await clicks(mason.page);
-		await mason.page.waitForFunction(count => window.mobpit.client.render()
-			.filter(e => e.kind === 12 && !e.stale).reduce((all, e) => all + e.fields.records.length, 0) !== count, count);
+		// Not the platform: the others hang on it.
+		await clicks(mason.page, () => lists(mason.page, count + 8, 3000));
 		assert.deepEqual([...mason.errors, ...guest.errors], []);
 	} finally {
 		await h.stop();

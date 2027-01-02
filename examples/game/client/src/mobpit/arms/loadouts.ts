@@ -3,7 +3,7 @@
 // and damage. These numbers shape how a weapon handles before its verdict.
 import type { Optic } from './optic.ts';
 
-export type GunId = 'pistol' | 'rifle' | 'assault' | 'shotgun' | 'laser';
+export type GunId = 'pistol' | 'rifle' | 'assault' | 'shotgun' | 'laser' | 'launcher';
 export type MeleeId = 'fists' | 'sword' | 'spatula' | 'hammer';
 export type LoadoutId = GunId | MeleeId;
 
@@ -147,12 +147,21 @@ export const LOADOUTS = {
 		kick: { pattern: [[0.5, 0.12]], loop: 0, jitter: 0.5, ads: 0.7, recover: 14, reset: 0.1 },
 		adsTime: 0.18, zoom: 1.3, sprintOut: 0.16, draw: 0.38, putAway: 0.32, move: 1, adsMove: 0.85,
 		heat: { shot: 0.24, cool: 0.34, vent: 1.7 }, bounces: 4, tracer: 1, speed: 0, penetration: 0
+	},
+	// What its rocket does where it lands is the room's (server/rooms/src/zone/blast.rs `ROCKET`).
+	launcher: {
+		kind: 'gun', slot: 9, name: 'DW-84 Longshore', model: 'launcher', label: 'Rocket launcher', automatic: false, interval: 1,
+		magazine: 1, reserve: 19, reload: 4, reloadEmpty: 4, loaded: 0.7, pellets: 1,
+		damage: [100, 100], falloff: [200, 200], range: 200, head: 1, limb: 1,
+		spread: { hip: 1.6, ads: 0, move: 1.2, air: 3, crouch: 0.7, bloom: 0, max: 4, settle: 5 },
+		kick: { pattern: [[2.4, 0.4]], loop: 0, jitter: 0.3, ads: 0.9, recover: 5, reset: 0.1 },
+		adsTime: 0.34, zoom: 1.3, sprintOut: 0.28, draw: 0.7, putAway: 0.55, move: 0.88, adsMove: 0.5, tracer: 1, speed: 90, penetration: 0
 	}
 } as const satisfies Record<LoadoutId, Loadout>;
 
 /** Loadout ids by room slot. */
-export const SLOT_IDS: readonly LoadoutId[] = ['fists', 'sword', 'pistol', 'rifle', 'assault', 'shotgun', 'spatula', 'hammer', 'laser'];
-export const GUN_IDS: readonly GunId[] = ['pistol', 'rifle', 'assault', 'shotgun', 'laser'];
+export const SLOT_IDS: readonly LoadoutId[] = ['fists', 'sword', 'pistol', 'rifle', 'assault', 'shotgun', 'spatula', 'hammer', 'laser', 'launcher'];
+export const GUN_IDS: readonly GunId[] = ['pistol', 'rifle', 'assault', 'shotgun', 'laser', 'launcher'];
 
 export const isGun = (id: LoadoutId | undefined): id is GunId => !!id && LOADOUTS[id].kind === 'gun';
 export const gun = (id: GunId): Gun => LOADOUTS[id];

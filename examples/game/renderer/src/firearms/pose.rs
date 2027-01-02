@@ -96,6 +96,7 @@ impl Frame {
         let s = kit.sockets();
         let pistol = kit.slot == 2;
         let shotgun = kit.slot == 5;
+        let launcher = kit.slot == 9;
         let rifle = kit.slot == 3;
         let aims = smooth(0., 1., self.ads);
         let age = self.shot_age;
@@ -104,6 +105,7 @@ impl Frame {
             3 => (vec3(129., -155., 448.), vec3(-6., 3., -4.), [60., 9., 3.]),
             4 => (vec3(126., -153., 427.), vec3(-6., 3., -4.), [22., 3.2, 1.2]),
             5 => (vec3(118., -127., 418.), vec3(-5., 3., -4.), [75., 12., 4.]),
+            9 => (vec3(112., -128., 392.), vec3(-4., 2., -3.), [52., 5., 3.]),
             _ => (vec3(132., -148., 421.), vec3(-6., 4., -4.), [12., 1.6, 0.8]),
         };
         let stow = 1. - smooth(0., 1., self.raise);
@@ -126,8 +128,14 @@ impl Frame {
         a.x *= shoulder;
         p += vec3(5., -255., -86.) * stow + vec3(-41., -75., -58.) * sprint;
         a += vec3(-9., -35., 24.) * stow + vec3(-23., -17., 28.) * sprint;
-        p += vec3(-42., if pistol { 83. } else { 52. }, -14.) * reload;
-        a += vec3(-15., 11., 36.) * reload;
+        // The tube comes back and across, so that an arm reaches its muzzle.
+        let (shift, turn) = match kit.slot {
+            2 => (vec3(-42., 83., -14.), vec3(-15., 11., 36.)),
+            9 => (vec3(-10., -12., -170.), vec3(-19., 9., 12.)),
+            _ => (vec3(-42., 52., -14.), vec3(-15., 11., 36.)),
+        };
+        p += shift * reload;
+        a += turn * reload;
         p += vec3(-105., 75., 112.) * bash;
         a += vec3(-49., 14., 28.) * bash;
         let kick = if self.reduced { 0.2 } else { 1. } * (1. - smooth(0.008, 0.19, age));
@@ -173,6 +181,7 @@ impl Frame {
             2 => 27.,
             3 => 55.,
             5 => 85.,
+            9 => 11.,
             _ => 40.,
         };
         let mut slide = Mat4::from_translation(-Vec3::Z * cycle * travel);
@@ -213,11 +222,19 @@ impl Frame {
             path * (224. * out) - Vec3::X * (46. * smooth(0.35, 0.9, out))
         } else if shotgun {
             Vec3::ZERO
+        } else if launcher {
+            // Down to the satchel, up in front of the muzzle, then home.
+            vec3(-190., -430., 0.) * pulse(0., 0.26, 0.3, 0.52, self.reload)
+                + Vec3::Z * 250. * pulse(0.1, 0.3, 0.56, 0.7, self.reload)
         } else {
             vec3(-45., -228., -36.) * out
         };
         let remove = Mat4::from_translation(movement);
-        transforms[Part::Magazine as usize] *= remove;
+        transforms[Part::Magazine as usize] *= if launcher && self.dry && self.reload < 0.28 {
+            Mat4::ZERO
+        } else {
+            remove
+        };
         let reach = if shotgun {
             reload
         } else {
@@ -317,9 +334,10 @@ impl Frame {
                 3 => 335.,
                 4 => 304.,
                 5 => 320.,
+                9 => 655.,
                 _ => 87.,
             };
-            let length = rear + kit.muzzle_end(s);
+            let length = rear + kit.muzzle_end(s) + kit.nose();
             // Place the camera on the grip axis then shift the projection.
             // A lateral camera offset would enlarge one end of the stock.
             let [panel, yaw, tilt] = self.bench;
@@ -367,6 +385,7 @@ impl Frame {
                     3 => 88.,
                     5 => 74.,
                     8 => 55.,
+                    9 => 118.,
                     _ => 60.,
                 },
                 f32::from(fitting == 2),
@@ -424,6 +443,7 @@ mod tests {
             (4, 80),
             (5, 72),
             (8, 0),
+            (9, 0),
         ] {
             let kit = Kit::checked(slot, parts, 29).unwrap();
             let mesh = kit.build(Detail::Full);
@@ -458,7 +478,7 @@ mod tests {
 
     #[test]
     fn portrait_keeps_the_resting_sight_in_frame_and_aims_at_the_same_pixel() {
-        for (slot, parts) in [(2, 0), (3, 2), (4, 1), (5, 0), (8, 0)] {
+        for (slot, parts) in [(2, 0), (3, 2), (4, 1), (5, 0), (8, 0), (9, 0)] {
             let frame = Frame {
                 slot,
                 parts,
@@ -563,7 +583,16 @@ mod tests {
 
     #[test]
     fn every_sight_reaches_the_centre_of_the_screen() {
-        for (slot, parts) in [(2, 0), (3, 0), (3, 2), (4, 0), (4, 1), (5, 0), (8, 0)] {
+        for (slot, parts) in [
+            (2, 0),
+            (3, 0),
+            (3, 2),
+            (4, 0),
+            (4, 1),
+            (5, 0),
+            (8, 0),
+            (9, 0),
+        ] {
             let frame = Frame {
                 slot,
                 parts,

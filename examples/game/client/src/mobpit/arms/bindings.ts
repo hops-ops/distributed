@@ -12,7 +12,7 @@ export function padLabel(text: string, layout = document.documentElement.dataset
 	return text.replace(/\b(?:[LR]S click|Hold RS|[ABXY]|[LR][BT]|View|Menu)\b/g, token => sony[token]);
 }
 
-export type Action = 'draw' | 'look' | 'move' | 'fire' | 'aim' | 'reload' | 'swap' | 'lean' | 'throw' | 'kind' | 'melee' | 'crouch' | 'holster' | 'previous';
+export type Action = 'draw' | 'look' | 'move' | 'fire' | 'aim' | 'reload' | 'swap' | 'lean' | 'throw' | 'kind' | 'melee' | 'crouch' | 'holster' | 'previous' | 'wheel' | 'sprint';
 
 export type Binding = {
 	action: Action;
@@ -35,6 +35,8 @@ export const BINDINGS: readonly Binding[] = [
 	{ action: 'lean', name: 'Lean', keys: { label: 'Q E', codes: ['KeyQ', 'KeyE'] }, pad: { label: 'LT + ← →', buttons: ['left', 'right'] } },
 	{ action: 'reload', name: 'Reload', keys: { label: 'R', codes: ['KeyR'] }, pad: { label: 'X', buttons: ['x'] } },
 	{ action: 'swap', name: 'Weapon', keys: { label: '1-6', codes: ['Digit1', 'Digit2', 'Digit3', 'Digit4', 'Digit5', 'Digit6', 'Wheel'] }, pad: { label: 'Y', buttons: ['y', 'left', 'right'] } },
+	{ action: 'wheel', name: 'Weapon wheel', keys: { label: 'Tab hold', codes: ['Tab'] }, pad: { label: 'RB hold', buttons: ['rb'] } },
+	{ action: 'sprint', name: 'Sprint', keys: { label: 'Shift', codes: ['ShiftLeft', 'ShiftRight'] }, pad: { label: 'LS click', buttons: ['ls'] } },
 	{ action: 'previous', name: 'Previous', keys: { label: 'G', codes: ['KeyG'] }, pad: { label: '', buttons: [] } },
 	{ action: 'melee', name: 'Melee', keys: { label: 'V / F / MMB', codes: ['KeyV', 'KeyF', 'Mouse1'] }, pad: { label: 'R3', buttons: ['rs'] } },
 	{ action: 'crouch', name: 'Crouch · hold prone', keys: { label: 'C', codes: ['KeyC'] }, pad: { label: 'B', buttons: ['b'] } },
@@ -58,7 +60,7 @@ export function glyph(action: Action, device: Device): string {
 }
 
 /** The key row under the reticle: every control a drawn firearm has, in the table's order, the grenades' only where they may be thrown. */
-export const ROW: readonly Action[] = ['fire', 'aim', 'lean', 'reload', 'swap', 'melee', 'crouch', 'holster', 'throw', 'kind'];
+export const ROW: readonly Action[] = ['fire', 'aim', 'lean', 'reload', 'swap', 'wheel', 'sprint', 'melee', 'crouch', 'holster', 'throw', 'kind'];
 
 const escape = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;');
 

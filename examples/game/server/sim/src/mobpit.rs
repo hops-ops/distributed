@@ -83,7 +83,8 @@ pub struct PitInput {
     /// The exploration flag defers monster aggression until an attack.
     /// A sow request uses the high seven bits for the one-based seed
     /// and bed. Both codes must be present in the same command frame.
-    /// Bed one with the seed code zero is reserved for [`PitInput::guard`].
+    /// Bed one with the seed code zero is reserved for [`PitInput::guard`],
+    /// and seed code 16 with no bed for [`PitInput::sprint`].
     /// Bed two and no seed with FIRE requests an impact charge, and a
     /// demolition charge with NO_COMP as well.
     /// Bed two, no seed and NO_COMP alone select a stationary wardrobe frame.
@@ -256,6 +257,18 @@ impl PitInput {
         self.buttons & !(Self::SEED_ONE - 1) == Self::BED_ONE
     }
 
+    /// Run as fast as they can. No weapon has the slot zero, so its sights bit
+    /// alone says this without one. A shot, a blow or the sights end it.
+    pub fn sprint(self) -> bool {
+        match self.firearm() {
+            Some(cmd) => cmd.stance == arms::SPRINT && !cmd.ads,
+            None => {
+                self.buttons / Self::SEED_ONE == 16
+                    && self.buttons & (Self::FIRE | Self::ATTACK) == 0
+            }
+        }
+    }
+
     /// Attack held.
     pub fn attack(self) -> bool {
         self.buttons & Self::ATTACK != 0
@@ -334,10 +347,14 @@ pub const JUMPED: u8 = u8::MAX;
 /// to a stop in 0.1 s with no direction held, twice that turning against
 /// the current velocity. Half each in the air.
 pub const RATES: arena::Rates = arena::Rates {
+    top: arena::MAX_SPEED,
     accel: arena::MAX_SPEED / 0.15,
     decel: arena::MAX_SPEED / 0.1,
     reverse: 2.0 * arena::MAX_SPEED / 0.1,
 };
+
+/// A sprint at full stick (m/s). A weapon in hand slows it as it slows a walk.
+pub const SPRINT_SPEED: f32 = 7.0;
 
 /// Gravity (m/s²).
 pub const GRAVITY: f32 = 24.0;
@@ -1176,14 +1193,17 @@ pub fn step_among(
     let touching = s.z <= g0 + TOUCH && s.vz <= 0.0;
     let on_floor = touching && collide::walkable(n0);
     // Half the grip off the ground.
-    let rates = if touching {
-        RATES
-    } else {
-        arena::Rates {
-            accel: RATES.accel * 0.5,
-            decel: RATES.decel * 0.5,
-            reverse: RATES.reverse * 0.5,
-        }
+    let grip = if touching { 1. } else { 0.5 };
+    let afoot = matches!(s.travel & living::MODE, living::FOOT | living::ICE);
+    let rates = arena::Rates {
+        top: if input.sprint() && afoot {
+            SPRINT_SPEED
+        } else {
+            RATES.top
+        },
+        accel: RATES.accel * grip,
+        decel: RATES.decel * grip,
+        reverse: RATES.reverse * grip,
     };
     let mut next = walls(
         planar,
@@ -4642,6 +4662,62 @@ mod tests {
         )
         .vx;
         assert!((airborne - one / 2.0).abs() < 0.01, "{airborne} vs {one}");
+    }
+
+    #[test]
+    fn a_sprint_is_faster_on_foot_only_and_ends_with_a_shot_or_the_sights() {
+        let flat = Colliders::new();
+        let top = |input: PitInput, travel: u8| {
+            let mut s = PitState {
+                travel,
+                ..PitState::default()
+            };
+            for _ in 0..12 {
+                s = step_among(s, input, &[], &flat, 0);
+            }
+            s.vx
+        };
+        let run = |buttons| PitInput {
+            mx: 127,
+            buttons,
+            ..PitInput::default()
+        };
+        let sprint = PitInput::SEED_SIXTEEN;
+        let walk = top(run(0), living::FOOT);
+        assert!((walk - arena::MAX_SPEED).abs() < 0.01, "{walk}");
+        for buttons in [sprint, sprint | PitInput::AIM, sprint | PitInput::JUMP] {
+            let input = run(buttons);
+            assert!(input.sprint() && input.firearm().is_none());
+            assert!((top(input, living::FOOT) - SPRINT_SPEED).abs() < 0.01);
+            for mode in [living::SWIM, living::DIVE, living::BOAT] {
+                assert!(top(input, mode) <= walk, "mode {mode}");
+            }
+        }
+        for other in [
+            PitInput::FIRE,
+            PitInput::ATTACK,
+            PitInput::SEED_ONE,
+            PitInput::BED_ONE,
+            PitInput::BED_TWO,
+        ] {
+            assert!(!run(sprint | other).sprint(), "{other:#b}");
+            assert!(top(run(sprint | other), living::FOOT) <= walk);
+        }
+        // With a weapon the stance says it, and the weapon weighs.
+        let armed = |slot: u16, ads: u16, stance: u8| PitInput {
+            shot: (u16::from(stance) << 10) | (3 << 12),
+            ..run(PitInput::AIM | ((slot + ads) * PitInput::SEED_ONE))
+        };
+        for slot in [2, 3, 4, 5, 8, 9] {
+            let speed = top(armed(slot, 0, arms::SPRINT), living::FOOT);
+            assert!(
+                (6. ..=SPRINT_SPEED).contains(&speed),
+                "slot {slot}: {speed}"
+            );
+            for (ads, stance) in [(16, arms::SPRINT), (0, 0), (0, arms::CROUCH)] {
+                assert!(top(armed(slot, ads, stance), living::FOOT) < walk);
+            }
+        }
     }
 
     #[test]

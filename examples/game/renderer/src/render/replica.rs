@@ -4,25 +4,37 @@ use super::{
     attribute_mesh, set_colors, Arc, Attribute, BufferAttribute, BufferGeometry, Material, Mesh,
     NodeKind, Object3D, Quaternion, Vector3,
 };
-use crate::firearms::{carry::Carry, Detail, Kit};
+use crate::firearms::{carry::Carry, Detail, Kit, Part};
 use distributed_game_three::three_rs_wasm::scene::Scene;
 
+/// A weapon, and whether its rocket is out of the tube.
+type Model = (Kit, bool);
+
 #[derive(Default)]
-pub(super) struct Rack(Vec<(Kit, Arc<BufferGeometry>)>);
+pub(super) struct Rack(Vec<(Model, Arc<BufferGeometry>)>);
 
 impl Rack {
     pub fn len(&self) -> usize {
         self.0.len()
     }
 
-    fn get(&mut self, kit: Kit) -> Result<Arc<BufferGeometry>, String> {
-        if let Some(i) = self.0.iter().position(|(k, _)| *k == kit) {
+    fn get(&mut self, of: Model) -> Result<Arc<BufferGeometry>, String> {
+        if let Some(i) = self.0.iter().position(|(m, _)| *m == of) {
             let entry = self.0.remove(i);
             let model = entry.1.clone();
             self.0.push(entry);
             return Ok(model);
         }
+        let (kit, empty) = of;
         let mut shape = kit.build(Detail::Replica);
+        if empty {
+            let (faces, _) = shape.indices.as_chunks::<3>();
+            let rocket = Part::Magazine as u8 as f32;
+            let left = faces
+                .iter()
+                .filter(|f| shape.vertices[f[0] as usize].part != rocket);
+            shape.indices = left.flatten().copied().collect();
+        }
         let mut positions = Vec::with_capacity(shape.vertices.len() * 3);
         let mut normals = Vec::with_capacity(positions.capacity());
         let mut colors = Vec::with_capacity(positions.capacity());
@@ -60,7 +72,7 @@ impl Rack {
         if self.0.len() == 16 {
             self.0.remove(0);
         }
-        self.0.push((kit, geo.clone()));
+        self.0.push((of, geo.clone()));
         Ok(geo)
     }
 }
@@ -68,7 +80,7 @@ impl Rack {
 #[derive(Default)]
 pub(super) struct Replica {
     pub carry: Option<Carry>,
-    node: Option<(Kit, Object3D)>,
+    node: Option<(Model, Object3D)>,
 }
 
 impl Replica {
@@ -91,7 +103,7 @@ impl Replica {
     ) -> Result<(), String> {
         if self
             .node
-            .is_some_and(|(kit, _)| Some(kit) != self.carry.map(|c| c.kit))
+            .is_some_and(|(model, _)| Some(model) != self.carry.map(|c| (c.kit, c.empty())))
         {
             if let Some((_, handle)) = self.node.take() {
                 scene.dispose(handle).map_err(|e| e.to_string())?;
@@ -103,10 +115,11 @@ impl Replica {
         let id = if let Some((_, id)) = self.node {
             id
         } else {
-            let model = rack.get(carry.kit)?;
-            let id = scene.insert(NodeKind::Mesh(Mesh::new(model, material.clone())));
+            let model = (carry.kit, carry.empty());
+            let mesh = Mesh::new(rack.get(model)?, material.clone());
+            let id = scene.insert(NodeKind::Mesh(mesh));
             scene.add(parent, id).map_err(|e| e.to_string())?;
-            self.node = Some((carry.kit, id));
+            self.node = Some((model, id));
             id
         };
         let facing = Quaternion::from_rotation_y(yaw + std::f64::consts::FRAC_PI_2);

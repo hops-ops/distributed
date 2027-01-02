@@ -322,8 +322,9 @@ test('render cadence cannot move a shot between 30 Hz commands, including scope 
 		let yaw = 0.32, pitch = -0.12;
 		const bytes = [];
 		let frames = 0;
-		for (let tick = 0; tick < 160; tick++) {
-			const fire = (tick >= 45 && tick < 68) || (tick >= 76 && tick < 84) || tick === 92 || tick === 126;
+		for (let tick = 0; tick < 200; tick++) {
+			// The last one is for the launcher, which takes three seconds to load.
+			const fire = (tick >= 45 && tick < 68) || (tick >= 76 && tick < 84) || tick === 92 || tick === 126 || tick === 160;
 			const { shots } = play.step(1 / 30, { ...idle, ads: true, fire });
 			for (const shot of shots) {
 				const command = armed({ mx: 0, my: 0, buttons: 0, yaw, pitch }, {
