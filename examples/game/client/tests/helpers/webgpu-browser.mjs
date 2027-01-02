@@ -168,7 +168,6 @@ export async function picture(page, options) {
 export function recordCommands({ holdInitial = false } = {}) {
 	let mobpit;
 	const sent = window.sent = { pending: [], playable: [], initial: [] };
-	window.holdInitialArrival = holdInitial;
 	Object.defineProperty(window, 'mobpit', {
 		get: () => mobpit,
 		set(value) {
@@ -185,15 +184,18 @@ export function recordCommands({ holdInitial = false } = {}) {
 				return seq;
 			};
 			if (holdInitial) {
-				const report = pit.reportArrivalFrame;
-				pit.reportArrivalFrame = frame => {
-					if (window.holdInitialArrival && pit.arrival.snapshot()?.kind === 'initial') {
-						// Hold only the scene gate. Player readiness still controls
-						// the normal render cadence while the pipelines compile.
-						window.initialArrivalEvidence = frame;
-						return report({ ...frame, sceneReady: false });
-					}
-					report(frame);
+				// Defer completion of the actual frame. SwiftShader may not
+				// deliver another animation callback for several seconds.
+				const { arrival } = pit;
+				const rendered = arrival.rendered.bind(arrival);
+				arrival.rendered = id => {
+					const attempt = arrival.snapshot();
+					if (attempt?.kind !== 'initial' || attempt.id !== id) return rendered(id);
+					window.releaseInitialArrival = () => {
+						arrival.rendered = rendered;
+						rendered(id);
+						return arrival.snapshot();
+					};
 				};
 			}
 		}

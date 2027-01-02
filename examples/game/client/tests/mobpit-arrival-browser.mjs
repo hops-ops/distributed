@@ -163,9 +163,9 @@ test('a covered street arrival keeps the first movement command free of repeated
 		// runs. The first protection command can be sent outside that clock.
 		await page.waitForFunction(() => {
 			const arrival = window.mobpit.pit.arrival.snapshot();
-			return window.initialArrivalEvidence?.sceneReady && window.initialArrivalEvidence?.playerRendered &&
-				arrival.readyAt.player !== undefined && arrival.readyAt.controls !== undefined;
-		}, null, { timeout: coldStartMs });
+			return window.releaseInitialArrival && arrival?.status === 'pending' &&
+				['authority', 'player', 'scene', 'controls'].every(gate => arrival.readyAt[gate] !== undefined);
+		}, null, { polling: 50, timeout: software ? 180_000 : coldStartMs });
 		const baseline = await page.evaluate(() => ({ at: performance.now(), count: window.sent.initial.length }));
 		const quiet = await page.waitForFunction(({ at, count }) => {
 			const sent = window.sent.initial;
@@ -177,10 +177,8 @@ test('a covered street arrival keeps the first movement command free of repeated
 		}, baseline, { polling: 50, timeout: 30_000 });
 		const paced = await quiet.jsonValue();
 		assert.ok(paced.count <= Math.ceil(paced.elapsed / 500) + 3, JSON.stringify(paced));
-		await page.evaluate(() => { window.holdInitialArrival = false; });
-		await page.waitForFunction(() => window.mobpit.pit.arrival.snapshot()?.status === 'playable', null, { timeout: 30_000 });
-		assertPlayable(await page.evaluate(() => window.mobpit.pit.arrival.snapshot()), 'initial', market);
-		await warmUp(page);
+		const initial = await page.evaluate(() => window.releaseInitialArrival());
+		assertPlayable(initial, 'initial', market);
 		const early = await page.evaluate(() => window.sent.pending);
 		assert.ok(early.length > 0 && early.every(buttons => buttons & BUTTON.explore), JSON.stringify(early));
 
@@ -193,14 +191,14 @@ test('a covered street arrival keeps the first movement command free of repeated
 			if (!p || !me || p.vx || p.vy || p.travel || me.vx || me.vy || me.travel) return;
 			renderer.setCameraBearing(Math.atan2(p.y, p.x));
 			return { x: p.x, y: p.y };
-		});
+		}, null, { polling: 50, timeout: 30_000 });
 		const before = await at.jsonValue();
 		await page.keyboard.down('KeyW');
 		try {
 			await page.waitForFunction(({ x, y }) => {
 				const p = window.mobpit.client.predictor.authoritative();
 				return Math.hypot(p.x - x, p.y - y) > 0.35;
-			}, before, { timeout: software ? coldStartMs : 10_000 });
+			}, before, { polling: 50, timeout: software ? coldStartMs : 10_000 });
 		} finally {
 			await page.keyboard.up('KeyW');
 		}
