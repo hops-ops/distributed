@@ -248,11 +248,12 @@ Sampling is selected when the device opens. Live recordings store the
 resolved mode and replays honour it. At High and Ultra, the temporal
 resolve leaves a clean history and uses the retired colour target for a
 depth-aware lens pass. The shutter covers up to 5 ms of motion, bounded
-to six pixels at 1080p. Deliberate close zoom, companion portraits and
-two-subject greetings bring the background out of focus. A dialogue host
-can call `window.mobpit.setConversationFocus(entityKey)` to follow the
-speaker's face and call it without an argument to release focus. The cue
-travels with the pose in a recording. A wall shortening
+to six pixels at 1080p. Exploration keeps the background in focus at
+every zoom level. Other camera presets can soften the background on a
+close zoom, as can companion portraits and two-subject greetings. A
+dialogue host can call `window.mobpit.setConversationFocus(entityKey)`
+to follow the speaker's face and call it without an argument to release
+focus. The cue travels with the pose in a recording. A wall shortening
 the boom alone never triggers this. First person, reduced motion and
 diagnostic views bypass the lens. The airfield retains its own shutter.
 

@@ -153,16 +153,27 @@ test('a walk-up grapple, slam and mount keep both players in the same live stree
 	// The two browsers present independently. Waiting for the witness
 	// between mount and punch can use up the entire time on top.
 	async function mountAndPunch() {
-		await page.waitForFunction(() => window.mobpit.fight().status?.mount === false, null, { timeout: 4500 });
-		await page.keyboard.press('l');
-		await page.waitForFunction(() => {
+		// The room allows 21 ticks after impact for a fresh grab. Send
+		// each tap from the page that sees the prompt so a browser round
+		// trip under load cannot spend the rest of that window.
+		for (const code of ['KeyL', 'KeyJ']) {
+			const tap = await page.waitForFunction(code => {
+				const s = window.mobpit.fight().status;
+				if (s?.lead !== 0 || (code === 'KeyL' ? s.mount !== false : s.action[0] !== 'Control')) return;
+				const target = document.activeElement ?? document.body;
+				const key = { code, key: code.at(-1).toLowerCase(), bubbles: true, cancelable: true };
+				const handled = !target.dispatchEvent(new KeyboardEvent('keydown', key));
+				target.dispatchEvent(new KeyboardEvent('keyup', key));
+				return { handled, phase: s.action[0], age: s.age[0] };
+			}, code, { polling: 10, timeout: code === 'KeyL' ? 4500 : 10_000 });
+			const input = await tap.jsonValue();
+			assert.ok(input.handled, JSON.stringify(input));
+		}
+		const result = await page.waitForFunction(() => {
 			const s = window.mobpit.fight().status;
-			return s?.lead === 0 && s.action[0] === 'Control';
-		}, null, { timeout: 10_000 });
-		await page.keyboard.press('j');
-		await action(page, 'Ground');
-		await page.waitForFunction(() => window.mobpit.fight()?.status?.event.action === 'Ground');
-		const { health } = (await street(page)).status;
+			if (s?.action[0] === 'Ground' && s.event.action === 'Ground') return s.health;
+		}, null, { polling: 10, timeout: 10_000 });
+		const health = await result.jsonValue();
 		assert.equal(health[0], 100);
 		assert.ok(health[1] < 72);
 		await page.waitForFunction(() => !window.mobpit.fight().status);
@@ -321,11 +332,18 @@ test('RT and Y throw a body shot without drawing a weapon or focusing first', { 
 	t.after(() => h.stop());
 	const { page, errors } = await openPit(h, 'webgpu', 'Rook', market, city, addController);
 	await playable(page);
-	await look(page, 1.9);
-	await press(page, [7, 3]);
-	await action(page, 'BodyShot');
-	await page.waitForFunction(() => window.mobpit.fight()?.status?.event.kind === 'Landed', null, { timeout: 5000 });
-	const hit = await street(page);
+	// Meet an approaching pedestrian in the crossing. Check the actual
+	// contact before the next update can release either character.
+	await look(page, 1.55, 'throw');
+	const [impact] = await Promise.all([
+		page.waitForFunction(() => {
+			const f = window.mobpit.fight(), s = f.status;
+			if (s?.event.kind === 'Landed' && s.event.action === 'BodyShot') return f;
+		}, null, { polling: 10, timeout: 10_000 }),
+		press(page, [7, 3])
+	]);
+	const hit = await impact.jsonValue();
+	assert.equal(hit.status.action[0], 'BodyShot');
 	assert.equal(hit.zone, market);
 	assert.equal(hit.locked, 0);
 	assert.equal(hit.target, hit.threat);
@@ -452,7 +470,7 @@ test('holding back on landing leaves a live pedestrian recovering in the street'
 	t.after(() => h.stop());
 	const { page, errors } = await openPit(h, 'webgpu', 'Runner', market, city);
 	await playable(page);
-	await look(page, 3.5, 'throw');
+	await look(page, 2, 'throw');
 	await page.keyboard.press('Tab');
 	const id = (await street(page)).locked;
 	await page.keyboard.press('l');

@@ -640,17 +640,22 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 			// signed street visit really accepts hand-to-hand inputs.
 			await bob.waitForFunction(() => {
 				const m = window.mobpit, s = m.fight(), me = m.pit.me().fields;
-				const p = s.people.find(p => p.available && p.distance < 2.5);
+				// Meet a walker coming into range. A departing pedestrian can
+				// legitimately escape the jab between focus and contact.
+				const p = s.people.find(p => p.available && p.distance < 2 &&
+					(p.x - me.x) * p.vx + (p.y - me.y) * p.vy <= 0);
 				if (!p) return false;
 				m.renderer.setCameraBearing(Math.atan2(me.y - p.y, me.x - p.x) + 0.42);
-				return s.near === p.id;
+				return s.near === p.id && p.visible;
 			}, null, ready);
 			await bob.keyboard.press('Tab');
+			const target = await bob.evaluate(() => window.mobpit.fight().locked);
+			assert.ok(target > 0);
 			await bob.keyboard.press('j');
-			await bob.waitForFunction(() => {
+			await bob.waitForFunction(id => {
 				const s = window.mobpit.fight();
-				return s.people.some(p => p.id === s.locked && p.hostile && p.hp < 100);
-			}, null, ready);
+				return s.locked === id && s.people.some(p => p.id === id && p.hostile && p.hp < 100);
+			}, target, ready);
 			assert.equal(await bob.textContent('[data-testid=user]'), 'bob');
 		}
 		await deploy(bob, true);
