@@ -2336,7 +2336,7 @@ test('what is left on the disk is sent, though another store is opened before th
 });
 
 test('one that waits for the code of commands ends with its store, unless there is another by then', async () => {
-	for (const ends of ['destroy', 'signOut', 'nobody', 'another']) {
+	for (const ends of ['destroy', 'signOut', 'nobody', 'refused', 'another']) {
 		const world = new CommandWorld();
 		const loaded = slowCode(world);
 		const page = opened(world);
@@ -2344,13 +2344,18 @@ test('one that waits for the code of commands ends with its store, unless there 
 		const { commandId } = page.issue('todo.rename', ONE);
 		await world.settle();
 		if (ends === 'another' || ends === 'nobody') page.openOffline(ends === 'nobody' ? null : 'ada');
-		else await page.offline[ends]();
+		else if (ends !== 'refused') await page.offline[ends]();
+		else {
+			world.session = null;
+			void page.refresh('tasks');
+		}
 		await world.settle();
 		loaded();
 		await world.advance(SAVED);
 		const outcome = page.outcomes.get(commandId);
-		const expected = ends === 'another' ? ['ONE', ['ONE']] : [ABORTED, []];
-		assert.deepEqual([outcome.title ?? outcome, first(world)], expected, ends);
+		const expected = { another: 'ONE', refused: 'REPLICA_COMMAND_SCOPE_INVALIDATED' }[ends] ?? ABORTED;
+		assert.equal(outcome.title ?? outcome, expected, ends);
+		assert.deepEqual(first(world), ends === 'another' ? ['ONE'] : []);
 		assert.deepEqual(kept(world), []);
 	}
 	assert.deepEqual(reports(), []);

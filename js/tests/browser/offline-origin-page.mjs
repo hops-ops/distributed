@@ -57,7 +57,7 @@ window.start = ({ user, token, renews = false, live = true }) => {
 		waiting.set(commandId, gives);
 		call.then(
 			() => note({ commandId, outcome: 'succeeded' }),
-			(error) => note({ commandId, outcome: error.code ?? String(error) })
+			(error) => note({ commandId, outcome: error.code ?? String(error), store: window.offline?.get() })
 		).finally(() => waiting.delete(commandId));
 	};
 	/** The caller of the last one that waits does so no longer. */

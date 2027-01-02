@@ -1373,6 +1373,11 @@ Limits:
 - Nor do other tabs know of it. If a page issues one that is not kept, and then one on the
   same row that is, another tab may find the latter on the disk and send it first. Two tabs
   without a store race in the same way.
+- With [lazy commands](#optional-lazy-command-loading) a command is on the disk only once
+  their code is there. The store has it loaded as it opens. If the store ends or the server
+  refuses the session before that, the command does not run, and its caller hears so
+  (`REPLICA_COMMAND_ABORTED` or `REPLICA_COMMAND_SCOPE_INVALIDATED`). If the page is closed
+  it is lost.
 - **A request that never ends holds up every kept command**, on all rows and in all tabs,
   for one is sent at a time and the client sets it no limit: an answer that came after ten
   minutes held them up for ten minutes. A `fetch` of your own that gives up after some time
