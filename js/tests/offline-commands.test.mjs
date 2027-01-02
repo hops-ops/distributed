@@ -3249,18 +3249,41 @@ test('nor where nobody is named, for that may be another user', async () => {
 
 test('nor a third time, should two servers disagree', async () => {
 	const { world, page } = await elsewhere();
-	// Each command gets to the other one. That every query does is another matter: the page
-	// asks without a pause then, with commands or without.
 	let answers = 0;
-	world.silences = (query) => {
-		if (query === 'Client_todo_rename') answers += 1;
-		world.service.role = answers % 2 === 0 ? 'owner' : 'member';
+	world.silences = () => {
+		world.service.role = (answers += 1) % 2 === 0 ? 'member' : 'owner';
 		return false;
 	};
 	world.service.role = 'owner';
 	for (const title of ['1', '2', '3']) page.issue('todo.rename', { id: '1', title });
 	await world.advance(MINUTE);
 	assert.ok(commands(page).length <= 6, `${commands(page).length} sent`);
+});
+
+test('a page that shows a copy is moved off the scope of that, and does not go back to it', async () => {
+	const world = new CommandWorld();
+	const first = opened(world);
+	first.render('undone');
+	await world.advance(SAVED);
+	await first.close();
+	world.online = false;
+	const page = opened(world);
+	page.render('undone');
+	await world.advance(SAVED);
+	assert.equal(page.shown('tasks').data.todos.length, 2);
+
+	// A new server answers first, and the page gives up its other request. An old one
+	// answers that when it is sent again.
+	const rights = ['owner', 'owner', 'member'];
+	world.answers = () => {
+		world.service.role = rights.shift() ?? 'owner';
+		return undefined;
+	};
+	await connected(world, page);
+	await world.advance(5_000);
+	assert.deepEqual(rights, []);
+	assert.equal(page.replica.scope.authorizationGeneration, 'rights:owner');
+	assert.deepEqual(['tasks', 'undone'].map((query) => page.shown(query).complete), [true, true]);
 });
 
 test('it is sent once more as it was issued, whatever its caller has made of the input since', async () => {
