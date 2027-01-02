@@ -4620,6 +4620,26 @@ test('what the disk takes as its store fails stays, though nobody prepares it th
 	}
 });
 
+test('and what it does not take is not told as if it waited there', async () => {
+	for (let turns = 0; turns < 30; turns += 1) {
+		const world = new CommandWorld();
+		const page = opened(world);
+		await world.advance(SAVED);
+		world.service.write('ada', 'todos', '2', { title: 'new' });
+		await page.refresh('tasks');
+		// Neither the copy can be written nor the command.
+		world.profile.fail.put = new DOMException('no', 'QuotaExceededError');
+		world.online = false;
+		page.tab.dispatch('visibilitychange');
+		const { commandId } = page.issue('todo.rename', ONE);
+		for (let turn = 0; turn < turns; turn += 1) await macrotask();
+		page.replica.invalidateAuthorization();
+		await world.advance(SAVED);
+		assert.deepEqual([page.state.reason, kept(world), page.sent.length], ['storage-failed', [], 0]);
+		assert.equal(page.outcomes.get(commandId), ABORTED, `after ${turns} turns`);
+	}
+});
+
 test('one that waits for an older one on its row has not been sent, whoever asks', async () => {
 	const world = new CommandWorld();
 	const page = opened(world);
