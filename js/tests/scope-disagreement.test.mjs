@@ -191,24 +191,38 @@ test('a request that names no scope, and is refused all the same, is not sent ag
 	assert.deepEqual([watch.get().complete, watch.get().errors.length], [true, 1]);
 });
 
-test('and so is a live query, whose stream is refused for the same reason', async () => {
-	const { replica, scheduler, fetches, subscriptions } = scripted();
-	const protocol = { ...Todos.protocol, protocolHash: `sha256:${'5'.repeat(64)}` };
-	const watch = replica.watch({ ...Todos, protocol }, {}, { live: true });
-	const names = ({ request }) => request.extensions.gatewayFreshness?.cacheScope;
-	await macrotask();
-	fetches[0].resolve(wireFrame({ cacheScope: 'cache:a' }));
-	await macrotask();
-	subscriptions[0].observer.error(Object.assign(new Error(), { retryable: true }));
-	await scheduler.advance(SECOND);
-	assert.equal(names(fetches[1]), 'cache:a');
-	fetches[1].resolve({ data: null, errors: [SCOPE_CHANGED] });
-	await macrotask();
-	assert.equal(names(fetches[2]), undefined);
-	fetches[2].resolve(wireFrame({ cacheScope: 'cache:b' }));
-	await macrotask();
-	assert.equal(names(subscriptions.at(-1)), 'cache:b');
-	assert.deepEqual([watch.get().complete, watch.get().live], [true, 'active']);
+test('and so is a live query, whether a request or its stream is refused first', async () => {
+	for (const first of ['request', 'stream']) {
+		const { replica, scheduler, fetches, subscriptions } = scripted();
+		const protocol = { ...Todos.protocol, protocolHash: `sha256:${'5'.repeat(64)}` };
+		const watch = replica.watch({ ...Todos, protocol }, {}, { live: true });
+		const names = ({ request }) => request.extensions.gatewayFreshness?.cacheScope;
+		await macrotask();
+		fetches[0].resolve(wireFrame({ cacheScope: 'cache:a' }));
+		await macrotask();
+		subscriptions[0].observer.error(Object.assign(new Error(), { retryable: true }));
+		await scheduler.advance(SECOND);
+		assert.deepEqual([fetches[1], subscriptions[1]].map(names), ['cache:a', 'cache:a']);
+		if (first === 'request') {
+			fetches[1].resolve({ data: null, errors: [SCOPE_CHANGED] });
+			await macrotask();
+		} else {
+			fetches[1].resolve(wireFrame({ cacheScope: 'cache:a' }));
+			await macrotask();
+			// As the service does: a frame, and then the stream is complete.
+			subscriptions[1].observer.next({ data: null, errors: [SCOPE_CHANGED] });
+			subscriptions[1].observer.complete();
+			assert.deepEqual([watch.get().live, watch.get().errors], ['reconnecting', []]);
+			assert.deepEqual([fetches.length, subscriptions.length], [2, 2], 'not without a pause');
+			await scheduler.advance(2 * SECOND);
+			assert.equal(names(subscriptions[2]), undefined);
+		}
+		assert.equal(names(fetches[2]), undefined);
+		fetches.at(-1).resolve(wireFrame({ cacheScope: 'cache:b' }));
+		await macrotask();
+		assert.equal(names(subscriptions.at(-1)), 'cache:b');
+		assert.deepEqual([watch.get().complete, watch.get().live], [true, 'active']);
+	}
 });
 
 test('a page with many queries has all of them soon, and asks no more, if any server answers', async (t) => {
